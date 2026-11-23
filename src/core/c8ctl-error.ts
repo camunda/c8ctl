@@ -40,6 +40,8 @@ export const C8CTL_ERROR_CODES = {
 	forbidden: "The credentials lack the permission (HTTP 403).",
 	"payload-too-large": "The request exceeds the cluster's size limit (413).",
 	"deployment-rejected": "The cluster rejected the deployment (see problem).",
+	"incomplete-deployment":
+		"The cluster's response does not cover every file that was sent.",
 	cancelled: "The call was cancelled through its AbortSignal.",
 	unknown: "An unexpected error.",
 } as const;
