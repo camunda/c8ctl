@@ -32,6 +32,8 @@ export const C8CTL_ERROR_CODES = {
 	"no-deployable-files": "The given paths contain no deployable files.",
 	"duplicate-definition-ids":
 		"Several resources in one deployment share a process or decision ID.",
+	"duplicate-resource-names":
+		"Several resources in one deployment share a multipart filename.",
 	"profile-not-found": "The target profile does not exist.",
 	"connection-failed": "The cluster cannot be reached.",
 	unauthorized: "The cluster rejected the credentials (HTTP 401).",
