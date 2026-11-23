@@ -35,10 +35,14 @@ export const C8CTL_ERROR_CODES = {
 	"duplicate-resource-names":
 		"Several resources in one deployment share a multipart filename.",
 	"profile-not-found": "The target profile does not exist.",
+	"invalid-connection":
+		"The cluster configuration is incomplete or invalid, e.g. BASIC auth without a password (see details.issues).",
 	"connection-failed": "The cluster cannot be reached.",
 	unauthorized: "The cluster rejected the credentials (HTTP 401).",
 	forbidden: "The credentials lack the permission (HTTP 403).",
 	"payload-too-large": "The request exceeds the cluster's size limit (413).",
+	"not-found": "The requested resource does not exist (HTTP 404).",
+	"request-rejected": "The cluster rejected the request (see problem).",
 	"deployment-rejected": "The cluster rejected the deployment (see problem).",
 	"incomplete-deployment":
 		"The cluster's response does not cover every file that was sent.",

@@ -15,11 +15,18 @@
 
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import {
+	buildOperationRequest,
 	buildOperationUrl,
 	type OperationId,
 	operations,
 	type PathParamsOf,
 } from "@camunda8/orchestration-cluster-api/operations";
+import type {
+	C8ctlContext,
+	ClientCall,
+	ClusterInput,
+	Target,
+} from "../core/index.ts";
 import {
 	getLogger,
 	handleCommandError,
@@ -632,11 +639,14 @@ export type DryRunRequest<Op extends OperationId = OperationId> =
 			} & PathParamsArg<Op>
 		: never;
 
+/** A request to preview: named parts, or a service's client call. */
+export type PreviewableRequest = DryRunRequest | ClientCall;
+
 /** What a command passes to `ctx.dryRun()`: one request, or several in order. */
 export type DryRunOptions = {
 	readonly command: string;
 	readonly profile?: string;
-} & (DryRunRequest | { readonly requests: readonly DryRunRequest[] });
+} & (PreviewableRequest | { readonly requests: readonly PreviewableRequest[] });
 
 /** A previewed request as printed: method, full URL and optional body. */
 export interface DryRunRequestPreview {
@@ -668,9 +678,18 @@ const operationUrl: OperationUrlBuilder = { build: buildOperationUrl };
  * `exactBaseUrl`), the operation's server and path, and the query string.
  */
 export function previewRequest(
-	request: DryRunRequest,
+	request: PreviewableRequest,
 	profile?: string,
 ): DryRunRequestPreview {
+	if ("input" in request) {
+		const { method, url, body } = buildOperationRequest(
+			request.operation,
+			{ ...request.input },
+			restBaseUrlForProfile(profile),
+			{ restAddressExact: restAddressExactForProfile(profile) },
+		);
+		return { method, url, ...(body !== undefined && { body }) };
+	}
 	const meta = operations[request.operation];
 	const url = new URL(
 		operationUrl.build(
@@ -723,4 +742,96 @@ export function createDryRun(isDryRun: boolean): DryRunFn {
 			info: { dryRun: true, command: opts.command, ...preview },
 		};
 	};
+}
+
+// ─── defineServiceCommand ──────────────────────────────────────────────────
+
+/** Context fields a command's flags may map to a service input. */
+export type CommandScope = Pick<
+	CommandContext,
+	| "tenantId"
+	| "limit"
+	| "all"
+	| "between"
+	| "dateField"
+	| "sortBy"
+	| "sortOrder"
+	| "version"
+	| "resource"
+	| "positionals"
+>;
+
+/**
+ * A CLI command backed by a service (`src/services/`): how flags
+ * become the service input, what `--dry-run` shows, and how the result
+ * is rendered.
+ */
+export interface ServiceBinding<
+	V extends keyof Registry,
+	R extends string,
+	Input extends object,
+	Output,
+> {
+	/** Map parsed flags, positionals and context to the service input. */
+	toInput(
+		flags: InferFlags<ResolvedFlags<V, R>>,
+		args: InferPositionals<ResolvedPositionals<V, R>>,
+		scope: CommandScope,
+	): Input;
+	/** What `--dry-run` shows instead of running the service. */
+	dryRun?: {
+		command: string;
+		request(
+			input: Input,
+			tenantId: string | undefined,
+		): DryRunRequest | ClientCall;
+	};
+	/** The service; the host adds the target and tenant. */
+	service(
+		input: Input & { target: Target; tenantId?: string },
+		ctx: C8ctlContext,
+	): Promise<Output>;
+	/** Render the result for the terminal (table, JSON, message). */
+	render(output: Output, input: Input, scope: CommandScope): CommandResult;
+}
+
+/**
+ * The cluster input of a service the CLI runs: the client it resolved
+ * from `--profile`, session and env, and the active tenant.
+ */
+export function clusterInputOf(ctx: CommandContext): ClusterInput {
+	return { target: { client: ctx.client }, tenantId: ctx.tenantId };
+}
+
+/**
+ * Define a command whose work is a service. The CLI handler builds the
+ * input, handles `--dry-run`, runs the service with the client the CLI
+ * resolved from `--profile`, session and env, and renders the result.
+ */
+export function defineServiceCommand<
+	V extends keyof Registry,
+	R extends string,
+	Input extends object,
+	Output,
+>(
+	verb: V,
+	resource: R,
+	binding: ServiceBinding<V, R, Input, Output>,
+): CommandHandler<V, R> {
+	return defineCommand(verb, resource, async (ctx, flags, args) => {
+		const input = binding.toInput(flags, args, ctx);
+		if (binding.dryRun) {
+			const dr = ctx.dryRun({
+				command: binding.dryRun.command,
+				profile: ctx.profile,
+				...binding.dryRun.request(input, ctx.tenantId),
+			});
+			if (dr) return dr;
+		}
+		const output = await binding.service(
+			{ ...input, ...clusterInputOf(ctx) },
+			{},
+		);
+		return binding.render(output, input, ctx);
+	});
 }
