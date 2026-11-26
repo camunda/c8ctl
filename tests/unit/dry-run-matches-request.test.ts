@@ -134,6 +134,15 @@ const CASES: ReadonlyArray<readonly string[]> = [
 	["delete", "tenant", "t1"],
 	["delete", "mapping-rule", "mr1"],
 	["delete", "authorization", "2251799813685249"],
+	["search", "element-instances"],
+	["search", "message-subscriptions"],
+	[
+		"search",
+		"incidents",
+		"--processInstanceKey",
+		"2251799813685249",
+		"--includeCalled",
+	],
 ];
 
 async function assertPreviewMatchesRequest(
