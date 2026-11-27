@@ -42,6 +42,20 @@ When a new SDK limitation is discovered during development, add it here followin
   - **Impact:** Running either command against an 8.8-8.10 cluster surfaces the gateway's 404 as a normal command error. The live CLI integration tests for these commands (`tests/integration/process-definitions.test.ts`) are skipped on `CAMUNDA_VERSION` 8.8-8.10 via `pdSuspendResumeSkip`, so they do not run in CI until an 8.11 matrix entry exists.
   - **Remediation:** None needed, this is a platform version floor and not an SDK defect. Revisit the pre-release SDK dependency once a stable release carries these methods.
 
+- [ ] **Cluster variables not available before Camunda 8.9; `kind`, `metadata` and own authorizations before 8.10**
+  - **SDK:** `@camunda8/orchestration-cluster-api` - current version **11.0.0-alpha.24**
+  - **Behavior:** The SDK exposes the `/cluster-variables` endpoints, the `kind` and `metadata` fields, and `searchOwnAuthorizations()` (`POST /authentication/me/authorizations/search`) for every server version. The REST API has no `/cluster-variables` endpoints on 8.8; `kind`, `metadata` and the own authorizations search are new in 8.10 (`stable/8.9` and `stable/8.10` specs in camunda/camunda).
+  - **Affected:** `c8ctl list|search|get|create|update|delete cluster-variable`, `--kind`, `--metadata`, `c8ctl search authorization --own`.
+  - **Impact:** Against an older cluster, the gateway's error is a normal command error. `tests/integration/cluster-variables.test.ts` skips on `CAMUNDA_VERSION` 8.8 (`clusterVariablesSkip`) and skips the 8.10 features on 8.8/8.9 (`camunda810Skip`).
+  - **Remediation:** None needed — this is a platform version floor, not an SDK defect.
+
+- [ ] **Cluster variable `value` typed as an object only**
+  - **SDK:** `@camunda8/orchestration-cluster-api` - current version **11.0.0-alpha.24**
+  - **Behavior:** `create*ClusterVariable()` and `update*ClusterVariable()` type `value` as `{ [key: string]: unknown }`. The REST API accepts any JSON value: Camunda 8.10.6 stores a string, a number or an array as well.
+  - **Affected:** `c8ctl create|update cluster-variable --value`.
+  - **Impact:** c8ctl accepts JSON objects only and rejects other values before the request.
+  - **Remediation:** Report upstream to camunda/orchestration-cluster-api-js; once the SDK accepts any JSON value, relax `requireValue()` in `src/services/cluster-variables.ts`.
+
 - [ ] **No config flag to disable the automatic `/v2` suffix on `CAMUNDA_REST_ADDRESS`**
   - **SDK:** `@camunda8/orchestration-cluster-api` - current version **11.0.0-alpha.25**. 11.0.0-alpha.6 added the `CAMUNDA_REST_ADDRESS_EXACT` flag (see Remediation); the workaround below has not been migrated to it yet.
   - **Behavior:** `hydrateConfig()` always appends `/v2` to `CAMUNDA_REST_ADDRESS` unless the value already ends with `/v2` or `/v2/`. Before 11.0.0-alpha.6 there is no override.
