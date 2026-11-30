@@ -42,6 +42,13 @@ When a new SDK limitation is discovered during development, add it here followin
   - **Impact:** `createClient()` (`src/core/client.ts`) works around this by passing a custom `fetch` (`buildGatewayFetch`) that rewrites the outgoing `Request`'s URL, replacing the SDK-computed `.../v2` prefix with the profile's literal `baseUrl`. `rawPostWithHeaders()`/`resolveClusterConfig()` mirror the same suffixing rule for the manually-issued REST calls (the general-purpose escape hatch in `src/core/client.ts`) that bypass the SDK client.
   - **Remediation:** The SDK now has the opt-out flag `CAMUNDA_REST_ADDRESS_EXACT` (it also trims trailing slashes). Once the SDK is on a stable release that includes it, set the flag instead and remove `buildGatewayFetch`'s URL-rewriting branch and the mirrored logic in `restBaseUrlForProfile()`. Tracked upstream: [camunda/orchestration-cluster-api-js#499](https://github.com/camunda/orchestration-cluster-api-js/issues/499).
 
+- [ ] **No exported operation metadata (method and path per operation)**
+  - **SDK:** `@camunda8/orchestration-cluster-api` - current version **11.0.0-alpha.6**.
+  - **Behavior:** The SDK knows each operation's HTTP method, path, path parameters and request content type, but only in its build-time `spec-metadata.json` and inside the generated request functions. The package exports nothing a consumer can use to look them up by operationId (which is also the `CamundaClient` method name).
+  - **Affected:** every `--dry-run` preview. Each one hardcodes its `method` and `endpoint`: the `ctx.dryRun(...)` calls in `src/commands/`, the identity `assign` preview in `src/commands/identity.ts`, and the `feel` default plugin.
+  - **Impact:** The hardcoded values drift from the spec. Known wrong previews: `assign` shows `POST` where the spec uses `PUT`, and builds the path as `/<resource>s/<id>/<target>s/<value>`, which reverses the segments when the spec nests the other way (for example `assign user --to-group` previews `/users/{username}/groups/{groupId}`; the spec has `/groups/{groupId}/users/{username}`). `correlate message` previews `/messages/correlation` but sends `publishMessage`. The `feel` plugin's endpoint includes the `/v2` prefix that the other previews leave out.
+  - **Remediation:** Once the SDK exports an operation map, derive each preview's method and path from the SDK method the command calls, and remove the hardcoded values. Until then, check every new or changed preview against `assets/c8/rest-api/`. Tracked upstream: [camunda/orchestration-cluster-api-js#777](https://github.com/camunda/orchestration-cluster-api-js/issues/777).
+
 ---
 
 ## Resolved Gaps
