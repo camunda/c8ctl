@@ -4,6 +4,14 @@
   "type": "module",
   "private": true,
   "description": "c8ctl plugin to log in to Camunda SaaS as a user (prototype)",
-  "keywords": ["c8ctl", "c8ctl-plugin", "saas", "login"],
-  "main": "c8ctl-plugin.ts"
+  "keywords": [
+    "c8ctl",
+    "c8ctl-plugin",
+    "saas",
+    "login"
+  ],
+  "main": "c8ctl-plugin.ts",
+  "dependencies": {
+    "@camunda8/hub-api": "file:../../../camunda-hub-api-js"
+  }
 }

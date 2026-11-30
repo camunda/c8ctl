@@ -7,6 +7,7 @@
  * Usage:
  *   c8ctl saas login|logout|status|token [--stage prod|int|dev]
  *   c8ctl saas orgs|clusters|hub [--org <id>] [--stage prod|int|dev]
+ *   c8ctl saas info|projects [--workspace <key>] [--stage prod|int|dev]  (Hub Public API v2)
  */
 
 import { spawn } from "node:child_process";
@@ -25,6 +26,7 @@ import {
 	toStored,
 } from "./auth.ts";
 import { defaultOrgId, isRecord } from "./jwt.ts";
+import { hubPublicClient, publicInfo, publicProjects } from "./publicapi.ts";
 import {
 	clientIdFor,
 	parseStage,
@@ -185,6 +187,33 @@ async function hub(c: SaasCmdCtx): Promise<void> {
 	);
 }
 
+/** Hub Public API v2 info, called with the user's login token. */
+async function info(c: SaasCmdCtx): Promise<void> {
+	const client = hubPublicClient(c.cfg.hub, await accessToken(c));
+	const result = await publicInfo(client);
+	const log = logger();
+	if (log.mode === "json") log.json(result);
+	else log.table([result]);
+}
+
+/** Hub projects through the Public API v2, called with the user's login token. */
+async function projects(c: SaasCmdCtx): Promise<void> {
+	const client = hubPublicClient(c.cfg.hub, await accessToken(c));
+	const workspace =
+		typeof c.flags.workspace === "string" ? c.flags.workspace : undefined;
+	const items = await publicProjects(client, workspace);
+	const log = logger();
+	if (log.mode === "json") return log.json(items);
+	if (items.length === 0) return log.info("Nothing found.");
+	log.table(
+		items.map((p) => ({
+			projectKey: p.projectKey,
+			name: p.name,
+			workspaceKey: p.workspaceKey,
+		})),
+	);
+}
+
 const SUBCOMMANDS: Record<string, (c: SaasCmdCtx) => Promise<void>> = {
 	login,
 	logout,
@@ -193,6 +222,8 @@ const SUBCOMMANDS: Record<string, (c: SaasCmdCtx) => Promise<void>> = {
 	orgs,
 	clusters,
 	hub,
+	info,
+	projects,
 };
 
 async function saasHandler(
@@ -248,6 +279,16 @@ export const metadata = {
 					name: "hub",
 					description: "List Hub projects of an organisation (internal API)",
 				},
+				{
+					name: "info",
+					description:
+						"Hub Public API info, with your login (needs camunda-hub#31696)",
+				},
+				{
+					name: "projects",
+					description:
+						"Hub projects via the Public API v2, with your login (needs camunda-hub#31696)",
+				},
 			],
 			examples: [
 				{ command: "c8ctl saas login", description: "Log in to SaaS prod" },
@@ -279,6 +320,10 @@ export const commands = {
 			org: {
 				type: "string",
 				description: "Organisation id (default: first org of your login)",
+			},
+			workspace: {
+				type: "string",
+				description: "Hub workspace key (filters 'projects')",
 			},
 			"no-browser": {
 				type: "boolean",
