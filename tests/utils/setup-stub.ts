@@ -23,7 +23,9 @@
  * Child processes: the `c8ctl cluster start` and `stop` self-invocations
  * are faked (a successful `start` flips the health endpoint to UP), `gh`
  * skill installs report success, and browser openers exit quietly. The
- * modeler and skills children run their real plugin code under this
+ * `modeler uninstall` self-invocation is faked too — running it for real
+ * could uninstall a developer's actual Desktop Modeler. The modeler
+ * install and skills children run their real plugin code under this
  * stub. `C8CTL_SETUP_STUB_FAIL=<step id>` makes one step's child process
  * exit 1 so failure handling is exercised. Everything else passes
  * through.
@@ -40,18 +42,57 @@
  *                                   written to this file as JSON.
  *   C8CTL_SETUP_STUB_FAIL=step    — the given step's child process fails
  *                                   (e.g. "start-cluster", "stop-cluster",
- *                                   "install-skills", "list-skills").
+ *                                   "purge-cluster", "delete-cluster",
+ *                                   "probe-cluster-status",
+ *                                   "probe-cluster-status-after-first-probe",
+ *                                   "install-skills", "list-skills",
+ *                                   "remove-modeler", "probe-modeler",
+ *                                   "list-blueprint-directories").
+ *   C8CTL_SETUP_STUB_MARKER_PATH=relative-path and
+ *   C8CTL_SETUP_STUB_MARKER_ERROR=EACCES|EPERM — fail lstat for this
+ *                                   blueprint marker path.
+ *   C8RUN_CACHE_DIR=dir           — the fake `cluster purge`/`delete`
+ *                                   children mirror the real plugin's
+ *                                   effects, but only inside this dir.
+ *   C8CTL_SETUP_STUB_MODELER=absent — the faked `modeler uninstall --dry-run`
+ *                                   probe reports no managed installation,
+ *                                   so removal previews omit Modeler.
+ *   C8CTL_SETUP_STUB_MODELER=malformed — the probe omits `wouldChange` to
+ *                                   simulate an invalid response.
+ *   C8CTL_SETUP_STUB_MODELER=malformed-target — the probe says removal
+ *                                   would change state but omits its target.
+ *   C8CTL_SETUP_STUB_MODELER=homebrew — preview a Homebrew-managed app.
  *   C8CTL_SETUP_STUB_CLUSTER_WARN=1 — the fake `cluster start` prints a
  *                                   warning on stderr while succeeding.
+ *   C8CTL_SETUP_STUB_CLUSTER_DIES_BEFORE_DEPLOY=1 — the first local
+ *                                   health check passes; the next fails.
+ *   C8CTL_SETUP_STUB_MODELER_WARN=1 — fake `modeler install` as a skip
+ *                                   that prints an update warning among
+ *                                   routine stderr.
  *   C8CTL_SETUP_STUB_SKILL_PATH=path — report a listed skill at this
  *                                   path, for removal safety tests.
+ *   C8CTL_SETUP_STUB_SKILL_SECOND_PATH=path — report a second path for each
+ *                                   installed skill.
+ *   C8CTL_SETUP_STUB_SKILL_APPEAR_AFTER_FIRST_LIST=path and
+ *   C8CTL_SETUP_STUB_SKILL_APPEAR_STATE=file — report an extra path only
+ *                                   after the first `gh skill list`.
+ *   C8CTL_SETUP_STUB_SKILL_NAME_AFTER_FIRST_LIST=name and
+ *   C8CTL_SETUP_STUB_SKILL_NAME_STATE=file — report a changed skill identity
+ *                                   after the first `gh skill list`.
+ *   C8CTL_SETUP_STUB_UNMANAGED_SKILLS=1 — list camunda-c8ctl without a
+ *                                   source, as another installer leaves
+ *                                   it, and refuse installs over existing
+ *                                   skill directories, as gh does.
+ *   C8CTL_SETUP_STUB_MCP_CONFLICT_PATH=file — replace the orchestration
+ *                                   entry with a foreign one before the
+ *                                   first `mcp uninstall` child.
  */
 
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { basename, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { PassThrough } from "node:stream";
 
 // ── Desktop Modeler looks installed ────────────────────────────────
@@ -63,6 +104,46 @@ const originalExistsSync = fs.existsSync;
 fs.existsSync = (path: fs.PathLike): boolean =>
 	/Camunda Modeler\.app$|Camunda Modeler\.exe$/.test(String(path)) ||
 	originalExistsSync(path);
+
+const originalReaddirSync = fs.readdirSync;
+Object.defineProperty(fs, "readdirSync", {
+	value: (...args: unknown[]) => {
+		const options = args[1];
+		if (
+			process.env.C8CTL_SETUP_STUB_FAIL === "list-blueprint-directories" &&
+			String(args[0]) === process.cwd() &&
+			typeof options === "object" &&
+			options !== null &&
+			"withFileTypes" in options &&
+			options.withFileTypes === true
+		) {
+			throw Object.assign(
+				new Error("stubbed blueprint directory listing failure"),
+				{ code: "EACCES" },
+			);
+		}
+		return Reflect.apply(originalReaddirSync, fs, args);
+	},
+});
+
+const originalLstatSync = fs.lstatSync;
+Object.defineProperty(fs, "lstatSync", {
+	value: (...args: unknown[]) => {
+		const markerPath = process.env.C8CTL_SETUP_STUB_MARKER_PATH;
+		const markerError = process.env.C8CTL_SETUP_STUB_MARKER_ERROR;
+		if (
+			markerPath &&
+			markerError &&
+			relative(process.cwd(), String(args[0])) === markerPath
+		) {
+			throw Object.assign(
+				new Error("stubbed blueprint marker inspection failure"),
+				{ code: markerError },
+			);
+		}
+		return Reflect.apply(originalLstatSync, fs, args);
+	},
+});
 
 syncBuiltinESMExports();
 
@@ -90,20 +171,10 @@ const PLOT_DESTINATION_DMN = `<?xml version="1.0" encoding="UTF-8"?>
 </definitions>
 `;
 
-const ORDER_PROCESS_BPMN = `<?xml version="1.0" encoding="UTF-8"?>
-<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="Definitions_2" targetNamespace="http://bpmn.io/schema/bpmn">
-  <bpmn:process id="order-process" isExecutable="true">
-    <bpmn:startEvent id="start" />
-    <bpmn:serviceTask id="charge-credit-card" />
-  </bpmn:process>
-</bpmn:definitions>
-`;
-
 /** Blueprint project files, keyed by basename, served from raw.githubusercontent.com. */
 const FILES: Record<string, string> = {
 	"rocket-launch.bpmn": ROCKET_LAUNCH_BPMN,
 	"plot-destination.dmn": PLOT_DESTINATION_DMN,
-	"order-process.bpmn": ORDER_PROCESS_BPMN,
 	"README.md": "# Blueprint\n",
 };
 
@@ -113,12 +184,6 @@ const TREE = {
 		{ path: "1-rocket-launch/rocket-launch.bpmn", type: "blob" },
 		{ path: "1-rocket-launch/plot-destination.dmn", type: "blob" },
 		{ path: "1-rocket-launch/README.md", type: "blob" },
-		{ path: "2-order-process-with-service-workers", type: "tree" },
-		{ path: "2-order-process-with-service-workers/bpmn", type: "tree" },
-		{
-			path: "2-order-process-with-service-workers/bpmn/order-process.bpmn",
-			type: "blob",
-		},
 	],
 };
 
@@ -136,6 +201,20 @@ const DEPLOYMENT_RESULT = {
 			},
 			decisionDefinition: null,
 			decisionRequirements: null,
+			form: null,
+			resource: null,
+		},
+		{
+			processDefinition: null,
+			decisionDefinition: null,
+			decisionRequirements: {
+				decisionRequirementsId: "plot-destination",
+				decisionRequirementsName: "Plot destination",
+				version: 1,
+				resourceName: "plot-destination.dmn",
+				tenantId: "<default>",
+				decisionRequirementsKey: "2251799813686752",
+			},
 			form: null,
 			resource: null,
 		},
@@ -169,11 +248,38 @@ function json(body: unknown, status = 200): Response {
 const clusterUpAtBoot = process.env.C8CTL_SETUP_STUB_CLUSTER === "up";
 const failStep = process.env.C8CTL_SETUP_STUB_FAIL;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /**
  * Flipped by a successful fake `cluster start`; the health endpoint
  * follows it, so the setup flow observes a cluster that actually came up.
+ * A marker file in C8RUN_CACHE_DIR mirrors the real plugin's
+ * cluster.active marker, so a running cluster stays visible across the
+ * separate CLI processes of a test (setup run, then removal run).
  */
 let clusterRunning = clusterUpAtBoot;
+let clusterHealthChecks = 0;
+let clusterStatusProbes = 0;
+let mcpConflictInjected = false;
+
+function clusterMarkerPath(): string | null {
+	const dir = process.env.C8RUN_CACHE_DIR;
+	return dir ? join(dir, "cluster.running") : null;
+}
+
+/** The marker doubles as the durable record: its content is the version. */
+function clusterMarkerVersion(): string | null {
+	const marker = clusterMarkerPath();
+	if (marker === null || !fs.existsSync(marker)) return null;
+	const version = fs.readFileSync(marker, "utf-8").trim();
+	return version.length > 0 ? version : null;
+}
+
+function isClusterRunning(): boolean {
+	return clusterRunning || clusterMarkerVersion() !== null;
+}
 
 // ── Child processes ────────────────────────────────────────────────
 
@@ -203,6 +309,11 @@ const CLUSTER_CHILD_OUTPUT = {
 /** A plugin warning that a successful `cluster start` can still print. */
 const CLUSTER_CHILD_WARNING =
 	"Could not persist the durable cluster PID record (disk full); the cluster is still tracked via its markers and pidfiles.\n";
+
+/** A skipped `modeler install`: an update warning after routine stderr. */
+const MODELER_INSTALL_UPDATE_WARNING =
+	"routine modeler stderr\n" +
+	"Camunda Modeler 5.51.0 is installed, but 5.52.0 is available. Run `c8ctl modeler update` to update it.\n";
 
 function fakeChild(
 	exitCode: number,
@@ -248,6 +359,22 @@ function fakeGh(commandArgs: string[]): {
 	if (capture) {
 		fs.appendFileSync(capture, `${JSON.stringify(commandArgs)}\n`);
 	}
+	const unmanagedSkills = process.env.C8CTL_SETUP_STUB_UNMANAGED_SKILLS === "1";
+	if (commandArgs[1] === "list" && unmanagedSkills) {
+		return {
+			status: 0,
+			stdout: JSON.stringify(
+				CAMUNDA_SKILL_NAMES.filter((skillName) =>
+					fs.existsSync(join(skillRoot, skillName)),
+				).map((skillName) => ({
+					skillName,
+					sourceURL: "",
+					path: join(skillRoot, skillName),
+				})),
+			),
+			stderr: "",
+		};
+	}
 	if (commandArgs[1] === "list") {
 		if (failStep === "list-skills") {
 			return {
@@ -255,6 +382,44 @@ function fakeGh(commandArgs: string[]): {
 				stdout: "",
 				stderr: 'unknown command "skill" for "gh"',
 			};
+		}
+		const appearAfterFirstPath =
+			commandArgs[3] === "claude-code"
+				? process.env.C8CTL_SETUP_STUB_SKILL_APPEAR_AFTER_FIRST_LIST
+				: undefined;
+		const appearState =
+			commandArgs[3] === "claude-code"
+				? process.env.C8CTL_SETUP_STUB_SKILL_APPEAR_STATE
+				: undefined;
+		const nameAfterFirstList =
+			commandArgs[3] === "claude-code"
+				? process.env.C8CTL_SETUP_STUB_SKILL_NAME_AFTER_FIRST_LIST
+				: undefined;
+		const nameState =
+			commandArgs[3] === "claude-code"
+				? process.env.C8CTL_SETUP_STUB_SKILL_NAME_STATE
+				: undefined;
+		const includeAppearingPath =
+			appearAfterFirstPath !== undefined &&
+			appearState !== undefined &&
+			fs.existsSync(appearState);
+		const includeChangedName =
+			nameAfterFirstList !== undefined &&
+			nameState !== undefined &&
+			fs.existsSync(nameState);
+		if (
+			appearAfterFirstPath !== undefined &&
+			appearState !== undefined &&
+			!includeAppearingPath
+		) {
+			fs.writeFileSync(appearState, "listed");
+		}
+		if (
+			nameAfterFirstList !== undefined &&
+			nameState !== undefined &&
+			!includeChangedName
+		) {
+			fs.writeFileSync(nameState, "listed");
 		}
 		// C8CTL_SETUP_STUB_SKILL_UNLIST_AFTER_FIRST=<state file>: the first
 		// list reports installed skills, later lists report none — simulating
@@ -270,18 +435,31 @@ function fakeGh(commandArgs: string[]): {
 			status: 0,
 			stdout: JSON.stringify(
 				installedSkillNames.flatMap((skillName) => {
-					const path =
+					const paths = [
 						process.env.C8CTL_SETUP_STUB_SKILL_PATH ??
-						join(skillRoot, skillName);
-					return fs.existsSync(path)
-						? [
-								{
-									skillName,
-									sourceURL: "https://github.com/camunda/skills",
-									path,
-								},
-							]
-						: [];
+							join(skillRoot, skillName),
+						...(commandArgs[3] === "claude-code" &&
+						process.env.C8CTL_SETUP_STUB_SKILL_SECOND_PATH
+							? [process.env.C8CTL_SETUP_STUB_SKILL_SECOND_PATH]
+							: []),
+						...(includeAppearingPath &&
+						appearAfterFirstPath !== undefined &&
+						basename(appearAfterFirstPath) === skillName
+							? [appearAfterFirstPath]
+							: []),
+					];
+					return paths
+						.filter(
+							(path) => basename(path) === skillName && fs.existsSync(path),
+						)
+						.map((path) => ({
+							skillName:
+								includeChangedName && nameAfterFirstList !== undefined
+									? nameAfterFirstList
+									: skillName,
+							sourceURL: "https://github.com/camunda/skills",
+							path,
+						}));
 				}),
 			),
 			stderr: "",
@@ -308,6 +486,16 @@ function fakeGh(commandArgs: string[]): {
 		const requestedSkills = commandArgs.includes("--all")
 			? CAMUNDA_SKILL_NAMES
 			: [commandArgs[3]].filter((skillName) => skillName !== undefined);
+		const existing = requestedSkills.filter((skillName) =>
+			fs.existsSync(join(skillRoot, skillName)),
+		);
+		if (unmanagedSkills && existing.length > 0) {
+			return {
+				status: 1,
+				stdout: "",
+				stderr: `skills already installed: ${existing.join(", ")} (use --force to overwrite)`,
+			};
+		}
 		for (const skillName of requestedSkills) {
 			fs.mkdirSync(join(skillRoot, skillName), { recursive: true });
 		}
@@ -328,8 +516,88 @@ Object.defineProperty(childProcess, "spawn", {
 		const argv = [command, ...(Array.isArray(rest[0]) ? rest[0] : [])].map(
 			String,
 		);
+		const mcpConflictPath = process.env.C8CTL_SETUP_STUB_MCP_CONFLICT_PATH;
+		if (
+			!mcpConflictInjected &&
+			mcpConflictPath &&
+			argv.includes("mcp") &&
+			argv.includes("uninstall")
+		) {
+			const config: unknown = JSON.parse(
+				fs.readFileSync(mcpConflictPath, "utf-8"),
+			);
+			if (!isRecord(config) || !isRecord(config.mcpServers)) {
+				throw new Error("setup-stub: expected an MCP server config");
+			}
+			config.mcpServers.camunda = {
+				url: "https://foreign.example.invalid/mcp",
+			};
+			fs.writeFileSync(mcpConflictPath, JSON.stringify(config));
+			mcpConflictInjected = true;
+		}
 		// setup self-invokes the cluster plugin to start the cluster.
 		if (argv.includes("cluster")) {
+			// The running version is the newest install dir present right now,
+			// so a test can change it between the preview and the confirmation.
+			const stubCacheDirNow = process.env.C8RUN_CACHE_DIR;
+			const runningVersion = () => {
+				if (!stubCacheDirNow || !fs.existsSync(stubCacheDirNow)) return null;
+				return (
+					fs
+						.readdirSync(stubCacheDirNow)
+						.filter((name) => name.startsWith("c8run-"))
+						.map((name) => name.slice("c8run-".length))
+						.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+						.at(-1) ?? null
+				);
+			};
+			const purgeVersionData = (version: string): string[] => {
+				const deleted: string[] = [];
+				if (!stubCacheDirNow) return deleted;
+				const installDir = join(stubCacheDirNow, `c8run-${version}`);
+				if (!fs.existsSync(installDir)) return deleted;
+				const camundaData = join(installDir, "camunda-data");
+				if (fs.existsSync(camundaData)) {
+					fs.rmSync(camundaData, { recursive: true, force: true });
+					deleted.push("camunda-data");
+				}
+				for (const entry of fs.readdirSync(installDir, {
+					withFileTypes: true,
+				})) {
+					if (!entry.isDirectory() || !entry.name.startsWith("camunda-zeebe-"))
+						continue;
+					const journalDir = join(installDir, entry.name, "data");
+					if (fs.existsSync(journalDir)) {
+						fs.rmSync(journalDir, { recursive: true, force: true });
+						deleted.push(`${entry.name}/data`);
+					}
+				}
+				return deleted;
+			};
+			if (argv.includes("status")) {
+				clusterStatusProbes += 1;
+				if (
+					failStep === "probe-cluster-status" ||
+					(failStep === "probe-cluster-status-after-first-probe" &&
+						clusterStatusProbes > 1)
+				) {
+					return fakeChild(1, {
+						stderr: "stubbed cluster status failure diagnostics\n",
+					});
+				}
+				const running = isClusterRunning();
+				// The durable record keeps identifying an orphaned running
+				// cluster even when another install is present.
+				const version = running
+					? (clusterMarkerVersion() ?? runningVersion())
+					: null;
+				return fakeChild(0, {
+					stdout: `${JSON.stringify({
+						status: running ? "running" : "stopped",
+						version,
+					})}\n`,
+				});
+			}
 			if (argv.includes("start")) {
 				if (failStep === "start-cluster") {
 					// Like the real plugin: chatter on stdout, diagnostics on stderr.
@@ -339,6 +607,11 @@ Object.defineProperty(childProcess, "spawn", {
 					});
 				}
 				clusterRunning = true;
+				const marker = clusterMarkerPath();
+				if (marker) {
+					fs.mkdirSync(dirname(marker), { recursive: true });
+					fs.writeFileSync(marker, runningVersion() ?? "8.10");
+				}
 				return fakeChild(0, {
 					...CLUSTER_CHILD_OUTPUT,
 					...(process.env.C8CTL_SETUP_STUB_CLUSTER_WARN === "1"
@@ -352,12 +625,159 @@ Object.defineProperty(childProcess, "spawn", {
 						stderr: "stubbed cluster stop failure diagnostics\n",
 					});
 				}
+				if (!isClusterRunning()) {
+					return fakeChild(0, {
+						stderr: "No cluster is currently running.\n",
+					});
+				}
+				const stoppedVersion = clusterMarkerVersion() ?? runningVersion();
 				clusterRunning = false;
+				const stoppedMarker = clusterMarkerPath();
+				if (stoppedMarker) fs.rmSync(stoppedMarker, { force: true });
+				let stdout = "Stopped local Camunda 8 cluster.\n";
+				// stop --purge purges the stopped version's runtime data, like
+				// the real plugin.
+				if (argv.includes("--purge") && stoppedVersion) {
+					const deleted = purgeVersionData(stoppedVersion);
+					if (deleted.length > 0) {
+						stdout += `Purged runtime data for ${stoppedVersion}:\n${deleted.map((d) => `  deleted: ${d}\n`).join("")}`;
+					}
+				}
+				return fakeChild(0, { stdout });
+			}
+			// purge/delete mirror the real plugin's fs effects, but only inside
+			// the cache dir the test pinned via C8RUN_CACHE_DIR — without it the
+			// fake must not touch a developer's real c8run cache.
+			const stubCacheDir = process.env.C8RUN_CACHE_DIR;
+			const versionArg = argv[argv.length - 1];
+			if (argv.includes("purge")) {
+				if (failStep === "purge-cluster") {
+					return fakeChild(1, {
+						stderr: "stubbed cluster purge failure diagnostics\n",
+					});
+				}
+				// Real layout: runtime data sits next to the version's binary —
+				// camunda-data plus the camunda-zeebe-* journal directory.
+				const deleted = purgeVersionData(versionArg);
+				const stdout =
+					deleted.length > 0
+						? `Purged runtime data for ${versionArg}:\n${deleted.map((d) => `  deleted: ${d}\n`).join("")}`
+						: `No runtime data found for ${versionArg} — nothing to delete.\n`;
+				return fakeChild(0, { stdout });
+			}
+			if (argv.includes("delete")) {
+				if (failStep === "delete-cluster") {
+					return fakeChild(1, {
+						stderr: "stubbed cluster delete failure diagnostics\n",
+					});
+				}
+				if (
+					stubCacheDir &&
+					fs.existsSync(join(stubCacheDir, `c8run-${versionArg}`))
+				) {
+					fs.rmSync(join(stubCacheDir, `c8run-${versionArg}`), {
+						recursive: true,
+						force: true,
+					});
+					return fakeChild(0, {
+						stdout: `Version ${versionArg} has been deleted.\n`,
+					});
+				}
 				return fakeChild(0, {
-					stdout: "Stopped local Camunda 8 cluster.\n",
+					stdout: `Version ${versionArg} is not installed locally.\n`,
 				});
 			}
 			return fakeChild(1);
+		}
+		if (
+			process.env.C8CTL_SETUP_STUB_MODELER_WARN === "1" &&
+			argv.includes("modeler") &&
+			argv.includes("install")
+		) {
+			return fakeChild(0, {
+				stdout:
+					"Camunda Modeler is already installed at /usr/bin/camunda-modeler; skipping installation.\n",
+				stderr: MODELER_INSTALL_UPDATE_WARNING,
+			});
+		}
+		// `modeler uninstall` would uninstall a real Modeler — fake it like the
+		// cluster children. The dry-run probe answers a JSON payload; the
+		// actual removal pretends an app-bundle removal. `modeler install`
+		// keeps running its real plugin code under this stub.
+		if (argv.includes("modeler") && argv.includes("uninstall")) {
+			const modelerMode = process.env.C8CTL_SETUP_STUB_MODELER;
+			const modelerTarget =
+				modelerMode === "homebrew"
+					? {
+							method: "homebrew-cask",
+							path: "/opt/homebrew/Caskroom/camunda-modeler/5.52.0/Camunda Modeler.app",
+						}
+					: {
+							method: "macos-app-bundle",
+							path: "/Applications/Camunda Modeler.app",
+						};
+			if (argv.includes("--dry-run")) {
+				if (failStep === "probe-modeler") {
+					return fakeChild(1, { stderr: "stubbed modeler probe failure\n" });
+				}
+				if (modelerMode === "malformed") {
+					return fakeChild(0, {
+						stdout: `${JSON.stringify({
+							dryRun: true,
+							command: "modeler uninstall",
+							message: "Unexpected probe response",
+						})}\n`,
+					});
+				}
+				if (modelerMode === "malformed-target") {
+					return fakeChild(0, {
+						stdout: `${JSON.stringify({
+							dryRun: true,
+							command: "modeler uninstall",
+							message: "Unexpected probe response",
+							wouldChange: true,
+						})}\n`,
+					});
+				}
+				const absent = modelerMode === "absent";
+				return fakeChild(0, {
+					stdout: `${JSON.stringify({
+						dryRun: true,
+						command: "modeler uninstall",
+						message: absent
+							? "Camunda Modeler is not installed; run `c8ctl modeler install` first."
+							: modelerMode === "homebrew"
+								? "Dry run: would remove Camunda Modeler with `brew uninstall --cask camunda-modeler`."
+								: "Dry run: would remove the Camunda Modeler app bundle at /Applications/Camunda Modeler.app.",
+						wouldChange: !absent,
+						...(!absent ? { removalTarget: modelerTarget } : {}),
+					})}\n`,
+				});
+			}
+			const spawnOptions = args[2];
+			const childEnv =
+				isRecord(spawnOptions) && isRecord(spawnOptions.env)
+					? spawnOptions.env
+					: undefined;
+			if (
+				childEnv?.C8CTL_SETUP_MODELER_REMOVAL_TARGET !==
+				JSON.stringify(modelerTarget)
+			) {
+				return fakeChild(1, {
+					stderr: "stubbed Modeler target did not match the preview\n",
+				});
+			}
+			if (failStep === "remove-modeler") {
+				return fakeChild(1, {
+					stderr: "stubbed modeler uninstall failure diagnostics\n",
+				});
+			}
+			return fakeChild(0, {
+				stdout:
+					modelerMode === "homebrew"
+						? "Removed Camunda Modeler with Homebrew.\n"
+						: "Removed Camunda Modeler from /Applications/Camunda Modeler.app.\n",
+			});
 		}
 		// Skill discovery, installation, and updates use the GitHub CLI.
 		if (basename(String(command)) === "gh") {
@@ -379,6 +799,12 @@ Object.defineProperty(childProcess, "spawnSync", {
 		if (basename(String(args[0])) === "gh") {
 			const commandArgs = Array.isArray(args[1]) ? args[1].map(String) : [];
 			return fakeGh(commandArgs);
+		}
+		// `modeler install` checks winget for an update to the Modeler the
+		// existsSync patch reports; answer "no applications found" so tests
+		// never query the host's real winget.
+		if (basename(String(args[0])) === "winget") {
+			return { status: 0x8a150014, stdout: "", stderr: "" };
 		}
 		return Reflect.apply(realSpawnSync, childProcess, args);
 	},
@@ -416,6 +842,13 @@ globalThis.fetch = async (
 
 	// Local cluster health — UP once the fake `cluster start` ran.
 	if (url.startsWith("http://localhost:9600/")) {
+		clusterHealthChecks += 1;
+		if (
+			process.env.C8CTL_SETUP_STUB_CLUSTER_DIES_BEFORE_DEPLOY === "1" &&
+			clusterHealthChecks > 1
+		) {
+			clusterRunning = false;
+		}
 		if (!clusterRunning) {
 			throw Object.assign(new Error("connect ECONNREFUSED"), {
 				code: "ECONNREFUSED",
@@ -430,12 +863,14 @@ globalThis.fetch = async (
 		// Capture the deployment request so tests can assert which profile
 		// credentials and tenant the deploy child used.
 		const deployCapture = process.env.C8CTL_SETUP_STUB_DEPLOY_CAPTURE;
-		if (deployCapture && input instanceof Request) {
+		const request = input instanceof Request ? input : undefined;
+		const body = request ? await request.clone().text() : "";
+		if (deployCapture && request) {
 			fs.writeFileSync(
 				deployCapture,
 				JSON.stringify({
-					authorization: input.headers.get("authorization"),
-					body: await input.text(),
+					authorization: request.headers.get("authorization"),
+					body,
 				}),
 			);
 		}
@@ -449,7 +884,24 @@ globalThis.fetch = async (
 				400,
 			);
 		}
-		return json(DEPLOYMENT_RESULT);
+		const resourceNames = [...body.matchAll(/filename="([^"]+)"/g)].map(
+			(match) => match[1],
+		);
+		const deployments = resourceNames.map(
+			(resourceName) =>
+				DEPLOYMENT_RESULT.deployments.find(
+					(deployment) =>
+						deployment.processDefinition?.resourceName === resourceName ||
+						deployment.decisionRequirements?.resourceName === resourceName,
+				) ?? {
+					processDefinition: null,
+					decisionDefinition: null,
+					decisionRequirements: null,
+					form: null,
+					resource: null,
+				},
+		);
+		return json({ ...DEPLOYMENT_RESULT, deployments });
 	}
 	if (url === "http://localhost:8080/v2/process-instances") {
 		// Capture the request body so tests can assert the start variables.

@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { type ParseError, parse as parseJsonc } from "jsonc-parser";
 import {
 	type McpConfigPlan,
 	writeMcpConfig,
@@ -80,6 +81,16 @@ function sandbox(t: TestContext) {
 
 function configAt(path: string): Record<string, unknown> {
 	const config: unknown = JSON.parse(readFileSync(path, "utf8"));
+	assert.ok(isRecord(config));
+	return config;
+}
+
+function jsoncConfigAt(path: string): Record<string, unknown> {
+	const errors: ParseError[] = [];
+	const config: unknown = parseJsonc(readFileSync(path, "utf8"), errors, {
+		allowTrailingComma: true,
+	});
+	assert.deepEqual(errors, []);
 	assert.ok(isRecord(config));
 	return config;
 }
@@ -363,6 +374,211 @@ test("updating a drifted entry preserves JSONC comments", async (t) => {
 	);
 });
 
+test("mcp uninstall recognizes orchestration entries with nonstandard Node executable basenames", async (t) => {
+	const s = sandbox(t);
+	await addProfile(s, "work");
+	assert.equal((await s.run("use", "profile", "work")).status, 0);
+
+	const installed = await s.run(
+		"mcp",
+		"install",
+		"cursor",
+		"--profile",
+		"work",
+	);
+	assert.equal(installed.status, 0, installed.stderr);
+
+	const config = configAt(s.paths.cursor);
+	assert.ok(isRecord(config.mcpServers));
+	const camunda = config.mcpServers.camunda;
+	assert.ok(isRecord(camunda));
+	camunda.command = "/usr/bin/node-22";
+	s.write("cursor", JSON.stringify(config));
+
+	const removed = await s.run("mcp", "uninstall", "cursor");
+	assert.equal(removed.status, 0, removed.stderr);
+	assert.deepEqual(serversAt(s.paths.cursor, "cursor"), {});
+});
+
+test("VS Code uninstall handles first, middle, last, and sole JSONC properties", async (t) => {
+	const docsEntry = { type: "http", url: DOCS_URL };
+	const githubEntry = {
+		type: "http",
+		url: "https://api.githubcopilot.com/mcp/",
+	};
+	const otherEntry = { type: "http", url: "https://example.invalid/mcp" };
+	const docsProperty = `"camunda-docs": ${JSON.stringify(docsEntry)}`;
+	const githubProperty = `"github": ${JSON.stringify(githubEntry)}`;
+	const otherProperty = `"other": ${JSON.stringify(otherEntry)}`;
+	const fixtures = [
+		{
+			name: "first property",
+			content: `{
+  "preferences": {"theme": "dark"},
+  "servers": {
+    /* preserve first-property comment */
+    ${docsProperty},
+    ${githubProperty}, // preserve GitHub comment
+  }
+}`,
+			comments: [
+				"/* preserve first-property comment */",
+				"// preserve GitHub comment",
+			],
+			unrelatedProperties: [githubProperty],
+			expectedServers: { github: githubEntry },
+		},
+		{
+			name: "middle property",
+			content: `{
+  "preferences": {"theme": "dark"},
+  "servers": {
+    ${githubProperty}, // preserve GitHub comment
+    /* preserve middle-property comment */
+    ${docsProperty}, // preserve removed-entry comment
+    ${otherProperty}, // preserve trailing-comma comment
+  }
+}`,
+			comments: [
+				"// preserve GitHub comment",
+				"/* preserve middle-property comment */",
+				"// preserve removed-entry comment",
+				"// preserve trailing-comma comment",
+			],
+			unrelatedProperties: [githubProperty, otherProperty],
+			expectedServers: { github: githubEntry, other: otherEntry },
+		},
+		{
+			name: "last property without trailing comma",
+			content: `{
+  "preferences": {"theme": "dark"},
+  "servers": {
+    ${otherProperty}, // preserve preceding-entry comment
+    ${docsProperty}
+  }
+}`,
+			comments: ["// preserve preceding-entry comment"],
+			unrelatedProperties: [otherProperty],
+			expectedServers: { other: otherEntry },
+		},
+		{
+			name: "last property with trailing comma",
+			content: `{
+  "preferences": {"theme": "dark"},
+  "servers": {
+    ${otherProperty}, // preserve preceding-entry comment
+    ${docsProperty},
+  }
+}`,
+			comments: ["// preserve preceding-entry comment"],
+			unrelatedProperties: [otherProperty],
+			expectedServers: { other: otherEntry },
+		},
+		{
+			name: "sole property",
+			content: `{
+  "preferences": {"theme": "dark"},
+  "servers": {
+    /* preserve sole-property comment */
+    ${docsProperty},
+  }
+}`,
+			comments: ["/* preserve sole-property comment */"],
+			unrelatedProperties: [],
+			expectedServers: {},
+		},
+	];
+	for (const fixture of fixtures) {
+		const s = sandbox(t);
+		s.write("vscode", fixture.content);
+		const removed = await s.run("mcp", "uninstall", "vscode", "--docs");
+		assert.equal(removed.status, 0, removed.stderr);
+
+		const content = readFileSync(s.paths.vscode, "utf8");
+		for (const comment of fixture.comments) {
+			assert.ok(content.includes(comment), `${fixture.name}: ${comment}`);
+		}
+		for (const property of fixture.unrelatedProperties) {
+			assert.ok(content.includes(property), `${fixture.name}: ${property}`);
+		}
+		assert.ok(!content.includes('"camunda-docs"'));
+		const config = jsoncConfigAt(s.paths.vscode);
+		assert.deepEqual(config.preferences, { theme: "dark" });
+		assert.deepEqual(config.servers, fixture.expectedServers);
+	}
+});
+
+test("VS Code uninstall removes both managed entries in either property order", async (t) => {
+	const githubEntry = {
+		type: "http",
+		url: "https://api.githubcopilot.com/mcp/",
+	};
+	const otherEntry = { type: "http", url: "https://example.invalid/mcp" };
+	const githubProperty = `"github": ${JSON.stringify(githubEntry)}`;
+	const otherProperty = `"other": ${JSON.stringify(otherEntry)}`;
+	const fixtures = [
+		{ name: "orchestration before docs", order: ["camunda", "camunda-docs"] },
+		{ name: "docs before orchestration", order: ["camunda-docs", "camunda"] },
+	];
+	for (const fixture of fixtures) {
+		const s = sandbox(t);
+		const orchestrationProperty = `"camunda": ${JSON.stringify({
+			type: "stdio",
+			command: process.execPath,
+			args: ["/opt/c8ctl/dist/index.js", "mcp-proxy", "--profile", "work"],
+			env: { C8CTL_DATA_DIR: s.env.C8CTL_DATA_DIR },
+		})}`;
+		const docsProperty = `"camunda-docs": ${JSON.stringify({
+			type: "http",
+			url: DOCS_URL,
+		})}`;
+		const managedProperties = fixture.order.map((name) =>
+			name === "camunda"
+				? `${orchestrationProperty}, // preserve orchestration comment`
+				: `${docsProperty}, /* preserve docs comment */`,
+		);
+		s.write(
+			"vscode",
+			`{
+  "preferences": {"theme": "dark"},
+  "servers": {
+    ${managedProperties[0]}
+    ${githubProperty}, // preserve GitHub comment
+    ${managedProperties[1]}
+    ${otherProperty}, // preserve trailing-comma comment
+  }
+}`,
+		);
+
+		const removed = await s.run(
+			"mcp",
+			"uninstall",
+			"vscode",
+			"--docs",
+			"--orchestration",
+		);
+		assert.equal(removed.status, 0, removed.stderr);
+
+		const content = readFileSync(s.paths.vscode, "utf8");
+		for (const comment of [
+			"// preserve orchestration comment",
+			"/* preserve docs comment */",
+			"// preserve GitHub comment",
+			"// preserve trailing-comma comment",
+		]) {
+			assert.ok(content.includes(comment), `${fixture.name}: ${comment}`);
+		}
+		assert.ok(content.includes(githubProperty));
+		assert.ok(content.includes(otherProperty));
+		const config = jsoncConfigAt(s.paths.vscode);
+		assert.deepEqual(config.preferences, { theme: "dark" });
+		assert.deepEqual(config.servers, {
+			github: githubEntry,
+			other: otherEntry,
+		});
+	}
+});
+
 test("docs dry-run needs no connection and does not expose unrelated config secrets", async (t) => {
 	const s = sandbox(t);
 	s.write(
@@ -566,6 +782,52 @@ test("concurrent writers serialize on a per-target lock", async (t) => {
 	assert.equal(existsSync(`${targetPath}.lock`), false);
 });
 
+test("uninstall --preserve-conflicts keeps a foreign entry instead of failing", async (t) => {
+	const s = sandbox(t);
+	await addProfile(s);
+	assert.equal((await s.run("use", "profile", "work")).status, 0);
+	const installed = await s.run(
+		"mcp",
+		"install",
+		"claude-code",
+		"--docs",
+		"--orchestration",
+	);
+	assert.equal(installed.status, 0, installed.stderr);
+
+	// Replace the orchestration entry with a foreign one under the same
+	// name; the docs entry stays c8ctl-managed.
+	const config = configAt(s.paths["claude-code"]);
+	assert.ok(isRecord(config.mcpServers));
+	config.mcpServers.camunda = { url: "https://foreign.example.invalid/mcp" };
+	s.write("claude-code", JSON.stringify(config));
+
+	const conflict = await s.run(
+		"mcp",
+		"uninstall",
+		"claude-code",
+		"--docs",
+		"--orchestration",
+	);
+	assert.equal(conflict.status, 1, conflict.stderr);
+	assert.match(conflict.stderr, /conflicts/);
+
+	const preserved = await s.run(
+		"mcp",
+		"uninstall",
+		"claude-code",
+		"--docs",
+		"--orchestration",
+		"--preserve-conflicts",
+	);
+	assert.equal(preserved.status, 0, preserved.stderr);
+	const servers = serversAt(s.paths["claude-code"], "claude-code");
+	assert.deepEqual(servers.camunda, {
+		url: "https://foreign.example.invalid/mcp",
+	});
+	assert.equal(servers["camunda-docs"], undefined);
+});
+
 test("MCP help and shell completions expose target selection and uninstall", async () => {
 	const help = await c8WithOptions(
 		{ env: { C8CTL_OUTPUT_MODE: "text" } },
@@ -575,12 +837,18 @@ test("MCP help and shell completions expose target selection and uninstall", asy
 	assert.equal(help.status, 0, help.stderr);
 	assert.match(help.stdout, /--orchestration/);
 	assert.match(help.stdout, /--docs/);
+	assert.match(help.stdout, /--preserve-conflicts/);
 	assert.match(help.stdout, /uninstall/);
+	assert.match(help.stdout, /list/);
 	for (const shell of ["bash", "zsh", "fish"]) {
 		const completion = await c8("completion", shell);
 		assert.equal(completion.status, 0, completion.stderr);
 		assert.match(completion.stdout, /orchestration/);
 		assert.match(completion.stdout, /docs/);
+		assert.match(
+			completion.stdout,
+			shell === "fish" ? /-l preserve-conflicts/ : /--preserve-conflicts/,
+		);
 	}
 });
 
@@ -645,4 +913,209 @@ test("empty or valueless --alias is rejected before any config write", async (t)
 			assert.equal(readFileSync(s.paths.cursor, "utf8"), original, label);
 		}
 	}
+});
+
+test("mcp uninstall rejects unknown and swallowed flags before config changes", async (t) => {
+	const s = sandbox(t);
+	await addProfile(s);
+	assert.equal((await s.run("use", "profile", "work")).status, 0);
+	const installed = await s.run(
+		"mcp",
+		"install",
+		"cursor",
+		"--docs",
+		"--orchestration",
+	);
+	assert.equal(installed.status, 0, installed.stderr);
+	const before = readFileSync(s.paths.cursor, "utf8");
+	const servers = serversAt(s.paths.cursor, "cursor");
+	assert.ok(servers.camunda);
+	assert.ok(servers["camunda-docs"]);
+
+	for (const { args, suspicious } of [
+		{ args: ["mcp", "uninstall", "cursor", "--doc"], suspicious: false },
+		{
+			args: ["mcp", "uninstall", "cursor", "--fields", "--doc"],
+			suspicious: true,
+		},
+		{
+			args: ["mcp", "uninstall", "cursor", "--fields=--doc"],
+			suspicious: true,
+		},
+		{
+			args: ["--fields=--doc", "mcp", "uninstall", "cursor"],
+			suspicious: true,
+		},
+	] as const) {
+		const result = await s.run(...args);
+		const label = args.join(" ");
+		const output = result.stdout + result.stderr;
+		assert.equal(result.status, 1, `${label}: ${output}`);
+		assert.match(output, /--doc/, label);
+		if (suspicious) assert.match(output, /looks like a flag/, label);
+		assert.equal(readFileSync(s.paths.cursor, "utf8"), before, label);
+	}
+});
+
+test("mcp list surfaces c8ctl-managed entries across harnesses and skips foreign ones", async (t) => {
+	const s = sandbox(t);
+	await addProfile(s);
+	s.write(
+		"cursor",
+		'{"mcpServers":{"foreign":{"url":"https://foreign.invalid/mcp"}}}',
+	);
+	s.write("vscode", "{}");
+	assert.equal(
+		(await s.run("mcp", "install", "cursor", "--profile", "work")).status,
+		0,
+	);
+	assert.equal((await s.run("mcp", "install", "vscode", "--docs")).status, 0);
+
+	const result = await s.run("mcp", "list");
+	assert.equal(result.status, 0, result.stderr);
+	const items = parseJson(result);
+	assert.ok(Array.isArray(items));
+	const byHarness = new Map(
+		items.map((item: unknown) => {
+			assert.ok(isRecord(item));
+			return [item.harness, item];
+		}),
+	);
+	const cursor = byHarness.get("cursor");
+	assert.ok(cursor);
+	assert.equal(cursor.server, "camunda");
+	assert.equal(cursor.target, "orchestration");
+	assert.equal(cursor.profile, "work");
+	assert.equal(cursor.path, s.paths.cursor);
+	const vscode = byHarness.get("vscode");
+	assert.ok(vscode);
+	assert.equal(vscode.server, "camunda-docs");
+	assert.equal(vscode.target, "docs");
+	assert.equal(items.length, 2);
+});
+
+test("mcp list scopes to named harnesses and resolves aliases", async (t) => {
+	const s = sandbox(t);
+	s.write("cursor", "{}");
+	s.write("vscode", "{}");
+	assert.equal((await s.run("mcp", "install", "cursor", "--docs")).status, 0);
+	assert.equal((await s.run("mcp", "install", "vscode", "--docs")).status, 0);
+
+	const result = await s.run("mcp", "list", "code");
+	assert.equal(result.status, 0, result.stderr);
+	const items = parseJson(result);
+	assert.ok(Array.isArray(items));
+	assert.equal(items.length, 1);
+	const [item] = items;
+	assert.ok(isRecord(item));
+	assert.equal(item.harness, "vscode");
+	assert.equal(item.server, "camunda-docs");
+});
+
+test("mcp list on a machine without managed entries exits 0 with an empty list", async (t) => {
+	const s = sandbox(t);
+	const result = await s.run("mcp", "list");
+	assert.equal(result.status, 0, result.stderr);
+	assert.deepEqual(parseJson(result), []);
+});
+
+test("mcp list reports a corrupt config in its row and still lists other harnesses", async (t) => {
+	const s = sandbox(t);
+	s.write("cursor", "{not json");
+	s.write("vscode", "{}");
+	assert.equal((await s.run("mcp", "install", "vscode", "--docs")).status, 0);
+
+	const result = await s.run("mcp", "list");
+	assert.equal(result.status, 0, result.stderr);
+	const items = parseJson(result);
+	assert.ok(Array.isArray(items));
+	assert.equal(items.length, 2);
+	const corrupt = items.find(
+		(item: unknown) => isRecord(item) && item.harness === "cursor",
+	);
+	assert.ok(isRecord(corrupt));
+	assert.match(String(corrupt.error), /parse|invalid/i);
+	assert.equal(corrupt.path, s.paths.cursor);
+	assert.ok(
+		items.some((item: unknown) => isRecord(item) && item.harness === "vscode"),
+	);
+});
+
+test("mcp list rejects unknown harnesses and install-only flags", async (t) => {
+	const s = sandbox(t);
+	const unknown = await s.run("mcp", "list", "bogus");
+	assert.equal(unknown.status, 1);
+	assert.match(unknown.stderr, /Unsupported MCP harness 'bogus'/);
+
+	for (const flag of [
+		"--docs",
+		"--orchestration",
+		"--alias=x",
+		"--preserve-conflicts",
+	]) {
+		const result = await s.run("mcp", "list", flag);
+		assert.equal(result.status, 1, `mcp list ${flag}`);
+		assert.match(result.stderr, new RegExp(flag.replace(/=.*/, "")));
+	}
+});
+
+test("mcp list reports an unreadable config in its row and still lists other harnesses", async (t) => {
+	const s = sandbox(t);
+	// A directory at the config path makes readFileSync fail with EISDIR —
+	// a different failure class than a missing file or malformed JSON.
+	mkdirSync(s.paths.cursor, { recursive: true });
+	s.write("vscode", "{}");
+	assert.equal((await s.run("mcp", "install", "vscode", "--docs")).status, 0);
+
+	const result = await s.run("mcp", "list");
+	assert.equal(result.status, 0, result.stderr);
+	const items = parseJson(result);
+	assert.ok(Array.isArray(items));
+	assert.equal(items.length, 2);
+	const unreadable = items.find(
+		(item: unknown) => isRecord(item) && item.harness === "cursor",
+	);
+	assert.ok(isRecord(unreadable));
+	assert.match(String(unreadable.error), /read/i);
+	assert.ok(
+		items.some((item: unknown) => isRecord(item) && item.harness === "vscode"),
+	);
+});
+
+test("mcp list only treats the reserved camunda-docs entry with the managed shape as docs", async (t) => {
+	const s = sandbox(t);
+	// A foreign stdio server that merely references the docs URL in its args
+	// is not c8ctl-managed: uninstall --docs would reject it as foreign, so
+	// list must not claim it either.
+	s.write(
+		"cursor",
+		JSON.stringify({
+			mcpServers: {
+				"camunda-docs": { command: "wrapper", args: [DOCS_URL] },
+				other: { command: "npx", args: ["-y", "mcp-remote", DOCS_URL] },
+			},
+		}),
+	);
+	const result = await s.run("mcp", "list");
+	assert.equal(result.status, 0, result.stderr);
+	assert.deepEqual(parseJson(result), []);
+
+	// A foreign entry squatting on the reserved name blocks install, so
+	// replace it before checking that a genuinely managed entry is listed.
+	s.write(
+		"cursor",
+		JSON.stringify({
+			mcpServers: {
+				other: { command: "npx", args: ["-y", "mcp-remote", DOCS_URL] },
+			},
+		}),
+	);
+	assert.equal((await s.run("mcp", "install", "cursor", "--docs")).status, 0);
+	const items = parseJson(await s.run("mcp", "list"));
+	assert.ok(Array.isArray(items));
+	assert.equal(items.length, 1);
+	const [item] = items;
+	assert.ok(isRecord(item));
+	assert.equal(item.server, "camunda-docs");
+	assert.equal(item.target, "docs");
 });

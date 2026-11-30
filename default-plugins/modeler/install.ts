@@ -38,6 +38,12 @@ export interface ModelerInstallContext {
 	isDryRun: boolean;
 	logger: Logger;
 	quiet: boolean;
+	expectedRemovalTarget?: ModelerRemovalTarget;
+}
+
+export interface ModelerRemovalTarget {
+	readonly method: string;
+	readonly path: string;
 }
 
 /**
@@ -260,25 +266,34 @@ function releaseLinuxLifecycleLock(): void {
 
 /**
  * Run `body` while the Linux lifecycle lock is held. Signal handlers
- * release the lock because the download interrupt handlers re-raise the
- * signal against the process itself, so this function's `finally` never
- * runs on the interrupt path. The once-listeners are consumed by the
- * first signal, so the re-raise still kills the process by default.
+ * release the lock and remember the first signal. Synchronous `spawnSync`
+ * work defers signal delivery until the body returns, so keep the listeners
+ * through a poll phase before removing them and re-raising the signal.
  */
 async function withLinuxLifecycleLock(
 	ctx: ModelerInstallContext,
 	body: () => ModelerInstallResult | Promise<ModelerInstallResult>,
 ): Promise<ModelerInstallResult> {
 	acquireLinuxLifecycleLock(ctx.logger);
-	const onSignal = (): void => releaseLinuxLifecycleLock();
-	process.once("SIGINT", onSignal);
-	process.once("SIGTERM", onSignal);
+	let interruptedSignal: NodeJS.Signals | undefined;
+	const onSignal = (signal: NodeJS.Signals): void => {
+		interruptedSignal ??= signal;
+		releaseLinuxLifecycleLock();
+	};
+	const onSigint = (): void => onSignal("SIGINT");
+	const onSigterm = (): void => onSignal("SIGTERM");
+	process.once("SIGINT", onSigint);
+	process.once("SIGTERM", onSigterm);
 	try {
 		return await body();
 	} finally {
-		process.off("SIGINT", onSignal);
-		process.off("SIGTERM", onSignal);
+		await new Promise<void>((resolve) =>
+			setImmediate(() => setImmediate(resolve)),
+		);
+		process.off("SIGINT", onSigint);
+		process.off("SIGTERM", onSigterm);
 		releaseLinuxLifecycleLock();
+		if (interruptedSignal) process.kill(process.pid, interruptedSignal);
 	}
 }
 
@@ -338,28 +353,6 @@ function runCommand(
 			`${failureMessage} (exit code ${formatExitCode(result.status)}).${details}`,
 		);
 	}
-}
-
-function runCommandCapture(
-	command: string,
-	args: string[],
-	failureMessage: string,
-): string {
-	const result = spawnSync(command, args, {
-		encoding: "utf8",
-		stdio: ["ignore", "pipe", "pipe"],
-	});
-	const diagnostics = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
-	const details = diagnostics ? `\n${diagnostics}` : "";
-	if (result.error) {
-		throw new Error(`${failureMessage}: ${result.error.message}${details}`);
-	}
-	if (result.status !== 0) {
-		throw new Error(
-			`${failureMessage} (exit code ${formatExitCode(result.status)}).${details}`,
-		);
-	}
-	return result.stdout ?? "";
 }
 
 function registerWithLaunchServices(appPath: string, logger: Logger): void {
@@ -499,6 +492,47 @@ async function fetchReleaseIndex(signal: AbortSignal): Promise<string> {
 			`Could not read Camunda Modeler releases: ${errorMessage(error)}`,
 		);
 	}
+}
+
+/**
+ * Warn when an existing installation has an update available, so a skipped
+ * install does not silently keep an outdated Modeler. Advisory only: the
+ * installation works either way, so a failed check never fails the install.
+ */
+async function warnIfUpdateAvailable(
+	logger: Logger,
+	findUpdate: () => string | undefined | Promise<string | undefined>,
+): Promise<void> {
+	try {
+		const update = await findUpdate();
+		if (update) {
+			logger.warn(`${update} Run \`c8ctl modeler update\` to update it.`);
+		}
+	} catch (error) {
+		logger.debug(
+			`Could not check for a newer Camunda Modeler: ${errorMessage(error)}`,
+		);
+	}
+}
+
+/** Describes the newer stable release, if `installedVersion` is behind it. */
+async function newerReleaseThan(
+	installedVersion: string,
+): Promise<string | undefined> {
+	const interrupts = registerDownloadInterrupts("Modeler update check");
+	let latestVersion: string;
+	try {
+		latestVersion = latestStableModelerVersion(
+			await fetchReleaseIndex(
+				AbortSignal.any([interrupts.signal, AbortSignal.timeout(10_000)]),
+			),
+		);
+	} finally {
+		interrupts.cleanup();
+	}
+	return isNewerModelerVersion(latestVersion, installedVersion)
+		? `Camunda Modeler ${installedVersion} is installed, but ${latestVersion} is available.`
+		: undefined;
 }
 
 async function downloadArchive({
@@ -822,16 +856,24 @@ function registerWithWindows(executable: string, logger: Logger): void {
 	}
 }
 
-function installOnWindows({
+const WINGET_UPDATE_NOTICE =
+	"A newer Camunda Modeler is available with winget.";
+
+async function installOnWindows({
 	isDryRun,
 	logger,
 	quiet,
-}: ModelerInstallContext): ModelerInstallResult {
+}: ModelerInstallContext): Promise<ModelerInstallResult> {
 	const localAppData =
 		process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local");
 	const installDir = join(localAppData, "Programs", "Camunda Modeler");
 	const executable = join(installDir, WINDOWS_EXECUTABLE);
 	if (existsSync(executable)) {
+		// `modeler update` only updates winget installations, so only those
+		// are checked.
+		await warnIfUpdateAvailable(logger, () =>
+			wingetUpgradeAvailable() ? WINGET_UPDATE_NOTICE : undefined,
+		);
 		return {
 			kind: "info",
 			message: `Camunda Modeler is already installed at ${installDir}; skipping installation.`,
@@ -854,6 +896,9 @@ function installOnWindows({
 				description: "the winget Modeler package",
 			})
 		) {
+			await warnIfUpdateAvailable(logger, () =>
+				wingetUpgradeAvailable() ? WINGET_UPDATE_NOTICE : undefined,
+			);
 			return {
 				kind: "info",
 				message:
@@ -1014,6 +1059,13 @@ async function installOnLinux({
 }: ModelerInstallContext): Promise<ModelerInstallResult> {
 	const installedPath = findOnPath(LINUX_EXECUTABLE);
 	if (installedPath) {
+		// `modeler update` only updates installations c8ctl manages.
+		const managed = findManagedLinuxModeler();
+		if (managed) {
+			await warnIfUpdateAvailable(logger, () =>
+				newerReleaseThan(managed.version),
+			);
+		}
 		return {
 			kind: "info",
 			message: `Camunda Modeler is already installed at ${installedPath}; skipping installation.`,
@@ -1124,6 +1176,14 @@ export async function installDesktopModeler(
 
 	const installedPath = findInstalledModeler();
 	if (installedPath) {
+		await warnIfUpdateAvailable(ctx.logger, async () => {
+			// Homebrew moves cask apps into the app folders, so ask Homebrew
+			// whether it owns the bundle rather than inferring it from the path.
+			if (hasPackageManager("brew", "Homebrew") && homebrewModelerInstalled()) {
+				return homebrewModelerOutdated() ? HOMEBREW_UPDATE_NOTICE : undefined;
+			}
+			return newerReleaseThan(readMacModelerVersion(installedPath));
+		});
 		return {
 			kind: "info",
 			message: `Camunda Modeler is already installed at ${installedPath}; skipping installation.`,
@@ -1131,14 +1191,10 @@ export async function installDesktopModeler(
 	}
 
 	if (hasPackageManager("brew", "Homebrew")) {
-		if (
-			isInstalledWith({
-				command: "brew",
-				args: ["list", "--cask", "--versions", "camunda-modeler"],
-				notInstalledStatus: 1,
-				description: "the Homebrew Modeler cask",
-			})
-		) {
+		if (homebrewModelerInstalled()) {
+			await warnIfUpdateAvailable(ctx.logger, () =>
+				homebrewModelerOutdated() ? HOMEBREW_UPDATE_NOTICE : undefined,
+			);
 			return {
 				kind: "info",
 				message:
@@ -1213,13 +1269,39 @@ function noModelerInstalled(): ModelerInstallResult {
 	};
 }
 
+function verifyExpectedRemovalTarget(
+	ctx: ModelerInstallContext,
+	target: ModelerRemovalTarget | undefined,
+): void {
+	const expected = ctx.expectedRemovalTarget;
+	if (
+		expected !== undefined &&
+		(target === undefined ||
+			target.method !== expected.method ||
+			target.path !== expected.path)
+	) {
+		throw new Error(
+			"Camunda Modeler installation changed after the setup preview; refusing to remove a different target. Run `c8ctl setup --remove` again to review the current installation.",
+		);
+	}
+}
+
 function dryRunResult(
-	command: "modeler update" | "modeler remove",
+	command: "modeler update" | "modeler uninstall",
 	message: string,
+	removalTarget?: ModelerRemovalTarget,
 ): ModelerInstallResult {
 	return {
 		kind: "dryRun",
-		info: { dryRun: true, command, message },
+		// `wouldChange` lets automation (c8ctl setup --remove) tell a real
+		// preview apart from a normalized "nothing to do" info result.
+		info: {
+			dryRun: true,
+			command,
+			message,
+			wouldChange: true,
+			...(removalTarget === undefined ? {} : { removalTarget }),
+		},
 	};
 }
 
@@ -1232,15 +1314,44 @@ function homebrewModelerInstalled(): boolean {
 	});
 }
 
+const HOMEBREW_UPDATE_NOTICE =
+	"A newer Camunda Modeler is available with Homebrew.";
+
+/**
+ * Whether Homebrew has a newer Modeler cask. `brew outdated` exits with 1
+ * when a named cask is outdated, so that status is a result, not a failure.
+ */
+function homebrewModelerOutdated(): boolean {
+	const failureMessage = "Could not check Homebrew for Camunda Modeler updates";
+	const result = spawnSync(
+		"brew",
+		["outdated", "--cask", "--quiet", "camunda-modeler"],
+		{ encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+	);
+	const stdout = (result.stdout ?? "").trim();
+	const diagnostics = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
+	const details = diagnostics ? `\n${diagnostics}` : "";
+	if (result.error) {
+		throw new Error(`${failureMessage}: ${result.error.message}${details}`);
+	}
+	if (result.status === 0 && stdout === "") return false;
+	if (
+		(result.status === 0 || result.status === 1) &&
+		stdout
+			.split(/\r?\n/)
+			.some((line) => /(^|\/)camunda-modeler$/.test(line.trim()))
+	) {
+		return true;
+	}
+	throw new Error(
+		`${failureMessage} (exit code ${formatExitCode(result.status)}).${details}`,
+	);
+}
+
 function updateHomebrewModeler(
 	ctx: ModelerInstallContext,
 ): ModelerInstallResult {
-	const outdated = runCommandCapture(
-		"brew",
-		["outdated", "--cask", "--quiet", "camunda-modeler"],
-		"Could not check Homebrew for Camunda Modeler updates",
-	).trim();
-	if (!outdated) {
+	if (!homebrewModelerOutdated()) {
 		return {
 			kind: "info",
 			message: "Camunda Modeler is already up to date with Homebrew.",
@@ -1551,6 +1662,7 @@ function removeWindowsModeler(
 				`winget is not available, so c8ctl cannot safely remove the Modeler installation at ${installDir}.`,
 			);
 		}
+		verifyExpectedRemovalTarget(ctx, undefined);
 		return noModelerInstalled();
 	}
 	if (
@@ -1566,12 +1678,16 @@ function removeWindowsModeler(
 				`Camunda Modeler at ${installDir} is not installed with winget; refusing to remove it.`,
 			);
 		}
+		verifyExpectedRemovalTarget(ctx, undefined);
 		return noModelerInstalled();
 	}
+	const removalTarget = { method: "winget-package", path: installDir };
+	verifyExpectedRemovalTarget(ctx, removalTarget);
 	if (ctx.isDryRun) {
 		return dryRunResult(
-			"modeler remove",
+			"modeler uninstall",
 			"Dry run: would remove Camunda Modeler with `winget uninstall --id Camunda.Modeler --exact --source winget`.",
+			removalTarget,
 		);
 	}
 
@@ -1658,7 +1774,7 @@ async function updateLinuxModeler(
 	// must not pass the up-to-date check below as if it were working.
 	if (!existsSync(join(installation.installDir, LINUX_EXECUTABLE))) {
 		throw new Error(
-			`Camunda Modeler ${installation.version} is only partially installed: ${join(installation.installDir, LINUX_EXECUTABLE)} is missing. Run \`c8ctl modeler remove\` to clean up, then \`c8ctl modeler install\` to install it again.`,
+			`Camunda Modeler ${installation.version} is only partially installed: ${join(installation.installDir, LINUX_EXECUTABLE)} is missing. Run \`c8ctl modeler uninstall\` to clean up, then \`c8ctl modeler install\` to install it again.`,
 		);
 	}
 
@@ -1822,11 +1938,20 @@ async function updateLinuxModeler(
 
 function removeLinuxModeler(ctx: ModelerInstallContext): ModelerInstallResult {
 	const installation = linuxModelerForAction("remove");
-	if (!installation) return noModelerInstalled();
+	if (!installation) {
+		verifyExpectedRemovalTarget(ctx, undefined);
+		return noModelerInstalled();
+	}
+	const removalTarget = {
+		method: "linux-managed-install",
+		path: installation.installDir,
+	};
+	verifyExpectedRemovalTarget(ctx, removalTarget);
 	if (ctx.isDryRun) {
 		return dryRunResult(
-			"modeler remove",
+			"modeler uninstall",
 			`Dry run: would remove Camunda Modeler ${installation.version} from ${installation.installDir} and unregister its file types.`,
+			removalTarget,
 		);
 	}
 
@@ -1867,21 +1992,35 @@ async function removeMacModeler(
 	ctx: ModelerInstallContext,
 ): Promise<ModelerInstallResult> {
 	if (hasPackageManager("brew", "Homebrew") && homebrewModelerInstalled()) {
-		if (ctx.isDryRun) {
-			return dryRunResult(
-				"modeler remove",
-				"Dry run: would remove Camunda Modeler with `brew uninstall --cask camunda-modeler`.",
-			);
-		}
-
 		let appPath: string | undefined;
 		try {
 			appPath = resolveHomebrewModelerPath();
 		} catch (error) {
+			if (ctx.isDryRun || ctx.expectedRemovalTarget !== undefined) {
+				throw error;
+			}
 			ctx.logger.warn(
 				`Could not locate the Homebrew Modeler bundle before uninstalling it: ${errorMessage(error)}`,
 			);
 		}
+		const removalTarget =
+			appPath === undefined
+				? undefined
+				: { method: "homebrew-cask", path: appPath };
+		verifyExpectedRemovalTarget(ctx, removalTarget);
+		if (ctx.isDryRun) {
+			if (removalTarget === undefined) {
+				throw new Error(
+					"Could not identify the Homebrew Modeler target for the removal preview.",
+				);
+			}
+			return dryRunResult(
+				"modeler uninstall",
+				"Dry run: would remove Camunda Modeler with `brew uninstall --cask camunda-modeler`.",
+				removalTarget,
+			);
+		}
+
 		reportProgress(ctx, "Removing Camunda Modeler with Homebrew...");
 		runCommand("brew", ["uninstall", "--cask", "camunda-modeler"], {
 			failureMessage: "Homebrew could not remove Camunda Modeler",
@@ -1895,7 +2034,12 @@ async function removeMacModeler(
 	}
 
 	const appPath = findInstalledModeler();
-	if (!appPath) return noModelerInstalled();
+	if (!appPath) {
+		verifyExpectedRemovalTarget(ctx, undefined);
+		return noModelerInstalled();
+	}
+	const removalTarget = { method: "macos-app-bundle", path: appPath };
+	verifyExpectedRemovalTarget(ctx, removalTarget);
 	if (isHomebrewCaskPath(appPath)) {
 		throw new Error(
 			"Camunda Modeler appears to be Homebrew-managed, but its cask was not found; refusing to remove the app bundle directly.",
@@ -1904,8 +2048,9 @@ async function removeMacModeler(
 	verifyMacModelerBundle(appPath, "remove", ctx.quiet);
 	if (ctx.isDryRun) {
 		return dryRunResult(
-			"modeler remove",
+			"modeler uninstall",
 			`Dry run: would remove the Camunda Modeler app bundle at ${appPath}.`,
+			removalTarget,
 		);
 	}
 	reportProgress(ctx, `Removing Camunda Modeler from ${appPath}...`);
@@ -1939,6 +2084,6 @@ export async function removeDesktopModeler(
 	}
 	if (process.platform === "darwin") return removeMacModeler(ctx);
 	throw new Error(
-		`c8ctl modeler remove currently supports macOS, Windows, and Linux only. Download Modeler manually from ${MANUAL_DOWNLOAD_URL}`,
+		`c8ctl modeler uninstall currently supports macOS, Windows, and Linux only. Download Modeler manually from ${MANUAL_DOWNLOAD_URL}`,
 	);
 }

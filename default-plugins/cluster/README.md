@@ -21,6 +21,9 @@ c8ctl cluster start
 # Start with debug output (streams raw c8run logs)
 c8ctl cluster start --debug
 
+# Serve Camunda HTTP on another port (when 8080 is taken)
+c8ctl cluster start --port 9091
+
 # Stop the running cluster
 c8ctl cluster stop
 
@@ -77,11 +80,23 @@ patch releases.
 
 ### `start` vs `install` update behavior
 
-- **`start`** uses the local version if available. A non-blocking remote check runs in the background — if a newer rolling release exists, a hint is printed (e.g. *"A newer server version is available. Install it with: c8ctl cluster install 8.9"*). If the network is unreachable, the hint is silently skipped.
+- **`start`** uses the local version if available. A non-blocking remote check runs in the background — if a newer rolling release exists, a hint is printed (e.g. *"A newer server version is available. Install it with: c8ctl cluster install 8.9"*). If the network is unreachable, the hint is silently skipped. When starting a named alias (`stable`, `alpha`) whose newer target is already installed (e.g. via `c8ctl cluster install 8.10`), the check instead updates the cached alias so the next `start` uses that version, without downloading anything. If `start` fails, c8ctl waits up to one second for these checks before exiting, so the hint is not lost.
 - **`install`** always checks the remote for a newer rolling release (via ETag comparison) and re-downloads if one is available.
 
 If the download server is unreachable, the aliases fall back to the values
 shipped in the plugin's `package.json`.
+
+`stable` never launches a prerelease build. If the install for its version
+still holds an alpha build (for example, a `8.11` install made through `alpha`
+before 8.11 went GA), `start` and `install` download the GA build and replace
+it. The GA build is extracted and checked in a staging directory first, so if
+the download or extraction fails, the archive still holds a prerelease, or
+another c8ctl has started that build in the meantime, the alpha build is kept.
+When the download fails, the error says that only a prerelease build is
+installed. A prerelease build that has cluster data, or an install that has
+lost its launcher but still holds data, is never replaced automatically,
+because that would delete the data: keep using a prerelease build with
+`c8ctl cluster start <version>`, or run `c8ctl cluster purge <version>` first.
 
 ### Resilient running-state tracking
 

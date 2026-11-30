@@ -1,15 +1,17 @@
 /**
  * c8ctl-plugin-mcp
  *
- * Install or uninstall Camunda MCP connections in AI harnesses.
+ * Install, uninstall, or list Camunda MCP connections in AI harnesses.
  *
  * Usage:
  *   c8ctl mcp install [harness...] [--docs] [--orchestration] [--alias <name>]
  *   c8ctl mcp uninstall [harness...] [--docs] [--orchestration]
+ *   c8ctl mcp list [harness...]
  */
 
 import { existsSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
 	DEFAULT_PROFILE,
 	getModelerDataDir,
@@ -24,6 +26,7 @@ import type {
 	PluginMetadata,
 } from "../../src/framework/plugins/plugin-loader.ts";
 import {
+	listMcpEntries,
 	type McpConfigPlan,
 	planMcpConfigs,
 	writeMcpConfig,
@@ -31,11 +34,12 @@ import {
 
 export const metadata: PluginMetadata = {
 	name: "mcp",
-	description: "Install or uninstall Camunda MCP connections in AI harnesses",
+	description:
+		"Install, uninstall, or list Camunda MCP connections in AI harnesses",
 	commands: {
 		mcp: {
 			description:
-				"Install or uninstall Camunda MCP connections in AI harnesses",
+				"Install, uninstall, or list Camunda MCP connections in AI harnesses",
 			helpDescription: `Configure user-scoped Camunda orchestration and docs MCP servers.
 
 Harnesses: claude-code, github-copilot, cursor, vscode, claude-desktop (macOS/Windows).
@@ -46,7 +50,9 @@ Orchestration references --profile, the active saved profile, or the default loc
 Docs uses camunda-docs, needs no cluster profile, and requires sign-in on first use.
 Claude Desktop docs uses npx mcp-remote; other harnesses connect over HTTP.
 VS Code's editor-managed config uses servers. For the newer Copilot harness, select github-copilot.
---dry-run previews selected entries without writing or exposing unrelated config values.`,
+On uninstall, --preserve-conflicts leaves entries that no longer match the c8ctl-managed shape untouched instead of failing.
+--dry-run previews selected entries without writing or exposing unrelated config values.
+mcp list shows c8ctl-managed entries across all supported (or named) harnesses without touching disk.`,
 			subcommands: [
 				{
 					name: "install",
@@ -57,6 +63,11 @@ VS Code's editor-managed config uses servers. For the newer Copilot harness, sel
 					name: "uninstall",
 					description:
 						"Remove MCP connections from detected or named harnesses",
+				},
+				{
+					name: "list",
+					description:
+						"List c8ctl-managed MCP entries across supported harnesses",
 				},
 			],
 			examples: [
@@ -77,6 +88,10 @@ VS Code's editor-managed config uses servers. For the newer Copilot harness, sel
 					command: "c8ctl mcp uninstall claude-code --docs",
 					description: "Remove only the docs MCP entry",
 				},
+				{
+					command: "c8ctl mcp list",
+					description: "List c8ctl-managed MCP entries in all harnesses",
+				},
 			],
 		},
 	},
@@ -89,7 +104,7 @@ VS Code's editor-managed config uses servers. For the newer Copilot harness, sel
  * (entry: dist/index.js) — take the first candidate that exists.
  */
 const CLI_ENTRY = (() => {
-	const dir = realpathSync(import.meta.dirname);
+	const dir = realpathSync(fileURLToPath(new URL(".", import.meta.url)));
 	const candidates = [
 		resolve(dir, "..", "..", "index.js"),
 		resolve(dir, "..", "..", "src", "index.ts"),
@@ -225,10 +240,14 @@ async function mcpHandler(
 	const { logger } = ctx;
 
 	const operation = args[0];
-	if (operation !== "install" && operation !== "uninstall") {
+	if (
+		operation !== "install" &&
+		operation !== "uninstall" &&
+		operation !== "list"
+	) {
 		if (operation === undefined) {
 			logger.info(
-				"\nUsage: c8ctl mcp install|uninstall [harness...]\n\nAvailable resources:\n  install\n  uninstall",
+				"\nUsage: c8ctl mcp install|uninstall|list [harness...]\n\nAvailable resources:\n  install\n  uninstall\n  list",
 				{ essential: true },
 			);
 		} else {
@@ -240,6 +259,41 @@ async function mcpHandler(
 	}
 
 	try {
+		if (operation === "uninstall" && ctx.unrecognizedFlags?.length) {
+			throw new Error(
+				`Unknown flag${ctx.unrecognizedFlags.length === 1 ? "" : "s"} ${ctx.unrecognizedFlags.join(", ")} for 'mcp uninstall'. Fix or remove the flag before removing MCP connections.`,
+			);
+		}
+		const suspiciousFlagValue = ctx.suspiciousFlagValues?.[0];
+		if (operation === "uninstall" && suspiciousFlagValue !== undefined) {
+			throw new Error(
+				`"${suspiciousFlagValue}" looks like a flag but was passed as a value. Fix the invocation before removing MCP connections.`,
+			);
+		}
+		if (operation === "list") {
+			// Selection flags shape writes; on a read-only listing they would
+			// silently imply a filter that does not exist.
+			const installOnly = [
+				"docs",
+				"orchestration",
+				"alias",
+				"preserve-conflicts",
+			].filter((name) => flags?.[name] !== undefined);
+			if (installOnly.length > 0) {
+				throw new Error(
+					`mcp list takes no ${installOnly.map((name) => `--${name}`).join(", ")} flag. It always lists every c8ctl-managed entry.`,
+				);
+			}
+			const items = listMcpEntries({ requested: args.slice(1) });
+			if (items.length === 0) {
+				logger.info(
+					"No c8ctl-managed MCP entries found. Run 'c8ctl mcp install' to add one.",
+					{ essential: true },
+				);
+			}
+			logger.table(items);
+			return;
+		}
 		// Plugin flag dispatch does not enforce `rejectEmpty`: a valueless
 		// --alias arrives as a non-string and --alias= as an empty string.
 		// Both are validation errors, as for the built-in command — never a
@@ -263,6 +317,7 @@ async function mcpHandler(
 			requested: args.slice(1),
 			operation,
 			...selected,
+			preserveConflicts: flags?.["preserve-conflicts"] === true,
 			connection:
 				operation === "install" && selected.orchestration
 					? buildMcpConnection(ctx.profile)
@@ -294,6 +349,11 @@ export const commands: PluginCommands = {
 				type: "string",
 				rejectEmpty: true,
 				description: "Orchestration server entry name (default: camunda)",
+			},
+			"preserve-conflicts": {
+				type: "boolean",
+				description:
+					"On uninstall, leave conflicting foreign entries untouched instead of failing",
 			},
 		},
 		handler: mcpHandler,

@@ -10,6 +10,7 @@ import { COMMAND_DISPATCH } from "./command-dispatch.ts";
 import {
 	c8ctl,
 	createClient,
+	describeUnsupportedNode,
 	getLogger,
 	getModelerDataDir,
 	getUserDataDir,
@@ -77,10 +78,15 @@ function bool(value: unknown): boolean | undefined {
 
 /**
  * Parse --version flag value into a number, or undefined if not set.
+ * Anything but a plain (optionally negative) integer, such as "1.5" or "2abc",
+ * yields NaN instead of a silently truncated version. "-1" is kept because it
+ * is the API's latest-version selector.
  */
 function parseVersionFlag(values: Record<string, unknown>): number | undefined {
 	return values.version && typeof values.version === "string"
-		? parseInt(values.version, 10)
+		? /^-?\d+$/.test(values.version)
+			? Number(values.version)
+			: Number.NaN
 		: undefined;
 }
 
@@ -255,6 +261,9 @@ async function main() {
 		getModelerDataDir,
 		npm,
 	});
+
+	const unsupportedNode = describeUnsupportedNode();
+	if (unsupportedNode) getLogger().warn(unsupportedNode);
 
 	// Load installed plugins
 	await loadInstalledPlugins();

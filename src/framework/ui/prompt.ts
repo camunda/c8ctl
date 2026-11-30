@@ -73,6 +73,12 @@ const CLEAR_LINE = `${ESC}2K`;
 /** Erase from the cursor to end of line: clears the stale tail of a
  * wrapped row whose new content is shorter than the previous render's. */
 const CLEAR_TO_EOL = `${ESC}0K`;
+/** Erase from the cursor to the end of the screen: the recovery wipe
+ * when a terminal resize invalidates the cursor anchor — the previous
+ * render's physical line count no longer matches what the terminal
+ * painted, so everything from the (best-effort) rewind point down is
+ * cleared and the menu repaints from a fresh anchor. */
+const ERASE_TO_END_OF_SCREEN = `${ESC}0J`;
 const CURSOR_UP = (n: number) => `${ESC}${n}A`;
 const CURSOR_TO_COL = (n: number) => `${ESC}${n}G`;
 const HIDE_CURSOR = `${ESC}?25l`;
@@ -278,28 +284,47 @@ export async function select<T>(
 		(resolve) => {
 			let cursor = initialIndex;
 
-			// Pre-compute the number of physical terminal lines the menu
-			// occupies. When an option line is wider than the terminal, it
-			// wraps to multiple physical lines. CURSOR_UP must move by
-			// physical lines, not logical option count, or previous
-			// renders bleed through.
-			const cols = out.columns || 80;
-			const headerLines = Math.max(1, Math.ceil((2 + message.length) / cols));
-			const physicalLines = options.reduce((sum, opt, i) => {
-				// Visible width: "  ❯ " (4 chars) + "N. " + label + optional " " + description
-				const visible =
-					4 +
-					numberPrefix(i).length +
-					opt.label.length +
-					(opt.description ? 1 + opt.description.length : 0);
-				return sum + Math.max(1, Math.ceil(visible / cols));
-			}, 0);
+			// Count the physical terminal lines the menu occupies. When an
+			// option line is wider than the terminal, it wraps to multiple
+			// physical lines. CURSOR_UP must move by physical lines, not
+			// logical option count, or previous renders bleed through.
+			let cols = out.columns || 80;
+			const headerLineCount = (width: number) =>
+				Math.max(1, Math.ceil((2 + message.length) / width));
+			const physicalLineCount = (width: number) =>
+				options.reduce((sum, opt, i) => {
+					// Visible width: "  ❯ " (4 chars) + "N. " + label + optional " " + description
+					const visible =
+						4 +
+						numberPrefix(i).length +
+						opt.label.length +
+						(opt.description ? 1 + opt.description.length : 0);
+					return sum + Math.max(1, Math.ceil(visible / width));
+				}, 0);
+			/** Physical lines the last render occupies on screen right now,
+			 * recomputed at the live width: after a resize with no repaint
+			 * since, the terminal has rewrapped the menu. */
+			const menuLinesOnScreen = () => physicalLineCount(out.columns || 80);
+			// Cursor rewinds must traverse the *previous* render's line count.
+			let renderedLines = 0;
 
 			// Render the menu
 			function render(firstRender: boolean) {
 				if (!firstRender) {
-					// Move cursor back up to overwrite previous render
-					out.write(CURSOR_UP(physicalLines));
+					const width = out.columns || 80;
+					if (width !== cols) {
+						// The terminal was resized while the menu was open and
+						// rewrapped the previous render: its on-screen height is
+						// now the line count at the NEW width. Rewind by that to
+						// the menu's top, wipe everything below, and repaint from
+						// the fresh anchor.
+						cols = width;
+						out.write(CURSOR_UP(physicalLineCount(width)));
+						out.write(ERASE_TO_END_OF_SCREEN);
+					} else {
+						// Move cursor back up to overwrite previous render
+						out.write(CURSOR_UP(renderedLines));
+					}
 				}
 				for (let i = 0; i < options.length; i++) {
 					const opt = options[i];
@@ -314,6 +339,7 @@ export async function select<T>(
 						`${CLEAR_LINE}${CURSOR_TO_COL(1)}  ${pointer} ${number}${label}${desc}\n`,
 					);
 				}
+				renderedLines = physicalLineCount(cols);
 			}
 
 			// Print the message header
@@ -332,11 +358,12 @@ export async function select<T>(
 				cleanup();
 				const chosen = options[index];
 				// Replace the menu with the final selection line
-				out.write(CURSOR_UP(physicalLines));
-				for (let i = 0; i < physicalLines; i++) {
+				const menuLines = menuLinesOnScreen();
+				out.write(CURSOR_UP(menuLines));
+				for (let i = 0; i < menuLines; i++) {
 					out.write(`${CLEAR_LINE}\n`);
 				}
-				out.write(CURSOR_UP(physicalLines));
+				out.write(CURSOR_UP(menuLines));
 				out.write(
 					`${CLEAR_LINE}${CURSOR_TO_COL(1)}  ${CYAN}${chosen.label}${RESET}`,
 				);
@@ -374,16 +401,21 @@ export async function select<T>(
 					choose(cursor);
 				} else if (key.name === "escape" || (key.ctrl && key.name === "c")) {
 					cleanup();
-					// Clear the menu and header
-					out.write(CURSOR_UP(physicalLines));
-					for (let i = 0; i < physicalLines; i++) {
+					// Clear the menu and header. Both counts are measured at the
+					// live width — after a resize the terminal has rewrapped the
+					// prompt, so the counts from render time no longer match
+					// what is on screen.
+					const menuLines = menuLinesOnScreen();
+					const header = headerLineCount(out.columns || 80);
+					out.write(CURSOR_UP(menuLines));
+					for (let i = 0; i < menuLines; i++) {
 						out.write(`${CLEAR_LINE}\n`);
 					}
-					out.write(CURSOR_UP(physicalLines + headerLines));
-					for (let i = 0; i < headerLines; i++) {
+					out.write(CURSOR_UP(menuLines + header));
+					for (let i = 0; i < header; i++) {
 						out.write(`${CLEAR_LINE}\n`);
 					}
-					out.write(CURSOR_UP(headerLines));
+					out.write(CURSOR_UP(header));
 					// Ctrl+C: re-raise so the process exits naturally
 					if (key.ctrl && key.name === "c") {
 						process.kill(process.pid, "SIGINT");
@@ -444,6 +476,12 @@ export interface MultiSelectConfig<T> {
 	 */
 	keyHint?: string;
 	/**
+	 * Label of the submit button pinned below the list. Confirming
+	 * happens only via this button — Enter on an option row toggles it.
+	 * Defaults to "Submit".
+	 */
+	submitLabel?: string;
+	/**
 	 * Hint appended to non-interactive fallback output.
 	 * Defaults to "Hint: run interactively to choose."
 	 */
@@ -478,8 +516,110 @@ export type MultiSelectResult<T> =
 	| MultiSelectResultCancelled
 	| MultiSelectResultNonInteractive<T>;
 
-const DEFAULT_MULTISELECT_KEY_HINT =
-	"↑/↓ move · space toggle · a all · enter confirm · esc cancel";
+const defaultMultiSelectKeyHint = (submitLabel: string): string =>
+	`↑/↓ move · space/enter toggle · a all · tab to ${submitLabel} · esc cancel`;
+
+/** Grapheme segmentation: composed emoji (ZWJ joins, skin-tone
+ * modifiers, flag pairs, VS16 forms) are one glyph, not a sum of
+ * code-point widths. */
+const graphemeSegmenter = new Intl.Segmenter(undefined, {
+	granularity: "grapheme",
+});
+
+/**
+ * Terminal display width of a string in cells. Sizes and truncates
+ * the submit button's box so its borders stay aligned for non-ASCII
+ * labels.
+ */
+function displayWidth(text: string): number {
+	let width = 0;
+	for (const { segment } of graphemeSegmenter.segment(text)) {
+		width += graphemeWidth(segment);
+	}
+	return width;
+}
+
+/** Terminal cells occupied by one grapheme cluster. */
+function graphemeWidth(cluster: string): number {
+	// ZWJ-joined emoji (👩‍💻), skin-tone-modified emoji (👍🏽), flag pairs
+	// (🇬🇧) and VS16 emoji forms (❤️, keycaps) render as a single
+	// two-cell glyph. The ZWJ and VS16 shortcuts require an
+	// emoji in the cluster: Extended_Pictographic excludes the keycap
+	// bases (digits, #, *), so a bare ZWJ in ordinary text (e\u200d,
+	// 1\u200d) stays on the zero-width format-control path below.
+	// The VS16 branch keeps \p{Emoji} so keycap sequences (1️⃣) still
+	// measure as two cells.
+	if (
+		(cluster.includes("\u200d") &&
+			/\p{Extended_Pictographic}/u.test(cluster)) ||
+		/\p{Emoji_Modifier}/u.test(cluster) ||
+		/\p{Regional_Indicator}/u.test(cluster) ||
+		(cluster.includes("\ufe0f") && /\p{Emoji}/u.test(cluster))
+	) {
+		return 2;
+	}
+	let width = 0;
+	for (const char of cluster) {
+		const code = char.codePointAt(0) ?? 0;
+		if (
+			// combining marks, format controls (incl. ZWJ), variation selectors
+			/^[\p{Mn}\p{Me}\p{Cf}]$/u.test(char) ||
+			(code >= 0xfe00 && code <= 0xfe0f) ||
+			(code >= 0xe0100 && code <= 0xe01ef)
+		) {
+			continue;
+		}
+		width += isWideCodePoint(code) || isEmojiPresentation(char) ? 2 : 1;
+	}
+	return width;
+}
+
+/**
+ * The longest prefix of `text` that fits `maxCells` terminal cells,
+ * marked with an ellipsis when truncated. Cuts at grapheme
+ * boundaries, so a composed emoji is never split.
+ */
+function truncateToWidth(text: string, maxCells: number): string {
+	if (displayWidth(text) <= maxCells) return text;
+	let out = "";
+	let width = 1; // one cell reserved for the ellipsis
+	for (const { segment } of graphemeSegmenter.segment(text)) {
+		const segmentWidth = graphemeWidth(segment);
+		if (width + segmentWidth > maxCells) break;
+		out += segment;
+		width += segmentWidth;
+	}
+	return `${out}…`;
+}
+
+/**
+ * Code points terminals render two cells wide by default emoji
+ * presentation (🚀, ✅, …). The Unicode property covers what the
+ * hand-maintained wide table cannot: emoji are added every release.
+ */
+function isEmojiPresentation(char: string): boolean {
+	return /^\p{Emoji_Presentation}$/u.test(char);
+}
+
+/** East-Asian wide/fullwidth ranges that occupy two terminal cells. */
+function isWideCodePoint(code: number): boolean {
+	return (
+		(code >= 0x1100 && code <= 0x115f) || // Hangul Jamo
+		(code >= 0x2e80 && code <= 0x303e) || // CJK radicals, Kangxi, symbols
+		(code >= 0x3041 && code <= 0x33ff) || // Hiragana … CJK compatibility
+		(code >= 0x3400 && code <= 0x4dbf) || // CJK Unified Ext A
+		(code >= 0x4e00 && code <= 0x9fff) || // CJK Unified
+		(code >= 0xa000 && code <= 0xa4cf) || // Yi syllables and radicals
+		(code >= 0xac00 && code <= 0xd7a3) || // Hangul syllables
+		(code >= 0xf900 && code <= 0xfaff) || // CJK compatibility ideographs
+		(code >= 0xfe30 && code <= 0xfe6f) || // CJK compatibility forms
+		(code >= 0xff00 && code <= 0xff60) || // fullwidth forms
+		(code >= 0xffe0 && code <= 0xffe6) || // fullwidth signs
+		(code >= 0x1f300 && code <= 0x1f64f) || // emoji
+		(code >= 0x1f900 && code <= 0x1f9ff) || // supplemental emoji
+		(code >= 0x20000 && code <= 0x3fffd) // CJK Unified Ext B and beyond
+	);
+}
 
 /**
  * Evaluate a checkbox list with dependencies: an option counts as
@@ -545,13 +685,15 @@ function buildRows<T>(
  * Present an interactive checkbox list.
  *
  * - **Interactive**: renders one row per option on stderr, grouped
- *   under non-interactive header rows when options carry a `group`.
- *   Arrow keys move the highlight, Space (or the row's number) toggles
- *   it, `a` toggles all, Enter confirms — possibly with nothing
- *   checked — and Escape cancels. Options blocked by `requires` are
- *   dimmed with their reason highlighted, and the line under the list
- *   explains the focused blocked row. Returns the checked values in
- *   option order.
+ *   under non-interactive header rows when options carry a `group`,
+ *   with a bordered submit button pinned below the list. Arrow keys move the
+ *   highlight through the options and the button, Space (or the row's
+ *   number) toggles an option, Enter toggles the focused option, `a`
+ *   toggles all, Tab jumps to the button — and only Enter on the
+ *   button confirms, possibly with nothing checked. Escape cancels.
+ *   Options blocked by `requires` are dimmed with their reason
+ *   highlighted, and the line under the list explains the focused
+ *   blocked row. Returns the checked values in option order.
  * - **Non-interactive**: returns the values of options marked
  *   `checked` with `interactive: false` and a `hint` string the caller
  *   can log.
@@ -561,7 +703,8 @@ export async function multiSelect<T>(
 ): Promise<MultiSelectResult<T>> {
 	const { message, options, nonInteractiveHint } = config;
 	const { input, output: out } = config.io ?? defaultIO();
-	const keyHint = config.keyHint ?? DEFAULT_MULTISELECT_KEY_HINT;
+	const submitLabel = config.submitLabel ?? "Submit";
+	const keyHint = config.keyHint ?? defaultMultiSelectKeyHint(submitLabel);
 
 	if (options.length === 0) {
 		throw new Error("multiSelect() requires at least one option");
@@ -601,6 +744,8 @@ export async function multiSelect<T>(
 
 	// ── Interactive mode ────────────────────────────────────────
 	return new Promise<MultiSelectResult<T>>((resolve) => {
+		/** Cursor value when the submit button (not an option) is focused. */
+		const SUBMIT = options.length;
 		let cursor = 0;
 		const checked = options.map((opt) => opt.checked === true);
 		let state = evaluateChecked(options, checked);
@@ -625,11 +770,14 @@ export async function multiSelect<T>(
 		const rows = buildRows(options);
 
 		// Same wrap accounting as select(): rows wider than the terminal
-		// occupy extra physical lines that CURSOR_UP must traverse.
-		const cols = out.columns || 80;
-		const headerLines =
-			Math.max(1, Math.ceil((2 + message.length) / cols)) +
-			Math.max(1, Math.ceil((2 + keyHint.length) / cols));
+		// occupy extra physical lines that CURSOR_UP must traverse. `cols`
+		// is re-read on every repaint: a terminal resize while the menu is
+		// open changes how rows wrap, and trusting the stale width makes
+		// the rewind miss the previous render's anchor.
+		let cols = out.columns || 80;
+		const headerLineCount = (width: number) =>
+			Math.max(1, Math.ceil((2 + message.length) / width)) +
+			Math.max(1, Math.ceil((2 + keyHint.length) / width));
 		const rowVisibleLength = (row: MultiSelectRow): number => {
 			if (row.kind === "header") return 2 + row.label.length;
 			const opt = options[row.index];
@@ -659,6 +807,29 @@ export async function multiSelect<T>(
 			const text = footerText();
 			return text === undefined ? 0 : 2 + text.length;
 		};
+		// The submit button sits below the footer line, drawn as a
+		// bordered box (top border, label, bottom border) so it reads as
+		// a clickable button rather than another list row. The box is
+		// truncated to the terminal width instead of wrapping: a wrapped
+		// box looks broken, and a constant one-physical-row-per-line
+		// layout keeps rewind and tail-erasure accounting exact even
+		// when wide characters would otherwise straddle the last column.
+		/** `${submitLabel} — ${n} of ${total} selected ➜` — the trailing
+		 * arrow is the wizard affordance: this button advances to the
+		 * next step. */
+		const buttonText = (): string => {
+			const selected = state.effective.filter(Boolean).length;
+			return `${submitLabel} — ${selected} of ${options.length} selected ➜`;
+		};
+		/** Button label with two spaces of padding on each side,
+		 * truncated so "  " (2) + borders (2) + inner stay within the
+		 * terminal with two cells of slack. */
+		const buttonInner = (): string =>
+			truncateToWidth(`  ${buttonText()}  `, Math.max(4, cols - 6));
+		// "  " (2) + "│" (1) + inner + "│" (1); inner is measured in
+		// terminal cells, not code units, so CJK labels keep the box
+		// borders aligned.
+		const buttonVisibleLength = (): number => 4 + displayWidth(buttonInner());
 		// Recomputed per render: dependency reasons appear and disappear
 		// as options are toggled, changing how rows wrap.
 		const physicalLineCount = (): number =>
@@ -666,9 +837,27 @@ export async function multiSelect<T>(
 				(sum, row) =>
 					sum + Math.max(1, Math.ceil(rowVisibleLength(row) / cols)),
 				0,
-			) + Math.max(1, Math.ceil(footerVisibleLength() / cols));
+			) +
+			Math.max(1, Math.ceil(footerVisibleLength() / cols)) +
+			3 * Math.max(1, Math.ceil(buttonVisibleLength() / cols));
 		// Cursor rewinds must traverse the *previous* render's line count.
 		let lastRenderedLines = 0;
+		/** Visible length of each line the previous render painted, in
+		 * order. Width-independent: the resize recovery re-wraps these at
+		 * the new width to find the previous render's on-screen height —
+		 * the current state may already differ from what was painted. */
+		let lastPaintedLengths: number[] = [];
+
+		/** Physical lines the previous render occupies on screen right
+		 * now, at the live width: after a resize with no repaint since,
+		 * the terminal has rewrapped the menu. */
+		const menuLinesOnScreen = (): number => {
+			const width = out.columns || 80;
+			return lastPaintedLengths.reduce(
+				(sum, len) => sum + Math.max(1, Math.ceil(len / width)),
+				0,
+			);
+		};
 
 		/**
 		 * Erase the stale tail of a wrapped row whose new content is
@@ -682,11 +871,32 @@ export async function multiSelect<T>(
 			visibleLength % cols === 0 ? "" : CLEAR_TO_EOL;
 
 		function render(firstRender: boolean) {
+			let resized = false;
 			if (!firstRender) {
-				out.write(CURSOR_UP(lastRenderedLines));
+				const width = out.columns || 80;
+				if (width !== cols) {
+					// The terminal was resized while the menu was open and
+					// rewrapped the previous render: its on-screen height is
+					// the previous render's own line lengths wrapped at the
+					// NEW width (the current state may already differ from
+					// what was painted). Rewind by that to the menu's top,
+					// wipe everything below, and repaint from the fresh anchor.
+					cols = width;
+					const rewind = lastPaintedLengths.reduce(
+						(sum, len) => sum + Math.max(1, Math.ceil(len / cols)),
+						0,
+					);
+					out.write(CURSOR_UP(rewind));
+					out.write(ERASE_TO_END_OF_SCREEN);
+					resized = true;
+				} else {
+					out.write(CURSOR_UP(lastRenderedLines));
+				}
 			}
+			const paintedLengths: number[] = [];
 			for (const row of rows) {
 				if (row.kind === "header") {
+					paintedLengths.push(2 + row.label.length);
 					out.write(
 						`${CLEAR_LINE}${CURSOR_TO_COL(1)}  ${BOLD}${row.label}${RESET}${eraseTail(2 + row.label.length)}\n`,
 					);
@@ -713,23 +923,52 @@ export async function multiSelect<T>(
 				out.write(
 					`${CLEAR_LINE}${CURSOR_TO_COL(1)}${indent}${pointer} ${box} ${label}${desc}${why}${eraseTail(rowVisibleLength(row))}\n`,
 				);
+				paintedLengths.push(rowVisibleLength(row));
 			}
 			const footer = footerText();
+			paintedLengths.push(footerVisibleLength());
 			out.write(
 				`${CLEAR_LINE}${CURSOR_TO_COL(1)}${footer === undefined ? "" : `  ${YELLOW}${footer}${RESET}`}${eraseTail(footerVisibleLength())}\n`,
+			);
+			// Bordered-box submit button: while focused, the button's
+			// content inverts (the pre-box affordance) with a bold
+			// label; the border itself always renders in solid terminal
+			// white — the button is active, and a dim border would
+			// suggest it is disabled.
+			const inner = buttonInner();
+			const innerWidth = displayWidth(inner);
+			const focused = cursor === SUBMIT;
+			const label = focused ? `${INVERSE}${BOLD}${inner}${RESET}` : inner;
+			const tail = eraseTail(buttonVisibleLength());
+			paintedLengths.push(buttonVisibleLength());
+			out.write(
+				`${CLEAR_LINE}${CURSOR_TO_COL(1)}  ╭${"─".repeat(innerWidth)}╮${tail}\n`,
+			);
+			paintedLengths.push(buttonVisibleLength());
+			out.write(`${CLEAR_LINE}${CURSOR_TO_COL(1)}  │${label}│${tail}\n`);
+			paintedLengths.push(buttonVisibleLength());
+			out.write(
+				`${CLEAR_LINE}${CURSOR_TO_COL(1)}  ╰${"─".repeat(innerWidth)}╯${tail}\n`,
 			);
 			// A repaint can be shorter than the previous render (a reason
 			// or the footer collapsed to fewer wrapped lines). Erase the
 			// leftover lines — otherwise their stale text survives below
-			// the menu, out of reach of the final clearMenu().
+			// the menu, out of reach of the final clearMenu(). Skip this
+			// after a resize recovery: the erase-to-end-of-screen already
+			// cleared everything below the fresh anchor, and each erased
+			// "leftover" would be a stray newline scrolling the freshly
+			// painted prompt upward.
 			const painted = physicalLineCount();
-			for (let i = painted; i < lastRenderedLines; i++) {
-				out.write(`${CLEAR_LINE}\n`);
-			}
-			if (painted < lastRenderedLines) {
-				out.write(CURSOR_UP(lastRenderedLines - painted));
+			if (!resized) {
+				for (let i = painted; i < lastRenderedLines; i++) {
+					out.write(`${CLEAR_LINE}\n`);
+				}
+				if (painted < lastRenderedLines) {
+					out.write(CURSOR_UP(lastRenderedLines - painted));
+				}
 			}
 			lastRenderedLines = painted;
+			lastPaintedLengths = paintedLengths;
 		}
 
 		/** Re-evaluate dependencies after a toggle, then repaint. */
@@ -741,11 +980,14 @@ export async function multiSelect<T>(
 		}
 
 		function clearMenu() {
-			out.write(CURSOR_UP(lastRenderedLines));
-			for (let i = 0; i < lastRenderedLines; i++) {
+			// Measured at the live width: a resize since the last repaint
+			// means the terminal rewrapped the menu.
+			const lines = menuLinesOnScreen();
+			out.write(CURSOR_UP(lines));
+			for (let i = 0; i < lines; i++) {
 				out.write(`${CLEAR_LINE}\n`);
 			}
-			out.write(CURSOR_UP(lastRenderedLines));
+			out.write(CURSOR_UP(lines));
 		}
 
 		// Print the message header and key hint
@@ -789,13 +1031,16 @@ export async function multiSelect<T>(
 			) {
 				retoggle(digit - 1);
 			} else if (key.name === "up" || (key.ctrl && key.name === "p")) {
-				cursor = cursor <= 0 ? options.length - 1 : cursor - 1;
+				cursor = cursor <= 0 ? SUBMIT : cursor - 1;
 				render(false);
 			} else if (key.name === "down" || (key.ctrl && key.name === "n")) {
-				cursor = cursor >= options.length - 1 ? 0 : cursor + 1;
+				cursor = cursor >= SUBMIT ? 0 : cursor + 1;
+				render(false);
+			} else if (key.name === "tab") {
+				cursor = cursor === SUBMIT ? 0 : SUBMIT;
 				render(false);
 			} else if (key.name === "space") {
-				retoggle(cursor);
+				if (cursor !== SUBMIT) retoggle(cursor);
 			} else if (key.sequence === "a") {
 				// Set every option together so dependencies enabled by this
 				// selection are included in the same all-toggle.
@@ -804,15 +1049,19 @@ export async function multiSelect<T>(
 				reevaluate();
 				render(false);
 			} else if (key.name === "return") {
-				confirmSelection();
+				if (cursor === SUBMIT) confirmSelection();
+				else retoggle(cursor);
 			} else if (key.name === "escape" || (key.ctrl && key.name === "c")) {
 				cleanup();
 				clearMenu();
-				out.write(CURSOR_UP(headerLines));
-				for (let i = 0; i < headerLines; i++) {
+				// The header count is measured at the live width too — the
+				// terminal rewrapped it on a resize.
+				const header = headerLineCount(out.columns || 80);
+				out.write(CURSOR_UP(header));
+				for (let i = 0; i < header; i++) {
 					out.write(`${CLEAR_LINE}\n`);
 				}
-				out.write(CURSOR_UP(headerLines));
+				out.write(CURSOR_UP(header));
 				// Ctrl+C: re-raise so the process exits naturally
 				if (key.ctrl && key.name === "c") {
 					process.kill(process.pid, "SIGINT");

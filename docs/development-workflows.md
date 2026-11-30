@@ -32,15 +32,17 @@ c8ctl skills install --harness claude-code
 c8ctl skills install --harness github-copilot
 c8ctl skills install --harness cursor
 c8ctl skills list
-c8ctl skills remove --dry-run
-c8ctl skills remove --harness claude-code --yes
+c8ctl skills uninstall --dry-run
+c8ctl skills uninstall --harness claude-code --yes
 ```
 
-Without `--harness`, c8ctl detects Claude Code (`claude` or `~/.claude`) and GitHub Copilot CLI (`copilot` or `~/.copilot`) for install, list, and remove. Explicit harness values are GitHub CLI agent IDs; use `gh skill install --help` for the supported list. c8ctl passes the selected ID and user scope to GitHub CLI, which resolves the host-specific skill directory for the current OS. `c8ctl skills list` shows Camunda skills installed in the selected or detected harnesses.
+Without `--harness`, c8ctl detects Claude Code (`claude` or `~/.claude`) and GitHub Copilot CLI (`copilot` or `~/.copilot`) for install, list, and uninstall. Explicit harness values are GitHub CLI agent IDs; use `gh skill install --help` for the supported list. c8ctl passes the selected ID and user scope to GitHub CLI, which resolves the host-specific skill directory for the current OS. `c8ctl skills list` shows Camunda skills installed in the selected or detected harnesses.
 
-GitHub CLI 2.90 or later is required; its skill commands are currently in preview. GitHub CLI resolves the latest tagged version of `camunda/skills`, or the default branch's current commit when the repository has no release tags. Re-running checks for upstream updates and updates the same skill directories without duplicates. If a skill is already up to date, c8ctl leaves it in place, so local edits are preserved. An upstream update may replace edited files.
+GitHub CLI 2.95 or later is required; its skill commands are currently in preview. GitHub CLI resolves the latest tagged version of `camunda/skills`, or the default branch's current commit when the repository has no release tags. Re-running checks for upstream updates and updates the same skill directories without duplicates. If a skill is already up to date, c8ctl leaves it in place, so local edits are preserved. An upstream update may replace edited files.
 
-`c8ctl skills remove` previews the Camunda skill directories before deleting them. In an interactive terminal, confirm the prompt; in non-interactive or JSON mode, pass `--yes` to remove them. `--dry-run` prints a JSON preview without deleting. Removal deletes the full listed directories, including local edits, and leaves other skills untouched.
+If another tool installed a Camunda skill (for example, `npx skills`), GitHub CLI has no source metadata for it, so c8ctl can't update it. c8ctl leaves it in place, installs the missing skills, and prints a warning. To let c8ctl manage those skills, replace them with `gh skill install camunda/skills --all --agent <agent-id> --scope user --force`. This overwrites local edits.
+
+`c8ctl skills uninstall` previews the Camunda skill directories before deleting them (`skills remove` remains a compatibility alias). In an interactive terminal, confirm the prompt; in non-interactive or JSON mode, pass `--yes` to remove them. `--dry-run` prints a JSON preview without deleting. Removal deletes the full listed directories, including local edits, and leaves other skills untouched. Pass skill names (for example, `c8ctl skills uninstall camunda-c8ctl`) to remove only those; an unknown name fails before anything is deleted. Without `--skill-path`, a name selects every matching installation. When the same name exists at multiple paths, pair each positional name with one `--skill-path <listed-path>` value in the same order to select exact installations; an unknown name/path pair fails before anything is deleted.
 
 To deliberately restore one skill to upstream content, first find its name and installed path with `gh skill list --scope user --agent <agent-id>`, then run:
 
@@ -369,6 +371,7 @@ c8ctl mcp install claude-code cursor --docs --orchestration
 c8ctl mcp install github-copilot --profile staging --alias camunda-staging
 c8ctl mcp install vscode --docs --dry-run
 c8ctl mcp uninstall claude-code --docs
+c8ctl mcp list
 ```
 
 With no target flag, `install` and `uninstall` select **orchestration**. `--docs` selects **only documentation**; combine `--docs --orchestration` to select both. The entries are independent: removing docs does not remove orchestration.
@@ -404,6 +407,8 @@ Restart or reload your harness after installation. Complete the docs server's Go
 Existing unrelated entries and settings are preserved, including VS Code JSONC comments and client-added tool restrictions. Matching installations and removal of already-absent entries are no-ops. A cluster entry c8ctl installed earlier is updated in place when its connection drifted (for example after moving the install or switching Node versions), keeping any restrictions you added. A foreign entry under the same name or a malformed configuration produces an error instead of being overwritten. Uninstall removes only the selected recognized Camunda entry and does not require the profile to still exist.
 
 `--dry-run` previews the selected entries without writing configuration or displaying unrelated configuration values. Writes use a private temporary file and atomic replacement per configuration file; a multi-harness operation is not a transaction across all files. If a write fails, earlier successful files are reported and remain updated.
+
+`c8ctl mcp list` shows the c8ctl-managed entries across all supported harnesses, or only the named ones, including the profile each orchestration entry points at. Listing is read-only: it never writes configuration, skips harnesses without a configuration file, reports a corrupt or unreadable configuration in its own row, and never surfaces foreign entries.
 
 ## MCP proxy
 
@@ -549,6 +554,31 @@ c8 await pi --id=order-process --variables="{\"orderData\": $processVar}" --fetc
 ```
 
 :::
+
+## Suspend and resume process definitions
+
+Suspend a process definition to stop new instances from starting, and resume it to allow them again. This requires Camunda 8.11 or later.
+
+Select the definition by key, or by process ID with an optional version and tenant:
+
+```bash
+# By key
+c8ctl suspend pd 2251799813685249
+
+# By process ID: all versions, or one version
+c8ctl suspend pd --processDefinitionId order-process
+c8ctl resume pd --processDefinitionId order-process --version 2 --tenantId my-tenant
+```
+
+A key cannot be combined with `--processDefinitionId`, `--version` or `--tenantId`. `--version` and `--tenantId` need `--processDefinitionId`.
+
+Add `--includeProcessInstances` to also suspend or resume the running instances of the definition. This starts a batch operation on the server.
+
+```bash
+c8ctl suspend pd --processDefinitionId order-process --includeProcessInstances
+```
+
+The output has one row per affected version with these columns: `processDefinitionKey`, `version`, `outcome` and `batchOperationKey`. Every row shows the same batch operation key, or `null` in JSON output (an empty cell in text output) when no batch operation was started. Use `--dry-run` to preview the request first.
 
 ## Open web applications
 

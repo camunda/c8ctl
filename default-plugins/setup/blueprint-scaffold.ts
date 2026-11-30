@@ -36,16 +36,8 @@ export interface BlueprintSource {
 export interface SetupBlueprint {
 	readonly id: string;
 	readonly name: string;
-	readonly description: string;
 	readonly guideUrl: string;
 	readonly source: BlueprintSource;
-	/**
-	 * Directory to deploy, relative to the scaffolded project root. Some
-	 * projects carry several copies of a model (e.g. one per worker
-	 * language); deploying the whole project would deploy the same
-	 * definition twice, which Camunda rejects. Default: the project root.
-	 */
-	readonly deployPath?: string;
 	/**
 	 * The BPMN file whose process setup starts after deploying, relative
 	 * to the scaffolded project root.
@@ -58,18 +50,26 @@ export interface SetupBlueprint {
 	readonly startVariables?: Record<string, unknown>;
 	/**
 	 * Actionable closing lines for the setup "What's next" box, given the
-	 * scaffolded project directory. Rendered ahead of the generic
-	 * Project / Guide / Operate lines, so each blueprint can say what the
-	 * run left behind and what to do with it.
+	 * scaffolded project directory and the key of the process instance
+	 * setup started. Rendered ahead of the generic Project / Guide /
+	 * Operate lines, so each blueprint can say what the run left behind
+	 * and what to do with it.
 	 */
-	readonly nextSteps: (projectDir: string) => readonly string[];
+	readonly nextSteps: (context: {
+		readonly projectDir: string;
+		readonly processInstanceKey: string;
+	}) => readonly string[];
 }
+
+// The mission decision reads these; the upstream quick-start's
+// "full send" launch. Shared between the start call and the rerun
+// suggestion so the two cannot drift.
+const ROCKET_LAUNCH_START_VARIABLES = { missionName: "Apollo", fuelLevel: 80 };
 
 export const SETUP_BLUEPRINTS = [
 	{
 		id: "rocket-launch",
 		name: "Rocket Launch",
-		description: "A fully automated hello-world process with a decision.",
 		guideUrl:
 			"https://docs.camunda.io/docs/guides/getting-started-hello-world/",
 		source: {
@@ -79,52 +79,28 @@ export const SETUP_BLUEPRINTS = [
 			path: "1-rocket-launch",
 		},
 		processFile: "rocket-launch.bpmn",
-		// The mission decision reads these; the upstream quick-start's
-		// "full send" launch.
-		startVariables: { missionName: "Apollo", fuelLevel: 80 },
+		startVariables: ROCKET_LAUNCH_START_VARIABLES,
 		// Fully automated: setup already deployed and launched an
-		// instance, so the next step is looking at it. The suggestion pins
-		// the local profile and its <default> tenant — the session's
-		// active profile and tenant may point elsewhere. Two lines: && is
-		// a syntax error in Windows PowerShell 5.1.
-		nextSteps: () => [
-			"A Rocket Launch instance is already running on the local cluster.",
-			"See it:",
-			'  c8ctl use tenant "<default>"',
-			"  c8ctl search process-instance --profile local",
-		],
-	},
-	{
-		id: "service-worker",
-		name: "Service worker",
-		description: "An order process with service worker implementations.",
-		guideUrl: "https://docs.camunda.io/docs/guides/getting-started-example/",
-		source: {
-			owner: "camunda",
-			repo: "camunda-8-get-started",
-			ref: "main",
-			path: "2-order-process-with-service-workers",
-		},
-		// The worker implementations each embed a copy of the model; only
-		// the bpmn/ directory is deployed.
-		deployPath: "bpmn",
-		processFile: "bpmn/order-process.bpmn",
-		// The started instance stalls at its first service task until a
-		// worker connects — starting one is the whole point of the box.
-		// The path is quoted: the working directory may contain spaces.
-		// npm install and npm start are separate lines: && is a syntax
-		// error in Windows PowerShell 5.1.
-		nextSteps: (projectDir) => [
-			"The order process waits for a worker. Start one:",
-			`  cd "${join(projectDir, "nodejs")}"`,
-			"  npm install",
-			"  npm start",
-			"Then watch the instance complete in Operate.",
+		// instance, so the next step is looking at it. The deeplink opens
+		// the started instance in Operate directly — no filter clearing.
+		// The rerun pins both the local profile and default tenant: session
+		// state or CAMUNDA_DEFAULT_TENANT_ID may point elsewhere. It carries
+		// the same start variables setup used, or the mission decision
+		// incidents; the JSON is
+		// single-quoted, which cmd.exe does not strip — cmd users quote
+		// the other way around. The run path is quoted: the working
+		// directory may contain spaces. All lines stay printable ASCII so
+		// the box keeps its borders.
+		nextSteps: ({ projectDir, processInstanceKey }) => [
+			"Process instance is running on the local cluster.",
+			`Watch it:   http://localhost:8080/operate/processes/${processInstanceKey}`,
+			"            (login using demo / demo as username / password)",
+			`Inspect it: c8ctl get process-instance ${processInstanceKey} --profile local`,
+			'Use tenant: c8ctl use tenant "<default>"',
+			`Run again:  c8ctl run "${join(projectDir, "rocket-launch.bpmn")}" --profile local --variables '${JSON.stringify(ROCKET_LAUNCH_START_VARIABLES)}'`,
 		],
 	},
 ] as const satisfies readonly SetupBlueprint[];
-
-export type SetupBlueprintId = (typeof SETUP_BLUEPRINTS)[number]["id"];
 
 export interface BlueprintResponse {
 	readonly ok: boolean;
@@ -172,7 +148,7 @@ export interface ScaffoldedSetupBlueprint {
 }
 
 export interface SetupBlueprintRemoval {
-	readonly blueprint: SetupBlueprint;
+	readonly blueprint: Pick<SetupBlueprint, "id" | "name">;
 	readonly directory: string;
 	readonly files: readonly string[];
 	readonly markerContent: string;
@@ -437,6 +413,9 @@ function readMarker(directory: string): BlueprintMarker | undefined {
 
 function readRemovalMarker(
 	directory: string,
+	{
+		ignoreInaccessibleMarker = false,
+	}: { ignoreInaccessibleMarker?: boolean } = {},
 ): { marker: BlueprintMarker; content: string } | undefined {
 	const rootInfo = lstatSync(directory, { throwIfNoEntry: false });
 	if (!rootInfo || rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) {
@@ -444,7 +423,20 @@ function readRemovalMarker(
 	}
 
 	const markerPath = join(directory, MARKER_FILE);
-	const markerInfo = lstatSync(markerPath, { throwIfNoEntry: false });
+	const markerInfo = (() => {
+		try {
+			return lstatSync(markerPath, { throwIfNoEntry: false });
+		} catch (error) {
+			if (
+				ignoreInaccessibleMarker &&
+				isRecord(error) &&
+				(error.code === "EACCES" || error.code === "EPERM")
+			) {
+				return undefined;
+			}
+			throw error;
+		}
+	})();
 	if (!markerInfo) return undefined;
 	if (markerInfo.isSymbolicLink() || !markerInfo.isFile()) {
 		throw new BlueprintScaffoldError(
@@ -473,14 +465,6 @@ function readRemovalMarker(
 		);
 	}
 
-	const blueprint = SETUP_BLUEPRINTS.find(
-		(candidate) => candidate.id === value.id,
-	);
-	if (!blueprint) {
-		throw new BlueprintScaffoldError(
-			`Cannot safely remove the blueprint in ${directory}: "${value.id}" is not a supported setup blueprint.`,
-		);
-	}
 	if (
 		value.files.some(
 			(file) => !isSafeRelativePath(file) || file === MARKER_FILE,
@@ -501,7 +485,8 @@ function readRemovalMarker(
 
 /**
  * Find setup-generated blueprint projects in the current directory or its
- * immediate children. Only projects with a valid setup marker are included.
+ * immediate children. Markers remain removable after their catalog entry is
+ * retired, so upgrades do not strand previously installed projects.
  */
 export function planSetupBlueprintRemovals({
 	cwd = process.cwd(),
@@ -511,10 +496,17 @@ export function planSetupBlueprintRemovals({
 	onError?: (directory: string, error: unknown) => void;
 } = {}): SetupBlueprintRemoval[] {
 	const root = resolve(cwd);
-	const directories = [
-		root,
-		...SETUP_BLUEPRINTS.map((blueprint) => resolve(root, blueprint.id)),
-	];
+	const directories = [root];
+	try {
+		directories.push(
+			...readdirSync(root, { withFileTypes: true })
+				.filter((entry) => entry.isDirectory())
+				.map((entry) => resolve(root, entry.name)),
+		);
+	} catch (error) {
+		if (!onError) throw error;
+		onError(root, error);
+	}
 	const seen = new Set<string>();
 	const removals: SetupBlueprintRemoval[] = [];
 
@@ -523,16 +515,16 @@ export function planSetupBlueprintRemovals({
 		seen.add(directory);
 
 		try {
-			const result = readRemovalMarker(directory);
+			const result = readRemovalMarker(directory, {
+				ignoreInaccessibleMarker: directory !== root,
+			});
 			if (!result) continue;
 			const blueprint = SETUP_BLUEPRINTS.find(
 				(candidate) => candidate.id === result.marker.id,
-			);
-			if (!blueprint) {
-				throw new BlueprintScaffoldError(
-					`Cannot safely remove the blueprint in ${directory}: its marker is unsupported.`,
-				);
-			}
+			) ?? {
+				id: result.marker.id,
+				name: result.marker.id,
+			};
 			removals.push({
 				blueprint,
 				directory,
@@ -793,7 +785,7 @@ export async function scaffoldSetupBlueprint({
 		throw new BlueprintScaffoldError(
 			`Blueprint destination ${directory} already contains the "${marker.id}" blueprint.`,
 			{
-				hint: `Remove the directory to start over, or keep it and pick the "${marker.id}" blueprint in the setup wizard.`,
+				hint: "Remove the directory to start over; existing files are never overwritten.",
 			},
 		);
 	}

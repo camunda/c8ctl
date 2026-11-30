@@ -13,6 +13,7 @@ import {
 	planSetupBlueprintRemovals,
 	type SetupBlueprintRemoval,
 } from "./blueprint-scaffold.ts";
+import { camunda8RunInstallDirs } from "./detectors.ts";
 
 export interface SetupMcpRemoval {
 	readonly plan: McpConfigPlan;
@@ -35,6 +36,46 @@ export interface SetupBlueprintPlanningFailure {
 	readonly message: string;
 }
 
+export interface SetupModelerRemoval {
+	/** The modeler plugin's own dry-run description of the removal. */
+	readonly message: string;
+	readonly target: {
+		readonly method: string;
+		readonly path: string;
+	};
+}
+
+export interface SetupModelerInspectionFailure {
+	readonly message: string;
+}
+
+export interface SetupClusterRemoval {
+	/**
+	 * Installed Camunda 8 Run versions. Teardown stops the local cluster,
+	 * purges its runtime data (removing setup-deployed process state with
+	 * it), and deletes every listed version's downloaded binary. Empty when
+	 * only a running cluster was found (its install dir is gone, so there
+	 * is nothing to purge or delete — only to stop).
+	 */
+	readonly versions: readonly string[];
+	/**
+	 * The version found running at preview time. If its install dir is not
+	 * among `versions`, it is a confirmed stop-only target, even when other
+	 * installed versions remain.
+	 */
+	readonly runningVersion?: string;
+}
+
+export interface SetupClusterInspectionFailure {
+	readonly message: string;
+}
+
+/** The local cluster's running state, as probed from the owning plugin. */
+export interface SetupClusterRunningState {
+	readonly running: boolean;
+	readonly version?: string;
+}
+
 export interface SetupRemovalInventory {
 	readonly mcp: readonly SetupMcpRemoval[];
 	readonly mcpPlanningFailures: readonly SetupMcpPlanningFailure[];
@@ -42,6 +83,10 @@ export interface SetupRemovalInventory {
 	readonly skillDiscoveryFailures: readonly SetupSkillDiscoveryFailure[];
 	readonly blueprints: readonly SetupBlueprintRemoval[];
 	readonly blueprintPlanningFailures: readonly SetupBlueprintPlanningFailure[];
+	readonly modeler: SetupModelerRemoval | undefined;
+	readonly modelerInspectionFailure: SetupModelerInspectionFailure | undefined;
+	readonly cluster: SetupClusterRemoval | undefined;
+	readonly clusterInspectionFailure: SetupClusterInspectionFailure | undefined;
 }
 
 const SETUP_MCP_HARNESSES = [
@@ -54,12 +99,24 @@ const SETUP_MCP_HARNESSES = [
 /**
  * Inspect setup-managed artifacts without changing them. MCP plans use an
  * explicit harness list so teardown can find entries even if a harness is no
- * longer detected by its executable.
+ * longer detected by its executable. `detectModeler` probes the modeler
+ * plugin's own `modeler uninstall --dry-run`, so whether a managed Modeler
+ * installation exists — and how its removal is described — stays owned by
+ * that plugin.
  */
 export async function inspectSetupRemovalInventory({
 	cwd = process.cwd(),
+	detectModeler,
+	detectClusterRunning,
 }: {
 	cwd?: string;
+	detectModeler?: () => Promise<SetupModelerRemoval | undefined>;
+	/**
+	 * The local cluster's running state in the cluster plugin's own words.
+	 * Needed to find a running cluster whose install dir was removed, even
+	 * when other versions remain installed.
+	 */
+	detectClusterRunning?: () => Promise<SetupClusterRunningState>;
 } = {}): Promise<SetupRemovalInventory> {
 	const mcpHarnesses =
 		process.platform === "darwin" || process.platform === "win32"
@@ -123,6 +180,45 @@ export async function inspectSetupRemovalInventory({
 		},
 	});
 
+	let modeler: SetupModelerRemoval | undefined;
+	let modelerInspectionFailure: SetupModelerInspectionFailure | undefined;
+	if (detectModeler) {
+		try {
+			modeler = await detectModeler();
+		} catch (error) {
+			modelerInspectionFailure = {
+				message: error instanceof Error ? error.message : String(error),
+			};
+		}
+	}
+
+	// Setup's local cluster is the cache the cluster plugin manages. The
+	// detector mirrors that plugin's install layout, so a cache the plugin
+	// sees is a cache teardown can hand back to its stop/purge/delete. Every
+	// install dir counts — including one whose binary went missing — so a
+	// partial install's runtime data is purged instead of left behind. The
+	// running probe also finds an orphaned cluster when other installs remain.
+	let cluster: SetupClusterRemoval | undefined;
+	let clusterInspectionFailure: SetupClusterInspectionFailure | undefined;
+	try {
+		const versions = camunda8RunInstallDirs();
+		const probe = detectClusterRunning
+			? await detectClusterRunning()
+			: undefined;
+		if (versions.length > 0 || probe?.running) {
+			cluster = {
+				versions,
+				...(probe?.running && probe.version
+					? { runningVersion: probe.version }
+					: {}),
+			};
+		}
+	} catch (error) {
+		clusterInspectionFailure = {
+			message: error instanceof Error ? error.message : String(error),
+		};
+	}
+
 	return {
 		mcp,
 		mcpPlanningFailures,
@@ -130,5 +226,9 @@ export async function inspectSetupRemovalInventory({
 		skillDiscoveryFailures,
 		blueprints,
 		blueprintPlanningFailures,
+		modeler,
+		modelerInspectionFailure,
+		cluster,
+		clusterInspectionFailure,
 	};
 }

@@ -1,8 +1,8 @@
 /**
  * `c8ctl setup` — guided first-run setup for local Camunda 8 development.
  *
- * Prints the welcome banner, asks what to set up (checkbox list with
- * dependencies plus a blueprint choice), then runs every selected step.
+ * Prints the welcome banner, asks what to set up, then runs every selected
+ * step.
  * While a step runs on a terminal, a braille spinner ticks on its open
  * title line so long steps don't look frozen (piped and --quiet output
  * stays static). Each step ends in a `[SUCCESS]`, `[ERROR]` or
@@ -47,8 +47,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
 	ProcessDefinitionId,
+	type ProcessInstanceKey,
 	TenantId,
 } from "@camunda8/orchestration-cluster-api";
 import {
@@ -61,21 +63,16 @@ import type {
 	PluginCtx,
 	PluginMetadata,
 } from "../../src/framework/plugins/plugin-loader.ts";
-import {
-	detectMcpHarnesses,
-	writeMcpConfig,
-} from "../../src/utils/command-local/mcp-install-helpers.ts";
+import { detectMcpHarnesses } from "../../src/utils/command-local/mcp-install-helpers.ts";
 import { extractProcessId } from "../../src/utils/command-local/process-instance-helpers.ts";
 import {
 	CAMUNDA_SKILLS_REPOSITORY,
 	detectInstalledHarnesses,
-	removeCamundaSkill,
 } from "../../src/utils/command-local/skills-install-helpers.ts";
 import {
 	removeSetupBlueprint,
 	SETUP_BLUEPRINTS,
 	scaffoldSetupBlueprint,
-	setupBlueprintById,
 } from "./blueprint-scaffold.ts";
 import { checkLocalClusterHealth } from "./detectors.ts";
 import {
@@ -98,6 +95,7 @@ import {
 import { checkPrerequisites, MANUAL_SETUP_LINKS } from "./prerequisites.ts";
 import {
 	inspectSetupRemovalInventory,
+	type SetupModelerRemoval,
 	type SetupRemovalInventory,
 } from "./removal.ts";
 
@@ -110,7 +108,6 @@ interface SetupFlags {
 	readonly "no-modeler"?: boolean;
 	readonly "docs-mcp"?: boolean;
 	readonly remove?: boolean;
-	readonly "stop-cluster"?: boolean;
 }
 
 /**
@@ -120,15 +117,15 @@ interface SetupFlags {
  * cluster does not know.
  */
 const LOCAL_TENANT_ID = "<default>";
+const SETUP_BLUEPRINT = SETUP_BLUEPRINTS[0];
 
 /** State one step hands to a later one. */
 interface SetupRun {
-	blueprintId: string | undefined;
 	blueprintDir?: string;
 	/** Set when the cluster step succeeded — drives the final Operate hint. */
 	clusterStarted?: boolean;
 	/** Set when the deploy step started the blueprint's process instance. */
-	instanceStarted?: boolean;
+	processInstanceKey?: ProcessInstanceKey;
 }
 
 /**
@@ -148,15 +145,13 @@ function applyComponentFlags(
 }
 
 /**
- * The blueprint a non-interactive run installs: the first curated one.
- * Blueprints are deliberately not selectable via a CLI flag — the
- * wizard prompt is the only choice point.
+ * The Rocket Launch blueprint is the example setup always installs.
  */
 function effectiveBlueprint(
 	selected: ReadonlySet<SetupComponentId>,
 ): string | undefined {
 	if (!selected.has("blueprint")) return undefined;
-	return SETUP_BLUEPRINTS[0].id;
+	return SETUP_BLUEPRINT.id;
 }
 
 // ── Step executors ─────────────────────────────────────────────────
@@ -192,7 +187,7 @@ async function runPrerequisites(ctx: PluginCtx): Promise<void> {
  * take the first candidate that exists.
  */
 const CLI_ENTRY = (() => {
-	const dir = realpathSync(import.meta.dirname);
+	const dir = realpathSync(fileURLToPath(new URL(".", import.meta.url)));
 	const candidates = [
 		resolve(dir, "..", "..", "index.js"),
 		resolve(dir, "..", "..", "src", "index.ts"),
@@ -214,7 +209,8 @@ const CLI_ENTRY = (() => {
  * buffers the same way by default, so a step's failure diagnostics print
  * after its closed title line; `stderrPassthrough` opts into immediate
  * printing for the cluster children, whose warnings are actionable while
- * the cluster keeps starting. The child is pinned to text mode so its
+ * the cluster keeps starting, and `promoteStderrLine` does the same for
+ * individual actionable lines. The child is pinned to text mode so its
  * lines stay plain and filterable no matter the session's output mode.
  */
 function spawnC8ctl(
@@ -223,11 +219,13 @@ function spawnC8ctl(
 	{
 		skipStdoutLine,
 		promoteStdoutLine,
+		promoteStderrLine,
 		stderrPassthrough = false,
 		extraEnv,
 	}: {
 		skipStdoutLine?: (line: string) => boolean;
 		promoteStdoutLine?: (line: string) => boolean;
+		promoteStderrLine?: (line: string) => boolean;
 		stderrPassthrough?: boolean;
 		extraEnv?: Record<string, string>;
 	} = {},
@@ -259,7 +257,7 @@ function spawnC8ctl(
 			write: (line) =>
 				ctx.logger.info(line, {
 					stream: "stderr",
-					essential: stderrPassthrough,
+					essential: stderrPassthrough || promoteStderrLine?.(line) === true,
 				}),
 			skip: () => false,
 		});
@@ -290,6 +288,10 @@ function spawnClusterStart(ctx: PluginCtx): Promise<void> {
 }
 
 function spawnClusterStop(ctx: PluginCtx): Promise<void> {
+	// Plain stop: signals the cluster and returns. Used when no version can
+	// be attributed to the running cluster (its install dir is gone) — the
+	// owner reaps it via the durable PID record, and there is no versioned
+	// runtime data left to purge.
 	// Removal reports every child line, matching the previous dedicated
 	// spawner whose forwarders marked all lines essential.
 	return spawnC8ctl(ctx, ["cluster", "stop"], {
@@ -298,9 +300,163 @@ function spawnClusterStop(ctx: PluginCtx): Promise<void> {
 	});
 }
 
+function spawnClusterStopPurge(ctx: PluginCtx): Promise<void> {
+	// stop --purge: the cluster plugin waits for the signalled processes to
+	// exit before purging the stopped version's runtime data — a plain stop
+	// returns right after signalling, so a purge/delete right behind it
+	// would be refused for a cluster that is still shutting down. When
+	// nothing is running, the child warns and exits 0.
+	return spawnC8ctl(ctx, ["cluster", "stop", "--purge"], {
+		promoteStdoutLine: () => true,
+		stderrPassthrough: true,
+	});
+}
+
+/**
+ * Run a c8ctl command as a silent child and parse its JSON stdout. Used
+ * for read-only probes (`modeler uninstall --dry-run`) where spawnC8ctl's
+ * line forwarding would leak the payload into the removal output. As in
+ * spawnC8ctl, process.execArgv carries test preloads into the child.
+ */
+function captureC8ctlJson(argv: string[]): Promise<unknown> {
+	const label = `c8ctl ${argv.join(" ")}`;
+	return new Promise((resolvePromise, rejectPromise) => {
+		const child = spawn(
+			process.execPath,
+			[...process.execArgv, CLI_ENTRY, ...argv],
+			{
+				stdio: ["ignore", "pipe", "pipe"],
+				env: { ...process.env, C8CTL_OUTPUT_MODE: "json" },
+			},
+		);
+		let stdout = "";
+		let stderr = "";
+		child.stdout?.setEncoding("utf-8");
+		child.stderr?.setEncoding("utf-8");
+		child.stdout?.on("data", (chunk: string) => {
+			stdout += chunk;
+		});
+		child.stderr?.on("data", (chunk: string) => {
+			stderr += chunk;
+		});
+		child.on("error", (error) =>
+			rejectPromise(new Error(`Could not run ${label}: ${error.message}`)),
+		);
+		child.on("close", (code) => {
+			if (code !== 0) {
+				const detail = stderr.trim();
+				rejectPromise(
+					new Error(
+						`${label} failed (exit code ${code}).${detail ? ` ${detail}` : ""}`,
+					),
+				);
+				return;
+			}
+			try {
+				resolvePromise(JSON.parse(stdout));
+			} catch {
+				rejectPromise(
+					new Error(`${label} did not print a JSON payload: ${stdout.trim()}`),
+				);
+			}
+		});
+	});
+}
+
+/**
+ * Probe the modeler plugin's own dry run: it decides whether a managed
+ * Modeler installation exists and describes the removal in its own words,
+ * so setup never duplicates platform-specific detection. A false
+ * `wouldChange` value means there is nothing to remove.
+ */
+async function detectModelerRemoval(): Promise<
+	SetupModelerRemoval | undefined
+> {
+	const payload: unknown = await captureC8ctlJson([
+		"modeler",
+		"uninstall",
+		"--dry-run",
+	]);
+	if (!isRecord(payload) || typeof payload.wouldChange !== "boolean") {
+		throw new Error(
+			'modeler uninstall --dry-run returned an invalid response: expected a boolean "wouldChange" field.',
+		);
+	}
+	if (!payload.wouldChange) return undefined;
+	const removalTarget = payload.removalTarget;
+	if (
+		!isRecord(removalTarget) ||
+		typeof removalTarget.method !== "string" ||
+		removalTarget.method.length === 0 ||
+		typeof removalTarget.path !== "string" ||
+		removalTarget.path.length === 0
+	) {
+		throw new Error(
+			'modeler uninstall --dry-run returned an invalid response: expected a "removalTarget" object with nonempty "method" and "path".',
+		);
+	}
+	return {
+		message:
+			typeof payload.message === "string"
+				? payload.message
+				: "remove Camunda Desktop Modeler",
+		target: {
+			method: removalTarget.method,
+			path: removalTarget.path,
+		},
+	};
+}
+
 /** c8run's launcher exits before the services report healthy — poll for it. */
 const CLUSTER_HEALTH_TIMEOUT_MS = 120_000;
 const CLUSTER_HEALTH_POLL_MS = 2_000;
+
+interface RunningClusterProbe {
+	readonly running: boolean;
+	/** The running version when the owner can attribute one. */
+	readonly version?: string;
+}
+
+function parseClusterStatus(payload: unknown): RunningClusterProbe | undefined {
+	if (!isRecord(payload) || typeof payload.status !== "string") {
+		return undefined;
+	}
+	return {
+		running: payload.status !== "stopped",
+		version:
+			typeof payload.version === "string" && payload.version.length > 0
+				? payload.version
+				: undefined,
+	};
+}
+
+/**
+ * The local cluster's status in the owning plugin's own words. Returns
+ * undefined when the probe itself fails — callers then fail safe: no stop,
+ * and a purge of a genuinely running version is refused by the owner.
+ */
+async function probeRunningCluster(): Promise<RunningClusterProbe | undefined> {
+	try {
+		return parseClusterStatus(
+			await captureC8ctlJson(["cluster", "status", "--json"]),
+		);
+	} catch {
+		return undefined;
+	}
+}
+
+/** The inventory's throwing variant of the same status probe. */
+async function detectClusterRunning(): Promise<RunningClusterProbe> {
+	const probe = parseClusterStatus(
+		await captureC8ctlJson(["cluster", "status", "--json"]),
+	);
+	if (!probe) {
+		throw new Error(
+			'cluster status --json returned an invalid response: expected a string "status" field.',
+		);
+	}
+	return probe;
+}
 
 async function runClusterStart(ctx: PluginCtx, run: SetupRun): Promise<void> {
 	await spawnClusterStart(ctx);
@@ -327,17 +483,19 @@ async function runModelerInstall(ctx: PluginCtx): Promise<void> {
 	// The modeler plugin owns the installation; setup runs it as a child
 	// process. Always quiet: the installer's progress chatter is noise next
 	// to the step report — the step's status line is the signal. Failures
-	// still surface with the child's diagnostics.
-	await spawnC8ctl(ctx, ["modeler", "install", "--quiet"]);
+	// still surface with the child's diagnostics. An outdated existing
+	// installation is the exception: its update advice is actionable.
+	await spawnC8ctl(ctx, ["modeler", "install", "--quiet"], {
+		promoteStderrLine: (line) => line.includes("c8ctl modeler update"),
+	});
 }
 
 async function runBlueprintScaffold(
 	ctx: PluginCtx,
 	run: SetupRun,
 ): Promise<void> {
-	const id = run.blueprintId ?? SETUP_BLUEPRINTS[0].id;
 	const scaffolded = await scaffoldSetupBlueprint({
-		id,
+		id: SETUP_BLUEPRINT.id,
 		// The completion line is the step's takeaway — fresh or reused —
 		// so it survives the success collapse; progress chatter does not.
 		onProgress: (event) =>
@@ -353,14 +511,11 @@ async function runBlueprintDeploy(
 	run: SetupRun,
 ): Promise<void> {
 	const { logger } = ctx;
-	const blueprint = setupBlueprintById(
-		run.blueprintId ?? SETUP_BLUEPRINTS[0].id,
-	);
 	const directory = run.blueprintDir;
 	if (!directory) {
 		throw new Error("The blueprint project was not created.");
 	}
-	const deployDir = join(directory, blueprint.deployPath ?? ".");
+	const deployDir = directory;
 
 	// The cluster was started moments ago; re-check so a cluster that
 	// died in between gets a next action instead of a connection dump.
@@ -370,8 +525,8 @@ async function runBlueprintDeploy(
 			[
 				`Could not reach the local cluster (${health.detail}).`,
 				"Start it with: c8ctl cluster start",
-				// Pin the same local profile the healthy path deploys to, so the
-				// recovery cannot land on a remote cluster from the session or env.
+				// Pin the same local profile and default tenant as the healthy path.
+				'Use tenant: c8ctl use tenant "<default>"',
 				`Then deploy the project with: c8ctl deploy "${deployDir}" --profile local`,
 			].join("\n"),
 		);
@@ -408,23 +563,25 @@ async function runBlueprintDeploy(
 		rmSync(deployDataDir, { recursive: true, force: true });
 	}
 
-	const processFile = join(directory, blueprint.processFile);
+	const processFile = join(directory, SETUP_BLUEPRINT.processFile);
 	const processId = extractProcessId(readFileSync(processFile, "utf-8"));
 	if (!processId) {
-		throw new Error(`Could not find a process id in ${blueprint.processFile}.`);
+		throw new Error(
+			`Could not find a process id in ${SETUP_BLUEPRINT.processFile}.`,
+		);
 	}
-	logger.info(`Starting a ${blueprint.name} process instance...`);
+	logger.info(`Starting a ${SETUP_BLUEPRINT.name} process instance...`);
 	const created = await c8ctl
 		.createClient(DEFAULT_PROFILE)
 		.createProcessInstance({
 			processDefinitionId: ProcessDefinitionId.assumeExists(processId),
 			tenantId: TenantId.assumeExists(LOCAL_TENANT_ID),
-			...(blueprint.startVariables !== undefined && {
-				variables: blueprint.startVariables,
+			...(SETUP_BLUEPRINT.startVariables !== undefined && {
+				variables: SETUP_BLUEPRINT.startVariables,
 			}),
 		});
 	logger.info(`Process instance created: ${created.processInstanceKey}`);
-	run.instanceStarted = true;
+	run.processInstanceKey = created.processInstanceKey;
 }
 
 /**
@@ -477,12 +634,14 @@ async function runSkillsInstall(ctx: PluginCtx): Promise<void> {
 		);
 		// The skills plugin owns the install; one child per harness keeps
 		// per-harness failure granularity.
-		await spawnC8ctl(ctx, ["skills", "install", "--harness", harness]);
+		await spawnC8ctl(ctx, ["skills", "install", "--harness", harness], {
+			promoteStderrLine: (line) => line.includes("that another tool installed"),
+		});
 	}
 }
 
 /**
- * The core `mcp install` command owns MCP configuration; setup runs it as
+ * The `mcp install` command (mcp plugin) owns MCP configuration; setup runs it as
  * a child process pinned to the local profile (the docs server needs no
  * profile). The child's "MCP configuration: …" lines are the step's
  * takeaway, so they are promoted to essential output while its remaining
@@ -606,11 +765,10 @@ function withBufferedOutput(
 async function executePlan(
 	ctx: PluginCtx,
 	selected: ReadonlySet<SetupComponentId>,
-	blueprintId: string | undefined,
 	{ color }: { color: boolean },
 ): Promise<{ failures: number; run: SetupRun }> {
 	const { logger } = ctx;
-	const run: SetupRun = { blueprintId };
+	const run: SetupRun = {};
 	const succeeded = new Set<SetupStepId>();
 	let failures = 0;
 	const width = Math.max(...SETUP_STEPS.map((step) => step.title.length));
@@ -756,10 +914,18 @@ async function executePlan(
 	return { failures, run };
 }
 
-function setupRemovalPreview(
-	inventory: SetupRemovalInventory,
-	stopCluster: boolean,
-): {
+/**
+ * Turn the modeler plugin's dry-run message ("Dry run: would remove …")
+ * into a preview line. The plugin owns the wording; setup only rephrases
+ * the tense. An unrecognized shape is quoted instead of rewritten.
+ */
+function modelerRemovalLine(message: string): string {
+	const match = /^Dry run: would remove (.+)$/.exec(message);
+	if (match) return `Remove ${match[1]}`;
+	return `Remove Camunda Desktop Modeler with \`c8ctl modeler uninstall\` (${message})`;
+}
+
+function setupRemovalPreview(inventory: SetupRemovalInventory): {
 	text: string;
 	payload: {
 		command: "setup";
@@ -804,6 +970,18 @@ function setupRemovalPreview(
 		lines.push(`  Warning: ${warning}`);
 	}
 
+	if (inventory.modelerInspectionFailure) {
+		const warning = `Could not inspect the Camunda Desktop Modeler installation: ${inventory.modelerInspectionFailure.message}. Modeler was left untouched.`;
+		warnings.push(warning);
+		lines.push(`  Warning: ${warning}`);
+	}
+
+	if (inventory.clusterInspectionFailure) {
+		const warning = `Could not inspect the local Camunda 8 Run installation: ${inventory.clusterInspectionFailure.message}. The cluster was left untouched.`;
+		warnings.push(warning);
+		lines.push(`  Warning: ${warning}`);
+	}
+
 	for (const failure of inventory.blueprintPlanningFailures) {
 		const warning = `Could not inspect setup blueprint marker in ${failure.directory}: ${failure.message}. That project was left untouched.`;
 		warnings.push(warning);
@@ -822,6 +1000,15 @@ function setupRemovalPreview(
 		);
 	}
 
+	if (inventory.modeler) {
+		items.push({
+			type: "modeler",
+			action: "remove",
+			message: inventory.modeler.message,
+		});
+		lines.push(`  ${modelerRemovalLine(inventory.modeler.message)}`);
+	}
+
 	for (const blueprint of inventory.blueprints) {
 		const files = [...new Set([...blueprint.files, ".c8ctl-blueprint.json"])];
 		items.push({
@@ -837,19 +1024,26 @@ function setupRemovalPreview(
 		for (const file of files) lines.push(`    ${file}`);
 	}
 
-	if (stopCluster) {
-		items.push({ type: "local-cluster", action: "stop" });
-		lines.push(
-			"  Stop the local cluster with `c8ctl cluster stop` (downloaded binaries and runtime data will be kept)",
-		);
+	if (inventory.cluster) {
+		items.push({
+			type: "local-cluster",
+			action: "remove",
+			versions: [...inventory.cluster.versions],
+		});
+		if (inventory.cluster.versions.length > 0) {
+			lines.push(
+				`  Stop the local cluster and remove Camunda 8 Run ${inventory.cluster.versions.join(", ")} (runtime data and downloaded binaries will be deleted)`,
+			);
+		} else {
+			lines.push("  Stop the local cluster");
+		}
 	}
 
 	if (items.length === 0)
 		lines.push("  No setup-managed components were found.");
 	lines.push(
-		"  Listed skill directories and blueprint files may contain local edits; those contents will be removed. Untracked blueprint files and Desktop Modeler are not removed.",
+		"  Listed skill directories and blueprint files may contain local edits; those contents will be removed. Untracked blueprint files are kept.",
 	);
-	lines.push("Nothing was removed.");
 
 	return {
 		text: lines.join("\n"),
@@ -871,13 +1065,14 @@ function removalFailure(ctx: PluginCtx, action: string, error: unknown): void {
 async function applySetupRemoval(
 	ctx: PluginCtx,
 	inventory: SetupRemovalInventory,
-	stopCluster: boolean,
 ): Promise<void> {
 	const { logger } = ctx;
 	let failures =
 		inventory.mcpPlanningFailures.length +
 		inventory.skillDiscoveryFailures.length +
-		inventory.blueprintPlanningFailures.length;
+		inventory.blueprintPlanningFailures.length +
+		(inventory.modelerInspectionFailure ? 1 : 0) +
+		(inventory.clusterInspectionFailure ? 1 : 0);
 	for (const failure of inventory.mcpPlanningFailures) {
 		logger.error(
 			`Could not inspect MCP configuration for ${failure.harness}: ${failure.message}. That configuration was left untouched.`,
@@ -893,23 +1088,123 @@ async function applySetupRemoval(
 			`Could not inspect setup blueprint marker in ${failure.directory}: ${failure.message}. That project was left untouched.`,
 		);
 	}
+	if (inventory.modelerInspectionFailure) {
+		logger.error(
+			`Could not inspect the Camunda Desktop Modeler installation: ${inventory.modelerInspectionFailure.message}. Modeler was left untouched.`,
+		);
+	}
+	if (inventory.clusterInspectionFailure) {
+		logger.error(
+			`Could not inspect the local Camunda 8 Run installation: ${inventory.clusterInspectionFailure.message}. The cluster was left untouched.`,
+		);
+	}
 
-	if (stopCluster) {
-		try {
-			await spawnClusterStop(ctx);
-			logger.info(
-				"Stopped the local cluster; downloaded binaries and runtime data were kept.",
-				{ essential: true },
-			);
-		} catch (error) {
+	// The cluster plugin owns cluster teardown. Re-probe what is running
+	// now: the confirmation may have been open while the cluster changed.
+	// stop --purge purges the version it stops, so it may only run when that
+	// version was part of the confirmed preview — a version installed and
+	// started while the prompt was open keeps its data and stays running.
+	// A running cluster without an attributable version (its install dir is
+	// gone) gets a plain stop: the owner reaps it via the durable PID
+	// record and there is no versioned data left to purge.
+	// Then, per previewed version, purge whatever data remains (versions
+	// that were not running; the setup-deployed process state goes with it)
+	// and delete the downloaded binary. Only the previewed versions are
+	// touched: a version installed while the confirmation was open belongs
+	// to a target the user never confirmed.
+	if (inventory.cluster) {
+		const probe = await probeRunningCluster();
+		let purgedByStop: string | undefined;
+		if (probe === undefined) {
+			// The preview promised a stop; without a working probe we cannot
+			// verify the target, so fail safe (no stop) but count it — a
+			// silent skip would report success over a running cluster.
 			failures += 1;
-			removalFailure(ctx, "stop the local cluster", error);
+			logger.error(
+				"Could not determine whether the local cluster is running (the cluster status probe failed); it was not stopped. Stop it yourself with: c8ctl cluster stop",
+			);
+		} else if (probe.running) {
+			if (probe.version && inventory.cluster.versions.includes(probe.version)) {
+				try {
+					await spawnClusterStopPurge(ctx);
+					purgedByStop = probe.version;
+				} catch (error) {
+					failures += 1;
+					removalFailure(ctx, "stop the local cluster", error);
+				}
+			} else if (
+				probe.version &&
+				probe.version !== inventory.cluster.runningVersion
+			) {
+				failures += 1;
+				logger.error(
+					`Camunda 8 Run ${probe.version} is running but was not in the removal preview; leaving it running and keeping its data. Stop it yourself with: c8ctl cluster stop`,
+				);
+			} else {
+				// No attributable version, or the confirmed stop-only target
+				// whose install dir is gone — plain stop via the owner's
+				// durable PID record; there is no versioned data to purge.
+				try {
+					await spawnClusterStop(ctx);
+				} catch (error) {
+					failures += 1;
+					removalFailure(ctx, "stop the local cluster", error);
+				}
+			}
+		}
+		for (const version of inventory.cluster.versions) {
+			if (version !== purgedByStop) {
+				try {
+					await spawnC8ctl(ctx, ["cluster", "purge", version], {
+						promoteStdoutLine: () => true,
+						stderrPassthrough: true,
+					});
+				} catch (error) {
+					failures += 1;
+					removalFailure(
+						ctx,
+						`delete the runtime data of Camunda 8 Run ${version}`,
+						error,
+					);
+				}
+			}
+			try {
+				await spawnC8ctl(ctx, ["cluster", "delete", version], {
+					promoteStdoutLine: () => true,
+					stderrPassthrough: true,
+				});
+			} catch (error) {
+				failures += 1;
+				removalFailure(ctx, `remove Camunda 8 Run ${version}`, error);
+			}
 		}
 	}
 
+	// The mcp plugin owns MCP teardown. One child per harness keeps a
+	// single unreadable config from blocking the other harnesses; the
+	// child's own output is redundant next to the per-server lines below,
+	// which mirror the previewed inventory. The child is scoped to the
+	// previewed targets: a managed entry added while the confirmation was
+	// open belongs to a target the user never confirmed, so --docs or
+	// --orchestration is omitted accordingly. A selected entry that becomes
+	// foreign after the preview makes the child fail instead of being
+	// preserved silently and reported as removed.
 	for (const { plan, servers } of inventory.mcp) {
+		if (servers.length === 0) continue; // preserved-only: nothing to remove
+		const targets = [
+			servers.includes("camunda-docs") ? "--docs" : undefined,
+			servers.some((server) => server !== "camunda-docs")
+				? "--orchestration"
+				: undefined,
+		].filter((flag) => flag !== undefined);
 		try {
-			writeMcpConfig(plan);
+			await spawnC8ctl(
+				ctx,
+				["mcp", "uninstall", plan.harness, ...targets],
+				// stderr stays visible: a failing child's diagnostics are
+				// otherwise suppressed with the rest of the quiet output.
+				{ skipStdoutLine: () => true, stderrPassthrough: true },
+			);
 			for (const server of servers) {
 				logger.info(
 					`Removed MCP server "${server}" for ${plan.harness} from ${plan.path}.`,
@@ -926,20 +1221,65 @@ async function applySetupRemoval(
 		}
 	}
 
-	for (const skill of inventory.skills) {
+	// The skills plugin owns skill removal — including its
+	// revalidation-before-delete check. One child per harness, mirroring
+	// the install step's failure granularity. Pass every confirmed
+	// name/path pair: a same-named skill installed while confirmation was
+	// open is outside the preview and must remain untouched.
+	for (const harness of new Set(
+		inventory.skills.map((skill) => skill.harness),
+	)) {
+		const skills = inventory.skills.filter(
+			(skill) => skill.harness === harness,
+		);
+		const names = skills.map((skill) => skill.name);
+		const skillPaths = skills.flatMap((skill) => ["--skill-path", skill.path]);
 		try {
-			removeCamundaSkill(skill);
-			logger.info(
-				`Removed Camunda skill "${skill.name}" for ${skill.harness} (${skill.path}).`,
-				{ essential: true },
+			await spawnC8ctl(
+				ctx,
+				[
+					"skills",
+					"uninstall",
+					...names,
+					"--harness",
+					harness,
+					...skillPaths,
+					"--yes",
+				],
+				{
+					skipStdoutLine: (line) =>
+						line === "Skills removal preview:" ||
+						line.startsWith("  Remove Camunda skill") ||
+						line === "Skills removal finished.",
+					promoteStdoutLine: (line) => line.startsWith("Removed Camunda skill"),
+					stderrPassthrough: true,
+				},
 			);
 		} catch (error) {
 			failures += 1;
-			removalFailure(
-				ctx,
-				`remove Camunda skill "${skill.name}" for ${skill.harness}`,
-				error,
-			);
+			removalFailure(ctx, `remove Camunda skills for ${harness}`, error);
+		}
+	}
+
+	// The modeler plugin owns Modeler teardown. The inventory probe ran
+	// its dry run, so a child that now finds nothing reports a no-op
+	// instead of failing.
+	if (inventory.modeler) {
+		try {
+			await spawnC8ctl(ctx, ["modeler", "uninstall"], {
+				promoteStdoutLine: (line) => line.includes("Modeler"),
+				// Registration-cleanup warnings and failure diagnostics ride
+				// stderr — keep them visible in quiet removal runs.
+				stderrPassthrough: true,
+				extraEnv: {
+					C8CTL_SETUP_MODELER_REMOVAL_TARGET: JSON.stringify(
+						inventory.modeler.target,
+					),
+				},
+			});
+		} catch (error) {
+			failures += 1;
+			removalFailure(ctx, "remove Camunda Desktop Modeler", error);
 		}
 	}
 
@@ -982,13 +1322,13 @@ async function applySetupRemoval(
 	}
 }
 
-async function runSetupRemoval(
-	ctx: PluginCtx,
-	stopCluster: boolean,
-): Promise<void> {
+async function runSetupRemoval(ctx: PluginCtx): Promise<void> {
 	const { logger } = ctx;
-	const inventory = await inspectSetupRemovalInventory();
-	const preview = setupRemovalPreview(inventory, stopCluster);
+	const inventory = await inspectSetupRemovalInventory({
+		detectModeler: detectModelerRemoval,
+		detectClusterRunning,
+	});
+	const preview = setupRemovalPreview(inventory);
 	const jsonMode = logger.mode === "json";
 
 	if (ctx.dryRun || jsonMode) {
@@ -1001,10 +1341,13 @@ async function runSetupRemoval(
 
 	logger.output(preview.text);
 	if (preview.payload.items.length === 0) {
+		logger.output("Nothing was removed.");
 		if (
 			inventory.mcpPlanningFailures.length > 0 ||
 			inventory.skillDiscoveryFailures.length > 0 ||
-			inventory.blueprintPlanningFailures.length > 0
+			inventory.blueprintPlanningFailures.length > 0 ||
+			inventory.modelerInspectionFailure ||
+			inventory.clusterInspectionFailure
 		) {
 			process.exitCode = 1;
 		}
@@ -1025,20 +1368,14 @@ async function runSetupRemoval(
 			return;
 		}
 	} else if (!ctx.yes) {
-		const command = [
-			"c8ctl",
-			"setup",
-			"--remove",
-			...(stopCluster ? ["--stop-cluster"] : []),
-			"--yes",
-		].join(" ");
-		logger.info(`Nothing was removed. Run "${command}" to confirm.`, {
-			essential: true,
-		});
+		logger.info(
+			'Nothing was removed. Run "c8ctl setup --remove --yes" to confirm.',
+			{ essential: true },
+		);
 		return;
 	}
 
-	await applySetupRemoval(ctx, inventory, stopCluster);
+	await applySetupRemoval(ctx, inventory);
 }
 
 // ── The command ────────────────────────────────────────────────────
@@ -1046,16 +1383,13 @@ async function runSetupRemoval(
 async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 	const { logger } = ctx;
 
-	if (flags["stop-cluster"] && !flags.remove) {
-		throw new Error("--stop-cluster can only be used with --remove.");
-	}
 	if (flags.remove) {
 		if (flags.modeler || flags["no-modeler"] || flags["docs-mcp"]) {
 			throw new Error(
 				"--remove cannot be combined with --modeler, --no-modeler, or --docs-mcp.",
 			);
 		}
-		await runSetupRemoval(ctx, flags["stop-cluster"] === true);
+		await runSetupRemoval(ctx);
 		return;
 	}
 
@@ -1079,8 +1413,16 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 	// stdout is a terminal, so piped output stays plain text.
 	const color = process.stdout.isTTY === true;
 
-	// The banner is UI chrome: hidden by --quiet, omitted in JSON mode.
+	// Hide the setup introduction in --quiet and JSON modes.
 	if (!jsonMode && !ctx.quiet) {
+		const guide =
+			"Setup guide: https://docs.camunda.io/docs/apis-tools/c8ctl/getting-started/";
+		if (interactive) {
+			process.stderr.write(`${guide}\n`);
+		} else {
+			logger.output(guide);
+		}
+
 		const banner = renderWelcomeBanner({ color: interactive });
 		if (interactive) {
 			process.stderr.write(`${banner}\n`);
@@ -1093,6 +1435,7 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 	if (interactive) {
 		const result = await ctx.prompt.multiSelect({
 			message: "What should we set up for you?",
+			submitLabel: "Start setup",
 			options: SETUP_COMPONENTS.map((c) => ({
 				label: c.label,
 				description: c.why,
@@ -1112,23 +1455,7 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 	}
 	selected = applyComponentFlags(selected, flags);
 
-	// Every question comes before any work: pick the blueprint next.
-	let blueprintId = effectiveBlueprint(selected);
-	if (selected.has("blueprint") && interactive) {
-		const choice = await ctx.prompt.select({
-			message: "Which starter blueprint should we install?",
-			options: SETUP_BLUEPRINTS.map((b) => ({
-				label: b.name,
-				description: `${b.description} — guide: ${b.guideUrl}`,
-				value: b.id,
-			})),
-		});
-		if (choice.cancelled) {
-			logger.info("Cancelled — nothing was changed.");
-			return;
-		}
-		blueprintId = choice.value;
-	}
+	const blueprintId = effectiveBlueprint(selected);
 
 	if (jsonMode) {
 		logger.json(setupPlanPayload(selected, { blueprint: blueprintId }));
@@ -1155,9 +1482,7 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 		);
 	}
 
-	const { failures, run } = await executePlan(ctx, selected, blueprintId, {
-		color,
-	});
+	const { failures, run } = await executePlan(ctx, selected, { color });
 
 	// The takeaway of the whole run, boxed so it stands apart from the
 	// step report above it. A blueprint owns its actionable lines (what
@@ -1165,17 +1490,19 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 	// running cluster, point at the first process run instead.
 	const nextSteps: string[] = [];
 	if (run.blueprintDir) {
-		const blueprint = setupBlueprintById(
-			run.blueprintId ?? SETUP_BLUEPRINTS[0].id,
-		);
 		// Outcome lines describe the started instance — claim them only
 		// when the deploy step actually started one. On a failed deploy
 		// the Project/Guide references below still apply.
-		if (run.instanceStarted) {
-			nextSteps.push(...blueprint.nextSteps(run.blueprintDir));
+		if (run.processInstanceKey !== undefined) {
+			nextSteps.push(
+				...SETUP_BLUEPRINT.nextSteps({
+					projectDir: run.blueprintDir,
+					processInstanceKey: run.processInstanceKey,
+				}),
+			);
 		}
 		nextSteps.push(`Project: ${run.blueprintDir}`);
-		nextSteps.push(`Guide: ${blueprint.guideUrl}`);
+		nextSteps.push(`Guide: ${SETUP_BLUEPRINT.guideUrl}`);
 	} else if (run.clusterStarted) {
 		// Both suggestions pin the local profile and its <default> tenant —
 		// the session's active profile and tenant may point at a remote
@@ -1184,7 +1511,7 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 		nextSteps.push("Run your first process:");
 		nextSteps.push('  c8ctl use tenant "<default>"');
 		nextSteps.push("  c8ctl run my-process.bpmn --profile local");
-		nextSteps.push('Or re-run "c8ctl setup" and pick a starter blueprint.');
+		nextSteps.push('Or re-run "c8ctl setup" and include the example project.');
 	}
 	if (run.clusterStarted) {
 		nextSteps.push("Operate: http://localhost:8080/operate (demo/demo)");
@@ -1214,12 +1541,23 @@ async function setupHandler(
 	ctx?: PluginCtx,
 ): Promise<void> {
 	if (!ctx) throw new Error("setup requires the plugin host context");
+	if (ctx.unrecognizedFlags?.includes("--stop-cluster")) {
+		renderCommandFailure(
+			ctx.logger,
+			"Failed to setup",
+			new Error(
+				"--stop-cluster no longer exists: c8ctl setup --remove stops the local cluster and deletes its runtime data and downloaded Camunda 8 Run binaries after confirmation.",
+			),
+			{ verbose: ctx.verbose },
+		);
+		process.exitCode = 1;
+		return;
+	}
 	const flags: SetupFlags = {
 		modeler: flagsRecord?.modeler === true,
 		"no-modeler": flagsRecord?.["no-modeler"] === true,
 		"docs-mcp": flagsRecord?.["docs-mcp"] === true,
 		remove: flagsRecord?.remove === true,
-		"stop-cluster": flagsRecord?.["stop-cluster"] === true,
 	};
 	try {
 		await runSetup(ctx, flags);
@@ -1231,21 +1569,19 @@ async function setupHandler(
 	}
 }
 
-const SETUP_HELP_DESCRIPTION = `Guided first-run setup: install a local cluster, a starter blueprint project, and AI assistant tooling.
+const SETUP_HELP_DESCRIPTION = `Guided first-run setup: install a local cluster, the Rocket Launch example, and AI assistant tooling.
 
-The wizard offers to start a local cluster (downloading Camunda 8 Run on first run), install Desktop Modeler, create a starter project from a blueprint, deploy and run it, and set up AI assistant tooling. Nothing is installed without your say.
+The wizard offers to start a local cluster (downloading Camunda 8 Run on first run), install Desktop Modeler, create the Rocket Launch example, deploy and run it, and set up AI assistant tooling. Nothing is installed without your say.
 
 Each step announces its title and ends in [SUCCESS], [ERROR] or [SKIPPED]; a step's own output is shown only when it fails, and a failed step does not stop the rest. The blueprint and the cluster MCP server need the local cluster — deselect the cluster and both options are disabled.
 
 A browser window opens when the local cluster reports healthy; the docs MCP server asks you to sign in in a browser on first use — announced up front.
 
-A run without a selection (piped output, CI) installs nothing unless you pass --yes; --json prints the plan without executing. The starter blueprint is chosen in the wizard; a non-interactive --yes run uses Rocket Launch.
+A run without a selection (piped output, CI) installs nothing unless you pass --yes; --json prints the plan without executing. Setup always uses the Rocket Launch example.
 
 Exit code 0: every selected setup step succeeded, or nothing was installed for lack of a go-ahead (wizard cancelled with Escape; a piped, --quiet or JSON-mode run without --yes; --json or --dry-run printing the plan). Ctrl+C ends the wizard by signal (130 on POSIX shells). A re-run reuses finished work where possible; the deploy, process start and skills install repeat by design. Exit code 1: arguments failed validation, or a step failed — other eligible steps still ran, while dependents (and the deploy finale after any failure) were skipped.
 
---remove shows setup-managed MCP entries, Camunda skills, and marker-listed blueprint files before removing them. Confirm in the interactive prompt or pass --yes in non-interactive use. --json and --dry-run print only the removal preview. Local edits in skill folders and listed blueprint files are removed; untracked blueprint files are kept. Desktop Modeler is not removed. --remove cannot be combined with --modeler, --no-modeler, or --docs-mcp.
-
---stop-cluster is available only with --remove. It stops the local cluster without purging runtime data or deleting downloaded binaries.
+--remove shows setup-managed MCP entries, Camunda skills, a c8ctl-managed Desktop Modeler installation, marker-listed blueprint files, and the local cluster before removing them: the cluster is stopped, and its runtime data and downloaded binaries are deleted — setup-deployed process state goes with the runtime data. Confirm in the interactive prompt or pass --yes in non-interactive use. --json and --dry-run print only the removal preview. Removal runs the owning commands: cluster stop --purge plus per-version cluster purge and delete, mcp uninstall, skills uninstall, and modeler uninstall. Local edits in skill folders and listed blueprint files are removed; untracked blueprint files are kept. --remove cannot be combined with --modeler, --no-modeler, or --docs-mcp.
 
 Removal exits 0 when every requested action succeeds, and 1 if any action fails; the other removal actions still run.`;
 
@@ -1273,10 +1609,6 @@ export const metadata: PluginMetadata = {
 					command: "c8ctl setup --remove --yes",
 					description: "Remove the previewed setup-managed components",
 				},
-				{
-					command: "c8ctl setup --remove --stop-cluster --yes",
-					description: "Also stop the local cluster without purging its data",
-				},
 			],
 		},
 	},
@@ -1301,12 +1633,7 @@ export const commands: PluginCommands = {
 			remove: {
 				type: "boolean",
 				description:
-					"Preview and remove setup-managed MCP entries, skills, and blueprint files",
-			},
-			"stop-cluster": {
-				type: "boolean",
-				description:
-					"With --remove, stop the local cluster without purging its data",
+					"Preview and remove setup-managed MCP entries, skills, Modeler, blueprint files, and the local cluster",
 			},
 		},
 		handler: setupHandler,

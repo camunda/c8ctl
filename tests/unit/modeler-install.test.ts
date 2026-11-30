@@ -213,7 +213,8 @@ syncBuiltinESMExports();
  * Loaded into the CLI subprocess on Linux: maps /usr/bin and /bin filesystem
  * lookups into temp roots, runs root commands without sudo and records them in
  * TOOL_LOG (FAIL_AT=<tool> makes that tool fail), fakes the user id and
- * architecture, and serves ARCHIVE as the 5.52.0 release.
+ * architecture, and serves ARCHIVE as the 5.52.0 release
+ * (FAIL_RELEASE_INDEX=1 makes the release index unavailable).
  */
 const LINUX_PRELOAD = `
 import childProcess from "node:child_process";
@@ -275,7 +276,18 @@ fs.linkSync = (target, path) => {
 	return linkSync(remapFilesystemPath(target), mappedPath);
 };
 const { spawnSync } = childProcess;
+let archiveReadCompleted = false;
+let signalSent = false;
 childProcess.spawnSync = (command, args, options) => {
+	if (
+		command === "tar" &&
+		process.env.SIGNAL_AFTER_ARCHIVE_IO &&
+		archiveReadCompleted &&
+		!signalSent
+	) {
+		signalSent = true;
+		process.kill(process.pid, process.env.SIGNAL_AFTER_ARCHIVE_IO);
+	}
 	const desktopRegistration =
 		command === "/bin/bash" && String(args[0]).startsWith("/usr/bin/");
 	if (
@@ -306,11 +318,26 @@ globalThis.fetch = async (input, init) => {
 	const url = String(input);
 	if (url === releaseUrl) {
 ${STALLED_RELEASE_INDEX}
+		if (process.env.FAIL_RELEASE_INDEX === "1") {
+			return new Response("unavailable", { status: 503 });
+		}
 		return new Response('<a href="' + releaseVersion + '/">' + releaseVersion + '/</a>');
 	}
-	return url === releaseUrl + releaseVersion + "/camunda-modeler-" + releaseVersion + "-linux-x64.tar.gz"
-		? new Response(fs.readFileSync(process.env.ARCHIVE))
-		: new Response("not found", { status: 404 });
+	if (
+		url !==
+		releaseUrl +
+			releaseVersion +
+			"/camunda-modeler-" +
+			releaseVersion +
+			"-linux-x64.tar.gz"
+	) {
+		return new Response("not found", { status: 404 });
+	}
+	const archive = process.env.SIGNAL_AFTER_ARCHIVE_IO
+		? await fs.promises.readFile(process.env.ARCHIVE)
+		: fs.readFileSync(process.env.ARCHIVE);
+	archiveReadCompleted = process.env.SIGNAL_AFTER_ARCHIVE_IO !== undefined;
+	return new Response(archive);
 };
 `;
 
@@ -384,8 +411,13 @@ ${body}
 			runModeler("install", env, ...args),
 		update: (env: Record<string, string> = {}, ...args: string[]) =>
 			runModeler("update", env, ...args),
-		remove: (env: Record<string, string> = {}, ...args: string[]) =>
-			runModeler("remove", env, ...args),
+		uninstall: (env: Record<string, string> = {}, ...args: string[]) =>
+			runModeler("uninstall", env, ...args),
+		runAction: (
+			action: string,
+			env: Record<string, string> = {},
+			...args: string[]
+		) => runModeler(action, env, ...args),
 		cleanup(): void {
 			rmSync(home, { recursive: true, force: true });
 		},
@@ -456,8 +488,8 @@ function createWindowsSandbox() {
 			runModeler("install", env, ...args),
 		update: (env: Record<string, string> = {}, ...args: string[]) =>
 			runModeler("update", env, ...args),
-		remove: (env: Record<string, string> = {}, ...args: string[]) =>
-			runModeler("remove", env, ...args),
+		uninstall: (env: Record<string, string> = {}, ...args: string[]) =>
+			runModeler("uninstall", env, ...args),
 		cleanup: (): void => rmSync(home, { recursive: true, force: true }),
 	};
 }
@@ -563,8 +595,8 @@ exit 0
 			runModeler({ action: "install", env, args }),
 		update: (env: Record<string, string> = {}, ...args: string[]) =>
 			runModeler({ action: "update", env, args }),
-		remove: (env: Record<string, string> = {}, ...args: string[]) =>
-			runModeler({ action: "remove", env, args }),
+		uninstall: (env: Record<string, string> = {}, ...args: string[]) =>
+			runModeler({ action: "uninstall", env, args }),
 		installFrom: (
 			cwd: string,
 			env: Record<string, string | undefined> = {},
@@ -694,8 +726,8 @@ describe("CLI behavioural: modeler install", () => {
 		assert.ok(!result.stdout.includes("--force"));
 	});
 
-	test("shows help for the update and remove lifecycle commands", async () => {
-		for (const action of ["update", "remove"]) {
+	test("shows help for the update and uninstall lifecycle commands", async () => {
+		for (const action of ["update", "uninstall"]) {
 			const result = await c8WithOptions(
 				{ env: { C8CTL_OUTPUT_MODE: "text" } },
 				"modeler",
@@ -705,6 +737,65 @@ describe("CLI behavioural: modeler install", () => {
 
 			assert.strictEqual(result.status, 0, `${action}: ${result.stderr}`);
 			assert.ok(result.stdout.includes(`c8ctl modeler ${action}`));
+		}
+	});
+
+	test("modeler uninstall and remove reject unknown and swallowed flags before removal", {
+		skip: !isMac,
+	}, async () => {
+		for (const action of ["uninstall", "remove"]) {
+			for (const flags of [
+				["--mistyped"],
+				["--fields", "--mistyped"],
+				["--fields=--mistyped"],
+			]) {
+				const sandbox = createSandbox();
+				fakeReleaseTools(sandbox);
+				const appPath = join(sandbox.applicationsRoot, MODELER_BUNDLE);
+				writeMacApp(appPath, "5.52.0");
+
+				try {
+					const result = await sandbox.runAction(action, {}, ...flags);
+					const output = result.stdout + result.stderr;
+					assert.strictEqual(result.status, 1, output);
+					assert.match(output, /--mistyped/);
+					if (flags.length > 1) {
+						assert.match(output, /looks like a flag/);
+					}
+					assert.ok(existsSync(appPath));
+					assert.deepStrictEqual(sandbox.toolCalls(), []);
+				} finally {
+					sandbox.cleanup();
+				}
+			}
+		}
+	});
+
+	test("modeler remove remains a compatibility alias for uninstall", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		fakeReleaseTools(sandbox);
+		const appPath = join(sandbox.applicationsRoot, MODELER_BUNDLE);
+		writeMacApp(appPath, "5.52.0");
+
+		try {
+			const dryRun = await sandbox.runAction(
+				"remove",
+				{},
+				"--dry-run",
+				"--json",
+			);
+			assert.strictEqual(dryRun.status, 0, dryRun.stderr);
+			// The payload reports the canonical command regardless of the alias.
+			assert.strictEqual(parseJson(dryRun).command, "modeler uninstall");
+
+			const removed = await sandbox.runAction("remove");
+			assert.strictEqual(removed.status, 0, removed.stderr);
+			assert.match(removed.stdout, /Removed Camunda Modeler/);
+			assert.ok(!existsSync(appPath));
+		} finally {
+			sandbox.cleanup();
 		}
 	});
 
@@ -744,7 +835,8 @@ describe("CLI behavioural: modeler install", () => {
 				'  "--version") exit 0 ;;',
 				'  "list --cask --versions camunda-modeler") exit 0 ;;',
 				'  "outdated --cask --quiet camunda-modeler")',
-				'    if [ "$BREW_OUTDATED" = "1" ]; then printf "camunda-modeler\\n"; fi ;;',
+				// Like real brew, a named outdated cask makes `brew outdated` exit 1.
+				'    if [ "$BREW_OUTDATED" = "1" ]; then printf "camunda-modeler\\n"; exit 1; fi ;;',
 				'  "upgrade --cask camunda-modeler") exit 0 ;;',
 				"  *) exit 1 ;;",
 				"esac",
@@ -883,14 +975,19 @@ describe("CLI behavioural: modeler install", () => {
 		writeMacApp(appPath, "5.52.0");
 
 		try {
-			const dryRun = await sandbox.remove({}, "--dry-run", "--json");
+			const dryRun = await sandbox.uninstall({}, "--dry-run", "--json");
 			assert.strictEqual(dryRun.status, 0, dryRun.stderr);
-			assert.strictEqual(parseJson(dryRun).command, "modeler remove");
-			assert.match(String(parseJson(dryRun).message), /would remove/);
+			const preview = parseJson(dryRun);
+			assert.strictEqual(preview.command, "modeler uninstall");
+			assert.deepStrictEqual(preview.removalTarget, {
+				method: "macos-app-bundle",
+				path: "/Applications/Camunda Modeler.app",
+			});
+			assert.match(String(preview.message), /would remove/);
 			assert.ok(existsSync(appPath));
 
 			sandbox.resetToolCalls();
-			const removed = await sandbox.remove();
+			const removed = await sandbox.uninstall();
 			assert.strictEqual(removed.status, 0, removed.stderr);
 			assert.match(removed.stdout, /Removed Camunda Modeler/);
 			assert.ok(!existsSync(appPath));
@@ -918,7 +1015,7 @@ describe("CLI behavioural: modeler install", () => {
 		try {
 			for (const result of [
 				await sandbox.update({ FAIL_AT: "verify" }),
-				await sandbox.remove({ FAIL_AT: "verify" }),
+				await sandbox.uninstall({ FAIL_AT: "verify" }),
 			]) {
 				assert.strictEqual(result.status, 1);
 				assert.match(result.stdout + result.stderr, /not signed by Camunda/);
@@ -935,6 +1032,7 @@ describe("CLI behavioural: modeler install", () => {
 		const sandbox = createSandbox();
 		const appPath = join(sandbox.applicationsRoot, MODELER_BUNDLE);
 		mkdirSync(appPath);
+		const homebrewEnv = { BREW_APP_PATH: appPath };
 		sandbox.fakeTool(
 			"brew",
 			[
@@ -949,9 +1047,18 @@ describe("CLI behavioural: modeler install", () => {
 		);
 
 		try {
-			const dryRun = await sandbox.remove({}, "--dry-run", "--json");
+			const dryRun = await sandbox.uninstall(
+				homebrewEnv,
+				"--dry-run",
+				"--json",
+			);
 			assert.strictEqual(dryRun.status, 0, dryRun.stderr);
-			assert.match(String(parseJson(dryRun).message), /brew uninstall --cask/);
+			const preview = parseJson(dryRun);
+			assert.deepStrictEqual(preview.removalTarget, {
+				method: "homebrew-cask",
+				path: realpathSync(appPath),
+			});
+			assert.match(String(preview.message), /brew uninstall --cask/);
 			assert.ok(
 				!sandbox
 					.toolCalls()
@@ -959,7 +1066,7 @@ describe("CLI behavioural: modeler install", () => {
 			);
 
 			sandbox.resetToolCalls();
-			const removed = await sandbox.remove({ BREW_APP_PATH: appPath });
+			const removed = await sandbox.uninstall(homebrewEnv);
 			assert.strictEqual(removed.status, 0, removed.stderr);
 			assert.match(removed.stdout, /Removed Camunda Modeler with Homebrew/);
 			assert.deepStrictEqual(sandbox.toolCalls(), [
@@ -969,6 +1076,69 @@ describe("CLI behavioural: modeler install", () => {
 				"brew uninstall --cask camunda-modeler",
 				`lsregister -u -f ${realpathSync(appPath)}`,
 			]);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("refuses to fall back to a direct app after a Homebrew removal preview", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		fakeReleaseTools(sandbox);
+		const appPath = join(sandbox.applicationsRoot, MODELER_BUNDLE);
+		writeMacApp(appPath, "5.52.0");
+		sandbox.fakeTool(
+			"brew",
+			[
+				'case "$*" in',
+				'  "--version") exit 0 ;;',
+				'  "list --cask --versions camunda-modeler") exit 1 ;;',
+				"  *) exit 1 ;;",
+				"esac",
+			].join("\n"),
+		);
+
+		try {
+			const removed = await sandbox.uninstall({
+				C8CTL_SETUP_MODELER_REMOVAL_TARGET: JSON.stringify({
+					method: "homebrew-cask",
+					path: "/opt/homebrew/Caskroom/camunda-modeler/5.52.0/Camunda Modeler.app",
+				}),
+			});
+			const output = `${removed.stdout}\n${removed.stderr}`;
+			assert.strictEqual(removed.status, 1, output);
+			assert.match(output, /installation changed after the setup preview/);
+			assert.ok(existsSync(appPath));
+			assert.ok(
+				!sandbox
+					.toolCalls()
+					.some((call) => call === "brew uninstall --cask camunda-modeler"),
+			);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("refuses to remove a direct app at a different path than the preview", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		fakeReleaseTools(sandbox);
+		const appPath = join(sandbox.home, "Applications", MODELER_BUNDLE);
+		writeMacApp(appPath, "5.52.0");
+
+		try {
+			const removed = await sandbox.uninstall({
+				C8CTL_SETUP_MODELER_REMOVAL_TARGET: JSON.stringify({
+					method: "macos-app-bundle",
+					path: "/Applications/Camunda Modeler.app",
+				}),
+			});
+			const output = `${removed.stdout}\n${removed.stderr}`;
+			assert.strictEqual(removed.status, 1, output);
+			assert.match(output, /installation changed after the setup preview/);
+			assert.ok(existsSync(appPath));
 		} finally {
 			sandbox.cleanup();
 		}
@@ -986,6 +1156,76 @@ describe("CLI behavioural: modeler install", () => {
 			assert.strictEqual(result.status, 0, result.stderr);
 			assert.match(result.stdout, /already installed at .*; skipping/);
 			assert.deepStrictEqual(sandbox.toolCalls(), []);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("warns when a skipped installation is older than the latest release", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		try {
+			const appPath = join(sandbox.home, "Applications", MODELER_BUNDLE);
+			writeMacApp(appPath, "5.52.0");
+
+			const current = await sandbox.install();
+			assert.strictEqual(current.status, 0, current.stderr);
+			assert.strictEqual(current.stderr, "");
+
+			writeMacApp(appPath, "5.51.0");
+			const outdated = await sandbox.install({}, "--quiet");
+			assert.strictEqual(outdated.status, 0, outdated.stderr);
+			assert.match(
+				outdated.stderr,
+				/Camunda Modeler 5\.51\.0 is installed, but 5\.52\.0 is available\. Run `c8ctl modeler update` to update it\./,
+			);
+			assert.deepStrictEqual(sandbox.toolCalls(), []);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("asks Homebrew about updates for a cask app in /Applications", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		try {
+			// Homebrew moves cask apps into /Applications, so the bundle
+			// path alone does not reveal that Homebrew owns it.
+			writeMacApp(join(sandbox.applicationsRoot, MODELER_BUNDLE), "5.51.0");
+			sandbox.fakeTool(
+				"brew",
+				[
+					'case "$*" in',
+					"  --version) exit 0 ;;",
+					'  "list --cask --versions camunda-modeler") exit 0 ;;',
+					'  "outdated --cask --quiet camunda-modeler")',
+					'    if [ "$BREW_OUTDATED" = "1" ]; then printf "camunda-modeler\\n"; exit 1; fi ;;',
+					"  *) exit 1 ;;",
+					"esac",
+				].join("\n"),
+			);
+			const checks = [
+				"brew --version",
+				"brew list --cask --versions camunda-modeler",
+				"brew outdated --cask --quiet camunda-modeler",
+			];
+
+			const current = await sandbox.install({ BREW_OUTDATED: "0" });
+			assert.strictEqual(current.status, 0, current.stderr);
+			assert.match(current.stdout, /already installed at .*; skipping/);
+			assert.strictEqual(current.stderr, "");
+			assert.deepStrictEqual(sandbox.toolCalls(), checks);
+
+			sandbox.resetToolCalls();
+			const outdated = await sandbox.install({ BREW_OUTDATED: "1" });
+			assert.strictEqual(outdated.status, 0, outdated.stderr);
+			assert.match(
+				outdated.stderr,
+				/A newer Camunda Modeler is available with Homebrew\. Run `c8ctl modeler update` to update it\./,
+			);
+			assert.deepStrictEqual(sandbox.toolCalls(), checks);
 		} finally {
 			sandbox.cleanup();
 		}
@@ -1044,6 +1284,8 @@ describe("CLI behavioural: modeler install", () => {
 				'case "$1" in',
 				"  --version) exit 0 ;;",
 				'  list) exit "$BREW_INSTALLED" ;;',
+				// Like real brew, a named outdated cask makes `brew outdated` exit 1.
+				'  outdated) printf "%s" "$BREW_OUTDATED"; [ -z "$BREW_OUTDATED" ] ;;',
 				'  install) /bin/mkdir -p "$APPLICATIONS_ROOT/Camunda Modeler.app" ;;',
 				"  *) exit 1 ;;",
 				"esac",
@@ -1080,7 +1322,21 @@ describe("CLI behavioural: modeler install", () => {
 			const alreadyInstalled = await sandbox.install({ BREW_INSTALLED: "0" });
 			assert.strictEqual(alreadyInstalled.status, 0, alreadyInstalled.stderr);
 			assert.match(alreadyInstalled.stdout, /already installed with Homebrew/);
-			assert.deepStrictEqual(sandbox.toolCalls(), brewChecks);
+			assert.strictEqual(alreadyInstalled.stderr, "");
+			assert.deepStrictEqual(sandbox.toolCalls(), [
+				...brewChecks,
+				"brew outdated --cask --quiet camunda-modeler",
+			]);
+
+			const outdated = await sandbox.install({
+				BREW_INSTALLED: "0",
+				BREW_OUTDATED: "camunda-modeler",
+			});
+			assert.strictEqual(outdated.status, 0, outdated.stderr);
+			assert.match(
+				outdated.stderr,
+				/A newer Camunda Modeler is available with Homebrew\. Run `c8ctl modeler update` to update it\./,
+			);
 		} finally {
 			sandbox.cleanup();
 		}
@@ -1304,7 +1560,53 @@ describe("CLI behavioural: modeler install", () => {
 
 			assert.strictEqual(result.status, 0, result.stderr);
 			assert.match(result.stdout, /already installed at .*; skipping/);
-			assert.deepStrictEqual(sandbox.toolCalls(), []);
+			assert.strictEqual(result.stderr, "");
+			assert.deepStrictEqual(sandbox.toolCalls(), [
+				"winget list --upgrade-available --id Camunda.Modeler --exact --source winget",
+			]);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	for (const quiet of [false, true]) {
+		test(`warns when a skipped Windows installation is outdated${quiet ? " with --quiet" : ""}`, {
+			skip: !isWindows,
+		}, async () => {
+			const sandbox = createWindowsSandbox();
+			try {
+				mkdirSync(sandbox.installDir, { recursive: true });
+				writeFileSync(join(sandbox.installDir, MODELER_EXECUTABLE), "");
+
+				const result = await sandbox.install(
+					{ WINGET: "installed", WINGET_UPGRADE: "available" },
+					...(quiet ? ["--quiet"] : []),
+				);
+
+				assert.strictEqual(result.status, 0, result.stderr);
+				assert.match(
+					result.stderr,
+					/A newer Camunda Modeler is available with winget\. Run `c8ctl modeler update` to update it\./,
+				);
+			} finally {
+				sandbox.cleanup();
+			}
+		});
+	}
+
+	test("skips an existing installation when the update check fails", {
+		skip: !isWindows,
+	}, async () => {
+		const sandbox = createWindowsSandbox();
+		try {
+			mkdirSync(sandbox.installDir, { recursive: true });
+			writeFileSync(join(sandbox.installDir, MODELER_EXECUTABLE), "");
+
+			const result = await sandbox.install({ WINGET: "missing" });
+
+			assert.strictEqual(result.status, 0, result.stderr);
+			assert.match(result.stdout, /already installed at .*; skipping/);
+			assert.strictEqual(result.stderr, "");
 		} finally {
 			sandbox.cleanup();
 		}
@@ -1404,7 +1706,10 @@ describe("CLI behavioural: modeler install", () => {
 			const alreadyInstalled = await sandbox.install({ WINGET: "installed" });
 			assert.strictEqual(alreadyInstalled.status, 0, alreadyInstalled.stderr);
 			assert.match(alreadyInstalled.stdout, /already installed with winget/);
-			assert.deepStrictEqual(sandbox.toolCalls(), wingetChecks);
+			assert.deepStrictEqual(sandbox.toolCalls(), [
+				...wingetChecks,
+				"winget list --upgrade-available --id Camunda.Modeler --exact --source winget",
+			]);
 		} finally {
 			sandbox.cleanup();
 		}
@@ -1467,19 +1772,24 @@ describe("CLI behavioural: modeler install", () => {
 			assert.ok(existsSync(sandbox.shortcut));
 
 			sandbox.resetToolCalls();
-			const dryRun = await sandbox.remove(
+			const dryRun = await sandbox.uninstall(
 				{ WINGET: "installed" },
 				"--dry-run",
 				"--json",
 			);
 			assert.strictEqual(dryRun.status, 0, dryRun.stderr);
-			assert.strictEqual(parseJson(dryRun).command, "modeler remove");
-			assert.match(String(parseJson(dryRun).message), /winget uninstall/);
+			const preview = parseJson(dryRun);
+			assert.strictEqual(preview.command, "modeler uninstall");
+			assert.deepStrictEqual(preview.removalTarget, {
+				method: "winget-package",
+				path: sandbox.installDir,
+			});
+			assert.match(String(preview.message), /winget uninstall/);
 			assert.ok(existsSync(executable));
 			assert.ok(existsSync(sandbox.shortcut));
 
 			sandbox.resetToolCalls();
-			const removed = await sandbox.remove({ WINGET: "installed" });
+			const removed = await sandbox.uninstall({ WINGET: "installed" });
 			assert.strictEqual(removed.status, 0, removed.stderr);
 			assert.match(removed.stdout, /Removed Camunda Modeler with winget/);
 			assert.ok(!existsSync(executable));
@@ -1507,7 +1817,7 @@ describe("CLI behavioural: modeler install", () => {
 
 			const results = [
 				await sandbox.update({ WINGET: "unregistered" }),
-				await sandbox.remove({ WINGET: "unregistered" }),
+				await sandbox.uninstall({ WINGET: "unregistered" }),
 			];
 
 			for (const result of results) {
@@ -1615,6 +1925,59 @@ describe("CLI behavioural: modeler install", () => {
 				/already installed at \S+\/bin\/camunda-modeler; skipping/,
 			);
 			assert.deepStrictEqual(sandbox.toolCalls(), []);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	for (const quiet of [false, true]) {
+		test(`warns when a skipped managed Linux installation is outdated${quiet ? " with --quiet" : ""}`, {
+			skip: !isLinux,
+		}, async () => {
+			const sandbox = createLinuxSandbox();
+			addLinuxInstall(sandbox, "5.51.0");
+			try {
+				const result = await sandbox.install({}, ...(quiet ? ["--quiet"] : []));
+
+				assert.strictEqual(result.status, 0, result.stderr);
+				assert.match(
+					result.stderr,
+					/Camunda Modeler 5\.51\.0 is installed, but 5\.52\.0 is available\. Run `c8ctl modeler update` to update it\./,
+				);
+				assert.deepStrictEqual(sandbox.toolCalls(), []);
+			} finally {
+				sandbox.cleanup();
+			}
+		});
+	}
+
+	test("does not warn when a skipped managed Linux installation is current", {
+		skip: !isLinux,
+	}, async () => {
+		const sandbox = createLinuxSandbox();
+		addLinuxInstall(sandbox, "5.52.0");
+		try {
+			const result = await sandbox.install();
+
+			assert.strictEqual(result.status, 0, result.stderr);
+			assert.match(result.stdout, /already installed at .*; skipping/);
+			assert.doesNotMatch(result.stderr, /is available/);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("skips a managed Linux installation when the update check fails", {
+		skip: !isLinux,
+	}, async () => {
+		const sandbox = createLinuxSandbox();
+		addLinuxInstall(sandbox, "5.51.0");
+		try {
+			const result = await sandbox.install({ FAIL_RELEASE_INDEX: "1" });
+
+			assert.strictEqual(result.status, 0, result.stderr);
+			assert.match(result.stdout, /already installed at .*; skipping/);
+			assert.doesNotMatch(result.stderr, /is available/);
 		} finally {
 			sandbox.cleanup();
 		}
@@ -2018,19 +2381,24 @@ describe("CLI behavioural: modeler install", () => {
 		}
 
 		try {
-			const dryRun = await sandbox.remove(
+			const dryRun = await sandbox.uninstall(
 				{ FAKE_UID: "0" },
 				"--dry-run",
 				"--json",
 			);
 			assert.strictEqual(dryRun.status, 0, dryRun.stderr);
-			assert.strictEqual(parseJson(dryRun).command, "modeler remove");
-			assert.match(String(parseJson(dryRun).message), /would remove/);
+			const preview = parseJson(dryRun);
+			assert.strictEqual(preview.command, "modeler uninstall");
+			assert.deepStrictEqual(preview.removalTarget, {
+				method: "linux-managed-install",
+				path: "/usr/bin/camunda-modeler-5.52.0-linux-x64",
+			});
+			assert.match(String(preview.message), /would remove/);
 			assert.ok(existsSync(installed.installDir));
 			assert.ok(existsSync(installed.launcher));
 			assert.deepStrictEqual(sandbox.toolCalls(), []);
 
-			const removed = await sandbox.remove({ FAKE_UID: "0" });
+			const removed = await sandbox.uninstall({ FAKE_UID: "0" });
 			assert.strictEqual(removed.status, 0, removed.stderr);
 			assert.match(removed.stdout, /Removed Camunda Modeler/);
 			assert.ok(!existsSync(installed.installDir));
@@ -2059,6 +2427,95 @@ describe("CLI behavioural: modeler install", () => {
 		}
 	});
 
+	for (const signal of ["SIGINT", "SIGTERM"] as const) {
+		test(`exits on ${signal} during synchronous Linux uninstallation`, {
+			skip: isWindows,
+		}, async () => {
+			const sandbox = createLinuxSandbox();
+			const installed = addLinuxInstall(sandbox, "5.52.0");
+			for (const tool of [
+				"xdg-mime",
+				"xdg-desktop-menu",
+				"xdg-icon-resource",
+			]) {
+				sandbox.fakeTool(tool);
+			}
+			const pidFile = join(sandbox.home, "unregister.pid");
+			const releaseFile = join(sandbox.home, "unregister.release");
+			writeFileSync(
+				join(installed.installDir, "support", "xdg_unregister.sh"),
+				`#!/bin/bash
+printf '%s\\n' "$PPID" > "$UNREGISTER_PID_FILE.tmp"
+mv "$UNREGISTER_PID_FILE.tmp" "$UNREGISTER_PID_FILE"
+while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
+`,
+				{ mode: 0o755 },
+			);
+			const resultPromise = sandbox.uninstall({
+				FAKE_UID: "0",
+				UNREGISTER_PID_FILE: pidFile,
+				UNREGISTER_RELEASE_FILE: releaseFile,
+			});
+
+			try {
+				try {
+					// The deadline is only a deadlock safety net; the release handshake controls signal timing.
+					await pollUntilValue(
+						async () => (existsSync(pidFile) ? pidFile : undefined),
+						15_000,
+						25,
+						"the synchronous Linux unregistration step",
+					);
+					const pid = Number(readFileSync(pidFile, "utf8"));
+					assert.ok(Number.isInteger(pid) && pid > 0);
+					process.kill(pid, signal);
+				} finally {
+					writeFileSync(releaseFile, "");
+				}
+
+				const result = await resultPromise;
+				assert.strictEqual(result.timedOut, false, result.stderr);
+				assert.notStrictEqual(result.status, 0, result.stderr);
+				assert.strictEqual(result.signal, signal, result.stderr);
+				assert.ok(
+					!existsSync(sandbox.lockPath),
+					"interrupted uninstall releases its lock",
+				);
+			} finally {
+				try {
+					await resultPromise;
+				} finally {
+					sandbox.cleanup();
+				}
+			}
+		});
+	}
+
+	for (const signal of ["SIGINT", "SIGTERM"] as const) {
+		test(`re-raises ${signal} after Linux update resumes from archive I/O`, {
+			skip: isWindows,
+		}, async () => {
+			const sandbox = createLinuxSandbox();
+			addLinuxInstall(sandbox, "5.51.0");
+
+			try {
+				const result = await sandbox.update({
+					FAKE_UID: "0",
+					SIGNAL_AFTER_ARCHIVE_IO: signal,
+				});
+				assert.strictEqual(result.timedOut, false, result.stderr);
+				assert.notStrictEqual(result.status, 0, result.stderr);
+				assert.strictEqual(result.signal, signal, result.stderr);
+				assert.ok(
+					!existsSync(sandbox.lockPath),
+					"interrupted update releases its lock",
+				);
+			} finally {
+				sandbox.cleanup();
+			}
+		});
+	}
+
 	test("refuses to update a partially removed Linux installation, but removes it", {
 		skip: !isLinux,
 	}, async () => {
@@ -2072,7 +2529,7 @@ describe("CLI behavioural: modeler install", () => {
 			assert.strictEqual(updated.status, 1);
 			assert.match(updated.stdout + updated.stderr, /partially installed/);
 
-			const removed = await sandbox.remove({ FAKE_UID: "0" });
+			const removed = await sandbox.uninstall({ FAKE_UID: "0" });
 			assert.strictEqual(removed.status, 0, removed.stderr);
 			assert.match(removed.stdout, /Removed Camunda Modeler 5\.52\.0/);
 			assert.ok(!readdirSync(sandbox.usrBin).includes("camunda-modeler"));
@@ -2091,7 +2548,7 @@ describe("CLI behavioural: modeler install", () => {
 
 			for (const result of [
 				await sandbox.update({ FAKE_UID: "0" }),
-				await sandbox.remove({ FAKE_UID: "0" }),
+				await sandbox.uninstall({ FAKE_UID: "0" }),
 			]) {
 				assert.strictEqual(result.status, 1);
 				assert.match(result.stdout + result.stderr, /not installed by c8ctl/);
@@ -2115,7 +2572,7 @@ describe("CLI behavioural: modeler install", () => {
 		try {
 			for (const result of [
 				await sandbox.update({ FAKE_UID: "0" }),
-				await sandbox.remove({ FAKE_UID: "0" }),
+				await sandbox.uninstall({ FAKE_UID: "0" }),
 			]) {
 				assert.strictEqual(result.status, 1);
 				assert.match(
@@ -2204,7 +2661,7 @@ describe("CLI behavioural: modeler install", () => {
 		const sandbox = createLinuxSandbox();
 		try {
 			// No installation at all.
-			for (const action of ["update", "remove"] as const) {
+			for (const action of ["update", "uninstall"] as const) {
 				const result = await sandbox[action](
 					{ FAKE_UID: "0" },
 					"--dry-run",
@@ -2343,7 +2800,7 @@ describe("CLI behavioural: modeler install", () => {
 		const sandbox = createLinuxSandbox();
 		sandbox.fakeTool("camunda-modeler");
 		try {
-			const results = [await sandbox.update(), await sandbox.remove()];
+			const results = [await sandbox.update(), await sandbox.uninstall()];
 
 			for (const result of results) {
 				assert.strictEqual(result.status, 1);
@@ -2358,6 +2815,16 @@ describe("CLI behavioural: modeler install", () => {
 	for (const scenario of [
 		{ name: "macOS", skip: !isMac, create: createSandbox },
 		{ name: "Linux", skip: !isLinux, create: createLinuxSandbox },
+		{
+			// The update check of a skipped install fetches the index too.
+			name: "Skipped managed Linux",
+			skip: !isLinux,
+			create: () => {
+				const sandbox = createLinuxSandbox();
+				addLinuxInstall(sandbox, "5.51.0");
+				return sandbox;
+			},
+		},
 	]) {
 		for (const signal of ["SIGINT", "SIGTERM"] as const) {
 			test(`${scenario.name} release-index downloads abort on ${signal}`, {

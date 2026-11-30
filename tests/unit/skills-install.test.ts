@@ -313,6 +313,181 @@ test("installs missing Camunda skills despite multiline catalog descriptions", a
 	]);
 });
 
+test("leaves Camunda skills installed by another tool in place and installs only the missing ones", async () => {
+	const skillRoot = join(tmpdir(), "home", ".claude", "skills");
+	const listed = [
+		{
+			skillName: "camunda-ai-agents",
+			sourceURL: "",
+			path: join(skillRoot, "camunda-ai-agents"),
+		},
+		{ skillName: "camunda-bpmn", path: join(skillRoot, "camunda-bpmn") },
+		{
+			skillName: "unrelated",
+			sourceURL: "",
+			path: join(skillRoot, "unrelated"),
+		},
+	];
+	const calls: string[][] = [];
+
+	const result = await runSkillInstall(
+		"claude-code",
+		async (_command, args) => {
+			calls.push(args);
+			if (args[1] === "list") {
+				return { status: 0, stdout: JSON.stringify(listed), stderr: "" };
+			}
+			if (args[1] === "install" && args.length === 3) {
+				return {
+					status: 0,
+					stdout: [
+						"camunda-ai-agents\tCamunda skill",
+						"camunda-bpmn\tCamunda skill",
+						"camunda-c8ctl\tCamunda skill",
+					].join("\n"),
+					stderr: "",
+				};
+			}
+			return { status: 0, stdout: "", stderr: "" };
+		},
+	);
+
+	// A fresh `--all` install would collide with the foreign copies.
+	assert.deepEqual(calls.slice(1), [
+		["skill", "install", "camunda/skills"],
+		[
+			"skill",
+			"install",
+			"camunda/skills",
+			"camunda-c8ctl",
+			"--agent",
+			"claude-code",
+			"--scope",
+			"user",
+		],
+	]);
+	assert.deepEqual(result.unmanaged, ["camunda-ai-agents", "camunda-bpmn"]);
+});
+
+test("updates managed Camunda skills alongside ones installed by another tool", async () => {
+	const skillRoot = join(tmpdir(), "home", ".claude", "skills");
+	const listed = [
+		{
+			skillName: "camunda-ai-agents",
+			sourceURL: "https://github.com/camunda/skills",
+			path: join(skillRoot, "camunda-ai-agents"),
+		},
+		{
+			skillName: "camunda-bpmn",
+			sourceURL: "https://github.com/someone/fork",
+			path: join(skillRoot, "camunda-bpmn"),
+		},
+	];
+	const calls: string[][] = [];
+
+	const result = await runSkillInstall(
+		"claude-code",
+		async (_command, args) => {
+			calls.push(args);
+			if (args[1] === "list") {
+				return { status: 0, stdout: JSON.stringify(listed), stderr: "" };
+			}
+			if (args[1] === "install" && args.length === 3) {
+				return {
+					status: 0,
+					stdout:
+						"camunda-ai-agents\tCamunda skill\ncamunda-bpmn\tCamunda skill",
+					stderr: "",
+				};
+			}
+			return { status: 0, stdout: "", stderr: "" };
+		},
+	);
+
+	assert.deepEqual(calls.slice(1), [
+		["skill", "install", "camunda/skills"],
+		["skill", "update", "--all", "--dir", skillRoot, "camunda-ai-agents"],
+	]);
+	assert.deepEqual(result.unmanaged, ["camunda-bpmn"]);
+});
+
+test("reports an unmanaged copy even when a managed copy of the same skill exists elsewhere", async () => {
+	const skillRoot = join(tmpdir(), "home", ".claude", "skills");
+	const otherRoot = join(tmpdir(), "home", ".agents", "skills");
+	const listed = [
+		{
+			skillName: "camunda-ai-agents",
+			sourceURL: "https://github.com/camunda/skills",
+			path: join(skillRoot, "camunda-ai-agents"),
+		},
+		{
+			skillName: "camunda-ai-agents",
+			sourceURL: "",
+			path: join(otherRoot, "camunda-ai-agents"),
+		},
+	];
+	const calls: string[][] = [];
+
+	const result = await runSkillInstall(
+		"claude-code",
+		async (_command, args) => {
+			calls.push(args);
+			if (args[1] === "list") {
+				return { status: 0, stdout: JSON.stringify(listed), stderr: "" };
+			}
+			if (args[1] === "install" && args.length === 3) {
+				return {
+					status: 0,
+					stdout: "camunda-ai-agents\tCamunda skill",
+					stderr: "",
+				};
+			}
+			return { status: 0, stdout: "", stderr: "" };
+		},
+	);
+
+	assert.deepEqual(calls.slice(1), [
+		["skill", "install", "camunda/skills"],
+		["skill", "update", "--all", "--dir", skillRoot, "camunda-ai-agents"],
+	]);
+	assert.deepEqual(result.unmanaged, ["camunda-ai-agents"]);
+});
+
+test("skills install warns about, and keeps, Camunda skills installed by another tool", async () => {
+	const fixture = createSkillFixture();
+	try {
+		const result = await c8WithOptions(
+			{
+				...fixture.options,
+				env: {
+					...fixture.options.env,
+					C8CTL_SETUP_STUB_UNMANAGED_SKILLS: "1",
+				},
+			},
+			"skills",
+			"install",
+			"--harness",
+			"claude-code",
+		);
+
+		assert.equal(result.status, 0, result.stderr);
+		assert.match(
+			result.stderr,
+			/Kept 1 Camunda skill for Claude Code that another tool installed: camunda-c8ctl\./,
+		);
+		assert.match(
+			result.stderr,
+			/gh skill install camunda\/skills --all --agent claude-code --scope user --force/,
+		);
+		assert.equal(
+			readFileSync(join(fixture.skillDirectory, "SKILL.md"), "utf8"),
+			"# Camunda c8ctl\n",
+		);
+	} finally {
+		fixture.cleanup();
+	}
+});
+
 test("fails when available Camunda skills cannot be listed", async () => {
 	const skillRoot = join(tmpdir(), "home", ".claude", "skills");
 	const installedSkills = [
@@ -335,6 +510,21 @@ test("fails when available Camunda skills cannot be listed", async () => {
 	);
 });
 
+for (const [missing, stderr] of [
+	["the skill command", 'unknown command "skill" for "gh"'],
+	["a skill subcommand", 'unknown command "list" for "gh skill"'],
+	["a flag", "unknown flag: --agent\n\nUsage:  gh skill <command> [flags]"],
+]) {
+	test(`reports an outdated GitHub CLI when gh lacks ${missing}`, async () => {
+		await assert.rejects(
+			runSkillInstall("claude-code", () =>
+				Promise.resolve({ status: 1, stdout: "", stderr }),
+			),
+			/requires GitHub CLI 2\.95 or later/,
+		);
+	});
+}
+
 test("surfaces GitHub CLI skill install failures", async () => {
 	let install = false;
 
@@ -355,7 +545,7 @@ test("surfaces GitHub CLI skill install failures", async () => {
 	assert.equal(install, true);
 });
 
-test("skills help documents the lifecycle actions and harness selector", async () => {
+test("skills help documents lifecycle actions and removal selectors", async () => {
 	const result = await c8("help", "skills");
 
 	assert.equal(result.status, 0, result.stderr);
@@ -363,9 +553,19 @@ test("skills help documents the lifecycle actions and harness selector", async (
 	assert.match(result.stdout, /"kind":"plugin"/);
 	assert.match(result.stdout, /"name":"install"/);
 	assert.match(result.stdout, /"name":"list"/);
+	assert.match(result.stdout, /"name":"uninstall"/);
+	// `remove` stays a supported compatibility alias for `uninstall`.
 	assert.match(result.stdout, /"name":"remove"/);
 	assert.match(result.stdout, /--harness/i);
+	assert.match(result.stdout, /--skill-path/i);
 	assert.match(result.stdout, /--dry-run/i);
+});
+
+test("skills completion includes the exact path removal selector", async () => {
+	const result = await c8("completion", "bash");
+
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /--skill-path/);
 });
 
 test("skills help explains local-edit preservation and explicit restoration", async () => {
@@ -437,7 +637,7 @@ test("skills list reports installed Camunda skills for a selected harness", asyn
 	}
 });
 
-test("skills remove previews first, requires confirmation, and removes only Camunda skills", async () => {
+test("skills uninstall previews first, requires confirmation, and removes only Camunda skills", async () => {
 	const fixture = createSkillFixture();
 	const unrelatedSkillDirectory = join(fixture.skillRoot, "local-only");
 	mkdirSync(unrelatedSkillDirectory);
@@ -445,14 +645,14 @@ test("skills remove previews first, requires confirmation, and removes only Camu
 		const preview = await c8WithOptions(
 			fixture.options,
 			"skills",
-			"remove",
+			"uninstall",
 			"--dry-run",
 		);
 
 		assert.equal(preview.status, 0, preview.stderr);
 		assert.deepEqual(JSON.parse(preview.stdout), {
 			dryRun: true,
-			command: "skills remove",
+			command: "skills uninstall",
 			action: "remove",
 			preview: true,
 			items: [
@@ -469,17 +669,17 @@ test("skills remove previews first, requires confirmation, and removes only Camu
 		const unconfirmed = await c8WithOptions(
 			fixture.options,
 			"skills",
-			"remove",
+			"uninstall",
 		);
 		assert.equal(unconfirmed.status, 0, unconfirmed.stderr);
 		assert.match(unconfirmed.stdout, /Nothing was removed/);
-		assert.match(unconfirmed.stdout, /c8ctl skills remove --yes/);
+		assert.match(unconfirmed.stdout, /c8ctl skills uninstall --yes/);
 		assert.ok(existsSync(fixture.skillDirectory));
 
 		const removed = await c8WithOptions(
 			fixture.options,
 			"skills",
-			"remove",
+			"uninstall",
 			"--yes",
 		);
 		assert.equal(removed.status, 0, removed.stderr);
@@ -491,11 +691,40 @@ test("skills remove previews first, requires confirmation, and removes only Camu
 	}
 });
 
-test("skills remove rejects selectors hidden by repeated or pre-verb string flags", async () => {
+test("skills remove remains a compatibility alias for uninstall", async () => {
+	const fixture = createSkillFixture();
+	try {
+		const preview = await c8WithOptions(
+			fixture.options,
+			"skills",
+			"remove",
+			"--dry-run",
+		);
+
+		assert.equal(preview.status, 0, preview.stderr);
+		// The payload reports the canonical command regardless of the alias.
+		assert.equal(JSON.parse(preview.stdout).command, "skills uninstall");
+		assert.ok(existsSync(fixture.skillDirectory));
+
+		const removed = await c8WithOptions(
+			fixture.options,
+			"skills",
+			"remove",
+			"--yes",
+		);
+		assert.equal(removed.status, 0, removed.stderr);
+		assert.match(removed.stdout, /Removed Camunda skill "camunda-c8ctl"/);
+		assert.ok(!existsSync(fixture.skillDirectory));
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("skills uninstall rejects selectors hidden by repeated or pre-verb string flags", async () => {
 	for (const args of [
 		[
 			"skills",
-			"remove",
+			"uninstall",
 			"--fields",
 			"--harnes=cursor",
 			"--fields",
@@ -504,14 +733,14 @@ test("skills remove rejects selectors hidden by repeated or pre-verb string flag
 		],
 		[
 			"skills",
-			"remove",
+			"uninstall",
 			"--fields",
 			"-harness=cursor",
 			"--fields",
 			"name",
 			"--yes",
 		],
-		["--fields", "--harnes=cursor", "skills", "remove", "--yes"],
+		["--fields", "--harnes=cursor", "skills", "uninstall", "--yes"],
 	]) {
 		const fixture = createSkillFixture();
 		const ghCapture = join(fixture.root, "gh-calls.jsonl");
@@ -540,7 +769,7 @@ test("skills remove rejects selectors hidden by repeated or pre-verb string flag
 	}
 });
 
-test("skills remove refuses to delete when the inventory changed after listing", async () => {
+test("skills uninstall refuses to delete when the inventory changed after listing", async () => {
 	const fixture = createSkillFixture();
 	const listState = join(fixture.root, "list-state");
 	try {
@@ -553,7 +782,7 @@ test("skills remove refuses to delete when the inventory changed after listing",
 				},
 			},
 			"skills",
-			"remove",
+			"uninstall",
 			"--yes",
 		);
 
@@ -565,7 +794,7 @@ test("skills remove refuses to delete when the inventory changed after listing",
 	}
 });
 
-test("skills remove accepts a declared harness after a valueless global flag", async () => {
+test("skills uninstall accepts a declared harness after a valueless global flag", async () => {
 	const fixture = createSkillFixture();
 	const cursorSkillDirectory = join(
 		fixture.home,
@@ -585,7 +814,7 @@ test("skills remove accepts a declared harness after a valueless global flag", a
 				},
 			},
 			"skills",
-			"remove",
+			"uninstall",
 			"--fields",
 			"--harness",
 			"cursor",
@@ -602,13 +831,13 @@ test("skills remove accepts a declared harness after a valueless global flag", a
 	}
 });
 
-test("skills remove applies --fields to preview and result rows in JSON mode", async () => {
+test("skills uninstall applies --fields to preview and result rows in JSON mode", async () => {
 	const fixture = createSkillFixture();
 	try {
 		const preview = await c8WithOptions(
 			fixture.options,
 			"skills",
-			"remove",
+			"uninstall",
 			"--dry-run",
 			"--json",
 			"--fields",
@@ -623,7 +852,7 @@ test("skills remove applies --fields to preview and result rows in JSON mode", a
 		const removed = await c8WithOptions(
 			fixture.options,
 			"skills",
-			"remove",
+			"uninstall",
 			"--yes",
 			"--json",
 			"--fields",
@@ -637,7 +866,7 @@ test("skills remove applies --fields to preview and result rows in JSON mode", a
 	}
 });
 
-test("skills remove leaves installations untouched when discovery fails", async () => {
+test("skills uninstall leaves installations untouched when discovery fails", async () => {
 	const fixture = createSkillFixture();
 	try {
 		const result = await c8WithOptions(
@@ -649,32 +878,28 @@ test("skills remove leaves installations untouched when discovery fails", async 
 				},
 			},
 			"skills",
-			"remove",
+			"uninstall",
 			"--yes",
 		);
 
 		assert.equal(result.status, 1);
-		assert.match(result.stderr, /GitHub CLI 2\.90 or later/);
+		assert.match(result.stderr, /GitHub CLI 2\.95 or later/);
 		assert.ok(existsSync(fixture.skillDirectory));
 	} finally {
 		fixture.cleanup();
 	}
 });
 
-test("skills remove rejects extra positionals before discovery", async () => {
+test("skills uninstall rejects unknown skill names, deleting nothing", async () => {
 	const fixture = createSkillFixture();
 	try {
-		for (const positional of ["cursor", "camunda-c8ctl"]) {
+		// "cursor" is a harness id, not an installed skill — a likely slip
+		// for `--harness cursor`; "bogus" names nothing at all.
+		for (const positional of ["cursor", "bogus"]) {
 			const result = await c8WithOptions(
-				{
-					...fixture.options,
-					env: {
-						...fixture.options.env,
-						C8CTL_SETUP_STUB_FAIL: "list-skills",
-					},
-				},
+				fixture.options,
 				"skills",
-				"remove",
+				"uninstall",
 				positional,
 				"--yes",
 			);
@@ -682,8 +907,9 @@ test("skills remove rejects extra positionals before discovery", async () => {
 			assert.equal(result.status, 1);
 			assert.match(
 				result.stderr,
-				/skills remove does not accept positional arguments.*--harness/,
+				new RegExp(`Unknown Camunda skill "${positional}"`),
 			);
+			assert.match(result.stderr, /nothing was removed/);
 			assert.ok(existsSync(fixture.skillDirectory));
 		}
 	} finally {
@@ -691,7 +917,136 @@ test("skills remove rejects extra positionals before discovery", async () => {
 	}
 });
 
-test("skills remove rejects a mistyped harness flag before discovery", async () => {
+test("skills uninstall constrains deletion to the named skills", async () => {
+	const fixture = createSkillFixture();
+	const otherSkillDirectory = join(fixture.skillRoot, "camunda-bpmn");
+	mkdirSync(otherSkillDirectory);
+	writeFileSync(join(otherSkillDirectory, "SKILL.md"), "# Camunda BPMN\n");
+	writeFileSync(
+		join(fixture.skillRoot, ".c8ctl-installed"),
+		"camunda-c8ctl\ncamunda-bpmn\n",
+	);
+	try {
+		const preview = await c8WithOptions(
+			fixture.options,
+			"skills",
+			"uninstall",
+			"camunda-bpmn",
+			"--dry-run",
+		);
+		assert.equal(preview.status, 0, preview.stderr);
+		const payload = JSON.parse(preview.stdout);
+		assert.deepEqual(
+			payload.items.map((item: { name: string }) => item.name),
+			["camunda-bpmn"],
+		);
+
+		const removed = await c8WithOptions(
+			fixture.options,
+			"skills",
+			"uninstall",
+			"camunda-bpmn",
+			"--yes",
+		);
+		assert.equal(removed.status, 0, removed.stderr);
+		assert.match(removed.stdout, /Removed Camunda skill "camunda-bpmn"/);
+		assert.doesNotMatch(removed.stdout, /camunda-c8ctl/);
+		assert.ok(!existsSync(otherSkillDirectory));
+		assert.ok(existsSync(fixture.skillDirectory));
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("skills uninstall validates each requested name and exact path pair", async () => {
+	const fixture = createSkillFixture();
+	try {
+		const unlistedPath = join(
+			fixture.home,
+			".claude-alt",
+			"skills",
+			"camunda-c8ctl",
+		);
+		const rejected = await c8WithOptions(
+			fixture.options,
+			"skills",
+			"uninstall",
+			"camunda-c8ctl",
+			"--skill-path",
+			unlistedPath,
+			"--yes",
+		);
+		assert.equal(rejected.status, 1);
+		assert.match(rejected.stderr, /not installed/);
+		assert.ok(existsSync(fixture.skillDirectory));
+
+		const removed = await c8WithOptions(
+			fixture.options,
+			"skills",
+			"uninstall",
+			"camunda-c8ctl",
+			"--skill-path",
+			fixture.skillDirectory,
+			"--yes",
+		);
+		assert.equal(removed.status, 0, removed.stderr);
+		assert.ok(!existsSync(fixture.skillDirectory));
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("skills uninstall refuses to delete a path whose skill identity changed", async () => {
+	const fixture = createSkillFixture();
+	try {
+		const result = await c8WithOptions(
+			{
+				...fixture.options,
+				env: {
+					...fixture.options.env,
+					C8CTL_SETUP_STUB_SKILL_NAME_AFTER_FIRST_LIST: "camunda-bpmn",
+					C8CTL_SETUP_STUB_SKILL_NAME_STATE: join(
+						fixture.root,
+						"name-change-state",
+					),
+				},
+			},
+			"skills",
+			"uninstall",
+			"camunda-c8ctl",
+			"--skill-path",
+			fixture.skillDirectory,
+			"--yes",
+		);
+		assert.equal(result.status, 1);
+		assert.match(result.stderr, /inventory changed/);
+		assert.ok(existsSync(fixture.skillDirectory));
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("skills path selector is rejected by non-removal subcommands", async () => {
+	const fixture = createSkillFixture();
+	try {
+		for (const subcommand of ["install", "list"]) {
+			const result = await c8WithOptions(
+				fixture.options,
+				"skills",
+				subcommand,
+				"--skill-path",
+				fixture.skillDirectory,
+			);
+			assert.equal(result.status, 1);
+			assert.match(result.stderr, /--skill-path can only be used/);
+			assert.ok(existsSync(fixture.skillDirectory));
+		}
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("skills uninstall rejects a mistyped harness flag before discovery", async () => {
 	const fixture = createSkillFixture();
 	const ghCapture = join(fixture.root, "gh-calls.jsonl");
 	try {
@@ -704,7 +1059,7 @@ test("skills remove rejects a mistyped harness flag before discovery", async () 
 				},
 			},
 			"skills",
-			"remove",
+			"uninstall",
 			"--harnes=cursor",
 			"--yes",
 		);
@@ -721,32 +1076,36 @@ test("skills remove rejects a mistyped harness flag before discovery", async () 
 	}
 });
 
-test("skills remove rejects an option-like value swallowed by a string flag", async () => {
+test("skills uninstall rejects an option-like value swallowed by a string flag", async () => {
 	const fixture = createSkillFixture();
 	const ghCapture = join(fixture.root, "gh-calls.jsonl");
 	try {
-		const result = await c8WithOptions(
-			{
-				...fixture.options,
-				env: {
-					...fixture.options.env,
-					C8CTL_SETUP_STUB_GH_CAPTURE: ghCapture,
+		for (const flags of [
+			["--fields", "--harnes=cursor", "--yes"],
+			["--fields=--harnes=cursor", "--yes"],
+		]) {
+			const result = await c8WithOptions(
+				{
+					...fixture.options,
+					env: {
+						...fixture.options.env,
+						C8CTL_SETUP_STUB_GH_CAPTURE: ghCapture,
+					},
 				},
-			},
-			"skills",
-			"remove",
-			"--fields",
-			"--harnes=cursor",
-			"--yes",
-		);
+				"skills",
+				"uninstall",
+				...flags,
+			);
 
-		assert.equal(result.status, 1);
-		assert.match(result.stderr, /--harnes=cursor/);
-		assert.ok(existsSync(fixture.skillDirectory));
-		assert.ok(
-			!existsSync(ghCapture),
-			"GitHub CLI discovery must not run before flag validation",
-		);
+			assert.equal(result.status, 1);
+			assert.match(result.stderr, /--harnes=cursor/);
+			assert.match(result.stderr, /looks like a flag/);
+			assert.ok(existsSync(fixture.skillDirectory));
+			assert.ok(
+				!existsSync(ghCapture),
+				"GitHub CLI discovery must not run before flag validation",
+			);
+		}
 	} finally {
 		fixture.cleanup();
 	}
@@ -773,7 +1132,7 @@ test("skills list applies --fields to skill rows in JSON mode", async () => {
 	}
 });
 
-test("skills remove supports explicit agent IDs with user-scope skills directories", async () => {
+test("skills uninstall supports explicit agent IDs with user-scope skills directories", async () => {
 	const fixture = createSkillFixture();
 	const cursorSkillDirectory = join(
 		fixture.home,
@@ -795,7 +1154,7 @@ test("skills remove supports explicit agent IDs with user-scope skills directori
 				},
 			},
 			"skills",
-			"remove",
+			"uninstall",
 			"--harness",
 			"cursor",
 			"--yes",
@@ -829,7 +1188,7 @@ test("skills remove supports explicit agent IDs with user-scope skills directori
 	}
 });
 
-test("skills remove rejects paths outside trusted harness user-scope roots", async () => {
+test("skills uninstall rejects paths outside trusted harness user-scope roots", async () => {
 	const fixture = createSkillFixture();
 	const unrelatedSkillDirectory = join(
 		fixture.home,
@@ -850,7 +1209,7 @@ test("skills remove rejects paths outside trusted harness user-scope roots", asy
 					},
 				},
 				"skills",
-				"remove",
+				"uninstall",
 				"--harness",
 				harness,
 				"--yes",
@@ -865,7 +1224,7 @@ test("skills remove rejects paths outside trusted harness user-scope roots", asy
 	}
 });
 
-test("skills remove rejects a mapped user-scope root that resolves outside home", async () => {
+test("skills uninstall rejects a mapped user-scope root that resolves outside home", async () => {
 	const fixture = createSkillFixture();
 	const cursorDirectory = join(fixture.home, ".cursor");
 	const cursorSkillsRoot = join(cursorDirectory, "skills");
@@ -892,7 +1251,7 @@ test("skills remove rejects a mapped user-scope root that resolves outside home"
 				},
 			},
 			"skills",
-			"remove",
+			"uninstall",
 			"--harness",
 			"cursor",
 			"--yes",

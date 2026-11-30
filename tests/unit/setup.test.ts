@@ -43,6 +43,8 @@ const SETUP_STUB = pathToFileURL(
 const BRAND_BLUE = "\x1b[38;2;79;57;246m";
 const PROMPT_TEXT = "What should we set up for you?";
 const BLUEPRINT_PROMPT_TEXT = "Which starter blueprint should we install?";
+const SETUP_GUIDE_URL =
+	"https://docs.camunda.io/docs/apis-tools/c8ctl/getting-started/";
 
 function vscodeMcpConfigPath(home: string): string {
 	const appData =
@@ -65,6 +67,8 @@ interface KeyStage {
 	waitFor: string;
 	/** Keys written (stdin closed) once the marker appears. */
 	keys: string;
+	/** Runs after the marker renders, before the keys are sent. */
+	beforeKeys?: () => void;
 }
 
 /**
@@ -130,6 +134,7 @@ function runInteractive(
 		let stageIndex = 0;
 		const sendStage = () => {
 			if (stageIndex >= stages.length) return;
+			stages[stageIndex].beforeKeys?.();
 			child.stdin.write(stages[stageIndex].keys);
 			stageIndex += 1;
 			if (stageIndex >= stages.length) child.stdin.end();
@@ -196,6 +201,7 @@ function stubbedExecution({
 } = {}): {
 	cwd: string;
 	home: string;
+	c8runCache: string;
 	options: {
 		cwd: string;
 		nodeArgs: string[];
@@ -206,6 +212,7 @@ function stubbedExecution({
 	const cwd = mkdtempSync(join(tmpdir(), "c8ctl-setup-run-"));
 	const bin = join(cwd, "bin");
 	const home = join(cwd, "home");
+	const c8runCache = join(cwd, "c8run-cache");
 	mkdirSync(join(home, ".claude"), { recursive: true });
 	mkdirSync(bin);
 	const fakeModeler = join(bin, "camunda-modeler");
@@ -214,6 +221,7 @@ function stubbedExecution({
 	return {
 		cwd,
 		home,
+		c8runCache,
 		options: {
 			cwd,
 			nodeArgs: ["--import", SETUP_STUB],
@@ -224,6 +232,10 @@ function stubbedExecution({
 				USERPROFILE: home,
 				APPDATA: join(home, "AppData", "Roaming"),
 				XDG_CONFIG_HOME: join(home, ".config"),
+				// Pin the c8run cache into the fixture, or the removal
+				// inventory would scan (and the faked children would delete)
+				// a developer's real Camunda 8 Run installation.
+				C8RUN_CACHE_DIR: c8runCache,
 				// These take precedence over HOME in the MCP helper — pin them
 				// into the fixture as well, or a developer who exports them
 				// would have their real harness config rewritten by the test.
@@ -236,6 +248,29 @@ function stubbedExecution({
 		},
 		cleanup: () => rmSync(cwd, { recursive: true, force: true }),
 	};
+}
+
+/**
+ * Plant a fake Camunda 8 Run install the removal inventory detects: the
+ * binary the install check looks for plus runtime data next to it
+ * (camunda-data and the camunda-zeebe journal), mirroring the real layout
+ * the cluster plugin's purge deletes.
+ */
+function plantC8RunInstall(cache: string, ...versions: string[]): void {
+	const binary = process.platform === "win32" ? "c8run.exe" : "c8run";
+	for (const version of versions) {
+		const installDir = join(cache, `c8run-${version}`);
+		mkdirSync(join(installDir, "camunda-data"), { recursive: true });
+		writeFileSync(join(installDir, binary), "");
+		writeFileSync(join(installDir, "camunda-data", "state.json"), "{}");
+		mkdirSync(join(installDir, `camunda-zeebe-${version}`, "data"), {
+			recursive: true,
+		});
+		writeFileSync(
+			join(installDir, `camunda-zeebe-${version}`, "data", "raft.json"),
+			"{}",
+		);
+	}
 }
 
 /**
@@ -378,6 +413,12 @@ describe("c8ctl setup", () => {
 			"setup",
 		);
 		assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+		const guideIndex = result.stdout.indexOf(`Setup guide: ${SETUP_GUIDE_URL}`);
+		const welcomeIndex = result.stdout.indexOf("Welcome to Camunda 8");
+		assert.ok(
+			guideIndex >= 0 && guideIndex < welcomeIndex,
+			"setup guide should print before the welcome banner",
+		);
 		assert.match(result.stdout, /Welcome to Camunda 8/);
 		// No plan preview: the step report is the only step listing.
 		assert.doesNotMatch(result.stdout, /Here's what c8ctl setup will do/);
@@ -455,12 +496,20 @@ describe("c8ctl setup", () => {
 		assert.match(result.stdout, /\[SUCCESS\]/);
 		assert.match(result.stdout, /--no-modeler/);
 		assert.match(result.stdout, /--remove/);
-		assert.match(result.stdout, /--stop-cluster/);
-		assert.match(result.stdout, /Desktop Modeler is not removed/);
+		// The stop-only opt-in is retired: --remove tears the cluster down.
+		assert.doesNotMatch(result.stdout, /--stop-cluster/);
+		assert.match(result.stdout, /runtime data and downloaded binaries/);
+		// Removal delegates to the owning commands; Modeler is now included.
+		assert.match(
+			result.stdout,
+			/mcp uninstall, skills uninstall, and modeler uninstall/,
+		);
+		assert.doesNotMatch(result.stdout, /Desktop Modeler is not removed/);
 		// The documented exit-code contract.
 		assert.match(result.stdout, /Exit code 0/);
 		assert.match(result.stdout, /Exit code 1: arguments failed validation/);
-		// The blueprint is a wizard choice, not a CLI flag.
+		assert.match(result.stdout, /Setup always uses the Rocket Launch example/);
+		// The setup blueprint has no standalone CLI flag.
 		assert.doesNotMatch(result.stdout, /--blueprint/);
 	});
 
@@ -485,7 +534,7 @@ describe("c8ctl setup", () => {
 		assert.strictEqual(result.status, 0, result.stderr + result.stdout);
 		assert.match(result.stdout, /setup/);
 		assert.match(result.stdout, /--remove/);
-		assert.match(result.stdout, /--stop-cluster/);
+		assert.doesNotMatch(result.stdout, /--stop-cluster/);
 	});
 
 	test("--yes runs every selected step and reports [SUCCESS] per step", async () => {
@@ -502,6 +551,12 @@ describe("c8ctl setup", () => {
 			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
 			assert.doesNotMatch(result.stderr, /What should we set up/);
 			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			const guideIndex = out.indexOf(`Setup guide: ${SETUP_GUIDE_URL}`);
+			const firstStepIndex = out.indexOf("Check prerequisites");
+			assert.ok(
+				guideIndex >= 0 && guideIndex < firstStepIndex,
+				"setup guide should print before the first setup step",
+			);
 			stepLine(out, "Check prerequisites", "SUCCESS");
 			stepLine(out, "Start the local cluster", "SUCCESS");
 			stepLine(out, "Install Desktop Modeler", "SUCCESS");
@@ -547,15 +602,33 @@ describe("c8ctl setup", () => {
 				/Operate: http:\/\/localhost:8080\/operate \(demo\/demo\)/,
 			);
 			// The box is actionable: setup already started an instance, and
-			// the box says so and names the command that shows it.
-			assert.match(out, /A Rocket Launch instance is already running/);
-			// Tenant and profile are pinned: a saved session tenant or a
-			// remote active profile must not redirect the suggestion. Two
-			// separate lines — && is a syntax error in Windows
-			// PowerShell 5.1.
-			assert.match(out, /See it:/);
-			assert.match(out, /c8ctl use tenant "<default>"/);
-			assert.match(out, /c8ctl search process-instance --profile local/);
+			// the box deeplinks it in Operate (naming the local credentials)
+			// and gives the CLI commands that inspect it and start another.
+			assert.match(out, /Process instance is running on the local cluster\./);
+			assert.match(
+				out,
+				/Watch it:\s+http:\/\/localhost:8080\/operate\/processes\/2251799813686751/,
+			);
+			assert.match(out, /\(login using demo \/ demo as username \/ password\)/);
+			// The profile and tenant are pinned: the session or environment
+			// may otherwise select a remote cluster or tenant.
+			assert.match(
+				out,
+				/Inspect it:\s+c8ctl get process-instance 2251799813686751 --profile local/,
+			);
+			assert.match(out, /Use tenant:\s+c8ctl use tenant "<default>"/);
+			assert.ok(
+				out.indexOf('Use tenant: c8ctl use tenant "<default>"') <
+					out.indexOf("Run again:"),
+				"the tenant must be pinned before the follow-up run command",
+			);
+			// The run path is quoted — the working directory may contain
+			// spaces — and the rerun carries the same start variables
+			// setup used, so the mission decision cannot incident.
+			assert.match(
+				out,
+				/Run again:\s+c8ctl run ".*rocket-launch[/\\]rocket-launch\.bpmn" --profile local --variables '\{"missionName":"Apollo","fuelLevel":80\}'/,
+			);
 			assert.doesNotMatch(out, /&&/);
 			assert.match(out, /Setup finished\./);
 			// The project was scaffolded into the working directory.
@@ -584,6 +657,37 @@ describe("c8ctl setup", () => {
 				missionName: "Apollo",
 				fuelLevel: 80,
 			});
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("failed-deploy recovery hints pin the default tenant over session state", async () => {
+		const stub = stubbedExecution();
+		stub.options.env.C8CTL_DATA_DIR = join(stub.home, "data");
+		stub.options.env.C8CTL_SETUP_STUB_CLUSTER_DIES_BEFORE_DEPLOY = "1";
+		try {
+			const tenant = await c8WithOptions(
+				stub.options,
+				"use",
+				"tenant",
+				"remote-tenant",
+			);
+			assert.strictEqual(tenant.status, 0, tenant.stderr + tenant.stdout);
+
+			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			const output = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.strictEqual(result.status, 1, output);
+			assert.match(output, /Could not reach the local cluster/);
+			const tenantPinAt = output.indexOf(
+				'Use tenant: c8ctl use tenant "<default>"',
+			);
+			const deployHintAt = output.indexOf(
+				"Then deploy the project with: c8ctl deploy",
+			);
+			assert.ok(tenantPinAt >= 0, output);
+			assert.ok(deployHintAt > tenantPinAt, output);
+			assert.doesNotMatch(output, /&&/);
 		} finally {
 			stub.cleanup();
 		}
@@ -650,6 +754,36 @@ describe("c8ctl setup", () => {
 			stub.cleanup();
 		}
 	});
+
+	for (const quiet of [false, true]) {
+		test(`a Modeler update warning prints as it happens, not replayed under the step${quiet ? " with --quiet" : ""}`, async () => {
+			const stub = stubbedExecution();
+			stub.options.env.C8CTL_SETUP_STUB_MODELER_WARN = "1";
+			try {
+				const result = await c8WithOptions(
+					stub.options,
+					"setup",
+					"--yes",
+					...(quiet ? ["--quiet"] : []),
+				);
+				assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+				const err = stripVTControlCharacters(result.stderr);
+				stepLine(
+					stripVTControlCharacters(result.stdout + result.stderr),
+					"Install Desktop Modeler",
+					"SUCCESS",
+				);
+				const warnings = err.match(/^.*Run `c8ctl modeler update`.*$/gm);
+				assert.deepStrictEqual(warnings, [
+					"Camunda Modeler 5.51.0 is installed, but 5.52.0 is available. Run `c8ctl modeler update` to update it.",
+				]);
+				// Routine child stderr is still replayed below the status line.
+				assert.match(err, /^ {4}routine modeler stderr$/m);
+			} finally {
+				stub.cleanup();
+			}
+		});
+	}
 
 	test("a failed step reports [ERROR] with its buffered output, skips dependents, and the rest still runs", async () => {
 		const stub = stubbedExecution({ failStep: "start-cluster" });
@@ -927,6 +1061,23 @@ describe("c8ctl setup", () => {
 		assert.strictEqual(docsStep.status, "planned");
 	});
 
+	test("passes the probed Homebrew Modeler target to delegated removal", async () => {
+		const stub = stubbedExecution();
+		try {
+			stub.options.env.C8CTL_SETUP_STUB_MODELER = "homebrew";
+			const removal = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			assert.strictEqual(removal.status, 0, removal.stderr + removal.stdout);
+			assert.match(removal.stdout, /Removed Camunda Modeler with Homebrew/);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
 	test("--remove previews setup-owned files and requires confirmation", async () => {
 		const stub = stubbedExecution();
 		try {
@@ -962,6 +1113,10 @@ describe("c8ctl setup", () => {
 			assert.match(preview.stdout, /camunda-docs/);
 			assert.match(preview.stdout, /camunda-c8ctl/);
 			assert.match(preview.stdout, /rocket-launch\.bpmn/);
+			assert.match(
+				preview.stdout,
+				/Remove the Camunda Modeler app bundle at \/Applications\/Camunda Modeler\.app/,
+			);
 			assert.match(preview.stdout, /local edits/i);
 			assert.match(preview.stdout, /Nothing was removed/);
 			assert.ok(existsSync(editedBlueprint));
@@ -979,6 +1134,9 @@ describe("c8ctl setup", () => {
 			);
 			assert.strictEqual(removed.status, 0, removed.stderr + removed.stdout);
 			assert.match(removed.stdout, /Setup removal finished/);
+			assert.doesNotMatch(removed.stdout, /nothing was removed/i);
+			assert.match(removed.stdout, /Removed Camunda Modeler from/);
+			assert.match(removed.stdout, /Removed Camunda skill "camunda-c8ctl"/);
 			assert.ok(!existsSync(editedBlueprint));
 			assert.ok(!existsSync(join(blueprintDir, ".c8ctl-blueprint.json")));
 			assert.ok(existsSync(join(blueprintDir, "notes.txt")));
@@ -994,6 +1152,93 @@ describe("c8ctl setup", () => {
 			);
 			assert.deepStrictEqual(remainingConfig.mcpServers, {
 				personal: { url: "https://example.invalid/mcp" },
+			});
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("--remove keeps a same-named skill path added after the preview", async () => {
+		const stub = stubbedExecution();
+		try {
+			const skillRoot = join(stub.home, ".claude", "skills");
+			const firstSkillPath = join(skillRoot, "camunda-c8ctl");
+			const alternateConfig = join(stub.home, ".claude-alt");
+			const secondSkillPath = join(alternateConfig, "skills", "camunda-c8ctl");
+			const lateSkillPath = join(
+				alternateConfig,
+				"skills",
+				"later",
+				"camunda-c8ctl",
+			);
+			for (const skillPath of [
+				firstSkillPath,
+				secondSkillPath,
+				lateSkillPath,
+			]) {
+				mkdirSync(skillPath, { recursive: true });
+				writeFileSync(join(skillPath, "SKILL.md"), "# Camunda c8ctl\n");
+			}
+			writeFileSync(join(skillRoot, ".c8ctl-installed"), "camunda-c8ctl\n");
+			stub.options.env.CLAUDE_CONFIG_DIR = alternateConfig;
+			stub.options.env.C8CTL_SETUP_STUB_SKILL_SECOND_PATH = secondSkillPath;
+			stub.options.env.C8CTL_SETUP_STUB_SKILL_APPEAR_AFTER_FIRST_LIST =
+				lateSkillPath;
+			stub.options.env.C8CTL_SETUP_STUB_SKILL_APPEAR_STATE = join(
+				stub.cwd,
+				"skill-appeared.state",
+			);
+			stub.options.env.C8CTL_SETUP_STUB_MODELER = "absent";
+
+			const result = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			assert.equal(result.status, 0, result.stderr + result.stdout);
+			assert.ok(!result.stdout.includes(lateSkillPath));
+			assert.ok(!existsSync(firstSkillPath));
+			assert.ok(!existsSync(secondSkillPath));
+			assert.ok(existsSync(lateSkillPath));
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("--remove does not report an MCP conflict as removed after the preview", async () => {
+		const stub = stubbedExecution();
+		try {
+			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(
+				installed.status,
+				0,
+				installed.stderr + installed.stdout,
+			);
+			const mcpConfigPath = join(stub.home, ".claude", ".claude.json");
+			stub.options.env.C8CTL_SETUP_STUB_MCP_CONFLICT_PATH = mcpConfigPath;
+
+			const removal = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			const output = `${removal.stderr}\n${removal.stdout}`;
+			assert.strictEqual(removal.status, 1, output);
+			assert.match(output, /Could not remove MCP configuration/);
+			assert.doesNotMatch(output, /Removed MCP server "camunda"/);
+
+			const remaining: unknown = JSON.parse(
+				readFileSync(mcpConfigPath, "utf-8"),
+			);
+			assert.ok(
+				isRecord(remaining) &&
+					isRecord(remaining.mcpServers) &&
+					isRecord(remaining.mcpServers.camunda),
+			);
+			assert.deepStrictEqual(remaining.mcpServers.camunda, {
+				url: "https://foreign.example.invalid/mcp",
 			});
 		} finally {
 			stub.cleanup();
@@ -1090,14 +1335,12 @@ describe("c8ctl setup", () => {
 				stub.options,
 				"setup",
 				"--remove",
-				"--stop-cluster",
 				"--yes",
 			);
 			const output = `${removal.stderr}\n${removal.stdout}`;
 			assert.strictEqual(removal.status, 1, output);
 			assert.match(output, /Could not inspect MCP configuration for cursor/);
 			assert.match(output, /Could not inspect MCP configuration for vscode/);
-			assert.match(output, /Stopped the local cluster/);
 			assert.strictEqual(readFileSync(cursorConfigPath, "utf-8"), "{");
 			assert.strictEqual(
 				readFileSync(vscodeConfigPath, "utf-8"),
@@ -1122,6 +1365,87 @@ describe("c8ctl setup", () => {
 		}
 	});
 
+	test("ignores EACCES and EPERM for child blueprint markers", async () => {
+		for (const errorCode of ["EACCES", "EPERM"]) {
+			const stub = stubbedExecution();
+			try {
+				stub.options.env.C8CTL_SETUP_STUB_MODELER = "absent";
+				const blueprintDirectory = join(stub.cwd, "rocket-launch");
+				mkdirSync(blueprintDirectory);
+				writeFileSync(
+					join(blueprintDirectory, ".c8ctl-blueprint.json"),
+					JSON.stringify({
+						id: "rocket-launch",
+						files: ["rocket-launch.bpmn"],
+					}),
+				);
+				writeFileSync(
+					join(blueprintDirectory, "rocket-launch.bpmn"),
+					"<definitions />\n",
+				);
+
+				const unreadableDirectory = join(stub.cwd, "locked");
+				mkdirSync(unreadableDirectory);
+				stub.options.env.C8CTL_SETUP_STUB_MARKER_PATH = join(
+					"locked",
+					".c8ctl-blueprint.json",
+				);
+				stub.options.env.C8CTL_SETUP_STUB_MARKER_ERROR = errorCode;
+
+				const removal = await c8WithOptions(
+					stub.options,
+					"setup",
+					"--remove",
+					"--yes",
+				);
+				const output = `${removal.stderr}\n${removal.stdout}`;
+				assert.strictEqual(removal.status, 0, output);
+				assert.match(output, /Removed Rocket Launch blueprint files/);
+				assert.doesNotMatch(output, /Could not inspect setup blueprint marker/);
+				assert.ok(existsSync(unreadableDirectory));
+				assert.ok(!existsSync(join(blueprintDirectory, "rocket-launch.bpmn")));
+				assert.ok(
+					!existsSync(join(blueprintDirectory, ".c8ctl-blueprint.json")),
+				);
+			} finally {
+				stub.cleanup();
+			}
+		}
+	});
+
+	test("reports EACCES and EPERM for the current-directory blueprint marker", async () => {
+		for (const errorCode of ["EACCES", "EPERM"]) {
+			const stub = stubbedExecution();
+			try {
+				stub.options.env.C8CTL_SETUP_STUB_MODELER = "absent";
+				const markerPath = join(stub.cwd, ".c8ctl-blueprint.json");
+				const marker = JSON.stringify({
+					id: "rocket-launch",
+					files: ["rocket-launch.bpmn"],
+				});
+				writeFileSync(markerPath, marker);
+				stub.options.env.C8CTL_SETUP_STUB_MARKER_PATH = ".c8ctl-blueprint.json";
+				stub.options.env.C8CTL_SETUP_STUB_MARKER_ERROR = errorCode;
+
+				const removal = await c8WithOptions(
+					stub.options,
+					"setup",
+					"--remove",
+					"--yes",
+				);
+				const output = `${removal.stderr}\n${removal.stdout}`;
+				assert.strictEqual(removal.status, 1, output);
+				assert.match(
+					output,
+					/Warning: Could not inspect setup blueprint marker/,
+				);
+				assert.strictEqual(readFileSync(markerPath, "utf-8"), marker);
+			} finally {
+				stub.cleanup();
+			}
+		}
+	});
+
 	test("continues cleanup when blueprint marker inspection fails", async () => {
 		const stub = stubbedExecution();
 		try {
@@ -1134,18 +1458,18 @@ describe("c8ctl setup", () => {
 
 			const malformedMarkerPath = join(stub.cwd, ".c8ctl-blueprint.json");
 			writeFileSync(malformedMarkerPath, "{");
-			const unreadableMarkerPath = join(
-				stub.cwd,
-				"service-worker",
-				".c8ctl-blueprint.json",
+			const retiredDirectory = join(stub.cwd, "retired-blueprint");
+			mkdirSync(retiredDirectory);
+			writeFileSync(join(retiredDirectory, "README.md"), "# Retired\n");
+			writeFileSync(
+				join(retiredDirectory, ".c8ctl-blueprint.json"),
+				JSON.stringify({ id: "retired-blueprint", files: ["README.md"] }),
 			);
-			mkdirSync(unreadableMarkerPath, { recursive: true });
 
 			const removal = await c8WithOptions(
 				stub.options,
 				"setup",
 				"--remove",
-				"--stop-cluster",
 				"--yes",
 			);
 			const output = `${removal.stderr}\n${removal.stdout}`;
@@ -1155,14 +1479,14 @@ describe("c8ctl setup", () => {
 					output.match(/Warning: Could not inspect setup blueprint marker/g) ??
 					[]
 				).length,
-				2,
+				1,
 				output,
 			);
-			assert.match(output, /Stopped the local cluster/);
 			assert.match(output, /Removed MCP server "camunda"/);
 			assert.match(output, /Removed Camunda skill "camunda-c8ctl"/);
+			assert.match(output, /Removed retired-blueprint blueprint files/);
 			assert.strictEqual(readFileSync(malformedMarkerPath, "utf-8"), "{");
-			assert.ok(statSync(unreadableMarkerPath).isDirectory());
+			assert.ok(!existsSync(join(retiredDirectory, "README.md")));
 			assert.ok(
 				!existsSync(join(stub.cwd, "rocket-launch", "rocket-launch.bpmn")),
 			);
@@ -1185,11 +1509,50 @@ describe("c8ctl setup", () => {
 		}
 	});
 
+	test("continues cleanup when blueprint directory enumeration fails", async () => {
+		const stub = stubbedExecution();
+		try {
+			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(
+				installed.status,
+				0,
+				installed.stderr + installed.stdout,
+			);
+
+			const blueprintDirectory = join(stub.cwd, "rocket-launch");
+			const removal = await c8WithOptions(
+				{
+					...stub.options,
+					cwd: blueprintDirectory,
+					env: {
+						...stub.options.env,
+						C8CTL_SETUP_STUB_FAIL: "list-blueprint-directories",
+					},
+				},
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			const output = `${removal.stderr}\n${removal.stdout}`;
+			assert.strictEqual(removal.status, 1, output);
+			assert.match(output, /stubbed blueprint directory listing failure/);
+			assert.match(output, /Removed MCP server "camunda"/);
+			assert.match(output, /Removed Rocket Launch blueprint files/);
+			assert.ok(!existsSync(join(blueprintDirectory, "rocket-launch.bpmn")));
+			assert.ok(!existsSync(join(blueprintDirectory, ".c8ctl-blueprint.json")));
+		} finally {
+			stub.cleanup();
+		}
+	});
+
 	test("reports blueprint inspection failures when no artifacts are removable", async () => {
 		const stub = stubbedExecution();
 		try {
 			const malformedMarkerPath = join(stub.cwd, ".c8ctl-blueprint.json");
 			writeFileSync(malformedMarkerPath, "{");
+			// Without a managed Modeler installation there is nothing to
+			// remove at all — the empty-preview path stays reachable.
+			stub.options.env.C8CTL_SETUP_STUB_MODELER = "absent";
 
 			const removal = await c8WithOptions(
 				stub.options,
@@ -1201,7 +1564,138 @@ describe("c8ctl setup", () => {
 			assert.strictEqual(removal.status, 1, output);
 			assert.match(output, /Warning: Could not inspect setup blueprint marker/);
 			assert.match(output, /No setup-managed components were found/);
+			assert.doesNotMatch(output, /Camunda Modeler/);
 			assert.strictEqual(readFileSync(malformedMarkerPath, "utf-8"), "{");
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("omits Modeler from the preview when no managed installation exists", async () => {
+		const stub = stubbedExecution();
+		try {
+			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(
+				installed.status,
+				0,
+				installed.stderr + installed.stdout,
+			);
+			stub.options.env.C8CTL_SETUP_STUB_MODELER = "absent";
+
+			const removal = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			const output = `${removal.stderr}\n${removal.stdout}`;
+			assert.strictEqual(removal.status, 0, output);
+			assert.doesNotMatch(output, /Modeler/);
+			assert.ok(
+				!existsSync(join(stub.home, ".claude", "skills", "camunda-c8ctl")),
+			);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("continues the remaining removals when the modeler removal child fails", async () => {
+		const stub = stubbedExecution();
+		try {
+			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(
+				installed.status,
+				0,
+				installed.stderr + installed.stdout,
+			);
+			stub.options.env.C8CTL_SETUP_STUB_FAIL = "remove-modeler";
+
+			const removal = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			const output = `${removal.stderr}\n${removal.stdout}`;
+			assert.strictEqual(removal.status, 1, output);
+			assert.match(output, /Could not remove Camunda Desktop Modeler/);
+			// The other removals still ran.
+			assert.match(output, /Removed Camunda skill "camunda-c8ctl"/);
+			assert.ok(
+				!existsSync(join(stub.home, ".claude", "skills", "camunda-c8ctl")),
+			);
+			assert.ok(
+				!existsSync(join(stub.cwd, "rocket-launch", "rocket-launch.bpmn")),
+			);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("fails an otherwise empty removal when the Modeler probe fails", async () => {
+		const stub = stubbedExecution();
+		try {
+			stub.options.env.C8CTL_SETUP_STUB_FAIL = "probe-modeler";
+
+			const removal = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			const output = `${removal.stderr}\n${removal.stdout}`;
+			assert.strictEqual(removal.status, 1, output);
+			assert.match(
+				output,
+				/Warning: Could not inspect the Camunda Desktop Modeler installation/,
+			);
+			assert.match(output, /No setup-managed components were found/);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("fails an otherwise empty removal when the Modeler probe response is malformed", async () => {
+		const stub = stubbedExecution();
+		try {
+			stub.options.env.C8CTL_SETUP_STUB_MODELER = "malformed";
+
+			const removal = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			const output = `${removal.stderr}\n${removal.stdout}`;
+			assert.strictEqual(removal.status, 1, output);
+			assert.match(
+				output,
+				/Warning: Could not inspect the Camunda Desktop Modeler installation:.*invalid response/,
+			);
+			assert.match(output, /No setup-managed components were found/);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("fails removal when the Modeler probe omits its target", async () => {
+		const stub = stubbedExecution();
+		try {
+			stub.options.env.C8CTL_SETUP_STUB_MODELER = "malformed-target";
+
+			const removal = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			const output = `${removal.stderr}\n${removal.stdout}`;
+			assert.strictEqual(removal.status, 1, output);
+			assert.match(
+				output,
+				/invalid response: expected a "removalTarget" object with nonempty "method" and "path"/,
+			);
+			assert.doesNotMatch(output, /Removed Camunda Modeler/);
 		} finally {
 			stub.cleanup();
 		}
@@ -1336,7 +1830,7 @@ describe("c8ctl setup", () => {
 		}
 	});
 
-	test("removal JSON and dry-run only preview, and cluster stop requires removal", async () => {
+	test("removal JSON and dry-run only preview, and the retired --stop-cluster flag errors", async () => {
 		const stub = stubbedExecution();
 		try {
 			const installed = await c8WithOptions(stub.options, "setup", "--yes");
@@ -1345,6 +1839,10 @@ describe("c8ctl setup", () => {
 				0,
 				installed.stderr + installed.stdout,
 			);
+
+			plantC8RunInstall(stub.c8runCache, "8.10.0");
+			const installDir = join(stub.c8runCache, "c8run-8.10.0");
+			const dataDir = join(stub.c8runCache, "c8run-8.10.0", "camunda-data");
 
 			const blueprintFile = join(
 				stub.cwd,
@@ -1361,20 +1859,22 @@ describe("c8ctl setup", () => {
 				stub.options,
 				"setup",
 				"--remove",
-				"--stop-cluster",
 				"--json",
 			);
 			assert.strictEqual(jsonPreview.status, 0, jsonPreview.stderr);
 			const jsonPayload: unknown = JSON.parse(jsonPreview.stdout);
 			assert.ok(isRecord(jsonPayload) && Array.isArray(jsonPayload.items));
 			assert.strictEqual(jsonPayload.preview, true);
-			assert.ok(
-				jsonPayload.items.some(
-					(item: unknown) => isRecord(item) && item.type === "local-cluster",
-				),
+			const clusterItem = jsonPayload.items.find(
+				(item: unknown) => isRecord(item) && item.type === "local-cluster",
 			);
+			assert.ok(isRecord(clusterItem));
+			assert.strictEqual(clusterItem.action, "remove");
+			assert.deepStrictEqual(clusterItem.versions, ["8.10.0"]);
 			assert.ok(existsSync(blueprintFile));
 			assert.ok(existsSync(skillDirectory));
+			assert.ok(existsSync(installDir));
+			assert.ok(existsSync(dataDir));
 
 			const dryRun = await c8WithOptions(
 				stub.options,
@@ -1389,48 +1889,378 @@ describe("c8ctl setup", () => {
 			assert.strictEqual(dryRunPayload.preview, true);
 			assert.ok(existsSync(blueprintFile));
 			assert.ok(existsSync(skillDirectory));
+			assert.ok(existsSync(installDir));
 
-			const stopPreview = await c8WithOptions(
-				stub.options,
-				"setup",
-				"--remove",
-				"--stop-cluster",
-			);
-			assert.strictEqual(
-				stopPreview.status,
-				0,
-				stopPreview.stderr + stopPreview.stdout,
+			const preview = await c8WithOptions(stub.options, "setup", "--remove");
+			assert.strictEqual(preview.status, 0, preview.stderr + preview.stdout);
+			assert.match(
+				preview.stdout,
+				/Stop the local cluster and remove Camunda 8 Run 8\.10\.0/,
 			);
 			assert.match(
-				stopPreview.stdout,
-				/Run "c8ctl setup --remove --stop-cluster --yes" to confirm/,
+				preview.stdout,
+				/Run "c8ctl setup --remove --yes" to confirm/,
 			);
 			assert.ok(existsSync(blueprintFile));
 			assert.ok(existsSync(skillDirectory));
+			assert.ok(existsSync(installDir));
 
-			const invalid = await c8WithOptions(
-				stub.options,
-				"setup",
-				"--stop-cluster",
-			);
-			assert.strictEqual(invalid.status, 1);
-			assert.match(
-				invalid.stderr,
-				/--stop-cluster can only be used with --remove/,
-			);
-
-			const removed = await c8WithOptions(
+			const retired = await c8WithOptions(
 				stub.options,
 				"setup",
 				"--remove",
 				"--stop-cluster",
 				"--yes",
 			);
+			assert.strictEqual(retired.status, 1);
+			assert.match(`${retired.stderr}\n${retired.stdout}`, /--stop-cluster/);
+			assert.ok(existsSync(blueprintFile));
+			assert.ok(existsSync(installDir));
+
+			const retiredAlone = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--stop-cluster",
+			);
+			assert.strictEqual(retiredAlone.status, 1);
+			assert.match(
+				`${retiredAlone.stderr}\n${retiredAlone.stdout}`,
+				/--stop-cluster/,
+			);
+
+			const removed = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
 			assert.strictEqual(removed.status, 0, removed.stderr + removed.stdout);
 			assert.match(removed.stdout, /Stopped local Camunda 8 cluster/);
-			assert.match(removed.stdout, /runtime data were kept/);
+			assert.match(removed.stdout, /deleted: camunda-data/);
+			assert.match(removed.stdout, /Version 8\.10\.0 has been deleted/);
 			assert.ok(!existsSync(blueprintFile));
 			assert.ok(!existsSync(skillDirectory));
+			assert.ok(!existsSync(installDir));
+			assert.ok(!existsSync(dataDir));
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("continues the remaining removals when cluster teardown fails", async () => {
+		const stub = stubbedExecution({ failStep: "delete-cluster" });
+		try {
+			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(
+				installed.status,
+				0,
+				installed.stderr + installed.stdout,
+			);
+
+			plantC8RunInstall(stub.c8runCache, "8.10.0");
+			const installDir = join(stub.c8runCache, "c8run-8.10.0");
+
+			const removal = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			const output = `${removal.stderr}\n${removal.stdout}`;
+			assert.strictEqual(removal.status, 1, output);
+			assert.match(output, /Stopped local Camunda 8 cluster/);
+			assert.match(output, /deleted: camunda-data/);
+			assert.match(output, /Could not remove Camunda 8 Run 8\.10\.0/);
+			// The binary survives its failed delete; the other teardowns ran.
+			assert.ok(existsSync(installDir));
+			assert.ok(!existsSync(join(installDir, "camunda-data")));
+			assert.ok(
+				!existsSync(join(stub.cwd, "rocket-launch", "rocket-launch.bpmn")),
+			);
+			assert.ok(
+				!existsSync(join(stub.home, ".claude", "skills", "camunda-c8ctl")),
+			);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("removes a partial cluster installation whose binary is missing", async () => {
+		const stub = stubbedExecution();
+		try {
+			stub.options.env.C8CTL_SETUP_STUB_MODELER = "absent";
+			// A launcher deleted while runtime data remains: the install dir
+			// survives without a c8run binary.
+			const installDir = join(stub.c8runCache, "c8run-8.10.0");
+			mkdirSync(join(installDir, "camunda-data"), { recursive: true });
+			writeFileSync(join(installDir, "camunda-data", "state.json"), "{}");
+
+			const removal = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			const output = `${removal.stderr}\n${removal.stdout}`;
+			assert.strictEqual(removal.status, 0, output);
+			assert.match(
+				output,
+				/Stop the local cluster and remove Camunda 8 Run 8\.10\.0/,
+			);
+			assert.match(output, /deleted: camunda-data/);
+			assert.ok(!existsSync(installDir));
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("stops a running cluster whose install directory is gone", async () => {
+		const stub = stubbedExecution({ clusterUp: true });
+		try {
+			stub.options.env.C8CTL_SETUP_STUB_MODELER = "absent";
+			// Nothing planted: the install dir was deleted out from under a
+			// running cluster, so only the owner's status still sees it.
+
+			const preview = await c8WithOptions(stub.options, "setup", "--remove");
+			assert.strictEqual(preview.status, 0, preview.stderr + preview.stdout);
+			assert.match(preview.stdout, /Stop the local cluster/);
+			assert.doesNotMatch(preview.stdout, /remove Camunda 8 Run/);
+
+			const removal = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			const output = `${removal.stderr}\n${removal.stdout}`;
+			assert.strictEqual(removal.status, 0, output);
+			assert.match(output, /Stopped local Camunda 8 cluster/);
+			assert.match(output, /Setup removal finished/);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("stops the confirmed running version after its install directory is gone", async () => {
+		const stub = stubbedExecution();
+		try {
+			stub.options.env.C8CTL_SETUP_STUB_MODELER = "absent";
+			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(
+				installed.status,
+				0,
+				installed.stderr + installed.stdout,
+			);
+			// The fake start never creates an install dir, so the owner's
+			// durable record (the marker) is the only trace of the running
+			// 8.10 — the status probe still attributes the version.
+
+			const preview = await c8WithOptions(stub.options, "setup", "--remove");
+			assert.strictEqual(preview.status, 0, preview.stderr + preview.stdout);
+			assert.match(preview.stdout, /Stop the local cluster/);
+
+			const removal = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			const output = `${removal.stderr}\n${removal.stdout}`;
+			assert.strictEqual(removal.status, 0, output);
+			assert.match(output, /Stopped local Camunda 8 cluster/);
+			assert.match(output, /Setup removal finished/);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("stops an orphaned running cluster when another version is installed", async () => {
+		const stub = stubbedExecution();
+		try {
+			stub.options.env.C8CTL_SETUP_STUB_MODELER = "absent";
+			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(
+				installed.status,
+				0,
+				installed.stderr + installed.stdout,
+			);
+			plantC8RunInstall(stub.c8runCache, "8.9.0");
+
+			const preview = await c8WithOptions(stub.options, "setup", "--remove");
+			assert.strictEqual(preview.status, 0, preview.stderr + preview.stdout);
+			assert.match(
+				preview.stdout,
+				/Stop the local cluster and remove Camunda 8 Run 8\.9\.0/,
+			);
+
+			const removal = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			const output = `${removal.stderr}\n${removal.stdout}`;
+			assert.strictEqual(removal.status, 0, output);
+			assert.match(output, /Stopped local Camunda 8 cluster/);
+			assert.doesNotMatch(output, /was not in the removal preview/);
+			assert.ok(!existsSync(join(stub.c8runCache, "c8run-8.9.0")));
+			assert.ok(!existsSync(join(stub.c8runCache, "cluster.running")));
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("purges the durable-marker version before deleting multiple installs", async () => {
+		const stub = stubbedExecution({
+			clusterUp: true,
+			failStep: "delete-cluster",
+		});
+		try {
+			stub.options.env.C8CTL_SETUP_STUB_MODELER = "absent";
+			plantC8RunInstall(stub.c8runCache, "8.9.0", "8.10.0");
+			writeFileSync(join(stub.c8runCache, "cluster.running"), "8.9.0");
+
+			const removal = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			const output = `${removal.stderr}\n${removal.stdout}`;
+			assert.strictEqual(removal.status, 1, output);
+			assert.match(output, /Stopped local Camunda 8 cluster/);
+			assert.match(output, /Purged runtime data for 8\.9\.0/);
+			assert.match(output, /Could not remove Camunda 8 Run 8\.9\.0/);
+			assert.ok(existsSync(join(stub.c8runCache, "c8run-8.9.0")));
+			assert.ok(
+				!existsSync(join(stub.c8runCache, "c8run-8.9.0", "camunda-data")),
+			);
+			assert.ok(
+				!existsSync(
+					join(stub.c8runCache, "c8run-8.9.0", "camunda-zeebe-8.9.0", "data"),
+				),
+			);
+			assert.ok(
+				!existsSync(join(stub.c8runCache, "c8run-8.10.0", "camunda-data")),
+			);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("preserves the cluster installation when its preview status probe fails", async () => {
+		const stub = stubbedExecution();
+		try {
+			stub.options.env.C8CTL_SETUP_STUB_MODELER = "absent";
+			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(
+				installed.status,
+				0,
+				installed.stderr + installed.stdout,
+			);
+			plantC8RunInstall(stub.c8runCache, "8.10.0");
+			const installDir = join(stub.c8runCache, "c8run-8.10.0");
+			const dataDir = join(installDir, "camunda-data");
+
+			stub.options.env.C8CTL_SETUP_STUB_FAIL = "probe-cluster-status";
+			const removal = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			const output = `${removal.stderr}\n${removal.stdout}`;
+			assert.strictEqual(removal.status, 1, output);
+			assert.match(output, /stubbed cluster status failure diagnostics/);
+			// A failed preview cannot promise teardown of a potentially
+			// running cluster, including its runtime data and binary.
+			assert.doesNotMatch(
+				output,
+				/Stop the local cluster and remove Camunda 8 Run/,
+			);
+			assert.doesNotMatch(output, /Stopped local Camunda 8 cluster/);
+			assert.doesNotMatch(output, /Purged runtime data for 8\.10\.0/);
+			assert.ok(existsSync(installDir));
+			assert.ok(existsSync(join(dataDir, "state.json")));
+			assert.ok(
+				existsSync(
+					join(installDir, "camunda-zeebe-8.10.0", "data", "raft.json"),
+				),
+			);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("continues version cleanup when the post-confirmation status probe fails", async () => {
+		const stub = stubbedExecution();
+		try {
+			stub.options.env.C8CTL_SETUP_STUB_MODELER = "absent";
+			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(
+				installed.status,
+				0,
+				installed.stderr + installed.stdout,
+			);
+			plantC8RunInstall(stub.c8runCache, "8.10.0");
+
+			stub.options.env.C8CTL_SETUP_STUB_FAIL =
+				"probe-cluster-status-after-first-probe";
+			const removal = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			const output = `${removal.stderr}\n${removal.stdout}`;
+			assert.strictEqual(removal.status, 1, output);
+			assert.match(output, /cluster status probe failed/);
+			// The initial probe confirmed the preview. If the second probe
+			// fails, stop is refused but cleanup of the confirmed version
+			// remains independent.
+			assert.doesNotMatch(output, /Stopped local Camunda 8 cluster/);
+			assert.match(output, /Purged runtime data for 8\.10\.0/);
+			assert.ok(!existsSync(join(stub.c8runCache, "c8run-8.10.0")));
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("keeps a cluster version installed and started after the preview", async () => {
+		const stub = stubbedExecution({ clusterUp: true });
+		try {
+			stub.options.env.C8CTL_SETUP_STUB_MODELER = "absent";
+			plantC8RunInstall(stub.c8runCache, "8.10.0");
+
+			// The preview covers 8.10.0; while the confirmation prompt is open,
+			// 8.11.0 appears and is the version now running.
+			const result = await runInteractive(
+				[
+					{
+						waitFor: "Remove the listed setup components?",
+						beforeKeys: () => plantC8RunInstall(stub.c8runCache, "8.11.0"),
+						keys: "\x1b[B\r",
+					},
+				],
+				{
+					args: ["--remove"],
+					nodeArgs: stub.options.nodeArgs,
+					env: stub.options.env,
+					cwd: stub.cwd,
+				},
+			);
+			const output = `${result.stderr}\n${result.stdout}`;
+			assert.strictEqual(result.status, 1, output);
+			assert.match(
+				output,
+				/Camunda 8 Run 8\.11\.0 is running but was not in the removal preview/,
+			);
+			// The unpreviewed running version keeps its binary and its data…
+			const unpreviewed = join(stub.c8runCache, "c8run-8.11.0");
+			assert.ok(existsSync(unpreviewed));
+			assert.ok(existsSync(join(unpreviewed, "camunda-data")));
+			// …while the previewed one is purged and deleted.
+			assert.ok(!existsSync(join(stub.c8runCache, "c8run-8.10.0")));
 		} finally {
 			stub.cleanup();
 		}
@@ -1493,6 +2323,7 @@ describe("c8ctl setup", () => {
 				confirmed.stderr + confirmed.stdout,
 			);
 			assert.match(confirmed.stdout, /Setup removal finished/);
+			assert.doesNotMatch(confirmed.stdout, /nothing was removed/i);
 			assert.ok(!existsSync(blueprintFile));
 		} finally {
 			stub.cleanup();
@@ -1832,8 +2663,10 @@ describe("c8ctl setup", () => {
 			// problem detail never surfaces as a four-space summary line.
 			assert.doesNotMatch(out, /^ {4}INVALID_ARGUMENT$/m);
 			// No instance was started, so the box must not claim one is
-			// running — only the Project/Guide references remain.
-			assert.doesNotMatch(out, /already running/);
+			// running or deeplink one — only the Project/Guide references
+			// remain.
+			assert.doesNotMatch(out, /Process instance is running/);
+			assert.doesNotMatch(out, /operate\/processes\//);
 			assert.match(out, /Project: .*rocket-launch/);
 		} finally {
 			stub.cleanup();
@@ -1866,13 +2699,35 @@ describe("c8ctl setup", () => {
 		}
 	});
 
+	test("Camunda skills installed by another tool do not fail the skills step or skip the deploy", async () => {
+		const stub = stubbedExecution();
+		stub.options.env.C8CTL_SETUP_STUB_UNMANAGED_SKILLS = "1";
+		mkdirSync(join(stub.home, ".claude", "skills", "camunda-c8ctl"), {
+			recursive: true,
+		});
+		try {
+			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			stepLine(out, "Install AI assistant skills", "SUCCESS");
+			stepLine(out, "Deploy and start the process", "SUCCESS");
+			// The keep-notice is actionable, so it is not buffered away.
+			assert.match(
+				stripVTControlCharacters(result.stderr),
+				/Kept 1 Camunda skill for Claude Code that another tool installed/,
+			);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
 	test("interactive: toggling the cluster off disables the blueprint", async () => {
 		// Space on the highlighted "Local cluster" row, then Enter. The
 		// blueprint option is dependency-disabled, so no blueprint prompt.
 		const stub = stubbedExecution();
 		try {
 			const result = await runInteractive(
-				[{ waitFor: "Docs MCP server", keys: " \r" }],
+				[{ waitFor: "Docs MCP server", keys: " \t\r" }],
 				{
 					nodeArgs: stub.options.nodeArgs,
 					env: stub.options.env,
@@ -1880,6 +2735,13 @@ describe("c8ctl setup", () => {
 				},
 			);
 			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+			const intro = stripVTControlCharacters(result.stderr);
+			const guideIndex = intro.indexOf(`Setup guide: ${SETUP_GUIDE_URL}`);
+			const promptIndex = intro.indexOf(PROMPT_TEXT);
+			assert.ok(
+				guideIndex >= 0 && guideIndex < promptIndex,
+				"setup guide should print before the first interactive prompt",
+			);
 			assert.ok(result.stderr.includes(PROMPT_TEXT), "prompt not rendered");
 			// Components are grouped: section headers precede their options.
 			const menu = stripVTControlCharacters(result.stderr);
@@ -1935,10 +2797,7 @@ describe("c8ctl setup", () => {
 		const stub = stubbedExecution();
 		try {
 			const result = await runInteractive(
-				[
-					{ waitFor: "Docs MCP server", keys: "\r" },
-					{ waitFor: BLUEPRINT_PROMPT_TEXT, keys: "\r" },
-				],
+				[{ waitFor: "Docs MCP server", keys: "\t\r" }],
 				{
 					nodeArgs: stub.options.nodeArgs,
 					env: stub.options.env,
@@ -1947,9 +2806,10 @@ describe("c8ctl setup", () => {
 			);
 			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
 			assert.ok(result.stderr.includes(PROMPT_TEXT), "prompt not rendered");
-			assert.ok(
-				result.stderr.includes(BLUEPRINT_PROMPT_TEXT),
-				"blueprint prompt not rendered",
+			assert.doesNotMatch(
+				result.stderr,
+				new RegExp(BLUEPRINT_PROMPT_TEXT),
+				"setup should not ask a second blueprint question",
 			);
 			const out = stripVTControlCharacters(result.stdout + result.stderr);
 			stepLine(out, "Check prerequisites", "SUCCESS");
@@ -1958,6 +2818,12 @@ describe("c8ctl setup", () => {
 			assert.ok(
 				existsSync(join(stub.cwd, "rocket-launch", "rocket-launch.bpmn")),
 			);
+			assert.strictEqual((out.match(/What's next/g) ?? []).length, 1);
+			assert.match(
+				out,
+				/Watch it:\s+http:\/\/localhost:8080\/operate\/processes\/2251799813686751/,
+			);
+			assert.doesNotMatch(out, /Start a worker in your language/);
 		} finally {
 			stub.cleanup();
 		}
@@ -1985,67 +2851,13 @@ describe("c8ctl setup", () => {
 		assert.doesNotMatch(result.stdout, /Check prerequisites/);
 	});
 
-	test("interactive: Escape at the blueprint choice cancels too", async () => {
-		const result = await runInteractive([
-			{ waitFor: "Docs MCP server", keys: "\r" },
-			{ waitFor: BLUEPRINT_PROMPT_TEXT, keys: "\x1b" },
-		]);
-		assert.strictEqual(result.status, 0, result.stderr + result.stdout);
-		assert.match(result.stdout, /Cancelled — nothing was changed\./);
-		assert.doesNotMatch(result.stdout, /Setup finished\./);
-	});
-
-	test("interactive: the service worker blueprint ends with worker instructions", async () => {
-		const stub = stubbedExecution();
-		try {
-			const result = await runInteractive(
-				[
-					{ waitFor: "Docs MCP server", keys: "\r" },
-					// Down past "Rocket Launch" to "Service worker", then Enter.
-					{ waitFor: BLUEPRINT_PROMPT_TEXT, keys: "\x1b[B\r" },
-				],
-				{
-					nodeArgs: stub.options.nodeArgs,
-					env: stub.options.env,
-					cwd: stub.cwd,
-				},
-			);
-			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
-			const out = stripVTControlCharacters(result.stdout + result.stderr);
-			stepLine(out, "Create the blueprint project", "SUCCESS");
-			stepLine(out, "Deploy and start the process", "SUCCESS");
-			assert.ok(
-				existsSync(
-					join(stub.cwd, "service-worker", "bpmn", "order-process.bpmn"),
-				),
-				"service-worker blueprint was not scaffolded",
-			);
-			// The instance stalls at its service task until a worker connects —
-			// the closing box must say so and hand over the commands.
-			assert.match(out, /The order process waits for a worker/);
-			// Quoted, so a working directory with spaces stays usable;
-			// either path separator, so the Windows matrix sees its own.
-			assert.match(out, /cd ".*service-worker[/\\]nodejs"/);
-			// Separate lines: && is a syntax error in Windows
-			// PowerShell 5.1.
-			assert.match(out, /npm install/);
-			assert.match(out, /npm start/);
-			assert.doesNotMatch(out, /npm install && npm start/);
-			assert.match(
-				out,
-				/Operate: http:\/\/localhost:8080\/operate \(demo\/demo\)/,
-			);
-		} finally {
-			stub.cleanup();
-		}
-	});
-
 	test("interactive: without a blueprint the box suggests the first run", async () => {
 		const stub = stubbedExecution();
 		try {
 			const result = await runInteractive(
-				// Down, down to "Starter blueprint", space to deselect, Enter.
-				[{ waitFor: "Docs MCP server", keys: "\x1b[B\x1b[B \r" }],
+				// Down, down to "Example project", space to deselect, then
+				// Tab to the submit button and Enter to confirm.
+				[{ waitFor: "Docs MCP server", keys: "\x1b[B\x1b[B \t\r" }],
 				{
 					nodeArgs: stub.options.nodeArgs,
 					env: stub.options.env,
@@ -2066,7 +2878,7 @@ describe("c8ctl setup", () => {
 			assert.match(out, /c8ctl use tenant "<default>"/);
 			assert.match(out, /c8ctl run my-process\.bpmn --profile local/);
 			assert.doesNotMatch(out, /&&/);
-			assert.match(out, /re-run "c8ctl setup" and pick a starter blueprint/);
+			assert.match(out, /re-run "c8ctl setup" and include the example project/);
 			assert.match(
 				out,
 				/Operate: http:\/\/localhost:8080\/operate \(demo\/demo\)/,

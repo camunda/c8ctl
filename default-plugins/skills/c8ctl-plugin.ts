@@ -6,7 +6,7 @@
  * Usage:
  *   c8ctl skills install [--harness <agent-id>]
  *   c8ctl skills list [--harness <agent-id>]
- *   c8ctl skills remove [--harness <agent-id>]
+ *   c8ctl skills uninstall [name...] [--harness <agent-id>]
  */
 
 import { renderCommandFailure } from "../../src/core/index.ts";
@@ -40,10 +40,10 @@ export const metadata: PluginMetadata = {
 			description: "Manage Camunda AI coding skills",
 			helpDescription: `Manage Camunda skills installed in AI coding harnesses.
 
-Requires GitHub CLI 2.90 or later; its skill commands are in preview.
+Requires GitHub CLI 2.95 or later; its skill commands are in preview.
 Re-run to update the same skill directories without duplicates when upstream changes. Local edits to up-to-date skills are preserved; upstream updates may replace edited files.
 To restore one skill's upstream files, use \`gh skill update --force --dir <skills-root> <skill-name>\`; pass the parent skills directory (for example \`~/.claude/skills\`), not the listed skill directory. Find names with \`gh skill list --scope user --agent <agent-id>\`. Extra local files are retained.
-Use \`skills list\` to inspect installed skills and \`skills remove\` to remove them. Removal deletes the full skill directories, including local edits. Use a GitHub CLI agent ID for --harness; see \`gh skill install --help\` for supported IDs. Pass \`--yes\` for non-interactive removal; \`--dry-run\` previews without deleting.`,
+Use \`skills list\` to inspect installed skills and \`skills uninstall\` to remove them (\`skills remove\` remains a compatibility alias). Removal deletes the full skill directories, including local edits. Name one or more skills to remove only those; unknown names fail before anything is deleted. When a name is installed at multiple paths, pair each positional name with a matching \`--skill-path\` value to remove only that installation. Use a GitHub CLI agent ID for --harness; see \`gh skill install --help\` for supported IDs. Pass \`--yes\` for non-interactive removal; \`--dry-run\` previews without deleting.`,
 			subcommands: [
 				{
 					name: "install",
@@ -54,8 +54,12 @@ Use \`skills list\` to inspect installed skills and \`skills remove\` to remove 
 					description: "List installed Camunda skills by harness",
 				},
 				{
-					name: "remove",
+					name: "uninstall",
 					description: "Remove installed Camunda skills",
+				},
+				{
+					name: "remove",
+					description: "Alias for uninstall",
 				},
 			],
 			examples: [
@@ -76,11 +80,15 @@ Use \`skills list\` to inspect installed skills and \`skills remove\` to remove 
 					description: "List installed Camunda skills by harness",
 				},
 				{
-					command: "c8ctl skills remove --dry-run",
+					command: "c8ctl skills uninstall --dry-run",
 					description: "Preview Camunda skills removal",
 				},
 				{
-					command: "c8ctl skills remove --harness claude-code --yes",
+					command: "c8ctl skills uninstall camunda-c8ctl --yes",
+					description: "Remove only the named Camunda skills",
+				},
+				{
+					command: "c8ctl skills uninstall --harness claude-code --yes",
 					description: "Remove Camunda skills from Claude Code",
 				},
 			],
@@ -126,6 +134,28 @@ async function inspectSkills(
 
 function skillRows(skills: CamundaSkillInstallation[]) {
 	return skills.map(({ name, harness, path }) => ({ name, harness, path }));
+}
+
+function parseSkillPaths(rawSkillPaths: unknown): string[] | undefined {
+	if (rawSkillPaths === undefined) return undefined;
+	const values: Iterable<unknown> = Array.isArray(rawSkillPaths)
+		? rawSkillPaths
+		: [rawSkillPaths];
+	const paths: string[] = [];
+	for (const value of values) {
+		if (typeof value !== "string" || value.length === 0) {
+			throw new Error(
+				"Invalid --skill-path: provide one non-empty path for each named skill.",
+			);
+		}
+		paths.push(value);
+	}
+	if (paths.length === 0) {
+		throw new Error(
+			"Invalid --skill-path: provide one non-empty path for each named skill.",
+		);
+	}
+	return paths;
 }
 
 /**
@@ -178,33 +208,93 @@ async function listSkills(rawHarness: unknown, ctx: PluginCtx): Promise<void> {
 async function removeSkills(
 	rawHarness: unknown,
 	extraArgs: string[],
+	rawSkillPaths: unknown,
 	ctx: PluginCtx,
 ): Promise<void> {
 	const { logger } = ctx;
 	try {
 		if (ctx.unrecognizedFlags && ctx.unrecognizedFlags.length > 0) {
 			throw new Error(
-				`Unknown flag${ctx.unrecognizedFlags.length === 1 ? "" : "s"} ${ctx.unrecognizedFlags.join(", ")} for 'skills remove'. Only --harness selects the removal scope; fix or remove the flag before deleting skills.`,
+				`Unknown flag${ctx.unrecognizedFlags.length === 1 ? "" : "s"} ${ctx.unrecognizedFlags.join(", ")} for 'skills uninstall'. Only --harness and --skill-path are supported removal selectors; fix or remove the flag before deleting skills.`,
 			);
 		}
 		// A mistyped flag can also be swallowed as the value of a string
-		// global (`skills remove --fields --harnes=cursor`); the host exposes
+		// global (`skills uninstall --fields --harnes=cursor`); the host exposes
 		// every occurrence, and option-like values are never legitimate here.
 		const swallowed = ctx.suspiciousFlagValues?.[0];
 		if (swallowed) {
 			throw new Error(
-				`"${swallowed}" looks like a flag but was passed as a value. Only --harness selects the removal scope; fix the invocation before deleting skills.`,
+				`"${swallowed}" looks like a flag but was passed as a value. Fix the invocation before deleting skills.`,
 			);
 		}
-		if (extraArgs.length > 0) {
+		const skillPaths = parseSkillPaths(rawSkillPaths);
+		if (skillPaths !== undefined && skillPaths.length !== extraArgs.length) {
 			throw new Error(
-				`skills remove does not accept positional arguments ("${extraArgs.join(" ")}"). Use --harness <agent-id> to select a harness; removal otherwise covers all detected harnesses.`,
+				"Provide --skill-path once for each positional skill name, in the same order; nothing was removed.",
 			);
+		}
+		// Positional names without paths select every matching installation.
+		// With paths, each pair selects one exact installation.
+		const requestedNames =
+			skillPaths === undefined ? [...new Set(extraArgs)] : extraArgs;
+		let requestedTargets: Array<{ name: string; path: string }> | undefined;
+		if (skillPaths !== undefined) {
+			requestedTargets = [];
+			for (const [index, path] of skillPaths.entries()) {
+				const name = requestedNames[index];
+				if (name === undefined) {
+					throw new Error(
+						"Provide --skill-path once for each positional skill name, in the same order; nothing was removed.",
+					);
+				}
+				requestedTargets.push({ name, path });
+			}
 		}
 		const { harnesses, requestedHarness } = resolveHarnesses(rawHarness);
-		const skills = await inspectSkills(harnesses);
+		const discovered = await inspectSkills(harnesses);
+		if (requestedTargets !== undefined) {
+			const unknown = requestedTargets.filter(
+				(target) =>
+					!discovered.some(
+						(skill) => skill.name === target.name && skill.path === target.path,
+					),
+			);
+			if (unknown.length > 0) {
+				throw new Error(
+					`Unknown Camunda skill target${unknown.length === 1 ? "" : "s"} ${unknown
+						.map(({ name, path }) => `"${name}" (${path})`)
+						.join(
+							", ",
+						)} — not installed for ${harnesses.join(", ")}. Run "c8ctl skills list" for the installed set; nothing was removed.`,
+				);
+			}
+		} else if (requestedNames.length > 0) {
+			const installedNames = new Set(discovered.map((skill) => skill.name));
+			const unknown = requestedNames.filter(
+				(name) => !installedNames.has(name),
+			);
+			if (unknown.length > 0) {
+				throw new Error(
+					`Unknown Camunda skill${unknown.length === 1 ? "" : "s"} ${unknown
+						.map((name) => `"${name}"`)
+						.join(
+							", ",
+						)} — not installed for ${harnesses.join(", ")}. Run "c8ctl skills list" for the installed set; nothing was removed.`,
+				);
+			}
+		}
+		const skills =
+			requestedTargets !== undefined
+				? discovered.filter((skill) =>
+						requestedTargets.some(
+							(target) =>
+								skill.name === target.name && skill.path === target.path,
+						),
+					)
+				: requestedNames.length === 0
+					? discovered
+					: discovered.filter((skill) => requestedNames.includes(skill.name));
 		for (const skill of skills) camundaSkillRemovalPath(skill);
-
 		const items = skills.map(({ name, harness, path }) => ({
 			type: "skill",
 			harness,
@@ -212,7 +302,7 @@ async function removeSkills(
 			path,
 		}));
 		const preview = {
-			command: "skills remove",
+			command: "skills uninstall",
 			action: "remove",
 			preview: true,
 			items,
@@ -227,7 +317,7 @@ async function removeSkills(
 			if (ctx.outputMode === "json") {
 				emitRowsJson(
 					ctx,
-					{ command: "skills remove", harnesses, removed: [] },
+					{ command: "skills uninstall", harnesses, removed: [] },
 					[],
 				);
 			} else {
@@ -272,16 +362,24 @@ async function removeSkills(
 					return;
 				}
 			} else {
-				const command = [
-					"c8ctl",
-					"skills",
-					"remove",
-					...(requestedHarness ? ["--harness", requestedHarness] : []),
-					"--yes",
-				].join(" ");
-				logger.info(`Nothing was removed. Run "${command}" to confirm.`, {
-					essential: true,
-				});
+				if (skillPaths !== undefined) {
+					logger.info(
+						"Nothing was removed. Re-run the same command with --yes to confirm.",
+						{ essential: true },
+					);
+				} else {
+					const command = [
+						"c8ctl",
+						"skills",
+						"uninstall",
+						...requestedNames,
+						...(requestedHarness ? ["--harness", requestedHarness] : []),
+						"--yes",
+					].join(" ");
+					logger.info(`Nothing was removed. Run "${command}" to confirm.`, {
+						essential: true,
+					});
+				}
 				return;
 			}
 		}
@@ -291,10 +389,15 @@ async function removeSkills(
 		// was open. Refuse changed entries and require a fresh preview.
 		const revalidated = await inspectSkills(harnesses);
 		const listedKeys = new Set(
-			revalidated.map((skill) => `${skill.harness} ${skill.path}`),
+			revalidated.map((skill) =>
+				JSON.stringify([skill.harness, skill.name, skill.path]),
+			),
 		);
 		const stale = skills.filter(
-			(skill) => !listedKeys.has(`${skill.harness} ${skill.path}`),
+			(skill) =>
+				!listedKeys.has(
+					JSON.stringify([skill.harness, skill.name, skill.path]),
+				),
 		);
 		if (stale.length > 0) {
 			throw new Error(
@@ -302,7 +405,7 @@ async function removeSkills(
 					.map((skill) => `"${skill.name}" (${skill.path})`)
 					.join(
 						", ",
-					)}. Run "c8ctl skills remove" again for a fresh preview before deleting.`,
+					)}. Run "c8ctl skills uninstall" again for a fresh preview before deleting.`,
 			);
 		}
 
@@ -323,7 +426,7 @@ async function removeSkills(
 		if (ctx.outputMode === "json") {
 			emitRowsJson(
 				ctx,
-				{ command: "skills remove", removed: skillRows(removed) },
+				{ command: "skills uninstall", removed: skillRows(removed) },
 				skillRows(removed),
 			);
 		} else {
@@ -351,7 +454,7 @@ async function removeSkills(
 		}
 		if (failures.length > 0) process.exitCode = 1;
 	} catch (error) {
-		renderCommandFailure(logger, "Failed to skills remove", error, {
+		renderCommandFailure(logger, "Failed to skills uninstall", error, {
 			verbose: ctx.verbose,
 		});
 		process.exitCode = 1;
@@ -366,19 +469,34 @@ async function skillsHandler(
 	if (!ctx) throw new Error("skills requires the plugin host context");
 	const { logger } = ctx;
 
-	if (args[0] === "list") {
-		await listSkills(flags?.harness, ctx);
-		return;
-	}
-	if (args[0] === "remove") {
-		await removeSkills(flags?.harness, args.slice(1), ctx);
+	const subcommand = args[0];
+	// `remove` is the pre-uninstall spelling, kept as a compatibility alias.
+	const isUninstall = subcommand === "uninstall" || subcommand === "remove";
+
+	if (!isUninstall && flags?.["skill-path"] !== undefined) {
+		logger.error("--skill-path can only be used with 'skills uninstall'.");
+		process.exitCode = 1;
 		return;
 	}
 
-	if (args[0] !== "install") {
-		if (args[0] === undefined) {
+	if (subcommand === "list") {
+		await listSkills(flags?.harness, ctx);
+		return;
+	}
+	if (isUninstall) {
+		await removeSkills(
+			flags?.harness,
+			args.slice(1),
+			flags?.["skill-path"],
+			ctx,
+		);
+		return;
+	}
+
+	if (subcommand !== "install") {
+		if (subcommand === undefined) {
 			logger.info(
-				"\nUsage: c8ctl skills <install|list|remove> [--harness <agent-id>]\n\nAvailable commands:\n  install\n  list\n  remove",
+				"\nUsage: c8ctl skills <install|list|uninstall> [--harness <agent-id>]\n\nAvailable commands:\n  install\n  list\n  uninstall",
 				{
 					essential: true,
 				},
@@ -430,7 +548,12 @@ async function skillsHandler(
 		}
 
 		for (const harness of harnesses) {
-			await runSkillInstall(harness);
+			const { unmanaged } = await runSkillInstall(harness);
+			if (unmanaged.length > 0) {
+				logger.warn(
+					`Kept ${unmanaged.length} Camunda skill${unmanaged.length === 1 ? "" : "s"} for ${HARNESS_LABELS[harness] ?? harness} that another tool installed: ${unmanaged.join(", ")}. Update them with that tool, or replace them so c8ctl can update them: gh skill install ${CAMUNDA_SKILLS_REPOSITORY} --all --agent ${harness} --scope user --force`,
+				);
+			}
 		}
 
 		const labels = harnesses
@@ -453,6 +576,12 @@ export const commands: PluginCommands = {
 				rejectEmpty: true,
 				description:
 					"GitHub CLI agent ID to target (auto-detects Claude Code and GitHub Copilot CLI when omitted)",
+			},
+			"skill-path": {
+				type: "string",
+				multiple: true,
+				description:
+					"During removal, match each positional skill name to one installed path; repeat once for each name",
 			},
 		},
 		handler: skillsHandler,
