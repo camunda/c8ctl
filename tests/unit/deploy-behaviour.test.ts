@@ -243,7 +243,7 @@ describe("CLI behavioural: deploy", () => {
 		);
 	});
 
-	test("directory walk only includes .bpmn/.dmn/.form by default", async () => {
+	test("directory walk only includes the default extensions", async () => {
 		// Default allow-list is narrow: only unambiguous Camunda resources.
 		const subDir = join(tempDir, "project");
 		mkdirSync(subDir, { recursive: true });

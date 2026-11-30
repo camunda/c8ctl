@@ -707,7 +707,7 @@ export interface CollectResult<R extends ResourceRef = ResourceFile> {
  * (`cancelled`).
  *
  * @param extensionList - Active allow-list for directory discovery.
- *   Defaults to `DEPLOYABLE_EXTENSIONS` (.bpmn, .dmn, .form).
+ *   Defaults to `DEPLOYABLE_EXTENSIONS` (.bpmn, .dmn, .form, .rpa).
  */
 export async function selectResourcesForPaths(
 	paths: string[],
