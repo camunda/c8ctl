@@ -103,15 +103,15 @@ function logSkippedForNoFiles(error: unknown): void {
  * `collectResourcesForPaths` of the deploy services, with its notices
  * and the skipped-extensions hint printed to stderr.
  */
-export function collectResourcesForPaths(
+export async function collectResourcesForPaths(
 	paths: string[],
 	force?: boolean,
 	extensionList: readonly string[] = DEPLOYABLE_EXTENSIONS,
 	loadDeployAlways = true,
 	pinnedPlan?: DeployPathPlan[],
-): CollectResult {
+): Promise<CollectResult> {
 	try {
-		return collectResourcesForPathsOp(
+		return await collectResourcesForPathsOp(
 			paths,
 			force,
 			extensionList,

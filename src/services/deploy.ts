@@ -35,7 +35,9 @@ import {
 	type Notify,
 	planDeployPaths,
 	type ResourceFile,
+	type ResourceRef,
 	rejectSelectionFlagsForDescriptor,
+	selectResourcesForPaths,
 } from "../utils/index.ts";
 
 /** A file a deploy sends. */
@@ -104,7 +106,7 @@ function notifier(ctx: C8ctlContext): Notify {
 	return (message) => emit(ctx, { type: "notice", message });
 }
 
-function toDeployFile(resource: ResourceFile): DeployFile {
+function toDeployFile(resource: ResourceRef): DeployFile {
 	const group = resource.groupPath
 		? {
 				kind: resource.isBuildingBlock
@@ -124,8 +126,9 @@ function toDeployFile(resource: ResourceFile): DeployFile {
 
 /**
  * Resolve which files a deploy of `paths` sends, without contacting a
- * cluster. Default scans use the given extensions as-is (no server
- * version check).
+ * cluster and without reading the files. Default scans use the given
+ * extensions as-is (no server version check). The file system is read
+ * asynchronously; `ctx.signal` cancels the walk between directories.
  */
 export async function resolveDeployment(
 	input: ResolveDeploymentInput,
@@ -135,14 +138,16 @@ export async function resolveDeployment(
 	const notify = notifier(ctx);
 	const plan = planDeployPaths(input.paths, { notify });
 	rejectFlagsForDescriptors(plan, input);
-	const collected = collectResourcesForPaths(
+	const collected = await selectResourcesForPaths(
 		input.paths,
 		input.force,
 		input.extensions ?? DEPLOYABLE_EXTENSIONS,
 		true,
 		plan,
 		notify,
+		ctx.signal,
 	);
+	throwIfCancelled(ctx);
 	return {
 		files: collected.resources.map(toDeployFile),
 		skipped: {
@@ -257,13 +262,14 @@ export async function deploy(
 		: DEPLOYABLE_EXTENSIONS;
 
 	emit(ctx, { type: "progress", phase: "resolve" });
-	const collected = collectResourcesForPaths(
+	const collected = await collectResourcesForPaths(
 		input.paths,
 		input.force,
 		extensions,
 		serverSupportsExtensions,
 		plan,
 		notify,
+		ctx.signal,
 	);
 	const resources = sortForDeployment(collected.resources);
 	const skipped = {

@@ -36,7 +36,6 @@ import {
 /** Max page size for case-insensitive search (client-side filtering needs broader result set) */
 const CI_PAGE_SIZE = 1000;
 
-/** `fetchAllPages`'s page size argument: larger pages to filter here. */
 const toBigIntSafe = (value: unknown): bigint => {
 	try {
 		return BigInt(String(value));

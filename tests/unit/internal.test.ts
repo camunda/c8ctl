@@ -11,6 +11,7 @@
 
 import assert from "node:assert";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -508,6 +509,37 @@ describe("@camunda8/cli/internal", () => {
 		]);
 		assert.deepStrictEqual(result.descriptorRoots, [project]);
 		assert.strictEqual(cluster.requests.length, requestsBefore);
+	});
+
+	test("resolveDeployment does not read the files it lists", async () => {
+		const project = createProject();
+		chmodSync(join(project, "process.bpmn"), 0o000);
+
+		const result = await api.resolveDeployment({ paths: [project] });
+
+		assert.deepStrictEqual(
+			result.files.map((file) => file.name),
+			["process.bpmn"],
+		);
+	});
+
+	test("resolveDeployment rejects with `cancelled` when the host aborts during the walk", async () => {
+		const project = createProject();
+		mkdirSync(join(project, "sub"));
+		writeFileSync(join(project, "sub", "task.bpmn"), BPMN);
+		const controller = new AbortController();
+
+		const resolving = api.resolveDeployment(
+			{ paths: [project] },
+			{ signal: controller.signal },
+		);
+		controller.abort();
+
+		await assert.rejects(resolving, (error: unknown) => {
+			assert.ok(api.isC8ctlError(error));
+			assert.strictEqual(error.code, "cancelled");
+			return true;
+		});
 	});
 
 	test("failures carry stable codes", async () => {

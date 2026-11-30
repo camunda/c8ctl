@@ -7,15 +7,15 @@
  * through the `notify` callback; errors are `C8ctlError`s.
  */
 
+import { existsSync, realpathSync, statSync } from "node:fs";
 import {
-	existsSync,
-	readdirSync,
-	readFileSync,
-	realpathSync,
-	statSync,
-} from "node:fs";
+	readdir,
+	readFile,
+	realpath,
+	stat as statPath,
+} from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
-import { C8ctlError } from "../../core/index.ts";
+import { C8ctlError, throwIfCancelled } from "../../core/index.ts";
 import {
 	CAMUNDA_PROJECT_FILE,
 	type CamundaProject,
@@ -68,14 +68,20 @@ export function extractDefinitionId(
 	return null;
 }
 
-export interface ResourceFile {
+/** A file a deploy sends, before its content is read. */
+export interface ResourceRef {
 	path: string;
 	name: string;
-	content: Buffer;
 	isBuildingBlock: boolean;
 	isProcessApplication: boolean;
 	groupPath?: string; // Path to the root of the group (BB or PA folder)
 	relativePath?: string;
+	/** Selected by a `deployResources` pattern. */
+	fromDescriptor?: boolean;
+}
+
+export interface ResourceFile extends ResourceRef {
+	content: Buffer;
 }
 
 /**
@@ -235,7 +241,9 @@ export function findProjectRoot(
 }
 
 /**
- * Recursively collect resource files from a directory.
+ * Recursively collect resource files from a directory, without reading
+ * their contents. `signal` cancels the walk between directories
+ * (`cancelled`).
  *
  * @param extensionList - The active allow-list of extensions. Only used
  *   during directory walks; explicit file paths bypass this check (the
@@ -244,9 +252,9 @@ export function findProjectRoot(
  * @param skippedExtensions - Mutable set that accumulates extensions
  *   skipped during directory walks, so the caller can log them.
  */
-function collectResourceFiles(
+async function collectResourceFiles(
 	dirPath: string,
-	collected: ResourceFile[] = [],
+	collected: ResourceRef[] = [],
 	basePath?: string,
 	ig?: Ignore,
 	ignoreBaseDir?: string,
@@ -257,12 +265,14 @@ function collectResourceFiles(
 	deployAlways?: Ignore,
 	markerCache?: ProjectMarkerCache,
 	notify: Notify = ignoreNotice,
-): ResourceFile[] {
+	signal?: AbortSignal,
+): Promise<ResourceRef[]> {
+	throwIfCancelled({ signal });
 	if (!existsSync(dirPath)) {
 		return collected;
 	}
 
-	const stat = statSync(dirPath);
+	const stat = await statPath(dirPath);
 
 	// Set basePath to a directory on first call — when the initial input
 	// is a file, use its parent so findGroupRoot can walk up correctly.
@@ -286,7 +296,6 @@ function collectResourceFiles(
 		collected.push({
 			path: dirPath,
 			name: basename(dirPath),
-			content: readFileSync(dirPath),
 			isBuildingBlock: groupInfo.type === "bb",
 			isProcessApplication: groupInfo.type === "pa",
 			groupPath: groupInfo.root || undefined,
@@ -300,16 +309,20 @@ function collectResourceFiles(
 			return collected;
 		}
 
-		const entries = readdirSync(dirPath);
+		const entries = await readdir(dirPath, { withFileTypes: true });
 
 		// Separate building block folders from regular ones
 		const bbFolders: string[] = [];
 		const regularFolders: string[] = [];
 		const files: string[] = [];
 
-		entries.forEach((entry) => {
+		for (const dirent of entries) {
+			const entry = dirent.name;
 			const fullPath = join(dirPath, entry);
-			const entryStat = statSync(fullPath);
+			// Only symlinks need a stat (they are followed).
+			const entryStat = dirent.isSymbolicLink()
+				? await statPath(fullPath)
+				: dirent;
 
 			if (entryStat.isDirectory()) {
 				// Skip ignored directories early to avoid descending into them
@@ -318,7 +331,7 @@ function collectResourceFiles(
 					ignoreBaseDir &&
 					isIgnored(ig, `${fullPath}/`, ignoreBaseDir)
 				) {
-					return;
+					continue;
 				}
 				if (isBuildingBlockFolder(entry)) {
 					bbFolders.push(fullPath);
@@ -332,7 +345,6 @@ function collectResourceFiles(
 					// project and is excluded from this walk. (Markerless roots
 					// — e.g. a monorepo folder — still deploy sibling projects.)
 					notify(`Skipping nested Camunda project at ${fullPath}`);
-					return;
 				} else {
 					regularFolders.push(fullPath);
 				}
@@ -341,11 +353,11 @@ function collectResourceFiles(
 				// the camunda.json project descriptor — it is metadata, never
 				// a deployable resource.
 				if (entry.startsWith(".") || entry === CAMUNDA_PROJECT_FILE) {
-					return;
+					continue;
 				}
 				// Skip ignored files
 				if (ig && ignoreBaseDir && isIgnored(ig, fullPath, ignoreBaseDir)) {
-					return;
+					continue;
 				}
 				// Unless --force, only collect files with known deployable extensions
 				if (
@@ -361,7 +373,7 @@ function collectResourceFiles(
 					) {
 						// File matches a !path negation — include it
 						files.push(fullPath);
-						return;
+						continue;
 					}
 					if (skippedExtensions) {
 						const ext = extname(fullPath);
@@ -370,28 +382,27 @@ function collectResourceFiles(
 					if (skippedFiles) {
 						skippedFiles.push(fullPath);
 					}
-					return;
+					continue;
 				}
 				files.push(fullPath);
 			}
-		});
+		}
 
 		// Process files in current directory first
-		files.forEach((file) => {
+		for (const file of files) {
 			const groupInfo = findGroupRoot(file, basePath, markerCache);
 			collected.push({
 				path: file,
 				name: basename(file),
-				content: readFileSync(file),
 				isBuildingBlock: groupInfo.type === "bb",
 				isProcessApplication: groupInfo.type === "pa",
 				groupPath: groupInfo.root || undefined,
 			});
-		});
+		}
 
 		// Process building block folders first (prioritized)
-		bbFolders.forEach((bbFolder) => {
-			collectResourceFiles(
+		for (const bbFolder of bbFolders) {
+			await collectResourceFiles(
 				bbFolder,
 				collected,
 				basePath,
@@ -404,12 +415,13 @@ function collectResourceFiles(
 				deployAlways,
 				markerCache,
 				notify,
+				signal,
 			);
-		});
+		}
 
 		// Then process regular folders
-		regularFolders.forEach((regularFolder) => {
-			collectResourceFiles(
+		for (const regularFolder of regularFolders) {
+			await collectResourceFiles(
 				regularFolder,
 				collected,
 				basePath,
@@ -422,8 +434,9 @@ function collectResourceFiles(
 				deployAlways,
 				markerCache,
 				notify,
+				signal,
 			);
-		});
+		}
 	}
 
 	return collected;
@@ -466,7 +479,7 @@ export function getMultipartFilenameKey(name: string): string {
  * Find multipart filenames that would identify more than one local resource.
  */
 export function findDuplicateResourceNames(
-	resources: ResourceFile[],
+	resources: ResourceRef[],
 ): Map<string, string[]> {
 	const pathsByName = resources.reduce((map, resource) => {
 		const multipartFilename = getMultipartFilenameKey(resource.name);
@@ -668,8 +681,8 @@ function fileInDescriptorProject(
  * Result of collecting deployable resources, including any extensions
  * that were skipped during directory walks (for user feedback).
  */
-export interface CollectResult {
-	resources: ResourceFile[];
+export interface CollectResult<R extends ResourceRef = ResourceFile> {
+	resources: R[];
 	skippedExtensions: Set<string>;
 	skippedFiles: string[];
 	/** Resolved base paths used for resource collection and display.
@@ -686,18 +699,17 @@ export interface CollectResult {
 }
 
 /**
- * Collect deployable resources from the given paths, applying `.c8ignore`
- * rules. Throws on pre-API validation failures so callers (deploy
- * handler, watch, dry-run preview) all surface the same errors with the
- * same wording.
- *
- * Shared between `deployCommand` (used for both the dry-run preview and
- * the execute path via `deployResources`) and `deployResources` itself.
+ * Select the deployable resources of the given paths, applying
+ * `.c8ignore` and `deployResources`, without reading their contents.
+ * Throws on pre-API validation failures so callers (deploy handler,
+ * watch, dry-run preview, embedders) all surface the same errors with the
+ * same wording. `signal` cancels the walk between directories
+ * (`cancelled`).
  *
  * @param extensionList - Active allow-list for directory discovery.
  *   Defaults to `DEPLOYABLE_EXTENSIONS` (.bpmn, .dmn, .form).
  */
-export function collectResourcesForPaths(
+export async function selectResourcesForPaths(
 	paths: string[],
 	force?: boolean,
 	extensionList: readonly string[] = DEPLOYABLE_EXTENSIONS,
@@ -709,7 +721,8 @@ export function collectResourcesForPaths(
 	 *  can never switch a `deployResources` project to the default scan. */
 	pinnedPlan?: DeployPathPlan[],
 	notify: Notify = ignoreNotice,
-): CollectResult {
+	signal?: AbortSignal,
+): Promise<CollectResult<ResourceRef>> {
 	if (paths.length === 0) {
 		throw new C8ctlError(
 			"invalid-input",
@@ -753,7 +766,7 @@ export function collectResourcesForPaths(
 			? loadDeployAlwaysRules(ignoreBaseDir)
 			: null;
 
-	const resources: ResourceFile[] = [];
+	const resources: ResourceRef[] = [];
 	const skippedExtensions = new Set<string>();
 	const skippedFiles: string[] = [];
 	for (const entry of plan) {
@@ -761,29 +774,28 @@ export function collectResourcesForPaths(
 			// `deployResources` is an allowlist: the descriptor alone selects
 			// the files — no extension filter, no .c8ignore, no hidden-file
 			// pre-skip, no nested-project boundary.
-			for (const rel of resolveDeployResources(entry.path, entry.patterns)) {
+			const selected = await resolveDeployResources(
+				entry.path,
+				entry.patterns,
+				{
+					signal,
+				},
+			);
+			for (const rel of selected) {
 				const file = join(entry.path, ...rel.split("/"));
-				// All contents are read before any request is sent, so a read
-				// failure aborts the whole deployment (never a partial one).
-				let content: Buffer;
-				try {
-					content = readFileSync(file);
-				} catch (error) {
-					throw unreadablePath(file, error);
-				}
 				resources.push({
 					path: file,
 					name: basename(file),
-					content,
 					isBuildingBlock: false,
 					isProcessApplication: true,
 					groupPath: entry.path,
+					fromDescriptor: true,
 				});
 			}
 			continue;
 		}
 		const bypassIgnore = entry.kind === "file" && entry.inDescriptorProject;
-		collectResourceFiles(
+		await collectResourceFiles(
 			entry.path,
 			resources,
 			undefined,
@@ -796,6 +808,7 @@ export function collectResourcesForPaths(
 			deployAlways ?? undefined,
 			markerCache,
 			notify,
+			signal,
 		);
 	}
 
@@ -805,11 +818,11 @@ export function collectResourcesForPaths(
 	// is used only as the dedup key; the original path/name are preserved
 	// for display and relative-path calculations.
 	const seen = new Set<string>();
-	const deduped: ResourceFile[] = [];
+	const deduped: ResourceRef[] = [];
 	for (const r of resources) {
 		let canonical = r.path;
 		try {
-			canonical = realpathSync(r.path);
+			canonical = await realpath(r.path);
 		} catch {
 			// Best-effort: fall back to the original path if realpath
 			// fails (e.g. broken symlink).
@@ -854,4 +867,30 @@ export function collectResourcesForPaths(
 			.map((entry) => entry.path),
 		ignoreBaseDir: ignorePaths.length > 0 ? ignoreBaseDir : null,
 	};
+}
+
+/**
+ * Collect the deployable resources of the given paths with their
+ * contents: `selectResourcesForPaths`, then every content is read before
+ * anything is sent, so a read failure aborts the whole deployment (never
+ * a partial one).
+ */
+export async function collectResourcesForPaths(
+	...args: Parameters<typeof selectResourcesForPaths>
+): Promise<CollectResult> {
+	const selection = await selectResourcesForPaths(...args);
+	const resources: ResourceFile[] = [];
+	for (const resource of selection.resources) {
+		let content: Buffer;
+		try {
+			content = await readFile(resource.path);
+		} catch (error) {
+			if (resource.fromDescriptor) {
+				throw unreadablePath(resource.path, error);
+			}
+			throw error;
+		}
+		resources.push({ ...resource, content });
+	}
+	return { ...selection, resources };
 }
