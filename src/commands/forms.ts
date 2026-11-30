@@ -62,8 +62,8 @@ async function handleUserTaskForm(
 ): Promise<CommandResult> {
 	const dr = dryRun({
 		command: "get form --userTask",
-		method: "GET",
-		endpoint: `/user-tasks/${userTaskKey}/form`,
+		operation: "getUserTaskForm",
+		pathParams: { userTaskKey },
 		profile,
 	});
 	if (dr) return dr;
@@ -99,8 +99,8 @@ async function handleStartForm(
 ): Promise<CommandResult> {
 	const dr = dryRun({
 		command: "get form --processDefinition",
-		method: "GET",
-		endpoint: `/process-definitions/${processDefinitionKey}/form`,
+		operation: "getStartProcessForm",
+		pathParams: { processDefinitionKey },
 		profile,
 	});
 	if (dr) return dr;
@@ -139,9 +139,15 @@ async function handleFormBoth(
 ): Promise<CommandResult> {
 	const dr = dryRun({
 		command: "get form",
-		method: "GET",
-		endpoint: `/user-tasks/${key}/form (then /process-definitions/${key}/form)`,
 		profile,
+		// Tried in this order: the user task form, then the start form.
+		requests: [
+			{ operation: "getUserTaskForm", pathParams: { userTaskKey: key } },
+			{
+				operation: "getStartProcessForm",
+				pathParams: { processDefinitionKey: key },
+			},
+		],
 	});
 	if (dr) return dr;
 

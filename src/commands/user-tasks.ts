@@ -50,8 +50,7 @@ export const listUserTasksCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "list user-tasks",
-			method: "POST",
-			endpoint: "/user-tasks/search",
+			operation: "searchUserTasks",
 			profile,
 			body: filter,
 		});
@@ -99,8 +98,8 @@ export const completeUserTaskCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "complete user-task",
-			method: "POST",
-			endpoint: `/user-tasks/${key}/completion`,
+			operation: "completeUserTask",
+			pathParams: { userTaskKey: key },
 			profile,
 			body,
 		});

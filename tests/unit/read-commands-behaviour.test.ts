@@ -310,7 +310,10 @@ describe("CLI behavioural: search variables", () => {
 		const result = await c8("search", "vars", "--dry-run", "--name", "orderId");
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
 		const out = parseJson(result);
-		assertDryRun(out, { method: "POST", urlSuffix: "/variables/search" });
+		assertDryRun(out, {
+			method: "POST",
+			urlSuffix: "/variables/search?truncateValues=true",
+		});
 		assert.strictEqual(getFilter(out).name, "orderId");
 	});
 });

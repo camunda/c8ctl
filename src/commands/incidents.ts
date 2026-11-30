@@ -42,8 +42,7 @@ export const listIncidentsCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "list incidents",
-			method: "POST",
-			endpoint: "/incidents/search",
+			operation: "searchIncidents",
 			profile,
 			body: filter,
 		});
@@ -84,8 +83,8 @@ export const getIncidentCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "get incident",
-			method: "GET",
-			endpoint: `/incidents/${key}`,
+			operation: "getIncident",
+			pathParams: { incidentKey: key },
 			profile,
 		});
 		if (dr) return dr;
@@ -110,8 +109,8 @@ export const resolveIncidentCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "resolve incident",
-			method: "POST",
-			endpoint: `/incidents/${key}/resolution`,
+			operation: "resolveIncident",
+			pathParams: { incidentKey: key },
 			profile,
 			body: {},
 		});

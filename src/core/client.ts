@@ -339,31 +339,6 @@ export async function fetchAllPages<
 }
 
 /**
- * Emit a dry-run preview of an API request if dry-run mode is active.
- * Returns true when the preview was emitted (caller should return early),
- * false when normal execution should continue.
- */
-export function emitDryRun(opts: {
-	command: string;
-	method: string;
-	endpoint: string;
-	profile?: string;
-	body?: unknown;
-}): boolean {
-	if (!c8ctl.dryRun) return false;
-	const config = resolveClusterConfig(opts.profile);
-	const logger = getLogger();
-	logger.json({
-		dryRun: true,
-		command: opts.command,
-		method: opts.method,
-		url: `${config.baseUrl}${opts.endpoint}`,
-		...(opts.body !== undefined && { body: opts.body }),
-	});
-	return true;
-}
-
-/**
  * Resolve authentication headers for a given profile. Returns a
  * Record<string, string> containing the Authorization header (and
  * Content-Type). Acquires an OAuth token if OAuth credentials are configured.
@@ -474,7 +449,7 @@ function mergeHeadersCaseInsensitive(
  * `${baseUrl}${endpoint}` concatenation never produces a double slash
  * (`endpoint` always starts with `/`).
  */
-function restBaseUrlForProfile(profile?: string): string {
+export function restBaseUrlForProfile(profile?: string): string {
 	const config = resolveClusterConfig(profile);
 	const stripped = config.baseUrl.trim().replace(/\/+$/, "");
 	if (config.exactBaseUrl) return stripped;

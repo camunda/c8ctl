@@ -27,18 +27,18 @@ export const runCommand = defineCommand("run", "", async (ctx, flags) => {
 	const path = ctx.resource;
 
 	// Dry-run preview comes first, mirroring the pre-#288 order pinned by
-	// `tests/unit/form-topology-run-behaviour.test.ts`. The body shape
-	// `{ path, variables, businessId }` is part of that contract.
+	// `tests/unit/form-topology-run-behaviour.test.ts`. It lists both
+	// requests `run` sends: the deployment, then the process instance.
 	const dr = ctx.dryRun({
 		command: "run",
-		method: "POST",
-		endpoint: "/deployments + /process-instances",
 		profile: ctx.profile,
-		body: {
-			path,
-			variables: flags.variables,
-			businessId: flags.businessId,
-		},
+		requests: [
+			{ operation: "createDeployment", body: { path } },
+			{
+				operation: "createProcessInstance",
+				body: { variables: flags.variables, businessId: flags.businessId },
+			},
+		],
 	});
 	if (dr) return dr;
 

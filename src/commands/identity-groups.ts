@@ -14,8 +14,7 @@ export const listGroupsCommand = defineCommand("list", "group", async (ctx) => {
 
 	const dr = ctx.dryRun({
 		command: "list groups",
-		method: "POST",
-		endpoint: "/groups/search",
+		operation: "searchGroups",
 		profile,
 		body: {},
 	});
@@ -55,8 +54,7 @@ export const searchIdentityGroupsCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "search groups",
-			method: "POST",
-			endpoint: "/groups/search",
+			operation: "searchGroups",
 			profile,
 			body: searchFilter,
 		});
@@ -96,8 +94,8 @@ export const getIdentityGroupCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "get group",
-			method: "GET",
-			endpoint: `/groups/${groupId}`,
+			operation: "getGroup",
+			pathParams: { groupId },
 			profile,
 		});
 		if (dr) return dr;
@@ -130,8 +128,7 @@ export const createIdentityGroupCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "create group",
-			method: "POST",
-			endpoint: "/groups",
+			operation: "createGroup",
 			profile,
 			body,
 		});
@@ -154,8 +151,8 @@ export const deleteIdentityGroupCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "delete group",
-			method: "DELETE",
-			endpoint: `/groups/${encodeURIComponent(groupId)}`,
+			operation: "deleteGroup",
+			pathParams: { groupId },
 			profile,
 			body: null,
 		});

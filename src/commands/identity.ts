@@ -9,12 +9,13 @@ import {
 	TenantId,
 	Username,
 } from "@camunda8/orchestration-cluster-api";
+import { createClient, getLogger } from "../core/index.ts";
 import {
-	createClient,
-	getLogger,
-	resolveClusterConfig,
-} from "../core/index.ts";
-import { defineCommand } from "../framework/index.ts";
+	type DryRunFn,
+	type DryRunRequest,
+	type DryRunResult,
+	defineCommand,
+} from "../framework/index.ts";
 
 export {
 	createIdentityAuthorizationCommand,
@@ -100,18 +101,79 @@ const ALLOWED_UNASSIGN_SOURCES: Record<string, readonly UnassignSourceFlag[]> =
 		"mapping-rule": ["from-group", "from-tenant"],
 	};
 
-/** Plural path segment for each resource */
-const RESOURCE_PATHS: Record<string, string> = {
-	user: "users",
-	role: "roles",
-	group: "groups",
-	tenant: "tenants",
-	authorization: "authorizations",
-	"mapping-rule": "mapping-rules",
-};
-
 function formatFlags(flags: readonly string[]): string {
 	return flags.map((f) => `--${f}`).join(", ");
+}
+
+/**
+ * The SDK operation behind `assign`/`unassign <resource> <id> --to/--from-<target> <value>`.
+ *
+ * Both the dry-run preview and the review of this mapping rely on it naming
+ * the same client method the switch in `handleAssign`/`handleUnassign` calls.
+ */
+function assignmentRequest(
+	verb: "assign" | "unassign",
+	resource: string,
+	target: string,
+	id: string,
+	value: string,
+): DryRunRequest {
+	const assign = verb === "assign";
+	switch (`${resource}:${target}`) {
+		case "role:user":
+			return {
+				operation: assign ? "assignRoleToUser" : "unassignRoleFromUser",
+				pathParams: { roleId: id, username: value },
+			};
+		case "role:group":
+			return {
+				operation: assign ? "assignRoleToGroup" : "unassignRoleFromGroup",
+				pathParams: { roleId: id, groupId: value },
+			};
+		case "role:tenant":
+			return {
+				operation: assign ? "assignRoleToTenant" : "unassignRoleFromTenant",
+				pathParams: { tenantId: value, roleId: id },
+			};
+		case "role:mapping-rule":
+			return {
+				operation: assign
+					? "assignRoleToMappingRule"
+					: "unassignRoleFromMappingRule",
+				pathParams: { roleId: id, mappingRuleId: value },
+			};
+		case "user:group":
+			return {
+				operation: assign ? "assignUserToGroup" : "unassignUserFromGroup",
+				pathParams: { groupId: value, username: id },
+			};
+		case "user:tenant":
+			return {
+				operation: assign ? "assignUserToTenant" : "unassignUserFromTenant",
+				pathParams: { tenantId: value, username: id },
+			};
+		case "group:tenant":
+			return {
+				operation: assign ? "assignGroupToTenant" : "unassignGroupFromTenant",
+				pathParams: { tenantId: value, groupId: id },
+			};
+		case "mapping-rule:group":
+			return {
+				operation: assign
+					? "assignMappingRuleToGroup"
+					: "unassignMappingRuleFromGroup",
+				pathParams: { groupId: value, mappingRuleId: id },
+			};
+		case "mapping-rule:tenant":
+			return {
+				operation: assign
+					? "assignMappingRuleToTenant"
+					: "unassignMappingRuleFromTenant",
+				pathParams: { tenantId: value, mappingRuleId: id },
+			};
+		default:
+			throw new Error(`Cannot ${verb} ${resource} with --${target}.`);
+	}
 }
 
 /**
@@ -127,8 +189,8 @@ async function handleAssign(
 	resource: string,
 	id: string,
 	values: Record<string, unknown>,
-	options: { profile?: string; isDryRun: boolean },
-): Promise<void> {
+	options: { profile?: string; dryRun: DryRunFn },
+): Promise<DryRunResult | undefined> {
 	const logger = getLogger();
 	const allowedTargets = ALLOWED_ASSIGN_TARGETS[resource];
 	if (!allowedTargets) {
@@ -156,20 +218,19 @@ async function handleAssign(
 	}
 
 	const targetValue = values[targetFlag];
-	const resourcePath = RESOURCE_PATHS[resource];
-	const targetPath = `${targetFlag.replace(/^to-/, "")}s`;
 
-	if (options.isDryRun) {
-		const config = resolveClusterConfig(options.profile);
-		logger.json({
-			dryRun: true,
-			command: "assign",
-			method: "POST",
-			url: `${config.baseUrl}/${resourcePath}/${encodeURIComponent(String(id))}/${targetPath}/${encodeURIComponent(String(targetValue))}`,
-			body: null,
-		});
-		return;
-	}
+	const dr = options.dryRun({
+		command: "assign",
+		profile: options.profile,
+		...assignmentRequest(
+			"assign",
+			resource,
+			targetFlag.replace(/^to-/, ""),
+			id,
+			String(targetValue),
+		),
+	});
+	if (dr) return dr;
 
 	const client = createClient(options.profile);
 
@@ -287,8 +348,8 @@ async function handleUnassign(
 	resource: string,
 	id: string,
 	values: Record<string, unknown>,
-	options: { profile?: string; isDryRun: boolean },
-): Promise<void> {
+	options: { profile?: string; dryRun: DryRunFn },
+): Promise<DryRunResult | undefined> {
 	const logger = getLogger();
 	const allowedSources = ALLOWED_UNASSIGN_SOURCES[resource];
 	if (!allowedSources) {
@@ -316,20 +377,19 @@ async function handleUnassign(
 	}
 
 	const sourceValue = values[sourceFlag];
-	const resourcePath = RESOURCE_PATHS[resource];
-	const sourcePath = `${sourceFlag.replace(/^from-/, "")}s`;
 
-	if (options.isDryRun) {
-		const config = resolveClusterConfig(options.profile);
-		logger.json({
-			dryRun: true,
-			command: "unassign",
-			method: "DELETE",
-			url: `${config.baseUrl}/${resourcePath}/${encodeURIComponent(String(id))}/${sourcePath}/${encodeURIComponent(String(sourceValue))}`,
-			body: null,
-		});
-		return;
-	}
+	const dr = options.dryRun({
+		command: "unassign",
+		profile: options.profile,
+		...assignmentRequest(
+			"unassign",
+			resource,
+			sourceFlag.replace(/^from-/, ""),
+			id,
+			String(sourceValue),
+		),
+	});
+	if (dr) return dr;
 
 	const client = createClient(options.profile);
 
@@ -464,16 +524,15 @@ function makeAssignCommand<
 >(resource: R) {
 	return defineCommand("assign", resource, async (ctx, flags) => {
 		const id = requireId("assign", resource, ctx.positionals);
-		await handleAssign(
+		return handleAssign(
 			resource,
 			id,
 			{ ...flags },
 			{
 				profile: ctx.profile,
-				isDryRun: ctx.isDryRun,
+				dryRun: ctx.dryRun,
 			},
 		);
-		return undefined;
 	});
 }
 
@@ -482,16 +541,15 @@ function makeUnassignCommand<
 >(resource: R) {
 	return defineCommand("unassign", resource, async (ctx, flags) => {
 		const id = requireId("unassign", resource, ctx.positionals);
-		await handleUnassign(
+		return handleUnassign(
 			resource,
 			id,
 			{ ...flags },
 			{
 				profile: ctx.profile,
-				isDryRun: ctx.isDryRun,
+				dryRun: ctx.dryRun,
 			},
 		);
-		return undefined;
 	});
 }
 
@@ -522,16 +580,15 @@ export const assignFallbackCommand = defineCommand(
 			ctx.resource || "<resource>",
 			ctx.positionals,
 		);
-		await handleAssign(
+		return handleAssign(
 			ctx.resource,
 			id,
 			{ ...flags },
 			{
 				profile: ctx.profile,
-				isDryRun: ctx.isDryRun,
+				dryRun: ctx.dryRun,
 			},
 		);
-		return undefined;
 	},
 );
 
@@ -544,15 +601,14 @@ export const unassignFallbackCommand = defineCommand(
 			ctx.resource || "<resource>",
 			ctx.positionals,
 		);
-		await handleUnassign(
+		return handleUnassign(
 			ctx.resource,
 			id,
 			{ ...flags },
 			{
 				profile: ctx.profile,
-				isDryRun: ctx.isDryRun,
+				dryRun: ctx.dryRun,
 			},
 		);
-		return undefined;
 	},
 );

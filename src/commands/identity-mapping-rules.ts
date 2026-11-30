@@ -16,8 +16,7 @@ export const listMappingRulesCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "list mapping-rules",
-			method: "POST",
-			endpoint: "/mapping-rules/search",
+			operation: "searchMappingRule",
 			profile,
 			body: {},
 		});
@@ -61,8 +60,7 @@ export const searchIdentityMappingRulesCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "search mapping-rules",
-			method: "POST",
-			endpoint: "/mapping-rules/search",
+			operation: "searchMappingRule",
 			profile,
 			body: searchFilter,
 		});
@@ -103,8 +101,8 @@ export const getIdentityMappingRuleCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "get mapping-rule",
-			method: "GET",
-			endpoint: `/mapping-rules/${mappingRuleId}`,
+			operation: "getMappingRule",
+			pathParams: { mappingRuleId },
 			profile,
 		});
 		if (dr) return dr;
@@ -148,8 +146,7 @@ export const createIdentityMappingRuleCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "create mapping-rule",
-			method: "POST",
-			endpoint: "/mapping-rules",
+			operation: "createMappingRule",
 			profile,
 			body,
 		});
@@ -172,8 +169,8 @@ export const deleteIdentityMappingRuleCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "delete mapping-rule",
-			method: "DELETE",
-			endpoint: `/mapping-rules/${encodeURIComponent(mappingRuleId)}`,
+			operation: "deleteMappingRule",
+			pathParams: { mappingRuleId },
 			profile,
 			body: null,
 		});

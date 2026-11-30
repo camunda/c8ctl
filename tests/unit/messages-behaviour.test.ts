@@ -87,7 +87,9 @@ describe("CLI behavioural: publish message", () => {
 // ─── correlate message ───────────────────────────────────────────────────────
 
 describe("CLI behavioural: correlate message", () => {
-	test("--dry-run emits POST to /messages/correlation", async () => {
+	// correlate sends the publish request (publishMessage), so its preview
+	// shows that request.
+	test("--dry-run emits POST to /messages/publication", async () => {
 		const result = await c8(
 			"correlate",
 			"message",
@@ -102,7 +104,7 @@ describe("CLI behavioural: correlate message", () => {
 
 		assert.strictEqual(out.dryRun, true);
 		assert.strictEqual(out.method, "POST");
-		assert.ok(getUrl(out).includes("/messages/correlation"));
+		assert.ok(getUrl(out).endsWith("/messages/publication"));
 
 		const body = asRecord(out.body, "dry-run body");
 		assert.strictEqual(body.name, "my-message");

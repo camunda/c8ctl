@@ -16,8 +16,7 @@ export const listTenantsCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "list tenants",
-			method: "POST",
-			endpoint: "/tenants/search",
+			operation: "searchTenants",
 			profile,
 			body: {},
 		});
@@ -58,8 +57,7 @@ export const searchIdentityTenantsCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "search tenants",
-			method: "POST",
-			endpoint: "/tenants/search",
+			operation: "searchTenants",
 			profile,
 			body: searchFilter,
 		});
@@ -99,8 +97,8 @@ export const getIdentityTenantCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "get tenant",
-			method: "GET",
-			endpoint: `/tenants/${tenantId}`,
+			operation: "getTenant",
+			pathParams: { tenantId },
 			profile,
 		});
 		if (dr) return dr;
@@ -136,8 +134,7 @@ export const createIdentityTenantCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "create tenant",
-			method: "POST",
-			endpoint: "/tenants",
+			operation: "createTenant",
 			profile,
 			body,
 		});
@@ -160,8 +157,8 @@ export const deleteIdentityTenantCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "delete tenant",
-			method: "DELETE",
-			endpoint: `/tenants/${encodeURIComponent(String(tenantId))}`,
+			operation: "deleteTenant",
+			pathParams: { tenantId },
 			profile,
 			body: null,
 		});

@@ -24,8 +24,8 @@ export const getProcessDefinitionCommand = defineCommand(
 		if (flags.xml) {
 			const dr = ctx.dryRun({
 				command: "get process-definition xml",
-				method: "GET",
-				endpoint: `/process-definitions/${key}/xml`,
+				operation: "getProcessDefinitionXml",
+				pathParams: { processDefinitionKey: key },
 				profile,
 			});
 			if (dr) return dr;
@@ -39,8 +39,8 @@ export const getProcessDefinitionCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "get process-definition",
-			method: "GET",
-			endpoint: `/process-definitions/${key}`,
+			operation: "getProcessDefinition",
+			pathParams: { processDefinitionKey: key },
 			profile,
 		});
 		if (dr) return dr;
@@ -70,8 +70,7 @@ export const listProcessDefinitionsCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "list process-definitions",
-			method: "POST",
-			endpoint: "/process-definitions/search",
+			operation: "searchProcessDefinitions",
 			profile,
 			body: filter,
 		});
@@ -172,8 +171,7 @@ export const suspendProcessDefinitionCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "suspend process-definition",
-			method: "POST",
-			endpoint: "/process-definitions/suspension",
+			operation: "suspendProcessDefinitions",
 			profile,
 			body,
 		});
@@ -204,8 +202,7 @@ export const resumeProcessDefinitionCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "resume process-definition",
-			method: "POST",
-			endpoint: "/process-definitions/resumption",
+			operation: "resumeProcessDefinitions",
 			profile,
 			body,
 		});

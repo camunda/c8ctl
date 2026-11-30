@@ -637,6 +637,8 @@ c8 list pi --fields Key,State,processDefinitionId | jq .
 }
 ```
 
+The method and URL are those of the request the command sends, taken from the Camunda client's operation definitions. A command that sends more than one request, such as `c8 run` (a deployment, then a process instance) or `c8 get form` without `--userTask` or `--processDefinition` (the user task form, then the start form), lists them in order under `requests`, each with its own `method`, `url` and optional `body`.
+
 :::tip Recommended workflow for mutations
 
 1. Run the command with `--dry-run` and show the would-be API call.

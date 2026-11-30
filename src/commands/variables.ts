@@ -30,8 +30,8 @@ export const setVariableCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "set variable",
-			method: "PUT",
-			endpoint: `/element-instances/${key}/variables`,
+			operation: "createElementInstanceVariables",
+			pathParams: { elementInstanceKey: key },
 			profile,
 			body: { variables, ...(local && { local: true }) },
 		});
