@@ -4708,7 +4708,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 		const originalPlatform = os.platform;
 
 		try {
-			for (const platform of ["darwin", "freebsd"]) {
+			for (const platform of ["darwin", "freebsd"] as const) {
 				os.platform = () => platform;
 				syncBuiltinESMExports();
 				for (const commandLine of commandLines) {
