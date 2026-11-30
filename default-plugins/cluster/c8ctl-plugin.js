@@ -2902,7 +2902,7 @@ function commandLineIncludesJavaClasspath(
         classpathMatch.end,
       ),
     )
-    .replace(/^[/*:;][^\s]*\s*/, '')
+    .replace(/^[/\\*:;][^\s]*\s*/, '')
     .replace(/^["']\s*/, '');
   const launch = findFirstJavaLaunchArgument(argumentsAfterClasspath);
   if (!launch || !matchesJavaMainClass(launch.argument, mainClassPattern)) {

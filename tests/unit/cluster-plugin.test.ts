@@ -4136,6 +4136,20 @@ describe("Cluster Plugin – stopC8Run", () => {
 			),
 			false,
 		);
+		for (const backslashClasspath of [
+			`"${componentDir}/lib\\*"`,
+			`${componentDir}/lib\\*`,
+		]) {
+			assert.strictEqual(
+				plugin.commandLineIncludesClusterLauncher(
+					`java -cp ${backslashClasspath} io.camunda.application.StandaloneCamunda`,
+					entry,
+					version,
+				),
+				true,
+				"a Windows separator before the classpath wildcard is not a main class",
+			);
+		}
 		const spacedInstallDir = join(
 			tempDir,
 			"cache with spaces",
