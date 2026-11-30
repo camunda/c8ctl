@@ -11,8 +11,10 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	realpathSync,
 	renameSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -3965,7 +3967,9 @@ describe("Cluster Plugin – stopC8Run", () => {
 					plugin.stopC8Run({ cacheDir: tempDir, version }, false, {
 						timeoutMs: 100,
 					}),
-				/cluster ownership could not be verified/,
+				(error: Error) =>
+					error.message.includes("cluster ownership could not be verified") &&
+					error.message.includes(`delete: ${pidfile} (PID ${child.pid})`),
 			);
 
 			assert.equal(
@@ -4738,6 +4742,71 @@ describe("Cluster Plugin – stopC8Run", () => {
 					);
 				}
 			}
+		} finally {
+			os.platform = originalPlatform;
+			syncBuiltinESMExports();
+		}
+	});
+
+	test("recognizes the c8run Camunda JVM from its launch identity on Darwin", {
+		skip: process.platform === "win32",
+	}, () => {
+		const version = "8.10.5";
+		const realCache = join(tempDir, "real-cache");
+		const linkedCache = join(tempDir, "linked-cache");
+		const installDir = join(realCache, `c8run-${version}`, `c8run-${version}`);
+		mkdirSync(installDir, { recursive: true });
+		symlinkSync(realCache, linkedCache);
+		const componentDir = join(
+			realpathSync(installDir),
+			`camunda-zeebe-${version}`,
+		);
+		const entry = {
+			path: join(
+				linkedCache,
+				`c8run-${version}`,
+				`c8run-${version}`,
+				"camunda.process",
+			),
+			pid: 4242,
+			version,
+		};
+		const javaExecutable = "/opt/homebrew/opt/openjdk@21/bin/java";
+		const launch = (pid: number, home: string) =>
+			`${javaExecutable} -Xms512m -classpath ${componentDir}/config:${componentDir}/lib/* ` +
+			`-Dapp.name=camunda -Dapp.pid=${pid} -Dapp.repo=${componentDir}/lib ` +
+			`-Dapp.home=${home} -Dbasedir=${home} ` +
+			"io.camunda.application.StandaloneCamunda --spring.config.additional-location=x";
+		const originalPlatform = os.platform;
+
+		try {
+			os.platform = () => "darwin";
+			syncBuiltinESMExports();
+			const matches = (commandLine: string) =>
+				plugin.processExecutableMatchesClusterLauncher(
+					javaExecutable,
+					commandLine,
+					entry,
+					version,
+				);
+			assert.strictEqual(matches(launch(4242, componentDir)), true);
+			assert.strictEqual(
+				matches(launch(4243, componentDir)),
+				false,
+				"a reused PID carries another app.pid",
+			);
+			assert.strictEqual(
+				matches(launch(4242, join(tempDir, "other"))),
+				false,
+				"app.home must be this version's component dir",
+			);
+			assert.strictEqual(
+				matches(
+					`${javaExecutable} -cp x "-Dapp.pid=4242 -Dapp.home=${componentDir}" Main`,
+				),
+				false,
+				"quoted text cannot forge the launch identity",
+			);
 		} finally {
 			os.platform = originalPlatform;
 			syncBuiltinESMExports();

@@ -23,6 +23,7 @@ import {
   readFileSync,
   readlinkSync,
   readSync,
+  realpathSync,
   statSync,
 } from 'node:fs';
 import { once } from 'node:events';
@@ -2027,7 +2028,10 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
           logger.info(`Detected running version marker: ${runningVersion}`, { essential: true });
         }
       }
-      logger.info('Use "c8ctl cluster stop" to stop it first.', { essential: true });
+      logger.info(
+        `Use "c8ctl cluster stop" to stop it first.${stalePidfileHint(config.cacheDir)}`,
+        { essential: true },
+      );
       return;
     }
 
@@ -2051,7 +2055,9 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
     if (record?.version) {
       logger.info(`Detected running version from the durable PID record: ${record.version}`, { essential: true });
     }
-    throw new Error('Refusing to start while cluster processes survive without an active marker. Stop them first with "c8ctl cluster stop".');
+    throw new Error(
+      `Refusing to start while cluster processes survive without an active marker. Stop them first with "c8ctl cluster stop".${stalePidfileHint(config.cacheDir)}`,
+    );
   }
 
   // Retire stale pidfiles using the prior signatures before dropping the stale
@@ -2943,6 +2949,49 @@ function commandLineIncludesCamundaClasspath(commandLine, componentDir) {
   );
 }
 
+function pidfileInstallDirs(entry) {
+  const installDirs = [dirname(entry.path), dirname(dirname(entry.path))];
+  // Launchers report symlink-resolved paths (macOS /tmp is /private/tmp).
+  for (const installDir of [...installDirs]) {
+    try {
+      const realInstallDir = realpathSync(installDir);
+      if (!installDirs.includes(realInstallDir)) {
+        installDirs.push(realInstallDir);
+      }
+    } catch {
+      // A missing install dir has no resolved alias.
+    }
+  }
+  return installDirs;
+}
+
+function hasCommandLineProperty(commandLine, name, value) {
+  const expected = normalizeProcessPath(`-D${name}=${value}`);
+  if (Array.isArray(commandLine)) {
+    return commandLine.some(
+      (argument) => normalizeProcessPath(argument) === expected,
+    );
+  }
+  const escaped = expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return (
+    findCommandLineMatchOutsideQuotes(
+      normalizeProcessPath(commandLine),
+      new RegExp(`(?:^|\\s)${escaped}(?=\\s|$)`),
+    ) !== null
+  );
+}
+
+// c8run's Camunda launch script passes the JVM its own PID and component home.
+// A reused PID cannot carry both, so this proves ownership even when flattened
+// `ps` output makes the classpath and JVM options ambiguous.
+function commandLineIncludesCamundaLaunchIdentity(commandLine, pid, componentDir) {
+  return (
+    Number.isInteger(pid) &&
+    hasCommandLineProperty(commandLine, 'app.pid', String(pid)) &&
+    hasCommandLineProperty(commandLine, 'app.home', componentDir)
+  );
+}
+
 export function commandLineIncludesClusterLauncher(commandLine, entry, version) {
   const processName = basename(entry.path, '.process');
   const component =
@@ -2952,7 +3001,7 @@ export function commandLineIncludesClusterLauncher(commandLine, entry, version) 
         ? 'connectors'
         : processName;
   const executable = component === 'camunda-zeebe' ? 'camunda' : component;
-  const installDirs = [dirname(entry.path), dirname(dirname(entry.path))];
+  const installDirs = pidfileInstallDirs(entry);
 
   return installDirs.some((installDir) => {
     const installDirName = basename(installDir);
@@ -2991,7 +3040,7 @@ export function processExecutableMatchesClusterLauncher(
       : processName.startsWith('connectors')
         ? 'connectors'
         : processName;
-  const installDirs = [dirname(entry.path), dirname(dirname(entry.path))];
+  const installDirs = pidfileInstallDirs(entry);
 
   if (isJavaExecutableImagePath(executablePath)) {
     if (typeof commandLine !== 'string' && !Array.isArray(commandLine)) {
@@ -3007,7 +3056,12 @@ export function processExecutableMatchesClusterLauncher(
         (component === 'connectors' &&
           commandLineIncludesConnectorsClasspath(commandLine, installDir)) ||
         (component === 'camunda-zeebe' &&
-          commandLineIncludesCamundaClasspath(commandLine, componentDir))
+          (commandLineIncludesCamundaClasspath(commandLine, componentDir) ||
+            commandLineIncludesCamundaLaunchIdentity(
+              commandLine,
+              entry.pid,
+              componentDir,
+            )))
       );
     });
   }
@@ -3543,6 +3597,26 @@ function pidfileSurvivorIsLive(survivor) {
 
 function livePidfileSurvivors(record) {
   return (record?.pidfileSurvivors ?? []).filter(pidfileSurvivorIsLive);
+}
+
+// A pidfile whose PID was reused by an unrelated process blocks start and stop
+// fail-closed; name the files to remove once the user has checked the PID.
+function stalePidfileHint(cacheDir, pids) {
+  const isListed = (pid) => !pids || pids.includes(pid);
+  const files = collectPidfileEntries(cacheDir)
+    .filter((entry) => isListed(entry.pid) && isPidAlive(entry.pid))
+    .map((entry) => `${entry.path} (PID ${entry.pid})`);
+  const record = readRunningClusterRecord(cacheDir);
+  if (
+    liveUnverifiedPidfileSurvivors(cacheDir).some(isListed) &&
+    !record?.pids.some(isPidAlive)
+  ) {
+    files.push(getPidRecordPath(cacheDir));
+  }
+  const unique = [...new Set(files)];
+  return unique.length > 0
+    ? ` If a PID no longer belongs to Camunda, delete: ${unique.join(', ')}.`
+    : '';
 }
 
 function liveUnverifiedPidfileSurvivors(cacheDir) {
@@ -4635,7 +4709,7 @@ export async function stopC8Run(
       lastError instanceof Error ? ` ${lastError.message}` : '';
     throw new Error(
       `Stop incomplete: ${unverifiedPidfilePids.length} c8run pidfile ${processLabel} could not be safely reaped because cluster ownership could not be verified (${pidLabel}: ${unverifiedPidfilePids.join(', ')}). ` +
-        `The version-attributed recovery record was kept; verify and stop these processes manually.${lastErrorMessage}${purgeHint}`,
+        `The version-attributed recovery record was kept; verify and stop these processes manually.${stalePidfileHint(config.cacheDir, unverifiedPidfilePids)}${lastErrorMessage}${purgeHint}`,
     );
   }
   if (pidfileSurvivors.length > 0) {
