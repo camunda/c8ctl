@@ -24,7 +24,7 @@ import {
 	getLogger,
 	handleCommandError,
 	type Logger,
-	resolveClusterConfig,
+	restAddressExactForProfile,
 	restBaseUrlForProfile,
 	type SortOrder,
 	sortTableData,
@@ -672,13 +672,12 @@ export function previewRequest(
 	profile?: string,
 ): DryRunRequestPreview {
 	const meta = operations[request.operation];
-	const config = resolveClusterConfig(profile);
 	const url = new URL(
 		operationUrl.build(
 			request.operation,
 			request.pathParams ?? {},
 			restBaseUrlForProfile(profile),
-			{ restAddressExact: config.exactBaseUrl === true },
+			{ restAddressExact: restAddressExactForProfile(profile) },
 		),
 	);
 	for (const [name, value] of Object.entries(request.query ?? {})) {

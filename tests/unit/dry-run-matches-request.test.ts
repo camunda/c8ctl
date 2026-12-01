@@ -45,9 +45,13 @@ before(async () => {
 
 after(() => new Promise<void>((resolve) => server.close(() => resolve())));
 
-function env(): Record<string, string> {
+function env(extra: Record<string, string> = {}): Record<string, string> {
 	return {
 		CAMUNDA_BASE_URL: baseUrl,
+		// Inherited credentials would make the real-command phase fetch an
+		// OAuth token from an external server before reaching the capture.
+		CAMUNDA_AUTH_STRATEGY: "NONE",
+		...extra,
 		// The SDK retries a 500; one attempt is enough to capture the request.
 		CAMUNDA_SDK_HTTP_RETRY_MAX_ATTEMPTS: "1",
 	};
@@ -132,25 +136,46 @@ const CASES: ReadonlyArray<readonly string[]> = [
 	["delete", "authorization", "2251799813685249"],
 ];
 
+async function assertPreviewMatchesRequest(
+	argv: readonly string[],
+	extraEnv: () => Record<string, string> = () => ({}),
+): Promise<void> {
+	requests.length = 0;
+	const dry = await c8WithEnv(env(extraEnv()), ...argv, "--dry-run");
+	assert.strictEqual(dry.status, 0, `dry-run stderr: ${dry.stderr}`);
+	assert.strictEqual(requests.length, 0, "--dry-run must send nothing");
+	const preview = parseJson(dry);
+
+	await c8WithEnv(env(extraEnv()), ...argv);
+	assert.ok(
+		requests.length > 0,
+		`the command sent no request; preview was ${JSON.stringify(preview)}`,
+	);
+	const [sent] = requests;
+	assert.deepStrictEqual(
+		{ method: preview.method, url: preview.url },
+		{ method: sent.method, url: `${new URL(baseUrl).origin}${sent.url}` },
+	);
+}
+
 describe("Defect class: --dry-run preview matches the request actually sent", () => {
 	for (const argv of CASES) {
-		test(argv.join(" "), async () => {
-			requests.length = 0;
-			const dry = await c8WithEnv(env(), ...argv, "--dry-run");
-			assert.strictEqual(dry.status, 0, `dry-run stderr: ${dry.stderr}`);
-			assert.strictEqual(requests.length, 0, "--dry-run must send nothing");
-			const preview = parseJson(dry);
+		test(argv.join(" "), () => assertPreviewMatchesRequest(argv));
+	}
+});
 
-			await c8WithEnv(env(), ...argv);
-			assert.ok(
-				requests.length > 0,
-				`the command sent no request; preview was ${JSON.stringify(preview)}`,
-			);
-			const [sent] = requests;
-			assert.deepStrictEqual(
-				{ method: preview.method, url: preview.url },
-				{ method: sent.method, url: `${new URL(baseUrl).origin}${sent.url}` },
-			);
-		});
+describe("--dry-run preview honours CAMUNDA_REST_ADDRESS_EXACT from the environment", () => {
+	// An exact base without /v2: the SDK must not append it, and neither may
+	// the preview.
+	const exactEnv = () => ({
+		CAMUNDA_BASE_URL: `${new URL(baseUrl).origin}/api`,
+		CAMUNDA_REST_ADDRESS_EXACT: "true",
+	});
+	for (const argv of [
+		["get", "topology"],
+		["get", "user", "alice"],
+		["delete", "role", "admin"],
+	]) {
+		test(argv.join(" "), () => assertPreviewMatchesRequest(argv, exactEnv));
 	}
 });

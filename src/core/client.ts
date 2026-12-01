@@ -439,6 +439,19 @@ function mergeHeadersCaseInsensitive(
 }
 
 /**
+ * Whether requests for `profile` target the REST base URL exactly: either the
+ * profile sets `exactBaseUrl`, or the environment sets
+ * `CAMUNDA_REST_ADDRESS_EXACT`, which the SDK client inherits from
+ * `process.env`. The environment value is parsed with the SDK's boolean
+ * vocabulary so previews and manual requests agree with the client.
+ */
+export function restAddressExactForProfile(profile?: string): boolean {
+	if (resolveClusterConfig(profile).exactBaseUrl === true) return true;
+	const raw = process.env.CAMUNDA_REST_ADDRESS_EXACT?.trim().toLowerCase();
+	return raw !== undefined && ["true", "yes", "1", "on"].includes(raw);
+}
+
+/**
  * Mirror the SDK's own `/v2` auto-append rule (see `buildGatewayFetch` for
  * why there is no config flag to control this) for a manually-built REST
  * request. Returns `config.baseUrl` (trailing slashes stripped) untouched
@@ -452,7 +465,7 @@ function mergeHeadersCaseInsensitive(
 export function restBaseUrlForProfile(profile?: string): string {
 	const config = resolveClusterConfig(profile);
 	const stripped = config.baseUrl.trim().replace(/\/+$/, "");
-	if (config.exactBaseUrl) return stripped;
+	if (restAddressExactForProfile(profile)) return stripped;
 	return /\/v2$/i.test(stripped) ? stripped : `${stripped}/v2`;
 }
 
