@@ -69,16 +69,16 @@ describe("deployResources parity fixtures: inventory", () => {
 
 describe("deployResources parity fixtures: resolver selects the expected paths", () => {
 	for (const c of cases.filter((c) => c.declaresField)) {
-		test(`${c.name}: ${c.description}`, () => {
+		test(`${c.name}: ${c.description}`, async () => {
 			const root = buildParityProject(c.name, join(workDir, "resolver"));
-			const resolve = () => {
+			const resolve = async () => {
 				const patterns = readDeployResources(root);
 				assert.ok(patterns !== null, "the case declares deployResources");
 				return resolveDeployResources(root, patterns);
 			};
 			if (c.expected.kind === "error") {
 				const code = c.expected.error;
-				assert.throws(
+				await assert.rejects(
 					resolve,
 					(error: unknown) =>
 						error instanceof DeployResourcesError && error.code === code,
@@ -86,7 +86,7 @@ describe("deployResources parity fixtures: resolver selects the expected paths",
 				);
 				return;
 			}
-			assert.deepStrictEqual(resolve(), [...c.expected.selected].sort());
+			assert.deepStrictEqual(await resolve(), [...c.expected.selected].sort());
 		});
 	}
 });

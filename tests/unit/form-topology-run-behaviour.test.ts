@@ -100,16 +100,16 @@ describe("CLI behavioural: get form", () => {
 	});
 
 	test("--dry-run without type flag lists both form lookups in order", async () => {
-		const result = await c8("get", "form", "abc", "--dry-run");
+		const result = await c8("get", "form", "42", "--dry-run");
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
 		const out = parseJson(result);
 		assert.strictEqual(out.dryRun, true);
 		// The generic form lookup tries the user task first, then the process definition
 		const [userTask, startForm] = previewRequests(out);
 		assert.strictEqual(userTask.method, "GET");
-		assert.ok(getUrl(userTask).endsWith("/user-tasks/abc/form"));
+		assert.ok(getUrl(userTask).endsWith("/user-tasks/42/form"));
 		assert.strictEqual(startForm.method, "GET");
-		assert.ok(getUrl(startForm).endsWith("/process-definitions/abc/form"));
+		assert.ok(getUrl(startForm).endsWith("/process-definitions/42/form"));
 	});
 
 	test("rejects missing key with exit code 1", async () => {
