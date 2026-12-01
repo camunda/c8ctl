@@ -8,6 +8,7 @@
  */
 
 import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import {
 	buildOperationRequest,
@@ -31,9 +32,23 @@ function invalid(message: string, field?: string): C8ctlError {
 	return new C8ctlError("invalid-input", message, field ? { field } : {});
 }
 
+/** Read a file the user named; an unreadable file is invalid input for `field`. */
+function readUserFile(path: string, field: string): Buffer {
+	try {
+		return readFileSync(path);
+	} catch (error) {
+		throw invalid(
+			`Cannot read --${field} file ${path}: ${error instanceof Error ? error.message : String(error)}`,
+			field,
+		);
+	}
+}
+
 /** Parse `--body`: inline JSON, or `@<path>` to read JSON from a file. */
 function parseBody(raw: string): Record<string, unknown> {
-	const text = raw.startsWith("@") ? readFileSync(raw.slice(1), "utf8") : raw;
+	const text = raw.startsWith("@")
+		? readUserFile(raw.slice(1), "body").toString("utf8")
+		: raw;
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(text);
@@ -47,6 +62,80 @@ function parseBody(raw: string): Record<string, unknown> {
 		throw invalid("--body must be a JSON object", "body");
 	}
 	return Object.fromEntries(Object.entries(parsed));
+}
+
+function fileList(value: unknown): string[] {
+	if (typeof value === "string") return [value];
+	return Array.isArray(value)
+		? value.filter((v): v is string => typeof v === "string")
+		: [];
+}
+
+/** The `--file` uploads of a multipart command, as the SDK's `File` parts. */
+function fileParts(
+	command: ClusterApiCommand,
+	name: string,
+	paths: readonly string[],
+): Record<string, unknown> {
+	const field = command.fileField;
+	if (!field) {
+		if (paths.length > 0)
+			throw invalid(`'${name}' does not take --file`, "file");
+		return {};
+	}
+	if (paths.length === 0) {
+		throw invalid(`--file is required for '${name}'`, "file");
+	}
+	if (!field.multiple && paths.length > 1) {
+		throw invalid(`'${name}' takes exactly one --file`, "file");
+	}
+	const files = paths.map(
+		(path) =>
+			new File([readUserFile(path, "file")], basename(path), {
+				type: "application/octet-stream",
+			}),
+	);
+	return { [field.name]: field.multiple ? files : files[0] };
+}
+
+/**
+ * Fill the tenant the client would add from its configured default tenant.
+ * The client adds it only to the request it sends, not to the dry-run
+ * preview; resolving it here puts it in the one input both use.
+ */
+export function withTenantDefault(
+	command: ClusterApiCommand,
+	input: Record<string, unknown>,
+	defaultTenantId: unknown,
+): Record<string, unknown> {
+	if (typeof defaultTenantId !== "string" || defaultTenantId === "") {
+		return input;
+	}
+	if (command.tenantDefault === "tenantId") {
+		return input.tenantId === undefined || input.tenantId === null
+			? { ...input, tenantId: defaultTenantId }
+			: input;
+	}
+	if (command.tenantDefault === "tenantIds") {
+		const ids = input.tenantIds;
+		return input.tenantFilter !== "ASSIGNED" &&
+			!(Array.isArray(ids) && ids.length > 0)
+			? { ...input, tenantIds: [defaultTenantId] }
+			: input;
+	}
+	return input;
+}
+
+/** A dry-run body with uploaded files shown by name and size. */
+function previewBody(body: unknown): unknown {
+	if (body instanceof File) return { file: body.name, size: body.size };
+	if (Array.isArray(body)) return body.map(previewBody);
+	if (typeof body === "object" && body !== null) {
+		return Object.fromEntries(
+			Object.entries(body).map(([k, v]) => [k, previewBody(v)]),
+		);
+	}
+	return body;
 }
 
 /**
@@ -88,6 +177,7 @@ export function clusterApiInput({
 		}
 		Object.assign(input, parseBody(values.body));
 	}
+	Object.assign(input, fileParts(command, name, fileList(values.file)));
 	command.positionals.forEach((param, i) => {
 		input[param] = args[i];
 	});
@@ -176,7 +266,11 @@ export const clusterApiCommand = defineCommand(
 			);
 		}
 		const { command } = match;
-		const input = clusterApiInput({ command, args: match.args, values: flags });
+		const input = withTenantDefault(
+			command,
+			clusterApiInput({ command, args: match.args, values: flags }),
+			ctx.client.getConfig().defaultTenantId,
+		);
 		if (ctx.isDryRun) {
 			if (!isOperationId(command.clientMethod)) {
 				throw invalid(`The SDK has no operation ${command.clientMethod}`);
@@ -195,7 +289,7 @@ export const clusterApiCommand = defineCommand(
 					command: `cluster-api ${command.command.join(" ")}`,
 					method,
 					url,
-					...(body !== undefined && { body }),
+					...(body !== undefined && { body: previewBody(body) }),
 				},
 			};
 		}

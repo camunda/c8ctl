@@ -21,7 +21,21 @@ const RESERVED_FLAG_NAMES: ReadonlySet<string> = new Set([
 	"json",
 	"yes",
 	"body",
+	"file",
 ]);
+
+/**
+ * The body field that carries the uploaded files of each multipart operation,
+ * which `--file` fills. The coverage test fails when the SDK adds a multipart
+ * operation that is missing here.
+ */
+const MULTIPART_FILE_FIELDS: Readonly<
+	Record<string, { readonly name: string; readonly multiple: boolean }>
+> = {
+	createDeployment: { name: "resources", multiple: true },
+	createDocument: { name: "file", multiple: false },
+	createDocuments: { name: "files", multiple: true },
+};
 
 /** A query parameter as a flag of a cluster-api command. */
 export interface ClusterApiQueryFlag {
@@ -51,6 +65,13 @@ export interface ClusterApiCommand {
 	readonly hasBody: boolean;
 	/** True when the body is multipart (files), which `--body` JSON cannot express. */
 	readonly multipart: boolean;
+	/** The multipart body field `--file` fills, and whether it takes several files. */
+	readonly fileField?: { readonly name: string; readonly multiple: boolean };
+	/**
+	 * The tenant field the client fills from its configured default tenant when
+	 * the body omits it (`tenantId`, or `tenantIds` for job/probe activation).
+	 */
+	readonly tenantDefault?: "tenantId" | "tenantIds";
 	readonly eventuallyConsistent: boolean;
 	readonly method: string;
 	readonly path: string;
@@ -82,6 +103,14 @@ function buildCatalog(): {
 			continue;
 		}
 		const added = op.vendorExtensions?.["x-added-in-version"];
+		const fileField = Object.hasOwn(MULTIPART_FILE_FIELDS, op.operationId)
+			? MULTIPART_FILE_FIELDS[op.operationId]
+			: undefined;
+		const tenantDefault = op.optionalTenantIdsInBody
+			? "tenantIds"
+			: op.optionalTenantIdInBody
+				? "tenantId"
+				: undefined;
 		commands.push({
 			operationId: op.operationId,
 			clientMethod: op.operationId.replace(/XML/g, "Xml"),
@@ -99,6 +128,8 @@ function buildCatalog(): {
 			multipart: op.requestBodyContentTypes.some((t) =>
 				t.startsWith("multipart/"),
 			),
+			...(fileField && { fileField }),
+			...(tenantDefault && { tenantDefault }),
 			eventuallyConsistent: op.eventuallyConsistent,
 			method: op.method.toUpperCase(),
 			path: op.path,

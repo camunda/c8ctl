@@ -1138,6 +1138,16 @@ function clusterApiEntryJson(c: ClusterApiCommand) {
 			...(c.hasBody
 				? [{ name: "body", required: false, multipart: c.multipart }]
 				: []),
+			...(c.fileField
+				? [
+						{
+							name: "file",
+							required: true,
+							multiple: c.fileField.multiple,
+							bodyField: c.fileField.name,
+						},
+					]
+				: []),
 		],
 		audience: c.audience,
 		...(c.addedInVersion && { addedInVersion: c.addedInVersion }),
@@ -1167,11 +1177,13 @@ function clusterApiDetail(c: ClusterApiCommand): string[] {
 		);
 	}
 	if (c.hasBody) {
+		lines.push("", "  --body <json|@file>: the request body as a JSON object.");
+	}
+	if (c.fileField) {
 		lines.push(
-			"",
-			c.multipart
-				? "  --body: this operation takes a multipart (file) body; use the curated command instead (e.g. c8ctl deploy)."
-				: "  --body <json|@file>: the request body as a JSON object.",
+			c.fileField.multiple
+				? `  --file <path>: a file to upload as '${c.fileField.name}'; repeat for several files.`
+				: `  --file <path>: the file to upload as '${c.fileField.name}'.`,
 		);
 	}
 	return lines;

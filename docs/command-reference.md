@@ -1372,6 +1372,7 @@ Call any Orchestration Cluster API operation; run 'c8ctl cluster-api --help' for
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
 | `--body` | string |  | Request body as JSON, or @<file> to read it from a file (operations with a body) |
+| `--file` | string |  | File to upload, repeatable (multipart operations: deployment create, document create, documents create) |
 | `--physicalTenantId` | string |  | Query parameter of restoreAsClusterAdmin, changeClusterModeAsClusterAdmin, deleteHistoryBackupAsClusterAdmin, getHistoryBackupAsClusterAdmin, takeHistoryBackupAsClusterAdmin, listHistoryBackupsAsClusterAdmin, deleteRuntimeBackupAsClusterAdmin, getRuntimeBackupAsClusterAdmin, takeRuntimeBackupAsClusterAdmin, deleteRuntimeBackupStateAsClusterAdmin, getRuntimeBackupStateAsClusterAdmin, syncRuntimeBackupStateAsClusterAdmin, listRuntimeBackupsAsClusterAdmin |
 | `--dryRun` | string |  | Query parameter of restoreAsClusterAdmin, changeClusterMode, changeClusterModeAsClusterAdmin, triggerClusterRebalance, restore |
 | `--soft` | string |  | Query parameter of pauseClusterExporting, pauseExporting |
@@ -1396,7 +1397,7 @@ Call any Orchestration Cluster API operation; run 'c8ctl cluster-api --help' for
 c8ctl cluster-api process-instance get 2251799813685249     # Call an API operation directly (JSON output)
 ```
 
-Each command is generated from the SDK's spec metadata: path parameters are positionals, query parameters are flags, `--body` takes the request body as JSON (or `@file`), and output is JSON. `--dry-run` previews the request.
+Each command is generated from the SDK's spec metadata: path parameters are positionals, query parameters are flags, `--body` takes the request body as JSON (or `@file`), `--file` uploads a file to a multipart operation (repeatable), and output is JSON. The client's default tenant is filled in where the API takes one. `--dry-run` previews the request.
 
 **Generated commands:**
 

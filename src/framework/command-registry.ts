@@ -912,6 +912,14 @@ const CLUSTER_API_FLAGS: Record<string, FlagDef> = {
 		type: "string",
 		description:
 			"Request body as JSON, or @<file> to read it from a file (operations with a body)",
+		rejectEmpty: true,
+	},
+	file: {
+		type: "string",
+		multiple: true,
+		description:
+			"File to upload, repeatable (multipart operations: deployment create, document create, documents create)",
+		rejectEmpty: true,
 	},
 	...Object.fromEntries(
 		[...clusterApiQueryFlags()].map(([flag, operations]) => [
@@ -919,6 +927,7 @@ const CLUSTER_API_FLAGS: Record<string, FlagDef> = {
 			{
 				type: "string" as const,
 				description: `Query parameter of ${operations.join(", ")}`,
+				rejectEmpty: true,
 				...(flag === "tenantId" && { validate: TenantId.assumeExists }),
 			},
 		]),
@@ -928,7 +937,7 @@ const CLUSTER_API_FLAGS: Record<string, FlagDef> = {
 /** The generated cluster-api commands as a Markdown table for the docs page. */
 function clusterApiDocsNotes(): string[] {
 	return [
-		"Each command is generated from the SDK's spec metadata: path parameters are positionals, query parameters are flags, `--body` takes the request body as JSON (or `@file`), and output is JSON. `--dry-run` previews the request.",
+		"Each command is generated from the SDK's spec metadata: path parameters are positionals, query parameters are flags, `--body` takes the request body as JSON (or `@file`), `--file` uploads a file to a multipart operation (repeatable), and output is JSON. The client's default tenant is filled in where the API takes one. `--dry-run` previews the request.",
 		"",
 		"**Generated commands:**",
 		"",

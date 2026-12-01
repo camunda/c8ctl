@@ -12,7 +12,10 @@
  */
 
 import assert from "node:assert";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import { operations } from "@camunda8/orchestration-cluster-api/operations";
@@ -50,6 +53,17 @@ describe("cluster-api coverage", () => {
 			clusterApiExclusions().map((e) => e.operationId),
 			excludedBySpec,
 		);
+	});
+
+	test("every multipart operation names the body field --file fills", () => {
+		const multipart = clusterApiCommands().filter((c) => c.multipart);
+		assert.ok(multipart.length > 0);
+		for (const c of multipart) {
+			assert.ok(c.fileField, `${c.operationId} has no --file body field`);
+		}
+		for (const c of clusterApiCommands().filter((c) => !c.multipart)) {
+			assert.strictEqual(c.fileField, undefined, c.operationId);
+		}
 	});
 
 	test("every command calls an existing CamundaClient method", () => {
@@ -137,14 +151,18 @@ function env(): Record<string, string> {
 	};
 }
 
-async function previewAndSend(argv: readonly string[]) {
+async function previewAndSend(
+	argv: readonly string[],
+	extraEnv: Record<string, string> = {},
+) {
 	requests.length = 0;
-	const dry = await c8WithEnv(env(), "cluster-api", ...argv, "--dry-run");
+	const fullEnv = { ...env(), ...extraEnv };
+	const dry = await c8WithEnv(fullEnv, "cluster-api", ...argv, "--dry-run");
 	assert.strictEqual(dry.status, 0, `dry-run stderr: ${dry.stderr}`);
 	assert.strictEqual(requests.length, 0, "--dry-run must send nothing");
 	const preview = parseJson(dry);
 
-	const real = await c8WithEnv(env(), "cluster-api", ...argv, "--json");
+	const real = await c8WithEnv(fullEnv, "cluster-api", ...argv, "--json");
 	assert.strictEqual(real.status, 0, `stderr: ${real.stderr}`);
 	assert.strictEqual(requests.length, 1, "exactly one request is sent");
 	const [sent] = requests;
@@ -216,7 +234,178 @@ describe("cluster-api commands through the CLI", () => {
 	});
 });
 
+describe("cluster-api default tenant", () => {
+	const tenantEnv = { CAMUNDA_DEFAULT_TENANT_ID: "tenant-a" };
+
+	test("the preview and the request both carry the default tenantId", async () => {
+		const { preview } = await previewAndSend(
+			["signal", "broadcast", "--body", '{"signalName":"alert"}'],
+			tenantEnv,
+		);
+		assert.deepStrictEqual(preview.body, {
+			signalName: "alert",
+			tenantId: "tenant-a",
+		});
+	});
+
+	test("an explicit tenantId is kept", async () => {
+		const { preview } = await previewAndSend(
+			[
+				"signal",
+				"broadcast",
+				"--body",
+				'{"signalName":"alert","tenantId":"tenant-b"}',
+			],
+			tenantEnv,
+		);
+		assert.deepStrictEqual(preview.body, {
+			signalName: "alert",
+			tenantId: "tenant-b",
+		});
+	});
+
+	test("job activation gets the default tenantIds", async () => {
+		const { preview } = await previewAndSend(
+			[
+				"jobs",
+				"activate",
+				"--body",
+				'{"type":"t","timeout":1000,"maxJobsToActivate":1}',
+			],
+			tenantEnv,
+		);
+		assert.deepStrictEqual(preview.body, {
+			type: "t",
+			timeout: 1000,
+			maxJobsToActivate: 1,
+			tenantIds: ["tenant-a"],
+		});
+	});
+});
+
+describe("cluster-api file uploads", () => {
+	let dir = "";
+	before(() => {
+		dir = mkdtempSync(join(tmpdir(), "c8ctl-cluster-api-"));
+		writeFileSync(join(dir, "a.txt"), "hello-upload-a");
+		writeFileSync(join(dir, "b.txt"), "hello-upload-b");
+	});
+	after(() => rmSync(dir, { recursive: true, force: true }));
+
+	for (const [words, files] of [
+		[["document", "create"], ["a.txt"]],
+		[
+			["documents", "create"],
+			["a.txt", "b.txt"],
+		],
+		[
+			["deployment", "create"],
+			["a.txt", "b.txt"],
+		],
+	] as const) {
+		test(`${words.join(" ")} uploads the --file bytes`, async () => {
+			const fileArgs = files.flatMap((f) => ["--file", join(dir, f)]);
+			requests.length = 0;
+			const dry = await c8WithEnv(
+				env(),
+				"cluster-api",
+				...words,
+				...fileArgs,
+				"--dry-run",
+			);
+			assert.strictEqual(dry.status, 0, `dry-run stderr: ${dry.stderr}`);
+			assert.strictEqual(requests.length, 0);
+			const preview = JSON.stringify(parseJson(dry).body);
+			for (const f of files) assert.ok(preview.includes(f), preview);
+
+			const real = await c8WithEnv(
+				env(),
+				"cluster-api",
+				...words,
+				...fileArgs,
+				"--json",
+			);
+			assert.strictEqual(real.status, 0, `stderr: ${real.stderr}`);
+			assert.strictEqual(requests.length, 1);
+			for (const f of files) {
+				assert.ok(requests[0].body.includes(`hello-upload-${f[0]}`));
+				assert.ok(requests[0].body.includes(`filename="${f}"`));
+			}
+		});
+	}
+
+	test("a multipart command without --file is rejected", async () => {
+		const result = await c8("cluster-api", "document", "create");
+		assert.strictEqual(result.status, 1);
+		assert.match(result.stderr, /--file is required/);
+	});
+
+	test("a single-file command rejects several files", async () => {
+		const result = await c8(
+			"cluster-api",
+			"document",
+			"create",
+			"--file",
+			join(dir, "a.txt"),
+			"--file",
+			join(dir, "b.txt"),
+		);
+		assert.strictEqual(result.status, 1);
+		assert.match(result.stderr, /exactly one --file/);
+	});
+
+	test("--file on a non-multipart command is rejected", async () => {
+		const result = await c8(
+			"cluster-api",
+			"topology",
+			"get",
+			"--file",
+			join(dir, "a.txt"),
+		);
+		assert.strictEqual(result.status, 1);
+		assert.match(result.stderr, /does not take --file/);
+	});
+
+	test("an unreadable --file or --body @file is invalid input", async () => {
+		const missing = join(dir, "missing.txt");
+		const file = await c8(
+			"cluster-api",
+			"document",
+			"create",
+			"--file",
+			missing,
+		);
+		assert.strictEqual(file.status, 1);
+		assert.match(file.stderr, /Cannot read --file file/);
+		const body = await c8(
+			"cluster-api",
+			"variables",
+			"search",
+			"--body",
+			`@${missing}`,
+		);
+		assert.strictEqual(body.status, 1);
+		assert.match(body.stderr, /Cannot read --body file/);
+	});
+});
+
 describe("cluster-api input errors", () => {
+	for (const flag of ["--dryRun", "--body", "--file"]) {
+		test(`a valueless ${flag} is rejected before anything is sent`, async () => {
+			requests.length = 0;
+			const result = await c8WithEnv(
+				env(),
+				"cluster-api",
+				"cluster-rebalance",
+				"trigger",
+				flag,
+			);
+			assert.strictEqual(result.status, 1, result.stdout);
+			assert.match(result.stderr, /must not be empty/);
+			assert.strictEqual(requests.length, 0);
+		});
+	}
+
 	test("a missing positional names it and shows the usage", async () => {
 		const result = await c8("cluster-api", "user-task", "get");
 		assert.strictEqual(result.status, 1);
