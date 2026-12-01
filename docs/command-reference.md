@@ -907,7 +907,7 @@ Publish a message for message correlation
 
 ### `correlate`
 
-Correlate a message to a specific process instance
+Correlate a message synchronously to a waiting process instance (fails if no subscription matches; use publish to buffer)
 
 **Resources:** msg (message)
 
@@ -921,7 +921,6 @@ Correlate a message to a specific process instance
 |------|------|----------|-------------|
 | `--correlationKey` | string | Yes | Correlation key |
 | `--variables` | string |  | JSON variables (or @file.json / @- to read from file/stdin) |
-| `--timeToLive` | string |  | Time to live in milliseconds |
 
 ---
 
