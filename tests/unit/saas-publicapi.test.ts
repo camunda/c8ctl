@@ -6,14 +6,16 @@
 import assert from "node:assert";
 import { describe, test } from "node:test";
 import type { FetchFn } from "../../default-plugins/saas/auth.ts";
+import {
+	HUB_COMMANDS,
+	type HubCommand,
+	runHubCommand,
+} from "../../default-plugins/saas/hubops.ts";
 import { isRecord } from "../../default-plugins/saas/jwt.ts";
 import {
 	bearerFetch,
 	hubPublicClient,
-	PAGE_SIZE,
 	publicApiError,
-	publicInfo,
-	publicProjects,
 	USER_TOKEN_ISSUE,
 } from "../../default-plugins/saas/publicapi.ts";
 import { STAGES, withHubOverride } from "../../default-plugins/saas/stages.ts";
@@ -69,55 +71,50 @@ describe("saas bearerFetch", () => {
 	});
 });
 
+function command(words: string): HubCommand {
+	const cmd = HUB_COMMANDS.get(words);
+	assert.ok(cmd, words);
+	return cmd;
+}
+
 describe("saas Hub Public API", () => {
-	test("getInfo calls /api/v2/info with the user token", async () => {
+	test("info get calls /api/v2/info with the user token", async () => {
 		const { fetchFn, seen } = stub([
 			[200, { version: "2.0", authorizedOrganization: "o1" }],
 		]);
-		const info = await publicInfo(hubPublicClient(HUB, "user-token", fetchFn));
-		assert.strictEqual(info.authorizedOrganization, "o1");
+		const info = await runHubCommand(
+			hubPublicClient(HUB, "user-token", fetchFn),
+			command("info get"),
+			{},
+		);
+		assert.strictEqual(field(info, "authorizedOrganization"), "o1");
 		assert.strictEqual(seen[0].url, `${HUB}/api/v2/info`);
 		assert.strictEqual(seen[0].auth, "Bearer user-token");
 	});
 
-	test("searchProjects follows pages and filters by workspace", async () => {
-		const project = (n: number) => ({
-			projectKey: `p${n}`,
-			name: `Project ${n}`,
-			workspaceKey: "w1",
-		});
-		const full = Array.from({ length: PAGE_SIZE }, (_, i) => project(i));
-		const { fetchFn, seen } = stub([
-			[200, { items: full, page: { totalItems: PAGE_SIZE + 1 } }],
-			[
-				200,
-				{ items: [project(PAGE_SIZE)], page: { totalItems: PAGE_SIZE + 1 } },
-			],
-		]);
-		const items = await publicProjects(
+	test("projects search sends the input as the search body", async () => {
+		const { fetchFn, seen } = stub([[200, { items: [], page: {} }]]);
+		await runHubCommand(
 			hubPublicClient(HUB, "user-token", fetchFn),
-			"w1",
+			command("projects search"),
+			{ filter: { workspaceKey: "w1" }, page: { limit: 5 } },
 		);
-		assert.strictEqual(items.length, PAGE_SIZE + 1);
-		assert.strictEqual(items.at(-1)?.projectKey, `p${PAGE_SIZE}`);
-		// a short second page ends the paging: no third request
-		assert.strictEqual(seen.length, 2);
-		assert.deepStrictEqual(field(seen[1].body, "page"), {
-			limit: PAGE_SIZE,
-			from: PAGE_SIZE,
-		});
 		assert.strictEqual(seen[0].method, "POST");
 		assert.strictEqual(seen[0].url, `${HUB}/api/v2/projects/search`);
 		assert.deepStrictEqual(field(seen[0].body, "filter"), {
 			workspaceKey: "w1",
 		});
-		assert.ok(seen.every((s) => s.auth === "Bearer user-token"));
+		assert.deepStrictEqual(field(seen[0].body, "page"), { limit: 5 });
 	});
 
 	test("401 explains that user tokens are not accepted yet", async () => {
 		const { fetchFn } = stub([[401, { status: 401, title: "Unauthorized" }]]);
 		await assert.rejects(
-			publicInfo(hubPublicClient(HUB, "user-token", fetchFn)),
+			runHubCommand(
+				hubPublicClient(HUB, "user-token", fetchFn),
+				command("info get"),
+				{},
+			),
 			(error: unknown) =>
 				error instanceof Error &&
 				error.message.includes("401") &&

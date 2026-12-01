@@ -11,12 +11,7 @@
  * accepted) or 403 (endpoint not migrated yet), and the errors say so.
  */
 
-import {
-	createHubClient,
-	type HubClient,
-	type ProjectResult,
-	WorkspaceKey,
-} from "@camunda8/hub-api";
+import { createHubClient, type HubClient } from "@camunda8/hub-api";
 import type { FetchFn } from "./auth.ts";
 import { isRecord } from "./jwt.ts";
 
@@ -70,31 +65,4 @@ export function publicApiError(error: unknown, operation: string): Error {
 				"workspace role does not allow it.",
 		);
 	return error instanceof Error ? error : new Error(String(error));
-}
-
-export async function publicInfo(client: HubClient) {
-	try {
-		return await client.getInfo();
-	} catch (error) {
-		throw publicApiError(error, "getInfo");
-	}
-}
-
-export const PAGE_SIZE = 100;
-
-/** All projects the token may see, following the offset pagination. */
-export async function publicProjects(client: HubClient, workspaceKey?: string) {
-	const projects: ProjectResult[] = [];
-	try {
-		const pages = client.searchProjects.paginate({
-			page: { limit: PAGE_SIZE },
-			...(workspaceKey && {
-				filter: { workspaceKey: WorkspaceKey.assumeExists(workspaceKey) },
-			}),
-		});
-		for await (const project of pages.items()) projects.push(project);
-	} catch (error) {
-		throw publicApiError(error, "searchProjects");
-	}
-	return projects;
 }

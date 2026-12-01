@@ -7,7 +7,8 @@
  * Usage:
  *   c8ctl saas login|logout|status|token [--stage prod|int|dev]
  *   c8ctl saas orgs|clusters|hub [--org <id>] [--stage prod|int|dev]
- *   c8ctl saas info|projects [--workspace <key>] [--stage prod|int|dev]  (Hub Public API v2)
+ *   c8ctl saas <resource> <verb> [args] [--input <json|@file>] [--dry-run]
+ *     every Hub Public API v2 operation, generated from @camunda8/hub-api
  */
 
 import { spawn } from "node:child_process";
@@ -25,8 +26,16 @@ import {
 	requestDeviceCode,
 	toStored,
 } from "./auth.ts";
+import {
+	dryRunPreview,
+	type HubCommand,
+	hubResources,
+	matchHubCommand,
+	operationInput,
+	runHubCommand,
+} from "./hubops.ts";
 import { defaultOrgId, isRecord } from "./jwt.ts";
-import { hubPublicClient, publicInfo, publicProjects } from "./publicapi.ts";
+import { hubPublicClient } from "./publicapi.ts";
 import {
 	clientIdFor,
 	parseStage,
@@ -188,31 +197,46 @@ async function hub(c: SaasCmdCtx): Promise<void> {
 	);
 }
 
-/** Hub Public API v2 info, called with the user's login token. */
-async function info(c: SaasCmdCtx): Promise<void> {
-	const client = hubPublicClient(c.cfg.hub, await accessToken(c));
-	const result = await publicInfo(client);
+/** Text mode: a table of the result items; anything else as JSON. */
+function renderHubResult(result: unknown): void {
 	const log = logger();
-	if (log.mode === "json") log.json(result);
-	else log.table([result]);
+	const items =
+		isRecord(result) && Array.isArray(result.items)
+			? result.items
+			: Array.isArray(result)
+				? result
+				: undefined;
+	if (result === undefined || result === null || result === "") {
+		log.success("Done.");
+	} else if (log.mode === "json" || !items) {
+		log.json(result);
+	} else if (items.length === 0) {
+		log.info("Nothing found.");
+	} else {
+		log.table(items.filter(isRecord).map(scalarColumns));
+	}
 }
 
-/** Hub projects through the Public API v2, called with the user's login token. */
-async function projects(c: SaasCmdCtx): Promise<void> {
-	const client = hubPublicClient(c.cfg.hub, await accessToken(c));
-	const workspace =
-		typeof c.flags.workspace === "string" ? c.flags.workspace : undefined;
-	const items = await publicProjects(client, workspace);
-	const log = logger();
-	if (log.mode === "json") return log.json(items);
-	if (items.length === 0) return log.info("Nothing found.");
-	log.table(
-		items.map((p) => ({
-			projectKey: p.projectKey,
-			name: p.name,
-			workspaceKey: p.workspaceKey,
-		})),
+/** Keep the scalar fields of a row; nested objects do not fit a table. */
+function scalarColumns(row: Record<string, unknown>): Record<string, unknown> {
+	return Object.fromEntries(
+		Object.entries(row).filter(([, v]) => v === null || typeof v !== "object"),
 	);
+}
+
+/** A generated Hub Public API v2 command, called with the user's login token. */
+async function hubOperation(
+	c: SaasCmdCtx,
+	cmd: HubCommand,
+	positionals: string[],
+): Promise<void> {
+	const input = operationInput(cmd, positionals, c.flags.input);
+	if (c.ctx?.dryRun) {
+		logger().json(dryRunPreview(cmd, input, c.cfg.hub));
+		return;
+	}
+	const client = hubPublicClient(c.cfg.hub, await accessToken(c));
+	renderHubResult(await runHubCommand(client, cmd, input));
 }
 
 const SUBCOMMANDS: Record<string, (c: SaasCmdCtx) => Promise<void>> = {
@@ -223,8 +247,6 @@ const SUBCOMMANDS: Record<string, (c: SaasCmdCtx) => Promise<void>> = {
 	orgs,
 	clusters,
 	hub,
-	info,
-	projects,
 };
 
 async function saasHandler(
@@ -233,12 +255,21 @@ async function saasHandler(
 	ctx?: PluginCtx,
 ): Promise<void> {
 	const sub = args?.[0];
-	const run = sub ? SUBCOMMANDS[sub] : undefined;
+	const named = sub ? SUBCOMMANDS[sub] : undefined;
+	const generated = named ? undefined : matchHubCommand(args ?? []);
+	const run =
+		named ??
+		(generated &&
+			((c: SaasCmdCtx) => hubOperation(c, generated.cmd, generated.rest)));
 	if (!run) {
 		const lead = sub
 			? `Unknown subcommand '${sub}'.`
 			: "c8ctl saas requires a subcommand.";
-		logger().info(`${lead} Available: ${Object.keys(SUBCOMMANDS).join(", ")}`);
+		const available = [
+			...Object.keys(SUBCOMMANDS),
+			...hubResources().map((r) => r.name),
+		];
+		logger().info(`${lead} Available: ${available.join(", ")}`);
 		logger().info("Run 'c8ctl saas --help' for full usage.");
 		process.exitCode = 1;
 		return;
@@ -268,7 +299,7 @@ export const metadata = {
 	commands: {
 		saas: {
 			description:
-				"Log in to Camunda SaaS and list orgs, clusters, Hub projects",
+				"Log in to Camunda SaaS; call the Hub Public API v2 with your login",
 			subcommands: [
 				{ name: "login", description: "Log in with the browser (device code)" },
 				{ name: "logout", description: "Forget the login of a stage" },
@@ -280,19 +311,23 @@ export const metadata = {
 					name: "hub",
 					description: "List Hub projects of an organisation (internal API)",
 				},
-				{
-					name: "info",
-					description:
-						"Hub Public API info, with your login (needs camunda-hub#31696)",
-				},
-				{
-					name: "projects",
-					description:
-						"Hub projects via the Public API v2, with your login (needs camunda-hub#31696)",
-				},
+				...hubResources(),
 			],
 			examples: [
 				{ command: "c8ctl saas login", description: "Log in to SaaS prod" },
+				{
+					command: "c8ctl saas projects search",
+					description: "Hub projects via the Public API v2, with your login",
+				},
+				{
+					command: "c8ctl saas project get <projectKey> --dry-run",
+					description: "Show the request without sending it",
+				},
+				{
+					command:
+						'c8ctl saas project update <projectKey> --input \'{"name":"New"}\'',
+					description: "Path parameters are positional; the rest is --input",
+				},
 				{
 					command: "c8ctl saas login --stage int --no-browser",
 					description: "Log in to int, open the URL yourself",
@@ -322,9 +357,10 @@ export const commands = {
 				type: "string",
 				description: "Organisation id (default: first org of your login)",
 			},
-			workspace: {
+			input: {
 				type: "string",
-				description: "Hub workspace key (filters 'projects')",
+				description:
+					"Hub API operation input: JSON object or @file.json (query and body fields)",
 			},
 			"no-browser": {
 				type: "boolean",
