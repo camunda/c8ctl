@@ -23,6 +23,11 @@ import {
 	UserTaskKey,
 	WaitStateTypeEnum,
 } from "@camunda8/orchestration-cluster-api";
+import {
+	clusterApiCommands,
+	clusterApiQueryFlags,
+	clusterApiResources,
+} from "../utils/index.ts";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -142,6 +147,11 @@ export interface CommandDef {
 	 * Falls back to `description` when omitted.
 	 */
 	helpDescription?: string;
+	/**
+	 * When false, an error is prefixed "Failed to <verb>" without the resource,
+	 * for verbs whose resource words are not a resource noun (e.g. `cluster-api`).
+	 */
+	errorsNameResource?: boolean;
 	/**
 	 * When true, `c8ctl help <verb>` is listed in the footer of main help.
 	 * Derived: true for any verb with a showCommandHelp handler.
@@ -891,6 +901,46 @@ const GET_FORM_POSITIONALS = [
 ] as const satisfies readonly PositionalDef[];
 
 // ─── Command Registry ────────────────────────────────────────────────────────
+
+/**
+ * Flags of `c8ctl cluster-api`: `--body` plus every query parameter of any
+ * generated operation. The handler rejects a flag the chosen operation does
+ * not take.
+ */
+const CLUSTER_API_FLAGS: Record<string, FlagDef> = {
+	body: {
+		type: "string",
+		description:
+			"Request body as JSON, or @<file> to read it from a file (operations with a body)",
+	},
+	...Object.fromEntries(
+		[...clusterApiQueryFlags()].map(([flag, operations]) => [
+			flag,
+			{
+				type: "string" as const,
+				description: `Query parameter of ${operations.join(", ")}`,
+				...(flag === "tenantId" && { validate: TenantId.assumeExists }),
+			},
+		]),
+	),
+};
+
+/** The generated cluster-api commands as a Markdown table for the docs page. */
+function clusterApiDocsNotes(): string[] {
+	return [
+		"Each command is generated from the SDK's spec metadata: path parameters are positionals, query parameters are flags, `--body` takes the request body as JSON (or `@file`), and output is JSON. `--dry-run` previews the request.",
+		"",
+		"**Generated commands:**",
+		"",
+		"| Command | Operation | Summary |",
+		"|---------|-----------|---------|",
+		...clusterApiCommands().map(
+			(c) =>
+				`| \`c8ctl cluster-api ${[...c.command, ...c.positionals.map((p) => `<${p}>`)].join(" ")}\` | \`${c.operationId}\` | ${c.summary.replace(/\|/g, "\\|")} |`,
+		),
+		"",
+	];
+}
 
 export const COMMAND_REGISTRY = {
 	// ── Read commands ──────────────────────────────────────────────────────
@@ -2186,6 +2236,33 @@ export const COMMAND_REGISTRY = {
 				},
 			},
 		},
+	},
+
+	"cluster-api": {
+		description:
+			"Call any Orchestration Cluster API operation (generated from the SDK)",
+		helpResource: "<command> [args]",
+		errorsNameResource: false,
+		helpDescription:
+			"Call any Orchestration Cluster API operation; run 'c8ctl cluster-api --help' for the list",
+		hasDetailedHelp: true,
+		helpFooterLabel: "List every Orchestration Cluster API command",
+		mutating: true,
+		requiresResource: false,
+		helpExamples: [
+			{
+				command: "c8ctl cluster-api process-instance get 2251799813685249",
+				description: "Call an API operation directly (JSON output)",
+			},
+		],
+		resources: clusterApiResources(),
+		flags: CLUSTER_API_FLAGS,
+		helpNotes: [
+			"Run 'c8ctl cluster-api --help' for every generated command,",
+			"'c8ctl cluster-api <resource> <verb> --help' for one command, and",
+			"'c8ctl cluster-api catalog' for the catalog as JSON.",
+		],
+		docsNotes: clusterApiDocsNotes(),
 	},
 
 	"mcp-proxy": {

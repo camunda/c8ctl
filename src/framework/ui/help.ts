@@ -5,7 +5,15 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getLogger } from "../../core/index.ts";
+import { getLogger, type Logger } from "../../core/index.ts";
+import {
+	type ClusterApiCommand,
+	clusterApiCommands,
+	clusterApiCommandsFor,
+	clusterApiExclusions,
+	clusterApiUsage,
+	findClusterApiCommand,
+} from "../../utils/index.ts";
 import {
 	COMMAND_REGISTRY,
 	COMMAND_REGISTRY_BY_VERB,
@@ -951,8 +959,15 @@ function subcommandColumn(subcommands: readonly { name: string }[]): number {
  * Show detailed help for a specific command.
  * Dispatches to the generic renderer for all verbs.
  */
-export async function showCommandHelp(command: string): Promise<void> {
+export async function showCommandHelp(
+	command: string,
+	words: readonly string[] = [],
+): Promise<void> {
 	const logger = getLogger();
+	if (command === "cluster-api") {
+		showClusterApiHelp(logger, { words });
+		return;
+	}
 
 	// Passthrough plugin contract (#366): if the command is a registered
 	// passthrough plugin command AND the name does not collide with a
@@ -1101,4 +1116,117 @@ export async function showCommandHelp(command: string): Promise<void> {
 	// showFlagAwarePluginHelp before the JSON branch above; a verb that
 	// reaches this line is either built-in or unknown.
 	showGenericVerbHelp(resolvedVerb);
+}
+
+// ─── cluster-api ─────────────────────────────────────────────────────────────
+
+function clusterApiEntryJson(c: ClusterApiCommand) {
+	return {
+		command: ["cluster-api", ...c.command].join(" "),
+		aliases: c.aliases.map((a) => ["cluster-api", ...a].join(" ")),
+		operationId: c.operationId,
+		method: c.method,
+		path: c.path,
+		summary: c.summary,
+		positionals: c.positionals,
+		flags: [
+			...c.queryFlags.map((q) => ({
+				name: q.flag,
+				queryParam: q.param,
+				required: q.required,
+			})),
+			...(c.hasBody
+				? [{ name: "body", required: false, multipart: c.multipart }]
+				: []),
+		],
+		audience: c.audience,
+		...(c.addedInVersion && { addedInVersion: c.addedInVersion }),
+	};
+}
+
+function clusterApiDetail(c: ClusterApiCommand): string[] {
+	const lines = [
+		`c8ctl ${clusterApiUsage(c)}`,
+		"",
+		`  ${c.summary || c.operationId}`,
+		`  ${c.method} ${c.path}  (operation ${c.operationId})`,
+	];
+	if (c.addedInVersion)
+		lines.push(`  Available from Camunda ${c.addedInVersion}`);
+	if (c.audience === "operator") lines.push("  Operator command");
+	for (const alias of c.aliases) {
+		lines.push(`  Alias: c8ctl cluster-api ${alias.join(" ")}`);
+	}
+	if (c.description) {
+		lines.push(
+			"",
+			...c.description
+				.trim()
+				.split("\n")
+				.map((l) => `  ${l}`),
+		);
+	}
+	if (c.hasBody) {
+		lines.push(
+			"",
+			c.multipart
+				? "  --body: this operation takes a multipart (file) body; use the curated command instead (e.g. c8ctl deploy)."
+				: "  --body <json|@file>: the request body as a JSON object.",
+		);
+	}
+	return lines;
+}
+
+/**
+ * Help for `c8ctl cluster-api`: the generated command list, one command's
+ * details, or (with `json`, or in JSON output mode) the catalog for agents.
+ */
+export function showClusterApiHelp(
+	logger: Logger,
+	{
+		words = [],
+		json = false,
+	}: { words?: readonly string[]; json?: boolean } = {},
+): void {
+	const match = words.length > 0 ? findClusterApiCommand(words) : undefined;
+	const commands = match
+		? [match.command]
+		: words.length > 0
+			? clusterApiCommandsFor(words[0])
+			: clusterApiCommands();
+	if (json || logger.mode === "json") {
+		logger.json({
+			command: "cluster-api",
+			commands: commands.map(clusterApiEntryJson),
+			...(words.length === 0 && {
+				excluded: clusterApiExclusions().map((e) => e.operationId),
+			}),
+		});
+		return;
+	}
+	if (match) {
+		console.log(`\n${clusterApiDetail(match.command).join("\n")}`);
+		return;
+	}
+	const width =
+		Math.max(...commands.map((c) => c.command.join(" ").length)) + 2;
+	const lines = [
+		"c8ctl cluster-api - Call any Orchestration Cluster API operation",
+		"",
+		"Usage: c8ctl cluster-api <resource> <verb> [positionals] [flags]",
+		"",
+		"Commands are generated from the SDK. Path parameters are positionals,",
+		"query parameters are flags, and --body takes the request body as JSON",
+		"(or @file). Output is JSON. --dry-run previews the request.",
+		"",
+		"Commands:",
+		...commands.map(
+			(c) =>
+				`  ${c.command.join(" ").padEnd(width)}${c.summary}${c.audience === "operator" ? " (operator)" : ""}`,
+		),
+		"",
+		"Details: c8ctl cluster-api <resource> <verb> --help",
+		"Catalog for agents: c8ctl cluster-api catalog (JSON)",
+	];
+	console.log(`\n${lines.join("\n")}`);
 }

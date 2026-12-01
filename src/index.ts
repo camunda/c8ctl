@@ -388,7 +388,7 @@ async function main() {
 	// (#373) where verbs whose missing-resource guard never fired (deploy,
 	// run, doctor, output, version, …) silently dispatched to the handler.
 	if (values.help) {
-		await showCommandHelp(verb);
+		await showCommandHelp(verb, resource ? [resource, ...args] : []);
 		return;
 	}
 
