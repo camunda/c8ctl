@@ -13,8 +13,7 @@ export const listRolesCommand = defineCommand("list", "role", async (ctx) => {
 
 	const dr = ctx.dryRun({
 		command: "list roles",
-		method: "POST",
-		endpoint: "/roles/search",
+		operation: "searchRoles",
 		profile,
 		body: {},
 	});
@@ -54,8 +53,7 @@ export const searchIdentityRolesCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "search roles",
-			method: "POST",
-			endpoint: "/roles/search",
+			operation: "searchRoles",
 			profile,
 			body: searchFilter,
 		});
@@ -95,8 +93,8 @@ export const getIdentityRoleCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "get role",
-			method: "GET",
-			endpoint: `/roles/${roleId}`,
+			operation: "getRole",
+			pathParams: { roleId },
 			profile,
 		});
 		if (dr) return dr;
@@ -129,8 +127,7 @@ export const createIdentityRoleCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "create role",
-			method: "POST",
-			endpoint: "/roles",
+			operation: "createRole",
 			profile,
 			body,
 		});
@@ -153,8 +150,8 @@ export const deleteIdentityRoleCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "delete role",
-			method: "DELETE",
-			endpoint: `/roles/${encodeURIComponent(roleId)}`,
+			operation: "deleteRole",
+			pathParams: { roleId },
 			profile,
 			body: null,
 		});

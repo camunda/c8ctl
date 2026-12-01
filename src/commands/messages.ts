@@ -42,8 +42,7 @@ export const publishMessageCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "publish message",
-			method: "POST",
-			endpoint: "/messages/publication",
+			operation: "publishMessage",
 			profile,
 			body,
 		});
@@ -94,8 +93,7 @@ export const correlateMessageCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "correlate message",
-			method: "POST",
-			endpoint: "/messages/correlation",
+			operation: "publishMessage",
 			profile,
 			body,
 		});

@@ -83,8 +83,7 @@ export const listProcessInstancesCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "list process-instances",
-			method: "POST",
-			endpoint: "/process-instances/search",
+			operation: "searchProcessInstances",
 			profile,
 			body: filter,
 		});
@@ -129,8 +128,8 @@ export const getProcessInstanceCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "get process-instance",
-			method: "GET",
-			endpoint: `/process-instances/${key}`,
+			operation: "getProcessInstance",
+			pathParams: { processInstanceKey: key },
 			profile,
 		});
 		if (dr) return dr;
@@ -208,8 +207,7 @@ export const createProcessInstanceCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "create process-instance",
-			method: "POST",
-			endpoint: "/process-instances",
+			operation: "createProcessInstance",
 			profile,
 			body,
 		});
@@ -310,8 +308,7 @@ export const awaitProcessInstanceCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "await process-instance",
-			method: "POST",
-			endpoint: "/process-instances",
+			operation: "createProcessInstance",
 			profile,
 			body,
 		});
@@ -364,8 +361,8 @@ export const cancelProcessInstanceCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "cancel process-instance",
-			method: "POST",
-			endpoint: `/process-instances/${key}/cancellation`,
+			operation: "cancelProcessInstance",
+			pathParams: { processInstanceKey: key },
 			profile,
 			body: {},
 		});
@@ -388,8 +385,8 @@ export const suspendProcessInstanceCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "suspend process-instance",
-			method: "POST",
-			endpoint: `/process-instances/${key}/suspension`,
+			operation: "suspendProcessInstance",
+			pathParams: { processInstanceKey: key },
 			profile,
 			body: {},
 		});
@@ -412,8 +409,8 @@ export const resumeProcessInstanceCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "resume process-instance",
-			method: "POST",
-			endpoint: `/process-instances/${key}/resumption`,
+			operation: "resumeProcessInstance",
+			pathParams: { processInstanceKey: key },
 			profile,
 			body: {},
 		});
@@ -480,8 +477,8 @@ export const migrateProcessInstanceCommand = defineCommand(
 		if (key) {
 			const dr = ctx.dryRun({
 				command: "migrate process-instance",
-				method: "POST",
-				endpoint: `/process-instances/${key}/migration`,
+				operation: "migrateProcessInstance",
+				pathParams: { processInstanceKey: key },
 				profile,
 				body: migrationPlan,
 			});
@@ -504,8 +501,7 @@ export const migrateProcessInstanceCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "migrate process-instances",
-			method: "POST",
-			endpoint: "/process-instances/migration",
+			operation: "migrateProcessInstancesBatchOperation",
 			profile,
 			body: request,
 		});
@@ -590,8 +586,7 @@ export const modifyProcessInstanceCommand = defineCommand(
 
 			const dr = ctx.dryRun({
 				command: "modify process-instances",
-				method: "POST",
-				endpoint: "/process-instances/modification",
+				operation: "modifyProcessInstancesBatchOperation",
 				profile,
 				body: request,
 			});
@@ -663,8 +658,8 @@ export const modifyProcessInstanceCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "modify process-instance",
-			method: "POST",
-			endpoint: `/process-instances/${key}/modification`,
+			operation: "modifyProcessInstance",
+			pathParams: { processInstanceKey: key },
 			profile,
 			body,
 		});

@@ -68,6 +68,8 @@ Emits a JSON object to stdout and exits 0:
 
 `{ "dryRun": true, "command": "...", "method": "...", "url": "...", "body": ... }`
 
+A command that sends several requests (`run`, `get form` without a type flag) prints them in order instead: `{ "dryRun": true, "command": "...", "requests": [{ "method": "...", "url": "...", "body": ... }] }`
+
 ```sh
 c8ctl create pi --id=my-process --dry-run
 c8ctl deploy ./my-process.bpmn --dry-run

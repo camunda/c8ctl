@@ -14,8 +14,7 @@ export const listUsersCommand = defineCommand("list", "user", async (ctx) => {
 
 	const dr = ctx.dryRun({
 		command: "list users",
-		method: "POST",
-		endpoint: "/users/search",
+		operation: "searchUsers",
 		profile,
 		body: {},
 	});
@@ -57,8 +56,7 @@ export const searchIdentityUsersCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "search users",
-			method: "POST",
-			endpoint: "/users/search",
+			operation: "searchUsers",
 			profile,
 			body: searchFilter,
 		});
@@ -98,8 +96,8 @@ export const getIdentityUserCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "get user",
-			method: "GET",
-			endpoint: `/users/${username}`,
+			operation: "getUser",
+			pathParams: { username },
 			profile,
 		});
 		if (dr) return dr;
@@ -137,8 +135,7 @@ export const createIdentityUserCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "create user",
-			method: "POST",
-			endpoint: "/users",
+			operation: "createUser",
 			profile,
 			body,
 		});
@@ -161,8 +158,8 @@ export const deleteIdentityUserCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "delete user",
-			method: "DELETE",
-			endpoint: `/users/${encodeURIComponent(String(username))}`,
+			operation: "deleteUser",
+			pathParams: { username },
 			profile,
 			body: null,
 		});

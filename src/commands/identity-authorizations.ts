@@ -29,8 +29,7 @@ export const listAuthorizationsCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "list authorizations",
-			method: "POST",
-			endpoint: "/authorizations/search",
+			operation: "searchAuthorizations",
 			profile,
 			body: {},
 		});
@@ -78,8 +77,7 @@ export const searchIdentityAuthorizationsCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "search authorizations",
-			method: "POST",
-			endpoint: "/authorizations/search",
+			operation: "searchAuthorizations",
 			profile,
 			body: searchFilter,
 		});
@@ -124,8 +122,8 @@ export const getIdentityAuthorizationCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "get authorization",
-			method: "GET",
-			endpoint: `/authorizations/${authorizationKey}`,
+			operation: "getAuthorization",
+			pathParams: { authorizationKey },
 			profile,
 		});
 		if (dr) return dr;
@@ -215,8 +213,7 @@ export const createIdentityAuthorizationCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "create authorization",
-			method: "POST",
-			endpoint: "/authorizations",
+			operation: "createAuthorization",
 			profile,
 			body,
 		});
@@ -239,8 +236,8 @@ export const deleteIdentityAuthorizationCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "delete authorization",
-			method: "DELETE",
-			endpoint: `/authorizations/${encodeURIComponent(String(authorizationKey))}`,
+			operation: "deleteAuthorization",
+			pathParams: { authorizationKey },
 			profile,
 			body: null,
 		});

@@ -392,8 +392,7 @@ export const deployCommand = defineCommand("deploy", "", async (ctx, flags) => {
 
 		const dr = ctx.dryRun({
 			command: "deploy",
-			method: "POST",
-			endpoint: "/deployments",
+			operation: "createDeployment",
 			profile: deployProfile,
 			body: {
 				tenantId: ctx.tenantId,

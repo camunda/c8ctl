@@ -10,6 +10,7 @@
 
 import { styleText } from "node:util";
 import { TenantId } from "@camunda8/orchestration-cluster-api";
+import { operations } from "@camunda8/orchestration-cluster-api/operations";
 import {
 	type EvalContext,
 	type EvaluationResult,
@@ -604,16 +605,19 @@ async function evaluateSubcommand(
 				...(variables !== undefined ? { variables } : {}),
 				...(effectiveTenantId ? { tenantId: effectiveTenantId } : {}),
 			};
+			// Method and path come from the SDK operation the evaluation calls.
+			const { method, path } = operations.evaluateExpression;
+			const endpoint = `${method} /v2${path}`;
 			if (c8ctl.outputMode === "json") {
 				logger.json({
 					dryRun: true,
 					command: "feel evaluate",
-					endpoint: "POST /v2/expression/evaluation",
+					endpoint,
 					payload,
 				});
 			} else {
 				logger.output("Dry run — no cluster request sent.");
-				logger.output("  POST /v2/expression/evaluation");
+				logger.output(`  ${endpoint}`);
 				logger.output(
 					`  ${JSON.stringify(payload, null, 2).split("\n").join("\n  ")}`,
 				);

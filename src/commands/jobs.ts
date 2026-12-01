@@ -48,8 +48,7 @@ export const listJobsCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "list jobs",
-			method: "POST",
-			endpoint: "/jobs/search",
+			operation: "searchJobs",
 			profile,
 			body: filter,
 		});
@@ -117,8 +116,7 @@ export const activateJobsCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "activate jobs",
-			method: "POST",
-			endpoint: "/jobs/activation",
+			operation: "activateJobs",
 			profile,
 			body: {
 				type,
@@ -187,8 +185,8 @@ export const completeJobCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "complete job",
-			method: "POST",
-			endpoint: `/jobs/${key}/completion`,
+			operation: "completeJob",
+			pathParams: { jobKey: key },
 			profile,
 			body,
 		});
@@ -220,8 +218,8 @@ export const failJobCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "fail job",
-			method: "POST",
-			endpoint: `/jobs/${key}/failure`,
+			operation: "failJob",
+			pathParams: { jobKey: key },
 			profile,
 			body: { retries, errorMessage },
 		});
@@ -283,8 +281,8 @@ export const updateJobCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "update job",
-			method: "PATCH",
-			endpoint: `/jobs/${key}`,
+			operation: "updateJob",
+			pathParams: { jobKey: key },
 			profile,
 			body,
 		});

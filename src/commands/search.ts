@@ -164,8 +164,7 @@ export const searchProcessDefinitionsCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "search process-definitions",
-			method: "POST",
-			endpoint: "/process-definitions/search",
+			operation: "searchProcessDefinitions",
 			profile,
 			body: filter,
 		});
@@ -329,8 +328,7 @@ export const searchProcessInstancesCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "search process-instances",
-			method: "POST",
-			endpoint: "/process-instances/search",
+			operation: "searchProcessInstances",
 			profile,
 			body: filter,
 		});
@@ -459,8 +457,7 @@ export const searchUserTasksCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "search user-tasks",
-			method: "POST",
-			endpoint: "/user-tasks/search",
+			operation: "searchUserTasks",
 			profile,
 			body: filter,
 		});
@@ -611,8 +608,7 @@ export const searchIncidentsCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "search incidents",
-			method: "POST",
-			endpoint: "/incidents/search",
+			operation: "searchIncidents",
 			profile,
 			body: filter,
 		});
@@ -748,8 +744,7 @@ export const searchJobsCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "search jobs",
-			method: "POST",
-			endpoint: "/jobs/search",
+			operation: "searchJobs",
 			profile,
 			body: filter,
 		});
@@ -859,10 +854,11 @@ export const searchVariablesCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "search variables",
-			method: "POST",
-			endpoint: "/variables/search",
+			operation: "searchVariables",
 			profile,
-			body: { ...filter, truncateValues },
+			// The SDK sends truncateValues as a query parameter, not in the body.
+			query: { truncateValues },
+			body: filter,
 		});
 		if (dr) return dr;
 
@@ -1003,8 +999,7 @@ export const searchWaitStatesCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "search wait-state",
-			method: "POST",
-			endpoint: "/element-instances/wait-states/search",
+			operation: "searchElementInstanceWaitStates",
 			profile,
 			body: filter,
 		});

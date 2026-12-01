@@ -339,31 +339,6 @@ export async function fetchAllPages<
 }
 
 /**
- * Emit a dry-run preview of an API request if dry-run mode is active.
- * Returns true when the preview was emitted (caller should return early),
- * false when normal execution should continue.
- */
-export function emitDryRun(opts: {
-	command: string;
-	method: string;
-	endpoint: string;
-	profile?: string;
-	body?: unknown;
-}): boolean {
-	if (!c8ctl.dryRun) return false;
-	const config = resolveClusterConfig(opts.profile);
-	const logger = getLogger();
-	logger.json({
-		dryRun: true,
-		command: opts.command,
-		method: opts.method,
-		url: `${config.baseUrl}${opts.endpoint}`,
-		...(opts.body !== undefined && { body: opts.body }),
-	});
-	return true;
-}
-
-/**
  * Resolve authentication headers for a given profile. Returns a
  * Record<string, string> containing the Authorization header (and
  * Content-Type). Acquires an OAuth token if OAuth credentials are configured.
@@ -464,6 +439,19 @@ function mergeHeadersCaseInsensitive(
 }
 
 /**
+ * Whether requests for `profile` target the REST base URL exactly: either the
+ * profile sets `exactBaseUrl`, or the environment sets
+ * `CAMUNDA_REST_ADDRESS_EXACT`, which the SDK client inherits from
+ * `process.env`. The environment value is parsed with the SDK's boolean
+ * vocabulary so previews and manual requests agree with the client.
+ */
+export function restAddressExactForProfile(profile?: string): boolean {
+	if (resolveClusterConfig(profile).exactBaseUrl === true) return true;
+	const raw = process.env.CAMUNDA_REST_ADDRESS_EXACT?.trim().toLowerCase();
+	return raw !== undefined && ["true", "yes", "1", "on"].includes(raw);
+}
+
+/**
  * Mirror the SDK's own `/v2` auto-append rule (see `buildGatewayFetch` for
  * why there is no config flag to control this) for a manually-built REST
  * request. Returns `config.baseUrl` (trailing slashes stripped) untouched
@@ -474,10 +462,10 @@ function mergeHeadersCaseInsensitive(
  * `${baseUrl}${endpoint}` concatenation never produces a double slash
  * (`endpoint` always starts with `/`).
  */
-function restBaseUrlForProfile(profile?: string): string {
+export function restBaseUrlForProfile(profile?: string): string {
 	const config = resolveClusterConfig(profile);
 	const stripped = config.baseUrl.trim().replace(/\/+$/, "");
-	if (config.exactBaseUrl) return stripped;
+	if (restAddressExactForProfile(profile)) return stripped;
 	return /\/v2$/i.test(stripped) ? stripped : `${stripped}/v2`;
 }
 

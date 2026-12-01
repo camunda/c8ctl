@@ -15,8 +15,7 @@ export const getTopologyCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "get topology",
-			method: "GET",
-			endpoint: "/topology",
+			operation: "getTopology",
 			profile,
 		});
 		if (dr) return dr;

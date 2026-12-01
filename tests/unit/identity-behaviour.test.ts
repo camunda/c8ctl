@@ -396,7 +396,7 @@ describe("CLI behavioural: delete mapping-rule", () => {
 // ─── assign ──────────────────────────────────────────────────────────────────
 
 describe("CLI behavioural: assign", () => {
-	test("--dry-run assign role --to-user emits POST", async () => {
+	test("--dry-run assign role --to-user emits PUT", async () => {
 		const result = await c8(
 			"assign",
 			"role",
@@ -409,12 +409,12 @@ describe("CLI behavioural: assign", () => {
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
 		const out = parseJson(result);
 		assert.strictEqual(out.dryRun, true);
-		assert.strictEqual(out.method, "POST");
+		assert.strictEqual(out.method, "PUT");
 		assert.ok(getUrl(out).includes("/roles/admin/"));
 		assert.ok(getUrl(out).includes("alice"));
 	});
 
-	test("--dry-run assign role --to-group emits POST", async () => {
+	test("--dry-run assign role --to-group emits PUT", async () => {
 		const result = await c8(
 			"assign",
 			"role",
@@ -426,12 +426,12 @@ describe("CLI behavioural: assign", () => {
 
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
 		const out = parseJson(result);
-		assert.strictEqual(out.method, "POST");
+		assert.strictEqual(out.method, "PUT");
 		assert.ok(getUrl(out).includes("/roles/admin/"));
 		assert.ok(getUrl(out).includes("devs"));
 	});
 
-	test("--dry-run assign user --to-tenant emits POST", async () => {
+	test("--dry-run assign user --to-tenant emits PUT", async () => {
 		const result = await c8(
 			"assign",
 			"user",
@@ -443,8 +443,8 @@ describe("CLI behavioural: assign", () => {
 
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
 		const out = parseJson(result);
-		assert.strictEqual(out.method, "POST");
-		assert.ok(getUrl(out).includes("alice") || getUrl(out).includes("acme"));
+		assert.strictEqual(out.method, "PUT");
+		assert.ok(getUrl(out).endsWith("/tenants/acme/users/alice"));
 	});
 
 	test("rejects missing target flag with exit code 1", async () => {
@@ -785,7 +785,7 @@ describe("Defect class: assign — every allowed (resource, target) combo dry-ru
 			const out = parseJson(result);
 			assert.strictEqual(out.dryRun, true);
 			assert.strictEqual(out.command, "assign");
-			assert.strictEqual(out.method, "POST");
+			assert.strictEqual(out.method, "PUT");
 			assert.ok(
 				typeof out.url === "string" && out.url.length > 0,
 				`expected non-empty url, got: ${JSON.stringify(out.url)}`,
