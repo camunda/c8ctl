@@ -646,7 +646,7 @@ Use `correlate` to correlate a message synchronously to a waiting process instan
 
 - The message is correlated immediately and the command prints the `processInstanceKey` it correlated to, together with the `messageKey`.
 - If no process instance is waiting for the message, the command fails instead of buffering it.
-- `--timeToLive` is not supported. To buffer a message until a subscription opens, use `c8 publish msg` instead.
+- `--timeToLive` is not supported. To buffer a message until a subscription opens, use `c8 publish msg` with a positive `--timeToLive` in milliseconds instead (the default TTL is 0, so without it the message is not buffered).
 
 ```bash
 c8 correlate msg payment-received --correlationKey=order-12345 --variables='{"amount":250.00}'

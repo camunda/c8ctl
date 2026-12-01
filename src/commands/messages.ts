@@ -123,7 +123,7 @@ export const correlateMessageCommand = defineCommand(
 			if (getErrorStatus(error) === 404) {
 				throw new Error(
 					`No process instance is waiting for message '${name}' with correlation key '${correlationKey}'. ` +
-						"Check the message name and correlation key, or use 'c8ctl publish message' to buffer the message until a subscription opens.",
+						"Check the message name and correlation key, or use 'c8ctl publish message' with a positive --timeToLive (milliseconds) to buffer the message until a subscription opens.",
 				);
 			}
 			throw error;

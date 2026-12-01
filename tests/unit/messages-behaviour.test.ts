@@ -319,6 +319,10 @@ describe("CLI behavioural: correlate message", () => {
 				result.stderr.includes("c8ctl publish message"),
 				`stderr: ${result.stderr}`,
 			);
+			assert.ok(
+				result.stderr.includes("--timeToLive"),
+				`stderr: ${result.stderr}`,
+			);
 		} finally {
 			await mock.close();
 		}
