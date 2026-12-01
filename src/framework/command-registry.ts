@@ -1655,7 +1655,7 @@ export const COMMAND_REGISTRY = {
 	correlate: {
 		description: "Correlate message",
 		helpDescription:
-			"Correlate a message synchronously to a waiting process instance (fails if no subscription matches; use publish to buffer)",
+			"Correlate a message synchronously (fails if no subscription matches; use publish to buffer). A matching message start event takes priority and starts a new instance; the returned processInstanceKey identifies one affected instance — the message may have correlated to further instances whose keys are not returned.",
 		hasDetailedHelp: true,
 		helpFooterLabel: "Show correlate command with all flags",
 		mutating: true,
