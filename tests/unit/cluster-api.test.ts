@@ -584,6 +584,17 @@ describe("cluster-api completion", () => {
 				complete(["c8ctl", "cluster-api", "process-instance", "g"]),
 				"get",
 			);
+			for (const flags of [
+				["--profile", "demo"],
+				["--profile=demo"],
+				["--verbose", "--profile", "demo"],
+			]) {
+				assert.strictEqual(
+					complete(["c8ctl", ...flags, "cluster-api", "process-instance", "g"]),
+					"get",
+					flags.join(" "),
+				);
+			}
 			const all = complete(["c8ctl", "cluster-api", "process-instance", ""]);
 			assert.ok(all.split(" ").includes("cancel"), all);
 		} finally {
@@ -597,10 +608,15 @@ describe("cluster-api completion", () => {
 			zsh.stdout,
 			/cluster-api:process-instance\) compadd -- [^\n]*\bget\b/,
 		);
+		// Positions come from the verb index, so leading flags do not shift them.
+		assert.match(
+			zsh.stdout,
+			/CURRENT == verb_index \+ 2 [^\n]*\n\s*case "\$\{words\[verb_index\]\}:\$\{words\[verb_index\+1\]\}"/,
+		);
 		const fish = await c8("completion", "fish");
 		assert.match(
 			fish.stdout,
-			/__fish_seen_subcommand_from cluster-api; [^\n]*= process-instance' -a '[^']*\bget\b/,
+			/set -l p \(__c8ctl_positionals\); [^\n]*contains -- \$p\[1\] cluster-api; [^\n]*= process-instance' -a '[^']*\bget\b/,
 		);
 	});
 });

@@ -475,8 +475,8 @@ ${caseBranches.join("\n")}
     *)
       # Complete flags or files
       local verb="\${words[1]}"
-      if (( cword == 3 )) && [[ \${cur} != -* ]]; then
-        case "\${verb}:\${words[2]}" in
+      if (( cword == verb_index + 2 )) && [[ \${cur} != -* ]]; then
+        case "\${words[verb_index]}:\${words[verb_index+1]}" in
 ${bashResourceWordCases}
         esac
       fi
@@ -640,8 +640,8 @@ ${resourceCases.join("\n")}
       esac
       ;;
     *)
-      if (( CURRENT == 4 )) && [[ \${words[CURRENT]} != -* ]]; then
-        case "\${words[2]}:\${words[3]}" in
+      if (( CURRENT == verb_index + 2 )) && [[ \${words[CURRENT]} != -* ]]; then
+        case "\${words[verb_index]}:\${words[verb_index+1]}" in
 ${zshResourceWordCases}
         esac
       fi
@@ -860,8 +860,38 @@ function generateFishCompletion(): string {
 		lines.push("");
 	}
 
-	for (const { verbs, resource, words } of resourceWordEntries(verbInfos)) {
-		const condition = `__fish_seen_subcommand_from ${verbs.join(" ")}; and test (count (commandline -opc)) -eq 3; and test (commandline -opc)[3] = ${resource}`;
+	const wordEntries = resourceWordEntries(verbInfos);
+	if (wordEntries.length > 0) {
+		// Prints the positional words before the cursor, skipping global
+		// flags and their values, so `--profile demo` before the verb does
+		// not shift the verb and resource positions.
+		lines.push(
+			"function __c8ctl_positionals",
+			"  set -l toks (commandline -opc)",
+			"  set -e toks[1]",
+			"  set -l skip 0",
+			"  for t in $toks",
+			"    if test $skip -eq 1",
+			"      set skip 0",
+			`      if contains -- (string replace -r '=.*' '' -- $t) ${globalFlagTokens().join(" ")}`,
+			"      else",
+			"        continue",
+			"      end",
+			"    end",
+			"    switch $t",
+			`      case ${globalValueOptions().join(" ")}`,
+			"        set skip 1",
+			"      case '-*'",
+			"      case '*'",
+			"        echo $t",
+			"    end",
+			"  end",
+			"end",
+			"",
+		);
+	}
+	for (const { verbs, resource, words } of wordEntries) {
+		const condition = `set -l p (__c8ctl_positionals); test (count $p) -eq 2; and contains -- $p[1] ${verbs.join(" ")}; and test $p[2] = ${resource}`;
 		for (const cmd of ["c8ctl", "c8"]) {
 			lines.push(
 				`complete -c ${cmd} -n '${condition}' -a '${words.join(" ")}'`,
