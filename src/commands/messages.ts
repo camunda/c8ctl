@@ -93,7 +93,7 @@ export const correlateMessageCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "correlate message",
-			operation: "publishMessage",
+			operation: "correlateMessage",
 			profile,
 			body,
 		});
@@ -120,7 +120,7 @@ export const correlateMessageCommand = defineCommand(
 		} catch (error) {
 			if (getErrorStatus(error) === 404) {
 				throw new Error(
-					`No process instance is waiting for message '${name}' with correlation key '${correlationKey}'. ` +
+					`No matching subscription for message '${name}' with correlation key '${correlationKey}'. ` +
 						"Check the message name and correlation key, or use 'c8ctl publish message' with a positive --timeToLive (milliseconds) to buffer the message until a subscription opens.",
 				);
 			}

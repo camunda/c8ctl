@@ -120,7 +120,7 @@ describe("Message correlation Integration Tests (requires Camunda 8 at localhost
 		);
 		assert.strictEqual(result.status, 1, `stdout: ${result.stdout}`);
 		assert.ok(
-			result.stderr.includes("No process instance is waiting for message"),
+			result.stderr.includes("No matching subscription for message"),
 			`stderr: ${result.stderr}`,
 		);
 	});
