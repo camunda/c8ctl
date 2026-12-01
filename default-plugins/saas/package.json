@@ -12,6 +12,6 @@
   ],
   "main": "c8ctl-plugin.ts",
   "dependencies": {
-    "@camunda8/hub-api": "file:../../../camunda-hub-api-js"
+    "@camunda8/hub-api": "^0.1.0"
   }
 }
