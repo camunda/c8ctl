@@ -69,3 +69,15 @@ export function clientIdFor(
 	}
 	return id;
 }
+
+/**
+ * Points the Hub calls at another Hub, e.g. one running locally against the
+ * dev stage's login: C8CTL_SAAS_HUB_URL=http://localhost:8081
+ */
+export function withHubOverride(
+	cfg: StageConfig,
+	env: NodeJS.ProcessEnv = process.env,
+): StageConfig {
+	const hub = env.C8CTL_SAAS_HUB_URL?.replace(/\/+$/, "");
+	return hub ? { ...cfg, hub } : cfg;
+}

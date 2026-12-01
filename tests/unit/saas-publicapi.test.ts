@@ -16,6 +16,7 @@ import {
 	publicProjects,
 	USER_TOKEN_ISSUE,
 } from "../../default-plugins/saas/publicapi.ts";
+import { STAGES, withHubOverride } from "../../default-plugins/saas/stages.ts";
 
 interface Seen {
 	url: string;
@@ -137,5 +138,19 @@ describe("saas publicApiError", () => {
 	test("other errors pass through", () => {
 		const original = new Error("boom");
 		assert.strictEqual(publicApiError(original, "getInfo"), original);
+	});
+});
+
+describe("saas withHubOverride", () => {
+	test("keeps the stage's Hub when C8CTL_SAAS_HUB_URL is not set", () => {
+		assert.strictEqual(withHubOverride(STAGES.dev, {}), STAGES.dev);
+	});
+
+	test("points Hub calls at C8CTL_SAAS_HUB_URL without a trailing slash", () => {
+		const cfg = withHubOverride(STAGES.dev, {
+			C8CTL_SAAS_HUB_URL: "http://localhost:8081/",
+		});
+		assert.strictEqual(cfg.hub, "http://localhost:8081");
+		assert.strictEqual(cfg.audience, STAGES.dev.audience);
 	});
 });

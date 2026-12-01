@@ -33,6 +33,7 @@ import {
 	STAGES,
 	type Stage,
 	type StageConfig,
+	withHubOverride,
 } from "./stages.ts";
 import { deleteToken, readToken, tokenDir, writeToken } from "./tokens.ts";
 
@@ -246,7 +247,7 @@ async function saasHandler(
 		const stage = parseStage(flags?.stage);
 		await run({
 			stage,
-			cfg: STAGES[stage],
+			cfg: withHubOverride(STAGES[stage]),
 			dir: tokenDir(c8ctl.getUserDataDir()),
 			flags: flags ?? {},
 			ctx,
