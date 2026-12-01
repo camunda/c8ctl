@@ -556,7 +556,7 @@ export function restAddressExactForProfile(profile?: string): boolean {
 export function restBaseUrlForProfile(profile?: string): string {
 	const config = resolveClusterConfig(profile);
 	const stripped = trimTrailingSlashes(config.baseUrl.trim());
-	if (config.exactBaseUrl) return stripped;
+	if (restAddressExactForProfile(profile)) return stripped;
 	return /\/v2$/i.test(stripped) ? stripped : `${stripped}/v2`;
 }
 

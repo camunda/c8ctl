@@ -3,7 +3,11 @@
  */
 
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
-import type { C8ctlContext, ClusterInput } from "../core/index.ts";
+import type {
+	C8ctlContext,
+	ClusterInput,
+	OperationRequest,
+} from "../core/index.ts";
 import {
 	C8ctlError,
 	callCluster,
@@ -46,10 +50,9 @@ export function listIncidentsRequest(
 		filter.creationTime = buildDateFilter(parsed.from, parsed.to);
 	}
 	return {
-		method: "POST",
-		endpoint: "/incidents/search",
+		operation: "searchIncidents",
 		body: { filter },
-	};
+	} satisfies OperationRequest;
 }
 
 export async function listIncidents(
@@ -80,7 +83,10 @@ export interface IncidentKeyInput {
 }
 
 export function getIncidentRequest(input: IncidentKeyInput) {
-	return { method: "GET", endpoint: `/incidents/${input.incidentKey}` };
+	return {
+		operation: "getIncident",
+		pathParams: { incidentKey: input.incidentKey },
+	} satisfies OperationRequest;
 }
 
 export async function getIncident(
@@ -100,10 +106,10 @@ export async function getIncident(
 
 export function resolveIncidentRequest(input: IncidentKeyInput) {
 	return {
-		method: "POST",
-		endpoint: `/incidents/${input.incidentKey}/resolution`,
+		operation: "resolveIncident",
+		pathParams: { incidentKey: input.incidentKey },
 		body: {},
-	};
+	} satisfies OperationRequest;
 }
 
 export async function resolveIncident(

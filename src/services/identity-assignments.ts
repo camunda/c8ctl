@@ -11,17 +11,14 @@ import {
 	TenantId,
 	Username,
 } from "@camunda8/orchestration-cluster-api";
-import type { C8ctlContext, ClusterInput } from "../core/index.ts";
+import type {
+	C8ctlContext,
+	ClusterInput,
+	OperationRequest,
+} from "../core/index.ts";
 import { brandInput, C8ctlError, callCluster, connect } from "../core/index.ts";
 
 type Member = "user" | "group" | "tenant" | "mappingRule";
-
-const MEMBER_PATHS: Record<Member, string> = {
-	user: "users",
-	group: "groups",
-	tenant: "tenants",
-	mappingRule: "mapping-rules",
-};
 
 /** The one member an assignment input names. */
 function memberOf<M extends Member>(
@@ -41,18 +38,79 @@ function memberOf<M extends Member>(
 	return { member, memberId };
 }
 
+type Assignable = "role" | "user" | "group" | "mappingRule";
+
+/**
+ * The request an assignment sends. Each (resource, member) pair is its own
+ * SDK operation, which fixes the method and how the path nests the two ids.
+ */
 function assignmentRequest(
-	method: "POST" | "DELETE",
-	resourcePath: string,
+	verb: "assign" | "unassign",
+	resource: Assignable,
 	id: string,
 	member: Member,
 	memberId: string,
-) {
-	return {
-		method,
-		endpoint: `/${resourcePath}/${encodeURIComponent(String(id))}/${MEMBER_PATHS[member]}/${encodeURIComponent(String(memberId))}`,
-		body: null,
-	};
+): OperationRequest {
+	const assign = verb === "assign";
+	switch (`${resource}:${member}`) {
+		case "role:user":
+			return {
+				operation: assign ? "assignRoleToUser" : "unassignRoleFromUser",
+				pathParams: { roleId: id, username: memberId },
+			};
+		case "role:group":
+			return {
+				operation: assign ? "assignRoleToGroup" : "unassignRoleFromGroup",
+				pathParams: { roleId: id, groupId: memberId },
+			};
+		case "role:tenant":
+			return {
+				operation: assign ? "assignRoleToTenant" : "unassignRoleFromTenant",
+				pathParams: { tenantId: memberId, roleId: id },
+			};
+		case "role:mappingRule":
+			return {
+				operation: assign
+					? "assignRoleToMappingRule"
+					: "unassignRoleFromMappingRule",
+				pathParams: { roleId: id, mappingRuleId: memberId },
+			};
+		case "user:group":
+			return {
+				operation: assign ? "assignUserToGroup" : "unassignUserFromGroup",
+				pathParams: { groupId: memberId, username: id },
+			};
+		case "user:tenant":
+			return {
+				operation: assign ? "assignUserToTenant" : "unassignUserFromTenant",
+				pathParams: { tenantId: memberId, username: id },
+			};
+		case "group:tenant":
+			return {
+				operation: assign ? "assignGroupToTenant" : "unassignGroupFromTenant",
+				pathParams: { tenantId: memberId, groupId: id },
+			};
+		case "mappingRule:group":
+			return {
+				operation: assign
+					? "assignMappingRuleToGroup"
+					: "unassignMappingRuleFromGroup",
+				pathParams: { groupId: memberId, mappingRuleId: id },
+			};
+		case "mappingRule:tenant":
+			return {
+				operation: assign
+					? "assignMappingRuleToTenant"
+					: "unassignMappingRuleFromTenant",
+				pathParams: { tenantId: memberId, mappingRuleId: id },
+			};
+		default:
+			throw new C8ctlError(
+				"invalid-input",
+				`Cannot ${verb} a ${resource} ${assign ? "to" : "from"} a ${member}.`,
+				{ field: member },
+			);
+	}
 }
 
 const username = (value: string) =>
@@ -79,7 +137,7 @@ export interface RoleAssignmentInput {
 
 export function assignRoleRequest(input: RoleAssignmentInput) {
 	const { member, memberId } = memberOf(input, ROLE_MEMBERS);
-	return assignmentRequest("POST", "roles", input.roleId, member, memberId);
+	return assignmentRequest("assign", "role", input.roleId, member, memberId);
 }
 
 export async function assignRole(
@@ -118,7 +176,7 @@ export async function assignRole(
 
 export function unassignRoleRequest(input: RoleAssignmentInput) {
 	const { member, memberId } = memberOf(input, ROLE_MEMBERS);
-	return assignmentRequest("DELETE", "roles", input.roleId, member, memberId);
+	return assignmentRequest("unassign", "role", input.roleId, member, memberId);
 }
 
 export async function unassignRole(
@@ -168,7 +226,7 @@ export interface UserAssignmentInput {
 
 export function assignUserRequest(input: UserAssignmentInput) {
 	const { member, memberId } = memberOf(input, USER_MEMBERS);
-	return assignmentRequest("POST", "users", input.username, member, memberId);
+	return assignmentRequest("assign", "user", input.username, member, memberId);
 }
 
 export async function assignUser(
@@ -197,7 +255,13 @@ export async function assignUser(
 
 export function unassignUserRequest(input: UserAssignmentInput) {
 	const { member, memberId } = memberOf(input, USER_MEMBERS);
-	return assignmentRequest("DELETE", "users", input.username, member, memberId);
+	return assignmentRequest(
+		"unassign",
+		"user",
+		input.username,
+		member,
+		memberId,
+	);
 }
 
 export async function unassignUser(
@@ -236,7 +300,7 @@ export interface GroupAssignmentInput {
 
 export function assignGroupRequest(input: GroupAssignmentInput) {
 	const { member, memberId } = memberOf(input, GROUP_MEMBERS);
-	return assignmentRequest("POST", "groups", input.groupId, member, memberId);
+	return assignmentRequest("assign", "group", input.groupId, member, memberId);
 }
 
 export async function assignGroup(
@@ -258,7 +322,13 @@ export async function assignGroup(
 
 export function unassignGroupRequest(input: GroupAssignmentInput) {
 	const { member, memberId } = memberOf(input, GROUP_MEMBERS);
-	return assignmentRequest("DELETE", "groups", input.groupId, member, memberId);
+	return assignmentRequest(
+		"unassign",
+		"group",
+		input.groupId,
+		member,
+		memberId,
+	);
 }
 
 export async function unassignGroup(
@@ -292,8 +362,8 @@ export interface MappingRuleAssignmentInput {
 export function assignMappingRuleRequest(input: MappingRuleAssignmentInput) {
 	const { member, memberId } = memberOf(input, MAPPING_RULE_MEMBERS);
 	return assignmentRequest(
-		"POST",
-		"mapping-rules",
+		"assign",
+		"mappingRule",
 		input.mappingRuleId,
 		member,
 		memberId,
@@ -331,8 +401,8 @@ export async function assignMappingRule(
 export function unassignMappingRuleRequest(input: MappingRuleAssignmentInput) {
 	const { member, memberId } = memberOf(input, MAPPING_RULE_MEMBERS);
 	return assignmentRequest(
-		"DELETE",
-		"mapping-rules",
+		"unassign",
+		"mappingRule",
 		input.mappingRuleId,
 		member,
 		memberId,

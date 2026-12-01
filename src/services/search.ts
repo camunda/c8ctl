@@ -16,7 +16,11 @@ import type {
 	UserTaskResult,
 	VariableSearchResult,
 } from "@camunda8/orchestration-cluster-api";
-import type { C8ctlContext, ClusterInput } from "../core/index.ts";
+import type {
+	C8ctlContext,
+	ClusterInput,
+	OperationRequest,
+} from "../core/index.ts";
 import {
 	C8ctlError,
 	callCluster,
@@ -82,10 +86,9 @@ export function searchProcessDefinitionsRequest(
 	if (input.version !== undefined) filter.version = input.version;
 	if (input.key) filter.processDefinitionKey = input.key;
 	return {
-		method: "POST",
-		endpoint: "/process-definitions/search",
+		operation: "searchProcessDefinitions",
 		body: { filter },
-	};
+	} satisfies OperationRequest;
 }
 
 /** Newest first: by version, then by key, both descending. */
@@ -183,10 +186,9 @@ export function searchProcessInstancesRequest(
 		filter[input.dateField ?? "startDate"] = dateRangeFilter(input.between);
 	}
 	return {
-		method: "POST",
-		endpoint: "/process-instances/search",
+		operation: "searchProcessInstances",
 		body: { filter },
-	};
+	} satisfies OperationRequest;
 }
 
 export async function searchProcessInstances(
@@ -257,7 +259,10 @@ export function searchUserTasksRequest(
 	if (input.between) {
 		filter[input.dateField ?? "creationDate"] = dateRangeFilter(input.between);
 	}
-	return { method: "POST", endpoint: "/user-tasks/search", body: { filter } };
+	return {
+		operation: "searchUserTasks",
+		body: { filter },
+	} satisfies OperationRequest;
 }
 
 export async function searchUserTasks(
@@ -340,7 +345,10 @@ export function searchIncidentsRequest(
 		filter.processDefinitionId = toStringFilter(input.processDefinitionId);
 	}
 	if (input.between) filter.creationTime = dateRangeFilter(input.between);
-	return { method: "POST", endpoint: "/incidents/search", body: { filter } };
+	return {
+		operation: "searchIncidents",
+		body: { filter },
+	} satisfies OperationRequest;
 }
 
 export async function searchIncidents(
@@ -425,7 +433,10 @@ export function searchJobsRequest(
 	if (input.between) {
 		filter[input.dateField ?? "creationTime"] = dateRangeFilter(input.between);
 	}
-	return { method: "POST", endpoint: "/jobs/search", body: { filter } };
+	return {
+		operation: "searchJobs",
+		body: { filter },
+	} satisfies OperationRequest;
 }
 
 export async function searchJobs(
@@ -486,10 +497,11 @@ export function searchVariablesRequest(
 	}
 	if (input.scopeKey) filter.scopeKey = input.scopeKey;
 	return {
-		method: "POST",
-		endpoint: "/variables/search",
-		body: { filter, truncateValues: !input.fullValue },
-	};
+		operation: "searchVariables",
+		// The SDK sends truncateValues as a query parameter, not in the body.
+		query: { truncateValues: !input.fullValue },
+		body: { filter },
+	} satisfies OperationRequest;
 }
 
 export async function searchVariables(
@@ -498,7 +510,8 @@ export async function searchVariables(
 ): Promise<{ items: VariableSearchResult[] }> {
 	const { client, defaultTenantId } = connect(input.target, ctx);
 	const {
-		body: { filter, truncateValues },
+		query: { truncateValues },
+		body: { filter },
 	} = searchVariablesRequest(input, input.tenantId ?? defaultTenantId);
 	const caseInsensitive = !!(input.iname || input.ivalue);
 	let items = await callCluster(
@@ -569,10 +582,9 @@ export function searchWaitStatesRequest(input: SearchWaitStatesInput) {
 	if (input.elementType) filter.elementType = input.elementType;
 	if (input.waitStateType) filter.waitStateType = input.waitStateType;
 	return {
-		method: "POST",
-		endpoint: "/element-instances/wait-states/search",
+		operation: "searchElementInstanceWaitStates",
 		body: { filter },
-	};
+	} satisfies OperationRequest;
 }
 
 export async function searchWaitStates(

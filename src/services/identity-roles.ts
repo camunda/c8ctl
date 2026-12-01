@@ -6,7 +6,11 @@ import {
 	type CamundaClient,
 	RoleId,
 } from "@camunda8/orchestration-cluster-api";
-import type { C8ctlContext, ClusterInput } from "../core/index.ts";
+import type {
+	C8ctlContext,
+	ClusterInput,
+	OperationRequest,
+} from "../core/index.ts";
 import {
 	brandInput,
 	callCluster,
@@ -23,7 +27,7 @@ export interface ListRolesInput {
 }
 
 export function listRolesRequest() {
-	return { method: "POST", endpoint: "/roles/search", body: {} };
+	return { operation: "searchRoles", body: {} } satisfies OperationRequest;
 }
 
 export async function listRoles(
@@ -57,10 +61,9 @@ export function searchRolesRequest(input: SearchRolesInput) {
 	if (input.roleId) filter.roleId = input.roleId;
 	if (input.name) filter.name = input.name;
 	return {
-		method: "POST",
-		endpoint: "/roles/search",
+		operation: "searchRoles",
 		body: searchBodyOf(filter),
-	};
+	} satisfies OperationRequest;
 }
 
 export async function searchRoles(
@@ -88,7 +91,10 @@ export interface RoleIdInput {
 }
 
 export function getRoleRequest(input: RoleIdInput) {
-	return { method: "GET", endpoint: `/roles/${input.roleId}` };
+	return {
+		operation: "getRole",
+		pathParams: { roleId: input.roleId },
+	} satisfies OperationRequest;
 }
 
 export async function getRole(
@@ -112,10 +118,9 @@ export function createRoleRequest(input: CreateRoleInput) {
 	requireInput(input.roleId, "roleId");
 	requireInput(input.name, "name");
 	return {
-		method: "POST",
-		endpoint: "/roles",
+		operation: "createRole",
 		body: { roleId: input.roleId, name: input.name },
-	};
+	} satisfies OperationRequest;
 }
 
 export async function createRole(
@@ -131,10 +136,10 @@ export async function createRole(
 
 export function deleteRoleRequest(input: RoleIdInput) {
 	return {
-		method: "DELETE",
-		endpoint: `/roles/${encodeURIComponent(String(input.roleId))}`,
+		operation: "deleteRole",
+		pathParams: { roleId: input.roleId },
 		body: null,
-	};
+	} satisfies OperationRequest;
 }
 
 export async function deleteRole(

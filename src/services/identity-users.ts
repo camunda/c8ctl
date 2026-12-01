@@ -6,7 +6,11 @@ import {
 	type CamundaClient,
 	Username,
 } from "@camunda8/orchestration-cluster-api";
-import type { C8ctlContext, ClusterInput } from "../core/index.ts";
+import type {
+	C8ctlContext,
+	ClusterInput,
+	OperationRequest,
+} from "../core/index.ts";
 import {
 	brandInput,
 	callCluster,
@@ -24,7 +28,7 @@ export interface ListUsersInput {
 }
 
 export function listUsersRequest() {
-	return { method: "POST", endpoint: "/users/search", body: {} };
+	return { operation: "searchUsers", body: {} } satisfies OperationRequest;
 }
 
 export async function listUsers(
@@ -63,10 +67,9 @@ export function searchUsersRequest(input: SearchUsersInput) {
 	if (input.name) filter.name = toStringFilter(String(input.name));
 	if (input.email) filter.email = toStringFilter(String(input.email));
 	return {
-		method: "POST",
-		endpoint: "/users/search",
+		operation: "searchUsers",
 		body: searchBodyOf(filter),
-	};
+	} satisfies OperationRequest;
 }
 
 export async function searchUsers(
@@ -94,7 +97,10 @@ export interface UsernameInput {
 }
 
 export function getUserRequest(input: UsernameInput) {
-	return { method: "GET", endpoint: `/users/${input.username}` };
+	return {
+		operation: "getUser",
+		pathParams: { username: input.username },
+	} satisfies OperationRequest;
 }
 
 export async function getUser(
@@ -124,15 +130,14 @@ export function createUserRequest(input: CreateUserInput) {
 	requireInput(input.username, "username");
 	requireInput(input.password, "password");
 	return {
-		method: "POST",
-		endpoint: "/users",
+		operation: "createUser",
 		body: {
 			username: input.username,
 			password: input.password,
 			...(input.name ? { name: input.name } : {}),
 			...(input.email ? { email: input.email } : {}),
 		},
-	};
+	} satisfies OperationRequest;
 }
 
 export async function createUser(
@@ -148,10 +153,10 @@ export async function createUser(
 
 export function deleteUserRequest(input: UsernameInput) {
 	return {
-		method: "DELETE",
-		endpoint: `/users/${encodeURIComponent(String(input.username))}`,
+		operation: "deleteUser",
+		pathParams: { username: input.username },
 		body: null,
-	};
+	} satisfies OperationRequest;
 }
 
 export async function deleteUser(

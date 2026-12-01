@@ -21,7 +21,11 @@ import {
 	type ProcessInstanceModificationTerminateInstruction,
 	TenantId,
 } from "@camunda8/orchestration-cluster-api";
-import type { C8ctlContext, ClusterInput } from "../core/index.ts";
+import type {
+	C8ctlContext,
+	ClusterInput,
+	OperationRequest,
+} from "../core/index.ts";
 import {
 	brandInput,
 	C8ctlError,
@@ -93,10 +97,9 @@ export function listProcessInstancesRequest(
 		);
 	}
 	return {
-		method: "POST",
-		endpoint: "/process-instances/search",
+		operation: "searchProcessInstances",
 		body: { filter },
-	};
+	} satisfies OperationRequest;
 }
 
 export async function listProcessInstances(
@@ -135,9 +138,9 @@ export interface GetProcessInstanceInput extends ProcessInstanceKeyInput {
 
 export function getProcessInstanceRequest(input: ProcessInstanceKeyInput) {
 	return {
-		method: "GET",
-		endpoint: `/process-instances/${input.processInstanceKey}`,
-	};
+		operation: "getProcessInstance",
+		pathParams: { processInstanceKey: input.processInstanceKey },
+	} satisfies OperationRequest;
 }
 
 export async function getProcessInstance(
@@ -218,7 +221,10 @@ export function createProcessInstanceRequest(
 	if (input.requestTimeout !== undefined) {
 		body.requestTimeout = input.requestTimeout;
 	}
-	return { method: "POST", endpoint: "/process-instances", body };
+	return {
+		operation: "createProcessInstance",
+		body,
+	} satisfies OperationRequest;
 }
 
 /** The request `awaitProcessInstance` sends. */
@@ -239,7 +245,10 @@ export function awaitProcessInstanceRequest(
 	if (input.requestTimeout !== undefined) {
 		body.requestTimeout = input.requestTimeout;
 	}
-	return { method: "POST", endpoint: "/process-instances", body };
+	return {
+		operation: "createProcessInstance",
+		body,
+	} satisfies OperationRequest;
 }
 
 export async function createProcessInstance(
@@ -321,10 +330,10 @@ export async function awaitProcessInstance(
 
 export function cancelProcessInstanceRequest(input: ProcessInstanceKeyInput) {
 	return {
-		method: "POST",
-		endpoint: `/process-instances/${input.processInstanceKey}/cancellation`,
+		operation: "cancelProcessInstance",
+		pathParams: { processInstanceKey: input.processInstanceKey },
 		body: {},
-	};
+	} satisfies OperationRequest;
 }
 
 export async function cancelProcessInstance(
@@ -344,10 +353,10 @@ export async function cancelProcessInstance(
 
 export function suspendProcessInstanceRequest(input: ProcessInstanceKeyInput) {
 	return {
-		method: "POST",
-		endpoint: `/process-instances/${input.processInstanceKey}/suspension`,
+		operation: "suspendProcessInstance",
+		pathParams: { processInstanceKey: input.processInstanceKey },
 		body: {},
-	};
+	} satisfies OperationRequest;
 }
 
 export async function suspendProcessInstance(
@@ -367,10 +376,10 @@ export async function suspendProcessInstance(
 
 export function resumeProcessInstanceRequest(input: ProcessInstanceKeyInput) {
 	return {
-		method: "POST",
-		endpoint: `/process-instances/${input.processInstanceKey}/resumption`,
+		operation: "resumeProcessInstance",
+		pathParams: { processInstanceKey: input.processInstanceKey },
 		body: {},
-	};
+	} satisfies OperationRequest;
 }
 
 export async function resumeProcessInstance(
@@ -428,10 +437,10 @@ export function migrateProcessInstanceRequest(
 	input: MigrateProcessInstanceInput,
 ) {
 	return {
-		method: "POST",
-		endpoint: `/process-instances/${input.processInstanceKey}/migration`,
+		operation: "migrateProcessInstance",
+		pathParams: { processInstanceKey: input.processInstanceKey },
 		body: migrationPlanOf(input),
-	};
+	} satisfies OperationRequest;
 }
 
 export async function migrateProcessInstance(
@@ -458,13 +467,12 @@ export function migrateProcessInstancesRequest(
 	input: MigrateProcessInstancesInput,
 ) {
 	return {
-		method: "POST",
-		endpoint: "/process-instances/migration",
+		operation: "migrateProcessInstancesBatchOperation",
 		body: {
 			filter: { processDefinitionKey: definitionKeyOf(input) },
 			migrationPlan: migrationPlanOf(input),
 		} satisfies migrateProcessInstancesBatchOperationInput,
-	};
+	} satisfies OperationRequest;
 }
 
 /** Start a batch operation that migrates the instances. */
@@ -506,8 +514,8 @@ export function modifyProcessInstanceRequest(
 	const move = input.moveInstructions ?? [];
 	const terminate = input.terminateInstructions ?? [];
 	return {
-		method: "POST",
-		endpoint: `/process-instances/${input.processInstanceKey}/modification`,
+		operation: "modifyProcessInstance",
+		pathParams: { processInstanceKey: input.processInstanceKey },
 		body: {
 			...(activate.length > 0 && { activateInstructions: activate }),
 			...(move.length > 0 && { moveInstructions: move }),
@@ -516,7 +524,7 @@ export function modifyProcessInstanceRequest(
 				operationReference: input.operationReference,
 			}),
 		} satisfies ProcessInstanceModificationInstruction,
-	};
+	} satisfies OperationRequest;
 }
 
 export async function modifyProcessInstance(
@@ -540,8 +548,7 @@ export function modifyProcessInstancesRequest(
 	input: ModifyProcessInstancesInput,
 ) {
 	return {
-		method: "POST",
-		endpoint: "/process-instances/modification",
+		operation: "modifyProcessInstancesBatchOperation",
 		body: {
 			filter: { processDefinitionKey: definitionKeyOf(input) },
 			moveInstructions: input.moveInstructions,
@@ -549,7 +556,7 @@ export function modifyProcessInstancesRequest(
 				operationReference: input.operationReference,
 			}),
 		} satisfies modifyProcessInstancesBatchOperationInput,
-	};
+	} satisfies OperationRequest;
 }
 
 /** Start a batch operation that modifies the instances. */

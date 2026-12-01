@@ -113,9 +113,12 @@ async function handleFormBoth(
 ): Promise<CommandResult> {
 	const dr = ctx.dryRun({
 		command: "get form",
-		method: "GET",
-		endpoint: `/user-tasks/${key}/form (then /process-definitions/${key}/form)`,
 		profile: ctx.profile,
+		// Tried in this order: the user task form, then the start form.
+		requests: [
+			getUserTaskFormRequest({ userTaskKey: key }),
+			getProcessDefinitionFormRequest({ processDefinitionKey: key }),
+		],
 	});
 	if (dr) return dr;
 

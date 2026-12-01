@@ -1,15 +1,20 @@
 /**
- * Message services: publish.
+ * Message services: publish and correlate.
  */
 
 import {
 	type CamundaClient,
 	TenantId,
 } from "@camunda8/orchestration-cluster-api";
-import type { C8ctlContext, ClusterInput } from "../core/index.ts";
+import type {
+	C8ctlContext,
+	ClusterInput,
+	OperationRequest,
+} from "../core/index.ts";
 import { brandInput, C8ctlError, callCluster, connect } from "../core/index.ts";
 
 type PublishedMessage = Awaited<ReturnType<CamundaClient["publishMessage"]>>;
+type CorrelatedMessage = Awaited<ReturnType<CamundaClient["correlateMessage"]>>;
 
 export interface PublishMessageInput {
 	name: string;
@@ -41,7 +46,7 @@ export function publishMessageRequest(
 		}
 		body.timeToLive = input.timeToLive;
 	}
-	return { method: "POST", endpoint: "/messages/publication", body };
+	return { operation: "publishMessage", body } satisfies OperationRequest;
 }
 
 export async function publishMessage(
@@ -64,6 +69,52 @@ export async function publishMessage(
 				...(input.timeToLive !== undefined && {
 					timeToLive: input.timeToLive,
 				}),
+			}),
+		ctx,
+	);
+}
+
+export interface CorrelateMessageInput {
+	name: string;
+	/** Default: an empty correlation key. */
+	correlationKey?: string;
+	variables?: Record<string, unknown>;
+}
+
+/** The request `correlateMessage` sends. */
+export function correlateMessageRequest(
+	input: CorrelateMessageInput,
+	tenantId: string | undefined,
+) {
+	const body: Record<string, unknown> = {
+		name: input.name,
+		tenantId,
+		correlationKey: input.correlationKey || "",
+	};
+	if (input.variables !== undefined) body.variables = input.variables;
+	return { operation: "correlateMessage", body } satisfies OperationRequest;
+}
+
+/**
+ * Correlate a message to a waiting subscription. Unlike publish, the message
+ * is not buffered: with no matching subscription the call fails with
+ * `not-found`.
+ */
+export async function correlateMessage(
+	input: CorrelateMessageInput & ClusterInput,
+	ctx: C8ctlContext = {},
+): Promise<CorrelatedMessage> {
+	const { client, defaultTenantId } = connect(input.target, ctx);
+	const tenantId = input.tenantId ?? defaultTenantId;
+	return callCluster(
+		() =>
+			client.correlateMessage({
+				name: input.name,
+				...(tenantId !== undefined && {
+					tenantId: brandInput("tenantId", tenantId, TenantId.assumeExists),
+				}),
+				correlationKey: input.correlationKey || "",
+				...(input.variables !== undefined && { variables: input.variables }),
 			}),
 		ctx,
 	);

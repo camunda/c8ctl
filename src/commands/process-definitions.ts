@@ -167,8 +167,7 @@ export const suspendProcessDefinitionCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "suspend process-definition",
-			method: "POST",
-			endpoint: "/process-definitions/suspension",
+			operation: "suspendProcessDefinitions",
 			profile,
 			body,
 		});
@@ -199,8 +198,7 @@ export const resumeProcessDefinitionCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "resume process-definition",
-			method: "POST",
-			endpoint: "/process-definitions/resumption",
+			operation: "resumeProcessDefinitions",
 			profile,
 			body,
 		});

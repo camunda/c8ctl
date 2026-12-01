@@ -3,7 +3,11 @@
  */
 
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
-import type { C8ctlContext, ClusterInput } from "../core/index.ts";
+import type {
+	C8ctlContext,
+	ClusterInput,
+	OperationRequest,
+} from "../core/index.ts";
 import {
 	C8ctlError,
 	callCluster,
@@ -55,7 +59,10 @@ export function listUserTasksRequest(
 			parsed.to,
 		);
 	}
-	return { method: "POST", endpoint: "/user-tasks/search", body: { filter } };
+	return {
+		operation: "searchUserTasks",
+		body: { filter },
+	} satisfies OperationRequest;
 }
 
 export async function listUserTasks(
@@ -89,12 +96,12 @@ export interface CompleteUserTaskInput {
 /** The request `completeUserTask` sends. */
 export function completeUserTaskRequest(input: CompleteUserTaskInput) {
 	return {
-		method: "POST",
-		endpoint: `/user-tasks/${input.userTaskKey}/completion`,
+		operation: "completeUserTask",
+		pathParams: { userTaskKey: input.userTaskKey },
 		body: {
 			...(input.variables !== undefined && { variables: input.variables }),
 		},
-	};
+	} satisfies OperationRequest;
 }
 
 export async function completeUserTask(

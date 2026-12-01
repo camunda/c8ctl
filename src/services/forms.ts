@@ -8,7 +8,11 @@ import {
 	ProcessDefinitionKey,
 	UserTaskKey,
 } from "@camunda8/orchestration-cluster-api";
-import type { C8ctlContext, ClusterInput } from "../core/index.ts";
+import type {
+	C8ctlContext,
+	ClusterInput,
+	OperationRequest,
+} from "../core/index.ts";
 import {
 	brandInput,
 	callCluster,
@@ -51,7 +55,10 @@ export interface UserTaskFormInput {
 }
 
 export function getUserTaskFormRequest(input: UserTaskFormInput) {
-	return { method: "GET", endpoint: `/user-tasks/${input.userTaskKey}/form` };
+	return {
+		operation: "getUserTaskForm",
+		pathParams: { userTaskKey: input.userTaskKey },
+	} satisfies OperationRequest;
 }
 
 /** The form of a user task; `null` if it has none. */
@@ -85,9 +92,9 @@ export function getProcessDefinitionFormRequest(
 	input: ProcessDefinitionFormInput,
 ) {
 	return {
-		method: "GET",
-		endpoint: `/process-definitions/${input.processDefinitionKey}/form`,
-	};
+		operation: "getStartProcessForm",
+		pathParams: { processDefinitionKey: input.processDefinitionKey },
+	} satisfies OperationRequest;
 }
 
 /** The start form of a process definition; `null` if it has none. */

@@ -9,7 +9,11 @@ import {
 	type PermissionTypeEnum,
 	type ResourceTypeEnum,
 } from "@camunda8/orchestration-cluster-api";
-import type { C8ctlContext, ClusterInput } from "../core/index.ts";
+import type {
+	C8ctlContext,
+	ClusterInput,
+	OperationRequest,
+} from "../core/index.ts";
 import {
 	brandInput,
 	callCluster,
@@ -28,7 +32,10 @@ export interface ListAuthorizationsInput {
 }
 
 export function listAuthorizationsRequest() {
-	return { method: "POST", endpoint: "/authorizations/search", body: {} };
+	return {
+		operation: "searchAuthorizations",
+		body: {},
+	} satisfies OperationRequest;
 }
 
 export async function listAuthorizations(
@@ -66,10 +73,9 @@ export function searchAuthorizationsRequest(input: SearchAuthorizationsInput) {
 	if (input.resourceType) filter.resourceType = input.resourceType;
 	if (input.resourceId) filter.resourceIds = [input.resourceId];
 	return {
-		method: "POST",
-		endpoint: "/authorizations/search",
+		operation: "searchAuthorizations",
 		body: searchBodyOf(filter),
-	};
+	} satisfies OperationRequest;
 }
 
 export async function searchAuthorizations(
@@ -98,9 +104,9 @@ export interface AuthorizationKeyInput {
 
 export function getAuthorizationRequest(input: AuthorizationKeyInput) {
 	return {
-		method: "GET",
-		endpoint: `/authorizations/${input.authorizationKey}`,
-	};
+		operation: "getAuthorization",
+		pathParams: { authorizationKey: input.authorizationKey },
+	} satisfies OperationRequest;
 }
 
 export async function getAuthorization(
@@ -133,8 +139,7 @@ export interface CreateAuthorizationInput {
 
 export function createAuthorizationRequest(input: CreateAuthorizationInput) {
 	return {
-		method: "POST",
-		endpoint: "/authorizations",
+		operation: "createAuthorization",
 		body: {
 			ownerId: input.ownerId,
 			ownerType: input.ownerType,
@@ -142,7 +147,7 @@ export function createAuthorizationRequest(input: CreateAuthorizationInput) {
 			resourceId: input.resourceId,
 			permissionTypes: input.permissionTypes,
 		},
-	};
+	} satisfies OperationRequest;
 }
 
 export async function createAuthorization(
@@ -156,10 +161,10 @@ export async function createAuthorization(
 
 export function deleteAuthorizationRequest(input: AuthorizationKeyInput) {
 	return {
-		method: "DELETE",
-		endpoint: `/authorizations/${encodeURIComponent(String(input.authorizationKey))}`,
+		operation: "deleteAuthorization",
+		pathParams: { authorizationKey: input.authorizationKey },
 		body: null,
-	};
+	} satisfies OperationRequest;
 }
 
 export async function deleteAuthorization(

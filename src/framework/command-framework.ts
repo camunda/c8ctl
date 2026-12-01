@@ -14,17 +14,19 @@
  */
 
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
-import type { C8ctlContext, ClusterInput, Target } from "../core/index.ts";
 import {
 	buildOperationUrl,
 	type OperationId,
 	operations,
-	type PathParamsOf,
 } from "@camunda8/orchestration-cluster-api/operations";
+import type { C8ctlContext, ClusterInput, Target } from "../core/index.ts";
 import {
 	getLogger,
 	handleCommandError,
 	type Logger,
+	type OperationQuery,
+	type OperationRequest,
+	type OperationRequests,
 	restAddressExactForProfile,
 	restBaseUrlForProfile,
 	type SortOrder,
@@ -609,13 +611,7 @@ function renderResult(result: CommandResult, ctx: CommandContext): void {
 // ─── dryRun ──────────────────────────────────────────────────────────────────
 
 /** Query-string values a previewed request may carry. */
-export type DryRunQuery = Readonly<Record<string, string | number | boolean>>;
-
-type PathParamsArg<Op extends OperationId> = [keyof PathParamsOf<Op>] extends [
-	never,
-]
-	? { readonly pathParams?: undefined }
-	: { readonly pathParams: PathParamsOf<Op> };
+export type DryRunQuery = OperationQuery;
 
 /**
  * One request a command would send, named by the SDK operation it calls.
@@ -625,19 +621,13 @@ type PathParamsArg<Op extends OperationId> = [keyof PathParamsOf<Op>] extends [
  * when the operation's path has placeholders.
  */
 export type DryRunRequest<Op extends OperationId = OperationId> =
-	Op extends OperationId
-		? {
-				readonly operation: Op;
-				readonly query?: DryRunQuery;
-				readonly body?: unknown;
-			} & PathParamsArg<Op>
-		: never;
+	OperationRequest<Op>;
 
 /** What a command passes to `ctx.dryRun()`: one request, or several in order. */
 export type DryRunOptions = {
 	readonly command: string;
 	readonly profile?: string;
-} & (DryRunRequest | { readonly requests: readonly DryRunRequest[] });
+} & OperationRequests;
 
 /** A previewed request as printed: method, full URL and optional body. */
 export interface DryRunRequestPreview {
@@ -728,13 +718,6 @@ export function createDryRun(isDryRun: boolean): DryRunFn {
 
 // ─── defineServiceCommand ──────────────────────────────────────────────────
 
-/** The request a command shows for `--dry-run`. */
-export interface DryRunRequest {
-	method: string;
-	endpoint: string;
-	body?: unknown;
-}
-
 /** Context fields a command's flags may map to a service input. */
 export type CommandScope = Pick<
 	CommandContext,
@@ -770,7 +753,7 @@ export interface ServiceBinding<
 	/** What `--dry-run` shows instead of running the service. */
 	dryRun?: {
 		command: string;
-		request(input: Input, tenantId: string | undefined): DryRunRequest;
+		request(input: Input, tenantId: string | undefined): OperationRequests;
 	};
 	/** The service; the host adds the target and tenant. */
 	service(

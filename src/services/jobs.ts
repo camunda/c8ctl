@@ -6,7 +6,11 @@ import {
 	type CamundaClient,
 	TenantId,
 } from "@camunda8/orchestration-cluster-api";
-import type { C8ctlContext, ClusterInput } from "../core/index.ts";
+import type {
+	C8ctlContext,
+	ClusterInput,
+	OperationRequest,
+} from "../core/index.ts";
 import {
 	brandInput,
 	C8ctlError,
@@ -58,7 +62,10 @@ export function listJobsRequest(
 			parsed.to,
 		);
 	}
-	return { method: "POST", endpoint: "/jobs/search", body: { filter } };
+	return {
+		operation: "searchJobs",
+		body: { filter },
+	} satisfies OperationRequest;
 }
 
 export async function listJobs(
@@ -126,8 +133,7 @@ export function activateJobsRequest(
 	}
 	const fetchVariable = input.fetchVariable;
 	return {
-		method: "POST",
-		endpoint: "/jobs/activation",
+		operation: "activateJobs",
 		body: {
 			type: input.type,
 			...(tenantId !== undefined && { tenantIds: [tenantId] }),
@@ -136,7 +142,7 @@ export function activateJobsRequest(
 			worker: input.worker || "c8ctl",
 			...(fetchVariable && { fetchVariable }),
 		},
-	};
+	} satisfies OperationRequest;
 }
 
 export async function activateJobs(
@@ -172,12 +178,12 @@ export interface CompleteJobInput {
 /** The request `completeJob` sends. */
 export function completeJobRequest(input: CompleteJobInput) {
 	return {
-		method: "POST",
-		endpoint: `/jobs/${input.jobKey}/completion`,
+		operation: "completeJob",
+		pathParams: { jobKey: input.jobKey },
 		body: {
 			...(input.variables !== undefined && { variables: input.variables }),
 		},
-	};
+	} satisfies OperationRequest;
 }
 
 export async function completeJob(
@@ -210,13 +216,13 @@ export function failJobRequest(input: FailJobInput) {
 		throw invalid("retries", "--retries must be a non-negative integer");
 	}
 	return {
-		method: "POST",
-		endpoint: `/jobs/${input.jobKey}/failure`,
+		operation: "failJob",
+		pathParams: { jobKey: input.jobKey },
 		body: {
 			retries,
 			errorMessage: input.errorMessage || "Job failed via c8ctl",
 		},
-	};
+	} satisfies OperationRequest;
 }
 
 export async function failJob(
@@ -274,13 +280,13 @@ export function updateJobRequest(input: UpdateJobInput) {
 	if (retries !== undefined) changeset.retries = retries;
 	if (timeout !== undefined) changeset.timeout = timeout;
 	return {
-		method: "PATCH",
-		endpoint: `/jobs/${input.jobKey}`,
+		operation: "updateJob",
+		pathParams: { jobKey: input.jobKey },
 		body: {
 			changeset,
 			...(operationReference !== undefined && { operationReference }),
 		},
-	};
+	} satisfies OperationRequest;
 }
 
 export async function updateJob(

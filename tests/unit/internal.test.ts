@@ -341,6 +341,7 @@ describe("@camunda8/cli/internal", () => {
 			"cancelProcessInstance",
 			"completeJob",
 			"completeUserTask",
+			"correlateMessage",
 			"createAuthorization",
 			"createGroup",
 			"createMappingRule",

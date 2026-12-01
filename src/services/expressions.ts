@@ -9,7 +9,11 @@ import {
 	type ExpressionEvaluationResult,
 	TenantId,
 } from "@camunda8/orchestration-cluster-api";
-import type { C8ctlContext, ClusterInput } from "../core/index.ts";
+import type {
+	C8ctlContext,
+	ClusterInput,
+	OperationRequest,
+} from "../core/index.ts";
 import {
 	C8ctlError,
 	callCluster,
@@ -41,14 +45,13 @@ export function evaluateExpressionRequest(
 	tenantId: string | undefined,
 ) {
 	return {
-		method: "POST",
-		endpoint: "/expression/evaluation",
+		operation: "evaluateExpression",
 		body: {
 			expression: normalizeExpression(input.expression),
 			...(input.variables !== undefined ? { variables: input.variables } : {}),
 			...(tenantId ? { tenantId: TenantId.assumeExists(tenantId) } : {}),
 		},
-	};
+	} satisfies OperationRequest;
 }
 
 /**

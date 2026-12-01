@@ -6,7 +6,11 @@ import {
 	type CamundaClient,
 	TenantId,
 } from "@camunda8/orchestration-cluster-api";
-import type { C8ctlContext, ClusterInput } from "../core/index.ts";
+import type {
+	C8ctlContext,
+	ClusterInput,
+	OperationRequest,
+} from "../core/index.ts";
 import {
 	brandInput,
 	callCluster,
@@ -25,7 +29,7 @@ export interface ListTenantsInput {
 }
 
 export function listTenantsRequest() {
-	return { method: "POST", endpoint: "/tenants/search", body: {} };
+	return { operation: "searchTenants", body: {} } satisfies OperationRequest;
 }
 
 export async function listTenants(
@@ -63,10 +67,9 @@ export function searchTenantsRequest(input: SearchTenantsInput) {
 	if (input.tenant) filter.tenantId = input.tenant;
 	if (input.name) filter.name = input.name;
 	return {
-		method: "POST",
-		endpoint: "/tenants/search",
+		operation: "searchTenants",
 		body: searchBodyOf(filter),
-	};
+	} satisfies OperationRequest;
 }
 
 export async function searchTenants(
@@ -95,7 +98,10 @@ export interface TenantIdInput {
 }
 
 export function getTenantRequest(input: TenantIdInput) {
-	return { method: "GET", endpoint: `/tenants/${input.tenant}` };
+	return {
+		operation: "getTenant",
+		pathParams: { tenantId: input.tenant },
+	} satisfies OperationRequest;
 }
 
 export async function getTenant(
@@ -120,10 +126,9 @@ export function createTenantRequest(input: CreateTenantInput) {
 	requireInput(input.tenant, "tenantId", "tenant");
 	requireInput(input.name, "name");
 	return {
-		method: "POST",
-		endpoint: "/tenants",
+		operation: "createTenant",
 		body: { tenantId: input.tenant, name: input.name },
-	};
+	} satisfies OperationRequest;
 }
 
 export async function createTenant(
@@ -139,10 +144,10 @@ export async function createTenant(
 
 export function deleteTenantRequest(input: TenantIdInput) {
 	return {
-		method: "DELETE",
-		endpoint: `/tenants/${encodeURIComponent(String(input.tenant))}`,
+		operation: "deleteTenant",
+		pathParams: { tenantId: input.tenant },
 		body: null,
-	};
+	} satisfies OperationRequest;
 }
 
 export async function deleteTenant(

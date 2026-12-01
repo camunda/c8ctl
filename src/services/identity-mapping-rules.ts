@@ -6,7 +6,11 @@ import {
 	type CamundaClient,
 	MappingRuleId,
 } from "@camunda8/orchestration-cluster-api";
-import type { C8ctlContext, ClusterInput } from "../core/index.ts";
+import type {
+	C8ctlContext,
+	ClusterInput,
+	OperationRequest,
+} from "../core/index.ts";
 import {
 	brandInput,
 	callCluster,
@@ -25,7 +29,10 @@ export interface ListMappingRulesInput {
 }
 
 export function listMappingRulesRequest() {
-	return { method: "POST", endpoint: "/mapping-rules/search", body: {} };
+	return {
+		operation: "searchMappingRule",
+		body: {},
+	} satisfies OperationRequest;
 }
 
 export async function listMappingRules(
@@ -63,10 +70,9 @@ export function searchMappingRulesRequest(input: SearchMappingRulesInput) {
 	if (input.claimName) filter.claimName = input.claimName;
 	if (input.claimValue) filter.claimValue = input.claimValue;
 	return {
-		method: "POST",
-		endpoint: "/mapping-rules/search",
+		operation: "searchMappingRule",
 		body: searchBodyOf(filter),
-	};
+	} satisfies OperationRequest;
 }
 
 export async function searchMappingRules(
@@ -95,9 +101,9 @@ export interface MappingRuleIdInput {
 
 export function getMappingRuleRequest(input: MappingRuleIdInput) {
 	return {
-		method: "GET",
-		endpoint: `/mapping-rules/${input.mappingRuleId}`,
-	};
+		operation: "getMappingRule",
+		pathParams: { mappingRuleId: input.mappingRuleId },
+	} satisfies OperationRequest;
 }
 
 export async function getMappingRule(
@@ -133,15 +139,14 @@ export function createMappingRuleRequest(input: CreateMappingRuleInput) {
 	requireInput(input.claimName, "claimName");
 	requireInput(input.claimValue, "claimValue");
 	return {
-		method: "POST",
-		endpoint: "/mapping-rules",
+		operation: "createMappingRule",
 		body: {
 			mappingRuleId: input.mappingRuleId,
 			name: input.name,
 			claimName: input.claimName,
 			claimValue: input.claimValue,
 		},
-	};
+	} satisfies OperationRequest;
 }
 
 export async function createMappingRule(
@@ -164,10 +169,10 @@ export async function createMappingRule(
 
 export function deleteMappingRuleRequest(input: MappingRuleIdInput) {
 	return {
-		method: "DELETE",
-		endpoint: `/mapping-rules/${encodeURIComponent(input.mappingRuleId)}`,
+		operation: "deleteMappingRule",
+		pathParams: { mappingRuleId: input.mappingRuleId },
 		body: null,
-	};
+	} satisfies OperationRequest;
 }
 
 export async function deleteMappingRule(

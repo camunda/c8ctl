@@ -14,6 +14,7 @@ export * from "./errors.ts";
 export * from "./input.ts";
 export * from "./logger.ts";
 export * from "./node-version.ts";
+export * from "./operation-request.ts";
 export * from "./runtime.ts";
 export * from "./target.ts";
 export * from "./update-check.ts";

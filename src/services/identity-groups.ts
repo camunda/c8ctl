@@ -6,7 +6,11 @@ import {
 	type CamundaClient,
 	GroupId,
 } from "@camunda8/orchestration-cluster-api";
-import type { C8ctlContext, ClusterInput } from "../core/index.ts";
+import type {
+	C8ctlContext,
+	ClusterInput,
+	OperationRequest,
+} from "../core/index.ts";
 import {
 	brandInput,
 	callCluster,
@@ -26,7 +30,7 @@ export interface ListGroupsInput {
 }
 
 export function listGroupsRequest() {
-	return { method: "POST", endpoint: "/groups/search", body: {} };
+	return { operation: "searchGroups", body: {} } satisfies OperationRequest;
 }
 
 export async function listGroups(
@@ -61,10 +65,9 @@ export function searchGroupsRequest(input: SearchGroupsInput) {
 	if (input.groupId) filter.groupId = toStringFilter(String(input.groupId));
 	if (input.name) filter.name = input.name;
 	return {
-		method: "POST",
-		endpoint: "/groups/search",
+		operation: "searchGroups",
 		body: searchBodyOf(filter),
-	};
+	} satisfies OperationRequest;
 }
 
 export async function searchGroups(
@@ -92,7 +95,10 @@ export interface GroupIdInput {
 }
 
 export function getGroupRequest(input: GroupIdInput) {
-	return { method: "GET", endpoint: `/groups/${input.groupId}` };
+	return {
+		operation: "getGroup",
+		pathParams: { groupId: input.groupId },
+	} satisfies OperationRequest;
 }
 
 export async function getGroup(
@@ -116,10 +122,9 @@ export function createGroupRequest(input: CreateGroupInput) {
 	requireInput(input.groupId, "groupId");
 	requireInput(input.name, "name");
 	return {
-		method: "POST",
-		endpoint: "/groups",
+		operation: "createGroup",
 		body: { groupId: input.groupId, name: input.name },
-	};
+	} satisfies OperationRequest;
 }
 
 export async function createGroup(
@@ -135,10 +140,10 @@ export async function createGroup(
 
 export function deleteGroupRequest(input: GroupIdInput) {
 	return {
-		method: "DELETE",
-		endpoint: `/groups/${encodeURIComponent(String(input.groupId))}`,
+		operation: "deleteGroup",
+		pathParams: { groupId: input.groupId },
 		body: null,
-	};
+	} satisfies OperationRequest;
 }
 
 export async function deleteGroup(

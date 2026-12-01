@@ -3,7 +3,11 @@
  */
 
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
-import type { C8ctlContext, ClusterInput } from "../core/index.ts";
+import type {
+	C8ctlContext,
+	ClusterInput,
+	OperationRequest,
+} from "../core/index.ts";
 import { callCluster, connect, fetchAllPages } from "../core/index.ts";
 
 type ProcessDefinition = Awaited<
@@ -22,10 +26,9 @@ export function listProcessDefinitionsRequest(
 ) {
 	const filter: Record<string, unknown> = { tenantId };
 	return {
-		method: "POST",
-		endpoint: "/process-definitions/search",
+		operation: "searchProcessDefinitions",
 		body: { filter },
-	};
+	} satisfies OperationRequest;
 }
 
 export async function listProcessDefinitions(
@@ -57,9 +60,9 @@ export interface ProcessDefinitionKeyInput {
 
 export function getProcessDefinitionRequest(input: ProcessDefinitionKeyInput) {
 	return {
-		method: "GET",
-		endpoint: `/process-definitions/${input.processDefinitionKey}`,
-	};
+		operation: "getProcessDefinition",
+		pathParams: { processDefinitionKey: input.processDefinitionKey },
+	} satisfies OperationRequest;
 }
 
 export async function getProcessDefinition(
@@ -81,9 +84,9 @@ export function getProcessDefinitionXmlRequest(
 	input: ProcessDefinitionKeyInput,
 ) {
 	return {
-		method: "GET",
-		endpoint: `/process-definitions/${input.processDefinitionKey}/xml`,
-	};
+		operation: "getProcessDefinitionXml",
+		pathParams: { processDefinitionKey: input.processDefinitionKey },
+	} satisfies OperationRequest;
 }
 
 /** The BPMN XML of a process definition. */

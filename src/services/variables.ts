@@ -2,7 +2,11 @@
  * Variable services: set.
  */
 
-import type { C8ctlContext, ClusterInput } from "../core/index.ts";
+import type {
+	C8ctlContext,
+	ClusterInput,
+	OperationRequest,
+} from "../core/index.ts";
 import { callCluster, connect } from "../core/index.ts";
 
 export interface SetVariableInput {
@@ -16,13 +20,13 @@ export interface SetVariableInput {
 /** The request `setVariable` sends. */
 export function setVariableRequest(input: SetVariableInput) {
 	return {
-		method: "PUT",
-		endpoint: `/element-instances/${input.elementInstanceKey}/variables`,
+		operation: "createElementInstanceVariables",
+		pathParams: { elementInstanceKey: input.elementInstanceKey },
 		body: {
 			variables: input.variables,
 			...(input.local === true && { local: true }),
 		},
-	};
+	} satisfies OperationRequest;
 }
 
 export async function setVariable(
