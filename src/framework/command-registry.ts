@@ -1654,7 +1654,8 @@ export const COMMAND_REGISTRY = {
 
 	correlate: {
 		description: "Correlate message",
-		helpDescription: "Correlate a message to a specific process instance",
+		helpDescription:
+			"Correlate a message synchronously to a waiting process instance (fails if no subscription matches; use publish to buffer)",
 		hasDetailedHelp: true,
 		helpFooterLabel: "Show correlate command with all flags",
 		mutating: true,
@@ -1670,10 +1671,6 @@ export const COMMAND_REGISTRY = {
 				type: "string",
 				description:
 					"JSON variables (or @file.json / @- to read from file/stdin)",
-			},
-			timeToLive: {
-				type: "string",
-				description: "Time to live in milliseconds",
 			},
 		},
 		resourcePositionals: {

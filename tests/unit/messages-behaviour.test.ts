@@ -7,9 +7,103 @@
  */
 
 import assert from "node:assert";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	createServer,
+	type IncomingMessage,
+	type Server,
+	type ServerResponse,
+} from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
 import { c8, parseJson } from "../utils/cli.ts";
-import { asRecord, getUrl } from "../utils/guards.ts";
+import { asRecord, getUrl, isRecord } from "../utils/guards.ts";
+import { asyncSpawn } from "../utils/spawn.ts";
+
+const CLI = resolve(import.meta.dirname, "..", "..", "src", "index.ts");
+
+interface RecordedRequest {
+	method: string | undefined;
+	url: string | undefined;
+	body: unknown;
+}
+
+/**
+ * Start a mock Camunda REST server that records every request and answers
+ * with the given status and JSON body.
+ */
+async function startMockServer(
+	status: number,
+	responseBody: unknown,
+): Promise<{
+	url: string;
+	requests: RecordedRequest[];
+	close: () => Promise<void>;
+}> {
+	const requests: RecordedRequest[] = [];
+	const server: Server = createServer(
+		(req: IncomingMessage, res: ServerResponse) => {
+			let raw = "";
+			req.on("data", (chunk) => {
+				raw += chunk;
+			});
+			req.on("end", () => {
+				requests.push({
+					method: req.method,
+					url: req.url,
+					body: raw ? JSON.parse(raw) : undefined,
+				});
+				res.writeHead(status, {
+					"Content-Type":
+						status >= 400 ? "application/problem+json" : "application/json",
+				});
+				res.end(JSON.stringify(responseBody));
+			});
+		},
+	);
+	await new Promise<void>((done, reject) => {
+		server.once("error", reject);
+		server.listen(0, "127.0.0.1", () => done());
+	});
+	const addr = server.address();
+	if (!isRecord(addr) || typeof addr.port !== "number") {
+		throw new Error("mock server has no port");
+	}
+	return {
+		url: `http://127.0.0.1:${addr.port}/v2`,
+		requests,
+		close: () => new Promise<void>((done) => server.close(() => done())),
+	};
+}
+
+/** Spawn the CLI against a mock server in JSON output mode. */
+async function c8WithMockServer(
+	mockBaseUrl: string,
+	...args: string[]
+): ReturnType<typeof asyncSpawn> {
+	const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-messages-mock-"));
+	writeFileSync(
+		join(dataDir, "session.json"),
+		JSON.stringify({ outputMode: "json" }),
+	);
+	try {
+		return await asyncSpawn(
+			"node",
+			["--experimental-strip-types", CLI, ...args],
+			{
+				env: {
+					PATH: process.env.PATH,
+					CAMUNDA_BASE_URL: mockBaseUrl,
+					HOME: "/tmp/c8ctl-test-nonexistent-home",
+					C8CTL_DATA_DIR: dataDir,
+				},
+			},
+		);
+	} finally {
+		rmSync(dataDir, { recursive: true, force: true });
+	}
+}
 
 // ─── publish message ─────────────────────────────────────────────────────────
 
@@ -155,5 +249,102 @@ describe("CLI behavioural: correlate message", () => {
 			result.stderr.includes("--correlationKey is required"),
 			`stderr: ${result.stderr}`,
 		);
+	});
+
+	test("sends POST /messages/correlation and renders the correlated instance", async () => {
+		const mock = await startMockServer(200, {
+			tenantId: "<default>",
+			messageKey: "2251799813685300",
+			processInstanceKey: "2251799813685249",
+		});
+		try {
+			const result = await c8WithMockServer(
+				mock.url,
+				"correlate",
+				"msg",
+				"payment-received",
+				"--correlationKey",
+				"order-1",
+				"--variables",
+				'{"amount":5}',
+			);
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.strictEqual(mock.requests.length, 1);
+			const [req] = mock.requests;
+			assert.strictEqual(req.method, "POST");
+			assert.ok(
+				req.url?.endsWith("/messages/correlation"),
+				`expected correlation endpoint, got ${req.url}`,
+			);
+			const body = asRecord(req.body, "request body");
+			assert.strictEqual(body.name, "payment-received");
+			assert.strictEqual(body.correlationKey, "order-1");
+			assert.deepStrictEqual(body.variables, { amount: 5 });
+			assert.strictEqual(body.timeToLive, undefined);
+			assert.ok(
+				result.stdout.includes("2251799813685249"),
+				`expected processInstanceKey in stdout: ${result.stdout}`,
+			);
+			assert.ok(
+				result.stdout.includes("2251799813685300"),
+				`expected messageKey in stdout: ${result.stdout}`,
+			);
+		} finally {
+			await mock.close();
+		}
+	});
+
+	test("maps 404 (no subscription) to an actionable error", async () => {
+		const mock = await startMockServer(404, {
+			type: "about:blank",
+			title: "NOT_FOUND",
+			status: 404,
+			detail: "no subscription",
+		});
+		try {
+			const result = await c8WithMockServer(
+				mock.url,
+				"correlate",
+				"msg",
+				"payment-received",
+				"--correlationKey",
+				"order-1",
+			);
+			assert.strictEqual(result.status, 1, `stdout: ${result.stdout}`);
+			assert.ok(
+				result.stderr.includes("No process instance is waiting for message"),
+				`stderr: ${result.stderr}`,
+			);
+			assert.ok(
+				result.stderr.includes("c8ctl publish message"),
+				`stderr: ${result.stderr}`,
+			);
+			assert.ok(
+				result.stderr.includes("--timeToLive"),
+				`stderr: ${result.stderr}`,
+			);
+		} finally {
+			await mock.close();
+		}
+	});
+
+	test("--timeToLive is not a correlate flag and is not sent", async () => {
+		const result = await c8(
+			"correlate",
+			"msg",
+			"--dry-run",
+			"my-message",
+			"--correlationKey",
+			"k",
+			"--timeToLive",
+			"1000",
+		);
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		assert.ok(
+			result.stderr.includes("--timeToLive not recognized"),
+			`stderr: ${result.stderr}`,
+		);
+		const body = asRecord(parseJson(result).body, "dry-run body");
+		assert.strictEqual(body.timeToLive, undefined);
 	});
 });
