@@ -181,9 +181,9 @@ describe("CLI behavioural: publish message", () => {
 // ─── correlate message ───────────────────────────────────────────────────────
 
 describe("CLI behavioural: correlate message", () => {
-	// correlate sends the publish request (publishMessage), so its preview
-	// shows that request.
-	test("--dry-run emits POST to /messages/publication", async () => {
+	// correlate sends the correlation request (correlateMessage), so its
+	// preview shows that request.
+	test("--dry-run emits POST to /messages/correlation", async () => {
 		const result = await c8(
 			"correlate",
 			"message",
@@ -198,7 +198,7 @@ describe("CLI behavioural: correlate message", () => {
 
 		assert.strictEqual(out.dryRun, true);
 		assert.strictEqual(out.method, "POST");
-		assert.ok(getUrl(out).endsWith("/messages/publication"));
+		assert.ok(getUrl(out).endsWith("/messages/correlation"));
 
 		const body = asRecord(out.body, "dry-run body");
 		assert.strictEqual(body.name, "my-message");
@@ -314,7 +314,7 @@ describe("CLI behavioural: correlate message", () => {
 			);
 			assert.strictEqual(result.status, 1, `stdout: ${result.stdout}`);
 			assert.ok(
-				result.stderr.includes("No process instance is waiting for message"),
+				result.stderr.includes("No matching subscription for message"),
 				`stderr: ${result.stderr}`,
 			);
 			assert.ok(
