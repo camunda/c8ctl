@@ -12,6 +12,7 @@
  */
 
 import assert from "node:assert";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -283,6 +284,51 @@ describe("cluster-api default tenant", () => {
 	});
 });
 
+describe("cluster-api session tenant", () => {
+	let dataDir = "";
+	before(() => {
+		dataDir = mkdtempSync(join(tmpdir(), "c8ctl-cluster-api-tenant-"));
+	});
+	after(() => rmSync(dataDir, { recursive: true, force: true }));
+
+	test("the session tenant wins over the environment default", async () => {
+		const tenantEnv = {
+			CAMUNDA_DEFAULT_TENANT_ID: "tenant-a",
+			C8CTL_DATA_DIR: dataDir,
+		};
+		const use = await c8WithEnv(
+			{ ...env(), ...tenantEnv },
+			"use",
+			"tenant",
+			"tenant-b",
+		);
+		assert.strictEqual(use.status, 0, `use stderr: ${use.stderr}`);
+		const signal = await previewAndSend(
+			["signal", "broadcast", "--body", '{"signalName":"alert"}'],
+			tenantEnv,
+		);
+		assert.deepStrictEqual(signal.preview.body, {
+			signalName: "alert",
+			tenantId: "tenant-b",
+		});
+		const jobs = await previewAndSend(
+			[
+				"jobs",
+				"activate",
+				"--body",
+				'{"type":"t","timeout":1000,"maxJobsToActivate":1}',
+			],
+			tenantEnv,
+		);
+		assert.deepStrictEqual(jobs.preview.body, {
+			type: "t",
+			timeout: 1000,
+			maxJobsToActivate: 1,
+			tenantIds: ["tenant-b"],
+		});
+	});
+});
+
 describe("cluster-api file uploads", () => {
 	let dir = "";
 	before(() => {
@@ -509,5 +555,52 @@ describe("cluster-api completion", () => {
 		assert.strictEqual(result.status, 0);
 		assert.match(result.stdout, /cluster-api/);
 		assert.match(result.stdout, /process-instance-call-hierarchy/);
+	});
+
+	test("bash completes the operation after a resource", async (t) => {
+		if (process.platform === "win32") {
+			t.skip("bash completion is not run on native Windows");
+			return;
+		}
+		const script = await c8("completion", "bash");
+		assert.strictEqual(script.status, 0);
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-cluster-api-bash-"));
+		try {
+			const file = join(dir, "c8ctl.bash");
+			writeFileSync(file, script.stdout);
+			const complete = (words: string[]) =>
+				execFileSync(
+					"bash",
+					[
+						"-c",
+						`source "$1"; shift; COMP_WORDS=("$@"); COMP_CWORD=$(( $# - 1 )); _c8ctl_completions; echo "\${COMPREPLY[*]}"`,
+						"bash",
+						file,
+						...words,
+					],
+					{ encoding: "utf8" },
+				).trim();
+			assert.strictEqual(
+				complete(["c8ctl", "cluster-api", "process-instance", "g"]),
+				"get",
+			);
+			const all = complete(["c8ctl", "cluster-api", "process-instance", ""]);
+			assert.ok(all.split(" ").includes("cancel"), all);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("zsh and fish complete the operation after a resource", async () => {
+		const zsh = await c8("completion", "zsh");
+		assert.match(
+			zsh.stdout,
+			/cluster-api:process-instance\) compadd -- [^\n]*\bget\b/,
+		);
+		const fish = await c8("completion", "fish");
+		assert.match(
+			fish.stdout,
+			/__fish_seen_subcommand_from cluster-api; [^\n]*= process-instance' -a '[^']*\bget\b/,
+		);
 	});
 });

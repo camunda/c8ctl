@@ -25,6 +25,7 @@ import {
 } from "@camunda8/orchestration-cluster-api";
 import {
 	clusterApiCommands,
+	clusterApiOperationWords,
 	clusterApiQueryFlags,
 	clusterApiResources,
 } from "../utils/index.ts";
@@ -152,6 +153,11 @@ export interface CommandDef {
 	 * for verbs whose resource words are not a resource noun (e.g. `cluster-api`).
 	 */
 	errorsNameResource?: boolean;
+	/**
+	 * Shell-completion words offered after a resource word, by resource
+	 * (e.g. the operation words of `cluster-api process-instance`).
+	 */
+	resourceWords?: Readonly<Record<string, readonly string[]>>;
 	/**
 	 * When true, `c8ctl help <verb>` is listed in the footer of main help.
 	 * Derived: true for any verb with a showCommandHelp handler.
@@ -2265,6 +2271,7 @@ export const COMMAND_REGISTRY = {
 			},
 		],
 		resources: clusterApiResources(),
+		resourceWords: clusterApiOperationWords(),
 		flags: CLUSTER_API_FLAGS,
 		helpNotes: [
 			"Run 'c8ctl cluster-api --help' for every generated command,",

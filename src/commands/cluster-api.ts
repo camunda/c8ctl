@@ -269,7 +269,8 @@ export const clusterApiCommand = defineCommand(
 		const input = withTenantDefault(
 			command,
 			clusterApiInput({ command, args: match.args, values: flags }),
-			ctx.client.getConfig().defaultTenantId,
+			// Session tenant, then profile, then environment.
+			ctx.tenantId ?? ctx.client.getConfig().defaultTenantId,
 		);
 		if (ctx.isDryRun) {
 			if (!isOperationId(command.clientMethod)) {

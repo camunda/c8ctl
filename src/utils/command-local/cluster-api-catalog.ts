@@ -171,6 +171,25 @@ export function clusterApiResources(): string[] {
 		.sort();
 }
 
+/**
+ * The operation words that follow each resource word, over every command
+ * path and alias path (e.g. `process-instance` → `get`, `search`, …).
+ */
+export function clusterApiOperationWords(): Record<string, string[]> {
+	const words = new Map<string, Set<string>>();
+	for (const c of CATALOG.commands) {
+		for (const [resource, operation] of [c.command, ...c.aliases]) {
+			if (!resource || !operation) continue;
+			const set = words.get(resource) ?? new Set<string>();
+			set.add(operation);
+			words.set(resource, set);
+		}
+	}
+	return Object.fromEntries(
+		[...words].map(([resource, set]) => [resource, [...set].sort()]),
+	);
+}
+
 /** Every distinct query flag across all commands, by flag name. */
 export function clusterApiQueryFlags(): ReadonlyMap<string, string[]> {
 	const flags = new Map<string, string[]>();
