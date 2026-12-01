@@ -936,7 +936,7 @@ function clusterApiDocsNotes(): string[] {
 		"|---------|-----------|---------|",
 		...clusterApiCommands().map(
 			(c) =>
-				`| \`c8ctl cluster-api ${[...c.command, ...c.positionals.map((p) => `<${p}>`)].join(" ")}\` | \`${c.operationId}\` | ${c.summary.replace(/\|/g, "\\|")} |`,
+				`| \`c8ctl cluster-api ${[...c.command, ...c.positionals.map((p) => `<${p}>`)].join(" ")}\` | \`${c.operationId}\` | ${c.summary.replace(/[\\|]/g, "\\$&")} |`,
 		),
 		"",
 	];
