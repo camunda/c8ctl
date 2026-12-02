@@ -7,6 +7,7 @@ import {
 	existsSync,
 	type FSWatcher,
 	lstatSync,
+	readdirSync,
 	realpathSync,
 	statSync,
 	watch,
@@ -21,6 +22,7 @@ import {
 	DEPLOY_COOLDOWN,
 	DEPLOY_RESOURCES_FIELD,
 	DEPLOYABLE_EXTENSIONS,
+	type DeployPathPlan,
 	DeployResourcesError,
 	deployResourcesStateOf,
 	isIgnored,
@@ -499,12 +501,11 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		};
 	};
 
-	/** Extension mode: redeploy a path whose watch was down. */
-	const reconcileAfterRecovery = async (target: string): Promise<void> => {
-		if (shuttingDown) return;
-		logger.info(
-			`\n🔄 Redeploying ${target} to catch changes missed while not watching`,
-		);
+	/** Deploy one batch on behalf of a recovered watch. */
+	const deployForRecovery = async (
+		target: string,
+		extra: { plan?: DeployPathPlan[]; ignoreBaseDir?: string },
+	): Promise<void> => {
 		recentlyDeployed.set(target, Date.now());
 		const ac = new AbortController();
 		inflightDeploys.add(ac);
@@ -517,16 +518,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				verbose: ctx.verbose,
 				loadDeployAlways: serverSupportsExtensions,
 				extensionList: effectiveExtensions,
-				// Without --project, keep the watched scope: a directory must
-				// not expand to its enclosing project root.
-				// and the invocation's .c8ignore (from the common parent of
-				// all watched paths) must keep applying.
-				...(projectMode
-					? {}
-					: {
-							plan: [{ kind: "scan" as const, path: target }],
-							ignoreBaseDir,
-						}),
+				...extra,
 			});
 		} catch (error) {
 			if (ac.signal.aborted) return;
@@ -537,6 +529,61 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		} finally {
 			inflightDeploys.delete(ac);
 		}
+	};
+
+	/**
+	 * Extension mode: redeploy a path whose watch was down. In project mode
+	 * that is the project (as for any change). Otherwise every watched file
+	 * is deployed on its own, exactly as a change event would deploy it, so
+	 * one bad or clashing file (same name or id in another directory) cannot
+	 * fail the others.
+	 */
+	const reconcileAfterRecovery = async (target: string): Promise<void> => {
+		if (shuttingDown) return;
+		logger.info(
+			`\n🔄 Redeploying ${target} to catch changes missed while not watching`,
+		);
+		if (projectMode) {
+			await deployForRecovery(target, {});
+			return;
+		}
+		for (const file of watchedFilesUnder(target)) {
+			if (shuttingDown) return;
+			await deployForRecovery(file, {
+				plan: [{ kind: "file", path: file, inDescriptorProject: false }],
+				ignoreBaseDir,
+			});
+		}
+	};
+
+	/** The files a change event under `target` would deploy, sorted. */
+	const watchedFilesUnder = (target: string): string[] => {
+		let entries: string[];
+		try {
+			entries = statSync(target).isDirectory()
+				? readdirSync(target, { recursive: true, encoding: "utf8" }).map(
+						(rel) => resolve(target, rel),
+					)
+				: [target];
+		} catch (error) {
+			logger.error(
+				`Cannot list ${target}`,
+				normalizeToError(error, "Listing failed"),
+			);
+			return [];
+		}
+		return entries
+			.filter((file) => {
+				if (!effectiveExtensions.includes(extname(file))) return false;
+				if (basename(file) === CAMUNDA_PROJECT_FILE) return false;
+				if (ig && isIgnored(ig, file, ignoreBaseDir)) return false;
+				try {
+					return statSync(file).isFile();
+				} catch {
+					return false;
+				}
+			})
+			.sort();
 	};
 
 	// Watch each path

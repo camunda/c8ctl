@@ -548,6 +548,36 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		);
 	});
 
+	test("in extension mode, the redeploy after recovery deploys files with the same name from different directories", {
+		skip: recursiveWatchThrows,
+	}, async () => {
+		const root = join(tempDir, "same-names");
+		mkdirSync(join(root, "one"), { recursive: true });
+		mkdirSync(join(root, "two"), { recursive: true });
+		mkdirSync(join(root, "junk"));
+		writeFileSync(join(root, "one", "main.bpmn"), BPMN("one"));
+		writeFileSync(join(root, "two", "main.bpmn"), BPMN("two"));
+		symlinkSync("loop", join(root, "junk", "loop"));
+		watcher = startWatchProcess({
+			watchDir: root,
+			dataDir,
+			env: { CAMUNDA_BASE_URL: mock.baseUrl },
+		});
+		const w = watcher;
+		await waitForOutput(/Cannot watch [^\n]*loop/, w);
+		const baseline = mock.deployments.length;
+		unlinkSync(join(root, "junk", "loop"));
+		await waitForOutput(/Watching [^\n]* again/, w);
+		await waitUntil(
+			() =>
+				mock.deployments
+					.slice(baseline)
+					.filter((names) => names.includes("main.bpmn")).length >= 2,
+			w,
+		);
+		assert.doesNotMatch(w.getOutput(), /Failed to deploy/);
+	});
+
 	test("a camunda.json removed between the re-resolution and the redeploy never switches the project to the default scan", async () => {
 		const root = createProject(
 			join(tempDir, "racy"),
