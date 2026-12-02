@@ -943,7 +943,7 @@ const CLUSTER_API_FLAGS: Record<string, FlagDef> = {
 /** The generated cluster-api commands as a Markdown table for the docs page. */
 function clusterApiDocsNotes(): string[] {
 	return [
-		"Each command is generated from the SDK's spec metadata: path parameters are positionals, query parameters are flags, `--body` takes the request body as JSON (or `@file`), `--file` uploads a file to a multipart operation (repeatable), and output is JSON. The client's default tenant is filled in where the API takes one. `--dry-run` previews the request.",
+		"Each command is generated from the SDK's spec metadata: path parameters are positionals, query parameters are flags, `--body` takes the request body as JSON (or `@file`), `--file` uploads a file to a multipart operation (repeatable). JSON responses print as JSON; XML or text responses (such as `process-definition-xml get`) print raw, and binary responses (such as `document get`) are written as bytes to stdout, so redirect them to a file. The client's default tenant is filled in where the API takes one. `--dry-run` previews the request.",
 		"",
 		"**Generated commands:**",
 		"",

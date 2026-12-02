@@ -100,7 +100,7 @@ c8ctl cluster-api process-instance get <processInstanceKey>
 c8ctl cluster-api variables search --body '{"filter":{"name":"x"}}' --dry-run
 ```
 
-Path parameters are positionals, query parameters are flags, `--body` takes the JSON body (or `@file`). Output is always JSON. `--dry-run` shows the request.
+Path parameters are positionals, query parameters are flags, `--body` takes the JSON body (or `@file`). JSON responses print as JSON; operations that return XML or text (e.g. `process-definition-xml get`) print it raw, and binary responses (document downloads) are written as bytes to stdout, so redirect them to a file. `--dry-run` shows the request.
 
 ## MCP Proxy
 
