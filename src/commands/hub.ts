@@ -62,6 +62,10 @@ export const hubCommand = defineApiCommand("hub", {
 			hubClient().getConfig().restAddress,
 		);
 	},
-	send: (_ctx, command, input) =>
-		callHub(() => callClientMethod(hubClient(), command, [input]), {}),
+	send: (_ctx, command, input) => {
+		// Create the client outside callHub so a configuration error keeps
+		// its invalid-connection code instead of being reclassified.
+		const hub = hubClient();
+		return callHub(() => callClientMethod(hub, command, [input]), {});
+	},
 });
