@@ -29,9 +29,9 @@ export const clusterApiCatalog = createApiCatalog({
 	// The coverage test fails when the SDK adds a multipart operation that is
 	// missing here.
 	multipartFileFields: {
-		createDeployment: { name: "resources", multiple: true },
-		createDocument: { name: "file", multiple: false },
-		createDocuments: { name: "files", multiple: true },
+		createDeployment: [{ name: "resources", multiple: true, flag: "file" }],
+		createDocument: [{ name: "file", multiple: false, flag: "file" }],
+		createDocuments: [{ name: "files", multiple: true, flag: "file" }],
 	},
 });
 

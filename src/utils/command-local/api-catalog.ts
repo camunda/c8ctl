@@ -59,12 +59,22 @@ export interface ApiCatalogSource {
 	/** The spec metadata operations. */
 	readonly operations: readonly ApiSpecOperation[];
 	/**
-	 * The body field that carries the uploaded files of each multipart
-	 * operation, which `--file` fills.
+	 * The body fields that carry the uploaded files of each multipart
+	 * operation, and the flag that fills each.
 	 */
 	readonly multipartFileFields?: Readonly<
-		Record<string, { readonly name: string; readonly multiple: boolean }>
+		Record<string, readonly ApiFileField[]>
 	>;
+}
+
+/** A multipart body field filled with files from a flag. */
+export interface ApiFileField {
+	/** The body field (multipart part name). */
+	readonly name: string;
+	/** True when the field takes several files (the flag repeats). */
+	readonly multiple: boolean;
+	/** The flag that names the files, e.g. `file`. */
+	readonly flag: string;
 }
 
 /** A query parameter as a flag of a generated command. */
@@ -95,8 +105,8 @@ export interface ApiCommand {
 	readonly hasBody: boolean;
 	/** True when the body is multipart (files), which `--body` JSON cannot express. */
 	readonly multipart: boolean;
-	/** The multipart body field `--file` fills, and whether it takes several files. */
-	readonly fileField?: { readonly name: string; readonly multiple: boolean };
+	/** The multipart body fields, and the flag that fills each (empty when none). */
+	readonly fileFields: readonly ApiFileField[];
 	/**
 	 * The tenant field the client fills from its configured default tenant when
 	 * the body omits it (`tenantId`, or `tenantIds` for job/probe activation).
@@ -136,6 +146,8 @@ export interface ApiCatalog {
 	operationWords(): Record<string, string[]>;
 	/** Every distinct query flag across all commands, by flag name. */
 	queryFlags(): ReadonlyMap<string, string[]>;
+	/** Every distinct file flag across all commands, by flag name. */
+	fileFlags(): ReadonlyMap<string, string[]>;
 	/**
 	 * Find the command the words after the namespace name. Accepts the
 	 * command path, any alias path, and — for two-word commands — the
@@ -159,9 +171,9 @@ function toCommand(
 ): ApiCommand {
 	const added = op.vendorExtensions?.["x-added-in-version"];
 	const fields = source.multipartFileFields ?? {};
-	const fileField = Object.hasOwn(fields, op.operationId)
+	const fileFields = Object.hasOwn(fields, op.operationId)
 		? fields[op.operationId]
-		: undefined;
+		: [];
 	const tenantDefault = op.optionalTenantIdsInBody
 		? "tenantIds"
 		: op.optionalTenantIdInBody
@@ -184,7 +196,7 @@ function toCommand(
 		multipart: op.requestBodyContentTypes.some((t) =>
 			t.startsWith("multipart/"),
 		),
-		...(fileField && { fileField }),
+		fileFields,
 		...(tenantDefault && { tenantDefault }),
 		eventuallyConsistent: op.eventuallyConsistent,
 		method: op.method.toUpperCase(),
@@ -249,6 +261,15 @@ export function createApiCatalog(source: ApiCatalogSource): ApiCatalog {
 			for (const c of commands) {
 				for (const q of c.queryFlags) {
 					flags.set(q.flag, [...(flags.get(q.flag) ?? []), c.operationId]);
+				}
+			}
+			return flags;
+		},
+		fileFlags: () => {
+			const flags = new Map<string, string[]>();
+			for (const c of commands) {
+				for (const f of c.fileFields) {
+					flags.set(f.flag, [...(flags.get(f.flag) ?? []), c.operationId]);
 				}
 			}
 			return flags;

@@ -82,37 +82,67 @@ const CREDENTIALS_HINT =
 	"Check CAMUNDA_CLIENT_ID, CAMUNDA_CLIENT_SECRET, CAMUNDA_OAUTH_URL and CAMUNDA_HUB_TOKEN_AUDIENCE: Hub needs an API client token for this Hub (set the credentials, or CAMUNDA_AUTH_STRATEGY=OAUTH if it is NONE).";
 
 /**
+ * The HTTP status of a failed OAuth token request, or `undefined` when the
+ * token endpoint was not reached. The Hub SDK wraps a token failure as a
+ * `CamundaAuthError` with code `TOKEN_FETCH_FAILED` whose cause is either a
+ * plain `Error("HTTP <status>")` or the transport error.
+ */
+function tokenFetchFailure(
+	error: unknown,
+): { readonly status: number | undefined } | undefined {
+	if (!(error instanceof Error)) return undefined;
+	const code: unknown = Reflect.get(error, "code");
+	if (code !== "TOKEN_FETCH_FAILED") return undefined;
+	const cause: unknown = error.cause;
+	const match =
+		cause instanceof Error ? /^HTTP (\d{3})$/.exec(cause.message) : null;
+	return { status: match ? Number(match[1]) : undefined };
+}
+
+/**
  * A `C8ctlError` for a failed Hub request. A 401 or 403 names what is wrong
- * and what to do; no message ever contains a token.
+ * and what to do. Authentication errors carry no response detail, problem or
+ * cause: a response may echo the bearer token, and none of it may reach the
+ * output (text, JSON or `--verbose`).
  */
 export function classifyHubError(error: unknown): C8ctlError {
 	if (isC8ctlError(error)) return error;
+	const token = tokenFetchFailure(error);
+	if (token) {
+		const { status } = token;
+		if (status === 400 || status === 401 || status === 403) {
+			return new C8ctlError(
+				"unauthorized",
+				`The OAuth token endpoint rejected the API client credentials (HTTP ${status}). ${CREDENTIALS_HINT}`,
+			);
+		}
+		return new C8ctlError(
+			"connection-failed",
+			status === undefined
+				? "Cannot reach the OAuth token endpoint to authenticate with Hub. Check CAMUNDA_OAUTH_URL."
+				: `The OAuth token endpoint failed (HTTP ${status}). Check CAMUNDA_OAUTH_URL, then try again.`,
+		);
+	}
 	const classified = classifyClusterError(error);
-	const problem = problemOf(error);
-	const detail = problem?.detail ? ` (${problem.detail})` : "";
-	const options = {
-		cause: error,
-		...(problem ? { problem } : {}),
-	};
 	switch (classified.code) {
 		case "unauthorized":
 			return new C8ctlError(
 				"unauthorized",
-				`Hub rejected the request as unauthenticated (HTTP 401)${detail}. ${CREDENTIALS_HINT}`,
-				options,
+				`Hub rejected the request as unauthenticated (HTTP 401). ${CREDENTIALS_HINT}`,
 			);
 		case "forbidden":
 			return new C8ctlError(
 				"forbidden",
-				`Hub denied the request (HTTP 403)${detail}. The API client is authenticated but lacks the permission: grant it access to Hub (and to the workspace or project) in Console, then try again.`,
-				options,
+				"Hub denied the request (HTTP 403). The API client is authenticated but lacks the permission: grant it access to Hub (and to the workspace or project) in Console, then try again.",
 			);
-		case "connection-failed":
+		case "connection-failed": {
+			const problem = problemOf(error);
 			return new C8ctlError(
 				"connection-failed",
 				`Cannot reach Hub: ${classified.message}. Check CAMUNDA_HUB_ADDRESS.`,
-				options,
+				{ cause: error, ...(problem ? { problem } : {}) },
 			);
+		}
 		default:
 			return classified;
 	}

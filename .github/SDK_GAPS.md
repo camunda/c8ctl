@@ -14,6 +14,13 @@ When a new SDK limitation is discovered during development, add it here followin
 
 ## Open Gaps
 
+- [ ] **Hub SDK sends the request unauthenticated when the token request fails**
+  - **SDK:** `@camunda8/hub-api` **0.2.0**
+  - **Behavior:** The request interceptor swallows the `CamundaAuthError` (`TOKEN_FETCH_FAILED`) from a failed OAuth token request (rejected credentials, unreachable `CAMUNDA_OAUTH_URL`) and sends the Hub request without an `Authorization` header.
+  - **Affected:** `c8ctl hub` commands with OAuth client credentials.
+  - **Impact:** Rejected credentials surface as Hub's 401, which `classifyHubError` maps to the credentials hint; an unreachable token endpoint is not named. `classifyHubError` already maps a `TOKEN_FETCH_FAILED` error (401/403/400 to `unauthorized`, otherwise `connection-failed` naming `CAMUNDA_OAUTH_URL`) for when the SDK propagates it.
+  - **Remediation:** Reported upstream in [camunda/camunda-hub-api-js#11](https://github.com/camunda/camunda-hub-api-js/issues/11). Once fixed, add an end-to-end test for a token endpoint failure in `tests/unit/hub.test.ts`.
+
 - [ ] **Transitive `typed-env` package emits a bundler warning**
   - **SDK:** Installed `@camunda8/orchestration-cluster-api` **11.0.0-alpha.25**, depending on `typed-env` **2.0.0**.
   - **Behavior:** `typed-env/package.json` declares `"sideEffects": "false"` as a string. esbuild requires a boolean or array and emits a warning during plugin bundling.

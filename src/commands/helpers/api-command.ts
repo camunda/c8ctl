@@ -95,31 +95,40 @@ function fileList(value: unknown): string[] {
 		: [];
 }
 
-/** The `--file` uploads of a multipart command, as the SDK's `File` parts. */
+/**
+ * The file uploads of a multipart command, as the SDK's `File` parts: each
+ * body field is filled from its own flag (`--file`, or e.g. `--readme`).
+ */
 function fileParts(
+	catalog: ApiCatalog,
 	command: ApiCommand,
 	name: string,
-	paths: readonly string[],
+	values: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> {
-	const field = command.fileField;
-	if (!field) {
-		if (paths.length > 0)
-			throw invalid(`'${name}' does not take --file`, "file");
-		return {};
+	const accepted = new Set(command.fileFields.map((f) => f.flag));
+	for (const flag of catalog.fileFlags().keys()) {
+		if (!accepted.has(flag) && fileList(values[flag]).length > 0) {
+			throw invalid(`'${name}' does not take --${flag}`, flag);
+		}
 	}
-	if (paths.length === 0) {
-		throw invalid(`--file is required for '${name}'`, "file");
+	const parts: Record<string, unknown> = {};
+	for (const field of command.fileFields) {
+		const paths = fileList(values[field.flag]);
+		if (paths.length === 0) {
+			throw invalid(`--${field.flag} is required for '${name}'`, field.flag);
+		}
+		if (!field.multiple && paths.length > 1) {
+			throw invalid(`'${name}' takes exactly one --${field.flag}`, field.flag);
+		}
+		const files = paths.map(
+			(path) =>
+				new File([readUserFile(path, field.flag)], basename(path), {
+					type: "application/octet-stream",
+				}),
+		);
+		parts[field.name] = field.multiple ? files : files[0];
 	}
-	if (!field.multiple && paths.length > 1) {
-		throw invalid(`'${name}' takes exactly one --file`, "file");
-	}
-	const files = paths.map(
-		(path) =>
-			new File([readUserFile(path, "file")], basename(path), {
-				type: "application/octet-stream",
-			}),
-	);
-	return { [field.name]: field.multiple ? files : files[0] };
+	return parts;
 }
 
 /** A dry-run body with uploaded files shown by name and size. */
@@ -175,7 +184,7 @@ export function apiInput({
 		}
 		Object.assign(input, parseBody(values.body));
 	}
-	Object.assign(input, fileParts(command, name, fileList(values.file)));
+	Object.assign(input, fileParts(catalog, command, name, values));
 	command.positionals.forEach((param, i) => {
 		input[param] = args[i];
 	});

@@ -1021,6 +1021,17 @@ const HUB_FLAGS: Record<string, FlagDef> = {
 		rejectEmpty: true,
 	},
 	...Object.fromEntries(
+		[...hubApiCatalog.fileFlags()].map(([flag, operations]) => [
+			flag,
+			{
+				type: "string" as const,
+				multiple: true,
+				description: `File to upload, repeatable (multipart operations: ${operations.join(", ")})`,
+				rejectEmpty: true,
+			},
+		]),
+	),
+	...Object.fromEntries(
 		[...hubApiCatalog.queryFlags()].map(([flag, operations]) => [
 			flag,
 			{
@@ -1050,7 +1061,7 @@ function apiDocsTable(catalog: ApiCatalog): string[] {
 /** The generated hub commands as a Markdown table for the docs page. */
 function hubDocsNotes(): string[] {
 	return [
-		"Each command is generated from the `@camunda8/hub-api` SDK's spec metadata: path parameters are positionals, query parameters are flags, and `--body` takes the request body as JSON (or `@file`). Responses print as JSON. `--dry-run` previews the request.",
+		"Each command is generated from the `@camunda8/hub-api` SDK's spec metadata: path parameters are positionals, query parameters are flags, and `--body` takes the request body as JSON (or `@file`). A multipart operation takes its files from flags named after its parts: `catalog-assets ingest` takes repeatable `--readme` and `--template` (one file each, paired by the README frontmatter). Responses print as JSON. `--dry-run` previews the request.",
 		"",
 		"Hub is configured by the Hub SDK's environment variables: `CAMUNDA_HUB_ADDRESS` (the Hub address; `/api/v2` is appended unless `CAMUNDA_HUB_ADDRESS_EXACT=true`), and the API client credentials `CAMUNDA_CLIENT_ID`, `CAMUNDA_CLIENT_SECRET`, `CAMUNDA_OAUTH_URL` and `CAMUNDA_HUB_TOKEN_AUDIENCE`. A 401 means Hub did not accept the credentials; a 403 means the API client lacks access.",
 		"",

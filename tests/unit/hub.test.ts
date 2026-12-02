@@ -7,17 +7,24 @@
  *   `cli` block; no two commands share a path.
  * - Dry run: for every operation, the `--dry-run` preview is the request the
  *   SDK then sends to a capturing HTTP server (method, URL, body).
- * - Auth: a 401 or 403 says what is wrong and what to do, and never prints
- *   the token. A bearer-token provider replaces the configured credentials.
+ * - Auth: a 401 or 403 (from Hub or the token endpoint) says what is wrong
+ *   and what to do, and never prints the token — even when the response
+ *   echoes it. A bearer-token provider replaces the configured credentials.
  */
 
 import assert from "node:assert";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { HubClient } from "@camunda8/hub-api";
 import { operations } from "@camunda8/hub-api/operations";
 import { specMetadata } from "@camunda8/hub-api/spec-metadata";
-import { createHubApiClient } from "../../src/core/hub-client.ts";
+import {
+	classifyHubError,
+	createHubApiClient,
+} from "../../src/core/hub-client.ts";
 import {
 	type ApiCatalog,
 	createApiCatalog,
@@ -164,6 +171,20 @@ let server: Server;
 let origin = "";
 /** The status the Hub capture server answers with (0: the success stub). */
 let failWith = 0;
+/** The status the token endpoint answers with (0: a token). */
+let tokenFailWith = 0;
+/** Answer 401 to a request without an `authorization` header. */
+let failUnauthenticated = false;
+/** Upload fixtures for multipart commands. */
+const uploadDir = mkdtempSync(join(tmpdir(), "c8ctl-hub-upload-"));
+const uploads: Readonly<Record<string, readonly string[]>> = {
+	readme: ["a.md", "b.md"],
+	template: ["a.json", "b.json"],
+};
+for (const name of Object.values(uploads).flat()) {
+	writeFileSync(join(uploadDir, name), `content of ${name}`);
+}
+after(() => rmSync(uploadDir, { recursive: true, force: true }));
 
 before(async () => {
 	server = createServer((req, res) => {
@@ -174,6 +195,12 @@ before(async () => {
 		});
 		req.on("end", () => {
 			if (req.url === "/oauth/token") {
+				if (tokenFailWith) {
+					res.statusCode = tokenFailWith;
+					res.setHeader("content-type", "application/json");
+					res.end(JSON.stringify({ error: "invalid_client" }));
+					return;
+				}
 				res.setHeader("content-type", "application/json");
 				res.end(
 					JSON.stringify({
@@ -195,15 +222,19 @@ before(async () => {
 					authorization: req.headers.authorization,
 				}),
 			});
-			if (failWith) {
-				res.statusCode = failWith;
+			const status =
+				failWith ||
+				(failUnauthenticated && !req.headers.authorization ? 401 : 0);
+			if (status) {
+				res.statusCode = status;
 				res.setHeader("content-type", "application/problem+json");
 				res.end(
 					JSON.stringify({
 						type: "about:blank",
-						title: failWith === 401 ? "Unauthorized" : "Forbidden",
-						status: failWith,
-						detail: `rejected ${SECRET_TOKEN.length} chars`,
+						title: status === 401 ? "Unauthorized" : "Forbidden",
+						status,
+						// A response that echoes the token must not leak it.
+						detail: `rejected token ${SECRET_TOKEN}`,
 					}),
 				);
 				return;
@@ -246,9 +277,18 @@ async function sentBody(request: CapturedRequest): Promise<unknown> {
 		const form = await new Response(request.body, {
 			headers: { "content-type": request.contentType },
 		}).formData();
-		return Object.fromEntries(
-			[...form.entries()].map(([k, v]) => [k, String(v)]),
-		);
+		// Files show as the dry run shows them (name and size), one array per
+		// part name; text fields stay strings.
+		const body: Record<string, unknown> = {};
+		for (const [k, v] of form.entries()) {
+			if (typeof v === "string") body[k] = v;
+			else {
+				const files = body[k];
+				const entry = { file: v.name, size: v.size };
+				body[k] = Array.isArray(files) ? [...files, entry] : [entry];
+			}
+		}
+		return body;
 	}
 	return JSON.parse(request.body);
 }
@@ -264,6 +304,12 @@ function argsFor(operationId: string): string[] {
 		...command.command,
 		...command.positionals.map((p) => `${p}-value`),
 		...command.queryFlags.flatMap((q) => [`--${q.flag}`, `${q.param}-v`]),
+		...command.fileFields.flatMap((f) =>
+			(uploads[f.flag] ?? []).flatMap((name) => [
+				`--${f.flag}`,
+				join(uploadDir, name),
+			]),
+		),
 		...(command.hasBody
 			? [
 					"--body",
@@ -274,6 +320,18 @@ function argsFor(operationId: string): string[] {
 			: []),
 	];
 }
+
+describe("hub multipart coverage", () => {
+	test("every multipart operation names its file parts and flags", () => {
+		const commands = hubApiCatalog.commands();
+		for (const c of commands.filter((c) => c.multipart)) {
+			assert.ok(c.fileFields.length > 0, `${c.operationId} has no file flags`);
+		}
+		for (const c of commands.filter((c) => !c.multipart)) {
+			assert.deepStrictEqual(c.fileFields, [], c.operationId);
+		}
+	});
+});
 
 describe("hub dry run equals the request the SDK sends", () => {
 	for (const command of hubApiCatalog.commands()) {
@@ -317,6 +375,42 @@ describe("hub input", () => {
 		);
 		assert.notStrictEqual(result.status, 0);
 		assert.match(result.stderr, /does not take --start/);
+	});
+
+	test("catalog-assets ingest requires --readme and --template", async () => {
+		const readme = await c8WithEnv(
+			env(),
+			"hub",
+			"catalog-assets",
+			"ingest",
+			"--template",
+			join(uploadDir, "a.json"),
+		);
+		assert.notStrictEqual(readme.status, 0);
+		assert.match(readme.stderr, /--readme is required/);
+		const template = await c8WithEnv(
+			env(),
+			"hub",
+			"catalog-assets",
+			"ingest",
+			"--readme",
+			join(uploadDir, "a.md"),
+		);
+		assert.notStrictEqual(template.status, 0);
+		assert.match(template.stderr, /--template is required/);
+	});
+
+	test("a file flag of another operation is rejected", async () => {
+		const result = await c8WithEnv(
+			env(),
+			"hub",
+			"info",
+			"get",
+			"--readme",
+			join(uploadDir, "a.md"),
+		);
+		assert.notStrictEqual(result.status, 0);
+		assert.match(result.stderr, /does not take --readme/);
 	});
 
 	test("an unknown command points to the command list", async () => {
@@ -371,12 +465,83 @@ describe("hub authentication errors", () => {
 		}
 	}
 
-	test("--json reports the error code", async () => {
-		failWith = 401;
-		const result = await c8WithEnv(oauthEnv(), "hub", "info", "get", "--json");
-		failWith = 0;
-		assert.notStrictEqual(result.status, 0);
-		assert.match(result.stdout + result.stderr, /unauthorized|401/);
+	for (const status of [401, 403]) {
+		test(`--json reports a ${status} without the response or the token`, async () => {
+			failWith = status;
+			const result = await c8WithEnv(
+				oauthEnv(),
+				"hub",
+				"info",
+				"get",
+				"--json",
+				"--verbose",
+			);
+			failWith = 0;
+			assert.notStrictEqual(result.status, 0);
+			const output = result.stdout + result.stderr;
+			assert.match(output, status === 401 ? /unauthorized/ : /forbidden/);
+			assert.ok(!output.includes(SECRET_TOKEN), output);
+			assert.ok(!output.includes("rejected token"), output);
+		});
+	}
+
+	for (const status of [400, 401, 403]) {
+		test(`a token endpoint ${status} reports rejected credentials`, async () => {
+			// The SDK sends the request without a token when the token request
+			// fails, so Hub answers 401; the hint names the credentials.
+			tokenFailWith = status;
+			failUnauthenticated = true;
+			const result = await c8WithEnv(oauthEnv(), "hub", "info", "get");
+			tokenFailWith = 0;
+			failUnauthenticated = false;
+			assert.notStrictEqual(result.status, 0);
+			const output = result.stdout + result.stderr;
+			assert.match(output, /HTTP 401.*CAMUNDA_CLIENT_ID/s);
+			assert.ok(!output.includes("client-secret-must-not-leak"), output);
+		});
+	}
+});
+
+describe("hub token request failures", () => {
+	/** The Hub SDK's token failure: `CamundaAuthError` with the HTTP error as cause. */
+	function tokenFetchFailed(cause: Error): Error {
+		const error = new Error(`TOKEN_FETCH_FAILED: ${cause.message}`, { cause });
+		Object.assign(error, { code: "TOKEN_FETCH_FAILED" });
+		return error;
+	}
+
+	for (const status of [400, 401, 403]) {
+		test(`a token endpoint ${status} is unauthorized with the credentials hint`, () => {
+			const error = classifyHubError(
+				tokenFetchFailed(new Error(`HTTP ${status}`)),
+			);
+			assert.strictEqual(error.code, "unauthorized");
+			assert.match(
+				error.message,
+				new RegExp(`HTTP ${status}.*CAMUNDA_CLIENT_ID`, "s"),
+			);
+			assert.strictEqual(error.cause, undefined);
+		});
+	}
+
+	test("a token endpoint 500 is not reported as rejected credentials", () => {
+		const error = classifyHubError(tokenFetchFailed(new Error("HTTP 500")));
+		assert.strictEqual(error.code, "connection-failed");
+		assert.match(
+			error.message,
+			/token endpoint failed \(HTTP 500\).*CAMUNDA_OAUTH_URL/s,
+		);
+	});
+
+	test("an unreachable token endpoint is a connection failure", () => {
+		const error = classifyHubError(
+			tokenFetchFailed(new TypeError("fetch failed")),
+		);
+		assert.strictEqual(error.code, "connection-failed");
+		assert.match(
+			error.message,
+			/Cannot reach the OAuth token endpoint.*CAMUNDA_OAUTH_URL/s,
+		);
 	});
 });
 

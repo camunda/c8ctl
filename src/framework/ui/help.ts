@@ -1148,16 +1148,12 @@ function apiEntryJson(catalog: ApiCatalog, c: ApiCommand) {
 			...(c.hasBody
 				? [{ name: "body", required: false, multipart: c.multipart }]
 				: []),
-			...(c.fileField
-				? [
-						{
-							name: "file",
-							required: true,
-							multiple: c.fileField.multiple,
-							bodyField: c.fileField.name,
-						},
-					]
-				: []),
+			...c.fileFields.map((f) => ({
+				name: f.flag,
+				required: true,
+				multiple: f.multiple,
+				bodyField: f.name,
+			})),
 		],
 		audience: c.audience,
 		...(c.addedInVersion && { addedInVersion: c.addedInVersion }),
@@ -1189,11 +1185,11 @@ function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
 	if (c.hasBody) {
 		lines.push("", "  --body <json|@file>: the request body as a JSON object.");
 	}
-	if (c.fileField) {
+	for (const f of c.fileFields) {
 		lines.push(
-			c.fileField.multiple
-				? `  --file <path>: a file to upload as '${c.fileField.name}'; repeat for several files.`
-				: `  --file <path>: the file to upload as '${c.fileField.name}'.`,
+			f.multiple
+				? `  --${f.flag} <path>: a file to upload as '${f.name}'; repeat for several files.`
+				: `  --${f.flag} <path>: the file to upload as '${f.name}'.`,
 		);
 	}
 	return lines;

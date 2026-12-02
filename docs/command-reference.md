@@ -1704,6 +1704,8 @@ Call any Camunda Hub Public API operation; run 'c8ctl hub --help' for the list
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
 | `--body` | string |  | Request body as JSON, or @<file> to read it from a file (operations with a body) |
+| `--readme` | string |  | File to upload, repeatable (multipart operations: ingestCatalogAssets) |
+| `--template` | string |  | File to upload, repeatable (multipart operations: ingestCatalogAssets) |
 | `--id` | string |  | Query parameter of getClusterUsageMetrics |
 | `--start` | string |  | Query parameter of getClusterUsageMetrics |
 | `--end` | string |  | Query parameter of getClusterUsageMetrics |
@@ -1714,7 +1716,7 @@ Call any Camunda Hub Public API operation; run 'c8ctl hub --help' for the list
 c8ctl hub workspaces search --body '{}'                     # Call a Camunda Hub API operation (JSON output)
 ```
 
-Each command is generated from the `@camunda8/hub-api` SDK's spec metadata: path parameters are positionals, query parameters are flags, and `--body` takes the request body as JSON (or `@file`). Responses print as JSON. `--dry-run` previews the request.
+Each command is generated from the `@camunda8/hub-api` SDK's spec metadata: path parameters are positionals, query parameters are flags, and `--body` takes the request body as JSON (or `@file`). A multipart operation takes its files from flags named after its parts: `catalog-assets ingest` takes repeatable `--readme` and `--template` (one file each, paired by the README frontmatter). Responses print as JSON. `--dry-run` previews the request.
 
 Hub is configured by the Hub SDK's environment variables: `CAMUNDA_HUB_ADDRESS` (the Hub address; `/api/v2` is appended unless `CAMUNDA_HUB_ADDRESS_EXACT=true`), and the API client credentials `CAMUNDA_CLIENT_ID`, `CAMUNDA_CLIENT_SECRET`, `CAMUNDA_OAUTH_URL` and `CAMUNDA_HUB_TOKEN_AUDIENCE`. A 401 means Hub did not accept the credentials; a 403 means the API client lacks access.
 
