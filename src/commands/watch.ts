@@ -517,6 +517,11 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				verbose: ctx.verbose,
 				loadDeployAlways: serverSupportsExtensions,
 				extensionList: effectiveExtensions,
+				// Without --project, keep the watched scope: a directory must
+				// not expand to its enclosing project root.
+				...(projectMode
+					? {}
+					: { plan: [{ kind: "scan" as const, path: target }] }),
 			});
 		} catch (error) {
 			if (ac.signal.aborted) return;
