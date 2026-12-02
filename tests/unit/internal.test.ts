@@ -354,6 +354,7 @@ describe("@camunda8/cli/internal", () => {
 			"completeUserTask",
 			"correlateMessage",
 			"createAuthorization",
+			"createClusterClient",
 			"createGroup",
 			"createMappingRule",
 			"createProcessInstance",
@@ -556,6 +557,47 @@ describe("@camunda8/cli/internal", () => {
 		});
 	});
 
+	test("an unreadable file or folder outside `deployResources` is a `read-error`", {
+		skip:
+			(process.platform === "win32" && "POSIX permissions only") ||
+			(process.getuid?.() === 0 && "root can read any file"),
+	}, async () => {
+		const dataDir = createDataDir(cluster.baseUrl);
+		const readErrorOf = (promise: Promise<unknown>) =>
+			assert.rejects(promise, (error: unknown) => {
+				assert.ok(api.isC8ctlError(error), String(error));
+				assert.strictEqual(error.code, "read-error");
+				return true;
+			});
+
+		const lockedFile = createProject();
+		chmodSync(join(lockedFile, "process.bpmn"), 0o000);
+		const lockedFolder = createProject();
+		mkdirSync(join(lockedFolder, "sub"));
+		chmodSync(join(lockedFolder, "sub"), 0o000);
+		try {
+			await readErrorOf(
+				api.deploy(
+					{ target: { profile: "embedded" }, paths: [lockedFile] },
+					{ dataDir },
+				),
+			);
+			await readErrorOf(
+				api.deploy(
+					{
+						target: { profile: "embedded" },
+						paths: [join(lockedFile, "process.bpmn")],
+					},
+					{ dataDir },
+				),
+			);
+			await readErrorOf(api.resolveDeployment({ paths: [lockedFolder] }));
+		} finally {
+			chmodSync(join(lockedFile, "process.bpmn"), 0o644);
+			chmodSync(join(lockedFolder, "sub"), 0o755);
+		}
+	});
+
 	test("failures carry stable codes", async () => {
 		const dataDir = createDataDir(cluster.baseUrl);
 		const codeOf = (promise: Promise<unknown>) =>
@@ -687,6 +729,44 @@ describe("@camunda8/cli/internal", () => {
 		const serialized = JSON.stringify(result);
 		for (const secret of SECRETS) {
 			assert.ok(!serialized.includes(secret), `leaked ${secret}`);
+		}
+	});
+
+	test("a client from createClusterClient shares one OAuth token across calls", async () => {
+		let tokenRequests = 0;
+		const tokenServer = createServer((_req, res) => {
+			tokenRequests++;
+			res.writeHead(200, { "Content-Type": "application/json" });
+			res.end(
+				JSON.stringify({
+					access_token: "token",
+					token_type: "Bearer",
+					expires_in: 3600,
+				}),
+			);
+		});
+		const tokenPort = await listenOnLoopback(tokenServer);
+		const target = {
+			cluster: {
+				baseUrl: cluster.baseUrl,
+				authStrategy: "OAUTH" as const,
+				oAuthUrl: `http://127.0.0.1:${tokenPort}/token`,
+				clientId: "client",
+				clientSecret: "secret",
+				audience: "zeebe",
+			},
+		};
+		try {
+			const { client } = await api.createClusterClient({ target });
+			for (let poll = 0; poll < 2; poll++) {
+				await Promise.all([
+					api.getTopology({ target: { client } }),
+					api.getTopology({ target: { client } }),
+				]);
+			}
+			assert.strictEqual(tokenRequests, 1);
+		} finally {
+			tokenServer.close();
 		}
 	});
 

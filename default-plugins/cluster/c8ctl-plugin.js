@@ -187,8 +187,19 @@ async function getDynamicAliases() {
   return _dynamicAliases;
 }
 
-export async function resolveVersion(versionSpec, { preferLocal = false, cacheDir } = {}) {
+export async function resolveVersion(
+  versionSpec,
+  { preferLocal = false, offline = false, cacheDir } = {},
+) {
   if (!isVersionAlias(versionSpec)) return versionSpec;
+
+  // offline: commands that act only on local installs (stop) never query the
+  // Download Center. Use the persisted mapping, then the bundled fallback.
+  if (offline) {
+    return (cacheDir && readLocalAliasMapping(cacheDir, versionSpec)) ??
+      _fallbackAliases[versionSpec] ??
+      versionSpec;
+  }
 
   // start: use cached alias if the version is installed (deterministic)
   if (preferLocal && cacheDir) {
@@ -5992,6 +6003,9 @@ export const commands = {
     const version = await resolveVersion(versionSpec, {
       // start: use cached alias if installed (deterministic behavior)
       preferLocal: isStart,
+      // stop acts only on local installs and live pidfiles: never query the
+      // Download Center, so it works offline.
+      offline: parsed.subcommand === 'stop',
       cacheDir: theCacheDir,
     });
 

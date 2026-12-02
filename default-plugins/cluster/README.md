@@ -24,7 +24,7 @@ c8ctl cluster start --debug
 # Serve Camunda HTTP on another port (when 8080 is taken)
 c8ctl cluster start --port 9091
 
-# Stop the running cluster
+# Stop the running cluster (works offline: uses only local installs and pidfiles)
 c8ctl cluster stop
 
 # Check whether a cluster is running and see connection details

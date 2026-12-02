@@ -216,6 +216,9 @@ export async function deployResources(
 		/** Plan resolved earlier in the same invocation (see
 		 *  `collectResourcesForPaths`); descriptors are then not re-read. */
 		plan?: DeployPathPlan[];
+		/** Directory whose `.c8ignore` applies instead of the one derived
+		 *  from `paths`. */
+		ignoreBaseDir?: string;
 		/** Explicit tenant, bypassing session/env resolution. */
 		tenantId?: string;
 		/** When true, suppress success-path progress output (the "Deploying…"
@@ -267,6 +270,9 @@ export async function deployResources(
 			{
 				plan,
 				serverSupportsExtensions: options.loadDeployAlways ?? true,
+				...(options.ignoreBaseDir
+					? { ignoreBaseDir: options.ignoreBaseDir }
+					: {}),
 			},
 		);
 	} catch (error) {
