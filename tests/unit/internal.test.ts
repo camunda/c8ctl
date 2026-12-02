@@ -354,6 +354,7 @@ describe("@camunda8/cli/internal", () => {
 			"completeUserTask",
 			"correlateMessage",
 			"createAuthorization",
+			"createClusterClient",
 			"createGroup",
 			"createMappingRule",
 			"createProcessInstance",
@@ -687,6 +688,44 @@ describe("@camunda8/cli/internal", () => {
 		const serialized = JSON.stringify(result);
 		for (const secret of SECRETS) {
 			assert.ok(!serialized.includes(secret), `leaked ${secret}`);
+		}
+	});
+
+	test("a client from createClusterClient shares one OAuth token across calls", async () => {
+		let tokenRequests = 0;
+		const tokenServer = createServer((_req, res) => {
+			tokenRequests++;
+			res.writeHead(200, { "Content-Type": "application/json" });
+			res.end(
+				JSON.stringify({
+					access_token: "token",
+					token_type: "Bearer",
+					expires_in: 3600,
+				}),
+			);
+		});
+		const tokenPort = await listenOnLoopback(tokenServer);
+		const target = {
+			cluster: {
+				baseUrl: cluster.baseUrl,
+				authStrategy: "OAUTH" as const,
+				oAuthUrl: `http://127.0.0.1:${tokenPort}/token`,
+				clientId: "client",
+				clientSecret: "secret",
+				audience: "zeebe",
+			},
+		};
+		try {
+			const { client } = await api.createClusterClient({ target });
+			for (let poll = 0; poll < 2; poll++) {
+				await Promise.all([
+					api.getTopology({ target: { client } }),
+					api.getTopology({ target: { client } }),
+				]);
+			}
+			assert.strictEqual(tokenRequests, 1);
+		} finally {
+			tokenServer.close();
 		}
 	});
 
