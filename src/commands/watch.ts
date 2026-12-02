@@ -686,8 +686,19 @@ function descriptorFingerprint(path: string): string {
 		stats
 			? `${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`
 			: "-";
+	// A stat can still throw (symlink loop, permission denied, ...). Map the
+	// error to a token so the poll never crashes and the change is still seen.
+	const safe = (read: () => BigIntStats | undefined) => {
+		try {
+			return part(read());
+		} catch (error) {
+			const code =
+				error instanceof Error && "code" in error ? String(error.code) : "?";
+			return `err:${code}`;
+		}
+	};
 	return [
-		part(lstatSync(path, { bigint: true, throwIfNoEntry: false })),
-		part(statSync(path, { bigint: true, throwIfNoEntry: false })),
+		safe(() => lstatSync(path, { bigint: true, throwIfNoEntry: false })),
+		safe(() => statSync(path, { bigint: true, throwIfNoEntry: false })),
 	].join("|");
 }

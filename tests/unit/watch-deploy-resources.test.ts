@@ -633,11 +633,12 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		["replaced by {}", "{}"],
 		["broken JSON", "{ broken"],
 		["replaced by a dangling symlink", "dangling"],
+		["replaced by a symlink loop", "loop"],
 	] as const) {
 		for (const index of [1, 2, 3]) {
 			test(`read discipline: descriptor ${label} after read ${index} → only snapshot selections are deployed`, {
 				skip:
-					action === "dangling" &&
+					(action === "dangling" || action === "loop") &&
 					process.platform === "win32" &&
 					"symlinks need elevated rights on Windows",
 			}, async () => {
