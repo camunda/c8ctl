@@ -502,6 +502,26 @@ describe("hub authentication errors", () => {
 	}
 });
 
+describe("hub configuration errors", () => {
+	for (const dryRun of [false, true]) {
+		test(`an invalid configuration is invalid-connection${dryRun ? " (--dry-run)" : ""}`, async () => {
+			const result = await c8WithEnv(
+				env({ CAMUNDA_AUTH_STRATEGY: "BOGUS" }),
+				"hub",
+				"workspace",
+				"get",
+				"k",
+				"--json",
+				...(dryRun ? ["--dry-run"] : []),
+			);
+			assert.notStrictEqual(result.status, 0);
+			const output = result.stdout + result.stderr;
+			assert.match(output, /"code":"invalid-connection"/);
+			assert.match(output, /The Hub configuration is invalid/);
+		});
+	}
+});
+
 describe("hub token request failures", () => {
 	/** The Hub SDK's token failure: `CamundaAuthError` with the HTTP error as cause. */
 	function tokenFetchFailed(cause: Error): Error {
