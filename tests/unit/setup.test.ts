@@ -662,6 +662,83 @@ describe("c8ctl setup", () => {
 		}
 	});
 
+	test("--yes --no-modeler runs every other step and still produces the full state", async () => {
+		const stub = stubbedExecution();
+		try {
+			const result = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--no-modeler",
+			);
+			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			stepLine(out, "Check prerequisites", "SUCCESS");
+			stepLine(out, "Start the local cluster", "SUCCESS");
+			stepLine(out, "Create the blueprint project", "SUCCESS");
+			stepLine(out, "Deploy and start the process", "SUCCESS");
+			stepLine(out, "Install AI assistant skills", "SUCCESS");
+			stepLine(out, "Configure the cluster MCP server", "SUCCESS");
+			// A deselected component's step is omitted from the report, not
+			// merely tagged.
+			assert.doesNotMatch(out, /Install Desktop Modeler/);
+			assert.match(out, /Setup finished\./);
+			// The remaining steps still leave their state behind.
+			assert.ok(
+				existsSync(join(stub.cwd, "rocket-launch", "rocket-launch.bpmn")),
+				"blueprint was not scaffolded",
+			);
+			const mcpConfig: unknown = JSON.parse(
+				readFileSync(join(stub.home, ".claude", ".claude.json"), "utf-8"),
+			);
+			assert.ok(isRecord(mcpConfig) && isRecord(mcpConfig.mcpServers));
+			assert.ok(isRecord(mcpConfig.mcpServers.camunda));
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("a failed prerequisite exits 1, keeps eligible steps running, and skips the deploy finale", async () => {
+		const capture = join(
+			mkdtempSync(join(tmpdir(), "c8ctl-setup-capture-")),
+			"capture.json",
+		);
+		const stub = stubbedExecution({ capture });
+		// A download URL that cannot work fails the network prerequisite
+		// before any fetch — deterministic and offline.
+		stub.options.env.C8CTL_C8RUN_DOWNLOAD_URL = "file:///nope";
+		try {
+			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(result.status, 1, result.stderr + result.stdout);
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			stepLine(out, "Check prerequisites", "ERROR");
+			// The failed check's own diagnostics surface with the step.
+			assert.match(out, /✗ Network access: Cannot use file:\/\/\/nope/);
+			assert.match(out, /unsupported protocol file:/);
+			assert.match(
+				out,
+				/C8CTL_C8RUN_DOWNLOAD_URL points the download at a mirror/,
+			);
+			assert.match(out, /To set up Camunda by hand instead:/);
+			// Steps without a dependency on the prerequisite check still run.
+			stepLine(out, "Start the local cluster", "SUCCESS");
+			stepLine(out, "Create the blueprint project", "SUCCESS");
+			stepLine(out, "Install AI assistant skills", "SUCCESS");
+			stepLine(out, "Configure the cluster MCP server", "SUCCESS");
+			// The finale requires a clean run: no first process on a broken
+			// setup.
+			stepLine(out, "Deploy and start the process", "SKIPPED");
+			assert.match(out, /needs: all previous steps to succeed/);
+			assert.match(out, /Setup finished with 1 failed step/);
+			assert.ok(
+				!existsSync(capture),
+				"no process instance may be started after a failed prerequisite",
+			);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
 	test("failed-deploy recovery hints pin the default tenant over session state", async () => {
 		const stub = stubbedExecution();
 		stub.options.env.C8CTL_DATA_DIR = join(stub.home, "data");
