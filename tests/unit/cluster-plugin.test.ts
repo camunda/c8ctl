@@ -2287,10 +2287,17 @@ describe("Cluster Plugin – listInstalledVersions", () => {
 	let tempDir: string;
 	let captured: string[];
 	let originalLog: typeof console.log;
+	let originalFetch: typeof globalThis.fetch;
 
 	beforeEach(() => {
 		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
 		captured = [];
+		originalFetch = globalThis.fetch;
+		// Alias discovery runs even with nothing installed; keep it offline.
+		setFetch(async () => {
+			throw new TypeError("fetch failed");
+		});
+		plugin._resetDynamicAliasCache();
 		originalLog = console.log;
 		console.log = (...args: unknown[]) => {
 			captured.push(args.map(String).join(" "));
@@ -2300,6 +2307,8 @@ describe("Cluster Plugin – listInstalledVersions", () => {
 	afterEach(() => {
 		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
 		console.log = originalLog;
+		setFetch(originalFetch);
+		plugin._resetDynamicAliasCache();
 	});
 
 	test("reports no versions when cache dir is empty", async () => {
