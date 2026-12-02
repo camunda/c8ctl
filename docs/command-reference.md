@@ -60,7 +60,7 @@ These flags are available on `list` and `search` commands.
 
 List resources
 
-**Resources:** pi (process-instance), pd (process-definition), ut (user-task), inc (incident), jobs, profiles (profile), plugins (plugin), users (user), roles (role), groups (group), tenants (tenant), auth (authorization), mapping-rules (mapping-rule), cluster-variables (cluster-variable)
+**Resources:** pi (process-instance), pd (process-definition), ut (user-task), inc (incident), jobs, profiles (profile), plugins (plugin), users (user), roles (role), groups (group), tenants (tenant), auth (authorization), mapping-rules (mapping-rule), cluster-variables (cluster-variable), secrets (secret)
 
 **Verb-level flags:**
 
@@ -219,6 +219,7 @@ c8ctl list pi                                               # List process insta
 c8ctl list pd                                               # List process definitions
 c8ctl list users                                            # List users
 c8ctl list cluster-variables                                # List cluster variables
+c8ctl list secrets                                          # List secret references (names only; Camunda 8.10+)
 ```
 
 ---
