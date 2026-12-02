@@ -185,12 +185,13 @@ c8ctl <verb> <resource> [arguments] [flags]
 - `output` - Show or set output format
 - `completion` - Generate shell completion script
 - `cluster-api` - Call any Orchestration Cluster API operation (generated from the SDK)
+- `hub` - Call any Camunda Hub Public API operation (generated from the SDK)
 - `mcp-proxy` - Start a STDIO to remote HTTP MCP proxy server
 - `feedback` - Open the feedback page to report issues or request features
 - `help` (alias: `menu`) - Show help
 - `which` - Show active profile or output mode
 
-**Resources**: authorization (auth), element-instance (ei), form, group, incident (inc), job, jobs, mapping-rule (mr), message (msg), message-subscription, plugin, process-definition (pd), process-instance (pi), profile, role, tenant, topology, user, user-task (ut), variable (var, vars), wait-state (ws)
+**Resources**: authorization (auth), catalog-asset, catalog-asset-file-usages, catalog-asset-project-usages, catalog-assets, cluster-registration, cluster-registrations, cluster-usage-metrics, element-instance (ei), environments, file, files, folder, form, group, incident (inc), info, job, jobs, mapping-rule (mr), member, members, message (msg), message-subscription, plugin, process-definition (pd), process-instance (pi), profile, project, project-catalog-asset-usages, project-environments, project-snapshot, project-snapshot-external-resources, project-snapshot-review, project-snapshots, projects, recently-deleted-files, recently-deleted-folders, recently-deleted-projects, recently-deleted-workspaces, role, tenant, topology, user, user-task (ut), variable (var, vars), version, versions, wait-state (ws), workspace, workspace-environments, workspaces
 <!-- verb-resource-list:end -->
 
 **Tip**: Run `c8ctl help <command>` to see detailed help for specific commands with all available flags.

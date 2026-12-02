@@ -81,6 +81,7 @@
     "default-plugins/element-template"
   ],
   "dependencies": {
+    "@camunda8/hub-api": "0.2.0",
     "@camunda8/orchestration-cluster-api": "11.0.0-alpha.26",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "jsonc-parser": "^3.3.1",

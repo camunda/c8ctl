@@ -1691,6 +1691,107 @@ Each command is generated from the SDK's spec metadata: path parameters are posi
 
 ---
 
+### `hub`
+
+Call any Camunda Hub Public API operation; run 'c8ctl hub --help' for the list
+
+**Usage:** `c8ctl hub <command> [args]`
+
+**Resources:** catalog-asset, catalog-asset-file-usages, catalog-asset-project-usages, catalog-assets, cluster-registration, cluster-registrations, cluster-usage-metrics, environments, file, files, folder, info, member, members, project, project-catalog-asset-usages, project-environments, project-snapshot, project-snapshot-external-resources, project-snapshot-review, project-snapshots, projects, recently-deleted-files, recently-deleted-folders, recently-deleted-projects, recently-deleted-workspaces, version, versions, workspace, workspace-environments, workspaces
+
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--body` | string |  | Request body as JSON, or @<file> to read it from a file (operations with a body) |
+| `--id` | string |  | Query parameter of getClusterUsageMetrics |
+| `--start` | string |  | Query parameter of getClusterUsageMetrics |
+| `--end` | string |  | Query parameter of getClusterUsageMetrics |
+
+**Examples:**
+
+```bash
+c8ctl hub workspaces search --body '{}'                     # Call a Camunda Hub API operation (JSON output)
+```
+
+Each command is generated from the `@camunda8/hub-api` SDK's spec metadata: path parameters are positionals, query parameters are flags, and `--body` takes the request body as JSON (or `@file`). Responses print as JSON. `--dry-run` previews the request.
+
+Hub is configured by the Hub SDK's environment variables: `CAMUNDA_HUB_ADDRESS` (the Hub address; `/api/v2` is appended unless `CAMUNDA_HUB_ADDRESS_EXACT=true`), and the API client credentials `CAMUNDA_CLIENT_ID`, `CAMUNDA_CLIENT_SECRET`, `CAMUNDA_OAUTH_URL` and `CAMUNDA_HUB_TOKEN_AUDIENCE`. A 401 means Hub did not accept the credentials; a 403 means the API client lacks access.
+
+**Generated commands:**
+
+| Command | Operation | Summary |
+|---------|-----------|---------|
+| `c8ctl hub catalog-asset delete <assetKey>` | `deleteCatalogAsset` | Delete a catalog asset |
+| `c8ctl hub catalog-asset-file-usages search <assetKey>` | `searchCatalogAssetFileUsages` | Search the files using a catalog asset |
+| `c8ctl hub catalog-asset-project-usages search <assetKey>` | `searchCatalogAssetProjectUsages` | Search the projects using a catalog asset |
+| `c8ctl hub catalog-assets ingest` | `ingestCatalogAssets` | Ingest catalog assets |
+| `c8ctl hub catalog-assets search` | `searchCatalogAssets` | Search catalog assets |
+| `c8ctl hub cluster-registration create` | `createClusterRegistration` | Create or update a cluster registration |
+| `c8ctl hub cluster-registration remove <clusterId>` | `removeClusterRegistration` | Remove a cluster registration |
+| `c8ctl hub cluster-registrations list` | `getClusterRegistrations` | Get all cluster registrations |
+| `c8ctl hub cluster-usage-metrics get` | `getClusterUsageMetrics` | Get cluster usage metrics |
+| `c8ctl hub environments list` | `getEnvironments` | Get all environments |
+| `c8ctl hub file create` | `createFile` | Create a file |
+| `c8ctl hub file delete <fileKey>` | `deleteFile` | Delete a file |
+| `c8ctl hub file delete-permanently <fileKey>` | `permanentlyDeleteFile` | Permanently delete a file |
+| `c8ctl hub file get <fileKey>` | `getFile` | Get a file |
+| `c8ctl hub file purge <fileKey>` | `purgeFile` | Purge a file from all version history |
+| `c8ctl hub file restore <fileKey>` | `restoreFile` | Restore a recently deleted file |
+| `c8ctl hub file update <fileKey>` | `updateFile` | Update a file |
+| `c8ctl hub files search` | `searchFiles` | Search files |
+| `c8ctl hub folder create` | `createFolder` | Create a folder |
+| `c8ctl hub folder delete <folderKey>` | `deleteFolder` | Delete a folder |
+| `c8ctl hub folder delete-permanently <folderKey>` | `permanentlyDeleteFolder` | Permanently delete a folder |
+| `c8ctl hub folder get <folderKey>` | `getFolder` | Get a folder |
+| `c8ctl hub folder restore <folderKey>` | `restoreFolder` | Restore a recently deleted folder |
+| `c8ctl hub folder update <folderKey>` | `updateFolder` | Update a folder |
+| `c8ctl hub info get` | `getInfo` | Get API info |
+| `c8ctl hub member add <workspaceKey>` | `addMember` | Add or update a member |
+| `c8ctl hub member remove <workspaceKey> <email>` | `removeMember` | Remove a member |
+| `c8ctl hub members search` | `searchMembers` | Search members |
+| `c8ctl hub project create` | `createProject` | Create a project |
+| `c8ctl hub project delete <projectKey>` | `deleteProject` | Delete a project |
+| `c8ctl hub project delete-permanently <projectKey>` | `permanentlyDeleteProject` | Permanently delete a project |
+| `c8ctl hub project get <projectKey>` | `getProject` | Get a project |
+| `c8ctl hub project restore <projectKey>` | `restoreProject` | Restore a recently deleted project |
+| `c8ctl hub project update <projectKey>` | `updateProject` | Update a project |
+| `c8ctl hub project-catalog-asset-usages search <projectKey>` | `searchProjectCatalogAssetUsages` | Search the catalog assets used within a project |
+| `c8ctl hub project-environments list <projectKey>` | `getProjectEnvironments` | Get a project's available environments |
+| `c8ctl hub project-snapshot create` | `createProjectSnapshot` | Create a project snapshot |
+| `c8ctl hub project-snapshot delete <projectSnapshotKey>` | `deleteProjectSnapshot` | Delete a project snapshot |
+| `c8ctl hub project-snapshot duplicate <projectSnapshotKey>` | `duplicateProjectSnapshot` | Duplicate a project snapshot |
+| `c8ctl hub project-snapshot get <projectSnapshotKey>` | `getProjectSnapshot` | Get a project snapshot |
+| `c8ctl hub project-snapshot restore <projectSnapshotKey>` | `restoreProjectSnapshot` | Restore a project snapshot |
+| `c8ctl hub project-snapshot update <projectSnapshotKey>` | `updateProjectSnapshot` | Update a project snapshot |
+| `c8ctl hub project-snapshot-external-resources get <projectSnapshotKey>` | `getProjectSnapshotExternalResources` | Check whether a project snapshot references external resources |
+| `c8ctl hub project-snapshot-review request <projectSnapshotKey>` | `requestProjectSnapshotReview` | Request a review of a project snapshot |
+| `c8ctl hub project-snapshot-review submit <projectSnapshotKey>` | `submitProjectSnapshotReview` | Submit a review decision for a project snapshot |
+| `c8ctl hub project-snapshots search` | `searchProjectSnapshots` | Search project snapshots |
+| `c8ctl hub projects search` | `searchProjects` | Search projects |
+| `c8ctl hub recently-deleted-files search` | `searchRecentlyDeletedFiles` | Search recently deleted files |
+| `c8ctl hub recently-deleted-folders search` | `searchRecentlyDeletedFolders` | Search recently deleted folders |
+| `c8ctl hub recently-deleted-projects search` | `searchRecentlyDeletedProjects` | Search recently deleted projects |
+| `c8ctl hub recently-deleted-workspaces search` | `searchRecentlyDeletedWorkspaces` | Search recently deleted workspaces |
+| `c8ctl hub version create` | `createVersion` | Create a version |
+| `c8ctl hub version delete <versionKey>` | `deleteVersion` | Delete a version |
+| `c8ctl hub version get <versionKey>` | `getVersion` | Get a version |
+| `c8ctl hub version restore <versionKey>` | `restoreVersion` | Restore a version |
+| `c8ctl hub version update <versionKey>` | `updateVersion` | Update a version |
+| `c8ctl hub versions search` | `searchVersions` | Search versions |
+| `c8ctl hub workspace create` | `createWorkspace` | Create a workspace |
+| `c8ctl hub workspace delete <workspaceKey>` | `deleteWorkspace` | Delete a workspace |
+| `c8ctl hub workspace delete-permanently <workspaceKey>` | `permanentlyDeleteWorkspace` | Permanently delete a workspace |
+| `c8ctl hub workspace get <workspaceKey>` | `getWorkspace` | Get a workspace |
+| `c8ctl hub workspace restore <workspaceKey>` | `restoreWorkspace` | Restore a recently deleted workspace |
+| `c8ctl hub workspace update <workspaceKey>` | `updateWorkspace` | Update a workspace |
+| `c8ctl hub workspace-environments list <workspaceKey>` | `getWorkspaceEnvironments` | Get a workspace's assigned environments |
+| `c8ctl hub workspace-environments replace <workspaceKey>` | `replaceWorkspaceEnvironments` | Replace a workspace's assigned environments |
+| `c8ctl hub workspaces search` | `searchWorkspaces` | Search workspaces |
+
+
+---
+
 ### `mcp-proxy`
 
 Start a STDIO MCP proxy (bridges local MCP clients to remote Camunda 8)

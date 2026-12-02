@@ -26,10 +26,12 @@ import {
 	WaitStateTypeEnum,
 } from "@camunda8/orchestration-cluster-api";
 import {
-	clusterApiCommands,
+	type ApiCatalog,
+	clusterApiCatalog,
 	clusterApiOperationWords,
 	clusterApiQueryFlags,
 	clusterApiResources,
+	hubApiCatalog,
 } from "../utils/index.ts";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -1007,6 +1009,57 @@ const CLUSTER_API_FLAGS: Record<string, FlagDef> = {
 	),
 };
 
+/**
+ * Flags of `c8ctl hub`: `--body` plus every query parameter of any generated
+ * Hub operation. The handler rejects a flag the chosen operation does not take.
+ */
+const HUB_FLAGS: Record<string, FlagDef> = {
+	body: {
+		type: "string",
+		description:
+			"Request body as JSON, or @<file> to read it from a file (operations with a body)",
+		rejectEmpty: true,
+	},
+	...Object.fromEntries(
+		[...hubApiCatalog.queryFlags()].map(([flag, operations]) => [
+			flag,
+			{
+				type: "string" as const,
+				description: `Query parameter of ${operations.join(", ")}`,
+				rejectEmpty: true,
+			},
+		]),
+	),
+};
+
+/** The generated commands of a catalog as Markdown table rows for the docs page. */
+function apiDocsTable(catalog: ApiCatalog): string[] {
+	return [
+		"| Command | Operation | Summary |",
+		"|---------|-----------|---------|",
+		...catalog
+			.commands()
+			.map(
+				(c) =>
+					`| \`c8ctl ${catalog.namespace} ${[...c.command, ...c.positionals.map((p) => `<${p}>`)].join(" ")}\` | \`${c.operationId}\` | ${c.summary.replace(/[\\|]/g, "\\$&")} |`,
+			),
+		"",
+	];
+}
+
+/** The generated hub commands as a Markdown table for the docs page. */
+function hubDocsNotes(): string[] {
+	return [
+		"Each command is generated from the `@camunda8/hub-api` SDK's spec metadata: path parameters are positionals, query parameters are flags, and `--body` takes the request body as JSON (or `@file`). Responses print as JSON. `--dry-run` previews the request.",
+		"",
+		"Hub is configured by the Hub SDK's environment variables: `CAMUNDA_HUB_ADDRESS` (the Hub address; `/api/v2` is appended unless `CAMUNDA_HUB_ADDRESS_EXACT=true`), and the API client credentials `CAMUNDA_CLIENT_ID`, `CAMUNDA_CLIENT_SECRET`, `CAMUNDA_OAUTH_URL` and `CAMUNDA_HUB_TOKEN_AUDIENCE`. A 401 means Hub did not accept the credentials; a 403 means the API client lacks access.",
+		"",
+		"**Generated commands:**",
+		"",
+		...apiDocsTable(hubApiCatalog),
+	];
+}
+
 /** The generated cluster-api commands as a Markdown table for the docs page. */
 function clusterApiDocsNotes(): string[] {
 	return [
@@ -1014,13 +1067,7 @@ function clusterApiDocsNotes(): string[] {
 		"",
 		"**Generated commands:**",
 		"",
-		"| Command | Operation | Summary |",
-		"|---------|-----------|---------|",
-		...clusterApiCommands().map(
-			(c) =>
-				`| \`c8ctl cluster-api ${[...c.command, ...c.positionals.map((p) => `<${p}>`)].join(" ")}\` | \`${c.operationId}\` | ${c.summary.replace(/[\\|]/g, "\\$&")} |`,
-		),
-		"",
+		...apiDocsTable(clusterApiCatalog),
 	];
 }
 
@@ -2365,6 +2412,37 @@ export const COMMAND_REGISTRY = {
 			"'c8ctl cluster-api catalog' for the catalog as JSON.",
 		],
 		docsNotes: clusterApiDocsNotes(),
+	},
+
+	hub: {
+		description:
+			"Call any Camunda Hub Public API operation (generated from the SDK)",
+		helpResource: "<command> [args]",
+		errorsNameResource: false,
+		helpDescription:
+			"Call any Camunda Hub Public API operation; run 'c8ctl hub --help' for the list",
+		hasDetailedHelp: true,
+		helpFooterLabel: "List every Camunda Hub Public API command",
+		mutating: true,
+		requiresResource: false,
+		helpExamples: [
+			{
+				command: "c8ctl hub workspaces search --body '{}'",
+				description: "Call a Camunda Hub API operation (JSON output)",
+			},
+		],
+		resources: hubApiCatalog.resources(),
+		resourceWords: hubApiCatalog.operationWords(),
+		flags: HUB_FLAGS,
+		helpNotes: [
+			"Run 'c8ctl hub --help' for every generated command,",
+			"'c8ctl hub <resource> <verb> --help' for one command, and",
+			"'c8ctl hub catalog' for the catalog as JSON.",
+			"Configure Hub with CAMUNDA_HUB_ADDRESS and API client credentials",
+			"(CAMUNDA_CLIENT_ID, CAMUNDA_CLIENT_SECRET, CAMUNDA_OAUTH_URL,",
+			"CAMUNDA_HUB_TOKEN_AUDIENCE).",
+		],
+		docsNotes: hubDocsNotes(),
 	},
 
 	"mcp-proxy": {
