@@ -294,7 +294,7 @@ describe("Watch Command Integration Tests (requires Camunda 8 at localhost:8080)
 
 	test("watch --extensions merges custom extensions with defaults", async () => {
 		const testWatchDir = mkdtempSync(join(tmpdir(), "c8ctl-watch-ext-"));
-		// --extensions=.xml merges with defaults (.bpmn, .dmn, .form).
+		// --extensions=.xml merges with defaults (.bpmn, .dmn, .form, .rpa).
 		// On servers <8.10, extensions are clamped to defaults and a
 		// warning is shown — the test asserts that fallback instead.
 		const watch = startWatch(testWatchDir, dataDir, ["--extensions=.xml"]);

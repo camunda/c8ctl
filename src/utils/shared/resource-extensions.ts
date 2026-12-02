@@ -5,13 +5,14 @@
  * (default set of monitored extensions) to keep a single source of truth.
  *
  * The default is intentionally narrow: only file types that are
- * unambiguously Camunda resources regardless of server version.
+ * unambiguously Camunda resources regardless of server version (RPA
+ * scripts deploy on 8.8 and later).
  * Users opt in to expanded types via `--extensions` or `--all-extensions`.
  *
  * See https://github.com/camunda/c8ctl/issues/350
  */
 
-export const DEPLOYABLE_EXTENSIONS = [".bpmn", ".dmn", ".form"];
+export const DEPLOYABLE_EXTENSIONS = [".bpmn", ".dmn", ".form", ".rpa"];
 
 /**
  * Extended extensions supported by Camunda 8.10+.
