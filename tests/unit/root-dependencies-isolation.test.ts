@@ -23,6 +23,8 @@ const PROJECT_ROOT = resolve(import.meta.dirname, "..", "..");
 
 /** Packages allowed in root `dependencies` — imported by `src/**`. */
 const CORE_DEPENDENCIES = [
+	// The `hub` command generates its commands from the Hub SDK's metadata.
+	"@camunda8/hub-api",
 	"@camunda8/orchestration-cluster-api",
 	"@modelcontextprotocol/sdk",
 	// Core MCP configuration editing preserves user comments and formatting.

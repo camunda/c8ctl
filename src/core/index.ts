@@ -12,6 +12,7 @@ export * from "./config.ts";
 export * from "./context.ts";
 export * from "./env-address.ts";
 export * from "./errors.ts";
+export * from "./hub-client.ts";
 export * from "./input.ts";
 export * from "./logger.ts";
 export * from "./node-version.ts";

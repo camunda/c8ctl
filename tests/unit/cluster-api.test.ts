@@ -60,10 +60,13 @@ describe("cluster-api coverage", () => {
 		const multipart = clusterApiCommands().filter((c) => c.multipart);
 		assert.ok(multipart.length > 0);
 		for (const c of multipart) {
-			assert.ok(c.fileField, `${c.operationId} has no --file body field`);
+			assert.ok(
+				c.fileFields.length > 0,
+				`${c.operationId} has no --file body field`,
+			);
 		}
 		for (const c of clusterApiCommands().filter((c) => !c.multipart)) {
-			assert.strictEqual(c.fileField, undefined, c.operationId);
+			assert.deepStrictEqual(c.fileFields, [], c.operationId);
 		}
 	});
 

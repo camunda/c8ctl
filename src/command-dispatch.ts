@@ -12,6 +12,7 @@ import { clusterApiCommand } from "./commands/cluster-api.ts";
 import { completionCommand } from "./commands/completion.ts";
 import { deployCommand } from "./commands/deploy.ts";
 import { getFormCommand } from "./commands/forms.ts";
+import { hubCommand } from "./commands/hub.ts";
 import {
 	assignFallbackCommand,
 	assignGroupCommand,
@@ -284,4 +285,5 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	["feedback:", feedbackCommand],
 	["mcp-proxy:", mcpProxyCommand],
 	["cluster-api:", clusterApiCommand],
+	["hub:", hubCommand],
 ]);
