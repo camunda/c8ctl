@@ -12,7 +12,7 @@
  */
 
 import assert from "node:assert";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -114,6 +114,11 @@ interface CapturedRequest {
 }
 
 const requests: CapturedRequest[] = [];
+const XML_RESPONSE = '<?xml version="1.0"?><definitions id="d"/>';
+// Bytes that are not valid UTF-8, so any text decoding would change them.
+const BINARY_RESPONSE = Buffer.from([
+	0x00, 0xff, 0xfe, 0x80, 0x0a, 0xc3, 0x28, 0x7f,
+]);
 let server: Server;
 let baseUrl = "";
 
@@ -128,6 +133,18 @@ before(async () => {
 			if (req.url?.includes("/clock/reset")) {
 				res.statusCode = 204;
 				res.end();
+				return;
+			}
+			if (req.url?.includes("/xml")) {
+				res.statusCode = 200;
+				res.setHeader("content-type", "text/xml");
+				res.end(XML_RESPONSE);
+				return;
+			}
+			if (req.url?.includes("/documents/")) {
+				res.statusCode = 200;
+				res.setHeader("content-type", "application/octet-stream");
+				res.end(BINARY_RESPONSE);
 				return;
 			}
 			res.statusCode = 200;
@@ -228,6 +245,46 @@ describe("cluster-api commands through the CLI", () => {
 		]);
 		assert.match(String(preview.url), /\?verbose=true$/);
 	});
+
+	for (const json of [false, true]) {
+		test(`a text response is written raw, unquoted${json ? " (with --json)" : ""}`, async () => {
+			const result = await c8WithEnv(
+				env(),
+				"cluster-api",
+				"process-definition-xml",
+				"get",
+				"2251799813685249",
+				...(json ? ["--json"] : []),
+			);
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.strictEqual(result.stdout.trim(), XML_RESPONSE);
+		});
+
+		test(`a binary response is written byte for byte${json ? " (with --json)" : ""}`, async () => {
+			// Async, so the in-process mock server can answer while the CLI runs.
+			const stdout = await new Promise<Buffer>((resolve, reject) => {
+				execFile(
+					process.execPath,
+					[
+						"--experimental-strip-types",
+						"--no-warnings",
+						join(import.meta.dirname, "..", "..", "src", "index.ts"),
+						"cluster-api",
+						"document",
+						"get",
+						"doc-1",
+						...(json ? ["--json"] : []),
+					],
+					{
+						env: { ...process.env, ...env(), NODE_OPTIONS: "" },
+						encoding: "buffer",
+					},
+					(error, out) => (error ? reject(error) : resolve(out)),
+				);
+			});
+			assert.deepStrictEqual(stdout, BINARY_RESPONSE);
+		});
+	}
 
 	test("an operation with no response body reports success", async () => {
 		const { real } = await previewAndSend(["clock", "reset"]);
