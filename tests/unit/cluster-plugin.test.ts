@@ -20,12 +20,77 @@ import {
 import { syncBuiltinESMExports } from "node:module";
 import os, { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, test } from "node:test";
+import {
+	after,
+	afterEach,
+	before,
+	beforeEach,
+	describe,
+	test,
+} from "node:test";
 import { mockProcessExit } from "../utils/mocks.ts";
 import { pollUntil, pollUntilValue } from "../utils/polling.ts";
 
 // @ts-expect-error — JS plugin has no declaration file; typed via runtime shape assertions below
 const plugin = await import("../../default-plugins/cluster/c8ctl-plugin.js");
+
+function setFetch(impl: typeof globalThis.fetch) {
+	Object.defineProperty(globalThis, "fetch", {
+		value: impl,
+		writable: true,
+		configurable: true,
+	});
+}
+
+// Unit tests must be hermetic: no test in this suite may reach the Camunda
+// Download Center. Tests that exercise network behaviour stub fetch
+// themselves; anything else that calls fetch fails loudly instead of
+// depending on a live external service.
+// Production discovery code catches fetch failures and falls back, so a
+// rejection alone would be swallowed. The guard therefore also records each
+// attempt, and a root-level afterEach fails the test that made it.
+const realFetch = globalThis.fetch;
+const unstubbedRequests: string[] = [];
+before(() => {
+	setFetch(async (input) => {
+		unstubbedRequests.push(String(input));
+		throw new Error(
+			`Unit test attempted a real network request to ${String(input)}; stub globalThis.fetch instead.`,
+		);
+	});
+});
+afterEach(() => {
+	const attempted = unstubbedRequests.splice(0);
+	assert.deepStrictEqual(
+		attempted,
+		[],
+		"test reached the network guard; stub globalThis.fetch instead",
+	);
+});
+after(() => {
+	setFetch(realFetch);
+});
+
+/**
+ * Run `fn` with the Download Center unreachable (every fetch rejects) and
+ * return how many requests were attempted.
+ */
+async function withUnreachableDownloadCenter(
+	fn: () => Promise<unknown>,
+): Promise<number> {
+	const previousFetch = globalThis.fetch;
+	let calls = 0;
+	setFetch(async () => {
+		calls += 1;
+		throw new TypeError("fetch failed");
+	});
+	try {
+		await fn();
+	} finally {
+		setFetch(previousFetch);
+	}
+	return calls;
+}
 
 describe("Cluster Plugin – stripTrailingSlashes", () => {
 	test("removes trailing separators without altering long internal separator runs", () => {
@@ -1511,6 +1576,46 @@ describe("Cluster Plugin – resolveVersion", () => {
 		assert.strictEqual(resolved, "8.8", "should use cached alias, not remote");
 	});
 
+	test("offline resolves an alias from the local mapping without any request", async () => {
+		seedInstalledVersion(tempDir, "8.8");
+		plugin.storeLocalAliasMapping(tempDir, "stable", "8.8");
+
+		let resolved: unknown;
+		const fetchCalls = await withUnreachableDownloadCenter(async () => {
+			resolved = await plugin.resolveVersion("stable", {
+				offline: true,
+				cacheDir: tempDir,
+			});
+		});
+		assert.strictEqual(resolved, "8.8");
+		assert.strictEqual(fetchCalls, 0, "offline must not query the network");
+	});
+
+	test("offline falls back to the bundled alias without any request when nothing is installed", async () => {
+		let resolved: unknown;
+		const fetchCalls = await withUnreachableDownloadCenter(async () => {
+			resolved = await plugin.resolveVersion("stable", {
+				offline: true,
+				cacheDir: tempDir,
+			});
+		});
+		assert.match(String(resolved), /^\d+\.\d+/);
+		assert.strictEqual(fetchCalls, 0, "offline must not query the network");
+	});
+
+	test("offline leaves a minor version unchanged", async () => {
+		const fetchCalls = await withUnreachableDownloadCenter(async () => {
+			assert.strictEqual(
+				await plugin.resolveVersion("8.10", {
+					offline: true,
+					cacheDir: tempDir,
+				}),
+				"8.10",
+			);
+		});
+		assert.strictEqual(fetchCalls, 0);
+	});
+
 	test("without preferLocal, remote takes precedence", async () => {
 		seedInstalledVersion(tempDir, "8.8");
 		plugin.storeLocalAliasMapping(tempDir, "stable", "8.8");
@@ -2182,10 +2287,17 @@ describe("Cluster Plugin – listInstalledVersions", () => {
 	let tempDir: string;
 	let captured: string[];
 	let originalLog: typeof console.log;
+	let originalFetch: typeof globalThis.fetch;
 
 	beforeEach(() => {
 		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
 		captured = [];
+		originalFetch = globalThis.fetch;
+		// Alias discovery runs even with nothing installed; keep it offline.
+		setFetch(async () => {
+			throw new TypeError("fetch failed");
+		});
+		plugin._resetDynamicAliasCache();
 		originalLog = console.log;
 		console.log = (...args: unknown[]) => {
 			captured.push(args.map(String).join(" "));
@@ -2195,6 +2307,8 @@ describe("Cluster Plugin – listInstalledVersions", () => {
 	afterEach(() => {
 		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
 		console.log = originalLog;
+		setFetch(originalFetch);
+		plugin._resetDynamicAliasCache();
 	});
 
 	test("reports no versions when cache dir is empty", async () => {
@@ -2384,6 +2498,46 @@ describe("Cluster Plugin – status and list subcommands", () => {
 // deleteVersion
 // ---------------------------------------------------------------------------
 
+describe("Cluster Plugin – stop command resolves versions offline", () => {
+	let cacheDir: string;
+	let previousCacheDir: string | undefined;
+	let originalLog: typeof console.log;
+
+	beforeEach(() => {
+		// Start cold: earlier tests cache the discovered aliases, which would
+		// hide a stop command that queries the Download Center again.
+		plugin._resetDynamicAliasCache();
+		cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-stop-offline-"));
+		previousCacheDir = process.env.C8RUN_CACHE_DIR;
+		process.env.C8RUN_CACHE_DIR = cacheDir;
+		originalLog = console.log;
+		console.log = () => {};
+	});
+
+	afterEach(() => {
+		console.log = originalLog;
+		if (previousCacheDir === undefined) {
+			delete process.env.C8RUN_CACHE_DIR;
+		} else {
+			process.env.C8RUN_CACHE_DIR = previousCacheDir;
+		}
+		rmSync(cacheDir, { recursive: true, force: true });
+	});
+
+	for (const args of [["stop"], ["stop", "stable"], ["stop", "8.10"]]) {
+		test(`cluster ${args.join(" ")} does not query the Download Center`, async () => {
+			const fetchCalls = await withUnreachableDownloadCenter(() =>
+				plugin.commands.cluster(args),
+			);
+			assert.strictEqual(
+				fetchCalls,
+				0,
+				"stop must not query the Download Center",
+			);
+		});
+	}
+});
+
 describe("Cluster Plugin – deleteVersion", () => {
 	let tempDir: string;
 	let captured: string[];
@@ -2430,6 +2584,31 @@ describe("Cluster Plugin – deleteVersion", () => {
 			false,
 			"install dir should be removed",
 		);
+	});
+
+	test("deletes a minor-version install while the Download Center is unreachable", async () => {
+		const installDir = join(tempDir, "c8run-8.10");
+		mkdirSync(join(installDir, "c8run-8.10.10"), { recursive: true });
+		writeFileSync(join(installDir, "c8run-8.10.10", C8RUN_BINARY), "");
+
+		const fetchCalls = await withUnreachableDownloadCenter(() =>
+			plugin.deleteVersion(tempDir, "8.10"),
+		);
+		assert.strictEqual(fetchCalls, 0, "delete must not query the network");
+		assert.strictEqual(existsSync(installDir), false);
+	});
+
+	test("deletes the locally mapped alias install while the Download Center is unreachable", async () => {
+		const installDir = join(tempDir, "c8run-8.10");
+		mkdirSync(join(installDir, "c8run-8.10.10"), { recursive: true });
+		writeFileSync(join(installDir, "c8run-8.10.10", C8RUN_BINARY), "");
+		plugin.storeLocalAliasMapping(tempDir, "stable", "8.10");
+
+		const fetchCalls = await withUnreachableDownloadCenter(() =>
+			plugin.deleteVersion(tempDir, "stable"),
+		);
+		assert.strictEqual(fetchCalls, 0, "delete must not query the network");
+		assert.strictEqual(existsSync(installDir), false);
 	});
 
 	test("warns when version is not installed", async () => {
@@ -2578,6 +2757,16 @@ describe("Cluster Plugin – purgeClusterData", () => {
 		console.warn = originalWarn;
 		console.error = originalError;
 		process.exit = originalExit;
+	});
+
+	test("purges a minor-version install while the Download Center is unreachable", async () => {
+		const binaryDir = makeFakeInstall(tempDir, "8.10", "c8run-8.10.10");
+
+		const fetchCalls = await withUnreachableDownloadCenter(() =>
+			plugin.purgeClusterData(tempDir, "8.10"),
+		);
+		assert.strictEqual(fetchCalls, 0, "purge must not query the network");
+		assert.strictEqual(existsSync(join(binaryDir, "camunda-data")), false);
 	});
 
 	test("deletes camunda-data and zeebe data dirs, preserves binary and zeebe lib", async () => {
@@ -6383,10 +6572,18 @@ describe("Cluster Plugin – stopC8Run", () => {
 					join(tempDir, "mock-bin"),
 				);
 
-				const stopped = await plugin.stopC8Run({
-					cacheDir: tempDir,
-					version: requestedVersion,
+				let stopped: unknown;
+				const fetchCalls = await withUnreachableDownloadCenter(async () => {
+					stopped = await plugin.stopC8Run({
+						cacheDir: tempDir,
+						version: requestedVersion,
+					});
 				});
+				assert.strictEqual(
+					fetchCalls,
+					0,
+					"stop must not query the Download Center",
+				);
 
 				assert.strictEqual(
 					stopped,
