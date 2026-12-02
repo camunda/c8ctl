@@ -5,6 +5,7 @@
 import {
 	type BigIntStats,
 	existsSync,
+	type FSWatcher,
 	lstatSync,
 	realpathSync,
 	statSync,
@@ -443,12 +444,60 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		);
 	};
 
+	// A recursive watch walks the tree and watches each entry, so one bad
+	// entry (a symlink loop, a file without read permission) makes the
+	// whole watch throw. Report it and retry until the entry is fixed,
+	// instead of failing: the descriptor poll keeps reporting meanwhile.
+	// An error on the watched path itself still fails the command.
+	const retryTimers = new Set<ReturnType<typeof setTimeout>>();
+	const watchWithRetry = (
+		path: string,
+		options: { recursive: boolean },
+		listener: (eventType: string, filename: string | null) => void,
+	): { close: () => void } => {
+		let current: FSWatcher | undefined;
+		let closed = false;
+		let warned = false;
+		const arm = (): void => {
+			if (closed || shuttingDown) return;
+			try {
+				current = watch(path, options, listener);
+				current.on("error", (error) => {
+					logger.error("Watcher error", error);
+				});
+				if (warned) logger.info(`👁️  Watching ${path} again`);
+			} catch (error) {
+				const failedPath =
+					error instanceof Error && "path" in error ? String(error.path) : path;
+				if (!options.recursive || resolve(failedPath) === path) throw error;
+				if (!warned) {
+					logger.warn(
+						`⚠️  Cannot watch ${failedPath}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
+					);
+					warned = true;
+				}
+				const timer = setTimeout(() => {
+					retryTimers.delete(timer);
+					arm();
+				}, WATCH_RETRY_MS);
+				retryTimers.add(timer);
+			}
+		};
+		arm();
+		return {
+			close: () => {
+				closed = true;
+				current?.close();
+			},
+		};
+	};
+
 	// Watch each path
 	const watchers = resolvedPaths.map((path) => {
 		const stats = statSync(path);
 		const isDirectory = stats.isDirectory();
 
-		const watcher = watch(
+		const watcher = watchWithRetry(
 			path,
 			{ recursive: isDirectory },
 			(_eventType, filename) => {
@@ -555,11 +604,6 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			},
 		);
 
-		// Handle watcher errors
-		watcher.on("error", (error) => {
-			logger.error("Watcher error", error);
-		});
-
 		return watcher;
 	});
 
@@ -625,6 +669,8 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		const shutdown = () => {
 			shuttingDown = true;
 			for (const w of watchers) w.close();
+			for (const timer of retryTimers) clearTimeout(timer);
+			retryTimers.clear();
 			if (descriptorPoll) clearInterval(descriptorPoll);
 			for (const timer of debounceTimers.values()) clearTimeout(timer);
 			debounceTimers.clear();
@@ -681,6 +727,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
  * Stat fingerprint of the descriptor (and of the link itself, so a dangling
  * symlink differs from a missing file). Never reads the content.
  */
+/** How often a watch that failed on a bad entry is retried. */
+const WATCH_RETRY_MS = 500;
+
 function descriptorFingerprint(path: string): string {
 	const part = (stats: BigIntStats | undefined) =>
 		stats
