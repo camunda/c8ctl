@@ -7,7 +7,7 @@
  * through the `notify` callback; errors are `C8ctlError`s.
  */
 
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { type Dirent, existsSync, realpathSync, statSync } from "node:fs";
 import {
 	readdir,
 	readFile,
@@ -15,7 +15,11 @@ import {
 	stat as statPath,
 } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
-import { C8ctlError, throwIfCancelled } from "../../core/index.ts";
+import {
+	C8ctlError,
+	normalizeToError,
+	throwIfCancelled,
+} from "../../core/index.ts";
 import {
 	CAMUNDA_PROJECT_FILE,
 	type CamundaProject,
@@ -309,7 +313,12 @@ async function collectResourceFiles(
 			return collected;
 		}
 
-		const entries = await readdir(dirPath, { withFileTypes: true });
+		let entries: Dirent[];
+		try {
+			entries = await readdir(dirPath, { withFileTypes: true });
+		} catch (error) {
+			throw unreadableResource(dirPath, error);
+		}
 
 		// Separate building block folders from regular ones
 		const bbFolders: string[] = [];
@@ -870,6 +879,18 @@ export async function selectResourcesForPaths(
 }
 
 /**
+ * The `read-error` raised when a file or folder that a folder scan or an
+ * explicit path selects cannot be read.
+ */
+function unreadableResource(path: string, error: unknown): C8ctlError {
+	return new C8ctlError(
+		"read-error",
+		`Cannot read ${path}: ${normalizeToError(error).message}. Nothing was deployed.`,
+		{ cause: error },
+	);
+}
+
+/**
  * Collect the deployable resources of the given paths with their
  * contents: `selectResourcesForPaths`, then every content is read before
  * anything is sent, so a read failure aborts the whole deployment (never
@@ -885,10 +906,9 @@ export async function collectResourcesForPaths(
 		try {
 			content = await readFile(resource.path);
 		} catch (error) {
-			if (resource.fromDescriptor) {
-				throw unreadablePath(resource.path, error);
-			}
-			throw error;
+			throw resource.fromDescriptor
+				? unreadablePath(resource.path, error)
+				: unreadableResource(resource.path, error);
 		}
 		resources.push({ ...resource, content });
 	}
