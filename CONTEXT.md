@@ -89,6 +89,19 @@ c8ctl help list     # returns list command details as JSON
 The JSON help structure contains: `commands`, `globalFlags`, `searchFlags`,
 `agentFlags`, `resourceAliases`.
 
+## Direct API Access (`cluster-api`)
+
+`c8ctl cluster-api <resource> <verb>` calls any Orchestration Cluster API operation. The commands are generated from the SDK's spec metadata, so every operation the installed SDK supports has one.
+
+```bash
+c8ctl cluster-api --help                                   # every command
+c8ctl cluster-api catalog                                  # the catalog as JSON
+c8ctl cluster-api process-instance get <processInstanceKey>
+c8ctl cluster-api variables search --body '{"filter":{"name":"x"}}' --dry-run
+```
+
+Path parameters are positionals, query parameters are flags, `--body` takes the JSON body (or `@file`). JSON responses print as JSON; operations that return XML or text (e.g. `process-definition-xml get`) print it raw, and binary responses (document downloads) are written as bytes to stdout, so redirect them to a file. `--dry-run` shows the request.
+
 ## MCP Proxy
 
 Configure user-scoped client connections before starting an AI harness:

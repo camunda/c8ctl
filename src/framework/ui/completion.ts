@@ -104,6 +104,8 @@ interface VerbInfo {
 	 * know what flags the wrapped external tool accepts.
 	 */
 	passthrough: boolean;
+	/** Words offered after a resource word, by resource. */
+	resourceWords: Readonly<Record<string, readonly string[]>>;
 }
 
 function deriveVerbInfos(pluginCommandsInfo: PluginCommandInfo[]): VerbInfo[] {
@@ -127,6 +129,7 @@ function deriveVerbInfos(pluginCommandsInfo: PluginCommandInfo[]): VerbInfo[] {
 			aliases: def.aliases ?? [],
 			fileComplete,
 			passthrough: false,
+			resourceWords: def.resourceWords ?? {},
 		});
 	}
 
@@ -139,6 +142,7 @@ function deriveVerbInfos(pluginCommandsInfo: PluginCommandInfo[]): VerbInfo[] {
 			aliases: [],
 			fileComplete: false,
 			passthrough: cmd.passthrough === true,
+			resourceWords: {},
 		});
 	}
 
@@ -344,6 +348,13 @@ function generateBashCompletion(): string {
 		for (const a of v.aliases) allVerbs.add(a);
 	}
 
+	const bashResourceWordCases = resourceWordEntries(verbInfos)
+		.map(
+			({ verbs, resource, words }) =>
+				`          ${verbs.map((v) => `${v}:${resource}`).join("|")})\n            COMPREPLY=( $(compgen -W "${words.join(" ")}" -- "\${cur}") )\n            return ;;`,
+		)
+		.join("\n");
+
 	const verbsStr = [...allVerbs].join(" ");
 	const flagsStr = allFlags.join(" ");
 	const globalFlagsStr = globalFlags.join(" ");
@@ -464,6 +475,11 @@ ${caseBranches.join("\n")}
     *)
       # Complete flags or files
       local verb="\${words[1]}"
+      if (( cword == verb_index + 2 )) && [[ \${cur} != -* ]]; then
+        case "\${words[verb_index]}:\${words[verb_index+1]}" in
+${bashResourceWordCases}
+        esac
+      fi
       local flag_set="\${flags}"
       # If the current verb is a passthrough plugin command, restrict
       # flag completion to GLOBAL_FLAGS only.
@@ -567,6 +583,13 @@ function generateZshCompletion(): string {
 		);
 	}
 
+	const zshResourceWordCases = resourceWordEntries(verbInfos)
+		.map(
+			({ verbs, resource, words }) =>
+				`          ${verbs.map((v) => `${v}:${resource}`).join("|")}) compadd -- ${words.join(" ")}; return ;;`,
+		)
+		.join("\n");
+
 	return `#compdef c8ctl c8
 # c8ctl-completion-version: ${c8ctl.version}
 
@@ -617,6 +640,11 @@ ${resourceCases.join("\n")}
       esac
       ;;
     *)
+      if (( CURRENT == verb_index + 2 )) && [[ \${words[CURRENT]} != -* ]]; then
+        case "\${words[verb_index]}:\${words[verb_index+1]}" in
+${zshResourceWordCases}
+        esac
+      fi
       # Passthrough verbs (#366): only c8ctl globals are meaningful;
       # everything else is forwarded verbatim to the wrapped tool.
       case "\${words[2]}" in
@@ -832,12 +860,64 @@ function generateFishCompletion(): string {
 		lines.push("");
 	}
 
+	const wordEntries = resourceWordEntries(verbInfos);
+	if (wordEntries.length > 0) {
+		// Prints the positional words before the cursor, skipping global
+		// flags and their values, so `--profile demo` before the verb does
+		// not shift the verb and resource positions.
+		lines.push(
+			"function __c8ctl_positionals",
+			"  set -l toks (commandline -opc)",
+			"  set -e toks[1]",
+			"  set -l skip 0",
+			"  for t in $toks",
+			"    if test $skip -eq 1",
+			"      set skip 0",
+			`      if contains -- (string replace -r '=.*' '' -- $t) ${globalFlagTokens().join(" ")}`,
+			"      else",
+			"        continue",
+			"      end",
+			"    end",
+			"    switch $t",
+			`      case ${globalValueOptions().join(" ")}`,
+			"        set skip 1",
+			"      case '-*'",
+			"      case '*'",
+			"        echo $t",
+			"    end",
+			"  end",
+			"end",
+			"",
+		);
+	}
+	for (const { verbs, resource, words } of wordEntries) {
+		const condition = `set -l p (__c8ctl_positionals); test (count $p) -eq 2; and contains -- $p[1] ${verbs.join(" ")}; and test $p[2] = ${resource}`;
+		for (const cmd of ["c8ctl", "c8"]) {
+			lines.push(
+				`complete -c ${cmd} -n '${condition}' -a '${words.join(" ")}'`,
+			);
+		}
+	}
+
 	lines.unshift(`# c8ctl-completion-version: ${c8ctl.version}`);
 
 	return `${lines.join("\n")}\n`;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+/** Every (verb form, resource, words) triple of the verbs' resource words. */
+function resourceWordEntries(verbInfos: VerbInfo[]) {
+	return verbInfos.flatMap((v) =>
+		Object.entries(v.resourceWords)
+			.filter(([, words]) => words.length > 0)
+			.map(([resource, words]) => ({
+				verbs: [v.verb, ...v.aliases],
+				resource,
+				words,
+			})),
+	);
+}
 
 function capitalize(s: string): string {
 	return s.charAt(0).toUpperCase() + s.slice(1);

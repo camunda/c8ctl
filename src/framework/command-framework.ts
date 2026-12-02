@@ -418,7 +418,9 @@ export function defineCommand<V extends keyof Registry, R extends string>(
 			//     resource for verbs like `completion` that register against
 			//     "install" for typing convenience but dispatch many resources).
 			//   - resourceless verb → omit the resource segment entirely.
-			const enumerated = (entry.resources?.length ?? 0) > 0;
+			const enumerated =
+				(entry.resources?.length ?? 0) > 0 &&
+				entry.errorsNameResource !== false;
 			const errorResource = enumerated ? ctx.resource.replace(/-/g, " ") : "";
 			const errorPrefix = errorResource
 				? `Failed to ${verb} ${errorResource}`
