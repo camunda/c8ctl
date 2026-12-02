@@ -2476,6 +2476,43 @@ describe("Cluster Plugin – status and list subcommands", () => {
 // deleteVersion
 // ---------------------------------------------------------------------------
 
+describe("Cluster Plugin – stop command resolves versions offline", () => {
+	let cacheDir: string;
+	let previousCacheDir: string | undefined;
+	let originalLog: typeof console.log;
+
+	beforeEach(() => {
+		cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-stop-offline-"));
+		previousCacheDir = process.env.C8RUN_CACHE_DIR;
+		process.env.C8RUN_CACHE_DIR = cacheDir;
+		originalLog = console.log;
+		console.log = () => {};
+	});
+
+	afterEach(() => {
+		console.log = originalLog;
+		if (previousCacheDir === undefined) {
+			delete process.env.C8RUN_CACHE_DIR;
+		} else {
+			process.env.C8RUN_CACHE_DIR = previousCacheDir;
+		}
+		rmSync(cacheDir, { recursive: true, force: true });
+	});
+
+	for (const args of [["stop"], ["stop", "stable"], ["stop", "8.10"]]) {
+		test(`cluster ${args.join(" ")} does not query the Download Center`, async () => {
+			const fetchCalls = await withUnreachableDownloadCenter(() =>
+				plugin.commands.cluster(args),
+			);
+			assert.strictEqual(
+				fetchCalls,
+				0,
+				"stop must not query the Download Center",
+			);
+		});
+	}
+});
+
 describe("Cluster Plugin – deleteVersion", () => {
 	let tempDir: string;
 	let captured: string[];
