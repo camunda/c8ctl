@@ -73,6 +73,8 @@ export interface SearchProcessDefinitionsInput {
 	iid?: string;
 	/** Name, case-insensitive. */
 	iname?: string;
+	/** Maximum number of results. Default: all. */
+	limit?: number;
 }
 
 export function searchProcessDefinitionsRequest(
@@ -88,7 +90,14 @@ export function searchProcessDefinitionsRequest(
 	if (input.key) filter.processDefinitionKey = input.key;
 	return {
 		operation: "searchProcessDefinitions" as const,
-		body: { filter },
+		// Newest first, so that a limit keeps the newest definitions.
+		body: {
+			filter,
+			sort: [
+				{ field: "version" as const, order: "DESC" as const },
+				{ field: "processDefinitionKey" as const, order: "DESC" as const },
+			],
+		},
 	};
 }
 
@@ -103,13 +112,15 @@ export async function searchProcessDefinitions(
 		input.tenantId ?? defaultTenantId,
 	);
 	const caseInsensitive = !!(input.iid || input.iname);
+	// If c8ctl filters the items itself, fetch all and limit the matches.
+	const maxItems = caseInsensitive ? undefined : input.limit;
 	let items = await callCluster(
 		(signal) =>
 			fetchAllPages(
 				(f, opts) => client.searchProcessDefinitions(f, opts),
 				body,
 				caseInsensitive ? CI_PAGE_SIZE : undefined,
-				undefined,
+				maxItems,
 				signal,
 			),
 		ctx,
@@ -140,7 +151,7 @@ export async function searchProcessDefinitions(
 			return true;
 		});
 	}
-	return { items };
+	return { items: items.slice(0, input.limit) };
 }
 
 // ─── process instances ───────────────────────────────────────────────────────
@@ -161,6 +172,8 @@ export interface SearchProcessInstancesInput {
 	between?: string;
 	/** Date field `between` filters on. Default: `startDate`. */
 	dateField?: string;
+	/** Maximum number of results. Default: all. */
+	limit?: number;
 }
 
 export function searchProcessInstancesRequest(
@@ -202,13 +215,15 @@ export async function searchProcessInstances(
 		input.tenantId ?? defaultTenantId,
 	);
 	const caseInsensitive = !!input.iid;
+	// If c8ctl filters the items itself, fetch all and limit the matches.
+	const maxItems = caseInsensitive ? undefined : input.limit;
 	let items = await callCluster(
 		(signal) =>
 			fetchAllPages(
 				(f, opts) => client.searchProcessInstances(f, opts),
 				body,
 				caseInsensitive ? CI_PAGE_SIZE : undefined,
-				undefined,
+				maxItems,
 				signal,
 			),
 		ctx,
@@ -224,7 +239,7 @@ export async function searchProcessInstances(
 			return true;
 		});
 	}
-	return { items };
+	return { items: items.slice(0, input.limit) };
 }
 
 // ─── user tasks ──────────────────────────────────────────────────────────────
@@ -241,6 +256,8 @@ export interface SearchUserTasksInput {
 	between?: string;
 	/** Date field `between` filters on. Default: `creationDate`. */
 	dateField?: string;
+	/** Maximum number of results. Default: all. */
+	limit?: number;
 }
 
 export function searchUserTasksRequest(
@@ -273,13 +290,15 @@ export async function searchUserTasks(
 		input.tenantId ?? defaultTenantId,
 	);
 	const caseInsensitive = !!input.iassignee;
+	// If c8ctl filters the items itself, fetch all and limit the matches.
+	const maxItems = caseInsensitive ? undefined : input.limit;
 	let items = await callCluster(
 		(signal) =>
 			fetchAllPages(
 				(f, opts) => client.searchUserTasks(f, opts),
 				body,
 				caseInsensitive ? CI_PAGE_SIZE : undefined,
-				undefined,
+				maxItems,
 				signal,
 			),
 		ctx,
@@ -295,7 +314,7 @@ export async function searchUserTasks(
 			return true;
 		});
 	}
-	return { items };
+	return { items: items.slice(0, input.limit) };
 }
 
 // ─── incidents ───────────────────────────────────────────────────────────────
@@ -316,6 +335,8 @@ export interface SearchIncidentsInput {
 	/** Also the incidents of the process and decision instances that
 	 *  `processInstanceKey` called. Requires `processInstanceKey`. */
 	includeCalled?: boolean;
+	/** Maximum number of results. Default: all. */
+	limit?: number;
 }
 
 /**
@@ -390,6 +411,8 @@ export async function searchIncidents(
 				ProcessInstanceKey.assumeExists,
 			)
 		: undefined;
+	// If c8ctl filters the items itself, fetch all and limit the matches.
+	const maxItems = caseInsensitive ? undefined : input.limit;
 	let items = await callCluster(
 		(signal) =>
 			fetchAllPages(
@@ -402,7 +425,7 @@ export async function searchIncidents(
 						: client.searchIncidents(f, opts),
 				body,
 				caseInsensitive ? CI_PAGE_SIZE : undefined,
-				undefined,
+				maxItems,
 				signal,
 			),
 		ctx,
@@ -429,7 +452,7 @@ export async function searchIncidents(
 			return true;
 		});
 	}
-	return { items };
+	return { items: items.slice(0, input.limit) };
 }
 
 // ─── jobs ────────────────────────────────────────────────────────────────────
@@ -445,6 +468,8 @@ export interface SearchJobsInput {
 	between?: string;
 	/** Date field `between` filters on. Default: `creationTime`. */
 	dateField?: string;
+	/** Maximum number of results. Default: all. */
+	limit?: number;
 }
 
 export function searchJobsRequest(
@@ -473,13 +498,15 @@ export async function searchJobs(
 	const { client, defaultTenantId } = connect(input.target, ctx);
 	const { body } = searchJobsRequest(input, input.tenantId ?? defaultTenantId);
 	const caseInsensitive = !!input.itype;
+	// If c8ctl filters the items itself, fetch all and limit the matches.
+	const maxItems = caseInsensitive ? undefined : input.limit;
 	let items = await callCluster(
 		(signal) =>
 			fetchAllPages(
 				(f, opts) => client.searchJobs(f, opts),
 				body,
 				caseInsensitive ? CI_PAGE_SIZE : undefined,
-				undefined,
+				maxItems,
 				signal,
 			),
 		ctx,
@@ -492,7 +519,7 @@ export async function searchJobs(
 			return true;
 		});
 	}
-	return { items };
+	return { items: items.slice(0, input.limit) };
 }
 
 // ─── variables ───────────────────────────────────────────────────────────────
@@ -541,13 +568,15 @@ export async function searchVariables(
 		body: { filter },
 	} = searchVariablesRequest(input, input.tenantId ?? defaultTenantId);
 	const caseInsensitive = !!(input.iname || input.ivalue);
+	// If c8ctl filters the items itself, fetch all and limit the matches.
+	const maxItems = caseInsensitive ? undefined : input.limit;
 	let items = await callCluster(
 		(signal) =>
 			fetchAllPages(
 				(f, opts) => client.searchVariables({ ...f, truncateValues }, opts),
 				{ filter },
 				caseInsensitive ? CI_PAGE_SIZE : DEFAULT_PAGE_SIZE,
-				input.limit,
+				maxItems,
 				signal,
 			),
 		ctx,
@@ -575,7 +604,7 @@ export async function searchVariables(
 			return true;
 		});
 	}
-	return { items };
+	return { items: items.slice(0, input.limit) };
 }
 
 // ─── wait states ─────────────────────────────────────────────────────────────
