@@ -52,7 +52,7 @@ export interface ResolveDeploymentInput {
 	/** Files and directories. A directory inside a Camunda project expands
 	 *  to the project root. Default: none (an error). */
 	paths: string[];
-	/** Extensions a directory scan collects. Default: `.bpmn`, `.dmn`, `.form`. */
+	/** Extensions a directory scan collects. Default: `.bpmn`, `.dmn`, `.form`, `.rpa`. */
 	extensions?: string[];
 	/** Collect every file of a directory scan, regardless of extension. */
 	force?: boolean;

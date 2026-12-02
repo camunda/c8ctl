@@ -37,7 +37,7 @@ function dryRunDeploy(
 				// makes `deploy` prompt for a target and the dry-run never emits its
 				// JSON. Keeping them under cwd means the existing rmSync(testDir)
 				// cleanup removes them too — nothing accumulates under the OS temp
-				// dir. Only .bpmn/.dmn/.form files are deployable, so these config
+				// dir. Only the default extensions are deployable, so these config
 				// dirs are never picked up as resources.
 				C8CTL_DATA_DIR: join(cwd, ".c8ctl-data"),
 				C8CTL_MODELER_DIR: join(cwd, ".c8ctl-modeler"),
@@ -299,15 +299,17 @@ describe(".c8ignore", () => {
 			);
 		});
 
-		test("handles all resource extensions (.bpmn, .dmn, .form)", () => {
+		test("handles all default resource extensions", () => {
 			writeFileSync(join(testDir, ".c8ignore"), "ignored/\n");
 			writeFileSync(join(testDir, "process.bpmn"), "<bpmn/>");
 			writeFileSync(join(testDir, "decision.dmn"), "<dmn/>");
 			writeFileSync(join(testDir, "input.form"), "{}");
+			writeFileSync(join(testDir, "script.rpa"), "{}");
 			mkdirSync(join(testDir, "ignored"), { recursive: true });
 			writeFileSync(join(testDir, "ignored", "hidden.bpmn"), "<bpmn/>");
 			writeFileSync(join(testDir, "ignored", "hidden.dmn"), "<dmn/>");
 			writeFileSync(join(testDir, "ignored", "hidden.form"), "{}");
+			writeFileSync(join(testDir, "ignored", "hidden.rpa"), "{}");
 
 			const result = dryRunDeploy(testDir);
 			const names = resourceNames(result);
@@ -315,6 +317,7 @@ describe(".c8ignore", () => {
 				"decision.dmn",
 				"input.form",
 				"process.bpmn",
+				"script.rpa",
 			]);
 		});
 

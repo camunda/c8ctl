@@ -47,7 +47,7 @@ import {
  * Priority: --force (no filtering) > --all-extensions > --extensions > default
  *
  * When `--extensions` is provided, the custom list is *merged* with the
- * default (.bpmn, .dmn, .form) so users add to the baseline rather than
+ * default (.bpmn, .dmn, .form, .rpa) so users add to the baseline rather than
  * replacing it.
  */
 function resolveExtensionList(flags: {
@@ -240,7 +240,7 @@ async function handleSkippedFiles(
 	logMessage(`
 Extension filtering controls which files are included when scanning directories.
 
-  Default allow-list: .bpmn, .dmn, .form
+  Default allow-list: .bpmn, .dmn, .form, .rpa
 
   Flags:
     --extensions=<ext>    Add specific extensions (merged with defaults)
