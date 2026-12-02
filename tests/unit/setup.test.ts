@@ -699,11 +699,10 @@ describe("c8ctl setup", () => {
 	});
 
 	test("a failed prerequisite exits 1, keeps eligible steps running, and skips the deploy finale", async () => {
-		const capture = join(
-			mkdtempSync(join(tmpdir(), "c8ctl-setup-capture-")),
-			"capture.json",
-		);
-		const stub = stubbedExecution({ capture });
+		const stub = stubbedExecution();
+		// Inside the stub sandbox, so its cleanup removes the file.
+		const capture = join(stub.cwd, "capture.json");
+		stub.options.env.C8CTL_SETUP_STUB_CAPTURE = capture;
 		// A download URL that cannot work fails the network prerequisite
 		// before any fetch — deterministic and offline.
 		stub.options.env.C8CTL_C8RUN_DOWNLOAD_URL = "file:///nope";
