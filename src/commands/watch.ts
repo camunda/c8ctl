@@ -454,6 +454,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		path: string,
 		options: { recursive: boolean },
 		listener: (eventType: string, filename: string | null) => void,
+		onRecovered: () => void,
 	): { close: () => void } => {
 		let current: FSWatcher | undefined;
 		let closed = false;
@@ -465,7 +466,13 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				current.on("error", (error) => {
 					logger.error("Watcher error", error);
 				});
-				if (warned) logger.info(`👁️  Watching ${path} again`);
+				if (warned) {
+					logger.info(`👁️  Watching ${path} again`);
+					warned = false;
+					// Changes made while the watch was down produced no events:
+					// reconcile so they are deployed now.
+					onRecovered();
+				}
 			} catch (error) {
 				const failedPath =
 					error instanceof Error && "path" in error ? String(error.path) : path;
@@ -490,6 +497,36 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				current?.close();
 			},
 		};
+	};
+
+	/** Extension mode: redeploy a path whose watch was down. */
+	const reconcileAfterRecovery = async (target: string): Promise<void> => {
+		if (shuttingDown) return;
+		logger.info(
+			`\n🔄 Redeploying ${target} to catch changes missed while not watching`,
+		);
+		recentlyDeployed.set(target, Date.now());
+		const ac = new AbortController();
+		inflightDeploys.add(ac);
+		try {
+			await deployResources([target], {
+				profile: ctx.profile,
+				continueOnError: flags.force,
+				continueOnUserError: true,
+				signal: ac.signal,
+				verbose: ctx.verbose,
+				loadDeployAlways: serverSupportsExtensions,
+				extensionList: effectiveExtensions,
+			});
+		} catch (error) {
+			if (ac.signal.aborted) return;
+			logger.error(
+				`Failed to deploy ${target}`,
+				normalizeToError(error, "Deployment request failed"),
+			);
+		} finally {
+			inflightDeploys.delete(ac);
+		}
 	};
 
 	// Watch each path
@@ -600,6 +637,19 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 							inflightDeploys.delete(ac);
 						}
 					}, DEBOUNCE_DELAY),
+				);
+			},
+			() => {
+				if (descriptorMode && projectRoot) {
+					// Treat every selected file as changed, so edits made while
+					// the watch was down are redeployed after re-resolution.
+					for (const rel of selected) pendingChanges.add(rel);
+					pendingChanges.add(CAMUNDA_PROJECT_FILE);
+					scheduleDescriptorModeChange(projectRoot, DEBOUNCE_DELAY);
+					return;
+				}
+				void reconcileAfterRecovery(
+					projectMode && projectRoot ? projectRoot : path,
 				);
 			},
 		);
