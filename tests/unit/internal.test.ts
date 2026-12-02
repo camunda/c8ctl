@@ -394,6 +394,7 @@ describe("@camunda8/cli/internal", () => {
 			"listProcessInstances",
 			"listProfiles",
 			"listRoles",
+			"listSecrets",
 			"listTenants",
 			"listUserTasks",
 			"listUsers",

@@ -118,6 +118,7 @@ import {
 	searchVariablesCommand,
 	searchWaitStatesCommand,
 } from "./commands/search.ts";
+import { listSecretsCommand } from "./commands/secrets.ts";
 import {
 	outputCommand,
 	useProfileCommand,
@@ -197,6 +198,9 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	// ── Messages ───────────────────────────────────────────────────────
 	["publish:message", publishMessageCommand],
 	["correlate:message", correlateMessageCommand],
+
+	// ── Secrets ────────────────────────────────────────────────────────
+	["list:secret", listSecretsCommand],
 
 	// ── Topology / forms ───────────────────────────────────────────────
 	["get:topology", getTopologyCommand],
