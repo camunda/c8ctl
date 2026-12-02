@@ -46,13 +46,26 @@ function setFetch(impl: typeof globalThis.fetch) {
 // Download Center. Tests that exercise network behaviour stub fetch
 // themselves; anything else that calls fetch fails loudly instead of
 // depending on a live external service.
+// Production discovery code catches fetch failures and falls back, so a
+// rejection alone would be swallowed. The guard therefore also records each
+// attempt, and a root-level afterEach fails the test that made it.
 const realFetch = globalThis.fetch;
+const unstubbedRequests: string[] = [];
 before(() => {
 	setFetch(async (input) => {
+		unstubbedRequests.push(String(input));
 		throw new Error(
 			`Unit test attempted a real network request to ${String(input)}; stub globalThis.fetch instead.`,
 		);
 	});
+});
+afterEach(() => {
+	const attempted = unstubbedRequests.splice(0);
+	assert.deepStrictEqual(
+		attempted,
+		[],
+		"test reached the network guard; stub globalThis.fetch instead",
+	);
 });
 after(() => {
 	setFetch(realFetch);
