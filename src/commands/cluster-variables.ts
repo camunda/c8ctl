@@ -9,23 +9,63 @@ import {
 	type ClusterVariableSearchResult,
 } from "@camunda8/orchestration-cluster-api";
 import { fetchAllPages } from "../core/index.ts";
-import { defineCommand, requireEnum } from "../framework/index.ts";
+import {
+	type DryRunRequest,
+	defineCommand,
+	requireEnum,
+} from "../framework/index.ts";
 import { parseJsonObjectFlag, toStringFilter } from "../utils/index.ts";
 
-const enc = encodeURIComponent;
-
 // Scope comes from an explicit --tenantId only, never the session tenant.
-const endpoint = ({
+const writeRequest = ({
+	op,
 	tenantId,
 	name,
+	body,
 }: {
+	op: "create" | "update" | "delete";
 	tenantId?: string;
-	name?: string;
-}): string => {
-	const base = tenantId
-		? `/cluster-variables/tenants/${enc(tenantId)}`
-		: "/cluster-variables/global";
-	return name === undefined ? base : `${base}/${enc(name)}`;
+	name: string;
+	body: unknown;
+}): DryRunRequest => {
+	if (tenantId) {
+		switch (op) {
+			case "create":
+				return {
+					operation: "createTenantClusterVariable",
+					pathParams: { tenantId },
+					body,
+				};
+			case "update":
+				return {
+					operation: "updateTenantClusterVariable",
+					pathParams: { tenantId, name },
+					body,
+				};
+			case "delete":
+				return {
+					operation: "deleteTenantClusterVariable",
+					pathParams: { tenantId, name },
+					body,
+				};
+		}
+	}
+	switch (op) {
+		case "create":
+			return { operation: "createGlobalClusterVariable", body };
+		case "update":
+			return {
+				operation: "updateGlobalClusterVariable",
+				pathParams: { name },
+				body,
+			};
+		case "delete":
+			return {
+				operation: "deleteGlobalClusterVariable",
+				pathParams: { name },
+				body,
+			};
+	}
 };
 
 const scopeLabel = (tenantId?: string): string =>
@@ -97,10 +137,8 @@ export const createClusterVariableCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "create cluster-variable",
-			method: "POST",
-			endpoint: endpoint({ tenantId: flags.tenantId }),
 			profile,
-			body,
+			...writeRequest({ op: "create", tenantId: flags.tenantId, name, body }),
 		});
 		if (dr) return dr;
 
@@ -128,9 +166,13 @@ export const getClusterVariableCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "get cluster-variable",
-			method: "GET",
-			endpoint: endpoint({ tenantId: flags.tenantId, name }),
 			profile,
+			...(flags.tenantId
+				? {
+						operation: "getTenantClusterVariable",
+						pathParams: { tenantId: flags.tenantId, name },
+					}
+				: { operation: "getGlobalClusterVariable", pathParams: { name } }),
 		});
 		if (dr) return dr;
 
@@ -159,10 +201,8 @@ export const updateClusterVariableCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "update cluster-variable",
-			method: "PUT",
-			endpoint: endpoint({ tenantId: flags.tenantId, name }),
 			profile,
-			body,
+			...writeRequest({ op: "update", tenantId: flags.tenantId, name, body }),
 		});
 		if (dr) return dr;
 
@@ -191,10 +231,13 @@ export const deleteClusterVariableCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "delete cluster-variable",
-			method: "DELETE",
-			endpoint: endpoint({ tenantId: flags.tenantId, name }),
 			profile,
-			body: null,
+			...writeRequest({
+				op: "delete",
+				tenantId: flags.tenantId,
+				name,
+				body: null,
+			}),
 		});
 		if (dr) return dr;
 
@@ -221,9 +264,8 @@ export const listClusterVariablesCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "list cluster-variables",
-			method: "POST",
-			endpoint: "/cluster-variables/search",
 			profile,
+			operation: "searchClusterVariables",
 			body: {},
 		});
 		if (dr) return dr;
@@ -263,9 +305,9 @@ export const searchClusterVariablesCommand = defineCommand(
 
 		const dr = ctx.dryRun({
 			command: "search cluster-variables",
-			method: "POST",
-			endpoint: `/cluster-variables/search?truncateValues=${truncateValues}`,
 			profile,
+			operation: "searchClusterVariables",
+			query: { truncateValues },
 			body: searchFilter,
 		});
 		if (dr) return dr;

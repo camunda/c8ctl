@@ -8,6 +8,7 @@
  * lived in index.ts.
  */
 
+import { clusterApiCommand } from "./commands/cluster-api.ts";
 import {
 	createClusterVariableCommand,
 	deleteClusterVariableCommand,
@@ -292,4 +293,5 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	["open:optimize", openAppCommand],
 	["feedback:", feedbackCommand],
 	["mcp-proxy:", mcpProxyCommand],
+	["cluster-api:", clusterApiCommand],
 ]);

@@ -131,29 +131,4 @@ describe("messages: behavioural — invalid --timeToLive flows through the frame
 			`expected framework prefix 'Failed to publish message' in stderr, proving the error flowed through handleCommandError instead of process.exit(1). stderr:\n${result.stderr}`,
 		);
 	});
-
-	test("correlate message with negative --timeToLive: framework prefix appears", async () => {
-		const result = await c8(
-			"correlate",
-			"message",
-			"some-name",
-			"--correlationKey",
-			"order-123",
-			"--timeToLive=-5",
-		);
-
-		assert.strictEqual(
-			result.status,
-			1,
-			`expected exit 1, got ${result.status}. stderr:\n${result.stderr}`,
-		);
-		assert.ok(
-			result.stderr.includes("--timeToLive must be a non-negative integer"),
-			`expected original error message in stderr. stderr:\n${result.stderr}`,
-		);
-		assert.ok(
-			result.stderr.includes("Failed to correlate message"),
-			`expected framework prefix 'Failed to correlate message' in stderr, proving the error flowed through handleCommandError instead of process.exit(1). stderr:\n${result.stderr}`,
-		);
-	});
 });

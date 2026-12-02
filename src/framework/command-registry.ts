@@ -26,6 +26,12 @@ import {
 	UserTaskKey,
 	WaitStateTypeEnum,
 } from "@camunda8/orchestration-cluster-api";
+import {
+	clusterApiCommands,
+	clusterApiOperationWords,
+	clusterApiQueryFlags,
+	clusterApiResources,
+} from "../utils/index.ts";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -145,6 +151,16 @@ export interface CommandDef {
 	 * Falls back to `description` when omitted.
 	 */
 	helpDescription?: string;
+	/**
+	 * When false, an error is prefixed "Failed to <verb>" without the resource,
+	 * for verbs whose resource words are not a resource noun (e.g. `cluster-api`).
+	 */
+	errorsNameResource?: boolean;
+	/**
+	 * Shell-completion words offered after a resource word, by resource
+	 * (e.g. the operation words of `cluster-api process-instance`).
+	 */
+	resourceWords?: Readonly<Record<string, readonly string[]>>;
 	/**
 	 * When true, `c8ctl help <verb>` is listed in the footer of main help.
 	 * Derived: true for any verb with a showCommandHelp handler.
@@ -966,6 +982,55 @@ const GET_FORM_POSITIONALS = [
 
 // ─── Command Registry ────────────────────────────────────────────────────────
 
+/**
+ * Flags of `c8ctl cluster-api`: `--body` plus every query parameter of any
+ * generated operation. The handler rejects a flag the chosen operation does
+ * not take.
+ */
+const CLUSTER_API_FLAGS: Record<string, FlagDef> = {
+	body: {
+		type: "string",
+		description:
+			"Request body as JSON, or @<file> to read it from a file (operations with a body)",
+		rejectEmpty: true,
+	},
+	file: {
+		type: "string",
+		multiple: true,
+		description:
+			"File to upload, repeatable (multipart operations: deployment create, document create, documents create)",
+		rejectEmpty: true,
+	},
+	...Object.fromEntries(
+		[...clusterApiQueryFlags()].map(([flag, operations]) => [
+			flag,
+			{
+				type: "string" as const,
+				description: `Query parameter of ${operations.join(", ")}`,
+				rejectEmpty: true,
+				...(flag === "tenantId" && { validate: TenantId.assumeExists }),
+			},
+		]),
+	),
+};
+
+/** The generated cluster-api commands as a Markdown table for the docs page. */
+function clusterApiDocsNotes(): string[] {
+	return [
+		"Each command is generated from the SDK's spec metadata: path parameters are positionals, query parameters are flags, `--body` takes the request body as JSON (or `@file`), `--file` uploads a file to a multipart operation (repeatable). JSON responses print as JSON; XML or text responses (such as `process-definition-xml get`) print raw, and binary responses (such as `document get`) are written as bytes to stdout, so redirect them to a file. The client's default tenant is filled in where the API takes one. `--dry-run` previews the request.",
+		"",
+		"**Generated commands:**",
+		"",
+		"| Command | Operation | Summary |",
+		"|---------|-----------|---------|",
+		...clusterApiCommands().map(
+			(c) =>
+				`| \`c8ctl cluster-api ${[...c.command, ...c.positionals.map((p) => `<${p}>`)].join(" ")}\` | \`${c.operationId}\` | ${c.summary.replace(/[\\|]/g, "\\$&")} |`,
+		),
+		"",
+	];
+}
+
 export const COMMAND_REGISTRY = {
 	// ── Read commands ──────────────────────────────────────────────────────
 
@@ -1776,7 +1841,8 @@ export const COMMAND_REGISTRY = {
 
 	correlate: {
 		description: "Correlate message",
-		helpDescription: "Correlate a message to a specific process instance",
+		helpDescription:
+			"Correlate a message synchronously (fails if no subscription matches; use publish to buffer). A matching message start event takes priority and starts a new instance; the returned processInstanceKey identifies one affected instance — the message may have correlated to further instances whose keys are not returned.",
 		hasDetailedHelp: true,
 		helpFooterLabel: "Show correlate command with all flags",
 		mutating: true,
@@ -1792,10 +1858,6 @@ export const COMMAND_REGISTRY = {
 				type: "string",
 				description:
 					"JSON variables (or @file.json / @- to read from file/stdin)",
-			},
-			timeToLive: {
-				type: "string",
-				description: "Time to live in milliseconds",
 			},
 		},
 		resourcePositionals: {
@@ -2311,6 +2373,34 @@ export const COMMAND_REGISTRY = {
 				},
 			},
 		},
+	},
+
+	"cluster-api": {
+		description:
+			"Call any Orchestration Cluster API operation (generated from the SDK)",
+		helpResource: "<command> [args]",
+		errorsNameResource: false,
+		helpDescription:
+			"Call any Orchestration Cluster API operation; run 'c8ctl cluster-api --help' for the list",
+		hasDetailedHelp: true,
+		helpFooterLabel: "List every Orchestration Cluster API command",
+		mutating: true,
+		requiresResource: false,
+		helpExamples: [
+			{
+				command: "c8ctl cluster-api process-instance get 2251799813685249",
+				description: "Call an API operation directly (JSON output)",
+			},
+		],
+		resources: clusterApiResources(),
+		resourceWords: clusterApiOperationWords(),
+		flags: CLUSTER_API_FLAGS,
+		helpNotes: [
+			"Run 'c8ctl cluster-api --help' for every generated command,",
+			"'c8ctl cluster-api <resource> <verb> --help' for one command, and",
+			"'c8ctl cluster-api catalog' for the catalog as JSON.",
+		],
+		docsNotes: clusterApiDocsNotes(),
 	},
 
 	"mcp-proxy": {

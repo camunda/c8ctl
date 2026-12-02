@@ -205,8 +205,8 @@ export function generateCommandContent(
 			lines.push("");
 		}
 
-		// Resources
-		if (def.resources.length > 0) {
+		// Resources (cluster-api lists its generated commands in docsNotes instead)
+		if (def.resources.length > 0 && verb !== "cluster-api") {
 			const resourceList = def.resources
 				.map((r) => resourceDisplay(r))
 				.join(", ");
@@ -431,6 +431,7 @@ export function generateVerbResourceList(): string {
 		"output",
 		"open",
 		"cluster",
+		"cluster-api",
 		"which",
 	]);
 	const canonicalResources = new Set<string>();

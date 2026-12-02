@@ -15,10 +15,24 @@
 
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import {
+	buildOperationRequest,
+	buildOperationUrl,
+	type OperationId,
+	operations,
+	type PathParamsOf,
+} from "@camunda8/orchestration-cluster-api/operations";
+import type {
+	C8ctlContext,
+	ClientCall,
+	ClusterInput,
+	Target,
+} from "../core/index.ts";
+import {
 	getLogger,
 	handleCommandError,
 	type Logger,
-	resolveClusterConfig,
+	restAddressExactForProfile,
+	restBaseUrlForProfile,
 	type SortOrder,
 	sortTableData,
 } from "../core/index.ts";
@@ -404,7 +418,9 @@ export function defineCommand<V extends keyof Registry, R extends string>(
 			//     resource for verbs like `completion` that register against
 			//     "install" for typing convenience but dispatch many resources).
 			//   - resourceless verb → omit the resource segment entirely.
-			const enumerated = (entry.resources?.length ?? 0) > 0;
+			const enumerated =
+				(entry.resources?.length ?? 0) > 0 &&
+				entry.errorsNameResource !== false;
 			const errorResource = enumerated ? ctx.resource.replace(/-/g, " ") : "";
 			const errorPrefix = errorResource
 				? `Failed to ${verb} ${errorResource}`
@@ -600,6 +616,101 @@ function renderResult(result: CommandResult, ctx: CommandContext): void {
 
 // ─── dryRun ──────────────────────────────────────────────────────────────────
 
+/** Query-string values a previewed request may carry. */
+export type DryRunQuery = Readonly<Record<string, string | number | boolean>>;
+
+type PathParamsArg<Op extends OperationId> = [keyof PathParamsOf<Op>] extends [
+	never,
+]
+	? { readonly pathParams?: undefined }
+	: { readonly pathParams: PathParamsOf<Op> };
+
+/**
+ * One request a command would send, named by the SDK operation it calls.
+ *
+ * Method and path come from the SDK's operation map, so a preview cannot
+ * drift from the request the client sends. `pathParams` is required exactly
+ * when the operation's path has placeholders.
+ */
+export type DryRunRequest<Op extends OperationId = OperationId> =
+	Op extends OperationId
+		? {
+				readonly operation: Op;
+				readonly query?: DryRunQuery;
+				readonly body?: unknown;
+			} & PathParamsArg<Op>
+		: never;
+
+/** A request to preview: named parts, or a service's client call. */
+export type PreviewableRequest = DryRunRequest | ClientCall;
+
+/** What a command passes to `ctx.dryRun()`: one request, or several in order. */
+export type DryRunOptions = {
+	readonly command: string;
+	readonly profile?: string;
+} & (PreviewableRequest | { readonly requests: readonly PreviewableRequest[] });
+
+/** A previewed request as printed: method, full URL and optional body. */
+export interface DryRunRequestPreview {
+	readonly method: string;
+	readonly url: string;
+	readonly body?: unknown;
+}
+
+/**
+ * `buildOperationUrl` seen through a non-generic signature. The SDK types it per
+ * operation (`PathParamsOf<Op>`), which a value of the `OperationId` union cannot
+ * satisfy; `DryRunRequest` already ties each operation to its own path
+ * parameters at the call site, so the widening happens only here. A method
+ * signature is used because its parameters are checked bivariantly.
+ */
+interface OperationUrlBuilder {
+	build(
+		operation: OperationId,
+		pathParams: Readonly<Record<string, string | number | bigint>>,
+		restBaseUrl: string,
+		options: { restAddressExact: boolean },
+	): string;
+}
+const operationUrl: OperationUrlBuilder = { build: buildOperationUrl };
+
+/**
+ * Resolve a request to the method and full URL the SDK client would use for
+ * `profile`: the profile's REST base (with the SDK's `/v2` rule and
+ * `exactBaseUrl`), the operation's server and path, and the query string.
+ */
+export function previewRequest(
+	request: PreviewableRequest,
+	profile?: string,
+): DryRunRequestPreview {
+	if ("input" in request) {
+		const { method, url, body } = buildOperationRequest(
+			request.operation,
+			{ ...request.input },
+			restBaseUrlForProfile(profile),
+			{ restAddressExact: restAddressExactForProfile(profile) },
+		);
+		return { method, url, ...(body !== undefined && { body }) };
+	}
+	const meta = operations[request.operation];
+	const url = new URL(
+		operationUrl.build(
+			request.operation,
+			request.pathParams ?? {},
+			restBaseUrlForProfile(profile),
+			{ restAddressExact: restAddressExactForProfile(profile) },
+		),
+	);
+	for (const [name, value] of Object.entries(request.query ?? {})) {
+		url.searchParams.set(name, String(value));
+	}
+	return {
+		method: meta.method,
+		url: url.toString(),
+		...(request.body !== undefined && { body: request.body }),
+	};
+}
+
 /**
  * Build the `ctx.dryRun()` helper bound to this invocation's --dry-run state.
  *
@@ -608,33 +719,121 @@ function renderResult(result: CommandResult, ctx: CommandContext): void {
  * dry-run flag is captured once at context construction (the composition root),
  * so handlers obtain it from `ctx` and never read it off the global runtime.
  *
+ * A single request prints `{ method, url, body? }`; a command that sends
+ * several requests passes `requests` and prints them as `requests: [...]`.
+ *
  * Usage in handlers:
  * ```ts
- * const dr = ctx.dryRun({ command: "list pi", method: "POST", endpoint: "/process-instances/search", profile: ctx.profile, body: filter });
+ * const dr = ctx.dryRun({ command: "get pi", operation: "getProcessInstance", pathParams: { processInstanceKey: key }, profile: ctx.profile });
  * if (dr) return dr;
  * ```
  */
-export type DryRunFn = (opts: {
-	command: string;
-	method: string;
-	endpoint: string;
-	profile?: string;
-	body?: unknown;
-}) => DryRunResult | null;
+export type DryRunFn = (opts: DryRunOptions) => DryRunResult | null;
 
 export function createDryRun(isDryRun: boolean): DryRunFn {
 	return (opts) => {
 		if (!isDryRun) return null;
-		const config = resolveClusterConfig(opts.profile);
+		const preview =
+			"requests" in opts
+				? {
+						requests: opts.requests.map((r) => previewRequest(r, opts.profile)),
+					}
+				: previewRequest(opts, opts.profile);
 		return {
 			kind: "dryRun",
-			info: {
-				dryRun: true,
-				command: opts.command,
-				method: opts.method,
-				url: `${config.baseUrl}${opts.endpoint}`,
-				...(opts.body !== undefined && { body: opts.body }),
-			},
+			info: { dryRun: true, command: opts.command, ...preview },
 		};
 	};
+}
+
+// ─── defineServiceCommand ──────────────────────────────────────────────────
+
+/** Context fields a command's flags may map to a service input. */
+export type CommandScope = Pick<
+	CommandContext,
+	| "tenantId"
+	| "limit"
+	| "all"
+	| "between"
+	| "dateField"
+	| "sortBy"
+	| "sortOrder"
+	| "version"
+	| "resource"
+	| "positionals"
+>;
+
+/**
+ * A CLI command backed by a service (`src/services/`): how flags
+ * become the service input, what `--dry-run` shows, and how the result
+ * is rendered.
+ */
+export interface ServiceBinding<
+	V extends keyof Registry,
+	R extends string,
+	Input extends object,
+	Output,
+> {
+	/** Map parsed flags, positionals and context to the service input. */
+	toInput(
+		flags: InferFlags<ResolvedFlags<V, R>>,
+		args: InferPositionals<ResolvedPositionals<V, R>>,
+		scope: CommandScope,
+	): Input;
+	/** What `--dry-run` shows instead of running the service. */
+	dryRun?: {
+		command: string;
+		request(
+			input: Input,
+			tenantId: string | undefined,
+		): DryRunRequest | ClientCall;
+	};
+	/** The service; the host adds the target and tenant. */
+	service(
+		input: Input & { target: Target; tenantId?: string },
+		ctx: C8ctlContext,
+	): Promise<Output>;
+	/** Render the result for the terminal (table, JSON, message). */
+	render(output: Output, input: Input, scope: CommandScope): CommandResult;
+}
+
+/**
+ * The cluster input of a service the CLI runs: the client it resolved
+ * from `--profile`, session and env, and the active tenant.
+ */
+export function clusterInputOf(ctx: CommandContext): ClusterInput {
+	return { target: { client: ctx.client }, tenantId: ctx.tenantId };
+}
+
+/**
+ * Define a command whose work is a service. The CLI handler builds the
+ * input, handles `--dry-run`, runs the service with the client the CLI
+ * resolved from `--profile`, session and env, and renders the result.
+ */
+export function defineServiceCommand<
+	V extends keyof Registry,
+	R extends string,
+	Input extends object,
+	Output,
+>(
+	verb: V,
+	resource: R,
+	binding: ServiceBinding<V, R, Input, Output>,
+): CommandHandler<V, R> {
+	return defineCommand(verb, resource, async (ctx, flags, args) => {
+		const input = binding.toInput(flags, args, ctx);
+		if (binding.dryRun) {
+			const dr = ctx.dryRun({
+				command: binding.dryRun.command,
+				profile: ctx.profile,
+				...binding.dryRun.request(input, ctx.tenantId),
+			});
+			if (dr) return dr;
+		}
+		const output = await binding.service(
+			{ ...input, ...clusterInputOf(ctx) },
+			{},
+		);
+		return binding.render(output, input, ctx);
+	});
 }

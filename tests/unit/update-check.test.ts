@@ -100,6 +100,8 @@ let spawned: number;
 let fetchCalls: number;
 let registry: () => Promise<Response>;
 let originalLog: typeof console.log;
+let originalError: typeof console.error;
+let stdoutOutput: string[];
 let originalFetch: typeof globalThis.fetch;
 let originalOutputMode: typeof c8ctl.outputMode;
 let originalCI: string | undefined;
@@ -136,8 +138,14 @@ beforeEach(() => {
 		fetchCalls++;
 		return registry();
 	};
+	stdoutOutput = [];
 	originalLog = console.log;
+	originalError = console.error;
 	console.log = (...args: unknown[]) => {
+		stdoutOutput.push(args.join(" "));
+	};
+	// The notice goes to stderr so it never corrupts redirected stdout.
+	console.error = (...args: unknown[]) => {
 		consoleLogOutput.push(args.join(" "));
 	};
 	originalOutputMode = c8ctl.outputMode;
@@ -151,6 +159,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	console.log = originalLog;
+	console.error = originalError;
 	globalThis.fetch = originalFetch;
 	c8ctl.outputMode = originalOutputMode;
 	c8ctl.quiet = undefined;
@@ -207,6 +216,13 @@ describe("printUpdateNotification (from cached check)", () => {
 		assert.ok(output().includes("1.0.0"), "Should mention current version");
 		assert.ok(output().includes("2.0.0"), "Should mention remote version");
 		assert.ok(output().includes("npm install -g @camunda8/cli"));
+	});
+
+	test("writes the notice to stderr, never stdout (keeps piped output intact)", () => {
+		fresh({ latest: "2.0.0" });
+		invoke("1.0.0");
+		assert.ok(output().includes("newer version"), output());
+		assert.deepEqual(stdoutOutput, []);
 	});
 
 	test("alpha builds compare against the alpha dist-tag", () => {

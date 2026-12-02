@@ -184,7 +184,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// Patterns of the last successful resolution: the redeploy uses them
 	// instead of re-reading camunda.json, which may change mid-deploy.
 	let resolvedPatterns: string[] = [];
-	const resolveSelection = (root: string): string[] | null => {
+	const resolveSelection = async (root: string): Promise<string[] | null> => {
 		const state = readDeployResourcesState(root);
 		if (state.kind === "no-descriptor") return null;
 		if (state.kind === "no-field") {
@@ -193,7 +193,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					"Restart `c8 watch --project` to watch the default resource scan.",
 			);
 		}
-		const files = resolveDeployResources(root, state.patterns);
+		const files = await resolveDeployResources(root, state.patterns);
 		resolvedPatterns = state.patterns;
 		return files;
 	};
@@ -221,7 +221,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		try {
 			const state = deployResourcesStateOf(startupDescriptor, projectRoot);
 			if (state.kind === "patterns") {
-				selected = resolveDeployResources(projectRoot, state.patterns);
+				selected = await resolveDeployResources(projectRoot, state.patterns);
 				resolvedPatterns = state.patterns;
 			}
 			const root = projectRoot;
@@ -296,24 +296,32 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	 * and redeploy when a selected file changed or the selected set did.
 	 */
 	const onDescriptorModeChange = async (root: string): Promise<void> => {
-		// Pending changes are kept until a resolution succeeds, so edits made
-		// while the descriptor is invalid (--force) are deployed on recovery.
+		// Take the pending changes before the walk: changes that arrive
+		// during it stay pending for the next resolution. They are put back
+		// until a resolution succeeds, so edits made while the descriptor is
+		// invalid (--force) are deployed on recovery.
 		const changed = [...pendingChanges];
+		pendingChanges.clear();
+		const keepPending = () => {
+			for (const rel of changed) pendingChanges.add(rel);
+		};
 
 		let next: string[];
 		try {
-			const resolved = resolveSelection(root);
+			const resolved = await resolveSelection(root);
+			if (shuttingDown) return;
 			if (resolved === null) {
 				// Keep the pending changes: the descriptor is being replaced,
 				// and its re-creation triggers another resolution.
+				keepPending();
 				logger.info(
 					"camunda.json is missing — waiting for it to be written again",
 				);
 				return;
 			}
 			next = resolved;
-			pendingChanges.clear();
 		} catch (error) {
+			keepPending();
 			const err = normalizeToError(error, "Invalid resource selection");
 			logger.error("Invalid resource selection", err);
 			// --force keeps watching after errors, but not after the mode

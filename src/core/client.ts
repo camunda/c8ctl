@@ -8,7 +8,11 @@ import {
 	type CamundaOptions,
 	createCamundaClient,
 } from "@camunda8/orchestration-cluster-api";
-import { resolveClusterConfig, setHeaderCaseInsensitive } from "./config.ts";
+import {
+	type ClusterConfig,
+	resolveClusterConfig,
+	setHeaderCaseInsensitive,
+} from "./config.ts";
 import { getLogger, isRecord } from "./logger.ts";
 import { c8ctl } from "./runtime.ts";
 
@@ -49,10 +53,17 @@ type FetchFn = NonNullable<CamundaOptions["fetch"]>;
 function normalizeBaseUrl(baseUrl: string): string {
 	const trimmed = baseUrl.trim();
 	try {
-		return new URL(trimmed).toString().replace(/\/+$/, "");
+		return trimTrailingSlashes(new URL(trimmed).toString());
 	} catch {
-		return trimmed.replace(/\/+$/, "");
+		return trimTrailingSlashes(trimmed);
 	}
+}
+
+/** Without a regex, which is quadratic on a long run of slashes. */
+function trimTrailingSlashes(value: string): string {
+	let end = value.length;
+	while (end > 0 && value[end - 1] === "/") end--;
+	return value.slice(0, end);
 }
 
 /**
@@ -173,7 +184,54 @@ export function createClient(
 	additionalSdkConfig: Partial<CamundaOptions> = {},
 ): CamundaClient {
 	const config = resolveClusterConfig(profileFlag);
+	return createClientFromConfig(config, {
+		logLevel: cliSdkLogLevel(),
+		additionalSdkConfig,
+	});
+}
 
+/**
+ * The SDK log level the CLI uses: trace with --verbose, debug when c8ctl
+ * debug logging is enabled, otherwise silent — unless the user set
+ * CAMUNDA_SDK_LOG_LEVEL (then `undefined`, so the SDK reads it).
+ */
+export function cliSdkLogLevel(): SdkLogLevel | undefined {
+	if (c8ctl.verbose) return "trace";
+	if (getLogger().debugEnabled) return "debug";
+	if (!process.env.CAMUNDA_SDK_LOG_LEVEL) return "silent";
+	return undefined;
+}
+
+/** SDK log level, as `CAMUNDA_SDK_LOG_LEVEL` accepts it. */
+export type SdkLogLevel =
+	| "silent"
+	| "error"
+	| "warn"
+	| "info"
+	| "debug"
+	| "trace";
+
+/**
+ * Create a client from an already resolved cluster configuration.
+ *
+ * Reads no runtime state. Embedders pass `env: {}` so the SDK does not pick
+ * up `CAMUNDA_*` variables of the host process, and their own `fetch` for
+ * proxies and certificates.
+ */
+export function createClientFromConfig(
+	config: ClusterConfig,
+	{
+		logLevel,
+		env,
+		fetch: hostFetch,
+		additionalSdkConfig = {},
+	}: {
+		logLevel?: SdkLogLevel;
+		env?: Record<string, string | undefined>;
+		fetch?: FetchFn;
+		additionalSdkConfig?: Partial<CamundaOptions>;
+	} = {},
+): CamundaClient {
 	// Build config object for the SDK
 	const sdkConfig: Partial<CamundaOptions["config"]> = {
 		CAMUNDA_REST_ADDRESS: config.baseUrl,
@@ -211,18 +269,15 @@ export function createClient(
 
 	sdkConfig.CAMUNDA_AUTH_STRATEGY = effectiveAuthStrategy(config);
 
-	// SDK logging: trace with --verbose, debug when c8ctl debug logging is
-	// enabled, otherwise silent unless the user set CAMUNDA_SDK_LOG_LEVEL.
-	if (c8ctl.verbose) {
-		sdkConfig.CAMUNDA_SDK_LOG_LEVEL = "trace";
-	} else if (getLogger().debugEnabled) {
-		sdkConfig.CAMUNDA_SDK_LOG_LEVEL = "debug";
-	} else if (!process.env.CAMUNDA_SDK_LOG_LEVEL) {
-		sdkConfig.CAMUNDA_SDK_LOG_LEVEL = "silent";
+	if (logLevel) {
+		sdkConfig.CAMUNDA_SDK_LOG_LEVEL = logLevel;
 	}
 
+	const delegate = additionalSdkConfig.fetch ?? hostFetch;
 	const options: Partial<CamundaOptions> = {
 		config: sdkConfig,
+		...(env === undefined ? {} : { env }),
+		...(hostFetch === undefined ? {} : { fetch: hostFetch }),
 		...additionalSdkConfig,
 		log: { transport: sdkStderrLogTransport, ...additionalSdkConfig.log },
 	};
@@ -237,7 +292,7 @@ export function createClient(
 			baseUrl: config.baseUrl,
 			headers: config.headers,
 			exactBaseUrl: config.exactBaseUrl,
-			delegate: additionalSdkConfig.fetch,
+			delegate,
 		});
 	}
 
@@ -297,6 +352,7 @@ export async function fetchAllPages<
 	filter: F,
 	pageSize = DEFAULT_PAGE_SIZE,
 	maxItems = DEFAULT_MAX_ITEMS,
+	signal?: AbortSignal,
 ): Promise<T[]> {
 	const allItems: T[] = [];
 	let cursor: string | undefined;
@@ -312,7 +368,10 @@ export async function fetchAllPages<
 			},
 		};
 
-		const result = await searchFn(pageFilter, consistencyOpts);
+		const result = await withAbort(
+			() => searchFn(pageFilter, consistencyOpts),
+			signal,
+		);
 
 		if (result.items.length) {
 			allItems.push(...result.items);
@@ -339,28 +398,35 @@ export async function fetchAllPages<
 }
 
 /**
- * Emit a dry-run preview of an API request if dry-run mode is active.
- * Returns true when the preview was emitted (caller should return early),
- * false when normal execution should continue.
+ * Run a request under `signal`. Rejects with the signal's reason when it
+ * is aborted before or while the request runs, and cancels the SDK's
+ * request (`CancelablePromise.cancel()`), so it is not left running.
+ * Cancelling a mutation that was already sent does not undo it.
  */
-export function emitDryRun(opts: {
-	command: string;
-	method: string;
-	endpoint: string;
-	profile?: string;
-	body?: unknown;
-}): boolean {
-	if (!c8ctl.dryRun) return false;
-	const config = resolveClusterConfig(opts.profile);
-	const logger = getLogger();
-	logger.json({
-		dryRun: true,
-		command: opts.command,
-		method: opts.method,
-		url: `${config.baseUrl}${opts.endpoint}`,
-		...(opts.body !== undefined && { body: opts.body }),
+export async function withAbort<T>(
+	start: () => Promise<T>,
+	signal: AbortSignal | undefined,
+): Promise<T> {
+	if (!signal) return start();
+	signal.throwIfAborted();
+	const request = start();
+	let onAbort = () => {};
+	const aborted = new Promise<never>((_, reject) => {
+		onAbort = () => {
+			if ("cancel" in request && typeof request.cancel === "function") {
+				request.cancel();
+			}
+			reject(signal.reason);
+		};
+		signal.addEventListener("abort", onAbort, { once: true });
 	});
-	return true;
+	// The losing side of the race must not surface as an unhandled rejection.
+	request.catch(() => {});
+	try {
+		return await Promise.race([request, aborted]);
+	} finally {
+		signal.removeEventListener("abort", onAbort);
+	}
 }
 
 /**
@@ -464,6 +530,19 @@ function mergeHeadersCaseInsensitive(
 }
 
 /**
+ * Whether requests for `profile` target the REST base URL exactly: either the
+ * profile sets `exactBaseUrl`, or the environment sets
+ * `CAMUNDA_REST_ADDRESS_EXACT`, which the SDK client inherits from
+ * `process.env`. The environment value is parsed with the SDK's boolean
+ * vocabulary so previews and manual requests agree with the client.
+ */
+export function restAddressExactForProfile(profile?: string): boolean {
+	if (resolveClusterConfig(profile).exactBaseUrl === true) return true;
+	const raw = process.env.CAMUNDA_REST_ADDRESS_EXACT?.trim().toLowerCase();
+	return raw !== undefined && ["true", "yes", "1", "on"].includes(raw);
+}
+
+/**
  * Mirror the SDK's own `/v2` auto-append rule (see `buildGatewayFetch` for
  * why there is no config flag to control this) for a manually-built REST
  * request. Returns `config.baseUrl` (trailing slashes stripped) untouched
@@ -474,10 +553,10 @@ function mergeHeadersCaseInsensitive(
  * `${baseUrl}${endpoint}` concatenation never produces a double slash
  * (`endpoint` always starts with `/`).
  */
-function restBaseUrlForProfile(profile?: string): string {
+export function restBaseUrlForProfile(profile?: string): string {
 	const config = resolveClusterConfig(profile);
-	const stripped = config.baseUrl.trim().replace(/\/+$/, "");
-	if (config.exactBaseUrl) return stripped;
+	const stripped = trimTrailingSlashes(config.baseUrl.trim());
+	if (restAddressExactForProfile(profile)) return stripped;
 	return /\/v2$/i.test(stripped) ? stripped : `${stripped}/v2`;
 }
 

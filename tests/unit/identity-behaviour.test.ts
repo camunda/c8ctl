@@ -396,7 +396,7 @@ describe("CLI behavioural: delete mapping-rule", () => {
 // ─── assign ──────────────────────────────────────────────────────────────────
 
 describe("CLI behavioural: assign", () => {
-	test("--dry-run assign role --to-user emits POST", async () => {
+	test("--dry-run assign role --to-user emits PUT", async () => {
 		const result = await c8(
 			"assign",
 			"role",
@@ -409,12 +409,12 @@ describe("CLI behavioural: assign", () => {
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
 		const out = parseJson(result);
 		assert.strictEqual(out.dryRun, true);
-		assert.strictEqual(out.method, "POST");
+		assert.strictEqual(out.method, "PUT");
 		assert.ok(getUrl(out).includes("/roles/admin/"));
 		assert.ok(getUrl(out).includes("alice"));
 	});
 
-	test("--dry-run assign role --to-group emits POST", async () => {
+	test("--dry-run assign role --to-group emits PUT", async () => {
 		const result = await c8(
 			"assign",
 			"role",
@@ -426,12 +426,12 @@ describe("CLI behavioural: assign", () => {
 
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
 		const out = parseJson(result);
-		assert.strictEqual(out.method, "POST");
+		assert.strictEqual(out.method, "PUT");
 		assert.ok(getUrl(out).includes("/roles/admin/"));
 		assert.ok(getUrl(out).includes("devs"));
 	});
 
-	test("--dry-run assign user --to-tenant emits POST", async () => {
+	test("--dry-run assign user --to-tenant emits PUT", async () => {
 		const result = await c8(
 			"assign",
 			"user",
@@ -443,8 +443,8 @@ describe("CLI behavioural: assign", () => {
 
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
 		const out = parseJson(result);
-		assert.strictEqual(out.method, "POST");
-		assert.ok(getUrl(out).includes("alice") || getUrl(out).includes("acme"));
+		assert.strictEqual(out.method, "PUT");
+		assert.ok(getUrl(out).endsWith("/tenants/acme/users/alice"));
 	});
 
 	test("rejects missing target flag with exit code 1", async () => {
@@ -644,18 +644,13 @@ describe("CLI behavioural: unassign — error paths", () => {
 // ─── Defect class: dry-run schema consistency ────────────────────────────────
 //
 // Every mutating identity command's `--dry-run` output must include
-// { dryRun, command, method, url, body }. Class-scoped (not per-command) so a
-// new `create|delete <identity-resource>` handler that forgets the `body`
-// field is rejected by this guard rather than slipping through.
+// { dryRun, command, method, url }, plus `body` exactly when the request
+// sends one. Class-scoped (not per-command) so a new
+// `create|delete <identity-resource>` handler that drifts is rejected by this
+// guard rather than slipping through.
 
-describe("Defect class: identity --dry-run output includes body field", () => {
-	const REQUIRED_DRY_RUN_KEYS = [
-		"dryRun",
-		"command",
-		"method",
-		"url",
-		"body",
-	] as const;
+describe("Defect class: identity --dry-run output schema", () => {
+	const REQUIRED_DRY_RUN_KEYS = ["dryRun", "command", "method", "url"] as const;
 
 	function assertDryRunSchema(out: Record<string, unknown>, label: string) {
 		for (const key of REQUIRED_DRY_RUN_KEYS) {
@@ -666,7 +661,7 @@ describe("Defect class: identity --dry-run output includes body field", () => {
 		}
 	}
 
-	// DELETE commands — body must be present and equal to null
+	// DELETE commands — no body, like the request they send
 	const DELETE_CASES: Array<{ resource: string; positional: string }> = [
 		{ resource: "user", positional: "alice" },
 		{ resource: "role", positional: "admin" },
@@ -676,12 +671,12 @@ describe("Defect class: identity --dry-run output includes body field", () => {
 		{ resource: "authorization", positional: "42" },
 	];
 	for (const { resource, positional } of DELETE_CASES) {
-		test(`delete ${resource} --dry-run includes body: null`, async () => {
+		test(`delete ${resource} --dry-run has no body`, async () => {
 			const result = await c8("delete", resource, "--dry-run", positional);
 			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
 			const out = parseJson(result);
 			assertDryRunSchema(out, `delete ${resource}`);
-			assert.strictEqual(out.body, null);
+			assert.ok(!("body" in out));
 		});
 	}
 
@@ -785,7 +780,7 @@ describe("Defect class: assign — every allowed (resource, target) combo dry-ru
 			const out = parseJson(result);
 			assert.strictEqual(out.dryRun, true);
 			assert.strictEqual(out.command, "assign");
-			assert.strictEqual(out.method, "POST");
+			assert.strictEqual(out.method, "PUT");
 			assert.ok(
 				typeof out.url === "string" && out.url.length > 0,
 				`expected non-empty url, got: ${JSON.stringify(out.url)}`,

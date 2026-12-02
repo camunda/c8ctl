@@ -35,6 +35,7 @@ const SEARCH_FLAGS_MAP: Readonly<Record<string, FlagDef>> = SEARCH_FLAGS;
 
 describe("COMMAND_REGISTRY completeness", () => {
 	const EXPECTED_VERBS = [
+		"cluster-api",
 		"list",
 		"search",
 		"get",

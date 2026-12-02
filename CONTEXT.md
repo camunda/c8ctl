@@ -68,6 +68,8 @@ Emits a JSON object to stdout and exits 0:
 
 `{ "dryRun": true, "command": "...", "method": "...", "url": "...", "body": ... }`
 
+A command that sends several requests (`run`, `get form` without a type flag) prints them in order instead: `{ "dryRun": true, "command": "...", "requests": [{ "method": "...", "url": "...", "body": ... }] }`
+
 ```sh
 c8ctl create pi --id=my-process --dry-run
 c8ctl deploy ./my-process.bpmn --dry-run
@@ -86,6 +88,19 @@ c8ctl help list     # returns list command details as JSON
 
 The JSON help structure contains: `commands`, `globalFlags`, `searchFlags`,
 `agentFlags`, `resourceAliases`.
+
+## Direct API Access (`cluster-api`)
+
+`c8ctl cluster-api <resource> <verb>` calls any Orchestration Cluster API operation. The commands are generated from the SDK's spec metadata, so every operation the installed SDK supports has one.
+
+```bash
+c8ctl cluster-api --help                                   # every command
+c8ctl cluster-api catalog                                  # the catalog as JSON
+c8ctl cluster-api process-instance get <processInstanceKey>
+c8ctl cluster-api variables search --body '{"filter":{"name":"x"}}' --dry-run
+```
+
+Path parameters are positionals, query parameters are flags, `--body` takes the JSON body (or `@file`). JSON responses print as JSON; operations that return XML or text (e.g. `process-definition-xml get`) print it raw, and binary responses (document downloads) are written as bytes to stdout, so redirect them to a file. `--dry-run` shows the request.
 
 ## MCP Proxy
 
@@ -119,6 +134,7 @@ Use `c8ctl help mcp-proxy` for full setup and configuration details.
 ## Error Handling
 
 - In JSON mode, errors emit `{"status":"error","message":"..."}` to stderr
+- Classified errors also carry a stable `code` (e.g. `profile-not-found`, `invalid-config`, `no-deployable-files`, `connection-failed`, `deployment-rejected`), and when known the input `field` and the cluster's RFC 9457 `problem`. Branch on `code`, not on the message text
 - Exit code 1 on error, 0 on success (including `--dry-run`)
 - Warnings emit `{"status":"warning","message":"..."}` to stderr
 

@@ -982,7 +982,7 @@ Publish a message for message correlation
 
 ### `correlate`
 
-Correlate a message to a specific process instance
+Correlate a message synchronously (fails if no subscription matches; use publish to buffer). A matching message start event takes priority and starts a new instance; the returned processInstanceKey identifies one affected instance — the message may have correlated to further instances whose keys are not returned.
 
 **Resources:** msg (message)
 
@@ -996,7 +996,6 @@ Correlate a message to a specific process instance
 |------|------|----------|-------------|
 | `--correlationKey` | string | Yes | Correlation key |
 | `--variables` | string |  | JSON variables (or @file.json / @- to read from file/stdin) |
-| `--timeToLive` | string |  | Time to live in milliseconds |
 
 ---
 
@@ -1434,6 +1433,306 @@ c8ctl completion bash                                       # Generate bash comp
 c8ctl completion install                                    # Auto-detect shell and install completions (auto-refreshes on upgrade)
 c8ctl completion install --shell zsh                        # Install completions for a specific shell
 ```
+
+---
+
+### `cluster-api`
+
+Call any Orchestration Cluster API operation; run 'c8ctl cluster-api --help' for the list
+
+**Usage:** `c8ctl cluster-api <command> [args]`
+
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--body` | string |  | Request body as JSON, or @<file> to read it from a file (operations with a body) |
+| `--file` | string |  | File to upload, repeatable (multipart operations: deployment create, document create, documents create) |
+| `--physicalTenantId` | string |  | Query parameter of restoreAsClusterAdmin, changeClusterModeAsClusterAdmin, deleteHistoryBackupAsClusterAdmin, getHistoryBackupAsClusterAdmin, takeHistoryBackupAsClusterAdmin, listHistoryBackupsAsClusterAdmin, deleteRuntimeBackupAsClusterAdmin, getRuntimeBackupAsClusterAdmin, takeRuntimeBackupAsClusterAdmin, deleteRuntimeBackupStateAsClusterAdmin, getRuntimeBackupStateAsClusterAdmin, syncRuntimeBackupStateAsClusterAdmin, listRuntimeBackupsAsClusterAdmin |
+| `--dryRun` | string |  | Query parameter of restoreAsClusterAdmin, changeClusterMode, changeClusterModeAsClusterAdmin, triggerClusterRebalance, restore |
+| `--soft` | string |  | Query parameter of pauseClusterExporting, pauseExporting |
+| `--mode` | string |  | Query parameter of changeClusterMode, changeClusterModeAsClusterAdmin |
+| `--truncateValues` | string |  | Query parameter of searchClusterVariables, searchUserTaskEffectiveVariables, searchUserTaskVariables, searchVariableHistory, searchVariables |
+| `--storeId` | string |  | Query parameter of createDocument, deleteDocument, getDocument, createDocumentLink, createDocuments |
+| `--documentId` | string |  | Query parameter of createDocument |
+| `--contentHash` | string |  | Query parameter of getDocument, createDocumentLink |
+| `--from` | string |  | Query parameter of getGlobalJobStatistics |
+| `--to` | string |  | Query parameter of getGlobalJobStatistics |
+| `--jobType` | string |  | Query parameter of getGlobalJobStatistics |
+| `--prefix` | string |  | Query parameter of listHistoryBackups, listHistoryBackupsAsClusterAdmin, listRuntimeBackups, listRuntimeBackupsAsClusterAdmin |
+| `--query-verbose` | string |  | Query parameter of listHistoryBackups, listHistoryBackupsAsClusterAdmin |
+| `--startTime` | string |  | Query parameter of getUsageMetrics |
+| `--endTime` | string |  | Query parameter of getUsageMetrics |
+| `--tenantId` | string |  | Query parameter of getUsageMetrics |
+| `--withTenants` | string |  | Query parameter of getUsageMetrics |
+
+**Examples:**
+
+```bash
+c8ctl cluster-api process-instance get 2251799813685249     # Call an API operation directly (JSON output)
+```
+
+Each command is generated from the SDK's spec metadata: path parameters are positionals, query parameters are flags, `--body` takes the request body as JSON (or `@file`), `--file` uploads a file to a multipart operation (repeatable). JSON responses print as JSON; XML or text responses (such as `process-definition-xml get`) print raw, and binary responses (such as `document get`) are written as bytes to stdout, so redirect them to a file. The client's default tenant is filled in where the API takes one. `--dry-run` previews the request.
+
+**Generated commands:**
+
+| Command | Operation | Summary |
+|---------|-----------|---------|
+| `c8ctl cluster-api ad-hoc-sub-process-activities activate <adHocSubProcessInstanceKey>` | `activateAdHocSubProcessActivities` | Activate activities within an ad-hoc sub-process |
+| `c8ctl cluster-api admin-user create` | `createAdminUser` | Create admin user |
+| `c8ctl cluster-api agent-definition get <agentDefinitionKey>` | `getAgentDefinition` | Get agent definition |
+| `c8ctl cluster-api agent-definitions search` | `searchAgentDefinitions` | Search agent definitions |
+| `c8ctl cluster-api agent-instance create` | `createAgentInstance` | Create agent instance |
+| `c8ctl cluster-api agent-instance get <agentInstanceKey>` | `getAgentInstance` | Get agent instance |
+| `c8ctl cluster-api agent-instance update <agentInstanceKey>` | `updateAgentInstance` | Update agent instance |
+| `c8ctl cluster-api agent-instance-history search <agentInstanceKey>` | `searchAgentInstanceHistory` | Search agent instance history |
+| `c8ctl cluster-api agent-instances search` | `searchAgentInstances` | Search agent instances |
+| `c8ctl cluster-api as-cluster-admin restore` | `restoreAsClusterAdmin` | Restore one or every physical tenant from a backup |
+| `c8ctl cluster-api audit-log get <auditLogKey>` | `getAuditLog` | Get audit log |
+| `c8ctl cluster-api audit-logs search` | `searchAuditLogs` | Search audit logs |
+| `c8ctl cluster-api authentication get` | `getAuthentication` | Get current user |
+| `c8ctl cluster-api authorization create` | `createAuthorization` | Create authorization |
+| `c8ctl cluster-api authorization delete <authorizationKey>` | `deleteAuthorization` | Delete authorization |
+| `c8ctl cluster-api authorization get <authorizationKey>` | `getAuthorization` | Get authorization |
+| `c8ctl cluster-api authorization update <authorizationKey>` | `updateAuthorization` | Update authorization |
+| `c8ctl cluster-api authorizations search` | `searchAuthorizations` | Search authorizations |
+| `c8ctl cluster-api batch-operation cancel <batchOperationKey>` | `cancelBatchOperation` | Cancel Batch operation |
+| `c8ctl cluster-api batch-operation get <batchOperationKey>` | `getBatchOperation` | Get batch operation |
+| `c8ctl cluster-api batch-operation resume <batchOperationKey>` | `resumeBatchOperation` | Resume Batch operation |
+| `c8ctl cluster-api batch-operation suspend <batchOperationKey>` | `suspendBatchOperation` | Suspend Batch operation |
+| `c8ctl cluster-api batch-operation-items search` | `searchBatchOperationItems` | Search batch operation items |
+| `c8ctl cluster-api batch-operations search` | `searchBatchOperations` | Search batch operations |
+| `c8ctl cluster-api client-from-group unassign <groupId> <clientId>` | `unassignClientFromGroup` | Unassign a client from a group |
+| `c8ctl cluster-api client-from-tenant unassign <tenantId> <clientId>` | `unassignClientFromTenant` | Unassign a client from a tenant |
+| `c8ctl cluster-api client-to-group assign <groupId> <clientId>` | `assignClientToGroup` | Assign a client to a group |
+| `c8ctl cluster-api client-to-tenant assign <tenantId> <clientId>` | `assignClientToTenant` | Assign a client to a tenant |
+| `c8ctl cluster-api clients-for-group search <groupId>` | `searchClientsForGroup` | Search group clients |
+| `c8ctl cluster-api clients-for-role search <roleId>` | `searchClientsForRole` | Search role clients |
+| `c8ctl cluster-api clients-for-tenant search <tenantId>` | `searchClientsForTenant` | Search clients for tenant |
+| `c8ctl cluster-api clock add` | `addClock` | Add time to internal clock |
+| `c8ctl cluster-api clock get` | `getClock` | Get internal clock |
+| `c8ctl cluster-api clock pin` | `pinClock` | Pin internal clock (alpha) |
+| `c8ctl cluster-api clock reset` | `resetClock` | Reset internal clock (alpha) |
+| `c8ctl cluster-api cluster-exporting pause` | `pauseClusterExporting` | Pause exporting across the whole cluster |
+| `c8ctl cluster-api cluster-exporting resume` | `resumeClusterExporting` | Resume exporting across the whole cluster |
+| `c8ctl cluster-api cluster-exporting-status get` | `getClusterExportingStatus` | Get exporting status of the whole cluster |
+| `c8ctl cluster-api cluster-mode change` | `changeClusterMode` | Change cluster mode |
+| `c8ctl cluster-api cluster-mode-as-cluster-admin change` | `changeClusterModeAsClusterAdmin` | Change the cluster mode of one or every physical tenant |
+| `c8ctl cluster-api cluster-rebalance cancel` | `cancelClusterRebalance` | Stop the running rebalance |
+| `c8ctl cluster-api cluster-rebalance get` | `getClusterRebalance` | Report the cluster's current leadership balance |
+| `c8ctl cluster-api cluster-rebalance trigger` | `triggerClusterRebalance` | Trigger a cluster-wide leadership rebalance |
+| `c8ctl cluster-api cluster-status get` | `getClusterStatus` | Get the status of the whole cluster |
+| `c8ctl cluster-api cluster-topology get` | `getClusterTopology` | Get the topology of the whole cluster |
+| `c8ctl cluster-api cluster-upgrade-status get` | `getClusterUpgradeStatus` | Get the upgrade-readiness status of the whole cluster |
+| `c8ctl cluster-api cluster-variables search` | `searchClusterVariables` |  |
+| `c8ctl cluster-api conditionals evaluate` | `evaluateConditionals` | Evaluate root level conditional start events |
+| `c8ctl cluster-api correlated-message-subscriptions search` | `searchCorrelatedMessageSubscriptions` | Search correlated message subscriptions |
+| `c8ctl cluster-api decision evaluate` | `evaluateDecision` | Evaluate decision |
+| `c8ctl cluster-api decision-definition get <decisionDefinitionKey>` | `getDecisionDefinition` | Get decision definition |
+| `c8ctl cluster-api decision-definition-xml get <decisionDefinitionKey>` | `getDecisionDefinitionXML` | Get decision definition XML |
+| `c8ctl cluster-api decision-definitions search` | `searchDecisionDefinitions` | Search decision definitions |
+| `c8ctl cluster-api decision-instance delete <decisionEvaluationKey>` | `deleteDecisionInstance` | Delete decision instance |
+| `c8ctl cluster-api decision-instance get <decisionEvaluationInstanceKey>` | `getDecisionInstance` | Get decision instance |
+| `c8ctl cluster-api decision-instances search` | `searchDecisionInstances` | Search decision instances |
+| `c8ctl cluster-api decision-instances-batch-operation delete` | `deleteDecisionInstancesBatchOperation` | Delete decision instances (batch) |
+| `c8ctl cluster-api decision-requirements get <decisionRequirementsKey>` | `getDecisionRequirements` | Get decision requirements |
+| `c8ctl cluster-api decision-requirements search` | `searchDecisionRequirements` | Search decision requirements |
+| `c8ctl cluster-api decision-requirements-xml get <decisionRequirementsKey>` | `getDecisionRequirementsXML` | Get decision requirements XML |
+| `c8ctl cluster-api deployment create` | `createDeployment` | Deploy resources |
+| `c8ctl cluster-api document create` | `createDocument` | Upload document |
+| `c8ctl cluster-api document delete <documentId>` | `deleteDocument` | Delete document |
+| `c8ctl cluster-api document get <documentId>` | `getDocument` | Download document |
+| `c8ctl cluster-api document-link create <documentId>` | `createDocumentLink` | Create document link |
+| `c8ctl cluster-api documents create` | `createDocuments` | Upload multiple documents |
+| `c8ctl cluster-api element-instance get <elementInstanceKey>` | `getElementInstance` | Get element instance |
+| `c8ctl cluster-api element-instance-incidents search <elementInstanceKey>` | `searchElementInstanceIncidents` | Search for incidents of a specific element instance |
+| `c8ctl cluster-api element-instance-variables create <elementInstanceKey>` | `createElementInstanceVariables` | Update element instance variables |
+| `c8ctl cluster-api element-instance-wait-states search` | `searchElementInstanceWaitStates` | Search element instance wait states |
+| `c8ctl cluster-api element-instances search` | `searchElementInstances` | Search element instances |
+| `c8ctl cluster-api exporting pause` | `pauseExporting` | Pause exporting |
+| `c8ctl cluster-api exporting resume` | `resumeExporting` | Resume exporting |
+| `c8ctl cluster-api exporting-status get` | `getExportingStatus` | Get exporting status |
+| `c8ctl cluster-api expression evaluate` | `evaluateExpression` | Evaluate an expression |
+| `c8ctl cluster-api form-by-key get <formKey>` | `getFormByKey` | Get form by key |
+| `c8ctl cluster-api global-cluster-variable create` | `createGlobalClusterVariable` | Create a global-scoped cluster variable |
+| `c8ctl cluster-api global-cluster-variable delete <name>` | `deleteGlobalClusterVariable` | Delete a global-scoped cluster variable |
+| `c8ctl cluster-api global-cluster-variable get <name>` | `getGlobalClusterVariable` | Get a global-scoped cluster variable |
+| `c8ctl cluster-api global-cluster-variable update <name>` | `updateGlobalClusterVariable` | Update a global-scoped cluster variable |
+| `c8ctl cluster-api global-job-statistics get` | `getGlobalJobStatistics` | Global job statistics |
+| `c8ctl cluster-api global-task-listener create` | `createGlobalTaskListener` | Create global user task listener |
+| `c8ctl cluster-api global-task-listener delete <id>` | `deleteGlobalTaskListener` | Delete global user task listener |
+| `c8ctl cluster-api global-task-listener get <id>` | `getGlobalTaskListener` | Get global user task listener |
+| `c8ctl cluster-api global-task-listener update <id>` | `updateGlobalTaskListener` | Update global user task listener |
+| `c8ctl cluster-api global-task-listeners search` | `searchGlobalTaskListeners` | Search global user task listeners |
+| `c8ctl cluster-api group create` | `createGroup` | Create group |
+| `c8ctl cluster-api group delete <groupId>` | `deleteGroup` | Delete group |
+| `c8ctl cluster-api group get <groupId>` | `getGroup` | Get group |
+| `c8ctl cluster-api group update <groupId>` | `updateGroup` | Update group |
+| `c8ctl cluster-api group-from-tenant unassign <tenantId> <groupId>` | `unassignGroupFromTenant` | Unassign a group from a tenant |
+| `c8ctl cluster-api group-ids-for-tenant search <tenantId>` | `searchGroupIdsForTenant` | Search groups for tenant |
+| `c8ctl cluster-api group-to-tenant assign <tenantId> <groupId>` | `assignGroupToTenant` | Assign a group to a tenant |
+| `c8ctl cluster-api groups search` | `searchGroups` | Search groups |
+| `c8ctl cluster-api groups-for-role search <roleId>` | `searchGroupsForRole` | Search role groups |
+| `c8ctl cluster-api history-backup delete <backupId>` | `deleteHistoryBackup` | Delete history backup |
+| `c8ctl cluster-api history-backup get <backupId>` | `getHistoryBackup` | Get history backup |
+| `c8ctl cluster-api history-backup take` | `takeHistoryBackup` | Take a history backup |
+| `c8ctl cluster-api history-backup-as-cluster-admin delete <backupId>` | `deleteHistoryBackupAsClusterAdmin` | Delete a history backup across physical tenants |
+| `c8ctl cluster-api history-backup-as-cluster-admin get <backupId>` | `getHistoryBackupAsClusterAdmin` | Get a history backup across physical tenants |
+| `c8ctl cluster-api history-backup-as-cluster-admin take` | `takeHistoryBackupAsClusterAdmin` | Take a history backup on one or every physical tenant |
+| `c8ctl cluster-api history-backups list` | `listHistoryBackups` | List history backups |
+| `c8ctl cluster-api history-backups-as-cluster-admin list` | `listHistoryBackupsAsClusterAdmin` | List history backups across physical tenants |
+| `c8ctl cluster-api incident get <incidentKey>` | `getIncident` | Get incident |
+| `c8ctl cluster-api incident resolve <incidentKey>` | `resolveIncident` | Resolve incident |
+| `c8ctl cluster-api incidents search` | `searchIncidents` | Search incidents |
+| `c8ctl cluster-api incidents-batch-operation resolve` | `resolveIncidentsBatchOperation` | Resolve related incidents (batch) |
+| `c8ctl cluster-api job complete <jobKey>` | `completeJob` | Complete job |
+| `c8ctl cluster-api job fail <jobKey>` | `failJob` | Fail job |
+| `c8ctl cluster-api job update <jobKey>` | `updateJob` | Update job |
+| `c8ctl cluster-api job-error throw <jobKey>` | `throwJobError` | Throw error for job |
+| `c8ctl cluster-api job-error-statistics get` | `getJobErrorStatistics` | Get error metrics for a job type |
+| `c8ctl cluster-api job-time-series-statistics get` | `getJobTimeSeriesStatistics` | Get time-series metrics for a job type |
+| `c8ctl cluster-api job-type-statistics get` | `getJobTypeStatistics` | Get job statistics by type |
+| `c8ctl cluster-api job-worker-statistics get` | `getJobWorkerStatistics` | Get job statistics by worker |
+| `c8ctl cluster-api jobs activate` | `activateJobs` | Activate jobs |
+| `c8ctl cluster-api jobs search` | `searchJobs` | Search jobs |
+| `c8ctl cluster-api jobs-batch-operation update` | `updateJobsBatchOperation` | Update jobs (batch) |
+| `c8ctl cluster-api license get` | `getLicense` | Get license status |
+| `c8ctl cluster-api mapping-rule create` | `createMappingRule` | Create mapping rule |
+| `c8ctl cluster-api mapping-rule delete <mappingRuleId>` | `deleteMappingRule` | Delete a mapping rule |
+| `c8ctl cluster-api mapping-rule get <mappingRuleId>` | `getMappingRule` | Get a mapping rule |
+| `c8ctl cluster-api mapping-rule search` | `searchMappingRule` | Search mapping rules |
+| `c8ctl cluster-api mapping-rule update <mappingRuleId>` | `updateMappingRule` | Update mapping rule |
+| `c8ctl cluster-api mapping-rule-from-group unassign <groupId> <mappingRuleId>` | `unassignMappingRuleFromGroup` | Unassign a mapping rule from a group |
+| `c8ctl cluster-api mapping-rule-from-tenant unassign <tenantId> <mappingRuleId>` | `unassignMappingRuleFromTenant` | Unassign a mapping rule from a tenant |
+| `c8ctl cluster-api mapping-rule-to-group assign <groupId> <mappingRuleId>` | `assignMappingRuleToGroup` | Assign a mapping rule to a group |
+| `c8ctl cluster-api mapping-rule-to-tenant assign <tenantId> <mappingRuleId>` | `assignMappingRuleToTenant` | Assign a mapping rule to a tenant |
+| `c8ctl cluster-api mapping-rules-for-group search <groupId>` | `searchMappingRulesForGroup` | Search group mapping rules |
+| `c8ctl cluster-api mapping-rules-for-role search <roleId>` | `searchMappingRulesForRole` | Search role mapping rules |
+| `c8ctl cluster-api mapping-rules-for-tenant search <tenantId>` | `searchMappingRulesForTenant` | Search mapping rules for tenant |
+| `c8ctl cluster-api message correlate` | `correlateMessage` | Correlate message |
+| `c8ctl cluster-api message publish` | `publishMessage` | Publish message |
+| `c8ctl cluster-api message-subscriptions search` | `searchMessageSubscriptions` | Search message subscriptions |
+| `c8ctl cluster-api own-authorizations search` | `searchOwnAuthorizations` | Search own authorizations |
+| `c8ctl cluster-api probe answer <probeKey>` | `answerProbe` | Answer probe (alpha) |
+| `c8ctl cluster-api probe create` | `createProbe` | Create probe (alpha) |
+| `c8ctl cluster-api probes activate` | `activateProbes` | Activate probes (alpha) |
+| `c8ctl cluster-api process-definition get <processDefinitionKey>` | `getProcessDefinition` | Get process definition |
+| `c8ctl cluster-api process-definition-instance-statistics get` | `getProcessDefinitionInstanceStatistics` | Get process instance statistics |
+| `c8ctl cluster-api process-definition-instance-version-statistics get` | `getProcessDefinitionInstanceVersionStatistics` | Get process instance statistics by version |
+| `c8ctl cluster-api process-definition-message-subscription-statistics get` | `getProcessDefinitionMessageSubscriptionStatistics` | Get message subscription statistics |
+| `c8ctl cluster-api process-definition-statistics get <processDefinitionKey>` | `getProcessDefinitionStatistics` | Get process definition statistics |
+| `c8ctl cluster-api process-definition-variable-names search <processDefinitionKey>` | `searchProcessDefinitionVariableNames` | Search process definition variable names |
+| `c8ctl cluster-api process-definition-xml get <processDefinitionKey>` | `getProcessDefinitionXML` | Get process definition XML |
+| `c8ctl cluster-api process-definitions resume` | `resumeProcessDefinitions` | Resume process definitions |
+| `c8ctl cluster-api process-definitions search` | `searchProcessDefinitions` | Search process definitions |
+| `c8ctl cluster-api process-definitions suspend` | `suspendProcessDefinitions` | Suspend process definitions |
+| `c8ctl cluster-api process-instance cancel <processInstanceKey>` | `cancelProcessInstance` | Cancel process instance |
+| `c8ctl cluster-api process-instance create` | `createProcessInstance` | Create process instance |
+| `c8ctl cluster-api process-instance delete <processInstanceKey>` | `deleteProcessInstance` | Delete process instance |
+| `c8ctl cluster-api process-instance get <processInstanceKey>` | `getProcessInstance` | Get process instance |
+| `c8ctl cluster-api process-instance migrate <processInstanceKey>` | `migrateProcessInstance` | Migrate process instance |
+| `c8ctl cluster-api process-instance modify <processInstanceKey>` | `modifyProcessInstance` | Modify process instance |
+| `c8ctl cluster-api process-instance resume <processInstanceKey>` | `resumeProcessInstance` | Resume process instance |
+| `c8ctl cluster-api process-instance suspend <processInstanceKey>` | `suspendProcessInstance` | Suspend process instance |
+| `c8ctl cluster-api process-instance-business-id assign <processInstanceKey>` | `assignProcessInstanceBusinessId` | Assign business id to process instance |
+| `c8ctl cluster-api process-instance-call-hierarchy get <processInstanceKey>` | `getProcessInstanceCallHierarchy` | Get call hierarchy |
+| `c8ctl cluster-api process-instance-incidents resolve <processInstanceKey>` | `resolveProcessInstanceIncidents` | Resolve related incidents |
+| `c8ctl cluster-api process-instance-incidents search <processInstanceKey>` | `searchProcessInstanceIncidents` | Search related incidents |
+| `c8ctl cluster-api process-instance-sequence-flows get <processInstanceKey>` | `getProcessInstanceSequenceFlows` | Get sequence flows |
+| `c8ctl cluster-api process-instance-statistics get <processInstanceKey>` | `getProcessInstanceStatistics` | Get element instance statistics |
+| `c8ctl cluster-api process-instance-statistics-by-definition get` | `getProcessInstanceStatisticsByDefinition` | Get process instance statistics by definition |
+| `c8ctl cluster-api process-instance-statistics-by-error get` | `getProcessInstanceStatisticsByError` | Get process instance statistics by error |
+| `c8ctl cluster-api process-instance-wait-state-statistics get <processInstanceKey>` | `getProcessInstanceWaitStateStatistics` | Get wait state statistics |
+| `c8ctl cluster-api process-instances search` | `searchProcessInstances` | Search process instances |
+| `c8ctl cluster-api process-instances-batch-operation cancel` | `cancelProcessInstancesBatchOperation` | Cancel process instances (batch) |
+| `c8ctl cluster-api process-instances-batch-operation delete` | `deleteProcessInstancesBatchOperation` | Delete process instances (batch) |
+| `c8ctl cluster-api process-instances-batch-operation migrate` | `migrateProcessInstancesBatchOperation` | Migrate process instances (batch) |
+| `c8ctl cluster-api process-instances-batch-operation modify` | `modifyProcessInstancesBatchOperation` | Modify process instances (batch) |
+| `c8ctl cluster-api process-instances-batch-operation resume` | `resumeProcessInstancesBatchOperation` | Resume process instances (batch) |
+| `c8ctl cluster-api process-instances-batch-operation suspend` | `suspendProcessInstancesBatchOperation` | Suspend process instances (batch) |
+| `c8ctl cluster-api resource delete <resourceKey>` | `deleteResource` | Delete resource |
+| `c8ctl cluster-api resource get <resourceKey>` | `getResource` | Get resource |
+| `c8ctl cluster-api resource-content get <resourceKey>` | `getResourceContent` | Get RPA resource content (deprecated) |
+| `c8ctl cluster-api resource-content-binary get <resourceKey>` | `getResourceContentBinary` | Get resource content as binary |
+| `c8ctl cluster-api resources search` | `searchResources` | Search resources |
+| `c8ctl cluster-api restore restore` | `restore` | Restore from a backup |
+| `c8ctl cluster-api restore-status get` | `getRestoreStatus` | Get the status of the restore that is currently in progress |
+| `c8ctl cluster-api role create` | `createRole` | Create role |
+| `c8ctl cluster-api role delete <roleId>` | `deleteRole` | Delete role |
+| `c8ctl cluster-api role get <roleId>` | `getRole` | Get role |
+| `c8ctl cluster-api role update <roleId>` | `updateRole` | Update role |
+| `c8ctl cluster-api role-from-client unassign <roleId> <clientId>` | `unassignRoleFromClient` | Unassign a role from a client |
+| `c8ctl cluster-api role-from-group unassign <roleId> <groupId>` | `unassignRoleFromGroup` | Unassign a role from a group |
+| `c8ctl cluster-api role-from-mapping-rule unassign <roleId> <mappingRuleId>` | `unassignRoleFromMappingRule` | Unassign a role from a mapping rule |
+| `c8ctl cluster-api role-from-tenant unassign <tenantId> <roleId>` | `unassignRoleFromTenant` | Unassign a role from a tenant |
+| `c8ctl cluster-api role-from-user unassign <roleId> <username>` | `unassignRoleFromUser` | Unassign a role from a user |
+| `c8ctl cluster-api role-to-client assign <roleId> <clientId>` | `assignRoleToClient` | Assign a role to a client |
+| `c8ctl cluster-api role-to-group assign <roleId> <groupId>` | `assignRoleToGroup` | Assign a role to a group |
+| `c8ctl cluster-api role-to-mapping-rule assign <roleId> <mappingRuleId>` | `assignRoleToMappingRule` | Assign a role to a mapping rule |
+| `c8ctl cluster-api role-to-tenant assign <tenantId> <roleId>` | `assignRoleToTenant` | Assign a role to a tenant |
+| `c8ctl cluster-api role-to-user assign <roleId> <username>` | `assignRoleToUser` | Assign a role to a user |
+| `c8ctl cluster-api roles search` | `searchRoles` | Search roles |
+| `c8ctl cluster-api roles-for-group search <groupId>` | `searchRolesForGroup` | Search group roles |
+| `c8ctl cluster-api roles-for-tenant search <tenantId>` | `searchRolesForTenant` | Search roles for tenant |
+| `c8ctl cluster-api runtime-backup delete <backupId>` | `deleteRuntimeBackup` | Delete runtime backup |
+| `c8ctl cluster-api runtime-backup get <backupId>` | `getRuntimeBackup` | Get runtime backup |
+| `c8ctl cluster-api runtime-backup take` | `takeRuntimeBackup` | Take a runtime backup |
+| `c8ctl cluster-api runtime-backup-as-cluster-admin delete <backupId>` | `deleteRuntimeBackupAsClusterAdmin` | Delete a runtime backup across physical tenants |
+| `c8ctl cluster-api runtime-backup-as-cluster-admin get <backupId>` | `getRuntimeBackupAsClusterAdmin` | Get a runtime backup across physical tenants |
+| `c8ctl cluster-api runtime-backup-as-cluster-admin take` | `takeRuntimeBackupAsClusterAdmin` | Take a runtime backup on one or every physical tenant |
+| `c8ctl cluster-api runtime-backup-state delete` | `deleteRuntimeBackupState` | Delete runtime backup state |
+| `c8ctl cluster-api runtime-backup-state get` | `getRuntimeBackupState` | Get runtime backup state |
+| `c8ctl cluster-api runtime-backup-state sync` | `syncRuntimeBackupState` | Force-write runtime backup state |
+| `c8ctl cluster-api runtime-backup-state-as-cluster-admin delete` | `deleteRuntimeBackupStateAsClusterAdmin` | Delete runtime backup state across physical tenants |
+| `c8ctl cluster-api runtime-backup-state-as-cluster-admin get` | `getRuntimeBackupStateAsClusterAdmin` | Get runtime backup state across physical tenants |
+| `c8ctl cluster-api runtime-backup-state-as-cluster-admin sync` | `syncRuntimeBackupStateAsClusterAdmin` | Force-write runtime backup state across physical tenants |
+| `c8ctl cluster-api runtime-backups list` | `listRuntimeBackups` | List runtime backups |
+| `c8ctl cluster-api runtime-backups-as-cluster-admin list` | `listRuntimeBackupsAsClusterAdmin` | List runtime backups across physical tenants |
+| `c8ctl cluster-api secrets list` | `listSecrets` | List secrets |
+| `c8ctl cluster-api secrets resolve` | `resolveSecrets` | Resolve secrets |
+| `c8ctl cluster-api signal broadcast` | `broadcastSignal` | Broadcast signal |
+| `c8ctl cluster-api start-process-form get <processDefinitionKey>` | `getStartProcessForm` | Get process start form |
+| `c8ctl cluster-api status get` | `getStatus` | Get physical tenant status |
+| `c8ctl cluster-api system-configuration get` | `getSystemConfiguration` | System configuration (alpha) |
+| `c8ctl cluster-api tenant create` | `createTenant` | Create tenant |
+| `c8ctl cluster-api tenant delete <tenantId>` | `deleteTenant` | Delete tenant |
+| `c8ctl cluster-api tenant get <tenantId>` | `getTenant` | Get tenant |
+| `c8ctl cluster-api tenant update <tenantId>` | `updateTenant` | Update tenant |
+| `c8ctl cluster-api tenant-cluster-variable create <tenantId>` | `createTenantClusterVariable` | Create a tenant-scoped cluster variable |
+| `c8ctl cluster-api tenant-cluster-variable delete <tenantId> <name>` | `deleteTenantClusterVariable` | Delete a tenant-scoped cluster variable |
+| `c8ctl cluster-api tenant-cluster-variable get <tenantId> <name>` | `getTenantClusterVariable` | Get a tenant-scoped cluster variable |
+| `c8ctl cluster-api tenant-cluster-variable update <tenantId> <name>` | `updateTenantClusterVariable` | Update a tenant-scoped cluster variable |
+| `c8ctl cluster-api tenants search` | `searchTenants` | Search tenants |
+| `c8ctl cluster-api topology get` | `getTopology` | Get cluster topology |
+| `c8ctl cluster-api usage-metrics get` | `getUsageMetrics` | Get usage metrics |
+| `c8ctl cluster-api user create` | `createUser` | Create user |
+| `c8ctl cluster-api user delete <username>` | `deleteUser` | Delete user |
+| `c8ctl cluster-api user get <username>` | `getUser` | Get user |
+| `c8ctl cluster-api user update <username>` | `updateUser` | Update user |
+| `c8ctl cluster-api user-from-group unassign <groupId> <username>` | `unassignUserFromGroup` | Unassign a user from a group |
+| `c8ctl cluster-api user-from-tenant unassign <tenantId> <username>` | `unassignUserFromTenant` | Unassign a user from a tenant |
+| `c8ctl cluster-api user-task assign <userTaskKey>` | `assignUserTask` | Assign user task |
+| `c8ctl cluster-api user-task complete <userTaskKey>` | `completeUserTask` | Complete user task |
+| `c8ctl cluster-api user-task get <userTaskKey>` | `getUserTask` | Get user task |
+| `c8ctl cluster-api user-task lookup <userTaskKey>` | `lookupUserTask` | Look up an active user task (alpha) |
+| `c8ctl cluster-api user-task unassign <userTaskKey>` | `unassignUserTask` | Unassign user task |
+| `c8ctl cluster-api user-task update <userTaskKey>` | `updateUserTask` | Update user task |
+| `c8ctl cluster-api user-task-audit-logs search <userTaskKey>` | `searchUserTaskAuditLogs` | Search user task audit logs |
+| `c8ctl cluster-api user-task-effective-variables search <userTaskKey>` | `searchUserTaskEffectiveVariables` | Search user task effective variables |
+| `c8ctl cluster-api user-task-form get <userTaskKey>` | `getUserTaskForm` | Get user task form |
+| `c8ctl cluster-api user-task-variables search <userTaskKey>` | `searchUserTaskVariables` | Search user task variables |
+| `c8ctl cluster-api user-tasks search` | `searchUserTasks` | Search user tasks |
+| `c8ctl cluster-api user-to-group assign <groupId> <username>` | `assignUserToGroup` | Assign a user to a group |
+| `c8ctl cluster-api user-to-tenant assign <tenantId> <username>` | `assignUserToTenant` | Assign a user to a tenant |
+| `c8ctl cluster-api users search` | `searchUsers` | Search users |
+| `c8ctl cluster-api users-for-group search <groupId>` | `searchUsersForGroup` | Search group users |
+| `c8ctl cluster-api users-for-role search <roleId>` | `searchUsersForRole` | Search role users |
+| `c8ctl cluster-api users-for-tenant search <tenantId>` | `searchUsersForTenant` | Search users for tenant |
+| `c8ctl cluster-api variable get <variableKey>` | `getVariable` | Get variable |
+| `c8ctl cluster-api variable-history search` | `searchVariableHistory` | Search variable history |
+| `c8ctl cluster-api variable-history-item get <variableHistoryItemKey>` | `getVariableHistoryItem` | Get variable history item |
+| `c8ctl cluster-api variables search` | `searchVariables` | Search variables |
+
 
 ---
 

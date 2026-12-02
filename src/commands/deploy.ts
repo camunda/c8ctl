@@ -386,14 +386,19 @@ export const deployCommand = defineCommand("deploy", "", async (ctx, flags) => {
 	// and avoids an unnecessary HTTP call when only previewing.
 	if (ctx.isDryRun) {
 		const { resources: previewResources, skippedExtensions } =
-			collectResourcesForPaths(paths, flags.force, extensionList, true, plan);
+			await collectResourcesForPaths(
+				paths,
+				flags.force,
+				extensionList,
+				true,
+				plan,
+			);
 
 		logSkippedExtensions(skippedExtensions);
 
 		const dr = ctx.dryRun({
 			command: "deploy",
-			method: "POST",
-			endpoint: "/deployments",
+			operation: "createDeployment",
 			profile: deployProfile,
 			body: {
 				tenantId: ctx.tenantId,
@@ -435,7 +440,7 @@ export const deployCommand = defineCommand("deploy", "", async (ctx, flags) => {
 		skippedExtensions,
 		effectivePaths: resolvedPaths,
 		ignoreBaseDir,
-	} = collectResourcesForPaths(
+	} = await collectResourcesForPaths(
 		paths,
 		flags.force,
 		effectiveExtensions,

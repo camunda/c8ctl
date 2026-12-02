@@ -1,0 +1,96 @@
+/**
+ * Process definition services: list, get, get XML.
+ */
+
+import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
+import type { C8ctlContext, ClusterInput } from "../core/index.ts";
+import {
+	callCluster,
+	clientCall,
+	connect,
+	fetchAllPages,
+	sendClientCall,
+} from "../core/index.ts";
+
+type ProcessDefinition = Awaited<
+	ReturnType<CamundaClient["getProcessDefinition"]>
+>;
+
+export interface ListProcessDefinitionsInput {
+	/** Maximum number of process definitions. Default: all. */
+	limit?: number;
+}
+
+/** The search request `listProcessDefinitions` sends. */
+export function listProcessDefinitionsRequest(
+	_input: ListProcessDefinitionsInput,
+	tenantId: string | undefined,
+) {
+	const filter: Record<string, unknown> = { tenantId };
+	return {
+		operation: "searchProcessDefinitions" as const,
+		body: { filter },
+	};
+}
+
+export async function listProcessDefinitions(
+	input: ListProcessDefinitionsInput & ClusterInput,
+	ctx: C8ctlContext = {},
+): Promise<{ items: ProcessDefinition[] }> {
+	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { body } = listProcessDefinitionsRequest(
+		input,
+		input.tenantId ?? defaultTenantId,
+	);
+	const items = await callCluster(
+		(signal) =>
+			fetchAllPages(
+				(filter, options) => client.searchProcessDefinitions(filter, options),
+				body,
+				undefined,
+				input.limit,
+				signal,
+			),
+		ctx,
+	);
+	return { items };
+}
+
+export interface ProcessDefinitionKeyInput {
+	processDefinitionKey: string;
+}
+
+export function getProcessDefinitionRequest(input: ProcessDefinitionKeyInput) {
+	return clientCall(
+		"getProcessDefinition",
+		{ processDefinitionKey: input.processDefinitionKey },
+		{ waitUpToMs: 0 },
+	);
+}
+
+export async function getProcessDefinition(
+	input: ProcessDefinitionKeyInput & ClusterInput,
+	ctx: C8ctlContext = {},
+): Promise<ProcessDefinition> {
+	const { client } = connect(input.target, ctx);
+	return sendClientCall(client, getProcessDefinitionRequest(input), ctx);
+}
+
+export function getProcessDefinitionXmlRequest(
+	input: ProcessDefinitionKeyInput,
+) {
+	return clientCall(
+		"getProcessDefinitionXml",
+		{ processDefinitionKey: input.processDefinitionKey },
+		{ waitUpToMs: 0 },
+	);
+}
+
+/** The BPMN XML of a process definition. */
+export async function getProcessDefinitionXml(
+	input: ProcessDefinitionKeyInput & ClusterInput,
+	ctx: C8ctlContext = {},
+): Promise<string> {
+	const { client } = connect(input.target, ctx);
+	return sendClientCall(client, getProcessDefinitionXmlRequest(input), ctx);
+}
