@@ -516,6 +516,38 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		await waitForDeploymentOf(["main.bpmn"], baseline, w);
 	});
 
+	test("in extension mode, the redeploy after recovery keeps applying the .c8ignore of all watched paths", {
+		skip: recursiveWatchThrows,
+	}, async () => {
+		const parent = join(tempDir, "shared-ignore");
+		const a = join(parent, "a");
+		const b = join(parent, "b");
+		mkdirSync(join(a, "junk"), { recursive: true });
+		mkdirSync(b, { recursive: true });
+		writeFileSync(join(parent, ".c8ignore"), "a/private.bpmn\n");
+		writeFileSync(join(a, "main.bpmn"), BPMN("main"));
+		writeFileSync(join(a, "private.bpmn"), BPMN("private"));
+		writeFileSync(join(b, "other.bpmn"), BPMN("other"));
+		symlinkSync("loop", join(a, "junk", "loop"));
+		watcher = startWatchProcess({
+			watchDir: b,
+			extraArgs: [a],
+			dataDir,
+			env: { CAMUNDA_BASE_URL: mock.baseUrl },
+		});
+		const w = watcher;
+		await waitForOutput(/Cannot watch [^\n]*loop/, w);
+		const baseline = mock.deployments.length;
+		writeFileSync(join(a, "main.bpmn"), BPMN("edited-while-blind"));
+		unlinkSync(join(a, "junk", "loop"));
+		await waitForOutput(/Watching [^\n]* again/, w);
+		await waitForDeploymentOf(["main.bpmn"], baseline, w);
+		assert.ok(
+			!mock.deployments.slice(baseline).flat().includes("private.bpmn"),
+			"a file excluded by the shared .c8ignore must not be deployed",
+		);
+	});
+
 	test("a camunda.json removed between the re-resolution and the redeploy never switches the project to the default scan", async () => {
 		const root = createProject(
 			join(tempDir, "racy"),

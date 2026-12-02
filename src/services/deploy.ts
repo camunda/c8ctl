@@ -100,6 +100,9 @@ export interface DeployHostOptions {
 	plan?: DeployPathPlan[];
 	/** Skips the server version check. */
 	serverSupportsExtensions?: boolean;
+	/** Directory whose `.c8ignore` applies instead of the one derived
+	 *  from the paths (see `selectResourcesForPaths`). */
+	ignoreBaseDir?: string;
 }
 
 function notifier(ctx: C8ctlContext): Notify {
@@ -270,6 +273,7 @@ export async function deploy(
 		plan,
 		notify,
 		ctx.signal,
+		hostOptions.ignoreBaseDir,
 	);
 	const resources = sortForDeployment(collected.resources);
 	const skipped = {

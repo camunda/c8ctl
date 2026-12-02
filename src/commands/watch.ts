@@ -519,9 +519,14 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				extensionList: effectiveExtensions,
 				// Without --project, keep the watched scope: a directory must
 				// not expand to its enclosing project root.
+				// and the invocation's .c8ignore (from the common parent of
+				// all watched paths) must keep applying.
 				...(projectMode
 					? {}
-					: { plan: [{ kind: "scan" as const, path: target }] }),
+					: {
+							plan: [{ kind: "scan" as const, path: target }],
+							ignoreBaseDir,
+						}),
 			});
 		} catch (error) {
 			if (ac.signal.aborted) return;
