@@ -43,11 +43,11 @@ After installation, both `c8ctl` and `c8` are available as commands in your term
 
 ## Guided setup
 
-`c8ctl setup` runs a wizard that sets up a complete local development environment in one pass: it starts a local [Camunda 8 Run](/self-managed/quickstart/developer-quickstart/c8run.md) cluster (downloading it on first run), installs [Camunda Desktop Modeler](/components/modeler/desktop-modeler/install-the-modeler.md), scaffolds the Rocket Launch example, deploys and runs it, and configures AI assistant tooling (MCP connections and Camunda skills). Nothing is installed without your say.
+`c8 setup` runs a wizard that sets up a complete local development environment in one pass: it starts a local [Camunda 8 Run](/self-managed/quickstart/developer-quickstart/c8run.md) cluster (downloading it on first run), installs [Camunda Desktop Modeler](/components/modeler/desktop-modeler/install-the-modeler.md), scaffolds the Rocket Launch example, deploys and runs it, and configures AI assistant tooling (MCP connections and Camunda skills). Nothing is installed without your say.
 
 ```bash
-c8ctl setup          # interactive wizard
-c8ctl setup --yes    # set up the defaults, without prompting
+c8 setup          # interactive wizard
+c8 setup --yes    # set up the defaults, without prompting
 ```
 
 Each step announces its title and ends in `[SUCCESS]`, `[ERROR]`, or `[SKIPPED]`; a failed step does not stop the rest. The blueprint project and the cluster MCP connection need the local cluster — deselect the cluster and both options are disabled. A browser window opens when the local cluster reports healthy; the docs MCP connection asks you to sign in in a browser on first use.
@@ -58,23 +58,23 @@ Use `--modeler` / `--no-modeler` to force or skip the Desktop Modeler step regar
 
 ### Remove what setup installed
 
-`--remove` shows the setup-managed MCP entries, Camunda skills, a c8ctl-managed Desktop Modeler installation, the marker-listed blueprint files, and the local cluster before removing them:
+`--remove` shows the setup-managed MCP entries, Camunda skills, a CLI-managed Desktop Modeler installation, the marker-listed blueprint files, and the local cluster before removing them:
 
 ```bash
-c8ctl setup --remove                        # preview what would be removed
-c8ctl setup --remove --yes                  # remove without prompting
+c8 setup --remove                        # preview what would be removed
+c8 setup --remove --yes                  # remove without prompting
 ```
 
 Confirm in the interactive prompt or pass `--yes` in non-interactive use; `--json` and `--dry-run` print only the removal preview. `--remove` cannot be combined with `--modeler`, `--no-modeler`, or `--docs-mcp`. Removal delegates to the owning commands — `c8ctl cluster stop --purge` followed by `c8ctl cluster purge`/`delete` per installed version (the cluster is stopped, and its runtime data and downloaded binaries are deleted — setup-deployed process state goes with the runtime data), `c8ctl mcp uninstall`, `c8ctl skills uninstall`, and `c8ctl modeler uninstall`. Local edits in skill folders and listed blueprint files are removed; untracked blueprint files are kept. The cluster step removes every cached Camunda 8 Run installation — including versions downloaded before or outside setup — together with their runtime data. Removal exits `0` when every requested action succeeds and `1` if any action fails; the other removal actions still run.
 
 ## Manage Camunda Desktop Modeler
 
-`c8ctl modeler` installs, updates, and removes [Camunda Desktop Modeler](/components/modeler/desktop-modeler/install-the-modeler.md) on macOS, Windows, and Linux:
+`c8 modeler` installs, updates, and removes [Camunda Desktop Modeler](/components/modeler/desktop-modeler/install-the-modeler.md) on macOS, Windows, and Linux:
 
 ```bash
-c8ctl modeler install             # install the latest stable release
-c8ctl modeler update              # update to the latest stable release
-c8ctl modeler uninstall --dry-run # preview removal
+c8 modeler install             # install the latest stable release
+c8 modeler update              # update to the latest stable release
+c8 modeler uninstall --dry-run # preview removal
 ```
 
 On macOS, the installer uses Homebrew when available and otherwise downloads the Camunda-signed release into `/Applications` (or `~/Applications` when `/Applications` is not writable). On Windows, it uses winget and registers file types and a Start Menu shortcut. On Linux (x64), it installs into `/usr/bin` as root and registers file types with Modeler's bundled support scripts. `update` reuses the same installation method, and `uninstall` removes a c8ctl-managed installation (`modeler remove` remains a compatibility alias).
@@ -283,14 +283,14 @@ c8 cluster start --port 9091
 
 `--port` moves only the main Camunda HTTP port (Operate, Tasklist and the REST API). The gRPC port (26500) and the health port (9600) stay fixed, so you still cannot run two local clusters side by side. The bundled Connectors runtime is pointed at the custom port automatically. `cluster status` reports the URLs for the port the cluster was started with.
 
-The built-in `local` profile keeps targeting port 8080, so point c8ctl at the cluster yourself — the start output prints the commands:
+The built-in `local` profile keeps targeting port 8080, so point the CLI at the cluster yourself — the start output prints the commands:
 
 ```bash
 c8 add profile local-9091 --baseUrl=http://localhost:9091/v2 --username=demo --password=demo
 c8 use profile local-9091
 ```
 
-Set the port with `--port`, not the `SERVER_PORT` environment variable: c8run would pass `SERVER_PORT` to Connectors too, so c8ctl removes it before launching c8run.
+Set the port with `--port`, not the `SERVER_PORT` environment variable: c8run would pass `SERVER_PORT` to Connectors too, so the CLI removes it before launching c8run.
 
 ### Supported platforms
 
