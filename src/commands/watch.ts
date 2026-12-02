@@ -3,12 +3,12 @@
  */
 
 import {
+	type BigIntStats,
 	existsSync,
+	lstatSync,
 	realpathSync,
 	statSync,
-	unwatchFile,
 	watch,
-	watchFile,
 } from "node:fs";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { createClient, normalizeToError, SilentError } from "../core/index.ts";
@@ -572,20 +572,23 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		descriptorMode && projectRoot
 			? join(projectRoot, CAMUNDA_PROJECT_FILE)
 			: null;
+	let descriptorPoll: ReturnType<typeof setInterval> | undefined;
 	if (descriptorFile && projectRoot) {
 		const root = projectRoot;
 		// Change detection only (stat polling): never decides the selection.
-		watchFile(descriptorFile, { interval: 250 }, (current, previous) => {
-			if (
-				current.mtimeMs === previous.mtimeMs &&
-				current.ino === previous.ino &&
-				current.size === previous.size
-			) {
-				return;
-			}
+		// The baseline is taken synchronously, before the check below reads
+		// the descriptor, so a change landing after that read is always seen
+		// by the next poll. (`fs.watchFile` takes its baseline asynchronously,
+		// and on macOS FSEvents may not report a change made just after the
+		// watch is armed, so a startup edit could be lost.)
+		let lastFingerprint = descriptorFingerprint(descriptorFile);
+		descriptorPoll = setInterval(() => {
+			const current = descriptorFingerprint(descriptorFile);
+			if (current === lastFingerprint) return;
+			lastFingerprint = current;
 			pendingChanges.add(CAMUNDA_PROJECT_FILE);
 			scheduleDescriptorModeChange(root, DEBOUNCE_DELAY);
-		});
+		}, 250);
 		// The startup decisions used the descriptor read while finding the
 		// project root. Now that changes are observed, check once whether it
 		// changed in between (edited, removed or broken): if so, resolve it
@@ -622,7 +625,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		const shutdown = () => {
 			shuttingDown = true;
 			for (const w of watchers) w.close();
-			if (descriptorFile) unwatchFile(descriptorFile);
+			if (descriptorPoll) clearInterval(descriptorPoll);
 			for (const timer of debounceTimers.values()) clearTimeout(timer);
 			debounceTimers.clear();
 			for (const ac of inflightDeploys) ac.abort();
@@ -673,3 +676,18 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 
 	return { kind: "never" };
 });
+
+/**
+ * Stat fingerprint of the descriptor (and of the link itself, so a dangling
+ * symlink differs from a missing file). Never reads the content.
+ */
+function descriptorFingerprint(path: string): string {
+	const part = (stats: BigIntStats | undefined) =>
+		stats
+			? `${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`
+			: "-";
+	return [
+		part(lstatSync(path, { bigint: true, throwIfNoEntry: false })),
+		part(statSync(path, { bigint: true, throwIfNoEntry: false })),
+	].join("|");
+}

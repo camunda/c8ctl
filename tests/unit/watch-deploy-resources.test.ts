@@ -572,16 +572,20 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		});
 	const descriptorBanner = /selected by "deployResources"/;
 
-	test("startup race: camunda.json removed after the first read starts in deployResources mode and waits for it", async () => {
-		const root = racyProject("startup-removed");
-		const { w } = await startupWatch(root, 1, "delete");
-		assert.match(w.getOutput(), descriptorBanner);
-		assert.doesNotMatch(w.getOutput(), /Monitoring extensions/);
-		await waitForOutput(/camunda\.json is missing/, w);
-		writeFileSync(join(root, "camunda.json"), descriptor(["*.txt"]));
-		await waitForDeploymentOf(["prompt.txt"], 0, w);
-		noFallback();
-	});
+	// Read 3 (the re-resolution) is covered for replace and delete by the
+	// "removed between the re-resolution" and "descriptor race" tests above.
+	for (const after of [1, 2]) {
+		test(`startup race: camunda.json removed after read ${after} starts in deployResources mode and waits for it`, async () => {
+			const root = racyProject(`startup-removed-${after}`);
+			const { w } = await startupWatch(root, after, "delete");
+			assert.match(w.getOutput(), descriptorBanner);
+			assert.doesNotMatch(w.getOutput(), /Monitoring extensions/);
+			await waitForOutput(/camunda\.json is missing/, w);
+			writeFileSync(join(root, "camunda.json"), descriptor(["*.txt"]));
+			await waitForDeploymentOf(["prompt.txt"], 0, w);
+			noFallback();
+		});
+	}
 
 	for (const after of [1, 2]) {
 		test(`startup race: camunda.json replaced after read ${after} is picked up and deployed`, async () => {
