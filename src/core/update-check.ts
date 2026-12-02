@@ -266,7 +266,8 @@ export function startUpdateCheck(currentVersion: string): void {
 }
 
 /**
- * Print the update notification if one was resolved.
+ * Print the update notification (to stderr, so it never corrupts piped
+ * stdout such as a binary download) if one was resolved.
  * Call this after the main command has completed. Never waits.
  *
  * Suppressed in JSON output mode and with --quiet; either way the notice
@@ -283,7 +284,7 @@ export function printUpdateNotification(): void {
 		notifiedVersion: pendingNotification.version,
 	});
 
-	console.log(`\n${pendingNotification.message}`);
+	console.error(`\n${pendingNotification.message}`);
 }
 
 /**
