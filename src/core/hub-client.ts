@@ -11,6 +11,7 @@
 
 import createHubClient, { type HubClient } from "@camunda8/hub-api";
 import { C8ctlError, isC8ctlError } from "./c8ctl-error.ts";
+import { sdkStderrLogTransport } from "./client.ts";
 import {
 	callCluster,
 	classifyClusterError,
@@ -67,6 +68,8 @@ export function createHubApiClient({
 	const fetchImpl = baseFetch ?? ((input, init) => fetch(input, init));
 	return createHubClient({
 		env: { ...env },
+		// SDK diagnostics go to stderr so they never corrupt `--json` stdout.
+		log: { transport: sdkStderrLogTransport },
 		...(tokenProvider
 			? {
 					config: { CAMUNDA_AUTH_STRATEGY: "NONE" },
