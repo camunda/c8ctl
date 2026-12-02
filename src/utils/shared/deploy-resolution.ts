@@ -731,6 +731,11 @@ export async function selectResourcesForPaths(
 	pinnedPlan?: DeployPathPlan[],
 	notify: Notify = ignoreNotice,
 	signal?: AbortSignal,
+	/** Directory whose `.c8ignore` applies, overriding the one derived from
+	 *  the plan. A host that redeploys part of an earlier invocation (watch
+	 *  after a recovered watch) passes that invocation's base, so its rules
+	 *  keep applying. */
+	ignoreBaseDirOverride?: string,
 ): Promise<CollectResult<ResourceRef>> {
 	if (paths.length === 0) {
 		throw new C8ctlError(
@@ -761,9 +766,9 @@ export async function selectResourcesForPaths(
 				(entry.kind === "file" && !entry.inDescriptorProject),
 		)
 		.map((entry) => entry.path);
-	const ignoreBaseDir = resolveIgnoreBaseDir(
-		ignorePaths.length > 0 ? ignorePaths : effectivePaths,
-	);
+	const ignoreBaseDir =
+		ignoreBaseDirOverride ??
+		resolveIgnoreBaseDir(ignorePaths.length > 0 ? ignorePaths : effectivePaths);
 	const ig =
 		ignorePaths.length > 0 ? loadIgnoreRules(ignoreBaseDir) : undefined;
 

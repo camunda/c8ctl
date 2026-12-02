@@ -23,6 +23,7 @@ import { spawnSync } from "node:child_process";
 import {
 	chmodSync,
 	closeSync,
+	mkdirSync,
 	mkdtempSync,
 	openSync,
 	readFileSync,
@@ -30,6 +31,7 @@ import {
 	rmSync,
 	symlinkSync,
 	unlinkSync,
+	watch,
 	writeFileSync,
 	writeSync,
 } from "node:fs";
@@ -472,6 +474,110 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		await waitForDeploymentOf(["main.bpmn", "prompt.md"], baseline, w);
 	});
 
+	// Only some platforms (Linux on newer Node) make a recursive watch throw
+	// on a bad entry; elsewhere the retry path is never reached.
+	const recursiveWatchThrows =
+		!recursiveWatchThrowsOnLoop() &&
+		"recursive watch does not throw on a symlink loop here";
+
+	test("a selected file edited while a bad entry blocks watching is deployed once watching resumes", {
+		skip: recursiveWatchThrows,
+	}, async () => {
+		const root = makeProject();
+		mkdirSync(join(root, "junk"));
+		symlinkSync("loop", join(root, "junk", "loop"));
+		const { w } = await startWatch(root, [], { settled: false });
+		await waitForOutput(/Cannot watch [^\n]*loop/, w);
+		const baseline = mock.deployments.length;
+		writeFileSync(join(root, "resources", "prompt.md"), "# edited while blind");
+		unlinkSync(join(root, "junk", "loop"));
+		await waitForOutput(/Watching [^\n]* again/, w);
+		await waitForDeploymentOf(["main.bpmn", "prompt.md"], baseline, w);
+	});
+
+	test("in extension mode, a file edited while a bad entry blocks watching is deployed once watching resumes", {
+		skip: recursiveWatchThrows,
+	}, async () => {
+		const root = join(tempDir, "plain-loop");
+		mkdirSync(join(root, "junk"), { recursive: true });
+		writeFileSync(join(root, "main.bpmn"), BPMN("main"));
+		symlinkSync("loop", join(root, "junk", "loop"));
+		watcher = startWatchProcess({
+			watchDir: root,
+			dataDir,
+			env: { CAMUNDA_BASE_URL: mock.baseUrl },
+		});
+		const w = watcher;
+		await waitForOutput(/Cannot watch [^\n]*loop/, w);
+		const baseline = mock.deployments.length;
+		writeFileSync(join(root, "main.bpmn"), BPMN("edited-while-blind"));
+		unlinkSync(join(root, "junk", "loop"));
+		await waitForOutput(/Watching [^\n]* again/, w);
+		await waitForDeploymentOf(["main.bpmn"], baseline, w);
+	});
+
+	test("in extension mode, the redeploy after recovery keeps applying the .c8ignore of all watched paths", {
+		skip: recursiveWatchThrows,
+	}, async () => {
+		const parent = join(tempDir, "shared-ignore");
+		const a = join(parent, "a");
+		const b = join(parent, "b");
+		mkdirSync(join(a, "junk"), { recursive: true });
+		mkdirSync(b, { recursive: true });
+		writeFileSync(join(parent, ".c8ignore"), "a/private.bpmn\n");
+		writeFileSync(join(a, "main.bpmn"), BPMN("main"));
+		writeFileSync(join(a, "private.bpmn"), BPMN("private"));
+		writeFileSync(join(b, "other.bpmn"), BPMN("other"));
+		symlinkSync("loop", join(a, "junk", "loop"));
+		watcher = startWatchProcess({
+			watchDir: b,
+			extraArgs: [a],
+			dataDir,
+			env: { CAMUNDA_BASE_URL: mock.baseUrl },
+		});
+		const w = watcher;
+		await waitForOutput(/Cannot watch [^\n]*loop/, w);
+		const baseline = mock.deployments.length;
+		writeFileSync(join(a, "main.bpmn"), BPMN("edited-while-blind"));
+		unlinkSync(join(a, "junk", "loop"));
+		await waitForOutput(/Watching [^\n]* again/, w);
+		await waitForDeploymentOf(["main.bpmn"], baseline, w);
+		assert.ok(
+			!mock.deployments.slice(baseline).flat().includes("private.bpmn"),
+			"a file excluded by the shared .c8ignore must not be deployed",
+		);
+	});
+
+	test("in extension mode, the redeploy after recovery deploys files with the same name from different directories", {
+		skip: recursiveWatchThrows,
+	}, async () => {
+		const root = join(tempDir, "same-names");
+		mkdirSync(join(root, "one"), { recursive: true });
+		mkdirSync(join(root, "two"), { recursive: true });
+		mkdirSync(join(root, "junk"));
+		writeFileSync(join(root, "one", "main.bpmn"), BPMN("one"));
+		writeFileSync(join(root, "two", "main.bpmn"), BPMN("two"));
+		symlinkSync("loop", join(root, "junk", "loop"));
+		watcher = startWatchProcess({
+			watchDir: root,
+			dataDir,
+			env: { CAMUNDA_BASE_URL: mock.baseUrl },
+		});
+		const w = watcher;
+		await waitForOutput(/Cannot watch [^\n]*loop/, w);
+		const baseline = mock.deployments.length;
+		unlinkSync(join(root, "junk", "loop"));
+		await waitForOutput(/Watching [^\n]* again/, w);
+		await waitUntil(
+			() =>
+				mock.deployments
+					.slice(baseline)
+					.filter((names) => names.includes("main.bpmn")).length >= 2,
+			w,
+		);
+		assert.doesNotMatch(w.getOutput(), /Failed to deploy/);
+	});
+
 	test("a camunda.json removed between the re-resolution and the redeploy never switches the project to the default scan", async () => {
 		const root = createProject(
 			join(tempDir, "racy"),
@@ -572,16 +678,20 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		});
 	const descriptorBanner = /selected by "deployResources"/;
 
-	test("startup race: camunda.json removed after the first read starts in deployResources mode and waits for it", async () => {
-		const root = racyProject("startup-removed");
-		const { w } = await startupWatch(root, 1, "delete");
-		assert.match(w.getOutput(), descriptorBanner);
-		assert.doesNotMatch(w.getOutput(), /Monitoring extensions/);
-		await waitForOutput(/camunda\.json is missing/, w);
-		writeFileSync(join(root, "camunda.json"), descriptor(["*.txt"]));
-		await waitForDeploymentOf(["prompt.txt"], 0, w);
-		noFallback();
-	});
+	// Read 3 (the re-resolution) is covered for replace and delete by the
+	// "removed between the re-resolution" and "descriptor race" tests above.
+	for (const after of [1, 2]) {
+		test(`startup race: camunda.json removed after read ${after} starts in deployResources mode and waits for it`, async () => {
+			const root = racyProject(`startup-removed-${after}`);
+			const { w } = await startupWatch(root, after, "delete");
+			assert.match(w.getOutput(), descriptorBanner);
+			assert.doesNotMatch(w.getOutput(), /Monitoring extensions/);
+			await waitForOutput(/camunda\.json is missing/, w);
+			writeFileSync(join(root, "camunda.json"), descriptor(["*.txt"]));
+			await waitForDeploymentOf(["prompt.txt"], 0, w);
+			noFallback();
+		});
+	}
 
 	for (const after of [1, 2]) {
 		test(`startup race: camunda.json replaced after read ${after} is picked up and deployed`, async () => {
@@ -629,11 +739,12 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		["replaced by {}", "{}"],
 		["broken JSON", "{ broken"],
 		["replaced by a dangling symlink", "dangling"],
+		["replaced by a symlink loop", "loop"],
 	] as const) {
 		for (const index of [1, 2, 3]) {
 			test(`read discipline: descriptor ${label} after read ${index} → only snapshot selections are deployed`, {
 				skip:
-					action === "dangling" &&
+					(action === "dangling" || action === "loop") &&
 					process.platform === "win32" &&
 					"symlinks need elevated rights on Windows",
 			}, async () => {
@@ -719,6 +830,21 @@ describe('Spec: "When deployResources is absent, the existing scan rules apply"'
 		assert.match(w.getOutput(), /Monitoring extensions: \.bpmn, \.dmn, \.form/);
 	});
 });
+
+/** Whether `fs.watch(dir, { recursive: true })` throws on a symlink loop. */
+function recursiveWatchThrowsOnLoop(): boolean {
+	if (process.platform === "win32") return false;
+	const dir = mkdtempSync(join(tmpdir(), "c8ctl-watch-probe-"));
+	try {
+		symlinkSync("loop", join(dir, "loop"));
+		watch(dir, { recursive: true }).close();
+		return false;
+	} catch {
+		return true;
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
 
 function runWatch(args: string[]) {
 	return spawnSync(
