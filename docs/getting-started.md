@@ -585,9 +585,10 @@ source ~/.zshrc
 
 ```bash
 c8 completion fish > ~/.config/fish/completions/c8ctl.fish
+c8 completion fish > ~/.config/fish/completions/c8.fish
 ```
 
-Fish loads the completion automatically on the next shell start.
+Fish loads completions by command name, so save the script under both names to complete `c8ctl` and `c8`. Fish loads them automatically on the next shell start.
 
 </TabItem>
 </Tabs>
