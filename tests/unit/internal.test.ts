@@ -543,6 +543,47 @@ describe("@camunda8/cli/internal", () => {
 		});
 	});
 
+	test("an unreadable file or folder outside `deployResources` is a `read-error`", {
+		skip:
+			(process.platform === "win32" && "POSIX permissions only") ||
+			(process.getuid?.() === 0 && "root can read any file"),
+	}, async () => {
+		const dataDir = createDataDir(cluster.baseUrl);
+		const readErrorOf = (promise: Promise<unknown>) =>
+			assert.rejects(promise, (error: unknown) => {
+				assert.ok(api.isC8ctlError(error), String(error));
+				assert.strictEqual(error.code, "read-error");
+				return true;
+			});
+
+		const lockedFile = createProject();
+		chmodSync(join(lockedFile, "process.bpmn"), 0o000);
+		const lockedFolder = createProject();
+		mkdirSync(join(lockedFolder, "sub"));
+		chmodSync(join(lockedFolder, "sub"), 0o000);
+		try {
+			await readErrorOf(
+				api.deploy(
+					{ target: { profile: "embedded" }, paths: [lockedFile] },
+					{ dataDir },
+				),
+			);
+			await readErrorOf(
+				api.deploy(
+					{
+						target: { profile: "embedded" },
+						paths: [join(lockedFile, "process.bpmn")],
+					},
+					{ dataDir },
+				),
+			);
+			await readErrorOf(api.resolveDeployment({ paths: [lockedFolder] }));
+		} finally {
+			chmodSync(join(lockedFile, "process.bpmn"), 0o644);
+			chmodSync(join(lockedFolder, "sub"), 0o755);
+		}
+	});
+
 	test("failures carry stable codes", async () => {
 		const dataDir = createDataDir(cluster.baseUrl);
 		const codeOf = (promise: Promise<unknown>) =>
