@@ -2482,6 +2482,9 @@ describe("Cluster Plugin – stop command resolves versions offline", () => {
 	let originalLog: typeof console.log;
 
 	beforeEach(() => {
+		// Start cold: earlier tests cache the discovered aliases, which would
+		// hide a stop command that queries the Download Center again.
+		plugin._resetDynamicAliasCache();
 		cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-stop-offline-"));
 		previousCacheDir = process.env.C8RUN_CACHE_DIR;
 		process.env.C8RUN_CACHE_DIR = cacheDir;
