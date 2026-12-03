@@ -13,11 +13,13 @@ name: Breaking change guard
 # The repo squash-merges with "PR title + commit messages", so both the PR
 # title and every commit message on the PR are scanned.
 
-# pull_request_target runs the workflow definition from the base branch, so a
-# PR cannot replace this guard with a no-op. It is safe here: the job only
-# reads PR metadata via the API and never checks out or executes PR code.
+# Runs on `pull_request`: GitHub's default Actions policy blocks
+# `pull_request_target` in public repositories (enforced since 2026-12-02). The
+# job only reads PR metadata through the API, so the read-only token that fork
+# PRs get is enough. The PR's own copy of this file is what runs, so review
+# changes to it as changes to a required check.
 on:
-  pull_request_target:
+  pull_request:
     branches: [ main ]
     types: [ opened, edited, synchronize, reopened, labeled, unlabeled ]
 
