@@ -14,6 +14,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { connect as connectSocket, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
@@ -56,6 +57,32 @@ interface FakeService {
 	close: () => Promise<void>;
 }
 
+function createLoginUrlObserver(
+	onLoginUrl?: (url: URL) => void,
+): (chunk: string, stream: "stdout" | "stderr") => void {
+	const pendingOutput: Record<"stdout" | "stderr", string> = {
+		stdout: "",
+		stderr: "",
+	};
+	let observedLoginUrl = false;
+	return (chunk, stream) => {
+		const records = `${pendingOutput[stream]}${chunk}`.split("\n");
+		pendingOutput[stream] = records.pop() ?? "";
+		if (!onLoginUrl || observedLoginUrl) return;
+		for (const record of records) {
+			const line = record.endsWith("\r") ? record.slice(0, -1) : record;
+			const labelIndex = line.indexOf(LOGIN_URL_LABEL);
+			if (labelIndex < 0) continue;
+			const urlText = line.slice(labelIndex + LOGIN_URL_LABEL.length);
+			const match = /https?:\/\/[^\s"'\\]+/.exec(urlText);
+			if (!match) continue;
+			observedLoginUrl = true;
+			onLoginUrl(new URL(match[0]));
+			return;
+		}
+	};
+}
+
 function listen(server: Server): Promise<number> {
 	return new Promise((resolvePort, reject) => {
 		const onError = (error: Error) => {
@@ -95,9 +122,11 @@ async function startFakeService({
 		limitUsd: 3.25,
 		secrets: SECRET_VALUES,
 	},
+	redirectTo,
 }: {
 	status?: number;
 	payload?: unknown;
+	redirectTo?: string;
 } = {}): Promise<FakeService> {
 	const exchanges: unknown[] = [];
 	const server = createServer((request, response) => {
@@ -116,6 +145,7 @@ async function startFakeService({
 			response.writeHead(status, {
 				"Cache-Control": "no-store",
 				"Content-Type": "application/json",
+				...(redirectTo ? { Location: redirectTo } : {}),
 			});
 			response.end(JSON.stringify(payload));
 		});
@@ -171,10 +201,12 @@ async function runLlmSetup({
 	args = [],
 	env,
 	onLoginUrl,
+	safetyTimeoutMs = 60_000,
 }: {
 	args?: string[];
 	env: Record<string, string>;
 	onLoginUrl?: (url: URL) => Promise<CallbackResponse | undefined>;
+	safetyTimeoutMs?: number;
 }): Promise<CliResult> {
 	const dataDir = makeTempDir("c8ctl-llm-test-");
 	const childEnv: NodeJS.ProcessEnv = {
@@ -213,44 +245,45 @@ async function runLlmSetup({
 			);
 			let stdout = "";
 			let stderr = "";
-			let combinedOutput = "";
 			let loginUrl: URL | undefined;
 			let callbackResponse: CallbackResponse | undefined;
 			let callbackFailed = false;
 			let callbackError: unknown;
 			let callbackPromise: Promise<CallbackResponse | undefined> | undefined;
 
-			const observe = (chunk: string, stream: "stdout" | "stderr") => {
+			const observe = createLoginUrlObserver(
+				onLoginUrl
+					? (parsedLoginUrl) => {
+							if (loginUrl) return;
+							loginUrl = parsedLoginUrl;
+							callbackPromise = Promise.resolve()
+								.then(() => onLoginUrl(parsedLoginUrl))
+								.catch((error: unknown) => {
+									callbackFailed = true;
+									callbackError = error;
+									child.kill("SIGKILL");
+									return undefined;
+								});
+						}
+					: undefined,
+			);
+
+			const capture = (chunk: string, stream: "stdout" | "stderr") => {
 				if (stream === "stdout") stdout += chunk;
 				else stderr += chunk;
-				combinedOutput += chunk;
-				if (!onLoginUrl || loginUrl) return;
-				const labelIndex = combinedOutput.indexOf(LOGIN_URL_LABEL);
-				if (labelIndex < 0) return;
-				const urlText = combinedOutput.slice(
-					labelIndex + LOGIN_URL_LABEL.length,
-				);
-				const match = /https?:\/\/[^\s"'\\]+/.exec(urlText);
-				if (!match) return;
-				const parsedLoginUrl = new URL(match[0]);
-				loginUrl = parsedLoginUrl;
-				callbackPromise = Promise.resolve()
-					.then(() => onLoginUrl(parsedLoginUrl))
-					.catch((error: unknown) => {
-						callbackFailed = true;
-						callbackError = error;
-						child.kill("SIGKILL");
-						return undefined;
-					});
+				observe(chunk, stream);
 			};
 
 			child.stdout.setEncoding("utf-8");
 			child.stderr.setEncoding("utf-8");
-			child.stdout.on("data", (chunk: string) => observe(chunk, "stdout"));
-			child.stderr.on("data", (chunk: string) => observe(chunk, "stderr"));
+			child.stdout.on("data", (chunk: string) => capture(chunk, "stdout"));
+			child.stderr.on("data", (chunk: string) => capture(chunk, "stderr"));
 
 			// Safety net only: the CLI's own --timeout behavior is asserted below.
-			const safetyTimer = setTimeout(() => child.kill("SIGKILL"), 60_000);
+			const safetyTimer = setTimeout(
+				() => child.kill("SIGKILL"),
+				safetyTimeoutMs,
+			);
 			child.on("error", rejectResult);
 			child.on("close", (status) => {
 				clearTimeout(safetyTimer);
@@ -280,6 +313,36 @@ async function runLlmSetup({
 		rmSync(dataDir, { recursive: true, force: true });
 	}
 }
+
+describe("login URL output observer", () => {
+	const loginUrlText =
+		"https://llm.example.com/login?redirect_uri=http%3A%2F%2F127.0.0.1%3A1234%2Fcallback&state=state&code_challenge=challenge";
+	const splitIndex = loginUrlText.indexOf("&code_challenge=");
+
+	test("waits for the complete newline-terminated login URL record", () => {
+		const observed: URL[] = [];
+		const observe = createLoginUrlObserver((url) => observed.push(url));
+
+		observe(`${LOGIN_URL_LABEL}${loginUrlText.slice(0, splitIndex)}`, "stdout");
+		assert.strictEqual(observed.length, 0);
+
+		observe(`${loginUrlText.slice(splitIndex)}\r\n`, "stdout");
+		assert.deepStrictEqual(
+			observed.map((url) => url.href),
+			[loginUrlText],
+		);
+	});
+
+	test("does not join partial records from stdout and stderr", () => {
+		const observed: URL[] = [];
+		const observe = createLoginUrlObserver((url) => observed.push(url));
+
+		observe(`${LOGIN_URL_LABEL}${loginUrlText.slice(0, splitIndex)}`, "stdout");
+		observe(`${loginUrlText.slice(splitIndex)}\n`, "stderr");
+
+		assert.strictEqual(observed.length, 0);
+	});
+});
 
 describe("c8ctl llm setup", () => {
 	test("dry-run previews the service and secret names without connecting", async () => {
@@ -444,6 +507,52 @@ describe("c8ctl llm setup", () => {
 		}
 	});
 
+	test("closes incomplete callback connections after sign-in timeout", async () => {
+		const tempDir = makeTempDir("c8ctl-llm-incomplete-callback-");
+		const cacheDir = join(tempDir, "c8run-cache");
+		installFakeC8Run(cacheDir);
+		let socket: Socket | undefined;
+		try {
+			const result = await runLlmSetup({
+				args: ["--timeout", "1"],
+				env: {
+					C8CTL_LLM_KEY_SERVICE_URL: "http://127.0.0.1:1",
+					C8RUN_CACHE_DIR: cacheDir,
+				},
+				safetyTimeoutMs: 5_000,
+				onLoginUrl: async (loginUrl) => {
+					const redirectUri = loginUrl.searchParams.get("redirect_uri");
+					const state = loginUrl.searchParams.get("state");
+					if (!redirectUri || !state) {
+						throw new Error("The login URL did not include callback details.");
+					}
+
+					const callback = new URL(redirectUri);
+					socket = connectSocket({
+						host: callback.hostname,
+						port: Number(callback.port),
+					});
+					await new Promise<void>((resolveConnect, rejectConnect) => {
+						socket?.once("connect", () => {
+							socket?.write(
+								`GET ${callback.pathname}?state=${encodeURIComponent(state)} HTTP/1.1\r\nHost: ${callback.host}\r\n`,
+							);
+							resolveConnect();
+						});
+						socket?.once("error", rejectConnect);
+					});
+					return undefined;
+				},
+			});
+
+			assert.strictEqual(result.status, 1, `stderr: ${result.stderr}`);
+			assert.match(`${result.stdout}\n${result.stderr}`, /timed out/i);
+		} finally {
+			socket?.destroy();
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
 	test("exchange failure serves the error page and does not change secrets", async () => {
 		const service = await startFakeService({
 			status: 400,
@@ -475,6 +584,42 @@ describe("c8ctl llm setup", () => {
 			);
 		} finally {
 			await service.close();
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test("does not forward the sign-in code when the exchange endpoint redirects", async () => {
+		const redirectTarget = await startFakeService();
+		const service = await startFakeService({
+			status: 307,
+			redirectTo: `${redirectTarget.url}/api/exchange`,
+		});
+		const tempDir = makeTempDir("c8ctl-llm-redirect-");
+		const cacheDir = join(tempDir, "c8run-cache");
+		const captureFile = join(tempDir, "secrets.jsonl");
+		const previousState = "existing secret state";
+		installFakeC8Run(cacheDir);
+		writeFileSync(captureFile, previousState);
+		try {
+			const result = await runLlmSetup({
+				env: {
+					C8CTL_LLM_KEY_SERVICE_URL: service.url,
+					C8CTL_LLM_SECRET_CAPTURE_FILE: captureFile,
+					C8RUN_CACHE_DIR: cacheDir,
+				},
+				onLoginUrl: async (loginUrl) =>
+					requestCallback(loginUrl, { code: "redirected-test-code" }),
+			});
+
+			assert.notStrictEqual(result.status, 0);
+			assert.ok(result.callbackResponse);
+			assert.match(result.callbackResponse.body, /Key handoff failed\./);
+			assert.strictEqual(service.exchanges.length, 1);
+			assert.strictEqual(redirectTarget.exchanges.length, 0);
+			assert.strictEqual(readFileSync(captureFile, "utf-8"), previousState);
+		} finally {
+			await service.close();
+			await redirectTarget.close();
 			rmSync(tempDir, { recursive: true, force: true });
 		}
 	});

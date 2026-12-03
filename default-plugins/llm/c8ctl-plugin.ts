@@ -304,6 +304,8 @@ function closeLoopback(server: Server): Promise<void> {
 			if (error) reject(error);
 			else resolveClose();
 		});
+		// Stop accepting first, then release sockets stalled before a full request.
+		server.closeAllConnections();
 	});
 }
 
@@ -348,11 +350,20 @@ function waitForCallback({
 			);
 		};
 		const onRequest = (request: IncomingMessage, response: ServerResponse) => {
-			void handleCallback(request, response).catch((error: unknown) => {
-				if (!response.headersSent)
-					sendCallbackPage(response, CALLBACK_ERROR_PAGE);
-				const message =
+			void handleCallback(request, response).catch(async (error: unknown) => {
+				let message =
 					error instanceof Error ? error.message : "Unknown callback failure.";
+				if (!response.headersSent) {
+					try {
+						await sendCallbackPage(response, CALLBACK_ERROR_PAGE);
+					} catch (pageError) {
+						const pageMessage =
+							pageError instanceof Error
+								? pageError.message
+								: "Unknown callback page failure.";
+						message = `${message} Callback page failed: ${pageMessage}`;
+					}
+				}
 				finishWithError(new Error(message));
 			});
 		};
@@ -380,7 +391,7 @@ function waitForCallback({
 			}
 			callbackClaimed = true;
 			if (callbackUrl.searchParams.get("state") !== state) {
-				sendCallbackPage(response, CALLBACK_ERROR_PAGE);
+				await sendCallbackPage(response, CALLBACK_ERROR_PAGE);
 				finishWithError(
 					new Error(
 						"The browser callback state did not match. No local connector secrets were changed.",
@@ -390,7 +401,7 @@ function waitForCallback({
 			}
 			const code = callbackUrl.searchParams.get("code");
 			if (callbackUrl.searchParams.has("error") || !code) {
-				sendCallbackPage(response, CALLBACK_ERROR_PAGE);
+				await sendCallbackPage(response, CALLBACK_ERROR_PAGE);
 				finishWithError(
 					new Error(
 						"Sign-in was cancelled or expired. No local connector secrets were changed.",
@@ -408,14 +419,24 @@ function waitForCallback({
 				if (settled) return;
 				await setLocalSecrets(secrets);
 				if (settled) return;
-				sendCallbackPage(response, CALLBACK_SUCCESS_PAGE);
+				await sendCallbackPage(response, CALLBACK_SUCCESS_PAGE);
 				finishSuccessfully();
 			} catch (error) {
-				sendCallbackPage(response, CALLBACK_ERROR_PAGE);
-				const message =
+				let message =
 					error instanceof Error
 						? error.message
 						: "Unknown key exchange error.";
+				if (!response.headersSent) {
+					try {
+						await sendCallbackPage(response, CALLBACK_ERROR_PAGE);
+					} catch (pageError) {
+						const pageMessage =
+							pageError instanceof Error
+								? pageError.message
+								: "Unknown callback page failure.";
+						message = `${message} Callback page failed: ${pageMessage}`;
+					}
+				}
 				finishWithError(new Error(message));
 			}
 		};
@@ -434,12 +455,36 @@ function waitForCallback({
 	});
 }
 
-function sendCallbackPage(response: ServerResponse, html: string): void {
-	response.writeHead(200, {
-		...CALLBACK_SECURITY_HEADERS,
-		"Content-Type": "text/html; charset=utf-8",
+function sendCallbackPage(
+	response: ServerResponse,
+	html: string,
+): Promise<void> {
+	return new Promise((resolvePage, rejectPage) => {
+		const cleanup = () => {
+			response.off("close", onClose);
+			response.off("error", onError);
+		};
+		const onClose = () => {
+			cleanup();
+			if (response.writableFinished) resolvePage();
+			else
+				rejectPage(
+					new Error("The callback connection closed before its page was sent."),
+				);
+		};
+		const onError = (error: Error) => {
+			cleanup();
+			rejectPage(error);
+		};
+		response.once("close", onClose);
+		response.once("error", onError);
+		response.writeHead(200, {
+			...CALLBACK_SECURITY_HEADERS,
+			Connection: "close",
+			"Content-Type": "text/html; charset=utf-8",
+		});
+		response.end(html);
 	});
-	response.end(html);
 }
 
 async function exchangeCode({
@@ -457,6 +502,7 @@ async function exchangeCode({
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({ code, code_verifier: verifier }),
+			redirect: "error",
 			signal: AbortSignal.timeout(EXCHANGE_TIMEOUT_MS),
 		});
 	} catch {

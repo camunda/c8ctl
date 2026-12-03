@@ -97,25 +97,68 @@ describe("open command", () => {
 		});
 
 		test("returns cmd.exe on Windows", () => {
-			const { command, args } = getBrowserCommand(url, "win32");
+			const { command, args, windowsVerbatimArguments } = getBrowserCommand(
+				url,
+				"win32",
+			);
 			assert.strictEqual(command, "cmd.exe");
-			assert.deepStrictEqual(args, ["/c", "start", "", url]);
+			assert.strictEqual(windowsVerbatimArguments, true);
+			assert.deepStrictEqual(args, ["/d", "/s", "/c", `start "" "${url}"`]);
 		});
 
 		test("returns cmd.exe on WSL (WSL_DISTRO_NAME)", () => {
-			const { command, args } = getBrowserCommand(url, "linux", {
-				WSL_DISTRO_NAME: "Ubuntu",
-			});
+			const { command, args, windowsVerbatimArguments } = getBrowserCommand(
+				url,
+				"linux",
+				{
+					WSL_DISTRO_NAME: "Ubuntu",
+				},
+			);
 			assert.strictEqual(command, "cmd.exe");
-			assert.deepStrictEqual(args, ["/c", "start", "", url]);
+			assert.strictEqual(windowsVerbatimArguments, true);
+			assert.deepStrictEqual(args, ["/d", "/s", "/c", `start "" "${url}"`]);
 		});
 
 		test("returns cmd.exe on WSL (WSL_INTEROP)", () => {
-			const { command, args } = getBrowserCommand(url, "linux", {
-				WSL_INTEROP: "/run/WSL/1_interop",
-			});
+			const { command, args, windowsVerbatimArguments } = getBrowserCommand(
+				url,
+				"linux",
+				{
+					WSL_INTEROP: "/run/WSL/1_interop",
+				},
+			);
 			assert.strictEqual(command, "cmd.exe");
-			assert.deepStrictEqual(args, ["/c", "start", "", url]);
+			assert.strictEqual(windowsVerbatimArguments, true);
+			assert.deepStrictEqual(args, ["/d", "/s", "/c", `start "" "${url}"`]);
+		});
+
+		test("preserves query parameters in Windows and WSL login URLs", () => {
+			const loginUrl =
+				"https://llm.example.com/login?redirect_uri=http%3A%2F%2F127.0.0.1%3A1234%2Fcallback&state=state&code_challenge=challenge";
+			const expectedArgs = ["/d", "/s", "/c", `start "" "${loginUrl}"`];
+
+			for (const { command, args, windowsVerbatimArguments } of [
+				getBrowserCommand(loginUrl, "win32"),
+				getBrowserCommand(loginUrl, "linux", {
+					WSL_DISTRO_NAME: "Ubuntu",
+				}),
+			]) {
+				assert.strictEqual(command, "cmd.exe");
+				assert.strictEqual(windowsVerbatimArguments, true);
+				assert.deepStrictEqual(args, expectedArgs);
+			}
+		});
+
+		test("rejects Windows URLs that cannot be quoted safely for cmd.exe", () => {
+			for (const unsafeUrl of [
+				'https://llm.example.com/login?next="&calc.exe',
+				"https://llm.example.com/login?next=%PATH%",
+			]) {
+				assert.throws(
+					() => getBrowserCommand(unsafeUrl, "win32"),
+					/cannot be passed safely to cmd\.exe/,
+				);
+			}
 		});
 
 		test("defaults to xdg-open for unknown platforms", () => {
