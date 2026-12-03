@@ -83,6 +83,7 @@ describe("open command", () => {
 
 	describe("getBrowserCommand", () => {
 		const url = "http://localhost:8080/operate";
+		const windowsArgs = ["/d", "/s", "/c", 'start "" "%C8CTL_OPEN_URL%"'];
 
 		test("returns xdg-open on Linux", () => {
 			const { command, args } = getBrowserCommand(url, "linux", {});
@@ -103,7 +104,7 @@ describe("open command", () => {
 			);
 			assert.strictEqual(command, "cmd.exe");
 			assert.strictEqual(windowsVerbatimArguments, true);
-			assert.deepStrictEqual(args, ["/d", "/s", "/c", `start "" "${url}"`]);
+			assert.deepStrictEqual(args, windowsArgs);
 		});
 
 		test("returns cmd.exe on WSL (WSL_DISTRO_NAME)", () => {
@@ -116,7 +117,7 @@ describe("open command", () => {
 			);
 			assert.strictEqual(command, "cmd.exe");
 			assert.strictEqual(windowsVerbatimArguments, true);
-			assert.deepStrictEqual(args, ["/d", "/s", "/c", `start "" "${url}"`]);
+			assert.deepStrictEqual(args, windowsArgs);
 		});
 
 		test("returns cmd.exe on WSL (WSL_INTEROP)", () => {
@@ -129,15 +130,14 @@ describe("open command", () => {
 			);
 			assert.strictEqual(command, "cmd.exe");
 			assert.strictEqual(windowsVerbatimArguments, true);
-			assert.deepStrictEqual(args, ["/d", "/s", "/c", `start "" "${url}"`]);
+			assert.deepStrictEqual(args, windowsArgs);
 		});
 
 		test("preserves query parameters in Windows and WSL login URLs", () => {
 			const loginUrl =
 				"https://llm.example.com/login?redirect_uri=http%3A%2F%2F127.0.0.1%3A1234%2Fcallback&state=state&code_challenge=challenge";
-			const expectedArgs = ["/d", "/s", "/c", `start "" "${loginUrl}"`];
 
-			for (const { command, args, windowsVerbatimArguments } of [
+			for (const { command, args, windowsVerbatimArguments, spawnEnv } of [
 				getBrowserCommand(loginUrl, "win32"),
 				getBrowserCommand(loginUrl, "linux", {
 					WSL_DISTRO_NAME: "Ubuntu",
@@ -145,14 +145,35 @@ describe("open command", () => {
 			]) {
 				assert.strictEqual(command, "cmd.exe");
 				assert.strictEqual(windowsVerbatimArguments, true);
-				assert.deepStrictEqual(args, expectedArgs);
+				assert.deepStrictEqual(args, windowsArgs);
+				assert.strictEqual(spawnEnv?.C8CTL_OPEN_URL, loginUrl);
 			}
+		});
+
+		test("preserves percent-encoded UTF-8 URL paths on Windows and WSL", () => {
+			const encodedUrl = "https://cluster.example/%C3%A9/v2";
+			for (const { command, args, spawnEnv } of [
+				getBrowserCommand(encodedUrl, "win32"),
+				getBrowserCommand(encodedUrl, "linux", {
+					WSL_DISTRO_NAME: "Ubuntu",
+				}),
+			]) {
+				assert.strictEqual(command, "cmd.exe");
+				assert.deepStrictEqual(args, windowsArgs);
+				assert.strictEqual(spawnEnv?.C8CTL_OPEN_URL, encodedUrl);
+			}
+		});
+
+		test("keeps percent-delimited URL data out of the cmd.exe command text", () => {
+			const variableLikeUrl = "https://llm.example.com/login?next=%PATH%";
+			const { args, spawnEnv } = getBrowserCommand(variableLikeUrl, "win32");
+			assert.deepStrictEqual(args, windowsArgs);
+			assert.strictEqual(spawnEnv?.C8CTL_OPEN_URL, variableLikeUrl);
 		});
 
 		test("rejects Windows URLs that cannot be quoted safely for cmd.exe", () => {
 			for (const unsafeUrl of [
 				'https://llm.example.com/login?next="&calc.exe',
-				"https://llm.example.com/login?next=%PATH%",
 			]) {
 				assert.throws(
 					() => getBrowserCommand(unsafeUrl, "win32"),

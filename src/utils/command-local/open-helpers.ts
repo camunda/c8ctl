@@ -21,11 +21,12 @@ export type AppName = (typeof OPEN_APPS)[number];
 type BrowserCommand = {
 	command: string;
 	args: string[];
+	spawnEnv?: NodeJS.ProcessEnv;
 	windowsVerbatimArguments?: true;
 };
 
+const CMD_OPEN_URL_ENV = "C8CTL_OPEN_URL";
 const CMD_UNQUOTABLE_URL = /["\r\n\0]/;
-const CMD_VARIABLE_REFERENCE = /%[A-Z_][^%]*?%/i;
 
 export function isAppName(value: string): value is AppName {
 	return OPEN_APPS.some((app) => app === value);
@@ -69,14 +70,15 @@ export function getBrowserCommand(
 		return { command: "open", args: [url] };
 	}
 	if (plat === "win32" || isWsl) {
-		if (CMD_UNQUOTABLE_URL.test(url) || CMD_VARIABLE_REFERENCE.test(url)) {
+		if (CMD_UNQUOTABLE_URL.test(url)) {
 			throw new Error(
 				"The URL cannot be passed safely to cmd.exe; open it manually.",
 			);
 		}
 		return {
 			command: "cmd.exe",
-			args: ["/d", "/s", "/c", `start "" "${url}"`],
+			args: ["/d", "/s", "/c", `start "" "%${CMD_OPEN_URL_ENV}%"`],
+			spawnEnv: { ...env, [CMD_OPEN_URL_ENV]: url },
 			windowsVerbatimArguments: true,
 		};
 	}
@@ -90,10 +92,12 @@ export function getBrowserCommand(
  */
 export function openUrl(url: string): void {
 	const logger = getLogger();
-	const { command, args, windowsVerbatimArguments } = getBrowserCommand(url);
+	const { command, args, spawnEnv, windowsVerbatimArguments } =
+		getBrowserCommand(url);
 	const child = spawn(command, args, {
 		detached: true,
 		stdio: "ignore",
+		...(spawnEnv ? { env: spawnEnv } : {}),
 		...(windowsVerbatimArguments ? { windowsVerbatimArguments } : {}),
 	});
 
