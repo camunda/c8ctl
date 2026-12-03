@@ -1401,7 +1401,7 @@ Call any Orchestration Cluster API operation; run 'c8ctl cluster-api --help' for
 
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
-| `--body` | string |  | Request body as JSON, or @<file> to read it from a file (operations with a body) |
+| `--body` | string |  | Request body as JSON, or @\<file> to read it from a file (operations with a body) |
 | `--file` | string |  | File to upload, repeatable (multipart operations: deployment create, document create, documents create) |
 | `--physicalTenantId` | string |  | Query parameter of restoreAsClusterAdmin, changeClusterModeAsClusterAdmin, deleteHistoryBackupAsClusterAdmin, getHistoryBackupAsClusterAdmin, takeHistoryBackupAsClusterAdmin, listHistoryBackupsAsClusterAdmin, deleteRuntimeBackupAsClusterAdmin, getRuntimeBackupAsClusterAdmin, takeRuntimeBackupAsClusterAdmin, deleteRuntimeBackupStateAsClusterAdmin, getRuntimeBackupStateAsClusterAdmin, syncRuntimeBackupStateAsClusterAdmin, listRuntimeBackupsAsClusterAdmin |
 | `--dryRun` | string |  | Query parameter of restoreAsClusterAdmin, changeClusterMode, changeClusterModeAsClusterAdmin, triggerClusterRebalance, restore |
@@ -1703,7 +1703,7 @@ Call any Camunda Hub Public API operation; run 'c8ctl hub --help' for the list
 
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
-| `--body` | string |  | Request body as JSON, or @<file> to read it from a file (operations with a body) |
+| `--body` | string |  | Request body as JSON, or @\<file> to read it from a file (operations with a body) |
 | `--readme` | string |  | File to upload, repeatable (multipart operations: ingestCatalogAssets) |
 | `--template` | string |  | File to upload, repeatable (multipart operations: ingestCatalogAssets) |
 | `--id` | string |  | Query parameter of getClusterUsageMetrics |
