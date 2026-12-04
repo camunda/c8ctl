@@ -366,7 +366,7 @@ describe("c8ctl setup", () => {
 		assert.strictEqual(payload.command, "setup");
 		assert.strictEqual(payload.preview, true);
 		assert.strictEqual(payload.blueprint, "ai-agent-chat-with-tools");
-		assert.strictEqual(payload.components.length, 6);
+		assert.strictEqual(payload.components.length, 7);
 		assert.strictEqual(payload.steps.length, 10);
 		assert.strictEqual(payload.steps[0].title, "Check prerequisites");
 		const docsMcp = payload.components.find(
@@ -378,6 +378,9 @@ describe("c8ctl setup", () => {
 			(c: { id: string }) => c.id === "cluster",
 		);
 		assert.strictEqual(cluster.group, "Essentials");
+		const llm = payload.components.find((c: { id: string }) => c.id === "llm");
+		assert.strictEqual(llm.selected, true);
+		assert.strictEqual(llm.group, "Essentials");
 	});
 
 	test("JSON mode never executes: it prints the plan only", async () => {
@@ -612,6 +615,8 @@ describe("c8ctl setup", () => {
 				"setup guide should print before the first setup step",
 			);
 			stepLine(out, "Check prerequisites", "SUCCESS");
+			stepLine(out, "Install Camunda 8 Run", "SUCCESS");
+			stepLine(out, "Configure Camunda-provided LLM access", "SUCCESS");
 			stepLine(out, "Start the local cluster", "SUCCESS");
 			stepLine(out, "Install Desktop Modeler", "SUCCESS");
 			stepLine(out, "Create the blueprint project", "SUCCESS");
@@ -780,18 +785,15 @@ describe("c8ctl setup", () => {
 		assert.strictEqual(result.stderr, "");
 		const payload = JSON.parse(result.stdout);
 		assert.strictEqual(payload.blueprint, "rocket-launch");
+		const titles = payload.steps.map((step: { title: string }) => step.title);
 		assert.ok(
-			!payload.steps.some(
-				(step: { title: string }) =>
-					step.title === "Configure Camunda-provided LLM access",
-			),
+			titles.indexOf("Install Camunda 8 Run") <
+				titles.indexOf("Configure Camunda-provided LLM access") &&
+				titles.indexOf("Configure Camunda-provided LLM access") <
+					titles.indexOf("Start the local cluster"),
+			"Rocket Launch must install, configure LLM Access, then start",
 		);
-		assert.ok(
-			payload.steps.some(
-				(step: { title: string }) =>
-					step.title === "Deploy and start the process",
-			),
-		);
+		assert.ok(titles.includes("Deploy and start the process"));
 	});
 
 	test("--blueprint rejects unsupported starter ids", async () => {
@@ -923,6 +925,8 @@ describe("c8ctl setup", () => {
 			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
 			const out = stripVTControlCharacters(result.stdout + result.stderr);
 			stepLine(out, "Check prerequisites", "SUCCESS");
+			stepLine(out, "Install Camunda 8 Run", "SUCCESS");
+			stepLine(out, "Configure Camunda-provided LLM access", "SUCCESS");
 			stepLine(out, "Start the local cluster", "SUCCESS");
 			stepLine(out, "Create the blueprint project", "SUCCESS");
 			stepLine(out, "Deploy and start the process", "SUCCESS");
@@ -2228,6 +2232,13 @@ describe("c8ctl setup", () => {
 				installed.stderr + installed.stdout,
 			);
 
+			// The stub's `cluster install stable` leaves a fake c8run-8.10
+			// install; drop it so this test controls exactly which versions
+			// the removal preview sees.
+			rmSync(join(stub.c8runCache, "c8run-8.10"), {
+				recursive: true,
+				force: true,
+			});
 			plantC8RunInstall(stub.c8runCache, "8.10.0");
 			const installDir = join(stub.c8runCache, "c8run-8.10.0");
 			const dataDir = join(stub.c8runCache, "c8run-8.10.0", "camunda-data");
@@ -3319,6 +3330,45 @@ describe("c8ctl setup", () => {
 		}
 	});
 
+	test("interactive: deselecting LLM Access skips the LLM step but still starts the cluster", async () => {
+		const stub = stubbedExecution();
+		const sequence = join(stub.cwd, "setup-sequence.txt");
+		stub.options.env.C8CTL_SETUP_STUB_SEQUENCE = sequence;
+		try {
+			const result = await runInteractive(
+				[
+					// Down ×3 to "LLM Access", space to deselect, then Tab and
+					// Enter to confirm; Enter keeps the AI Agent blueprint.
+					{ waitFor: "Docs MCP server", keys: "\x1b[B\x1b[B\x1b[B \t\r" },
+					{ waitFor: BLUEPRINT_PROMPT_TEXT, keys: "\r" },
+				],
+				{
+					nodeArgs: stub.options.nodeArgs,
+					env: stub.options.env,
+					cwd: stub.cwd,
+				},
+			);
+			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+			const menu = stripVTControlCharacters(result.stderr);
+			// The checkbox row carries its sign-in note, like the docs MCP one.
+			assert.match(menu, /LLM Access/);
+			assert.match(menu, /GitHub sign-in/);
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.doesNotMatch(out, /Configure Camunda-provided LLM access/);
+			// A deselected dependency does not block the cluster start.
+			stepLine(out, "Install Camunda 8 Run", "SUCCESS");
+			stepLine(out, "Start the local cluster", "SUCCESS");
+			stepLine(out, "Deploy the example", "SUCCESS");
+			assert.match(out, /Setup finished\./);
+			assert.deepStrictEqual(
+				readFileSync(sequence, "utf8").trim().split(/\r?\n/),
+				["cluster-install", "cluster-start", "deploy"],
+			);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
 	test("interactive: choosing Rocket Launch keeps its automatic process start", async () => {
 		const stub = stubbedExecution();
 		try {
@@ -3335,12 +3385,14 @@ describe("c8ctl setup", () => {
 			);
 			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
 			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			stepLine(out, "Install Camunda 8 Run", "SUCCESS");
+			stepLine(out, "Configure Camunda-provided LLM access", "SUCCESS");
+			stepLine(out, "Start the local cluster", "SUCCESS");
 			stepLine(out, "Deploy and start the process", "SUCCESS");
 			assert.match(
 				out,
 				/Watch it:\s+http:\/\/localhost:8080\/operate\/processes\/2251799813686751/,
 			);
-			assert.doesNotMatch(out, /Configure Camunda-provided LLM access/);
 			assert.ok(
 				existsSync(join(stub.cwd, "rocket-launch", "rocket-launch.bpmn")),
 			);

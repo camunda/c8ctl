@@ -831,6 +831,14 @@ async function executePlan(
 	const { logger } = ctx;
 	const run: SetupRun = blueprint ? { blueprint } : {};
 	const steps = setupStepsForBlueprint(blueprint?.id);
+	// A step whose component was deselected is not part of this run, so
+	// it cannot block its dependents either: start the cluster even when
+	// LLM Access was deselected, for example.
+	const activeStepIds = new Set(
+		steps
+			.filter((step) => step.component === null || selected.has(step.component))
+			.map((step) => step.id),
+	);
 	const succeeded = new Set<SetupStepId>();
 	let failures = 0;
 	const width = Math.max(...steps.map((step) => step.title.length));
@@ -838,7 +846,9 @@ async function executePlan(
 	for (const step of steps) {
 		if (step.component !== null && !selected.has(step.component)) continue;
 
-		const unmet = (step.dependsOn ?? []).filter((dep) => !succeeded.has(dep));
+		const unmet = (step.dependsOn ?? []).filter(
+			(dep) => activeStepIds.has(dep) && !succeeded.has(dep),
+		);
 		// A clean-run step (the deploy finale) also waits for every earlier
 		// step to have succeeded — no first process on a broken setup.
 		const needsCleanRun = step.requiresCleanRun === true && failures > 0;
@@ -1682,9 +1692,9 @@ const SETUP_HELP_DESCRIPTION = `Guided first-run setup: install a local cluster,
 
 The wizard can start a local cluster, install Desktop Modeler, create and deploy an example project, and set up AI assistant tooling. The AI Agent Chat With Tools example is the default; choose Rocket Launch with --blueprint rocket-launch. Nothing is installed without your say.
 
-For the AI Agent example, setup downloads Camunda 8 Run, configures Camunda-provided LLM access with c8ctl llm setup, then starts the cluster and deploys the project. The LLM key service must be running before setup (default http://localhost:4444; set C8CTL_LLM_KEY_SERVICE_URL to use another origin). Setup checks reachability before opening sign-in and reports recovery steps if the service is unavailable. In an interactive terminal, setup opens the sign-in link in a browser; otherwise it prints the link. Start an AI Agent Chat With Tools instance in Tasklist and submit its initial request form. Rocket Launch keeps its automatic process start.
+Setup installs Camunda 8 Run, configures Camunda-provided LLM access with c8ctl llm setup, then starts the cluster and deploys the selected example. The LLM key service must be running before setup (default http://localhost:4444; set C8CTL_LLM_KEY_SERVICE_URL to use another origin). Setup checks reachability before opening sign-in and reports recovery steps if the service is unavailable. In an interactive terminal, setup opens the sign-in link in a browser; otherwise it prints the link. Start an AI Agent Chat With Tools instance in Tasklist and submit its initial request form. Rocket Launch keeps its automatic process start.
 
-Each step ends in [SUCCESS], [ERROR] or [SKIPPED]; a step's own output is shown only when it fails, and a failed step does not stop the rest. The example project and cluster MCP server need the local cluster — deselect the cluster and both options are disabled. The local cluster opens Operate when it reports healthy; the docs MCP server asks you to sign in on first use — announced up front.
+Each step ends in [SUCCESS], [ERROR] or [SKIPPED]; a step's own output is shown only when it fails, and a failed step does not stop the rest. The example project, LLM Access and cluster MCP server need the local cluster — deselect the cluster and those options are disabled. LLM Access is pre-selected and signs in with GitHub during its step; deselect it to skip LLM configuration. The local cluster opens Operate when it reports healthy; the docs MCP server asks you to sign in on first use — announced up front.
 
 A run without a selection (piped output, CI) installs nothing unless you pass --yes; --json prints the plan without executing. --blueprint accepts ai-agent-chat-with-tools (default) or rocket-launch. If LLM setup fails, retry with c8ctl llm setup, then run c8ctl setup --yes --blueprint ai-agent-chat-with-tools.
 

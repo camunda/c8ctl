@@ -7,8 +7,10 @@ development.
 
 - `c8ctl setup` — the guided wizard: install and start a local cluster,
   install Desktop Modeler, deploy the AI Agent Chat With Tools example, and
-  set up AI assistant tooling (skills, MCP servers). Nothing is installed
-  without a selection or `--yes`.
+  set up AI assistant tooling (skills, MCP servers). LLM Access is part of
+  the defaults: it configures Camunda-provided LLM access to run AI Agents
+  and signs in with GitHub during its step. Nothing is installed without a
+  selection or `--yes`.
 - `c8ctl setup --yes` — set up the defaults without prompting, including the
   AI Agent example. Setup installs Camunda 8 Run, runs `c8ctl llm setup`, then
   starts the cluster and deploys the example. Start an instance in Tasklist
@@ -20,10 +22,10 @@ development.
   files, and the local cluster: the cluster is stopped, and its runtime
   data and downloaded Camunda 8 Run binaries are deleted.
 
-Before using the default AI Agent blueprint, start the Camunda-provided LLM
-key service (default `http://localhost:4444`; set
-`C8CTL_LLM_KEY_SERVICE_URL` to use another origin). Setup checks reachability
-before opening sign-in and reports recovery steps if the service is unavailable.
+Before running setup with LLM Access, start the Camunda-provided LLM key
+service (default `http://localhost:4444`; set `C8CTL_LLM_KEY_SERVICE_URL` to
+use another origin). Setup checks reachability before opening sign-in and
+reports recovery steps if the service is unavailable.
 
 ## Architecture
 
@@ -31,10 +33,11 @@ The wizard orchestrates the commands that own each capability instead of
 reimplementing them: `c8ctl cluster start`/`stop` (cluster plugin),
 `c8ctl modeler install` (modeler plugin), `c8ctl skills install` (skills
 plugin), `c8ctl mcp install` (mcp plugin) and `c8ctl deploy` (core).
-For the AI Agent example, setup also runs `c8ctl cluster install stable`
-before `c8ctl llm setup` and starts the cluster only after LLM setup succeeds.
-Children run pinned to text output; their progress is buffered and surfaces
-only when a step fails.
+Setup runs `c8ctl cluster install stable`, then `c8ctl llm setup` for LLM
+Access, and starts the cluster only after LLM setup succeeds; deselecting LLM
+Access skips the LLM step and lets the cluster start directly. Children run
+pinned to text output; their progress is buffered and surfaces only when a
+step fails.
 
 Removal orchestrates the same owners: the unified preview is built from
 shared inspection helpers and a `modeler uninstall --dry-run` probe, and after

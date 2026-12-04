@@ -14,6 +14,7 @@ import { c8, c8WithEnv } from "../utils/cli.ts";
 
 interface PlanComponent {
 	id: string;
+	label: string;
 	selected: boolean;
 }
 
@@ -30,9 +31,20 @@ describe("c8ctl setup (unstubbed, read-only)", () => {
 		assert.strictEqual(payload.command, "setup");
 		assert.strictEqual(payload.preview, true);
 		assert.strictEqual(payload.blueprint, "ai-agent-chat-with-tools");
-		assert.strictEqual(payload.components.length, 6);
+		assert.strictEqual(payload.components.length, 7);
 		assert.strictEqual(payload.steps.length, 10);
 		assert.strictEqual(payload.steps[0].title, "Check prerequisites");
+		const llm = payload.components.find((c: PlanComponent) => c.id === "llm");
+		assert.strictEqual(llm.label, "LLM Access");
+		assert.strictEqual(llm.selected, true);
+		const titles = payload.steps.map((s: PlanStep) => s.title);
+		assert.ok(
+			titles.indexOf("Install Camunda 8 Run") <
+				titles.indexOf("Configure Camunda-provided LLM access") &&
+				titles.indexOf("Configure Camunda-provided LLM access") <
+					titles.indexOf("Start the local cluster"),
+			"setup must install, configure LLM Access, then start the cluster",
+		);
 		const docsMcp = payload.components.find(
 			(c: PlanComponent) => c.id === "docs-mcp",
 		);
