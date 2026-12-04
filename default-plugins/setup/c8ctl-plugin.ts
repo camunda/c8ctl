@@ -1586,6 +1586,13 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 		);
 	}
 
+	if (selected.has("cluster") && !selected.has("llm")) {
+		logger.info(
+			"LLM setup was skipped. Configure LLM access before running AI Agents with: c8ctl llm setup",
+			{ essential: true },
+		);
+	}
+
 	const { failures, run } = await executePlan(ctx, selected, {
 		color,
 		blueprint,
