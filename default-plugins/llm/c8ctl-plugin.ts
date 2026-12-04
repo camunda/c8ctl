@@ -419,7 +419,14 @@ function waitForCallback({
 				if (settled) return;
 				await setLocalSecrets(secrets);
 				if (settled) return;
-				await sendCallbackPage(response, CALLBACK_SUCCESS_PAGE);
+				// Secret configuration has succeeded; losing the browser page cannot undo it.
+				if (!response.destroyed) {
+					try {
+						await sendCallbackPage(response, CALLBACK_SUCCESS_PAGE);
+					} catch (error) {
+						if (!response.destroyed) throw error;
+					}
+				}
 				finishSuccessfully();
 			} catch (error) {
 				let message =

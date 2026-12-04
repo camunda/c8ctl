@@ -453,7 +453,7 @@ describe("c8ctl llm setup", () => {
 		}
 	});
 
-	test("fails promptly when the browser disconnects during token exchange", async () => {
+	test("reports success when the browser disconnects during token exchange", async () => {
 		let markExchangeStarted = () => {};
 		const exchangeStarted = new Promise<void>((resolve) => {
 			markExchangeStarted = resolve;
@@ -497,11 +497,23 @@ describe("c8ctl llm setup", () => {
 				},
 			});
 
-			assert.strictEqual(result.status, 1, `stderr: ${result.stderr}`);
-			assert.match(
-				`${result.stdout}\n${result.stderr}`,
-				/callback connection closed before its page was sent/i,
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.strictEqual(result.callbackResponse, undefined);
+			assert.strictEqual(service.exchanges.length, 1);
+			const output: unknown = JSON.parse(result.stdout);
+			assert.ok(isRecord(output));
+			assert.strictEqual(output.status, "success");
+			const records: unknown[] = readFileSync(captureFile, "utf-8")
+				.trim()
+				.split("\n")
+				.map((line): unknown => JSON.parse(line));
+			assert.deepStrictEqual(
+				records,
+				Object.entries(SECRET_VALUES).map(([name, value]) => ({ name, value })),
 			);
+			for (const value of Object.values(SECRET_VALUES)) {
+				assert.ok(!`${result.stdout}\n${result.stderr}`.includes(value));
+			}
 		} finally {
 			releaseExchange();
 			await service.close();
