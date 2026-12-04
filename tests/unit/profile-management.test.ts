@@ -28,6 +28,7 @@ import {
 	loadSessionState,
 	parseEnvFile,
 	parseHeaderFlags,
+	removeProfile,
 	resolveClusterConfig,
 } from "../../src/core/config.ts";
 import { c8ctl } from "../../src/core/runtime.ts";
@@ -320,6 +321,32 @@ describe("Profile management", () => {
 			loadSessionState();
 			c8ctl.activeProfile = "my-profile";
 			clearActiveProfile();
+			assert.strictEqual(c8ctl.activeProfile, undefined);
+		});
+
+		test("is cleared when the profile an active Modeler alias resolves to is removed", () => {
+			const modelerDir = join(testDataDir, "modeler");
+			mkdirSync(modelerDir);
+			writeFileSync(
+				join(modelerDir, "settings.json"),
+				JSON.stringify({
+					"connectionManagerPlugin.c8connections": [
+						{ id: "connection", name: "Local" },
+					],
+					"connectionManagerPlugin.c8connectionsImported": true,
+				}),
+			);
+			process.env.C8CTL_MODELER_DIR = modelerDir;
+			addProfile({
+				name: "Local profile",
+				baseUrl: "http://localhost:8080/v2",
+				id: "connection",
+			});
+			loadSessionState();
+			c8ctl.activeProfile = "modeler:Local";
+
+			removeProfile("Local profile");
+
 			assert.strictEqual(c8ctl.activeProfile, undefined);
 		});
 	});
