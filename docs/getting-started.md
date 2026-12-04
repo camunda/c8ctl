@@ -43,16 +43,19 @@ After installation, both `c8ctl` and `c8` are available as commands in your term
 
 ## Guided setup
 
-`c8ctl setup` runs a wizard that sets up a complete local development environment in one pass: it starts a local [Camunda 8 Run](/self-managed/quickstart/developer-quickstart/c8run.md) cluster (downloading it on first run), installs [Camunda Desktop Modeler](/components/modeler/desktop-modeler/install-the-modeler.md), scaffolds the Rocket Launch example, deploys and runs it, and configures AI assistant tooling (MCP connections and Camunda skills). Nothing is installed without your say.
+`c8ctl setup` runs a wizard that sets up a complete local development environment in one pass: it starts a local [Camunda 8 Run](/self-managed/quickstart/developer-quickstart/c8run.md) cluster, installs [Camunda Desktop Modeler](/components/modeler/desktop-modeler/install-the-modeler.md), deploys the AI Agent Chat With Tools example, and configures AI assistant tooling (MCP connections and Camunda skills). The AI Agent example is the default; choose Rocket Launch with `--blueprint rocket-launch`. Nothing is installed without your say.
 
 ```bash
-c8ctl setup          # interactive wizard
-c8ctl setup --yes    # set up the defaults, without prompting
+c8ctl setup                                  # interactive wizard
+c8ctl setup --yes                            # set up the defaults, without prompting
+c8ctl setup --blueprint rocket-launch --yes  # use Rocket Launch instead
 ```
 
-Each step announces its title and ends in `[SUCCESS]`, `[ERROR]`, or `[SKIPPED]`; a failed step does not stop the rest. The blueprint project and the cluster MCP connection need the local cluster — deselect the cluster and both options are disabled. A browser window opens when the local cluster reports healthy; the docs MCP connection asks you to sign in in a browser on first use.
+For the AI Agent example, setup installs Camunda 8 Run, runs `c8ctl llm setup`, then starts the cluster and deploys the project. LLM setup must complete before the cluster starts. Setup opens its sign-in URL in an interactive terminal and prints the URL otherwise. When deployment succeeds, start an AI Agent Chat With Tools instance in Tasklist and submit the initial request form; setup does not create that instance automatically. Rocket Launch retains its automatic process start. If LLM setup fails or is skipped, the step report includes `c8ctl llm setup` as the recovery command.
 
-A run without a selection (piped output, CI) installs nothing unless you pass `--yes`. Setup always uses the Rocket Launch example; it does not ask you to choose a blueprint. `--json` prints the plan without executing it, and `--dry-run` previews it. A re-run reuses finished work where possible; the deploy, process start, and skills install repeat by design. The exit code is `0` when every selected setup step succeeded (or nothing was installed for lack of a go-ahead) and `1` when arguments fail validation or a step failed — other eligible steps still ran, while their dependents were skipped. Ctrl+C ends the wizard by signal (`130` on POSIX shells).
+Each step announces its title and ends in `[SUCCESS]`, `[ERROR]`, or `[SKIPPED]`; a failed step does not stop the rest. The example project and the cluster MCP connection need the local cluster — deselect the cluster and both options are disabled. A browser window opens when the local cluster reports healthy; the docs MCP connection asks you to sign in in a browser on first use.
+
+A run without a selection (piped output, CI) installs nothing unless you pass `--yes`. The default blueprint is `ai-agent-chat-with-tools`; `--blueprint` accepts `ai-agent-chat-with-tools` or `rocket-launch`. `--json` prints the plan without executing it, and `--dry-run` previews it. A re-run reuses finished work where possible; deployment, the Rocket Launch process start, LLM setup, and skills install repeat by design. The exit code is `0` when every selected setup step succeeded (or nothing was installed for lack of a go-ahead) and `1` when arguments fail validation or a step failed — other eligible steps still ran, while their dependents were skipped. Ctrl+C ends the wizard by signal (`130` on POSIX shells).
 
 Use `--modeler` / `--no-modeler` to force or skip the Desktop Modeler step regardless of the selection, and `--docs-mcp` to include the docs MCP connection (off unless selected or flagged).
 
@@ -65,7 +68,7 @@ c8ctl setup --remove                        # preview what would be removed
 c8ctl setup --remove --yes                  # remove without prompting
 ```
 
-Confirm in the interactive prompt or pass `--yes` in non-interactive use; `--json` and `--dry-run` print only the removal preview. `--remove` cannot be combined with `--modeler`, `--no-modeler`, or `--docs-mcp`. Removal delegates to the owning commands — `c8ctl cluster stop --purge` followed by `c8ctl cluster purge`/`delete` per installed version (the cluster is stopped, and its runtime data and downloaded binaries are deleted — setup-deployed process state goes with the runtime data), `c8ctl mcp uninstall`, `c8ctl skills uninstall`, and `c8ctl modeler uninstall`. Local edits in skill folders and listed blueprint files are removed; untracked blueprint files are kept. The cluster step removes every cached Camunda 8 Run installation — including versions downloaded before or outside setup — together with their runtime data. Removal exits `0` when every requested action succeeds and `1` if any action fails; the other removal actions still run.
+Confirm in the interactive prompt or pass `--yes` in non-interactive use; `--json` and `--dry-run` print only the removal preview. `--remove` cannot be combined with `--modeler`, `--no-modeler`, `--docs-mcp`, or `--blueprint`. Removal delegates to the owning commands — `c8ctl cluster stop --purge` followed by `c8ctl cluster purge`/`delete` per installed version (the cluster is stopped, and its runtime data and downloaded binaries are deleted — setup-deployed process state goes with the runtime data), `c8ctl mcp uninstall`, `c8ctl skills uninstall`, and `c8ctl modeler uninstall`. Local edits in skill folders and listed blueprint files are removed; untracked blueprint files are kept. The cluster step removes every cached Camunda 8 Run installation — including versions downloaded before or outside setup — together with their runtime data. Removal exits `0` when every requested action succeeds and `1` if any action fails; the other removal actions still run.
 
 ## Manage Camunda Desktop Modeler
 

@@ -12,6 +12,8 @@
 
 // ── Brand styling ──────────────────────────────────────────────────
 
+import { AI_AGENT_BLUEPRINT_ID } from "./blueprint-scaffold.ts";
+
 const ESC = "\x1b[";
 const RESET = `${ESC}0m`;
 const BOLD = `${ESC}1m`;
@@ -93,7 +95,7 @@ export const SETUP_COMPONENTS: readonly SetupComponent[] = [
 	{
 		id: "blueprint",
 		label: "Example project",
-		why: "Create an example project, then deploy and start it on your local cluster",
+		why: "Create an example project and deploy it to your local cluster",
 		group: "Essentials",
 		defaultSelected: true,
 		requires: [{ id: "cluster", reason: "requires the local cluster" }],
@@ -154,6 +156,8 @@ export function defaultSelection(): ReadonlySet<SetupComponentId> {
 
 export type SetupStepId =
 	| "prerequisites"
+	| "install-cluster"
+	| "setup-llm"
 	| "start-cluster"
 	| "install-modeler"
 	| "scaffold-blueprint"
@@ -240,6 +244,54 @@ export const SETUP_STEPS: readonly SetupStep[] = [
 		requiresCleanRun: true,
 	},
 ];
+
+const AI_AGENT_SETUP_STEPS: readonly SetupStep[] = [
+	{
+		id: "install-cluster",
+		title: "Install Camunda 8 Run",
+		detail: "download the local cluster without starting it",
+		component: "cluster",
+	},
+	{
+		id: "setup-llm",
+		title: "Configure Camunda-provided LLM access",
+		detail: "sign in and save the local connector secrets",
+		component: "blueprint",
+		dependsOn: ["install-cluster"],
+	},
+];
+
+/** Add the key-service prerequisites required by the AI Agent blueprint. */
+export function setupStepsForBlueprint(
+	blueprint?: string,
+): readonly SetupStep[] {
+	if (blueprint !== AI_AGENT_BLUEPRINT_ID) return SETUP_STEPS;
+	return SETUP_STEPS.flatMap((step) => {
+		if (step.id === "start-cluster") {
+			return [
+				...AI_AGENT_SETUP_STEPS,
+				{
+					...step,
+					detail: "start the installed cluster and wait until healthy",
+					dependsOn: ["setup-llm"] as const,
+				},
+			];
+		}
+		if (step.id === "scaffold-blueprint") {
+			return [{ ...step, detail: "AI Agent Chat With Tools example" }];
+		}
+		if (step.id === "deploy-blueprint") {
+			return [
+				{
+					...step,
+					title: "Deploy the example",
+					detail: "deploy the AI Agent example to the local cluster",
+				},
+			];
+		}
+		return [step];
+	});
+}
 
 // ── Step results ───────────────────────────────────────────────────
 
@@ -529,7 +581,7 @@ export function setupPlanPayload(
 			group: c.group,
 			selected: selected.has(c.id),
 		})),
-		steps: SETUP_STEPS.map((step) => ({
+		steps: setupStepsForBlueprint(blueprint).map((step) => ({
 			title: step.title,
 			detail: step.detail,
 			status:

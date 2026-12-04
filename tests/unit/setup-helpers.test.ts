@@ -364,4 +364,51 @@ describe("setupPlanPayload()", () => {
 			"rocket-launch",
 		);
 	});
+
+	test("installs the local cluster and configures LLM access before startup for the AI Agent", () => {
+		const payload = setupPlanPayload(defaultSelection(), {
+			blueprint: "ai-agent-chat-with-tools",
+		});
+		assert.deepStrictEqual(
+			payload.steps.map((step) => step.title),
+			[
+				"Check prerequisites",
+				"Install Camunda 8 Run",
+				"Configure Camunda-provided LLM access",
+				"Start the local cluster",
+				"Install Desktop Modeler",
+				"Create the blueprint project",
+				"Install AI assistant skills",
+				"Configure the cluster MCP server",
+				"Configure the docs MCP server",
+				"Deploy the example",
+			],
+		);
+		assert.strictEqual(
+			payload.steps.find((step) => step.title === "Start the local cluster")
+				?.detail,
+			"start the installed cluster and wait until healthy",
+		);
+		assert.ok(
+			payload.steps
+				.filter((step) => step.title !== "Configure the docs MCP server")
+				.every((step) => step.status === "planned"),
+		);
+		assert.strictEqual(
+			payload.steps.find(
+				(step) => step.title === "Configure the docs MCP server",
+			)?.status,
+			"skipped",
+		);
+	});
+
+	test("does not add AI key-service steps to the Rocket Launch plan", () => {
+		const payload = setupPlanPayload(defaultSelection(), {
+			blueprint: "rocket-launch",
+		});
+		assert.deepStrictEqual(
+			payload.steps.map((step) => step.title),
+			SETUP_STEPS.map((step) => step.title),
+		);
+	});
 });
