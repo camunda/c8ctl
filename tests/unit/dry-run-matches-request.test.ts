@@ -87,6 +87,7 @@ const CASES: ReadonlyArray<readonly string[]> = [
 	["publish", "message", "order-created", "--correlationKey", "k1"],
 	["correlate", "message", "order-created", "--correlationKey", "k1"],
 	["get", "topology"],
+	["list", "secrets"],
 	["list", "process-instances"],
 	["get", "process-instance", "2251799813685249"],
 	["cancel", "process-instance", "2251799813685249"],
