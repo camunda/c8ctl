@@ -385,20 +385,15 @@ function waitForCallback({
 					.end();
 				return;
 			}
+			if (callbackUrl.searchParams.get("state") !== state) {
+				response.writeHead(400, { "Cache-Control": "no-store" }).end();
+				return;
+			}
 			if (callbackClaimed) {
 				response.writeHead(409, { "Cache-Control": "no-store" }).end();
 				return;
 			}
 			callbackClaimed = true;
-			if (callbackUrl.searchParams.get("state") !== state) {
-				await sendCallbackPage(response, CALLBACK_ERROR_PAGE);
-				finishWithError(
-					new Error(
-						"The browser callback state did not match. No local connector secrets were changed.",
-					),
-				);
-				return;
-			}
 			const code = callbackUrl.searchParams.get("code");
 			if (callbackUrl.searchParams.has("error") || !code) {
 				await sendCallbackPage(response, CALLBACK_ERROR_PAGE);

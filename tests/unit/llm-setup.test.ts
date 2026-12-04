@@ -480,6 +480,41 @@ describe("c8ctl llm setup", () => {
 		}
 	});
 
+	test("ignores callback requests with mismatched state until a valid callback arrives", async () => {
+		const service = await startFakeService();
+		const tempDir = makeTempDir("c8ctl-llm-invalid-state-");
+		const cacheDir = join(tempDir, "c8run-cache");
+		const captureFile = join(tempDir, "secrets.jsonl");
+		installFakeC8Run(cacheDir);
+		let invalidResponse: CallbackResponse | undefined;
+		try {
+			const result = await runLlmSetup({
+				args: ["--service-url", service.url],
+				env: {
+					C8CTL_LLM_SECRET_CAPTURE_FILE: captureFile,
+					C8RUN_CACHE_DIR: cacheDir,
+				},
+				onLoginUrl: async (loginUrl) => {
+					invalidResponse = await requestCallback(loginUrl, {
+						state: "unrelated-request",
+						code: "untrusted-code",
+					});
+					return requestCallback(loginUrl, { code: "legitimate-code" });
+				},
+			});
+
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.strictEqual(invalidResponse?.status, 400);
+			assert.strictEqual(service.exchanges.length, 1);
+			const exchange = service.exchanges[0];
+			assert.ok(isRecord(exchange));
+			assert.strictEqual(exchange.code, "legitimate-code");
+		} finally {
+			await service.close();
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
 	test("reports success when the browser disconnects during token exchange", async () => {
 		let markExchangeStarted = () => {};
 		const exchangeStarted = new Promise<void>((resolve) => {
