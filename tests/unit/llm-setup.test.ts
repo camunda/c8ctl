@@ -119,6 +119,9 @@ async function startFakeService({
 	status = 200,
 	payload = {
 		keyName: "c8-local-test",
+		status: "created",
+		githubLogin: "octocat",
+		accountAgeDays: 42,
 		limitUsd: 3.25,
 		secrets: SECRET_VALUES,
 	},
@@ -494,11 +497,32 @@ describe("c8ctl llm setup", () => {
 			);
 			assert.ok(result.callbackResponse);
 			assert.strictEqual(result.callbackResponse.status, 200);
-			assert.match(result.callbackResponse.body, /Key received\./);
+			assert.match(result.callbackResponse.body, /Camunda-provided LLM/);
+			assert.match(result.callbackResponse.body, /@octocat/);
+			assert.match(result.callbackResponse.body, /GitHub account: 42 days old/);
+			assert.match(
+				result.callbackResponse.body,
+				/Your key is ready, with \$3\.25 of credit left\./,
+			);
+			assert.match(
+				result.callbackResponse.body,
+				/c8ctl has set up the connector secrets on your local cluster automatically\./,
+			);
+			assert.match(result.callbackResponse.body, /Build your first AI agent/);
 			assert.match(
 				result.callbackResponse.body,
 				/You can close this tab and go back to the terminal\./,
 			);
+			assert.doesNotMatch(result.callbackResponse.body, /\{\{[A-Z_]+\}\}/);
+			assert.doesNotMatch(
+				result.callbackResponse.body,
+				/Your old key is disabled/,
+			);
+			for (const [name, value] of Object.entries(SECRET_VALUES)) {
+				assert.ok(!result.callbackResponse.body.includes(name));
+				assert.ok(!result.callbackResponse.body.includes(value));
+			}
+			assert.ok(!`${result.stdout}\n${result.stderr}`.includes("3.25"));
 			assert.ok(
 				result.callbackResponse.contentSecurityPolicy?.includes(
 					"frame-ancestors 'none'",
@@ -927,6 +951,90 @@ describe("c8ctl llm setup", () => {
 					value: SECRET_VALUES.CAMUNDA_PROVIDED_LLM_API_KEY,
 				},
 			]);
+		} finally {
+			await service.close();
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test("renders reissue note and escapes HTML in callback metadata", async () => {
+		const service = await startFakeService({
+			payload: {
+				keyName: "c8-local-reissue",
+				status: "reissued",
+				githubLogin: "<script>alert(1)</script>",
+				accountAgeDays: 1,
+				limitUsd: 4.97,
+				secrets: SECRET_VALUES,
+			},
+		});
+		const tempDir = makeTempDir("c8ctl-llm-reissue-");
+		const cacheDir = join(tempDir, "c8run-cache");
+		const captureFile = join(tempDir, "secrets.jsonl");
+		installFakeC8Run(cacheDir);
+		try {
+			const result = await runLlmSetup({
+				env: {
+					C8CTL_LLM_KEY_SERVICE_URL: service.url,
+					C8CTL_LLM_SECRET_CAPTURE_FILE: captureFile,
+					C8RUN_CACHE_DIR: cacheDir,
+				},
+				onLoginUrl: async (loginUrl) =>
+					requestCallback(loginUrl, { code: "reissue-test-code" }),
+			});
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.ok(result.callbackResponse);
+			assert.strictEqual(result.callbackResponse.status, 200);
+			assert.ok(
+				result.callbackResponse.body.includes(
+					"@&lt;script&gt;alert(1)&lt;/script&gt;",
+				),
+			);
+			assert.ok(!result.callbackResponse.body.includes("<script>"));
+			assert.match(result.callbackResponse.body, /GitHub account: 1 day old/);
+			assert.match(
+				result.callbackResponse.body,
+				/Your key is ready, with \$4\.97 of credit left\./,
+			);
+			assert.match(
+				result.callbackResponse.body,
+				/Your old key is disabled, and its remaining credit moved to this key\./,
+			);
+		} finally {
+			await service.close();
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test("renders callback success page cleanly when optional metadata is omitted", async () => {
+		const service = await startFakeService({
+			payload: { secrets: SECRET_VALUES },
+		});
+		const tempDir = makeTempDir("c8ctl-llm-minimal-");
+		const cacheDir = join(tempDir, "c8run-cache");
+		const captureFile = join(tempDir, "secrets.jsonl");
+		installFakeC8Run(cacheDir);
+		try {
+			const result = await runLlmSetup({
+				env: {
+					C8CTL_LLM_KEY_SERVICE_URL: service.url,
+					C8CTL_LLM_SECRET_CAPTURE_FILE: captureFile,
+					C8RUN_CACHE_DIR: cacheDir,
+				},
+				onLoginUrl: async (loginUrl) =>
+					requestCallback(loginUrl, { code: "minimal-test-code" }),
+			});
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.ok(result.callbackResponse);
+			assert.strictEqual(result.callbackResponse.status, 200);
+			assert.match(result.callbackResponse.body, /Your key is ready\./);
+			assert.doesNotMatch(result.callbackResponse.body, /credit left/);
+			assert.doesNotMatch(result.callbackResponse.body, /\{\{[A-Z_]+\}\}/);
+			assert.doesNotMatch(result.callbackResponse.body, /undefined|NaN/);
+			assert.match(
+				result.callbackResponse.body,
+				/You can close this tab and go back to the terminal\./,
+			);
 		} finally {
 			await service.close();
 			rmSync(tempDir, { recursive: true, force: true });
