@@ -495,6 +495,10 @@ describe("c8ctl llm setup", () => {
 			assert.ok(result.callbackResponse);
 			assert.strictEqual(result.callbackResponse.status, 200);
 			assert.match(result.callbackResponse.body, /Key received\./);
+			assert.match(
+				result.callbackResponse.body,
+				/You can close this tab and go back to the terminal\./,
+			);
 			assert.ok(
 				result.callbackResponse.contentSecurityPolicy?.includes(
 					"frame-ancestors 'none'",
