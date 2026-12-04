@@ -208,7 +208,10 @@ async function runLlmSetup({
 }: {
 	args?: string[];
 	env: Record<string, string>;
-	onLoginUrl?: (url: URL) => Promise<CallbackResponse | undefined>;
+	onLoginUrl?: (
+		url: URL,
+		signal: AbortSignal,
+	) => Promise<CallbackResponse | undefined>;
 	safetyTimeoutMs?: number;
 }): Promise<CliResult> {
 	const dataDir = makeTempDir("c8ctl-llm-test-");
@@ -253,6 +256,11 @@ async function runLlmSetup({
 			let callbackFailed = false;
 			let callbackError: unknown;
 			let callbackPromise: Promise<CallbackResponse | undefined> | undefined;
+			let expireCallbackDeadline = () => {};
+			const callbackDeadline = new Promise<{ kind: "deadline" }>((resolve) => {
+				expireCallbackDeadline = () => resolve({ kind: "deadline" });
+			});
+			const callbackController = new AbortController();
 
 			const observe = createLoginUrlObserver(
 				onLoginUrl
@@ -260,7 +268,9 @@ async function runLlmSetup({
 							if (loginUrl) return;
 							loginUrl = parsedLoginUrl;
 							callbackPromise = Promise.resolve()
-								.then(() => onLoginUrl(parsedLoginUrl))
+								.then(() =>
+									onLoginUrl(parsedLoginUrl, callbackController.signal),
+								)
 								.catch((error: unknown) => {
 									callbackFailed = true;
 									callbackError = error;
@@ -282,19 +292,34 @@ async function runLlmSetup({
 			child.stdout.on("data", (chunk: string) => capture(chunk, "stdout"));
 			child.stderr.on("data", (chunk: string) => capture(chunk, "stderr"));
 
-			// Safety net only: the CLI's own --timeout behavior is asserted below.
-			const safetyTimer = setTimeout(
-				() => child.kill("SIGKILL"),
-				safetyTimeoutMs,
-			);
+			// Safety net for the child and callback; tests assert the CLI's own timeout separately.
+			const safetyTimer = setTimeout(() => {
+				expireCallbackDeadline();
+				callbackController.abort();
+				child.kill("SIGKILL");
+			}, safetyTimeoutMs);
 			child.on("error", rejectResult);
 			child.on("close", (status) => {
-				clearTimeout(safetyTimer);
 				void (async () => {
 					try {
-						callbackResponse = callbackPromise
-							? await callbackPromise
-							: undefined;
+						if (callbackPromise) {
+							const outcome = await Promise.race([
+								callbackPromise.then((response) => ({
+									kind: "completed" as const,
+									response,
+								})),
+								callbackDeadline,
+							]);
+							if (outcome.kind === "deadline") {
+								rejectResult(
+									new Error(
+										"The login URL callback did not finish before the helper safety deadline.",
+									),
+								);
+								return;
+							}
+							callbackResponse = outcome.response;
+						}
 						if (callbackFailed) {
 							rejectResult(callbackError);
 							return;
@@ -308,6 +333,8 @@ async function runLlmSetup({
 						});
 					} catch (error) {
 						rejectResult(error);
+					} finally {
+						clearTimeout(safetyTimer);
 					}
 				})();
 			});
@@ -480,7 +507,7 @@ describe("c8ctl llm setup", () => {
 					C8RUN_CACHE_DIR: cacheDir,
 				},
 				safetyTimeoutMs: 5_000,
-				onLoginUrl: async (loginUrl) => {
+				onLoginUrl: async (loginUrl, signal) => {
 					const controller = new AbortController();
 					const callbackRequest = fetch(
 						callbackUrl(loginUrl, { code: "disconnect-test-code" }),
@@ -489,7 +516,24 @@ describe("c8ctl llm setup", () => {
 						if (!controller.signal.aborted) throw error;
 						return undefined;
 					});
-					await exchangeStarted;
+					let removeAbortListener = () => {};
+					const callbackAborted = new Promise<boolean>((resolve) => {
+						const onAbort = () => resolve(false);
+						removeAbortListener = () =>
+							signal.removeEventListener("abort", onAbort);
+						if (signal.aborted) onAbort();
+						else signal.addEventListener("abort", onAbort, { once: true });
+					});
+					const exchangeReady = await Promise.race([
+						exchangeStarted.then(() => true),
+						callbackAborted,
+					]);
+					removeAbortListener();
+					if (!exchangeReady) {
+						controller.abort();
+						await callbackRequest;
+						return undefined;
+					}
 					controller.abort();
 					await callbackRequest;
 					releaseExchange();
@@ -573,6 +617,49 @@ describe("c8ctl llm setup", () => {
 			assert.strictEqual(service.exchanges.length, 0);
 			assert.strictEqual(readFileSync(captureFile, "utf-8"), previousState);
 		} finally {
+			await service.close();
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test("bounds a stalled login URL callback by the helper safety deadline", async () => {
+		const service = await startFakeService();
+		const tempDir = makeTempDir("c8ctl-llm-callback-deadline-");
+		const cacheDir = join(tempDir, "c8run-cache");
+		const captureFile = join(tempDir, "secrets.jsonl");
+		installFakeC8Run(cacheDir);
+		let releaseCallback = () => {};
+		const callbackGate = new Promise<void>((resolve) => {
+			releaseCallback = resolve;
+		});
+		let callbackResponse: CallbackResponse | undefined;
+		const callbackReleaseTimer = setTimeout(releaseCallback, 6_000);
+		try {
+			await assert.rejects(
+				runLlmSetup({
+					args: ["--timeout", "1"],
+					env: {
+						C8CTL_LLM_KEY_SERVICE_URL: service.url,
+						C8CTL_LLM_SECRET_CAPTURE_FILE: captureFile,
+						C8RUN_CACHE_DIR: cacheDir,
+					},
+					safetyTimeoutMs: 4_000,
+					onLoginUrl: async (loginUrl) => {
+						callbackResponse = await requestCallback(loginUrl, {
+							error: "access_denied",
+						});
+						await callbackGate;
+						return callbackResponse;
+					},
+				}),
+				/callback.*safety deadline/i,
+			);
+			assert.ok(callbackResponse);
+			assert.match(callbackResponse.body, /Key handoff failed\./);
+			assert.strictEqual(service.exchanges.length, 0);
+		} finally {
+			clearTimeout(callbackReleaseTimer);
+			releaseCallback();
 			await service.close();
 			rmSync(tempDir, { recursive: true, force: true });
 		}

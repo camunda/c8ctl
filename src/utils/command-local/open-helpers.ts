@@ -77,23 +77,13 @@ export function getBrowserCommand(
 		}
 		const spawnEnv: NodeJS.ProcessEnv = { ...env, [CMD_OPEN_URL_ENV]: url };
 		if (isWsl) {
-			const wslEnvEntries = (env.WSLENV ?? "").split(":").filter(Boolean);
-			const existingOpenUrlEntry = wslEnvEntries.find(
-				(entry) => entry.split("/")[0] === CMD_OPEN_URL_ENV,
-			);
-			if (existingOpenUrlEntry === undefined) {
-				wslEnvEntries.push(`${CMD_OPEN_URL_ENV}/w`);
-			} else {
-				const [name, ...flags] = existingOpenUrlEntry.split("/");
-				if (flags.includes("u") && !flags.includes("w")) {
-					const index = wslEnvEntries.indexOf(existingOpenUrlEntry);
-					wslEnvEntries[index] = [
-						name,
-						...flags.filter((flag) => flag !== "u"),
-						"w",
-					].join("/");
-				}
-			}
+			const wslEnvEntries = (env.WSLENV ?? "")
+				.split(":")
+				.filter(
+					(entry) =>
+						entry.length > 0 && entry.split("/")[0] !== CMD_OPEN_URL_ENV,
+				);
+			wslEnvEntries.push(`${CMD_OPEN_URL_ENV}/w`);
 			spawnEnv.WSLENV = wslEnvEntries.join(":");
 		}
 		return {

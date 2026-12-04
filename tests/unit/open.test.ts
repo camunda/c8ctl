@@ -154,14 +154,21 @@ describe("open command", () => {
 						WSL_DISTRO_NAME: "Ubuntu",
 						WSLENV: "C8CTL_OPEN_URL/u:DISPLAY",
 					},
-					expectedWslEnv: "C8CTL_OPEN_URL/w:DISPLAY",
+					expectedWslEnv: "DISPLAY:C8CTL_OPEN_URL/w",
 				},
 				{
 					env: {
 						WSL_DISTRO_NAME: "Ubuntu",
 						WSLENV: "C8CTL_OPEN_URL/w:DISPLAY",
 					},
-					expectedWslEnv: "C8CTL_OPEN_URL/w:DISPLAY",
+					expectedWslEnv: "DISPLAY:C8CTL_OPEN_URL/w",
+				},
+				{
+					env: {
+						WSL_DISTRO_NAME: "Ubuntu",
+						WSLENV: "C8CTL_OPEN_URL/lp:C8CTL_OPEN_URL/u:DISPLAY",
+					},
+					expectedWslEnv: "DISPLAY:C8CTL_OPEN_URL/w",
 				},
 			];
 
@@ -218,6 +225,9 @@ describe("open command", () => {
 		test("rejects Windows URLs that cannot be quoted safely for cmd.exe", () => {
 			for (const unsafeUrl of [
 				'https://llm.example.com/login?next="&calc.exe',
+				"https://llm.example.com/login?next=first\rsecond",
+				"https://llm.example.com/login?next=first\nsecond",
+				"https://llm.example.com/login?next=first\0second",
 			]) {
 				assert.throws(
 					() => getBrowserCommand(unsafeUrl, "win32"),
