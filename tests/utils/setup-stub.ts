@@ -612,6 +612,11 @@ Object.defineProperty(childProcess, "spawn", {
 		const argv = [command, ...(Array.isArray(rest[0]) ? rest[0] : [])].map(
 			String,
 		);
+		const spawnOptions = args[2];
+		const childEnv =
+			isRecord(spawnOptions) && isRecord(spawnOptions.env)
+				? spawnOptions.env
+				: undefined;
 		if (argv.includes("llm") && argv.includes("setup")) {
 			recordSetupAction("llm-setup");
 			if (failStep === "setup-llm") {
@@ -886,11 +891,6 @@ Object.defineProperty(childProcess, "spawn", {
 					})}\n`,
 				});
 			}
-			const spawnOptions = args[2];
-			const childEnv =
-				isRecord(spawnOptions) && isRecord(spawnOptions.env)
-					? spawnOptions.env
-					: undefined;
 			if (
 				childEnv?.C8CTL_SETUP_MODELER_REMOVAL_TARGET !==
 				JSON.stringify(modelerTarget)
@@ -918,7 +918,13 @@ Object.defineProperty(childProcess, "spawn", {
 		}
 		// Browser openers: open (macOS), xdg-open (Linux), cmd.exe /c start.
 		if (["open", "xdg-open", "cmd.exe"].includes(basename(String(command)))) {
-			if (argv.some((part) => part.includes("localhost:4444/login"))) {
+			const loginUrlInSpawnArgs = argv.some((part) =>
+				part.includes("localhost:4444/login"),
+			);
+			const loginUrlInSpawnEnv =
+				typeof childEnv?.C8CTL_OPEN_URL === "string" &&
+				childEnv.C8CTL_OPEN_URL.includes("localhost:4444/login");
+			if (loginUrlInSpawnArgs || loginUrlInSpawnEnv) {
 				recordSetupAction("open-login-url");
 			}
 			return fakeChild(0);

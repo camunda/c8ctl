@@ -8,7 +8,7 @@
  */
 
 import assert from "node:assert";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
 	chmodSync,
 	closeSync,
@@ -405,6 +405,47 @@ describe("c8ctl setup", () => {
 			assert.strictEqual(stub.options.env.PATH, join(stub.cwd, "bin"));
 		} finally {
 			stub.cleanup();
+		}
+	});
+
+	test("records login URLs from argv and the Windows opener environment", () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-setup-stub-open-url-"));
+		const sequence = join(tempDir, "sequence.txt");
+		const loginUrl = "http://localhost:4444/login";
+		const windowsArgs = ["/d", "/s", "/c", 'start "" "%C8CTL_OPEN_URL%"'];
+		const script = [
+			'import { spawn } from "node:child_process";',
+			`spawn("open", [${JSON.stringify(loginUrl)}]);`,
+			`spawn("cmd.exe", ${JSON.stringify(windowsArgs)}, { env: { ...process.env, C8CTL_OPEN_URL: ${JSON.stringify(loginUrl)} } });`,
+			`spawn("cmd.exe", ${JSON.stringify(windowsArgs)}, { env: { ...process.env, C8CTL_OPEN_URL: "http://localhost:4444/tasklist" } });`,
+		].join("\n");
+
+		try {
+			const result = spawnSync(
+				process.execPath,
+				[
+					"--experimental-strip-types",
+					"--import",
+					SETUP_STUB,
+					"--input-type=module",
+					"-e",
+					script,
+				],
+				{
+					encoding: "utf8",
+					env: {
+						...process.env,
+						C8CTL_SETUP_STUB_SEQUENCE: sequence,
+					},
+				},
+			);
+			assert.strictEqual(result.status, 0, result.stderr);
+			assert.deepStrictEqual(
+				readFileSync(sequence, "utf8").trim().split(/\r?\n/),
+				["open-login-url", "open-login-url"],
+			);
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
 		}
 	});
 
