@@ -75,10 +75,31 @@ export function getBrowserCommand(
 				"The URL cannot be passed safely to cmd.exe; open it manually.",
 			);
 		}
+		const spawnEnv: NodeJS.ProcessEnv = { ...env, [CMD_OPEN_URL_ENV]: url };
+		if (isWsl) {
+			const wslEnvEntries = (env.WSLENV ?? "").split(":").filter(Boolean);
+			const existingOpenUrlEntry = wslEnvEntries.find(
+				(entry) => entry.split("/")[0] === CMD_OPEN_URL_ENV,
+			);
+			if (existingOpenUrlEntry === undefined) {
+				wslEnvEntries.push(`${CMD_OPEN_URL_ENV}/w`);
+			} else {
+				const [name, ...flags] = existingOpenUrlEntry.split("/");
+				if (flags.includes("u") && !flags.includes("w")) {
+					const index = wslEnvEntries.indexOf(existingOpenUrlEntry);
+					wslEnvEntries[index] = [
+						name,
+						...flags.filter((flag) => flag !== "u"),
+						"w",
+					].join("/");
+				}
+			}
+			spawnEnv.WSLENV = wslEnvEntries.join(":");
+		}
 		return {
 			command: "cmd.exe",
 			args: ["/d", "/s", "/c", `start "" "%${CMD_OPEN_URL_ENV}%"`],
-			spawnEnv: { ...env, [CMD_OPEN_URL_ENV]: url },
+			spawnEnv,
 			windowsVerbatimArguments: true,
 		};
 	}

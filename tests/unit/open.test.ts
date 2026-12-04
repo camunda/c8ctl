@@ -133,6 +133,50 @@ describe("open command", () => {
 			assert.deepStrictEqual(args, windowsArgs);
 		});
 
+		test("exports the launcher URL through WSLENV and preserves existing entries", () => {
+			const cases: Array<{
+				env: Record<string, string | undefined>;
+				expectedWslEnv: string;
+			}> = [
+				{
+					env: { WSL_DISTRO_NAME: "Ubuntu" },
+					expectedWslEnv: "C8CTL_OPEN_URL/w",
+				},
+				{
+					env: {
+						WSL_INTEROP: "/run/WSL/1_interop",
+						WSLENV: "PATH/l:DISPLAY",
+					},
+					expectedWslEnv: "PATH/l:DISPLAY:C8CTL_OPEN_URL/w",
+				},
+				{
+					env: {
+						WSL_DISTRO_NAME: "Ubuntu",
+						WSLENV: "C8CTL_OPEN_URL/u:DISPLAY",
+					},
+					expectedWslEnv: "C8CTL_OPEN_URL/w:DISPLAY",
+				},
+				{
+					env: {
+						WSL_DISTRO_NAME: "Ubuntu",
+						WSLENV: "C8CTL_OPEN_URL/w:DISPLAY",
+					},
+					expectedWslEnv: "C8CTL_OPEN_URL/w:DISPLAY",
+				},
+			];
+
+			for (const { env, expectedWslEnv } of cases) {
+				const { command, spawnEnv } = getBrowserCommand(url, "linux", env);
+				assert.strictEqual(command, "cmd.exe");
+				assert.strictEqual(spawnEnv?.WSLENV, expectedWslEnv);
+			}
+
+			const { spawnEnv } = getBrowserCommand(url, "win32", {
+				WSLENV: "PATH/l",
+			});
+			assert.strictEqual(spawnEnv?.WSLENV, "PATH/l");
+		});
+
 		test("preserves query parameters in Windows and WSL login URLs", () => {
 			const loginUrl =
 				"https://llm.example.com/login?redirect_uri=http%3A%2F%2F127.0.0.1%3A1234%2Fcallback&state=state&code_challenge=challenge";

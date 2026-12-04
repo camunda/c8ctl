@@ -123,10 +123,12 @@ async function startFakeService({
 		secrets: SECRET_VALUES,
 	},
 	redirectTo,
+	beforeRespond,
 }: {
 	status?: number;
 	payload?: unknown;
 	redirectTo?: string;
+	beforeRespond?: () => Promise<void>;
 } = {}): Promise<FakeService> {
 	const exchanges: unknown[] = [];
 	const server = createServer((request, response) => {
@@ -139,9 +141,10 @@ async function startFakeService({
 		request.on("data", (chunk: string) => {
 			body += chunk;
 		});
-		request.on("end", () => {
+		request.on("end", async () => {
 			const parsed: unknown = JSON.parse(body);
 			exchanges.push(parsed);
+			await beforeRespond?.();
 			response.writeHead(status, {
 				"Cache-Control": "no-store",
 				"Content-Type": "application/json",
@@ -445,6 +448,62 @@ describe("c8ctl llm setup", () => {
 				Object.entries(SECRET_VALUES).map(([name, value]) => ({ name, value })),
 			);
 		} finally {
+			await service.close();
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test("fails promptly when the browser disconnects during token exchange", async () => {
+		let markExchangeStarted = () => {};
+		const exchangeStarted = new Promise<void>((resolve) => {
+			markExchangeStarted = resolve;
+		});
+		let releaseExchange = () => {};
+		const exchangeResponse = new Promise<void>((resolve) => {
+			releaseExchange = resolve;
+		});
+		const service = await startFakeService({
+			beforeRespond: async () => {
+				markExchangeStarted();
+				await exchangeResponse;
+			},
+		});
+		const tempDir = makeTempDir("c8ctl-llm-disconnect-");
+		const cacheDir = join(tempDir, "c8run-cache");
+		const captureFile = join(tempDir, "secrets.jsonl");
+		installFakeC8Run(cacheDir);
+		try {
+			const result = await runLlmSetup({
+				args: ["--service-url", service.url],
+				env: {
+					C8CTL_LLM_SECRET_CAPTURE_FILE: captureFile,
+					C8RUN_CACHE_DIR: cacheDir,
+				},
+				safetyTimeoutMs: 5_000,
+				onLoginUrl: async (loginUrl) => {
+					const controller = new AbortController();
+					const callbackRequest = fetch(
+						callbackUrl(loginUrl, { code: "disconnect-test-code" }),
+						{ signal: controller.signal },
+					).catch((error: unknown) => {
+						if (!controller.signal.aborted) throw error;
+						return undefined;
+					});
+					await exchangeStarted;
+					controller.abort();
+					await callbackRequest;
+					releaseExchange();
+					return undefined;
+				},
+			});
+
+			assert.strictEqual(result.status, 1, `stderr: ${result.stderr}`);
+			assert.match(
+				`${result.stdout}\n${result.stderr}`,
+				/callback connection closed before its page was sent/i,
+			);
+		} finally {
+			releaseExchange();
 			await service.close();
 			rmSync(tempDir, { recursive: true, force: true });
 		}

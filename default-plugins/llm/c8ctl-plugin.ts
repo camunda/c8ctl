@@ -460,6 +460,12 @@ function sendCallbackPage(
 	html: string,
 ): Promise<void> {
 	return new Promise((resolvePage, rejectPage) => {
+		if (response.destroyed) {
+			rejectPage(
+				new Error("The callback connection closed before its page was sent."),
+			);
+			return;
+		}
 		const cleanup = () => {
 			response.off("close", onClose);
 			response.off("error", onError);
