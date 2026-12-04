@@ -34,8 +34,23 @@ const SECRET_NAMES = [
 ] as const;
 type SecretName = (typeof SECRET_NAMES)[number];
 type SecretValues = Record<SecretName, string>;
+interface ExchangeResult {
+	secrets: SecretValues;
+	limitUsd?: number;
+	status?: "created" | "reissued";
+	githubLogin?: string;
+	accountAgeDays?: number;
+}
 
-const CALLBACK_SUCCESS_PAGE = readFileSync(
+const HTML_ESCAPES: Record<string, string> = {
+	"&": "&amp;",
+	"<": "&lt;",
+	">": "&gt;",
+	'"': "&quot;",
+	"'": "&#39;",
+};
+
+const CALLBACK_SUCCESS_TEMPLATE = readFileSync(
 	new URL("./assets/callback-success.html", import.meta.url),
 	"utf-8",
 );
@@ -433,14 +448,17 @@ function waitForCallback({
 				timeout = undefined;
 			}
 			try {
-				const secrets = await exchangeCode({ serviceUrl, code, verifier });
+				const exchange = await exchangeCode({ serviceUrl, code, verifier });
 				if (settled) return;
-				await setLocalSecrets(secrets);
+				await setLocalSecrets(exchange.secrets);
 				if (settled) return;
 				// Secret configuration has succeeded; losing the browser page cannot undo it.
 				if (!response.destroyed) {
 					try {
-						await sendCallbackPage(response, CALLBACK_SUCCESS_PAGE);
+						await sendCallbackPage(
+							response,
+							renderCallbackSuccessPage(exchange),
+						);
 					} catch (error) {
 						if (!response.destroyed) throw error;
 					}
@@ -526,7 +544,7 @@ async function exchangeCode({
 	serviceUrl: string;
 	code: string;
 	verifier: string;
-}): Promise<SecretValues> {
+}): Promise<ExchangeResult> {
 	let response: Response;
 	try {
 		response = await fetch(new URL("/api/exchange", serviceUrl), {
@@ -561,7 +579,7 @@ async function exchangeCode({
 		);
 	}
 
-	return {
+	const secrets: SecretValues = {
 		CAMUNDA_PROVIDED_LLM_API_KEY: readSecret(
 			payload.secrets,
 			"CAMUNDA_PROVIDED_LLM_API_KEY",
@@ -575,6 +593,68 @@ async function exchangeCode({
 			"CAMUNDA_PROVIDED_LLM_DEFAULT_MODEL",
 		),
 	};
+
+	const result: ExchangeResult = { secrets };
+	if (
+		typeof payload.limitUsd === "number" &&
+		Number.isFinite(payload.limitUsd) &&
+		payload.limitUsd >= 0
+	) {
+		result.limitUsd = payload.limitUsd;
+	}
+	if (payload.status === "created" || payload.status === "reissued") {
+		result.status = payload.status;
+	}
+	if (
+		typeof payload.githubLogin === "string" &&
+		payload.githubLogin.trim().length > 0
+	) {
+		result.githubLogin = payload.githubLogin.trim();
+	}
+	if (
+		typeof payload.accountAgeDays === "number" &&
+		Number.isSafeInteger(payload.accountAgeDays) &&
+		payload.accountAgeDays >= 0
+	) {
+		result.accountAgeDays = payload.accountAgeDays;
+	}
+	return result;
+}
+
+function escapeHtml(value: string): string {
+	return value.replace(
+		/[&<>"']/g,
+		(character) => HTML_ESCAPES[character] ?? character,
+	);
+}
+
+function renderCallbackSuccessPage(exchange: ExchangeResult): string {
+	const githubHandle = exchange.githubLogin ? `@${exchange.githubLogin}` : "";
+	const accountAge =
+		exchange.accountAgeDays !== undefined
+			? `GitHub account: ${exchange.accountAgeDays} day${exchange.accountAgeDays === 1 ? "" : "s"} old`
+			: "";
+	const statusMessage =
+		exchange.limitUsd !== undefined
+			? `Your key is ready, with $${exchange.limitUsd.toFixed(2)} of credit left.`
+			: "Your key is ready.";
+	const reissueNote =
+		exchange.status === "reissued"
+			? "Your old key is disabled, and its remaining credit moved to this key."
+			: "";
+	const replacements: Record<string, string> = {
+		GITHUB_HANDLE: githubHandle,
+		ACCOUNT_AGE: accountAge,
+		STATUS_MESSAGE: statusMessage,
+		REISSUE_NOTE: reissueNote,
+	};
+	return CALLBACK_SUCCESS_TEMPLATE.replace(
+		/\{\{([A-Z_]+)\}\}/g,
+		(placeholder, name: string) => {
+			if (!Object.hasOwn(replacements, name)) return placeholder;
+			return escapeHtml(replacements[name]);
+		},
+	);
 }
 
 function readSecret(

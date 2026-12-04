@@ -3,18 +3,116 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>LLM key received | Camunda</title>
+  <title>Key received | Camunda</title>
   <style>
-    body { display: grid; min-height: 100vh; margin: 0; place-items: center; background: #f5f3ed; color: #1b1b1b; font-family: system-ui, sans-serif; }
-    main { max-width: 34rem; margin: 1.5rem; padding: 3rem; border: 1px solid #dfddd8; background: white; text-align: center; }
-    h1 { font: 400 2rem/1.2 Georgia, serif; }
-    p { color: #555; line-height: 1.55; }
+    :root {
+      --sand-50: #F5F3ED;
+      --sand-100: #DFDDD8;
+      --white: #fff;
+      --ink: #1B1B1B;
+      --muted: #6F6F6F;
+      --orange: #FC5D0D;
+      --green-400: #D5F37B;
+      --link: #C2430A;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: var(--sand-50);
+      color: var(--ink);
+      padding: 48px 24px;
+    }
+    main {
+      width: min(100%, 720px);
+      background: var(--white);
+      border: 1px solid var(--sand-100);
+      padding: 44px 56px;
+      display: grid;
+      justify-items: center;
+      gap: 20px;
+      text-align: center;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      border: 1px solid var(--sand-100);
+      padding: 6px 14px;
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: 15px;
+    }
+    .brand::before {
+      content: "";
+      width: 10px;
+      height: 10px;
+      background: var(--orange);
+    }
+    .user {
+      display: grid;
+      gap: 4px;
+    }
+    .user b {
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .user span {
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .user b:empty,
+    .user span:empty,
+    .user:has(b:empty):has(span:empty) {
+      display: none;
+    }
+    .msg {
+      width: 100%;
+      padding: 12px 16px;
+      font-size: 14px;
+      line-height: 1.5;
+      text-align: left;
+    }
+    .msg.ok {
+      background: #eef9ce;
+      background: color-mix(in srgb, var(--green-400) 35%, transparent);
+      color: var(--ink);
+    }
+    p {
+      margin: 0;
+      color: var(--muted);
+      line-height: 1.55;
+      font-size: 14px;
+    }
+    .note {
+      font-size: 13px;
+    }
+    .note:empty {
+      display: none;
+    }
+    .next a {
+      color: var(--link);
+    }
+    @media (max-width: 480px) {
+      body { padding: 24px 16px; }
+      main { padding: 32px 24px; }
+    }
   </style>
 </head>
 <body>
   <main>
-    <p>Camunda · local development</p>
-    <h1>Key received.</h1>
+    <span class="brand">Camunda-provided LLM</span>
+    <div class="user">
+      <b>{{GITHUB_HANDLE}}</b>
+      <span>{{ACCOUNT_AGE}}</span>
+    </div>
+    <div class="msg ok">{{STATUS_MESSAGE}}</div>
+    <p class="note">{{REISSUE_NOTE}}</p>
+    <p>c8ctl has set up the connector secrets on your local cluster automatically.</p>
+    <p class="next">Next, follow the <a href="https://docs.camunda.io/docs/guides/getting-started-agentic-orchestration/" target="_blank" rel="noopener">Build your first AI agent</a> guide.</p>
     <p>You can close this tab and go back to the terminal.</p>
   </main>
 </body>
