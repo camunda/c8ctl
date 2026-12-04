@@ -637,7 +637,6 @@ describe("c8ctl llm setup", () => {
 		try {
 			await assert.rejects(
 				runLlmSetup({
-					args: ["--timeout", "1"],
 					env: {
 						C8CTL_LLM_KEY_SERVICE_URL: service.url,
 						C8CTL_LLM_SECRET_CAPTURE_FILE: captureFile,
