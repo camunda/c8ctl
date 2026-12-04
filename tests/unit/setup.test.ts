@@ -512,6 +512,11 @@ describe("c8ctl setup", () => {
 		assert.match(result.stdout, /AI Agent Chat With Tools.*default/i);
 		assert.match(result.stdout, /Rocket Launch/);
 		assert.match(result.stdout, /--blueprint/);
+		assert.match(
+			result.stdout,
+			/LLM key service must be running before setup/i,
+		);
+		assert.match(result.stdout, /C8CTL_LLM_KEY_SERVICE_URL/);
 	});
 
 	test("top-level help lists setup with its example", async () => {

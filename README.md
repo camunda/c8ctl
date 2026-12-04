@@ -89,6 +89,7 @@ The `docs/` pages are the single source of truth. When you change CLI behavior, 
 npm install @camunda8/cli -g
 
 # Guided setup: local cluster + Desktop Modeler + deployed AI Agent example
+# Start the LLM key service first (default http://localhost:4444), or set C8CTL_LLM_KEY_SERVICE_URL
 c8ctl setup
 
 # Use Rocket Launch instead of the default AI Agent example
@@ -118,6 +119,7 @@ More power-ups:
 c8ctl cluster secrets set OPENAI_API_KEY
 
 # Set up Camunda-provided LLM access for the local cluster
+# Requires the key service to be running (default http://localhost:4444)
 c8ctl llm setup
 
 # Manage isolated local physical tenants (requires a supporting c8run 8.10+ build)

@@ -51,7 +51,7 @@ c8ctl setup --yes                            # set up the defaults, without prom
 c8ctl setup --blueprint rocket-launch --yes  # use Rocket Launch instead
 ```
 
-For the AI Agent example, setup installs Camunda 8 Run, runs `c8ctl llm setup`, then starts the cluster and deploys the project. LLM setup must complete before the cluster starts. Setup opens its sign-in URL in an interactive terminal and prints the URL otherwise. When deployment succeeds, start an AI Agent Chat With Tools instance in Tasklist and submit the initial request form; setup does not create that instance automatically. Rocket Launch retains its automatic process start. If LLM setup fails or is skipped, the step report includes `c8ctl llm setup` as the recovery command.
+For the AI Agent example, setup installs Camunda 8 Run, runs `c8ctl llm setup`, then starts the cluster and deploys the project. Start the LLM key service before setup (default `http://localhost:4444`; set `C8CTL_LLM_KEY_SERVICE_URL` to use another origin). Setup checks reachability before opening sign-in and fails with recovery instructions if the service is unavailable; the cluster does not start until LLM setup succeeds. Setup opens its sign-in URL in an interactive terminal and prints the URL otherwise. When deployment succeeds, start an AI Agent Chat With Tools instance in Tasklist and submit the initial request form; setup does not create that instance automatically. Rocket Launch retains its automatic process start. If LLM setup fails or is skipped, the step report includes `c8ctl llm setup` as the recovery command.
 
 Each step announces its title and ends in `[SUCCESS]`, `[ERROR]`, or `[SKIPPED]`; a failed step does not stop the rest. The example project and the cluster MCP connection need the local cluster — deselect the cluster and both options are disabled. A browser window opens when the local cluster reports healthy; the docs MCP connection asks you to sign in in a browser on first use.
 
@@ -209,13 +209,15 @@ replace existing values. A failed sign-in or key exchange does not change the
 secrets; if a local write fails partway through, rerun setup after fixing the
 cluster.
 
-The key service defaults to `http://localhost:4444`. Use `--service-url` or
-`C8CTL_LLM_KEY_SERVICE_URL` to select another origin. HTTP is accepted only for
-loopback hosts; use HTTPS for a remote service. In a non-interactive terminal,
-open the login URL printed by the command. Sign-in waits for 300 seconds by
-default; `--timeout` accepts a value from 1 to 3600 seconds. `--dry-run` shows
-the service origin and secret names without contacting the service or changing
-the local cluster.
+The key service defaults to `http://localhost:4444`. Start it before running
+the command. Use `--service-url` or `C8CTL_LLM_KEY_SERVICE_URL` to select
+another origin. HTTP is accepted only for loopback hosts; use HTTPS for a
+remote service. The command checks that it can reach the service before
+opening sign-in and exits with guidance if it cannot. In a non-interactive
+terminal, open the login URL printed by the command. Sign-in waits for 300
+seconds by default; `--timeout` accepts a value from 1 to 3600 seconds.
+`--dry-run` shows the service origin and secret names without contacting the
+service or changing the local cluster.
 
 ### Local physical tenants
 

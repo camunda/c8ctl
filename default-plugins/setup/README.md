@@ -20,6 +20,11 @@ development.
   files, and the local cluster: the cluster is stopped, and its runtime
   data and downloaded Camunda 8 Run binaries are deleted.
 
+Before using the default AI Agent blueprint, start the Camunda-provided LLM
+key service (default `http://localhost:4444`; set
+`C8CTL_LLM_KEY_SERVICE_URL` to use another origin). Setup checks reachability
+before opening sign-in and reports recovery steps if the service is unavailable.
+
 ## Architecture
 
 The wizard orchestrates the commands that own each capability instead of

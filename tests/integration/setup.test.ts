@@ -29,9 +29,9 @@ describe("c8ctl setup (unstubbed, read-only)", () => {
 		const payload = JSON.parse(result.stdout);
 		assert.strictEqual(payload.command, "setup");
 		assert.strictEqual(payload.preview, true);
-		assert.strictEqual(payload.blueprint, "rocket-launch");
+		assert.strictEqual(payload.blueprint, "ai-agent-chat-with-tools");
 		assert.strictEqual(payload.components.length, 6);
-		assert.strictEqual(payload.steps.length, 8);
+		assert.strictEqual(payload.steps.length, 10);
 		assert.strictEqual(payload.steps[0].title, "Check prerequisites");
 		const docsMcp = payload.components.find(
 			(c: PlanComponent) => c.id === "docs-mcp",
