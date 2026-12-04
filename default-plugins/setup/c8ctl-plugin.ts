@@ -511,7 +511,7 @@ function promoteLlmSetupLine(ctx: PluginCtx): (line: string) => boolean {
 	};
 }
 
-async function runLlmSetup(ctx: PluginCtx): Promise<void> {
+async function runLlmSetup(ctx: PluginCtx, run: SetupRun): Promise<void> {
 	const promoteLine = promoteLlmSetupLine(ctx);
 	try {
 		await spawnC8ctl(ctx, ["llm", "setup"], {
@@ -523,8 +523,9 @@ async function runLlmSetup(ctx: PluginCtx): Promise<void> {
 		});
 	} catch (error) {
 		const detail = error instanceof Error ? error.message : String(error);
+		const blueprintId = run.blueprint?.id ?? AI_AGENT_BLUEPRINT_ID;
 		throw new Error(
-			`${detail}\nRetry sign-in with: c8ctl llm setup. Then re-run setup: c8ctl setup --yes --blueprint ${AI_AGENT_BLUEPRINT_ID}.`,
+			`${detail}\nRetry sign-in with: c8ctl llm setup. Then re-run setup: c8ctl setup --yes --blueprint ${blueprintId}.`,
 		);
 	}
 }
