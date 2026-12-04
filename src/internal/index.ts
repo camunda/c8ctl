@@ -142,6 +142,7 @@ export {
 	type ProfileInput,
 	type ProfileNameInput,
 	type ProfileSummary,
+	type ProfileUpdate,
 	type PublishMessageInput,
 	publishMessage,
 	type ResolveDeploymentInput,
@@ -187,6 +188,7 @@ export {
 	suspendProcessInstance,
 	type TenantIdInput,
 	type UpdateJobInput,
+	type UpdateProfileInput,
 	type UserAssignmentInput,
 	type UsernameInput,
 	type UserTaskFormInput,
@@ -195,4 +197,5 @@ export {
 	unassignRole,
 	unassignUser,
 	updateJob,
+	updateProfile,
 } from "../services/index.ts";
