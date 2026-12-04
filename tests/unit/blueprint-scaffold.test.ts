@@ -70,18 +70,25 @@ function resolvedCommitResponse(): BlueprintResponse {
 }
 
 describe("SETUP_BLUEPRINTS", () => {
-	test("contains only the Rocket Launch setup project", () => {
+	test("defaults to the AI Agent example and retains Rocket Launch as an alternative", () => {
 		assert.deepStrictEqual(
 			SETUP_BLUEPRINTS.map((blueprint) => blueprint.id),
-			["rocket-launch"],
+			["ai-agent-chat-with-tools", "rocket-launch"],
 		);
-		assert.deepStrictEqual(
-			SETUP_BLUEPRINTS.map((blueprint) => blueprint.guideUrl),
-			["https://docs.camunda.io/docs/guides/getting-started-hello-world/"],
+		const aiAgent = SETUP_BLUEPRINTS[0];
+		assert.strictEqual(aiAgent.name, "AI Agent Chat With Tools");
+		assert.strictEqual(aiAgent.startMode, "tasklist");
+		assert.strictEqual(aiAgent.source.owner, "camunda");
+		assert.strictEqual(aiAgent.source.repo, "camunda-8-tutorials");
+		assert.strictEqual(
+			aiAgent.source.path,
+			"solutions/ai-agent-chat-with-tools",
 		);
-		assert.deepStrictEqual(
-			SETUP_BLUEPRINTS.map((blueprint) => blueprint.source.path),
-			["1-rocket-launch"],
+		assert.strictEqual(aiAgent.processFile, "ai-agent-chat-with-tools.bpmn");
+		assert.strictEqual(SETUP_BLUEPRINTS[1].startMode, "auto");
+		assert.strictEqual(
+			SETUP_BLUEPRINTS[1].guideUrl,
+			"https://docs.camunda.io/docs/guides/getting-started-hello-world/",
 		);
 	});
 });
@@ -246,7 +253,10 @@ describe("scaffoldSetupBlueprint()", () => {
 			(error: unknown) => {
 				assert.ok(error instanceof BlueprintScaffoldError);
 				assert.match(error.message, /Unknown blueprint "unknown"/);
-				assert.match(error.message, /Available blueprints: rocket-launch\./);
+				assert.match(
+					error.message,
+					/Available blueprints: ai-agent-chat-with-tools, rocket-launch\./,
+				);
 				return true;
 			},
 		);

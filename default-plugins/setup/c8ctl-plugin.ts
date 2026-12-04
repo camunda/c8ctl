@@ -12,8 +12,8 @@
  * run. Steps whose dependencies failed are skipped with the unmet steps
  * named.
  *
- * The browser opens once: c8run itself opens it when the cluster
- * reports healthy, exactly as on a plain `c8ctl cluster start`.
+ * Interactive AI Agent setup opens the LLM sign-in page during its
+ * setup step. C8Run opens Operate when the cluster reports healthy.
  *
  * Execution needs a go-ahead: an interactive selection or `--yes`. A
  * piped run without `--yes` and JSON mode print the plan payload only,
@@ -27,7 +27,7 @@
  * Escape — Ctrl+C ends it by signal, 130 on POSIX shells — a piped,
  * --quiet or JSON-mode run had no --yes, or --json / --dry-run printed
  * the plan only). A re-run reuses finished work where possible; it
- * repeats the blueprint deploy and start by design, leaves correct MCP
+ * repeats the blueprint deployment by design, leaves correct MCP
  * entries untouched, updates out-of-date skills, and installs missing
  * skills.
  * 1 when arguments failed validation or any step failed — the
@@ -64,15 +64,20 @@ import type {
 	PluginMetadata,
 } from "../../src/framework/plugins/plugin-loader.ts";
 import { detectMcpHarnesses } from "../../src/utils/command-local/mcp-install-helpers.ts";
+import { openUrl } from "../../src/utils/command-local/open-helpers.ts";
 import { extractProcessId } from "../../src/utils/command-local/process-instance-helpers.ts";
 import {
 	CAMUNDA_SKILLS_REPOSITORY,
 	detectInstalledHarnesses,
 } from "../../src/utils/command-local/skills-install-helpers.ts";
 import {
+	AI_AGENT_BLUEPRINT_ID,
+	DEFAULT_SETUP_BLUEPRINT_ID,
 	removeSetupBlueprint,
 	SETUP_BLUEPRINTS,
+	type SetupBlueprint,
 	scaffoldSetupBlueprint,
+	setupBlueprintById,
 } from "./blueprint-scaffold.ts";
 import { checkLocalClusterHealth } from "./detectors.ts";
 import {
@@ -85,11 +90,11 @@ import {
 	renderNextSteps,
 	renderWelcomeBanner,
 	SETUP_COMPONENTS,
-	SETUP_STEPS,
 	type SetupComponentId,
 	type SetupStepId,
 	type StepSpinner,
 	setupPlanPayload,
+	setupStepsForBlueprint,
 	startStepSpinner,
 } from "./helpers.ts";
 import { checkPrerequisites, MANUAL_SETUP_LINKS } from "./prerequisites.ts";
@@ -108,6 +113,7 @@ interface SetupFlags {
 	readonly "no-modeler"?: boolean;
 	readonly "docs-mcp"?: boolean;
 	readonly remove?: boolean;
+	readonly blueprint?: string;
 }
 
 /**
@@ -117,11 +123,12 @@ interface SetupFlags {
  * cluster does not know.
  */
 const LOCAL_TENANT_ID = "<default>";
-const SETUP_BLUEPRINT = SETUP_BLUEPRINTS[0];
 
 /** State one step hands to a later one. */
 interface SetupRun {
+	blueprint?: SetupBlueprint;
 	blueprintDir?: string;
+	blueprintDeployed?: boolean;
 	/** Set when the cluster step succeeded — drives the final Operate hint. */
 	clusterStarted?: boolean;
 	/** Set when the deploy step started the blueprint's process instance. */
@@ -141,17 +148,20 @@ function applyComponentFlags(
 	if (flags["no-modeler"]) next.delete("modeler");
 	else if (flags.modeler) next.add("modeler");
 	if (flags["docs-mcp"]) next.add("docs-mcp");
+	if (flags.blueprint !== undefined) next.add("blueprint");
 	return enforceComponentDependencies(next);
 }
 
 /**
- * The Rocket Launch blueprint is the example setup always installs.
+ * The selected example is resolved here, with the AI Agent example as
+ * the non-interactive default.
  */
 function effectiveBlueprint(
 	selected: ReadonlySet<SetupComponentId>,
-): string | undefined {
+	requested?: string,
+): SetupBlueprint | undefined {
 	if (!selected.has("blueprint")) return undefined;
-	return SETUP_BLUEPRINT.id;
+	return setupBlueprintById(requested ?? DEFAULT_SETUP_BLUEPRINT_ID);
 }
 
 // ── Step executors ─────────────────────────────────────────────────
@@ -479,6 +489,47 @@ async function runClusterStart(ctx: PluginCtx, run: SetupRun): Promise<void> {
 	}
 }
 
+async function runClusterInstall(ctx: PluginCtx): Promise<void> {
+	await spawnC8ctl(ctx, ["cluster", "install", "stable"], {
+		skipStdoutLine: isClusterProgressLine,
+		stderrPassthrough: true,
+	});
+}
+
+function promoteLlmSetupLine(ctx: PluginCtx): (line: string) => boolean {
+	let openedLoginUrl = false;
+	return (line) => {
+		const prefix = "Open this URL in your browser: ";
+		if (line.startsWith(prefix)) {
+			if (!openedLoginUrl && ctx.prompt.isInteractive()) {
+				openedLoginUrl = true;
+				openUrl(line.slice(prefix.length).trim());
+			}
+			return true;
+		}
+		return line.startsWith("Waiting for sign-in.");
+	};
+}
+
+async function runLlmSetup(ctx: PluginCtx, run: SetupRun): Promise<void> {
+	const promoteLine = promoteLlmSetupLine(ctx);
+	try {
+		await spawnC8ctl(ctx, ["llm", "setup"], {
+			promoteStdoutLine: promoteLine,
+			promoteStderrLine: promoteLine,
+			// Setup owns opening the URL when the parent has an interactive
+			// terminal; the child always uses pipes to keep step output ordered.
+			extraEnv: { C8CTL_INTERACTIVE: "false" },
+		});
+	} catch (error) {
+		const detail = error instanceof Error ? error.message : String(error);
+		const blueprintId = run.blueprint?.id ?? AI_AGENT_BLUEPRINT_ID;
+		throw new Error(
+			`${detail}\nRetry sign-in with: c8ctl llm setup. Then re-run setup: c8ctl setup --yes --blueprint ${blueprintId}.`,
+		);
+	}
+}
+
 async function runModelerInstall(ctx: PluginCtx): Promise<void> {
 	// The modeler plugin owns the installation; setup runs it as a child
 	// process. Always quiet: the installer's progress chatter is noise next
@@ -494,8 +545,12 @@ async function runBlueprintScaffold(
 	ctx: PluginCtx,
 	run: SetupRun,
 ): Promise<void> {
+	const blueprint = run.blueprint;
+	if (!blueprint) {
+		throw new Error("No starter blueprint was selected.");
+	}
 	const scaffolded = await scaffoldSetupBlueprint({
-		id: SETUP_BLUEPRINT.id,
+		id: blueprint.id,
 		// The completion line is the step's takeaway — fresh or reused —
 		// so it survives the success collapse; progress chatter does not.
 		onProgress: (event) =>
@@ -511,6 +566,10 @@ async function runBlueprintDeploy(
 	run: SetupRun,
 ): Promise<void> {
 	const { logger } = ctx;
+	const blueprint = run.blueprint;
+	if (!blueprint) {
+		throw new Error("No starter blueprint was selected.");
+	}
 	const directory = run.blueprintDir;
 	if (!directory) {
 		throw new Error("The blueprint project was not created.");
@@ -559,25 +618,26 @@ async function runBlueprintDeploy(
 				},
 			},
 		);
+		run.blueprintDeployed = true;
 	} finally {
 		rmSync(deployDataDir, { recursive: true, force: true });
 	}
 
-	const processFile = join(directory, SETUP_BLUEPRINT.processFile);
+	if (blueprint.startMode === "tasklist") return;
+
+	const processFile = join(directory, blueprint.processFile);
 	const processId = extractProcessId(readFileSync(processFile, "utf-8"));
 	if (!processId) {
-		throw new Error(
-			`Could not find a process id in ${SETUP_BLUEPRINT.processFile}.`,
-		);
+		throw new Error(`Could not find a process id in ${blueprint.processFile}.`);
 	}
-	logger.info(`Starting a ${SETUP_BLUEPRINT.name} process instance...`);
+	logger.info(`Starting a ${blueprint.name} process instance...`);
 	const created = await c8ctl
 		.createClient(DEFAULT_PROFILE)
 		.createProcessInstance({
 			processDefinitionId: ProcessDefinitionId.assumeExists(processId),
 			tenantId: TenantId.assumeExists(LOCAL_TENANT_ID),
-			...(SETUP_BLUEPRINT.startVariables !== undefined && {
-				variables: SETUP_BLUEPRINT.startVariables,
+			...(blueprint.startVariables !== undefined && {
+				variables: blueprint.startVariables,
 			}),
 		});
 	logger.info(`Process instance created: ${created.processInstanceKey}`);
@@ -681,6 +741,8 @@ function runMcpInstall(docs: boolean): StepExecutor {
 
 const STEP_EXECUTORS: Record<SetupStepId, StepExecutor> = {
 	prerequisites: runPrerequisites,
+	"install-cluster": runClusterInstall,
+	"setup-llm": runLlmSetup,
 	"start-cluster": runClusterStart,
 	"install-modeler": runModelerInstall,
 	"scaffold-blueprint": runBlueprintScaffold,
@@ -765,18 +827,29 @@ function withBufferedOutput(
 async function executePlan(
 	ctx: PluginCtx,
 	selected: ReadonlySet<SetupComponentId>,
-	{ color }: { color: boolean },
+	{ color, blueprint }: { color: boolean; blueprint?: SetupBlueprint },
 ): Promise<{ failures: number; run: SetupRun }> {
 	const { logger } = ctx;
-	const run: SetupRun = {};
+	const run: SetupRun = blueprint ? { blueprint } : {};
+	const steps = setupStepsForBlueprint(blueprint?.id);
+	// A step whose component was deselected is not part of this run, so
+	// it cannot block its dependents either: start the cluster even when
+	// LLM Access was deselected, for example.
+	const activeStepIds = new Set(
+		steps
+			.filter((step) => step.component === null || selected.has(step.component))
+			.map((step) => step.id),
+	);
 	const succeeded = new Set<SetupStepId>();
 	let failures = 0;
-	const width = Math.max(...SETUP_STEPS.map((step) => step.title.length));
+	const width = Math.max(...steps.map((step) => step.title.length));
 
-	for (const step of SETUP_STEPS) {
+	for (const step of steps) {
 		if (step.component !== null && !selected.has(step.component)) continue;
 
-		const unmet = (step.dependsOn ?? []).filter((dep) => !succeeded.has(dep));
+		const unmet = (step.dependsOn ?? []).filter(
+			(dep) => activeStepIds.has(dep) && !succeeded.has(dep),
+		);
 		// A clean-run step (the deploy finale) also waits for every earlier
 		// step to have succeeded — no first process on a broken setup.
 		const needsCleanRun = step.requiresCleanRun === true && failures > 0;
@@ -785,7 +858,7 @@ async function executePlan(
 				essential: true,
 			});
 			const names = unmet
-				.map((dep) => SETUP_STEPS.find((s) => s.id === dep)?.title ?? dep)
+				.map((dep) => steps.find((s) => s.id === dep)?.title ?? dep)
 				.join(", ");
 			logger.info(
 				unmet.length > 0
@@ -793,6 +866,12 @@ async function executePlan(
 					: "    needs: all previous steps to succeed",
 				{ essential: true },
 			);
+			if (step.id === "setup-llm") {
+				logger.info(
+					"After installing Camunda 8 Run, finish LLM setup with: c8ctl llm setup",
+					{ essential: true },
+				);
+			}
 			continue;
 		}
 
@@ -1384,9 +1463,14 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 	const { logger } = ctx;
 
 	if (flags.remove) {
-		if (flags.modeler || flags["no-modeler"] || flags["docs-mcp"]) {
+		if (
+			flags.modeler ||
+			flags["no-modeler"] ||
+			flags["docs-mcp"] ||
+			flags.blueprint !== undefined
+		) {
 			throw new Error(
-				"--remove cannot be combined with --modeler, --no-modeler, or --docs-mcp.",
+				"--remove cannot be combined with --modeler, --no-modeler, --docs-mcp, or --blueprint.",
 			);
 		}
 		await runSetupRemoval(ctx);
@@ -1396,10 +1480,11 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 	// Custom dry-run payload: setup performs local installs, not one API call.
 	if (ctx.dryRun) {
 		const selected = applyComponentFlags(defaultSelection(), flags);
+		const blueprint = effectiveBlueprint(selected, flags.blueprint);
 		logger.json({
 			dryRun: true,
 			...setupPlanPayload(selected, {
-				blueprint: effectiveBlueprint(selected),
+				blueprint: blueprint?.id,
 			}),
 		});
 		return;
@@ -1455,10 +1540,30 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 	}
 	selected = applyComponentFlags(selected, flags);
 
-	const blueprintId = effectiveBlueprint(selected);
+	if (flags.blueprint !== undefined && !selected.has("blueprint")) {
+		throw new Error(
+			"--blueprint requires the local cluster. Keep Local cluster selected to use an example project.",
+		);
+	}
+
+	let blueprint = effectiveBlueprint(selected, flags.blueprint);
+	if (interactive && blueprint && flags.blueprint === undefined) {
+		const result = await ctx.prompt.select({
+			message: "Which starter blueprint should we install?",
+			options: SETUP_BLUEPRINTS.map((candidate) => ({
+				label: candidate.name,
+				value: candidate.id,
+			})),
+		});
+		if (result.cancelled) {
+			logger.info("Cancelled — nothing was changed.");
+			return;
+		}
+		blueprint = setupBlueprintById(result.value);
+	}
 
 	if (jsonMode) {
-		logger.json(setupPlanPayload(selected, { blueprint: blueprintId }));
+		logger.json(setupPlanPayload(selected, { blueprint: blueprint?.id }));
 		return;
 	}
 
@@ -1466,15 +1571,14 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 	// stop before any work, so a piped run never installs anything.
 	if (!interactive && !ctx.yes) {
 		logger.info(
-			'Nothing was installed. Run "c8ctl setup --yes" to set everything up, or run interactively to choose what gets installed.',
+			'Nothing was installed. Run "c8ctl setup --yes" to set up the AI Agent example, use "--blueprint rocket-launch" for Rocket Launch, or run interactively to choose.',
 		);
 		return;
 	}
 
-	// No surprise browser windows: the docs MCP sign-in opens one when
-	// the assistant first connects, so say so before the first step runs.
-	// (The cluster start opens Operate the same way a plain "c8ctl
-	// cluster start" does.)
+	// The docs MCP sign-in happens later, when the assistant first
+	// connects, so announce it before the first step. The AI Agent's LLM
+	// sign-in page is opened by its explicit setup step.
 	if (selected.has("docs-mcp")) {
 		logger.info(
 			"Heads up: the docs MCP server needs you to sign in — your AI assistant will open a browser window for it when it connects.",
@@ -1482,27 +1586,47 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 		);
 	}
 
-	const { failures, run } = await executePlan(ctx, selected, { color });
+	if (selected.has("cluster") && !selected.has("llm")) {
+		logger.info(
+			"LLM setup was skipped. Configure LLM access before running AI Agents with: c8ctl llm setup",
+			{ essential: true },
+		);
+	}
+
+	const { failures, run } = await executePlan(ctx, selected, {
+		color,
+		blueprint,
+	});
 
 	// The takeaway of the whole run, boxed so it stands apart from the
 	// step report above it. A blueprint owns its actionable lines (what
 	// the run left behind, what to do with it); without one but with a
 	// running cluster, point at the first process run instead.
 	const nextSteps: string[] = [];
-	if (run.blueprintDir) {
+	if (run.blueprintDir && run.blueprint) {
 		// Outcome lines describe the started instance — claim them only
 		// when the deploy step actually started one. On a failed deploy
 		// the Project/Guide references below still apply.
-		if (run.processInstanceKey !== undefined) {
+		if (
+			run.blueprint.startMode === "auto" &&
+			run.processInstanceKey !== undefined
+		) {
 			nextSteps.push(
-				...SETUP_BLUEPRINT.nextSteps({
+				...run.blueprint.nextSteps({
 					projectDir: run.blueprintDir,
 					processInstanceKey: run.processInstanceKey,
 				}),
 			);
+		} else if (
+			run.blueprint.startMode === "tasklist" &&
+			run.blueprintDeployed
+		) {
+			nextSteps.push(
+				...run.blueprint.nextSteps({ projectDir: run.blueprintDir }),
+			);
 		}
 		nextSteps.push(`Project: ${run.blueprintDir}`);
-		nextSteps.push(`Guide: ${SETUP_BLUEPRINT.guideUrl}`);
+		nextSteps.push(`Guide: ${run.blueprint.guideUrl}`);
 	} else if (run.clusterStarted) {
 		// Both suggestions pin the local profile and its <default> tenant —
 		// the session's active profile and tenant may point at a remote
@@ -1558,6 +1682,9 @@ async function setupHandler(
 		"no-modeler": flagsRecord?.["no-modeler"] === true,
 		"docs-mcp": flagsRecord?.["docs-mcp"] === true,
 		remove: flagsRecord?.remove === true,
+		...(typeof flagsRecord?.blueprint === "string" && {
+			blueprint: flagsRecord.blueprint,
+		}),
 	};
 	try {
 		await runSetup(ctx, flags);
@@ -1569,19 +1696,19 @@ async function setupHandler(
 	}
 }
 
-const SETUP_HELP_DESCRIPTION = `Guided first-run setup: install a local cluster, the Rocket Launch example, and AI assistant tooling.
+const SETUP_HELP_DESCRIPTION = `Guided first-run setup: install a local cluster, the AI Agent Chat With Tools example (default), and AI assistant tooling.
 
-The wizard offers to start a local cluster (downloading Camunda 8 Run on first run), install Desktop Modeler, create the Rocket Launch example, deploy and run it, and set up AI assistant tooling. Nothing is installed without your say.
+The wizard can start a local cluster, install Desktop Modeler, create and deploy an example project, and set up AI assistant tooling. The AI Agent Chat With Tools example is the default; choose Rocket Launch with --blueprint rocket-launch. Nothing is installed without your say.
 
-Each step announces its title and ends in [SUCCESS], [ERROR] or [SKIPPED]; a step's own output is shown only when it fails, and a failed step does not stop the rest. The blueprint and the cluster MCP server need the local cluster — deselect the cluster and both options are disabled.
+Setup installs Camunda 8 Run, configures Camunda-provided LLM access with c8ctl llm setup, then starts the cluster and deploys the selected example. The LLM key service must be running before setup (default http://localhost:4444; set C8CTL_LLM_KEY_SERVICE_URL to use another origin). Setup checks reachability before opening sign-in and reports recovery steps if the service is unavailable. In an interactive terminal, setup opens the sign-in link in a browser; otherwise it prints the link. Start an AI Agent Chat With Tools instance in Tasklist and submit its initial request form. Rocket Launch keeps its automatic process start.
 
-A browser window opens when the local cluster reports healthy; the docs MCP server asks you to sign in in a browser on first use — announced up front.
+Each step ends in [SUCCESS], [ERROR] or [SKIPPED]; a step's own output is shown only when it fails, and a failed step does not stop the rest. The example project, LLM Access and cluster MCP server need the local cluster — deselect the cluster and those options are disabled. LLM Access is pre-selected and signs in with GitHub during its step; deselect it to skip LLM configuration. The local cluster opens Operate when it reports healthy; the docs MCP server asks you to sign in on first use — announced up front.
 
-A run without a selection (piped output, CI) installs nothing unless you pass --yes; --json prints the plan without executing. Setup always uses the Rocket Launch example.
+A run without a selection (piped output, CI) installs nothing unless you pass --yes; --json prints the plan without executing. --blueprint accepts ai-agent-chat-with-tools (default) or rocket-launch. If LLM setup fails, retry with c8ctl llm setup, then run c8ctl setup --yes --blueprint ai-agent-chat-with-tools.
 
-Exit code 0: every selected setup step succeeded, or nothing was installed for lack of a go-ahead (wizard cancelled with Escape; a piped, --quiet or JSON-mode run without --yes; --json or --dry-run printing the plan). Ctrl+C ends the wizard by signal (130 on POSIX shells). A re-run reuses finished work where possible; the deploy, process start and skills install repeat by design. Exit code 1: arguments failed validation, or a step failed — other eligible steps still ran, while dependents (and the deploy finale after any failure) were skipped.
+Exit code 0: every selected setup step succeeded, or nothing was installed for lack of a go-ahead (wizard cancelled with Escape; a piped, --quiet or JSON-mode run without --yes; --json or --dry-run printing the plan). Ctrl+C ends the wizard by signal (130 on POSIX shells). A re-run reuses finished work where possible; deployment, Rocket Launch process start, LLM setup and skills install repeat by design. Exit code 1: arguments failed validation, or a step failed — other eligible steps still ran, while dependents (and the deploy finale after any failure) were skipped.
 
---remove shows setup-managed MCP entries, Camunda skills, a c8ctl-managed Desktop Modeler installation, marker-listed blueprint files, and the local cluster before removing them: the cluster is stopped, and its runtime data and downloaded binaries are deleted — setup-deployed process state goes with the runtime data. Confirm in the interactive prompt or pass --yes in non-interactive use. --json and --dry-run print only the removal preview. Removal runs the owning commands: cluster stop --purge plus per-version cluster purge and delete, mcp uninstall, skills uninstall, and modeler uninstall. Local edits in skill folders and listed blueprint files are removed; untracked blueprint files are kept. --remove cannot be combined with --modeler, --no-modeler, or --docs-mcp.
+--remove shows setup-managed MCP entries, Camunda skills, a c8ctl-managed Desktop Modeler installation, marker-listed blueprint files, and the local cluster before removing them: the cluster is stopped, and its runtime data and downloaded binaries are deleted — setup-deployed process state goes with the runtime data. Confirm in the interactive prompt or pass --yes in non-interactive use. --json and --dry-run print only the removal preview. Removal runs the owning commands: cluster stop --purge plus per-version cluster purge and delete, mcp uninstall, skills uninstall, and modeler uninstall. Local edits in skill folders and listed blueprint files are removed; untracked blueprint files are kept. --remove cannot be combined with --modeler, --no-modeler, --docs-mcp, or --blueprint.
 
 Removal exits 0 when every requested action succeeds, and 1 if any action fails; the other removal actions still run.`;
 
@@ -1602,6 +1729,10 @@ export const metadata: PluginMetadata = {
 					description: "Set up the defaults, without prompting",
 				},
 				{
+					command: "c8ctl setup --blueprint rocket-launch --yes",
+					description: "Use Rocket Launch instead of the default AI Agent",
+				},
+				{
 					command: "c8ctl setup --remove",
 					description: "Preview setup-managed components to remove",
 				},
@@ -1617,6 +1748,11 @@ export const metadata: PluginMetadata = {
 export const commands: PluginCommands = {
 	setup: {
 		flags: {
+			blueprint: {
+				type: "string",
+				description:
+					"Starter example: ai-agent-chat-with-tools (default) or rocket-launch",
+			},
 			modeler: {
 				type: "boolean",
 				description: "Install Desktop Modeler, whatever the selection",

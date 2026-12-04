@@ -1,6 +1,6 @@
 # Cocktail (c8ctl) — the Camunda 8 CLI
 
-**Zero to a running Camunda 8 process in one command: `c8ctl setup`.**
+**Zero to an AI-ready Camunda 8 environment in one command: `c8ctl setup`.**
 
 c8ctl (_pronounced: "cocktail"_) is a minimal-dependency CLI for everything Camunda 8 — spin up a local cluster with no Docker, deploy and operate processes, manage identity, and plug Camunda straight into your AI coding agent. Built on [`@camunda8/orchestration-cluster-api`](https://www.npmjs.com/package/@camunda8/orchestration-cluster-api).
 
@@ -8,7 +8,7 @@ c8ctl (_pronounced: "cocktail"_) is a minimal-dependency CLI for everything Camu
 
 ### Get running fast
 
-- **Guided Setup**: `c8ctl setup` walks you through a complete local environment — local cluster, Desktop Modeler, the Rocket Launch example deployed and running, plus AI assistant tooling. `--yes` takes the defaults, `--remove` tears it all back down
+- **Guided Setup**: `c8ctl setup` walks you through a complete local environment — local cluster, Desktop Modeler, the AI Agent Chat With Tools example deployed, plus AI assistant tooling. Use Tasklist to start an AI Agent request, choose Rocket Launch with `--blueprint rocket-launch`, or remove setup-managed components with `--remove`
 - **Local Cluster**: Run a local Camunda 8 instance directly — no Docker required — with version aliases, `--port`, connector secrets, and physical tenants
 - **Desktop Modeler**: `c8ctl modeler install` / `update` / `uninstall` manages the Camunda Desktop Modeler from the terminal
 
@@ -88,8 +88,12 @@ The `docs/` pages are the single source of truth. When you change CLI behavior, 
 # Install
 npm install @camunda8/cli -g
 
-# Guided setup: local cluster + Desktop Modeler + example process, deployed and running
+# Guided setup: local cluster + Desktop Modeler + deployed AI Agent example
+# Start the LLM key service first (default http://localhost:4444), or set C8CTL_LLM_KEY_SERVICE_URL
 c8ctl setup
+
+# Use Rocket Launch instead of the default AI Agent example
+c8ctl setup --blueprint rocket-launch --yes
 
 # ...or take the manual path:
 
@@ -115,6 +119,7 @@ More power-ups:
 c8ctl cluster secrets set OPENAI_API_KEY
 
 # Set up Camunda-provided LLM access for the local cluster
+# Requires the key service to be running (default http://localhost:4444)
 c8ctl llm setup
 
 # Manage isolated local physical tenants (requires a supporting c8run 8.10+ build)

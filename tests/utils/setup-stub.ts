@@ -20,9 +20,10 @@
  *    (Builtin fs is patched before the CLI's imports load, and
  *    syncBuiltinESMExports() publishes the patches to named ESM imports.)
  *
- * Child processes: the `c8ctl cluster start` and `stop` self-invocations
- * are faked (a successful `start` flips the health endpoint to UP), `gh`
- * skill installs report success, and browser openers exit quietly. The
+ * Child processes: the `c8ctl cluster install`, `start`, `stop` and `llm
+ * setup` self-invocations are faked (a successful `start` flips the
+ * health endpoint to UP), `gh` skill installs report success, and browser
+ * openers exit quietly. The
  * `modeler uninstall` self-invocation is faked too — running it for real
  * could uninstall a developer's actual Desktop Modeler. The modeler
  * install and skills children run their real plugin code under this
@@ -37,6 +38,8 @@
  *                                   down.
  *   C8CTL_SETUP_STUB_CAPTURE=file — the process-instance creation request
  *                                   body is written to this file.
+ *   C8CTL_SETUP_STUB_SEQUENCE=file — setup child actions are appended in
+ *                                   execution order for ordering tests.
  *   C8CTL_SETUP_STUB_DEPLOY_CAPTURE=file — the deployment request's
  *                                   authorization header and body are
  *                                   written to this file as JSON.
@@ -45,6 +48,7 @@
  *                                   "purge-cluster", "delete-cluster",
  *                                   "probe-cluster-status",
  *                                   "probe-cluster-status-after-first-probe",
+ *                                   "install-cluster", "setup-llm",
  *                                   "install-skills", "list-skills",
  *                                   "remove-modeler", "probe-modeler",
  *                                   "list-blueprint-directories").
@@ -160,6 +164,14 @@ const ROCKET_LAUNCH_BPMN = `<?xml version="1.0" encoding="UTF-8"?>
 </bpmn:definitions>
 `;
 
+const AI_AGENT_BPMN = `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="Definitions_AI" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="ai-agent-chat-with-tools" isExecutable="true">
+    <bpmn:startEvent id="start" />
+  </bpmn:process>
+</bpmn:definitions>
+`;
+
 const PLOT_DESTINATION_DMN = `<?xml version="1.0" encoding="UTF-8"?>
 <definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/" id="definitions" name="Plot destination" namespace="http://camunda.org/schema/1.0/dmn">
   <decision id="plot-destination" name="Plot destination">
@@ -175,7 +187,16 @@ const PLOT_DESTINATION_DMN = `<?xml version="1.0" encoding="UTF-8"?>
 const FILES: Record<string, string> = {
 	"rocket-launch.bpmn": ROCKET_LAUNCH_BPMN,
 	"plot-destination.dmn": PLOT_DESTINATION_DMN,
-	"README.md": "# Blueprint\n",
+	"ai-agent-chat-with-tools.bpmn": AI_AGENT_BPMN,
+	"ai-agent-chat-initial-request.form":
+		'{"schemaVersion":"1.0","components":[]}\n',
+	"ai-agent-chat-user-feedback.form":
+		'{"schemaVersion":"1.0","components":[]}\n',
+	"ai-agent-chat-with-tools.test.json": "{}\n",
+	"ai-agent-chat-with-tools.integration.test.json": "{}\n",
+	".gitignore": "node_modules\n",
+	".process-application": "{}\n",
+	"README.md": "# Example blueprint\n",
 };
 
 const TREE = {
@@ -184,6 +205,37 @@ const TREE = {
 		{ path: "1-rocket-launch/rocket-launch.bpmn", type: "blob" },
 		{ path: "1-rocket-launch/plot-destination.dmn", type: "blob" },
 		{ path: "1-rocket-launch/README.md", type: "blob" },
+		{ path: "solutions", type: "tree" },
+		{ path: "solutions/ai-agent-chat-with-tools", type: "tree" },
+		{ path: "solutions/ai-agent-chat-with-tools/.gitignore", type: "blob" },
+		{
+			path: "solutions/ai-agent-chat-with-tools/.process-application",
+			type: "blob",
+		},
+		{
+			path: "solutions/ai-agent-chat-with-tools/README.md",
+			type: "blob",
+		},
+		{
+			path: "solutions/ai-agent-chat-with-tools/ai-agent-chat-initial-request.form",
+			type: "blob",
+		},
+		{
+			path: "solutions/ai-agent-chat-with-tools/ai-agent-chat-user-feedback.form",
+			type: "blob",
+		},
+		{
+			path: "solutions/ai-agent-chat-with-tools/ai-agent-chat-with-tools.bpmn",
+			type: "blob",
+		},
+		{
+			path: "solutions/ai-agent-chat-with-tools/ai-agent-chat-with-tools.integration.test.json",
+			type: "blob",
+		},
+		{
+			path: "solutions/ai-agent-chat-with-tools/ai-agent-chat-with-tools.test.json",
+			type: "blob",
+		},
 	],
 };
 
@@ -216,6 +268,45 @@ const DEPLOYMENT_RESULT = {
 				decisionRequirementsKey: "2251799813686752",
 			},
 			form: null,
+			resource: null,
+		},
+		{
+			processDefinition: {
+				processDefinitionId: "ai-agent-chat-with-tools",
+				processDefinitionVersion: 1,
+				resourceName: "ai-agent-chat-with-tools.bpmn",
+				tenantId: "<default>",
+				processDefinitionKey: "2251799813686753",
+			},
+			decisionDefinition: null,
+			decisionRequirements: null,
+			form: null,
+			resource: null,
+		},
+		{
+			processDefinition: null,
+			decisionDefinition: null,
+			decisionRequirements: null,
+			form: {
+				formId: "ai-agent-chat-initial-request",
+				version: 1,
+				resourceName: "ai-agent-chat-initial-request.form",
+				tenantId: "<default>",
+				formKey: "2251799813686754",
+			},
+			resource: null,
+		},
+		{
+			processDefinition: null,
+			decisionDefinition: null,
+			decisionRequirements: null,
+			form: {
+				formId: "ai-agent-chat-user-feedback",
+				version: 1,
+				resourceName: "ai-agent-chat-user-feedback.form",
+				tenantId: "<default>",
+				formKey: "2251799813686755",
+			},
 			resource: null,
 		},
 	],
@@ -334,6 +425,11 @@ function fakeChild(
 		child.stderr.end(stderr);
 	});
 	return child;
+}
+
+function recordSetupAction(action: string): void {
+	const sequence = process.env.C8CTL_SETUP_STUB_SEQUENCE;
+	if (sequence) fs.appendFileSync(sequence, `${action}\n`);
 }
 
 /**
@@ -516,6 +612,24 @@ Object.defineProperty(childProcess, "spawn", {
 		const argv = [command, ...(Array.isArray(rest[0]) ? rest[0] : [])].map(
 			String,
 		);
+		const spawnOptions = args[2];
+		const childEnv =
+			isRecord(spawnOptions) && isRecord(spawnOptions.env)
+				? spawnOptions.env
+				: undefined;
+		if (argv.includes("llm") && argv.includes("setup")) {
+			recordSetupAction("llm-setup");
+			if (failStep === "setup-llm") {
+				return fakeChild(1, {
+					stderr: "stubbed LLM setup failure diagnostics\n",
+				});
+			}
+			return fakeChild(0, {
+				stdout:
+					"Open this URL in your browser: http://localhost:4444/login\n" +
+					"Waiting for sign-in. Local connector secrets will not change until the exchange succeeds.\n",
+			});
+		}
 		const mcpConflictPath = process.env.C8CTL_SETUP_STUB_MCP_CONFLICT_PATH;
 		if (
 			!mcpConflictInjected &&
@@ -574,6 +688,28 @@ Object.defineProperty(childProcess, "spawn", {
 				}
 				return deleted;
 			};
+			if (argv.includes("install")) {
+				recordSetupAction("cluster-install");
+				if (failStep === "install-cluster") {
+					return fakeChild(1, {
+						stderr: "stubbed cluster install failure diagnostics\n",
+					});
+				}
+				if (stubCacheDirNow) {
+					const installDir = join(stubCacheDirNow, "c8run-8.10");
+					fs.mkdirSync(installDir, { recursive: true });
+					fs.writeFileSync(
+						join(
+							installDir,
+							process.platform === "win32" ? "c8run.exe" : "c8run",
+						),
+						"",
+					);
+				}
+				return fakeChild(0, {
+					stdout: "Camunda 8 Run installed successfully.\n",
+				});
+			}
 			if (argv.includes("status")) {
 				clusterStatusProbes += 1;
 				if (
@@ -599,6 +735,7 @@ Object.defineProperty(childProcess, "spawn", {
 				});
 			}
 			if (argv.includes("start")) {
+				recordSetupAction("cluster-start");
 				if (failStep === "start-cluster") {
 					// Like the real plugin: chatter on stdout, diagnostics on stderr.
 					return fakeChild(1, {
@@ -754,11 +891,6 @@ Object.defineProperty(childProcess, "spawn", {
 					})}\n`,
 				});
 			}
-			const spawnOptions = args[2];
-			const childEnv =
-				isRecord(spawnOptions) && isRecord(spawnOptions.env)
-					? spawnOptions.env
-					: undefined;
 			if (
 				childEnv?.C8CTL_SETUP_MODELER_REMOVAL_TARGET !==
 				JSON.stringify(modelerTarget)
@@ -786,6 +918,15 @@ Object.defineProperty(childProcess, "spawn", {
 		}
 		// Browser openers: open (macOS), xdg-open (Linux), cmd.exe /c start.
 		if (["open", "xdg-open", "cmd.exe"].includes(basename(String(command)))) {
+			const loginUrlInSpawnArgs = argv.some((part) =>
+				part.includes("localhost:4444/login"),
+			);
+			const loginUrlInSpawnEnv =
+				typeof childEnv?.C8CTL_OPEN_URL === "string" &&
+				childEnv.C8CTL_OPEN_URL.includes("localhost:4444/login");
+			if (loginUrlInSpawnArgs || loginUrlInSpawnEnv) {
+				recordSetupAction("open-login-url");
+			}
 			return fakeChild(0);
 		}
 		return Reflect.apply(realSpawn, childProcess, args);
@@ -860,6 +1001,7 @@ globalThis.fetch = async (
 	// The Orchestration Cluster API of the built-in local profile, which
 	// setup's deploy step pins explicitly.
 	if (url === "http://localhost:8080/v2/deployments") {
+		recordSetupAction("deploy");
 		// Capture the deployment request so tests can assert which profile
 		// credentials and tenant the deploy child used.
 		const deployCapture = process.env.C8CTL_SETUP_STUB_DEPLOY_CAPTURE;
@@ -892,7 +1034,8 @@ globalThis.fetch = async (
 				DEPLOYMENT_RESULT.deployments.find(
 					(deployment) =>
 						deployment.processDefinition?.resourceName === resourceName ||
-						deployment.decisionRequirements?.resourceName === resourceName,
+						deployment.decisionRequirements?.resourceName === resourceName ||
+						deployment.form?.resourceName === resourceName,
 				) ?? {
 					processDefinition: null,
 					decisionDefinition: null,

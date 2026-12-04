@@ -12,6 +12,8 @@
 
 // ── Brand styling ──────────────────────────────────────────────────
 
+import { AI_AGENT_BLUEPRINT_ID } from "./blueprint-scaffold.ts";
+
 const ESC = "\x1b[";
 const RESET = `${ESC}0m`;
 const BOLD = `${ESC}1m`;
@@ -43,6 +45,7 @@ export type SetupComponentId =
 	| "cluster"
 	| "modeler"
 	| "blueprint"
+	| "llm"
 	| "skills"
 	| "cluster-mcp"
 	| "docs-mcp";
@@ -71,9 +74,11 @@ export type SetupComponentGroup = "Essentials" | "AI-assisted development";
 /**
  * Everything the setup wizard offers, grouped by what it is for: the
  * Essentials get a local Camunda 8 running with something to look at,
- * AI-assisted development wires the AI tooling into it. The docs MCP
- * server stays opt-in: the onboarding decision is to add it only on
- * request.
+ * AI-assisted development wires the AI tooling into it. LLM Access is
+ * pre-selected like the rest of the Essentials: it configures
+ * Camunda-provided LLM access to run AI Agents and signs in with GitHub
+ * during the run. The docs MCP server stays opt-in: the onboarding
+ * decision is to add it only on request.
  */
 export const SETUP_COMPONENTS: readonly SetupComponent[] = [
 	{
@@ -93,7 +98,15 @@ export const SETUP_COMPONENTS: readonly SetupComponent[] = [
 	{
 		id: "blueprint",
 		label: "Example project",
-		why: "Create an example project, then deploy and start it on your local cluster",
+		why: "Create an example project and deploy it to your local cluster",
+		group: "Essentials",
+		defaultSelected: true,
+		requires: [{ id: "cluster", reason: "requires the local cluster" }],
+	},
+	{
+		id: "llm",
+		label: "LLM Access",
+		why: "Camunda-provided LLM access to run AI Agents (GitHub sign-in)",
 		group: "Essentials",
 		defaultSelected: true,
 		requires: [{ id: "cluster", reason: "requires the local cluster" }],
@@ -154,6 +167,8 @@ export function defaultSelection(): ReadonlySet<SetupComponentId> {
 
 export type SetupStepId =
 	| "prerequisites"
+	| "install-cluster"
+	| "setup-llm"
 	| "start-cluster"
 	| "install-modeler"
 	| "scaffold-blueprint"
@@ -183,6 +198,12 @@ export interface SetupStep {
 /**
  * What `c8ctl setup` does, in order. Steps whose component was not
  * selected are reported as skipped instead of running.
+ *
+ * The cluster is installed before LLM Access is configured: `c8ctl llm
+ * setup` writes the connector secrets into the local Camunda 8 Run
+ * installation, so the cluster must exist but must not be running yet.
+ * The cluster starts only after LLM setup succeeded; deselecting LLM
+ * Access removes that gate (see `executePlan`).
  */
 export const SETUP_STEPS: readonly SetupStep[] = [
 	{
@@ -192,10 +213,24 @@ export const SETUP_STEPS: readonly SetupStep[] = [
 		component: null,
 	},
 	{
+		id: "install-cluster",
+		title: "Install Camunda 8 Run",
+		detail: "download the local cluster without starting it",
+		component: "cluster",
+	},
+	{
+		id: "setup-llm",
+		title: "Configure Camunda-provided LLM access",
+		detail: "sign in with GitHub and save the local connector secrets",
+		component: "llm",
+		dependsOn: ["install-cluster"],
+	},
+	{
 		id: "start-cluster",
 		title: "Start the local cluster",
-		detail: "downloads Camunda 8 Run on first run, waits until healthy",
+		detail: "start the installed cluster and wait until healthy",
 		component: "cluster",
+		dependsOn: ["install-cluster", "setup-llm"],
 	},
 	{
 		id: "install-modeler",
@@ -240,6 +275,30 @@ export const SETUP_STEPS: readonly SetupStep[] = [
 		requiresCleanRun: true,
 	},
 ];
+
+/**
+ * Tailor the plan to the selected blueprint: the AI Agent example gets
+ * its own project and deploy wording. Every blueprint shares the same
+ * install → LLM Access → cluster start sequence.
+ */
+export function setupStepsForBlueprint(
+	blueprint?: string,
+): readonly SetupStep[] {
+	if (blueprint !== AI_AGENT_BLUEPRINT_ID) return SETUP_STEPS;
+	return SETUP_STEPS.map((step) => {
+		if (step.id === "scaffold-blueprint") {
+			return { ...step, detail: "AI Agent Chat With Tools example" };
+		}
+		if (step.id === "deploy-blueprint") {
+			return {
+				...step,
+				title: "Deploy the example",
+				detail: "deploy the AI Agent example to the local cluster",
+			};
+		}
+		return step;
+	});
+}
 
 // ── Step results ───────────────────────────────────────────────────
 
@@ -529,7 +588,7 @@ export function setupPlanPayload(
 			group: c.group,
 			selected: selected.has(c.id),
 		})),
-		steps: SETUP_STEPS.map((step) => ({
+		steps: setupStepsForBlueprint(blueprint).map((step) => ({
 			title: step.title,
 			detail: step.detail,
 			status:

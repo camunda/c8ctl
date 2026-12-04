@@ -33,33 +33,34 @@ export interface BlueprintSource {
 	readonly path: string;
 }
 
-export interface SetupBlueprint {
+interface SetupBlueprintBase {
 	readonly id: string;
 	readonly name: string;
 	readonly guideUrl: string;
 	readonly source: BlueprintSource;
-	/**
-	 * The BPMN file whose process setup starts after deploying, relative
-	 * to the scaffolded project root.
-	 */
+	/** The example BPMN file, relative to the scaffolded project root. */
 	readonly processFile: string;
-	/**
-	 * Variables for the first process instance, where the model needs
-	 * inputs to run through without an incident.
-	 */
-	readonly startVariables?: Record<string, unknown>;
-	/**
-	 * Actionable closing lines for the setup "What's next" box, given the
-	 * scaffolded project directory and the key of the process instance
-	 * setup started. Rendered ahead of the generic Project / Guide /
-	 * Operate lines, so each blueprint can say what the run left behind
-	 * and what to do with it.
-	 */
-	readonly nextSteps: (context: {
-		readonly projectDir: string;
-		readonly processInstanceKey: string;
-	}) => readonly string[];
 }
+
+export type SetupBlueprint =
+	| (SetupBlueprintBase & {
+			readonly startMode: "auto";
+			/** Variables for the first process instance, if the model needs them. */
+			readonly startVariables?: Record<string, unknown>;
+			readonly nextSteps: (context: {
+				readonly projectDir: string;
+				readonly processInstanceKey: string;
+			}) => readonly string[];
+	  })
+	| (SetupBlueprintBase & {
+			readonly startMode: "tasklist";
+			readonly nextSteps: (context: {
+				readonly projectDir: string;
+			}) => readonly string[];
+	  });
+
+export const AI_AGENT_BLUEPRINT_ID = "ai-agent-chat-with-tools";
+export const DEFAULT_SETUP_BLUEPRINT_ID = AI_AGENT_BLUEPRINT_ID;
 
 // The mission decision reads these; the upstream quick-start's
 // "full send" launch. Shared between the start call and the rerun
@@ -67,6 +68,26 @@ export interface SetupBlueprint {
 const ROCKET_LAUNCH_START_VARIABLES = { missionName: "Apollo", fuelLevel: 80 };
 
 export const SETUP_BLUEPRINTS = [
+	{
+		id: AI_AGENT_BLUEPRINT_ID,
+		name: "AI Agent Chat With Tools",
+		guideUrl:
+			"https://github.com/camunda/camunda-8-tutorials/tree/main/solutions/ai-agent-chat-with-tools",
+		source: {
+			owner: "camunda",
+			repo: "camunda-8-tutorials",
+			ref: "main",
+			path: "solutions/ai-agent-chat-with-tools",
+		},
+		processFile: "ai-agent-chat-with-tools.bpmn",
+		startMode: "tasklist",
+		nextSteps: () => [
+			"Start an AI Agent Chat With Tools instance:",
+			"Tasklist: http://localhost:8080/tasklist",
+			"(login using demo / demo as username / password)",
+			"Submit a request in the initial request form.",
+		],
+	},
 	{
 		id: "rocket-launch",
 		name: "Rocket Launch",
@@ -79,6 +100,7 @@ export const SETUP_BLUEPRINTS = [
 			path: "1-rocket-launch",
 		},
 		processFile: "rocket-launch.bpmn",
+		startMode: "auto",
 		startVariables: ROCKET_LAUNCH_START_VARIABLES,
 		// Fully automated: setup already deployed and launched an
 		// instance, so the next step is looking at it. The deeplink opens

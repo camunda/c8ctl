@@ -25,6 +25,7 @@ const DEFAULT_SERVICE_URL = "http://localhost:4444";
 const SERVICE_URL_ENV = "C8CTL_LLM_KEY_SERVICE_URL";
 const DEFAULT_LOGIN_TIMEOUT_SECONDS = 300;
 const MAX_LOGIN_TIMEOUT_SECONDS = 3600;
+const SERVICE_PROBE_TIMEOUT_MS = 3_000;
 const EXCHANGE_TIMEOUT_MS = 30_000;
 const SECRET_NAMES = [
 	"CAMUNDA_PROVIDED_LLM_API_KEY",
@@ -69,6 +70,7 @@ export const metadata: PluginMetadata = {
 				"Get a Camunda-provided LLM key and configure local connector secrets",
 			helpDescription: `Sign in to the local LLM key service with GitHub, then store its API key, endpoint, and default model with c8ctl cluster secrets set.
 The default service is ${DEFAULT_SERVICE_URL}. Set ${SERVICE_URL_ENV} or pass --service-url to use another service. The key is sent to c8run over stdin and is never printed.
+The service must be running before sign-in. The command checks reachability before opening the login page and fails promptly if the service is unavailable.
 The command waits up to 300 seconds for sign-in by default; use --timeout to change the wait time.`,
 			subcommands: [
 				{
@@ -242,6 +244,7 @@ async function runLoginFlow({
 	timeoutMs: number;
 	ctx: PluginCtx;
 }): Promise<void> {
+	await checkServiceReachability(serviceUrl);
 	const verifier = randomBytes(32).toString("base64url");
 	const challenge = createHash("sha256").update(verifier).digest("base64url");
 	const state = randomBytes(32).toString("hex");
@@ -273,6 +276,26 @@ async function runLoginFlow({
 		await callback;
 	} finally {
 		await closeLoopback(server);
+	}
+}
+
+async function checkServiceReachability(serviceUrl: string): Promise<void> {
+	let response: Response;
+	try {
+		response = await fetch(serviceUrl, {
+			method: "HEAD",
+			redirect: "manual",
+			signal: AbortSignal.timeout(SERVICE_PROBE_TIMEOUT_MS),
+		});
+	} catch {
+		throw new Error(
+			`Could not reach the LLM key service at ${serviceUrl}. Start it before running c8ctl llm setup, or set --service-url or ${SERVICE_URL_ENV} to a running service.`,
+		);
+	}
+	if (response.status >= 500) {
+		throw new Error(
+			`The LLM key service at ${serviceUrl} returned HTTP ${response.status}. Check the service before running c8ctl llm setup.`,
+		);
 	}
 }
 

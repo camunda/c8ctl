@@ -391,12 +391,75 @@ describe("c8ctl llm setup", () => {
 		assert.deepStrictEqual(output.secrets, Object.keys(SECRET_VALUES));
 	});
 
+	test("fails before sign-in when the key service is unreachable", async () => {
+		const result = await runLlmSetup({
+			args: ["--timeout", "1"],
+			env: { C8CTL_LLM_KEY_SERVICE_URL: "http://127.0.0.1:1" },
+			safetyTimeoutMs: 5_000,
+		});
+		const output = `${result.stdout}\n${result.stderr}`;
+
+		assert.strictEqual(result.status, 1, output);
+		assert.match(output, /Could not reach the LLM key service/);
+		assert.match(output, /Start it before running c8ctl llm setup/);
+		assert.strictEqual(result.loginUrl, undefined);
+		assert.doesNotMatch(output, /Waiting for sign-in/);
+	});
+
+	test("bounds a stalled key-service availability check", async () => {
+		const server = createServer(() => {});
+		const port = await listen(server);
+		try {
+			const result = await runLlmSetup({
+				args: ["--timeout", "1"],
+				env: {
+					C8CTL_LLM_KEY_SERVICE_URL: `http://127.0.0.1:${port}`,
+				},
+				safetyTimeoutMs: 10_000,
+			});
+			const output = `${result.stdout}\n${result.stderr}`;
+
+			assert.strictEqual(result.status, 1, output);
+			assert.match(output, /Could not reach the LLM key service/);
+			assert.strictEqual(result.loginUrl, undefined);
+		} finally {
+			server.closeAllConnections();
+			await closeServer(server);
+		}
+	});
+
+	test("fails before sign-in when the key service responds with a server error", async () => {
+		const server = createServer((_request, response) => {
+			response.writeHead(503).end();
+		});
+		const port = await listen(server);
+		try {
+			const result = await runLlmSetup({
+				args: ["--timeout", "1"],
+				env: {
+					C8CTL_LLM_KEY_SERVICE_URL: `http://127.0.0.1:${port}`,
+				},
+				safetyTimeoutMs: 5_000,
+			});
+			const output = `${result.stdout}\n${result.stderr}`;
+
+			assert.strictEqual(result.status, 1, output);
+			assert.match(output, /LLM key service.*HTTP 503/);
+			assert.strictEqual(result.loginUrl, undefined);
+		} finally {
+			server.closeAllConnections();
+			await closeServer(server);
+		}
+	});
+
 	test("help and shell completion describe the setup subcommand", async () => {
 		const help = await c8WithEnv({ C8CTL_OUTPUT_MODE: "text" }, "help", "llm");
 		assert.strictEqual(help.status, 0, `stderr: ${help.stderr}`);
 		assert.match(help.stdout, /setup/);
 		assert.match(help.stdout, /--service-url/);
 		assert.match(help.stdout, /--timeout/);
+		assert.match(help.stdout, /service must be running/i);
+		assert.match(help.stdout, /checks reachability/i);
 
 		const completion = await c8("completion", "bash");
 		assert.strictEqual(completion.status, 0, `stderr: ${completion.stderr}`);
@@ -700,6 +763,7 @@ describe("c8ctl llm setup", () => {
 	});
 
 	test("closes incomplete callback connections after sign-in timeout", async () => {
+		const service = await startFakeService();
 		const tempDir = makeTempDir("c8ctl-llm-incomplete-callback-");
 		const cacheDir = join(tempDir, "c8run-cache");
 		installFakeC8Run(cacheDir);
@@ -708,7 +772,7 @@ describe("c8ctl llm setup", () => {
 			const result = await runLlmSetup({
 				args: ["--timeout", "1"],
 				env: {
-					C8CTL_LLM_KEY_SERVICE_URL: "http://127.0.0.1:1",
+					C8CTL_LLM_KEY_SERVICE_URL: service.url,
 					C8RUN_CACHE_DIR: cacheDir,
 				},
 				safetyTimeoutMs: 5_000,
@@ -741,6 +805,7 @@ describe("c8ctl llm setup", () => {
 			assert.match(`${result.stdout}\n${result.stderr}`, /timed out/i);
 		} finally {
 			socket?.destroy();
+			await service.close();
 			rmSync(tempDir, { recursive: true, force: true });
 		}
 	});

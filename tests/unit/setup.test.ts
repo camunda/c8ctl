@@ -8,7 +8,7 @@
  */
 
 import assert from "node:assert";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
 	chmodSync,
 	closeSync,
@@ -365,8 +365,9 @@ describe("c8ctl setup", () => {
 		const payload = JSON.parse(result.stdout);
 		assert.strictEqual(payload.command, "setup");
 		assert.strictEqual(payload.preview, true);
-		assert.strictEqual(payload.components.length, 6);
-		assert.strictEqual(payload.steps.length, 8);
+		assert.strictEqual(payload.blueprint, "ai-agent-chat-with-tools");
+		assert.strictEqual(payload.components.length, 7);
+		assert.strictEqual(payload.steps.length, 10);
 		assert.strictEqual(payload.steps[0].title, "Check prerequisites");
 		const docsMcp = payload.components.find(
 			(c: { id: string }) => c.id === "docs-mcp",
@@ -377,6 +378,9 @@ describe("c8ctl setup", () => {
 			(c: { id: string }) => c.id === "cluster",
 		);
 		assert.strictEqual(cluster.group, "Essentials");
+		const llm = payload.components.find((c: { id: string }) => c.id === "llm");
+		assert.strictEqual(llm.selected, true);
+		assert.strictEqual(llm.group, "Essentials");
 	});
 
 	test("JSON mode never executes: it prints the plan only", async () => {
@@ -390,9 +394,9 @@ describe("c8ctl setup", () => {
 			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
 			const payload = JSON.parse(result.stdout);
 			assert.strictEqual(payload.command, "setup");
-			assert.strictEqual(payload.blueprint, "rocket-launch");
+			assert.strictEqual(payload.blueprint, "ai-agent-chat-with-tools");
 			// Nothing was scaffolded, though --yes would execute in text mode.
-			assert.ok(!existsSync(join(stub.cwd, "rocket-launch")));
+			assert.ok(!existsSync(join(stub.cwd, "ai-agent-chat-with-tools")));
 		} finally {
 			stub.cleanup();
 		}
@@ -404,6 +408,47 @@ describe("c8ctl setup", () => {
 			assert.strictEqual(stub.options.env.PATH, join(stub.cwd, "bin"));
 		} finally {
 			stub.cleanup();
+		}
+	});
+
+	test("records login URLs from argv and the Windows opener environment", () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-setup-stub-open-url-"));
+		const sequence = join(tempDir, "sequence.txt");
+		const loginUrl = "http://localhost:4444/login";
+		const windowsArgs = ["/d", "/s", "/c", 'start "" "%C8CTL_OPEN_URL%"'];
+		const script = [
+			'import { spawn } from "node:child_process";',
+			`spawn("open", [${JSON.stringify(loginUrl)}]);`,
+			`spawn("cmd.exe", ${JSON.stringify(windowsArgs)}, { env: { ...process.env, C8CTL_OPEN_URL: ${JSON.stringify(loginUrl)} } });`,
+			`spawn("cmd.exe", ${JSON.stringify(windowsArgs)}, { env: { ...process.env, C8CTL_OPEN_URL: "http://localhost:4444/tasklist" } });`,
+		].join("\n");
+
+		try {
+			const result = spawnSync(
+				process.execPath,
+				[
+					"--experimental-strip-types",
+					"--import",
+					SETUP_STUB,
+					"--input-type=module",
+					"-e",
+					script,
+				],
+				{
+					encoding: "utf8",
+					env: {
+						...process.env,
+						C8CTL_SETUP_STUB_SEQUENCE: sequence,
+					},
+				},
+			);
+			assert.strictEqual(result.status, 0, result.stderr);
+			assert.deepStrictEqual(
+				readFileSync(sequence, "utf8").trim().split(/\r?\n/),
+				["open-login-url", "open-login-url"],
+			);
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
 		}
 	});
 
@@ -442,7 +487,7 @@ describe("c8ctl setup", () => {
 		const result = await c8("setup", "--dry-run");
 		assert.strictEqual(result.status, 0, result.stderr + result.stdout);
 		const payload = JSON.parse(result.stdout);
-		assert.strictEqual(payload.blueprint, "rocket-launch");
+		assert.strictEqual(payload.blueprint, "ai-agent-chat-with-tools");
 	});
 
 	test("--no-modeler deselects the modeler component", async () => {
@@ -508,9 +553,14 @@ describe("c8ctl setup", () => {
 		// The documented exit-code contract.
 		assert.match(result.stdout, /Exit code 0/);
 		assert.match(result.stdout, /Exit code 1: arguments failed validation/);
-		assert.match(result.stdout, /Setup always uses the Rocket Launch example/);
-		// The setup blueprint has no standalone CLI flag.
-		assert.doesNotMatch(result.stdout, /--blueprint/);
+		assert.match(result.stdout, /AI Agent Chat With Tools.*default/i);
+		assert.match(result.stdout, /Rocket Launch/);
+		assert.match(result.stdout, /--blueprint/);
+		assert.match(
+			result.stdout,
+			/LLM key service must be running before setup/i,
+		);
+		assert.match(result.stdout, /C8CTL_LLM_KEY_SERVICE_URL/);
 	});
 
 	test("top-level help lists setup with its example", async () => {
@@ -534,10 +584,11 @@ describe("c8ctl setup", () => {
 		assert.strictEqual(result.status, 0, result.stderr + result.stdout);
 		assert.match(result.stdout, /setup/);
 		assert.match(result.stdout, /--remove/);
+		assert.match(result.stdout, /--blueprint/);
 		assert.doesNotMatch(result.stdout, /--stop-cluster/);
 	});
 
-	test("--yes runs every selected step and reports [SUCCESS] per step", async () => {
+	test("--blueprint rocket-launch --yes runs every selected step", async () => {
 		const capture = join(
 			mkdtempSync(join(tmpdir(), "c8ctl-setup-capture-")),
 			"capture.json",
@@ -547,7 +598,13 @@ describe("c8ctl setup", () => {
 		// setup pins the local cluster's default tenant.
 		stub.options.env.CAMUNDA_DEFAULT_TENANT_ID = "remote-tenant";
 		try {
-			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			const result = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
 			assert.doesNotMatch(result.stderr, /What should we set up/);
 			const out = stripVTControlCharacters(result.stdout + result.stderr);
@@ -558,6 +615,8 @@ describe("c8ctl setup", () => {
 				"setup guide should print before the first setup step",
 			);
 			stepLine(out, "Check prerequisites", "SUCCESS");
+			stepLine(out, "Install Camunda 8 Run", "SUCCESS");
+			stepLine(out, "Configure Camunda-provided LLM access", "SUCCESS");
 			stepLine(out, "Start the local cluster", "SUCCESS");
 			stepLine(out, "Install Desktop Modeler", "SUCCESS");
 			stepLine(out, "Create the blueprint project", "SUCCESS");
@@ -662,6 +721,196 @@ describe("c8ctl setup", () => {
 		}
 	});
 
+	test("--yes defaults to the AI Agent and configures LLM access before cluster startup", async () => {
+		const stub = stubbedExecution();
+		const sequence = join(stub.cwd, "setup-sequence.txt");
+		const processInstanceCapture = join(stub.cwd, "process-instance.json");
+		stub.options.env.C8CTL_SETUP_STUB_SEQUENCE = sequence;
+		stub.options.env.C8CTL_SETUP_STUB_CAPTURE = processInstanceCapture;
+		try {
+			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			const output = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.strictEqual(result.status, 0, output);
+			stepLine(output, "Install Camunda 8 Run", "SUCCESS");
+			stepLine(output, "Configure Camunda-provided LLM access", "SUCCESS");
+			stepLine(output, "Start the local cluster", "SUCCESS");
+			stepLine(output, "Deploy the example", "SUCCESS");
+			assert.deepStrictEqual(
+				readFileSync(sequence, "utf-8").trim().split(/\r?\n/),
+				["cluster-install", "llm-setup", "cluster-start", "deploy"],
+			);
+			assert.match(
+				output,
+				/Open this URL in your browser: http:\/\/localhost:4444\/login/,
+			);
+			assert.match(output, /Tasklist: http:\/\/localhost:8080\/tasklist/);
+			assert.match(output, /initial request form/i);
+			assert.doesNotMatch(output, /Process instance created/);
+			assert.doesNotMatch(output, /Process instance is running/);
+			assert.ok(
+				existsSync(
+					join(
+						stub.cwd,
+						"ai-agent-chat-with-tools",
+						"ai-agent-chat-with-tools.bpmn",
+					),
+				),
+			);
+			assert.ok(
+				existsSync(
+					join(
+						stub.cwd,
+						"ai-agent-chat-with-tools",
+						"ai-agent-chat-initial-request.form",
+					),
+				),
+			);
+			assert.ok(
+				!existsSync(processInstanceCapture),
+				"the AI Agent example must wait for the user to submit its start form",
+			);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("--blueprint rocket-launch selects the existing automatic example flow", async () => {
+		const result = await c8(
+			"setup",
+			"--blueprint",
+			"rocket-launch",
+			"--dry-run",
+		);
+		assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+		assert.strictEqual(result.stderr, "");
+		const payload = JSON.parse(result.stdout);
+		assert.strictEqual(payload.blueprint, "rocket-launch");
+		const titles = payload.steps.map((step: { title: string }) => step.title);
+		assert.ok(
+			titles.indexOf("Install Camunda 8 Run") <
+				titles.indexOf("Configure Camunda-provided LLM access") &&
+				titles.indexOf("Configure Camunda-provided LLM access") <
+					titles.indexOf("Start the local cluster"),
+			"Rocket Launch must install, configure LLM Access, then start",
+		);
+		assert.ok(titles.includes("Deploy and start the process"));
+	});
+
+	test("--blueprint rejects unsupported starter ids", async () => {
+		const result = await c8("setup", "--blueprint", "unknown", "--dry-run");
+		assert.strictEqual(result.status, 1, result.stderr + result.stdout);
+		const errorLine = `${result.stderr}\n${result.stdout}`
+			.split(/\r?\n/)
+			.find((line) => line.includes('"status":"error"'));
+		assert.ok(errorLine, "setup did not render a structured error");
+		const payload: unknown = JSON.parse(errorLine);
+		assert.ok(isRecord(payload));
+		const error = payload.error;
+		assert.ok(typeof error === "string");
+		assert.match(
+			error,
+			/Unknown blueprint "unknown".*ai-agent-chat-with-tools.*rocket-launch/s,
+		);
+	});
+
+	test("--remove cannot be combined with --blueprint", async () => {
+		const result = await c8(
+			"setup",
+			"--remove",
+			"--blueprint",
+			"rocket-launch",
+		);
+		assert.strictEqual(result.status, 1, result.stderr + result.stdout);
+		assert.match(
+			`${result.stderr}\n${result.stdout}`,
+			/--remove cannot be combined.*--blueprint/,
+		);
+	});
+
+	test("a failed LLM setup skips cluster startup and gives a recovery command", async () => {
+		const stub = stubbedExecution({ failStep: "setup-llm" });
+		const sequence = join(stub.cwd, "setup-sequence.txt");
+		stub.options.env.C8CTL_SETUP_STUB_SEQUENCE = sequence;
+		try {
+			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			const output = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.strictEqual(result.status, 1, output);
+			stepLine(output, "Configure Camunda-provided LLM access", "ERROR");
+			stepLine(output, "Start the local cluster", "SKIPPED");
+			assert.match(output, /c8ctl llm setup/);
+			assert.match(
+				output,
+				/c8ctl setup --yes --blueprint ai-agent-chat-with-tools/,
+			);
+			assert.doesNotMatch(
+				output,
+				/Tasklist: http:\/\/localhost:8080\/tasklist/,
+			);
+			assert.deepStrictEqual(
+				readFileSync(sequence, "utf-8").trim().split(/\r?\n/),
+				["cluster-install", "llm-setup"],
+			);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("a failed cluster install skips LLM setup and explains how to retry", async () => {
+		const stub = stubbedExecution({ failStep: "install-cluster" });
+		const sequence = join(stub.cwd, "setup-sequence.txt");
+		stub.options.env.C8CTL_SETUP_STUB_SEQUENCE = sequence;
+		try {
+			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			const output = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.strictEqual(result.status, 1, output);
+			stepLine(output, "Install Camunda 8 Run", "ERROR");
+			stepLine(output, "Configure Camunda-provided LLM access", "SKIPPED");
+			stepLine(output, "Start the local cluster", "SKIPPED");
+			assert.match(output, /c8ctl cluster install stable/);
+			assert.match(output, /c8ctl llm setup/);
+			assert.deepStrictEqual(
+				readFileSync(sequence, "utf-8").trim().split(/\r?\n/),
+				["cluster-install"],
+			);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("--remove deletes marker-listed AI Agent project files", async () => {
+		const stub = stubbedExecution();
+		const projectDir = join(stub.cwd, "ai-agent-chat-with-tools");
+		try {
+			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(
+				installed.status,
+				0,
+				installed.stderr + installed.stdout,
+			);
+			assert.ok(existsSync(join(projectDir, "ai-agent-chat-with-tools.bpmn")));
+			assert.ok(
+				existsSync(join(projectDir, "ai-agent-chat-initial-request.form")),
+			);
+
+			const removed = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			const output = stripVTControlCharacters(removed.stdout + removed.stderr);
+			assert.strictEqual(removed.status, 0, output);
+			assert.match(output, /Removed AI Agent Chat With Tools blueprint files/);
+			assert.ok(!existsSync(join(projectDir, "ai-agent-chat-with-tools.bpmn")));
+			assert.ok(
+				!existsSync(join(projectDir, "ai-agent-chat-initial-request.form")),
+			);
+			assert.ok(!existsSync(join(projectDir, ".c8ctl-blueprint.json")));
+		} finally {
+			stub.cleanup();
+		}
+	});
+
 	test("--yes --no-modeler runs every other step and still produces the full state", async () => {
 		const stub = stubbedExecution();
 		try {
@@ -670,10 +919,14 @@ describe("c8ctl setup", () => {
 				"setup",
 				"--yes",
 				"--no-modeler",
+				"--blueprint",
+				"rocket-launch",
 			);
 			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
 			const out = stripVTControlCharacters(result.stdout + result.stderr);
 			stepLine(out, "Check prerequisites", "SUCCESS");
+			stepLine(out, "Install Camunda 8 Run", "SUCCESS");
+			stepLine(out, "Configure Camunda-provided LLM access", "SUCCESS");
 			stepLine(out, "Start the local cluster", "SUCCESS");
 			stepLine(out, "Create the blueprint project", "SUCCESS");
 			stepLine(out, "Deploy and start the process", "SUCCESS");
@@ -707,7 +960,13 @@ describe("c8ctl setup", () => {
 		// before any fetch — deterministic and offline.
 		stub.options.env.C8CTL_C8RUN_DOWNLOAD_URL = "file:///nope";
 		try {
-			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			const result = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(result.status, 1, result.stderr + result.stdout);
 			const out = stripVTControlCharacters(result.stdout + result.stderr);
 			stepLine(out, "Check prerequisites", "ERROR");
@@ -771,9 +1030,8 @@ describe("c8ctl setup", () => {
 
 	test("the deploy child keeps a customized local profile but pins its tenant", async () => {
 		// A saved local profile with custom credentials and a remote tenant:
-		// the deployment must keep the connection settings (the in-process
-		// process start reads the same profile) while the tenant stays
-		// pinned to the fresh cluster's <default>.
+		// the deploy child must keep the connection settings while the
+		// tenant stays pinned to the fresh cluster's <default>.
 		const stub = stubbedExecution();
 		const deployCapture = join(stub.cwd, "deploy-capture.json");
 		stub.options.env.C8CTL_SETUP_STUB_DEPLOY_CAPTURE = deployCapture;
@@ -794,7 +1052,13 @@ describe("c8ctl setup", () => {
 		);
 		stub.options.env.C8CTL_DATA_DIR = dataDir;
 		try {
-			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			const result = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
 			const captured: unknown = JSON.parse(
 				readFileSync(deployCapture, "utf-8"),
@@ -864,7 +1128,13 @@ describe("c8ctl setup", () => {
 	test("a failed step reports [ERROR] with its buffered output, skips dependents, and the rest still runs", async () => {
 		const stub = stubbedExecution({ failStep: "start-cluster" });
 		try {
-			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			const result = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(result.status, 1, result.stdout);
 			const out = stripVTControlCharacters(result.stdout + result.stderr);
 			stepLine(out, "Start the local cluster", "ERROR");
@@ -943,6 +1213,8 @@ describe("c8ctl setup", () => {
 				},
 				"setup",
 				"--yes",
+				"--blueprint",
+				"rocket-launch",
 				...extraArgs,
 			);
 
@@ -1162,6 +1434,8 @@ describe("c8ctl setup", () => {
 				"setup",
 				"--yes",
 				"--docs-mcp",
+				"--blueprint",
+				"rocket-launch",
 			);
 			assert.strictEqual(
 				installed.status,
@@ -1285,7 +1559,13 @@ describe("c8ctl setup", () => {
 	test("--remove does not report an MCP conflict as removed after the preview", async () => {
 		const stub = stubbedExecution();
 		try {
-			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			const installed = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(
 				installed.status,
 				0,
@@ -1392,7 +1672,13 @@ describe("c8ctl setup", () => {
 	test("continues removal when MCP inspection fails for other harnesses", async () => {
 		const stub = stubbedExecution();
 		try {
-			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			const installed = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(
 				installed.status,
 				0,
@@ -1525,7 +1811,13 @@ describe("c8ctl setup", () => {
 	test("continues cleanup when blueprint marker inspection fails", async () => {
 		const stub = stubbedExecution();
 		try {
-			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			const installed = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(
 				installed.status,
 				0,
@@ -1588,7 +1880,13 @@ describe("c8ctl setup", () => {
 	test("continues cleanup when blueprint directory enumeration fails", async () => {
 		const stub = stubbedExecution();
 		try {
-			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			const installed = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(
 				installed.status,
 				0,
@@ -1650,7 +1948,13 @@ describe("c8ctl setup", () => {
 	test("omits Modeler from the preview when no managed installation exists", async () => {
 		const stub = stubbedExecution();
 		try {
-			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			const installed = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(
 				installed.status,
 				0,
@@ -1678,7 +1982,13 @@ describe("c8ctl setup", () => {
 	test("continues the remaining removals when the modeler removal child fails", async () => {
 		const stub = stubbedExecution();
 		try {
-			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			const installed = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(
 				installed.status,
 				0,
@@ -1909,13 +2219,26 @@ describe("c8ctl setup", () => {
 	test("removal JSON and dry-run only preview, and the retired --stop-cluster flag errors", async () => {
 		const stub = stubbedExecution();
 		try {
-			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			const installed = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(
 				installed.status,
 				0,
 				installed.stderr + installed.stdout,
 			);
 
+			// The stub's `cluster install stable` leaves a fake c8run-8.10
+			// install; drop it so this test controls exactly which versions
+			// the removal preview sees.
+			rmSync(join(stub.c8runCache, "c8run-8.10"), {
+				recursive: true,
+				force: true,
+			});
 			plantC8RunInstall(stub.c8runCache, "8.10.0");
 			const installDir = join(stub.c8runCache, "c8run-8.10.0");
 			const dataDir = join(stub.c8runCache, "c8run-8.10.0", "camunda-data");
@@ -2345,7 +2668,13 @@ describe("c8ctl setup", () => {
 	test("interactive removal asks before changing setup artifacts", async () => {
 		const stub = stubbedExecution();
 		try {
-			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			const installed = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(
 				installed.status,
 				0,
@@ -2409,7 +2738,13 @@ describe("c8ctl setup", () => {
 	test("keeps the empty blueprint directory when removal runs from that directory", async () => {
 		const stub = stubbedExecution();
 		try {
-			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			const installed = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(
 				installed.status,
 				0,
@@ -2438,7 +2773,13 @@ describe("c8ctl setup", () => {
 	test("fails on marker-listed directories while continuing other cleanup", async () => {
 		const stub = stubbedExecution();
 		try {
-			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			const installed = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(
 				installed.status,
 				0,
@@ -2479,7 +2820,13 @@ describe("c8ctl setup", () => {
 	test("does not prune directories reached through symlink ancestors", async () => {
 		const stub = stubbedExecution();
 		try {
-			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			const installed = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(
 				installed.status,
 				0,
@@ -2572,7 +2919,13 @@ describe("c8ctl setup", () => {
 	test("removal rejects blueprint markers that escape the project directory", async () => {
 		const stub = stubbedExecution();
 		try {
-			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			const installed = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(
 				installed.status,
 				0,
@@ -2624,7 +2977,13 @@ describe("c8ctl setup", () => {
 		const ghCapture = join(stub.cwd, "gh-calls.jsonl");
 		stub.options.env.C8CTL_SETUP_STUB_GH_CAPTURE = ghCapture;
 		try {
-			const first = await c8WithOptions(stub.options, "setup", "--yes");
+			const first = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(first.status, 0, first.stderr);
 			assert.ok(
 				existsSync(join(stub.cwd, "rocket-launch", "rocket-launch.bpmn")),
@@ -2633,7 +2992,13 @@ describe("c8ctl setup", () => {
 			const mcpConfig = readFileSync(mcpConfigPath, "utf-8");
 			utimesSync(mcpConfigPath, 1, 1);
 
-			const second = await c8WithOptions(stub.options, "setup", "--yes");
+			const second = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(second.status, 0, second.stderr);
 			const out = stripVTControlCharacters(second.stdout + second.stderr);
 			stepLine(out, "Create the blueprint project", "SUCCESS");
@@ -2669,7 +3034,13 @@ describe("c8ctl setup", () => {
 	test("a rerun updates a drifted cluster MCP entry and still deploys", async () => {
 		const stub = stubbedExecution();
 		try {
-			const first = await c8WithOptions(stub.options, "setup", "--yes");
+			const first = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(first.status, 0, first.stderr);
 
 			// Drift the entry the way a moved install does — setup wrote it
@@ -2683,7 +3054,13 @@ describe("c8ctl setup", () => {
 				"/usr/local/lib/node_modules/@camunda8/cli/dist/index.js";
 			writeFileSync(mcpConfigPath, JSON.stringify(drifted));
 
-			const second = await c8WithOptions(stub.options, "setup", "--yes");
+			const second = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(second.status, 0, second.stderr);
 			const out = stripVTControlCharacters(second.stdout + second.stderr);
 			stepLine(out, "Configure the cluster MCP server", "SUCCESS");
@@ -2699,7 +3076,13 @@ describe("c8ctl setup", () => {
 			// The destination exists and is not empty, so scaffolding refuses.
 			mkdirSync(join(stub.cwd, "rocket-launch"));
 			writeFileSync(join(stub.cwd, "rocket-launch", "README.md"), "occupied\n");
-			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			const result = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(result.status, 1, result.stdout);
 			const out = stripVTControlCharacters(result.stdout + result.stderr);
 			stepLine(out, "Create the blueprint project", "ERROR");
@@ -2718,7 +3101,13 @@ describe("c8ctl setup", () => {
 	test("a failed deploy prints the child diagnostics below its status line", async () => {
 		const stub = stubbedExecution({ failStep: "deploy-blueprint" });
 		try {
-			const result = await runWithOrderedOutput(stub.options, "setup", "--yes");
+			const result = await runWithOrderedOutput(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(result.status, 1, result.output);
 			const out = stripVTControlCharacters(result.output);
 			stepLine(out, "Deploy and start the process", "ERROR");
@@ -2756,7 +3145,13 @@ describe("c8ctl setup", () => {
 		);
 		const stub = stubbedExecution({ failStep: "install-skills", capture });
 		try {
-			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			const result = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(result.status, 1, result.stdout);
 			const out = stripVTControlCharacters(result.stdout + result.stderr);
 			stepLine(out, "Install AI assistant skills", "ERROR");
@@ -2782,7 +3177,13 @@ describe("c8ctl setup", () => {
 			recursive: true,
 		});
 		try {
-			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			const result = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
 			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
 			const out = stripVTControlCharacters(result.stdout + result.stderr);
 			stepLine(out, "Install AI assistant skills", "SUCCESS");
@@ -2869,11 +3270,18 @@ describe("c8ctl setup", () => {
 		}
 	});
 
-	test("interactive: defaults run the whole setup end to end", async () => {
+	test("interactive: defaults select the AI Agent example and run setup end to end", async () => {
 		const stub = stubbedExecution();
+		const sequence = join(stub.cwd, "setup-sequence.txt");
+		const processInstanceCapture = join(stub.cwd, "process-instance.json");
+		stub.options.env.C8CTL_SETUP_STUB_SEQUENCE = sequence;
+		stub.options.env.C8CTL_SETUP_STUB_CAPTURE = processInstanceCapture;
 		try {
 			const result = await runInteractive(
-				[{ waitFor: "Docs MCP server", keys: "\t\r" }],
+				[
+					{ waitFor: "Docs MCP server", keys: "\t\r" },
+					{ waitFor: BLUEPRINT_PROMPT_TEXT, keys: "\r" },
+				],
 				{
 					nodeArgs: stub.options.nodeArgs,
 					env: stub.options.env,
@@ -2882,24 +3290,112 @@ describe("c8ctl setup", () => {
 			);
 			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
 			assert.ok(result.stderr.includes(PROMPT_TEXT), "prompt not rendered");
-			assert.doesNotMatch(
-				result.stderr,
-				new RegExp(BLUEPRINT_PROMPT_TEXT),
-				"setup should not ask a second blueprint question",
+			assert.ok(
+				result.stderr.includes(BLUEPRINT_PROMPT_TEXT),
+				"setup should offer a starter blueprint",
 			);
 			const out = stripVTControlCharacters(result.stdout + result.stderr);
 			stepLine(out, "Check prerequisites", "SUCCESS");
-			stepLine(out, "Deploy and start the process", "SUCCESS");
+			stepLine(out, "Install Camunda 8 Run", "SUCCESS");
+			stepLine(out, "Configure Camunda-provided LLM access", "SUCCESS");
+			stepLine(out, "Start the local cluster", "SUCCESS");
+			stepLine(out, "Deploy the example", "SUCCESS");
 			assert.match(out, /Setup finished\./);
 			assert.ok(
-				existsSync(join(stub.cwd, "rocket-launch", "rocket-launch.bpmn")),
+				existsSync(
+					join(
+						stub.cwd,
+						"ai-agent-chat-with-tools",
+						"ai-agent-chat-with-tools.bpmn",
+					),
+				),
 			);
 			assert.strictEqual((out.match(/What's next/g) ?? []).length, 1);
+			assert.match(out, /Tasklist: http:\/\/localhost:8080\/tasklist/);
+			assert.doesNotMatch(out, /Process instance created/);
+			assert.ok(!existsSync(processInstanceCapture));
+			assert.deepStrictEqual(
+				readFileSync(sequence, "utf-8").trim().split(/\r?\n/),
+				[
+					"cluster-install",
+					"llm-setup",
+					"open-login-url",
+					"cluster-start",
+					"deploy",
+				],
+			);
+			assert.doesNotMatch(out, /Start a worker in your language/);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("interactive: deselecting LLM Access skips the LLM step but still starts the cluster", async () => {
+		const stub = stubbedExecution();
+		const sequence = join(stub.cwd, "setup-sequence.txt");
+		stub.options.env.C8CTL_SETUP_STUB_SEQUENCE = sequence;
+		try {
+			const result = await runInteractive(
+				[
+					// Down ×3 to "LLM Access", space to deselect, then Tab and
+					// Enter to confirm; Enter keeps the AI Agent blueprint.
+					{ waitFor: "Docs MCP server", keys: "\x1b[B\x1b[B\x1b[B \t\r" },
+					{ waitFor: BLUEPRINT_PROMPT_TEXT, keys: "\r" },
+				],
+				{
+					nodeArgs: stub.options.nodeArgs,
+					env: stub.options.env,
+					cwd: stub.cwd,
+				},
+			);
+			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+			const menu = stripVTControlCharacters(result.stderr);
+			// The checkbox row carries its sign-in note, like the docs MCP one.
+			assert.match(menu, /LLM Access/);
+			assert.match(menu, /GitHub sign-in/);
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.doesNotMatch(out, /Configure Camunda-provided LLM access/);
+			// A deselected dependency does not block the cluster start.
+			stepLine(out, "Install Camunda 8 Run", "SUCCESS");
+			stepLine(out, "Start the local cluster", "SUCCESS");
+			stepLine(out, "Deploy the example", "SUCCESS");
+			assert.match(out, /Setup finished\./);
+			assert.deepStrictEqual(
+				readFileSync(sequence, "utf8").trim().split(/\r?\n/),
+				["cluster-install", "cluster-start", "deploy"],
+			);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("interactive: choosing Rocket Launch keeps its automatic process start", async () => {
+		const stub = stubbedExecution();
+		try {
+			const result = await runInteractive(
+				[
+					{ waitFor: "Docs MCP server", keys: "\t\r" },
+					{ waitFor: BLUEPRINT_PROMPT_TEXT, keys: "\x1b[B\r" },
+				],
+				{
+					nodeArgs: stub.options.nodeArgs,
+					env: stub.options.env,
+					cwd: stub.cwd,
+				},
+			);
+			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			stepLine(out, "Install Camunda 8 Run", "SUCCESS");
+			stepLine(out, "Configure Camunda-provided LLM access", "SUCCESS");
+			stepLine(out, "Start the local cluster", "SUCCESS");
+			stepLine(out, "Deploy and start the process", "SUCCESS");
 			assert.match(
 				out,
 				/Watch it:\s+http:\/\/localhost:8080\/operate\/processes\/2251799813686751/,
 			);
-			assert.doesNotMatch(out, /Start a worker in your language/);
+			assert.ok(
+				existsSync(join(stub.cwd, "rocket-launch", "rocket-launch.bpmn")),
+			);
 		} finally {
 			stub.cleanup();
 		}
@@ -2915,7 +3411,8 @@ describe("c8ctl setup", () => {
 		const payload = JSON.parse(result.stdout);
 		assert.strictEqual(payload.command, "setup");
 		assert.strictEqual(payload.preview, true);
-		assert.strictEqual(payload.steps.length, 8);
+		assert.strictEqual(payload.blueprint, "ai-agent-chat-with-tools");
+		assert.strictEqual(payload.steps.length, 10);
 	});
 
 	test("interactive: Escape cancels without printing a plan", async () => {

@@ -17,6 +17,7 @@ import {
 	SETUP_COMPONENTS,
 	SETUP_STEPS,
 	setupPlanPayload,
+	setupStepsForBlueprint,
 	startStepSpinner,
 } from "../../default-plugins/setup/helpers.ts";
 
@@ -51,6 +52,23 @@ describe("SETUP_COMPONENTS", () => {
 			SETUP_COMPONENTS.filter((c) => c.defaultSelected)
 				.map((c) => c.id)
 				.sort(),
+		);
+	});
+
+	test("LLM Access is pre-selected and announces its GitHub sign-in", () => {
+		const llm = SETUP_COMPONENTS.find((c) => c.id === "llm");
+		assert.ok(llm, "LLM Access component missing");
+		assert.strictEqual(llm.label, "LLM Access");
+		assert.strictEqual(
+			llm.why,
+			"Camunda-provided LLM access to run AI Agents (GitHub sign-in)",
+		);
+		assert.strictEqual(llm.defaultSelected, true);
+		assert.match(llm.why, /GitHub sign-in/);
+		assert.deepStrictEqual(
+			llm.requires?.map((r) => r.id),
+			["cluster"],
+			"LLM Access needs the local cluster it writes the secrets to",
 		);
 	});
 });
@@ -93,15 +111,47 @@ describe("SETUP_STEPS", () => {
 			}
 		}
 	});
+
+	test("installs the cluster, configures LLM Access, then starts the cluster", () => {
+		const positions = new Map(SETUP_STEPS.map((s, i) => [s.id, i]));
+		assert.ok(
+			(positions.get("install-cluster") ?? -1) <
+				(positions.get("setup-llm") ?? -1),
+			"LLM setup needs the installed cluster",
+		);
+		assert.ok(
+			(positions.get("setup-llm") ?? -1) <
+				(positions.get("start-cluster") ?? -1),
+			"the cluster starts only after LLM setup",
+		);
+		assert.deepStrictEqual(
+			SETUP_STEPS.find((s) => s.id === "start-cluster")?.dependsOn,
+			["install-cluster", "setup-llm"],
+		);
+	});
+
+	test("the AI Agent plan's LLM step belongs to the LLM Access component", () => {
+		const ids = new Set(SETUP_COMPONENTS.map((c) => c.id));
+		const steps = setupStepsForBlueprint("ai-agent-chat-with-tools");
+		for (const step of steps) {
+			assert.ok(
+				step.component === null || ids.has(step.component),
+				`step "${step.title}" references unknown component`,
+			);
+		}
+		const llmStep = steps.find((s) => s.id === "setup-llm");
+		assert.strictEqual(llmStep?.component, "llm");
+	});
 });
 
 describe("enforceComponentDependencies()", () => {
-	test("deselecting the cluster also drops the blueprint and the cluster MCP server", () => {
+	test("deselecting the cluster also drops the blueprint, LLM Access and the cluster MCP server", () => {
 		const selected = new Set(
 			SETUP_COMPONENTS.map((c) => c.id).filter((id) => id !== "cluster"),
 		);
 		const enforced = enforceComponentDependencies(selected);
 		assert.ok(!enforced.has("blueprint"));
+		assert.ok(!enforced.has("llm"));
 		assert.ok(!enforced.has("cluster-mcp"));
 		assert.ok(enforced.has("modeler"));
 		assert.ok(enforced.has("skills"));
@@ -362,6 +412,83 @@ describe("setupPlanPayload()", () => {
 			setupPlanPayload(defaultSelection(), { blueprint: "rocket-launch" })
 				.blueprint,
 			"rocket-launch",
+		);
+	});
+
+	test("installs the local cluster and configures LLM access before startup for the AI Agent", () => {
+		const payload = setupPlanPayload(defaultSelection(), {
+			blueprint: "ai-agent-chat-with-tools",
+		});
+		assert.deepStrictEqual(
+			payload.steps.map((step) => step.title),
+			[
+				"Check prerequisites",
+				"Install Camunda 8 Run",
+				"Configure Camunda-provided LLM access",
+				"Start the local cluster",
+				"Install Desktop Modeler",
+				"Create the blueprint project",
+				"Install AI assistant skills",
+				"Configure the cluster MCP server",
+				"Configure the docs MCP server",
+				"Deploy the example",
+			],
+		);
+		assert.strictEqual(
+			payload.steps.find((step) => step.title === "Start the local cluster")
+				?.detail,
+			"start the installed cluster and wait until healthy",
+		);
+		assert.ok(
+			payload.steps
+				.filter((step) => step.title !== "Configure the docs MCP server")
+				.every((step) => step.status === "planned"),
+		);
+		assert.strictEqual(
+			payload.steps.find(
+				(step) => step.title === "Configure the docs MCP server",
+			)?.status,
+			"skipped",
+		);
+	});
+
+	test("marks the LLM step skipped when LLM Access is deselected", () => {
+		const selected = new Set(
+			[...defaultSelection()].filter((id) => id !== "llm"),
+		);
+		const payload = setupPlanPayload(selected, {
+			blueprint: "ai-agent-chat-with-tools",
+		});
+		assert.strictEqual(
+			payload.components.find((c) => c.id === "llm")?.selected,
+			false,
+		);
+		const llmStep = payload.steps.find(
+			(s) => s.title === "Configure Camunda-provided LLM access",
+		);
+		assert.strictEqual(llmStep?.status, "skipped");
+		// The cluster still starts: it no longer waits on a deselected step.
+		assert.strictEqual(
+			payload.steps.find((s) => s.title === "Start the local cluster")?.status,
+			"planned",
+		);
+	});
+
+	test("the Rocket Launch plan shares the install, LLM Access and start sequence", () => {
+		const payload = setupPlanPayload(defaultSelection(), {
+			blueprint: "rocket-launch",
+		});
+		assert.deepStrictEqual(
+			payload.steps.map((step) => step.title),
+			SETUP_STEPS.map((step) => step.title),
+		);
+		const titles = payload.steps.map((step) => step.title);
+		assert.ok(
+			titles.indexOf("Install Camunda 8 Run") <
+				titles.indexOf("Configure Camunda-provided LLM access") &&
+				titles.indexOf("Configure Camunda-provided LLM access") <
+					titles.indexOf("Start the local cluster"),
+			"Rocket Launch must install, configure LLM Access, then start",
 		);
 	});
 });
