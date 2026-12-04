@@ -18,6 +18,16 @@ export const OPEN_APPS = [
 ] as const;
 export type AppName = (typeof OPEN_APPS)[number];
 
+type BrowserCommand = {
+	command: string;
+	args: string[];
+	spawnEnv?: NodeJS.ProcessEnv;
+	windowsVerbatimArguments?: true;
+};
+
+const CMD_OPEN_URL_ENV = "C8CTL_OPEN_URL";
+const CMD_UNQUOTABLE_URL = /["\r\n\0]/;
+
 export function isAppName(value: string): value is AppName {
 	return OPEN_APPS.some((app) => app === value);
 }
@@ -52,7 +62,7 @@ export function getBrowserCommand(
 	url: string,
 	plat: NodeJS.Platform = platform(),
 	env: Record<string, string | undefined> = process.env,
-): { command: string; args: string[] } {
+): BrowserCommand {
 	const isWsl =
 		plat === "linux" && Boolean(env.WSL_DISTRO_NAME || env.WSL_INTEROP);
 
@@ -60,7 +70,28 @@ export function getBrowserCommand(
 		return { command: "open", args: [url] };
 	}
 	if (plat === "win32" || isWsl) {
-		return { command: "cmd.exe", args: ["/c", "start", "", url] };
+		if (CMD_UNQUOTABLE_URL.test(url)) {
+			throw new Error(
+				"The URL cannot be passed safely to cmd.exe; open it manually.",
+			);
+		}
+		const spawnEnv: NodeJS.ProcessEnv = { ...env, [CMD_OPEN_URL_ENV]: url };
+		if (isWsl) {
+			const wslEnvEntries = (env.WSLENV ?? "")
+				.split(":")
+				.filter(
+					(entry) =>
+						entry.length > 0 && entry.split("/")[0] !== CMD_OPEN_URL_ENV,
+				);
+			wslEnvEntries.push(`${CMD_OPEN_URL_ENV}/w`);
+			spawnEnv.WSLENV = wslEnvEntries.join(":");
+		}
+		return {
+			command: "cmd.exe",
+			args: ["/d", "/s", "/c", `start "" "%${CMD_OPEN_URL_ENV}%"`],
+			spawnEnv,
+			windowsVerbatimArguments: true,
+		};
 	}
 	// Linux
 	return { command: "xdg-open", args: [url] };
@@ -72,8 +103,14 @@ export function getBrowserCommand(
  */
 export function openUrl(url: string): void {
 	const logger = getLogger();
-	const { command, args } = getBrowserCommand(url);
-	const child = spawn(command, args, { detached: true, stdio: "ignore" });
+	const { command, args, spawnEnv, windowsVerbatimArguments } =
+		getBrowserCommand(url);
+	const child = spawn(command, args, {
+		detached: true,
+		stdio: "ignore",
+		...(spawnEnv ? { env: spawnEnv } : {}),
+		...(windowsVerbatimArguments ? { windowsVerbatimArguments } : {}),
+	});
 
 	child.on("error", (error: NodeJS.ErrnoException) => {
 		if (error.code === "ENOENT") {

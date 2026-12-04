@@ -189,6 +189,31 @@ Everything after `secrets` is passed to c8run unchanged, so any verb or flag c8r
 SECRET_OPENAI_API_KEY=sk-... c8 cluster start
 ```
 
+### Set up Camunda-provided LLM access
+
+With the [LLM key service](https://github.com/camunda/llm-key-service) running
+at its default local origin, sign in and configure the local connector secrets:
+
+```bash
+c8ctl llm setup
+```
+
+The command opens a browser for GitHub sign-in, then stores
+`CAMUNDA_PROVIDED_LLM_API_KEY`, `CAMUNDA_PROVIDED_LLM_API_ENDPOINT`, and
+`CAMUNDA_PROVIDED_LLM_DEFAULT_MODEL` with `c8ctl cluster secrets set`. It sends
+the API key to c8run over stdin and never prints the key. Run setup again to
+replace existing values. A failed sign-in or key exchange does not change the
+secrets; if a local write fails partway through, rerun setup after fixing the
+cluster.
+
+The key service defaults to `http://localhost:4444`. Use `--service-url` or
+`C8CTL_LLM_KEY_SERVICE_URL` to select another origin. HTTP is accepted only for
+loopback hosts; use HTTPS for a remote service. In a non-interactive terminal,
+open the login URL printed by the command. Sign-in waits for 300 seconds by
+default; `--timeout` accepts a value from 1 to 3600 seconds. `--dry-run` shows
+the service origin and secret names without contacting the service or changing
+the local cluster.
+
 ### Local physical tenants
 
 Physical tenants are isolated engines inside one local Camunda process, each with its own data, users, secrets, and Connectors runtime. Use Camunda 8 Run 8.10.5+ for the physical tenant selection and listing behavior described here. `cluster install 8.10` downloads the latest 8.10 distribution; `cluster start` reuses the cached installation. Run `c8 cluster physical-tenants help` to inspect the available options.
