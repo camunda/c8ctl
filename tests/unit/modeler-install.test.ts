@@ -2203,7 +2203,7 @@ describe("CLI behavioural: modeler install", () => {
 				sandbox
 					.toolCalls()
 					.includes(
-						"/bin/bash /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_register.sh",
+						"/bin/bash -- /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_register.sh",
 					),
 				sandbox.toolCalls().join("\n"),
 			);
@@ -2233,7 +2233,7 @@ describe("CLI behavioural: modeler install", () => {
 				sandbox
 					.toolCalls()
 					.includes(
-						"/bin/bash /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_register.sh",
+						"/bin/bash -- /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_register.sh",
 					),
 				sandbox.toolCalls().join("\n"),
 			);
@@ -2441,14 +2441,14 @@ describe("CLI behavioural: modeler install", () => {
 				sandbox
 					.toolCalls()
 					.includes(
-						"/bin/bash /usr/bin/camunda-modeler-5.51.0-linux-x64/support/xdg_unregister.sh",
+						"/bin/bash -- /usr/bin/camunda-modeler-5.51.0-linux-x64/support/xdg_unregister.sh",
 					),
 			);
 			assert.ok(
 				sandbox
 					.toolCalls()
 					.includes(
-						"/bin/bash /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_register.sh",
+						"/bin/bash -- /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_register.sh",
 					),
 			);
 
@@ -2530,7 +2530,7 @@ describe("CLI behavioural: modeler install", () => {
 				sandbox
 					.toolCalls()
 					.includes(
-						"/bin/bash /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_unregister.sh",
+						"/bin/bash -- /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_unregister.sh",
 					),
 			);
 			// The release goes before the launcher, so a failed removal keeps
