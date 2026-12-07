@@ -16,7 +16,13 @@ describe("Node.js version guard", () => {
 	});
 
 	test("requires a Node.js that ships OpenSSL 3.5 (post-quantum TLS)", () => {
-		for (const version of ["22.18.0", "22.19.0", "23.11.0", "24.0.0", "24.4.1"]) {
+		for (const version of [
+			"22.18.0",
+			"22.19.0",
+			"23.11.0",
+			"24.0.0",
+			"24.4.1",
+		]) {
 			assert.notStrictEqual(
 				describeUnsupportedNode({ version, range: REQUIRED_NODE_RANGE }),
 				null,
