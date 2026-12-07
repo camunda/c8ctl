@@ -597,6 +597,45 @@ describe("@camunda8/cli/internal", () => {
 		});
 	});
 
+	test("callOperationRequest fills the tenant of by-ID union variants only", () => {
+		const options = { restAddress: cluster.baseUrl };
+		const byId = api.callOperationRequest(
+			{
+				operation: "suspendProcessDefinitions",
+				input: { processDefinitionId: PROCESS_ID },
+			},
+			"tenant-a",
+			options,
+		);
+		assert.deepStrictEqual(byId.body, {
+			processDefinitionId: PROCESS_ID,
+			tenantId: "tenant-a",
+		});
+		const explicit = api.callOperationRequest(
+			{
+				operation: "resumeProcessDefinitions",
+				input: { processDefinitionId: PROCESS_ID, tenantId: "tenant-b" },
+			},
+			"tenant-a",
+			options,
+		);
+		assert.deepStrictEqual(explicit.body, {
+			processDefinitionId: PROCESS_ID,
+			tenantId: "tenant-b",
+		});
+		const byKey = api.callOperationRequest(
+			{
+				operation: "suspendProcessDefinitions",
+				input: { processDefinitionKey: "2251799813685249" },
+			},
+			"tenant-a",
+			options,
+		);
+		assert.deepStrictEqual(byKey.body, {
+			processDefinitionKey: "2251799813685249",
+		});
+	});
+
 	test("every SDK operation is a cluster operation with a request preview", async () => {
 		const { operations } = await import(
 			"@camunda8/orchestration-cluster-api/operations"
@@ -653,6 +692,43 @@ describe("@camunda8/cli/internal", () => {
 			items.map((d) => d.version),
 			[1, 2, 3],
 		);
+	});
+
+	test("callPagedOperation pages offset-only searches by `from`", async () => {
+		const requested: unknown[] = [];
+		const client = {
+			getProcessDefinitionInstanceStatistics: async (input: {
+				page?: { from?: number; limit?: number };
+			}) => {
+				requested.push(input.page);
+				const from = input.page?.from ?? 0;
+				const size = Math.min(input.page?.limit ?? 100, 250 - from);
+				return {
+					items: Array.from({ length: size }, (_, i) => ({
+						processDefinitionId: `p-${from + i}`,
+					})),
+					page: { totalItems: 250, endCursor: null, startCursor: null },
+				};
+			},
+		};
+		// biome-ignore lint/plugin: test stub for CamundaClient with only the searched method
+		const target = { client } as unknown as InternalApi.Target;
+
+		const { items } = await api.callPagedOperation(
+			{
+				target,
+				operation: "getProcessDefinitionInstanceStatistics",
+				input: {},
+			},
+			{},
+		);
+
+		assert.strictEqual(items.length, 250);
+		assert.deepStrictEqual(requested, [
+			{ limit: 100 },
+			{ limit: 100, from: 100 },
+			{ limit: 100, from: 200 },
+		]);
 	});
 
 	test("callPagedOperation honours waitUpToMs on the first page only", async () => {

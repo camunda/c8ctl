@@ -353,9 +353,12 @@ export async function fetchAllPages<
 	pageSize = DEFAULT_PAGE_SIZE,
 	maxItems = DEFAULT_MAX_ITEMS,
 	signal?: AbortSignal,
+	options: { offset?: boolean } = {},
 ): Promise<T[]> {
 	const allItems: T[] = [];
 	let cursor: string | undefined;
+	// Offset-only searches (e.g. statistics) return no cursor: page by `from`.
+	let from: number | undefined;
 	const seenCursors = new Set<string>();
 	const consistencyOpts = { consistency: { waitUpToMs: 0 } };
 
@@ -365,6 +368,7 @@ export async function fetchAllPages<
 			page: {
 				limit: pageSize,
 				...(cursor ? { after: cursor } : {}),
+				...(from !== undefined ? { from } : {}),
 			},
 		};
 
@@ -385,9 +389,17 @@ export async function fetchAllPages<
 		const endCursor = result.page.endCursor;
 		const totalItems = Number(result.page.totalItems);
 
-		if (!endCursor || seenCursors.has(endCursor)) break;
 		if (allItems.length >= totalItems) break;
 		if (!result.items.length) break;
+		if (!endCursor) {
+			// No cursor: with `offset`, continue by `from` while the total says
+			// more items exist (offset-only searches, e.g. statistics).
+			if (!options.offset || cursor !== undefined) break;
+			if (!Number.isFinite(totalItems)) break;
+			from = allItems.length;
+			continue;
+		}
+		if (seenCursors.has(endCursor)) break;
 
 		seenCursors.add(endCursor);
 		cursor = endCursor;

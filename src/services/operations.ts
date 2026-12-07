@@ -42,6 +42,7 @@ export type OperationResult<Op extends ClusterOperation> = ClientCallResult<Op>;
 export type PagedOperation = {
 	[Op in ClusterOperation]: OperationResult<Op> extends {
 		items: readonly unknown[];
+		page: object;
 	}
 		? Op
 		: never;
@@ -78,7 +79,12 @@ export interface OperationRequestPreview {
 }
 
 interface OperationFacts {
-	tenantDefault?: "tenantId" | "tenantIds";
+	/**
+	 * `tenantIdById`: only the by-ID variants of a union body carry a tenant
+	 * (e.g. `suspendProcessDefinitions`); a by-key input names one
+	 * definition, whose key already fixes its tenant.
+	 */
+	tenantDefault?: "tenantId" | "tenantIds" | "tenantIdById";
 	eventuallyConsistent: boolean;
 }
 
@@ -91,7 +97,9 @@ const facts: ReadonlyMap<string, OperationFacts> = new Map(
 				? { tenantDefault: "tenantIds" as const }
 				: op.optionalTenantIdInBody
 					? { tenantDefault: "tenantId" as const }
-					: {}),
+					: op.optionalTenantIdInBodyVariants.length > 0
+						? { tenantDefault: "tenantIdById" as const }
+						: {}),
 		},
 	]),
 );
@@ -126,6 +134,14 @@ export function withTenantDefault(
 	const tenantDefault = facts.get(operation)?.tenantDefault;
 	if (!tenantDefault || !tenantId) return input;
 	const fields = isRecord(input) ? input : {};
+	if (tenantDefault === "tenantIdById") {
+		const byKey = Object.keys(fields).some(
+			(name) => name.endsWith("Key") && fields[name] !== undefined,
+		);
+		return byKey || (fields.tenantId !== undefined && fields.tenantId !== null)
+			? input
+			: { ...fields, tenantId };
+	}
 	if (tenantDefault === "tenantId") {
 		return fields.tenantId === undefined || fields.tenantId === null
 			? { ...fields, tenantId }
@@ -280,7 +296,9 @@ export async function callPagedOperation<Op extends PagedOperation>(
 					// The first page honours the caller's consistency wait; later
 					// pages follow a cursor, so they need no wait (like the SDK).
 					const pageOptions =
-						input.waitUpToMs !== undefined && !page.page?.after
+						input.waitUpToMs !== undefined &&
+						!page.page?.after &&
+						!page.page?.from
 							? { consistency: { waitUpToMs: input.waitUpToMs } }
 							: options;
 					const raw: unknown = Reflect.apply(client[input.operation], client, [
@@ -314,6 +332,8 @@ export async function callPagedOperation<Op extends PagedOperation>(
 				DEFAULT_PAGE_SIZE,
 				input.limit,
 				signal,
+				// Offset-only searches return no cursor; page them by `from`.
+				{ offset: true },
 			),
 		ctx,
 	);

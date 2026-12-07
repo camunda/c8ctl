@@ -194,6 +194,29 @@ describe("fetchAllPages", () => {
 		assert.strictEqual(items.length, 1);
 	});
 
+	test("pages by `from` when no endCursor and offset is enabled", async () => {
+		const froms: unknown[] = [];
+		const offsetSearch = async (
+			filter: Record<string, unknown> & { page?: Record<string, unknown> },
+			_opts: SearchConsistencyOpts,
+		): Promise<PagedResponse<{ id: number }>> => {
+			froms.push(filter.page?.from);
+			const from = Number(filter.page?.from ?? 0);
+			const size = Math.min(10, 25 - from);
+			return makePage(
+				Array.from({ length: size }, (_, i) => ({ id: from + i + 1 })),
+				{ totalItems: 25, endCursor: null },
+			);
+		};
+
+		const items = await fetchAllPages(offsetSearch, {}, 10, 1000, undefined, {
+			offset: true,
+		});
+
+		assert.strictEqual(items.length, 25);
+		assert.deepStrictEqual(froms, [undefined, 10, 20]);
+	});
+
 	test("stops when search returns empty items", async () => {
 		let callCount = 0;
 		const emptySearch = async (

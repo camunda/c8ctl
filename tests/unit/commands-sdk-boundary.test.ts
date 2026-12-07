@@ -81,12 +81,19 @@ export function findDirectSdkUse(
 			const callee = node.expression;
 			if (ts.isIdentifier(callee) && CLIENT_FACTORIES.has(callee.text)) {
 				report(node);
-			} else if (
-				ts.isPropertyAccessExpression(callee) &&
-				(SDK_OPERATIONS.has(callee.name.text) ||
-					CLIENT_FACTORIES.has(callee.name.text))
-			) {
-				report(node);
+			} else {
+				const name = ts.isPropertyAccessExpression(callee)
+					? callee.name.text
+					: ts.isElementAccessExpression(callee) &&
+							ts.isStringLiteralLike(callee.argumentExpression)
+						? callee.argumentExpression.text
+						: undefined;
+				if (
+					name !== undefined &&
+					(SDK_OPERATIONS.has(name) || CLIENT_FACTORIES.has(name))
+				) {
+					report(node);
+				}
 			}
 		}
 		ts.forEachChild(node, visit);
@@ -150,6 +157,22 @@ describe("architectural guard: commands reach the cluster through services", () 
 				"createClient(ctx.profile)",
 				"ctx.client.searchIncidents({})",
 				"client.getTopology()",
+			],
+		);
+	});
+
+	test("flags SDK calls through literal bracket access", () => {
+		const source = `
+			await ctx.client["searchIncidents"]({});
+			await client[\`getTopology\`]();
+			const sdk = sdk["createCamundaClient"]();
+		`;
+		assert.deepStrictEqual(
+			findDirectSdkUse("example.ts", source).map((v) => v.text),
+			[
+				'ctx.client["searchIncidents"]({})',
+				"client[`getTopology`]()",
+				'sdk["createCamundaClient"]()',
 			],
 		);
 	});
