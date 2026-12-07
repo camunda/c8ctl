@@ -151,6 +151,7 @@ export {
 	type ProfileInput,
 	type ProfileNameInput,
 	type ProfileSummary,
+	type ProfileUpdate,
 	type PublishMessageInput,
 	publishMessage,
 	type ResolveDeploymentInput,
@@ -200,6 +201,7 @@ export {
 	type TenantIdInput,
 	type UpdateClusterVariableInput,
 	type UpdateJobInput,
+	type UpdateProfileInput,
 	type UserAssignmentInput,
 	type UsernameInput,
 	type UserTaskFormInput,
@@ -209,4 +211,5 @@ export {
 	unassignUser,
 	updateClusterVariable,
 	updateJob,
+	updateProfile,
 } from "../services/index.ts";
