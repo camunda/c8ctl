@@ -117,7 +117,7 @@ const CLI = "src/index.ts";
 
 /**
  * Node 22.6+ supports --experimental-strip-types; older versions don't.
- * package.json requires >=22.18.0, but local dev may use older versions.
+ * package.json requires >=22.20.0, but local dev may use older versions.
  */
 const [major, minor] = process.versions.node.split(".").map(Number);
 const canStripTypes = major > 22 || (major === 22 && minor >= 6);

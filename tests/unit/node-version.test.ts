@@ -15,21 +15,44 @@ describe("Node.js version guard", () => {
 		);
 	});
 
+	test("requires a Node.js that ships OpenSSL 3.5 (post-quantum TLS)", () => {
+		for (const version of [
+			"22.18.0",
+			"22.19.0",
+			"23.11.0",
+			"24.0.0",
+			"24.4.1",
+		]) {
+			assert.notStrictEqual(
+				describeUnsupportedNode({ version, range: REQUIRED_NODE_RANGE }),
+				null,
+				`${version} lacks OpenSSL 3.5 and must be rejected`,
+			);
+		}
+		for (const version of ["22.20.0", "22.22.0", "24.5.0", "25.0.0"]) {
+			assert.strictEqual(
+				describeUnsupportedNode({ version, range: REQUIRED_NODE_RANGE }),
+				null,
+				`${version} ships OpenSSL 3.5 and must be accepted`,
+			);
+		}
+	});
+
 	test("accepts versions in range", () => {
 		assert.strictEqual(
-			describeUnsupportedNode({ version: "22.18.0", range: ">=22.18.0" }),
+			describeUnsupportedNode({ version: "22.20.0", range: ">=22.20.0" }),
 			null,
 		);
 	});
 
 	test("describes versions outside the range", () => {
 		const message = describeUnsupportedNode({
-			version: "22.17.1",
-			range: ">=22.18.0",
+			version: "22.19.0",
+			range: ">=22.20.0",
 		});
 		assert.match(
 			String(message),
-			/Node\.js 22\.17\.1 is not supported; c8ctl needs >=22\.18\.0/,
+			/Node\.js 22\.19\.0 is not supported; c8ctl needs >=22\.20\.0/,
 		);
 	});
 

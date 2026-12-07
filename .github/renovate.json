@@ -45,7 +45,7 @@
       "enabled": false
     },
     {
-      "description": "@types/node tracks the lowest supported Node (22, engines >=22.18.0), so code that needs a newer Node API fails typecheck instead of failing at runtime on Node 22. Raise together with the minimum supported Node.",
+      "description": "@types/node tracks the lowest supported Node (22, engines ^22.20.0 || >=24.5.0), so code that needs a newer Node API fails typecheck instead of failing at runtime on Node 22. Raise together with the minimum supported Node.",
       "matchPackageNames": ["@types/node"],
       "allowedVersions": "<23"
     },
