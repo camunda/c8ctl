@@ -244,6 +244,38 @@ describe("fetchAllPages", () => {
 		assert.deepStrictEqual(froms, [12, 22]);
 	});
 
+	test("drops the starting `from` once it switches to the returned cursor", async () => {
+		const pages: Record<string, unknown>[] = [];
+		const search = async (
+			filter: Record<string, unknown> & { page?: Record<string, unknown> },
+			_opts: SearchConsistencyOpts,
+		): Promise<PagedResponse<{ id: number }>> => {
+			pages.push({ ...filter.page });
+			return filter.page?.after === "c1"
+				? makePage([{ id: 13 }, { id: 14 }], {
+						totalItems: 14,
+						endCursor: "c2",
+					})
+				: makePage([{ id: 11 }, { id: 12 }], {
+						totalItems: 14,
+						endCursor: "c1",
+					});
+		};
+
+		const items = await fetchAllPages(search, {}, 2, 1000, undefined, {
+			start: { from: 10 },
+		});
+
+		assert.deepStrictEqual(
+			items.map((i) => i.id),
+			[11, 12, 13, 14],
+		);
+		assert.deepStrictEqual(pages, [
+			{ limit: 2, from: 10 },
+			{ limit: 2, after: "c1" },
+		]);
+	});
+
 	test("starts at the caller's `after` cursor", async () => {
 		const afters: unknown[] = [];
 		const search = async (

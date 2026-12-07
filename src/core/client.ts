@@ -398,8 +398,9 @@ export async function fetchAllPages<
 		const totalItems = Number(result.page.totalItems);
 
 		const offset = startFrom ?? 0;
-		if (cursor === undefined && offset + allItems.length >= totalItems) break;
-		if (cursor !== undefined && allItems.length >= totalItems) break;
+		// totalItems counts the whole result set, so count the items skipped by
+		// a starting offset too (also after switching to cursor paging).
+		if (offset + allItems.length >= totalItems) break;
 		if (!result.items.length) break;
 		if (!endCursor) {
 			// No cursor: with `offset`, continue by `from` while the total says
@@ -413,6 +414,8 @@ export async function fetchAllPages<
 
 		seenCursors.add(endCursor);
 		cursor = endCursor;
+		// The API pages by offset XOR cursor: never send both.
+		from = undefined;
 		// biome-ignore lint/correctness/noConstantCondition: intentional infinite loop with multiple break conditions
 	} while (true);
 
