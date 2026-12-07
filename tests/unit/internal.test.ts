@@ -805,6 +805,26 @@ describe("@camunda8/cli/internal", () => {
 		assert.strictEqual(called, false);
 	});
 
+	test("callPagedOperation accepts an undefined page.before", async () => {
+		const client = {
+			searchProcessDefinitions: async () => ({
+				items: [{ id: 1 }],
+				page: { totalItems: 1 },
+			}),
+		};
+		// biome-ignore lint/plugin: test stub for CamundaClient with only the searched method
+		const target = { client } as unknown as InternalApi.Target;
+		const result = await api.callPagedOperation(
+			{
+				target,
+				operation: "searchProcessDefinitions",
+				input: { page: { before: undefined } },
+			},
+			{},
+		);
+		assert.strictEqual(result.items.length, 1);
+	});
+
 	test("callPagedOperation honours waitUpToMs on the first page only", async () => {
 		const waits: unknown[] = [];
 		let pages = 0;

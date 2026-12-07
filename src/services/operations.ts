@@ -317,7 +317,8 @@ export async function callPagedOperation<Op extends PagedOperation>(
 	if (
 		isRecord(completed) &&
 		isRecord(completed.page) &&
-		"before" in completed.page
+		"before" in completed.page &&
+		completed.page.before !== undefined
 	) {
 		throw new C8ctlError(
 			"invalid-input",
