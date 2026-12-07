@@ -87,6 +87,7 @@ const CASES: ReadonlyArray<readonly string[]> = [
 	["publish", "message", "order-created", "--correlationKey", "k1"],
 	["correlate", "message", "order-created", "--correlationKey", "k1"],
 	["get", "topology"],
+	["list", "secrets"],
 	["list", "process-instances"],
 	["get", "process-instance", "2251799813685249"],
 	["cancel", "process-instance", "2251799813685249"],
@@ -143,6 +144,24 @@ const CASES: ReadonlyArray<readonly string[]> = [
 		"2251799813685249",
 		"--includeCalled",
 	],
+	["list", "cluster-variables"],
+	["search", "cluster-variables", "--name", "DB_*"],
+	["get", "cluster-variable", "MY_VAR"],
+	["get", "cluster-variable", "MY_VAR", "--tenantId", "acme"],
+	["create", "cluster-variable", "MY_VAR", "--value", '{"a":1}'],
+	[
+		"create",
+		"cluster-variable",
+		"MY_VAR",
+		"--value",
+		'{"a":1}',
+		"--tenantId",
+		"acme",
+	],
+	["update", "cluster-variable", "MY_VAR", "--value", '{"a":1}'],
+	["delete", "cluster-variable", "MY_VAR"],
+	["delete", "cluster-variable", "MY_VAR", "--tenantId", "acme"],
+	["search", "authorizations", "--own"],
 ];
 
 async function assertPreviewMatchesRequest(

@@ -9,6 +9,14 @@
  */
 
 import { clusterApiCommand } from "./commands/cluster-api.ts";
+import {
+	createClusterVariableCommand,
+	deleteClusterVariableCommand,
+	getClusterVariableCommand,
+	listClusterVariablesCommand,
+	searchClusterVariablesCommand,
+	updateClusterVariableCommand,
+} from "./commands/cluster-variables.ts";
 import { completionCommand } from "./commands/completion.ts";
 import { deployCommand } from "./commands/deploy.ts";
 import { getFormCommand } from "./commands/forms.ts";
@@ -118,6 +126,7 @@ import {
 	searchVariablesCommand,
 	searchWaitStatesCommand,
 } from "./commands/search.ts";
+import { listSecretsCommand } from "./commands/secrets.ts";
 import {
 	outputCommand,
 	useProfileCommand,
@@ -194,9 +203,20 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	["fail:job", failJobCommand],
 	["update:job", updateJobCommand],
 
+	// ── Cluster variables ──────────────────────────────────────────────
+	["list:cluster-variable", listClusterVariablesCommand],
+	["search:cluster-variable", searchClusterVariablesCommand],
+	["get:cluster-variable", getClusterVariableCommand],
+	["create:cluster-variable", createClusterVariableCommand],
+	["update:cluster-variable", updateClusterVariableCommand],
+	["delete:cluster-variable", deleteClusterVariableCommand],
+
 	// ── Messages ───────────────────────────────────────────────────────
 	["publish:message", publishMessageCommand],
 	["correlate:message", correlateMessageCommand],
+
+	// ── Secrets ────────────────────────────────────────────────────────
+	["list:secret", listSecretsCommand],
 
 	// ── Topology / forms ───────────────────────────────────────────────
 	["get:topology", getTopologyCommand],

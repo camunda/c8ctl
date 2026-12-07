@@ -316,9 +316,11 @@ export const deployCommand = defineCommand("deploy", "", async (ctx, flags) => {
 			if (!envIsEffectiveTarget) {
 				const skipDeployConfirm = readSkipDeployConfirm();
 				if (!skipDeployConfirm) {
+					// the resolved name: `modeler:<name>` of an imported Modeler
+					// connection resolves to the profile that took it over
 					const effectiveName =
 						activeProfile != null && activeConfig != null
-							? activeProfile
+							? activeConfig.name
 							: DEFAULT_PROFILE;
 					const defaultIndex = Math.max(
 						0,

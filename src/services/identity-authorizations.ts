@@ -57,6 +57,12 @@ export interface SearchAuthorizationsInput {
 	ownerType?: string;
 	resourceType?: string;
 	resourceId?: string;
+	/**
+	 * Only the authorizations of the authenticated user or client, including
+	 * those granted through a group, role or mapping rule. Needs no admin
+	 * permission (Camunda 8.10+).
+	 */
+	own?: boolean;
 	/** Maximum number of authorizations. Default: all. */
 	limit?: number;
 }
@@ -67,22 +73,38 @@ export function searchAuthorizationsRequest(input: SearchAuthorizationsInput) {
 	if (input.ownerType) filter.ownerType = input.ownerType;
 	if (input.resourceType) filter.resourceType = input.resourceType;
 	if (input.resourceId) filter.resourceIds = [input.resourceId];
-	return {
-		operation: "searchAuthorizations" as const,
-		body: searchBodyOf(filter),
-	};
+	const body = searchBodyOf(filter);
+	return input.own
+		? { operation: "searchOwnAuthorizations" as const, body }
+		: { operation: "searchAuthorizations" as const, body };
 }
 
+/**
+ * With `own`, `authorizationsEnabled` tells whether the cluster checks
+ * authorizations at all; when it is `false`, every request is allowed.
+ */
 export async function searchAuthorizations(
 	input: SearchAuthorizationsInput & ClusterInput,
 	ctx: C8ctlContext = {},
-): Promise<{ items: Authorization[] }> {
+): Promise<{ items: Authorization[]; authorizationsEnabled?: boolean }> {
 	const { client } = connect(input.target, ctx);
 	const { body } = searchAuthorizationsRequest(input);
+	let authorizationsEnabled: boolean | undefined;
 	const items = await callCluster(
 		(signal) =>
 			fetchAllPages(
-				(filter, options) => client.searchAuthorizations(filter, options),
+				(filter, options) => {
+					if (!input.own) return client.searchAuthorizations(filter, options);
+					// Return the SDK request itself, so an abort can cancel it.
+					const request = client.searchOwnAuthorizations(filter, options);
+					request.then(
+						(page) => {
+							authorizationsEnabled = page.authorizationsEnabled;
+						},
+						() => {},
+					);
+					return request;
+				},
 				body,
 				undefined,
 				input.limit,
@@ -90,7 +112,9 @@ export async function searchAuthorizations(
 			),
 		ctx,
 	);
-	return { items };
+	return authorizationsEnabled === undefined
+		? { items }
+		: { items, authorizationsEnabled };
 }
 
 export interface AuthorizationKeyInput {

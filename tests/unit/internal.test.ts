@@ -144,6 +144,51 @@ async function startFakeCluster(): Promise<FakeCluster> {
 				});
 				return;
 			}
+			if (
+				req.method === "POST" &&
+				url.split("?")[0].endsWith("/cluster-variables/search")
+			) {
+				send(200, {
+					items: [
+						{
+							name: "API_KEY",
+							scope: "GLOBAL",
+							tenantId: null,
+							kind: "SECRET_REFERENCE",
+							value: '{"key":"{{secrets.API_KEY}}"}',
+							metadata: { kind: "CREDENTIAL" },
+							isTruncated: false,
+						},
+					],
+					page: { totalItems: 1 },
+				});
+				return;
+			}
+			if (req.method === "PUT" && url.includes("/cluster-variables/")) {
+				send(200, {});
+				return;
+			}
+			if (
+				req.method === "POST" &&
+				url.endsWith("/authentication/me/authorizations/search")
+			) {
+				send(200, {
+					items: [
+						{
+							authorizationKey: "2251799813690200",
+							ownerId: "demo",
+							ownerType: "USER",
+							resourceType: "CLUSTER_VARIABLE",
+							resourceId: "*",
+							resourcePropertyName: null,
+							permissionTypes: ["READ", "UPDATE"],
+						},
+					],
+					authorizationsEnabled: true,
+					page: { totalItems: 1 },
+				});
+				return;
+			}
 			if (req.method === "POST" && url.endsWith("/deployments")) {
 				if (nextProblem) {
 					const problem = nextProblem;
@@ -362,6 +407,7 @@ describe("@camunda8/cli/internal", () => {
 			"correlateMessage",
 			"createAuthorization",
 			"createClusterClient",
+			"createClusterVariable",
 			"createGroup",
 			"createHubServiceClient",
 			"createMappingRule",
@@ -370,6 +416,7 @@ describe("@camunda8/cli/internal", () => {
 			"createTenant",
 			"createUser",
 			"deleteAuthorization",
+			"deleteClusterVariable",
 			"deleteGroup",
 			"deleteMappingRule",
 			"deleteRole",
@@ -379,6 +426,7 @@ describe("@camunda8/cli/internal", () => {
 			"evaluateExpression",
 			"failJob",
 			"getAuthorization",
+			"getClusterVariable",
 			"getGroup",
 			"getIncident",
 			"getMappingRule",
@@ -396,6 +444,7 @@ describe("@camunda8/cli/internal", () => {
 			"isClusterOperation",
 			"isHubOperation",
 			"listAuthorizations",
+			"listClusterVariables",
 			"listGroups",
 			"listIncidents",
 			"listJobs",
@@ -404,6 +453,7 @@ describe("@camunda8/cli/internal", () => {
 			"listProcessInstances",
 			"listProfiles",
 			"listRoles",
+			"listSecrets",
 			"listTenants",
 			"listUserTasks",
 			"listUsers",
@@ -417,6 +467,7 @@ describe("@camunda8/cli/internal", () => {
 			"resolveIncident",
 			"resumeProcessInstance",
 			"searchAuthorizations",
+			"searchClusterVariables",
 			"searchElementInstances",
 			"searchGroups",
 			"searchIncidents",
@@ -437,7 +488,9 @@ describe("@camunda8/cli/internal", () => {
 			"unassignMappingRule",
 			"unassignRole",
 			"unassignUser",
+			"updateClusterVariable",
 			"updateJob",
+			"updateProfile",
 		]);
 	});
 
@@ -905,6 +958,7 @@ describe("@camunda8/cli/internal", () => {
 				authStrategy: "BASIC",
 				tenantId: "tenant-a",
 				username: "demo",
+				hasPassword: true,
 			},
 			{
 				name: "oauth",
@@ -915,6 +969,7 @@ describe("@camunda8/cli/internal", () => {
 				clientId: "client",
 				oAuthUrl: "https://login.example/oauth/token",
 				audience: "zeebe",
+				hasClientSecret: true,
 			},
 			{
 				name: "modeler:Local",
@@ -923,6 +978,7 @@ describe("@camunda8/cli/internal", () => {
 				baseUrl: cluster.baseUrl,
 				authStrategy: "BASIC",
 				username: "modeler-user",
+				hasPassword: true,
 			},
 			{
 				name: "modeler:SaaS",
@@ -932,6 +988,7 @@ describe("@camunda8/cli/internal", () => {
 				authStrategy: "OAUTH",
 				clientId: "cloud-client",
 				oAuthUrl: "https://login.cloud.camunda.io/oauth/token",
+				hasClientSecret: true,
 			},
 		]);
 		const serialized = JSON.stringify(result);
@@ -1025,7 +1082,7 @@ describe("@camunda8/cli/internal", () => {
 		assert.ok(!existsSync(missingDir), "a read created the data dir");
 	});
 
-	test("addProfile saves a profile and replaces one only when asked", async () => {
+	test("addProfile saves a profile with a new id and replaces one only when asked, keeping its id", async () => {
 		const dataDir = join(
 			mkdtempSync(join(tmpdir(), "c8ctl-internal-data-")),
 			"new",
@@ -1038,6 +1095,9 @@ describe("@camunda8/cli/internal", () => {
 		};
 
 		const added = await api.addProfile({ profile }, { dataDir });
+		const [{ id }] = JSON.parse(
+			readFileSync(join(dataDir, "profiles.json"), "utf-8"),
+		).profiles;
 		const exists = api.addProfile({ profile }, { dataDir });
 		await assert.rejects(exists, (error: unknown) => {
 			assert.ok(api.isC8ctlError(error));
@@ -1054,11 +1114,17 @@ describe("@camunda8/cli/internal", () => {
 		);
 
 		assert.deepStrictEqual(added, { name: "added" });
+		assert.match(id, /^[0-9a-f-]{36}$/);
 		assert.deepStrictEqual(
 			JSON.parse(readFileSync(join(dataDir, "profiles.json"), "utf-8")),
 			{
 				profiles: [
-					{ name: "added", baseUrl: "http://other/v2", defaultTenantId: "t" },
+					{
+						name: "added",
+						baseUrl: "http://other/v2",
+						defaultTenantId: "t",
+						id,
+					},
 				],
 			},
 		);
@@ -1099,6 +1165,211 @@ describe("@camunda8/cli/internal", () => {
 		assert.ok(!existsSync(join(dataDir, "profiles.json")));
 	});
 
+	test("a host stores its fields with a profile, and replacing keeps the id", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-internal-data-"));
+		const fields = {
+			id: "8f14e45f-ceea-467a-9575-0d3c6c4a1b2e",
+			targetType: "selfHosted" as const,
+			operateUrl: "http://localhost:8080/operate",
+			tasklistUrl: "http://localhost:8080/tasklist",
+		};
+
+		await api.addProfile(
+			{ profile: { name: "dev", baseUrl: cluster.baseUrl, ...fields } },
+			{ dataDir },
+		);
+		await api.addProfile(
+			{
+				profile: { name: "dev", baseUrl: cluster.baseUrl, username: "demo" },
+				replace: true,
+			},
+			{ dataDir },
+		);
+
+		assert.deepStrictEqual(await api.getProfile({ name: "dev" }, { dataDir }), {
+			name: "dev",
+			ref: "dev",
+			source: "c8ctl",
+			baseUrl: cluster.baseUrl,
+			id: fields.id,
+			authStrategy: "NONE",
+			username: "demo",
+		});
+	});
+
+	test("updateProfile changes the given fields and keeps the secrets", async () => {
+		const dirs = createProfileDirs(cluster.baseUrl);
+		const read = () =>
+			JSON.parse(readFileSync(join(dirs.dataDir, "profiles.json"), "utf-8"))
+				.profiles;
+		const [, oauth] = read();
+
+		const updated = await api.updateProfile(
+			{
+				name: "basic",
+				profile: {
+					name: "renamed",
+					baseUrl: "http://other/v2",
+					operateUrl: "http://other/operate",
+					tenantId: null,
+				},
+			},
+			dirs,
+		);
+
+		assert.deepStrictEqual(updated, { name: "renamed" });
+		assert.deepStrictEqual(read(), [
+			{
+				name: "renamed",
+				baseUrl: "http://other/v2",
+				username: "demo",
+				password: "secret-password",
+				headers: { "X-Api-Key": "secret-header-value" },
+				operateUrl: "http://other/operate",
+			},
+			oauth,
+		]);
+	});
+
+	test("updateProfile rejects what it cannot change", async () => {
+		const dirs = createProfileDirs(cluster.baseUrl);
+		await api.addProfile(
+			{ profile: { name: "taken", baseUrl: "http://x/v2", id: "id-1" } },
+			dirs,
+		);
+		const before = readFileSync(join(dirs.dataDir, "profiles.json"), "utf-8");
+		const codeAndField = (promise: Promise<unknown>) =>
+			promise.then(
+				() => assert.fail("expected the service to fail"),
+				(error: unknown) => {
+					assert.ok(api.isC8ctlError(error), String(error));
+					return [error.code, error.field];
+				},
+			);
+		// JSON.parse: some updates are invalid on purpose, as a JavaScript
+		// host could send them.
+		const update = (name: string, profile: Record<string, unknown>) =>
+			codeAndField(
+				api.updateProfile(
+					{ name, profile: JSON.parse(JSON.stringify(profile)) },
+					dirs,
+				),
+			);
+
+		const results = [
+			await update("nope", { baseUrl: "http://x/v2" }),
+			await update("modeler:Local", { baseUrl: "http://x/v2" }),
+			await update("basic", { name: "oauth" }),
+			await update("taken", { id: "other" }),
+			await update("basic", { baseUrl: null }),
+			await update("basic", { targetType: "cloud" }),
+		];
+
+		assert.deepStrictEqual(results, [
+			["profile-not-found", "name"],
+			["invalid-input", "name"],
+			["profile-exists", "profile.name"],
+			["invalid-input", "profile.id"],
+			["invalid-input", "profile.baseUrl"],
+			["invalid-input", "profile.targetType"],
+		]);
+		assert.strictEqual(
+			readFileSync(join(dirs.dataDir, "profiles.json"), "utf-8"),
+			before,
+		);
+	});
+
+	test("a profile without an id gets one, and then takes over the Modeler connection", async () => {
+		const dirs = createProfileDirs(cluster.baseUrl);
+
+		await api.updateProfile(
+			{ name: "basic", profile: { id: "connection-basic" } },
+			dirs,
+		);
+
+		assert.deepStrictEqual(
+			(await api.listProfiles({}, dirs)).items.map((item) => item.ref),
+			["basic", "oauth", "modeler:connection-cloud"],
+		);
+	});
+
+	test("a Modeler connection that a profile took over resolves to the profile", async () => {
+		const dirs = createProfileDirs(cluster.baseUrl);
+		await api.updateProfile(
+			{ name: "basic", profile: { id: "connection-basic" } },
+			dirs,
+		);
+		const requestsBefore = cluster.requests.length;
+
+		const summary = await api.getProfile({ name: "modeler:Local" }, dirs);
+		await api.getTopology(
+			{ target: { profile: "modeler:connection-basic" } },
+			dirs,
+		);
+
+		assert.strictEqual(summary.ref, "basic");
+		assert.strictEqual(
+			cluster.requests.slice(requestsBefore)[0].headers.authorization,
+			`Basic ${Buffer.from("demo:secret-password").toString("base64")}`,
+		);
+	});
+
+	test("once the Modeler imported its connections, the old copy is not offered", async () => {
+		const dirs = createProfileDirs(cluster.baseUrl);
+		const settingsPath = join(dirs.modelerDir, "settings.json");
+		const settings = JSON.parse(readFileSync(settingsPath, "utf-8"));
+		settings["connectionManagerPlugin.c8connectionsImported"] = true;
+		writeFileSync(settingsPath, JSON.stringify(settings));
+		await api.updateProfile(
+			{ name: "basic", profile: { id: "connection-basic" } },
+			dirs,
+		);
+
+		const refs = (await api.listProfiles({}, dirs)).items.map((i) => i.ref);
+		const takenOver = await api.getProfile({ name: "modeler:Local" }, dirs);
+		const deleted = api.getProfile({ name: "modeler:connection-cloud" }, dirs);
+
+		assert.deepStrictEqual(refs, ["basic", "oauth"]);
+		assert.strictEqual(takenOver.ref, "basic");
+		await assert.rejects(deleted, (error: unknown) => {
+			assert.ok(api.isC8ctlError(error));
+			assert.strictEqual(error.code, "profile-not-found");
+			return true;
+		});
+	});
+
+	test("updateProfile rejects an update that is not an object", async () => {
+		const dirs = createProfileDirs(cluster.baseUrl);
+
+		await assert.rejects(
+			api.updateProfile({ name: "basic", profile: JSON.parse("null") }, dirs),
+			(error: unknown) => {
+				assert.ok(api.isC8ctlError(error));
+				assert.strictEqual(error.code, "invalid-input");
+				assert.strictEqual(error.field, "profile");
+				return true;
+			},
+		);
+	});
+
+	test("updateProfile keeps fields this version does not know", async () => {
+		const dirs = createProfileDirs(cluster.baseUrl);
+		const path = join(dirs.dataDir, "profiles.json");
+		const file = JSON.parse(readFileSync(path, "utf-8"));
+		file.profiles[0].futureField = "kept";
+		writeFileSync(path, JSON.stringify(file));
+
+		await api.updateProfile(
+			{ name: "basic", profile: { name: "renamed", tenantId: null } },
+			dirs,
+		);
+
+		const [stored] = JSON.parse(readFileSync(path, "utf-8")).profiles;
+		assert.strictEqual(stored.name, "renamed");
+		assert.strictEqual(stored.futureField, "kept");
+		assert.strictEqual(stored.defaultTenantId, undefined);
+	});
+
 	test("removeProfile removes c8ctl profiles only", async () => {
 		const dirs = createProfileDirs(cluster.baseUrl);
 		const codeOf = (promise: Promise<unknown>) =>
@@ -1137,6 +1408,10 @@ describe("@camunda8/cli/internal", () => {
 				{ profile: { name: "new", baseUrl: "http://localhost:8080/v2" } },
 				{ ...dirs, signal },
 			),
+			api.updateProfile(
+				{ name: "basic", profile: { baseUrl: "http://x/v2" } },
+				{ ...dirs, signal },
+			),
 			api.removeProfile({ name: "basic" }, { ...dirs, signal }),
 		]);
 
@@ -1147,7 +1422,7 @@ describe("@camunda8/cli/internal", () => {
 					? result.reason.code
 					: result.status,
 			),
-			["cancelled", "cancelled"],
+			["cancelled", "cancelled", "cancelled"],
 		);
 		assert.deepStrictEqual((await api.listProfiles({}, dirs)).items, before);
 	});
@@ -1301,6 +1576,55 @@ describe("@camunda8/cli/internal", () => {
 					undefined,
 				],
 			],
+		);
+	});
+
+	test("cluster variables and own authorizations serve a credential manager", async () => {
+		const dataDir = createDataDir(cluster.baseUrl);
+		const target = { profile: "embedded" };
+		const requestsBefore = cluster.requests.length;
+
+		const { items } = await api.searchClusterVariables(
+			{ target, metadata: { kind: "CREDENTIAL" } },
+			{ dataDir },
+		);
+		await api.updateClusterVariable(
+			{ target, name: "API_KEY", tenant: "acme", value: { key: "x" } },
+			{ dataDir },
+		);
+		const own = await api.searchAuthorizations(
+			{ target, own: true, resourceType: "CLUSTER_VARIABLE" },
+			{ dataDir },
+		);
+
+		assert.deepStrictEqual(
+			items.map((v) => v.name),
+			["API_KEY"],
+		);
+		const [search, update] = cluster.requests.slice(requestsBefore);
+		assert.deepStrictEqual(JSON.parse(search.body).filter, {
+			metadata: { kind: { $eq: "CREDENTIAL" } },
+		});
+		assert.ok(update.url.endsWith("/cluster-variables/tenants/acme/API_KEY"));
+		assert.strictEqual(own.authorizationsEnabled, true);
+		assert.deepStrictEqual(own.items[0]?.permissionTypes, ["READ", "UPDATE"]);
+
+		await assert.rejects(
+			api.createClusterVariable(
+				{
+					target,
+					name: "API_KEY",
+					value: {},
+					metadata: JSON.parse('{"k":[]}'),
+				},
+				{ dataDir },
+			),
+			(error: unknown) => {
+				assert.ok(api.isC8ctlError(error));
+				assert.strictEqual(error.code, "invalid-input");
+				assert.strictEqual(error.field, "metadata");
+				return true;
+			},
 		);
 	});
 
@@ -1459,6 +1783,37 @@ describe("@camunda8/cli/internal", () => {
 
 		// then
 		await assert.rejects(form, (error: unknown) => {
+			assert.ok(api.isC8ctlError(error));
+			assert.strictEqual(error.code, "cancelled");
+			return true;
+		});
+		assert.ok(cancelled, "the SDK request was not cancelled");
+	});
+
+	test("own authorization searches cancel the request when the host aborts", async () => {
+		// given
+		const controller = new AbortController();
+		let cancelled = false;
+		const client = {
+			searchOwnAuthorizations: () =>
+				Object.assign(new Promise(() => {}), {
+					cancel: () => {
+						cancelled = true;
+					},
+				}),
+		};
+		// biome-ignore lint/plugin: test stub for CamundaClient with only the searched method
+		const target = { client } as unknown as InternalApi.Target;
+
+		// when
+		const search = api.searchAuthorizations(
+			{ target, own: true },
+			{ signal: controller.signal },
+		);
+		controller.abort();
+
+		// then
+		await assert.rejects(search, (error: unknown) => {
 			assert.ok(api.isC8ctlError(error));
 			assert.strictEqual(error.code, "cancelled");
 			return true;
