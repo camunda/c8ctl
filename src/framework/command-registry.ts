@@ -231,6 +231,7 @@ export const RESOURCE_ALIASES: Record<string, string> = {
 	"element-instances": "element-instance",
 	"message-subscriptions": "message-subscription",
 	"cluster-variables": "cluster-variable",
+	secrets: "secret",
 };
 
 // ─── Environment Variables ───────────────────────────────────────────────────
@@ -1184,6 +1185,10 @@ export const COMMAND_REGISTRY = {
 				command: "c8ctl list cluster-variables",
 				description: "List cluster variables",
 			},
+			{
+				command: "c8ctl list secrets",
+				description: "List secret references (names only; Camunda 8.10+)",
+			},
 		],
 		resources: [
 			"pi",
@@ -1200,6 +1205,7 @@ export const COMMAND_REGISTRY = {
 			"auth",
 			"mapping-rules",
 			"cluster-variables",
+			"secrets",
 		],
 		// Verb-level `flags` holds only genuinely shared flags. Per-resource
 		// flags live exclusively in `resourceFlags` so unknown-flag detection

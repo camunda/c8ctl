@@ -35,6 +35,13 @@ When a new SDK limitation is discovered during development, add it here followin
   - **Impact:** Running either command against an 8.8/8.9 cluster surfaces the gateway's 404 as a normal command error (no special-casing needed — the framework's error path already renders it clearly). The live CLI integration tests for these commands (`tests/integration/process-instances.test.ts`) are skipped on `CAMUNDA_VERSION` 8.8/8.9 via `suspendResumeSkip`, mirroring the existing `businessIdSkip` pattern in the same file.
   - **Remediation:** None needed — this is a platform version floor, not an SDK defect. Revisit only if a future SDK release needs adjusting for a change in the endpoint's shape.
 
+- [ ] **Secrets list endpoint not available before Camunda 8.10**
+  - **SDK:** `@camunda8/orchestration-cluster-api` - current version **11.0.0-alpha.26**
+  - **Behavior:** The SDK client exposes `listSecrets()` (`POST /secrets/list`) for every server version, but the endpoint only exists starting with 8.10 (`x-added-in-version: "8.10"` in the `stable/8.10` spec of camunda/camunda).
+  - **Affected:** `c8ctl list secrets`.
+  - **Impact:** Against an 8.8/8.9 cluster, the gateway's 404 is a normal command error (`not-found`). `tests/integration/secrets.test.ts` skips on `CAMUNDA_VERSION` 8.8/8.9 via `secretsSkip`.
+  - **Remediation:** None needed — this is a platform version floor, not an SDK defect.
+
 - [ ] **Process definition suspend/resume endpoints not available before Camunda 8.11**
   - **SDK:** `@camunda8/orchestration-cluster-api` - current version **11.0.0-alpha.25**. The SDK moved from 10.x to this pre-release major (first at 11.0.0-alpha.6) to get `suspendProcessDefinitions()`/`resumeProcessDefinitions()`; no 10.x release has them.
   - **Behavior:** The SDK client exposes `suspendProcessDefinitions()`/`resumeProcessDefinitions()` (`POST /process-definitions/suspension` and `/resumption`) and the types compile against every supported server version, but the REST API gateway on Camunda 8.8, 8.9 and 8.10 returns `404 Not Found` because the endpoints only exist starting with 8.11.
