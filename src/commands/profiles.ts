@@ -12,6 +12,7 @@ import {
 	envVarsToProfile,
 	getLogger,
 	hasCamundaEnvVars,
+	isActiveProfile,
 	MODELER_PREFIX,
 	type Profile,
 	parseEnvFile,
@@ -225,9 +226,10 @@ async function removeProfile(name: string): Promise<void> {
 		});
 	}
 
+	const active = isActiveProfile(name);
 	await removeProfileService({ name }, {});
 	// The session must not point at a profile that no longer exists.
-	if (c8ctl.activeProfile === name) {
+	if (active) {
 		clearActiveProfile();
 	}
 	logger.success(`Profile '${name}' removed`);
