@@ -231,3 +231,21 @@ export function safeRegularFileInside(path: string, root: string): string {
 	}
 	return resolved;
 }
+
+/**
+ * A regular file inside `dir`, where both `dir` and the file's resolved
+ * location must stay inside `root`: a directory that is a symlink out of
+ * `root` is refused, so nothing outside it is run or chmod-ed as root.
+ */
+export function safeReleaseFileInside({
+	path,
+	dir,
+	root,
+}: {
+	path: string;
+	dir: string;
+	root: string;
+}): string {
+	const file = safeRegularFileInside(path, safePathInside(dir, root));
+	return safePathInside(file, root);
+}

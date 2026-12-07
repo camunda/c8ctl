@@ -36,6 +36,7 @@ import {
 	renderDownloadProgress,
 	safePathInside,
 	safeRegularFileInside,
+	safeReleaseFileInside,
 } from "./helpers.ts";
 
 /**
@@ -1087,11 +1088,11 @@ function unregisterWithDesktop({
  * the install root is refused, so nothing outside it is run or chmod-ed as root.
  */
 function linuxReleaseFile(path: string, installDir: string): string {
-	const file = safeRegularFileInside(
+	return safeReleaseFileInside({
 		path,
-		safePathInside(installDir, LINUX_INSTALL_ROOT),
-	);
-	return safePathInside(file, LINUX_INSTALL_ROOT);
+		dir: installDir,
+		root: LINUX_INSTALL_ROOT,
+	});
 }
 
 /** The launcher symlink, validated as a path inside the install root. */

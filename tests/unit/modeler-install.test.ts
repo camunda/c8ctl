@@ -30,6 +30,7 @@ import {
 	renderDownloadProgress,
 	safePathInside,
 	safeRegularFileInside,
+	safeReleaseFileInside,
 } from "../../default-plugins/modeler/helpers.ts";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
 import { pollUntilValue } from "../utils/polling.ts";
@@ -739,6 +740,31 @@ describe("Modeler installer path validation", () => {
 				/does not exist/,
 			);
 			assert.throws(() => safeRegularFileInside(release, root), /regular file/);
+
+			// A release directory that is itself a symlink out of the root:
+			// its regular files (chrome-sandbox, xdg scripts) are refused
+			const linkedRelease = join(root, "camunda-modeler-5.54.0-linux-x64");
+			symlinkSync(outside, linkedRelease);
+			writeFileSync(join(outside, "xdg-mime.sh"), "");
+			for (const name of ["chrome-sandbox", "xdg-mime.sh"]) {
+				assert.throws(
+					() =>
+						safeReleaseFileInside({
+							path: join(linkedRelease, name),
+							dir: linkedRelease,
+							root,
+						}),
+					/outside/,
+				);
+			}
+			assert.strictEqual(
+				safeReleaseFileInside({
+					path: join(release, "chrome-sandbox"),
+					dir: release,
+					root,
+				}),
+				join(release, "chrome-sandbox"),
+			);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 			rmSync(outside, { recursive: true, force: true });
