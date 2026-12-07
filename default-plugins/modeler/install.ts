@@ -19,16 +19,24 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isRecord, type Logger } from "../../src/core/index.ts";
 import {
+	assertModelerArchiveName,
+	assertModelerLinuxReleaseName,
+	assertModelerVersion,
 	isNewerModelerVersion,
 	latestStableModelerVersion,
 	MODELER_RELEASE_URL,
+	modelerLinuxArchiveName,
+	modelerLinuxReleaseName,
 	modelerMacArchiveName,
 	renderDownloadProgress,
+	safePathInside,
+	safeRegularFileInside,
+	safeReleaseFileInside,
 } from "./helpers.ts";
 
 /**
@@ -319,8 +327,22 @@ function formatExitCode(status: number | null): string {
 		: String(status);
 }
 
+/** Every command the installer runs; no outside value can choose it. */
+type InstallerCommand =
+	| "ditto"
+	| "codesign"
+	| "brew"
+	| "winget"
+	| "powershell"
+	| "/bin/bash"
+	| "sudo"
+	| RootCommand;
+
+/** Commands run as root on Linux. */
+type RootCommand = "true" | "rm" | "tar" | "chmod" | "ln" | "mv";
+
 function runCommand(
-	command: string,
+	command: InstallerCommand,
 	args: string[],
 	{
 		failureMessage,
@@ -642,8 +664,10 @@ async function downloadLatestRelease({
 	quiet: boolean;
 	signal: AbortSignal;
 }): Promise<{ version: string; archivePath: string }> {
-	const version = latestStableModelerVersion(await fetchReleaseIndex(signal));
-	const name = archiveName(version);
+	const version = assertModelerVersion(
+		latestStableModelerVersion(await fetchReleaseIndex(signal)),
+	);
+	const name = assertModelerArchiveName(archiveName(version));
 	const archivePath = join(dir, name);
 	reportProgress(
 		{ logger, quiet },
@@ -676,7 +700,9 @@ async function downloadReleaseVersion({
 	quiet: boolean;
 	signal: AbortSignal;
 }): Promise<{ version: string; archivePath: string }> {
-	const name = archiveName(version);
+	const name = assertModelerArchiveName(
+		archiveName(assertModelerVersion(version)),
+	);
 	const archivePath = join(dir, name);
 	reportProgress(
 		{ logger, quiet },
@@ -967,15 +993,17 @@ function findOnPath(command: string): string | undefined {
 
 /** Runs `args` as root: directly when c8ctl runs as root, otherwise with sudo. */
 function runAsRoot(
-	args: string[],
+	[command, ...args]: [RootCommand, ...string[]],
 	failureMessage: string,
 	quiet: boolean,
 	includeManualDownload = true,
 ): void {
-	const [command, ...rest] =
-		process.getuid?.() === 0 ? args : ["sudo", ...args];
 	try {
-		runCommand(command, rest, { failureMessage, quiet });
+		if (process.getuid?.() === 0) {
+			runCommand(command, args, { failureMessage, quiet });
+		} else {
+			runCommand("sudo", [command, ...args], { failureMessage, quiet });
+		}
 	} catch (error) {
 		const message = errorMessage(error);
 		throw includeManualDownload
@@ -995,6 +1023,7 @@ function registerWithDesktop({
 	quiet: boolean;
 }): void {
 	const script = join(installDir, "support", "xdg_register.sh");
+	const safeScript = (): string => linuxReleaseFile(script, installDir);
 	// The script reports success even when the xdg-utils it calls are missing.
 	if (!findOnPath("xdg-mime")) {
 		logger.warn(
@@ -1004,7 +1033,7 @@ function registerWithDesktop({
 	}
 	// Keep the interpreter fixed; the script path is versioned release data.
 	try {
-		runCommand("/bin/bash", [script], {
+		runCommand("/bin/bash", ["--", safeScript()], {
 			failureMessage: `Could not register Camunda Modeler for .bpmn, .dmn, .form, and .rpa files. Run ${script} to retry.`,
 			quiet,
 			stdin: "ignore",
@@ -1024,6 +1053,7 @@ function unregisterWithDesktop({
 	quiet: boolean;
 }): void {
 	const script = join(installDir, "support", "xdg_unregister.sh");
+	const safeScript = (): string => linuxReleaseFile(script, installDir);
 	if (!existsSync(script)) {
 		logger.warn(
 			`Could not unregister Camunda Modeler file types because ${script} is missing.`,
@@ -1042,7 +1072,7 @@ function unregisterWithDesktop({
 		return;
 	}
 	try {
-		runCommand("/bin/bash", [script], {
+		runCommand("/bin/bash", ["--", safeScript()], {
 			failureMessage: `Could not unregister Camunda Modeler file types using ${script}`,
 			quiet,
 			stdin: "ignore",
@@ -1050,6 +1080,64 @@ function unregisterWithDesktop({
 	} catch (error) {
 		logger.warn(`${errorMessage(error)} File registrations may remain.`);
 	}
+}
+
+/**
+ * A regular file inside a release directory, whose resolved location must also
+ * stay inside the install root: a release directory that is a symlink out of
+ * the install root is refused, so nothing outside it is run or chmod-ed as root.
+ */
+function linuxReleaseFile(path: string, installDir: string): string {
+	return safeReleaseFileInside({
+		path,
+		dir: installDir,
+		root: LINUX_INSTALL_ROOT,
+	});
+}
+
+/** The launcher symlink, validated as a path inside the install root. */
+function linuxLauncherPath(name: string = LINUX_EXECUTABLE): string {
+	return safePathInside(join(LINUX_INSTALL_ROOT, name), LINUX_INSTALL_ROOT);
+}
+
+/** The launcher's relative link target for a validated release directory. */
+function linuxLauncherTarget(releaseName: string): string {
+	return join(assertModelerLinuxReleaseName(releaseName), LINUX_EXECUTABLE);
+}
+
+/** Extract a validated archive into the install root as root. */
+function extractLinuxArchive(archivePath: string, quiet: boolean): void {
+	runAsRoot(
+		[
+			"tar",
+			"--no-same-owner",
+			"-xzf",
+			archivePath,
+			"-C",
+			safePathInside(LINUX_INSTALL_ROOT, "/"),
+		],
+		"Could not extract Camunda Modeler",
+		quiet,
+	);
+}
+
+/** Set the setuid bit on chrome-sandbox, only if it is a regular file inside the release. */
+function setUpLinuxSandbox(installDir: string, quiet: boolean): void {
+	const releaseDir = safePathInside(installDir, LINUX_INSTALL_ROOT);
+	assertModelerLinuxReleaseName(basename(releaseDir));
+	let sandbox: string;
+	try {
+		sandbox = linuxReleaseFile(join(releaseDir, "chrome-sandbox"), releaseDir);
+	} catch (error) {
+		throw manualDownloadError(
+			`Could not set up the Camunda Modeler sandbox: ${errorMessage(error)}`,
+		);
+	}
+	runAsRoot(
+		["chmod", "--", "4755", sandbox],
+		"Could not set up the Camunda Modeler sandbox",
+		quiet,
+	);
 }
 
 async function installOnLinux({
@@ -1114,32 +1202,32 @@ async function installOnLinux({
 		const { version, archivePath } = await downloadLatestRelease({
 			dir: tempDir,
 			platform: "Linux",
-			archiveName: (version) => `camunda-modeler-${version}-linux-x64.tar.gz`,
+			archiveName: modelerLinuxArchiveName,
 			logger,
 			quiet,
 			signal: controller.signal,
 		});
-		const releaseDir = `camunda-modeler-${version}-linux-x64`;
-		const installDir = join(LINUX_INSTALL_ROOT, releaseDir);
-		const launcher = join(LINUX_INSTALL_ROOT, LINUX_EXECUTABLE);
+		const releaseDir = modelerLinuxReleaseName(version);
+		const installDir = safePathInside(
+			join(LINUX_INSTALL_ROOT, releaseDir),
+			LINUX_INSTALL_ROOT,
+		);
+		const launcher = linuxLauncherPath();
+		const archive = safeRegularFileInside(archivePath, tempDir);
 		reportProgress(
 			{ logger, quiet },
 			`Installing Camunda Modeler to ${installDir}...`,
 		);
 		// Remove stale links before extraction and recreate the launcher last.
-		runAsRoot(["rm", "-f", launcher], `Could not remove ${launcher}`, quiet);
 		runAsRoot(
-			["tar", "--no-same-owner", "-xzf", archivePath, "-C", LINUX_INSTALL_ROOT],
-			"Could not extract Camunda Modeler",
+			["rm", "-f", "--", launcher],
+			`Could not remove ${launcher}`,
 			quiet,
 		);
+		extractLinuxArchive(archive, quiet);
+		setUpLinuxSandbox(installDir, quiet);
 		runAsRoot(
-			["chmod", "4755", join(installDir, "chrome-sandbox")],
-			"Could not set up the Camunda Modeler sandbox",
-			quiet,
-		);
-		runAsRoot(
-			["ln", "-sfn", join(releaseDir, LINUX_EXECUTABLE), launcher],
+			["ln", "-sfn", "--", linuxLauncherTarget(releaseDir), launcher],
 			`Could not link ${launcher}`,
 			quiet,
 		);
@@ -1721,7 +1809,7 @@ function pathExists(path: string): boolean {
 }
 
 function findManagedLinuxModeler(): LinuxModelerInstallation | undefined {
-	const launcher = join(LINUX_INSTALL_ROOT, LINUX_EXECUTABLE);
+	const launcher = linuxLauncherPath();
 	// readlinkSync throws for a missing launcher or a non-symlink — both
 	// mean "not a managed installation".
 	let target: string;
@@ -1735,9 +1823,9 @@ function findManagedLinuxModeler(): LinuxModelerInstallation | undefined {
 			target,
 		)?.[1];
 	if (!version) return undefined;
-	const installDir = join(
+	const installDir = safePathInside(
+		join(LINUX_INSTALL_ROOT, modelerLinuxReleaseName(version)),
 		LINUX_INSTALL_ROOT,
-		`camunda-modeler-${version}-linux-x64`,
 	);
 	// A dangling link still identifies a managed install: a partial removal
 	// may have deleted the release before the launcher, and a retry needs
@@ -1794,8 +1882,11 @@ async function updateLinuxModeler(
 				message: `Camunda Modeler is already up to date (installed ${installation.version}; latest stable ${latestVersion}).`,
 			};
 		}
-		const newReleaseName = `camunda-modeler-${latestVersion}-linux-x64`;
-		const newInstallDir = join(LINUX_INSTALL_ROOT, newReleaseName);
+		const newReleaseName = modelerLinuxReleaseName(latestVersion);
+		const newInstallDir = safePathInside(
+			join(LINUX_INSTALL_ROOT, newReleaseName),
+			LINUX_INSTALL_ROOT,
+		);
 		if (ctx.isDryRun) {
 			return dryRunResult(
 				"modeler update",
@@ -1819,14 +1910,14 @@ async function updateLinuxModeler(
 			dir: tempDir,
 			version: latestVersion,
 			platform: "Linux",
-			archiveName: (version) => `camunda-modeler-${version}-linux-x64.tar.gz`,
+			archiveName: modelerLinuxArchiveName,
 			logger: ctx.logger,
 			quiet: ctx.quiet,
 			signal: interruption.signal,
 		});
 
-		const temporaryLauncher = join(
-			LINUX_INSTALL_ROOT,
+		const archive = safeRegularFileInside(archivePath, tempDir);
+		const temporaryLauncher = linuxLauncherPath(
 			".c8ctl-camunda-modeler-update",
 		);
 		let launcherUpdated = false;
@@ -1835,40 +1926,26 @@ async function updateLinuxModeler(
 				ctx,
 				`Installing Camunda Modeler ${latestVersion} to ${newInstallDir}...`,
 			);
-			runAsRoot(
-				[
-					"tar",
-					"--no-same-owner",
-					"-xzf",
-					archivePath,
-					"-C",
-					LINUX_INSTALL_ROOT,
-				],
-				"Could not extract Camunda Modeler",
-				ctx.quiet,
-			);
+			extractLinuxArchive(archive, ctx.quiet);
 			if (!existsSync(join(newInstallDir, LINUX_EXECUTABLE))) {
 				throw manualDownloadError(
 					`The Camunda Modeler ${latestVersion} archive did not contain ${newReleaseName}/${LINUX_EXECUTABLE}`,
 				);
 			}
-			runAsRoot(
-				["chmod", "4755", join(newInstallDir, "chrome-sandbox")],
-				"Could not set up the Camunda Modeler sandbox",
-				ctx.quiet,
-			);
+			setUpLinuxSandbox(newInstallDir, ctx.quiet);
 			runAsRoot(
 				[
 					"ln",
 					"-sfn",
-					join(newReleaseName, LINUX_EXECUTABLE),
+					"--",
+					linuxLauncherTarget(newReleaseName),
 					temporaryLauncher,
 				],
 				`Could not prepare ${LINUX_EXECUTABLE}`,
 				ctx.quiet,
 			);
 			runAsRoot(
-				["mv", "-f", temporaryLauncher, installation.launcher],
+				["mv", "-f", "--", temporaryLauncher, installation.launcher],
 				`Could not switch ${LINUX_EXECUTABLE} to the updated release`,
 				ctx.quiet,
 			);
@@ -1877,7 +1954,7 @@ async function updateLinuxModeler(
 			if (!launcherUpdated) {
 				try {
 					runAsRoot(
-						["rm", "-f", temporaryLauncher],
+						["rm", "-f", "--", temporaryLauncher],
 						`Could not remove ${temporaryLauncher}`,
 						ctx.quiet,
 						false,
@@ -1888,7 +1965,7 @@ async function updateLinuxModeler(
 				if (existsSync(newInstallDir)) {
 					try {
 						runAsRoot(
-							["rm", "-rf", newInstallDir],
+							["rm", "-rf", "--", newInstallDir],
 							`Could not remove incomplete release ${newInstallDir}`,
 							ctx.quiet,
 							false,
@@ -1913,7 +1990,7 @@ async function updateLinuxModeler(
 		});
 		try {
 			runAsRoot(
-				["rm", "-rf", installation.installDir],
+				["rm", "-rf", "--", installation.installDir],
 				`Could not remove previous Modeler release ${installation.installDir}`,
 				ctx.quiet,
 				false,
@@ -1971,13 +2048,13 @@ function removeLinuxModeler(ctx: ModelerInstallContext): ModelerInstallResult {
 	// points at it, a failed removal stays detectable and a retry can
 	// finish the cleanup.
 	runAsRoot(
-		["rm", "-rf", installation.installDir],
+		["rm", "-rf", "--", installation.installDir],
 		`Could not remove ${installation.installDir}`,
 		ctx.quiet,
 		false,
 	);
 	runAsRoot(
-		["rm", "-f", installation.launcher],
+		["rm", "-f", "--", installation.launcher],
 		`Could not remove ${installation.launcher}`,
 		ctx.quiet,
 		false,
