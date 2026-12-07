@@ -655,6 +655,69 @@ describe("@camunda8/cli/internal", () => {
 		);
 	});
 
+	test("callPagedOperation honours waitUpToMs on the first page only", async () => {
+		const waits: unknown[] = [];
+		let pages = 0;
+		const client = {
+			searchProcessDefinitions: async (_page: unknown, options: unknown) => {
+				pages++;
+				waits.push(options);
+				return {
+					items: [{ processDefinitionId: PROCESS_ID, version: pages }],
+					page: { endCursor: `cursor-${pages}`, totalItems: 2 },
+				};
+			},
+		};
+		// biome-ignore lint/plugin: test stub for CamundaClient with only the searched method
+		const target = { client } as unknown as InternalApi.Target;
+
+		await api.callPagedOperation(
+			{
+				target,
+				operation: "searchProcessDefinitions",
+				input: {},
+				waitUpToMs: 5000,
+			},
+			{},
+		);
+
+		assert.deepStrictEqual(waits, [
+			{ consistency: { waitUpToMs: 5000 } },
+			{ consistency: { waitUpToMs: 0 } },
+		]);
+	});
+
+	test("callPagedOperation cancels the in-flight SDK page request on abort", async () => {
+		const controller = new AbortController();
+		let cancelled = false;
+		const client = {
+			searchProcessDefinitions: () => {
+				const pending = new Promise(() => {});
+				setImmediate(() => controller.abort());
+				return Object.assign(pending, {
+					cancel: () => {
+						cancelled = true;
+					},
+				});
+			},
+		};
+		// biome-ignore lint/plugin: test stub for CamundaClient with only the searched method
+		const target = { client } as unknown as InternalApi.Target;
+
+		await assert.rejects(
+			api.callPagedOperation(
+				{ target, operation: "searchProcessDefinitions", input: {} },
+				{ signal: controller.signal },
+			),
+			(error: unknown) => {
+				assert.ok(api.isC8ctlError(error));
+				assert.strictEqual(error.code, "cancelled");
+				return true;
+			},
+		);
+		assert.ok(cancelled, "the SDK request's cancel() was called");
+	});
+
 	test("callOperation sends nothing after the host aborted", async () => {
 		const requestsBefore = cluster.requests.length;
 

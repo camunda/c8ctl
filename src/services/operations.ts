@@ -276,20 +276,39 @@ export async function callPagedOperation<Op extends PagedOperation>(
 	const items = await callCluster(
 		(signal) =>
 			fetchAllPages(
-				async (page, options) => {
-					const result: unknown = await Reflect.apply(
-						client[input.operation],
-						client,
-						[page, options],
-					);
-					if (!isPage(result)) {
-						throw new C8ctlError(
-							"invalid-input",
-							`${input.operation} is not a paged search operation`,
-							{ field: "operation" },
-						);
-					}
-					return result;
+				(page, options) => {
+					// The first page honours the caller's consistency wait; later
+					// pages follow a cursor, so they need no wait (like the SDK).
+					const pageOptions =
+						input.waitUpToMs !== undefined && !page.page?.after
+							? { consistency: { waitUpToMs: input.waitUpToMs } }
+							: options;
+					const raw: unknown = Reflect.apply(client[input.operation], client, [
+						page,
+						pageOptions,
+					]);
+					const checked = Promise.resolve(raw).then((result) => {
+						if (!isPage(result)) {
+							throw new C8ctlError(
+								"invalid-input",
+								`${input.operation} is not a paged search operation`,
+								{ field: "operation" },
+							);
+						}
+						return result;
+					});
+					// Keep the SDK's cancel(), so an abort stops the page request.
+					return Object.assign(checked, {
+						cancel: () => {
+							if (
+								isRecord(raw) &&
+								"cancel" in raw &&
+								typeof raw.cancel === "function"
+							) {
+								raw.cancel();
+							}
+						},
+					});
 				},
 				filter,
 				DEFAULT_PAGE_SIZE,
