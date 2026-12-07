@@ -217,6 +217,53 @@ describe("fetchAllPages", () => {
 		assert.deepStrictEqual(froms, [undefined, 10, 20]);
 	});
 
+	test("starts at the caller's `from` offset and keeps paging from there", async () => {
+		const froms: unknown[] = [];
+		const offsetSearch = async (
+			filter: Record<string, unknown> & { page?: Record<string, unknown> },
+			_opts: SearchConsistencyOpts,
+		): Promise<PagedResponse<{ id: number }>> => {
+			froms.push(filter.page?.from);
+			const from = Number(filter.page?.from ?? 0);
+			const size = Math.max(0, Math.min(10, 25 - from));
+			return makePage(
+				Array.from({ length: size }, (_, i) => ({ id: from + i + 1 })),
+				{ totalItems: 25, endCursor: null },
+			);
+		};
+
+		const items = await fetchAllPages(offsetSearch, {}, 10, 1000, undefined, {
+			offset: true,
+			start: { from: 12 },
+		});
+
+		assert.deepStrictEqual(
+			items.map((i) => i.id),
+			Array.from({ length: 13 }, (_, i) => i + 13),
+		);
+		assert.deepStrictEqual(froms, [12, 22]);
+	});
+
+	test("starts at the caller's `after` cursor", async () => {
+		const afters: unknown[] = [];
+		const search = async (
+			filter: Record<string, unknown> & { page?: Record<string, unknown> },
+			_opts: SearchConsistencyOpts,
+		): Promise<PagedResponse<{ id: number }>> => {
+			afters.push(filter.page?.after);
+			return filter.page?.after === "c1"
+				? makePage([{ id: 2 }], { totalItems: 2, endCursor: "c2" })
+				: makePage([{ id: 1 }], { totalItems: 2, endCursor: "c1" });
+		};
+
+		const items = await fetchAllPages(search, {}, 1, 1, undefined, {
+			start: { after: "c1" },
+		});
+
+		assert.deepStrictEqual(items, [{ id: 2 }]);
+		assert.deepStrictEqual(afters, ["c1"]);
+	});
+
 	test("stops when search returns empty items", async () => {
 		let callCount = 0;
 		const emptySearch = async (

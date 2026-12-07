@@ -308,6 +308,7 @@ export async function callPagedOperation<Op extends PagedOperation>(
 		input.tenantId ?? defaultTenantId,
 	);
 	const filter: Record<string, unknown> = isRecord(completed) ? completed : {};
+	let firstPage = true;
 	const items = await callCluster(
 		(signal) =>
 			fetchAllPages(
@@ -315,11 +316,10 @@ export async function callPagedOperation<Op extends PagedOperation>(
 					// The first page honours the caller's consistency wait; later
 					// pages follow a cursor, so they need no wait (like the SDK).
 					const pageOptions =
-						input.waitUpToMs !== undefined &&
-						!page.page?.after &&
-						!page.page?.from
+						input.waitUpToMs !== undefined && firstPage
 							? { consistency: { waitUpToMs: input.waitUpToMs } }
 							: options;
+					firstPage = false;
 					const raw: unknown = Reflect.apply(client[input.operation], client, [
 						page,
 						pageOptions,
@@ -352,11 +352,21 @@ export async function callPagedOperation<Op extends PagedOperation>(
 				input.limit,
 				signal,
 				// Offset-only searches return no cursor; page them by `from`.
-				{ offset: true },
+				// Start where the caller's `page` says (`after` or `from`).
+				{ offset: true, start: startOf(completed) },
 			),
 		ctx,
 	);
 	return { items: items.filter(isItemOf(input.operation)) };
+}
+
+/** The caller's starting cursor or offset from `input.page`, if any. */
+function startOf(input: unknown): { after?: string; from?: number } {
+	const page = isRecord(input) && isRecord(input.page) ? input.page : {};
+	return {
+		...(typeof page.after === "string" ? { after: page.after } : {}),
+		...(typeof page.from === "number" ? { from: page.from } : {}),
+	};
 }
 
 function isPage(value: unknown): value is PagedResponse<unknown> {
