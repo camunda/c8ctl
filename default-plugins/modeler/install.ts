@@ -1022,11 +1022,7 @@ function registerWithDesktop({
 	quiet: boolean;
 }): void {
 	const script = join(installDir, "support", "xdg_register.sh");
-	const safeScript = (): string =>
-		safeRegularFileInside(
-			script,
-			safePathInside(installDir, LINUX_INSTALL_ROOT),
-		);
+	const safeScript = (): string => linuxReleaseFile(script, installDir);
 	// The script reports success even when the xdg-utils it calls are missing.
 	if (!findOnPath("xdg-mime")) {
 		logger.warn(
@@ -1056,11 +1052,7 @@ function unregisterWithDesktop({
 	quiet: boolean;
 }): void {
 	const script = join(installDir, "support", "xdg_unregister.sh");
-	const safeScript = (): string =>
-		safeRegularFileInside(
-			script,
-			safePathInside(installDir, LINUX_INSTALL_ROOT),
-		);
+	const safeScript = (): string => linuxReleaseFile(script, installDir);
 	if (!existsSync(script)) {
 		logger.warn(
 			`Could not unregister Camunda Modeler file types because ${script} is missing.`,
@@ -1087,6 +1079,19 @@ function unregisterWithDesktop({
 	} catch (error) {
 		logger.warn(`${errorMessage(error)} File registrations may remain.`);
 	}
+}
+
+/**
+ * A regular file inside a release directory, whose resolved location must also
+ * stay inside the install root: a release directory that is a symlink out of
+ * the install root is refused, so nothing outside it is run or chmod-ed as root.
+ */
+function linuxReleaseFile(path: string, installDir: string): string {
+	const file = safeRegularFileInside(
+		path,
+		safePathInside(installDir, LINUX_INSTALL_ROOT),
+	);
+	return safePathInside(file, LINUX_INSTALL_ROOT);
 }
 
 /** The launcher symlink, validated as a path inside the install root. */
@@ -1121,10 +1126,7 @@ function setUpLinuxSandbox(installDir: string, quiet: boolean): void {
 	assertModelerLinuxReleaseName(basename(releaseDir));
 	let sandbox: string;
 	try {
-		sandbox = safeRegularFileInside(
-			join(releaseDir, "chrome-sandbox"),
-			releaseDir,
-		);
+		sandbox = linuxReleaseFile(join(releaseDir, "chrome-sandbox"), releaseDir);
 	} catch (error) {
 		throw manualDownloadError(
 			`Could not set up the Camunda Modeler sandbox: ${errorMessage(error)}`,
