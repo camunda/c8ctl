@@ -1,3 +1,13 @@
+import { lstatSync, realpathSync } from "node:fs";
+import {
+	basename,
+	dirname,
+	isAbsolute,
+	join,
+	relative,
+	resolve,
+	sep,
+} from "node:path";
 import { gt, parse, rcompare } from "semver";
 
 export const MODELER_RELEASE_URL =
@@ -115,4 +125,109 @@ export function renderDownloadProgress({
 		? `\u001b[36m${"━".repeat(filled)}\u001b[90m${"━".repeat(width - filled)}\u001b[0m`
 		: `${"█".repeat(filled)}${"░".repeat(width - filled)}`;
 	return `${bar} ${info.slice(0, columns - width - 2)}`;
+}
+
+const MODELER_VERSION_PATTERN = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
+const MODELER_ARCHIVE_NAME_PATTERN =
+	/^camunda-modeler-\d{1,4}\.\d{1,4}\.\d{1,4}-(?:linux-x64\.tar\.gz|mac-(?:arm64|x64)\.zip|win-x64\.zip)$/;
+const MODELER_LINUX_RELEASE_PATTERN =
+	/^camunda-modeler-\d{1,4}\.\d{1,4}\.\d{1,4}-linux-x64$/;
+
+/** A stable Modeler version (`major.minor.patch`), safe to build paths from. */
+export function assertModelerVersion(version: string): string {
+	if (!MODELER_VERSION_PATTERN.test(version)) {
+		throw new Error(`Invalid Camunda Modeler version "${version}"`);
+	}
+	return version;
+}
+
+/** The directory a Linux release archive extracts to, e.g. `camunda-modeler-5.52.0-linux-x64`. */
+export function modelerLinuxReleaseName(version: string): string {
+	return `camunda-modeler-${assertModelerVersion(version)}-linux-x64`;
+}
+
+export function modelerLinuxArchiveName(version: string): string {
+	return assertModelerArchiveName(`${modelerLinuxReleaseName(version)}.tar.gz`);
+}
+
+export function assertModelerLinuxReleaseName(name: string): string {
+	if (!MODELER_LINUX_RELEASE_PATTERN.test(name)) {
+		throw new Error(`Invalid Camunda Modeler release name "${name}"`);
+	}
+	return name;
+}
+
+export function assertModelerArchiveName(name: string): string {
+	if (!MODELER_ARCHIVE_NAME_PATTERN.test(name)) {
+		throw new Error(`Invalid Camunda Modeler archive name "${name}"`);
+	}
+	return name;
+}
+
+/** Real path of `path`, resolving symlinks in every existing ancestor. */
+function realpathOfExistingPrefix(path: string): string {
+	const missing: string[] = [];
+	let current = path;
+	for (;;) {
+		try {
+			return join(realpathSync(current), ...missing.reverse());
+		} catch {
+			const parent = dirname(current);
+			if (parent === current) return join(current, ...missing.reverse());
+			missing.push(basename(current));
+			current = parent;
+		}
+	}
+}
+
+/**
+ * Validate a path that is passed to a command run as root: it must be
+ * absolute, free of `..` segments, newlines and NULs, must not start with
+ * `-`, and must stay strictly inside `root` once symlinks in its parent
+ * directories are resolved. The last segment is not followed, so a symlink
+ * (like the launcher) can itself be validated and replaced.
+ * Returns the resolved path.
+ */
+export function safePathInside(path: string, root: string): string {
+	if (/[\0\r\n]/.test(path) || /[\0\r\n]/.test(root)) {
+		throw new Error(`Refusing unsafe path ${JSON.stringify(path)}`);
+	}
+	if (path.startsWith("-") || !isAbsolute(path) || !isAbsolute(root)) {
+		throw new Error(`Refusing path "${path}": it must be absolute`);
+	}
+	if (path.split(/[\\/]/).includes("..")) {
+		throw new Error(`Refusing path "${path}": it must not contain ".."`);
+	}
+	const name = basename(path);
+	if (name.startsWith("-")) {
+		throw new Error(`Refusing path "${path}": its name starts with "-"`);
+	}
+	const realRoot = realpathOfExistingPrefix(resolve(root));
+	const resolved = join(realpathOfExistingPrefix(dirname(resolve(path))), name);
+	const inside = relative(realRoot, resolved);
+	if (
+		inside === "" ||
+		inside === ".." ||
+		inside.startsWith(`..${sep}`) ||
+		isAbsolute(inside)
+	) {
+		throw new Error(`Refusing path "${path}": it is outside ${root}`);
+	}
+	return resolved;
+}
+
+/** Like {@link safePathInside}, and the path must be a regular file, not a symlink. */
+export function safeRegularFileInside(path: string, root: string): string {
+	const resolved = safePathInside(path, root);
+	let isRegularFile = false;
+	try {
+		const stats = lstatSync(resolved);
+		isRegularFile = stats.isFile() && !stats.isSymbolicLink();
+	} catch {
+		throw new Error(`Refusing path "${path}": it does not exist`);
+	}
+	if (!isRegularFile) {
+		throw new Error(`Refusing path "${path}": it is not a regular file`);
+	}
+	return resolved;
 }
