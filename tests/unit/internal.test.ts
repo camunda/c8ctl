@@ -691,7 +691,11 @@ describe("@camunda8/cli/internal", () => {
 					restAddress: cluster.baseUrl,
 				},
 			);
-			assert.ok(preview.url.startsWith("http://127.0.0.1"), operation);
+			assert.strictEqual(
+				new URL(preview.url).origin,
+				new URL(cluster.baseUrl).origin,
+				operation,
+			);
 		}
 	});
 
@@ -913,7 +917,9 @@ describe("@camunda8/cli/internal", () => {
 			{ operation: "searchCatalogAssets", input: {} },
 			"https://hub.example/api",
 		);
-		assert.ok(preview.url.startsWith("https://hub.example/api"));
+		const hubUrl = new URL(preview.url);
+		assert.strictEqual(hubUrl.origin, "https://hub.example");
+		assert.ok(hubUrl.pathname.startsWith("/api/"), hubUrl.pathname);
 	});
 
 	test("deploy sends a project to a profile from an explicit data dir and reports progress", async () => {
