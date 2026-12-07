@@ -894,7 +894,7 @@ describe("@camunda8/cli/internal", () => {
 			else process.env.CAMUNDA_HUB_ADDRESS = saved;
 		}
 		assert.strictEqual(urls.length, 1);
-		assert.ok(urls[0].startsWith("https://ctx-env.hub.example"), urls[0]);
+		assert.strictEqual(new URL(urls[0]).origin, "https://ctx-env.hub.example");
 	});
 
 	test("callHubOperation reads its configuration from ctx.env only", async () => {
