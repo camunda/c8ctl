@@ -55,6 +55,9 @@ export function createHubServiceClient(
 	try {
 		return createHubApiClient({
 			env: ctx.env ?? {},
+			// Silent without `ctx.env` (services never print); an explicit
+			// `ctx.sdkLogLevel` wins, as for cluster clients.
+			logLevel: ctx.sdkLogLevel ?? (ctx.env ? undefined : "silent"),
 			...(input.tokenProvider && { tokenProvider: input.tokenProvider }),
 			...(ctx.fetch && { fetch: ctx.fetch }),
 		});
