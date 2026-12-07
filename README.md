@@ -56,7 +56,7 @@ dual-engine review, and guarded auto-merge are inactive until explicitly enabled
 
 ### Requirements
 
-- Node.js >= 22.18.0 (for native TypeScript support)
+- Node.js >= 22.20.0 (for native TypeScript support and post-quantum TLS via OpenSSL 3.5)
 
 ### Global Installation (Recommended)
 

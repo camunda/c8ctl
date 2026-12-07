@@ -275,7 +275,7 @@ npm run build && npm test
 
 Never skip the lint and type-check steps before pushing.
 
-- **only use** Node.js 22 LTS and respect [.nvmrc](.nvmrc)
+- **only use** Node.js 22 LTS (22.20.0 or later, for OpenSSL 3.5 post-quantum TLS) and respect [.nvmrc](.nvmrc)
 - this is a native Node.js project running TS files
 - there is no build step for development. Only compile for test purposes or release.
 - run `npm run build` before `npm test` — this enables the full test suite and prevents build-dependent tests from being skipped. It also catches compilation and type errors early.

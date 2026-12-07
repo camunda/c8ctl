@@ -18,7 +18,7 @@ export interface PrerequisiteResult {
 	readonly id: PrerequisiteId;
 	readonly title: string;
 	readonly ok: boolean;
-	/** What was found, e.g. "Node.js 22.17.1 is installed; c8ctl needs >=22.18.0." */
+	/** What was found, e.g. "Node.js 22.19.0 is installed; c8ctl needs >=22.20.0." */
 	readonly detail: string;
 	/** How to fix a failed check. */
 	readonly hint?: string;

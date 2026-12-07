@@ -51,29 +51,29 @@ describe("checkNodeVersion()", () => {
 	});
 
 	test("passes for a version in range", () => {
-		const result = checkNodeVersion({ version: "24.20.0", range: ">=22.18.0" });
+		const result = checkNodeVersion({ version: "24.20.0", range: ">=22.20.0" });
 		assert.strictEqual(result.ok, true);
 		assert.match(result.detail, /24\.20\.0/);
 	});
 
 	test("passes for the exact minimum", () => {
 		assert.strictEqual(
-			checkNodeVersion({ version: "22.18.0", range: ">=22.18.0" }).ok,
+			checkNodeVersion({ version: "22.20.0", range: ">=22.20.0" }).ok,
 			true,
 		);
 	});
 
 	test("fails for an older version, naming both versions and how to fix it", () => {
-		const result = checkNodeVersion({ version: "22.17.1", range: ">=22.18.0" });
+		const result = checkNodeVersion({ version: "22.19.0", range: ">=22.20.0" });
 		assert.strictEqual(result.ok, false);
-		assert.match(result.detail, /22\.17\.1/);
-		assert.match(result.detail, />=22\.18\.0/);
+		assert.match(result.detail, /22\.19\.0/);
+		assert.match(result.detail, />=22\.20\.0/);
 		assert.match(result.hint ?? "", /nodejs\.org/);
 	});
 
 	test("accepts prerelease builds that are otherwise in range", () => {
 		assert.strictEqual(
-			checkNodeVersion({ version: "25.0.0-nightly2026111", range: ">=22.18.0" })
+			checkNodeVersion({ version: "25.0.0-nightly2026111", range: ">=22.20.0" })
 				.ok,
 			true,
 		);
