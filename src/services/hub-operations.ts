@@ -24,7 +24,10 @@ import {
 	isRecord,
 	throwIfCancelled,
 } from "../core/index.ts";
-import type { OperationRequestPreview } from "./operations.ts";
+import {
+	type OperationRequestPreview,
+	previewOrInvalidInput,
+} from "./operations.ts";
 
 /** A Hub operation: a `HubClient` method name. */
 export type HubOperation = OperationId & keyof HubClient;
@@ -112,10 +115,12 @@ export function callHubOperationRequest(
 			{ field: "operation" },
 		);
 	}
-	return buildOperationRequest(
-		operation,
-		isRecord(input.input) ? input.input : {},
-		restAddress,
+	return previewOrInvalidInput(() =>
+		buildOperationRequest(
+			operation,
+			isRecord(input.input) ? input.input : {},
+			restAddress,
+		),
 	);
 }
 

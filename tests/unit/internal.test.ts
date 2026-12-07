@@ -597,6 +597,32 @@ describe("@camunda8/cli/internal", () => {
 		});
 	});
 
+	test("request previews turn a missing path parameter into invalid-input", () => {
+		const isInvalidInput = (error: unknown) => {
+			assert.ok(api.isC8ctlError(error));
+			assert.strictEqual(error.code, "invalid-input");
+			assert.match(error.message, /Missing path parameter/);
+			return true;
+		};
+		assert.throws(
+			() =>
+				api.callOperationRequest(
+					{ operation: "getProcessInstance", input: {} },
+					undefined,
+					{ restAddress: "http://cluster.example/v2" },
+				),
+			isInvalidInput,
+		);
+		assert.throws(
+			() =>
+				api.callHubOperationRequest(
+					{ operation: "getFolder", input: {} },
+					"https://hub.example/api",
+				),
+			isInvalidInput,
+		);
+	});
+
 	test("callOperationRequest fills the tenant of by-ID union variants only", () => {
 		const options = { restAddress: cluster.baseUrl };
 		const byId = api.callOperationRequest(
@@ -836,6 +862,39 @@ describe("@camunda8/cli/internal", () => {
 			assert.strictEqual(error.code, "cancelled");
 			return true;
 		});
+	});
+
+	test("callHubOperation sends a valid call to ctx.env's address through ctx.fetch", async () => {
+		const poisoned = "http://process-env.invalid";
+		const saved = process.env.CAMUNDA_HUB_ADDRESS;
+		process.env.CAMUNDA_HUB_ADDRESS = poisoned;
+		const urls: string[] = [];
+		try {
+			const result = await api.callHubOperationByName(
+				{ operation: "searchCatalogAssets", input: {} },
+				{
+					env: {
+						CAMUNDA_HUB_ADDRESS: "https://ctx-env.hub.example",
+						CAMUNDA_AUTH_STRATEGY: "NONE",
+						CAMUNDA_SDK_HTTP_RETRY_MAX_ATTEMPTS: "1",
+						CAMUNDA_SDK_VALIDATION: "none",
+					},
+					fetch: async (input) => {
+						urls.push(input instanceof Request ? input.url : String(input));
+						return new Response(JSON.stringify({ items: [] }), {
+							status: 200,
+							headers: { "content-type": "application/json" },
+						});
+					},
+				},
+			);
+			assert.deepStrictEqual(result, { items: [] });
+		} finally {
+			if (saved === undefined) delete process.env.CAMUNDA_HUB_ADDRESS;
+			else process.env.CAMUNDA_HUB_ADDRESS = saved;
+		}
+		assert.strictEqual(urls.length, 1);
+		assert.ok(urls[0].startsWith("https://ctx-env.hub.example"), urls[0]);
 	});
 
 	test("callHubOperation reads its configuration from ctx.env only", async () => {

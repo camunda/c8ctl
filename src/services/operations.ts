@@ -183,12 +183,31 @@ export function callOperationRequest(
 		);
 	}
 	const completed = withTenantDefault(operation, input.input, tenantId);
-	return buildOperationRequest(
-		operation,
-		isRecord(completed) ? completed : {},
-		server.restAddress,
-		{ restAddressExact: server.restAddressExact === true },
+	return previewOrInvalidInput(() =>
+		buildOperationRequest(
+			operation,
+			isRecord(completed) ? completed : {},
+			server.restAddress,
+			{ restAddressExact: server.restAddressExact === true },
+		),
 	);
+}
+
+/**
+ * Run an SDK request builder; its failures (e.g. a missing path
+ * parameter) are invalid input, so hosts get a `C8ctlError`.
+ */
+export function previewOrInvalidInput<T>(build: () => T): T {
+	try {
+		return build();
+	} catch (error) {
+		if (error instanceof C8ctlError) throw error;
+		throw new C8ctlError(
+			"invalid-input",
+			error instanceof Error ? error.message : String(error),
+			{ field: "input" },
+		);
+	}
 }
 
 function consistencyOf(operation: string, waitUpToMs: number | undefined) {
