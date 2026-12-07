@@ -10,7 +10,7 @@ All requirements from the plan have been successfully implemented and tested.
 
 1. **Package Configuration** (`package.json`, `tsconfig.json`)
    - ES modules with `"type": "module"`
-   - Node.js >= 22.20.0 target (native TypeScript support)
+   - Node.js ^22.20.0 || >=24.5.0 target (native TypeScript support)
    - Single runtime dependency: `@camunda8/orchestration-cluster-api@^8.8.3`
    - Test scripts using native Node.js test runner
    - CLI bin entries: `c8ctl` and `c8` aliases
@@ -84,7 +84,7 @@ All requirements from the plan have been successfully implemented and tested.
 
 1. **README.md**
    - Architecture overview
-   - Installation instructions (Node.js 22.20+ required)
+   - Installation instructions (Node.js 22.20+ or 24.5+ required)
    - Usage examples
    - Configuration details
    - Testing instructions
@@ -219,7 +219,7 @@ All items from `prompts/plan-c8Ctl.prompt.md` have been implemented:
 
 ## Usage Notes
 
-### Running the CLI (Node.js 22.20+)
+### Running the CLI (Node.js 22.20+ or 24.5+)
 ```bash
 node src/index.ts <command>
 # or
