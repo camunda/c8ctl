@@ -19,10 +19,18 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import {
+	assertModelerArchiveName,
+	assertModelerLinuxReleaseName,
+	assertModelerVersion,
 	isNewerModelerVersion,
 	latestStableModelerVersion,
+	modelerLinuxArchiveName,
+	modelerLinuxReleaseName,
 	modelerMacArchiveName,
 	renderDownloadProgress,
+	safePathInside,
+	safeRegularFileInside,
+	safeReleaseFileInside,
 } from "../../default-plugins/modeler/helpers.ts";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
 import { pollUntilValue } from "../utils/polling.ts";
@@ -289,7 +297,7 @@ childProcess.spawnSync = (command, args, options) => {
 		process.kill(process.pid, process.env.SIGNAL_AFTER_ARCHIVE_IO);
 	}
 	const desktopRegistration =
-		command === "/bin/bash" && String(args[0]).startsWith("/usr/bin/");
+		command === "/bin/bash" && String(args.at(-1)).startsWith("/usr/bin/");
 	if (
 		!["sudo", "true", "rm", "tar", "chmod", "ln", "mv"].includes(command) &&
 		!command.startsWith("/usr/bin/") &&
@@ -625,6 +633,144 @@ function addLinuxInstall(
 	symlinkSync(join(releaseName, "camunda-modeler"), launcher);
 	return { installDir, launcher };
 }
+
+describe("Modeler installer path validation", () => {
+	test("accepts strict release versions, names, and archive names only", () => {
+		assert.strictEqual(assertModelerVersion("5.52.0"), "5.52.0");
+		assert.strictEqual(
+			modelerLinuxReleaseName("5.52.0"),
+			"camunda-modeler-5.52.0-linux-x64",
+		);
+		assert.strictEqual(
+			modelerLinuxArchiveName("5.52.0"),
+			"camunda-modeler-5.52.0-linux-x64.tar.gz",
+		);
+		assert.strictEqual(
+			assertModelerArchiveName("camunda-modeler-5.52.0-mac-arm64.zip"),
+			"camunda-modeler-5.52.0-mac-arm64.zip",
+		);
+		for (const version of [
+			"../5.52.0",
+			"5.52.0/../../etc",
+			"-5.52.0",
+			"5.52.0-rc.1",
+			"5.52.0\n",
+			"5.52",
+			"",
+		]) {
+			assert.throws(
+				() => assertModelerVersion(version),
+				/Invalid Camunda Modeler version/,
+			);
+			assert.throws(() => modelerLinuxReleaseName(version));
+		}
+		for (const name of [
+			"camunda-modeler-5.52.0-linux-x64/..",
+			"../camunda-modeler-5.52.0-linux-x64",
+			"-camunda-modeler-5.52.0-linux-x64",
+			"camunda-modeler-latest-linux-x64",
+		]) {
+			assert.throws(
+				() => assertModelerLinuxReleaseName(name),
+				/Invalid Camunda Modeler release name/,
+			);
+		}
+		assert.throws(
+			() => assertModelerArchiveName("camunda-modeler-5.52.0-linux-x64.sh"),
+			/Invalid Camunda Modeler archive name/,
+		);
+	});
+
+	test("keeps root-run paths inside the install root", () => {
+		const root = realpathSync(
+			mkdtempSync(join(tmpdir(), "c8ctl-modeler-paths-")),
+		);
+		const outside = realpathSync(
+			mkdtempSync(join(tmpdir(), "c8ctl-modeler-outside-")),
+		);
+		try {
+			const release = join(root, "camunda-modeler-5.52.0-linux-x64");
+			mkdirSync(release);
+			writeFileSync(join(release, "chrome-sandbox"), "");
+			writeFileSync(join(outside, "chrome-sandbox"), "");
+
+			assert.strictEqual(safePathInside(release, root), release);
+			assert.strictEqual(
+				safePathInside(join(root, "not-yet-there", "file"), root),
+				join(root, "not-yet-there", "file"),
+			);
+			assert.strictEqual(
+				safeRegularFileInside(join(release, "chrome-sandbox"), release),
+				join(release, "chrome-sandbox"),
+			);
+
+			// Traversal, relative paths, the root itself, and control characters
+			assert.throws(() => safePathInside(`${root}/../etc`, root), /"\.\."/);
+			assert.throws(() => safePathInside("relative/path", root), /absolute/);
+			assert.throws(() => safePathInside(root, root), /outside/);
+			assert.throws(() => safePathInside(outside, root), /outside/);
+			assert.throws(() => safePathInside(`${release}\n`, root), /unsafe/);
+			assert.throws(() => safePathInside(`${release}\0`, root), /unsafe/);
+			// A leading "-" would be read as an option
+			assert.throws(() => safePathInside("-rf", root), /absolute/);
+			assert.throws(
+				() => safePathInside(join(root, "-rf"), root),
+				/starts with "-"/,
+			);
+
+			// A symlinked parent directory that escapes the root
+			symlinkSync(outside, join(root, "escape"));
+			assert.throws(
+				() => safePathInside(join(root, "escape", "chrome-sandbox"), root),
+				/outside/,
+			);
+			// A symlink in place of chrome-sandbox is not a regular file
+			const linked = join(root, "camunda-modeler-5.53.0-linux-x64");
+			mkdirSync(linked);
+			symlinkSync(
+				join(outside, "chrome-sandbox"),
+				join(linked, "chrome-sandbox"),
+			);
+			assert.throws(
+				() => safeRegularFileInside(join(linked, "chrome-sandbox"), linked),
+				/not a regular file/,
+			);
+			assert.throws(
+				() => safeRegularFileInside(join(linked, "missing"), linked),
+				/does not exist/,
+			);
+			assert.throws(() => safeRegularFileInside(release, root), /regular file/);
+
+			// A release directory that is itself a symlink out of the root:
+			// its regular files (chrome-sandbox, xdg scripts) are refused
+			const linkedRelease = join(root, "camunda-modeler-5.54.0-linux-x64");
+			symlinkSync(outside, linkedRelease);
+			writeFileSync(join(outside, "xdg-mime.sh"), "");
+			for (const name of ["chrome-sandbox", "xdg-mime.sh"]) {
+				assert.throws(
+					() =>
+						safeReleaseFileInside({
+							path: join(linkedRelease, name),
+							dir: linkedRelease,
+							root,
+						}),
+					/outside/,
+				);
+			}
+			assert.strictEqual(
+				safeReleaseFileInside({
+					path: join(release, "chrome-sandbox"),
+					dir: release,
+					root,
+				}),
+				join(release, "chrome-sandbox"),
+			);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+			rmSync(outside, { recursive: true, force: true });
+		}
+	});
+});
 
 describe("Modeler installer helpers", () => {
 	test("selects the latest stable release and architecture-specific archive", () => {
@@ -2083,7 +2229,7 @@ describe("CLI behavioural: modeler install", () => {
 				sandbox
 					.toolCalls()
 					.includes(
-						"/bin/bash /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_register.sh",
+						"/bin/bash -- /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_register.sh",
 					),
 				sandbox.toolCalls().join("\n"),
 			);
@@ -2113,7 +2259,7 @@ describe("CLI behavioural: modeler install", () => {
 				sandbox
 					.toolCalls()
 					.includes(
-						"/bin/bash /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_register.sh",
+						"/bin/bash -- /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_register.sh",
 					),
 				sandbox.toolCalls().join("\n"),
 			);
@@ -2145,15 +2291,18 @@ describe("CLI behavioural: modeler install", () => {
 			const [authenticate, removeLauncher, extract, ...rest] =
 				sandbox.toolCalls();
 			assert.strictEqual(authenticate, "sudo true");
-			assert.strictEqual(removeLauncher, "sudo rm -f /usr/bin/camunda-modeler");
+			assert.strictEqual(
+				removeLauncher,
+				"sudo rm -f -- /usr/bin/camunda-modeler",
+			);
 			assert.match(
 				extract,
 				/^sudo tar --no-same-owner -xzf \S+\/camunda-modeler-5\.52\.0-linux-x64\.tar\.gz -C \/usr\/bin$/,
 			);
 			assert.deepStrictEqual(rest, [
-				`sudo chmod 4755 ${releaseDir}/chrome-sandbox`,
-				"sudo ln -sfn camunda-modeler-5.52.0-linux-x64/camunda-modeler /usr/bin/camunda-modeler",
-				`/bin/bash ${releaseDir}/support/xdg_register.sh`,
+				`sudo chmod -- 4755 ${releaseDir}/chrome-sandbox`,
+				"sudo ln -sfn -- camunda-modeler-5.52.0-linux-x64/camunda-modeler /usr/bin/camunda-modeler",
+				`/bin/bash -- ${releaseDir}/support/xdg_register.sh`,
 			]);
 			const installed = join(sandbox.usrBin, basename(releaseDir));
 			assert.strictEqual(
@@ -2318,14 +2467,14 @@ describe("CLI behavioural: modeler install", () => {
 				sandbox
 					.toolCalls()
 					.includes(
-						"/bin/bash /usr/bin/camunda-modeler-5.51.0-linux-x64/support/xdg_unregister.sh",
+						"/bin/bash -- /usr/bin/camunda-modeler-5.51.0-linux-x64/support/xdg_unregister.sh",
 					),
 			);
 			assert.ok(
 				sandbox
 					.toolCalls()
 					.includes(
-						"/bin/bash /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_register.sh",
+						"/bin/bash -- /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_register.sh",
 					),
 			);
 
@@ -2407,16 +2556,16 @@ describe("CLI behavioural: modeler install", () => {
 				sandbox
 					.toolCalls()
 					.includes(
-						"/bin/bash /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_unregister.sh",
+						"/bin/bash -- /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_unregister.sh",
 					),
 			);
 			// The release goes before the launcher, so a failed removal keeps
 			// a detectable installation identity for the retry.
 			const calls = sandbox.toolCalls();
 			const removeDir = calls.indexOf(
-				"rm -rf /usr/bin/camunda-modeler-5.52.0-linux-x64",
+				"rm -rf -- /usr/bin/camunda-modeler-5.52.0-linux-x64",
 			);
-			const removeLauncher = calls.indexOf("rm -f /usr/bin/camunda-modeler");
+			const removeLauncher = calls.indexOf("rm -f -- /usr/bin/camunda-modeler");
 			assert.ok(removeDir !== -1 && removeLauncher !== -1, calls.join("\n"));
 			assert.ok(
 				removeDir < removeLauncher,
