@@ -761,6 +761,36 @@ describe("@camunda8/cli/internal", () => {
 		]);
 	});
 
+	test("callPagedOperation rejects a backward page.before cursor", async () => {
+		let called = false;
+		const client = {
+			searchProcessDefinitions: async () => {
+				called = true;
+				return { items: [], page: { totalItems: 0 } };
+			},
+		};
+		// biome-ignore lint/plugin: test stub for CamundaClient with only the searched method
+		const target = { client } as unknown as InternalApi.Target;
+		await assert.rejects(
+			api.callPagedOperation(
+				{
+					target,
+					operation: "searchProcessDefinitions",
+					// biome-ignore lint/plugin: a plain string stands in for the branded cursor
+					input: { page: { before: "cursor-1" as unknown as never } },
+				},
+				{},
+			),
+			(error: unknown) => {
+				assert.ok(api.isC8ctlError(error));
+				assert.strictEqual(error.code, "invalid-input");
+				assert.strictEqual(error.field, "page.before");
+				return true;
+			},
+		);
+		assert.strictEqual(called, false);
+	});
+
 	test("callPagedOperation honours waitUpToMs on the first page only", async () => {
 		const waits: unknown[] = [];
 		let pages = 0;

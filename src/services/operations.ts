@@ -308,6 +308,19 @@ export async function callPagedOperation<Op extends PagedOperation>(
 		input.tenantId ?? defaultTenantId,
 	);
 	const filter: Record<string, unknown> = isRecord(completed) ? completed : {};
+	// Pages are collected forwards only; a `before` cursor would be dropped
+	// and the search would silently restart from the beginning.
+	if (
+		isRecord(completed) &&
+		isRecord(completed.page) &&
+		"before" in completed.page
+	) {
+		throw new C8ctlError(
+			"invalid-input",
+			"callPagedOperation collects pages forwards; page.before is not supported (use callOperation for a single page before a cursor)",
+			{ field: "page.before" },
+		);
+	}
 	let firstPage = true;
 	const items = await callCluster(
 		(signal) =>
