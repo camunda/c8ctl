@@ -597,6 +597,20 @@ describe("@camunda8/cli/internal", () => {
 		});
 	});
 
+	test("request previews keep an omitted body omitted", () => {
+		const cluster = api.callOperationRequest(
+			{ operation: "searchIncidents", input: undefined },
+			undefined,
+			{ restAddress: "http://cluster.example/v2" },
+		);
+		assert.strictEqual(cluster.body, undefined);
+		const hub = api.callHubOperationRequest(
+			{ operation: "searchCatalogAssets", input: undefined },
+			"https://hub.example/api",
+		);
+		assert.strictEqual(hub.body, undefined);
+	});
+
 	test("request previews turn a missing path parameter into invalid-input", () => {
 		const isInvalidInput = (error: unknown) => {
 			assert.ok(api.isC8ctlError(error));

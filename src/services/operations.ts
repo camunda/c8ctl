@@ -186,7 +186,11 @@ export function callOperationRequest(
 	return previewOrInvalidInput(() =>
 		buildOperationRequest(
 			operation,
-			isRecord(completed) ? completed : {},
+			completed === undefined
+				? undefined
+				: isRecord(completed)
+					? completed
+					: {},
 			server.restAddress,
 			{ restAddressExact: server.restAddressExact === true },
 		),

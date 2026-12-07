@@ -118,7 +118,11 @@ export function callHubOperationRequest(
 	return previewOrInvalidInput(() =>
 		buildOperationRequest(
 			operation,
-			isRecord(input.input) ? input.input : {},
+			input.input === undefined
+				? undefined
+				: isRecord(input.input)
+					? input.input
+					: {},
 			restAddress,
 		),
 	);
