@@ -4,7 +4,7 @@
   "description": "Sample JavaScript c8ctl plugin demonstrating custom commands",
   "type": "module",
   "engines": {
-    "node": ">=22.20.0"
+    "node": "^22.20.0 || >=24.5.0"
   },
   "keywords": [
     "c8ctl",

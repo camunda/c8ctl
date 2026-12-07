@@ -29,7 +29,7 @@ Use `c8ctl` to:
 
 ## Prerequisites
 
-- **Node.js ≥ 22.20.0** (required for native TypeScript support and post-quantum TLS key exchange)
+- **Node.js 22.20.0+ (Node 22) or 24.5.0+** (required for native TypeScript support and post-quantum TLS key exchange)
 
 ## Install
 
