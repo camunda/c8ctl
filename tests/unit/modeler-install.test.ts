@@ -2274,7 +2274,7 @@ describe("CLI behavioural: modeler install", () => {
 				/^sudo tar --no-same-owner -xzf \S+\/camunda-modeler-5\.52\.0-linux-x64\.tar\.gz -C \/usr\/bin$/,
 			);
 			assert.deepStrictEqual(rest, [
-				`sudo chmod 4755 -- ${releaseDir}/chrome-sandbox`,
+				`sudo chmod -- 4755 ${releaseDir}/chrome-sandbox`,
 				"sudo ln -sfn -- camunda-modeler-5.52.0-linux-x64/camunda-modeler /usr/bin/camunda-modeler",
 				`/bin/bash -- ${releaseDir}/support/xdg_register.sh`,
 			]);

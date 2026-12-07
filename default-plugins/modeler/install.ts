@@ -1131,7 +1131,7 @@ function setUpLinuxSandbox(installDir: string, quiet: boolean): void {
 		);
 	}
 	runAsRoot(
-		["chmod", "4755", "--", sandbox],
+		["chmod", "--", "4755", sandbox],
 		"Could not set up the Camunda Modeler sandbox",
 		quiet,
 	);
