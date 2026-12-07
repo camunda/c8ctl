@@ -349,6 +349,13 @@ describe("@camunda8/cli/internal", () => {
 			"assignRole",
 			"assignUser",
 			"awaitProcessInstance",
+			"callHubOperation",
+			"callHubOperationByName",
+			"callHubOperationRequest",
+			"callOperation",
+			"callOperationByName",
+			"callOperationRequest",
+			"callPagedOperation",
 			"cancelProcessInstance",
 			"completeJob",
 			"completeUserTask",
@@ -356,6 +363,7 @@ describe("@camunda8/cli/internal", () => {
 			"createAuthorization",
 			"createClusterClient",
 			"createGroup",
+			"createHubServiceClient",
 			"createMappingRule",
 			"createProcessInstance",
 			"createRole",
@@ -385,6 +393,8 @@ describe("@camunda8/cli/internal", () => {
 			"getUser",
 			"getUserTaskForm",
 			"isC8ctlError",
+			"isClusterOperation",
+			"isHubOperation",
 			"listAuthorizations",
 			"listGroups",
 			"listIncidents",
@@ -455,6 +465,204 @@ describe("@camunda8/cli/internal", () => {
 				return true;
 			},
 		);
+	});
+
+	test("callOperation calls any SDK operation and classifies failures", async () => {
+		const dataDir = createDataDir(cluster.baseUrl);
+
+		const page = await api.callOperation(
+			{
+				target: { profile: "embedded" },
+				operation: "searchIncidents",
+				input: { filter: { state: "ACTIVE" } },
+			},
+			{ dataDir },
+		);
+		assert.deepStrictEqual(
+			page.items.map((incident) => incident.incidentKey),
+			["2251799813690001"],
+		);
+
+		await assert.rejects(
+			api.callOperation(
+				{
+					target: { profile: "embedded" },
+					operation: "getIncident",
+					input: { incidentKey: "404" },
+				},
+				{ dataDir },
+			),
+			(error: unknown) => {
+				assert.ok(api.isC8ctlError(error));
+				assert.strictEqual(error.code, "not-found");
+				assert.strictEqual(error.problem?.status, 404);
+				return true;
+			},
+		);
+
+		await assert.rejects(
+			api.callOperationByName(
+				{
+					target: { profile: "embedded" },
+					operation: "noSuchOperation",
+					input: {},
+				},
+				{ dataDir },
+			),
+			(error: unknown) => {
+				assert.ok(api.isC8ctlError(error));
+				assert.strictEqual(error.code, "invalid-input");
+				assert.strictEqual(error.field, "operation");
+				return true;
+			},
+		);
+	});
+
+	test("callOperation fills the default tenant and previews the same request", async () => {
+		const requestsBefore = cluster.requests.length;
+		const input = {
+			operation: "createProcessInstance",
+			input: { processDefinitionId: PROCESS_ID },
+		};
+
+		await api.callOperationByName(
+			{ ...input, target: { profile: "embedded" }, tenantId: "tenant-a" },
+			{ dataDir: createDataDir(cluster.baseUrl) },
+		);
+		const sent = cluster.requests.slice(requestsBefore);
+		assert.strictEqual(sent.length, 1);
+		assert.strictEqual(JSON.parse(sent[0].body).tenantId, "tenant-a");
+
+		const preview = api.callOperationRequest(input, "tenant-a", {
+			restAddress: cluster.baseUrl,
+		});
+		assert.strictEqual(preview.method, "POST");
+		assert.strictEqual(preview.url, `${cluster.baseUrl}/process-instances`);
+		assert.deepStrictEqual(preview.body, {
+			processDefinitionId: PROCESS_ID,
+			tenantId: "tenant-a",
+		});
+	});
+
+	test("every SDK operation is a cluster operation with a request preview", async () => {
+		const { operations } = await import(
+			"@camunda8/orchestration-cluster-api/operations"
+		);
+		const { CamundaClient } = await import(
+			"@camunda8/orchestration-cluster-api"
+		);
+		const methods = Object.keys(operations).filter(
+			(name) =>
+				typeof Reflect.get(CamundaClient.prototype, name) === "function",
+		);
+		assert.ok(methods.length > 100);
+		for (const operation of methods) {
+			assert.ok(api.isClusterOperation(operation), operation);
+			const meta: unknown = Reflect.get(operations, operation);
+			const pathParams =
+				typeof meta === "object" && meta !== null
+					? Reflect.get(meta, "pathParams")
+					: [];
+			const input = Object.fromEntries(
+				(Array.isArray(pathParams) ? pathParams : []).map((p) => [p, "1"]),
+			);
+			const preview = api.callOperationRequest(
+				{ operation, input },
+				undefined,
+				{
+					restAddress: cluster.baseUrl,
+				},
+			);
+			assert.ok(preview.url.startsWith("http://127.0.0.1"), operation);
+		}
+	});
+
+	test("callPagedOperation collects pages up to the limit", async () => {
+		let pages = 0;
+		const client = {
+			searchProcessDefinitions: async () => {
+				pages++;
+				return {
+					items: [{ processDefinitionId: PROCESS_ID, version: pages }],
+					page: { endCursor: `cursor-${pages}`, totalItems: 100 },
+				};
+			},
+		};
+		// biome-ignore lint/plugin: test stub for CamundaClient with only the searched method
+		const target = { client } as unknown as InternalApi.Target;
+
+		const { items } = await api.callPagedOperation(
+			{ target, operation: "searchProcessDefinitions", input: {}, limit: 3 },
+			{},
+		);
+
+		assert.deepStrictEqual(
+			items.map((d) => d.version),
+			[1, 2, 3],
+		);
+	});
+
+	test("callOperation sends nothing after the host aborted", async () => {
+		const requestsBefore = cluster.requests.length;
+
+		await assert.rejects(
+			api.callOperation(
+				{
+					target: { profile: "embedded" },
+					operation: "getTopology",
+					input: undefined,
+				},
+				{
+					dataDir: createDataDir(cluster.baseUrl),
+					signal: AbortSignal.abort(),
+				},
+			),
+			(error: unknown) => {
+				assert.ok(api.isC8ctlError(error));
+				assert.strictEqual(error.code, "cancelled");
+				return true;
+			},
+		);
+		assert.strictEqual(cluster.requests.length, requestsBefore);
+	});
+
+	test("callOperation rejects with `cancelled` when the host aborts the request in flight", async () => {
+		const controller = new AbortController();
+		cluster.holdNext("/incidents/search", () => controller.abort());
+
+		const search = api.callOperation(
+			{
+				target: { profile: "embedded" },
+				operation: "searchIncidents",
+				input: {},
+			},
+			{ dataDir: createDataDir(cluster.baseUrl), signal: controller.signal },
+		);
+
+		await assert.rejects(search, (error: unknown) => {
+			assert.ok(api.isC8ctlError(error));
+			assert.strictEqual(error.code, "cancelled");
+			return true;
+		});
+	});
+
+	test("callHubOperation reads its configuration from ctx.env only", async () => {
+		await assert.rejects(
+			api.callHubOperationByName(
+				{ operation: "noSuchOperation", input: {} },
+				{},
+			),
+			(error: unknown) => {
+				assert.ok(api.isC8ctlError(error));
+				assert.strictEqual(error.code, "invalid-input");
+				return true;
+			},
+		);
+		const preview = api.callHubOperationRequest(
+			{ operation: "searchCatalogAssets", input: {} },
+			"https://hub.example/api",
+		);
+		assert.ok(preview.url.startsWith("https://hub.example/api"));
 	});
 
 	test("deploy sends a project to a profile from an explicit data dir and reports progress", async () => {

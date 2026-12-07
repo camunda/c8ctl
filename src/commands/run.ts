@@ -14,7 +14,8 @@ import {
 	TenantId,
 } from "@camunda8/orchestration-cluster-api";
 import { resolveTenantId } from "../core/index.ts";
-import { defineCommand } from "../framework/index.ts";
+import { clusterInputOf, defineCommand } from "../framework/index.ts";
+import { callOperation } from "../services/index.ts";
 import { extractProcessId, parseVariablesFlag } from "../utils/index.ts";
 
 // ─── defineCommand ───────────────────────────────────────────────────────────
@@ -70,20 +71,30 @@ export const runCommand = defineCommand("run", "", async (ctx, flags) => {
 		throw new Error("Could not extract process ID from BPMN file");
 	}
 
-	const { client, logger } = ctx;
+	const { logger } = ctx;
 	const tenantId = resolveTenantId(ctx.profile);
+	const cluster = { ...clusterInputOf(ctx), tenantId };
 
 	logger.info(`Deploying ${path}...`);
 
 	// Deploy the BPMN file. Convert to a File object with the correct
 	// MIME type so the multipart boundary the SDK builds is well-formed.
 	const fileName = basename(path) || "process.bpmn";
-	const deployResult = await client.createDeployment({
-		tenantId: TenantId.assumeExists(tenantId),
-		resources: [
-			new File([Buffer.from(content)], fileName, { type: "application/xml" }),
-		],
-	});
+	const deployResult = await callOperation(
+		{
+			...cluster,
+			operation: "createDeployment",
+			input: {
+				tenantId: TenantId.assumeExists(tenantId),
+				resources: [
+					new File([Buffer.from(content)], fileName, {
+						type: "application/xml",
+					}),
+				],
+			},
+		},
+		{},
+	);
 	logger.success(
 		"Deployment successful",
 		deployResult.deploymentKey.toString(),
@@ -91,14 +102,21 @@ export const runCommand = defineCommand("run", "", async (ctx, flags) => {
 
 	// Create process instance.
 	logger.info(`Creating process instance for ${processId}...`);
-	const createResult = await client.createProcessInstance({
-		processDefinitionId: ProcessDefinitionId.assumeExists(processId),
-		tenantId: TenantId.assumeExists(tenantId),
-		...(variables !== undefined && { variables }),
-		...(flags.businessId !== undefined && {
-			businessId: flags.businessId,
-		}),
-	});
+	const createResult = await callOperation(
+		{
+			...cluster,
+			operation: "createProcessInstance",
+			input: {
+				processDefinitionId: ProcessDefinitionId.assumeExists(processId),
+				tenantId: TenantId.assumeExists(tenantId),
+				...(variables !== undefined && { variables }),
+				...(flags.businessId !== undefined && {
+					businessId: flags.businessId,
+				}),
+			},
+		},
+		{},
+	);
 	logger.success("Process instance created", createResult.processInstanceKey);
 
 	return { kind: "none" };

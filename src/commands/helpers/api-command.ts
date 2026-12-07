@@ -198,21 +198,6 @@ export function apiInput({
 	return input;
 }
 
-/** Look up a client method by name and call it; a missing method is an error. */
-export function callClientMethod(
-	client: object,
-	command: ApiCommand,
-	args: readonly unknown[],
-): Promise<unknown> {
-	const method: unknown = Reflect.get(client, command.clientMethod);
-	if (typeof method !== "function") {
-		throw invalid(
-			`The SDK has no client method ${command.clientMethod} for operation ${command.operationId}`,
-		);
-	}
-	return Promise.resolve(Reflect.apply(method, client, [...args]));
-}
-
 function isBinary(value: unknown): value is Blob | ArrayBuffer | Uint8Array {
 	return (
 		value instanceof ArrayBuffer ||

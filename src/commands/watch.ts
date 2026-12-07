@@ -13,7 +13,7 @@ import {
 	watch,
 } from "node:fs";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
-import { createClient, normalizeToError, SilentError } from "../core/index.ts";
+import { normalizeToError, SilentError } from "../core/index.ts";
 import { defineCommand } from "../framework/index.ts";
 import {
 	ALL_DEPLOYABLE_EXTENSIONS,
@@ -247,7 +247,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// server version, so it needs no check.
 	const serverSupportsExtensions = descriptorMode
 		? true
-		: await checkServerSupportsExtensions(createClient(ctx.profile));
+		: await checkServerSupportsExtensions(ctx.profile);
 
 	// Clamp watched extensions on servers that don't support extended types.
 	// Note: explicit file paths bypass extension filtering by design, so

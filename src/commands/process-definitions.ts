@@ -15,6 +15,7 @@ import {
 	defineServiceCommand,
 } from "../framework/index.ts";
 import {
+	callOperation,
 	getProcessDefinition,
 	getProcessDefinitionRequest,
 	getProcessDefinitionXml,
@@ -155,7 +156,7 @@ export const suspendProcessDefinitionCommand = defineCommand(
 	"suspend",
 	"process-definition",
 	async (ctx, flags, args) => {
-		const { client, profile } = ctx;
+		const { profile } = ctx;
 		const body = buildSelector({
 			key: args.key,
 			processDefinitionId: flags.processDefinitionId,
@@ -173,7 +174,14 @@ export const suspendProcessDefinitionCommand = defineCommand(
 		});
 		if (dr) return dr;
 
-		const result = await client.suspendProcessDefinitions(body);
+		const result = await callOperation(
+			{
+				...clusterInputOf(ctx),
+				operation: "suspendProcessDefinitions",
+				input: body,
+			},
+			{},
+		);
 		return {
 			kind: "list",
 			items: suspensionRows(result),
@@ -186,7 +194,7 @@ export const resumeProcessDefinitionCommand = defineCommand(
 	"resume",
 	"process-definition",
 	async (ctx, flags, args) => {
-		const { client, profile } = ctx;
+		const { profile } = ctx;
 		const body = buildSelector({
 			key: args.key,
 			processDefinitionId: flags.processDefinitionId,
@@ -204,7 +212,14 @@ export const resumeProcessDefinitionCommand = defineCommand(
 		});
 		if (dr) return dr;
 
-		const result = await client.resumeProcessDefinitions(body);
+		const result = await callOperation(
+			{
+				...clusterInputOf(ctx),
+				operation: "resumeProcessDefinitions",
+				input: body,
+			},
+			{},
+		);
 		return {
 			kind: "list",
 			items: suspensionRows(result),
