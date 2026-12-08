@@ -2,10 +2,20 @@ export type SetupProgressEvent =
 	| {
 			version: 1;
 			type: "download";
-			phase: "start" | "progress";
+			phase: "start";
 			label: string;
 			received: number;
 			total: number;
+	  }
+	| {
+			version: 1;
+			type: "download";
+			phase: "progress";
+			label: string;
+			received: number;
+			total: number;
+			speedBytesPerSecond?: number;
+			etaSeconds?: number;
 	  }
 	| {
 			version: 1;

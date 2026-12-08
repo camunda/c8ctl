@@ -51,6 +51,16 @@ function setupProgressEvents(stderr: string) {
 		.filter((event) => event !== null);
 }
 
+function progressPayload(): Buffer {
+	const payload = Buffer.alloc(1_000_000);
+	let state = 0x9e3779b9;
+	for (let index = 0; index < payload.length; index += 1) {
+		state = (1_664_525 * state + 1_013_904_223) >>> 0;
+		payload[index] = state >>> 24;
+	}
+	return payload;
+}
+
 const STALLED_RELEASE_INDEX = `
 		if (process.env.STALL_RELEASE_INDEX === "1") {
 			return new Response(new ReadableStream({
@@ -147,6 +157,20 @@ ${STALLED_RELEASE_INDEX}
 					controller.enqueue(new TextEncoder().encode("partial archive"));
 				},
 			}));
+		}
+		if (process.env.MODELER_PROGRESS_DELAY === "1") {
+			const body = new ReadableStream({
+				start(controller) {
+					setTimeout(() => {
+						controller.enqueue(new TextEncoder().encode("arc"));
+						setTimeout(() => {
+							controller.enqueue(new TextEncoder().encode("hive"));
+							controller.close();
+						}, 150);
+					}, 150);
+				},
+			});
+			return new Response(body, { headers: { "content-length": "7" } });
 		}
 		return new Response("archive", { headers: { "content-length": "7" } });
 	}
@@ -353,6 +377,23 @@ ${STALLED_RELEASE_INDEX}
 		? await fs.promises.readFile(process.env.ARCHIVE)
 		: fs.readFileSync(process.env.ARCHIVE);
 	archiveReadCompleted = process.env.SIGNAL_AFTER_ARCHIVE_IO !== undefined;
+	if (process.env.MODELER_PROGRESS_CHUNKS === "1") {
+		const midpoint = Math.floor(archive.length / 2);
+		const body = new ReadableStream({
+			start(controller) {
+				setTimeout(() => {
+					controller.enqueue(archive.subarray(0, midpoint));
+					setTimeout(() => {
+						controller.enqueue(archive.subarray(midpoint));
+						controller.close();
+					}, 150);
+				}, 150);
+			},
+		});
+		return new Response(body, {
+			headers: { "content-length": String(archive.length) },
+		});
+	}
 	return new Response(archive);
 };
 `;
@@ -598,6 +639,8 @@ exit 0
 
 	return {
 		home,
+		archive,
+		release,
 		binDir,
 		binRoot,
 		usrBin,
@@ -1687,14 +1730,17 @@ describe("CLI behavioural: modeler install", () => {
 		}
 	});
 
-	test("emits setup progress events for a quiet Modeler download", {
+	test("emits download speed for a quiet macOS Modeler download", {
 		skip: !isMac,
 	}, async () => {
 		const sandbox = createSandbox();
 		fakeReleaseTools(sandbox);
 		try {
 			const result = await sandbox.install(
-				{ C8CTL_SETUP_PROGRESS: "1" },
+				{
+					C8CTL_SETUP_PROGRESS: "1",
+					MODELER_PROGRESS_DELAY: "1",
+				},
 				"--quiet",
 			);
 			assert.strictEqual(result.status, 0, result.stderr);
@@ -1705,8 +1751,63 @@ describe("CLI behavioural: modeler install", () => {
 					(event) => event.type === "download" && event.phase === "progress",
 				),
 			);
+			const progressEvent = events.find(
+				(event) => event.type === "download" && event.phase === "progress",
+			);
+			assert.ok(
+				progressEvent?.type === "download" &&
+					progressEvent.phase === "progress",
+			);
+			assert.ok(
+				typeof progressEvent.speedBytesPerSecond === "number" &&
+					progressEvent.speedBytesPerSecond > 0,
+			);
 			const lastEvent = events.at(-1);
 			assert.ok(lastEvent?.phase === "end" && lastEvent.success);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("emits speed and ETA for a quiet Linux Modeler download", {
+		skip: isWindows,
+	}, async () => {
+		const sandbox = createLinuxSandbox();
+		try {
+			writeFileSync(
+				join(sandbox.release, "progress-payload.bin"),
+				progressPayload(),
+			);
+			execFileSync("tar", [
+				"-czf",
+				sandbox.archive,
+				"-C",
+				dirname(sandbox.release),
+				basename(sandbox.release),
+			]);
+			const result = await sandbox.install(
+				{
+					C8CTL_SETUP_PROGRESS: "1",
+					MODELER_PROGRESS_CHUNKS: "1",
+				},
+				"--quiet",
+			);
+			assert.strictEqual(result.status, 0, result.stderr);
+			const progressEvent = setupProgressEvents(result.stderr).find(
+				(event) => event.type === "download" && event.phase === "progress",
+			);
+			assert.ok(
+				progressEvent?.type === "download" &&
+					progressEvent.phase === "progress",
+			);
+			assert.ok(
+				typeof progressEvent.speedBytesPerSecond === "number" &&
+					progressEvent.speedBytesPerSecond > 0,
+			);
+			assert.ok(
+				typeof progressEvent.etaSeconds === "number" &&
+					progressEvent.etaSeconds > 0,
+			);
 		} finally {
 			sandbox.cleanup();
 		}

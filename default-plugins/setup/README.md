@@ -28,8 +28,9 @@ remain visible and mark the step `[WARNING]`. Steps that cannot run are marked
 AI harness or MCP client is detected. Setup separately consumes versioned
 progress events from the cluster and Modeler installers: interactive terminals
 update in place, while piped and `--yes` runs print throttled plain updates.
-`--quiet` and JSON mode do not show progress. The final summary and “What's
-next” block include skipped work.
+Download updates include the percentage, transferred size, speed, and ETA when
+available; other activities show elapsed time. `--quiet` and JSON mode do not
+show progress. The final summary and “What's next” block include skipped work.
 
 Removal orchestrates the same owners: the unified preview is built from
 shared inspection helpers and a `modeler uninstall --dry-run` probe, and after

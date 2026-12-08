@@ -333,6 +333,8 @@ function clusterDownloadProgress(): string {
 			label,
 			received: 43_000_000,
 			total: 100_000_000,
+			speedBytesPerSecond: 10_000_000,
+			etaSeconds: 6,
 		},
 		{
 			version: 1,
@@ -377,6 +379,41 @@ function fakeChild(
 		child.stderr.on("end", done);
 		child.stdout.end(stdout);
 		child.stderr.end(stderr);
+	});
+	return child;
+}
+
+function delayedFakeChild(
+	exitCode: number,
+	{
+		stdout = "",
+		stderr = "",
+		delayedStderr = "",
+		delayMs,
+		closeDelayMs = 0,
+	}: {
+		stdout?: string;
+		stderr?: string;
+		delayedStderr?: string;
+		delayMs: number;
+		closeDelayMs?: number;
+	},
+): FakeChild {
+	const child = new FakeChild();
+	let open = 2;
+	const done = () => {
+		open -= 1;
+		if (open === 0) child.emit("close", exitCode, null);
+	};
+	process.nextTick(() => {
+		child.stdout.on("end", done);
+		child.stderr.on("end", done);
+		child.stdout.end(stdout);
+		child.stderr.write(stderr);
+		setTimeout(() => {
+			if (delayedStderr) child.stderr.write(delayedStderr);
+			setTimeout(() => child.stderr.end(), closeDelayMs);
+		}, delayMs);
 	});
 	return child;
 }
@@ -661,6 +698,40 @@ Object.defineProperty(childProcess, "spawn", {
 						stderr: "stubbed cluster failure diagnostics\n",
 					});
 				}
+				const activityMode = process.env.C8CTL_SETUP_STUB_PROGRESS_ACTIVITY;
+				if (activityMode === "success" || activityMode === "failure") {
+					if (activityMode === "success") {
+						clusterRunning = true;
+						const marker = clusterMarkerPath();
+						if (marker) {
+							fs.mkdirSync(dirname(marker), { recursive: true });
+							fs.writeFileSync(marker, runningVersion() ?? "8.10");
+						}
+					}
+					const label = "Waiting for Camunda 8 Run to become healthy";
+					const startEvent = serializeSetupProgressEvent({
+						version: 1,
+						type: "activity",
+						phase: "start",
+						label,
+					});
+					const endEvent =
+						activityMode === "success"
+							? serializeSetupProgressEvent({
+									version: 1,
+									type: "activity",
+									phase: "end",
+									label,
+									success: true,
+								})
+							: "";
+					return delayedFakeChild(activityMode === "success" ? 0 : 1, {
+						stderr: startEvent,
+						delayedStderr: endEvent,
+						delayMs: 2_500,
+						closeDelayMs: activityMode === "success" ? 1_500 : 0,
+					});
+				}
 				clusterRunning = true;
 				const marker = clusterMarkerPath();
 				if (marker) {
@@ -773,6 +844,13 @@ Object.defineProperty(childProcess, "spawn", {
 					"Camunda Modeler is already installed at /usr/bin/camunda-modeler; skipping installation.\n",
 				stderr: MODELER_INSTALL_UPDATE_WARNING,
 			});
+		}
+		if (
+			process.env.C8CTL_SETUP_STUB_HOLD_MODELER_INSTALL === "1" &&
+			argv.includes("modeler") &&
+			argv.includes("install")
+		) {
+			return delayedFakeChild(0, { delayMs: 2_500 });
 		}
 		// `modeler uninstall` would uninstall a real Modeler — fake it like the
 		// cluster children. The dry-run probe answers a JSON payload; the

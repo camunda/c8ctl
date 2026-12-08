@@ -98,6 +98,14 @@ function serveFull(res: ServerResponse): void {
 	res.end(PAYLOAD);
 }
 
+/** Send the full payload in two chunks so the first progress event has an ETA. */
+function serveInTwoChunks(res: ServerResponse): void {
+	const midpoint = Math.floor(PAYLOAD.length / 2);
+	res.writeHead(200, { "content-length": PAYLOAD.length, etag: ETAG });
+	res.write(PAYLOAD.subarray(0, midpoint));
+	setTimeout(() => res.end(PAYLOAD.subarray(midpoint)), 150);
+}
+
 /** Announce the full payload with a strong ETag, send half, kill the socket. */
 function serveHalfThenDrop(res: ServerResponse): void {
 	sendHalfThenDrop(res, PAYLOAD, { etag: ETAG });
@@ -222,7 +230,7 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 	});
 
 	test("emits setup download progress events around a successful transfer", async () => {
-		server = await startServer((_req, res) => serveFull(res));
+		server = await startServer((_req, res) => serveInTwoChunks(res));
 		const log = recordingLogger();
 		const events: unknown[] = [];
 		const previousProgressFlag = process.env.C8CTL_SETUP_PROGRESS;
@@ -252,6 +260,15 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		assert.strictEqual(phaseOf(events.at(-1)), "end");
 		assert.strictEqual(Reflect.get(events.at(-1) ?? {}, "success"), true);
 		assert.ok(events.some((event) => phaseOf(event) === "progress"));
+		const progressEvent = events.find((event) => phaseOf(event) === "progress");
+		assert.ok(
+			typeof progressEvent === "object" && progressEvent !== null,
+			"download progress event was not emitted",
+		);
+		const speed = Reflect.get(progressEvent, "speedBytesPerSecond");
+		const eta = Reflect.get(progressEvent, "etaSeconds");
+		assert.ok(typeof speed === "number" && speed > 0);
+		assert.ok(typeof eta === "number" && eta > 0);
 	});
 
 	test("restarts from zero (truncating) when the server ignores Range and answers 200", async () => {

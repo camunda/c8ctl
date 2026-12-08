@@ -637,6 +637,17 @@ async function downloadArchive({
 		if (!setupProgressEnabled || Date.now() - progressReportedAt < 100) {
 			return;
 		}
+		const elapsedMs = Date.now() - startedAt;
+		const speedBytesPerSecond =
+			elapsedMs > 0 ? Math.round((received * 1000) / elapsedMs) : undefined;
+		const remaining = total - received;
+		const etaSeconds =
+			total > 0 &&
+			remaining > 0 &&
+			typeof speedBytesPerSecond === "number" &&
+			speedBytesPerSecond > 0
+				? Math.ceil(remaining / speedBytesPerSecond)
+				: undefined;
 		emitSetupProgress({
 			version: 1,
 			type: "download",
@@ -644,6 +655,14 @@ async function downloadArchive({
 			label: progressLabel,
 			received,
 			total,
+			...(typeof speedBytesPerSecond === "number" &&
+			Number.isSafeInteger(speedBytesPerSecond) &&
+			speedBytesPerSecond > 0
+				? { speedBytesPerSecond }
+				: {}),
+			...(typeof etaSeconds === "number" && Number.isSafeInteger(etaSeconds)
+				? { etaSeconds }
+				: {}),
 		});
 		progressReportedAt = Date.now();
 	};

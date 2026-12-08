@@ -194,6 +194,8 @@ function stubbedExecution({
 	capture,
 	noHarness = false,
 	progress = false,
+	progressActivity,
+	holdModelerInstall = false,
 }: {
 	clusterUp?: boolean;
 	/** Step id whose child process exits 1 (e.g. "start-cluster"). */
@@ -204,6 +206,10 @@ function stubbedExecution({
 	noHarness?: boolean;
 	/** Makes the fake cluster child emit versioned setup download events. */
 	progress?: boolean;
+	/** Holds the cluster activity open to exercise setup's progress heartbeat. */
+	progressActivity?: "success" | "failure";
+	/** Keeps the following Modeler step open after a failed cluster activity. */
+	holdModelerInstall?: boolean;
 } = {}): {
 	cwd: string;
 	home: string;
@@ -251,6 +257,12 @@ function stubbedExecution({
 				...(failStep ? { C8CTL_SETUP_STUB_FAIL: failStep } : {}),
 				...(capture ? { C8CTL_SETUP_STUB_CAPTURE: capture } : {}),
 				...(progress ? { C8CTL_SETUP_STUB_PROGRESS: "1" } : {}),
+				...(progressActivity
+					? { C8CTL_SETUP_STUB_PROGRESS_ACTIVITY: progressActivity }
+					: {}),
+				...(holdModelerInstall
+					? { C8CTL_SETUP_STUB_HOLD_MODELER_INSTALL: "1" }
+					: {}),
 			},
 		},
 		cleanup: () => rmSync(cwd, { recursive: true, force: true }),
@@ -1097,6 +1109,22 @@ describe("c8ctl setup", () => {
 				...extraArgs,
 			);
 
+		const runInteractiveOnTty = (
+			stub: ReturnType<typeof stubbedExecution>,
+			{ columns }: { columns?: number } = {},
+		) =>
+			runInteractive([{ waitFor: "Docs MCP server", keys: "\t\r" }], {
+				nodeArgs: stub.options.nodeArgs,
+				env: {
+					...stub.options.env,
+					C8CTL_FAKE_TTY_STDOUT: "true",
+					...(columns !== undefined
+						? { C8CTL_FAKE_TTY_COLUMNS: String(columns) }
+						: {}),
+				},
+				cwd: stub.cwd,
+			});
+
 		/**
 		 * Every line's final state (after its last carriage return) must
 		 * be free of spinner frames: a completed step never leaves the
@@ -1131,6 +1159,93 @@ describe("c8ctl setup", () => {
 				stepLine(out, "Check prerequisites", "SUCCESS");
 				stepLine(out, "Deploy and start the process", "WARNING");
 				assertNoLeftoverFrames(result.stdout);
+			} finally {
+				stub.cleanup();
+			}
+		});
+
+		test("throttles activity heartbeats and stops after completion", async () => {
+			const stub = stubbedExecution({
+				progress: true,
+				progressActivity: "success",
+			});
+			try {
+				const result = await runInteractiveOnTty(stub);
+				assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+				const output = stripVTControlCharacters(result.stdout);
+				const heartbeatUpdates =
+					output.match(
+						/Waiting for Camunda 8 Run to become healthy\.\.\. \| [1-9]\d*s elapsed/g,
+					) ?? [];
+				assert.ok(
+					heartbeatUpdates.length >= 1,
+					"long-running activity did not report an elapsed-time heartbeat",
+				);
+				assert.ok(
+					heartbeatUpdates.length <= 4,
+					"activity updates were not throttled to the terminal interval",
+				);
+				const finishedIndex = output.indexOf(
+					"Finished Waiting for Camunda 8 Run to become healthy",
+				);
+				assert.ok(finishedIndex >= 0, "activity did not report completion");
+				assert.doesNotMatch(
+					output.slice(finishedIndex),
+					/Waiting for Camunda 8 Run to become healthy\.\.\. \| [1-9]\d*s elapsed/,
+					"activity kept rendering heartbeats after completion",
+				);
+				assert.strictEqual(
+					(
+						output.match(
+							/Finished Waiting for Camunda 8 Run to become healthy/g,
+						) ?? []
+					).length,
+					1,
+					"completed activity should not keep rendering heartbeats",
+				);
+			} finally {
+				stub.cleanup();
+			}
+		});
+
+		test("keeps download metrics visible on a narrow terminal", async () => {
+			const stub = stubbedExecution({ progress: true });
+			try {
+				const result = await runInteractiveOnTty(stub, { columns: 40 });
+				assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+				assert.ok(
+					result.stdout.includes("\r\x1b[K  43% 43/100MB 10MB/s ETA6s"),
+					JSON.stringify(result.stdout),
+				);
+			} finally {
+				stub.cleanup();
+			}
+		});
+
+		test("stops activity heartbeats after a failed child", async () => {
+			const stub = stubbedExecution({
+				progress: true,
+				progressActivity: "failure",
+				holdModelerInstall: true,
+			});
+			try {
+				const result = await runInteractiveOnTty(stub);
+				assert.strictEqual(result.status, 1, result.stdout + result.stderr);
+				const output = stripVTControlCharacters(result.stdout);
+				assert.match(
+					output,
+					/Waiting for Camunda 8 Run to become healthy\.\.\. \| [1-9]\d*s elapsed/,
+				);
+				const errorIndex = output.indexOf("[ERROR]");
+				assert.ok(
+					errorIndex >= 0,
+					"failed cluster step did not report [ERROR]",
+				);
+				assert.doesNotMatch(
+					output.slice(errorIndex),
+					/Waiting for Camunda 8 Run to become healthy\.\.\. \| \d+s elapsed/,
+					"failed activity kept rendering heartbeats after its step closed",
+				);
 			} finally {
 				stub.cleanup();
 			}

@@ -1019,12 +1019,16 @@ async function executePlan(
 			process.stdout.write("\n");
 			progressLineOpen = false;
 		};
-		const progressMessage = () =>
-			activeProgress
-				? formatSetupProgressEvent(activeProgress, {
-						elapsedMs: Date.now() - progressStartedAt,
-					})
-				: undefined;
+		const progressMessage = () => {
+			if (!activeProgress) return undefined;
+			const columns = process.stdout.columns;
+			return formatSetupProgressEvent(activeProgress, {
+				elapsedMs: Date.now() - progressStartedAt,
+				...(columns !== undefined && columns > 0
+					? { maxWidth: Math.max(1, columns - 3) }
+					: {}),
+			});
+		};
 		const drawProgressLine = (message: string) => {
 			if (!progressLineOpen) {
 				closeTitle();

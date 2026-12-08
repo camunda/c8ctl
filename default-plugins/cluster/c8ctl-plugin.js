@@ -1426,6 +1426,13 @@ function reportDownloadProgress({
       ? `, ETA ${formatEta((remaining * elapsed) / state.attemptBytes)}`
       : '';
   if (progressLabel) {
+    const speedBytesPerSecond = elapsed > 0
+      ? Math.round((state.attemptBytes * 1000) / elapsed)
+      : undefined;
+    const etaSeconds =
+      state.total > 0 && remaining > 0 && state.attemptBytes > 0 && elapsed > 0
+        ? Math.ceil((remaining * elapsed) / (state.attemptBytes * 1000))
+        : undefined;
     reportSetupProgress({
       version: 1,
       type: 'download',
@@ -1433,6 +1440,10 @@ function reportDownloadProgress({
       label: progressLabel,
       received: state.written,
       total: state.total,
+      ...(Number.isSafeInteger(speedBytesPerSecond)
+        ? { speedBytesPerSecond }
+        : {}),
+      ...(Number.isSafeInteger(etaSeconds) ? { etaSeconds } : {}),
     });
   }
   logger.info(
