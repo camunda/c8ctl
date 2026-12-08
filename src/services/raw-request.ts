@@ -242,8 +242,10 @@ async function sendOnce(
 		headers.set(name, value);
 	}
 	// Credentials must never follow a redirect to another origin, so a
-	// request that carries any is not redirected automatically.
-	const credentialed = input.auth !== undefined;
+	// request that carries any (profile auth or caller-supplied headers such
+	// as X-API-Key) is not redirected automatically.
+	const credentialed =
+		input.auth !== undefined || Object.keys(input.headers ?? {}).length > 0;
 	const res = await fetchImpl(url, {
 		method: input.method.toUpperCase(),
 		headers,

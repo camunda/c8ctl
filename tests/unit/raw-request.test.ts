@@ -15,6 +15,7 @@ interface Call {
 	method: string;
 	headers: Headers;
 	body?: string;
+	redirect?: RequestInit["redirect"];
 }
 
 function mockFetch(respond: (call: Call, n: number) => Response) {
@@ -27,6 +28,7 @@ function mockFetch(respond: (call: Call, n: number) => Response) {
 			url: String(input),
 			method: init?.method ?? "GET",
 			headers: new Headers(init?.headers),
+			...(init?.redirect && { redirect: init.redirect }),
 			...(typeof init?.body === "string" && { body: init.body }),
 		};
 		calls.push(call);
@@ -116,6 +118,57 @@ describe("rawRequest: authentication", () => {
 			"request-rejected",
 		);
 		assert.strictEqual(calls.length, 1);
+	});
+
+	test("caller-supplied headers do not follow a redirect", async () => {
+		const { calls, fetch } = mockFetch(
+			() =>
+				new Response(null, {
+					status: 307,
+					headers: { location: "http://evil.test/x" },
+				}),
+		);
+		assert.strictEqual(
+			await code(
+				rawRequest(
+					{ method: "GET", url: URL_, headers: { "X-API-Key": "k" } },
+					{ fetch },
+				),
+			),
+			"request-rejected",
+		);
+		assert.strictEqual(calls.length, 1);
+		assert.strictEqual(calls[0].redirect, "manual");
+	});
+
+	test("the OAuth token request does not follow a redirect", async () => {
+		const { calls, fetch } = mockFetch(
+			() =>
+				new Response(null, {
+					status: 308,
+					headers: { location: "http://evil.test/token" },
+				}),
+		);
+		assert.notStrictEqual(
+			await code(
+				rawRequest(
+					{
+						method: "GET",
+						url: URL_,
+						auth: {
+							baseUrl: "http://x.test",
+							clientId: "id",
+							clientSecret: "secret",
+							oAuthUrl: "http://idp.test/token",
+						},
+					},
+					{ fetch },
+				),
+			),
+			undefined,
+		);
+		assert.strictEqual(calls.length, 1);
+		assert.strictEqual(calls[0].redirect, "manual");
 	});
 
 	test("OAuth client credentials fetch a token and send it as bearer", async () => {

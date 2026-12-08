@@ -508,12 +508,23 @@ export async function authHeadersForConfig(
 		if (config.scope) {
 			params.scope = config.scope;
 		}
+		// Never follow a redirect: a 307/308 would resend client_secret to
+		// the redirected host.
 		const tokenRes = await fetchImpl(tokenUrl, {
 			method: "POST",
+			redirect: "manual",
 			...(signal && { signal }),
 			headers: { "Content-Type": "application/x-www-form-urlencoded" },
 			body: new URLSearchParams(params),
 		});
+		if (
+			tokenRes.type === "opaqueredirect" ||
+			(tokenRes.status >= 300 && tokenRes.status < 400)
+		) {
+			throw new Error(
+				`OAuth token request was redirected (${tokenRes.status || "redirect"}); c8ctl does not follow redirects for token requests. Use the final token URL (token URL: ${tokenUrl})`,
+			);
+		}
 		if (!tokenRes.ok) {
 			throw new Error(
 				`OAuth token request failed: ${tokenRes.status} ${tokenRes.statusText} (token URL: ${tokenUrl})`,
