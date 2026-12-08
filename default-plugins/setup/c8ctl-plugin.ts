@@ -741,10 +741,11 @@ interface BufferedLine {
 /**
  * A ctx whose logger buffers non-essential info output: on success the
  * buffer is dropped and the step collapses to its status line; on
- * failure the buffer is flushed above the error. Essential lines,
- * warnings and errors pass through wrapped in `aroundPassthrough`, so
- * the step's title line closes before they print and — except for
+ * failure the buffer is flushed above the error. Essential lines and
+ * direct warnings and errors pass through wrapped in `aroundPassthrough`,
+ * so the step's title line closes before they print and — except for
  * errors, which precede a failing step's diagnostics — reopens after.
+ * Warning-prefixed child stderr is tracked even when it stays buffered.
  */
 function withBufferedOutput(
 	ctx: PluginCtx,
@@ -759,8 +760,11 @@ function withBufferedOutput(
 				message: string,
 				options?: { stream?: "stdout" | "stderr"; essential?: boolean },
 			) => {
+				const warningPrefix = "⚠ ";
+				if (options?.stream === "stderr" && message.startsWith(warningPrefix)) {
+					warningMessages.push(message.slice(warningPrefix.length));
+				}
 				if (options?.essential) {
-					if (options.stream === "stderr") warningMessages.push(message);
 					aroundPassthrough(() => logger.info(message, options));
 				} else {
 					buffer.push({ message, stream: options?.stream });

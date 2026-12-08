@@ -566,7 +566,7 @@ describe("c8ctl setup", () => {
 			stepLine(out, "Start the local cluster", "SUCCESS");
 			stepLine(out, "Install Desktop Modeler", "SUCCESS");
 			stepLine(out, "Create the blueprint project", "SUCCESS");
-			stepLine(out, "Deploy and start the process", "SUCCESS");
+			stepLine(out, "Deploy and start the process", "WARNING");
 			stepLine(out, "Install AI assistant skills", "SUCCESS");
 			stepLine(out, "Configure the cluster MCP server", "SUCCESS");
 			stepLine(out, "Configure the docs MCP server", "SKIPPED");
@@ -637,7 +637,10 @@ describe("c8ctl setup", () => {
 				/Run again:\s+c8ctl run ".*rocket-launch[/\\]rocket-launch\.bpmn" --profile local --variables '\{"missionName":"Apollo","fuelLevel":80\}'/,
 			);
 			assert.doesNotMatch(out, /&&/);
-			assert.match(out, /Setup finished: 7 completed, 1 skipped\./);
+			assert.match(
+				out,
+				/Setup finished with warnings: 1 warning, 6 completed, 1 skipped\./,
+			);
 			// The project was scaffolded into the working directory.
 			assert.ok(
 				existsSync(join(stub.cwd, "rocket-launch", "rocket-launch.bpmn")),
@@ -684,12 +687,15 @@ describe("c8ctl setup", () => {
 			stepLine(out, "Start the local cluster", "SUCCESS");
 			stepLine(out, "Install Desktop Modeler", "SKIPPED");
 			stepLine(out, "Create the blueprint project", "SUCCESS");
-			stepLine(out, "Deploy and start the process", "SUCCESS");
+			stepLine(out, "Deploy and start the process", "WARNING");
 			stepLine(out, "Install AI assistant skills", "SUCCESS");
 			stepLine(out, "Configure the cluster MCP server", "SUCCESS");
 			assert.match(out, /Reason: Not selected\./);
 			assert.match(out, /Next: c8ctl modeler install/);
-			assert.match(out, /Setup finished: 6 completed, 2 skipped\./);
+			assert.match(
+				out,
+				/Setup finished with warnings: 1 warning, 5 completed, 2 skipped\./,
+			);
 			// The remaining steps still leave their state behind.
 			assert.ok(
 				existsSync(join(stub.cwd, "rocket-launch", "rocket-launch.bpmn")),
@@ -840,6 +846,23 @@ describe("c8ctl setup", () => {
 		}
 	});
 
+	test("routine passthrough stderr does not mark a successful step as a warning", async () => {
+		const stub = stubbedExecution();
+		stub.options.env.C8CTL_SETUP_STUB_CLUSTER_ROUTINE_STDERR = "1";
+		try {
+			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			stepLine(out, "Start the local cluster", "SUCCESS");
+			const stdout = stripVTControlCharacters(result.stdout);
+			const nextStepsAt = stdout.indexOf("What's next");
+			assert.ok(nextStepsAt >= 0, stdout);
+			assert.doesNotMatch(stdout.slice(nextStepsAt), /routine cluster stderr/);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
 	for (const quiet of [false, true]) {
 		test(`a Modeler update warning prints as it happens, not replayed under the step${quiet ? " with --quiet" : ""}`, async () => {
 			const stub = stubbedExecution();
@@ -860,7 +883,7 @@ describe("c8ctl setup", () => {
 				);
 				const warnings = err.match(/^.*Run `c8ctl modeler update`.*$/gm);
 				assert.deepStrictEqual(warnings, [
-					"Camunda Modeler 5.51.0 is installed, but 5.52.0 is available. Run `c8ctl modeler update` to update it.",
+					"⚠ Camunda Modeler 5.51.0 is installed, but 5.52.0 is available. Run `c8ctl modeler update` to update it.",
 				]);
 				assert.match(err, /Setup finished with warnings:/);
 				assert.match(
@@ -874,6 +897,30 @@ describe("c8ctl setup", () => {
 			}
 		});
 	}
+
+	test("a nonessential warning-prefixed Modeler stderr line marks the step and appears in follow-up", async () => {
+		const stub = stubbedExecution();
+		stub.options.env.C8CTL_SETUP_STUB_MODELER_ASSOC_WARN = "1";
+		try {
+			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			stepLine(out, "Install Desktop Modeler", "WARNING");
+			assert.match(out, /Setup finished with warnings:/);
+			assert.match(out, /^ {4}routine modeler stderr$/m);
+			const stdout = stripVTControlCharacters(result.stdout);
+			const nextStepsAt = stdout.indexOf("What's next");
+			assert.ok(nextStepsAt >= 0, stdout);
+			const nextSteps = stdout.slice(nextStepsAt);
+			assert.match(
+				nextSteps,
+				/Install Desktop Modeler: Warning: Could not register Camunda Modeler with macOS Launch Services/,
+			);
+			assert.doesNotMatch(nextSteps, /routine modeler stderr/);
+		} finally {
+			stub.cleanup();
+		}
+	});
 
 	test("steps without a supported harness are skipped with targeted next steps", async () => {
 		const stub = stubbedExecution({ noHarness: true });
@@ -898,7 +945,11 @@ describe("c8ctl setup", () => {
 			assert.match(out, /No supported MCP client detected\./);
 			assert.match(out, /Next: c8ctl mcp install --profile local/);
 			assert.match(out, /Next: c8ctl mcp install --docs/);
-			assert.match(out, /Setup finished: 5 completed, 3 skipped\./);
+			stepLine(out, "Deploy and start the process", "WARNING");
+			assert.match(
+				out,
+				/Setup finished with warnings: 1 warning, 4 completed, 3 skipped\./,
+			);
 			assert.match(out, /What's next/);
 			assert.ok(
 				!existsSync(join(stub.home, ".claude", ".claude.json")),
@@ -1026,7 +1077,7 @@ describe("c8ctl setup", () => {
 				);
 				const out = stripVTControlCharacters(result.stdout + result.stderr);
 				stepLine(out, "Check prerequisites", "SUCCESS");
-				stepLine(out, "Deploy and start the process", "SUCCESS");
+				stepLine(out, "Deploy and start the process", "WARNING");
 				assertNoLeftoverFrames(result.stdout);
 			} finally {
 				stub.cleanup();
@@ -2735,7 +2786,7 @@ describe("c8ctl setup", () => {
 			assert.strictEqual(second.status, 0, second.stderr);
 			const out = stripVTControlCharacters(second.stdout + second.stderr);
 			stepLine(out, "Configure the cluster MCP server", "SUCCESS");
-			stepLine(out, "Deploy and start the process", "SUCCESS");
+			stepLine(out, "Deploy and start the process", "WARNING");
 		} finally {
 			stub.cleanup();
 		}
@@ -2834,7 +2885,7 @@ describe("c8ctl setup", () => {
 			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
 			const out = stripVTControlCharacters(result.stdout + result.stderr);
 			stepLine(out, "Install AI assistant skills", "WARNING");
-			stepLine(out, "Deploy and start the process", "SUCCESS");
+			stepLine(out, "Deploy and start the process", "WARNING");
 			// The keep-notice is actionable, so it is not buffered away.
 			assert.match(
 				stripVTControlCharacters(result.stderr),
@@ -2946,8 +2997,11 @@ describe("c8ctl setup", () => {
 			);
 			const out = stripVTControlCharacters(result.stdout + result.stderr);
 			stepLine(out, "Check prerequisites", "SUCCESS");
-			stepLine(out, "Deploy and start the process", "SUCCESS");
-			assert.match(out, /Setup finished: 7 completed, 1 skipped\./);
+			stepLine(out, "Deploy and start the process", "WARNING");
+			assert.match(
+				out,
+				/Setup finished with warnings: 1 warning, 6 completed, 1 skipped\./,
+			);
 			assert.ok(
 				existsSync(join(stub.cwd, "rocket-launch", "rocket-launch.bpmn")),
 			);

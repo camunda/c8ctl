@@ -142,6 +142,10 @@ function mockProcessExecutablePaths(
 	const originalPlatform = os.platform;
 	const originalPath = process.env.PATH;
 	mkdirSync(mockBinDir, { recursive: true });
+	writeFileSync(
+		join(mockBinDir, "package.json"),
+		JSON.stringify({ type: "commonjs" }),
+	);
 	const pathsFile = join(mockBinDir, "executable-paths.json");
 	writeFileSync(pathsFile, JSON.stringify(pathsByPid));
 	writeFileSync(
