@@ -13,8 +13,11 @@ development.
   selection or `--yes`.
 - `c8ctl setup --yes` — set up the defaults without prompting, including the
   AI Agent example. Setup installs Camunda 8 Run, runs `c8ctl llm setup`, then
-  starts the cluster and deploys the example. Start an instance in Tasklist
-  and submit its initial request form.
+  starts the cluster, deploys the example and starts an instance with a sample
+  `inputText` request. The next steps link to the running instance in Operate,
+  show how to inspect and run it again with a different request, and explain
+  how to start another instance in Tasklist by submitting the `inputText` field
+  in the "How can I help you today?" form.
 - `c8ctl setup --blueprint rocket-launch --yes` — use Rocket Launch instead;
   setup deploys it and starts a process instance automatically.
 - `c8ctl setup --remove` — preview and remove setup-managed MCP entries,
@@ -32,7 +35,8 @@ reports recovery steps if the service is unavailable.
 The wizard orchestrates the commands that own each capability instead of
 reimplementing them: `c8ctl cluster start`/`stop` (cluster plugin),
 `c8ctl modeler install` (modeler plugin), `c8ctl skills install` (skills
-plugin), `c8ctl mcp install` (mcp plugin) and `c8ctl deploy` (core).
+plugin), `c8ctl mcp install` (mcp plugin) and `c8ctl deploy` (core). After
+deployment, setup starts the process through the cluster client.
 Setup runs `c8ctl cluster install stable`, then `c8ctl llm setup` for LLM
 Access, and starts the cluster only after LLM setup succeeds; deselecting LLM
 Access skips the LLM step and lets the cluster start directly. Children run

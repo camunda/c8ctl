@@ -66,6 +66,12 @@ export const DEFAULT_SETUP_BLUEPRINT_ID = AI_AGENT_BLUEPRINT_ID;
 // "full send" launch. Shared between the start call and the rerun
 // suggestion so the two cannot drift.
 const ROCKET_LAUNCH_START_VARIABLES = { missionName: "Apollo", fuelLevel: 80 };
+const AI_AGENT_START_VARIABLES = {
+	inputText: "write me a recipe, start with a joke",
+};
+const AI_AGENT_REPEAT_VARIABLES = {
+	inputText: "write me a haiku about the ocean",
+};
 
 export const SETUP_BLUEPRINTS = [
 	{
@@ -80,12 +86,18 @@ export const SETUP_BLUEPRINTS = [
 			path: "solutions/ai-agent-chat-with-tools",
 		},
 		processFile: "ai-agent-chat-with-tools.bpmn",
-		startMode: "tasklist",
-		nextSteps: () => [
-			"Start an AI Agent Chat With Tools instance:",
+		startMode: "auto",
+		startVariables: AI_AGENT_START_VARIABLES,
+		nextSteps: ({ projectDir, processInstanceKey }) => [
+			"Process instance is running on the local cluster.",
+			`Watch it:   http://localhost:8080/operate/processes/${processInstanceKey}`,
+			"            (login using demo / demo as username / password)",
+			`Inspect it: c8ctl get process-instance ${processInstanceKey} --profile local`,
+			'Use tenant: c8ctl use tenant "<default>"',
+			`Run again:  c8ctl run "${join(projectDir, "ai-agent-chat-with-tools.bpmn")}" --profile local --variables '${JSON.stringify(AI_AGENT_REPEAT_VARIABLES)}'`,
 			"Tasklist: http://localhost:8080/tasklist",
 			"(login using demo / demo as username / password)",
-			"Submit a request in the initial request form.",
+			'Start another AI Agent Chat With Tools instance by submitting the "How can I help you today?" form (inputText) with a new request.',
 		],
 	},
 	{
