@@ -77,6 +77,7 @@ The full documentation is maintained in this repository under [`docs/`](docs/) a
 - [Identity management](docs/identity-management.md) — users, roles, groups, tenants, authorizations, and mapping rules.
 - [Development workflows](docs/development-workflows.md) — deploy, run, watch, profiles, sessions, and the MCP proxy.
 - [Plugins](docs/plugins.md) — scaffold, install, and manage custom commands.
+- [Generated API commands](docs/cluster-api-and-hub.md) — call any Orchestration Cluster API or Camunda Hub API operation with `cluster-api` and `hub`.
 - [Command reference](docs/command-reference.md) — every command, flag, resource, and alias.
 
 The `docs/` pages are the single source of truth. When you change CLI behavior, update the relevant page here; a workflow syncs them to camunda-docs.

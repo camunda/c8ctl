@@ -496,7 +496,7 @@ if (process.argv[2] === 'start') {
 				50,
 			),
 		);
-		rmSync(join(installDir, "survivor.process"), { force: true });
+		rmSync(join(installDir, "camunda-survivor.process"), { force: true });
 		assert.equal((await cluster("DOWN", "stop")).status, 0);
 		assert.equal(existsSync(join(cacheDir, "cluster.port")), false);
 	});

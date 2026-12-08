@@ -11,6 +11,7 @@ export * from "./cluster-errors.ts";
 export * from "./config.ts";
 export * from "./context.ts";
 export * from "./env-address.ts";
+export * from "./environment.ts";
 export * from "./errors.ts";
 export * from "./hub-client.ts";
 export * from "./input.ts";

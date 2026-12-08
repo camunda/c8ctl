@@ -13,7 +13,6 @@ import {
 	formatStepResult,
 	isClusterProgressLine,
 	renderNextSteps,
-	renderSetupMachineInventory,
 	renderWelcomeBanner,
 	SETUP_COMPONENTS,
 	SETUP_STEPS,
@@ -135,63 +134,6 @@ describe("renderWelcomeBanner()", () => {
 	});
 });
 
-describe("renderSetupMachineInventory()", () => {
-	test("reports cached versions, cluster reuse, Modeler, harnesses, and gh", () => {
-		const inventory = renderSetupMachineInventory({
-			c8runVersions: ["8.9.0", "8.10.0"],
-			cluster: {
-				status: "running",
-				healthy: true,
-				version: "8.10.0",
-			},
-			modeler: {
-				status: "installed",
-				detail:
-					"Camunda Modeler is already installed at /Applications/Camunda Modeler.app.",
-			},
-			codingHarnesses: ["claude-code", "github-copilot"],
-			mcpClients: ["cursor", "vscode"],
-			githubCli: false,
-		});
-		assert.match(
-			inventory,
-			/Camunda 8 Run versions in the c8ctl cache: 8\.9\.0, 8\.10\.0/,
-		);
-		assert.match(
-			inventory,
-			/Local cluster: already running \(Camunda 8 Run 8\.10\.0\); setup will reuse it/,
-		);
-		assert.match(inventory, /Desktop Modeler: already installed/);
-		assert.match(inventory, /Claude Code, GitHub Copilot CLI/);
-		assert.match(inventory, /MCP clients: Cursor, VS Code/);
-		assert.match(inventory, /GitHub CLI \(gh\): not found on PATH/);
-	});
-
-	test("distinguishes an empty cache and a cluster that needs recovery", () => {
-		const inventory = renderSetupMachineInventory({
-			c8runVersions: [],
-			cluster: {
-				status: "untracked",
-				healthy: true,
-				detail: "Run c8ctl cluster stop to recover.",
-			},
-			modeler: {
-				status: "not-installed",
-				detail: "Dry run: would install Camunda Modeler.",
-			},
-			codingHarnesses: [],
-			mcpClients: [],
-			githubCli: true,
-		});
-		assert.match(inventory, /Camunda 8 Run versions in the c8ctl cache: none/);
-		assert.match(inventory, /untracked processes are running/);
-		assert.match(inventory, /c8ctl cluster stop/);
-		assert.match(inventory, /Desktop Modeler: not installed/);
-		assert.match(inventory, /AI coding tools: none detected/);
-		assert.match(inventory, /GitHub CLI \(gh\): available on PATH/);
-	});
-});
-
 describe("renderNextSteps()", () => {
 	const LINES = [
 		"Project: /tmp/demo/rocket-launch",
@@ -286,14 +228,12 @@ describe("formatStepResult()", () => {
 		);
 	});
 
-	test("colored output paints each status and reused blue", () => {
+	test("colored output paints success green, error red and skipped dim", () => {
 		const success = formatStepResult("A", "success", 3, { color: true });
-		const reused = formatStepResult("A", "reused", 3, { color: true });
 		const warning = formatStepResult("A", "warning", 3, { color: true });
 		const error = formatStepResult("A", "error", 3, { color: true });
 		const skipped = formatStepResult("A", "skipped", 3, { color: true });
 		assert.ok(success.includes("\x1b[32m[SUCCESS]\x1b[0m"), success);
-		assert.ok(reused.includes(`${BRAND_BLUE}[REUSED]\x1b[0m`), reused);
 		assert.ok(warning.includes("\x1b[33m[WARNING]\x1b[0m"), warning);
 		assert.ok(error.includes("\x1b[31m[ERROR]\x1b[0m"), error);
 		assert.ok(skipped.includes("\x1b[2m[SKIPPED]\x1b[0m"), skipped);

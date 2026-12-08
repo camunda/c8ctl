@@ -35,16 +35,6 @@
  *                                   the start (before any `cluster
  *                                   start`); any other value starts it
  *                                   down.
- *   C8CTL_SETUP_STUB_CLUSTER_START_CAPTURE=file — record every fake
- *                                   `cluster start` invocation in this file.
- *   C8CTL_SETUP_STUB_HOLD_CLUSTER_START=1 — keep `cluster start` active
- *                                   until it receives a signal.
- *   C8CTL_SETUP_STUB_SIGINT_TRIGGER=file — watch for this file and raise
- *                                   an in-process SIGINT event when it
- *                                   appears. Windows cannot deliver a real
- *                                   SIGINT to a child (it force-terminates),
- *                                   so interruption tests inject the signal
- *                                   this way there.
  *   C8CTL_SETUP_STUB_CAPTURE=file — the process-instance creation request
  *                                   body is written to this file.
  *   C8CTL_SETUP_STUB_DEPLOY_CAPTURE=file — the deployment request's
@@ -72,9 +62,6 @@
  *   C8CTL_SETUP_STUB_MODELER=malformed-target — the probe says removal
  *                                   would change state but omits its target.
  *   C8CTL_SETUP_STUB_MODELER=homebrew — preview a Homebrew-managed app.
- *   C8CTL_SETUP_STUB_MODELER_INSTALLATION=absent — make the machine
- *                                   inventory's `modeler install --dry-run`
- *                                   probe report that Modeler is not installed.
  *   C8CTL_SETUP_STUB_CLUSTER_WARN=1 — the fake `cluster start` prints a
  *                                   warning on stderr while succeeding.
  *   C8CTL_SETUP_STUB_CLUSTER_ROUTINE_STDERR=1 — the fake `cluster start`
@@ -87,6 +74,9 @@
  *   C8CTL_SETUP_STUB_MODELER_ASSOC_WARN=1 — fake `modeler install` prints a
  *                                   file-association warning without the
  *                                   update command marker.
+ *   C8CTL_SETUP_STUB_MODELER_SLOW_WARN=1 — fake `modeler install` as a
+ *                                   successful download with a slow-download
+ *                                   warning on stderr.
  *   C8CTL_SETUP_STUB_SKILL_PATH=path — report a listed skill at this
  *                                   path, for removal safety tests.
  *   C8CTL_SETUP_STUB_SKILL_SECOND_PATH=path — report a second path for each
@@ -101,6 +91,9 @@
  *                                   source, as another installer leaves
  *                                   it, and refuse installs over existing
  *                                   skill directories, as gh does.
+ *   C8CTL_SETUP_STUB_GH_MISSING=1 — report that `gh` is not installed.
+ *   C8CTL_SETUP_STUB_GH_VERSION=x — report this GitHub CLI version.
+ *   C8CTL_SETUP_STUB_GH_CAPTURE=file — append every fake `gh` invocation.
  *   C8CTL_SETUP_STUB_MCP_CONFLICT_PATH=file — replace the orchestration
  *                                   entry with a foreign one before the
  *                                   first `mcp uninstall` child.
@@ -270,31 +263,16 @@ function json(body: unknown, status = 200): Response {
 const clusterUpAtBoot = process.env.C8CTL_SETUP_STUB_CLUSTER === "up";
 const failStep = process.env.C8CTL_SETUP_STUB_FAIL;
 
-// Windows cannot deliver SIGINT to a child process — kill("SIGINT") there
-// force-terminates it. Interruption tests drop a trigger file instead; the
-// stub turns it into the same in-process SIGINT event a real signal would
-// raise. Unref'd: the watcher must never keep a process alive on its own.
-const sigintTrigger = process.env.C8CTL_SETUP_STUB_SIGINT_TRIGGER;
-if (sigintTrigger) {
-	const watcher = setInterval(() => {
-		if (fs.existsSync(sigintTrigger)) {
-			clearInterval(watcher);
-			process.emit("SIGINT");
-		}
-	}, 25);
-	watcher.unref();
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**
- * Flipped by a successful fake `cluster start`. A marker file in
- * C8RUN_CACHE_DIR mirrors the real plugin's cluster.active marker, so a
- * running cluster stays visible — and its health endpoint stays UP —
- * across the separate CLI processes of a test (setup run, then a rerun
- * or removal run).
+ * Flipped by a successful fake `cluster start`; the health endpoint
+ * follows it, so the setup flow observes a cluster that actually came up.
+ * A marker file in C8RUN_CACHE_DIR mirrors the real plugin's
+ * cluster.active marker, so a running cluster stays visible across the
+ * separate CLI processes of a test (setup run, then removal run).
  */
 let clusterRunning = clusterUpAtBoot;
 let clusterHealthChecks = 0;
@@ -325,10 +303,8 @@ class FakeChild extends EventEmitter {
 	stdin = null;
 	stdout = new PassThrough();
 	stderr = new PassThrough();
-	onKill?: (signal: NodeJS.Signals | undefined) => void;
 	unref(): void {}
-	kill(signal?: NodeJS.Signals): boolean {
-		this.onKill?.(signal);
+	kill(): boolean {
 		return true;
 	}
 }
@@ -391,6 +367,8 @@ const MODELER_INSTALL_UPDATE_WARNING =
 /** A warning from `modeler install` that has no update command marker. */
 const MODELER_INSTALL_FILE_ASSOCIATION_WARNING =
 	"⚠ Could not register Camunda Modeler with macOS Launch Services. Open Camunda Modeler once so macOS picks up its file associations.\n";
+const MODELER_INSTALL_SLOW_DOWNLOAD_WARNING =
+	"⚠ Download is slower than expected: average speed 0.01 MB/s; estimated total time 2h 11m 3s (2h 10m 59s remaining). Try a faster network; Use a mirror: set C8CTL_MODELER_DOWNLOAD_URL to a base URL with the same layout as the official Camunda download.\n";
 
 function fakeChild(
 	exitCode: number,
@@ -458,7 +436,27 @@ function fakeGh(commandArgs: string[]): {
 	status: number;
 	stdout: string;
 	stderr: string;
+	error?: Error;
 } {
+	const capture = process.env.C8CTL_SETUP_STUB_GH_CAPTURE;
+	if (capture) {
+		fs.appendFileSync(capture, `${JSON.stringify(commandArgs)}\n`);
+	}
+	if (commandArgs[0] === "--version") {
+		if (process.env.C8CTL_SETUP_STUB_GH_MISSING === "1") {
+			return {
+				status: 127,
+				stdout: "",
+				stderr: "",
+				error: Object.assign(new Error("spawn gh ENOENT"), { code: "ENOENT" }),
+			};
+		}
+		return {
+			status: 0,
+			stdout: `gh version ${process.env.C8CTL_SETUP_STUB_GH_VERSION ?? "2.95.0"} (2026-01-01)\n`,
+			stderr: "",
+		};
+	}
 	const skillRoot = join(process.env.HOME ?? "", ".claude", "skills");
 	const skillMarker = join(skillRoot, ".c8ctl-installed");
 	const installedSkillNames = fs.existsSync(skillMarker)
@@ -467,10 +465,6 @@ function fakeGh(commandArgs: string[]): {
 				.split(/\r?\n/)
 				.filter((name) => name.length > 0)
 		: [];
-	const capture = process.env.C8CTL_SETUP_STUB_GH_CAPTURE;
-	if (capture) {
-		fs.appendFileSync(capture, `${JSON.stringify(commandArgs)}\n`);
-	}
 	const unmanagedSkills = process.env.C8CTL_SETUP_STUB_UNMANAGED_SKILLS === "1";
 	if (commandArgs[1] === "list" && unmanagedSkills) {
 		return {
@@ -717,39 +711,10 @@ Object.defineProperty(childProcess, "spawn", {
 					stdout: `${JSON.stringify({
 						status: running ? "running" : "stopped",
 						version,
-						...(running
-							? {
-									urls: {
-										health: "http://localhost:9600/actuator/health",
-									},
-								}
-							: {}),
 					})}\n`,
 				});
 			}
 			if (argv.includes("start")) {
-				const startCapture = process.env.C8CTL_SETUP_STUB_CLUSTER_START_CAPTURE;
-				if (startCapture) fs.appendFileSync(startCapture, "start\n");
-				if (process.env.C8CTL_SETUP_STUB_HOLD_CLUSTER_START === "1") {
-					const child = new FakeChild();
-					// EventEmitters, PassThrough streams and an unresolved promise
-					// do not keep the event loop alive — hold a referenced timer
-					// until the parent's kill clears it, or setup could exit
-					// before the interrupt arrives.
-					const hold = setInterval(() => {}, 60_000);
-					child.onKill = (signal) => {
-						clearInterval(hold);
-						process.nextTick(() => {
-							child.stdout.end();
-							child.stderr.end();
-							child.emit("close", null, signal ?? "SIGINT");
-						});
-					};
-					process.nextTick(() =>
-						child.stderr.write("stubbed cluster start is active\n"),
-					);
-					return child;
-				}
 				if (failStep === "start-cluster") {
 					// Like the real plugin: chatter on stdout, diagnostics on stderr.
 					return fakeChild(1, {
@@ -884,31 +849,9 @@ Object.defineProperty(childProcess, "spawn", {
 			return fakeChild(1);
 		}
 		if (
-			argv.includes("modeler") &&
-			argv.includes("install") &&
-			argv.includes("--dry-run")
-		) {
-			const absent =
-				process.env.C8CTL_SETUP_STUB_MODELER_INSTALLATION === "absent";
-			return fakeChild(0, {
-				stdout: `${JSON.stringify({
-					dryRun: true,
-					command: "modeler install",
-					message: absent
-						? "Dry run: would install Camunda Modeler to /Applications/Camunda Modeler.app."
-						: "Camunda Modeler is already installed at /Applications/Camunda Modeler.app; skipping installation.",
-					// The real installer's contract: a fresh-install preview
-					// carries no `wouldChange`; the normalized "already installed"
-					// info result reports wouldChange: false.
-					...(absent ? {} : { wouldChange: false }),
-				})}\n`,
-			});
-		}
-		if (
 			process.env.C8CTL_SETUP_STUB_MODELER_ASSOC_WARN === "1" &&
 			argv.includes("modeler") &&
-			argv.includes("install") &&
-			!argv.includes("--dry-run")
+			argv.includes("install")
 		) {
 			return fakeChild(0, {
 				stdout: "Camunda Modeler is installed at /usr/bin/camunda-modeler.\n",
@@ -918,13 +861,22 @@ Object.defineProperty(childProcess, "spawn", {
 		if (
 			process.env.C8CTL_SETUP_STUB_MODELER_WARN === "1" &&
 			argv.includes("modeler") &&
-			argv.includes("install") &&
-			!argv.includes("--dry-run")
+			argv.includes("install")
 		) {
 			return fakeChild(0, {
 				stdout:
 					"Camunda Modeler is already installed at /usr/bin/camunda-modeler; skipping installation.\n",
 				stderr: MODELER_INSTALL_UPDATE_WARNING,
+			});
+		}
+		if (
+			process.env.C8CTL_SETUP_STUB_MODELER_SLOW_WARN === "1" &&
+			argv.includes("modeler") &&
+			argv.includes("install")
+		) {
+			return fakeChild(0, {
+				stdout: "Camunda Modeler is installed successfully.\n",
+				stderr: `routine modeler stderr\n${MODELER_INSTALL_SLOW_DOWNLOAD_WARNING}`,
 			});
 		}
 		if (
@@ -1057,6 +1009,10 @@ globalThis.fetch = async (
 		return new Response(null, { status: 200 });
 	}
 
+	if (url === "https://api.github.com/") {
+		return new Response(null, { status: 200 });
+	}
+
 	// Blueprint scaffolding from GitHub.
 	if (/^https:\/\/api\.github\.com\/repos\/[^/]+\/[^/]+\/commits\//.test(url)) {
 		return json({ sha: COMMIT_SHA });
@@ -1074,25 +1030,20 @@ globalThis.fetch = async (
 			: new Response(contents, { status: 200 });
 	}
 
-	// Local cluster health — UP while the cluster runs. The marker file
-	// counts too: a running cluster stays healthy for the separate CLI
-	// processes of a rerun, exactly like the real health endpoint.
+	// Local cluster health — UP once the fake `cluster start` ran.
 	if (url.startsWith("http://localhost:9600/")) {
+		clusterHealthChecks += 1;
 		if (
 			process.env.C8CTL_SETUP_STUB_CLUSTER_DIES_BEFORE_DEPLOY === "1" &&
-			clusterRunning &&
-			clusterHealthChecks > 0
+			clusterHealthChecks > 1
 		) {
 			clusterRunning = false;
-			const marker = clusterMarkerPath();
-			if (marker) fs.rmSync(marker, { force: true });
 		}
-		if (!isClusterRunning()) {
+		if (!clusterRunning) {
 			throw Object.assign(new Error("connect ECONNREFUSED"), {
 				code: "ECONNREFUSED",
 			});
 		}
-		clusterHealthChecks += 1;
 		return json({ status: "UP" });
 	}
 

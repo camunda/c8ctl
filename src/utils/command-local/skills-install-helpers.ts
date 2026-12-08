@@ -383,7 +383,7 @@ function isWithinPath(root: string, candidate: string): boolean {
 	);
 }
 
-function harnessSkillDirectories({
+export function harnessSkillDirectories({
 	harness,
 	env,
 	home,

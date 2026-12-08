@@ -139,8 +139,6 @@ export interface ScaffoldSetupBlueprintOptions {
 	readonly fetch?: BlueprintFetch;
 	readonly onProgress?: (event: BlueprintProgress) => void;
 	readonly timeoutMs?: number;
-	/** Aborts the scaffold between network and write operations. */
-	readonly signal?: AbortSignal;
 }
 
 export interface ScaffoldedSetupBlueprint {
@@ -692,32 +690,21 @@ function destinationPath(directory: string, relativePath: string): string {
 	return join(directory, ...relativePath.split("/"));
 }
 
-function throwIfAborted(signal: AbortSignal | undefined): void {
-	if (signal?.aborted) {
-		throw new Error(
-			"The blueprint scaffold was interrupted before it finished.",
-		);
-	}
-}
-
 async function downloadFiles({
 	blueprint,
 	revision,
 	paths,
 	fetch,
 	timeoutMs,
-	signal,
 }: {
 	blueprint: SetupBlueprint;
 	revision: string;
 	paths: readonly string[];
 	fetch: BlueprintFetch;
 	timeoutMs: number;
-	signal?: AbortSignal;
 }): Promise<DownloadedFile[]> {
 	const files: DownloadedFile[] = [];
 	for (const relativePath of paths) {
-		throwIfAborted(signal);
 		const contents = await request({
 			fetch,
 			url: rawFileUrl(
@@ -765,9 +752,7 @@ export async function scaffoldSetupBlueprint({
 	fetch = globalThis.fetch,
 	onProgress,
 	timeoutMs = DEFAULT_TIMEOUT_MS,
-	signal,
 }: ScaffoldSetupBlueprintOptions): Promise<ScaffoldedSetupBlueprint> {
-	throwIfAborted(signal);
 	const blueprint = setupBlueprintById(id);
 	const directory = resolve(cwd, destinationDir ?? blueprint.id);
 
@@ -844,7 +829,6 @@ export async function scaffoldSetupBlueprint({
 		paths: files,
 		fetch,
 		timeoutMs,
-		signal,
 	});
 
 	onProgress?.({
@@ -853,7 +837,6 @@ export async function scaffoldSetupBlueprint({
 		totalFiles: files.length,
 	});
 	assertDestinationAvailable(directory);
-	throwIfAborted(signal);
 	writeFiles(directory, downloaded, blueprint);
 	onProgress?.({
 		phase: "complete",
