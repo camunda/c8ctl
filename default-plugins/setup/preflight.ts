@@ -4,6 +4,7 @@
  * up front with a fix instead of as a late step failure.
  */
 
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -27,6 +28,15 @@ import type { SetupComponentId } from "./helpers.ts";
 export const REQUIRED_GITHUB_CLI_VERSION = "2.95.0";
 export const GITHUB_CLI_CHECK_ID = "github-cli";
 const GITHUB_API_URL = "https://api.github.com/";
+const GITHUB_RAW_URL = "https://raw.githubusercontent.com/";
+
+const resolvedPath = (path: string) => {
+	try {
+		return realpathSync(path);
+	} catch {
+		return path;
+	}
+};
 
 export async function checkSetupEnvironment({
 	selected,
@@ -74,7 +84,7 @@ export async function checkSetupEnvironment({
 			reachable(
 				"modeler-host",
 				"Desktop Modeler downloads",
-				MODELER_RELEASE_URL,
+				`${(env.C8CTL_MODELER_DOWNLOAD_URL || MODELER_RELEASE_URL).replace(/\/+$/, "")}/`,
 			),
 		);
 	}
@@ -87,11 +97,15 @@ export async function checkSetupEnvironment({
 				"Run c8ctl setup from a directory you can write to.",
 			),
 		);
+		hosts.push(
+			reachable("github-raw-host", "GitHub file downloads", GITHUB_RAW_URL),
+		);
 		needsGitHub = true;
 	}
 	if (selected.has("cluster-mcp") || selected.has("docs-mcp")) {
 		for (const harness of detectMcpHarnesses()) {
-			const directory = dirname(harness.path);
+			// Writes land next to the symlink target, not the link.
+			const directory = dirname(resolvedPath(harness.path));
 			checks.push(
 				writable(
 					`mcp-${harness.id}`,

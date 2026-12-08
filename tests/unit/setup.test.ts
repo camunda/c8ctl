@@ -769,6 +769,19 @@ describe("c8ctl setup", () => {
 		}
 	});
 
+	test("preflight probes the configured Modeler mirror", async () => {
+		const stub = stubbedExecution();
+		stub.options.env.C8CTL_MODELER_DOWNLOAD_URL =
+			"https://mirror.example.test/modeler";
+		try {
+			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.match(out, /✗ Desktop Modeler downloads: .*mirror\.example\.test/);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
 	for (const [label, env, expectedVersion] of [
 		["missing", { C8CTL_SETUP_STUB_GH_MISSING: "1" }, /not found/],
 		["outdated", { C8CTL_SETUP_STUB_GH_VERSION: "2.94.0" }, /2\.94\.0/],
