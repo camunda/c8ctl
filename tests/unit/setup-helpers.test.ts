@@ -230,9 +230,11 @@ describe("formatStepResult()", () => {
 
 	test("colored output paints success green, error red and skipped dim", () => {
 		const success = formatStepResult("A", "success", 3, { color: true });
+		const warning = formatStepResult("A", "warning", 3, { color: true });
 		const error = formatStepResult("A", "error", 3, { color: true });
 		const skipped = formatStepResult("A", "skipped", 3, { color: true });
 		assert.ok(success.includes("\x1b[32m[SUCCESS]\x1b[0m"), success);
+		assert.ok(warning.includes("\x1b[33m[WARNING]\x1b[0m"), warning);
 		assert.ok(error.includes("\x1b[31m[ERROR]\x1b[0m"), error);
 		assert.ok(skipped.includes("\x1b[2m[SKIPPED]\x1b[0m"), skipped);
 		// Styling must not change the visible text.
