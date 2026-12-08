@@ -18,6 +18,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	realpathSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -151,8 +152,8 @@ describe("watch --project", () => {
 			);
 
 			const normalizedWatchLine = watchLine.replace(/\\/g, "/");
-			const normalizedRoot = projectRoot.replace(/\\/g, "/");
-			const normalizedSubDir = subDir.replace(/\\/g, "/");
+			const normalizedRoot = realpathSync(projectRoot).replace(/\\/g, "/");
+			const normalizedSubDir = realpathSync(subDir).replace(/\\/g, "/");
 
 			assert.ok(
 				normalizedWatchLine.includes(normalizedRoot),

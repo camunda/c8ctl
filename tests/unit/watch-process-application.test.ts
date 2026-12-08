@@ -15,6 +15,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	realpathSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -200,8 +201,8 @@ describe("watch --process-application (#227)", () => {
 		assert.ok(watchLine, `Expected "Watching for changes in:" line in output`);
 
 		const normalizedWatchLine = watchLine.replace(/\\/g, "/");
-		const normalizedPaRoot = paRoot.replace(/\\/g, "/");
-		const normalizedSubDir = subDir.replace(/\\/g, "/");
+		const normalizedPaRoot = realpathSync(paRoot).replace(/\\/g, "/");
+		const normalizedSubDir = realpathSync(subDir).replace(/\\/g, "/");
 
 		assert.ok(
 			normalizedWatchLine.includes(normalizedPaRoot),

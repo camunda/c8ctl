@@ -926,9 +926,9 @@ describe("c8ctl setup", () => {
 		const stub = stubbedExecution();
 		stub.options.env.C8CTL_SETUP_STUB_MODELER_SLOW_WARN = "1";
 		try {
-			const result = await c8WithOptions(stub.options, "setup", "--yes");
-			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
-			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			const result = await runWithOrderedOutput(stub.options, "setup", "--yes");
+			assert.strictEqual(result.status, 0, result.output);
+			const out = stripVTControlCharacters(result.output);
 			const warningIndex = out.indexOf(
 				"⚠ Download is slower than expected: average speed",
 			);

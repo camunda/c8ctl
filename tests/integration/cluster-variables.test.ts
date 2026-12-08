@@ -40,11 +40,23 @@ describe("Cluster variables Integration Tests (requires Camunda 8 at localhost:8
 	let dataDir: string;
 	let created: Array<{ name: string; tenantId?: string }>;
 
-	const cli = (...args: string[]) =>
-		asyncSpawn("node", ["--experimental-strip-types", CLI, "--json", ...args], {
-			cwd: PROJECT_ROOT,
-			env: makeTestEnv({ C8CTL_DATA_DIR: dataDir }),
-		});
+	const runCli = (json: boolean, ...args: string[]) =>
+		asyncSpawn(
+			"node",
+			[
+				"--experimental-strip-types",
+				CLI,
+				...(json ? ["--json"] : []),
+				...args,
+				...(json ? [] : ["--output", "text"]),
+			],
+			{
+				cwd: PROJECT_ROOT,
+				env: makeTestEnv({ C8CTL_DATA_DIR: dataDir }),
+			},
+		);
+	const cli = (...args: string[]) => runCli(true, ...args);
+	const cliText = (...args: string[]) => runCli(false, ...args);
 
 	const uniqueName = (prefix: string) =>
 		`C8CTL_${prefix}_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -212,18 +224,21 @@ describe("Cluster variables Integration Tests (requires Camunda 8 at localhost:8
 		assert.deepStrictEqual(got.metadata, { kind: "CREDENTIAL", rev: 2 });
 	});
 
-	// The test cluster has an unprotected API and no users (assets/c8/8.10),
-	// so there is no signed-in user whose authorizations could be searched.
-	test("search own authorizations without a signed-in user is unauthorized", {
+	// Authorization checks are disabled on this unprotected test cluster, so
+	// every request is allowed even though it has no signed-in user.
+	test("search own authorizations when authorization checks are disabled", {
 		skip: camunda810Skip,
 	}, async () => {
-		const result = await cli(
+		const result = await cliText(
 			"search",
 			"auth",
 			"--own",
 			"--resourceType=CLUSTER_VARIABLE",
 		);
-		assert.strictEqual(result.status, 1, `stdout: ${result.stdout}`);
-		assert.match(result.stderr, /"code":"unauthorized"/);
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		assert.match(
+			result.stdout,
+			/Authorizations are disabled on this cluster: every request is allowed/,
+		);
 	});
 });

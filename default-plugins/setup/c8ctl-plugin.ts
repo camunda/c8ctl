@@ -513,8 +513,7 @@ async function runModelerInstall(ctx: PluginCtx): Promise<StepExecutorResult> {
 			const updateAdvice = line.includes("c8ctl modeler update");
 			if (updateAdvice) updateAvailable = true;
 			return (
-				updateAdvice ||
-				line.startsWith("⚠ Download is slower than expected:")
+				updateAdvice || line.startsWith("⚠ Download is slower than expected:")
 			);
 		},
 	});

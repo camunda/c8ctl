@@ -630,10 +630,7 @@ export async function downloadWithRetry({
 					value: initialResume.metadata.validator,
 				}
 			: null,
-		etag:
-			initialResume.metadata?.validatorType === "etag"
-				? initialResume.metadata.validator
-				: null,
+		etag: initialResume.metadata?.validator ?? null,
 		reportedPercent: 0,
 		reportedBytes: initialResume.metadata ? fileSizeOrZero(targetFile) : 0,
 		reportedAt: Date.now(),
@@ -1008,24 +1005,23 @@ async function downloadAttempt({
 		rangeEnd = range.end + 1;
 		append = true;
 	} else if (response.ok) {
+		const currentValidator = encoded ? null : responseValidator(response);
 		if (resume) {
-			const currentValidator = responseValidator(response);
 			logger.info(
 				!sameValidator(state.validator, currentValidator)
 					? "The saved download was discarded because the server's validator changed or was not provided; restarting from the beginning."
 					: "The server did not resume the download; restarting from the beginning.",
 			);
-			discardIncompleteDownload(targetFile);
 		}
+		discardIncompleteDownload(targetFile);
 		state.written = 0;
 		state.reportedPercent = 0;
 		state.reportedBytes = 0;
 		state.total = encoded
 			? 0
 			: Number.parseInt(header("content-length") || "0", 10) || 0;
-		state.validator = encoded ? null : responseValidator(response);
-		state.etag = header("etag");
-		writeResumeMetadata(targetFile, url, state.validator, state.total);
+		state.validator = currentValidator;
+		state.etag = header("etag") || header("last-modified") || null;
 	} else {
 		await discardBody();
 		if (response.status === 416 && resume) {
@@ -1058,6 +1054,10 @@ async function downloadAttempt({
 	if (!response.body) {
 		const reason = "the server sent an empty response";
 		throw downloadError(reason, { reason, retryable: true });
+	}
+
+	if (!append) {
+		writeResumeMetadata(targetFile, url, state.validator, state.total);
 	}
 
 	onProgress?.({ received: state.written, total: state.total });

@@ -41,6 +41,7 @@ import { listenOnLoopback, sendHalfThenDrop } from "../utils/http-server.ts";
 const plugin = await import("../../default-plugins/cluster/c8ctl-plugin.js");
 
 const ETAG = '"c8run-test-1"';
+const LAST_MODIFIED = "Wed, 21 Oct 2015 07:28:00 GMT";
 
 /** Deterministic 3 MB payload, large enough to span many body chunks. */
 const PAYLOAD = Buffer.alloc(3 * 1024 * 1024);
@@ -274,6 +275,60 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		assert.match(log.messages("warn")[0], /restarting from the beginning/);
 	});
 
+	test("returns Last-Modified as the download validator when no ETag is present", async () => {
+		server = await startServer((_req, res) => {
+			res.writeHead(200, {
+				"content-length": PAYLOAD.length,
+				"last-modified": LAST_MODIFIED,
+			});
+			res.end(PAYLOAD);
+		});
+
+		const result = await plugin.downloadWithRetry({
+			url: server.url,
+			targetFile,
+			logger: recordingLogger().logger,
+			...fast,
+		});
+
+		assert.deepStrictEqual(result, {
+			bytes: PAYLOAD.length,
+			etag: LAST_MODIFIED,
+		});
+	});
+
+	test("returns a weak ETag for update checks without using it to resume", async () => {
+		const weakEtag = 'W/"c8run-test-weak"';
+		server = await startServer((_req, res, n) => {
+			if (n === 1) {
+				sendHalfThenDrop(res, PAYLOAD, { etag: weakEtag });
+				return;
+			}
+			res.writeHead(200, {
+				"content-length": PAYLOAD.length,
+				etag: weakEtag,
+			});
+			res.end(PAYLOAD);
+		});
+
+		const result = await plugin.downloadWithRetry({
+			url: server.url,
+			targetFile,
+			logger: recordingLogger().logger,
+			...fast,
+			maxRetries: 1,
+			retryDelayMs: 0,
+		});
+
+		assert.strictEqual(server.requests.length, 2);
+		assert.strictEqual(server.requests[1].range, undefined);
+		assert.strictEqual(server.requests[1].ifRange, undefined);
+		assert.deepStrictEqual(result, {
+			bytes: PAYLOAD.length,
+			etag: weakEtag,
+		});
+	});
+
 	test("resumes a persisted partial on a later invocation without storing the URL", async () => {
 		server = await startServer((req, res, n) =>
 			n === 1 ? serveHalfThenDrop(res) : serveRange(req, res),
@@ -310,6 +365,58 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		assert.ok(readFileSync(targetFile).equals(PAYLOAD));
 		assert.strictEqual(existsSync(sidecar), false);
 		assert.deepStrictEqual(result, { bytes: PAYLOAD.length, etag: ETAG });
+	});
+
+	test("persists Last-Modified and returns it after resuming a partial download", async () => {
+		server = await startServer((req, res, n) => {
+			if (n === 1) {
+				sendHalfThenDrop(res, PAYLOAD, {
+					"last-modified": LAST_MODIFIED,
+				});
+				return;
+			}
+			const match = /^bytes=(\d+)-$/.exec(req.headers.range ?? "");
+			if (!match || req.headers["if-range"] !== LAST_MODIFIED) {
+				res.writeHead(200, {
+					"content-length": PAYLOAD.length,
+					"last-modified": LAST_MODIFIED,
+				});
+				res.end(PAYLOAD);
+				return;
+			}
+			const start = Number(match[1]);
+			res.writeHead(206, {
+				"content-length": PAYLOAD.length - start,
+				"content-range": `bytes ${start}-${PAYLOAD.length - 1}/${PAYLOAD.length}`,
+				"last-modified": LAST_MODIFIED,
+			});
+			res.end(PAYLOAD.subarray(start));
+		});
+		await rejectionOf(
+			plugin.downloadWithRetry({
+				url: server.url,
+				targetFile,
+				logger: recordingLogger().logger,
+				maxRetries: 0,
+				...fast,
+			}),
+		);
+
+		const result = await plugin.downloadWithRetry({
+			url: server.url,
+			targetFile,
+			logger: recordingLogger().logger,
+			...fast,
+		});
+
+		assert.strictEqual(server.requests.length, 2);
+		assert.match(server.requests[1].range ?? "", /^bytes=\d+-$/);
+		assert.strictEqual(server.requests[1].ifRange, LAST_MODIFIED);
+		assert.ok(readFileSync(targetFile).equals(PAYLOAD));
+		assert.deepStrictEqual(result, {
+			bytes: PAYLOAD.length,
+			etag: LAST_MODIFIED,
+		});
 	});
 
 	test("restarts from zero when a persisted partial has no safe validator", async () => {
@@ -406,7 +513,7 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 	test("does not associate stale partial bytes with a new validator after an empty full response", async () => {
 		const nextEtag = '"c8run-test-2"';
 		const nextPayload = Buffer.from(PAYLOAD);
-		nextPayload[0] = 0;
+		nextPayload[0] = 255;
 		server = await startServer((req, res, n) => {
 			if (n === 1) {
 				serveHalfThenDrop(res);
@@ -465,6 +572,65 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		assert.strictEqual(server.requests.length, 3);
 		assert.strictEqual(server.requests[2].range, undefined);
 		assert.ok(readFileSync(targetFile).equals(nextPayload));
+	});
+
+	test("discards a validator-less partial before saving a validator from an empty response", async () => {
+		const nextEtag = '"c8run-test-2"';
+		const nextPayload = Buffer.from(PAYLOAD);
+		nextPayload[0] = 255;
+		server = await startServer((req, res, n) => {
+			if (n === 1) {
+				sendHalfThenDrop(res, PAYLOAD);
+				return;
+			}
+			if (n === 2) {
+				res.writeHead(204, { etag: nextEtag });
+				res.end();
+				return;
+			}
+			const match = /^bytes=(\d+)-$/.exec(req.headers.range ?? "");
+			if (match) {
+				const start = Number(match[1]);
+				res.writeHead(206, {
+					"content-length": nextPayload.length - start,
+					"content-range": `bytes ${start}-${nextPayload.length - 1}/${nextPayload.length}`,
+					etag: nextEtag,
+				});
+				res.end(nextPayload.subarray(start));
+				return;
+			}
+			res.writeHead(200, {
+				"content-length": nextPayload.length,
+				etag: nextEtag,
+			});
+			res.end(nextPayload);
+		});
+
+		await rejectionOf(
+			plugin.downloadWithRetry({
+				url: server.url,
+				targetFile,
+				logger: recordingLogger().logger,
+				maxRetries: 1,
+				...fast,
+			}),
+		);
+		const result = await plugin.downloadWithRetry({
+			url: server.url,
+			targetFile,
+			logger: recordingLogger().logger,
+			maxRetries: 0,
+			...fast,
+		});
+
+		assert.strictEqual(server.requests.length, 3);
+		assert.strictEqual(server.requests[2].range, undefined);
+		assert.strictEqual(server.requests[2].ifRange, undefined);
+		assert.ok(readFileSync(targetFile).equals(nextPayload));
+		assert.deepStrictEqual(result, {
+			bytes: nextPayload.length,
+			etag: nextEtag,
+		});
 	});
 
 	test("gives up after 1 initial attempt + 3 retries, keeps the resumable partial, and reports the cause, URL and hints", async () => {

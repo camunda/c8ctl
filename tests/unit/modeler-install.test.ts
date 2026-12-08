@@ -57,6 +57,14 @@ const STALLED_RELEASE_INDEX = `
 					for (const signal of ["SIGINT", "SIGTERM"]) {
 						process.once(signal, () => {
 							fs.writeFileSync(process.env.INDEX_ABORT_FILE, String(init.signal.aborted));
+							if (process.env.PAUSE_AFTER_SIGNAL_DIR) {
+								const pauseDir = process.env.PAUSE_AFTER_SIGNAL_DIR;
+								fs.writeFileSync(pauseDir + "/ready", String(process.pid));
+								const signals = new Int32Array(new SharedArrayBuffer(4));
+								while (!fs.existsSync(pauseDir + "/go")) {
+									Atomics.wait(signals, 0, 0, 25);
+								}
+							}
 							if (!init.signal.aborted) stop();
 						});
 					}
@@ -77,20 +85,30 @@ import childProcess from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 
-const remap = (path) =>
-	String(path) === "/Applications" || String(path).startsWith("/Applications/")
-		? process.env.APPLICATIONS_ROOT + String(path).slice("/Applications".length)
+const LOCK_PREFIX = "/tmp/c8ctl-modeler-lifecycle.lock";
+const remap = (path) => {
+	const value = String(path);
+	if (value.startsWith(LOCK_PREFIX)) {
+		return process.env.LIFECYCLE_LOCK_ROOT + value.slice(LOCK_PREFIX.length);
+	}
+	return value === "/Applications" || value.startsWith("/Applications/")
+		? process.env.APPLICATIONS_ROOT + value.slice("/Applications".length)
 		: path;
+};
 const {
 	accessSync,
 	existsSync,
+	linkSync,
 	mkdtempSync,
 	readFileSync,
 	realpathSync,
 	renameSync,
 	rmSync,
+	unlinkSync,
+	writeFileSync,
 } = fs;
 fs.existsSync = (path) => existsSync(remap(path));
+fs.linkSync = (target, path) => linkSync(remap(target), remap(path));
 fs.mkdtempSync = (prefix, options) => mkdtempSync(remap(prefix), options);
 fs.readFileSync = (path, ...args) => readFileSync(remap(path), ...args);
 fs.realpathSync = (path, ...args) => realpathSync(remap(path), ...args);
@@ -104,6 +122,8 @@ fs.renameSync = (from, to) => {
 	return renameSync(remap(from), remap(to));
 };
 fs.rmSync = (path, options) => rmSync(remap(path), options);
+fs.unlinkSync = (path) => unlinkSync(remap(path));
+fs.writeFileSync = (path, ...args) => writeFileSync(remap(path), ...args);
 fs.accessSync = (path, mode) => {
 	if (process.env.APPLICATIONS_READONLY === "1" && String(path) === "/Applications") {
 		throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
@@ -122,12 +142,21 @@ syncBuiltinESMExports();
 
 Object.defineProperty(process.stderr, "isTTY", { value: true });
 Object.defineProperty(process.stderr, "columns", { value: ${PROGRESS_COLUMNS} });
-const releaseUrl = "https://downloads.camunda.cloud/release/camunda-modeler/";
+const officialReleaseUrl = "https://downloads.camunda.cloud/release/camunda-modeler/";
+const releaseUrl =
+	(process.env.C8CTL_MODELER_DOWNLOAD_URL || officialReleaseUrl).replace(/\\/+$/, "") + "/";
 const { fetch } = globalThis;
 const releaseVersion = process.env.MODELER_RELEASE_VERSION || "5.52.0";
 globalThis.fetch = async (input, init) => {
 	const url = String(input);
-	if (url === releaseUrl) {
+	if (url === releaseUrl || url === officialReleaseUrl) {
+		if (
+			process.env.MODELER_MIRROR_ONLY === "1" &&
+			releaseUrl !== officialReleaseUrl &&
+			url === officialReleaseUrl
+		) {
+			return new Response("official release index unavailable", { status: 503 });
+		}
 ${STALLED_RELEASE_INDEX}
 		return new Response('<a href="' + releaseVersion + '/">' + releaseVersion + '/</a><a href="nightly/">nightly/</a>');
 	}
@@ -441,6 +470,7 @@ function createSandbox() {
 	const binDir = join(home, "bin");
 	const applicationsRoot = join(home, "applications-root");
 	const toolLog = join(home, "tools.log");
+	const lockPath = join(home, "lifecycle.lock");
 	const preload = join(home, "preload.mjs");
 	mkdirSync(binDir);
 	mkdirSync(applicationsRoot);
@@ -460,6 +490,7 @@ function createSandbox() {
 					PATH: [binDir, "/usr/bin", "/bin"].join(delimiter),
 					HOME: home,
 					APPLICATIONS_ROOT: applicationsRoot,
+					LIFECYCLE_LOCK_ROOT: lockPath,
 					TOOL_LOG: toolLog,
 					C8CTL_DATA_DIR: join(home, "data"),
 					C8CTL_OUTPUT_MODE: "text",
@@ -474,6 +505,7 @@ function createSandbox() {
 	return {
 		home,
 		applicationsRoot,
+		lockPath,
 		/** Put a fake command on PATH that records its arguments, then runs `body`. */
 		fakeTool(name: string, body: string): void {
 			const path = join(binDir, name);
@@ -1152,6 +1184,46 @@ describe("CLI behavioural: modeler install", () => {
 			assert.strictEqual(current.status, 0, current.stderr);
 			assert.match(current.stdout, /already up to date/);
 			assert.ok(!sandbox.toolCalls().some((call) => call.startsWith("ditto ")));
+			assert.ok(
+				!existsSync(sandbox.lockPath),
+				"the lifecycle lock is released after updating",
+			);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("rejects concurrent macOS lifecycle operations while the lock is held", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		fakeReleaseTools(sandbox);
+		const appPath = join(sandbox.applicationsRoot, MODELER_BUNDLE);
+		writeMacApp(appPath, "5.51.0");
+		writeFileSync(
+			sandbox.lockPath,
+			JSON.stringify({ pid: process.pid, token: "test" }),
+		);
+
+		try {
+			for (const result of [
+				await sandbox.install(),
+				await sandbox.update(),
+				await sandbox.uninstall(),
+			]) {
+				const output = result.stdout + result.stderr;
+				assert.strictEqual(result.status, 1, output);
+				assert.match(output, /Another c8ctl Modeler operation is in progress/);
+			}
+			assert.ok(
+				existsSync(appPath),
+				"the concurrent operations left the app untouched",
+			);
+			assert.ok(
+				existsSync(sandbox.lockPath),
+				"the lock owner remains untouched",
+			);
+			assert.deepStrictEqual(sandbox.toolCalls(), []);
 		} finally {
 			sandbox.cleanup();
 		}
@@ -1613,16 +1685,16 @@ describe("CLI behavioural: modeler install", () => {
 	}, async () => {
 		const cases = [
 			{
-				body: "while :; do :; done",
+				body: "exec /bin/sleep 60",
 				expected: /Could not check Homebrew timed out after .*brew --version/,
 			},
 			{
-				body: 'if [ "$1" = "--version" ]; then exit 0; fi\nwhile :; do :; done',
+				body: 'if [ "$1" = "--version" ]; then exit 0; fi\nexec /bin/sleep 60',
 				expected:
 					/Could not check the Homebrew Modeler cask timed out after .*brew list --cask --versions camunda-modeler/,
 			},
 			{
-				body: 'if [ "$1" = "--version" ]; then exit 0; fi\nif [ "$1" = "list" ]; then exit 1; fi\nwhile :; do :; done',
+				body: 'if [ "$1" = "--version" ]; then exit 0; fi\nif [ "$1" = "list" ]; then exit 1; fi\nexec /bin/sleep 60',
 				expected:
 					/Homebrew could not install Camunda Modeler timed out after .*brew install --cask camunda-modeler/,
 			},
@@ -1632,7 +1704,9 @@ describe("CLI behavioural: modeler install", () => {
 			sandbox.fakeTool("brew", scenario.body);
 			try {
 				const result = await sandbox.install({
-					C8CTL_MODELER_PACKAGE_MANAGER_TIMEOUT_MS: "500",
+					// Leave room for process startup under parallel test load; the fake
+					// executable blocks indefinitely, so this still exercises timeout handling.
+					C8CTL_MODELER_PACKAGE_MANAGER_TIMEOUT_MS: "2000",
 				});
 				assert.strictEqual(result.status, 1, result.stdout + result.stderr);
 				assert.match(result.stdout + result.stderr, scenario.expected);
@@ -1840,6 +1914,27 @@ describe("CLI behavioural: modeler install", () => {
 			assert.strictEqual(
 				Reflect.get(request, "ifRange"),
 				'"camunda-modeler-test-1"',
+			);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("uses the configured mirror for Modeler release discovery", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		fakeReleaseTools(sandbox);
+		try {
+			const result = await sandbox.install({
+				C8CTL_MODELER_DOWNLOAD_URL: "https://mirror.example/modeler/",
+				MODELER_MIRROR_ONLY: "1",
+			});
+			assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+			assert.match(result.stdout, /Installed Camunda Modeler 5\.52\.0/);
+			assert.ok(
+				!existsSync(sandbox.lockPath),
+				"the lifecycle lock is released after installing",
 			);
 		} finally {
 			sandbox.cleanup();
@@ -3114,7 +3209,11 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 		addLinuxInstall(sandbox, "5.51.0");
 		const downloadTmp = join(sandbox.home, "download-tmp");
 		const pidFile = join(sandbox.home, "download.pid");
+		const signalPauseDir = join(sandbox.home, "signal-pause");
+		const signalPauseReady = join(signalPauseDir, "ready");
+		const releaseSignalPause = join(signalPauseDir, "go");
 		mkdirSync(downloadTmp);
+		mkdirSync(signalPauseDir);
 		// A stale lock from a killed run; the stalled update reclaims it.
 		writeFileSync(sandbox.lockPath, "not-a-pid");
 		const stalled = sandbox.update({
@@ -3123,6 +3222,7 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 			STALL_RELEASE_INDEX: "1",
 			DOWNLOAD_PID_FILE: pidFile,
 			INDEX_ABORT_FILE: join(sandbox.home, "index-aborted"),
+			PAUSE_AFTER_SIGNAL_DIR: signalPauseDir,
 		});
 
 		try {
@@ -3142,6 +3242,27 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 			);
 
 			process.kill(Number(readFileSync(pidFile, "utf8")), "SIGTERM");
+			await pollUntilValue(
+				async () =>
+					existsSync(signalPauseReady) ? signalPauseReady : undefined,
+				15_000,
+				25,
+				"the interrupted Modeler run's cleanup pause",
+			);
+			const concurrentDuringCleanup = await sandbox.update({
+				FAKE_UID: "0",
+			});
+			assert.strictEqual(
+				concurrentDuringCleanup.status,
+				1,
+				concurrentDuringCleanup.stdout + concurrentDuringCleanup.stderr,
+			);
+			assert.match(
+				concurrentDuringCleanup.stdout + concurrentDuringCleanup.stderr,
+				/Another c8ctl Modeler operation is in progress/,
+			);
+			writeFileSync(releaseSignalPause, "");
+
 			const interrupted = await stalled;
 			assert.strictEqual(interrupted.signal, "SIGTERM", interrupted.stderr);
 			assert.ok(
@@ -3153,6 +3274,7 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 			assert.strictEqual(retried.status, 0, retried.stderr);
 			assert.match(retried.stdout, /Updated Camunda Modeler to 5\.52\.0/);
 		} finally {
+			writeFileSync(releaseSignalPause, "");
 			if (existsSync(pidFile)) {
 				try {
 					process.kill(Number(readFileSync(pidFile, "utf8")), "SIGTERM");

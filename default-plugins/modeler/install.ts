@@ -116,12 +116,10 @@ const CREATE_SHORTCUT_SCRIPT =
 // and link its launcher there.
 const LINUX_INSTALL_ROOT = "/usr/bin";
 const LINUX_EXECUTABLE = "camunda-modeler";
-// The Linux lifecycle lock lives at a fixed system-wide path: every
-// invocation modifies the same /usr/bin launcher and release directories,
-// so a TMPDIR-dependent location would let two runs with different
-// environments lock different files and still race.
-const LINUX_LIFECYCLE_LOCK = "/tmp/c8ctl-modeler-lifecycle.lock";
-const LINUX_LIFECYCLE_RECLAIM_LOCK = `${LINUX_LIFECYCLE_LOCK}.reclaim`;
+// Use a fixed lock path: Linux operations modify shared /usr/bin files, and
+// macOS operations share their cached archives and installed app bundle.
+const MODELER_LIFECYCLE_LOCK = "/tmp/c8ctl-modeler-lifecycle.lock";
+const MODELER_LIFECYCLE_RECLAIM_LOCK = `${MODELER_LIFECYCLE_LOCK}.reclaim`;
 
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
@@ -137,9 +135,9 @@ function errorCode(error: unknown): string | undefined {
 }
 
 // ---------------------------------------------------------------------------
-// Linux lifecycle lock — concurrent install/update/remove runs share the
-// release directories and the launcher in /usr/bin, so without serialisation
-// a losing run would delete the winning run's files mid-flight.
+// Modeler lifecycle lock — Linux operations share release directories and the
+// launcher in /usr/bin; macOS operations share cached archives and app bundles.
+// Without serialisation, one run could delete files another is using.
 //
 // The lock file holds `{pid, token}` JSON and is created atomically with
 // "wx". A lock is reclaimed only when its owner process is dead (or the
@@ -220,7 +218,7 @@ function releaseOwnLifecycleLock(path: string): void {
 
 function lifecycleLockBusy(): Error {
 	return new Error(
-		`Another c8ctl Modeler operation is in progress. Wait for it to finish, or remove ${LINUX_LIFECYCLE_LOCK} if you are sure none is running.`,
+		`Another c8ctl Modeler operation is in progress. Wait for it to finish, or remove ${MODELER_LIFECYCLE_LOCK} if you are sure none is running.`,
 	);
 }
 
@@ -229,77 +227,81 @@ function lifecycleLockBusy(): Error {
  * create our own. Returns true when the main lock was acquired this way.
  */
 function reclaimStaleLifecycleLock(logger: Logger): boolean {
-	if (!tryCreateLifecycleLock(LINUX_LIFECYCLE_RECLAIM_LOCK)) {
+	if (!tryCreateLifecycleLock(MODELER_LIFECYCLE_RECLAIM_LOCK)) {
 		// Fail closed: never reclaim the meta-lock itself. Checking a stale
 		// meta-lock and unlinking it cannot be atomic, so two runs doing so
 		// could delete a freshly acquired replacement and both enter main-lock
 		// reclamation. The critical section is a few syscalls, so a leftover
 		// meta-lock means a killed reclaimer — leave recovery to the user.
 		throw new Error(
-			`Another c8ctl Modeler operation is recovering an interrupted run's lock. If no such operation is running, remove ${LINUX_LIFECYCLE_RECLAIM_LOCK} and ${LINUX_LIFECYCLE_LOCK} manually.`,
+			`Another c8ctl Modeler operation is recovering an interrupted run's lock. If no such operation is running, remove ${MODELER_LIFECYCLE_RECLAIM_LOCK} and ${MODELER_LIFECYCLE_LOCK} manually.`,
 		);
 	}
 	try {
 		// Re-verify under the meta-lock: the stale main lock may already be
 		// gone or have been replaced by a live owner.
 		if (
-			!pathExists(LINUX_LIFECYCLE_LOCK) ||
-			!isStaleLock(LINUX_LIFECYCLE_LOCK)
+			!pathExists(MODELER_LIFECYCLE_LOCK) ||
+			!isStaleLock(MODELER_LIFECYCLE_LOCK)
 		) {
 			return false;
 		}
 		logger.warn(
-			`Reclaiming a stale Camunda Modeler lifecycle lock at ${LINUX_LIFECYCLE_LOCK} from a previous run.`,
+			`Reclaiming a stale Camunda Modeler lifecycle lock at ${MODELER_LIFECYCLE_LOCK} from a previous run.`,
 		);
 		try {
-			unlinkSync(LINUX_LIFECYCLE_LOCK);
+			unlinkSync(MODELER_LIFECYCLE_LOCK);
 		} catch (error) {
 			throw new Error(
-				`Could not reclaim the stale Modeler lifecycle lock at ${LINUX_LIFECYCLE_LOCK} (${errorMessage(error)}). Remove it manually if no other c8ctl modeler command is running.`,
+				`Could not reclaim the stale Modeler lifecycle lock at ${MODELER_LIFECYCLE_LOCK} (${errorMessage(error)}). Remove it manually if no other c8ctl modeler command is running.`,
 			);
 		}
-		return tryCreateLifecycleLock(LINUX_LIFECYCLE_LOCK);
+		return tryCreateLifecycleLock(MODELER_LIFECYCLE_LOCK);
 	} finally {
-		releaseOwnLifecycleLock(LINUX_LIFECYCLE_RECLAIM_LOCK);
+		releaseOwnLifecycleLock(MODELER_LIFECYCLE_RECLAIM_LOCK);
 	}
 }
 
 /**
- * Acquire the Linux lifecycle lock or throw with a user-actionable message.
+ * Acquire the Modeler lifecycle lock or throw with a user-actionable message.
  * A live owner's lock is never reclaimed, no matter its age.
  */
-function acquireLinuxLifecycleLock(logger: Logger): void {
-	if (tryCreateLifecycleLock(LINUX_LIFECYCLE_LOCK)) return;
-	if (isStaleLock(LINUX_LIFECYCLE_LOCK) && reclaimStaleLifecycleLock(logger)) {
+function acquireModelerLifecycleLock(logger: Logger): void {
+	if (tryCreateLifecycleLock(MODELER_LIFECYCLE_LOCK)) return;
+	if (
+		isStaleLock(MODELER_LIFECYCLE_LOCK) &&
+		reclaimStaleLifecycleLock(logger)
+	) {
 		return;
 	}
 	throw lifecycleLockBusy();
 }
 
-function releaseLinuxLifecycleLock(): void {
-	releaseOwnLifecycleLock(LINUX_LIFECYCLE_LOCK);
+function releaseModelerLifecycleLock(): void {
+	releaseOwnLifecycleLock(MODELER_LIFECYCLE_LOCK);
 }
 
 /**
- * Run `body` while the Linux lifecycle lock is held. Signal handlers
- * release the lock and remember the first signal. Synchronous `spawnSync`
+ * Run `body` while the Modeler lifecycle lock is held. Signal handlers
+ * remember the first signal. Operation-specific handlers abort active work
+ * and re-raise after cleanup; keep our listeners installed to defer that
+ * re-raise until the lock can be safely released. Synchronous `spawnSync`
  * work defers signal delivery until the body returns, so keep the listeners
  * through a poll phase before removing them and re-raising the signal.
  */
-async function withLinuxLifecycleLock(
+async function withModelerLifecycleLock(
 	ctx: ModelerInstallContext,
 	body: () => ModelerInstallResult | Promise<ModelerInstallResult>,
 ): Promise<ModelerInstallResult> {
-	acquireLinuxLifecycleLock(ctx.logger);
+	acquireModelerLifecycleLock(ctx.logger);
 	let interruptedSignal: NodeJS.Signals | undefined;
 	const onSignal = (signal: NodeJS.Signals): void => {
 		interruptedSignal ??= signal;
-		releaseLinuxLifecycleLock();
 	};
 	const onSigint = (): void => onSignal("SIGINT");
 	const onSigterm = (): void => onSignal("SIGTERM");
-	process.once("SIGINT", onSigint);
-	process.once("SIGTERM", onSigterm);
+	process.on("SIGINT", onSigint);
+	process.on("SIGTERM", onSigterm);
 	try {
 		return await body();
 	} finally {
@@ -308,7 +310,7 @@ async function withLinuxLifecycleLock(
 		);
 		process.off("SIGINT", onSigint);
 		process.off("SIGTERM", onSigterm);
-		releaseLinuxLifecycleLock();
+		releaseModelerLifecycleLock();
 		if (interruptedSignal) process.kill(process.pid, interruptedSignal);
 	}
 }
@@ -624,7 +626,7 @@ async function fetchResponse(
 
 async function fetchReleaseIndex(signal: AbortSignal): Promise<string> {
 	const response = await fetchResponse(
-		MODELER_RELEASE_URL,
+		`${modelerDownloadBaseUrl()}/`,
 		"Could not check Camunda Modeler releases",
 		AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
 	);
@@ -635,6 +637,12 @@ async function fetchReleaseIndex(signal: AbortSignal): Promise<string> {
 			`Could not read Camunda Modeler releases: ${errorMessage(error)}`,
 		);
 	}
+}
+
+function modelerDownloadBaseUrl(): string {
+	return (
+		process.env[MODELER_DOWNLOAD_MIRROR_ENV] || MODELER_RELEASE_URL
+	).replace(/\/+$/, "");
 }
 
 /**
@@ -685,10 +693,7 @@ function modelerDownloadDirectory(): string {
 }
 
 function modelerDownloadUrl(version: string, archiveName: string): string {
-	const base = (
-		process.env[MODELER_DOWNLOAD_MIRROR_ENV] || MODELER_RELEASE_URL
-	).replace(/\/+$/, "");
-	return `${base}/${version}/${archiveName}`;
+	return `${modelerDownloadBaseUrl()}/${version}/${archiveName}`;
 }
 
 function removeModelerDownload(archivePath: string): void {
@@ -1367,19 +1372,9 @@ async function installOnLinux({
  * installed. Kept free of command-dispatch concerns so the plugin handler
  * owns rendering and error mapping.
  */
-export async function installDesktopModeler(
+async function installMacModeler(
 	ctx: ModelerInstallContext,
 ): Promise<ModelerInstallResult> {
-	if (process.platform === "win32") return installOnWindows(ctx);
-	if (process.platform === "linux") {
-		return withLinuxLifecycleLock(ctx, () => installOnLinux(ctx));
-	}
-	if (process.platform !== "darwin") {
-		throw new Error(
-			`c8ctl modeler install currently supports macOS, Windows, and Linux only. Download Modeler manually from ${MANUAL_DOWNLOAD_URL}`,
-		);
-	}
-
 	const installedPath = findInstalledModeler();
 	if (installedPath) {
 		await warnIfUpdateAvailable(ctx.logger, async () => {
@@ -1465,6 +1460,21 @@ export async function installDesktopModeler(
 		kind: "success",
 		message: `Installed Camunda Modeler ${version} to ${destination}.`,
 	};
+}
+
+export async function installDesktopModeler(
+	ctx: ModelerInstallContext,
+): Promise<ModelerInstallResult> {
+	if (process.platform === "win32") return installOnWindows(ctx);
+	if (process.platform === "linux") {
+		return withModelerLifecycleLock(ctx, () => installOnLinux(ctx));
+	}
+	if (process.platform !== "darwin") {
+		throw new Error(
+			`c8ctl modeler install currently supports macOS, Windows, and Linux only. Download Modeler manually from ${MANUAL_DOWNLOAD_URL}`,
+		);
+	}
+	return withModelerLifecycleLock(ctx, () => installMacModeler(ctx));
 }
 
 function noModelerInstalled(): ModelerInstallResult {
@@ -2274,9 +2284,11 @@ export async function updateDesktopModeler(
 ): Promise<ModelerInstallResult> {
 	if (process.platform === "win32") return updateWindowsModeler(ctx);
 	if (process.platform === "linux") {
-		return withLinuxLifecycleLock(ctx, () => updateLinuxModeler(ctx));
+		return withModelerLifecycleLock(ctx, () => updateLinuxModeler(ctx));
 	}
-	if (process.platform === "darwin") return updateMacModeler(ctx);
+	if (process.platform === "darwin") {
+		return withModelerLifecycleLock(ctx, () => updateMacModeler(ctx));
+	}
 	throw new Error(
 		`c8ctl modeler update currently supports macOS, Windows, and Linux only. Download Modeler manually from ${MANUAL_DOWNLOAD_URL}`,
 	);
@@ -2287,9 +2299,11 @@ export async function removeDesktopModeler(
 ): Promise<ModelerInstallResult> {
 	if (process.platform === "win32") return removeWindowsModeler(ctx);
 	if (process.platform === "linux") {
-		return withLinuxLifecycleLock(ctx, () => removeLinuxModeler(ctx));
+		return withModelerLifecycleLock(ctx, () => removeLinuxModeler(ctx));
 	}
-	if (process.platform === "darwin") return removeMacModeler(ctx);
+	if (process.platform === "darwin") {
+		return withModelerLifecycleLock(ctx, () => removeMacModeler(ctx));
+	}
 	throw new Error(
 		`c8ctl modeler uninstall currently supports macOS, Windows, and Linux only. Download Modeler manually from ${MANUAL_DOWNLOAD_URL}`,
 	);
