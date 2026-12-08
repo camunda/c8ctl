@@ -164,8 +164,20 @@ export interface ApiCatalog {
 	usage(command: ApiCommand): string;
 }
 
-function queryFlagName(param: string): string {
-	return RESERVED_FLAG_NAMES.has(param) ? `query-${param}` : param;
+/**
+ * The flag of each query parameter. A parameter keeps its own name unless it
+ * is reserved; a reserved one takes `query-<name>`, prefixed again until it
+ * names no other parameter's flag, so every parameter gets its own flag.
+ */
+function queryFlagNames(params: readonly string[]): string[] {
+	const taken = new Set(params.filter((p) => !RESERVED_FLAG_NAMES.has(p)));
+	return params.map((param) => {
+		if (!RESERVED_FLAG_NAMES.has(param)) return param;
+		let flag = `query-${param}`;
+		while (taken.has(flag)) flag = `query-${flag}`;
+		taken.add(flag);
+		return flag;
+	});
 }
 
 function toCommand(
@@ -183,6 +195,7 @@ function toCommand(
 		: op.optionalTenantIdInBody
 			? "tenantId"
 			: undefined;
+	const queryFlags = queryFlagNames(op.queryParams.map((q) => q.name));
 	return {
 		operationId: op.operationId,
 		clientMethod: op.operationId.replace(/XML/g, "Xml"),
@@ -191,9 +204,9 @@ function toCommand(
 		command: cli.command,
 		aliases: cli.aliases,
 		positionals: cli.positional,
-		queryFlags: op.queryParams.map((q) => ({
+		queryFlags: op.queryParams.map((q, i) => ({
 			param: q.name,
-			flag: queryFlagName(q.name),
+			flag: queryFlags[i],
 			required: q.required,
 		})),
 		hasBody: op.hasRequestBody,
