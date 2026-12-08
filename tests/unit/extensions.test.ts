@@ -587,6 +587,42 @@ describe("extension lifecycle through the CLI", () => {
 		);
 	});
 
+	test("a query parameter named like a path parameter stays apart", async () => {
+		servedSpec = widgetSpec(undefined, {
+			"/gadgets/{id}": {
+				get: {
+					operationId: "getGadget",
+					parameters: [
+						{
+							name: "id",
+							in: "path",
+							required: true,
+							schema: { type: "string" },
+						},
+						{ name: "id", in: "query", schema: { type: "string" } },
+					],
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		});
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		await ok("widgets", "gadget", "get", "a", "--id", "b");
+		await ok("widgets", "gadget", "get", "a");
+		assert.deepStrictEqual(
+			requests.map((r) => [r.method, r.url]),
+			[
+				["GET", "/api/gadgets/a?id=b"],
+				["GET", "/api/gadgets/a"],
+			],
+		);
+	});
+
 	test("a YAML flow-mapping spec is parsed as YAML", async () => {
 		const file = join(dir, "flow.yaml");
 		writeFileSync(

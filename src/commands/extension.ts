@@ -275,6 +275,7 @@ export async function runExtensionCommand(
 		extension,
 		operation,
 		input: parts.params,
+		query: parts.query,
 		...(parts.body !== undefined && { body: parts.body }),
 		...(profile !== undefined && { profile }),
 	});

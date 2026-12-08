@@ -821,6 +821,12 @@ export interface CallExtensionOperationInput {
 	/** Path and query parameters, by name. */
 	input: Record<string, unknown>;
 	/**
+	 * Query parameters, by name, apart from `input`: a query parameter that
+	 * shares a path parameter's name is only taken from here. Overrides a
+	 * value of the same name in `input`.
+	 */
+	query?: Record<string, unknown>;
+	/**
 	 * The JSON request body, kept apart from the parameters so a body
 	 * property may share a parameter's name. Sent whenever it is given,
 	 * even `{}`.
@@ -902,10 +908,24 @@ export function extensionOperationRequest(
 		}
 		path = path.split(`{${name}}`).join(encodeURIComponent(String(value)));
 	}
+	const pathNames = new Set(known);
+	const explicitQuery = input.query ?? {};
+	for (const name of Object.keys(explicitQuery)) {
+		if (!op.queryParams.some((q) => q.name === name)) {
+			throw invalid(
+				`Operation ${op.operationId} has no query parameter ${name}`,
+				name,
+			);
+		}
+	}
 	const query: Record<string, string | string[]> = {};
 	for (const q of op.queryParams) {
+		const value = Object.hasOwn(explicitQuery, q.name)
+			? explicitQuery[q.name]
+			: pathNames.has(q.name)
+				? undefined
+				: values[q.name];
 		known.add(q.name);
-		const value = values[q.name];
 		if (value === undefined) continue;
 		query[q.name] = queryValue(value);
 	}

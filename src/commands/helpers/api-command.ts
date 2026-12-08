@@ -151,8 +151,13 @@ function previewBody(body: unknown): unknown {
 
 /** A command's input before flattening. */
 export interface ApiInputParts {
-	/** Path parameters (positionals) and query parameters, by name. */
+	/** Positional parameters (path, or query bound to a positional), by name. */
 	readonly params: Record<string, unknown>;
+	/**
+	 * Query parameters given as flags, by name: kept apart from `params` so a
+	 * query parameter may share a path parameter's name.
+	 */
+	readonly query: Record<string, unknown>;
 	/** The parsed `--body`, when given (even `{}`). */
 	readonly body?: Record<string, unknown>;
 	/** Multipart file fields. */
@@ -170,7 +175,7 @@ export function apiInput(
 }
 
 function flatten(parts: ApiInputParts): Record<string, unknown> {
-	return { ...parts.body, ...parts.files, ...parts.params };
+	return { ...parts.body, ...parts.files, ...parts.query, ...parts.params };
 }
 
 /** The input of a command: its parameters, body and files, apart. */
@@ -219,18 +224,19 @@ export function apiInputParts({
 	command.positionals.forEach((param, i) => {
 		params[param] = args[i];
 	});
+	const query: Record<string, unknown> = {};
 	for (const q of command.queryFlags) {
 		const value = values[q.flag];
 		if (typeof value === "boolean" || value === "") {
 			throw invalid(`--${q.flag} needs a value`, q.flag);
 		}
-		if (typeof value === "string") params[q.param] = value;
+		if (typeof value === "string") query[q.param] = value;
 		else if (q.required && params[q.param] === undefined) {
 			// A required query parameter bound to a positional is supplied.
 			throw invalid(`--${q.flag} is required for '${name}'`, q.flag);
 		}
 	}
-	return { params, ...(body !== undefined && { body }), files };
+	return { params, query, ...(body !== undefined && { body }), files };
 }
 
 function isBinary(value: unknown): value is Blob | ArrayBuffer | Uint8Array {
