@@ -35,6 +35,10 @@
  *                                   the start (before any `cluster
  *                                   start`); any other value starts it
  *                                   down.
+ *   C8CTL_SETUP_STUB_CLUSTER_RECOVERY=1 — `cluster status --json` reports
+ *                                   a running cluster with recovery
+ *                                   guidance while the shared health
+ *                                   endpoint still answers UP.
  *   C8CTL_SETUP_STUB_CAPTURE=file — the process-instance creation request
  *                                   body is written to this file.
  *   C8CTL_SETUP_STUB_DEPLOY_CAPTURE=file — the deployment request's
@@ -713,10 +717,22 @@ Object.defineProperty(childProcess, "spawn", {
 				const version = running
 					? (clusterMarkerVersion() ?? runningVersion())
 					: null;
+				// A shared health endpoint can answer UP while the cluster
+				// itself needs recovery (a failed startup with surviving
+				// processes): status and recovery guidance travel together.
+				const needsRecovery =
+					running && process.env.C8CTL_SETUP_STUB_CLUSTER_RECOVERY === "1";
 				return fakeChild(0, {
 					stdout: `${JSON.stringify({
-						status: running ? "running" : "stopped",
+						status: needsRecovery
+							? "running after failed startup"
+							: running
+								? "running"
+								: "stopped",
 						version,
+						recovery: needsRecovery
+							? "Cluster processes are still running after a failed startup. Review the startup error or c8run logs; a responding shared health endpoint does not mean all tenants are ready. Run c8ctl cluster stop before retrying."
+							: undefined,
 					})}\n`,
 				});
 			}

@@ -1145,6 +1145,25 @@ describe("c8ctl setup", () => {
 		}
 	});
 
+	test("a running cluster that needs recovery is not promised as reused, and the step fails with the recovery guidance", async () => {
+		const stub = stubbedExecution();
+		// The shared health endpoint answers UP while `cluster status`
+		// reports a failed startup with surviving processes.
+		stub.options.env.C8CTL_SETUP_STUB_CLUSTER = "up";
+		stub.options.env.C8CTL_SETUP_STUB_CLUSTER_RECOVERY = "1";
+		try {
+			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(result.status, 1, result.stderr + result.stdout);
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.match(out, /Local cluster: running, but needs attention:/);
+			assert.doesNotMatch(out, /Local cluster:.*setup reuses it/);
+			stepLine(out, "Start the local cluster", "ERROR");
+			assert.match(out, /Run c8ctl cluster stop before retrying\./);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
 	test("a failed step reports [ERROR] with its buffered output, skips dependents, and the rest still runs", async () => {
 		const stub = stubbedExecution({ failStep: "start-cluster" });
 		try {

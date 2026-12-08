@@ -101,6 +101,19 @@ describe("renderSetupInventory()", () => {
 		);
 	});
 
+	test("a running cluster that needs recovery shows its guidance, not a reuse promise", () => {
+		const text = renderSetupInventory({
+			...nothing,
+			clusterHealthy: true,
+			clusterManaged: true,
+			clusterRecovery:
+				"Cluster processes are still running after a failed startup. Run c8ctl cluster stop before retrying.",
+		});
+		assert.match(text, /Local cluster: running, but needs attention:/);
+		assert.match(text, /c8ctl cluster stop before retrying/);
+		assert.doesNotMatch(text, /setup reuses it/);
+	});
+
 	test("Modeler and AI tools present", () => {
 		const text = renderSetupInventory({
 			...nothing,

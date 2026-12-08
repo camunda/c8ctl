@@ -421,6 +421,12 @@ export interface SetupInventory {
 	/** c8ctl's own cluster status reports a running cluster. */
 	readonly clusterManaged: boolean;
 	readonly clusterVersion?: string;
+	/**
+	 * The cluster runs but its status carries recovery guidance (a failed
+	 * startup with surviving processes, or untracked processes) — setup
+	 * must not promise reuse.
+	 */
+	readonly clusterRecovery?: string;
 	/** Where a c8ctl-managed Desktop Modeler is installed. */
 	readonly modelerPath?: string;
 	readonly aiTools: readonly string[];
@@ -431,13 +437,15 @@ export function renderSetupInventory(inventory: SetupInventory): string {
 	const version = inventory.clusterVersion
 		? ` (Camunda 8 Run ${inventory.clusterVersion})`
 		: "";
-	const cluster = inventory.clusterHealthy
-		? inventory.clusterManaged
-			? `running${version}; setup reuses it`
-			: "running, not started by c8ctl; setup reuses it"
-		: inventory.clusterManaged
-			? `started${version} but not healthy yet; check: c8ctl cluster status`
-			: "not running";
+	const cluster = inventory.clusterRecovery
+		? `running, but needs attention: ${inventory.clusterRecovery}`
+		: inventory.clusterHealthy
+			? inventory.clusterManaged
+				? `running${version}; setup reuses it`
+				: "running, not started by c8ctl; setup reuses it"
+			: inventory.clusterManaged
+				? `started${version} but not healthy yet; check: c8ctl cluster status`
+				: "not running";
 	return [
 		"Found on this machine:",
 		`  Camunda 8 Run: ${inventory.c8runVersions.length > 0 ? `${inventory.c8runVersions.join(", ")} downloaded` : "not downloaded yet"}`,

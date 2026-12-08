@@ -476,6 +476,8 @@ interface RunningClusterProbe {
 	readonly running: boolean;
 	/** The running version when the owner can attribute one. */
 	readonly version?: string;
+	/** Recovery guidance when the running cluster needs intervention first. */
+	readonly recovery?: string;
 }
 
 function parseClusterStatus(payload: unknown): RunningClusterProbe | undefined {
@@ -487,6 +489,10 @@ function parseClusterStatus(payload: unknown): RunningClusterProbe | undefined {
 		version:
 			typeof payload.version === "string" && payload.version.length > 0
 				? payload.version
+				: undefined,
+		recovery:
+			typeof payload.recovery === "string" && payload.recovery.length > 0
+				? payload.recovery
 				: undefined,
 	};
 }
@@ -540,6 +546,7 @@ async function detectSetupInventory(): Promise<SetupInventory> {
 		clusterHealthy: health.healthy,
 		clusterManaged: cluster?.running === true,
 		clusterVersion: cluster?.version,
+		clusterRecovery: cluster?.recovery,
 		modelerPath: modeler?.target.path,
 		aiTools: detectInstalledHarnesses(),
 	};
@@ -552,13 +559,12 @@ async function runClusterStart(
 ): Promise<StepExecutorResult> {
 	// A healthy cluster on the default ports is reused, whether or not
 	// c8ctl started it: a second start would collide on the same ports.
-	const status: unknown = await captureC8ctlJson([
-		"cluster",
-		"status",
-		"--json",
-	]).catch(() => undefined);
-	if (isRecord(status) && typeof status.recovery === "string") {
-		throw new Error(status.recovery);
+	// A running cluster whose status carries recovery guidance (a failed
+	// startup with surviving processes, or untracked processes) is not
+	// reused, even when the shared health endpoint answers UP.
+	const probe = await probeRunningCluster();
+	if (probe?.recovery) {
+		throw new Error(probe.recovery);
 	}
 	if ((await checkLocalClusterHealth()).healthy) {
 		run.clusterStarted = true;
