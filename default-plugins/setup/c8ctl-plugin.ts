@@ -463,9 +463,9 @@ async function detectModelerInstallation(
 			["modeler", "install", "--dry-run"],
 			{ signal },
 		);
-		if (!isRecord(payload) || typeof payload.wouldChange !== "boolean") {
+		if (!isRecord(payload)) {
 			throw new Error(
-				'modeler install --dry-run returned an invalid response: expected a boolean "wouldChange" field.',
+				"modeler install --dry-run returned an invalid response: expected a JSON object.",
 			);
 		}
 		const message =
@@ -475,13 +475,24 @@ async function detectModelerInstallation(
 		if (/already installed/i.test(message)) {
 			return { status: "installed", detail: message };
 		}
-		if (payload.wouldChange) {
+		// A fresh-install preview is the installer's own dry-run payload and
+		// carries no `wouldChange`; that field appears only on the normalized
+		// "nothing to do" results (false) and the mutation previews (true).
+		if (
+			payload.wouldChange === true ||
+			message.startsWith("Dry run: would install")
+		) {
 			return { status: "not-installed", detail: message };
 		}
-		return {
-			status: "unknown",
-			detail: `the installer reported no change: ${message}`,
-		};
+		if (payload.wouldChange === false) {
+			return {
+				status: "unknown",
+				detail: `the installer reported no change: ${message}`,
+			};
+		}
+		throw new Error(
+			'modeler install --dry-run returned an invalid response: expected a boolean "wouldChange" field or a "would install" preview.',
+		);
 	} catch (error) {
 		if (signal.aborted || error instanceof SetupInterruptedError) {
 			throw new SetupInterruptedError();
@@ -689,6 +700,7 @@ async function runClusterStart(
 	run: SetupRun,
 	execution: SetupExecution,
 ): Promise<StepExecutorResult> {
+	if (execution.signal.aborted) throw new SetupInterruptedError();
 	const initialHealth = await checkLocalClusterHealth();
 	const cluster = await probeRunningCluster(execution.signal);
 	if (initialHealth.healthy) {
@@ -727,6 +739,7 @@ async function runClusterStart(
 	await spawnClusterStart(ctx, execution);
 	const deadline = Date.now() + CLUSTER_HEALTH_TIMEOUT_MS;
 	for (;;) {
+		if (execution.signal.aborted) throw new SetupInterruptedError();
 		const health = await checkLocalClusterHealth();
 		if (health.healthy) {
 			run.clusterStarted = true;
@@ -795,9 +808,11 @@ async function runModelerInstall(
 async function runBlueprintScaffold(
 	ctx: PluginCtx,
 	run: SetupRun,
+	execution: SetupExecution,
 ): Promise<StepExecutorResult> {
 	const scaffolded = await scaffoldSetupBlueprint({
 		id: SETUP_BLUEPRINT.id,
+		signal: execution.signal,
 		// The completion line is the step's takeaway — fresh or reused —
 		// so it survives the success collapse; progress chatter does not.
 		onProgress: (event) =>
@@ -1309,6 +1324,12 @@ async function executePlan(
 				run,
 				execution,
 			);
+			// An interrupted run must not record the awaited step as completed:
+			// an executor that ignored the kill would otherwise clear the active
+			// step and the recovery note would lose its step-specific retry.
+			if (execution.signal.aborted || execution.interrupted) {
+				throw new SetupInterruptedError();
+			}
 			const finalOutcome: StepOutcome =
 				outcome.status === "success" && warningMessages.length > 0
 					? { status: "warning", reason: warningMessages.join(" ") }
@@ -1970,11 +1991,15 @@ async function runSetup(
 	}
 
 	let machine: SetupMachineInventory;
-	const stopMachineCheckInterrupt = execution.installInterruptHandler();
+	// The handler stays installed through the selection prompt: a Ctrl+C
+	// there must reach the same recovery output as one during a step. Every
+	// exit path below stops it (removeListener is idempotent).
+	const stopInterrupt = execution.installInterruptHandler();
 	execution.activeStep = "prerequisites";
 	try {
 		machine = await detectSetupMachine(execution.signal);
 	} catch (error) {
+		stopInterrupt();
 		if (
 			execution.signal.aborted ||
 			execution.interrupted ||
@@ -1986,7 +2011,6 @@ async function runSetup(
 		}
 		throw error;
 	} finally {
-		stopMachineCheckInterrupt();
 		execution.activeStep = undefined;
 	}
 	if (!ctx.quiet) {
@@ -2030,6 +2054,22 @@ async function runSetup(
 			})),
 		});
 		if (result.cancelled) {
+			// Ctrl+C cancels the prompt and re-raises SIGINT; the prompt reports
+			// the cause so the interruption reaches the recovery output instead
+			// of looking like an Escape cancellation.
+			if (
+				result.cancelledBy === "ctrl-c" ||
+				execution.signal.aborted ||
+				execution.interrupted
+			) {
+				// Keep the handler installed: the prompt's re-raised SIGINT is
+				// still in flight — the once-listener absorbs it so the process
+				// exits with code 130 instead of dying by the signal.
+				execution.interrupted = true;
+				reportSetupInterrupted(ctx, execution);
+				return;
+			}
+			stopInterrupt();
 			logger.info("Cancelled — nothing was changed.");
 			return;
 		}
@@ -2042,6 +2082,7 @@ async function runSetup(
 	// Without an interactive selection or --yes there is no go-ahead:
 	// stop before any work, so a piped run never installs anything.
 	if (!interactive && !ctx.yes) {
+		stopInterrupt();
 		logger.info(
 			'Nothing was installed. Run "c8ctl setup --yes" to set everything up, or run interactively to choose what gets installed.',
 		);
@@ -2059,12 +2100,11 @@ async function runSetup(
 		);
 	}
 
-	const stopStepInterrupt = execution.installInterruptHandler();
 	let plan: Awaited<ReturnType<typeof executePlan>>;
 	try {
 		plan = await executePlan(ctx, selected, { color }, execution);
 	} finally {
-		stopStepInterrupt();
+		stopInterrupt();
 	}
 	if (plan.interrupted || execution.signal.aborted || execution.interrupted) {
 		execution.interrupted = true;
@@ -2249,7 +2289,7 @@ async function setupHandler(
 
 const SETUP_HELP_DESCRIPTION = `Guided first-run setup: install a local cluster, the Rocket Launch example, and AI assistant tooling.
 
-Before asking what to set up, the wizard checks cached Camunda 8 Run versions, local cluster status and version, Desktop Modeler installation, supported AI coding harnesses and MCP clients, and whether GitHub CLI (gh) is on PATH. A healthy local cluster and an existing Modeler installation are reused; the selection labels say so. If cluster status shows untracked processes or a failed startup, setup does not start a second cluster and shows the cluster recovery command.
+The "Machine check before setup" inventory runs before the wizard asks what to set up: cached Camunda 8 Run versions, local cluster status and version, Desktop Modeler installation, supported AI coding harnesses and MCP clients, and whether GitHub CLI (gh) is on PATH. A healthy local cluster and an existing Modeler installation are reused; the selection labels say so. If cluster status shows untracked processes or a failed startup, setup does not start a second cluster and shows the cluster recovery command.
 
 The wizard can start a local cluster (downloading Camunda 8 Run on first run), install Desktop Modeler, create the Rocket Launch example, deploy and run it, and set up AI assistant tooling. Nothing is installed without your say.
 

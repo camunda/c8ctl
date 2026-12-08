@@ -39,6 +39,12 @@
  *                                   `cluster start` invocation in this file.
  *   C8CTL_SETUP_STUB_HOLD_CLUSTER_START=1 — keep `cluster start` active
  *                                   until it receives a signal.
+ *   C8CTL_SETUP_STUB_SIGINT_TRIGGER=file — watch for this file and raise
+ *                                   an in-process SIGINT event when it
+ *                                   appears. Windows cannot deliver a real
+ *                                   SIGINT to a child (it force-terminates),
+ *                                   so interruption tests inject the signal
+ *                                   this way there.
  *   C8CTL_SETUP_STUB_CAPTURE=file — the process-instance creation request
  *                                   body is written to this file.
  *   C8CTL_SETUP_STUB_DEPLOY_CAPTURE=file — the deployment request's
@@ -260,16 +266,31 @@ function json(body: unknown, status = 200): Response {
 const clusterUpAtBoot = process.env.C8CTL_SETUP_STUB_CLUSTER === "up";
 const failStep = process.env.C8CTL_SETUP_STUB_FAIL;
 
+// Windows cannot deliver SIGINT to a child process — kill("SIGINT") there
+// force-terminates it. Interruption tests drop a trigger file instead; the
+// stub turns it into the same in-process SIGINT event a real signal would
+// raise. Unref'd: the watcher must never keep a process alive on its own.
+const sigintTrigger = process.env.C8CTL_SETUP_STUB_SIGINT_TRIGGER;
+if (sigintTrigger) {
+	const watcher = setInterval(() => {
+		if (fs.existsSync(sigintTrigger)) {
+			clearInterval(watcher);
+			process.emit("SIGINT");
+		}
+	}, 25);
+	watcher.unref();
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**
- * Flipped by a successful fake `cluster start`; the health endpoint
- * follows it, so the setup flow observes a cluster that actually came up.
- * A marker file in C8RUN_CACHE_DIR mirrors the real plugin's
- * cluster.active marker, so a running cluster stays visible across the
- * separate CLI processes of a test (setup run, then removal run).
+ * Flipped by a successful fake `cluster start`. A marker file in
+ * C8RUN_CACHE_DIR mirrors the real plugin's cluster.active marker, so a
+ * running cluster stays visible — and its health endpoint stays UP —
+ * across the separate CLI processes of a test (setup run, then a rerun
+ * or removal run).
  */
 let clusterRunning = clusterUpAtBoot;
 let clusterHealthChecks = 0;
@@ -628,7 +649,13 @@ Object.defineProperty(childProcess, "spawn", {
 				if (startCapture) fs.appendFileSync(startCapture, "start\n");
 				if (process.env.C8CTL_SETUP_STUB_HOLD_CLUSTER_START === "1") {
 					const child = new FakeChild();
+					// EventEmitters, PassThrough streams and an unresolved promise
+					// do not keep the event loop alive — hold a referenced timer
+					// until the parent's kill clears it, or setup could exit
+					// before the interrupt arrives.
+					const hold = setInterval(() => {}, 60_000);
 					child.onKill = (signal) => {
+						clearInterval(hold);
 						process.nextTick(() => {
 							child.stdout.end();
 							child.stderr.end();
@@ -750,7 +777,10 @@ Object.defineProperty(childProcess, "spawn", {
 					message: absent
 						? "Dry run: would install Camunda Modeler to /Applications/Camunda Modeler.app."
 						: "Camunda Modeler is already installed at /Applications/Camunda Modeler.app; skipping installation.",
-					wouldChange: absent,
+					// The real installer's contract: a fresh-install preview
+					// carries no `wouldChange`; the normalized "already installed"
+					// info result reports wouldChange: false.
+					...(absent ? {} : { wouldChange: false }),
 				})}\n`,
 			});
 		}
@@ -917,7 +947,9 @@ globalThis.fetch = async (
 			: new Response(contents, { status: 200 });
 	}
 
-	// Local cluster health — UP once the fake `cluster start` ran.
+	// Local cluster health — UP while the cluster runs. The marker file
+	// counts too: a running cluster stays healthy for the separate CLI
+	// processes of a rerun, exactly like the real health endpoint.
 	if (url.startsWith("http://localhost:9600/")) {
 		if (
 			process.env.C8CTL_SETUP_STUB_CLUSTER_DIES_BEFORE_DEPLOY === "1" &&
@@ -925,8 +957,10 @@ globalThis.fetch = async (
 			clusterHealthChecks > 0
 		) {
 			clusterRunning = false;
+			const marker = clusterMarkerPath();
+			if (marker) fs.rmSync(marker, { force: true });
 		}
-		if (!clusterRunning) {
+		if (!isClusterRunning()) {
 			throw Object.assign(new Error("connect ECONNREFUSED"), {
 				code: "ECONNREFUSED",
 			});

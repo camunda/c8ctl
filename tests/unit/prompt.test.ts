@@ -684,7 +684,11 @@ describe("multiSelect()", () => {
 			options: CHECKED_OPTIONS,
 			io,
 		});
-		assert.deepStrictEqual(result, { interactive: true, cancelled: true });
+		assert.deepStrictEqual(result, {
+			interactive: true,
+			cancelled: true,
+			cancelledBy: "escape",
+		});
 	});
 
 	for (const [name, keys] of [
@@ -1336,7 +1340,11 @@ describe("multiSelect()", () => {
 				options: CHECKED_OPTIONS,
 				io,
 			});
-			assert.deepStrictEqual(result, { interactive: true, cancelled: true });
+			assert.deepStrictEqual(result, {
+				interactive: true,
+				cancelled: true,
+				cancelledBy: "escape",
+			});
 		});
 
 		test("the submit button is drawn as a bordered box", async () => {

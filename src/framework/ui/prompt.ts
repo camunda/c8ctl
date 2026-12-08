@@ -500,6 +500,12 @@ export interface MultiSelectResultInteractive<T> {
 export interface MultiSelectResultCancelled {
 	interactive: true;
 	cancelled: true;
+	/**
+	 * What cancelled the prompt. `"ctrl-c"` also re-raises SIGINT, so a
+	 * caller with its own signal handler can tell an interruption apart
+	 * from an Escape cancellation without racing the signal delivery.
+	 */
+	cancelledBy: "escape" | "ctrl-c";
 }
 
 export interface MultiSelectResultNonInteractive<T> {
@@ -1052,6 +1058,7 @@ export async function multiSelect<T>(
 				if (cursor === SUBMIT) confirmSelection();
 				else retoggle(cursor);
 			} else if (key.name === "escape" || (key.ctrl && key.name === "c")) {
+				const cancelledBy = key.ctrl && key.name === "c" ? "ctrl-c" : "escape";
 				cleanup();
 				clearMenu();
 				// The header count is measured at the live width too — the
@@ -1063,11 +1070,11 @@ export async function multiSelect<T>(
 				}
 				out.write(CURSOR_UP(header));
 				// Ctrl+C: re-raise so the process exits naturally
-				if (key.ctrl && key.name === "c") {
+				if (cancelledBy === "ctrl-c") {
 					process.kill(process.pid, "SIGINT");
 				}
 				// Escape: resolve as cancelled
-				resolve({ interactive: true, cancelled: true });
+				resolve({ interactive: true, cancelled: true, cancelledBy });
 			}
 		}
 

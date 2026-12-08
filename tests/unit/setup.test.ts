@@ -262,6 +262,13 @@ function runInterruptedSetup(options: {
 	const ownDataDir = forwardedDataDir
 		? undefined
 		: mkdtempSync(join(tmpdir(), "c8ctl-setup-interrupt-"));
+	// Windows cannot deliver SIGINT to a child — kill("SIGINT")
+	// force-terminates it. There the stub turns a trigger file into the
+	// same in-process SIGINT event; POSIX keeps real-signal coverage.
+	const sigintTrigger =
+		process.platform === "win32"
+			? join(options.cwd, "sigint-trigger.txt")
+			: undefined;
 	return new Promise((resolveRun, rejectRun) => {
 		const child = spawn(
 			process.execPath,
@@ -280,6 +287,9 @@ function runInterruptedSetup(options: {
 					HOME: "/tmp/c8ctl-test-nonexistent-home",
 					C8CTL_DATA_DIR: forwardedDataDir ?? ownDataDir,
 					...options.env,
+					...(sigintTrigger
+						? { C8CTL_SETUP_STUB_SIGINT_TRIGGER: sigintTrigger }
+						: {}),
 				},
 			},
 		);
@@ -295,7 +305,11 @@ function runInterruptedSetup(options: {
 			stderr += chunk;
 			if (!interrupted && stderr.includes("stubbed cluster start is active")) {
 				interrupted = true;
-				child.kill("SIGINT");
+				if (sigintTrigger) {
+					writeFileSync(sigintTrigger, "sigint\n");
+				} else {
+					child.kill("SIGINT");
+				}
 			}
 		});
 		const timer = setTimeout(() => child.kill("SIGKILL"), 60_000);
@@ -3140,8 +3154,10 @@ describe("c8ctl setup", () => {
 				"setup guide should print before the first interactive prompt",
 			);
 			assert.ok(result.stderr.includes(PROMPT_TEXT), "prompt not rendered");
-			// Components are grouped: section headers precede their options.
-			const menu = stripVTControlCharacters(result.stderr);
+			// Components are grouped: section headers precede their options. The
+			// machine-check inventory prints above the prompt and names the same
+			// components, so only the menu itself is ordered this way.
+			const menu = stripVTControlCharacters(result.stderr).slice(promptIndex);
 			assert.match(menu, /^ {2}Essentials$/m);
 			assert.match(menu, /^ {2}AI-assisted development$/m);
 			assert.ok(
@@ -3258,6 +3274,26 @@ describe("c8ctl setup", () => {
 		assert.strictEqual(result.status, 0, result.stderr + result.stdout);
 		assert.match(result.stdout, /Cancelled — nothing was changed\./);
 		assert.doesNotMatch(result.stdout, /Check prerequisites/);
+	});
+
+	// POSIX-only: a real Ctrl+C keypress reaches the prompt's keypress
+	// handler, which re-raises SIGINT in-process. Windows cannot deliver
+	// that through a pipe; the injected-signal interruption path is covered
+	// by the active-child interruption test.
+	test("interactive: Ctrl+C at the selection prompt prints recovery guidance", {
+		skip: process.platform === "win32",
+	}, async () => {
+		const result = await runInteractive([
+			{ waitFor: "Docs MCP server", keys: "\x03" },
+		]);
+		assert.strictEqual(result.status, 130, result.stderr + result.stdout);
+		const out = stripVTControlCharacters(result.stdout + result.stderr);
+		assert.match(
+			out,
+			/Setup was interrupted before installation steps started\./,
+		);
+		assert.match(out, /Run c8ctl setup again when ready\./);
+		assert.doesNotMatch(out, /Cancelled — nothing was changed\./);
 	});
 
 	test("interactive: without a blueprint the box suggests the first run", async () => {
