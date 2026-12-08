@@ -42,6 +42,7 @@ import {
   quoteForHint,
   redactUrl,
 } from '../shared/download.js';
+import { emitSetupProgress } from '../shared/setup-progress.js';
 
 export {
   describeDownloadFailure,
@@ -746,6 +747,7 @@ function msFromEnv(name, fallback, { allowZero = true } = {}) {
 export function downloadWithRetry(options) {
   return sharedDownloadWithRetry({
     ...options,
+    label: options.label ?? options.progressLabel,
     logger: options.logger ?? getLogger(),
   });
 }
@@ -797,6 +799,7 @@ async function downloadC8Run(config) {
       manualDownloadUrl: downloadUrl,
       mirrorEnvVar: 'C8CTL_C8RUN_DOWNLOAD_URL',
       verbose: config.verbose === true,
+      progressLabel: `Camunda ${version} for ${platformInfo.platform}`,
       retryDelayMs: msFromEnv('C8CTL_C8RUN_DOWNLOAD_RETRY_DELAY_MS', DOWNLOAD_RETRY_BASE_DELAY_MS),
       stallTimeoutMs: msFromEnv('C8CTL_C8RUN_DOWNLOAD_STALL_TIMEOUT_MS', DOWNLOAD_STALL_TIMEOUT_MS, {
         allowZero: false,
@@ -1327,8 +1330,18 @@ async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS) {
   const logger = getLogger();
   const startTime = Date.now();
   const healthUrl = 'http://localhost:9600/actuator/health';
+  const progressLabel = 'Waiting for Camunda 8 Run to become healthy';
+  const reportSetupProgress = process.env.C8CTL_SETUP_PROGRESS === '1';
 
   logger.info('Waiting for cluster to be ready...');
+  if (reportSetupProgress) {
+    emitSetupProgress({
+      version: 1,
+      type: 'activity',
+      phase: 'start',
+      label: progressLabel,
+    });
+  }
 
   while (Date.now() - startTime < maxWaitMs) {
     try {
@@ -1337,6 +1350,15 @@ async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS) {
         const data = await response.json();
         if (data.status === 'UP') {
           logger.info('Cluster is ready!');
+          if (reportSetupProgress) {
+            emitSetupProgress({
+              version: 1,
+              type: 'activity',
+              phase: 'end',
+              label: progressLabel,
+              success: true,
+            });
+          }
           return true;
         }
       }
@@ -1348,6 +1370,15 @@ async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS) {
   }
 
   logger.warn('Cluster did not become ready within timeout.');
+  if (reportSetupProgress) {
+    emitSetupProgress({
+      version: 1,
+      type: 'activity',
+      phase: 'end',
+      label: progressLabel,
+      success: false,
+    });
+  }
   return false;
 }
 

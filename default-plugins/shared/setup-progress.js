@@ -34,7 +34,26 @@ function normalizeSetupProgressEvent(value) {
 			return null;
 		}
 		if (phase === "start" || phase === "progress") {
-			return { version, type, phase, label, received, total };
+			if (phase === "start") return { version, type, phase, label, received, total };
+			const speedBytesPerSecond = Reflect.get(value, "speedBytesPerSecond");
+			const etaSeconds = Reflect.get(value, "etaSeconds");
+			if (
+				(speedBytesPerSecond !== undefined &&
+					!isNonNegativeSafeInteger(speedBytesPerSecond)) ||
+				(etaSeconds !== undefined && !isNonNegativeSafeInteger(etaSeconds))
+			) {
+				return null;
+			}
+			return {
+				version,
+				type,
+				phase,
+				label,
+				received,
+				total,
+				...(speedBytesPerSecond !== undefined ? { speedBytesPerSecond } : {}),
+				...(etaSeconds !== undefined ? { etaSeconds } : {}),
+			};
 		}
 		if (phase === "end" && typeof Reflect.get(value, "success") === "boolean") {
 			return {

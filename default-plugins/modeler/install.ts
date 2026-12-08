@@ -25,6 +25,7 @@ import {
 	DEFAULT_DOWNLOAD_STALL_TIMEOUT_MS,
 	downloadWithRetry,
 } from "../shared/download.js";
+import { emitSetupProgress } from "../shared/setup-progress.js";
 import {
 	assertModelerArchiveName,
 	assertModelerLinuxReleaseName,
@@ -407,47 +408,73 @@ function runCommand(
 		quiet,
 		stdin = "inherit",
 		env,
+		activityLabel,
 	}: {
 		failureMessage: string;
 		quiet: boolean;
 		stdin?: "inherit" | "ignore";
 		env?: NodeJS.ProcessEnv;
+		activityLabel?: string;
 	},
 ): void {
-	const packageManager = isPackageManagerCommand(command) ? command : undefined;
-	const timeoutMs = packageManager ? packageManagerTimeoutMs() : undefined;
-	const result = spawnSync(command, args, {
-		encoding: "utf8",
-		stdio: quiet
-			? [stdin, "pipe", "pipe"]
-			: [stdin, process.stderr.fd, process.stderr.fd],
-		...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
-		env,
-	});
-	const diagnostics = quiet
-		? `${result.stdout ?? ""}${result.stderr ?? ""}`.trim()
-		: "";
-	const details = diagnostics ? `\n${diagnostics}` : "";
-	if (result.error) {
-		if (
-			packageManager !== undefined &&
-			timeoutMs !== undefined &&
-			errorCode(result.error) === "ETIMEDOUT"
-		) {
-			throw packageManagerTimeoutError(
-				failureMessage,
-				packageManager,
-				args,
-				timeoutMs,
-				result.error,
+	if (activityLabel) {
+		emitSetupProgress({
+			version: 1,
+			type: "activity",
+			phase: "start",
+			label: activityLabel,
+		});
+	}
+	let succeeded = false;
+	try {
+		const packageManager = isPackageManagerCommand(command)
+			? command
+			: undefined;
+		const timeoutMs = packageManager ? packageManagerTimeoutMs() : undefined;
+		const result = spawnSync(command, args, {
+			encoding: "utf8",
+			stdio: quiet
+				? [stdin, "pipe", "pipe"]
+				: [stdin, process.stderr.fd, process.stderr.fd],
+			...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
+			env,
+		});
+		const diagnostics = quiet
+			? `${result.stdout ?? ""}${result.stderr ?? ""}`.trim()
+			: "";
+		const details = diagnostics ? `\n${diagnostics}` : "";
+		if (result.error) {
+			if (
+				packageManager !== undefined &&
+				timeoutMs !== undefined &&
+				errorCode(result.error) === "ETIMEDOUT"
+			) {
+				throw packageManagerTimeoutError(
+					failureMessage,
+					packageManager,
+					args,
+					timeoutMs,
+					result.error,
+				);
+			}
+			throw new Error(`${failureMessage}: ${result.error.message}${details}`);
+		}
+		if (result.status !== 0) {
+			throw new Error(
+				`${failureMessage} (exit code ${formatExitCode(result.status)}).${details}`,
 			);
 		}
-		throw new Error(`${failureMessage}: ${result.error.message}${details}`);
-	}
-	if (result.status !== 0) {
-		throw new Error(
-			`${failureMessage} (exit code ${formatExitCode(result.status)}).${details}`,
-		);
+		succeeded = true;
+	} finally {
+		if (activityLabel) {
+			emitSetupProgress({
+				version: 1,
+				type: "activity",
+				phase: "end",
+				label: activityLabel,
+				success: succeeded,
+			});
+		}
 	}
 }
 
@@ -723,6 +750,7 @@ async function downloadArchive({
 	let received = 0;
 	let total = 0;
 	let renderedAt = 0;
+	let progressReportedAt = 0;
 	const render = (): void => {
 		const frame = renderDownloadProgress({
 			received,
@@ -1084,6 +1112,7 @@ async function installOnWindows({
 			{
 				failureMessage: "winget could not install Camunda Modeler",
 				quiet,
+				activityLabel: "Installing Camunda Modeler with winget",
 			},
 		);
 	} catch (error) {
@@ -1418,6 +1447,7 @@ async function installMacModeler(
 		runCommand("brew", ["install", "--cask", "camunda-modeler"], {
 			failureMessage: "Homebrew could not install Camunda Modeler",
 			quiet: ctx.quiet,
+			activityLabel: "Installing Camunda Modeler with Homebrew",
 		});
 		// Homebrew does not register new apps with Launch Services.
 		const brewInstalledPath =

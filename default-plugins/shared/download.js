@@ -477,8 +477,25 @@ function sameValidator(first, second) {
 	);
 }
 
-function emitDownloadProgress(phase, label, state, success) {
-	emitSetupProgress({
+function emitDownloadProgress(phase, label, state, success, startedAt) {
+	let speedBytesPerSecond;
+	let etaSeconds;
+	if (phase === "progress" && typeof startedAt === "number") {
+		const elapsedMs = Date.now() - startedAt;
+		speedBytesPerSecond =
+			elapsedMs > 0
+				? Math.round((state.attemptBytes * 1000) / elapsedMs)
+				: undefined;
+		const remaining = state.total - state.written;
+		etaSeconds =
+			state.total > 0 &&
+			remaining > 0 &&
+			typeof speedBytesPerSecond === "number" &&
+			speedBytesPerSecond > 0
+				? Math.ceil(remaining / speedBytesPerSecond)
+				: undefined;
+	}
+	const event = {
 		version: 1,
 		type: "download",
 		phase,
@@ -486,7 +503,17 @@ function emitDownloadProgress(phase, label, state, success) {
 		received: state.written,
 		total: state.total,
 		...(phase === "end" ? { success } : {}),
-	});
+		...(typeof speedBytesPerSecond === "number" &&
+		Number.isSafeInteger(speedBytesPerSecond) &&
+		speedBytesPerSecond > 0
+			? { speedBytesPerSecond }
+			: {}),
+		...(typeof etaSeconds === "number" && Number.isSafeInteger(etaSeconds)
+			? { etaSeconds }
+			: {}),
+	};
+	if (typeof state.onSetupProgress === "function") state.onSetupProgress(event);
+	else emitSetupProgress(event);
 }
 
 function reportDownloadProgress({
@@ -524,7 +551,7 @@ function reportDownloadProgress({
 				: `//> ${formatMBPrecise(state.written)} (total size unknown) at ${rate}`,
 		);
 	}
-	emitDownloadProgress("progress", label, state);
+	emitDownloadProgress("progress", label, state, undefined, startedAt);
 	state.reportedPercent = percentage;
 	state.reportedBytes = state.written;
 	state.reportedAt = now;
@@ -610,6 +637,7 @@ export async function downloadWithRetry({
 	emitConsoleProgress = true,
 	includeHttpFailureHints = false,
 	onProgress,
+	onSetupProgress,
 }) {
 	const invalid = invalidDownloadUrlReason(url);
 	if (invalid) throw invalidUrlError(url, invalid, mirrorEnvVar);
@@ -639,6 +667,7 @@ export async function downloadWithRetry({
 		attemptBytes: 0,
 		totalBytesReceived: 0,
 		slowWarningShown: false,
+		onSetupProgress,
 	};
 	const startedAt = Date.now();
 	const verboseLog = verbose
