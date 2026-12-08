@@ -39,6 +39,7 @@ c8ctl (_pronounced: "cocktail"_) is a minimal-dependency CLI for everything Camu
 ### Extensible
 
 - **Plugin System**: Extend c8ctl with custom commands via npm packages — cluster, setup, modeler, bpmn, feel, element-template, mcp, and skills are themselves default plugins built on it
+- **OpenAPI Extensions**: Point c8ctl at any OpenAPI spec (`c8ctl extension add billing --spec <url|file>`) and get `c8ctl billing <resource> <verb>` commands, with help, completion and `--dry-run` — see [docs/extensions.md](docs/extensions.md)
 - **Shell Completion**: Auto-install completions for bash, zsh, and fish with automatic refresh on upgrade
 - **Debug Mode**: Enable detailed logging to stderr with `DEBUG=1` or `C8CTL_DEBUG=true`
 
@@ -77,6 +78,7 @@ The full documentation is maintained in this repository under [`docs/`](docs/) a
 - [Identity management](docs/identity-management.md) — users, roles, groups, tenants, authorizations, and mapping rules.
 - [Development workflows](docs/development-workflows.md) — deploy, run, watch, profiles, sessions, and the MCP proxy.
 - [Plugins](docs/plugins.md) — scaffold, install, and manage custom commands.
+- [Extensions](docs/extensions.md) — turn any OpenAPI spec into a command namespace at runtime.
 - [Command reference](docs/command-reference.md) — every command, flag, resource, and alias.
 
 The `docs/` pages are the single source of truth. When you change CLI behavior, update the relevant page here; a workflow syncs them to camunda-docs.
@@ -184,6 +186,7 @@ c8ctl <verb> <resource> [arguments] [flags]
 - `use` - Set active profile or tenant
 - `output` - Show or set output format
 - `completion` - Generate shell completion script
+- `extension` - Add, list, update or remove runtime OpenAPI extensions
 - `cluster-api` - Call any Orchestration Cluster API operation (generated from the SDK)
 - `hub` - Call any Camunda Hub Public API operation (generated from the SDK)
 - `mcp-proxy` - Start a STDIO to remote HTTP MCP proxy server
@@ -231,6 +234,7 @@ Files:
 - `profiles.json`: Saved cluster configurations
 - `session.json`: Active profile, tenant, and output mode
 - `plugins.json`: Plugin registry tracking installed plugins
+- `extensions/`: Cached specs and commands of runtime OpenAPI extensions
 
 ### Camunda Modeler Configuration
 

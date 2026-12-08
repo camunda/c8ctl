@@ -1,0 +1,874 @@
+/**
+ * Runtime extensions: point c8ctl at an OpenAPI spec (a URL, a file, or a
+ * path on the selected profile's host) and get a command namespace for it.
+ *
+ * An extension is cached under `<dataDir>/extensions/<name>/`:
+ *
+ * - `current` names the current cache generation (`g-<unique>`), and is
+ *   replaced atomically (written aside, then renamed over), so a reader
+ *   never sees a half-written extension;
+ * - each generation holds `spec.json` (the downloaded spec, as JSON),
+ *   `operations.json` (its catalogue operations, named by
+ *   `computeCliNaming`) and `extension.json` (the manifest: where the spec
+ *   and the API are, the auth profile, sha256, ETag, fetch time);
+ * - `add`, `update` and `remove` of one extension are serialised by a lock
+ *   directory (`.<name>.lock`).
+ *
+ * Running an extension's commands reads the cache only; only `add`,
+ * `update` and `list --check` touch the network.
+ *
+ * Authentication: requests carry the auth (OAuth client credentials, basic
+ * or none) and custom headers of a named profile, never its REST address,
+ * and never the environment — stray `CAMUNDA_*` variables cannot send
+ * credentials to an extension's server.
+ */
+
+import { createHash, randomBytes } from "node:crypto";
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import {
+	type C8ctlContext,
+	C8ctlError,
+	type ClusterConfig,
+	emit,
+	getUserDataDir,
+	isRecord,
+	resolveTarget,
+	throwIfCancelled,
+} from "../core/index.ts";
+import type { ApiSpecOperation } from "../utils/index.ts";
+import {
+	parseSpecDocument,
+	specOperations,
+	specServerUrl,
+} from "./extension-spec.ts";
+import {
+	type RawRequestInput,
+	type RawRequestPreview,
+	rawRequest,
+	rawRequestPreview,
+	rawResponse,
+} from "./raw-request.ts";
+
+/** `^[a-z][a-z0-9-]{0,31}$`. */
+export const EXTENSION_NAME_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
+
+/** The largest spec accepted, in bytes. */
+export const MAX_SPEC_BYTES = 20 * 1024 * 1024;
+
+/** Where an extension's spec comes from. */
+export type ExtensionSpecSource =
+	/** An absolute http(s) URL. */
+	| { url: string }
+	/** A file (absolute path; the host resolves a relative one). */
+	| { file: string }
+	/**
+	 * A root-relative path (`/v2/openapi.json`) on the selected profile's
+	 * host, resolved on each call against that profile's origin.
+	 */
+	| { relative: string };
+
+/** The manifest of an installed extension (`extension.json`). */
+export interface ExtensionManifest {
+	name: string;
+	/** How the spec is found: `url`, `file` or `relative` (to a profile's origin). */
+	source: "url" | "file" | "relative";
+	/** The spec URL, file path, or (relative) root-relative path. */
+	spec: string;
+	/**
+	 * The API base URL; for a `relative` extension a root-relative path
+	 * (`""` is the origin itself).
+	 */
+	baseUrl: string;
+	/** The base URL came from the spec's `servers` (refreshed by `update`), not `--base-url`. */
+	baseUrlFromSpec: boolean;
+	/** The profile whose auth is used (and, for `relative`, the default route). */
+	profile?: string;
+	/** Operator-audience operations are included. */
+	operator?: boolean;
+	/** sha256 (hex) of the downloaded spec bytes. */
+	sha256: string;
+	/** The ETag the spec server sent, if any. */
+	etag?: string;
+	/** When the spec was fetched (ISO 8601). */
+	fetchedAt: string;
+}
+
+/** An installed extension: its manifest and catalogue operations. */
+export interface InstalledExtension {
+	manifest: ExtensionManifest;
+	operations: ApiSpecOperation[];
+}
+
+/** An extension as `listExtensions` returns it. */
+export interface ExtensionSummary {
+	name: string;
+	source: ExtensionManifest["source"];
+	spec: string;
+	baseUrl: string;
+	profile?: string;
+	operator?: boolean;
+	sha256: string;
+	fetchedAt: string;
+	/** Number of commands. */
+	commands: number;
+	/**
+	 * With `check`: `current` (unchanged), `changed` (the spec differs; run
+	 * `update`), or `error` (it could not be checked; see `checkError`).
+	 */
+	status?: "current" | "changed" | "error";
+	checkError?: string;
+}
+
+function invalid(message: string, field: string): C8ctlError {
+	return new C8ctlError("invalid-input", message, { field });
+}
+
+function extensionsRoot(ctx: C8ctlContext): string {
+	return join(ctx.dataDir ?? getUserDataDir(), "extensions");
+}
+
+/**
+ * Fail unless `name` is a valid extension name that does not shadow a
+ * built-in or plugin command (`reserved`).
+ *
+ * @throws {C8ctlError} `invalid-input` for field `name`.
+ */
+export function validateExtensionName(
+	name: string,
+	reserved: Iterable<string> = [],
+): void {
+	if (!EXTENSION_NAME_PATTERN.test(name)) {
+		throw invalid(
+			`Invalid extension name '${name}': use lowercase letters, digits and '-', starting with a letter (at most 32 characters).`,
+			"name",
+		);
+	}
+	for (const word of reserved) {
+		if (word === name) {
+			throw invalid(
+				`Extension name '${name}' is taken by a c8ctl command; choose another name.`,
+				"name",
+			);
+		}
+	}
+}
+
+// ─── Cache ───────────────────────────────────────────────────────────────────
+
+function readJson(path: string): unknown {
+	return JSON.parse(readFileSync(path, "utf8"));
+}
+
+function generationDir(root: string, name: string): string {
+	const dir = join(root, name);
+	const current = readFileSync(join(dir, "current"), "utf8").trim();
+	if (!/^g-[a-z0-9-]+$/.test(current)) {
+		throw new Error(`${join(dir, "current")} does not name a cache generation`);
+	}
+	return join(dir, current);
+}
+
+function str(value: unknown): string | undefined {
+	return typeof value === "string" ? value : undefined;
+}
+
+function parseManifest(value: unknown, name: string): ExtensionManifest {
+	if (!isRecord(value)) throw new Error("extension.json is not an object");
+	const source = value.source;
+	if (source !== "url" && source !== "file" && source !== "relative") {
+		throw new Error("extension.json has no valid source");
+	}
+	const spec = str(value.spec);
+	const baseUrl = str(value.baseUrl);
+	const sha256 = str(value.sha256);
+	const fetchedAt = str(value.fetchedAt);
+	if (
+		value.name !== name ||
+		spec === undefined ||
+		baseUrl === undefined ||
+		sha256 === undefined ||
+		!/^[0-9a-f]{64}$/.test(sha256) ||
+		fetchedAt === undefined
+	) {
+		throw new Error("extension.json is incomplete");
+	}
+	const profile = str(value.profile);
+	const etag = str(value.etag);
+	return {
+		name,
+		source,
+		spec,
+		baseUrl,
+		baseUrlFromSpec: value.baseUrlFromSpec === true,
+		...(profile !== undefined && { profile }),
+		...(value.operator === true && { operator: true }),
+		sha256,
+		...(etag !== undefined && { etag }),
+		fetchedAt,
+	};
+}
+
+function isOperation(value: unknown): value is ApiSpecOperation {
+	return (
+		isRecord(value) &&
+		typeof value.operationId === "string" &&
+		typeof value.path === "string" &&
+		typeof value.method === "string" &&
+		Array.isArray(value.queryParams) &&
+		Array.isArray(value.requestBodyContentTypes)
+	);
+}
+
+function readInstalled(root: string, name: string): InstalledExtension {
+	const gen = generationDir(root, name);
+	const manifest = parseManifest(readJson(join(gen, "extension.json")), name);
+	const ops = readJson(join(gen, "operations.json"));
+	if (!Array.isArray(ops) || !ops.every(isOperation)) {
+		throw new Error("operations.json is malformed");
+	}
+	return { manifest, operations: ops };
+}
+
+function installedNames(root: string): string[] {
+	if (!existsSync(root)) return [];
+	return readdirSync(root, { withFileTypes: true })
+		.filter((e) => e.isDirectory() && EXTENSION_NAME_PATTERN.test(e.name))
+		.filter((e) => existsSync(join(root, e.name, "current")))
+		.map((e) => e.name)
+		.sort();
+}
+
+/**
+ * Every installed extension, read from the cache (no network). An
+ * unreadable extension is skipped with a `warning` event.
+ */
+export function loadExtensions(ctx: C8ctlContext = {}): InstalledExtension[] {
+	const root = extensionsRoot(ctx);
+	const result: InstalledExtension[] = [];
+	for (const name of installedNames(root)) {
+		try {
+			result.push(readInstalled(root, name));
+		} catch (error) {
+			emit(ctx, {
+				type: "warning",
+				message: `Extension '${name}' cannot be loaded (${error instanceof Error ? error.message : String(error)}); run 'c8ctl extension update ${name}' or 'c8ctl extension remove ${name}'.`,
+			});
+		}
+	}
+	return result;
+}
+
+/**
+ * One installed extension, read from the cache.
+ *
+ * @throws {C8ctlError} `extension-not-found`; `invalid-spec` for a corrupt cache.
+ */
+export function getExtension(
+	input: { name: string },
+	ctx: C8ctlContext = {},
+): InstalledExtension {
+	const root = extensionsRoot(ctx);
+	if (
+		!EXTENSION_NAME_PATTERN.test(input.name) ||
+		!existsSync(join(root, input.name, "current"))
+	) {
+		throw new C8ctlError(
+			"extension-not-found",
+			`Extension '${input.name}' is not installed. Run 'c8ctl extension list' to see installed extensions.`,
+			{ field: "name" },
+		);
+	}
+	try {
+		return readInstalled(root, input.name);
+	} catch (error) {
+		throw new C8ctlError(
+			"invalid-spec",
+			`The cache of extension '${input.name}' is unreadable: ${error instanceof Error ? error.message : String(error)}`,
+			{ cause: error },
+		);
+	}
+}
+
+/** Run `fn` holding the lock of extension `name`. */
+async function withLock<T>(
+	root: string,
+	name: string,
+	fn: () => Promise<T>,
+): Promise<T> {
+	mkdirSync(root, { recursive: true, mode: 0o700 });
+	const lock = join(root, `.${name}.lock`);
+	try {
+		mkdirSync(lock);
+	} catch {
+		throw new C8ctlError(
+			"extension-busy",
+			`Extension '${name}' is being changed by another c8ctl process. If none is running, remove ${lock}.`,
+		);
+	}
+	try {
+		return await fn();
+	} finally {
+		rmSync(lock, { recursive: true, force: true });
+	}
+}
+
+function writePrivate(path: string, content: string): void {
+	writeFileSync(path, content, { mode: 0o600, flag: "wx" });
+}
+
+/** Commit a new cache generation and switch `current` to it atomically. */
+function commit(
+	root: string,
+	extension: InstalledExtension,
+	specJson: string,
+): void {
+	const { name } = extension.manifest;
+	const dir = join(root, name);
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const gen = `g-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
+	const genDir = join(dir, gen);
+	mkdirSync(genDir, { mode: 0o700 });
+	writePrivate(join(genDir, "spec.json"), specJson);
+	writePrivate(
+		join(genDir, "operations.json"),
+		JSON.stringify(extension.operations),
+	);
+	writePrivate(
+		join(genDir, "extension.json"),
+		`${JSON.stringify(extension.manifest, null, 2)}\n`,
+	);
+	const tmp = join(dir, `current.${gen}.tmp`);
+	writePrivate(tmp, gen);
+	renameSync(tmp, join(dir, "current"));
+	// Older generations are garbage now; a reader that already resolved one
+	// has read it whole by the time it is removed (best effort).
+	for (const entry of readdirSync(dir)) {
+		if (entry !== gen && entry.startsWith("g-")) {
+			rmSync(join(dir, entry), { recursive: true, force: true });
+		}
+	}
+}
+
+// ─── Fetching ────────────────────────────────────────────────────────────────
+
+/** The connection a profile authenticates with (never its REST address). */
+function authConfig(
+	profile: string | undefined,
+	ctx: C8ctlContext,
+): ClusterConfig | undefined {
+	if (profile === undefined) return undefined;
+	return resolveTarget({ profile }, ctx).config;
+}
+
+/** `scheme://host[:port]` of the profile's REST address. */
+function profileOrigin(profile: string | undefined, ctx: C8ctlContext): string {
+	if (profile === undefined) {
+		throw invalid(
+			"This extension resolves against a profile, and none is selected: pass --profile <name> or run 'c8ctl use profile <name>'.",
+			"profile",
+		);
+	}
+	const { baseUrl } = resolveTarget({ profile }, ctx).config;
+	try {
+		return new URL(baseUrl).origin;
+	} catch {
+		throw invalid(
+			`Profile '${profile}' has no valid REST address (${baseUrl}), so a relative extension cannot resolve against it.`,
+			"profile",
+		);
+	}
+}
+
+interface Fetched {
+	/** The spec bytes; undefined when the server answered 304. */
+	bytes?: Uint8Array;
+	etag?: string;
+	/** The absolute URL it came from (`file:` URL for a file). */
+	url: string;
+}
+
+async function fetchSpec(
+	manifest: Pick<ExtensionManifest, "source" | "spec">,
+	profile: string | undefined,
+	etag: string | undefined,
+	ctx: C8ctlContext,
+): Promise<Fetched> {
+	throwIfCancelled(ctx);
+	if (manifest.source === "file") {
+		let bytes: Buffer;
+		try {
+			bytes = readFileSync(manifest.spec);
+		} catch (error) {
+			throw invalid(
+				`Cannot read the spec file ${manifest.spec}: ${error instanceof Error ? error.message : String(error)}`,
+				"spec",
+			);
+		}
+		if (bytes.byteLength > MAX_SPEC_BYTES) {
+			throw new C8ctlError(
+				"response-too-large",
+				`The spec is larger than ${MAX_SPEC_BYTES} bytes.`,
+			);
+		}
+		return {
+			bytes: new Uint8Array(bytes),
+			url: new URL(
+				`file://${manifest.spec.startsWith("/") ? "" : "/"}${manifest.spec.replace(/\\/g, "/")}`,
+			).toString(),
+		};
+	}
+	const url =
+		manifest.source === "relative"
+			? `${profileOrigin(profile, ctx)}${manifest.spec}`
+			: manifest.spec;
+	const auth = authConfig(profile, ctx);
+	const res = await rawResponse(
+		{
+			method: "GET",
+			url,
+			headers: {
+				accept: "application/json, application/yaml, text/yaml, */*;q=0.5",
+				...(etag && { "if-none-match": etag }),
+			},
+			...(auth && { auth }),
+			maxResponseBytes: MAX_SPEC_BYTES,
+			attempts: 3,
+		},
+		ctx,
+	);
+	const newEtag = res.headers.etag;
+	if (res.status === 304) return { url, ...(etag && { etag }) };
+	return { bytes: res.bytes, url, ...(newEtag && { etag: newEtag }) };
+}
+
+function sha256(bytes: Uint8Array): string {
+	return createHash("sha256").update(bytes).digest("hex");
+}
+
+/** The base URL to store, from `--base-url` or the spec's servers. */
+function storedBaseUrl(
+	source: ExtensionManifest["source"],
+	explicit: string | undefined,
+	doc: Record<string, unknown>,
+	fetchedFrom: string,
+): string {
+	const fromSpec = explicit === undefined;
+	let absolute: string;
+	if (explicit !== undefined) {
+		absolute =
+			source === "relative" && explicit.startsWith("/")
+				? new URL(explicit, fetchedFrom).toString().replace(/\/+$/, "")
+				: explicit.replace(/\/+$/, "");
+	} else {
+		absolute = specServerUrl(doc, fetchedFrom);
+	}
+	let url: URL;
+	try {
+		url = new URL(absolute);
+	} catch {
+		throw invalid(`Not an absolute base URL: ${absolute}`, "baseUrl");
+	}
+	if (url.protocol !== "http:" && url.protocol !== "https:") {
+		throw invalid(
+			fromSpec
+				? `The spec's server (${absolute}) is not an http(s) URL; pass --base-url <url>.`
+				: `Not an http(s) base URL: ${absolute}`,
+			"baseUrl",
+		);
+	}
+	if (source !== "relative") return absolute;
+	const origin = new URL(fetchedFrom).origin;
+	if (url.origin !== origin) {
+		throw invalid(
+			`The API server ${absolute} is not on the profile's host ${origin}; a relative extension follows the profile, so its API must be on the same host. Pass --base-url <path>.`,
+			"baseUrl",
+		);
+	}
+	return absolute.slice(origin.length);
+}
+
+async function build(
+	base: Omit<
+		ExtensionManifest,
+		"baseUrl" | "sha256" | "etag" | "fetchedAt" | "baseUrlFromSpec"
+	>,
+	explicitBaseUrl: string | undefined,
+	fetched: Fetched & { bytes: Uint8Array },
+): Promise<{ extension: InstalledExtension; specJson: string }> {
+	const doc = await parseSpecDocument(new TextDecoder().decode(fetched.bytes));
+	const operations = await specOperations(doc, {
+		...(base.operator && { operator: true }),
+	});
+	const manifest: ExtensionManifest = {
+		...base,
+		baseUrl: storedBaseUrl(base.source, explicitBaseUrl, doc, fetched.url),
+		baseUrlFromSpec: explicitBaseUrl === undefined,
+		sha256: sha256(fetched.bytes),
+		...(fetched.etag && { etag: fetched.etag }),
+		fetchedAt: new Date().toISOString(),
+	};
+	return {
+		extension: { manifest, operations },
+		specJson: JSON.stringify(doc),
+	};
+}
+
+// ─── Services ────────────────────────────────────────────────────────────────
+
+export interface AddExtensionInput {
+	/** The namespace, e.g. `billing` (`^[a-z][a-z0-9-]{0,31}$`). */
+	name: string;
+	spec: ExtensionSpecSource;
+	/**
+	 * Where the API is: an absolute URL, or for a relative extension a
+	 * root-relative path. Default: the spec's `servers[0].url`.
+	 */
+	baseUrl?: string;
+	/**
+	 * The profile whose auth (and custom headers) requests carry; for a
+	 * relative extension also the host the spec is fetched from. Default:
+	 * none (no auth).
+	 */
+	profile?: string;
+	/** Include operator-audience operations. */
+	operator?: boolean;
+	/** Replace an installed extension of the same name. */
+	replace?: boolean;
+	/** Command words the name must not shadow (built-in verbs, plugin verbs). */
+	reservedNames?: readonly string[];
+}
+
+/**
+ * Install an extension: fetch its spec, name its operations and cache it.
+ *
+ * @throws {C8ctlError} `invalid-input` for a bad name, spec or base URL;
+ *   `extension-exists` unless `replace`; `invalid-spec`; `profile-not-found`;
+ *   `extension-busy`; the request error codes of `rawRequest`.
+ */
+export async function addExtension(
+	input: AddExtensionInput,
+	ctx: C8ctlContext = {},
+): Promise<ExtensionSummary> {
+	validateExtensionName(input.name, input.reservedNames);
+	const root = extensionsRoot(ctx);
+	const source: ExtensionManifest["source"] =
+		"url" in input.spec ? "url" : "file" in input.spec ? "file" : "relative";
+	const spec =
+		"url" in input.spec
+			? input.spec.url
+			: "file" in input.spec
+				? input.spec.file
+				: input.spec.relative;
+	if (source === "url" && !/^https?:\/\//i.test(spec)) {
+		throw invalid(`Not an http(s) spec URL: ${spec}`, "spec");
+	}
+	if (
+		source === "relative" &&
+		(!spec.startsWith("/") || spec.startsWith("//"))
+	) {
+		throw invalid(
+			`A profile-relative spec is a root-relative path (/…): ${spec}`,
+			"spec",
+		);
+	}
+	if (input.profile !== undefined) authConfig(input.profile, ctx);
+	return withLock(root, input.name, async () => {
+		if (!input.replace && existsSync(join(root, input.name, "current"))) {
+			throw new C8ctlError(
+				"extension-exists",
+				`Extension '${input.name}' is already installed. Run 'c8ctl extension update ${input.name}' to refresh it, or remove it first.`,
+				{ field: "name" },
+			);
+		}
+		const fetched = await fetchSpec(
+			{ source, spec },
+			input.profile,
+			undefined,
+			ctx,
+		);
+		if (!fetched.bytes)
+			throw new Error("The spec server answered 304 without a cached copy");
+		const { extension, specJson } = await build(
+			{
+				name: input.name,
+				source,
+				spec,
+				...(input.profile !== undefined && { profile: input.profile }),
+				...(input.operator && { operator: true }),
+			},
+			input.baseUrl,
+			{ ...fetched, bytes: fetched.bytes },
+		);
+		throwIfCancelled(ctx);
+		commit(root, extension, specJson);
+		return summarize(extension);
+	});
+}
+
+function summarize(extension: InstalledExtension): ExtensionSummary {
+	const m = extension.manifest;
+	return {
+		name: m.name,
+		source: m.source,
+		spec: m.spec,
+		baseUrl: m.baseUrl,
+		...(m.profile !== undefined && { profile: m.profile }),
+		...(m.operator && { operator: true }),
+		sha256: m.sha256,
+		fetchedAt: m.fetchedAt,
+		commands: extension.operations.filter((op) => op.cli).length,
+	};
+}
+
+/** Whether the spec of `extension` changed upstream, and its bytes if so. */
+async function checkSpec(
+	extension: InstalledExtension,
+	profile: string | undefined,
+	ctx: C8ctlContext,
+): Promise<{ changed: boolean; fetched: Fetched }> {
+	const m = extension.manifest;
+	const fetched = await fetchSpec(m, profile ?? m.profile, m.etag, ctx);
+	if (!fetched.bytes) return { changed: false, fetched };
+	return { changed: sha256(fetched.bytes) !== m.sha256, fetched };
+}
+
+export interface ListExtensionsInput {
+	/** Check each spec for upstream changes (network). */
+	check?: boolean;
+	/** For `check` of a relative extension: the profile to resolve against. */
+	profile?: string;
+}
+
+/**
+ * The installed extensions; with `check`, whether each spec changed.
+ *
+ * @throws {C8ctlError} `cancelled`.
+ */
+export async function listExtensions(
+	input: ListExtensionsInput = {},
+	ctx: C8ctlContext = {},
+): Promise<ExtensionSummary[]> {
+	const result: ExtensionSummary[] = [];
+	for (const extension of loadExtensions(ctx)) {
+		const summary = summarize(extension);
+		if (input.check) {
+			throwIfCancelled(ctx);
+			try {
+				const { changed } = await checkSpec(extension, input.profile, ctx);
+				summary.status = changed ? "changed" : "current";
+			} catch (error) {
+				if (error instanceof C8ctlError && error.code === "cancelled") {
+					throw error;
+				}
+				summary.status = "error";
+				summary.checkError =
+					error instanceof Error ? error.message : String(error);
+			}
+		}
+		result.push(summary);
+	}
+	return result;
+}
+
+export interface UpdateExtensionInput {
+	name: string;
+	/** For a relative extension: the profile to fetch from (default: its stored one). */
+	profile?: string;
+}
+
+export interface UpdateExtensionResult extends ExtensionSummary {
+	/** False when the spec was unchanged (nothing was written). */
+	updated: boolean;
+}
+
+/**
+ * Re-fetch an extension's spec; when it changed (ETag, then sha256),
+ * rebuild and cache its commands.
+ *
+ * @throws {C8ctlError} as `addExtension`; `extension-not-found`.
+ */
+export async function updateExtension(
+	input: UpdateExtensionInput,
+	ctx: C8ctlContext = {},
+): Promise<UpdateExtensionResult> {
+	const root = extensionsRoot(ctx);
+	getExtension(input, ctx);
+	return withLock(root, input.name, async () => {
+		const extension = getExtension(input, ctx);
+		const m = extension.manifest;
+		const { changed, fetched } = await checkSpec(extension, input.profile, ctx);
+		if (!changed || !fetched.bytes) {
+			return { ...summarize(extension), updated: false };
+		}
+		const { extension: next, specJson } = await build(
+			{
+				name: m.name,
+				source: m.source,
+				spec: m.spec,
+				...(m.profile !== undefined && { profile: m.profile }),
+				...(m.operator && { operator: true }),
+			},
+			m.baseUrlFromSpec
+				? undefined
+				: m.source === "relative"
+					? m.baseUrl || "/"
+					: m.baseUrl,
+			{ ...fetched, bytes: fetched.bytes },
+		);
+		throwIfCancelled(ctx);
+		commit(root, next, specJson);
+		return { ...summarize(next), updated: true };
+	});
+}
+
+/**
+ * Remove an extension and its cache.
+ *
+ * @throws {C8ctlError} `extension-not-found`; `extension-busy`.
+ */
+export async function removeExtension(
+	input: { name: string },
+	ctx: C8ctlContext = {},
+): Promise<{ name: string }> {
+	const root = extensionsRoot(ctx);
+	if (
+		!EXTENSION_NAME_PATTERN.test(input.name) ||
+		!existsSync(join(root, input.name))
+	) {
+		throw new C8ctlError(
+			"extension-not-found",
+			`Extension '${input.name}' is not installed. Run 'c8ctl extension list' to see installed extensions.`,
+			{ field: "name" },
+		);
+	}
+	return withLock(root, input.name, async () => {
+		rmSync(join(root, input.name), { recursive: true, force: true });
+		return { name: input.name };
+	});
+}
+
+// ─── Calling operations ──────────────────────────────────────────────────────
+
+export interface CallExtensionOperationInput {
+	/** The installed extension (from `getExtension` or `loadExtensions`). */
+	extension: InstalledExtension;
+	/** The operation's `operationId`. */
+	operation: string;
+	/** Path parameters, query parameters and body fields in one object. */
+	input: Record<string, unknown>;
+	/**
+	 * The profile whose auth requests carry (and, for a relative extension,
+	 * whose host they go to). Default: the extension's stored profile; with
+	 * none, requests are not authenticated.
+	 */
+	profile?: string;
+}
+
+function findOperation(
+	extension: InstalledExtension,
+	operationId: string,
+): ApiSpecOperation {
+	const op = extension.operations.find((o) => o.operationId === operationId);
+	if (!op) {
+		throw invalid(
+			`Extension '${extension.manifest.name}' has no operation ${operationId}`,
+			"operation",
+		);
+	}
+	return op;
+}
+
+function pathParamNames(path: string): string[] {
+	return [...path.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]);
+}
+
+function queryValue(value: unknown): string | string[] {
+	if (Array.isArray(value)) return value.map(String);
+	return typeof value === "object" && value !== null
+		? JSON.stringify(value)
+		: String(value);
+}
+
+/** The base URL of `extension` for one call. */
+function baseUrlFor(
+	extension: InstalledExtension,
+	profile: string | undefined,
+	ctx: C8ctlContext,
+): string {
+	const m = extension.manifest;
+	return m.source === "relative"
+		? `${profileOrigin(profile, ctx)}${m.baseUrl}`
+		: m.baseUrl;
+}
+
+/**
+ * The raw request of an extension operation: path parameters fill the
+ * path, query parameters the query string, and the other fields are the
+ * JSON body.
+ *
+ * @throws {C8ctlError} `invalid-input` for a missing path parameter or an
+ *   unknown operation; `profile-not-found`.
+ */
+export function extensionOperationRequest(
+	input: CallExtensionOperationInput,
+	ctx: C8ctlContext = {},
+): RawRequestInput {
+	const { extension } = input;
+	const op = findOperation(extension, input.operation);
+	const profile = input.profile ?? extension.manifest.profile;
+	const values = { ...input.input };
+	let path = op.path;
+	for (const name of pathParamNames(op.path)) {
+		const value = values[name];
+		if (value === undefined || value === null || value === "") {
+			throw invalid(`Missing path parameter ${name}`, name);
+		}
+		path = path.split(`{${name}}`).join(encodeURIComponent(String(value)));
+		delete values[name];
+	}
+	const query: Record<string, string | string[]> = {};
+	for (const q of op.queryParams) {
+		const value = values[q.name];
+		if (value === undefined) continue;
+		query[q.name] = queryValue(value);
+		delete values[q.name];
+	}
+	const hasBody = op.hasRequestBody && Object.keys(values).length > 0;
+	const auth = authConfig(profile, ctx);
+	return {
+		method: op.method.toUpperCase(),
+		url: `${baseUrlFor(extension, profile, ctx)}${path}`,
+		...(Object.keys(query).length > 0 && { query }),
+		...(hasBody && { body: values }),
+		...(auth && { auth }),
+	};
+}
+
+/** The request `callExtensionOperation` sends, as `--dry-run` shows it. */
+export function callExtensionOperationRequest(
+	input: CallExtensionOperationInput,
+	ctx: C8ctlContext = {},
+): RawRequestPreview {
+	return rawRequestPreview(extensionOperationRequest(input, ctx));
+}
+
+/**
+ * Call an operation of an installed extension through `rawRequest`.
+ *
+ * @throws {C8ctlError} as `extensionOperationRequest` and `rawRequest`.
+ */
+export async function callExtensionOperation(
+	input: CallExtensionOperationInput,
+	ctx: C8ctlContext = {},
+): Promise<unknown> {
+	return rawRequest(extensionOperationRequest(input, ctx), ctx);
+}

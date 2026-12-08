@@ -235,47 +235,64 @@ async function renderResponse(
 	return { kind: "get", data: result };
 }
 
+/**
+ * Run one generated command of a namespace: `words` are the command words
+ * and positionals after the namespace verb.
+ */
+export async function runApiCommand(
+	verb: string,
+	descriptor: ApiCommandDescriptor,
+	ctx: CommandContext,
+	words: readonly string[],
+	flags: Readonly<Record<string, unknown>>,
+): Promise<CommandResult | undefined> {
+	const { catalog } = descriptor;
+	if (words.length === 0) {
+		descriptor.showHelp(ctx.logger);
+		return undefined;
+	}
+	if (words[0] === "catalog") {
+		descriptor.showHelp(ctx.logger, { json: true });
+		return undefined;
+	}
+	const match = catalog.find(words);
+	if (!match) {
+		throw invalid(
+			`Unknown ${verb} command: ${words.join(" ")}. Run 'c8ctl ${verb} --help' for the list.`,
+		);
+	}
+	const { command } = match;
+	const raw = apiInput({ catalog, command, args: match.args, values: flags });
+	const input = descriptor.prepare?.(ctx, command, raw) ?? raw;
+	if (ctx.isDryRun) {
+		// The preview splits the same input the client is sent.
+		const { method, url, body } = descriptor.preview(ctx, command, input);
+		return {
+			kind: "dryRun",
+			info: {
+				dryRun: true,
+				command: `${verb} ${command.command.join(" ")}`,
+				method,
+				url,
+				...(body !== undefined && { body: previewBody(body) }),
+			},
+		};
+	}
+	return renderResponse(command, await descriptor.send(ctx, command, input));
+}
+
 /** The handler of every generated command under one namespace verb. */
 export function defineApiCommand(
 	verb: "cluster-api" | "hub",
 	descriptor: ApiCommandDescriptor,
 ) {
-	const { catalog } = descriptor;
-	return defineCommand(verb, "", async (ctx, flags) => {
-		const words = ctx.resource
-			? [ctx.resource, ...ctx.positionals]
-			: ctx.positionals;
-		if (words.length === 0) {
-			descriptor.showHelp(ctx.logger);
-			return undefined;
-		}
-		if (words[0] === "catalog") {
-			descriptor.showHelp(ctx.logger, { json: true });
-			return undefined;
-		}
-		const match = catalog.find(words);
-		if (!match) {
-			throw invalid(
-				`Unknown ${verb} command: ${words.join(" ")}. Run 'c8ctl ${verb} --help' for the list.`,
-			);
-		}
-		const { command } = match;
-		const raw = apiInput({ catalog, command, args: match.args, values: flags });
-		const input = descriptor.prepare?.(ctx, command, raw) ?? raw;
-		if (ctx.isDryRun) {
-			// The preview splits the same input the client is sent.
-			const { method, url, body } = descriptor.preview(ctx, command, input);
-			return {
-				kind: "dryRun",
-				info: {
-					dryRun: true,
-					command: `${verb} ${command.command.join(" ")}`,
-					method,
-					url,
-					...(body !== undefined && { body: previewBody(body) }),
-				},
-			};
-		}
-		return renderResponse(command, await descriptor.send(ctx, command, input));
-	});
+	return defineCommand(verb, "", async (ctx, flags) =>
+		runApiCommand(
+			verb,
+			descriptor,
+			ctx,
+			ctx.resource ? [ctx.resource, ...ctx.positionals] : ctx.positionals,
+			flags,
+		),
+	);
 }

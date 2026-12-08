@@ -2,6 +2,7 @@
  * Shell completion commands — derived from COMMAND_REGISTRY + plugins.
  */
 
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, platform, userInfo } from "node:os";
 import { join } from "node:path";
@@ -15,15 +16,54 @@ import {
 	RESOURCE_ALIASES,
 } from "../command-registry.ts";
 import {
+	extensionCatalog,
+	extensionFlags,
+	extensionsStamp,
+	installedExtensions,
+	reservedExtensionNames,
+} from "../extensions.ts";
+import {
 	getPluginCommandsInfo,
 	type PluginCommandInfo,
 } from "../plugins/plugin-loader.ts";
 
 // ─── Typed helpers (same pattern as help.ts) ─────────────────────────────────
 
-/** Typed entries for COMMAND_REGISTRY — avoids per-loop casts. */
+/**
+ * Typed entries for COMMAND_REGISTRY, plus one entry per installed runtime
+ * extension (its namespace, generated like `hub`) — avoids per-loop casts.
+ */
 function registryEntries(): [string, CommandDef][] {
-	return Object.entries(COMMAND_REGISTRY);
+	const reserved = new Set(reservedExtensionNames());
+	const extensions: [string, CommandDef][] = installedExtensions()
+		.filter((e) => !reserved.has(e.manifest.name))
+		.map((e) => {
+			const catalog = extensionCatalog(e);
+			return [
+				e.manifest.name,
+				{
+					description: `Extension: ${e.manifest.spec}`,
+					mutating: true,
+					requiresResource: false,
+					resources: catalog.resources(),
+					resourceWords: catalog.operationWords(),
+					flags: extensionFlags(e),
+				},
+			];
+		});
+	return [...Object.entries(COMMAND_REGISTRY), ...extensions];
+}
+
+/**
+ * The completion version header: the CLI version, plus a hash of the
+ * installed extensions so adding, updating or removing one refreshes
+ * installed completions.
+ */
+export function completionStamp(): string {
+	const stamp = extensionsStamp();
+	if (stamp === "") return c8ctl.version;
+	const hash = createHash("sha256").update(stamp).digest("hex").slice(0, 12);
+	return `${c8ctl.version}+ext.${hash}`;
 }
 
 /** Typed entries for a flag record — avoids per-loop casts. */
@@ -406,7 +446,7 @@ function generateBashCompletion(): string {
 		);
 	}
 
-	return `# c8ctl-completion-version: ${c8ctl.version}
+	return `# c8ctl-completion-version: ${completionStamp()}
 # c8ctl bash completion
 _c8ctl_completions() {
   local cur prev words cword
@@ -591,7 +631,7 @@ function generateZshCompletion(): string {
 		.join("\n");
 
 	return `#compdef c8ctl c8
-# c8ctl-completion-version: ${c8ctl.version}
+# c8ctl-completion-version: ${completionStamp()}
 
 _c8ctl() {
   local -a verbs resources flags global_flags
@@ -899,7 +939,7 @@ function generateFishCompletion(): string {
 		}
 	}
 
-	lines.unshift(`# c8ctl-completion-version: ${c8ctl.version}`);
+	lines.unshift(`# c8ctl-completion-version: ${completionStamp()}`);
 
 	return `${lines.join("\n")}\n`;
 }
@@ -1222,7 +1262,7 @@ export function refreshCompletionsIfStale(isDryRun = false): void {
 	if (isDryRun) return;
 
 	// Use the same source of truth as generateForShell() for version headers
-	const currentVersion = c8ctl.version;
+	const currentVersion = completionStamp();
 
 	// Check each shell — user may have installed for multiple shells
 	for (const shell of ["bash", "zsh", "fish"]) {

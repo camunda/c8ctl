@@ -1,0 +1,435 @@
+/**
+ * Runtime OpenAPI extensions (#964): `c8ctl extension add|list|update|remove`
+ * and the commands an extension adds (`c8ctl <name> <resource> <verb>`).
+ *
+ * - Naming: a spec's operations are named by camunda-schema-bundler's
+ *   `computeCliNaming`; its shared test vectors hold for specs.
+ * - Lifecycle, through the CLI against a local HTTP server: add (file, URL,
+ *   YAML, profile-relative), list, list --check and update detect a changed
+ *   spec, remove deletes the cache and the completion entries.
+ * - Names: an extension cannot shadow a built-in verb.
+ * - Requests: path parameters, query flags, --body and --dry-run; help and
+ *   completion list the extension's commands.
+ */
+
+import assert from "node:assert";
+import {
+	existsSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { after, before, beforeEach, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { specOperations } from "../../src/services/extension-spec.ts";
+import { c8WithOptions, parseJson } from "../utils/cli.ts";
+import { listenOnLoopback } from "../utils/http-server.ts";
+
+const FIXTURE = resolve(
+	import.meta.dirname,
+	"..",
+	"fixtures",
+	"extensions",
+	"billing.yaml",
+);
+
+interface NamingOperation {
+	operationId: string;
+	method: string;
+	path: string;
+	pathParams: string[];
+	queryParams?: string[];
+	bodyFields?: string[];
+	vendorExtensions?: Record<string, unknown>;
+}
+
+interface NamingFixture {
+	cases: {
+		name: string;
+		operations: NamingOperation[];
+		expected: unknown[];
+	}[];
+	errors: { name: string; operations: NamingOperation[]; error: string }[];
+}
+
+function loadNamingFixture(): NamingFixture {
+	// The package's exports do not include its fixtures: resolve the entry
+	// point and walk to the package root.
+	let root = dirname(
+		fileURLToPath(import.meta.resolve("camunda-schema-bundler")),
+	);
+	while (!existsSync(join(root, "package.json"))) root = dirname(root);
+	const raw: NamingFixture = JSON.parse(
+		readFileSync(join(root, "fixtures", "cli-naming.json"), "utf-8"),
+	);
+	return raw;
+}
+
+/** An OpenAPI document with exactly these operations. */
+function documentOf(operations: NamingOperation[]): Record<string, unknown> {
+	const paths: Record<string, Record<string, unknown>> = {};
+	for (const op of operations) {
+		const parameters = [
+			...op.pathParams.map((name) => ({
+				name,
+				in: "path",
+				required: true,
+				schema: { type: "string" },
+			})),
+			...(op.queryParams ?? []).map((name) => ({
+				name,
+				in: "query",
+				schema: { type: "string" },
+			})),
+		];
+		paths[op.path] ??= {};
+		paths[op.path][op.method] = {
+			operationId: op.operationId,
+			...(parameters.length > 0 && { parameters }),
+			...(op.bodyFields && {
+				requestBody: {
+					content: {
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: Object.fromEntries(
+									op.bodyFields.map((f) => [f, { type: "string" }]),
+								),
+							},
+						},
+					},
+				},
+			}),
+			...op.vendorExtensions,
+			responses: { "200": { description: "ok" } },
+		};
+	}
+	return {
+		openapi: "3.0.3",
+		info: { title: "t", version: "1" },
+		servers: [{ url: "http://example.test" }],
+		paths,
+	};
+}
+
+describe("extension naming: camunda-schema-bundler cli-naming vectors", () => {
+	const fixture = loadNamingFixture();
+	// A document holds one operation per path and method; vectors that alias
+	// one Path Item under two paths (after dereferencing) need another shape.
+	const expressible = (ops: NamingOperation[]) =>
+		new Set(ops.map((op) => `${op.method} ${op.path}`)).size === ops.length &&
+		new Set(ops.map((op) => op.operationId)).size === ops.length;
+	for (const c of fixture.cases.filter((c) => expressible(c.operations))) {
+		test(c.name, async () => {
+			const ops = await specOperations(documentOf(c.operations), {
+				operator: true,
+			});
+			const byId = new Map(ops.map((op) => [op.operationId, op.cli]));
+			assert.deepStrictEqual(
+				c.operations.map((op) => byId.get(op.operationId) ?? null),
+				c.expected,
+			);
+		});
+	}
+	for (const c of fixture.errors.filter((c) => expressible(c.operations))) {
+		test(`${c.name} is an invalid spec`, async () => {
+			await assert.rejects(specOperations(documentOf(c.operations)), (e) => {
+				assert.ok(e instanceof Error);
+				assert.match(e.message, new RegExp(c.error));
+				return true;
+			});
+		});
+	}
+});
+
+describe("extension lifecycle through the CLI", () => {
+	let server: Server;
+	let port = 0;
+	let dir = "";
+	let dataDir = "";
+	const requests: {
+		method?: string;
+		url?: string;
+		body: string;
+		auth?: string;
+	}[] = [];
+	/** The JSON spec the server serves at /spec.json and /openapi.json. */
+	let servedSpec = "";
+
+	function specJson(summary = "List invoices"): string {
+		return JSON.stringify({
+			openapi: "3.0.3",
+			info: { title: "Billing", version: "1" },
+			servers: [{ url: "/api" }],
+			paths: {
+				"/invoices": {
+					get: {
+						operationId: "searchInvoices",
+						summary,
+						parameters: [
+							{ name: "status", in: "query", schema: { type: "string" } },
+						],
+						responses: { "200": { description: "ok" } },
+					},
+				},
+				"/invoices/{invoiceId}": {
+					get: {
+						operationId: "getInvoice",
+						summary: "Get an invoice",
+						parameters: [
+							{
+								name: "invoiceId",
+								in: "path",
+								required: true,
+								schema: { type: "string" },
+							},
+						],
+						responses: { "200": { description: "ok" } },
+					},
+				},
+			},
+		});
+	}
+
+	before(async () => {
+		server = createServer((req: IncomingMessage, res) => {
+			let body = "";
+			req.on("data", (c) => {
+				body += c;
+			});
+			req.on("end", () => {
+				if (req.url === "/spec.json" || req.url === "/v2/openapi.json") {
+					res.setHeader("content-type", "application/json");
+					res.end(servedSpec);
+					return;
+				}
+				requests.push({
+					method: req.method,
+					url: req.url,
+					body,
+					auth: req.headers.authorization,
+				});
+				res.setHeader("content-type", "application/json");
+				res.end(JSON.stringify({ method: req.method, url: req.url, body }));
+			});
+		});
+		port = await listenOnLoopback(server);
+		dir = mkdtempSync(join(tmpdir(), "c8ctl-ext-test-"));
+	});
+
+	after(() => {
+		server.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	beforeEach(() => {
+		dataDir = mkdtempSync(join(dir, "data-"));
+		requests.length = 0;
+		servedSpec = specJson();
+	});
+
+	function run(...args: string[]) {
+		return c8WithOptions(
+			{ env: { C8CTL_DATA_DIR: dataDir }, cwd: dir },
+			...args,
+		);
+	}
+
+	function json(...args: string[]) {
+		return run("--json", ...args);
+	}
+
+	async function ok(...args: string[]) {
+		const result = await run(...args);
+		assert.strictEqual(
+			result.status,
+			0,
+			`c8ctl ${args.join(" ")} failed: ${result.stdout}${result.stderr}`,
+		);
+		return result;
+	}
+
+	test("a YAML file spec adds commands that send requests", async () => {
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			FIXTURE,
+			"--base-url",
+			`http://127.0.0.1:${port}/api`,
+		);
+		const got = await ok("billing", "invoice", "get", "42");
+		assert.deepStrictEqual(parseJson(got), {
+			method: "GET",
+			url: "/api/invoices/42",
+			body: "",
+		});
+		await ok("billing", "invoices", "search", "--status", "open");
+		await ok("billing", "invoice", "create", "--body", '{"amount":3}');
+		assert.deepStrictEqual(
+			requests.slice(1).map((r) => [r.method, r.url, r.body, r.auth]),
+			[
+				["GET", "/api/invoices?status=open", "", undefined],
+				["POST", "/api/invoices", '{"amount":3}', undefined],
+			],
+		);
+	});
+
+	test("--dry-run shows the request and sends nothing", async () => {
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			FIXTURE,
+			"--base-url",
+			`http://127.0.0.1:${port}/api`,
+		);
+		const result = await ok(
+			"billing",
+			"invoice",
+			"create",
+			"--body",
+			'{"amount":3}',
+			"--dry-run",
+		);
+		assert.deepStrictEqual(parseJson(result), {
+			dryRun: true,
+			command: "billing invoice create",
+			method: "POST",
+			url: `http://127.0.0.1:${port}/api/invoices`,
+			body: { amount: 3 },
+		});
+		assert.deepStrictEqual(requests, []);
+	});
+
+	test("operator operations are hidden unless added with --operator", async () => {
+		await ok("extension", "add", "billing", "--spec", FIXTURE);
+		const help = await ok("billing", "--help");
+		assert.doesNotMatch(help.stdout, /invoice delete/);
+		await ok("extension", "add", "ops", "--spec", FIXTURE, "--operator");
+		const opsHelp = await ok("ops", "--help");
+		assert.match(opsHelp.stdout, /invoice delete/);
+	});
+
+	test("a URL spec resolves a relative server against the spec URL", async () => {
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(requests[0]?.url, "/api/invoices");
+	});
+
+	test("list --check and update detect a changed spec", async () => {
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		const current = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(current));
+		assert.strictEqual(current[0]?.status, "current");
+
+		servedSpec = specJson("All the invoices");
+		const changed = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(changed));
+		assert.strictEqual(changed[0]?.status, "changed");
+
+		const updated = parseJson(await json("extension", "update", "billing"));
+		assert.ok(Array.isArray(updated));
+		assert.strictEqual(updated[0]?.updated, true);
+		const help = await ok("billing", "--help");
+		assert.match(help.stdout, /All the invoices/);
+
+		const again = parseJson(await json("extension", "update", "--all"));
+		assert.ok(Array.isArray(again));
+		assert.strictEqual(again[0]?.updated, false);
+	});
+
+	test("a root-relative spec is fetched from the profile's host", async () => {
+		await ok(
+			"add",
+			"profile",
+			"dev",
+			"--baseUrl",
+			`http://127.0.0.1:${port}/v2`,
+		);
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			"/v2/openapi.json",
+			"--profile",
+			"dev",
+		);
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(requests[0]?.url, "/api/invoices");
+	});
+
+	test("remove deletes the cache and the commands", async () => {
+		await ok("extension", "add", "billing", "--spec", FIXTURE);
+		const completion = await ok("completion", "bash");
+		assert.match(completion.stdout, /billing/);
+		await ok("extension", "remove", "billing");
+		assert.deepStrictEqual(
+			readdirSync(join(dataDir, "extensions")).filter((f) =>
+				f.includes("billing"),
+			),
+			[],
+		);
+		const list = parseJson(await json("extension", "list"));
+		assert.deepStrictEqual(list, []);
+		const unknown = await run("billing", "invoices", "search");
+		assert.notStrictEqual(unknown.status, 0);
+		const after = await ok("completion", "bash");
+		assert.doesNotMatch(after.stdout, /billing/);
+	});
+
+	test("names cannot shadow built-in verbs or be reused", async () => {
+		for (const name of ["list", "deploy", "extension", "hub", "cluster-api"]) {
+			const result = await run("extension", "add", name, "--spec", FIXTURE);
+			assert.notStrictEqual(result.status, 0, name);
+			assert.match(
+				`${result.stdout}${result.stderr}`,
+				/taken by a c8ctl command/,
+			);
+		}
+		const bad = await run("extension", "add", "Bad_Name", "--spec", FIXTURE);
+		assert.notStrictEqual(bad.status, 0);
+		await ok("extension", "add", "billing", "--spec", FIXTURE);
+		const dup = await run("extension", "add", "billing", "--spec", FIXTURE);
+		assert.notStrictEqual(dup.status, 0);
+		await ok("extension", "add", "billing", "--spec", FIXTURE, "--force");
+	});
+
+	test("help lists installed extensions", async () => {
+		await ok("extension", "add", "billing", "--spec", FIXTURE);
+		const help = await ok("help");
+		assert.match(help.stdout, /Extension Commands:[\s\S]*billing/);
+		const sub = await ok("help", "billing");
+		assert.match(sub.stdout, /invoices search\s+List invoices/);
+		const op = await ok("billing", "invoice", "get", "--help");
+		assert.match(op.stdout, /invoiceId/);
+	});
+
+	test("an invalid spec is rejected and nothing is stored", async () => {
+		const file = join(dir, "broken.json");
+		writeFileSync(file, '{"openapi": "3.0.3", "paths": 7}');
+		const result = await run("extension", "add", "broken", "--spec", file);
+		assert.notStrictEqual(result.status, 0);
+		assert.ok(!existsSync(join(dataDir, "extensions", "broken")));
+	});
+});

@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getLogger, type Logger } from "../../core/index.ts";
+import type { InstalledExtension } from "../../services/index.ts";
 import {
 	type ApiCatalog,
 	type ApiCommand,
@@ -23,6 +24,11 @@ import {
 	RESOURCE_ALIASES,
 	SEARCH_FLAGS,
 } from "../command-registry.ts";
+import {
+	extensionCatalog,
+	findInstalledExtension,
+	installedExtensions,
+} from "../extensions.ts";
 import {
 	getPluginCommandsInfo,
 	isPluginCommand,
@@ -133,6 +139,16 @@ function buildHelpJson(
 			description: cmd.description || "",
 			mutating: false,
 			examples: cmd.examples || [],
+		});
+	}
+
+	for (const extension of reachableExtensions()) {
+		commands.push({
+			verb: extension.manifest.name,
+			resource: "<command> [args]",
+			resources: extensionCatalog(extension).resources(),
+			description: extensionDescription(extension),
+			mutating: true,
 		});
 	}
 
@@ -541,6 +557,14 @@ export function showHelp(): void {
 		for (const cmd of pluginCommandsInfo) {
 			const desc = cmd.description ? `  ${cmd.description}` : "";
 			pluginSection += `\n  ${cmd.commandName.padEnd(20)}${desc}`;
+		}
+	}
+
+	const extensions = reachableExtensions();
+	if (extensions.length > 0) {
+		pluginSection += "\n\nExtension Commands:";
+		for (const extension of extensions) {
+			pluginSection += `\n  ${extension.manifest.name.padEnd(20)}  ${extensionDescription(extension)}`;
 		}
 	}
 
@@ -970,6 +994,11 @@ export async function showCommandHelp(
 		showHubHelp(logger, { words });
 		return;
 	}
+	const extension = findInstalledExtension(command);
+	if (extension) {
+		showExtensionHelp(logger, extension, { words });
+		return;
+	}
 
 	// Passthrough plugin contract (#366): if the command is a registered
 	// passthrough plugin command AND the name does not collide with a
@@ -1126,6 +1155,8 @@ export async function showCommandHelp(
 interface ApiHelpText {
 	/** e.g. "Call any Orchestration Cluster API operation". */
 	readonly title: string;
+	/** Where the commands come from (default "the SDK"). */
+	readonly generatedFrom?: string;
 	/** Extra explanation lines after the standard generated-commands text. */
 	readonly notes?: readonly string[];
 }
@@ -1236,7 +1267,7 @@ export function showApiHelp(
 		"",
 		`Usage: c8ctl ${ns} <resource> <verb> [positionals] [flags]`,
 		"",
-		"Commands are generated from the SDK. Path parameters are positionals,",
+		`Commands are generated from ${text.generatedFrom ?? "the SDK"}. Path parameters are positionals,`,
 		"query parameters are flags, and --body takes the request body as JSON",
 		"(or @file). Output is JSON. --dry-run previews the request.",
 		...(text.notes ? ["", ...text.notes] : []),
@@ -1280,6 +1311,47 @@ export function showHubHelp(
 				"Hub is configured by environment variables: CAMUNDA_HUB_ADDRESS, and",
 				"API client credentials (CAMUNDA_CLIENT_ID, CAMUNDA_CLIENT_SECRET,",
 				"CAMUNDA_OAUTH_URL, CAMUNDA_HUB_TOKEN_AUDIENCE).",
+			],
+		},
+		options,
+	);
+}
+
+// ─── Runtime extensions ──────────────────────────────────────────────────────
+
+/** Installed extensions that dispatch (a built-in or plugin command wins). */
+function reachableExtensions(): InstalledExtension[] {
+	return installedExtensions().filter((e) =>
+		findInstalledExtension(e.manifest.name),
+	);
+}
+
+function extensionDescription(extension: InstalledExtension): string {
+	const n = extensionCatalog(extension).commands().length;
+	return `Extension (${n} command${n === 1 ? "" : "s"}) from ${extension.manifest.spec}`;
+}
+
+/** Help for an extension namespace, `c8ctl <name>` (see `showApiHelp`). */
+export function showExtensionHelp(
+	logger: Logger,
+	extension: InstalledExtension,
+	options: { words?: readonly string[]; json?: boolean } = {},
+): void {
+	const m = extension.manifest;
+	showApiHelp(
+		logger,
+		extensionCatalog(extension),
+		{
+			title: `Extension from ${m.spec}`,
+			generatedFrom: "the extension's OpenAPI spec",
+			notes: [
+				m.source === "relative"
+					? `API: ${m.baseUrl || "/"} on the selected profile's host.`
+					: `API: ${m.baseUrl}`,
+				m.profile
+					? `Auth: profile '${m.profile}' (override with --profile).`
+					: "Auth: none (pass --profile <name> to use a profile's credentials).",
+				`Refresh: c8ctl extension update ${m.name}`,
 			],
 		},
 		options,

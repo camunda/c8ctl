@@ -578,7 +578,7 @@ export function deserializePositionals<P extends readonly PositionalDef[]>(
  * During migration, handlers that still do their own I/O return
  * `undefined` (implicit void) — renderResult is a no-op in that case.
  */
-function renderResult(result: CommandResult, ctx: CommandContext): void {
+export function renderResult(result: CommandResult, ctx: CommandContext): void {
 	if (!result) return;
 	const { logger, sortBy, sortOrder } = ctx;
 

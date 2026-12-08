@@ -465,7 +465,21 @@ export async function withAbort<T>(
 export async function resolveAuthHeaders(
 	profile?: string,
 ): Promise<Record<string, string>> {
-	const config = resolveClusterConfig(profile);
+	return authHeadersForConfig(resolveClusterConfig(profile));
+}
+
+/**
+ * The request headers that authenticate as `config`: `Content-Type`, the
+ * `Authorization` of its auth strategy (an OAuth client-credentials token
+ * is fetched with `fetchImpl`), then its custom headers. Reads nothing but
+ * `config`, so a caller that resolved a profile without the environment
+ * (an extension) cannot pick up ambient `CAMUNDA_*` credentials.
+ */
+export async function authHeadersForConfig(
+	config: ClusterConfig,
+	fetchImpl: FetchFn = (input, init) => fetch(input, init),
+	signal?: AbortSignal,
+): Promise<Record<string, string>> {
 	const headers: Record<string, string> = {
 		"Content-Type": "application/json",
 	};
@@ -494,8 +508,9 @@ export async function resolveAuthHeaders(
 		if (config.scope) {
 			params.scope = config.scope;
 		}
-		const tokenRes = await fetch(tokenUrl, {
+		const tokenRes = await fetchImpl(tokenUrl, {
 			method: "POST",
+			...(signal && { signal }),
 			headers: { "Content-Type": "application/x-www-form-urlencoded" },
 			body: new URLSearchParams(params),
 		});

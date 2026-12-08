@@ -432,6 +432,7 @@ export function generateVerbResourceList(): string {
 		"open",
 		"cluster",
 		"cluster-api",
+		"extension",
 		"which",
 	]);
 	const canonicalResources = new Set<string>();

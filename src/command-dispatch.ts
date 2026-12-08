@@ -19,6 +19,12 @@ import {
 } from "./commands/cluster-variables.ts";
 import { completionCommand } from "./commands/completion.ts";
 import { deployCommand } from "./commands/deploy.ts";
+import {
+	extensionAddCommand,
+	extensionListCommand,
+	extensionRemoveCommand,
+	extensionUpdateCommand,
+} from "./commands/extension.ts";
 import { getFormCommand } from "./commands/forms.ts";
 import { hubCommand } from "./commands/hub.ts";
 import {
@@ -306,4 +312,8 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	["mcp-proxy:", mcpProxyCommand],
 	["cluster-api:", clusterApiCommand],
 	["hub:", hubCommand],
+	["extension:add", extensionAddCommand],
+	["extension:list", extensionListCommand],
+	["extension:update", extensionUpdateCommand],
+	["extension:remove", extensionRemoveCommand],
 ]);
