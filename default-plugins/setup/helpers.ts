@@ -278,7 +278,7 @@ export const SETUP_STEPS: readonly SetupStep[] = [
 
 /**
  * Tailor the plan to the selected blueprint: the AI Agent example gets
- * its own project and deploy wording. Every blueprint shares the same
+ * its own project and deploy/start wording. Every blueprint shares the same
  * install → LLM Access → cluster start sequence.
  */
 export function setupStepsForBlueprint(
@@ -292,8 +292,9 @@ export function setupStepsForBlueprint(
 		if (step.id === "deploy-blueprint") {
 			return {
 				...step,
-				title: "Deploy the example",
-				detail: "deploy the AI Agent example to the local cluster",
+				title: "Deploy and start the AI Agent",
+				detail:
+					"deploy the AI Agent example and start a sample process instance",
 			};
 		}
 		return step;

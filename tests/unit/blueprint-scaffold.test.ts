@@ -77,7 +77,10 @@ describe("SETUP_BLUEPRINTS", () => {
 		);
 		const aiAgent = SETUP_BLUEPRINTS[0];
 		assert.strictEqual(aiAgent.name, "AI Agent Chat With Tools");
-		assert.strictEqual(aiAgent.startMode, "tasklist");
+		assert.strictEqual(aiAgent.startMode, "auto");
+		assert.deepStrictEqual(aiAgent.startVariables, {
+			inputText: "write me a recipe, start with a joke",
+		});
 		assert.strictEqual(aiAgent.source.owner, "camunda");
 		assert.strictEqual(aiAgent.source.repo, "camunda-8-tutorials");
 		assert.strictEqual(

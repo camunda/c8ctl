@@ -734,19 +734,42 @@ describe("c8ctl setup", () => {
 			stepLine(output, "Install Camunda 8 Run", "SUCCESS");
 			stepLine(output, "Configure Camunda-provided LLM access", "SUCCESS");
 			stepLine(output, "Start the local cluster", "SUCCESS");
-			stepLine(output, "Deploy the example", "SUCCESS");
+			stepLine(output, "Deploy and start the AI Agent", "SUCCESS");
 			assert.deepStrictEqual(
 				readFileSync(sequence, "utf-8").trim().split(/\r?\n/),
-				["cluster-install", "llm-setup", "cluster-start", "deploy"],
+				[
+					"cluster-install",
+					"llm-setup",
+					"cluster-start",
+					"deploy",
+					"start-process-instance",
+				],
 			);
 			assert.match(
 				output,
 				/Open this URL in your browser: http:\/\/localhost:4444\/login/,
 			);
+			assert.match(
+				output,
+				/Process instance is running on the local cluster\./,
+			);
+			assert.match(
+				output,
+				/Watch it:\s+http:\/\/localhost:8080\/operate\/processes\/2251799813686751/,
+			);
+			assert.match(
+				output,
+				/Inspect it:\s+c8ctl get process-instance 2251799813686751 --profile local/,
+			);
+			assert.match(output, /Use tenant: c8ctl use tenant "<default>"/);
+			assert.match(
+				output,
+				/Run again:\s+c8ctl run ".*ai-agent-chat-with-tools[/\\]ai-agent-chat-with-tools\.bpmn" --profile local --variables '\{"inputText":"write me a haiku about the ocean"\}'/,
+			);
 			assert.match(output, /Tasklist: http:\/\/localhost:8080\/tasklist/);
-			assert.match(output, /initial request form/i);
-			assert.doesNotMatch(output, /Process instance created/);
-			assert.doesNotMatch(output, /Process instance is running/);
+			assert.match(output, /login using demo \/ demo as username \/ password/);
+			assert.match(output, /"How can I help you today\?"/);
+			assert.match(output, /inputText/);
 			assert.ok(
 				existsSync(
 					join(
@@ -765,10 +788,66 @@ describe("c8ctl setup", () => {
 					),
 				),
 			);
-			assert.ok(
-				!existsSync(processInstanceCapture),
-				"the AI Agent example must wait for the user to submit its start form",
+			const request: unknown = JSON.parse(
+				readFileSync(processInstanceCapture, "utf-8"),
 			);
+			assert.ok(isRecord(request), "capture is not an object");
+			assert.strictEqual(
+				request.processDefinitionId,
+				"ai-agent-chat-with-tools",
+			);
+			assert.strictEqual(request.tenantId, "<default>");
+			assert.deepStrictEqual(request.variables, {
+				inputText: "write me a recipe, start with a joke",
+			});
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("a failed AI Agent auto-start gives recovery steps without claiming an instance is running", async () => {
+		const stub = stubbedExecution();
+		const sequence = join(stub.cwd, "setup-sequence.txt");
+		const processInstanceCapture = join(stub.cwd, "process-instance.json");
+		stub.options.env.C8CTL_SETUP_STUB_SEQUENCE = sequence;
+		stub.options.env.C8CTL_SETUP_STUB_CAPTURE = processInstanceCapture;
+		stub.options.env.C8CTL_SETUP_STUB_FAIL = "process-instance";
+		try {
+			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			const output = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.strictEqual(result.status, 1, output);
+			stepLine(output, "Deploy and start the AI Agent", "ERROR");
+			assert.match(
+				output,
+				/Could not start the AI Agent Chat With Tools process instance/,
+			);
+			assert.match(
+				output,
+				/c8ctl setup --yes --blueprint ai-agent-chat-with-tools/,
+			);
+			assert.match(output, /stubbed process start failure/);
+			assert.match(output, /Tasklist: http:\/\/localhost:8080\/tasklist/);
+			assert.doesNotMatch(
+				output,
+				/Process instance is running|Watch it:|Inspect it:|Run again:/,
+			);
+			assert.deepStrictEqual(
+				readFileSync(sequence, "utf-8").trim().split(/\r?\n/),
+				[
+					"cluster-install",
+					"llm-setup",
+					"cluster-start",
+					"deploy",
+					"start-process-instance",
+				],
+			);
+			const request: unknown = JSON.parse(
+				readFileSync(processInstanceCapture, "utf-8"),
+			);
+			assert.ok(isRecord(request), "capture is not an object");
+			assert.deepStrictEqual(request.variables, {
+				inputText: "write me a recipe, start with a joke",
+			});
 		} finally {
 			stub.cleanup();
 		}
@@ -3299,7 +3378,7 @@ describe("c8ctl setup", () => {
 			stepLine(out, "Install Camunda 8 Run", "SUCCESS");
 			stepLine(out, "Configure Camunda-provided LLM access", "SUCCESS");
 			stepLine(out, "Start the local cluster", "SUCCESS");
-			stepLine(out, "Deploy the example", "SUCCESS");
+			stepLine(out, "Deploy and start the AI Agent", "SUCCESS");
 			assert.match(out, /Setup finished\./);
 			assert.ok(
 				existsSync(
@@ -3311,9 +3390,14 @@ describe("c8ctl setup", () => {
 				),
 			);
 			assert.strictEqual((out.match(/What's next/g) ?? []).length, 1);
+			assert.match(out, /Process instance is running on the local cluster\./);
+			assert.match(
+				out,
+				/Watch it:\s+http:\/\/localhost:8080\/operate\/processes\/2251799813686751/,
+			);
 			assert.match(out, /Tasklist: http:\/\/localhost:8080\/tasklist/);
-			assert.doesNotMatch(out, /Process instance created/);
-			assert.ok(!existsSync(processInstanceCapture));
+			assert.match(out, /"How can I help you today\?"/);
+			assert.ok(existsSync(processInstanceCapture));
 			assert.deepStrictEqual(
 				readFileSync(sequence, "utf-8").trim().split(/\r?\n/),
 				[
@@ -3322,6 +3406,7 @@ describe("c8ctl setup", () => {
 					"open-login-url",
 					"cluster-start",
 					"deploy",
+					"start-process-instance",
 				],
 			);
 			assert.doesNotMatch(out, /Start a worker in your language/);
@@ -3358,11 +3443,16 @@ describe("c8ctl setup", () => {
 			// A deselected dependency does not block the cluster start.
 			stepLine(out, "Install Camunda 8 Run", "SUCCESS");
 			stepLine(out, "Start the local cluster", "SUCCESS");
-			stepLine(out, "Deploy the example", "SUCCESS");
+			stepLine(out, "Deploy and start the AI Agent", "SUCCESS");
 			assert.match(out, /Setup finished\./);
 			assert.deepStrictEqual(
 				readFileSync(sequence, "utf8").trim().split(/\r?\n/),
-				["cluster-install", "cluster-start", "deploy"],
+				[
+					"cluster-install",
+					"cluster-start",
+					"deploy",
+					"start-process-instance",
+				],
 			);
 		} finally {
 			stub.cleanup();

@@ -431,7 +431,7 @@ describe("setupPlanPayload()", () => {
 				"Install AI assistant skills",
 				"Configure the cluster MCP server",
 				"Configure the docs MCP server",
-				"Deploy the example",
+				"Deploy and start the AI Agent",
 			],
 		);
 		assert.strictEqual(

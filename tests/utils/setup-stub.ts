@@ -43,7 +43,8 @@
  *   C8CTL_SETUP_STUB_DEPLOY_CAPTURE=file — the deployment request's
  *                                   authorization header and body are
  *                                   written to this file as JSON.
- *   C8CTL_SETUP_STUB_FAIL=step    — the given step's child process fails
+ *   C8CTL_SETUP_STUB_FAIL=step    — the given step's child process fails,
+ *                                   or "process-instance" rejects startup
  *                                   (e.g. "start-cluster", "stop-cluster",
  *                                   "purge-cluster", "delete-cluster",
  *                                   "probe-cluster-status",
@@ -1047,10 +1048,21 @@ globalThis.fetch = async (
 		return json({ ...DEPLOYMENT_RESULT, deployments });
 	}
 	if (url === "http://localhost:8080/v2/process-instances") {
+		recordSetupAction("start-process-instance");
 		// Capture the request body so tests can assert the start variables.
 		const capture = process.env.C8CTL_SETUP_STUB_CAPTURE;
 		if (capture && input instanceof Request) {
 			fs.writeFileSync(capture, await input.text());
+		}
+		if (failStep === "process-instance") {
+			return json(
+				{
+					title: "INVALID_ARGUMENT",
+					detail: "stubbed process start failure",
+					status: 400,
+				},
+				400,
+			);
 		}
 		return json(PROCESS_INSTANCE_RESULT);
 	}
