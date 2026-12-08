@@ -472,6 +472,8 @@ c8 use profile "modeler:Local Dev"
 
 All subsequent commands use the active profile until you switch again or pass `--profile`.
 
+The active profile is remembered by its id, so it stays active when it's renamed, for example in Desktop Modeler. The next command prints the new name once. A profile without an id, or a session saved by an older `c8ctl`, is found by name.
+
 ### Show the current profile
 
 ```bash

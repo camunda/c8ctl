@@ -148,6 +148,12 @@ export interface Profile {
 
 export interface SessionState {
 	activeProfile?: string;
+	/**
+	 * Id of the active profile, when it has one. Follows the profile when a
+	 * host (Desktop Modeler) renames it; the name stays the fallback for
+	 * sessions and profiles without an id.
+	 */
+	activeProfileId?: string;
 	activeTenant?: string;
 	outputMode: OutputMode;
 	/** When true, deploy skips the profile-selection prompt and uses the active profile. */
@@ -1371,6 +1377,20 @@ export function loadSessionState(): SessionState {
 		c8ctl.outputMode = state.outputMode === "json" ? "json" : "text";
 		persistedOutputMode = c8ctl.outputMode;
 
+		const session = sessionProfile(
+			c8ctl.activeProfile,
+			typeof state.activeProfileId === "string"
+				? state.activeProfileId
+				: undefined,
+		);
+		if (session?.persist) {
+			c8ctl.activeProfile = session.name;
+			saveSessionState();
+		}
+		if (session?.renamedFrom !== undefined) {
+			sessionNotice = `Active profile '${session.renamedFrom}' was renamed to '${session.name}'.`;
+		}
+
 		return {
 			activeProfile: c8ctl.activeProfile,
 			activeTenant: c8ctl.activeTenant,
@@ -1383,6 +1403,79 @@ export function loadSessionState(): SessionState {
 			activeTenant: c8ctl.activeTenant,
 			outputMode: c8ctl.outputMode,
 		};
+	}
+}
+
+/** A notice from `loadSessionState()`, printed once the output mode is known. */
+let sessionNotice: string | undefined;
+
+/**
+ * Print the notice `loadSessionState()` left, if any. Called after the
+ * global flags apply, so `--json` and `--quiet` are honoured.
+ */
+export function printSessionNotice(): void {
+	if (sessionNotice === undefined) return;
+	getLogger().info(sessionNotice, { stream: "stderr" });
+	sessionNotice = undefined;
+}
+
+/**
+ * The session's active profile by its stored id, so a profile a host
+ * renamed stays active under its new name. A session without an id, an id
+ * no profile or several profiles have, resolves by name, as before profiles
+ * had ids. `persist` when the session file needs the new name or id;
+ * `undefined` when the profiles can't be read, so the session stays as is.
+ */
+function sessionProfile(
+	name: string | undefined,
+	id: string | undefined,
+): { name?: string; renamedFrom?: string; persist: boolean } | undefined {
+	if (name === undefined) return { name, persist: false };
+	try {
+		const byId = id ? uniqueProfileWithId(id) : undefined;
+		if (byId) {
+			return byId.name === name
+				? { name, persist: false }
+				: { name: byId.name, renamedFrom: name, persist: true };
+		}
+		return { name, persist: profileIdOf(name) !== id };
+	} catch {
+		return undefined;
+	}
+}
+
+/** The only c8ctl profile with this id; none when no or several have it. */
+function uniqueProfileWithId(id: string): Profile | undefined {
+	const matches = loadProfiles().filter((p) => p.id === id);
+	return matches.length === 1 ? matches[0] : undefined;
+}
+
+/** Id of the profile `name` resolves to, if it has one. */
+function profileIdOf(name: string | undefined): string | undefined {
+	if (name === undefined) return undefined;
+	return getProfileOrModeler(name)?.id;
+}
+
+/**
+ * The id to save with the active profile. When the profiles can't be read,
+ * the stored id stays for the same profile name: a failed read must not
+ * look like a removed profile.
+ */
+function activeProfileIdToSave(name: string | undefined): string | undefined {
+	try {
+		return profileIdOf(name);
+	} catch {
+		try {
+			const state: Record<string, unknown> = JSON.parse(
+				readFileSync(getSessionStatePath(), "utf-8"),
+			);
+			return state.activeProfile === name &&
+				typeof state.activeProfileId === "string"
+				? state.activeProfileId
+				: undefined;
+		} catch {
+			return undefined;
+		}
 	}
 }
 
@@ -1447,8 +1540,10 @@ export function saveSessionState(
 	//
 	// When called without explicit state (e.g. from setActiveProfile),
 	// preserve skipDeployConfirm from disk rather than silently dropping it.
+	const activeProfile = state?.activeProfile ?? c8ctl.activeProfile;
 	const stateToSave: SessionState = {
-		activeProfile: state?.activeProfile ?? c8ctl.activeProfile,
+		activeProfile,
+		activeProfileId: activeProfileIdToSave(activeProfile),
 		activeTenant: state?.activeTenant ?? c8ctl.activeTenant,
 		outputMode: state?.outputMode ?? persistedOutputMode,
 		skipDeployConfirm:
