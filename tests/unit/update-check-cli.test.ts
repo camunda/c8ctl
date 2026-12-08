@@ -179,17 +179,23 @@ test("worker honours the env proxy", {
 
 	const dir = mkdtempSync(join(tmpdir(), "c8ctl-update-proxy-"));
 	try {
+		const env: NodeJS.ProcessEnv = {
+			...process.env,
+			C8CTL_DATA_DIR: dir,
+			NODE_USE_ENV_PROXY: "1",
+			HTTPS_PROXY: `http://127.0.0.1:${address.port}`,
+			NO_PROXY: "",
+		};
+		// Node reads the lowercase variants ahead of the uppercase ones, so an
+		// inherited https_proxy or no_proxy would bypass the test proxy.
+		delete env.https_proxy;
+		delete env.http_proxy;
+		delete env.no_proxy;
 		const result = await asyncSpawn(
 			"node",
 			["src/core/update-check-worker.ts"],
 			{
-				env: {
-					...process.env,
-					C8CTL_DATA_DIR: dir,
-					NODE_USE_ENV_PROXY: "1",
-					HTTPS_PROXY: `http://127.0.0.1:${address.port}`,
-					NO_PROXY: "",
-				},
+				env,
 				timeout: 30_000,
 			},
 		);
