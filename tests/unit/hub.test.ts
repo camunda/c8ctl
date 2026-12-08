@@ -1,0 +1,659 @@
+/**
+ * `c8ctl hub`: one generated command per Camunda Hub Public API operation,
+ * named by `@camunda8/hub-api`'s spec metadata and built by the same
+ * catalogue engine as `cluster-api`.
+ *
+ * - Coverage: every Hub SDK operation has exactly one command, named by its
+ *   `cli` block; no two commands share a path.
+ * - Dry run: for every operation, the `--dry-run` preview is the request the
+ *   SDK then sends to a capturing HTTP server (method, URL, body).
+ * - Auth: a 401 or 403 (from Hub or the token endpoint) says what is wrong
+ *   and what to do, and never prints the token — even when the response
+ *   echoes it. A bearer-token provider replaces the configured credentials.
+ */
+
+import assert from "node:assert";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { HubClient } from "@camunda8/hub-api";
+import { operations } from "@camunda8/hub-api/operations";
+import { specMetadata } from "@camunda8/hub-api/spec-metadata";
+import {
+	classifyHubError,
+	createHubApiClient,
+} from "../../src/core/hub-client.ts";
+import { createHubServiceClient } from "../../src/services/index.ts";
+import {
+	type ApiCatalog,
+	createApiCatalog,
+} from "../../src/utils/command-local/api-catalog.ts";
+import { clusterApiCatalog } from "../../src/utils/command-local/cluster-api-catalog.ts";
+import { hubApiCatalog } from "../../src/utils/command-local/hub-api-catalog.ts";
+import { c8WithEnv, parseJson } from "../utils/cli.ts";
+import { listenOnLoopback } from "../utils/http-server.ts";
+
+/** Every command and alias path of a catalog, with the operation it runs. */
+function commandPaths(catalog: ApiCatalog): [string, string][] {
+	return catalog
+		.commands()
+		.flatMap((c) =>
+			[c.command, ...c.aliases].map((p): [string, string] => [
+				p.join(" "),
+				c.operationId,
+			]),
+		);
+}
+
+describe("hub coverage", () => {
+	test("every Hub SDK operation has exactly one hub command", () => {
+		const ids = hubApiCatalog.commands().map((c) => c.operationId);
+		assert.strictEqual(new Set(ids).size, ids.length);
+		const expected = specMetadata.operations
+			.filter((op) => op.cli)
+			.map((op) => op.operationId)
+			.sort();
+		assert.deepStrictEqual([...ids].sort(), expected);
+		assert.deepStrictEqual(
+			hubApiCatalog.exclusions().map((e) => e.operationId),
+			specMetadata.operations
+				.filter((op) => !op.cli)
+				.map((op) => op.operationId),
+		);
+	});
+
+	test("every operation in the Hub SDK's operation map has a hub command", () => {
+		const methods = new Set(
+			hubApiCatalog.commands().map((c) => c.clientMethod),
+		);
+		assert.deepStrictEqual(
+			Object.keys(operations).filter((op) => !methods.has(op)),
+			[],
+		);
+	});
+
+	test("every hub command calls an existing HubClient method", () => {
+		const missing = hubApiCatalog
+			.commands()
+			.map((c) => c.clientMethod)
+			.filter((m) => typeof Reflect.get(HubClient.prototype, m) !== "function");
+		assert.deepStrictEqual(missing, []);
+	});
+
+	test("command names come verbatim from the metadata's cli block", () => {
+		for (const op of specMetadata.operations) {
+			if (!op.cli) continue;
+			const command = hubApiCatalog
+				.commands()
+				.find((c) => c.operationId === op.operationId);
+			assert.ok(command, op.operationId);
+			assert.deepStrictEqual(command.command, op.cli.command);
+			assert.deepStrictEqual(command.aliases, op.cli.aliases);
+			assert.deepStrictEqual(command.positionals, op.cli.positional);
+		}
+	});
+
+	for (const catalog of [hubApiCatalog, clusterApiCatalog]) {
+		test(`no two ${catalog.namespace} commands share a command path`, () => {
+			const owners = new Map<string, string>();
+			const clashes: string[] = [];
+			for (const [path, operationId] of commandPaths(catalog)) {
+				const owner = owners.get(path);
+				if (owner && owner !== operationId) {
+					clashes.push(`${path}: ${owner}, ${operationId}`);
+				}
+				owners.set(path, operationId);
+			}
+			assert.deepStrictEqual(clashes, []);
+		});
+	}
+
+	test("every hub command path resolves to its own operation", () => {
+		for (const command of hubApiCatalog.commands()) {
+			for (const path of [command.command, ...command.aliases]) {
+				const args = command.positionals.map(() => "k");
+				const match = hubApiCatalog.find([...path, ...args]);
+				assert.strictEqual(match?.command.operationId, command.operationId);
+				assert.deepStrictEqual(match?.args, args);
+			}
+		}
+	});
+
+	test("command paths of any length resolve (no fixed number of words)", () => {
+		const catalog = createApiCatalog({
+			namespace: "x",
+			operations: [
+				{
+					operationId: "deepOp",
+					path: "/a/{k}",
+					method: "get",
+					eventuallyConsistent: false,
+					hasRequestBody: false,
+					queryParams: [],
+					optionalTenantIdInBody: false,
+					optionalTenantIdsInBody: false,
+					requestBodyContentTypes: [],
+					cli: {
+						resource: "one two three",
+						verb: "four",
+						command: ["one", "two", "three", "four"],
+						aliases: [["o", "t", "th", "f", "five"]],
+						audience: "public",
+						positional: ["k"],
+					},
+				},
+			],
+		});
+		assert.deepStrictEqual(
+			catalog.find(["one", "two", "three", "four", "1"])?.args,
+			["1"],
+		);
+		assert.deepStrictEqual(
+			catalog.find(["o", "t", "th", "f", "five", "2"])?.args,
+			["2"],
+		);
+		assert.strictEqual(catalog.find(["one", "two", "three"]), undefined);
+	});
+});
+
+interface CapturedRequest {
+	method: string;
+	url: string;
+	body: string;
+	contentType?: string;
+	authorization?: string;
+}
+
+const SECRET_TOKEN = "hub-secret-token-must-not-leak";
+const requests: CapturedRequest[] = [];
+let server: Server;
+let origin = "";
+/** The status the Hub capture server answers with (0: the success stub). */
+let failWith = 0;
+/** The status the token endpoint answers with (0: a token). */
+let tokenFailWith = 0;
+/** Answer 401 to a request without an `authorization` header. */
+let failUnauthenticated = false;
+/** Upload fixtures for multipart commands. */
+const uploadDir = mkdtempSync(join(tmpdir(), "c8ctl-hub-upload-"));
+const uploads: Readonly<Record<string, readonly string[]>> = {
+	readme: ["a.md", "b.md"],
+	template: ["a.json", "b.json"],
+};
+for (const name of Object.values(uploads).flat()) {
+	writeFileSync(join(uploadDir, name), `content of ${name}`);
+}
+after(() => rmSync(uploadDir, { recursive: true, force: true }));
+
+before(async () => {
+	server = createServer((req, res) => {
+		let body = "";
+		req.setEncoding("utf8");
+		req.on("data", (chunk: string) => {
+			body += chunk;
+		});
+		req.on("end", () => {
+			if (req.url === "/oauth/token") {
+				if (tokenFailWith) {
+					res.statusCode = tokenFailWith;
+					res.setHeader("content-type", "application/json");
+					res.end(JSON.stringify({ error: "invalid_client" }));
+					return;
+				}
+				res.setHeader("content-type", "application/json");
+				res.end(
+					JSON.stringify({
+						access_token: SECRET_TOKEN,
+						token_type: "Bearer",
+						expires_in: 3600,
+					}),
+				);
+				return;
+			}
+			requests.push({
+				method: req.method ?? "",
+				url: req.url ?? "",
+				body,
+				...(req.headers["content-type"] && {
+					contentType: req.headers["content-type"],
+				}),
+				...(req.headers.authorization && {
+					authorization: req.headers.authorization,
+				}),
+			});
+			const status =
+				failWith ||
+				(failUnauthenticated && !req.headers.authorization ? 401 : 0);
+			if (status) {
+				res.statusCode = status;
+				res.setHeader("content-type", "application/problem+json");
+				res.end(
+					JSON.stringify({
+						type: "about:blank",
+						title: status === 401 ? "Unauthorized" : "Forbidden",
+						status,
+						// A response that echoes the token must not leak it.
+						detail: `rejected token ${SECRET_TOKEN}`,
+					}),
+				);
+				return;
+			}
+			res.statusCode = 200;
+			res.setHeader("content-type", "application/json");
+			res.end(JSON.stringify({ captured: true }));
+		});
+	});
+	const port = await listenOnLoopback(server);
+	origin = `http://127.0.0.1:${port}`;
+});
+
+after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+
+function env(extra: Record<string, string> = {}): Record<string, string> {
+	return {
+		CAMUNDA_HUB_ADDRESS: origin,
+		CAMUNDA_AUTH_STRATEGY: "NONE",
+		CAMUNDA_SDK_HTTP_RETRY_MAX_ATTEMPTS: "1",
+		// The capture server answers every operation with the same stub body.
+		CAMUNDA_SDK_VALIDATION: "none",
+		...extra,
+	};
+}
+
+/** Whether the operation sends its body as `multipart/form-data`. */
+function isMultipart(operationId: string): boolean {
+	return specMetadata.operations.some(
+		(op) =>
+			op.operationId === operationId &&
+			op.requestBodyContentTypes.some((t) => t === "multipart/form-data"),
+	);
+}
+
+/** The body a capture server received, as the object the dry run shows. */
+async function sentBody(request: CapturedRequest): Promise<unknown> {
+	if (request.body === "") return undefined;
+	if (request.contentType?.startsWith("multipart/form-data")) {
+		const form = await new Response(request.body, {
+			headers: { "content-type": request.contentType },
+		}).formData();
+		// Files show as the dry run shows them (name and size), one array per
+		// part name; text fields stay strings.
+		const body: Record<string, unknown> = {};
+		for (const [k, v] of form.entries()) {
+			if (typeof v === "string") body[k] = v;
+			else {
+				const files = body[k];
+				const entry = { file: v.name, size: v.size };
+				body[k] = Array.isArray(files) ? [...files, entry] : [entry];
+			}
+		}
+		return body;
+	}
+	return JSON.parse(request.body);
+}
+
+/** CLI arguments that call a hub command with every required input. */
+function argsFor(operationId: string): string[] {
+	const command = hubApiCatalog
+		.commands()
+		.find((c) => c.operationId === operationId);
+	assert.ok(command, operationId);
+	return [
+		"hub",
+		...command.command,
+		...command.positionals.map((p) => `${p}-value`),
+		...command.queryFlags.flatMap((q) => [`--${q.flag}`, `${q.param}-v`]),
+		...command.fileFields.flatMap((f) =>
+			(uploads[f.flag] ?? []).flatMap((name) => [
+				`--${f.flag}`,
+				join(uploadDir, name),
+			]),
+		),
+		...(command.hasBody
+			? [
+					"--body",
+					isMultipart(operationId)
+						? '{"source":"s"}'
+						: '{"name":"n","page":{"limit":5}}',
+				]
+			: []),
+	];
+}
+
+describe("hub multipart coverage", () => {
+	test("every multipart operation names its file parts and flags", () => {
+		const commands = hubApiCatalog.commands();
+		for (const c of commands.filter((c) => c.multipart)) {
+			assert.ok(c.fileFields.length > 0, `${c.operationId} has no file flags`);
+		}
+		for (const c of commands.filter((c) => !c.multipart)) {
+			assert.deepStrictEqual(c.fileFields, [], c.operationId);
+		}
+	});
+});
+
+describe("hub dry run equals the request the SDK sends", () => {
+	for (const command of hubApiCatalog.commands()) {
+		test(`hub ${command.command.join(" ")}`, async () => {
+			const args = argsFor(command.operationId);
+			requests.length = 0;
+			const dry = await c8WithEnv(env(), ...args, "--dry-run");
+			assert.strictEqual(dry.status, 0, `dry-run stderr: ${dry.stderr}`);
+			const preview = parseJson(dry);
+			assert.strictEqual(preview.command, `hub ${command.command.join(" ")}`);
+			const real = await c8WithEnv(env(), ...args, "--json");
+			assert.strictEqual(real.status, 0, `stderr: ${real.stderr}`);
+			const sent = requests.filter((r) => r.method === preview.method);
+			assert.strictEqual(requests.length, 1, "exactly one request is sent");
+			assert.strictEqual(sent.length, 1);
+			assert.deepStrictEqual(
+				{ method: preview.method, url: preview.url },
+				{ method: sent[0].method, url: `${origin}${sent[0].url}` },
+			);
+			assert.deepStrictEqual(preview.body, await sentBody(sent[0]));
+		});
+	}
+});
+
+describe("hub input", () => {
+	test("a missing positional names the parameter", async () => {
+		const result = await c8WithEnv(env(), "hub", "workspace", "get");
+		assert.notStrictEqual(result.status, 0);
+		assert.match(result.stderr, /Missing <workspaceKey>/);
+	});
+
+	test("a query flag of another operation is rejected", async () => {
+		const result = await c8WithEnv(
+			env(),
+			"hub",
+			"workspace",
+			"get",
+			"k",
+			"--start",
+			"x",
+		);
+		assert.notStrictEqual(result.status, 0);
+		assert.match(result.stderr, /does not take --start/);
+	});
+
+	test("catalog-assets ingest requires --readme and --template", async () => {
+		const readme = await c8WithEnv(
+			env(),
+			"hub",
+			"catalog-assets",
+			"ingest",
+			"--template",
+			join(uploadDir, "a.json"),
+		);
+		assert.notStrictEqual(readme.status, 0);
+		assert.match(readme.stderr, /--readme is required/);
+		const template = await c8WithEnv(
+			env(),
+			"hub",
+			"catalog-assets",
+			"ingest",
+			"--readme",
+			join(uploadDir, "a.md"),
+		);
+		assert.notStrictEqual(template.status, 0);
+		assert.match(template.stderr, /--template is required/);
+	});
+
+	test("a file flag of another operation is rejected", async () => {
+		const result = await c8WithEnv(
+			env(),
+			"hub",
+			"info",
+			"get",
+			"--readme",
+			join(uploadDir, "a.md"),
+		);
+		assert.notStrictEqual(result.status, 0);
+		assert.match(result.stderr, /does not take --readme/);
+	});
+
+	test("an unknown command points to the command list", async () => {
+		const result = await c8WithEnv(env(), "hub", "nope", "nothing");
+		assert.notStrictEqual(result.status, 0);
+		assert.match(result.stderr, /Unknown hub command.*c8ctl hub --help/);
+	});
+});
+
+describe("hub authentication errors", () => {
+	const oauthEnv = () =>
+		env({
+			CAMUNDA_AUTH_STRATEGY: "OAUTH",
+			CAMUNDA_CLIENT_ID: "client-id",
+			CAMUNDA_CLIENT_SECRET: "client-secret-must-not-leak",
+			CAMUNDA_OAUTH_URL: `${origin}/oauth/token`,
+		});
+
+	after(() => {
+		failWith = 0;
+	});
+
+	test("the API client token is sent as a bearer token", async () => {
+		failWith = 0;
+		requests.length = 0;
+		const result = await c8WithEnv(oauthEnv(), "hub", "info", "get", "--json");
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		assert.strictEqual(requests[0]?.authorization, `Bearer ${SECRET_TOKEN}`);
+	});
+
+	for (const [status, pattern] of [
+		[401, /HTTP 401.*CAMUNDA_CLIENT_ID/s],
+		[403, /HTTP 403.*lacks the permission/s],
+	] as const) {
+		for (const verbose of [false, true]) {
+			test(`a ${status} says what to do and prints no token${verbose ? " (--verbose)" : ""}`, async () => {
+				failWith = status;
+				const result = await c8WithEnv(
+					oauthEnv(),
+					"hub",
+					"info",
+					"get",
+					...(verbose ? ["--verbose"] : []),
+				);
+				failWith = 0;
+				assert.notStrictEqual(result.status, 0);
+				const output = result.stdout + result.stderr;
+				assert.match(output, pattern);
+				assert.ok(!output.includes(SECRET_TOKEN), output);
+				assert.ok(!output.includes("client-secret-must-not-leak"), output);
+			});
+		}
+	}
+
+	for (const status of [401, 403]) {
+		test(`--json reports a ${status} without the response or the token`, async () => {
+			failWith = status;
+			const result = await c8WithEnv(
+				oauthEnv(),
+				"hub",
+				"info",
+				"get",
+				"--json",
+				"--verbose",
+			);
+			failWith = 0;
+			assert.notStrictEqual(result.status, 0);
+			const output = result.stdout + result.stderr;
+			assert.match(output, status === 401 ? /unauthorized/ : /forbidden/);
+			assert.ok(!output.includes(SECRET_TOKEN), output);
+			assert.ok(!output.includes("rejected token"), output);
+		});
+	}
+
+	for (const status of [400, 401, 403]) {
+		test(`a token endpoint ${status} reports rejected credentials`, async () => {
+			// The SDK sends the request without a token when the token request
+			// fails, so Hub answers 401; the hint names the credentials.
+			tokenFailWith = status;
+			failUnauthenticated = true;
+			const result = await c8WithEnv(oauthEnv(), "hub", "info", "get");
+			tokenFailWith = 0;
+			failUnauthenticated = false;
+			assert.notStrictEqual(result.status, 0);
+			const output = result.stdout + result.stderr;
+			assert.match(output, /HTTP 401.*CAMUNDA_CLIENT_ID/s);
+			assert.ok(!output.includes("client-secret-must-not-leak"), output);
+		});
+	}
+});
+
+describe("hub configuration errors", () => {
+	for (const dryRun of [false, true]) {
+		test(`an invalid configuration is invalid-connection${dryRun ? " (--dry-run)" : ""}`, async () => {
+			const result = await c8WithEnv(
+				env({ CAMUNDA_AUTH_STRATEGY: "BOGUS" }),
+				"hub",
+				"workspace",
+				"get",
+				"k",
+				"--json",
+				...(dryRun ? ["--dry-run"] : []),
+			);
+			assert.notStrictEqual(result.status, 0);
+			const output = result.stdout + result.stderr;
+			assert.match(output, /"code":"invalid-connection"/);
+			assert.match(output, /The Hub configuration is invalid/);
+		});
+	}
+});
+
+describe("hub token request failures", () => {
+	/** The Hub SDK's token failure: `CamundaAuthError` with the HTTP error as cause. */
+	function tokenFetchFailed(cause: Error): Error {
+		const error = new Error(`TOKEN_FETCH_FAILED: ${cause.message}`, { cause });
+		Object.assign(error, { code: "TOKEN_FETCH_FAILED" });
+		return error;
+	}
+
+	for (const status of [400, 401, 403]) {
+		test(`a token endpoint ${status} is unauthorized with the credentials hint`, () => {
+			const error = classifyHubError(
+				tokenFetchFailed(new Error(`HTTP ${status}`)),
+			);
+			assert.strictEqual(error.code, "unauthorized");
+			assert.match(
+				error.message,
+				new RegExp(`HTTP ${status}.*CAMUNDA_CLIENT_ID`, "s"),
+			);
+			assert.strictEqual(error.cause, undefined);
+		});
+	}
+
+	test("a token endpoint 500 is not reported as rejected credentials", () => {
+		const error = classifyHubError(tokenFetchFailed(new Error("HTTP 500")));
+		assert.strictEqual(error.code, "connection-failed");
+		assert.match(
+			error.message,
+			/token endpoint failed \(HTTP 500\).*CAMUNDA_OAUTH_URL/s,
+		);
+	});
+
+	test("an unreachable token endpoint is a connection failure", () => {
+		const error = classifyHubError(
+			tokenFetchFailed(new TypeError("fetch failed")),
+		);
+		assert.strictEqual(error.code, "connection-failed");
+		assert.match(
+			error.message,
+			/Cannot reach the OAuth token endpoint.*CAMUNDA_OAUTH_URL/s,
+		);
+	});
+});
+
+describe("hub bearer-token seam", () => {
+	test("a token provider's token is sent instead of the configured auth", async () => {
+		requests.length = 0;
+		const client = createHubApiClient({
+			env: env({
+				CAMUNDA_AUTH_STRATEGY: "OAUTH",
+				CAMUNDA_CLIENT_ID: "unused",
+				CAMUNDA_CLIENT_SECRET: "unused",
+				CAMUNDA_OAUTH_URL: `${origin}/never-called`,
+			}),
+			tokenProvider: async () => "user-token",
+		});
+		await client.getInfo();
+		assert.strictEqual(requests.length, 1);
+		assert.strictEqual(requests[0].authorization, "Bearer user-token");
+	});
+});
+
+describe("hub help and completion", () => {
+	test("hub --help lists every generated command", async () => {
+		const result = await c8WithEnv(env(), "hub", "--help");
+		assert.strictEqual(result.status, 0, result.stderr);
+		for (const command of hubApiCatalog.commands()) {
+			assert.ok(
+				result.stdout.includes(command.command.join(" ")),
+				command.command.join(" "),
+			);
+		}
+	});
+
+	test("hub <resource> <verb> --help shows the command's usage", async () => {
+		const result = await c8WithEnv(
+			env({ C8CTL_OUTPUT_MODE: "text" }),
+			"hub",
+			"workspace",
+			"get",
+			"--help",
+		);
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.match(result.stdout, /c8ctl hub workspace get <workspaceKey>/);
+	});
+
+	test("hub catalog prints the catalog as JSON", async () => {
+		const result = await c8WithEnv(env(), "hub", "catalog");
+		assert.strictEqual(result.status, 0, result.stderr);
+		const catalog = parseJson(result);
+		assert.strictEqual(catalog.command, "hub");
+		assert.ok(Array.isArray(catalog.commands));
+		assert.strictEqual(
+			catalog.commands.length,
+			hubApiCatalog.commands().length,
+		);
+	});
+
+	test("bash completion offers hub and its resource words", async () => {
+		const result = await c8WithEnv(env(), "completion", "bash");
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.match(result.stdout, /\bhub\b/);
+		assert.match(result.stdout, /project-snapshot/);
+	});
+});
+
+describe("embedded Hub client log level", () => {
+	const level = (client: HubClient) => client.getConfig().logLevel;
+	test("is silent without ctx.env (services never print)", () => {
+		assert.strictEqual(level(createHubServiceClient({}, {})), "silent");
+	});
+	test("an explicit ctx.sdkLogLevel wins, with or without env", () => {
+		assert.strictEqual(
+			level(createHubServiceClient({}, { sdkLogLevel: "warn" })),
+			"warn",
+		);
+		assert.strictEqual(
+			level(
+				createHubServiceClient(
+					{},
+					{ env: { CAMUNDA_SDK_LOG_LEVEL: "debug" }, sdkLogLevel: "error" },
+				),
+			),
+			"error",
+		);
+	});
+	test("with ctx.env and no level, the env's level applies", () => {
+		assert.strictEqual(
+			level(
+				createHubServiceClient({}, { env: { CAMUNDA_SDK_LOG_LEVEL: "debug" } }),
+			),
+			"debug",
+		);
+	});
+});

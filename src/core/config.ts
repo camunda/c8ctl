@@ -41,6 +41,10 @@ export const TARGET_TYPES = {
 
 export type TargetType = (typeof TARGET_TYPES)[keyof typeof TARGET_TYPES];
 
+export function isTargetType(value: unknown): value is TargetType {
+	return Object.values(TARGET_TYPES).some((type) => type === value);
+}
+
 export const AUTH_TYPES = {
 	NONE: "none",
 	BASIC: "basic",
@@ -102,6 +106,18 @@ export interface Connection {
 export interface Profile {
 	name: string;
 	baseUrl: string;
+	/**
+	 * Stable identity, kept across renames, e.g. to remember which profile a
+	 * diagram uses. Generated when a profile is created, unless a host sets
+	 * its own. Profiles created before c8ctl generated ids have none.
+	 */
+	id?: string;
+	/** Whether the cluster is SaaS or self-managed, for hosts that ask. */
+	targetType?: TargetType;
+	/** Operate web app URL, when it cannot be derived from `baseUrl`. */
+	operateUrl?: string;
+	/** Tasklist web app URL, when it cannot be derived from `baseUrl`. */
+	tasklistUrl?: string;
 	clientId?: string;
 	clientSecret?: string;
 	audience?: string;
@@ -403,6 +419,9 @@ function pinFdMode(fd: number, mode: number): void {
 
 /** The optional, string-typed fields of a `Profile`. */
 const OPTIONAL_STRING_PROFILE_FIELDS = [
+	"id",
+	"operateUrl",
+	"tasklistUrl",
 	"clientId",
 	"clientSecret",
 	"audience",
@@ -449,6 +468,9 @@ function isValidProfile(value: unknown): value is Profile {
 		return false;
 	}
 	if (value.headers !== undefined && !isStringRecord(value.headers)) {
+		return false;
+	}
+	if (value.targetType !== undefined && !isTargetType(value.targetType)) {
 		return false;
 	}
 	if (
@@ -932,17 +954,19 @@ export function getProfile(
 }
 
 /**
- * Add a c8ctl profile, replacing one with the same name
+ * Add a c8ctl profile, replacing one with the same name. A profile without
+ * an `id` keeps the id of the profile it replaces, or gets a new one.
  */
 export function addProfile(profile: Profile, dataDir?: string): void {
 	const profiles = loadProfiles(dataDir);
 
 	// Check if profile already exists
 	const existingIndex = profiles.findIndex((p) => p.name === profile.name);
+	const id = profile.id ?? profiles[existingIndex]?.id ?? randomUUID();
 	if (existingIndex >= 0) {
-		profiles[existingIndex] = profile;
+		profiles[existingIndex] = { ...profile, id };
 	} else {
-		profiles.push(profile);
+		profiles.push({ ...profile, id });
 	}
 
 	saveProfiles(profiles, dataDir);
@@ -970,17 +994,33 @@ export function removeStoredProfile(name: string, dataDir?: string): boolean {
  * (which lives in the default data dir) is left as is.
  */
 export function removeProfile(name: string, dataDir?: string): boolean {
+	const active = dataDir === undefined && isActiveProfile(name);
+
 	if (!removeStoredProfile(name, dataDir)) {
 		return false;
 	}
 
 	// If the removed profile was the active session profile, clear it
 	// so `which profile` doesn't report a ghost profile.
-	if (dataDir === undefined && c8ctl.activeProfile === name) {
+	if (active) {
 		clearActiveProfile();
 	}
 
 	return true;
+}
+
+/**
+ * Whether the session's active profile is this profile, by its name or, for
+ * an imported Modeler connection, by `modeler:<name or id>`.
+ */
+export function isActiveProfile(name: string): boolean {
+	const { activeProfile } = c8ctl;
+	if (activeProfile == null) {
+		return false;
+	}
+	return (
+		activeProfile === name || getProfileOrModeler(activeProfile)?.name === name
+	);
 }
 
 // ============================================================================
@@ -991,7 +1031,24 @@ export const MODELER_PREFIX = "modeler:";
 
 interface ModelerSettingsFile {
 	"connectionManagerPlugin.c8connections"?: Connection[];
+	/** Set by a Modeler that copied its connections into c8ctl profiles. */
+	"connectionManagerPlugin.c8connectionsImported"?: boolean;
 	[key: string]: unknown;
+}
+
+function loadModelerSettings(modelerDir?: string): ModelerSettingsFile {
+	const settingsPath = getModelerSettingsPath(modelerDir);
+
+	if (!existsSync(settingsPath)) {
+		return {};
+	}
+
+	try {
+		const settings = JSON.parse(readFileSync(settingsPath, "utf-8"));
+		return isRecord(settings) ? settings : {};
+	} catch {
+		return {};
+	}
 }
 
 /**
@@ -999,26 +1056,43 @@ interface ModelerSettingsFile {
  * These are NOT modified by c8ctl
  */
 export function loadModelerConnections(modelerDir?: string): Connection[] {
-	const settingsPath = getModelerSettingsPath(modelerDir);
+	const connections =
+		loadModelerSettings(modelerDir)["connectionManagerPlugin.c8connections"];
 
-	if (!existsSync(settingsPath)) {
+	if (!connections || !Array.isArray(connections)) {
 		return [];
 	}
 
-	try {
-		const data = readFileSync(settingsPath, "utf-8");
-		const settings: ModelerSettingsFile = JSON.parse(data);
-		const connections = settings["connectionManagerPlugin.c8connections"];
+	// Filter out invalid connections (must have id)
+	return connections.filter((c) => c?.id);
+}
 
-		if (!connections || !Array.isArray(connections)) {
-			return [];
-		}
+/**
+ * Whether the Modeler copied its connections into c8ctl profiles. Its
+ * `settings.json` then keeps an old copy for earlier Modeler versions, which
+ * c8ctl no longer offers: the profiles are the connections.
+ */
+export function isModelerImported(modelerDir?: string): boolean {
+	return (
+		loadModelerSettings(modelerDir)[
+			"connectionManagerPlugin.c8connectionsImported"
+		] === true
+	);
+}
 
-		// Filter out invalid connections (must have id)
-		return connections.filter((c) => c?.id);
-	} catch {
+/**
+ * The Modeler connections c8ctl offers next to its profiles: none once the
+ * Modeler imported them, and none that a profile took over (same id).
+ */
+export function loadBridgedModelerConnections(
+	profiles: Profile[],
+	modelerDir?: string,
+): Connection[] {
+	if (isModelerImported(modelerDir)) {
 		return [];
 	}
+	const ids = new Set(profiles.map((p) => p.id).filter((id) => id));
+	return loadModelerConnections(modelerDir).filter((c) => !ids.has(c.id));
 }
 
 /**
@@ -1027,7 +1101,7 @@ export function loadModelerConnections(modelerDir?: string): Connection[] {
  */
 export function getAllProfiles(): Profile[] {
 	const c8ctlProfiles = loadProfiles();
-	const modelerConnections = loadModelerConnections();
+	const modelerConnections = loadBridgedModelerConnections(c8ctlProfiles);
 
 	// Convert Modeler connections to Profile format with "modeler:" prefix
 	const modelerProfiles = modelerConnections
@@ -1042,7 +1116,9 @@ export function getAllProfiles(): Profile[] {
 
 /**
  * Get a profile by name, checking both c8ctl and Modeler sources
- * For Modeler profiles, accepts name with or without "modeler:" prefix
+ * For Modeler profiles, accepts name with or without "modeler:" prefix.
+ * A Modeler connection that a profile took over (same id) resolves to
+ * that profile; once the Modeler imported its connections, only those do.
  */
 export function getProfileOrModeler(
 	name: string,
@@ -1064,6 +1140,14 @@ export function getProfileOrModeler(
 	);
 
 	if (modelerConnection) {
+		const takenOver = findTakenOverProfile(modelerConnection, dirs.dataDir);
+		if (takenOver) {
+			return takenOver;
+		}
+		if (isModelerImported(dirs.modelerDir)) {
+			return undefined;
+		}
+
 		const profile = connectionToProfile(modelerConnection);
 		return {
 			...profile,
@@ -1072,6 +1156,20 @@ export function getProfileOrModeler(
 	}
 
 	return undefined;
+}
+
+/**
+ * The c8ctl profile that took a Modeler connection over: the one with the
+ * connection's id.
+ */
+export function findTakenOverProfile(
+	connection: Connection,
+	dataDir?: string,
+): Profile | undefined {
+	if (!connection.id) {
+		return undefined;
+	}
+	return loadProfiles(dataDir).find((p) => p.id === connection.id);
 }
 
 // ============================================================================

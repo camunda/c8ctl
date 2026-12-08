@@ -4,7 +4,7 @@
   "description": "Camunda 8 CLI - minimal-dependency CLI for Camunda 8 operations",
   "type": "module",
   "engines": {
-    "node": ">=22.18.0"
+    "node": "^22.20.0 || >=24.5.0"
   },
   "bin": {
     "c8ctl": "./dist/index.js",
@@ -81,6 +81,7 @@
     "default-plugins/element-template"
   ],
   "dependencies": {
+    "@camunda8/hub-api": "0.2.0",
     "@camunda8/orchestration-cluster-api": "11.0.0-alpha.26",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "jsonc-parser": "^3.3.1",

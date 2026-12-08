@@ -14,7 +14,6 @@ import { appendFileSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
 	c8ctl,
-	createClient,
 	DEFAULT_PROFILE,
 	getAllProfiles,
 	getProfileOrModeler,
@@ -317,9 +316,11 @@ export const deployCommand = defineCommand("deploy", "", async (ctx, flags) => {
 			if (!envIsEffectiveTarget) {
 				const skipDeployConfirm = readSkipDeployConfirm();
 				if (!skipDeployConfirm) {
+					// the resolved name: `modeler:<name>` of an imported Modeler
+					// connection resolves to the profile that took it over
 					const effectiveName =
 						activeProfile != null && activeConfig != null
-							? activeProfile
+							? activeConfig.name
 							: DEFAULT_PROFILE;
 					const defaultIndex = Math.max(
 						0,
@@ -414,7 +415,7 @@ export const deployCommand = defineCommand("deploy", "", async (ctx, flags) => {
 	// `deployResources`-only deploys (see `skipVersionCheck`).
 	const serverSupportsExtensions = skipVersionCheck
 		? true
-		: await checkServerSupportsExtensions(createClient(deployProfile));
+		: await checkServerSupportsExtensions(deployProfile);
 
 	// ── Collect resources and handle skipped files interactively ──
 	// Fall back to the default allow-list on servers that don't support

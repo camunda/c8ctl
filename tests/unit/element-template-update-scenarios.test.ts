@@ -378,9 +378,13 @@ const ALL_TEMPLATED = [
 	"Task_Agent",
 ];
 
+/** Escapes a literal so it matches only itself inside a `RegExp`. */
+const escapeRegExp = (value: string) =>
+	value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 function elementXml(xml: string, id: string): string {
 	const match = xml.match(
-		new RegExp(`<bpmn:(\\w+) id="${id}"[\\s\\S]*?</bpmn:\\1>`),
+		new RegExp(`<bpmn:(\\w+) id="${escapeRegExp(id)}"[\\s\\S]*?</bpmn:\\1>`),
 	);
 	assert.ok(match, `element ${id} not found`);
 	return match[0];
@@ -396,7 +400,9 @@ function templateOf(xml: string, id: string) {
 
 function inputOf(xml: string, id: string, target: string) {
 	return elementXml(xml, id).match(
-		new RegExp(`<zeebe:input source="([^"]*)" target="${target}" />`),
+		new RegExp(
+			`<zeebe:input source="([^"]*)" target="${escapeRegExp(target)}" />`,
+		),
 	)?.[1];
 }
 

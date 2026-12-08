@@ -56,7 +56,7 @@ dual-engine review, and guarded auto-merge are inactive until explicitly enabled
 
 ### Requirements
 
-- Node.js >= 22.18.0 (for native TypeScript support)
+- Node.js 22.20.0+ or 24.5.0+ (for native TypeScript support and post-quantum TLS via OpenSSL 3.5)
 
 ### Global Installation (Recommended)
 
@@ -77,6 +77,7 @@ The full documentation is maintained in this repository under [`docs/`](docs/) a
 - [Identity management](docs/identity-management.md) — users, roles, groups, tenants, authorizations, and mapping rules.
 - [Development workflows](docs/development-workflows.md) — deploy, run, watch, profiles, sessions, and the MCP proxy.
 - [Plugins](docs/plugins.md) — scaffold, install, and manage custom commands.
+- [Generated API commands](docs/cluster-api-and-hub.md) — call any Orchestration Cluster API or Camunda Hub API operation with `cluster-api` and `hub`.
 - [Command reference](docs/command-reference.md) — every command, flag, resource, and alias.
 
 The `docs/` pages are the single source of truth. When you change CLI behavior, update the relevant page here; a workflow syncs them to camunda-docs.
@@ -160,7 +161,7 @@ c8ctl <verb> <resource> [arguments] [flags]
 - `await` - Create and await completion (alias for create --awaitCompletion)
 - `complete` - Complete resource
 - `fail` - Fail a job
-- `update` - Update a job
+- `update` - Update a job or cluster variable
 - `activate` - Activate jobs by type
 - `resolve` - Resolve incident
 - `publish` - Publish message
@@ -185,12 +186,13 @@ c8ctl <verb> <resource> [arguments] [flags]
 - `output` - Show or set output format
 - `completion` - Generate shell completion script
 - `cluster-api` - Call any Orchestration Cluster API operation (generated from the SDK)
+- `hub` - Call any Camunda Hub Public API operation (generated from the SDK)
 - `mcp-proxy` - Start a STDIO to remote HTTP MCP proxy server
 - `feedback` - Open the feedback page to report issues or request features
 - `help` (alias: `menu`) - Show help
 - `which` - Show active profile or output mode
 
-**Resources**: authorization (auth), element-instance (ei), form, group, incident (inc), job, jobs, mapping-rule (mr), message (msg), message-subscription, plugin, process-definition (pd), process-instance (pi), profile, role, tenant, topology, user, user-task (ut), variable (var, vars), wait-state (ws)
+**Resources**: authorization (auth), catalog-asset, catalog-asset-file-usages, catalog-asset-project-usages, catalog-assets, cluster-registration, cluster-registrations, cluster-usage-metrics, cluster-variable, element-instance (ei), environments, file, files, folder, form, group, incident (inc), info, job, jobs, mapping-rule (mr), member, members, message (msg), message-subscription, plugin, process-definition (pd), process-instance (pi), profile, project, project-catalog-asset-usages, project-environments, project-snapshot, project-snapshot-external-resources, project-snapshot-review, project-snapshots, projects, recently-deleted-files, recently-deleted-folders, recently-deleted-projects, recently-deleted-workspaces, role, secret, tenant, topology, user, user-task (ut), variable (var, vars), version, versions, wait-state (ws), workspace, workspace-environments, workspaces
 <!-- verb-resource-list:end -->
 
 **Tip**: Run `c8ctl help <command>` to see detailed help for specific commands with all available flags.

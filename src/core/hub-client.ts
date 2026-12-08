@@ -1,0 +1,177 @@
+/**
+ * The Camunda Hub Public API client, and the mapping of its failures to the
+ * error contract (`C8ctlError`).
+ *
+ * Configuration is the `@camunda8/hub-api` client's own: `CAMUNDA_HUB_ADDRESS`,
+ * `CAMUNDA_CLIENT_ID`, `CAMUNDA_CLIENT_SECRET`, `CAMUNDA_OAUTH_URL`,
+ * `CAMUNDA_HUB_TOKEN_AUDIENCE` and the other `CAMUNDA_*` variables it reads.
+ * Today Hub accepts API client tokens (OAuth client credentials). A signed-in
+ * user's token plugs in through one seam: a `HubTokenProvider`.
+ */
+
+import createHubClient, { type HubClient } from "@camunda8/hub-api";
+import { C8ctlError, isC8ctlError } from "./c8ctl-error.ts";
+import { type SdkLogLevel, sdkStderrLogTransport } from "./client.ts";
+import {
+	callCluster,
+	classifyClusterError,
+	problemOf,
+} from "./cluster-errors.ts";
+import type { C8ctlContext } from "./context.ts";
+
+export type { HubClient };
+
+/**
+ * Supplies the bearer token sent to Hub on every request. When a client has
+ * one, it sends `Authorization: Bearer <token>` and does not fetch an API
+ * client token itself. This is the seam through which a SaaS user login
+ * supplies its token.
+ */
+export type HubTokenProvider = () => Promise<string>;
+
+export interface HubClientOptions {
+	/** The environment the client reads its `CAMUNDA_*` configuration from. */
+	readonly env: Readonly<Record<string, string | undefined>>;
+	/** A bearer token source that replaces the configured authentication. */
+	readonly tokenProvider?: HubTokenProvider;
+	/** The fetch implementation (default: the global `fetch`). */
+	readonly fetch?: typeof fetch;
+	/** SDK log level; overrides `CAMUNDA_SDK_LOG_LEVEL` from `env`. */
+	readonly logLevel?: SdkLogLevel;
+}
+
+/**
+ * The bearer-token provider of the signed-in user, if any. There is no user
+ * login yet, so Hub requests authenticate with the API client credentials
+ * from the environment.
+ */
+export function hubTokenProvider(): HubTokenProvider | undefined {
+	return undefined;
+}
+
+/** Wrap `fetch` so every request carries the provider's bearer token. */
+function withBearerToken(
+	tokenProvider: HubTokenProvider,
+	base: typeof fetch,
+): typeof fetch {
+	return async (input, init) => {
+		const request = new Request(input, init);
+		request.headers.set("authorization", `Bearer ${await tokenProvider()}`);
+		return base(request);
+	};
+}
+
+/** Create a Hub client from the given environment. */
+export function createHubApiClient({
+	env,
+	tokenProvider,
+	fetch: baseFetch,
+	logLevel,
+}: HubClientOptions): HubClient {
+	const fetchImpl = baseFetch ?? ((input, init) => fetch(input, init));
+	return createHubClient({
+		env: logLevel ? { ...env, CAMUNDA_SDK_LOG_LEVEL: logLevel } : { ...env },
+		// SDK diagnostics go to stderr so they never corrupt `--json` stdout.
+		log: { transport: sdkStderrLogTransport },
+		...(tokenProvider
+			? {
+					config: { CAMUNDA_AUTH_STRATEGY: "NONE" },
+					fetch: withBearerToken(tokenProvider, fetchImpl),
+				}
+			: baseFetch
+				? { fetch: baseFetch }
+				: {}),
+	});
+}
+
+const CREDENTIALS_HINT =
+	"Check CAMUNDA_CLIENT_ID, CAMUNDA_CLIENT_SECRET, CAMUNDA_OAUTH_URL and CAMUNDA_HUB_TOKEN_AUDIENCE: Hub needs an API client token for this Hub (set the credentials, or CAMUNDA_AUTH_STRATEGY=OAUTH if it is NONE).";
+
+/**
+ * The HTTP status of a failed OAuth token request, or `undefined` when the
+ * token endpoint was not reached. The Hub SDK wraps a token failure as a
+ * `CamundaAuthError` with code `TOKEN_FETCH_FAILED` whose cause is either a
+ * plain `Error("HTTP <status>")` or the transport error.
+ */
+function tokenFetchFailure(
+	error: unknown,
+): { readonly status: number | undefined } | undefined {
+	if (!(error instanceof Error)) return undefined;
+	const code: unknown = Reflect.get(error, "code");
+	if (code !== "TOKEN_FETCH_FAILED") return undefined;
+	const cause: unknown = error.cause;
+	const match =
+		cause instanceof Error ? /^HTTP (\d{3})$/.exec(cause.message) : null;
+	return { status: match ? Number(match[1]) : undefined };
+}
+
+/**
+ * A `C8ctlError` for a failed Hub request. A 401 or 403 names what is wrong
+ * and what to do. Authentication errors carry no response detail, problem or
+ * cause: a response may echo the bearer token, and none of it may reach the
+ * output (text, JSON or `--verbose`).
+ */
+export function classifyHubError(error: unknown): C8ctlError {
+	if (isC8ctlError(error)) return error;
+	const token = tokenFetchFailure(error);
+	if (token) {
+		const { status } = token;
+		if (status === 400 || status === 401 || status === 403) {
+			return new C8ctlError(
+				"unauthorized",
+				`The OAuth token endpoint rejected the API client credentials (HTTP ${status}). ${CREDENTIALS_HINT}`,
+			);
+		}
+		return new C8ctlError(
+			"connection-failed",
+			status === undefined
+				? "Cannot reach the OAuth token endpoint to authenticate with Hub. Check CAMUNDA_OAUTH_URL."
+				: `The OAuth token endpoint failed (HTTP ${status}). Check CAMUNDA_OAUTH_URL, then try again.`,
+		);
+	}
+	const classified = classifyClusterError(error);
+	switch (classified.code) {
+		case "unauthorized":
+			return new C8ctlError(
+				"unauthorized",
+				`Hub rejected the request as unauthenticated (HTTP 401). ${CREDENTIALS_HINT}`,
+			);
+		case "forbidden":
+			return new C8ctlError(
+				"forbidden",
+				"Hub denied the request (HTTP 403). The API client is authenticated but lacks the permission: grant it access to Hub (and to the workspace or project) in Console, then try again.",
+			);
+		case "connection-failed": {
+			const problem = problemOf(error);
+			return new C8ctlError(
+				"connection-failed",
+				`Cannot reach Hub: ${classified.message}. Check CAMUNDA_HUB_ADDRESS.`,
+				{ cause: error, ...(problem ? { problem } : {}) },
+			);
+		}
+		default:
+			return classified;
+	}
+}
+
+/**
+ * Run a Hub request; a failure becomes a `C8ctlError` (see
+ * `classifyHubError`) and `ctx.signal` cancels it.
+ */
+export async function callHub<T>(
+	request: (signal: AbortSignal | undefined) => Promise<T>,
+	ctx: Pick<C8ctlContext, "signal">,
+): Promise<T> {
+	try {
+		return await callCluster(request, ctx);
+	} catch (error) {
+		if (
+			isC8ctlError(error) &&
+			error.code !== "cancelled" &&
+			error.cause !== undefined
+		) {
+			throw classifyHubError(error.cause);
+		}
+		throw error;
+	}
+}

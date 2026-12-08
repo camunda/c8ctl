@@ -3,15 +3,17 @@
  */
 
 import {
+	type BigIntStats,
 	existsSync,
+	type FSWatcher,
+	lstatSync,
+	readdirSync,
 	realpathSync,
 	statSync,
-	unwatchFile,
 	watch,
-	watchFile,
 } from "node:fs";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
-import { createClient, normalizeToError, SilentError } from "../core/index.ts";
+import { normalizeToError, SilentError } from "../core/index.ts";
 import { defineCommand } from "../framework/index.ts";
 import {
 	ALL_DEPLOYABLE_EXTENSIONS,
@@ -20,6 +22,7 @@ import {
 	DEPLOY_COOLDOWN,
 	DEPLOY_RESOURCES_FIELD,
 	DEPLOYABLE_EXTENSIONS,
+	type DeployPathPlan,
 	DeployResourcesError,
 	deployResourcesStateOf,
 	isIgnored,
@@ -244,7 +247,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// server version, so it needs no check.
 	const serverSupportsExtensions = descriptorMode
 		? true
-		: await checkServerSupportsExtensions(createClient(ctx.profile));
+		: await checkServerSupportsExtensions(ctx.profile);
 
 	// Clamp watched extensions on servers that don't support extended types.
 	// Note: explicit file paths bypass extension filtering by design, so
@@ -443,12 +446,152 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		);
 	};
 
+	// A recursive watch walks the tree and watches each entry, so one bad
+	// entry (a symlink loop, a file without read permission) makes the
+	// whole watch throw. Report it and retry until the entry is fixed,
+	// instead of failing: the descriptor poll keeps reporting meanwhile.
+	// An error on the watched path itself still fails the command.
+	const retryTimers = new Set<ReturnType<typeof setTimeout>>();
+	const watchWithRetry = (
+		path: string,
+		options: { recursive: boolean },
+		listener: (eventType: string, filename: string | null) => void,
+		onRecovered: () => void,
+	): { close: () => void } => {
+		let current: FSWatcher | undefined;
+		let closed = false;
+		let warned = false;
+		const arm = (): void => {
+			if (closed || shuttingDown) return;
+			try {
+				current = watch(path, options, listener);
+				current.on("error", (error) => {
+					logger.error("Watcher error", error);
+				});
+				if (warned) {
+					logger.info(`👁️  Watching ${path} again`);
+					warned = false;
+					// Changes made while the watch was down produced no events:
+					// reconcile so they are deployed now.
+					onRecovered();
+				}
+			} catch (error) {
+				const failedPath =
+					error instanceof Error && "path" in error ? String(error.path) : path;
+				if (!options.recursive || resolve(failedPath) === path) throw error;
+				if (!warned) {
+					logger.warn(
+						`⚠️  Cannot watch ${failedPath}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
+					);
+					warned = true;
+				}
+				const timer = setTimeout(() => {
+					retryTimers.delete(timer);
+					arm();
+				}, WATCH_RETRY_MS);
+				retryTimers.add(timer);
+			}
+		};
+		arm();
+		return {
+			close: () => {
+				closed = true;
+				current?.close();
+			},
+		};
+	};
+
+	/** Deploy one batch on behalf of a recovered watch. */
+	const deployForRecovery = async (
+		target: string,
+		extra: { plan?: DeployPathPlan[]; ignoreBaseDir?: string },
+	): Promise<void> => {
+		recentlyDeployed.set(target, Date.now());
+		const ac = new AbortController();
+		inflightDeploys.add(ac);
+		try {
+			await deployResources([target], {
+				profile: ctx.profile,
+				continueOnError: flags.force,
+				continueOnUserError: true,
+				signal: ac.signal,
+				verbose: ctx.verbose,
+				loadDeployAlways: serverSupportsExtensions,
+				extensionList: effectiveExtensions,
+				...extra,
+			});
+		} catch (error) {
+			if (ac.signal.aborted) return;
+			logger.error(
+				`Failed to deploy ${target}`,
+				normalizeToError(error, "Deployment request failed"),
+			);
+		} finally {
+			inflightDeploys.delete(ac);
+		}
+	};
+
+	/**
+	 * Extension mode: redeploy a path whose watch was down. In project mode
+	 * that is the project (as for any change). Otherwise every watched file
+	 * is deployed on its own, exactly as a change event would deploy it, so
+	 * one bad or clashing file (same name or id in another directory) cannot
+	 * fail the others.
+	 */
+	const reconcileAfterRecovery = async (target: string): Promise<void> => {
+		if (shuttingDown) return;
+		logger.info(
+			`\n🔄 Redeploying ${target} to catch changes missed while not watching`,
+		);
+		if (projectMode) {
+			await deployForRecovery(target, {});
+			return;
+		}
+		for (const file of watchedFilesUnder(target)) {
+			if (shuttingDown) return;
+			await deployForRecovery(file, {
+				plan: [{ kind: "file", path: file, inDescriptorProject: false }],
+				ignoreBaseDir,
+			});
+		}
+	};
+
+	/** The files a change event under `target` would deploy, sorted. */
+	const watchedFilesUnder = (target: string): string[] => {
+		let entries: string[];
+		try {
+			entries = statSync(target).isDirectory()
+				? readdirSync(target, { recursive: true, encoding: "utf8" }).map(
+						(rel) => resolve(target, rel),
+					)
+				: [target];
+		} catch (error) {
+			logger.error(
+				`Cannot list ${target}`,
+				normalizeToError(error, "Listing failed"),
+			);
+			return [];
+		}
+		return entries
+			.filter((file) => {
+				if (!effectiveExtensions.includes(extname(file))) return false;
+				if (basename(file) === CAMUNDA_PROJECT_FILE) return false;
+				if (ig && isIgnored(ig, file, ignoreBaseDir)) return false;
+				try {
+					return statSync(file).isFile();
+				} catch {
+					return false;
+				}
+			})
+			.sort();
+	};
+
 	// Watch each path
 	const watchers = resolvedPaths.map((path) => {
 		const stats = statSync(path);
 		const isDirectory = stats.isDirectory();
 
-		const watcher = watch(
+		const watcher = watchWithRetry(
 			path,
 			{ recursive: isDirectory },
 			(_eventType, filename) => {
@@ -553,12 +696,20 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					}, DEBOUNCE_DELAY),
 				);
 			},
+			() => {
+				if (descriptorMode && projectRoot) {
+					// Treat every selected file as changed, so edits made while
+					// the watch was down are redeployed after re-resolution.
+					for (const rel of selected) pendingChanges.add(rel);
+					pendingChanges.add(CAMUNDA_PROJECT_FILE);
+					scheduleDescriptorModeChange(projectRoot, DEBOUNCE_DELAY);
+					return;
+				}
+				void reconcileAfterRecovery(
+					projectMode && projectRoot ? projectRoot : path,
+				);
+			},
 		);
-
-		// Handle watcher errors
-		watcher.on("error", (error) => {
-			logger.error("Watcher error", error);
-		});
 
 		return watcher;
 	});
@@ -572,20 +723,23 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		descriptorMode && projectRoot
 			? join(projectRoot, CAMUNDA_PROJECT_FILE)
 			: null;
+	let descriptorPoll: ReturnType<typeof setInterval> | undefined;
 	if (descriptorFile && projectRoot) {
 		const root = projectRoot;
 		// Change detection only (stat polling): never decides the selection.
-		watchFile(descriptorFile, { interval: 250 }, (current, previous) => {
-			if (
-				current.mtimeMs === previous.mtimeMs &&
-				current.ino === previous.ino &&
-				current.size === previous.size
-			) {
-				return;
-			}
+		// The baseline is taken synchronously, before the check below reads
+		// the descriptor, so a change landing after that read is always seen
+		// by the next poll. (`fs.watchFile` takes its baseline asynchronously,
+		// and on macOS FSEvents may not report a change made just after the
+		// watch is armed, so a startup edit could be lost.)
+		let lastFingerprint = descriptorFingerprint(descriptorFile);
+		descriptorPoll = setInterval(() => {
+			const current = descriptorFingerprint(descriptorFile);
+			if (current === lastFingerprint) return;
+			lastFingerprint = current;
 			pendingChanges.add(CAMUNDA_PROJECT_FILE);
 			scheduleDescriptorModeChange(root, DEBOUNCE_DELAY);
-		});
+		}, 250);
 		// The startup decisions used the descriptor read while finding the
 		// project root. Now that changes are observed, check once whether it
 		// changed in between (edited, removed or broken): if so, resolve it
@@ -622,7 +776,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		const shutdown = () => {
 			shuttingDown = true;
 			for (const w of watchers) w.close();
-			if (descriptorFile) unwatchFile(descriptorFile);
+			for (const timer of retryTimers) clearTimeout(timer);
+			retryTimers.clear();
+			if (descriptorPoll) clearInterval(descriptorPoll);
 			for (const timer of debounceTimers.values()) clearTimeout(timer);
 			debounceTimers.clear();
 			for (const ac of inflightDeploys) ac.abort();
@@ -673,3 +829,32 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 
 	return { kind: "never" };
 });
+
+/**
+ * Stat fingerprint of the descriptor (and of the link itself, so a dangling
+ * symlink differs from a missing file). Never reads the content.
+ */
+/** How often a watch that failed on a bad entry is retried. */
+const WATCH_RETRY_MS = 500;
+
+function descriptorFingerprint(path: string): string {
+	const part = (stats: BigIntStats | undefined) =>
+		stats
+			? `${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`
+			: "-";
+	// A stat can still throw (symlink loop, permission denied, ...). Map the
+	// error to a token so the poll never crashes and the change is still seen.
+	const safe = (read: () => BigIntStats | undefined) => {
+		try {
+			return part(read());
+		} catch (error) {
+			const code =
+				error instanceof Error && "code" in error ? String(error.code) : "?";
+			return `err:${code}`;
+		}
+	};
+	return [
+		safe(() => lstatSync(path, { bigint: true, throwIfNoEntry: false })),
+		safe(() => statSync(path, { bigint: true, throwIfNoEntry: false })),
+	].join("|");
+}

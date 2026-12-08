@@ -29,7 +29,7 @@ Use the CLI to:
 
 ## Prerequisites
 
-- **Node.js ≥ 22.18.0** (required for native TypeScript support)
+- **Node.js 22.20.0+ (Node 22) or 24.5.0+** (required for native TypeScript support and post-quantum TLS key exchange)
 
 ## Install
 
@@ -50,9 +50,11 @@ c8 setup          # interactive wizard
 c8 setup --yes    # set up the defaults, without prompting
 ```
 
-Each step announces its title and ends in `[SUCCESS]`, `[ERROR]`, or `[SKIPPED]`; a failed step does not stop the rest. The blueprint project and the cluster MCP connection need the local cluster — deselect the cluster and both options are disabled. A browser window opens when the local cluster reports healthy; the docs MCP connection asks you to sign in in a browser on first use.
+Each step announces its title and ends in `[SUCCESS]`, `[WARNING]`, `[ERROR]`, or `[SKIPPED]`. Skipped steps include a reason and a command to complete them later; for example, setup reports `c8ctl skills install` when no supported AI coding harness is detected, and `c8ctl mcp install --profile local` or `c8ctl mcp install --docs` when no MCP client is detected. Warnings and skips are non-fatal; only errors make setup exit nonzero. The final summary reports completed, skipped, warning, and failed steps, and “What’s next” includes skipped work. The blueprint project and the cluster MCP connection need the local cluster — deselect the cluster and both options are disabled. A browser window opens when the local cluster reports healthy; the docs MCP connection asks you to sign in in a browser on first use.
 
-A run without a selection (piped output, CI) installs nothing unless you pass `--yes`. Setup always uses the Rocket Launch example; it does not ask you to choose a blueprint. `--json` prints the plan without executing it, and `--dry-run` previews it. A re-run reuses finished work where possible; the deploy, process start, and skills install repeat by design. The exit code is `0` when every selected setup step succeeded (or nothing was installed for lack of a go-ahead) and `1` when arguments fail validation or a step failed — other eligible steps still ran, while their dependents were skipped. Ctrl+C ends the wizard by signal (`130` on POSIX shells).
+Before the first step, setup checks what the selected components need: writable directories (the c8ctl data directory, the Camunda 8 Run cache, the blueprint project, and the MCP and skills configuration directories), the download and GitHub hosts, and GitHub CLI 2.95.0 or later for the skills. Each problem is printed with a fix, such as `C8RUN_CACHE_DIR`, `HTTPS_PROXY` with `NODE_USE_ENV_PROXY=1`, or `NODE_EXTRA_CA_CERTS`. The wizard asks whether to continue; `--yes` continues. Without a suitable GitHub CLI, only the skills step is skipped. The checks work the same on Windows, where they create a test directory to detect ACL restrictions.
+
+A run without a selection (piped output, CI) installs nothing unless you pass `--yes`. Setup always uses the Rocket Launch example; it does not ask you to choose a blueprint. `--json` prints the plan without executing it, and `--dry-run` previews it. A re-run reuses finished work where possible; the deploy, process start, and skills install repeat by design. The exit code is `0` when selected steps succeed, are skipped with follow-up instructions, or complete with warnings (or nothing was installed for lack of a go-ahead). It is `1` when arguments fail validation or a step fails — unrelated steps still run, while their dependents and the deploy finale are skipped. Ctrl+C ends the wizard by signal (`130` on POSIX shells).
 
 Use `--modeler` / `--no-modeler` to force or skip the Desktop Modeler step regardless of the selection, and `--docs-mcp` to include the docs MCP connection (off unless selected or flagged).
 
@@ -651,4 +653,5 @@ Debug output is written to stderr and does not interfere with normal command out
 
 - [Cluster inspection and process management](cluster-inspection.md): list, search, and manage process instances, user tasks, incidents, and jobs.
 - [Development workflows](development-workflows.md): deploy, run, watch, and configure profiles and MCP proxy.
+- [Generated API commands](cluster-api-and-hub.md): call any Orchestration Cluster API or Camunda Hub API operation with `cluster-api` and `hub`.
 - [Extend the CLI with plugins](plugins.md): scaffold, install, and manage custom CLI plugins.

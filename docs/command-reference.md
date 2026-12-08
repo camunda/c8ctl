@@ -60,7 +60,7 @@ These flags are available on `list` and `search` commands.
 
 List resources
 
-**Resources:** pi (process-instance), pd (process-definition), ut (user-task), inc (incident), jobs, profiles (profile), plugins (plugin), users (user), roles (role), groups (group), tenants (tenant), auth (authorization), mapping-rules (mapping-rule)
+**Resources:** pi (process-instance), pd (process-definition), ut (user-task), inc (incident), jobs, profiles (profile), plugins (plugin), users (user), roles (role), groups (group), tenants (tenant), auth (authorization), mapping-rules (mapping-rule), cluster-variables (cluster-variable), secrets (secret)
 
 **Verb-level flags:**
 
@@ -218,6 +218,8 @@ List resources
 c8ctl list pi                                               # List process instances
 c8ctl list pd                                               # List process definitions
 c8ctl list users                                            # List users
+c8ctl list cluster-variables                                # List cluster variables
+c8ctl list secrets                                          # List secret references (names only; Camunda 8.10+)
 ```
 
 ---
@@ -226,7 +228,7 @@ c8ctl list users                                            # List users
 
 Search resources with filters (wildcards, date ranges, case-insensitive)
 
-**Resources:** pi (process-instance), pd (process-definition), ut (user-task), inc (incident), jobs, vars (variable), users (user), roles (role), groups (group), tenants (tenant), auth (authorization), mapping-rules (mapping-rule), ws (wait-state), ei (element-instance), message-subscriptions (message-subscription)
+**Resources:** pi (process-instance), pd (process-definition), ut (user-task), inc (incident), jobs, vars (variable), users (user), roles (role), groups (group), tenants (tenant), auth (authorization), mapping-rules (mapping-rule), ws (wait-state), ei (element-instance), message-subscriptions (message-subscription), cluster-variables (cluster-variable)
 
 **Resource-specific flags:**
 
@@ -373,6 +375,7 @@ Search resources with filters (wildcards, date ranges, case-insensitive)
 | `--ownerType` | string |  | Filter by owner type |
 | `--resourceType` | string |  | Filter by resource type |
 | `--resourceId` | string |  | Filter by resource ID |
+| `--own` | boolean |  | Only the authorizations of the authenticated user or client (Camunda 8.10+) |
 
 </details>
 
@@ -427,6 +430,20 @@ Search resources with filters (wildcards, date ranges, case-insensitive)
 
 </details>
 
+<details>
+<summary><code>cluster-variable</code></summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--name` | string |  | Filter by name (supports wildcards) |
+| `--value` | string |  | Filter by value (supports wildcards) |
+| `--scope` | string |  | Filter by scope (GLOBAL, TENANT) |
+| `--tenantId` | string |  | Filter by tenant ID |
+| `--kind` | string |  | Filter by kind (JSON, SECRET_REFERENCE; Camunda 8.10+) |
+| `--fullValue` | boolean |  | Show full (non-truncated) values |
+
+</details>
+
 **Examples:**
 
 ```bash
@@ -447,6 +464,8 @@ c8ctl search ws --elementType=SERVICE_TASK                  # Search wait states
 c8ctl search ei --processInstanceKey=2251799813685249       # Search the element instances of a process instance
 c8ctl search message-subscriptions --processInstanceKey=2251799813685249  # Search the message subscriptions of a process instance
 c8ctl search inc --processInstanceKey=2251799813685249 --includeCalled  # Search incidents of a process instance and the instances it called
+c8ctl search cluster-variables --name='DB_*'                # Search cluster variables by name
+c8ctl search auth --own --resourceType=CLUSTER_VARIABLE     # Search your own authorizations on cluster variables
 ```
 
 ---
@@ -455,7 +474,7 @@ c8ctl search inc --processInstanceKey=2251799813685249 --includeCalled  # Search
 
 Get a resource by key
 
-**Resources:** pi (process-instance), pd (process-definition), inc (incident), topology, form, user, role, group, tenant, auth (authorization), mapping-rule
+**Resources:** pi (process-instance), pd (process-definition), inc (incident), topology, form, user, role, group, tenant, auth (authorization), mapping-rule, cluster-variable
 
 **Positional arguments:**
 
@@ -469,6 +488,7 @@ Get a resource by key
 - **authorization:** `<authorizationKey>` (required)
 - **mapping-rule:** `<mappingRuleId>` (required)
 - **form:** `<key>` (required)
+- **cluster-variable:** `<name>` (required)
 
 **Resource-specific flags:**
 
@@ -502,6 +522,15 @@ Get a resource by key
 
 </details>
 
+<details>
+<summary><code>cluster-variable</code></summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--tenantId` | string |  | Tenant ID (tenant scope; omit for global scope) |
+
+</details>
+
 **Examples:**
 
 ```bash
@@ -513,6 +542,7 @@ c8ctl get form 123456                                       # Get form (searches
 c8ctl get form 123456 --ut                                  # Get form for user task only
 c8ctl get form 123456 --pd                                  # Get start form for process definition only
 c8ctl get user john                                         # Get user by username
+c8ctl get cluster-variable MY_VAR --tenantId=acme           # Get a tenant-scoped cluster variable
 ```
 
 ---
@@ -521,7 +551,11 @@ c8ctl get user john                                         # Get user by userna
 
 Create a resource (process instance, identity)
 
-**Resources:** pi (process-instance), user, role, group, tenant, auth (authorization), mapping-rule
+**Resources:** pi (process-instance), user, role, group, tenant, auth (authorization), mapping-rule, cluster-variable
+
+**Positional arguments:**
+
+- **cluster-variable:** `<name>` (required)
 
 **Resource-specific flags:**
 
@@ -596,6 +630,18 @@ Create a resource (process instance, identity)
 </details>
 
 <details>
+<summary><code>cluster-variable</code></summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--value` | string | Yes | JSON object value (or @file.json / @- to read from file/stdin) |
+| `--metadata` | string |  | JSON object of string/number metadata (or @file.json / @-; Camunda 8.10+) |
+| `--tenantId` | string |  | Tenant ID (tenant scope; omit for global scope) |
+| `--kind` | string |  | Variable kind (JSON, SECRET_REFERENCE; default JSON; Camunda 8.10+) |
+
+</details>
+
+<details>
 <summary><code>authorization</code> (<code>auth</code>)</summary>
 
 | Flag | Type | Required | Description |
@@ -614,6 +660,7 @@ Create a resource (process instance, identity)
 c8ctl create pi --id=myProcess --businessId=order-123       # Create a process instance with a Business ID
 c8ctl create pi --id=myProcess --awaitCompletion            # Create and await completion
 c8ctl create user --username=john --name='John Doe' --email=john@example.com --password=secret  # Create a user
+c8ctl create cluster-variable MY_VAR --value='{"url":"https://example.org"}'  # Create a global cluster variable
 ```
 
 ---
@@ -624,7 +671,7 @@ Delete a resource by key
 
 **Usage:** `c8ctl delete <resource> <key>`
 
-**Resources:** user, role, group, tenant, auth (authorization), mapping-rule
+**Resources:** user, role, group, tenant, auth (authorization), mapping-rule, cluster-variable
 
 **Positional arguments:**
 
@@ -634,6 +681,18 @@ Delete a resource by key
 - **tenant:** `<tenantId>` (required)
 - **authorization:** `<authorizationKey>` (required)
 - **mapping-rule:** `<mappingRuleId>` (required)
+- **cluster-variable:** `<name>` (required)
+
+**Resource-specific flags:**
+
+<details>
+<summary><code>cluster-variable</code></summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--tenantId` | string |  | Tenant ID (tenant scope; omit for global scope) |
+
+</details>
 
 **Examples:**
 
@@ -856,15 +915,19 @@ Mark a job as failed with optional error message and retry count
 
 ### `update`
 
-Update the retries or timeout of a job. At least one of --retries or --timeout must be provided.
+Update a job (retries, timeout) or a cluster variable (value, metadata). For a job, at least one of --retries or --timeout must be provided.
 
-**Resources:** job
+**Resources:** job, cluster-variable
 
 **Positional arguments:**
 
 - **job:** `<key>` (required)
+- **cluster-variable:** `<name>` (required)
 
-**Flags:**
+**Resource-specific flags:**
+
+<details>
+<summary><code>job</code></summary>
 
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
@@ -872,11 +935,25 @@ Update the retries or timeout of a job. At least one of --retries or --timeout m
 | `--timeout` | string |  | New job timeout in milliseconds |
 | `--operationReference` | string |  | Optional operation reference (long integer) |
 
+</details>
+
+<details>
+<summary><code>cluster-variable</code></summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--value` | string | Yes | JSON object value (or @file.json / @- to read from file/stdin) |
+| `--metadata` | string |  | JSON object of string/number metadata (or @file.json / @-; Camunda 8.10+) |
+| `--tenantId` | string |  | Tenant ID (tenant scope; omit for global scope) |
+
+</details>
+
 **Examples:**
 
 ```bash
 c8ctl update job 12345 --retries 3                          # Set the retry count for a job
 c8ctl update job 12345 --timeout 60000                      # Set the job timeout to 60 seconds
+c8ctl update cluster-variable MY_VAR --value='{"url":"https://example.com"}'  # Replace the value of a global cluster variable
 ```
 
 ---
@@ -1401,7 +1478,7 @@ Call any Orchestration Cluster API operation; run 'c8ctl cluster-api --help' for
 
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
-| `--body` | string |  | Request body as JSON, or @<file> to read it from a file (operations with a body) |
+| `--body` | string |  | Request body as JSON, or @\<file> to read it from a file (operations with a body) |
 | `--file` | string |  | File to upload, repeatable (multipart operations: deployment create, document create, documents create) |
 | `--physicalTenantId` | string |  | Query parameter of restoreAsClusterAdmin, changeClusterModeAsClusterAdmin, deleteHistoryBackupAsClusterAdmin, getHistoryBackupAsClusterAdmin, takeHistoryBackupAsClusterAdmin, listHistoryBackupsAsClusterAdmin, deleteRuntimeBackupAsClusterAdmin, getRuntimeBackupAsClusterAdmin, takeRuntimeBackupAsClusterAdmin, deleteRuntimeBackupStateAsClusterAdmin, getRuntimeBackupStateAsClusterAdmin, syncRuntimeBackupStateAsClusterAdmin, listRuntimeBackupsAsClusterAdmin |
 | `--dryRun` | string |  | Query parameter of restoreAsClusterAdmin, changeClusterMode, changeClusterModeAsClusterAdmin, triggerClusterRebalance, restore |
@@ -1687,6 +1764,109 @@ Each command is generated from the SDK's spec metadata: path parameters are posi
 | `c8ctl cluster-api variable-history search` | `searchVariableHistory` | Search variable history |
 | `c8ctl cluster-api variable-history-item get <variableHistoryItemKey>` | `getVariableHistoryItem` | Get variable history item |
 | `c8ctl cluster-api variables search` | `searchVariables` | Search variables |
+
+
+---
+
+### `hub`
+
+Call any Camunda Hub Public API operation; run 'c8ctl hub --help' for the list
+
+**Usage:** `c8ctl hub <command> [args]`
+
+**Resources:** catalog-asset, catalog-asset-file-usages, catalog-asset-project-usages, catalog-assets, cluster-registration, cluster-registrations, cluster-usage-metrics, environments, file, files, folder, info, member, members, project, project-catalog-asset-usages, project-environments, project-snapshot, project-snapshot-external-resources, project-snapshot-review, project-snapshots, projects, recently-deleted-files, recently-deleted-folders, recently-deleted-projects, recently-deleted-workspaces, version, versions, workspace, workspace-environments, workspaces
+
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--body` | string |  | Request body as JSON, or @\<file> to read it from a file (operations with a body) |
+| `--readme` | string |  | File to upload, repeatable (multipart operations: ingestCatalogAssets) |
+| `--template` | string |  | File to upload, repeatable (multipart operations: ingestCatalogAssets) |
+| `--id` | string |  | Query parameter of getClusterUsageMetrics |
+| `--start` | string |  | Query parameter of getClusterUsageMetrics |
+| `--end` | string |  | Query parameter of getClusterUsageMetrics |
+
+**Examples:**
+
+```bash
+c8ctl hub workspaces search --body '{}'                     # Call a Camunda Hub API operation (JSON output)
+```
+
+Each command is generated from the `@camunda8/hub-api` SDK's spec metadata: path parameters are positionals, query parameters are flags, and `--body` takes the request body as JSON (or `@file`). A multipart operation takes its files from flags named after its parts: `catalog-assets ingest` takes repeatable `--readme` and `--template` (one file each, paired by the README frontmatter). Responses print as JSON. `--dry-run` previews the request.
+
+Hub is configured by the Hub SDK's environment variables: `CAMUNDA_HUB_ADDRESS` (the Hub address; `/api/v2` is appended unless `CAMUNDA_HUB_ADDRESS_EXACT=true`), and the API client credentials `CAMUNDA_CLIENT_ID`, `CAMUNDA_CLIENT_SECRET`, `CAMUNDA_OAUTH_URL` and `CAMUNDA_HUB_TOKEN_AUDIENCE`. A 401 means Hub did not accept the credentials; a 403 means the API client lacks access.
+
+**Generated commands:**
+
+| Command | Operation | Summary |
+|---------|-----------|---------|
+| `c8ctl hub catalog-asset delete <assetKey>` | `deleteCatalogAsset` | Delete a catalog asset |
+| `c8ctl hub catalog-asset-file-usages search <assetKey>` | `searchCatalogAssetFileUsages` | Search the files using a catalog asset |
+| `c8ctl hub catalog-asset-project-usages search <assetKey>` | `searchCatalogAssetProjectUsages` | Search the projects using a catalog asset |
+| `c8ctl hub catalog-assets ingest` | `ingestCatalogAssets` | Ingest catalog assets |
+| `c8ctl hub catalog-assets search` | `searchCatalogAssets` | Search catalog assets |
+| `c8ctl hub cluster-registration create` | `createClusterRegistration` | Create or update a cluster registration |
+| `c8ctl hub cluster-registration remove <clusterId>` | `removeClusterRegistration` | Remove a cluster registration |
+| `c8ctl hub cluster-registrations list` | `getClusterRegistrations` | Get all cluster registrations |
+| `c8ctl hub cluster-usage-metrics get` | `getClusterUsageMetrics` | Get cluster usage metrics |
+| `c8ctl hub environments list` | `getEnvironments` | Get all environments |
+| `c8ctl hub file create` | `createFile` | Create a file |
+| `c8ctl hub file delete <fileKey>` | `deleteFile` | Delete a file |
+| `c8ctl hub file delete-permanently <fileKey>` | `permanentlyDeleteFile` | Permanently delete a file |
+| `c8ctl hub file get <fileKey>` | `getFile` | Get a file |
+| `c8ctl hub file purge <fileKey>` | `purgeFile` | Purge a file from all version history |
+| `c8ctl hub file restore <fileKey>` | `restoreFile` | Restore a recently deleted file |
+| `c8ctl hub file update <fileKey>` | `updateFile` | Update a file |
+| `c8ctl hub files search` | `searchFiles` | Search files |
+| `c8ctl hub folder create` | `createFolder` | Create a folder |
+| `c8ctl hub folder delete <folderKey>` | `deleteFolder` | Delete a folder |
+| `c8ctl hub folder delete-permanently <folderKey>` | `permanentlyDeleteFolder` | Permanently delete a folder |
+| `c8ctl hub folder get <folderKey>` | `getFolder` | Get a folder |
+| `c8ctl hub folder restore <folderKey>` | `restoreFolder` | Restore a recently deleted folder |
+| `c8ctl hub folder update <folderKey>` | `updateFolder` | Update a folder |
+| `c8ctl hub info get` | `getInfo` | Get API info |
+| `c8ctl hub member add <workspaceKey>` | `addMember` | Add or update a member |
+| `c8ctl hub member remove <workspaceKey> <email>` | `removeMember` | Remove a member |
+| `c8ctl hub members search` | `searchMembers` | Search members |
+| `c8ctl hub project create` | `createProject` | Create a project |
+| `c8ctl hub project delete <projectKey>` | `deleteProject` | Delete a project |
+| `c8ctl hub project delete-permanently <projectKey>` | `permanentlyDeleteProject` | Permanently delete a project |
+| `c8ctl hub project get <projectKey>` | `getProject` | Get a project |
+| `c8ctl hub project restore <projectKey>` | `restoreProject` | Restore a recently deleted project |
+| `c8ctl hub project update <projectKey>` | `updateProject` | Update a project |
+| `c8ctl hub project-catalog-asset-usages search <projectKey>` | `searchProjectCatalogAssetUsages` | Search the catalog assets used within a project |
+| `c8ctl hub project-environments list <projectKey>` | `getProjectEnvironments` | Get a project's available environments |
+| `c8ctl hub project-snapshot create` | `createProjectSnapshot` | Create a project snapshot |
+| `c8ctl hub project-snapshot delete <projectSnapshotKey>` | `deleteProjectSnapshot` | Delete a project snapshot |
+| `c8ctl hub project-snapshot duplicate <projectSnapshotKey>` | `duplicateProjectSnapshot` | Duplicate a project snapshot |
+| `c8ctl hub project-snapshot get <projectSnapshotKey>` | `getProjectSnapshot` | Get a project snapshot |
+| `c8ctl hub project-snapshot restore <projectSnapshotKey>` | `restoreProjectSnapshot` | Restore a project snapshot |
+| `c8ctl hub project-snapshot update <projectSnapshotKey>` | `updateProjectSnapshot` | Update a project snapshot |
+| `c8ctl hub project-snapshot-external-resources get <projectSnapshotKey>` | `getProjectSnapshotExternalResources` | Check whether a project snapshot references external resources |
+| `c8ctl hub project-snapshot-review request <projectSnapshotKey>` | `requestProjectSnapshotReview` | Request a review of a project snapshot |
+| `c8ctl hub project-snapshot-review submit <projectSnapshotKey>` | `submitProjectSnapshotReview` | Submit a review decision for a project snapshot |
+| `c8ctl hub project-snapshots search` | `searchProjectSnapshots` | Search project snapshots |
+| `c8ctl hub projects search` | `searchProjects` | Search projects |
+| `c8ctl hub recently-deleted-files search` | `searchRecentlyDeletedFiles` | Search recently deleted files |
+| `c8ctl hub recently-deleted-folders search` | `searchRecentlyDeletedFolders` | Search recently deleted folders |
+| `c8ctl hub recently-deleted-projects search` | `searchRecentlyDeletedProjects` | Search recently deleted projects |
+| `c8ctl hub recently-deleted-workspaces search` | `searchRecentlyDeletedWorkspaces` | Search recently deleted workspaces |
+| `c8ctl hub version create` | `createVersion` | Create a version |
+| `c8ctl hub version delete <versionKey>` | `deleteVersion` | Delete a version |
+| `c8ctl hub version get <versionKey>` | `getVersion` | Get a version |
+| `c8ctl hub version restore <versionKey>` | `restoreVersion` | Restore a version |
+| `c8ctl hub version update <versionKey>` | `updateVersion` | Update a version |
+| `c8ctl hub versions search` | `searchVersions` | Search versions |
+| `c8ctl hub workspace create` | `createWorkspace` | Create a workspace |
+| `c8ctl hub workspace delete <workspaceKey>` | `deleteWorkspace` | Delete a workspace |
+| `c8ctl hub workspace delete-permanently <workspaceKey>` | `permanentlyDeleteWorkspace` | Permanently delete a workspace |
+| `c8ctl hub workspace get <workspaceKey>` | `getWorkspace` | Get a workspace |
+| `c8ctl hub workspace restore <workspaceKey>` | `restoreWorkspace` | Restore a recently deleted workspace |
+| `c8ctl hub workspace update <workspaceKey>` | `updateWorkspace` | Update a workspace |
+| `c8ctl hub workspace-environments list <workspaceKey>` | `getWorkspaceEnvironments` | Get a workspace's assigned environments |
+| `c8ctl hub workspace-environments replace <workspaceKey>` | `replaceWorkspaceEnvironments` | Replace a workspace's assigned environments |
+| `c8ctl hub workspaces search` | `searchWorkspaces` | Search workspaces |
 
 
 ---

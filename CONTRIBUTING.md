@@ -4,7 +4,7 @@ This guide covers development setup, testing, project structure, and how to add 
 
 ## Development
 
-- **Native TypeScript**: Runs directly with Node.js 22.18+ (no compilation needed)
+- **Native TypeScript**: Runs directly with Node.js 22.20+ or 24.5+ (no compilation needed)
 
 ### Running the CLI
 
@@ -14,7 +14,7 @@ c8ctl <command>
 # Or using the alias
 c8 <command>
 
-# For local development with Node.js 22.18+ (native TypeScript)
+# For local development with Node.js 22.20+ or 24.5+ (native TypeScript)
 node src/index.ts <command>
 
 # Testing with npm link (requires build first)

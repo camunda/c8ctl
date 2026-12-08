@@ -100,6 +100,9 @@ export interface DeployHostOptions {
 	plan?: DeployPathPlan[];
 	/** Skips the server version check. */
 	serverSupportsExtensions?: boolean;
+	/** Directory whose `.c8ignore` applies instead of the one derived
+	 *  from the paths (see `selectResourcesForPaths`). */
+	ignoreBaseDir?: string;
 }
 
 function notifier(ctx: C8ctlContext): Notify {
@@ -207,6 +210,25 @@ export async function checkServerSupportsExtensions(
 }
 
 /**
+ * Whether the target cluster supports deploying extended file extensions
+ * (8.10+). `false` on any error; the reason is a `warning` event.
+ *
+ * @throws {C8ctlError} `cancelled`; target resolution errors
+ *   (`profile-not-found`, `invalid-connection`).
+ */
+export async function serverSupportsExtensions(
+	input: { target: Target },
+	ctx: C8ctlContext = {},
+): Promise<boolean> {
+	const { client } = connect(input.target, ctx);
+	return checkServerSupportsExtensions(
+		client,
+		(message) => emit(ctx, { type: "warning", message }),
+		ctx.signal,
+	);
+}
+
+/**
  * Deploy the files that `paths` resolve to.
  *
  * @throws {C8ctlError} `invalid-input`, `invalid-config`, `empty-selection`,
@@ -270,6 +292,7 @@ export async function deploy(
 		plan,
 		notify,
 		ctx.signal,
+		hostOptions.ignoreBaseDir,
 	);
 	const resources = sortForDeployment(collected.resources);
 	const skipped = {

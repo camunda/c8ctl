@@ -7,12 +7,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getLogger, type Logger } from "../../core/index.ts";
 import {
-	type ClusterApiCommand,
-	clusterApiCommands,
-	clusterApiCommandsFor,
-	clusterApiExclusions,
-	clusterApiUsage,
-	findClusterApiCommand,
+	type ApiCatalog,
+	type ApiCommand,
+	clusterApiCatalog,
+	hubApiCatalog,
 } from "../../utils/index.ts";
 import {
 	COMMAND_REGISTRY,
@@ -968,6 +966,10 @@ export async function showCommandHelp(
 		showClusterApiHelp(logger, { words });
 		return;
 	}
+	if (command === "hub") {
+		showHubHelp(logger, { words });
+		return;
+	}
 
 	// Passthrough plugin contract (#366): if the command is a registered
 	// passthrough plugin command AND the name does not collide with a
@@ -1118,12 +1120,20 @@ export async function showCommandHelp(
 	showGenericVerbHelp(resolvedVerb);
 }
 
-// ─── cluster-api ─────────────────────────────────────────────────────────────
+// ─── Generated API commands (cluster-api, hub) ───────────────────────────────
 
-function clusterApiEntryJson(c: ClusterApiCommand) {
+/** How the help of one generated API namespace is titled. */
+interface ApiHelpText {
+	/** e.g. "Call any Orchestration Cluster API operation". */
+	readonly title: string;
+	/** Extra explanation lines after the standard generated-commands text. */
+	readonly notes?: readonly string[];
+}
+
+function apiEntryJson(catalog: ApiCatalog, c: ApiCommand) {
 	return {
-		command: ["cluster-api", ...c.command].join(" "),
-		aliases: c.aliases.map((a) => ["cluster-api", ...a].join(" ")),
+		command: [catalog.namespace, ...c.command].join(" "),
+		aliases: c.aliases.map((a) => [catalog.namespace, ...a].join(" ")),
 		operationId: c.operationId,
 		method: c.method,
 		path: c.path,
@@ -1138,25 +1148,21 @@ function clusterApiEntryJson(c: ClusterApiCommand) {
 			...(c.hasBody
 				? [{ name: "body", required: false, multipart: c.multipart }]
 				: []),
-			...(c.fileField
-				? [
-						{
-							name: "file",
-							required: true,
-							multiple: c.fileField.multiple,
-							bodyField: c.fileField.name,
-						},
-					]
-				: []),
+			...c.fileFields.map((f) => ({
+				name: f.flag,
+				required: true,
+				multiple: f.multiple,
+				bodyField: f.name,
+			})),
 		],
 		audience: c.audience,
 		...(c.addedInVersion && { addedInVersion: c.addedInVersion }),
 	};
 }
 
-function clusterApiDetail(c: ClusterApiCommand): string[] {
+function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
 	const lines = [
-		`c8ctl ${clusterApiUsage(c)}`,
+		`c8ctl ${catalog.usage(c)}`,
 		"",
 		`  ${c.summary || c.operationId}`,
 		`  ${c.method} ${c.path}  (operation ${c.operationId})`,
@@ -1165,7 +1171,7 @@ function clusterApiDetail(c: ClusterApiCommand): string[] {
 		lines.push(`  Available from Camunda ${c.addedInVersion}`);
 	if (c.audience === "operator") lines.push("  Operator command");
 	for (const alias of c.aliases) {
-		lines.push(`  Alias: c8ctl cluster-api ${alias.join(" ")}`);
+		lines.push(`  Alias: c8ctl ${catalog.namespace} ${alias.join(" ")}`);
 	}
 	if (c.description) {
 		lines.push(
@@ -1179,57 +1185,61 @@ function clusterApiDetail(c: ClusterApiCommand): string[] {
 	if (c.hasBody) {
 		lines.push("", "  --body <json|@file>: the request body as a JSON object.");
 	}
-	if (c.fileField) {
+	for (const f of c.fileFields) {
 		lines.push(
-			c.fileField.multiple
-				? `  --file <path>: a file to upload as '${c.fileField.name}'; repeat for several files.`
-				: `  --file <path>: the file to upload as '${c.fileField.name}'.`,
+			f.multiple
+				? `  --${f.flag} <path>: a file to upload as '${f.name}'; repeat for several files.`
+				: `  --${f.flag} <path>: the file to upload as '${f.name}'.`,
 		);
 	}
 	return lines;
 }
 
 /**
- * Help for `c8ctl cluster-api`: the generated command list, one command's
+ * Help for a generated API namespace: the command list, one command's
  * details, or (with `json`, or in JSON output mode) the catalog for agents.
  */
-export function showClusterApiHelp(
+export function showApiHelp(
 	logger: Logger,
+	catalog: ApiCatalog,
+	text: ApiHelpText,
 	{
 		words = [],
 		json = false,
 	}: { words?: readonly string[]; json?: boolean } = {},
 ): void {
-	const match = words.length > 0 ? findClusterApiCommand(words) : undefined;
+	const ns = catalog.namespace;
+	const match = words.length > 0 ? catalog.find(words) : undefined;
 	const commands = match
 		? [match.command]
 		: words.length > 0
-			? clusterApiCommandsFor(words[0])
-			: clusterApiCommands();
+			? catalog.commandsFor(words[0])
+			: catalog.commands();
 	if (json || logger.mode === "json") {
 		logger.json({
-			command: "cluster-api",
-			commands: commands.map(clusterApiEntryJson),
+			command: ns,
+			commands: commands.map((c) => apiEntryJson(catalog, c)),
 			...(words.length === 0 && {
-				excluded: clusterApiExclusions().map((e) => e.operationId),
+				excluded: catalog.exclusions().map((e) => e.operationId),
 			}),
 		});
 		return;
 	}
 	if (match) {
-		console.log(`\n${clusterApiDetail(match.command).join("\n")}`);
+		console.log(`\n${apiDetail(catalog, match.command).join("\n")}`);
 		return;
 	}
 	const width =
 		Math.max(...commands.map((c) => c.command.join(" ").length)) + 2;
 	const lines = [
-		"c8ctl cluster-api - Call any Orchestration Cluster API operation",
+		`c8ctl ${ns} - ${text.title}`,
 		"",
-		"Usage: c8ctl cluster-api <resource> <verb> [positionals] [flags]",
+		`Usage: c8ctl ${ns} <resource> <verb> [positionals] [flags]`,
 		"",
 		"Commands are generated from the SDK. Path parameters are positionals,",
 		"query parameters are flags, and --body takes the request body as JSON",
 		"(or @file). Output is JSON. --dry-run previews the request.",
+		...(text.notes ? ["", ...text.notes] : []),
 		"",
 		"Commands:",
 		...commands.map(
@@ -1237,8 +1247,41 @@ export function showClusterApiHelp(
 				`  ${c.command.join(" ").padEnd(width)}${c.summary}${c.audience === "operator" ? " (operator)" : ""}`,
 		),
 		"",
-		"Details: c8ctl cluster-api <resource> <verb> --help",
-		"Catalog for agents: c8ctl cluster-api catalog (JSON)",
+		`Details: c8ctl ${ns} <resource> <verb> --help`,
+		`Catalog for agents: c8ctl ${ns} catalog (JSON)`,
 	];
 	console.log(`\n${lines.join("\n")}`);
+}
+
+/** Help for `c8ctl cluster-api` (see `showApiHelp`). */
+export function showClusterApiHelp(
+	logger: Logger,
+	options: { words?: readonly string[]; json?: boolean } = {},
+): void {
+	showApiHelp(
+		logger,
+		clusterApiCatalog,
+		{ title: "Call any Orchestration Cluster API operation" },
+		options,
+	);
+}
+
+/** Help for `c8ctl hub` (see `showApiHelp`). */
+export function showHubHelp(
+	logger: Logger,
+	options: { words?: readonly string[]; json?: boolean } = {},
+): void {
+	showApiHelp(
+		logger,
+		hubApiCatalog,
+		{
+			title: "Call any Camunda Hub Public API operation",
+			notes: [
+				"Hub is configured by environment variables: CAMUNDA_HUB_ADDRESS, and",
+				"API client credentials (CAMUNDA_CLIENT_ID, CAMUNDA_CLIENT_SECRET,",
+				"CAMUNDA_OAUTH_URL, CAMUNDA_HUB_TOKEN_AUDIENCE).",
+			],
+		},
+		options,
+	);
 }

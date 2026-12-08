@@ -353,9 +353,20 @@ export async function fetchAllPages<
 	pageSize = DEFAULT_PAGE_SIZE,
 	maxItems = DEFAULT_MAX_ITEMS,
 	signal?: AbortSignal,
+	options: {
+		offset?: boolean;
+		/** Where to start: a caller's `after` cursor or `from` offset. */
+		start?: { after?: string; from?: number };
+	} = {},
 ): Promise<T[]> {
 	const allItems: T[] = [];
-	let cursor: string | undefined;
+	let cursor: string | undefined = options.start?.after || undefined;
+	// Offset-only searches (e.g. statistics) return no cursor: page by `from`.
+	const startFrom =
+		cursor === undefined && (options.start?.from ?? 0) > 0
+			? options.start?.from
+			: undefined;
+	let from: number | undefined = startFrom;
 	const seenCursors = new Set<string>();
 	const consistencyOpts = { consistency: { waitUpToMs: 0 } };
 
@@ -365,6 +376,7 @@ export async function fetchAllPages<
 			page: {
 				limit: pageSize,
 				...(cursor ? { after: cursor } : {}),
+				...(from !== undefined ? { from } : {}),
 			},
 		};
 
@@ -385,12 +397,25 @@ export async function fetchAllPages<
 		const endCursor = result.page.endCursor;
 		const totalItems = Number(result.page.totalItems);
 
-		if (!endCursor || seenCursors.has(endCursor)) break;
-		if (allItems.length >= totalItems) break;
+		const offset = startFrom ?? 0;
+		// totalItems counts the whole result set, so count the items skipped by
+		// a starting offset too (also after switching to cursor paging).
+		if (offset + allItems.length >= totalItems) break;
 		if (!result.items.length) break;
+		if (!endCursor) {
+			// No cursor: with `offset`, continue by `from` while the total says
+			// more items exist (offset-only searches, e.g. statistics).
+			if (!options.offset || cursor !== undefined) break;
+			if (!Number.isFinite(totalItems)) break;
+			from = offset + allItems.length;
+			continue;
+		}
+		if (seenCursors.has(endCursor)) break;
 
 		seenCursors.add(endCursor);
 		cursor = endCursor;
+		// The API pages by offset XOR cursor: never send both.
+		from = undefined;
 		// biome-ignore lint/correctness/noConstantCondition: intentional infinite loop with multiple break conditions
 	} while (true);
 

@@ -44,7 +44,11 @@
  */
 
 import semver from "semver";
-import { isRecord, isUnversionedDevBuild } from "../../core/index.ts";
+import {
+	GLOBAL_NPM_INSTALL_PERMISSION_HINT,
+	isRecord,
+	isUnversionedDevBuild,
+} from "../../core/index.ts";
 
 /** The `engines` key a plugin declares its host requirement under. */
 export const HOST_ENGINE_KEY = "c8ctl";
@@ -188,7 +192,8 @@ export function checkHostCompat({
 		range: declaredRange,
 		message:
 			`Plugin '${pluginName}' requires c8ctl ${declaredRange}, but this is c8ctl ${hostVersion}. ` +
-			"Upgrade with 'npm install -g @camunda8/cli@latest', or install a plugin release that " +
+			"Upgrade with 'npm install -g @camunda8/cli@latest'. " +
+			`${GLOBAL_NPM_INSTALL_PERMISSION_HINT} Or install a plugin release that ` +
 			`supports c8ctl ${hostVersion}.`,
 	};
 }

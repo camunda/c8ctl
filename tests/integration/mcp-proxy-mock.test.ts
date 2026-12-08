@@ -314,7 +314,7 @@ describe("MCP Proxy Mock Server Integration Tests", () => {
 				assert.match(error.message, /Connection refused/);
 				assert.match(
 					error.message,
-					new RegExp(`http://127.0.0.1:${unreachablePort}`),
+					new RegExp(`http://127\\.0\\.0\\.1:${unreachablePort}`),
 				);
 				return true;
 			},

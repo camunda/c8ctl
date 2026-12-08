@@ -19,11 +19,20 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import {
+	assertModelerArchiveName,
+	assertModelerLinuxReleaseName,
+	assertModelerVersion,
 	isNewerModelerVersion,
 	latestStableModelerVersion,
+	modelerLinuxArchiveName,
+	modelerLinuxReleaseName,
 	modelerMacArchiveName,
 	renderDownloadProgress,
+	safePathInside,
+	safeRegularFileInside,
+	safeReleaseFileInside,
 } from "../../default-plugins/modeler/helpers.ts";
+import { parseSetupProgressLine } from "../../default-plugins/shared/setup-progress.js";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
 import { pollUntilValue } from "../utils/polling.ts";
 
@@ -34,6 +43,23 @@ const PROGRESS_COLUMNS = 60;
 const isMac = process.platform === "darwin";
 const isWindows = process.platform === "win32";
 const isLinux = process.platform === "linux";
+
+function setupProgressEvents(stderr: string) {
+	return stderr
+		.split(/\r?\n/)
+		.map(parseSetupProgressLine)
+		.filter((event) => event !== null);
+}
+
+function progressPayload(): Buffer {
+	const payload = Buffer.alloc(1_000_000);
+	let state = 0x9e3779b9;
+	for (let index = 0; index < payload.length; index += 1) {
+		state = (1_664_525 * state + 1_013_904_223) >>> 0;
+		payload[index] = state >>> 24;
+	}
+	return payload;
+}
 
 const STALLED_RELEASE_INDEX = `
 		if (process.env.STALL_RELEASE_INDEX === "1") {
@@ -49,6 +75,14 @@ const STALLED_RELEASE_INDEX = `
 					for (const signal of ["SIGINT", "SIGTERM"]) {
 						process.once(signal, () => {
 							fs.writeFileSync(process.env.INDEX_ABORT_FILE, String(init.signal.aborted));
+							if (process.env.PAUSE_AFTER_SIGNAL_DIR) {
+								const pauseDir = process.env.PAUSE_AFTER_SIGNAL_DIR;
+								fs.writeFileSync(pauseDir + "/ready", String(process.pid));
+								const signals = new Int32Array(new SharedArrayBuffer(4));
+								while (!fs.existsSync(pauseDir + "/go")) {
+									Atomics.wait(signals, 0, 0, 25);
+								}
+							}
 							if (!init.signal.aborted) stop();
 						});
 					}
@@ -69,20 +103,30 @@ import childProcess from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 
-const remap = (path) =>
-	String(path) === "/Applications" || String(path).startsWith("/Applications/")
-		? process.env.APPLICATIONS_ROOT + String(path).slice("/Applications".length)
+const LOCK_PREFIX = "/tmp/c8ctl-modeler-lifecycle.lock";
+const remap = (path) => {
+	const value = String(path);
+	if (value.startsWith(LOCK_PREFIX)) {
+		return process.env.LIFECYCLE_LOCK_ROOT + value.slice(LOCK_PREFIX.length);
+	}
+	return value === "/Applications" || value.startsWith("/Applications/")
+		? process.env.APPLICATIONS_ROOT + value.slice("/Applications".length)
 		: path;
+};
 const {
 	accessSync,
 	existsSync,
+	linkSync,
 	mkdtempSync,
 	readFileSync,
 	realpathSync,
 	renameSync,
 	rmSync,
+	unlinkSync,
+	writeFileSync,
 } = fs;
 fs.existsSync = (path) => existsSync(remap(path));
+fs.linkSync = (target, path) => linkSync(remap(target), remap(path));
 fs.mkdtempSync = (prefix, options) => mkdtempSync(remap(prefix), options);
 fs.readFileSync = (path, ...args) => readFileSync(remap(path), ...args);
 fs.realpathSync = (path, ...args) => realpathSync(remap(path), ...args);
@@ -96,6 +140,8 @@ fs.renameSync = (from, to) => {
 	return renameSync(remap(from), remap(to));
 };
 fs.rmSync = (path, options) => rmSync(remap(path), options);
+fs.unlinkSync = (path) => unlinkSync(remap(path));
+fs.writeFileSync = (path, ...args) => writeFileSync(remap(path), ...args);
 fs.accessSync = (path, mode) => {
 	if (process.env.APPLICATIONS_READONLY === "1" && String(path) === "/Applications") {
 		throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
@@ -114,25 +160,128 @@ syncBuiltinESMExports();
 
 Object.defineProperty(process.stderr, "isTTY", { value: true });
 Object.defineProperty(process.stderr, "columns", { value: ${PROGRESS_COLUMNS} });
-const releaseUrl = "https://downloads.camunda.cloud/release/camunda-modeler/";
+const officialReleaseUrl = "https://downloads.camunda.cloud/release/camunda-modeler/";
+const releaseUrl =
+	(process.env.C8CTL_MODELER_DOWNLOAD_URL || officialReleaseUrl).replace(/\\/+$/, "") + "/";
 const { fetch } = globalThis;
 const releaseVersion = process.env.MODELER_RELEASE_VERSION || "5.52.0";
+let indexFailures = Number(process.env.INDEX_FAILURES || 0);
 globalThis.fetch = async (input, init) => {
 	const url = String(input);
-	if (url === releaseUrl) {
+	if (url === releaseUrl || url === officialReleaseUrl) {
+		if (process.env.INDEX_TLS_ERROR === "1") {
+			const cause = Object.assign(new Error("simulated certificate failure"), {
+				code: "CERT_HAS_EXPIRED",
+			});
+			throw new TypeError("fetch failed", { cause });
+		}
+		if (indexFailures > 0) {
+			indexFailures -= 1;
+			return new Response("transiently unavailable", { status: 503 });
+		}
+		if (
+			process.env.MODELER_MIRROR_ONLY === "1" &&
+			releaseUrl !== officialReleaseUrl &&
+			url === officialReleaseUrl
+		) {
+			return new Response("official release index unavailable", { status: 503 });
+		}
 ${STALLED_RELEASE_INDEX}
 		return new Response('<a href="' + releaseVersion + '/">' + releaseVersion + '/</a><a href="nightly/">nightly/</a>');
+	}
+	if (process.env.DOWNLOAD_TLS_ERROR === "1") {
+		const cause = Object.assign(new Error("simulated certificate failure"), {
+			code: "CERT_HAS_EXPIRED",
+		});
+		throw new TypeError("fetch failed", { cause });
 	}
 	if (url.startsWith(releaseUrl + releaseVersion + "/")) {
 		if (process.env.STALL_DOWNLOAD === "1") {
 			fs.writeFileSync(process.env.DOWNLOAD_PID_FILE, String(process.pid));
+			let abort;
 			return new Response(new ReadableStream({
 				start(controller) {
 					controller.enqueue(new TextEncoder().encode("partial archive"));
+					abort = () =>
+						controller.error(new Error("simulated interrupted Modeler download"));
+					if (init?.signal?.aborted) {
+						abort();
+					} else {
+						init?.signal?.addEventListener("abort", abort, { once: true });
+					}
+				},
+				cancel() {
+					if (abort) init?.signal?.removeEventListener("abort", abort);
 				},
 			}));
 		}
-		return new Response("archive", { headers: { "content-length": "7" } });
+		if (process.env.MODELER_PROGRESS_DELAY === "1") {
+			const body = new ReadableStream({
+				start(controller) {
+					setTimeout(() => {
+						controller.enqueue(new TextEncoder().encode("arc"));
+						setTimeout(() => {
+							controller.enqueue(new TextEncoder().encode("hive"));
+							controller.close();
+						}, 150);
+					}, 150);
+				},
+			});
+			return new Response(body, { headers: { "content-length": "7" } });
+		}
+		const headers = new Headers(init?.headers);
+		const range = headers.get("range");
+		const ifRange = headers.get("if-range");
+		const etag = '"camunda-modeler-test-1"';
+		const archive = new TextEncoder().encode("archive");
+		if (process.env.DOWNLOAD_REQUESTS_FILE) {
+			fs.appendFileSync(
+				process.env.DOWNLOAD_REQUESTS_FILE,
+				JSON.stringify({ range, ifRange }) + "\\n",
+			);
+		}
+		const start = range ? Number(/^bytes=(\\d+)-$/.exec(range)?.[1]) : 0;
+		if (
+			process.env.DOWNLOAD_DROP === "1" &&
+			(!range || ifRange === etag)
+		) {
+			const chunk = archive.subarray(start, Math.min(start + 1, archive.length));
+			let dropTimer;
+			return new Response(new ReadableStream({
+				start(controller) {
+					controller.enqueue(chunk);
+					dropTimer = setTimeout(
+						() => controller.error(new Error("simulated dropped Modeler download")),
+						10,
+					);
+				},
+				cancel() {
+					clearTimeout(dropTimer);
+				},
+			}), {
+				status: start === 0 ? 200 : 206,
+				headers: {
+					"content-length": String(archive.length - start),
+					...(start === 0
+						? {}
+						: { "content-range": \`bytes \${start}-\${archive.length - 1}/\${archive.length}\` }),
+					etag,
+				},
+			});
+		}
+		if (range && ifRange === etag) {
+			return new Response(archive.subarray(start), {
+				status: 206,
+				headers: {
+					"content-length": String(archive.length - start),
+					"content-range": \`bytes \${start}-\${archive.length - 1}/\${archive.length}\`,
+					etag,
+				},
+			});
+		}
+		return new Response(archive, {
+			headers: { "content-length": String(archive.length), etag },
+		});
 	}
 	return fetch(input, init);
 };
@@ -157,6 +306,18 @@ childProcess.spawnSync = (command, args, options) => {
 	}
 	fs.appendFileSync(process.env.TOOL_LOG, [command, ...args].join(" ") + "\\n");
 	const winget = process.env.WINGET;
+	if (
+		command === "winget" &&
+		args[0] === process.env.WINGET_TIMEOUT_COMMAND &&
+		typeof options.timeout === "number" &&
+		options.timeout > 0
+	) {
+		return {
+			error: Object.assign(new Error("spawnSync winget ETIMEDOUT"), {
+				code: "ETIMEDOUT",
+			}),
+		};
+	}
 	if (command === "winget" && winget === "missing") {
 		return { error: Object.assign(new Error("spawnSync winget ENOENT"), { code: "ENOENT" }) };
 	}
@@ -289,7 +450,7 @@ childProcess.spawnSync = (command, args, options) => {
 		process.kill(process.pid, process.env.SIGNAL_AFTER_ARCHIVE_IO);
 	}
 	const desktopRegistration =
-		command === "/bin/bash" && String(args[0]).startsWith("/usr/bin/");
+		command === "/bin/bash" && String(args.at(-1)).startsWith("/usr/bin/");
 	if (
 		!["sudo", "true", "rm", "tar", "chmod", "ln", "mv"].includes(command) &&
 		!command.startsWith("/usr/bin/") &&
@@ -337,6 +498,23 @@ ${STALLED_RELEASE_INDEX}
 		? await fs.promises.readFile(process.env.ARCHIVE)
 		: fs.readFileSync(process.env.ARCHIVE);
 	archiveReadCompleted = process.env.SIGNAL_AFTER_ARCHIVE_IO !== undefined;
+	if (process.env.MODELER_PROGRESS_CHUNKS === "1") {
+		const midpoint = Math.floor(archive.length / 2);
+		const body = new ReadableStream({
+			start(controller) {
+				setTimeout(() => {
+					controller.enqueue(archive.subarray(0, midpoint));
+					setTimeout(() => {
+						controller.enqueue(archive.subarray(midpoint));
+						controller.close();
+					}, 150);
+				}, 150);
+			},
+		});
+		return new Response(body, {
+			headers: { "content-length": String(archive.length) },
+		});
+	}
 	return new Response(archive);
 };
 `;
@@ -352,6 +530,7 @@ function createSandbox() {
 	const binDir = join(home, "bin");
 	const applicationsRoot = join(home, "applications-root");
 	const toolLog = join(home, "tools.log");
+	const lockPath = join(home, "lifecycle.lock");
 	const preload = join(home, "preload.mjs");
 	mkdirSync(binDir);
 	mkdirSync(applicationsRoot);
@@ -371,6 +550,7 @@ function createSandbox() {
 					PATH: [binDir, "/usr/bin", "/bin"].join(delimiter),
 					HOME: home,
 					APPLICATIONS_ROOT: applicationsRoot,
+					LIFECYCLE_LOCK_ROOT: lockPath,
 					TOOL_LOG: toolLog,
 					C8CTL_DATA_DIR: join(home, "data"),
 					C8CTL_OUTPUT_MODE: "text",
@@ -385,6 +565,7 @@ function createSandbox() {
 	return {
 		home,
 		applicationsRoot,
+		lockPath,
 		/** Put a fake command on PATH that records its arguments, then runs `body`. */
 		fakeTool(name: string, body: string): void {
 			const path = join(binDir, name);
@@ -582,6 +763,8 @@ exit 0
 
 	return {
 		home,
+		archive,
+		release,
 		binDir,
 		binRoot,
 		usrBin,
@@ -626,6 +809,144 @@ function addLinuxInstall(
 	return { installDir, launcher };
 }
 
+describe("Modeler installer path validation", () => {
+	test("accepts strict release versions, names, and archive names only", () => {
+		assert.strictEqual(assertModelerVersion("5.52.0"), "5.52.0");
+		assert.strictEqual(
+			modelerLinuxReleaseName("5.52.0"),
+			"camunda-modeler-5.52.0-linux-x64",
+		);
+		assert.strictEqual(
+			modelerLinuxArchiveName("5.52.0"),
+			"camunda-modeler-5.52.0-linux-x64.tar.gz",
+		);
+		assert.strictEqual(
+			assertModelerArchiveName("camunda-modeler-5.52.0-mac-arm64.zip"),
+			"camunda-modeler-5.52.0-mac-arm64.zip",
+		);
+		for (const version of [
+			"../5.52.0",
+			"5.52.0/../../etc",
+			"-5.52.0",
+			"5.52.0-rc.1",
+			"5.52.0\n",
+			"5.52",
+			"",
+		]) {
+			assert.throws(
+				() => assertModelerVersion(version),
+				/Invalid Camunda Modeler version/,
+			);
+			assert.throws(() => modelerLinuxReleaseName(version));
+		}
+		for (const name of [
+			"camunda-modeler-5.52.0-linux-x64/..",
+			"../camunda-modeler-5.52.0-linux-x64",
+			"-camunda-modeler-5.52.0-linux-x64",
+			"camunda-modeler-latest-linux-x64",
+		]) {
+			assert.throws(
+				() => assertModelerLinuxReleaseName(name),
+				/Invalid Camunda Modeler release name/,
+			);
+		}
+		assert.throws(
+			() => assertModelerArchiveName("camunda-modeler-5.52.0-linux-x64.sh"),
+			/Invalid Camunda Modeler archive name/,
+		);
+	});
+
+	test("keeps root-run paths inside the install root", () => {
+		const root = realpathSync(
+			mkdtempSync(join(tmpdir(), "c8ctl-modeler-paths-")),
+		);
+		const outside = realpathSync(
+			mkdtempSync(join(tmpdir(), "c8ctl-modeler-outside-")),
+		);
+		try {
+			const release = join(root, "camunda-modeler-5.52.0-linux-x64");
+			mkdirSync(release);
+			writeFileSync(join(release, "chrome-sandbox"), "");
+			writeFileSync(join(outside, "chrome-sandbox"), "");
+
+			assert.strictEqual(safePathInside(release, root), release);
+			assert.strictEqual(
+				safePathInside(join(root, "not-yet-there", "file"), root),
+				join(root, "not-yet-there", "file"),
+			);
+			assert.strictEqual(
+				safeRegularFileInside(join(release, "chrome-sandbox"), release),
+				join(release, "chrome-sandbox"),
+			);
+
+			// Traversal, relative paths, the root itself, and control characters
+			assert.throws(() => safePathInside(`${root}/../etc`, root), /"\.\."/);
+			assert.throws(() => safePathInside("relative/path", root), /absolute/);
+			assert.throws(() => safePathInside(root, root), /outside/);
+			assert.throws(() => safePathInside(outside, root), /outside/);
+			assert.throws(() => safePathInside(`${release}\n`, root), /unsafe/);
+			assert.throws(() => safePathInside(`${release}\0`, root), /unsafe/);
+			// A leading "-" would be read as an option
+			assert.throws(() => safePathInside("-rf", root), /absolute/);
+			assert.throws(
+				() => safePathInside(join(root, "-rf"), root),
+				/starts with "-"/,
+			);
+
+			// A symlinked parent directory that escapes the root
+			symlinkSync(outside, join(root, "escape"));
+			assert.throws(
+				() => safePathInside(join(root, "escape", "chrome-sandbox"), root),
+				/outside/,
+			);
+			// A symlink in place of chrome-sandbox is not a regular file
+			const linked = join(root, "camunda-modeler-5.53.0-linux-x64");
+			mkdirSync(linked);
+			symlinkSync(
+				join(outside, "chrome-sandbox"),
+				join(linked, "chrome-sandbox"),
+			);
+			assert.throws(
+				() => safeRegularFileInside(join(linked, "chrome-sandbox"), linked),
+				/not a regular file/,
+			);
+			assert.throws(
+				() => safeRegularFileInside(join(linked, "missing"), linked),
+				/does not exist/,
+			);
+			assert.throws(() => safeRegularFileInside(release, root), /regular file/);
+
+			// A release directory that is itself a symlink out of the root:
+			// its regular files (chrome-sandbox, xdg scripts) are refused
+			const linkedRelease = join(root, "camunda-modeler-5.54.0-linux-x64");
+			symlinkSync(outside, linkedRelease);
+			writeFileSync(join(outside, "xdg-mime.sh"), "");
+			for (const name of ["chrome-sandbox", "xdg-mime.sh"]) {
+				assert.throws(
+					() =>
+						safeReleaseFileInside({
+							path: join(linkedRelease, name),
+							dir: linkedRelease,
+							root,
+						}),
+					/outside/,
+				);
+			}
+			assert.strictEqual(
+				safeReleaseFileInside({
+					path: join(release, "chrome-sandbox"),
+					dir: release,
+					root,
+				}),
+				join(release, "chrome-sandbox"),
+			);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+			rmSync(outside, { recursive: true, force: true });
+		}
+	});
+});
+
 describe("Modeler installer helpers", () => {
 	test("selects the latest stable release and architecture-specific archive", () => {
 		const index = [
@@ -658,6 +979,20 @@ describe("Modeler installer helpers", () => {
 			() => isNewerModelerVersion("nightly", "5.52.0"),
 			/Invalid Camunda Modeler version/,
 		);
+	});
+
+	test("bases the download rate on bytes transferred this invocation", () => {
+		// 64 MB resumed prefix plus 8 MB new bytes in 4 s: the rate is 2.0
+		// MB/s, and the ETA covers the remaining 76 MB at that rate.
+		const frame = renderDownloadProgress({
+			received: 72 * MB,
+			transferred: 8 * MB,
+			total: 148 * MB,
+			elapsedMs: 4_000,
+			columns: 80,
+			color: false,
+		});
+		assert.ok(frame.endsWith(" 48%  72.0/148.0 MB  2.0 MB/s  eta 0:38"), frame);
 	});
 
 	test("renders download progress that never wraps the terminal line", () => {
@@ -925,6 +1260,46 @@ describe("CLI behavioural: modeler install", () => {
 			assert.strictEqual(current.status, 0, current.stderr);
 			assert.match(current.stdout, /already up to date/);
 			assert.ok(!sandbox.toolCalls().some((call) => call.startsWith("ditto ")));
+			assert.ok(
+				!existsSync(sandbox.lockPath),
+				"the lifecycle lock is released after updating",
+			);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("rejects concurrent macOS lifecycle operations while the lock is held", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		fakeReleaseTools(sandbox);
+		const appPath = join(sandbox.applicationsRoot, MODELER_BUNDLE);
+		writeMacApp(appPath, "5.51.0");
+		writeFileSync(
+			sandbox.lockPath,
+			JSON.stringify({ pid: process.pid, token: "test" }),
+		);
+
+		try {
+			for (const result of [
+				await sandbox.install(),
+				await sandbox.update(),
+				await sandbox.uninstall(),
+			]) {
+				const output = result.stdout + result.stderr;
+				assert.strictEqual(result.status, 1, output);
+				assert.match(output, /Another c8ctl Modeler operation is in progress/);
+			}
+			assert.ok(
+				existsSync(appPath),
+				"the concurrent operations left the app untouched",
+			);
+			assert.ok(
+				existsSync(sandbox.lockPath),
+				"the lock owner remains untouched",
+			);
+			assert.deepStrictEqual(sandbox.toolCalls(), []);
 		} finally {
 			sandbox.cleanup();
 		}
@@ -1305,9 +1680,16 @@ describe("CLI behavioural: modeler install", () => {
 			assert.deepStrictEqual(sandbox.toolCalls(), brewChecks);
 
 			sandbox.resetToolCalls();
-			const installed = await sandbox.install({ BREW_INSTALLED: "1" });
+			const installed = await sandbox.install({
+				BREW_INSTALLED: "1",
+				C8CTL_SETUP_PROGRESS: "1",
+			});
 			assert.strictEqual(installed.status, 0, installed.stderr);
 			assert.match(installed.stdout, /Installed Camunda Modeler with Homebrew/);
+			assert.deepStrictEqual(
+				setupProgressEvents(installed.stderr).map((event) => event.phase),
+				["start", "end"],
+			);
 			assert.deepStrictEqual(sandbox.toolCalls(), [
 				...brewChecks,
 				"brew install --cask camunda-modeler",
@@ -1380,6 +1762,42 @@ describe("CLI behavioural: modeler install", () => {
 			}
 		});
 	}
+
+	test("times out Homebrew probes and installs with an actionable hint", {
+		skip: !isMac,
+	}, async () => {
+		const cases = [
+			{
+				body: "exec /bin/sleep 60",
+				expected: /Could not check Homebrew timed out after .*brew --version/,
+			},
+			{
+				body: 'if [ "$1" = "--version" ]; then exit 0; fi\nexec /bin/sleep 60',
+				expected:
+					/Could not check the Homebrew Modeler cask timed out after .*brew list --cask --versions camunda-modeler/,
+			},
+			{
+				body: 'if [ "$1" = "--version" ]; then exit 0; fi\nif [ "$1" = "list" ]; then exit 1; fi\nexec /bin/sleep 60',
+				expected:
+					/Homebrew could not install Camunda Modeler timed out after .*brew install --cask camunda-modeler/,
+			},
+		];
+		for (const scenario of cases) {
+			const sandbox = createSandbox();
+			sandbox.fakeTool("brew", scenario.body);
+			try {
+				const result = await sandbox.install({
+					// Leave room for process startup under parallel test load; the fake
+					// executable blocks indefinitely, so this still exercises timeout handling.
+					C8CTL_MODELER_PACKAGE_MANAGER_TIMEOUT_MS: "2000",
+				});
+				assert.strictEqual(result.status, 1, result.stdout + result.stderr);
+				assert.match(result.stdout + result.stderr, scenario.expected);
+			} finally {
+				sandbox.cleanup();
+			}
+		}
+	});
 
 	test("registers the Homebrew bundle in a custom application directory", {
 		skip: !isMac,
@@ -1521,6 +1939,308 @@ describe("CLI behavioural: modeler install", () => {
 			for (const frame of frames) {
 				assert.ok(frame.length < PROGRESS_COLUMNS, `wraps: "${frame}"`);
 			}
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("persists an interrupted release download and resumes it on a later invocation", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		fakeReleaseTools(sandbox);
+		const archiveName = modelerMacArchiveName("5.52.0", process.arch);
+		const archivePath = join(
+			sandbox.home,
+			"data",
+			"downloads",
+			"modeler",
+			archiveName,
+		);
+		const requestsFile = join(sandbox.home, "download-requests.jsonl");
+		try {
+			const failed = await sandbox.install({
+				DOWNLOAD_DROP: "1",
+				DOWNLOAD_REQUESTS_FILE: requestsFile,
+				C8CTL_MODELER_DOWNLOAD_RETRY_DELAY_MS: "0",
+			});
+			assert.strictEqual(failed.status, 1, failed.stdout + failed.stderr);
+			assert.match(
+				failed.stdout + failed.stderr,
+				/The incomplete download was kept at/,
+			);
+			assert.ok(existsSync(archivePath));
+			assert.ok(statSync(archivePath).size > 0);
+			assert.ok(existsSync(`${archivePath}.resume.json`));
+			assert.doesNotMatch(
+				readFileSync(`${archivePath}.resume.json`, "utf8"),
+				/https?:\/\//,
+			);
+
+			const resumed = await sandbox.install({
+				DOWNLOAD_REQUESTS_FILE: requestsFile,
+				C8CTL_MODELER_DOWNLOAD_RETRY_DELAY_MS: "0",
+			});
+			assert.strictEqual(resumed.status, 0, resumed.stdout + resumed.stderr);
+			assert.match(resumed.stdout, /Installed Camunda Modeler 5\.52\.0/);
+			assert.strictEqual(existsSync(archivePath), false);
+			assert.strictEqual(existsSync(`${archivePath}.resume.json`), false);
+
+			const lastRequest = readFileSync(requestsFile, "utf8")
+				.trim()
+				.split("\n")
+				.at(-1);
+			assert.ok(lastRequest);
+			const request: unknown = JSON.parse(lastRequest);
+			assert.ok(typeof request === "object" && request !== null);
+			assert.strictEqual(Reflect.get(request, "range"), "bytes=4-");
+			assert.strictEqual(
+				Reflect.get(request, "ifRange"),
+				'"camunda-modeler-test-1"',
+			);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("uses the configured mirror for Modeler release discovery", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		fakeReleaseTools(sandbox);
+		try {
+			const result = await sandbox.install({
+				C8CTL_MODELER_DOWNLOAD_URL: "https://mirror.example/modeler/",
+				MODELER_MIRROR_ONLY: "1",
+			});
+			assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+			assert.match(result.stdout, /Installed Camunda Modeler 5\.52\.0/);
+			assert.ok(
+				!existsSync(sandbox.lockPath),
+				"the lifecycle lock is released after installing",
+			);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("emits download speed for a quiet macOS Modeler download", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		fakeReleaseTools(sandbox);
+		try {
+			const result = await sandbox.install(
+				{
+					C8CTL_SETUP_PROGRESS: "1",
+					MODELER_PROGRESS_DELAY: "1",
+				},
+				"--quiet",
+			);
+			assert.strictEqual(result.status, 0, result.stderr);
+			const events = setupProgressEvents(result.stderr);
+			assert.strictEqual(events[0]?.phase, "start");
+			assert.ok(
+				events.some(
+					(event) => event.type === "download" && event.phase === "progress",
+				),
+			);
+			const progressEvent = events.find(
+				(event) => event.type === "download" && event.phase === "progress",
+			);
+			assert.ok(
+				progressEvent?.type === "download" &&
+					progressEvent.phase === "progress",
+			);
+			assert.ok(
+				typeof progressEvent.speedBytesPerSecond === "number" &&
+					progressEvent.speedBytesPerSecond > 0,
+			);
+			const lastEvent = events.at(-1);
+			assert.ok(lastEvent?.phase === "end" && lastEvent.success);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("emits speed and ETA for a quiet Linux Modeler download", {
+		skip: isWindows,
+	}, async () => {
+		const sandbox = createLinuxSandbox();
+		try {
+			writeFileSync(
+				join(sandbox.release, "progress-payload.bin"),
+				progressPayload(),
+			);
+			execFileSync("tar", [
+				"-czf",
+				sandbox.archive,
+				"-C",
+				dirname(sandbox.release),
+				basename(sandbox.release),
+			]);
+			const result = await sandbox.install(
+				{
+					C8CTL_SETUP_PROGRESS: "1",
+					MODELER_PROGRESS_CHUNKS: "1",
+				},
+				"--quiet",
+			);
+			assert.strictEqual(result.status, 0, result.stderr);
+			const progressEvent = setupProgressEvents(result.stderr).find(
+				(event) => event.type === "download" && event.phase === "progress",
+			);
+			assert.ok(
+				progressEvent?.type === "download" &&
+					progressEvent.phase === "progress",
+			);
+			assert.ok(
+				typeof progressEvent.speedBytesPerSecond === "number" &&
+					progressEvent.speedBytesPerSecond > 0,
+			);
+			assert.ok(
+				typeof progressEvent.etaSeconds === "number" &&
+					progressEvent.etaSeconds > 0,
+			);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("uses the Modeler data-directory hint when a resumed archive cannot be written", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		fakeReleaseTools(sandbox);
+		const archiveName = modelerMacArchiveName("5.52.0", process.arch);
+		const archivePath = join(
+			sandbox.home,
+			"data",
+			"downloads",
+			"modeler",
+			archiveName,
+		);
+		try {
+			const interrupted = await sandbox.install({
+				DOWNLOAD_DROP: "1",
+				C8CTL_MODELER_DOWNLOAD_RETRY_DELAY_MS: "0",
+			});
+			assert.strictEqual(
+				interrupted.status,
+				1,
+				interrupted.stdout + interrupted.stderr,
+			);
+			assert.ok(existsSync(archivePath));
+			assert.ok(statSync(archivePath).size > 0);
+			chmodSync(archivePath, 0o444);
+
+			const failed = await sandbox.install({
+				C8CTL_MODELER_DOWNLOAD_RETRY_DELAY_MS: "0",
+			});
+			const output = failed.stdout + failed.stderr;
+			assert.strictEqual(failed.status, 1, output);
+			assert.match(output, /Set C8CTL_DATA_DIR to a different directory/);
+			assert.doesNotMatch(output, /C8RUN_CACHE_DIR/);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("includes proxy, CA, mirror, and manual-download hints on TLS failures", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		fakeReleaseTools(sandbox);
+		try {
+			const result = await sandbox.install({
+				DOWNLOAD_TLS_ERROR: "1",
+				HTTPS_PROXY: "http://proxy-user:proxy-secret@proxy.example:8080",
+				C8CTL_MODELER_DOWNLOAD_URL: "https://mirror.example/modeler",
+			});
+			const output = result.stdout + result.stderr;
+			assert.strictEqual(result.status, 1, output);
+			assert.match(output, /HTTPS_PROXY is set/);
+			assert.match(output, /NODE_USE_ENV_PROXY=1/);
+			assert.match(output, /NODE_EXTRA_CA_CERTS/);
+			assert.match(output, /C8CTL_MODELER_DOWNLOAD_URL/);
+			assert.match(output, /Download manually from https:\/\/mirror\.example/);
+			assert.doesNotMatch(output, /proxy-user|proxy-secret/);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("rejects a Modeler mirror URL with credentials before any request", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		fakeReleaseTools(sandbox);
+		try {
+			const result = await sandbox.install({
+				C8CTL_MODELER_DOWNLOAD_URL:
+					"https://user:mirror-secret@mirror.example/modeler/",
+			});
+			const output = result.stdout + result.stderr;
+			assert.strictEqual(result.status, 1, output);
+			assert.match(output, /contains credentials/);
+			assert.match(output, /C8CTL_MODELER_DOWNLOAD_URL/);
+			assert.doesNotMatch(output, /mirror-secret/);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("applies download failure diagnostics when release discovery fails", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		fakeReleaseTools(sandbox);
+		try {
+			const result = await sandbox.install({
+				INDEX_TLS_ERROR: "1",
+				HTTPS_PROXY: "http://proxy-user:proxy-secret@proxy.example:8080",
+				C8CTL_MODELER_DOWNLOAD_URL: "https://mirror.example/modeler",
+				C8CTL_MODELER_DOWNLOAD_RETRY_DELAY_MS: "0",
+			});
+			const output = result.stdout + result.stderr;
+			assert.strictEqual(result.status, 1, output);
+			assert.match(output, /HTTPS_PROXY is set/);
+			assert.match(output, /NODE_EXTRA_CA_CERTS/);
+			assert.match(output, /C8CTL_MODELER_DOWNLOAD_URL/);
+			assert.doesNotMatch(output, /proxy-user|proxy-secret/);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("retries release discovery on a transient failure and installs", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		fakeReleaseTools(sandbox);
+		try {
+			const result = await sandbox.install({
+				INDEX_FAILURES: "2",
+				C8CTL_MODELER_DOWNLOAD_RETRY_DELAY_MS: "0",
+			});
+			assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+			assert.match(result.stdout, /Installed Camunda Modeler 5\.52\.0/);
+			assert.match(result.stderr, /Retrying \(1\/3\)/);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("installs on Linux with a relative C8CTL_DATA_DIR", {
+		skip: isWindows,
+	}, async () => {
+		const sandbox = createLinuxSandbox();
+		try {
+			const result = await sandbox.installFrom(sandbox.home, {
+				C8CTL_DATA_DIR: "./.c8ctl",
+			});
+			assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+			assert.match(result.stdout, /Installed Camunda Modeler 5\.52\.0/);
 		} finally {
 			sandbox.cleanup();
 		}
@@ -1675,8 +2395,14 @@ describe("CLI behavioural: modeler install", () => {
 			assert.deepStrictEqual(sandbox.toolCalls(), wingetChecks);
 
 			sandbox.resetToolCalls();
-			const installed = await sandbox.install();
+			const installed = await sandbox.install({
+				C8CTL_SETUP_PROGRESS: "1",
+			});
 			assert.strictEqual(installed.status, 0, installed.stderr);
+			assert.deepStrictEqual(
+				setupProgressEvents(installed.stderr).map((event) => event.phase),
+				["start", "end"],
+			);
 			assert.ok(
 				installed.stdout.includes(
 					`Installed Camunda Modeler with winget to ${sandbox.installDir}`,
@@ -1900,6 +2626,36 @@ describe("CLI behavioural: modeler install", () => {
 		}
 	});
 
+	test("times out winget probes and installs with an actionable hint", async () => {
+		const scenarios: { env: Record<string, string>; expected: RegExp }[] = [
+			{
+				env: { WINGET_TIMEOUT_COMMAND: "--version" },
+				expected: /Could not check winget timed out after .*winget --version/,
+			},
+			{
+				env: {
+					WINGET: "available",
+					WINGET_TIMEOUT_COMMAND: "install",
+				},
+				expected:
+					/winget could not install Camunda Modeler timed out after .*winget install/,
+			},
+		];
+		for (const scenario of scenarios) {
+			const sandbox = createWindowsSandbox();
+			try {
+				const result = await sandbox.install({
+					C8CTL_MODELER_PACKAGE_MANAGER_TIMEOUT_MS: "50",
+					...scenario.env,
+				});
+				assert.strictEqual(result.status, 1, result.stdout + result.stderr);
+				assert.match(result.stdout + result.stderr, scenario.expected);
+			} finally {
+				sandbox.cleanup();
+			}
+		}
+	});
+
 	test("skips only an executable Modeler on PATH on Linux", {
 		skip: !isLinux,
 	}, async () => {
@@ -2083,7 +2839,7 @@ describe("CLI behavioural: modeler install", () => {
 				sandbox
 					.toolCalls()
 					.includes(
-						"/bin/bash /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_register.sh",
+						"/bin/bash -- /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_register.sh",
 					),
 				sandbox.toolCalls().join("\n"),
 			);
@@ -2113,7 +2869,7 @@ describe("CLI behavioural: modeler install", () => {
 				sandbox
 					.toolCalls()
 					.includes(
-						"/bin/bash /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_register.sh",
+						"/bin/bash -- /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_register.sh",
 					),
 				sandbox.toolCalls().join("\n"),
 			);
@@ -2145,15 +2901,18 @@ describe("CLI behavioural: modeler install", () => {
 			const [authenticate, removeLauncher, extract, ...rest] =
 				sandbox.toolCalls();
 			assert.strictEqual(authenticate, "sudo true");
-			assert.strictEqual(removeLauncher, "sudo rm -f /usr/bin/camunda-modeler");
+			assert.strictEqual(
+				removeLauncher,
+				"sudo rm -f -- /usr/bin/camunda-modeler",
+			);
 			assert.match(
 				extract,
 				/^sudo tar --no-same-owner -xzf \S+\/camunda-modeler-5\.52\.0-linux-x64\.tar\.gz -C \/usr\/bin$/,
 			);
 			assert.deepStrictEqual(rest, [
-				`sudo chmod 4755 ${releaseDir}/chrome-sandbox`,
-				"sudo ln -sfn camunda-modeler-5.52.0-linux-x64/camunda-modeler /usr/bin/camunda-modeler",
-				`/bin/bash ${releaseDir}/support/xdg_register.sh`,
+				`sudo chmod -- 4755 ${releaseDir}/chrome-sandbox`,
+				"sudo ln -sfn -- camunda-modeler-5.52.0-linux-x64/camunda-modeler /usr/bin/camunda-modeler",
+				`/bin/bash -- ${releaseDir}/support/xdg_register.sh`,
 			]);
 			const installed = join(sandbox.usrBin, basename(releaseDir));
 			assert.strictEqual(
@@ -2318,14 +3077,14 @@ describe("CLI behavioural: modeler install", () => {
 				sandbox
 					.toolCalls()
 					.includes(
-						"/bin/bash /usr/bin/camunda-modeler-5.51.0-linux-x64/support/xdg_unregister.sh",
+						"/bin/bash -- /usr/bin/camunda-modeler-5.51.0-linux-x64/support/xdg_unregister.sh",
 					),
 			);
 			assert.ok(
 				sandbox
 					.toolCalls()
 					.includes(
-						"/bin/bash /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_register.sh",
+						"/bin/bash -- /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_register.sh",
 					),
 			);
 
@@ -2407,16 +3166,16 @@ describe("CLI behavioural: modeler install", () => {
 				sandbox
 					.toolCalls()
 					.includes(
-						"/bin/bash /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_unregister.sh",
+						"/bin/bash -- /usr/bin/camunda-modeler-5.52.0-linux-x64/support/xdg_unregister.sh",
 					),
 			);
 			// The release goes before the launcher, so a failed removal keeps
 			// a detectable installation identity for the retry.
 			const calls = sandbox.toolCalls();
 			const removeDir = calls.indexOf(
-				"rm -rf /usr/bin/camunda-modeler-5.52.0-linux-x64",
+				"rm -rf -- /usr/bin/camunda-modeler-5.52.0-linux-x64",
 			);
-			const removeLauncher = calls.indexOf("rm -f /usr/bin/camunda-modeler");
+			const removeLauncher = calls.indexOf("rm -f -- /usr/bin/camunda-modeler");
 			assert.ok(removeDir !== -1 && removeLauncher !== -1, calls.join("\n"));
 			assert.ok(
 				removeDir < removeLauncher,
@@ -2698,7 +3457,11 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 		addLinuxInstall(sandbox, "5.51.0");
 		const downloadTmp = join(sandbox.home, "download-tmp");
 		const pidFile = join(sandbox.home, "download.pid");
+		const signalPauseDir = join(sandbox.home, "signal-pause");
+		const signalPauseReady = join(signalPauseDir, "ready");
+		const releaseSignalPause = join(signalPauseDir, "go");
 		mkdirSync(downloadTmp);
+		mkdirSync(signalPauseDir);
 		// A stale lock from a killed run; the stalled update reclaims it.
 		writeFileSync(sandbox.lockPath, "not-a-pid");
 		const stalled = sandbox.update({
@@ -2707,6 +3470,7 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 			STALL_RELEASE_INDEX: "1",
 			DOWNLOAD_PID_FILE: pidFile,
 			INDEX_ABORT_FILE: join(sandbox.home, "index-aborted"),
+			PAUSE_AFTER_SIGNAL_DIR: signalPauseDir,
 		});
 
 		try {
@@ -2726,6 +3490,27 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 			);
 
 			process.kill(Number(readFileSync(pidFile, "utf8")), "SIGTERM");
+			await pollUntilValue(
+				async () =>
+					existsSync(signalPauseReady) ? signalPauseReady : undefined,
+				15_000,
+				25,
+				"the interrupted Modeler run's cleanup pause",
+			);
+			const concurrentDuringCleanup = await sandbox.update({
+				FAKE_UID: "0",
+			});
+			assert.strictEqual(
+				concurrentDuringCleanup.status,
+				1,
+				concurrentDuringCleanup.stdout + concurrentDuringCleanup.stderr,
+			);
+			assert.match(
+				concurrentDuringCleanup.stdout + concurrentDuringCleanup.stderr,
+				/Another c8ctl Modeler operation is in progress/,
+			);
+			writeFileSync(releaseSignalPause, "");
+
 			const interrupted = await stalled;
 			assert.strictEqual(interrupted.signal, "SIGTERM", interrupted.stderr);
 			assert.ok(
@@ -2737,6 +3522,7 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 			assert.strictEqual(retried.status, 0, retried.stderr);
 			assert.match(retried.stdout, /Updated Camunda Modeler to 5\.52\.0/);
 		} finally {
+			writeFileSync(releaseSignalPause, "");
 			if (existsSync(pidFile)) {
 				try {
 					process.kill(Number(readFileSync(pidFile, "utf8")), "SIGTERM");
@@ -2867,12 +3653,20 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 	}
 
 	for (const signal of ["SIGINT", "SIGTERM"] as const) {
-		test(`cleans up a partial download before exiting on ${signal}`, {
+		test(`preserves an interrupted partial download before exiting on ${signal}`, {
 			skip: !isMac,
 		}, async () => {
 			const sandbox = createSandbox();
 			const downloadTmp = join(sandbox.home, "download-tmp");
 			const pidFile = join(sandbox.home, "download.pid");
+			const archiveName = modelerMacArchiveName("5.52.0", process.arch);
+			const archivePath = join(
+				sandbox.home,
+				"data",
+				"downloads",
+				"modeler",
+				archiveName,
+			);
 			mkdirSync(downloadTmp);
 			const resultPromise = sandbox.install({
 				TMPDIR: downloadTmp,
@@ -2880,12 +3674,11 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 				DOWNLOAD_PID_FILE: pidFile,
 			});
 			try {
-				const archiveName = modelerMacArchiveName("5.52.0", process.arch);
 				await pollUntilValue(
 					async () =>
-						readdirSync(downloadTmp)
-							.map((dir) => join(downloadTmp, dir, archiveName))
-							.find((path) => existsSync(path) && statSync(path).size > 0),
+						existsSync(archivePath) && statSync(archivePath).size > 0
+							? archivePath
+							: undefined,
 					15_000,
 					25,
 					"a partially written Modeler archive",
@@ -2898,6 +3691,13 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 				assert.strictEqual(result.timedOut, false, result.stderr);
 				assert.strictEqual(result.status, null, result.stderr);
 				assert.strictEqual(result.signal, signal, result.stderr);
+				assert.ok(existsSync(archivePath));
+				assert.ok(statSync(archivePath).size > 0);
+				assert.strictEqual(
+					existsSync(`${archivePath}.resume.json`),
+					false,
+					"an interrupted response without a validator is not resumable",
+				);
 				assert.deepStrictEqual(readdirSync(downloadTmp), []);
 				assert.deepStrictEqual(readdirSync(sandbox.applicationsRoot), []);
 				assert.deepStrictEqual(sandbox.toolCalls(), []);

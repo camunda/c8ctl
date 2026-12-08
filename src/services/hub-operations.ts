@@ -1,0 +1,190 @@
+/**
+ * Generated Hub services: every Camunda Hub Public API operation the Hub SDK
+ * ships, as one service built from its operation catalogue.
+ *
+ * Hub is configured by the Hub client's own `CAMUNDA_*` variables
+ * (`CAMUNDA_HUB_ADDRESS` and the API client credentials), read from
+ * `ctx.env` only.
+ */
+
+import {
+	buildOperationRequest,
+	type OperationId,
+	operations,
+} from "@camunda8/hub-api/operations";
+import type {
+	C8ctlContext,
+	HubClient,
+	HubTokenProvider,
+} from "../core/index.ts";
+import {
+	C8ctlError,
+	callHub,
+	createHubApiClient,
+	isRecord,
+	throwIfCancelled,
+} from "../core/index.ts";
+import {
+	type OperationRequestPreview,
+	previewOrInvalidInput,
+} from "./operations.ts";
+
+/** A Hub operation: a `HubClient` method name. */
+export type HubOperation = OperationId & keyof HubClient;
+/** The input of a Hub operation: path, query and body fields in one object. */
+export type HubOperationInput<Op extends HubOperation> = Parameters<
+	HubClient[Op]
+>[0];
+/** The result of a Hub operation, as the Hub SDK returns it. */
+export type HubOperationResult<Op extends HubOperation> = Awaited<
+	ReturnType<HubClient[Op]>
+>;
+
+export interface CreateHubClientInput {
+	/** A bearer token source that replaces the configured authentication. */
+	tokenProvider?: HubTokenProvider;
+}
+
+/**
+ * Create a Hub client from `ctx.env` and `ctx.fetch`. A host that calls Hub
+ * repeatedly keeps it and passes it as `client`.
+ *
+ * @throws {C8ctlError} `invalid-connection` for an invalid configuration.
+ */
+export function createHubServiceClient(
+	input: CreateHubClientInput = {},
+	ctx: C8ctlContext = {},
+): HubClient {
+	try {
+		return createHubApiClient({
+			env: ctx.env ?? {},
+			// Silent without `ctx.env` (services never print); an explicit
+			// `ctx.sdkLogLevel` wins, as for cluster clients.
+			logLevel: ctx.sdkLogLevel ?? (ctx.env ? undefined : "silent"),
+			...(input.tokenProvider && { tokenProvider: input.tokenProvider }),
+			...(ctx.fetch && { fetch: ctx.fetch }),
+		});
+	} catch (error) {
+		throw new C8ctlError(
+			"invalid-connection",
+			`The Hub configuration is invalid: ${error instanceof Error ? error.message : String(error)}`,
+			{ cause: error },
+		);
+	}
+}
+
+export interface CallHubOperationInput<Op extends HubOperation>
+	extends CreateHubClientInput {
+	/** The operation, e.g. `searchCatalogAssets`. */
+	operation: Op;
+	/** Path parameters, query parameters and body fields in one object. */
+	input: HubOperationInput<Op>;
+	/** A Hub client to reuse. Default: one created from `ctx`. */
+	client?: HubClient;
+}
+
+function assertOperation(name: string): void {
+	if (!isHubOperation(name)) {
+		throw new C8ctlError(
+			"invalid-input",
+			`The Hub SDK has no operation ${name}`,
+			{ field: "operation" },
+		);
+	}
+}
+
+function isOperationId(name: string): name is OperationId {
+	return Object.hasOwn(operations, name);
+}
+
+/** Whether `name` is an operation of the Hub client. */
+export function isHubOperation(name: string): name is HubOperation {
+	return isOperationId(name);
+}
+
+/** The request `callHubOperation` sends for `input` to `restAddress`. */
+export function callHubOperationRequest(
+	input: { operation: string; input: unknown },
+	restAddress: string,
+): OperationRequestPreview {
+	const { operation } = input;
+	if (!isHubOperation(operation)) {
+		throw new C8ctlError(
+			"invalid-input",
+			`The Hub SDK has no operation ${operation}`,
+			{ field: "operation" },
+		);
+	}
+	return previewOrInvalidInput(() =>
+		buildOperationRequest(
+			operation,
+			input.input === undefined
+				? undefined
+				: isRecord(input.input)
+					? input.input
+					: {},
+			restAddress,
+		),
+	);
+}
+
+/**
+ * Call any Hub operation.
+ *
+ * @throws {C8ctlError} `invalid-connection` for an invalid configuration;
+ *   `invalid-input` for an unknown operation; the Hub error codes
+ *   (`not-found`, `unauthorized`, …); `cancelled`.
+ */
+export async function callHubOperation<Op extends HubOperation>(
+	input: CallHubOperationInput<Op>,
+	ctx: C8ctlContext = {},
+): Promise<HubOperationResult<Op>> {
+	assertOperation(input.operation);
+	throwIfCancelled(ctx);
+	// Created outside callHub so a configuration error keeps its
+	// invalid-connection code.
+	const client = input.client ?? createHubServiceClient(input, ctx);
+	return callHub(
+		() =>
+			Promise.resolve(
+				Reflect.apply(client[input.operation], client, [input.input]),
+			),
+		ctx,
+	);
+}
+
+export interface CallHubOperationByNameInput extends CreateHubClientInput {
+	/** The operation name, e.g. from a catalogue or user input. */
+	operation: string;
+	/** Path parameters, query parameters and body fields in one object. */
+	input: Record<string, unknown>;
+	/** A Hub client to reuse. Default: one created from `ctx`. */
+	client?: HubClient;
+}
+
+/**
+ * `callHubOperation` for an operation named at run time: the input and
+ * result are not typed per operation.
+ *
+ * @throws {C8ctlError} as `callHubOperation`.
+ */
+export async function callHubOperationByName(
+	input: CallHubOperationByNameInput,
+	ctx: C8ctlContext = {},
+): Promise<unknown> {
+	const { operation } = input;
+	if (!isHubOperation(operation)) {
+		throw new C8ctlError(
+			"invalid-input",
+			`The Hub SDK has no operation ${operation}`,
+			{ field: "operation" },
+		);
+	}
+	throwIfCancelled(ctx);
+	const client = input.client ?? createHubServiceClient(input, ctx);
+	return callHub(
+		() =>
+			Promise.resolve(Reflect.apply(client[operation], client, [input.input])),
+		ctx,
+	);
+}

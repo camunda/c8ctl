@@ -9,6 +9,9 @@
 import {
 	AuthorizationKey,
 	BusinessId,
+	ClusterVariableKindEnum,
+	ClusterVariableName,
+	ClusterVariableScopeEnum,
 	ElementInstanceKey,
 	ElementInstanceStateEnum,
 	GroupId,
@@ -26,10 +29,12 @@ import {
 	WaitStateTypeEnum,
 } from "@camunda8/orchestration-cluster-api";
 import {
-	clusterApiCommands,
+	type ApiCatalog,
+	clusterApiCatalog,
 	clusterApiOperationWords,
 	clusterApiQueryFlags,
 	clusterApiResources,
+	hubApiCatalog,
 } from "../utils/index.ts";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -225,6 +230,8 @@ export const RESOURCE_ALIASES: Record<string, string> = {
 	ei: "element-instance",
 	"element-instances": "element-instance",
 	"message-subscriptions": "message-subscription",
+	"cluster-variables": "cluster-variable",
+	secrets: "secret",
 };
 
 // ─── Environment Variables ───────────────────────────────────────────────────
@@ -630,6 +637,77 @@ const TENANT_SEARCH_FLAGS = {
 	name: { type: "string", description: "Filter by name" },
 } as const satisfies Record<string, FlagDef>;
 
+const CLUSTER_VARIABLE_TENANT_FLAG = {
+	tenantId: {
+		type: "string",
+		description: "Tenant ID (tenant scope; omit for global scope)",
+		validate: TenantId.assumeExists,
+	},
+} as const satisfies Record<string, FlagDef>;
+
+const CLUSTER_VARIABLE_VALUE_FLAGS = {
+	value: {
+		type: "string",
+		required: true,
+		description:
+			"JSON object value (or @file.json / @- to read from file/stdin)",
+	},
+	metadata: {
+		type: "string",
+		description:
+			"JSON object of string/number metadata (or @file.json / @-; Camunda 8.10+)",
+	},
+	...CLUSTER_VARIABLE_TENANT_FLAG,
+} as const satisfies Record<string, FlagDef>;
+
+const CREATE_CLUSTER_VARIABLE_FLAGS = {
+	...CLUSTER_VARIABLE_VALUE_FLAGS,
+	kind: {
+		type: "string",
+		description:
+			"Variable kind (JSON, SECRET_REFERENCE; default JSON; Camunda 8.10+)",
+		enum: ClusterVariableKindEnum,
+	},
+} as const satisfies Record<string, FlagDef>;
+
+const CLUSTER_VARIABLE_SEARCH_FLAGS = {
+	name: {
+		type: "string",
+		description: "Filter by name (supports wildcards)",
+	},
+	value: {
+		type: "string",
+		description: "Filter by value (supports wildcards)",
+	},
+	scope: {
+		type: "string",
+		description: "Filter by scope (GLOBAL, TENANT)",
+		enum: ClusterVariableScopeEnum,
+	},
+	tenantId: {
+		type: "string",
+		description: "Filter by tenant ID",
+		validate: TenantId.assumeExists,
+	},
+	kind: {
+		type: "string",
+		description: "Filter by kind (JSON, SECRET_REFERENCE; Camunda 8.10+)",
+		enum: ClusterVariableKindEnum,
+	},
+	fullValue: {
+		type: "boolean",
+		description: "Show full (non-truncated) values",
+	},
+} as const satisfies Record<string, FlagDef>;
+
+const CLUSTER_VARIABLE_POSITIONALS = [
+	{
+		name: "name",
+		required: true,
+		validate: ClusterVariableName.assumeExists,
+	},
+] as const satisfies readonly PositionalDef[];
+
 const AUTH_SEARCH_FLAGS = {
 	ownerId: { type: "string", description: "Filter by owner ID" },
 	ownerType: { type: "string", description: "Filter by owner type" },
@@ -638,6 +716,15 @@ const AUTH_SEARCH_FLAGS = {
 		description: "Filter by resource type",
 	},
 	resourceId: { type: "string", description: "Filter by resource ID" },
+} as const satisfies Record<string, FlagDef>;
+
+const AUTH_SEARCH_OWN_FLAGS = {
+	...AUTH_SEARCH_FLAGS,
+	own: {
+		type: "boolean",
+		description:
+			"Only the authorizations of the authenticated user or client (Camunda 8.10+)",
+	},
 } as const satisfies Record<string, FlagDef>;
 
 const MR_SEARCH_FLAGS = {
@@ -1007,6 +1094,68 @@ const CLUSTER_API_FLAGS: Record<string, FlagDef> = {
 	),
 };
 
+/**
+ * Flags of `c8ctl hub`: `--body` plus every query parameter of any generated
+ * Hub operation. The handler rejects a flag the chosen operation does not take.
+ */
+const HUB_FLAGS: Record<string, FlagDef> = {
+	body: {
+		type: "string",
+		description:
+			"Request body as JSON, or @<file> to read it from a file (operations with a body)",
+		rejectEmpty: true,
+	},
+	...Object.fromEntries(
+		[...hubApiCatalog.fileFlags()].map(([flag, operations]) => [
+			flag,
+			{
+				type: "string" as const,
+				multiple: true,
+				description: `File to upload, repeatable (multipart operations: ${operations.join(", ")})`,
+				rejectEmpty: true,
+			},
+		]),
+	),
+	...Object.fromEntries(
+		[...hubApiCatalog.queryFlags()].map(([flag, operations]) => [
+			flag,
+			{
+				type: "string" as const,
+				description: `Query parameter of ${operations.join(", ")}`,
+				rejectEmpty: true,
+			},
+		]),
+	),
+};
+
+/** The generated commands of a catalog as Markdown table rows for the docs page. */
+function apiDocsTable(catalog: ApiCatalog): string[] {
+	return [
+		"| Command | Operation | Summary |",
+		"|---------|-----------|---------|",
+		...catalog
+			.commands()
+			.map(
+				(c) =>
+					`| \`c8ctl ${catalog.namespace} ${[...c.command, ...c.positionals.map((p) => `<${p}>`)].join(" ")}\` | \`${c.operationId}\` | ${c.summary.replace(/[\\|]/g, "\\$&")} |`,
+			),
+		"",
+	];
+}
+
+/** The generated hub commands as a Markdown table for the docs page. */
+function hubDocsNotes(): string[] {
+	return [
+		"Each command is generated from the `@camunda8/hub-api` SDK's spec metadata: path parameters are positionals, query parameters are flags, and `--body` takes the request body as JSON (or `@file`). A multipart operation takes its files from flags named after its parts: `catalog-assets ingest` takes repeatable `--readme` and `--template` (one file each, paired by the README frontmatter). Responses print as JSON. `--dry-run` previews the request.",
+		"",
+		"Hub is configured by the Hub SDK's environment variables: `CAMUNDA_HUB_ADDRESS` (the Hub address; `/api/v2` is appended unless `CAMUNDA_HUB_ADDRESS_EXACT=true`), and the API client credentials `CAMUNDA_CLIENT_ID`, `CAMUNDA_CLIENT_SECRET`, `CAMUNDA_OAUTH_URL` and `CAMUNDA_HUB_TOKEN_AUDIENCE`. A 401 means Hub did not accept the credentials; a 403 means the API client lacks access.",
+		"",
+		"**Generated commands:**",
+		"",
+		...apiDocsTable(hubApiCatalog),
+	];
+}
+
 /** The generated cluster-api commands as a Markdown table for the docs page. */
 function clusterApiDocsNotes(): string[] {
 	return [
@@ -1014,13 +1163,7 @@ function clusterApiDocsNotes(): string[] {
 		"",
 		"**Generated commands:**",
 		"",
-		"| Command | Operation | Summary |",
-		"|---------|-----------|---------|",
-		...clusterApiCommands().map(
-			(c) =>
-				`| \`c8ctl cluster-api ${[...c.command, ...c.positionals.map((p) => `<${p}>`)].join(" ")}\` | \`${c.operationId}\` | ${c.summary.replace(/[\\|]/g, "\\$&")} |`,
-		),
-		"",
+		...apiDocsTable(clusterApiCatalog),
 	];
 }
 
@@ -1038,6 +1181,14 @@ export const COMMAND_REGISTRY = {
 			{ command: "c8ctl list pi", description: "List process instances" },
 			{ command: "c8ctl list pd", description: "List process definitions" },
 			{ command: "c8ctl list users", description: "List users" },
+			{
+				command: "c8ctl list cluster-variables",
+				description: "List cluster variables",
+			},
+			{
+				command: "c8ctl list secrets",
+				description: "List secret references (names only; Camunda 8.10+)",
+			},
 		],
 		resources: [
 			"pi",
@@ -1053,6 +1204,8 @@ export const COMMAND_REGISTRY = {
 			"tenants",
 			"auth",
 			"mapping-rules",
+			"cluster-variables",
+			"secrets",
 		],
 		// Verb-level `flags` holds only genuinely shared flags. Per-resource
 		// flags live exclusively in `resourceFlags` so unknown-flag detection
@@ -1162,6 +1315,14 @@ export const COMMAND_REGISTRY = {
 				description:
 					"Search incidents of a process instance and the instances it called",
 			},
+			{
+				command: "c8ctl search cluster-variables --name='DB_*'",
+				description: "Search cluster variables by name",
+			},
+			{
+				command: "c8ctl search auth --own --resourceType=CLUSTER_VARIABLE",
+				description: "Search your own authorizations on cluster variables",
+			},
 		],
 		resources: [
 			"pi",
@@ -1179,6 +1340,7 @@ export const COMMAND_REGISTRY = {
 			"ws",
 			"ei",
 			"message-subscriptions",
+			"cluster-variables",
 		],
 		// Verb-level `flags` holds only genuinely shared flags. Per-resource
 		// flags live exclusively in `resourceFlags` so unknown-flag detection
@@ -1200,11 +1362,12 @@ export const COMMAND_REGISTRY = {
 			role: ROLE_SEARCH_FLAGS,
 			group: GROUP_SEARCH_FLAGS,
 			tenant: TENANT_SEARCH_FLAGS,
-			authorization: AUTH_SEARCH_FLAGS,
+			authorization: AUTH_SEARCH_OWN_FLAGS,
 			"mapping-rule": MR_SEARCH_FLAGS,
 			"wait-state": WAIT_STATE_SEARCH_FLAGS,
 			"element-instance": ELEMENT_INSTANCE_SEARCH_FLAGS,
 			"message-subscription": MESSAGE_SUBSCRIPTION_SEARCH_FLAGS,
+			"cluster-variable": CLUSTER_VARIABLE_SEARCH_FLAGS,
 		},
 	},
 
@@ -1246,6 +1409,10 @@ export const COMMAND_REGISTRY = {
 				description: "Get start form for process definition only",
 			},
 			{ command: "c8ctl get user john", description: "Get user by username" },
+			{
+				command: "c8ctl get cluster-variable MY_VAR --tenantId=acme",
+				description: "Get a tenant-scoped cluster variable",
+			},
 		],
 		resources: [
 			"pi",
@@ -1259,6 +1426,7 @@ export const COMMAND_REGISTRY = {
 			"tenant",
 			"auth",
 			"mapping-rule",
+			"cluster-variable",
 		],
 		// Verb-level `flags` holds only genuinely shared flags. Per-resource
 		// flags live exclusively in `resourceFlags` so unknown-flag detection
@@ -1271,6 +1439,7 @@ export const COMMAND_REGISTRY = {
 			"process-definition": GET_PD_FLAGS,
 			form: GET_FORM_FLAGS,
 			"process-instance": GET_PI_FLAGS,
+			"cluster-variable": CLUSTER_VARIABLE_TENANT_FLAG,
 		},
 		resourcePositionals: {
 			"process-definition": GET_PD_POSITIONALS,
@@ -1283,6 +1452,7 @@ export const COMMAND_REGISTRY = {
 			authorization: GET_AUTHORIZATION_POSITIONALS,
 			"mapping-rule": GET_MAPPING_RULE_POSITIONALS,
 			form: GET_FORM_POSITIONALS,
+			"cluster-variable": CLUSTER_VARIABLE_POSITIONALS,
 		},
 	},
 
@@ -1309,6 +1479,10 @@ export const COMMAND_REGISTRY = {
 					"c8ctl create user --username=john --name='John Doe' --email=john@example.com --password=secret",
 				description: "Create a user",
 			},
+			{
+				command: `c8ctl create cluster-variable MY_VAR --value='{"url":"https://example.org"}'`,
+				description: "Create a global cluster variable",
+			},
 		],
 		resources: [
 			"pi",
@@ -1318,6 +1492,7 @@ export const COMMAND_REGISTRY = {
 			"tenant",
 			"auth",
 			"mapping-rule",
+			"cluster-variable",
 		],
 		flags: {},
 		// Resource-scoped flags prevent options for one resource from being
@@ -1329,6 +1504,7 @@ export const COMMAND_REGISTRY = {
 			group: CREATE_GROUP_FLAGS,
 			tenant: CREATE_TENANT_FLAGS,
 			"mapping-rule": CREATE_MAPPING_RULE_FLAGS,
+			"cluster-variable": CREATE_CLUSTER_VARIABLE_FLAGS,
 			authorization: {
 				ownerId: {
 					type: "string",
@@ -1358,6 +1534,9 @@ export const COMMAND_REGISTRY = {
 				},
 			},
 		},
+		resourcePositionals: {
+			"cluster-variable": CLUSTER_VARIABLE_POSITIONALS,
+		},
 	},
 
 	delete: {
@@ -1371,8 +1550,19 @@ export const COMMAND_REGISTRY = {
 		helpExamples: [
 			{ command: "c8ctl delete user john", description: "Delete user" },
 		],
-		resources: ["user", "role", "group", "tenant", "auth", "mapping-rule"],
+		resources: [
+			"user",
+			"role",
+			"group",
+			"tenant",
+			"auth",
+			"mapping-rule",
+			"cluster-variable",
+		],
 		flags: {},
+		resourceFlags: {
+			"cluster-variable": CLUSTER_VARIABLE_TENANT_FLAG,
+		},
 		resourcePositionals: {
 			user: GET_USER_POSITIONALS,
 			role: GET_ROLE_POSITIONALS,
@@ -1380,6 +1570,7 @@ export const COMMAND_REGISTRY = {
 			tenant: GET_TENANT_POSITIONALS,
 			authorization: GET_AUTHORIZATION_POSITIONALS,
 			"mapping-rule": GET_MAPPING_RULE_POSITIONALS,
+			"cluster-variable": CLUSTER_VARIABLE_POSITIONALS,
 		},
 	},
 
@@ -1680,27 +1871,31 @@ export const COMMAND_REGISTRY = {
 	},
 
 	update: {
-		description: "Update a job",
+		description: "Update a job or cluster variable",
 		helpDescription:
-			"Update the retries or timeout of a job. At least one of --retries or --timeout must be provided.",
+			"Update a job (retries, timeout) or a cluster variable (value, metadata). For a job, at least one of --retries or --timeout must be provided.",
 		hasDetailedHelp: true,
 		helpFooterLabel: "Show update command with all flags",
 		mutating: true,
 		requiresResource: true,
-		resources: ["job"],
-		flags: {
-			retries: {
-				type: "string",
-				description: "New number of retries for the job",
+		resources: ["job", "cluster-variable"],
+		flags: {},
+		resourceFlags: {
+			job: {
+				retries: {
+					type: "string",
+					description: "New number of retries for the job",
+				},
+				timeout: {
+					type: "string",
+					description: "New job timeout in milliseconds",
+				},
+				operationReference: {
+					type: "string",
+					description: "Optional operation reference (long integer)",
+				},
 			},
-			timeout: {
-				type: "string",
-				description: "New job timeout in milliseconds",
-			},
-			operationReference: {
-				type: "string",
-				description: "Optional operation reference (long integer)",
-			},
+			"cluster-variable": CLUSTER_VARIABLE_VALUE_FLAGS,
 		},
 		resourcePositionals: {
 			job: [
@@ -1710,6 +1905,7 @@ export const COMMAND_REGISTRY = {
 					validate: JobKey.assumeExists,
 				},
 			] as const satisfies readonly PositionalDef[],
+			"cluster-variable": CLUSTER_VARIABLE_POSITIONALS,
 		},
 		helpExamples: [
 			{
@@ -1719,6 +1915,10 @@ export const COMMAND_REGISTRY = {
 			{
 				command: "c8ctl update job 12345 --timeout 60000",
 				description: "Set the job timeout to 60 seconds",
+			},
+			{
+				command: `c8ctl update cluster-variable MY_VAR --value='{"url":"https://example.com"}'`,
+				description: "Replace the value of a global cluster variable",
 			},
 		],
 	},
@@ -2365,6 +2565,37 @@ export const COMMAND_REGISTRY = {
 			"'c8ctl cluster-api catalog' for the catalog as JSON.",
 		],
 		docsNotes: clusterApiDocsNotes(),
+	},
+
+	hub: {
+		description:
+			"Call any Camunda Hub Public API operation (generated from the SDK)",
+		helpResource: "<command> [args]",
+		errorsNameResource: false,
+		helpDescription:
+			"Call any Camunda Hub Public API operation; run 'c8ctl hub --help' for the list",
+		hasDetailedHelp: true,
+		helpFooterLabel: "List every Camunda Hub Public API command",
+		mutating: true,
+		requiresResource: false,
+		helpExamples: [
+			{
+				command: "c8ctl hub workspaces search --body '{}'",
+				description: "Call a Camunda Hub API operation (JSON output)",
+			},
+		],
+		resources: hubApiCatalog.resources(),
+		resourceWords: hubApiCatalog.operationWords(),
+		flags: HUB_FLAGS,
+		helpNotes: [
+			"Run 'c8ctl hub --help' for every generated command,",
+			"'c8ctl hub <resource> <verb> --help' for one command, and",
+			"'c8ctl hub catalog' for the catalog as JSON.",
+			"Configure Hub with CAMUNDA_HUB_ADDRESS and API client credentials",
+			"(CAMUNDA_CLIENT_ID, CAMUNDA_CLIENT_SECRET, CAMUNDA_OAUTH_URL,",
+			"CAMUNDA_HUB_TOKEN_AUDIENCE).",
+		],
+		docsNotes: hubDocsNotes(),
 	},
 
 	"mcp-proxy": {

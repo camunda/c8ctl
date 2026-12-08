@@ -376,6 +376,9 @@ describe("Help Module", () => {
 		assert.ok(output.includes("element-instance (ei)"));
 		assert.ok(output.includes("message-subscription"));
 		assert.ok(output.includes("--includeCalled"));
+		assert.ok(output.includes("cluster-variable"));
+		assert.ok(output.includes("--fullValue"));
+		assert.ok(output.includes("--own"));
 	});
 
 	test("showCommandHelp shows deploy help", () => {
@@ -525,6 +528,9 @@ describe("Help Module", () => {
 		assert.ok(output.includes("job"));
 		assert.ok(output.includes("--retries"));
 		assert.ok(output.includes("--timeout"));
+		assert.ok(output.includes("cluster-variable <name>"));
+		assert.ok(output.includes("--value"));
+		assert.ok(output.includes("--metadata"));
 	});
 
 	test("showCommandHelp shows activate help", () => {

@@ -163,6 +163,9 @@ jobs:
     needs: [agentic-revision]
     if: ${{ !cancelled() && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
     runs-on: ${{ matrix.os }}
+    # A shard takes 1-4 minutes. A hung run fails fast instead of holding
+    # the runner for GitHub's 6-hour default.
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:
@@ -227,6 +230,9 @@ jobs:
 
       # Each shard has its own Camunda; NODE_OPTIONS as in the unit tests.
       - name: Run integration tests (shard ${{ matrix.shard }})
+        # Limit the step, not only the job, so the Camunda logs step below
+        # still runs after a hang.
+        timeout-minutes: 15
         run: npm run test:integration
         env:
           CAMUNDA_VERSION: ${{ matrix.camunda }}

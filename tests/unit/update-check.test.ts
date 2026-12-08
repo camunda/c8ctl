@@ -216,6 +216,9 @@ describe("printUpdateNotification (from cached check)", () => {
 		assert.ok(output().includes("1.0.0"), "Should mention current version");
 		assert.ok(output().includes("2.0.0"), "Should mention remote version");
 		assert.ok(output().includes("npm install -g @camunda8/cli"));
+		assert.match(output(), /npm reports EACCES/);
+		assert.match(output(), /user-writable npm prefix/);
+		assert.match(output(), /avoid running npm with elevated privileges/);
 	});
 
 	test("writes the notice to stderr, never stdout (keeps piped output intact)", () => {

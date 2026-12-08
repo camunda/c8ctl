@@ -10,6 +10,8 @@
  * is the primary brand color.
  */
 
+import type { SetupProgressEvent } from "../shared/setup-progress.js";
+
 // ── Brand styling ──────────────────────────────────────────────────
 
 const ESC = "\x1b[";
@@ -35,6 +37,173 @@ export function bannerStyle({ color }: { color: boolean }): BannerStyle {
 	return color
 		? { brand: BRAND_BLUE, bold: BOLD, dim: DIM, reset: RESET }
 		: { brand: "", bold: "", dim: "", reset: "" };
+}
+
+function formatProgressSize(bytes: number): string {
+	if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
+	if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
+	if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`;
+	return `${bytes} B`;
+}
+
+function formatCompactSize(bytes: number): string {
+	if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)}GB`;
+	if (bytes >= 1_000_000) return `${Math.round(bytes / 1_000_000)}MB`;
+	if (bytes >= 1_000) return `${Math.round(bytes / 1_000)}KB`;
+	return `${bytes}B`;
+}
+
+function formatCompactProgressAmount(received: number, total: number): string {
+	const unit =
+		total >= 1_000_000_000
+			? { bytes: 1_000_000_000, label: "GB" }
+			: total >= 1_000_000
+				? { bytes: 1_000_000, label: "MB" }
+				: total >= 1_000
+					? { bytes: 1_000, label: "KB" }
+					: { bytes: 1, label: "B" };
+	const decimals = total / unit.bytes < 10 ? 1 : 0;
+	return `${(received / unit.bytes).toFixed(decimals)}/${(total / unit.bytes).toFixed(decimals)}${unit.label}`;
+}
+
+function formatElapsed(ms: number): string {
+	const seconds = Math.floor(ms / 1_000);
+	if (seconds < 60) return `${seconds}s`;
+	const minutes = Math.floor(seconds / 60);
+	const remainingSeconds = seconds % 60;
+	return remainingSeconds === 0
+		? `${minutes}m`
+		: `${minutes}m ${remainingSeconds}s`;
+}
+
+function formatCompactElapsed(ms: number): string {
+	const seconds = Math.floor(ms / 1_000);
+	if (seconds < 60) return `${seconds}s`;
+	const minutes = Math.floor(seconds / 60);
+	if (minutes < 60) return `${minutes}m`;
+	const hours = Math.floor(minutes / 60);
+	if (hours < 24) return `${hours}h`;
+	return `${Math.floor(hours / 24)}d`;
+}
+
+function fitBeforeSuffix(
+	prefix: string,
+	suffix: string,
+	maxWidth: number,
+): string {
+	const fittedSuffix =
+		suffix.length > maxWidth ? suffix.slice(-maxWidth) : suffix;
+	const prefixWidth = maxWidth - fittedSuffix.length;
+	if (prefix.length <= prefixWidth) return `${prefix}${fittedSuffix}`;
+	if (prefixWidth === 0) return fittedSuffix;
+	return `${prefix.slice(0, prefixWidth - 1)}…${fittedSuffix}`;
+}
+
+function formatCompactDownloadProgress(
+	event: Extract<SetupProgressEvent, { type: "download"; phase: "progress" }>,
+	elapsedMs: number,
+	maxWidth: number,
+): string {
+	const percentage =
+		event.total > 0
+			? `${Math.min(100, Math.floor((event.received / event.total) * 100))}%`
+			: undefined;
+	const amount =
+		event.total > 0
+			? formatCompactProgressAmount(event.received, event.total)
+			: `${formatCompactSize(event.received)} downloaded`;
+	const speed =
+		event.speedBytesPerSecond !== undefined
+			? `${formatCompactSize(event.speedBytesPerSecond)}/s`
+			: undefined;
+	const eta =
+		event.etaSeconds !== undefined
+			? `ETA${formatElapsed(event.etaSeconds * 1_000)}`
+			: undefined;
+	const elapsed =
+		elapsedMs > 0 ? `elapsed${formatCompactElapsed(elapsedMs)}` : undefined;
+	const metrics = [percentage, amount, speed, eta, elapsed].filter(
+		(part): part is string => part !== undefined,
+	);
+	const candidates = [
+		[...metrics, event.label],
+		metrics,
+		[percentage, speed, eta, elapsed],
+		[percentage, amount, elapsed],
+		[percentage, elapsed],
+		[percentage, speed, eta],
+		[percentage, amount],
+		[percentage],
+		[amount],
+	].map((parts) =>
+		parts.filter((part): part is string => part !== undefined).join(" "),
+	);
+	return candidates.find((candidate) => candidate.length <= maxWidth) ?? "";
+}
+
+export function formatSetupProgressEvent(
+	event: SetupProgressEvent,
+	{ elapsedMs = 0, maxWidth }: { elapsedMs?: number; maxWidth?: number } = {},
+): string {
+	if (event.type === "activity") {
+		const prefix =
+			event.phase === "start"
+				? `${event.label}...`
+				: `${event.success ? "Finished" : "Could not finish"} ${event.label}`;
+		const elapsed =
+			elapsedMs > 0 ? ` | ${formatElapsed(elapsedMs)} elapsed` : "";
+		return maxWidth === undefined
+			? `${prefix}${elapsed}`
+			: fitBeforeSuffix(prefix, elapsed, maxWidth);
+	}
+
+	if (event.phase === "start") {
+		const prefix = `Downloading ${event.label}...`;
+		const elapsed =
+			elapsedMs > 0 ? ` | ${formatElapsed(elapsedMs)} elapsed` : "";
+		return maxWidth === undefined
+			? `${prefix}${elapsed}`
+			: fitBeforeSuffix(prefix, elapsed, maxWidth);
+	}
+	if (event.phase === "end") {
+		const size = formatProgressSize(event.received);
+		const prefix = event.success
+			? `Downloaded ${event.label} (${size})`
+			: `Download failed for ${event.label} (${size} received)`;
+		const elapsed =
+			elapsedMs > 0 ? ` | ${formatElapsed(elapsedMs)} elapsed` : "";
+		if (maxWidth === undefined) return `${prefix}${elapsed}`;
+		if (prefix.length + elapsed.length <= maxWidth) {
+			return `${prefix}${elapsed}`;
+		}
+		const compactPrefix = event.success
+			? `Downloaded ${formatCompactSize(event.received)} — ${event.label}`
+			: `Failed ${formatCompactSize(event.received)} received — ${event.label}`;
+		return fitBeforeSuffix(compactPrefix, elapsed, maxWidth);
+	}
+
+	const progress =
+		event.total > 0
+			? `${Math.min(100, Math.floor((event.received / event.total) * 100))}% `
+			: "";
+	const amount =
+		event.total > 0
+			? `${formatProgressSize(event.received)} / ${formatProgressSize(event.total)}`
+			: `${formatProgressSize(event.received)} downloaded`;
+	const speed =
+		event.speedBytesPerSecond !== undefined
+			? ` at ${formatProgressSize(event.speedBytesPerSecond)}/s`
+			: "";
+	const eta =
+		event.etaSeconds !== undefined
+			? `, ETA ${formatElapsed(event.etaSeconds * 1_000)}`
+			: "";
+	const prefix = `Downloading ${event.label}: ${progress}(${amount})${speed}${eta}`;
+	const elapsed = elapsedMs > 0 ? ` | ${formatElapsed(elapsedMs)} elapsed` : "";
+	if (maxWidth === undefined || prefix.length + elapsed.length <= maxWidth) {
+		return `${prefix}${elapsed}`;
+	}
+	return formatCompactDownloadProgress(event, elapsedMs, maxWidth);
 }
 
 // ── What setup can install ─────────────────────────────────────────
@@ -188,7 +357,7 @@ export const SETUP_STEPS: readonly SetupStep[] = [
 	{
 		id: "prerequisites",
 		title: "Check prerequisites",
-		detail: "Node.js ≥ 22.18, supported OS, network access",
+		detail: "Node.js 22.20+ or 24.5+, supported OS, network access",
 		component: null,
 	},
 	{
@@ -243,19 +412,22 @@ export const SETUP_STEPS: readonly SetupStep[] = [
 
 // ── Step results ───────────────────────────────────────────────────
 
-export type SetupStepStatus = "success" | "error" | "skipped";
+export type SetupStepStatus = "success" | "warning" | "error" | "skipped";
 
 const STATUS_TAGS: Record<SetupStepStatus, string> = {
 	success: "[SUCCESS]",
+	warning: "[WARNING]",
 	error: "[ERROR]",
 	skipped: "[SKIPPED]",
 };
 
 const GREEN = `${ESC}32m`;
+const YELLOW = `${ESC}33m`;
 const RED = `${ESC}31m`;
 
 const STATUS_COLORS: Record<SetupStepStatus, string> = {
 	success: GREEN,
+	warning: YELLOW,
 	error: RED,
 	skipped: DIM,
 };
@@ -263,8 +435,8 @@ const STATUS_COLORS: Record<SetupStepStatus, string> = {
 /**
  * The tail of a finished step's line: a dot leader and the status tag.
  * `width` is the longest title in the plan, so the tags line up. With
- * `color`, the tag is green on success, red on error and dim when
- * skipped.
+ * `color`, success, warning, error, and skipped statuses use green,
+ * yellow, red, and dim tags.
  */
 export function formatStepStatusSuffix(
 	title: string,

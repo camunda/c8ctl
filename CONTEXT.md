@@ -102,6 +102,19 @@ c8ctl cluster-api variables search --body '{"filter":{"name":"x"}}' --dry-run
 
 Path parameters are positionals, query parameters are flags, `--body` takes the JSON body (or `@file`). JSON responses print as JSON; operations that return XML or text (e.g. `process-definition-xml get`) print it raw, and binary responses (document downloads) are written as bytes to stdout, so redirect them to a file. `--dry-run` shows the request.
 
+## Camunda Hub API (`hub`)
+
+`c8ctl hub <resource> <verb>` calls any Camunda Hub Public API operation. The commands are generated from the `@camunda8/hub-api` SDK's spec metadata by the same engine as `cluster-api`.
+
+```bash
+c8ctl hub --help                                           # every command
+c8ctl hub catalog                                          # the catalog as JSON
+c8ctl hub workspace get <workspaceKey>
+c8ctl hub workspaces search --body '{}' --dry-run
+```
+
+Configuration comes from the Hub SDK's environment variables: `CAMUNDA_HUB_ADDRESS` plus the API client credentials `CAMUNDA_CLIENT_ID`, `CAMUNDA_CLIENT_SECRET`, `CAMUNDA_OAUTH_URL` and `CAMUNDA_HUB_TOKEN_AUDIENCE`. A 401 means Hub did not accept the credentials; a 403 means the API client lacks access to Hub.
+
 ## MCP Proxy
 
 Configure user-scoped client connections before starting an AI harness:

@@ -1,32 +1,43 @@
 name: Community & Dependency Bot Notifications
 
+# Issues are announced as they are opened. Pull requests are swept on a
+# schedule: GitHub's default Actions policy blocks `pull_request_target` in
+# public repositories, and on `pull_request` a fork PR gets no secrets, so no
+# PR event could reach Slack for a community PR. Each sweep announces PRs
+# opened in the last 48 hours that have not been announced yet, and reacts to
+# the Slack message when one merges (see camunda/sdk-infra's
+# sdk-slack-community-notify.yml).
 on:
   issues:
     types: [opened]
-  pull_request_target:
-    types: [opened, closed]
+  schedule:
+    # Off the top of the hour, when GitHub delays scheduled runs the most.
+    - cron: '7-59/15 * * * *'
+  workflow_dispatch:
 
 permissions: {}
 
 jobs:
   notify:
-    # `closed` fires on every close, not just merges. An unmerged close is a
-    # no-op inside the reusable workflow, so skip the call entirely rather
-    # than producing an empty run and materialising secrets for nothing.
-    if: github.event.action == 'opened' || github.event.pull_request.merged == true
+    # One sweep at a time, so two cannot announce the same PR. Issue events
+    # run independently.
+    concurrency:
+      group: community-notify-${{ github.event_name == 'issues' && github.run_id || 'sweep' }}
+      cancel-in-progress: false
     permissions:
+      contents: read # the sweep checks out its script from camunda/sdk-infra
       # The Slack message reference is recorded via the Issues Comments API,
       # which is shared between issues and PRs. Both scopes are granted because
       # GitHub does not document which one is checked for a PR target.
       issues: write
       pull-requests: write
       id-token: write # mint GitHub OIDC token for Vault JWT auth
-    uses: camunda/sdk-infra/.github/workflows/sdk-slack-community-notify.yml@v1
+    uses: camunda/sdk-infra/.github/workflows/sdk-slack-community-notify.yml@v2.2.0
     with:
       repo-name: c8ctl
       mention-group: ${{ vars.SLACK_MENTION_GROUP }}
       slack-channel-id: ${{ vars.SLACK_SDK_ALERTS_CHANNEL_ID }}
-      author-association: ${{ github.event.pull_request.author_association || github.event.issue.author_association }}
+      author-association: ${{ github.event.issue.author_association }}
     secrets:
       slack-webhook-url: ${{ secrets.SLACK_SDK_ALERTS }}
       slack-bot-token: ${{ secrets.SLACK_SDK_BOT_TOKEN }}
