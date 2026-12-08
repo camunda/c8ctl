@@ -391,7 +391,7 @@ function generateBashCompletion(): string {
 	const bashResourceWordCases = resourceWordEntries(verbInfos)
 		.map(
 			({ verbs, resource, words }) =>
-				`          ${verbs.map((v) => `${v}:${resource}`).join("|")})\n            COMPREPLY=( $(compgen -W "${words.join(" ")}" -- "\${cur}") )\n            return ;;`,
+				`          ${casePattern(verbs.map((v) => `${v}:${resource}`))})\n            COMPREPLY=( $(compgen -W "${words.join(" ")}" -- "\${cur}") )\n            return ;;`,
 		)
 		.join("\n");
 
@@ -424,8 +424,7 @@ function generateBashCompletion(): string {
 			// deploy/run/watch and #366 passthrough verbs complete with
 			// files. Include aliases in the case pattern so e.g. `c8ctl
 			// w <TAB>` (alias for `watch`) gets file completion too.
-			const filePattern =
-				v.aliases.length > 0 ? `${v.verb}|${v.aliases.join("|")}` : v.verb;
+			const filePattern = casePattern([v.verb, ...v.aliases]);
 			caseBranches.push(
 				`        ${filePattern})\n          COMPREPLY=( $(compgen -f -- "\${cur}") )\n          ;;`,
 			);
@@ -438,11 +437,8 @@ function generateBashCompletion(): string {
 		resourceVars.push(`  local ${varName}="${v.resources.join(" ")}"`);
 
 		// Include aliases in the case pattern
-		const casePattern =
-			v.aliases.length > 0 ? `${v.verb}|${v.aliases.join("|")}` : v.verb;
-
 		caseBranches.push(
-			`        ${casePattern})\n          COMPREPLY=( $(compgen -W "\${${varName}}" -- "\${cur}") )\n          ;;`,
+			`        ${casePattern([v.verb, ...v.aliases])})\n          COMPREPLY=( $(compgen -W "\${${varName}}" -- "\${cur}") )\n          ;;`,
 		);
 	}
 
@@ -494,7 +490,7 @@ ${resourceVars.join("\n")}
 ${reachablePluginCmds(pluginCmds)
 	.map(
 		(cmd) =>
-			`      ${cmd.commandName})\n        COMPREPLY=( $(compgen -W "${[...globalFlags, ...Object.keys(cmd.flags ?? {}).map((name) => `--${name}`)].join(" ")}" -- "\${cur}") )\n        return ;;`,
+			`      ${casePattern([cmd.commandName])})\n        COMPREPLY=( $(compgen -W "${[...globalFlags, ...Object.keys(cmd.flags ?? {}).map((name) => `--${name}`)].join(" ")}" -- "\${cur}") )\n        return ;;`,
 	)
 	.join("\n")}
     esac
@@ -578,7 +574,9 @@ function generateZshCompletion(): string {
 	const globalFlagEntryLines = globalFlagsOnly.map(toZshFlagEntry);
 	const pluginCaseLines = reachablePluginCmds(pluginCmds).map(
 		(cmd) =>
-			`      ${cmd.commandName})\n        flags=(\n${pluginFlagList(cmd)
+			`      ${casePattern([cmd.commandName])})\n        flags=(\n${pluginFlagList(
+				cmd,
+			)
 				.map(toZshFlagEntry)
 				.join(
 					"\n",
@@ -602,10 +600,8 @@ function generateZshCompletion(): string {
 		}
 
 		if (completesFiles(v)) {
-			const casePattern =
-				v.aliases.length > 0 ? `${v.verb}|${v.aliases.join("|")}` : v.verb;
 			resourceCases.push(
-				`        ${casePattern})\n          _files\n          ;;`,
+				`        ${casePattern([v.verb, ...v.aliases])})\n          _files\n          ;;`,
 			);
 			continue;
 		}
@@ -616,17 +612,15 @@ function generateZshCompletion(): string {
 			(r) =>
 				`            '${r}:${escZsh(capitalize(v.verb))} ${resourceDisplayName(r)}'`,
 		);
-		const casePattern =
-			v.aliases.length > 0 ? `${v.verb}|${v.aliases.join("|")}` : v.verb;
 		resourceCases.push(
-			`        ${casePattern})\n          resources=(\n${entries.join("\n")}\n          )\n          _describe 'resource' resources\n          ;;`,
+			`        ${casePattern([v.verb, ...v.aliases])})\n          resources=(\n${entries.join("\n")}\n          )\n          _describe 'resource' resources\n          ;;`,
 		);
 	}
 
 	const zshResourceWordCases = resourceWordEntries(verbInfos)
 		.map(
 			({ verbs, resource, words }) =>
-				`          ${verbs.map((v) => `${v}:${resource}`).join("|")}) compadd -- ${words.join(" ")}; return ;;`,
+				`          ${casePattern(verbs.map((v) => `${v}:${resource}`))}) compadd -- ${words.join(" ")}; return ;;`,
 		)
 		.join("\n");
 
@@ -688,7 +682,7 @@ ${zshResourceWordCases}
       # Passthrough verbs (#366): only c8ctl globals are meaningful;
       # everything else is forwarded verbatim to the wrapped tool.
       case "\${words[2]}" in
-${passthroughVerbs.map((v) => `        ${v.verb}) _arguments \${global_flags[@]}; return ;;`).join("\n") || "        # (no passthrough verbs registered)"}
+${passthroughVerbs.map((v) => `        ${casePattern([v.verb])}) _arguments \${global_flags[@]}; return ;;`).join("\n") || "        # (no passthrough verbs registered)"}
       esac
       _arguments \${flags[@]}
       ;;
@@ -967,6 +961,15 @@ function capitalize(s: string): string {
 function resourceDisplayName(resource: string): string {
 	const canonical = RESOURCE_ALIASES[resource] ?? resource;
 	return canonical.replace(/-/g, " ") + (resource !== canonical ? "s" : "");
+}
+
+/**
+ * A bash/zsh `case` pattern matching exactly these literal words. Each word is
+ * single-quoted, so a name that is a shell keyword (`esac`) or holds pattern
+ * characters cannot break or widen the generated script.
+ */
+function casePattern(words: string[]): string {
+	return words.map((w) => `'${w.replace(/'/g, "'\\''")}'`).join("|");
 }
 
 function escZsh(s: string): string {

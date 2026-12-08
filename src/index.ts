@@ -33,6 +33,7 @@ import {
 	extensionFlags,
 	type FlagDef,
 	findInstalledExtension,
+	GLOBAL_FLAGS,
 	getCommandDef,
 	getPluginCommands,
 	getPluginVersionForCommand,
@@ -383,6 +384,17 @@ async function main() {
 		validateFlags(values, extensionFlags(extension));
 		applyGlobalFlags(values);
 		const logger = getLogger(c8ctl.outputMode);
+		// Lenient parsing keeps undeclared flags; the request ignores them, so
+		// say so instead of silently sending e.g. an unfiltered search.
+		const declared = extensionFlags(extension);
+		warnUnknownFlags(
+			logger,
+			Object.keys(extValues).filter(
+				(f) => !Object.hasOwn(declared, f) && !Object.hasOwn(GLOBAL_FLAGS, f),
+			),
+			rawVerb,
+			positionals.slice(0, 2).join(" "),
+		);
 		refreshCompletionsIfStale(c8ctl.dryRun ?? false);
 		await runExtensionCommand(
 			extension,

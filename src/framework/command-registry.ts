@@ -199,40 +199,47 @@ export interface CommandDef {
 /**
  * Maps short/plural resource names to their canonical singular form.
  * Used by the dispatch layer to normalize user input before lookup.
+ *
+ * A null-prototype object, so a lookup such as `RESOURCE_ALIASES["constructor"]`
+ * (an extension may name a resource anything) is `undefined`, never an
+ * inherited `Object.prototype` member.
  */
-export const RESOURCE_ALIASES: Record<string, string> = {
-	pi: "process-instance",
-	"process-instances": "process-instance",
-	pd: "process-definition",
-	"process-definitions": "process-definition",
-	ut: "user-task",
-	"user-tasks": "user-task",
-	inc: "incident",
-	incidents: "incident",
-	msg: "message",
-	vars: "variable",
-	variables: "variable",
-	var: "variable",
-	profile: "profile",
-	profiles: "profile",
-	plugin: "plugin",
-	plugins: "plugin",
-	auth: "authorization",
-	authorizations: "authorization",
-	mr: "mapping-rule",
-	"mapping-rules": "mapping-rule",
-	users: "user",
-	roles: "role",
-	groups: "group",
-	tenants: "tenant",
-	ws: "wait-state",
-	"wait-states": "wait-state",
-	ei: "element-instance",
-	"element-instances": "element-instance",
-	"message-subscriptions": "message-subscription",
-	"cluster-variables": "cluster-variable",
-	secrets: "secret",
-};
+export const RESOURCE_ALIASES: Record<string, string> = Object.assign(
+	Object.create(null),
+	{
+		pi: "process-instance",
+		"process-instances": "process-instance",
+		pd: "process-definition",
+		"process-definitions": "process-definition",
+		ut: "user-task",
+		"user-tasks": "user-task",
+		inc: "incident",
+		incidents: "incident",
+		msg: "message",
+		vars: "variable",
+		variables: "variable",
+		var: "variable",
+		profile: "profile",
+		profiles: "profile",
+		plugin: "plugin",
+		plugins: "plugin",
+		auth: "authorization",
+		authorizations: "authorization",
+		mr: "mapping-rule",
+		"mapping-rules": "mapping-rule",
+		users: "user",
+		roles: "role",
+		groups: "group",
+		tenants: "tenant",
+		ws: "wait-state",
+		"wait-states": "wait-state",
+		ei: "element-instance",
+		"element-instances": "element-instance",
+		"message-subscriptions": "message-subscription",
+		"cluster-variables": "cluster-variable",
+		secrets: "secret",
+	},
+);
 
 // ─── Environment Variables ───────────────────────────────────────────────────
 

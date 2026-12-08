@@ -233,6 +233,11 @@ async function sendOnce(
 			if (name.toLowerCase() === "content-type") continue;
 			headers.set(name, value);
 		}
+		// …but a Content-Type the profile configures explicitly still wins,
+		// whatever the authentication strategy.
+		for (const [name, value] of Object.entries(input.auth.headers ?? {})) {
+			if (name.toLowerCase() === "content-type") headers.set(name, value);
+		}
 	} else if (input.auth?.headers) {
 		for (const [name, value] of Object.entries(input.auth.headers)) {
 			headers.set(name, value);

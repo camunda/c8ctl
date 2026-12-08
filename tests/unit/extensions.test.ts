@@ -13,6 +13,7 @@
  */
 
 import assert from "node:assert";
+import { spawnSync } from "node:child_process";
 import {
 	existsSync,
 	mkdtempSync,
@@ -538,6 +539,99 @@ describe("extension lifecycle through the CLI", () => {
 				["PUT", "/api/widgets/7", "{}"],
 			],
 		);
+	});
+
+	test("an undeclared flag is reported, not silently dropped", async () => {
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			FIXTURE,
+			"--base-url",
+			`http://127.0.0.1:${port}/api`,
+		);
+		const result = await ok("billing", "invoices", "search", "--statsu=open");
+		assert.match(result.stderr, /--statsu/);
+	});
+
+	test("a required query parameter bound to a positional needs no flag", async () => {
+		servedSpec = widgetSpec(undefined, {
+			"/lookup": {
+				get: {
+					operationId: "lookupWidget",
+					"x-cli": { positional: ["code"] },
+					parameters: [
+						{
+							name: "code",
+							in: "query",
+							required: true,
+							schema: { type: "string" },
+						},
+					],
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		});
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		await ok("widgets", "widget", "lookup", "abc");
+		assert.deepStrictEqual(
+			requests.map((r) => [r.method, r.url]),
+			[["GET", "/api/lookup?code=abc"]],
+		);
+	});
+
+	test("a YAML flow-mapping spec is parsed as YAML", async () => {
+		const file = join(dir, "flow.yaml");
+		writeFileSync(
+			file,
+			"{openapi: 3.0.3, info: {title: t, version: '1'}, servers: [{url: 'http://x.test'}], paths: {/things: {get: {operationId: listThings, responses: {'200': {description: ok}}}}}}\n",
+		);
+		await ok("extension", "add", "flow", "--spec", file);
+	});
+
+	test("shell-keyword and Object.prototype names keep completion valid", async () => {
+		servedSpec = JSON.stringify({
+			openapi: "3.0.3",
+			info: { title: "t", version: "1" },
+			servers: [{ url: "/api" }],
+			paths: {
+				"/constructors/{constructorId}": {
+					get: {
+						operationId: "getConstructor",
+						parameters: [
+							{
+								name: "constructorId",
+								in: "path",
+								required: true,
+								schema: { type: "string" },
+							},
+						],
+						responses: { "200": { description: "ok" } },
+					},
+				},
+			},
+		});
+		await ok(
+			"extension",
+			"add",
+			"esac",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		const bash = await ok("completion", "bash");
+		const check = spawnSync("bash", ["-n"], { input: bash.stdout });
+		assert.strictEqual(check.status, 0, String(check.stderr));
+		assert.match(bash.stdout, /'esac:constructor'\)/);
+		const zsh = await ok("completion", "zsh");
+		assert.match(zsh.stdout, /'constructor:Esac constructor'/);
+		await ok("completion", "fish");
 	});
 
 	test("a body-field positional is sent in the JSON body", async () => {

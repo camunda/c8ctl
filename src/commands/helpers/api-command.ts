@@ -225,7 +225,8 @@ export function apiInputParts({
 			throw invalid(`--${q.flag} needs a value`, q.flag);
 		}
 		if (typeof value === "string") params[q.param] = value;
-		else if (q.required) {
+		else if (q.required && params[q.param] === undefined) {
+			// A required query parameter bound to a positional is supplied.
 			throw invalid(`--${q.flag} is required for '${name}'`, q.flag);
 		}
 	}

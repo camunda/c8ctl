@@ -82,6 +82,41 @@ describe("rawRequest: authentication", () => {
 		assert.strictEqual(calls[0].url, URL_);
 	});
 
+	test("a profile Content-Type is kept with basic or OAuth auth", async () => {
+		for (const credentials of [
+			{ username: "u", password: "p" },
+			{
+				clientId: "id",
+				clientSecret: "s",
+				oAuthUrl: "http://auth.test/token",
+			},
+		]) {
+			const { calls, fetch } = mockFetch((call) =>
+				call.url === "http://auth.test/token"
+					? json({ access_token: "tok", expires_in: 300 })
+					: json({ ok: true }),
+			);
+			await rawRequest(
+				{
+					method: "PATCH",
+					url: URL_,
+					body: { a: 1 },
+					auth: {
+						baseUrl: "http://ignored.test",
+						...credentials,
+						headers: { "Content-Type": "application/merge-patch+json" },
+					},
+				},
+				{ fetch },
+			);
+			const api = calls.find((c) => c.url === URL_);
+			assert.strictEqual(
+				api?.headers.get("content-type"),
+				"application/merge-patch+json",
+			);
+		}
+	});
+
 	test("custom headers are sent without credentials", async () => {
 		const { calls, fetch } = mockFetch(() => json({}));
 		await rawRequest(

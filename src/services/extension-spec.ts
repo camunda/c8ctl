@@ -40,24 +40,24 @@ function invalidSpec(message: string, cause?: unknown): C8ctlError {
  */
 export async function parseSpecDocument(text: string): Promise<Json> {
 	let doc: unknown;
-	const trimmed = text.trimStart();
-	if (trimmed.startsWith("{")) {
-		try {
-			doc = JSON.parse(text);
-		} catch (error) {
-			throw invalidSpec(
-				`The spec is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
-				error,
-			);
-		}
-	} else {
+	let jsonError: unknown;
+	try {
+		doc = JSON.parse(text);
+	} catch (error) {
+		// Not JSON: try YAML, which also covers flow mappings such as
+		// `{openapi: 3.0.3, paths: {}}` that start like JSON but are not.
+		jsonError = error;
+	}
+	if (jsonError !== undefined) {
 		const { parse } = await import("yaml");
 		try {
 			doc = parse(text);
 		} catch (error) {
+			const looksJson = text.trimStart().startsWith("{");
+			const cause = looksJson ? jsonError : error;
 			throw invalidSpec(
-				`The spec is neither JSON nor valid YAML: ${error instanceof Error ? error.message : String(error)}`,
-				error,
+				`The spec is neither JSON nor valid YAML: ${cause instanceof Error ? cause.message : String(cause)}`,
+				cause,
 			);
 		}
 	}
