@@ -541,7 +541,10 @@ function storedBaseUrl(
 			"baseUrl",
 		);
 	}
-	return absolute.slice(origin.length);
+	// Build from the parsed URL, never by slicing the raw string: userinfo
+	// or a non-normalized host would shift the offset (and send the
+	// profile's credentials to a different host).
+	return `${url.pathname}${url.search}${url.hash}`.replace(/\/+$/, "");
 }
 
 async function build(

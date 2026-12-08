@@ -397,6 +397,29 @@ describe("extension lifecycle through the CLI", () => {
 		assert.strictEqual(requests[0]?.url, "/api/invoices");
 	});
 
+	test("a relative server with userinfo keeps the parsed path", async () => {
+		await ok(
+			"add",
+			"profile",
+			"dev",
+			"--baseUrl",
+			`http://127.0.0.1:${port}/v2`,
+		);
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			"/v2/openapi.json",
+			"--base-url",
+			`http://longusername@127.0.0.1:${port}/api`,
+			"--profile",
+			"dev",
+		);
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(requests[0]?.url, "/api/invoices");
+	});
+
 	test("remove deletes the cache and the commands", async () => {
 		await ok("extension", "add", "billing", "--spec", FIXTURE);
 		const completion = await ok("completion", "bash");
