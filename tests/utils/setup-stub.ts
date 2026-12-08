@@ -78,6 +78,11 @@
  *   C8CTL_SETUP_STUB_MODELER_SLOW_WARN=1 — fake `modeler install` as a
  *                                   successful download with a slow-download
  *                                   warning on stderr.
+ *   C8CTL_SETUP_STUB_MODELER_FRESH_INSTALL=1 — fake `modeler install` as a
+ *                                   real download and install, while the
+ *                                   uninstall probe still reports a managed
+ *                                   installation (a dangling launcher after a
+ *                                   partial removal).
  *   C8CTL_SETUP_STUB_SKILL_PATH=path — report a listed skill at this
  *                                   path, for removal safety tests.
  *   C8CTL_SETUP_STUB_SKILL_SECOND_PATH=path — report a second path for each
@@ -878,6 +883,16 @@ Object.defineProperty(childProcess, "spawn", {
 			return fakeChild(0, {
 				stdout: "Camunda Modeler is installed successfully.\n",
 				stderr: `routine modeler stderr\n${MODELER_INSTALL_SLOW_DOWNLOAD_WARNING}`,
+			});
+		}
+		if (
+			process.env.C8CTL_SETUP_STUB_MODELER_FRESH_INSTALL === "1" &&
+			argv.includes("modeler") &&
+			argv.includes("install")
+		) {
+			return fakeChild(0, {
+				stdout:
+					"Installed Camunda Modeler 5.52.0 to /Applications/Camunda Modeler.app.\n",
 			});
 		}
 		if (

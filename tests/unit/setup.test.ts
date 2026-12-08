@@ -1129,6 +1129,22 @@ describe("c8ctl setup", () => {
 		}
 	});
 
+	test("a Modeler the installer downloaded reports [SUCCESS], even when the pre-prompt probe saw a removal target", async () => {
+		const stub = stubbedExecution();
+		// A dangling launcher after a partial removal: the uninstall probe
+		// still reports a removal target, but the installer downloads and
+		// installs instead of skipping — the installer's outcome decides.
+		stub.options.env.C8CTL_SETUP_STUB_MODELER_FRESH_INSTALL = "1";
+		try {
+			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			stepLine(out, "Install Desktop Modeler", "SUCCESS");
+		} finally {
+			stub.cleanup();
+		}
+	});
+
 	test("a failed step reports [ERROR] with its buffered output, skips dependents, and the rest still runs", async () => {
 		const stub = stubbedExecution({ failStep: "start-cluster" });
 		try {

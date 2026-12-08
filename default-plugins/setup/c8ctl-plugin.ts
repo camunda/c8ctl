@@ -601,7 +601,27 @@ async function runModelerInstall(
 	// still surface with the child's diagnostics. Update advice becomes a
 	// structured warning, and slow-download warnings are streamed live.
 	let updateAvailable = false;
+	// Reuse is the installer's own call, read from the skip line it prints
+	// even in --quiet mode. The pre-prompt removal probe cannot decide it:
+	// a dangling launcher after a partial removal still has a removal
+	// target, yet the installer downloads and installs.
+	let reused = false;
+	let reusedPath: string | undefined;
+	let reusedWith: string | undefined;
 	await spawnC8ctl(ctx, ["modeler", "install", "--quiet"], {
+		promoteStdoutLine: (line) => {
+			const skip =
+				/already installed(?: at (.+?)| with (.+?))?; skipping installation\./.exec(
+					line,
+				);
+			if (skip) {
+				reused = true;
+				if (skip[1]) reusedPath = skip[1];
+				if (skip[2]) reusedWith = skip[2];
+			}
+			// Observe only: the step's own reason line carries the message.
+			return false;
+		},
 		promoteStderrLine: (line) => {
 			const updateAdvice = line.includes("c8ctl modeler update");
 			if (updateAdvice) updateAvailable = true;
@@ -616,16 +636,25 @@ async function runModelerInstall(
 				}
 			: {}),
 	});
+	const reuseReason = (): string => {
+		// The inventory path names the same installation and stays stable
+		// across platforms; the parsed line is the fallback for installs
+		// the probe does not manage (Homebrew, winget).
+		const path = run.inventory?.modelerPath ?? reusedPath;
+		if (path) return `Already installed at ${path}.`;
+		if (reusedWith) return `Already installed with ${reusedWith}.`;
+		return "Camunda Desktop Modeler is already installed.";
+	};
 	return updateAvailable
 		? {
 				status: "warning",
 				reason: "A newer Camunda Desktop Modeler version is available.",
 				nextSteps: ["c8ctl modeler update"],
 			}
-		: run.inventory?.modelerPath
+		: reused
 			? {
 					status: "reused",
-					reason: `Already installed at ${run.inventory.modelerPath}.`,
+					reason: reuseReason(),
 				}
 			: { status: "success" };
 }
