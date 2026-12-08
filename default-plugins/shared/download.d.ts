@@ -34,7 +34,6 @@ export type DownloadWithRetryOptions = {
 	emitConsoleProgress?: boolean;
 	includeHttpFailureHints?: boolean;
 	onProgress?: (progress: DownloadProgress) => void;
-	onSetupProgress?: (event: unknown) => void;
 };
 
 export const DEFAULT_DOWNLOAD_MAX_RETRIES: number;
