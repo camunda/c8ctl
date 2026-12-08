@@ -328,12 +328,11 @@ async function collectResourceFiles(
 		for (const dirent of entries) {
 			const entry = dirent.name;
 			const fullPath = join(dirPath, entry);
-			// Only symlinks need a stat (they are followed).
-			const entryStat = dirent.isSymbolicLink()
-				? await statPath(fullPath)
-				: dirent;
+			// A scan takes only what is in the folder: a symlink can point
+			// anywhere, e.g. to a private file outside the project.
+			if (dirent.isSymbolicLink()) continue;
 
-			if (entryStat.isDirectory()) {
+			if (dirent.isDirectory()) {
 				// Skip ignored directories early to avoid descending into them
 				if (
 					ig &&
@@ -357,7 +356,7 @@ async function collectResourceFiles(
 				} else {
 					regularFolders.push(fullPath);
 				}
-			} else if (entryStat.isFile()) {
+			} else if (dirent.isFile()) {
 				// Skip hidden files (e.g. .c8ignore, .process-application) and
 				// the camunda.json project descriptor — it is metadata, never
 				// a deployable resource.
@@ -828,7 +827,7 @@ export async function selectResourcesForPaths(
 
 	// Deduplicate resources by canonical path — can happen when an explicit
 	// file path is also covered by a project-root or scoped-directory walk,
-	// or when the same file is reachable via symlinks. The canonical path
+	// or when a named path is a symlink to a walked file. The canonical path
 	// is used only as the dedup key; the original path/name are preserved
 	// for display and relative-path calculations.
 	const seen = new Set<string>();

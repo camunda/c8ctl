@@ -278,17 +278,20 @@ describe('Spec: Watch and live updates — "c8ctl watch --project: watches the r
 		assert.match(mock.deploymentBodies[baseline + 1], /version-two/);
 	});
 
-	test('"Changes to selected files … trigger redeployment" — a file selected only through a symlink alias redeploys when edited through its real path', {
+	test("a file reached only through a symlink is not selected", {
 		skip:
 			process.platform === "win32" &&
 			"symlinks need elevated rights on Windows",
 	}, async () => {
 		const root = createProject(
 			join(tempDir, "aliased"),
-			{ deployResources: ["alias/*.bpmn"] },
-			{ "resources/main.bpmn": BPMN("main") },
+			{ deployResources: ["resources/*.bpmn", "alias/*.bpmn"] },
+			{
+				"resources/main.bpmn": BPMN("main"),
+				"other/linked.bpmn": BPMN("linked"),
+			},
 		);
-		symlinkSync(join(root, "resources"), join(root, "alias"));
+		symlinkSync(join(root, "other"), join(root, "alias"));
 		const { w, baseline } = await startWatch(root);
 		writeFileSync(join(root, "resources", "main.bpmn"), BPMN("main-edited"));
 		await waitForDeploymentOf(["main.bpmn"], baseline, w);
@@ -828,6 +831,72 @@ describe('Spec: "When deployResources is absent, the existing scan rules apply"'
 		);
 		const { w } = await startWatch(root, [], { settled: false });
 		assert.match(w.getOutput(), /Monitoring extensions: \.bpmn, \.dmn, \.form/);
+	});
+
+	test("a symlink added to a watched folder is not deployed", {
+		skip:
+			process.platform === "win32" &&
+			"symlinks need elevated rights on Windows",
+	}, async () => {
+		const outside = join(tempDir, "outside");
+		mkdirSync(outside);
+		writeFileSync(join(outside, "shared.bpmn"), BPMN("shared"));
+		const root = join(tempDir, "plain-link");
+		mkdirSync(root);
+		writeFileSync(join(root, "main.bpmn"), BPMN("main"));
+		watcher = startWatchProcess({
+			watchDir: root,
+			dataDir,
+			env: { CAMUNDA_BASE_URL: mock.baseUrl },
+		});
+		const w = watcher;
+		await waitForOutput(/Press Ctrl\+C to stop watching/, w);
+		const baseline = mock.deployments.length;
+
+		symlinkSync(join(outside, "shared.bpmn"), join(root, "link.bpmn"));
+		writeFileSync(join(root, "main.bpmn"), BPMN("main-edited"));
+
+		// the link's change event came first, so it was handled by now
+		await waitForDeploymentOf(["main.bpmn"], baseline, w);
+		assert.ok(
+			mock.deployments.every((names) => !names.includes("link.bpmn")),
+			JSON.stringify(mock.deployments),
+		);
+	});
+
+	test("a file replaced by a symlink before its deploy is not deployed", {
+		skip:
+			process.platform === "win32" &&
+			"symlinks need elevated rights on Windows",
+	}, async () => {
+		const outside = join(tempDir, "outside");
+		mkdirSync(outside);
+		writeFileSync(join(outside, "private.bpmn"), BPMN("private"));
+		const root = join(tempDir, "plain-swap");
+		mkdirSync(root);
+		watcher = startWatchProcess({
+			watchDir: root,
+			dataDir,
+			env: { CAMUNDA_BASE_URL: mock.baseUrl },
+		});
+		const w = watcher;
+		await waitForOutput(/Press Ctrl\+C to stop watching/, w);
+		const baseline = mock.deployments.length;
+
+		// as a git checkout does: the file, then a symlink in its place,
+		// within the debounce of the first change
+		writeFileSync(join(root, "swapped.bpmn"), BPMN("swapped"));
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		unlinkSync(join(root, "swapped.bpmn"));
+		symlinkSync(join(outside, "private.bpmn"), join(root, "swapped.bpmn"));
+		writeFileSync(join(root, "later.bpmn"), BPMN("later"));
+
+		// the swapped file's deploy was due first, so it was handled by now
+		await waitForDeploymentOf(["later.bpmn"], baseline, w);
+		assert.ok(
+			mock.deployments.every((names) => !names.includes("swapped.bpmn")),
+			JSON.stringify(mock.deployments),
+		);
 	});
 });
 
