@@ -31,15 +31,15 @@ import {
 import { isRecord } from "../../core/index.ts";
 import { executableIsOnPath } from "./skills-install-helpers.ts";
 
-export const DOCS_MCP_URL = "https://camunda-docs.mcp.kapa.ai";
+const DOCS_URL = "https://camunda-docs.mcp.kapa.ai";
 
-export interface McpHarness {
-	readonly id: string;
-	readonly path: string;
-	readonly key: "mcpServers" | "servers";
-	readonly directories: readonly string[];
-	readonly executable?: string;
-	readonly stdioType?: "stdio" | "local";
+interface McpHarness {
+	id: string;
+	path: string;
+	key: "mcpServers" | "servers";
+	directories: string[];
+	executable?: string;
+	stdioType?: "stdio" | "local";
 }
 
 export interface McpChange {
@@ -64,32 +64,23 @@ export interface McpConfigPlan {
 	changes: McpChange[];
 }
 
-function buildHarnesses({
-	env = process.env,
-	home,
-	platform = process.platform,
-}: {
-	env?: Readonly<Record<string, string | undefined>>;
-	home?: string;
-	platform?: string;
-} = {}): McpHarness[] {
-	const userHome =
-		home ??
-		(platform === "win32"
-			? env.USERPROFILE || env.HOME || homedir()
-			: env.HOME || homedir());
+function buildHarnesses(): McpHarness[] {
+	const home =
+		(process.platform === "win32"
+			? process.env.USERPROFILE
+			: process.env.HOME) || homedir();
 	const appData =
-		platform === "darwin"
-			? join(userHome, "Library", "Application Support")
-			: platform === "win32"
-				? env.APPDATA || join(userHome, "AppData", "Roaming")
-				: env.XDG_CONFIG_HOME || join(userHome, ".config");
-	const claude = env.CLAUDE_CONFIG_DIR || join(userHome, ".claude");
-	const copilot = env.COPILOT_HOME || join(userHome, ".copilot");
+		process.platform === "darwin"
+			? join(home, "Library", "Application Support")
+			: process.platform === "win32"
+				? process.env.APPDATA || join(home, "AppData", "Roaming")
+				: process.env.XDG_CONFIG_HOME || join(home, ".config");
+	const claude = process.env.CLAUDE_CONFIG_DIR || join(home, ".claude");
+	const copilot = process.env.COPILOT_HOME || join(home, ".copilot");
 	const harnesses: McpHarness[] = [
 		{
 			id: "claude-code",
-			path: join(env.CLAUDE_CONFIG_DIR || userHome, ".claude.json"),
+			path: join(process.env.CLAUDE_CONFIG_DIR || home, ".claude.json"),
 			key: "mcpServers",
 			directories: [claude],
 			executable: "claude",
@@ -105,9 +96,9 @@ function buildHarnesses({
 		},
 		{
 			id: "cursor",
-			path: join(userHome, ".cursor", "mcp.json"),
+			path: join(home, ".cursor", "mcp.json"),
 			key: "mcpServers",
-			directories: [join(userHome, ".cursor"), join(appData, "Cursor")],
+			directories: [join(home, ".cursor"), join(appData, "Cursor")],
 			executable: "cursor",
 			stdioType: "stdio",
 		},
@@ -120,7 +111,7 @@ function buildHarnesses({
 			stdioType: "stdio",
 		},
 	];
-	if (platform === "darwin" || platform === "win32") {
+	if (process.platform === "darwin" || process.platform === "win32") {
 		harnesses.push({
 			id: "claude-desktop",
 			path: join(appData, "Claude", "claude_desktop_config.json"),
@@ -138,24 +129,16 @@ function buildHarnesses({
  * a soft skip (the setup wizard) probe with this before invoking the
  * install, so an absent harness never becomes a command failure.
  */
-export function detectMcpHarnesses({
-	env = process.env,
-	home,
-	platform = process.platform,
-}: {
-	env?: Readonly<Record<string, string | undefined>>;
-	home?: string;
-	platform?: string;
-} = {}): McpHarness[] {
-	return buildHarnesses({ env, home, platform }).filter(
+export function detectMcpHarnesses(): McpHarness[] {
+	return buildHarnesses().filter(
 		(harness) =>
 			existsSync(harness.path) ||
 			harness.directories.some((directory) => existsSync(directory)) ||
 			(harness.executable !== undefined &&
 				executableIsOnPath({
 					name: harness.executable,
-					env,
-					platform,
+					env: process.env,
+					platform: process.platform,
 				})),
 	);
 }
@@ -211,13 +194,13 @@ function docsEntry(harness: McpHarness): Record<string, unknown> {
 		return process.platform === "win32"
 			? {
 					command: "cmd.exe",
-					args: ["/d", "/c", "npx", "-y", "mcp-remote", DOCS_MCP_URL],
+					args: ["/d", "/c", "npx", "-y", "mcp-remote", DOCS_URL],
 				}
-			: { command: "npx", args: ["-y", "mcp-remote", DOCS_MCP_URL] };
+			: { command: "npx", args: ["-y", "mcp-remote", DOCS_URL] };
 	}
 	return {
 		...(harness.id === "cursor" ? {} : { type: "http" }),
-		url: DOCS_MCP_URL,
+		url: DOCS_URL,
 	};
 }
 
@@ -409,12 +392,6 @@ function matchesServerConfig(
 	);
 }
 
-export function resolveMcpConfigTarget(configPath: string): string {
-	const path = resolve(configPath);
-	const existing = lstatSync(path, { throwIfNoEntry: false });
-	return existing ? realpathSync(path) : path;
-}
-
 export function planMcpConfigs({
 	requested,
 	operation,
@@ -445,8 +422,9 @@ export function planMcpConfigs({
 	for (const harness of selectHarnesses(requested)) {
 		try {
 			const path = resolve(harness.path);
-			const targetPath = resolveMcpConfigTarget(path);
-			const existing = existsSync(targetPath);
+			const existing = lstatSync(path, { throwIfNoEntry: false });
+			// Follow an existing config symlink without replacing the link itself.
+			const targetPath = existing ? realpathSync(path) : path;
 			const previous = plansByTarget.get(targetPath);
 			const original = previous
 				? previous.original

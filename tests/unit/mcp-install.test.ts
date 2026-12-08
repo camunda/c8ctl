@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -8,6 +9,7 @@ import {
 	realpathSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
@@ -51,6 +53,13 @@ function sandbox(t: TestContext) {
 		vscode: join(appSupport, "Code", "User", "mcp.json"),
 		"claude-desktop": join(appSupport, "Claude", "claude_desktop_config.json"),
 	};
+	// PATH holds only a node shim, so harness detection does not depend on
+	// what else (e.g. the `claude` CLI) is installed beside the running node.
+	const bin = join(home, "bin");
+	mkdirSync(bin);
+	const nodeShim = join(bin, basename(process.execPath));
+	if (process.platform === "win32") copyFileSync(process.execPath, nodeShim);
+	else symlinkSync(process.execPath, nodeShim);
 	const env: Record<string, string | undefined> = {
 		HOME: home,
 		USERPROFILE: home,
@@ -59,7 +68,7 @@ function sandbox(t: TestContext) {
 		XDG_CONFIG_HOME: configHome,
 		CLAUDE_CONFIG_DIR: undefined,
 		COPILOT_HOME: undefined,
-		PATH: dirname(process.execPath),
+		PATH: bin,
 		C8CTL_DATA_DIR: join(home, "data"),
 		C8CTL_MODELER_DIR: join(home, "modeler"),
 		C8CTL_OUTPUT_MODE: "json",

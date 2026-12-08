@@ -7,37 +7,10 @@
  * the real runtime as the default, so every outcome is testable.
  */
 
-import { homedir } from "node:os";
-import { dirname, join, resolve, win32 } from "node:path";
-import {
-	REQUIRED_NODE_RANGE as CORE_REQUIRED_NODE_RANGE,
-	checkCommandVersion as checkEnvironmentCommandVersion,
-	checkNodeVersion as checkEnvironmentNodeVersion,
-	checkPlatform as checkEnvironmentPlatform,
-	checkHostReachability,
-	checkWritableDirectory,
-	type EnvironmentCheck,
-	type EnvironmentCommandRunner,
-	type EnvironmentFetch,
-	type EnvironmentWriteProbe,
-} from "../../src/core/index.ts";
-import {
-	DOCS_MCP_URL,
-	detectMcpHarnesses,
-	resolveMcpConfigTarget,
-} from "../../src/utils/command-local/mcp-install-helpers.ts";
-import {
-	detectInstalledHarnesses,
-	skillInstallDirectory,
-} from "../../src/utils/command-local/skills-install-helpers.ts";
-import { MODELER_RELEASE_URL } from "../modeler/helpers.ts";
-import {
-	isModelerInstalled,
-	windowsModelerInstallDirectory,
-} from "../modeler/install-state.ts";
-import { SETUP_BLUEPRINTS } from "./blueprint-scaffold.ts";
-import { c8runCacheDir } from "./detectors.ts";
-import type { SetupComponentId } from "./helpers.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import semver from "semver";
 
 export type PrerequisiteId = "node" | "platform" | "network";
 
@@ -52,7 +25,10 @@ export interface PrerequisiteResult {
 }
 
 /** The `fetch` subset the network check uses. */
-export type PrerequisiteFetch = EnvironmentFetch;
+export type PrerequisiteFetch = (
+	url: string,
+	init: { method: string; redirect: "manual"; signal: AbortSignal },
+) => Promise<unknown>;
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -81,8 +57,35 @@ export const MANUAL_SETUP_LINKS: readonly {
 
 // ── Node.js ────────────────────────────────────────────────────────
 
+function readRequiredNodeRange(): string | undefined {
+	try {
+		// The plugin's layout differs between development
+		// (default-plugins/setup/, two levels below the repo root) and the
+		// bundled package (dist/default-plugins/setup/, three levels below
+		// the package root) — take the first candidate that exists.
+		const dir = fileURLToPath(new URL(".", import.meta.url));
+		const packageJson = [
+			join(dir, "..", "..", "package.json"),
+			join(dir, "..", "..", "..", "package.json"),
+		].find((candidate) => existsSync(candidate));
+		if (!packageJson) return undefined;
+		const pkg: unknown = JSON.parse(readFileSync(packageJson, "utf-8"));
+		const engines =
+			pkg && typeof pkg === "object" && "engines" in pkg
+				? pkg.engines
+				: undefined;
+		const node =
+			engines && typeof engines === "object" && "node" in engines
+				? engines.node
+				: undefined;
+		return typeof node === "string" ? node : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /** The Node.js range from c8ctl's `engines.node`, the one npm enforces. */
-export const REQUIRED_NODE_RANGE = CORE_REQUIRED_NODE_RANGE;
+export const REQUIRED_NODE_RANGE = readRequiredNodeRange();
 
 export function checkNodeVersion({
 	version = process.versions.node,
@@ -91,13 +94,36 @@ export function checkNodeVersion({
 	version?: string;
 	range?: string;
 } = {}): PrerequisiteResult {
-	return asPrerequisiteResult(
-		checkEnvironmentNodeVersion({ version, range }),
-		"node",
-	);
+	const title = "Node.js version";
+	if (!range) {
+		return { id: "node", title, ok: true, detail: `Node.js ${version}.` };
+	}
+	const ok = semver.satisfies(version, range, { includePrerelease: true });
+	return ok
+		? { id: "node", title, ok, detail: `Node.js ${version}.` }
+		: {
+				id: "node",
+				title,
+				ok,
+				detail: `Node.js ${version} is installed; c8ctl needs ${range}.`,
+				hint: "Install a supported Node.js release from https://nodejs.org/en/download, then run c8ctl setup again.",
+			};
 }
 
 // ── Platform ───────────────────────────────────────────────────────
+
+/**
+ * Platform and architecture pairs Camunda 8 Run is published for: exactly
+ * the darwin-aarch64, darwin-x86_64, linux-x86_64 and windows-x86_64
+ * builds on the Camunda Download Center. Other pairs, including Linux and
+ * Windows on arm64, have no build to download.
+ */
+const SUPPORTED_ARCHS_BY_PLATFORM: Readonly<Record<string, readonly string[]>> =
+	{
+		darwin: ["x64", "arm64"],
+		linux: ["x64"],
+		win32: ["x64"],
+	};
 
 export function checkPlatform({
 	platform = process.platform,
@@ -106,16 +132,19 @@ export function checkPlatform({
 	platform?: string;
 	arch?: string;
 } = {}): PrerequisiteResult {
-	return asPrerequisiteResult(
-		checkEnvironmentPlatform({
-			platform,
-			arch,
-			product: "Camunda 8 Run",
-			supportedPlatforms: SUPPORTED_PLATFORMS,
-			fix: SUPPORTED_PLATFORM_FIX,
-		}),
-		"platform",
-	);
+	const title = "Operating system";
+	const ok =
+		Object.hasOwn(SUPPORTED_ARCHS_BY_PLATFORM, platform) &&
+		SUPPORTED_ARCHS_BY_PLATFORM[platform].includes(arch);
+	return ok
+		? { id: "platform", title, ok, detail: `${platform} ${arch}.` }
+		: {
+				id: "platform",
+				title,
+				ok,
+				detail: `Camunda 8 Run is not available for ${platform} ${arch}.`,
+				hint: "Camunda 8 Run is available for macOS (x64, arm64), Linux (x64) and Windows (x64).",
+			};
 }
 
 // ── Network ────────────────────────────────────────────────────────
@@ -123,14 +152,6 @@ export function checkPlatform({
 const DEFAULT_DOWNLOAD_URL =
 	"https://downloads.camunda.cloud/release/camunda/c8run/";
 const DEFAULT_NETWORK_TIMEOUT_MS = 10_000;
-export const REQUIRED_GITHUB_CLI_VERSION = "2.95.0";
-const SUPPORTED_PLATFORMS = {
-	darwin: ["x64", "arm64"],
-	linux: ["x64"],
-	win32: ["x64"],
-} as const satisfies Readonly<Record<string, readonly string[]>>;
-const SUPPORTED_PLATFORM_FIX =
-	"Camunda 8 Run and Desktop Modeler are available for macOS (x64, arm64), Linux (x64) and Windows (x64).";
 
 /** The download base URL, honouring the same mirror override as the cluster plugin. */
 function downloadBaseUrl(env: Env): string {
@@ -140,10 +161,72 @@ function downloadBaseUrl(env: Env): string {
 	);
 }
 
-function downloadMirrorHint(env: Env): string | undefined {
-	return env.C8CTL_C8RUN_DOWNLOAD_URL
-		? "C8CTL_C8RUN_DOWNLOAD_URL points the download at a mirror. Make sure that server is reachable, or unset it to use the Camunda Download Center."
-		: undefined;
+/**
+ * A URL safe to print, redacted like the cluster plugin's download URLs:
+ * credentials become `***`, and a query string or fragment `?<redacted>`.
+ */
+function displayUrl(url: string): string {
+	try {
+		const parsed = new URL(url);
+		if (parsed.username || parsed.password) {
+			parsed.username = "***";
+			parsed.password = "";
+		}
+		const query = parsed.search || parsed.hash ? "?<redacted>" : "";
+		parsed.search = "";
+		parsed.hash = "";
+		return `${parsed.toString()}${query}`;
+	} catch {
+		return "(invalid URL)";
+	}
+}
+
+/** Why a download URL cannot work, as the cluster plugin reports it, or undefined. */
+function downloadUrlProblem(url: string): string | undefined {
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return "not a valid URL";
+	}
+	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+		return `unsupported protocol ${parsed.protocol} (use http or https)`;
+	}
+	if (parsed.username || parsed.password) {
+		return "the URL contains credentials, which fetch() does not send";
+	}
+	return undefined;
+}
+
+/** The first error code in an error's cause chain, e.g. ENOTFOUND. */
+function causeCode(error: unknown): string | undefined {
+	for (let current = error, depth = 0; current && depth < 5; depth++) {
+		if (typeof current !== "object") return undefined;
+		if ("code" in current && typeof current.code === "string") {
+			return current.code;
+		}
+		current = "cause" in current ? current.cause : undefined;
+	}
+	return undefined;
+}
+
+function networkHint(env: Env): string {
+	if (env.C8CTL_C8RUN_DOWNLOAD_URL) {
+		return (
+			"C8CTL_C8RUN_DOWNLOAD_URL points the download at a mirror. Make sure that " +
+			"server is reachable, or unset it to use the Camunda Download Center."
+		);
+	}
+	if ((env.HTTPS_PROXY || env.https_proxy) && env.NODE_USE_ENV_PROXY !== "1") {
+		return (
+			"HTTPS_PROXY is set, but Node.js only uses it when NODE_USE_ENV_PROXY=1 is " +
+			"set as well (Node.js 22.21+ or 24.5+). Set NODE_USE_ENV_PROXY=1 and try again."
+		);
+	}
+	return (
+		"Check your network connection. Behind a proxy? Set HTTPS_PROXY together with " +
+		"NODE_USE_ENV_PROXY=1 (Node.js 22.21+ or 24.5+)."
+	);
 }
 
 /**
@@ -160,18 +243,51 @@ export async function checkNetwork({
 	env?: Env;
 	timeoutMs?: number;
 } = {}): Promise<PrerequisiteResult> {
-	return asPrerequisiteResult(
-		await checkHostReachability({
+	const title = "Network access";
+	const url = downloadBaseUrl(env);
+	const shown = displayUrl(url);
+	const problem = downloadUrlProblem(url);
+	if (problem) {
+		return {
 			id: "network",
-			title: "Network access",
-			url: downloadBaseUrl(env),
-			fetch,
-			env,
-			timeoutMs,
-			additionalFix: downloadMirrorHint(env),
-		}),
-		"network",
-	);
+			title,
+			ok: false,
+			detail: `Cannot use ${shown}: ${problem}.`,
+			hint: networkHint(env),
+		};
+	}
+	// A referenced timer rather than AbortSignal.timeout(), whose timer is
+	// unreferenced: the timeout must fire even when nothing else keeps the
+	// event loop alive, or a stalled request could end the process early.
+	const controller = new AbortController();
+	let timedOut = false;
+	const timer = setTimeout(() => {
+		timedOut = true;
+		controller.abort();
+	}, timeoutMs);
+	try {
+		// A redirect is an answer from the host, so it is not followed.
+		await fetch(url, {
+			method: "HEAD",
+			redirect: "manual",
+			signal: controller.signal,
+		});
+		return { id: "network", title, ok: true, detail: `${shown} is reachable.` };
+	} catch (error) {
+		// Never the error's message: it can repeat the URL, credentials included.
+		const reason = timedOut
+			? `timed out after ${timeoutMs / 1000}s`
+			: (causeCode(error) ?? "connection failed");
+		return {
+			id: "network",
+			title,
+			ok: false,
+			detail: `Could not reach ${shown} (${reason}).`,
+			hint: networkHint(env),
+		};
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 // ── All checks ─────────────────────────────────────────────────────
@@ -192,398 +308,6 @@ export async function checkPrerequisites(
 		checkPlatform(options),
 		await checkNetwork(options),
 	];
-}
-
-export interface SetupEnvironmentOptions {
-	readonly selected: ReadonlySet<SetupComponentId>;
-	readonly cwd: string;
-	readonly dataDir: string;
-	readonly modelerDataDir: string;
-	readonly platform?: string;
-	readonly arch?: string;
-	readonly home?: string;
-	readonly env?: Env;
-	readonly fetch?: PrerequisiteFetch;
-	readonly commandRunner?: EnvironmentCommandRunner;
-	readonly modelerInstalled?: boolean;
-	readonly writeProbe?: EnvironmentWriteProbe;
-	readonly timeoutMs?: number;
-}
-
-/**
- * Check only the environment that the selected setup components will use.
- * Network checks run in parallel; the local checks remain deterministic.
- */
-export async function checkSetupEnvironment({
-	selected,
-	cwd,
-	dataDir,
-	modelerDataDir,
-	platform = process.platform,
-	arch = process.arch,
-	home = homedir(),
-	env = process.env,
-	fetch = globalThis.fetch,
-	commandRunner,
-	modelerInstalled: modelerInstalledOverride,
-	writeProbe,
-	timeoutMs = DEFAULT_NETWORK_TIMEOUT_MS,
-}: SetupEnvironmentOptions): Promise<EnvironmentCheck[]> {
-	const results: EnvironmentCheck[] = [
-		checkEnvironmentNodeVersion({ range: REQUIRED_NODE_RANGE }),
-	];
-	let modelerInstalled = modelerInstalledOverride ?? false;
-	if (selected.has("modeler") && modelerInstalledOverride === undefined) {
-		try {
-			modelerInstalled = isModelerInstalled({
-				platform,
-				home,
-				env,
-				runner: commandRunner,
-			});
-		} catch (error) {
-			results.push({
-				id: "modeler-install-state",
-				title: "Desktop Modeler installation",
-				status: "fail",
-				detail: `Could not determine whether Desktop Modeler is installed (${error instanceof Error ? error.message : String(error)}).`,
-				fix: "Check the Homebrew or Windows Package Manager installation state, then run setup again.",
-			});
-		}
-	}
-	const usesC8ctlData = (
-		["cluster", "modeler", "blueprint", "cluster-mcp"] as const
-	).some((component) => selected.has(component));
-
-	if (usesC8ctlData) {
-		results.push(
-			checkWritableDirectory({
-				id: "c8ctl-data-dir",
-				title: "c8ctl data directory",
-				path: dataDir,
-				fix: "Set C8CTL_DATA_DIR to a location writable by the current user, or fix the directory permissions.",
-				writeProbe,
-			}),
-		);
-	}
-
-	if (selected.has("cluster") || selected.has("modeler")) {
-		results.push(
-			checkEnvironmentPlatform({
-				platform,
-				arch,
-				product: selected.has("cluster") ? "Camunda 8 Run" : "Desktop Modeler",
-				supportedPlatforms: SUPPORTED_PLATFORMS,
-				fix: SUPPORTED_PLATFORM_FIX,
-			}),
-		);
-	}
-
-	if (selected.has("cluster")) {
-		results.push(
-			checkWritableDirectory({
-				id: "c8run-cache",
-				title: "Camunda 8 Run cache",
-				path: c8runCacheDir({ env, platform, home }),
-				fix: "Set C8RUN_CACHE_DIR to a writable location, or fix the cache directory permissions.",
-				writeProbe,
-			}),
-		);
-	}
-
-	if (selected.has("modeler")) {
-		results.push(
-			checkWritableDirectory({
-				id: "modeler-data-dir",
-				title: "Desktop Modeler configuration",
-				path: modelerDataDir,
-				fix: "Set C8CTL_MODELER_DIR to a writable location, or fix the configuration directory permissions.",
-				writeProbe,
-			}),
-		);
-		if (!modelerInstalled) {
-			results.push(
-				...checkModelerInstallReadiness({
-					platform,
-					home,
-					env,
-					commandRunner,
-					writeProbe,
-				}),
-			);
-		}
-	}
-
-	if (selected.has("blueprint")) {
-		results.push(
-			checkWritableDirectory({
-				id: "blueprint-directory",
-				title: "Blueprint destination",
-				path: resolve(cwd, SETUP_BLUEPRINTS[0].id),
-				fix: "Choose a working directory that the current user can write to, then run setup again.",
-				writeProbe,
-			}),
-		);
-	}
-
-	const usesMcpConfig = selected.has("cluster-mcp") || selected.has("docs-mcp");
-	const mcpHarnesses = usesMcpConfig
-		? detectMcpHarnesses({ env, home, platform })
-		: [];
-	if (usesMcpConfig) {
-		for (const harness of mcpHarnesses) {
-			const id = `mcp-config-${harness.id}`;
-			let targetPath: string;
-			try {
-				targetPath = resolveMcpConfigTarget(harness.path);
-			} catch (error) {
-				results.push({
-					id,
-					title: `${harness.id} MCP configuration`,
-					status: "fail",
-					detail: `Could not resolve ${harness.id} MCP configuration ${harness.path} (${errorCode(error) ?? "path resolution failed"}).`,
-					fix: `Make sure the ${harness.id} configuration directory and any symlink target exist and are accessible.`,
-				});
-				continue;
-			}
-			results.push(
-				checkWritableDirectory({
-					id,
-					title: `${harness.id} MCP configuration`,
-					path: dirname(targetPath),
-					fix: `Make the ${harness.id} configuration directory writable by the current user.`,
-					writeProbe,
-				}),
-			);
-		}
-	}
-
-	const installedHarnesses = selected.has("skills")
-		? detectInstalledHarnesses({ env, home, platform })
-		: [];
-	if (installedHarnesses.length > 0) {
-		for (const harness of installedHarnesses) {
-			const path = skillInstallDirectory({
-				harness,
-				env,
-				home,
-				platform,
-			});
-			results.push(
-				checkWritableDirectory({
-					id: `skills-dir-${harness}-1`,
-					title: `${harness} skills directory`,
-					path,
-					fix: `Make the ${harness} skills directory writable by the current user.`,
-					writeProbe,
-				}),
-			);
-		}
-
-		results.push(
-			checkEnvironmentCommandVersion({
-				id: "github-cli",
-				title: "GitHub CLI",
-				command: "gh",
-				args: ["--version"],
-				minimumVersion: REQUIRED_GITHUB_CLI_VERSION,
-				fix: `Install or update GitHub CLI to version ${REQUIRED_GITHUB_CLI_VERSION} or newer: https://cli.github.com/`,
-				runner: commandRunner,
-			}),
-		);
-	}
-
-	const networkChecks: Promise<EnvironmentCheck>[] = [];
-	if (selected.has("cluster")) {
-		networkChecks.push(
-			checkHostReachability({
-				id: "c8run-host",
-				title: "Camunda 8 Run downloads",
-				url: downloadBaseUrl(env),
-				fetch,
-				env,
-				timeoutMs,
-				additionalFix: downloadMirrorHint(env),
-			}),
-		);
-	}
-	if (selected.has("modeler") && !modelerInstalled) {
-		networkChecks.push(
-			checkHostReachability({
-				id: "modeler-download-host",
-				title: "Desktop Modeler download host",
-				url: MODELER_RELEASE_URL,
-				fetch,
-				env,
-				timeoutMs,
-			}),
-		);
-	}
-	if (selected.has("docs-mcp")) {
-		if (mcpHarnesses.length > 0) {
-			networkChecks.push(
-				checkHostReachability({
-					id: "docs-mcp-host",
-					title: "Camunda documentation host",
-					url: DOCS_MCP_URL,
-					fetch,
-					env,
-					timeoutMs,
-				}),
-			);
-		}
-	}
-	if (selected.has("blueprint")) {
-		networkChecks.push(
-			checkHostReachability({
-				id: "github-raw-host",
-				title: "GitHub raw-content host",
-				url: "https://raw.githubusercontent.com/",
-				fetch,
-				env,
-				timeoutMs,
-			}),
-		);
-	}
-	if (selected.has("blueprint") || installedHarnesses.length > 0) {
-		networkChecks.push(
-			checkHostReachability({
-				id: "github-host",
-				title: "GitHub host",
-				url: "https://api.github.com/",
-				fetch,
-				env,
-				timeoutMs,
-			}),
-		);
-	}
-
-	results.push(...(await Promise.all(networkChecks)));
-	return results;
-}
-
-function checkModelerInstallReadiness({
-	platform,
-	home,
-	env,
-	commandRunner,
-	writeProbe,
-}: {
-	readonly platform: string;
-	readonly home: string;
-	readonly env: Env;
-	readonly commandRunner?: EnvironmentCommandRunner;
-	readonly writeProbe?: EnvironmentWriteProbe;
-}): EnvironmentCheck[] {
-	const platformPath = platform === "win32" ? win32.join : join;
-	if (platform === "win32") {
-		const localAppData =
-			env.LOCALAPPDATA || platformPath(home, "AppData", "Local");
-		return [
-			checkEnvironmentCommandVersion({
-				id: "winget",
-				title: "Windows Package Manager",
-				command: "winget",
-				args: ["--version"],
-				fix: "Install App Installer from the Microsoft Store to add Windows Package Manager: https://learn.microsoft.com/windows/package-manager/winget/",
-				runner: commandRunner,
-			}),
-			checkWritableDirectory({
-				id: "modeler-install-dir",
-				title: "Desktop Modeler install directory",
-				path: windowsModelerInstallDirectory(localAppData, platformPath),
-				fix: "Make the Desktop Modeler installation directory writable by the current user.",
-				writeProbe,
-			}),
-		];
-	}
-
-	if (platform === "linux" && process.getuid?.() !== 0) {
-		return [
-			checkEnvironmentCommandVersion({
-				id: "sudo",
-				title: "sudo",
-				command: "sudo",
-				args: ["--version"],
-				fix: "Install sudo or run setup from an account with permission to install Desktop Modeler system-wide.",
-				runner: commandRunner,
-			}),
-		];
-	}
-
-	if (platform !== "darwin") return [];
-
-	const homebrew = checkEnvironmentCommandVersion({
-		id: "homebrew",
-		title: "Homebrew",
-		command: "brew",
-		args: ["--version"],
-		fix: "Install Homebrew from https://brew.sh/ or use the direct-download install location.",
-		failureStatus: "warn",
-		runner: commandRunner,
-	});
-
-	const systemApplications = checkWritableDirectory({
-		id: "modeler-system-install-dir",
-		title: "Desktop Modeler install directory",
-		path: "/Applications",
-		fix: "Make /Applications writable, or configure Homebrew to use a writable application directory.",
-		writeProbe,
-	});
-	if (homebrew.status === "pass") return [homebrew, systemApplications];
-	if (systemApplications.status === "pass") return [systemApplications];
-
-	const userApplications = checkWritableDirectory({
-		id: "modeler-user-install-dir",
-		title: "Desktop Modeler install directory",
-		path: join(home, "Applications"),
-		writeProbe,
-	});
-	if (userApplications.status === "pass") {
-		return [
-			{
-				...userApplications,
-				detail: `${userApplications.detail} The installer will use ~/Applications because /Applications is not writable.`,
-			},
-		];
-	}
-
-	return [
-		{
-			...userApplications,
-			id: "modeler-install-dir",
-			title: "Desktop Modeler install directory",
-			status: "fail",
-			detail:
-				"Neither /Applications nor ~/Applications is writable by the current user.",
-			fix: "Make /Applications or ~/Applications writable, or install Homebrew and run setup again.",
-		},
-	];
-}
-
-function errorCode(error: unknown): string | undefined {
-	if (
-		error !== null &&
-		typeof error === "object" &&
-		"code" in error &&
-		typeof error.code === "string"
-	) {
-		return error.code;
-	}
-	return undefined;
-}
-
-function asPrerequisiteResult(
-	check: EnvironmentCheck,
-	id: PrerequisiteId,
-): PrerequisiteResult {
-	return {
-		id,
-		title: check.title,
-		ok: check.status === "pass",
-		detail: check.detail,
-		...(check.fix ? { hint: check.fix } : {}),
-	};
 }
 
 /** Explain the failed checks and point at the manual setup instead. */

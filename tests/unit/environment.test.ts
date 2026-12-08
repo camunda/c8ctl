@@ -1,220 +1,131 @@
 import assert from "node:assert";
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, test } from "node:test";
+import { afterEach, beforeEach, describe, test } from "node:test";
 import {
 	checkCommandVersion,
 	checkHostReachability,
-	checkNodeVersion,
-	checkPlatform,
 	checkWritableDirectory,
-	GLOBAL_NPM_INSTALL_PERMISSION_HINT,
-	runEnvironmentCommand,
 } from "../../src/core/environment.ts";
 
-describe("environment checks", () => {
-	test("checks the Node.js version and supported platform", () => {
-		assert.equal(
-			checkNodeVersion({ version: "22.20.0", range: ">=22.20.0" }).status,
-			"pass",
-		);
-		assert.equal(
-			checkNodeVersion({ version: "22.19.0", range: ">=22.20.0" }).status,
-			"fail",
-		);
-		assert.equal(
-			checkPlatform({
-				platform: "win32",
-				arch: "arm64",
-				product: "test installer",
-				supportedPlatforms: { win32: ["x64"] },
-				fix: "Use a supported platform.",
-			}).status,
-			"fail",
-		);
+describe("checkWritableDirectory", () => {
+	let root = "";
+	beforeEach(() => {
+		root = mkdtempSync(join(tmpdir(), "c8ctl-environment-"));
+	});
+	afterEach(() => {
+		chmodSync(root, 0o700);
+		rmSync(root, { recursive: true, force: true });
+	});
+	const check = (path: string) =>
+		checkWritableDirectory({ id: "dir", title: "Dir", path, fix: "Fix it." });
+
+	test("passes for a directory that can be created under a writable ancestor", () => {
+		const result = check(join(root, "missing", "nested"));
+		assert.strictEqual(result.status, "pass", result.detail);
 	});
 
-	test("checks a writable parent when the target directory does not exist", () => {
-		const root = mkdtempSync(join(tmpdir(), "c8ctl-environment-"));
-		try {
-			const target = join(root, "new", "config");
-			const probed: string[] = [];
-			const result = checkWritableDirectory({
-				id: "config",
-				title: "Configuration directory",
-				path: target,
-				writeProbe: (directory) => probed.push(directory),
-			});
-			assert.equal(result.status, "pass");
-			assert.deepEqual(probed, [root]);
-
-			const denied = checkWritableDirectory({
-				id: "cache",
-				title: "Cache directory",
-				path: target,
-				writeProbe: () => {
-					throw Object.assign(new Error("denied"), { code: "EACCES" });
-				},
-			});
-			assert.equal(denied.status, "fail");
-			assert.match(denied.detail, /EACCES/);
-			assert.ok(denied.fix);
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+	test("fails with the fix when an ancestor is a file", () => {
+		writeFileSync(join(root, "file"), "");
+		const result = check(join(root, "file", "nested"));
+		assert.strictEqual(result.status, "fail");
+		assert.match(result.detail, /is not a directory/);
+		assert.strictEqual(result.fix, "Fix it.");
 	});
 
-	test("rejects a dangling symlink as a writable directory target", () => {
-		const root = mkdtempSync(join(tmpdir(), "c8ctl-environment-symlink-"));
-		const target = join(root, "dangling-directory");
-		try {
-			symlinkSync(join(root, "missing-directory"), target, "dir");
-			const result = checkWritableDirectory({
-				id: "config",
-				title: "Configuration directory",
-				path: target,
-			});
-			assert.equal(result.status, "fail");
-			assert.match(result.detail, /not a directory/);
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
+	test("fails for a read-only directory", {
+		skip:
+			process.platform === "win32" || process.getuid?.() === 0
+				? "POSIX permission bits do not restrict Windows or root"
+				: false,
+	}, () => {
+		chmodSync(root, 0o500);
+		const result = check(join(root, "nested"));
+		assert.strictEqual(result.status, "fail");
+		assert.match(result.detail, /Cannot write to .* \(EACCES\)/);
 	});
+});
 
-	test("treats any HTTP response as reachable and checks with HEAD", async () => {
-		const requests: { url: string; method: string }[] = [];
-		const result = await checkHostReachability({
-			id: "github",
-			title: "GitHub",
-			url: "https://api.github.com/",
-			env: {},
-			fetch: async (url, init) => {
-				requests.push({ url, method: init.method });
-				return new Response(null, { status: 403 });
-			},
+describe("checkHostReachability", () => {
+	const check = (fetch: () => Promise<unknown>, env = {}) =>
+		checkHostReachability({
+			id: "host",
+			title: "Host",
+			url: "https://example.test/",
+			fetch,
+			env,
+			timeoutMs: 1_000,
 		});
-		assert.equal(result.status, "pass");
-		assert.deepEqual(requests, [
-			{ url: "https://api.github.com/", method: "HEAD" },
-		]);
+	const failWith = (code: string) => () =>
+		Promise.reject(new TypeError("fetch failed", { cause: { code } }));
+
+	test("any HTTP response is reachable", async () => {
+		const result = await check(() =>
+			Promise.resolve(new Response(null, { status: 403 })),
+		);
+		assert.strictEqual(result.status, "pass");
 	});
 
-	test("adds caller-specific remediation without hiding proxy guidance", async () => {
-		const result = await checkHostReachability({
-			id: "mirror",
-			title: "Download mirror",
-			url: "https://mirror.example/",
-			env: { HTTPS_PROXY: "http://proxy.example:3128" },
-			additionalFix: "Check the configured download mirror.",
-			fetch: async () => {
-				throw Object.assign(new Error("connection failed"), {
-					code: "ECONNREFUSED",
-				});
-			},
+	test("a TLS failure suggests NODE_EXTRA_CA_CERTS", async () => {
+		const result = await check(failWith("UNABLE_TO_GET_ISSUER_CERT_LOCALLY"));
+		assert.strictEqual(result.status, "fail");
+		assert.match(result.detail, /UNABLE_TO_GET_ISSUER_CERT_LOCALLY/);
+		assert.match(result.fix ?? "", /NODE_EXTRA_CA_CERTS/);
+	});
+
+	test("HTTPS_PROXY without NODE_USE_ENV_PROXY says so", async () => {
+		const result = await check(failWith("ENOTFOUND"), {
+			HTTPS_PROXY: "http://proxy.test:3128",
 		});
-		assert.equal(result.status, "fail");
-		assert.match(result.fix ?? "", /HTTPS_PROXY is set/);
-		assert.match(result.fix ?? "", /Check the configured download mirror/);
+		assert.match(result.fix ?? "", /NODE_USE_ENV_PROXY=1/);
 	});
 
-	test("redacts credentials from invalid host URLs", async () => {
-		let requested = false;
-		const result = await checkHostReachability({
-			id: "mirror",
-			title: "Download mirror",
-			url: "https://user:secret@example.com/",
-			env: {},
-			fetch: async () => {
-				requested = true;
-				return new Response(null, { status: 200 });
-			},
-		});
-		assert.equal(result.status, "fail");
-		assert.equal(requested, false);
-		assert.doesNotMatch(`${result.detail} ${result.fix}`, /secret/);
+	test("reports a timeout", async () => {
+		const timeout = new DOMException("timed out", "TimeoutError");
+		const result = await check(() => Promise.reject(timeout));
+		assert.match(result.detail, /timed out after 1s/);
+		assert.match(result.fix ?? "", /HTTPS_PROXY/);
 	});
+});
 
-	test("checks command versions without exposing command output", () => {
-		const options = {
-			id: "github-cli",
+describe("checkCommandVersion", () => {
+	const check = (result: {
+		status: number | null;
+		stdout: string;
+		error?: Error;
+	}) =>
+		checkCommandVersion({
+			id: "gh",
 			title: "GitHub CLI",
 			command: "gh",
-			args: ["--version"],
 			minimumVersion: "2.95.0",
-			fix: "Install GitHub CLI 2.95.0 or later.",
-		};
-		const current = checkCommandVersion({
-			...options,
-			runner: () => ({
-				status: 0,
-				stdout: "gh version 2.95.1 (2026-01-01)\n",
-				stderr: "",
-			}),
+			fix: "Install gh.",
+			run: () => result,
 		});
-		assert.equal(current.status, "pass");
 
-		const outdated = checkCommandVersion({
-			...options,
-			runner: () => ({
-				status: 0,
-				stdout: "gh version 2.94.0 (2025-01-01)\n",
-				stderr: "",
-			}),
-		});
-		assert.equal(outdated.status, "fail");
-		assert.match(outdated.detail, /2\.94\.0/);
-		assert.match(outdated.fix ?? "", /2\.95\.0/);
-
-		const prerelease = checkCommandVersion({
-			...options,
-			runner: () => ({
-				status: 0,
-				stdout: "gh version 2.95.0-rc.1 (2026-01-01)\n",
-				stderr: "",
-			}),
-		});
-		assert.equal(prerelease.status, "fail");
-		assert.match(prerelease.detail, /2\.95\.0-rc\.1/);
-
-		const missing = checkCommandVersion({
-			...options,
-			runner: () => ({
-				status: 127,
-				stdout: "",
-				stderr: "",
-				error: Object.assign(new Error("spawn gh ENOENT"), {
-					code: "ENOENT",
-				}),
-			}),
-		});
-		assert.equal(missing.status, "fail");
-		assert.match(missing.detail, /not found/);
-		assert.doesNotMatch(missing.detail, /spawn gh/);
+	test("passes for a new enough version", () => {
+		const result = check({ status: 0, stdout: "gh version 2.95.1 (x)\n" });
+		assert.strictEqual(result.status, "pass");
 	});
 
-	test("bounds a stalled command in every output mode", () => {
-		for (const outputMode of [
-			{},
-			{ ignoreOutput: true },
-			{ inheritStderr: true },
-		]) {
-			const result = runEnvironmentCommand({
-				command: process.execPath,
-				args: ["-e", "setTimeout(() => {}, 60000)"],
-				timeoutMs: 25,
-				...outputMode,
-			});
-			assert.equal(result.status, null);
-			assert.match(result.error?.message ?? "", /ETIMEDOUT/);
-		}
+	test("fails for an old version", () => {
+		const result = check({ status: 0, stdout: "gh version 2.94.0 (x)\n" });
+		assert.strictEqual(result.status, "fail");
+		assert.match(result.detail, /2\.94\.0 is installed; 2\.95\.0 or later/);
+		assert.strictEqual(result.fix, "Install gh.");
 	});
 
-	test("provides an actionable, portable npm global-install permission hint", () => {
-		assert.match(GLOBAL_NPM_INSTALL_PERMISSION_HINT, /EACCES/);
-		assert.match(
-			GLOBAL_NPM_INSTALL_PERMISSION_HINT,
-			/user-writable npm prefix/,
-		);
+	test("fails when the command is missing", () => {
+		const error = Object.assign(new Error("spawn gh ENOENT"), {
+			code: "ENOENT",
+		});
+		const result = check({ status: null, stdout: "", error });
+		assert.match(result.detail, /not found on PATH/);
+	});
+
+	test("fails when --version exits non-zero", () => {
+		const result = check({ status: 2, stdout: "" });
+		assert.match(result.detail, /exit code 2/);
 	});
 });

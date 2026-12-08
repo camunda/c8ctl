@@ -383,19 +383,17 @@ function isWithinPath(root: string, candidate: string): boolean {
 	);
 }
 
-type SkillDirectoryOptions = {
-	harness: string;
-	env: Env;
-	home: string;
-	platform: string;
-};
-
-export function skillInstallDirectories({
+export function harnessSkillDirectories({
 	harness,
 	env,
 	home,
 	platform,
-}: SkillDirectoryOptions): string[] {
+}: {
+	harness: string;
+	env: Env;
+	home: string;
+	platform: string;
+}): string[] {
 	const directories: string[] = [];
 	// User-configured overrides take precedence and are trusted as explicit
 	// user configuration, matching GitHub CLI's resolution order.
@@ -413,17 +411,7 @@ export function skillInstallDirectories({
 	if (userDir) {
 		directories.push(joinForPlatform(platform, home, userDir));
 	}
-	return [...new Set(directories.map((directory) => resolve(directory)))];
-}
-
-export function skillInstallDirectory(options: SkillDirectoryOptions): string {
-	const [directory] = skillInstallDirectories(options);
-	if (!directory) {
-		throw new Error(
-			`No user-scope skills directory is known for ${options.harness}.`,
-		);
-	}
-	return directory;
+	return directories.map((directory) => resolve(directory));
 }
 
 interface SkillRemovalOptions {
@@ -445,7 +433,7 @@ export function hasCamundaUserSkillsDirectory(
 		(platform === "win32"
 			? env.USERPROFILE || env.HOME || homedir()
 			: env.HOME || homedir());
-	return skillInstallDirectories({
+	return harnessSkillDirectories({
 		harness,
 		env,
 		home: userHome,
@@ -479,7 +467,7 @@ function skillRemovalLocation(
 		);
 	}
 
-	const roots = skillInstallDirectories({
+	const roots = harnessSkillDirectories({
 		harness: skill.harness,
 		env,
 		home: userHome,

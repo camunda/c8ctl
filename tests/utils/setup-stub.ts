@@ -64,11 +64,19 @@
  *   C8CTL_SETUP_STUB_MODELER=homebrew — preview a Homebrew-managed app.
  *   C8CTL_SETUP_STUB_CLUSTER_WARN=1 — the fake `cluster start` prints a
  *                                   warning on stderr while succeeding.
+ *   C8CTL_SETUP_STUB_CLUSTER_ROUTINE_STDERR=1 — the fake `cluster start`
+ *                                   prints routine stderr while succeeding.
  *   C8CTL_SETUP_STUB_CLUSTER_DIES_BEFORE_DEPLOY=1 — the first local
  *                                   health check passes; the next fails.
  *   C8CTL_SETUP_STUB_MODELER_WARN=1 — fake `modeler install` as a skip
  *                                   that prints an update warning among
  *                                   routine stderr.
+ *   C8CTL_SETUP_STUB_MODELER_ASSOC_WARN=1 — fake `modeler install` prints a
+ *                                   file-association warning without the
+ *                                   update command marker.
+ *   C8CTL_SETUP_STUB_MODELER_SLOW_WARN=1 — fake `modeler install` as a
+ *                                   successful download with a slow-download
+ *                                   warning on stderr.
  *   C8CTL_SETUP_STUB_SKILL_PATH=path — report a listed skill at this
  *                                   path, for removal safety tests.
  *   C8CTL_SETUP_STUB_SKILL_SECOND_PATH=path — report a second path for each
@@ -97,6 +105,10 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join, relative } from "node:path";
 import { PassThrough } from "node:stream";
+import {
+	type SetupProgressEvent,
+	serializeSetupProgressEvent,
+} from "../../default-plugins/shared/setup-progress.js";
 
 // ── Desktop Modeler looks installed ────────────────────────────────
 // macOS and Windows look the app up at fixed paths. The Linux lookup
@@ -309,14 +321,54 @@ const CLUSTER_CHILD_OUTPUT = {
 		"Cluster is ready!\n",
 };
 
+function clusterDownloadProgress(): string {
+	const label = "Camunda 8.10 for darwin";
+	const events: SetupProgressEvent[] = [
+		{
+			version: 1,
+			type: "download",
+			phase: "start",
+			label,
+			received: 0,
+			total: 0,
+		},
+		{
+			version: 1,
+			type: "download",
+			phase: "progress",
+			label,
+			received: 43_000_000,
+			total: 100_000_000,
+			speedBytesPerSecond: 10_000_000,
+			etaSeconds: 6,
+		},
+		{
+			version: 1,
+			type: "download",
+			phase: "end",
+			label,
+			received: 100_000_000,
+			total: 100_000_000,
+			success: true,
+		},
+	];
+	return events.map(serializeSetupProgressEvent).join("");
+}
+
 /** A plugin warning that a successful `cluster start` can still print. */
 const CLUSTER_CHILD_WARNING =
-	"Could not persist the durable cluster PID record (disk full); the cluster is still tracked via its markers and pidfiles.\n";
+	"⚠ Could not persist the durable cluster PID record (disk full); the cluster is still tracked via its markers and pidfiles.\n";
 
 /** A skipped `modeler install`: an update warning after routine stderr. */
 const MODELER_INSTALL_UPDATE_WARNING =
 	"routine modeler stderr\n" +
-	"Camunda Modeler 5.51.0 is installed, but 5.52.0 is available. Run `c8ctl modeler update` to update it.\n";
+	"⚠ Camunda Modeler 5.51.0 is installed, but 5.52.0 is available. Run `c8ctl modeler update` to update it.\n";
+
+/** A warning from `modeler install` that has no update command marker. */
+const MODELER_INSTALL_FILE_ASSOCIATION_WARNING =
+	"⚠ Could not register Camunda Modeler with macOS Launch Services. Open Camunda Modeler once so macOS picks up its file associations.\n";
+const MODELER_INSTALL_SLOW_DOWNLOAD_WARNING =
+	"⚠ Download is slower than expected: average speed 0.01 MB/s; estimated total time 2h 11m 3s (2h 10m 59s remaining). Try a faster network; Use a mirror: set C8CTL_MODELER_DOWNLOAD_URL to a base URL with the same layout as the official Camunda download.\n";
 
 function fakeChild(
 	exitCode: number,
@@ -335,6 +387,41 @@ function fakeChild(
 		child.stderr.on("end", done);
 		child.stdout.end(stdout);
 		child.stderr.end(stderr);
+	});
+	return child;
+}
+
+function delayedFakeChild(
+	exitCode: number,
+	{
+		stdout = "",
+		stderr = "",
+		delayedStderr = "",
+		delayMs,
+		closeDelayMs = 0,
+	}: {
+		stdout?: string;
+		stderr?: string;
+		delayedStderr?: string;
+		delayMs: number;
+		closeDelayMs?: number;
+	},
+): FakeChild {
+	const child = new FakeChild();
+	let open = 2;
+	const done = () => {
+		open -= 1;
+		if (open === 0) child.emit("close", exitCode, null);
+	};
+	process.nextTick(() => {
+		child.stdout.on("end", done);
+		child.stderr.on("end", done);
+		child.stdout.end(stdout);
+		child.stderr.write(stderr);
+		setTimeout(() => {
+			if (delayedStderr) child.stderr.write(delayedStderr);
+			setTimeout(() => child.stderr.end(), closeDelayMs);
+		}, delayMs);
 	});
 	return child;
 }
@@ -532,6 +619,16 @@ const realSpawn = childProcess.spawn;
 Object.defineProperty(childProcess, "spawn", {
 	value: (...args: unknown[]) => {
 		const [command, rest] = [args[0], args.slice(1)];
+		const spawnOptions = rest[1];
+		const childEnv =
+			typeof spawnOptions === "object" && spawnOptions !== null
+				? Reflect.get(spawnOptions, "env")
+				: undefined;
+		const progressEnabled =
+			process.env.C8CTL_SETUP_STUB_PROGRESS === "1" &&
+			typeof childEnv === "object" &&
+			childEnv !== null &&
+			Reflect.get(childEnv, "C8CTL_SETUP_PROGRESS") === "1";
 		const argv = [command, ...(Array.isArray(rest[0]) ? rest[0] : [])].map(
 			String,
 		);
@@ -625,17 +722,60 @@ Object.defineProperty(childProcess, "spawn", {
 						stderr: "stubbed cluster failure diagnostics\n",
 					});
 				}
+				const activityMode = process.env.C8CTL_SETUP_STUB_PROGRESS_ACTIVITY;
+				if (activityMode === "success" || activityMode === "failure") {
+					if (activityMode === "success") {
+						clusterRunning = true;
+						const marker = clusterMarkerPath();
+						if (marker) {
+							fs.mkdirSync(dirname(marker), { recursive: true });
+							fs.writeFileSync(marker, runningVersion() ?? "8.10");
+						}
+					}
+					const label = "Waiting for Camunda 8 Run to become healthy";
+					const startEvent = serializeSetupProgressEvent({
+						version: 1,
+						type: "activity",
+						phase: "start",
+						label,
+					});
+					const endEvent =
+						activityMode === "success"
+							? serializeSetupProgressEvent({
+									version: 1,
+									type: "activity",
+									phase: "end",
+									label,
+									success: true,
+								})
+							: "";
+					return delayedFakeChild(activityMode === "success" ? 0 : 1, {
+						stderr: startEvent,
+						delayedStderr: endEvent,
+						delayMs: 2_500,
+						closeDelayMs: activityMode === "success" ? 1_500 : 0,
+					});
+				}
 				clusterRunning = true;
 				const marker = clusterMarkerPath();
 				if (marker) {
 					fs.mkdirSync(dirname(marker), { recursive: true });
 					fs.writeFileSync(marker, runningVersion() ?? "8.10");
 				}
+				const clusterStderr = [
+					...(process.env.C8CTL_SETUP_STUB_CLUSTER_ROUTINE_STDERR === "1"
+						? ["routine cluster stderr\n"]
+						: []),
+					...(process.env.C8CTL_SETUP_STUB_CLUSTER_WARN === "1"
+						? [CLUSTER_CHILD_WARNING]
+						: []),
+				].join("");
 				return fakeChild(0, {
 					...CLUSTER_CHILD_OUTPUT,
-					...(process.env.C8CTL_SETUP_STUB_CLUSTER_WARN === "1"
-						? { stderr: CLUSTER_CHILD_WARNING }
-						: {}),
+					stderr: [
+						...(progressEnabled ? [clusterDownloadProgress()] : []),
+						clusterStderr,
+					].join(""),
 				});
 			}
 			if (argv.includes("stop")) {
@@ -709,6 +849,16 @@ Object.defineProperty(childProcess, "spawn", {
 			return fakeChild(1);
 		}
 		if (
+			process.env.C8CTL_SETUP_STUB_MODELER_ASSOC_WARN === "1" &&
+			argv.includes("modeler") &&
+			argv.includes("install")
+		) {
+			return fakeChild(0, {
+				stdout: "Camunda Modeler is installed at /usr/bin/camunda-modeler.\n",
+				stderr: `routine modeler stderr\n${MODELER_INSTALL_FILE_ASSOCIATION_WARNING}`,
+			});
+		}
+		if (
 			process.env.C8CTL_SETUP_STUB_MODELER_WARN === "1" &&
 			argv.includes("modeler") &&
 			argv.includes("install")
@@ -718,6 +868,23 @@ Object.defineProperty(childProcess, "spawn", {
 					"Camunda Modeler is already installed at /usr/bin/camunda-modeler; skipping installation.\n",
 				stderr: MODELER_INSTALL_UPDATE_WARNING,
 			});
+		}
+		if (
+			process.env.C8CTL_SETUP_STUB_MODELER_SLOW_WARN === "1" &&
+			argv.includes("modeler") &&
+			argv.includes("install")
+		) {
+			return fakeChild(0, {
+				stdout: "Camunda Modeler is installed successfully.\n",
+				stderr: `routine modeler stderr\n${MODELER_INSTALL_SLOW_DOWNLOAD_WARNING}`,
+			});
+		}
+		if (
+			process.env.C8CTL_SETUP_STUB_HOLD_MODELER_INSTALL === "1" &&
+			argv.includes("modeler") &&
+			argv.includes("install")
+		) {
+			return delayedFakeChild(0, { delayMs: 2_500 });
 		}
 		// `modeler uninstall` would uninstall a real Modeler — fake it like the
 		// cluster children. The dry-run probe answers a JSON payload; the
@@ -823,10 +990,6 @@ Object.defineProperty(childProcess, "spawnSync", {
 		// existsSync patch reports; answer "no applications found" so tests
 		// never query the host's real winget.
 		if (basename(String(args[0])) === "winget") {
-			const commandArgs = Array.isArray(args[1]) ? args[1].map(String) : [];
-			if (commandArgs[0] === "--version") {
-				return { status: 0, stdout: "v1.11.400\n", stderr: "" };
-			}
 			return { status: 0x8a150014, stdout: "", stderr: "" };
 		}
 		return Reflect.apply(realSpawnSync, childProcess, args);
@@ -847,10 +1010,6 @@ globalThis.fetch = async (
 	}
 
 	if (url === "https://api.github.com/") {
-		return new Response(null, { status: 200 });
-	}
-
-	if (url.startsWith("https://camunda-docs.mcp.kapa.ai/")) {
 		return new Response(null, { status: 200 });
 	}
 
