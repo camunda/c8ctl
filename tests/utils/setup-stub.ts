@@ -74,6 +74,9 @@
  *   C8CTL_SETUP_STUB_MODELER_ASSOC_WARN=1 — fake `modeler install` prints a
  *                                   file-association warning without the
  *                                   update command marker.
+ *   C8CTL_SETUP_STUB_MODELER_SLOW_WARN=1 — fake `modeler install` as a
+ *                                   successful download with a slow-download
+ *                                   warning on stderr.
  *   C8CTL_SETUP_STUB_SKILL_PATH=path — report a listed skill at this
  *                                   path, for removal safety tests.
  *   C8CTL_SETUP_STUB_SKILL_SECOND_PATH=path — report a second path for each
@@ -361,6 +364,8 @@ const MODELER_INSTALL_UPDATE_WARNING =
 /** A warning from `modeler install` that has no update command marker. */
 const MODELER_INSTALL_FILE_ASSOCIATION_WARNING =
 	"⚠ Could not register Camunda Modeler with macOS Launch Services. Open Camunda Modeler once so macOS picks up its file associations.\n";
+const MODELER_INSTALL_SLOW_DOWNLOAD_WARNING =
+	"⚠ Download is slower than expected: average speed 0.01 MB/s; estimated total time 2h 11m 3s (2h 10m 59s remaining). Try a faster network; Use a mirror: set C8CTL_MODELER_DOWNLOAD_URL to a base URL with the same layout as the official Camunda download.\n";
 
 function fakeChild(
 	exitCode: number,
@@ -843,6 +848,16 @@ Object.defineProperty(childProcess, "spawn", {
 				stdout:
 					"Camunda Modeler is already installed at /usr/bin/camunda-modeler; skipping installation.\n",
 				stderr: MODELER_INSTALL_UPDATE_WARNING,
+			});
+		}
+		if (
+			process.env.C8CTL_SETUP_STUB_MODELER_SLOW_WARN === "1" &&
+			argv.includes("modeler") &&
+			argv.includes("install")
+		) {
+			return fakeChild(0, {
+				stdout: "Camunda Modeler is installed successfully.\n",
+				stderr: `routine modeler stderr\n${MODELER_INSTALL_SLOW_DOWNLOAD_WARNING}`,
 			});
 		}
 		if (

@@ -74,7 +74,7 @@ describe("Profile Switching Integration Tests", () => {
 
 		addProfile({
 			name: "invalid",
-			baseUrl: "http://localhost:9999",
+			baseUrl: "http://127.0.0.1:0",
 			username: "fake-user",
 			password: "fake-password",
 		});
@@ -234,7 +234,7 @@ describe("Profile Switching Integration Tests", () => {
 		config = resolveClusterConfig();
 		assert.strictEqual(
 			config.baseUrl,
-			"http://localhost:9999",
+			"http://127.0.0.1:0",
 			"Should use invalid profile baseUrl",
 		);
 		assert.strictEqual(

@@ -21,3 +21,24 @@ Default c8ctl plugin that manages Camunda Desktop Modeler.
   winget, and Linux installs must use c8ctl's versioned `/usr/bin` link.
 
 Supports the global `--dry-run`, `--json`, `--quiet`, and `--verbose` flags.
+
+### Downloads and package managers
+
+Direct release downloads retry network failures and resume an interrupted
+archive across runs when its saved ETag or Last-Modified validator still
+matches. If it cannot be resumed safely, c8ctl explains why and starts again.
+Incomplete archives stay in c8ctl's data directory; completed archives are
+removed after extraction. A very slow download emits one warning with an
+estimated completion time and network, proxy, mirror, and manual-download
+guidance.
+
+Set `C8CTL_MODELER_DOWNLOAD_URL` to a mirror base URL that uses the same
+versioned path layout as the official release server. Homebrew and winget
+commands, including their availability and installation probes, have a
+15-minute timeout. Set `C8CTL_MODELER_PACKAGE_MANAGER_TIMEOUT_MS` to override
+that timeout.
+
+Package managers verify their packages. The macOS release publishes SHA-512
+values in `latest-mac.yml`, but c8ctl retains its existing Camunda code-signature
+verification after extraction rather than add a macOS-only checksum check. The
+direct Linux archive has no checksum manifest.

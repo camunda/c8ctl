@@ -17,7 +17,7 @@
  */
 
 import assert from "node:assert";
-import fs, {
+import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -30,7 +30,6 @@ import {
 	type Server,
 	type ServerResponse,
 } from "node:http";
-import { syncBuiltinESMExports } from "node:module";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,6 +41,7 @@ import { listenOnLoopback, sendHalfThenDrop } from "../utils/http-server.ts";
 const plugin = await import("../../default-plugins/cluster/c8ctl-plugin.js");
 
 const ETAG = '"c8run-test-1"';
+const LAST_MODIFIED = "Wed, 21 Oct 2015 07:28:00 GMT";
 
 /** Deterministic 3 MB payload, large enough to span many body chunks. */
 const PAYLOAD = Buffer.alloc(3 * 1024 * 1024);
@@ -271,6 +271,105 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		assert.ok(typeof eta === "number" && eta > 0);
 	});
 
+	test("resumes when the 206 response omits the validator", async () => {
+		server = await startServer((req, res, n) => {
+			if (n === 1) {
+				sendHalfThenDrop(res, PAYLOAD, { "last-modified": LAST_MODIFIED });
+				return;
+			}
+			const match = /^bytes=(\d+)-$/.exec(req.headers.range ?? "");
+			if (!match || req.headers["if-range"] !== LAST_MODIFIED) {
+				serveFull(res);
+				return;
+			}
+			const start = Number(match[1]);
+			res.writeHead(206, {
+				"content-length": PAYLOAD.length - start,
+				"content-range": `bytes ${start}-${PAYLOAD.length - 1}/${PAYLOAD.length}`,
+			});
+			res.end(PAYLOAD.subarray(start));
+		});
+
+		const result = await plugin.downloadWithRetry({
+			url: server.url,
+			targetFile,
+			logger: recordingLogger().logger,
+			maxRetries: 1,
+			...fast,
+		});
+
+		assert.strictEqual(server.requests.length, 2);
+		assert.ok(readFileSync(targetFile).equals(PAYLOAD));
+		assert.deepStrictEqual(result, {
+			bytes: PAYLOAD.length,
+			etag: LAST_MODIFIED,
+		});
+	});
+
+	test("warns about a slow download even when the total size is unknown", async () => {
+		server = await startServer((_req, res) => {
+			res.writeHead(200, { etag: ETAG });
+			trickle(res, { chunks: 20, delayMs: 5 });
+		});
+		const log = recordingLogger();
+
+		await plugin.downloadWithRetry({
+			url: server.url,
+			targetFile,
+			logger: log.logger,
+			slowDownloadWarningAfterMs: 1,
+			slowDownloadThresholdBytesPerSecond: Number.MAX_SAFE_INTEGER,
+			mirrorEnvVar: "C8CTL_TEST_DOWNLOAD_URL",
+			manualDownloadHint: "Download manually from the Camunda Download Center.",
+			...fast,
+		});
+
+		const warnings = log
+			.messages("warn")
+			.filter((message) =>
+				message.startsWith("Download is slower than expected"),
+			);
+		assert.strictEqual(warnings.length, 1, warnings.join("\n"));
+		assert.match(warnings[0], /average speed/);
+		assert.doesNotMatch(warnings[0], /estimated|remaining/);
+		assert.match(warnings[0], /C8CTL_TEST_DOWNLOAD_URL/);
+		assert.match(warnings[0], /download manually/i);
+	});
+
+	test("cancels the response when saving the resume validator fails", async () => {
+		let responseClosed = false;
+		server = await startServer((_req, res) => {
+			// Block the resume sidecar only once the request arrives, so the
+			// failure hits while the response body is still open.
+			mkdirSync(`${targetFile}.resume.json`);
+			res.on("close", () => {
+				responseClosed = true;
+			});
+			res.writeHead(200, { "content-length": PAYLOAD.length, etag: ETAG });
+			res.write(PAYLOAD.subarray(0, 1024));
+			// Never end the response: only a client-side cancel closes it.
+		});
+		const log = recordingLogger();
+
+		await rejectionOf(
+			plugin.downloadWithRetry({
+				url: server.url,
+				targetFile,
+				logger: log.logger,
+				maxRetries: 0,
+				...fast,
+			}),
+		);
+		const deadline = Date.now() + 2_000;
+		while (!responseClosed && Date.now() < deadline) {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		assert.ok(
+			responseClosed,
+			"the response was not cancelled after the failure",
+		);
+	});
+
 	test("restarts from zero (truncating) when the server ignores Range and answers 200", async () => {
 		server = await startServer((_req, res, n) =>
 			n === 1 ? serveHalfThenDrop(res) : serveFull(res),
@@ -325,7 +424,412 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		assert.match(log.messages("warn")[0], /restarting from the beginning/);
 	});
 
-	test("gives up after 1 initial attempt + 3 retries, removes the partial file, and reports the cause, URL and hints", async () => {
+	test("returns Last-Modified as the download validator when no ETag is present", async () => {
+		server = await startServer((_req, res) => {
+			res.writeHead(200, {
+				"content-length": PAYLOAD.length,
+				"last-modified": LAST_MODIFIED,
+			});
+			res.end(PAYLOAD);
+		});
+
+		const result = await plugin.downloadWithRetry({
+			url: server.url,
+			targetFile,
+			logger: recordingLogger().logger,
+			...fast,
+		});
+
+		assert.deepStrictEqual(result, {
+			bytes: PAYLOAD.length,
+			etag: LAST_MODIFIED,
+		});
+	});
+
+	test("returns a weak ETag for update checks without using it to resume", async () => {
+		const weakEtag = 'W/"c8run-test-weak"';
+		server = await startServer((_req, res, n) => {
+			if (n === 1) {
+				sendHalfThenDrop(res, PAYLOAD, { etag: weakEtag });
+				return;
+			}
+			res.writeHead(200, {
+				"content-length": PAYLOAD.length,
+				etag: weakEtag,
+			});
+			res.end(PAYLOAD);
+		});
+
+		const result = await plugin.downloadWithRetry({
+			url: server.url,
+			targetFile,
+			logger: recordingLogger().logger,
+			...fast,
+			maxRetries: 1,
+			retryDelayMs: 0,
+		});
+
+		assert.strictEqual(server.requests.length, 2);
+		assert.strictEqual(server.requests[1].range, undefined);
+		assert.strictEqual(server.requests[1].ifRange, undefined);
+		assert.deepStrictEqual(result, {
+			bytes: PAYLOAD.length,
+			etag: weakEtag,
+		});
+	});
+
+	test("resumes a persisted partial on a later invocation without storing the URL", async () => {
+		server = await startServer((req, res, n) =>
+			n === 1 ? serveHalfThenDrop(res) : serveRange(req, res),
+		);
+		const firstError = await rejectionOf(
+			plugin.downloadWithRetry({
+				url: server.url,
+				targetFile,
+				logger: recordingLogger().logger,
+				maxRetries: 0,
+				...fast,
+			}),
+		);
+
+		assert.ok(existsSync(targetFile), "an interrupted partial must be kept");
+		const sidecar = `${targetFile}.resume.json`;
+		assert.ok(
+			existsSync(sidecar),
+			"the validator must be persisted beside the archive",
+		);
+		assert.ok(!readFileSync(sidecar, "utf8").includes(server.url));
+		assert.match(firstError.message, /kept at .*c8run\.tar\.gz/);
+
+		const result = await plugin.downloadWithRetry({
+			url: server.url,
+			targetFile,
+			logger: recordingLogger().logger,
+			...fast,
+		});
+
+		assert.strictEqual(server.requests.length, 2);
+		assert.match(server.requests[1].range ?? "", /^bytes=\d+-$/);
+		assert.strictEqual(server.requests[1].ifRange, ETAG);
+		assert.ok(readFileSync(targetFile).equals(PAYLOAD));
+		assert.strictEqual(existsSync(sidecar), false);
+		assert.deepStrictEqual(result, { bytes: PAYLOAD.length, etag: ETAG });
+	});
+
+	test("persists Last-Modified and returns it after resuming a partial download", async () => {
+		server = await startServer((req, res, n) => {
+			if (n === 1) {
+				sendHalfThenDrop(res, PAYLOAD, {
+					"last-modified": LAST_MODIFIED,
+				});
+				return;
+			}
+			const match = /^bytes=(\d+)-$/.exec(req.headers.range ?? "");
+			if (!match || req.headers["if-range"] !== LAST_MODIFIED) {
+				res.writeHead(200, {
+					"content-length": PAYLOAD.length,
+					"last-modified": LAST_MODIFIED,
+				});
+				res.end(PAYLOAD);
+				return;
+			}
+			const start = Number(match[1]);
+			res.writeHead(206, {
+				"content-length": PAYLOAD.length - start,
+				"content-range": `bytes ${start}-${PAYLOAD.length - 1}/${PAYLOAD.length}`,
+				"last-modified": LAST_MODIFIED,
+			});
+			res.end(PAYLOAD.subarray(start));
+		});
+		await rejectionOf(
+			plugin.downloadWithRetry({
+				url: server.url,
+				targetFile,
+				logger: recordingLogger().logger,
+				maxRetries: 0,
+				...fast,
+			}),
+		);
+
+		const result = await plugin.downloadWithRetry({
+			url: server.url,
+			targetFile,
+			logger: recordingLogger().logger,
+			...fast,
+		});
+
+		assert.strictEqual(server.requests.length, 2);
+		assert.match(server.requests[1].range ?? "", /^bytes=\d+-$/);
+		assert.strictEqual(server.requests[1].ifRange, LAST_MODIFIED);
+		assert.ok(readFileSync(targetFile).equals(PAYLOAD));
+		assert.deepStrictEqual(result, {
+			bytes: PAYLOAD.length,
+			etag: LAST_MODIFIED,
+		});
+	});
+
+	test("returns the response ETag after a resume validated by Last-Modified", async () => {
+		const weakEtag = 'W/"c8run-test-weak"';
+		server = await startServer((req, res, n) => {
+			if (n === 1) {
+				sendHalfThenDrop(res, PAYLOAD, {
+					etag: weakEtag,
+					"last-modified": LAST_MODIFIED,
+				});
+				return;
+			}
+			const match = /^bytes=(\d+)-$/.exec(req.headers.range ?? "");
+			assert.ok(match, "the resume request must send a Range header");
+			assert.strictEqual(req.headers["if-range"], LAST_MODIFIED);
+			const start = Number(match[1]);
+			res.writeHead(206, {
+				"content-length": PAYLOAD.length - start,
+				"content-range": `bytes ${start}-${PAYLOAD.length - 1}/${PAYLOAD.length}`,
+				etag: weakEtag,
+				"last-modified": LAST_MODIFIED,
+			});
+			res.end(PAYLOAD.subarray(start));
+		});
+		await rejectionOf(
+			plugin.downloadWithRetry({
+				url: server.url,
+				targetFile,
+				logger: recordingLogger().logger,
+				maxRetries: 0,
+				...fast,
+			}),
+		);
+
+		const result = await plugin.downloadWithRetry({
+			url: server.url,
+			targetFile,
+			logger: recordingLogger().logger,
+			...fast,
+		});
+
+		assert.strictEqual(server.requests.length, 2);
+		assert.ok(readFileSync(targetFile).equals(PAYLOAD));
+		assert.deepStrictEqual(result, {
+			bytes: PAYLOAD.length,
+			etag: weakEtag,
+		});
+	});
+
+	test("restarts from zero when a persisted partial has no safe validator", async () => {
+		server = await startServer((_req, res, n) => {
+			if (n === 1) {
+				sendHalfThenDrop(res, PAYLOAD);
+				return;
+			}
+			res.writeHead(200, { "content-length": PAYLOAD.length });
+			res.end(PAYLOAD);
+		});
+		const firstError = await rejectionOf(
+			plugin.downloadWithRetry({
+				url: server.url,
+				targetFile,
+				logger: recordingLogger().logger,
+				maxRetries: 0,
+				...fast,
+			}),
+		);
+
+		assert.ok(existsSync(targetFile), firstError.message);
+		assert.strictEqual(existsSync(`${targetFile}.resume.json`), false);
+		const log = recordingLogger();
+		await plugin.downloadWithRetry({
+			url: server.url,
+			targetFile,
+			logger: log.logger,
+			...fast,
+		});
+
+		assert.strictEqual(server.requests.length, 2);
+		assert.strictEqual(server.requests[1].range, undefined);
+		assert.ok(readFileSync(targetFile).equals(PAYLOAD));
+		assert.match(
+			log.messages("info").join("\n"),
+			/no saved ETag or Last-Modified validator/i,
+		);
+	});
+
+	test("rejects a resumed range whose validator changed and downloads the new representation", async () => {
+		const nextEtag = '"c8run-test-2"';
+		const nextPayload = Buffer.from(PAYLOAD);
+		nextPayload[0] = 0;
+		server = await startServer((req, res, n) => {
+			if (n === 1) {
+				serveHalfThenDrop(res);
+				return;
+			}
+			if (n === 2) {
+				const start = Number(
+					/^bytes=(\d+)-$/.exec(req.headers.range ?? "")?.[1],
+				);
+				res.writeHead(206, {
+					"content-length": nextPayload.length - start,
+					"content-range": `bytes ${start}-${nextPayload.length - 1}/${nextPayload.length}`,
+					etag: nextEtag,
+				});
+				res.end(nextPayload.subarray(start));
+				return;
+			}
+			res.writeHead(200, {
+				"content-length": nextPayload.length,
+				etag: nextEtag,
+			});
+			res.end(nextPayload);
+		});
+		await rejectionOf(
+			plugin.downloadWithRetry({
+				url: server.url,
+				targetFile,
+				logger: recordingLogger().logger,
+				maxRetries: 0,
+				...fast,
+			}),
+		);
+		const log = recordingLogger();
+
+		await plugin.downloadWithRetry({
+			url: server.url,
+			targetFile,
+			logger: log.logger,
+			maxRetries: 2,
+			...fast,
+		});
+
+		assert.strictEqual(server.requests.length, 3);
+		assert.strictEqual(server.requests[1].ifRange, ETAG);
+		assert.strictEqual(server.requests[2].range, undefined);
+		assert.ok(readFileSync(targetFile).equals(nextPayload));
+		assert.match(log.messages("info").join("\n"), /validator changed/i);
+	});
+
+	test("does not associate stale partial bytes with a new validator after an empty full response", async () => {
+		const nextEtag = '"c8run-test-2"';
+		const nextPayload = Buffer.from(PAYLOAD);
+		nextPayload[0] = 255;
+		server = await startServer((req, res, n) => {
+			if (n === 1) {
+				serveHalfThenDrop(res);
+				return;
+			}
+			if (n === 2) {
+				res.writeHead(204, { etag: nextEtag });
+				res.end();
+				return;
+			}
+			const match = /^bytes=(\d+)-$/.exec(req.headers.range ?? "");
+			if (match) {
+				const start = Number(match[1]);
+				res.writeHead(206, {
+					"content-length": nextPayload.length - start,
+					"content-range": `bytes ${start}-${nextPayload.length - 1}/${nextPayload.length}`,
+					etag: nextEtag,
+				});
+				res.end(nextPayload.subarray(start));
+				return;
+			}
+			res.writeHead(200, {
+				"content-length": nextPayload.length,
+				etag: nextEtag,
+			});
+			res.end(nextPayload);
+		});
+
+		await rejectionOf(
+			plugin.downloadWithRetry({
+				url: server.url,
+				targetFile,
+				logger: recordingLogger().logger,
+				maxRetries: 0,
+				...fast,
+			}),
+		);
+		await rejectionOf(
+			plugin.downloadWithRetry({
+				url: server.url,
+				targetFile,
+				logger: recordingLogger().logger,
+				maxRetries: 0,
+				...fast,
+			}),
+		);
+
+		await plugin.downloadWithRetry({
+			url: server.url,
+			targetFile,
+			logger: recordingLogger().logger,
+			maxRetries: 0,
+			...fast,
+		});
+
+		assert.strictEqual(server.requests.length, 3);
+		assert.strictEqual(server.requests[2].range, undefined);
+		assert.ok(readFileSync(targetFile).equals(nextPayload));
+	});
+
+	test("discards a validator-less partial before saving a validator from an empty response", async () => {
+		const nextEtag = '"c8run-test-2"';
+		const nextPayload = Buffer.from(PAYLOAD);
+		nextPayload[0] = 255;
+		server = await startServer((req, res, n) => {
+			if (n === 1) {
+				sendHalfThenDrop(res, PAYLOAD);
+				return;
+			}
+			if (n === 2) {
+				res.writeHead(204, { etag: nextEtag });
+				res.end();
+				return;
+			}
+			const match = /^bytes=(\d+)-$/.exec(req.headers.range ?? "");
+			if (match) {
+				const start = Number(match[1]);
+				res.writeHead(206, {
+					"content-length": nextPayload.length - start,
+					"content-range": `bytes ${start}-${nextPayload.length - 1}/${nextPayload.length}`,
+					etag: nextEtag,
+				});
+				res.end(nextPayload.subarray(start));
+				return;
+			}
+			res.writeHead(200, {
+				"content-length": nextPayload.length,
+				etag: nextEtag,
+			});
+			res.end(nextPayload);
+		});
+
+		await rejectionOf(
+			plugin.downloadWithRetry({
+				url: server.url,
+				targetFile,
+				logger: recordingLogger().logger,
+				maxRetries: 1,
+				...fast,
+			}),
+		);
+		const result = await plugin.downloadWithRetry({
+			url: server.url,
+			targetFile,
+			logger: recordingLogger().logger,
+			maxRetries: 0,
+			...fast,
+		});
+
+		assert.strictEqual(server.requests.length, 3);
+		assert.strictEqual(server.requests[2].range, undefined);
+		assert.strictEqual(server.requests[2].ifRange, undefined);
+		assert.ok(readFileSync(targetFile).equals(nextPayload));
+		assert.deepStrictEqual(result, {
+			bytes: nextPayload.length,
+			etag: nextEtag,
+		});
+	});
+
+	test("gives up after 1 initial attempt + 3 retries, keeps the resumable partial, and reports the cause, URL and hints", async () => {
 		server = await startServer((_req, res) => serveHalfThenDrop(res));
 		const log = recordingLogger();
 
@@ -342,8 +846,13 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		assert.strictEqual(server.requests.length, 4, "exactly 1 + 3 attempts");
 		assert.strictEqual(
 			existsSync(targetFile),
-			false,
-			"partial download must be removed",
+			true,
+			"resumable partial download must be kept",
+		);
+		assert.strictEqual(
+			existsSync(`${targetFile}.resume.json`),
+			true,
+			"the validator must be kept with the partial download",
 		);
 		assert.deepStrictEqual(
 			log.messages("warn").map((m) => /Retrying \((\d\/3)\)/.exec(m)?.[1]),
@@ -362,7 +871,11 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 			"the underlying cause code must be shown",
 		);
 		assert.ok(message.includes(`URL: ${server.url}`), message);
-		assert.match(message, /Received \d+ (KB|MB) of 3 MB before giving up/);
+		assert.match(message, /Received \d+ (KB|MB) of 3 MB before giving up\./);
+		assert.match(
+			message,
+			/The incomplete download was kept at .*c8run\.tar\.gz/,
+		);
 		assert.ok(message.includes("check your network connection"), message);
 		assert.ok(message.includes("NODE_USE_ENV_PROXY=1"), message);
 		assert.ok(message.includes("C8CTL_C8RUN_DOWNLOAD_URL"), message);
@@ -497,54 +1010,28 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		}
 	});
 
-	/** Run `fn` while fs.rmSync() fails with EBUSY for the target file. */
-	async function withTargetLocked(fn: () => Promise<void>): Promise<void> {
-		const realRmSync = fs.rmSync;
-		// The plugin's named rmSync import follows the fs object only after a sync.
-		const rmMock = mock.method(
-			fs,
-			"rmSync",
-			(...args: Parameters<typeof fs.rmSync>) => {
-				if (args[0] === targetFile) {
-					throw Object.assign(new Error("resource busy or locked"), {
-						code: "EBUSY",
-					});
-				}
-				return realRmSync(...args);
-			},
-		);
-		syncBuiltinESMExports();
-		try {
-			await fn();
-		} finally {
-			rmMock.mock.restore();
-			syncBuiltinESMExports();
-		}
-	}
-
-	test("says where the incomplete download was kept when removing it fails", async () => {
+	test("says that a resumable partial is kept after retries", async () => {
 		const s = await startServer((_req, res) => serveHalfThenDrop(res));
 		server = s;
-		await withTargetLocked(async () => {
-			const error = await rejectionOf(
-				plugin.downloadWithRetry({
-					url: s.url,
-					targetFile,
-					logger: recordingLogger().logger,
-					...fast,
-				}),
-			);
-			assert.match(
-				error.message,
-				/before giving up\.\nThe incomplete download could not be removed \(EBUSY\); delete it yourself: .*c8run\.tar\.gz$/m,
-			);
-			assert.doesNotMatch(error.message, /was removed/);
-			assert.match(
-				error.message,
-				/Cause: (UND_ERR_SOCKET|ECONNRESET): /,
-				"the download cause is kept",
-			);
-		});
+		const error = await rejectionOf(
+			plugin.downloadWithRetry({
+				url: s.url,
+				targetFile,
+				logger: recordingLogger().logger,
+				...fast,
+			}),
+		);
+		assert.match(
+			error.message,
+			/before giving up\.\nThe incomplete download was kept at .*c8run\.tar\.gz; c8ctl can resume it/m,
+		);
+		assert.doesNotMatch(error.message, /was removed/);
+		assert.match(
+			error.message,
+			/Cause: (UND_ERR_SOCKET|ECONNRESET): /,
+			"the download cause is kept",
+		);
+		assert.ok(existsSync(targetFile));
 	});
 
 	test("keeps the kept-file note on a non-retryable HTTP status after a partial attempt", async () => {
@@ -554,21 +1041,19 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 			res.end();
 		});
 		server = s;
-		await withTargetLocked(async () => {
-			const error = await rejectionOf(
-				plugin.downloadWithRetry({
-					url: s.url,
-					targetFile,
-					logger: recordingLogger().logger,
-					...fast,
-				}),
-			);
-			assert.strictEqual(prop(error, "status"), 404);
-			assert.match(
-				String(prop(error, "keptFileNote")),
-				/^The incomplete download could not be removed \(EBUSY\); delete it yourself: .*c8run\.tar\.gz$/,
-			);
-		});
+		const error = await rejectionOf(
+			plugin.downloadWithRetry({
+				url: s.url,
+				targetFile,
+				logger: recordingLogger().logger,
+				...fast,
+			}),
+		);
+		assert.strictEqual(prop(error, "status"), 404);
+		assert.match(
+			String(prop(error, "keptFileNote")),
+			/^The incomplete download was kept at .*c8run\.tar\.gz; c8ctl can resume it/,
+		);
 	});
 
 	test("retries a 206 with an unknown total (`*`) that ends before its range end", async () => {
@@ -604,9 +1089,7 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		assert.ok(readFileSync(targetFile).equals(PAYLOAD));
 	});
 
-	test("names the kept path when a file-system failure leaves something it cannot remove", async () => {
-		// A directory where the archive should go: writing fails with EISDIR and
-		// rmSync() without `recursive` refuses to delete it.
+	test("rejects a directory at the archive path without removing it", async () => {
 		mkdirSync(targetFile);
 		server = await startServer((_req, res) => serveFull(res));
 
@@ -619,11 +1102,12 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 			}),
 		);
 
-		assert.match(error.message, /^Could not save the download to /);
 		assert.match(
 			error.message,
-			/^The incomplete download could not be removed \(\S+\); delete it yourself: .*c8run\.tar\.gz$/m,
+			/^Could not save the download to .*: a regular file is required/,
 		);
+		assert.strictEqual(server.requests.length, 0);
+		assert.ok(existsSync(targetFile));
 	});
 
 	test("rejects a URL that fetch() cannot send before making any request", async (t) => {
@@ -862,6 +1346,37 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 				/^\/\/> \d+\.\d MB \(total size unknown\) at ([\d.]+ MB\/s|n\/a)$/,
 			);
 		}
+	});
+
+	test("warns once when average download speed is low and gives actionable options", async () => {
+		server = await startServer((_req, res) => {
+			res.writeHead(200, { "content-length": PAYLOAD.length, etag: ETAG });
+			trickle(res, { chunks: 20, delayMs: 1 });
+		});
+		const log = recordingLogger();
+
+		await plugin.downloadWithRetry({
+			url: server.url,
+			targetFile,
+			logger: log.logger,
+			slowDownloadWarningAfterMs: 1,
+			slowDownloadThresholdBytesPerSecond: Number.MAX_SAFE_INTEGER,
+			mirrorEnvVar: "C8CTL_TEST_DOWNLOAD_URL",
+			manualDownloadHint: "Download manually from the Camunda Download Center.",
+			...fast,
+		});
+
+		const warnings = log
+			.messages("warn")
+			.filter((message) =>
+				message.startsWith("Download is slower than expected"),
+			);
+		assert.strictEqual(warnings.length, 1, warnings.join("\n"));
+		assert.match(warnings[0], /average speed/);
+		assert.match(warnings[0], /estimated .* remaining/);
+		assert.match(warnings[0], /C8CTL_TEST_DOWNLOAD_URL/);
+		assert.match(warnings[0], /HTTPS_PROXY/);
+		assert.match(warnings[0], /download manually/i);
 	});
 
 	test("reports a refused connection as an unreachable Download Center after all retries", async () => {

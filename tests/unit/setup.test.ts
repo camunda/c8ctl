@@ -938,6 +938,29 @@ describe("c8ctl setup", () => {
 		}
 	});
 
+	test("a slow Modeler download warning prints before the step status", async () => {
+		const stub = stubbedExecution();
+		stub.options.env.C8CTL_SETUP_STUB_MODELER_SLOW_WARN = "1";
+		try {
+			const result = await runWithOrderedOutput(stub.options, "setup", "--yes");
+			assert.strictEqual(result.status, 0, result.output);
+			const out = stripVTControlCharacters(result.output);
+			const warningIndex = out.indexOf(
+				"⚠ Download is slower than expected: average speed",
+			);
+			const statusIndex = out.search(/Install Desktop Modeler \.+ \[WARNING\]/);
+			assert.ok(
+				warningIndex >= 0 && statusIndex > warningIndex,
+				`expected the live download warning before the step status:\n${out}`,
+			);
+			stepLine(out, "Install Desktop Modeler", "WARNING");
+			assert.match(out, /Setup finished with warnings:/);
+			assert.match(out, /^ {4}routine modeler stderr$/m);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
 	test("steps without a supported harness are skipped with targeted next steps", async () => {
 		const stub = stubbedExecution({ noHarness: true });
 		try {

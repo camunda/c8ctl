@@ -540,14 +540,16 @@ async function runModelerInstall(
 	// The modeler plugin owns the installation; setup runs it as a child
 	// process. Always quiet: the installer's progress chatter is noise next
 	// to the step report — the step's status line is the signal. Failures
-	// still surface with the child's diagnostics. An outdated existing
-	// installation completes with a warning and an update command.
+	// still surface with the child's diagnostics. Update advice becomes a
+	// structured warning, and slow-download warnings are streamed live.
 	let updateAvailable = false;
 	await spawnC8ctl(ctx, ["modeler", "install", "--quiet"], {
 		promoteStderrLine: (line) => {
-			const actionable = line.includes("c8ctl modeler update");
-			if (actionable) updateAvailable = true;
-			return actionable;
+			const updateAdvice = line.includes("c8ctl modeler update");
+			if (updateAdvice) updateAvailable = true;
+			return (
+				updateAdvice || line.startsWith("⚠ Download is slower than expected:")
+			);
 		},
 		...(onProgress
 			? {
