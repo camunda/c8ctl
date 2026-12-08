@@ -64,11 +64,16 @@
  *   C8CTL_SETUP_STUB_MODELER=homebrew — preview a Homebrew-managed app.
  *   C8CTL_SETUP_STUB_CLUSTER_WARN=1 — the fake `cluster start` prints a
  *                                   warning on stderr while succeeding.
+ *   C8CTL_SETUP_STUB_CLUSTER_ROUTINE_STDERR=1 — the fake `cluster start`
+ *                                   prints routine stderr while succeeding.
  *   C8CTL_SETUP_STUB_CLUSTER_DIES_BEFORE_DEPLOY=1 — the first local
  *                                   health check passes; the next fails.
  *   C8CTL_SETUP_STUB_MODELER_WARN=1 — fake `modeler install` as a skip
  *                                   that prints an update warning among
  *                                   routine stderr.
+ *   C8CTL_SETUP_STUB_MODELER_ASSOC_WARN=1 — fake `modeler install` prints a
+ *                                   file-association warning without the
+ *                                   update command marker.
  *   C8CTL_SETUP_STUB_SKILL_PATH=path — report a listed skill at this
  *                                   path, for removal safety tests.
  *   C8CTL_SETUP_STUB_SKILL_SECOND_PATH=path — report a second path for each
@@ -308,12 +313,16 @@ const CLUSTER_CHILD_OUTPUT = {
 
 /** A plugin warning that a successful `cluster start` can still print. */
 const CLUSTER_CHILD_WARNING =
-	"Could not persist the durable cluster PID record (disk full); the cluster is still tracked via its markers and pidfiles.\n";
+	"⚠ Could not persist the durable cluster PID record (disk full); the cluster is still tracked via its markers and pidfiles.\n";
 
 /** A skipped `modeler install`: an update warning after routine stderr. */
 const MODELER_INSTALL_UPDATE_WARNING =
 	"routine modeler stderr\n" +
-	"Camunda Modeler 5.51.0 is installed, but 5.52.0 is available. Run `c8ctl modeler update` to update it.\n";
+	"⚠ Camunda Modeler 5.51.0 is installed, but 5.52.0 is available. Run `c8ctl modeler update` to update it.\n";
+
+/** A warning from `modeler install` that has no update command marker. */
+const MODELER_INSTALL_FILE_ASSOCIATION_WARNING =
+	"⚠ Could not register Camunda Modeler with macOS Launch Services. Open Camunda Modeler once so macOS picks up its file associations.\n";
 
 function fakeChild(
 	exitCode: number,
@@ -612,11 +621,17 @@ Object.defineProperty(childProcess, "spawn", {
 					fs.mkdirSync(dirname(marker), { recursive: true });
 					fs.writeFileSync(marker, runningVersion() ?? "8.10");
 				}
+				const clusterStderr = [
+					...(process.env.C8CTL_SETUP_STUB_CLUSTER_ROUTINE_STDERR === "1"
+						? ["routine cluster stderr\n"]
+						: []),
+					...(process.env.C8CTL_SETUP_STUB_CLUSTER_WARN === "1"
+						? [CLUSTER_CHILD_WARNING]
+						: []),
+				].join("");
 				return fakeChild(0, {
 					...CLUSTER_CHILD_OUTPUT,
-					...(process.env.C8CTL_SETUP_STUB_CLUSTER_WARN === "1"
-						? { stderr: CLUSTER_CHILD_WARNING }
-						: {}),
+					stderr: clusterStderr,
 				});
 			}
 			if (argv.includes("stop")) {
@@ -688,6 +703,16 @@ Object.defineProperty(childProcess, "spawn", {
 				});
 			}
 			return fakeChild(1);
+		}
+		if (
+			process.env.C8CTL_SETUP_STUB_MODELER_ASSOC_WARN === "1" &&
+			argv.includes("modeler") &&
+			argv.includes("install")
+		) {
+			return fakeChild(0, {
+				stdout: "Camunda Modeler is installed at /usr/bin/camunda-modeler.\n",
+				stderr: `routine modeler stderr\n${MODELER_INSTALL_FILE_ASSOCIATION_WARNING}`,
+			});
 		}
 		if (
 			process.env.C8CTL_SETUP_STUB_MODELER_WARN === "1" &&

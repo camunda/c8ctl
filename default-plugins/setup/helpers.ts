@@ -243,19 +243,22 @@ export const SETUP_STEPS: readonly SetupStep[] = [
 
 // ── Step results ───────────────────────────────────────────────────
 
-export type SetupStepStatus = "success" | "error" | "skipped";
+export type SetupStepStatus = "success" | "warning" | "error" | "skipped";
 
 const STATUS_TAGS: Record<SetupStepStatus, string> = {
 	success: "[SUCCESS]",
+	warning: "[WARNING]",
 	error: "[ERROR]",
 	skipped: "[SKIPPED]",
 };
 
 const GREEN = `${ESC}32m`;
+const YELLOW = `${ESC}33m`;
 const RED = `${ESC}31m`;
 
 const STATUS_COLORS: Record<SetupStepStatus, string> = {
 	success: GREEN,
+	warning: YELLOW,
 	error: RED,
 	skipped: DIM,
 };
@@ -263,8 +266,8 @@ const STATUS_COLORS: Record<SetupStepStatus, string> = {
 /**
  * The tail of a finished step's line: a dot leader and the status tag.
  * `width` is the longest title in the plan, so the tags line up. With
- * `color`, the tag is green on success, red on error and dim when
- * skipped.
+ * `color`, success, warning, error, and skipped statuses use green,
+ * yellow, red, and dim tags.
  */
 export function formatStepStatusSuffix(
 	title: string,

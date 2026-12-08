@@ -22,8 +22,11 @@ The wizard orchestrates the commands that own each capability instead of
 reimplementing them: `c8ctl cluster start`/`stop` (cluster plugin),
 `c8ctl modeler install` (modeler plugin), `c8ctl skills install` (skills
 plugin), `c8ctl mcp install` (mcp plugin) and `c8ctl deploy` (core).
-Children run pinned to text output; their progress is buffered and surfaces
-only when a step fails.
+Children run pinned to text output. Routine progress is buffered; warnings
+remain visible and mark the step `[WARNING]`. Steps that cannot run are marked
+`[SKIPPED]` with a reason and follow-up command, including when no supported
+AI harness or MCP client is detected. The final summary and “What's next”
+block include skipped work.
 
 Removal orchestrates the same owners: the unified preview is built from
 shared inspection helpers and a `modeler uninstall --dry-run` probe, and after
@@ -37,6 +40,7 @@ installed version, `c8ctl mcp uninstall` per harness,
 `--modeler`, `--no-modeler`, `--docs-mcp`, `--remove`, plus
 the global `--yes`, `--json`, `--dry-run`, `--quiet`, and `--verbose` flags.
 
-**Exit codes:** `0` when every selected step succeeded or nothing was
-installed for lack of a go-ahead; `1` when arguments failed validation or any
-step or removal action failed (remaining eligible steps still ran).
+**Exit codes:** `0` when selected steps succeeded, were skipped, or completed
+with warnings, or when nothing was installed for lack of a go-ahead; `1` when
+arguments failed validation or any step or removal action failed (remaining
+eligible steps still ran).
