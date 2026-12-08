@@ -29,13 +29,19 @@ existing Modeler installation rather than starting or installing a second copy.
 An untracked or failed-startup cluster is not started again; setup shows the
 cluster's recovery guidance instead.
 
-Children run pinned to text output. Routine progress is buffered; warnings
+Children run pinned to text output. Routine child output is buffered; warnings
 remain visible and mark the step `[WARNING]`. `[REUSED]` distinguishes existing
 work from newly completed work. Steps that cannot run are marked `[SKIPPED]`
-with a reason and follow-up command, including when no supported AI harness or
-MCP client is detected. Failed steps show a retry command; Ctrl+C interrupts
-the active child and prints recovery instructions. The final summary and
-“What's next” block include reused and skipped work.
+with a reason and follow-up command, including when no supported
+AI harness or MCP client is detected. Setup separately consumes versioned
+progress events from the cluster and Modeler installers: interactive terminals
+update in place, while piped and `--yes` runs print throttled plain updates.
+Download updates include the percentage, transferred size, speed, and ETA when
+available; other activities show elapsed time. `--quiet` and JSON mode do not
+show progress. Failed steps show a retry command; Ctrl+C interrupts the active
+child — or the machine check and selection prompt — and prints recovery
+instructions. The final summary and “What's next” block include reused and
+skipped work.
 
 Removal orchestrates the same owners: the unified preview is built from
 shared inspection helpers and a `modeler uninstall --dry-run` probe, and after

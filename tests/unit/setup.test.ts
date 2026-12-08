@@ -193,6 +193,9 @@ function stubbedExecution({
 	failStep,
 	capture,
 	noHarness = false,
+	progress = false,
+	progressActivity,
+	holdModelerInstall = false,
 }: {
 	clusterUp?: boolean;
 	/** Step id whose child process exits 1 (e.g. "start-cluster"). */
@@ -201,6 +204,12 @@ function stubbedExecution({
 	capture?: string;
 	/** Do not create a fixture AI harness, so setup's detector finds none. */
 	noHarness?: boolean;
+	/** Makes the fake cluster child emit versioned setup download events. */
+	progress?: boolean;
+	/** Holds the cluster activity open to exercise setup's progress heartbeat. */
+	progressActivity?: "success" | "failure";
+	/** Keeps the following Modeler step open after a failed cluster activity. */
+	holdModelerInstall?: boolean;
 } = {}): {
 	cwd: string;
 	home: string;
@@ -247,6 +256,13 @@ function stubbedExecution({
 				...(clusterUp ? { C8CTL_SETUP_STUB_CLUSTER: "up" } : {}),
 				...(failStep ? { C8CTL_SETUP_STUB_FAIL: failStep } : {}),
 				...(capture ? { C8CTL_SETUP_STUB_CAPTURE: capture } : {}),
+				...(progress ? { C8CTL_SETUP_STUB_PROGRESS: "1" } : {}),
+				...(progressActivity
+					? { C8CTL_SETUP_STUB_PROGRESS_ACTIVITY: progressActivity }
+					: {}),
+				...(holdModelerInstall
+					? { C8CTL_SETUP_STUB_HOLD_MODELER_INSTALL: "1" }
+					: {}),
 			},
 		},
 		cleanup: () => rmSync(cwd, { recursive: true, force: true }),
@@ -1250,6 +1266,54 @@ describe("c8ctl setup", () => {
 		}
 	});
 
+	test("shows throttled cluster download progress in piped --yes output", async () => {
+		const stub = stubbedExecution({ progress: true });
+		try {
+			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+			const output = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.match(output, /Downloading Camunda 8\.10 for darwin\.\.\./);
+			assert.match(output, /Downloaded Camunda 8\.10 for darwin/);
+			assert.doesNotMatch(output, /43%/);
+			assert.ok(!output.includes("\x1eC8CTL_PROGRESS_V1"));
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("--quiet suppresses child setup progress events", async () => {
+		const stub = stubbedExecution({ progress: true });
+		try {
+			const result = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--quiet",
+			);
+			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+			const output = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.doesNotMatch(output, /Downloading Camunda 8\.10 for darwin/);
+			assert.doesNotMatch(output, /Downloaded Camunda 8\.10 for darwin/);
+			assert.ok(!output.includes("\x1eC8CTL_PROGRESS_V1"));
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("JSON setup preview keeps progress events out of the payload", async () => {
+		const stub = stubbedExecution({ progress: true });
+		try {
+			const result = await c8WithOptions(stub.options, "setup", "--json");
+			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+			assert.strictEqual(result.stderr, "");
+			const payload = JSON.parse(result.stdout);
+			assert.strictEqual(payload.preview, true);
+			assert.ok(!result.stdout.includes("\x1eC8CTL_PROGRESS_V1"));
+		} finally {
+			stub.cleanup();
+		}
+	});
+
 	describe("step spinner on terminal stdout", () => {
 		const BRAILLE_FRAME = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/;
 
@@ -1280,6 +1344,22 @@ describe("c8ctl setup", () => {
 				"--yes",
 				...extraArgs,
 			);
+
+		const runInteractiveOnTty = (
+			stub: ReturnType<typeof stubbedExecution>,
+			{ columns }: { columns?: number } = {},
+		) =>
+			runInteractive([{ waitFor: "Docs MCP server", keys: "\t\r" }], {
+				nodeArgs: stub.options.nodeArgs,
+				env: {
+					...stub.options.env,
+					C8CTL_FAKE_TTY_STDOUT: "true",
+					...(columns !== undefined
+						? { C8CTL_FAKE_TTY_COLUMNS: String(columns) }
+						: {}),
+				},
+				cwd: stub.cwd,
+			});
 
 		/**
 		 * Every line's final state (after its last carriage return) must
@@ -1315,6 +1395,93 @@ describe("c8ctl setup", () => {
 				stepLine(out, "Check prerequisites", "SUCCESS");
 				stepLine(out, "Deploy and start the process", "WARNING");
 				assertNoLeftoverFrames(result.stdout);
+			} finally {
+				stub.cleanup();
+			}
+		});
+
+		test("throttles activity heartbeats and stops after completion", async () => {
+			const stub = stubbedExecution({
+				progress: true,
+				progressActivity: "success",
+			});
+			try {
+				const result = await runInteractiveOnTty(stub);
+				assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+				const output = stripVTControlCharacters(result.stdout);
+				const heartbeatUpdates =
+					output.match(
+						/Waiting for Camunda 8 Run to become healthy\.\.\. \| [1-9]\d*s elapsed/g,
+					) ?? [];
+				assert.ok(
+					heartbeatUpdates.length >= 1,
+					"long-running activity did not report an elapsed-time heartbeat",
+				);
+				assert.ok(
+					heartbeatUpdates.length <= 4,
+					"activity updates were not throttled to the terminal interval",
+				);
+				const finishedIndex = output.indexOf(
+					"Finished Waiting for Camunda 8 Run to become healthy",
+				);
+				assert.ok(finishedIndex >= 0, "activity did not report completion");
+				assert.doesNotMatch(
+					output.slice(finishedIndex),
+					/Waiting for Camunda 8 Run to become healthy\.\.\. \| [1-9]\d*s elapsed/,
+					"activity kept rendering heartbeats after completion",
+				);
+				assert.strictEqual(
+					(
+						output.match(
+							/Finished Waiting for Camunda 8 Run to become healthy/g,
+						) ?? []
+					).length,
+					1,
+					"completed activity should not keep rendering heartbeats",
+				);
+			} finally {
+				stub.cleanup();
+			}
+		});
+
+		test("keeps download metrics visible on a narrow terminal", async () => {
+			const stub = stubbedExecution({ progress: true });
+			try {
+				const result = await runInteractiveOnTty(stub, { columns: 40 });
+				assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+				assert.ok(
+					result.stdout.includes("\r\x1b[K  43% 43/100MB 10MB/s ETA6s"),
+					JSON.stringify(result.stdout),
+				);
+			} finally {
+				stub.cleanup();
+			}
+		});
+
+		test("stops activity heartbeats after a failed child", async () => {
+			const stub = stubbedExecution({
+				progress: true,
+				progressActivity: "failure",
+				holdModelerInstall: true,
+			});
+			try {
+				const result = await runInteractiveOnTty(stub);
+				assert.strictEqual(result.status, 1, result.stdout + result.stderr);
+				const output = stripVTControlCharacters(result.stdout);
+				assert.match(
+					output,
+					/Waiting for Camunda 8 Run to become healthy\.\.\. \| [1-9]\d*s elapsed/,
+				);
+				const errorIndex = output.indexOf("[ERROR]");
+				assert.ok(
+					errorIndex >= 0,
+					"failed cluster step did not report [ERROR]",
+				);
+				assert.doesNotMatch(
+					output.slice(errorIndex),
+					/Waiting for Camunda 8 Run to become healthy\.\.\. \| \d+s elapsed/,
+					"failed activity kept rendering heartbeats after its step closed",
+				);
 			} finally {
 				stub.cleanup();
 			}
@@ -3210,6 +3377,36 @@ describe("c8ctl setup", () => {
 			assert.match(out, /Setup finished: 2 completed, 1 reused, 5 skipped\./);
 			// No blueprint project without the cluster.
 			assert.ok(!existsSync(join(stub.cwd, "rocket-launch")));
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("interactive terminal updates the cluster download line in place", async () => {
+		const stub = stubbedExecution({ progress: true });
+		try {
+			const result = await runInteractive(
+				[{ waitFor: "Docs MCP server", keys: "\t\r" }],
+				{
+					nodeArgs: stub.options.nodeArgs,
+					env: {
+						...stub.options.env,
+						C8CTL_FAKE_TTY_STDOUT: "true",
+					},
+					cwd: stub.cwd,
+				},
+			);
+			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+			assert.ok(
+				result.stdout.includes(
+					"\r\x1b[K  Downloading Camunda 8.10 for darwin: 43%",
+				),
+				JSON.stringify(result.stdout),
+			);
+			assert.ok(
+				result.stdout.includes("\r\x1b[K  Downloaded Camunda 8.10 for darwin"),
+			);
+			assert.ok(!result.stdout.includes("\x1eC8CTL_PROGRESS_V1"));
 		} finally {
 			stub.cleanup();
 		}

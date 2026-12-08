@@ -69,6 +69,10 @@ import {
 	executableIsOnPath,
 } from "../../src/utils/command-local/skills-install-helpers.ts";
 import {
+	parseSetupProgressLine,
+	type SetupProgressEvent,
+} from "../shared/setup-progress.js";
+import {
 	removeSetupBlueprint,
 	SETUP_BLUEPRINTS,
 	scaffoldSetupBlueprint,
@@ -83,6 +87,7 @@ import {
 	createLineForwarder,
 	defaultSelection,
 	enforceComponentDependencies,
+	formatSetupProgressEvent,
 	formatStepResult,
 	formatStepStatusSuffix,
 	isClusterProgressLine,
@@ -201,11 +206,14 @@ type StepOutcome =
 			readonly nextSteps: readonly string[];
 	  };
 
+type SetupProgressHandler = (event: SetupProgressEvent) => void;
+
 type StepExecutorResult = Exclude<StepOutcome, { status: "error" }>;
 type StepExecutor = (
 	ctx: PluginCtx,
 	run: SetupRun,
 	execution: SetupExecution,
+	onProgress?: SetupProgressHandler,
 ) => Promise<StepExecutorResult> | StepExecutorResult;
 
 async function runPrerequisites(ctx: PluginCtx): Promise<StepExecutorResult> {
@@ -274,6 +282,7 @@ function spawnC8ctl(
 		stderrPassthrough = false,
 		extraEnv,
 		signal,
+		onProgress,
 	}: {
 		skipStdoutLine?: (line: string) => boolean;
 		promoteStdoutLine?: (line: string) => boolean;
@@ -281,6 +290,7 @@ function spawnC8ctl(
 		stderrPassthrough?: boolean;
 		extraEnv?: Record<string, string>;
 		signal?: AbortSignal;
+		onProgress?: SetupProgressHandler;
 	} = {},
 ): Promise<void> {
 	const label = `c8ctl ${argv.join(" ")}`;
@@ -295,7 +305,12 @@ function spawnC8ctl(
 			[...process.execArgv, CLI_ENTRY, ...argv],
 			{
 				stdio: ["ignore", "pipe", "pipe"],
-				env: { ...process.env, C8CTL_OUTPUT_MODE: "text", ...extraEnv },
+				env: {
+					...process.env,
+					C8CTL_OUTPUT_MODE: "text",
+					...extraEnv,
+					C8CTL_SETUP_PROGRESS: onProgress ? "1" : "0",
+				},
 			},
 		);
 		const interruptChild = () => {
@@ -314,11 +329,17 @@ function spawnC8ctl(
 			skip: skipStdoutLine ?? (() => false),
 		});
 		const err = createLineForwarder({
-			write: (line) =>
+			write: (line) => {
+				const event = parseSetupProgressLine(line);
+				if (event && onProgress) {
+					onProgress(event);
+					return;
+				}
 				ctx.logger.info(line, {
 					stream: "stderr",
 					essential: stderrPassthrough || promoteStderrLine?.(line) === true,
-				}),
+				});
+			},
 			skip: () => false,
 		});
 		child.stdout?.setEncoding("utf-8");
@@ -352,11 +373,18 @@ function spawnC8ctl(
 function spawnClusterStart(
 	ctx: PluginCtx,
 	execution: SetupExecution,
+	onProgress?: SetupProgressHandler,
 ): Promise<void> {
 	return spawnC8ctl(ctx, ["cluster", "start"], {
 		skipStdoutLine: isClusterProgressLine,
 		stderrPassthrough: true,
 		signal: execution.signal,
+		...(onProgress
+			? {
+					extraEnv: { C8CTL_SETUP_PROGRESS: "1" },
+					onProgress,
+				}
+			: {}),
 	});
 }
 
@@ -699,6 +727,7 @@ async function runClusterStart(
 	ctx: PluginCtx,
 	run: SetupRun,
 	execution: SetupExecution,
+	onProgress?: SetupProgressHandler,
 ): Promise<StepExecutorResult> {
 	if (execution.signal.aborted) throw new SetupInterruptedError();
 	const initialHealth = await checkLocalClusterHealth();
@@ -736,7 +765,7 @@ async function runClusterStart(
 		);
 	}
 
-	await spawnClusterStart(ctx, execution);
+	await spawnClusterStart(ctx, execution, onProgress);
 	const deadline = Date.now() + CLUSTER_HEALTH_TIMEOUT_MS;
 	for (;;) {
 		if (execution.signal.aborted) throw new SetupInterruptedError();
@@ -761,6 +790,7 @@ async function runModelerInstall(
 	ctx: PluginCtx,
 	_run: SetupRun,
 	execution: SetupExecution,
+	onProgress?: SetupProgressHandler,
 ): Promise<StepExecutorResult> {
 	// The modeler plugin owns the installation; setup runs it as a child
 	// process. Always quiet: the installer's progress chatter is noise next
@@ -783,6 +813,12 @@ async function runModelerInstall(
 			return actionable;
 		},
 		signal: execution.signal,
+		...(onProgress
+			? {
+					extraEnv: { C8CTL_SETUP_PROGRESS: "1" },
+					onProgress,
+				}
+			: {}),
 	});
 	if (alreadyInstalledMessage) {
 		return {
@@ -1188,6 +1224,14 @@ async function executePlan(
 	interrupted: boolean;
 }> {
 	const { logger } = ctx;
+	const SETUP_PROGRESS_PLAIN_INTERVAL_MS = 10_000;
+	const SETUP_PROGRESS_TTY_INTERVAL_MS = 1_000;
+	const progressOutputEnabled = logger.mode === "text" && !ctx.quiet;
+	const renderProgressInPlace =
+		progressOutputEnabled &&
+		!ctx.yes &&
+		process.stdout.isTTY === true &&
+		process.env.TERM !== "dumb";
 	const run: SetupRun = {};
 	const completed = new Set<SetupStepId>();
 	const steps: StepReport[] = [];
@@ -1258,6 +1302,11 @@ async function executePlan(
 		let titleOpen = false;
 		let spinner: StepSpinner | null = null;
 		let stepActive = true;
+		let activeProgress: SetupProgressEvent | null = null;
+		let progressStartedAt = 0;
+		let lastPlainProgressAt = 0;
+		let progressLineOpen = false;
+		let progressTimer: ReturnType<typeof setInterval> | undefined;
 		// Animate only when the spinning line fits the terminal: a wrapped
 		// line would redraw on its continuation row, adding rows instead
 		// of spinning in place.
@@ -1290,13 +1339,121 @@ async function executePlan(
 			titleOpen = false;
 			return hadSpinner;
 		};
+		const closeProgressLine = () => {
+			if (!progressLineOpen) return;
+			process.stdout.write("\n");
+			progressLineOpen = false;
+		};
+		const progressMessage = () => {
+			if (!activeProgress) return undefined;
+			const columns = process.stdout.columns;
+			return formatSetupProgressEvent(activeProgress, {
+				elapsedMs: Date.now() - progressStartedAt,
+				...(columns !== undefined && columns > 0
+					? { maxWidth: Math.max(1, columns - 3) }
+					: {}),
+			});
+		};
+		const drawProgressLine = (message: string) => {
+			if (!progressLineOpen) {
+				closeTitle();
+				progressLineOpen = true;
+			}
+			const line = `  ${message}`;
+			const columns = process.stdout.columns;
+			const maxLength =
+				columns !== undefined && columns > 0
+					? Math.max(1, columns - 1)
+					: line.length;
+			process.stdout.write(`\r\x1b[K${line.slice(0, maxLength)}`);
+		};
 		const aroundPassthrough = (
 			emit: () => void,
 			{ resume = true }: { resume?: boolean } = {},
 		) => {
+			const progressWasOpen = progressLineOpen;
+			if (progressWasOpen) closeProgressLine();
 			const reopen = closeTitle();
 			emit();
-			if (reopen && resume && stepActive) openTitle();
+			if (!resume || !stepActive) return;
+			if (progressWasOpen && renderProgressInPlace) {
+				const message = progressMessage();
+				if (message) drawProgressLine(message);
+			} else if (reopen) {
+				openTitle();
+			}
+		};
+		const stopProgress = (resumeTitle: boolean) => {
+			if (progressTimer !== undefined) {
+				clearInterval(progressTimer);
+				progressTimer = undefined;
+			}
+			activeProgress = null;
+			if (progressLineOpen) {
+				closeProgressLine();
+				if (resumeTitle && stepActive && !ctx.quiet) openTitle();
+			}
+		};
+		const renderProgress = (force: boolean) => {
+			const message = progressMessage();
+			if (!message) return;
+			const now = Date.now();
+			if (renderProgressInPlace) {
+				drawProgressLine(message);
+				return;
+			}
+			if (
+				!force &&
+				now - lastPlainProgressAt < SETUP_PROGRESS_PLAIN_INTERVAL_MS
+			) {
+				return;
+			}
+			aroundPassthrough(() =>
+				logger.info(`    ${message}`, { essential: true }),
+			);
+			lastPlainProgressAt = now;
+		};
+		const handleProgress: SetupProgressHandler = (event) => {
+			const now = Date.now();
+			if (event.phase === "start") {
+				stopProgress(false);
+				activeProgress = event;
+				progressStartedAt = now;
+				lastPlainProgressAt = 0;
+				renderProgress(true);
+				progressTimer = setInterval(
+					() => renderProgress(false),
+					renderProgressInPlace
+						? SETUP_PROGRESS_TTY_INTERVAL_MS
+						: SETUP_PROGRESS_PLAIN_INTERVAL_MS,
+				);
+				progressTimer.unref();
+				return;
+			}
+			if (event.phase === "progress") {
+				if (
+					!activeProgress ||
+					activeProgress?.type !== event.type ||
+					activeProgress.label !== event.label
+				) {
+					progressStartedAt = now;
+					lastPlainProgressAt = 0;
+				}
+				activeProgress = event;
+				renderProgress(false);
+				return;
+			}
+			if (
+				!activeProgress ||
+				activeProgress?.type !== event.type ||
+				activeProgress.label !== event.label
+			) {
+				progressStartedAt = now;
+				lastPlainProgressAt = 0;
+			}
+			activeProgress = event;
+			renderProgress(true);
+			stopProgress(true);
 		};
 		const reportStatus = (status: SetupStepStatus) => {
 			stepActive = false;
@@ -1323,7 +1480,9 @@ async function executePlan(
 				withBufferedOutput(ctx, buffered, warningMessages, aroundPassthrough),
 				run,
 				execution,
+				progressOutputEnabled ? handleProgress : undefined,
 			);
+			stopProgress(true);
 			// An interrupted run must not record the awaited step as completed:
 			// an executor that ignored the kill would otherwise clear the active
 			// step and the recovery note would lose its step-specific retry.
@@ -1393,6 +1552,7 @@ async function executePlan(
 			}
 			execution.activeStep = undefined;
 		} catch (error) {
+			stopProgress(false);
 			if (
 				execution.signal.aborted ||
 				execution.interrupted ||
