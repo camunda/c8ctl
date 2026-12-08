@@ -31,7 +31,7 @@
 
 import type { Dirent } from "node:fs";
 import { lstatSync, readFileSync } from "node:fs";
-import { readdir, realpath, stat as statPath } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	isRecord,
@@ -443,13 +443,9 @@ export function compileDeployResources(
  * Walk `projectRoot` and return the project-relative (`/`-separated)
  * paths of every file the selector selects, sorted.
  *
- * - Symlinks are followed (same as the default deploy discovery). A
- *   directory reachable under several project-relative paths (a symlink
- *   alias and its real path) is walked under each of them, because
- *   patterns are evaluated against the project-relative path. Cycles are
- *   cut by skipping a directory whose real path is already on the
- *   current descent (an active ancestor). Files that resolve to the same
- *   real path are kept once (first path in sorted order wins).
+ * - Symlinks are skipped, files and folders alike: a walk takes only what
+ *   is in the project. A symlink can point outside the project, e.g. to a
+ *   private file, and a cloned repository decides where it points.
  * - Hidden files and directories are not skipped by the walker — the
  *   pattern engine decides (see module docs).
  * - Nested `camunda.json` folders are ordinary folders here: nested
@@ -463,77 +459,33 @@ export async function selectProjectFiles(
 	{ signal }: { signal?: AbortSignal } = {},
 ): Promise<string[]> {
 	const selected: string[] = [];
-	// Real paths of the directories on the current descent.
-	const activeAncestors = new Set<string>();
 
 	const visit = async (dirAbs: string, relDir: string): Promise<void> => {
 		throwIfCancelled({ signal });
-		let real: string;
 		let entries: Dirent[];
 		try {
-			real = await realpath(dirAbs);
-			entries = (await readdir(dirAbs, { withFileTypes: true })).sort((a, b) =>
-				a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
-			);
+			entries = await readdir(dirAbs, { withFileTypes: true });
 		} catch (error) {
 			// A folder the user excluded explicitly (`!folder/`) is skipped
 			// even if a broad pattern could reach into it.
 			if (relDir !== "" && selector.excludesFolder(relDir)) return;
 			throw unreadablePath(dirAbs, error, relDir);
 		}
-		if (activeAncestors.has(real)) return;
-		activeAncestors.add(real);
 
 		for (const dirent of entries) {
-			const entry = dirent.name;
-			const abs = join(dirAbs, entry);
-			const rel = relDir ? `${relDir}/${entry}` : entry;
-			let stat: Dirent | Awaited<ReturnType<typeof statPath>>;
-			try {
-				// Only symlinks need a stat (they are followed).
-				stat = dirent.isSymbolicLink() ? await statPath(abs) : dirent;
-			} catch (error) {
-				// An entry no pattern can select (as a file or as a folder) is
-				// irrelevant. One a pattern can select must never be skipped
-				// silently: the deployment would succeed without it.
-				// The root camunda.json is the descriptor, already read for
-				// this run: it only matters if a pattern selects it as a file
-				// (it may be mid-replacement, e.g. briefly a dangling link).
-				const isDescriptor = relDir === "" && entry === CAMUNDA_PROJECT_FILE;
-				if (
-					!selector.selects(rel) &&
-					(isDescriptor ||
-						!selector.couldSelectUnder(rel) ||
-						selector.excludesFolder(rel))
-				) {
-					continue;
+			const rel = relDir ? `${relDir}/${dirent.name}` : dirent.name;
+			if (dirent.isDirectory()) {
+				if (selector.couldSelectUnder(rel)) {
+					await visit(join(dirAbs, dirent.name), rel);
 				}
-				throw unreadablePath(abs, error, rel);
-			}
-			if (stat.isDirectory()) {
-				if (selector.couldSelectUnder(rel)) await visit(abs, rel);
-			} else if (stat.isFile() && selector.selects(rel)) {
+			} else if (dirent.isFile() && selector.selects(rel)) {
 				selected.push(rel);
 			}
 		}
-		activeAncestors.delete(real);
 	};
 	await visit(projectRoot, "");
 
-	const seenReal = new Set<string>();
-	const unique: string[] = [];
-	for (const rel of selected.sort()) {
-		let key = rel;
-		try {
-			key = await realpath(join(projectRoot, rel));
-		} catch {
-			// Best effort: fall back to the relative path.
-		}
-		if (seenReal.has(key)) continue;
-		seenReal.add(key);
-		unique.push(rel);
-	}
-	return unique;
+	return selected.sort();
 }
 
 /**

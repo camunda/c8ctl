@@ -202,8 +202,8 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	};
 	let selected: string[] = [];
 	// Real paths of the selected files, so an event reported under another
-	// path of the same file (a symlink alias and its target) still counts
-	// as a change to a selected file. Kept from the previous resolution for
+	// path of the same file (e.g. the watched root reached through a
+	// symlink) still counts as a change to a selected file. Kept from the previous resolution for
 	// deletions, whose files can no longer be resolved.
 	let selectedIdentities = new Set<string>();
 	/** Real path of a project-relative path; for a missing file, its real
@@ -577,8 +577,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				if (!effectiveExtensions.includes(extname(file))) return false;
 				if (basename(file) === CAMUNDA_PROJECT_FILE) return false;
 				if (ig && isIgnored(ig, file, ignoreBaseDir)) return false;
+				// like a deploy scan, skip symlinks
 				try {
-					return statSync(file).isFile();
+					return lstatSync(file).isFile();
 				} catch {
 					return false;
 				}
@@ -655,6 +656,14 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 						// project should be redeployed without the removed file.
 						if (!projectMode && !existsSync(fullPath)) {
 							logger.info(`⚠️  File deleted, skipping: ${basename(file)}`);
+							return;
+						}
+
+						// A symlink in a watched folder is not deployed, as in a
+						// deploy scan; a watched path named explicitly may be one.
+						// Checked here, right before the deploy: a file can turn
+						// into a symlink during the debounce (e.g. a git checkout).
+						if (!projectMode && isDirectory && isSymbolicLink(fullPath)) {
 							return;
 						}
 
@@ -857,4 +866,13 @@ function descriptorFingerprint(path: string): string {
 		safe(() => lstatSync(path, { bigint: true, throwIfNoEntry: false })),
 		safe(() => statSync(path, { bigint: true, throwIfNoEntry: false })),
 	].join("|");
+}
+
+/** Whether `path` is a symlink; `false` when it cannot be checked. */
+function isSymbolicLink(path: string): boolean {
+	try {
+		return lstatSync(path).isSymbolicLink();
+	} catch {
+		return false;
+	}
 }

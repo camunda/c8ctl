@@ -374,7 +374,7 @@ describe("Spec: Resource selection and matching", () => {
 		assert.deepStrictEqual(result.names, ["main.bpmn"]);
 	});
 
-	test('"Symlink handling and duplicate detection follow c8ctl\'s existing discovery (realpath-based)" — a symlinked duplicate deploys once and a symlink loop terminates', {
+	test("symlinks are skipped: a linked file, a linked folder and a symlink loop", {
 		skip:
 			process.platform === "win32" &&
 			"symlinks need elevated rights on Windows",
@@ -383,35 +383,65 @@ describe("Spec: Resource selection and matching", () => {
 			{ deployResources: ["**/*.bpmn"] },
 			{
 				"resources/main.bpmn": BPMN("main"),
+				"other/b.bpmn": BPMN("b"),
 			},
 		);
 		mkdirSync(join(root, "linked"));
 		symlinkSync(
-			join(root, "resources", "main.bpmn"),
+			join(root, "other", "b.bpmn"),
 			join(root, "linked", "alias.bpmn"),
 		);
+		symlinkSync(join(root, "other"), join(root, "alias"));
 		symlinkSync(root, join(root, "resources", "loop"));
 		const result = await deployDryRun([root]);
 		assert.strictEqual(result.status, 0, result.stderr);
-		assert.strictEqual(result.names?.length, 1, `got ${result.names}`);
+		assert.deepStrictEqual(result.names, ["b.bpmn", "main.bpmn"]);
 	});
 
-	test('"Symlink handling … follow c8ctl\'s existing discovery" — a directory reached through an alias and through its real path is evaluated under both project-relative paths', {
+	test("a symlink to a file or folder outside the project is never deployed", {
 		skip:
 			process.platform === "win32" &&
 			"symlinks need elevated rights on Windows",
 	}, async () => {
+		const outside = join(tempDir, "outside");
+		mkdirSync(outside);
+		writeFileSync(join(outside, "shared.bpmn"), BPMN("shared"));
+		writeFileSync(join(outside, "private.txt"), "secret");
+
 		const root = project(
-			{ deployResources: ["alias/a.bpmn", "resources/b.bpmn"] },
-			{
-				"resources/a.bpmn": BPMN("a"),
-				"resources/b.bpmn": BPMN("b"),
-			},
+			{ deployResources: ["main.bpmn", "link/*", "stolen.bpmn"] },
+			{ "main.bpmn": BPMN("main") },
 		);
-		symlinkSync(join(root, "resources"), join(root, "alias"));
-		const result = await deployDryRun([root]);
+		symlinkSync(outside, join(root, "link"));
+		symlinkSync(join(outside, "private.txt"), join(root, "stolen.bpmn"));
+		const selected = await deployDryRun([root]);
+		assert.strictEqual(selected.status, 0, selected.stderr);
+		assert.deepStrictEqual(selected.names, ["main.bpmn"]);
+
+		// the default scan, also with a .c8ignore negation and --force
+		writeProjectFile(root, "camunda.json", "{}");
+		writeFileSync(join(root, ".c8ignore"), "!link/private.txt\n");
+		const scanned = await deployDryRun([root, "--force"]);
+		assert.strictEqual(scanned.status, 0, scanned.stderr);
+		assert.deepStrictEqual(scanned.names, ["main.bpmn"]);
+	});
+
+	test("a symlink named explicitly is deployed", {
+		skip:
+			process.platform === "win32" &&
+			"symlinks need elevated rights on Windows",
+	}, async () => {
+		const outside = join(tempDir, "outside");
+		mkdirSync(outside);
+		writeFileSync(join(outside, "shared.bpmn"), BPMN("shared"));
+		const root = project(
+			{ deployResources: ["main.bpmn"] },
+			{ "main.bpmn": BPMN("main") },
+		);
+		symlinkSync(join(outside, "shared.bpmn"), join(root, "shared.bpmn"));
+		const result = await deployDryRun([join(root, "shared.bpmn")]);
 		assert.strictEqual(result.status, 0, result.stderr);
-		assert.deepStrictEqual(result.names, ["a.bpmn", "b.bpmn"]);
+		assert.deepStrictEqual(result.names, ["shared.bpmn"]);
 	});
 
 	test('"The default extension scan and .c8ignore do not apply" — .c8ignore is not even read: a directory named .c8ignore does not abort a descriptor-only deploy', async () => {
@@ -1194,7 +1224,7 @@ describe('"no surprise": a path that a deployResources pattern can select but th
 		}
 	});
 
-	test("a selected dangling symlink is an error; one no pattern selects is ignored", {
+	test("a dangling symlink is skipped, also when a pattern selects it", {
 		skip:
 			process.platform === "win32" &&
 			"symlinks need elevated rights on Windows",
@@ -1206,22 +1236,12 @@ describe('"no surprise": a path that a deployResources pattern can select but th
 			},
 		);
 		symlinkSync(
-			join(root, "missing-target.md"),
-			join(root, "resources", "notes.md"),
-		);
-		const ignored = await deployDryRun([root]);
-		assert.strictEqual(ignored.status, 0, ignored.stderr);
-		assert.deepStrictEqual(ignored.names, ["main.bpmn"]);
-
-		symlinkSync(
 			join(root, "missing.bpmn"),
 			join(root, "resources", "link.bpmn"),
 		);
-		const selected = await deployDryRun([root]);
-		assertFailsWith(
-			selected,
-			/dangling symlink[^\n]*link\.bpmn|link\.bpmn[^\n]*dangling symlink/,
-		);
+		const result = await deployDryRun([root]);
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.deepStrictEqual(result.names, ["main.bpmn"]);
 	});
 
 	test("a selected file removed between the selection walk and the content read", async () => {
