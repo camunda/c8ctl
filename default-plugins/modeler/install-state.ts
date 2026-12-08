@@ -1,10 +1,10 @@
-import { spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
-import type {
-	EnvironmentCommandResult,
-	EnvironmentCommandRunner,
+import {
+	type EnvironmentCommandResult,
+	type EnvironmentCommandRunner,
+	runEnvironmentCommand,
 } from "../../src/core/index.ts";
 
 export const APP_BUNDLE_NAME = "Camunda Modeler.app";
@@ -21,20 +21,22 @@ export const WINGET_NO_APPLICATIONS_FOUND = 0x8a150014;
 export const WINDOWS_EXECUTABLE = "Camunda Modeler.exe";
 export const LINUX_EXECUTABLE = "camunda-modeler";
 
+export function windowsModelerInstallDirectory(
+	localAppData: string,
+	pathJoin: typeof join = join,
+): string {
+	return pathJoin(localAppData, "Programs", "Camunda Modeler");
+}
+
 function runCommand(
 	command: string,
 	args: readonly string[],
 ): EnvironmentCommandResult {
-	const result = spawnSync(command, [...args], {
-		encoding: "utf8",
-		stdio: "ignore",
+	return runEnvironmentCommand({
+		command,
+		args,
+		ignoreOutput: true,
 	});
-	return {
-		status: result.status,
-		stdout: result.stdout ?? "",
-		stderr: result.stderr ?? "",
-		...(result.error ? { error: result.error } : {}),
-	};
 }
 
 function formatExitCode(status: number | null): string {
@@ -150,9 +152,7 @@ export function isModelerInstalled({
 	if (platform === "win32") {
 		const localAppData = env.LOCALAPPDATA || join(home, "AppData", "Local");
 		const executable = join(
-			localAppData,
-			"Programs",
-			"Camunda Modeler",
+			windowsModelerInstallDirectory(localAppData),
 			WINDOWS_EXECUTABLE,
 		);
 		if (existsSync(executable)) return true;

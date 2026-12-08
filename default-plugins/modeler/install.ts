@@ -21,7 +21,11 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { isRecord, type Logger } from "../../src/core/index.ts";
+import {
+	isRecord,
+	type Logger,
+	runEnvironmentCommand,
+} from "../../src/core/index.ts";
 import {
 	assertModelerArchiveName,
 	assertModelerLinuxReleaseName,
@@ -50,6 +54,7 @@ import {
 	WINGET_NO_APPLICATIONS_FOUND,
 	WINGET_PACKAGE,
 	WINGET_PACKAGE_ID,
+	windowsModelerInstallDirectory,
 } from "./install-state.ts";
 
 /**
@@ -401,9 +406,10 @@ function unregisterWithLaunchServices(appPath: string, logger: Logger): void {
 function resolveHomebrewModelerPath(): string {
 	const failureMessage =
 		"Could not locate the Camunda Modeler app installed by Homebrew";
-	const result = spawnSync("brew", ["list", "--cask", "camunda-modeler"], {
-		encoding: "utf8",
-		stdio: ["ignore", "pipe", process.stderr.fd],
+	const result = runEnvironmentCommand({
+		command: "brew",
+		args: ["list", "--cask", "camunda-modeler"],
+		inheritStderr: true,
 	});
 	if (result.error) {
 		throw new Error(`${failureMessage}: ${result.error.message}`);
@@ -843,7 +849,7 @@ async function installOnWindows({
 }: ModelerInstallContext): Promise<ModelerInstallResult> {
 	const localAppData =
 		process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local");
-	const installDir = join(localAppData, "Programs", "Camunda Modeler");
+	const installDir = windowsModelerInstallDirectory(localAppData);
 	const executable = join(installDir, WINDOWS_EXECUTABLE);
 	if (existsSync(executable)) {
 		// `modeler update` only updates winget installations, so only those
@@ -1345,11 +1351,10 @@ const HOMEBREW_UPDATE_NOTICE =
  */
 function homebrewModelerOutdated(): boolean {
 	const failureMessage = "Could not check Homebrew for Camunda Modeler updates";
-	const result = spawnSync(
-		"brew",
-		["outdated", "--cask", "--quiet", "camunda-modeler"],
-		{ encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-	);
+	const result = runEnvironmentCommand({
+		command: "brew",
+		args: ["outdated", "--cask", "--quiet", "camunda-modeler"],
+	});
 	const stdout = (result.stdout ?? "").trim();
 	const diagnostics = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
 	const details = diagnostics ? `\n${diagnostics}` : "";
@@ -1560,14 +1565,10 @@ async function updateMacModeler(
 }
 
 function wingetUpgradeAvailable(): boolean {
-	const result = spawnSync(
-		"winget",
-		["list", "--upgrade-available", ...WINGET_PACKAGE],
-		{
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "pipe"],
-		},
-	);
+	const result = runEnvironmentCommand({
+		command: "winget",
+		args: ["list", "--upgrade-available", ...WINGET_PACKAGE],
+	});
 	if (result.error) {
 		throw new Error(
 			`Could not check for Camunda Modeler updates with winget: ${result.error.message}`,
@@ -1587,7 +1588,7 @@ function wingetUpgradeAvailable(): boolean {
 function wingetModelerPaths(): { installDir: string; executable: string } {
 	const localAppData =
 		process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local");
-	const installDir = join(localAppData, "Programs", "Camunda Modeler");
+	const installDir = windowsModelerInstallDirectory(localAppData);
 	return { installDir, executable: join(installDir, WINDOWS_EXECUTABLE) };
 }
 

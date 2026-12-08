@@ -33,6 +33,7 @@ export type EnvironmentCommandRunner = (
 export type EnvironmentWriteProbe = (directory: string) => void;
 
 const DEFAULT_NETWORK_TIMEOUT_MS = 10_000;
+const DEFAULT_COMMAND_TIMEOUT_MS = 5_000;
 
 export const GLOBAL_NPM_INSTALL_PERMISSION_HINT =
 	"If npm reports EACCES, use a Node.js version manager or configure a user-writable npm prefix; avoid running npm with elevated privileges.";
@@ -334,21 +335,51 @@ export function checkHostReachability({
 		.finally(() => clearTimeout(timer));
 }
 
-function runCommand(
-	command: string,
-	args: readonly string[],
-): EnvironmentCommandResult {
-	const result = spawnSync(command, [...args], {
-		encoding: "utf8",
-		timeout: 5_000,
-		windowsHide: true,
-	});
+export function runEnvironmentCommand({
+	command,
+	args,
+	timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
+	ignoreOutput = false,
+	inheritStderr = false,
+}: {
+	command: string;
+	args: readonly string[];
+	timeoutMs?: number;
+	ignoreOutput?: boolean;
+	inheritStderr?: boolean;
+}): EnvironmentCommandResult {
+	const result = ignoreOutput
+		? spawnSync(command, [...args], {
+				encoding: "utf8",
+				timeout: timeoutMs,
+				windowsHide: true,
+				stdio: "ignore",
+			})
+		: inheritStderr
+			? spawnSync(command, [...args], {
+					encoding: "utf8",
+					timeout: timeoutMs,
+					windowsHide: true,
+					stdio: ["ignore", "pipe", process.stderr.fd],
+				})
+			: spawnSync(command, [...args], {
+					encoding: "utf8",
+					timeout: timeoutMs,
+					windowsHide: true,
+				});
 	return {
 		status: result.status,
 		stdout: result.stdout ?? "",
 		stderr: result.stderr ?? "",
 		...(result.error ? { error: result.error } : {}),
 	};
+}
+
+function runCommand(
+	command: string,
+	args: readonly string[],
+): EnvironmentCommandResult {
+	return runEnvironmentCommand({ command, args });
 }
 
 const SEMVER_VERSION_IN_TEXT =

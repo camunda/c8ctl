@@ -10,6 +10,7 @@ import {
 	checkPlatform,
 	checkWritableDirectory,
 	GLOBAL_NPM_INSTALL_PERMISSION_HINT,
+	runEnvironmentCommand,
 } from "../../src/core/environment.ts";
 
 describe("environment checks", () => {
@@ -190,6 +191,23 @@ describe("environment checks", () => {
 		assert.equal(missing.status, "fail");
 		assert.match(missing.detail, /not found/);
 		assert.doesNotMatch(missing.detail, /spawn gh/);
+	});
+
+	test("bounds a stalled command in every output mode", () => {
+		for (const outputMode of [
+			{},
+			{ ignoreOutput: true },
+			{ inheritStderr: true },
+		]) {
+			const result = runEnvironmentCommand({
+				command: process.execPath,
+				args: ["-e", "setTimeout(() => {}, 60000)"],
+				timeoutMs: 25,
+				...outputMode,
+			});
+			assert.equal(result.status, null);
+			assert.match(result.error?.message ?? "", /ETIMEDOUT/);
+		}
 	});
 
 	test("provides an actionable, portable npm global-install permission hint", () => {

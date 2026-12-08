@@ -383,17 +383,19 @@ function isWithinPath(root: string, candidate: string): boolean {
 	);
 }
 
+type SkillDirectoryOptions = {
+	harness: string;
+	env: Env;
+	home: string;
+	platform: string;
+};
+
 export function skillInstallDirectories({
 	harness,
 	env,
 	home,
 	platform,
-}: {
-	harness: string;
-	env: Env;
-	home: string;
-	platform: string;
-}): string[] {
+}: SkillDirectoryOptions): string[] {
 	const directories: string[] = [];
 	// User-configured overrides take precedence and are trusted as explicit
 	// user configuration, matching GitHub CLI's resolution order.
@@ -412,6 +414,16 @@ export function skillInstallDirectories({
 		directories.push(joinForPlatform(platform, home, userDir));
 	}
 	return [...new Set(directories.map((directory) => resolve(directory)))];
+}
+
+export function skillInstallDirectory(options: SkillDirectoryOptions): string {
+	const [directory] = skillInstallDirectories(options);
+	if (!directory) {
+		throw new Error(
+			`No user-scope skills directory is known for ${options.harness}.`,
+		);
+	}
+	return directory;
 }
 
 interface SkillRemovalOptions {

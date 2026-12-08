@@ -394,7 +394,107 @@ describe("checkSetupEnvironment()", () => {
 				"winget --version",
 			]);
 			assert.equal(checks.find(({ id }) => id === "winget")?.status, "pass");
-			assert.ok(checks.some(({ id }) => id === "modeler-install-dir"));
+			const installDirectory = checks.find(
+				({ id }) => id === "modeler-install-dir",
+			);
+			assert.ok(
+				installDirectory,
+				"expected the Modeler install directory check",
+			);
+			assert.match(installDirectory.detail, /Programs[\\/]+Camunda Modeler/);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("reports a timed-out winget package query as a Modeler install-state issue", async () => {
+		const root = mkdtempSync(join(tmpdir(), "c8ctl-setup-winget-timeout-"));
+		try {
+			const checks = await checkSetupEnvironment({
+				selected: new Set<SetupComponentId>(["modeler"]),
+				cwd: root,
+				dataDir: join(root, "data"),
+				modelerDataDir: join(root, "modeler-data"),
+				platform: "win32",
+				arch: "x64",
+				home: root,
+				env: {
+					HOME: root,
+					USERPROFILE: root,
+					LOCALAPPDATA: join(root, "local"),
+					PATH: "",
+				},
+				fetch: async () => new Response(null, { status: 200 }),
+				commandRunner: (command, args) =>
+					args[0] === "list"
+						? {
+								status: null,
+								stdout: "",
+								stderr: "",
+								error: Object.assign(
+									new Error(`spawnSync ${command} ETIMEDOUT`),
+									{ code: "ETIMEDOUT" },
+								),
+							}
+						: { status: 0, stdout: "v1.11.400\n", stderr: "" },
+			});
+			const installState = checks.find(
+				({ id }) => id === "modeler-install-state",
+			);
+			assert.ok(installState, "expected a Modeler install-state check");
+			assert.equal(installState.status, "fail");
+			assert.match(installState.detail, /ETIMEDOUT/);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("checks only the effective skills directory when Claude config is overridden", async () => {
+		const root = mkdtempSync(join(tmpdir(), "c8ctl-setup-skills-override-"));
+		const home = join(root, "home");
+		const defaultConfig = join(home, ".claude");
+		const configOverride = join(root, "claude-config");
+		mkdirSync(defaultConfig, { recursive: true });
+		mkdirSync(configOverride, { recursive: true });
+		const probedDirectories: string[] = [];
+		try {
+			const checks = await checkSetupEnvironment({
+				selected: new Set<SetupComponentId>(["skills"]),
+				cwd: root,
+				dataDir: join(root, "data"),
+				modelerDataDir: join(root, "modeler-data"),
+				home,
+				env: {
+					HOME: home,
+					USERPROFILE: home,
+					CLAUDE_CONFIG_DIR: configOverride,
+					PATH: "",
+				},
+				fetch: async () => new Response(null, { status: 200 }),
+				commandRunner: () => ({
+					status: 0,
+					stdout: "gh version 2.95.0 (2026-01-01)\n",
+					stderr: "",
+				}),
+				writeProbe: (directory) => {
+					probedDirectories.push(directory);
+					if (directory === defaultConfig) {
+						throw Object.assign(new Error("permission denied"), {
+							code: "EACCES",
+						});
+					}
+				},
+			});
+			const skillChecks = checks.filter(({ id }) =>
+				id.startsWith("skills-dir-"),
+			);
+			assert.equal(skillChecks.length, 1);
+			assert.equal(skillChecks[0].status, "pass");
+			assert.ok(
+				skillChecks[0].detail.includes(join(configOverride, "skills")),
+				skillChecks[0].detail,
+			);
+			assert.ok(!probedDirectories.includes(defaultConfig));
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

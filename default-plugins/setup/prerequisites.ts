@@ -28,10 +28,13 @@ import {
 } from "../../src/utils/command-local/mcp-install-helpers.ts";
 import {
 	detectInstalledHarnesses,
-	skillInstallDirectories,
+	skillInstallDirectory,
 } from "../../src/utils/command-local/skills-install-helpers.ts";
 import { MODELER_RELEASE_URL } from "../modeler/helpers.ts";
-import { isModelerInstalled } from "../modeler/install-state.ts";
+import {
+	isModelerInstalled,
+	windowsModelerInstallDirectory,
+} from "../modeler/install-state.ts";
 import { SETUP_BLUEPRINTS } from "./blueprint-scaffold.ts";
 import { c8runCacheDir } from "./detectors.ts";
 import type { SetupComponentId } from "./helpers.ts";
@@ -360,22 +363,21 @@ export async function checkSetupEnvironment({
 		: [];
 	if (installedHarnesses.length > 0) {
 		for (const harness of installedHarnesses) {
-			for (const [index, path] of skillInstallDirectories({
+			const path = skillInstallDirectory({
 				harness,
 				env,
 				home,
 				platform,
-			}).entries()) {
-				results.push(
-					checkWritableDirectory({
-						id: `skills-dir-${harness}-${index + 1}`,
-						title: `${harness} skills directory`,
-						path,
-						fix: `Make the ${harness} skills directory writable by the current user.`,
-						writeProbe,
-					}),
-				);
-			}
+			});
+			results.push(
+				checkWritableDirectory({
+					id: `skills-dir-${harness}-1`,
+					title: `${harness} skills directory`,
+					path,
+					fix: `Make the ${harness} skills directory writable by the current user.`,
+					writeProbe,
+				}),
+			);
 		}
 
 		results.push(
@@ -475,6 +477,8 @@ function checkModelerInstallReadiness({
 }): EnvironmentCheck[] {
 	const platformPath = platform === "win32" ? win32.join : join;
 	if (platform === "win32") {
+		const localAppData =
+			env.LOCALAPPDATA || platformPath(home, "AppData", "Local");
 		return [
 			checkEnvironmentCommandVersion({
 				id: "winget",
@@ -487,11 +491,8 @@ function checkModelerInstallReadiness({
 			checkWritableDirectory({
 				id: "modeler-install-dir",
 				title: "Desktop Modeler install directory",
-				path: platformPath(
-					env.LOCALAPPDATA || platformPath(home, "AppData", "Local"),
-					"Programs",
-				),
-				fix: "Make the local Programs directory writable by the current user.",
+				path: windowsModelerInstallDirectory(localAppData, platformPath),
+				fix: "Make the Desktop Modeler installation directory writable by the current user.",
 				writeProbe,
 			}),
 		];
