@@ -35,6 +35,10 @@
  *                                   the start (before any `cluster
  *                                   start`); any other value starts it
  *                                   down.
+ *   C8CTL_SETUP_STUB_CLUSTER_RECOVERY=1 — `cluster status --json` reports
+ *                                   a running cluster with recovery
+ *                                   guidance while the shared health
+ *                                   endpoint still answers UP.
  *   C8CTL_SETUP_STUB_CAPTURE=file — the process-instance creation request
  *                                   body is written to this file.
  *   C8CTL_SETUP_STUB_DEPLOY_CAPTURE=file — the deployment request's
@@ -66,8 +70,9 @@
  *                                   warning on stderr while succeeding.
  *   C8CTL_SETUP_STUB_CLUSTER_ROUTINE_STDERR=1 — the fake `cluster start`
  *                                   prints routine stderr while succeeding.
- *   C8CTL_SETUP_STUB_CLUSTER_DIES_BEFORE_DEPLOY=1 — the first local
- *                                   health check passes; the next fails.
+ *   C8CTL_SETUP_STUB_CLUSTER_DIES_BEFORE_DEPLOY=1 — the first healthy
+ *                                   local health check passes; later
+ *                                   checks fail.
  *   C8CTL_SETUP_STUB_MODELER_WARN=1 — fake `modeler install` as a skip
  *                                   that prints an update warning among
  *                                   routine stderr.
@@ -77,6 +82,11 @@
  *   C8CTL_SETUP_STUB_MODELER_SLOW_WARN=1 — fake `modeler install` as a
  *                                   successful download with a slow-download
  *                                   warning on stderr.
+ *   C8CTL_SETUP_STUB_MODELER_FRESH_INSTALL=1 — fake `modeler install` as a
+ *                                   real download and install, while the
+ *                                   uninstall probe still reports a managed
+ *                                   installation (a dangling launcher after a
+ *                                   partial removal).
  *   C8CTL_SETUP_STUB_SKILL_PATH=path — report a listed skill at this
  *                                   path, for removal safety tests.
  *   C8CTL_SETUP_STUB_SKILL_SECOND_PATH=path — report a second path for each
@@ -275,7 +285,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * separate CLI processes of a test (setup run, then removal run).
  */
 let clusterRunning = clusterUpAtBoot;
-let clusterHealthChecks = 0;
+let clusterSeenHealthy = false;
 let clusterStatusProbes = 0;
 let mcpConflictInjected = false;
 
@@ -707,10 +717,22 @@ Object.defineProperty(childProcess, "spawn", {
 				const version = running
 					? (clusterMarkerVersion() ?? runningVersion())
 					: null;
+				// A shared health endpoint can answer UP while the cluster
+				// itself needs recovery (a failed startup with surviving
+				// processes): status and recovery guidance travel together.
+				const needsRecovery =
+					running && process.env.C8CTL_SETUP_STUB_CLUSTER_RECOVERY === "1";
 				return fakeChild(0, {
 					stdout: `${JSON.stringify({
-						status: running ? "running" : "stopped",
+						status: needsRecovery
+							? "running after failed startup"
+							: running
+								? "running"
+								: "stopped",
 						version,
+						recovery: needsRecovery
+							? "Cluster processes are still running after a failed startup. Review the startup error or c8run logs; a responding shared health endpoint does not mean all tenants are ready. Run c8ctl cluster stop before retrying."
+							: undefined,
 					})}\n`,
 				});
 			}
@@ -880,6 +902,16 @@ Object.defineProperty(childProcess, "spawn", {
 			});
 		}
 		if (
+			process.env.C8CTL_SETUP_STUB_MODELER_FRESH_INSTALL === "1" &&
+			argv.includes("modeler") &&
+			argv.includes("install")
+		) {
+			return fakeChild(0, {
+				stdout:
+					"Installed Camunda Modeler 5.52.0 to /Applications/Camunda Modeler.app.\n",
+			});
+		}
+		if (
 			process.env.C8CTL_SETUP_STUB_HOLD_MODELER_INSTALL === "1" &&
 			argv.includes("modeler") &&
 			argv.includes("install")
@@ -1032,10 +1064,9 @@ globalThis.fetch = async (
 
 	// Local cluster health — UP once the fake `cluster start` ran.
 	if (url.startsWith("http://localhost:9600/")) {
-		clusterHealthChecks += 1;
 		if (
 			process.env.C8CTL_SETUP_STUB_CLUSTER_DIES_BEFORE_DEPLOY === "1" &&
-			clusterHealthChecks > 1
+			clusterSeenHealthy
 		) {
 			clusterRunning = false;
 		}
@@ -1044,6 +1075,7 @@ globalThis.fetch = async (
 				code: "ECONNREFUSED",
 			});
 		}
+		clusterSeenHealthy = true;
 		return json({ status: "UP" });
 	}
 
