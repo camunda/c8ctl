@@ -8,7 +8,7 @@
  */
 
 import { homedir } from "node:os";
-import { dirname, join, win32 } from "node:path";
+import { dirname, join, resolve, win32 } from "node:path";
 import {
 	REQUIRED_NODE_RANGE as CORE_REQUIRED_NODE_RANGE,
 	checkCommandVersion as checkEnvironmentCommandVersion,
@@ -19,16 +19,20 @@ import {
 	type EnvironmentCheck,
 	type EnvironmentCommandRunner,
 	type EnvironmentFetch,
+	type EnvironmentWriteProbe,
 } from "../../src/core/index.ts";
 import {
 	DOCS_MCP_URL,
 	detectMcpHarnesses,
+	resolveMcpConfigTarget,
 } from "../../src/utils/command-local/mcp-install-helpers.ts";
 import {
 	detectInstalledHarnesses,
 	skillInstallDirectories,
 } from "../../src/utils/command-local/skills-install-helpers.ts";
 import { MODELER_RELEASE_URL } from "../modeler/helpers.ts";
+import { isModelerInstalled } from "../modeler/install-state.ts";
+import { SETUP_BLUEPRINTS } from "./blueprint-scaffold.ts";
 import { c8runCacheDir } from "./detectors.ts";
 import type { SetupComponentId } from "./helpers.ts";
 
@@ -198,6 +202,8 @@ export interface SetupEnvironmentOptions {
 	readonly env?: Env;
 	readonly fetch?: PrerequisiteFetch;
 	readonly commandRunner?: EnvironmentCommandRunner;
+	readonly modelerInstalled?: boolean;
+	readonly writeProbe?: EnvironmentWriteProbe;
 	readonly timeoutMs?: number;
 }
 
@@ -216,11 +222,32 @@ export async function checkSetupEnvironment({
 	env = process.env,
 	fetch = globalThis.fetch,
 	commandRunner,
+	modelerInstalled: modelerInstalledOverride,
+	writeProbe,
 	timeoutMs = DEFAULT_NETWORK_TIMEOUT_MS,
 }: SetupEnvironmentOptions): Promise<EnvironmentCheck[]> {
 	const results: EnvironmentCheck[] = [
 		checkEnvironmentNodeVersion({ range: REQUIRED_NODE_RANGE }),
 	];
+	let modelerInstalled = modelerInstalledOverride ?? false;
+	if (selected.has("modeler") && modelerInstalledOverride === undefined) {
+		try {
+			modelerInstalled = isModelerInstalled({
+				platform,
+				home,
+				env,
+				runner: commandRunner,
+			});
+		} catch (error) {
+			results.push({
+				id: "modeler-install-state",
+				title: "Desktop Modeler installation",
+				status: "fail",
+				detail: `Could not determine whether Desktop Modeler is installed (${error instanceof Error ? error.message : String(error)}).`,
+				fix: "Check the Homebrew or Windows Package Manager installation state, then run setup again.",
+			});
+		}
+	}
 	const usesC8ctlData = (
 		["cluster", "modeler", "blueprint", "cluster-mcp"] as const
 	).some((component) => selected.has(component));
@@ -232,6 +259,7 @@ export async function checkSetupEnvironment({
 				title: "c8ctl data directory",
 				path: dataDir,
 				fix: "Set C8CTL_DATA_DIR to a location writable by the current user, or fix the directory permissions.",
+				writeProbe,
 			}),
 		);
 	}
@@ -255,6 +283,7 @@ export async function checkSetupEnvironment({
 				title: "Camunda 8 Run cache",
 				path: c8runCacheDir({ env, platform, home }),
 				fix: "Set C8RUN_CACHE_DIR to a writable location, or fix the cache directory permissions.",
+				writeProbe,
 			}),
 		);
 	}
@@ -266,16 +295,20 @@ export async function checkSetupEnvironment({
 				title: "Desktop Modeler configuration",
 				path: modelerDataDir,
 				fix: "Set C8CTL_MODELER_DIR to a writable location, or fix the configuration directory permissions.",
+				writeProbe,
 			}),
 		);
-		results.push(
-			...checkModelerInstallReadiness({
-				platform,
-				home,
-				env,
-				commandRunner,
-			}),
-		);
+		if (!modelerInstalled) {
+			results.push(
+				...checkModelerInstallReadiness({
+					platform,
+					home,
+					env,
+					commandRunner,
+					writeProbe,
+				}),
+			);
+		}
 	}
 
 	if (selected.has("blueprint")) {
@@ -283,8 +316,9 @@ export async function checkSetupEnvironment({
 			checkWritableDirectory({
 				id: "blueprint-directory",
 				title: "Blueprint destination",
-				path: cwd,
+				path: resolve(cwd, SETUP_BLUEPRINTS[0].id),
 				fix: "Choose a working directory that the current user can write to, then run setup again.",
+				writeProbe,
 			}),
 		);
 	}
@@ -295,12 +329,27 @@ export async function checkSetupEnvironment({
 		: [];
 	if (usesMcpConfig) {
 		for (const harness of mcpHarnesses) {
+			const id = `mcp-config-${harness.id}`;
+			let targetPath: string;
+			try {
+				targetPath = resolveMcpConfigTarget(harness.path);
+			} catch (error) {
+				results.push({
+					id,
+					title: `${harness.id} MCP configuration`,
+					status: "fail",
+					detail: `Could not resolve ${harness.id} MCP configuration ${harness.path} (${errorCode(error) ?? "path resolution failed"}).`,
+					fix: `Make sure the ${harness.id} configuration directory and any symlink target exist and are accessible.`,
+				});
+				continue;
+			}
 			results.push(
 				checkWritableDirectory({
-					id: `mcp-config-${harness.id}`,
+					id,
 					title: `${harness.id} MCP configuration`,
-					path: dirname(harness.path),
+					path: dirname(targetPath),
 					fix: `Make the ${harness.id} configuration directory writable by the current user.`,
+					writeProbe,
 				}),
 			);
 		}
@@ -323,6 +372,7 @@ export async function checkSetupEnvironment({
 						title: `${harness} skills directory`,
 						path,
 						fix: `Make the ${harness} skills directory writable by the current user.`,
+						writeProbe,
 					}),
 				);
 			}
@@ -355,7 +405,7 @@ export async function checkSetupEnvironment({
 			}),
 		);
 	}
-	if (selected.has("modeler")) {
+	if (selected.has("modeler") && !modelerInstalled) {
 		networkChecks.push(
 			checkHostReachability({
 				id: "modeler-download-host",
@@ -415,11 +465,13 @@ function checkModelerInstallReadiness({
 	home,
 	env,
 	commandRunner,
+	writeProbe,
 }: {
 	readonly platform: string;
 	readonly home: string;
 	readonly env: Env;
 	readonly commandRunner?: EnvironmentCommandRunner;
+	readonly writeProbe?: EnvironmentWriteProbe;
 }): EnvironmentCheck[] {
 	const platformPath = platform === "win32" ? win32.join : join;
 	if (platform === "win32") {
@@ -440,6 +492,7 @@ function checkModelerInstallReadiness({
 					"Programs",
 				),
 				fix: "Make the local Programs directory writable by the current user.",
+				writeProbe,
 			}),
 		];
 	}
@@ -468,19 +521,22 @@ function checkModelerInstallReadiness({
 		failureStatus: "warn",
 		runner: commandRunner,
 	});
-	if (homebrew.status === "pass") return [homebrew];
 
 	const systemApplications = checkWritableDirectory({
 		id: "modeler-system-install-dir",
 		title: "Desktop Modeler install directory",
 		path: "/Applications",
+		fix: "Make /Applications writable, or configure Homebrew to use a writable application directory.",
+		writeProbe,
 	});
+	if (homebrew.status === "pass") return [homebrew, systemApplications];
 	if (systemApplications.status === "pass") return [systemApplications];
 
 	const userApplications = checkWritableDirectory({
 		id: "modeler-user-install-dir",
 		title: "Desktop Modeler install directory",
 		path: join(home, "Applications"),
+		writeProbe,
 	});
 	if (userApplications.status === "pass") {
 		return [
@@ -502,6 +558,18 @@ function checkModelerInstallReadiness({
 			fix: "Make /Applications or ~/Applications writable, or install Homebrew and run setup again.",
 		},
 	];
+}
+
+function errorCode(error: unknown): string | undefined {
+	if (
+		error !== null &&
+		typeof error === "object" &&
+		"code" in error &&
+		typeof error.code === "string"
+	) {
+		return error.code;
+	}
+	return undefined;
 }
 
 function asPrerequisiteResult(

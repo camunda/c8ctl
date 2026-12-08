@@ -1,5 +1,5 @@
 import assert from "node:assert";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -59,6 +59,23 @@ describe("environment checks", () => {
 			assert.equal(denied.status, "fail");
 			assert.match(denied.detail, /EACCES/);
 			assert.ok(denied.fix);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("rejects a dangling symlink as a writable directory target", () => {
+		const root = mkdtempSync(join(tmpdir(), "c8ctl-environment-symlink-"));
+		const target = join(root, "dangling-directory");
+		try {
+			symlinkSync(join(root, "missing-directory"), target, "dir");
+			const result = checkWritableDirectory({
+				id: "config",
+				title: "Configuration directory",
+				path: target,
+			});
+			assert.equal(result.status, "fail");
+			assert.match(result.detail, /not a directory/);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
@@ -147,6 +164,17 @@ describe("environment checks", () => {
 		assert.equal(outdated.status, "fail");
 		assert.match(outdated.detail, /2\.94\.0/);
 		assert.match(outdated.fix ?? "", /2\.95\.0/);
+
+		const prerelease = checkCommandVersion({
+			...options,
+			runner: () => ({
+				status: 0,
+				stdout: "gh version 2.95.0-rc.1 (2026-01-01)\n",
+				stderr: "",
+			}),
+		});
+		assert.equal(prerelease.status, "fail");
+		assert.match(prerelease.detail, /2\.95\.0-rc\.1/);
 
 		const missing = checkCommandVersion({
 			...options,

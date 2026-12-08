@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmdirSync, statSync } from "node:fs";
+import { lstatSync, mkdtempSync, rmdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import semver from "semver";
 
@@ -185,6 +185,9 @@ function nearestDirectory(path: string): {
 				? { directory: candidate }
 				: { isFile: true, directory: candidate };
 		}
+		if (lstatSync(candidate, { throwIfNoEntry: false })?.isSymbolicLink()) {
+			return { isFile: true, directory: candidate };
+		}
 		const parent = dirname(candidate);
 		if (parent === candidate) return {};
 		candidate = parent;
@@ -348,6 +351,9 @@ function runCommand(
 	};
 }
 
+const SEMVER_VERSION_IN_TEXT =
+	/(?:^|[^0-9A-Za-z.+-])v?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?![0-9A-Za-z.+-])/;
+
 export function checkCommandVersion({
 	id,
 	title,
@@ -391,7 +397,8 @@ export function checkCommandVersion({
 	if (!minimumVersion) {
 		return { id, title, status: "pass", detail: `${title} is available.` };
 	}
-	const version = semver.coerce(result.stdout)?.version;
+	const versionMatch = SEMVER_VERSION_IN_TEXT.exec(result.stdout);
+	const version = versionMatch ? semver.valid(versionMatch[1]) : null;
 	if (!version) {
 		return {
 			id,

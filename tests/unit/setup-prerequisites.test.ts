@@ -8,14 +8,16 @@
 
 import assert from "node:assert";
 import {
+	chmodSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import type { SetupComponentId } from "../../default-plugins/setup/helpers.ts";
 import {
@@ -381,15 +383,252 @@ describe("checkSetupEnvironment()", () => {
 				fetch: async () => new Response(null, { status: 200 }),
 				commandRunner: (command, args) => {
 					checkedCommands.push(`${command} ${args.join(" ")}`);
-					return {
-						status: 0,
-						stdout: "v1.11.400\n",
-						stderr: "",
-					};
+					return args[0] === "list"
+						? { status: 0x8a150014, stdout: "", stderr: "" }
+						: { status: 0, stdout: "v1.11.400\n", stderr: "" };
 				},
 			});
-			assert.deepEqual(checkedCommands, ["winget --version"]);
+			assert.deepEqual(checkedCommands, [
+				"winget --version",
+				"winget list --id Camunda.Modeler --exact --source winget",
+				"winget --version",
+			]);
 			assert.equal(checks.find(({ id }) => id === "winget")?.status, "pass");
+			assert.ok(checks.some(({ id }) => id === "modeler-install-dir"));
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("skips installation checks and downloads for an installed Modeler", async () => {
+		const root = mkdtempSync(join(tmpdir(), "c8ctl-setup-installed-modeler-"));
+		const bin = join(root, "bin");
+		const installations = [
+			{
+				platform: "linux",
+				arch: "x64",
+				path: join(bin, "camunda-modeler"),
+				env: { PATH: bin },
+			},
+			{
+				platform: "darwin",
+				arch: "arm64",
+				path: join(root, "Applications", "Camunda Modeler.app"),
+				env: { PATH: "" },
+			},
+			{
+				platform: "win32",
+				arch: "x64",
+				env: { LOCALAPPDATA: join(root, "local"), PATH: "" },
+			},
+		] as const;
+		try {
+			for (const installation of installations) {
+				if ("path" in installation) {
+					mkdirSync(dirname(installation.path), { recursive: true });
+					if (installation.platform === "darwin") {
+						mkdirSync(installation.path);
+					} else {
+						writeFileSync(installation.path, "");
+						if (installation.platform === "linux") {
+							chmodSync(installation.path, 0o755);
+						}
+					}
+				}
+
+				const requestedHosts: string[] = [];
+				const checkedCommands: string[] = [];
+				const checks = await checkSetupEnvironment({
+					selected: new Set<SetupComponentId>(["modeler"]),
+					cwd: root,
+					dataDir: join(root, "data"),
+					modelerDataDir: join(root, "modeler-data"),
+					platform: installation.platform,
+					arch: installation.arch,
+					home: root,
+					env: {
+						HOME: root,
+						USERPROFILE: root,
+						...installation.env,
+					},
+					fetch: async (url: string) => {
+						requestedHosts.push(url);
+						return new Response(null, { status: 200 });
+					},
+					commandRunner: (command, args) => {
+						checkedCommands.push(`${command} ${args.join(" ")}`);
+						return command === "winget"
+							? {
+									status: 0,
+									stdout: args[0] === "--version" ? "v1.11.400\n" : "",
+									stderr: "",
+								}
+							: { status: 127, stdout: "", stderr: "" };
+					},
+				});
+
+				assert.equal(
+					checks.find(({ id }) => id === "modeler-download-host"),
+					undefined,
+					`${installation.platform} should not check the download host`,
+				);
+				assert.deepEqual(requestedHosts, []);
+				assert.deepEqual(
+					checkedCommands,
+					installation.platform === "win32"
+						? [
+								"winget --version",
+								"winget list --id Camunda.Modeler --exact --source winget",
+							]
+						: [],
+				);
+				assert.ok(
+					!checks.some(({ id }) =>
+						[
+							"homebrew",
+							"modeler-install-dir",
+							"modeler-system-install-dir",
+							"modeler-user-install-dir",
+							"sudo",
+							"winget",
+						].includes(id),
+					),
+				);
+			}
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("checks the macOS install destination when Homebrew is available", async () => {
+		const root = mkdtempSync(join(tmpdir(), "c8ctl-setup-homebrew-modeler-"));
+		const checkedCommands: string[] = [];
+		try {
+			const checks = await checkSetupEnvironment({
+				selected: new Set<SetupComponentId>(["modeler"]),
+				cwd: root,
+				dataDir: join(root, "data"),
+				modelerDataDir: join(root, "modeler-data"),
+				platform: "darwin",
+				arch: "arm64",
+				home: root,
+				env: { HOME: root, PATH: "" },
+				modelerInstalled: false,
+				writeProbe: (directory) => {
+					if (directory === "/" || directory === "/Applications") {
+						throw Object.assign(new Error("permission denied"), {
+							code: "EACCES",
+						});
+					}
+				},
+				fetch: async () => new Response(null, { status: 200 }),
+				commandRunner: (command, args) => {
+					checkedCommands.push(`${command} ${args.join(" ")}`);
+					return args[0] === "list"
+						? { status: 1, stdout: "", stderr: "" }
+						: { status: 0, stdout: "Homebrew 5.0.0\n", stderr: "" };
+				},
+			});
+			const destination = checks.find(
+				({ id }) => id === "modeler-system-install-dir",
+			);
+			assert.ok(destination, "expected the /Applications write check");
+			assert.equal(destination.status, "fail");
+			assert.ok(
+				destination.detail.includes("/Applications"),
+				destination.detail,
+			);
+			assert.deepEqual(checkedCommands, ["brew --version"]);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("checks the blueprint destination instead of only the working directory", async () => {
+		const root = mkdtempSync(
+			join(tmpdir(), "c8ctl-setup-blueprint-destination-"),
+		);
+		const destination = join(root, "rocket-launch");
+		mkdirSync(destination);
+		try {
+			const checks = await checkSetupEnvironment({
+				selected: new Set<SetupComponentId>(["blueprint"]),
+				cwd: root,
+				dataDir: join(root, "data"),
+				modelerDataDir: join(root, "modeler-data"),
+				writeProbe: (directory) => {
+					if (directory === destination) {
+						throw Object.assign(new Error("permission denied"), {
+							code: "EACCES",
+						});
+					}
+				},
+				fetch: async () => new Response(null, { status: 200 }),
+			});
+			const check = checks.find(({ id }) => id === "blueprint-directory");
+			assert.ok(check, "expected a blueprint destination check");
+			assert.equal(check.status, "fail");
+			assert.ok(check.detail.includes(destination), check.detail);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("checks the resolved target parent for symlinked MCP configs", async () => {
+		const root = mkdtempSync(join(tmpdir(), "c8ctl-setup-mcp-symlink-"));
+		const home = join(root, "home");
+		const targetDirectory = join(root, "mcp-target");
+		const config = join(home, ".claude.json");
+		const target = join(targetDirectory, "claude.json");
+		mkdirSync(home, { recursive: true });
+		mkdirSync(targetDirectory);
+		writeFileSync(target, "{}\n");
+		symlinkSync(target, config, "file");
+		try {
+			const checks = await checkSetupEnvironment({
+				selected: new Set<SetupComponentId>(["cluster-mcp"]),
+				cwd: root,
+				dataDir: join(root, "data"),
+				modelerDataDir: join(root, "modeler-data"),
+				home,
+				env: { HOME: home, USERPROFILE: home, PATH: "" },
+				writeProbe: (directory) => {
+					if (directory === targetDirectory) {
+						throw Object.assign(new Error("permission denied"), {
+							code: "EACCES",
+						});
+					}
+				},
+			});
+			const check = checks.find(({ id }) => id === "mcp-config-claude-code");
+			assert.ok(check, "expected a Claude Code config check");
+			assert.equal(check.status, "fail");
+			assert.ok(check.detail.includes(targetDirectory), check.detail);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("reports MCP config symlink resolution failures", async () => {
+		const root = mkdtempSync(join(tmpdir(), "c8ctl-setup-mcp-broken-symlink-"));
+		const home = join(root, "home");
+		const config = join(home, ".claude.json");
+		mkdirSync(join(home, ".claude"), { recursive: true });
+		symlinkSync(join(root, "missing-config.json"), config, "file");
+		try {
+			const checks = await checkSetupEnvironment({
+				selected: new Set<SetupComponentId>(["cluster-mcp"]),
+				cwd: root,
+				dataDir: join(root, "data"),
+				modelerDataDir: join(root, "modeler-data"),
+				home,
+				env: { HOME: home, USERPROFILE: home, PATH: "" },
+			});
+			const check = checks.find(({ id }) => id === "mcp-config-claude-code");
+			assert.ok(check, "expected a Claude Code config check");
+			assert.equal(check.status, "fail");
+			assert.match(check.detail, /ENOENT|ENOTDIR/);
+			assert.ok(check.detail.includes(config), check.detail);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

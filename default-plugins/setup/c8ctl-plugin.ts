@@ -810,6 +810,7 @@ async function executePlan(
 		// step to have succeeded — no first process on a broken setup.
 		const needsCleanRun = step.requiresCleanRun === true && failures > 0;
 		if (unmet.length > 0 || needsCleanRun) {
+			skipped += 1;
 			logger.info(formatStepResult(step.title, "skipped", width, { color }), {
 				essential: true,
 			});

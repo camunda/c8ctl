@@ -409,6 +409,12 @@ function matchesServerConfig(
 	);
 }
 
+export function resolveMcpConfigTarget(configPath: string): string {
+	const path = resolve(configPath);
+	const existing = lstatSync(path, { throwIfNoEntry: false });
+	return existing ? realpathSync(path) : path;
+}
+
 export function planMcpConfigs({
 	requested,
 	operation,
@@ -439,9 +445,8 @@ export function planMcpConfigs({
 	for (const harness of selectHarnesses(requested)) {
 		try {
 			const path = resolve(harness.path);
-			const existing = lstatSync(path, { throwIfNoEntry: false });
-			// Follow an existing config symlink without replacing the link itself.
-			const targetPath = existing ? realpathSync(path) : path;
+			const targetPath = resolveMcpConfigTarget(path);
+			const existing = existsSync(targetPath);
 			const previous = plansByTarget.get(targetPath);
 			const original = previous
 				? previous.original

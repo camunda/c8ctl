@@ -889,6 +889,7 @@ describe("c8ctl setup", () => {
 	test("a failed step reports [ERROR] with its buffered output, skips dependents, and the rest still runs", async () => {
 		const stub = stubbedExecution({ failStep: "start-cluster" });
 		try {
+			stub.options.env.C8CTL_SETUP_STUB_GH_VERSION = "2.94.0";
 			const result = await c8WithOptions(stub.options, "setup", "--yes");
 			assert.strictEqual(result.status, 1, result.stdout);
 			const out = stripVTControlCharacters(result.stdout + result.stderr);
@@ -906,8 +907,11 @@ describe("c8ctl setup", () => {
 			// Unrelated steps still ran.
 			stepLine(out, "Install Desktop Modeler", "SUCCESS");
 			stepLine(out, "Create the blueprint project", "SUCCESS");
-			stepLine(out, "Install AI assistant skills", "SUCCESS");
-			assert.match(out, /Setup finished with 1 failed step/);
+			stepLine(out, "Install AI assistant skills", "SKIPPED");
+			assert.match(
+				out,
+				/Setup finished with 1 failed step\(s\) and 3 skipped step\(s\)\./,
+			);
 			// The project exists but was never deployed.
 			assert.ok(
 				existsSync(join(stub.cwd, "rocket-launch", "rocket-launch.bpmn")),

@@ -14,12 +14,11 @@ import {
 	realpathSync,
 	renameSync,
 	rmSync,
-	statSync,
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isRecord, type Logger } from "../../src/core/index.ts";
@@ -38,6 +37,20 @@ import {
 	safeRegularFileInside,
 	safeReleaseFileInside,
 } from "./helpers.ts";
+import {
+	APP_BUNDLE_NAME,
+	findInstalledModeler,
+	findOnPath,
+	hasPackageManager,
+	isInstalledWith,
+	LINUX_EXECUTABLE,
+	SYSTEM_APPLICATIONS_DIR,
+	userApplicationsDir,
+	WINDOWS_EXECUTABLE,
+	WINGET_NO_APPLICATIONS_FOUND,
+	WINGET_PACKAGE,
+	WINGET_PACKAGE_ID,
+} from "./install-state.ts";
 
 /**
  * The slice of the plugin host context the installer needs.
@@ -63,8 +76,6 @@ export type ModelerInstallResult =
 	| { kind: "success"; message: string }
 	| { kind: "dryRun"; info: Record<string, unknown> };
 
-const APP_BUNDLE_NAME = "Camunda Modeler.app";
-const SYSTEM_APPLICATIONS_DIR = "/Applications";
 const MANUAL_DOWNLOAD_URL = MODELER_RELEASE_URL;
 const DOWNLOAD_STALL_TIMEOUT_MS = 60_000;
 const LAUNCH_SERVICES_REGISTER =
@@ -73,19 +84,8 @@ const LAUNCH_SERVICES_REGISTER =
 // checks them; require Camunda's Developer ID signature before installing.
 const MODELER_CODE_REQUIREMENT =
 	'identifier "com.camunda.CamundaModeler" and anchor apple generic and certificate leaf[subject.OU] = "3JVGD57JQZ"';
-const WINGET_PACKAGE_ID = "Camunda.Modeler";
-const WINGET_PACKAGE = [
-	"--id",
-	WINGET_PACKAGE_ID,
-	"--exact",
-	"--source",
-	"winget",
-];
 const WINGET_INSTALL_URL =
 	"https://learn.microsoft.com/windows/package-manager/winget/";
-// APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND: `winget list` matched nothing.
-const WINGET_NO_APPLICATIONS_FOUND = 0x8a150014;
-const WINDOWS_EXECUTABLE = "Camunda Modeler.exe";
 const MODELER_FILE_TYPES = ["bpmn", "dmn", "form", "rpa"];
 const UNREGISTER_WINDOWS_SCRIPT =
 	"$ErrorActionPreference='Stop'; $base=[Microsoft.Win32.Registry]::CurrentUser; " +
@@ -107,7 +107,6 @@ const CREATE_SHORTCUT_SCRIPT =
 // Camunda's Linux installation docs extract the release into /usr/bin as root
 // and link its launcher there.
 const LINUX_INSTALL_ROOT = "/usr/bin";
-const LINUX_EXECUTABLE = "camunda-modeler";
 // The Linux lifecycle lock lives at a fixed system-wide path: every
 // invocation modifies the same /usr/bin launcher and release directories,
 // so a TMPDIR-dependent location would let two runs with different
@@ -397,54 +396,6 @@ function unregisterWithLaunchServices(appPath: string, logger: Logger): void {
 			`Could not unregister ${appPath} from macOS Launch Services. Remove its file associations manually if they remain.`,
 		);
 	}
-}
-
-/** Whether a package manager is on PATH; one that is present but broken is an error. */
-function hasPackageManager(command: string, name: string): boolean {
-	const result = spawnSync(command, ["--version"], { stdio: "ignore" });
-	if (result.error) {
-		if ("code" in result.error && result.error.code === "ENOENT") return false;
-		throw new Error(`Could not check ${name}: ${result.error.message}`);
-	}
-	if (result.status !== 0) {
-		throw new Error(
-			`${name} is available but \`${command} --version\` failed (exit code ${formatExitCode(result.status)})`,
-		);
-	}
-	return true;
-}
-
-/** Runs a package query that exits with 0 when Modeler is installed and `notInstalledStatus` when it is not. */
-function isInstalledWith({
-	command,
-	args,
-	notInstalledStatus,
-	description,
-}: {
-	command: string;
-	args: string[];
-	notInstalledStatus: number;
-	description: string;
-}): boolean {
-	const result = spawnSync(command, args, { stdio: "ignore" });
-	if (result.error) {
-		throw new Error(`Could not check ${description}: ${result.error.message}`);
-	}
-	if (result.status === 0) return true;
-	if (result.status === notInstalledStatus) return false;
-	throw new Error(
-		`Could not check ${description} (exit code ${formatExitCode(result.status)})`,
-	);
-}
-
-function userApplicationsDir(): string {
-	return join(homedir(), "Applications");
-}
-
-function findInstalledModeler(): string | undefined {
-	return [SYSTEM_APPLICATIONS_DIR, userApplicationsDir()]
-		.map((dir) => join(dir, APP_BUNDLE_NAME))
-		.find((location) => existsSync(location));
 }
 
 function resolveHomebrewModelerPath(): string {
@@ -972,23 +923,6 @@ async function installOnWindows({
 		kind: "success",
 		message: `Installed Camunda Modeler with winget to ${installDir}.`,
 	};
-}
-
-/** Like a shell's command lookup: the first executable regular file on PATH. */
-function findOnPath(command: string): string | undefined {
-	const path = process.env.PATH;
-	if (path === undefined) return undefined;
-	return path
-		.split(delimiter)
-		.map((dir) => join(dir || ".", command))
-		.find((path) => {
-			try {
-				accessSync(path, constants.X_OK);
-				return statSync(path).isFile();
-			} catch {
-				return false;
-			}
-		});
 }
 
 /** Runs `args` as root: directly when c8ctl runs as root, otherwise with sudo. */
