@@ -7506,6 +7506,44 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 		}
 	});
 
+	test("stopC8Run escalates to SIGKILL when a recorded process ignores SIGTERM", async () => {
+		const child = spawn(
+			process.execPath,
+			[
+				"-e",
+				'process.on("SIGTERM", () => {}); process.stdout.write("ready"); setInterval(() => {}, 1e9)',
+			],
+			{ stdio: ["ignore", "pipe", "ignore"] },
+		);
+		// The handler is installed before "ready" is written, so SIGTERM is
+		// guaranteed to be ignored once the child reports readiness.
+		await new Promise<void>((resolveReady, rejectReady) => {
+			child.stdout?.once("data", () => resolveReady());
+			child.once("error", rejectReady);
+		});
+
+		try {
+			assert.ok(child.pid, "spawned child must have a PID");
+			plugin.writeRunningClusterRecord(
+				tempDir,
+				await liveSelfRecord({ pid: child.pid }),
+			);
+
+			await plugin.stopC8Run({ cacheDir: tempDir, version: "8.9" });
+
+			assert.strictEqual(plugin.isPidAlive(child.pid), false);
+			assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
+		} finally {
+			if (child.pid && plugin.isPidAlive(child.pid)) {
+				try {
+					process.kill(child.pid, "SIGKILL");
+				} catch {
+					// already gone
+				}
+			}
+		}
+	});
+
 	// #560 — a rolling `install` must refuse to replace a version's install dir
 	// while an instance started from it is still running (only the durable PID
 	// record, not a pidfile, may witness it). Otherwise the in-place upgrade
