@@ -41,6 +41,7 @@ import {
 	type UpdateExtensionResult,
 	updateExtension,
 } from "../services/index.ts";
+import type { ApiCommand } from "../utils/index.ts";
 import { type ApiInputParts, runApiCommand } from "./helpers/api-command.ts";
 
 /** The service context of the CLI: warnings go to the logger. */
@@ -271,9 +272,11 @@ export async function runExtensionCommand(
 			? (ctx.profile ?? c8ctl.activeProfile ?? extension.manifest.profile)
 			: (ctx.profile ?? extension.manifest.profile);
 	const svc = serviceContext(ctx.logger);
-	const call = (operation: string, parts: ApiInputParts) => ({
+	const call = (command: ApiCommand, parts: ApiInputParts) => ({
 		extension,
-		operation,
+		operation: command.operationId,
+		method: command.method,
+		path: command.path,
 		input: parts.params,
 		query: parts.query,
 		...(parts.body !== undefined && { body: parts.body }),
@@ -287,9 +290,9 @@ export async function runExtensionCommand(
 				showHelp: (logger, options) =>
 					showExtensionHelp(logger, extension, options),
 				preview: (_ctx, command, _input, parts) =>
-					callExtensionOperationRequest(call(command.operationId, parts), svc),
+					callExtensionOperationRequest(call(command, parts), svc),
 				send: (_ctx, command, _input, parts) =>
-					callExtensionOperation(call(command.operationId, parts), svc),
+					callExtensionOperation(call(command, parts), svc),
 			},
 			ctx,
 			words,

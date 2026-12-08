@@ -821,6 +821,12 @@ export interface CallExtensionOperationInput {
 	extension: InstalledExtension;
 	/** The operation's `operationId`. */
 	operation: string;
+	/**
+	 * The operation's HTTP method and spec path, when given. Paths sharing
+	 * one Path Item also share its `operationId`; these pick the one meant.
+	 */
+	method?: string;
+	path?: string;
 	/** Path and query parameters, by name. */
 	input: Record<string, unknown>;
 	/**
@@ -846,8 +852,16 @@ export interface CallExtensionOperationInput {
 function findOperation(
 	extension: InstalledExtension,
 	operationId: string,
+	method?: string,
+	path?: string,
 ): ApiSpecOperation {
-	const op = extension.operations.find((o) => o.operationId === operationId);
+	const op = extension.operations.find(
+		(o) =>
+			o.operationId === operationId &&
+			(method === undefined ||
+				o.method.toUpperCase() === method.toUpperCase()) &&
+			(path === undefined || o.path === path),
+	);
 	if (!op) {
 		throw invalid(
 			`Extension '${extension.manifest.name}' has no operation ${operationId}`,
@@ -892,7 +906,12 @@ export function extensionOperationRequest(
 	ctx: C8ctlContext = {},
 ): RawRequestInput {
 	const { extension } = input;
-	const op = findOperation(extension, input.operation);
+	const op = findOperation(
+		extension,
+		input.operation,
+		input.method,
+		input.path,
+	);
 	const profile = input.profile ?? extension.manifest.profile;
 	if (!op.path.startsWith("/")) {
 		throw invalid(

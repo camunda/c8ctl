@@ -651,6 +651,45 @@ describe("extension lifecycle through the CLI", () => {
 		);
 	});
 
+	test("paths sharing one Path Item each call their own path", async () => {
+		const item = {
+			get: {
+				operationId: "getGadget",
+				parameters: [
+					{
+						name: "id",
+						in: "path",
+						required: true,
+						schema: { type: "string" },
+					},
+				],
+				responses: { "200": { description: "ok" } },
+			},
+		};
+		servedSpec = widgetSpec(undefined, {
+			"/gadgets/{id}": item,
+			"/gizmos/{id}": { $ref: "#/paths/~1gadgets~1{id}" },
+		});
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		await ok("widgets", "gadget", "get", "a");
+		await ok("widgets", "get-gadget", "get", "b");
+		const dry = await ok("widgets", "get-gadget", "get", "c", "--dry-run");
+		assert.match(dry.stdout, /\/api\/gizmos\/c/);
+		assert.deepStrictEqual(
+			requests.map((r) => [r.method, r.url]),
+			[
+				["GET", "/api/gadgets/a"],
+				["GET", "/api/gizmos/b"],
+			],
+		);
+	});
+
 	test("a required query parameter named like a path parameter needs its flag", async () => {
 		servedSpec = widgetSpec(undefined, {
 			"/gadgets/{id}": {
