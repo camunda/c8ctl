@@ -27,6 +27,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getUserDataDir } from "./config.ts";
+import { GLOBAL_NPM_INSTALL_PERMISSION_HINT } from "./environment.ts";
 import { isRecord } from "./logger.ts";
 import { c8ctl, isUnversionedDevBuild } from "./runtime.ts";
 
@@ -260,7 +261,9 @@ export function startUpdateCheck(currentVersion: string): void {
 			? "npm install -g @camunda8/cli@alpha"
 			: "npm install -g @camunda8/cli";
 	pendingNotification = {
-		message: `A newer version of c8ctl is available (${currentVersion} → ${remoteVersion}). Update with: ${installCmd}`,
+		message:
+			`A newer version of c8ctl is available (${currentVersion} → ${remoteVersion}). ` +
+			`Update with: ${installCmd}. ${GLOBAL_NPM_INSTALL_PERMISSION_HINT}`,
 		version: remoteVersion,
 	};
 }

@@ -11,6 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import semver from "semver";
+import { displayUrl } from "../../src/core/index.ts";
 
 export type PrerequisiteId = "node" | "platform" | "network";
 
@@ -159,26 +160,6 @@ function downloadBaseUrl(env: Env): string {
 		/\/*$/,
 		"/",
 	);
-}
-
-/**
- * A URL safe to print, redacted like the cluster plugin's download URLs:
- * credentials become `***`, and a query string or fragment `?<redacted>`.
- */
-function displayUrl(url: string): string {
-	try {
-		const parsed = new URL(url);
-		if (parsed.username || parsed.password) {
-			parsed.username = "***";
-			parsed.password = "";
-		}
-		const query = parsed.search || parsed.hash ? "?<redacted>" : "";
-		parsed.search = "";
-		parsed.hash = "";
-		return `${parsed.toString()}${query}`;
-	} catch {
-		return "(invalid URL)";
-	}
 }
 
 /** Why a download URL cannot work, as the cluster plugin reports it, or undefined. */

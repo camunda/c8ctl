@@ -91,6 +91,9 @@
  *                                   source, as another installer leaves
  *                                   it, and refuse installs over existing
  *                                   skill directories, as gh does.
+ *   C8CTL_SETUP_STUB_GH_MISSING=1 — report that `gh` is not installed.
+ *   C8CTL_SETUP_STUB_GH_VERSION=x — report this GitHub CLI version.
+ *   C8CTL_SETUP_STUB_GH_CAPTURE=file — append every fake `gh` invocation.
  *   C8CTL_SETUP_STUB_MCP_CONFLICT_PATH=file — replace the orchestration
  *                                   entry with a foreign one before the
  *                                   first `mcp uninstall` child.
@@ -433,7 +436,27 @@ function fakeGh(commandArgs: string[]): {
 	status: number;
 	stdout: string;
 	stderr: string;
+	error?: Error;
 } {
+	const capture = process.env.C8CTL_SETUP_STUB_GH_CAPTURE;
+	if (capture) {
+		fs.appendFileSync(capture, `${JSON.stringify(commandArgs)}\n`);
+	}
+	if (commandArgs[0] === "--version") {
+		if (process.env.C8CTL_SETUP_STUB_GH_MISSING === "1") {
+			return {
+				status: 127,
+				stdout: "",
+				stderr: "",
+				error: Object.assign(new Error("spawn gh ENOENT"), { code: "ENOENT" }),
+			};
+		}
+		return {
+			status: 0,
+			stdout: `gh version ${process.env.C8CTL_SETUP_STUB_GH_VERSION ?? "2.95.0"} (2026-01-01)\n`,
+			stderr: "",
+		};
+	}
 	const skillRoot = join(process.env.HOME ?? "", ".claude", "skills");
 	const skillMarker = join(skillRoot, ".c8ctl-installed");
 	const installedSkillNames = fs.existsSync(skillMarker)
@@ -442,10 +465,6 @@ function fakeGh(commandArgs: string[]): {
 				.split(/\r?\n/)
 				.filter((name) => name.length > 0)
 		: [];
-	const capture = process.env.C8CTL_SETUP_STUB_GH_CAPTURE;
-	if (capture) {
-		fs.appendFileSync(capture, `${JSON.stringify(commandArgs)}\n`);
-	}
 	const unmanagedSkills = process.env.C8CTL_SETUP_STUB_UNMANAGED_SKILLS === "1";
 	if (commandArgs[1] === "list" && unmanagedSkills) {
 		return {
@@ -987,6 +1006,10 @@ globalThis.fetch = async (
 
 	// Prerequisite check: the Camunda download host answers.
 	if (url.startsWith("https://downloads.camunda.cloud/")) {
+		return new Response(null, { status: 200 });
+	}
+
+	if (url === "https://api.github.com/") {
 		return new Response(null, { status: 200 });
 	}
 

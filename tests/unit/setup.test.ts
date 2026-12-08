@@ -43,6 +43,8 @@ const SETUP_STUB = pathToFileURL(
 const BRAND_BLUE = "\x1b[38;2;79;57;246m";
 const PROMPT_TEXT = "What should we set up for you?";
 const BLUEPRINT_PROMPT_TEXT = "Which starter blueprint should we install?";
+const ENVIRONMENT_PROMPT_TEXT =
+	"Environment checks found issues. Continue anyway?";
 const SETUP_GUIDE_URL =
 	"https://docs.camunda.io/docs/apis-tools/c8ctl/getting-started/";
 
@@ -766,6 +768,47 @@ describe("c8ctl setup", () => {
 			stub.cleanup();
 		}
 	});
+
+	test("preflight probes the configured Modeler mirror", async () => {
+		const stub = stubbedExecution();
+		stub.options.env.C8CTL_MODELER_DOWNLOAD_URL =
+			"https://mirror.example.test/modeler";
+		try {
+			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.match(out, /✗ Desktop Modeler downloads: .*mirror\.example\.test/);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	for (const [label, env, expectedVersion] of [
+		["missing", { C8CTL_SETUP_STUB_GH_MISSING: "1" }, /not found/],
+		["outdated", { C8CTL_SETUP_STUB_GH_VERSION: "2.94.0" }, /2\.94\.0/],
+	] as const) {
+		test(`skips skills when the GitHub CLI is ${label}`, async () => {
+			const stub = stubbedExecution();
+			const capture = join(stub.cwd, "gh-commands.jsonl");
+			Object.assign(stub.options.env, env);
+			stub.options.env.C8CTL_SETUP_STUB_GH_CAPTURE = capture;
+			try {
+				const result = await c8WithOptions(stub.options, "setup", "--yes");
+				assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+				const out = stripVTControlCharacters(result.stdout + result.stderr);
+				stepLine(out, "Install AI assistant skills", "SKIPPED");
+				assert.match(out, expectedVersion);
+				assert.match(out, /GitHub CLI to 2\.95\.0 or later/);
+				assert.match(out, /c8ctl skills install/);
+				assert.deepStrictEqual(
+					readFileSync(capture, "utf8").trim().split(/\r?\n/),
+					['["--version"]'],
+					"the skills installer must not run with a missing or outdated CLI",
+				);
+			} finally {
+				stub.cleanup();
+			}
+		});
+	}
 
 	test("failed-deploy recovery hints pin the default tenant over session state", async () => {
 		const stub = stubbedExecution();
@@ -2940,8 +2983,10 @@ describe("c8ctl setup", () => {
 			assert.deepStrictEqual(
 				ghCalls.map((args) => args.slice(0, 4)),
 				[
+					["--version"],
 					["skill", "list", "--agent", "claude-code"],
 					["skill", "install", "camunda/skills", "--all"],
+					["--version"],
 					["skill", "list", "--agent", "claude-code"],
 					["skill", "install", "camunda/skills"],
 					["skill", "update", "--all", "--dir"],
@@ -3231,6 +3276,56 @@ describe("c8ctl setup", () => {
 				/Watch it:\s+http:\/\/localhost:8080\/operate\/processes\/2251799813686751/,
 			);
 			assert.doesNotMatch(out, /Start a worker in your language/);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("interactive: can stop after preflight warnings without changing anything", async () => {
+		const stub = stubbedExecution();
+		stub.options.env.C8CTL_SETUP_STUB_GH_VERSION = "2.94.0";
+		try {
+			const result = await runInteractive(
+				[
+					{ waitFor: PROMPT_TEXT, keys: " \x1b[B \t\r" },
+					{ waitFor: ENVIRONMENT_PROMPT_TEXT, keys: "\r" },
+				],
+				{
+					nodeArgs: stub.options.nodeArgs,
+					env: stub.options.env,
+					cwd: stub.cwd,
+				},
+			);
+			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.match(out, /GitHub CLI 2\.94\.0/);
+			assert.match(out, /Cancelled — nothing was changed\./);
+			assert.doesNotMatch(out, /Start the local cluster/);
+			assert.ok(!existsSync(join(stub.cwd, "rocket-launch")));
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("interactive: can continue after preflight warnings", async () => {
+		const stub = stubbedExecution();
+		stub.options.env.C8CTL_SETUP_STUB_GH_VERSION = "2.94.0";
+		try {
+			const result = await runInteractive(
+				[
+					{ waitFor: PROMPT_TEXT, keys: " \x1b[B \t\r" },
+					{ waitFor: ENVIRONMENT_PROMPT_TEXT, keys: "y\r" },
+				],
+				{
+					nodeArgs: stub.options.nodeArgs,
+					env: stub.options.env,
+					cwd: stub.cwd,
+				},
+			);
+			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			stepLine(out, "Install AI assistant skills", "SKIPPED");
+			assert.match(out, /Reason: GitHub CLI 2\.94\.0 is installed/);
 		} finally {
 			stub.cleanup();
 		}

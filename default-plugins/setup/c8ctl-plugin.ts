@@ -97,6 +97,7 @@ import {
 	setupPlanPayload,
 	startStepSpinner,
 } from "./helpers.ts";
+import { checkSetupEnvironment, GITHUB_CLI_CHECK_ID } from "./preflight.ts";
 import { checkPrerequisites, MANUAL_SETUP_LINKS } from "./prerequisites.ts";
 import {
 	inspectSetupRemovalInventory,
@@ -131,6 +132,8 @@ interface SetupRun {
 	clusterStarted?: boolean;
 	/** Set when the deploy step started the blueprint's process instance. */
 	processInstanceKey?: ProcessInstanceKey;
+	/** Set when the preflight found GitHub CLI missing or too old. */
+	skillsSkipReason?: string;
 }
 
 /**
@@ -694,7 +697,17 @@ function stageLocalProfile(deployDataDir: string): void {
 	);
 }
 
-async function runSkillsInstall(ctx: PluginCtx): Promise<StepExecutorResult> {
+async function runSkillsInstall(
+	ctx: PluginCtx,
+	run: SetupRun,
+): Promise<StepExecutorResult> {
+	if (run.skillsSkipReason) {
+		return {
+			status: "skipped",
+			reason: run.skillsSkipReason,
+			nextSteps: ["c8ctl skills install"],
+		};
+	}
 	const harnesses = detectInstalledHarnesses();
 	if (harnesses.length === 0) {
 		return {
@@ -904,7 +917,7 @@ function skippedForSelection(
 async function executePlan(
 	ctx: PluginCtx,
 	selected: ReadonlySet<SetupComponentId>,
-	{ color }: { color: boolean },
+	{ color, skillsSkipReason }: { color: boolean; skillsSkipReason?: string },
 ): Promise<{ steps: readonly StepReport[]; run: SetupRun }> {
 	const { logger } = ctx;
 	const SETUP_PROGRESS_PLAIN_INTERVAL_MS = 10_000;
@@ -915,7 +928,7 @@ async function executePlan(
 		!ctx.yes &&
 		process.stdout.isTTY === true &&
 		process.env.TERM !== "dumb";
-	const run: SetupRun = {};
+	const run: SetupRun = { skillsSkipReason };
 	const completed = new Set<SetupStepId>();
 	const steps: StepReport[] = [];
 	let failures = 0;
@@ -1797,6 +1810,29 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 		return;
 	}
 
+	const issues = (
+		await checkSetupEnvironment({
+			selected,
+			cwd: process.cwd(),
+			dataDir: c8ctl.getUserDataDir(),
+		})
+	).filter((check) => check.status === "fail");
+	for (const issue of issues) {
+		logger.info(`  ✗ ${issue.title}: ${issue.detail}`, { essential: true });
+		if (issue.fix) logger.info(`    ${issue.fix}`, { essential: true });
+	}
+	if (issues.length > 0 && interactive) {
+		const confirmation = await ctx.prompt.confirm({
+			message: "Environment checks found issues. Continue anyway?",
+			defaultValue: false,
+		});
+		if (confirmation.cancelled || !confirmation.value) {
+			logger.info("Cancelled — nothing was changed.");
+			return;
+		}
+	}
+	const githubCli = issues.find((issue) => issue.id === GITHUB_CLI_CHECK_ID);
+
 	// No surprise browser windows: the docs MCP sign-in opens one when
 	// the assistant first connects, so say so before the first step runs.
 	// (The cluster start opens Operate the same way a plain "c8ctl
@@ -1808,7 +1844,10 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 		);
 	}
 
-	const { steps, run } = await executePlan(ctx, selected, { color });
+	const { steps, run } = await executePlan(ctx, selected, {
+		color,
+		skillsSkipReason: githubCli?.detail,
+	});
 	const completedCount = steps.filter(
 		(step) => step.outcome.status === "success",
 	).length;
@@ -1951,6 +1990,8 @@ The wizard offers to start a local cluster (downloading Camunda 8 Run on first r
 Each step announces its title and ends in [SUCCESS], [WARNING], [ERROR] or [SKIPPED]. Skipped steps include a reason and a command to complete them later; warnings are non-fatal and keep their actionable output visible. The final summary reports completed, skipped, warning and failed steps, and "What's next" includes skipped work. A failed step does not stop unrelated steps. The blueprint and the cluster MCP server need the local cluster — deselect the cluster and both options are disabled.
 
 A browser window opens when the local cluster reports healthy; the docs MCP server asks you to sign in in a browser on first use — announced up front.
+
+Before the first step, setup checks writable directories, download and GitHub hosts, and GitHub CLI 2.95.0 or later (for skills) for the selected components, and prints a fix for each problem. The wizard asks whether to continue; --yes continues. Without a suitable GitHub CLI only the skills step is skipped.
 
 A run without a selection (piped output, CI) installs nothing unless you pass --yes; --json prints the plan without executing. Setup always uses the Rocket Launch example.
 
