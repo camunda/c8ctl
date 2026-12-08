@@ -29,9 +29,9 @@ c8ctl hub         <resource> <verb> [positionals] [flags]
 
 - The resource is the noun the operation acts on, for example `process-instance` or `process-instances`. By convention, searches are on the plural (`process-instances search`) and operations on one item by key are on the singular (`process-instance get <key>`); check `--help` for the exact name.
 - Path parameters are positionals, in path order.
-- Query parameters are flags with the parameter's name, for example `--truncateValues`.
+- Query parameters are flags with the parameter's name, for example `--truncateValues`. A query parameter whose name collides with a c8ctl flag gets a `query-` prefix: `history-backups list --query-verbose true` sets the `verbose` query parameter, while `--verbose` turns on c8ctl's diagnostics.
 - `--body` takes the request body as a JSON object, or `@<file>` to read it from a file.
-- Multipart operations take files from repeatable flags: `--file` for `cluster-api` (`deployment create`, `document create`, `documents create`), and `--readme` and `--template` for `hub catalog-assets ingest`.
+- Multipart operations take files from flags: `--file` for `cluster-api` (repeatable for `deployment create` and `documents create`; `document create` takes exactly one `--file`), and repeatable `--readme` and `--template` for `hub catalog-assets ingest`.
 - `--dry-run` prints the request instead of sending it.
 
 ## Discover operations
