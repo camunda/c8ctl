@@ -81,6 +81,21 @@ describe("checkHostReachability", () => {
 		assert.match(result.fix ?? "", /NODE_USE_ENV_PROXY=1/);
 	});
 
+	test("redacts credentials and query strings from the URL", async () => {
+		const result = await checkHostReachability({
+			id: "host",
+			title: "Host",
+			url: "https://user:secret@mirror.test/path?token=abc",
+			fetch: failWith("ECONNREFUSED"),
+			env: {},
+		});
+		assert.doesNotMatch(result.detail, /secret|abc/);
+		assert.match(
+			result.detail,
+			/https:\/\/\*\*\*@mirror\.test\/path\?<redacted>/,
+		);
+	});
+
 	test("reports a timeout", async () => {
 		const timeout = new DOMException("timed out", "TimeoutError");
 		const result = await check(() => Promise.reject(timeout));

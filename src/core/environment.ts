@@ -92,6 +92,26 @@ export function checkWritableDirectory({
 }
 
 /** The `fetch` subset the reachability check uses. */
+/**
+ * A URL safe to print, redacted like the cluster plugin's download URLs:
+ * credentials become `***`, and a query string or fragment `?<redacted>`.
+ */
+export function displayUrl(url: string): string {
+	try {
+		const parsed = new URL(url);
+		if (parsed.username || parsed.password) {
+			parsed.username = "***";
+			parsed.password = "";
+		}
+		const query = parsed.search || parsed.hash ? "?<redacted>" : "";
+		parsed.search = "";
+		parsed.hash = "";
+		return `${parsed.toString()}${query}`;
+	} catch {
+		return "(invalid URL)";
+	}
+}
+
 export type HeadFetch = (
 	url: string,
 	init: { method: "HEAD"; redirect: "manual"; signal: AbortSignal },
@@ -119,7 +139,12 @@ export async function checkHostReachability({
 			redirect: "manual",
 			signal: AbortSignal.timeout(timeoutMs),
 		});
-		return { id, title, status: "pass", detail: `${url} is reachable.` };
+		return {
+			id,
+			title,
+			status: "pass",
+			detail: `${displayUrl(url)} is reachable.`,
+		};
 	} catch (error) {
 		const code = errorCode(error);
 		const timedOut = error instanceof Error && error.name === "TimeoutError";
@@ -130,7 +155,7 @@ export async function checkHostReachability({
 			id,
 			title,
 			status: "fail",
-			detail: `Cannot reach ${url} (${reason}).`,
+			detail: `Cannot reach ${displayUrl(url)} (${reason}).`,
 			fix: networkFix(env, code),
 		};
 	}
