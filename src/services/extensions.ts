@@ -794,6 +794,7 @@ export async function removeExtension(
 	input: { name: string },
 	ctx: C8ctlContext = {},
 ): Promise<{ name: string }> {
+	throwIfCancelled(ctx);
 	const root = extensionsRoot(ctx);
 	if (
 		!EXTENSION_NAME_PATTERN.test(input.name) ||
@@ -806,6 +807,8 @@ export async function removeExtension(
 		);
 	}
 	return withLock(root, input.name, async () => {
+		// Nothing is removed once the call was cancelled.
+		throwIfCancelled(ctx);
 		rmSync(join(root, input.name), { recursive: true, force: true });
 		return { name: input.name };
 	});
@@ -898,11 +901,15 @@ export function extensionOperationRequest(
 		);
 	}
 	const values = input.input;
+	// Spec-derived names may be `constructor` or `__proto__`: read own
+	// values only and collect into maps without a prototype.
+	const ownValue = (name: string): unknown =>
+		Object.hasOwn(values, name) ? values[name] : undefined;
 	const known = new Set<string>();
 	let path = op.path;
 	for (const name of pathParamNames(op.path)) {
 		known.add(name);
-		const value = values[name];
+		const value = ownValue(name);
 		if (value === undefined || value === null || value === "") {
 			throw invalid(`Missing path parameter ${name}`, name);
 		}
@@ -918,27 +925,27 @@ export function extensionOperationRequest(
 			);
 		}
 	}
-	const query: Record<string, string | string[]> = {};
+	const query: Record<string, string | string[]> = Object.create(null);
 	for (const q of op.queryParams) {
 		const value = Object.hasOwn(explicitQuery, q.name)
 			? explicitQuery[q.name]
 			: pathNames.has(q.name)
 				? undefined
-				: values[q.name];
+				: ownValue(q.name);
 		known.add(q.name);
 		if (value === undefined) continue;
 		query[q.name] = queryValue(value);
 	}
 	// A positional that is neither a path nor a query parameter is a body
 	// field (the bundler lets `x-cli.positional` name one).
-	const bodyPositionals: Record<string, unknown> = {};
+	const bodyPositionals: Record<string, unknown> = Object.create(null);
 	for (const name of Object.keys(values)) {
 		if (
 			!known.has(name) &&
 			op.hasRequestBody &&
 			op.cli?.positional.includes(name)
 		) {
-			bodyPositionals[name] = values[name];
+			bodyPositionals[name] = ownValue(name);
 			known.add(name);
 		}
 	}
@@ -961,7 +968,7 @@ export function extensionOperationRequest(
 				"body",
 			);
 		}
-		body = { ...body, ...bodyPositionals };
+		body = Object.assign(Object.create(null), body, bodyPositionals);
 	}
 	const auth = authConfig(profile, ctx);
 	return {

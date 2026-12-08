@@ -27,10 +27,12 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { C8ctlError } from "../../src/core/index.ts";
 import {
 	specOperations,
 	specServerUrl,
 } from "../../src/services/extension-spec.ts";
+import { removeExtension } from "../../src/services/extensions.ts";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
 
@@ -457,6 +459,32 @@ describe("extension lifecycle through the CLI", () => {
 		await ok("extension", "add", "billing", "--spec", FIXTURE, "--force");
 	});
 
+	test("a cancelled remove leaves the extension installed and untouched", async () => {
+		await ok("extension", "add", "billing", "--spec", FIXTURE);
+		const extDir = join(dataDir, "extensions", "billing");
+		const snapshot = () =>
+			readdirSync(extDir, { recursive: true, withFileTypes: true })
+				.filter((e) => e.isFile())
+				.map((e) => join(e.parentPath, e.name))
+				.sort()
+				.map((f) => `${f}:${readFileSync(f, "utf8")}`);
+		const before = snapshot();
+		const controller = new AbortController();
+		controller.abort();
+		await assert.rejects(
+			removeExtension(
+				{ name: "billing" },
+				{ dataDir, signal: controller.signal },
+			),
+			(error: unknown) =>
+				error instanceof C8ctlError && error.code === "cancelled",
+		);
+		assert.deepStrictEqual(snapshot(), before);
+		assert.ok(!existsSync(join(dataDir, "extensions", ".billing.lock")));
+		const list = await ok("extension", "list");
+		assert.match(list.stdout, /billing/);
+	});
+
 	test("help lists installed extensions", async () => {
 		await ok("extension", "add", "billing", "--spec", FIXTURE);
 		const help = await ok("help");
@@ -708,6 +736,118 @@ describe("extension lifecycle through the CLI", () => {
 		const zsh = await ok("completion", "zsh");
 		assert.match(zsh.stdout, /'constructor:Esac constructor'/);
 		await ok("completion", "fish");
+	});
+
+	test("parameter names like inherited properties are sent as given", async () => {
+		servedSpec = JSON.stringify({
+			openapi: "3.0.3",
+			info: { title: "t", version: "1" },
+			servers: [{ url: "/api" }],
+			paths: {
+				"/things/{constructor}": {
+					get: {
+						operationId: "getThing",
+						parameters: [
+							{
+								name: "constructor",
+								in: "path",
+								required: true,
+								schema: { type: "string" },
+							},
+							{ name: "toString", in: "query", schema: { type: "string" } },
+							{ name: "__proto__", in: "query", schema: { type: "string" } },
+							{
+								name: "hasOwnProperty",
+								in: "query",
+								required: true,
+								schema: { type: "string" },
+							},
+						],
+						responses: { "200": { description: "ok" } },
+					},
+				},
+				"/things": {
+					post: {
+						operationId: "createThing",
+						"x-cli": { positional: ["constructor"] },
+						requestBody: {
+							content: {
+								"application/json": {
+									schema: {
+										type: "object",
+										properties: {
+											constructor: { type: "string" },
+											__proto__: { type: "string" },
+										},
+									},
+								},
+								"application/xml": {
+									schema: {
+										type: "object",
+										properties: { valueOf: { type: "string" } },
+									},
+								},
+							},
+						},
+						responses: { "200": { description: "ok" } },
+					},
+				},
+			},
+		});
+		await ok(
+			"extension",
+			"add",
+			"proto",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+			"--base-url",
+			`http://127.0.0.1:${port}/api`,
+		);
+		// An inherited property is not a value: the required query flag is missing.
+		const missing = await run("proto", "thing", "get", "a");
+		assert.notStrictEqual(missing.status, 0);
+		assert.match(
+			`${missing.stdout}${missing.stderr}`,
+			/--hasOwnProperty is required/,
+		);
+		await ok("proto", "thing", "get", "a", "--hasOwnProperty", "h");
+		await ok(
+			"proto",
+			"thing",
+			"get",
+			"b",
+			"--hasOwnProperty",
+			"h",
+			"--toString",
+			"t",
+			"--query-__proto__",
+			"p",
+		);
+		const body = '{"__proto__":"x","valueOf":"v"}';
+		await ok("proto", "thing", "create", "c", "--body", body);
+		assert.deepStrictEqual(
+			requests.map((r) => [r.method, r.url, r.body]),
+			[
+				["GET", "/api/things/a?hasOwnProperty=h", ""],
+				["GET", "/api/things/b?toString=t&__proto__=p&hasOwnProperty=h", ""],
+				[
+					"POST",
+					"/api/things",
+					'{"__proto__":"x","valueOf":"v","constructor":"c"}',
+				],
+			],
+		);
+		const dry = await ok(
+			"proto",
+			"thing",
+			"create",
+			"c",
+			"--body",
+			body,
+			"--dry-run",
+		);
+		assert.match(dry.stdout, /"__proto__": "x"/);
+		assert.match(dry.stdout, /"constructor": "c"/);
 	});
 
 	test("a body-field positional is sent in the JSON body", async () => {

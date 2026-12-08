@@ -113,13 +113,13 @@ function fileParts(
 ): Record<string, unknown> {
 	const accepted = new Set(command.fileFields.map((f) => f.flag));
 	for (const flag of catalog.fileFlags().keys()) {
-		if (!accepted.has(flag) && fileList(values[flag]).length > 0) {
+		if (!accepted.has(flag) && fileList(own(values, flag)).length > 0) {
 			throw invalid(`'${name}' does not take --${flag}`, flag);
 		}
 	}
-	const parts: Record<string, unknown> = {};
+	const parts = nameMap();
 	for (const field of command.fileFields) {
-		const paths = fileList(values[field.flag]);
+		const paths = fileList(own(values, field.flag));
 		if (paths.length === 0) {
 			throw invalid(`--${field.flag} is required for '${name}'`, field.flag);
 		}
@@ -149,6 +149,20 @@ function previewBody(body: unknown): unknown {
 	return body;
 }
 
+/**
+ * The own value of `key` in `record`: a parameter named like an inherited
+ * property (`constructor`, `toString`, `__proto__`) is not read from the
+ * prototype.
+ */
+function own(record: Readonly<Record<string, unknown>>, key: string): unknown {
+	return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+/** A map keyed by spec-derived names: no prototype, so `__proto__` is a key. */
+function nameMap(): Record<string, unknown> {
+	return Object.create(null);
+}
+
 /** A command's input before flattening. */
 export interface ApiInputParts {
 	/** Positional parameters (path, or query bound to a positional), by name. */
@@ -175,7 +189,13 @@ export function apiInput(
 }
 
 function flatten(parts: ApiInputParts): Record<string, unknown> {
-	return { ...parts.body, ...parts.files, ...parts.query, ...parts.params };
+	return Object.assign(
+		nameMap(),
+		parts.body,
+		parts.files,
+		parts.query,
+		parts.params,
+	);
 }
 
 /** The input of a command: its parameters, body and files, apart. */
@@ -205,7 +225,7 @@ export function apiInputParts({
 	}
 	const accepted = new Set(command.queryFlags.map((q) => q.flag));
 	for (const flag of catalog.queryFlags().keys()) {
-		if (values[flag] !== undefined && !accepted.has(flag)) {
+		if (own(values, flag) !== undefined && !accepted.has(flag)) {
 			throw invalid(`'${name}' does not take --${flag}`, flag);
 		}
 	}
@@ -220,13 +240,13 @@ export function apiInputParts({
 		body = parseBody(values.body);
 	}
 	const files = fileParts(catalog, command, name, values);
-	const params: Record<string, unknown> = {};
+	const params = nameMap();
 	command.positionals.forEach((param, i) => {
 		params[param] = args[i];
 	});
-	const query: Record<string, unknown> = {};
+	const query = nameMap();
 	for (const q of command.queryFlags) {
-		const value = values[q.flag];
+		const value = own(values, q.flag);
 		if (typeof value === "boolean" || value === "") {
 			throw invalid(`--${q.flag} needs a value`, q.flag);
 		}

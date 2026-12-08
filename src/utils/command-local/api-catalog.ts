@@ -10,7 +10,10 @@
  * read the same metadata.
  */
 
-/** Global c8ctl flag names a query parameter must not shadow. */
+/**
+ * Flag names a query parameter must not take: global c8ctl flags it would
+ * shadow, and `__proto__`, which `node:util` `parseArgs` never returns.
+ */
 const RESERVED_FLAG_NAMES: ReadonlySet<string> = new Set([
 	"help",
 	"version",
@@ -23,6 +26,7 @@ const RESERVED_FLAG_NAMES: ReadonlySet<string> = new Set([
 	"yes",
 	"body",
 	"file",
+	"__proto__",
 ]);
 
 /** The fields of one spec metadata operation the catalogue reads. */

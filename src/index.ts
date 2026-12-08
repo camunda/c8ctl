@@ -378,7 +378,13 @@ async function main() {
 			args: stage1.rest,
 			options: analyzePluginFlags(extensionFlags(extension)).options,
 		});
-		const values: ParsedValues = { ...stage1.globals, ...extValues };
+		// Null-prototype, so a flag named like an inherited property
+		// (`toString`, `constructor`) is read only when given.
+		const values: ParsedValues = Object.assign(
+			Object.create(null),
+			stage1.globals,
+			extValues,
+		);
 		values.version = extValues.version;
 		// A value-less --body or query flag fails here, before any request.
 		validateFlags(values, extensionFlags(extension));
@@ -428,7 +434,11 @@ async function main() {
 			options: analyzePluginFlags(declaringPlugin.flags).options,
 		}).values;
 	}
-	const values: ParsedValues = { ...stage1.globals, ...postVerbValues };
+	const values: ParsedValues = Object.assign(
+		Object.create(null),
+		stage1.globals,
+		postVerbValues,
+	);
 	// `--version` before the verb was handled above; only the post-verb
 	// (string) meaning reaches handlers.
 	values.version = postVerbValues.version;

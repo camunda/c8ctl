@@ -460,7 +460,8 @@ export function deserializeFlags<F extends Record<string, FlagDef>>(
 	values: Record<string, unknown>,
 	flagDefs: F,
 ): InferFlags<F> {
-	const result: Record<string, unknown> = {};
+	// Null-prototype: a flag may be named `__proto__` or `constructor`.
+	const result: Record<string, unknown> = Object.create(null);
 
 	for (const [key, def] of Object.entries(flagDefs)) {
 		const raw = values[key];
