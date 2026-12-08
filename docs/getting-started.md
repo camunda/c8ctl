@@ -650,4 +650,5 @@ Debug output is written to stderr and does not interfere with normal command out
 
 - [Cluster inspection and process management](cluster-inspection.md) — list, search, and manage process instances, user tasks, incidents, and jobs.
 - [Development workflows](development-workflows.md) — deploy, run, watch, and configure profiles and MCP proxy.
+- [Generated API commands](cluster-api-and-hub.md) — call any Orchestration Cluster API or Camunda Hub API operation with `cluster-api` and `hub`.
 - [Extend `c8ctl` with plugins](plugins.md) — scaffold, install, and manage custom CLI plugins.

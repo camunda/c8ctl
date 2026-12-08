@@ -15,6 +15,7 @@ Find examples for each area here:
 | Global and tenant-scoped cluster variables | [Cluster variables](docs/cluster-variables.md) |
 | Deploy, run, watch, profiles, sessions, MCP proxy, opening web apps | [Development workflows](docs/development-workflows.md) |
 | Scaffold, install, and manage plugins | [Plugins](docs/plugins.md) |
+| Call any Orchestration Cluster API or Camunda Hub API operation | [Generated API commands](docs/cluster-api-and-hub.md) |
 | Every command, flag, resource, and alias | [Command reference](docs/command-reference.md) |
 
 When adding or changing a command, document it in the relevant page under [`docs/`](docs/)
