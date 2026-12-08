@@ -2,8 +2,6 @@
  * Process instance commands
  */
 
-import type { ProcessInstanceModificationInstruction } from "@camunda8/orchestration-cluster-api";
-import { ProcessDefinitionKey } from "@camunda8/orchestration-cluster-api";
 import { C8ctlError } from "../core/index.ts";
 import {
 	type CommandContext,
@@ -30,6 +28,8 @@ import {
 	modifyProcessInstanceRequest,
 	modifyProcessInstances,
 	modifyProcessInstancesRequest,
+	ProcessDefinitionKey,
+	type ProcessInstanceModificationInstruction,
 	resumeProcessInstance,
 	resumeProcessInstanceRequest,
 	suspendProcessInstance,

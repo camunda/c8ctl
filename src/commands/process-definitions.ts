@@ -4,12 +4,6 @@
  */
 
 import {
-	type ProcessDefinitionId,
-	type ProcessDefinitionKey,
-	type suspendProcessDefinitionsInput,
-	TenantId,
-} from "@camunda8/orchestration-cluster-api";
-import {
 	clusterInputOf,
 	defineCommand,
 	defineServiceCommand,
@@ -22,6 +16,10 @@ import {
 	getProcessDefinitionXmlRequest,
 	listProcessDefinitions,
 	listProcessDefinitionsRequest,
+	type ProcessDefinitionId,
+	type ProcessDefinitionKey,
+	type suspendProcessDefinitionsInput,
+	TenantId,
 } from "../services/index.ts";
 import { suspensionRows } from "../utils/index.ts";
 
