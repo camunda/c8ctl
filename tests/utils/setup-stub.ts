@@ -99,6 +99,10 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join, relative } from "node:path";
 import { PassThrough } from "node:stream";
+import {
+	type SetupProgressEvent,
+	serializeSetupProgressEvent,
+} from "../../default-plugins/shared/setup-progress.js";
 
 // ── Desktop Modeler looks installed ────────────────────────────────
 // macOS and Windows look the app up at fixed paths. The Linux lookup
@@ -311,6 +315,38 @@ const CLUSTER_CHILD_OUTPUT = {
 		"Cluster is ready!\n",
 };
 
+function clusterDownloadProgress(): string {
+	const label = "Camunda 8.10 for darwin";
+	const events: SetupProgressEvent[] = [
+		{
+			version: 1,
+			type: "download",
+			phase: "start",
+			label,
+			received: 0,
+			total: 0,
+		},
+		{
+			version: 1,
+			type: "download",
+			phase: "progress",
+			label,
+			received: 43_000_000,
+			total: 100_000_000,
+		},
+		{
+			version: 1,
+			type: "download",
+			phase: "end",
+			label,
+			received: 100_000_000,
+			total: 100_000_000,
+			success: true,
+		},
+	];
+	return events.map(serializeSetupProgressEvent).join("");
+}
+
 /** A plugin warning that a successful `cluster start` can still print. */
 const CLUSTER_CHILD_WARNING =
 	"⚠ Could not persist the durable cluster PID record (disk full); the cluster is still tracked via its markers and pidfiles.\n";
@@ -522,6 +558,16 @@ const realSpawn = childProcess.spawn;
 Object.defineProperty(childProcess, "spawn", {
 	value: (...args: unknown[]) => {
 		const [command, rest] = [args[0], args.slice(1)];
+		const spawnOptions = rest[1];
+		const childEnv =
+			typeof spawnOptions === "object" && spawnOptions !== null
+				? Reflect.get(spawnOptions, "env")
+				: undefined;
+		const progressEnabled =
+			process.env.C8CTL_SETUP_STUB_PROGRESS === "1" &&
+			typeof childEnv === "object" &&
+			childEnv !== null &&
+			Reflect.get(childEnv, "C8CTL_SETUP_PROGRESS") === "1";
 		const argv = [command, ...(Array.isArray(rest[0]) ? rest[0] : [])].map(
 			String,
 		);
@@ -631,7 +677,10 @@ Object.defineProperty(childProcess, "spawn", {
 				].join("");
 				return fakeChild(0, {
 					...CLUSTER_CHILD_OUTPUT,
-					stderr: clusterStderr,
+					stderr: [
+						...(progressEnabled ? [clusterDownloadProgress()] : []),
+						clusterStderr,
+					].join(""),
 				});
 			}
 			if (argv.includes("stop")) {

@@ -32,6 +32,7 @@ import {
 	safeRegularFileInside,
 	safeReleaseFileInside,
 } from "../../default-plugins/modeler/helpers.ts";
+import { parseSetupProgressLine } from "../../default-plugins/shared/setup-progress.js";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
 import { pollUntilValue } from "../utils/polling.ts";
 
@@ -42,6 +43,13 @@ const PROGRESS_COLUMNS = 60;
 const isMac = process.platform === "darwin";
 const isWindows = process.platform === "win32";
 const isLinux = process.platform === "linux";
+
+function setupProgressEvents(stderr: string) {
+	return stderr
+		.split(/\r?\n/)
+		.map(parseSetupProgressLine)
+		.filter((event) => event !== null);
+}
 
 const STALLED_RELEASE_INDEX = `
 		if (process.env.STALL_RELEASE_INDEX === "1") {
@@ -1451,9 +1459,16 @@ describe("CLI behavioural: modeler install", () => {
 			assert.deepStrictEqual(sandbox.toolCalls(), brewChecks);
 
 			sandbox.resetToolCalls();
-			const installed = await sandbox.install({ BREW_INSTALLED: "1" });
+			const installed = await sandbox.install({
+				BREW_INSTALLED: "1",
+				C8CTL_SETUP_PROGRESS: "1",
+			});
 			assert.strictEqual(installed.status, 0, installed.stderr);
 			assert.match(installed.stdout, /Installed Camunda Modeler with Homebrew/);
+			assert.deepStrictEqual(
+				setupProgressEvents(installed.stderr).map((event) => event.phase),
+				["start", "end"],
+			);
 			assert.deepStrictEqual(sandbox.toolCalls(), [
 				...brewChecks,
 				"brew install --cask camunda-modeler",
@@ -1672,6 +1687,31 @@ describe("CLI behavioural: modeler install", () => {
 		}
 	});
 
+	test("emits setup progress events for a quiet Modeler download", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		fakeReleaseTools(sandbox);
+		try {
+			const result = await sandbox.install(
+				{ C8CTL_SETUP_PROGRESS: "1" },
+				"--quiet",
+			);
+			assert.strictEqual(result.status, 0, result.stderr);
+			const events = setupProgressEvents(result.stderr);
+			assert.strictEqual(events[0]?.phase, "start");
+			assert.ok(
+				events.some(
+					(event) => event.type === "download" && event.phase === "progress",
+				),
+			);
+			const lastEvent = events.at(-1);
+			assert.ok(lastEvent?.phase === "end" && lastEvent.success);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
 	test("installs to ~/Applications when /Applications is not writable", {
 		skip: !isMac,
 	}, async () => {
@@ -1821,8 +1861,14 @@ describe("CLI behavioural: modeler install", () => {
 			assert.deepStrictEqual(sandbox.toolCalls(), wingetChecks);
 
 			sandbox.resetToolCalls();
-			const installed = await sandbox.install();
+			const installed = await sandbox.install({
+				C8CTL_SETUP_PROGRESS: "1",
+			});
 			assert.strictEqual(installed.status, 0, installed.stderr);
+			assert.deepStrictEqual(
+				setupProgressEvents(installed.stderr).map((event) => event.phase),
+				["start", "end"],
+			);
 			assert.ok(
 				installed.stdout.includes(
 					`Installed Camunda Modeler with winget to ${sandbox.installDir}`,

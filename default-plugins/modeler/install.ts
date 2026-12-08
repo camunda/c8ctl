@@ -23,6 +23,7 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isRecord, type Logger } from "../../src/core/index.ts";
+import { emitSetupProgress } from "../shared/setup-progress.js";
 import {
 	assertModelerArchiveName,
 	assertModelerLinuxReleaseName,
@@ -349,31 +350,55 @@ function runCommand(
 		quiet,
 		stdin = "inherit",
 		env,
+		activityLabel,
 	}: {
 		failureMessage: string;
 		quiet: boolean;
 		stdin?: "inherit" | "ignore";
 		env?: NodeJS.ProcessEnv;
+		activityLabel?: string;
 	},
 ): void {
-	const result = spawnSync(command, args, {
-		encoding: "utf8",
-		stdio: quiet
-			? [stdin, "pipe", "pipe"]
-			: [stdin, process.stderr.fd, process.stderr.fd],
-		env,
-	});
-	const diagnostics = quiet
-		? `${result.stdout ?? ""}${result.stderr ?? ""}`.trim()
-		: "";
-	const details = diagnostics ? `\n${diagnostics}` : "";
-	if (result.error) {
-		throw new Error(`${failureMessage}: ${result.error.message}${details}`);
+	if (activityLabel) {
+		emitSetupProgress({
+			version: 1,
+			type: "activity",
+			phase: "start",
+			label: activityLabel,
+		});
 	}
-	if (result.status !== 0) {
-		throw new Error(
-			`${failureMessage} (exit code ${formatExitCode(result.status)}).${details}`,
-		);
+	let succeeded = false;
+	try {
+		const result = spawnSync(command, args, {
+			encoding: "utf8",
+			stdio: quiet
+				? [stdin, "pipe", "pipe"]
+				: [stdin, process.stderr.fd, process.stderr.fd],
+			env,
+		});
+		const diagnostics = quiet
+			? `${result.stdout ?? ""}${result.stderr ?? ""}`.trim()
+			: "";
+		const details = diagnostics ? `\n${diagnostics}` : "";
+		if (result.error) {
+			throw new Error(`${failureMessage}: ${result.error.message}${details}`);
+		}
+		if (result.status !== 0) {
+			throw new Error(
+				`${failureMessage} (exit code ${formatExitCode(result.status)}).${details}`,
+			);
+		}
+		succeeded = true;
+	} finally {
+		if (activityLabel) {
+			emitSetupProgress({
+				version: 1,
+				type: "activity",
+				phase: "end",
+				label: activityLabel,
+				success: succeeded,
+			});
+		}
 	}
 }
 
@@ -562,12 +587,14 @@ async function downloadArchive({
 	destination,
 	logger,
 	quiet,
+	progressLabel,
 	signal: interruptionSignal,
 }: {
 	url: string;
 	destination: string;
 	logger: Logger;
 	quiet: boolean;
+	progressLabel: string;
 	signal: AbortSignal;
 }): Promise<void> {
 	// Only time out on stalls, so slow connections can still finish.
@@ -587,10 +614,13 @@ async function downloadArchive({
 		Boolean(process.stderr.isTTY) &&
 		process.env.TERM !== "dumb" &&
 		logger.mode === "text";
+	const setupProgressEnabled =
+		process.env.C8CTL_SETUP_PROGRESS === "1" && !live;
 	const startedAt = Date.now();
 	let received = 0;
 	let total = 0;
 	let renderedAt = 0;
+	let progressReportedAt = 0;
 	const render = (): void => {
 		const frame = renderDownloadProgress({
 			received,
@@ -603,7 +633,34 @@ async function downloadArchive({
 		renderedAt = Date.now();
 	};
 
+	const reportSetupProgress = (): void => {
+		if (!setupProgressEnabled || Date.now() - progressReportedAt < 100) {
+			return;
+		}
+		emitSetupProgress({
+			version: 1,
+			type: "download",
+			phase: "progress",
+			label: progressLabel,
+			received,
+			total,
+		});
+		progressReportedAt = Date.now();
+	};
+	let started = false;
+	let succeeded = false;
 	try {
+		if (setupProgressEnabled) {
+			emitSetupProgress({
+				version: 1,
+				type: "download",
+				phase: "start",
+				label: progressLabel,
+				received: 0,
+				total: 0,
+			});
+			started = true;
+		}
 		const response = await fetchResponse(
 			url,
 			"Could not download Camunda Modeler",
@@ -612,7 +669,11 @@ async function downloadArchive({
 		if (!response.body) {
 			throw manualDownloadError("The Modeler download returned no file");
 		}
-		total = Number(response.headers.get("content-length")) || 0;
+		const contentLength = Number(response.headers.get("content-length"));
+		total =
+			Number.isSafeInteger(contentLength) && contentLength > 0
+				? contentLength
+				: 0;
 
 		try {
 			await pipeline(
@@ -621,7 +682,9 @@ async function downloadArchive({
 					transform(chunk: Uint8Array, _encoding, callback) {
 						stallTimer.refresh();
 						received += chunk.byteLength;
-						if (live && Date.now() - renderedAt >= 100) render();
+						const now = Date.now();
+						if (live && now - renderedAt >= 100) render();
+						reportSetupProgress();
 						callback(null, chunk);
 					},
 				}),
@@ -639,12 +702,23 @@ async function downloadArchive({
 				process.stderr.write("\n");
 			}
 		}
+		if (!live && !quiet) {
+			logger.info(`Downloaded ${(received / 1_048_576).toFixed(1)} MB.`);
+		}
+		succeeded = true;
 	} finally {
 		clearTimeout(stallTimer);
-	}
-
-	if (!live && !quiet) {
-		logger.info(`Downloaded ${(received / 1_048_576).toFixed(1)} MB.`);
+		if (started) {
+			emitSetupProgress({
+				version: 1,
+				type: "download",
+				phase: "end",
+				label: progressLabel,
+				received,
+				total,
+				success: succeeded,
+			});
+		}
 	}
 }
 
@@ -678,6 +752,7 @@ async function downloadLatestRelease({
 		destination: archivePath,
 		logger,
 		quiet,
+		progressLabel: `Camunda Modeler ${version} for ${platform}`,
 		signal,
 	});
 	return { version, archivePath };
@@ -713,6 +788,7 @@ async function downloadReleaseVersion({
 		destination: archivePath,
 		logger,
 		quiet,
+		progressLabel: `Camunda Modeler ${version} for ${platform}`,
 		signal,
 	});
 	return { version, archivePath };
@@ -962,6 +1038,7 @@ async function installOnWindows({
 			{
 				failureMessage: "winget could not install Camunda Modeler",
 				quiet,
+				activityLabel: "Installing Camunda Modeler with winget",
 			},
 		);
 	} catch (error) {
@@ -1305,6 +1382,7 @@ export async function installDesktopModeler(
 		runCommand("brew", ["install", "--cask", "camunda-modeler"], {
 			failureMessage: "Homebrew could not install Camunda Modeler",
 			quiet: ctx.quiet,
+			activityLabel: "Installing Camunda Modeler with Homebrew",
 		});
 		// Homebrew does not register new apps with Launch Services.
 		const brewInstalledPath =

@@ -221,6 +221,39 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		);
 	});
 
+	test("emits setup download progress events around a successful transfer", async () => {
+		server = await startServer((_req, res) => serveFull(res));
+		const log = recordingLogger();
+		const events: unknown[] = [];
+		const previousProgressFlag = process.env.C8CTL_SETUP_PROGRESS;
+		process.env.C8CTL_SETUP_PROGRESS = "1";
+		try {
+			await plugin.downloadWithRetry({
+				url: server.url,
+				targetFile,
+				logger: log.logger,
+				progressLabel: "Camunda 8.10 for darwin",
+				onSetupProgress: (event: unknown) => events.push(event),
+				...fast,
+			});
+		} finally {
+			if (previousProgressFlag === undefined) {
+				delete process.env.C8CTL_SETUP_PROGRESS;
+			} else {
+				process.env.C8CTL_SETUP_PROGRESS = previousProgressFlag;
+			}
+		}
+
+		const phaseOf = (event: unknown): unknown =>
+			typeof event === "object" && event !== null
+				? Reflect.get(event, "phase")
+				: undefined;
+		assert.strictEqual(phaseOf(events[0]), "start");
+		assert.strictEqual(phaseOf(events.at(-1)), "end");
+		assert.strictEqual(Reflect.get(events.at(-1) ?? {}, "success"), true);
+		assert.ok(events.some((event) => phaseOf(event) === "progress"));
+	});
+
 	test("restarts from zero (truncating) when the server ignores Range and answers 200", async () => {
 		server = await startServer((_req, res, n) =>
 			n === 1 ? serveHalfThenDrop(res) : serveFull(res),

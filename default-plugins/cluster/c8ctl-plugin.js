@@ -33,6 +33,7 @@ import { join, dirname, basename, isAbsolute, relative, resolve } from 'node:pat
 import { finished } from 'node:stream/promises';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
+import { emitSetupProgress } from '../shared/setup-progress.js';
 
 // ---------------------------------------------------------------------------
 // Version aliases – dynamic discovery with package.json fallback
@@ -1041,6 +1042,8 @@ export async function downloadWithRetry({
   stallTimeoutMs = DOWNLOAD_STALL_TIMEOUT_MS,
   progressIntervalMs = PROGRESS_INTERVAL_MS,
   extraHints = [],
+  progressLabel,
+  onSetupProgress,
 }) {
   const vlog = verbose ? (message) => logger.info(`[verbose] ${message}`, { stream: 'stderr', essential: true }) : () => {};
   const invalid = invalidDownloadUrlReason(url);
@@ -1079,6 +1082,22 @@ export async function downloadWithRetry({
     );
   }
 
+  const reportSetupProgress = (event) => {
+    if (!progressLabel || process.env.C8CTL_SETUP_PROGRESS !== '1') return;
+    if (typeof onSetupProgress === 'function') onSetupProgress(event);
+    else emitSetupProgress(event);
+  };
+  if (progressLabel) {
+    reportSetupProgress({
+      version: 1,
+      type: 'download',
+      phase: 'start',
+      label: progressLabel,
+      received: 0,
+      total: 0,
+    });
+  }
+
   let lastError;
   let attempt = 0;
   while (attempt < totalAttempts) {
@@ -1087,13 +1106,33 @@ export async function downloadWithRetry({
     state.attemptBytes = 0;
     vlog(`Attempt ${attempt}/${totalAttempts} started`);
     try {
-      await downloadAttempt({ url, targetFile, state, stallTimeoutMs, progressIntervalMs, logger, vlog, startedAt });
+      await downloadAttempt({
+        url,
+        targetFile,
+        state,
+        stallTimeoutMs,
+        progressIntervalMs,
+        logger,
+        vlog,
+        startedAt,
+        progressLabel,
+        reportSetupProgress,
+      });
       const elapsed = Date.now() - startedAt;
       vlog(
         `Attempt ${attempt}/${totalAttempts} completed after ${formatDuration(elapsed)}: ` +
           `${formatMBPrecise(state.attemptBytes)} received (${formatThroughput(state.attemptBytes, elapsed)}), ` +
           `${formatMBPrecise(state.written)} total`,
       );
+      reportSetupProgress({
+        version: 1,
+        type: 'download',
+        phase: 'end',
+        label: progressLabel,
+        received: state.written,
+        total: state.total,
+        success: true,
+      });
       return { bytes: state.written, etag: state.etag };
     } catch (error) {
       lastError = error;
@@ -1139,6 +1178,16 @@ export async function downloadWithRetry({
     ? `The incomplete download could not be removed (${cleanupError.code ?? cleanupError.message}); delete it yourself: ${targetFile}`
     : undefined;
 
+  reportSetupProgress({
+    version: 1,
+    type: 'download',
+    phase: 'end',
+    label: progressLabel,
+    received: state.written,
+    total: state.total,
+    success: false,
+  });
+
   if (lastError?.status !== undefined && !isRetryableDownloadError(lastError)) {
     throw Object.assign(lastError, { keptFileNote });
   }
@@ -1175,7 +1224,18 @@ function invalidDownloadUrlReason(url) {
 }
 
 /** One HTTP request; updates `state` and throws a classified error on failure. */
-async function downloadAttempt({ url, targetFile, state, stallTimeoutMs, progressIntervalMs, logger, vlog, startedAt }) {
+async function downloadAttempt({
+  url,
+  targetFile,
+  state,
+  stallTimeoutMs,
+  progressIntervalMs,
+  logger,
+  vlog,
+  startedAt,
+  progressLabel,
+  reportSetupProgress,
+}) {
   const controller = new AbortController();
   let stallTimer;
   let stalled = false;
@@ -1310,7 +1370,14 @@ async function downloadAttempt({ url, targetFile, state, stallTimeoutMs, progres
       state.written += chunk.value.length;
       state.attemptBytes += chunk.value.length;
       state.maxBytesReceived = Math.max(state.maxBytesReceived, state.written);
-      reportDownloadProgress({ state, logger, startedAt, progressIntervalMs });
+      reportDownloadProgress({
+        state,
+        logger,
+        startedAt,
+        progressIntervalMs,
+        progressLabel,
+        reportSetupProgress,
+      });
     }
     fileStream.end();
     await finished(fileStream);
@@ -1337,7 +1404,14 @@ async function downloadAttempt({ url, targetFile, state, stallTimeoutMs, progres
   }
 }
 
-function reportDownloadProgress({ state, logger, startedAt, progressIntervalMs }) {
+function reportDownloadProgress({
+  state,
+  logger,
+  startedAt,
+  progressIntervalMs,
+  progressLabel,
+  reportSetupProgress,
+}) {
   const now = Date.now();
   const percentage = state.total > 0 ? Math.floor((state.written / state.total) * 100) : 0;
   const stepReached = state.total > 0 && percentage >= state.reportedPercent + PROGRESS_STEP_PERCENT;
@@ -1351,6 +1425,16 @@ function reportDownloadProgress({ state, logger, startedAt, progressIntervalMs }
     state.total > 0 && remaining > 0 && state.attemptBytes > 0 && elapsed > 0
       ? `, ETA ${formatEta((remaining * elapsed) / state.attemptBytes)}`
       : '';
+  if (progressLabel) {
+    reportSetupProgress({
+      version: 1,
+      type: 'download',
+      phase: 'progress',
+      label: progressLabel,
+      received: state.written,
+      total: state.total,
+    });
+  }
   logger.info(
     state.total > 0
       ? `//> ${percentage}% (${formatMBPrecise(state.written)} / ${formatMBPrecise(state.total)}) at ${rate}${eta}`
@@ -1427,6 +1511,7 @@ async function downloadC8Run(config) {
       targetFile,
       logger,
       verbose: config.verbose === true,
+      progressLabel: `Camunda ${version} for ${platformInfo.platform}`,
       retryDelayMs: msFromEnv('C8CTL_C8RUN_DOWNLOAD_RETRY_DELAY_MS', DOWNLOAD_RETRY_BASE_DELAY_MS),
       stallTimeoutMs: msFromEnv('C8CTL_C8RUN_DOWNLOAD_STALL_TIMEOUT_MS', DOWNLOAD_STALL_TIMEOUT_MS, {
         allowZero: false,
@@ -1957,8 +2042,18 @@ async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS) {
   const logger = getLogger();
   const startTime = Date.now();
   const healthUrl = 'http://localhost:9600/actuator/health';
+  const progressLabel = 'Waiting for Camunda 8 Run to become healthy';
+  const reportSetupProgress = process.env.C8CTL_SETUP_PROGRESS === '1';
 
   logger.info('Waiting for cluster to be ready...');
+  if (reportSetupProgress) {
+    emitSetupProgress({
+      version: 1,
+      type: 'activity',
+      phase: 'start',
+      label: progressLabel,
+    });
+  }
 
   while (Date.now() - startTime < maxWaitMs) {
     try {
@@ -1967,6 +2062,15 @@ async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS) {
         const data = await response.json();
         if (data.status === 'UP') {
           logger.info('Cluster is ready!');
+          if (reportSetupProgress) {
+            emitSetupProgress({
+              version: 1,
+              type: 'activity',
+              phase: 'end',
+              label: progressLabel,
+              success: true,
+            });
+          }
           return true;
         }
       }
@@ -1978,6 +2082,15 @@ async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS) {
   }
 
   logger.warn('Cluster did not become ready within timeout.');
+  if (reportSetupProgress) {
+    emitSetupProgress({
+      version: 1,
+      type: 'activity',
+      phase: 'end',
+      label: progressLabel,
+      success: false,
+    });
+  }
   return false;
 }
 

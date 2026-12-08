@@ -10,6 +10,8 @@
  * is the primary brand color.
  */
 
+import type { SetupProgressEvent } from "../shared/setup-progress.js";
+
 // ── Brand styling ──────────────────────────────────────────────────
 
 const ESC = "\x1b[";
@@ -35,6 +37,68 @@ export function bannerStyle({ color }: { color: boolean }): BannerStyle {
 	return color
 		? { brand: BRAND_BLUE, bold: BOLD, dim: DIM, reset: RESET }
 		: { brand: "", bold: "", dim: "", reset: "" };
+}
+
+function formatProgressSize(bytes: number): string {
+	if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
+	if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
+	if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`;
+	return `${bytes} B`;
+}
+
+function formatElapsed(ms: number): string {
+	const seconds = Math.floor(ms / 1_000);
+	if (seconds < 60) return `${seconds}s`;
+	const minutes = Math.floor(seconds / 60);
+	const remainingSeconds = seconds % 60;
+	return remainingSeconds === 0
+		? `${minutes}m`
+		: `${minutes}m ${remainingSeconds}s`;
+}
+
+function withElapsed(message: string, elapsedMs: number): string {
+	return elapsedMs > 0
+		? `${message} | ${formatElapsed(elapsedMs)} elapsed`
+		: message;
+}
+
+export function formatSetupProgressEvent(
+	event: SetupProgressEvent,
+	{ elapsedMs = 0 }: { elapsedMs?: number } = {},
+): string {
+	if (event.type === "activity") {
+		return event.phase === "start"
+			? withElapsed(`${event.label}...`, elapsedMs)
+			: withElapsed(
+					`${event.success ? "Finished" : "Could not finish"} ${event.label}`,
+					elapsedMs,
+				);
+	}
+
+	if (event.phase === "start") {
+		return withElapsed(`Downloading ${event.label}...`, elapsedMs);
+	}
+	if (event.phase === "end") {
+		return withElapsed(
+			event.success
+				? `Downloaded ${event.label} (${formatProgressSize(event.received)})`
+				: `Download failed for ${event.label} (${formatProgressSize(event.received)} received)`,
+			elapsedMs,
+		);
+	}
+
+	const progress =
+		event.total > 0
+			? `${Math.min(100, Math.floor((event.received / event.total) * 100))}% `
+			: "";
+	const amount =
+		event.total > 0
+			? `${formatProgressSize(event.received)} / ${formatProgressSize(event.total)}`
+			: `${formatProgressSize(event.received)} downloaded`;
+	return withElapsed(
+		`Downloading ${event.label}: ${progress}(${amount})`,
+		elapsedMs,
+	);
 }
 
 // ── What setup can install ─────────────────────────────────────────
