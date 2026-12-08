@@ -552,6 +552,14 @@ async function runClusterStart(
 ): Promise<StepExecutorResult> {
 	// A healthy cluster on the default ports is reused, whether or not
 	// c8ctl started it: a second start would collide on the same ports.
+	const status: unknown = await captureC8ctlJson([
+		"cluster",
+		"status",
+		"--json",
+	]).catch(() => undefined);
+	if (isRecord(status) && typeof status.recovery === "string") {
+		throw new Error(status.recovery);
+	}
 	if ((await checkLocalClusterHealth()).healthy) {
 		run.clusterStarted = true;
 		const version = run.inventory?.clusterVersion;
