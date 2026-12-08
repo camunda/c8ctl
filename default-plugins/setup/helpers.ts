@@ -188,7 +188,8 @@ export const SETUP_STEPS: readonly SetupStep[] = [
 	{
 		id: "prerequisites",
 		title: "Check prerequisites",
-		detail: "Node.js 22.20+ or 24.5+, supported OS, network access",
+		detail:
+			"Node.js, supported OS, required tools, writable paths, selected network hosts",
 		component: null,
 	},
 	{

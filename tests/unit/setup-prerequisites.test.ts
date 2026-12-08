@@ -7,14 +7,23 @@
  */
 
 import assert from "node:assert";
-import { readFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import type { SetupComponentId } from "../../default-plugins/setup/helpers.ts";
 import {
 	checkNetwork,
 	checkNodeVersion,
 	checkPlatform,
 	checkPrerequisites,
+	checkSetupEnvironment,
 	formatPrerequisiteFailures,
 	MANUAL_SETUP_LINKS,
 	type PrerequisiteFetch,
@@ -164,6 +173,16 @@ describe("checkNetwork()", () => {
 		assert.match(result.hint ?? "", /HTTPS_PROXY is set/);
 	});
 
+	test("a TLS certificate failure recommends the system CA certificate", async () => {
+		const { fetch } = stubFetch(async () => {
+			throw connectionError("SELF_SIGNED_CERT_IN_CHAIN");
+		});
+		const result = await checkNetwork({ fetch, env: {} });
+		assert.strictEqual(result.ok, false);
+		assert.match(result.hint ?? "", /NODE_EXTRA_CA_CERTS/);
+		assert.match(result.hint ?? "", /NODE_USE_ENV_PROXY=1/);
+	});
+
 	test("checks the C8CTL_C8RUN_DOWNLOAD_URL mirror when it is set", async () => {
 		const { fetch, calls } = stubFetch(async () => {
 			throw connectionError("ECONNREFUSED");
@@ -256,6 +275,199 @@ describe("checkPrerequisites()", () => {
 				["network", true],
 			],
 		);
+	});
+});
+
+describe("checkSetupEnvironment()", () => {
+	test("checks only hosts and paths needed by the selected components", async () => {
+		const root = mkdtempSync(join(tmpdir(), "c8ctl-setup-environment-"));
+		const home = join(root, "home");
+		mkdirSync(join(home, ".claude"), { recursive: true });
+		const env = {
+			HOME: home,
+			USERPROFILE: home,
+			PATH: "",
+			CLAUDE_CONFIG_DIR: join(home, ".claude"),
+			C8RUN_CACHE_DIR: join(root, "cache"),
+		};
+		const requestedHosts: string[] = [];
+		const checkedCommands: string[] = [];
+		const options = {
+			home,
+			cwd: root,
+			dataDir: join(root, "data"),
+			modelerDataDir: join(root, "modeler-data"),
+			env,
+			platform: process.platform,
+			arch: process.arch,
+			fetch: async (url: string) => {
+				requestedHosts.push(url);
+				return new Response(null, { status: 200 });
+			},
+			commandRunner: (command: string) => {
+				checkedCommands.push(command);
+				return {
+					status: 0,
+					stdout: "gh version 2.95.0 (2026-01-01)\n",
+					stderr: "",
+				};
+			},
+		};
+		try {
+			const cluster = await checkSetupEnvironment({
+				...options,
+				selected: new Set<SetupComponentId>(["cluster"]),
+			});
+			const clusterIds = cluster.map(({ id }) => id);
+			assert.ok(clusterIds.includes("c8run-host"));
+			assert.ok(clusterIds.includes("c8run-cache"));
+			assert.ok(!clusterIds.includes("github-host"));
+			assert.ok(!clusterIds.includes("github-cli"));
+			assert.deepEqual(checkedCommands, []);
+			assert.deepEqual(requestedHosts, [
+				"https://downloads.camunda.cloud/release/camunda/c8run/",
+			]);
+
+			requestedHosts.length = 0;
+			const skills = await checkSetupEnvironment({
+				...options,
+				selected: new Set<SetupComponentId>(["skills"]),
+			});
+			const skillsIds = skills.map(({ id }) => id);
+			assert.ok(skillsIds.includes("github-host"));
+			assert.ok(skillsIds.includes("github-cli"));
+			assert.ok(skillsIds.some((id) => id.startsWith("skills-dir-")));
+			assert.ok(!skillsIds.includes("c8run-host"));
+			assert.deepEqual(checkedCommands, ["gh"]);
+			assert.deepEqual(requestedHosts, ["https://api.github.com/"]);
+
+			requestedHosts.length = 0;
+			const blueprint = await checkSetupEnvironment({
+				...options,
+				selected: new Set<SetupComponentId>(["blueprint"]),
+			});
+			const blueprintIds = blueprint.map(({ id }) => id);
+			assert.ok(blueprintIds.includes("github-host"));
+			assert.ok(blueprintIds.includes("github-raw-host"));
+			assert.deepEqual(
+				requestedHosts.sort(),
+				[
+					"https://api.github.com/",
+					"https://raw.githubusercontent.com/",
+				].sort(),
+			);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("checks Windows Modeler readiness with winget", async () => {
+		const root = mkdtempSync(join(tmpdir(), "c8ctl-setup-windows-"));
+		const checkedCommands: string[] = [];
+		try {
+			const checks = await checkSetupEnvironment({
+				selected: new Set<SetupComponentId>(["modeler"]),
+				cwd: root,
+				dataDir: join(root, "data"),
+				modelerDataDir: join(root, "modeler-data"),
+				platform: "win32",
+				arch: "x64",
+				home: root,
+				env: {
+					USERPROFILE: root,
+					LOCALAPPDATA: root,
+					PATH: "",
+				},
+				fetch: async () => new Response(null, { status: 200 }),
+				commandRunner: (command, args) => {
+					checkedCommands.push(`${command} ${args.join(" ")}`);
+					return {
+						status: 0,
+						stdout: "v1.11.400\n",
+						stderr: "",
+					};
+				},
+			});
+			assert.deepEqual(checkedCommands, ["winget --version"]);
+			assert.equal(checks.find(({ id }) => id === "winget")?.status, "pass");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("reports each selected unwritable destination with its path and fix", async () => {
+		const root = mkdtempSync(join(tmpdir(), "c8ctl-setup-unwritable-"));
+		const cacheFile = join(root, "cache-file");
+		const blueprintFile = join(root, "blueprint-file");
+		const dataFile = join(root, "data-file");
+		const modelerFile = join(root, "modeler-file");
+		const configFile = join(root, "config-file");
+		for (const path of [
+			cacheFile,
+			blueprintFile,
+			dataFile,
+			modelerFile,
+			configFile,
+		]) {
+			writeFileSync(path, "");
+		}
+		try {
+			const checks = await checkSetupEnvironment({
+				selected: new Set<SetupComponentId>([
+					"cluster",
+					"modeler",
+					"blueprint",
+					"skills",
+					"cluster-mcp",
+				]),
+				cwd: blueprintFile,
+				dataDir: dataFile,
+				modelerDataDir: modelerFile,
+				home: root,
+				env: {
+					HOME: root,
+					USERPROFILE: root,
+					CLAUDE_CONFIG_DIR: configFile,
+					C8RUN_CACHE_DIR: cacheFile,
+					PATH: "",
+				},
+				fetch: async () => new Response(null, { status: 200 }),
+				commandRunner: (command) => ({
+					status: 0,
+					stdout:
+						command === "gh" ? "gh version 2.95.0 (2026-01-01)\n" : "4.0.0\n",
+					stderr: "",
+				}),
+			});
+			const failures = new Map(
+				checks
+					.filter(({ status }) => status !== "pass")
+					.map((check) => [check.id, check]),
+			);
+			for (const [id, path, fix] of [
+				["c8run-cache", cacheFile, /C8RUN_CACHE_DIR/],
+				["blueprint-directory", blueprintFile, /working directory/],
+				["c8ctl-data-dir", dataFile, /C8CTL_DATA_DIR/],
+				["modeler-data-dir", modelerFile, /C8CTL_MODELER_DIR/],
+				["mcp-config-claude-code", configFile, /configuration directory/],
+			] as const) {
+				const failure = failures.get(id);
+				assert.ok(failure, `expected ${id} to fail`);
+				assert.ok(failure.detail.includes(path), failure.detail);
+				assert.match(failure.fix ?? "", fix);
+			}
+			const skillsFailure = checks.find(
+				({ id, status }) => id.startsWith("skills-dir-") && status !== "pass",
+			);
+			assert.ok(skillsFailure, "expected the configured skills path to fail");
+			assert.ok(
+				skillsFailure.detail.includes(configFile),
+				skillsFailure.detail,
+			);
+			assert.match(skillsFailure.fix ?? "", /skills directory/);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 });
 

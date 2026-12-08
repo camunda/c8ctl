@@ -43,6 +43,8 @@ const SETUP_STUB = pathToFileURL(
 const BRAND_BLUE = "\x1b[38;2;79;57;246m";
 const PROMPT_TEXT = "What should we set up for you?";
 const BLUEPRINT_PROMPT_TEXT = "Which starter blueprint should we install?";
+const ENVIRONMENT_PROMPT_TEXT =
+	"Environment checks found issues. Continue anyway?";
 const SETUP_GUIDE_URL =
 	"https://docs.camunda.io/docs/apis-tools/c8ctl/getting-started/";
 
@@ -698,45 +700,68 @@ describe("c8ctl setup", () => {
 		}
 	});
 
-	test("a failed prerequisite exits 1, keeps eligible steps running, and skips the deploy finale", async () => {
+	test("a failed preflight check is shown and --yes continues setup", async () => {
 		const stub = stubbedExecution();
 		// Inside the stub sandbox, so its cleanup removes the file.
 		const capture = join(stub.cwd, "capture.json");
 		stub.options.env.C8CTL_SETUP_STUB_CAPTURE = capture;
-		// A download URL that cannot work fails the network prerequisite
-		// before any fetch — deterministic and offline.
+		// A download URL that cannot work fails before any fetch.
 		stub.options.env.C8CTL_C8RUN_DOWNLOAD_URL = "file:///nope";
 		try {
 			const result = await c8WithOptions(stub.options, "setup", "--yes");
-			assert.strictEqual(result.status, 1, result.stderr + result.stdout);
+			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
 			const out = stripVTControlCharacters(result.stdout + result.stderr);
-			stepLine(out, "Check prerequisites", "ERROR");
-			// The failed check's own diagnostics surface with the step.
-			assert.match(out, /✗ Network access: Cannot use file:\/\/\/nope/);
+			stepLine(out, "Check prerequisites", "SUCCESS");
+			assert.match(
+				out,
+				/✗ Camunda 8 Run downloads: Cannot use file:\/\/\/nope/,
+			);
 			assert.match(out, /unsupported protocol file:/);
 			assert.match(
 				out,
 				/C8CTL_C8RUN_DOWNLOAD_URL points the download at a mirror/,
 			);
-			assert.match(out, /To set up Camunda by hand instead:/);
-			// Steps without a dependency on the prerequisite check still run.
+			assert.match(out, /Continuing despite environment warnings \(--yes\)/);
 			stepLine(out, "Start the local cluster", "SUCCESS");
 			stepLine(out, "Create the blueprint project", "SUCCESS");
 			stepLine(out, "Install AI assistant skills", "SUCCESS");
 			stepLine(out, "Configure the cluster MCP server", "SUCCESS");
-			// The finale requires a clean run: no first process on a broken
-			// setup.
-			stepLine(out, "Deploy and start the process", "SKIPPED");
-			assert.match(out, /needs: all previous steps to succeed/);
-			assert.match(out, /Setup finished with 1 failed step/);
-			assert.ok(
-				!existsSync(capture),
-				"no process instance may be started after a failed prerequisite",
-			);
+			stepLine(out, "Deploy and start the process", "SUCCESS");
+			assert.match(out, /Setup finished\./);
+			assert.ok(existsSync(capture), "setup should continue after --yes");
 		} finally {
 			stub.cleanup();
 		}
 	});
+
+	for (const [label, env, expectedVersion] of [
+		["missing", { C8CTL_SETUP_STUB_GH_MISSING: "1" }, /not found/],
+		["outdated", { C8CTL_SETUP_STUB_GH_VERSION: "2.94.0" }, /2\.94\.0/],
+	] as const) {
+		test(`skips skills when the GitHub CLI is ${label}`, async () => {
+			const stub = stubbedExecution();
+			const capture = join(stub.cwd, "gh-commands.jsonl");
+			Object.assign(stub.options.env, env);
+			stub.options.env.C8CTL_SETUP_STUB_GH_CAPTURE = capture;
+			try {
+				const result = await c8WithOptions(stub.options, "setup", "--yes");
+				assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+				const out = stripVTControlCharacters(result.stdout + result.stderr);
+				stepLine(out, "Install AI assistant skills", "SKIPPED");
+				assert.match(out, expectedVersion);
+				assert.match(out, /GitHub CLI 2\.95\.0 or later/);
+				assert.match(out, /c8ctl skills install/);
+				assert.match(out, /Setup finished with 1 skipped step/);
+				assert.deepStrictEqual(
+					readFileSync(capture, "utf8").trim().split(/\r?\n/),
+					['["--version"]'],
+					"the skills installer must not run with a missing or outdated CLI",
+				);
+			} finally {
+				stub.cleanup();
+			}
+		});
+	}
 
 	test("failed-deploy recovery hints pin the default tenant over session state", async () => {
 		const stub = stubbedExecution();
@@ -2651,8 +2676,10 @@ describe("c8ctl setup", () => {
 			assert.deepStrictEqual(
 				ghCalls.map((args) => args.slice(0, 4)),
 				[
+					["--version"],
 					["skill", "list", "--agent", "claude-code"],
 					["skill", "install", "camunda/skills", "--all"],
+					["--version"],
 					["skill", "list", "--agent", "claude-code"],
 					["skill", "install", "camunda/skills"],
 					["skill", "update", "--all", "--dir"],
@@ -2900,6 +2927,58 @@ describe("c8ctl setup", () => {
 				/Watch it:\s+http:\/\/localhost:8080\/operate\/processes\/2251799813686751/,
 			);
 			assert.doesNotMatch(out, /Start a worker in your language/);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("interactive: can stop after preflight warnings without changing anything", async () => {
+		const stub = stubbedExecution();
+		stub.options.env.C8CTL_SETUP_STUB_GH_VERSION = "2.94.0";
+		try {
+			const result = await runInteractive(
+				[
+					{ waitFor: PROMPT_TEXT, keys: " \x1b[B \t\r" },
+					{ waitFor: ENVIRONMENT_PROMPT_TEXT, keys: "\r" },
+				],
+				{
+					nodeArgs: stub.options.nodeArgs,
+					env: stub.options.env,
+					cwd: stub.cwd,
+				},
+			);
+			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.match(out, /GitHub CLI 2\.94\.0/);
+			assert.match(out, /Cancelled — nothing was changed\./);
+			assert.doesNotMatch(out, /Start the local cluster/);
+			assert.ok(!existsSync(join(stub.cwd, "rocket-launch")));
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("interactive: can continue after preflight warnings", async () => {
+		const stub = stubbedExecution();
+		stub.options.env.C8CTL_SETUP_STUB_GH_VERSION = "2.94.0";
+		try {
+			const result = await runInteractive(
+				[
+					{ waitFor: PROMPT_TEXT, keys: " \x1b[B \t\r" },
+					{ waitFor: ENVIRONMENT_PROMPT_TEXT, keys: "y\r" },
+				],
+				{
+					nodeArgs: stub.options.nodeArgs,
+					env: stub.options.env,
+					cwd: stub.cwd,
+				},
+			);
+			assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			stepLine(out, "Install AI assistant skills", "SKIPPED");
+			assert.match(out, /Continuing despite environment warnings/);
+			assert.match(out, /Setup finished with 1 skipped step/);
+			assert.doesNotMatch(out, /Start the local cluster/);
 		} finally {
 			stub.cleanup();
 		}

@@ -52,6 +52,10 @@ c8ctl setup --yes    # set up the defaults, without prompting
 
 Each step announces its title and ends in `[SUCCESS]`, `[ERROR]`, or `[SKIPPED]`; a failed step does not stop the rest. The blueprint project and the cluster MCP connection need the local cluster — deselect the cluster and both options are disabled. A browser window opens when the local cluster reports healthy; the docs MCP connection asks you to sign in in a browser on first use.
 
+Before installing, setup checks the Node.js version, supported platform, required tools, writable directories, and network access for the selected components. If a check fails, the interactive wizard lets you stop or continue; `--yes` reports the issue and continues. If GitHub CLI is missing or older than 2.95.0, setup skips only the AI skills step and prints how to install or update it before running `c8ctl skills install`.
+
+On Windows, the Modeler preflight also checks that `winget` is available and that `%LOCALAPPDATA%\Programs` is writable.
+
 A run without a selection (piped output, CI) installs nothing unless you pass `--yes`. Setup always uses the Rocket Launch example; it does not ask you to choose a blueprint. `--json` prints the plan without executing it, and `--dry-run` previews it. A re-run reuses finished work where possible; the deploy, process start, and skills install repeat by design. The exit code is `0` when every selected setup step succeeded (or nothing was installed for lack of a go-ahead) and `1` when arguments fail validation or a step failed — other eligible steps still ran, while their dependents were skipped. Ctrl+C ends the wizard by signal (`130` on POSIX shells).
 
 Use `--modeler` / `--no-modeler` to force or skip the Desktop Modeler step regardless of the selection, and `--docs-mcp` to include the docs MCP connection (off unless selected or flagged).

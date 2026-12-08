@@ -92,7 +92,10 @@ import {
 	setupPlanPayload,
 	startStepSpinner,
 } from "./helpers.ts";
-import { checkPrerequisites, MANUAL_SETUP_LINKS } from "./prerequisites.ts";
+import {
+	checkSetupEnvironment,
+	REQUIRED_GITHUB_CLI_VERSION,
+} from "./prerequisites.ts";
 import {
 	inspectSetupRemovalInventory,
 	type SetupModelerRemoval,
@@ -126,6 +129,9 @@ interface SetupRun {
 	clusterStarted?: boolean;
 	/** Set when the deploy step started the blueprint's process instance. */
 	processInstanceKey?: ProcessInstanceKey;
+	/** Additional follow-up actions from skipped setup steps. */
+	nextSteps: string[];
+	readonly skillsSkipReason?: string;
 }
 
 /**
@@ -156,29 +162,24 @@ function effectiveBlueprint(
 
 // ── Step executors ─────────────────────────────────────────────────
 
-type StepExecutor = (ctx: PluginCtx, run: SetupRun) => Promise<void> | void;
+type StepOutcome =
+	| { readonly status: "success" }
+	| {
+			readonly status: "skipped";
+			readonly reason: string;
+			readonly nextSteps: readonly string[];
+	  };
 
-async function runPrerequisites(ctx: PluginCtx): Promise<void> {
-	const results = await checkPrerequisites();
-	for (const result of results) {
-		ctx.logger.info(
-			`  ${result.ok ? "✓" : "✗"} ${result.title}: ${result.detail}`,
-		);
-	}
-	const failed = results.filter((result) => !result.ok);
-	if (failed.length > 0) {
-		throw new Error(
-			[
-				...failed.map(
-					(result) =>
-						`${result.title}: ${result.detail}${result.hint ? ` ${result.hint}` : ""}`,
-				),
-				"To set up Camunda by hand instead:",
-				...MANUAL_SETUP_LINKS.map((link) => `${link.label}: ${link.url}`),
-			].join("\n"),
-		);
-	}
+interface StepExecutorOptions {
+	readonly skillsSkipReason?: string;
 }
+
+type StepExecutor = (
+	ctx: PluginCtx,
+	run: SetupRun,
+) => Promise<StepOutcome> | StepOutcome;
+
+const runPrerequisites: StepExecutor = () => ({ status: "success" });
 
 /**
  * The CLI's own entry point, for self-invoking c8ctl commands. The plugin
@@ -458,14 +459,17 @@ async function detectClusterRunning(): Promise<RunningClusterProbe> {
 	return probe;
 }
 
-async function runClusterStart(ctx: PluginCtx, run: SetupRun): Promise<void> {
+async function runClusterStart(
+	ctx: PluginCtx,
+	run: SetupRun,
+): Promise<StepOutcome> {
 	await spawnClusterStart(ctx);
 	const deadline = Date.now() + CLUSTER_HEALTH_TIMEOUT_MS;
 	for (;;) {
 		const health = await checkLocalClusterHealth();
 		if (health.healthy) {
 			run.clusterStarted = true;
-			return;
+			return { status: "success" };
 		}
 		if (Date.now() >= deadline) {
 			throw new Error(
@@ -479,7 +483,7 @@ async function runClusterStart(ctx: PluginCtx, run: SetupRun): Promise<void> {
 	}
 }
 
-async function runModelerInstall(ctx: PluginCtx): Promise<void> {
+async function runModelerInstall(ctx: PluginCtx): Promise<StepOutcome> {
 	// The modeler plugin owns the installation; setup runs it as a child
 	// process. Always quiet: the installer's progress chatter is noise next
 	// to the step report — the step's status line is the signal. Failures
@@ -488,12 +492,13 @@ async function runModelerInstall(ctx: PluginCtx): Promise<void> {
 	await spawnC8ctl(ctx, ["modeler", "install", "--quiet"], {
 		promoteStderrLine: (line) => line.includes("c8ctl modeler update"),
 	});
+	return { status: "success" };
 }
 
 async function runBlueprintScaffold(
 	ctx: PluginCtx,
 	run: SetupRun,
-): Promise<void> {
+): Promise<StepOutcome> {
 	const scaffolded = await scaffoldSetupBlueprint({
 		id: SETUP_BLUEPRINT.id,
 		// The completion line is the step's takeaway — fresh or reused —
@@ -504,12 +509,13 @@ async function runBlueprintScaffold(
 			}),
 	});
 	run.blueprintDir = scaffolded.directory;
+	return { status: "success" };
 }
 
 async function runBlueprintDeploy(
 	ctx: PluginCtx,
 	run: SetupRun,
-): Promise<void> {
+): Promise<StepOutcome> {
 	const { logger } = ctx;
 	const directory = run.blueprintDir;
 	if (!directory) {
@@ -582,6 +588,7 @@ async function runBlueprintDeploy(
 		});
 	logger.info(`Process instance created: ${created.processInstanceKey}`);
 	run.processInstanceKey = created.processInstanceKey;
+	return { status: "success" };
 }
 
 /**
@@ -618,14 +625,27 @@ function stageLocalProfile(deployDataDir: string): void {
 const NO_HARNESS_HINT =
 	"Install Claude Code, GitHub Copilot CLI or Cursor, then re-run c8ctl setup.";
 
-async function runSkillsInstall(ctx: PluginCtx): Promise<void> {
+async function runSkillsInstall(
+	ctx: PluginCtx,
+	run: SetupRun,
+): Promise<StepOutcome> {
+	if (run.skillsSkipReason) {
+		return {
+			status: "skipped",
+			reason: run.skillsSkipReason,
+			nextSteps: [
+				`Install or update GitHub CLI to version ${REQUIRED_GITHUB_CLI_VERSION} or newer: https://cli.github.com/, then run "c8ctl skills install".`,
+			],
+		};
+	}
+
 	const harnesses = detectInstalledHarnesses();
 	if (harnesses.length === 0) {
 		ctx.logger.info(
 			`No supported AI coding harness detected — nothing to install into. ${NO_HARNESS_HINT}`,
 			{ essential: true },
 		);
-		return;
+		return { status: "success" };
 	}
 	for (const harness of harnesses) {
 		ctx.logger.info(
@@ -638,6 +658,7 @@ async function runSkillsInstall(ctx: PluginCtx): Promise<void> {
 			promoteStderrLine: (line) => line.includes("that another tool installed"),
 		});
 	}
+	return { status: "success" };
 }
 
 /**
@@ -657,7 +678,7 @@ function runMcpInstall(docs: boolean): StepExecutor {
 				`No supported AI coding harness detected — nothing to configure. ${NO_HARNESS_HINT}`,
 				{ essential: true },
 			);
-			return;
+			return { status: "success" };
 		}
 		await spawnC8ctl(
 			ctx,
@@ -676,6 +697,7 @@ function runMcpInstall(docs: boolean): StepExecutor {
 				},
 			);
 		}
+		return { status: "success" };
 	};
 }
 
@@ -766,11 +788,18 @@ async function executePlan(
 	ctx: PluginCtx,
 	selected: ReadonlySet<SetupComponentId>,
 	{ color }: { color: boolean },
-): Promise<{ failures: number; run: SetupRun }> {
+	options: StepExecutorOptions,
+): Promise<{ failures: number; skipped: number; run: SetupRun }> {
 	const { logger } = ctx;
-	const run: SetupRun = {};
+	const run: SetupRun = {
+		nextSteps: [],
+		...(options.skillsSkipReason
+			? { skillsSkipReason: options.skillsSkipReason }
+			: {}),
+	};
 	const succeeded = new Set<SetupStepId>();
 	let failures = 0;
+	let skipped = 0;
 	const width = Math.max(...SETUP_STEPS.map((step) => step.title.length));
 
 	for (const step of SETUP_STEPS) {
@@ -845,7 +874,7 @@ async function executePlan(
 			emit();
 			if (reopen && resume && stepActive) openTitle();
 		};
-		const reportStatus = (status: "success" | "error") => {
+		const reportStatus = (status: "success" | "error" | "skipped") => {
 			stepActive = false;
 			if (titleOpen) {
 				spinner?.stop();
@@ -865,10 +894,23 @@ async function executePlan(
 
 		const buffered: BufferedLine[] = [];
 		try {
-			await STEP_EXECUTORS[step.id](
+			const outcome = await STEP_EXECUTORS[step.id](
 				withBufferedOutput(ctx, buffered, aroundPassthrough),
 				run,
 			);
+			if (outcome.status === "skipped") {
+				skipped += 1;
+				reportStatus("skipped");
+				for (const line of buffered) {
+					logger.info(`    ${line.message}`, {
+						stream: line.stream,
+						essential: true,
+					});
+				}
+				logger.info(`    ${outcome.reason}`, { essential: true });
+				run.nextSteps.push(...outcome.nextSteps);
+				continue;
+			}
 			succeeded.add(step.id);
 			reportStatus("success");
 			// A child's stderr carries actionable warnings (a failed Start Menu
@@ -911,7 +953,7 @@ async function executePlan(
 			}
 		}
 	}
-	return { failures, run };
+	return { failures, skipped, run };
 }
 
 /**
@@ -1471,6 +1513,51 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 		return;
 	}
 
+	const environmentChecks = await checkSetupEnvironment({
+		selected,
+		cwd: process.cwd(),
+		dataDir: c8ctl.getUserDataDir(),
+		modelerDataDir: c8ctl.getModelerDataDir(),
+		env: process.env,
+	});
+	const environmentIssues = environmentChecks.filter(
+		(check) => check.status !== "pass",
+	);
+	for (const check of environmentIssues) {
+		const marker = check.status === "warn" ? "⚠" : "✗";
+		logger.info(`  ${marker} ${check.title}: ${check.detail}`, {
+			essential: true,
+		});
+		if (check.fix) logger.info(`    ${check.fix}`, { essential: true });
+	}
+
+	if (environmentIssues.length > 0) {
+		if (interactive) {
+			const confirmation = await ctx.prompt.confirm({
+				message: "Environment checks found issues. Continue anyway?",
+				defaultValue: false,
+			});
+			if (confirmation.cancelled || !confirmation.value) {
+				logger.info("Cancelled — nothing was changed.", { essential: true });
+				return;
+			}
+			logger.info("Continuing despite environment warnings.", {
+				essential: true,
+			});
+		} else if (ctx.yes) {
+			logger.info("Continuing despite environment warnings (--yes).", {
+				essential: true,
+			});
+		}
+	}
+
+	const githubCliIssue = environmentIssues.find(
+		(check) => check.id === "github-cli",
+	);
+	const skillsSkipReason = githubCliIssue
+		? `Skipped because ${githubCliIssue.detail} Skills need GitHub CLI ${REQUIRED_GITHUB_CLI_VERSION} or later.`
+		: undefined;
+
 	// No surprise browser windows: the docs MCP sign-in opens one when
 	// the assistant first connects, so say so before the first step runs.
 	// (The cluster start opens Operate the same way a plain "c8ctl
@@ -1482,7 +1569,12 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 		);
 	}
 
-	const { failures, run } = await executePlan(ctx, selected, { color });
+	const { failures, skipped, run } = await executePlan(
+		ctx,
+		selected,
+		{ color },
+		{ skillsSkipReason },
+	);
 
 	// The takeaway of the whole run, boxed so it stands apart from the
 	// step report above it. A blueprint owns its actionable lines (what
@@ -1516,6 +1608,7 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 	if (run.clusterStarted) {
 		nextSteps.push("Operate: http://localhost:8080/operate (demo/demo)");
 	}
+	nextSteps.push(...run.nextSteps);
 	if (nextSteps.length > 0) {
 		logger.info(
 			`\n${renderNextSteps(nextSteps, { color, maxWidth: process.stdout.columns || undefined })}`,
@@ -1525,10 +1618,17 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 
 	if (failures > 0) {
 		logger.info(
-			`Setup finished with ${failures} failed step(s). Fix the cause and re-run c8ctl setup — finished work is picked up, not repeated.`,
+			`Setup finished with ${failures} failed step(s)${skipped > 0 ? ` and ${skipped} skipped step(s)` : ""}. Fix the cause and re-run c8ctl setup — finished work is picked up, not repeated.`,
 			{ essential: true },
 		);
 		process.exitCode = 1;
+		return;
+	}
+
+	if (skipped > 0) {
+		logger.info(`Setup finished with ${skipped} skipped step(s).`, {
+			essential: true,
+		});
 		return;
 	}
 
@@ -1576,6 +1676,8 @@ The wizard offers to start a local cluster (downloading Camunda 8 Run on first r
 Each step announces its title and ends in [SUCCESS], [ERROR] or [SKIPPED]; a step's own output is shown only when it fails, and a failed step does not stop the rest. The blueprint and the cluster MCP server need the local cluster — deselect the cluster and both options are disabled.
 
 A browser window opens when the local cluster reports healthy; the docs MCP server asks you to sign in in a browser on first use — announced up front.
+
+Before installing, setup checks the Node.js version, supported platform, required tools, writable directories and network access for the selected components. If a check fails, the interactive wizard lets you stop or continue; --yes reports the issue and continues. AI assistant skills require GitHub CLI 2.95.0 or later and are skipped if it is missing or outdated.
 
 A run without a selection (piped output, CI) installs nothing unless you pass --yes; --json prints the plan without executing. Setup always uses the Rocket Launch example.
 

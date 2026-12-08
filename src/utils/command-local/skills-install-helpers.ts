@@ -383,7 +383,7 @@ function isWithinPath(root: string, candidate: string): boolean {
 	);
 }
 
-function harnessSkillDirectories({
+export function skillInstallDirectories({
 	harness,
 	env,
 	home,
@@ -411,7 +411,7 @@ function harnessSkillDirectories({
 	if (userDir) {
 		directories.push(joinForPlatform(platform, home, userDir));
 	}
-	return directories.map((directory) => resolve(directory));
+	return [...new Set(directories.map((directory) => resolve(directory)))];
 }
 
 interface SkillRemovalOptions {
@@ -433,7 +433,7 @@ export function hasCamundaUserSkillsDirectory(
 		(platform === "win32"
 			? env.USERPROFILE || env.HOME || homedir()
 			: env.HOME || homedir());
-	return harnessSkillDirectories({
+	return skillInstallDirectories({
 		harness,
 		env,
 		home: userHome,
@@ -467,7 +467,7 @@ function skillRemovalLocation(
 		);
 	}
 
-	const roots = harnessSkillDirectories({
+	const roots = skillInstallDirectories({
 		harness: skill.harness,
 		env,
 		home: userHome,
