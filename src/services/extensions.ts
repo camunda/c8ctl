@@ -46,6 +46,7 @@ import {
 } from "../core/index.ts";
 import type { ApiSpecOperation } from "../utils/index.ts";
 import {
+	cliWordsAreSafe,
 	parseSpecDocument,
 	specOperations,
 	specServerUrl,
@@ -228,14 +229,43 @@ function isOperation(value: unknown): value is ApiSpecOperation {
 	);
 }
 
-function readInstalled(root: string, name: string): InstalledExtension {
+/**
+ * An operation whose spec-derived words are unsafe in a shell completion
+ * script gets no command, even from a cache written by an older c8ctl.
+ */
+function withSafeCli(op: ApiSpecOperation): ApiSpecOperation {
+	return op.cli && !cliWordsAreSafe(op.cli, op.queryParams)
+		? { ...op, cli: null }
+		: op;
+}
+
+function readSnapshot(root: string, name: string): InstalledExtension {
 	const gen = generationDir(root, name);
 	const manifest = parseManifest(readJson(join(gen, "extension.json")), name);
 	const ops = readJson(join(gen, "operations.json"));
 	if (!Array.isArray(ops) || !ops.every(isOperation)) {
 		throw new Error("operations.json is malformed");
 	}
-	return { manifest, operations: ops };
+	return { manifest, operations: ops.map(withSafeCli) };
+}
+
+function isMissingFile(error: unknown): boolean {
+	return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+/**
+ * Read the current generation. Readers take no lock, so a concurrent
+ * `update` may switch `current` and delete the generation just resolved:
+ * then the whole snapshot is read again from the new `current`.
+ */
+function readInstalled(root: string, name: string): InstalledExtension {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return readSnapshot(root, name);
+		} catch (error) {
+			if (attempt >= 5 || !isMissingFile(error)) throw error;
+		}
+	}
 }
 
 function installedNames(root: string): string[] {
@@ -485,8 +515,16 @@ function storedBaseUrl(
 			"baseUrl",
 		);
 	}
-	if (source !== "relative") return absolute;
 	const origin = new URL(fetchedFrom).origin;
+	if (source === "url" && fromSpec && url.origin !== origin) {
+		// A downloaded spec must not send the profile's credentials to
+		// another host; only the user can name one, with --base-url.
+		throw invalid(
+			`The spec's server ${absolute} is not on the spec's host ${origin}; pass --base-url <url> to use it.`,
+			"baseUrl",
+		);
+	}
+	if (source !== "relative") return absolute;
 	if (url.origin !== origin) {
 		throw invalid(
 			`The API server ${absolute} is not on the profile's host ${origin}; a relative extension follows the profile, so its API must be on the same host. Pass --base-url <path>.`,
@@ -636,7 +674,11 @@ async function checkSpec(
 	ctx: C8ctlContext,
 ): Promise<{ changed: boolean; fetched: Fetched }> {
 	const m = extension.manifest;
-	const fetched = await fetchSpec(m, profile ?? m.profile, m.etag, ctx);
+	// Only a relative extension follows the selected profile; a URL or file
+	// extension keeps the profile it was added with, so another profile's
+	// credentials never go to its spec server.
+	const auth = m.source === "relative" ? (profile ?? m.profile) : m.profile;
+	const fetched = await fetchSpec(m, auth, m.etag, ctx);
 	if (!fetched.bytes) return { changed: false, fetched };
 	return { changed: sha256(fetched.bytes) !== m.sha256, fetched };
 }
@@ -763,8 +805,14 @@ export interface CallExtensionOperationInput {
 	extension: InstalledExtension;
 	/** The operation's `operationId`. */
 	operation: string;
-	/** Path parameters, query parameters and body fields in one object. */
+	/** Path and query parameters, by name. */
 	input: Record<string, unknown>;
+	/**
+	 * The JSON request body, kept apart from the parameters so a body
+	 * property may share a parameter's name. Sent whenever it is given,
+	 * even `{}`.
+	 */
+	body?: unknown;
 	/**
 	 * The profile whose auth requests carry (and, for a relative extension,
 	 * whose host they go to). Default: the extension's stored profile; with
@@ -812,8 +860,7 @@ function baseUrlFor(
 
 /**
  * The raw request of an extension operation: path parameters fill the
- * path, query parameters the query string, and the other fields are the
- * JSON body.
+ * path, query parameters the query string, and `body` is the JSON body.
  *
  * @throws {C8ctlError} `invalid-input` for a missing path parameter or an
  *   unknown operation; `profile-not-found`.
@@ -825,30 +872,42 @@ export function extensionOperationRequest(
 	const { extension } = input;
 	const op = findOperation(extension, input.operation);
 	const profile = input.profile ?? extension.manifest.profile;
-	const values = { ...input.input };
+	const values = input.input;
+	const known = new Set<string>();
 	let path = op.path;
 	for (const name of pathParamNames(op.path)) {
+		known.add(name);
 		const value = values[name];
 		if (value === undefined || value === null || value === "") {
 			throw invalid(`Missing path parameter ${name}`, name);
 		}
 		path = path.split(`{${name}}`).join(encodeURIComponent(String(value)));
-		delete values[name];
 	}
 	const query: Record<string, string | string[]> = {};
 	for (const q of op.queryParams) {
+		known.add(q.name);
 		const value = values[q.name];
 		if (value === undefined) continue;
 		query[q.name] = queryValue(value);
-		delete values[q.name];
 	}
-	const hasBody = op.hasRequestBody && Object.keys(values).length > 0;
+	for (const name of Object.keys(values)) {
+		if (!known.has(name)) {
+			throw invalid(
+				`Operation ${op.operationId} has no parameter ${name}; pass body fields as the body`,
+				name,
+			);
+		}
+	}
+	if (input.body !== undefined && !op.hasRequestBody) {
+		throw invalid(`Operation ${op.operationId} takes no request body`, "body");
+	}
+	const hasBody = input.body !== undefined;
 	const auth = authConfig(profile, ctx);
 	return {
 		method: op.method.toUpperCase(),
 		url: `${baseUrlFor(extension, profile, ctx)}${path}`,
 		...(Object.keys(query).length > 0 && { query }),
-		...(hasBody && { body: values }),
+		...(hasBody && { body: input.body }),
 		...(auth && { auth }),
 	};
 }

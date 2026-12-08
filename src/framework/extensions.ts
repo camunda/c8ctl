@@ -40,6 +40,11 @@ export function reservedExtensionNames(): string[] {
 		...getPluginCommandNames(),
 		"help",
 		"menu",
+		// Virtual help topics (`c8ctl help profiles`, `c8ctl help plugin`).
+		"profile",
+		"profiles",
+		"plugin",
+		"plugins",
 	];
 }
 
@@ -81,6 +86,9 @@ export function extensionFlags(
  */
 export function extensionsStamp(): string {
 	return installed
-		.map((e) => `${e.manifest.name}@${e.manifest.sha256.slice(0, 12)}`)
+		.map(
+			(e) =>
+				`${e.manifest.name}@${e.manifest.sha256.slice(0, 12)}${e.manifest.operator ? "+operator" : ""}`,
+		)
 		.join(",");
 }

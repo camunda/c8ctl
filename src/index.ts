@@ -379,6 +379,8 @@ async function main() {
 		});
 		const values: ParsedValues = { ...stage1.globals, ...extValues };
 		values.version = extValues.version;
+		// A value-less --body or query flag fails here, before any request.
+		validateFlags(values, extensionFlags(extension));
 		applyGlobalFlags(values);
 		const logger = getLogger(c8ctl.outputMode);
 		refreshCompletionsIfStale(c8ctl.dryRun ?? false);

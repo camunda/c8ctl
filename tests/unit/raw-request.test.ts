@@ -1,0 +1,254 @@
+/**
+ * The raw HTTP transport (`src/services/raw-request.ts`): its services
+ * contract, driven through `ctx.fetch` so no server is needed —
+ * authentication (basic, OAuth, custom headers), the retry policy,
+ * cancellation, HTTP error classification and the response-size limit.
+ */
+
+import assert from "node:assert";
+import { describe, test } from "node:test";
+import { C8ctlError } from "../../src/core/index.ts";
+import { rawRequest, rawResponse } from "../../src/services/raw-request.ts";
+
+interface Call {
+	url: string;
+	method: string;
+	headers: Headers;
+	body?: string;
+}
+
+function mockFetch(respond: (call: Call, n: number) => Response) {
+	const calls: Call[] = [];
+	const fetch = async (
+		input: string | URL | Request,
+		init?: RequestInit,
+	): Promise<Response> => {
+		const call: Call = {
+			url: String(input),
+			method: init?.method ?? "GET",
+			headers: new Headers(init?.headers),
+			...(typeof init?.body === "string" && { body: init.body }),
+		};
+		calls.push(call);
+		return respond(call, calls.length);
+	};
+	return { calls, fetch };
+}
+
+function json(value: unknown, status = 200): Response {
+	return new Response(JSON.stringify(value), {
+		status,
+		headers: { "content-type": "application/json" },
+	});
+}
+
+async function code(promise: Promise<unknown>): Promise<string> {
+	try {
+		await promise;
+	} catch (error) {
+		assert.ok(error instanceof C8ctlError, String(error));
+		return error.code;
+	}
+	assert.fail("expected a C8ctlError");
+}
+
+const URL_ = "http://api.test/things";
+
+describe("rawRequest: authentication", () => {
+	test("basic auth and custom headers are sent", async () => {
+		const { calls, fetch } = mockFetch(() => json({ ok: true }));
+		const result = await rawRequest(
+			{
+				method: "GET",
+				url: URL_,
+				auth: {
+					baseUrl: "http://ignored.test",
+					username: "u",
+					password: "p",
+					headers: { "x-tenant": "t1" },
+				},
+			},
+			{ fetch },
+		);
+		assert.deepStrictEqual(result, { ok: true });
+		assert.strictEqual(calls.length, 1);
+		assert.strictEqual(
+			calls[0].headers.get("authorization"),
+			`Basic ${Buffer.from("u:p").toString("base64")}`,
+		);
+		assert.strictEqual(calls[0].headers.get("x-tenant"), "t1");
+		assert.strictEqual(calls[0].url, URL_);
+	});
+
+	test("custom headers are sent without credentials", async () => {
+		const { calls, fetch } = mockFetch(() => json({}));
+		await rawRequest(
+			{
+				method: "GET",
+				url: URL_,
+				auth: { baseUrl: "http://x.test", headers: { "x-key": "k" } },
+			},
+			{ fetch },
+		);
+		assert.strictEqual(calls[0].headers.get("x-key"), "k");
+		assert.strictEqual(calls[0].headers.get("authorization"), null);
+	});
+
+	test("OAuth client credentials fetch a token and send it as bearer", async () => {
+		const { calls, fetch } = mockFetch((call) =>
+			call.url.startsWith("http://idp.test")
+				? json({ access_token: "tok", expires_in: 300, token_type: "Bearer" })
+				: json({}),
+		);
+		await rawRequest(
+			{
+				method: "GET",
+				url: URL_,
+				auth: {
+					baseUrl: "http://x.test",
+					clientId: "id",
+					clientSecret: "secret",
+					oAuthUrl: "http://idp.test/token",
+					audience: "aud",
+				},
+			},
+			{ fetch },
+		);
+		const api = calls.find((c) => c.url === URL_);
+		assert.ok(api, "the API was called");
+		assert.strictEqual(api.headers.get("authorization"), "Bearer tok");
+	});
+
+	test("no auth sends no authorization header", async () => {
+		const { calls, fetch } = mockFetch(() => json({}));
+		await rawRequest({ method: "GET", url: URL_ }, { fetch });
+		assert.strictEqual(calls[0].headers.get("authorization"), null);
+	});
+});
+
+describe("rawRequest: bodies", () => {
+	test("an empty JSON object is sent as JSON", async () => {
+		const { calls, fetch } = mockFetch(() => json({}));
+		await rawRequest({ method: "POST", url: URL_, body: {} }, { fetch });
+		assert.strictEqual(calls[0].body, "{}");
+		assert.strictEqual(
+			calls[0].headers.get("content-type"),
+			"application/json",
+		);
+	});
+});
+
+describe("rawRequest: retries", () => {
+	test("a GET is retried on 503 up to its attempts", async () => {
+		const { calls, fetch } = mockFetch((_c, n) =>
+			n < 2 ? json({ title: "busy" }, 503) : json({ ok: 1 }),
+		);
+		const result = await rawRequest(
+			{ method: "GET", url: URL_, attempts: 3 },
+			{ fetch },
+		);
+		assert.deepStrictEqual(result, { ok: 1 });
+		assert.strictEqual(calls.length, 2);
+	});
+
+	test("a POST is never retried", async () => {
+		const { calls, fetch } = mockFetch(() => json({}, 503));
+		await code(
+			rawRequest(
+				{ method: "POST", url: URL_, body: {}, attempts: 3 },
+				{ fetch },
+			),
+		);
+		assert.strictEqual(calls.length, 1);
+	});
+
+	test("a 4xx is not retried", async () => {
+		const { calls, fetch } = mockFetch(() => json({}, 400));
+		await code(
+			rawRequest({ method: "GET", url: URL_, attempts: 3 }, { fetch }),
+		);
+		assert.strictEqual(calls.length, 1);
+	});
+});
+
+describe("rawRequest: errors", () => {
+	for (const [status, expected] of [
+		[401, "unauthorized"],
+		[403, "forbidden"],
+		[404, "not-found"],
+	] as const) {
+		test(`HTTP ${status} is ${expected}`, async () => {
+			const { fetch } = mockFetch(() =>
+				json({ title: "x", detail: "y" }, status),
+			);
+			assert.strictEqual(
+				await code(rawRequest({ method: "GET", url: URL_ }, { fetch })),
+				expected,
+			);
+		});
+	}
+
+	test("a connection failure is connection-failed and names the server", async () => {
+		const fetch = async (): Promise<Response> => {
+			// What undici throws when nothing listens on the port.
+			throw new TypeError("fetch failed", {
+				cause: Object.assign(new Error("connect ECONNREFUSED"), {
+					code: "ECONNREFUSED",
+				}),
+			});
+		};
+		try {
+			await rawRequest({ method: "GET", url: URL_ }, { fetch });
+			assert.fail("expected a failure");
+		} catch (error) {
+			assert.ok(error instanceof C8ctlError);
+			assert.strictEqual(error.code, "connection-failed");
+			assert.match(error.message, /api\.test/);
+		}
+	});
+
+	test("a bad URL is invalid-input and sends nothing", async () => {
+		const { calls, fetch } = mockFetch(() => json({}));
+		assert.strictEqual(
+			await code(rawRequest({ method: "GET", url: "file:///etc" }, { fetch })),
+			"invalid-input",
+		);
+		assert.strictEqual(calls.length, 0);
+	});
+});
+
+describe("rawRequest: cancellation and limits", () => {
+	test("an aborted signal sends nothing", async () => {
+		const { calls, fetch } = mockFetch(() => json({}));
+		const controller = new AbortController();
+		controller.abort();
+		assert.strictEqual(
+			await code(
+				rawRequest(
+					{ method: "GET", url: URL_ },
+					{ fetch, signal: controller.signal },
+				),
+			),
+			"cancelled",
+		);
+		assert.strictEqual(calls.length, 0);
+	});
+
+	test("a response over maxResponseBytes is response-too-large", async () => {
+		const { fetch } = mockFetch(
+			() =>
+				new Response("x".repeat(100), {
+					headers: { "content-type": "text/plain" },
+				}),
+		);
+		assert.strictEqual(
+			await code(
+				rawResponse(
+					{ method: "GET", url: URL_, maxResponseBytes: 10 },
+					{ fetch },
+				),
+			),
+			"response-too-large",
+		);
+	});
+});

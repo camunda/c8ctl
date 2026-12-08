@@ -38,17 +38,23 @@ export interface ApiCommandDescriptor {
 		command: ApiCommand,
 		input: Record<string, unknown>,
 	): Record<string, unknown>;
-	/** The request `input` makes, built from the SDK's operation map. */
+	/**
+	 * The request `input` makes, built from the SDK's operation map. `parts`
+	 * is the same input before flattening, for an API that keeps the body
+	 * apart from the parameters.
+	 */
 	preview(
 		ctx: CommandContext,
 		command: ApiCommand,
 		input: Record<string, unknown>,
+		parts: ApiInputParts,
 	): ApiRequestPreview;
 	/** Send the request; failures become `C8ctlError`s. */
 	send(
 		ctx: CommandContext,
 		command: ApiCommand,
 		input: Record<string, unknown>,
+		parts: ApiInputParts,
 	): Promise<unknown>;
 }
 
@@ -143,11 +149,32 @@ function previewBody(body: unknown): unknown {
 	return body;
 }
 
+/** A command's input before flattening. */
+export interface ApiInputParts {
+	/** Path parameters (positionals) and query parameters, by name. */
+	readonly params: Record<string, unknown>;
+	/** The parsed `--body`, when given (even `{}`). */
+	readonly body?: Record<string, unknown>;
+	/** Multipart file fields. */
+	readonly files: Record<string, unknown>;
+}
+
 /**
  * The flattened client-method input of a command: path parameters, query
  * parameters and body fields in one object, as the SDK clients take it.
  */
-export function apiInput({
+export function apiInput(
+	args: Parameters<typeof apiInputParts>[0],
+): Record<string, unknown> {
+	return flatten(apiInputParts(args));
+}
+
+function flatten(parts: ApiInputParts): Record<string, unknown> {
+	return { ...parts.body, ...parts.files, ...parts.params };
+}
+
+/** The input of a command: its parameters, body and files, apart. */
+export function apiInputParts({
 	catalog,
 	command,
 	args,
@@ -157,7 +184,7 @@ export function apiInput({
 	command: ApiCommand;
 	args: readonly string[];
 	values: Readonly<Record<string, unknown>>;
-}): Record<string, unknown> {
+}): ApiInputParts {
 	const name = `${catalog.namespace} ${command.command.join(" ")}`;
 	if (args.length < command.positionals.length) {
 		const missing = command.positionals.slice(args.length);
@@ -177,25 +204,32 @@ export function apiInput({
 			throw invalid(`'${name}' does not take --${flag}`, flag);
 		}
 	}
-	const input: Record<string, unknown> = {};
+	if (typeof values.body === "boolean" || values.body === "") {
+		throw invalid("--body needs a value: JSON, or @<file>", "body");
+	}
+	let body: Record<string, unknown> | undefined;
 	if (typeof values.body === "string") {
 		if (!command.hasBody) {
 			throw invalid(`'${name}' does not take a request body`, "body");
 		}
-		Object.assign(input, parseBody(values.body));
+		body = parseBody(values.body);
 	}
-	Object.assign(input, fileParts(catalog, command, name, values));
+	const files = fileParts(catalog, command, name, values);
+	const params: Record<string, unknown> = {};
 	command.positionals.forEach((param, i) => {
-		input[param] = args[i];
+		params[param] = args[i];
 	});
 	for (const q of command.queryFlags) {
 		const value = values[q.flag];
-		if (typeof value === "string") input[q.param] = value;
+		if (typeof value === "boolean" || value === "") {
+			throw invalid(`--${q.flag} needs a value`, q.flag);
+		}
+		if (typeof value === "string") params[q.param] = value;
 		else if (q.required) {
 			throw invalid(`--${q.flag} is required for '${name}'`, q.flag);
 		}
 	}
-	return input;
+	return { params, ...(body !== undefined && { body }), files };
 }
 
 function isBinary(value: unknown): value is Blob | ArrayBuffer | Uint8Array {
@@ -251,7 +285,7 @@ export async function runApiCommand(
 		descriptor.showHelp(ctx.logger);
 		return undefined;
 	}
-	if (words[0] === "catalog") {
+	if (words.length === 1 && words[0] === "catalog") {
 		descriptor.showHelp(ctx.logger, { json: true });
 		return undefined;
 	}
@@ -262,11 +296,22 @@ export async function runApiCommand(
 		);
 	}
 	const { command } = match;
-	const raw = apiInput({ catalog, command, args: match.args, values: flags });
+	const parts = apiInputParts({
+		catalog,
+		command,
+		args: match.args,
+		values: flags,
+	});
+	const raw = flatten(parts);
 	const input = descriptor.prepare?.(ctx, command, raw) ?? raw;
 	if (ctx.isDryRun) {
 		// The preview splits the same input the client is sent.
-		const { method, url, body } = descriptor.preview(ctx, command, input);
+		const { method, url, body } = descriptor.preview(
+			ctx,
+			command,
+			input,
+			parts,
+		);
 		return {
 			kind: "dryRun",
 			info: {
@@ -278,7 +323,10 @@ export async function runApiCommand(
 			},
 		};
 	}
-	return renderResponse(command, await descriptor.send(ctx, command, input));
+	return renderResponse(
+		command,
+		await descriptor.send(ctx, command, input, parts),
+	);
 }
 
 /** The handler of every generated command under one namespace verb. */

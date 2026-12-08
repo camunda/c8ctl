@@ -210,6 +210,31 @@ function collectOperations(doc: Json): RawOperation[] {
 	return ops;
 }
 
+/**
+ * The shape of every spec-derived word that becomes a command word, a
+ * positional or a flag name. These words are written into shell completion
+ * scripts, so a word with shell syntax (`$(…)`, quotes, spaces) would run
+ * as code there: an operation with such a word gets no command.
+ */
+export const SAFE_CLI_WORD = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+
+/** Whether every command word, positional and query name of an operation is safe. */
+export function cliWordsAreSafe(
+	cli: {
+		readonly command: readonly string[];
+		readonly aliases: readonly (readonly string[])[];
+		readonly positional: readonly string[];
+	},
+	queryParams: readonly { readonly name: string }[],
+): boolean {
+	return [
+		...cli.command,
+		...cli.aliases.flat(),
+		...cli.positional,
+		...queryParams.map((q) => q.name),
+	].every((word) => SAFE_CLI_WORD.test(word));
+}
+
 export interface SpecOperationsOptions {
 	/** Include operator-audience operations (hidden by default). */
 	operator?: boolean;
@@ -252,7 +277,10 @@ export async function specOperations(
 	}
 	return ops.map((op, i) => {
 		const cli = names[i];
-		const visible = cli && (options.operator || cli.audience !== "operator");
+		const visible =
+			cli &&
+			(options.operator || cli.audience !== "operator") &&
+			cliWordsAreSafe(cli, op.queryParams);
 		return {
 			operationId: op.operationId,
 			path: op.path,
@@ -282,8 +310,7 @@ export async function specOperations(
 
 /**
  * The spec's API base URL: `servers[0].url` with its variables at their
- * defaults, resolved against the spec URL. A bare relative server (`api`)
- * resolves against the spec's parent directory, as in d8ctl.
+ * defaults, resolved against the spec URL as OpenAPI defines it.
  *
  * @throws {C8ctlError} `invalid-spec` when the spec declares no server.
  */
@@ -307,8 +334,8 @@ export function specServerUrl(doc: Json, specUrl: string): string {
 	}
 	const strip = (s: string) => s.replace(/\/+$/, "");
 	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) return strip(raw);
-	if (raw.startsWith("/")) return strip(new URL(raw, specUrl).toString());
-	// A bare name resolves against the spec's parent directory (`<app>/docs/openapi.json` + `api` → `<app>/api`).
-	const parent = new URL("..", new URL(".", specUrl)).toString();
-	return strip(new URL(raw, parent).toString());
+	// A relative server resolves against the spec URL (OpenAPI 3: "relative
+	// to the location where the OpenAPI document is being served"), so
+	// `<app>/docs/openapi.json` + `api` → `<app>/docs/api`.
+	return strip(new URL(raw, specUrl).toString());
 }

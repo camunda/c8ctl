@@ -41,7 +41,7 @@ import {
 	type UpdateExtensionResult,
 	updateExtension,
 } from "../services/index.ts";
-import { runApiCommand } from "./helpers/api-command.ts";
+import { type ApiInputParts, runApiCommand } from "./helpers/api-command.ts";
 
 /** The service context of the CLI: warnings go to the logger. */
 function serviceContext(logger: Logger): C8ctlContext {
@@ -143,6 +143,13 @@ export const extensionListCommand = defineCommand(
 	"extension",
 	"list",
 	async (ctx, flags) => {
+		if (flags.check && ctx.isDryRun) {
+			// --check downloads every spec: a dry run sends nothing.
+			return {
+				kind: "dryRun",
+				info: { dryRun: true, command: "extension list --check" },
+			};
+		}
 		const summaries = await listExtensions(
 			{
 				...(flags.check && { check: true }),
@@ -242,9 +249,9 @@ export const extensionRemoveCommand = defineCommand(
  * the extension name; `flags` the parsed flags (`--body`, query flags,
  * globals).
  *
- * The profile whose auth requests carry: `--profile`, else the profile the
- * extension was added with; a profile-relative extension also falls back to
- * the active profile (its host is the API).
+ * The profile whose auth requests carry: for a profile-relative extension
+ * `--profile`, else the active profile, else the one it was added with; for
+ * a URL or file extension `--profile`, else the one it was added with.
  */
 export async function runExtensionCommand(
 	extension: InstalledExtension,
@@ -257,17 +264,18 @@ export async function runExtensionCommand(
 		showExtensionHelp(ctx.logger, extension, { words });
 		return;
 	}
+	// A relative extension follows the selected cluster (its host is the
+	// API); a URL or file extension keeps the profile it was added with.
 	const profile =
-		ctx.profile ??
-		extension.manifest.profile ??
-		(extension.manifest.source === "relative"
-			? c8ctl.activeProfile
-			: undefined);
+		extension.manifest.source === "relative"
+			? (ctx.profile ?? c8ctl.activeProfile ?? extension.manifest.profile)
+			: (ctx.profile ?? extension.manifest.profile);
 	const svc = serviceContext(ctx.logger);
-	const call = (operation: string, input: Record<string, unknown>) => ({
+	const call = (operation: string, parts: ApiInputParts) => ({
 		extension,
 		operation,
-		input,
+		input: parts.params,
+		...(parts.body !== undefined && { body: parts.body }),
 		...(profile !== undefined && { profile }),
 	});
 	try {
@@ -277,10 +285,10 @@ export async function runExtensionCommand(
 				catalog: extensionCatalog(extension),
 				showHelp: (logger, options) =>
 					showExtensionHelp(logger, extension, options),
-				preview: (_ctx, command, input) =>
-					callExtensionOperationRequest(call(command.operationId, input), svc),
-				send: (_ctx, command, input) =>
-					callExtensionOperation(call(command.operationId, input), svc),
+				preview: (_ctx, command, _input, parts) =>
+					callExtensionOperationRequest(call(command.operationId, parts), svc),
+				send: (_ctx, command, _input, parts) =>
+					callExtensionOperation(call(command.operationId, parts), svc),
 			},
 			ctx,
 			words,
