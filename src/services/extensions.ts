@@ -788,7 +788,7 @@ function findOperation(
 }
 
 function pathParamNames(path: string): string[] {
-	return [...path.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]);
+	return [...path.matchAll(/\{([^{}]+)\}/g)].map((m) => m[1]);
 }
 
 function queryValue(value: unknown): string | string[] {
