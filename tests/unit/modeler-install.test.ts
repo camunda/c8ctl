@@ -981,6 +981,20 @@ describe("Modeler installer helpers", () => {
 		);
 	});
 
+	test("bases the download rate on bytes transferred this invocation", () => {
+		// 64 MB resumed prefix plus 8 MB new bytes in 4 s: the rate is 2.0
+		// MB/s, and the ETA covers the remaining 76 MB at that rate.
+		const frame = renderDownloadProgress({
+			received: 72 * MB,
+			transferred: 8 * MB,
+			total: 148 * MB,
+			elapsedMs: 4_000,
+			columns: 80,
+			color: false,
+		});
+		assert.ok(frame.endsWith(" 48%  72.0/148.0 MB  2.0 MB/s  eta 0:38"), frame);
+	});
+
 	test("renders download progress that never wraps the terminal line", () => {
 		for (const columns of [40, 60, 80, 120]) {
 			const frame = renderDownloadProgress({
@@ -2212,6 +2226,21 @@ describe("CLI behavioural: modeler install", () => {
 			assert.strictEqual(result.status, 0, result.stdout + result.stderr);
 			assert.match(result.stdout, /Installed Camunda Modeler 5\.52\.0/);
 			assert.match(result.stderr, /Retrying \(1\/3\)/);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("installs on Linux with a relative C8CTL_DATA_DIR", {
+		skip: isWindows,
+	}, async () => {
+		const sandbox = createLinuxSandbox();
+		try {
+			const result = await sandbox.installFrom(sandbox.home, {
+				C8CTL_DATA_DIR: "./.c8ctl",
+			});
+			assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+			assert.match(result.stdout, /Installed Camunda Modeler 5\.52\.0/);
 		} finally {
 			sandbox.cleanup();
 		}

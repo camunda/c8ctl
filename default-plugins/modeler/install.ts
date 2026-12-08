@@ -18,7 +18,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { getUserDataDir, isRecord, type Logger } from "../../src/core/index.ts";
 import {
 	DEFAULT_DOWNLOAD_RETRY_DELAY_MS,
@@ -704,7 +704,8 @@ async function newerReleaseThan(
 function modelerDownloadDirectory(): string {
 	const directory = join(getUserDataDir(), "downloads", "modeler");
 	mkdirSync(directory, { recursive: true });
-	return directory;
+	// A relative C8CTL_DATA_DIR must still yield an absolute download path.
+	return resolve(directory);
 }
 
 function modelerDownloadUrl(version: string, archiveName: string): string {
@@ -736,11 +737,13 @@ async function downloadArchive({
 		logger.mode === "text";
 	const startedAt = Date.now();
 	let received = 0;
+	let transferred = 0;
 	let total = 0;
 	let renderedAt = 0;
 	const render = (): void => {
 		const frame = renderDownloadProgress({
 			received,
+			transferred,
 			total,
 			elapsedMs: Date.now() - startedAt,
 			columns: process.stderr.columns || 80,
@@ -774,6 +777,7 @@ async function downloadArchive({
 			includeHttpFailureHints: true,
 			onProgress: (progress) => {
 				received = progress.received;
+				transferred = progress.transferred;
 				total = progress.total;
 				if (live && received > 0 && Date.now() - renderedAt >= 100) {
 					render();

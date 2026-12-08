@@ -271,6 +271,105 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		assert.ok(typeof eta === "number" && eta > 0);
 	});
 
+	test("resumes when the 206 response omits the validator", async () => {
+		server = await startServer((req, res, n) => {
+			if (n === 1) {
+				sendHalfThenDrop(res, PAYLOAD, { "last-modified": LAST_MODIFIED });
+				return;
+			}
+			const match = /^bytes=(\d+)-$/.exec(req.headers.range ?? "");
+			if (!match || req.headers["if-range"] !== LAST_MODIFIED) {
+				serveFull(res);
+				return;
+			}
+			const start = Number(match[1]);
+			res.writeHead(206, {
+				"content-length": PAYLOAD.length - start,
+				"content-range": `bytes ${start}-${PAYLOAD.length - 1}/${PAYLOAD.length}`,
+			});
+			res.end(PAYLOAD.subarray(start));
+		});
+
+		const result = await plugin.downloadWithRetry({
+			url: server.url,
+			targetFile,
+			logger: recordingLogger().logger,
+			maxRetries: 1,
+			...fast,
+		});
+
+		assert.strictEqual(server.requests.length, 2);
+		assert.ok(readFileSync(targetFile).equals(PAYLOAD));
+		assert.deepStrictEqual(result, {
+			bytes: PAYLOAD.length,
+			etag: LAST_MODIFIED,
+		});
+	});
+
+	test("warns about a slow download even when the total size is unknown", async () => {
+		server = await startServer((_req, res) => {
+			res.writeHead(200, { etag: ETAG });
+			trickle(res, { chunks: 20, delayMs: 5 });
+		});
+		const log = recordingLogger();
+
+		await plugin.downloadWithRetry({
+			url: server.url,
+			targetFile,
+			logger: log.logger,
+			slowDownloadWarningAfterMs: 1,
+			slowDownloadThresholdBytesPerSecond: Number.MAX_SAFE_INTEGER,
+			mirrorEnvVar: "C8CTL_TEST_DOWNLOAD_URL",
+			manualDownloadHint: "Download manually from the Camunda Download Center.",
+			...fast,
+		});
+
+		const warnings = log
+			.messages("warn")
+			.filter((message) =>
+				message.startsWith("Download is slower than expected"),
+			);
+		assert.strictEqual(warnings.length, 1, warnings.join("\n"));
+		assert.match(warnings[0], /average speed/);
+		assert.doesNotMatch(warnings[0], /estimated|remaining/);
+		assert.match(warnings[0], /C8CTL_TEST_DOWNLOAD_URL/);
+		assert.match(warnings[0], /download manually/i);
+	});
+
+	test("cancels the response when saving the resume validator fails", async () => {
+		let responseClosed = false;
+		server = await startServer((_req, res) => {
+			// Block the resume sidecar only once the request arrives, so the
+			// failure hits while the response body is still open.
+			mkdirSync(`${targetFile}.resume.json`);
+			res.on("close", () => {
+				responseClosed = true;
+			});
+			res.writeHead(200, { "content-length": PAYLOAD.length, etag: ETAG });
+			res.write(PAYLOAD.subarray(0, 1024));
+			// Never end the response: only a client-side cancel closes it.
+		});
+		const log = recordingLogger();
+
+		await rejectionOf(
+			plugin.downloadWithRetry({
+				url: server.url,
+				targetFile,
+				logger: log.logger,
+				maxRetries: 0,
+				...fast,
+			}),
+		);
+		const deadline = Date.now() + 2_000;
+		while (!responseClosed && Date.now() < deadline) {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		assert.ok(
+			responseClosed,
+			"the response was not cancelled after the failure",
+		);
+	});
+
 	test("restarts from zero (truncating) when the server ignores Range and answers 200", async () => {
 		server = await startServer((_req, res, n) =>
 			n === 1 ? serveHalfThenDrop(res) : serveFull(res),

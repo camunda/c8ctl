@@ -3,6 +3,8 @@ import type { Logger } from "../../src/core/index.ts";
 export type DownloadProgress = {
 	received: number;
 	total: number;
+	/** Bytes received by this invocation, across attempts. */
+	transferred: number;
 };
 
 export type DownloadResult = {

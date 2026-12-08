@@ -566,7 +566,7 @@ function warnIfDownloadIsSlow({
 	mirrorEnvVar,
 	manualDownloadUrl,
 }) {
-	if (state.slowWarningShown || state.total <= 0 || state.totalBytesReceived <= 0) {
+	if (state.slowWarningShown || state.totalBytesReceived <= 0) {
 		return;
 	}
 	const elapsed = Date.now() - startedAt;
@@ -575,12 +575,14 @@ function warnIfDownloadIsSlow({
 	if (averageBytesPerSecond >= thresholdBytesPerSecond) return;
 
 	state.slowWarningShown = true;
-	const remaining = Math.max(0, state.total - state.written);
-	const totalTime = (state.total / averageBytesPerSecond) * 1000;
-	const remainingTime = (remaining / averageBytesPerSecond) * 1000;
 	const averageSpeed = `${(averageBytesPerSecond / MB).toFixed(2)} MB/s`;
+	// With an unknown total (chunked response) there is no ETA to give.
+	const timing =
+		state.total > 0
+			? `; estimated total time ${formatEta((state.total / averageBytesPerSecond) * 1000)} (${formatEta((Math.max(0, state.total - state.written) / averageBytesPerSecond) * 1000)} remaining)`
+			: "";
 	logger.warn(
-		`Download is slower than expected: average speed ${averageSpeed}; estimated total time ${formatEta(totalTime)} (${formatEta(remainingTime)} remaining). ` +
+		`Download is slower than expected: average speed ${averageSpeed}${timing}. ` +
 			`Try a faster network; ${proxyHint()} ${mirrorHint(mirrorEnvVar)} ` +
 			`Or download manually from ${redactUrl(manualDownloadUrl)}.`,
 	);
@@ -709,7 +711,11 @@ export async function downloadWithRetry({
 	}
 
 	emitDownloadProgress("start", label, state);
-	onProgress?.({ received: state.written, total: state.total });
+	onProgress?.({
+				received: state.written,
+				total: state.total,
+				transferred: state.totalBytesReceived,
+			});
 
 	let lastError;
 	let attempt = 0;
@@ -824,7 +830,11 @@ export async function downloadWithRetry({
 		}
 	}
 	if (!existsSync(targetFile)) {
-		removeFileIfPresent(resumeMetadataPath(targetFile));
+		try {
+			removeFileIfPresent(resumeMetadataPath(targetFile));
+		} catch {
+			// Keep the original download error; the sidecar stays for manual cleanup.
+		}
 	}
 	emitDownloadProgress("end", label, state, false);
 
@@ -1074,11 +1084,15 @@ async function downloadAttempt({
 	if (response.status === 206) {
 		const range = parseContentRange(header("content-range"));
 		const currentValidator = responseValidator(response);
+		// A 206 to an If-Range request means the validator matched; a server
+		// may omit it from the response. Only an explicit mismatch discards
+		// the partial.
 		if (
 			resume &&
 			range &&
 			range.start === state.written &&
 			!encoded &&
+			currentValidator !== null &&
 			!sameValidator(state.validator, currentValidator)
 		) {
 			await discardBody();
@@ -1090,9 +1104,7 @@ async function downloadAttempt({
 			state.reportedPercent = 0;
 			state.reportedBytes = 0;
 			logger.info(
-				currentValidator
-					? "The saved download was discarded because the server's validator changed; restarting from the beginning."
-					: "The saved download was discarded because the server did not confirm its validator; restarting from the beginning.",
+				"The saved download was discarded because the server's validator changed; restarting from the beginning.",
 			);
 			throw downloadError("the server's validator changed", {
 				reason: "the server's validator changed",
@@ -1137,7 +1149,13 @@ async function downloadAttempt({
 					: "The server did not resume the download; restarting from the beginning.",
 			);
 		}
-		discardIncompleteDownload(targetFile);
+		try {
+			discardIncompleteDownload(targetFile);
+		} catch (error) {
+			// The reader cleanup below is never reached, so free the request here.
+			await discardBody();
+			throw error;
+		}
 		state.written = 0;
 		state.reportedPercent = 0;
 		state.reportedBytes = 0;
@@ -1181,10 +1199,20 @@ async function downloadAttempt({
 	}
 
 	if (!append) {
-		writeResumeMetadata(targetFile, url, state.validator, state.total);
+		try {
+			writeResumeMetadata(targetFile, url, state.validator, state.total);
+		} catch (error) {
+			// The reader cleanup below is never reached, so free the request here.
+			await discardBody();
+			throw error;
+		}
 	}
 
-	onProgress?.({ received: state.written, total: state.total });
+	onProgress?.({
+				received: state.written,
+				total: state.total,
+				transferred: state.totalBytesReceived,
+			});
 	const fileStream = createWriteStream(targetFile, {
 		flags: append ? "a" : "w",
 	});
@@ -1248,7 +1276,11 @@ async function downloadAttempt({
 				mirrorEnvVar,
 				manualDownloadUrl,
 			});
-			onProgress?.({ received: state.written, total: state.total });
+			onProgress?.({
+				received: state.written,
+				total: state.total,
+				transferred: state.totalBytesReceived,
+			});
 		}
 		fileStream.end();
 		await finished(fileStream);
