@@ -32,6 +32,7 @@ import {
 	safeRegularFileInside,
 	safeReleaseFileInside,
 } from "../../default-plugins/modeler/helpers.ts";
+import { parseSetupProgressLine } from "../../default-plugins/shared/setup-progress.js";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
 import { pollUntilValue } from "../utils/polling.ts";
 
@@ -42,6 +43,23 @@ const PROGRESS_COLUMNS = 60;
 const isMac = process.platform === "darwin";
 const isWindows = process.platform === "win32";
 const isLinux = process.platform === "linux";
+
+function setupProgressEvents(stderr: string) {
+	return stderr
+		.split(/\r?\n/)
+		.map(parseSetupProgressLine)
+		.filter((event) => event !== null);
+}
+
+function progressPayload(): Buffer {
+	const payload = Buffer.alloc(1_000_000);
+	let state = 0x9e3779b9;
+	for (let index = 0; index < payload.length; index += 1) {
+		state = (1_664_525 * state + 1_013_904_223) >>> 0;
+		payload[index] = state >>> 24;
+	}
+	return payload;
+}
 
 const STALLED_RELEASE_INDEX = `
 		if (process.env.STALL_RELEASE_INDEX === "1") {
@@ -139,6 +157,20 @@ ${STALLED_RELEASE_INDEX}
 					controller.enqueue(new TextEncoder().encode("partial archive"));
 				},
 			}));
+		}
+		if (process.env.MODELER_PROGRESS_DELAY === "1") {
+			const body = new ReadableStream({
+				start(controller) {
+					setTimeout(() => {
+						controller.enqueue(new TextEncoder().encode("arc"));
+						setTimeout(() => {
+							controller.enqueue(new TextEncoder().encode("hive"));
+							controller.close();
+						}, 150);
+					}, 150);
+				},
+			});
+			return new Response(body, { headers: { "content-length": "7" } });
 		}
 		return new Response("archive", { headers: { "content-length": "7" } });
 	}
@@ -345,6 +377,23 @@ ${STALLED_RELEASE_INDEX}
 		? await fs.promises.readFile(process.env.ARCHIVE)
 		: fs.readFileSync(process.env.ARCHIVE);
 	archiveReadCompleted = process.env.SIGNAL_AFTER_ARCHIVE_IO !== undefined;
+	if (process.env.MODELER_PROGRESS_CHUNKS === "1") {
+		const midpoint = Math.floor(archive.length / 2);
+		const body = new ReadableStream({
+			start(controller) {
+				setTimeout(() => {
+					controller.enqueue(archive.subarray(0, midpoint));
+					setTimeout(() => {
+						controller.enqueue(archive.subarray(midpoint));
+						controller.close();
+					}, 150);
+				}, 150);
+			},
+		});
+		return new Response(body, {
+			headers: { "content-length": String(archive.length) },
+		});
+	}
 	return new Response(archive);
 };
 `;
@@ -590,6 +639,8 @@ exit 0
 
 	return {
 		home,
+		archive,
+		release,
 		binDir,
 		binRoot,
 		usrBin,
@@ -1451,9 +1502,16 @@ describe("CLI behavioural: modeler install", () => {
 			assert.deepStrictEqual(sandbox.toolCalls(), brewChecks);
 
 			sandbox.resetToolCalls();
-			const installed = await sandbox.install({ BREW_INSTALLED: "1" });
+			const installed = await sandbox.install({
+				BREW_INSTALLED: "1",
+				C8CTL_SETUP_PROGRESS: "1",
+			});
 			assert.strictEqual(installed.status, 0, installed.stderr);
 			assert.match(installed.stdout, /Installed Camunda Modeler with Homebrew/);
+			assert.deepStrictEqual(
+				setupProgressEvents(installed.stderr).map((event) => event.phase),
+				["start", "end"],
+			);
 			assert.deepStrictEqual(sandbox.toolCalls(), [
 				...brewChecks,
 				"brew install --cask camunda-modeler",
@@ -1672,6 +1730,89 @@ describe("CLI behavioural: modeler install", () => {
 		}
 	});
 
+	test("emits download speed for a quiet macOS Modeler download", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		fakeReleaseTools(sandbox);
+		try {
+			const result = await sandbox.install(
+				{
+					C8CTL_SETUP_PROGRESS: "1",
+					MODELER_PROGRESS_DELAY: "1",
+				},
+				"--quiet",
+			);
+			assert.strictEqual(result.status, 0, result.stderr);
+			const events = setupProgressEvents(result.stderr);
+			assert.strictEqual(events[0]?.phase, "start");
+			assert.ok(
+				events.some(
+					(event) => event.type === "download" && event.phase === "progress",
+				),
+			);
+			const progressEvent = events.find(
+				(event) => event.type === "download" && event.phase === "progress",
+			);
+			assert.ok(
+				progressEvent?.type === "download" &&
+					progressEvent.phase === "progress",
+			);
+			assert.ok(
+				typeof progressEvent.speedBytesPerSecond === "number" &&
+					progressEvent.speedBytesPerSecond > 0,
+			);
+			const lastEvent = events.at(-1);
+			assert.ok(lastEvent?.phase === "end" && lastEvent.success);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("emits speed and ETA for a quiet Linux Modeler download", {
+		skip: isWindows,
+	}, async () => {
+		const sandbox = createLinuxSandbox();
+		try {
+			writeFileSync(
+				join(sandbox.release, "progress-payload.bin"),
+				progressPayload(),
+			);
+			execFileSync("tar", [
+				"-czf",
+				sandbox.archive,
+				"-C",
+				dirname(sandbox.release),
+				basename(sandbox.release),
+			]);
+			const result = await sandbox.install(
+				{
+					C8CTL_SETUP_PROGRESS: "1",
+					MODELER_PROGRESS_CHUNKS: "1",
+				},
+				"--quiet",
+			);
+			assert.strictEqual(result.status, 0, result.stderr);
+			const progressEvent = setupProgressEvents(result.stderr).find(
+				(event) => event.type === "download" && event.phase === "progress",
+			);
+			assert.ok(
+				progressEvent?.type === "download" &&
+					progressEvent.phase === "progress",
+			);
+			assert.ok(
+				typeof progressEvent.speedBytesPerSecond === "number" &&
+					progressEvent.speedBytesPerSecond > 0,
+			);
+			assert.ok(
+				typeof progressEvent.etaSeconds === "number" &&
+					progressEvent.etaSeconds > 0,
+			);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
 	test("installs to ~/Applications when /Applications is not writable", {
 		skip: !isMac,
 	}, async () => {
@@ -1821,8 +1962,14 @@ describe("CLI behavioural: modeler install", () => {
 			assert.deepStrictEqual(sandbox.toolCalls(), wingetChecks);
 
 			sandbox.resetToolCalls();
-			const installed = await sandbox.install();
+			const installed = await sandbox.install({
+				C8CTL_SETUP_PROGRESS: "1",
+			});
 			assert.strictEqual(installed.status, 0, installed.stderr);
+			assert.deepStrictEqual(
+				setupProgressEvents(installed.stderr).map((event) => event.phase),
+				["start", "end"],
+			);
 			assert.ok(
 				installed.stdout.includes(
 					`Installed Camunda Modeler with winget to ${sandbox.installDir}`,
