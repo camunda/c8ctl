@@ -12,7 +12,15 @@ import {
 	statSync,
 	watch,
 } from "node:fs";
-import { basename, dirname, extname, join, resolve, sep } from "node:path";
+import {
+	basename,
+	dirname,
+	extname,
+	join,
+	relative,
+	resolve,
+	sep,
+} from "node:path";
 import { normalizeToError, SilentError } from "../core/index.ts";
 import { defineCommand } from "../framework/index.ts";
 import {
@@ -586,116 +594,151 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			.sort();
 	};
 
+	// Startup snapshot (extension and project mode). fs.watch() returning
+	// does not mean events are flowing: on macOS FSEvents starts its stream
+	// asynchronously, so a change made just after the banner could produce
+	// no event at all. A synchronous stat snapshot of every watched file is
+	// therefore taken BEFORE arming the watch, and a short-lived stat poll
+	// compares against it after the banner. Any difference is fed into the
+	// same listener as an fs event, so the debounce and cooldown collapse a
+	// poll hit and an fs event for the same change into one deploy, and the
+	// .c8ignore / extension filters apply unchanged. (Descriptor mode has its
+	// own descriptor poll and post-arm check.)
+	const startupSnapshots = new Map<string, Map<string, string>>();
+	if (!descriptorMode) {
+		for (const path of resolvedPaths) {
+			startupSnapshots.set(path, snapshotWatchedFiles(path));
+		}
+	}
+
+	/** Fingerprints of the files a change under `path` would deploy. */
+	function snapshotWatchedFiles(path: string): Map<string, string> {
+		const files = watchedFilesUnder(path);
+		if (projectMode) {
+			const descriptor = join(path, CAMUNDA_PROJECT_FILE);
+			if (existsSync(descriptor)) files.push(descriptor);
+		}
+		return new Map(files.map((file) => [file, descriptorFingerprint(file)]));
+	}
+
+	const listeners = new Map<
+		string,
+		(eventType: string, filename: string | null) => void
+	>();
+
 	// Watch each path
 	const watchers = resolvedPaths.map((path) => {
 		const stats = statSync(path);
 		const isDirectory = stats.isDirectory();
 
+		const listener = (_eventType: string, filename: string | null): void => {
+			if (!filename) return;
+
+			const file = filename;
+
+			if (descriptorMode && projectRoot) {
+				pendingChanges.add(filename.split(sep).join("/"));
+				scheduleDescriptorModeChange(projectRoot, DEBOUNCE_DELAY);
+				return;
+			}
+
+			const ext = extname(filename);
+			if (!effectiveExtensions.includes(ext)) {
+				return;
+			}
+
+			// The project descriptor is metadata, never a deployable
+			// resource. In project mode a descriptor change still
+			// triggers a full project redeploy below.
+			if (!projectMode && basename(filename) === CAMUNDA_PROJECT_FILE) {
+				return;
+			}
+
+			const fullPath = isDirectory ? resolve(path, filename) : path;
+
+			// Skip files matching .c8ignore rules
+			if (ig && isIgnored(ig, fullPath, ignoreBaseDir)) {
+				return;
+			}
+
+			// In project mode, key debounce/cooldown by the project root
+			// so that a burst of changes to different files collapses
+			// into a single full-project deploy within the debounce window.
+			const debounceKey = projectMode && projectRoot ? projectRoot : fullPath;
+
+			// Clear any pending debounce for this key and restart the timer.
+			// This ensures we wait until the file system is quiet before reading.
+			const existing = debounceTimers.get(debounceKey);
+			if (existing) clearTimeout(existing);
+
+			debounceTimers.set(
+				debounceKey,
+				setTimeout(async () => {
+					debounceTimers.delete(debounceKey);
+
+					// SIGINT may have fired between the timer being scheduled
+					// and this callback running. Bail before doing any I/O.
+					if (shuttingDown) return;
+
+					// Check cooldown to prevent duplicate deploys
+					const lastDeploy = recentlyDeployed.get(debounceKey);
+					const now = Date.now();
+					if (lastDeploy && now - lastDeploy < DEPLOY_COOLDOWN) {
+						return;
+					}
+
+					// Check if file still exists (might have been deleted).
+					// In project mode, deletions are meaningful changes — the
+					// project should be redeployed without the removed file.
+					if (!projectMode && !existsSync(fullPath)) {
+						logger.info(`⚠️  File deleted, skipping: ${basename(file)}`);
+						return;
+					}
+
+					logger.info(`\n🔄 Change detected: ${basename(file)}`);
+					recentlyDeployed.set(debounceKey, Date.now());
+
+					// In project mode, deploy the entire project root instead
+					// of the single changed file.
+					const deployPaths =
+						projectMode && projectRoot ? [projectRoot] : [fullPath];
+
+					const ac = new AbortController();
+					inflightDeploys.add(ac);
+					try {
+						await deployResources(deployPaths, {
+							profile: ctx.profile,
+							continueOnError: flags.force,
+							continueOnUserError: true,
+							signal: ac.signal,
+							verbose: ctx.verbose,
+							loadDeployAlways: serverSupportsExtensions,
+							extensionList: effectiveExtensions,
+						});
+					} catch (error) {
+						// `deployResources()` normally returns early when its signal
+						// is aborted, so SIGINT cancellation is not expected to land
+						// here. Keep this as a defensive fallback in case an
+						// aborted deploy ever re-throws — and never log it as a
+						// deploy failure, since the goodbye message is the
+						// user-visible shutdown signal.
+						if (ac.signal.aborted) return;
+						logger.error(
+							`Failed to deploy ${projectMode ? "project" : basename(file)}`,
+							normalizeToError(error, "Deployment request failed"),
+						);
+					} finally {
+						inflightDeploys.delete(ac);
+					}
+				}, DEBOUNCE_DELAY),
+			);
+		};
+		listeners.set(path, listener);
+
 		const watcher = watchWithRetry(
 			path,
 			{ recursive: isDirectory },
-			(_eventType, filename) => {
-				if (!filename) return;
-
-				const file = filename;
-
-				if (descriptorMode && projectRoot) {
-					pendingChanges.add(filename.split(sep).join("/"));
-					scheduleDescriptorModeChange(projectRoot, DEBOUNCE_DELAY);
-					return;
-				}
-
-				const ext = extname(filename);
-				if (!effectiveExtensions.includes(ext)) {
-					return;
-				}
-
-				// The project descriptor is metadata, never a deployable
-				// resource. In project mode a descriptor change still
-				// triggers a full project redeploy below.
-				if (!projectMode && basename(filename) === CAMUNDA_PROJECT_FILE) {
-					return;
-				}
-
-				const fullPath = isDirectory ? resolve(path, filename) : path;
-
-				// Skip files matching .c8ignore rules
-				if (ig && isIgnored(ig, fullPath, ignoreBaseDir)) {
-					return;
-				}
-
-				// In project mode, key debounce/cooldown by the project root
-				// so that a burst of changes to different files collapses
-				// into a single full-project deploy within the debounce window.
-				const debounceKey = projectMode && projectRoot ? projectRoot : fullPath;
-
-				// Clear any pending debounce for this key and restart the timer.
-				// This ensures we wait until the file system is quiet before reading.
-				const existing = debounceTimers.get(debounceKey);
-				if (existing) clearTimeout(existing);
-
-				debounceTimers.set(
-					debounceKey,
-					setTimeout(async () => {
-						debounceTimers.delete(debounceKey);
-
-						// SIGINT may have fired between the timer being scheduled
-						// and this callback running. Bail before doing any I/O.
-						if (shuttingDown) return;
-
-						// Check cooldown to prevent duplicate deploys
-						const lastDeploy = recentlyDeployed.get(debounceKey);
-						const now = Date.now();
-						if (lastDeploy && now - lastDeploy < DEPLOY_COOLDOWN) {
-							return;
-						}
-
-						// Check if file still exists (might have been deleted).
-						// In project mode, deletions are meaningful changes — the
-						// project should be redeployed without the removed file.
-						if (!projectMode && !existsSync(fullPath)) {
-							logger.info(`⚠️  File deleted, skipping: ${basename(file)}`);
-							return;
-						}
-
-						logger.info(`\n🔄 Change detected: ${basename(file)}`);
-						recentlyDeployed.set(debounceKey, Date.now());
-
-						// In project mode, deploy the entire project root instead
-						// of the single changed file.
-						const deployPaths =
-							projectMode && projectRoot ? [projectRoot] : [fullPath];
-
-						const ac = new AbortController();
-						inflightDeploys.add(ac);
-						try {
-							await deployResources(deployPaths, {
-								profile: ctx.profile,
-								continueOnError: flags.force,
-								continueOnUserError: true,
-								signal: ac.signal,
-								verbose: ctx.verbose,
-								loadDeployAlways: serverSupportsExtensions,
-								extensionList: effectiveExtensions,
-							});
-						} catch (error) {
-							// `deployResources()` normally returns early when its signal
-							// is aborted, so SIGINT cancellation is not expected to land
-							// here. Keep this as a defensive fallback in case an
-							// aborted deploy ever re-throws — and never log it as a
-							// deploy failure, since the goodbye message is the
-							// user-visible shutdown signal.
-							if (ac.signal.aborted) return;
-							logger.error(
-								`Failed to deploy ${projectMode ? "project" : basename(file)}`,
-								normalizeToError(error, "Deployment request failed"),
-							);
-						} finally {
-							inflightDeploys.delete(ac);
-						}
-					}, DEBOUNCE_DELAY),
-				);
-			},
+			listener,
 			() => {
 				if (descriptorMode && projectRoot) {
 					// Treat every selected file as changed, so edits made while
@@ -758,6 +801,41 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		}
 	}
 
+	// Startup reconcile poll: see the snapshot above. It only detects
+	// changes and routes them through the normal listener; it stops after
+	// STARTUP_RECONCILE_MS, by which time the watch backend is delivering
+	// events. The duration is a safety net, not a correctness signal.
+	let startupPoll: ReturnType<typeof setInterval> | undefined;
+	if (startupSnapshots.size > 0) {
+		const pollStarted = Date.now();
+		startupPoll = setInterval(() => {
+			if (shuttingDown) return;
+			for (const [path, previous] of startupSnapshots) {
+				const listener = listeners.get(path);
+				if (!listener) continue;
+				const current = snapshotWatchedFiles(path);
+				const changed = new Set<string>();
+				for (const [file, fingerprint] of current) {
+					if (previous.get(file) !== fingerprint) changed.add(file);
+				}
+				for (const file of previous.keys()) {
+					if (!current.has(file)) changed.add(file);
+				}
+				startupSnapshots.set(path, current);
+				for (const file of changed) {
+					listener(
+						"change",
+						file === path ? basename(file) : relative(path, file),
+					);
+				}
+			}
+			if (Date.now() - pollStarted >= STARTUP_RECONCILE_MS) {
+				clearInterval(startupPoll);
+				startupPoll = undefined;
+			}
+		}, STARTUP_RECONCILE_INTERVAL_MS);
+	}
+
 	// Block until SIGINT, then close watchers, cancel any pending debounced
 	// deploys, abort any in-flight HTTP deploys, and resolve so the handler
 	// returns naturally. The framework treats this as `{ kind: "never" }`
@@ -779,6 +857,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			for (const timer of retryTimers) clearTimeout(timer);
 			retryTimers.clear();
 			if (descriptorPoll) clearInterval(descriptorPoll);
+			if (startupPoll) clearInterval(startupPoll);
 			for (const timer of debounceTimers.values()) clearTimeout(timer);
 			debounceTimers.clear();
 			for (const ac of inflightDeploys) ac.abort();
@@ -836,6 +915,15 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
  */
 /** How often a watch that failed on a bad entry is retried. */
 const WATCH_RETRY_MS = 500;
+
+/**
+ * How long, after arming the watch, the startup stat poll keeps
+ * reconciling against the pre-arm snapshot, and how often it polls.
+ * Safety-net durations: the poll exists because FSEvents (macOS) may not
+ * deliver events for a change made right after fs.watch() returns.
+ */
+const STARTUP_RECONCILE_MS = 5000;
+const STARTUP_RECONCILE_INTERVAL_MS = 100;
 
 function descriptorFingerprint(path: string): string {
 	const part = (stats: BigIntStats | undefined) =>
