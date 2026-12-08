@@ -22,11 +22,20 @@ The wizard orchestrates the commands that own each capability instead of
 reimplementing them: `c8ctl cluster start`/`stop` (cluster plugin),
 `c8ctl modeler install` (modeler plugin), `c8ctl skills install` (skills
 plugin), `c8ctl mcp install` (mcp plugin) and `c8ctl deploy` (core).
+Before prompting, setup reports cached Camunda 8 Run versions, local cluster
+status and version, Modeler installation, detected AI coding harnesses and MCP
+clients, and whether `gh` is on PATH. It reuses a healthy local cluster and an
+existing Modeler installation rather than starting or installing a second copy.
+An untracked or failed-startup cluster is not started again; setup shows the
+cluster's recovery guidance instead.
+
 Children run pinned to text output. Routine progress is buffered; warnings
-remain visible and mark the step `[WARNING]`. Steps that cannot run are marked
-`[SKIPPED]` with a reason and follow-up command, including when no supported
-AI harness or MCP client is detected. The final summary and “What's next”
-block include skipped work.
+remain visible and mark the step `[WARNING]`. `[REUSED]` distinguishes existing
+work from newly completed work. Steps that cannot run are marked `[SKIPPED]`
+with a reason and follow-up command, including when no supported AI harness or
+MCP client is detected. Failed steps show a retry command; Ctrl+C interrupts
+the active child and prints recovery instructions. The final summary and
+“What's next” block include reused and skipped work.
 
 Removal orchestrates the same owners: the unified preview is built from
 shared inspection helpers and a `modeler uninstall --dry-run` probe, and after

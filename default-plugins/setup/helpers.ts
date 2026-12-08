@@ -68,6 +68,85 @@ export interface SetupComponent {
 /** Wizard sections, in display order. */
 export type SetupComponentGroup = "Essentials" | "AI-assisted development";
 
+export interface SetupMachineInventory {
+	readonly c8runVersions: readonly string[] | null;
+	readonly c8runError?: string;
+	readonly cluster: {
+		readonly status:
+			| "running"
+			| "stopped"
+			| "unknown"
+			| "untracked"
+			| "failed-startup"
+			| "starting";
+		readonly healthy: boolean;
+		readonly version?: string;
+		readonly detail?: string;
+	};
+	readonly modeler: {
+		readonly status: "installed" | "not-installed" | "unknown";
+		readonly detail: string;
+	};
+	readonly codingHarnesses: readonly string[];
+	readonly mcpClients: readonly string[];
+	readonly githubCli: boolean;
+}
+
+const HARNESS_LABELS: Readonly<Record<string, string>> = {
+	"claude-code": "Claude Code",
+	"github-copilot": "GitHub Copilot CLI",
+	cursor: "Cursor",
+	vscode: "VS Code",
+	"claude-desktop": "Claude Desktop",
+};
+
+function harnessNames(harnesses: readonly string[]): string {
+	return harnesses
+		.map((harness) => HARNESS_LABELS[harness] ?? harness)
+		.join(", ");
+}
+
+/** Machine inventory shown before setup asks which components to install. */
+export function renderSetupMachineInventory(
+	inventory: SetupMachineInventory,
+): string {
+	const c8runLine =
+		inventory.c8runVersions === null
+			? `Camunda 8 Run versions in the c8ctl cache: could not inspect (${inventory.c8runError ?? "unknown error"}).`
+			: inventory.c8runVersions.length > 0
+				? `Camunda 8 Run versions in the c8ctl cache: ${inventory.c8runVersions.join(", ")}.`
+				: "Camunda 8 Run versions in the c8ctl cache: none.";
+	const clusterLine =
+		inventory.cluster.status === "running" && inventory.cluster.healthy
+			? `Local cluster: already running${inventory.cluster.version ? ` (Camunda 8 Run ${inventory.cluster.version})` : " (version not identified)"}; setup will reuse it.`
+			: inventory.cluster.status === "running"
+				? `Local cluster: c8ctl reports it running${inventory.cluster.version ? ` (Camunda 8 Run ${inventory.cluster.version})` : ""}, but the default health endpoint is not healthy${inventory.cluster.detail ? ` (${inventory.cluster.detail})` : ""}.`
+				: inventory.cluster.status === "untracked"
+					? `Local cluster: untracked processes are running${inventory.cluster.version ? ` (Camunda 8 Run ${inventory.cluster.version})` : ""}; stop or inspect them before setup.${inventory.cluster.detail ? ` ${inventory.cluster.detail}` : ""}`
+					: inventory.cluster.status === "failed-startup"
+						? `Local cluster: processes remain after a failed startup; stop or inspect them before setup.${inventory.cluster.detail ? ` ${inventory.cluster.detail}` : ""}`
+						: inventory.cluster.status === "starting"
+							? `Local cluster: starting or unresponsive; inspect it before setup.${inventory.cluster.detail ? ` ${inventory.cluster.detail}` : ""}`
+							: inventory.cluster.status === "stopped"
+								? `Local cluster: not running${inventory.cluster.detail ? ` (${inventory.cluster.detail})` : ""}.`
+								: `Local cluster: status unknown (${inventory.cluster.detail ?? "the status probe failed"}); setup will verify again before deciding whether to start.`;
+	const modelerLine =
+		inventory.modeler.status === "installed"
+			? `Desktop Modeler: already installed; ${inventory.modeler.detail}`
+			: inventory.modeler.status === "not-installed"
+				? `Desktop Modeler: not installed. ${inventory.modeler.detail}`
+				: `Desktop Modeler: status unknown (${inventory.modeler.detail}); c8ctl modeler install will check before installing.`;
+	return [
+		"Machine check before setup:",
+		`  ${c8runLine}`,
+		`  ${clusterLine}`,
+		`  ${modelerLine}`,
+		`  AI coding tools: ${harnessNames(inventory.codingHarnesses) || "none detected"}.`,
+		`  MCP clients: ${harnessNames(inventory.mcpClients) || "none detected"}.`,
+		`  GitHub CLI (gh): ${inventory.githubCli ? "available on PATH" : "not found on PATH"}.`,
+	].join("\n");
+}
+
 /**
  * Everything the setup wizard offers, grouped by what it is for: the
  * Essentials get a local Camunda 8 running with something to look at,
@@ -243,10 +322,16 @@ export const SETUP_STEPS: readonly SetupStep[] = [
 
 // ── Step results ───────────────────────────────────────────────────
 
-export type SetupStepStatus = "success" | "warning" | "error" | "skipped";
+export type SetupStepStatus =
+	| "success"
+	| "reused"
+	| "warning"
+	| "error"
+	| "skipped";
 
 const STATUS_TAGS: Record<SetupStepStatus, string> = {
 	success: "[SUCCESS]",
+	reused: "[REUSED]",
 	warning: "[WARNING]",
 	error: "[ERROR]",
 	skipped: "[SKIPPED]",
@@ -258,6 +343,7 @@ const RED = `${ESC}31m`;
 
 const STATUS_COLORS: Record<SetupStepStatus, string> = {
 	success: GREEN,
+	reused: BRAND_BLUE,
 	warning: YELLOW,
 	error: RED,
 	skipped: DIM,
@@ -266,8 +352,8 @@ const STATUS_COLORS: Record<SetupStepStatus, string> = {
 /**
  * The tail of a finished step's line: a dot leader and the status tag.
  * `width` is the longest title in the plan, so the tags line up. With
- * `color`, success, warning, error, and skipped statuses use green,
- * yellow, red, and dim tags.
+ * `color`, success, reused, warning, error, and skipped statuses use
+ * green, blue, yellow, red, and dim tags.
  */
 export function formatStepStatusSuffix(
 	title: string,

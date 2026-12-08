@@ -35,6 +35,10 @@
  *                                   the start (before any `cluster
  *                                   start`); any other value starts it
  *                                   down.
+ *   C8CTL_SETUP_STUB_CLUSTER_START_CAPTURE=file — record every fake
+ *                                   `cluster start` invocation in this file.
+ *   C8CTL_SETUP_STUB_HOLD_CLUSTER_START=1 — keep `cluster start` active
+ *                                   until it receives a signal.
  *   C8CTL_SETUP_STUB_CAPTURE=file — the process-instance creation request
  *                                   body is written to this file.
  *   C8CTL_SETUP_STUB_DEPLOY_CAPTURE=file — the deployment request's
@@ -62,6 +66,9 @@
  *   C8CTL_SETUP_STUB_MODELER=malformed-target — the probe says removal
  *                                   would change state but omits its target.
  *   C8CTL_SETUP_STUB_MODELER=homebrew — preview a Homebrew-managed app.
+ *   C8CTL_SETUP_STUB_MODELER_INSTALLATION=absent — make the machine
+ *                                   inventory's `modeler install --dry-run`
+ *                                   probe report that Modeler is not installed.
  *   C8CTL_SETUP_STUB_CLUSTER_WARN=1 — the fake `cluster start` prints a
  *                                   warning on stderr while succeeding.
  *   C8CTL_SETUP_STUB_CLUSTER_ROUTINE_STDERR=1 — the fake `cluster start`
@@ -293,8 +300,10 @@ class FakeChild extends EventEmitter {
 	stdin = null;
 	stdout = new PassThrough();
 	stderr = new PassThrough();
+	onKill?: (signal: NodeJS.Signals | undefined) => void;
 	unref(): void {}
-	kill(): boolean {
+	kill(signal?: NodeJS.Signals): boolean {
+		this.onKill?.(signal);
 		return true;
 	}
 }
@@ -604,10 +613,33 @@ Object.defineProperty(childProcess, "spawn", {
 					stdout: `${JSON.stringify({
 						status: running ? "running" : "stopped",
 						version,
+						...(running
+							? {
+									urls: {
+										health: "http://localhost:9600/actuator/health",
+									},
+								}
+							: {}),
 					})}\n`,
 				});
 			}
 			if (argv.includes("start")) {
+				const startCapture = process.env.C8CTL_SETUP_STUB_CLUSTER_START_CAPTURE;
+				if (startCapture) fs.appendFileSync(startCapture, "start\n");
+				if (process.env.C8CTL_SETUP_STUB_HOLD_CLUSTER_START === "1") {
+					const child = new FakeChild();
+					child.onKill = (signal) => {
+						process.nextTick(() => {
+							child.stdout.end();
+							child.stderr.end();
+							child.emit("close", null, signal ?? "SIGINT");
+						});
+					};
+					process.nextTick(() =>
+						child.stderr.write("stubbed cluster start is active\n"),
+					);
+					return child;
+				}
 				if (failStep === "start-cluster") {
 					// Like the real plugin: chatter on stdout, diagnostics on stderr.
 					return fakeChild(1, {
@@ -705,9 +737,28 @@ Object.defineProperty(childProcess, "spawn", {
 			return fakeChild(1);
 		}
 		if (
+			argv.includes("modeler") &&
+			argv.includes("install") &&
+			argv.includes("--dry-run")
+		) {
+			const absent =
+				process.env.C8CTL_SETUP_STUB_MODELER_INSTALLATION === "absent";
+			return fakeChild(0, {
+				stdout: `${JSON.stringify({
+					dryRun: true,
+					command: "modeler install",
+					message: absent
+						? "Dry run: would install Camunda Modeler to /Applications/Camunda Modeler.app."
+						: "Camunda Modeler is already installed at /Applications/Camunda Modeler.app; skipping installation.",
+					wouldChange: absent,
+				})}\n`,
+			});
+		}
+		if (
 			process.env.C8CTL_SETUP_STUB_MODELER_ASSOC_WARN === "1" &&
 			argv.includes("modeler") &&
-			argv.includes("install")
+			argv.includes("install") &&
+			!argv.includes("--dry-run")
 		) {
 			return fakeChild(0, {
 				stdout: "Camunda Modeler is installed at /usr/bin/camunda-modeler.\n",
@@ -717,7 +768,8 @@ Object.defineProperty(childProcess, "spawn", {
 		if (
 			process.env.C8CTL_SETUP_STUB_MODELER_WARN === "1" &&
 			argv.includes("modeler") &&
-			argv.includes("install")
+			argv.includes("install") &&
+			!argv.includes("--dry-run")
 		) {
 			return fakeChild(0, {
 				stdout:
@@ -867,10 +919,10 @@ globalThis.fetch = async (
 
 	// Local cluster health — UP once the fake `cluster start` ran.
 	if (url.startsWith("http://localhost:9600/")) {
-		clusterHealthChecks += 1;
 		if (
 			process.env.C8CTL_SETUP_STUB_CLUSTER_DIES_BEFORE_DEPLOY === "1" &&
-			clusterHealthChecks > 1
+			clusterRunning &&
+			clusterHealthChecks > 0
 		) {
 			clusterRunning = false;
 		}
@@ -879,6 +931,7 @@ globalThis.fetch = async (
 				code: "ECONNREFUSED",
 			});
 		}
+		clusterHealthChecks += 1;
 		return json({ status: "UP" });
 	}
 

@@ -5,11 +5,10 @@
  * step.
  * While a step runs on a terminal, a braille spinner ticks on its open
  * title line so long steps don't look frozen (piped and --quiet output
- * stays static). Each step ends in a `[SUCCESS]`, `[WARNING]`, `[ERROR]` or
- * `[SKIPPED]` line in an aligned column (green, yellow, red and dim on a
- * terminal). Skips include their reason and follow-up command; warnings
- * are non-fatal, and a failed step prints its error on the following
- * lines while unrelated steps still run.
+ * stays static). Each step ends in a `[SUCCESS]`, `[REUSED]`, `[WARNING]`,
+ * `[ERROR]` or `[SKIPPED]` line in an aligned column. Skips include their
+ * reason and follow-up command; warnings are non-fatal, and a failed step
+ * prints its error and retry command while unrelated steps still run.
  *
  * The browser opens once: c8run itself opens it when the cluster
  * reports healthy, exactly as on a plain `c8ctl cluster start`.
@@ -67,13 +66,19 @@ import { extractProcessId } from "../../src/utils/command-local/process-instance
 import {
 	CAMUNDA_SKILLS_REPOSITORY,
 	detectInstalledHarnesses,
+	executableIsOnPath,
 } from "../../src/utils/command-local/skills-install-helpers.ts";
 import {
 	removeSetupBlueprint,
 	SETUP_BLUEPRINTS,
 	scaffoldSetupBlueprint,
 } from "./blueprint-scaffold.ts";
-import { checkLocalClusterHealth } from "./detectors.ts";
+import {
+	c8runCacheDir,
+	checkLocalClusterHealth,
+	installedCamunda8RunVersions,
+	LOCAL_CLUSTER_HEALTH_URL,
+} from "./detectors.ts";
 import {
 	createLineForwarder,
 	defaultSelection,
@@ -82,10 +87,12 @@ import {
 	formatStepStatusSuffix,
 	isClusterProgressLine,
 	renderNextSteps,
+	renderSetupMachineInventory,
 	renderWelcomeBanner,
 	SETUP_COMPONENTS,
 	SETUP_STEPS,
 	type SetupComponentId,
+	type SetupMachineInventory,
 	type SetupStepId,
 	type SetupStepStatus,
 	type StepSpinner,
@@ -128,6 +135,20 @@ interface SetupRun {
 	processInstanceKey?: ProcessInstanceKey;
 }
 
+interface SetupExecution {
+	readonly signal: AbortSignal;
+	readonly installInterruptHandler: () => () => void;
+	interrupted: boolean;
+	activeStep?: SetupStepId;
+}
+
+class SetupInterruptedError extends Error {
+	constructor() {
+		super("Setup was interrupted by Ctrl+C.");
+		this.name = "SetupInterruptedError";
+	}
+}
+
 /**
  * Explicit flags override the checkbox selection: --no-modeler wins.
  * Dependencies are then re-enforced, so a flag cannot resurrect a
@@ -159,6 +180,12 @@ function effectiveBlueprint(
 type StepOutcome =
 	| { readonly status: "success" }
 	| {
+			readonly status: "reused";
+			readonly reason: string;
+			readonly warning?: string;
+			readonly nextSteps?: readonly string[];
+	  }
+	| {
 			readonly status: "skipped";
 			readonly reason: string;
 			readonly nextSteps: readonly string[];
@@ -168,12 +195,17 @@ type StepOutcome =
 			readonly reason: string;
 			readonly nextSteps?: readonly string[];
 	  }
-	| { readonly status: "error"; readonly reason: string };
+	| {
+			readonly status: "error";
+			readonly reason: string;
+			readonly nextSteps: readonly string[];
+	  };
 
 type StepExecutorResult = Exclude<StepOutcome, { status: "error" }>;
 type StepExecutor = (
 	ctx: PluginCtx,
 	run: SetupRun,
+	execution: SetupExecution,
 ) => Promise<StepExecutorResult> | StepExecutorResult;
 
 async function runPrerequisites(ctx: PluginCtx): Promise<StepExecutorResult> {
@@ -241,12 +273,14 @@ function spawnC8ctl(
 		promoteStderrLine,
 		stderrPassthrough = false,
 		extraEnv,
+		signal,
 	}: {
 		skipStdoutLine?: (line: string) => boolean;
 		promoteStdoutLine?: (line: string) => boolean;
 		promoteStderrLine?: (line: string) => boolean;
 		stderrPassthrough?: boolean;
 		extraEnv?: Record<string, string>;
+		signal?: AbortSignal;
 	} = {},
 ): Promise<void> {
 	const label = `c8ctl ${argv.join(" ")}`;
@@ -264,6 +298,13 @@ function spawnC8ctl(
 				env: { ...process.env, C8CTL_OUTPUT_MODE: "text", ...extraEnv },
 			},
 		);
+		const interruptChild = () => {
+			child.kill("SIGINT");
+		};
+		signal?.addEventListener("abort", interruptChild, { once: true });
+		if (signal?.aborted) interruptChild();
+		const removeAbortListener = () =>
+			signal?.removeEventListener("abort", interruptChild);
 		const out = createLineForwarder({
 			write: (line) =>
 				ctx.logger.info(line, {
@@ -284,12 +325,21 @@ function spawnC8ctl(
 		child.stderr?.setEncoding("utf-8");
 		child.stdout?.on("data", (chunk: string) => out.push(chunk));
 		child.stderr?.on("data", (chunk: string) => err.push(chunk));
-		child.on("error", (error) =>
-			rejectPromise(new Error(`Could not run ${label}: ${error.message}`)),
-		);
-		child.on("close", (code) => {
+		child.on("error", (error) => {
+			rejectPromise(
+				signal?.aborted
+					? new SetupInterruptedError()
+					: new Error(`Could not run ${label}: ${error.message}`),
+			);
+		});
+		child.on("close", (code, childSignal) => {
+			removeAbortListener();
 			out.flush();
 			err.flush();
+			if (signal?.aborted || childSignal === "SIGINT") {
+				rejectPromise(new SetupInterruptedError());
+				return;
+			}
 			if (code === 0) {
 				resolvePromise();
 			} else {
@@ -299,10 +349,14 @@ function spawnC8ctl(
 	});
 }
 
-function spawnClusterStart(ctx: PluginCtx): Promise<void> {
+function spawnClusterStart(
+	ctx: PluginCtx,
+	execution: SetupExecution,
+): Promise<void> {
 	return spawnC8ctl(ctx, ["cluster", "start"], {
 		skipStdoutLine: isClusterProgressLine,
 		stderrPassthrough: true,
+		signal: execution.signal,
 	});
 }
 
@@ -337,7 +391,10 @@ function spawnClusterStopPurge(ctx: PluginCtx): Promise<void> {
  * line forwarding would leak the payload into the removal output. As in
  * spawnC8ctl, process.execArgv carries test preloads into the child.
  */
-function captureC8ctlJson(argv: string[]): Promise<unknown> {
+function captureC8ctlJson(
+	argv: string[],
+	{ signal }: { signal?: AbortSignal } = {},
+): Promise<unknown> {
 	const label = `c8ctl ${argv.join(" ")}`;
 	return new Promise((resolvePromise, rejectPromise) => {
 		const child = spawn(
@@ -348,6 +405,13 @@ function captureC8ctlJson(argv: string[]): Promise<unknown> {
 				env: { ...process.env, C8CTL_OUTPUT_MODE: "json" },
 			},
 		);
+		const interruptChild = () => {
+			child.kill("SIGINT");
+		};
+		signal?.addEventListener("abort", interruptChild, { once: true });
+		if (signal?.aborted) interruptChild();
+		const removeAbortListener = () =>
+			signal?.removeEventListener("abort", interruptChild);
 		let stdout = "";
 		let stderr = "";
 		child.stdout?.setEncoding("utf-8");
@@ -358,10 +422,19 @@ function captureC8ctlJson(argv: string[]): Promise<unknown> {
 		child.stderr?.on("data", (chunk: string) => {
 			stderr += chunk;
 		});
-		child.on("error", (error) =>
-			rejectPromise(new Error(`Could not run ${label}: ${error.message}`)),
-		);
-		child.on("close", (code) => {
+		child.on("error", (error) => {
+			rejectPromise(
+				signal?.aborted
+					? new SetupInterruptedError()
+					: new Error(`Could not run ${label}: ${error.message}`),
+			);
+		});
+		child.on("close", (code, childSignal) => {
+			removeAbortListener();
+			if (signal?.aborted || childSignal === "SIGINT") {
+				rejectPromise(new SetupInterruptedError());
+				return;
+			}
 			if (code !== 0) {
 				const detail = stderr.trim();
 				rejectPromise(
@@ -380,6 +453,44 @@ function captureC8ctlJson(argv: string[]): Promise<unknown> {
 			}
 		});
 	});
+}
+
+async function detectModelerInstallation(
+	signal: AbortSignal,
+): Promise<SetupMachineInventory["modeler"]> {
+	try {
+		const payload: unknown = await captureC8ctlJson(
+			["modeler", "install", "--dry-run"],
+			{ signal },
+		);
+		if (!isRecord(payload) || typeof payload.wouldChange !== "boolean") {
+			throw new Error(
+				'modeler install --dry-run returned an invalid response: expected a boolean "wouldChange" field.',
+			);
+		}
+		const message =
+			typeof payload.message === "string" && payload.message.length > 0
+				? payload.message
+				: "the installer did not report an installation location";
+		if (/already installed/i.test(message)) {
+			return { status: "installed", detail: message };
+		}
+		if (payload.wouldChange) {
+			return { status: "not-installed", detail: message };
+		}
+		return {
+			status: "unknown",
+			detail: `the installer reported no change: ${message}`,
+		};
+	} catch (error) {
+		if (signal.aborted || error instanceof SetupInterruptedError) {
+			throw new SetupInterruptedError();
+		}
+		return {
+			status: "unknown",
+			detail: error instanceof Error ? error.message : String(error),
+		};
+	}
 }
 
 /**
@@ -431,9 +542,12 @@ const CLUSTER_HEALTH_TIMEOUT_MS = 120_000;
 const CLUSTER_HEALTH_POLL_MS = 2_000;
 
 interface RunningClusterProbe {
+	readonly status: string;
 	readonly running: boolean;
+	readonly healthy: boolean;
 	/** The running version when the owner can attribute one. */
 	readonly version?: string;
+	readonly recovery?: string;
 }
 
 function parseClusterStatus(payload: unknown): RunningClusterProbe | undefined {
@@ -441,10 +555,18 @@ function parseClusterStatus(payload: unknown): RunningClusterProbe | undefined {
 		return undefined;
 	}
 	return {
+		status: payload.status,
 		running: payload.status !== "stopped",
+		healthy:
+			isRecord(payload.urls) &&
+			payload.urls.health === LOCAL_CLUSTER_HEALTH_URL,
 		version:
 			typeof payload.version === "string" && payload.version.length > 0
 				? payload.version
+				: undefined,
+		recovery:
+			typeof payload.recovery === "string" && payload.recovery.length > 0
+				? payload.recovery
 				: undefined,
 	};
 }
@@ -454,20 +576,27 @@ function parseClusterStatus(payload: unknown): RunningClusterProbe | undefined {
  * undefined when the probe itself fails — callers then fail safe: no stop,
  * and a purge of a genuinely running version is refused by the owner.
  */
-async function probeRunningCluster(): Promise<RunningClusterProbe | undefined> {
+async function probeRunningCluster(
+	signal?: AbortSignal,
+): Promise<RunningClusterProbe | undefined> {
 	try {
 		return parseClusterStatus(
-			await captureC8ctlJson(["cluster", "status", "--json"]),
+			await captureC8ctlJson(["cluster", "status", "--json"], { signal }),
 		);
-	} catch {
+	} catch (error) {
+		if (signal?.aborted || error instanceof SetupInterruptedError) {
+			throw new SetupInterruptedError();
+		}
 		return undefined;
 	}
 }
 
 /** The inventory's throwing variant of the same status probe. */
-async function detectClusterRunning(): Promise<RunningClusterProbe> {
+async function detectClusterRunning(
+	signal?: AbortSignal,
+): Promise<RunningClusterProbe> {
 	const probe = parseClusterStatus(
-		await captureC8ctlJson(["cluster", "status", "--json"]),
+		await captureC8ctlJson(["cluster", "status", "--json"], { signal }),
 	);
 	if (!probe) {
 		throw new Error(
@@ -477,11 +606,125 @@ async function detectClusterRunning(): Promise<RunningClusterProbe> {
 	return probe;
 }
 
+async function detectSetupCluster(
+	signal: AbortSignal,
+): Promise<SetupMachineInventory["cluster"]> {
+	try {
+		const probe = await detectClusterRunning(signal);
+		return {
+			status:
+				probe.status === "running"
+					? "running"
+					: probe.status === "stopped"
+						? "stopped"
+						: probe.status === "running (untracked)"
+							? "untracked"
+							: probe.status === "running after failed startup"
+								? "failed-startup"
+								: probe.status === "starting or unresponsive"
+									? "starting"
+									: "unknown",
+			healthy: probe.healthy,
+			...(probe.version === undefined ? {} : { version: probe.version }),
+			...(probe.status === "running"
+				? {}
+				: { detail: probe.recovery ?? `c8ctl status: ${probe.status}` }),
+		};
+	} catch (error) {
+		if (signal.aborted || error instanceof SetupInterruptedError) {
+			throw new SetupInterruptedError();
+		}
+		const statusError = error instanceof Error ? error.message : String(error);
+		const health = await checkLocalClusterHealth();
+		if (health.healthy) {
+			return {
+				status: "running",
+				healthy: true,
+				detail: `cluster status could not identify its version (${statusError})`,
+			};
+		}
+		return {
+			status: "unknown",
+			healthy: false,
+			detail: `${statusError}; default health endpoint: ${health.detail}`,
+		};
+	}
+}
+
+async function detectSetupMachine(
+	signal: AbortSignal,
+): Promise<SetupMachineInventory> {
+	let c8runVersions: string[] | null;
+	let c8runError: string | undefined;
+	try {
+		c8runVersions = installedCamunda8RunVersions({
+			cacheDir: c8runCacheDir(),
+		});
+	} catch (error) {
+		c8runVersions = null;
+		c8runError = error instanceof Error ? error.message : String(error);
+	}
+	const [cluster, modeler] = await Promise.all([
+		detectSetupCluster(signal),
+		detectModelerInstallation(signal),
+	]);
+	if (signal.aborted) throw new SetupInterruptedError();
+	return {
+		c8runVersions,
+		...(c8runError === undefined ? {} : { c8runError }),
+		cluster,
+		modeler,
+		codingHarnesses: detectInstalledHarnesses(),
+		mcpClients: detectMcpHarnesses().map(({ id }) => id),
+		githubCli: executableIsOnPath({
+			name: "gh",
+			env: process.env,
+			platform: process.platform,
+		}),
+	};
+}
+
 async function runClusterStart(
 	ctx: PluginCtx,
 	run: SetupRun,
+	execution: SetupExecution,
 ): Promise<StepExecutorResult> {
-	await spawnClusterStart(ctx);
+	const initialHealth = await checkLocalClusterHealth();
+	const cluster = await probeRunningCluster(execution.signal);
+	if (initialHealth.healthy) {
+		if (
+			cluster &&
+			(cluster.status === "running after failed startup" ||
+				cluster.status === "running (untracked)" ||
+				cluster.status === "starting or unresponsive")
+		) {
+			throw new Error(
+				cluster.recovery ??
+					`c8ctl reports "${cluster.status}". Run c8ctl cluster status, then c8ctl cluster stop before retrying setup.`,
+			);
+		}
+		run.clusterStarted = true;
+		const version = cluster?.healthy ? cluster.version : undefined;
+		return {
+			status: "reused",
+			reason: version
+				? `Camunda 8 Run ${version} is already healthy on the default local endpoint.`
+				: "A Camunda 8 cluster is already healthy on the default local endpoint; its version could not be identified.",
+		};
+	}
+	if (!cluster) {
+		throw new Error(
+			"Could not verify whether a local cluster is already running. Setup did not start another cluster; inspect it with c8ctl cluster status, then retry c8ctl setup.",
+		);
+	}
+	if (cluster.status !== "stopped") {
+		throw new Error(
+			cluster.recovery ??
+				`c8ctl reports "${cluster.status}", but the default local health endpoint is not healthy. Inspect the cluster with c8ctl cluster status and run c8ctl cluster stop before retrying setup.`,
+		);
+	}
+
+	await spawnClusterStart(ctx, execution);
 	const deadline = Date.now() + CLUSTER_HEALTH_TIMEOUT_MS;
 	for (;;) {
 		const health = await checkLocalClusterHealth();
@@ -501,20 +744,45 @@ async function runClusterStart(
 	}
 }
 
-async function runModelerInstall(ctx: PluginCtx): Promise<StepExecutorResult> {
+async function runModelerInstall(
+	ctx: PluginCtx,
+	_run: SetupRun,
+	execution: SetupExecution,
+): Promise<StepExecutorResult> {
 	// The modeler plugin owns the installation; setup runs it as a child
 	// process. Always quiet: the installer's progress chatter is noise next
 	// to the step report — the step's status line is the signal. Failures
-	// still surface with the child's diagnostics. An outdated existing
-	// installation completes with a warning and an update command.
+	// still surface with the child's diagnostics. An existing installation
+	// is reported as reused; an outdated one also carries an update command.
 	let updateAvailable = false;
+	let alreadyInstalledMessage: string | undefined;
 	await spawnC8ctl(ctx, ["modeler", "install", "--quiet"], {
+		promoteStdoutLine: (line) => {
+			if (/(?:already installed|is installed)/i.test(line)) {
+				alreadyInstalledMessage = line;
+				return true;
+			}
+			return false;
+		},
 		promoteStderrLine: (line) => {
 			const actionable = line.includes("c8ctl modeler update");
 			if (actionable) updateAvailable = true;
 			return actionable;
 		},
+		signal: execution.signal,
 	});
+	if (alreadyInstalledMessage) {
+		return {
+			status: "reused",
+			reason: alreadyInstalledMessage,
+			...(updateAvailable
+				? {
+						warning: "A newer Camunda Desktop Modeler version is available.",
+						nextSteps: ["c8ctl modeler update"],
+					}
+				: {}),
+		};
+	}
 	return updateAvailable
 		? {
 				status: "warning",
@@ -544,6 +812,7 @@ async function runBlueprintScaffold(
 async function runBlueprintDeploy(
 	ctx: PluginCtx,
 	run: SetupRun,
+	execution: SetupExecution,
 ): Promise<StepExecutorResult> {
 	const { logger } = ctx;
 	const directory = run.blueprintDir;
@@ -592,6 +861,7 @@ async function runBlueprintDeploy(
 					CAMUNDA_DEFAULT_TENANT_ID: LOCAL_TENANT_ID,
 					C8CTL_DATA_DIR: deployDataDir,
 				},
+				signal: execution.signal,
 			},
 		);
 	} finally {
@@ -651,7 +921,11 @@ function stageLocalProfile(deployDataDir: string): void {
 	);
 }
 
-async function runSkillsInstall(ctx: PluginCtx): Promise<StepExecutorResult> {
+async function runSkillsInstall(
+	ctx: PluginCtx,
+	_run: SetupRun,
+	execution: SetupExecution,
+): Promise<StepExecutorResult> {
 	const harnesses = detectInstalledHarnesses();
 	if (harnesses.length === 0) {
 		return {
@@ -670,6 +944,7 @@ async function runSkillsInstall(ctx: PluginCtx): Promise<StepExecutorResult> {
 		// per-harness failure granularity.
 		await spawnC8ctl(ctx, ["skills", "install", "--harness", harness], {
 			promoteStderrLine: (line) => line.includes("that another tool installed"),
+			signal: execution.signal,
 		});
 	}
 	return { status: "success" };
@@ -683,7 +958,7 @@ async function runSkillsInstall(ctx: PluginCtx): Promise<StepExecutorResult> {
  * chatter stays buffered.
  */
 function runMcpInstall(docs: boolean): StepExecutor {
-	return async (ctx) => {
+	return async (ctx, _run, execution) => {
 		// Pre-flight with the same detection rules the installer uses, so
 		// a machine without a known harness soft-skips instead of failing
 		// the step on the child's "no harness" error.
@@ -705,6 +980,7 @@ function runMcpInstall(docs: boolean): StepExecutor {
 				: ["mcp", "install", "--profile", DEFAULT_PROFILE],
 			{
 				promoteStdoutLine: (line) => line.startsWith("MCP configuration: "),
+				signal: execution.signal,
 			},
 		);
 		if (docs) {
@@ -825,6 +1101,34 @@ function commandsForStep(stepId: SetupStepId): readonly string[] {
 	}
 }
 
+function reportSetupInterrupted(
+	ctx: PluginCtx,
+	execution: SetupExecution,
+): void {
+	const activeStep = execution.activeStep;
+	const activeTitle = activeStep
+		? (SETUP_STEPS.find((step) => step.id === activeStep)?.title ?? activeStep)
+		: undefined;
+	const lines = activeStep
+		? [
+				`Setup was interrupted during ${activeTitle}.`,
+				"Completed work is kept; re-run c8ctl setup to continue.",
+				`Retry this step: ${commandsForStep(activeStep)[0]}`,
+			]
+		: [
+				"Setup was interrupted before installation steps started.",
+				"Run c8ctl setup again when ready.",
+			];
+	ctx.logger.info(
+		`\n${renderNextSteps(lines, {
+			color: process.stdout.isTTY === true,
+			maxWidth: process.stdout.columns || undefined,
+		})}`,
+		{ essential: true },
+	);
+	process.exitCode = 130;
+}
+
 function skippedForSelection(
 	stepId: SetupStepId,
 	selected: ReadonlySet<SetupComponentId>,
@@ -862,7 +1166,12 @@ async function executePlan(
 	ctx: PluginCtx,
 	selected: ReadonlySet<SetupComponentId>,
 	{ color }: { color: boolean },
-): Promise<{ steps: readonly StepReport[]; run: SetupRun }> {
+	execution: SetupExecution,
+): Promise<{
+	steps: readonly StepReport[];
+	run: SetupRun;
+	interrupted: boolean;
+}> {
 	const { logger } = ctx;
 	const run: SetupRun = {};
 	const completed = new Set<SetupStepId>();
@@ -888,6 +1197,10 @@ async function executePlan(
 	};
 
 	for (const step of SETUP_STEPS) {
+		if (execution.signal.aborted || execution.interrupted) {
+			execution.interrupted = true;
+			return { steps, run, interrupted: true };
+		}
 		if (step.component !== null && !selected.has(step.component)) {
 			reportSkipped(step, skippedForSelection(step.id, selected));
 			continue;
@@ -918,6 +1231,8 @@ async function executePlan(
 			reportSkipped(step, outcome);
 			continue;
 		}
+
+		execution.activeStep = step.id;
 
 		// The title line stays open: the status tag completes it. Essential
 		// step output closes it first, so it never garbles mid-line — and
@@ -992,16 +1307,22 @@ async function executePlan(
 			const outcome = await STEP_EXECUTORS[step.id](
 				withBufferedOutput(ctx, buffered, warningMessages, aroundPassthrough),
 				run,
+				execution,
 			);
 			const finalOutcome: StepOutcome =
 				outcome.status === "success" && warningMessages.length > 0
-					? {
-							status: "warning",
-							reason: warningMessages.join(" "),
-						}
-					: outcome;
+					? { status: "warning", reason: warningMessages.join(" ") }
+					: outcome.status === "reused" && warningMessages.length > 0
+						? {
+								...outcome,
+								warning: [outcome.warning, ...warningMessages]
+									.filter((message): message is string => message !== undefined)
+									.join(" "),
+							}
+						: outcome;
 			if (
 				finalOutcome.status === "success" ||
+				finalOutcome.status === "reused" ||
 				finalOutcome.status === "warning"
 			) {
 				completed.add(step.id);
@@ -1012,6 +1333,15 @@ async function executePlan(
 				logger.info(`    Reason: ${finalOutcome.reason}`, {
 					essential: true,
 				});
+			} else if (finalOutcome.status === "reused") {
+				logger.info(`    Reused: ${finalOutcome.reason}`, {
+					essential: true,
+				});
+				if (finalOutcome.warning && warningMessages.length === 0) {
+					logger.info(`    Warning: ${finalOutcome.warning}`, {
+						essential: true,
+					});
+				}
 			} else if (
 				finalOutcome.status === "warning" &&
 				warningMessages.length === 0
@@ -1022,7 +1352,8 @@ async function executePlan(
 			}
 			if (
 				finalOutcome.status === "skipped" ||
-				finalOutcome.status === "warning"
+				finalOutcome.status === "warning" ||
+				(finalOutcome.status === "reused" && finalOutcome.warning !== undefined)
 			) {
 				for (const nextStep of finalOutcome.nextSteps ?? []) {
 					logger.info(`    Next: ${nextStep}`, { essential: true });
@@ -1039,10 +1370,40 @@ async function executePlan(
 					essential: true,
 				});
 			}
+			execution.activeStep = undefined;
 		} catch (error) {
+			if (
+				execution.signal.aborted ||
+				execution.interrupted ||
+				error instanceof SetupInterruptedError
+			) {
+				execution.interrupted = true;
+				const outcome: Extract<StepOutcome, { status: "skipped" }> = {
+					status: "skipped",
+					reason: "Interrupted before this step finished.",
+					nextSteps: commandsForStep(step.id),
+				};
+				steps.push({ id: step.id, outcome });
+				reportStatus(outcome.status);
+				logger.info(`    Reason: ${outcome.reason}`, { essential: true });
+				for (const nextStep of outcome.nextSteps) {
+					logger.info(`    Next: ${nextStep}`, { essential: true });
+				}
+				for (const line of buffered) {
+					logger.info(`    ${line.message}`, {
+						stream: line.stream,
+						essential: true,
+					});
+				}
+				return { steps, run, interrupted: true };
+			}
 			failures += 1;
 			const message = error instanceof Error ? error.message : String(error);
-			const outcome: StepOutcome = { status: "error", reason: message };
+			const outcome: StepOutcome = {
+				status: "error",
+				reason: message,
+				nextSteps: commandsForStep(step.id),
+			};
 			steps.push({ id: step.id, outcome });
 			reportStatus(outcome.status);
 			// The step failed — its buffered progress is now the diagnostics.
@@ -1068,9 +1429,13 @@ async function executePlan(
 					logger.info(`    ${line}`, { essential: true });
 				}
 			}
+			for (const nextStep of outcome.nextSteps) {
+				logger.info(`    Retry: ${nextStep}`, { essential: true });
+			}
+			execution.activeStep = undefined;
 		}
 	}
-	return { steps, run };
+	return { steps, run, interrupted: false };
 }
 
 /**
@@ -1539,7 +1904,11 @@ async function runSetupRemoval(ctx: PluginCtx): Promise<void> {
 
 // ── The command ────────────────────────────────────────────────────
 
-async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
+async function runSetup(
+	ctx: PluginCtx,
+	flags: SetupFlags,
+	execution: SetupExecution,
+): Promise<void> {
 	const { logger } = ctx;
 
 	if (flags.remove) {
@@ -1572,8 +1941,18 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 	// stdout is a terminal, so piped output stays plain text.
 	const color = process.stdout.isTTY === true;
 
+	if (jsonMode) {
+		const selected = applyComponentFlags(defaultSelection(), flags);
+		logger.json(
+			setupPlanPayload(selected, {
+				blueprint: effectiveBlueprint(selected),
+			}),
+		);
+		return;
+	}
+
 	// Hide the setup introduction in --quiet and JSON modes.
-	if (!jsonMode && !ctx.quiet) {
+	if (!ctx.quiet) {
 		const guide =
 			"Setup guide: https://docs.camunda.io/docs/apis-tools/c8ctl/getting-started/";
 		if (interactive) {
@@ -1590,13 +1969,59 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 		}
 	}
 
+	let machine: SetupMachineInventory;
+	const stopMachineCheckInterrupt = execution.installInterruptHandler();
+	execution.activeStep = "prerequisites";
+	try {
+		machine = await detectSetupMachine(execution.signal);
+	} catch (error) {
+		if (
+			execution.signal.aborted ||
+			execution.interrupted ||
+			error instanceof SetupInterruptedError
+		) {
+			execution.interrupted = true;
+			reportSetupInterrupted(ctx, execution);
+			return;
+		}
+		throw error;
+	} finally {
+		stopMachineCheckInterrupt();
+		execution.activeStep = undefined;
+	}
+	if (!ctx.quiet) {
+		const inventory = renderSetupMachineInventory(machine);
+		if (interactive) {
+			process.stderr.write(`${inventory}\n`);
+		} else {
+			logger.output(inventory);
+		}
+	}
+
 	let selected: ReadonlySet<SetupComponentId>;
 	if (interactive) {
 		const result = await ctx.prompt.multiSelect({
 			message: "What should we set up for you?",
 			submitLabel: "Start setup",
 			options: SETUP_COMPONENTS.map((c) => ({
-				label: c.label,
+				label:
+					c.id === "cluster" && machine.cluster.status === "running"
+						? machine.cluster.healthy
+							? `${c.label} (already running, will be reused)`
+							: `${c.label} (running, health check failed)`
+						: c.id === "cluster" && machine.cluster.status === "untracked"
+							? `${c.label} (untracked processes running)`
+							: c.id === "cluster" &&
+									machine.cluster.status === "failed-startup"
+								? `${c.label} (failed startup needs recovery)`
+								: c.id === "cluster" && machine.cluster.status === "starting"
+									? `${c.label} (starting or unresponsive)`
+									: c.id === "cluster" && machine.c8runVersions?.length
+										? `${c.label} (Camunda 8 Run ${machine.c8runVersions.at(-1)} is cached)`
+										: c.id === "modeler" &&
+												machine.modeler.status === "installed"
+											? `${c.label} (already installed, will be reused)`
+											: c.label,
 				description: c.why,
 				value: c.id,
 				checked: c.defaultSelected,
@@ -1613,13 +2038,6 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 		selected = defaultSelection();
 	}
 	selected = applyComponentFlags(selected, flags);
-
-	const blueprintId = effectiveBlueprint(selected);
-
-	if (jsonMode) {
-		logger.json(setupPlanPayload(selected, { blueprint: blueprintId }));
-		return;
-	}
 
 	// Without an interactive selection or --yes there is no go-ahead:
 	// stop before any work, so a piped run never installs anything.
@@ -1641,12 +2059,29 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 		);
 	}
 
-	const { steps, run } = await executePlan(ctx, selected, { color });
+	const stopStepInterrupt = execution.installInterruptHandler();
+	let plan: Awaited<ReturnType<typeof executePlan>>;
+	try {
+		plan = await executePlan(ctx, selected, { color }, execution);
+	} finally {
+		stopStepInterrupt();
+	}
+	if (plan.interrupted || execution.signal.aborted || execution.interrupted) {
+		execution.interrupted = true;
+		reportSetupInterrupted(ctx, execution);
+		return;
+	}
+	const { steps, run } = plan;
 	const completedCount = steps.filter(
 		(step) => step.outcome.status === "success",
 	).length;
+	const reusedCount = steps.filter(
+		(step) => step.outcome.status === "reused",
+	).length;
 	const warningCount = steps.filter(
-		(step) => step.outcome.status === "warning",
+		(step) =>
+			step.outcome.status === "warning" ||
+			(step.outcome.status === "reused" && step.outcome.warning !== undefined),
 	).length;
 	const skippedCount = steps.filter(
 		(step) => step.outcome.status === "skipped",
@@ -1689,11 +2124,14 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 	}
 	const followUpSteps = steps.filter(
 		(step) =>
-			step.outcome.status === "skipped" || step.outcome.status === "warning",
+			step.outcome.status === "skipped" ||
+			step.outcome.status === "warning" ||
+			step.outcome.status === "error" ||
+			(step.outcome.status === "reused" && step.outcome.warning !== undefined),
 	);
 	if (followUpSteps.length > 0) {
 		if (nextSteps.length > 0) nextSteps.push("");
-		nextSteps.push("Follow up on skipped or warned steps:");
+		nextSteps.push("Follow up on skipped, warned, or failed steps:");
 		for (const { id, outcome } of followUpSteps) {
 			const title = SETUP_STEPS.find((step) => step.id === id)?.title ?? id;
 			if (outcome.status === "skipped") {
@@ -1705,6 +2143,16 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 				nextSteps.push(`${title}: Warning: ${outcome.reason}`);
 				for (const command of outcome.nextSteps ?? []) {
 					nextSteps.push(`  ${command}`);
+				}
+			} else if (outcome.status === "reused") {
+				nextSteps.push(`${title}: Warning: ${outcome.warning}`);
+				for (const command of outcome.nextSteps ?? []) {
+					nextSteps.push(`  ${command}`);
+				}
+			} else if (outcome.status === "error") {
+				nextSteps.push(`${title}: Failed: ${outcome.reason}`);
+				for (const command of outcome.nextSteps) {
+					nextSteps.push(`  Retry: ${command}`);
 				}
 			}
 		}
@@ -1723,7 +2171,7 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 				? ""
 				: `, ${warningCount} ${warningCount === 1 ? "warning" : "warnings"}`;
 		logger.info(
-			`Setup finished with ${failedCount} ${failedLabel}; ${completedCount} completed, ${skippedCount} skipped${warningSummary}. Fix the cause and re-run c8ctl setup — finished work is picked up, not repeated.`,
+			`Setup finished with ${failedCount} ${failedLabel}; ${completedCount} completed, ${reusedCount} reused, ${skippedCount} skipped${warningSummary}. Fix the cause and re-run c8ctl setup — finished work is picked up, not repeated.`,
 			{ essential: true },
 		);
 		process.exitCode = 1;
@@ -1733,13 +2181,13 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 	if (warningCount > 0) {
 		const warningLabel = warningCount === 1 ? "warning" : "warnings";
 		logger.warn(
-			`Setup finished with warnings: ${warningCount} ${warningLabel}, ${completedCount} completed, ${skippedCount} skipped.`,
+			`Setup finished with warnings: ${warningCount} ${warningLabel}, ${completedCount} completed, ${reusedCount} reused, ${skippedCount} skipped.`,
 		);
 		return;
 	}
 
 	logger.success(
-		`Setup finished: ${completedCount} completed, ${skippedCount} skipped.`,
+		`Setup finished: ${completedCount} completed, ${reusedCount} reused, ${skippedCount} skipped.`,
 	);
 }
 
@@ -1767,9 +2215,31 @@ async function setupHandler(
 		"docs-mcp": flagsRecord?.["docs-mcp"] === true,
 		remove: flagsRecord?.remove === true,
 	};
+	const controller = new AbortController();
+	const execution: SetupExecution = {
+		signal: controller.signal,
+		interrupted: false,
+		installInterruptHandler: () => {
+			const onInterrupt = () => {
+				execution.interrupted = true;
+				controller.abort();
+			};
+			process.once("SIGINT", onInterrupt);
+			return () => process.removeListener("SIGINT", onInterrupt);
+		},
+	};
 	try {
-		await runSetup(ctx, flags);
+		await runSetup(ctx, flags, execution);
 	} catch (error) {
+		if (
+			execution.signal.aborted ||
+			execution.interrupted ||
+			error instanceof SetupInterruptedError
+		) {
+			execution.interrupted = true;
+			reportSetupInterrupted(ctx, execution);
+			return;
+		}
 		renderCommandFailure(ctx.logger, "Failed to setup", error, {
 			verbose: ctx.verbose,
 		});
@@ -1779,15 +2249,17 @@ async function setupHandler(
 
 const SETUP_HELP_DESCRIPTION = `Guided first-run setup: install a local cluster, the Rocket Launch example, and AI assistant tooling.
 
-The wizard offers to start a local cluster (downloading Camunda 8 Run on first run), install Desktop Modeler, create the Rocket Launch example, deploy and run it, and set up AI assistant tooling. Nothing is installed without your say.
+Before asking what to set up, the wizard checks cached Camunda 8 Run versions, local cluster status and version, Desktop Modeler installation, supported AI coding harnesses and MCP clients, and whether GitHub CLI (gh) is on PATH. A healthy local cluster and an existing Modeler installation are reused; the selection labels say so. If cluster status shows untracked processes or a failed startup, setup does not start a second cluster and shows the cluster recovery command.
 
-Each step announces its title and ends in [SUCCESS], [WARNING], [ERROR] or [SKIPPED]. Skipped steps include a reason and a command to complete them later; warnings are non-fatal and keep their actionable output visible. The final summary reports completed, skipped, warning and failed steps, and "What's next" includes skipped work. A failed step does not stop unrelated steps. The blueprint and the cluster MCP server need the local cluster — deselect the cluster and both options are disabled.
+The wizard can start a local cluster (downloading Camunda 8 Run on first run), install Desktop Modeler, create the Rocket Launch example, deploy and run it, and set up AI assistant tooling. Nothing is installed without your say.
+
+Each step announces its title and ends in [SUCCESS], [REUSED], [WARNING], [ERROR] or [SKIPPED]. Reused work is distinct from newly completed work. Skipped and failed steps include recovery commands; warnings are non-fatal and keep their actionable output visible. A failed step does not stop unrelated steps. The blueprint and the cluster MCP server need the local cluster — deselect the cluster and both options are disabled.
 
 A browser window opens when the local cluster reports healthy; the docs MCP server asks you to sign in in a browser on first use — announced up front.
 
 A run without a selection (piped output, CI) installs nothing unless you pass --yes; --json prints the plan without executing. Setup always uses the Rocket Launch example.
 
-Exit code 0: selected steps succeeded, were skipped with follow-up instructions, or completed with warnings; warnings and skips do not make setup fail. No work starts without a go-ahead (wizard cancelled with Escape; a piped, --quiet or JSON-mode run without --yes; --json or --dry-run printing the plan). Ctrl+C ends the wizard by signal (130 on POSIX shells). A re-run reuses finished work where possible; the deploy, process start and skills install repeat by design. Exit code 1: arguments failed validation or a step failed — unrelated steps still ran, while dependents and the deploy finale after any failure were skipped.
+Exit code 0: selected steps succeeded, were reused, were skipped with follow-up instructions, or completed with warnings; warnings and skips do not make setup fail. No work starts without a go-ahead (wizard cancelled with Escape; a piped, --quiet or JSON-mode run without --yes; --json or --dry-run printing the plan). Ctrl+C interrupts the active child, prints a retry command, and exits 130. A re-run reuses finished work where possible; the deploy, process start and skills install repeat by design. Exit code 1: arguments failed validation or a step failed — unrelated steps still run, while dependents and the deploy finale after any failure are skipped; the failed step includes a retry command.
 
 --remove shows setup-managed MCP entries, Camunda skills, a c8ctl-managed Desktop Modeler installation, marker-listed blueprint files, and the local cluster before removing them: the cluster is stopped, and its runtime data and downloaded binaries are deleted — setup-deployed process state goes with the runtime data. Confirm in the interactive prompt or pass --yes in non-interactive use. --json and --dry-run print only the removal preview. Removal runs the owning commands: cluster stop --purge plus per-version cluster purge and delete, mcp uninstall, skills uninstall, and modeler uninstall. Local edits in skill folders and listed blueprint files are removed; untracked blueprint files are kept. --remove cannot be combined with --modeler, --no-modeler, or --docs-mcp.
 
