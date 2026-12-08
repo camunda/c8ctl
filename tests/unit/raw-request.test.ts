@@ -94,9 +94,33 @@ describe("rawRequest: authentication", () => {
 		assert.strictEqual(calls[0].headers.get("authorization"), null);
 	});
 
+	test("a request with credentials does not follow a redirect", async () => {
+		const { calls, fetch } = mockFetch(
+			() =>
+				new Response(null, {
+					status: 302,
+					headers: { location: "http://evil.test/x" },
+				}),
+		);
+		assert.strictEqual(
+			await code(
+				rawRequest(
+					{
+						method: "GET",
+						url: URL_,
+						auth: { baseUrl: "http://x.test", headers: { "x-key": "k" } },
+					},
+					{ fetch },
+				),
+			),
+			"request-rejected",
+		);
+		assert.strictEqual(calls.length, 1);
+	});
+
 	test("OAuth client credentials fetch a token and send it as bearer", async () => {
 		const { calls, fetch } = mockFetch((call) =>
-			call.url.startsWith("http://idp.test")
+			new URL(call.url).host === "idp.test"
 				? json({ access_token: "tok", expires_in: 300, token_type: "Bearer" })
 				: json({}),
 		);

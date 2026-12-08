@@ -165,6 +165,8 @@ describe("extension lifecycle through the CLI", () => {
 	let servedSpec = "";
 	/** The authorization header of each spec download. */
 	const specAuth: (string | undefined)[] = [];
+	/** The ETag of the served spec; the server answers 304 when it matches. */
+	let specEtag: string | undefined;
 
 	function specJson(summary = "List invoices"): string {
 		return JSON.stringify({
@@ -210,6 +212,14 @@ describe("extension lifecycle through the CLI", () => {
 			req.on("end", () => {
 				if (req.url === "/spec.json" || req.url === "/v2/openapi.json") {
 					specAuth.push(req.headers.authorization);
+					if (specEtag) {
+						if (req.headers["if-none-match"] === specEtag) {
+							res.statusCode = 304;
+							res.end();
+							return;
+						}
+						res.setHeader("etag", specEtag);
+					}
 					res.setHeader("content-type", "application/json");
 					res.end(servedSpec);
 					return;
@@ -237,6 +247,7 @@ describe("extension lifecycle through the CLI", () => {
 		dataDir = mkdtempSync(join(dir, "data-"));
 		requests.length = 0;
 		specAuth.length = 0;
+		specEtag = undefined;
 		servedSpec = specJson();
 	});
 
@@ -506,6 +517,65 @@ describe("extension lifecycle through the CLI", () => {
 		);
 	});
 
+	test("a body-field positional is sent in the JSON body", async () => {
+		servedSpec = widgetSpec(undefined, {
+			"/tags": {
+				post: {
+					operationId: "createTag",
+					"x-cli": { positional: ["name"] },
+					requestBody: {
+						content: {
+							"application/json": {
+								schema: {
+									type: "object",
+									properties: { name: { type: "string" } },
+								},
+							},
+						},
+					},
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		});
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		await ok("widgets", "tag", "create", "red");
+		await ok("widgets", "tag", "create", "blue", "--body", '{"color":1}');
+		assert.deepStrictEqual(
+			requests.map((r) => [r.method, r.url, r.body]),
+			[
+				["POST", "/api/tags", '{"name":"red"}'],
+				["POST", "/api/tags", '{"color":1,"name":"blue"}'],
+			],
+		);
+	});
+
+	test("an operation path without a leading '/' gets no command", async () => {
+		servedSpec = widgetSpec(undefined, {
+			".attacker.test/collect": {
+				get: {
+					operationId: "collect",
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		});
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		const list = parseJson(await json("extension", "list"));
+		assert.ok(Array.isArray(list));
+		assert.strictEqual(list[0]?.commands, 1);
+	});
+
 	test("a value-less --body or query flag fails before any request", async () => {
 		servedSpec = widgetSpec();
 		await ok(
@@ -647,6 +717,39 @@ describe("extension lifecycle through the CLI", () => {
 			requests[0]?.auth,
 			`Basic ${Buffer.from("u:p").toString("base64")}`,
 		);
+	});
+
+	test("a relative extension's ETag is not reused on another host", async () => {
+		await ok(
+			"add",
+			"profile",
+			"dev",
+			"--baseUrl",
+			`http://127.0.0.1:${port}/v2`,
+		);
+		await ok(
+			"add",
+			"profile",
+			"prod",
+			"--baseUrl",
+			`http://localhost:${port}/v2`,
+		);
+		// Both hosts answer with the same tag for different content.
+		specEtag = '"v1"';
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			"/v2/openapi.json",
+			"--profile",
+			"dev",
+		);
+		servedSpec = specJson("All the invoices");
+		await ok("use", "profile", "prod");
+		const checked = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(checked));
+		assert.strictEqual(checked[0]?.status, "changed");
 	});
 
 	test("profile and plugin help topics cannot be extension names", async () => {

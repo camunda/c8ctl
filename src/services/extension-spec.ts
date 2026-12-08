@@ -151,7 +151,9 @@ function collectOperations(doc: Json): RawOperation[] {
 	const ops: RawOperation[] = [];
 	const paths = isRecord(doc.paths) ? doc.paths : {};
 	for (const [path, rawItem] of Object.entries(paths)) {
-		if (path.startsWith("x-")) continue;
+		// A path must start with '/': otherwise it would extend the server's
+		// host (`.attacker.test/x`) and send credentials elsewhere.
+		if (!path.startsWith("/")) continue;
 		const item = deref(doc, rawItem);
 		if (!item) continue;
 		const itemParams = Array.isArray(item.parameters) ? item.parameters : [];

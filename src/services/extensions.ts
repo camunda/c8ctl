@@ -99,6 +99,8 @@ export interface ExtensionManifest {
 	sha256: string;
 	/** The ETag the spec server sent, if any. */
 	etag?: string;
+	/** The resolved spec URL the ETag belongs to. */
+	etagUrl?: string;
 	/** When the spec was fetched (ISO 8601). */
 	fetchedAt: string;
 }
@@ -204,6 +206,7 @@ function parseManifest(value: unknown, name: string): ExtensionManifest {
 	}
 	const profile = str(value.profile);
 	const etag = str(value.etag);
+	const etagUrl = str(value.etagUrl);
 	return {
 		name,
 		source,
@@ -214,6 +217,7 @@ function parseManifest(value: unknown, name: string): ExtensionManifest {
 		...(value.operator === true && { operator: true }),
 		sha256,
 		...(etag !== undefined && { etag }),
+		...(etagUrl !== undefined && { etagUrl }),
 		fetchedAt,
 	};
 }
@@ -429,7 +433,7 @@ interface Fetched {
 async function fetchSpec(
 	manifest: Pick<ExtensionManifest, "source" | "spec">,
 	profile: string | undefined,
-	etag: string | undefined,
+	cached: { etag?: string; etagUrl?: string } | undefined,
 	ctx: C8ctlContext,
 ): Promise<Fetched> {
 	throwIfCancelled(ctx);
@@ -460,6 +464,12 @@ async function fetchSpec(
 		manifest.source === "relative"
 			? `${profileOrigin(profile, ctx)}${manifest.spec}`
 			: manifest.spec;
+	// An ETag is scoped to one resource: reuse it only for the URL it came
+	// from (a relative extension resolves against the selected profile).
+	const etag =
+		cached?.etag !== undefined && cached.etagUrl === url
+			? cached.etag
+			: undefined;
 	const auth = authConfig(profile, ctx);
 	const res = await rawResponse(
 		{
@@ -537,7 +547,7 @@ function storedBaseUrl(
 async function build(
 	base: Omit<
 		ExtensionManifest,
-		"baseUrl" | "sha256" | "etag" | "fetchedAt" | "baseUrlFromSpec"
+		"baseUrl" | "sha256" | "etag" | "etagUrl" | "fetchedAt" | "baseUrlFromSpec"
 	>,
 	explicitBaseUrl: string | undefined,
 	fetched: Fetched & { bytes: Uint8Array },
@@ -551,7 +561,7 @@ async function build(
 		baseUrl: storedBaseUrl(base.source, explicitBaseUrl, doc, fetched.url),
 		baseUrlFromSpec: explicitBaseUrl === undefined,
 		sha256: sha256(fetched.bytes),
-		...(fetched.etag && { etag: fetched.etag }),
+		...(fetched.etag && { etag: fetched.etag, etagUrl: fetched.url }),
 		fetchedAt: new Date().toISOString(),
 	};
 	return {
@@ -678,7 +688,7 @@ async function checkSpec(
 	// extension keeps the profile it was added with, so another profile's
 	// credentials never go to its spec server.
 	const auth = m.source === "relative" ? (profile ?? m.profile) : m.profile;
-	const fetched = await fetchSpec(m, auth, m.etag, ctx);
+	const fetched = await fetchSpec(m, auth, m, ctx);
 	if (!fetched.bytes) return { changed: false, fetched };
 	return { changed: sha256(fetched.bytes) !== m.sha256, fetched };
 }
@@ -872,6 +882,12 @@ export function extensionOperationRequest(
 	const { extension } = input;
 	const op = findOperation(extension, input.operation);
 	const profile = input.profile ?? extension.manifest.profile;
+	if (!op.path.startsWith("/")) {
+		throw invalid(
+			`Operation ${op.operationId} has a path that does not start with '/'`,
+			"operation",
+		);
+	}
 	const values = input.input;
 	const known = new Set<string>();
 	let path = op.path;
@@ -890,6 +906,19 @@ export function extensionOperationRequest(
 		if (value === undefined) continue;
 		query[q.name] = queryValue(value);
 	}
+	// A positional that is neither a path nor a query parameter is a body
+	// field (the bundler lets `x-cli.positional` name one).
+	const bodyPositionals: Record<string, unknown> = {};
+	for (const name of Object.keys(values)) {
+		if (
+			!known.has(name) &&
+			op.hasRequestBody &&
+			op.cli?.positional.includes(name)
+		) {
+			bodyPositionals[name] = values[name];
+			known.add(name);
+		}
+	}
 	for (const name of Object.keys(values)) {
 		if (!known.has(name)) {
 			throw invalid(
@@ -901,13 +930,22 @@ export function extensionOperationRequest(
 	if (input.body !== undefined && !op.hasRequestBody) {
 		throw invalid(`Operation ${op.operationId} takes no request body`, "body");
 	}
-	const hasBody = input.body !== undefined;
+	let body = input.body;
+	if (Object.keys(bodyPositionals).length > 0) {
+		if (body !== undefined && !isRecord(body)) {
+			throw invalid(
+				`Operation ${op.operationId} takes positional body fields; the body must be a JSON object`,
+				"body",
+			);
+		}
+		body = { ...body, ...bodyPositionals };
+	}
 	const auth = authConfig(profile, ctx);
 	return {
 		method: op.method.toUpperCase(),
 		url: `${baseUrlFor(extension, profile, ctx)}${path}`,
 		...(Object.keys(query).length > 0 && { query }),
-		...(hasBody && { body: input.body }),
+		...(body !== undefined && { body }),
 		...(auth && { auth }),
 	};
 }

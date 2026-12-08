@@ -241,9 +241,13 @@ async function sendOnce(
 	for (const [name, value] of Object.entries(input.headers ?? {})) {
 		headers.set(name, value);
 	}
+	// Credentials must never follow a redirect to another origin, so a
+	// request that carries any is not redirected automatically.
+	const credentialed = input.auth !== undefined;
 	const res = await fetchImpl(url, {
 		method: input.method.toUpperCase(),
 		headers,
+		...(credentialed && { redirect: "manual" as const }),
 		...(body !== undefined && { body }),
 		...(signal && { signal }),
 	});
@@ -252,6 +256,16 @@ async function sendOnce(
 	res.headers.forEach((value, name) => {
 		responseHeaders[name.toLowerCase()] = value;
 	});
+	if (
+		credentialed &&
+		(res.type === "opaqueredirect" ||
+			(res.status >= 300 && res.status < 400 && res.status !== 304))
+	) {
+		throw new C8ctlError(
+			"request-rejected",
+			`The server redirected the request (${res.status || "redirect"}${res.headers.get("location") ? ` to ${res.headers.get("location")}` : ""}); c8ctl does not follow redirects for requests that carry credentials. Use the final URL instead.`,
+		);
+	}
 	if (!res.ok && res.status !== 304) {
 		const text = new TextDecoder().decode(bytes);
 		throw new HttpError(
