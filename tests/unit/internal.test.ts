@@ -394,6 +394,13 @@ describe("@camunda8/cli/internal", () => {
 			"assignRole",
 			"assignUser",
 			"awaitProcessInstance",
+			"callHubOperation",
+			"callHubOperationByName",
+			"callHubOperationRequest",
+			"callOperation",
+			"callOperationByName",
+			"callOperationRequest",
+			"callPagedOperation",
 			"cancelProcessInstance",
 			"completeJob",
 			"completeUserTask",
@@ -402,6 +409,7 @@ describe("@camunda8/cli/internal", () => {
 			"createClusterClient",
 			"createClusterVariable",
 			"createGroup",
+			"createHubServiceClient",
 			"createMappingRule",
 			"createProcessInstance",
 			"createRole",
@@ -433,6 +441,8 @@ describe("@camunda8/cli/internal", () => {
 			"getUser",
 			"getUserTaskForm",
 			"isC8ctlError",
+			"isClusterOperation",
+			"isHubOperation",
 			"listAuthorizations",
 			"listClusterVariables",
 			"listGroups",
@@ -508,6 +518,472 @@ describe("@camunda8/cli/internal", () => {
 				return true;
 			},
 		);
+	});
+
+	test("callOperation calls any SDK operation and classifies failures", async () => {
+		const dataDir = createDataDir(cluster.baseUrl);
+
+		const page = await api.callOperation(
+			{
+				target: { profile: "embedded" },
+				operation: "searchIncidents",
+				input: { filter: { state: "ACTIVE" } },
+			},
+			{ dataDir },
+		);
+		assert.deepStrictEqual(
+			page.items.map((incident) => incident.incidentKey),
+			["2251799813690001"],
+		);
+
+		await assert.rejects(
+			api.callOperation(
+				{
+					target: { profile: "embedded" },
+					operation: "getIncident",
+					input: { incidentKey: "404" },
+				},
+				{ dataDir },
+			),
+			(error: unknown) => {
+				assert.ok(api.isC8ctlError(error));
+				assert.strictEqual(error.code, "not-found");
+				assert.strictEqual(error.problem?.status, 404);
+				return true;
+			},
+		);
+
+		await assert.rejects(
+			api.callOperationByName(
+				{
+					target: { profile: "embedded" },
+					operation: "noSuchOperation",
+					input: {},
+				},
+				{ dataDir },
+			),
+			(error: unknown) => {
+				assert.ok(api.isC8ctlError(error));
+				assert.strictEqual(error.code, "invalid-input");
+				assert.strictEqual(error.field, "operation");
+				return true;
+			},
+		);
+	});
+
+	test("callOperation fills the default tenant and previews the same request", async () => {
+		const requestsBefore = cluster.requests.length;
+		const input = {
+			operation: "createProcessInstance",
+			input: { processDefinitionId: PROCESS_ID },
+		};
+
+		await api.callOperationByName(
+			{ ...input, target: { profile: "embedded" }, tenantId: "tenant-a" },
+			{ dataDir: createDataDir(cluster.baseUrl) },
+		);
+		const sent = cluster.requests.slice(requestsBefore);
+		assert.strictEqual(sent.length, 1);
+		assert.strictEqual(JSON.parse(sent[0].body).tenantId, "tenant-a");
+
+		const preview = api.callOperationRequest(input, "tenant-a", {
+			restAddress: cluster.baseUrl,
+		});
+		assert.strictEqual(preview.method, "POST");
+		assert.strictEqual(preview.url, `${cluster.baseUrl}/process-instances`);
+		assert.deepStrictEqual(preview.body, {
+			processDefinitionId: PROCESS_ID,
+			tenantId: "tenant-a",
+		});
+	});
+
+	test("request previews keep an omitted body omitted", () => {
+		const cluster = api.callOperationRequest(
+			{ operation: "searchIncidents", input: undefined },
+			undefined,
+			{ restAddress: "http://cluster.example/v2" },
+		);
+		assert.strictEqual(cluster.body, undefined);
+		const hub = api.callHubOperationRequest(
+			{ operation: "searchCatalogAssets", input: undefined },
+			"https://hub.example/api",
+		);
+		assert.strictEqual(hub.body, undefined);
+	});
+
+	test("request previews turn a missing path parameter into invalid-input", () => {
+		const isInvalidInput = (error: unknown) => {
+			assert.ok(api.isC8ctlError(error));
+			assert.strictEqual(error.code, "invalid-input");
+			assert.match(error.message, /Missing path parameter/);
+			return true;
+		};
+		assert.throws(
+			() =>
+				api.callOperationRequest(
+					{ operation: "getProcessInstance", input: {} },
+					undefined,
+					{ restAddress: "http://cluster.example/v2" },
+				),
+			isInvalidInput,
+		);
+		assert.throws(
+			() =>
+				api.callHubOperationRequest(
+					{ operation: "getFolder", input: {} },
+					"https://hub.example/api",
+				),
+			isInvalidInput,
+		);
+	});
+
+	test("callOperationRequest fills the tenant of by-ID union variants only", () => {
+		const options = { restAddress: cluster.baseUrl };
+		const byId = api.callOperationRequest(
+			{
+				operation: "suspendProcessDefinitions",
+				input: { processDefinitionId: PROCESS_ID },
+			},
+			"tenant-a",
+			options,
+		);
+		assert.deepStrictEqual(byId.body, {
+			processDefinitionId: PROCESS_ID,
+			tenantId: "tenant-a",
+		});
+		const explicit = api.callOperationRequest(
+			{
+				operation: "resumeProcessDefinitions",
+				input: { processDefinitionId: PROCESS_ID, tenantId: "tenant-b" },
+			},
+			"tenant-a",
+			options,
+		);
+		assert.deepStrictEqual(explicit.body, {
+			processDefinitionId: PROCESS_ID,
+			tenantId: "tenant-b",
+		});
+		const byKey = api.callOperationRequest(
+			{
+				operation: "suspendProcessDefinitions",
+				input: { processDefinitionKey: "2251799813685249" },
+			},
+			"tenant-a",
+			options,
+		);
+		assert.deepStrictEqual(byKey.body, {
+			processDefinitionKey: "2251799813685249",
+		});
+	});
+
+	test("every SDK operation is a cluster operation with a request preview", async () => {
+		const { operations } = await import(
+			"@camunda8/orchestration-cluster-api/operations"
+		);
+		const { CamundaClient } = await import(
+			"@camunda8/orchestration-cluster-api"
+		);
+		const methods = Object.keys(operations).filter(
+			(name) =>
+				typeof Reflect.get(CamundaClient.prototype, name) === "function",
+		);
+		assert.ok(methods.length > 100);
+		for (const operation of methods) {
+			assert.ok(api.isClusterOperation(operation), operation);
+			const meta: unknown = Reflect.get(operations, operation);
+			const pathParams =
+				typeof meta === "object" && meta !== null
+					? Reflect.get(meta, "pathParams")
+					: [];
+			const input = Object.fromEntries(
+				(Array.isArray(pathParams) ? pathParams : []).map((p) => [p, "1"]),
+			);
+			const preview = api.callOperationRequest(
+				{ operation, input },
+				undefined,
+				{
+					restAddress: cluster.baseUrl,
+				},
+			);
+			assert.strictEqual(
+				new URL(preview.url).origin,
+				new URL(cluster.baseUrl).origin,
+				operation,
+			);
+		}
+	});
+
+	test("callPagedOperation collects pages up to the limit", async () => {
+		let pages = 0;
+		const client = {
+			searchProcessDefinitions: async () => {
+				pages++;
+				return {
+					items: [{ processDefinitionId: PROCESS_ID, version: pages }],
+					page: { endCursor: `cursor-${pages}`, totalItems: 100 },
+				};
+			},
+		};
+		// biome-ignore lint/plugin: test stub for CamundaClient with only the searched method
+		const target = { client } as unknown as InternalApi.Target;
+
+		const { items } = await api.callPagedOperation(
+			{ target, operation: "searchProcessDefinitions", input: {}, limit: 3 },
+			{},
+		);
+
+		assert.deepStrictEqual(
+			items.map((d) => d.version),
+			[1, 2, 3],
+		);
+	});
+
+	test("callPagedOperation pages offset-only searches by `from`", async () => {
+		const requested: unknown[] = [];
+		const client = {
+			getProcessDefinitionInstanceStatistics: async (input: {
+				page?: { from?: number; limit?: number };
+			}) => {
+				requested.push(input.page);
+				const from = input.page?.from ?? 0;
+				const size = Math.min(input.page?.limit ?? 100, 250 - from);
+				return {
+					items: Array.from({ length: size }, (_, i) => ({
+						processDefinitionId: `p-${from + i}`,
+					})),
+					page: { totalItems: 250, endCursor: null, startCursor: null },
+				};
+			},
+		};
+		// biome-ignore lint/plugin: test stub for CamundaClient with only the searched method
+		const target = { client } as unknown as InternalApi.Target;
+
+		const { items } = await api.callPagedOperation(
+			{
+				target,
+				operation: "getProcessDefinitionInstanceStatistics",
+				input: {},
+			},
+			{},
+		);
+
+		assert.strictEqual(items.length, 250);
+		assert.deepStrictEqual(requested, [
+			{ limit: 100 },
+			{ limit: 100, from: 100 },
+			{ limit: 100, from: 200 },
+		]);
+	});
+
+	test("callPagedOperation rejects a backward page.before cursor", async () => {
+		let called = false;
+		const client = {
+			searchProcessDefinitions: async () => {
+				called = true;
+				return { items: [], page: { totalItems: 0 } };
+			},
+		};
+		// biome-ignore lint/plugin: test stub for CamundaClient with only the searched method
+		const target = { client } as unknown as InternalApi.Target;
+		await assert.rejects(
+			api.callPagedOperation(
+				{
+					target,
+					operation: "searchProcessDefinitions",
+					// biome-ignore lint/plugin: a plain string stands in for the branded cursor
+					input: { page: { before: "cursor-1" as unknown as never } },
+				},
+				{},
+			),
+			(error: unknown) => {
+				assert.ok(api.isC8ctlError(error));
+				assert.strictEqual(error.code, "invalid-input");
+				assert.strictEqual(error.field, "page.before");
+				return true;
+			},
+		);
+		assert.strictEqual(called, false);
+	});
+
+	test("callPagedOperation accepts an undefined page.before", async () => {
+		const client = {
+			searchProcessDefinitions: async () => ({
+				items: [{ id: 1 }],
+				page: { totalItems: 1 },
+			}),
+		};
+		// biome-ignore lint/plugin: test stub for CamundaClient with only the searched method
+		const target = { client } as unknown as InternalApi.Target;
+		const result = await api.callPagedOperation(
+			{
+				target,
+				operation: "searchProcessDefinitions",
+				input: { page: { before: undefined } },
+			},
+			{},
+		);
+		assert.strictEqual(result.items.length, 1);
+	});
+
+	test("callPagedOperation honours waitUpToMs on the first page only", async () => {
+		const waits: unknown[] = [];
+		let pages = 0;
+		const client = {
+			searchProcessDefinitions: async (_page: unknown, options: unknown) => {
+				pages++;
+				waits.push(options);
+				return {
+					items: [{ processDefinitionId: PROCESS_ID, version: pages }],
+					page: { endCursor: `cursor-${pages}`, totalItems: 2 },
+				};
+			},
+		};
+		// biome-ignore lint/plugin: test stub for CamundaClient with only the searched method
+		const target = { client } as unknown as InternalApi.Target;
+
+		await api.callPagedOperation(
+			{
+				target,
+				operation: "searchProcessDefinitions",
+				input: {},
+				waitUpToMs: 5000,
+			},
+			{},
+		);
+
+		assert.deepStrictEqual(waits, [
+			{ consistency: { waitUpToMs: 5000 } },
+			{ consistency: { waitUpToMs: 0 } },
+		]);
+	});
+
+	test("callPagedOperation cancels the in-flight SDK page request on abort", async () => {
+		const controller = new AbortController();
+		let cancelled = false;
+		const client = {
+			searchProcessDefinitions: () => {
+				const pending = new Promise(() => {});
+				setImmediate(() => controller.abort());
+				return Object.assign(pending, {
+					cancel: () => {
+						cancelled = true;
+					},
+				});
+			},
+		};
+		// biome-ignore lint/plugin: test stub for CamundaClient with only the searched method
+		const target = { client } as unknown as InternalApi.Target;
+
+		await assert.rejects(
+			api.callPagedOperation(
+				{ target, operation: "searchProcessDefinitions", input: {} },
+				{ signal: controller.signal },
+			),
+			(error: unknown) => {
+				assert.ok(api.isC8ctlError(error));
+				assert.strictEqual(error.code, "cancelled");
+				return true;
+			},
+		);
+		assert.ok(cancelled, "the SDK request's cancel() was called");
+	});
+
+	test("callOperation sends nothing after the host aborted", async () => {
+		const requestsBefore = cluster.requests.length;
+
+		await assert.rejects(
+			api.callOperation(
+				{
+					target: { profile: "embedded" },
+					operation: "getTopology",
+					input: undefined,
+				},
+				{
+					dataDir: createDataDir(cluster.baseUrl),
+					signal: AbortSignal.abort(),
+				},
+			),
+			(error: unknown) => {
+				assert.ok(api.isC8ctlError(error));
+				assert.strictEqual(error.code, "cancelled");
+				return true;
+			},
+		);
+		assert.strictEqual(cluster.requests.length, requestsBefore);
+	});
+
+	test("callOperation rejects with `cancelled` when the host aborts the request in flight", async () => {
+		const controller = new AbortController();
+		cluster.holdNext("/incidents/search", () => controller.abort());
+
+		const search = api.callOperation(
+			{
+				target: { profile: "embedded" },
+				operation: "searchIncidents",
+				input: {},
+			},
+			{ dataDir: createDataDir(cluster.baseUrl), signal: controller.signal },
+		);
+
+		await assert.rejects(search, (error: unknown) => {
+			assert.ok(api.isC8ctlError(error));
+			assert.strictEqual(error.code, "cancelled");
+			return true;
+		});
+	});
+
+	test("callHubOperation sends a valid call to ctx.env's address through ctx.fetch", async () => {
+		const poisoned = "http://process-env.invalid";
+		const saved = process.env.CAMUNDA_HUB_ADDRESS;
+		process.env.CAMUNDA_HUB_ADDRESS = poisoned;
+		const urls: string[] = [];
+		try {
+			const result = await api.callHubOperationByName(
+				{ operation: "searchCatalogAssets", input: {} },
+				{
+					env: {
+						CAMUNDA_HUB_ADDRESS: "https://ctx-env.hub.example",
+						CAMUNDA_AUTH_STRATEGY: "NONE",
+						CAMUNDA_SDK_HTTP_RETRY_MAX_ATTEMPTS: "1",
+						CAMUNDA_SDK_VALIDATION: "none",
+					},
+					fetch: async (input) => {
+						urls.push(input instanceof Request ? input.url : String(input));
+						return new Response(JSON.stringify({ items: [] }), {
+							status: 200,
+							headers: { "content-type": "application/json" },
+						});
+					},
+				},
+			);
+			assert.deepStrictEqual(result, { items: [] });
+		} finally {
+			if (saved === undefined) delete process.env.CAMUNDA_HUB_ADDRESS;
+			else process.env.CAMUNDA_HUB_ADDRESS = saved;
+		}
+		assert.strictEqual(urls.length, 1);
+		assert.strictEqual(new URL(urls[0]).origin, "https://ctx-env.hub.example");
+	});
+
+	test("callHubOperation reads its configuration from ctx.env only", async () => {
+		await assert.rejects(
+			api.callHubOperationByName(
+				{ operation: "noSuchOperation", input: {} },
+				{},
+			),
+			(error: unknown) => {
+				assert.ok(api.isC8ctlError(error));
+				assert.strictEqual(error.code, "invalid-input");
+				return true;
+			},
+		);
+		const preview = api.callHubOperationRequest(
+			{ operation: "searchCatalogAssets", input: {} },
+			"https://hub.example/api",
+		);
+		const hubUrl = new URL(preview.url);
+		assert.strictEqual(hubUrl.origin, "https://hub.example");
+		assert.ok(hubUrl.pathname.startsWith("/api/"), hubUrl.pathname);
 	});
 
 	test("deploy sends a project to a profile from an explicit data dir and reports progress", async () => {

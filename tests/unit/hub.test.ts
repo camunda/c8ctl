@@ -25,6 +25,7 @@ import {
 	classifyHubError,
 	createHubApiClient,
 } from "../../src/core/hub-client.ts";
+import { createHubServiceClient } from "../../src/services/index.ts";
 import {
 	type ApiCatalog,
 	createApiCatalog,
@@ -624,5 +625,35 @@ describe("hub help and completion", () => {
 		assert.strictEqual(result.status, 0, result.stderr);
 		assert.match(result.stdout, /\bhub\b/);
 		assert.match(result.stdout, /project-snapshot/);
+	});
+});
+
+describe("embedded Hub client log level", () => {
+	const level = (client: HubClient) => client.getConfig().logLevel;
+	test("is silent without ctx.env (services never print)", () => {
+		assert.strictEqual(level(createHubServiceClient({}, {})), "silent");
+	});
+	test("an explicit ctx.sdkLogLevel wins, with or without env", () => {
+		assert.strictEqual(
+			level(createHubServiceClient({}, { sdkLogLevel: "warn" })),
+			"warn",
+		);
+		assert.strictEqual(
+			level(
+				createHubServiceClient(
+					{},
+					{ env: { CAMUNDA_SDK_LOG_LEVEL: "debug" }, sdkLogLevel: "error" },
+				),
+			),
+			"error",
+		);
+	});
+	test("with ctx.env and no level, the env's level applies", () => {
+		assert.strictEqual(
+			level(
+				createHubServiceClient({}, { env: { CAMUNDA_SDK_LOG_LEVEL: "debug" } }),
+			),
+			"debug",
+		);
 	});
 });

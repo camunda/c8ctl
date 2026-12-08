@@ -9,7 +9,6 @@
  */
 
 import { relative } from "node:path";
-import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import {
 	type C8ctlErrorCode,
 	type C8ctlEvent,
@@ -23,10 +22,10 @@ import {
 	SilentError,
 } from "../../core/index.ts";
 import {
-	checkServerSupportsExtensions as checkServerSupportsExtensionsOp,
 	type DeployFile,
 	type DeployResult,
 	deploy,
+	serverSupportsExtensions,
 } from "../../services/index.ts";
 import {
 	type CollectResult,
@@ -71,14 +70,21 @@ export function logSkippedExtensions(
 }
 
 /**
- * Check whether the connected Camunda server supports extended file extensions.
+ * Check whether the profile's Camunda server supports extended file extensions.
  * Returns `true` for 8.10+, `false` for older versions or on any error.
  */
 export function checkServerSupportsExtensions(
-	client: CamundaClient,
+	profile?: string,
 ): Promise<boolean> {
-	return checkServerSupportsExtensionsOp(client, (message) =>
-		getLogger().warn(message),
+	return serverSupportsExtensions(
+		{ target: { cluster: resolveClusterConfig(profile) } },
+		{
+			env: process.env,
+			sdkLogLevel: cliSdkLogLevel(),
+			onProgress: (event) => {
+				if (event.type === "warning") getLogger().warn(event.message);
+			},
+		},
 	);
 }
 

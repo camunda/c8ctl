@@ -11,7 +11,7 @@
 
 import createHubClient, { type HubClient } from "@camunda8/hub-api";
 import { C8ctlError, isC8ctlError } from "./c8ctl-error.ts";
-import { sdkStderrLogTransport } from "./client.ts";
+import { type SdkLogLevel, sdkStderrLogTransport } from "./client.ts";
 import {
 	callCluster,
 	classifyClusterError,
@@ -36,6 +36,8 @@ export interface HubClientOptions {
 	readonly tokenProvider?: HubTokenProvider;
 	/** The fetch implementation (default: the global `fetch`). */
 	readonly fetch?: typeof fetch;
+	/** SDK log level; overrides `CAMUNDA_SDK_LOG_LEVEL` from `env`. */
+	readonly logLevel?: SdkLogLevel;
 }
 
 /**
@@ -64,10 +66,11 @@ export function createHubApiClient({
 	env,
 	tokenProvider,
 	fetch: baseFetch,
+	logLevel,
 }: HubClientOptions): HubClient {
 	const fetchImpl = baseFetch ?? ((input, init) => fetch(input, init));
 	return createHubClient({
-		env: { ...env },
+		env: logLevel ? { ...env, CAMUNDA_SDK_LOG_LEVEL: logLevel } : { ...env },
 		// SDK diagnostics go to stderr so they never corrupt `--json` stdout.
 		log: { transport: sdkStderrLogTransport },
 		...(tokenProvider
