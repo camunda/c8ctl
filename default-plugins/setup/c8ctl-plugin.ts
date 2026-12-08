@@ -43,6 +43,7 @@ import {
 	realpathSync,
 	rmSync,
 	writeFileSync,
+	writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -77,7 +78,10 @@ import {
 	SETUP_BLUEPRINTS,
 	scaffoldSetupBlueprint,
 } from "./blueprint-scaffold.ts";
-import { checkLocalClusterHealth } from "./detectors.ts";
+import {
+	checkLocalClusterHealth,
+	installedCamunda8RunVersions,
+} from "./detectors.ts";
 import {
 	createLineForwarder,
 	defaultSelection,
@@ -87,10 +91,12 @@ import {
 	formatStepStatusSuffix,
 	isClusterProgressLine,
 	renderNextSteps,
+	renderSetupInventory,
 	renderWelcomeBanner,
 	SETUP_COMPONENTS,
 	SETUP_STEPS,
 	type SetupComponentId,
+	type SetupInventory,
 	type SetupStepId,
 	type SetupStepStatus,
 	type StepSpinner,
@@ -134,6 +140,8 @@ interface SetupRun {
 	processInstanceKey?: ProcessInstanceKey;
 	/** Set when the preflight found GitHub CLI missing or too old. */
 	skillsSkipReason?: string;
+	/** What setup found before the selection prompt. */
+	inventory?: SetupInventory;
 }
 
 /**
@@ -166,6 +174,7 @@ function effectiveBlueprint(
 
 type StepOutcome =
 	| { readonly status: "success" }
+	| { readonly status: "reused"; readonly reason: string }
 	| {
 			readonly status: "skipped";
 			readonly reason: string;
@@ -510,11 +519,49 @@ async function detectClusterRunning(): Promise<RunningClusterProbe> {
 	return probe;
 }
 
+/**
+ * Look at the machine before the selection prompt. Every probe fails
+ * soft: the inventory informs, and each step checks again before acting.
+ */
+async function detectSetupInventory(): Promise<SetupInventory> {
+	const [cluster, health, modeler] = await Promise.all([
+		probeRunningCluster(),
+		checkLocalClusterHealth(),
+		detectModelerRemoval().catch(() => undefined),
+	]);
+	let c8runVersions: string[] = [];
+	try {
+		c8runVersions = installedCamunda8RunVersions();
+	} catch {
+		// An unreadable cache reads as nothing downloaded.
+	}
+	return {
+		c8runVersions,
+		clusterHealthy: health.healthy,
+		clusterManaged: cluster?.running === true,
+		clusterVersion: cluster?.version,
+		modelerPath: modeler?.target.path,
+		aiTools: detectInstalledHarnesses(),
+	};
+}
+
 async function runClusterStart(
 	ctx: PluginCtx,
 	run: SetupRun,
 	onProgress?: SetupProgressHandler,
 ): Promise<StepExecutorResult> {
+	// A healthy cluster on the default ports is reused, whether or not
+	// c8ctl started it: a second start would collide on the same ports.
+	if ((await checkLocalClusterHealth()).healthy) {
+		run.clusterStarted = true;
+		const version = run.inventory?.clusterVersion;
+		return {
+			status: "reused",
+			reason: version
+				? `Camunda 8 Run ${version} is already running.`
+				: "A local cluster is already running.",
+		};
+	}
 	await spawnClusterStart(ctx, onProgress);
 	const deadline = Date.now() + CLUSTER_HEALTH_TIMEOUT_MS;
 	for (;;) {
@@ -537,7 +584,7 @@ async function runClusterStart(
 
 async function runModelerInstall(
 	ctx: PluginCtx,
-	_run: SetupRun,
+	run: SetupRun,
 	onProgress?: SetupProgressHandler,
 ): Promise<StepExecutorResult> {
 	// The modeler plugin owns the installation; setup runs it as a child
@@ -567,7 +614,12 @@ async function runModelerInstall(
 				reason: "A newer Camunda Desktop Modeler version is available.",
 				nextSteps: ["c8ctl modeler update"],
 			}
-		: { status: "success" };
+		: run.inventory?.modelerPath
+			? {
+					status: "reused",
+					reason: `Already installed at ${run.inventory.modelerPath}.`,
+				}
+			: { status: "success" };
 }
 
 async function runBlueprintScaffold(
@@ -917,7 +969,15 @@ function skippedForSelection(
 async function executePlan(
 	ctx: PluginCtx,
 	selected: ReadonlySet<SetupComponentId>,
-	{ color, skillsSkipReason }: { color: boolean; skillsSkipReason?: string },
+	{
+		color,
+		skillsSkipReason,
+		inventory,
+	}: {
+		color: boolean;
+		skillsSkipReason?: string;
+		inventory?: SetupInventory;
+	},
 ): Promise<{ steps: readonly StepReport[]; run: SetupRun }> {
 	const { logger } = ctx;
 	const SETUP_PROGRESS_PLAIN_INTERVAL_MS = 10_000;
@@ -928,7 +988,7 @@ async function executePlan(
 		!ctx.yes &&
 		process.stdout.isTTY === true &&
 		process.env.TERM !== "dumb";
-	const run: SetupRun = { skillsSkipReason };
+	const run: SetupRun = { skillsSkipReason, inventory };
 	const completed = new Set<SetupStepId>();
 	const steps: StepReport[] = [];
 	let failures = 0;
@@ -951,7 +1011,24 @@ async function executePlan(
 		}
 	};
 
+	// Ctrl+C during a step: say how to continue, then let the signal end
+	// the process as usual. Child processes get the terminal's SIGINT
+	// themselves. A synchronous write, so the note is not lost on exit.
+	let activeStep: (typeof SETUP_STEPS)[number] | undefined;
+	const onInterrupt = () => {
+		const retry = activeStep
+			? `\nOr retry the interrupted step (${activeStep.title}): ${commandsForStep(activeStep.id)[0]}`
+			: "";
+		writeSync(
+			process.stderr.fd,
+			`\nSetup was interrupted. Finished work is kept — re-run c8ctl setup to continue.${retry}\n`,
+		);
+		process.kill(process.pid, "SIGINT");
+	};
+	process.once("SIGINT", onInterrupt);
+
 	for (const step of SETUP_STEPS) {
+		activeStep = step;
 		if (step.component !== null && !selected.has(step.component)) {
 			reportSkipped(step, skippedForSelection(step.id, selected));
 			continue;
@@ -1173,7 +1250,8 @@ async function executePlan(
 			);
 			stopProgress(true);
 			const finalOutcome: StepOutcome =
-				outcome.status === "success" && warningMessages.length > 0
+				(outcome.status === "success" || outcome.status === "reused") &&
+				warningMessages.length > 0
 					? {
 							status: "warning",
 							reason: warningMessages.join(" "),
@@ -1181,13 +1259,16 @@ async function executePlan(
 					: outcome;
 			if (
 				finalOutcome.status === "success" ||
+				finalOutcome.status === "reused" ||
 				finalOutcome.status === "warning"
 			) {
 				completed.add(step.id);
 			}
 			steps.push({ id: step.id, outcome: finalOutcome });
 			reportStatus(finalOutcome.status);
-			if (finalOutcome.status === "skipped") {
+			if (finalOutcome.status === "reused") {
+				logger.info(`    ${finalOutcome.reason}`, { essential: true });
+			} else if (finalOutcome.status === "skipped") {
 				logger.info(`    Reason: ${finalOutcome.reason}`, {
 					essential: true,
 				});
@@ -1248,8 +1329,12 @@ async function executePlan(
 					logger.info(`    ${line}`, { essential: true });
 				}
 			}
+			for (const command of commandsForStep(step.id)) {
+				logger.info(`    Retry: ${command}`, { essential: true });
+			}
 		}
 	}
+	process.removeListener("SIGINT", onInterrupt);
 	return { steps, run };
 }
 
@@ -1770,6 +1855,21 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 		}
 	}
 
+	// Say what is already here before asking what to install, so a re-run
+	// reads as one. Probed only when setup may run (prompt or --yes).
+	const inventory =
+		!jsonMode && (interactive || ctx.yes)
+			? await detectSetupInventory()
+			: undefined;
+	if (inventory && !ctx.quiet) {
+		const lines = renderSetupInventory(inventory);
+		if (interactive) {
+			process.stderr.write(`${lines}\n`);
+		} else {
+			logger.output(lines);
+		}
+	}
+
 	let selected: ReadonlySet<SetupComponentId>;
 	if (interactive) {
 		const result = await ctx.prompt.multiSelect({
@@ -1847,9 +1947,11 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 	const { steps, run } = await executePlan(ctx, selected, {
 		color,
 		skillsSkipReason: githubCli?.detail,
+		inventory,
 	});
 	const completedCount = steps.filter(
-		(step) => step.outcome.status === "success",
+		(step) =>
+			step.outcome.status === "success" || step.outcome.status === "reused",
 	).length;
 	const warningCount = steps.filter(
 		(step) => step.outcome.status === "warning",
@@ -1987,7 +2089,9 @@ const SETUP_HELP_DESCRIPTION = `Guided first-run setup: install a local cluster,
 
 The wizard offers to start a local cluster (downloading Camunda 8 Run on first run), install Desktop Modeler, create the Rocket Launch example, deploy and run it, and set up AI assistant tooling. Nothing is installed without your say.
 
-Each step announces its title and ends in [SUCCESS], [WARNING], [ERROR] or [SKIPPED]. Skipped steps include a reason and a command to complete them later; warnings are non-fatal and keep their actionable output visible. The final summary reports completed, skipped, warning and failed steps, and "What's next" includes skipped work. A failed step does not stop unrelated steps. The blueprint and the cluster MCP server need the local cluster — deselect the cluster and both options are disabled.
+Before the wizard asks what to set up, it lists what is already on the machine: downloaded Camunda 8 Run versions, whether a local cluster is running, a c8ctl-installed Desktop Modeler, and detected AI tools. A healthy cluster on the default ports, also one c8ctl did not start, and an installed Modeler are reused instead of installed again.
+
+Each step announces its title and ends in [SUCCESS], [REUSED], [WARNING], [ERROR] or [SKIPPED]. Skipped steps include a reason and a command to complete them later; warnings are non-fatal and keep their actionable output visible. The final summary reports completed, skipped, warning and failed steps, and "What's next" includes skipped work. A failed step does not stop unrelated steps. The blueprint and the cluster MCP server need the local cluster — deselect the cluster and both options are disabled.
 
 A browser window opens when the local cluster reports healthy; the docs MCP server asks you to sign in in a browser on first use — announced up front.
 
@@ -1995,7 +2099,7 @@ Before the first step, setup checks writable directories, download and GitHub ho
 
 A run without a selection (piped output, CI) installs nothing unless you pass --yes; --json prints the plan without executing. Setup always uses the Rocket Launch example.
 
-Exit code 0: selected steps succeeded, were skipped with follow-up instructions, or completed with warnings; warnings and skips do not make setup fail. No work starts without a go-ahead (wizard cancelled with Escape; a piped, --quiet or JSON-mode run without --yes; --json or --dry-run printing the plan). Ctrl+C ends the wizard by signal (130 on POSIX shells). A re-run reuses finished work where possible; the deploy, process start and skills install repeat by design. Exit code 1: arguments failed validation or a step failed — unrelated steps still ran, while dependents and the deploy finale after any failure were skipped.
+Exit code 0: selected steps succeeded, were skipped with follow-up instructions, or completed with warnings; warnings and skips do not make setup fail. No work starts without a go-ahead (wizard cancelled with Escape; a piped, --quiet or JSON-mode run without --yes; --json or --dry-run printing the plan). Ctrl+C ends the wizard by signal (130 on POSIX shells); during a step it first prints how to continue. A re-run reuses finished work where possible; the deploy, process start and skills install repeat by design. A failed step prints the command that retries it alone (for example c8ctl cluster start or c8ctl modeler install). Exit code 1: arguments failed validation or a step failed — unrelated steps still ran, while dependents and the deploy finale after any failure were skipped.
 
 --remove shows setup-managed MCP entries, Camunda skills, a c8ctl-managed Desktop Modeler installation, marker-listed blueprint files, and the local cluster before removing them: the cluster is stopped, and its runtime data and downloaded binaries are deleted — setup-deployed process state goes with the runtime data. Confirm in the interactive prompt or pass --yes in non-interactive use. --json and --dry-run print only the removal preview. Removal runs the owning commands: cluster stop --purge plus per-version cluster purge and delete, mcp uninstall, skills uninstall, and modeler uninstall. Local edits in skill folders and listed blueprint files are removed; untracked blueprint files are kept. --remove cannot be combined with --modeler, --no-modeler, or --docs-mcp.
 

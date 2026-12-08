@@ -66,8 +66,9 @@
  *                                   warning on stderr while succeeding.
  *   C8CTL_SETUP_STUB_CLUSTER_ROUTINE_STDERR=1 — the fake `cluster start`
  *                                   prints routine stderr while succeeding.
- *   C8CTL_SETUP_STUB_CLUSTER_DIES_BEFORE_DEPLOY=1 — the first local
- *                                   health check passes; the next fails.
+ *   C8CTL_SETUP_STUB_CLUSTER_DIES_BEFORE_DEPLOY=1 — the first healthy
+ *                                   local health check passes; later
+ *                                   checks fail.
  *   C8CTL_SETUP_STUB_MODELER_WARN=1 — fake `modeler install` as a skip
  *                                   that prints an update warning among
  *                                   routine stderr.
@@ -275,7 +276,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * separate CLI processes of a test (setup run, then removal run).
  */
 let clusterRunning = clusterUpAtBoot;
-let clusterHealthChecks = 0;
+let clusterSeenHealthy = false;
 let clusterStatusProbes = 0;
 let mcpConflictInjected = false;
 
@@ -1032,10 +1033,9 @@ globalThis.fetch = async (
 
 	// Local cluster health — UP once the fake `cluster start` ran.
 	if (url.startsWith("http://localhost:9600/")) {
-		clusterHealthChecks += 1;
 		if (
 			process.env.C8CTL_SETUP_STUB_CLUSTER_DIES_BEFORE_DEPLOY === "1" &&
-			clusterHealthChecks > 1
+			clusterSeenHealthy
 		) {
 			clusterRunning = false;
 		}
@@ -1044,6 +1044,7 @@ globalThis.fetch = async (
 				code: "ECONNREFUSED",
 			});
 		}
+		clusterSeenHealthy = true;
 		return json({ status: "UP" });
 	}
 

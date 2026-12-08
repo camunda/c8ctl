@@ -13,6 +13,7 @@ import {
 	formatStepResult,
 	isClusterProgressLine,
 	renderNextSteps,
+	renderSetupInventory,
 	renderWelcomeBanner,
 	SETUP_COMPONENTS,
 	SETUP_STEPS,
@@ -52,6 +53,65 @@ describe("SETUP_COMPONENTS", () => {
 				.map((c) => c.id)
 				.sort(),
 		);
+	});
+});
+
+describe("renderSetupInventory()", () => {
+	const nothing = {
+		c8runVersions: [],
+		clusterHealthy: false,
+		clusterManaged: false,
+		aiTools: [],
+	};
+
+	test("nothing installed", () => {
+		const text = renderSetupInventory(nothing);
+		assert.match(text, /Camunda 8 Run: not downloaded yet/);
+		assert.match(text, /Local cluster: not running/);
+		assert.match(text, /Desktop Modeler: not installed by c8ctl/);
+		assert.match(text, /AI tools: none detected/);
+	});
+
+	test("installed but not running", () => {
+		const text = renderSetupInventory({
+			...nothing,
+			c8runVersions: ["8.9", "8.10"],
+		});
+		assert.match(text, /Camunda 8 Run: 8\.9, 8\.10 downloaded/);
+		assert.match(text, /Local cluster: not running/);
+	});
+
+	test("running, started by c8ctl or not", () => {
+		assert.match(
+			renderSetupInventory({
+				...nothing,
+				clusterHealthy: true,
+				clusterManaged: true,
+				clusterVersion: "8.10",
+			}),
+			/Local cluster: running \(Camunda 8 Run 8\.10\); setup reuses it/,
+		);
+		assert.match(
+			renderSetupInventory({ ...nothing, clusterHealthy: true }),
+			/Local cluster: running, not started by c8ctl; setup reuses it/,
+		);
+		assert.match(
+			renderSetupInventory({ ...nothing, clusterManaged: true }),
+			/Local cluster: started but not healthy yet; check: c8ctl cluster status/,
+		);
+	});
+
+	test("Modeler and AI tools present", () => {
+		const text = renderSetupInventory({
+			...nothing,
+			modelerPath: "/Applications/Camunda Modeler.app",
+			aiTools: ["claude-code", "cursor"],
+		});
+		assert.match(
+			text,
+			/Desktop Modeler: installed at \/Applications\/Camunda Modeler\.app; setup reuses it/,
+		);
+		assert.match(text, /AI tools: claude-code, cursor/);
 	});
 });
 

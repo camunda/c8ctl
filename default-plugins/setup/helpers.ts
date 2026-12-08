@@ -410,12 +410,55 @@ export const SETUP_STEPS: readonly SetupStep[] = [
 	},
 ];
 
+// ── Machine inventory ──────────────────────────────────────────────
+
+/** What setup found on the machine before asking what to install. */
+export interface SetupInventory {
+	/** Camunda 8 Run versions in the c8ctl cache. */
+	readonly c8runVersions: readonly string[];
+	/** The local cluster's health endpoint answers healthy. */
+	readonly clusterHealthy: boolean;
+	/** c8ctl's own cluster status reports a running cluster. */
+	readonly clusterManaged: boolean;
+	readonly clusterVersion?: string;
+	/** Where a c8ctl-managed Desktop Modeler is installed. */
+	readonly modelerPath?: string;
+	readonly aiTools: readonly string[];
+}
+
+/** The inventory lines setup prints before the selection prompt. */
+export function renderSetupInventory(inventory: SetupInventory): string {
+	const version = inventory.clusterVersion
+		? ` (Camunda 8 Run ${inventory.clusterVersion})`
+		: "";
+	const cluster = inventory.clusterHealthy
+		? inventory.clusterManaged
+			? `running${version}; setup reuses it`
+			: "running, not started by c8ctl; setup reuses it"
+		: inventory.clusterManaged
+			? `started${version} but not healthy yet; check: c8ctl cluster status`
+			: "not running";
+	return [
+		"Found on this machine:",
+		`  Camunda 8 Run: ${inventory.c8runVersions.length > 0 ? `${inventory.c8runVersions.join(", ")} downloaded` : "not downloaded yet"}`,
+		`  Local cluster: ${cluster}`,
+		`  Desktop Modeler: ${inventory.modelerPath ? `installed at ${inventory.modelerPath}; setup reuses it` : "not installed by c8ctl"}`,
+		`  AI tools: ${inventory.aiTools.length > 0 ? inventory.aiTools.join(", ") : "none detected"}`,
+	].join("\n");
+}
+
 // ── Step results ───────────────────────────────────────────────────
 
-export type SetupStepStatus = "success" | "warning" | "error" | "skipped";
+export type SetupStepStatus =
+	| "success"
+	| "reused"
+	| "warning"
+	| "error"
+	| "skipped";
 
 const STATUS_TAGS: Record<SetupStepStatus, string> = {
 	success: "[SUCCESS]",
+	reused: "[REUSED]",
 	warning: "[WARNING]",
 	error: "[ERROR]",
 	skipped: "[SKIPPED]",
@@ -427,6 +470,7 @@ const RED = `${ESC}31m`;
 
 const STATUS_COLORS: Record<SetupStepStatus, string> = {
 	success: GREEN,
+	reused: GREEN,
 	warning: YELLOW,
 	error: RED,
 	skipped: DIM,
@@ -435,8 +479,8 @@ const STATUS_COLORS: Record<SetupStepStatus, string> = {
 /**
  * The tail of a finished step's line: a dot leader and the status tag.
  * `width` is the longest title in the plan, so the tags line up. With
- * `color`, success, warning, error, and skipped statuses use green,
- * yellow, red, and dim tags.
+ * `color`, success and reused, warning, error, and skipped statuses use
+ * green, yellow, red, and dim tags.
  */
 export function formatStepStatusSuffix(
 	title: string,

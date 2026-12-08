@@ -32,6 +32,14 @@ Download updates include the percentage, transferred size, speed, and ETA when
 available; other activities show elapsed time. `--quiet` and JSON mode do not
 show progress. The final summary and “What's next” block include skipped work.
 
+Before the selection prompt, setup lists what it found: cached Camunda 8 Run
+versions, `c8ctl cluster status` plus the local health endpoint, a managed
+Modeler (from the `modeler uninstall --dry-run` probe), and detected AI tools.
+A healthy cluster on the default ports, whether or not c8ctl started it, and an
+installed Modeler end their steps in `[REUSED]`. A failed step prints
+`Retry: <command>`; Ctrl+C during a step prints the re-run and retry commands,
+then lets the signal end the process.
+
 Removal orchestrates the same owners: the unified preview is built from
 shared inspection helpers and a `modeler uninstall --dry-run` probe, and after
 one confirmation the actual teardown runs as child commands —

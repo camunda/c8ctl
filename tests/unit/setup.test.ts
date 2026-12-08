@@ -368,7 +368,7 @@ function runWithOrderedOutput(
 function stepLine(
 	out: string,
 	title: string,
-	tag: "SUCCESS" | "WARNING" | "ERROR" | "SKIPPED",
+	tag: "SUCCESS" | "REUSED" | "WARNING" | "ERROR" | "SKIPPED",
 ): void {
 	assert.match(
 		out,
@@ -580,9 +580,21 @@ describe("c8ctl setup", () => {
 				guideIndex >= 0 && guideIndex < firstStepIndex,
 				"setup guide should print before the first setup step",
 			);
+			// The machine inventory prints before the first step.
+			const inventoryIndex = out.indexOf("Found on this machine:");
+			assert.ok(
+				inventoryIndex >= 0 && inventoryIndex < firstStepIndex,
+				"the machine inventory should print before the first setup step",
+			);
+			assert.match(out, /Local cluster: not running/);
 			stepLine(out, "Check prerequisites", "SUCCESS");
 			stepLine(out, "Start the local cluster", "SUCCESS");
-			stepLine(out, "Install Desktop Modeler", "SUCCESS");
+			// The stub's Modeler is already installed, so the step reuses it.
+			stepLine(out, "Install Desktop Modeler", "REUSED");
+			assert.match(
+				out,
+				/Already installed at \/Applications\/Camunda Modeler\.app\./,
+			);
 			stepLine(out, "Create the blueprint project", "SUCCESS");
 			stepLine(out, "Deploy and start the process", "WARNING");
 			stepLine(out, "Install AI assistant skills", "SUCCESS");
@@ -1042,6 +1054,81 @@ describe("c8ctl setup", () => {
 		}
 	});
 
+	test("a rerun lists and reuses a running cluster instead of starting another", async () => {
+		// A second start would fail the step: reuse must not spawn one.
+		const stub = stubbedExecution({
+			clusterUp: true,
+			failStep: "start-cluster",
+		});
+		plantC8RunInstall(stub.c8runCache, "8.10");
+		try {
+			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.strictEqual(result.status, 0, out);
+			assert.match(out, /Camunda 8 Run: 8\.10 downloaded/);
+			assert.match(out, /Local cluster: running.*; setup reuses it/);
+			assert.match(out, /Desktop Modeler: installed at .+; setup reuses it/);
+			stepLine(out, "Start the local cluster", "REUSED");
+			assert.match(out, /already running\./);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("Ctrl+C during a step prints how to continue and ends by signal", {
+		// kill("SIGINT") force-terminates a Windows child without running
+		// its handler, so the signal path is only observable on POSIX.
+		skip: process.platform === "win32",
+	}, async () => {
+		const stub = stubbedExecution({ holdModelerInstall: true });
+		try {
+			const result = await new Promise<{
+				signal: NodeJS.Signals | null;
+				output: string;
+			}>((resolveRun, rejectRun) => {
+				const child = spawn(
+					process.execPath,
+					[
+						"--experimental-strip-types",
+						...stub.options.nodeArgs,
+						CLI,
+						"setup",
+						"--yes",
+					],
+					{
+						cwd: stub.cwd,
+						env: {
+							...stub.options.env,
+							C8CTL_DATA_DIR: join(stub.home, "data"),
+						},
+					},
+				);
+				let output = "";
+				let interrupted = false;
+				const onData = (chunk: Buffer) => {
+					output += chunk.toString();
+					if (!interrupted && output.includes("Install Desktop Modeler")) {
+						interrupted = true;
+						child.kill("SIGINT");
+					}
+				};
+				child.stdout.on("data", onData);
+				child.stderr.on("data", onData);
+				child.on("error", rejectRun);
+				child.on("close", (_code, signal) => resolveRun({ signal, output }));
+			});
+			assert.strictEqual(result.signal, "SIGINT", result.output);
+			assert.match(result.output, /Setup was interrupted\./);
+			assert.match(result.output, /re-run c8ctl setup to continue/);
+			assert.match(
+				result.output,
+				/retry the interrupted step \(Install Desktop Modeler\): c8ctl modeler install/,
+			);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
 	test("a failed step reports [ERROR] with its buffered output, skips dependents, and the rest still runs", async () => {
 		const stub = stubbedExecution({ failStep: "start-cluster" });
 		try {
@@ -1059,8 +1146,10 @@ describe("c8ctl setup", () => {
 			stepLine(out, "Deploy and start the process", "SKIPPED");
 			stepLine(out, "Configure the cluster MCP server", "SKIPPED");
 			assert.match(out, /needs: Start the local cluster/);
+			// The failed step names the command that retries it alone.
+			assert.match(out, /Retry: c8ctl cluster start/);
 			// Unrelated steps still ran.
-			stepLine(out, "Install Desktop Modeler", "SUCCESS");
+			stepLine(out, "Install Desktop Modeler", "REUSED");
 			stepLine(out, "Create the blueprint project", "SUCCESS");
 			stepLine(out, "Install AI assistant skills", "SUCCESS");
 			assert.match(out, /Setup finished with 1 failed step/);
@@ -3154,7 +3243,8 @@ describe("c8ctl setup", () => {
 			);
 			assert.ok(result.stderr.includes(PROMPT_TEXT), "prompt not rendered");
 			// Components are grouped: section headers precede their options.
-			const menu = stripVTControlCharacters(result.stderr);
+			// Scoped to the prompt: the inventory above it names components too.
+			const menu = intro.slice(promptIndex);
 			assert.match(menu, /^ {2}Essentials$/m);
 			assert.match(menu, /^ {2}AI-assisted development$/m);
 			assert.ok(
@@ -3201,7 +3291,7 @@ describe("c8ctl setup", () => {
 			assert.match(out, /Next: c8ctl cluster start/);
 			assert.match(out, /Next: c8ctl setup --yes/);
 			assert.match(out, /Next: c8ctl mcp install --profile local/);
-			stepLine(out, "Install Desktop Modeler", "SUCCESS");
+			stepLine(out, "Install Desktop Modeler", "REUSED");
 			stepLine(out, "Install AI assistant skills", "SUCCESS");
 			assert.match(out, /Follow up on skipped or warned steps:/);
 			assert.match(out, /Setup finished: 3 completed, 5 skipped\./);
