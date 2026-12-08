@@ -24,6 +24,7 @@ import {
 	DEFAULT_DOWNLOAD_RETRY_DELAY_MS,
 	DEFAULT_DOWNLOAD_STALL_TIMEOUT_MS,
 	downloadWithRetry,
+	fetchTextWithRetry,
 } from "../shared/download.js";
 import { emitSetupProgress } from "../shared/setup-progress.js";
 import {
@@ -632,38 +633,23 @@ function installApplicationsDir(): string {
 	}
 }
 
-async function fetchResponse(
-	url: string,
-	description: string,
+async function fetchReleaseIndex(
 	signal: AbortSignal,
-): Promise<Response> {
-	let response: Response;
-	try {
-		response = await fetch(url, { signal });
-	} catch (error) {
-		throw manualDownloadError(`${description}: ${errorMessage(error)}`);
-	}
-	if (!response.ok) {
-		throw manualDownloadError(
-			`${description} returned HTTP ${response.status}`,
-		);
-	}
-	return response;
-}
-
-async function fetchReleaseIndex(signal: AbortSignal): Promise<string> {
-	const response = await fetchResponse(
-		`${modelerDownloadBaseUrl()}/`,
-		"Could not check Camunda Modeler releases",
-		AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
-	);
-	try {
-		return await response.text();
-	} catch (error) {
-		throw manualDownloadError(
-			`Could not read Camunda Modeler releases: ${errorMessage(error)}`,
-		);
-	}
+	{ maxRetries, logger }: { maxRetries?: number; logger?: Logger } = {},
+): Promise<string> {
+	return fetchTextWithRetry({
+		url: `${modelerDownloadBaseUrl()}/`,
+		sourceName: "the Camunda Modeler release server",
+		mirrorEnvVar: MODELER_DOWNLOAD_MIRROR_ENV,
+		manualDownloadUrl: MANUAL_DOWNLOAD_URL,
+		maxRetries,
+		logger,
+		retryDelayMs: millisecondsFromEnv(
+			MODELER_DOWNLOAD_RETRY_DELAY_ENV,
+			DEFAULT_DOWNLOAD_RETRY_DELAY_MS,
+		),
+		signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+	});
 }
 
 function modelerDownloadBaseUrl(): string {
@@ -703,6 +689,8 @@ async function newerReleaseThan(
 		latestVersion = latestStableModelerVersion(
 			await fetchReleaseIndex(
 				AbortSignal.any([interrupts.signal, AbortSignal.timeout(10_000)]),
+				// An advisory check must not stall the install on a flaky server.
+				{ maxRetries: 0 },
 			),
 		);
 	} finally {
@@ -750,7 +738,6 @@ async function downloadArchive({
 	let received = 0;
 	let total = 0;
 	let renderedAt = 0;
-	let progressReportedAt = 0;
 	const render = (): void => {
 		const frame = renderDownloadProgress({
 			received,
@@ -819,7 +806,7 @@ async function downloadLatestRelease({
 	signal: AbortSignal;
 }): Promise<{ version: string; archivePath: string }> {
 	const version = assertModelerVersion(
-		latestStableModelerVersion(await fetchReleaseIndex(signal)),
+		latestStableModelerVersion(await fetchReleaseIndex(signal, { logger })),
 	);
 	const name = assertModelerArchiveName(archiveName(version));
 	const archivePath = join(modelerDownloadDirectory(), name);
@@ -1690,7 +1677,7 @@ async function updateDirectMacModeler(
 			"Checking for the latest stable Camunda Modeler release...",
 		);
 		const latestVersion = latestStableModelerVersion(
-			await fetchReleaseIndex(interruption.signal),
+			await fetchReleaseIndex(interruption.signal, { logger: ctx.logger }),
 		);
 		if (!isNewerModelerVersion(latestVersion, currentVersion)) {
 			return {
@@ -2045,7 +2032,7 @@ async function updateLinuxModeler(
 			"Checking for the latest stable Camunda Modeler release...",
 		);
 		const latestVersion = latestStableModelerVersion(
-			await fetchReleaseIndex(interruption.signal),
+			await fetchReleaseIndex(interruption.signal, { logger: ctx.logger }),
 		);
 		if (!isNewerModelerVersion(latestVersion, installation.version)) {
 			return {

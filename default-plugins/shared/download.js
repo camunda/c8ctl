@@ -874,6 +874,97 @@ export async function downloadWithRetry({
 	);
 }
 
+/**
+ * Fetch a small text resource (like a release index) with the same transient
+ * retries and failure diagnostics as archive downloads.
+ */
+export async function fetchTextWithRetry({
+	url,
+	sourceName = "the Camunda Download Center",
+	mirrorEnvVar = "C8CTL_C8RUN_DOWNLOAD_URL",
+	manualDownloadUrl = url,
+	extraHints = [],
+	maxRetries = DEFAULT_DOWNLOAD_MAX_RETRIES,
+	retryDelayMs = DEFAULT_DOWNLOAD_RETRY_DELAY_MS,
+	logger,
+	signal,
+}) {
+	const invalid = invalidDownloadUrlReason(url);
+	if (invalid) throw invalidUrlError(url, invalid, mirrorEnvVar);
+
+	let lastError;
+	let attempt = 0;
+	let retriesUsed = 0;
+	let connected = false;
+	while (true) {
+		attempt += 1;
+		try {
+			const response = await fetch(url, {
+				headers: { "Accept-Encoding": "identity" },
+				signal,
+			});
+			connected = true;
+			if (response.ok) return await response.text();
+			await response.body?.cancel().catch(() => {});
+			const reason = `the server responded with HTTP ${response.status}`;
+			throw downloadError(reason, {
+				status: response.status,
+				reason,
+				retryable:
+					response.status === 408 ||
+					response.status === 429 ||
+					response.status >= 500,
+			});
+		} catch (error) {
+			lastError =
+				error?.retryable === undefined && !signal?.aborted
+					? networkError(error)
+					: error;
+			if (
+				signal?.aborted ||
+				!isRetryableDownloadError(lastError) ||
+				retriesUsed >= maxRetries
+			) {
+				break;
+			}
+			retriesUsed += 1;
+			const delay = retryDelayMs * 2 ** (retriesUsed - 1);
+			logger?.warn(
+				`Could not reach ${sourceName} (${describeDownloadFailure(lastError)}). ` +
+					`Retrying (${retriesUsed}/${maxRetries}) in ${formatDuration(delay)}...`,
+			);
+			try {
+				await sleep(delay, signal);
+			} catch {
+				break;
+			}
+		}
+	}
+
+	throw downloadError(
+		buildDownloadFailureMessage({
+			error: lastError,
+			url,
+			sourceName,
+			attempts: attempt,
+			connected,
+			maxBytesReceived: 0,
+			total: 0,
+			targetFile: undefined,
+			downloadDirectoryEnvVar: undefined,
+			keptFileNote: undefined,
+			extraHints: [
+				...(manualDownloadUrl
+					? [`Download manually from ${redactUrl(manualDownloadUrl)}.`]
+					: []),
+				...extraHints,
+			],
+			mirrorEnvVar,
+		}),
+		{ cause: lastError, attempts: attempt },
+	);
+}
+
 async function downloadAttempt({
 	url,
 	targetFile,
@@ -1033,6 +1124,10 @@ async function downloadAttempt({
 		if (range.total > 0) state.total = range.total;
 		rangeEnd = range.end + 1;
 		append = true;
+		// The update token follows this response, not the saved validator: a
+		// resume validated by Last-Modified may carry an ETag (even a weak one)
+		// that the next update check prefers.
+		state.etag = header("etag") || header("last-modified") || state.etag;
 	} else if (response.ok) {
 		const currentValidator = encoded ? null : responseValidator(response);
 		if (resume) {

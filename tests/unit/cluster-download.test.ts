@@ -469,6 +469,53 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		});
 	});
 
+	test("returns the response ETag after a resume validated by Last-Modified", async () => {
+		const weakEtag = 'W/"c8run-test-weak"';
+		server = await startServer((req, res, n) => {
+			if (n === 1) {
+				sendHalfThenDrop(res, PAYLOAD, {
+					etag: weakEtag,
+					"last-modified": LAST_MODIFIED,
+				});
+				return;
+			}
+			const match = /^bytes=(\d+)-$/.exec(req.headers.range ?? "");
+			assert.ok(match, "the resume request must send a Range header");
+			assert.strictEqual(req.headers["if-range"], LAST_MODIFIED);
+			const start = Number(match[1]);
+			res.writeHead(206, {
+				"content-length": PAYLOAD.length - start,
+				"content-range": `bytes ${start}-${PAYLOAD.length - 1}/${PAYLOAD.length}`,
+				etag: weakEtag,
+				"last-modified": LAST_MODIFIED,
+			});
+			res.end(PAYLOAD.subarray(start));
+		});
+		await rejectionOf(
+			plugin.downloadWithRetry({
+				url: server.url,
+				targetFile,
+				logger: recordingLogger().logger,
+				maxRetries: 0,
+				...fast,
+			}),
+		);
+
+		const result = await plugin.downloadWithRetry({
+			url: server.url,
+			targetFile,
+			logger: recordingLogger().logger,
+			...fast,
+		});
+
+		assert.strictEqual(server.requests.length, 2);
+		assert.ok(readFileSync(targetFile).equals(PAYLOAD));
+		assert.deepStrictEqual(result, {
+			bytes: PAYLOAD.length,
+			etag: weakEtag,
+		});
+	});
+
 	test("restarts from zero when a persisted partial has no safe validator", async () => {
 		server = await startServer((_req, res, n) => {
 			if (n === 1) {

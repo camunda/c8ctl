@@ -165,9 +165,20 @@ const releaseUrl =
 	(process.env.C8CTL_MODELER_DOWNLOAD_URL || officialReleaseUrl).replace(/\\/+$/, "") + "/";
 const { fetch } = globalThis;
 const releaseVersion = process.env.MODELER_RELEASE_VERSION || "5.52.0";
+let indexFailures = Number(process.env.INDEX_FAILURES || 0);
 globalThis.fetch = async (input, init) => {
 	const url = String(input);
 	if (url === releaseUrl || url === officialReleaseUrl) {
+		if (process.env.INDEX_TLS_ERROR === "1") {
+			const cause = Object.assign(new Error("simulated certificate failure"), {
+				code: "CERT_HAS_EXPIRED",
+			});
+			throw new TypeError("fetch failed", { cause });
+		}
+		if (indexFailures > 0) {
+			indexFailures -= 1;
+			return new Response("transiently unavailable", { status: 503 });
+		}
 		if (
 			process.env.MODELER_MIRROR_ONLY === "1" &&
 			releaseUrl !== officialReleaseUrl &&
@@ -2140,6 +2151,67 @@ describe("CLI behavioural: modeler install", () => {
 			assert.match(output, /C8CTL_MODELER_DOWNLOAD_URL/);
 			assert.match(output, /Download manually from https:\/\/mirror\.example/);
 			assert.doesNotMatch(output, /proxy-user|proxy-secret/);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("rejects a Modeler mirror URL with credentials before any request", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		fakeReleaseTools(sandbox);
+		try {
+			const result = await sandbox.install({
+				C8CTL_MODELER_DOWNLOAD_URL:
+					"https://user:mirror-secret@mirror.example/modeler/",
+			});
+			const output = result.stdout + result.stderr;
+			assert.strictEqual(result.status, 1, output);
+			assert.match(output, /contains credentials/);
+			assert.match(output, /C8CTL_MODELER_DOWNLOAD_URL/);
+			assert.doesNotMatch(output, /mirror-secret/);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("applies download failure diagnostics when release discovery fails", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		fakeReleaseTools(sandbox);
+		try {
+			const result = await sandbox.install({
+				INDEX_TLS_ERROR: "1",
+				HTTPS_PROXY: "http://proxy-user:proxy-secret@proxy.example:8080",
+				C8CTL_MODELER_DOWNLOAD_URL: "https://mirror.example/modeler",
+				C8CTL_MODELER_DOWNLOAD_RETRY_DELAY_MS: "0",
+			});
+			const output = result.stdout + result.stderr;
+			assert.strictEqual(result.status, 1, output);
+			assert.match(output, /HTTPS_PROXY is set/);
+			assert.match(output, /NODE_EXTRA_CA_CERTS/);
+			assert.match(output, /C8CTL_MODELER_DOWNLOAD_URL/);
+			assert.doesNotMatch(output, /proxy-user|proxy-secret/);
+		} finally {
+			sandbox.cleanup();
+		}
+	});
+
+	test("retries release discovery on a transient failure and installs", {
+		skip: !isMac,
+	}, async () => {
+		const sandbox = createSandbox();
+		fakeReleaseTools(sandbox);
+		try {
+			const result = await sandbox.install({
+				INDEX_FAILURES: "2",
+				C8CTL_MODELER_DOWNLOAD_RETRY_DELAY_MS: "0",
+			});
+			assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+			assert.match(result.stdout, /Installed Camunda Modeler 5\.52\.0/);
+			assert.match(result.stderr, /Retrying \(1\/3\)/);
 		} finally {
 			sandbox.cleanup();
 		}

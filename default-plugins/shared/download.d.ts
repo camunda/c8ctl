@@ -41,6 +41,21 @@ export const DEFAULT_DOWNLOAD_STALL_TIMEOUT_MS: number;
 export function downloadWithRetry(
 	options: DownloadWithRetryOptions,
 ): Promise<DownloadResult>;
+
+export type FetchTextWithRetryOptions = {
+	url: string;
+	sourceName?: string;
+	mirrorEnvVar?: string;
+	manualDownloadUrl?: string;
+	extraHints?: string[];
+	maxRetries?: number;
+	retryDelayMs?: number;
+	logger?: Logger;
+	signal?: AbortSignal;
+};
+export function fetchTextWithRetry(
+	options: FetchTextWithRetryOptions,
+): Promise<string>;
 export function describeDownloadFailure(error: unknown): string;
 export function errorChain(
 	error: unknown,
