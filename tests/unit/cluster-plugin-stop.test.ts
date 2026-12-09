@@ -3486,9 +3486,11 @@ describe("Cluster Plugin – stopC8Run outcomes", () => {
 		POSIX_WITH_SIGNATURES,
 		async () => {
 			const polite = await startChild();
-			// The handler is installed before the ready line, so SIGTERM is ignored.
+			// The handler is installed before the ready line, so SIGTERM is
+			// ignored, but recorded: SIGKILL must come after a SIGTERM.
+			const termReceived = join(tempDir, "stubborn-sigterm");
 			const stubborn = await startChild(
-				`process.on("SIGTERM", () => {}); ${READY_THEN_IDLE}`,
+				`process.on("SIGTERM", () => require("node:fs").writeFileSync(${JSON.stringify(termReceived)}, "")); ${READY_THEN_IDLE}`,
 			);
 			const untracked = await startChild();
 			await recordChildren([polite.pid, stubborn.pid], {
@@ -3510,6 +3512,7 @@ describe("Cluster Plugin – stopC8Run outcomes", () => {
 			assert.ok(await exited(stubborn.child));
 			assert.strictEqual(polite.child.signalCode, "SIGTERM");
 			assert.strictEqual(stubborn.child.signalCode, "SIGKILL");
+			assert.strictEqual(existsSync(termReceived), true);
 			assert.strictEqual(plugin.isPidAlive(untracked.pid), true);
 			assert.strictEqual(existsSync(join(tempDir, "cluster.pids")), false);
 		},
