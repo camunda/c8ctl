@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { c8WithOptions } from "../utils/cli.ts";
+import { c8WithOptions, DEFAULT_CLI_TIMEOUT } from "../utils/cli.ts";
 import { pollUntil } from "../utils/polling.ts";
 import {
 	startWatchProcess,
@@ -17,7 +17,7 @@ import {
 const WATCH_READY_MESSAGE = "Press Ctrl+C to stop watching";
 // The banner is the readiness signal; this deadline only guards against a
 // process that never starts under runner load.
-const WATCH_STARTUP_SAFETY_NET_MS = 15_000;
+const WATCH_STARTUP_SAFETY_NET_MS = DEFAULT_CLI_TIMEOUT;
 const POLL_INTERVAL_MS = 50;
 
 describe("Watch Force Mode", () => {

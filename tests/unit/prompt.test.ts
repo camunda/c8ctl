@@ -23,6 +23,7 @@ import {
 	PromptNotInteractiveError,
 	select,
 } from "../../src/framework/index.ts";
+import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 import { asyncSpawn } from "../utils/spawn.ts";
 
 const ENTER = "\r";
@@ -1688,7 +1689,7 @@ describe("Ctrl+C", () => {
 					C8CTL_INTERACTIVE: "",
 					C8CTL_NON_INTERACTIVE: "",
 				},
-				timeout: 15_000,
+				timeout: DEFAULT_CLI_TIMEOUT,
 			},
 		);
 
