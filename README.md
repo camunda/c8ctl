@@ -1,8 +1,8 @@
-# Cocktail (c8ctl) — the Camunda 8 CLI
+# Cocktail (c8ctl) — the official Camunda 8 CLI
 
 **Zero to a running Camunda 8 process in one command: `c8ctl setup`.**
 
-c8ctl (_pronounced: "cocktail"_) is a minimal-dependency CLI for everything Camunda 8 — spin up a local cluster with no Docker, deploy and operate processes, manage identity, and plug Camunda straight into your AI coding agent. Built on [`@camunda8/orchestration-cluster-api`](https://www.npmjs.com/package/@camunda8/orchestration-cluster-api).
+c8ctl (_pronounced: "cocktail"_) is the official command-line interface for Camunda 8, built and maintained by Camunda. Start here when you work with Camunda 8 from a terminal, a script, or an AI coding agent: run a local cluster without Docker, deploy and operate processes on any Camunda 8 cluster, manage identity, and call any Orchestration Cluster API or Camunda Hub API operation. Built on [`@camunda8/orchestration-cluster-api`](https://www.npmjs.com/package/@camunda8/orchestration-cluster-api).
 
 ## Features
 
@@ -41,16 +41,6 @@ c8ctl (_pronounced: "cocktail"_) is a minimal-dependency CLI for everything Camu
 - **Plugin System**: Extend c8ctl with custom commands via npm packages — cluster, setup, modeler, bpmn, feel, element-template, mcp, and skills are themselves default plugins built on it
 - **Shell Completion**: Auto-install completions for bash, zsh, and fish with automatic refresh on upgrade
 - **Debug Mode**: Enable detailed logging to stderr with `DEBUG=1` or `C8CTL_DEBUG=true`
-
-## Beware the 🤖
-
-_Full transparency_:  
-this cli is also a pilot-coding experiment, practicing [Agentic Engineering](https://addyosmani.com/blog/agentic-engineering/).  
-Guided by humans, the codebase is (mostly) built by your friendly neighborhood LLM, fully dogfooding the Human-in-the-Loop pattern.
-
-Repository automation is documented in the
-[agentic workflows operator guide](.github/AGENTIC-WORKFLOWS.md). Issue implementation,
-dual-engine review, and guarded auto-merge are inactive until explicitly enabled.
 
 ## Installation
 
@@ -271,3 +261,11 @@ MIT - see [LICENSE](LICENSE)
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, testing, project structure, and how to add new commands. See [AGENTS.md](AGENTS.md) for commit conventions and coding standards.
+
+### How c8ctl is built
+
+c8ctl is built with [agentic engineering](https://addyosmani.com/blog/agentic-engineering/): Camunda engineers guide the work and decide what ships, and AI coding agents write most of the code. Every change reaches `main` through a pull request that must pass CI: linting, type checks, architectural boundary tests, unit tests on Linux, macOS, and Windows, and integration tests against several Camunda 8 versions.
+
+Repository automation is documented in the
+[agentic workflows operator guide](.github/AGENTIC-WORKFLOWS.md). Issue implementation,
+dual-engine review, and guarded auto-merge are inactive until explicitly enabled.
