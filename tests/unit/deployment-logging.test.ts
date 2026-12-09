@@ -8,10 +8,11 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 import { getExecField } from "../utils/guards.ts";
 
-// Timeout for deployment commands (longer for CI environments)
-const DEPLOYMENT_TIMEOUT = 10000;
+// Safety-net kill deadline for deployment commands, never a correctness signal
+const DEPLOYMENT_TIMEOUT = DEFAULT_CLI_TIMEOUT;
 
 describe("Deployment Logging", () => {
 	let testDir: string;

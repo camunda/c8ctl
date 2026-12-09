@@ -11,6 +11,12 @@ import {
 } from "node:fs";
 import { platform as osPlatform } from "node:os";
 import { finished } from "node:stream/promises";
+import {
+	formatBytes,
+	formatBytesOf,
+	formatDuration,
+	formatRate,
+} from "./format.js";
 import { emitSetupProgress } from "./setup-progress.js";
 
 export const DEFAULT_DOWNLOAD_MAX_RETRIES = 3;
@@ -21,7 +27,6 @@ const DEFAULT_SLOW_DOWNLOAD_WARNING_AFTER_MS = 10_000;
 const DEFAULT_SLOW_DOWNLOAD_THRESHOLD_BYTES_PER_SECOND = 512 * 1024;
 const RESUME_METADATA_VERSION = 1;
 const RESUME_METADATA_SUFFIX = ".resume.json";
-const MB = 1024 * 1024;
 const PROGRESS_STEP_PERCENT = 5;
 
 const TLS_ERROR_CODES = new Set([
@@ -64,33 +69,8 @@ const PROXY_ENV_VARS = [
 	"no_proxy",
 ];
 
-export function formatMB(bytes) {
-	return `${Math.floor(bytes / MB)} MB`;
-}
-
-function formatSize(bytes) {
-	return bytes > 0 && bytes < MB
-		? `${Math.max(1, Math.floor(bytes / 1024))} KB`
-		: formatMB(bytes);
-}
-
-function formatMBPrecise(bytes) {
-	return `${(bytes / MB).toFixed(1)} MB`;
-}
-
-function formatDuration(ms) {
+function formatDelay(ms) {
 	return ms >= 1000 ? `${Math.round(ms / 100) / 10}s` : `${Math.round(ms)}ms`;
-}
-
-function formatThroughput(bytes, ms) {
-	return ms > 0 ? `${((bytes / MB) / (ms / 1000)).toFixed(1)} MB/s` : "n/a";
-}
-
-function formatEta(ms) {
-	const seconds = Math.ceil(ms / 1000);
-	return seconds < 60
-		? `${seconds}s`
-		: `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
 }
 
 function downloadError(message, props = {}) {
@@ -287,14 +267,25 @@ function mirrorHint(mirrorEnvVar) {
 	return `Use a mirror: set ${mirrorEnvVar} to a base URL with the same layout as the official Camunda download.`;
 }
 
+function failureHints({ manualDownloadHint, manualDownloadUrl, extraHints }) {
+	return [
+		...(manualDownloadHint
+			? [manualDownloadHint]
+			: manualDownloadUrl
+				? [`Download manually from ${redactUrl(manualDownloadUrl)}.`]
+				: []),
+		...extraHints,
+	];
+}
+
 function buildDownloadFailureMessage({
 	error,
 	url,
 	sourceName,
 	attempts,
 	connected,
-	maxBytesReceived,
-	total,
+	maxBytesReceived = 0,
+	total = 0,
 	targetFile,
 	downloadDirectoryEnvVar,
 	keptFileNote,
@@ -328,7 +319,7 @@ function buildDownloadFailureMessage({
 	lines.push(`URL: ${redactUrl(url)}`);
 	if (maxBytesReceived > 0) {
 		lines.push(
-			`Received ${formatSize(maxBytesReceived)}${total > 0 ? ` of ${formatSize(total)}` : ""} before giving up` +
+			`Received ${formatBytes(maxBytesReceived)}${total > 0 ? ` of ${formatBytes(total)}` : ""} before giving up` +
 				(keptFileNote ? "." : "; the incomplete download was removed."),
 		);
 	}
@@ -477,25 +468,23 @@ function sameValidator(first, second) {
 	);
 }
 
-function emitDownloadProgress(phase, label, state, success, startedAt) {
-	let speedBytesPerSecond;
-	let etaSeconds;
-	if (phase === "progress" && typeof startedAt === "number") {
-		const elapsedMs = Date.now() - startedAt;
-		speedBytesPerSecond =
-			elapsedMs > 0
-				? Math.round((state.attemptBytes * 1000) / elapsedMs)
-				: undefined;
-		const remaining = state.total - state.written;
-		etaSeconds =
-			state.total > 0 &&
-			remaining > 0 &&
-			typeof speedBytesPerSecond === "number" &&
-			speedBytesPerSecond > 0
-				? Math.ceil(remaining / speedBytesPerSecond)
-				: undefined;
-	}
-	const event = {
+// Speed and ETA cover this attempt only, so a resumed download is not
+// credited with the bytes it already had on disk.
+function downloadProgressEvent(phase, label, state, { success, startedAt } = {}) {
+	const elapsedMs = startedAt === undefined ? 0 : Date.now() - startedAt;
+	const speed =
+		elapsedMs > 0 ? Math.round((state.attemptBytes * 1000) / elapsedMs) : 0;
+	const remaining = state.total - state.written;
+	const metrics =
+		phase === "progress" && Number.isSafeInteger(speed) && speed > 0
+			? {
+					speedBytesPerSecond: speed,
+					...(state.total > 0 && remaining > 0
+						? { etaSeconds: Math.ceil(remaining / speed) }
+						: {}),
+				}
+			: {};
+	return {
 		version: 1,
 		type: "download",
 		phase,
@@ -503,27 +492,31 @@ function emitDownloadProgress(phase, label, state, success, startedAt) {
 		received: state.written,
 		total: state.total,
 		...(phase === "end" ? { success } : {}),
-		...(typeof speedBytesPerSecond === "number" &&
-		Number.isSafeInteger(speedBytesPerSecond) &&
-		speedBytesPerSecond > 0
-			? { speedBytesPerSecond }
-			: {}),
-		...(typeof etaSeconds === "number" && Number.isSafeInteger(etaSeconds)
-			? { etaSeconds }
-			: {}),
+		...metrics,
 	};
-	if (typeof state.onSetupProgress === "function") state.onSetupProgress(event);
-	else emitSetupProgress(event);
 }
 
-function reportDownloadProgress({
-	state,
-	logger,
+function consoleProgressLine({ received, total, speedBytesPerSecond, etaSeconds }) {
+	const rate =
+		speedBytesPerSecond === undefined ? "n/a" : formatRate(speedBytesPerSecond);
+	const eta = etaSeconds === undefined ? "" : `, ETA ${formatDuration(etaSeconds)}`;
+	return total > 0
+		? `//> ${Math.floor((received / total) * 100)}% (${formatBytesOf(received, total)}) at ${rate}${eta}`
+		: `//> ${formatBytes(received)} (total size unknown) at ${rate}`;
+}
+
+function notifyProgress({ onProgress, state }) {
+	onProgress?.({
+		received: state.written,
+		total: state.total,
+		transferred: state.totalBytesReceived,
+	});
+}
+
+function reportDownloadProgress(
+	{ state, logger, progressIntervalMs, label, emitConsoleProgress },
 	startedAt,
-	progressIntervalMs,
-	label,
-	emitConsoleProgress,
-}) {
+) {
 	const now = Date.now();
 	const percentage =
 		state.total > 0 ? Math.floor((state.written / state.total) * 100) : 0;
@@ -534,24 +527,9 @@ function reportDownloadProgress({
 		state.written > state.reportedBytes;
 	if (!stepReached && !intervalPassed) return;
 
-	if (emitConsoleProgress) {
-		const elapsed = Date.now() - startedAt;
-		const rate = formatThroughput(state.attemptBytes, elapsed);
-		const remaining = state.total - state.written;
-		const eta =
-			state.total > 0 &&
-			remaining > 0 &&
-			state.attemptBytes > 0 &&
-			elapsed > 0
-				? `, ETA ${formatEta((remaining * elapsed) / state.attemptBytes)}`
-				: "";
-		logger.info(
-			state.total > 0
-				? `//> ${percentage}% (${formatMBPrecise(state.written)} / ${formatMBPrecise(state.total)}) at ${rate}${eta}`
-				: `//> ${formatMBPrecise(state.written)} (total size unknown) at ${rate}`,
-		);
-	}
-	emitDownloadProgress("progress", label, state, undefined, startedAt);
+	const event = downloadProgressEvent("progress", label, state, { startedAt });
+	if (emitConsoleProgress) logger.info(consoleProgressLine(event));
+	emitSetupProgress(event);
 	state.reportedPercent = percentage;
 	state.reportedBytes = state.written;
 	state.reportedAt = now;
@@ -561,8 +539,8 @@ function warnIfDownloadIsSlow({
 	state,
 	logger,
 	startedAt,
-	warningAfterMs,
-	thresholdBytesPerSecond,
+	slowDownloadWarningAfterMs: warningAfterMs,
+	slowDownloadThresholdBytesPerSecond: thresholdBytesPerSecond,
 	mirrorEnvVar,
 	manualDownloadUrl,
 }) {
@@ -575,11 +553,11 @@ function warnIfDownloadIsSlow({
 	if (averageBytesPerSecond >= thresholdBytesPerSecond) return;
 
 	state.slowWarningShown = true;
-	const averageSpeed = `${(averageBytesPerSecond / MB).toFixed(2)} MB/s`;
+	const averageSpeed = formatRate(averageBytesPerSecond);
 	// With an unknown total (chunked response) there is no ETA to give.
 	const timing =
 		state.total > 0
-			? `; estimated total time ${formatEta((state.total / averageBytesPerSecond) * 1000)} (${formatEta((Math.max(0, state.total - state.written) / averageBytesPerSecond) * 1000)} remaining)`
+			? `; estimated total time ${formatDuration(Math.ceil(state.total / averageBytesPerSecond))} (${formatDuration(Math.ceil(Math.max(0, state.total - state.written) / averageBytesPerSecond))} remaining)`
 			: "";
 	logger.warn(
 		`Download is slower than expected: average speed ${averageSpeed}${timing}. ` +
@@ -616,6 +594,54 @@ function sleep(ms, signal) {
 	});
 }
 
+// Returns `retry(error, warn)`: false when `error` gets no further attempt;
+// otherwise it passes "Retrying (n/max) in …" to `warn` and waits the backoff,
+// which rejects when `signal` aborts.
+function retryWithBackoff({ maxRetries, retryDelayMs, signal }) {
+	let retriesUsed = 0;
+	return async (error, warn) => {
+		if (
+			signal?.aborted ||
+			!isRetryableDownloadError(error) ||
+			retriesUsed >= maxRetries
+		) {
+			return false;
+		}
+		retriesUsed += 1;
+		const delay = retryDelayMs * 2 ** (retriesUsed - 1);
+		warn(`Retrying (${retriesUsed}/${maxRetries}) in ${formatDelay(delay)}`);
+		await sleep(delay, signal);
+		return true;
+	};
+}
+
+// Discards the partial and resets every resume and reporting field. The
+// returned error starts the next attempt without using a retry.
+function restartFromZero(
+	{ state, targetFile, logger },
+	because,
+	{ reason = because, ...props } = {},
+) {
+	discardIncompleteDownload(targetFile);
+	Object.assign(state, {
+		written: 0,
+		total: 0,
+		validator: null,
+		etag: null,
+		reportedPercent: 0,
+		reportedBytes: 0,
+	});
+	logger.info(
+		`The saved download was discarded because ${because}; restarting from the beginning.`,
+	);
+	return downloadError(reason, {
+		reason,
+		retryable: true,
+		restartFromZero: true,
+		...props,
+	});
+}
+
 export async function downloadWithRetry({
 	url,
 	targetFile,
@@ -639,7 +665,6 @@ export async function downloadWithRetry({
 	emitConsoleProgress = true,
 	includeHttpFailureHints = false,
 	onProgress,
-	onSetupProgress,
 }) {
 	const invalid = invalidDownloadUrlReason(url);
 	if (invalid) throw invalidUrlError(url, invalid, mirrorEnvVar);
@@ -651,8 +676,9 @@ export async function downloadWithRetry({
 		discardIncompleteDownload(targetFile);
 	}
 
+	const resumedBytes = initialResume.metadata ? fileSizeOrZero(targetFile) : 0;
 	const state = {
-		written: initialResume.metadata ? fileSizeOrZero(targetFile) : 0,
+		written: resumedBytes,
 		total: initialResume.metadata?.total ?? 0,
 		validator: initialResume.metadata
 			? {
@@ -662,16 +688,14 @@ export async function downloadWithRetry({
 			: null,
 		etag: initialResume.metadata?.validator ?? null,
 		reportedPercent: 0,
-		reportedBytes: initialResume.metadata ? fileSizeOrZero(targetFile) : 0,
+		reportedBytes: resumedBytes,
 		reportedAt: Date.now(),
 		connected: false,
-		maxBytesReceived: initialResume.metadata ? fileSizeOrZero(targetFile) : 0,
+		maxBytesReceived: resumedBytes,
 		attemptBytes: 0,
 		totalBytesReceived: 0,
 		slowWarningShown: false,
-		onSetupProgress,
 	};
-	const startedAt = Date.now();
 	const verboseLog = verbose
 		? (message) =>
 				logger.info(`[verbose] ${message}`, {
@@ -679,15 +703,25 @@ export async function downloadWithRetry({
 					essential: true,
 				})
 		: () => {};
+	const ctx = {
+		url,
+		targetFile,
+		state,
+		logger,
+		verboseLog,
+		label,
+		signal,
+		startedAt: Date.now(),
+		stallTimeoutMs,
+		progressIntervalMs,
+		slowDownloadWarningAfterMs,
+		slowDownloadThresholdBytesPerSecond,
+		mirrorEnvVar,
+		manualDownloadUrl,
+		emitConsoleProgress,
+		onProgress,
+	};
 	const totalAttempts = maxRetries + 1;
-	const hints = [
-		...(manualDownloadHint
-			? [manualDownloadHint]
-			: manualDownloadUrl
-				? [`Download manually from ${redactUrl(manualDownloadUrl)}.`]
-				: []),
-		...extraHints,
-	];
 
 	if (verbose) {
 		const proxyVars = PROXY_ENV_VARS.filter((name) => process.env[name]).map(
@@ -705,61 +739,39 @@ export async function downloadWithRetry({
 			`Proxy environment: ${proxyVars.length > 0 ? proxyVars.join(", ") : "(none set)"}`,
 		);
 		verboseLog(
-			`Retry policy: up to ${maxRetries} retries (backoff starting at ${formatDuration(retryDelayMs)}), ` +
-				`stall timeout ${formatDuration(stallTimeoutMs)}`,
+			`Retry policy: up to ${maxRetries} retries (backoff starting at ${formatDelay(retryDelayMs)}), ` +
+				`stall timeout ${formatDelay(stallTimeoutMs)}`,
 		);
 	}
 
-	emitDownloadProgress("start", label, state);
-	onProgress?.({
-				received: state.written,
-				total: state.total,
-				transferred: state.totalBytesReceived,
-			});
+	emitSetupProgress(downloadProgressEvent("start", label, state));
+	notifyProgress(ctx);
 
+	const retry = retryWithBackoff({ maxRetries, retryDelayMs, signal });
 	let lastError;
 	let attempt = 0;
-	let retriesUsed = 0;
 	while (true) {
 		attempt += 1;
 		const attemptStartedAt = Date.now();
 		state.attemptBytes = 0;
 		verboseLog(`Attempt ${attempt}/${totalAttempts} started`);
 		try {
-			await downloadAttempt({
-				url,
-				targetFile,
-				state,
-				stallTimeoutMs,
-				progressIntervalMs,
-				logger,
-				verboseLog,
-				startedAt: attemptStartedAt,
-				slowDownloadWarningAfterMs,
-				slowDownloadThresholdBytesPerSecond,
-				mirrorEnvVar,
-				manualDownloadUrl,
-				downloadStartedAt: startedAt,
-				signal,
-				label,
-				emitConsoleProgress,
-				onProgress,
-			});
+			await downloadAttempt(ctx, attemptStartedAt);
 			const elapsed = Date.now() - attemptStartedAt;
 			verboseLog(
-				`Attempt ${attempt}/${totalAttempts} completed after ${formatDuration(elapsed)}: ` +
-					`${formatMBPrecise(state.attemptBytes)} received (${formatThroughput(state.attemptBytes, elapsed)}), ` +
-					`${formatMBPrecise(state.written)} total`,
+				`Attempt ${attempt}/${totalAttempts} completed after ${formatDelay(elapsed)}: ` +
+					`${formatBytes(state.attemptBytes)} received (${elapsed > 0 ? formatRate((state.attemptBytes * 1000) / elapsed) : "n/a"}), ` +
+					`${formatBytes(state.written)} total`,
 			);
 			removeFileIfPresent(resumeMetadataPath(targetFile));
-			emitDownloadProgress("end", label, state, true);
+			emitSetupProgress(downloadProgressEvent("end", label, state, { success: true }));
 			return { bytes: state.written, etag: state.etag };
 		} catch (error) {
 			lastError = error;
 			const elapsed = Date.now() - attemptStartedAt;
 			verboseLog(
-				`Attempt ${attempt}/${totalAttempts} failed after ${formatDuration(elapsed)}: ` +
-					`${formatMBPrecise(state.attemptBytes)} received in this attempt, ${formatMBPrecise(state.written)} on disk`,
+				`Attempt ${attempt}/${totalAttempts} failed after ${formatDelay(elapsed)}: ` +
+					`${formatBytes(state.attemptBytes)} received in this attempt, ${formatBytes(state.written)} on disk`,
 			);
 			const chain = errorChain(error);
 			chain.forEach((entry, index) =>
@@ -769,36 +781,27 @@ export async function downloadWithRetry({
 			);
 
 			if (error?.restartFromZero === true) continue;
-			if (
-				signal?.aborted ||
-				!isRetryableDownloadError(error) ||
-				retriesUsed >= maxRetries
-			) {
-				break;
-			}
-
-			retriesUsed += 1;
-			const delay = retryDelayMs * 2 ** (retriesUsed - 1);
-			const reason = describeDownloadFailure(error);
-			const resumable = state.written > 0 && state.validator !== null;
-			const next = resumable
-				? `, resuming from ${formatSize(state.written)}...`
-				: state.written > 0
-					? ", restarting from the beginning (the server did not send an ETag or Last-Modified header, so the download cannot be resumed safely)..."
-					: "...";
-			logger.warn(
-				state.written > 0
-					? `Download interrupted at ${formatSize(state.written)}${state.total > 0 ? ` / ${formatSize(state.total)}` : ""} (${reason}). ` +
-							`Retrying (${retriesUsed}/${maxRetries}) in ${formatDuration(delay)}${next}`
-					: `Download failed (${reason}). Retrying (${retriesUsed}/${maxRetries}) in ${formatDuration(delay)}...`,
-			);
-			if (!resumable) {
-				state.written = 0;
-				state.validator = null;
-				state.etag = null;
-			}
 			try {
-				await sleep(delay, signal);
+				const retrying = await retry(error, (retryText) => {
+					const reason = describeDownloadFailure(error);
+					const resumable = state.written > 0 && state.validator !== null;
+					const next = resumable
+						? `, resuming from ${formatBytes(state.written)}...`
+						: state.written > 0
+							? ", restarting from the beginning (the server did not send an ETag or Last-Modified header, so the download cannot be resumed safely)..."
+							: "...";
+					logger.warn(
+						state.written > 0
+							? `Download interrupted at ${formatBytes(state.written)}${state.total > 0 ? ` / ${formatBytes(state.total)}` : ""} (${reason}). ${retryText}${next}`
+							: `Download failed (${reason}). ${retryText}...`,
+					);
+					if (!resumable) {
+						state.written = 0;
+						state.validator = null;
+						state.etag = null;
+					}
+				});
+				if (!retrying) break;
 			} catch (sleepError) {
 				if (!signal?.aborted) throw sleepError;
 				lastError = downloadError(
@@ -836,35 +839,13 @@ export async function downloadWithRetry({
 			// Keep the original download error; the sidecar stays for manual cleanup.
 		}
 	}
-	emitDownloadProgress("end", label, state, false);
+	emitSetupProgress(downloadProgressEvent("end", label, state, { success: false }));
 
-	if (lastError?.status !== undefined && !isRetryableDownloadError(lastError)) {
-		const statusError = Object.assign(lastError, { keptFileNote });
-		if (!includeHttpFailureHints) throw statusError;
-		throw downloadError(
-			buildDownloadFailureMessage({
-				error: lastError,
-				url,
-				sourceName,
-				attempts: attempt,
-				connected: state.connected,
-				maxBytesReceived: state.maxBytesReceived,
-				total: state.total,
-				targetFile,
-				downloadDirectoryEnvVar,
-				keptFileNote,
-				extraHints: hints,
-				mirrorEnvVar,
-			}),
-			{
-				cause: lastError,
-				attempts: attempt,
-				status: lastError.status,
-				keptFileNote,
-			},
-		);
+	const httpStatusFailure =
+		lastError?.status !== undefined && !isRetryableDownloadError(lastError);
+	if (httpStatusFailure && !includeHttpFailureHints) {
+		throw Object.assign(lastError, { keptFileNote });
 	}
-
 	throw downloadError(
 		buildDownloadFailureMessage({
 			error: lastError,
@@ -877,10 +858,19 @@ export async function downloadWithRetry({
 			targetFile,
 			downloadDirectoryEnvVar,
 			keptFileNote,
-			extraHints: hints,
+			extraHints: failureHints({
+				manualDownloadHint,
+				manualDownloadUrl,
+				extraHints,
+			}),
 			mirrorEnvVar,
 		}),
-		{ cause: lastError, attempts: attempt, keptFileNote },
+		{
+			cause: lastError,
+			attempts: attempt,
+			...(httpStatusFailure ? { status: lastError.status } : {}),
+			keptFileNote,
+		},
 	);
 }
 
@@ -902,9 +892,9 @@ export async function fetchTextWithRetry({
 	const invalid = invalidDownloadUrlReason(url);
 	if (invalid) throw invalidUrlError(url, invalid, mirrorEnvVar);
 
+	const retry = retryWithBackoff({ maxRetries, retryDelayMs, signal });
 	let lastError;
 	let attempt = 0;
-	let retriesUsed = 0;
 	let connected = false;
 	while (true) {
 		attempt += 1;
@@ -930,21 +920,13 @@ export async function fetchTextWithRetry({
 				error?.retryable === undefined && !signal?.aborted
 					? networkError(error)
 					: error;
-			if (
-				signal?.aborted ||
-				!isRetryableDownloadError(lastError) ||
-				retriesUsed >= maxRetries
-			) {
-				break;
-			}
-			retriesUsed += 1;
-			const delay = retryDelayMs * 2 ** (retriesUsed - 1);
-			logger?.warn(
-				`Could not reach ${sourceName} (${describeDownloadFailure(lastError)}). ` +
-					`Retrying (${retriesUsed}/${maxRetries}) in ${formatDuration(delay)}...`,
-			);
 			try {
-				await sleep(delay, signal);
+				const retrying = await retry(lastError, (retryText) =>
+					logger?.warn(
+						`Could not reach ${sourceName} (${describeDownloadFailure(lastError)}). ${retryText}...`,
+					),
+				);
+				if (!retrying) break;
 			} catch {
 				break;
 			}
@@ -958,42 +940,16 @@ export async function fetchTextWithRetry({
 			sourceName,
 			attempts: attempt,
 			connected,
-			maxBytesReceived: 0,
-			total: 0,
-			targetFile: undefined,
-			downloadDirectoryEnvVar: undefined,
-			keptFileNote: undefined,
-			extraHints: [
-				...(manualDownloadUrl
-					? [`Download manually from ${redactUrl(manualDownloadUrl)}.`]
-					: []),
-				...extraHints,
-			],
+			extraHints: failureHints({ manualDownloadUrl, extraHints }),
 			mirrorEnvVar,
 		}),
 		{ cause: lastError, attempts: attempt },
 	);
 }
 
-async function downloadAttempt({
-	url,
-	targetFile,
-	state,
-	stallTimeoutMs,
-	progressIntervalMs,
-	logger,
-	verboseLog,
-	startedAt,
-	slowDownloadWarningAfterMs,
-	slowDownloadThresholdBytesPerSecond,
-	mirrorEnvVar,
-	manualDownloadUrl,
-	downloadStartedAt,
-	signal,
-	label,
-	emitConsoleProgress,
-	onProgress,
-}) {
+async function downloadAttempt(ctx, startedAt) {
+	const { url, targetFile, state, stallTimeoutMs, logger, verboseLog, signal } =
+		ctx;
 	const controller = new AbortController();
 	const requestSignal = signal
 		? AbortSignal.any([signal, controller.signal])
@@ -1010,7 +966,7 @@ async function downloadAttempt({
 	const disarmStallTimer = () => clearTimeout(stallTimer);
 	const classify = (error) => {
 		if (stalled) {
-			const reason = `no data received for ${formatDuration(stallTimeoutMs)}`;
+			const reason = `no data received for ${formatDelay(stallTimeoutMs)}`;
 			return downloadError(reason, { reason, retryable: true });
 		}
 		if (signal?.aborted) {
@@ -1096,38 +1052,12 @@ async function downloadAttempt({
 			!sameValidator(state.validator, currentValidator)
 		) {
 			await discardBody();
-			discardIncompleteDownload(targetFile);
-			state.written = 0;
-			state.total = 0;
-			state.validator = null;
-			state.etag = null;
-			state.reportedPercent = 0;
-			state.reportedBytes = 0;
-			logger.info(
-				"The saved download was discarded because the server's validator changed; restarting from the beginning.",
-			);
-			throw downloadError("the server's validator changed", {
-				reason: "the server's validator changed",
-				retryable: true,
-				restartFromZero: true,
-			});
+			throw restartFromZero(ctx, "the server's validator changed");
 		}
 		if (!resume || !range || range.start !== state.written || encoded) {
 			await discardBody();
 			if (resume) {
-				discardIncompleteDownload(targetFile);
-				state.written = 0;
-				state.total = 0;
-				state.validator = null;
-				state.etag = null;
-				logger.info(
-					"The saved download was discarded because the server sent an unexpected byte range; restarting from the beginning.",
-				);
-				throw downloadError("the server sent an unexpected byte range", {
-					reason: "the server sent an unexpected byte range",
-					retryable: true,
-					restartFromZero: true,
-				});
+				throw restartFromZero(ctx, "the server sent an unexpected byte range");
 			}
 			state.written = 0;
 			const reason = `the server sent an unexpected byte range (${header("content-range") ?? "no Content-Range header"})`;
@@ -1167,21 +1097,13 @@ async function downloadAttempt({
 	} else {
 		await discardBody();
 		if (response.status === 416 && resume) {
-			discardIncompleteDownload(targetFile);
-			state.written = 0;
-			state.total = 0;
-			state.validator = null;
-			state.etag = null;
-			logger.info(
-				"The saved download was discarded because the server rejected the resume request (HTTP 416); restarting from the beginning.",
-			);
-			throw downloadError(
-				"the server rejected the request to resume the download (HTTP 416)",
+			throw restartFromZero(
+				ctx,
+				"the server rejected the resume request (HTTP 416)",
 				{
 					status: 416,
-					reason: "the server rejected the request to resume the download (HTTP 416)",
-					retryable: true,
-					restartFromZero: true,
+					reason:
+						"the server rejected the request to resume the download (HTTP 416)",
 				},
 			);
 		}
@@ -1208,11 +1130,7 @@ async function downloadAttempt({
 		}
 	}
 
-	onProgress?.({
-				received: state.written,
-				total: state.total,
-				transferred: state.totalBytesReceived,
-			});
+	notifyProgress(ctx);
 	const fileStream = createWriteStream(targetFile, {
 		flags: append ? "a" : "w",
 	});
@@ -1259,28 +1177,9 @@ async function downloadAttempt({
 				state.maxBytesReceived,
 				state.written,
 			);
-			reportDownloadProgress({
-				state,
-				logger,
-				startedAt,
-				progressIntervalMs,
-				label,
-				emitConsoleProgress,
-			});
-			warnIfDownloadIsSlow({
-				state,
-				logger,
-				startedAt: downloadStartedAt,
-				warningAfterMs: slowDownloadWarningAfterMs,
-				thresholdBytesPerSecond: slowDownloadThresholdBytesPerSecond,
-				mirrorEnvVar,
-				manualDownloadUrl,
-			});
-			onProgress?.({
-				received: state.written,
-				total: state.total,
-				transferred: state.totalBytesReceived,
-			});
+			reportDownloadProgress(ctx, startedAt);
+			warnIfDownloadIsSlow(ctx);
+			notifyProgress(ctx);
 		}
 		fileStream.end();
 		await finished(fileStream);
@@ -1300,8 +1199,8 @@ async function downloadAttempt({
 	if (expected > 0 && state.written !== expected) {
 		const reason =
 			state.written < expected
-				? `the download ended early (received ${formatSize(state.written)} of ${formatSize(expected)})`
-				: `the download is larger than announced (${formatSize(state.written)} instead of ${formatSize(expected)})`;
+				? `the download ended early (received ${formatBytes(state.written)} of ${formatBytes(expected)})`
+				: `the download is larger than announced (${formatBytes(state.written)} instead of ${formatBytes(expected)})`;
 		if (state.written > expected) state.written = 0;
 		throw downloadError(reason, { reason, retryable: true });
 	}

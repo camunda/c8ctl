@@ -22,42 +22,34 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 import { pollUntil } from "../utils/polling.ts";
 import { startWatchProcess } from "../utils/watch-process.ts";
 
 const CLI_ENTRY = join(process.cwd(), "src", "index.ts");
 
 /**
- * Starts `c8ctl watch <args>` and returns its output as soon as it contains
- * `marker` followed by the end of that line, then stops the watcher. The
- * watcher never exits on its own, so waiting for the marker (instead of
- * letting a fixed timeout kill it) is what keeps these tests fast (#1008);
- * the 10 s limit is only a safety net.
+ * Start `c8ctl watch <args>` and return its output once `ready` matches,
+ * then stop it. Readiness is observed, not slept for: the deadline is
+ * only a safety net, so a slow (loaded) host still passes while a watcher
+ * that never prints the banner fails with its output.
  */
-async function watchOutputUntil(
-	dataDir: string,
-	marker: string,
-	...args: string[]
-): Promise<string> {
-	const watchDir = args.at(-1) ?? "";
-	const watch = startWatchProcess({
+async function watchUntil(args: string[], ready: RegExp): Promise<string> {
+	const watchDir = args[args.length - 1];
+	const w = startWatchProcess({
 		watchDir,
-		dataDir,
+		dataDir: testDir,
 		extraArgs: args.slice(0, -1),
 	});
 	try {
 		await pollUntil(
-			async () => {
-				const output = watch.getOutput();
-				const at = output.indexOf(marker);
-				return at !== -1 && output.indexOf("\n", at) !== -1;
-			},
-			10_000,
+			async () => ready.test(w.getOutput()) || w.child.exitCode !== null,
+			DEFAULT_CLI_TIMEOUT,
 			50,
 		);
-		return watch.getOutput();
+		return w.getOutput();
 	} finally {
-		await watch.cleanup();
+		await w.cleanup();
 	}
 }
 
@@ -81,7 +73,7 @@ describe("watch --process-application (#227)", () => {
 			{
 				encoding: "utf-8",
 				stdio: "pipe",
-				timeout: 5000,
+				timeout: DEFAULT_CLI_TIMEOUT,
 				env: {
 					...process.env,
 					C8CTL_DATA_DIR: testDir,
@@ -102,13 +94,8 @@ describe("watch --process-application (#227)", () => {
 		writeFileSync(join(paRoot, ".process-application"), "");
 		writeFileSync(join(paRoot, "main.bpmn"), "<definitions/>");
 
-		// Start watch --pa and stop it once it is watching — just verify it starts OK
-		const output = await watchOutputUntil(
-			testDir,
-			"Watching for changes",
-			"--pa",
-			paRoot,
-		);
+		// Start watch --pa and let it time out — just verify it starts OK
+		const output = await watchUntil(["--pa", paRoot], /Watching for changes/);
 		assert.ok(
 			output.includes("Watching for changes"),
 			`--pa should be accepted and start watching, got:\n${output}`,
@@ -121,11 +108,9 @@ describe("watch --process-application (#227)", () => {
 		writeFileSync(join(paRoot, ".process-application"), "");
 		writeFileSync(join(paRoot, "main.bpmn"), "<definitions/>");
 
-		const output = await watchOutputUntil(
-			testDir,
-			"Project mode",
-			"--process-application",
-			paRoot,
+		const output = await watchUntil(
+			["--process-application", paRoot],
+			/Project mode/,
 		);
 		assert.ok(
 			output.includes("Project mode"),
@@ -151,7 +136,7 @@ describe("watch --process-application (#227)", () => {
 			{
 				encoding: "utf-8",
 				stdio: "pipe",
-				timeout: 5000,
+				timeout: DEFAULT_CLI_TIMEOUT,
 				env: {
 					...process.env,
 					C8CTL_DATA_DIR: testDir,
@@ -180,11 +165,9 @@ describe("watch --process-application (#227)", () => {
 		writeFileSync(join(subDir, "main.bpmn"), "<definitions/>");
 
 		// Watch the subdirectory with --process-application
-		const output = await watchOutputUntil(
-			testDir,
-			"Watching for changes in:",
-			"--process-application",
-			subDir,
+		const output = await watchUntil(
+			["--process-application", subDir],
+			/Watching for changes in:[^\n]*\n/,
 		);
 
 		// The "Watching for changes in:" line should show the PA root,
@@ -233,7 +216,7 @@ describe("watch --process-application (#227)", () => {
 			{
 				encoding: "utf-8",
 				stdio: "pipe",
-				timeout: 5000,
+				timeout: DEFAULT_CLI_TIMEOUT,
 				env: {
 					...process.env,
 					C8CTL_DATA_DIR: testDir,

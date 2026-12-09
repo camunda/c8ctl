@@ -35,10 +35,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { gzipSync } from "node:zlib";
+import { parseSetupProgressLine } from "../../default-plugins/shared/setup-progress.js";
 import { listenOnLoopback, sendHalfThenDrop } from "../utils/http-server.ts";
+import { asyncSpawn } from "../utils/spawn.ts";
 
 // @ts-expect-error — JS plugin has no declaration file; typed via runtime shape assertions below
 const plugin = await import("../../default-plugins/cluster/c8ctl-plugin.js");
+const DOWNLOAD_MODULE_URL = new URL(
+	"../../default-plugins/shared/download.js",
+	import.meta.url,
+).href;
 
 const ETAG = '"c8run-test-1"';
 const LAST_MODIFIED = "Wed, 21 Oct 2015 07:28:00 GMT";
@@ -215,7 +221,7 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		assert.strictEqual(warnings.length, 1, warnings.join("\n"));
 		assert.match(
 			warnings[0],
-			/^Download interrupted at \d+ (KB|MB) \/ 3 MB \(the connection was (closed by the server or a proxy|closed unexpectedly)\)\. Retrying \(1\/3\) in 1ms, resuming from \d+ (KB|MB)\.\.\.$/,
+			/^Download interrupted at [\d.]+ (KB|MB) \/ 3\.0 MB \(the connection was (closed by the server or a proxy|closed unexpectedly)\)\. Retrying \(1\/3\) in 1ms, resuming from [\d.]+ (KB|MB)\.\.\.$/,
 		);
 		// Progress continues across the resume instead of starting over.
 		const progress = log
@@ -231,26 +237,36 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 
 	test("emits setup download progress events around a successful transfer", async () => {
 		server = await startServer((_req, res) => serveInTwoChunks(res));
-		const log = recordingLogger();
-		const events: unknown[] = [];
-		const previousProgressFlag = process.env.C8CTL_SETUP_PROGRESS;
-		process.env.C8CTL_SETUP_PROGRESS = "1";
-		try {
-			await plugin.downloadWithRetry({
-				url: server.url,
-				targetFile,
-				logger: log.logger,
-				progressLabel: "Camunda 8.10 for darwin",
-				onSetupProgress: (event: unknown) => events.push(event),
-				...fast,
-			});
-		} finally {
-			if (previousProgressFlag === undefined) {
-				delete process.env.C8CTL_SETUP_PROGRESS;
-			} else {
-				process.env.C8CTL_SETUP_PROGRESS = previousProgressFlag;
-			}
-		}
+		// Setup progress events go straight to file descriptor 2, so the
+		// download runs in a child process whose stderr carries them.
+		const script = [
+			`const { downloadWithRetry } = await import(${JSON.stringify(DOWNLOAD_MODULE_URL)});`,
+			"const quiet = () => {};",
+			"await downloadWithRetry({",
+			"\turl: process.env.DOWNLOAD_URL,",
+			"\ttargetFile: process.env.DOWNLOAD_TARGET,",
+			"\tlogger: { info: quiet, warn: quiet, error: quiet, debug: quiet },",
+			`\tretryDelayMs: ${fast.retryDelayMs},`,
+			`\tstallTimeoutMs: ${fast.stallTimeoutMs},`,
+			"});",
+		].join("\n");
+		const child = await asyncSpawn(
+			process.execPath,
+			["--input-type=module", "-e", script],
+			{
+				env: {
+					...process.env,
+					C8CTL_SETUP_PROGRESS: "1",
+					DOWNLOAD_URL: server.url,
+					DOWNLOAD_TARGET: targetFile,
+				},
+			},
+		);
+		assert.strictEqual(child.status, 0, child.stderr);
+		const events: unknown[] = child.stderr
+			.split("\n")
+			.map((line) => parseSetupProgressLine(line))
+			.filter((event: unknown) => event !== null);
 
 		const phaseOf = (event: unknown): unknown =>
 			typeof event === "object" && event !== null
@@ -706,6 +722,63 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		assert.match(log.messages("info").join("\n"), /validator changed/i);
 	});
 
+	for (const scenario of [
+		{
+			name: "the server rejects the resume request with HTTP 416",
+			respond: (res: ServerResponse) => {
+				res.writeHead(416, { "content-range": `bytes */${PAYLOAD.length}` });
+				res.end();
+			},
+			notice: /rejected the resume request \(HTTP 416\); restarting/,
+		},
+		{
+			name: "a resumed 206 starts at an unexpected byte",
+			respond: (res: ServerResponse) => {
+				res.writeHead(206, {
+					"content-length": PAYLOAD.length,
+					"content-range": `bytes 0-${PAYLOAD.length - 1}/${PAYLOAD.length}`,
+					etag: ETAG,
+				});
+				res.end(PAYLOAD);
+			},
+			notice: /unexpected byte range; restarting/,
+		},
+	]) {
+		test(`restarts from zero without using a retry when ${scenario.name}`, async () => {
+			server = await startServer((_req, res, n) => {
+				if (n === 1) serveHalfThenDrop(res);
+				else if (n === 2) scenario.respond(res);
+				else serveFull(res);
+			});
+			await rejectionOf(
+				plugin.downloadWithRetry({
+					url: server.url,
+					targetFile,
+					logger: recordingLogger().logger,
+					maxRetries: 0,
+					...fast,
+				}),
+			);
+			const log = recordingLogger();
+
+			const result = await plugin.downloadWithRetry({
+				url: server.url,
+				targetFile,
+				logger: log.logger,
+				maxRetries: 0,
+				...fast,
+			});
+
+			assert.strictEqual(server.requests.length, 3);
+			assert.strictEqual(server.requests[1].ifRange, ETAG);
+			assert.strictEqual(server.requests[2].range, undefined);
+			assert.ok(readFileSync(targetFile).equals(PAYLOAD));
+			assert.deepStrictEqual(result, { bytes: PAYLOAD.length, etag: ETAG });
+			assert.match(log.messages("info").join("\n"), scenario.notice);
+			assert.deepStrictEqual(log.messages("warn"), []);
+		});
+	}
+
 	test("does not associate stale partial bytes with a new validator after an empty full response", async () => {
 		const nextEtag = '"c8run-test-2"';
 		const nextPayload = Buffer.from(PAYLOAD);
@@ -871,7 +944,10 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 			"the underlying cause code must be shown",
 		);
 		assert.ok(message.includes(`URL: ${server.url}`), message);
-		assert.match(message, /Received \d+ (KB|MB) of 3 MB before giving up\./);
+		assert.match(
+			message,
+			/Received [\d.]+ (KB|MB) of 3\.0 MB before giving up\./,
+		);
 		assert.match(
 			message,
 			/The incomplete download was kept at .*c8run\.tar\.gz/,
@@ -1178,7 +1254,7 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		const warnings = log.messages("warn");
 		assert.match(
 			warnings[1],
-			/\(the download ended early \(received \d+ (KB|MB) of 3 MB\)\)/,
+			/\(the download ended early \(received [\d.]+ (KB|MB) of 3\.0 MB\)\)/,
 		);
 		const [second, third] = server.requests
 			.slice(1)
@@ -1287,7 +1363,7 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		for (const line of lines) {
 			assert.match(
 				line,
-				/^\/\/> \d+% \(\d+\.\d MB \/ 3\.0 MB\) at ([\d.]+ MB\/s|n\/a)(, ETA (\d+s|\d+m \d{2}s))?$/,
+				/^\/\/> \d+% \(\d+\.\d MB \/ 3\.0 MB\) at ([\d.]+ [KMG]?B\/s|n\/a)(, ETA (\d+s|\d+m( \d+s)?))?$/,
 			);
 		}
 		const percentages = lines.map((m) => Number(/(\d+)%/.exec(m)?.[1]));
@@ -1343,7 +1419,7 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		for (const line of lines) {
 			assert.match(
 				line,
-				/^\/\/> \d+\.\d MB \(total size unknown\) at ([\d.]+ MB\/s|n\/a)$/,
+				/^\/\/> [\d.]+ (B|KB|MB) \(total size unknown\) at ([\d.]+ [KMG]?B\/s|n\/a)$/,
 			);
 		}
 	});
@@ -1457,12 +1533,12 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 			/^\[verbose\] Response headers: content-length: \d+, content-range: bytes \d+-\d+\/\d+, content-encoding: \(none\), etag: "c8run-test-1", last-modified: \(none\), accept-ranges: \(none\)$/,
 		);
 		has(
-			/^\[verbose\] Attempt 1\/4 failed after \S+: [\d.]+ MB received in this attempt/,
+			/^\[verbose\] Attempt 1\/4 failed after \S+: [\d.]+ (B|KB|MB) received in this attempt/,
 		);
 		has(/^\[verbose\] Error details: Error: /);
 		has(/^\[verbose\] {3}caused by: TypeError: terminated$/);
 		has(
-			/^\[verbose\] Attempt 2\/4 completed after \S+: [\d.]+ MB received \(([\d.]+ MB\/s|n\/a)\)/,
+			/^\[verbose\] Attempt 2\/4 completed after \S+: [\d.]+ (B|KB|MB) received \(([\d.]+ [KMG]?B\/s|n\/a)\)/,
 		);
 		assert.deepStrictEqual(
 			diagnostics.filter((m) => /\/\/>|Progress:/.test(m)),

@@ -42,6 +42,7 @@ import {
 	type Profile,
 	saveProfiles,
 } from "../../src/core/config.ts";
+import { getLogger } from "../../src/core/logger.ts";
 
 let dataDir: string;
 let previousDataDir: string | undefined;
@@ -58,6 +59,53 @@ afterEach(() => {
 	else process.env.C8CTL_DATA_DIR = previousDataDir;
 	rmSync(dataDir, { recursive: true, force: true });
 });
+
+/**
+ * Run `ensureDefaultProfile()` on an unreadable/corrupt store, capturing the
+ * logger's warnings instead of letting them reach the test log, and assert the
+ * skip is never silent: exactly one `Skipping default-profile seeding` warning
+ * that names the profiles file and, when a backup was written, its path.
+ */
+function seedExpectingSkipWarning(opts: { backup?: boolean } = {}): string {
+	const logger = getLogger();
+	const warnings: string[] = [];
+	const originalWarn = logger.warn;
+	logger.warn = (message: string) => {
+		warnings.push(message);
+	};
+	try {
+		ensureDefaultProfile();
+	} finally {
+		logger.warn = originalWarn;
+	}
+	const skips = warnings.filter((w) =>
+		w.includes("Skipping default-profile seeding"),
+	);
+	assert.equal(
+		skips.length,
+		1,
+		`expected exactly one skip warning, got: ${JSON.stringify(warnings)}`,
+	);
+	assert.equal(warnings.length, 1, "no other warnings expected");
+	const warning = skips[0];
+	assert.ok(
+		warning.includes(profilesPath()),
+		`warning must name the profiles file: ${warning}`,
+	);
+	if (opts.backup) {
+		const backups = readdirSync(dataDir).filter(
+			(f) =>
+				f.startsWith("profiles.json.corrupt-") &&
+				lstatSync(join(dataDir, f)).isFile(),
+		);
+		assert.ok(backups.length >= 1, "a backup should exist");
+		assert.ok(
+			backups.some((b) => warning.includes(`backed up to ${join(dataDir, b)}`)),
+			`warning must name the backup path: ${warning}`,
+		);
+	}
+	return warning;
+}
 
 const MERLIN: Profile = {
 	name: "merlin",
@@ -89,7 +137,7 @@ describe("profile data integrity", () => {
 		writeFileSync(profilesPath(), corrupt, "utf-8");
 
 		// Pre-fix, this reseeded `local` and clobbered the file, destroying merlin.
-		ensureDefaultProfile();
+		seedExpectingSkipWarning({ backup: true });
 
 		// The corrupt file must be left byte-for-byte intact (recoverable), NOT
 		// rewritten to `{ profiles: [local] }`.
@@ -148,7 +196,7 @@ describe("profile data integrity", () => {
 			writeFileSync(profilesPath(), malformed, "utf-8");
 			assert.throws(() => loadProfiles(), /corrupt/i);
 			// And seeding must NOT clobber it (the wipe regression).
-			ensureDefaultProfile();
+			seedExpectingSkipWarning({ backup: true });
 			assert.equal(readFileSync(profilesPath(), "utf-8"), malformed);
 		});
 	}
@@ -275,7 +323,7 @@ describe("profile data integrity", () => {
 			"backup must preserve the exact bytes, not a lossy re-encoding",
 		);
 		// And seeding must NOT clobber it (the wipe regression).
-		ensureDefaultProfile();
+		seedExpectingSkipWarning({ backup: true });
 		assert.ok(readFileSync(profilesPath()).equals(rawBytes));
 	});
 
@@ -299,7 +347,7 @@ describe("profile data integrity", () => {
 		);
 		// Seeding loads first; on the unreadable path it must warn and leave the
 		// path untouched, never reseed a default over it.
-		ensureDefaultProfile();
+		seedExpectingSkipWarning();
 		assert.ok(
 			lstatSync(profilesPath()).isDirectory(),
 			"the unreadable path must be left untouched, never reseeded over",
@@ -525,7 +573,7 @@ describe("profile data integrity", () => {
 
 			// Seeding must NOT clobber the FIFO (the wipe regression), and the
 			// FIFO must be left untouched.
-			ensureDefaultProfile();
+			seedExpectingSkipWarning();
 			assert.ok(
 				lstatSync(profilesPath()).isFIFO(),
 				"the FIFO squatting profiles.json must be left untouched, never reseeded over",
@@ -542,7 +590,7 @@ describe("profile data integrity", () => {
 			symlinkSync(missingTarget, profilesPath());
 			assert.throws(() => loadProfiles(), /exists but its contents/i);
 			// Seeding must NOT clobber the dangling link (the wipe regression).
-			ensureDefaultProfile();
+			seedExpectingSkipWarning();
 			assert.ok(
 				lstatSync(profilesPath()).isSymbolicLink(),
 				"the dangling symlink must be left untouched, never reseeded over",
