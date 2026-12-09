@@ -24,7 +24,7 @@ The `security-gate` job calls camunda/sdk-infra's reusable [`sdk-security-gate.y
 
 It blocks a release while any of these are open:
 
-- **Code scanning** alerts at `high` or above on the released ref, once CodeQL has analysed the released commit. The gate waits up to 20 minutes for that analysis. CodeQL (default setup) analyses only `main`. `release` is only ever fast-forwarded from `main`, so stable releases are judged by `main`'s analyses.
+- **Code scanning** alerts at `high` or above on the released ref, once CodeQL has analysed the released commit. The gate waits up to 20 minutes for that analysis. CodeQL (default setup) scans pushes to `main` and to `release`, which is a protected branch so that default setup scans it. Each release is judged by the analysis of its own branch.
 - **Dependabot** alerts at `high` or above in runtime dependencies. Development-only alerts are listed in the run summary but do not block.
 - **Secret scanning** alerts, any of them.
 
@@ -125,13 +125,13 @@ After this bootstrap, prefer the automated workflow for subsequent alpha release
 
 ## Procedure: Release a stable version (self-service, recommended)
 
-Use the **Promote to stable** workflow to cut a stable release without running any git commands locally. It fast-forwards `release` to a commit on `main` and then dispatches the Release workflow (which publishes under the `latest` dist-tag).
+Use the **Promote to stable** workflow to cut a stable release without running any git commands locally. It fast-forwards `release` to a commit on `main`, pushing with a `camunda-sdk-automation` GitHub App token from Vault. That push starts CodeQL on `release` and the Release workflow, which publishes under the `latest` dist-tag once its security gate has seen the CodeQL analysis of the promoted commit. A push with the built-in `GITHUB_TOKEN` would start neither.
 
 1. Go to **Actions → Promote to stable → Run workflow**.
 2. Leave `ref` as `main` to promote the current tip of `main`, or enter a specific commit SHA / branch on `main`.
 3. Run the workflow. It will:
    - fast-forward the `release` branch to the requested commit (fails if that would not be a fast-forward), then
-   - trigger the **Release** workflow on `release`.
+   - the push starts CodeQL and the **Release** workflow on `release`.
 4. Verify artifacts (see below): the new version appears on the npm **latest** dist-tag and a GitHub release + tag are created.
 
 > The fast-forward guard means you can only promote commits that already contain the current `release` tip — you can never drop or rewrite already-released stable commits.
