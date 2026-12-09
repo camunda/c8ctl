@@ -398,6 +398,73 @@ if (process.argv[2] === 'start') {
 		assert.equal((await cluster("DOWN", "stop")).status, 0);
 	});
 
+	test("a cluster started with separate marker files is still running, found and stopped", async () => {
+		await launcher(0);
+		assert.equal(
+			(await cluster("UP", "start", "8.10.1", "--port=9091")).status,
+			0,
+		);
+		// Rewrite the state the way older releases left it: the process record
+		// plus the cluster.active, cluster.version and cluster.port files.
+		const file = join(cacheDir, "cluster.pids");
+		const record = parseJson({
+			stdout: readFileSync(file, "utf8"),
+			stderr: "",
+			status: 0,
+		});
+		delete record.active;
+		delete record.port;
+		writeFileSync(file, JSON.stringify(record));
+		writeFileSync(join(cacheDir, "cluster.active"), "running");
+		writeFileSync(join(cacheDir, "cluster.version"), "8.10.1");
+		writeFileSync(join(cacheDir, "cluster.port"), "9091");
+
+		const status = await cluster("UP", "status");
+		assert.equal(status.status, 0, status.stderr);
+		assert.match(status.stdout, /Cluster status: running$/m);
+		assert.match(status.stdout, /Version:\s+8\.10\.1/);
+		assert.match(status.stdout, /Operate:\s+http:\/\/localhost:9091\/operate/);
+		assert.doesNotMatch(status.stdout, /untracked|localhost:8080/);
+
+		const retry = await cluster("UP", "start", "8.10.1");
+		assert.equal(retry.status, 0, retry.stderr);
+		assert.match(
+			retry.stdout + retry.stderr,
+			/A cluster appears to be running already/,
+		);
+		assert.equal(
+			readFileSync(join(installDir, "invocations.log"), "utf8"),
+			"start\n",
+		);
+
+		const stop = await cluster("DOWN", "stop");
+		assert.equal(stop.status, 0, stop.stderr);
+		assert.doesNotMatch(stop.stdout + stop.stderr, /marker/);
+		// Process exit is the correctness signal; the deadline only bounds cleanup.
+		assert.ok(
+			await pollUntil(
+				async () =>
+					children.every(
+						(child) => child.exitCode !== null || child.signalCode !== null,
+					),
+				10_000,
+				50,
+			),
+		);
+		for (const name of [
+			"cluster.pids",
+			"cluster.active",
+			"cluster.version",
+			"cluster.port",
+		]) {
+			assert.equal(existsSync(join(cacheDir, name)), false, name);
+		}
+		assert.equal(
+			parseJson(await cluster("DOWN", "status", "--json")).status,
+			"stopped",
+		);
+	});
+
 	test("status uses the recorded port when process tracking is lost", async () => {
 		await launcher(0);
 		assert.equal(
