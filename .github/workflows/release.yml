@@ -22,10 +22,36 @@ jobs:
     with:
       os: '["ubuntu-latest"]'
 
+  # Blocks publishing while the released code has open security alerts: code
+  # scanning alerts at or above `high`, runtime Dependabot alerts at or above
+  # `high`, and any open secret scanning alert. Runs alongside `test`. See
+  # "Release security gate" in AGENTS.md for the override and for handling
+  # dev-only alerts.
+  security-gate:
+    name: Security gate
+    permissions:
+      contents: read
+      security-events: read
+      id-token: write # Vault login in the gate's read-only collect job
+    uses: camunda/sdk-infra/.github/workflows/sdk-security-gate.yml@v2.2.0
+    with:
+      # CodeQL (default setup) analyses only `main`; `release` is unprotected
+      # and is only ever fast-forwarded from `main` (promote-stable.yml), so a
+      # stable release is judged by `main`'s code scanning analyses.
+      ref: ${{ github.ref == 'refs/heads/release' && 'refs/heads/main' || '' }}
+      sdk-infra-ref: v2.2.0
+      override-reason: ${{ vars.SECURITY_GATE_OVERRIDE_REASON }}
+      override-expires: ${{ vars.SECURITY_GATE_OVERRIDE_EXPIRES }}
+    secrets:
+      VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
+      VAULT_JWT_PATH: ${{ secrets.VAULT_JWT_PATH }}
+      VAULT_JWT_ROLE: ${{ secrets.VAULT_JWT_ROLE }}
+      VAULT_JWT_AUDIENCE: ${{ secrets.VAULT_JWT_AUDIENCE }}
+
   release:
     name: Release
     runs-on: ubuntu-latest
-    needs: test
+    needs: [test, security-gate]
     permissions:
       contents: write
       issues: write
@@ -69,7 +95,7 @@ jobs:
         run: NODE_AUTH_TOKEN="" npx semantic-release
 
   notify-release-failure:
-    needs: [test, release]
+    needs: [test, security-gate, release]
     if: ${{ always() && contains(needs.*.result, 'failure') }}
     permissions: {}
     uses: camunda/sdk-infra/.github/workflows/sdk-slack-notify.yml@v2.2.0

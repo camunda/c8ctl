@@ -7,7 +7,8 @@ This repository uses **semantic-release** + GitHub Actions to build, test, tag, 
 The release workflow is [.github/workflows/release.yml](.github/workflows/release.yml).
 
 1. **Tests run first** (lint, typecheck, unit + integration against Camunda 8 via Docker Compose). The job calls the reusable test workflow (`test.yml`, Ubuntu only), so release runs are gated on the same checks.
-2. If tests pass, the workflow runs `npx semantic-release`.
+   Alongside them, the **security gate** checks the repository's open security alerts (see [Security gate](#security-gate)).
+2. If tests and the security gate pass, the workflow runs `npx semantic-release`.
 3. `semantic-release`:
    - determines the next version from commit messages (Conventional Commits)
    - generates release notes
@@ -16,6 +17,23 @@ The release workflow is [.github/workflows/release.yml](.github/workflows/releas
    - creates a GitHub release + comments on included issues/PRs
 
 Release configuration lives in [.releaserc.json](.releaserc.json).
+
+## Security gate
+
+The `security-gate` job calls camunda/sdk-infra's reusable [`sdk-security-gate.yml`](https://github.com/camunda/sdk-infra/blob/main/.github/workflows/sdk-security-gate.yml), the same gate the Camunda SDKs use. The release job does not run unless the gate succeeds, and a gate failure is reported to Slack like any other release failure.
+
+It blocks a release while any of these are open:
+
+- **Code scanning** alerts at `high` or above on the released ref, once CodeQL has analysed the released commit. The gate waits up to 20 minutes for that analysis. CodeQL (default setup) analyses only `main`. `release` is only ever fast-forwarded from `main`, so stable releases are judged by `main`'s analyses.
+- **Dependabot** alerts at `high` or above in runtime dependencies. Development-only alerts are listed in the run summary but do not block.
+- **Secret scanning** alerts, any of them.
+
+A failure of the gate itself (Vault unreachable, an API error) also blocks. Re-run the job once the cause is fixed.
+
+To unblock a release:
+
+- **Fix the alert**, or **dismiss it in the Security tab with a reason** if it is a false positive or a tolerable risk. Example: the dev-only `tar`/`glob`/`minimatch`/`undici` alerts inside the npm that `@semantic-release/npm` bundles are dismissed as tolerable risk until https://github.com/npm/cli/issues/10404 is fixed. This is the normal fix.
+- **Override (hotfixes only):** set the repository variables `SECURITY_GATE_OVERRIDE_REASON` and `SECURITY_GATE_OVERRIDE_EXPIRES` (`YYYY-MM-DD`, at most 30 days ahead). While valid, findings and gate errors become warnings. Remove both variables after the release.
 
 ## Branch and channel strategy
 

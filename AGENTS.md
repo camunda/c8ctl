@@ -284,6 +284,14 @@ Never skip the lint and type-check steps before pushing.
 - run `npm run build` before `npm test` — this enables the full test suite and prevents build-dependent tests from being skipped. It also catches compilation and type errors early.
 - on changes, make sure all tests pass and a build via `npm run build` works without errors
 
+#### Release security gate
+
+Publishing (`.github/workflows/release.yml`) is gated on camunda/sdk-infra's security gate. It blocks while there are open code scanning or runtime Dependabot alerts at `high` or above, or any secret scanning alert. See [RELEASE.md](RELEASE.md#security-gate) for what it checks and how to unblock it.
+
+- Do not weaken the gate in the workflow (`mode: report`, a lower bar, an `if:` that skips it). `tests/unit/release-security-gate.test.ts` guards this.
+- Fix an alert, or dismiss a false positive or tolerable risk in the Security tab with a reason.
+- The `SECURITY_GATE_OVERRIDE_*` repository variables are for hotfixes only, and only a maintainer sets them.
+
 #### Local checks
 
 - `npm run typecheck` — runs `tsc --noEmit -p tsconfig.check.json` over `src/` and `tests/`
