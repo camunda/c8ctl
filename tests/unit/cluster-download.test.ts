@@ -221,7 +221,7 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		assert.strictEqual(warnings.length, 1, warnings.join("\n"));
 		assert.match(
 			warnings[0],
-			/^Download interrupted at \d+ (KB|MB) \/ 3 MB \(the connection was (closed by the server or a proxy|closed unexpectedly)\)\. Retrying \(1\/3\) in 1ms, resuming from \d+ (KB|MB)\.\.\.$/,
+			/^Download interrupted at [\d.]+ (KB|MB) \/ 3\.0 MB \(the connection was (closed by the server or a proxy|closed unexpectedly)\)\. Retrying \(1\/3\) in 1ms, resuming from [\d.]+ (KB|MB)\.\.\.$/,
 		);
 		// Progress continues across the resume instead of starting over.
 		const progress = log
@@ -944,7 +944,10 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 			"the underlying cause code must be shown",
 		);
 		assert.ok(message.includes(`URL: ${server.url}`), message);
-		assert.match(message, /Received \d+ (KB|MB) of 3 MB before giving up\./);
+		assert.match(
+			message,
+			/Received [\d.]+ (KB|MB) of 3\.0 MB before giving up\./,
+		);
 		assert.match(
 			message,
 			/The incomplete download was kept at .*c8run\.tar\.gz/,
@@ -1251,7 +1254,7 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		const warnings = log.messages("warn");
 		assert.match(
 			warnings[1],
-			/\(the download ended early \(received \d+ (KB|MB) of 3 MB\)\)/,
+			/\(the download ended early \(received [\d.]+ (KB|MB) of 3\.0 MB\)\)/,
 		);
 		const [second, third] = server.requests
 			.slice(1)
@@ -1360,7 +1363,7 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		for (const line of lines) {
 			assert.match(
 				line,
-				/^\/\/> \d+% \(\d+\.\d MB \/ 3\.0 MB\) at ([\d.]+ MB\/s|n\/a)(, ETA (\d+s|\d+m \d{2}s))?$/,
+				/^\/\/> \d+% \(\d+\.\d MB \/ 3\.0 MB\) at ([\d.]+ [KMG]?B\/s|n\/a)(, ETA (\d+s|\d+m( \d+s)?))?$/,
 			);
 		}
 		const percentages = lines.map((m) => Number(/(\d+)%/.exec(m)?.[1]));
@@ -1416,7 +1419,7 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 		for (const line of lines) {
 			assert.match(
 				line,
-				/^\/\/> \d+\.\d MB \(total size unknown\) at ([\d.]+ MB\/s|n\/a)$/,
+				/^\/\/> [\d.]+ (B|KB|MB) \(total size unknown\) at ([\d.]+ [KMG]?B\/s|n\/a)$/,
 			);
 		}
 	});
@@ -1530,12 +1533,12 @@ describe("Cluster Plugin – downloadWithRetry", () => {
 			/^\[verbose\] Response headers: content-length: \d+, content-range: bytes \d+-\d+\/\d+, content-encoding: \(none\), etag: "c8run-test-1", last-modified: \(none\), accept-ranges: \(none\)$/,
 		);
 		has(
-			/^\[verbose\] Attempt 1\/4 failed after \S+: [\d.]+ MB received in this attempt/,
+			/^\[verbose\] Attempt 1\/4 failed after \S+: [\d.]+ (B|KB|MB) received in this attempt/,
 		);
 		has(/^\[verbose\] Error details: Error: /);
 		has(/^\[verbose\] {3}caused by: TypeError: terminated$/);
 		has(
-			/^\[verbose\] Attempt 2\/4 completed after \S+: [\d.]+ MB received \(([\d.]+ MB\/s|n\/a)\)/,
+			/^\[verbose\] Attempt 2\/4 completed after \S+: [\d.]+ (B|KB|MB) received \(([\d.]+ [KMG]?B\/s|n\/a)\)/,
 		);
 		assert.deepStrictEqual(
 			diagnostics.filter((m) => /\/\/>|Progress:/.test(m)),

@@ -64,5 +64,4 @@ export function errorChain(
 export function formatErrorWithCause(error: unknown): string;
 export function isRetryableDownloadError(error: unknown): boolean;
 export function quoteForHint(path: string, platform?: string): string;
-export function formatMB(bytes: number): string;
 export function redactUrl(value: string, fallback?: string): string;
