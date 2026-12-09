@@ -48,17 +48,25 @@ async function assertFileEventsDelivered(): Promise<void> {
 	});
 	try {
 		// Rewrite on every attempt: FSEvents may not report a change made
-		// right after the watch is armed.
+		// right after the watch is armed. A failed write ends the probe with
+		// its own error, not an event-delivery diagnostic.
 		let attempt = 0;
+		let writeError: unknown;
 		const ok = await pollUntil(
 			async () => {
 				if (delivered) return true;
-				writeFileSync(join(dir, "sub", "probe.txt"), String(attempt++));
+				try {
+					writeFileSync(join(dir, "sub", "probe.txt"), String(attempt++));
+				} catch (error) {
+					writeError = error;
+					return true;
+				}
 				return false;
 			},
 			FILE_EVENT_SAFETY_NET_MS,
 			100,
 		);
+		if (writeError) throw writeError;
 		if (!ok) {
 			throw new Error(
 				`The OS delivered no file-system event for ${dir} within ${FILE_EVENT_SAFETY_NET_MS} ms, so every watch test would time out. This is the test machine, not c8ctl: on macOS, check whether fseventsd is saturated (high CPU) and restart it (sudo killall fseventsd).`,
