@@ -608,6 +608,49 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		await waitForDeploymentOf(["main.bpmn"], baseline, w);
 	});
 
+	test("in extension mode, a failed redeploy after recovery of a file seen through a symlink alias does not suppress the next save of that content", {
+		skip:
+			recursiveWatchThrows ||
+			(process.platform === "win32" &&
+				"symlinks need elevated rights on Windows"),
+	}, async () => {
+		await mock.close();
+		mock = await startMockCluster({
+			gatewayVersion: "8.8.0",
+			rejectDeployments: true,
+		});
+		const parent = join(tempDir, "alias-recovery");
+		const root = join(parent, "watched");
+		mkdirSync(join(root, "junk"), { recursive: true });
+		mkdirSync(join(parent, "real"), { recursive: true });
+		writeFileSync(join(parent, "real", "main.bpmn"), BPMN("main"));
+		symlinkSync(join(parent, "real", "main.bpmn"), join(root, "alias.bpmn"));
+		symlinkSync("loop", join(root, "junk", "loop"));
+		watcher = startWatchProcess({
+			watchDir: root,
+			extraArgs: [join(parent, "real")],
+			dataDir,
+			env: { CAMUNDA_BASE_URL: mock.baseUrl },
+		});
+		const w = watcher;
+		await waitForOutput(/Cannot watch [^\n]*loop/, w);
+		const baseline = mock.deployments.length;
+		const failures = countMatches(w, /Failed to deploy|failed/gi);
+		unlinkSync(join(root, "junk", "loop"));
+		await waitForOutput(/Watching [^\n]* again/, w);
+		await waitUntil(() => mock.deployments.length > baseline, w);
+		await waitUntil(
+			() => countMatches(w, /Failed to deploy|failed/gi) > failures,
+			w,
+		);
+		const afterRecovery = mock.deployments.length;
+		// The recovery deploy (through the alias) failed: saving the same
+		// content through the real path must retry, not be dropped as a
+		// duplicate of the recovery's claim.
+		writeFileSync(join(parent, "real", "main.bpmn"), BPMN("main"));
+		await waitUntil(() => mock.deployments.length > afterRecovery, w);
+	});
+
 	test("in extension mode, the redeploy after recovery keeps applying the .c8ignore of all watched paths", {
 		skip: recursiveWatchThrows,
 	}, async () => {

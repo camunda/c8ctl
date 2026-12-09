@@ -609,12 +609,15 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	/** Deploy one batch on behalf of a recovered watch. */
 	const deployForRecovery = async (
 		target: string,
+		key: string,
 		extra: { plan?: DeployPathPlan[]; ignoreBaseDir?: string },
 		claimed: Map<string, string>,
 	): Promise<void> => {
+		// `key` is the debounce/ledger key change deploys use (the project
+		// root, or the file's real path), so aliases of one file share it.
 		// Serialize with change-triggered deploys of the same key, so two
 		// requests never overlap and older content cannot land last.
-		while (deployingKeys.has(target)) {
+		while (deployingKeys.has(key)) {
 			if (shuttingDown) return;
 			await new Promise<void>((done) => {
 				const timer = setTimeout(() => {
@@ -628,10 +631,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		if (target === projectRoot && restartIfDeployResourcesAdded()) return;
 		let ok = false;
 		let drifted = false;
-		recentlyDeployed.set(target, Date.now());
+		recentlyDeployed.set(key, Date.now());
 		const ac = new AbortController();
 		inflightDeploys.add(ac);
-		deployingKeys.add(target);
+		deployingKeys.add(key);
 		try {
 			ok = await deployResources([target], {
 				profile: ctx.profile,
@@ -659,10 +662,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			);
 		} finally {
 			inflightDeploys.delete(ac);
-			deployingKeys.delete(target);
+			deployingKeys.delete(key);
 			// Not deployed, or deployed content other than the recorded one
 			// (a save landed in between): the next report must deploy.
-			if (!ok || drifted) ledger.forget(target);
+			if (!ok || drifted) ledger.forget(key);
 			// An edit reported while the deploy was pending (e.g. restoring
 			// the claimed content) was dropped as a duplicate of the claim,
 			// so re-check what is on disk now against what was submitted.
@@ -703,7 +706,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		}
 		if (projectMode) {
 			const claimed = ledger.record(target, files);
-			await deployForRecovery(target, {}, claimed);
+			await deployForRecovery(target, target, {}, claimed);
 			return;
 		}
 		for (const file of files) {
@@ -712,6 +715,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			const claimed = ledger.record(identity, [identity]);
 			await deployForRecovery(
 				file,
+				identity,
 				{
 					plan: [{ kind: "file", path: file, inDescriptorProject: false }],
 					ignoreBaseDir,
