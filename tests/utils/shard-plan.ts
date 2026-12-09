@@ -97,7 +97,9 @@ export function durationsFromJunit(xml: string): Record<string, number> {
 	);
 }
 
-// Options of `node --test` that take their value as a separate argument.
+// Node and `node --test` options that take their value as a separate
+// argument (`--import x`, `-r x`). Their value is consumed with them, so a
+// value that looks like a path is never mistaken for a test file.
 const VALUE_OPTIONS = new Set([
 	"--test-name-pattern",
 	"--test-skip-pattern",
@@ -108,36 +110,47 @@ const VALUE_OPTIONS = new Set([
 	"--test-shard",
 	"--test-isolation",
 	"--experimental-test-isolation",
+	"--test-coverage-include",
+	"--test-coverage-exclude",
+	"--test-global-setup",
 	"--import",
 	"--require",
 	"-r",
+	"--loader",
+	"--experimental-loader",
+	"--conditions",
+	"-C",
+	"--env-file",
+	"--input-type",
+	"--watch-path",
 ]);
 
-const TEST_FILE = /\.(?:[cm]?[jt]s)$/;
-
 /**
- * Splits the runner's arguments into test files and `node --test` options.
- * Only a positional argument that looks like a script file is a test file;
- * anything else (e.g. the value of an option this list does not know) is
- * passed through as an option, so an unknown option never drops the unit
- * file list and lets `node --test` discover integration tests.
+ * Splits the runner's arguments into unit test files and `node --test`
+ * options. An option listed in VALUE_OPTIONS consumes the next argument as
+ * its value. A remaining positional argument counts as a test file only when
+ * `toUnitFile` maps it to an existing unit test file; any other positional is
+ * returned in `unknown` so the runner can refuse it, instead of handing it to
+ * `node --test` (which would treat it as a file or glob and could run
+ * integration tests).
  */
-export function splitRunnerArgs(args: readonly string[]): {
-	namedFiles: string[];
-	flags: string[];
-} {
+export function splitRunnerArgs(
+	args: readonly string[],
+	toUnitFile: (arg: string) => string | undefined,
+): { namedFiles: string[]; flags: string[]; unknown: string[] } {
 	const namedFiles: string[] = [];
 	const flags: string[] = [];
+	const unknown: string[] = [];
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
-		if (arg.startsWith("-")) {
+		if (arg.startsWith("-") && arg !== "-") {
 			flags.push(arg);
 			if (VALUE_OPTIONS.has(arg) && i + 1 < args.length) flags.push(args[++i]);
-		} else if (TEST_FILE.test(arg)) {
-			namedFiles.push(arg);
-		} else {
-			flags.push(arg);
+			continue;
 		}
+		const file = toUnitFile(arg);
+		if (file === undefined) unknown.push(arg);
+		else namedFiles.push(file);
 	}
-	return { namedFiles, flags };
+	return { namedFiles, flags, unknown };
 }
