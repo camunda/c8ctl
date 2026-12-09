@@ -5,9 +5,10 @@
 #    no-unsafe-type-assertion plugin applies to both.
 # 2. Run tsc --noEmit -p tsconfig.check.json to catch type/parse errors in
 #    both src/ and tests/ before they hit CI.
-# 3. When src/ files are staged, run the architectural layering guard so
-#    cross-/intra-layer import violations (issue #414/#424) are caught at
-#    commit time rather than in CI.
+# 3. When src/ or default-plugins/ files are staged, run the architecture
+#    guards (npm run check:architecture: layering, SDK boundary, services
+#    boundary, no runtime-global reads) so violations are caught at commit
+#    time rather than in CI.
 
 # --- Collect staged src files ---
 staged_src=()
@@ -21,21 +22,27 @@ while IFS= read -r -d '' f; do
   staged_tests+=("$f")
 done < <(git diff --cached --name-only --diff-filter=d -z -- 'tests/*.ts' 'tests/**/*.ts')
 
+# --- Collect staged default-plugin files (architecture guards only) ---
+staged_plugins=()
+while IFS= read -r -d '' f; do
+  staged_plugins+=("$f")
+done < <(git diff --cached --name-only --diff-filter=d -z -- 'default-plugins/**')
+
 # Nothing to check
-if [ ${#staged_src[@]} -eq 0 ] && [ ${#staged_tests[@]} -eq 0 ]; then
+if [ ${#staged_src[@]} -eq 0 ] && [ ${#staged_tests[@]} -eq 0 ] && [ ${#staged_plugins[@]} -eq 0 ]; then
   exit 0
 fi
 
 # --- Abort if any staged file also has unstaged changes ---
 dirty_files=()
 while IFS= read -r -d '' f; do
-  for sf in "${staged_src[@]}" "${staged_tests[@]}"; do
+  for sf in "${staged_src[@]}" "${staged_tests[@]}" "${staged_plugins[@]}"; do
     if [ "$f" = "$sf" ]; then
       dirty_files+=("$f")
       break
     fi
   done
-done < <(git diff --name-only -z -- 'src/*.ts' 'src/**/*.ts' ':(exclude)src/templates/**' 'tests/*.ts' 'tests/**/*.ts')
+done < <(git diff --name-only -z -- 'src/*.ts' 'src/**/*.ts' ':(exclude)src/templates/**' 'tests/*.ts' 'tests/**/*.ts' 'default-plugins/**')
 
 if [ ${#dirty_files[@]} -gt 0 ]; then
   echo "pre-commit: These files have both staged and unstaged changes:"
@@ -92,24 +99,28 @@ elif [ ${#all_staged[@]} -gt 0 ]; then
   echo "pre-commit: Skipping tsc — not installed locally. Run npm install first."
 fi
 
-# --- Architectural layering guard ---
-# When any src/ file is staged, verify the layered-architecture import
-# boundaries (issues #414 / #424) before the change can leak into CI. The guard
-# is a fast (~1s) whole-tree structural scan, so — unlike the scoped tsc step
-# above — it inspects the working-tree src/, not just the staged set. The
-# dirty-file check above guarantees staged files match disk; only unstaged WIP
-# in *other* src files could surface here, which is an acceptable trade for
-# catching layering regressions at commit time instead of in CI. Needs the
-# TypeScript compiler API, so it shares the tsc availability gate.
-if [ ${#staged_src[@]} -gt 0 ] && npx --no-install tsc --version >/dev/null 2>&1; then
-  guard_output=$(node --experimental-strip-types --test tests/unit/layering-import-boundary.test.ts 2>&1)
-  if [ $? -ne 0 ]; then
-    echo "pre-commit: architectural layering guard failed (npm run check:layering):"
-    echo "$guard_output"
-    EXIT_CODE=1
+# --- Architecture guards ---
+# When any src/ or default-plugins/ file is staged, run the architecture guards
+# (npm run check:architecture: layering import boundaries #414/#424, the SDK
+# boundary, the services boundary and no runtime-global reads in handlers)
+# before the change can leak into CI. They are fast (seconds) whole-tree
+# structural scans, so — unlike the scoped tsc step above — they inspect the
+# working tree, not just the staged set. The dirty-file check above guarantees
+# staged src files match disk; only unstaged WIP in *other* files could surface
+# here, which is an acceptable trade for catching regressions at commit time
+# instead of in CI. Needs the TypeScript compiler API, so it shares the tsc
+# availability gate.
+if [ $((${#staged_src[@]} + ${#staged_plugins[@]})) -gt 0 ]; then
+  if npx --no-install tsc --version >/dev/null 2>&1; then
+    guard_output=$(npm run -s check:architecture 2>&1)
+    if [ $? -ne 0 ]; then
+      echo "pre-commit: architecture guards failed (npm run check:architecture):"
+      echo "$guard_output"
+      EXIT_CODE=1
+    fi
+  else
+    echo "pre-commit: Skipping architecture guards — tsc not installed locally. Run npm install first."
   fi
-elif [ ${#staged_src[@]} -gt 0 ]; then
-  echo "pre-commit: Skipping layering guard — tsc not installed locally. Run npm install first."
 fi
 
 exit $EXIT_CODE
