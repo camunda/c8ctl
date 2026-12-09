@@ -3,7 +3,7 @@
  */
 
 import assert from "node:assert";
-import { execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
@@ -3294,6 +3294,364 @@ describe("Cluster Plugin – stopC8Run", () => {
 			}
 		}
 	});
+});
+
+// ---------------------------------------------------------------------------
+// stopC8Run outcomes: exact messages, their order, signals and the record
+// ---------------------------------------------------------------------------
+
+describe("Cluster Plugin – stopC8Run outcomes", () => {
+	const POSIX_WITH_SIGNATURES = {
+		skip:
+			process.platform === "win32" ||
+			!plugin.platformSupportsProcessSignature(),
+	};
+	const version = "8.10.1";
+	const STOPPING = "Stopping Camunda 8 local cluster...";
+	const STOPPED = "Cluster stopped.";
+	const NOT_ACTIVE =
+		"Cluster marker file is missing, but running cluster processes were detected. Proceeding with stop.";
+	let tempDir: string;
+	let installDir: string;
+	let pidfile: string;
+	let lines: string[];
+	let children: ChildProcess[];
+	let restoreConsole: () => void;
+
+	beforeEach(() => {
+		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-stop-outcome-"));
+		installDir = join(tempDir, `c8run-${version}`, `c8run-${version}`);
+		pidfile = join(installDir, "camunda.process");
+		lines = [];
+		children = [];
+		const { log, warn, error } = console;
+		const capture = (...args: unknown[]) => {
+			lines.push(args.map(String).join(" "));
+		};
+		console.log = capture;
+		console.warn = capture;
+		console.error = capture;
+		restoreConsole = () => {
+			console.log = log;
+			console.warn = warn;
+			console.error = error;
+		};
+	});
+
+	afterEach(() => {
+		restoreConsole();
+		for (const child of children) {
+			if (child.pid && plugin.isPidAlive(child.pid)) {
+				try {
+					process.kill(child.pid, "SIGKILL");
+				} catch {
+					// already gone
+				}
+			}
+		}
+		rmSync(tempDir, { recursive: true, force: true });
+	});
+
+	async function startChild(script = READY_THEN_IDLE) {
+		const child = spawn(process.execPath, ["-e", script], {
+			stdio: STARTED_STDIO,
+		});
+		children.push(child);
+		await waitForChildStart(child);
+		assert.ok(child.pid, "child must have a PID");
+		return { child, pid: child.pid };
+	}
+
+	async function recordChildren(
+		pids: number[],
+		{ active = true, recordVersion = version } = {},
+	) {
+		const signatures: Record<number, string> = {};
+		for (const pid of pids) {
+			Object.assign(
+				signatures,
+				(await liveSelfRecord({ version: recordVersion, pid })).signatures,
+			);
+		}
+		plugin.writeRunningClusterRecord(tempDir, {
+			version: recordVersion,
+			pids,
+			signatures,
+			active,
+		});
+	}
+
+	function installLauncher(script: string) {
+		mkdirSync(installDir, { recursive: true });
+		writeFileSync(join(installDir, C8RUN_BINARY), `#!/bin/sh\n${script}\n`, {
+			mode: 0o755,
+		});
+	}
+
+	const killAndWait = (pid: number) =>
+		`kill -TERM ${pid}\nwhile kill -0 ${pid} 2>/dev/null; do sleep 0.05; done\nrm -f "${pidfile}"`;
+
+	const exited = (child: ChildProcess) =>
+		pollUntil(
+			async () => child.exitCode !== null || child.signalCode !== null,
+			10_000,
+			50,
+		);
+
+	test("warns and clears the record when nothing runs", async () => {
+		plugin.writeRunningClusterRecord(tempDir, { version, port: 9091 });
+
+		const result = await plugin.stopC8Run({ cacheDir: tempDir, version });
+
+		assert.strictEqual(result, undefined);
+		assert.deepStrictEqual(lines, ["No cluster is currently running."]);
+		assert.strictEqual(existsSync(join(tempDir, "cluster.pids")), false);
+	});
+
+	test("clears a stale active record and returns its version", async () => {
+		plugin.writeRunningClusterRecord(tempDir, {
+			version: "8.9",
+			port: 9091,
+			pids: [987_654_321],
+			active: true,
+		});
+
+		const result = await plugin.stopC8Run({ cacheDir: tempDir, version });
+
+		assert.strictEqual(result, "8.9");
+		assert.deepStrictEqual(lines, [
+			"Cluster marker file found, but no running cluster processes detected. Cleaning up stale marker.",
+		]);
+		assert.strictEqual(existsSync(join(tempDir, "cluster.pids")), false);
+	});
+
+	for (const active of [true, false]) {
+		test(
+			`stops a tracked cluster through c8run stop (${active ? "active" : "not active"} record)`,
+			POSIX_WITH_SIGNATURES,
+			async () => {
+				const { child, pid } = await startChild();
+				installLauncher(killAndWait(pid));
+				writeFileSync(pidfile, String(pid));
+				await recordChildren([pid], { active });
+
+				const result = await plugin.stopC8Run({ cacheDir: tempDir, version });
+
+				assert.strictEqual(result, version);
+				assert.deepStrictEqual(lines, [
+					...(active ? [] : [NOT_ACTIVE]),
+					STOPPING,
+					STOPPED,
+				]);
+				assert.ok(await exited(child));
+				assert.strictEqual(child.signalCode, "SIGTERM");
+				assert.strictEqual(existsSync(join(tempDir, "cluster.pids")), false);
+			},
+		);
+	}
+
+	test(
+		"terminates a tracked process that c8run stop left running",
+		POSIX_WITH_SIGNATURES,
+		async () => {
+			const { child, pid } = await startChild();
+			const invoked = join(tempDir, "stop-invoked");
+			installLauncher(`touch "${invoked}"\nexit 0`);
+			writeFileSync(pidfile, String(pid));
+			await recordChildren([pid]);
+
+			const result = await plugin.stopC8Run(
+				{ cacheDir: tempDir, version },
+				false,
+				{
+					timeoutMs: 200,
+				},
+			);
+
+			assert.strictEqual(existsSync(invoked), true);
+			assert.strictEqual(result, version);
+			assert.deepStrictEqual(lines, [
+				STOPPING,
+				"Terminated 1 orphaned cluster process that c8run no longer tracked.",
+				STOPPED,
+			]);
+			assert.ok(await exited(child));
+			assert.strictEqual(child.signalCode, "SIGTERM");
+			assert.strictEqual(existsSync(join(tempDir, "cluster.pids")), false);
+		},
+	);
+
+	test(
+		"escalates to SIGKILL for tracked orphans only",
+		POSIX_WITH_SIGNATURES,
+		async () => {
+			const polite = await startChild();
+			// The handler is installed before the ready line, so SIGTERM is
+			// ignored, but recorded: SIGKILL must come after a SIGTERM.
+			const termReceived = join(tempDir, "stubborn-sigterm");
+			const stubborn = await startChild(
+				`process.on("SIGTERM", () => require("node:fs").writeFileSync(${JSON.stringify(termReceived)}, "")); ${READY_THEN_IDLE}`,
+			);
+			const untracked = await startChild();
+			await recordChildren([polite.pid, stubborn.pid], {
+				recordVersion: "8.9",
+			});
+
+			const result = await plugin.stopC8Run({
+				cacheDir: tempDir,
+				version: "8.9",
+			});
+
+			assert.strictEqual(result, "8.9");
+			assert.deepStrictEqual(lines, [
+				STOPPING,
+				"Terminated 2 orphaned cluster processes that c8run no longer tracked.",
+				STOPPED,
+			]);
+			assert.ok(await exited(polite.child));
+			assert.ok(await exited(stubborn.child));
+			assert.strictEqual(polite.child.signalCode, "SIGTERM");
+			assert.strictEqual(stubborn.child.signalCode, "SIGKILL");
+			assert.strictEqual(existsSync(termReceived), true);
+			assert.strictEqual(plugin.isPidAlive(untracked.pid), true);
+			assert.strictEqual(existsSync(join(tempDir, "cluster.pids")), false);
+		},
+	);
+
+	test("keeps the record and fails when a recorded process cannot be stopped", async () => {
+		// Stop never signals its own process, so the record entry survives.
+		plugin.writeRunningClusterRecord(tempDir, {
+			...(await liveSelfRecord({ version: "8.9" })),
+			port: 9091,
+			active: true,
+		});
+
+		await assert.rejects(
+			() => plugin.stopC8Run({ cacheDir: tempDir, version: "8.9" }),
+			(error: unknown) => {
+				assert.ok(error instanceof Error);
+				assert.strictEqual(
+					error.message,
+					`Stop incomplete: 1 recorded cluster process could not be confirmed stopped (PID: ${process.pid}). The durable PID record was kept — retry with "c8ctl cluster stop".`,
+				);
+				return true;
+			},
+		);
+
+		assert.deepStrictEqual(lines, [
+			STOPPING,
+			'Some recorded cluster processes could not be confirmed stopped; keeping the durable PID record so "c8ctl cluster stop" can retry.',
+		]);
+		const record = plugin.readRunningClusterRecord(tempDir);
+		assert.deepStrictEqual(record?.pids, [process.pid]);
+		assert.strictEqual(record?.active, undefined);
+		assert.strictEqual(plugin.readClusterPort(tempDir), 9091);
+	});
+
+	for (const failure of [
+		{
+			name: "a nonzero exit",
+			script: "echo boom >&2\nexit 3",
+			message: "Stop command failed with code 3:\nboom\n",
+		},
+		{
+			name: "a signal",
+			script: "kill -KILL $$",
+			message: "Stop command terminated by signal SIGKILL",
+		},
+	]) {
+		test(
+			`reports c8run stop ending with ${failure.name}`,
+			POSIX_WITH_SIGNATURES,
+			async () => {
+				const { child, pid } = await startChild();
+				installLauncher(`${killAndWait(pid)}\n${failure.script}`);
+				writeFileSync(pidfile, String(pid));
+				await recordChildren([pid]);
+
+				await assert.rejects(
+					() => plugin.stopC8Run({ cacheDir: tempDir, version }),
+					(error: unknown) => {
+						assert.ok(error instanceof Error);
+						assert.strictEqual(error.message, failure.message);
+						return true;
+					},
+				);
+
+				assert.deepStrictEqual(lines, [STOPPING]);
+				assert.ok(await exited(child));
+				assert.strictEqual(existsSync(join(tempDir, "cluster.pids")), false);
+			},
+		);
+	}
+
+	test(
+		"keeps an untracked survivor unsignalled and names the purge version",
+		POSIX_WITH_SIGNATURES,
+		async () => {
+			const componentLauncher = join(
+				installDir,
+				`camunda-zeebe-${version}`,
+				"bin",
+				"camunda",
+			);
+			const child = spawnClusterLauncher(componentLauncher);
+			children.push(child);
+			await waitForChildStart(child);
+			const pid = child.pid;
+			assert.ok(pid, "child must have a PID");
+			const restorePaths = mockProcessExecutablePaths(
+				{ [pid]: componentLauncher },
+				join(tempDir, "mock-bin"),
+			);
+			try {
+				const invoked = join(tempDir, "stop-invoked");
+				installLauncher(`touch "${invoked}"\nexit 0`);
+				writeFileSync(pidfile, String(pid));
+
+				await assert.rejects(
+					() =>
+						plugin.stopC8Run({ cacheDir: tempDir, version }, false, {
+							timeoutMs: 200,
+							purge: true,
+						}),
+					(error: unknown) => {
+						assert.ok(error instanceof Error);
+						const purgeHint = ` Once they exit, run: c8ctl cluster purge ${version}.`;
+						assert.strictEqual(
+							error.message,
+							`Stop incomplete: 1 c8run pidfile process could not be safely reaped because cluster ownership could not be verified (PID: ${pid}). ` +
+								"The version-attributed recovery record was kept; verify and stop these processes manually." +
+								` If a PID no longer belongs to Camunda, delete: ${pidfile} (PID ${pid}), ${join(tempDir, "cluster.pids")}.` +
+								` Stop command reported success, but c8run ${version} processes are still running.${purgeHint}${purgeHint}`,
+						);
+						return true;
+					},
+				);
+
+				assert.strictEqual(existsSync(invoked), true);
+				assert.deepStrictEqual(lines, [
+					NOT_ACTIVE,
+					STOPPING,
+					"Some live c8run pidfile processes have no verifiable start signature; keeping their version-attributed recovery record without signalling them.",
+				]);
+				assert.strictEqual(plugin.isPidAlive(pid), true);
+				assert.deepStrictEqual(
+					plugin
+						.readRunningClusterRecord(tempDir)
+						?.pidfileSurvivors.map(
+							(survivor: { pid: number; signalable: boolean }) => [
+								survivor.pid,
+								survivor.signalable,
+							],
+						),
+					[[pid, false]],
+				);
+			} finally {
+				restorePaths();
+			}
+		},
+	);
 });
 
 // ---------------------------------------------------------------------------
