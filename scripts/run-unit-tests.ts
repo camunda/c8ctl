@@ -41,6 +41,12 @@ if (args[0] === "--update-durations") {
 		process.exit(2);
 	}
 	const durations = durationsFromJunit(readFileSync(report, "utf8"));
+	if (Object.keys(durations).length === 0) {
+		console.error(
+			`No per-file durations in ${report} (is it a JUnit report of a full run?); ${DURATIONS_FILE} left unchanged.`,
+		);
+		process.exit(1);
+	}
 	writeFileSync(DURATIONS_FILE, `${JSON.stringify(durations, null, "\t")}\n`);
 	console.log(
 		`Wrote ${Object.keys(durations).length} file durations to ${DURATIONS_FILE}`,
@@ -56,13 +62,20 @@ const unitFiles = new Set(allFiles);
 
 // A positional argument is a test file only if it names an existing file in
 // tests/unit/ (relative to the current directory or the repository root).
-const { namedFiles, flags, unknown } = splitRunnerArgs(args, (arg) => {
-	for (const base of [process.cwd(), ROOT]) {
-		const file = relative(ROOT, resolve(base, arg));
-		if (unitFiles.has(file)) return file;
-	}
-	return undefined;
-});
+const { namedFiles, flags, unknown, missingValues } = splitRunnerArgs(
+	args,
+	(arg) => {
+		for (const base of [process.cwd(), ROOT]) {
+			const file = relative(ROOT, resolve(base, arg));
+			if (unitFiles.has(file)) return file;
+		}
+		return undefined;
+	},
+);
+if (missingValues.length > 0) {
+	console.error(`Missing value for option: ${missingValues.join(", ")}`);
+	process.exit(2);
+}
 if (unknown.length > 0) {
 	console.error(
 		`Not a unit test file in ${UNIT_DIR}: ${unknown.join(", ")}\n` +

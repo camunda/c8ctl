@@ -5,7 +5,14 @@
 
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import {
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
@@ -134,6 +141,7 @@ describe("unit test shard plan", () => {
 					namedFiles: [],
 					flags: [opt, value],
 					unknown: [],
+					missingValues: [],
 				});
 			}
 		}
@@ -146,6 +154,7 @@ describe("unit test shard plan", () => {
 				namedFiles: ["tests/unit/b.test.ts"],
 				flags: ["--test-timeout", "5", "--import=x.ts"],
 				unknown: [],
+				missingValues: [],
 			},
 		);
 	});
@@ -169,6 +178,7 @@ describe("unit test shard plan", () => {
 					"tests/unit/missing.test.ts",
 					"v",
 				],
+				missingValues: [],
 			},
 		);
 	});
@@ -178,11 +188,76 @@ describe("unit test shard plan", () => {
 			namedFiles: [],
 			flags: [],
 			unknown: [],
+			missingValues: [],
 		});
 		assert.deepStrictEqual(
 			splitRunnerArgs(["--test-name-pattern", "x"], toUnitFile),
-			{ namedFiles: [], flags: ["--test-name-pattern", "x"], unknown: [] },
+			{
+				namedFiles: [],
+				flags: ["--test-name-pattern", "x"],
+				unknown: [],
+				missingValues: [],
+			},
 		);
+	});
+
+	test("a value-taking option with no value is reported as missing its value", () => {
+		for (const args of [
+			["tests/unit/a.test.ts", "--test-name-pattern"],
+			["--import"],
+		]) {
+			const { missingValues, flags } = splitRunnerArgs(args, toUnitFile);
+			assert.deepStrictEqual(missingValues, [args[args.length - 1]]);
+			assert.deepStrictEqual(flags, [args[args.length - 1]]);
+		}
+	});
+
+	test("the runner refuses an option missing its value", () => {
+		const result = spawnSync(
+			process.execPath,
+			[
+				"--experimental-strip-types",
+				join(UNIT_DIR, "..", "..", "scripts", "run-unit-tests.ts"),
+				"tests/unit/shard-plan.test.ts",
+				"--test-name-pattern",
+			],
+			{ encoding: "utf8" },
+		);
+		assert.strictEqual(result.status, 2, result.stderr);
+		assert.match(
+			result.stderr,
+			/Missing value for option: --test-name-pattern/,
+		);
+	});
+
+	test("--update-durations refuses a report with no per-file durations", () => {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-junit-"));
+		try {
+			const report = join(dir, "empty.xml");
+			writeFileSync(report, '<?xml version="1.0"?><testsuites></testsuites>');
+			const before = readFileSync(
+				join(UNIT_DIR, "test-durations.json"),
+				"utf8",
+			);
+			const result = spawnSync(
+				process.execPath,
+				[
+					"--experimental-strip-types",
+					join(UNIT_DIR, "..", "..", "scripts", "run-unit-tests.ts"),
+					"--update-durations",
+					report,
+				],
+				{ encoding: "utf8" },
+			);
+			assert.strictEqual(result.status, 1, result.stderr);
+			assert.match(result.stderr, /No per-file durations/);
+			assert.strictEqual(
+				readFileSync(join(UNIT_DIR, "test-durations.json"), "utf8"),
+				before,
+			);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	test("the runner refuses a positional that is not a unit test file", () => {

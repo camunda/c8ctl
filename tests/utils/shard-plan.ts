@@ -132,25 +132,36 @@ const VALUE_OPTIONS = new Set([
  * `toUnitFile` maps it to an existing unit test file; any other positional is
  * returned in `unknown` so the runner can refuse it, instead of handing it to
  * `node --test` (which would treat it as a file or glob and could run
- * integration tests).
+ * integration tests). A value-taking option at the end, with no value, is
+ * returned in `missingValues`: `node --test` would take the first test file
+ * as its value.
  */
 export function splitRunnerArgs(
 	args: readonly string[],
 	toUnitFile: (arg: string) => string | undefined,
-): { namedFiles: string[]; flags: string[]; unknown: string[] } {
+): {
+	namedFiles: string[];
+	flags: string[];
+	unknown: string[];
+	missingValues: string[];
+} {
 	const namedFiles: string[] = [];
+	const missingValues: string[] = [];
 	const flags: string[] = [];
 	const unknown: string[] = [];
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
 		if (arg.startsWith("-") && arg !== "-") {
 			flags.push(arg);
-			if (VALUE_OPTIONS.has(arg) && i + 1 < args.length) flags.push(args[++i]);
+			if (VALUE_OPTIONS.has(arg)) {
+				if (i + 1 < args.length) flags.push(args[++i]);
+				else missingValues.push(arg);
+			}
 			continue;
 		}
 		const file = toUnitFile(arg);
 		if (file === undefined) unknown.push(arg);
 		else namedFiles.push(file);
 	}
-	return { namedFiles, flags, unknown };
+	return { namedFiles, flags, unknown, missingValues };
 }
