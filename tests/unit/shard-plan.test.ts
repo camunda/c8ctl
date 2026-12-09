@@ -260,6 +260,39 @@ describe("unit test shard plan", () => {
 		}
 	});
 
+	test("--update-durations refuses a report that misses unit test files", () => {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-junit-"));
+		try {
+			const report = join(dir, "partial.xml");
+			writeFileSync(
+				report,
+				'<?xml version="1.0"?><testsuites><testcase name="x" time="0.01" file="tests/unit/shard-plan.test.ts"/></testsuites>',
+			);
+			const before = readFileSync(
+				join(UNIT_DIR, "test-durations.json"),
+				"utf8",
+			);
+			const result = spawnSync(
+				process.execPath,
+				[
+					"--experimental-strip-types",
+					join(UNIT_DIR, "..", "..", "scripts", "run-unit-tests.ts"),
+					"--update-durations",
+					report,
+				],
+				{ encoding: "utf8" },
+			);
+			assert.strictEqual(result.status, 1, result.stderr);
+			assert.match(result.stderr, /has no durations for \d+ unit test file/);
+			assert.strictEqual(
+				readFileSync(join(UNIT_DIR, "test-durations.json"), "utf8"),
+				before,
+			);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test("the runner refuses a positional that is not a unit test file", () => {
 		const result = spawnSync(
 			process.execPath,

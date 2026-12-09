@@ -34,6 +34,10 @@ const DURATIONS_FILE = join(ROOT, UNIT_DIR, "test-durations.json");
 
 const args = process.argv.slice(2);
 
+const allFiles = readdirSync(join(ROOT, UNIT_DIR))
+	.filter((name) => name.endsWith(".test.ts"))
+	.sort()
+	.map((name) => join(UNIT_DIR, name));
 if (args[0] === "--update-durations") {
 	const report = args[1];
 	if (report === undefined) {
@@ -47,6 +51,18 @@ if (args[0] === "--update-durations") {
 		);
 		process.exit(1);
 	}
+	// A report of a partial run (named files, one shard) would replace the
+	// timings of every file it omits, so it must cover the whole suite.
+	const missing = allFiles
+		.map((file) => file.split(/[\\/]/).at(-1) ?? file)
+		.filter((name) => !(name in durations));
+	if (missing.length > 0) {
+		console.error(
+			`${report} has no durations for ${missing.length} unit test file(s): ${missing.join(", ")}\n` +
+				`Record durations from a full run; ${DURATIONS_FILE} left unchanged.`,
+		);
+		process.exit(1);
+	}
 	writeFileSync(DURATIONS_FILE, `${JSON.stringify(durations, null, "\t")}\n`);
 	console.log(
 		`Wrote ${Object.keys(durations).length} file durations to ${DURATIONS_FILE}`,
@@ -54,10 +70,6 @@ if (args[0] === "--update-durations") {
 	process.exit(0);
 }
 
-const allFiles = readdirSync(join(ROOT, UNIT_DIR))
-	.filter((name) => name.endsWith(".test.ts"))
-	.sort()
-	.map((name) => join(UNIT_DIR, name));
 const unitFiles = new Set(allFiles);
 
 // A positional argument is a test file only if it names an existing file in
