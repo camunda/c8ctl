@@ -855,7 +855,15 @@ function restartFromZero(
 		etag: null,
 		reportedPercent: 0,
 		reportedBytes: 0,
-	} satisfies Partial<DownloadState>);
+	} satisfies Omit<
+		DownloadState,
+		| "reportedAt"
+		| "connected"
+		| "maxBytesReceived"
+		| "attemptBytes"
+		| "totalBytesReceived"
+		| "slowWarningShown"
+	>);
 	logger.info(
 		`The saved download was discarded because ${because}; restarting from the beginning.`,
 	);
