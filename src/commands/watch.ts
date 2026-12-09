@@ -411,8 +411,18 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			return;
 		}
 
+		// Name the files that entered or left the selection too: the report
+		// that triggered this resolution may predate them (e.g. a discovery
+		// retry that resolves after a new file appeared).
+		const reported = [
+			...new Set([
+				...changed,
+				...next.filter((rel) => !previous.has(rel)),
+				...[...previous].filter((rel) => !current.has(rel)),
+			]),
+		];
 		logger.info(
-			`\n🔄 Change detected: ${changed.join(", ")} — deploying ${next.length} selected resource(s)`,
+			`\n🔄 Change detected: ${reported.join(", ")} — deploying ${next.length} selected resource(s)`,
 		);
 		recentlyDeployed.set(root, Date.now());
 		// Record what this deploy reads, so a later startup-poll report of
@@ -591,11 +601,13 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			`\n🔄 Redeploying ${target} to catch changes missed while not watching`,
 		);
 		if (projectMode) {
+			ledger.record(target, projectFiles(target));
 			await deployForRecovery(target, {});
 			return;
 		}
 		for (const file of watchedFilesUnder(target)) {
 			if (shuttingDown) return;
+			ledger.record(file, [file]);
 			await deployForRecovery(file, {
 				plan: [{ kind: "file", path: file, inDescriptorProject: false }],
 				ignoreBaseDir,
@@ -713,7 +725,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			return new Map(
 				[...new Set([...selected, ...discoveredSelection])].map((rel) => {
 					const file = join(root, ...rel.split("/"));
-					return [file, descriptorFingerprint(file)];
+					return [file, watchedFileFingerprint(file)];
 				}),
 			);
 		}
@@ -722,7 +734,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			const descriptor = join(path, CAMUNDA_PROJECT_FILE);
 			if (existsSync(descriptor)) files.push(descriptor);
 		}
-		return new Map(files.map((file) => [file, descriptorFingerprint(file)]));
+		return new Map(files.map((file) => [file, watchedFileFingerprint(file)]));
 	}
 
 	const listeners = new Map<
@@ -967,7 +979,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				startStartupReconcile({
 					baseline,
 					scan: () => snapshotWatchedFiles(path),
-					fingerprintOf: descriptorFingerprint,
+					fingerprintOf: watchedFileFingerprint,
 					beforeScan: index === 0 ? startDiscovery : undefined,
 					onChange: (file) => {
 						if (shuttingDown) return;
@@ -1081,10 +1093,9 @@ const STARTUP_RECONCILE_MS = 5000;
 const STARTUP_RECONCILE_INTERVAL_MS = 250;
 
 /**
- * Fingerprint of a watched file: stat of the link itself and of its target
- * (so a dangling symlink differs from a missing file), plus a hash of the
- * content, because stat alone misses a same-size rewrite within one
- * timestamp tick.
+ * Stat fingerprint of the descriptor (and of the link itself, so a dangling
+ * symlink differs from a missing file). Never reads the content: the
+ * descriptor is read only by the resolution it triggers.
  */
 function descriptorFingerprint(path: string): string {
 	const part = (stats: BigIntStats | undefined) =>
@@ -1105,6 +1116,14 @@ function descriptorFingerprint(path: string): string {
 	return [
 		safe(() => lstatSync(path, { bigint: true, throwIfNoEntry: false })),
 		safe(() => statSync(path, { bigint: true, throwIfNoEntry: false })),
-		contentHash(path),
 	].join("|");
+}
+
+/**
+ * Startup-snapshot fingerprint of a watched file: its stat fingerprint plus
+ * a content hash, because stat alone misses a same-size rewrite within one
+ * timestamp tick.
+ */
+function watchedFileFingerprint(path: string): string {
+	return `${descriptorFingerprint(path)}|${contentHash(path)}`;
 }
