@@ -492,7 +492,14 @@ describe("hub authentication errors", () => {
 			// fails, so Hub answers 401; the hint names the credentials.
 			tokenFailWith = status;
 			failUnauthenticated = true;
-			const result = await c8WithEnv(oauthEnv(), "hub", "info", "get");
+			// Keep the SDK's token retries but shrink their backoff: the test
+			// checks the final outcome, not the retry schedule.
+			const result = await c8WithEnv(
+				{ ...oauthEnv(), CAMUNDA_OAUTH_RETRY_BASE_DELAY_MS: "1" },
+				"hub",
+				"info",
+				"get",
+			);
 			tokenFailWith = 0;
 			failUnauthenticated = false;
 			assert.notStrictEqual(result.status, 0);

@@ -1,0 +1,98 @@
+/**
+ * Assigns unit test files to CI shards by recorded duration (#1008).
+ *
+ * `node --test --test-shard=i/n` splits by file count, so the few very long
+ * files land unevenly and one shard takes several times longer than another.
+ * This plan uses the durations in `tests/unit/test-durations.json` instead:
+ * longest file first, each to the shard with the least work so far (LPT).
+ * The plan is deterministic, so every shard computes the same split and each
+ * file runs in exactly one shard.
+ */
+
+/** Seconds per test file, keyed by the file's base name. */
+export type Durations = Readonly<Record<string, number>>;
+
+/** Parses `"i/n"` (1-based), as in `--test-shard`. */
+export function parseShard(spec: string): { index: number; total: number } {
+	const match = /^(\d+)\/(\d+)$/.exec(spec.trim());
+	const index = Number(match?.[1]);
+	const total = Number(match?.[2]);
+	if (!match || total < 1 || index < 1 || index > total) {
+		throw new Error(
+			`Invalid shard "${spec}": expected "<index>/<total>" with 1 <= index <= total`,
+		);
+	}
+	return { index, total };
+}
+
+function baseName(file: string): string {
+	return file.split(/[\\/]/).at(-1) ?? file;
+}
+
+/**
+ * The weight of a file: its recorded duration, or the median of the recorded
+ * ones for a file not measured yet (a new test file).
+ */
+function weigher(durations: Durations): (file: string) => number {
+	const known = Object.values(durations).sort((a, b) => a - b);
+	const median =
+		known.length > 0 ? (known[Math.floor(known.length / 2)] ?? 1) : 1;
+	return (file) => durations[baseName(file)] ?? median;
+}
+
+/** Splits `files` into `total` shards; returns each shard's files, sorted. */
+export function planShards(
+	files: readonly string[],
+	durations: Durations,
+	total: number,
+): string[][] {
+	const weight = weigher(durations);
+	const ordered = [...files].sort(
+		(a, b) => weight(b) - weight(a) || a.localeCompare(b),
+	);
+	const shards = Array.from(
+		{ length: total },
+		(): { load: number; files: string[] } => ({ load: 0, files: [] }),
+	);
+	for (const file of ordered) {
+		// First shard with the least load: ties go to the lower index.
+		let target = shards[0];
+		for (const shard of shards) {
+			if (target === undefined || shard.load < target.load) target = shard;
+		}
+		if (target === undefined) break;
+		target.files.push(file);
+		target.load += weight(file);
+	}
+	return shards.map((shard) => shard.files.sort());
+}
+
+/** The files of shard `index` (1-based) of `total`. */
+export function shardFiles(
+	files: readonly string[],
+	durations: Durations,
+	index: number,
+	total: number,
+): string[] {
+	return planShards(files, durations, total)[index - 1] ?? [];
+}
+
+/**
+ * Seconds per file from a `node --test --test-reporter=junit` report: the sum
+ * of its test case durations, keyed by the file's base name.
+ */
+export function durationsFromJunit(xml: string): Record<string, number> {
+	const totals: Record<string, number> = {};
+	for (const tag of xml.match(/<testcase\b[^>]*>/g) ?? []) {
+		const time = Number(/\btime="([\d.]+)"/.exec(tag)?.[1]);
+		const file = /\bfile="([^"]+)"/.exec(tag)?.[1];
+		if (file === undefined || !Number.isFinite(time)) continue;
+		const name = baseName(file);
+		totals[name] = (totals[name] ?? 0) + time;
+	}
+	return Object.fromEntries(
+		Object.entries(totals)
+			.sort(([a], [b]) => a.localeCompare(b))
+			.map(([name, seconds]) => [name, Math.round(seconds * 10) / 10]),
+	);
+}

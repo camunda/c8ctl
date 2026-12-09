@@ -35,6 +35,7 @@ import { describe, test } from "node:test";
 import { isRecord } from "../../src/core/logger.ts";
 import { COMMAND_REGISTRY } from "../../src/framework/command-registry.ts";
 import { c8, c8WithOptions } from "../utils/cli.ts";
+import { mapConcurrent } from "../utils/concurrency.ts";
 
 /** Parse stdout as JSON and narrow to a record, or fail with context. */
 function parseJsonRecord(
@@ -131,10 +132,14 @@ describe("two-stage parser contract: --help reaches the help renderer", () => {
 		);
 
 		const failures: string[] = [];
-		for (const verb of allVerbs) {
-			const result = LONG_RUNNING_VERBS.has(verb)
-				? await c8WithOptions({ timeout: HELP_TIMEOUT_MS }, verb, "--help")
-				: await c8(verb, "--help");
+		// Each verb still gets its own subprocess; they run a few at a time
+		// instead of one after the other (#1008).
+		const results = await mapConcurrent(allVerbs, (verb) =>
+			LONG_RUNNING_VERBS.has(verb)
+				? c8WithOptions({ timeout: HELP_TIMEOUT_MS }, verb, "--help")
+				: c8(verb, "--help"),
+		);
+		for (const [verb, result] of results) {
 			if (result.status !== 0) {
 				failures.push(
 					`\`c8ctl ${verb} --help\` → exit ${result.status}; stderr: ${result.stderr.slice(0, 200)}`,
@@ -179,8 +184,10 @@ describe("two-stage parser contract: --help reaches the help renderer", () => {
 		);
 
 		const failures: string[] = [];
-		for (const { verb, resource } of cases) {
-			const result = await c8(verb, resource, "--help");
+		const results = await mapConcurrent(cases, ({ verb, resource }) =>
+			c8(verb, resource, "--help"),
+		);
+		for (const [{ verb, resource }, result] of results) {
 			if (result.status !== 0) {
 				failures.push(
 					`\`c8ctl ${verb} ${resource} --help\` → exit ${result.status}; stderr: ${result.stderr.slice(0, 200)}`,

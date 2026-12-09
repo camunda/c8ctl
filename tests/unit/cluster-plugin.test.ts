@@ -3533,11 +3533,20 @@ describe("Cluster Plugin – logs, list-remote, install, delete subcommands", ()
 
 	test("install subcommand does not print usage", async () => {
 		const restoreExit = mockProcessExit();
+		// The stubbed fetch fails every download attempt; keep the retries but
+		// not their real backoff, which made this test take 14 s (#1008).
+		const originalRetryDelay = process.env.C8CTL_C8RUN_DOWNLOAD_RETRY_DELAY_MS;
+		process.env.C8CTL_C8RUN_DOWNLOAD_RETRY_DELAY_MS = "1";
 
 		try {
 			await plugin.commands.cluster(["install", "8.8"]).catch(() => {});
 		} finally {
 			restoreExit();
+			if (originalRetryDelay === undefined) {
+				delete process.env.C8CTL_C8RUN_DOWNLOAD_RETRY_DELAY_MS;
+			} else {
+				process.env.C8CTL_C8RUN_DOWNLOAD_RETRY_DELAY_MS = originalRetryDelay;
+			}
 		}
 		const output = captured.join("\n");
 		assert.ok(

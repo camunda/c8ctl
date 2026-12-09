@@ -152,11 +152,13 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && matrix.node == 22
         run: npm run build
 
-      # NODE_OPTIONS, not `-- --test-shard=..`: node ignores flags after the globs.
+      # Not `--test-shard`: it splits by file count, and a few long files made
+      # the slowest shard take ~7x the fastest. scripts/run-unit-tests.ts
+      # splits by the per-file durations in tests/unit/test-durations.json.
       - name: Run unit tests (shard ${{ matrix.shard }})
         run: npm run test:unit
         env:
-          NODE_OPTIONS: --test-shard=${{ matrix.shard }}
+          C8CTL_TEST_SHARD: ${{ matrix.shard }}
 
   integration-test:
     name: Integration Test (Node ${{ matrix.node }} / Camunda ${{ matrix.camunda }} / ${{ matrix.os }} / shard ${{ matrix.shard }})
