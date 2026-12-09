@@ -45,10 +45,33 @@ if (args[0] === "--update-durations") {
 	process.exit(0);
 }
 
-// Test files named on the command line replace the full list; everything
-// else is passed to `node --test` as a flag.
-const namedFiles = args.filter((arg) => arg.endsWith(".test.ts"));
-const flags = args.filter((arg) => !arg.endsWith(".test.ts"));
+// Test files named on the command line (positional arguments) replace the
+// full list; options, and the values of options given as a separate argument,
+// are passed to `node --test`. A filter such as
+// `--test-name-pattern=x.test.ts` is an option, not a file.
+const VALUE_OPTIONS = new Set([
+	"--test-name-pattern",
+	"--test-skip-pattern",
+	"--test-reporter",
+	"--test-reporter-destination",
+	"--test-concurrency",
+	"--test-timeout",
+	"--test-shard",
+	"--import",
+	"--require",
+	"-r",
+]);
+const namedFiles: string[] = [];
+const flags: string[] = [];
+for (let i = 0; i < args.length; i++) {
+	const arg = args[i];
+	if (arg.startsWith("-")) {
+		flags.push(arg);
+		if (VALUE_OPTIONS.has(arg) && i + 1 < args.length) flags.push(args[++i]);
+	} else {
+		namedFiles.push(arg);
+	}
+}
 
 const allFiles = readdirSync(join(ROOT, UNIT_DIR))
 	.filter((name) => name.endsWith(".test.ts"))
@@ -72,6 +95,13 @@ if (shardSpec && namedFiles.length === 0) {
 	console.log(
 		`Unit test shard ${index}/${total}: ${files.length} of ${allFiles.length} files`,
 	);
+}
+
+// `node --test` with no files falls back to discovering every test in the
+// repository (integration tests included), so an empty shard runs nothing.
+if (files.length === 0) {
+	console.log("No unit test files to run.");
+	process.exit(0);
 }
 
 const result = spawnSync(
