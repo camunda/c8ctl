@@ -38,6 +38,12 @@ type Scan = (fileName: string, source: string) => Violation[];
 /** Allow-list: project-relative file → why it is exempt. */
 type AllowList = Readonly<Record<string, string>>;
 
+/**
+ * Exempt only the violations of these kinds in an allow-listed file; the rest
+ * of the file is still checked. Omitted: the whole file is exempt.
+ */
+type AllowedKinds = ReadonlyArray<NonNullable<Violation["kind"]>>;
+
 const filesUnder = (...dirs: string[]) =>
 	dirs.flatMap((dir) => listSourceFiles(join(PROJECT_ROOT, dir)));
 
@@ -91,6 +97,8 @@ interface Rule {
 	files: string[];
 	scan: Scan;
 	allow: AllowList;
+	/** Kinds an allow-list entry exempts; omitted = every violation. */
+	allowedKinds?: AllowedKinds;
 	advice: string;
 }
 
@@ -100,6 +108,9 @@ const RULES: Rule[] = [
 		files: filesUnder(...NO_SDK_DIRS),
 		scan: findDirectSdkUse,
 		allow: DIRECT_SDK_ALLOW_LIST,
+		// The exceptions justify creating a client, never calling an SDK
+		// operation on it: those calls are still flagged in allow-listed files.
+		allowedKinds: ["factory"],
 		advice:
 			"Call a service (e.g. callOperation from src/services/) instead of the SDK client",
 	},
@@ -124,13 +135,19 @@ const RULES: Rule[] = [
 const scanFile = (scan: Scan, abs: string) =>
 	scan(relative(abs), readFileSync(abs, "utf8"));
 
+/** Whether an allow-list entry for `file` exempts violation `v`. */
+const isAllowed = (rule: Rule, file: string, v: Violation) =>
+	Object.hasOwn(rule.allow, file) &&
+	(rule.allowedKinds === undefined ||
+		(v.kind !== undefined && rule.allowedKinds.includes(v.kind)));
+
 describe("architectural guard: SDK boundary", () => {
 	for (const rule of RULES) {
 		describe(rule.name, () => {
 			test("holds on the current tree", () => {
 				const violations = rule.files
-					.filter((abs) => !Object.hasOwn(rule.allow, relative(abs)))
-					.flatMap((abs) => scanFile(rule.scan, abs));
+					.flatMap((abs) => scanFile(rule.scan, abs))
+					.filter((v) => !isAllowed(rule, v.file, v));
 				assert.deepStrictEqual(
 					violations,
 					[],
@@ -147,7 +164,7 @@ describe("architectural guard: SDK boundary", () => {
 					const abs = byPath.get(file);
 					assert.ok(abs, `${file} is allow-listed but missing: remove it`);
 					assert.ok(
-						scanFile(rule.scan, abs).length > 0,
+						scanFile(rule.scan, abs).some((v) => isAllowed(rule, file, v)),
 						`${file} is allow-listed but no longer violates the rule: remove it`,
 					);
 				}
@@ -214,6 +231,17 @@ describe("findDirectSdkUse", () => {
 		);
 	});
 
+	test("tags client creation and SDK operations by kind", () => {
+		const source = `
+			const client = createClient(profile);
+			await client.createProcessInstance({});
+		`;
+		assert.deepStrictEqual(
+			findDirectSdkUse("c8ctl-plugin.ts", source).map((v) => v.kind),
+			["factory", "operation"],
+		);
+	});
+
 	test("does not flag service calls", () => {
 		const source = `
 			await callOperation({ ...clusterInputOf(ctx), operation: "getTopology", input: undefined }, {});
@@ -277,6 +305,36 @@ describe("findUnwrappedSdkCalls", () => {
 					ctx,
 				);
 			}
+		`;
+		assert.deepStrictEqual(findUnwrappedSdkCalls("example.ts", source), []);
+	});
+
+	test("flags unwrapped dynamic dispatch and client call helpers", () => {
+		const source = `
+			export async function callOperation(input, ctx) {
+				const { client } = await connect(input.target, ctx);
+				await Reflect.apply(client[input.operation], client, [input.input]);
+				await client[input.operation](input.input);
+				await client[input.operation].call(client, input.input);
+				return invokeClientCall(client, call);
+			}
+		`;
+		assert.deepStrictEqual(
+			findUnwrappedSdkCalls("example.ts", source).map((v) => v.text),
+			[
+				"Reflect.apply(client[input.operation], client, [input.input])",
+				"client[input.operation](input.input)",
+				"client[input.operation].call(client, input.input)",
+				"invokeClientCall(client, call)",
+			],
+		);
+	});
+
+	test("accepts dynamic dispatch inside callCluster or callHub", () => {
+		const source = `
+			callCluster(() => invokeClientCall(client, call), ctx);
+			callCluster(() => Reflect.apply(client[op], client, [x]), ctx);
+			callHub(() => Promise.resolve(Reflect.apply(client[op], client, [x])), ctx);
 		`;
 		assert.deepStrictEqual(findUnwrappedSdkCalls("example.ts", source), []);
 	});

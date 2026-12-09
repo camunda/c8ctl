@@ -10,8 +10,9 @@
  * - `findDynamicClientCalls`: calls through a non-literal member of a client
  *   (`client[op](…)`, `Reflect.apply(client[op], …)`). Only the generated
  *   operation modules may dispatch an operation named at run time.
- * - `findUnwrappedSdkCalls`: in `src/services/**`, every SDK operation call
- *   must sit inside `callCluster(…)` so failures become `C8ctlError`s and
+ * - `findUnwrappedSdkCalls`: in `src/services/**`, every request (an SDK
+ *   operation call, a dynamic client dispatch, or `invokeClientCall`) must
+ *   sit inside `callCluster(…)` (`callHub(…)` for the Hub API) so failures become `C8ctlError`s and
  *   `ctx.signal` cancels it.
  *
  * AST-based, so operation names in comments and strings are ignored.
@@ -47,6 +48,8 @@ export interface Violation {
 	file: string;
 	line: number;
 	text: string;
+	/** `factory` for client creation, `operation` for an SDK request. */
+	kind?: "factory" | "operation";
 }
 
 function parse(fileName: string, source: string): ts.SourceFile {
@@ -63,9 +66,14 @@ function parse(fileName: string, source: string): ts.SourceFile {
 }
 
 function reporter(sf: ts.SourceFile, found: Violation[]) {
-	return (node: ts.Node) => {
+	return (node: ts.Node, kind?: Violation["kind"]) => {
 		const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-		found.push({ file: sf.fileName, line: line + 1, text: node.getText(sf) });
+		found.push({
+			file: sf.fileName,
+			line: line + 1,
+			text: node.getText(sf),
+			...(kind ? { kind } : {}),
+		});
 	};
 }
 
@@ -98,14 +106,13 @@ export function findDirectSdkUse(
 		if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
 			const callee = node.expression;
 			if (ts.isIdentifier(callee) && CLIENT_FACTORIES.has(callee.text)) {
-				report(node);
+				report(node, "factory");
 			} else {
 				const name = literalMemberName(callee);
-				if (
-					name !== undefined &&
-					(SDK_OPERATIONS.has(name) || CLIENT_FACTORIES.has(name))
-				) {
-					report(node);
+				if (name !== undefined && CLIENT_FACTORIES.has(name)) {
+					report(node, "factory");
+				} else if (name !== undefined && SDK_OPERATIONS.has(name)) {
+					report(node, "operation");
 				}
 			}
 		}
@@ -171,13 +178,54 @@ export function findDynamicClientCalls(
 	return found;
 }
 
-/** Whether `node` is inside a function passed to `callCluster(…)`. */
+/**
+ * The wrappers that turn failures into `C8ctlError`s and honour
+ * `ctx.signal`: `callCluster` for the cluster, `callHub` for the Hub API.
+ */
+const REQUEST_WRAPPERS: ReadonlySet<string> = new Set([
+	"callCluster",
+	"callHub",
+]);
+
+/** Helpers that send a request through a client (`src/core/client-call.ts`). */
+const CLIENT_CALL_HELPERS: ReadonlySet<string> = new Set(["invokeClientCall"]);
+
+/**
+ * A call that sends a request: a literal SDK operation, a dynamic client
+ * dispatch (`client[op](…)`, `Reflect.apply(client[op], …)`), or a client
+ * call helper (`invokeClientCall(client, call)`).
+ */
+function isRequestCall(node: ts.CallExpression): boolean {
+	if (isSdkOperationCall(node)) return true;
+	const callee = skipParens(node.expression);
+	if (ts.isIdentifier(callee) && CLIENT_CALL_HELPERS.has(callee.text)) {
+		return true;
+	}
+	if (isDynamicClientAccess(callee)) return true;
+	if (
+		ts.isPropertyAccessExpression(callee) &&
+		["call", "apply"].includes(callee.name.text) &&
+		isDynamicClientAccess(callee.expression)
+	) {
+		return true;
+	}
+	return (
+		ts.isPropertyAccessExpression(callee) &&
+		ts.isIdentifier(callee.expression) &&
+		callee.expression.text === "Reflect" &&
+		callee.name.text === "apply" &&
+		node.arguments.length > 0 &&
+		isDynamicClientAccess(node.arguments[0])
+	);
+}
+
+/** Whether `node` is inside a function passed to a request wrapper. */
 function insideCallCluster(node: ts.Node): boolean {
 	for (let n: ts.Node | undefined = node.parent; n; n = n.parent) {
 		if (
 			ts.isCallExpression(n) &&
 			ts.isIdentifier(n.expression) &&
-			n.expression.text === "callCluster"
+			REQUEST_WRAPPERS.has(n.expression.text)
 		) {
 			return true;
 		}
@@ -199,7 +247,7 @@ export function findUnwrappedSdkCalls(
 	const visit = (node: ts.Node) => {
 		if (
 			ts.isCallExpression(node) &&
-			isSdkOperationCall(node) &&
+			isRequestCall(node) &&
 			!insideCallCluster(node)
 		) {
 			report(node);

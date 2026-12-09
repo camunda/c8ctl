@@ -36,13 +36,13 @@ fi
 # --- Abort if any staged file also has unstaged changes ---
 dirty_files=()
 while IFS= read -r -d '' f; do
-  for sf in "${staged_src[@]}" "${staged_tests[@]}"; do
+  for sf in "${staged_src[@]}" "${staged_tests[@]}" "${staged_plugins[@]}"; do
     if [ "$f" = "$sf" ]; then
       dirty_files+=("$f")
       break
     fi
   done
-done < <(git diff --name-only -z -- 'src/*.ts' 'src/**/*.ts' ':(exclude)src/templates/**' 'tests/*.ts' 'tests/**/*.ts')
+done < <(git diff --name-only -z -- 'src/*.ts' 'src/**/*.ts' ':(exclude)src/templates/**' 'tests/*.ts' 'tests/**/*.ts' 'default-plugins/**')
 
 if [ ${#dirty_files[@]} -gt 0 ]; then
   echo "pre-commit: These files have both staged and unstaged changes:"
