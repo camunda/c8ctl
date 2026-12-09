@@ -352,6 +352,66 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 		await expectOneDeploy(dir, () => writeFileSync(file, "<bpmn-updated/>"));
 	});
 
+	test("project mode: a building-block folder with a project marker is not counted as drift (no endless redeploy)", async () => {
+		const dir = join(testDir, "bb-project");
+		const bb = join(dir, "_bb-shared");
+		mkdirSync(bb, { recursive: true });
+		writeFileSync(join(dir, "camunda.json"), "{}\n");
+		writeFileSync(join(bb, "camunda.json"), "{}\n");
+		writeFileSync(join(bb, "common.bpmn"), "<bpmn-common/>");
+		const file = join(dir, "main.bpmn");
+		writeFileSync(file, "<bpmn/>");
+		await expectOneDeploy(dir, () => writeFileSync(file, "<bpmn-updated/>"));
+	});
+
+	test("an edit during a pending deployment waits for it to finish (deployments never overlap)", async () => {
+		const dir = join(testDir, "held");
+		mkdirSync(dir, { recursive: true });
+		const file = join(dir, "main.bpmn");
+		writeFileSync(file, "<bpmn/>");
+		const cluster = await startMockCluster({ gatewayVersion: "8.8.0" });
+		const release = cluster.holdNextDeployment();
+		const watch = startWatchProcess({
+			watchDir: dir,
+			dataDir: join(testDir, ".c8ctl-data"),
+			env: { CAMUNDA_BASE_URL: cluster.baseUrl },
+		});
+		const count = () => cluster.deployments.length;
+		try {
+			const ready = await pollUntil(
+				async () => watch.getOutput().includes("Watching for changes"),
+				15000,
+				10,
+			);
+			assert.ok(
+				ready,
+				`Watcher never reached readiness:\n${watch.getOutput()}`,
+			);
+			writeFileSync(file, "<bpmn-one/>");
+			const sent = await pollUntil(async () => count() >= 1, 15000, 50);
+			assert.ok(sent, `Change was not reported:\n${watch.getOutput()}`);
+			// Past the cooldown, while the first request is still held.
+			await pollUntil(async () => false, 2500, 100);
+			writeFileSync(file, "<bpmn-two/>");
+			const overlapped = await pollUntil(async () => count() > 1, 3000, 100);
+			assert.strictEqual(
+				overlapped,
+				false,
+				`A second deployment started while the first was pending:\n${watch.getOutput()}`,
+			);
+			release();
+			const followed = await pollUntil(async () => count() >= 2, 15000, 50);
+			assert.ok(
+				followed,
+				`The pending edit was lost after the deployment finished:\n${watch.getOutput()}`,
+			);
+		} finally {
+			release();
+			await watch.cleanup();
+			await cluster.close();
+		}
+	});
+
 	test("project mode: an ignored alias of a directory does not hide its unignored path from the ledger", {
 		skip:
 			process.platform === "win32"

@@ -299,6 +299,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// AbortControllers for in-flight deploys, so SIGINT can cancel them
 	// promptly instead of waiting for the HTTP round-trip to finish.
 	const inflightDeploys = new Set<AbortController>();
+	// Debounce keys with a deployment in flight. A change reported meanwhile
+	// waits for it to finish, so deployments of one key never overlap (an
+	// older request must not land after a newer one).
+	const deployingKeys = new Set<string>();
 	// Set on SIGINT to short-circuit any debounce callback that fires
 	// between signal receipt and the synchronous shutdown work below.
 	let shuttingDown = false;
@@ -867,6 +871,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		let dir = root;
 		for (const part of parts) {
 			dir = join(dir, part);
+			// Building-block folders (`_bb-`) are collected even when they
+			// carry a project marker, exactly as the deploy does.
+			if (part.includes("_bb-")) continue;
 			if (hasProjectMarker(dir, markers)) return false;
 		}
 		return true;
@@ -1008,6 +1015,12 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					debounceTimers.set(debounceKey, setTimeout(fire, remaining));
 					return;
 				}
+				// A deployment of this key is still pending: keep the change
+				// and re-check once it has finished.
+				if (deployingKeys.has(debounceKey)) {
+					debounceTimers.set(debounceKey, setTimeout(fire, DEBOUNCE_DELAY));
+					return;
+				}
 
 				// Check if file still exists (might have been deleted).
 				// In project mode, deletions are meaningful changes — the
@@ -1051,6 +1064,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 
 				const ac = new AbortController();
 				inflightDeploys.add(ac);
+				deployingKeys.add(debounceKey);
 				let deployed = false;
 				let drifted = false;
 				try {
@@ -1085,6 +1099,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					);
 				} finally {
 					inflightDeploys.delete(ac);
+					deployingKeys.delete(debounceKey);
 					// Not deployed (thrown, or rendered and continued under
 					// --force / INVALID_ARGUMENT): the same content must deploy
 					// on the next report.
