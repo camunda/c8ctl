@@ -26,7 +26,8 @@ import {
 	downloadWithRetry,
 	fetchTextWithRetry,
 } from "../shared/download.js";
-import { emitSetupProgress } from "../shared/setup-progress.js";
+import { formatBytes } from "../shared/format.js";
+import { startActivity } from "../shared/setup-progress.js";
 import {
 	assertModelerArchiveName,
 	assertModelerLinuxReleaseName,
@@ -418,14 +419,7 @@ function runCommand(
 		activityLabel?: string;
 	},
 ): void {
-	if (activityLabel) {
-		emitSetupProgress({
-			version: 1,
-			type: "activity",
-			phase: "start",
-			label: activityLabel,
-		});
-	}
+	const endActivity = activityLabel ? startActivity(activityLabel) : undefined;
 	let succeeded = false;
 	try {
 		const packageManager = isPackageManagerCommand(command)
@@ -467,15 +461,7 @@ function runCommand(
 		}
 		succeeded = true;
 	} finally {
-		if (activityLabel) {
-			emitSetupProgress({
-				version: 1,
-				type: "activity",
-				phase: "end",
-				label: activityLabel,
-				success: succeeded,
-			});
-		}
+		endActivity?.(succeeded);
 	}
 }
 
@@ -785,7 +771,7 @@ async function downloadArchive({
 			},
 		});
 		if (!live && !quiet) {
-			logger.info(`Downloaded ${(result.bytes / 1_048_576).toFixed(1)} MB.`);
+			logger.info(`Downloaded ${formatBytes(result.bytes)}.`);
 		}
 	} finally {
 		if (live && received > 0) {

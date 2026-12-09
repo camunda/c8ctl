@@ -11,6 +11,12 @@ import {
 } from "node:fs";
 import { platform as osPlatform } from "node:os";
 import { finished } from "node:stream/promises";
+import {
+	formatBytes,
+	formatBytesOf,
+	formatDuration,
+	formatRate,
+} from "./format.js";
 import { emitSetupProgress } from "./setup-progress.js";
 
 export const DEFAULT_DOWNLOAD_MAX_RETRIES = 3;
@@ -21,7 +27,6 @@ const DEFAULT_SLOW_DOWNLOAD_WARNING_AFTER_MS = 10_000;
 const DEFAULT_SLOW_DOWNLOAD_THRESHOLD_BYTES_PER_SECOND = 512 * 1024;
 const RESUME_METADATA_VERSION = 1;
 const RESUME_METADATA_SUFFIX = ".resume.json";
-const MB = 1024 * 1024;
 const PROGRESS_STEP_PERCENT = 5;
 
 const TLS_ERROR_CODES = new Set([
@@ -64,33 +69,8 @@ const PROXY_ENV_VARS = [
 	"no_proxy",
 ];
 
-export function formatMB(bytes) {
-	return `${Math.floor(bytes / MB)} MB`;
-}
-
-function formatSize(bytes) {
-	return bytes > 0 && bytes < MB
-		? `${Math.max(1, Math.floor(bytes / 1024))} KB`
-		: formatMB(bytes);
-}
-
-function formatMBPrecise(bytes) {
-	return `${(bytes / MB).toFixed(1)} MB`;
-}
-
-function formatDuration(ms) {
+function formatDelay(ms) {
 	return ms >= 1000 ? `${Math.round(ms / 100) / 10}s` : `${Math.round(ms)}ms`;
-}
-
-function formatThroughput(bytes, ms) {
-	return ms > 0 ? `${((bytes / MB) / (ms / 1000)).toFixed(1)} MB/s` : "n/a";
-}
-
-function formatEta(ms) {
-	const seconds = Math.ceil(ms / 1000);
-	return seconds < 60
-		? `${seconds}s`
-		: `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
 }
 
 function downloadError(message, props = {}) {
@@ -339,7 +319,7 @@ function buildDownloadFailureMessage({
 	lines.push(`URL: ${redactUrl(url)}`);
 	if (maxBytesReceived > 0) {
 		lines.push(
-			`Received ${formatSize(maxBytesReceived)}${total > 0 ? ` of ${formatSize(total)}` : ""} before giving up` +
+			`Received ${formatBytes(maxBytesReceived)}${total > 0 ? ` of ${formatBytes(total)}` : ""} before giving up` +
 				(keptFileNote ? "." : "; the incomplete download was removed."),
 		);
 	}
@@ -488,25 +468,23 @@ function sameValidator(first, second) {
 	);
 }
 
-function emitDownloadProgress(phase, label, state, success, startedAt) {
-	let speedBytesPerSecond;
-	let etaSeconds;
-	if (phase === "progress" && typeof startedAt === "number") {
-		const elapsedMs = Date.now() - startedAt;
-		speedBytesPerSecond =
-			elapsedMs > 0
-				? Math.round((state.attemptBytes * 1000) / elapsedMs)
-				: undefined;
-		const remaining = state.total - state.written;
-		etaSeconds =
-			state.total > 0 &&
-			remaining > 0 &&
-			typeof speedBytesPerSecond === "number" &&
-			speedBytesPerSecond > 0
-				? Math.ceil(remaining / speedBytesPerSecond)
-				: undefined;
-	}
-	const event = {
+// Speed and ETA cover this attempt only, so a resumed download is not
+// credited with the bytes it already had on disk.
+function downloadProgressEvent(phase, label, state, { success, startedAt } = {}) {
+	const elapsedMs = startedAt === undefined ? 0 : Date.now() - startedAt;
+	const speed =
+		elapsedMs > 0 ? Math.round((state.attemptBytes * 1000) / elapsedMs) : 0;
+	const remaining = state.total - state.written;
+	const metrics =
+		phase === "progress" && Number.isSafeInteger(speed) && speed > 0
+			? {
+					speedBytesPerSecond: speed,
+					...(state.total > 0 && remaining > 0
+						? { etaSeconds: Math.ceil(remaining / speed) }
+						: {}),
+				}
+			: {};
+	return {
 		version: 1,
 		type: "download",
 		phase,
@@ -514,16 +492,17 @@ function emitDownloadProgress(phase, label, state, success, startedAt) {
 		received: state.written,
 		total: state.total,
 		...(phase === "end" ? { success } : {}),
-		...(typeof speedBytesPerSecond === "number" &&
-		Number.isSafeInteger(speedBytesPerSecond) &&
-		speedBytesPerSecond > 0
-			? { speedBytesPerSecond }
-			: {}),
-		...(typeof etaSeconds === "number" && Number.isSafeInteger(etaSeconds)
-			? { etaSeconds }
-			: {}),
+		...metrics,
 	};
-	emitSetupProgress(event);
+}
+
+function consoleProgressLine({ received, total, speedBytesPerSecond, etaSeconds }) {
+	const rate =
+		speedBytesPerSecond === undefined ? "n/a" : formatRate(speedBytesPerSecond);
+	const eta = etaSeconds === undefined ? "" : `, ETA ${formatDuration(etaSeconds)}`;
+	return total > 0
+		? `//> ${Math.floor((received / total) * 100)}% (${formatBytesOf(received, total)}) at ${rate}${eta}`
+		: `//> ${formatBytes(received)} (total size unknown) at ${rate}`;
 }
 
 function notifyProgress({ onProgress, state }) {
@@ -548,24 +527,9 @@ function reportDownloadProgress(
 		state.written > state.reportedBytes;
 	if (!stepReached && !intervalPassed) return;
 
-	if (emitConsoleProgress) {
-		const elapsed = Date.now() - startedAt;
-		const rate = formatThroughput(state.attemptBytes, elapsed);
-		const remaining = state.total - state.written;
-		const eta =
-			state.total > 0 &&
-			remaining > 0 &&
-			state.attemptBytes > 0 &&
-			elapsed > 0
-				? `, ETA ${formatEta((remaining * elapsed) / state.attemptBytes)}`
-				: "";
-		logger.info(
-			state.total > 0
-				? `//> ${percentage}% (${formatMBPrecise(state.written)} / ${formatMBPrecise(state.total)}) at ${rate}${eta}`
-				: `//> ${formatMBPrecise(state.written)} (total size unknown) at ${rate}`,
-		);
-	}
-	emitDownloadProgress("progress", label, state, undefined, startedAt);
+	const event = downloadProgressEvent("progress", label, state, { startedAt });
+	if (emitConsoleProgress) logger.info(consoleProgressLine(event));
+	emitSetupProgress(event);
 	state.reportedPercent = percentage;
 	state.reportedBytes = state.written;
 	state.reportedAt = now;
@@ -589,11 +553,11 @@ function warnIfDownloadIsSlow({
 	if (averageBytesPerSecond >= thresholdBytesPerSecond) return;
 
 	state.slowWarningShown = true;
-	const averageSpeed = `${(averageBytesPerSecond / MB).toFixed(2)} MB/s`;
+	const averageSpeed = formatRate(averageBytesPerSecond);
 	// With an unknown total (chunked response) there is no ETA to give.
 	const timing =
 		state.total > 0
-			? `; estimated total time ${formatEta((state.total / averageBytesPerSecond) * 1000)} (${formatEta((Math.max(0, state.total - state.written) / averageBytesPerSecond) * 1000)} remaining)`
+			? `; estimated total time ${formatDuration(Math.ceil(state.total / averageBytesPerSecond))} (${formatDuration(Math.ceil(Math.max(0, state.total - state.written) / averageBytesPerSecond))} remaining)`
 			: "";
 	logger.warn(
 		`Download is slower than expected: average speed ${averageSpeed}${timing}. ` +
@@ -645,7 +609,7 @@ function retryWithBackoff({ maxRetries, retryDelayMs, signal }) {
 		}
 		retriesUsed += 1;
 		const delay = retryDelayMs * 2 ** (retriesUsed - 1);
-		warn(`Retrying (${retriesUsed}/${maxRetries}) in ${formatDuration(delay)}`);
+		warn(`Retrying (${retriesUsed}/${maxRetries}) in ${formatDelay(delay)}`);
 		await sleep(delay, signal);
 		return true;
 	};
@@ -775,12 +739,12 @@ export async function downloadWithRetry({
 			`Proxy environment: ${proxyVars.length > 0 ? proxyVars.join(", ") : "(none set)"}`,
 		);
 		verboseLog(
-			`Retry policy: up to ${maxRetries} retries (backoff starting at ${formatDuration(retryDelayMs)}), ` +
-				`stall timeout ${formatDuration(stallTimeoutMs)}`,
+			`Retry policy: up to ${maxRetries} retries (backoff starting at ${formatDelay(retryDelayMs)}), ` +
+				`stall timeout ${formatDelay(stallTimeoutMs)}`,
 		);
 	}
 
-	emitDownloadProgress("start", label, state);
+	emitSetupProgress(downloadProgressEvent("start", label, state));
 	notifyProgress(ctx);
 
 	const retry = retryWithBackoff({ maxRetries, retryDelayMs, signal });
@@ -795,19 +759,19 @@ export async function downloadWithRetry({
 			await downloadAttempt(ctx, attemptStartedAt);
 			const elapsed = Date.now() - attemptStartedAt;
 			verboseLog(
-				`Attempt ${attempt}/${totalAttempts} completed after ${formatDuration(elapsed)}: ` +
-					`${formatMBPrecise(state.attemptBytes)} received (${formatThroughput(state.attemptBytes, elapsed)}), ` +
-					`${formatMBPrecise(state.written)} total`,
+				`Attempt ${attempt}/${totalAttempts} completed after ${formatDelay(elapsed)}: ` +
+					`${formatBytes(state.attemptBytes)} received (${elapsed > 0 ? formatRate((state.attemptBytes * 1000) / elapsed) : "n/a"}), ` +
+					`${formatBytes(state.written)} total`,
 			);
 			removeFileIfPresent(resumeMetadataPath(targetFile));
-			emitDownloadProgress("end", label, state, true);
+			emitSetupProgress(downloadProgressEvent("end", label, state, { success: true }));
 			return { bytes: state.written, etag: state.etag };
 		} catch (error) {
 			lastError = error;
 			const elapsed = Date.now() - attemptStartedAt;
 			verboseLog(
-				`Attempt ${attempt}/${totalAttempts} failed after ${formatDuration(elapsed)}: ` +
-					`${formatMBPrecise(state.attemptBytes)} received in this attempt, ${formatMBPrecise(state.written)} on disk`,
+				`Attempt ${attempt}/${totalAttempts} failed after ${formatDelay(elapsed)}: ` +
+					`${formatBytes(state.attemptBytes)} received in this attempt, ${formatBytes(state.written)} on disk`,
 			);
 			const chain = errorChain(error);
 			chain.forEach((entry, index) =>
@@ -822,13 +786,13 @@ export async function downloadWithRetry({
 					const reason = describeDownloadFailure(error);
 					const resumable = state.written > 0 && state.validator !== null;
 					const next = resumable
-						? `, resuming from ${formatSize(state.written)}...`
+						? `, resuming from ${formatBytes(state.written)}...`
 						: state.written > 0
 							? ", restarting from the beginning (the server did not send an ETag or Last-Modified header, so the download cannot be resumed safely)..."
 							: "...";
 					logger.warn(
 						state.written > 0
-							? `Download interrupted at ${formatSize(state.written)}${state.total > 0 ? ` / ${formatSize(state.total)}` : ""} (${reason}). ${retryText}${next}`
+							? `Download interrupted at ${formatBytes(state.written)}${state.total > 0 ? ` / ${formatBytes(state.total)}` : ""} (${reason}). ${retryText}${next}`
 							: `Download failed (${reason}). ${retryText}...`,
 					);
 					if (!resumable) {
@@ -875,7 +839,7 @@ export async function downloadWithRetry({
 			// Keep the original download error; the sidecar stays for manual cleanup.
 		}
 	}
-	emitDownloadProgress("end", label, state, false);
+	emitSetupProgress(downloadProgressEvent("end", label, state, { success: false }));
 
 	const httpStatusFailure =
 		lastError?.status !== undefined && !isRetryableDownloadError(lastError);
@@ -1002,7 +966,7 @@ async function downloadAttempt(ctx, startedAt) {
 	const disarmStallTimer = () => clearTimeout(stallTimer);
 	const classify = (error) => {
 		if (stalled) {
-			const reason = `no data received for ${formatDuration(stallTimeoutMs)}`;
+			const reason = `no data received for ${formatDelay(stallTimeoutMs)}`;
 			return downloadError(reason, { reason, retryable: true });
 		}
 		if (signal?.aborted) {
@@ -1235,8 +1199,8 @@ async function downloadAttempt(ctx, startedAt) {
 	if (expected > 0 && state.written !== expected) {
 		const reason =
 			state.written < expected
-				? `the download ended early (received ${formatSize(state.written)} of ${formatSize(expected)})`
-				: `the download is larger than announced (${formatSize(state.written)} instead of ${formatSize(expected)})`;
+				? `the download ended early (received ${formatBytes(state.written)} of ${formatBytes(expected)})`
+				: `the download is larger than announced (${formatBytes(state.written)} instead of ${formatBytes(expected)})`;
 		if (state.written > expected) state.written = 0;
 		throw downloadError(reason, { reason, retryable: true });
 	}

@@ -43,3 +43,4 @@ export type SetupProgressEvent =
 export function serializeSetupProgressEvent(event: SetupProgressEvent): string;
 export function parseSetupProgressLine(line: string): SetupProgressEvent | null;
 export function emitSetupProgress(event: SetupProgressEvent): void;
+export function startActivity(label: string): (success: boolean) => void;

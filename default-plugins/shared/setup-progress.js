@@ -2,87 +2,50 @@ import { writeSync } from "node:fs";
 
 const PREFIX = "\x1eC8CTL_PROGRESS_V1 ";
 
-function isNonNegativeSafeInteger(value) {
-	return Number.isSafeInteger(value) && value >= 0;
-}
+const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
+const isFlag = (value) => typeof value === "boolean";
+const optional = (check) => (value) => value === undefined || check(value);
+
+// The fields each event type and phase carries, besides version, type,
+// phase and label; anything else is dropped.
+const EVENT_FIELDS = new Map([
+	["download:start", { received: isCount, total: isCount }],
+	[
+		"download:progress",
+		{
+			received: isCount,
+			total: isCount,
+			speedBytesPerSecond: optional(isCount),
+			etaSeconds: optional(isCount),
+		},
+	],
+	["download:end", { received: isCount, total: isCount, success: isFlag }],
+	["activity:start", {}],
+	["activity:end", { success: isFlag }],
+]);
 
 function normalizeSetupProgressEvent(value) {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) {
 		return null;
 	}
-
-	const version = Reflect.get(value, "version");
-	const type = Reflect.get(value, "type");
-	const phase = Reflect.get(value, "phase");
-	const label = Reflect.get(value, "label");
+	const { version, type, phase, label } = value;
+	const fields = EVENT_FIELDS.get(`${type}:${phase}`);
 	if (
 		version !== 1 ||
+		!fields ||
 		typeof label !== "string" ||
 		label.length === 0 ||
 		/[\r\n]/.test(label)
 	) {
 		return null;
 	}
-
-	if (type === "download") {
-		const received = Reflect.get(value, "received");
-		const total = Reflect.get(value, "total");
-		if (
-			!isNonNegativeSafeInteger(received) ||
-			!isNonNegativeSafeInteger(total)
-		) {
-			return null;
-		}
-		if (phase === "start" || phase === "progress") {
-			if (phase === "start") return { version, type, phase, label, received, total };
-			const speedBytesPerSecond = Reflect.get(value, "speedBytesPerSecond");
-			const etaSeconds = Reflect.get(value, "etaSeconds");
-			if (
-				(speedBytesPerSecond !== undefined &&
-					!isNonNegativeSafeInteger(speedBytesPerSecond)) ||
-				(etaSeconds !== undefined && !isNonNegativeSafeInteger(etaSeconds))
-			) {
-				return null;
-			}
-			return {
-				version,
-				type,
-				phase,
-				label,
-				received,
-				total,
-				...(speedBytesPerSecond !== undefined ? { speedBytesPerSecond } : {}),
-				...(etaSeconds !== undefined ? { etaSeconds } : {}),
-			};
-		}
-		if (phase === "end" && typeof Reflect.get(value, "success") === "boolean") {
-			return {
-				version,
-				type,
-				phase,
-				label,
-				received,
-				total,
-				success: Reflect.get(value, "success"),
-			};
-		}
-		return null;
+	const event = { version, type, phase, label };
+	for (const [field, isValid] of Object.entries(fields)) {
+		const fieldValue = value[field];
+		if (!isValid(fieldValue)) return null;
+		if (fieldValue !== undefined) event[field] = fieldValue;
 	}
-
-	if (type === "activity") {
-		if (phase === "start") return { version, type, phase, label };
-		if (phase === "end" && typeof Reflect.get(value, "success") === "boolean") {
-			return {
-				version,
-				type,
-				phase,
-				label,
-				success: Reflect.get(value, "success"),
-			};
-		}
-	}
-
-	return null;
+	return event;
 }
 
 export function serializeSetupProgressEvent(event) {
@@ -107,4 +70,17 @@ export function parseSetupProgressLine(line) {
 export function emitSetupProgress(event) {
 	if (process.env.C8CTL_SETUP_PROGRESS !== "1") return;
 	writeSync(2, serializeSetupProgressEvent(event));
+}
+
+/** Emits an activity start and returns a function that emits its end. */
+export function startActivity(label) {
+	emitSetupProgress({ version: 1, type: "activity", phase: "start", label });
+	return (success) =>
+		emitSetupProgress({
+			version: 1,
+			type: "activity",
+			phase: "end",
+			label,
+			success,
+		});
 }

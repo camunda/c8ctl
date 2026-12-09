@@ -36,12 +36,12 @@ import {
   downloadWithRetry as sharedDownloadWithRetry,
   errorChain,
   formatErrorWithCause,
-  formatMB,
   isRetryableDownloadError,
   quoteForHint,
   redactUrl,
 } from '../shared/download.js';
-import { emitSetupProgress } from '../shared/setup-progress.js';
+import { formatBytes } from '../shared/format.js';
+import { startActivity } from '../shared/setup-progress.js';
 
 export {
   describeDownloadFailure,
@@ -819,7 +819,7 @@ async function downloadC8Run(config) {
   }
 
   logger.info(
-    `Downloaded and saved to ${targetFile} (${formatMB(result.bytes)})`,
+    `Downloaded and saved to ${targetFile} (${formatBytes(result.bytes)})`,
   );
 
   return { archivePath: targetFile, etag: result.etag };
@@ -1330,17 +1330,9 @@ async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS) {
   const startTime = Date.now();
   const healthUrl = 'http://localhost:9600/actuator/health';
   const progressLabel = 'Waiting for Camunda 8 Run to become healthy';
-  const reportSetupProgress = process.env.C8CTL_SETUP_PROGRESS === '1';
 
   logger.info('Waiting for cluster to be ready...');
-  if (reportSetupProgress) {
-    emitSetupProgress({
-      version: 1,
-      type: 'activity',
-      phase: 'start',
-      label: progressLabel,
-    });
-  }
+  const endActivity = startActivity(progressLabel);
 
   while (Date.now() - startTime < maxWaitMs) {
     try {
@@ -1349,15 +1341,7 @@ async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS) {
         const data = await response.json();
         if (data.status === 'UP') {
           logger.info('Cluster is ready!');
-          if (reportSetupProgress) {
-            emitSetupProgress({
-              version: 1,
-              type: 'activity',
-              phase: 'end',
-              label: progressLabel,
-              success: true,
-            });
-          }
+          endActivity(true);
           return true;
         }
       }
@@ -1369,15 +1353,7 @@ async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS) {
   }
 
   logger.warn('Cluster did not become ready within timeout.');
-  if (reportSetupProgress) {
-    emitSetupProgress({
-      version: 1,
-      type: 'activity',
-      phase: 'end',
-      label: progressLabel,
-      success: false,
-    });
-  }
+  endActivity(false);
   return false;
 }
 

@@ -6,6 +6,8 @@ import {
 	serializeSetupProgressEvent,
 } from "../../default-plugins/shared/setup-progress.js";
 
+const MiB = 1024 ** 2;
+
 test("setup progress events use a versioned stderr line protocol", () => {
 	const event = {
 		version: 1,
@@ -58,9 +60,9 @@ test("formats download and long-running activity updates for setup", () => {
 				type: "download",
 				phase: "progress",
 				label: "Camunda 8.10 for darwin",
-				received: 43_000_000,
-				total: 100_000_000,
-				speedBytesPerSecond: 10_000_000,
+				received: 43 * MiB,
+				total: 100 * MiB,
+				speedBytesPerSecond: 10 * MiB,
 				etaSeconds: 6,
 			},
 			{ elapsedMs: 10_000 },
@@ -74,9 +76,9 @@ test("formats download and long-running activity updates for setup", () => {
 				type: "download",
 				phase: "progress",
 				label: "Camunda Modeler 5.52.0 for darwin",
-				received: 43_000_000,
-				total: 100_000_000,
-				speedBytesPerSecond: 10_000_000,
+				received: 43 * MiB,
+				total: 100 * MiB,
+				speedBytesPerSecond: 10 * MiB,
 				etaSeconds: 6,
 			},
 			{ elapsedMs: 10_000, maxWidth: 37 },
@@ -90,9 +92,9 @@ test("formats download and long-running activity updates for setup", () => {
 				type: "download",
 				phase: "progress",
 				label: "Camunda 8.10 for darwin",
-				received: 43_000_000,
-				total: 100_000_000,
-				speedBytesPerSecond: 10_000_000,
+				received: 43 * MiB,
+				total: 100 * MiB,
+				speedBytesPerSecond: 10 * MiB,
 				etaSeconds: 6,
 			},
 			{ elapsedMs: 180_000, maxWidth: 37 },
@@ -106,9 +108,9 @@ test("formats download and long-running activity updates for setup", () => {
 				type: "download",
 				phase: "progress",
 				label: "Camunda 8.10 for darwin",
-				received: 43_000_000,
-				total: 100_000_000,
-				speedBytesPerSecond: 10_000_000,
+				received: 43 * MiB,
+				total: 100 * MiB,
+				speedBytesPerSecond: 10 * MiB,
 				etaSeconds: 6,
 			},
 			{ elapsedMs: 180_000, maxWidth: 15 },
@@ -246,9 +248,9 @@ test("narrow download progress keeps the most useful metrics that fit", () => {
 		type: "download",
 		phase: "progress",
 		label: "Camunda 8.10 for darwin",
-		received: 43_000_000,
-		total: 100_000_000,
-		speedBytesPerSecond: 10_000_000,
+		received: 43 * MiB,
+		total: 100 * MiB,
+		speedBytesPerSecond: 10 * MiB,
 		etaSeconds: 65,
 	} as const;
 	const fitted = [80, 40, 36, 28, 20, 12, 3].map((maxWidth) =>
@@ -271,17 +273,17 @@ test("formats downloads of unknown size, download start and end, and failed acti
 		type: "download",
 		phase: "progress",
 		label: "Camunda",
-		received: 1_500_000,
+		received: 1.5 * MiB,
 		total: 0,
-		speedBytesPerSecond: 2_500_000,
+		speedBytesPerSecond: 2.5 * MiB,
 	} as const;
 	assert.strictEqual(
 		formatSetupProgressEvent(unknownSize, { elapsedMs: 5_000 }),
 		"Downloading Camunda: (1.5 MB downloaded) at 2.5 MB/s | 5s elapsed",
 	);
 	assert.strictEqual(
-		formatSetupProgressEvent(unknownSize, { elapsedMs: 5_000, maxWidth: 30 }),
-		"2MB downloaded 3MB/s elapsed5s",
+		formatSetupProgressEvent(unknownSize, { elapsedMs: 5_000, maxWidth: 34 }),
+		"1.5MB downloaded 2.5MB/s elapsed5s",
 	);
 	assert.strictEqual(
 		formatSetupProgressEvent(
@@ -303,8 +305,8 @@ test("formats downloads of unknown size, download start and end, and failed acti
 			type: "download",
 			phase: "end",
 			label: "Camunda 8.10 for darwin",
-			received: 315_000_000,
-			total: 315_000_000,
+			received: 315 * MiB,
+			total: 315 * MiB,
 			success,
 		}) as const;
 	assert.deepStrictEqual(
