@@ -118,7 +118,7 @@ import { PassThrough } from "node:stream";
 import {
 	type SetupProgressEvent,
 	serializeSetupProgressEvent,
-} from "../../default-plugins/shared/setup-progress.js";
+} from "../../default-plugins/shared/setup-progress.ts";
 
 // ── Desktop Modeler looks installed ────────────────────────────────
 // macOS and Windows look the app up at fixed paths. The Linux lookup

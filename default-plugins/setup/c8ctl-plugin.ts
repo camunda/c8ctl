@@ -69,7 +69,7 @@ import {
 import {
 	parseSetupProgressLine,
 	type SetupProgressEvent,
-} from "../shared/setup-progress.js";
+} from "../shared/setup-progress.ts";
 import {
 	removeSetupBlueprint,
 	SETUP_BLUEPRINTS,

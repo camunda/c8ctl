@@ -34,7 +34,7 @@
     "build:vendor:element-template": "esbuild default-plugins/element-template/vendor-src/bundle-entry.js --bundle --format=cjs --platform=node --outfile=dist/vendor/bpmn-element-templates.cjs",
     "build:vendor:bpmnlint": "node scripts/build-bpmnlint-vendor.mjs",
     "build:plugins": "node scripts/build-plugins.mjs",
-    "build:dist": "npm run clean && tsc && npm run build:plugins && npm run build:vendor && npm run copy-plugins && npm run copy-templates",
+    "build:dist": "npm run clean && tsc && npm run copy-plugins && npm run build:plugins && npm run build:vendor && npm run copy-templates",
     "build": "npm run lint && npm run sync:readme && npm run sync:docs && npm run build:dist",
     "lint": "biome check src/ tests/ scripts/ default-plugins/",
     "lint:src": "biome check src/ scripts/",
