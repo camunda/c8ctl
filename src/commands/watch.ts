@@ -312,6 +312,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// matching file is discovered even when its native event is missed.
 	let discoveredSelection: string[] = [];
 	let discovering = false;
+	// Set once a failed discovery was routed to the change path, so a
+	// persisting failure is reported once, not on every poll tick.
+	let discoveryFailureReported = false;
 	// Aborts the in-progress discovery walk on shutdown.
 	let discoveryAbort: AbortController | undefined;
 
@@ -385,9 +388,13 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		const alreadyDeployed = (rel: string) => {
 			// Keyed by real path: a native event may name the real file
 			// while the selection reaches it through a symlink alias.
-			const file = join(root, ...rel.split("/"));
-			const deployed = deployedFingerprints.get(identityOf(root, rel));
-			return deployed !== undefined && deployed === descriptorFingerprint(file);
+			// The fingerprint is taken of the real path too, so a file symlink
+			// (whose own lstat differs from its target's) compares equal.
+			const identity = identityOf(root, rel);
+			const deployed = deployedFingerprints.get(identity);
+			return (
+				deployed !== undefined && deployed === descriptorFingerprint(identity)
+			);
 		};
 		const selectedFileChanged = changed.some(
 			(rel) =>
@@ -410,11 +417,8 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		// the same edit (already deployed via a native event) is dropped.
 		deployedFingerprints.clear();
 		for (const rel of next) {
-			const file = join(root, ...rel.split("/"));
-			deployedFingerprints.set(
-				identityOf(root, rel),
-				descriptorFingerprint(file),
-			);
+			const identity = identityOf(root, rel);
+			deployedFingerprints.set(identity, descriptorFingerprint(identity));
 		}
 		const ac = new AbortController();
 		inflightDeploys.add(ac);
@@ -893,9 +897,21 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				})
 					.then((files) => {
 						discoveredSelection = files;
+						discoveryFailureReported = false;
 					})
 					.catch(() => {
-						// Invalid or empty selection: the change path reports it.
+						// Invalid or empty selection (e.g. a new dangling symlink
+						// whose native event was missed): route it once through the
+						// change path, which reports it and stops without --force.
+						if (
+							discoveryAc.signal.aborted ||
+							shuttingDown ||
+							discoveryFailureReported
+						) {
+							return;
+						}
+						discoveryFailureReported = true;
+						scheduleDescriptorModeChange(root, DEBOUNCE_DELAY);
 					})
 					.finally(() => {
 						discovering = false;
@@ -919,11 +935,15 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				}
 				startupSnapshots.set(path, current);
 				for (const file of changed) {
-					if (
-						descriptorMode &&
-						deployedFingerprints.get(identityOf(file, "")) === current.get(file)
-					) {
-						continue;
+					if (descriptorMode) {
+						const identity = identityOf(file, "");
+						const deployed = deployedFingerprints.get(identity);
+						if (
+							deployed !== undefined &&
+							deployed === descriptorFingerprint(identity)
+						) {
+							continue;
+						}
 					}
 					listener(
 						"change",

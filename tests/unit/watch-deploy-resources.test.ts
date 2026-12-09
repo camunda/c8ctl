@@ -314,6 +314,26 @@ describe('Spec: Watch and live updates — "c8ctl watch --project: watches the r
 		assert.strictEqual(mock.deployments.length, baseline + 1);
 	});
 
+	test("an edit to the target of a file selected via a file symlink deploys once, even when reported twice", {
+		skip:
+			process.platform === "win32" &&
+			"symlinks need elevated rights on Windows",
+	}, async () => {
+		const root = createProject(
+			join(tempDir, "file-aliased-once"),
+			{ deployResources: ["alias.bpmn"] },
+			{ "resources/main.bpmn": BPMN("main") },
+		);
+		symlinkSync(join(root, "resources", "main.bpmn"), join(root, "alias.bpmn"));
+		const { w, baseline } = await startWatch(root);
+		writeFileSync(join(root, "resources", "main.bpmn"), BPMN("main-edited"));
+		await waitForDeploymentOf(["alias.bpmn"], baseline, w);
+		// The link's own lstat must not make the target's delayed report
+		// look like new content.
+		await settle(w, root);
+		assert.strictEqual(mock.deployments.length, baseline + 1);
+	});
+
 	test("changes to files outside the selection do not redeploy", async () => {
 		const root = makeProject();
 		const { w, baseline } = await startWatch(root);

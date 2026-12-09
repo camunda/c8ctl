@@ -11,7 +11,13 @@
  */
 
 import assert from "node:assert";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -196,6 +202,43 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 				reported,
 				`First matching file was not discovered:\n${watch.getOutput()}`,
 			);
+		} finally {
+			await watch.cleanup();
+		}
+	});
+
+	test("project mode with deployResources: a new matching dangling symlink is reported and stops watching without --force (missed-event path)", {
+		skip:
+			process.platform === "win32" &&
+			"symlinks need elevated rights on Windows",
+	}, async () => {
+		const dir = join(testDir, "dangling");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			join(dir, "camunda.json"),
+			'{"deployResources":["*.bpmn"]}\n',
+		);
+		writeFileSync(join(dir, "existing.bpmn"), "<bpmn/>");
+		const watch = startWatchProcess({
+			watchDir: dir,
+			dataDir: join(testDir, ".c8ctl-data"),
+			extraArgs: ["--project"],
+			nodeArgs: ["--import", SLOW_WATCH_START],
+		});
+		try {
+			const ready = await pollUntil(
+				async () => watch.getOutput().includes("Watching for changes"),
+				15000,
+				10,
+			);
+			assert.ok(
+				ready,
+				`Watcher never reached readiness:\n${watch.getOutput()}`,
+			);
+			symlinkSync(join(dir, "missing.bpmn"), join(dir, "broken.bpmn"));
+			const code = await watch.waitForExit(15000);
+			assert.notStrictEqual(code, 0, watch.getOutput());
+			assert.match(watch.getOutput(), /Invalid resource selection/);
 		} finally {
 			await watch.cleanup();
 		}
