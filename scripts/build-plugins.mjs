@@ -1,16 +1,17 @@
 /**
- * Bundle the TypeScript default plugins into self-contained ESM modules.
+ * Bundle the default plugins into self-contained ESM modules.
  *
  * Each default plugin declares its own runtime dependencies in its
  * package.json (resolved at dev/build time via npm workspaces). The published
  * CLI must not depend on those packages being installed, so this script
- * esbuild-bundles each plugin's `c8ctl-plugin.ts` entry — inlining its npm
- * dependencies — into `dist/default-plugins/<name>/c8ctl-plugin.js`.
+ * esbuild-bundles each plugin's `c8ctl-plugin.ts` or `c8ctl-plugin.js` entry —
+ * inlining its npm dependencies and the TypeScript modules in
+ * `default-plugins/shared/` — into `dist/default-plugins/<name>/c8ctl-plugin.js`.
+ * `copy-plugins` runs first, so a bundled JS entry replaces its verbatim copy.
  *
  * The prebuilt vendor bundles (bpmn-element-templates.cjs, bpmnlint.cjs) are
  * loaded at runtime via a dynamic, path-computed `require()`, which esbuild
- * leaves external automatically. JS-only plugins with no dependencies (e.g.
- * `cluster`) need no bundling and are copied verbatim by `copy-plugins`.
+ * leaves external automatically.
  */
 
 import { existsSync, readdirSync } from "node:fs";
@@ -21,8 +22,11 @@ import { build } from "esbuild";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const pluginsDir = join(root, "default-plugins");
 
-const tsPlugins = readdirSync(pluginsDir).filter((name) =>
-	existsSync(join(pluginsDir, name, "c8ctl-plugin.ts")),
+const plugins = readdirSync(pluginsDir).flatMap((name) =>
+	["c8ctl-plugin.ts", "c8ctl-plugin.js"]
+		.map((entry) => join(pluginsDir, name, entry))
+		.filter((entry) => existsSync(entry))
+		.map((entry) => ({ name, entry })),
 );
 
 /**
@@ -50,10 +54,10 @@ function srcFromDist(outfile) {
 	};
 }
 
-for (const name of tsPlugins) {
+for (const { name, entry } of plugins) {
 	const outfile = join(root, "dist", "default-plugins", name, "c8ctl-plugin.js");
 	await build({
-		entryPoints: [join(pluginsDir, name, "c8ctl-plugin.ts")],
+		entryPoints: [entry],
 		outfile,
 		bundle: true,
 		format: "esm",

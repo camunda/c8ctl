@@ -39,6 +39,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { isRecord } from "../../src/core/index.ts";
+import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 import {
 	createProject,
 	type MockCluster,
@@ -53,7 +54,7 @@ import {
 } from "../utils/watch-process.ts";
 
 const CLI_ENTRY = join(import.meta.dirname, "..", "..", "src", "index.ts");
-const SAFETY_NET_MS = 15_000;
+const SAFETY_NET_MS = DEFAULT_CLI_TIMEOUT;
 const POLL_MS = 50;
 
 const BPMN = (id: string) =>
