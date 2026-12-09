@@ -75,6 +75,16 @@ const binary = join(installDir, process.platform === 'win32' ? 'c8run.exe' : 'c8
 childProcess.spawn = (command, args, options) => command === binary
   ? spawn(process.execPath, [join(installDir, 'launcher.mjs'), ...args], options)
   : spawn(command, args, options);
+// Fail every cluster.pids write after the first N (the pre-spawn write).
+const renameSync = fs.renameSync;
+let recordWrites = 0;
+fs.renameSync = (from, to, ...args) => {
+  const allowed = process.env.TEST_RECORD_WRITES_ALLOWED;
+  if (allowed && String(to).endsWith('cluster.pids') && ++recordWrites > Number(allowed)) {
+    throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+  }
+  return renameSync(from, to, ...args);
+};
 syncBuiltinESMExports();
 const now = Date.now;
 let elapsed = 0;
@@ -339,6 +349,23 @@ if (process.argv[2] === 'start') {
 		assert.doesNotMatch(
 			readFileSync(join(cacheDir, "cluster.pids"), "utf8"),
 			/"startupFailed":true/,
+		);
+		const stop = await cluster("DOWN", "stop");
+		assert.equal(stop.status, 0, stop.stderr);
+	});
+
+	test("a healthy start whose record cannot be written still succeeds and stays stoppable", async () => {
+		await launcher(0);
+		const start = await c8WithEnv(
+			{ ...clusterEnv("UP"), TEST_RECORD_WRITES_ALLOWED: "1" },
+			"cluster",
+			"start",
+			"8.10.1",
+		);
+		assert.equal(start.status, 0, start.stderr);
+		assert.match(
+			`${start.stdout}${start.stderr}`,
+			/Could not persist the durable cluster PID record/,
 		);
 		const stop = await cluster("DOWN", "stop");
 		assert.equal(stop.status, 0, stop.stderr);

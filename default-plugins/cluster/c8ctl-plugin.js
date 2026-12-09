@@ -1596,7 +1596,11 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
           error instanceof Error ? error.message : String(error)
         }); the cluster is still tracked via its markers and pidfiles.`,
       );
-      writeRunningClusterRecord(config.cacheDir, { version: config.version, port, active: true });
+      try {
+        writeRunningClusterRecord(config.cacheDir, { version: config.version, port, active: true });
+      } catch {
+        logger.warn('The cluster is running but not recorded. Stop it with "c8ctl cluster stop" while the installation is still present.');
+      }
     }
     printSummary(startupOutput, config.version, port);
   } else {
