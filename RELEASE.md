@@ -25,7 +25,7 @@ The `security-gate` job calls camunda/sdk-infra's reusable [`sdk-security-gate.y
 It blocks a release while any of these are open:
 
 - **Code scanning** alerts at `high` or above on the released ref, once CodeQL has analysed the released commit. The gate waits up to 20 minutes for that analysis. CodeQL (default setup) scans pushes to `main` and to `release`, which is a protected branch so that default setup scans it. Each release is judged by the analysis of its own branch.
-- **Dependabot** alerts at `high` or above in runtime dependencies. Development-only alerts are listed in the run summary but do not block.
+- **Dependabot** alerts at `high` or above in runtime dependencies, on the default branch (`main`) only. This check is skipped on `release` because the Dependabot API does not filter alerts by ref. Development-only alerts are listed in the run summary but do not block.
 - **Secret scanning** alerts, any of them.
 
 A failure of the gate itself (Vault unreachable, an API error) also blocks. Re-run the job once the cause is fixed.
