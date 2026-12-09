@@ -1,5 +1,5 @@
 /**
- * Guard for the release security gate (issue #1003).
+ * Guard for the release security gate.
  *
  * `release.yml` must not publish while the released code has open security
  * alerts. The `security-gate` job calls camunda/sdk-infra's reusable
@@ -47,7 +47,7 @@ function needsOf(block: string): string[] {
 		.filter((need) => need.length > 0);
 }
 
-describe("release security gate (#1003)", () => {
+describe("release security gate", () => {
 	const workflow = readFileSync(RELEASE_WORKFLOW, "utf8");
 
 	test("security-gate calls the sdk-infra gate with the Vault secrets", () => {
