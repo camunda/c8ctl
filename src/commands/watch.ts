@@ -37,6 +37,7 @@ import {
 	type DeployPathPlan,
 	DeployResourcesError,
 	deployResourcesStateOf,
+	hasProjectMarker,
 	type Ignore,
 	isIgnored,
 	loadDeployAlwaysRules,
@@ -848,8 +849,34 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// camunda.json is read by a deploy but never submitted as a resource.
 	const isProjectMetadata = (path: string): boolean =>
 		basename(path) === CAMUNDA_PROJECT_FILE;
+	/**
+	 * Whether a project deploy of `root` collects `file`: like deployment,
+	 * hidden files are skipped, and so is anything inside a nested Camunda
+	 * project (a subdirectory with its own project marker). Otherwise a
+	 * listed file the deploy never sends would read as drift on every
+	 * deploy and trigger an endless redeploy.
+	 */
+	const projectCollects = (
+		root: string,
+		file: string,
+		markers: Map<string, boolean>,
+	): boolean => {
+		if (basename(file).startsWith(".")) return false;
+		if (!hasProjectMarker(root, markers)) return true;
+		const parts = relative(root, dirname(file)).split(sep).filter(Boolean);
+		let dir = root;
+		for (const part of parts) {
+			dir = join(dir, part);
+			if (hasProjectMarker(dir, markers)) return false;
+		}
+		return true;
+	};
 	const projectFiles = (root: string): string[] => {
-		const files = [...watchedFilesUnder(root), ...deployAlwaysFilesUnder(root)];
+		const markers = new Map<string, boolean>();
+		const files = [
+			...watchedFilesUnder(root),
+			...deployAlwaysFilesUnder(root),
+		].filter((file) => projectCollects(root, file, markers));
 		const descriptor = join(root, CAMUNDA_PROJECT_FILE);
 		if (existsSync(descriptor)) files.push(descriptor);
 		return files;

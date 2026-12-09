@@ -330,6 +330,28 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 		}
 	};
 
+	test("project mode: a hidden resource file is not counted as drift (no endless redeploy)", async () => {
+		const dir = join(testDir, "hidden");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "camunda.json"), "{}\n");
+		writeFileSync(join(dir, ".draft.bpmn"), "<bpmn-draft/>");
+		const file = join(dir, "main.bpmn");
+		writeFileSync(file, "<bpmn/>");
+		await expectOneDeploy(dir, () => writeFileSync(file, "<bpmn-updated/>"));
+	});
+
+	test("project mode: a nested project is not counted as drift (no endless redeploy)", async () => {
+		const dir = join(testDir, "outer");
+		const nested = join(dir, "sub");
+		mkdirSync(nested, { recursive: true });
+		writeFileSync(join(dir, "camunda.json"), "{}\n");
+		writeFileSync(join(nested, "camunda.json"), "{}\n");
+		writeFileSync(join(nested, "x.bpmn"), "<bpmn-nested/>");
+		const file = join(dir, "main.bpmn");
+		writeFileSync(file, "<bpmn/>");
+		await expectOneDeploy(dir, () => writeFileSync(file, "<bpmn-updated/>"));
+	});
+
 	test("project mode: an ignored alias of a directory does not hide its unignored path from the ledger", {
 		skip:
 			process.platform === "win32"
