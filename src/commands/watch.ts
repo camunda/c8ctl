@@ -38,6 +38,7 @@ import {
 	DeployResourcesError,
 	deployResourcesStateOf,
 	isIgnored,
+	loadDeployAlwaysRules,
 	loadIgnoreRules,
 	mapBounded,
 	readDeployResourcesState,
@@ -314,6 +315,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// as of the last deploy, or of startup. A report of content already
 	// deployed (or present at startup) is a duplicate.
 	const deployedFingerprints = new Map<string, string>();
+	// Descriptor mode: stat+content stamps of the files a FAILED deploy
+	// attempted. A later report of the very same write (a delayed native
+	// event or poll hit) is dropped; saving again (new stat) retries.
+	const failedStamps = new Map<string, string>();
 	// Descriptor mode: files the startup poll found matching the current
 	// patterns that are not (yet) in `selected`, so a newly created
 	// matching file is discovered even when its native event is missed.
@@ -399,7 +404,13 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			// (whose own lstat differs from its target's) compares equal.
 			const identity = identityOf(root, rel);
 			const deployed = deployedFingerprints.get(identity);
-			return deployed !== undefined && deployed === contentHash(identity);
+			if (deployed !== undefined && deployed === contentHash(identity)) {
+				return true;
+			}
+			const failed = failedStamps.get(identity);
+			return (
+				failed !== undefined && failed === watchedFileFingerprint(identity)
+			);
 		};
 		const selectedFileChanged = changed.some(
 			(rel) =>
@@ -434,6 +445,21 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		// separate read), so a save landing between a read here and the
 		// deploy's own read can never be recorded as deployed.
 		deployedFingerprints.clear();
+		// Stamped before the deploy reads, so a save landing during the
+		// attempt never matches and is retried.
+		const attemptStamps = new Map(
+			[...currentIdentities].map((identity) => [
+				identity,
+				watchedFileFingerprint(identity),
+			]),
+		);
+		const recordFailure = () => {
+			failedStamps.clear();
+			for (const [identity, stamp] of attemptStamps) {
+				failedStamps.set(identity, stamp);
+			}
+		};
+		failedStamps.clear();
 		const ac = new AbortController();
 		inflightDeploys.add(ac);
 		try {
@@ -453,10 +479,14 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			});
 			// A failure rendered and continued (--force, INVALID_ARGUMENT)
 			// deployed nothing: the same content must deploy on the next report.
-			if (!ok) deployedFingerprints.clear();
+			if (!ok) {
+				deployedFingerprints.clear();
+				recordFailure();
+			}
 		} catch (error) {
 			deployedFingerprints.clear();
 			if (ac.signal.aborted) return;
+			recordFailure();
 			// A selected file that cannot be read is a selection error, not a
 			// deployment error: nothing was sent, and it stops watching unless
 			// --force is set (same as invalid configuration).
@@ -606,6 +636,16 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			// Not deployed, or deployed content other than the recorded one
 			// (a save landed in between): the next report must deploy.
 			if (!ok || drifted) ledger.forget(target);
+			// An edit reported while the deploy was pending (e.g. restoring
+			// the claimed content) was dropped as a duplicate of the claim,
+			// so re-check what is on disk now against what was submitted.
+			if (ok && drifted && !shuttingDown) {
+				const timer = setTimeout(() => {
+					retryTimers.delete(timer);
+					void reconcileAfterRecovery(target);
+				}, DEBOUNCE_DELAY);
+				retryTimers.add(timer);
+			}
 		}
 	};
 
@@ -722,9 +762,46 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// deploys nothing, while a change made before the watch was armed is
 	// still seen by the rescan right after arming (see below).
 	const ledger = new DeployLedger();
+	/** Stat+content stamps of the files of a failed attempt, per key. */
+	const failedLedgerStamps = new Map<string, string>();
+	const stampOf = (files: readonly string[]): string =>
+		[...new Set(files)]
+			.sort()
+			.map((file) => `${file}\0${watchedFileFingerprint(file)}`)
+			.join("\n");
+	/** Aborted on shutdown: stops in-progress startup snapshots. */
+	const snapshotAbort = new AbortController();
+	/**
+	 * Files outside the extension list that a project deploy still sends
+	 * because a `.c8ignore` negation (`!pattern`) marks them deploy-always
+	 * (only on clusters that accept extra resources).
+	 */
+	const deployAlwaysFilesUnder = (root: string): string[] => {
+		if (!serverSupportsExtensions) return [];
+		const always = loadDeployAlwaysRules(ignoreBaseDir);
+		if (!always) return [];
+		let entries: string[];
+		try {
+			entries = listTreePruned(root);
+		} catch {
+			return [];
+		}
+		return entries.filter((file) => {
+			const name = basename(file);
+			if (name.startsWith(".") || name === CAMUNDA_PROJECT_FILE) return false;
+			if (effectiveExtensions.includes(extname(file))) return false;
+			if (ig && isIgnored(ig, file, ignoreBaseDir)) return false;
+			if (!isIgnored(always, file, ignoreBaseDir)) return false;
+			try {
+				return statSync(file).isFile();
+			} catch {
+				return false;
+			}
+		});
+	};
 	/** The files a project deploy would send, as ledger input. */
 	const projectFiles = (root: string): string[] => {
-		const files = watchedFilesUnder(root);
+		const files = [...watchedFilesUnder(root), ...deployAlwaysFilesUnder(root)];
 		const descriptor = join(root, CAMUNDA_PROJECT_FILE);
 		if (existsSync(descriptor)) files.push(descriptor);
 		return files;
@@ -778,10 +855,12 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		path: string,
 	): Promise<Map<string, string>> {
 		const files = watchedSnapshotFiles(path);
+		const signal = snapshotAbort.signal;
 		const prints = await mapBounded(
 			files,
 			SNAPSHOT_CONCURRENCY,
-			watchedFileFingerprintAsync,
+			(file) => watchedFileFingerprintAsync(file, signal),
+			signal,
 		);
 		return new Map(files.map((file, index) => [file, prints[index] ?? ""]));
 	}
@@ -868,6 +947,11 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				// deploys nothing.
 				const ledgerFiles =
 					projectMode && projectRoot ? projectFiles(projectRoot) : [fullPath];
+				// The same write as a failed attempt (a delayed duplicate
+				// report) is not retried; saving again (new stat) is.
+				const stamp = stampOf(ledgerFiles);
+				if (failedLedgerStamps.get(debounceKey) === stamp) return;
+				failedLedgerStamps.delete(debounceKey);
 				const claimed = ledger.claim(debounceKey, ledgerFiles);
 				if (!claimed) return;
 
@@ -916,6 +1000,21 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					// Content that differs from the claim (a save landed between
 					// the claim and the deploy's read) is not what was recorded.
 					if (!deployed || drifted) ledger.forget(debounceKey);
+					if (!deployed && !ac.signal.aborted) {
+						failedLedgerStamps.set(debounceKey, stamp);
+					}
+					// An edit reported while the deploy was pending (e.g.
+					// restoring the claimed content) was dropped as a duplicate
+					// of the claim: re-check the files on disk now, unless a
+					// newer report is already scheduled.
+					if (
+						deployed &&
+						drifted &&
+						!shuttingDown &&
+						!debounceTimers.has(debounceKey)
+					) {
+						debounceTimers.set(debounceKey, setTimeout(fire, DEBOUNCE_DELAY));
+					}
 				}
 			};
 			debounceTimers.set(debounceKey, setTimeout(fire, DEBOUNCE_DELAY));
@@ -1091,6 +1190,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			retryTimers.clear();
 			if (descriptorPoll) clearInterval(descriptorPoll);
 			for (const reconciler of startupReconcilers) reconciler.stop();
+			snapshotAbort.abort();
 			discoveryAbort?.abort();
 			discoveryAbort = undefined;
 			for (const timer of debounceTimers.values()) clearTimeout(timer);
@@ -1193,8 +1293,11 @@ function watchedFileFingerprint(path: string): string {
 }
 
 /** Async `watchedFileFingerprint` (content read off the sync path). */
-async function watchedFileFingerprintAsync(path: string): Promise<string> {
-	return `${descriptorFingerprint(path)}|${await contentHashAsync(path)}`;
+async function watchedFileFingerprintAsync(
+	path: string,
+	signal?: AbortSignal,
+): Promise<string> {
+	return `${descriptorFingerprint(path)}|${await contentHashAsync(path, signal)}`;
 }
 
 /** Files read and hashed at once by the startup poll. */

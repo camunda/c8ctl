@@ -260,6 +260,34 @@ describe("async startup scan", () => {
 		assert.ok(peak <= 3, `peak ${peak}`);
 	});
 
+	test("mapBounded starts no further item once its signal is aborted", async () => {
+		mock.timers.reset();
+		const ac = new AbortController();
+		const started: number[] = [];
+		await mapBounded(
+			[1, 2, 3, 4, 5, 6],
+			2,
+			async (n) => {
+				started.push(n);
+				if (n === 2) ac.abort();
+				await new Promise((r) => setImmediate(r));
+				return n;
+			},
+			ac.signal,
+		);
+		assert.deepStrictEqual(started, [1, 2]);
+	});
+
+	test("contentHashAsync stops reading when its signal is aborted", async () => {
+		mock.timers.reset();
+		const ac = new AbortController();
+		ac.abort();
+		assert.notStrictEqual(
+			await contentHashAsync(file, ac.signal),
+			contentHash(file),
+		);
+	});
+
 	test("a tick never starts while an async scan is still running", async () => {
 		let scans = 0;
 		let release: (() => void) | undefined;

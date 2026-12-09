@@ -26,10 +26,13 @@ export function contentHash(path: string): string {
 }
 
 /** Async `contentHash`: reads off the main thread's synchronous path. */
-export async function contentHashAsync(path: string): Promise<string> {
+export async function contentHashAsync(
+	path: string,
+	signal?: AbortSignal,
+): Promise<string> {
 	try {
 		return createHash("sha256")
-			.update(await readFile(path))
+			.update(await readFile(path, { signal }))
 			.digest("hex");
 	} catch (error) {
 		const code =
@@ -40,17 +43,20 @@ export async function contentHashAsync(path: string): Promise<string> {
 
 /**
  * Map `items` through `fn` with at most `limit` calls in flight, keeping
- * the input order.
+ * the input order. Once `signal` is aborted no further item is started
+ * (items already in flight finish or observe the signal themselves).
  */
 export async function mapBounded<T, R>(
 	items: readonly T[],
 	limit: number,
 	fn: (item: T) => Promise<R>,
+	signal?: AbortSignal,
 ): Promise<R[]> {
 	const out = new Array<R>(items.length);
 	const queue = items.entries();
 	const worker = async (): Promise<void> => {
 		for (const [index, item] of queue) {
+			if (signal?.aborted) return;
 			out[index] = await fn(item);
 		}
 	};
