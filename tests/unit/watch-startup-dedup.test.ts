@@ -230,6 +230,29 @@ describe("submitted-content check", () => {
 		assert.strictEqual(submittedDiffers(claimed, submitted), true);
 	});
 
+	test("a claimed file missing from the submission is a difference", () => {
+		// b.bpmn removed before collection (only a.bpmn sent), then restored.
+		const claimed = new Map([
+			["/p/a.bpmn", "ha"],
+			["/p/b.bpmn", "hb"],
+		]);
+		const submitted = new Map([["/p/a.bpmn", "ha"]]);
+		assert.strictEqual(submittedDiffers(claimed, submitted), true);
+	});
+
+	test("claimed metadata (camunda.json) need not be submitted", () => {
+		const claimed = new Map([
+			["/p/a.bpmn", "ha"],
+			["/p/camunda.json", "hc"],
+		]);
+		const submitted = new Map([["/p/a.bpmn", "ha"]]);
+		const isMeta = (p: string) => p.endsWith("/camunda.json");
+		assert.strictEqual(
+			submittedDiffers(claimed, submitted, (p) => p, isMeta),
+			false,
+		);
+	});
+
 	test("paths are compared after normalization (e.g. real path)", () => {
 		const claimed = new Map([["/link/a.bpmn", "h"]]);
 		const submitted = new Map([["/real/a.bpmn", "h"]]);

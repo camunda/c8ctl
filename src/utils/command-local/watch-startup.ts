@@ -69,19 +69,32 @@ export async function mapBounded<T, R>(
 /**
  * Whether the content a deploy actually submitted (path → SHA-256 of the
  * exact buffers sent) differs from the content that was claimed before
- * it. Paths are compared after `normalize` (e.g. real path). A difference
- * means the recorded fingerprint does not describe what was deployed.
+ * it. Paths are compared after `normalize` (e.g. real path). Both
+ * directions count: a submitted file outside the claim, and a claimed file
+ * that was not submitted (e.g. removed before collection, then restored).
+ * Claimed files for which `isMetadata` holds (e.g. camunda.json, read but
+ * never submitted as a resource) are not expected in the submission.
+ * A difference means the recorded fingerprint does not describe what was
+ * deployed.
  */
 export function submittedDiffers(
 	claimed: ReadonlyMap<string, string>,
 	submitted: ReadonlyMap<string, string>,
 	normalize: (path: string) => string = (path) => path,
+	isMetadata: (path: string) => boolean = () => false,
 ): boolean {
 	const byKey = new Map<string, string>();
 	for (const [path, hash] of claimed) byKey.set(normalize(path), hash);
+	const seen = new Set<string>();
 	for (const [path, hash] of submitted) {
-		const expected = byKey.get(normalize(path));
+		const key = normalize(path);
+		const expected = byKey.get(key);
 		if (expected === undefined || expected !== hash) return true;
+		seen.add(key);
+	}
+	for (const [path] of claimed) {
+		if (isMetadata(path)) continue;
+		if (!seen.has(normalize(path))) return true;
 	}
 	return false;
 }

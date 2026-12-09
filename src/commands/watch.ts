@@ -623,7 +623,12 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				extensionList: effectiveExtensions,
 				...extra,
 				onSubmitted: (submitted) => {
-					drifted = submittedDiffers(claimed, submitted, realIdentity);
+					drifted = submittedDiffers(
+						claimed,
+						submitted,
+						realIdentity,
+						isProjectMetadata,
+					);
 				},
 			});
 		} catch (error) {
@@ -662,12 +667,25 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		logger.info(
 			`\n🔄 Redeploying ${target} to catch changes missed while not watching`,
 		);
+		// Listing files can fail (e.g. .c8ignore became unreadable or a
+		// directory): report it like a failed deploy instead of letting the
+		// rejection end the watch.
+		let files: string[];
+		try {
+			files = projectMode ? projectFiles(target) : watchedFilesUnder(target);
+		} catch (error) {
+			logger.error(
+				`Failed to list files under ${target}`,
+				normalizeToError(error, "Listing files failed"),
+			);
+			return;
+		}
 		if (projectMode) {
-			const claimed = ledger.record(target, projectFiles(target));
+			const claimed = ledger.record(target, files);
 			await deployForRecovery(target, {}, claimed);
 			return;
 		}
-		for (const file of watchedFilesUnder(target)) {
+		for (const file of files) {
 			if (shuttingDown) return;
 			const claimed = ledger.record(file, [file]);
 			await deployForRecovery(
@@ -827,6 +845,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		});
 	};
 	/** The files a project deploy would send, as ledger input. */
+	// camunda.json is read by a deploy but never submitted as a resource.
+	const isProjectMetadata = (path: string): boolean =>
+		basename(path) === CAMUNDA_PROJECT_FILE;
 	const projectFiles = (root: string): string[] => {
 		const files = [...watchedFilesUnder(root), ...deployAlwaysFilesUnder(root)];
 		const descriptor = join(root, CAMUNDA_PROJECT_FILE);
@@ -972,8 +993,19 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				// Deduplicate by content: a delayed native event, or a poll
 				// hit, for content already deployed (or present at startup)
 				// deploys nothing.
-				const ledgerFiles =
-					projectMode && projectRoot ? projectFiles(projectRoot) : [fullPath];
+				// Listing files can fail (e.g. .c8ignore became unreadable or
+				// a directory): log it and keep watching, as for a failed deploy.
+				let ledgerFiles: string[];
+				try {
+					ledgerFiles =
+						projectMode && projectRoot ? projectFiles(projectRoot) : [fullPath];
+				} catch (error) {
+					logger.error(
+						`Failed to list files for ${projectMode ? "project" : basename(file)}`,
+						normalizeToError(error, "Listing files failed"),
+					);
+					return;
+				}
 				// The same write as a failed attempt (a delayed duplicate
 				// report) is not retried; saving again (new stat) is.
 				const stamp = stampOf(ledgerFiles);
@@ -1004,7 +1036,12 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 						loadDeployAlways: serverSupportsExtensions,
 						extensionList: effectiveExtensions,
 						onSubmitted: (submitted) => {
-							drifted = submittedDiffers(claimed, submitted, realIdentity);
+							drifted = submittedDiffers(
+								claimed,
+								submitted,
+								realIdentity,
+								isProjectMetadata,
+							);
 						},
 					});
 				} catch (error) {
