@@ -1,7 +1,7 @@
 {
   "name": "@camunda8/cli",
   "version": "0.0.0-semantically-released",
-  "description": "Camunda 8 CLI - minimal-dependency CLI for Camunda 8 operations",
+  "description": "The official Camunda 8 CLI: run a local cluster, deploy and operate processes, and connect Camunda to your AI coding agent",
   "type": "module",
   "engines": {
     "node": "^22.20.0 || >=24.5.0"
