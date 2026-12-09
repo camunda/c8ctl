@@ -429,6 +429,32 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		assert.strictEqual(mock.deployments.length, baseline);
 	});
 
+	for (const [forceLabel, forceArgs] of [
+		["without --force", []],
+		["with --force", ["--force"]],
+	] as const) {
+		test(`deployResources added to a default-scan project ${forceLabel} reports the restart requirement instead of redeploying endlessly`, async () => {
+			const root = createProject(
+				join(tempDir, "default-project"),
+				{},
+				{ "a.bpmn": BPMN("a"), "b.bpmn": BPMN("b") },
+			);
+			const { w } = await startWatch(root, [...forceArgs], { settled: false });
+			const baseline = mock.deployments.length;
+			writeDescriptor(root, descriptor(["a.bpmn"]));
+			writeFileSync(join(root, "a.bpmn"), BPMN("a2"));
+			const code = await w.waitForExit(SAFETY_NET_MS);
+			// `null` would mean the watcher had to be killed: it must exit on its own.
+			const output = w.getOutput();
+			assert.strictEqual(code, 1, output);
+			assert.match(
+				output,
+				/"deployResources" was added to camunda\.json\. Restart `c8 watch --project`/,
+			);
+			assert.strictEqual(mock.deployments.length, baseline, output);
+		});
+	}
+
 	test("an empty-selection edit without --force surfaces the error and stops watching", async () => {
 		const root = makeProject();
 		const { w, baseline } = await startWatch(root);

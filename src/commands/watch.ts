@@ -625,6 +625,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			});
 		}
 		if (shuttingDown) return;
+		if (target === projectRoot && restartIfDeployResourcesAdded()) return;
 		let ok = false;
 		let drifted = false;
 		recentlyDeployed.set(target, Date.now());
@@ -864,6 +865,30 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			}
 		});
 	};
+	/**
+	 * Default-scan project mode: whether `deployResources` was added to
+	 * camunda.json since startup. The watcher's claim covers the default
+	 * scan while the deploy would submit only the pinned selection, so
+	 * every deploy would read as drift and redeploy endlessly. Like the
+	 * reverse transition, this needs a restart. An unreadable descriptor
+	 * (e.g. mid-save) is left to the deploy to report.
+	 */
+	const restartIfDeployResourcesAdded = (): boolean => {
+		if (descriptorMode || !projectRoot) return false;
+		let added: boolean;
+		try {
+			added = readDeployResourcesState(projectRoot).kind === "patterns";
+		} catch {
+			return false;
+		}
+		if (!added) return false;
+		const message =
+			'"deployResources" was added to camunda.json. ' +
+			"Restart `c8 watch --project` to watch the selected resources.";
+		logger.error("Invalid resource selection", new Error(message));
+		failWatch?.(new SilentError(message));
+		return true;
+	};
 	/** The files a project deploy would send, as ledger input. */
 	// camunda.json is read by a deploy but never submitted as a resource.
 	const isProjectMetadata = (path: string): boolean =>
@@ -1050,6 +1075,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				// deploys nothing.
 				// Listing files can fail (e.g. .c8ignore became unreadable or
 				// a directory): log it and keep watching, as for a failed deploy.
+				if (projectMode && restartIfDeployResourcesAdded()) return;
 				let ledgerFiles: string[];
 				try {
 					ledgerFiles =
