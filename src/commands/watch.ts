@@ -37,6 +37,7 @@ import {
 	type DeployPathPlan,
 	DeployResourcesError,
 	deployResourcesStateOf,
+	type Ignore,
 	isIgnored,
 	loadDeployAlwaysRules,
 	loadIgnoreRules,
@@ -684,22 +685,24 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	 * Every entry under `dir`, without descending into directories that
 	 * match a .c8ignore rule (e.g. node_modules/), so the walk stays cheap.
 	 */
-	const listTreePruned = (dir: string): string[] => {
+	const listTreePruned = (dir: string, rules: Ignore | null): string[] => {
 		const out: string[] = [];
-		const stack = [dir];
-		// Directory links are followed, as deployment follows them; the
-		// real paths already walked stop a link cycle.
-		const visited = new Set<string>();
-		for (
-			let current = stack.pop();
-			current !== undefined;
-			current = stack.pop()
-		) {
+		// Directory links are followed, as deployment follows them. Each
+		// entry carries the real paths of its own ancestors, so only a link
+		// back into its own chain (a cycle) is skipped: two aliases of one
+		// directory are both walked, keeping path-based ignore rules exact.
+		const stack: { path: string; ancestors: ReadonlySet<string> }[] = [
+			{ path: dir, ancestors: new Set() },
+		];
+		for (let entry = stack.pop(); entry !== undefined; entry = stack.pop()) {
+			const current = entry.path;
 			let dirents: Dirent[];
+			let chain: Set<string>;
 			try {
 				const real = realpathSync(current);
-				if (visited.has(real)) continue;
-				visited.add(real);
+				if (entry.ancestors.has(real)) continue;
+				chain = new Set(entry.ancestors);
+				chain.add(real);
 				dirents = readdirSync(current, { withFileTypes: true });
 			} catch (error) {
 				if (current === dir) throw error;
@@ -716,8 +719,8 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					}
 				}
 				if (isDir) {
-					if (ig && isIgnored(ig, `${full}/`, ignoreBaseDir)) continue;
-					stack.push(full);
+					if (rules && isIgnored(rules, `${full}/`, ignoreBaseDir)) continue;
+					stack.push({ path: full, ancestors: chain });
 				} else {
 					out.push(full);
 				}
@@ -726,12 +729,21 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		return out;
 	};
 
+	/**
+	 * The .c8ignore rules as deployment will apply them now: deployment
+	 * reloads them on every attempt, so the files a deploy is claimed to
+	 * send must be listed with the current rules, not the startup ones.
+	 */
+	const currentIgnoreRules = (): Ignore | null =>
+		descriptorMode ? null : loadIgnoreRules(ignoreBaseDir);
+
 	/** The files a change event under `target` would deploy, sorted. */
 	const watchedFilesUnder = (target: string): string[] => {
+		const rules = currentIgnoreRules();
 		let entries: string[];
 		try {
 			entries = statSync(target).isDirectory()
-				? listTreePruned(target)
+				? listTreePruned(target, rules)
 				: [target];
 		} catch (error) {
 			logger.error(
@@ -744,7 +756,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			.filter((file) => {
 				if (!effectiveExtensions.includes(extname(file))) return false;
 				if (basename(file) === CAMUNDA_PROJECT_FILE) return false;
-				if (ig && isIgnored(ig, file, ignoreBaseDir)) return false;
+				if (rules && isIgnored(rules, file, ignoreBaseDir)) return false;
 				try {
 					return statSync(file).isFile();
 				} catch {
@@ -794,9 +806,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		if (!serverSupportsExtensions) return [];
 		const always = loadDeployAlwaysRules(ignoreBaseDir);
 		if (!always) return [];
+		const rules = currentIgnoreRules();
 		let entries: string[];
 		try {
-			entries = listTreePruned(root);
+			entries = listTreePruned(root, rules);
 		} catch {
 			return [];
 		}
@@ -804,7 +817,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			const name = basename(file);
 			if (name.startsWith(".") || name === CAMUNDA_PROJECT_FILE) return false;
 			if (effectiveExtensions.includes(extname(file))) return false;
-			if (ig && isIgnored(ig, file, ignoreBaseDir)) return false;
+			if (rules && isIgnored(rules, file, ignoreBaseDir)) return false;
 			if (!isIgnored(always, file, ignoreBaseDir)) return false;
 			try {
 				return statSync(file).isFile();

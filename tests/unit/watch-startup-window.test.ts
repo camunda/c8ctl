@@ -293,6 +293,74 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 		}
 	});
 
+	const expectOneDeploy = async (
+		dir: string,
+		edit: () => void,
+	): Promise<void> => {
+		const cluster = await startMockCluster({ gatewayVersion: "8.8.0" });
+		const watch = startWatchProcess({
+			watchDir: dir,
+			dataDir: join(testDir, ".c8ctl-data"),
+			extraArgs: ["--project"],
+			env: { CAMUNDA_BASE_URL: cluster.baseUrl },
+		});
+		const count = () => cluster.deployments.length;
+		try {
+			const ready = await pollUntil(
+				async () => watch.getOutput().includes("Watching for changes"),
+				15000,
+				10,
+			);
+			assert.ok(
+				ready,
+				`Watcher never reached readiness:\n${watch.getOutput()}`,
+			);
+			edit();
+			const reported = await pollUntil(async () => count() >= 1, 15000, 50);
+			assert.ok(reported, `Change was not reported:\n${watch.getOutput()}`);
+			const repeated = await pollUntil(async () => count() > 1, 4000, 100);
+			assert.strictEqual(
+				repeated,
+				false,
+				`An unchanged project kept redeploying:\n${watch.getOutput()}`,
+			);
+		} finally {
+			await watch.cleanup();
+			await cluster.close();
+		}
+	};
+
+	test("project mode: an ignored alias of a directory does not hide its unignored path from the ledger", {
+		skip:
+			process.platform === "win32"
+				? "symlinks need elevated rights on Windows"
+				: false,
+	}, async () => {
+		const dir = join(testDir, "alias");
+		mkdirSync(join(dir, "resources"), { recursive: true });
+		writeFileSync(join(dir, "resources", "main.bpmn"), "<bpmn-main/>");
+		symlinkSync(join(dir, "resources"), join(dir, "z-alias"), "dir");
+		writeFileSync(join(dir, ".c8ignore"), "z-alias/main.bpmn\n");
+		writeFileSync(join(dir, "camunda.json"), "{}\n");
+		const file = join(dir, "startup.bpmn");
+		writeFileSync(file, "<bpmn/>");
+		await expectOneDeploy(dir, () => writeFileSync(file, "<bpmn-updated/>"));
+	});
+
+	test("project mode: a .c8ignore rule removed after startup is honoured by the ledger", async () => {
+		const dir = join(testDir, "unignored");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "extra.bpmn"), "<bpmn-extra/>");
+		writeFileSync(join(dir, ".c8ignore"), "extra.bpmn\n");
+		writeFileSync(join(dir, "camunda.json"), "{}\n");
+		const file = join(dir, "startup.bpmn");
+		writeFileSync(file, "<bpmn/>");
+		await expectOneDeploy(dir, () => {
+			writeFileSync(join(dir, ".c8ignore"), "\n");
+			writeFileSync(file, "<bpmn-updated/>");
+		});
+	});
+
 	test("project mode with deployResources: one edit reported by both the native watch and the poll deploys once", async () => {
 		const dir = join(testDir, "dedup");
 		mkdirSync(dir, { recursive: true });
