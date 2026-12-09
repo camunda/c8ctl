@@ -14,15 +14,63 @@
  */
 
 import { type ChildProcessByStdio, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, watch, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Readable } from "node:stream";
 import { makeTestEnv } from "./mocks.ts";
+import { pollUntil } from "./polling.ts";
 
 const PROJECT_ROOT = resolve(import.meta.dirname, "..", "..");
 const CLI = join(PROJECT_ROOT, "src", "index.ts");
 
 /** Default upper bound for waiting on process exit after a signal. */
 export const DEFAULT_EXIT_TIMEOUT_MS = 5_000;
+
+/** The watch tests' own safety net for one file event to be processed. */
+const FILE_EVENT_SAFETY_NET_MS = 15_000;
+
+/**
+ * Prove the OS delivers recursive directory events before any watch test
+ * runs. The watch tests' readiness signals pass through the stat poll on
+ * camunda.json, which works without file-system events. When the OS
+ * stops delivering them in time (seen with a saturated macOS `fseventsd`,
+ * which delayed every event by about a minute), each test would instead
+ * time out with an empty deployment list and look like a product defect.
+ * This fails once with the actual cause.
+ */
+async function assertFileEventsDelivered(): Promise<void> {
+	const dir = mkdtempSync(join(tmpdir(), "c8ctl-watch-probe-"));
+	mkdirSync(join(dir, "sub"));
+	let delivered = false;
+	const watcher = watch(dir, { recursive: true }, (_event, filename) => {
+		if (filename?.endsWith("probe.txt")) delivered = true;
+	});
+	try {
+		// Rewrite on every attempt: FSEvents may not report a change made
+		// right after the watch is armed.
+		let attempt = 0;
+		const ok = await pollUntil(
+			async () => {
+				if (delivered) return true;
+				writeFileSync(join(dir, "sub", "probe.txt"), String(attempt++));
+				return false;
+			},
+			FILE_EVENT_SAFETY_NET_MS,
+			100,
+		);
+		if (!ok) {
+			throw new Error(
+				`The OS delivered no file-system event for ${dir} within ${FILE_EVENT_SAFETY_NET_MS} ms, so every watch test would time out. This is the test machine, not c8ctl: on macOS, check whether fseventsd is saturated (high CPU) and restart it (sudo killall fseventsd).`,
+			);
+		}
+	} finally {
+		watcher.close();
+		rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+	}
+}
+
+await assertFileEventsDelivered();
 
 export interface StartWatchOptions {
 	/** Directory the watcher should observe. */
