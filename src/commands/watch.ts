@@ -383,8 +383,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		// A report of content already deployed (e.g. a delayed native event
 		// after a poll-triggered deploy, or the reverse) is not a change.
 		const alreadyDeployed = (rel: string) => {
+			// Keyed by real path: a native event may name the real file
+			// while the selection reaches it through a symlink alias.
 			const file = join(root, ...rel.split("/"));
-			const deployed = deployedFingerprints.get(file);
+			const deployed = deployedFingerprints.get(identityOf(root, rel));
 			return deployed !== undefined && deployed === descriptorFingerprint(file);
 		};
 		const selectedFileChanged = changed.some(
@@ -409,7 +411,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		deployedFingerprints.clear();
 		for (const rel of next) {
 			const file = join(root, ...rel.split("/"));
-			deployedFingerprints.set(file, descriptorFingerprint(file));
+			deployedFingerprints.set(
+				identityOf(root, rel),
+				descriptorFingerprint(file),
+			);
 		}
 		const ac = new AbortController();
 		inflightDeploys.add(ac);
@@ -916,7 +921,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				for (const file of changed) {
 					if (
 						descriptorMode &&
-						deployedFingerprints.get(file) === current.get(file)
+						deployedFingerprints.get(identityOf(file, "")) === current.get(file)
 					) {
 						continue;
 					}

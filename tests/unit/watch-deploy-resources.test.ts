@@ -294,6 +294,26 @@ describe('Spec: Watch and live updates — "c8ctl watch --project: watches the r
 		await waitForDeploymentOf(["main.bpmn"], baseline, w);
 	});
 
+	test("an edit through the real path of a file selected via a symlink alias deploys once, even when reported twice", {
+		skip:
+			process.platform === "win32" &&
+			"symlinks need elevated rights on Windows",
+	}, async () => {
+		const root = createProject(
+			join(tempDir, "aliased-once"),
+			{ deployResources: ["alias/*.bpmn"] },
+			{ "resources/main.bpmn": BPMN("main") },
+		);
+		symlinkSync(join(root, "resources"), join(root, "alias"));
+		const { w, baseline } = await startWatch(root);
+		writeFileSync(join(root, "resources", "main.bpmn"), BPMN("main-edited"));
+		await waitForDeploymentOf(["main.bpmn"], baseline, w);
+		// Any delayed report of the same content (native event or startup
+		// poll) must match the alias-keyed fingerprint and be dropped.
+		await settle(w, root);
+		assert.strictEqual(mock.deployments.length, baseline + 1);
+	});
+
 	test("changes to files outside the selection do not redeploy", async () => {
 		const root = makeProject();
 		const { w, baseline } = await startWatch(root);
