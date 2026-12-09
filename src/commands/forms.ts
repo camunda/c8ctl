@@ -4,7 +4,6 @@
  * service.
  */
 
-import type { FormResult } from "@camunda8/orchestration-cluster-api";
 import { C8ctlError, isC8ctlError } from "../core/index.ts";
 import {
 	type CommandContext,
@@ -13,6 +12,7 @@ import {
 	defineCommand,
 } from "../framework/index.ts";
 import {
+	type FormResult,
 	getProcessDefinitionForm,
 	getProcessDefinitionFormRequest,
 	getUserTaskForm,

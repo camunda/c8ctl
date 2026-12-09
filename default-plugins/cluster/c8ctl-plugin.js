@@ -11,7 +11,6 @@
 import { spawn, execFileSync } from 'node:child_process';
 import {
   closeSync,
-  createWriteStream,
   existsSync,
   fstatSync,
   mkdirSync,
@@ -21,18 +20,35 @@ import {
   rmSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
   readSync,
   realpathSync,
   statSync,
 } from 'node:fs';
-import { once } from 'node:events';
 import { chmod } from 'node:fs/promises';
 import { homedir, platform as osPlatform, arch as osArch, constants as osConstants } from 'node:os';
 import { join, dirname, basename, isAbsolute, relative, resolve } from 'node:path';
-import { finished } from 'node:stream/promises';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
+import {
+  DEFAULT_DOWNLOAD_RETRY_DELAY_MS,
+  DEFAULT_DOWNLOAD_STALL_TIMEOUT_MS,
+  describeDownloadFailure,
+  downloadWithRetry as sharedDownloadWithRetry,
+  errorChain,
+  formatErrorWithCause,
+  isRetryableDownloadError,
+  quoteForHint,
+  redactUrl,
+} from '../shared/download.ts';
+import { formatBytes } from '../shared/format.ts';
+import { startActivity } from '../shared/setup-progress.ts';
+
+export {
+  describeDownloadFailure,
+  errorChain,
+  formatErrorWithCause,
+  quoteForHint,
+};
 
 // ---------------------------------------------------------------------------
 // Version aliases – dynamic discovery with package.json fallback
@@ -716,672 +732,23 @@ function getDownloadUrl(version) {
   return `${DOWNLOAD_BASE_URL}${version}/${getArchiveName(version)}`;
 }
 
-// A c8run archive is several hundred MB, so a single dropped connection (a
-// proxy or load balancer closing the socket, a Wi-Fi hiccup) must not fail
-// the whole `cluster start`. downloadWithRetry() makes one initial attempt
-// plus up to DOWNLOAD_MAX_RETRIES retries, resuming with an HTTP Range request
-// where the server allows it, and aborts an attempt that receives no data for
-// DOWNLOAD_STALL_TIMEOUT_MS (undici's own body timeout is 300s).
-const DOWNLOAD_MAX_RETRIES = 3;
-const DOWNLOAD_RETRY_BASE_DELAY_MS = 2_000;
-const DOWNLOAD_STALL_TIMEOUT_MS = 60_000;
-const MB = 1024 * 1024;
-const PROGRESS_STEP_PERCENT = 5;
-const PROGRESS_INTERVAL_MS = 5_000;
+const DOWNLOAD_RETRY_BASE_DELAY_MS = DEFAULT_DOWNLOAD_RETRY_DELAY_MS;
+const DOWNLOAD_STALL_TIMEOUT_MS = DEFAULT_DOWNLOAD_STALL_TIMEOUT_MS;
 
-// TLS certificate errors, which a retry cannot fix (Node's X509 verification
-// codes, see https://nodejs.org/api/tls.html#x509-certificate-error-codes,
-// except OUT_OF_MEM). File-system failures are tagged by fileSystemError().
-const TLS_ERROR_CODES = new Set([
-  'UNABLE_TO_GET_ISSUER_CERT',
-  'UNABLE_TO_GET_CRL',
-  'UNABLE_TO_DECRYPT_CERT_SIGNATURE',
-  'UNABLE_TO_DECRYPT_CRL_SIGNATURE',
-  'UNABLE_TO_DECODE_ISSUER_PUBLIC_KEY',
-  'CERT_SIGNATURE_FAILURE',
-  'CRL_SIGNATURE_FAILURE',
-  'CERT_NOT_YET_VALID',
-  'CERT_HAS_EXPIRED',
-  'CRL_NOT_YET_VALID',
-  'CRL_HAS_EXPIRED',
-  'ERROR_IN_CERT_NOT_BEFORE_FIELD',
-  'ERROR_IN_CERT_NOT_AFTER_FIELD',
-  'ERROR_IN_CRL_LAST_UPDATE_FIELD',
-  'ERROR_IN_CRL_NEXT_UPDATE_FIELD',
-  'DEPTH_ZERO_SELF_SIGNED_CERT',
-  'SELF_SIGNED_CERT_IN_CHAIN',
-  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
-  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
-  'CERT_CHAIN_TOO_LONG',
-  'CERT_REVOKED',
-  'INVALID_CA',
-  'PATH_LENGTH_EXCEEDED',
-  'INVALID_PURPOSE',
-  'CERT_UNTRUSTED',
-  'CERT_REJECTED',
-  'HOSTNAME_MISMATCH',
-  'ERR_TLS_CERT_ALTNAME_INVALID',
-]);
-
-/**
- * Read a millisecond override from the environment. These are internal knobs
- * (like C8CTL_STOP_WAIT_TIMEOUT_MS) so tests can keep backoff and stall
- * detection fast; unset, empty or invalid values fall back to the default.
- */
 function msFromEnv(name, fallback, { allowZero = true } = {}) {
   const raw = process.env[name];
-  if (raw === undefined || raw.trim() === '') return fallback;
+  if (raw === undefined || raw.trim() === "") return fallback;
   const value = Number(raw);
   if (!Number.isFinite(value) || value < 0 || (!allowZero && value === 0)) return fallback;
   return value;
 }
 
-function formatMB(bytes) {
-  return `${Math.floor(bytes / MB)} MB`;
-}
-
-/** Like formatMB, but shows KB below 1 MB so small amounts don't read as "0 MB". */
-function formatSize(bytes) {
-  return bytes > 0 && bytes < MB ? `${Math.max(1, Math.floor(bytes / 1024))} KB` : formatMB(bytes);
-}
-
-function formatMBPrecise(bytes) {
-  return `${(bytes / MB).toFixed(1)} MB`;
-}
-
-function formatDuration(ms) {
-  return ms >= 1000 ? `${Math.round(ms / 100) / 10}s` : `${Math.round(ms)}ms`;
-}
-
-function formatThroughput(bytes, ms) {
-  return ms > 0 ? `${((bytes / MB) / (ms / 1000)).toFixed(1)} MB/s` : 'n/a';
-}
-
-function formatEta(ms) {
-  const s = Math.ceil(ms / 1000);
-  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
-}
-
-function downloadError(message, props = {}) {
-  const { cause, ...rest } = props;
-  return Object.assign(new Error(message, cause === undefined ? undefined : { cause }), rest);
-}
-
-/**
- * Flatten an error and its `cause` chain into `{ name, code, message }`
- * entries, outermost first. Undici reports a dropped download as
- * `TypeError: terminated` whose cause carries the useful part (e.g.
- * `UND_ERR_SOCKET: other side closed`).
- */
-export function errorChain(error) {
-  const chain = [];
-  const seen = new Set();
-  let current = error;
-  while (current !== undefined && current !== null && !seen.has(current) && chain.length < 10) {
-    seen.add(current);
-    if (typeof current === 'object') {
-      chain.push({
-        name: typeof current.name === 'string' ? current.name : 'Error',
-        code: typeof current.code === 'string' ? current.code : undefined,
-        message: typeof current.message === 'string' ? current.message : String(current),
-      });
-      current = current.cause;
-    } else {
-      chain.push({ name: typeof current, code: undefined, message: String(current) });
-      break;
-    }
-  }
-  return chain;
-}
-
-function formatChainEntry({ name, code, message }) {
-  return `${name}${code ? ` [${code}]` : ''}: ${message}`;
-}
-
-/** Root cause as "CODE: message" (or just the message when there is no code). */
-function rootCauseDetail(error) {
-  const root = errorChain(error).at(-1);
-  if (!root) return String(error);
-  return root.code ? `${root.code}: ${root.message}` : root.message;
-}
-
-/** Map a network failure to plain words a user can act on. */
-export function describeDownloadFailure(error) {
-  if (typeof error?.reason === 'string') return error.reason;
-  const chain = errorChain(error);
-  const codes = new Set(chain.map((entry) => entry.code).filter(Boolean));
-  const has = (...candidates) => candidates.some((code) => codes.has(code));
-  if (has('UND_ERR_SOCKET', 'ECONNRESET', 'EPIPE', 'UND_ERR_CLOSED', 'ECONNABORTED')) {
-    return 'the connection was closed by the server or a proxy';
-  }
-  if (has('UND_ERR_BODY_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_CONNECT_TIMEOUT', 'ETIMEDOUT')) {
-    return 'the connection timed out';
-  }
-  if (has('ENETUNREACH', 'EHOSTUNREACH', 'ENETDOWN', 'EHOSTDOWN')) return 'the network is unreachable';
-  if (has('ENOTFOUND', 'EAI_AGAIN')) return 'the server name could not be resolved (DNS lookup failed)';
-  if (has('ECONNREFUSED')) return 'the connection was refused';
-  if ([...codes].some((code) => TLS_ERROR_CODES.has(code))) {
-    return 'the server certificate could not be verified';
-  }
-  if (chain.some((entry) => entry.message === 'terminated')) return 'the connection was closed unexpectedly';
-  return chain.at(-1)?.message ?? String(error);
-}
-
-/** Wrap a failure of fetch() or of reading the body as a classified download error. */
-function networkError(error) {
-  const codes = errorChain(error).map((entry) => entry.code);
-  return downloadError(describeDownloadFailure(error), {
-    cause: error,
-    reason: describeDownloadFailure(error),
-    retryable: !codes.some((code) => code && TLS_ERROR_CODES.has(code)),
+export function downloadWithRetry(options) {
+  return sharedDownloadWithRetry({
+    ...options,
+    label: options.label ?? options.progressLabel,
+    logger: options.logger ?? getLogger(),
   });
-}
-
-/** Wrap a failure of the file stream: local, so neither retried nor a network problem. */
-function fileSystemError(error) {
-  return downloadError(error.message, { cause: error, reason: error.message, retryable: false, fileSystem: true });
-}
-
-function isRetryableDownloadError(error) {
-  return error?.retryable === true;
-}
-
-function parseContentRange(header) {
-  const match = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec((header || '').trim());
-  if (!match) return null;
-  return {
-    start: Number(match[1]),
-    end: Number(match[2]),
-    total: match[3] === '*' ? 0 : Number(match[3]),
-  };
-}
-
-function fileSizeOrZero(file) {
-  try {
-    return statSync(file).size;
-  } catch {
-    return 0;
-  }
-}
-
-/**
- * Show a URL without credentials: userinfo becomes `***`, and the query
- * (e.g. a signed CDN redirect) and fragment are replaced by `?<redacted>`.
- */
-function redactUrl(value, fallback = '(invalid URL)') {
-  try {
-    const url = new URL(value);
-    if (url.username || url.password) {
-      url.username = '***';
-      url.password = '';
-    }
-    const query = url.search || url.hash ? '?<redacted>' : '';
-    url.search = '';
-    url.hash = '';
-    return `${url.toString()}${query}`;
-  } catch {
-    return fallback;
-  }
-}
-
-const PROXY_ENV_VARS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy'];
-
-function isHttpsProxyConfigured() {
-  return Boolean(process.env.HTTPS_PROXY || process.env.https_proxy);
-}
-
-function isEnvProxyEnabled() {
-  return process.env.NODE_USE_ENV_PROXY === '1';
-}
-
-function proxyHint() {
-  if (isHttpsProxyConfigured() && !isEnvProxyEnabled()) {
-    return (
-      'HTTPS_PROXY is set, but Node.js only uses it when NODE_USE_ENV_PROXY=1 is set as well ' +
-      '(Node.js 22.21+ or 24.5+). Set NODE_USE_ENV_PROXY=1 and try again.'
-    );
-  }
-  return 'Behind a proxy? Set HTTPS_PROXY together with NODE_USE_ENV_PROXY=1 (Node.js 22.21+ or 24.5+).';
-}
-
-function mirrorHint() {
-  const override = process.env.C8CTL_C8RUN_DOWNLOAD_URL;
-  if (override) {
-    return (
-      `C8CTL_C8RUN_DOWNLOAD_URL points the download at ${redactUrl(override)}. ` +
-      'Make sure that server is reachable, or unset it to use the Camunda Download Center.'
-    );
-  }
-  return 'Use a mirror: set C8CTL_C8RUN_DOWNLOAD_URL to a base URL with the same layout as the Camunda Download Center.';
-}
-
-function buildDownloadFailureMessage({
-  error,
-  url,
-  attempts,
-  connected,
-  maxBytesReceived,
-  total,
-  targetFile,
-  keptFileNote,
-  extraHints,
-}) {
-  const codes = errorChain(error).map((entry) => entry.code).filter(Boolean);
-
-  // A local file-system failure has nothing to do with the network.
-  if (error?.fileSystem === true) {
-    return (
-      `Could not save the download to ${targetFile}: ${rootCauseDetail(error)}\n` +
-      (keptFileNote ? `${keptFileNote}\n` : '') +
-      `URL: ${redactUrl(url)}\n` +
-      'What you can try:\n' +
-      '  - Check that there is enough free disk space and that you can write to that directory.\n' +
-      '  - Set C8RUN_CACHE_DIR to a different directory to download there instead.'
-    );
-  }
-
-  const reason = describeDownloadFailure(error);
-  const detail = rootCauseDetail(error);
-  const attemptsText = `${attempts} attempt${attempts === 1 ? '' : 's'}`;
-  const lines = [
-    connected
-      ? `Download failed after ${attemptsText}: ${reason}.`
-      : `Cannot reach the Camunda Download Center (${attemptsText}): ${reason}.`,
-  ];
-  // Our own errors (stall, HTTP status, size mismatch) are fully described by `reason`.
-  if (errorChain(error).length > 1 && detail !== reason) lines.push(`Cause: ${detail}`);
-  lines.push(`URL: ${redactUrl(url)}`);
-  if (maxBytesReceived > 0) {
-    lines.push(
-      `Received ${formatSize(maxBytesReceived)}${total > 0 ? ` of ${formatSize(total)}` : ''} before giving up` +
-        (keptFileNote ? '.' : '; the incomplete download was removed.'),
-    );
-  }
-  if (keptFileNote) lines.push(keptFileNote);
-  const hints = [
-    'Please check your network connection and VPN, then try again.',
-    proxyHint(),
-    ...(codes.some((code) => TLS_ERROR_CODES.has(code))
-      ? ['If your network inspects HTTPS traffic, point NODE_EXTRA_CA_CERTS at your organization\'s CA certificate file.']
-      : []),
-    mirrorHint(),
-    ...extraHints,
-  ];
-  lines.push('What you can try:', ...hints.map((hint) => `  - ${hint}`));
-  return lines.join('\n');
-}
-
-/**
- * Download `url` to `targetFile`, surviving dropped connections.
- *
- * - One initial attempt plus up to `maxRetries` retries, with exponential
- *   backoff (`retryDelayMs`, doubled per retry), for transient failures only:
- *   network errors, dropped or stalled connections, HTTP 5xx and 429, and an
- *   archive whose final size does not match what the server announced.
- * - Resumes with `Range: bytes=<written>-` and `If-Range: <validator>` when
- *   the first response carried a strong ETag or a Last-Modified date. A 206
- *   answer is appended to the partial file; a 200 answer restarts from zero.
- * - An attempt fails when no bytes arrive for `stallTimeoutMs`.
- * - Other HTTP errors (e.g. 404) are not retried: the thrown error carries
- *   `status` so the caller can explain it.
- * - The partial file is kept between retries and deleted when giving up.
- * - With `verbose`, logs request/response details, per-attempt timing,
- *   and full error cause chains.
- *
- * Resolves to `{ bytes, etag }`, where `etag` is the ETag (or Last-Modified)
- * of the downloaded content, or null.
- */
-export async function downloadWithRetry({
-  url,
-  targetFile,
-  logger = getLogger(),
-  verbose = false,
-  maxRetries = DOWNLOAD_MAX_RETRIES,
-  retryDelayMs = DOWNLOAD_RETRY_BASE_DELAY_MS,
-  stallTimeoutMs = DOWNLOAD_STALL_TIMEOUT_MS,
-  progressIntervalMs = PROGRESS_INTERVAL_MS,
-  extraHints = [],
-}) {
-  const vlog = verbose ? (message) => logger.info(`[verbose] ${message}`, { stream: 'stderr', essential: true }) : () => {};
-  const invalid = invalidDownloadUrlReason(url);
-  if (invalid) {
-    throw downloadError(
-      `Cannot download from ${redactUrl(url)}: ${invalid}.` +
-        (process.env.C8CTL_C8RUN_DOWNLOAD_URL ? ' Check C8CTL_C8RUN_DOWNLOAD_URL.' : ''),
-      { reason: invalid, retryable: false },
-    );
-  }
-  const totalAttempts = maxRetries + 1;
-  const state = {
-    written: 0,
-    total: 0,
-    validator: null,
-    etag: null,
-    reportedPercent: 0,
-    reportedBytes: 0,
-    reportedAt: Date.now(),
-    connected: false,
-    maxBytesReceived: 0,
-    attemptBytes: 0,
-  };
-
-  if (verbose) {
-    const proxyVars = PROXY_ENV_VARS.filter((name) => process.env[name]).map((name) =>
-      name.toLowerCase() === 'no_proxy' ? `${name}=${process.env[name]}` : `${name}=${redactUrl(process.env[name], '(set)')}`,
-    );
-    vlog(`Download URL: ${redactUrl(url)}`);
-    vlog(`Target file: ${targetFile}`);
-    vlog(`Node.js ${process.version}; NODE_USE_ENV_PROXY=${process.env.NODE_USE_ENV_PROXY ?? '(not set)'}`);
-    vlog(`Proxy environment: ${proxyVars.length > 0 ? proxyVars.join(', ') : '(none set)'}`);
-    vlog(
-      `Retry policy: up to ${maxRetries} retries (backoff starting at ${formatDuration(retryDelayMs)}), ` +
-        `stall timeout ${formatDuration(stallTimeoutMs)}`,
-    );
-  }
-
-  let lastError;
-  let attempt = 0;
-  while (attempt < totalAttempts) {
-    attempt += 1;
-    const startedAt = Date.now();
-    state.attemptBytes = 0;
-    vlog(`Attempt ${attempt}/${totalAttempts} started`);
-    try {
-      await downloadAttempt({ url, targetFile, state, stallTimeoutMs, progressIntervalMs, logger, vlog, startedAt });
-      const elapsed = Date.now() - startedAt;
-      vlog(
-        `Attempt ${attempt}/${totalAttempts} completed after ${formatDuration(elapsed)}: ` +
-          `${formatMBPrecise(state.attemptBytes)} received (${formatThroughput(state.attemptBytes, elapsed)}), ` +
-          `${formatMBPrecise(state.written)} total`,
-      );
-      return { bytes: state.written, etag: state.etag };
-    } catch (error) {
-      lastError = error;
-      const elapsed = Date.now() - startedAt;
-      vlog(
-        `Attempt ${attempt}/${totalAttempts} failed after ${formatDuration(elapsed)}: ` +
-          `${formatMBPrecise(state.attemptBytes)} received in this attempt, ${formatMBPrecise(state.written)} on disk`,
-      );
-      const chain = errorChain(error);
-      chain.forEach((entry, index) => vlog(`${index === 0 ? 'Error details' : '  caused by'}: ${formatChainEntry(entry)}`));
-
-      if (!isRetryableDownloadError(error) || attempt >= totalAttempts) break;
-
-      const retry = attempt;
-      const delay = retryDelayMs * 2 ** (retry - 1);
-      const reason = describeDownloadFailure(error);
-      const resumable = state.written > 0 && state.validator !== null;
-      const next = resumable
-        ? `, resuming from ${formatSize(state.written)}...`
-        : state.written > 0
-          ? ', restarting from the beginning (the server did not send an ETag or Last-Modified header, so the download cannot be resumed safely)...'
-          : '...';
-      logger.warn(
-        state.written > 0
-          ? `Download interrupted at ${formatSize(state.written)}${state.total > 0 ? ` / ${formatSize(state.total)}` : ''} (${reason}). ` +
-              `Retrying (${retry}/${maxRetries}) in ${formatDuration(delay)}${next}`
-          : `Download failed (${reason}). Retrying (${retry}/${maxRetries}) in ${formatDuration(delay)}...`,
-      );
-      if (!resumable) state.written = 0;
-      await sleep(delay);
-    }
-  }
-
-  // An unremovable file must not hide why the download failed; the message says
-  // it was kept (only if it is really there, e.g. not for ENAMETOOLONG).
-  let cleanupError;
-  try {
-    rmSync(targetFile, { force: true });
-  } catch (error) {
-    if (existsSync(targetFile)) cleanupError = error;
-  }
-  const keptFileNote = cleanupError
-    ? `The incomplete download could not be removed (${cleanupError.code ?? cleanupError.message}); delete it yourself: ${targetFile}`
-    : undefined;
-
-  if (lastError?.status !== undefined && !isRetryableDownloadError(lastError)) {
-    throw Object.assign(lastError, { keptFileNote });
-  }
-
-  throw downloadError(
-    buildDownloadFailureMessage({
-      error: lastError,
-      url,
-      attempts: attempt,
-      connected: state.connected,
-      maxBytesReceived: state.maxBytesReceived,
-      total: state.total,
-      targetFile,
-      keptFileNote,
-      extraHints,
-    }),
-    { cause: lastError, attempts: attempt },
-  );
-}
-
-/** Why fetch() would reject `url` before sending anything, or null if it would not. */
-function invalidDownloadUrlReason(url) {
-  let parsed;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return 'not a valid URL';
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return `unsupported protocol ${parsed.protocol} (use http or https)`;
-  }
-  if (parsed.username || parsed.password) return 'the URL contains credentials, which fetch() does not send';
-  return null;
-}
-
-/** One HTTP request; updates `state` and throws a classified error on failure. */
-async function downloadAttempt({ url, targetFile, state, stallTimeoutMs, progressIntervalMs, logger, vlog, startedAt }) {
-  const controller = new AbortController();
-  let stallTimer;
-  let stalled = false;
-  const armStallTimer = () => {
-    clearTimeout(stallTimer);
-    stallTimer = setTimeout(() => {
-      stalled = true;
-      controller.abort();
-    }, stallTimeoutMs);
-  };
-  const disarmStallTimer = () => clearTimeout(stallTimer);
-  const classify = (error) => {
-    if (stalled) {
-      const reason = `no data received for ${formatDuration(stallTimeoutMs)}`;
-      return downloadError(reason, { reason, retryable: true });
-    }
-    return networkError(error);
-  };
-
-  const resume = state.written > 0 && state.validator !== null;
-  // fetch() decodes a Content-Encoding transparently, while Content-Length and
-  // byte ranges count encoded bytes; ask for the raw bytes so both match the file.
-  const headers = {
-    'Accept-Encoding': 'identity',
-    ...(resume ? { Range: `bytes=${state.written}-`, 'If-Range': state.validator } : {}),
-  };
-  vlog(`GET ${redactUrl(url)}`);
-  vlog(`Request headers: ${Object.entries(headers).map(([name, value]) => `${name}: ${value}`).join(', ')}`);
-
-  let response;
-  armStallTimer();
-  try {
-    response = await fetch(url, { headers, signal: controller.signal });
-  } catch (error) {
-    throw classify(error);
-  } finally {
-    disarmStallTimer();
-  }
-  state.connected = true;
-
-  const header = (name) => response.headers.get(name);
-  vlog(
-    `Response: HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''} from ${redactUrl(response.url || url)}` +
-      `${response.redirected ? ' (after redirect)' : ''}`,
-  );
-  vlog(
-    `Response headers: ${['content-length', 'content-range', 'content-encoding', 'etag', 'last-modified', 'accept-ranges']
-      .map((name) => `${name}: ${header(name) ?? '(none)'}`)
-      .join(', ')}`,
-  );
-
-  const discardBody = () => response.body?.cancel().catch(() => {});
-  let append = false;
-  // Where a 206 body must end; the only size check when the total is `*`.
-  let rangeEnd = 0;
-  // A server may encode the body anyway; its sizes and ranges then don't apply.
-  const encoded = !['', 'identity'].includes((header('content-encoding') ?? '').trim().toLowerCase());
-
-  if (response.status === 206) {
-    const range = parseContentRange(header('content-range'));
-    if (!resume || !range || range.start !== state.written || encoded) {
-      await discardBody();
-      state.written = 0;
-      const reason = `the server sent an unexpected byte range (${header('content-range') ?? 'no Content-Range header'})`;
-      throw downloadError(reason, { reason, retryable: true });
-    }
-    if (range.total > 0) state.total = range.total;
-    rangeEnd = range.end + 1;
-    append = true;
-  } else if (response.ok) {
-    if (resume) {
-      logger.info('The server did not resume the download; restarting from the beginning.');
-    }
-    state.written = 0;
-    state.reportedPercent = 0;
-    state.reportedBytes = 0;
-    state.total = encoded ? 0 : Number.parseInt(header('content-length') || '0', 10) || 0;
-    // Note: 'etag' values are quoted strings (e.g. '"abc123"') while 'last-modified'
-    // values are date strings. Both are used as opaque version tokens for equality
-    // comparison — the format difference does not affect correctness.
-    state.etag = header('etag') || header('last-modified') || null;
-    // If-Range needs a strong validator; a weak ETag (W/"...") must not be used.
-    const strongEtag = header('etag') && !header('etag').startsWith('W/') ? header('etag') : null;
-    state.validator = encoded ? null : strongEtag || header('last-modified') || null;
-  } else {
-    await discardBody();
-    if (response.status === 416 && resume) {
-      state.written = 0;
-      const reason = 'the server rejected the request to resume the download (HTTP 416)';
-      throw downloadError(reason, { status: 416, reason, retryable: true });
-    }
-    const reason = `the server responded with HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`;
-    throw downloadError(reason, {
-      status: response.status,
-      reason,
-      retryable: response.status >= 500 || response.status === 429,
-    });
-  }
-
-  if (!response.body) {
-    const reason = 'the server sent an empty response';
-    throw downloadError(reason, { reason, retryable: true });
-  }
-
-  const fileStream = createWriteStream(targetFile, { flags: append ? 'a' : 'w' });
-  let fileError;
-  fileStream.on('error', (error) => {
-    fileError = error;
-  });
-  const reader = response.body.getReader();
-
-  try {
-    while (true) {
-      let chunk;
-      armStallTimer();
-      try {
-        chunk = await reader.read();
-      } catch (error) {
-        throw classify(error);
-      } finally {
-        disarmStallTimer();
-      }
-      if (chunk.done) break;
-
-      // The stream may have failed while we awaited the read; writing to it then
-      // returns false and 'drain' never comes.
-      if (fileError) throw fileError;
-      if (!fileStream.write(chunk.value)) {
-        await once(fileStream, 'drain');
-      }
-      if (fileError) throw fileError;
-      state.written += chunk.value.length;
-      state.attemptBytes += chunk.value.length;
-      state.maxBytesReceived = Math.max(state.maxBytesReceived, state.written);
-      reportDownloadProgress({ state, logger, startedAt, progressIntervalMs });
-    }
-    fileStream.end();
-    await finished(fileStream);
-  } catch (error) {
-    disarmStallTimer();
-    await reader.cancel().catch(() => {});
-    if (!fileStream.destroyed) fileStream.end();
-    await finished(fileStream).catch(() => {});
-    // What actually reached the disk is what a resume continues from.
-    state.written = fileSizeOrZero(targetFile);
-    throw fileError ? fileSystemError(fileError) : error;
-  }
-
-  state.written = fileSizeOrZero(targetFile);
-  const expected = state.total > 0 ? state.total : rangeEnd;
-  if (expected > 0 && state.written !== expected) {
-    const reason =
-      state.written < expected
-        ? `the download ended early (received ${formatSize(state.written)} of ${formatSize(expected)})`
-        : `the download is larger than announced (${formatSize(state.written)} instead of ${formatSize(expected)})`;
-    // An oversized file cannot be repaired by resuming; start over.
-    if (state.written > expected) state.written = 0;
-    throw downloadError(reason, { reason, retryable: true });
-  }
-}
-
-function reportDownloadProgress({ state, logger, startedAt, progressIntervalMs }) {
-  const now = Date.now();
-  const percentage = state.total > 0 ? Math.floor((state.written / state.total) * 100) : 0;
-  const stepReached = state.total > 0 && percentage >= state.reportedPercent + PROGRESS_STEP_PERCENT;
-  const intervalPassed = now - state.reportedAt >= progressIntervalMs && state.written > state.reportedBytes;
-  if (!stepReached && !intervalPassed) return;
-
-  const elapsed = now - startedAt;
-  const rate = formatThroughput(state.attemptBytes, elapsed);
-  const remaining = state.total - state.written;
-  const eta =
-    state.total > 0 && remaining > 0 && state.attemptBytes > 0 && elapsed > 0
-      ? `, ETA ${formatEta((remaining * elapsed) / state.attemptBytes)}`
-      : '';
-  logger.info(
-    state.total > 0
-      ? `//> ${percentage}% (${formatMBPrecise(state.written)} / ${formatMBPrecise(state.total)}) at ${rate}${eta}`
-      : `//> ${formatMBPrecise(state.written)} (total size unknown) at ${rate}`,
-  );
-  state.reportedPercent = percentage;
-  state.reportedBytes = state.written;
-  state.reportedAt = now;
-}
-
-/**
- * Render an error for a "Failed to ...:" line without losing its cause.
- * `${error}` alone hides `error.cause`, which is where undici puts the useful
- * part of a network failure (e.g. "TypeError: terminated" is caused by
- * "UND_ERR_SOCKET: other side closed").
- */
-export function formatErrorWithCause(error) {
-  const base = `${error}`;
-  if (error?.cause === undefined || error?.cause === null) return base;
-  const detail = rootCauseDetail(error);
-  return base.includes(detail) ? base : `${base} (cause: ${detail})`;
-}
-
-/** Shell-quote a path for display in a hint when it contains spaces. */
-/** Quote a path for a copy-paste command: single quotes for POSIX shells, double quotes on Windows. */
-export function quoteForHint(path, platform = osPlatform()) {
-  if (platform === 'win32') {
-    // Windows paths cannot contain `"`; cmd and PowerShell both accept double quotes.
-    return /^[\w.:\\/-]+$/.test(path) ? path : `"${path}"`;
-  }
-  return /^[\w@%+=:,./-]+$/.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`;
 }
 
 async function downloadC8Run(config) {
@@ -1426,12 +793,17 @@ async function downloadC8Run(config) {
       url: downloadUrl,
       targetFile,
       logger,
+      label: `Camunda ${version} for ${platformInfo.platform}`,
+      sourceName: 'the Camunda Download Center',
+      manualDownloadUrl: downloadUrl,
+      mirrorEnvVar: 'C8CTL_C8RUN_DOWNLOAD_URL',
       verbose: config.verbose === true,
+      progressLabel: `Camunda ${version} for ${platformInfo.platform}`,
       retryDelayMs: msFromEnv('C8CTL_C8RUN_DOWNLOAD_RETRY_DELAY_MS', DOWNLOAD_RETRY_BASE_DELAY_MS),
       stallTimeoutMs: msFromEnv('C8CTL_C8RUN_DOWNLOAD_STALL_TIMEOUT_MS', DOWNLOAD_STALL_TIMEOUT_MS, {
         allowZero: false,
       }),
-      extraHints: [manualHint],
+      manualDownloadHint: manualHint,
     });
   } catch (error) {
     if (error.status !== undefined && !isRetryableDownloadError(error)) {
@@ -1447,7 +819,7 @@ async function downloadC8Run(config) {
   }
 
   logger.info(
-    `Downloaded and saved to ${targetFile} (${formatMB(result.bytes)})`,
+    `Downloaded and saved to ${targetFile} (${formatBytes(result.bytes)})`,
   );
 
   return { archivePath: targetFile, etag: result.etag };
@@ -1957,8 +1329,10 @@ async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS) {
   const logger = getLogger();
   const startTime = Date.now();
   const healthUrl = 'http://localhost:9600/actuator/health';
+  const progressLabel = 'Waiting for Camunda 8 Run to become healthy';
 
   logger.info('Waiting for cluster to be ready...');
+  const endActivity = startActivity(progressLabel);
 
   while (Date.now() - startTime < maxWaitMs) {
     try {
@@ -1967,6 +1341,7 @@ async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS) {
         const data = await response.json();
         if (data.status === 'UP') {
           logger.info('Cluster is ready!');
+          endActivity(true);
           return true;
         }
       }
@@ -1978,6 +1353,7 @@ async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS) {
   }
 
   logger.warn('Cluster did not become ready within timeout.');
+  endActivity(false);
   return false;
 }
 
@@ -2346,773 +1722,6 @@ export function processStartSignature(pid) {
   return null;
 }
 
-function getProcessCommandLine(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) {
-    return null;
-  }
-
-  const platform = osPlatform();
-  try {
-    if (platform === 'linux') {
-      const commandLine = readFileSync(`/proc/${pid}/cmdline`, 'utf-8')
-        .split('\0');
-      if (commandLine.at(-1) === '') {
-        commandLine.pop();
-      }
-      return commandLine.length ? commandLine : null;
-    }
-    if (platform === 'darwin' || platform.endsWith('bsd')) {
-      const commandLine = execFileSync(
-        'ps',
-        ['-o', 'command=', '-p', String(pid)],
-        { encoding: 'utf-8', timeout: 3000 },
-      ).trim();
-      return commandLine || null;
-    }
-    if (platform === 'win32') {
-      const commandLine = execFileSync(
-        'powershell',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; ` +
-            'if ($p) { $p.CommandLine }',
-        ],
-        { encoding: 'utf-8', timeout: 10000 },
-      ).trim();
-      return commandLine || null;
-    }
-  } catch {
-    // Failure to inspect a process is not proof that it belongs to c8run.
-  }
-  return null;
-}
-
-function getProcessExecutablePath(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) {
-    return null;
-  }
-
-  const platform = osPlatform();
-  try {
-    if (platform === 'linux') {
-      return readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, '');
-    }
-    if (platform === 'darwin' || platform.endsWith('bsd')) {
-      const output = execFileSync(
-        'lsof',
-        ['-a', '-p', String(pid), '-d', 'txt', '-Fn'],
-        { encoding: 'utf-8', timeout: 3000 },
-      );
-      return /^n(.+)$/m.exec(output)?.[1]?.trim() || null;
-    }
-    if (platform === 'win32') {
-      const output = execFileSync(
-        'powershell',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; ` +
-            'if ($p) { $p.ExecutablePath }',
-        ],
-        { encoding: 'utf-8', timeout: 10000 },
-      ).trim();
-      return output || null;
-    }
-  } catch {
-    // Without the OS executable image, command-line text cannot prove ownership.
-  }
-  return null;
-}
-
-function findCommandLinePathMatch(commandLine, path) {
-  const expected = stripTrailingSlashes(normalizeProcessPath(resolve(path)));
-  const actual = normalizeProcessPath(commandLine);
-  let index = actual.indexOf(expected);
-
-  while (index !== -1) {
-    const previous = actual[index - 1];
-    const next = actual[index + expected.length];
-    // BSD ps can flatten argv; paths after JVM options are not classpath evidence.
-    const hasJvmOptionBeforePath =
-      /(?:^|\s)-{1,2}[A-Za-z]/.test(actual.slice(0, index));
-    if (
-      (previous === undefined || /[\s"':;]/.test(previous)) &&
-      (next === undefined || /[\s"'/:,*;]/.test(next)) &&
-      !hasJvmOptionBeforePath
-    ) {
-      return { start: index, end: index + expected.length };
-    }
-    index = actual.indexOf(expected, index + 1);
-  }
-
-  return null;
-}
-
-function originalOffsetForNormalizedProcessPath(value, normalizedOffset) {
-  let low = 0;
-  let high = value.length;
-  while (low < high) {
-    const middle = Math.floor((low + high) / 2);
-    if (normalizeProcessPath(value.slice(0, middle)).length < normalizedOffset) {
-      low = middle + 1;
-    } else {
-      high = middle;
-    }
-  }
-  return low;
-}
-
-function commandLineIncludesPath(commandLine, path) {
-  return findCommandLinePathMatch(commandLine, path) !== null;
-}
-
-function normalizeProcessPath(value) {
-  const normalized = value.replace(/\\/g, '/');
-  return osPlatform() === 'win32' ? normalized.toLowerCase() : normalized;
-}
-
-function commandLineArgumentMatchesPath(argument, expected) {
-  return (
-    stripTrailingSlashes(
-      normalizeProcessPath(argument.replace(/^["']+|["']+$/g, '')),
-    ) === expected
-  );
-}
-
-function commandLineStartsWithPath(commandLine, expected) {
-  const actual = normalizeProcessPath(commandLine.trimStart()).replace(
-    /^["']+/,
-    '',
-  );
-  if (!actual.startsWith(expected)) {
-    return false;
-  }
-  return (
-    actual.length === expected.length ||
-    /["'\s&|;]/.test(actual[expected.length])
-  );
-}
-
-function readCommandLineArgument(commandLine) {
-  const match = /^\s*(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(commandLine);
-  if (!match) {
-    return null;
-  }
-  return {
-    argument: match[1] ?? match[2] ?? match[3],
-    end: match[0].length,
-  };
-}
-
-function commandLineExecutableName(argument) {
-  return argument.replace(/\\/g, '/').split('/').at(-1).toLowerCase();
-}
-
-function commandLineAfterCmdOption(commandLine) {
-  let remainder = commandLine.trimStart();
-  while (remainder) {
-    const parsed = readCommandLineArgument(remainder);
-    if (!parsed) {
-      return null;
-    }
-    const option = parsed.argument.toLowerCase();
-    const next = remainder.slice(parsed.end);
-    if (option === '/c' || option === '/k') {
-      return next;
-    }
-    if (!option.startsWith('/')) {
-      return null;
-    }
-    remainder = next.trimStart();
-  }
-  return null;
-}
-
-function commandLineStartsWithScriptPath(commandLine, expected) {
-  if (commandLineStartsWithPath(commandLine, expected)) {
-    return true;
-  }
-  const parsed = readCommandLineArgument(commandLine);
-  if (!parsed) {
-    return false;
-  }
-  if (commandLineArgumentMatchesPath(parsed.argument, expected)) {
-    return true;
-  }
-  if (['-c', '-lc', '-ec'].includes(parsed.argument.toLowerCase())) {
-    return commandLineStartsWithPath(
-      commandLine.slice(parsed.end),
-      expected,
-    );
-  }
-  return false;
-}
-
-function commandLineIncludesArgumentPath(
-  commandLine,
-  path,
-  { allowArgv0 = true } = {},
-) {
-  const expected = stripTrailingSlashes(normalizeProcessPath(resolve(path)));
-  if (Array.isArray(commandLine)) {
-    if (
-      commandLine.length === 0 ||
-      commandLine[0] === undefined
-    ) {
-      return false;
-    }
-    if (
-      allowArgv0 &&
-      commandLineArgumentMatchesPath(commandLine[0], expected)
-    ) {
-      return true;
-    }
-
-    const executableName = commandLineExecutableName(commandLine[0]);
-    if (executableName === 'cmd' || executableName === 'cmd.exe') {
-      const optionIndex = commandLine.findIndex(
-        (argument, index) => index > 0 && /^\/[ck]$/i.test(argument),
-      );
-      return (
-        optionIndex !== -1 &&
-        commandLineStartsWithPath(
-          commandLine.slice(optionIndex + 1).join(' '),
-          expected,
-        )
-      );
-    }
-    if (['sh', 'bash', 'dash', 'zsh', 'ksh'].includes(executableName)) {
-      return (
-        commandLineArgumentMatchesPath(commandLine[1] ?? '', expected) ||
-        commandLineStartsWithScriptPath(
-          commandLine.slice(1).join(' '),
-          expected,
-        )
-      );
-    }
-    return false;
-  }
-
-  if (allowArgv0 && commandLineStartsWithPath(commandLine, expected)) {
-    return true;
-  }
-  const firstArgument = readCommandLineArgument(commandLine);
-  if (!firstArgument) {
-    return false;
-  }
-  if (
-    allowArgv0 &&
-    commandLineArgumentMatchesPath(firstArgument.argument, expected)
-  ) {
-    return true;
-  }
-
-  const executableName = commandLineExecutableName(firstArgument.argument);
-  const remainder = commandLine.slice(firstArgument.end);
-  if (executableName === 'cmd' || executableName === 'cmd.exe') {
-    const command = commandLineAfterCmdOption(remainder);
-    return command !== null && commandLineStartsWithPath(command, expected);
-  }
-  if (['sh', 'bash', 'dash', 'zsh', 'ksh'].includes(executableName)) {
-    return commandLineStartsWithScriptPath(remainder, expected);
-  }
-  return false;
-}
-
-function componentLauncherPathMatches(
-  commandLine,
-  componentBin,
-  { allowArgv0 = true } = {},
-) {
-  return (
-    commandLineIncludesArgumentPath(commandLine, componentBin, {
-      allowArgv0,
-    }) ||
-    commandLineIncludesArgumentPath(commandLine, `${componentBin}.bat`, {
-      allowArgv0,
-    })
-  );
-}
-
-function isInsideQuotedCommandLine(commandLine, position) {
-  let quote = null;
-  for (let index = 0; index < position; index += 1) {
-    const character = commandLine[index];
-    if (character !== '"' && character !== "'") {
-      continue;
-    }
-
-    let backslashCount = 0;
-    for (
-      let previous = index - 1;
-      previous >= 0 && commandLine[previous] === '\\';
-      previous -= 1
-    ) {
-      backslashCount += 1;
-    }
-    if (backslashCount % 2 !== 0) {
-      continue;
-    }
-
-    if (quote === character) {
-      quote = null;
-    } else if (quote === null) {
-      quote = character;
-    }
-  }
-  return quote !== null;
-}
-
-function findCommandLineMatchOutsideQuotes(commandLine, pattern) {
-  const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
-  const globalPattern = new RegExp(pattern.source, flags);
-  for (const match of commandLine.matchAll(globalPattern)) {
-    if (
-      match.index !== undefined &&
-      !isInsideQuotedCommandLine(commandLine, match.index)
-    ) {
-      return match;
-    }
-  }
-  return null;
-}
-
-function findLastCommandLineMatchOutsideQuotes(commandLine, pattern) {
-  const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
-  const globalPattern = new RegExp(pattern.source, flags);
-  let lastMatch = null;
-  for (const match of commandLine.matchAll(globalPattern)) {
-    if (
-      match.index !== undefined &&
-      !isInsideQuotedCommandLine(commandLine, match.index)
-    ) {
-      lastMatch = match;
-    }
-  }
-  return lastMatch;
-}
-
-const JAVA_CLASSPATH_OPTIONS = new Set(['-cp', '-classpath', '--class-path']);
-const JAVA_OPTIONS_WITH_ARGUMENTS = new Set([
-  ...JAVA_CLASSPATH_OPTIONS,
-  '-p',
-  '--module-path',
-  '--upgrade-module-path',
-  '--limit-modules',
-  '--add-modules',
-  '--add-exports',
-  '--add-opens',
-  '--add-reads',
-  '--patch-module',
-  '--enable-native-access',
-  '--system',
-]);
-
-function isJavaLaunchModeOption(argument) {
-  return (
-    argument === '-jar' ||
-    argument === '-m' ||
-    argument === '--module' ||
-    argument.startsWith('--module=') ||
-    argument.startsWith('-m=') ||
-    argument === '--source' ||
-    argument.startsWith('--source=')
-  );
-}
-
-function isJavaExecutable(commandLine) {
-  const firstArgument = Array.isArray(commandLine)
-    ? commandLine[0]
-    : (
-        /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(commandLine) || []
-      ).slice(1).find(Boolean);
-  if (!firstArgument) {
-    return false;
-  }
-  const executableName = firstArgument
-    .replace(/\\/g, '/')
-    .split('/')
-    .at(-1)
-    .toLowerCase();
-  return /^javaw?(?:\.exe)?$/.test(executableName);
-}
-
-function isJavaExecutableImagePath(executablePath) {
-  if (typeof executablePath !== 'string') {
-    return false;
-  }
-  const executableName = basename(executablePath.replace(/\\/g, '/')).toLowerCase();
-  return /^javaw?(?:\.exe)?$/.test(executableName);
-}
-
-function isSupportedScriptInterpreterImagePath(executablePath) {
-  if (typeof executablePath !== 'string') {
-    return false;
-  }
-  const executableName = basename(executablePath.replace(/\\/g, '/')).toLowerCase();
-  if (osPlatform() === 'win32') {
-    return executableName === 'cmd' || executableName === 'cmd.exe';
-  }
-  return ['sh', 'bash', 'dash', 'zsh', 'ksh'].includes(executableName);
-}
-
-function findJavaClassLaunch(commandLine) {
-  let classpath;
-  for (let index = 1; index < commandLine.length; index += 1) {
-    const argument = commandLine[index];
-    if (JAVA_CLASSPATH_OPTIONS.has(argument)) {
-      classpath = commandLine[index + 1];
-      index += 1;
-      continue;
-    }
-    if (argument.startsWith('--class-path=')) {
-      classpath = argument.slice('--class-path='.length);
-      continue;
-    }
-    if (isJavaLaunchModeOption(argument)) {
-      return null;
-    }
-    if (JAVA_OPTIONS_WITH_ARGUMENTS.has(argument)) {
-      index += 1;
-      continue;
-    }
-    if (argument.startsWith('-')) {
-      continue;
-    }
-    return { classpath, mainClass: argument };
-  }
-  return null;
-}
-
-function hasEarlierJavaLaunchArgument(commandLine) {
-  const argumentsList = commandLine.match(/"[^"]*"|'[^']*'|\S+/g) || [];
-  for (let index = 0; index < argumentsList.length; index += 1) {
-    const argument = argumentsList[index].replace(/^(['"])(.*)\1$/, '$2');
-    if (isJavaLaunchModeOption(argument)) {
-      return true;
-    }
-    if (JAVA_OPTIONS_WITH_ARGUMENTS.has(argument)) {
-      index += 1;
-      continue;
-    }
-    if (argument.startsWith('-')) {
-      continue;
-    }
-    return true;
-  }
-  return false;
-}
-
-function findFirstJavaLaunchArgument(commandLine) {
-  const argumentsList = commandLine.matchAll(/"[^"]*"|'[^']*'|\S+/g);
-  let skipNext = false;
-  for (const match of argumentsList) {
-    const rawArgument = match[0];
-    const argument = rawArgument.replace(/^(['"])(.*)\1$/, '$2');
-    if (skipNext) {
-      skipNext = false;
-      continue;
-    }
-    if (isJavaLaunchModeOption(argument)) {
-      return null;
-    }
-    if (JAVA_OPTIONS_WITH_ARGUMENTS.has(argument)) {
-      skipNext = true;
-      continue;
-    }
-    if (argument.startsWith('-')) {
-      continue;
-    }
-    return { argument, index: match.index };
-  }
-  return null;
-}
-
-function hasAmbiguousJavaArgumentsAfterMainClass(commandLine, mainClassIndex) {
-  const argumentsAfterMainClass =
-    commandLine.slice(mainClassIndex).match(/"[^"]*"|'[^']*'|\S+/g) || [];
-  return argumentsAfterMainClass.slice(1).some((rawArgument) => {
-    const argument = rawArgument.replace(/^(['"])(.*)\1$/, '$2');
-    return (
-      isJavaLaunchModeOption(argument) ||
-      JAVA_OPTIONS_WITH_ARGUMENTS.has(argument) ||
-      /^-(?:D|X|agentlib:|agentpath:|javaagent:)/.test(argument) ||
-      /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(argument)
-    );
-  });
-}
-
-function matchesJavaMainClass(argument, mainClassPattern) {
-  const match = mainClassPattern.exec(argument);
-  return match !== null && match[0] === argument;
-}
-
-function commandLineIncludesJavaClasspath(
-  commandLine,
-  classpathPath,
-  mainClassPattern,
-) {
-  if (Array.isArray(commandLine)) {
-    if (!isJavaExecutable(commandLine)) {
-      return false;
-    }
-    const launch = findJavaClassLaunch(commandLine);
-    return Boolean(
-      launch &&
-        launch.mainClass &&
-        matchesJavaMainClass(launch.mainClass, mainClassPattern) &&
-        launch.classpath &&
-        !launch.classpath.startsWith('-') &&
-        commandLineIncludesPath(launch.classpath, classpathPath),
-    );
-  }
-
-  if (!isJavaExecutable(commandLine)) {
-    return false;
-  }
-  const classpathOption = findLastCommandLineMatchOutsideQuotes(
-    commandLine,
-    /(?:^|\s)(?:-cp|-classpath|--class-path)(?:\s+|=)/,
-  );
-  if (!classpathOption || classpathOption.index === undefined) {
-    return false;
-  }
-  if (
-    hasEarlierJavaLaunchArgument(
-      commandLine.slice(
-        /^\s*(?:"[^"]*"|'[^']*'|\S+)\s*/.exec(commandLine)?.[0].length || 0,
-        classpathOption.index,
-      ),
-    )
-  ) {
-    return false;
-  }
-
-  const classpathStart = classpathOption.index + classpathOption[0].length;
-  const classpathAndOptions = commandLine.slice(classpathStart);
-  const classpathMatch = findCommandLinePathMatch(
-    classpathAndOptions,
-    classpathPath,
-  );
-  if (classpathMatch === null) {
-    return false;
-  }
-  const normalizedClasspathAndOptions =
-    normalizeProcessPath(classpathAndOptions);
-  const classpathPrefix = normalizedClasspathAndOptions.slice(
-    0,
-    classpathMatch.start,
-  );
-  if (
-    /\s/.test(classpathPrefix) ||
-    /(?:^|[\s"'/:;])\/?-D[^/\s:=;]+[:=]/i.test(classpathPrefix)
-  ) {
-    return false;
-  }
-  const argumentsAfterClasspath = classpathAndOptions
-    .slice(
-      originalOffsetForNormalizedProcessPath(
-        classpathAndOptions,
-        classpathMatch.end,
-      ),
-    )
-    .replace(/^[/\\*:;][^\s]*\s*/, '')
-    .replace(/^["']\s*/, '');
-  const launch = findFirstJavaLaunchArgument(argumentsAfterClasspath);
-  if (!launch || !matchesJavaMainClass(launch.argument, mainClassPattern)) {
-    return false;
-  }
-  const platform = osPlatform();
-  // BSD `ps` flattens argv; later JVM arguments can be hidden behind custom argv[0].
-  if (
-    (platform === 'darwin' || platform.endsWith('bsd')) &&
-    hasAmbiguousJavaArgumentsAfterMainClass(
-      argumentsAfterClasspath,
-      launch.index,
-    )
-  ) {
-    return false;
-  }
-  const hasJvmPropertyBeforeMainClass = findCommandLineMatchOutsideQuotes(
-    argumentsAfterClasspath.slice(0, launch.index),
-    /(?:^|\s)-D(?:[^\s=]+)?(?:=|\s|$)/,
-  );
-  return !hasJvmPropertyBeforeMainClass;
-}
-
-function commandLineIncludesConnectorsClasspath(commandLine, installDir) {
-  return commandLineIncludesJavaClasspath(
-    commandLine,
-    join(installDir, '*'),
-    /(?:^|\s)(?:io\.camunda\.connector\.runtime\.app\.ConnectorRuntimeApplication|org\.springframework\.boot\.loader(?:\.launch)?\.PropertiesLauncher)(?=\s|$)/,
-  );
-}
-
-function commandLineIncludesCamundaClasspath(commandLine, componentDir) {
-  // Windows PID files include Java descendants whose command lines omit camunda.bat.
-  return commandLineIncludesJavaClasspath(
-    commandLine,
-    join(componentDir, 'lib'),
-    /(?:^|\s)(?:io\.camunda\.[\w.$]+|org\.springframework\.boot\.loader(?:\.launch)?\.PropertiesLauncher)(?=\s|$)/,
-  );
-}
-
-function pidfileInstallDirs(entry) {
-  const installDirs = [dirname(entry.path), dirname(dirname(entry.path))];
-  // Launchers report symlink-resolved paths (macOS /tmp is /private/tmp).
-  for (const installDir of [...installDirs]) {
-    try {
-      const realInstallDir = realpathSync(installDir);
-      if (!installDirs.includes(realInstallDir)) {
-        installDirs.push(realInstallDir);
-      }
-    } catch {
-      // A missing install dir has no resolved alias.
-    }
-  }
-  return installDirs;
-}
-
-function hasCommandLineProperty(commandLine, name, value) {
-  const expected = normalizeProcessPath(`-D${name}=${value}`);
-  if (Array.isArray(commandLine)) {
-    return commandLine.some(
-      (argument) => normalizeProcessPath(argument) === expected,
-    );
-  }
-  const escaped = expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return (
-    findCommandLineMatchOutsideQuotes(
-      normalizeProcessPath(commandLine),
-      new RegExp(`(?:^|\\s)${escaped}(?=\\s|$)`),
-    ) !== null
-  );
-}
-
-// c8run's Camunda launch script passes the JVM its own PID and component home.
-// A reused PID cannot carry both, so this proves ownership even when flattened
-// `ps` output makes the classpath and JVM options ambiguous.
-function commandLineIncludesCamundaLaunchIdentity(commandLine, pid, componentDir) {
-  return (
-    Number.isInteger(pid) &&
-    hasCommandLineProperty(commandLine, 'app.pid', String(pid)) &&
-    hasCommandLineProperty(commandLine, 'app.home', componentDir)
-  );
-}
-
-export function commandLineIncludesClusterLauncher(commandLine, entry, version) {
-  const processName = basename(entry.path, '.process');
-  const component =
-    processName === 'camunda' || processName.startsWith('camunda-')
-      ? 'camunda-zeebe'
-      : processName.startsWith('connectors')
-        ? 'connectors'
-        : processName;
-  const executable = component === 'camunda-zeebe' ? 'camunda' : component;
-  const installDirs = pidfileInstallDirs(entry);
-
-  return installDirs.some((installDir) => {
-    const installDirName = basename(installDir);
-    const installedVersion = installDirName.startsWith('c8run-')
-      ? installDirName.slice('c8run-'.length)
-      : version;
-    const componentDir = join(installDir, `${component}-${installedVersion}`);
-    const componentBin = join(componentDir, 'bin', executable);
-    if (componentLauncherPathMatches(commandLine, componentBin)) {
-      return true;
-    }
-
-    return (
-      component === 'connectors' &&
-      commandLineIncludesConnectorsClasspath(commandLine, installDir)
-    ) || (
-      component === 'camunda-zeebe' &&
-      commandLineIncludesCamundaClasspath(commandLine, componentDir)
-    );
-  });
-}
-
-export function processExecutableMatchesClusterLauncher(
-  executablePath,
-  commandLine,
-  entry,
-  version,
-) {
-  if (typeof executablePath !== 'string') {
-    return false;
-  }
-  const processName = basename(entry.path, '.process');
-  const component =
-    processName === 'camunda' || processName.startsWith('camunda-')
-      ? 'camunda-zeebe'
-      : processName.startsWith('connectors')
-        ? 'connectors'
-        : processName;
-  const installDirs = pidfileInstallDirs(entry);
-
-  if (isJavaExecutableImagePath(executablePath)) {
-    if (typeof commandLine !== 'string' && !Array.isArray(commandLine)) {
-      return false;
-    }
-    return installDirs.some((installDir) => {
-      const installDirName = basename(installDir);
-      const installedVersion = installDirName.startsWith('c8run-')
-        ? installDirName.slice('c8run-'.length)
-        : version;
-      const componentDir = join(installDir, `${component}-${installedVersion}`);
-      return (
-        (component === 'connectors' &&
-          commandLineIncludesConnectorsClasspath(commandLine, installDir)) ||
-        (component === 'camunda-zeebe' &&
-          (commandLineIncludesCamundaClasspath(commandLine, componentDir) ||
-            commandLineIncludesCamundaLaunchIdentity(
-              commandLine,
-              entry.pid,
-              componentDir,
-            )))
-      );
-    });
-  }
-
-  if (isSupportedScriptInterpreterImagePath(executablePath)) {
-    if (typeof commandLine !== 'string' && !Array.isArray(commandLine)) {
-      return false;
-    }
-    return installDirs.some((installDir) => {
-      const installDirName = basename(installDir);
-      const installedVersion = installDirName.startsWith('c8run-')
-        ? installDirName.slice('c8run-'.length)
-        : version;
-      const componentDir = join(installDir, `${component}-${installedVersion}`);
-      const executable = component === 'camunda-zeebe' ? 'camunda' : component;
-      return componentLauncherPathMatches(
-        commandLine,
-        join(componentDir, 'bin', executable),
-        { allowArgv0: false },
-      );
-    });
-  }
-
-  const actualPath = stripTrailingSlashes(
-    normalizeProcessPath(resolve(executablePath)),
-  );
-  return installDirs.some((installDir) => {
-    const installDirName = basename(installDir);
-    const installedVersion = installDirName.startsWith('c8run-')
-      ? installDirName.slice('c8run-'.length)
-      : version;
-    const componentDir = join(installDir, `${component}-${installedVersion}`);
-    const executable = component === 'camunda-zeebe' ? 'camunda' : component;
-    const expectedPath = stripTrailingSlashes(
-      normalizeProcessPath(resolve(componentDir, 'bin', executable)),
-    );
-    return actualPath === expectedPath;
-  });
-}
-
 function recordedPidStatus(pid, signature) {
   if (!isPidAlive(pid)) {
     return 'stale';
@@ -3359,15 +1968,11 @@ function revalidatePidfileAttempt(
       continue;
     }
     if (!pidfileAttempt.has(entry.pid)) {
-      const recordedIdentity = pidfileRecordIdentity(record, version, entry.pid);
-      const recordedSignature = recordedIdentity.signature;
-      const signature = recordedSignature ?? processStartSignature(entry.pid);
-      pidfileAttempt.set(entry.pid, {
-        signature,
-        recordedSignature,
-        recordedOwnership: recordedIdentity.recordedOwnership,
-      });
-      previousSignatures.set(entry.pid, recordedSignature ?? signature);
+      const identity = pidfileIdentity(record, version, entry.pid, null);
+      identity.signature =
+        identity.recordedSignature ?? processStartSignature(entry.pid);
+      pidfileAttempt.set(entry.pid, identity);
+      previousSignatures.set(entry.pid, identity.signature);
     }
   }
 
@@ -3414,30 +2019,6 @@ function revalidatePidfileAttempt(
   }
 
   return hasUnverifiablePidfile;
-}
-
-function hasUnverifiablePidfileOwnership(cacheDir, version, pidfileAttempt) {
-  for (const entry of collectPidfileEntries(cacheDir, { version })) {
-    if (!isPidAlive(entry.pid)) {
-      continue;
-    }
-    if (pidfileAttempt.get(entry.pid)?.recordedOwnership) {
-      continue;
-    }
-    const executablePath = getProcessExecutablePath(entry.pid);
-    const commandLine = getProcessCommandLine(entry.pid);
-    if (
-      !processExecutableMatchesClusterLauncher(
-        executablePath,
-        commandLine,
-        entry,
-        version,
-      )
-    ) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function getPidRecordPath(cacheDir) {
@@ -3610,6 +2191,14 @@ function livePidfileSurvivors(record) {
   return (record?.pidfileSurvivors ?? []).filter(pidfileSurvivorIsLive);
 }
 
+// c8ctl signals only processes its start record proves it owns; anything else
+// is left to the user with the platform's own kill command.
+function manualKillCommand(pids) {
+  return osPlatform() === 'win32'
+    ? `taskkill ${pids.map((pid) => `/PID ${pid}`).join(' ')} /F`
+    : `kill ${pids.join(' ')}`;
+}
+
 // A pidfile whose PID was reused by an unrelated process blocks start and stop
 // fail-closed; name the files to remove once the user has checked the PID.
 function stalePidfileHint(cacheDir, pids) {
@@ -3652,6 +2241,12 @@ function recordedClusterPidSignatures(record) {
     }
   }
   return signatures;
+}
+
+function pidfileIdentity(record, version, pid, signature = processStartSignature(pid)) {
+  const { signature: recordedSignature, recordedOwnership } =
+    pidfileRecordIdentity(record, version, pid);
+  return { signature, recordedSignature, recordedOwnership };
 }
 
 function pidfileRecordIdentity(record, version, pid) {
@@ -4311,25 +2906,27 @@ export async function stopC8Run(
 
   logger.info('Stopping Camunda 8 local cluster...');
 
-  const pidfileAttempts = livePidfileVersions.map((version) => {
-    const processes = new Map();
+  // Snapshot each live pidfile process's identity once; later passes only add
+  // processes that appeared since.
+  const captureLivePidfiles = (version, processes = new Map()) => {
     for (const { pid } of livePidfileEntries(config.cacheDir, {
       version,
       knownSignatures: pidfileSignatures,
     })) {
-      const signature = processStartSignature(pid);
-      const recordedIdentity = pidfileRecordIdentity(record, version, pid);
-      const recordedSignature = recordedIdentity.signature;
-      if (signature || isPidAlive(pid)) {
-        processes.set(pid, {
-          signature,
-          recordedSignature,
-          recordedOwnership: recordedIdentity.recordedOwnership,
-        });
+      if (processes.has(pid)) {
+        continue;
+      }
+      const identity = pidfileIdentity(record, version, pid);
+      if (identity.signature || isPidAlive(pid)) {
+        processes.set(pid, identity);
       }
     }
-    return { version, processes };
-  });
+    return processes;
+  };
+  const pidfileAttempts = livePidfileVersions.map((version) => ({
+    version,
+    processes: captureLivePidfiles(version),
+  }));
   const pidfileAttemptsByVersion = new Map(
     pidfileAttempts.map(({ version, processes }) => [version, processes]),
   );
@@ -4342,8 +2939,10 @@ export async function stopC8Run(
     // A pidfile can become stale between version discovery and execution. Keep
     // the process identity so an unrelated process that reused its PID cannot
     // make an idle c8run stop look successful.
-    const pidfileAttempt =
-      pidfileAttemptsByVersion.get(version) ?? new Map();
+    const pidfileAttempt = captureLivePidfiles(
+      version,
+      pidfileAttemptsByVersion.get(version),
+    );
     const previousSignatures = new Map();
     for (const [pid, identity] of pidfileAttempt) {
       if (isPidAlive(pid)) {
@@ -4352,23 +2951,6 @@ export async function stopC8Run(
           identity.recordedSignature ?? identity.signature,
         );
       }
-    }
-    for (const { pid } of livePidfileEntries(config.cacheDir, {
-      version,
-      knownSignatures: pidfileSignatures,
-    })) {
-      if (!isPidAlive(pid) || pidfileAttempt.has(pid)) {
-        continue;
-      }
-      const signature = processStartSignature(pid);
-      const recordedIdentity = pidfileRecordIdentity(record, version, pid);
-      const recordedSignature = recordedIdentity.signature;
-      pidfileAttempt.set(pid, {
-        signature,
-        recordedSignature,
-        recordedOwnership: recordedIdentity.recordedOwnership,
-      });
-      previousSignatures.set(pid, recordedSignature ?? signature);
     }
     if (previousSignatures.size === 0) {
       continue;
@@ -4399,15 +2981,6 @@ export async function stopC8Run(
         pidfileAttempt,
         previousSignatures,
         record,
-      )
-    ) {
-      continue;
-    }
-    if (
-      hasUnverifiablePidfileOwnership(
-        config.cacheDir,
-        version,
-        pidfileAttempt,
       )
     ) {
       continue;
@@ -4491,14 +3064,7 @@ export async function stopC8Run(
           if (!isPidAlive(pid) || pidfileAttempt.has(pid)) {
             continue;
           }
-          const recordedIdentity = pidfileRecordIdentity(record, version, pid);
-          pidfileAttempt.set(pid, {
-            signature: previousSignatures.has(pid)
-              ? previousSignatures.get(pid)
-              : processStartSignature(pid),
-            recordedSignature: recordedIdentity.signature,
-            recordedOwnership: recordedIdentity.recordedOwnership,
-          });
+          pidfileAttempt.set(pid, pidfileIdentity(record, version, pid));
         }
 
         const purgeHint = purge
@@ -4614,7 +3180,7 @@ export async function stopC8Run(
       );
     } else {
       logger.warn(
-        'Some live c8run pidfile processes have no verifiable start signature; keeping their ' +
+        'Some live c8run pidfile processes have no c8ctl start record; keeping their ' +
           'version-attributed recovery record without signalling them.',
       );
     }
@@ -4719,8 +3285,8 @@ export async function stopC8Run(
     const lastErrorMessage =
       lastError instanceof Error ? ` ${lastError.message}` : '';
     throw new Error(
-      `Stop incomplete: ${unverifiedPidfilePids.length} c8run pidfile ${processLabel} could not be safely reaped because cluster ownership could not be verified (${pidLabel}: ${unverifiedPidfilePids.join(', ')}). ` +
-        `The version-attributed recovery record was kept; verify and stop these processes manually.${stalePidfileHint(config.cacheDir, unverifiedPidfilePids)}${lastErrorMessage}${purgeHint}`,
+      `Stop incomplete: ${unverifiedPidfilePids.length} c8run pidfile ${processLabel} could not be safely reaped because no c8ctl start record proves cluster ownership (${pidLabel}: ${unverifiedPidfilePids.join(', ')}). ` +
+        `The version-attributed recovery record was kept; verify and stop them manually: ${manualKillCommand(unverifiedPidfilePids)}.${stalePidfileHint(config.cacheDir, unverifiedPidfilePids)}${lastErrorMessage}${purgeHint}`,
     );
   }
   if (pidfileSurvivors.length > 0) {

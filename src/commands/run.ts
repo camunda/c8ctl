@@ -9,13 +9,13 @@
 
 import { readFileSync } from "node:fs";
 import { basename, extname } from "node:path";
-import {
-	ProcessDefinitionId,
-	TenantId,
-} from "@camunda8/orchestration-cluster-api";
 import { resolveTenantId } from "../core/index.ts";
 import { clusterInputOf, defineCommand } from "../framework/index.ts";
-import { callOperation } from "../services/index.ts";
+import {
+	callOperation,
+	ProcessDefinitionId,
+	TenantId,
+} from "../services/index.ts";
 import { extractProcessId, parseVariablesFlag } from "../utils/index.ts";
 
 // ─── defineCommand ───────────────────────────────────────────────────────────

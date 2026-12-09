@@ -10,6 +10,14 @@
  * is the primary brand color.
  */
 
+import {
+	formatBytes,
+	formatBytesOf,
+	formatDuration,
+	formatRate,
+} from "../shared/format.ts";
+import type { SetupProgressEvent } from "../shared/setup-progress.ts";
+
 // ── Brand styling ──────────────────────────────────────────────────
 
 const ESC = "\x1b[";
@@ -35,6 +43,121 @@ export function bannerStyle({ color }: { color: boolean }): BannerStyle {
 	return color
 		? { brand: BRAND_BLUE, bold: BOLD, dim: DIM, reset: RESET }
 		: { brand: "", bold: "", dim: "", reset: "" };
+}
+
+function fitBeforeSuffix(
+	prefix: string,
+	suffix: string,
+	maxWidth: number,
+): string {
+	const fittedSuffix =
+		suffix.length > maxWidth ? suffix.slice(-maxWidth) : suffix;
+	const prefixWidth = maxWidth - fittedSuffix.length;
+	if (prefix.length <= prefixWidth) return `${prefix}${fittedSuffix}`;
+	if (prefixWidth === 0) return fittedSuffix;
+	return `${prefix.slice(0, prefixWidth - 1)}…${fittedSuffix}`;
+}
+
+/**
+ * Adds metrics in priority order — percentage, elapsed time, rate, amount —
+ * skipping any that would overflow, and shows them in display order. The
+ * label only fits when every metric does.
+ */
+function formatCompactDownloadProgress(
+	event: Extract<SetupProgressEvent, { type: "download"; phase: "progress" }>,
+	elapsedMs: number,
+	maxWidth: number,
+): string {
+	const percentage =
+		event.total > 0
+			? `${Math.min(100, Math.floor((event.received / event.total) * 100))}%`
+			: undefined;
+	const amount =
+		event.total > 0
+			? formatBytesOf(event.received, event.total, { compact: true })
+			: `${formatBytes(event.received, { compact: true })} downloaded`;
+	const rate = [
+		event.speedBytesPerSecond !== undefined
+			? formatRate(event.speedBytesPerSecond, { compact: true })
+			: undefined,
+		event.etaSeconds !== undefined
+			? `ETA${formatDuration(event.etaSeconds)}`
+			: undefined,
+	]
+		.filter((part) => part !== undefined)
+		.join(" ");
+	const elapsed =
+		elapsedMs > 0
+			? `elapsed${formatDuration(elapsedMs / 1_000, { compact: true })}`
+			: "";
+	const shown = [percentage ?? "", amount, rate, elapsed];
+	const kept = new Set<number>();
+	const text = () =>
+		shown.filter((part, index) => part && kept.has(index)).join(" ");
+	for (const index of [0, 3, 2, 1]) {
+		kept.add(index);
+		if (text().length > maxWidth) kept.delete(index);
+	}
+	const withLabel = `${text()} ${event.label}`;
+	return kept.size === shown.length && withLabel.length <= maxWidth
+		? withLabel
+		: text();
+}
+
+export function formatSetupProgressEvent(
+	event: SetupProgressEvent,
+	{ elapsedMs = 0, maxWidth }: { elapsedMs?: number; maxWidth?: number } = {},
+): string {
+	const elapsed =
+		elapsedMs > 0 ? ` | ${formatDuration(elapsedMs / 1_000)} elapsed` : "";
+	const fit = (prefix: string, compactPrefix = prefix) =>
+		maxWidth === undefined || prefix.length + elapsed.length <= maxWidth
+			? `${prefix}${elapsed}`
+			: fitBeforeSuffix(compactPrefix, elapsed, maxWidth);
+
+	if (event.type === "activity") {
+		return fit(
+			event.phase === "start"
+				? `${event.label}...`
+				: `${event.success ? "Finished" : "Could not finish"} ${event.label}`,
+		);
+	}
+	if (event.phase === "start") return fit(`Downloading ${event.label}...`);
+	if (event.phase === "end") {
+		const size = formatBytes(event.received);
+		const compactSize = formatBytes(event.received, { compact: true });
+		return event.success
+			? fit(
+					`Downloaded ${event.label} (${size})`,
+					`Downloaded ${compactSize} — ${event.label}`,
+				)
+			: fit(
+					`Download failed for ${event.label} (${size} received)`,
+					`Failed ${compactSize} received — ${event.label}`,
+				);
+	}
+
+	const progress =
+		event.total > 0
+			? `${Math.min(100, Math.floor((event.received / event.total) * 100))}% `
+			: "";
+	const amount =
+		event.total > 0
+			? formatBytesOf(event.received, event.total)
+			: `${formatBytes(event.received)} downloaded`;
+	const speed =
+		event.speedBytesPerSecond !== undefined
+			? ` at ${formatRate(event.speedBytesPerSecond)}`
+			: "";
+	const eta =
+		event.etaSeconds !== undefined
+			? `, ETA ${formatDuration(event.etaSeconds)}`
+			: "";
+	const prefix = `Downloading ${event.label}: ${progress}(${amount})${speed}${eta}`;
+	if (maxWidth === undefined || prefix.length + elapsed.length <= maxWidth) {
+		return `${prefix}${elapsed}`;
+	}
+	return formatCompactDownloadProgress(event, elapsedMs, maxWidth);
 }
 
 // ── What setup can install ─────────────────────────────────────────
@@ -241,21 +364,76 @@ export const SETUP_STEPS: readonly SetupStep[] = [
 	},
 ];
 
+// ── Machine inventory ──────────────────────────────────────────────
+
+/** What setup found on the machine before asking what to install. */
+export interface SetupInventory {
+	/** Camunda 8 Run versions in the c8ctl cache. */
+	readonly c8runVersions: readonly string[];
+	/** The local cluster's health endpoint answers healthy. */
+	readonly clusterHealthy: boolean;
+	/** c8ctl's own cluster status reports a running cluster. */
+	readonly clusterManaged: boolean;
+	readonly clusterVersion?: string;
+	/**
+	 * The cluster runs but its status carries recovery guidance (a failed
+	 * startup with surviving processes, or untracked processes) — setup
+	 * must not promise reuse.
+	 */
+	readonly clusterRecovery?: string;
+	/** Where a c8ctl-managed Desktop Modeler is installed. */
+	readonly modelerPath?: string;
+	readonly aiTools: readonly string[];
+}
+
+/** The inventory lines setup prints before the selection prompt. */
+export function renderSetupInventory(inventory: SetupInventory): string {
+	const version = inventory.clusterVersion
+		? ` (Camunda 8 Run ${inventory.clusterVersion})`
+		: "";
+	const cluster = inventory.clusterRecovery
+		? `running, but needs attention: ${inventory.clusterRecovery}`
+		: inventory.clusterHealthy
+			? inventory.clusterManaged
+				? `running${version}; setup reuses it`
+				: "running, not started by c8ctl; setup reuses it"
+			: inventory.clusterManaged
+				? `started${version} but not healthy yet; check: c8ctl cluster status`
+				: "not running";
+	return [
+		"Found on this machine:",
+		`  Camunda 8 Run: ${inventory.c8runVersions.length > 0 ? `${inventory.c8runVersions.join(", ")} downloaded` : "not downloaded yet"}`,
+		`  Local cluster: ${cluster}`,
+		`  Desktop Modeler: ${inventory.modelerPath ? `installed at ${inventory.modelerPath}; setup reuses it` : "not installed by c8ctl"}`,
+		`  AI tools: ${inventory.aiTools.length > 0 ? inventory.aiTools.join(", ") : "none detected"}`,
+	].join("\n");
+}
+
 // ── Step results ───────────────────────────────────────────────────
 
-export type SetupStepStatus = "success" | "error" | "skipped";
+export type SetupStepStatus =
+	| "success"
+	| "reused"
+	| "warning"
+	| "error"
+	| "skipped";
 
 const STATUS_TAGS: Record<SetupStepStatus, string> = {
 	success: "[SUCCESS]",
+	reused: "[REUSED]",
+	warning: "[WARNING]",
 	error: "[ERROR]",
 	skipped: "[SKIPPED]",
 };
 
 const GREEN = `${ESC}32m`;
+const YELLOW = `${ESC}33m`;
 const RED = `${ESC}31m`;
 
 const STATUS_COLORS: Record<SetupStepStatus, string> = {
 	success: GREEN,
+	reused: GREEN,
+	warning: YELLOW,
 	error: RED,
 	skipped: DIM,
 };
@@ -263,8 +441,8 @@ const STATUS_COLORS: Record<SetupStepStatus, string> = {
 /**
  * The tail of a finished step's line: a dot leader and the status tag.
  * `width` is the longest title in the plan, so the tags line up. With
- * `color`, the tag is green on success, red on error and dim when
- * skipped.
+ * `color`, success and reused, warning, error, and skipped statuses use
+ * green, yellow, red, and dim tags.
  */
 export function formatStepStatusSuffix(
 	title: string,

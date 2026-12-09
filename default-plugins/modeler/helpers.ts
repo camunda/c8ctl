@@ -81,19 +81,22 @@ function megabytes(bytes: number): string {
  */
 export function renderDownloadProgress({
 	received,
+	transferred = received,
 	total,
 	elapsedMs,
 	columns,
 	color,
 }: {
 	received: number;
+	/** Bytes received by this invocation; the rate and ETA basis. */
+	transferred?: number;
 	total: number;
 	elapsedMs: number;
 	columns: number;
 	color: boolean;
 }): string {
 	const rate =
-		elapsedMs >= MIN_RATE_SAMPLE_MS ? (received * 1000) / elapsedMs : 0;
+		elapsedMs >= MIN_RATE_SAMPLE_MS ? (transferred * 1000) / elapsedMs : 0;
 	const speed =
 		elapsedMs >= MIN_RATE_SAMPLE_MS ? [`${megabytes(rate)} MB/s`] : [];
 	if (total <= 0) {

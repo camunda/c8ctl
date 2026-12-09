@@ -35,6 +35,10 @@
  *                                   the start (before any `cluster
  *                                   start`); any other value starts it
  *                                   down.
+ *   C8CTL_SETUP_STUB_CLUSTER_RECOVERY=1 — `cluster status --json` reports
+ *                                   a running cluster with recovery
+ *                                   guidance while the shared health
+ *                                   endpoint still answers UP.
  *   C8CTL_SETUP_STUB_CAPTURE=file — the process-instance creation request
  *                                   body is written to this file.
  *   C8CTL_SETUP_STUB_DEPLOY_CAPTURE=file — the deployment request's
@@ -64,11 +68,25 @@
  *   C8CTL_SETUP_STUB_MODELER=homebrew — preview a Homebrew-managed app.
  *   C8CTL_SETUP_STUB_CLUSTER_WARN=1 — the fake `cluster start` prints a
  *                                   warning on stderr while succeeding.
- *   C8CTL_SETUP_STUB_CLUSTER_DIES_BEFORE_DEPLOY=1 — the first local
- *                                   health check passes; the next fails.
+ *   C8CTL_SETUP_STUB_CLUSTER_ROUTINE_STDERR=1 — the fake `cluster start`
+ *                                   prints routine stderr while succeeding.
+ *   C8CTL_SETUP_STUB_CLUSTER_DIES_BEFORE_DEPLOY=1 — the first healthy
+ *                                   local health check passes; later
+ *                                   checks fail.
  *   C8CTL_SETUP_STUB_MODELER_WARN=1 — fake `modeler install` as a skip
  *                                   that prints an update warning among
  *                                   routine stderr.
+ *   C8CTL_SETUP_STUB_MODELER_ASSOC_WARN=1 — fake `modeler install` prints a
+ *                                   file-association warning without the
+ *                                   update command marker.
+ *   C8CTL_SETUP_STUB_MODELER_SLOW_WARN=1 — fake `modeler install` as a
+ *                                   successful download with a slow-download
+ *                                   warning on stderr.
+ *   C8CTL_SETUP_STUB_MODELER_FRESH_INSTALL=1 — fake `modeler install` as a
+ *                                   real download and install, while the
+ *                                   uninstall probe still reports a managed
+ *                                   installation (a dangling launcher after a
+ *                                   partial removal).
  *   C8CTL_SETUP_STUB_SKILL_PATH=path — report a listed skill at this
  *                                   path, for removal safety tests.
  *   C8CTL_SETUP_STUB_SKILL_SECOND_PATH=path — report a second path for each
@@ -83,6 +101,9 @@
  *                                   source, as another installer leaves
  *                                   it, and refuse installs over existing
  *                                   skill directories, as gh does.
+ *   C8CTL_SETUP_STUB_GH_MISSING=1 — report that `gh` is not installed.
+ *   C8CTL_SETUP_STUB_GH_VERSION=x — report this GitHub CLI version.
+ *   C8CTL_SETUP_STUB_GH_CAPTURE=file — append every fake `gh` invocation.
  *   C8CTL_SETUP_STUB_MCP_CONFLICT_PATH=file — replace the orchestration
  *                                   entry with a foreign one before the
  *                                   first `mcp uninstall` child.
@@ -94,6 +115,10 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join, relative } from "node:path";
 import { PassThrough } from "node:stream";
+import {
+	type SetupProgressEvent,
+	serializeSetupProgressEvent,
+} from "../../default-plugins/shared/setup-progress.ts";
 
 // ── Desktop Modeler looks installed ────────────────────────────────
 // macOS and Windows look the app up at fixed paths. The Linux lookup
@@ -260,7 +285,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * separate CLI processes of a test (setup run, then removal run).
  */
 let clusterRunning = clusterUpAtBoot;
-let clusterHealthChecks = 0;
+let clusterSeenHealthy = false;
 let clusterStatusProbes = 0;
 let mcpConflictInjected = false;
 
@@ -306,14 +331,55 @@ const CLUSTER_CHILD_OUTPUT = {
 		"Cluster is ready!\n",
 };
 
+function clusterDownloadProgress(): string {
+	const label = "Camunda 8.10 for darwin";
+	const MiB = 1024 ** 2;
+	const events: SetupProgressEvent[] = [
+		{
+			version: 1,
+			type: "download",
+			phase: "start",
+			label,
+			received: 0,
+			total: 0,
+		},
+		{
+			version: 1,
+			type: "download",
+			phase: "progress",
+			label,
+			received: 43 * MiB,
+			total: 100 * MiB,
+			speedBytesPerSecond: 10 * MiB,
+			etaSeconds: 6,
+		},
+		{
+			version: 1,
+			type: "download",
+			phase: "end",
+			label,
+			received: 100 * MiB,
+			total: 100 * MiB,
+			success: true,
+		},
+	];
+	return events.map(serializeSetupProgressEvent).join("");
+}
+
 /** A plugin warning that a successful `cluster start` can still print. */
 const CLUSTER_CHILD_WARNING =
-	"Could not persist the durable cluster PID record (disk full); the cluster is still tracked via its markers and pidfiles.\n";
+	"⚠ Could not persist the durable cluster PID record (disk full); the cluster is still tracked via its markers and pidfiles.\n";
 
 /** A skipped `modeler install`: an update warning after routine stderr. */
 const MODELER_INSTALL_UPDATE_WARNING =
 	"routine modeler stderr\n" +
-	"Camunda Modeler 5.51.0 is installed, but 5.52.0 is available. Run `c8ctl modeler update` to update it.\n";
+	"⚠ Camunda Modeler 5.51.0 is installed, but 5.52.0 is available. Run `c8ctl modeler update` to update it.\n";
+
+/** A warning from `modeler install` that has no update command marker. */
+const MODELER_INSTALL_FILE_ASSOCIATION_WARNING =
+	"⚠ Could not register Camunda Modeler with macOS Launch Services. Open Camunda Modeler once so macOS picks up its file associations.\n";
+const MODELER_INSTALL_SLOW_DOWNLOAD_WARNING =
+	"⚠ Download is slower than expected: average speed 0.01 MB/s; estimated total time 2h 11m 3s (2h 10m 59s remaining). Try a faster network; Use a mirror: set C8CTL_MODELER_DOWNLOAD_URL to a base URL with the same layout as the official Camunda download.\n";
 
 function fakeChild(
 	exitCode: number,
@@ -336,6 +402,41 @@ function fakeChild(
 	return child;
 }
 
+function delayedFakeChild(
+	exitCode: number,
+	{
+		stdout = "",
+		stderr = "",
+		delayedStderr = "",
+		delayMs,
+		closeDelayMs = 0,
+	}: {
+		stdout?: string;
+		stderr?: string;
+		delayedStderr?: string;
+		delayMs: number;
+		closeDelayMs?: number;
+	},
+): FakeChild {
+	const child = new FakeChild();
+	let open = 2;
+	const done = () => {
+		open -= 1;
+		if (open === 0) child.emit("close", exitCode, null);
+	};
+	process.nextTick(() => {
+		child.stdout.on("end", done);
+		child.stderr.on("end", done);
+		child.stdout.end(stdout);
+		child.stderr.write(stderr);
+		setTimeout(() => {
+			if (delayedStderr) child.stderr.write(delayedStderr);
+			setTimeout(() => child.stderr.end(), closeDelayMs);
+		}, delayMs);
+	});
+	return child;
+}
+
 /**
  * The fake GitHub CLI for skill discovery, installation and updates.
  * Shared by the spawn and spawnSync patches: listing reports skill
@@ -346,7 +447,27 @@ function fakeGh(commandArgs: string[]): {
 	status: number;
 	stdout: string;
 	stderr: string;
+	error?: Error;
 } {
+	const capture = process.env.C8CTL_SETUP_STUB_GH_CAPTURE;
+	if (capture) {
+		fs.appendFileSync(capture, `${JSON.stringify(commandArgs)}\n`);
+	}
+	if (commandArgs[0] === "--version") {
+		if (process.env.C8CTL_SETUP_STUB_GH_MISSING === "1") {
+			return {
+				status: 127,
+				stdout: "",
+				stderr: "",
+				error: Object.assign(new Error("spawn gh ENOENT"), { code: "ENOENT" }),
+			};
+		}
+		return {
+			status: 0,
+			stdout: `gh version ${process.env.C8CTL_SETUP_STUB_GH_VERSION ?? "2.95.0"} (2026-01-01)\n`,
+			stderr: "",
+		};
+	}
 	const skillRoot = join(process.env.HOME ?? "", ".claude", "skills");
 	const skillMarker = join(skillRoot, ".c8ctl-installed");
 	const installedSkillNames = fs.existsSync(skillMarker)
@@ -355,10 +476,6 @@ function fakeGh(commandArgs: string[]): {
 				.split(/\r?\n/)
 				.filter((name) => name.length > 0)
 		: [];
-	const capture = process.env.C8CTL_SETUP_STUB_GH_CAPTURE;
-	if (capture) {
-		fs.appendFileSync(capture, `${JSON.stringify(commandArgs)}\n`);
-	}
 	const unmanagedSkills = process.env.C8CTL_SETUP_STUB_UNMANAGED_SKILLS === "1";
 	if (commandArgs[1] === "list" && unmanagedSkills) {
 		return {
@@ -513,6 +630,16 @@ const realSpawn = childProcess.spawn;
 Object.defineProperty(childProcess, "spawn", {
 	value: (...args: unknown[]) => {
 		const [command, rest] = [args[0], args.slice(1)];
+		const spawnOptions = rest[1];
+		const childEnv =
+			typeof spawnOptions === "object" && spawnOptions !== null
+				? Reflect.get(spawnOptions, "env")
+				: undefined;
+		const progressEnabled =
+			process.env.C8CTL_SETUP_STUB_PROGRESS === "1" &&
+			typeof childEnv === "object" &&
+			childEnv !== null &&
+			Reflect.get(childEnv, "C8CTL_SETUP_PROGRESS") === "1";
 		const argv = [command, ...(Array.isArray(rest[0]) ? rest[0] : [])].map(
 			String,
 		);
@@ -591,10 +718,22 @@ Object.defineProperty(childProcess, "spawn", {
 				const version = running
 					? (clusterMarkerVersion() ?? runningVersion())
 					: null;
+				// A shared health endpoint can answer UP while the cluster
+				// itself needs recovery (a failed startup with surviving
+				// processes): status and recovery guidance travel together.
+				const needsRecovery =
+					running && process.env.C8CTL_SETUP_STUB_CLUSTER_RECOVERY === "1";
 				return fakeChild(0, {
 					stdout: `${JSON.stringify({
-						status: running ? "running" : "stopped",
+						status: needsRecovery
+							? "running after failed startup"
+							: running
+								? "running"
+								: "stopped",
 						version,
+						recovery: needsRecovery
+							? "Cluster processes are still running after a failed startup. Review the startup error or c8run logs; a responding shared health endpoint does not mean all tenants are ready. Run c8ctl cluster stop before retrying."
+							: undefined,
 					})}\n`,
 				});
 			}
@@ -606,17 +745,60 @@ Object.defineProperty(childProcess, "spawn", {
 						stderr: "stubbed cluster failure diagnostics\n",
 					});
 				}
+				const activityMode = process.env.C8CTL_SETUP_STUB_PROGRESS_ACTIVITY;
+				if (activityMode === "success" || activityMode === "failure") {
+					if (activityMode === "success") {
+						clusterRunning = true;
+						const marker = clusterMarkerPath();
+						if (marker) {
+							fs.mkdirSync(dirname(marker), { recursive: true });
+							fs.writeFileSync(marker, runningVersion() ?? "8.10");
+						}
+					}
+					const label = "Waiting for Camunda 8 Run to become healthy";
+					const startEvent = serializeSetupProgressEvent({
+						version: 1,
+						type: "activity",
+						phase: "start",
+						label,
+					});
+					const endEvent =
+						activityMode === "success"
+							? serializeSetupProgressEvent({
+									version: 1,
+									type: "activity",
+									phase: "end",
+									label,
+									success: true,
+								})
+							: "";
+					return delayedFakeChild(activityMode === "success" ? 0 : 1, {
+						stderr: startEvent,
+						delayedStderr: endEvent,
+						delayMs: 2_500,
+						closeDelayMs: activityMode === "success" ? 1_500 : 0,
+					});
+				}
 				clusterRunning = true;
 				const marker = clusterMarkerPath();
 				if (marker) {
 					fs.mkdirSync(dirname(marker), { recursive: true });
 					fs.writeFileSync(marker, runningVersion() ?? "8.10");
 				}
+				const clusterStderr = [
+					...(process.env.C8CTL_SETUP_STUB_CLUSTER_ROUTINE_STDERR === "1"
+						? ["routine cluster stderr\n"]
+						: []),
+					...(process.env.C8CTL_SETUP_STUB_CLUSTER_WARN === "1"
+						? [CLUSTER_CHILD_WARNING]
+						: []),
+				].join("");
 				return fakeChild(0, {
 					...CLUSTER_CHILD_OUTPUT,
-					...(process.env.C8CTL_SETUP_STUB_CLUSTER_WARN === "1"
-						? { stderr: CLUSTER_CHILD_WARNING }
-						: {}),
+					stderr: [
+						...(progressEnabled ? [clusterDownloadProgress()] : []),
+						clusterStderr,
+					].join(""),
 				});
 			}
 			if (argv.includes("stop")) {
@@ -690,6 +872,16 @@ Object.defineProperty(childProcess, "spawn", {
 			return fakeChild(1);
 		}
 		if (
+			process.env.C8CTL_SETUP_STUB_MODELER_ASSOC_WARN === "1" &&
+			argv.includes("modeler") &&
+			argv.includes("install")
+		) {
+			return fakeChild(0, {
+				stdout: "Camunda Modeler is installed at /usr/bin/camunda-modeler.\n",
+				stderr: `routine modeler stderr\n${MODELER_INSTALL_FILE_ASSOCIATION_WARNING}`,
+			});
+		}
+		if (
 			process.env.C8CTL_SETUP_STUB_MODELER_WARN === "1" &&
 			argv.includes("modeler") &&
 			argv.includes("install")
@@ -699,6 +891,33 @@ Object.defineProperty(childProcess, "spawn", {
 					"Camunda Modeler is already installed at /usr/bin/camunda-modeler; skipping installation.\n",
 				stderr: MODELER_INSTALL_UPDATE_WARNING,
 			});
+		}
+		if (
+			process.env.C8CTL_SETUP_STUB_MODELER_SLOW_WARN === "1" &&
+			argv.includes("modeler") &&
+			argv.includes("install")
+		) {
+			return fakeChild(0, {
+				stdout: "Camunda Modeler is installed successfully.\n",
+				stderr: `routine modeler stderr\n${MODELER_INSTALL_SLOW_DOWNLOAD_WARNING}`,
+			});
+		}
+		if (
+			process.env.C8CTL_SETUP_STUB_MODELER_FRESH_INSTALL === "1" &&
+			argv.includes("modeler") &&
+			argv.includes("install")
+		) {
+			return fakeChild(0, {
+				stdout:
+					"Installed Camunda Modeler 5.52.0 to /Applications/Camunda Modeler.app.\n",
+			});
+		}
+		if (
+			process.env.C8CTL_SETUP_STUB_HOLD_MODELER_INSTALL === "1" &&
+			argv.includes("modeler") &&
+			argv.includes("install")
+		) {
+			return delayedFakeChild(0, { delayMs: 2_500 });
 		}
 		// `modeler uninstall` would uninstall a real Modeler — fake it like the
 		// cluster children. The dry-run probe answers a JSON payload; the
@@ -823,6 +1042,10 @@ globalThis.fetch = async (
 		return new Response(null, { status: 200 });
 	}
 
+	if (url === "https://api.github.com/") {
+		return new Response(null, { status: 200 });
+	}
+
 	// Blueprint scaffolding from GitHub.
 	if (/^https:\/\/api\.github\.com\/repos\/[^/]+\/[^/]+\/commits\//.test(url)) {
 		return json({ sha: COMMIT_SHA });
@@ -842,10 +1065,9 @@ globalThis.fetch = async (
 
 	// Local cluster health — UP once the fake `cluster start` ran.
 	if (url.startsWith("http://localhost:9600/")) {
-		clusterHealthChecks += 1;
 		if (
 			process.env.C8CTL_SETUP_STUB_CLUSTER_DIES_BEFORE_DEPLOY === "1" &&
-			clusterHealthChecks > 1
+			clusterSeenHealthy
 		) {
 			clusterRunning = false;
 		}
@@ -854,6 +1076,7 @@ globalThis.fetch = async (
 				code: "ECONNREFUSED",
 			});
 		}
+		clusterSeenHealthy = true;
 		return json({ status: "UP" });
 	}
 

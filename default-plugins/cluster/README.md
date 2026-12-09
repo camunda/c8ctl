@@ -130,6 +130,12 @@ Without a known failed startup, live processes lacking an active marker are
 reported as **`running (untracked)`**, with neutral recovery guidance. Both text
 and JSON status include instructions to stop the surviving processes.
 
+`cluster stop` signals a process itself only when the PID record written by
+`cluster start` proves c8ctl owns it (the process start signature matches). For
+an untracked cluster it runs c8run's own `stop`. If processes survive that,
+`cluster stop` exits 1 and lists their PIDs with the command to stop them
+manually (`kill`, or `taskkill` on Windows).
+
 ## How it works
 
 1. **Download**: Automatically downloads the correct c8run binary for your platform from the Camunda Download Center
@@ -155,11 +161,13 @@ Set `C8RUN_CACHE_DIR` environment variable to override.
 
 ### Download interruptions
 
-The c8run archive is several hundred MB. If the connection drops, `c8ctl cluster start` and `c8ctl cluster install` retry up to three times and resume from where the download stopped when the server supports it. An attempt that receives no data for 60 seconds is aborted and retried. If the download still fails, the error names the cause and suggests what to try:
+The c8run archive is several hundred MB. If the connection drops, `c8ctl cluster start` and `c8ctl cluster install` retry up to three times and resume from where the download stopped when the server supports it. A resumable partial is kept in the cache across command invocations and resumed only when its saved ETag or Last-Modified validator still matches; otherwise c8ctl explains why it restarts from zero. An attempt that receives no data for 60 seconds is aborted and retried. A very slow download emits one warning with an estimated completion time and options to try. If the download still fails, the error names the cause and suggests what to try:
 
 - Behind a proxy, set `HTTPS_PROXY` together with `NODE_USE_ENV_PROXY=1` (Node.js 22.21+ or 24.5+).
 - Set `C8CTL_C8RUN_DOWNLOAD_URL` to download from a mirror with the same layout as the Camunda Download Center.
 - Add `--verbose` to print HTTP details for each download attempt: request and response headers, timing, throughput, and the full error cause chain.
+
+The C8Run release folders do not publish a checksum manifest, so c8ctl cannot compare the downloaded archive against a release hash.
 
 ## Physical-tenant verification
 

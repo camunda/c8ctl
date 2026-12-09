@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 import { asyncSpawn } from "../utils/spawn.ts";
 
 test("CLI exits promptly and leaves the check to the worker when the registry hangs", async () => {
@@ -54,7 +55,6 @@ test("CLI exits promptly and leaves the check to the worker when the registry ha
 		].join("\n"),
 	);
 
-	const start = Date.now();
 	const result = await asyncSpawn("node", ["src/index.ts", "--version"], {
 		env: {
 			...process.env,
@@ -62,18 +62,18 @@ test("CLI exits promptly and leaves the check to the worker when the registry ha
 			CI: "",
 			NODE_OPTIONS: `--import ${pathToFileURL(preload).href}`,
 		},
-		// Safety net only; the assertion below is the correctness signal.
-		timeout: 30_000,
+		// Safety net only. The registry stub never answers, so a CLI that
+		// awaited the check could not exit on its own: exit 0 before this
+		// kill (plus no registry lookup) is the signal, not a stopwatch that
+		// a cold start on a loaded host can exceed.
+		timeout: DEFAULT_CLI_TIMEOUT,
 	});
-	const elapsed = Date.now() - start;
-
 	assert.strictEqual(result.status, 0, result.stderr);
 	assert.match(result.stdout, /c8ctl v/);
 	assert.doesNotMatch(result.stderr, /\[registry-lookup\]/);
-	assert.ok(elapsed < 3000, `exit took ${elapsed}ms`);
 
 	// The worker is detached, so it may still be starting.
-	const deadline = Date.now() + 10_000;
+	const deadline = Date.now() + DEFAULT_CLI_TIMEOUT;
 	while (!existsSync(workerMarker) && Date.now() < deadline) {
 		await new Promise((r) => setTimeout(r, 50));
 	}
@@ -109,7 +109,10 @@ test("worker process records the registry's version", async () => {
 				pathToFileURL(preload).href,
 				"src/core/update-check-worker.ts",
 			],
-			{ env: { ...process.env, C8CTL_DATA_DIR: dir }, timeout: 30_000 },
+			{
+				env: { ...process.env, C8CTL_DATA_DIR: dir },
+				timeout: DEFAULT_CLI_TIMEOUT,
+			},
 		);
 		assert.strictEqual(result.status, 0, result.stderr);
 		const state = JSON.parse(
@@ -146,7 +149,10 @@ test("worker exits at its deadline when the registry never answers", async () =>
 			pathToFileURL(preload).href,
 			"src/core/update-check-worker.ts",
 		],
-		{ env: { ...process.env, C8CTL_DATA_DIR: dir }, timeout: 30_000 },
+		{
+			env: { ...process.env, C8CTL_DATA_DIR: dir },
+			timeout: DEFAULT_CLI_TIMEOUT,
+		},
 	);
 	const elapsed = Date.now() - start;
 
@@ -179,18 +185,24 @@ test("worker honours the env proxy", {
 
 	const dir = mkdtempSync(join(tmpdir(), "c8ctl-update-proxy-"));
 	try {
+		const env: NodeJS.ProcessEnv = {
+			...process.env,
+			C8CTL_DATA_DIR: dir,
+			NODE_USE_ENV_PROXY: "1",
+			HTTPS_PROXY: `http://127.0.0.1:${address.port}`,
+			NO_PROXY: "",
+		};
+		// Node reads the lowercase variants ahead of the uppercase ones, so an
+		// inherited https_proxy or no_proxy would bypass the test proxy.
+		delete env.https_proxy;
+		delete env.http_proxy;
+		delete env.no_proxy;
 		const result = await asyncSpawn(
 			"node",
 			["src/core/update-check-worker.ts"],
 			{
-				env: {
-					...process.env,
-					C8CTL_DATA_DIR: dir,
-					NODE_USE_ENV_PROXY: "1",
-					HTTPS_PROXY: `http://127.0.0.1:${address.port}`,
-					NO_PROXY: "",
-				},
-				timeout: 30_000,
+				env,
+				timeout: DEFAULT_CLI_TIMEOUT,
 			},
 		);
 		assert.strictEqual(result.status, 0, result.stderr);

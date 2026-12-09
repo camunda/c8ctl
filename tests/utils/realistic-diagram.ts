@@ -5,6 +5,7 @@
 
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { DEFAULT_CLI_TIMEOUT } from "./deadline.ts";
 import { makeTestEnv } from "./mocks.ts";
 import { asyncSpawn } from "./spawn.ts";
 
@@ -107,7 +108,7 @@ export async function writeTemplatedDiagram(dir: string): Promise<string> {
 			{
 				cwd: ROOT,
 				env: makeTestEnv({ C8CTL_DATA_DIR: dir }),
-				timeout: 30_000,
+				timeout: DEFAULT_CLI_TIMEOUT,
 			},
 		);
 		if (applied.status !== 0) {

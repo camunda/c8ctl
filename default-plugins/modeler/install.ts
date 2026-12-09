@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import {
 	accessSync,
 	constants,
-	createWriteStream,
 	existsSync,
 	linkSync,
 	lstatSync,
@@ -18,11 +17,17 @@ import {
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
-import { Readable, Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
-import { isRecord, type Logger } from "../../src/core/index.ts";
+import { homedir } from "node:os";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { getUserDataDir, isRecord, type Logger } from "../../src/core/index.ts";
+import {
+	DEFAULT_DOWNLOAD_RETRY_DELAY_MS,
+	DEFAULT_DOWNLOAD_STALL_TIMEOUT_MS,
+	downloadWithRetry,
+	fetchTextWithRetry,
+} from "../shared/download.ts";
+import { formatBytes } from "../shared/format.ts";
+import { startActivity } from "../shared/setup-progress.ts";
 import {
 	assertModelerArchiveName,
 	assertModelerLinuxReleaseName,
@@ -66,7 +71,13 @@ export type ModelerInstallResult =
 const APP_BUNDLE_NAME = "Camunda Modeler.app";
 const SYSTEM_APPLICATIONS_DIR = "/Applications";
 const MANUAL_DOWNLOAD_URL = MODELER_RELEASE_URL;
-const DOWNLOAD_STALL_TIMEOUT_MS = 60_000;
+const MODELER_DOWNLOAD_MIRROR_ENV = "C8CTL_MODELER_DOWNLOAD_URL";
+const MODELER_DOWNLOAD_RETRY_DELAY_ENV =
+	"C8CTL_MODELER_DOWNLOAD_RETRY_DELAY_MS";
+const MODELER_DOWNLOAD_STALL_TIMEOUT_ENV =
+	"C8CTL_MODELER_DOWNLOAD_STALL_TIMEOUT_MS";
+const PACKAGE_MANAGER_TIMEOUT_ENV = "C8CTL_MODELER_PACKAGE_MANAGER_TIMEOUT_MS";
+const DEFAULT_PACKAGE_MANAGER_TIMEOUT_MS = 15 * 60 * 1000;
 const LAUNCH_SERVICES_REGISTER =
 	"/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister";
 // Downloads made outside a browser are not quarantined, so Gatekeeper never
@@ -108,12 +119,10 @@ const CREATE_SHORTCUT_SCRIPT =
 // and link its launcher there.
 const LINUX_INSTALL_ROOT = "/usr/bin";
 const LINUX_EXECUTABLE = "camunda-modeler";
-// The Linux lifecycle lock lives at a fixed system-wide path: every
-// invocation modifies the same /usr/bin launcher and release directories,
-// so a TMPDIR-dependent location would let two runs with different
-// environments lock different files and still race.
-const LINUX_LIFECYCLE_LOCK = "/tmp/c8ctl-modeler-lifecycle.lock";
-const LINUX_LIFECYCLE_RECLAIM_LOCK = `${LINUX_LIFECYCLE_LOCK}.reclaim`;
+// Use a fixed lock path: Linux operations modify shared /usr/bin files, and
+// macOS operations share their cached archives and installed app bundle.
+const MODELER_LIFECYCLE_LOCK = "/tmp/c8ctl-modeler-lifecycle.lock";
+const MODELER_LIFECYCLE_RECLAIM_LOCK = `${MODELER_LIFECYCLE_LOCK}.reclaim`;
 
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
@@ -129,9 +138,9 @@ function errorCode(error: unknown): string | undefined {
 }
 
 // ---------------------------------------------------------------------------
-// Linux lifecycle lock — concurrent install/update/remove runs share the
-// release directories and the launcher in /usr/bin, so without serialisation
-// a losing run would delete the winning run's files mid-flight.
+// Modeler lifecycle lock — Linux operations share release directories and the
+// launcher in /usr/bin; macOS operations share cached archives and app bundles.
+// Without serialisation, one run could delete files another is using.
 //
 // The lock file holds `{pid, token}` JSON and is created atomically with
 // "wx". A lock is reclaimed only when its owner process is dead (or the
@@ -212,7 +221,7 @@ function releaseOwnLifecycleLock(path: string): void {
 
 function lifecycleLockBusy(): Error {
 	return new Error(
-		`Another c8ctl Modeler operation is in progress. Wait for it to finish, or remove ${LINUX_LIFECYCLE_LOCK} if you are sure none is running.`,
+		`Another c8ctl Modeler operation is in progress. Wait for it to finish, or remove ${MODELER_LIFECYCLE_LOCK} if you are sure none is running.`,
 	);
 }
 
@@ -221,77 +230,81 @@ function lifecycleLockBusy(): Error {
  * create our own. Returns true when the main lock was acquired this way.
  */
 function reclaimStaleLifecycleLock(logger: Logger): boolean {
-	if (!tryCreateLifecycleLock(LINUX_LIFECYCLE_RECLAIM_LOCK)) {
+	if (!tryCreateLifecycleLock(MODELER_LIFECYCLE_RECLAIM_LOCK)) {
 		// Fail closed: never reclaim the meta-lock itself. Checking a stale
 		// meta-lock and unlinking it cannot be atomic, so two runs doing so
 		// could delete a freshly acquired replacement and both enter main-lock
 		// reclamation. The critical section is a few syscalls, so a leftover
 		// meta-lock means a killed reclaimer — leave recovery to the user.
 		throw new Error(
-			`Another c8ctl Modeler operation is recovering an interrupted run's lock. If no such operation is running, remove ${LINUX_LIFECYCLE_RECLAIM_LOCK} and ${LINUX_LIFECYCLE_LOCK} manually.`,
+			`Another c8ctl Modeler operation is recovering an interrupted run's lock. If no such operation is running, remove ${MODELER_LIFECYCLE_RECLAIM_LOCK} and ${MODELER_LIFECYCLE_LOCK} manually.`,
 		);
 	}
 	try {
 		// Re-verify under the meta-lock: the stale main lock may already be
 		// gone or have been replaced by a live owner.
 		if (
-			!pathExists(LINUX_LIFECYCLE_LOCK) ||
-			!isStaleLock(LINUX_LIFECYCLE_LOCK)
+			!pathExists(MODELER_LIFECYCLE_LOCK) ||
+			!isStaleLock(MODELER_LIFECYCLE_LOCK)
 		) {
 			return false;
 		}
 		logger.warn(
-			`Reclaiming a stale Camunda Modeler lifecycle lock at ${LINUX_LIFECYCLE_LOCK} from a previous run.`,
+			`Reclaiming a stale Camunda Modeler lifecycle lock at ${MODELER_LIFECYCLE_LOCK} from a previous run.`,
 		);
 		try {
-			unlinkSync(LINUX_LIFECYCLE_LOCK);
+			unlinkSync(MODELER_LIFECYCLE_LOCK);
 		} catch (error) {
 			throw new Error(
-				`Could not reclaim the stale Modeler lifecycle lock at ${LINUX_LIFECYCLE_LOCK} (${errorMessage(error)}). Remove it manually if no other c8ctl modeler command is running.`,
+				`Could not reclaim the stale Modeler lifecycle lock at ${MODELER_LIFECYCLE_LOCK} (${errorMessage(error)}). Remove it manually if no other c8ctl modeler command is running.`,
 			);
 		}
-		return tryCreateLifecycleLock(LINUX_LIFECYCLE_LOCK);
+		return tryCreateLifecycleLock(MODELER_LIFECYCLE_LOCK);
 	} finally {
-		releaseOwnLifecycleLock(LINUX_LIFECYCLE_RECLAIM_LOCK);
+		releaseOwnLifecycleLock(MODELER_LIFECYCLE_RECLAIM_LOCK);
 	}
 }
 
 /**
- * Acquire the Linux lifecycle lock or throw with a user-actionable message.
+ * Acquire the Modeler lifecycle lock or throw with a user-actionable message.
  * A live owner's lock is never reclaimed, no matter its age.
  */
-function acquireLinuxLifecycleLock(logger: Logger): void {
-	if (tryCreateLifecycleLock(LINUX_LIFECYCLE_LOCK)) return;
-	if (isStaleLock(LINUX_LIFECYCLE_LOCK) && reclaimStaleLifecycleLock(logger)) {
+function acquireModelerLifecycleLock(logger: Logger): void {
+	if (tryCreateLifecycleLock(MODELER_LIFECYCLE_LOCK)) return;
+	if (
+		isStaleLock(MODELER_LIFECYCLE_LOCK) &&
+		reclaimStaleLifecycleLock(logger)
+	) {
 		return;
 	}
 	throw lifecycleLockBusy();
 }
 
-function releaseLinuxLifecycleLock(): void {
-	releaseOwnLifecycleLock(LINUX_LIFECYCLE_LOCK);
+function releaseModelerLifecycleLock(): void {
+	releaseOwnLifecycleLock(MODELER_LIFECYCLE_LOCK);
 }
 
 /**
- * Run `body` while the Linux lifecycle lock is held. Signal handlers
- * release the lock and remember the first signal. Synchronous `spawnSync`
+ * Run `body` while the Modeler lifecycle lock is held. Signal handlers
+ * remember the first signal. Operation-specific handlers abort active work
+ * and re-raise after cleanup; keep our listeners installed to defer that
+ * re-raise until the lock can be safely released. Synchronous `spawnSync`
  * work defers signal delivery until the body returns, so keep the listeners
  * through a poll phase before removing them and re-raising the signal.
  */
-async function withLinuxLifecycleLock(
+async function withModelerLifecycleLock(
 	ctx: ModelerInstallContext,
 	body: () => ModelerInstallResult | Promise<ModelerInstallResult>,
 ): Promise<ModelerInstallResult> {
-	acquireLinuxLifecycleLock(ctx.logger);
+	acquireModelerLifecycleLock(ctx.logger);
 	let interruptedSignal: NodeJS.Signals | undefined;
 	const onSignal = (signal: NodeJS.Signals): void => {
 		interruptedSignal ??= signal;
-		releaseLinuxLifecycleLock();
 	};
 	const onSigint = (): void => onSignal("SIGINT");
 	const onSigterm = (): void => onSignal("SIGTERM");
-	process.once("SIGINT", onSigint);
-	process.once("SIGTERM", onSigterm);
+	process.on("SIGINT", onSigint);
+	process.on("SIGTERM", onSigterm);
 	try {
 		return await body();
 	} finally {
@@ -300,7 +313,7 @@ async function withLinuxLifecycleLock(
 		);
 		process.off("SIGINT", onSigint);
 		process.off("SIGTERM", onSigterm);
-		releaseLinuxLifecycleLock();
+		releaseModelerLifecycleLock();
 		if (interruptedSignal) process.kill(process.pid, interruptedSignal);
 	}
 }
@@ -341,6 +354,54 @@ type InstallerCommand =
 /** Commands run as root on Linux. */
 type RootCommand = "true" | "rm" | "tar" | "chmod" | "ln" | "mv";
 
+function isPackageManagerCommand(
+	command: string,
+): command is "brew" | "winget" {
+	return command === "brew" || command === "winget";
+}
+
+function packageManagerTimeoutMs(): number {
+	const raw = process.env[PACKAGE_MANAGER_TIMEOUT_ENV];
+	if (raw === undefined || raw.trim() === "") {
+		return DEFAULT_PACKAGE_MANAGER_TIMEOUT_MS;
+	}
+	const timeout = Number(raw);
+	return Number.isSafeInteger(timeout) && timeout > 0
+		? timeout
+		: DEFAULT_PACKAGE_MANAGER_TIMEOUT_MS;
+}
+
+function millisecondsFromEnv(
+	name: string,
+	fallback: number,
+	{ allowZero = true }: { allowZero?: boolean } = {},
+): number {
+	const raw = process.env[name];
+	if (raw === undefined || raw.trim() === "") return fallback;
+	const value = Number(raw);
+	if (!Number.isFinite(value) || value < 0 || (!allowZero && value === 0)) {
+		return fallback;
+	}
+	return value;
+}
+
+function packageManagerTimeoutError(
+	description: string,
+	command: "brew" | "winget",
+	args: string[],
+	timeoutMs: number,
+	cause: Error,
+): Error {
+	const seconds = timeoutMs / 1000;
+	const timeout = Number.isInteger(seconds)
+		? `${seconds} seconds`
+		: `${seconds.toFixed(1)} seconds`;
+	return new Error(
+		`${description} timed out after ${timeout} while running \`${command} ${args.join(" ")}\`. Check your network connection and try again.`,
+		{ cause },
+	);
+}
+
 function runCommand(
 	command: InstallerCommand,
 	args: string[],
@@ -349,31 +410,58 @@ function runCommand(
 		quiet,
 		stdin = "inherit",
 		env,
+		activityLabel,
 	}: {
 		failureMessage: string;
 		quiet: boolean;
 		stdin?: "inherit" | "ignore";
 		env?: NodeJS.ProcessEnv;
+		activityLabel?: string;
 	},
 ): void {
-	const result = spawnSync(command, args, {
-		encoding: "utf8",
-		stdio: quiet
-			? [stdin, "pipe", "pipe"]
-			: [stdin, process.stderr.fd, process.stderr.fd],
-		env,
-	});
-	const diagnostics = quiet
-		? `${result.stdout ?? ""}${result.stderr ?? ""}`.trim()
-		: "";
-	const details = diagnostics ? `\n${diagnostics}` : "";
-	if (result.error) {
-		throw new Error(`${failureMessage}: ${result.error.message}${details}`);
-	}
-	if (result.status !== 0) {
-		throw new Error(
-			`${failureMessage} (exit code ${formatExitCode(result.status)}).${details}`,
-		);
+	const endActivity = activityLabel ? startActivity(activityLabel) : undefined;
+	let succeeded = false;
+	try {
+		const packageManager = isPackageManagerCommand(command)
+			? command
+			: undefined;
+		const timeoutMs = packageManager ? packageManagerTimeoutMs() : undefined;
+		const result = spawnSync(command, args, {
+			encoding: "utf8",
+			stdio: quiet
+				? [stdin, "pipe", "pipe"]
+				: [stdin, process.stderr.fd, process.stderr.fd],
+			...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
+			env,
+		});
+		const diagnostics = quiet
+			? `${result.stdout ?? ""}${result.stderr ?? ""}`.trim()
+			: "";
+		const details = diagnostics ? `\n${diagnostics}` : "";
+		if (result.error) {
+			if (
+				packageManager !== undefined &&
+				timeoutMs !== undefined &&
+				errorCode(result.error) === "ETIMEDOUT"
+			) {
+				throw packageManagerTimeoutError(
+					failureMessage,
+					packageManager,
+					args,
+					timeoutMs,
+					result.error,
+				);
+			}
+			throw new Error(`${failureMessage}: ${result.error.message}${details}`);
+		}
+		if (result.status !== 0) {
+			throw new Error(
+				`${failureMessage} (exit code ${formatExitCode(result.status)}).${details}`,
+			);
+		}
+		succeeded = true;
+	} finally {
+		endActivity?.(succeeded);
 	}
 }
 
@@ -401,8 +489,27 @@ function unregisterWithLaunchServices(appPath: string, logger: Logger): void {
 
 /** Whether a package manager is on PATH; one that is present but broken is an error. */
 function hasPackageManager(command: string, name: string): boolean {
-	const result = spawnSync(command, ["--version"], { stdio: "ignore" });
+	const args = ["--version"];
+	const packageManager = isPackageManagerCommand(command) ? command : undefined;
+	const timeoutMs = packageManager ? packageManagerTimeoutMs() : undefined;
+	const result = spawnSync(command, args, {
+		stdio: "ignore",
+		...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
+	});
 	if (result.error) {
+		if (
+			packageManager !== undefined &&
+			timeoutMs !== undefined &&
+			errorCode(result.error) === "ETIMEDOUT"
+		) {
+			throw packageManagerTimeoutError(
+				`Could not check ${name}`,
+				packageManager,
+				args,
+				timeoutMs,
+				result.error,
+			);
+		}
 		if ("code" in result.error && result.error.code === "ENOENT") return false;
 		throw new Error(`Could not check ${name}: ${result.error.message}`);
 	}
@@ -426,8 +533,26 @@ function isInstalledWith({
 	notInstalledStatus: number;
 	description: string;
 }): boolean {
-	const result = spawnSync(command, args, { stdio: "ignore" });
+	const packageManager = isPackageManagerCommand(command) ? command : undefined;
+	const timeoutMs = packageManager ? packageManagerTimeoutMs() : undefined;
+	const result = spawnSync(command, args, {
+		stdio: "ignore",
+		...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
+	});
 	if (result.error) {
+		if (
+			packageManager !== undefined &&
+			timeoutMs !== undefined &&
+			errorCode(result.error) === "ETIMEDOUT"
+		) {
+			throw packageManagerTimeoutError(
+				`Could not check ${description}`,
+				packageManager,
+				args,
+				timeoutMs,
+				result.error,
+			);
+		}
 		throw new Error(`Could not check ${description}: ${result.error.message}`);
 	}
 	if (result.status === 0) return true;
@@ -450,11 +575,23 @@ function findInstalledModeler(): string | undefined {
 function resolveHomebrewModelerPath(): string {
 	const failureMessage =
 		"Could not locate the Camunda Modeler app installed by Homebrew";
-	const result = spawnSync("brew", ["list", "--cask", "camunda-modeler"], {
+	const args = ["list", "--cask", "camunda-modeler"];
+	const timeoutMs = packageManagerTimeoutMs();
+	const result = spawnSync("brew", args, {
 		encoding: "utf8",
 		stdio: ["ignore", "pipe", process.stderr.fd],
+		timeout: timeoutMs,
 	});
 	if (result.error) {
+		if (errorCode(result.error) === "ETIMEDOUT") {
+			throw packageManagerTimeoutError(
+				failureMessage,
+				"brew",
+				args,
+				timeoutMs,
+				result.error,
+			);
+		}
 		throw new Error(`${failureMessage}: ${result.error.message}`);
 	}
 	if (result.status !== 0) {
@@ -482,38 +619,29 @@ function installApplicationsDir(): string {
 	}
 }
 
-async function fetchResponse(
-	url: string,
-	description: string,
+async function fetchReleaseIndex(
 	signal: AbortSignal,
-): Promise<Response> {
-	let response: Response;
-	try {
-		response = await fetch(url, { signal });
-	} catch (error) {
-		throw manualDownloadError(`${description}: ${errorMessage(error)}`);
-	}
-	if (!response.ok) {
-		throw manualDownloadError(
-			`${description} returned HTTP ${response.status}`,
-		);
-	}
-	return response;
+	{ maxRetries, logger }: { maxRetries?: number; logger?: Logger } = {},
+): Promise<string> {
+	return fetchTextWithRetry({
+		url: `${modelerDownloadBaseUrl()}/`,
+		sourceName: "the Camunda Modeler release server",
+		mirrorEnvVar: MODELER_DOWNLOAD_MIRROR_ENV,
+		manualDownloadUrl: MANUAL_DOWNLOAD_URL,
+		maxRetries,
+		logger,
+		retryDelayMs: millisecondsFromEnv(
+			MODELER_DOWNLOAD_RETRY_DELAY_ENV,
+			DEFAULT_DOWNLOAD_RETRY_DELAY_MS,
+		),
+		signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+	});
 }
 
-async function fetchReleaseIndex(signal: AbortSignal): Promise<string> {
-	const response = await fetchResponse(
-		MODELER_RELEASE_URL,
-		"Could not check Camunda Modeler releases",
-		AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
-	);
-	try {
-		return await response.text();
-	} catch (error) {
-		throw manualDownloadError(
-			`Could not read Camunda Modeler releases: ${errorMessage(error)}`,
-		);
-	}
+function modelerDownloadBaseUrl(): string {
+	return (
+		process.env[MODELER_DOWNLOAD_MIRROR_ENV] || MODELER_RELEASE_URL
+	).replace(/\/+$/, "");
 }
 
 /**
@@ -547,6 +675,8 @@ async function newerReleaseThan(
 		latestVersion = latestStableModelerVersion(
 			await fetchReleaseIndex(
 				AbortSignal.any([interrupts.signal, AbortSignal.timeout(10_000)]),
+				// An advisory check must not stall the install on a flaky server.
+				{ maxRetries: 0 },
 			),
 		);
 	} finally {
@@ -555,6 +685,22 @@ async function newerReleaseThan(
 	return isNewerModelerVersion(latestVersion, installedVersion)
 		? `Camunda Modeler ${installedVersion} is installed, but ${latestVersion} is available.`
 		: undefined;
+}
+
+function modelerDownloadDirectory(): string {
+	const directory = join(getUserDataDir(), "downloads", "modeler");
+	mkdirSync(directory, { recursive: true });
+	// A relative C8CTL_DATA_DIR must still yield an absolute download path.
+	return resolve(directory);
+}
+
+function modelerDownloadUrl(version: string, archiveName: string): string {
+	return `${modelerDownloadBaseUrl()}/${version}/${archiveName}`;
+}
+
+function removeModelerDownload(archivePath: string): void {
+	rmSync(archivePath, { force: true });
+	rmSync(`${archivePath}.resume.json`, { force: true });
 }
 
 async function downloadArchive({
@@ -570,18 +716,6 @@ async function downloadArchive({
 	quiet: boolean;
 	signal: AbortSignal;
 }): Promise<void> {
-	// Only time out on stalls, so slow connections can still finish.
-	const controller = new AbortController();
-	const signal = AbortSignal.any([interruptionSignal, controller.signal]);
-	const stallTimer = setTimeout(
-		() =>
-			controller.abort(
-				new Error(
-					`no data received for ${DOWNLOAD_STALL_TIMEOUT_MS / 1000} seconds`,
-				),
-			),
-		DOWNLOAD_STALL_TIMEOUT_MS,
-	);
 	const live =
 		!quiet &&
 		Boolean(process.stderr.isTTY) &&
@@ -589,11 +723,13 @@ async function downloadArchive({
 		logger.mode === "text";
 	const startedAt = Date.now();
 	let received = 0;
+	let transferred = 0;
 	let total = 0;
 	let renderedAt = 0;
 	const render = (): void => {
 		const frame = renderDownloadProgress({
 			received,
+			transferred,
 			total,
 			elapsedMs: Date.now() - startedAt,
 			columns: process.stderr.columns || 80,
@@ -604,60 +740,55 @@ async function downloadArchive({
 	};
 
 	try {
-		const response = await fetchResponse(
+		const result = await downloadWithRetry({
 			url,
-			"Could not download Camunda Modeler",
-			signal,
-		);
-		if (!response.body) {
-			throw manualDownloadError("The Modeler download returned no file");
-		}
-		total = Number(response.headers.get("content-length")) || 0;
-
-		try {
-			await pipeline(
-				Readable.fromWeb(response.body),
-				new Transform({
-					transform(chunk: Uint8Array, _encoding, callback) {
-						stallTimer.refresh();
-						received += chunk.byteLength;
-						if (live && Date.now() - renderedAt >= 100) render();
-						callback(null, chunk);
-					},
-				}),
-				createWriteStream(destination),
-				{ signal },
-			);
-		} catch (error) {
-			const reason = signal.aborted ? signal.reason : error;
-			throw manualDownloadError(
-				`Could not download Camunda Modeler: ${errorMessage(reason)}`,
-			);
-		} finally {
-			if (live) {
-				render();
-				process.stderr.write("\n");
-			}
+			targetFile: destination,
+			logger,
+			label: "Camunda Modeler",
+			sourceName: "the Camunda Modeler release server",
+			mirrorEnvVar: MODELER_DOWNLOAD_MIRROR_ENV,
+			downloadDirectoryEnvVar: "C8CTL_DATA_DIR",
+			manualDownloadUrl: url,
+			retryDelayMs: millisecondsFromEnv(
+				MODELER_DOWNLOAD_RETRY_DELAY_ENV,
+				DEFAULT_DOWNLOAD_RETRY_DELAY_MS,
+			),
+			stallTimeoutMs: millisecondsFromEnv(
+				MODELER_DOWNLOAD_STALL_TIMEOUT_ENV,
+				DEFAULT_DOWNLOAD_STALL_TIMEOUT_MS,
+				{ allowZero: false },
+			),
+			signal: interruptionSignal,
+			emitConsoleProgress: false,
+			includeHttpFailureHints: true,
+			onProgress: (progress) => {
+				received = progress.received;
+				transferred = progress.transferred;
+				total = progress.total;
+				if (live && received > 0 && Date.now() - renderedAt >= 100) {
+					render();
+				}
+			},
+		});
+		if (!live && !quiet) {
+			logger.info(`Downloaded ${formatBytes(result.bytes)}.`);
 		}
 	} finally {
-		clearTimeout(stallTimer);
-	}
-
-	if (!live && !quiet) {
-		logger.info(`Downloaded ${(received / 1_048_576).toFixed(1)} MB.`);
+		if (live && received > 0) {
+			render();
+			process.stderr.write("\n");
+		}
 	}
 }
 
-/** Downloads the latest stable release into `dir`, with progress. */
+/** Downloads the latest stable release with persisted resume support. */
 async function downloadLatestRelease({
-	dir,
 	platform,
 	archiveName,
 	logger,
 	quiet,
 	signal,
 }: {
-	dir: string;
 	platform: string;
 	archiveName: (version: string) => string;
 	logger: Logger;
@@ -665,16 +796,16 @@ async function downloadLatestRelease({
 	signal: AbortSignal;
 }): Promise<{ version: string; archivePath: string }> {
 	const version = assertModelerVersion(
-		latestStableModelerVersion(await fetchReleaseIndex(signal)),
+		latestStableModelerVersion(await fetchReleaseIndex(signal, { logger })),
 	);
 	const name = assertModelerArchiveName(archiveName(version));
-	const archivePath = join(dir, name);
+	const archivePath = join(modelerDownloadDirectory(), name);
 	reportProgress(
 		{ logger, quiet },
 		`Downloading Camunda Modeler ${version} for ${platform}...`,
 	);
 	await downloadArchive({
-		url: new URL(`${version}/${name}`, MODELER_RELEASE_URL).toString(),
+		url: modelerDownloadUrl(version, name),
 		destination: archivePath,
 		logger,
 		quiet,
@@ -684,7 +815,6 @@ async function downloadLatestRelease({
 }
 
 async function downloadReleaseVersion({
-	dir,
 	version,
 	platform,
 	archiveName,
@@ -692,7 +822,6 @@ async function downloadReleaseVersion({
 	quiet,
 	signal,
 }: {
-	dir: string;
 	version: string;
 	platform: string;
 	archiveName: (version: string) => string;
@@ -703,13 +832,13 @@ async function downloadReleaseVersion({
 	const name = assertModelerArchiveName(
 		archiveName(assertModelerVersion(version)),
 	);
-	const archivePath = join(dir, name);
+	const archivePath = join(modelerDownloadDirectory(), name);
 	reportProgress(
 		{ logger, quiet },
 		`Downloading Camunda Modeler ${version} for ${platform}...`,
 	);
 	await downloadArchive({
-		url: new URL(`${version}/${name}`, MODELER_RELEASE_URL).toString(),
+		url: modelerDownloadUrl(version, name),
 		destination: archivePath,
 		logger,
 		quiet,
@@ -753,7 +882,6 @@ async function installFromOfficialDownload({
 	quiet: boolean;
 }): Promise<{ version: string; destination: string }> {
 	const destination = join(applicationsDir, APP_BUNDLE_NAME);
-	const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-modeler-"));
 	const controller = new AbortController();
 	let interruptedSignal: NodeJS.Signals | undefined;
 	const interrupt = (signal: NodeJS.Signals): void => {
@@ -767,7 +895,6 @@ async function installFromOfficialDownload({
 
 	try {
 		const { version, archivePath } = await downloadLatestRelease({
-			dir: tempDir,
 			platform: "macOS",
 			archiveName: (version) => modelerMacArchiveName(version, process.arch),
 			logger,
@@ -790,6 +917,7 @@ async function installFromOfficialDownload({
 				failureMessage: "Could not extract Camunda Modeler",
 				quiet,
 			});
+			removeModelerDownload(archivePath);
 			const stagedApp = join(stagingDir, APP_BUNDLE_NAME);
 			if (!existsSync(stagedApp)) {
 				throw manualDownloadError(
@@ -821,7 +949,6 @@ async function installFromOfficialDownload({
 	} finally {
 		process.off("SIGINT", onSigint);
 		process.off("SIGTERM", onSigterm);
-		rmSync(tempDir, { recursive: true, force: true });
 		// Re-raise after cleanup so the shell still sees the original signal.
 		if (interruptedSignal) process.kill(process.pid, interruptedSignal);
 	}
@@ -962,6 +1089,7 @@ async function installOnWindows({
 			{
 				failureMessage: "winget could not install Camunda Modeler",
 				quiet,
+				activityLabel: "Installing Camunda Modeler with winget",
 			},
 		);
 	} catch (error) {
@@ -1187,7 +1315,6 @@ async function installOnLinux({
 		{ logger, quiet },
 		"Checking for the latest stable Camunda Modeler release...",
 	);
-	const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-modeler-"));
 	const controller = new AbortController();
 	let interruptedSignal: NodeJS.Signals | undefined;
 	const interrupt = (signal: NodeJS.Signals): void => {
@@ -1200,7 +1327,6 @@ async function installOnLinux({
 	process.on("SIGTERM", onSigterm);
 	try {
 		const { version, archivePath } = await downloadLatestRelease({
-			dir: tempDir,
 			platform: "Linux",
 			archiveName: modelerLinuxArchiveName,
 			logger,
@@ -1213,7 +1339,10 @@ async function installOnLinux({
 			LINUX_INSTALL_ROOT,
 		);
 		const launcher = linuxLauncherPath();
-		const archive = safeRegularFileInside(archivePath, tempDir);
+		const archive = safeRegularFileInside(
+			archivePath,
+			modelerDownloadDirectory(),
+		);
 		reportProgress(
 			{ logger, quiet },
 			`Installing Camunda Modeler to ${installDir}...`,
@@ -1225,6 +1354,7 @@ async function installOnLinux({
 			quiet,
 		);
 		extractLinuxArchive(archive, quiet);
+		removeModelerDownload(archivePath);
 		setUpLinuxSandbox(installDir, quiet);
 		runAsRoot(
 			["ln", "-sfn", "--", linuxLauncherTarget(releaseDir), launcher],
@@ -1239,7 +1369,6 @@ async function installOnLinux({
 	} finally {
 		process.off("SIGINT", onSigint);
 		process.off("SIGTERM", onSigterm);
-		rmSync(tempDir, { recursive: true, force: true });
 		if (interruptedSignal) process.kill(process.pid, interruptedSignal);
 	}
 }
@@ -1249,19 +1378,9 @@ async function installOnLinux({
  * installed. Kept free of command-dispatch concerns so the plugin handler
  * owns rendering and error mapping.
  */
-export async function installDesktopModeler(
+async function installMacModeler(
 	ctx: ModelerInstallContext,
 ): Promise<ModelerInstallResult> {
-	if (process.platform === "win32") return installOnWindows(ctx);
-	if (process.platform === "linux") {
-		return withLinuxLifecycleLock(ctx, () => installOnLinux(ctx));
-	}
-	if (process.platform !== "darwin") {
-		throw new Error(
-			`c8ctl modeler install currently supports macOS, Windows, and Linux only. Download Modeler manually from ${MANUAL_DOWNLOAD_URL}`,
-		);
-	}
-
 	const installedPath = findInstalledModeler();
 	if (installedPath) {
 		await warnIfUpdateAvailable(ctx.logger, async () => {
@@ -1305,6 +1424,7 @@ export async function installDesktopModeler(
 		runCommand("brew", ["install", "--cask", "camunda-modeler"], {
 			failureMessage: "Homebrew could not install Camunda Modeler",
 			quiet: ctx.quiet,
+			activityLabel: "Installing Camunda Modeler with Homebrew",
 		});
 		// Homebrew does not register new apps with Launch Services.
 		const brewInstalledPath =
@@ -1347,6 +1467,21 @@ export async function installDesktopModeler(
 		kind: "success",
 		message: `Installed Camunda Modeler ${version} to ${destination}.`,
 	};
+}
+
+export async function installDesktopModeler(
+	ctx: ModelerInstallContext,
+): Promise<ModelerInstallResult> {
+	if (process.platform === "win32") return installOnWindows(ctx);
+	if (process.platform === "linux") {
+		return withModelerLifecycleLock(ctx, () => installOnLinux(ctx));
+	}
+	if (process.platform !== "darwin") {
+		throw new Error(
+			`c8ctl modeler install currently supports macOS, Windows, and Linux only. Download Modeler manually from ${MANUAL_DOWNLOAD_URL}`,
+		);
+	}
+	return withModelerLifecycleLock(ctx, () => installMacModeler(ctx));
 }
 
 function noModelerInstalled(): ModelerInstallResult {
@@ -1411,15 +1546,26 @@ const HOMEBREW_UPDATE_NOTICE =
  */
 function homebrewModelerOutdated(): boolean {
 	const failureMessage = "Could not check Homebrew for Camunda Modeler updates";
-	const result = spawnSync(
-		"brew",
-		["outdated", "--cask", "--quiet", "camunda-modeler"],
-		{ encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-	);
+	const args = ["outdated", "--cask", "--quiet", "camunda-modeler"];
+	const timeoutMs = packageManagerTimeoutMs();
+	const result = spawnSync("brew", args, {
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+		timeout: timeoutMs,
+	});
 	const stdout = (result.stdout ?? "").trim();
 	const diagnostics = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
 	const details = diagnostics ? `\n${diagnostics}` : "";
 	if (result.error) {
+		if (errorCode(result.error) === "ETIMEDOUT") {
+			throw packageManagerTimeoutError(
+				failureMessage,
+				"brew",
+				args,
+				timeoutMs,
+				result.error,
+			);
+		}
 		throw new Error(`${failureMessage}: ${result.error.message}${details}`);
 	}
 	if (result.status === 0 && stdout === "") return false;
@@ -1514,7 +1660,6 @@ async function updateDirectMacModeler(
 	}
 	verifyMacModelerBundle(appPath, "update", ctx.quiet);
 	const currentVersion = readMacModelerVersion(appPath);
-	const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-modeler-"));
 	const interruption = registerDownloadInterrupts("Modeler update");
 	try {
 		reportProgress(
@@ -1522,7 +1667,7 @@ async function updateDirectMacModeler(
 			"Checking for the latest stable Camunda Modeler release...",
 		);
 		const latestVersion = latestStableModelerVersion(
-			await fetchReleaseIndex(interruption.signal),
+			await fetchReleaseIndex(interruption.signal, { logger: ctx.logger }),
 		);
 		if (!isNewerModelerVersion(latestVersion, currentVersion)) {
 			return {
@@ -1538,7 +1683,6 @@ async function updateDirectMacModeler(
 		}
 
 		const { archivePath } = await downloadReleaseVersion({
-			dir: tempDir,
 			version: latestVersion,
 			platform: "macOS",
 			archiveName: (version) => modelerMacArchiveName(version, process.arch),
@@ -1557,6 +1701,7 @@ async function updateDirectMacModeler(
 				failureMessage: "Could not extract Camunda Modeler",
 				quiet: ctx.quiet,
 			});
+			removeModelerDownload(archivePath);
 			if (!existsSync(stagedApp)) {
 				throw manualDownloadError(
 					`The Camunda Modeler ${latestVersion} archive did not contain ${APP_BUNDLE_NAME}`,
@@ -1606,11 +1751,7 @@ async function updateDirectMacModeler(
 			message: `Updated Camunda Modeler to ${latestVersion} at ${appPath}.`,
 		};
 	} finally {
-		try {
-			rmSync(tempDir, { recursive: true, force: true });
-		} finally {
-			interruption.cleanup();
-		}
+		interruption.cleanup();
 	}
 }
 
@@ -1626,15 +1767,23 @@ async function updateMacModeler(
 }
 
 function wingetUpgradeAvailable(): boolean {
-	const result = spawnSync(
-		"winget",
-		["list", "--upgrade-available", ...WINGET_PACKAGE],
-		{
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "pipe"],
-		},
-	);
+	const args = ["list", "--upgrade-available", ...WINGET_PACKAGE];
+	const timeoutMs = packageManagerTimeoutMs();
+	const result = spawnSync("winget", args, {
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+		timeout: timeoutMs,
+	});
 	if (result.error) {
+		if (errorCode(result.error) === "ETIMEDOUT") {
+			throw packageManagerTimeoutError(
+				"Could not check for Camunda Modeler updates with winget",
+				"winget",
+				args,
+				timeoutMs,
+				result.error,
+			);
+		}
 		throw new Error(
 			`Could not check for Camunda Modeler updates with winget: ${result.error.message}`,
 		);
@@ -1866,7 +2015,6 @@ async function updateLinuxModeler(
 		);
 	}
 
-	const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-modeler-"));
 	const interruption = registerDownloadInterrupts("Modeler update");
 	try {
 		reportProgress(
@@ -1874,7 +2022,7 @@ async function updateLinuxModeler(
 			"Checking for the latest stable Camunda Modeler release...",
 		);
 		const latestVersion = latestStableModelerVersion(
-			await fetchReleaseIndex(interruption.signal),
+			await fetchReleaseIndex(interruption.signal, { logger: ctx.logger }),
 		);
 		if (!isNewerModelerVersion(latestVersion, installation.version)) {
 			return {
@@ -1907,7 +2055,6 @@ async function updateLinuxModeler(
 		}
 		runAsRoot(["true"], "Could not get root privileges", ctx.quiet);
 		const { archivePath } = await downloadReleaseVersion({
-			dir: tempDir,
 			version: latestVersion,
 			platform: "Linux",
 			archiveName: modelerLinuxArchiveName,
@@ -1916,7 +2063,10 @@ async function updateLinuxModeler(
 			signal: interruption.signal,
 		});
 
-		const archive = safeRegularFileInside(archivePath, tempDir);
+		const archive = safeRegularFileInside(
+			archivePath,
+			modelerDownloadDirectory(),
+		);
 		const temporaryLauncher = linuxLauncherPath(
 			".c8ctl-camunda-modeler-update",
 		);
@@ -1927,6 +2077,7 @@ async function updateLinuxModeler(
 				`Installing Camunda Modeler ${latestVersion} to ${newInstallDir}...`,
 			);
 			extractLinuxArchive(archive, ctx.quiet);
+			removeModelerDownload(archivePath);
 			if (!existsSync(join(newInstallDir, LINUX_EXECUTABLE))) {
 				throw manualDownloadError(
 					`The Camunda Modeler ${latestVersion} archive did not contain ${newReleaseName}/${LINUX_EXECUTABLE}`,
@@ -2005,11 +2156,7 @@ async function updateLinuxModeler(
 			message: `Updated Camunda Modeler to ${latestVersion} in ${newInstallDir}.`,
 		};
 	} finally {
-		try {
-			rmSync(tempDir, { recursive: true, force: true });
-		} finally {
-			interruption.cleanup();
-		}
+		interruption.cleanup();
 	}
 }
 
@@ -2144,9 +2291,11 @@ export async function updateDesktopModeler(
 ): Promise<ModelerInstallResult> {
 	if (process.platform === "win32") return updateWindowsModeler(ctx);
 	if (process.platform === "linux") {
-		return withLinuxLifecycleLock(ctx, () => updateLinuxModeler(ctx));
+		return withModelerLifecycleLock(ctx, () => updateLinuxModeler(ctx));
 	}
-	if (process.platform === "darwin") return updateMacModeler(ctx);
+	if (process.platform === "darwin") {
+		return withModelerLifecycleLock(ctx, () => updateMacModeler(ctx));
+	}
 	throw new Error(
 		`c8ctl modeler update currently supports macOS, Windows, and Linux only. Download Modeler manually from ${MANUAL_DOWNLOAD_URL}`,
 	);
@@ -2157,9 +2306,11 @@ export async function removeDesktopModeler(
 ): Promise<ModelerInstallResult> {
 	if (process.platform === "win32") return removeWindowsModeler(ctx);
 	if (process.platform === "linux") {
-		return withLinuxLifecycleLock(ctx, () => removeLinuxModeler(ctx));
+		return withModelerLifecycleLock(ctx, () => removeLinuxModeler(ctx));
 	}
-	if (process.platform === "darwin") return removeMacModeler(ctx);
+	if (process.platform === "darwin") {
+		return withModelerLifecycleLock(ctx, () => removeMacModeler(ctx));
+	}
 	throw new Error(
 		`c8ctl modeler uninstall currently supports macOS, Windows, and Linux only. Download Modeler manually from ${MANUAL_DOWNLOAD_URL}`,
 	);
