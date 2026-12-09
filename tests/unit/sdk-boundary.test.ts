@@ -309,6 +309,19 @@ describe("findUnwrappedSdkCalls", () => {
 		assert.deepStrictEqual(findUnwrappedSdkCalls("example.ts", source), []);
 	});
 
+	test("flags SDK calls evaluated eagerly in a wrapper's arguments", () => {
+		const source = `
+			const makeRequest = (pending) => () => pending;
+			callCluster(makeRequest(client.getTopology()), ctx);
+			callCluster(() => x, client.getTopology());
+			callHub(makeRequest(client[op](x)), ctx);
+		`;
+		assert.deepStrictEqual(
+			findUnwrappedSdkCalls("example.ts", source).map((v) => v.text),
+			["client.getTopology()", "client.getTopology()", "client[op](x)"],
+		);
+	});
+
 	test("flags unwrapped dynamic dispatch and client call helpers", () => {
 		const source = `
 			export async function callOperation(input, ctx) {

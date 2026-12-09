@@ -219,16 +219,26 @@ function isRequestCall(node: ts.CallExpression): boolean {
 	);
 }
 
-/** Whether `node` is inside a function passed to a request wrapper. */
+/**
+ * Whether `node` is inside the request callback (the function literal passed
+ * as the first argument) of a request wrapper. A call evaluated eagerly in
+ * the wrapper's arguments (`callCluster(make(client.op()), ctx)`) starts
+ * before the wrapper's cancellation check and error handling, so it does not
+ * count.
+ */
 function insideCallCluster(node: ts.Node): boolean {
+	let child: ts.Node = node;
 	for (let n: ts.Node | undefined = node.parent; n; n = n.parent) {
 		if (
 			ts.isCallExpression(n) &&
 			ts.isIdentifier(n.expression) &&
-			REQUEST_WRAPPERS.has(n.expression.text)
+			REQUEST_WRAPPERS.has(n.expression.text) &&
+			n.arguments[0] === child &&
+			(ts.isArrowFunction(child) || ts.isFunctionExpression(child))
 		) {
 			return true;
 		}
+		child = n;
 	}
 	return false;
 }
