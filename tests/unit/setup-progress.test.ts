@@ -228,6 +228,8 @@ test("setup progress lines keep only the fields of their event type and phase", 
 		{ type: "activity", phase: "end", success: "yes" },
 		{ type: "activity", phase: "progress" },
 		{ type: "constructor", phase: "start" },
+		{ type: "activity", phase: ["start"] },
+		{ type: ["activity"], phase: "start" },
 		{ type: "activity", phase: "start", label: "two\nlines" },
 		{ type: "activity", phase: "start", label: "" },
 	]) {
