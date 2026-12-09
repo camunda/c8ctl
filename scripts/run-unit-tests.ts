@@ -23,6 +23,7 @@ import {
 	durationsFromJunit,
 	parseShard,
 	shardFiles,
+	splitRunnerArgs,
 } from "../tests/utils/shard-plan.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -45,33 +46,7 @@ if (args[0] === "--update-durations") {
 	process.exit(0);
 }
 
-// Test files named on the command line (positional arguments) replace the
-// full list; options, and the values of options given as a separate argument,
-// are passed to `node --test`. A filter such as
-// `--test-name-pattern=x.test.ts` is an option, not a file.
-const VALUE_OPTIONS = new Set([
-	"--test-name-pattern",
-	"--test-skip-pattern",
-	"--test-reporter",
-	"--test-reporter-destination",
-	"--test-concurrency",
-	"--test-timeout",
-	"--test-shard",
-	"--import",
-	"--require",
-	"-r",
-]);
-const namedFiles: string[] = [];
-const flags: string[] = [];
-for (let i = 0; i < args.length; i++) {
-	const arg = args[i];
-	if (arg.startsWith("-")) {
-		flags.push(arg);
-		if (VALUE_OPTIONS.has(arg) && i + 1 < args.length) flags.push(args[++i]);
-	} else {
-		namedFiles.push(arg);
-	}
-}
+const { namedFiles, flags } = splitRunnerArgs(args);
 
 const allFiles = readdirSync(join(ROOT, UNIT_DIR))
 	.filter((name) => name.endsWith(".test.ts"))

@@ -12,6 +12,7 @@ import {
 	parseShard,
 	planShards,
 	shardFiles,
+	splitRunnerArgs,
 } from "../utils/shard-plan.ts";
 
 const UNIT_DIR = join(import.meta.dirname);
@@ -112,5 +113,29 @@ describe("unit test shard plan", () => {
 		const max = Math.max(...loads);
 		const min = Math.min(...loads);
 		assert.ok(max <= 2 * min, `shard loads ${loads.join(", ")}`);
+	});
+
+	test("keeps the unit file list when option values are separate arguments", () => {
+		for (const opt of [
+			"--experimental-test-isolation",
+			"--test-isolation",
+			"--test-name-pattern",
+		]) {
+			assert.deepStrictEqual(splitRunnerArgs([opt, "none"]), {
+				namedFiles: [],
+				flags: [opt, "none"],
+			});
+		}
+		assert.deepStrictEqual(
+			splitRunnerArgs(["--test-isolation=none", "--some-new-flag", "v"]),
+			{
+				namedFiles: [],
+				flags: ["--test-isolation=none", "--some-new-flag", "v"],
+			},
+		);
+		assert.deepStrictEqual(
+			splitRunnerArgs(["--test-timeout", "5", "tests/unit/a.test.ts"]),
+			{ namedFiles: ["tests/unit/a.test.ts"], flags: ["--test-timeout", "5"] },
+		);
 	});
 });

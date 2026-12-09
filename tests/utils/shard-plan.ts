@@ -96,3 +96,48 @@ export function durationsFromJunit(xml: string): Record<string, number> {
 			.map(([name, seconds]) => [name, Math.round(seconds * 10) / 10]),
 	);
 }
+
+// Options of `node --test` that take their value as a separate argument.
+const VALUE_OPTIONS = new Set([
+	"--test-name-pattern",
+	"--test-skip-pattern",
+	"--test-reporter",
+	"--test-reporter-destination",
+	"--test-concurrency",
+	"--test-timeout",
+	"--test-shard",
+	"--test-isolation",
+	"--experimental-test-isolation",
+	"--import",
+	"--require",
+	"-r",
+]);
+
+const TEST_FILE = /\.(?:[cm]?[jt]s)$/;
+
+/**
+ * Splits the runner's arguments into test files and `node --test` options.
+ * Only a positional argument that looks like a script file is a test file;
+ * anything else (e.g. the value of an option this list does not know) is
+ * passed through as an option, so an unknown option never drops the unit
+ * file list and lets `node --test` discover integration tests.
+ */
+export function splitRunnerArgs(args: readonly string[]): {
+	namedFiles: string[];
+	flags: string[];
+} {
+	const namedFiles: string[] = [];
+	const flags: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i];
+		if (arg.startsWith("-")) {
+			flags.push(arg);
+			if (VALUE_OPTIONS.has(arg) && i + 1 < args.length) flags.push(args[++i]);
+		} else if (TEST_FILE.test(arg)) {
+			namedFiles.push(arg);
+		} else {
+			flags.push(arg);
+		}
+	}
+	return { namedFiles, flags };
+}
