@@ -25,9 +25,9 @@ import {
 	DEFAULT_DOWNLOAD_STALL_TIMEOUT_MS,
 	downloadWithRetry,
 	fetchTextWithRetry,
-} from "../shared/download.js";
-import { formatBytes } from "../shared/format.js";
-import { startActivity } from "../shared/setup-progress.js";
+} from "../shared/download.ts";
+import { formatBytes } from "../shared/format.ts";
+import { startActivity } from "../shared/setup-progress.ts";
 import {
 	assertModelerArchiveName,
 	assertModelerLinuxReleaseName,

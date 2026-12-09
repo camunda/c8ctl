@@ -15,8 +15,8 @@ import {
 	formatBytesOf,
 	formatDuration,
 	formatRate,
-} from "../shared/format.js";
-import type { SetupProgressEvent } from "../shared/setup-progress.js";
+} from "../shared/format.ts";
+import type { SetupProgressEvent } from "../shared/setup-progress.ts";
 
 // ── Brand styling ──────────────────────────────────────────────────
 

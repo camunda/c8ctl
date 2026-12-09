@@ -35,14 +35,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { gzipSync } from "node:zlib";
-import { parseSetupProgressLine } from "../../default-plugins/shared/setup-progress.js";
+import { parseSetupProgressLine } from "../../default-plugins/shared/setup-progress.ts";
 import { listenOnLoopback, sendHalfThenDrop } from "../utils/http-server.ts";
 import { asyncSpawn } from "../utils/spawn.ts";
 
 // @ts-expect-error — JS plugin has no declaration file; typed via runtime shape assertions below
 const plugin = await import("../../default-plugins/cluster/c8ctl-plugin.js");
 const DOWNLOAD_MODULE_URL = new URL(
-	"../../default-plugins/shared/download.js",
+	"../../default-plugins/shared/download.ts",
 	import.meta.url,
 ).href;
 

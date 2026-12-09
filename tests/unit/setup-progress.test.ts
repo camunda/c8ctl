@@ -4,7 +4,7 @@ import { formatSetupProgressEvent } from "../../default-plugins/setup/helpers.ts
 import {
 	parseSetupProgressLine,
 	serializeSetupProgressEvent,
-} from "../../default-plugins/shared/setup-progress.js";
+} from "../../default-plugins/shared/setup-progress.ts";
 
 const MiB = 1024 ** 2;
 

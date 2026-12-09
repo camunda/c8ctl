@@ -4,10 +4,16 @@ const UNITS = [
 	["MB", 1024 ** 2],
 	["KB", 1024],
 	["B", 1],
-];
+] as const;
+
+type FormatOptions = { compact?: boolean };
 
 /** The value of `bytes` in the unit that fits `scale`, and that unit. */
-function scaled(bytes, compact, scale = bytes) {
+function scaled(
+	bytes: number,
+	compact: boolean,
+	scale = bytes,
+): [string, string] {
 	const [label, size] =
 		UNITS.find(([, unitSize]) => scale >= unitSize) ?? UNITS[UNITS.length - 1];
 	const decimals = compact
@@ -20,28 +26,39 @@ function scaled(bytes, compact, scale = bytes) {
 	return [(bytes / size).toFixed(decimals), label];
 }
 
-const joined = ([value, label], compact) =>
+const joined = ([value, label]: [string, string], compact: boolean) =>
 	`${value}${compact ? "" : " "}${label}`;
 
-export function formatBytes(bytes, { compact = false } = {}) {
+export function formatBytes(
+	bytes: number,
+	{ compact = false }: FormatOptions = {},
+): string {
 	return joined(scaled(bytes, compact), compact);
 }
 
-export function formatRate(bytesPerSecond, options) {
+export function formatRate(
+	bytesPerSecond: number,
+	options?: FormatOptions,
+): string {
 	return `${formatBytes(bytesPerSecond, options)}/s`;
 }
 
 /** `received / total`, both in the unit of `total`. */
-export function formatBytesOf(received, total, { compact = false } = {}) {
+export function formatBytesOf(
+	received: number,
+	total: number,
+	{ compact = false }: FormatOptions = {},
+): string {
 	const [value, label] = scaled(received, compact, total);
 	const totalText = formatBytes(total, { compact });
-	return compact
-		? `${value}/${totalText}`
-		: `${value} ${label} / ${totalText}`;
+	return compact ? `${value}/${totalText}` : `${value} ${label} / ${totalText}`;
 }
 
 /** Whole seconds as `45s`, `3m` or `1m 5s`; compact keeps only the largest unit. */
-export function formatDuration(seconds, { compact = false } = {}) {
+export function formatDuration(
+	seconds: number,
+	{ compact = false }: FormatOptions = {},
+): string {
 	const whole = Math.max(0, Math.floor(seconds));
 	const minutes = Math.floor(whole / 60);
 	const hours = Math.floor(minutes / 60);

@@ -32,7 +32,7 @@ import {
 	safeRegularFileInside,
 	safeReleaseFileInside,
 } from "../../default-plugins/modeler/helpers.ts";
-import { parseSetupProgressLine } from "../../default-plugins/shared/setup-progress.js";
+import { parseSetupProgressLine } from "../../default-plugins/shared/setup-progress.ts";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
 import { pollUntilValue } from "../utils/polling.ts";
 
