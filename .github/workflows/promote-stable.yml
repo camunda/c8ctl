@@ -7,10 +7,12 @@ name: Promote to stable
 # `latest` dist-tag. This workflow automates that fast-forward so maintainers
 # no longer have to run the git steps locally (see RELEASE.md).
 #
-# Note: a push made with the built-in GITHUB_TOKEN does NOT trigger other
-# workflows (GitHub's anti-recursion rule). We therefore push `release` and
-# then explicitly dispatch the Release workflow — a workflow_dispatch from
-# GITHUB_TOKEN is an allowed exception and will run.
+# The push uses a camunda-sdk-automation GitHub App token (from Vault), not
+# the built-in GITHUB_TOKEN: a GITHUB_TOKEN push triggers no other workflows
+# (GitHub's anti-recursion rule). The App's push starts both CodeQL (default
+# setup scans `release` because it is a protected branch) and the Release
+# workflow, whose security gate needs that CodeQL analysis of the promoted
+# commit.
 
 on:
   workflow_dispatch:
@@ -29,14 +31,39 @@ jobs:
     name: Fast-forward release to ${{ inputs.ref }}
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      actions: write
+      contents: read
+      id-token: write # Vault login for the App token
 
     steps:
+      - name: Import App credentials
+        id: secrets
+        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
+        with:
+          url: ${{ secrets.VAULT_ADDR }}
+          method: jwt
+          path: ${{ secrets.VAULT_JWT_PATH }}
+          role: ${{ secrets.VAULT_JWT_ROLE }}
+          jwtGithubAudience: ${{ secrets.VAULT_JWT_AUDIENCE }}
+          exportEnv: false
+          secrets: |
+            secret/data/products/agentic-experience/github.com/apps/camunda/camunda-sdk-automation GITHUB_APP_ID | APP_ID ;
+            secret/data/products/agentic-experience/github.com/apps/camunda/camunda-sdk-automation GITHUB_APP_PRIVATE_KEY | APP_PRIVATE_KEY ;
+
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ steps.secrets.outputs.APP_ID }}
+          private-key: ${{ steps.secrets.outputs.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
 
       - name: Fast-forward release branch
         env:
@@ -69,9 +96,5 @@ jobs:
 
           # Fast-forward only: the target already contains release, so this
           # can never rewrite history on the release branch.
+          # The App token's push starts CodeQL and the Release workflow.
           git push origin "${TARGET_SHA}:refs/heads/release"
-
-      - name: Trigger Release workflow on release branch
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh workflow run release.yml --ref release

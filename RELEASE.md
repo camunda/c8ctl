@@ -7,7 +7,8 @@ This repository uses **semantic-release** + GitHub Actions to build, test, tag, 
 The release workflow is [.github/workflows/release.yml](.github/workflows/release.yml).
 
 1. **Tests run first** (lint, typecheck, unit + integration against Camunda 8 via Docker Compose). The job calls the reusable test workflow (`test.yml`, Ubuntu only), so release runs are gated on the same checks.
-2. If tests pass, the workflow runs `npx semantic-release`.
+   Alongside them, the **security gate** checks the repository's open security alerts (see [Security gate](#security-gate)).
+2. If tests and the security gate pass, the workflow runs `npx semantic-release`.
 3. `semantic-release`:
    - determines the next version from commit messages (Conventional Commits)
    - generates release notes
@@ -16,6 +17,23 @@ The release workflow is [.github/workflows/release.yml](.github/workflows/releas
    - creates a GitHub release + comments on included issues/PRs
 
 Release configuration lives in [.releaserc.json](.releaserc.json).
+
+## Security gate
+
+The `security-gate` job calls camunda/sdk-infra's reusable [`sdk-security-gate.yml`](https://github.com/camunda/sdk-infra/blob/main/.github/workflows/sdk-security-gate.yml), the same gate the Camunda SDKs use. The release job does not run unless the gate succeeds, and a gate failure is reported to Slack like any other release failure.
+
+It blocks a release while any of these are open:
+
+- **Code scanning** alerts at `high` or above on the released ref, once CodeQL has analysed the released commit. The gate waits up to 20 minutes for that analysis. CodeQL (default setup) scans pushes to `main` and to `release`, which is a protected branch so that default setup scans it. Each release is judged by the analysis of its own branch.
+- **Dependabot** alerts at `high` or above in runtime dependencies, on the default branch (`main`) only. This check is skipped on `release` because the Dependabot API does not filter alerts by ref. Development-only alerts are listed in the run summary but do not block.
+- **Secret scanning** alerts, any of them.
+
+A failure of the gate itself (Vault unreachable, an API error) also blocks. Re-run the job once the cause is fixed.
+
+To unblock a release:
+
+- **Fix the alert**, or **dismiss it in the Security tab with a reason** if it is a false positive or a tolerable risk. Example: the dev-only `tar`/`glob`/`minimatch`/`undici` alerts inside the npm that `@semantic-release/npm` bundles are dismissed as tolerable risk until https://github.com/npm/cli/issues/10404 is fixed. This is the normal fix.
+- **Override (hotfixes only):** set the repository variables `SECURITY_GATE_OVERRIDE_REASON` and `SECURITY_GATE_OVERRIDE_EXPIRES` (`YYYY-MM-DD`, at most 30 days ahead). While valid, findings and gate errors become warnings. Remove both variables after the release.
 
 ## Branch and channel strategy
 
@@ -107,13 +125,13 @@ After this bootstrap, prefer the automated workflow for subsequent alpha release
 
 ## Procedure: Release a stable version (self-service, recommended)
 
-Use the **Promote to stable** workflow to cut a stable release without running any git commands locally. It fast-forwards `release` to a commit on `main` and then dispatches the Release workflow (which publishes under the `latest` dist-tag).
+Use the **Promote to stable** workflow to cut a stable release without running any git commands locally. It fast-forwards `release` to a commit on `main`, pushing with a `camunda-sdk-automation` GitHub App token from Vault. That push starts CodeQL on `release` and the Release workflow, which publishes under the `latest` dist-tag once its security gate has seen the CodeQL analysis of the promoted commit. A push with the built-in `GITHUB_TOKEN` would start neither.
 
 1. Go to **Actions → Promote to stable → Run workflow**.
 2. Leave `ref` as `main` to promote the current tip of `main`, or enter a specific commit SHA / branch on `main`.
 3. Run the workflow. It will:
    - fast-forward the `release` branch to the requested commit (fails if that would not be a fast-forward), then
-   - trigger the **Release** workflow on `release`.
+   - the push starts CodeQL and the **Release** workflow on `release`.
 4. Verify artifacts (see below): the new version appears on the npm **latest** dist-tag and a GitHub release + tag are created.
 
 > The fast-forward guard means you can only promote commits that already contain the current `release` tip — you can never drop or rewrite already-released stable commits.

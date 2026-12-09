@@ -4,11 +4,6 @@
  */
 
 import {
-	OwnerTypeEnum as OwnerTypeValues,
-	PermissionTypeEnum as PermissionTypeValues,
-	ResourceTypeEnum as ResourceTypeValues,
-} from "@camunda8/orchestration-cluster-api";
-import {
 	defineServiceCommand,
 	requireCsvEnum,
 	requireEnum,
@@ -24,6 +19,9 @@ import {
 	getAuthorizationRequest,
 	listAuthorizations,
 	listAuthorizationsRequest,
+	OwnerTypeEnum as OwnerTypeValues,
+	PermissionTypeEnum as PermissionTypeValues,
+	ResourceTypeEnum as ResourceTypeValues,
 	searchAuthorizations,
 	searchAuthorizationsRequest,
 } from "../services/index.ts";

@@ -3,7 +3,7 @@
  */
 
 import assert from "node:assert";
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
 	appendFileSync,
@@ -106,10 +106,57 @@ describe("Cluster Plugin – stripTrailingSlashes", () => {
 /** Platform-correct binary name: c8run.exe on Windows, c8run elsewhere. */
 const C8RUN_BINARY = process.platform === "win32" ? "c8run.exe" : "c8run";
 
+/**
+ * Idle Node child script: it prints one line once Node has started, then idles.
+ *
+ * Node 24+ renames its main thread during start-up (Linux `comm` goes from
+ * `node` to `MainThread`/`node-MainThread`). The plugin's macOS start
+ * signature is `ps -o lstart=,comm=`, so a test that mocks darwin on a Linux
+ * runner and reads a signature right after the "spawn" event can see two
+ * different signatures for one process, and the plugin then treats the live
+ * process as a reused PID. "spawn" only means exec succeeded; the printed line
+ * means start-up, including the rename, is done. Wait with waitForChildStart().
+ */
+const READY_THEN_IDLE =
+	'process.stdout.write("ready\\n"); setInterval(() => {}, 1e9)';
+const STARTED_STDIO: ["ignore", "pipe", "ignore"] = [
+	"ignore",
+	"pipe",
+	"ignore",
+];
+
+function spawnIdleNode() {
+	return spawn(process.execPath, ["-e", READY_THEN_IDLE], {
+		stdio: STARTED_STDIO,
+	});
+}
+
 function spawnClusterLauncher(commandLine: string) {
-	return spawn(process.execPath, ["-e", "setInterval(() => {}, 1e9)"], {
+	return spawn(process.execPath, ["-e", READY_THEN_IDLE], {
 		argv0: commandLine,
-		stdio: "ignore",
+		stdio: STARTED_STDIO,
+	});
+}
+
+/**
+ * Resolve once a child has started: for an idle Node child (stdout piped),
+ * when it prints its ready line; for any other child, on "spawn".
+ */
+function waitForChildStart(child: ChildProcess): Promise<void> {
+	return new Promise<void>((resolveStart, rejectStart) => {
+		child.once("error", rejectStart);
+		const { stdout } = child;
+		if (!stdout) {
+			child.once("spawn", () => resolveStart());
+			return;
+		}
+		child.once("exit", (code, signal) =>
+			rejectStart(new Error(`child exited before start (${code ?? signal})`)),
+		);
+		stdout.once("data", () => {
+			stdout.destroy();
+			resolveStart();
+		});
 	});
 }
 
@@ -830,11 +877,7 @@ describe("Cluster Plugin – start spawn errors", () => {
 		const pidfile = join(installDir, "camunda.process");
 		const recordPath = join(tempDir, "cluster.pids");
 		const recordStateAtSpawn = join(tempDir, "record-state-at-spawn");
-		const child = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
+		const child = spawnIdleNode();
 		const previousCacheDir = process.env.C8RUN_CACHE_DIR;
 		const originalError = console.error;
 		const originalLog = console.log;
@@ -844,10 +887,7 @@ describe("Cluster Plugin – start spawn errors", () => {
 		const restoreExit = mockProcessExit();
 
 		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				child.once("spawn", () => resolveSpawn());
-				child.once("error", rejectSpawn);
-			});
+			await waitForChildStart(child);
 			assert.ok(child.pid, "spawned child must have a PID");
 			const pid = child.pid;
 			const priorRecord = await liveSelfRecord({ version, pid });
@@ -3973,10 +4013,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 		const child = spawnClusterLauncher(componentLauncher);
 
 		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				child.once("spawn", () => resolveSpawn());
-				child.once("error", rejectSpawn);
-			});
+			await waitForChildStart(child);
 			assert.ok(child.pid, "the live version process must have a PID");
 			const signature = plugin.processStartSignature(child.pid);
 			assert.ok(signature, "the live version process must have a signature");
@@ -4028,17 +4065,10 @@ describe("Cluster Plugin – stopC8Run", () => {
 			process.platform === "win32" ||
 			!plugin.platformSupportsProcessSignature(),
 	}, async () => {
-		const child = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
+		const child = spawnIdleNode();
 
 		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				child.once("spawn", () => resolveSpawn());
-				child.once("error", rejectSpawn);
-			});
+			await waitForChildStart(child);
 			assert.ok(child.pid, "the current process must have a PID");
 			const signature = plugin.processStartSignature(child.pid);
 			assert.ok(signature, "the current process must have a signature");
@@ -4091,18 +4121,9 @@ describe("Cluster Plugin – stopC8Run", () => {
 		const stopMarker = join(tempDir, "c8run-stop-called");
 		mkdirSync(installDir, { recursive: true });
 
-		const child = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{
-				stdio: "ignore",
-			},
-		);
+		const child = spawnIdleNode();
 		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				child.once("spawn", () => resolveSpawn());
-				child.once("error", rejectSpawn);
-			});
+			await waitForChildStart(child);
 			assert.ok(child.pid, "the untracked process must have a PID");
 			writeFileSync(pidfile, String(child.pid));
 			writeFileSync(
@@ -4238,15 +4259,8 @@ describe("Cluster Plugin – stopC8Run", () => {
 
 	test("complete stop removes the recorded custom port", async () => {
 		// A real child that CAN be reaped (matching signature), so stop completes.
-		const child = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
-		await new Promise<void>((resolveSpawn, rejectSpawn) => {
-			child.once("spawn", () => resolveSpawn());
-			child.once("error", rejectSpawn);
-		});
+		const child = spawnIdleNode();
+		await waitForChildStart(child);
 
 		try {
 			assert.ok(child.pid, "spawned child must have a PID");
@@ -4297,13 +4311,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 
 		try {
 			await Promise.all(
-				[stoppedChild, survivor].map(
-					(child) =>
-						new Promise<void>((resolveSpawn, rejectSpawn) => {
-							child.once("spawn", () => resolveSpawn());
-							child.once("error", rejectSpawn);
-						}),
-				),
+				[stoppedChild, survivor].map((child) => waitForChildStart(child)),
 			);
 			assert.ok(stoppedChild.pid, "requested version process must have a PID");
 			assert.ok(survivor.pid, "second version process must have a PID");
@@ -4367,10 +4375,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 		);
 
 		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				survivor.once("spawn", () => resolveSpawn());
-				survivor.once("error", rejectSpawn);
-			});
+			await waitForChildStart(survivor);
 			assert.ok(survivor.pid, "pidfile-only process must have a PID");
 
 			const pidfile = join(installDir, "camunda.process");
@@ -4451,19 +4456,12 @@ describe("Cluster Plugin – stopC8Run", () => {
 	test("does not pass an unverified survivor pidfile to c8run when its signature is unavailable", {
 		skip: process.platform === "win32",
 	}, async () => {
-		const replacement = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
+		const replacement = spawnIdleNode();
 		const originalPlatform = os.platform;
 		const originalPath = process.env.PATH;
 
 		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				replacement.once("spawn", () => resolveSpawn());
-				replacement.once("error", rejectSpawn);
-			});
+			await waitForChildStart(replacement);
 			assert.ok(replacement.pid, "replacement process must have a PID");
 
 			const pid = replacement.pid;
@@ -4565,17 +4563,10 @@ describe("Cluster Plugin – stopC8Run", () => {
 			process.platform === "win32" ||
 			!plugin.platformSupportsProcessSignature(),
 	}, async () => {
-		const replacement = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
+		const replacement = spawnIdleNode();
 
 		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				replacement.once("spawn", () => resolveSpawn());
-				replacement.once("error", rejectSpawn);
-			});
+			await waitForChildStart(replacement);
 			assert.ok(replacement.pid, "replacement process must have a PID");
 			const pid = replacement.pid;
 			const signature = await pollUntilValue(
@@ -4650,20 +4641,12 @@ describe("Cluster Plugin – stopC8Run", () => {
 		}, async () => {
 			const children = ["elasticsearch", "camunda"].map((name) => ({
 				name,
-				child: spawn(process.execPath, ["-e", "setInterval(() => {}, 1e9)"], {
-					stdio: "ignore",
-				}),
+				child: spawnIdleNode(),
 			}));
 
 			try {
 				await Promise.all(
-					children.map(
-						({ child }) =>
-							new Promise<void>((resolveSpawn, rejectSpawn) => {
-								child.once("spawn", () => resolveSpawn());
-								child.once("error", rejectSpawn);
-							}),
-					),
+					children.map(({ child }) => waitForChildStart(child)),
 				);
 				const version = "8.8.0";
 				const installDir = join(tempDir, `c8run-${version}`, "c8run");
@@ -4716,19 +4699,12 @@ describe("Cluster Plugin – stopC8Run", () => {
 	test("reconciles post-stop pidfile scans with the attempted process identity", {
 		skip: process.platform === "win32",
 	}, async () => {
-		const replacement = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
+		const replacement = spawnIdleNode();
 		const originalPlatform = os.platform;
 		const originalPath = process.env.PATH;
 
 		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				replacement.once("spawn", () => resolveSpawn());
-				replacement.once("error", rejectSpawn);
-			});
+			await waitForChildStart(replacement);
 			assert.ok(replacement.pid, "replacement process must have a PID");
 
 			const mockBinDir = join(tempDir, "mock-bin");
@@ -4793,19 +4769,12 @@ describe("Cluster Plugin – stopC8Run", () => {
 	test("blocks retrying an unsigned pidfile survivor while its launcher remains available", {
 		skip: process.platform === "win32",
 	}, async () => {
-		const survivor = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
+		const survivor = spawnIdleNode();
 		const originalPlatform = os.platform;
 		const originalPath = process.env.PATH;
 
 		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				survivor.once("spawn", () => resolveSpawn());
-				survivor.once("error", rejectSpawn);
-			});
+			await waitForChildStart(survivor);
 			assert.ok(survivor.pid, "pidfile-only process must have a PID");
 			const version = "8.10.1";
 			const mockBinDir = join(tempDir, "mock-bin");
@@ -4906,28 +4875,14 @@ describe("Cluster Plugin – stopC8Run", () => {
 	test("revalidates later-version pidfiles against the captured identity before launch", {
 		skip: process.platform === "win32",
 	}, async () => {
-		const first = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
-		const second = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
+		const first = spawnIdleNode();
+		const second = spawnIdleNode();
 		const originalPlatform = os.platform;
 		const originalPath = process.env.PATH;
 
 		try {
 			await Promise.all(
-				[first, second].map(
-					(child) =>
-						new Promise<void>((resolveSpawn, rejectSpawn) => {
-							child.once("spawn", () => resolveSpawn());
-							child.once("error", rejectSpawn);
-						}),
-				),
+				[first, second].map((child) => waitForChildStart(child)),
 			);
 			assert.ok(first.pid, "first-version process must have a PID");
 			assert.ok(second.pid, "later-version process must have a PID");
@@ -5032,26 +4987,12 @@ describe("Cluster Plugin – stopC8Run", () => {
 	test("keeps a pidfile survivor unverified when a stale record tracks another PID", {
 		skip: process.platform === "win32",
 	}, async () => {
-		const staleProcess = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
-		const survivor = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
+		const staleProcess = spawnIdleNode();
+		const survivor = spawnIdleNode();
 
 		try {
 			await Promise.all(
-				[staleProcess, survivor].map(
-					(child) =>
-						new Promise<void>((resolveSpawn, rejectSpawn) => {
-							child.once("spawn", () => resolveSpawn());
-							child.once("error", rejectSpawn);
-						}),
-				),
+				[staleProcess, survivor].map((child) => waitForChildStart(child)),
 			);
 			assert.ok(staleProcess.pid, "stale recorded process must have a PID");
 			assert.ok(survivor.pid, "pidfile survivor must have a PID");
@@ -5128,26 +5069,12 @@ describe("Cluster Plugin – stopC8Run", () => {
 	});
 
 	test("does not select a purge version when reaped survivors span versions", async () => {
-		const first = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
-		const second = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
+		const first = spawnIdleNode();
+		const second = spawnIdleNode();
 
 		try {
 			await Promise.all(
-				[first, second].map(
-					(child) =>
-						new Promise<void>((resolveSpawn, rejectSpawn) => {
-							child.once("spawn", () => resolveSpawn());
-							child.once("error", rejectSpawn);
-						}),
-				),
+				[first, second].map((child) => waitForChildStart(child)),
 			);
 			assert.ok(first.pid, "first survivor must have a PID");
 			assert.ok(second.pid, "second survivor must have a PID");
@@ -5211,17 +5138,10 @@ describe("Cluster Plugin – stopC8Run", () => {
 	test("adds pidfile survivor recovery without replacing an existing live record", {
 		skip: process.platform === "win32",
 	}, async () => {
-		const survivor = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
+		const survivor = spawnIdleNode();
 
 		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				survivor.once("spawn", () => resolveSpawn());
-				survivor.once("error", rejectSpawn);
-			});
+			await waitForChildStart(survivor);
 			assert.ok(survivor.pid, "pidfile-only process must have a PID");
 			const signature = plugin.processStartSignature(survivor.pid);
 
@@ -5287,12 +5207,9 @@ describe("Cluster Plugin – stopC8Run", () => {
 			const child = spawnClusterLauncher(
 				join(runningBinaryDir, "camunda-zeebe-8.10.5", "bin", "camunda"),
 			);
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				child.once("spawn", () => resolveSpawn());
-				child.once("error", rejectSpawn);
-			});
 
 			try {
+				await waitForChildStart(child);
 				assert.ok(child.pid, "spawned child must have a PID");
 				const idleBinaryDir = join(tempDir, "c8run-8.10", "c8run-8.10.10");
 				mkdirSync(idleBinaryDir, { recursive: true });
@@ -5378,10 +5295,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 		const child = spawnClusterLauncher(componentLauncher);
 
 		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				child.once("spawn", () => resolveSpawn());
-				child.once("error", rejectSpawn);
-			});
+			await waitForChildStart(child);
 			assert.ok(child.pid, "spawned child must have a PID");
 			const pid = child.pid;
 			plugin.writeRunningClusterRecord(
@@ -5420,17 +5334,10 @@ describe("Cluster Plugin – stopC8Run", () => {
 	});
 
 	test("does not reap unverified or PID-reused pidfile survivor identities", async () => {
-		const survivor = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
+		const survivor = spawnIdleNode();
 
 		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				survivor.once("spawn", () => resolveSpawn());
-				survivor.once("error", rejectSpawn);
-			});
+			await waitForChildStart(survivor);
 			assert.ok(survivor.pid, "survivor process must have a PID");
 			const version = "8.9";
 			const signature = plugin.processStartSignature(survivor.pid);
@@ -5537,20 +5444,12 @@ describe("Cluster Plugin – stopC8Run", () => {
 		const stoppedByNextVersion = spawnShellLauncher(
 			join(secondVersionDir, "camunda-zeebe-8.10.2", "bin", "camunda"),
 		);
-		const orphan = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
+		const orphan = spawnIdleNode();
 
 		try {
 			await Promise.all(
-				[survivor, stoppedByNextVersion, orphan].map(
-					(child) =>
-						new Promise<void>((resolveSpawn, rejectSpawn) => {
-							child.once("spawn", () => resolveSpawn());
-							child.once("error", rejectSpawn);
-						}),
+				[survivor, stoppedByNextVersion, orphan].map((child) =>
+					waitForChildStart(child),
 				),
 			);
 			assert.ok(survivor.pid, "pidfile-only process must have a PID");
@@ -5647,13 +5546,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 
 			try {
 				await Promise.all(
-					[survivor, nextVersion].map(
-						(child) =>
-							new Promise<void>((resolveSpawn, rejectSpawn) => {
-								child.once("spawn", () => resolveSpawn());
-								child.once("error", rejectSpawn);
-							}),
-					),
+					[survivor, nextVersion].map((child) => waitForChildStart(child)),
 				);
 				assert.ok(survivor.pid, "first version process must have a PID");
 				assert.ok(nextVersion.pid, "second version process must have a PID");
@@ -5748,12 +5641,8 @@ describe("Cluster Plugin – stopC8Run", () => {
 
 			try {
 				await Promise.all(
-					[original, survivor, nextVersion].map(
-						(child) =>
-							new Promise<void>((resolveSpawn, rejectSpawn) => {
-								child.once("spawn", () => resolveSpawn());
-								child.once("error", rejectSpawn);
-							}),
+					[original, survivor, nextVersion].map((child) =>
+						waitForChildStart(child),
 					),
 				);
 				assert.ok(original.pid, "first version process must have a PID");
@@ -5846,24 +5735,14 @@ describe("Cluster Plugin – stopC8Run", () => {
 		skip: process.platform === "win32",
 	}, async () => {
 		const runningBinaryDir = join(tempDir, "c8run-8.10.5", "c8run-8.10.5");
-		const unrelatedChild = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
+		const unrelatedChild = spawnIdleNode();
 		const clusterChild = spawnClusterLauncher(
 			join(runningBinaryDir, "camunda-zeebe-8.10.5", "bin", "camunda"),
 		);
 
 		try {
 			await Promise.all(
-				[unrelatedChild, clusterChild].map(
-					(child) =>
-						new Promise<void>((resolveSpawn, rejectSpawn) => {
-							child.once("spawn", () => resolveSpawn());
-							child.once("error", rejectSpawn);
-						}),
-				),
+				[unrelatedChild, clusterChild].map((child) => waitForChildStart(child)),
 			);
 			assert.ok(unrelatedChild.pid, "unrelated child must have a PID");
 			assert.ok(clusterChild.pid, "cluster child must have a PID");
@@ -6144,15 +6023,8 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 
 	test("stopC8Run reaps an orphaned process the record still tracks after its install dir is gone", async () => {
 		// A real, long-lived child stands in for the orphaned Java process.
-		const child = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
-		await new Promise<void>((resolveSpawn, rejectSpawn) => {
-			child.once("spawn", () => resolveSpawn());
-			child.once("error", rejectSpawn);
-		});
+		const child = spawnIdleNode();
+		await waitForChildStart(child);
 
 		try {
 			assert.ok(child.pid, "spawned child must have a PID");
@@ -6342,19 +6214,12 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 	test("does not reap a recorded PID when its current signature cannot be read", {
 		skip: process.platform === "win32",
 	}, async () => {
-		const child = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
+		const child = spawnIdleNode();
 		const originalPlatform = os.platform;
 		const originalPath = process.env.PATH;
 
 		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				child.once("spawn", () => resolveSpawn());
-				child.once("error", rejectSpawn);
-			});
+			await waitForChildStart(child);
 			assert.ok(child.pid, "the recorded process must have a PID");
 			const pid = child.pid;
 			const mockBinDir = join(tempDir, "signature-mock-bin");
@@ -6474,15 +6339,8 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 	test("stopC8Run does not terminate a live PID whose recorded signature no longer matches", async () => {
 		// A real, long-lived child stands in for an unrelated process that reused
 		// the recorded numeric PID after the original cluster process exited.
-		const child = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
-		await new Promise<void>((resolveSpawn, rejectSpawn) => {
-			child.once("spawn", () => resolveSpawn());
-			child.once("error", rejectSpawn);
-		});
+		const child = spawnIdleNode();
+		await waitForChildStart(child);
 
 		try {
 			const sig = plugin.processStartSignature(child.pid);
@@ -6523,15 +6381,8 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 	// and assert the cache-root record captures the live PID and its signature,
 	// so a regression that drops this snapshot cannot pass unnoticed.
 	test("recordRunningClusterPids snapshots the live PID and its signature from the install dir", () => {
-		const child = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
-		return new Promise<void>((resolveSpawn, rejectSpawn) => {
-			child.once("spawn", () => resolveSpawn());
-			child.once("error", rejectSpawn);
-		})
+		const child = spawnIdleNode();
+		return waitForChildStart(child)
 			.then(() => {
 				if (child.pid == null) {
 					throw new Error("spawned child has no PID");
@@ -6624,16 +6475,9 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 	// numeric liveness: a live PID whose signature no longer matches (PID reuse)
 	// must NOT be signalled, and reaping must report it as not-terminated.
 	test("reapClusterProcesses never signals a live PID whose recorded signature no longer matches", async () => {
-		const child = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
+		const child = spawnIdleNode();
 		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				child.once("spawn", () => resolveSpawn());
-				child.once("error", rejectSpawn);
-			});
+			await waitForChildStart(child);
 			if (child.pid == null) {
 				throw new Error("spawned child has no PID");
 			}
@@ -6674,16 +6518,9 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 	// the process exits would fall back to numeric-only liveness and the reap
 	// path could signal an unrelated process.
 	test("recordRunningClusterPids records no PID without a signature on a fingerprinting platform", async () => {
-		const child = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
+		const child = spawnIdleNode();
 		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				child.once("spawn", () => resolveSpawn());
-				child.once("error", rejectSpawn);
-			});
+			await waitForChildStart(child);
 			if (child.pid == null) {
 				throw new Error("spawned child has no PID");
 			}
@@ -6730,16 +6567,9 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 		if (!plugin.platformSupportsProcessSignature()) {
 			return; // liveness-only fallback platform: no signature branch to exercise
 		}
-		const child = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
+		const child = spawnIdleNode();
 		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				child.once("spawn", () => resolveSpawn());
-				child.once("error", rejectSpawn);
-			});
+			await waitForChildStart(child);
 			if (child.pid == null) {
 				throw new Error("spawned child has no PID");
 			}
@@ -6790,16 +6620,9 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 		if (!plugin.platformSupportsProcessSignature()) {
 			return; // liveness-only fallback platform: no signature branch to exercise
 		}
-		const child = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
+		const child = spawnIdleNode();
 		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				child.once("spawn", () => resolveSpawn());
-				child.once("error", rejectSpawn);
-			});
+			await waitForChildStart(child);
 			if (child.pid == null) {
 				throw new Error("spawned child has no PID");
 			}
