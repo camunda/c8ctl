@@ -435,7 +435,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		const ac = new AbortController();
 		inflightDeploys.add(ac);
 		try {
-			await deployResources([root], {
+			const ok = await deployResources([root], {
 				profile: ctx.profile,
 				continueOnError: flags.force,
 				continueOnUserError: true,
@@ -443,7 +443,11 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				verbose: ctx.verbose,
 				plan: [{ kind: "descriptor", path: root, patterns: resolvedPatterns }],
 			});
+			// A failure rendered and continued (--force, INVALID_ARGUMENT)
+			// deployed nothing: the same content must deploy on the next report.
+			if (!ok) deployedFingerprints.clear();
 		} catch (error) {
+			deployedFingerprints.clear();
 			if (ac.signal.aborted) return;
 			// A selected file that cannot be read is a selection error, not a
 			// deployment error: nothing was sent, and it stops watching unless
@@ -563,11 +567,12 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		target: string,
 		extra: { plan?: DeployPathPlan[]; ignoreBaseDir?: string },
 	): Promise<void> => {
+		let ok = false;
 		recentlyDeployed.set(target, Date.now());
 		const ac = new AbortController();
 		inflightDeploys.add(ac);
 		try {
-			await deployResources([target], {
+			ok = await deployResources([target], {
 				profile: ctx.profile,
 				continueOnError: flags.force,
 				continueOnUserError: true,
@@ -585,6 +590,8 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			);
 		} finally {
 			inflightDeploys.delete(ac);
+			// Not deployed: the same content must deploy on the next report.
+			if (!ok) ledger.forget(target);
 		}
 	};
 
@@ -831,8 +838,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 
 				const ac = new AbortController();
 				inflightDeploys.add(ac);
+				let deployed = false;
 				try {
-					await deployResources(deployPaths, {
+					deployed = await deployResources(deployPaths, {
 						profile: ctx.profile,
 						continueOnError: flags.force,
 						continueOnUserError: true,
@@ -849,14 +857,16 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					// deploy failure, since the goodbye message is the
 					// user-visible shutdown signal.
 					if (ac.signal.aborted) return;
-					// Not deployed: the same content must deploy on the next report.
-					ledger.forget(debounceKey);
 					logger.error(
 						`Failed to deploy ${projectMode ? "project" : basename(file)}`,
 						normalizeToError(error, "Deployment request failed"),
 					);
 				} finally {
 					inflightDeploys.delete(ac);
+					// Not deployed (thrown, or rendered and continued under
+					// --force / INVALID_ARGUMENT): the same content must deploy
+					// on the next report.
+					if (!deployed) ledger.forget(debounceKey);
 				}
 			};
 			debounceTimers.set(debounceKey, setTimeout(fire, DEBOUNCE_DELAY));

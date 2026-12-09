@@ -536,6 +536,31 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		await waitForDeploymentOf(["main.bpmn", "prompt.md"], baseline, w);
 	});
 
+	test("a deploy that fails without stopping the watch (INVALID_ARGUMENT) does not mark its content deployed: saving the same content again retries", async () => {
+		await mock.close();
+		mock = await startMockCluster({
+			gatewayVersion: "8.8.0",
+			rejectDeployments: true,
+		});
+		const root = join(tempDir, "retry-after-failure");
+		mkdirSync(root, { recursive: true });
+		writeFileSync(join(root, "main.bpmn"), BPMN("main"));
+		watcher = startWatchProcess({
+			watchDir: root,
+			dataDir,
+			env: { CAMUNDA_BASE_URL: mock.baseUrl },
+		});
+		const w = watcher;
+		await waitForOutput(/Press Ctrl\+C to stop watching/, w);
+		const baseline = mock.deployments.length;
+		writeFileSync(join(root, "main.bpmn"), BPMN("edited"));
+		await waitUntil(() => mock.deployments.length > baseline, w);
+		const afterFirst = mock.deployments.length;
+		// Same content again: the previous deploy failed, so it must retry.
+		writeFileSync(join(root, "main.bpmn"), BPMN("edited"));
+		await waitUntil(() => mock.deployments.length > afterFirst, w);
+	});
+
 	test("in extension mode, a file edited while a bad entry blocks watching is deployed once watching resumes", {
 		skip: recursiveWatchThrows,
 	}, async () => {

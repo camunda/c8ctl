@@ -234,7 +234,7 @@ export async function deployResources(
 		/** Logger override — defaults to the shared singleton. */
 		logger?: ReturnType<typeof getLogger>;
 	},
-): Promise<void> {
+): Promise<boolean> {
 	const logger = options.logger ?? getLogger();
 	const tenantId = options.tenantId ?? resolveTenantId(options.profile);
 	// The CLI host resolves its target from --profile, the session and the
@@ -286,7 +286,7 @@ export async function deployResources(
 		if (!isC8ctlError(error)) throw error;
 		// Caller-initiated cancellation (e.g. SIGINT in `watch`) is not a
 		// deploy failure.
-		if (error.code === "cancelled") return;
+		if (error.code === "cancelled") return false;
 		if (error.code === "duplicate-definition-ids") {
 			renderDuplicateIds(error.message, error.details?.duplicates, logger);
 			// Rendered above; the SilentError exits non-zero without a
@@ -302,7 +302,9 @@ export async function deployResources(
 				options.continueOnUserError,
 				options.verbose === true,
 			);
-			return;
+			// Rendered and continued (continueOnError / continueOnUserError):
+			// nothing was deployed.
+			return false;
 		}
 		throw error;
 	}
@@ -336,6 +338,7 @@ export async function deployResources(
 	if (displayData.length > 0 && !options.quiet) {
 		logger.table(displayData);
 	}
+	return true;
 }
 
 function isSkipped(
