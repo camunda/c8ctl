@@ -9,6 +9,7 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 
 /**
  * SHA-256 of a file's content: `-` for a missing file, `err:<code>` for a
@@ -22,6 +23,61 @@ export function contentHash(path: string): string {
 			error instanceof Error && "code" in error ? String(error.code) : "?";
 		return code === "ENOENT" ? "-" : `err:${code}`;
 	}
+}
+
+/** Async `contentHash`: reads off the main thread's synchronous path. */
+export async function contentHashAsync(path: string): Promise<string> {
+	try {
+		return createHash("sha256")
+			.update(await readFile(path))
+			.digest("hex");
+	} catch (error) {
+		const code =
+			error instanceof Error && "code" in error ? String(error.code) : "?";
+		return code === "ENOENT" ? "-" : `err:${code}`;
+	}
+}
+
+/**
+ * Map `items` through `fn` with at most `limit` calls in flight, keeping
+ * the input order.
+ */
+export async function mapBounded<T, R>(
+	items: readonly T[],
+	limit: number,
+	fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+	const out = new Array<R>(items.length);
+	const queue = items.entries();
+	const worker = async (): Promise<void> => {
+		for (const [index, item] of queue) {
+			out[index] = await fn(item);
+		}
+	};
+	await Promise.all(
+		Array.from({ length: Math.min(Math.max(1, limit), items.length) }, worker),
+	);
+	return out;
+}
+
+/**
+ * Whether the content a deploy actually submitted (path → SHA-256 of the
+ * exact buffers sent) differs from the content that was claimed before
+ * it. Paths are compared after `normalize` (e.g. real path). A difference
+ * means the recorded fingerprint does not describe what was deployed.
+ */
+export function submittedDiffers(
+	claimed: ReadonlyMap<string, string>,
+	submitted: ReadonlyMap<string, string>,
+	normalize: (path: string) => string = (path) => path,
+): boolean {
+	const byKey = new Map<string, string>();
+	for (const [path, hash] of claimed) byKey.set(normalize(path), hash);
+	for (const [path, hash] of submitted) {
+		const expected = byKey.get(normalize(path));
+		if (expected === undefined || expected !== hash) return true;
+	}
+	return false;
 }
 
 /**
@@ -38,29 +94,44 @@ export class DeployLedger {
 		this.#hash = hash;
 	}
 
-	/** Combined fingerprint of a file set (paths and contents). */
-	fingerprint(files: Iterable<string>): string {
-		return [...new Set(files)]
-			.sort()
-			.map((file) => `${file}\0${this.#hash(file)}`)
-			.join("\n");
+	/** Content hash of every file in the set. */
+	hashes(files: Iterable<string>): Map<string, string> {
+		return new Map(
+			[...new Set(files)].sort().map((file) => [file, this.#hash(file)]),
+		);
 	}
 
-	/** Record the current content of `files` under `key` (startup baseline). */
-	record(key: string, files: Iterable<string>): void {
-		this.#recorded.set(key, this.fingerprint(files));
+	/** Combined fingerprint of a file set (paths and contents). */
+	fingerprint(files: Iterable<string>): string {
+		return DeployLedger.#combine(this.hashes(files));
+	}
+
+	static #combine(hashes: ReadonlyMap<string, string>): string {
+		return [...hashes].map(([file, hash]) => `${file}\0${hash}`).join("\n");
+	}
+
+	/**
+	 * Record the current content of `files` under `key` (startup baseline,
+	 * or before a forced redeploy). Returns the recorded hashes, so the
+	 * caller can check them against what the deploy actually submitted.
+	 */
+	record(key: string, files: Iterable<string>): Map<string, string> {
+		const hashes = this.hashes(files);
+		this.#recorded.set(key, DeployLedger.#combine(hashes));
+		return hashes;
 	}
 
 	/**
 	 * Whether `files` differ from what is recorded under `key`. If they do,
-	 * the new content is recorded, so a later report of the same content is
-	 * a duplicate.
+	 * the new content is recorded and its hashes are returned (check them
+	 * against what the deploy submitted); `null` means a duplicate.
 	 */
-	claim(key: string, files: Iterable<string>): boolean {
-		const fingerprint = this.fingerprint(files);
-		if (this.#recorded.get(key) === fingerprint) return false;
+	claim(key: string, files: Iterable<string>): Map<string, string> | null {
+		const hashes = this.hashes(files);
+		const fingerprint = DeployLedger.#combine(hashes);
+		if (this.#recorded.get(key) === fingerprint) return null;
 		this.#recorded.set(key, fingerprint);
-		return true;
+		return hashes;
 	}
 
 	/** Drop the record for `key` (e.g. after a failed deploy, so a retry deploys). */
@@ -75,8 +146,12 @@ export interface StartupReconcileOptions {
 	 * stat fingerprint).
 	 */
 	baseline: Map<string, string>;
-	/** Take a fresh snapshot of the watched files. */
-	scan: () => Map<string, string>;
+	/**
+	 * Take a fresh snapshot of the watched files. May be asynchronous (so
+	 * hashing large files does not block the event loop); a tick never
+	 * starts while the previous scan is still running.
+	 */
+	scan: () => Map<string, string> | Promise<Map<string, string>>;
 	/** Current fingerprint of a file that left the snapshot. */
 	fingerprintOf: (file: string) => string;
 	/** Called for every file whose fingerprint differs from the last scan. */
@@ -107,10 +182,26 @@ export function startStartupReconcile(options: StartupReconcileOptions): {
 		if (timer) clearInterval(timer);
 		timer = undefined;
 	};
+	let scanning = false;
 	const tick = () => {
-		if (stopped) return;
+		if (stopped || scanning) return;
 		options.beforeScan?.();
-		const current = options.scan();
+		const result = options.scan();
+		if (result instanceof Map) {
+			compare(result);
+			return;
+		}
+		scanning = true;
+		result
+			.then(compare, () => {
+				// A failed scan reports nothing; the next tick rescans.
+			})
+			.finally(() => {
+				scanning = false;
+			});
+	};
+	const compare = (current: Map<string, string>) => {
+		if (stopped) return;
 		const changed = new Set<string>();
 		for (const [file, fingerprint] of current) {
 			if (previous.get(file) !== fingerprint) changed.add(file);

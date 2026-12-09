@@ -29,6 +29,7 @@ import {
 	CAMUNDA_PROJECT_FILE,
 	type CamundaProject,
 	contentHash,
+	contentHashAsync,
 	DEPLOY_COOLDOWN,
 	DEPLOY_RESOURCES_FIELD,
 	DEPLOYABLE_EXTENSIONS,
@@ -38,11 +39,13 @@ import {
 	deployResourcesStateOf,
 	isIgnored,
 	loadIgnoreRules,
+	mapBounded,
 	readDeployResourcesState,
 	readProjectDescriptor,
 	resolveDeployResources,
 	resolveIgnoreBaseDir,
 	startStartupReconcile,
+	submittedDiffers,
 } from "../utils/index.ts";
 import {
 	checkServerSupportsExtensions,
@@ -427,11 +430,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		recentlyDeployed.set(root, Date.now());
 		// Record what this deploy reads, so a later startup-poll report of
 		// the same edit (already deployed via a native event) is dropped.
+		// Fingerprints come from the exact buffers the deploy submits (not a
+		// separate read), so a save landing between a read here and the
+		// deploy's own read can never be recorded as deployed.
 		deployedFingerprints.clear();
-		for (const rel of next) {
-			const identity = identityOf(root, rel);
-			deployedFingerprints.set(identity, contentHash(identity));
-		}
 		const ac = new AbortController();
 		inflightDeploys.add(ac);
 		try {
@@ -442,6 +444,12 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				signal: ac.signal,
 				verbose: ctx.verbose,
 				plan: [{ kind: "descriptor", path: root, patterns: resolvedPatterns }],
+				onSubmitted: (hashes) => {
+					deployedFingerprints.clear();
+					for (const [path, hash] of hashes) {
+						deployedFingerprints.set(realIdentity(path), hash);
+					}
+				},
 			});
 			// A failure rendered and continued (--force, INVALID_ARGUMENT)
 			// deployed nothing: the same content must deploy on the next report.
@@ -566,8 +574,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	const deployForRecovery = async (
 		target: string,
 		extra: { plan?: DeployPathPlan[]; ignoreBaseDir?: string },
+		claimed: Map<string, string>,
 	): Promise<void> => {
 		let ok = false;
+		let drifted = false;
 		recentlyDeployed.set(target, Date.now());
 		const ac = new AbortController();
 		inflightDeploys.add(ac);
@@ -581,6 +591,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				loadDeployAlways: serverSupportsExtensions,
 				extensionList: effectiveExtensions,
 				...extra,
+				onSubmitted: (submitted) => {
+					drifted = submittedDiffers(claimed, submitted, realIdentity);
+				},
 			});
 		} catch (error) {
 			if (ac.signal.aborted) return;
@@ -590,8 +603,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			);
 		} finally {
 			inflightDeploys.delete(ac);
-			// Not deployed: the same content must deploy on the next report.
-			if (!ok) ledger.forget(target);
+			// Not deployed, or deployed content other than the recorded one
+			// (a save landed in between): the next report must deploy.
+			if (!ok || drifted) ledger.forget(target);
 		}
 	};
 
@@ -608,17 +622,21 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			`\n🔄 Redeploying ${target} to catch changes missed while not watching`,
 		);
 		if (projectMode) {
-			ledger.record(target, projectFiles(target));
-			await deployForRecovery(target, {});
+			const claimed = ledger.record(target, projectFiles(target));
+			await deployForRecovery(target, {}, claimed);
 			return;
 		}
 		for (const file of watchedFilesUnder(target)) {
 			if (shuttingDown) return;
-			ledger.record(file, [file]);
-			await deployForRecovery(file, {
-				plan: [{ kind: "file", path: file, inDescriptorProject: false }],
-				ignoreBaseDir,
-			});
+			const claimed = ledger.record(file, [file]);
+			await deployForRecovery(
+				file,
+				{
+					plan: [{ kind: "file", path: file, inDescriptorProject: false }],
+					ignoreBaseDir,
+				},
+				claimed,
+			);
 		}
 	};
 
@@ -725,15 +743,12 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		}
 	}
 
-	/** Fingerprints of the files a change under `path` would deploy. */
-	function snapshotWatchedFiles(path: string): Map<string, string> {
+	/** The files a change under `path` would deploy. */
+	function watchedSnapshotFiles(path: string): string[] {
 		if (descriptorMode) {
 			const root = projectRoot ?? path;
-			return new Map(
-				[...new Set([...selected, ...discoveredSelection])].map((rel) => {
-					const file = join(root, ...rel.split("/"));
-					return [file, watchedFileFingerprint(file)];
-				}),
+			return [...new Set([...selected, ...discoveredSelection])].map((rel) =>
+				join(root, ...rel.split("/")),
 			);
 		}
 		const files = watchedFilesUnder(path);
@@ -741,7 +756,34 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			const descriptor = join(path, CAMUNDA_PROJECT_FILE);
 			if (existsSync(descriptor)) files.push(descriptor);
 		}
-		return new Map(files.map((file) => [file, watchedFileFingerprint(file)]));
+		return files;
+	}
+
+	/** Fingerprints of the files a change under `path` would deploy. */
+	function snapshotWatchedFiles(path: string): Map<string, string> {
+		return new Map(
+			watchedSnapshotFiles(path).map((file) => [
+				file,
+				watchedFileFingerprint(file),
+			]),
+		);
+	}
+
+	/**
+	 * Async snapshot for the startup poll: the content of every watched
+	 * file is read and hashed asynchronously, a few files at a time, so
+	 * polling never blocks deploy timers or SIGINT handling.
+	 */
+	async function snapshotWatchedFilesAsync(
+		path: string,
+	): Promise<Map<string, string>> {
+		const files = watchedSnapshotFiles(path);
+		const prints = await mapBounded(
+			files,
+			SNAPSHOT_CONCURRENCY,
+			watchedFileFingerprintAsync,
+		);
+		return new Map(files.map((file, index) => [file, prints[index] ?? ""]));
 	}
 
 	const listeners = new Map<
@@ -826,7 +868,8 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				// deploys nothing.
 				const ledgerFiles =
 					projectMode && projectRoot ? projectFiles(projectRoot) : [fullPath];
-				if (!ledger.claim(debounceKey, ledgerFiles)) return;
+				const claimed = ledger.claim(debounceKey, ledgerFiles);
+				if (!claimed) return;
 
 				logger.info(`\n🔄 Change detected: ${basename(file)}`);
 				recentlyDeployed.set(debounceKey, Date.now());
@@ -839,6 +882,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				const ac = new AbortController();
 				inflightDeploys.add(ac);
 				let deployed = false;
+				let drifted = false;
 				try {
 					deployed = await deployResources(deployPaths, {
 						profile: ctx.profile,
@@ -848,6 +892,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 						verbose: ctx.verbose,
 						loadDeployAlways: serverSupportsExtensions,
 						extensionList: effectiveExtensions,
+						onSubmitted: (submitted) => {
+							drifted = submittedDiffers(claimed, submitted, realIdentity);
+						},
 					});
 				} catch (error) {
 					// `deployResources()` normally returns early when its signal
@@ -866,7 +913,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					// Not deployed (thrown, or rendered and continued under
 					// --force / INVALID_ARGUMENT): the same content must deploy
 					// on the next report.
-					if (!deployed) ledger.forget(debounceKey);
+					// Content that differs from the claim (a save landed between
+					// the claim and the deploy's read) is not what was recorded.
+					if (!deployed || drifted) ledger.forget(debounceKey);
 				}
 			};
 			debounceTimers.set(debounceKey, setTimeout(fire, DEBOUNCE_DELAY));
@@ -988,15 +1037,20 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			return [
 				startStartupReconcile({
 					baseline,
-					scan: () => snapshotWatchedFiles(path),
+					scan: () => snapshotWatchedFilesAsync(path),
 					fingerprintOf: watchedFileFingerprint,
 					beforeScan: index === 0 ? startDiscovery : undefined,
 					onChange: (file) => {
 						if (shuttingDown) return;
-						if (descriptorMode) {
+						if (descriptorMode && projectRoot) {
+							// Only a file already in the selection can be a
+							// duplicate: a new name (e.g. an alias of a selected
+							// file) must still re-resolve the selection.
+							const rel = relative(projectRoot, file).split(sep).join("/");
 							const identity = identityOf(file, "");
 							const deployed = deployedFingerprints.get(identity);
 							if (
+								selected.includes(rel) &&
 								deployed !== undefined &&
 								deployed === contentHash(identity)
 							) {
@@ -1136,4 +1190,21 @@ function descriptorFingerprint(path: string): string {
  */
 function watchedFileFingerprint(path: string): string {
 	return `${descriptorFingerprint(path)}|${contentHash(path)}`;
+}
+
+/** Async `watchedFileFingerprint` (content read off the sync path). */
+async function watchedFileFingerprintAsync(path: string): Promise<string> {
+	return `${descriptorFingerprint(path)}|${await contentHashAsync(path)}`;
+}
+
+/** Files read and hashed at once by the startup poll. */
+const SNAPSHOT_CONCURRENCY = 4;
+
+/** Real path of `path` (itself if it cannot be resolved). */
+function realIdentity(path: string): string {
+	try {
+		return realpathSync(path);
+	} catch {
+		return path;
+	}
 }

@@ -233,6 +233,9 @@ export async function deployResources(
 		quiet?: boolean;
 		/** Logger override — defaults to the shared singleton. */
 		logger?: ReturnType<typeof getLogger>;
+		/** Called with path → SHA-256 of the exact contents submitted,
+		 *  right before the deployment request is sent. */
+		onSubmitted?: (hashes: Map<string, string>) => void;
 	},
 ): Promise<boolean> {
 	const logger = options.logger ?? getLogger();
@@ -252,8 +255,11 @@ export async function deployResources(
 			if (!options.suppressSkippedLog && isSkipped(skipped)) {
 				logSkippedExtensions(new Set(skipped.extensions));
 			}
-		} else if (event.phase === "deploy" && !options.quiet) {
-			logger.info(`Deploying ${event.total} resource(s)...`);
+		} else if (event.phase === "deploy") {
+			if (!options.quiet) {
+				logger.info(`Deploying ${event.total} resource(s)...`);
+			}
+			options.onSubmitted?.(submittedHashes(event.data?.submitted));
 		}
 	};
 
@@ -746,4 +752,20 @@ function printDeploymentHints(
 	hints.forEach((h) => {
 		logMessage(h);
 	});
+}
+
+/** Path → SHA-256 from a deploy event's `submitted` list. */
+function submittedHashes(value: unknown): Map<string, string> {
+	const out = new Map<string, string>();
+	if (!Array.isArray(value)) return out;
+	for (const entry of value) {
+		if (
+			isRecord(entry) &&
+			typeof entry.path === "string" &&
+			typeof entry.sha256 === "string"
+		) {
+			out.set(entry.path, entry.sha256);
+		}
+	}
+	return out;
 }

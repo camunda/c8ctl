@@ -1,5 +1,5 @@
 /**
- * Deterministic watch startup (#977): the baseline is recorded before the
+ * Deterministic watch startup: the baseline is recorded before the
  * native watch is attached, a rescan right after attaching picks up a
  * change made in between, and every report (native event or poll hit) is
  * deduplicated by content. Exercised in both watch modes — native events
@@ -14,8 +14,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import {
 	contentHash,
+	contentHashAsync,
 	DeployLedger,
+	mapBounded,
 	startStartupReconcile,
+	submittedDiffers,
 } from "../../src/utils/index.ts";
 
 const INTERVAL = 250;
@@ -174,10 +177,10 @@ describe("startStartupReconcile", () => {
 describe("DeployLedger", () => {
 	test("forget makes the same content deploy again", () => {
 		const ledger = new DeployLedger();
-		assert.strictEqual(ledger.claim(file, [file]), true);
-		assert.strictEqual(ledger.claim(file, [file]), false);
+		assert.strictEqual(ledger.claim(file, [file]) !== null, true);
+		assert.strictEqual(ledger.claim(file, [file]) !== null, false);
 		ledger.forget(file);
-		assert.strictEqual(ledger.claim(file, [file]), true);
+		assert.strictEqual(ledger.claim(file, [file]) !== null, true);
 	});
 
 	test("a changed file set (deletion) is not a duplicate", () => {
@@ -186,11 +189,99 @@ describe("DeployLedger", () => {
 		const ledger = new DeployLedger();
 		ledger.record(dir, [file, other]);
 		rmSync(other);
-		assert.strictEqual(ledger.claim(dir, [file]), true);
+		assert.strictEqual(ledger.claim(dir, [file]) !== null, true);
 	});
 
 	test("contentHash distinguishes missing and unreadable files", () => {
 		assert.strictEqual(contentHash(join(dir, "missing")), "-");
 		assert.match(contentHash(dir), /^err:/);
+	});
+});
+
+describe("submitted-content check", () => {
+	test("edit then undo during a deploy: the undo is not a duplicate", () => {
+		// Claimed A, the deploy read and sent B, then A was restored.
+		writeFileSync(file, "<a/>");
+		const ledger = new DeployLedger();
+		const claimed = ledger.claim(file, [file]);
+		assert.ok(claimed);
+		writeFileSync(file, "<b/>");
+		const submitted = new Map([[file, contentHash(file)]]);
+		assert.strictEqual(submittedDiffers(claimed, submitted), true);
+		ledger.forget(file);
+		writeFileSync(file, "<a/>");
+		assert.notStrictEqual(ledger.claim(file, [file]), null);
+	});
+
+	test("the same content submitted as claimed keeps the record", () => {
+		const ledger = new DeployLedger();
+		const claimed = ledger.record(file, [file]);
+		const submitted = new Map([[file, contentHash(file)]]);
+		assert.strictEqual(submittedDiffers(claimed, submitted), false);
+		assert.strictEqual(ledger.claim(file, [file]), null);
+	});
+
+	test("a submitted file that was never claimed is a difference", () => {
+		const claimed = new Map([[file, contentHash(file)]]);
+		const submitted = new Map([
+			[file, contentHash(file)],
+			[join(dir, "other.bpmn"), "x"],
+		]);
+		assert.strictEqual(submittedDiffers(claimed, submitted), true);
+	});
+
+	test("paths are compared after normalization (e.g. real path)", () => {
+		const claimed = new Map([["/link/a.bpmn", "h"]]);
+		const submitted = new Map([["/real/a.bpmn", "h"]]);
+		const normalize = (p: string) => p.replace("/link/", "/real/");
+		assert.strictEqual(submittedDiffers(claimed, submitted, normalize), false);
+	});
+});
+
+describe("async startup scan", () => {
+	test("contentHashAsync matches contentHash, including missing files", async () => {
+		assert.strictEqual(await contentHashAsync(file), contentHash(file));
+		const missing = join(dir, "missing.bpmn");
+		assert.strictEqual(await contentHashAsync(missing), "-");
+	});
+
+	test("mapBounded keeps order and bounds concurrency", async () => {
+		mock.timers.reset();
+		let active = 0;
+		let peak = 0;
+		const out = await mapBounded([1, 2, 3, 4, 5, 6, 7], 3, async (n) => {
+			active++;
+			peak = Math.max(peak, active);
+			await new Promise((r) => setImmediate(r));
+			active--;
+			return n * 2;
+		});
+		assert.deepStrictEqual(out, [2, 4, 6, 8, 10, 12, 14]);
+		assert.ok(peak <= 3, `peak ${peak}`);
+	});
+
+	test("a tick never starts while an async scan is still running", async () => {
+		let scans = 0;
+		let release: (() => void) | undefined;
+		const changes: string[] = [];
+		const r = startStartupReconcile({
+			baseline: new Map([["f", "1"]]),
+			scan: () => {
+				scans++;
+				return new Promise((resolve) => {
+					release = () => resolve(new Map([["f", "2"]]));
+				});
+			},
+			fingerprintOf: () => "-",
+			onChange: (f) => changes.push(f),
+			intervalMs: INTERVAL,
+			durationMs: DURATION,
+		});
+		advance(INTERVAL * 4);
+		assert.strictEqual(scans, 1, "no overlapping scan");
+		release?.();
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.deepStrictEqual(changes, ["f"]);
+		r.stop();
 	});
 });
