@@ -3664,21 +3664,17 @@ export async function stopC8Run(
   { timeoutMs = 60_000, purge = false } = {},
 ) {
   const logger = getLogger();
-  const record = readRunningClusterRecord(config.cacheDir);
-  const pidfileSignatures = record
-    ? pidfileValidationSignatures(record)
-    : new Map();
-  const nonSignalableSurvivorSignatures = record
-    ? nonSignalablePidfileSurvivorSignatures(record)
-    : new Map();
+  const { cacheDir } = config;
+  const record = readRunningClusterRecord(cacheDir);
+  const pidfileSignatures = pidfileValidationSignatures(record);
 
-  livePidfileEntries(config.cacheDir, {
+  livePidfileEntries(cacheDir, {
     knownSignatures: pidfileSignatures,
     retireStale: true,
   });
 
   const active = record?.active === true;
-  const clusterAppearsRunning = hasRunningClusterPidfiles(config.cacheDir);
+  const clusterAppearsRunning = hasRunningClusterPidfiles(cacheDir);
 
   if (!active && !clusterAppearsRunning) {
     // Nothing live to stop. Drop any stale record left by a crash/kill so its
@@ -3686,10 +3682,8 @@ export async function stopC8Run(
     // pidfiles were retired above. No process is serving, so the port is
     // stale too, otherwise a later status would keep advertising the old
     // custom port for a stopped cluster.
-    clearRunningClusterRecord(config.cacheDir);
-    logger.warn(
-      'No cluster is currently running.',
-    );
+    clearRunningClusterRecord(cacheDir);
+    logger.warn('No cluster is currently running.');
     return;
   }
 
@@ -3699,18 +3693,93 @@ export async function stopC8Run(
     logger.warn(
       'Cluster marker file found, but no running cluster processes detected. Cleaning up stale marker.',
     );
-    clearRunningClusterRecord(config.cacheDir);
+    clearRunningClusterRecord(cacheDir);
     return record.version;
   }
 
-  if (!active && clusterAppearsRunning) {
+  if (!active) {
     logger.warn(
       'Cluster marker file is missing, but running cluster processes were detected. Proceeding with stop.',
     );
   }
 
-  const installedVersions = existsSync(config.cacheDir)
-    ? readdirSync(config.cacheDir, { withFileTypes: true })
+  const { versionsToTry, attempts } = ownedProcesses(
+    cacheDir,
+    record,
+    pidfileSignatures,
+    config.version,
+  );
+  logger.info('Stopping Camunda 8 local cluster...');
+
+  const c8run = await runC8RunStops(versionsToTry, attempts, {
+    cacheDir,
+    record,
+    pidfileSignatures,
+    debug,
+    timeoutMs,
+    purge,
+  });
+
+  // Reap any cluster processes still alive after the c8run stop attempt(s).
+  // In the orphan case (#560) the version's install dir — and with it the
+  // .process pidfiles c8run's own stop relies on — was replaced or removed
+  // while the process kept running, so `c8run stop` cannot see it. The durable
+  // cache-root PID record lets us find and terminate the process directly.
+  const stopCandidates = [
+    ...pidfileStopCandidates(attempts),
+    ...liveRecordedIdentities(cacheDir),
+  ];
+  const reaped = await reapClusterProcesses(cacheDir);
+  if (reaped > 0) {
+    logger.warn(
+      `Terminated ${reaped} orphaned cluster process${reaped === 1 ? '' : 'es'} that c8run no longer tracked.`,
+    );
+  }
+
+  const pidfileSurvivors = findPidfileSurvivors(attempts, cacheDir);
+  const persistedRecord = recordPidfileSurvivors(
+    cacheDir,
+    pidfileSurvivors,
+    pidfileSignatures,
+  );
+  const { remainingPids, unverifiedPidfilePids } = clearRecord(
+    cacheDir,
+    pidfileSurvivors,
+  );
+
+  throwIfStopIncomplete({
+    cacheDir,
+    record,
+    persistedRecord,
+    purge,
+    attempted: c8run.attempted,
+    stopped: c8run.stoppedVersion !== null || reaped > 0,
+    lastError: c8run.lastError,
+    remainingPids,
+    unverifiedPidfilePids,
+    pidfileSurvivors,
+  });
+
+  logger.info('Cluster stopped.');
+  return stoppedPurgeVersion(c8run.stoppedVersion, stopCandidates);
+}
+
+function pidfileProcessIdentity(record, version, pid, signature) {
+  const recordedIdentity = pidfileRecordIdentity(record, version, pid);
+  return {
+    signature,
+    recordedSignature: recordedIdentity.signature,
+    recordedOwnership: recordedIdentity.recordedOwnership,
+  };
+}
+
+/**
+ * The versions whose live pidfiles c8run stop should be tried for, in order,
+ * and the identity of each live pidfile process, captured once per version.
+ */
+function ownedProcesses(cacheDir, record, pidfileSignatures, requestedVersion) {
+  const installedVersions = existsSync(cacheDir)
+    ? readdirSync(cacheDir, { withFileTypes: true })
         .filter(
           (entry) =>
             entry.isDirectory() && entry.name.startsWith('c8run-'),
@@ -3719,68 +3788,58 @@ export async function stopC8Run(
         .sort()
     : [];
   const livePidfileVersions = installedVersions.filter((version) =>
-    livePidfileEntries(config.cacheDir, {
+    livePidfileEntries(cacheDir, {
       version,
       knownSignatures: pidfileSignatures,
     }).length > 0,
   );
 
-  const versionsToTry = [];
-  let stoppedVersion = null;
-
-  const addLiveVersion = (version) => {
-    if (
-      version &&
-      livePidfileVersions.includes(version) &&
-      !versionsToTry.includes(version)
-    ) {
-      versionsToTry.push(version);
-    }
-  };
-
   // Prefer the requested version, then the durable record. If neither
   // identifies the live process, use the version whose pidfile does.
-  addLiveVersion(config.version);
-  addLiveVersion(record?.version);
-  for (const version of livePidfileVersions) {
-    addLiveVersion(version);
-  }
+  const versionsToTry = [
+    ...new Set([requestedVersion, record?.version, ...livePidfileVersions]),
+  ].filter((version) => version && livePidfileVersions.includes(version));
 
-  logger.info('Stopping Camunda 8 local cluster...');
-
-  const pidfileAttempts = livePidfileVersions.map((version) => {
+  const attempts = livePidfileVersions.map((version) => {
     const processes = new Map();
-    for (const { pid } of livePidfileEntries(config.cacheDir, {
+    for (const { pid } of livePidfileEntries(cacheDir, {
       version,
       knownSignatures: pidfileSignatures,
     })) {
       const signature = processStartSignature(pid);
-      const recordedIdentity = pidfileRecordIdentity(record, version, pid);
-      const recordedSignature = recordedIdentity.signature;
       if (signature || isPidAlive(pid)) {
-        processes.set(pid, {
-          signature,
-          recordedSignature,
-          recordedOwnership: recordedIdentity.recordedOwnership,
-        });
+        processes.set(pid, pidfileProcessIdentity(record, version, pid, signature));
       }
     }
     return { version, processes };
   });
-  const pidfileAttemptsByVersion = new Map(
-    pidfileAttempts.map(({ version, processes }) => [version, processes]),
-  );
+  return { versionsToTry, attempts };
+}
 
+/**
+ * Run `c8run stop` for each version in turn until one stops its processes.
+ * Every attempt extends that version's identity map with pidfiles that
+ * appeared since, so survivors can be checked against what c8run was given.
+ */
+async function runC8RunStops(
+  versionsToTry,
+  attempts,
+  { cacheDir, record, pidfileSignatures, debug, timeoutMs, purge },
+) {
+  const nonSignalableSurvivorSignatures = record
+    ? nonSignalablePidfileSurvivorSignatures(record)
+    : new Map();
+  const attemptsByVersion = new Map(
+    attempts.map(({ version, processes }) => [version, processes]),
+  );
   let attempted = 0;
-  let hadSuccessfulStop = false;
   let lastError;
 
   for (const version of versionsToTry) {
     // A pidfile can become stale between version discovery and execution. Keep
     // the process identity so an unrelated process that reused its PID cannot
     // make an idle c8run stop look successful.
-    const pidfileAttempt =
-      pidfileAttemptsByVersion.get(version) ?? new Map();
+    const pidfileAttempt = attemptsByVersion.get(version) ?? new Map();
     const previousSignatures = new Map();
     for (const [pid, identity] of pidfileAttempt) {
       if (isPidAlive(pid)) {
@@ -3790,30 +3849,28 @@ export async function stopC8Run(
         );
       }
     }
-    for (const { pid } of livePidfileEntries(config.cacheDir, {
+    for (const { pid } of livePidfileEntries(cacheDir, {
       version,
       knownSignatures: pidfileSignatures,
     })) {
       if (!isPidAlive(pid) || pidfileAttempt.has(pid)) {
         continue;
       }
-      const signature = processStartSignature(pid);
-      const recordedIdentity = pidfileRecordIdentity(record, version, pid);
-      const recordedSignature = recordedIdentity.signature;
-      pidfileAttempt.set(pid, {
-        signature,
-        recordedSignature,
-        recordedOwnership: recordedIdentity.recordedOwnership,
-      });
-      previousSignatures.set(pid, recordedSignature ?? signature);
+      const identity = pidfileProcessIdentity(
+        record,
+        version,
+        pid,
+        processStartSignature(pid),
+      );
+      pidfileAttempt.set(pid, identity);
+      previousSignatures.set(pid, identity.recordedSignature ?? identity.signature);
     }
     if (previousSignatures.size === 0) {
       continue;
     }
-    const versionConfig = { cacheDir: config.cacheDir, version };
     let binaryPath;
     try {
-      binaryPath = getC8RunBinaryPath(versionConfig);
+      binaryPath = getC8RunBinaryPath({ cacheDir, version });
     } catch {
       continue;
     }
@@ -3822,36 +3879,20 @@ export async function stopC8Run(
     // non-signalable survivor whose saved process identity cannot be checked.
     if (
       hasUnverifiablePidfileSurvivor(
-        config.cacheDir,
+        cacheDir,
         version,
         nonSignalableSurvivorSignatures,
-      )
-    ) {
-      continue;
-    }
-    if (
+      ) ||
       revalidatePidfileAttempt(
-        config.cacheDir,
+        cacheDir,
         version,
         pidfileAttempt,
         previousSignatures,
         record,
-      )
-    ) {
-      continue;
-    }
-    if (
-      hasUnverifiablePidfileOwnership(
-        config.cacheDir,
-        version,
-        pidfileAttempt,
-      )
-    ) {
-      continue;
-    }
-    if (
+      ) ||
+      hasUnverifiablePidfileOwnership(cacheDir, version, pidfileAttempt) ||
       previousSignatures.size === 0 ||
-      livePidfileEntries(config.cacheDir, {
+      livePidfileEntries(cacheDir, {
         version,
         knownSignatures: pidfileSignatures,
         retireStale: true,
@@ -3862,109 +3903,104 @@ export async function stopC8Run(
 
     attempted += 1;
 
-    const { code: exitCode, signal: exitSignal, stdout: procStdout, stderr: procStderr } = await new Promise(
-      (resolve, reject) => {
-        const proc = spawn(binaryPath, ['stop'], {
-          stdio: ['ignore', 'pipe', 'pipe'],
-          cwd: dirname(binaryPath),
-        });
-
-        const stdoutChunks = [];
-        const stderrChunks = [];
-        let stdoutLen = 0;
-        let stderrLen = 0;
-        const MAX_BUFFER = 64 * 1024; // 64 KB cap per stream
-
-        proc.stdout?.on('data', (chunk) => {
-          const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
-          if (debug) {
-            process.stdout.write(text);
-          }
-          if (stdoutLen < MAX_BUFFER) {
-            stdoutChunks.push(text);
-            stdoutLen += text.length;
-          }
-        });
-        proc.stderr?.on('data', (chunk) => {
-          const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
-          if (debug) {
-            process.stderr.write(text);
-          }
-          if (stderrLen < MAX_BUFFER) {
-            stderrChunks.push(text);
-            stderrLen += text.length;
-          }
-        });
-
-        proc.on('close', (code, signal) =>
-          resolve({
-            code,
-            signal,
-            stdout: stdoutChunks.join(''),
-            stderr: stderrChunks.join(''),
-          }),
-        );
-        proc.on('error', reject);
-      },
-    ).catch((error) => {
-      lastError = error instanceof Error ? error : new Error(String(error));
-      return { code: -1, signal: null, stdout: '', stderr: '' };
-    });
+    const { code: exitCode, signal: exitSignal, stdout, stderr } =
+      await runC8RunStop(binaryPath, debug).catch((error) => {
+        lastError = error instanceof Error ? error : new Error(String(error));
+        return { code: -1, signal: null, stdout: '', stderr: '' };
+      });
 
     if (exitCode === 0 || (exitCode === null && !exitSignal)) {
       if (
-        !(await waitForPidfileProcessesExit(
-          config.cacheDir,
-          version,
-          previousSignatures,
-          { timeoutMs },
-        ))
+        await waitForPidfileProcessesExit(cacheDir, version, previousSignatures, {
+          timeoutMs,
+        })
       ) {
-        const candidatePids = new Set([
-          ...previousSignatures.keys(),
-          ...collectPidfilePids(config.cacheDir, { version }),
-        ]);
-        for (const pid of candidatePids) {
-          if (!isPidAlive(pid) || pidfileAttempt.has(pid)) {
-            continue;
-          }
-          const recordedIdentity = pidfileRecordIdentity(record, version, pid);
-          pidfileAttempt.set(pid, {
-            signature: previousSignatures.has(pid)
+        return { attempted, stoppedVersion: version, lastError };
+      }
+      const candidatePids = new Set([
+        ...previousSignatures.keys(),
+        ...collectPidfilePids(cacheDir, { version }),
+      ]);
+      for (const pid of candidatePids) {
+        if (!isPidAlive(pid) || pidfileAttempt.has(pid)) {
+          continue;
+        }
+        pidfileAttempt.set(
+          pid,
+          pidfileProcessIdentity(
+            record,
+            version,
+            pid,
+            previousSignatures.has(pid)
               ? previousSignatures.get(pid)
               : processStartSignature(pid),
-            recordedSignature: recordedIdentity.signature,
-            recordedOwnership: recordedIdentity.recordedOwnership,
-          });
-        }
-
-        const purgeHint = purge
-          ? ` Once they exit, run: c8ctl cluster purge ${record?.version || version}.`
-          : '';
-        lastError = new Error(
-          `Stop command reported success, but c8run ${version} processes are still running.${purgeHint}`,
+          ),
         );
-        continue;
       }
-      hadSuccessfulStop = true;
-      stoppedVersion = version;
-      break;
+
+      const purgeHint = purge
+        ? ` Once they exit, run: c8ctl cluster purge ${record?.version || version}.`
+        : '';
+      lastError = new Error(
+        `Stop command reported success, but c8run ${version} processes are still running.${purgeHint}`,
+      );
     } else if (exitCode === null && exitSignal) {
       lastError = new Error(
         `Stop command terminated by signal ${exitSignal}`,
       );
     } else if (exitCode !== -1) {
-      const output = [procStdout, procStderr].filter(Boolean).join('\n');
+      const output = [stdout, stderr].filter(Boolean).join('\n');
       lastError = new Error(
         `Stop command failed with code ${exitCode}${output ? `:\n${output}` : ''}`,
       );
     }
   }
+  return { attempted, stoppedVersion: null, lastError };
+}
 
-  const pidfileStopCandidates = [];
-  for (const { version, processes } of pidfileAttempts) {
+/** Spawn `c8run stop`, echoing its output with --debug and keeping up to 64 KB per stream. */
+function runC8RunStop(binaryPath, debug) {
+  const MAX_BUFFER = 64 * 1024;
+  return new Promise((resolve, reject) => {
+    const proc = spawn(binaryPath, ['stop'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: dirname(binaryPath),
+    });
+    const collect = (stream, echo) => {
+      const chunks = [];
+      let length = 0;
+      stream?.on('data', (chunk) => {
+        const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
+        if (debug) {
+          echo.write(text);
+        }
+        if (length < MAX_BUFFER) {
+          chunks.push(text);
+          length += text.length;
+        }
+      });
+      return chunks;
+    };
+    const stdoutChunks = collect(proc.stdout, process.stdout);
+    const stderrChunks = collect(proc.stderr, process.stderr);
+
+    proc.on('close', (code, signal) =>
+      resolve({
+        code,
+        signal,
+        stdout: stdoutChunks.join(''),
+        stderr: stderrChunks.join(''),
+      }),
+    );
+    proc.on('error', reject);
+  });
+}
+
+/** Pidfile processes c8run stop was given; a mismatched signature proves a reused PID. */
+function pidfileStopCandidates(attempts) {
+  const candidates = [];
+  for (const { version, processes } of attempts) {
     for (const [pid, identity] of processes) {
-      // A mismatched signature proves the numeric PID was reused.
       if (
         identity.recordedSignature &&
         identity.signature &&
@@ -3972,7 +4008,7 @@ export async function stopC8Run(
       ) {
         continue;
       }
-      pidfileStopCandidates.push({
+      candidates.push({
         version,
         pid,
         signature:
@@ -3980,77 +4016,71 @@ export async function stopC8Run(
       });
     }
   }
-  const recordBeforeReaping = readRunningClusterRecord(config.cacheDir);
-  const signaturesBeforeReaping = recordBeforeReaping
-    ? recordedClusterPidSignatures(recordBeforeReaping)
-    : new Map();
-  const reaperCandidates = recordBeforeReaping
-    ? [...signaturesBeforeReaping.values()].filter(({ pid, signature }) =>
-        recordedPidIsLive(pid, signature),
+  return candidates;
+}
+
+/** The recorded process identities that are still live before reaping. */
+function liveRecordedIdentities(cacheDir) {
+  const record = readRunningClusterRecord(cacheDir);
+  return record
+    ? [...recordedClusterPidSignatures(record).values()].filter(
+        ({ pid, signature }) => recordedPidIsLive(pid, signature),
       )
     : [];
+}
 
-  // Reap any cluster processes still alive after the c8run stop attempt(s).
-  // In the orphan case (#560) the version's install dir — and with it the
-  // .process pidfiles c8run's own stop relies on — was replaced or removed
-  // while the process kept running, so `c8run stop` cannot see it. The durable
-  // cache-root PID record lets us find and terminate the process directly.
-  const reaped = await reapClusterProcesses(config.cacheDir);
-  if (reaped > 0) {
-    hadSuccessfulStop = true;
-    logger.warn(
-      `Terminated ${reaped} orphaned cluster process${reaped === 1 ? '' : 'es'} that c8run no longer tracked.`,
-    );
-  }
-
-  const pidfileSurvivors = findPidfileSurvivors(pidfileAttempts, config.cacheDir);
-  const latestRecord = readRunningClusterRecord(config.cacheDir);
+/** Add live pidfile survivors to the record so a later stop can retry them. */
+function recordPidfileSurvivors(cacheDir, pidfileSurvivors, pidfileSignatures) {
+  const latestRecord = readRunningClusterRecord(cacheDir);
   const recoveredPidfileSurvivors = mergePidfileSurvivors(
     latestRecord,
     pidfileSurvivors,
   );
-  if (latestRecord || recoveredPidfileSurvivors.length > 0) {
-    const version =
-      latestRecord?.version ?? recoveredPidfileSurvivors[0]?.version;
-    if (version) {
-      // Rewriting without the active flag clears it: a stopped cluster is no
-      // longer active, even while survivors keep the record.
-      writeRunningClusterRecord(config.cacheDir, {
-        version,
-        port: readClusterState(config.cacheDir)?.port,
-        pids: latestRecord?.pids ?? [],
-        signatures: latestRecord?.signatures ?? {},
-        pidfileSurvivors: recoveredPidfileSurvivors,
-        startupFailed: latestRecord?.startupFailed,
-      });
-    }
+  const version =
+    latestRecord?.version ?? recoveredPidfileSurvivors[0]?.version;
+  if (version) {
+    // Rewriting without the active flag clears it: a stopped cluster is no
+    // longer active, even while survivors keep the record.
+    writeRunningClusterRecord(cacheDir, {
+      version,
+      port: readClusterState(cacheDir)?.port,
+      pids: latestRecord?.pids ?? [],
+      signatures: latestRecord?.signatures ?? {},
+      pidfileSurvivors: recoveredPidfileSurvivors,
+      startupFailed: latestRecord?.startupFailed,
+    });
   }
-  const persistedRecord = readRunningClusterRecord(config.cacheDir);
-  livePidfileEntries(config.cacheDir, {
+  const persistedRecord = readRunningClusterRecord(cacheDir);
+  livePidfileEntries(cacheDir, {
     knownSignatures: persistedRecord
       ? pidfileValidationSignatures(persistedRecord)
       : pidfileSignatures,
     retireStale: true,
   });
+  return persistedRecord;
+}
 
-  // Keep the durable PID record while any tracked process or unverified
-  // pidfile survivor may still be alive so a later stop can retry.
-  const remainingPids = liveRecordedPids(config.cacheDir);
-  const unverifiedPidfilePids = liveUnverifiedPidfileSurvivors(config.cacheDir);
+/**
+ * Drop the record once nothing it tracks is alive. Keep it while any tracked
+ * process or unverified pidfile survivor may still be alive so a later stop
+ * can retry.
+ */
+function clearRecord(cacheDir, pidfileSurvivors) {
+  const logger = getLogger();
+  const remainingPids = liveRecordedPids(cacheDir);
+  const unverifiedPidfilePids = liveUnverifiedPidfileSurvivors(cacheDir);
   if (remainingPids.length === 0 && unverifiedPidfilePids.length === 0) {
-    retireRecordedProcesses(config.cacheDir);
+    retireRecordedProcesses(cacheDir);
+  } else if (remainingPids.length > 0) {
+    logger.warn(
+      'Some recorded cluster processes could not be confirmed stopped; keeping the durable ' +
+        'PID record so "c8ctl cluster stop" can retry.',
+    );
   } else {
-    if (remainingPids.length > 0) {
-      logger.warn(
-        'Some recorded cluster processes could not be confirmed stopped; keeping the durable ' +
-          'PID record so "c8ctl cluster stop" can retry.',
-      );
-    } else {
-      logger.warn(
-        'Some live c8run pidfile processes have no verifiable start signature; keeping their ' +
-          'version-attributed recovery record without signalling them.',
-      );
-    }
+    logger.warn(
+      'Some live c8run pidfile processes have no verifiable start signature; keeping their ' +
+        'version-attributed recovery record without signalling them.',
+    );
   }
 
   // The recorded port describes the cluster that was just stopped. Only drop it
@@ -4062,70 +4092,82 @@ export async function stopC8Run(
   // advertise the default port for a custom-port cluster.
   if (
     pidfileSurvivors.length === 0 &&
-    !hasRunningClusterPidfiles(config.cacheDir)
+    !hasRunningClusterPidfiles(cacheDir)
   ) {
-    clearRunningClusterRecord(config.cacheDir);
+    clearRunningClusterRecord(cacheDir);
   }
+  return { remainingPids, unverifiedPidfilePids };
+}
 
-  if (attempted === 0 && !hadSuccessfulStop) {
+function throwIfStopIncomplete({
+  cacheDir,
+  record,
+  persistedRecord,
+  purge,
+  attempted,
+  stopped,
+  lastError,
+  remainingPids,
+  unverifiedPidfilePids,
+  pidfileSurvivors,
+}) {
+  const nothingLeft =
+    remainingPids.length === 0 && unverifiedPidfilePids.length === 0;
+  if (attempted === 0 && !stopped) {
     // ...but only when there is nothing left to reap. If a recorded process is
     // still alive (e.g. reaping hit EPERM), the incomplete-stop diagnostic
     // below carries the actionable PID/retry guidance and must win over this
     // generic "no binary" message even though the install dir is gone (#560).
-    if (
-      remainingPids.length === 0 &&
-      unverifiedPidfilePids.length === 0
-    ) {
+    if (nothingLeft) {
       throw new Error(
         'Could not find an installed c8run binary to execute stop.',
       );
     }
-  } else if (
-    !hadSuccessfulStop &&
-    lastError &&
-    remainingPids.length === 0 &&
-    unverifiedPidfilePids.length === 0
-  ) {
+  } else if (!stopped && lastError && nothingLeft) {
     throw lastError;
   }
 
-  const remainingPidfilePids = [
-    ...new Set(
-      livePidfileSurvivors(persistedRecord)
-        .filter(
-          (survivor) =>
-            !(
-              persistedRecord?.version === survivor.version &&
-              persistedRecord.pids.includes(survivor.pid)
-            ) &&
-            remainingPids.includes(survivor.pid),
-        )
-        .map((survivor) => survivor.pid),
-    ),
-  ];
+  const lastErrorMessage =
+    lastError instanceof Error ? ` ${lastError.message}` : '';
+  const purgeHint = () => {
+    const purgeVersion =
+      livePidfileSurvivors(persistedRecord)[0]?.version ||
+      persistedRecord?.version ||
+      record?.version;
+    return purge && purgeVersion
+      ? ` Once they exit, run: c8ctl cluster purge ${purgeVersion}.`
+      : '';
+  };
+  const plural = (count, one, many) => (count === 1 ? one : many);
+  const pidfileProcesses = (pids) =>
+    `${pids.length} c8run pidfile ${plural(pids.length, 'process', 'processes')}`;
+  const pidList = (pids) =>
+    `${plural(pids.length, 'PID', 'PIDs')}: ${pids.join(', ')}`;
+
   // A partial stop is still a FAILED stop: if any recorded PID is confirmed
   // alive after reaping, the cluster may still hold its ports, so a fresh start
   // would collide. Surface it as an error (the record was retained above) so
   // the CLI exits non-zero and the user retries, rather than reporting success
   // while an orphan lingers (#560).
   if (remainingPids.length > 0) {
+    const remainingPidfilePids = [
+      ...new Set(
+        livePidfileSurvivors(persistedRecord)
+          .filter(
+            (survivor) =>
+              !(
+                persistedRecord?.version === survivor.version &&
+                persistedRecord.pids.includes(survivor.pid)
+              ) &&
+              remainingPids.includes(survivor.pid),
+          )
+          .map((survivor) => survivor.pid),
+      ),
+    ];
     if (remainingPidfilePids.length === remainingPids.length) {
-      const processLabel =
-        remainingPidfilePids.length === 1 ? 'process' : 'processes';
-      const pidLabel = remainingPidfilePids.length === 1 ? 'PID' : 'PIDs';
-      const purgeVersion =
-        livePidfileSurvivors(persistedRecord)[0]?.version ||
-        persistedRecord?.version ||
-        record?.version;
-      const purgeHint =
-        purge && purgeVersion
-          ? ` Once they exit, run: c8ctl cluster purge ${purgeVersion}.`
-          : '';
-      const lastErrorMessage =
-        lastError instanceof Error ? ` ${lastError.message}` : '';
       throw new Error(
-        `Stop incomplete: ${remainingPidfilePids.length} c8run pidfile ${processLabel} still running (${pidLabel}: ${remainingPidfilePids.join(', ')}). ` +
-          `The durable PID record was kept — retry with "c8ctl cluster stop".${lastErrorMessage}${purgeHint}`,
+        `Stop incomplete: ${pidfileProcesses(remainingPidfilePids)} still running (${pidList(remainingPidfilePids)}). ` +
+          `The durable PID record was kept — retry with "c8ctl cluster stop".${lastErrorMessage}${purgeHint()}`,
       );
     }
     throw new Error(
@@ -4136,52 +4178,35 @@ export async function stopC8Run(
     );
   }
   if (unverifiedPidfilePids.length > 0) {
-    const processLabel =
-      unverifiedPidfilePids.length === 1 ? 'process' : 'processes';
-    const pidLabel = unverifiedPidfilePids.length === 1 ? 'PID' : 'PIDs';
-    const purgeVersion =
-      livePidfileSurvivors(persistedRecord)[0]?.version ||
-      persistedRecord?.version ||
-      record?.version;
-    const purgeHint =
-      purge && purgeVersion
-        ? ` Once they exit, run: c8ctl cluster purge ${purgeVersion}.`
-        : '';
-    const lastErrorMessage =
-      lastError instanceof Error ? ` ${lastError.message}` : '';
     throw new Error(
-      `Stop incomplete: ${unverifiedPidfilePids.length} c8run pidfile ${processLabel} could not be safely reaped because cluster ownership could not be verified (${pidLabel}: ${unverifiedPidfilePids.join(', ')}). ` +
-        `The version-attributed recovery record was kept; verify and stop these processes manually.${stalePidfileHint(config.cacheDir, unverifiedPidfilePids)}${lastErrorMessage}${purgeHint}`,
+      `Stop incomplete: ${pidfileProcesses(unverifiedPidfilePids)} could not be safely reaped because cluster ownership could not be verified (${pidList(unverifiedPidfilePids)}). ` +
+        `The version-attributed recovery record was kept; verify and stop these processes manually.${stalePidfileHint(cacheDir, unverifiedPidfilePids)}${lastErrorMessage}${purgeHint()}`,
     );
   }
   if (pidfileSurvivors.length > 0) {
-    const processLabel = pidfileSurvivors.length === 1 ? 'process' : 'processes';
-    const pidLabel = pidfileSurvivors.length === 1 ? 'PID' : 'PIDs';
-    const lastErrorMessage =
-      lastError instanceof Error ? ` ${lastError.message}` : '';
     const survivorPids = pidfileSurvivors.map(({ pid }) => pid);
     throw new Error(
-        `Stop incomplete: ${pidfileSurvivors.length} c8run pidfile ${processLabel} still running (${pidLabel}: ${survivorPids.join(', ')}). ` +
+      `Stop incomplete: ${pidfileProcesses(survivorPids)} still running (${pidList(survivorPids)}). ` +
         `Retry with "c8ctl cluster stop".${lastErrorMessage}`,
     );
   }
+}
 
-  // A durable record can retain a stale top-level version while its live
-  // pidfile survivors belong to other installs. Only return a purge target
-  // when every stopped process identity points to the same version.
+/**
+ * A durable record can retain a stale top-level version while its live
+ * pidfile survivors belong to other installs. Only return a purge target
+ * when every stopped process identity points to the same version.
+ */
+function stoppedPurgeVersion(stoppedVersion, stopCandidates) {
   const stoppedVersions = new Set(stoppedVersion ? [stoppedVersion] : []);
-  for (const candidate of [...pidfileStopCandidates, ...reaperCandidates]) {
+  for (const candidate of stopCandidates) {
     if (recordedPidStatus(candidate.pid, candidate.signature) === 'stale') {
       stoppedVersions.add(candidate.version);
     }
   }
-  const purgeVersion =
-    stoppedVersions.size === 1
-      ? stoppedVersions.values().next().value
-      : null;
-
-  logger.info('Cluster stopped.');
-  return purgeVersion;
+  return stoppedVersions.size === 1
+    ? stoppedVersions.values().next().value
+    : null;
 }
 
 // ---------------------------------------------------------------------------
