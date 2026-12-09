@@ -22,6 +22,7 @@ export * from "./operations.ts";
 export * from "./process-definitions.ts";
 export * from "./process-instances.ts";
 export * from "./profiles.ts";
+export * from "./sdk-types.ts";
 export * from "./search.ts";
 export * from "./secrets.ts";
 export * from "./topology.ts";

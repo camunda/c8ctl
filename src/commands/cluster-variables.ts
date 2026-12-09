@@ -5,13 +5,11 @@
  * never used.
  */
 
-import {
-	ClusterVariableKindEnum,
-	ClusterVariableScopeEnum,
-} from "@camunda8/orchestration-cluster-api";
 import { defineServiceCommand, requireEnum } from "../framework/index.ts";
 import {
 	assertClusterVariableMetadata,
+	ClusterVariableKindEnum,
+	ClusterVariableScopeEnum,
 	createClusterVariable,
 	createClusterVariableRequest,
 	deleteClusterVariable,
