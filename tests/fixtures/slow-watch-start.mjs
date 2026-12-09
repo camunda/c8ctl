@@ -1,22 +1,18 @@
-// Test preload (#977): simulates a watch backend whose event stream starts
-// asynchronously, as FSEvents does on macOS. fs.watch() returns at once,
-// but events for changes in the first STARTUP_DEAF_MS after arming are
-// never delivered. This makes the startup window deterministic on every OS.
+// Test preload: simulates a watch backend whose event stream has not
+// started yet, as FSEvents on macOS right after fs.watch() returns. The
+// watch is armed but no native event is ever delivered, so a change made
+// after the readiness banner can only be reported by the startup
+// reconciliation. This makes the missed-event path deterministic on every
+// OS, independent of timing.
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 
-const STARTUP_DEAF_MS = 1500;
 const realWatch = fs.watch;
 
-fs.watch = function watch(path, options, listener) {
-	const armedAt = Date.now();
-	const cb = typeof options === "function" ? options : listener;
-	const wrapped = (...args) => {
-		if (Date.now() - armedAt < STARTUP_DEAF_MS) return;
-		cb?.(...args);
-	};
+fs.watch = function watch(path, options, _listener) {
+	const dropped = () => {};
 	return typeof options === "function"
-		? realWatch.call(fs, path, wrapped)
-		: realWatch.call(fs, path, options, wrapped);
+		? realWatch.call(fs, path, dropped)
+		: realWatch.call(fs, path, options, dropped);
 };
 syncBuiltinESMExports();

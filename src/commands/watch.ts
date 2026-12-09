@@ -4,6 +4,7 @@
 
 import {
 	type BigIntStats,
+	type Dirent,
 	existsSync,
 	type FSWatcher,
 	lstatSync,
@@ -564,14 +565,44 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		}
 	};
 
+	/**
+	 * Every entry under `dir`, without descending into directories that
+	 * match a .c8ignore rule (e.g. node_modules/), so the walk stays cheap.
+	 */
+	const listTreePruned = (dir: string): string[] => {
+		const out: string[] = [];
+		const stack = [dir];
+		for (
+			let current = stack.pop();
+			current !== undefined;
+			current = stack.pop()
+		) {
+			let dirents: Dirent[];
+			try {
+				dirents = readdirSync(current, { withFileTypes: true });
+			} catch (error) {
+				if (current === dir) throw error;
+				continue;
+			}
+			for (const dirent of dirents) {
+				const full = join(current, dirent.name);
+				if (dirent.isDirectory()) {
+					if (ig && isIgnored(ig, `${full}/`, ignoreBaseDir)) continue;
+					stack.push(full);
+				} else {
+					out.push(full);
+				}
+			}
+		}
+		return out;
+	};
+
 	/** The files a change event under `target` would deploy, sorted. */
 	const watchedFilesUnder = (target: string): string[] => {
 		let entries: string[];
 		try {
 			entries = statSync(target).isDirectory()
-				? readdirSync(target, { recursive: true, encoding: "utf8" }).map(
-						(rel) => resolve(target, rel),
-					)
+				? listTreePruned(target)
 				: [target];
 		} catch (error) {
 			logger.error(
@@ -602,17 +633,25 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// compares against it after the banner. Any difference is fed into the
 	// same listener as an fs event, so the debounce and cooldown collapse a
 	// poll hit and an fs event for the same change into one deploy, and the
-	// .c8ignore / extension filters apply unchanged. (Descriptor mode has its
-	// own descriptor poll and post-arm check.)
+	// .c8ignore / extension filters apply unchanged. In descriptor mode the
+	// snapshot covers the descriptor-selected files (no extension or
+	// .c8ignore filter); camunda.json itself has its own descriptor poll.
 	const startupSnapshots = new Map<string, Map<string, string>>();
-	if (!descriptorMode) {
-		for (const path of resolvedPaths) {
-			startupSnapshots.set(path, snapshotWatchedFiles(path));
-		}
+	for (const path of resolvedPaths) {
+		startupSnapshots.set(path, snapshotWatchedFiles(path));
 	}
 
 	/** Fingerprints of the files a change under `path` would deploy. */
 	function snapshotWatchedFiles(path: string): Map<string, string> {
+		if (descriptorMode) {
+			const root = projectRoot ?? path;
+			return new Map(
+				selected.map((rel) => {
+					const file = join(root, ...rel.split("/"));
+					return [file, descriptorFingerprint(file)];
+				}),
+			);
+		}
 		const files = watchedFilesUnder(path);
 		if (projectMode) {
 			const descriptor = join(path, CAMUNDA_PROJECT_FILE);
@@ -818,8 +857,12 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				for (const [file, fingerprint] of current) {
 					if (previous.get(file) !== fingerprint) changed.add(file);
 				}
-				for (const file of previous.keys()) {
-					if (!current.has(file)) changed.add(file);
+				for (const [file, fingerprint] of previous) {
+					if (!current.has(file)) {
+						// A file that left the snapshot: in descriptor mode it may
+						// only have left the selection, so compare on disk.
+						if (descriptorFingerprint(file) !== fingerprint) changed.add(file);
+					}
 				}
 				startupSnapshots.set(path, current);
 				for (const file of changed) {
@@ -923,7 +966,7 @@ const WATCH_RETRY_MS = 500;
  * deliver events for a change made right after fs.watch() returns.
  */
 const STARTUP_RECONCILE_MS = 5000;
-const STARTUP_RECONCILE_INTERVAL_MS = 100;
+const STARTUP_RECONCILE_INTERVAL_MS = 250;
 
 function descriptorFingerprint(path: string): string {
 	const part = (stats: BigIntStats | undefined) =>

@@ -1,9 +1,9 @@
 /**
- * Class-scoped guard for https://github.com/camunda/c8ctl/issues/977:
- * the "Watching for changes" banner is a readiness signal. A change made
+ * Class-scoped guard: the "Watching for changes" banner is a readiness signal. A change made
  * at any time after it — including immediately after, while a watch
  * backend such as macOS FSEvents may still be starting its event stream —
- * must be detected in extension mode and in project mode.
+ * must be detected in extension mode, project mode and project mode with
+ * a `deployResources` selection.
  *
  * Each mode is exercised several times in one test so the startup window
  * is actually hit. All timeouts here are safety nets for a hung process,
@@ -21,7 +21,10 @@ import { startWatchProcess } from "../utils/watch-process.ts";
 
 const RUNS = 5;
 
-/** Simulates a watch backend that starts delivering events late (FSEvents). */
+/**
+ * Simulates a watch backend that delivers no native events (FSEvents not
+ * started yet), so only the startup reconciliation can report a change.
+ */
 const SLOW_WATCH_START = pathToFileURL(
 	join(process.cwd(), "tests", "fixtures", "slow-watch-start.mjs"),
 ).href;
@@ -81,7 +84,7 @@ async function changeRightAfterBanner(
 	}
 }
 
-describe("watch: a change right after the readiness banner is never lost (#977)", () => {
+describe("watch: a change right after the readiness banner is never lost", () => {
 	test("extension mode", async () => {
 		for (let run = 0; run < RUNS; run++) {
 			await changeRightAfterBanner(run, [], () => {});
@@ -103,8 +106,17 @@ describe("watch: a change right after the readiness banner is never lost (#977)"
 			["--project"],
 			(dir: string) => writeFileSync(join(dir, "camunda.json"), "{}\n"),
 		],
+		[
+			"project mode with deployResources",
+			["--project"],
+			(dir: string) =>
+				writeFileSync(
+					join(dir, "camunda.json"),
+					'{"deployResources":["*.bpmn"]}\n',
+				),
+		],
 	] as const) {
-		test(`${mode}, watch backend that starts late (deterministic on every OS)`, async () => {
+		test(`${mode}, watch backend that delivers no native events (missed-event path)`, async () => {
 			await changeRightAfterBanner(0, [...args], setup, [
 				"--import",
 				SLOW_WATCH_START,
