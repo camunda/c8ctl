@@ -108,6 +108,19 @@ globalThis.fetch = async () => {
 	const cluster = (health: string, ...args: string[]) =>
 		c8WithEnv(clusterEnv(health), "cluster", ...args);
 
+	const readRecord = () =>
+		parseJson({
+			stdout: readFileSync(join(cacheDir, "cluster.pids"), "utf8"),
+			stderr: "",
+			status: 0,
+		});
+
+	const isActive = () =>
+		existsSync(join(cacheDir, "cluster.pids")) && readRecord().active === true;
+
+	const writeRecord = (record: Record<string, unknown>) =>
+		writeFileSync(join(cacheDir, "cluster.pids"), JSON.stringify(record));
+
 	const recordFixtureExecutablePath = (pid: number, executablePath: string) => {
 		appendFileSync(
 			join(cacheDir, "fixture-executable-paths.txt"),
@@ -235,7 +248,7 @@ if (process.argv[2] === 'start') {
 			);
 			assert.equal(start.status, expectedCode);
 			assert.match(start.stderr, error);
-			assert.equal(existsSync(join(cacheDir, "cluster.active")), false);
+			assert.equal(isActive(), false);
 			const text = await cluster(health, "status");
 			assert.equal(text.status, 0);
 			assert.match(text.stdout, /Cluster status: running after failed startup/);
@@ -300,7 +313,7 @@ if (process.argv[2] === 'start') {
 				existsSync(file) ? readFileSync(file, "utf8") : null,
 				recordBefore,
 			);
-			assert.equal(existsSync(join(cacheDir, "cluster.active")), false);
+			assert.equal(isActive(), false);
 			assert.equal((await cluster("DOWN", "stop")).status, 0);
 		});
 	}
@@ -357,11 +370,8 @@ if (process.argv[2] === 'start') {
 		assert.equal(start.status, 7);
 		// The port is recorded even though the start failed and no active
 		// marker was written — the survivors serve on it.
-		assert.equal(
-			readFileSync(join(cacheDir, "cluster.port"), "utf8").trim(),
-			"9091",
-		);
-		assert.equal(existsSync(join(cacheDir, "cluster.active")), false);
+		assert.equal(readRecord().port, 9091);
+		assert.equal(isActive(), false);
 		const status = await cluster("UP", "status");
 		assert.match(status.stdout, /running after failed startup/);
 		assert.match(status.stdout, /Operate:\s+http:\/\/localhost:9091\/operate/);
@@ -374,7 +384,7 @@ if (process.argv[2] === 'start') {
 		);
 		// Stop clears the recorded port along with the survivors.
 		assert.equal((await cluster("DOWN", "stop")).status, 0);
-		assert.equal(existsSync(join(cacheDir, "cluster.port")), false);
+		assert.equal(existsSync(join(cacheDir, "cluster.pids")), false);
 	});
 
 	test("status recovers the recorded port when the active marker is missing", async () => {
@@ -383,9 +393,10 @@ if (process.argv[2] === 'start') {
 			(await cluster("UP", "start", "8.10.1", "--port=9091")).status,
 			0,
 		);
-		// Marker loss (e.g. a crash between marker writes) must not make
-		// status advertise the default port while the cluster is tracked.
-		rmSync(join(cacheDir, "cluster.active"));
+		// Losing the active flag must not make status advertise the default
+		// port while the cluster is tracked.
+		const { active: _active, ...inactive } = readRecord();
+		writeRecord(inactive);
 		const status = await cluster("UP", "status");
 		assert.match(status.stdout, /running \(untracked\)/);
 		assert.match(status.stdout, /Operate:\s+http:\/\/localhost:9091\/operate/);
@@ -471,8 +482,7 @@ if (process.argv[2] === 'start') {
 			(await cluster("UP", "start", "8.10.1", "--port=9091")).status,
 			0,
 		);
-		rmSync(join(cacheDir, "cluster.active"));
-		rmSync(join(cacheDir, "cluster.pids"));
+		writeRecord({ version: "8.10.1", port: 9091 });
 		for (const name of ["camunda", "connectors", "connectors-sales"]) {
 			rmSync(join(installDir, `${name}.process`));
 		}
@@ -535,10 +545,7 @@ if (process.argv[2] === 'start') {
 
 		// The port record must survive: the survivor still serves on 9091, so a
 		// later status must not fall back to advertising the default port.
-		assert.equal(
-			readFileSync(join(cacheDir, "cluster.port"), "utf8").trim(),
-			"9091",
-		);
+		assert.equal(readRecord().port, 9091);
 		const status = await cluster("UP", "status");
 		assert.match(status.stdout, /Operate:\s+http:\/\/localhost:9091\/operate/);
 		assert.doesNotMatch(status.stdout, /localhost:8080/);
@@ -565,7 +572,7 @@ if (process.argv[2] === 'start') {
 		);
 		rmSync(join(installDir, "camunda-survivor.process"), { force: true });
 		assert.equal((await cluster("DOWN", "stop")).status, 0);
-		assert.equal(existsSync(join(cacheDir, "cluster.port")), false);
+		assert.equal(existsSync(join(cacheDir, "cluster.pids")), false);
 	});
 
 	test("an interrupted start persists the port so status serves its URLs", async () => {
@@ -610,10 +617,7 @@ if (process.argv[2] === 'start') {
 
 			// The interrupted start left live .process pidfiles behind; the port
 			// must already be recorded so status serves the custom-port URLs.
-			assert.equal(
-				readFileSync(join(cacheDir, "cluster.port"), "utf8").trim(),
-				"9091",
-			);
+			assert.equal(readRecord().port, 9091);
 			const status = await cluster("UP", "status");
 			assert.match(
 				status.stdout,

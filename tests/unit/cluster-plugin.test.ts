@@ -439,7 +439,7 @@ describe("Cluster Plugin – start spawn errors", () => {
 			});
 			writeFileSync(
 				join(installDir, C8RUN_BINARY),
-				`#!/bin/sh\nif [ -f "${recordPath}" ]; then printf present > "${recordStateAtSpawn}"; else printf cleared > "${recordStateAtSpawn}"; fi\nexit 1\n`,
+				`#!/bin/sh\nif grep -q previous-owner "${recordPath}"; then printf present > "${recordStateAtSpawn}"; else printf cleared > "${recordStateAtSpawn}"; fi\nexit 1\n`,
 				{ mode: 0o755 },
 			);
 
@@ -609,6 +609,7 @@ describe("Cluster Plugin – clusterStatus", () => {
 
 	test('reports "starting or unresponsive" when marker exists but health unreachable', async () => {
 		writeFileSync(join(tempDir, "cluster.active"), "running");
+		writeFileSync(join(tempDir, "cluster.version"), "8.9");
 
 		await plugin.clusterStatus(tempDir);
 		const output = captured.join("\n");

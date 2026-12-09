@@ -1734,9 +1734,9 @@ describe("Cluster Plugin – stopC8Run", () => {
 			writeFileSync(join(tempDir, "cluster.active"), "running");
 			writeFileSync(join(tempDir, "cluster.version"), version);
 			writeFileSync(join(tempDir, "cluster.port"), "9091");
-			assert.strictEqual(
-				plugin.readRunningClusterRecord(tempDir),
-				null,
+			assert.deepStrictEqual(
+				plugin.readRunningClusterRecord(tempDir)?.pids,
+				[],
 				"the pidfile has no durable ownership record before stop",
 			);
 			const signature = plugin.processStartSignature(survivor.pid);
@@ -1843,9 +1843,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 				`#!/bin/sh\ntouch "${stopStarted}"\nexit 0\n`,
 				{ mode: 0o755 },
 			);
-			writeFileSync(join(tempDir, "cluster.active"), "running");
-			writeFileSync(join(tempDir, "cluster.version"), version);
-			writeFileSync(join(tempDir, "cluster.port"), "9091");
 			plugin.writeRunningClusterRecord(tempDir, {
 				version,
 				pids: [pid],
@@ -1863,6 +1860,9 @@ describe("Cluster Plugin – stopC8Run", () => {
 					{ version, pid, signature: previousSignature, signalable: false },
 				],
 			});
+			writeFileSync(join(tempDir, "cluster.active"), "running");
+			writeFileSync(join(tempDir, "cluster.version"), version);
+			writeFileSync(join(tempDir, "cluster.port"), "9091");
 
 			await assert.rejects(
 				() =>
@@ -3446,6 +3446,56 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 		assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
 	});
 
+	test("folds the old marker files into the record and deletes them", () => {
+		const markers = ["cluster.active", "cluster.version", "cluster.port"];
+		const writeMarkers = (version: string, port: string) => {
+			writeFileSync(join(tempDir, "cluster.active"), "running");
+			writeFileSync(join(tempDir, "cluster.version"), version);
+			writeFileSync(join(tempDir, "cluster.port"), port);
+		};
+
+		// Markers next to an existing record add the active flag and the port.
+		plugin.writeRunningClusterRecord(tempDir, {
+			version: "8.9",
+			pids: [111],
+			signatures: { 111: "sig" },
+		});
+		writeMarkers("8.9", "9091");
+		assert.deepStrictEqual(plugin.readRunningClusterRecord(tempDir), {
+			version: "8.9",
+			pids: [111],
+			signatures: { 111: "sig" },
+			pidfileSurvivors: [],
+			port: 9091,
+			active: true,
+		});
+		for (const marker of markers) {
+			assert.strictEqual(existsSync(join(tempDir, marker)), false, marker);
+		}
+
+		// Markers alone become an active record that owns no process.
+		plugin.clearRunningClusterRecord(tempDir);
+		writeMarkers("8.10", "9092");
+		assert.strictEqual(plugin.readClusterPort(tempDir), 9092);
+		assert.deepStrictEqual(plugin.readRunningClusterRecord(tempDir), {
+			version: "8.10",
+			pids: [],
+			signatures: {},
+			pidfileSurvivors: [],
+			port: 9092,
+			active: true,
+		});
+		for (const marker of markers) {
+			assert.strictEqual(existsSync(join(tempDir, marker)), false, marker);
+		}
+
+		// Without a record or an active marker there is nothing to fold.
+		plugin.clearRunningClusterRecord(tempDir);
+		writeFileSync(join(tempDir, "cluster.port"), "9093");
+		assert.strictEqual(plugin.readClusterPort(tempDir), 8080);
+		assert.strictEqual(existsSync(join(tempDir, "cluster.port")), false);
+	});
+
 	test("isVersionInstanceRunning is true from a live .process pidfile", () => {
 		const versionDir = join(tempDir, "c8run-8.9", "c8run-8.9.5");
 		mkdirSync(versionDir, { recursive: true });
@@ -4000,7 +4050,7 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 			);
 			const omitted = plugin.readRunningClusterRecord(tempDir);
 			assert.ok(
-				!omitted.pids.includes(pid),
+				!(omitted?.pids ?? []).includes(pid),
 				"a live PID with no capturable signature must be omitted",
 			);
 
