@@ -163,6 +163,44 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 		}
 	});
 
+	test("project mode --force with deployResources: the first matching file is discovered when the patterns matched nothing at startup (missed-event path)", async () => {
+		const dir = join(testDir, "create-empty");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			join(dir, "camunda.json"),
+			'{"deployResources":["*.bpmn"]}\n',
+		);
+		const watch = startWatchProcess({
+			watchDir: dir,
+			dataDir: join(testDir, ".c8ctl-data"),
+			extraArgs: ["--project", "--force"],
+			nodeArgs: ["--import", SLOW_WATCH_START],
+		});
+		try {
+			const ready = await pollUntil(
+				async () => watch.getOutput().includes("Watching for changes"),
+				15000,
+				10,
+			);
+			assert.ok(
+				ready,
+				`Watcher never reached readiness:\n${watch.getOutput()}`,
+			);
+			writeFileSync(join(dir, "first.bpmn"), "<bpmn/>");
+			const reported = await pollUntil(
+				async () => watch.getOutput().includes("Change detected: first.bpmn"),
+				15000,
+				50,
+			);
+			assert.ok(
+				reported,
+				`First matching file was not discovered:\n${watch.getOutput()}`,
+			);
+		} finally {
+			await watch.cleanup();
+		}
+	});
+
 	test("project mode with deployResources: one edit reported by both the native watch and the poll deploys once", async () => {
 		const dir = join(testDir, "dedup");
 		mkdirSync(dir, { recursive: true });

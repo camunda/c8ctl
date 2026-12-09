@@ -233,8 +233,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		try {
 			const state = deployResourcesStateOf(startupDescriptor, projectRoot);
 			if (state.kind === "patterns") {
-				selected = await resolveDeployResources(projectRoot, state.patterns);
+				// Keep the patterns even if they select nothing yet (--force),
+				// so startup discovery can still find the first matching file.
 				resolvedPatterns = state.patterns;
+				selected = await resolveDeployResources(projectRoot, state.patterns);
 			}
 			const root = projectRoot;
 			selectedIdentities = new Set(
@@ -310,6 +312,8 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// matching file is discovered even when its native event is missed.
 	let discoveredSelection: string[] = [];
 	let discovering = false;
+	// Aborts the in-progress discovery walk on shutdown.
+	let discoveryAbort: AbortController | undefined;
 
 	/**
 	 * Descriptor mode: re-resolve the selection after a burst of changes
@@ -376,8 +380,16 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				(file) => file === identity || file.startsWith(`${identity}${sep}`),
 			);
 		};
+		// A report of content already deployed (e.g. a delayed native event
+		// after a poll-triggered deploy, or the reverse) is not a change.
+		const alreadyDeployed = (rel: string) => {
+			const file = join(root, ...rel.split("/"));
+			const deployed = deployedFingerprints.get(file);
+			return deployed !== undefined && deployed === descriptorFingerprint(file);
+		};
 		const selectedFileChanged = changed.some(
-			(rel) => rel !== CAMUNDA_PROJECT_FILE && touches(rel),
+			(rel) =>
+				rel !== CAMUNDA_PROJECT_FILE && touches(rel) && !alreadyDeployed(rel),
 		);
 		if (!setChanged && !selectedFileChanged) {
 			if (changed.includes(CAMUNDA_PROJECT_FILE)) {
@@ -869,7 +881,11 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				// snapshot then includes newly created matching files.
 				const root = projectRoot;
 				discovering = true;
-				resolveDeployResources(root, resolvedPatterns)
+				const discoveryAc = new AbortController();
+				discoveryAbort = discoveryAc;
+				resolveDeployResources(root, resolvedPatterns, {
+					signal: discoveryAc.signal,
+				})
 					.then((files) => {
 						discoveredSelection = files;
 					})
@@ -878,6 +894,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					})
 					.finally(() => {
 						discovering = false;
+						if (discoveryAbort === discoveryAc) discoveryAbort = undefined;
 					});
 			}
 			for (const [path, previous] of startupSnapshots) {
@@ -938,6 +955,8 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			retryTimers.clear();
 			if (descriptorPoll) clearInterval(descriptorPoll);
 			if (startupPoll) clearInterval(startupPoll);
+			discoveryAbort?.abort();
+			discoveryAbort = undefined;
 			for (const timer of debounceTimers.values()) clearTimeout(timer);
 			debounceTimers.clear();
 			for (const ac of inflightDeploys) ac.abort();
