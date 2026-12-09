@@ -20,7 +20,6 @@ import {
   rmSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
   readSync,
   realpathSync,
   statSync,
@@ -1747,773 +1746,6 @@ export function processStartSignature(pid) {
   return null;
 }
 
-function getProcessCommandLine(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) {
-    return null;
-  }
-
-  const platform = osPlatform();
-  try {
-    if (platform === 'linux') {
-      const commandLine = readFileSync(`/proc/${pid}/cmdline`, 'utf-8')
-        .split('\0');
-      if (commandLine.at(-1) === '') {
-        commandLine.pop();
-      }
-      return commandLine.length ? commandLine : null;
-    }
-    if (platform === 'darwin' || platform.endsWith('bsd')) {
-      const commandLine = execFileSync(
-        'ps',
-        ['-o', 'command=', '-p', String(pid)],
-        { encoding: 'utf-8', timeout: 3000 },
-      ).trim();
-      return commandLine || null;
-    }
-    if (platform === 'win32') {
-      const commandLine = execFileSync(
-        'powershell',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; ` +
-            'if ($p) { $p.CommandLine }',
-        ],
-        { encoding: 'utf-8', timeout: 10000 },
-      ).trim();
-      return commandLine || null;
-    }
-  } catch {
-    // Failure to inspect a process is not proof that it belongs to c8run.
-  }
-  return null;
-}
-
-function getProcessExecutablePath(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) {
-    return null;
-  }
-
-  const platform = osPlatform();
-  try {
-    if (platform === 'linux') {
-      return readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, '');
-    }
-    if (platform === 'darwin' || platform.endsWith('bsd')) {
-      const output = execFileSync(
-        'lsof',
-        ['-a', '-p', String(pid), '-d', 'txt', '-Fn'],
-        { encoding: 'utf-8', timeout: 3000 },
-      );
-      return /^n(.+)$/m.exec(output)?.[1]?.trim() || null;
-    }
-    if (platform === 'win32') {
-      const output = execFileSync(
-        'powershell',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; ` +
-            'if ($p) { $p.ExecutablePath }',
-        ],
-        { encoding: 'utf-8', timeout: 10000 },
-      ).trim();
-      return output || null;
-    }
-  } catch {
-    // Without the OS executable image, command-line text cannot prove ownership.
-  }
-  return null;
-}
-
-function findCommandLinePathMatch(commandLine, path) {
-  const expected = stripTrailingSlashes(normalizeProcessPath(resolve(path)));
-  const actual = normalizeProcessPath(commandLine);
-  let index = actual.indexOf(expected);
-
-  while (index !== -1) {
-    const previous = actual[index - 1];
-    const next = actual[index + expected.length];
-    // BSD ps can flatten argv; paths after JVM options are not classpath evidence.
-    const hasJvmOptionBeforePath =
-      /(?:^|\s)-{1,2}[A-Za-z]/.test(actual.slice(0, index));
-    if (
-      (previous === undefined || /[\s"':;]/.test(previous)) &&
-      (next === undefined || /[\s"'/:,*;]/.test(next)) &&
-      !hasJvmOptionBeforePath
-    ) {
-      return { start: index, end: index + expected.length };
-    }
-    index = actual.indexOf(expected, index + 1);
-  }
-
-  return null;
-}
-
-function originalOffsetForNormalizedProcessPath(value, normalizedOffset) {
-  let low = 0;
-  let high = value.length;
-  while (low < high) {
-    const middle = Math.floor((low + high) / 2);
-    if (normalizeProcessPath(value.slice(0, middle)).length < normalizedOffset) {
-      low = middle + 1;
-    } else {
-      high = middle;
-    }
-  }
-  return low;
-}
-
-function commandLineIncludesPath(commandLine, path) {
-  return findCommandLinePathMatch(commandLine, path) !== null;
-}
-
-function normalizeProcessPath(value) {
-  const normalized = value.replace(/\\/g, '/');
-  return osPlatform() === 'win32' ? normalized.toLowerCase() : normalized;
-}
-
-function commandLineArgumentMatchesPath(argument, expected) {
-  return (
-    stripTrailingSlashes(
-      normalizeProcessPath(argument.replace(/^["']+|["']+$/g, '')),
-    ) === expected
-  );
-}
-
-function commandLineStartsWithPath(commandLine, expected) {
-  const actual = normalizeProcessPath(commandLine.trimStart()).replace(
-    /^["']+/,
-    '',
-  );
-  if (!actual.startsWith(expected)) {
-    return false;
-  }
-  return (
-    actual.length === expected.length ||
-    /["'\s&|;]/.test(actual[expected.length])
-  );
-}
-
-function readCommandLineArgument(commandLine) {
-  const match = /^\s*(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(commandLine);
-  if (!match) {
-    return null;
-  }
-  return {
-    argument: match[1] ?? match[2] ?? match[3],
-    end: match[0].length,
-  };
-}
-
-function commandLineExecutableName(argument) {
-  return argument.replace(/\\/g, '/').split('/').at(-1).toLowerCase();
-}
-
-function commandLineAfterCmdOption(commandLine) {
-  let remainder = commandLine.trimStart();
-  while (remainder) {
-    const parsed = readCommandLineArgument(remainder);
-    if (!parsed) {
-      return null;
-    }
-    const option = parsed.argument.toLowerCase();
-    const next = remainder.slice(parsed.end);
-    if (option === '/c' || option === '/k') {
-      return next;
-    }
-    if (!option.startsWith('/')) {
-      return null;
-    }
-    remainder = next.trimStart();
-  }
-  return null;
-}
-
-function commandLineStartsWithScriptPath(commandLine, expected) {
-  if (commandLineStartsWithPath(commandLine, expected)) {
-    return true;
-  }
-  const parsed = readCommandLineArgument(commandLine);
-  if (!parsed) {
-    return false;
-  }
-  if (commandLineArgumentMatchesPath(parsed.argument, expected)) {
-    return true;
-  }
-  if (['-c', '-lc', '-ec'].includes(parsed.argument.toLowerCase())) {
-    return commandLineStartsWithPath(
-      commandLine.slice(parsed.end),
-      expected,
-    );
-  }
-  return false;
-}
-
-function commandLineIncludesArgumentPath(
-  commandLine,
-  path,
-  { allowArgv0 = true } = {},
-) {
-  const expected = stripTrailingSlashes(normalizeProcessPath(resolve(path)));
-  if (Array.isArray(commandLine)) {
-    if (
-      commandLine.length === 0 ||
-      commandLine[0] === undefined
-    ) {
-      return false;
-    }
-    if (
-      allowArgv0 &&
-      commandLineArgumentMatchesPath(commandLine[0], expected)
-    ) {
-      return true;
-    }
-
-    const executableName = commandLineExecutableName(commandLine[0]);
-    if (executableName === 'cmd' || executableName === 'cmd.exe') {
-      const optionIndex = commandLine.findIndex(
-        (argument, index) => index > 0 && /^\/[ck]$/i.test(argument),
-      );
-      return (
-        optionIndex !== -1 &&
-        commandLineStartsWithPath(
-          commandLine.slice(optionIndex + 1).join(' '),
-          expected,
-        )
-      );
-    }
-    if (['sh', 'bash', 'dash', 'zsh', 'ksh'].includes(executableName)) {
-      return (
-        commandLineArgumentMatchesPath(commandLine[1] ?? '', expected) ||
-        commandLineStartsWithScriptPath(
-          commandLine.slice(1).join(' '),
-          expected,
-        )
-      );
-    }
-    return false;
-  }
-
-  if (allowArgv0 && commandLineStartsWithPath(commandLine, expected)) {
-    return true;
-  }
-  const firstArgument = readCommandLineArgument(commandLine);
-  if (!firstArgument) {
-    return false;
-  }
-  if (
-    allowArgv0 &&
-    commandLineArgumentMatchesPath(firstArgument.argument, expected)
-  ) {
-    return true;
-  }
-
-  const executableName = commandLineExecutableName(firstArgument.argument);
-  const remainder = commandLine.slice(firstArgument.end);
-  if (executableName === 'cmd' || executableName === 'cmd.exe') {
-    const command = commandLineAfterCmdOption(remainder);
-    return command !== null && commandLineStartsWithPath(command, expected);
-  }
-  if (['sh', 'bash', 'dash', 'zsh', 'ksh'].includes(executableName)) {
-    return commandLineStartsWithScriptPath(remainder, expected);
-  }
-  return false;
-}
-
-function componentLauncherPathMatches(
-  commandLine,
-  componentBin,
-  { allowArgv0 = true } = {},
-) {
-  return (
-    commandLineIncludesArgumentPath(commandLine, componentBin, {
-      allowArgv0,
-    }) ||
-    commandLineIncludesArgumentPath(commandLine, `${componentBin}.bat`, {
-      allowArgv0,
-    })
-  );
-}
-
-function isInsideQuotedCommandLine(commandLine, position) {
-  let quote = null;
-  for (let index = 0; index < position; index += 1) {
-    const character = commandLine[index];
-    if (character !== '"' && character !== "'") {
-      continue;
-    }
-
-    let backslashCount = 0;
-    for (
-      let previous = index - 1;
-      previous >= 0 && commandLine[previous] === '\\';
-      previous -= 1
-    ) {
-      backslashCount += 1;
-    }
-    if (backslashCount % 2 !== 0) {
-      continue;
-    }
-
-    if (quote === character) {
-      quote = null;
-    } else if (quote === null) {
-      quote = character;
-    }
-  }
-  return quote !== null;
-}
-
-function findCommandLineMatchOutsideQuotes(commandLine, pattern) {
-  const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
-  const globalPattern = new RegExp(pattern.source, flags);
-  for (const match of commandLine.matchAll(globalPattern)) {
-    if (
-      match.index !== undefined &&
-      !isInsideQuotedCommandLine(commandLine, match.index)
-    ) {
-      return match;
-    }
-  }
-  return null;
-}
-
-function findLastCommandLineMatchOutsideQuotes(commandLine, pattern) {
-  const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
-  const globalPattern = new RegExp(pattern.source, flags);
-  let lastMatch = null;
-  for (const match of commandLine.matchAll(globalPattern)) {
-    if (
-      match.index !== undefined &&
-      !isInsideQuotedCommandLine(commandLine, match.index)
-    ) {
-      lastMatch = match;
-    }
-  }
-  return lastMatch;
-}
-
-const JAVA_CLASSPATH_OPTIONS = new Set(['-cp', '-classpath', '--class-path']);
-const JAVA_OPTIONS_WITH_ARGUMENTS = new Set([
-  ...JAVA_CLASSPATH_OPTIONS,
-  '-p',
-  '--module-path',
-  '--upgrade-module-path',
-  '--limit-modules',
-  '--add-modules',
-  '--add-exports',
-  '--add-opens',
-  '--add-reads',
-  '--patch-module',
-  '--enable-native-access',
-  '--system',
-]);
-
-function isJavaLaunchModeOption(argument) {
-  return (
-    argument === '-jar' ||
-    argument === '-m' ||
-    argument === '--module' ||
-    argument.startsWith('--module=') ||
-    argument.startsWith('-m=') ||
-    argument === '--source' ||
-    argument.startsWith('--source=')
-  );
-}
-
-function isJavaExecutable(commandLine) {
-  const firstArgument = Array.isArray(commandLine)
-    ? commandLine[0]
-    : (
-        /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(commandLine) || []
-      ).slice(1).find(Boolean);
-  if (!firstArgument) {
-    return false;
-  }
-  const executableName = firstArgument
-    .replace(/\\/g, '/')
-    .split('/')
-    .at(-1)
-    .toLowerCase();
-  return /^javaw?(?:\.exe)?$/.test(executableName);
-}
-
-function isJavaExecutableImagePath(executablePath) {
-  if (typeof executablePath !== 'string') {
-    return false;
-  }
-  const executableName = basename(executablePath.replace(/\\/g, '/')).toLowerCase();
-  return /^javaw?(?:\.exe)?$/.test(executableName);
-}
-
-function isSupportedScriptInterpreterImagePath(executablePath) {
-  if (typeof executablePath !== 'string') {
-    return false;
-  }
-  const executableName = basename(executablePath.replace(/\\/g, '/')).toLowerCase();
-  if (osPlatform() === 'win32') {
-    return executableName === 'cmd' || executableName === 'cmd.exe';
-  }
-  return ['sh', 'bash', 'dash', 'zsh', 'ksh'].includes(executableName);
-}
-
-function findJavaClassLaunch(commandLine) {
-  let classpath;
-  for (let index = 1; index < commandLine.length; index += 1) {
-    const argument = commandLine[index];
-    if (JAVA_CLASSPATH_OPTIONS.has(argument)) {
-      classpath = commandLine[index + 1];
-      index += 1;
-      continue;
-    }
-    if (argument.startsWith('--class-path=')) {
-      classpath = argument.slice('--class-path='.length);
-      continue;
-    }
-    if (isJavaLaunchModeOption(argument)) {
-      return null;
-    }
-    if (JAVA_OPTIONS_WITH_ARGUMENTS.has(argument)) {
-      index += 1;
-      continue;
-    }
-    if (argument.startsWith('-')) {
-      continue;
-    }
-    return { classpath, mainClass: argument };
-  }
-  return null;
-}
-
-function hasEarlierJavaLaunchArgument(commandLine) {
-  const argumentsList = commandLine.match(/"[^"]*"|'[^']*'|\S+/g) || [];
-  for (let index = 0; index < argumentsList.length; index += 1) {
-    const argument = argumentsList[index].replace(/^(['"])(.*)\1$/, '$2');
-    if (isJavaLaunchModeOption(argument)) {
-      return true;
-    }
-    if (JAVA_OPTIONS_WITH_ARGUMENTS.has(argument)) {
-      index += 1;
-      continue;
-    }
-    if (argument.startsWith('-')) {
-      continue;
-    }
-    return true;
-  }
-  return false;
-}
-
-function findFirstJavaLaunchArgument(commandLine) {
-  const argumentsList = commandLine.matchAll(/"[^"]*"|'[^']*'|\S+/g);
-  let skipNext = false;
-  for (const match of argumentsList) {
-    const rawArgument = match[0];
-    const argument = rawArgument.replace(/^(['"])(.*)\1$/, '$2');
-    if (skipNext) {
-      skipNext = false;
-      continue;
-    }
-    if (isJavaLaunchModeOption(argument)) {
-      return null;
-    }
-    if (JAVA_OPTIONS_WITH_ARGUMENTS.has(argument)) {
-      skipNext = true;
-      continue;
-    }
-    if (argument.startsWith('-')) {
-      continue;
-    }
-    return { argument, index: match.index };
-  }
-  return null;
-}
-
-function hasAmbiguousJavaArgumentsAfterMainClass(commandLine, mainClassIndex) {
-  const argumentsAfterMainClass =
-    commandLine.slice(mainClassIndex).match(/"[^"]*"|'[^']*'|\S+/g) || [];
-  return argumentsAfterMainClass.slice(1).some((rawArgument) => {
-    const argument = rawArgument.replace(/^(['"])(.*)\1$/, '$2');
-    return (
-      isJavaLaunchModeOption(argument) ||
-      JAVA_OPTIONS_WITH_ARGUMENTS.has(argument) ||
-      /^-(?:D|X|agentlib:|agentpath:|javaagent:)/.test(argument) ||
-      /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(argument)
-    );
-  });
-}
-
-function matchesJavaMainClass(argument, mainClassPattern) {
-  const match = mainClassPattern.exec(argument);
-  return match !== null && match[0] === argument;
-}
-
-function commandLineIncludesJavaClasspath(
-  commandLine,
-  classpathPath,
-  mainClassPattern,
-) {
-  if (Array.isArray(commandLine)) {
-    if (!isJavaExecutable(commandLine)) {
-      return false;
-    }
-    const launch = findJavaClassLaunch(commandLine);
-    return Boolean(
-      launch &&
-        launch.mainClass &&
-        matchesJavaMainClass(launch.mainClass, mainClassPattern) &&
-        launch.classpath &&
-        !launch.classpath.startsWith('-') &&
-        commandLineIncludesPath(launch.classpath, classpathPath),
-    );
-  }
-
-  if (!isJavaExecutable(commandLine)) {
-    return false;
-  }
-  const classpathOption = findLastCommandLineMatchOutsideQuotes(
-    commandLine,
-    /(?:^|\s)(?:-cp|-classpath|--class-path)(?:\s+|=)/,
-  );
-  if (!classpathOption || classpathOption.index === undefined) {
-    return false;
-  }
-  if (
-    hasEarlierJavaLaunchArgument(
-      commandLine.slice(
-        /^\s*(?:"[^"]*"|'[^']*'|\S+)\s*/.exec(commandLine)?.[0].length || 0,
-        classpathOption.index,
-      ),
-    )
-  ) {
-    return false;
-  }
-
-  const classpathStart = classpathOption.index + classpathOption[0].length;
-  const classpathAndOptions = commandLine.slice(classpathStart);
-  const classpathMatch = findCommandLinePathMatch(
-    classpathAndOptions,
-    classpathPath,
-  );
-  if (classpathMatch === null) {
-    return false;
-  }
-  const normalizedClasspathAndOptions =
-    normalizeProcessPath(classpathAndOptions);
-  const classpathPrefix = normalizedClasspathAndOptions.slice(
-    0,
-    classpathMatch.start,
-  );
-  if (
-    /\s/.test(classpathPrefix) ||
-    /(?:^|[\s"'/:;])\/?-D[^/\s:=;]+[:=]/i.test(classpathPrefix)
-  ) {
-    return false;
-  }
-  const argumentsAfterClasspath = classpathAndOptions
-    .slice(
-      originalOffsetForNormalizedProcessPath(
-        classpathAndOptions,
-        classpathMatch.end,
-      ),
-    )
-    .replace(/^[/\\*:;][^\s]*\s*/, '')
-    .replace(/^["']\s*/, '');
-  const launch = findFirstJavaLaunchArgument(argumentsAfterClasspath);
-  if (!launch || !matchesJavaMainClass(launch.argument, mainClassPattern)) {
-    return false;
-  }
-  const platform = osPlatform();
-  // BSD `ps` flattens argv; later JVM arguments can be hidden behind custom argv[0].
-  if (
-    (platform === 'darwin' || platform.endsWith('bsd')) &&
-    hasAmbiguousJavaArgumentsAfterMainClass(
-      argumentsAfterClasspath,
-      launch.index,
-    )
-  ) {
-    return false;
-  }
-  const hasJvmPropertyBeforeMainClass = findCommandLineMatchOutsideQuotes(
-    argumentsAfterClasspath.slice(0, launch.index),
-    /(?:^|\s)-D(?:[^\s=]+)?(?:=|\s|$)/,
-  );
-  return !hasJvmPropertyBeforeMainClass;
-}
-
-function commandLineIncludesConnectorsClasspath(commandLine, installDir) {
-  return commandLineIncludesJavaClasspath(
-    commandLine,
-    join(installDir, '*'),
-    /(?:^|\s)(?:io\.camunda\.connector\.runtime\.app\.ConnectorRuntimeApplication|org\.springframework\.boot\.loader(?:\.launch)?\.PropertiesLauncher)(?=\s|$)/,
-  );
-}
-
-function commandLineIncludesCamundaClasspath(commandLine, componentDir) {
-  // Windows PID files include Java descendants whose command lines omit camunda.bat.
-  return commandLineIncludesJavaClasspath(
-    commandLine,
-    join(componentDir, 'lib'),
-    /(?:^|\s)(?:io\.camunda\.[\w.$]+|org\.springframework\.boot\.loader(?:\.launch)?\.PropertiesLauncher)(?=\s|$)/,
-  );
-}
-
-function pidfileInstallDirs(entry) {
-  const installDirs = [dirname(entry.path), dirname(dirname(entry.path))];
-  // Launchers report symlink-resolved paths (macOS /tmp is /private/tmp).
-  for (const installDir of [...installDirs]) {
-    try {
-      const realInstallDir = realpathSync(installDir);
-      if (!installDirs.includes(realInstallDir)) {
-        installDirs.push(realInstallDir);
-      }
-    } catch {
-      // A missing install dir has no resolved alias.
-    }
-  }
-  return installDirs;
-}
-
-function hasCommandLineProperty(commandLine, name, value) {
-  const expected = normalizeProcessPath(`-D${name}=${value}`);
-  if (Array.isArray(commandLine)) {
-    return commandLine.some(
-      (argument) => normalizeProcessPath(argument) === expected,
-    );
-  }
-  const escaped = expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return (
-    findCommandLineMatchOutsideQuotes(
-      normalizeProcessPath(commandLine),
-      new RegExp(`(?:^|\\s)${escaped}(?=\\s|$)`),
-    ) !== null
-  );
-}
-
-// c8run's Camunda launch script passes the JVM its own PID and component home.
-// A reused PID cannot carry both, so this proves ownership even when flattened
-// `ps` output makes the classpath and JVM options ambiguous.
-function commandLineIncludesCamundaLaunchIdentity(commandLine, pid, componentDir) {
-  return (
-    Number.isInteger(pid) &&
-    hasCommandLineProperty(commandLine, 'app.pid', String(pid)) &&
-    hasCommandLineProperty(commandLine, 'app.home', componentDir)
-  );
-}
-
-export function commandLineIncludesClusterLauncher(commandLine, entry, version) {
-  const processName = basename(entry.path, '.process');
-  const component =
-    processName === 'camunda' || processName.startsWith('camunda-')
-      ? 'camunda-zeebe'
-      : processName.startsWith('connectors')
-        ? 'connectors'
-        : processName;
-  const executable = component === 'camunda-zeebe' ? 'camunda' : component;
-  const installDirs = pidfileInstallDirs(entry);
-
-  return installDirs.some((installDir) => {
-    const installDirName = basename(installDir);
-    const installedVersion = installDirName.startsWith('c8run-')
-      ? installDirName.slice('c8run-'.length)
-      : version;
-    const componentDir = join(installDir, `${component}-${installedVersion}`);
-    const componentBin = join(componentDir, 'bin', executable);
-    if (componentLauncherPathMatches(commandLine, componentBin)) {
-      return true;
-    }
-
-    return (
-      component === 'connectors' &&
-      commandLineIncludesConnectorsClasspath(commandLine, installDir)
-    ) || (
-      component === 'camunda-zeebe' &&
-      commandLineIncludesCamundaClasspath(commandLine, componentDir)
-    );
-  });
-}
-
-export function processExecutableMatchesClusterLauncher(
-  executablePath,
-  commandLine,
-  entry,
-  version,
-) {
-  if (typeof executablePath !== 'string') {
-    return false;
-  }
-  const processName = basename(entry.path, '.process');
-  const component =
-    processName === 'camunda' || processName.startsWith('camunda-')
-      ? 'camunda-zeebe'
-      : processName.startsWith('connectors')
-        ? 'connectors'
-        : processName;
-  const installDirs = pidfileInstallDirs(entry);
-
-  if (isJavaExecutableImagePath(executablePath)) {
-    if (typeof commandLine !== 'string' && !Array.isArray(commandLine)) {
-      return false;
-    }
-    return installDirs.some((installDir) => {
-      const installDirName = basename(installDir);
-      const installedVersion = installDirName.startsWith('c8run-')
-        ? installDirName.slice('c8run-'.length)
-        : version;
-      const componentDir = join(installDir, `${component}-${installedVersion}`);
-      return (
-        (component === 'connectors' &&
-          commandLineIncludesConnectorsClasspath(commandLine, installDir)) ||
-        (component === 'camunda-zeebe' &&
-          (commandLineIncludesCamundaClasspath(commandLine, componentDir) ||
-            commandLineIncludesCamundaLaunchIdentity(
-              commandLine,
-              entry.pid,
-              componentDir,
-            )))
-      );
-    });
-  }
-
-  if (isSupportedScriptInterpreterImagePath(executablePath)) {
-    if (typeof commandLine !== 'string' && !Array.isArray(commandLine)) {
-      return false;
-    }
-    return installDirs.some((installDir) => {
-      const installDirName = basename(installDir);
-      const installedVersion = installDirName.startsWith('c8run-')
-        ? installDirName.slice('c8run-'.length)
-        : version;
-      const componentDir = join(installDir, `${component}-${installedVersion}`);
-      const executable = component === 'camunda-zeebe' ? 'camunda' : component;
-      return componentLauncherPathMatches(
-        commandLine,
-        join(componentDir, 'bin', executable),
-        { allowArgv0: false },
-      );
-    });
-  }
-
-  const actualPath = stripTrailingSlashes(
-    normalizeProcessPath(resolve(executablePath)),
-  );
-  return installDirs.some((installDir) => {
-    const installDirName = basename(installDir);
-    const installedVersion = installDirName.startsWith('c8run-')
-      ? installDirName.slice('c8run-'.length)
-      : version;
-    const componentDir = join(installDir, `${component}-${installedVersion}`);
-    const executable = component === 'camunda-zeebe' ? 'camunda' : component;
-    const expectedPath = stripTrailingSlashes(
-      normalizeProcessPath(resolve(componentDir, 'bin', executable)),
-    );
-    return actualPath === expectedPath;
-  });
-}
-
 function recordedPidStatus(pid, signature) {
   if (!isPidAlive(pid)) {
     return 'stale';
@@ -2760,15 +1992,11 @@ function revalidatePidfileAttempt(
       continue;
     }
     if (!pidfileAttempt.has(entry.pid)) {
-      const recordedIdentity = pidfileRecordIdentity(record, version, entry.pid);
-      const recordedSignature = recordedIdentity.signature;
-      const signature = recordedSignature ?? processStartSignature(entry.pid);
-      pidfileAttempt.set(entry.pid, {
-        signature,
-        recordedSignature,
-        recordedOwnership: recordedIdentity.recordedOwnership,
-      });
-      previousSignatures.set(entry.pid, recordedSignature ?? signature);
+      const identity = pidfileIdentity(record, version, entry.pid, null);
+      identity.signature =
+        identity.recordedSignature ?? processStartSignature(entry.pid);
+      pidfileAttempt.set(entry.pid, identity);
+      previousSignatures.set(entry.pid, identity.signature);
     }
   }
 
@@ -2815,30 +2043,6 @@ function revalidatePidfileAttempt(
   }
 
   return hasUnverifiablePidfile;
-}
-
-function hasUnverifiablePidfileOwnership(cacheDir, version, pidfileAttempt) {
-  for (const entry of collectPidfileEntries(cacheDir, { version })) {
-    if (!isPidAlive(entry.pid)) {
-      continue;
-    }
-    if (pidfileAttempt.get(entry.pid)?.recordedOwnership) {
-      continue;
-    }
-    const executablePath = getProcessExecutablePath(entry.pid);
-    const commandLine = getProcessCommandLine(entry.pid);
-    if (
-      !processExecutableMatchesClusterLauncher(
-        executablePath,
-        commandLine,
-        entry,
-        version,
-      )
-    ) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function getPidRecordPath(cacheDir) {
@@ -3011,6 +2215,14 @@ function livePidfileSurvivors(record) {
   return (record?.pidfileSurvivors ?? []).filter(pidfileSurvivorIsLive);
 }
 
+// c8ctl signals only processes its start record proves it owns; anything else
+// is left to the user with the platform's own kill command.
+function manualKillCommand(pids) {
+  return osPlatform() === 'win32'
+    ? `taskkill ${pids.map((pid) => `/PID ${pid}`).join(' ')} /F`
+    : `kill ${pids.join(' ')}`;
+}
+
 // A pidfile whose PID was reused by an unrelated process blocks start and stop
 // fail-closed; name the files to remove once the user has checked the PID.
 function stalePidfileHint(cacheDir, pids) {
@@ -3053,6 +2265,12 @@ function recordedClusterPidSignatures(record) {
     }
   }
   return signatures;
+}
+
+function pidfileIdentity(record, version, pid, signature = processStartSignature(pid)) {
+  const { signature: recordedSignature, recordedOwnership } =
+    pidfileRecordIdentity(record, version, pid);
+  return { signature, recordedSignature, recordedOwnership };
 }
 
 function pidfileRecordIdentity(record, version, pid) {
@@ -3712,25 +2930,27 @@ export async function stopC8Run(
 
   logger.info('Stopping Camunda 8 local cluster...');
 
-  const pidfileAttempts = livePidfileVersions.map((version) => {
-    const processes = new Map();
+  // Snapshot each live pidfile process's identity once; later passes only add
+  // processes that appeared since.
+  const captureLivePidfiles = (version, processes = new Map()) => {
     for (const { pid } of livePidfileEntries(config.cacheDir, {
       version,
       knownSignatures: pidfileSignatures,
     })) {
-      const signature = processStartSignature(pid);
-      const recordedIdentity = pidfileRecordIdentity(record, version, pid);
-      const recordedSignature = recordedIdentity.signature;
-      if (signature || isPidAlive(pid)) {
-        processes.set(pid, {
-          signature,
-          recordedSignature,
-          recordedOwnership: recordedIdentity.recordedOwnership,
-        });
+      if (processes.has(pid)) {
+        continue;
+      }
+      const identity = pidfileIdentity(record, version, pid);
+      if (identity.signature || isPidAlive(pid)) {
+        processes.set(pid, identity);
       }
     }
-    return { version, processes };
-  });
+    return processes;
+  };
+  const pidfileAttempts = livePidfileVersions.map((version) => ({
+    version,
+    processes: captureLivePidfiles(version),
+  }));
   const pidfileAttemptsByVersion = new Map(
     pidfileAttempts.map(({ version, processes }) => [version, processes]),
   );
@@ -3743,8 +2963,10 @@ export async function stopC8Run(
     // A pidfile can become stale between version discovery and execution. Keep
     // the process identity so an unrelated process that reused its PID cannot
     // make an idle c8run stop look successful.
-    const pidfileAttempt =
-      pidfileAttemptsByVersion.get(version) ?? new Map();
+    const pidfileAttempt = captureLivePidfiles(
+      version,
+      pidfileAttemptsByVersion.get(version),
+    );
     const previousSignatures = new Map();
     for (const [pid, identity] of pidfileAttempt) {
       if (isPidAlive(pid)) {
@@ -3753,23 +2975,6 @@ export async function stopC8Run(
           identity.recordedSignature ?? identity.signature,
         );
       }
-    }
-    for (const { pid } of livePidfileEntries(config.cacheDir, {
-      version,
-      knownSignatures: pidfileSignatures,
-    })) {
-      if (!isPidAlive(pid) || pidfileAttempt.has(pid)) {
-        continue;
-      }
-      const signature = processStartSignature(pid);
-      const recordedIdentity = pidfileRecordIdentity(record, version, pid);
-      const recordedSignature = recordedIdentity.signature;
-      pidfileAttempt.set(pid, {
-        signature,
-        recordedSignature,
-        recordedOwnership: recordedIdentity.recordedOwnership,
-      });
-      previousSignatures.set(pid, recordedSignature ?? signature);
     }
     if (previousSignatures.size === 0) {
       continue;
@@ -3800,15 +3005,6 @@ export async function stopC8Run(
         pidfileAttempt,
         previousSignatures,
         record,
-      )
-    ) {
-      continue;
-    }
-    if (
-      hasUnverifiablePidfileOwnership(
-        config.cacheDir,
-        version,
-        pidfileAttempt,
       )
     ) {
       continue;
@@ -3892,14 +3088,7 @@ export async function stopC8Run(
           if (!isPidAlive(pid) || pidfileAttempt.has(pid)) {
             continue;
           }
-          const recordedIdentity = pidfileRecordIdentity(record, version, pid);
-          pidfileAttempt.set(pid, {
-            signature: previousSignatures.has(pid)
-              ? previousSignatures.get(pid)
-              : processStartSignature(pid),
-            recordedSignature: recordedIdentity.signature,
-            recordedOwnership: recordedIdentity.recordedOwnership,
-          });
+          pidfileAttempt.set(pid, pidfileIdentity(record, version, pid));
         }
 
         const purgeHint = purge
@@ -4015,7 +3204,7 @@ export async function stopC8Run(
       );
     } else {
       logger.warn(
-        'Some live c8run pidfile processes have no verifiable start signature; keeping their ' +
+        'Some live c8run pidfile processes have no c8ctl start record; keeping their ' +
           'version-attributed recovery record without signalling them.',
       );
     }
@@ -4120,8 +3309,8 @@ export async function stopC8Run(
     const lastErrorMessage =
       lastError instanceof Error ? ` ${lastError.message}` : '';
     throw new Error(
-      `Stop incomplete: ${unverifiedPidfilePids.length} c8run pidfile ${processLabel} could not be safely reaped because cluster ownership could not be verified (${pidLabel}: ${unverifiedPidfilePids.join(', ')}). ` +
-        `The version-attributed recovery record was kept; verify and stop these processes manually.${stalePidfileHint(config.cacheDir, unverifiedPidfilePids)}${lastErrorMessage}${purgeHint}`,
+      `Stop incomplete: ${unverifiedPidfilePids.length} c8run pidfile ${processLabel} could not be safely reaped because no c8ctl start record proves cluster ownership (${pidLabel}: ${unverifiedPidfilePids.join(', ')}). ` +
+        `The version-attributed recovery record was kept; verify and stop them manually: ${manualKillCommand(unverifiedPidfilePids)}.${stalePidfileHint(config.cacheDir, unverifiedPidfilePids)}${lastErrorMessage}${purgeHint}`,
     );
   }
   if (pidfileSurvivors.length > 0) {
