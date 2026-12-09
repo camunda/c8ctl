@@ -107,6 +107,32 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+  architecture:
+    name: Architecture
+    needs: [agentic-revision]
+    if: ${{ !cancelled() && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Architecture guards
+        run: npm run check:architecture
+
   unit-test:
     name: Unit Test (Node ${{ matrix.node }} / ${{ matrix.os }} / shard ${{ matrix.shard }})
     needs: [agentic-revision, lint, typecheck]
@@ -291,7 +317,7 @@ jobs:
   test-gate:
     name: Tests passed
     if: always()
-    needs: [lint, typecheck, unit-test, integration-test]
+    needs: [lint, typecheck, architecture, unit-test, integration-test]
     runs-on: ubuntu-latest
     permissions: {}
     steps:

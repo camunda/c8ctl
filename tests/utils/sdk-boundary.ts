@@ -1,0 +1,232 @@
+/**
+ * AST scans behind the SDK boundary guard
+ * (`tests/unit/sdk-boundary.test.ts`).
+ *
+ * Three rules:
+ *
+ * - `findDirectSdkUse`: SDK client creation and SDK operation calls. Applied to
+ *   the layers that must reach the cluster through `src/services/`
+ *   (`src/commands`, `src/framework`, `src/utils`, `default-plugins`).
+ * - `findDynamicClientCalls`: calls through a non-literal member of a client
+ *   (`client[op](…)`, `Reflect.apply(client[op], …)`). Only the generated
+ *   operation modules may dispatch an operation named at run time.
+ * - `findUnwrappedSdkCalls`: in `src/services/**`, every SDK operation call
+ *   must sit inside `callCluster(…)` so failures become `C8ctlError`s and
+ *   `ctx.signal` cancels it.
+ *
+ * AST-based, so operation names in comments and strings are ignored.
+ */
+
+import { readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { operations as hubOperations } from "@camunda8/hub-api/operations";
+import { operations as clusterOperations } from "@camunda8/orchestration-cluster-api/operations";
+import ts from "typescript";
+
+export const PROJECT_ROOT = resolve(import.meta.dirname, "..", "..");
+
+/** Functions that create an SDK client. */
+export const CLIENT_FACTORIES: ReadonlySet<string> = new Set([
+	"createClient",
+	"createClientFromConfig",
+	"createTargetClient",
+	"createCamundaClient",
+	"createHubApiClient",
+	"createHubClient",
+	"CamundaClient",
+	"HubClient",
+]);
+
+/** Every SDK operation name: a client method that sends a request. */
+export const SDK_OPERATIONS: ReadonlySet<string> = new Set([
+	...Object.keys(clusterOperations),
+	...Object.keys(hubOperations),
+]);
+
+export interface Violation {
+	file: string;
+	line: number;
+	text: string;
+}
+
+function parse(fileName: string, source: string): ts.SourceFile {
+	const kind = /\.[cm]?js$/.test(fileName)
+		? ts.ScriptKind.JS
+		: ts.ScriptKind.TS;
+	return ts.createSourceFile(
+		fileName,
+		source,
+		ts.ScriptTarget.Latest,
+		true,
+		kind,
+	);
+}
+
+function reporter(sf: ts.SourceFile, found: Violation[]) {
+	return (node: ts.Node) => {
+		const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+		found.push({ file: sf.fileName, line: line + 1, text: node.getText(sf) });
+	};
+}
+
+/** The member name a call goes through, when it is written literally. */
+function literalMemberName(callee: ts.Expression): string | undefined {
+	if (ts.isPropertyAccessExpression(callee)) return callee.name.text;
+	if (
+		ts.isElementAccessExpression(callee) &&
+		ts.isStringLiteralLike(callee.argumentExpression)
+	) {
+		return callee.argumentExpression.text;
+	}
+	return undefined;
+}
+
+function isSdkOperationCall(node: ts.CallExpression): boolean {
+	const name = literalMemberName(node.expression);
+	return name !== undefined && SDK_OPERATIONS.has(name);
+}
+
+/** Find SDK client creation and SDK operation calls. */
+export function findDirectSdkUse(
+	fileName: string,
+	source: string,
+): Violation[] {
+	const sf = parse(fileName, source);
+	const found: Violation[] = [];
+	const report = reporter(sf, found);
+	const visit = (node: ts.Node) => {
+		if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+			const callee = node.expression;
+			if (ts.isIdentifier(callee) && CLIENT_FACTORIES.has(callee.text)) {
+				report(node);
+			} else {
+				const name = literalMemberName(callee);
+				if (
+					name !== undefined &&
+					(SDK_OPERATIONS.has(name) || CLIENT_FACTORIES.has(name))
+				) {
+					report(node);
+				}
+			}
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(sf);
+	return found;
+}
+
+/** `x[expr]` where `expr` is not a literal and `x` names a client. */
+function isDynamicClientAccess(node: ts.Expression): boolean {
+	const inner = skipParens(node);
+	if (!ts.isElementAccessExpression(inner)) return false;
+	const arg = inner.argumentExpression;
+	if (ts.isStringLiteralLike(arg) || ts.isNumericLiteral(arg)) return false;
+	const target = skipParens(inner.expression);
+	const name = ts.isIdentifier(target)
+		? target.text
+		: ts.isPropertyAccessExpression(target)
+			? target.name.text
+			: undefined;
+	return name !== undefined && /client$/i.test(name);
+}
+
+function skipParens(node: ts.Expression): ts.Expression {
+	let n = node;
+	while (ts.isParenthesizedExpression(n)) n = n.expression;
+	return n;
+}
+
+/**
+ * Find calls through a non-literal client member: `client[op](…)`,
+ * `client[op].call(…)`, `Reflect.apply(client[op], …)`.
+ */
+export function findDynamicClientCalls(
+	fileName: string,
+	source: string,
+): Violation[] {
+	const sf = parse(fileName, source);
+	const found: Violation[] = [];
+	const report = reporter(sf, found);
+	const visit = (node: ts.Node) => {
+		if (ts.isCallExpression(node)) {
+			const callee = skipParens(node.expression);
+			const viaMethod =
+				ts.isPropertyAccessExpression(callee) &&
+				["call", "apply", "bind"].includes(callee.name.text) &&
+				isDynamicClientAccess(callee.expression);
+			const viaReflect =
+				ts.isPropertyAccessExpression(callee) &&
+				ts.isIdentifier(callee.expression) &&
+				callee.expression.text === "Reflect" &&
+				callee.name.text === "apply" &&
+				node.arguments.length > 0 &&
+				isDynamicClientAccess(node.arguments[0]);
+			if (isDynamicClientAccess(callee) || viaMethod || viaReflect) {
+				report(node);
+			}
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(sf);
+	return found;
+}
+
+/** Whether `node` is inside a function passed to `callCluster(…)`. */
+function insideCallCluster(node: ts.Node): boolean {
+	for (let n: ts.Node | undefined = node.parent; n; n = n.parent) {
+		if (
+			ts.isCallExpression(n) &&
+			ts.isIdentifier(n.expression) &&
+			n.expression.text === "callCluster"
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * Find SDK operation calls that do not sit inside `callCluster(…)`
+ * (directly, or through `fetchAllPages` inside it).
+ */
+export function findUnwrappedSdkCalls(
+	fileName: string,
+	source: string,
+): Violation[] {
+	const sf = parse(fileName, source);
+	const found: Violation[] = [];
+	const report = reporter(sf, found);
+	const visit = (node: ts.Node) => {
+		if (
+			ts.isCallExpression(node) &&
+			isSdkOperationCall(node) &&
+			!insideCallCluster(node)
+		) {
+			report(node);
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(sf);
+	return found;
+}
+
+const SOURCE_FILE = /\.(ts|js|mjs|cjs)$/;
+
+/** Source files under `dir`, as absolute paths; skips `node_modules`. */
+export function listSourceFiles(dir: string): string[] {
+	return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+		if (entry.name === "node_modules") return [];
+		const abs = join(dir, entry.name);
+		if (entry.isDirectory()) return listSourceFiles(abs);
+		return SOURCE_FILE.test(entry.name) && !entry.name.endsWith(".d.ts")
+			? [abs]
+			: [];
+	});
+}
+
+/** A project-relative, `/`-separated path. */
+export const relative = (abs: string): string =>
+	abs
+		.slice(PROJECT_ROOT.length + 1)
+		.split(/[\\/]/)
+		.join("/");

@@ -1,0 +1,283 @@
+/**
+ * Architectural guard: the cluster (and Hub) is reached through
+ * `src/services/`, and services reach it through `callCluster`.
+ *
+ * 1. `src/commands`, `src/framework`, `src/utils` and `default-plugins` must
+ *    not create an SDK client or call an SDK operation on one. Every SDK
+ *    operation is a generated service (`callOperation`, `callHubOperation`),
+ *    and curated services add meaning on top; going through a service gives
+ *    target resolution, `C8ctlError`s with stable codes and cancellation.
+ * 2. Outside the generated-operation modules, nothing calls a client method
+ *    named at run time (`client[op](…)`, `Reflect.apply(client[op], …)`).
+ * 3. In `src/services/**` SDK calls are expected, but every SDK operation
+ *    call sits inside `callCluster(…)` (directly or via `fetchAllPages`).
+ *
+ * Every exception is a `file + reason` allow-list entry. An entry that no
+ * longer matches a violation fails the guard, so the lists only shrink.
+ *
+ * AST-based (see `tests/utils/sdk-boundary.ts`), so operation names in
+ * comments and strings are ignored.
+ */
+
+import assert from "node:assert";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import {
+	findDirectSdkUse,
+	findDynamicClientCalls,
+	findUnwrappedSdkCalls,
+	listSourceFiles,
+	PROJECT_ROOT,
+	relative,
+	type Violation,
+} from "../utils/sdk-boundary.ts";
+
+type Scan = (fileName: string, source: string) => Violation[];
+
+/** Allow-list: project-relative file → why it is exempt. */
+type AllowList = Readonly<Record<string, string>>;
+
+const filesUnder = (...dirs: string[]) =>
+	dirs.flatMap((dir) => listSourceFiles(join(PROJECT_ROOT, dir)));
+
+/** Layers that must reach the cluster through a service. */
+const NO_SDK_DIRS = [
+	"src/commands",
+	"src/framework",
+	"src/utils",
+	"default-plugins",
+];
+
+const DIRECT_SDK_ALLOW_LIST: AllowList = {
+	// The MCP proxy forwards an MCP client's own requests to the cluster's
+	// MCP endpoint. It needs the client for the REST address and its auth
+	// headers (an authenticated fetch), not for any SDK operation, and its
+	// client logs to the MCP-safe stderr transport. It calls no operation.
+	"src/commands/mcp-proxy.ts": "MCP proxy uses the client's auth only",
+	// Plugins have no `clusterInputOf(ctx)`: they create the client for the
+	// profile they were given and pass it to a service as `{ client }`
+	// (`evaluateExpression`). They call no SDK operation on it.
+	"default-plugins/feel/c8ctl-plugin.ts":
+		"creates the client it passes to evaluateExpression as its target",
+	"default-plugins/setup/c8ctl-plugin.ts":
+		"creates the client it passes to createProcessInstance as its target",
+};
+
+/** Modules that dispatch an operation named at run time. */
+const DYNAMIC_CALL_ALLOW_LIST: AllowList = {
+	"src/services/operations.ts":
+		"generated cluster services: dispatch any operation by name",
+	"src/services/hub-operations.ts":
+		"generated Hub services: dispatch any operation by name",
+	"src/core/client-call.ts":
+		"generic client call helper behind sendClientCall (wrapped in callCluster)",
+};
+
+const UNWRAPPED_CALL_ALLOW_LIST: AllowList = {
+	// Two deliberate exceptions (see https://github.com/camunda/c8ctl/issues/986):
+	// `checkServerSupportsExtensions` calls `getTopology` through `withAbort`
+	// and returns `false` on any error, and `deploy` calls `createDeployment`
+	// with its own `CancelablePromise.cancel()` on abort and its own error
+	// classification (`classifyDeploymentError`). Moving them under
+	// `callCluster` must not change deploy behaviour; see also
+	// https://github.com/camunda/c8ctl/issues/979.
+	"src/services/deploy.ts":
+		"topology probe falls back to false; createDeployment has its own cancellation and error classification",
+};
+
+interface Rule {
+	name: string;
+	files: string[];
+	scan: Scan;
+	allow: AllowList;
+	advice: string;
+}
+
+const RULES: Rule[] = [
+	{
+		name: "no SDK client creation or SDK operation call outside services",
+		files: filesUnder(...NO_SDK_DIRS),
+		scan: findDirectSdkUse,
+		allow: DIRECT_SDK_ALLOW_LIST,
+		advice:
+			"Call a service (e.g. callOperation from src/services/) instead of the SDK client",
+	},
+	{
+		name: "no call through a non-literal client member outside generated operations",
+		files: filesUnder("src", "default-plugins"),
+		scan: findDynamicClientCalls,
+		allow: DYNAMIC_CALL_ALLOW_LIST,
+		advice:
+			"Use callOperationByName / callHubOperation for an operation named at run time",
+	},
+	{
+		name: "every SDK operation call in a service sits inside callCluster",
+		files: filesUnder("src/services"),
+		scan: findUnwrappedSdkCalls,
+		allow: UNWRAPPED_CALL_ALLOW_LIST,
+		advice:
+			"Wrap the request in callCluster(() => …, ctx) so failures become C8ctlErrors and ctx.signal cancels it",
+	},
+];
+
+const scanFile = (scan: Scan, abs: string) =>
+	scan(relative(abs), readFileSync(abs, "utf8"));
+
+describe("architectural guard: SDK boundary", () => {
+	for (const rule of RULES) {
+		describe(rule.name, () => {
+			test("holds on the current tree", () => {
+				const violations = rule.files
+					.filter((abs) => !Object.hasOwn(rule.allow, relative(abs)))
+					.flatMap((abs) => scanFile(rule.scan, abs));
+				assert.deepStrictEqual(
+					violations,
+					[],
+					`${rule.advice}:\n${violations
+						.map((v) => `  ${v.file}:${v.line}  ${v.text}`)
+						.join("\n")}`,
+				);
+			});
+
+			test("every allow-list entry is still needed (the list only shrinks)", () => {
+				const byPath = new Map(rule.files.map((abs) => [relative(abs), abs]));
+				for (const [file, reason] of Object.entries(rule.allow)) {
+					assert.ok(reason.trim().length > 0, `${file} needs a reason`);
+					const abs = byPath.get(file);
+					assert.ok(abs, `${file} is allow-listed but missing: remove it`);
+					assert.ok(
+						scanFile(rule.scan, abs).length > 0,
+						`${file} is allow-listed but no longer violates the rule: remove it`,
+					);
+				}
+			});
+		});
+	}
+
+	test("the scanned trees are not empty", () => {
+		for (const dir of [...NO_SDK_DIRS, "src/services"]) {
+			assert.ok(filesUnder(dir).length > 0, `${dir} has no source files`);
+		}
+	});
+});
+
+describe("findDirectSdkUse", () => {
+	test("flags a command that calls the SDK client directly", () => {
+		const source = `
+			// client.searchIncidents() in a comment is fine
+			const note = "client.getTopology()";
+			export async function handler(ctx) {
+				const client = createClient(ctx.profile);
+				await ctx.client.searchIncidents({});
+				return client.getTopology();
+			}
+		`;
+		assert.deepStrictEqual(
+			findDirectSdkUse("example.ts", source).map((v) => v.text),
+			[
+				"createClient(ctx.profile)",
+				"ctx.client.searchIncidents({})",
+				"client.getTopology()",
+			],
+		);
+	});
+
+	test("flags SDK calls through literal bracket access", () => {
+		const source = `
+			await ctx.client["searchIncidents"]({});
+			await client[\`getTopology\`]();
+			const sdk = sdk["createCamundaClient"]();
+		`;
+		assert.deepStrictEqual(
+			findDirectSdkUse("example.ts", source).map((v) => v.text),
+			[
+				'ctx.client["searchIncidents"]({})',
+				"client[`getTopology`]()",
+				'sdk["createCamundaClient"]()',
+			],
+		);
+	});
+
+	test("flags SDK use in a JavaScript plugin", () => {
+		const source = `
+			export const commands = {
+				async run() { return globalThis.c8ctl.createClient().getTopology(); },
+			};
+		`;
+		assert.deepStrictEqual(
+			findDirectSdkUse("c8ctl-plugin.js", source).map((v) => v.text),
+			[
+				"globalThis.c8ctl.createClient().getTopology()",
+				"globalThis.c8ctl.createClient()",
+			],
+		);
+	});
+
+	test("does not flag service calls", () => {
+		const source = `
+			await callOperation({ ...clusterInputOf(ctx), operation: "getTopology", input: undefined }, {});
+			await searchIncidents(input, {});
+		`;
+		assert.deepStrictEqual(findDirectSdkUse("example.ts", source), []);
+	});
+});
+
+describe("findDynamicClientCalls", () => {
+	test("flags calls through a non-literal client member", () => {
+		const source = `
+			await client[op](input);
+			await ctx.client[name].call(ctx.client, input);
+			await Reflect.apply(hubClient[input.operation], hubClient, [input]);
+		`;
+		assert.deepStrictEqual(
+			findDynamicClientCalls("example.ts", source).map((v) => v.text),
+			[
+				"client[op](input)",
+				"ctx.client[name].call(ctx.client, input)",
+				"Reflect.apply(hubClient[input.operation], hubClient, [input])",
+			],
+		);
+	});
+
+	test("does not flag literal access or non-client lookups", () => {
+		const source = `
+			await client["getTopology"]();
+			handlers[name](input);
+			Reflect.apply(fn, undefined, []);
+		`;
+		assert.deepStrictEqual(findDynamicClientCalls("example.ts", source), []);
+	});
+});
+
+describe("findUnwrappedSdkCalls", () => {
+	test("flags an SDK call outside callCluster", () => {
+		const source = `
+			export async function getIncident(input, ctx) {
+				const { client } = await connect(input.target, ctx);
+				return client.getIncident({ incidentKey: input.key });
+			}
+		`;
+		assert.deepStrictEqual(
+			findUnwrappedSdkCalls("example.ts", source).map((v) => v.text),
+			["client.getIncident({ incidentKey: input.key })"],
+		);
+	});
+
+	test("accepts SDK calls inside callCluster, directly or via fetchAllPages", () => {
+		const source = `
+			export async function getIncident(input, ctx) {
+				const { client } = await connect(input.target, ctx);
+				return callCluster(() => client.getIncident({ incidentKey: input.key }), ctx);
+			}
+			export async function listIncidents(input, ctx) {
+				const { client } = await connect(input.target, ctx);
+				return callCluster(
+					(signal) => fetchAllPages((page) => client.searchIncidents(page), input.limit, signal),
+					ctx,
+				);
+			}
+		`;
+		assert.deepStrictEqual(findUnwrappedSdkCalls("example.ts", source), []);
+	});
+});
