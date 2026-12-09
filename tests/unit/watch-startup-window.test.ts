@@ -293,6 +293,50 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 		}
 	});
 
+	test("extension mode: an edit reported under a directory alias and its target deploys once (missed-event path)", {
+		skip:
+			process.platform === "win32"
+				? "symlinks need elevated rights on Windows"
+				: false,
+	}, async () => {
+		const dir = join(testDir, "ext-alias");
+		mkdirSync(join(dir, "resources"), { recursive: true });
+		const file = join(dir, "resources", "main.bpmn");
+		writeFileSync(file, "<bpmn/>");
+		symlinkSync(join(dir, "resources"), join(dir, "alias"), "dir");
+		const cluster = await startMockCluster({ gatewayVersion: "8.8.0" });
+		const watch = startWatchProcess({
+			watchDir: dir,
+			dataDir: join(testDir, ".c8ctl-data"),
+			nodeArgs: ["--import", SLOW_WATCH_START],
+			env: { CAMUNDA_BASE_URL: cluster.baseUrl },
+		});
+		const count = () => cluster.deployments.length;
+		try {
+			const ready = await pollUntil(
+				async () => watch.getOutput().includes("Watching for changes"),
+				15000,
+				10,
+			);
+			assert.ok(
+				ready,
+				`Watcher never reached readiness:\n${watch.getOutput()}`,
+			);
+			writeFileSync(file, "<bpmn-updated/>");
+			const reported = await pollUntil(async () => count() >= 1, 15000, 50);
+			assert.ok(reported, `Change was not reported:\n${watch.getOutput()}`);
+			const repeated = await pollUntil(async () => count() > 1, 4000, 100);
+			assert.strictEqual(
+				repeated,
+				false,
+				`One edit deployed more than once:\n${watch.getOutput()}`,
+			);
+		} finally {
+			await watch.cleanup();
+			await cluster.close();
+		}
+	});
+
 	const expectOneDeploy = async (
 		dir: string,
 		edit: () => void,

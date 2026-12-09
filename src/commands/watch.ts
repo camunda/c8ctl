@@ -708,7 +708,8 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		}
 		for (const file of files) {
 			if (shuttingDown) return;
-			const claimed = ledger.record(file, [file]);
+			const identity = realIdentity(file);
+			const claimed = ledger.record(identity, [identity]);
 			await deployForRecovery(
 				file,
 				{
@@ -938,7 +939,11 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		ledger.record(projectRoot, projectFiles(projectRoot));
 	} else {
 		for (const path of resolvedPaths) {
-			for (const file of watchedFilesUnder(path)) ledger.record(file, [file]);
+			for (const file of watchedFilesUnder(path)) {
+				// Keyed by real path: an alias and its target are one resource.
+				const identity = realIdentity(file);
+				ledger.record(identity, [identity]);
+			}
 		}
 	}
 
@@ -1030,7 +1035,11 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			// In project mode, key debounce/cooldown by the project root
 			// so that a burst of changes to different files collapses
 			// into a single full-project deploy within the debounce window.
-			const debounceKey = projectMode && projectRoot ? projectRoot : fullPath;
+			// In extension mode, key by the real path so a symlink alias and
+			// its target (e.g. both reported by the startup poll) collapse
+			// into one deploy instead of two concurrent ones.
+			const debounceKey =
+				projectMode && projectRoot ? projectRoot : realIdentity(fullPath);
 
 			// Clear any pending debounce for this key and restart the timer.
 			// This ensures we wait until the file system is quiet before reading.
@@ -1079,7 +1088,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				let ledgerFiles: string[];
 				try {
 					ledgerFiles =
-						projectMode && projectRoot ? projectFiles(projectRoot) : [fullPath];
+						projectMode && projectRoot
+							? projectFiles(projectRoot)
+							: [realIdentity(fullPath)];
 				} catch (error) {
 					logger.error(
 						`Failed to list files for ${projectMode ? "project" : basename(file)}`,
