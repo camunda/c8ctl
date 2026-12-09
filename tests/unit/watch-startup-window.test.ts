@@ -123,4 +123,83 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 			]);
 		});
 	}
+
+	test("project mode with deployResources: a matching file created after the banner is discovered (missed-event path)", async () => {
+		const dir = join(testDir, "create");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			join(dir, "camunda.json"),
+			'{"deployResources":["*.bpmn"]}\n',
+		);
+		writeFileSync(join(dir, "existing.bpmn"), "<bpmn/>");
+		const watch = startWatchProcess({
+			watchDir: dir,
+			dataDir: join(testDir, ".c8ctl-data"),
+			extraArgs: ["--project"],
+			nodeArgs: ["--import", SLOW_WATCH_START],
+		});
+		try {
+			const ready = await pollUntil(
+				async () => watch.getOutput().includes("Watching for changes"),
+				15000,
+				10,
+			);
+			assert.ok(
+				ready,
+				`Watcher never reached readiness:\n${watch.getOutput()}`,
+			);
+			writeFileSync(join(dir, "new.bpmn"), "<bpmn/>");
+			const reported = await pollUntil(
+				async () => watch.getOutput().includes("Change detected: new.bpmn"),
+				15000,
+				50,
+			);
+			assert.ok(
+				reported,
+				`New matching file was not discovered:\n${watch.getOutput()}`,
+			);
+		} finally {
+			await watch.cleanup();
+		}
+	});
+
+	test("project mode with deployResources: one edit reported by both the native watch and the poll deploys once", async () => {
+		const dir = join(testDir, "dedup");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			join(dir, "camunda.json"),
+			'{"deployResources":["*.bpmn"]}\n',
+		);
+		const file = join(dir, "startup.bpmn");
+		writeFileSync(file, "<bpmn/>");
+		const watch = startWatchProcess({
+			watchDir: dir,
+			dataDir: join(testDir, ".c8ctl-data"),
+			extraArgs: ["--project"],
+		});
+		const count = () => watch.getOutput().split("Change detected").length - 1;
+		try {
+			const ready = await pollUntil(
+				async () => watch.getOutput().includes("Watching for changes"),
+				15000,
+				10,
+			);
+			assert.ok(
+				ready,
+				`Watcher never reached readiness:\n${watch.getOutput()}`,
+			);
+			writeFileSync(file, "<bpmn-updated/>");
+			const reported = await pollUntil(async () => count() >= 1, 15000, 50);
+			assert.ok(reported, `Change was not reported:\n${watch.getOutput()}`);
+			// A duplicate would be postponed past the cooldown; give it room.
+			const duplicated = await pollUntil(async () => count() > 1, 3000, 100);
+			assert.strictEqual(
+				duplicated,
+				false,
+				`One edit deployed twice:\n${watch.getOutput()}`,
+			);
+		} finally {
+			await watch.cleanup();
+		}
+	});
 });

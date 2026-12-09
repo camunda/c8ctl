@@ -302,6 +302,14 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// newest content always lands last.
 	let descriptorQueue: Promise<void> = Promise.resolve();
 	let descriptorBusy = false;
+	// Descriptor mode: fingerprints of the selected files as of the last
+	// deploy. The startup poll skips a change already deployed.
+	const deployedFingerprints = new Map<string, string>();
+	// Descriptor mode: files the startup poll found matching the current
+	// patterns that are not (yet) in `selected`, so a newly created
+	// matching file is discovered even when its native event is missed.
+	let discoveredSelection: string[] = [];
+	let discovering = false;
 
 	/**
 	 * Descriptor mode: re-resolve the selection after a burst of changes
@@ -384,6 +392,13 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			`\n🔄 Change detected: ${changed.join(", ")} — deploying ${next.length} selected resource(s)`,
 		);
 		recentlyDeployed.set(root, Date.now());
+		// Record what this deploy reads, so a later startup-poll report of
+		// the same edit (already deployed via a native event) is dropped.
+		deployedFingerprints.clear();
+		for (const rel of next) {
+			const file = join(root, ...rel.split("/"));
+			deployedFingerprints.set(file, descriptorFingerprint(file));
+		}
 		const ac = new AbortController();
 		inflightDeploys.add(ac);
 		try {
@@ -646,7 +661,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		if (descriptorMode) {
 			const root = projectRoot ?? path;
 			return new Map(
-				selected.map((rel) => {
+				[...new Set([...selected, ...discoveredSelection])].map((rel) => {
 					const file = join(root, ...rel.split("/"));
 					return [file, descriptorFingerprint(file)];
 				}),
@@ -849,6 +864,22 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		const pollStarted = Date.now();
 		startupPoll = setInterval(() => {
 			if (shuttingDown) return;
+			if (descriptorMode && projectRoot && !discovering) {
+				// Re-match the patterns in the background; the next tick's
+				// snapshot then includes newly created matching files.
+				const root = projectRoot;
+				discovering = true;
+				resolveDeployResources(root, resolvedPatterns)
+					.then((files) => {
+						discoveredSelection = files;
+					})
+					.catch(() => {
+						// Invalid or empty selection: the change path reports it.
+					})
+					.finally(() => {
+						discovering = false;
+					});
+			}
 			for (const [path, previous] of startupSnapshots) {
 				const listener = listeners.get(path);
 				if (!listener) continue;
@@ -866,6 +897,12 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				}
 				startupSnapshots.set(path, current);
 				for (const file of changed) {
+					if (
+						descriptorMode &&
+						deployedFingerprints.get(file) === current.get(file)
+					) {
+						continue;
+					}
 					listener(
 						"change",
 						file === path ? basename(file) : relative(path, file),
