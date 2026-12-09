@@ -29,6 +29,7 @@ function normalizeSetupProgressEvent(value) {
 		return null;
 	}
 	const { version, type, phase, label } = value;
+	if (typeof type !== "string" || typeof phase !== "string") return null;
 	const fields = EVENT_FIELDS.get(`${type}:${phase}`);
 	if (
 		version !== 1 ||
