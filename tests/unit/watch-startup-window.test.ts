@@ -237,7 +237,7 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 			);
 			symlinkSync(join(dir, "missing.bpmn"), join(dir, "broken.bpmn"));
 			const code = await watch.waitForExit(15000);
-			assert.notStrictEqual(code, 0, watch.getOutput());
+			assert.strictEqual(code, 1, watch.getOutput());
 			assert.match(watch.getOutput(), /Invalid resource selection/);
 		} finally {
 			await watch.cleanup();
