@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { startMockCluster } from "../utils/deploy-resources.ts";
 import { pollUntil } from "../utils/polling.ts";
 import { startWatchProcess } from "../utils/watch-process.ts";
 
@@ -241,6 +242,54 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 			assert.match(watch.getOutput(), /Invalid resource selection/);
 		} finally {
 			await watch.cleanup();
+		}
+	});
+
+	test("project mode: a project with a linked resource directory deploys an edit once (no endless drift recheck)", {
+		skip:
+			process.platform === "win32"
+				? "symlinks need elevated rights on Windows"
+				: false,
+	}, async () => {
+		const dir = join(testDir, "linked");
+		const external = join(testDir, "external");
+		mkdirSync(dir, { recursive: true });
+		mkdirSync(external, { recursive: true });
+		writeFileSync(join(external, "linked.bpmn"), "<bpmn-linked/>");
+		symlinkSync(external, join(dir, "shared"), "dir");
+		writeFileSync(join(dir, "camunda.json"), "{}\n");
+		const file = join(dir, "startup.bpmn");
+		writeFileSync(file, "<bpmn/>");
+		const cluster = await startMockCluster({ gatewayVersion: "8.8.0" });
+		const watch = startWatchProcess({
+			watchDir: dir,
+			dataDir: join(testDir, ".c8ctl-data"),
+			extraArgs: ["--project"],
+			env: { CAMUNDA_BASE_URL: cluster.baseUrl },
+		});
+		const count = () => cluster.deployments.length;
+		try {
+			const ready = await pollUntil(
+				async () => watch.getOutput().includes("Watching for changes"),
+				15000,
+				10,
+			);
+			assert.ok(
+				ready,
+				`Watcher never reached readiness:\n${watch.getOutput()}`,
+			);
+			writeFileSync(file, "<bpmn-updated/>");
+			const reported = await pollUntil(async () => count() >= 1, 15000, 50);
+			assert.ok(reported, `Change was not reported:\n${watch.getOutput()}`);
+			const repeated = await pollUntil(async () => count() > 1, 4000, 100);
+			assert.strictEqual(
+				repeated,
+				false,
+				`An unchanged project kept redeploying:\n${watch.getOutput()}`,
+			);
+		} finally {
+			await watch.cleanup();
+			await cluster.close();
 		}
 	});
 

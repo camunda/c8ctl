@@ -687,6 +687,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	const listTreePruned = (dir: string): string[] => {
 		const out: string[] = [];
 		const stack = [dir];
+		// Directory links are followed, as deployment follows them; the
+		// real paths already walked stop a link cycle.
+		const visited = new Set<string>();
 		for (
 			let current = stack.pop();
 			current !== undefined;
@@ -694,6 +697,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		) {
 			let dirents: Dirent[];
 			try {
+				const real = realpathSync(current);
+				if (visited.has(real)) continue;
+				visited.add(real);
 				dirents = readdirSync(current, { withFileTypes: true });
 			} catch (error) {
 				if (current === dir) throw error;
@@ -701,7 +707,15 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			}
 			for (const dirent of dirents) {
 				const full = join(current, dirent.name);
-				if (dirent.isDirectory()) {
+				let isDir = dirent.isDirectory();
+				if (dirent.isSymbolicLink()) {
+					try {
+						isDir = statSync(full).isDirectory();
+					} catch {
+						isDir = false;
+					}
+				}
+				if (isDir) {
 					if (ig && isIgnored(ig, `${full}/`, ignoreBaseDir)) continue;
 					stack.push(full);
 				} else {
