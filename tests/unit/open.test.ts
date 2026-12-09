@@ -13,6 +13,7 @@ import {
 	OPEN_APPS,
 	validateOpenAppOptions,
 } from "../../src/utils/command-local/open-helpers.ts";
+import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 import { mockProcessExit } from "../utils/mocks.ts";
 
 const CLI_ENTRY = join(process.cwd(), "src", "index.ts");
@@ -224,7 +225,7 @@ describe("open command", () => {
 				["--experimental-strip-types", CLI_ENTRY, "open"],
 				{
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: DEFAULT_CLI_TIMEOUT,
 					env: {
 						...process.env,
 						C8CTL_DATA_DIR: join(tmpdir(), `c8ctl-open-${Date.now()}`),
@@ -250,7 +251,7 @@ describe("open command", () => {
 				["--experimental-strip-types", CLI_ENTRY, "open", "console"],
 				{
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: DEFAULT_CLI_TIMEOUT,
 					env: {
 						...process.env,
 						C8CTL_DATA_DIR: join(tmpdir(), `c8ctl-open-${Date.now()}`),
@@ -278,7 +279,7 @@ describe("open command", () => {
 				],
 				{
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: DEFAULT_CLI_TIMEOUT,
 					env: {
 						...process.env,
 						C8CTL_DATA_DIR: join(tmpdir(), `c8ctl-open-${Date.now()}`),
@@ -306,7 +307,7 @@ describe("open command", () => {
 					["--experimental-strip-types", CLI_ENTRY, "open", app, "--dry-run"],
 					{
 						encoding: "utf-8",
-						timeout: 5000,
+						timeout: DEFAULT_CLI_TIMEOUT,
 						env: {
 							...process.env,
 							C8CTL_DATA_DIR: join(tmpdir(), `c8ctl-open-${Date.now()}`),

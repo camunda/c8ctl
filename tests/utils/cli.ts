@@ -10,6 +10,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { DEFAULT_CLI_TIMEOUT } from "./deadline.ts";
 import { asyncSpawn, asyncSpawnWithStdin, type SpawnResult } from "./spawn.ts";
 
 const CLI = resolve(import.meta.dirname, "../../src/index.ts");
@@ -51,7 +52,7 @@ export interface C8Options {
 	cwd?: string;
 }
 
-export const DEFAULT_CLI_TIMEOUT = 60_000;
+export { DEFAULT_CLI_TIMEOUT };
 
 /**
  * Build the env passed to every spawned CLI process.

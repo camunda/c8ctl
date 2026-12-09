@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 import { pollUntil } from "../utils/polling.ts";
 import { startWatchProcess } from "../utils/watch-process.ts";
 
@@ -42,7 +43,7 @@ function dryRunDeploy(
 				C8CTL_DATA_DIR: join(cwd, ".c8ctl-data"),
 				C8CTL_MODELER_DIR: join(cwd, ".c8ctl-modeler"),
 			},
-			timeout: 15000,
+			timeout: DEFAULT_CLI_TIMEOUT,
 		},
 	);
 
@@ -609,7 +610,7 @@ describe(".c8ignore", () => {
 			try {
 				const ready = await pollUntil(
 					async () => watch.getOutput().includes("Watching for changes"),
-					10000,
+					DEFAULT_CLI_TIMEOUT,
 					100,
 				);
 				assert.ok(
@@ -625,7 +626,7 @@ describe(".c8ignore", () => {
 						watch
 							.getOutput()
 							.includes(`Change detected: ${basename(visibleFile)}`),
-					10000,
+					DEFAULT_CLI_TIMEOUT,
 					100,
 				);
 				assert.ok(
