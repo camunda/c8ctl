@@ -612,11 +612,25 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		extra: { plan?: DeployPathPlan[]; ignoreBaseDir?: string },
 		claimed: Map<string, string>,
 	): Promise<void> => {
+		// Serialize with change-triggered deploys of the same key, so two
+		// requests never overlap and older content cannot land last.
+		while (deployingKeys.has(target)) {
+			if (shuttingDown) return;
+			await new Promise<void>((done) => {
+				const timer = setTimeout(() => {
+					retryTimers.delete(timer);
+					done();
+				}, DEBOUNCE_DELAY);
+				retryTimers.add(timer);
+			});
+		}
+		if (shuttingDown) return;
 		let ok = false;
 		let drifted = false;
 		recentlyDeployed.set(target, Date.now());
 		const ac = new AbortController();
 		inflightDeploys.add(ac);
+		deployingKeys.add(target);
 		try {
 			ok = await deployResources([target], {
 				profile: ctx.profile,
@@ -644,6 +658,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			);
 		} finally {
 			inflightDeploys.delete(ac);
+			deployingKeys.delete(target);
 			// Not deployed, or deployed content other than the recorded one
 			// (a save landed in between): the next report must deploy.
 			if (!ok || drifted) ledger.forget(target);
