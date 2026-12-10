@@ -142,6 +142,10 @@ marker also exits 1; stop those processes before starting again.
 **`running (untracked)`** means processes are alive without an active CLI
 marker and the startup outcome is unknown. Use `c8 cluster stop` to recover,
 including when an installation directory was replaced or deleted while running.
+For an untracked cluster, `c8 cluster stop` runs Camunda 8 Run's own stop.
+c8ctl does not signal processes that it cannot prove it started. If any
+survive, the command exits 1 and prints their PIDs with a `kill` (or `taskkill`
+on Windows) command to stop them manually.
 JSON status (`c8 cluster status --json`) includes the same `status` and `recovery`
 guidance.
 

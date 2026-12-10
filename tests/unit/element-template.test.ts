@@ -3793,6 +3793,11 @@ function ootbTemplate(id: string, version: number) {
 function syncEnv(dataDir: string, packageDir: string) {
 	return {
 		...process.env,
+		// `npm run -s test:unit` exports npm_config_loglevel=silent, and the
+		// npm that sync spawns would inherit it and print no errors. Pin npm's
+		// default so the npm output these tests assert on does not depend on
+		// how the suite was started.
+		npm_config_loglevel: "notice",
 		HOME: "/tmp/c8ctl-test-nonexistent-home",
 		C8CTL_DATA_DIR: dataDir,
 		C8CTL_ELEMENT_TEMPLATES_PACKAGE: packageDir,

@@ -1,0 +1,305 @@
+/**
+ * `c8ctl extension add|list|update|remove` — manage runtime extensions —
+ * and the runner of an extension's own commands (`c8ctl <name> <resource>
+ * <verb>`), which the composition root dispatches to when the verb names an
+ * installed extension.
+ *
+ * The work is in the extension services (`src/services/extensions.ts`);
+ * this file resolves CLI input (the spec argument, the profile) and renders.
+ */
+
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import {
+	type C8ctlContext,
+	C8ctlError,
+	c8ctl,
+	getLogger,
+	handleCommandError,
+	type Logger,
+} from "../core/index.ts";
+import {
+	type CommandContext,
+	type CommandResult,
+	defineCommand,
+	extensionCatalog,
+	loadInstalledExtensions,
+	refreshCompletionsIfStale,
+	renderResult,
+	reservedExtensionNames,
+	showExtensionHelp,
+} from "../framework/index.ts";
+import {
+	addExtension,
+	callExtensionOperation,
+	callExtensionOperationRequest,
+	type ExtensionSpecSource,
+	type ExtensionSummary,
+	type InstalledExtension,
+	listExtensions,
+	removeExtension,
+	type UpdateExtensionResult,
+	updateExtension,
+} from "../services/index.ts";
+import type { ApiCommand } from "../utils/index.ts";
+import { type ApiInputParts, runApiCommand } from "./helpers/api-command.ts";
+
+/** The service context of the CLI: warnings go to the logger. */
+function serviceContext(logger: Logger): C8ctlContext {
+	return {
+		onProgress: (event) => {
+			if (event.type === "warning") logger.warn(event.message);
+			else if (event.type === "notice") logger.info(event.message);
+		},
+	};
+}
+
+/**
+ * Classify `--spec`: an http(s) URL, an existing file (relative to the
+ * working directory), or a root-relative path on the profile's host.
+ */
+export function specSourceOf(spec: string, cwd: string): ExtensionSpecSource {
+	if (/^https?:\/\//i.test(spec)) return { url: spec };
+	const file = resolve(cwd, spec);
+	if (existsSync(file)) return { file };
+	if (spec.startsWith("/") && !spec.startsWith("//")) {
+		return { relative: spec };
+	}
+	throw new C8ctlError(
+		"invalid-input",
+		`--spec ${spec} is neither an http(s) URL, an existing file, nor a root-relative path (/…) on the profile's host.`,
+		{ field: "spec" },
+	);
+}
+
+/** Pick up the changed extension set now: reload it and refresh completions. */
+function extensionsChanged(ctx: CommandContext): void {
+	loadInstalledExtensions(serviceContext(ctx.logger));
+	refreshCompletionsIfStale(ctx.isDryRun);
+}
+
+export const extensionAddCommand = defineCommand(
+	"extension",
+	"add",
+	async (ctx, flags, args) => {
+		const source = specSourceOf(flags.spec, process.cwd());
+		// Credentials go only where the user sends them: an absolute spec
+		// uses --profile; a profile-relative spec needs a profile anyway, so
+		// it falls back to the active one.
+		const profile =
+			ctx.profile ?? ("relative" in source ? c8ctl.activeProfile : undefined);
+		if (ctx.isDryRun) {
+			return {
+				kind: "dryRun",
+				info: {
+					dryRun: true,
+					command: "extension add",
+					name: args.name,
+					spec: source,
+					...(flags["base-url"] && { baseUrl: flags["base-url"] }),
+					...(profile && { profile }),
+				},
+			};
+		}
+		const summary = await addExtension(
+			{
+				name: args.name,
+				spec: source,
+				...(flags["base-url"] !== undefined && {
+					baseUrl: flags["base-url"],
+				}),
+				...(profile !== undefined && { profile }),
+				...(flags.operator && { operator: true }),
+				...(flags.force && { replace: true }),
+				reservedNames: reservedExtensionNames(),
+			},
+			serviceContext(ctx.logger),
+		);
+		extensionsChanged(ctx);
+		return {
+			kind: "success",
+			message: `Extension '${summary.name}' added (${summary.commands} commands). Run 'c8ctl ${summary.name} --help' for the list`,
+		};
+	},
+);
+
+function row(s: ExtensionSummary): Record<string, unknown> {
+	return {
+		Name: s.name,
+		Commands: s.commands,
+		Spec: s.spec,
+		API:
+			s.source === "relative"
+				? `${s.baseUrl || "/"} (profile host)`
+				: s.baseUrl,
+		Profile: s.profile ?? "",
+		Fetched: s.fetchedAt,
+		...(s.status !== undefined && {
+			Status: s.status === "error" ? `error: ${s.checkError}` : s.status,
+		}),
+	};
+}
+
+export const extensionListCommand = defineCommand(
+	"extension",
+	"list",
+	async (ctx, flags) => {
+		if (flags.check && ctx.isDryRun) {
+			// --check downloads every spec: a dry run sends nothing.
+			return {
+				kind: "dryRun",
+				info: { dryRun: true, command: "extension list --check" },
+			};
+		}
+		const summaries = await listExtensions(
+			{
+				...(flags.check && { check: true }),
+				...((ctx.profile ?? c8ctl.activeProfile) && {
+					profile: ctx.profile ?? c8ctl.activeProfile,
+				}),
+			},
+			serviceContext(ctx.logger),
+		);
+		if (ctx.logger.mode === "json") {
+			return { kind: "get", data: summaries };
+		}
+		return {
+			kind: "list",
+			items: summaries.map(row),
+			emptyMessage:
+				"No extensions installed. Add one with 'c8ctl extension add <name> --spec <url|file>'",
+		};
+	},
+);
+
+export const extensionUpdateCommand = defineCommand(
+	"extension",
+	"update",
+	async (ctx, flags, args) => {
+		if (!args.name && !flags.all) {
+			throw new C8ctlError(
+				"invalid-input",
+				"Name an extension to update, or pass --all.",
+				{ field: "name" },
+			);
+		}
+		if (args.name && flags.all) {
+			throw new C8ctlError(
+				"invalid-input",
+				"Pass an extension name or --all, not both.",
+				{ field: "name" },
+			);
+		}
+		const svc = serviceContext(ctx.logger);
+		const names = args.name
+			? [args.name]
+			: (await listExtensions({}, svc)).map((s) => s.name);
+		if (ctx.isDryRun) {
+			return {
+				kind: "dryRun",
+				info: { dryRun: true, command: "extension update", names },
+			};
+		}
+		const profile = ctx.profile ?? c8ctl.activeProfile;
+		const results: UpdateExtensionResult[] = [];
+		for (const name of names) {
+			const result = await updateExtension(
+				{ name, ...(profile && { profile }) },
+				svc,
+			);
+			results.push(result);
+			if (ctx.logger.mode !== "json") {
+				if (result.updated) {
+					ctx.logger.success(
+						`Extension '${name}' updated (${result.commands} commands)`,
+					);
+				} else {
+					ctx.logger.info(`Extension '${name}' is up to date`, {
+						essential: true,
+					});
+				}
+			}
+		}
+		extensionsChanged(ctx);
+		if (ctx.logger.mode === "json") return { kind: "get", data: results };
+		if (names.length === 0) {
+			return { kind: "info", message: "No extensions installed" };
+		}
+		return { kind: "none" };
+	},
+);
+
+export const extensionRemoveCommand = defineCommand(
+	"extension",
+	"remove",
+	async (ctx, _flags, args) => {
+		if (ctx.isDryRun) {
+			return {
+				kind: "dryRun",
+				info: { dryRun: true, command: "extension remove", name: args.name },
+			};
+		}
+		await removeExtension({ name: args.name }, serviceContext(ctx.logger));
+		extensionsChanged(ctx);
+		return { kind: "success", message: `Extension '${args.name}' removed` };
+	},
+);
+
+/**
+ * Run `c8ctl <extension> <resource> <verb> …`. `words` are the tokens after
+ * the extension name; `flags` the parsed flags (`--body`, query flags,
+ * globals).
+ *
+ * The profile whose auth requests carry: for a profile-relative extension
+ * `--profile`, else the active profile, else the one it was added with; for
+ * a URL or file extension `--profile`, else the one it was added with.
+ */
+export async function runExtensionCommand(
+	extension: InstalledExtension,
+	ctx: CommandContext,
+	words: readonly string[],
+	flags: Readonly<Record<string, unknown>>,
+): Promise<void> {
+	const name = extension.manifest.name;
+	if (flags.help === true) {
+		showExtensionHelp(ctx.logger, extension, { words });
+		return;
+	}
+	// A relative extension follows the selected cluster (its host is the
+	// API); a URL or file extension keeps the profile it was added with.
+	const profile =
+		extension.manifest.source === "relative"
+			? (ctx.profile ?? c8ctl.activeProfile ?? extension.manifest.profile)
+			: (ctx.profile ?? extension.manifest.profile);
+	const svc = serviceContext(ctx.logger);
+	const call = (command: ApiCommand, parts: ApiInputParts) => ({
+		extension,
+		operation: command.operationId,
+		method: command.method,
+		path: command.path,
+		input: parts.params,
+		query: parts.query,
+		...(parts.body !== undefined && { body: parts.body }),
+		...(profile !== undefined && { profile }),
+	});
+	try {
+		const result: CommandResult | undefined = await runApiCommand(
+			name,
+			{
+				catalog: extensionCatalog(extension),
+				showHelp: (logger, options) =>
+					showExtensionHelp(logger, extension, options),
+				preview: (_ctx, command, _input, parts) =>
+					callExtensionOperationRequest(call(command, parts), svc),
+				send: (_ctx, command, _input, parts) =>
+					callExtensionOperation(call(command, parts), svc),
+			},
+			ctx,
+			words,
+			flags,
+		);
+		if (result) renderResult(result, ctx);
+	} catch (error) {
+		handleCommandError(ctx.logger ?? getLogger(), `Failed to ${name}`, error);
+	}
+}

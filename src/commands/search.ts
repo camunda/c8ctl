@@ -144,6 +144,7 @@ export const searchProcessDefinitionsCommand = defineCommand(
 			key: flags.key,
 			iid: flags.iid,
 			iname: flags.iname,
+			limit: ctx.limit,
 		};
 
 		const dr = ctx.dryRun({
@@ -245,6 +246,7 @@ export const searchProcessInstancesCommand = defineCommand(
 			iid: flags.iid,
 			between: ctx.between,
 			dateField: ctx.dateField,
+			limit: ctx.limit,
 		};
 
 		const dr = ctx.dryRun({
@@ -332,6 +334,7 @@ export const searchUserTasksCommand = defineCommand(
 			iassignee: flags.iassignee,
 			between: ctx.between,
 			dateField: ctx.dateField,
+			limit: ctx.limit,
 		};
 
 		const dr = ctx.dryRun({
@@ -435,6 +438,7 @@ export const searchIncidentsCommand = defineCommand(
 			ierrorMessage: flags.ierrorMessage,
 			iid: flags.iid,
 			between: ctx.between,
+			limit: ctx.limit,
 		};
 
 		const dr = ctx.dryRun({
@@ -521,6 +525,7 @@ export const searchJobsCommand = defineCommand(
 			itype: flags.itype,
 			between: ctx.between,
 			dateField: ctx.dateField,
+			limit: ctx.limit,
 		};
 
 		const dr = ctx.dryRun({

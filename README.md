@@ -1,8 +1,8 @@
-# Cocktail (c8ctl) — the Camunda 8 CLI
+# Cocktail (c8ctl) — the official Camunda 8 CLI
 
 **Zero to a running Camunda 8 process in one command: `c8ctl setup`.**
 
-c8ctl (_pronounced: "cocktail"_) is a minimal-dependency CLI for everything Camunda 8 — spin up a local cluster with no Docker, deploy and operate processes, manage identity, and plug Camunda straight into your AI coding agent. Built on [`@camunda8/orchestration-cluster-api`](https://www.npmjs.com/package/@camunda8/orchestration-cluster-api).
+c8ctl (_pronounced: "cocktail"_) is the official command-line interface for Camunda 8, built and maintained by Camunda. Start here when you work with Camunda 8 from a terminal, a script, or an AI coding agent: run a local cluster without Docker, deploy and operate processes on any Camunda 8 cluster, manage identity, and call any Orchestration Cluster API or Camunda Hub API operation. Built on [`@camunda8/orchestration-cluster-api`](https://www.npmjs.com/package/@camunda8/orchestration-cluster-api).
 
 ## Features
 
@@ -39,18 +39,9 @@ c8ctl (_pronounced: "cocktail"_) is a minimal-dependency CLI for everything Camu
 ### Extensible
 
 - **Plugin System**: Extend c8ctl with custom commands via npm packages — cluster, setup, modeler, bpmn, feel, element-template, mcp, and skills are themselves default plugins built on it
+- **OpenAPI Extensions**: Point c8ctl at any OpenAPI spec (`c8ctl extension add billing --spec <url|file>`) and get `c8ctl billing <resource> <verb>` commands, with help, completion and `--dry-run` — see [docs/extensions.md](docs/extensions.md)
 - **Shell Completion**: Auto-install completions for bash, zsh, and fish with automatic refresh on upgrade
 - **Debug Mode**: Enable detailed logging to stderr with `DEBUG=1` or `C8CTL_DEBUG=true`
-
-## Beware the 🤖
-
-_Full transparency_:  
-this cli is also a pilot-coding experiment, practicing [Agentic Engineering](https://addyosmani.com/blog/agentic-engineering/).  
-Guided by humans, the codebase is (mostly) built by your friendly neighborhood LLM, fully dogfooding the Human-in-the-Loop pattern.
-
-Repository automation is documented in the
-[agentic workflows operator guide](.github/AGENTIC-WORKFLOWS.md). Issue implementation,
-dual-engine review, and guarded auto-merge are inactive until explicitly enabled.
 
 ## Installation
 
@@ -77,6 +68,7 @@ The full documentation is maintained in this repository under [`docs/`](docs/) a
 - [Identity management](docs/identity-management.md) — users, roles, groups, tenants, authorizations, and mapping rules.
 - [Development workflows](docs/development-workflows.md) — deploy, run, watch, profiles, sessions, and the MCP proxy.
 - [Plugins](docs/plugins.md) — scaffold, install, and manage custom commands.
+- [Extensions](docs/extensions.md) — turn any OpenAPI spec into a command namespace at runtime.
 - [Generated API commands](docs/cluster-api-and-hub.md) — call any Orchestration Cluster API or Camunda Hub API operation with `cluster-api` and `hub`.
 - [Command reference](docs/command-reference.md) — every command, flag, resource, and alias.
 
@@ -185,6 +177,7 @@ c8ctl <verb> <resource> [arguments] [flags]
 - `use` - Set active profile or tenant
 - `output` - Show or set output format
 - `completion` - Generate shell completion script
+- `extension` - Add, list, update or remove runtime OpenAPI extensions
 - `cluster-api` - Call any Orchestration Cluster API operation (generated from the SDK)
 - `hub` - Call any Camunda Hub Public API operation (generated from the SDK)
 - `mcp-proxy` - Start a STDIO to remote HTTP MCP proxy server
@@ -232,6 +225,7 @@ Files:
 - `profiles.json`: Saved cluster configurations
 - `session.json`: Active profile, tenant, and output mode
 - `plugins.json`: Plugin registry tracking installed plugins
+- `extensions/`: Cached specs and commands of runtime OpenAPI extensions
 
 ### Camunda Modeler Configuration
 
@@ -271,3 +265,11 @@ MIT - see [LICENSE](LICENSE)
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, testing, project structure, and how to add new commands. See [AGENTS.md](AGENTS.md) for commit conventions and coding standards.
+
+### How c8ctl is built
+
+c8ctl is built with [agentic engineering](https://addyosmani.com/blog/agentic-engineering/): Camunda engineers guide the work and decide what ships, and AI coding agents write most of the code. Every change reaches `main` through a pull request that must pass CI: linting, type checks, architectural boundary tests, unit tests on Linux, macOS, and Windows, and integration tests against several Camunda 8 versions.
+
+Repository automation is documented in the
+[agentic workflows operator guide](.github/AGENTIC-WORKFLOWS.md). Issue implementation,
+dual-engine review, and guarded auto-merge are inactive until explicitly enabled.

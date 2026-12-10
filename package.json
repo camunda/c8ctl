@@ -1,7 +1,7 @@
 {
   "name": "@camunda8/cli",
   "version": "0.0.0-semantically-released",
-  "description": "Camunda 8 CLI - minimal-dependency CLI for Camunda 8 operations",
+  "description": "The official Camunda 8 CLI: run a local cluster, deploy and operate processes, and connect Camunda to your AI coding agent",
   "type": "module",
   "engines": {
     "node": "^22.20.0 || >=24.5.0"
@@ -34,11 +34,12 @@
     "build:vendor:element-template": "esbuild default-plugins/element-template/vendor-src/bundle-entry.js --bundle --format=cjs --platform=node --outfile=dist/vendor/bpmn-element-templates.cjs",
     "build:vendor:bpmnlint": "node scripts/build-bpmnlint-vendor.mjs",
     "build:plugins": "node scripts/build-plugins.mjs",
-    "build:dist": "npm run clean && tsc && npm run build:plugins && npm run build:vendor && npm run copy-plugins && npm run copy-templates",
+    "build:dist": "npm run clean && tsc && npm run copy-plugins && npm run build:plugins && npm run build:vendor && npm run copy-templates",
     "build": "npm run lint && npm run sync:readme && npm run sync:docs && npm run build:dist",
     "lint": "biome check src/ tests/ scripts/ default-plugins/",
     "lint:src": "biome check src/ scripts/",
     "typecheck": "tsc --noEmit -p tsconfig.check.json",
+    "check:architecture": "node --experimental-strip-types --import ./tests/utils/isolate-user-data-dir.ts --test tests/unit/layering-import-boundary.test.ts tests/unit/sdk-boundary.test.ts tests/unit/services-boundary.test.ts tests/unit/no-runtime-global-reads-in-handlers.test.ts",
     "check:layering": "node --experimental-strip-types --import ./tests/utils/isolate-user-data-dir.ts --test tests/unit/layering-import-boundary.test.ts",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "copy-plugins": "node -e \"const fs=require('fs');const src='default-plugins';const dest='dist/default-plugins';if(fs.existsSync(src)){fs.cpSync(src,dest,{recursive:true,filter:(s)=>!s.endsWith('.ts')})}\"",
@@ -82,10 +83,12 @@
   ],
   "dependencies": {
     "@camunda8/hub-api": "0.2.0",
-    "@camunda8/orchestration-cluster-api": "11.0.0-alpha.26",
+    "@camunda8/orchestration-cluster-api": "11.0.0-alpha.34",
     "@modelcontextprotocol/sdk": "^1.29.0",
+    "camunda-schema-bundler": "^2.6.1",
     "jsonc-parser": "^3.3.1",
-    "semver": "^7.6.3"
+    "semver": "^7.6.3",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.4.11",

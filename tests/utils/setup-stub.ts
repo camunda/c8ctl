@@ -118,7 +118,7 @@ import { PassThrough } from "node:stream";
 import {
 	type SetupProgressEvent,
 	serializeSetupProgressEvent,
-} from "../../default-plugins/shared/setup-progress.js";
+} from "../../default-plugins/shared/setup-progress.ts";
 
 // ── Desktop Modeler looks installed ────────────────────────────────
 // macOS and Windows look the app up at fixed paths. The Linux lookup
@@ -333,6 +333,7 @@ const CLUSTER_CHILD_OUTPUT = {
 
 function clusterDownloadProgress(): string {
 	const label = "Camunda 8.10 for darwin";
+	const MiB = 1024 ** 2;
 	const events: SetupProgressEvent[] = [
 		{
 			version: 1,
@@ -347,9 +348,9 @@ function clusterDownloadProgress(): string {
 			type: "download",
 			phase: "progress",
 			label,
-			received: 43_000_000,
-			total: 100_000_000,
-			speedBytesPerSecond: 10_000_000,
+			received: 43 * MiB,
+			total: 100 * MiB,
+			speedBytesPerSecond: 10 * MiB,
 			etaSeconds: 6,
 		},
 		{
@@ -357,8 +358,8 @@ function clusterDownloadProgress(): string {
 			type: "download",
 			phase: "end",
 			label,
-			received: 100_000_000,
-			total: 100_000_000,
+			received: 100 * MiB,
+			total: 100 * MiB,
 			success: true,
 		},
 	];

@@ -1,0 +1,66 @@
+openapi: 3.0.3
+info:
+  title: Billing
+  version: "1"
+servers:
+  - url: http://127.0.0.1:{port}/api
+    variables:
+      port:
+        default: "47123"
+paths:
+  /invoices:
+    get:
+      operationId: searchInvoices
+      summary: List invoices
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ok
+    post:
+      operationId: createInvoice
+      summary: Create an invoice
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewInvoice"
+      responses:
+        "200":
+          description: ok
+  /invoices/{invoiceId}:
+    parameters:
+      - $ref: "#/components/parameters/InvoiceId"
+    get:
+      operationId: getInvoice
+      summary: Get an invoice
+      responses:
+        "200":
+          description: ok
+    delete:
+      operationId: deleteInvoice
+      summary: Delete an invoice
+      x-cli:
+        audience: operator
+      responses:
+        "204":
+          description: deleted
+components:
+  parameters:
+    InvoiceId:
+      name: invoiceId
+      in: path
+      required: true
+      schema:
+        type: string
+  schemas:
+    NewInvoice:
+      type: object
+      properties:
+        amount:
+          type: number
+        customer:
+          type: string

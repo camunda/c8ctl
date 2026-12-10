@@ -4,6 +4,7 @@
 
 import {
 	type BigIntStats,
+	type Dirent,
 	existsSync,
 	type FSWatcher,
 	lstatSync,
@@ -12,25 +13,42 @@ import {
 	statSync,
 	watch,
 } from "node:fs";
-import { basename, dirname, extname, join, resolve, sep } from "node:path";
+import {
+	basename,
+	dirname,
+	extname,
+	join,
+	relative,
+	resolve,
+	sep,
+} from "node:path";
 import { normalizeToError, SilentError } from "../core/index.ts";
 import { defineCommand } from "../framework/index.ts";
 import {
 	ALL_DEPLOYABLE_EXTENSIONS,
 	CAMUNDA_PROJECT_FILE,
 	type CamundaProject,
+	contentHash,
+	contentHashAsync,
 	DEPLOY_COOLDOWN,
 	DEPLOY_RESOURCES_FIELD,
 	DEPLOYABLE_EXTENSIONS,
+	DeployLedger,
 	type DeployPathPlan,
 	DeployResourcesError,
 	deployResourcesStateOf,
+	hasProjectMarker,
+	type Ignore,
 	isIgnored,
+	loadDeployAlwaysRules,
 	loadIgnoreRules,
+	mapBounded,
 	readDeployResourcesState,
 	readProjectDescriptor,
 	resolveDeployResources,
 	resolveIgnoreBaseDir,
+	startStartupReconcile,
+	submittedDiffers,
 } from "../utils/index.ts";
 import {
 	checkServerSupportsExtensions,
@@ -224,8 +242,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		try {
 			const state = deployResourcesStateOf(startupDescriptor, projectRoot);
 			if (state.kind === "patterns") {
-				selected = await resolveDeployResources(projectRoot, state.patterns);
+				// Keep the patterns even if they select nothing yet (--force),
+				// so startup discovery can still find the first matching file.
 				resolvedPatterns = state.patterns;
+				selected = await resolveDeployResources(projectRoot, state.patterns);
 			}
 			const root = projectRoot;
 			selectedIdentities = new Set(
@@ -279,6 +299,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// AbortControllers for in-flight deploys, so SIGINT can cancel them
 	// promptly instead of waiting for the HTTP round-trip to finish.
 	const inflightDeploys = new Set<AbortController>();
+	// Debounce keys with a deployment in flight. A change reported meanwhile
+	// waits for it to finish, so deployments of one key never overlap (an
+	// older request must not land after a newer one).
+	const deployingKeys = new Set<string>();
 	// Set on SIGINT to short-circuit any debounce callback that fires
 	// between signal receipt and the synchronous shutdown work below.
 	let shuttingDown = false;
@@ -293,6 +317,24 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// newest content always lands last.
 	let descriptorQueue: Promise<void> = Promise.resolve();
 	let descriptorBusy = false;
+	// Descriptor mode: content hashes (by real path) of the selected files
+	// as of the last deploy, or of startup. A report of content already
+	// deployed (or present at startup) is a duplicate.
+	const deployedFingerprints = new Map<string, string>();
+	// Descriptor mode: stat+content stamps of the files a FAILED deploy
+	// attempted. A later report of the very same write (a delayed native
+	// event or poll hit) is dropped; saving again (new stat) retries.
+	const failedStamps = new Map<string, string>();
+	// Descriptor mode: files the startup poll found matching the current
+	// patterns that are not (yet) in `selected`, so a newly created
+	// matching file is discovered even when its native event is missed.
+	let discoveredSelection: string[] = [];
+	let discovering = false;
+	// Set once a failed discovery was routed to the change path, so a
+	// persisting failure is reported once, not on every poll tick.
+	let discoveryFailureReported = false;
+	// Aborts the in-progress discovery walk on shutdown.
+	let discoveryAbort: AbortController | undefined;
 
 	/**
 	 * Descriptor mode: re-resolve the selection after a burst of changes
@@ -359,8 +401,26 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				(file) => file === identity || file.startsWith(`${identity}${sep}`),
 			);
 		};
+		// A report of content already deployed (e.g. a delayed native event
+		// after a poll-triggered deploy, or the reverse) is not a change.
+		const alreadyDeployed = (rel: string) => {
+			// Keyed by real path: a native event may name the real file
+			// while the selection reaches it through a symlink alias.
+			// The fingerprint is taken of the real path too, so a file symlink
+			// (whose own lstat differs from its target's) compares equal.
+			const identity = identityOf(root, rel);
+			const deployed = deployedFingerprints.get(identity);
+			if (deployed !== undefined && deployed === contentHash(identity)) {
+				return true;
+			}
+			const failed = failedStamps.get(identity);
+			return (
+				failed !== undefined && failed === watchedFileFingerprint(identity)
+			);
+		};
 		const selectedFileChanged = changed.some(
-			(rel) => rel !== CAMUNDA_PROJECT_FILE && touches(rel),
+			(rel) =>
+				rel !== CAMUNDA_PROJECT_FILE && touches(rel) && !alreadyDeployed(rel),
 		);
 		if (!setChanged && !selectedFileChanged) {
 			if (changed.includes(CAMUNDA_PROJECT_FILE)) {
@@ -371,23 +431,68 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			return;
 		}
 
+		// Name the files that entered or left the selection too: the report
+		// that triggered this resolution may predate them (e.g. a discovery
+		// retry that resolves after a new file appeared).
+		const reported = [
+			...new Set([
+				...changed,
+				...next.filter((rel) => !previous.has(rel)),
+				...[...previous].filter((rel) => !current.has(rel)),
+			]),
+		];
 		logger.info(
-			`\n🔄 Change detected: ${changed.join(", ")} — deploying ${next.length} selected resource(s)`,
+			`\n🔄 Change detected: ${reported.join(", ")} — deploying ${next.length} selected resource(s)`,
 		);
 		recentlyDeployed.set(root, Date.now());
+		// Record what this deploy reads, so a later startup-poll report of
+		// the same edit (already deployed via a native event) is dropped.
+		// Fingerprints come from the exact buffers the deploy submits (not a
+		// separate read), so a save landing between a read here and the
+		// deploy's own read can never be recorded as deployed.
+		deployedFingerprints.clear();
+		// Stamped before the deploy reads, so a save landing during the
+		// attempt never matches and is retried.
+		const attemptStamps = new Map(
+			[...currentIdentities].map((identity) => [
+				identity,
+				watchedFileFingerprint(identity),
+			]),
+		);
+		const recordFailure = () => {
+			failedStamps.clear();
+			for (const [identity, stamp] of attemptStamps) {
+				failedStamps.set(identity, stamp);
+			}
+		};
+		failedStamps.clear();
 		const ac = new AbortController();
 		inflightDeploys.add(ac);
 		try {
-			await deployResources([root], {
+			const ok = await deployResources([root], {
 				profile: ctx.profile,
 				continueOnError: flags.force,
 				continueOnUserError: true,
 				signal: ac.signal,
 				verbose: ctx.verbose,
 				plan: [{ kind: "descriptor", path: root, patterns: resolvedPatterns }],
+				onSubmitted: (hashes) => {
+					deployedFingerprints.clear();
+					for (const [path, hash] of hashes) {
+						deployedFingerprints.set(realIdentity(path), hash);
+					}
+				},
 			});
+			// A failure rendered and continued (--force, INVALID_ARGUMENT)
+			// deployed nothing: the same content must deploy on the next report.
+			if (!ok) {
+				deployedFingerprints.clear();
+				recordFailure();
+			}
 		} catch (error) {
+			deployedFingerprints.clear();
 			if (ac.signal.aborted) return;
+			recordFailure();
 			// A selected file that cannot be read is a selection error, not a
 			// deployment error: nothing was sent, and it stops watching unless
 			// --force is set (same as invalid configuration).
@@ -504,13 +609,35 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	/** Deploy one batch on behalf of a recovered watch. */
 	const deployForRecovery = async (
 		target: string,
+		key: string,
 		extra: { plan?: DeployPathPlan[]; ignoreBaseDir?: string },
+		claimed: Map<string, string>,
 	): Promise<void> => {
-		recentlyDeployed.set(target, Date.now());
+		// `key` is the debounce/ledger key change deploys use (the project
+		// root, or the file's real path), so aliases of one file share it.
+		// Serialize with change-triggered deploys of the same key, so two
+		// requests never overlap and older content cannot land last.
+		while (deployingKeys.has(key)) {
+			if (shuttingDown) return;
+			await new Promise<void>((done) => {
+				const timer = setTimeout(() => {
+					retryTimers.delete(timer);
+					done();
+				}, DEBOUNCE_DELAY);
+				retryTimers.add(timer);
+			});
+		}
+		if (shuttingDown) return;
+		if (target === projectRoot && restartIfDeployResourcesAdded()) return;
+		let ok = false;
+		let drifted = false;
+		let lastSubmitted: Map<string, string> | undefined;
+		recentlyDeployed.set(key, Date.now());
 		const ac = new AbortController();
 		inflightDeploys.add(ac);
+		deployingKeys.add(key);
 		try {
-			await deployResources([target], {
+			ok = await deployResources([target], {
 				profile: ctx.profile,
 				continueOnError: flags.force,
 				continueOnUserError: true,
@@ -519,6 +646,15 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				loadDeployAlways: serverSupportsExtensions,
 				extensionList: effectiveExtensions,
 				...extra,
+				onSubmitted: (submitted) => {
+					lastSubmitted = submitted;
+					drifted = submittedDiffers(
+						claimed,
+						submitted,
+						realIdentity,
+						isProjectMetadata,
+					);
+				},
 			});
 		} catch (error) {
 			if (ac.signal.aborted) return;
@@ -528,6 +664,23 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			);
 		} finally {
 			inflightDeploys.delete(ac);
+			deployingKeys.delete(key);
+			// Not deployed: the next report must deploy. Deployed content
+			// other than the claim (a save landed in between) is recorded as
+			// submitted, so the recheck below skips it if still on disk.
+			if (!ok) ledger.forget(key);
+			else if (drifted && lastSubmitted)
+				ledger.recordSubmitted(key, claimed, lastSubmitted, realIdentity);
+			// An edit reported while the deploy was pending (e.g. restoring
+			// the claimed content) was dropped as a duplicate of the claim,
+			// so re-check what is on disk now against what was submitted.
+			if (ok && drifted && !shuttingDown) {
+				const timer = setTimeout(() => {
+					retryTimers.delete(timer);
+					void reconcileAfterRecovery(target);
+				}, DEBOUNCE_DELAY);
+				retryTimers.add(timer);
+			}
 		}
 	};
 
@@ -543,27 +696,103 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		logger.info(
 			`\n🔄 Redeploying ${target} to catch changes missed while not watching`,
 		);
-		if (projectMode) {
-			await deployForRecovery(target, {});
+		// Listing files can fail (e.g. .c8ignore became unreadable or a
+		// directory): report it like a failed deploy instead of letting the
+		// rejection end the watch.
+		let files: string[];
+		try {
+			files = projectMode ? projectFiles(target) : watchedFilesUnder(target);
+		} catch (error) {
+			logger.error(
+				`Failed to list files under ${target}`,
+				normalizeToError(error, "Listing files failed"),
+			);
 			return;
 		}
-		for (const file of watchedFilesUnder(target)) {
+		if (projectMode) {
+			const claimed = ledger.record(target, files);
+			await deployForRecovery(target, target, {}, claimed);
+			return;
+		}
+		for (const file of files) {
 			if (shuttingDown) return;
-			await deployForRecovery(file, {
-				plan: [{ kind: "file", path: file, inDescriptorProject: false }],
-				ignoreBaseDir,
-			});
+			const identity = realIdentity(file);
+			const claimed = ledger.record(identity, [identity]);
+			await deployForRecovery(
+				file,
+				identity,
+				{
+					plan: [{ kind: "file", path: file, inDescriptorProject: false }],
+					ignoreBaseDir,
+				},
+				claimed,
+			);
 		}
 	};
 
+	/**
+	 * Every entry under `dir`, without descending into directories that
+	 * match a .c8ignore rule (e.g. node_modules/), so the walk stays cheap.
+	 */
+	const listTreePruned = (dir: string, rules: Ignore | null): string[] => {
+		const out: string[] = [];
+		// Directory links are followed, as deployment follows them. Each
+		// entry carries the real paths of its own ancestors, so only a link
+		// back into its own chain (a cycle) is skipped: two aliases of one
+		// directory are both walked, keeping path-based ignore rules exact.
+		const stack: { path: string; ancestors: ReadonlySet<string> }[] = [
+			{ path: dir, ancestors: new Set() },
+		];
+		for (let entry = stack.pop(); entry !== undefined; entry = stack.pop()) {
+			const current = entry.path;
+			let dirents: Dirent[];
+			let chain: Set<string>;
+			try {
+				const real = realpathSync(current);
+				if (entry.ancestors.has(real)) continue;
+				chain = new Set(entry.ancestors);
+				chain.add(real);
+				dirents = readdirSync(current, { withFileTypes: true });
+			} catch (error) {
+				if (current === dir) throw error;
+				continue;
+			}
+			for (const dirent of dirents) {
+				const full = join(current, dirent.name);
+				let isDir = dirent.isDirectory();
+				if (dirent.isSymbolicLink()) {
+					try {
+						isDir = statSync(full).isDirectory();
+					} catch {
+						isDir = false;
+					}
+				}
+				if (isDir) {
+					if (rules && isIgnored(rules, `${full}/`, ignoreBaseDir)) continue;
+					stack.push({ path: full, ancestors: chain });
+				} else {
+					out.push(full);
+				}
+			}
+		}
+		return out;
+	};
+
+	/**
+	 * The .c8ignore rules as deployment will apply them now: deployment
+	 * reloads them on every attempt, so the files a deploy is claimed to
+	 * send must be listed with the current rules, not the startup ones.
+	 */
+	const currentIgnoreRules = (): Ignore | null =>
+		descriptorMode ? null : loadIgnoreRules(ignoreBaseDir);
+
 	/** The files a change event under `target` would deploy, sorted. */
 	const watchedFilesUnder = (target: string): string[] => {
+		const rules = currentIgnoreRules();
 		let entries: string[];
 		try {
 			entries = statSync(target).isDirectory()
-				? readdirSync(target, { recursive: true, encoding: "utf8" }).map(
-						(rel) => resolve(target, rel),
-					)
+				? listTreePruned(target, rules)
 				: [target];
 		} catch (error) {
 			logger.error(
@@ -576,7 +805,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			.filter((file) => {
 				if (!effectiveExtensions.includes(extname(file))) return false;
 				if (basename(file) === CAMUNDA_PROJECT_FILE) return false;
-				if (ig && isIgnored(ig, file, ignoreBaseDir)) return false;
+				if (rules && isIgnored(rules, file, ignoreBaseDir)) return false;
 				try {
 					return statSync(file).isFile();
 				} catch {
@@ -586,116 +815,430 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			.sort();
 	};
 
+	// Startup snapshot (extension and project mode). fs.watch() returning
+	// does not mean events are flowing: on macOS FSEvents starts its stream
+	// asynchronously, so a change made just after the banner could produce
+	// no event at all. A synchronous stat snapshot of every watched file is
+	// therefore taken BEFORE arming the watch, and a short-lived stat poll
+	// compares against it after the banner. Any difference is fed into the
+	// same listener as an fs event, so the debounce and cooldown collapse a
+	// poll hit and an fs event for the same change into one deploy, and the
+	// .c8ignore / extension filters apply unchanged. In descriptor mode the
+	// snapshot covers the descriptor-selected files (no extension or
+	// .c8ignore filter); camunda.json itself has its own descriptor poll.
+	const startupSnapshots = new Map<string, Map<string, string>>();
+	for (const path of resolvedPaths) {
+		startupSnapshots.set(path, snapshotWatchedFiles(path));
+	}
+
+	// Startup content baseline, also taken BEFORE arming the watch: what is
+	// on disk now counts as already deployed, so a delayed native event (or
+	// poll hit) for a file whose content has not changed since startup
+	// deploys nothing, while a change made before the watch was armed is
+	// still seen by the rescan right after arming (see below).
+	const ledger = new DeployLedger();
+	/** Stat+content stamps of the files of a failed attempt, per key. */
+	const failedLedgerStamps = new Map<string, string>();
+	const stampOf = (files: readonly string[]): string =>
+		[...new Set(files)]
+			.sort()
+			.map((file) => `${file}\0${watchedFileFingerprint(file)}`)
+			.join("\n");
+	/** Aborted on shutdown: stops in-progress startup snapshots. */
+	const snapshotAbort = new AbortController();
+	/**
+	 * Files outside the extension list that a project deploy still sends
+	 * because a `.c8ignore` negation (`!pattern`) marks them deploy-always
+	 * (only on clusters that accept extra resources).
+	 */
+	const deployAlwaysFilesUnder = (root: string): string[] => {
+		if (!serverSupportsExtensions) return [];
+		const always = loadDeployAlwaysRules(ignoreBaseDir);
+		if (!always) return [];
+		const rules = currentIgnoreRules();
+		let entries: string[];
+		try {
+			entries = listTreePruned(root, rules);
+		} catch {
+			return [];
+		}
+		return entries.filter((file) => {
+			const name = basename(file);
+			if (name.startsWith(".") || name === CAMUNDA_PROJECT_FILE) return false;
+			if (effectiveExtensions.includes(extname(file))) return false;
+			if (rules && isIgnored(rules, file, ignoreBaseDir)) return false;
+			if (!isIgnored(always, file, ignoreBaseDir)) return false;
+			try {
+				return statSync(file).isFile();
+			} catch {
+				return false;
+			}
+		});
+	};
+	/**
+	 * Default-scan project mode: whether `deployResources` was added to
+	 * camunda.json since startup. The watcher's claim covers the default
+	 * scan while the deploy would submit only the pinned selection, so
+	 * every deploy would read as drift and redeploy endlessly. Like the
+	 * reverse transition, this needs a restart. An unreadable descriptor
+	 * (e.g. mid-save) is left to the deploy to report.
+	 */
+	const startupHadMarker =
+		!descriptorMode && projectRoot
+			? hasProjectMarker(projectRoot, new Map())
+			: false;
+	const restartIfDeployResourcesAdded = (): boolean => {
+		if (descriptorMode || !projectRoot) return false;
+		// The project marker was removed: a deploy would now expand to an
+		// enclosing Camunda project while the ledger covers only this
+		// root, so every deploy would read as drift. Require a restart.
+		// Strict, guarded check: an unreadable or malformed camunda.json
+		// (e.g. mid-save) is not a removed marker — leave it to the
+		// deploy's guarded error path instead of terminating the watch.
+		let markerPresent: boolean;
+		try {
+			markerPresent = hasProjectMarker(projectRoot, new Map(), {
+				strict: true,
+			});
+		} catch {
+			markerPresent = true;
+		}
+		if (startupHadMarker && !markerPresent) {
+			const message =
+				"The Camunda project marker was removed from the watched project. " +
+				"Restart `c8 watch --project` to watch the new project layout.";
+			logger.error("Invalid resource selection", new Error(message));
+			failWatch?.(new SilentError(message));
+			return true;
+		}
+		let added: boolean;
+		try {
+			added = readDeployResourcesState(projectRoot).kind === "patterns";
+		} catch {
+			return false;
+		}
+		if (!added) return false;
+		const message =
+			'"deployResources" was added to camunda.json. ' +
+			"Restart `c8 watch --project` to watch the selected resources.";
+		logger.error("Invalid resource selection", new Error(message));
+		failWatch?.(new SilentError(message));
+		return true;
+	};
+	/** The files a project deploy would send, as ledger input. */
+	// camunda.json is read by a deploy but never submitted as a resource.
+	const isProjectMetadata = (path: string): boolean =>
+		basename(path) === CAMUNDA_PROJECT_FILE;
+	/**
+	 * Whether a project deploy of `root` collects `file`: like deployment,
+	 * hidden files are skipped, and so is anything inside a nested Camunda
+	 * project (a subdirectory with its own project marker). Otherwise a
+	 * listed file the deploy never sends would read as drift on every
+	 * deploy and trigger an endless redeploy.
+	 */
+	const projectCollects = (
+		root: string,
+		file: string,
+		markers: Map<string, boolean>,
+	): boolean => {
+		if (basename(file).startsWith(".")) return false;
+		if (!hasProjectMarker(root, markers)) return true;
+		const parts = relative(root, dirname(file)).split(sep).filter(Boolean);
+		let dir = root;
+		for (const part of parts) {
+			dir = join(dir, part);
+			// Building-block folders (`_bb-`) are collected even when they
+			// carry a project marker, exactly as the deploy does.
+			if (part.includes("_bb-")) continue;
+			if (hasProjectMarker(dir, markers)) return false;
+		}
+		return true;
+	};
+	const projectFiles = (root: string): string[] => {
+		const markers = new Map<string, boolean>();
+		const files = [
+			...watchedFilesUnder(root),
+			...deployAlwaysFilesUnder(root),
+		].filter((file) => projectCollects(root, file, markers));
+		const descriptor = join(root, CAMUNDA_PROJECT_FILE);
+		if (existsSync(descriptor)) files.push(descriptor);
+		return files;
+	};
+	if (descriptorMode && projectRoot) {
+		const root = projectRoot;
+		for (const rel of selected) {
+			const identity = identityOf(root, rel);
+			deployedFingerprints.set(identity, contentHash(identity));
+		}
+	} else if (projectMode && projectRoot) {
+		ledger.record(projectRoot, projectFiles(projectRoot));
+	} else {
+		for (const path of resolvedPaths) {
+			for (const file of watchedFilesUnder(path)) {
+				// Keyed by real path: an alias and its target are one resource.
+				const identity = realIdentity(file);
+				ledger.record(identity, [identity]);
+			}
+		}
+	}
+
+	/** The files a change under `path` would deploy. */
+	function watchedSnapshotFiles(path: string): string[] {
+		if (descriptorMode) {
+			const root = projectRoot ?? path;
+			return [...new Set([...selected, ...discoveredSelection])].map((rel) =>
+				join(root, ...rel.split("/")),
+			);
+		}
+		const files = watchedFilesUnder(path);
+		if (projectMode) {
+			const descriptor = join(path, CAMUNDA_PROJECT_FILE);
+			if (existsSync(descriptor)) files.push(descriptor);
+		}
+		return files;
+	}
+
+	/** Fingerprints of the files a change under `path` would deploy. */
+	function snapshotWatchedFiles(path: string): Map<string, string> {
+		return new Map(
+			watchedSnapshotFiles(path).map((file) => [
+				file,
+				watchedFileFingerprint(file),
+			]),
+		);
+	}
+
+	/**
+	 * Async snapshot for the startup poll: the content of every watched
+	 * file is read and hashed asynchronously, a few files at a time, so
+	 * polling never blocks deploy timers or SIGINT handling.
+	 */
+	async function snapshotWatchedFilesAsync(
+		path: string,
+	): Promise<Map<string, string>> {
+		const files = watchedSnapshotFiles(path);
+		const signal = snapshotAbort.signal;
+		const prints = await mapBounded(
+			files,
+			SNAPSHOT_CONCURRENCY,
+			(file) => watchedFileFingerprintAsync(file, signal),
+			signal,
+		);
+		return new Map(files.map((file, index) => [file, prints[index] ?? ""]));
+	}
+
+	const listeners = new Map<
+		string,
+		(eventType: string, filename: string | null) => void
+	>();
+
 	// Watch each path
 	const watchers = resolvedPaths.map((path) => {
 		const stats = statSync(path);
 		const isDirectory = stats.isDirectory();
 
+		const listener = (_eventType: string, filename: string | null): void => {
+			if (!filename) return;
+
+			const file = filename;
+
+			if (descriptorMode && projectRoot) {
+				pendingChanges.add(filename.split(sep).join("/"));
+				scheduleDescriptorModeChange(projectRoot, DEBOUNCE_DELAY);
+				return;
+			}
+
+			const ext = extname(filename);
+			if (!effectiveExtensions.includes(ext)) {
+				return;
+			}
+
+			// The project descriptor is metadata, never a deployable
+			// resource. In project mode a descriptor change still
+			// triggers a full project redeploy below.
+			if (!projectMode && basename(filename) === CAMUNDA_PROJECT_FILE) {
+				return;
+			}
+
+			const fullPath = isDirectory ? resolve(path, filename) : path;
+
+			// Skip files matching .c8ignore rules
+			if (ig && isIgnored(ig, fullPath, ignoreBaseDir)) {
+				return;
+			}
+
+			// In project mode, key debounce/cooldown by the project root
+			// so that a burst of changes to different files collapses
+			// into a single full-project deploy within the debounce window.
+			// In extension mode, key by the real path so a symlink alias and
+			// its target (e.g. both reported by the startup poll) collapse
+			// into one deploy instead of two concurrent ones.
+			const debounceKey =
+				projectMode && projectRoot ? projectRoot : realIdentity(fullPath);
+
+			// Clear any pending debounce for this key and restart the timer.
+			// This ensures we wait until the file system is quiet before reading.
+			const existing = debounceTimers.get(debounceKey);
+			if (existing) clearTimeout(existing);
+
+			const fire = async (): Promise<void> => {
+				debounceTimers.delete(debounceKey);
+
+				// SIGINT may have fired between the timer being scheduled
+				// and this callback running. Bail before doing any I/O.
+				if (shuttingDown) return;
+
+				// Within the cooldown, postpone rather than drop: a change
+				// made right after a deploy must still be deployed. A
+				// duplicate report is dropped by the content check below.
+				const lastDeploy = recentlyDeployed.get(debounceKey);
+				const remaining = lastDeploy
+					? DEPLOY_COOLDOWN - (Date.now() - lastDeploy)
+					: 0;
+				if (remaining > 0) {
+					debounceTimers.set(debounceKey, setTimeout(fire, remaining));
+					return;
+				}
+				// A deployment of this key is still pending: keep the change
+				// and re-check once it has finished.
+				if (deployingKeys.has(debounceKey)) {
+					debounceTimers.set(debounceKey, setTimeout(fire, DEBOUNCE_DELAY));
+					return;
+				}
+
+				// Check if file still exists (might have been deleted).
+				// In project mode, deletions are meaningful changes — the
+				// project should be redeployed without the removed file.
+				if (!projectMode && !existsSync(fullPath)) {
+					logger.info(`⚠️  File deleted, skipping: ${basename(file)}`);
+					return;
+				}
+				// A directory named like a resource (e.g. `models.bpmn/`) is
+				// not a resource: its deploy would scan its files while the
+				// claim hashes the directory, so it would drift forever.
+				if (!projectMode) {
+					try {
+						if (statSync(fullPath).isDirectory()) return;
+					} catch {
+						return;
+					}
+				}
+
+				// Deduplicate by content: a delayed native event, or a poll
+				// hit, for content already deployed (or present at startup)
+				// deploys nothing.
+				// Listing files can fail (e.g. .c8ignore became unreadable or
+				// a directory): log it and keep watching, as for a failed deploy.
+				if (projectMode && restartIfDeployResourcesAdded()) return;
+				let ledgerFiles: string[];
+				try {
+					ledgerFiles =
+						projectMode && projectRoot
+							? projectFiles(projectRoot)
+							: [realIdentity(fullPath)];
+				} catch (error) {
+					logger.error(
+						`Failed to list files for ${projectMode ? "project" : basename(file)}`,
+						normalizeToError(error, "Listing files failed"),
+					);
+					return;
+				}
+				// The same write as a failed attempt (a delayed duplicate
+				// report) is not retried; saving again (new stat) is.
+				const stamp = stampOf(ledgerFiles);
+				if (failedLedgerStamps.get(debounceKey) === stamp) return;
+				failedLedgerStamps.delete(debounceKey);
+				const claimed = ledger.claim(debounceKey, ledgerFiles);
+				if (!claimed) return;
+
+				logger.info(`\n🔄 Change detected: ${basename(file)}`);
+				recentlyDeployed.set(debounceKey, Date.now());
+
+				// In project mode, deploy the entire project root instead
+				// of the single changed file.
+				const deployPaths =
+					projectMode && projectRoot ? [projectRoot] : [fullPath];
+
+				const ac = new AbortController();
+				inflightDeploys.add(ac);
+				deployingKeys.add(debounceKey);
+				let deployed = false;
+				let drifted = false;
+				let lastSubmitted: Map<string, string> | undefined;
+				try {
+					deployed = await deployResources(deployPaths, {
+						profile: ctx.profile,
+						continueOnError: flags.force,
+						continueOnUserError: true,
+						signal: ac.signal,
+						verbose: ctx.verbose,
+						loadDeployAlways: serverSupportsExtensions,
+						extensionList: effectiveExtensions,
+						onSubmitted: (submitted) => {
+							lastSubmitted = submitted;
+							drifted = submittedDiffers(
+								claimed,
+								submitted,
+								realIdentity,
+								isProjectMetadata,
+							);
+						},
+					});
+				} catch (error) {
+					// `deployResources()` normally returns early when its signal
+					// is aborted, so SIGINT cancellation is not expected to land
+					// here. Keep this as a defensive fallback in case an
+					// aborted deploy ever re-throws — and never log it as a
+					// deploy failure, since the goodbye message is the
+					// user-visible shutdown signal.
+					if (ac.signal.aborted) return;
+					logger.error(
+						`Failed to deploy ${projectMode ? "project" : basename(file)}`,
+						normalizeToError(error, "Deployment request failed"),
+					);
+				} finally {
+					inflightDeploys.delete(ac);
+					deployingKeys.delete(debounceKey);
+					// Not deployed (thrown, or rendered and continued under
+					// --force / INVALID_ARGUMENT): the same content must deploy
+					// on the next report.
+					// Content that differs from the claim (a save landed between
+					// the claim and the deploy's read) is not what was recorded.
+					// Deployed content other than the claim is recorded as
+					// submitted, so the recheck below skips it if still on disk.
+					if (!deployed) ledger.forget(debounceKey);
+					else if (drifted && lastSubmitted)
+						ledger.recordSubmitted(
+							debounceKey,
+							claimed,
+							lastSubmitted,
+							realIdentity,
+						);
+					if (!deployed && !ac.signal.aborted) {
+						failedLedgerStamps.set(debounceKey, stamp);
+					}
+					// An edit reported while the deploy was pending (e.g.
+					// restoring the claimed content) was dropped as a duplicate
+					// of the claim: re-check the files on disk now, unless a
+					// newer report is already scheduled.
+					if (
+						deployed &&
+						drifted &&
+						!shuttingDown &&
+						!debounceTimers.has(debounceKey)
+					) {
+						debounceTimers.set(debounceKey, setTimeout(fire, DEBOUNCE_DELAY));
+					}
+				}
+			};
+			debounceTimers.set(debounceKey, setTimeout(fire, DEBOUNCE_DELAY));
+		};
+		listeners.set(path, listener);
+
 		const watcher = watchWithRetry(
 			path,
 			{ recursive: isDirectory },
-			(_eventType, filename) => {
-				if (!filename) return;
-
-				const file = filename;
-
-				if (descriptorMode && projectRoot) {
-					pendingChanges.add(filename.split(sep).join("/"));
-					scheduleDescriptorModeChange(projectRoot, DEBOUNCE_DELAY);
-					return;
-				}
-
-				const ext = extname(filename);
-				if (!effectiveExtensions.includes(ext)) {
-					return;
-				}
-
-				// The project descriptor is metadata, never a deployable
-				// resource. In project mode a descriptor change still
-				// triggers a full project redeploy below.
-				if (!projectMode && basename(filename) === CAMUNDA_PROJECT_FILE) {
-					return;
-				}
-
-				const fullPath = isDirectory ? resolve(path, filename) : path;
-
-				// Skip files matching .c8ignore rules
-				if (ig && isIgnored(ig, fullPath, ignoreBaseDir)) {
-					return;
-				}
-
-				// In project mode, key debounce/cooldown by the project root
-				// so that a burst of changes to different files collapses
-				// into a single full-project deploy within the debounce window.
-				const debounceKey = projectMode && projectRoot ? projectRoot : fullPath;
-
-				// Clear any pending debounce for this key and restart the timer.
-				// This ensures we wait until the file system is quiet before reading.
-				const existing = debounceTimers.get(debounceKey);
-				if (existing) clearTimeout(existing);
-
-				debounceTimers.set(
-					debounceKey,
-					setTimeout(async () => {
-						debounceTimers.delete(debounceKey);
-
-						// SIGINT may have fired between the timer being scheduled
-						// and this callback running. Bail before doing any I/O.
-						if (shuttingDown) return;
-
-						// Check cooldown to prevent duplicate deploys
-						const lastDeploy = recentlyDeployed.get(debounceKey);
-						const now = Date.now();
-						if (lastDeploy && now - lastDeploy < DEPLOY_COOLDOWN) {
-							return;
-						}
-
-						// Check if file still exists (might have been deleted).
-						// In project mode, deletions are meaningful changes — the
-						// project should be redeployed without the removed file.
-						if (!projectMode && !existsSync(fullPath)) {
-							logger.info(`⚠️  File deleted, skipping: ${basename(file)}`);
-							return;
-						}
-
-						logger.info(`\n🔄 Change detected: ${basename(file)}`);
-						recentlyDeployed.set(debounceKey, Date.now());
-
-						// In project mode, deploy the entire project root instead
-						// of the single changed file.
-						const deployPaths =
-							projectMode && projectRoot ? [projectRoot] : [fullPath];
-
-						const ac = new AbortController();
-						inflightDeploys.add(ac);
-						try {
-							await deployResources(deployPaths, {
-								profile: ctx.profile,
-								continueOnError: flags.force,
-								continueOnUserError: true,
-								signal: ac.signal,
-								verbose: ctx.verbose,
-								loadDeployAlways: serverSupportsExtensions,
-								extensionList: effectiveExtensions,
-							});
-						} catch (error) {
-							// `deployResources()` normally returns early when its signal
-							// is aborted, so SIGINT cancellation is not expected to land
-							// here. Keep this as a defensive fallback in case an
-							// aborted deploy ever re-throws — and never log it as a
-							// deploy failure, since the goodbye message is the
-							// user-visible shutdown signal.
-							if (ac.signal.aborted) return;
-							logger.error(
-								`Failed to deploy ${projectMode ? "project" : basename(file)}`,
-								normalizeToError(error, "Deployment request failed"),
-							);
-						} finally {
-							inflightDeploys.delete(ac);
-						}
-					}, DEBOUNCE_DELAY),
-				);
-			},
+			listener,
 			() => {
 				if (descriptorMode && projectRoot) {
 					// Treat every selected file as changed, so edits made while
@@ -758,6 +1301,87 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		}
 	}
 
+	// Startup reconcile: see the snapshot above. Started right after the
+	// watch is armed, it rescans once immediately (a change made between
+	// the snapshot and arming is reported even if no native event comes),
+	// then polls for STARTUP_RECONCILE_MS while the watch backend may not
+	// be delivering events yet. It only detects changes and routes them
+	// through the normal listener; the debounce and the content ledger
+	// collapse a poll hit and a native event for the same change into one
+	// deploy. The duration is a safety net, not a correctness signal.
+	const startDiscovery = (): void => {
+		if (!descriptorMode || !projectRoot || discovering) return;
+		// Re-match the patterns in the background; the next scan then
+		// includes newly created matching files.
+		const root = projectRoot;
+		discovering = true;
+		const discoveryAc = new AbortController();
+		discoveryAbort = discoveryAc;
+		resolveDeployResources(root, resolvedPatterns, {
+			signal: discoveryAc.signal,
+		})
+			.then((files) => {
+				discoveredSelection = files;
+				discoveryFailureReported = false;
+			})
+			.catch(() => {
+				// Invalid or empty selection (e.g. a new dangling symlink
+				// whose native event was missed): route it once through the
+				// change path, which reports it and stops without --force.
+				if (
+					discoveryAc.signal.aborted ||
+					shuttingDown ||
+					discoveryFailureReported
+				) {
+					return;
+				}
+				discoveryFailureReported = true;
+				scheduleDescriptorModeChange(root, DEBOUNCE_DELAY);
+			})
+			.finally(() => {
+				discovering = false;
+				if (discoveryAbort === discoveryAc) discoveryAbort = undefined;
+			});
+	};
+	const startupReconcilers = [...startupSnapshots].flatMap(
+		([path, baseline], index) => {
+			const listener = listeners.get(path);
+			if (!listener) return [];
+			return [
+				startStartupReconcile({
+					baseline,
+					scan: () => snapshotWatchedFilesAsync(path),
+					fingerprintOf: watchedFileFingerprint,
+					beforeScan: index === 0 ? startDiscovery : undefined,
+					onChange: (file) => {
+						if (shuttingDown) return;
+						if (descriptorMode && projectRoot) {
+							// Only a file already in the selection can be a
+							// duplicate: a new name (e.g. an alias of a selected
+							// file) must still re-resolve the selection.
+							const rel = relative(projectRoot, file).split(sep).join("/");
+							const identity = identityOf(file, "");
+							const deployed = deployedFingerprints.get(identity);
+							if (
+								selected.includes(rel) &&
+								deployed !== undefined &&
+								deployed === contentHash(identity)
+							) {
+								return;
+							}
+						}
+						listener(
+							"change",
+							file === path ? basename(file) : relative(path, file),
+						);
+					},
+					intervalMs: STARTUP_RECONCILE_INTERVAL_MS,
+					durationMs: STARTUP_RECONCILE_MS,
+				}),
+			];
+		},
+	);
+
 	// Block until SIGINT, then close watchers, cancel any pending debounced
 	// deploys, abort any in-flight HTTP deploys, and resolve so the handler
 	// returns naturally. The framework treats this as `{ kind: "never" }`
@@ -779,6 +1403,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			for (const timer of retryTimers) clearTimeout(timer);
 			retryTimers.clear();
 			if (descriptorPoll) clearInterval(descriptorPoll);
+			for (const reconciler of startupReconcilers) reconciler.stop();
+			snapshotAbort.abort();
+			discoveryAbort?.abort();
+			discoveryAbort = undefined;
 			for (const timer of debounceTimers.values()) clearTimeout(timer);
 			debounceTimers.clear();
 			for (const ac of inflightDeploys) ac.abort();
@@ -830,13 +1458,23 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	return { kind: "never" };
 });
 
-/**
- * Stat fingerprint of the descriptor (and of the link itself, so a dangling
- * symlink differs from a missing file). Never reads the content.
- */
 /** How often a watch that failed on a bad entry is retried. */
 const WATCH_RETRY_MS = 500;
 
+/**
+ * How long, after arming the watch, the startup stat poll keeps
+ * reconciling against the pre-arm snapshot, and how often it polls.
+ * Safety-net durations: the poll exists because FSEvents (macOS) may not
+ * deliver events for a change made right after fs.watch() returns.
+ */
+const STARTUP_RECONCILE_MS = 5000;
+const STARTUP_RECONCILE_INTERVAL_MS = 250;
+
+/**
+ * Stat fingerprint of the descriptor (and of the link itself, so a dangling
+ * symlink differs from a missing file). Never reads the content: the
+ * descriptor is read only by the resolution it triggers.
+ */
 function descriptorFingerprint(path: string): string {
 	const part = (stats: BigIntStats | undefined) =>
 		stats
@@ -857,4 +1495,33 @@ function descriptorFingerprint(path: string): string {
 		safe(() => lstatSync(path, { bigint: true, throwIfNoEntry: false })),
 		safe(() => statSync(path, { bigint: true, throwIfNoEntry: false })),
 	].join("|");
+}
+
+/**
+ * Startup-snapshot fingerprint of a watched file: its stat fingerprint plus
+ * a content hash, because stat alone misses a same-size rewrite within one
+ * timestamp tick.
+ */
+function watchedFileFingerprint(path: string): string {
+	return `${descriptorFingerprint(path)}|${contentHash(path)}`;
+}
+
+/** Async `watchedFileFingerprint` (content read off the sync path). */
+async function watchedFileFingerprintAsync(
+	path: string,
+	signal?: AbortSignal,
+): Promise<string> {
+	return `${descriptorFingerprint(path)}|${await contentHashAsync(path, signal)}`;
+}
+
+/** Files read and hashed at once by the startup poll. */
+const SNAPSHOT_CONCURRENCY = 4;
+
+/** Real path of `path` (itself if it cannot be resolved). */
+function realIdentity(path: string): string {
+	try {
+		return realpathSync(path);
+	} catch {
+		return path;
+	}
 }

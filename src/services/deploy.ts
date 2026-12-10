@@ -6,6 +6,7 @@
  * their own (see `C8ctlContext`).
  */
 
+import { createHash } from "node:crypto";
 import { extname } from "node:path";
 import {
 	type CamundaClient,
@@ -319,6 +320,14 @@ export async function deploy(
 		type: "progress",
 		phase: "deploy",
 		total: resources.length,
+		// SHA-256 of the exact buffers sent, so a host (e.g. `watch`) can
+		// tell what was deployed even if a file changes while deploying.
+		data: {
+			submitted: resources.map((r) => ({
+				path: r.path,
+				sha256: createHash("sha256").update(r.content).digest("hex"),
+			})),
+		},
 	});
 	// Checked after the event: a host may abort from the progress callback,
 	// and a request that has not started cannot be cancelled cleanly.

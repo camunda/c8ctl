@@ -1,0 +1,79 @@
+openapi: 3.0.3
+info:
+  title: Orchestration Cluster API
+  version: "0.1"
+servers:
+  - url: "{schema}://{host}:{port}/v2"
+    variables:
+      schema:
+        default: http
+      host:
+        default: localhost
+      port:
+        default: "8080"
+paths:
+  /topology:
+    get:
+      operationId: getTopology
+      summary: Get cluster topology
+      tags: [Cluster]
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+  /widgets/search:
+    post:
+      operationId: searchWidgets
+      summary: Search widgets
+      tags: [Widget]
+      x-added-in-version: "8.10"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WidgetSearchQuery"
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+  /widgets/{widgetKey}:
+    get:
+      operationId: getWidget
+      summary: Get a widget
+      tags: [Widget]
+      x-added-in-version: "8.10"
+      parameters:
+        - name: widgetKey
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: includeHistory
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+components:
+  schemas:
+    WidgetSearchQuery:
+      type: object
+      properties:
+        filter:
+          type: object
+          properties:
+            tenantId:
+              type: string

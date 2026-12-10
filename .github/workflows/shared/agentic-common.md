@@ -33,7 +33,7 @@ jobs:
           path: .agentic-trusted
           persist-credentials: false
           sparse-checkout: scripts/agentic
-      - uses: actions/setup-node@v7.0.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
           package-manager-cache: false
@@ -46,7 +46,7 @@ jobs:
   agent:
     needs: [prepare_worker]
 steps:
-  - uses: actions/setup-node@v7.0.0
+  - uses: actions/setup-node@v7.2.0
     with:
       node-version: "22"
       package-manager-cache: false

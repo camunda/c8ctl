@@ -1,4 +1,4 @@
-// biome-ignore lint/style/noRestrictedImports: mcp-proxy uses an SDK client for its auth headers only, never for operations (allow-listed in tests/unit/commands-sdk-boundary.test.ts).
+// biome-ignore lint/style/noRestrictedImports: mcp-proxy uses an SDK client for its auth headers only, never for operations (allow-listed in tests/unit/sdk-boundary.test.ts).
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {

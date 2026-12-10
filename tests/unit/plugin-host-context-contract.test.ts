@@ -33,6 +33,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { isRecord } from "../../src/core/logger.ts";
 import { GLOBAL_FLAGS } from "../../src/framework/command-registry.ts";
+import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 import { asyncSpawn, type SpawnResult } from "../utils/spawn.ts";
 
 const FIXTURE_DIR = join(
@@ -87,7 +88,7 @@ async function c8Plugin(...args: string[]): Promise<SpawnResult> {
 		["--experimental-strip-types", "src/index.ts", ...args],
 		{
 			env,
-			timeout: 10_000,
+			timeout: DEFAULT_CLI_TIMEOUT,
 		},
 	);
 }

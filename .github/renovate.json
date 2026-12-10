@@ -25,9 +25,23 @@
       "depNameTemplate": "github/gh-aw",
       "datasourceTemplate": "github-releases",
       "versioningTemplate": "semver"
+    },
+    {
+      "description": "The security gate checks camunda/sdk-infra out at its sdk-infra-ref input to load the gate script; keep that ref on the same release as the gate's `uses:` pin.",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": ["sdk-infra-ref:\\s*(?<currentValue>v\\d+\\.\\d+\\.\\d+)"],
+      "depNameTemplate": "camunda/sdk-infra",
+      "datasourceTemplate": "github-tags",
+      "versioningTemplate": "semver"
     }
   ],
   "packageRules": [
+    {
+      "description": "Update every camunda/sdk-infra reference (the reusable-workflow `uses:` pins and the gate's sdk-infra-ref input) in one PR, so they never point at different releases.",
+      "matchPackageNames": ["camunda/sdk-infra"],
+      "groupName": "camunda/sdk-infra"
+    },
     {
       "description": "bpmnlint 12 requires Node >= 24; stay on 11.x while the toolchain pins Node 22. See https://github.com/camunda/c8ctl/issues/752",
       "matchPackageNames": ["bpmnlint"],
@@ -43,6 +57,11 @@
       "matchManagers": ["github-actions"],
       "matchDepNames": ["node"],
       "enabled": false
+    },
+    {
+      "description": "semantic-release 26 depends on prerelease plugins (@semantic-release/npm 14.0.0-beta, commit-analyzer 14.0.0-beta, release-notes-generator 15.0.0-beta). Stay on 25.x until 26 depends only on stable releases; then remove this rule.",
+      "matchPackageNames": ["semantic-release"],
+      "allowedVersions": "<26"
     },
     {
       "description": "@types/node tracks the lowest supported Node (22, engines ^22.20.0 || >=24.5.0), so code that needs a newer Node API fails typecheck instead of failing at runtime on Node 22. Raise together with the minimum supported Node.",
