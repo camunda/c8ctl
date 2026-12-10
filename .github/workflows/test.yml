@@ -5,6 +5,10 @@ on:
 
   pull_request:
     branches: [ main ]
+  # The merge queue runs the full unit-test matrix (all OSes) on the commit
+  # that will land on main. Pull requests run the unit tests on Linux only.
+  merge_group:
+    types: [ checks_requested ]
   workflow_dispatch:
     inputs:
       agentic_task:
@@ -144,7 +148,11 @@ jobs:
       fail-fast: false
       matrix:
         node: [22, 24, 26]
-        os: ${{ fromJSON(inputs.os || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        # Pull requests: Linux only. Merge queue, manual and automation runs:
+        # all three OSes. A caller (release.yml) may pass its own list. Every
+        # push to main is released, so macOS and Windows are tested in the merge
+        # queue before a change reaches main.
+        os: ${{ fromJSON(inputs.os || (github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]')) }}
         shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']
 
     steps:

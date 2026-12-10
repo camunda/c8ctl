@@ -453,7 +453,7 @@ describe("Test workflow immutable automation path", () => {
 			assert.match(job(name), /node: \[22, 24, 26\]/);
 		assert.match(
 			job("unit-test"),
-			/os: \$\{\{ fromJSON\(inputs\.os \|\| '\["ubuntu-latest","macos-latest","windows-latest"\]'\) \}\}/,
+			/os: \$\{\{ fromJSON\(inputs\.os \|\| \(github\.event_name == 'pull_request' && '\["ubuntu-latest"\]' \|\| '\["ubuntu-latest","macos-latest","windows-latest"\]'\)\) \}\}/,
 		);
 		assert.match(job("unit-test"), /shard: \['1\/6'.*'6\/6'\]/);
 		assert.match(job("integration-test"), /shard: \['1\/3', '2\/3', '3\/3'\]/);
