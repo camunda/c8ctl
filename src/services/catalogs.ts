@@ -216,10 +216,8 @@ export function resetApiCatalog(
 	throwIfCancelled(ctx);
 	const file = catalogCacheFile(namespace, dataDirOf(ctx));
 	const removed = existsSync(file);
-	rmSync(catalogCacheDir(namespace, dataDirOf(ctx)), {
-		recursive: true,
-		force: true,
-	});
+	// Only the cache file: a concurrent refresh's temp file stays.
+	rmSync(file, { force: true });
 	return { namespace, removed };
 }
 
@@ -280,7 +278,12 @@ async function fetchInto(
 	input: RefreshApiCatalogInput,
 	workDir: string,
 	ctx: C8ctlContext,
-): Promise<{ specDir: string; source: CatalogSpecSource }> {
+): Promise<{
+	specDir: string;
+	source: CatalogSpecSource;
+	/** A path prefix the spec's paths carry that the REST base already has. */
+	basePath?: string;
+}> {
 	const specDir = join(workDir, "spec");
 	const write = (bytes: Uint8Array) => {
 		mkdirSync(specDir, { recursive: true });
@@ -333,7 +336,14 @@ async function fetchInto(
 			withClientFetch(client, ctx),
 		);
 		write(res.bytes);
-		return { specDir, source: { kind: "cluster", url } };
+		// The cluster's document has origin-relative paths (/v2/…); the
+		// catalogue holds paths relative to the REST base (…/v2).
+		const basePath = new URL(restAddress).pathname.replace(/\/+$/, "");
+		return {
+			specDir,
+			source: { kind: "cluster", url },
+			...(basePath !== "" && { basePath }),
+		};
 	}
 	if (namespace === "hub") {
 		throw invalid(
@@ -461,10 +471,24 @@ export async function refreshApiCatalog(
 	const workDir = mkdtempSync(join(root, ".refresh-"));
 	try {
 		emit(ctx, { type: "progress", phase: "fetch", data: { namespace } });
-		const { specDir, source } = await fetchInto(namespace, input, workDir, ctx);
+		const { specDir, source, basePath } = await fetchInto(
+			namespace,
+			input,
+			workDir,
+			ctx,
+		);
 		throwIfCancelled(ctx);
 		emit(ctx, { type: "progress", phase: "bundle", data: { namespace } });
-		const { specHash, operations } = await bundleOperations(specDir, ctx);
+		const bundled = await bundleOperations(specDir, ctx);
+		const { specHash } = bundled;
+		const operations =
+			basePath === undefined
+				? bundled.operations
+				: bundled.operations.map((o) =>
+						o.path.startsWith(`${basePath}/`)
+							? { ...o, path: o.path.slice(basePath.length) }
+							: o,
+					);
 		throwIfCancelled(ctx);
 		const sdk = sdkInfo(namespace);
 		const manifest: CatalogManifest = {

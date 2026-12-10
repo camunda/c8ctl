@@ -1,5 +1,5 @@
 /**
- * `c8ctl cluster-api refresh` / `c8ctl hub refresh` (#965): a catalogue
+ * `c8ctl cluster-api refresh` / `c8ctl hub refresh`: a catalogue
  * refreshed from a newer spec adds the operations the installed SDK does
  * not know, sends them through the raw transport (with the profile's REST
  * base and the tenant default), keeps SDK operations on the SDK, and
@@ -108,7 +108,7 @@ describe("API catalog refresh", () => {
 							openapi: "3.0.3",
 							info: { title: "Orchestration Cluster API", version: "0.1" },
 							paths: {
-								"/probes/search": {
+								"/v2/probes/search": {
 									post: {
 										operationId: "searchProbesNew",
 										summary: "Search probes",
@@ -447,6 +447,17 @@ describe("API catalog refresh", () => {
 				{ dataDir },
 			);
 			assert.deepStrictEqual(result.addedOperations, ["searchProbesNew"]);
+			// The cluster's /v2/… paths are relative to the REST base (…/v2).
+			const preview = callOperationRequest(
+				{ operation: "searchProbesNew", input: {} },
+				undefined,
+				{ restAddress: `http://127.0.0.1:${port}/v2` },
+				{ dataDir },
+			);
+			assert.strictEqual(
+				preview.url,
+				`http://127.0.0.1:${port}/v2/probes/search`,
+			);
 			assert.deepStrictEqual(result.manifest.source, {
 				kind: "cluster",
 				url: `http://127.0.0.1:${port}/v3/api-docs`,

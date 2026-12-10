@@ -33,7 +33,9 @@ function install(): void {
 	for (const [m, original] of originals) {
 		target[m] = (...args: unknown[]) => {
 			const sink = activeSink.getStore();
-			if (sink) sink(args.map(String).join(" "), m);
+			// The sink runs outside the capture, so a host that logs from it
+			// reaches the real console instead of recursing.
+			if (sink) activeSink.exit(() => sink(args.map(String).join(" "), m));
 			else Reflect.apply(original, console, args);
 		};
 	}

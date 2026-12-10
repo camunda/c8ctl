@@ -1,5 +1,5 @@
 /**
- * `withConsoleCaptured` (#965): overlapping captures each get only their
+ * `withConsoleCaptured`: overlapping captures each get only their
  * own lines and the console is restored after the last one settles.
  */
 import assert from "node:assert";
@@ -42,6 +42,30 @@ test("overlapping captures route by async context and restore the console", asyn
 		assert.deepStrictEqual(b, ["b1"]);
 		assert.deepStrictEqual(outside, ["host while b runs", "host after"]);
 		assert.strictEqual(console.log, host);
+	} finally {
+		console.log = original;
+	}
+});
+
+test("a sink that logs reaches the host console instead of recursing", async () => {
+	const original = console.log;
+	const outside: string[] = [];
+	console.log = (...args: unknown[]) => {
+		outside.push(args.map(String).join(" "));
+	};
+	try {
+		const seen: string[] = [];
+		await withConsoleCaptured(
+			(line) => {
+				seen.push(line);
+				console.log(`host: ${line}`);
+			},
+			async () => {
+				console.log("x");
+			},
+		);
+		assert.deepStrictEqual(seen, ["x"]);
+		assert.deepStrictEqual(outside, ["host: x"]);
 	} finally {
 		console.log = original;
 	}
