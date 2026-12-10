@@ -878,8 +878,23 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	 * reverse transition, this needs a restart. An unreadable descriptor
 	 * (e.g. mid-save) is left to the deploy to report.
 	 */
+	const startupHadMarker =
+		!descriptorMode && projectRoot
+			? hasProjectMarker(projectRoot, new Map())
+			: false;
 	const restartIfDeployResourcesAdded = (): boolean => {
 		if (descriptorMode || !projectRoot) return false;
+		// The project marker was removed: a deploy would now expand to an
+		// enclosing Camunda project while the ledger covers only this
+		// root, so every deploy would read as drift. Require a restart.
+		if (startupHadMarker && !hasProjectMarker(projectRoot, new Map())) {
+			const message =
+				"The Camunda project marker was removed from the watched project. " +
+				"Restart `c8 watch --project` to watch the new project layout.";
+			logger.error("Invalid resource selection", new Error(message));
+			failWatch?.(new SilentError(message));
+			return true;
+		}
 		let added: boolean;
 		try {
 			added = readDeployResourcesState(projectRoot).kind === "patterns";
@@ -1081,6 +1096,16 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				if (!projectMode && !existsSync(fullPath)) {
 					logger.info(`⚠️  File deleted, skipping: ${basename(file)}`);
 					return;
+				}
+				// A directory named like a resource (e.g. `models.bpmn/`) is
+				// not a resource: its deploy would scan its files while the
+				// claim hashes the directory, so it would drift forever.
+				if (!projectMode) {
+					try {
+						if (statSync(fullPath).isDirectory()) return;
+					} catch {
+						return;
+					}
 				}
 
 				// Deduplicate by content: a delayed native event, or a poll

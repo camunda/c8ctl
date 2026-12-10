@@ -455,6 +455,24 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		});
 	}
 
+	test("removing the project marker of a default-scan project reports the restart requirement instead of deploying an enclosing project", async () => {
+		const outer = createProject(join(tempDir, "outer"), {}, {});
+		const root = createProject(
+			join(outer, "inner"),
+			{},
+			{ "a.bpmn": BPMN("a") },
+		);
+		const { w } = await startWatch(root, [], { settled: false });
+		const baseline = mock.deployments.length;
+		rmSync(join(root, "camunda.json"));
+		writeFileSync(join(root, "a.bpmn"), BPMN("a2"));
+		const code = await w.waitForExit(SAFETY_NET_MS);
+		const output = w.getOutput();
+		assert.strictEqual(code, 1, output);
+		assert.match(output, /project marker was removed/);
+		assert.strictEqual(mock.deployments.length, baseline, output);
+	});
+
 	test("an empty-selection edit without --force surfaces the error and stops watching", async () => {
 		const root = makeProject();
 		const { w, baseline } = await startWatch(root);

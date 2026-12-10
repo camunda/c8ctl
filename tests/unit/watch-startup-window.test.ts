@@ -374,6 +374,51 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 		}
 	};
 
+	test("extension mode: a directory named like a resource does not redeploy endlessly", async () => {
+		const dir = join(testDir, "ext-dir");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "main.bpmn"), "<bpmn/>");
+		const cluster = await startMockCluster({ gatewayVersion: "8.8.0" });
+		const watch = startWatchProcess({
+			watchDir: dir,
+			dataDir: join(testDir, ".c8ctl-data"),
+			env: { CAMUNDA_BASE_URL: cluster.baseUrl },
+		});
+		const count = () => cluster.deployments.length;
+		try {
+			const ready = await pollUntil(
+				async () => watch.getOutput().includes("Watching for changes"),
+				15000,
+				10,
+			);
+			assert.ok(
+				ready,
+				`Watcher never reached readiness:\n${watch.getOutput()}`,
+			);
+			const folder = join(dir, "models.bpmn");
+			mkdirSync(folder);
+			writeFileSync(join(folder, "x.bpmn"), "<bpmn-x/>");
+			const reported = await pollUntil(async () => count() >= 1, 15000, 50);
+			assert.ok(reported, `Change was not reported:\n${watch.getOutput()}`);
+			// Let the file's own event(s) settle, then no further deploys.
+			await pollUntil(async () => false, 2000, 100);
+			const settled = count();
+			const repeated = await pollUntil(
+				async () => count() > settled,
+				4000,
+				100,
+			);
+			assert.strictEqual(
+				repeated,
+				false,
+				`A directory kept redeploying:\n${watch.getOutput()}`,
+			);
+		} finally {
+			await watch.cleanup();
+			await cluster.close();
+		}
+	});
+
 	test("project mode: a hidden resource file is not counted as drift (no endless redeploy)", async () => {
 		const dir = join(testDir, "hidden");
 		mkdirSync(dir, { recursive: true });
