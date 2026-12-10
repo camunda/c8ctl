@@ -169,12 +169,23 @@ export function assertNoDotSegmentPathParams(
  * (`…Query`, `…QueryRequest`, `…SearchRequest`) or whose path ends in
  * `/search`. Searches and statistics queries take a `page`; mutations never
  * do, so `callPagedOperation` refuses those before sending anything.
+ *
+ * The spec metadata does not say whether a response is paged, so a query
+ * whose response has `items` but no `page` is listed in
+ * `unpagedQueryOperations` and refused as well.
  */
+const unpagedQueryOperations: ReadonlySet<string> = new Set([
+	// ProcessDefinitionElementStatisticsQuery takes only a filter, and its
+	// result has `items` but no `page`.
+	"getProcessDefinitionStatistics",
+]);
+
 const pagedOperations: ReadonlySet<string> = new Set(
 	specMetadata.operations
 		.filter(
 			(op) =>
 				op.method.toLowerCase() === "post" &&
+				!unpagedQueryOperations.has(op.operationId) &&
 				(/\/search$/.test(op.path) ||
 					/Query/.test(op.requestBodySchemaRef ?? "")),
 		)

@@ -845,6 +845,37 @@ describe("@camunda8/cli/internal", () => {
 		assert.strictEqual(called, false);
 	});
 
+	test("callPagedOperation refuses a query whose result is not paged before sending it", async () => {
+		let called = false;
+		const client = {
+			getProcessDefinitionStatistics: async () => {
+				called = true;
+				return { items: [] };
+			},
+		};
+		// biome-ignore lint/plugin: test stub for CamundaClient with only the called method
+		const target = { client } as unknown as InternalApi.Target;
+		await assert.rejects(
+			api.callPagedOperation(
+				{
+					target,
+					// biome-ignore lint/plugin: a JavaScript host can pass any operation name
+					operation: "getProcessDefinitionStatistics" as never,
+					// biome-ignore lint/plugin: a JavaScript host can pass any input
+					input: { processDefinitionKey: "1" } as never,
+				},
+				{},
+			),
+			(error: unknown) => {
+				assert.ok(api.isC8ctlError(error));
+				assert.strictEqual(error.code, "invalid-input");
+				assert.strictEqual(error.field, "operation");
+				return true;
+			},
+		);
+		assert.strictEqual(called, false);
+	});
+
 	test("callPagedOperation accepts an undefined page.before", async () => {
 		const client = {
 			searchProcessDefinitions: async () => ({
