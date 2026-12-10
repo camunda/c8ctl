@@ -4530,6 +4530,18 @@ export const commands = {
       process.exit(1);
     }
 
+    // Dry-run delete/purge: preview the target and change nothing (#927).
+    if (ctx?.dryRun && (parsed.subcommand === 'delete' || parsed.subcommand === 'purge')) {
+      console.log(JSON.stringify({
+        dryRun: true,
+        command: `cluster ${parsed.subcommand}`,
+        version: parsed.version,
+        installDir: join(getCacheDir(), `c8run-${parsed.version}`),
+        args: [parsed.subcommand, parsed.version],
+      }));
+      return;
+    }
+
     if (parsed.subcommand === 'delete' || parsed.subcommand === 'purge') {
       sweepStaleInstallDirs(getCacheDir());
     }
@@ -4579,6 +4591,22 @@ export const commands = {
     // local-preferred resolution), but skip install and launch.
     if (ctx?.dryRun && isStart) {
       console.log(JSON.stringify({ dryRun: true, command: 'cluster start', version, requestedVersion: versionSpec, args: ['start', ...(parsed.startArgs || [])] }));
+      return;
+    }
+
+    // Dry-run stop/install: report the resolved target, but do not stop the
+    // cluster, purge data or download c8run (#927).
+    if (ctx?.dryRun && (parsed.subcommand === 'stop' || parsed.subcommand === 'install')) {
+      const preview = {
+        dryRun: true,
+        command: `cluster ${parsed.subcommand}`,
+        version,
+        requestedVersion: versionSpec,
+        installDir: join(theCacheDir, `c8run-${version}`),
+        args: [parsed.subcommand],
+      };
+      if (parsed.subcommand === 'stop') preview.purge = parsed.purge === true;
+      console.log(JSON.stringify(preview));
       return;
     }
 
