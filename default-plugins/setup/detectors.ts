@@ -182,3 +182,71 @@ export async function checkLocalClusterHealth({
 		controller.abort();
 	}
 }
+
+// ── Local cluster identity ─────────────────────────────────────────
+
+/** The unauthenticated endpoint that identifies a Camunda cluster on 8080. */
+export const LOCAL_CLUSTER_TOPOLOGY_URL = "http://localhost:8080/v2/topology";
+
+export interface ClusterIdentity {
+	/** Whether the listener on 8080 answered as a Camunda cluster. */
+	readonly verified: boolean;
+	/** e.g. "topology with 1 broker", "HTTP 404", "not reachable (ECONNREFUSED)". */
+	readonly detail: string;
+}
+
+/**
+ * Whether the listener on the default REST port is a Camunda cluster: its
+ * topology endpoint answers with a topology (a `brokers` array). A health
+ * endpoint answering UP on 9600 proves nothing about what listens on 8080.
+ * The request carries no credentials, so nothing secret reaches an
+ * unverified listener. One request, no retries.
+ */
+export async function checkLocalClusterTopology({
+	fetch = globalThis.fetch,
+	timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS,
+}: {
+	fetch?: HealthFetch;
+	timeoutMs?: number;
+} = {}): Promise<ClusterIdentity> {
+	const controller = new AbortController();
+	let timedOut = false;
+	const timer = setTimeout(() => {
+		timedOut = true;
+		controller.abort();
+	}, timeoutMs);
+	try {
+		const response = await fetch(LOCAL_CLUSTER_TOPOLOGY_URL, {
+			signal: controller.signal,
+		});
+		if (!response.ok) {
+			return { verified: false, detail: `HTTP ${response.status}` };
+		}
+		let body: unknown;
+		try {
+			body = await response.json();
+		} catch (error) {
+			if (timedOut) throw error;
+			return { verified: false, detail: "not a Camunda topology response" };
+		}
+		const brokers =
+			body && typeof body === "object" && "brokers" in body
+				? body.brokers
+				: undefined;
+		if (!Array.isArray(brokers)) {
+			return { verified: false, detail: "not a Camunda topology response" };
+		}
+		return {
+			verified: true,
+			detail: `topology with ${brokers.length} broker${brokers.length === 1 ? "" : "s"}`,
+		};
+	} catch (error) {
+		const reason = timedOut
+			? `timed out after ${timeoutMs / 1000}s`
+			: (causeCode(error) ?? "connection failed");
+		return { verified: false, detail: `not reachable (${reason})` };
+	} finally {
+		clearTimeout(timer);
+		controller.abort();
+	}
+}

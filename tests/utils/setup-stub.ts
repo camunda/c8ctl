@@ -39,6 +39,8 @@
  *                                   a running cluster with recovery
  *                                   guidance while the shared health
  *                                   endpoint still answers UP.
+ *   C8CTL_SETUP_STUB_FOREIGN_8080=1 — localhost:8080/v2/topology answers
+ *                                   404 (a listener that is not Camunda).
  *   C8CTL_SETUP_STUB_CAPTURE=file — the process-instance creation request
  *                                   body is written to this file.
  *   C8CTL_SETUP_STUB_DEPLOY_CAPTURE=file — the deployment request's
@@ -1078,6 +1080,20 @@ globalThis.fetch = async (
 		}
 		clusterSeenHealthy = true;
 		return json({ status: "UP" });
+	}
+
+	// The cluster's identity probe. C8CTL_SETUP_STUB_FOREIGN_8080=1 makes
+	// 8080 a non-Camunda listener.
+	if (url === "http://localhost:8080/v2/topology") {
+		if (process.env.C8CTL_SETUP_STUB_FOREIGN_8080 === "1") {
+			return new Response("<html>not camunda</html>", { status: 404 });
+		}
+		if (!clusterRunning) {
+			throw Object.assign(new Error("connect ECONNREFUSED"), {
+				code: "ECONNREFUSED",
+			});
+		}
+		return json({ brokers: [{ nodeId: 0 }], clusterSize: 1 });
 	}
 
 	// The Orchestration Cluster API of the built-in local profile, which

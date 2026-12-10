@@ -77,6 +77,7 @@ import {
 } from "./blueprint-scaffold.ts";
 import {
 	checkLocalClusterHealth,
+	checkLocalClusterTopology,
 	installedCamunda8RunVersions,
 } from "./detectors.ts";
 import {
@@ -564,6 +565,18 @@ async function runClusterStart(
 		throw new Error(probe.recovery);
 	}
 	if ((await checkLocalClusterHealth()).healthy) {
+		// UP on 9600 alone is not a Camunda cluster: confirm the listener on
+		// 8080 answers with a topology before deploying to it with
+		// credentials.
+		const identity = await checkLocalClusterTopology();
+		if (!identity.verified) {
+			throw new Error(
+				[
+					`Port 9600 answers a health check, but localhost:8080 is not a Camunda cluster (${identity.detail}).`,
+					"Another process may be using the default ports 9600 and 8080. Stop it, then re-run c8ctl setup.",
+				].join("\n"),
+			);
+		}
 		run.clusterStarted = true;
 		const version = run.inventory?.clusterVersion;
 		return {
