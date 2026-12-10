@@ -677,7 +677,11 @@ function adoptLimboPlugin(
 	packageName: string,
 ): boolean {
 	if (isPluginRegistered(packageName)) return false;
-	if (!existsSync(join(pluginsDir, "node_modules", packageName))) return false;
+	// Same detection as startup loading/sync: only a real c8ctl plugin
+	// (with a c8ctl-plugin marker file) found by scanning the store is adopted,
+	// so transitive deps and traversal names like "../foo" are never registered.
+	if (!scanInstalledPlugins(join(pluginsDir, "node_modules")).has(packageName))
+		return false;
 	addPluginToRegistry(packageName, packageName);
 	logger.info(`Adopted unregistered plugin ${packageName} into the registry`, {
 		essential: true,

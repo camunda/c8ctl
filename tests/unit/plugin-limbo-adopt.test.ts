@@ -107,4 +107,34 @@ describe("limbo plugins are adopted (#1049)", () => {
 		assert.notStrictEqual(r.status, 0);
 		assert.match(r.output, /is not registered/);
 	});
+
+	for (const [label, verb, extra] of [
+		["upgrade", "upgrade", []],
+		["downgrade", "downgrade", ["0.9.0"]],
+	] as const) {
+		test(`${label} plugin does not adopt a non-plugin package in the store`, () => {
+			const dep = join(
+				dataDir,
+				"plugins",
+				"node_modules",
+				"some-transitive-dep",
+			);
+			mkdirSync(dep, { recursive: true });
+			writeFileSync(
+				join(dep, "package.json"),
+				JSON.stringify({ name: "some-transitive-dep", version: "1.0.0" }),
+			);
+			const r = run(dataDir, verb, "plugin", "some-transitive-dep", ...extra);
+			assert.notStrictEqual(r.status, 0);
+			assert.doesNotMatch(r.output, /Adopted unregistered plugin/);
+			assert.deepStrictEqual(registeredNames(dataDir), []);
+		});
+	}
+
+	test("upgrade plugin does not adopt a traversal name", () => {
+		const r = run(dataDir, "upgrade", "plugin", `../node_modules/${NAME}`);
+		assert.notStrictEqual(r.status, 0);
+		assert.doesNotMatch(r.output, /Adopted unregistered plugin/);
+		assert.deepStrictEqual(registeredNames(dataDir), []);
+	});
 });
