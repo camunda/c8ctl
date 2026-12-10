@@ -55,6 +55,8 @@ describe("API catalog refresh", () => {
 	let dir: string;
 	let dataDir: string;
 	let clusterServesGroup = true;
+	// When set, served as the Orchestration Cluster API group document.
+	let clusterDocOverride: unknown;
 	const requests: {
 		method?: string;
 		url?: string;
@@ -149,6 +151,13 @@ describe("API catalog refresh", () => {
 				) {
 					res.statusCode = 404;
 					res.end(JSON.stringify({ title: "Not Found", status: 404 }));
+					return;
+				}
+				if (
+					req.url === "/v3/api-docs/Orchestration%20Cluster%20API" &&
+					clusterDocOverride !== undefined
+				) {
+					res.end(JSON.stringify(clusterDocOverride));
 					return;
 				}
 				if (req.url === "/v3/api-docs/Orchestration%20Cluster%20API") {
@@ -732,6 +741,120 @@ describe("API catalog refresh", () => {
 				getApiCatalogStatus({ namespace: "cluster-api" }, { dataDir }).manifest,
 				before.manifest,
 			);
+		});
+
+		// An HTTP 200 document that is not the API group is rejected, and the
+		// cached catalog is kept.
+		for (const [name, doc] of [
+			[
+				"a wrong title",
+				{
+					openapi: "3.0.3",
+					info: { title: "OpenAPI definition", version: "v0" },
+					paths: {},
+				},
+			],
+			[
+				"a path outside /v2",
+				{
+					openapi: "3.0.3",
+					info: { title: "Orchestration Cluster API", version: "0.1" },
+					paths: {
+						"/actuator/health": {
+							get: {
+								operationId: "health",
+								responses: { "200": { description: "ok" } },
+							},
+						},
+					},
+				},
+			],
+		] as const) {
+			test(`--from-cluster rejects a document with ${name} and keeps the catalog`, async () => {
+				await refreshApiCatalog(
+					{ namespace: "cluster-api", fromCluster: { target: target() } },
+					{ dataDir },
+				);
+				const before = getApiCatalogStatus(
+					{ namespace: "cluster-api" },
+					{ dataDir },
+				);
+				clusterDocOverride = doc;
+				try {
+					await assert.rejects(
+						refreshApiCatalog(
+							{ namespace: "cluster-api", fromCluster: { target: target() } },
+							{ dataDir },
+						),
+						(error: unknown) =>
+							error instanceof C8ctlError && error.code === "invalid-spec",
+					);
+				} finally {
+					clusterDocOverride = undefined;
+				}
+				assert.deepStrictEqual(
+					getApiCatalogStatus({ namespace: "cluster-api" }, { dataDir })
+						.manifest,
+					before.manifest,
+				);
+			});
+		}
+
+		test("--from-cluster accepts ambiguous inline schemas; --spec rejects them", async () => {
+			const twin = {
+				type: "object",
+				properties: { probeKey: { type: "string" } },
+			};
+			const doc = {
+				openapi: "3.0.3",
+				info: { title: "Orchestration Cluster API", version: "0.1" },
+				paths: {
+					"/v2/probes/{probeKey}": {
+						get: {
+							operationId: "getProbeAmbiguous",
+							parameters: [
+								{
+									name: "probeKey",
+									in: "path",
+									required: true,
+									schema: { type: "string" },
+								},
+							],
+							responses: {
+								"200": {
+									description: "ok",
+									content: {
+										"application/json": { schema: { ...twin } },
+									},
+								},
+							},
+						},
+					},
+				},
+				components: { schemas: { ProbeA: twin, ProbeB: twin } },
+			};
+			const file = join(dataDir, "ambiguous.json");
+			writeFileSync(file, JSON.stringify(doc));
+			await assert.rejects(
+				refreshApiCatalog(
+					{ namespace: "cluster-api", spec: file },
+					{ dataDir },
+				),
+				(error: unknown) =>
+					error instanceof C8ctlError &&
+					error.code === "invalid-spec" &&
+					/ambiguous/i.test(error.message),
+			);
+			clusterDocOverride = doc;
+			try {
+				const result = await refreshApiCatalog(
+					{ namespace: "cluster-api", fromCluster: { target: target() } },
+					{ dataDir },
+				);
+				assert.ok(result.addedOperations?.includes("getProbeAmbiguous"));
+			} finally {
+				clusterDocOverride = undefined;
+			}
 		});
 
 		test("refresh rejects several sources and unknown namespaces", async () => {
