@@ -127,6 +127,27 @@ describe("CLI behavioural: cluster start failure", () => {
 		);
 		assert.doesNotMatch(combined, /TypeError/);
 	});
+
+	for (const password of ["sec-canary-x", "sec@canary-x", "sec canary-x"]) {
+		test(`list-remote with credentials in C8CTL_C8RUN_DOWNLOAD_URL redacts them in the error (password ${JSON.stringify(password)})`, async () => {
+			const result = await c8WithEnv(
+				{
+					C8CTL_C8RUN_DOWNLOAD_URL: baseUrl.replace(
+						"http://",
+						`http://qauser:${password}@`,
+					),
+				},
+				"cluster",
+				"list-remote",
+			);
+
+			const combined = result.stdout + result.stderr;
+			assert.strictEqual(result.status, 1, combined);
+			assert.match(combined, /Failed to query the Camunda Download Center/);
+			assert.doesNotMatch(combined, /canary-x/);
+			assert.doesNotMatch(combined, /qauser/);
+		});
+	}
 });
 
 describe("CLI behavioural: cluster start with a dropping download", () => {
