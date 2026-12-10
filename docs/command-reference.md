@@ -1407,7 +1407,7 @@ Set active profile or tenant
 **Positional arguments:**
 
 - **profile:** `<name>` (optional)
-- **tenant:** `<tenantId>` (required)
+- **tenant:** `<tenantId>` (optional)
 
 **Flags:**
 
@@ -1419,6 +1419,7 @@ Set active profile or tenant
 
 ```bash
 c8ctl use profile prod                                      # Set active profile
+c8ctl use tenant --none                                     # Clear active tenant
 ```
 
 ---
@@ -1595,6 +1596,7 @@ Each command is generated from the SDK's spec metadata: path parameters are posi
 | `c8ctl cluster-api batch-operation suspend <batchOperationKey>` | `suspendBatchOperation` | Suspend Batch operation |
 | `c8ctl cluster-api batch-operation-items search` | `searchBatchOperationItems` | Search batch operation items |
 | `c8ctl cluster-api batch-operations search` | `searchBatchOperations` | Search batch operations |
+| `c8ctl cluster-api cases search` | `searchCases` | Search cases |
 | `c8ctl cluster-api client-from-group unassign <groupId> <clientId>` | `unassignClientFromGroup` | Unassign a client from a group |
 | `c8ctl cluster-api client-from-tenant unassign <tenantId> <clientId>` | `unassignClientFromTenant` | Unassign a client from a tenant |
 | `c8ctl cluster-api client-to-group assign <groupId> <clientId>` | `assignClientToGroup` | Assign a client to a group |
@@ -1807,7 +1809,7 @@ Each command is generated from the SDK's spec metadata: path parameters are posi
 | `c8ctl cluster-api user-task assign <userTaskKey>` | `assignUserTask` | Assign user task |
 | `c8ctl cluster-api user-task complete <userTaskKey>` | `completeUserTask` | Complete user task |
 | `c8ctl cluster-api user-task get <userTaskKey>` | `getUserTask` | Get user task |
-| `c8ctl cluster-api user-task lookup <userTaskKey>` | `lookupUserTask` | Look up an active user task (alpha) |
+| `c8ctl cluster-api user-task lookup <userTaskKey>` | `lookupUserTask` | Look up an active user task |
 | `c8ctl cluster-api user-task unassign <userTaskKey>` | `unassignUserTask` | Unassign user task |
 | `c8ctl cluster-api user-task update <userTaskKey>` | `updateUserTask` | Update user task |
 | `c8ctl cluster-api user-task-audit-logs search <userTaskKey>` | `searchUserTaskAuditLogs` | Search user task audit logs |
