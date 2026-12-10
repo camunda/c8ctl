@@ -157,6 +157,33 @@ describe("startStartupReconcile", () => {
 		r.stop();
 	});
 
+	test("stops after the window even when every scan fails", async () => {
+		let scans = 0;
+		const r = startStartupReconcile({
+			baseline: new Map(),
+			scan: () => {
+				scans++;
+				return Promise.reject(new Error("unreadable .c8ignore"));
+			},
+			fingerprintOf: () => "-",
+			onChange: () => {},
+			intervalMs: INTERVAL,
+			durationMs: DURATION,
+		});
+		const run = async (ms: number) => {
+			for (let t = 0; t < ms; t += 50) {
+				mock.timers.tick(50);
+				await new Promise((resolve) => setImmediate(resolve));
+			}
+		};
+		await run(DURATION * 3);
+		const after = scans;
+		assert.ok(after > 1, `failed scans are retried: ${after}`);
+		await run(DURATION);
+		assert.strictEqual(scans, after, "stopped after the window");
+		r.stop();
+	});
+
 	test("reports a file that left the snapshot only if it changed on disk", () => {
 		const changes: string[] = [];
 		startStartupReconcile({
@@ -175,6 +202,54 @@ describe("startStartupReconcile", () => {
 });
 
 describe("DeployLedger", () => {
+	test("recordSubmitted: content submitted after the claim is not redeployed", () => {
+		const hashes: Record<string, string> = { [file]: "A" };
+		const ledger = new DeployLedger((f) => hashes[f] ?? "-");
+		const claimed = ledger.claim(file, [file]);
+		assert.ok(claimed);
+		// A save lands before the deploy reads: B is submitted and stays.
+		hashes[file] = "B";
+		ledger.recordSubmitted(file, claimed, new Map([[file, "B"]]));
+		assert.strictEqual(ledger.claim(file, [file]), null, "B is a duplicate");
+		// Undo back to the claimed content still deploys.
+		hashes[file] = "A";
+		assert.ok(ledger.claim(file, [file]), "undo to A deploys");
+	});
+
+	test("recordSubmitted: keeps unsubmitted metadata, matches normalized paths", () => {
+		const meta = "/p/camunda.json";
+		const hashes: Record<string, string> = { "/p/a.bpmn": "A", [meta]: "M" };
+		const ledger = new DeployLedger((f) => hashes[f] ?? "-");
+		const claimed = ledger.claim("k", ["/p/a.bpmn", meta]);
+		assert.ok(claimed);
+		hashes["/p/a.bpmn"] = "B";
+		ledger.recordSubmitted(
+			"k",
+			claimed,
+			new Map([["/real/a.bpmn", "B"]]),
+			(p) => p.replace("/real/", "/p/"),
+		);
+		assert.strictEqual(ledger.claim("k", ["/p/a.bpmn", meta]), null);
+	});
+
+	test("recordSubmitted: an unclaimed submitted file changes the set", () => {
+		const hashes: Record<string, string> = { "/p/a.bpmn": "A" };
+		const ledger = new DeployLedger((f) => hashes[f] ?? "-");
+		const claimed = ledger.claim("k", ["/p/a.bpmn"]);
+		assert.ok(claimed);
+		ledger.recordSubmitted(
+			"k",
+			claimed,
+			new Map([
+				["/p/a.bpmn", "A"],
+				["/p/b.bpmn", "X"],
+			]),
+		);
+		hashes["/p/b.bpmn"] = "X";
+		assert.strictEqual(ledger.claim("k", ["/p/a.bpmn", "/p/b.bpmn"]), null);
+		assert.ok(ledger.claim("k", ["/p/a.bpmn"]), "b removed deploys");
+	});
+
 	test("forget makes the same content deploy again", () => {
 		const ledger = new DeployLedger();
 		assert.strictEqual(ledger.claim(file, [file]) !== null, true);

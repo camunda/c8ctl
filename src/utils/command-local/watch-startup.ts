@@ -153,6 +153,39 @@ export class DeployLedger {
 		return hashes;
 	}
 
+	/**
+	 * Record what a successful deploy actually submitted under `key`, when it
+	 * differs from the claim (a save landed between the claim and the read).
+	 * Each claimed file takes its submitted hash; claimed files that were not
+	 * submitted (project metadata) keep their claimed hash, and submitted
+	 * files that were never claimed are added. A later claim of the content
+	 * still on disk is then a duplicate, while any other content (e.g. an
+	 * undo back to the claim) deploys.
+	 */
+	recordSubmitted(
+		key: string,
+		claimed: ReadonlyMap<string, string>,
+		submitted: ReadonlyMap<string, string>,
+		normalize: (path: string) => string = (path) => path,
+	): void {
+		const byKey = new Map<string, [string, string]>();
+		for (const [path, hash] of submitted) {
+			byKey.set(normalize(path), [path, hash]);
+		}
+		const hashes = new Map<string, string>();
+		for (const [path, hash] of claimed) {
+			const norm = normalize(path);
+			const sent = byKey.get(norm);
+			hashes.set(path, sent ? sent[1] : hash);
+			byKey.delete(norm);
+		}
+		for (const [path, hash] of byKey.values()) hashes.set(path, hash);
+		const sorted = new Map(
+			[...hashes].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+		);
+		this.#recorded.set(key, DeployLedger.#combine(sorted));
+	}
+
 	/** Drop the record for `key` (e.g. after a failed deploy, so a retry deploys). */
 	forget(key: string): void {
 		this.#recorded.delete(key);
@@ -238,6 +271,12 @@ export function startStartupReconcile(options: StartupReconcileOptions): {
 		if (Date.now() - started >= options.durationMs) stop();
 	};
 	tick();
-	if (!stopped) timer = setInterval(tick, options.intervalMs);
+	// Check the deadline on every interval tick too: a scan that keeps
+	// failing never reaches compare(), and must not poll past durationMs.
+	if (!stopped)
+		timer = setInterval(() => {
+			if (Date.now() - started >= options.durationMs) stop();
+			else tick();
+		}, options.intervalMs);
 	return { stop };
 }

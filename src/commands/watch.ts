@@ -631,6 +631,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		if (target === projectRoot && restartIfDeployResourcesAdded()) return;
 		let ok = false;
 		let drifted = false;
+		let lastSubmitted: Map<string, string> | undefined;
 		recentlyDeployed.set(key, Date.now());
 		const ac = new AbortController();
 		inflightDeploys.add(ac);
@@ -646,6 +647,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				extensionList: effectiveExtensions,
 				...extra,
 				onSubmitted: (submitted) => {
+					lastSubmitted = submitted;
 					drifted = submittedDiffers(
 						claimed,
 						submitted,
@@ -663,9 +665,12 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		} finally {
 			inflightDeploys.delete(ac);
 			deployingKeys.delete(key);
-			// Not deployed, or deployed content other than the recorded one
-			// (a save landed in between): the next report must deploy.
-			if (!ok || drifted) ledger.forget(key);
+			// Not deployed: the next report must deploy. Deployed content
+			// other than the claim (a save landed in between) is recorded as
+			// submitted, so the recheck below skips it if still on disk.
+			if (!ok) ledger.forget(key);
+			else if (drifted && lastSubmitted)
+				ledger.recordSubmitted(key, claimed, lastSubmitted, realIdentity);
 			// An edit reported while the deploy was pending (e.g. restoring
 			// the claimed content) was dropped as a duplicate of the claim,
 			// so re-check what is on disk now against what was submitted.
@@ -1159,6 +1164,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				deployingKeys.add(debounceKey);
 				let deployed = false;
 				let drifted = false;
+				let lastSubmitted: Map<string, string> | undefined;
 				try {
 					deployed = await deployResources(deployPaths, {
 						profile: ctx.profile,
@@ -1169,6 +1175,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 						loadDeployAlways: serverSupportsExtensions,
 						extensionList: effectiveExtensions,
 						onSubmitted: (submitted) => {
+							lastSubmitted = submitted;
 							drifted = submittedDiffers(
 								claimed,
 								submitted,
@@ -1197,7 +1204,16 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					// on the next report.
 					// Content that differs from the claim (a save landed between
 					// the claim and the deploy's read) is not what was recorded.
-					if (!deployed || drifted) ledger.forget(debounceKey);
+					// Deployed content other than the claim is recorded as
+					// submitted, so the recheck below skips it if still on disk.
+					if (!deployed) ledger.forget(debounceKey);
+					else if (drifted && lastSubmitted)
+						ledger.recordSubmitted(
+							debounceKey,
+							claimed,
+							lastSubmitted,
+							realIdentity,
+						);
 					if (!deployed && !ac.signal.aborted) {
 						failedLedgerStamps.set(debounceKey, stamp);
 					}
