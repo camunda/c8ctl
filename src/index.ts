@@ -91,7 +91,7 @@ function parseVersionFlag(values: Record<string, unknown>): number | undefined {
 	const raw = values.version;
 	if (raw === undefined || raw === false) return undefined;
 	// A bare `--version` (true) or `--version=` ("") is NaN, not "not given",
-	// so readers reject it instead of acting on all versions (#896).
+	// so readers reject it instead of acting on all versions.
 	return typeof raw === "string" && /^-?\d+$/.test(raw)
 		? Number(raw)
 		: Number.NaN;

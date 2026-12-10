@@ -54,7 +54,7 @@ export function requireOneOf<T extends string>(
 }
 
 /**
- * Check a parsed `--version` value (#896). `undefined` means the flag was not
+ * Check a parsed `--version` value. `undefined` means the flag was not
  * given. An empty or non-integer value arrives as NaN and is rejected, so it
  * can never be dropped (all versions) or sent as `null` (latest version).
  * `allowLatest` keeps `-1`, the API's latest-version selector.

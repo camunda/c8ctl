@@ -259,7 +259,7 @@ for (const [verb, suffix] of VERBS) {
 		}
 
 		for (const empty of [["--version"], ["--version="]]) {
-			test(`rejects an empty ${empty[0]} instead of acting on all versions (#896)`, async () => {
+			test(`rejects an empty ${empty[0]} instead of acting on all versions`, async () => {
 				const result = await c8(
 					verb,
 					"pd",
@@ -308,7 +308,7 @@ for (const [verb, suffix] of VERBS) {
 	});
 }
 
-describe("CLI behavioural: invalid --version on other readers (#896)", () => {
+describe("CLI behavioural: invalid --version on other readers", () => {
 	const COMMANDS: string[][] = [
 		["create", "pi", "--dry-run", "--id=order-process"],
 		["await", "pi", "--dry-run", "--id=order-process"],
