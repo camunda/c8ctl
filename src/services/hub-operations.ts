@@ -12,6 +12,7 @@ import {
 	type OperationId,
 	operations,
 } from "@camunda8/hub-api/operations";
+import { specMetadata } from "@camunda8/hub-api/spec-metadata";
 import type {
 	C8ctlContext,
 	HubClient,
@@ -28,6 +29,7 @@ import {
 } from "../core/index.ts";
 import type { ApiSpecOperation } from "../utils/index.ts";
 import {
+	assertNoDotSegmentPathParams,
 	catalogOperationRequest,
 	type OperationRequestPreview,
 	previewOrInvalidInput,
@@ -89,6 +91,10 @@ export interface CallHubOperationInput<Op extends HubOperation>
 	client?: HubClient;
 }
 
+const specPaths: ReadonlyMap<string, string> = new Map(
+	specMetadata.operations.map((op) => [op.operationId, op.path]),
+);
+
 function assertOperation(name: string): void {
 	if (!isHubOperation(name)) {
 		throw new C8ctlError(
@@ -127,6 +133,7 @@ export function callHubOperationRequest(
 			),
 		);
 	}
+	assertNoDotSegmentPathParams(specPaths.get(operation), input.input);
 	return previewOrInvalidInput(() =>
 		buildOperationRequest(
 			operation,
@@ -152,6 +159,7 @@ export async function callHubOperation<Op extends HubOperation>(
 	ctx: C8ctlContext = {},
 ): Promise<HubOperationResult<Op>> {
 	assertOperation(input.operation);
+	assertNoDotSegmentPathParams(specPaths.get(input.operation), input.input);
 	throwIfCancelled(ctx);
 	// Created outside callHub so a configuration error keeps its
 	// invalid-connection code.
@@ -221,6 +229,7 @@ export async function callHubOperationByName(
 			throw redactHubError(error);
 		}
 	}
+	assertNoDotSegmentPathParams(specPaths.get(operation), input.input);
 	throwIfCancelled(ctx);
 	const client = input.client ?? createHubServiceClient(input, ctx);
 	return callHub(
