@@ -1698,6 +1698,15 @@ export function clearActiveProfile(): void {
 }
 
 /**
+ * Clear the active session tenant and persist to disk, so tenant
+ * resolution falls back to the profile's `defaultTenantId`.
+ */
+export function clearActiveTenant(): void {
+	c8ctl.activeTenant = undefined;
+	saveSessionState();
+}
+
+/**
  * Resolve cluster configuration from session, flags, env vars, or defaults
  * Priority: profileFlag → session profile → env vars → default 'local' profile
  */

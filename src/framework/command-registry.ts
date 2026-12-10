@@ -2601,6 +2601,10 @@ export const COMMAND_REGISTRY = {
 		requiresResource: true,
 		helpExamples: [
 			{ command: "c8ctl use profile prod", description: "Set active profile" },
+			{
+				command: "c8ctl use tenant --none",
+				description: "Clear active tenant",
+			},
 		],
 		resources: ["profile", "tenant"],
 		flags: {
@@ -2614,7 +2618,7 @@ export const COMMAND_REGISTRY = {
 				{ name: "name", required: false },
 			] as const satisfies readonly PositionalDef[],
 			tenant: [
-				{ name: "tenantId", required: true },
+				{ name: "tenantId", required: false },
 			] as const satisfies readonly PositionalDef[],
 		},
 	},

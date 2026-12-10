@@ -13,6 +13,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -609,6 +610,58 @@ describe("Profile management", () => {
 				`Expected default profile shown, got: ${whichOutput}`,
 			);
 
+			rmSync(testDataDir, { recursive: true, force: true });
+		});
+	});
+
+	describe("CLI: c8 use tenant --none", () => {
+		test("clears the active session tenant (#889)", () => {
+			const testDataDir = join(tmpdir(), `c8ctl-tenant-none-${Date.now()}`);
+			mkdirSync(testDataDir, { recursive: true });
+			const run = (...args: string[]) =>
+				spawnSync("node", ["--experimental-strip-types", CLI_ENTRY, ...args], {
+					encoding: "utf-8",
+					timeout: CLI_SPAWN_TIMEOUT_MS,
+					env: { ...process.env, C8CTL_DATA_DIR: testDataDir },
+				});
+			const sessionPath = join(testDataDir, "session.json");
+
+			assert.strictEqual(run("use", "tenant", "remote-tenant").status, 0);
+			assert.ok(
+				readFileSync(sessionPath, "utf-8").includes("remote-tenant"),
+				"Expected tenant to be persisted",
+			);
+
+			const result = run("use", "tenant", "--none");
+			const output = (result.stdout ?? "") + (result.stderr ?? "");
+			assert.strictEqual(result.status, 0, output);
+			assert.ok(
+				output.includes("Session tenant cleared"),
+				`Expected tenant cleared message, got: ${output}`,
+			);
+			assert.ok(
+				!readFileSync(sessionPath, "utf-8").includes("remote-tenant"),
+				"Expected tenant to be removed from session.json",
+			);
+
+			rmSync(testDataDir, { recursive: true, force: true });
+		});
+
+		test("still requires a tenant id without --none", () => {
+			const testDataDir = join(tmpdir(), `c8ctl-tenant-req-${Date.now()}`);
+			mkdirSync(testDataDir, { recursive: true });
+			const result = spawnSync(
+				"node",
+				["--experimental-strip-types", CLI_ENTRY, "use", "tenant"],
+				{
+					encoding: "utf-8",
+					timeout: CLI_SPAWN_TIMEOUT_MS,
+					env: { ...process.env, C8CTL_DATA_DIR: testDataDir },
+				},
+			);
+			const output = (result.stdout ?? "") + (result.stderr ?? "");
+			assert.notStrictEqual(result.status, 0);
+			assert.ok(output.includes("Tenant ID required"), output);
 			rmSync(testDataDir, { recursive: true, force: true });
 		});
 	});
