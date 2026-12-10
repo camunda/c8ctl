@@ -203,6 +203,7 @@ export async function callHubOperationByName(
 	const { operation } = input;
 	if (!isHubOperation(operation)) {
 		const spec = refreshedOperation("hub", operation, input.spec, ctx);
+		assertNoDotSegmentPathParams(spec.path, input.input);
 		throwIfCancelled(ctx);
 		const client = input.client ?? createHubServiceClient(input, ctx);
 		const request = catalogOperationRequest(

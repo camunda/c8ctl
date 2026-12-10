@@ -144,7 +144,16 @@ export function assertNoDotSegmentPathParams(
 	for (const name of pathParamNames(path)) {
 		const value = input[name];
 		if (value === undefined || value === null) continue;
-		const text = String(value);
+		let text: string;
+		try {
+			text = String(value);
+		} catch {
+			throw new C8ctlError(
+				"invalid-input",
+				`Path parameter '${name}' is not a valid value`,
+				{ field: name },
+			);
+		}
 		if (text === "." || text === "..") {
 			throw new C8ctlError(
 				"invalid-input",
