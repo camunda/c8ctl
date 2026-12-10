@@ -49,6 +49,7 @@ import {
 	resolveIgnoreBaseDir,
 	startStartupReconcile,
 	submittedDiffers,
+	watchLimitError,
 } from "../utils/index.ts";
 import {
 	checkServerSupportsExtensions,
@@ -555,6 +556,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// entry (a symlink loop, a file without read permission) makes the
 	// whole watch throw. Report it and retry until the entry is fixed,
 	// instead of failing: the descriptor poll keeps reporting meanwhile.
+	// A system limit (ENOSPC, EMFILE, ENFILE) is not a bad entry and fails.
 	// An error on the watched path itself still fails the command.
 	const retryTimers = new Set<ReturnType<typeof setTimeout>>();
 	const watchWithRetry = (
@@ -584,6 +586,12 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				const failedPath =
 					error instanceof Error && "path" in error ? String(error.path) : path;
 				if (!options.recursive || resolve(failedPath) === path) throw error;
+				// A system limit (inotify watches, open files) is not a bad
+				// entry: nothing in the tree can be fixed, every retry walks the
+				// whole tree again, and nothing is watched meanwhile. Fail as
+				// before the retry existed, and say how to raise the limit.
+				const limitError = watchLimitError(error);
+				if (limitError) throw limitError;
 				if (!warned) {
 					logger.warn(
 						`⚠️  Cannot watch ${failedPath}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
