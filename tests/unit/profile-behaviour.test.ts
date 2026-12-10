@@ -215,3 +215,123 @@ describe("CLI behavioural: unknown profile", () => {
 		}
 	});
 });
+
+// ─── renamed active profile ─────────────────────────────────────────────────
+
+describe("CLI behavioural: renamed active profile", () => {
+	const RENAMED = "Active profile 'prod' was renamed to 'Production EU'.";
+
+	/** A data dir whose session points at `prod`, renamed since by its id. */
+	function renamedProfileDataDir(): string {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-renamed-profile-"));
+		writeFileSync(
+			join(dir, "profiles.json"),
+			JSON.stringify({
+				profiles: [
+					{
+						id: "p1",
+						name: "Production EU",
+						baseUrl: "https://prod.example.com",
+					},
+				],
+			}),
+		);
+		writeFileSync(
+			join(dir, "session.json"),
+			JSON.stringify({
+				activeProfile: "prod",
+				activeProfileId: "p1",
+				outputMode: "text",
+			}),
+		);
+		return dir;
+	}
+
+	test("prints the rename to stderr", async () => {
+		const dir = renamedProfileDataDir();
+		try {
+			// when
+			const result = await c8WithEnv(
+				{ C8CTL_DATA_DIR: dir },
+				"which",
+				"profile",
+			);
+
+			// then
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.deepStrictEqual(
+				{
+					stdout: result.stdout.trim(),
+					stderr: result.stderr.includes(RENAMED),
+				},
+				{ stdout: "Production EU", stderr: true },
+			);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("prints the rename as JSON with --json", async () => {
+		const dir = renamedProfileDataDir();
+		try {
+			// when
+			const result = await c8WithEnv(
+				{ C8CTL_DATA_DIR: dir },
+				"which",
+				"profile",
+				"--json",
+			);
+
+			// then
+			assert.ok(
+				result.stderr
+					.split("\n")
+					.some(
+						(line) =>
+							line === JSON.stringify({ status: "info", message: RENAMED }),
+					),
+				`stderr: ${result.stderr}`,
+			);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("prints no rename with --quiet", async () => {
+		const dir = renamedProfileDataDir();
+		try {
+			// when
+			const result = await c8WithEnv(
+				{ C8CTL_DATA_DIR: dir },
+				"which",
+				"profile",
+				"--quiet",
+			);
+
+			// then
+			assert.ok(!`${result.stdout}${result.stderr}`.includes("renamed"));
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("prints the rename only once", async () => {
+		const dir = renamedProfileDataDir();
+		try {
+			// given
+			await c8WithEnv({ C8CTL_DATA_DIR: dir }, "which", "profile");
+
+			// when
+			const result = await c8WithEnv(
+				{ C8CTL_DATA_DIR: dir },
+				"which",
+				"profile",
+			);
+
+			// then
+			assert.ok(!result.stderr.includes("renamed"), `stderr: ${result.stderr}`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
