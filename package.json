@@ -83,7 +83,7 @@
   ],
   "dependencies": {
     "@camunda8/hub-api": "0.2.0",
-    "@camunda8/orchestration-cluster-api": "11.0.0-alpha.26",
+    "@camunda8/orchestration-cluster-api": "11.0.0-alpha.34",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "camunda-schema-bundler": "^2.6.1",
     "jsonc-parser": "^3.3.1",
