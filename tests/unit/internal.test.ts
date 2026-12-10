@@ -819,6 +819,32 @@ describe("@camunda8/cli/internal", () => {
 		assert.strictEqual(called, false);
 	});
 
+	test("callPagedOperation refuses a non-search operation before sending it", async () => {
+		let called = false;
+		const client = {
+			deleteGroup: async () => {
+				called = true;
+				return undefined;
+			},
+		};
+		// biome-ignore lint/plugin: test stub for CamundaClient with only the called method
+		const target = { client } as unknown as InternalApi.Target;
+		await assert.rejects(
+			api.callPagedOperation(
+				// biome-ignore lint/plugin: a JavaScript host can pass any operation name
+				{ target, operation: "deleteGroup", input: { groupId: "g" } } as never,
+				{},
+			),
+			(error: unknown) => {
+				assert.ok(api.isC8ctlError(error));
+				assert.strictEqual(error.code, "invalid-input");
+				assert.strictEqual(error.field, "operation");
+				return true;
+			},
+		);
+		assert.strictEqual(called, false);
+	});
+
 	test("callPagedOperation accepts an undefined page.before", async () => {
 		const client = {
 			searchProcessDefinitions: async () => ({
