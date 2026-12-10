@@ -1250,7 +1250,7 @@ async function installGABuild(config, archivePath, installDir) {
     if (replacing) rmSync(backupDir, { recursive: true, force: true });
   } finally {
     // Let a SIGINT/SIGTERM that arrived during the synchronous swap reach its
-    // handler: removing the listeners first would make Node drop it (#884).
+    // handler: removing the listeners first would make Node drop it.
     // Signals are read in the poll phase. This code may itself run in a poll
     // phase (after `await chmod`), whose check phase follows without polling
     // again, so wait two check phases: a full loop turn, poll included, lies between.

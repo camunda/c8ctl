@@ -583,7 +583,7 @@ describe("CLI behavioural: stable never launches a prerelease build", {
 		["SIGTERM", 143],
 	] as const) {
 		for (const command of ["start", "install"] as const) {
-			test(`${signal} during the swap of cluster ${command} completes the swap and exits ${exitStatus} (#884)`, async () => {
+			test(`${signal} during the swap of cluster ${command} completes the swap and exits ${exitStatus}`, async () => {
 				// Sends the signal from inside the synchronous swap, right after the
 				// staged build is renamed into place, so it is pending until the swap returns.
 				const preload = join(cacheDir, "signal-during-swap.mjs");
