@@ -536,7 +536,7 @@ describe("CLI behavioural: feel evaluate --dry-run", () => {
 		assert.strictEqual(parsed.payload.expression, "= 1 + 2");
 	});
 
-	test("cluster dry-run in exact base-URL mode shows the URL sent, without /v2 (#906)", async () => {
+	test("cluster dry-run in exact base-URL mode shows the URL sent, without /v2", async () => {
 		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-feel-test-"));
 		writeFileSync(
 			join(dataDir, "session.json"),
