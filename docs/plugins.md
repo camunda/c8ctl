@@ -61,7 +61,7 @@ Output shows version and sync status for each plugin:
 
 - `✓ Installed` — plugin is in the registry and installed.
 - `⚠ Not installed` — plugin is in the registry but missing from disk (run `sync`).
-- `⚠ Not in registry` — plugin is installed but not tracked in the registry.
+- `⚠ Not in registry (limbo)` — plugin is installed in the plugin store and loads, but is not tracked in the registry. `upgrade`, `downgrade` and `sync` adopt it: they register it with its npm package name as source and print `Adopted unregistered plugin <name> into the registry`.
 
 ### Upgrade a plugin
 
@@ -95,7 +95,7 @@ c8 unload plugin my-custom-plugin
 
 ### Synchronize plugins
 
-Synchronize all plugins from the registry. Rebuilds installed plugins and reinstalls any that are missing:
+Synchronize all plugins from the registry. First adopts any limbo plugin (installed but not registered) into the registry, then rebuilds installed plugins and reinstalls any that are missing:
 
 ```bash
 c8 sync plugins
