@@ -127,7 +127,7 @@ function hasProcessApplicationFile(dirPath: string): boolean {
  * deploy or watch) it is an `invalid-config` error. Results
  * are memoized in `cache` when one is provided.
  */
-function hasProjectMarker(
+export function hasProjectMarker(
 	dirPath: string,
 	cache?: ProjectMarkerCache,
 	{

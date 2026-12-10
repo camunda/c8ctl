@@ -295,6 +295,46 @@ describe('Spec: Watch and live updates — "c8ctl watch --project: watches the r
 		await waitForDeploymentOf(["main.bpmn"], baseline, w);
 	});
 
+	test("an edit through the real path of a file selected via a symlink alias deploys once, even when reported twice", {
+		skip:
+			process.platform === "win32" &&
+			"symlinks need elevated rights on Windows",
+	}, async () => {
+		const root = createProject(
+			join(tempDir, "aliased-once"),
+			{ deployResources: ["alias/*.bpmn"] },
+			{ "resources/main.bpmn": BPMN("main") },
+		);
+		symlinkSync(join(root, "resources"), join(root, "alias"));
+		const { w, baseline } = await startWatch(root);
+		writeFileSync(join(root, "resources", "main.bpmn"), BPMN("main-edited"));
+		await waitForDeploymentOf(["main.bpmn"], baseline, w);
+		// Any delayed report of the same content (native event or startup
+		// poll) must match the alias-keyed fingerprint and be dropped.
+		await settle(w, root);
+		assert.strictEqual(mock.deployments.length, baseline + 1);
+	});
+
+	test("an edit to the target of a file selected via a file symlink deploys once, even when reported twice", {
+		skip:
+			process.platform === "win32" &&
+			"symlinks need elevated rights on Windows",
+	}, async () => {
+		const root = createProject(
+			join(tempDir, "file-aliased-once"),
+			{ deployResources: ["alias.bpmn"] },
+			{ "resources/main.bpmn": BPMN("main") },
+		);
+		symlinkSync(join(root, "resources", "main.bpmn"), join(root, "alias.bpmn"));
+		const { w, baseline } = await startWatch(root);
+		writeFileSync(join(root, "resources", "main.bpmn"), BPMN("main-edited"));
+		await waitForDeploymentOf(["alias.bpmn"], baseline, w);
+		// The link's own lstat must not make the target's delayed report
+		// look like new content.
+		await settle(w, root);
+		assert.strictEqual(mock.deployments.length, baseline + 1);
+	});
+
 	test("changes to files outside the selection do not redeploy", async () => {
 		const root = makeProject();
 		const { w, baseline } = await startWatch(root);
@@ -387,6 +427,65 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		assert.strictEqual(code, 1, w.getOutput());
 		assert.match(w.getOutput(), /Invalid "deployResources"/);
 		assert.strictEqual(mock.deployments.length, baseline);
+	});
+
+	for (const [forceLabel, forceArgs] of [
+		["without --force", []],
+		["with --force", ["--force"]],
+	] as const) {
+		test(`deployResources added to a default-scan project ${forceLabel} reports the restart requirement instead of redeploying endlessly`, async () => {
+			const root = createProject(
+				join(tempDir, "default-project"),
+				{},
+				{ "a.bpmn": BPMN("a"), "b.bpmn": BPMN("b") },
+			);
+			const { w } = await startWatch(root, [...forceArgs], { settled: false });
+			const baseline = mock.deployments.length;
+			writeDescriptor(root, descriptor(["a.bpmn"]));
+			writeFileSync(join(root, "a.bpmn"), BPMN("a2"));
+			const code = await w.waitForExit(SAFETY_NET_MS);
+			// `null` would mean the watcher had to be killed: it must exit on its own.
+			const output = w.getOutput();
+			assert.strictEqual(code, 1, output);
+			assert.match(
+				output,
+				/"deployResources" was added to camunda\.json\. Restart `c8 watch --project`/,
+			);
+			assert.strictEqual(mock.deployments.length, baseline, output);
+		});
+	}
+
+	test("removing the project marker of a default-scan project reports the restart requirement instead of deploying an enclosing project", async () => {
+		const outer = createProject(join(tempDir, "outer"), {}, {});
+		const root = createProject(
+			join(outer, "inner"),
+			{},
+			{ "a.bpmn": BPMN("a") },
+		);
+		const { w } = await startWatch(root, [], { settled: false });
+		const baseline = mock.deployments.length;
+		rmSync(join(root, "camunda.json"));
+		writeFileSync(join(root, "a.bpmn"), BPMN("a2"));
+		const code = await w.waitForExit(SAFETY_NET_MS);
+		const output = w.getOutput();
+		assert.strictEqual(code, 1, output);
+		assert.match(output, /project marker was removed/);
+		assert.strictEqual(mock.deployments.length, baseline, output);
+	});
+
+	test("a malformed camunda.json in a default-scan project with --force keeps watching and is not read as a removed marker", async () => {
+		const root = createProject(
+			join(tempDir, "malformed-project"),
+			{},
+			{ "a.bpmn": BPMN("a") },
+		);
+		const { w } = await startWatch(root, ["--force"], { settled: false });
+		writeFileSync(join(root, "camunda.json"), "{ not json");
+		writeFileSync(join(root, "a.bpmn"), BPMN("a2"));
+		const code = await w.waitForExit(3000);
+		const output = w.getOutput();
+		assert.strictEqual(code, null, output);
+		assert.doesNotMatch(output, /project marker was removed/);
 	});
 
 	test("an empty-selection edit without --force surfaces the error and stops watching", async () => {
@@ -496,6 +595,31 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		await waitForDeploymentOf(["main.bpmn", "prompt.md"], baseline, w);
 	});
 
+	test("a deploy that fails without stopping the watch (INVALID_ARGUMENT) does not mark its content deployed: saving the same content again retries", async () => {
+		await mock.close();
+		mock = await startMockCluster({
+			gatewayVersion: "8.8.0",
+			rejectDeployments: true,
+		});
+		const root = join(tempDir, "retry-after-failure");
+		mkdirSync(root, { recursive: true });
+		writeFileSync(join(root, "main.bpmn"), BPMN("main"));
+		watcher = startWatchProcess({
+			watchDir: root,
+			dataDir,
+			env: { CAMUNDA_BASE_URL: mock.baseUrl },
+		});
+		const w = watcher;
+		await waitForOutput(/Press Ctrl\+C to stop watching/, w);
+		const baseline = mock.deployments.length;
+		writeFileSync(join(root, "main.bpmn"), BPMN("edited"));
+		await waitUntil(() => mock.deployments.length > baseline, w);
+		const afterFirst = mock.deployments.length;
+		// Same content again: the previous deploy failed, so it must retry.
+		writeFileSync(join(root, "main.bpmn"), BPMN("edited"));
+		await waitUntil(() => mock.deployments.length > afterFirst, w);
+	});
+
 	test("in extension mode, a file edited while a bad entry blocks watching is deployed once watching resumes", {
 		skip: recursiveWatchThrows,
 	}, async () => {
@@ -515,6 +639,49 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		unlinkSync(join(root, "junk", "loop"));
 		await waitForOutput(/Watching [^\n]* again/, w);
 		await waitForDeploymentOf(["main.bpmn"], baseline, w);
+	});
+
+	test("in extension mode, a failed redeploy after recovery of a file seen through a symlink alias does not suppress the next save of that content", {
+		skip:
+			recursiveWatchThrows ||
+			(process.platform === "win32" &&
+				"symlinks need elevated rights on Windows"),
+	}, async () => {
+		await mock.close();
+		mock = await startMockCluster({
+			gatewayVersion: "8.8.0",
+			rejectDeployments: true,
+		});
+		const parent = join(tempDir, "alias-recovery");
+		const root = join(parent, "watched");
+		mkdirSync(join(root, "junk"), { recursive: true });
+		mkdirSync(join(parent, "real"), { recursive: true });
+		writeFileSync(join(parent, "real", "main.bpmn"), BPMN("main"));
+		symlinkSync(join(parent, "real", "main.bpmn"), join(root, "alias.bpmn"));
+		symlinkSync("loop", join(root, "junk", "loop"));
+		watcher = startWatchProcess({
+			watchDir: root,
+			extraArgs: [join(parent, "real")],
+			dataDir,
+			env: { CAMUNDA_BASE_URL: mock.baseUrl },
+		});
+		const w = watcher;
+		await waitForOutput(/Cannot watch [^\n]*loop/, w);
+		const baseline = mock.deployments.length;
+		const failures = countMatches(w, /Failed to deploy|failed/gi);
+		unlinkSync(join(root, "junk", "loop"));
+		await waitForOutput(/Watching [^\n]* again/, w);
+		await waitUntil(() => mock.deployments.length > baseline, w);
+		await waitUntil(
+			() => countMatches(w, /Failed to deploy|failed/gi) > failures,
+			w,
+		);
+		const afterRecovery = mock.deployments.length;
+		// The recovery deploy (through the alias) failed: saving the same
+		// content through the real path must retry, not be dropped as a
+		// duplicate of the recovery's claim.
+		writeFileSync(join(parent, "real", "main.bpmn"), BPMN("main"));
+		await waitUntil(() => mock.deployments.length > afterRecovery, w);
 	});
 
 	test("in extension mode, the redeploy after recovery keeps applying the .c8ignore of all watched paths", {
