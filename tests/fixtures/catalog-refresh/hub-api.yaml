@@ -1,0 +1,41 @@
+openapi: 3.0.3
+info:
+  title: Camunda Hub Public API
+  version: "0.1"
+paths:
+  /info:
+    get:
+      operationId: getInfo
+      summary: Get API info
+      tags: [Info]
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+  /widgets/{widgetKey}:
+    get:
+      operationId: getWidget
+      summary: Get a widget
+      tags: [Widget]
+      x-added-in-version: "8.10"
+      parameters:
+        - name: widgetKey
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: reset
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object

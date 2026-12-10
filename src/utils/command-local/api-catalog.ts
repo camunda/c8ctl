@@ -44,6 +44,8 @@ export interface ApiSpecOperation {
 	}[];
 	readonly optionalTenantIdInBody: boolean;
 	readonly optionalTenantIdsInBody: boolean;
+	/** Union body variants that take an optional `tenantId` (by-ID variants). */
+	readonly optionalTenantIdInBodyVariants?: readonly unknown[];
 	readonly requestBodyContentTypes: readonly string[];
 	readonly vendorExtensions?: Readonly<Record<string, unknown>>;
 	readonly cli?: {
@@ -69,6 +71,12 @@ export interface ApiCatalogSource {
 	readonly multipartFileFields?: Readonly<
 		Record<string, readonly ApiFileField[]>
 	>;
+	/**
+	 * Further flag names of the namespace's command (e.g. `refresh`'s
+	 * `--spec` and `--reset`) that a query parameter must not take: such a
+	 * parameter gets a `query-<name>` flag instead.
+	 */
+	readonly reservedFlags?: readonly string[];
 }
 
 /** A multipart body field filled with files from a flag. */
@@ -169,10 +177,13 @@ export interface ApiCatalog {
  * is reserved; a reserved one takes `query-<name>`, prefixed again until it
  * names no other parameter's flag, so every parameter gets its own flag.
  */
-function queryFlagNames(params: readonly string[]): string[] {
-	const taken = new Set(params.filter((p) => !RESERVED_FLAG_NAMES.has(p)));
+function queryFlagNames(
+	params: readonly string[],
+	reserved: ReadonlySet<string>,
+): string[] {
+	const taken = new Set(params.filter((p) => !reserved.has(p)));
 	return params.map((param) => {
-		if (!RESERVED_FLAG_NAMES.has(param)) return param;
+		if (!reserved.has(param)) return param;
 		let flag = `query-${param}`;
 		while (taken.has(flag)) flag = `query-${flag}`;
 		taken.add(flag);
@@ -184,6 +195,7 @@ function toCommand(
 	op: ApiSpecOperation,
 	cli: NonNullable<ApiSpecOperation["cli"]>,
 	source: ApiCatalogSource,
+	reserved: ReadonlySet<string>,
 ): ApiCommand {
 	const added = op.vendorExtensions?.["x-added-in-version"];
 	const fields = source.multipartFileFields ?? {};
@@ -195,7 +207,10 @@ function toCommand(
 		: op.optionalTenantIdInBody
 			? "tenantId"
 			: undefined;
-	const queryFlags = queryFlagNames(op.queryParams.map((q) => q.name));
+	const queryFlags = queryFlagNames(
+		op.queryParams.map((q) => q.name),
+		reserved,
+	);
 	return {
 		operationId: op.operationId,
 		clientMethod: op.operationId.replace(/XML/g, "Xml"),
@@ -233,12 +248,21 @@ function startsWith(words: readonly string[], path: readonly string[]) {
 export function createApiCatalog(source: ApiCatalogSource): ApiCatalog {
 	const commands: ApiCommand[] = [];
 	const excluded: ApiExclusion[] = [];
+	// A query flag must not shadow a global flag, a flag of the namespace's
+	// own commands, or a file flag of any of its multipart operations.
+	const reserved = new Set([
+		...RESERVED_FLAG_NAMES,
+		...(source.reservedFlags ?? []),
+		...Object.values(source.multipartFileFields ?? {}).flatMap((fields) =>
+			fields.map((f) => f.flag),
+		),
+	]);
 	for (const op of source.operations) {
 		if (!op.cli) {
 			excluded.push({ operationId: op.operationId });
 			continue;
 		}
-		commands.push(toCommand(op, op.cli, source));
+		commands.push(toCommand(op, op.cli, source, reserved));
 	}
 	commands.sort((a, b) =>
 		a.command.join(" ").localeCompare(b.command.join(" ")),

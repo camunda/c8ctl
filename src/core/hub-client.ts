@@ -69,19 +69,31 @@ export function createHubApiClient({
 	logLevel,
 }: HubClientOptions): HubClient {
 	const fetchImpl = baseFetch ?? ((input, init) => fetch(input, init));
-	return createHubClient({
+	const effectiveFetch = tokenProvider
+		? withBearerToken(tokenProvider, fetchImpl)
+		: baseFetch;
+	const client = createHubClient({
 		env: logLevel ? { ...env, CAMUNDA_SDK_LOG_LEVEL: logLevel } : { ...env },
 		// SDK diagnostics go to stderr so they never corrupt `--json` stdout.
 		log: { transport: sdkStderrLogTransport },
-		...(tokenProvider
-			? {
-					config: { CAMUNDA_AUTH_STRATEGY: "NONE" },
-					fetch: withBearerToken(tokenProvider, fetchImpl),
-				}
-			: baseFetch
-				? { fetch: baseFetch }
-				: {}),
+		...(tokenProvider && { config: { CAMUNDA_AUTH_STRATEGY: "NONE" } }),
+		...(effectiveFetch && { fetch: effectiveFetch }),
 	});
+	if (effectiveFetch) hubFetches.set(client, effectiveFetch);
+	return client;
+}
+
+/** The fetch each Hub client created here sends its requests with. */
+const hubFetches = new WeakMap<HubClient, typeof fetch>();
+
+/**
+ * The fetch `client` sends its requests with, when c8ctl gave it one (the
+ * bearer-token wrapper of a `tokenProvider`, or the host's fetch). A request
+ * made outside the SDK for the same client (`rawRequest`) must use it, or it
+ * goes out without the client's credentials.
+ */
+export function hubClientFetchOf(client: HubClient): typeof fetch | undefined {
+	return hubFetches.get(client);
 }
 
 const CREDENTIALS_HINT =
@@ -111,6 +123,37 @@ function tokenFetchFailure(
  * cause: a response may echo the bearer token, and none of it may reach the
  * output (text, JSON or `--verbose`).
  */
+/**
+ * A Hub 401/403 error. It never carries the response or its cause: a Hub
+ * error response can echo the bearer token.
+ */
+function hubAuthError(code: "unauthorized" | "forbidden"): C8ctlError {
+	return code === "unauthorized"
+		? new C8ctlError(
+				"unauthorized",
+				`Hub rejected the request as unauthenticated (HTTP 401). ${CREDENTIALS_HINT}`,
+			)
+		: new C8ctlError(
+				"forbidden",
+				"Hub denied the request (HTTP 403). The API client is authenticated but lacks the permission: grant it access to Hub (and to the workspace or project) in Console, then try again.",
+			);
+}
+
+/**
+ * `classifyHubError` for an error that is already a `C8ctlError` (e.g. from
+ * `rawRequest`): a 401/403 becomes the Hub error, without the response
+ * detail, problem or cause that may echo the bearer token.
+ */
+export function redactHubError(error: unknown): unknown {
+	if (
+		isC8ctlError(error) &&
+		(error.code === "unauthorized" || error.code === "forbidden")
+	) {
+		return hubAuthError(error.code);
+	}
+	return error;
+}
+
 export function classifyHubError(error: unknown): C8ctlError {
 	if (isC8ctlError(error)) return error;
 	const token = tokenFetchFailure(error);
@@ -132,15 +175,8 @@ export function classifyHubError(error: unknown): C8ctlError {
 	const classified = classifyClusterError(error);
 	switch (classified.code) {
 		case "unauthorized":
-			return new C8ctlError(
-				"unauthorized",
-				`Hub rejected the request as unauthenticated (HTTP 401). ${CREDENTIALS_HINT}`,
-			);
 		case "forbidden":
-			return new C8ctlError(
-				"forbidden",
-				"Hub denied the request (HTTP 403). The API client is authenticated but lacks the permission: grant it access to Hub (and to the workspace or project) in Console, then try again.",
-			);
+			return hubAuthError(classified.code);
 		case "connection-failed": {
 			const problem = problemOf(error);
 			return new C8ctlError(

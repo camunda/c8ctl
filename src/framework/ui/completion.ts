@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, platform, userInfo } from "node:os";
 import { join } from "node:path";
 import { c8ctl, getLogger, getUserDataDir } from "../../core/index.ts";
+import { clusterApiCatalog, hubApiCatalog } from "../../utils/index.ts";
 import {
 	COMMAND_REGISTRY,
 	type CommandDef,
@@ -56,11 +57,21 @@ function registryEntries(): [string, CommandDef][] {
 
 /**
  * The completion version header: the CLI version, plus a hash of the
- * installed extensions so adding, updating or removing one refreshes
- * installed completions.
+ * installed extensions and refreshed API catalogs, so adding, updating or
+ * removing one refreshes installed completions.
  */
 export function completionStamp(): string {
-	const stamp = extensionsStamp();
+	const catalogs = [clusterApiCatalog, hubApiCatalog]
+		.map((catalog) => {
+			const origin = catalog.origin();
+			return origin.kind === "refreshed"
+				? `${catalog.namespace}@${origin.manifest.specHash}`
+				: "";
+		})
+		.filter((s) => s !== "");
+	const stamp = [extensionsStamp(), ...catalogs]
+		.filter((s) => s !== "")
+		.join(",");
 	if (stamp === "") return c8ctl.version;
 	const hash = createHash("sha256").update(stamp).digest("hex").slice(0, 12);
 	return `${c8ctl.version}+ext.${hash}`;

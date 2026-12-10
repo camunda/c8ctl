@@ -296,7 +296,22 @@ export function createClientFromConfig(
 		});
 	}
 
-	return createCamundaClient(options);
+	const client = createCamundaClient(options);
+	if (options.fetch) gatewayFetches.set(client, options.fetch);
+	return client;
+}
+
+/** The fetch each client created here sends its requests with. */
+const gatewayFetches = new WeakMap<CamundaClient, FetchFn>();
+
+/**
+ * The fetch `client` sends its requests with, when c8ctl gave it one (a
+ * gateway profile's custom headers and `exactBaseUrl` rewrite, or the
+ * host's fetch). A request made outside the SDK for the same connection
+ * (`rawRequest`) uses it, so it reaches the same URL with the same headers.
+ */
+export function clientFetchOf(client: CamundaClient): FetchFn | undefined {
+	return gatewayFetches.get(client);
 }
 
 /**
