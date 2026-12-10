@@ -258,6 +258,25 @@ for (const [verb, suffix] of VERBS) {
 			});
 		}
 
+		for (const empty of [["--version"], ["--version="]]) {
+			test(`rejects an empty ${empty[0]} instead of acting on all versions (#896)`, async () => {
+				const result = await c8(
+					verb,
+					"pd",
+					"--dry-run",
+					"--processDefinitionId",
+					"order-process",
+					...empty,
+				);
+
+				assert.strictEqual(result.status, 1, `stdout: ${result.stdout}`);
+				assert.ok(
+					result.stderr.includes("Invalid --version"),
+					`stderr: ${result.stderr}`,
+				);
+			});
+		}
+
 		test("help for the verb lists the process-definition resource and --includeProcessInstances", async () => {
 			const result = await c8WithOptions(
 				{ env: { C8CTL_OUTPUT_MODE: "text" } },
@@ -288,3 +307,32 @@ for (const [verb, suffix] of VERBS) {
 		});
 	});
 }
+
+describe("CLI behavioural: invalid --version on other readers (#896)", () => {
+	const COMMANDS: string[][] = [
+		["create", "pi", "--dry-run", "--id=order-process"],
+		["await", "pi", "--dry-run", "--id=order-process"],
+		["search", "pd", "--id=order-process"],
+		["search", "pi", "--id=order-process"],
+		["list", "pi", "--id=order-process"],
+	];
+	const BAD: string[][] = [
+		["--version"],
+		["--version="],
+		["--version", "1.5"],
+		["--version", "2abc"],
+	];
+	for (const command of COMMANDS) {
+		for (const bad of BAD) {
+			test(`${command.slice(0, 2).join(" ")} rejects ${bad.join(" ")}`, async () => {
+				const result = await c8(...command, ...bad);
+
+				assert.strictEqual(result.status, 1, `stdout: ${result.stdout}`);
+				assert.ok(
+					result.stderr.includes("Invalid --version"),
+					`stderr: ${result.stderr}`,
+				);
+			});
+		}
+	}
+});
