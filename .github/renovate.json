@@ -45,6 +45,11 @@
       "enabled": false
     },
     {
+      "description": "semantic-release 26 depends on prerelease plugins (@semantic-release/npm 14.0.0-beta, commit-analyzer 14.0.0-beta, release-notes-generator 15.0.0-beta). Stay on 25.x until 26 depends only on stable releases; then remove this rule.",
+      "matchPackageNames": ["semantic-release"],
+      "allowedVersions": "<26"
+    },
+    {
       "description": "@types/node tracks the lowest supported Node (22, engines ^22.20.0 || >=24.5.0), so code that needs a newer Node API fails typecheck instead of failing at runtime on Node 22. Raise together with the minimum supported Node.",
       "matchPackageNames": ["@types/node"],
       "allowedVersions": "<23"
