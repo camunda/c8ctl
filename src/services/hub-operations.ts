@@ -22,6 +22,7 @@ import {
 	callHub,
 	createHubApiClient,
 	isRecord,
+	redactHubError,
 	throwIfCancelled,
 } from "../core/index.ts";
 import type { ApiSpecOperation } from "../utils/index.ts";
@@ -201,7 +202,13 @@ export async function callHubOperationByName(
 			client.getConfig().restAddress,
 		);
 		const headers = await callHub(() => client.getAuthHeaders(), ctx);
-		return rawRequest({ ...request, headers }, ctx);
+		try {
+			return await callHub(() => rawRequest({ ...request, headers }, ctx), ctx);
+		} catch (error) {
+			// rawRequest's 401/403 errors keep the response, which can echo
+			// the bearer token: replace them with the Hub errors.
+			throw redactHubError(error);
+		}
 	}
 	throwIfCancelled(ctx);
 	const client = input.client ?? createHubServiceClient(input, ctx);

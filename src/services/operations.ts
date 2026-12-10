@@ -7,6 +7,7 @@
  * a host uses `callOperation` for any operation that has no curated service.
  */
 
+import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import {
 	buildOperationRequest,
 	type OperationId,
@@ -23,6 +24,7 @@ import type {
 import {
 	C8ctlError,
 	callCluster,
+	clientFetchOf,
 	connect,
 	DEFAULT_PAGE_SIZE,
 	fetchAllPages,
@@ -274,6 +276,19 @@ export async function callOperation<Op extends ClusterOperation>(
 	return callCluster(() => invokeClientCall(client, call), ctx);
 }
 
+/**
+ * `ctx` with the fetch `client` sends its requests with, so a request sent
+ * outside the SDK for the same connection gets the same custom headers and
+ * base-URL handling (gateway profiles).
+ */
+export function withClientFetch(
+	client: CamundaClient,
+	ctx: C8ctlContext,
+): C8ctlContext {
+	const fetch = clientFetchOf(client);
+	return fetch ? { ...ctx, fetch } : ctx;
+}
+
 export interface CallOperationByNameInput extends ClusterInput {
 	/** The operation name, e.g. from a catalogue or user input. */
 	operation: string;
@@ -320,7 +335,8 @@ export async function callOperationByName(
 			client.getConfig().restAddress,
 		);
 		const headers = await callCluster(() => client.getAuthHeaders(), ctx);
-		return rawRequest({ ...request, headers }, ctx);
+		// The client's fetch: a gateway profile's headers and exact base URL.
+		return rawRequest({ ...request, headers }, withClientFetch(client, ctx));
 	}
 	const { client, defaultTenantId } = connect(input.target, ctx);
 	const body = withTenantDefault(

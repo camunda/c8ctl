@@ -1110,68 +1110,97 @@ const CLUSTER_CATALOG_REFRESH_FLAGS: Record<string, FlagDef> = {
  * generated operation. The handler rejects a flag the chosen operation does
  * not take.
  */
-const CLUSTER_API_FLAGS: Record<string, FlagDef> = {
-	body: {
-		type: "string",
-		description:
-			"Request body as JSON, or @<file> to read it from a file (operations with a body)",
-		rejectEmpty: true,
-	},
-	file: {
-		type: "string",
-		multiple: true,
-		description:
-			"File to upload, repeatable (multipart operations: deployment create, document create, documents create)",
-		rejectEmpty: true,
-	},
-	...Object.fromEntries(
-		[...clusterApiQueryFlags()].map(([flag, operations]) => [
-			flag,
-			{
-				type: "string" as const,
-				description: `Query parameter of ${operations.join(", ")}`,
-				rejectEmpty: true,
-				...(flag === "tenantId" && { validate: TenantId.assumeExists }),
-			},
-		]),
-	),
-	...CLUSTER_CATALOG_REFRESH_FLAGS,
-};
+function clusterApiFlags(): Record<string, FlagDef> {
+	return {
+		body: {
+			type: "string",
+			description:
+				"Request body as JSON, or @<file> to read it from a file (operations with a body)",
+			rejectEmpty: true,
+		},
+		file: {
+			type: "string",
+			multiple: true,
+			description:
+				"File to upload, repeatable (multipart operations: deployment create, document create, documents create)",
+			rejectEmpty: true,
+		},
+		...Object.fromEntries(
+			[...clusterApiQueryFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					description: `Query parameter of ${operations.join(", ")}`,
+					rejectEmpty: true,
+					...(flag === "tenantId" && { validate: TenantId.assumeExists }),
+				},
+			]),
+		),
+		...CLUSTER_CATALOG_REFRESH_FLAGS,
+	};
+}
+const CLUSTER_API_FLAGS: Record<string, FlagDef> = clusterApiFlags();
 
 /**
  * Flags of `c8ctl hub`: `--body` plus every query parameter of any generated
  * Hub operation. The handler rejects a flag the chosen operation does not take.
  */
-const HUB_FLAGS: Record<string, FlagDef> = {
-	body: {
-		type: "string",
-		description:
-			"Request body as JSON, or @<file> to read it from a file (operations with a body)",
-		rejectEmpty: true,
-	},
-	...Object.fromEntries(
-		[...hubApiCatalog.fileFlags()].map(([flag, operations]) => [
-			flag,
-			{
-				type: "string" as const,
-				multiple: true,
-				description: `File to upload, repeatable (multipart operations: ${operations.join(", ")})`,
-				rejectEmpty: true,
-			},
-		]),
-	),
-	...Object.fromEntries(
-		[...hubApiCatalog.queryFlags()].map(([flag, operations]) => [
-			flag,
-			{
-				type: "string" as const,
-				description: `Query parameter of ${operations.join(", ")}`,
-				rejectEmpty: true,
-			},
-		]),
-	),
-	...CATALOG_REFRESH_FLAGS,
-};
+function hubApiFlags(): Record<string, FlagDef> {
+	return {
+		body: {
+			type: "string",
+			description:
+				"Request body as JSON, or @<file> to read it from a file (operations with a body)",
+			rejectEmpty: true,
+		},
+		...Object.fromEntries(
+			[...hubApiCatalog.fileFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					multiple: true,
+					description: `File to upload, repeatable (multipart operations: ${operations.join(", ")})`,
+					rejectEmpty: true,
+				},
+			]),
+		),
+		...Object.fromEntries(
+			[...hubApiCatalog.queryFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					description: `Query parameter of ${operations.join(", ")}`,
+					rejectEmpty: true,
+				},
+			]),
+		),
+		...CATALOG_REFRESH_FLAGS,
+	};
+}
+const HUB_FLAGS: Record<string, FlagDef> = hubApiFlags();
+
+function replaceFlags(
+	target: Record<string, FlagDef>,
+	next: Record<string, FlagDef>,
+): void {
+	for (const key of Object.keys(target)) delete target[key];
+	Object.assign(target, next);
+}
+
+/**
+ * Pick up a refreshed (or reset) catalog in this process: read the
+ * catalog cache of `namespace` again and rebuild its query and file flags,
+ * so help and completions generated afterwards show its operations.
+ */
+export function reloadApiCatalog(namespace: "cluster-api" | "hub"): void {
+	if (namespace === "hub") {
+		hubApiCatalog.reload();
+		replaceFlags(HUB_FLAGS, hubApiFlags());
+	} else {
+		clusterApiCatalog.reload();
+		replaceFlags(CLUSTER_API_FLAGS, clusterApiFlags());
+	}
+}
 
 /**
  * Flags of a generated API namespace: `--body` plus every query parameter

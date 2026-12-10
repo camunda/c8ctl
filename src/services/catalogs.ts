@@ -18,7 +18,6 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
-	readdirSync,
 	readFileSync,
 	renameSync,
 	rmSync,
@@ -50,7 +49,9 @@ import {
 	isSpecOperation,
 	type RefreshableNamespace,
 	readCatalogCache,
+	withConsoleCaptured,
 } from "../utils/index.ts";
+import { withClientFetch } from "./operations.ts";
 import { rawResponse } from "./raw-request.ts";
 
 /** The upstream repository of the Orchestration Cluster API spec. */
@@ -318,6 +319,7 @@ async function fetchInto(
 			);
 		}
 		const headers = await callCluster(() => client.getAuthHeaders(), ctx);
+		// Sent with the client's fetch: a gateway profile's custom headers.
 		const res = await rawResponse(
 			{
 				method: "GET",
@@ -326,7 +328,7 @@ async function fetchInto(
 				maxResponseBytes: MAX_CATALOG_SPEC_BYTES,
 				attempts: 3,
 			},
-			ctx,
+			withClientFetch(client, ctx),
 		);
 		write(res.bytes);
 		return { specDir, source: { kind: "cluster", url } };
@@ -357,16 +359,20 @@ async function fetchInto(
 
 /**
  * Bundle the spec in `specDir` into catalogue operations. The bundler
- * reports progress on the console; that is a host concern (the CLI routes
- * it away from stdout).
+ * reports progress on the console and has no logger option: its lines are
+ * captured and passed to the host as `notice` events, never printed.
  */
 async function bundleOperations(
 	specDir: string,
+	ctx: C8ctlContext,
 ): Promise<{ specHash: string; operations: ApiSpecOperation[] }> {
 	const { bundle } = await bundler();
 	let metadata: { specHash: string; operations: readonly unknown[] };
 	try {
-		({ metadata } = await bundle({ specDir }));
+		({ metadata } = await withConsoleCaptured(
+			(message) => emit(ctx, { type: "notice", message }),
+			() => bundle({ specDir }),
+		));
 	} catch (error) {
 		throw new C8ctlError(
 			"invalid-spec",
@@ -404,13 +410,8 @@ function commit(
 		});
 		renameSync(tmp, catalogCacheFile(namespace, dataDir));
 	} finally {
+		// Only this call's temp file: another refresh may be writing its own.
 		rmSync(tmp, { force: true });
-	}
-	// Remove temp files a crashed refresh left behind.
-	for (const entry of readdirSync(dir)) {
-		if (entry.startsWith(".catalog.") && entry.endsWith(".tmp")) {
-			rmSync(join(dir, entry), { force: true });
-		}
 	}
 }
 
@@ -461,7 +462,7 @@ export async function refreshApiCatalog(
 		const { specDir, source } = await fetchInto(namespace, input, workDir, ctx);
 		throwIfCancelled(ctx);
 		emit(ctx, { type: "progress", phase: "bundle", data: { namespace } });
-		const { specHash, operations } = await bundleOperations(specDir);
+		const { specHash, operations } = await bundleOperations(specDir, ctx);
 		throwIfCancelled(ctx);
 		const sdk = sdkInfo(namespace);
 		const manifest: CatalogManifest = {

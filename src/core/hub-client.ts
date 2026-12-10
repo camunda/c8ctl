@@ -111,6 +111,37 @@ function tokenFetchFailure(
  * cause: a response may echo the bearer token, and none of it may reach the
  * output (text, JSON or `--verbose`).
  */
+/**
+ * A Hub 401/403 error. It never carries the response or its cause: a Hub
+ * error response can echo the bearer token.
+ */
+function hubAuthError(code: "unauthorized" | "forbidden"): C8ctlError {
+	return code === "unauthorized"
+		? new C8ctlError(
+				"unauthorized",
+				`Hub rejected the request as unauthenticated (HTTP 401). ${CREDENTIALS_HINT}`,
+			)
+		: new C8ctlError(
+				"forbidden",
+				"Hub denied the request (HTTP 403). The API client is authenticated but lacks the permission: grant it access to Hub (and to the workspace or project) in Console, then try again.",
+			);
+}
+
+/**
+ * `classifyHubError` for an error that is already a `C8ctlError` (e.g. from
+ * `rawRequest`): a 401/403 becomes the Hub error, without the response
+ * detail, problem or cause that may echo the bearer token.
+ */
+export function redactHubError(error: unknown): unknown {
+	if (
+		isC8ctlError(error) &&
+		(error.code === "unauthorized" || error.code === "forbidden")
+	) {
+		return hubAuthError(error.code);
+	}
+	return error;
+}
+
 export function classifyHubError(error: unknown): C8ctlError {
 	if (isC8ctlError(error)) return error;
 	const token = tokenFetchFailure(error);
@@ -132,15 +163,8 @@ export function classifyHubError(error: unknown): C8ctlError {
 	const classified = classifyClusterError(error);
 	switch (classified.code) {
 		case "unauthorized":
-			return new C8ctlError(
-				"unauthorized",
-				`Hub rejected the request as unauthenticated (HTTP 401). ${CREDENTIALS_HINT}`,
-			);
 		case "forbidden":
-			return new C8ctlError(
-				"forbidden",
-				"Hub denied the request (HTTP 403). The API client is authenticated but lacks the permission: grant it access to Hub (and to the workspace or project) in Console, then try again.",
-			);
+			return hubAuthError(classified.code);
 		case "connection-failed": {
 			const problem = problemOf(error);
 			return new C8ctlError(

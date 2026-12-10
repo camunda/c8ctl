@@ -23,6 +23,19 @@ import {
 /** The namespaces whose catalogue can be refreshed. */
 export type RefreshableNamespace = "cluster-api" | "hub";
 
+/**
+ * The flags of `c8ctl <namespace> refresh`. A query parameter of a
+ * refreshable catalogue never takes one of these names (it gets
+ * `query-<name>`), so a refreshed operation cannot shadow them.
+ */
+export const CATALOG_REFRESH_FLAG_NAMES: readonly string[] = [
+	"spec",
+	"reset",
+	"ref",
+	"repo",
+	"from-cluster",
+];
+
 /** Version of the cache file format. */
 export const CATALOG_CACHE_SCHEMA = 1;
 
@@ -84,6 +97,10 @@ function isStringArray(value: unknown): value is string[] {
 	return Array.isArray(value) && value.every((v) => typeof v === "string");
 }
 
+function isOptionalString(value: unknown): boolean {
+	return value === undefined || typeof value === "string";
+}
+
 /** Whether `value` has the fields of a spec metadata operation the catalogue reads. */
 export function isSpecOperation(value: unknown): value is ApiSpecOperation {
 	if (!isRecord(value)) return false;
@@ -99,7 +116,10 @@ export function isSpecOperation(value: unknown): value is ApiSpecOperation {
 				typeof q.name === "string" &&
 				typeof q.required === "boolean",
 		) ||
-		!isStringArray(value.requestBodyContentTypes)
+		!isStringArray(value.requestBodyContentTypes) ||
+		!isOptionalString(value.summary) ||
+		!isOptionalString(value.description) ||
+		typeof value.eventuallyConsistent !== "boolean"
 	) {
 		return false;
 	}
@@ -278,6 +298,8 @@ export interface RefreshableApiCatalog extends ApiCatalog {
 	operation(operationId: string): ApiSpecOperation | undefined;
 	/** The catalogue built from the SDK's own metadata. */
 	sdk(): ApiCatalog;
+	/** Read the cache again, after a refresh or reset changed it. */
+	reload(): void;
 }
 
 const refreshable = new WeakSet<object>();
@@ -308,8 +330,15 @@ export function createRefreshableApiCatalog(
 				ops: ReadonlyMap<string, ApiSpecOperation>;
 		  }
 		| undefined;
+	const withReserved = {
+		...source,
+		reservedFlags: [
+			...(source.reservedFlags ?? []),
+			...CATALOG_REFRESH_FLAG_NAMES,
+		],
+	};
 	const sdk = () => {
-		sdkCatalog ??= createApiCatalog(source);
+		sdkCatalog ??= createApiCatalog(withReserved);
 		return sdkCatalog;
 	};
 	const resolve = () => {
@@ -321,7 +350,10 @@ export function createRefreshableApiCatalog(
 		const catalog =
 			resolved.origin.kind === "sdk"
 				? sdk()
-				: createApiCatalog({ ...source, operations: resolved.operations });
+				: createApiCatalog({
+						...withReserved,
+						operations: resolved.operations,
+					});
 		active = {
 			catalog,
 			origin: resolved.origin,
@@ -343,6 +375,9 @@ export function createRefreshableApiCatalog(
 		origin: () => resolve().origin,
 		operation: (id) => resolve().ops.get(id),
 		sdk,
+		reload: () => {
+			active = undefined;
+		},
 	};
 	refreshable.add(catalog);
 	return catalog;

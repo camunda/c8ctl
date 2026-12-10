@@ -19,6 +19,7 @@ export * from "./command-local/skills-install-helpers.ts";
 export * from "./command-local/suspension-rows.ts";
 export * from "./command-local/watch-constants.ts";
 export * from "./shared/camunda-json.ts";
+export * from "./shared/console-capture.ts";
 export * from "./shared/date-filter.ts";
 export * from "./shared/deploy-resolution.ts";
 export * from "./shared/deploy-resource-selection.ts";

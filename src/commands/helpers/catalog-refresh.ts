@@ -9,6 +9,8 @@ import {
 	type CommandContext,
 	type CommandResult,
 	clusterInputOf,
+	refreshCompletionsIfStale,
+	reloadApiCatalog,
 } from "../../framework/index.ts";
 import {
 	type ApiCatalogStatus,
@@ -29,27 +31,16 @@ function invalid(message: string, field: string): C8ctlError {
 }
 
 /**
- * Run `fn` with `console.log`/`console.info` sent to stderr: the schema
- * bundler reports progress on stdout, which must stay clean for `--json`.
+ * Pick up the changed catalog now: reload it (and the namespace's flags) in
+ * this process and regenerate installed completion scripts, so its
+ * commands complete without another c8ctl invocation.
  */
-async function withConsoleOnStderr<T>(
-	verbose: boolean,
-	fn: () => Promise<T>,
-): Promise<T> {
-	const { log, info, warn } = console;
-	const toStderr = (...args: unknown[]) => {
-		if (verbose) process.stderr.write(`${args.map(String).join(" ")}\n`);
-	};
-	console.log = toStderr;
-	console.info = toStderr;
-	console.warn = toStderr;
-	try {
-		return await fn();
-	} finally {
-		console.log = log;
-		console.info = info;
-		console.warn = warn;
-	}
+function catalogChanged(
+	namespace: RefreshableNamespace,
+	ctx: CommandContext,
+): void {
+	reloadApiCatalog(namespace);
+	refreshCompletionsIfStale(ctx.isDryRun);
 }
 
 function summaryLines(status: ApiCatalogStatus): string[] {
@@ -108,6 +99,7 @@ export async function runCatalogRefresh(
 	}
 	if (reset) {
 		const { removed } = resetApiCatalog({ namespace }, {});
+		catalogChanged(namespace, ctx);
 		return {
 			kind: "success",
 			message: removed
@@ -115,20 +107,27 @@ export async function runCatalogRefresh(
 				: `No refreshed ${namespace} catalog; the SDK catalog is in use`,
 		};
 	}
-	const result = await withConsoleOnStderr(ctx.verbose, () =>
-		refreshApiCatalog(
-			{
-				namespace,
-				...(ref !== undefined && { ref }),
-				...(repo !== undefined && { repo }),
-				...(spec !== undefined && { spec }),
-				...(fromCluster && {
-					fromCluster: { target: clusterInputOf(ctx).target },
-				}),
+	const result = await refreshApiCatalog(
+		{
+			namespace,
+			...(ref !== undefined && { ref }),
+			...(repo !== undefined && { repo }),
+			...(spec !== undefined && { spec }),
+			...(fromCluster && {
+				fromCluster: { target: clusterInputOf(ctx).target },
+			}),
+		},
+		{
+			// The bundler's progress lines: stderr with --verbose (stdout
+			// stays clean for --json), else nothing.
+			onProgress: (event) => {
+				if (ctx.verbose && event.type === "notice") {
+					process.stderr.write(`${event.message}\n`);
+				}
 			},
-			{},
-		),
+		},
 	);
+	catalogChanged(namespace, ctx);
 	if (ctx.logger.mode === "json") return { kind: "get", data: result };
 	const origin = describeCatalogOrigin({
 		kind: "refreshed",
