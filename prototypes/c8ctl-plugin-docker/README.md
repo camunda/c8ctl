@@ -42,6 +42,6 @@ c8 unload plugin c8ctl-plugin-docker
 1. **Entry point.** Here the plugin owns its own `cluster-docker` command. The epic wants `c8 cluster start --runtime docker`; that needs the chunk 1a runtime seam, which is not designed yet.
 2. **`--with hub`.** The epic text reads `--with hub` as hub-only (cluster unticked), but also calls the cluster unit untickable. This prototype reads `--with hub` as cluster + Hub (`full`) and spells the standalone mode `--with hub-only`. Which reading is the contract?
 3. **Profiles vs. ticks.** The Compose artifact has three shapes (light, full, hub-only), not a free combination; Hub without Optimize (or the reverse) is not available. Is a note enough, or should the menu only offer the three shapes?
-4. **Integrity.** The release carries a cosign bundle; verification before extraction is a TODO here.
+4. **Integrity and extraction.** The release carries a cosign bundle; verification before extraction is a TODO here. Extraction shells out to `unzip` or a zip-capable `tar`; a Linux host without `unzip` (GNU tar cannot read zip) fails with a clear message. A real plugin should extract in-process.
 5. **State and shared verbs.** The prototype keeps `{version, profile}` in `<user data dir>/docker/state.json` so `status`/`stop` find the stack. The epic's shared status/logs/stop and the project file (`.c8ctl/cluster.yaml`) would replace this.
 6. **Ports.** Connectors use 8086 (C8Run and the released Compose file). The Helm/kind port-forward convention is 8088.

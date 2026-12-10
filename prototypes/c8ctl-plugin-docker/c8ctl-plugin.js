@@ -56,8 +56,13 @@ async function pullRelease(version) {
 	const zip = `${dir}.zip`;
 	writeFileSync(zip, Buffer.from(await res.arrayBuffer()));
 	// TODO(contract): verify the release's cosign bundle before extracting.
-	const r = spawnSync('unzip', ['-o', '-q', zip, '-d', dir], { stdio: 'inherit' });
-	if (r.status !== 0) throw new Error('unzip failed');
+	// Node has no built-in unzip. Try `unzip`, then `tar` (bsdtar reads zip on macOS and Windows).
+	// TODO(contract): a real plugin should extract in-process instead of needing either tool.
+	const extracted = [
+		['unzip', ['-o', '-q', zip, '-d', dir]],
+		['tar', ['-xf', zip, '-C', dir]],
+	].some(([cmd, args]) => spawnSync(cmd, args, { stdio: 'ignore' }).status === 0);
+	if (!extracted) throw new Error(`Could not extract ${zip}: needs \`unzip\` or a zip-capable \`tar\` (bsdtar).`);
 	if (!existsSync(join(dir, composeFile))) {
 		throw new Error(`Release docker-compose-${version} has no ${composeFile} (the profiles file ships with camunda-distributions chunk 2).`);
 	}
