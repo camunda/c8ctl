@@ -33,7 +33,7 @@ jobs:
       contents: read
       security-events: read
       id-token: write # Vault login in the gate's read-only collect job
-    uses: camunda/sdk-infra/.github/workflows/sdk-security-gate.yml@v2.2.0
+    uses: camunda/sdk-infra/.github/workflows/sdk-security-gate.yml@v2.4.0
     with:
       sdk-infra-ref: v2.2.0
       override-reason: ${{ vars.SECURITY_GATE_OVERRIDE_REASON }}
@@ -94,7 +94,7 @@ jobs:
     needs: [test, security-gate, release]
     if: ${{ always() && contains(needs.*.result, 'failure') }}
     permissions: {}
-    uses: camunda/sdk-infra/.github/workflows/sdk-slack-notify.yml@v2.2.0
+    uses: camunda/sdk-infra/.github/workflows/sdk-slack-notify.yml@v2.4.0
     with:
       repo-name: c8ctl
       workflow-name: Release
