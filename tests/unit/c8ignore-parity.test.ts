@@ -190,6 +190,43 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		],
 	},
 	{
+		name: "directory-only globstar (keep/**/) matches subfolders, not keep/ itself (#885)",
+		patterns: ["keep/**/"],
+		expect: [
+			["a.bpmn", false],
+			["keep/", false],
+			["keep/kept.bpmn", false],
+			["keep/sub/", true],
+			["keep/sub/s.bpmn", true],
+			["keep/sub/deep/", true],
+			["keep/sub/deep/d.bpmn", true],
+			["other/other.bpmn", false],
+		],
+	},
+	{
+		name: "directory-only globstar negation cannot re-open an excluded folder (#885)",
+		patterns: ["keep/", "!keep/**/"],
+		expect: [
+			["a.bpmn", false],
+			["keep/", true],
+			["keep/kept.bpmn", true],
+			["keep/sub/", true],
+			["keep/sub/s.bpmn", true],
+			["other/other.bpmn", false],
+		],
+	},
+	{
+		name: "directory-only globstar negation after wildcard exclusion (#885)",
+		patterns: ["*/", "!keep/**/"],
+		expect: [
+			["a.bpmn", false],
+			["keep/", true],
+			["keep/kept.bpmn", true],
+			["keep/sub/s.bpmn", true],
+			["other/other.bpmn", true],
+		],
+	},
+	{
 		name: "recursive directory negation re-includes matching files at any depth",
 		patterns: ["*.bpmn", "!keep/**"],
 		expect: [

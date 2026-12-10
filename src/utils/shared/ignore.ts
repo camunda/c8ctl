@@ -83,7 +83,15 @@ export function parsePattern(raw: string): ParsedPattern | null {
 
 	let globs: string[];
 	let entryGlobs: string[];
-	if (dirOnly) {
+	if (dirOnly && pattern.endsWith("/**")) {
+		// Directory-only with a trailing globstar (`dir/**/`): match the
+		// subfolders of `dir/` (at any depth) and their contents, but NOT the
+		// `dir/` entry itself — `**` would otherwise match zero segments, so
+		// `dir/` (and files directly inside it) would match. Mirrors git (#885).
+		const core = pattern.slice(0, -3);
+		globs = [`${core}/*/`, `${core}/*/**/`, `${core}/*/*`, `${core}/*/*/**`];
+		entryGlobs = [`${core}/*/`, `${core}/*/**/`];
+	} else if (dirOnly) {
 		// Directory-only (`dir/`): match the directory entry (queried with a
 		// trailing slash) and everything under it, but NOT a bare path of the
 		// same name. `dir/**` matches `dir/` and `dir/child`, never bare `dir`.
