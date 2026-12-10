@@ -666,7 +666,7 @@ export async function loadInstalledPlugins({
 
 	// Then load user-installed plugins
 	// Read-only: do not create the plugins directory just to look into it, so
-	// startup works when the data directory cannot be created (#1047).
+	// startup works when the data directory cannot be created.
 	const pluginsDir = getPluginsDir();
 	const nodeModulesPath = join(pluginsDir, "node_modules");
 
