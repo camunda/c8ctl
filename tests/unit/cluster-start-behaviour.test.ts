@@ -127,6 +127,25 @@ describe("CLI behavioural: cluster start failure", () => {
 		);
 		assert.doesNotMatch(combined, /TypeError/);
 	});
+
+	test("list-remote with credentials in C8CTL_C8RUN_DOWNLOAD_URL redacts them in the error (#1038)", async () => {
+		const result = await c8WithEnv(
+			{
+				C8CTL_C8RUN_DOWNLOAD_URL: baseUrl.replace(
+					"http://",
+					"http://qauser:sec-canary-x@",
+				),
+			},
+			"cluster",
+			"list-remote",
+		);
+
+		const combined = result.stdout + result.stderr;
+		assert.strictEqual(result.status, 1, combined);
+		assert.match(combined, /Failed to query the Camunda Download Center/);
+		assert.doesNotMatch(combined, /sec-canary-x/);
+		assert.doesNotMatch(combined, /qauser/);
+	});
 });
 
 describe("CLI behavioural: cluster start with a dropping download", () => {

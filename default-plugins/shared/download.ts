@@ -355,6 +355,14 @@ export function redactUrl(value: string, fallback = "(invalid URL)"): string {
 	}
 }
 
+/**
+ * Redacts credentials in any URL embedded in free text, such as an error
+ * message from undici that quotes the request URL verbatim.
+ */
+export function redactUrlsInText(text: string): string {
+	return text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]*@/gi, "$1***@");
+}
+
 function invalidDownloadUrlReason(value: string): string | null {
 	let parsed: URL;
 	try {
