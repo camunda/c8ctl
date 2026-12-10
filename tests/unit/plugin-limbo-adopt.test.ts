@@ -66,7 +66,87 @@ describe("limbo plugins are adopted (#1049)", () => {
 		);
 		writeFileSync(
 			join(pkgDir, "package.json"),
-			JSON.stringify({ name: NAME, version: "1.0.0", type: "module" }),
+			JSON.stringify({
+				name: NAME,
+				version: "1.0.0",
+				type: "module",
+				keywords: ["c8ctl-plugin"],
+			}),
+		);
+	});
+
+	function writeRegistry(plugins: Array<{ name: string; source: string }>) {
+		writeFileSync(
+			join(dataDir, "plugins.json"),
+			JSON.stringify({
+				plugins: plugins.map((p) => ({
+					...p,
+					installedAt: new Date(0).toISOString(),
+				})),
+			}),
+		);
+	}
+
+	test("sync plugins does not re-adopt a version-pinned registration", () => {
+		writeRegistry([{ name: `${NAME}@1.0.0`, source: `${NAME}@1.0.0` }]);
+		const r = run(dataDir, "sync", "plugins");
+		assert.doesNotMatch(r.output, /Adopted unregistered plugin/);
+		assert.deepStrictEqual(registeredNames(dataDir), [
+			`${NAME}@1.0.0=${NAME}@1.0.0`,
+		]);
+	});
+
+	test("sync plugins does not re-adopt a scoped version-pinned registration", () => {
+		const scoped = "@limbo-scope/c8ctl-plugin-x";
+		const dir = join(dataDir, "plugins", "node_modules", ...scoped.split("/"));
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			join(dir, "c8ctl-plugin.js"),
+			"export const commands = {};\n",
+		);
+		writeFileSync(
+			join(dir, "package.json"),
+			JSON.stringify({
+				name: scoped,
+				version: "1.0.0",
+				type: "module",
+				keywords: ["c8ctl"],
+			}),
+		);
+		writeRegistry([
+			{ name: NAME, source: NAME },
+			{ name: `${scoped}@^1`, source: `${scoped}@^1` },
+		]);
+		const r = run(dataDir, "sync", "plugins");
+		assert.doesNotMatch(r.output, /Adopted unregistered plugin/);
+		assert.strictEqual(registeredNames(dataDir).length, 2);
+	});
+
+	test("adopting an npm-aliased plugin records an alias source", () => {
+		const alias = "c8ctl-plugin-limbo-alias";
+		const dir = join(dataDir, "plugins", "node_modules", alias);
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			join(dir, "c8ctl-plugin.js"),
+			"export const commands = {};\n",
+		);
+		writeFileSync(
+			join(dir, "package.json"),
+			JSON.stringify({
+				name: "real-plugin-pkg",
+				version: "1.0.0",
+				type: "module",
+				keywords: ["c8ctl"],
+			}),
+		);
+		const r = run(dataDir, "downgrade", "plugin", alias, "0.9.0");
+		assert.match(r.output, /Adopted unregistered plugin/);
+		assert.deepStrictEqual(registeredNames(dataDir), [
+			`${alias}=${alias}@npm:real-plugin-pkg`,
+		]);
+		assert.match(
+			r.output,
+			/c8ctl-plugin-limbo-alias@npm:real-plugin-pkg@0\.9\.0/,
 		);
 	});
 

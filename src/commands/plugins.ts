@@ -659,9 +659,75 @@ function resolveInstallTarget(
 		return source;
 	}
 
-	return isUrlSource(source)
-		? `${source.split("#")[0]}#${version}`
-		: `${packageName}@${version}`;
+	if (isUrlSource(source)) return `${source.split("#")[0]}#${version}`;
+	// npm alias source (`alias@npm:real[@range]`): keep the alias and pin the
+	// real package, so the install never fetches an unrelated `alias` package.
+	const alias = parseNpmAliasSource(source);
+	if (alias) return `${alias.alias}@npm:${alias.real}@${version}`;
+	return `${packageName}@${version}`;
+}
+
+/**
+ * Parse an npm alias spec `alias@npm:real[@range]` (either side may be scoped).
+ */
+function parseNpmAliasSource(
+	source: string,
+): { alias: string; real: string } | null {
+	const idx = source.indexOf("@npm:", 1);
+	if (idx <= 0) return null;
+	const alias = source.slice(0, idx);
+	const rest = source.slice(idx + "@npm:".length);
+	const real = stripVersionSuffix(rest);
+	return real ? { alias, real } : null;
+}
+
+/**
+ * Strip an `@version` / `@npm:...` suffix from a package spec, keeping a
+ * leading scope: `foo@1.2.3` -> `foo`, `@s/foo@1` -> `@s/foo`.
+ */
+function stripVersionSuffix(spec: string): string {
+	const at = spec.indexOf("@", spec.startsWith("@") ? 1 : 0);
+	return at > 0 ? spec.slice(0, at) : spec;
+}
+
+/**
+ * Whether a store package is already registered, also under a version-pinned
+ * or aliased registration (`load plugin foo@1.2.3` registers `foo@1.2.3`).
+ */
+function isStorePackageRegistered(packageName: string): boolean {
+	if (isPluginRegistered(packageName)) return true;
+	return getRegisteredPlugins().some(
+		(p) => stripVersionSuffix(p.name) === packageName,
+	);
+}
+
+/**
+ * npm source to record for a store package: its directory name, or an alias
+ * spec `dir@npm:real` when package.json names a different package.
+ */
+function storePackageSource(pluginsDir: string, packageName: string): string {
+	try {
+		const pkg: unknown = JSON.parse(
+			readFileSync(
+				join(
+					pluginsDir,
+					"node_modules",
+					...packageName.split("/"),
+					"package.json",
+				),
+				"utf-8",
+			),
+		);
+		const name =
+			typeof pkg === "object" && pkg !== null && "name" in pkg
+				? pkg.name
+				: undefined;
+		if (typeof name === "string" && name.length > 0 && name !== packageName)
+			return `${packageName}@npm:${name}`;
+	} catch {
+		// fall back to the directory name
+	}
+	return packageName;
 }
 
 /**
@@ -676,13 +742,13 @@ function adoptLimboPlugin(
 	pluginsDir: string,
 	packageName: string,
 ): boolean {
-	if (isPluginRegistered(packageName)) return false;
+	if (isStorePackageRegistered(packageName)) return false;
 	// Same detection as startup loading/sync: only a real c8ctl plugin
 	// (with a c8ctl-plugin marker file) found by scanning the store is adopted,
 	// so transitive deps and traversal names like "../foo" are never registered.
 	if (!scanInstalledPlugins(join(pluginsDir, "node_modules")).has(packageName))
 		return false;
-	addPluginToRegistry(packageName, packageName);
+	addPluginToRegistry(packageName, storePackageSource(pluginsDir, packageName));
 	logger.info(`Adopted unregistered plugin ${packageName} into the registry`, {
 		essential: true,
 	});
