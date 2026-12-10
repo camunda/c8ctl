@@ -4,7 +4,6 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
-	readFileSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -90,9 +89,12 @@ describe("cluster URLs follow the HTTP port", () => {
 		const dir = mkdtempSync(join(tmpdir(), "c8ctl-port-"));
 		try {
 			assert.equal(readClusterPort(dir), 8080);
-			writeFileSync(join(dir, "cluster.port"), "9091\n");
+			plugin.writeRunningClusterRecord(dir, { version: "8.10.1", port: 9091 });
 			assert.equal(readClusterPort(dir), 9091);
-			writeFileSync(join(dir, "cluster.port"), "garbage");
+			writeFileSync(
+				join(dir, "cluster.pids"),
+				JSON.stringify({ version: "8.10.1", port: "garbage" }),
+			);
 			assert.equal(readClusterPort(dir), 8080);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
@@ -200,7 +202,7 @@ exit 7
 	test("removes the recorded port when a failed start leaves no survivors", async () => {
 		const result = await cluster({}, "start", "8.10.1", "--port=9091");
 		assert.equal(result.status, 7);
-		assert.equal(existsSync(join(cacheDir, "cluster.port")), false);
+		assert.equal(existsSync(join(cacheDir, "cluster.pids")), false);
 	});
 
 	test("explains when the cached c8run does not support --port", async () => {
@@ -283,10 +285,7 @@ globalThis.fetch = async () => new Response(JSON.stringify({ status: process.env
 		);
 		assert.match(start.stdout, /CAMUNDA_BASE_URL=http:\/\/localhost:9091\/v2/);
 		// The port is persisted by start itself, not by test scaffolding.
-		assert.equal(
-			readFileSync(join(cacheDir, "cluster.port"), "utf8").trim(),
-			"9091",
-		);
+		assert.equal(readClusterPort(cacheDir), 9091);
 
 		const status = await cluster("UP", "status");
 		assert.equal(status.status, 0, status.stderr);
@@ -308,9 +307,8 @@ globalThis.fetch = async () => new Response(JSON.stringify({ status: process.env
 
 		const stop = await cluster("DOWN", "stop");
 		assert.equal(stop.status, 0, stop.stderr);
-		// Stop reaps the marker set, including the recorded port.
-		assert.equal(existsSync(join(cacheDir, "cluster.port")), false);
-		assert.equal(existsSync(join(cacheDir, "cluster.active")), false);
+		// Stop removes the record, including the recorded port.
+		assert.equal(existsSync(join(cacheDir, "cluster.pids")), false);
 		const stopped = parseJson(await cluster("DOWN", "status", "--json"));
 		assert.equal(stopped.status, "stopped");
 	});

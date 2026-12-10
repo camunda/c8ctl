@@ -281,7 +281,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * Flipped by a successful fake `cluster start`; the health endpoint
  * follows it, so the setup flow observes a cluster that actually came up.
  * A marker file in C8RUN_CACHE_DIR mirrors the real plugin's
- * cluster.active marker, so a running cluster stays visible across the
+ * running-cluster record, so a running cluster stays visible across the
  * separate CLI processes of a test (setup run, then removal run).
  */
 let clusterRunning = clusterUpAtBoot;
