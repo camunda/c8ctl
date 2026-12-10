@@ -122,6 +122,48 @@ const facts: ReadonlyMap<string, OperationFacts> = new Map(
 	]),
 );
 
+const specPaths: ReadonlyMap<string, string> = new Map(
+	specMetadata.operations.map((op) => [
+		op.operationId.replace(/XML/g, "Xml"),
+		op.path,
+	]),
+);
+
+/**
+ * Refuse `.` and `..` as path parameters: URL normalisation removes such a
+ * dot segment, so the request would go to a different endpoint (another
+ * operation) than the one named and previewed.
+ *
+ * @throws {C8ctlError} `invalid-input` for a dot-segment path parameter.
+ */
+export function assertNoDotSegmentPathParams(
+	path: string | undefined,
+	input: unknown,
+): void {
+	if (!path || !isRecord(input)) return;
+	for (const name of pathParamNames(path)) {
+		const value = input[name];
+		if (value === undefined || value === null) continue;
+		let text: string;
+		try {
+			text = String(value);
+		} catch {
+			throw new C8ctlError(
+				"invalid-input",
+				`Path parameter '${name}' is not a valid value`,
+				{ field: name },
+			);
+		}
+		if (text === "." || text === "..") {
+			throw new C8ctlError(
+				"invalid-input",
+				`Path parameter '${name}' must not be '${text}'`,
+				{ field: name },
+			);
+		}
+	}
+}
+
 function isOperationId(name: string): name is OperationId {
 	return Object.hasOwn(operations, name);
 }
@@ -211,6 +253,7 @@ export function callOperationRequest(
 			),
 		);
 	}
+	assertNoDotSegmentPathParams(specPaths.get(operation), input.input);
 	const completed = withTenantDefault(operation, input.input, tenantId);
 	return previewOrInvalidInput(() =>
 		buildOperationRequest(
@@ -262,6 +305,7 @@ export async function callOperation<Op extends ClusterOperation>(
 	ctx: C8ctlContext = {},
 ): Promise<OperationResult<Op>> {
 	assertOperation(input.operation);
+	assertNoDotSegmentPathParams(specPaths.get(input.operation), input.input);
 	const { client, defaultTenantId } = connect(input.target, ctx);
 	const consistency = consistencyOf(input.operation, input.waitUpToMs);
 	const call = {
@@ -343,6 +387,7 @@ export async function callOperationByName(
 			withClientFetch(client, ctx),
 		);
 	}
+	assertNoDotSegmentPathParams(specPaths.get(operation), input.input);
 	const { client, defaultTenantId } = connect(input.target, ctx);
 	const body = withTenantDefault(
 		operation,
@@ -374,6 +419,7 @@ export async function callPagedOperation<Op extends PagedOperation>(
 	ctx: C8ctlContext = {},
 ): Promise<{ items: OperationItem<Op>[] }> {
 	assertOperation(input.operation);
+	assertNoDotSegmentPathParams(specPaths.get(input.operation), input.input);
 	const { client, defaultTenantId } = connect(input.target, ctx);
 	const completed = completeInput(
 		input.operation,
@@ -548,6 +594,7 @@ export function catalogOperationRequest(
 		Object.create(null),
 		input,
 	);
+	assertNoDotSegmentPathParams(spec.path, input);
 	let path = spec.path;
 	const pathNames = pathParamNames(spec.path);
 	for (const name of pathNames) {
