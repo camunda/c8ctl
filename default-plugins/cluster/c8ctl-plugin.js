@@ -1185,7 +1185,9 @@ async function installGABuild(config, archivePath, installDir) {
   rmSync(stagingRoot, { recursive: true, force: true });
 
   // `finally` does not run when a signal ends the process, so clean up here.
-  // The swap below is synchronous, so a signal can only land while extracting.
+  // A signal that lands during the synchronous swap below is only delivered on
+  // the next event-loop turn; `finally` yields one turn before removing these
+  // listeners, so the handler still runs and the command exits with 128 + signal.
   const extraction = new AbortController();
   let extracting = Promise.resolve();
   let interrupted = false;
@@ -1247,6 +1249,13 @@ async function installGABuild(config, archivePath, installDir) {
     }
     if (replacing) rmSync(backupDir, { recursive: true, force: true });
   } finally {
+    // Let a SIGINT/SIGTERM that arrived during the synchronous swap reach its
+    // handler: removing the listeners first would make Node drop it (#884).
+    // Signals are read in the poll phase. This code may itself run in a poll
+    // phase (after `await chmod`), whose check phase follows without polling
+    // again, so wait two check phases: a full loop turn, poll included, lies between.
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
     for (const [signal, handler] of signalHandlers) process.off(signal, handler);
     rmSync(stagingRoot, { recursive: true, force: true });
   }
