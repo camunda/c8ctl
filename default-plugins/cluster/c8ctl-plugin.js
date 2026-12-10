@@ -2801,10 +2801,13 @@ export async function waitForClusterExit(cacheDir, { timeoutMs = 60_000, interva
   return true;
 }
 
-// Read-only preview of the version `stopC8Run` would stop (and `stop --purge`
-// would purge), using the same selection order but changing nothing on disk.
+// Read-only preview of the version `stopC8Run` would return (and `stop --purge`
+// would purge), assuming the stop succeeds, but changing nothing on disk.
+// Mirrors stopC8Run's attribution: every live process it would stop — c8run
+// pidfile processes and the durable record's live PIDs/recovery survivors —
+// contributes its version, and a purge target exists only when they all agree.
 // Returns null when no single version can be determined (#927).
-function previewStopTarget(cacheDir, requestedVersion) {
+function previewStopTarget(cacheDir) {
   const record = readRunningClusterRecord(cacheDir);
   const signatures = record ? pidfileValidationSignatures(record) : new Map();
   const versionFile = join(cacheDir, VERSION_MARKER_FILE);
@@ -2815,21 +2818,27 @@ function previewStopTarget(cacheDir, requestedVersion) {
     ? readdirSync(cacheDir, { withFileTypes: true })
         .filter((e) => e.isDirectory() && e.name.startsWith('c8run-'))
         .map((e) => e.name.slice('c8run-'.length))
-        .sort()
     : [];
-  const live = installed.filter((version) =>
-    livePidfileEntries(cacheDir, { version, knownSignatures: signatures }).length > 0,
+  const versions = new Set(
+    installed.filter((version) =>
+      livePidfileEntries(cacheDir, { version, knownSignatures: signatures }).length > 0,
+    ),
   );
-  if (live.length === 0) {
+  if (record) {
+    for (const { version, pid, signature } of recordedClusterPidSignatures(record).values()) {
+      if (version && recordedPidIsLive(pid, signature)) versions.add(version);
+    }
+    for (const survivor of livePidfileSurvivors(record)) {
+      if (survivor.version) versions.add(survivor.version);
+    }
+  }
+  if (versions.size === 0) {
     // Stale marker: a real stop returns the marker version (if any).
     return existsSync(join(cacheDir, ACTIVE_MARKER_FILE)) && markerVersion
       ? markerVersion
       : null;
   }
-  for (const v of [requestedVersion, markerVersion, record?.version, ...live]) {
-    if (v && live.includes(v)) return v;
-  }
-  return null;
+  return versions.size === 1 ? versions.values().next().value : null;
 }
 
 export async function stopC8Run(
@@ -4652,7 +4661,7 @@ export const commands = {
         preview.purge = parsed.purge === true;
         // Report the installation a real stop would act on: the live
         // cluster's version, not the requested one (null if undeterminable).
-        const target = previewStopTarget(theCacheDir, version);
+        const target = previewStopTarget(theCacheDir);
         preview.version = target;
         preview.installDir = target ? join(theCacheDir, `c8run-${target}`) : null;
       }

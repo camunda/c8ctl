@@ -18,6 +18,9 @@ import { after, before, describe, test } from "node:test";
 import { c8WithEnv } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
 
+// @ts-expect-error — JS plugin has no declaration file
+const plugin = await import("../../default-plugins/cluster/c8ctl-plugin.js");
+
 describe("CLI behavioural: cluster --dry-run changes nothing", () => {
 	let server: Server;
 	let requests = 0;
@@ -167,6 +170,67 @@ describe("CLI behavioural: cluster --dry-run resolves targets like the real comm
 			assert.strictEqual(preview.installDir, dir);
 			assert.strictEqual(preview.purge, true);
 			assert.ok(existsSync(join(dir, "camunda.process")));
+		} finally {
+			rmSync(cacheDir, { recursive: true, force: true });
+		}
+	});
+
+	test("cluster stop --purge --dry-run previews a process tracked only by cluster.pids", async (t) => {
+		const canFingerprint = plugin.platformSupportsProcessSignature();
+		const signature = canFingerprint
+			? plugin.processStartSignature(process.pid)
+			: null;
+		if (canFingerprint && !signature) {
+			// A recorded PID is only trusted with its start signature here.
+			t.skip("process start signature unavailable in this environment");
+			return;
+		}
+		cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-dry-run-stop-record-"));
+		try {
+			const dir = join(cacheDir, "c8run-8.10.7");
+			mkdirSync(dir, { recursive: true });
+			// No .process pidfiles and no active marker: only the durable record.
+			writeFileSync(
+				join(cacheDir, "cluster.pids"),
+				JSON.stringify({
+					version: "8.10.7",
+					pids: [process.pid],
+					signatures: signature ? { [process.pid]: signature } : {},
+				}),
+			);
+			const preview = await run(
+				"cluster",
+				"stop",
+				"8.10",
+				"--purge",
+				"--dry-run",
+			);
+			assert.strictEqual(preview.version, "8.10.7");
+			assert.strictEqual(preview.installDir, dir);
+			assert.ok(existsSync(join(cacheDir, "cluster.pids")));
+		} finally {
+			rmSync(cacheDir, { recursive: true, force: true });
+		}
+	});
+
+	test("cluster stop --purge --dry-run previews null when live processes span installations", async () => {
+		cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-dry-run-stop-mixed-"));
+		try {
+			for (const v of ["8.10.5", "8.10.6"]) {
+				const dir = join(cacheDir, `c8run-${v}`);
+				mkdirSync(dir, { recursive: true });
+				writeFileSync(join(dir, "camunda.process"), String(process.pid));
+			}
+			writeFileSync(join(cacheDir, "cluster.version"), "8.10.5");
+			const preview = await run(
+				"cluster",
+				"stop",
+				"8.10",
+				"--purge",
+				"--dry-run",
+			);
+			assert.strictEqual(preview.version, null);
+			assert.strictEqual(preview.installDir, null);
 		} finally {
 			rmSync(cacheDir, { recursive: true, force: true });
 		}
