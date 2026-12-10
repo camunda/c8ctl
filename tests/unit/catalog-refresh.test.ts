@@ -600,6 +600,28 @@ describe("API catalog refresh", () => {
 			assert.strictEqual(requests.at(-1)?.apiKey, "gateway-key");
 		});
 
+		test("--from-cluster paths resolve against an exact-base-URL gateway", async () => {
+			const gw = {
+				baseUrl: `http://127.0.0.1:${port}/gw`,
+				authStrategy: "NONE" as const,
+				exactBaseUrl: true,
+			};
+			await refreshApiCatalog(
+				{ namespace: "cluster-api", fromCluster: { target: { cluster: gw } } },
+				{ dataDir },
+			);
+			const preview = callOperationRequest(
+				{ operation: "searchProbesNew", input: {} },
+				undefined,
+				{ restAddress: `http://127.0.0.1:${port}/gw` },
+				{ dataDir },
+			);
+			assert.strictEqual(
+				preview.url,
+				`http://127.0.0.1:${port}/gw/probes/search`,
+			);
+		});
+
 		test("refreshApiCatalog --from-cluster sends a gateway profile's headers", async () => {
 			await refreshApiCatalog(
 				{

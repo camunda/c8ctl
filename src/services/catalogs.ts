@@ -63,6 +63,9 @@ export const MAX_CATALOG_SPEC_BYTES = 20 * 1024 * 1024;
 /** The path a cluster serves its OpenAPI document at (springdoc). */
 export const CLUSTER_SPEC_PATH = "/v3/api-docs";
 
+/** The API prefix of the paths in the cluster's OpenAPI document. */
+const CLUSTER_API_PREFIX = "/v2";
+
 const SDKS: Record<
 	RefreshableNamespace,
 	{
@@ -336,13 +339,14 @@ async function fetchInto(
 			withClientFetch(client, ctx),
 		);
 		write(res.bytes);
-		// The cluster's document has origin-relative paths (/v2/…); the
-		// catalogue holds paths relative to the REST base (…/v2).
-		const basePath = new URL(restAddress).pathname.replace(/\/+$/, "");
+		// The cluster's document has paths under its API prefix (/v2/…),
+		// whatever gateway mount the profile uses; the catalogue holds paths
+		// relative to the REST base, so the prefix is stripped.
+		const basePath = CLUSTER_API_PREFIX;
 		return {
 			specDir,
 			source: { kind: "cluster", url },
-			...(basePath !== "" && { basePath }),
+			basePath,
 		};
 	}
 	if (namespace === "hub") {
