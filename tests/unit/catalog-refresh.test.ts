@@ -176,14 +176,17 @@ describe("API catalog refresh", () => {
 		);
 		const result = parseJson(refreshed);
 		assert.ok(result && typeof result === "object" && !Array.isArray(result));
-		assert.deepStrictEqual(result.addedOperations, ["getCase", "searchCases"]);
+		assert.deepStrictEqual(result.addedOperations, [
+			"getWidget",
+			"searchWidgets",
+		]);
 		assert.strictEqual(result.state, "refreshed");
 		// The bundler's progress output stays off stdout.
 		assert.ok(!refreshed.stdout.includes("camunda-schema-bundler"));
 
 		const help = await ok("cluster-api", "--help");
 		assert.match(help.stdout, /Catalog: refreshed from .*rest-api\.yaml/);
-		assert.match(help.stdout, /case get\s+Get a case \(new\)/);
+		assert.match(help.stdout, /widget get\s+Get a widget \(new\)/);
 		assert.match(help.stdout, /topology get\s+Get cluster topology\n/);
 
 		const catalog = await ok("cluster-api", "catalog");
@@ -194,19 +197,19 @@ describe("API catalog refresh", () => {
 	test("a refreshed operation is sent raw to the profile's REST base", async () => {
 		await ok("cluster-api", "refresh", "--spec", FIXTURE);
 		const got = parseJson(
-			await ok("cluster-api", "case", "get", "7", "--includeHistory", "true"),
+			await ok("cluster-api", "widget", "get", "7", "--includeHistory", "true"),
 		);
 		assert.deepStrictEqual(got, {
 			method: "GET",
-			url: "/v2/cases/7?includeHistory=true",
+			url: "/v2/widgets/7?includeHistory=true",
 			body: "",
 		});
-		await ok("cluster-api", "cases", "search", "--body", '{"filter":{}}');
+		await ok("cluster-api", "widgets", "search", "--body", '{"filter":{}}');
 		assert.deepStrictEqual(
 			requests.map((r) => [r.method, r.url, r.body]),
 			[
-				["GET", "/v2/cases/7?includeHistory=true", ""],
-				["POST", "/v2/cases/search", '{"filter":{}}'],
+				["GET", "/v2/widgets/7?includeHistory=true", ""],
+				["POST", "/v2/widgets/search", '{"filter":{}}'],
 			],
 		);
 	});
@@ -214,13 +217,13 @@ describe("API catalog refresh", () => {
 	test("--dry-run previews a refreshed operation without sending it", async () => {
 		await ok("cluster-api", "refresh", "--spec", FIXTURE);
 		const preview = parseJson(
-			await ok("cluster-api", "case", "get", "9", "--dry-run"),
+			await ok("cluster-api", "widget", "get", "9", "--dry-run"),
 		);
 		assert.deepStrictEqual(preview, {
 			dryRun: true,
-			command: "cluster-api case get",
+			command: "cluster-api widget get",
 			method: "GET",
-			url: `http://127.0.0.1:${port}/v2/cases/9`,
+			url: `http://127.0.0.1:${port}/v2/widgets/9`,
 		});
 		assert.strictEqual(requests.length, 0);
 	});
@@ -243,7 +246,7 @@ describe("API catalog refresh", () => {
 		const help = await ok("cluster-api", "--help");
 		assert.match(help.stdout, /Catalog: SDK/);
 		assert.doesNotMatch(help.stdout, /\(new\)/);
-		const unknown = await run("cluster-api", "case", "get", "7");
+		const unknown = await run("cluster-api", "widget", "get", "7");
 		assert.notStrictEqual(unknown.status, 0);
 	});
 
@@ -268,7 +271,7 @@ describe("API catalog refresh", () => {
 		const failed = await run("cluster-api", "refresh", "--spec", bad);
 		assert.notStrictEqual(failed.status, 0);
 		const help = await ok("cluster-api", "--help");
-		assert.match(help.stdout, /case get\s+Get a case \(new\)/);
+		assert.match(help.stdout, /widget get\s+Get a widget \(new\)/);
 		assert.deepStrictEqual(
 			readdirSync(join(dataDir, "catalogs", "cluster-api")),
 			["catalog.json"],
@@ -476,23 +479,23 @@ describe("API catalog refresh", () => {
 			const result = await callOperationByName(
 				{
 					target: target(),
-					operation: "getCase",
-					input: { caseKey: "5" },
+					operation: "getWidget",
+					input: { widgetKey: "5" },
 				},
 				{ dataDir },
 			);
 			assert.deepStrictEqual(result, {
 				method: "GET",
-				url: "/v2/cases/5",
+				url: "/v2/widgets/5",
 				body: "",
 			});
 			const preview = callOperationRequest(
-				{ operation: "getCase", input: { caseKey: "5" } },
+				{ operation: "getWidget", input: { widgetKey: "5" } },
 				undefined,
 				{ restAddress: `http://127.0.0.1:${port}/v2` },
 				{ dataDir },
 			);
-			assert.strictEqual(preview.url, `http://127.0.0.1:${port}/v2/cases/5`);
+			assert.strictEqual(preview.url, `http://127.0.0.1:${port}/v2/widgets/5`);
 		});
 
 		test("the raw path keeps the services contract", async () => {
@@ -502,19 +505,23 @@ describe("API catalog refresh", () => {
 			);
 			await assert.rejects(
 				callOperationByName(
-					{ target: target(), operation: "getCase", input: {} },
+					{ target: target(), operation: "getWidget", input: {} },
 					{ dataDir },
 				),
 				(e: unknown) =>
 					e instanceof C8ctlError &&
 					e.code === "invalid-input" &&
-					e.field === "caseKey",
+					e.field === "widgetKey",
 			);
 			const controller = new AbortController();
 			controller.abort();
 			await assert.rejects(
 				callOperationByName(
-					{ target: target(), operation: "getCase", input: { caseKey: "1" } },
+					{
+						target: target(),
+						operation: "getWidget",
+						input: { widgetKey: "1" },
+					},
 					{ dataDir, signal: controller.signal },
 				),
 				(e: unknown) => e instanceof C8ctlError && e.code === "cancelled",
@@ -522,7 +529,11 @@ describe("API catalog refresh", () => {
 			resetApiCatalog({ namespace: "cluster-api" }, { dataDir });
 			await assert.rejects(
 				callOperationByName(
-					{ target: target(), operation: "getCase", input: { caseKey: "1" } },
+					{
+						target: target(),
+						operation: "getWidget",
+						input: { widgetKey: "1" },
+					},
 					{ dataDir },
 				),
 				(e: unknown) =>
@@ -587,14 +598,14 @@ describe("API catalog refresh", () => {
 							headers: { "X-Api-Key": "gateway-key" },
 						},
 					},
-					operation: "getCase",
-					input: { caseKey: "6" },
+					operation: "getWidget",
+					input: { widgetKey: "6" },
 				},
 				{ dataDir },
 			);
 			assert.deepStrictEqual(result, {
 				method: "GET",
-				url: "/gw/cases/6",
+				url: "/gw/widgets/6",
 				body: "",
 			});
 			assert.strictEqual(requests.at(-1)?.apiKey, "gateway-key");
