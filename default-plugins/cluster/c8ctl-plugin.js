@@ -205,7 +205,7 @@ async function getDynamicAliases() {
 
 export async function resolveVersion(
   versionSpec,
-  { preferLocal = false, offline = false, cacheDir } = {},
+  { preferLocal = false, offline = false, cacheDir, persist = true } = {},
 ) {
   if (!isVersionAlias(versionSpec)) return versionSpec;
 
@@ -228,7 +228,8 @@ export async function resolveVersion(
 
   if (dynamic?.[versionSpec]) {
     // Persist for offline use and future preferLocal lookups
-    if (cacheDir) {
+    // persist: false (dry-run) must not write the alias cache (#927).
+    if (cacheDir && persist) {
       storeLocalAliasMapping(cacheDir, versionSpec, dynamic[versionSpec]);
     }
     return dynamic[versionSpec];
@@ -2800,6 +2801,37 @@ export async function waitForClusterExit(cacheDir, { timeoutMs = 60_000, interva
   return true;
 }
 
+// Read-only preview of the version `stopC8Run` would stop (and `stop --purge`
+// would purge), using the same selection order but changing nothing on disk.
+// Returns null when no single version can be determined (#927).
+function previewStopTarget(cacheDir, requestedVersion) {
+  const record = readRunningClusterRecord(cacheDir);
+  const signatures = record ? pidfileValidationSignatures(record) : new Map();
+  const versionFile = join(cacheDir, VERSION_MARKER_FILE);
+  const markerVersion = existsSync(versionFile)
+    ? readFileSync(versionFile, 'utf-8').trim()
+    : '';
+  const installed = existsSync(cacheDir)
+    ? readdirSync(cacheDir, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && e.name.startsWith('c8run-'))
+        .map((e) => e.name.slice('c8run-'.length))
+        .sort()
+    : [];
+  const live = installed.filter((version) =>
+    livePidfileEntries(cacheDir, { version, knownSignatures: signatures }).length > 0,
+  );
+  if (live.length === 0) {
+    // Stale marker: a real stop returns the marker version (if any).
+    return existsSync(join(cacheDir, ACTIVE_MARKER_FILE)) && markerVersion
+      ? markerVersion
+      : null;
+  }
+  for (const v of [requestedVersion, markerVersion, record?.version, ...live]) {
+    if (v && live.includes(v)) return v;
+  }
+  return null;
+}
+
 export async function stopC8Run(
   config,
   debug = false,
@@ -3861,10 +3893,10 @@ export async function listRemoteVersions() {
 // Validate and resolve a version spec to the locally installed version name.
 // Aliases (stable, alpha) are resolved preferring the local cache so that
 // delete/purge operate on what is actually installed.
-async function resolveVersionArg(cacheDir, versionSpec) {
+async function resolveVersionArg(cacheDir, versionSpec, { persist = true } = {}) {
   validateVersionSpec(versionSpec);
   return isVersionAlias(versionSpec)
-    ? await resolveVersion(versionSpec, { preferLocal: true, cacheDir })
+    ? await resolveVersion(versionSpec, { preferLocal: true, cacheDir, persist })
     : versionSpec;
 }
 
@@ -4531,12 +4563,21 @@ export const commands = {
     }
 
     // Dry-run delete/purge: preview the target and change nothing (#927).
+    // Aliases resolve as the real command does, without persisting (#927).
     if (ctx?.dryRun && (parsed.subcommand === 'delete' || parsed.subcommand === 'purge')) {
+      let target;
+      try {
+        target = await resolveVersionArg(getCacheDir(), parsed.version, { persist: false });
+      } catch (error) {
+        logger.error(error.message);
+        process.exit(1);
+      }
       console.log(JSON.stringify({
         dryRun: true,
         command: `cluster ${parsed.subcommand}`,
-        version: parsed.version,
-        installDir: join(getCacheDir(), `c8run-${parsed.version}`),
+        version: target,
+        requestedVersion: parsed.version,
+        installDir: join(getCacheDir(), `c8run-${target}`),
         args: [parsed.subcommand, parsed.version],
       }));
       return;
@@ -4585,6 +4626,8 @@ export const commands = {
       // Download Center, so it works offline.
       offline: parsed.subcommand === 'stop',
       cacheDir: theCacheDir,
+      // dry-run must not write the alias cache (#927).
+      persist: !ctx?.dryRun,
     });
 
     // Dry-run start: report the version a real start would select (same
@@ -4605,7 +4648,14 @@ export const commands = {
         installDir: join(theCacheDir, `c8run-${version}`),
         args: [parsed.subcommand],
       };
-      if (parsed.subcommand === 'stop') preview.purge = parsed.purge === true;
+      if (parsed.subcommand === 'stop') {
+        preview.purge = parsed.purge === true;
+        // Report the installation a real stop would act on: the live
+        // cluster's version, not the requested one (null if undeterminable).
+        const target = previewStopTarget(theCacheDir, version);
+        preview.version = target;
+        preview.installDir = target ? join(theCacheDir, `c8run-${target}`) : null;
+      }
       console.log(JSON.stringify(preview));
       return;
     }

@@ -4,7 +4,13 @@
  */
 
 import assert from "node:assert";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -68,9 +74,12 @@ describe("CLI behavioural: cluster --dry-run changes nothing", () => {
 				const preview = JSON.parse(line);
 				assert.strictEqual(preview.dryRun, true);
 				assert.strictEqual(preview.command, `cluster ${args[0]}`);
-				assert.strictEqual(preview.version, version);
 				if (args[0] === "stop") {
 					assert.strictEqual(preview.purge, args.includes("--purge"));
+					// Nothing is running, so a real stop would act on nothing.
+					assert.strictEqual(preview.version, null);
+				} else {
+					assert.strictEqual(preview.version, version);
 				}
 				assert.ok(
 					existsSync(join(cacheDir, `c8run-${version}`, "camunda-data")),
@@ -89,4 +98,77 @@ describe("CLI behavioural: cluster --dry-run changes nothing", () => {
 			});
 		}
 	}
+});
+
+describe("CLI behavioural: cluster --dry-run resolves targets like the real command", () => {
+	let server: Server;
+	let baseUrl: string;
+	let cacheDir: string;
+
+	before(async () => {
+		server = createServer((_req, res) => {
+			res.writeHead(200, { "content-type": "text/html" });
+			res.end('<a href="8.9/">8.9/</a><a href="8.10/">8.10/</a>');
+		});
+		baseUrl = `http://127.0.0.1:${await listenOnLoopback(server)}/c8run/`;
+	});
+
+	after(() => {
+		server.close();
+	});
+
+	const run = async (...argv: string[]) => {
+		const result = await c8WithEnv(
+			{ C8RUN_CACHE_DIR: cacheDir, C8CTL_C8RUN_DOWNLOAD_URL: baseUrl },
+			...argv,
+		);
+		assert.strictEqual(result.status, 0, result.stderr);
+		const line = result.stdout.split("\n").find((l) => l.includes('"dryRun"'));
+		assert.ok(line, `expected preview, got:\n${result.stdout}`);
+		return JSON.parse(line);
+	};
+
+	for (const sub of ["install", "purge", "delete"]) {
+		for (const alias of ["stable", "alpha"]) {
+			test(`cluster ${sub} ${alias} --dry-run resolves the alias without writing the alias cache`, async () => {
+				cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-dry-run-alias-"));
+				try {
+					const preview = await run("cluster", sub, alias, "--dry-run");
+					assert.strictEqual(preview.version, "8.10");
+					assert.strictEqual(preview.requestedVersion, alias);
+					assert.strictEqual(preview.installDir, join(cacheDir, "c8run-8.10"));
+					assert.ok(
+						!existsSync(join(cacheDir, `alias-${alias}.resolved`)),
+						"dry-run must not persist the alias mapping",
+					);
+				} finally {
+					rmSync(cacheDir, { recursive: true, force: true });
+				}
+			});
+		}
+	}
+
+	test("cluster stop 8.10 --purge --dry-run previews the running installation", async () => {
+		cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-dry-run-stop-"));
+		try {
+			const dir = join(cacheDir, "c8run-8.10.5");
+			mkdirSync(dir, { recursive: true });
+			// The test process itself is a live PID.
+			writeFileSync(join(dir, "camunda.process"), String(process.pid));
+			const preview = await run(
+				"cluster",
+				"stop",
+				"8.10",
+				"--purge",
+				"--dry-run",
+			);
+			assert.strictEqual(preview.version, "8.10.5");
+			assert.strictEqual(preview.requestedVersion, "8.10");
+			assert.strictEqual(preview.installDir, dir);
+			assert.strictEqual(preview.purge, true);
+			assert.ok(existsSync(join(dir, "camunda.process")));
+		} finally {
+			rmSync(cacheDir, { recursive: true, force: true });
+		}
+	});
 });
