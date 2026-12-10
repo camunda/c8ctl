@@ -128,7 +128,7 @@ describe("CLI behavioural: cluster start failure", () => {
 		assert.doesNotMatch(combined, /TypeError/);
 	});
 
-	test("list-remote with credentials in C8CTL_C8RUN_DOWNLOAD_URL redacts them in the error (#1038)", async () => {
+	test("list-remote with credentials in C8CTL_C8RUN_DOWNLOAD_URL redacts them in the error", async () => {
 		const result = await c8WithEnv(
 			{
 				C8CTL_C8RUN_DOWNLOAD_URL: baseUrl.replace(
