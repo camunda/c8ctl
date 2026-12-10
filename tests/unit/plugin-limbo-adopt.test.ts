@@ -1,0 +1,110 @@
+/**
+ * Limbo plugins (#1049): installed in the plugin store but missing from
+ * plugins.json. upgrade/downgrade/sync adopt them; list marks them.
+ */
+
+import assert from "node:assert";
+import { spawnSync } from "node:child_process";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, test } from "node:test";
+import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
+
+const NAME = "c8ctl-plugin-limbo-adopt-test";
+
+function run(dataDir: string, ...args: string[]) {
+	const result = spawnSync(
+		"node",
+		[
+			"--experimental-strip-types",
+			join(process.cwd(), "src/index.ts"),
+			...args,
+		],
+		{
+			encoding: "utf-8",
+			stdio: "pipe",
+			timeout: DEFAULT_CLI_TIMEOUT,
+			env: {
+				...process.env,
+				C8CTL_DATA_DIR: dataDir,
+				// Never reach the real registry: installs fail fast, offline.
+				npm_config_registry: "http://127.0.0.1:9/",
+				npm_config_fetch_retries: "0",
+				npm_config_offline: "true",
+			},
+		},
+	);
+	return { ...result, output: `${result.stdout}${result.stderr}` };
+}
+
+function registeredNames(dataDir: string): string[] {
+	const path = join(dataDir, "plugins.json");
+	if (!existsSync(path)) return [];
+	const parsed: { plugins: Array<{ name: string; source: string }> } =
+		JSON.parse(readFileSync(path, "utf-8"));
+	return parsed.plugins.map((p) => `${p.name}=${p.source}`);
+}
+
+describe("limbo plugins are adopted (#1049)", () => {
+	let dataDir: string;
+
+	beforeEach(() => {
+		dataDir = mkdtempSync(join(tmpdir(), "c8ctl-limbo-"));
+		const pkgDir = join(dataDir, "plugins", "node_modules", NAME);
+		mkdirSync(pkgDir, { recursive: true });
+		writeFileSync(
+			join(pkgDir, "c8ctl-plugin.js"),
+			"export const commands = {};\n",
+		);
+		writeFileSync(
+			join(pkgDir, "package.json"),
+			JSON.stringify({ name: NAME, version: "1.0.0", type: "module" }),
+		);
+	});
+
+	afterEach(() => {
+		rmSync(dataDir, { recursive: true, force: true });
+	});
+
+	test("list plugins marks a limbo plugin", () => {
+		const r = run(dataDir, "list", "plugins");
+		assert.match(r.output, /Not in registry \(limbo\)/);
+		assert.ok(r.output.includes(NAME));
+	});
+
+	test("upgrade plugin adopts a limbo plugin instead of failing as not registered", () => {
+		const r = run(dataDir, "upgrade", "plugin", NAME);
+		assert.ok(!r.output.includes("is not registered"), r.output);
+		assert.match(r.output, /Adopted unregistered plugin/);
+		assert.deepStrictEqual(registeredNames(dataDir), [`${NAME}=${NAME}`]);
+	});
+
+	test("downgrade plugin adopts a limbo plugin", () => {
+		const r = run(dataDir, "downgrade", "plugin", NAME, "0.9.0");
+		assert.ok(!r.output.includes("is not registered"), r.output);
+		assert.match(r.output, /Adopted unregistered plugin/);
+		assert.strictEqual(registeredNames(dataDir).length, 1);
+		assert.ok(registeredNames(dataDir)[0].startsWith(`${NAME}=`));
+	});
+
+	test("sync plugins adopts a limbo plugin", () => {
+		const r = run(dataDir, "sync", "plugins");
+		assert.ok(!r.output.includes("No plugins registered"), r.output);
+		assert.match(r.output, /Adopted unregistered plugin/);
+		assert.deepStrictEqual(registeredNames(dataDir), [`${NAME}=${NAME}`]);
+	});
+
+	test("upgrade plugin still fails for a plugin that is nowhere", () => {
+		const r = run(dataDir, "upgrade", "plugin", "c8ctl-plugin-nowhere-xyz");
+		assert.notStrictEqual(r.status, 0);
+		assert.match(r.output, /is not registered/);
+	});
+});

@@ -665,6 +665,27 @@ function resolveInstallTarget(
 }
 
 /**
+ * Adopt a limbo plugin (#1049): one present in the plugin store
+ * (`plugins/node_modules`) but missing from the registry (`plugins.json`).
+ * Startup loading scans the store, so such a plugin works; registering it with
+ * its npm source lets the registry-driven verbs (upgrade, downgrade, sync)
+ * manage it. Returns true when the plugin was adopted.
+ */
+function adoptLimboPlugin(
+	logger: Logger,
+	pluginsDir: string,
+	packageName: string,
+): boolean {
+	if (isPluginRegistered(packageName)) return false;
+	if (!existsSync(join(pluginsDir, "node_modules", packageName))) return false;
+	addPluginToRegistry(packageName, packageName);
+	logger.info(`Adopted unregistered plugin ${packageName} into the registry`, {
+		essential: true,
+	});
+	return true;
+}
+
+/**
  * List installed plugins
  */
 export const listPluginsCommand = defineCommand(
@@ -717,7 +738,7 @@ export const listPluginsCommand = defineCommand(
 					Name: name,
 					Version:
 						getInstalledPluginVersion(nodeModulesPath, name) ?? "Unknown",
-					Status: "⚠ Not in registry",
+					Status: "⚠ Not in registry (limbo)",
 					Source: "Unknown",
 					"Installed At": "Unknown",
 				});
@@ -790,6 +811,12 @@ export const syncPluginsCommand = defineCommand(
 
 		logger.info("Starting plugin synchronization...");
 		logger.info("");
+
+		// Adopt limbo plugins (installed in the store, missing from the
+		// registry) so they are synced like any registered plugin (#1049)
+		for (const name of scanInstalledPlugins(nodeModulesPath)) {
+			adoptLimboPlugin(logger, pluginsDir, name);
+		}
 
 		// Get registered plugins (local source of truth)
 		const registeredPlugins = getRegisteredPlugins();
@@ -921,6 +948,11 @@ export const upgradePluginCommand = defineCommand(
 			);
 		}
 
+		const pluginsDir = ensurePluginsDir();
+
+		// A limbo plugin (in the store, not in the registry) is adopted (#1049)
+		adoptLimboPlugin(logger, pluginsDir, packageName);
+
 		// Check if plugin is registered
 		if (!isPluginRegistered(packageName)) {
 			logger.info('Run "c8ctl list plugins" to see installed plugins', {
@@ -930,7 +962,6 @@ export const upgradePluginCommand = defineCommand(
 		}
 
 		const pluginEntry = getPluginEntry(packageName);
-		const pluginsDir = ensurePluginsDir();
 
 		const source = pluginEntry?.source ?? packageName;
 
@@ -1011,6 +1042,11 @@ export const downgradePluginCommand = defineCommand(
 			);
 		}
 
+		const pluginsDir = ensurePluginsDir();
+
+		// A limbo plugin (in the store, not in the registry) is adopted (#1049)
+		adoptLimboPlugin(logger, pluginsDir, packageName);
+
 		// Check if plugin is registered
 		if (!isPluginRegistered(packageName)) {
 			logger.info('Run "c8ctl list plugins" to see installed plugins', {
@@ -1020,7 +1056,6 @@ export const downgradePluginCommand = defineCommand(
 		}
 
 		const pluginEntry = getPluginEntry(packageName);
-		const pluginsDir = ensurePluginsDir();
 
 		const source = pluginEntry?.source ?? packageName;
 
