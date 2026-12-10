@@ -571,4 +571,54 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 			await watch.cleanup();
 		}
 	});
+	for (const [mode, args, setup] of [
+		["extension mode", [], () => {}],
+		[
+			"project mode",
+			["--project"],
+			(dir: string) => writeFileSync(join(dir, "camunda.json"), "{}\n"),
+		],
+	] as const) {
+		test(`${mode}: a save within the cooldown of the previous deploy is deployed, not dropped`, async () => {
+			const dir = join(testDir, `cooldown-${args.length}`);
+			mkdirSync(dir, { recursive: true });
+			setup(dir);
+			const file = join(dir, "main.bpmn");
+			writeFileSync(file, "<bpmn/>");
+			const cluster = await startMockCluster({ gatewayVersion: "8.8.0" });
+			const watch = startWatchProcess({
+				watchDir: dir,
+				dataDir: join(testDir, ".c8ctl-data"),
+				extraArgs: [...args],
+				env: { CAMUNDA_BASE_URL: cluster.baseUrl },
+			});
+			const count = () => cluster.deployments.length;
+			try {
+				const ready = await pollUntil(
+					async () => watch.getOutput().includes("Watching for changes"),
+					15000,
+					10,
+				);
+				assert.ok(
+					ready,
+					`Watcher never reached readiness:\n${watch.getOutput()}`,
+				);
+				writeFileSync(file, "<bpmn-first/>");
+				const sent = await pollUntil(async () => count() >= 1, 15000, 20);
+				assert.ok(sent, `First save was not deployed:\n${watch.getOutput()}`);
+				// Save again well inside the deploy cooldown.
+				writeFileSync(file, "<bpmn-second/>");
+				// Safety net: the postponed save must be deployed once the
+				// cooldown has passed.
+				const followed = await pollUntil(async () => count() >= 2, 15000, 50);
+				assert.ok(
+					followed,
+					`A save within the cooldown was never deployed:\n${watch.getOutput()}`,
+				);
+			} finally {
+				await watch.cleanup();
+				await cluster.close();
+			}
+		});
+	}
 });
