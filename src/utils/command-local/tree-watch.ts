@@ -13,12 +13,13 @@
 
 import {
 	type FSWatcher,
+	lstatSync,
 	readdirSync,
 	realpathSync,
 	statSync,
 	watch,
 } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 
 export interface TreeWatchHooks {
 	/** A path inside the tree cannot be watched; called once per path until it is fixed. */
@@ -71,10 +72,16 @@ export function watchTree(
 			watch(path, l));
 	/** Watched folder path → its watcher. */
 	const watchers = new Map<string, FSWatcher>();
-	/** Real paths of watched folders, so a symlink cycle is walked once. */
+	/** Real paths of watched folders, so a symlink cycle is not followed. */
 	const realDirs = new Map<string, string>();
+	/** Inode of each watched folder, to notice a folder replaced under the same name. */
+	const dirInodes = new Map<string, number>();
+	/** File symlinks → a watcher on their target, which may be outside the tree. */
+	const linkWatchers = new Map<string, FSWatcher>();
 	/** Bad entries waiting for a retry. */
 	const bad = new Set<string>();
+	/** Bad entries already reported, kept across failed retries so each is reported once. */
+	const reported = new Set<string>();
 	let hadBad = false;
 	let closed = false;
 	let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -85,11 +92,41 @@ export function watchTree(
 	};
 
 	const markBad = (path: string, error: unknown): void => {
-		if (bad.has(path)) return;
 		bad.add(path);
 		hadBad = true;
-		hooks.onBadEntry(path, error);
+		if (!reported.has(path)) {
+			reported.add(path);
+			hooks.onBadEntry(path, error);
+		}
 		scheduleRetry();
+	};
+
+	const clearBad = (path: string): void => {
+		bad.delete(path);
+		reported.delete(path);
+	};
+
+	const unwatchLink = (path: string): void => {
+		linkWatchers.get(path)?.close();
+		linkWatchers.delete(path);
+	};
+
+	/** Watch the target of a file symlink and report its changes under the link's path. */
+	const watchLinkTarget = (path: string): void => {
+		unwatchLink(path);
+		try {
+			if (!lstatSync(path).isSymbolicLink()) return;
+			const w = watchFn(realpathSync(path), (eventType) =>
+				emit(eventType, path),
+			);
+			w.on("error", () => {
+				w.close();
+				if (linkWatchers.get(path) === w) linkWatchers.delete(path);
+			});
+			linkWatchers.set(path, w);
+		} catch {
+			// The target vanished; the link's own folder event covers it.
+		}
 	};
 
 	const unwatchBelow = (path: string): void => {
@@ -99,10 +136,14 @@ export function watchTree(
 				w.close();
 				watchers.delete(dir);
 				realDirs.delete(dir);
+				dirInodes.delete(dir);
 			}
 		}
-		for (const p of bad) {
-			if (p === path || p.startsWith(path + sep)) bad.delete(p);
+		for (const p of [...linkWatchers.keys()]) {
+			if (p === path || p.startsWith(path + sep)) unwatchLink(p);
+		}
+		for (const p of [...bad]) {
+			if (p === path || p.startsWith(path + sep)) clearBad(p);
 		}
 	};
 
@@ -120,14 +161,16 @@ export function watchTree(
 			const code = errorCode(error);
 			// Gone, or a dangling symlink: nothing to watch.
 			if (code === "ENOENT" || code === "ENOTDIR") {
-				bad.delete(path);
+				clearBad(path);
+				unwatchLink(path);
 				return;
 			}
 			markBad(path, error);
 			return;
 		}
 		if (!isDir) {
-			bad.delete(path);
+			clearBad(path);
+			watchLinkTarget(path);
 			if (announce) emit("rename", path);
 			return;
 		}
@@ -144,8 +187,15 @@ export function watchTree(
 			markBad(dir, error);
 			return;
 		}
-		// A symlink back into the tree: its content is already watched.
-		for (const r of realDirs.values()) if (r === real) return;
+		// A symlink to one of its own ancestors is a cycle: do not follow it.
+		// Other aliases are watched under their own path, so each keeps its
+		// own ignore rules.
+		for (let a = dirname(dir); a !== dir && a.startsWith(root); ) {
+			if (realDirs.get(a) === real) return;
+			const up = dirname(a);
+			if (up === a) break;
+			a = up;
+		}
 		let watcher: FSWatcher;
 		try {
 			watcher = watchFn(dir, (eventType, filename) =>
@@ -161,6 +211,7 @@ export function watchTree(
 			if (watchers.get(dir) === watcher) {
 				watchers.delete(dir);
 				realDirs.delete(dir);
+				dirInodes.delete(dir);
 			}
 			if (dir === root) {
 				hooks.onWatcherError?.(dir, error);
@@ -173,7 +224,12 @@ export function watchTree(
 		});
 		watchers.set(dir, watcher);
 		realDirs.set(dir, real);
-		bad.delete(dir);
+		try {
+			dirInodes.set(dir, statSync(dir).ino);
+		} catch {
+			// Checked again by the next event or retry.
+		}
+		clearBad(dir);
 		let entries: string[];
 		try {
 			entries = readdirSync(dir);
@@ -182,6 +238,7 @@ export function watchTree(
 			watcher.close();
 			watchers.delete(dir);
 			realDirs.delete(dir);
+			dirInodes.delete(dir);
 			markBad(dir, error);
 			return;
 		}
@@ -203,13 +260,15 @@ export function watchTree(
 		if (watchers.has(path) || bad.has(path)) {
 			// A watched folder that was removed or replaced, or a bad entry
 			// that changed: look at it again.
-			let exists = true;
+			// A folder renamed away and recreated has a new inode: re-arm it.
+			let replaced = false;
 			try {
-				statSync(path);
+				replaced =
+					watchers.has(path) && statSync(path).ino !== dirInodes.get(path);
 			} catch {
-				exists = false;
+				replaced = true;
 			}
-			if (!exists || bad.has(path)) {
+			if (replaced || bad.has(path)) {
 				unwatchBelow(path);
 				addEntry(path, true);
 				checkHealthy();
@@ -234,6 +293,7 @@ export function watchTree(
 				bad.delete(path);
 				addEntry(path, true);
 			}
+			for (const p of [...reported]) if (!bad.has(p)) reported.delete(p);
 			// Folders whose watcher ended may have been recreated.
 			for (const dir of [...watchers.keys()]) {
 				try {
@@ -264,6 +324,8 @@ export function watchTree(
 			if (retryTimer) clearTimeout(retryTimer);
 			for (const w of watchers.values()) w.close();
 			watchers.clear();
+			for (const w of linkWatchers.values()) w.close();
+			linkWatchers.clear();
 		},
 	};
 }
