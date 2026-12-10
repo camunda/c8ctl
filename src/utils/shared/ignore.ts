@@ -87,7 +87,7 @@ export function parsePattern(raw: string): ParsedPattern | null {
 		// Directory-only with a trailing globstar (`dir/**/`): match the
 		// subfolders of `dir/` (at any depth) and their contents, but NOT the
 		// `dir/` entry itself — `**` would otherwise match zero segments, so
-		// `dir/` (and files directly inside it) would match. Mirrors git (#885).
+		// `dir/` (and files directly inside it) would match. Mirrors git.
 		const core = pattern.slice(0, -3);
 		globs = [`${core}/*/`, `${core}/*/**/`, `${core}/*/*`, `${core}/*/*/**`];
 		entryGlobs = [`${core}/*/`, `${core}/*/**/`];

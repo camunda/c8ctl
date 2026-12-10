@@ -190,7 +190,7 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		],
 	},
 	{
-		name: "directory-only globstar (keep/**/) matches subfolders, not keep/ itself (#885)",
+		name: "directory-only globstar (keep/**/) matches subfolders, not keep/ itself",
 		patterns: ["keep/**/"],
 		expect: [
 			["a.bpmn", false],
@@ -204,7 +204,7 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		],
 	},
 	{
-		name: "directory-only globstar negation cannot re-open an excluded folder (#885)",
+		name: "directory-only globstar negation cannot re-open an excluded folder",
 		patterns: ["keep/", "!keep/**/"],
 		expect: [
 			["a.bpmn", false],
@@ -216,7 +216,7 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		],
 	},
 	{
-		name: "directory-only globstar negation after wildcard exclusion (#885)",
+		name: "directory-only globstar negation after wildcard exclusion",
 		patterns: ["*/", "!keep/**/"],
 		expect: [
 			["a.bpmn", false],
