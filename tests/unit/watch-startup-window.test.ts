@@ -36,6 +36,11 @@ const SLOW_WATCH_START = pathToFileURL(
 	join(process.cwd(), "tests", "fixtures", "slow-watch-start.mjs"),
 ).href;
 
+/** Slows Date.now() tenfold so the deploy cooldown spans ~10 s real time. */
+const SLOW_CLOCK = pathToFileURL(
+	join(process.cwd(), "tests", "fixtures", "slow-clock.mjs"),
+).href;
+
 let testDir: string;
 
 beforeEach(() => {
@@ -591,6 +596,9 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 				dataDir: join(testDir, ".c8ctl-data"),
 				extraArgs: [...args],
 				env: { CAMUNDA_BASE_URL: cluster.baseUrl },
+				// Slow the watcher's clock so the second save always lands
+				// inside the cooldown, independent of runner timing.
+				nodeArgs: ["--import", SLOW_CLOCK],
 			});
 			const count = () => cluster.deployments.length;
 			try {
@@ -606,11 +614,11 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 				writeFileSync(file, "<bpmn-first/>");
 				const sent = await pollUntil(async () => count() >= 1, 15000, 20);
 				assert.ok(sent, `First save was not deployed:\n${watch.getOutput()}`);
-				// Save again well inside the deploy cooldown.
+				// Save again inside the (slowed, ~10 s real) deploy cooldown.
 				writeFileSync(file, "<bpmn-second/>");
 				// Safety net: the postponed save must be deployed once the
-				// cooldown has passed.
-				const followed = await pollUntil(async () => count() >= 2, 15000, 50);
+				// (slowed) cooldown has passed.
+				const followed = await pollUntil(async () => count() >= 2, 30000, 50);
 				assert.ok(
 					followed,
 					`A save within the cooldown was never deployed:\n${watch.getOutput()}`,
