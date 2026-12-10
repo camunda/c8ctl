@@ -428,6 +428,8 @@ interface Fetched {
 	etag?: string;
 	/** The absolute URL it came from (`file:` URL for a file). */
 	url: string;
+	/** The URL that served it, when a redirect moved it from `url`. */
+	servedFrom?: string;
 }
 
 async function fetchSpec(
@@ -487,7 +489,12 @@ async function fetchSpec(
 	);
 	const newEtag = res.headers.etag;
 	if (res.status === 304) return { url, ...(etag && { etag }) };
-	return { bytes: res.bytes, url, ...(newEtag && { etag: newEtag }) };
+	return {
+		bytes: res.bytes,
+		url,
+		...(res.url && res.url !== url && { servedFrom: res.url }),
+		...(newEtag && { etag: newEtag }),
+	};
 }
 
 function sha256(bytes: Uint8Array): string {
@@ -561,7 +568,13 @@ async function build(
 	});
 	const manifest: ExtensionManifest = {
 		...base,
-		baseUrl: storedBaseUrl(base.source, explicitBaseUrl, doc, fetched.url),
+		baseUrl: storedBaseUrl(
+			base.source,
+			explicitBaseUrl,
+			doc,
+			// The servers rule applies to the host that actually served it.
+			fetched.servedFrom ?? fetched.url,
+		),
 		baseUrlFromSpec: explicitBaseUrl === undefined,
 		sha256: sha256(fetched.bytes),
 		...(fetched.etag && { etag: fetched.etag, etagUrl: fetched.url }),
