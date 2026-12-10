@@ -88,11 +88,13 @@ function bool(value: unknown): boolean | undefined {
  * is the API's latest-version selector.
  */
 function parseVersionFlag(values: Record<string, unknown>): number | undefined {
-	return values.version && typeof values.version === "string"
-		? /^-?\d+$/.test(values.version)
-			? Number(values.version)
-			: Number.NaN
-		: undefined;
+	const raw = values.version;
+	if (raw === undefined || raw === false) return undefined;
+	// A bare `--version` (true) or `--version=` ("") is NaN, not "not given",
+	// so readers reject it instead of acting on all versions.
+	return typeof raw === "string" && /^-?\d+$/.test(raw)
+		? Number(raw)
+		: Number.NaN;
 }
 
 /**

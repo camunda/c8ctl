@@ -7,7 +7,7 @@
  * them without importing the `framework/` layer.
  */
 
-import { getLogger } from "../../core/index.ts";
+import { C8ctlError, getLogger } from "../../core/index.ts";
 
 /**
  * Validate that a positional argument is present and non-empty.
@@ -51,4 +51,28 @@ export function requireOneOf<T extends string>(
 		process.exit(1);
 	}
 	return match;
+}
+
+/**
+ * Check a parsed `--version` value. `undefined` means the flag was not
+ * given. An empty or non-integer value arrives as NaN and is rejected, so it
+ * can never be dropped (all versions) or sent as `null` (latest version).
+ * `allowLatest` keeps `-1`, the API's latest-version selector.
+ */
+export function validateVersionFlag(
+	version: number | undefined,
+	{ allowLatest = false }: { allowLatest?: boolean } = {},
+): number | undefined {
+	if (version === undefined) return undefined;
+	if (
+		Number.isInteger(version) &&
+		(version > 0 || (allowLatest && version === -1))
+	) {
+		return version;
+	}
+	throw new C8ctlError(
+		"invalid-input",
+		"Invalid --version: it must be a positive integer",
+		{ field: "version" },
+	);
 }
