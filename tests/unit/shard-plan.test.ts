@@ -4,7 +4,15 @@
  */
 
 import assert from "node:assert";
-import { readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
@@ -115,27 +123,189 @@ describe("unit test shard plan", () => {
 		assert.ok(max <= 2 * min, `shard loads ${loads.join(", ")}`);
 	});
 
-	test("keeps the unit file list when option values are separate arguments", () => {
+	const UNIT_FILES = new Set(["tests/unit/a.test.ts", "tests/unit/b.test.ts"]);
+	const toUnitFile = (arg: string) => (UNIT_FILES.has(arg) ? arg : undefined);
+
+	test("an option with a separate value consumes it, even when it looks like a path", () => {
 		for (const opt of [
+			"--import",
+			"--require",
+			"-r",
+			"--test-name-pattern",
+			"--test-reporter-destination",
 			"--experimental-test-isolation",
 			"--test-isolation",
-			"--test-name-pattern",
 		]) {
-			assert.deepStrictEqual(splitRunnerArgs([opt, "none"]), {
-				namedFiles: [],
-				flags: [opt, "none"],
-			});
+			for (const value of ["tests/unit/a.test.ts", "./setup.ts", "none"]) {
+				assert.deepStrictEqual(splitRunnerArgs([opt, value], toUnitFile), {
+					namedFiles: [],
+					flags: [opt, value],
+					unknown: [],
+					missingValues: [],
+				});
+			}
 		}
 		assert.deepStrictEqual(
-			splitRunnerArgs(["--test-isolation=none", "--some-new-flag", "v"]),
+			splitRunnerArgs(
+				["--test-timeout", "5", "tests/unit/b.test.ts", "--import=x.ts"],
+				toUnitFile,
+			),
 			{
-				namedFiles: [],
-				flags: ["--test-isolation=none", "--some-new-flag", "v"],
+				namedFiles: ["tests/unit/b.test.ts"],
+				flags: ["--test-timeout", "5", "--import=x.ts"],
+				unknown: [],
+				missingValues: [],
 			},
 		);
+	});
+
+	test("only positionals that are existing unit test files count as files", () => {
 		assert.deepStrictEqual(
-			splitRunnerArgs(["--test-timeout", "5", "tests/unit/a.test.ts"]),
-			{ namedFiles: ["tests/unit/a.test.ts"], flags: ["--test-timeout", "5"] },
+			splitRunnerArgs(
+				[
+					"tests/unit/a.test.ts",
+					"tests/integration/x.test.ts",
+					"tests/unit/missing.test.ts",
+					"v",
+				],
+				toUnitFile,
+			),
+			{
+				namedFiles: ["tests/unit/a.test.ts"],
+				flags: [],
+				unknown: [
+					"tests/integration/x.test.ts",
+					"tests/unit/missing.test.ts",
+					"v",
+				],
+				missingValues: [],
+			},
 		);
+	});
+
+	test("an empty argument list names no files, so the runner uses the unit glob", () => {
+		assert.deepStrictEqual(splitRunnerArgs([], toUnitFile), {
+			namedFiles: [],
+			flags: [],
+			unknown: [],
+			missingValues: [],
+		});
+		assert.deepStrictEqual(
+			splitRunnerArgs(["--test-name-pattern", "x"], toUnitFile),
+			{
+				namedFiles: [],
+				flags: ["--test-name-pattern", "x"],
+				unknown: [],
+				missingValues: [],
+			},
+		);
+	});
+
+	test("a value-taking option with no value is reported as missing its value", () => {
+		for (const args of [
+			["tests/unit/a.test.ts", "--test-name-pattern"],
+			["--import"],
+		]) {
+			const { missingValues, flags } = splitRunnerArgs(args, toUnitFile);
+			assert.deepStrictEqual(missingValues, [args[args.length - 1]]);
+			assert.deepStrictEqual(flags, [args[args.length - 1]]);
+		}
+	});
+
+	test("the runner refuses an option missing its value", () => {
+		const result = spawnSync(
+			process.execPath,
+			[
+				"--experimental-strip-types",
+				join(UNIT_DIR, "..", "..", "scripts", "run-unit-tests.ts"),
+				"tests/unit/shard-plan.test.ts",
+				"--test-name-pattern",
+			],
+			{ encoding: "utf8" },
+		);
+		assert.strictEqual(result.status, 2, result.stderr);
+		assert.match(
+			result.stderr,
+			/Missing value for option: --test-name-pattern/,
+		);
+	});
+
+	test("--update-durations refuses a report with no per-file durations", () => {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-junit-"));
+		try {
+			const report = join(dir, "empty.xml");
+			writeFileSync(report, '<?xml version="1.0"?><testsuites></testsuites>');
+			const before = readFileSync(
+				join(UNIT_DIR, "test-durations.json"),
+				"utf8",
+			);
+			const result = spawnSync(
+				process.execPath,
+				[
+					"--experimental-strip-types",
+					join(UNIT_DIR, "..", "..", "scripts", "run-unit-tests.ts"),
+					"--update-durations",
+					report,
+				],
+				{ encoding: "utf8" },
+			);
+			assert.strictEqual(result.status, 1, result.stderr);
+			assert.match(result.stderr, /No per-file durations/);
+			assert.strictEqual(
+				readFileSync(join(UNIT_DIR, "test-durations.json"), "utf8"),
+				before,
+			);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("--update-durations refuses a report that misses unit test files", () => {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-junit-"));
+		try {
+			const report = join(dir, "partial.xml");
+			writeFileSync(
+				report,
+				'<?xml version="1.0"?><testsuites><testcase name="x" time="0.01" file="tests/unit/shard-plan.test.ts"/></testsuites>',
+			);
+			const before = readFileSync(
+				join(UNIT_DIR, "test-durations.json"),
+				"utf8",
+			);
+			const result = spawnSync(
+				process.execPath,
+				[
+					"--experimental-strip-types",
+					join(UNIT_DIR, "..", "..", "scripts", "run-unit-tests.ts"),
+					"--update-durations",
+					report,
+				],
+				{ encoding: "utf8" },
+			);
+			assert.strictEqual(result.status, 1, result.stderr);
+			assert.match(result.stderr, /has no durations for \d+ unit test file/);
+			assert.strictEqual(
+				readFileSync(join(UNIT_DIR, "test-durations.json"), "utf8"),
+				before,
+			);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("the runner refuses a positional that is not a unit test file", () => {
+		const result = spawnSync(
+			process.execPath,
+			[
+				"--experimental-strip-types",
+				join(UNIT_DIR, "..", "..", "scripts", "run-unit-tests.ts"),
+				"--test-name-pattern",
+				"tests/unit/shard-plan.test.ts",
+				"tests/integration/never-run.test.ts",
+			],
+			{ encoding: "utf8" },
+		);
+		assert.strictEqual(result.status, 2, result.stdout + result.stderr);
+		assert.match(result.stderr, /Not a unit test file.*never-run/);
 	});
 });

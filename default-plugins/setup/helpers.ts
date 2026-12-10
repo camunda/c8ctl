@@ -10,7 +10,13 @@
  * is the primary brand color.
  */
 
-import type { SetupProgressEvent } from "../shared/setup-progress.js";
+import {
+	formatBytes,
+	formatBytesOf,
+	formatDuration,
+	formatRate,
+} from "../shared/format.ts";
+import type { SetupProgressEvent } from "../shared/setup-progress.ts";
 
 // ── Brand styling ──────────────────────────────────────────────────
 
@@ -39,53 +45,6 @@ export function bannerStyle({ color }: { color: boolean }): BannerStyle {
 		: { brand: "", bold: "", dim: "", reset: "" };
 }
 
-function formatProgressSize(bytes: number): string {
-	if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
-	if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
-	if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`;
-	return `${bytes} B`;
-}
-
-function formatCompactSize(bytes: number): string {
-	if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)}GB`;
-	if (bytes >= 1_000_000) return `${Math.round(bytes / 1_000_000)}MB`;
-	if (bytes >= 1_000) return `${Math.round(bytes / 1_000)}KB`;
-	return `${bytes}B`;
-}
-
-function formatCompactProgressAmount(received: number, total: number): string {
-	const unit =
-		total >= 1_000_000_000
-			? { bytes: 1_000_000_000, label: "GB" }
-			: total >= 1_000_000
-				? { bytes: 1_000_000, label: "MB" }
-				: total >= 1_000
-					? { bytes: 1_000, label: "KB" }
-					: { bytes: 1, label: "B" };
-	const decimals = total / unit.bytes < 10 ? 1 : 0;
-	return `${(received / unit.bytes).toFixed(decimals)}/${(total / unit.bytes).toFixed(decimals)}${unit.label}`;
-}
-
-function formatElapsed(ms: number): string {
-	const seconds = Math.floor(ms / 1_000);
-	if (seconds < 60) return `${seconds}s`;
-	const minutes = Math.floor(seconds / 60);
-	const remainingSeconds = seconds % 60;
-	return remainingSeconds === 0
-		? `${minutes}m`
-		: `${minutes}m ${remainingSeconds}s`;
-}
-
-function formatCompactElapsed(ms: number): string {
-	const seconds = Math.floor(ms / 1_000);
-	if (seconds < 60) return `${seconds}s`;
-	const minutes = Math.floor(seconds / 60);
-	if (minutes < 60) return `${minutes}m`;
-	const hours = Math.floor(minutes / 60);
-	if (hours < 24) return `${hours}h`;
-	return `${Math.floor(hours / 24)}d`;
-}
-
 function fitBeforeSuffix(
 	prefix: string,
 	suffix: string,
@@ -99,6 +58,11 @@ function fitBeforeSuffix(
 	return `${prefix.slice(0, prefixWidth - 1)}…${fittedSuffix}`;
 }
 
+/**
+ * Adds metrics in priority order — percentage, elapsed time, rate, amount —
+ * skipping any that would overflow, and shows them in display order. The
+ * label only fits when every metric does.
+ */
 function formatCompactDownloadProgress(
 	event: Extract<SetupProgressEvent, { type: "download"; phase: "progress" }>,
 	elapsedMs: number,
@@ -110,76 +74,67 @@ function formatCompactDownloadProgress(
 			: undefined;
 	const amount =
 		event.total > 0
-			? formatCompactProgressAmount(event.received, event.total)
-			: `${formatCompactSize(event.received)} downloaded`;
-	const speed =
+			? formatBytesOf(event.received, event.total, { compact: true })
+			: `${formatBytes(event.received, { compact: true })} downloaded`;
+	const rate = [
 		event.speedBytesPerSecond !== undefined
-			? `${formatCompactSize(event.speedBytesPerSecond)}/s`
-			: undefined;
-	const eta =
+			? formatRate(event.speedBytesPerSecond, { compact: true })
+			: undefined,
 		event.etaSeconds !== undefined
-			? `ETA${formatElapsed(event.etaSeconds * 1_000)}`
-			: undefined;
+			? `ETA${formatDuration(event.etaSeconds)}`
+			: undefined,
+	]
+		.filter((part) => part !== undefined)
+		.join(" ");
 	const elapsed =
-		elapsedMs > 0 ? `elapsed${formatCompactElapsed(elapsedMs)}` : undefined;
-	const metrics = [percentage, amount, speed, eta, elapsed].filter(
-		(part): part is string => part !== undefined,
-	);
-	const candidates = [
-		[...metrics, event.label],
-		metrics,
-		[percentage, speed, eta, elapsed],
-		[percentage, amount, elapsed],
-		[percentage, elapsed],
-		[percentage, speed, eta],
-		[percentage, amount],
-		[percentage],
-		[amount],
-	].map((parts) =>
-		parts.filter((part): part is string => part !== undefined).join(" "),
-	);
-	return candidates.find((candidate) => candidate.length <= maxWidth) ?? "";
+		elapsedMs > 0
+			? `elapsed${formatDuration(elapsedMs / 1_000, { compact: true })}`
+			: "";
+	const shown = [percentage ?? "", amount, rate, elapsed];
+	const kept = new Set<number>();
+	const text = () =>
+		shown.filter((part, index) => part && kept.has(index)).join(" ");
+	for (const index of [0, 3, 2, 1]) {
+		kept.add(index);
+		if (text().length > maxWidth) kept.delete(index);
+	}
+	const withLabel = `${text()} ${event.label}`;
+	return kept.size === shown.length && withLabel.length <= maxWidth
+		? withLabel
+		: text();
 }
 
 export function formatSetupProgressEvent(
 	event: SetupProgressEvent,
 	{ elapsedMs = 0, maxWidth }: { elapsedMs?: number; maxWidth?: number } = {},
 ): string {
+	const elapsed =
+		elapsedMs > 0 ? ` | ${formatDuration(elapsedMs / 1_000)} elapsed` : "";
+	const fit = (prefix: string, compactPrefix = prefix) =>
+		maxWidth === undefined || prefix.length + elapsed.length <= maxWidth
+			? `${prefix}${elapsed}`
+			: fitBeforeSuffix(compactPrefix, elapsed, maxWidth);
+
 	if (event.type === "activity") {
-		const prefix =
+		return fit(
 			event.phase === "start"
 				? `${event.label}...`
-				: `${event.success ? "Finished" : "Could not finish"} ${event.label}`;
-		const elapsed =
-			elapsedMs > 0 ? ` | ${formatElapsed(elapsedMs)} elapsed` : "";
-		return maxWidth === undefined
-			? `${prefix}${elapsed}`
-			: fitBeforeSuffix(prefix, elapsed, maxWidth);
+				: `${event.success ? "Finished" : "Could not finish"} ${event.label}`,
+		);
 	}
-
-	if (event.phase === "start") {
-		const prefix = `Downloading ${event.label}...`;
-		const elapsed =
-			elapsedMs > 0 ? ` | ${formatElapsed(elapsedMs)} elapsed` : "";
-		return maxWidth === undefined
-			? `${prefix}${elapsed}`
-			: fitBeforeSuffix(prefix, elapsed, maxWidth);
-	}
+	if (event.phase === "start") return fit(`Downloading ${event.label}...`);
 	if (event.phase === "end") {
-		const size = formatProgressSize(event.received);
-		const prefix = event.success
-			? `Downloaded ${event.label} (${size})`
-			: `Download failed for ${event.label} (${size} received)`;
-		const elapsed =
-			elapsedMs > 0 ? ` | ${formatElapsed(elapsedMs)} elapsed` : "";
-		if (maxWidth === undefined) return `${prefix}${elapsed}`;
-		if (prefix.length + elapsed.length <= maxWidth) {
-			return `${prefix}${elapsed}`;
-		}
-		const compactPrefix = event.success
-			? `Downloaded ${formatCompactSize(event.received)} — ${event.label}`
-			: `Failed ${formatCompactSize(event.received)} received — ${event.label}`;
-		return fitBeforeSuffix(compactPrefix, elapsed, maxWidth);
+		const size = formatBytes(event.received);
+		const compactSize = formatBytes(event.received, { compact: true });
+		return event.success
+			? fit(
+					`Downloaded ${event.label} (${size})`,
+					`Downloaded ${compactSize} — ${event.label}`,
+				)
+			: fit(
+					`Download failed for ${event.label} (${size} received)`,
+					`Failed ${compactSize} received — ${event.label}`,
+				);
 	}
 
 	const progress =
@@ -188,18 +143,17 @@ export function formatSetupProgressEvent(
 			: "";
 	const amount =
 		event.total > 0
-			? `${formatProgressSize(event.received)} / ${formatProgressSize(event.total)}`
-			: `${formatProgressSize(event.received)} downloaded`;
+			? formatBytesOf(event.received, event.total)
+			: `${formatBytes(event.received)} downloaded`;
 	const speed =
 		event.speedBytesPerSecond !== undefined
-			? ` at ${formatProgressSize(event.speedBytesPerSecond)}/s`
+			? ` at ${formatRate(event.speedBytesPerSecond)}`
 			: "";
 	const eta =
 		event.etaSeconds !== undefined
-			? `, ETA ${formatElapsed(event.etaSeconds * 1_000)}`
+			? `, ETA ${formatDuration(event.etaSeconds)}`
 			: "";
 	const prefix = `Downloading ${event.label}: ${progress}(${amount})${speed}${eta}`;
-	const elapsed = elapsedMs > 0 ? ` | ${formatElapsed(elapsedMs)} elapsed` : "";
 	if (maxWidth === undefined || prefix.length + elapsed.length <= maxWidth) {
 		return `${prefix}${elapsed}`;
 	}

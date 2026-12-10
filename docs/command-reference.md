@@ -1407,7 +1407,7 @@ Set active profile or tenant
 **Positional arguments:**
 
 - **profile:** `<name>` (optional)
-- **tenant:** `<tenantId>` (required)
+- **tenant:** `<tenantId>` (optional)
 
 **Flags:**
 
@@ -1419,6 +1419,7 @@ Set active profile or tenant
 
 ```bash
 c8ctl use profile prod                                      # Set active profile
+c8ctl use tenant --none                                     # Clear active tenant
 ```
 
 ---
@@ -1468,6 +1469,61 @@ c8ctl completion install --shell zsh                        # Install completion
 
 ---
 
+### `extension`
+
+Manage runtime extensions: point c8ctl at an OpenAPI spec (URL, file, or a path on the profile's host) to get a command namespace for its API
+
+**Usage:** `c8ctl extension add|list|update|remove`
+
+**Resources:** add, list, update, remove
+
+**Positional arguments:**
+
+- **add:** `<name>` (required)
+- **update:** `<name>` (optional)
+- **remove:** `<name>` (required)
+
+**Resource-specific flags:**
+
+<details>
+<summary><code>add</code></summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--spec` | string | Yes | OpenAPI spec (JSON or YAML): an http(s) URL, a file, or a root-relative path (/…) on the profile's host |
+| `--base-url` | string |  | Where the API is (default: the spec's servers[0].url); a root-relative path for a profile-relative spec |
+| `--operator` | boolean |  | Include operator-audience operations |
+| `--force` | boolean |  | Replace an installed extension of the same name |
+
+</details>
+
+<details>
+<summary><code>list</code></summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--check` | boolean |  | Check each spec for upstream changes |
+
+</details>
+
+<details>
+<summary><code>update</code></summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--all` | boolean |  | Update every installed extension |
+
+</details>
+
+**Examples:**
+
+```bash
+c8ctl extension add billing --spec https://billing.example.com/openapi.json  # Add an extension from an OpenAPI spec URL
+c8ctl billing invoices list                                 # Run a command of an extension
+```
+
+---
+
 ### `cluster-api`
 
 Call any Orchestration Cluster API operation; run 'c8ctl cluster-api --help' for the list
@@ -1497,11 +1553,17 @@ Call any Orchestration Cluster API operation; run 'c8ctl cluster-api --help' for
 | `--endTime` | string |  | Query parameter of getUsageMetrics |
 | `--tenantId` | string |  | Query parameter of getUsageMetrics |
 | `--withTenants` | string |  | Query parameter of getUsageMetrics |
+| `--spec` | string |  | refresh: build the catalog from this OpenAPI spec (file path or http(s) URL) |
+| `--reset` | boolean |  | refresh: drop the refreshed catalog and use the SDK's again |
+| `--ref` | string |  | refresh: git ref of the spec repository (branch, tag or SHA; default main) |
+| `--repo` | string |  | refresh: spec repository (default https://github.com/camunda/camunda.git) |
+| `--from-cluster` | boolean |  | refresh: use the spec the connected cluster serves (/v3/api-docs) |
 
 **Examples:**
 
 ```bash
 c8ctl cluster-api process-instance get 2251799813685249     # Call an API operation directly (JSON output)
+c8ctl cluster-api refresh --ref stable/8.9                  # Pick up operations of a newer Camunda release without upgrading c8ctl
 ```
 
 Each command is generated from the SDK's spec metadata: path parameters are positionals, query parameters are flags, `--body` takes the request body as JSON (or `@file`), `--file` uploads a file to a multipart operation (repeatable). JSON responses print as JSON; XML or text responses (such as `process-definition-xml get`) print raw, and binary responses (such as `document get`) are written as bytes to stdout, so redirect them to a file. The client's default tenant is filled in where the API takes one. `--dry-run` previews the request.
@@ -1534,6 +1596,7 @@ Each command is generated from the SDK's spec metadata: path parameters are posi
 | `c8ctl cluster-api batch-operation suspend <batchOperationKey>` | `suspendBatchOperation` | Suspend Batch operation |
 | `c8ctl cluster-api batch-operation-items search` | `searchBatchOperationItems` | Search batch operation items |
 | `c8ctl cluster-api batch-operations search` | `searchBatchOperations` | Search batch operations |
+| `c8ctl cluster-api cases search` | `searchCases` | Search cases |
 | `c8ctl cluster-api client-from-group unassign <groupId> <clientId>` | `unassignClientFromGroup` | Unassign a client from a group |
 | `c8ctl cluster-api client-from-tenant unassign <tenantId> <clientId>` | `unassignClientFromTenant` | Unassign a client from a tenant |
 | `c8ctl cluster-api client-to-group assign <groupId> <clientId>` | `assignClientToGroup` | Assign a client to a group |
@@ -1746,7 +1809,7 @@ Each command is generated from the SDK's spec metadata: path parameters are posi
 | `c8ctl cluster-api user-task assign <userTaskKey>` | `assignUserTask` | Assign user task |
 | `c8ctl cluster-api user-task complete <userTaskKey>` | `completeUserTask` | Complete user task |
 | `c8ctl cluster-api user-task get <userTaskKey>` | `getUserTask` | Get user task |
-| `c8ctl cluster-api user-task lookup <userTaskKey>` | `lookupUserTask` | Look up an active user task (alpha) |
+| `c8ctl cluster-api user-task lookup <userTaskKey>` | `lookupUserTask` | Look up an active user task |
 | `c8ctl cluster-api user-task unassign <userTaskKey>` | `unassignUserTask` | Unassign user task |
 | `c8ctl cluster-api user-task update <userTaskKey>` | `updateUserTask` | Update user task |
 | `c8ctl cluster-api user-task-audit-logs search <userTaskKey>` | `searchUserTaskAuditLogs` | Search user task audit logs |
@@ -1786,6 +1849,8 @@ Call any Camunda Hub Public API operation; run 'c8ctl hub --help' for the list
 | `--id` | string |  | Query parameter of getClusterUsageMetrics |
 | `--start` | string |  | Query parameter of getClusterUsageMetrics |
 | `--end` | string |  | Query parameter of getClusterUsageMetrics |
+| `--spec` | string |  | refresh: build the catalog from this OpenAPI spec (file path or http(s) URL) |
+| `--reset` | boolean |  | refresh: drop the refreshed catalog and use the SDK's again |
 
 **Examples:**
 

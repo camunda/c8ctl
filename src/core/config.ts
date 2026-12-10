@@ -1585,7 +1585,7 @@ export function parseEnvFile(content: string): Record<string, string> {
  * in case rather than adding a second, differently-cased entry. HTTP
  * header names are case-insensitive; a plain `Record<string, string>` is
  * not, so this normalizes that for any code merging header maps built from
- * user input (e.g. `parseHeaderFlags`, `resolveAuthHeaders`).
+ * user input (e.g. `parseHeaderFlags`).
  */
 export function setHeaderCaseInsensitive(
 	target: Record<string, string>,
@@ -1695,6 +1695,15 @@ export function envVarsToProfile(
 export function clearActiveProfile(): void {
 	c8ctl.activeProfile = undefined;
 	saveSessionState(undefined, { skipDeployConfirm: false });
+}
+
+/**
+ * Clear the active session tenant and persist to disk, so tenant
+ * resolution falls back to the profile's `defaultTenantId`.
+ */
+export function clearActiveTenant(): void {
+	c8ctl.activeTenant = undefined;
+	saveSessionState();
 }
 
 /**

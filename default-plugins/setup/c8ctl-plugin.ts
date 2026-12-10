@@ -48,11 +48,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-	ProcessDefinitionId,
-	type ProcessInstanceKey,
-	TenantId,
-} from "@camunda8/orchestration-cluster-api";
+import type { ProcessInstanceKey } from "@camunda8/orchestration-cluster-api";
 import {
 	DEFAULT_PROFILE,
 	isRecord,
@@ -63,6 +59,7 @@ import type {
 	PluginCtx,
 	PluginMetadata,
 } from "../../src/framework/plugins/plugin-loader.ts";
+import { createProcessInstance } from "../../src/services/process-instances.ts";
 import { detectMcpHarnesses } from "../../src/utils/command-local/mcp-install-helpers.ts";
 import { extractProcessId } from "../../src/utils/command-local/process-instance-helpers.ts";
 import {
@@ -72,7 +69,7 @@ import {
 import {
 	parseSetupProgressLine,
 	type SetupProgressEvent,
-} from "../shared/setup-progress.js";
+} from "../shared/setup-progress.ts";
 import {
 	removeSetupBlueprint,
 	SETUP_BLUEPRINTS,
@@ -747,15 +744,14 @@ async function runBlueprintDeploy(
 		);
 	}
 	logger.info(`Starting a ${SETUP_BLUEPRINT.name} process instance...`);
-	const created = await c8ctl
-		.createClient(DEFAULT_PROFILE)
-		.createProcessInstance({
-			processDefinitionId: ProcessDefinitionId.assumeExists(processId),
-			tenantId: TenantId.assumeExists(LOCAL_TENANT_ID),
-			...(SETUP_BLUEPRINT.startVariables !== undefined && {
-				variables: SETUP_BLUEPRINT.startVariables,
-			}),
-		});
+	const created = await createProcessInstance({
+		target: { client: c8ctl.createClient(DEFAULT_PROFILE) },
+		tenantId: LOCAL_TENANT_ID,
+		processDefinitionId: processId,
+		...(SETUP_BLUEPRINT.startVariables !== undefined && {
+			variables: SETUP_BLUEPRINT.startVariables,
+		}),
+	});
 	logger.info(`Process instance created: ${created.processInstanceKey}`);
 	run.processInstanceKey = created.processInstanceKey;
 	return { status: "success" };

@@ -130,6 +130,12 @@ Without a known failed startup, live processes lacking an active marker are
 reported as **`running (untracked)`**, with neutral recovery guidance. Both text
 and JSON status include instructions to stop the surviving processes.
 
+`cluster stop` signals a process itself only when the PID record written by
+`cluster start` proves c8ctl owns it (the process start signature matches). For
+an untracked cluster it runs c8run's own `stop`. If processes survive that,
+`cluster stop` exits 1 and lists their PIDs with the command to stop them
+manually (`kill`, or `taskkill` on Windows).
+
 ## How it works
 
 1. **Download**: Automatically downloads the correct c8run binary for your platform from the Camunda Download Center

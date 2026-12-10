@@ -460,7 +460,8 @@ export function deserializeFlags<F extends Record<string, FlagDef>>(
 	values: Record<string, unknown>,
 	flagDefs: F,
 ): InferFlags<F> {
-	const result: Record<string, unknown> = {};
+	// Null-prototype: a flag may be named `__proto__` or `constructor`.
+	const result: Record<string, unknown> = Object.create(null);
 
 	for (const [key, def] of Object.entries(flagDefs)) {
 		const raw = values[key];
@@ -578,7 +579,7 @@ export function deserializePositionals<P extends readonly PositionalDef[]>(
  * During migration, handlers that still do their own I/O return
  * `undefined` (implicit void) — renderResult is a no-op in that case.
  */
-function renderResult(result: CommandResult, ctx: CommandContext): void {
+export function renderResult(result: CommandResult, ctx: CommandContext): void {
 	if (!result) return;
 	const { logger, sortBy, sortOrder } = ctx;
 

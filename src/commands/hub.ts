@@ -16,6 +16,7 @@ import {
 } from "../services/index.ts";
 import { hubApiCatalog } from "../utils/index.ts";
 import { defineApiCommand } from "./helpers/api-command.ts";
+import { runCatalogRefresh } from "./helpers/catalog-refresh.ts";
 
 let client: HubClient | undefined;
 
@@ -31,14 +32,24 @@ function hubClient(): HubClient {
 export const hubCommand = defineApiCommand("hub", {
 	catalog: hubApiCatalog,
 	showHelp: showHubHelp,
+	refresh: (ctx, flags) => runCatalogRefresh("hub", ctx, flags),
 	preview: (_ctx, command, input) =>
 		callHubOperationRequest(
-			{ operation: command.clientMethod, input },
+			{
+				operation: command.clientMethod,
+				input,
+				spec: hubApiCatalog.operation(command.operationId),
+			},
 			hubClient().getConfig().restAddress,
 		),
 	send: (_ctx, command, input) =>
 		callHubOperationByName(
-			{ operation: command.clientMethod, input, client: hubClient() },
+			{
+				operation: command.clientMethod,
+				input,
+				client: hubClient(),
+				spec: hubApiCatalog.operation(command.operationId),
+			},
 			{},
 		),
 });

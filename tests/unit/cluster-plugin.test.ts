@@ -19,7 +19,6 @@ import {
 	C8RUN_BINARY,
 	installNetworkGuard,
 	liveSelfRecord,
-	mockProcessExecutablePaths,
 	plugin,
 	spawnIdleNode,
 	waitForChildStart,
@@ -1063,24 +1062,21 @@ describe("Cluster Plugin – logs, list-remote, install, delete subcommands", ()
 		writeFileSync(join(installDir, "camunda.process"), String(pid));
 		writeFileSync(join(cacheDir, "cluster.active"), "running");
 		writeFileSync(join(cacheDir, "cluster.version"), "8.9");
-		const restoreProcessExecutablePaths = mockProcessExecutablePaths(
-			{ [pid]: componentMetadata },
-			join(cacheDir, "mock-bin"),
-		);
 		// Fake c8run: signals the process like the real `c8run stop`, or does nothing.
 		writeFileSync(
 			join(installDir, C8RUN_BINARY),
 			`#!/bin/sh\n${killOnStop ? `kill -TERM ${pid}\n` : ""}exit 0\n`,
 			{ mode: 0o755 },
 		);
-		return { cacheDir, dataDirs, restoreProcessExecutablePaths, slow };
+		return { cacheDir, dataDirs, slow };
 	}
 
 	test("stop --purge waits for a slow-shutting-down cluster and then purges", {
 		skip: process.platform === "win32",
 	}, async () => {
-		const { cacheDir, dataDirs, restoreProcessExecutablePaths, slow } =
-			await setupStopPurgeFixture({ killOnStop: true });
+		const { cacheDir, dataDirs, slow } = await setupStopPurgeFixture({
+			killOnStop: true,
+		});
 		const prevCacheDir = process.env.C8RUN_CACHE_DIR;
 		process.env.C8RUN_CACHE_DIR = cacheDir;
 		const restoreExit = mockProcessExit();
@@ -1088,7 +1084,6 @@ describe("Cluster Plugin – logs, list-remote, install, delete subcommands", ()
 			await plugin.commands.cluster(["stop", "--purge"]).catch(() => {});
 		} finally {
 			restoreExit();
-			restoreProcessExecutablePaths();
 			if (prevCacheDir === undefined) delete process.env.C8RUN_CACHE_DIR;
 			else process.env.C8RUN_CACHE_DIR = prevCacheDir;
 			slow.kill("SIGKILL");
@@ -1102,8 +1097,9 @@ describe("Cluster Plugin – logs, list-remote, install, delete subcommands", ()
 		skip: process.platform === "win32",
 	}, async () => {
 		// c8run stop does nothing here, so the process stays alive past the timeout.
-		const { cacheDir, dataDirs, restoreProcessExecutablePaths, slow } =
-			await setupStopPurgeFixture({ killOnStop: false });
+		const { cacheDir, dataDirs, slow } = await setupStopPurgeFixture({
+			killOnStop: false,
+		});
 		const prevCacheDir = process.env.C8RUN_CACHE_DIR;
 		const prevWait = process.env.C8CTL_STOP_WAIT_TIMEOUT_MS;
 		process.env.C8RUN_CACHE_DIR = cacheDir;
@@ -1116,7 +1112,6 @@ describe("Cluster Plugin – logs, list-remote, install, delete subcommands", ()
 			await plugin.commands.cluster(["stop", "--purge"]).catch(() => {});
 		} finally {
 			restoreExit();
-			restoreProcessExecutablePaths();
 			if (prevCacheDir === undefined) delete process.env.C8RUN_CACHE_DIR;
 			else process.env.C8RUN_CACHE_DIR = prevCacheDir;
 			if (prevWait === undefined) delete process.env.C8CTL_STOP_WAIT_TIMEOUT_MS;
