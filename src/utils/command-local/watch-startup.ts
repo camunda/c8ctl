@@ -212,6 +212,14 @@ export interface StartupReconcileOptions {
 	beforeScan?: () => void;
 	intervalMs: number;
 	durationMs: number;
+	/**
+	 * If set, keep polling at this (slower) interval after `durationMs`
+	 * instead of stopping. Native watches can silently stop reporting a
+	 * file that an editor replaced (temp file + rename, e.g. vim or
+	 * JetBrains safe write; Linux with Node 22), so a steady path poll
+	 * is the only reliable way to see later saves of that file.
+	 */
+	steadyIntervalMs?: number;
 }
 
 /**
@@ -268,14 +276,25 @@ export function startStartupReconcile(options: StartupReconcileOptions): {
 			if (stopped) return;
 			options.onChange(file);
 		}
-		if (Date.now() - started >= options.durationMs) stop();
+		if (Date.now() - started >= options.durationMs) enterSteady();
+	};
+	let steady = false;
+	const enterSteady = () => {
+		if (stopped || steady) return;
+		if (options.steadyIntervalMs === undefined) {
+			stop();
+			return;
+		}
+		steady = true;
+		if (timer) clearInterval(timer);
+		timer = setInterval(tick, options.steadyIntervalMs);
 	};
 	tick();
 	// Check the deadline on every interval tick too: a scan that keeps
 	// failing never reaches compare(), and must not poll past durationMs.
 	if (!stopped)
 		timer = setInterval(() => {
-			if (Date.now() - started >= options.durationMs) stop();
+			if (Date.now() - started >= options.durationMs) enterSteady();
 			else tick();
 		}, options.intervalMs);
 	return { stop };

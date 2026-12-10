@@ -602,10 +602,35 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			);
 			return { close: () => tree.close() };
 		}
+		// A single-file watch follows the inode: after a save that replaces
+		// the file (temp file + rename), Node reports one `rename` and then
+		// nothing. Re-arm it on the path so later saves are reported again.
+		const rearm = (): void => {
+			if (closed || shuttingDown) return;
+			current?.close();
+			current = undefined;
+			try {
+				current = watch(path, options, onEvent);
+				current.on("error", (error) => {
+					logger.error("Watcher error", error);
+				});
+			} catch {
+				// The file is momentarily missing: retry shortly.
+				const timer = setTimeout(() => {
+					retryTimers.delete(timer);
+					rearm();
+				}, WATCH_RETRY_MS);
+				retryTimers.add(timer);
+			}
+		};
+		const onEvent = (eventType: string, filename: string | null): void => {
+			listener(eventType, filename);
+			if (!options.recursive && eventType === "rename") rearm();
+		};
 		const arm = (): void => {
 			if (closed || shuttingDown) return;
 			try {
-				current = watch(path, options, listener);
+				current = watch(path, options, onEvent);
 				current.on("error", (error) => {
 					logger.error("Watcher error", error);
 				});
@@ -1429,6 +1454,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					},
 					intervalMs: STARTUP_RECONCILE_INTERVAL_MS,
 					durationMs: STARTUP_RECONCILE_MS,
+					// Keep polling by path afterwards: a file replaced by a
+					// save (temp file + rename) can drop out of the native
+					// watch (Linux, Node 22), so later saves produce no event.
+					steadyIntervalMs: STEADY_RECONCILE_INTERVAL_MS,
 				}),
 			];
 		},
@@ -1521,6 +1550,13 @@ const WATCH_RETRY_MS = 500;
  */
 const STARTUP_RECONCILE_MS = 5000;
 const STARTUP_RECONCILE_INTERVAL_MS = 250;
+
+/**
+ * After the startup window, the watched files are still polled by path at
+ * this rate, so saves that replace a file (vim, JetBrains safe write) are
+ * deployed even when the native watch stopped reporting that file.
+ */
+const STEADY_RECONCILE_INTERVAL_MS = 1000;
 
 /**
  * Stat fingerprint of the descriptor (and of the link itself, so a dangling
