@@ -39,6 +39,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { isRecord } from "../../src/core/index.ts";
+import { usesTreeWatch } from "../../src/utils/index.ts";
 import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 import {
 	createProject,
@@ -574,11 +575,75 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		await waitForDeploymentOf(["main.bpmn", "prompt.md"], baseline, w);
 	});
 
-	// Only some platforms (Linux on newer Node) make a recursive watch throw
-	// on a bad entry; elsewhere the retry path is never reached.
+	// c8ctl walks the tree itself where Node's recursive watch is
+	// implemented in JavaScript (Linux), and reports bad entries there; on
+	// other platforms only a throwing recursive watch reaches the retry path.
 	const recursiveWatchThrows =
+		!usesTreeWatch() &&
 		!recursiveWatchThrowsOnLoop() &&
 		"recursive watch does not throw on a symlink loop here";
+
+	test("a bad entry in one folder does not stop changes in another folder from being deployed (#929)", {
+		skip: !usesTreeWatch() && "c8ctl walks the tree only where Node does",
+	}, async () => {
+		const root = join(tempDir, "startup-loop");
+		mkdirSync(join(root, "a"), { recursive: true });
+		mkdirSync(join(root, "b"), { recursive: true });
+		writeFileSync(join(root, "b", "z.bpmn"), BPMN("z"));
+		symlinkSync("loop", join(root, "a", "loop"));
+		watcher = startWatchProcess({
+			watchDir: root,
+			dataDir,
+			env: { CAMUNDA_BASE_URL: mock.baseUrl },
+		});
+		const w = watcher;
+		await waitForOutput(/Cannot watch [^\n]*loop[^\n]*Retrying/, w);
+		await waitForOutput(/Press Ctrl\+C to stop watching/, w);
+		const baseline = mock.deployments.length;
+		writeFileSync(join(root, "b", "z.bpmn"), BPMN("z-edited"));
+		await waitForDeploymentOf(["z.bpmn"], baseline, w);
+	});
+
+	for (const [label, makeBad, fixBad, skipReason] of [
+		[
+			"a symlink loop",
+			(dir: string) => symlinkSync("loop", join(dir, "sub", "loop")),
+			(dir: string) => unlinkSync(join(dir, "sub", "loop")),
+			false,
+		],
+		[
+			"an unreadable folder",
+			(dir: string) => mkdirSync(join(dir, "locked"), { mode: 0o000 }),
+			(dir: string) => chmodSync(join(dir, "locked"), 0o755),
+			process.getuid?.() === 0 && "root can read any folder",
+		],
+	] as const) {
+		test(`${label} that appears while watching is reported and retried, and never ends the watch (#929)`, {
+			skip:
+				(!usesTreeWatch() && "c8ctl walks the tree only where Node does") ||
+				skipReason,
+		}, async () => {
+			const root = join(tempDir, "appears");
+			mkdirSync(join(root, "sub"), { recursive: true });
+			writeFileSync(join(root, "sub", "a.bpmn"), BPMN("a"));
+			watcher = startWatchProcess({
+				watchDir: root,
+				dataDir,
+				env: { CAMUNDA_BASE_URL: mock.baseUrl },
+			});
+			const w = watcher;
+			await waitForOutput(/Press Ctrl\+C to stop watching/, w);
+			makeBad(root);
+			await waitForOutput(/Cannot watch [^\n]*Retrying until it is fixed/, w);
+			// The rest of the tree is still watched.
+			const baseline = mock.deployments.length;
+			writeFileSync(join(root, "sub", "a.bpmn"), BPMN("a-edited"));
+			await waitForDeploymentOf(["a.bpmn"], baseline, w);
+			fixBad(root);
+			await waitForOutput(/Watching [^\n]* again/, w);
+			assert.strictEqual(w.child.exitCode, null, "the watch must keep running");
+		});
+	}
 
 	test("a selected file edited while a bad entry blocks watching is deployed once watching resumes", {
 		skip: recursiveWatchThrows,
