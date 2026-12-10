@@ -57,6 +57,11 @@ describe("API catalog refresh", () => {
 	let clusterServesGroup = true;
 	// When set, served as the Orchestration Cluster API group document.
 	let clusterDocOverride: unknown;
+	// The path the group document is served at (only there), and the URL
+	// swagger-config advertises for it (defaults to that path).
+	const DEFAULT_GROUP_PATH = "/v3/api-docs/Orchestration%20Cluster%20API";
+	let groupDocPath = DEFAULT_GROUP_PATH;
+	let advertisedGroupUrl: string | undefined;
 	const requests: {
 		method?: string;
 		url?: string;
@@ -111,7 +116,7 @@ describe("API catalog refresh", () => {
 							urls: clusterServesGroup
 								? [
 										{
-											url: "/v3/api-docs/Orchestration%20Cluster%20API",
+											url: advertisedGroupUrl ?? groupDocPath,
 											name: "Orchestration Cluster API",
 										},
 									]
@@ -146,21 +151,18 @@ describe("API catalog refresh", () => {
 					return;
 				}
 				if (
-					req.url === "/v3/api-docs/Orchestration%20Cluster%20API" &&
-					!clusterServesGroup
+					(req.url === DEFAULT_GROUP_PATH || req.url === groupDocPath) &&
+					(req.url !== groupDocPath || !clusterServesGroup)
 				) {
 					res.statusCode = 404;
 					res.end(JSON.stringify({ title: "Not Found", status: 404 }));
 					return;
 				}
-				if (
-					req.url === "/v3/api-docs/Orchestration%20Cluster%20API" &&
-					clusterDocOverride !== undefined
-				) {
+				if (req.url === groupDocPath && clusterDocOverride !== undefined) {
 					res.end(JSON.stringify(clusterDocOverride));
 					return;
 				}
-				if (req.url === "/v3/api-docs/Orchestration%20Cluster%20API") {
+				if (req.url === groupDocPath) {
 					res.end(
 						JSON.stringify({
 							openapi: "3.0.3",
@@ -711,6 +713,67 @@ describe("API catalog refresh", () => {
 				(r) => r.url === "/v3/api-docs/Orchestration%20Cluster%20API",
 			);
 			assert.strictEqual(spec?.apiKey, "gateway-key");
+		});
+
+		test("--from-cluster follows a custom same-origin group URL from swagger-config", async () => {
+			groupDocPath = "/custom/docs/oca";
+			try {
+				const result = await refreshApiCatalog(
+					{ namespace: "cluster-api", fromCluster: { target: target() } },
+					{ dataDir },
+				);
+				assert.deepStrictEqual(result.addedOperations, ["searchProbesNew"]);
+				assert.deepStrictEqual(result.manifest.source, {
+					kind: "cluster",
+					url: `http://127.0.0.1:${port}/custom/docs/oca`,
+				});
+				// The default group path is never needed.
+				assert.ok(!requests.some((r) => r.url === DEFAULT_GROUP_PATH));
+			} finally {
+				groupDocPath = DEFAULT_GROUP_PATH;
+			}
+		});
+
+		test("--from-cluster never sends a request to a cross-origin advertised URL", async () => {
+			const foreign: { url?: string; auth?: string; apiKey?: unknown }[] = [];
+			const other = createServer((req, res) => {
+				foreign.push({
+					url: req.url,
+					auth: req.headers.authorization,
+					apiKey: req.headers["x-api-key"],
+				});
+				res.setHeader("content-type", "application/json");
+				res.end("{}");
+			});
+			const otherPort = await listenOnLoopback(other);
+			// Same host, other port: a different origin.
+			advertisedGroupUrl = `http://127.0.0.1:${otherPort}/v3/api-docs/Orchestration%20Cluster%20API`;
+			try {
+				const result = await refreshApiCatalog(
+					{
+						namespace: "cluster-api",
+						fromCluster: {
+							target: {
+								cluster: {
+									baseUrl: `http://127.0.0.1:${port}/v2`,
+									authStrategy: "NONE" as const,
+									headers: { "X-Api-Key": "gateway-key" },
+								},
+							},
+						},
+					},
+					{ dataDir },
+				);
+				// Falls back to the cluster's own default group path.
+				assert.deepStrictEqual(result.manifest.source, {
+					kind: "cluster",
+					url: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+				});
+				assert.deepStrictEqual(foreign, []);
+			} finally {
+				advertisedGroupUrl = undefined;
+				other.close();
+			}
 		});
 
 		test("--from-cluster without the API group fails and keeps the catalog", async () => {
