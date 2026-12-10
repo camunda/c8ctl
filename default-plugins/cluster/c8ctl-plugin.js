@@ -3812,7 +3812,7 @@ export async function listRemoteVersions() {
     html = await response.text();
   } catch (error) {
     logger.error(
-      `Failed to query the Camunda Download Center: ${redactUrlsInText(String(error))}`,
+      `Failed to query the Camunda Download Center: ${redactUrlsInText(String(error), [DOWNLOAD_BASE_URL])}`,
     );
     logger.info('Check your network connection and try again.', { essential: true });
     process.exit(1);
