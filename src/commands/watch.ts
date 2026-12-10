@@ -585,13 +585,14 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			} catch (error) {
 				const failedPath =
 					error instanceof Error && "path" in error ? String(error.path) : path;
-				if (!options.recursive || resolve(failedPath) === path) throw error;
 				// A system limit (inotify watches, open files) is not a bad
 				// entry: nothing in the tree can be fixed, every retry walks the
 				// whole tree again, and nothing is watched meanwhile. Fail as
-				// before the retry existed, and say how to raise the limit.
+				// before the retry existed, and say how to raise the limit —
+				// also on the watched path itself or a non-recursive watch.
 				const limitError = watchLimitError(error);
 				if (limitError) throw limitError;
+				if (!options.recursive || resolve(failedPath) === path) throw error;
 				if (!warned) {
 					logger.warn(
 						`⚠️  Cannot watch ${failedPath}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,

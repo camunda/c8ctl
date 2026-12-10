@@ -41,14 +41,14 @@ describe("watch fails on a system watcher limit", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	const run = async (code: string, entryErrors: number) => {
+	const run = async (code: string, entryErrors: number, where = "") => {
 		const watchDir = join(dir, "w");
 		mkdirSync(watchDir);
 		writeFileSync(join(watchDir, "a.bpmn"), "<definitions/>");
 		const w = startWatchProcess({
 			watchDir,
 			dataDir: dir,
-			env: { C8CTL_TEST_WATCH_LIMIT: `${code}|${entryErrors}` },
+			env: { C8CTL_TEST_WATCH_LIMIT: `${code}|${entryErrors}|${where}` },
 			nodeArgs: ["--import", PRELOAD],
 		});
 		watcher = w;
@@ -63,6 +63,13 @@ describe("watch fails on a system watcher limit", () => {
 			assert.match(output, HINTS[code]);
 			assert.doesNotMatch(output, /Retrying until it is fixed/);
 			assert.doesNotMatch(output, /Watching for changes/);
+		});
+
+		test(`${code} on the watched path itself exits 1 with a hint`, async () => {
+			const { exit, output } = await run(code, 0, "root");
+			assert.strictEqual(exit, 1, output);
+			assert.match(output, HINTS[code]);
+			assert.doesNotMatch(output, /Retrying until it is fixed/);
 		});
 
 		test(`${code} on a retry after a bad entry exits 1 through the command's error handling`, async () => {
