@@ -5,7 +5,7 @@ import { watchLimitError } from "../../src/utils/index.ts";
 const errnoError = (code: string, message: string): Error =>
 	Object.assign(new Error(message), { code, path: "/w/sub/1" });
 
-describe("watchLimitError (#928)", () => {
+describe("watchLimitError", () => {
 	test("ENOSPC is a system limit: keeps the message and names the inotify limit", () => {
 		const cause = errnoError(
 			"ENOSPC",

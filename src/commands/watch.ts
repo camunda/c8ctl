@@ -600,7 +600,16 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				}
 				const timer = setTimeout(() => {
 					retryTimers.delete(timer);
-					arm();
+					// A throw here would escape the timer as an uncaught
+					// exception, skipping shutdown and the error output:
+					// fail the running watch instead.
+					try {
+						arm();
+					} catch (retryError) {
+						const failure = normalizeToError(retryError, "Watch failed");
+						if (!failWatch) throw failure;
+						failWatch(failure);
+					}
 				}, WATCH_RETRY_MS);
 				retryTimers.add(timer);
 			}
