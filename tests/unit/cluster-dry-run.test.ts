@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { c8WithEnv } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
+import { pollUntilValue } from "../utils/polling.ts";
 
 // @ts-expect-error — JS plugin has no declaration file
 const plugin = await import("../../default-plugins/cluster/c8ctl-plugin.js");
@@ -175,16 +176,18 @@ describe("CLI behavioural: cluster --dry-run resolves targets like the real comm
 		}
 	});
 
-	test("cluster stop --purge --dry-run previews a process tracked only by cluster.pids", async (t) => {
+	test("cluster stop --purge --dry-run previews a process tracked only by cluster.pids", async () => {
 		const canFingerprint = plugin.platformSupportsProcessSignature();
+		// A recorded PID is only trusted with its start signature, so wait for a
+		// real one (bounded) and fail on timeout rather than skipping the test.
 		const signature = canFingerprint
-			? plugin.processStartSignature(process.pid)
+			? await pollUntilValue(
+					async () => plugin.processStartSignature(process.pid) || undefined,
+					30_000,
+					100,
+					`process start signature for PID ${process.pid}`,
+				)
 			: null;
-		if (canFingerprint && !signature) {
-			// A recorded PID is only trusted with its start signature here.
-			t.skip("process start signature unavailable in this environment");
-			return;
-		}
 		cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-dry-run-stop-record-"));
 		try {
 			const dir = join(cacheDir, "c8run-8.10.7");
