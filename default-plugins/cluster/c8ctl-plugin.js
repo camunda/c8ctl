@@ -1186,8 +1186,8 @@ async function installGABuild(config, archivePath, installDir) {
 
   // `finally` does not run when a signal ends the process, so clean up here.
   // A signal that lands during the synchronous swap below is only delivered on
-  // the next event-loop turn; `finally` yields one turn before removing these
-  // listeners, so the handler still runs and the command exits with 128 + signal.
+  // the next event-loop turn; `finally` waits a full event-loop turn, poll
+  // phase included, before removing these listeners, so the handler still runs and the command exits with 128 + signal.
   const extraction = new AbortController();
   let extracting = Promise.resolve();
   let interrupted = false;
