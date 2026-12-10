@@ -14,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
-import { c8WithOptions } from "../utils/cli.ts";
+import { c8WithOptions, DEFAULT_CLI_TIMEOUT } from "../utils/cli.ts";
 import {
 	labelledInput as input,
 	seedTemplateCache,
@@ -31,7 +31,7 @@ import {
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const FIXTURES = join(ROOT, "tests/fixtures");
-const CLI_TIMEOUT = 30_000;
+const CLI_TIMEOUT = DEFAULT_CLI_TIMEOUT;
 const TASK = "Activity_17s7axj";
 const FIXTURE = join(FIXTURES, "simple.bpmn");
 const spawnCli = (dir: string, args: string[]) =>

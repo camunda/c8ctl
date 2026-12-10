@@ -5,9 +5,7 @@
 import assert from "node:assert";
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
-import os from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { after, afterEach, before } from "node:test";
 import { pollUntilValue } from "./polling.ts";
 
@@ -153,41 +151,6 @@ export function spawnShellLauncher(scriptPath: string) {
 		{ mode: 0o755 },
 	);
 	return spawn(scriptPath, [], { stdio: ["pipe", "ignore", "ignore"] });
-}
-
-export function mockProcessExecutablePaths(
-	pathsByPid: Record<number, string>,
-	mockBinDir: string,
-) {
-	const originalPlatform = os.platform;
-	const originalPath = process.env.PATH;
-	mkdirSync(mockBinDir, { recursive: true });
-	writeFileSync(
-		join(mockBinDir, "package.json"),
-		JSON.stringify({ type: "commonjs" }),
-	);
-	const pathsFile = join(mockBinDir, "executable-paths.json");
-	writeFileSync(pathsFile, JSON.stringify(pathsByPid));
-	writeFileSync(
-		join(mockBinDir, "lsof"),
-		`#!/usr/bin/env node\nconst { readFileSync } = require("node:fs");\nconst args = process.argv.slice(2);\nconst pid = args[args.indexOf("-p") + 1];\nconst paths = JSON.parse(readFileSync(${JSON.stringify(pathsFile)}, "utf8"));\nif (paths[pid]) process.stdout.write(\`p\${pid}\\nfTXT\\nn\${paths[pid]}\\n\`);\n`,
-		{ mode: 0o755 },
-	);
-	os.platform = () => "darwin";
-	syncBuiltinESMExports();
-	process.env.PATH = originalPath
-		? `${mockBinDir}${delimiter}${originalPath}`
-		: mockBinDir;
-
-	return () => {
-		if (originalPath === undefined) {
-			delete process.env.PATH;
-		} else {
-			process.env.PATH = originalPath;
-		}
-		os.platform = originalPlatform;
-		syncBuiltinESMExports();
-	};
 }
 
 /**

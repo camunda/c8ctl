@@ -296,7 +296,22 @@ export function createClientFromConfig(
 		});
 	}
 
-	return createCamundaClient(options);
+	const client = createCamundaClient(options);
+	if (options.fetch) gatewayFetches.set(client, options.fetch);
+	return client;
+}
+
+/** The fetch each client created here sends its requests with. */
+const gatewayFetches = new WeakMap<CamundaClient, FetchFn>();
+
+/**
+ * The fetch `client` sends its requests with, when c8ctl gave it one (a
+ * gateway profile's custom headers and `exactBaseUrl` rewrite, or the
+ * host's fetch). A request made outside the SDK for the same connection
+ * (`rawRequest`) uses it, so it reaches the same URL with the same headers.
+ */
+export function clientFetchOf(client: CamundaClient): FetchFn | undefined {
+	return gatewayFetches.get(client);
 }
 
 /**
@@ -465,7 +480,21 @@ export async function withAbort<T>(
 export async function resolveAuthHeaders(
 	profile?: string,
 ): Promise<Record<string, string>> {
-	const config = resolveClusterConfig(profile);
+	return authHeadersForConfig(resolveClusterConfig(profile));
+}
+
+/**
+ * The request headers that authenticate as `config`: `Content-Type`, the
+ * `Authorization` of its auth strategy (an OAuth client-credentials token
+ * is fetched with `fetchImpl`), then its custom headers. Reads nothing but
+ * `config`, so a caller that resolved a profile without the environment
+ * (an extension) cannot pick up ambient `CAMUNDA_*` credentials.
+ */
+export async function authHeadersForConfig(
+	config: ClusterConfig,
+	fetchImpl: FetchFn = (input, init) => fetch(input, init),
+	signal?: AbortSignal,
+): Promise<Record<string, string>> {
 	const headers: Record<string, string> = {
 		"Content-Type": "application/json",
 	};
@@ -494,11 +523,23 @@ export async function resolveAuthHeaders(
 		if (config.scope) {
 			params.scope = config.scope;
 		}
-		const tokenRes = await fetch(tokenUrl, {
+		// Never follow a redirect: a 307/308 would resend client_secret to
+		// the redirected host.
+		const tokenRes = await fetchImpl(tokenUrl, {
 			method: "POST",
+			redirect: "manual",
+			...(signal && { signal }),
 			headers: { "Content-Type": "application/x-www-form-urlencoded" },
 			body: new URLSearchParams(params),
 		});
+		if (
+			tokenRes.type === "opaqueredirect" ||
+			(tokenRes.status >= 300 && tokenRes.status < 400)
+		) {
+			throw new Error(
+				`OAuth token request was redirected (${tokenRes.status || "redirect"}); c8ctl does not follow redirects for token requests. Use the final token URL (token URL: ${tokenUrl})`,
+			);
+		}
 		if (!tokenRes.ok) {
 			throw new Error(
 				`OAuth token request failed: ${tokenRes.status} ${tokenRes.statusText} (token URL: ${tokenUrl})`,
@@ -583,63 +624,4 @@ export function restBaseUrlForProfile(profile?: string): string {
 	const stripped = trimTrailingSlashes(config.baseUrl.trim());
 	if (restAddressExactForProfile(profile)) return stripped;
 	return /\/v2$/i.test(stripped) ? stripped : `${stripped}/v2`;
-}
-
-/**
- * Make an authenticated POST request to a Camunda REST endpoint that is not yet
- * covered by the SDK. Resolves auth from the cluster config on each call.
- *
- * For paginated calls, prefer resolving auth once with `resolveAuthHeaders()`
- * and calling `rawPostWithHeaders()` to avoid repeated token fetches.
- */
-export async function rawPost(
-	client: CamundaClient,
-	endpoint: string,
-	body: unknown,
-	profile?: string,
-): Promise<unknown> {
-	const headers = await resolveAuthHeaders(profile);
-	return rawPostWithHeaders(client, endpoint, body, headers, profile);
-}
-
-/**
- * Make a POST request using pre-resolved auth headers. Use this inside
- * pagination loops after calling `resolveAuthHeaders()` once.
- *
- * `profile` is optional for backward compatibility: when omitted, the base
- * URL falls back to `client.getConfig().restAddress` (the SDK's own
- * resolved address), which does not honor a profile's `exactBaseUrl`.
- */
-export async function rawPostWithHeaders(
-	client: CamundaClient,
-	endpoint: string,
-	body: unknown,
-	headers: Record<string, string>,
-	profile?: string,
-): Promise<unknown> {
-	const baseUrl =
-		profile === undefined
-			? client.getConfig().restAddress
-			: restBaseUrlForProfile(profile);
-
-	const res = await fetch(`${baseUrl}${endpoint}`, {
-		method: "POST",
-		headers,
-		body: JSON.stringify(body),
-	});
-
-	if (!res.ok) {
-		let detail = "";
-		try {
-			const text = await res.text();
-			if (text) detail = ` — ${text.slice(0, 500)}`;
-		} catch {
-			// ignore body read failure
-		}
-		throw new Error(
-			`API request failed: ${res.status} ${res.statusText}${detail}`,
-		);
-	}
-
-	return res.json();
 }

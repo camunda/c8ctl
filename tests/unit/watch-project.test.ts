@@ -25,6 +25,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 import { pollUntil } from "../utils/polling.ts";
 import { startWatchProcess } from "../utils/watch-process.ts";
 
@@ -43,7 +44,7 @@ afterEach(() => {
 });
 
 /** Run a c8ctl invocation expected to exit on its own (errors, help). */
-function runCli(args: string[], timeout = 5000) {
+function runCli(args: string[], timeout = DEFAULT_CLI_TIMEOUT) {
 	return spawnSync("node", ["--experimental-strip-types", CLI_ENTRY, ...args], {
 		encoding: "utf-8",
 		stdio: "pipe",
@@ -67,7 +68,7 @@ async function watchUntilReady(extraArgs: string[], watchDir: string) {
 	});
 	const ready = await pollUntil(
 		async () => watch.getOutput().includes("Watching for changes"),
-		10000,
+		DEFAULT_CLI_TIMEOUT,
 		100,
 	);
 	return { watch, ready };
@@ -117,7 +118,7 @@ describe("watch --project", () => {
 			// not a correctness signal.
 			const showsProjectMode = await pollUntil(
 				async () => watch.getOutput().includes("Project mode"),
-				10000,
+				DEFAULT_CLI_TIMEOUT,
 				100,
 			);
 			assert.ok(

@@ -440,6 +440,7 @@ describe("Test workflow immutable automation path", () => {
 	it("preserves every operational matrix, job name, command and lint dependency", () => {
 		assert.match(job("lint"), /name: Lint/);
 		assert.match(job("typecheck"), /name: Typecheck/);
+		assert.match(job("architecture"), /name: Architecture/);
 		assert.match(
 			job("unit-test"),
 			/name: Unit Test \(Node \$\{\{ matrix\.node \}\} \/ \$\{\{ matrix\.os \}\} \/ shard \$\{\{ matrix\.shard \}\}\)/,
@@ -470,6 +471,7 @@ describe("Test workflow immutable automation path", () => {
 		for (const command of [
 			"npm run lint",
 			"npm run typecheck",
+			"npm run check:architecture",
 			"npm run build",
 			"npm run test:unit",
 			"npm run test:integration",
@@ -479,11 +481,17 @@ describe("Test workflow immutable automation path", () => {
 		]) {
 			assert.ok(workflow().includes(`run: ${command}`));
 		}
-		assert.equal((workflow().match(/run: npm ci/g) ?? []).length, 4);
+		assert.equal((workflow().match(/run: npm ci/g) ?? []).length, 5);
 	});
 
 	it("runs ordinary CI despite a skipped revision job and validates all automated checkouts", () => {
-		for (const name of ["lint", "typecheck", "unit-test", "integration-test"]) {
+		for (const name of [
+			"lint",
+			"typecheck",
+			"architecture",
+			"unit-test",
+			"integration-test",
+		]) {
 			const source = job(name);
 			assert.match(source, /!cancelled\(\)/);
 			assert.match(

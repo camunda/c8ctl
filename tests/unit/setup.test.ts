@@ -30,7 +30,7 @@ import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { isRecord } from "../../src/core/index.ts";
-import { c8, c8WithOptions } from "../utils/cli.ts";
+import { c8, c8WithOptions, DEFAULT_CLI_TIMEOUT } from "../utils/cli.ts";
 
 const CLI = resolve(import.meta.dirname, "..", "..", "src", "index.ts");
 const FAKE_TTY = pathToFileURL(
@@ -81,9 +81,8 @@ interface KeyStage {
  * The child env forwards the isolated C8CTL_DATA_DIR from the test
  * preload (or allocates a dedicated temp dir) so spawned processes never
  * touch the developer's real session, profiles or completion files.
- * `fallbackKeys` are sent when no menu appears within 5s, so a
- * regression that wrongly skips rendering fails fast instead of hitting
- * the SIGKILL safety net.
+ * A run that renders no menu (e.g. `--json`) exits on its own; a menu
+ * whose marker never matches is killed at the safety net.
  */
 function runInteractive(
 	stages: KeyStage[],
@@ -92,14 +91,12 @@ function runInteractive(
 		env = {},
 		nodeArgs = [],
 		cwd,
-		fallbackKeys = "\x1b",
 	}: {
 		args?: string[];
 		env?: Record<string, string>;
 		nodeArgs?: string[];
 		/** Working directory — pass a temp dir for runs that scaffold. */
 		cwd?: string;
-		fallbackKeys?: string;
 	} = {},
 ): Promise<InteractiveResult> {
 	const forwardedDataDir = process.env.C8CTL_DATA_DIR;
@@ -157,19 +154,13 @@ function runInteractive(
 				sendStage();
 			}
 		});
-		// If no menu renders (e.g. a mode that must not prompt), close
-		// stdin with the fallback keys so the child can exit on its own.
-		const fallback = setTimeout(() => {
-			if (stageIndex === 0) {
-				child.stdin.end(fallbackKeys);
-				stageIndex = stages.length;
-			}
-		}, 5_000);
 		// Safety net only: a stuck prompt must not hang the test runner.
-		const timer = setTimeout(() => child.kill("SIGKILL"), 60_000);
+		// No earlier "no menu yet" fallback: on a loaded host the first
+		// prompt can take longer than any fixed guess to render, and keys
+		// sent before it renders cancel a run that was about to succeed.
+		const timer = setTimeout(() => child.kill("SIGKILL"), DEFAULT_CLI_TIMEOUT);
 		child.on("error", rejectRun);
 		child.on("close", (status) => {
-			clearTimeout(fallback);
 			clearTimeout(timer);
 			if (ownDataDir) rmSync(ownDataDir, { recursive: true, force: true });
 			resolveRun({ status, stdout, stderr });
@@ -341,7 +332,7 @@ function runWithOrderedOutput(
 		}
 		let spawnError: Error | undefined;
 		// Safety net only: a stuck child must not hang the test runner.
-		const timer = setTimeout(() => child.kill("SIGKILL"), 60_000);
+		const timer = setTimeout(() => child.kill("SIGKILL"), DEFAULT_CLI_TIMEOUT);
 		child.once("error", (error) => {
 			spawnError = error;
 		});

@@ -84,15 +84,23 @@ describe("agentic worker control boundaries", () => {
 			assert.match(lock, /publish_report:/);
 			assert.match(lock, /detection_success/);
 			assert.match(lock, /worker-report-/);
-			assert.match(lock, /retention-days: 7/);
+			// gh-aw >= 0.93 lets the GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS repository
+			// variable override every artifact's retention; the source's 7 days is the
+			// fallback (the repository does not set the variable).
+			assert.match(
+				lock,
+				/retention-days: \$\{\{ vars\.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS \|\| '7(?:\.0)?' \}\}/,
+			);
 			assert.match(lock, /if-no-files-found: error/);
 			assert.match(lock, /agent-output-fallback/);
 			assert.match(lock, /persist-credentials: false/);
 			assert.doesNotMatch(lock, /(?:contents|issues|pull-requests): write/);
 			const agent = lock.split("\n  agent:")[1]?.split("\n  conclusion:")[0];
 			assert.ok(agent);
-			assert.match(agent, /"enableTokenSteering":false/);
-			assert.match(agent, /"modelFallback":\{"enabled":false\}/);
+			// gh-aw >= 0.93 writes the firewall config as an escaped shell string.
+			const agentConfig = agent.replaceAll('\\"', '"');
+			assert.match(agentConfig, /"enableTokenSteering":false/);
+			assert.match(agentConfig, /"modelFallback":\{"enabled":false\}/);
 			assert.equal(
 				/^\s+actions: read$/m.test(agent),
 				kind === "reimplement",

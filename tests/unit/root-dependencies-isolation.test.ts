@@ -27,11 +27,16 @@ const CORE_DEPENDENCIES = [
 	"@camunda8/hub-api",
 	"@camunda8/orchestration-cluster-api",
 	"@modelcontextprotocol/sdk",
+	// Runtime extensions (#964) name an OpenAPI spec's operations with the
+	// same rules as the SDKs (`computeCliNaming`).
+	"camunda-schema-bundler",
 	// Core MCP configuration editing preserves user comments and formatting.
 	"jsonc-parser",
 	// Range evaluation for a plugin's declared `engines.c8ctl` (#523) —
 	// src/framework/plugins/plugin-compat.ts imports it directly.
 	"semver",
+	// Runtime extensions (#964) accept YAML OpenAPI specs.
+	"yaml",
 ];
 
 /** Default plugins that declare their own runtime dependencies. */

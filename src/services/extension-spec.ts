@@ -1,0 +1,343 @@
+/**
+ * The spec adapter of runtime extensions: an OpenAPI 3.x document (JSON or
+ * YAML) in, the operations the generic command catalogue
+ * (`createApiCatalog`) reads out.
+ *
+ * Command names come from `computeCliNaming` in `camunda-schema-bundler`,
+ * the rule the SDKs' spec metadata and d8ctl use, so an extension gets the
+ * same commands in c8ctl as in d8ctl: `x-cli.command`, aliases, positionals
+ * and `x-cli.exclude` are honoured, and collisions are resolved the same way.
+ * The bundler is loaded only when a spec is adapted (`extension add` and
+ * `update`); running an extension's commands reads the cached result.
+ */
+
+import { C8ctlError, isRecord } from "../core/index.ts";
+import type { ApiSpecOperation } from "../utils/index.ts";
+
+const HTTP_METHODS = [
+	"get",
+	"post",
+	"put",
+	"patch",
+	"delete",
+	"head",
+	"options",
+	"trace",
+] as const;
+
+type Json = Record<string, unknown>;
+
+function invalidSpec(message: string, cause?: unknown): C8ctlError {
+	return new C8ctlError("invalid-spec", message, {
+		...(cause !== undefined && { cause }),
+	});
+}
+
+/**
+ * Parse an OpenAPI document from text: JSON, or YAML (a superset of JSON).
+ *
+ * @throws {C8ctlError} `invalid-spec` when it is neither, or not OpenAPI 3.
+ */
+export async function parseSpecDocument(text: string): Promise<Json> {
+	let doc: unknown;
+	let jsonError: unknown;
+	try {
+		doc = JSON.parse(text);
+	} catch (error) {
+		// Not JSON: try YAML, which also covers flow mappings such as
+		// `{openapi: 3.0.3, paths: {}}` that start like JSON but are not.
+		jsonError = error;
+	}
+	if (jsonError !== undefined) {
+		const { parse } = await import("yaml");
+		try {
+			doc = parse(text);
+		} catch (error) {
+			const looksJson = text.trimStart().startsWith("{");
+			const cause = looksJson ? jsonError : error;
+			throw invalidSpec(
+				`The spec is neither JSON nor valid YAML: ${cause instanceof Error ? cause.message : String(cause)}`,
+				cause,
+			);
+		}
+	}
+	if (!isRecord(doc)) {
+		throw invalidSpec("The spec is not an OpenAPI document (not an object).");
+	}
+	const version = doc.openapi;
+	if (typeof version !== "string" || !version.startsWith("3.")) {
+		throw invalidSpec(
+			"The spec is not an OpenAPI 3.x document (no `openapi: 3.x` field).",
+		);
+	}
+	if (!isRecord(doc.paths)) {
+		throw invalidSpec("The spec has no `paths`.");
+	}
+	return doc;
+}
+
+/** Follow a local JSON pointer (`#/a/b`) in `doc`. */
+function pointer(doc: Json, ref: string): unknown {
+	if (!ref.startsWith("#")) {
+		throw invalidSpec(
+			`The spec references another document (${ref}); only local references (#/…) are supported. Bundle the spec first.`,
+		);
+	}
+	let node: unknown = doc;
+	for (const raw of ref.slice(1).split("/").filter(Boolean)) {
+		const key = decodeURIComponent(raw).replace(/~1/g, "/").replace(/~0/g, "~");
+		if (!isRecord(node) && !Array.isArray(node)) {
+			throw invalidSpec(`Unresolvable reference ${ref}`);
+		}
+		node = Reflect.get(node, key);
+		if (node === undefined) throw invalidSpec(`Unresolvable reference ${ref}`);
+	}
+	return node;
+}
+
+/** Resolve a `$ref` chain to the object it names (siblings of a ref are dropped). */
+function deref(doc: Json, node: unknown): Json | undefined {
+	let current = node;
+	const seen = new Set<string>();
+	while (isRecord(current) && typeof current.$ref === "string") {
+		if (seen.has(current.$ref)) {
+			throw invalidSpec(`Cyclic reference ${current.$ref}`);
+		}
+		seen.add(current.$ref);
+		current = pointer(doc, current.$ref);
+	}
+	return isRecord(current) ? current : undefined;
+}
+
+/** Top-level body property names of a schema (through `$ref`, `allOf`, `oneOf`, `anyOf`). */
+function bodyFields(
+	doc: Json,
+	schema: unknown,
+	out: Set<string>,
+	visiting: Set<unknown>,
+): void {
+	if (!isRecord(schema) || visiting.has(schema)) return;
+	visiting.add(schema);
+	if (typeof schema.$ref === "string") {
+		bodyFields(doc, pointer(doc, schema.$ref), out, visiting);
+	}
+	if (isRecord(schema.properties)) {
+		for (const name of Object.keys(schema.properties)) out.add(name);
+	}
+	for (const key of ["allOf", "oneOf", "anyOf"]) {
+		const list = schema[key];
+		if (Array.isArray(list)) {
+			for (const s of list) bodyFields(doc, s, out, visiting);
+		}
+	}
+}
+
+/** One operation of the document, before naming. */
+interface RawOperation {
+	operationId: string;
+	method: string;
+	path: string;
+	summary?: string;
+	description?: string;
+	pathParams: string[];
+	queryParams: { name: string; required: boolean }[];
+	bodyFields: string[];
+	requestBodyContentTypes: string[];
+	hasRequestBody: boolean;
+	vendorExtensions?: Record<string, unknown>;
+}
+
+function collectOperations(doc: Json): RawOperation[] {
+	const ops: RawOperation[] = [];
+	const paths = isRecord(doc.paths) ? doc.paths : {};
+	for (const [path, rawItem] of Object.entries(paths)) {
+		// A path must start with '/': otherwise it would extend the server's
+		// host (`.attacker.test/x`) and send credentials elsewhere.
+		if (!path.startsWith("/")) continue;
+		const item = deref(doc, rawItem);
+		if (!item) continue;
+		const itemParams = Array.isArray(item.parameters) ? item.parameters : [];
+		for (const method of HTTP_METHODS) {
+			const op = item[method];
+			if (!isRecord(op)) continue;
+			const opParams = Array.isArray(op.parameters) ? op.parameters : [];
+			// An operation parameter overrides a path item one with the same (in, name).
+			const merged = new Map<string, Json>();
+			for (const raw of [...itemParams, ...opParams]) {
+				const p = deref(doc, raw);
+				if (!p || typeof p.name !== "string") continue;
+				merged.set(`${String(p.in)}\0${p.name}`, p);
+			}
+			const pathParams: string[] = [];
+			const queryParams: { name: string; required: boolean }[] = [];
+			for (const p of merged.values()) {
+				const name = String(p.name);
+				if (p.in === "path") pathParams.push(name);
+				else if (p.in === "query") {
+					queryParams.push({ name, required: p.required === true });
+				}
+			}
+			const contentTypes: string[] = [];
+			const fields = new Set<string>();
+			const body = op.requestBody ? deref(doc, op.requestBody) : undefined;
+			if (body && isRecord(body.content)) {
+				for (const [type, media] of Object.entries(body.content)) {
+					contentTypes.push(type);
+					if (isRecord(media)) bodyFields(doc, media.schema, fields, new Set());
+				}
+			}
+			const vendorExtensions = Object.fromEntries(
+				Object.entries(op).filter(([k]) => k.startsWith("x-")),
+			);
+			ops.push({
+				operationId:
+					typeof op.operationId === "string" && op.operationId !== ""
+						? op.operationId
+						: `${method}_${path}`,
+				method,
+				path,
+				...(typeof op.summary === "string" && { summary: op.summary }),
+				...(typeof op.description === "string" && {
+					description: op.description,
+				}),
+				pathParams,
+				queryParams,
+				bodyFields: [...fields].sort(),
+				requestBodyContentTypes: contentTypes,
+				hasRequestBody: op.requestBody !== undefined,
+				...(Object.keys(vendorExtensions).length > 0 && { vendorExtensions }),
+			});
+		}
+	}
+	return ops;
+}
+
+/**
+ * The shape of every spec-derived word that becomes a command word, a
+ * positional or a flag name. These words are written into shell completion
+ * scripts, so a word with shell syntax (`$(…)`, quotes, spaces) would run
+ * as code there: an operation with such a word gets no command.
+ */
+export const SAFE_CLI_WORD = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+
+/** Whether every command word, positional and query name of an operation is safe. */
+export function cliWordsAreSafe(
+	cli: {
+		readonly command: readonly string[];
+		readonly aliases: readonly (readonly string[])[];
+		readonly positional: readonly string[];
+	},
+	queryParams: readonly { readonly name: string }[],
+): boolean {
+	return [
+		...cli.command,
+		...cli.aliases.flat(),
+		...cli.positional,
+		...queryParams.map((q) => q.name),
+	].every((word) => SAFE_CLI_WORD.test(word));
+}
+
+export interface SpecOperationsOptions {
+	/** Include operator-audience operations (hidden by default). */
+	operator?: boolean;
+}
+
+/**
+ * The catalogue operations of an OpenAPI document, named with
+ * `computeCliNaming`. An operation without a command (`x-cli.exclude`, a
+ * method the transport does not send, or an operator operation without
+ * `operator`) has `cli: null`.
+ *
+ * @throws {C8ctlError} `invalid-spec` for a malformed document or `x-cli`,
+ *   or a name collision the naming rule cannot resolve.
+ */
+export async function specOperations(
+	doc: Json,
+	options: SpecOperationsOptions = {},
+): Promise<ApiSpecOperation[]> {
+	const ops = collectOperations(doc);
+	const { computeCliNaming } = await import("camunda-schema-bundler");
+	let names: ReturnType<typeof computeCliNaming>;
+	try {
+		names = computeCliNaming(
+			ops.map((op) => ({
+				operationId: op.operationId,
+				method: op.method,
+				path: op.path,
+				pathParams: op.pathParams,
+				queryParams: op.queryParams.map((q) => q.name),
+				bodyFields: op.bodyFields,
+				bodyContentTypes: op.requestBodyContentTypes,
+				...(op.vendorExtensions && { vendorExtensions: op.vendorExtensions }),
+			})),
+		);
+	} catch (error) {
+		throw invalidSpec(
+			`The spec's operations cannot be named: ${error instanceof Error ? error.message : String(error)}`,
+			error,
+		);
+	}
+	return ops.map((op, i) => {
+		const cli = names[i];
+		const visible =
+			cli &&
+			(options.operator || cli.audience !== "operator") &&
+			cliWordsAreSafe(cli, op.queryParams);
+		return {
+			operationId: op.operationId,
+			path: op.path,
+			method: op.method,
+			...(op.summary !== undefined && { summary: op.summary }),
+			...(op.description !== undefined && { description: op.description }),
+			eventuallyConsistent: false,
+			hasRequestBody: op.hasRequestBody,
+			queryParams: op.queryParams,
+			optionalTenantIdInBody: false,
+			optionalTenantIdsInBody: false,
+			requestBodyContentTypes: op.requestBodyContentTypes,
+			...(op.vendorExtensions && { vendorExtensions: op.vendorExtensions }),
+			cli: visible
+				? {
+						resource: cli.resource,
+						verb: cli.verb,
+						command: cli.command,
+						aliases: cli.aliases,
+						audience: cli.audience,
+						positional: cli.positional,
+					}
+				: null,
+		};
+	});
+}
+
+/**
+ * The spec's API base URL: `servers[0].url` with its variables at their
+ * defaults, resolved against the spec URL as OpenAPI defines it.
+ *
+ * @throws {C8ctlError} `invalid-spec` when the spec declares no server.
+ */
+export function specServerUrl(doc: Json, specUrl: string): string {
+	const servers = Array.isArray(doc.servers) ? doc.servers : [];
+	const first: unknown = servers[0];
+	if (!isRecord(first) || typeof first.url !== "string" || first.url === "") {
+		throw invalidSpec(
+			"The spec declares no servers; pass --base-url <url> to say where its API is.",
+		);
+	}
+	let raw = first.url;
+	if (isRecord(first.variables)) {
+		for (const [name, variable] of Object.entries(first.variables)) {
+			const value =
+				isRecord(variable) && variable.default !== undefined
+					? String(variable.default)
+					: "";
+			raw = raw.split(`{${name}}`).join(value);
+		}
+	}
+	const strip = (s: string) => s.replace(/\/+$/, "");
+	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) return strip(raw);
+	// A relative server resolves against the spec URL (OpenAPI 3: "relative
+	// to the location where the OpenAPI document is being served"), so
+	// `<app>/docs/openapi.json` + `api` → `<app>/docs/api`.
+	return strip(new URL(raw, specUrl).toString());
+}

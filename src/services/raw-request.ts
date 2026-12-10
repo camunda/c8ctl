@@ -1,0 +1,371 @@
+/**
+ * The raw HTTP transport: send any request to any REST API, without an SDK.
+ *
+ * Generated services send through an SDK client when the SDK knows the
+ * operation. An operation the installed SDK does not know — an operation of
+ * a runtime extension (`c8ctl extension add`), or of a catalogue refreshed
+ * after release — goes through `rawRequest` instead. It keeps the services
+ * contract: failures are `C8ctlError`s with the same codes as SDK calls
+ * (`connection-failed`, `unauthorized`, `forbidden`, `not-found`,
+ * `request-rejected`, …), `ctx.signal` cancels the request, `ctx.fetch`
+ * replaces the transport, and `rawRequestPreview` is the request
+ * `--dry-run` shows, built by the same code that sends it.
+ *
+ * Authentication comes from `input.auth`, a resolved connection, and from
+ * nothing else: the environment is never read.
+ */
+
+import {
+	authHeadersForConfig,
+	type C8ctlContext,
+	C8ctlError,
+	type ClusterConfig,
+	callCluster,
+	effectiveAuthStrategy,
+	isRecord,
+	throwIfCancelled,
+} from "../core/index.ts";
+
+/** A query parameter value; an array repeats the parameter. */
+export type RawQueryValue = string | number | boolean | readonly string[];
+
+export interface RawRequestInput {
+	/** HTTP method, e.g. `GET`. */
+	method: string;
+	/** The absolute URL of the operation, without the query string. */
+	url: string;
+	/** Query parameters; `undefined` values are left out. */
+	query?: Readonly<Record<string, RawQueryValue | undefined>>;
+	/**
+	 * The request body: sent as JSON, except a `FormData` (multipart), a
+	 * `Blob`/`Uint8Array` (binary) or a string (sent as is).
+	 */
+	body?: unknown;
+	/** Extra request headers (applied after authentication). */
+	headers?: Readonly<Record<string, string>>;
+	/**
+	 * Authenticate as this connection: its auth strategy (OAuth client
+	 * credentials, basic, none) and custom headers. Its `baseUrl` is not
+	 * used. Default: no authentication.
+	 */
+	auth?: ClusterConfig;
+	/**
+	 * The request carries credentials that `headers` and `auth` do not show
+	 * (e.g. a client fetch that injects an API key or bearer token), so it
+	 * must not follow a redirect either. Default: only when `auth` or
+	 * `headers` are given.
+	 */
+	credentialed?: boolean;
+	/** The largest response body accepted, in bytes. Default: no limit. */
+	maxResponseBytes?: number;
+	/**
+	 * Attempts for a request that failed to connect or got a 429 or 5xx.
+	 * Only `GET` and `HEAD` are retried. Default: 1 (no retry).
+	 */
+	attempts?: number;
+}
+
+/** A request as `--dry-run` shows it. */
+export interface RawRequestPreview {
+	method: string;
+	url: string;
+	body?: unknown;
+}
+
+/** A response as `rawResponse` returns it. */
+export interface RawResponse {
+	status: number;
+	/** Response headers, by lowercase name. */
+	headers: Record<string, string>;
+	/** The response body (empty for 204 and 304). */
+	bytes: Uint8Array;
+}
+
+/** An HTTP error response, shaped so `classifyClusterError` reads it. */
+class HttpError extends Error {
+	readonly status: number;
+	readonly title: string;
+	readonly detail?: string;
+	readonly type?: string;
+	constructor(
+		status: number,
+		statusText: string,
+		text: string,
+		problem: Record<string, unknown> | undefined,
+	) {
+		const title =
+			typeof problem?.title === "string" ? problem.title : statusText;
+		const detail =
+			typeof problem?.detail === "string" ? problem.detail : undefined;
+		const shown = detail ?? text.slice(0, 500);
+		super(
+			`API request failed: ${status} ${statusText}${shown ? ` — ${shown}` : ""}`,
+		);
+		this.name = "HttpError";
+		this.status = status;
+		this.title = title;
+		if (detail !== undefined) this.detail = detail;
+		if (typeof problem?.type === "string") this.type = problem.type;
+	}
+}
+
+function invalid(message: string, field: string): C8ctlError {
+	return new C8ctlError("invalid-input", message, { field });
+}
+
+/** The full URL of `input`: its URL plus the query string. */
+export function rawRequestUrl(
+	input: Pick<RawRequestInput, "url" | "query">,
+): string {
+	let url: URL;
+	try {
+		url = new URL(input.url);
+	} catch {
+		throw invalid(`Not an absolute URL: ${input.url}`, "url");
+	}
+	if (url.protocol !== "http:" && url.protocol !== "https:") {
+		throw invalid(`Not an http(s) URL: ${input.url}`, "url");
+	}
+	for (const [name, value] of Object.entries(input.query ?? {})) {
+		if (value === undefined) continue;
+		for (const v of Array.isArray(value) ? value : [value]) {
+			url.searchParams.append(name, String(v));
+		}
+	}
+	return url.toString();
+}
+
+/** The request `rawRequest` sends for `input`. */
+export function rawRequestPreview(input: RawRequestInput): RawRequestPreview {
+	return {
+		method: input.method.toUpperCase(),
+		url: rawRequestUrl(input),
+		...(input.body !== undefined && { body: input.body }),
+	};
+}
+
+function isBinaryBody(body: unknown): body is Blob | Uint8Array {
+	return body instanceof Uint8Array || body instanceof Blob;
+}
+
+function encodeBody(body: unknown): {
+	body?: string | Blob | FormData;
+	contentType?: string;
+} {
+	if (body === undefined) return {};
+	if (body instanceof FormData) return { body };
+	if (body instanceof Uint8Array) {
+		return { body: new Blob([body]), contentType: "application/octet-stream" };
+	}
+	if (body instanceof Blob) {
+		return { body, contentType: body.type || "application/octet-stream" };
+	}
+	if (typeof body === "string") return { body, contentType: "text/plain" };
+	return { body: JSON.stringify(body), contentType: "application/json" };
+}
+
+function setHeader(headers: Headers, name: string, value: string) {
+	headers.set(name, value);
+}
+
+async function readLimited(
+	res: Response,
+	maxBytes: number | undefined,
+): Promise<Uint8Array> {
+	const declared = Number(res.headers.get("content-length"));
+	if (maxBytes !== undefined && declared > maxBytes) {
+		await res.body?.cancel();
+		throw new C8ctlError(
+			"response-too-large",
+			`The response is larger than ${maxBytes} bytes.`,
+		);
+	}
+	if (!res.body) return new Uint8Array();
+	const chunks: Uint8Array[] = [];
+	let size = 0;
+	for await (const chunk of res.body) {
+		size += chunk.byteLength;
+		if (maxBytes !== undefined && size > maxBytes) {
+			throw new C8ctlError(
+				"response-too-large",
+				`The response is larger than ${maxBytes} bytes.`,
+			);
+		}
+		chunks.push(chunk);
+	}
+	const bytes = new Uint8Array(size);
+	let offset = 0;
+	for (const chunk of chunks) {
+		bytes.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return bytes;
+}
+
+function problemBody(
+	text: string,
+	contentType: string,
+): Record<string, unknown> | undefined {
+	if (!/json/i.test(contentType)) return undefined;
+	try {
+		const parsed: unknown = JSON.parse(text);
+		return isRecord(parsed) ? parsed : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function retryable(error: unknown): boolean {
+	if (error instanceof HttpError) {
+		return error.status === 429 || error.status >= 500;
+	}
+	return !(error instanceof C8ctlError);
+}
+
+async function sendOnce(
+	input: RawRequestInput,
+	url: string,
+	ctx: C8ctlContext,
+	signal: AbortSignal | undefined,
+): Promise<RawResponse> {
+	const fetchImpl = ctx.fetch ?? ((i, init) => fetch(i, init));
+	const headers = new Headers();
+	const { body, contentType } = encodeBody(input.body);
+	if (contentType) setHeader(headers, "content-type", contentType);
+	headers.set("accept", "application/json, */*;q=0.8");
+	if (input.auth && effectiveAuthStrategy(input.auth) !== "NONE") {
+		const auth = await authHeadersForConfig(input.auth, fetchImpl, signal);
+		for (const [name, value] of Object.entries(auth)) {
+			// The auth helper sets a JSON content type for its own callers.
+			if (name.toLowerCase() === "content-type") continue;
+			headers.set(name, value);
+		}
+		// …but a Content-Type the profile configures explicitly still wins,
+		// whatever the authentication strategy.
+		for (const [name, value] of Object.entries(input.auth.headers ?? {})) {
+			if (name.toLowerCase() === "content-type") headers.set(name, value);
+		}
+	} else if (input.auth?.headers) {
+		for (const [name, value] of Object.entries(input.auth.headers)) {
+			headers.set(name, value);
+		}
+	}
+	for (const [name, value] of Object.entries(input.headers ?? {})) {
+		headers.set(name, value);
+	}
+	// Credentials must never follow a redirect to another origin, so a
+	// request that carries any (profile auth or caller-supplied headers such
+	// as X-API-Key) is not redirected automatically.
+	const credentialed =
+		input.credentialed === true ||
+		input.auth !== undefined ||
+		Object.keys(input.headers ?? {}).length > 0;
+	const res = await fetchImpl(url, {
+		method: input.method.toUpperCase(),
+		headers,
+		...(credentialed && { redirect: "manual" as const }),
+		...(body !== undefined && { body }),
+		...(signal && { signal }),
+	});
+	const bytes = await readLimited(res, input.maxResponseBytes);
+	const responseHeaders: Record<string, string> = {};
+	res.headers.forEach((value, name) => {
+		responseHeaders[name.toLowerCase()] = value;
+	});
+	if (
+		credentialed &&
+		(res.type === "opaqueredirect" ||
+			(res.status >= 300 && res.status < 400 && res.status !== 304))
+	) {
+		throw new C8ctlError(
+			"request-rejected",
+			`The server redirected the request (${res.status || "redirect"}${res.headers.get("location") ? ` to ${res.headers.get("location")}` : ""}); c8ctl does not follow redirects for requests that carry credentials. Use the final URL instead.`,
+		);
+	}
+	if (!res.ok && res.status !== 304) {
+		const text = new TextDecoder().decode(bytes);
+		throw new HttpError(
+			res.status,
+			res.statusText,
+			text,
+			problemBody(text, res.headers.get("content-type") ?? ""),
+		);
+	}
+	return { status: res.status, headers: responseHeaders, bytes };
+}
+
+/**
+ * Send `input` and return the raw response (a 304 is a response, not an
+ * error).
+ *
+ * @throws {C8ctlError} `invalid-input` for a bad URL; `connection-failed`,
+ *   `unauthorized`, `forbidden`, `not-found`, `response-too-large`,
+ *   `request-rejected` or `unknown` for a failed request; `cancelled`.
+ */
+export async function rawResponse(
+	input: RawRequestInput,
+	ctx: C8ctlContext = {},
+): Promise<RawResponse> {
+	const url = rawRequestUrl(input);
+	if (isBinaryBody(input.body) && input.method.toUpperCase() === "GET") {
+		throw invalid("A GET request cannot have a body", "body");
+	}
+	throwIfCancelled(ctx);
+	const method = input.method.toUpperCase();
+	const attempts =
+		method === "GET" || method === "HEAD"
+			? Math.max(1, input.attempts ?? 1)
+			: 1;
+	try {
+		return await callCluster(async (signal) => {
+			for (let attempt = 1; ; attempt++) {
+				try {
+					return await sendOnce(input, url, ctx, signal);
+				} catch (error) {
+					if (attempt >= attempts || signal?.aborted || !retryable(error)) {
+						throw error;
+					}
+					await new Promise((r) => setTimeout(r, 200 * 2 ** (attempt - 1)));
+				}
+			}
+		}, ctx);
+	} catch (error) {
+		// Name the server: "fetch failed" alone does not say which one.
+		if (error instanceof C8ctlError && error.code === "connection-failed") {
+			throw new C8ctlError(
+				"connection-failed",
+				`Cannot reach ${new URL(url).origin}: ${error.message}`,
+				{ cause: error },
+			);
+		}
+		throw error;
+	}
+}
+
+/**
+ * Send `input` and return the parsed response body: JSON for a JSON
+ * response, a string for a text response, the bytes otherwise, and
+ * `undefined` for an empty body.
+ *
+ * @throws {C8ctlError} as `rawResponse`.
+ */
+export async function rawRequest(
+	input: RawRequestInput,
+	ctx: C8ctlContext = {},
+): Promise<unknown> {
+	const res = await rawResponse(input, ctx);
+	if (res.bytes.byteLength === 0) return undefined;
+	const type = res.headers["content-type"] ?? "";
+	if (/json/i.test(type)) {
+		const text = new TextDecoder().decode(res.bytes);
+		try {
+			return JSON.parse(text);
+		} catch {
+			return text;
+		}
+	}
+	if (/^text\/|xml|yaml/i.test(type)) {
+		return new TextDecoder().decode(res.bytes);
+	}
+	return res.bytes;
+}

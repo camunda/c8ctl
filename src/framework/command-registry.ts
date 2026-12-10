@@ -199,40 +199,47 @@ export interface CommandDef {
 /**
  * Maps short/plural resource names to their canonical singular form.
  * Used by the dispatch layer to normalize user input before lookup.
+ *
+ * A null-prototype object, so a lookup such as `RESOURCE_ALIASES["constructor"]`
+ * (an extension may name a resource anything) is `undefined`, never an
+ * inherited `Object.prototype` member.
  */
-export const RESOURCE_ALIASES: Record<string, string> = {
-	pi: "process-instance",
-	"process-instances": "process-instance",
-	pd: "process-definition",
-	"process-definitions": "process-definition",
-	ut: "user-task",
-	"user-tasks": "user-task",
-	inc: "incident",
-	incidents: "incident",
-	msg: "message",
-	vars: "variable",
-	variables: "variable",
-	var: "variable",
-	profile: "profile",
-	profiles: "profile",
-	plugin: "plugin",
-	plugins: "plugin",
-	auth: "authorization",
-	authorizations: "authorization",
-	mr: "mapping-rule",
-	"mapping-rules": "mapping-rule",
-	users: "user",
-	roles: "role",
-	groups: "group",
-	tenants: "tenant",
-	ws: "wait-state",
-	"wait-states": "wait-state",
-	ei: "element-instance",
-	"element-instances": "element-instance",
-	"message-subscriptions": "message-subscription",
-	"cluster-variables": "cluster-variable",
-	secrets: "secret",
-};
+export const RESOURCE_ALIASES: Record<string, string> = Object.assign(
+	Object.create(null),
+	{
+		pi: "process-instance",
+		"process-instances": "process-instance",
+		pd: "process-definition",
+		"process-definitions": "process-definition",
+		ut: "user-task",
+		"user-tasks": "user-task",
+		inc: "incident",
+		incidents: "incident",
+		msg: "message",
+		vars: "variable",
+		variables: "variable",
+		var: "variable",
+		profile: "profile",
+		profiles: "profile",
+		plugin: "plugin",
+		plugins: "plugin",
+		auth: "authorization",
+		authorizations: "authorization",
+		mr: "mapping-rule",
+		"mapping-rules": "mapping-rule",
+		users: "user",
+		roles: "role",
+		groups: "group",
+		tenants: "tenant",
+		ws: "wait-state",
+		"wait-states": "wait-state",
+		ei: "element-instance",
+		"element-instances": "element-instance",
+		"message-subscriptions": "message-subscription",
+		"cluster-variables": "cluster-variable",
+		secrets: "secret",
+	},
+);
 
 // ─── Environment Variables ───────────────────────────────────────────────────
 
@@ -1062,71 +1069,196 @@ const GET_FORM_POSITIONALS = [
 
 // ─── Command Registry ────────────────────────────────────────────────────────
 
+/** Flags of `c8ctl cluster-api refresh` and `c8ctl hub refresh`. */
+const CATALOG_REFRESH_FLAGS: Record<string, FlagDef> = {
+	spec: {
+		type: "string",
+		description:
+			"refresh: build the catalog from this OpenAPI spec (file path or http(s) URL)",
+		rejectEmpty: true,
+	},
+	reset: {
+		type: "boolean",
+		description: "refresh: drop the refreshed catalog and use the SDK's again",
+	},
+};
+
+/** Spec sources only the Orchestration Cluster API has. */
+const CLUSTER_CATALOG_REFRESH_FLAGS: Record<string, FlagDef> = {
+	...CATALOG_REFRESH_FLAGS,
+	ref: {
+		type: "string",
+		description:
+			"refresh: git ref of the spec repository (branch, tag or SHA; default main)",
+		rejectEmpty: true,
+	},
+	repo: {
+		type: "string",
+		description:
+			"refresh: spec repository (default https://github.com/camunda/camunda.git)",
+		rejectEmpty: true,
+	},
+	"from-cluster": {
+		type: "boolean",
+		description:
+			"refresh: use the spec the connected cluster serves (/v3/api-docs)",
+	},
+};
+
 /**
  * Flags of `c8ctl cluster-api`: `--body` plus every query parameter of any
  * generated operation. The handler rejects a flag the chosen operation does
  * not take.
  */
-const CLUSTER_API_FLAGS: Record<string, FlagDef> = {
-	body: {
-		type: "string",
-		description:
-			"Request body as JSON, or @<file> to read it from a file (operations with a body)",
-		rejectEmpty: true,
-	},
-	file: {
-		type: "string",
-		multiple: true,
-		description:
-			"File to upload, repeatable (multipart operations: deployment create, document create, documents create)",
-		rejectEmpty: true,
-	},
-	...Object.fromEntries(
-		[...clusterApiQueryFlags()].map(([flag, operations]) => [
-			flag,
-			{
-				type: "string" as const,
-				description: `Query parameter of ${operations.join(", ")}`,
-				rejectEmpty: true,
-				...(flag === "tenantId" && { validate: TenantId.assumeExists }),
-			},
-		]),
-	),
-};
+function clusterApiFlags(): Record<string, FlagDef> {
+	return {
+		body: {
+			type: "string",
+			description:
+				"Request body as JSON, or @<file> to read it from a file (operations with a body)",
+			rejectEmpty: true,
+		},
+		file: {
+			type: "string",
+			multiple: true,
+			description:
+				"File to upload, repeatable (multipart operations: deployment create, document create, documents create)",
+			rejectEmpty: true,
+		},
+		...Object.fromEntries(
+			[...clusterApiQueryFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					description: `Query parameter of ${operations.join(", ")}`,
+					rejectEmpty: true,
+					...(flag === "tenantId" && { validate: TenantId.assumeExists }),
+				},
+			]),
+		),
+		...CLUSTER_CATALOG_REFRESH_FLAGS,
+	};
+}
+const CLUSTER_API_FLAGS: Record<string, FlagDef> = clusterApiFlags();
 
 /**
  * Flags of `c8ctl hub`: `--body` plus every query parameter of any generated
  * Hub operation. The handler rejects a flag the chosen operation does not take.
  */
-const HUB_FLAGS: Record<string, FlagDef> = {
-	body: {
-		type: "string",
-		description:
-			"Request body as JSON, or @<file> to read it from a file (operations with a body)",
-		rejectEmpty: true,
-	},
-	...Object.fromEntries(
-		[...hubApiCatalog.fileFlags()].map(([flag, operations]) => [
-			flag,
-			{
-				type: "string" as const,
-				multiple: true,
-				description: `File to upload, repeatable (multipart operations: ${operations.join(", ")})`,
-				rejectEmpty: true,
-			},
-		]),
-	),
-	...Object.fromEntries(
-		[...hubApiCatalog.queryFlags()].map(([flag, operations]) => [
-			flag,
-			{
-				type: "string" as const,
-				description: `Query parameter of ${operations.join(", ")}`,
-				rejectEmpty: true,
-			},
-		]),
-	),
-};
+function hubApiFlags(): Record<string, FlagDef> {
+	return {
+		body: {
+			type: "string",
+			description:
+				"Request body as JSON, or @<file> to read it from a file (operations with a body)",
+			rejectEmpty: true,
+		},
+		...Object.fromEntries(
+			[...hubApiCatalog.fileFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					multiple: true,
+					description: `File to upload, repeatable (multipart operations: ${operations.join(", ")})`,
+					rejectEmpty: true,
+				},
+			]),
+		),
+		...Object.fromEntries(
+			[...hubApiCatalog.queryFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					description: `Query parameter of ${operations.join(", ")}`,
+					rejectEmpty: true,
+				},
+			]),
+		),
+		...CATALOG_REFRESH_FLAGS,
+	};
+}
+const HUB_FLAGS: Record<string, FlagDef> = hubApiFlags();
+
+function replaceFlags(
+	target: Record<string, FlagDef>,
+	next: Record<string, FlagDef>,
+): void {
+	for (const key of Object.keys(target)) delete target[key];
+	Object.assign(target, next);
+}
+
+/**
+ * Pick up a refreshed (or reset) catalog in this process: read the
+ * catalog cache of `namespace` again and rebuild its query and file flags,
+ * so help and completions generated afterwards show its operations.
+ */
+export function reloadApiCatalog(namespace: "cluster-api" | "hub"): void {
+	if (namespace === "hub") {
+		hubApiCatalog.reload();
+		replaceFlags(HUB_FLAGS, hubApiFlags());
+		replaceResources(
+			"hub",
+			hubApiCatalog.resources(),
+			hubApiCatalog.operationWords(),
+		);
+	} else {
+		clusterApiCatalog.reload();
+		replaceFlags(CLUSTER_API_FLAGS, clusterApiFlags());
+		replaceResources(
+			"cluster-api",
+			clusterApiResources(),
+			clusterApiOperationWords(),
+		);
+	}
+}
+
+/** Point the registry entry of `namespace` at the reloaded command words. */
+function replaceResources(
+	namespace: "cluster-api" | "hub",
+	resources: string[],
+	words: Record<string, string[]>,
+): void {
+	const entry = COMMAND_REGISTRY[namespace];
+	if (!entry) return;
+	entry.resources = resources;
+	entry.resourceWords = words;
+}
+
+/**
+ * Flags of a generated API namespace: `--body` plus every query parameter
+ * and file flag of its catalog (runtime extensions build theirs from this).
+ */
+export function apiCatalogFlags(catalog: ApiCatalog): Record<string, FlagDef> {
+	return {
+		body: {
+			type: "string",
+			description:
+				"Request body as JSON, or @<file> to read it from a file (operations with a body)",
+			rejectEmpty: true,
+		},
+		...Object.fromEntries(
+			[...catalog.fileFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					multiple: true,
+					description: `File to upload, repeatable (multipart operations: ${operations.join(", ")})`,
+					rejectEmpty: true,
+				},
+			]),
+		),
+		...Object.fromEntries(
+			[...catalog.queryFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					description: `Query parameter of ${operations.join(", ")}`,
+					rejectEmpty: true,
+				},
+			]),
+		),
+	};
+}
 
 /** The generated commands of a catalog as Markdown table rows for the docs page. */
 function apiDocsTable(catalog: ApiCatalog): string[] {
@@ -1152,7 +1284,7 @@ function hubDocsNotes(): string[] {
 		"",
 		"**Generated commands:**",
 		"",
-		...apiDocsTable(hubApiCatalog),
+		...apiDocsTable(hubApiCatalog.sdk()),
 	];
 }
 
@@ -1163,7 +1295,7 @@ function clusterApiDocsNotes(): string[] {
 		"",
 		"**Generated commands:**",
 		"",
-		...apiDocsTable(clusterApiCatalog),
+		...apiDocsTable(clusterApiCatalog.sdk()),
 	];
 }
 
@@ -2539,6 +2671,83 @@ export const COMMAND_REGISTRY = {
 		},
 	},
 
+	extension: {
+		description: "Add, list, update or remove runtime OpenAPI extensions",
+		helpResource: "add|list|update|remove",
+		helpDescription:
+			"Manage runtime extensions: point c8ctl at an OpenAPI spec (URL, file, or a path on the profile's host) to get a command namespace for its API",
+		mutating: true,
+		requiresResource: true,
+		helpExamples: [
+			{
+				command:
+					"c8ctl extension add billing --spec https://billing.example.com/openapi.json",
+				description: "Add an extension from an OpenAPI spec URL",
+			},
+			{
+				command: "c8ctl billing invoices list",
+				description: "Run a command of an extension",
+			},
+		],
+		resources: ["add", "list", "update", "remove"],
+		flags: {},
+		resourceFlags: {
+			add: {
+				spec: {
+					type: "string" as const,
+					description:
+						"OpenAPI spec (JSON or YAML): an http(s) URL, a file, or a root-relative path (/…) on the profile's host",
+					required: true,
+					rejectEmpty: true,
+				},
+				"base-url": {
+					type: "string" as const,
+					description:
+						"Where the API is (default: the spec's servers[0].url); a root-relative path for a profile-relative spec",
+					rejectEmpty: true,
+				},
+				operator: {
+					type: "boolean" as const,
+					description: "Include operator-audience operations",
+				},
+				force: {
+					type: "boolean" as const,
+					description: "Replace an installed extension of the same name",
+				},
+			},
+			list: {
+				check: {
+					type: "boolean" as const,
+					description: "Check each spec for upstream changes",
+				},
+			},
+			update: {
+				all: {
+					type: "boolean" as const,
+					description: "Update every installed extension",
+				},
+			},
+			remove: {},
+		},
+		resourcePositionals: {
+			add: [
+				{ name: "name", required: true },
+			] as const satisfies readonly PositionalDef[],
+			update: [
+				{ name: "name", required: false },
+			] as const satisfies readonly PositionalDef[],
+			remove: [
+				{ name: "name", required: true },
+			] as const satisfies readonly PositionalDef[],
+		},
+		helpNotes: [
+			"An extension's commands run as 'c8ctl <name> <resource> <verb>'; run",
+			"'c8ctl <name> --help' for the list. Requests carry the auth of --profile",
+			"(given at add time, or per call); a profile-relative spec (/…) follows",
+			"the selected profile's host on each call.",
+		],
+	},
+
 	"cluster-api": {
 		description:
 			"Call any Orchestration Cluster API operation (generated from the SDK)",
@@ -2555,6 +2764,11 @@ export const COMMAND_REGISTRY = {
 				command: "c8ctl cluster-api process-instance get 2251799813685249",
 				description: "Call an API operation directly (JSON output)",
 			},
+			{
+				command: "c8ctl cluster-api refresh --ref stable/8.9",
+				description:
+					"Pick up operations of a newer Camunda release without upgrading c8ctl",
+			},
 		],
 		resources: clusterApiResources(),
 		resourceWords: clusterApiOperationWords(),
@@ -2563,6 +2777,8 @@ export const COMMAND_REGISTRY = {
 			"Run 'c8ctl cluster-api --help' for every generated command,",
 			"'c8ctl cluster-api <resource> <verb> --help' for one command, and",
 			"'c8ctl cluster-api catalog' for the catalog as JSON.",
+			"'c8ctl cluster-api refresh [--ref <ref> | --spec <file|url> | --from-cluster]'",
+			"picks up operations of a newer API spec; '--reset' restores the SDK catalog.",
 		],
 		docsNotes: clusterApiDocsNotes(),
 	},
@@ -2591,6 +2807,8 @@ export const COMMAND_REGISTRY = {
 			"Run 'c8ctl hub --help' for every generated command,",
 			"'c8ctl hub <resource> <verb> --help' for one command, and",
 			"'c8ctl hub catalog' for the catalog as JSON.",
+			"'c8ctl hub refresh --spec <file|url>' picks up operations of a newer",
+			"Hub spec; '--reset' restores the SDK catalog.",
 			"Configure Hub with CAMUNDA_HUB_ADDRESS and API client credentials",
 			"(CAMUNDA_CLIENT_ID, CAMUNDA_CLIENT_SECRET, CAMUNDA_OAUTH_URL,",
 			"CAMUNDA_HUB_TOKEN_AUDIENCE).",

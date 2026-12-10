@@ -1,6 +1,6 @@
 /**
  * Biome gives editor-time feedback when command code imports an SDK package.
- * The AST guard in commands-sdk-boundary.test.ts stays the source of
+ * The AST guard in sdk-boundary.test.ts stays the source of
  * truth for operation calls; this test only checks the Biome import rule.
  */
 

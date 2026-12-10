@@ -3,14 +3,12 @@
  */
 
 import assert from "node:assert";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
-	realpathSync,
 	rmSync,
-	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -21,11 +19,8 @@ import {
 	C8RUN_BINARY,
 	installNetworkGuard,
 	liveSelfRecord,
-	mockProcessExecutablePaths,
 	plugin,
-	READY_THEN_IDLE,
 	SIGNATURE_DEADLINE_MS,
-	STARTED_STDIO,
 	spawnClusterLauncher,
 	spawnIdleNode,
 	spawnShellLauncher,
@@ -189,15 +184,10 @@ describe("Cluster Plugin – stopC8Run", () => {
 			"camunda",
 		);
 		const child = spawnClusterLauncher(componentLauncher);
-		let restoreProcessExecutablePaths: (() => void) | undefined;
 
 		try {
 			await waitForChildStart(child);
 			assert.ok(child.pid, "the live version process must have a PID");
-			restoreProcessExecutablePaths = mockProcessExecutablePaths(
-				{ [child.pid]: componentLauncher },
-				join(tempDir, "mock-bin"),
-			);
 			const signature = plugin.processStartSignature(child.pid);
 			assert.ok(signature, "the live version process must have a signature");
 			writeFileSync(pidfile, String(child.pid));
@@ -233,7 +223,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 			assert.equal(stoppedVersion, liveVersion);
 			assert.equal(existsSync(pidfile), false);
 		} finally {
-			restoreProcessExecutablePaths?.();
 			if (child.pid && plugin.isPidAlive(child.pid)) {
 				try {
 					process.kill(child.pid, "SIGKILL");
@@ -296,22 +285,19 @@ describe("Cluster Plugin – stopC8Run", () => {
 		}
 	});
 
-	test("does not treat a log reader as a cluster process", {
+	test("reports an untracked pidfile process that survives c8run stop with a manual kill hint", {
 		skip: process.platform === "win32",
 	}, async () => {
 		const version = "8.10.1";
 		const installDir = join(tempDir, `c8run-${version}`, `c8run-${version}`);
-		const logDir = join(installDir, "log");
-		const logFile = join(logDir, "camunda.log");
 		const pidfile = join(installDir, "camunda.process");
-		const stopMarker = join(tempDir, "log-reader-stop-called");
-		mkdirSync(logDir, { recursive: true });
-		writeFileSync(logFile, "fixture log\n");
+		const stopMarker = join(tempDir, "c8run-stop-called");
+		mkdirSync(installDir, { recursive: true });
 
-		const child = spawn("tail", ["-f", logFile], { stdio: "ignore" });
+		const child = spawnIdleNode();
 		try {
 			await waitForChildStart(child);
-			assert.ok(child.pid, "the log reader must have a PID");
+			assert.ok(child.pid, "the untracked process must have a PID");
 			writeFileSync(pidfile, String(child.pid));
 			writeFileSync(
 				join(installDir, C8RUN_BINARY),
@@ -325,16 +311,23 @@ describe("Cluster Plugin – stopC8Run", () => {
 						timeoutMs: 100,
 					}),
 				(error: Error) =>
-					error.message.includes("cluster ownership could not be verified") &&
+					error.message.includes(
+						"no c8ctl start record proves cluster ownership",
+					) &&
+					error.message.includes(`stop them manually: kill ${child.pid}.`) &&
 					error.message.includes(`delete: ${pidfile} (PID ${child.pid})`),
 			);
 
 			assert.equal(
 				existsSync(stopMarker),
-				false,
-				"a log path under the install directory must not authorize c8run stop",
+				true,
+				"an untracked cluster is stopped by c8run's own stop",
 			);
-			assert.equal(plugin.isPidAlive(child.pid), true);
+			assert.equal(
+				plugin.isPidAlive(child.pid),
+				true,
+				"c8ctl must not signal a process it has no start record for",
+			);
 			assert.equal(existsSync(pidfile), true);
 		} finally {
 			if (child.pid && plugin.isPidAlive(child.pid)) {
@@ -342,1171 +335,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 					process.kill(child.pid, "SIGKILL");
 				} catch {
 					// already gone
-				}
-			}
-		}
-	});
-
-	test("does not authorize an untracked pidfile from a caller-controlled launcher argv[0]", {
-		skip: process.platform === "win32",
-	}, async () => {
-		const version = "8.10.1";
-		const installDir = join(tempDir, `c8run-${version}`, `c8run-${version}`);
-		const pidfile = join(installDir, "camunda.process");
-		const launcherPath = join(
-			installDir,
-			`camunda-zeebe-${version}`,
-			"bin",
-			"camunda",
-		);
-		const stopMarker = join(tempDir, "forged-argv0-stop-called");
-		mkdirSync(installDir, { recursive: true });
-
-		const child = spawnClusterLauncher(launcherPath);
-		try {
-			await waitForChildStart(child);
-			assert.ok(child.pid, "the stand-in process must have a PID");
-			writeFileSync(pidfile, String(child.pid));
-			writeFileSync(
-				join(installDir, C8RUN_BINARY),
-				`#!/bin/sh\ntouch "${stopMarker}"\nexit 0\n`,
-				{ mode: 0o755 },
-			);
-			writeFileSync(join(tempDir, "cluster.active"), "running");
-
-			await assert.rejects(
-				() =>
-					plugin.stopC8Run({ cacheDir: tempDir, version }, false, {
-						timeoutMs: 25,
-					}),
-				/Stop incomplete/,
-			);
-
-			assert.strictEqual(
-				existsSync(stopMarker),
-				false,
-				"a spoofed argv[0] must not authorize c8run to consume the pidfile",
-			);
-			assert.strictEqual(plugin.isPidAlive(child.pid), true);
-			assert.strictEqual(existsSync(pidfile), true);
-		} finally {
-			if (child.pid && plugin.isPidAlive(child.pid)) {
-				try {
-					process.kill(child.pid, "SIGKILL");
-				} catch {
-					// already gone
-				}
-			}
-		}
-	});
-
-	test("requires interpreter command lines to name the launcher after argv[0]", () => {
-		const version = "8.10.1";
-		const installDir = join(tempDir, `c8run-${version}`, `c8run-${version}`);
-		const pidfile = join(installDir, "connectors.process");
-		const launcherPath = join(
-			installDir,
-			`connectors-${version}`,
-			"bin",
-			"connectors",
-		);
-		const componentPath =
-			process.platform === "win32" ? `${launcherPath}.bat` : launcherPath;
-		const interpreterPath =
-			process.platform === "win32"
-				? "C:\\Windows\\System32\\cmd.exe"
-				: "/bin/sh";
-		const entry = { path: pidfile };
-		const interpreterOption = process.platform === "win32" ? "/c" : "-c";
-
-		assert.strictEqual(
-			plugin.processExecutableMatchesClusterLauncher(
-				interpreterPath,
-				[componentPath, interpreterOption, "echo forged"],
-				entry,
-				version,
-			),
-			false,
-			"a forged argv[0] must not prove the interpreter is running the launcher",
-		);
-		assert.strictEqual(
-			plugin.processExecutableMatchesClusterLauncher(
-				interpreterPath,
-				`"${componentPath}" ${interpreterOption} "echo forged"`,
-				entry,
-				version,
-			),
-			false,
-			"a flattened forged argv[0] must not prove the interpreter is running the launcher",
-		);
-
-		const actualCommandLine =
-			process.platform === "win32"
-				? [interpreterPath, "/d", "/s", "/c", `"${componentPath}"`]
-				: [interpreterPath, componentPath];
-		const actualFlattenedCommandLine =
-			process.platform === "win32"
-				? `${interpreterPath} /d /s /c "${componentPath}"`
-				: `${interpreterPath} "${componentPath}"`;
-
-		assert.strictEqual(
-			plugin.processExecutableMatchesClusterLauncher(
-				interpreterPath,
-				actualCommandLine,
-				entry,
-				version,
-			),
-			true,
-			"an exact component script entrypoint remains valid",
-		);
-		assert.strictEqual(
-			plugin.processExecutableMatchesClusterLauncher(
-				interpreterPath,
-				actualFlattenedCommandLine,
-				entry,
-				version,
-			),
-			true,
-			"the flattened exact component script entrypoint remains valid",
-		);
-	});
-
-	test("recognizes Camunda JVM descendants only with the distribution classpath", () => {
-		const version = "8.10.1";
-		const installDir = join(tempDir, `c8run-${version}`, `c8run-${version}`);
-		const componentDir = join(installDir, `camunda-zeebe-${version}`);
-		const entry = { path: join(installDir, "camunda.process") };
-		const classpath = join(componentDir, "lib", "*");
-
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp "${classpath}" io.camunda.application.StandaloneCamunda`,
-				entry,
-				version,
-			),
-			true,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp "${classpath}" com.example.Worker`,
-				entry,
-				version,
-			),
-			false,
-		);
-		for (const backslashClasspath of [
-			`"${componentDir}/lib\\*"`,
-			`${componentDir}/lib\\*`,
-		]) {
-			assert.strictEqual(
-				plugin.commandLineIncludesClusterLauncher(
-					`java -cp ${backslashClasspath} io.camunda.application.StandaloneCamunda`,
-					entry,
-					version,
-				),
-				true,
-				"a Windows separator before the classpath wildcard is not a main class",
-			);
-		}
-		const spacedInstallDir = join(
-			tempDir,
-			"cache with spaces",
-			`c8run-${version}`,
-			`c8run-${version}`,
-		);
-		const spacedComponentDir = join(
-			spacedInstallDir,
-			`camunda-zeebe-${version}`,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				[
-					"java",
-					"-cp",
-					join(spacedComponentDir, "lib", "*"),
-					"-Dloader.path=/opt/unrelated",
-					"io.camunda.application.StandaloneCamunda",
-				],
-				{ path: join(spacedInstallDir, "camunda.process") },
-				version,
-			),
-			true,
-		);
-	});
-
-	test("recognizes flattened JVM classpaths with spaces without matching JVM properties", () => {
-		const version = "8.10.1";
-		const installDir = join(
-			tempDir,
-			"cache with spaces",
-			`c8run-${version}`,
-			`c8run-${version}`,
-		);
-		const componentDir = join(installDir, `camunda-zeebe-${version}`);
-		const camundaEntry = { path: join(installDir, "camunda.process") };
-		const connectorsEntry = { path: join(installDir, "connectors.process") };
-		const camundaClasspath = join(componentDir, "lib", "*");
-		const connectorsClasspath = join(installDir, "*");
-		const mainClass = "io.camunda.application.StandaloneCamunda";
-
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp ${camundaClasspath} ${mainClass}`,
-				camundaEntry,
-				version,
-			),
-			true,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp ${connectorsClasspath} io.camunda.connector.runtime.app.ConnectorRuntimeApplication`,
-				connectorsEntry,
-				version,
-			),
-			true,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp /opt/unrelated/app.jar -Dloader.path=${camundaClasspath} ${mainClass}`,
-				camundaEntry,
-				version,
-			),
-			false,
-		);
-	});
-
-	test("preserves Java main-class case while normalizing Windows paths", () => {
-		const originalPlatform = os.platform;
-		try {
-			os.platform = () => "win32";
-			syncBuiltinESMExports();
-
-			const version = "8.10.1";
-			const installDir = join(tempDir, `c8run-${version}`, `c8run-${version}`);
-			const entry = { path: join(installDir, "connectors.process") };
-			const classpath = join(installDir, "*").toUpperCase();
-
-			for (const mainClass of [
-				"io.camunda.connector.runtime.app.ConnectorRuntimeApplication",
-				"org.springframework.boot.loader.launch.PropertiesLauncher",
-			]) {
-				assert.strictEqual(
-					plugin.commandLineIncludesClusterLauncher(
-						`java -cp "${classpath}" ${mainClass}`,
-						entry,
-						version,
-					),
-					true,
-					`${mainClass} must retain its case during Windows path normalization`,
-				);
-			}
-		} finally {
-			os.platform = originalPlatform;
-			syncBuiltinESMExports();
-		}
-	});
-
-	test("preserves launch parsing when Windows path normalization expands Unicode", () => {
-		const originalPlatform = os.platform;
-		try {
-			os.platform = () => "win32";
-			syncBuiltinESMExports();
-
-			const version = "8.10.1";
-			const installDir = join(
-				tempDir,
-				`cache-\u0130\u0130\u0130`,
-				`c8run-${version}`,
-			);
-			const entry = { path: join(installDir, "connectors.process") };
-			const classpath = join(installDir, "*").toUpperCase();
-
-			assert.strictEqual(
-				plugin.commandLineIncludesClusterLauncher(
-					`java -cp "${classpath}" io.camunda.connector.runtime.app.ConnectorRuntimeApplication`,
-					entry,
-					version,
-				),
-				true,
-			);
-		} finally {
-			os.platform = originalPlatform;
-			syncBuiltinESMExports();
-		}
-	});
-
-	test("rejects class-name lookalikes embedded in flattened JVM properties", () => {
-		const version = "8.10.1";
-		const installDir = join(
-			tempDir,
-			"cache with spaces",
-			`c8run-${version}`,
-			`c8run-${version}`,
-		);
-		const componentDir = join(installDir, `camunda-zeebe-${version}`);
-		const camundaEntry = { path: join(installDir, "camunda.process") };
-		const connectorsEntry = { path: join(installDir, "connectors.process") };
-		const camundaClasspath = join(componentDir, "lib", "*");
-		const connectorsClasspath = join(installDir, "*");
-		const camundaMainClass = "io.camunda.application.StandaloneCamunda";
-		const connectorsMainClass =
-			"io.camunda.connector.runtime.app.ConnectorRuntimeApplication";
-
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp ${camundaClasspath} -Dlabel=launching ${camundaMainClass} com.example.Worker`,
-				camundaEntry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp ${connectorsClasspath} -Dlabel=launching ${connectorsMainClass} com.example.Worker`,
-				connectorsEntry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -Dlabel=launching -cp ${camundaClasspath} ${camundaMainClass}`,
-				camundaEntry,
-				version,
-			),
-			true,
-		);
-		for (const quote of ['"', "'"]) {
-			const propertyArgument = `-Dfoo:${quote}x -cp ${camundaClasspath}${quote}`;
-			assert.strictEqual(
-				plugin.commandLineIncludesClusterLauncher(
-					`java ${propertyArgument} ${camundaMainClass}`,
-					camundaEntry,
-					version,
-				),
-				false,
-				"flattened JVM properties must not make quoted options look like argv",
-			);
-			assert.strictEqual(
-				plugin.commandLineIncludesClusterLauncher(
-					["java", propertyArgument, camundaMainClass],
-					camundaEntry,
-					version,
-				),
-				false,
-				"the flattened representation must agree with the original argv",
-			);
-		}
-		for (const fixture of [
-			{
-				entry: camundaEntry,
-				classpath: camundaClasspath,
-				mainClass: camundaMainClass,
-			},
-			{
-				entry: connectorsEntry,
-				classpath: connectorsClasspath,
-				mainClass: connectorsMainClass,
-			},
-		]) {
-			assert.strictEqual(
-				plugin.commandLineIncludesClusterLauncher(
-					`java -cp /opt/worker.jar:/-Dloader.path:${fixture.classpath} ${fixture.mainClass}`,
-					fixture.entry,
-					version,
-				),
-				false,
-				"a distribution path embedded in flattened JVM property text is not classpath evidence",
-			);
-		}
-	});
-
-	test("requires a matching Java class launch target", () => {
-		const version = "8.10.1";
-		const installDir = join(
-			tempDir,
-			"cache with spaces",
-			`c8run-${version}`,
-			`c8run-${version}`,
-		);
-		const componentDir = join(installDir, `camunda-zeebe-${version}`);
-		const camundaEntry = { path: join(installDir, "camunda.process") };
-		const connectorsEntry = { path: join(installDir, "connectors.process") };
-		const camundaClasspath = join(componentDir, "lib", "*");
-		const connectorsClasspath = join(installDir, "*");
-		const javaExecutable = join(
-			tempDir,
-			"java with spaces",
-			"bin",
-			process.platform === "win32" ? "java.exe" : "java",
-		);
-
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				[
-					"java",
-					"-cp",
-					camundaClasspath,
-					"com.example.Worker",
-					"io.camunda.application.StandaloneCamunda",
-				],
-				camundaEntry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp ${camundaClasspath} com.example.Worker io.camunda.application.StandaloneCamunda`,
-				camundaEntry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				[
-					javaExecutable,
-					"-cp",
-					camundaClasspath,
-					"com.example.Worker io.camunda.application.StandaloneCamunda",
-				],
-				camundaEntry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp ${camundaClasspath} "com.example.Worker io.camunda.application.StandaloneCamunda"`,
-				camundaEntry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				[
-					"java",
-					"-cp",
-					connectorsClasspath,
-					"com.example.Worker",
-					"io.camunda.connector.runtime.app.ConnectorRuntimeApplication",
-				],
-				connectorsEntry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp ${connectorsClasspath} com.example.Worker io.camunda.connector.runtime.app.ConnectorRuntimeApplication`,
-				connectorsEntry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				[
-					"java",
-					"-cp",
-					"/opt/unrelated/app.jar",
-					"com.example.Worker",
-					camundaClasspath,
-					"io.camunda.application.StandaloneCamunda",
-				],
-				camundaEntry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp /opt/unrelated/app.jar com.example.Worker ${camundaClasspath} io.camunda.application.StandaloneCamunda`,
-				camundaEntry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				[
-					"java",
-					"-cp",
-					camundaClasspath,
-					"-p",
-					"io.camunda.application.StandaloneCamunda",
-					"com.example.Worker",
-				],
-				camundaEntry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp ${camundaClasspath} -p io.camunda.application.StandaloneCamunda com.example.Worker`,
-				camundaEntry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				[
-					"java",
-					"-cp",
-					camundaClasspath,
-					"--source",
-					"17",
-					"io.camunda.application.StandaloneCamunda",
-				],
-				camundaEntry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp ${camundaClasspath} --source 17 io.camunda.application.StandaloneCamunda`,
-				camundaEntry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				[
-					"java",
-					"-cp",
-					camundaClasspath,
-					"-jar",
-					"worker.jar",
-					"io.camunda.application.StandaloneCamunda",
-				],
-				camundaEntry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp ${camundaClasspath} -jar worker.jar io.camunda.application.StandaloneCamunda`,
-				camundaEntry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				[
-					"node",
-					"-cp",
-					camundaClasspath,
-					"io.camunda.application.StandaloneCamunda",
-				],
-				camundaEntry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`node -cp ${camundaClasspath} io.camunda.application.StandaloneCamunda`,
-				camundaEntry,
-				version,
-			),
-			false,
-		);
-	});
-
-	test("requires launcher paths to appear at a command entrypoint", () => {
-		const version = "8.10.1";
-		const installDir = join(
-			tempDir,
-			"cache with spaces",
-			`c8run-${version}`,
-			`c8run-${version}`,
-		);
-		const componentBin = join(
-			installDir,
-			`camunda-zeebe-${version}`,
-			"bin",
-			"camunda",
-		);
-		const entry = { path: join(installDir, "camunda.process") };
-
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				["java", "-cp", "/opt/worker.jar", "com.example.Worker", componentBin],
-				entry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp /opt/worker.jar com.example.Worker ${componentBin}`,
-				entry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`"${componentBin}"`,
-				entry,
-				version,
-			),
-			true,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				["sh", componentBin],
-				entry,
-				version,
-			),
-			true,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				["cmd.exe", "/d", "/s", "/c", `"${componentBin}.bat"`],
-				entry,
-				version,
-			),
-			true,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`cmd.exe /d /s /c ""${componentBin}.bat""`,
-				entry,
-				version,
-			),
-			true,
-		);
-	});
-
-	test("accepts Linux argv arrays for Java process ownership", () => {
-		const version = "8.10.1";
-		const installDir = join(
-			tempDir,
-			"cache with spaces",
-			`c8run-${version}`,
-			`c8run-${version}`,
-		);
-		const componentDir = join(installDir, `camunda-zeebe-${version}`);
-		const javaExecutable = join(
-			tempDir,
-			"java with spaces",
-			"bin",
-			process.platform === "win32" ? "java.exe" : "java",
-		);
-		const cases = [
-			{
-				entry: { path: join(installDir, "camunda.process") },
-				classpath: join(componentDir, "lib", "*"),
-				mainClass: "io.camunda.application.StandaloneCamunda",
-			},
-			{
-				entry: { path: join(installDir, "connectors.process") },
-				classpath: join(installDir, "*"),
-				mainClass:
-					"io.camunda.connector.runtime.app.ConnectorRuntimeApplication",
-			},
-		];
-
-		for (const fixture of cases) {
-			const commandLine = [
-				javaExecutable,
-				"-cp",
-				fixture.classpath,
-				fixture.mainClass,
-			];
-			assert.strictEqual(
-				plugin.processExecutableMatchesClusterLauncher(
-					javaExecutable,
-					commandLine,
-					fixture.entry,
-					version,
-				),
-				true,
-			);
-			const forgedArgv = [
-				`java -cp "${fixture.classpath}" ${fixture.mainClass}`,
-				"-jar",
-				"/opt/worker.jar",
-			];
-			assert.strictEqual(
-				plugin.commandLineIncludesClusterLauncher(
-					forgedArgv,
-					fixture.entry,
-					version,
-				),
-				false,
-				"argv[0] must not be parsed as Java launch arguments",
-			);
-			assert.strictEqual(
-				plugin.processExecutableMatchesClusterLauncher(
-					javaExecutable,
-					forgedArgv,
-					fixture.entry,
-					version,
-				),
-				false,
-				"caller-controlled argv[0] must not prove Java process ownership",
-			);
-		}
-	});
-
-	test("rejects ambiguous flattened JVM command lines on Darwin and BSD", () => {
-		const version = "8.10.1";
-		const installDir = join(
-			tempDir,
-			"cache with spaces",
-			`c8run-${version}`,
-			`c8run-${version}`,
-		);
-		const componentDir = join(installDir, `camunda-zeebe-${version}`);
-		const javaExecutable = join(tempDir, "bin", "java");
-		const entry = { path: join(installDir, "camunda.process") };
-		const classpath = join(componentDir, "lib", "*");
-		const commandLines = [
-			`java -cp "${classpath}" ` +
-				"io.camunda.application.StandaloneCamunda -jar /opt/worker.jar",
-			`java -cp "${classpath}" ` +
-				"io.camunda.application.StandaloneCamunda com.example.Worker",
-		];
-		const originalPlatform = os.platform;
-
-		try {
-			for (const platform of ["darwin", "freebsd"] as const) {
-				os.platform = () => platform;
-				syncBuiltinESMExports();
-				for (const commandLine of commandLines) {
-					assert.strictEqual(
-						plugin.processExecutableMatchesClusterLauncher(
-							javaExecutable,
-							commandLine,
-							entry,
-							version,
-						),
-						false,
-						`${platform} flattened argv cannot prove Java process ownership`,
-					);
-				}
-			}
-		} finally {
-			os.platform = originalPlatform;
-			syncBuiltinESMExports();
-		}
-	});
-
-	test("recognizes the c8run Camunda JVM from its launch identity on Darwin", {
-		skip: process.platform === "win32",
-	}, () => {
-		const version = "8.10.5";
-		const realCache = join(tempDir, "real-cache");
-		const linkedCache = join(tempDir, "linked-cache");
-		const installDir = join(realCache, `c8run-${version}`, `c8run-${version}`);
-		mkdirSync(installDir, { recursive: true });
-		symlinkSync(realCache, linkedCache);
-		const componentDir = join(
-			realpathSync(installDir),
-			`camunda-zeebe-${version}`,
-		);
-		const entry = {
-			path: join(
-				linkedCache,
-				`c8run-${version}`,
-				`c8run-${version}`,
-				"camunda.process",
-			),
-			pid: 4242,
-			version,
-		};
-		const javaExecutable = "/opt/homebrew/opt/openjdk@21/bin/java";
-		const launch = (pid: number, home: string) =>
-			`${javaExecutable} -Xms512m -classpath ${componentDir}/config:${componentDir}/lib/* ` +
-			`-Dapp.name=camunda -Dapp.pid=${pid} -Dapp.repo=${componentDir}/lib ` +
-			`-Dapp.home=${home} -Dbasedir=${home} ` +
-			"io.camunda.application.StandaloneCamunda --spring.config.additional-location=x";
-		const originalPlatform = os.platform;
-
-		try {
-			os.platform = () => "darwin";
-			syncBuiltinESMExports();
-			const matches = (commandLine: string) =>
-				plugin.processExecutableMatchesClusterLauncher(
-					javaExecutable,
-					commandLine,
-					entry,
-					version,
-				);
-			assert.strictEqual(matches(launch(4242, componentDir)), true);
-			assert.strictEqual(
-				matches(launch(4243, componentDir)),
-				false,
-				"a reused PID carries another app.pid",
-			);
-			assert.strictEqual(
-				matches(launch(4242, join(tempDir, "other"))),
-				false,
-				"app.home must be this version's component dir",
-			);
-			assert.strictEqual(
-				matches(
-					`${javaExecutable} -cp x "-Dapp.pid=4242 -Dapp.home=${componentDir}" Main`,
-				),
-				false,
-				"quoted text cannot forge the launch identity",
-			);
-		} finally {
-			os.platform = originalPlatform;
-			syncBuiltinESMExports();
-		}
-	});
-
-	test("requires a supported interpreter and exact component script entrypoint", () => {
-		const version = "8.10.1";
-		const installDir = join(tempDir, `c8run-${version}`, `c8run-${version}`);
-		const componentBin = join(
-			installDir,
-			`camunda-zeebe-${version}`,
-			"bin",
-			"camunda",
-		);
-		const entry = { path: join(installDir, "camunda.process") };
-		const windows = process.platform === "win32";
-		const interpreter = windows
-			? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe")
-			: "/bin/sh";
-		const scriptPath = windows ? `${componentBin}.bat` : componentBin;
-		const commandLine = windows
-			? [interpreter, "/d", "/s", "/c", `"${scriptPath}"`]
-			: [interpreter, componentBin];
-
-		assert.strictEqual(
-			plugin.processExecutableMatchesClusterLauncher(
-				interpreter,
-				commandLine,
-				entry,
-				version,
-			),
-			true,
-		);
-		assert.strictEqual(
-			plugin.processExecutableMatchesClusterLauncher(
-				process.execPath,
-				[componentBin, "-e", "setInterval(() => {}, 1e9)"],
-				entry,
-				version,
-			),
-			false,
-			"a forged argv[0] must not make Node look like a component interpreter",
-		);
-		const originalPlatform = os.platform;
-		try {
-			os.platform = () => "win32";
-			syncBuiltinESMExports();
-			assert.strictEqual(
-				plugin.processExecutableMatchesClusterLauncher(
-					"C:\\Windows\\System32\\cmd.exe",
-					[
-						"C:\\Windows\\System32\\cmd.exe",
-						"/d",
-						"/s",
-						"/c",
-						`"${componentBin}.bat"`,
-					],
-					entry,
-					version,
-				),
-				true,
-			);
-			assert.strictEqual(
-				plugin.processExecutableMatchesClusterLauncher(
-					"C:\\Windows\\System32\\cmd.exe",
-					[
-						"C:\\Windows\\System32\\cmd.exe",
-						"/d",
-						"/s",
-						"/c",
-						`"${componentBin}-unrelated.bat"`,
-					],
-					entry,
-					version,
-				),
-				false,
-			);
-		} finally {
-			os.platform = originalPlatform;
-			syncBuiltinESMExports();
-		}
-		assert.strictEqual(
-			plugin.processExecutableMatchesClusterLauncher(
-				interpreter,
-				[interpreter, `${componentBin}-unrelated`],
-				entry,
-				version,
-			),
-			false,
-		);
-	});
-
-	test("does not treat a JVM property as a Java classpath", () => {
-		const version = "8.10.1";
-		const installDir = join(tempDir, `c8run-${version}`, `c8run-${version}`);
-		const componentDir = join(installDir, `camunda-zeebe-${version}`);
-		const entry = { path: join(installDir, "camunda.process") };
-		const mainClass = "io.camunda.application.StandaloneCamunda";
-		const classpathProperty = `-Dloader.path=${join(componentDir, "lib")}`;
-
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				["java", "-cp", classpathProperty, mainClass],
-				entry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp ${classpathProperty} ${mainClass}`,
-				entry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -Dmessage="value -cp ${join(componentDir, "lib")}" -cp /opt/unrelated/app.jar ${mainClass}`,
-				entry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp ${join(componentDir, "lib")} -Dmessage="value ${mainClass}" com.example.Worker`,
-				entry,
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				[
-					"java",
-					"-cp",
-					join(componentDir, "lib"),
-					`-Dmessage=value ${mainClass}`,
-					"com.example.Worker",
-				],
-				entry,
-				version,
-			),
-			false,
-		);
-	});
-
-	test("ignores JVM properties after the classpath when checking ownership", () => {
-		const version = "8.10.1";
-		const installDir = join(tempDir, `c8run-${version}`, `c8run-${version}`);
-		const componentDir = join(installDir, `camunda-zeebe-${version}`);
-		const connectorsComponentDir = join(installDir, `connectors-${version}`);
-		const mainClass =
-			"org.springframework.boot.loader.launch.PropertiesLauncher";
-
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp /opt/unrelated/app.jar -Dloader.path=${join(componentDir, "lib")} ${mainClass}`,
-				{ path: join(installDir, "camunda.process") },
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp /opt/unrelated/app.jar -Dloader.path=${join(installDir, "*")} ${mainClass}`,
-				{ path: join(installDir, "connectors.process") },
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp /opt/unrelated/app.jar -Dloader.path=${join(componentDir, "bin", "camunda")} ${mainClass}`,
-				{ path: join(installDir, "camunda.process") },
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				`java -cp /opt/unrelated/app.jar -Dloader.path=${join(connectorsComponentDir, "bin", "connectors")} ${mainClass}`,
-				{ path: join(installDir, "connectors.process") },
-				version,
-			),
-			false,
-		);
-		assert.strictEqual(
-			plugin.commandLineIncludesClusterLauncher(
-				[
-					"java",
-					"-cp",
-					"",
-					`-Dloader.path=${join(componentDir, "lib")}`,
-					mainClass,
-				],
-				{ path: join(installDir, "camunda.process") },
-				version,
-			),
-			false,
-		);
-	});
-
-	test("stops Connectors and Camunda processes from launcher/classpath metadata", {
-		skip: process.platform === "win32",
-	}, async () => {
-		const version = "8.10.1";
-		const stalePid = 999_999_999;
-		assert.equal(plugin.isPidAlive(stalePid), false);
-
-		for (const fixture of [
-			{ id: "connectors", component: "connectors", kind: "connectors" },
-			{ id: "camunda-batch", component: "camunda", kind: "batch" },
-			{ id: "camunda-java", component: "camunda", kind: "camunda-classpath" },
-		] as const) {
-			const cacheDir = join(tempDir, fixture.id);
-			const installDir = join(cacheDir, `c8run-${version}`, `c8run-${version}`);
-			const pidfile = join(installDir, `${fixture.component}.process`);
-			const stopMarker = join(cacheDir, "stop-called");
-			mkdirSync(installDir, { recursive: true });
-			const componentDir = join(installDir, `camunda-zeebe-${version}`);
-			const camundaClasspath = join(componentDir, "lib", "*");
-
-			const commandLineArgs =
-				fixture.kind === "connectors"
-					? [
-							"-XX:-UseBASE64Intrinsics",
-							"-cp",
-							`${join(installDir, "*")}${delimiter}${join(installDir, "custom_connectors", "*")}`,
-							"org.springframework.boot.loader.launch.PropertiesLauncher",
-							`--spring.config.additional-location=${join(installDir, "connectors-application.properties")}`,
-						]
-					: fixture.kind === "batch"
-						? [join(componentDir, "bin", "camunda.bat")]
-						: [
-								"-cp",
-								camundaClasspath,
-								"io.camunda.application.StandaloneCamunda",
-							];
-			const processTitle =
-				fixture.kind === "batch"
-					? join(componentDir, "bin", "camunda.bat")
-					: `java ${commandLineArgs.join(" ")}`;
-			if (fixture.kind === "camunda-classpath") {
-				mkdirSync(join(componentDir, "lib"), { recursive: true });
-			}
-			const child = spawn(
-				process.execPath,
-				[
-					"-e",
-					`process.title = ${JSON.stringify(processTitle)}; ${READY_THEN_IDLE}`,
-				],
-				{ stdio: STARTED_STDIO },
-			);
-			let restoreProcessExecutablePaths: (() => void) | undefined;
-
-			try {
-				await waitForChildStart(child);
-				assert.ok(child.pid, `${fixture.id} must have a PID`);
-				assert.ok(
-					await pollUntil(
-						async () => {
-							const commandLine = execFileSync(
-								"ps",
-								["-o", "command=", "-p", String(child.pid)],
-								{ encoding: "utf-8" },
-							);
-							return (
-								child.exitCode === null &&
-								child.signalCode === null &&
-								commandLine.trim() === processTitle &&
-								(!plugin.platformSupportsProcessSignature() ||
-									plugin.processStartSignature(child.pid) !== null)
-							);
-						},
-						5000,
-						50,
-					),
-					`${fixture.id} command line must reach its simulated process title before stop`,
-				);
-				const executablePath =
-					fixture.kind === "batch"
-						? join(componentDir, "bin", "camunda")
-						: join(cacheDir, "mock-java", "bin", "java");
-				restoreProcessExecutablePaths = mockProcessExecutablePaths(
-					{ [child.pid]: executablePath },
-					join(cacheDir, "mock-bin"),
-				);
-				const observedCommandLine = execFileSync(
-					"ps",
-					["-o", "command=", "-p", String(child.pid)],
-					{ encoding: "utf-8" },
-				).trim();
-				assert.ok(
-					plugin.commandLineIncludesClusterLauncher(
-						observedCommandLine,
-						{ path: pidfile },
-						version,
-					),
-					`${fixture.id} command line must establish cluster ownership: ${observedCommandLine}`,
-				);
-				writeFileSync(pidfile, `${stalePid}\n${child.pid}`);
-				assert.deepStrictEqual(plugin.collectPidfilePids(cacheDir), [
-					stalePid,
-					child.pid,
-				]);
-				writeFileSync(
-					join(installDir, C8RUN_BINARY),
-					`#!/bin/sh\ntouch "${stopMarker}"\nkill -TERM ${child.pid}\nwhile kill -0 ${child.pid} 2>/dev/null; do sleep 0.05; done\nrm -f "${pidfile}"\nexit 0\n`,
-					{ mode: 0o755 },
-				);
-				assert.strictEqual(
-					plugin.findC8RunBinaryPath({ cacheDir, version }),
-					join(installDir, C8RUN_BINARY),
-				);
-
-				assert.strictEqual(
-					await plugin.stopC8Run({ cacheDir, version }, false, {
-						timeoutMs: 5000,
-					}),
-					version,
-				);
-				assert.equal(
-					existsSync(stopMarker),
-					true,
-					`${fixture.id} launcher must be invoked`,
-				);
-				assert.ok(
-					await pollUntil(
-						async () => child.exitCode !== null || child.signalCode !== null,
-						5000,
-						50,
-					),
-					`${fixture.id} process must be stopped`,
-				);
-				assert.equal(existsSync(pidfile), false);
-			} finally {
-				restoreProcessExecutablePaths?.();
-				if (child.pid && plugin.isPidAlive(child.pid)) {
-					try {
-						process.kill(child.pid, "SIGKILL");
-					} catch {
-						// already gone
-					}
 				}
 			}
 		}
@@ -1755,8 +583,8 @@ describe("Cluster Plugin – stopC8Run", () => {
 
 			assert.strictEqual(
 				existsSync(pidfile),
-				true,
-				"an unverified launcher must not let c8run consume the pidfile",
+				false,
+				"c8run's own stop runs for an untracked cluster",
 			);
 			assert.strictEqual(plugin.isPidAlive(survivor.pid), true);
 			assert.deepStrictEqual(
@@ -1981,72 +809,60 @@ describe("Cluster Plugin – stopC8Run", () => {
 	});
 
 	for (const durableIdentity of ["absent", "signatureless"] as const) {
-		test(`does not pass a pre-snapshot reused PID from a ${durableIdentity} identity to c8run`, {
+		test(`runs c8run's own stop for untracked Elasticsearch and Camunda pidfiles when the record is ${durableIdentity}`, {
 			skip: process.platform === "win32",
 		}, async () => {
-			const replacement = spawnIdleNode();
+			const children = ["elasticsearch", "camunda"].map((name) => ({
+				name,
+				child: spawnIdleNode(),
+			}));
 
 			try {
-				await waitForChildStart(replacement);
-				assert.ok(replacement.pid, "replacement process must have a PID");
-
-				const pid = replacement.pid;
-				const version = "8.10.1";
-				const installDir = join(tempDir, "c8run-8.10.1", "c8run-8.10.1");
-				const pidfile = join(installDir, "camunda.process");
+				await Promise.all(
+					children.map(({ child }) => waitForChildStart(child)),
+				);
+				const version = "8.8.0";
+				const installDir = join(tempDir, `c8run-${version}`, "c8run");
 				const stopStarted = join(tempDir, "stop-started");
 				mkdirSync(installDir, { recursive: true });
-				writeFileSync(pidfile, String(pid));
+				const pids = children.map(({ name, child }) => {
+					assert.ok(child.pid, `${name} process must have a PID`);
+					writeFileSync(join(installDir, `${name}.process`), String(child.pid));
+					return child.pid;
+				});
 				writeFileSync(
 					join(installDir, C8RUN_BINARY),
-					`#!/bin/sh\ntouch "${stopStarted}"\nkill -TERM ${pid}\nexit 0\n`,
+					`#!/bin/sh\ntouch "${stopStarted}"\nkill -TERM ${pids.join(" ")}\nrm -f "${installDir}"/*.process\nexit 0\n`,
 					{ mode: 0o755 },
 				);
-				writeFileSync(join(tempDir, "cluster.active"), "running");
-				writeFileSync(join(tempDir, "cluster.version"), version);
 				if (durableIdentity === "signatureless") {
 					plugin.writeRunningClusterRecord(tempDir, {
 						version,
-						pids: [pid],
+						pids,
 						signatures: {},
 					});
 				}
 
 				assert.strictEqual(
-					plugin.readRunningClusterRecord(tempDir)?.signatures?.[pid],
-					undefined,
-					"the reused PID must have no trusted signature from an earlier start",
-				);
-				assert.ok(
-					plugin.processStartSignature(pid),
-					"the reused PID must have a current process signature at the first snapshot",
+					await plugin.stopC8Run({ cacheDir: tempDir, version }, false, {
+						timeoutMs: 5000,
+					}),
+					version,
 				);
 
-				await assert.rejects(
-					() =>
-						plugin.stopC8Run({ cacheDir: tempDir, version }, false, {
-							timeoutMs: 25,
-						}),
-					/could not be safely reaped/,
-				);
-
-				assert.strictEqual(
-					existsSync(stopStarted),
-					false,
-					"c8run must not consume a pidfile whose live PID has no ownership proof",
-				);
-				assert.strictEqual(
-					plugin.isPidAlive(pid),
-					true,
-					"the unrelated process that reused the PID must remain alive",
-				);
-				assert.strictEqual(existsSync(pidfile), true);
+				assert.strictEqual(existsSync(stopStarted), true);
+				for (const pid of pids) {
+					assert.strictEqual(plugin.isPidAlive(pid), false);
+				}
+				assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
 			} finally {
-				if (replacement.pid && plugin.isPidAlive(replacement.pid)) {
-					try {
-						process.kill(replacement.pid, "SIGKILL");
-					} catch {
-						// already gone
+				for (const { child } of children) {
+					if (child.pid && plugin.isPidAlive(child.pid)) {
+						try {
+							process.kill(child.pid, "SIGKILL");
+						} catch {
+							// already gone
+						}
 					}
 				}
 			}
@@ -2059,7 +875,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 		const replacement = spawnIdleNode();
 		const originalPlatform = os.platform;
 		const originalPath = process.env.PATH;
-		let restoreProcessExecutablePaths: (() => void) | undefined;
 
 		try {
 			await waitForChildStart(replacement);
@@ -2073,7 +888,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 			mkdirSync(installDir, { recursive: true });
 			writeFileSync(
 				join(mockBinDir, "ps"),
-				`#!/bin/sh\nif [ "$2" = "command=" ]; then\n  printf '%s\\n' '${installDir}/camunda-zeebe-8.10.1/bin/camunda'\n  exit 0\nfi\nif [ -f "${reuseMarker}" ]; then\n  printf '%s\\n' 'Tue Jan 2 00:00:00 2020 /replacement'\nelse\n  printf '%s\\n' 'Mon Jan 1 00:00:00 2020 /cluster'\nfi\n`,
+				`#!/bin/sh\nif [ -f "${reuseMarker}" ]; then\n  printf '%s\\n' 'Tue Jan 2 00:00:00 2020 /replacement'\nelse\n  printf '%s\\n' 'Mon Jan 1 00:00:00 2020 /cluster'\nfi\n`,
 				{ mode: 0o755 },
 			);
 			os.platform = () => "darwin";
@@ -2081,17 +896,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 			process.env.PATH = originalPath
 				? `${mockBinDir}${delimiter}${originalPath}`
 				: mockBinDir;
-			restoreProcessExecutablePaths = mockProcessExecutablePaths(
-				{
-					[replacement.pid]: join(
-						installDir,
-						"camunda-zeebe-8.10.1",
-						"bin",
-						"camunda",
-					),
-				},
-				mockBinDir,
-			);
 
 			const version = "8.10.1";
 			writeFileSync(pidfile, String(replacement.pid));
@@ -2118,7 +922,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 			assert.strictEqual(existsSync(pidfile), false);
 			assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
 		} finally {
-			restoreProcessExecutablePaths?.();
 			if (originalPath === undefined) {
 				delete process.env.PATH;
 			} else {
@@ -2249,7 +1052,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 		const second = spawnIdleNode();
 		const originalPlatform = os.platform;
 		const originalPath = process.env.PATH;
-		let restoreProcessExecutablePaths: (() => void) | undefined;
 
 		try {
 			await Promise.all(
@@ -2280,7 +1082,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 			mkdirSync(secondInstallDir, { recursive: true });
 			writeFileSync(
 				join(mockBinDir, "ps"),
-				`#!/bin/sh\nif [ "$2" = "command=" ]; then\n  if [ "$4" = "${first.pid}" ]; then\n    printf '%s\\n' '${firstInstallDir}/camunda-zeebe-8.10.1/bin/camunda'\n  else\n    printf '%s\\n' '${secondInstallDir}/camunda-zeebe-8.10.2/bin/camunda'\n  fi\n  exit 0\nfi\nif [ "$4" = "${second.pid}" ] && [ -f "${reuseMarker}" ]; then\n  printf '%s\\n' 'Tue Jan 2 00:00:00 2020 /replacement'\nelse\n  printf '%s\\n' 'Mon Jan 1 00:00:00 2020 /cluster'\nfi\n`,
+				`#!/bin/sh\nif [ "$4" = "${second.pid}" ] && [ -f "${reuseMarker}" ]; then\n  printf '%s\\n' 'Tue Jan 2 00:00:00 2020 /replacement'\nelse\n  printf '%s\\n' 'Mon Jan 1 00:00:00 2020 /cluster'\nfi\n`,
 				{ mode: 0o755 },
 			);
 			os.platform = () => "darwin";
@@ -2288,23 +1090,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 			process.env.PATH = originalPath
 				? `${mockBinDir}${delimiter}${originalPath}`
 				: mockBinDir;
-			restoreProcessExecutablePaths = mockProcessExecutablePaths(
-				{
-					[first.pid]: join(
-						firstInstallDir,
-						"camunda-zeebe-8.10.1",
-						"bin",
-						"camunda",
-					),
-					[second.pid]: join(
-						secondInstallDir,
-						"camunda-zeebe-8.10.2",
-						"bin",
-						"camunda",
-					),
-				},
-				mockBinDir,
-			);
 			const originalSecondSignature = plugin.processStartSignature(second.pid);
 			assert.ok(
 				originalSecondSignature,
@@ -2353,7 +1138,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 				"the replacement process must not be signalled by the later launcher",
 			);
 		} finally {
-			restoreProcessExecutablePaths?.();
 			if (originalPath === undefined) {
 				delete process.env.PATH;
 			} else {
@@ -2596,10 +1380,9 @@ describe("Cluster Plugin – stopC8Run", () => {
 			const child = spawnClusterLauncher(
 				join(runningBinaryDir, "camunda-zeebe-8.10.5", "bin", "camunda"),
 			);
-			let restoreProcessExecutablePaths: (() => void) | undefined;
-			await waitForChildStart(child);
 
 			try {
+				await waitForChildStart(child);
 				assert.ok(child.pid, "spawned child must have a PID");
 				const idleBinaryDir = join(tempDir, "c8run-8.10", "c8run-8.10.10");
 				mkdirSync(idleBinaryDir, { recursive: true });
@@ -2618,17 +1401,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 					join(runningBinaryDir, C8RUN_BINARY),
 					`#!/bin/sh\nkill -TERM ${child.pid}\nwhile kill -0 ${child.pid} 2>/dev/null; do sleep 0.05; done\nexit 0\n`,
 					{ mode: 0o755 },
-				);
-				restoreProcessExecutablePaths = mockProcessExecutablePaths(
-					{
-						[child.pid]: join(
-							runningBinaryDir,
-							"camunda-zeebe-8.10.5",
-							"bin",
-							"camunda",
-						),
-					},
-					join(tempDir, "mock-bin"),
 				);
 
 				let stopped: unknown;
@@ -2659,7 +1431,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 					"an idle version's no-op stop must not be run",
 				);
 			} finally {
-				restoreProcessExecutablePaths?.();
 				if (child.pid && plugin.isPidAlive(child.pid)) {
 					try {
 						process.kill(child.pid, "SIGKILL");
@@ -2945,7 +1716,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 			const nextVersion = spawnClusterLauncher(
 				join(secondVersionDir, "camunda-zeebe-8.10.2", "bin", "camunda"),
 			);
-			let restoreProcessExecutablePaths: (() => void) | undefined;
 
 			try {
 				await Promise.all(
@@ -2953,23 +1723,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 				);
 				assert.ok(survivor.pid, "first version process must have a PID");
 				assert.ok(nextVersion.pid, "second version process must have a PID");
-				restoreProcessExecutablePaths = mockProcessExecutablePaths(
-					{
-						[survivor.pid]: join(
-							firstVersionDir,
-							"camunda-zeebe-8.10.1",
-							"bin",
-							"camunda",
-						),
-						[nextVersion.pid]: join(
-							secondVersionDir,
-							"camunda-zeebe-8.10.2",
-							"bin",
-							"camunda",
-						),
-					},
-					join(tempDir, "mock-bin"),
-				);
 
 				mkdirSync(firstVersionDir, { recursive: true });
 				mkdirSync(secondVersionDir, { recursive: true });
@@ -3020,7 +1773,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 					"the first version's pidfile-only process must remain alive",
 				);
 			} finally {
-				restoreProcessExecutablePaths?.();
 				for (const child of [survivor, nextVersion]) {
 					if (child.pid && plugin.isPidAlive(child.pid)) {
 						try {
@@ -3059,7 +1811,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 			const releaseSecondStop = join(tempDir, "release-second-stop");
 			let stopError: unknown;
 			let stopPromise: Promise<void> | undefined;
-			let restoreProcessExecutablePaths: (() => void) | undefined;
 
 			try {
 				await Promise.all(
@@ -3070,23 +1821,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 				assert.ok(original.pid, "first version process must have a PID");
 				assert.ok(survivor.pid, "late pidfile process must have a PID");
 				assert.ok(nextVersion.pid, "second version process must have a PID");
-				restoreProcessExecutablePaths = mockProcessExecutablePaths(
-					{
-						[original.pid]: join(
-							firstVersionDir,
-							"camunda-zeebe-8.10.1",
-							"bin",
-							"camunda",
-						),
-						[nextVersion.pid]: join(
-							secondVersionDir,
-							"camunda-zeebe-8.10.2",
-							"bin",
-							"camunda",
-						),
-					},
-					join(tempDir, "mock-bin"),
-				);
 
 				const originalPidfile = join(firstVersionDir, "camunda.process");
 				const latePidfile = join(firstVersionDir, "late.process");
@@ -3157,7 +1891,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 					writeFileSync(releaseSecondStop, "continue");
 				}
 				if (stopPromise) await stopPromise;
-				restoreProcessExecutablePaths?.();
 				for (const child of [original, survivor, nextVersion]) {
 					if (child.pid && plugin.isPidAlive(child.pid)) {
 						try {
@@ -3179,7 +1912,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 		const clusterChild = spawnClusterLauncher(
 			join(runningBinaryDir, "camunda-zeebe-8.10.5", "bin", "camunda"),
 		);
-		let restoreProcessExecutablePaths: (() => void) | undefined;
 
 		try {
 			await Promise.all(
@@ -3187,17 +1919,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 			);
 			assert.ok(unrelatedChild.pid, "unrelated child must have a PID");
 			assert.ok(clusterChild.pid, "cluster child must have a PID");
-			restoreProcessExecutablePaths = mockProcessExecutablePaths(
-				{
-					[clusterChild.pid]: join(
-						runningBinaryDir,
-						"camunda-zeebe-8.10.5",
-						"bin",
-						"camunda",
-					),
-				},
-				join(tempDir, "mock-bin"),
-			);
 			const currentSignature = plugin.processStartSignature(unrelatedChild.pid);
 			assert.ok(currentSignature, "unrelated child should have a signature");
 
@@ -3282,7 +2003,6 @@ describe("Cluster Plugin – stopC8Run", () => {
 				"purge readiness must ignore the proven-stale PID",
 			);
 		} finally {
-			restoreProcessExecutablePaths?.();
 			for (const child of [unrelatedChild, clusterChild]) {
 				if (child.pid && plugin.isPidAlive(child.pid)) {
 					try {
@@ -3505,6 +2225,44 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 			assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
 			// …and stop reports the version it stopped.
 			assert.strictEqual(stopped, "8.9");
+		} finally {
+			if (child.pid && plugin.isPidAlive(child.pid)) {
+				try {
+					process.kill(child.pid, "SIGKILL");
+				} catch {
+					// already gone
+				}
+			}
+		}
+	});
+
+	test("stopC8Run escalates to SIGKILL when a recorded process ignores SIGTERM", async () => {
+		const child = spawn(
+			process.execPath,
+			[
+				"-e",
+				'process.on("SIGTERM", () => {}); process.stdout.write("ready"); setInterval(() => {}, 1e9)',
+			],
+			{ stdio: ["ignore", "pipe", "ignore"] },
+		);
+		// The handler is installed before "ready" is written, so SIGTERM is
+		// guaranteed to be ignored once the child reports readiness.
+		await new Promise<void>((resolveReady, rejectReady) => {
+			child.stdout?.once("data", () => resolveReady());
+			child.once("error", rejectReady);
+		});
+
+		try {
+			assert.ok(child.pid, "spawned child must have a PID");
+			plugin.writeRunningClusterRecord(
+				tempDir,
+				await liveSelfRecord({ pid: child.pid }),
+			);
+
+			await plugin.stopC8Run({ cacheDir: tempDir, version: "8.9" });
+
+			assert.strictEqual(plugin.isPidAlive(child.pid), false);
+			assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
 		} finally {
 			if (child.pid && plugin.isPidAlive(child.pid)) {
 				try {

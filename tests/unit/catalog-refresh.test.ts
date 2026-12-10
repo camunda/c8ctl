@@ -1,0 +1,673 @@
+/**
+ * `c8ctl cluster-api refresh` / `c8ctl hub refresh`: a catalogue
+ * refreshed from a newer spec adds the operations the installed SDK does
+ * not know, sends them through the raw transport (with the profile's REST
+ * base and the tenant default), keeps SDK operations on the SDK, and
+ * `--reset` / a corrupt cache fall back to the SDK catalogue.
+ */
+
+import assert from "node:assert";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { after, before, beforeEach, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { C8ctlError } from "../../src/core/index.ts";
+import {
+	callOperationByName,
+	callOperationRequest,
+	getApiCatalogStatus,
+	refreshApiCatalog,
+	resetApiCatalog,
+} from "../../src/services/index.ts";
+import { c8WithOptions, parseJson } from "../utils/cli.ts";
+import { listenOnLoopback } from "../utils/http-server.ts";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const HUB_FIXTURE = resolve(
+	__dirname,
+	"..",
+	"fixtures",
+	"catalog-refresh",
+	"hub-api.yaml",
+);
+const HUB_TOKEN = "hub-raw-token-must-not-leak";
+const FIXTURE = resolve(
+	__dirname,
+	"..",
+	"fixtures",
+	"catalog-refresh",
+	"rest-api.yaml",
+);
+
+describe("API catalog refresh", () => {
+	let server: Server;
+	let port: number;
+	let dir: string;
+	let dataDir: string;
+	const requests: {
+		method?: string;
+		url?: string;
+		body: string;
+		auth?: string;
+		apiKey?: string;
+	}[] = [];
+
+	before(async () => {
+		server = createServer((req: IncomingMessage, res) => {
+			let body = "";
+			req.on("data", (c) => {
+				body += c;
+			});
+			req.on("end", () => {
+				if (req.url === "/oauth/token") {
+					res.setHeader("content-type", "application/json");
+					res.end(
+						JSON.stringify({
+							access_token: HUB_TOKEN,
+							token_type: "Bearer",
+							expires_in: 3600,
+						}),
+					);
+					return;
+				}
+				const apiKey = req.headers["x-api-key"];
+				requests.push({
+					method: req.method,
+					url: req.url,
+					body,
+					auth: req.headers.authorization,
+					...(typeof apiKey === "string" && { apiKey }),
+				});
+				if (req.url?.startsWith("/api/v2/widgets/forbidden")) {
+					res.statusCode = 403;
+					res.setHeader("content-type", "application/problem+json");
+					// A response that echoes the token must not leak it.
+					res.end(
+						JSON.stringify({
+							title: "Forbidden",
+							status: 403,
+							detail: `rejected token ${HUB_TOKEN}`,
+						}),
+					);
+					return;
+				}
+				res.setHeader("content-type", "application/json");
+				if (req.url === "/v3/api-docs") {
+					res.end(
+						JSON.stringify({
+							openapi: "3.0.3",
+							info: { title: "Orchestration Cluster API", version: "0.1" },
+							paths: {
+								"/v2/probes/search": {
+									post: {
+										operationId: "searchProbesNew",
+										summary: "Search probes",
+										tags: ["Probe"],
+										requestBody: {
+											content: {
+												"application/json": { schema: { type: "object" } },
+											},
+										},
+										responses: { "200": { description: "ok" } },
+									},
+								},
+							},
+						}),
+					);
+					return;
+				}
+				res.end(JSON.stringify({ method: req.method, url: req.url, body }));
+			});
+		});
+		port = await listenOnLoopback(server);
+		dir = mkdtempSync(join(tmpdir(), "c8ctl-catalog-test-"));
+	});
+
+	after(() => {
+		server.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	beforeEach(() => {
+		dataDir = mkdtempSync(join(dir, "data-"));
+		requests.length = 0;
+	});
+
+	function run(...args: string[]) {
+		return c8WithOptions(
+			{
+				env: {
+					C8CTL_DATA_DIR: dataDir,
+					CAMUNDA_BASE_URL: `http://127.0.0.1:${port}/v2`,
+				},
+				cwd: dir,
+			},
+			...args,
+		);
+	}
+
+	async function ok(...args: string[]) {
+		const result = await run(...args);
+		assert.strictEqual(
+			result.status,
+			0,
+			`c8ctl ${args.join(" ")} failed: ${result.stdout}${result.stderr}`,
+		);
+		return result;
+	}
+
+	test("refresh --spec adds the operations the SDK does not know", async () => {
+		const refreshed = await ok(
+			"--json",
+			"cluster-api",
+			"refresh",
+			"--spec",
+			FIXTURE,
+		);
+		const result = parseJson(refreshed);
+		assert.ok(result && typeof result === "object" && !Array.isArray(result));
+		assert.deepStrictEqual(result.addedOperations, [
+			"getWidget",
+			"searchWidgets",
+		]);
+		assert.strictEqual(result.state, "refreshed");
+		// The bundler's progress output stays off stdout.
+		assert.ok(!refreshed.stdout.includes("camunda-schema-bundler"));
+
+		const help = await ok("cluster-api", "--help");
+		assert.match(help.stdout, /Catalog: refreshed from .*rest-api\.yaml/);
+		assert.match(help.stdout, /widget get\s+Get a widget \(new\)/);
+		assert.match(help.stdout, /topology get\s+Get cluster topology\n/);
+
+		const catalog = await ok("cluster-api", "catalog");
+		assert.match(catalog.stdout, /"source": "refreshed"/);
+		assert.match(catalog.stdout, /"inSdk": false/);
+	});
+
+	test("a refreshed operation is sent raw to the profile's REST base", async () => {
+		await ok("cluster-api", "refresh", "--spec", FIXTURE);
+		const got = parseJson(
+			await ok("cluster-api", "widget", "get", "7", "--includeHistory", "true"),
+		);
+		assert.deepStrictEqual(got, {
+			method: "GET",
+			url: "/v2/widgets/7?includeHistory=true",
+			body: "",
+		});
+		await ok("cluster-api", "widgets", "search", "--body", '{"filter":{}}');
+		assert.deepStrictEqual(
+			requests.map((r) => [r.method, r.url, r.body]),
+			[
+				["GET", "/v2/widgets/7?includeHistory=true", ""],
+				["POST", "/v2/widgets/search", '{"filter":{}}'],
+			],
+		);
+	});
+
+	test("--dry-run previews a refreshed operation without sending it", async () => {
+		await ok("cluster-api", "refresh", "--spec", FIXTURE);
+		const preview = parseJson(
+			await ok("cluster-api", "widget", "get", "9", "--dry-run"),
+		);
+		assert.deepStrictEqual(preview, {
+			dryRun: true,
+			command: "cluster-api widget get",
+			method: "GET",
+			url: `http://127.0.0.1:${port}/v2/widgets/9`,
+		});
+		assert.strictEqual(requests.length, 0);
+	});
+
+	test("an operation the SDK knows still goes through the SDK", async () => {
+		await ok("cluster-api", "refresh", "--spec", FIXTURE);
+		const preview = parseJson(
+			await ok("cluster-api", "topology", "get", "--dry-run"),
+		);
+		assert.ok(
+			preview && typeof preview === "object" && !Array.isArray(preview),
+		);
+		assert.strictEqual(preview.url, `http://127.0.0.1:${port}/v2/topology`);
+	});
+
+	test("--reset restores the SDK catalog", async () => {
+		await ok("cluster-api", "refresh", "--spec", FIXTURE);
+		const reset = await ok("cluster-api", "refresh", "--reset");
+		assert.match(reset.stdout, /SDK catalog is in use again/);
+		const help = await ok("cluster-api", "--help");
+		assert.match(help.stdout, /Catalog: SDK/);
+		assert.doesNotMatch(help.stdout, /\(new\)/);
+		const unknown = await run("cluster-api", "widget", "get", "7");
+		assert.notStrictEqual(unknown.status, 0);
+	});
+
+	test("a corrupt cache falls back to the SDK catalog with a warning", async () => {
+		mkdirSync(join(dataDir, "catalogs", "cluster-api"), { recursive: true });
+		writeFileSync(
+			join(dataDir, "catalogs", "cluster-api", "catalog.json"),
+			"{not json",
+		);
+		const help = await ok("cluster-api", "--help");
+		assert.match(help.stdout + help.stderr, /catalog is unreadable/);
+		assert.match(help.stdout, /Catalog: SDK/);
+	});
+
+	test("a failed refresh keeps the previous catalog", async () => {
+		await ok("cluster-api", "refresh", "--spec", FIXTURE);
+		const bad = join(dir, "bad.yaml");
+		writeFileSync(
+			bad,
+			"openapi: 3.0.3\ninfo: {title: x, version: '1'}\npaths: {}\n",
+		);
+		const failed = await run("cluster-api", "refresh", "--spec", bad);
+		assert.notStrictEqual(failed.status, 0);
+		const help = await ok("cluster-api", "--help");
+		assert.match(help.stdout, /widget get\s+Get a widget \(new\)/);
+		assert.deepStrictEqual(
+			readdirSync(join(dataDir, "catalogs", "cluster-api")),
+			["catalog.json"],
+		);
+		assert.ok(
+			!readdirSync(join(dataDir, "catalogs")).some((e) =>
+				e.startsWith(".refresh-"),
+			),
+		);
+	});
+
+	function runHub(...args: string[]) {
+		return c8WithOptions(
+			{
+				env: {
+					C8CTL_DATA_DIR: dataDir,
+					CAMUNDA_HUB_ADDRESS: `http://127.0.0.1:${port}`,
+					CAMUNDA_AUTH_STRATEGY: "OAUTH",
+					CAMUNDA_CLIENT_ID: "client-id",
+					CAMUNDA_CLIENT_SECRET: "client-secret",
+					CAMUNDA_OAUTH_URL: `http://127.0.0.1:${port}/oauth/token`,
+					CAMUNDA_SDK_HTTP_RETRY_MAX_ATTEMPTS: "1",
+				},
+				cwd: dir,
+			},
+			...args,
+		);
+	}
+
+	async function okHub(...args: string[]) {
+		const result = await runHub(...args);
+		assert.strictEqual(
+			result.status,
+			0,
+			`c8ctl ${args.join(" ")} failed: ${result.stdout}${result.stderr}`,
+		);
+		return result;
+	}
+
+	test("hub refresh runs a new operation raw with Hub auth; SDK operations stay on the SDK; reset restores", async () => {
+		await okHub("hub", "refresh", "--spec", HUB_FIXTURE);
+		const help = await okHub("hub", "--help");
+		assert.match(help.stdout, /widget get\s+Get a widget \(new\)/);
+
+		const got = parseJson(await okHub("hub", "widget", "get", "3"));
+		assert.deepStrictEqual(got, {
+			method: "GET",
+			url: "/api/v2/widgets/3",
+			body: "",
+		});
+		assert.strictEqual(requests.at(-1)?.auth, `Bearer ${HUB_TOKEN}`);
+
+		const preview = parseJson(
+			await okHub("hub", "widget", "get", "4", "--dry-run"),
+		);
+		assert.deepStrictEqual(preview, {
+			dryRun: true,
+			command: "hub widget get",
+			method: "GET",
+			url: `http://127.0.0.1:${port}/api/v2/widgets/4`,
+		});
+
+		requests.length = 0;
+		await okHub("hub", "info", "get");
+		assert.deepStrictEqual(
+			requests.map((r) => [r.method, r.url, r.auth]),
+			[["GET", "/api/v2/info", `Bearer ${HUB_TOKEN}`]],
+		);
+
+		const reset = await okHub("hub", "refresh", "--reset");
+		assert.match(reset.stdout, /SDK catalog is in use again/);
+		const unknown = await runHub("hub", "widget", "get", "3");
+		assert.notStrictEqual(unknown.status, 0);
+	});
+
+	for (const json of [false, true]) {
+		test(`a refreshed Hub operation's 403 prints no token${json ? " (--json)" : " (--verbose)"}`, async () => {
+			await okHub("hub", "refresh", "--spec", HUB_FIXTURE);
+			const result = await runHub(
+				...(json ? ["--json"] : ["--verbose"]),
+				"hub",
+				"widget",
+				"get",
+				"forbidden",
+			);
+			assert.notStrictEqual(result.status, 0);
+			const output = `${result.stdout}${result.stderr}`;
+			assert.match(output, /Hub denied the request \(HTTP 403\)/);
+			assert.ok(!output.includes(HUB_TOKEN), output);
+			assert.ok(!output.includes("rejected token"), output);
+		});
+	}
+
+	test("a refreshed query parameter named like a refresh flag gets a query- flag", async () => {
+		await okHub("hub", "refresh", "--spec", HUB_FIXTURE);
+		const preview = parseJson(
+			await okHub(
+				"hub",
+				"widget",
+				"get",
+				"5",
+				"--query-reset",
+				"true",
+				"--dry-run",
+			),
+		);
+		assert.ok(
+			preview && typeof preview === "object" && !Array.isArray(preview),
+		);
+		assert.strictEqual(
+			preview.url,
+			`http://127.0.0.1:${port}/api/v2/widgets/5?reset=true`,
+		);
+	});
+
+	test("refresh and reset regenerate installed completion scripts", async () => {
+		const file = join(dataDir, "completions", "c8ctl.bash");
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(file, "# stale\n");
+		await ok("cluster-api", "refresh", "--spec", FIXTURE);
+		assert.match(readFileSync(file, "utf8"), /includeHistory/);
+		await ok("cluster-api", "refresh", "--reset");
+		assert.doesNotMatch(readFileSync(file, "utf8"), /includeHistory/);
+	});
+
+	test("a cache with a non-string description falls back to the SDK catalog", async () => {
+		await ok("cluster-api", "refresh", "--spec", FIXTURE);
+		const file = join(dataDir, "catalogs", "cluster-api", "catalog.json");
+		const cache = JSON.parse(readFileSync(file, "utf8"));
+		cache.operations[0].description = {};
+		writeFileSync(file, JSON.stringify(cache));
+		const help = await ok("cluster-api", "--help");
+		assert.match(help.stdout, /Catalog: SDK/);
+		assert.match(`${help.stdout}${help.stderr}`, /unreadable/);
+	});
+
+	test("a refresh leaves other refreshes' temp files alone", async () => {
+		const cacheDir = join(dataDir, "catalogs", "cluster-api");
+		mkdirSync(cacheDir, { recursive: true });
+		const foreign = join(cacheDir, ".catalog.other.tmp");
+		writeFileSync(foreign, "{}");
+		await ok("cluster-api", "refresh", "--spec", FIXTURE);
+		assert.ok(existsSync(foreign));
+	});
+
+	test("hub refresh needs --spec", async () => {
+		const result = await run("hub", "refresh");
+		assert.notStrictEqual(result.status, 0);
+		assert.match(result.stdout + result.stderr, /--spec/);
+	});
+
+	test("refresh --dry-run writes nothing", async () => {
+		const preview = parseJson(
+			await ok("cluster-api", "refresh", "--ref", "stable/8.9", "--dry-run"),
+		);
+		assert.deepStrictEqual(preview, {
+			dryRun: true,
+			command: "cluster-api refresh",
+			action: "refresh",
+			source: { kind: "ref", ref: "stable/8.9" },
+		});
+		assert.ok(!existsSync(join(dataDir, "catalogs")));
+	});
+
+	describe("services", () => {
+		const target = () => ({
+			cluster: {
+				baseUrl: `http://127.0.0.1:${port}/v2`,
+				authStrategy: "NONE" as const,
+			},
+		});
+
+		test("refreshApiCatalog --from-cluster reads /v3/api-docs", async () => {
+			const result = await refreshApiCatalog(
+				{ namespace: "cluster-api", fromCluster: { target: target() } },
+				{ dataDir },
+			);
+			assert.deepStrictEqual(result.addedOperations, ["searchProbesNew"]);
+			// The cluster's /v2/… paths are relative to the REST base (…/v2).
+			const preview = callOperationRequest(
+				{ operation: "searchProbesNew", input: {} },
+				undefined,
+				{ restAddress: `http://127.0.0.1:${port}/v2` },
+				{ dataDir },
+			);
+			assert.strictEqual(
+				preview.url,
+				`http://127.0.0.1:${port}/v2/probes/search`,
+			);
+			assert.deepStrictEqual(result.manifest.source, {
+				kind: "cluster",
+				url: `http://127.0.0.1:${port}/v3/api-docs`,
+			});
+			assert.strictEqual(
+				getApiCatalogStatus({ namespace: "cluster-api" }, { dataDir }).state,
+				"refreshed",
+			);
+		});
+
+		test("callOperationByName sends a refreshed operation raw; preview matches", async () => {
+			await refreshApiCatalog(
+				{ namespace: "cluster-api", spec: FIXTURE },
+				{ dataDir },
+			);
+			const result = await callOperationByName(
+				{
+					target: target(),
+					operation: "getWidget",
+					input: { widgetKey: "5" },
+				},
+				{ dataDir },
+			);
+			assert.deepStrictEqual(result, {
+				method: "GET",
+				url: "/v2/widgets/5",
+				body: "",
+			});
+			const preview = callOperationRequest(
+				{ operation: "getWidget", input: { widgetKey: "5" } },
+				undefined,
+				{ restAddress: `http://127.0.0.1:${port}/v2` },
+				{ dataDir },
+			);
+			assert.strictEqual(preview.url, `http://127.0.0.1:${port}/v2/widgets/5`);
+		});
+
+		test("the raw path keeps the services contract", async () => {
+			await refreshApiCatalog(
+				{ namespace: "cluster-api", spec: FIXTURE },
+				{ dataDir },
+			);
+			await assert.rejects(
+				callOperationByName(
+					{ target: target(), operation: "getWidget", input: {} },
+					{ dataDir },
+				),
+				(e: unknown) =>
+					e instanceof C8ctlError &&
+					e.code === "invalid-input" &&
+					e.field === "widgetKey",
+			);
+			const controller = new AbortController();
+			controller.abort();
+			await assert.rejects(
+				callOperationByName(
+					{
+						target: target(),
+						operation: "getWidget",
+						input: { widgetKey: "1" },
+					},
+					{ dataDir, signal: controller.signal },
+				),
+				(e: unknown) => e instanceof C8ctlError && e.code === "cancelled",
+			);
+			resetApiCatalog({ namespace: "cluster-api" }, { dataDir });
+			await assert.rejects(
+				callOperationByName(
+					{
+						target: target(),
+						operation: "getWidget",
+						input: { widgetKey: "1" },
+					},
+					{ dataDir },
+				),
+				(e: unknown) =>
+					e instanceof C8ctlError &&
+					e.code === "invalid-input" &&
+					e.field === "operation",
+			);
+		});
+
+		test("resetApiCatalog honours an aborted signal and keeps the cache", async () => {
+			const controller = new AbortController();
+			controller.abort();
+			assert.throws(
+				() =>
+					resetApiCatalog(
+						{ namespace: "cluster-api" },
+						{ dataDir, signal: controller.signal },
+					),
+				(e: unknown) => e instanceof C8ctlError && e.code === "cancelled",
+			);
+		});
+
+		test("refreshApiCatalog prints nothing; the bundler's lines are notices", async () => {
+			const notices: string[] = [];
+			const printed: string[] = [];
+			const original = console.log;
+			console.log = (...args: unknown[]) => {
+				printed.push(args.map(String).join(" "));
+			};
+			try {
+				await refreshApiCatalog(
+					{ namespace: "cluster-api", spec: FIXTURE },
+					{
+						dataDir,
+						onProgress: (e) => {
+							if (e.type === "notice") notices.push(e.message);
+						},
+					},
+				);
+			} finally {
+				console.log = original;
+			}
+			assert.deepStrictEqual(printed, []);
+			assert.ok(
+				notices.some((n) => n.includes("camunda-schema-bundler")),
+				notices.join("\n"),
+			);
+		});
+
+		test("a raw request keeps a gateway profile's headers and exact base URL", async () => {
+			await refreshApiCatalog(
+				{ namespace: "cluster-api", spec: FIXTURE },
+				{ dataDir },
+			);
+			const result = await callOperationByName(
+				{
+					target: {
+						cluster: {
+							baseUrl: `http://127.0.0.1:${port}/gw`,
+							authStrategy: "NONE" as const,
+							exactBaseUrl: true,
+							headers: { "X-Api-Key": "gateway-key" },
+						},
+					},
+					operation: "getWidget",
+					input: { widgetKey: "6" },
+				},
+				{ dataDir },
+			);
+			assert.deepStrictEqual(result, {
+				method: "GET",
+				url: "/gw/widgets/6",
+				body: "",
+			});
+			assert.strictEqual(requests.at(-1)?.apiKey, "gateway-key");
+		});
+
+		test("--from-cluster paths resolve against an exact-base-URL gateway", async () => {
+			const gw = {
+				baseUrl: `http://127.0.0.1:${port}/gw`,
+				authStrategy: "NONE" as const,
+				exactBaseUrl: true,
+			};
+			await refreshApiCatalog(
+				{ namespace: "cluster-api", fromCluster: { target: { cluster: gw } } },
+				{ dataDir },
+			);
+			const preview = callOperationRequest(
+				{ operation: "searchProbesNew", input: {} },
+				undefined,
+				{ restAddress: `http://127.0.0.1:${port}/gw` },
+				{ dataDir },
+			);
+			assert.strictEqual(
+				preview.url,
+				`http://127.0.0.1:${port}/gw/probes/search`,
+			);
+		});
+
+		test("refreshApiCatalog --from-cluster sends a gateway profile's headers", async () => {
+			await refreshApiCatalog(
+				{
+					namespace: "cluster-api",
+					fromCluster: {
+						target: {
+							cluster: {
+								baseUrl: `http://127.0.0.1:${port}/v2`,
+								authStrategy: "NONE" as const,
+								headers: { "X-Api-Key": "gateway-key" },
+							},
+						},
+					},
+				},
+				{ dataDir },
+			);
+			const spec = requests.find((r) => r.url === "/v3/api-docs");
+			assert.strictEqual(spec?.apiKey, "gateway-key");
+		});
+
+		test("refresh rejects several sources and unknown namespaces", async () => {
+			await assert.rejects(
+				refreshApiCatalog(
+					{ namespace: "cluster-api", ref: "main", spec: FIXTURE },
+					{ dataDir },
+				),
+				(e: unknown) => e instanceof C8ctlError && e.code === "invalid-input",
+			);
+			await assert.rejects(
+				refreshApiCatalog({ namespace: "nope", spec: FIXTURE }, { dataDir }),
+				(e: unknown) =>
+					e instanceof C8ctlError &&
+					e.code === "invalid-input" &&
+					e.field === "namespace",
+			);
+		});
+	});
+});

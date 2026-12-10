@@ -156,6 +156,50 @@ describe("hub coverage", () => {
 		);
 		assert.strictEqual(catalog.find(["one", "two", "three"]), undefined);
 	});
+
+	test("a prefixed query flag never takes another query parameter's name", () => {
+		const catalog = createApiCatalog({
+			namespace: "x",
+			operations: [
+				{
+					operationId: "op",
+					path: "/a",
+					method: "get",
+					eventuallyConsistent: false,
+					hasRequestBody: false,
+					queryParams: [
+						{ name: "__proto__", required: false },
+						{ name: "query-__proto__", required: false },
+						{ name: "verbose", required: false },
+						{ name: "query-verbose", required: false },
+						{ name: "query-query-verbose", required: false },
+					],
+					optionalTenantIdInBody: false,
+					optionalTenantIdsInBody: false,
+					requestBodyContentTypes: [],
+					cli: {
+						resource: "a",
+						verb: "get",
+						command: ["a", "get"],
+						aliases: [],
+						audience: "public",
+						positional: [],
+					},
+				},
+			],
+		});
+		const flags = catalog.find(["a", "get"])?.command.queryFlags;
+		assert.deepStrictEqual(
+			flags?.map((q) => [q.param, q.flag]),
+			[
+				["__proto__", "query-query-__proto__"],
+				["query-__proto__", "query-__proto__"],
+				["verbose", "query-query-query-verbose"],
+				["query-verbose", "query-verbose"],
+				["query-query-verbose", "query-query-verbose"],
+			],
+		);
+	});
 });
 
 interface CapturedRequest {

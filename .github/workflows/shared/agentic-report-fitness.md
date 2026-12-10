@@ -14,17 +14,17 @@ jobs:
           path: .agentic-trusted
           persist-credentials: false
           sparse-checkout: scripts/agentic
-      - uses: actions/setup-node@v7.0.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
           package-manager-cache: false
-      - uses: actions/download-artifact@v8.0.1
+      - uses: actions/download-artifact@v8.0.2
         id: agent_output
         continue-on-error: true
         with:
           name: agent
           path: ${{ runner.temp }}/report-input
-      - uses: actions/download-artifact@v8.0.1
+      - uses: actions/download-artifact@v8.0.2
         if: steps.agent_output.outcome == 'failure'
         continue-on-error: true
         with:
@@ -37,7 +37,7 @@ jobs:
           GH_AW_AGENT_OUTPUT: ${{ runner.temp }}/report-input/agent_output.json
           REPORT_OUT: ${{ runner.temp }}/report.json
         run: node .agentic-trusted/scripts/agentic/worker.ts publish
-      - uses: actions/upload-artifact@v7.0.1
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: worker-report-${{ fromJSON(inputs.task).correlation }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/report.json

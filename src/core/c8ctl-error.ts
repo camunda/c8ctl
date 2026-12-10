@@ -47,6 +47,14 @@ export const C8CTL_ERROR_CODES = {
 	"deployment-rejected": "The cluster rejected the deployment (see problem).",
 	"incomplete-deployment":
 		"The cluster's response does not cover every file that was sent.",
+	"response-too-large":
+		"The response is larger than the caller accepts (e.g. an extension's spec).",
+	"invalid-spec":
+		"An OpenAPI document cannot be read or turned into commands (see details).",
+	"extension-not-found": "No extension with this name is installed.",
+	"extension-exists": "An extension with this name is already installed.",
+	"extension-busy":
+		"Another c8ctl process is changing this extension (its lock is held).",
 	cancelled: "The call was cancelled through its AbortSignal.",
 	unknown: "An unexpected error.",
 } as const;

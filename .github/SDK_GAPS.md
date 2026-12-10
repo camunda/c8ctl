@@ -67,7 +67,7 @@ When a new SDK limitation is discovered during development, add it here followin
   - **SDK:** `@camunda8/orchestration-cluster-api` - current version **11.0.0-alpha.25**. 11.0.0-alpha.6 added the `CAMUNDA_REST_ADDRESS_EXACT` flag (see Remediation); the workaround below has not been migrated to it yet.
   - **Behavior:** `hydrateConfig()` always appends `/v2` to `CAMUNDA_REST_ADDRESS` unless the value already ends with `/v2` or `/v2/`. Before 11.0.0-alpha.6 there is no override.
   - **Affected:** gateway/proxy-fronted profiles whose base path doesn't match this convention (`c8ctl add profile --exactBaseUrl`, #547).
-  - **Impact:** `createClient()` (`src/core/client.ts`) works around this by passing a custom `fetch` (`buildGatewayFetch`) that rewrites the outgoing `Request`'s URL, replacing the SDK-computed `.../v2` prefix with the profile's literal `baseUrl`. `rawPostWithHeaders()`/`resolveClusterConfig()` mirror the same suffixing rule for the manually-issued REST calls (the general-purpose escape hatch in `src/core/client.ts`) that bypass the SDK client.
+  - **Impact:** `createClient()` (`src/core/client.ts`) works around this by passing a custom `fetch` (`buildGatewayFetch`) that rewrites the outgoing `Request`'s URL, replacing the SDK-computed `.../v2` prefix with the profile's literal `baseUrl`. `restBaseUrlForProfile()` (`src/core/client.ts`) mirrors the same suffixing rule for the URLs that `--dry-run` previews show.
   - **Remediation:** The SDK now has the opt-out flag `CAMUNDA_REST_ADDRESS_EXACT` (it also trims trailing slashes). Once the SDK is on a stable release that includes it, set the flag instead and remove `buildGatewayFetch`'s URL-rewriting branch and the mirrored logic in `restBaseUrlForProfile()`. Tracked upstream: [camunda/orchestration-cluster-api-js#499](https://github.com/camunda/orchestration-cluster-api-js/issues/499).
 
 ---
@@ -82,7 +82,7 @@ When a new SDK limitation is discovered during development, add it here followin
 - [x] **`searchElementInstanceWaitStates` method missing**
   - **Resolved in:** `@camunda8/orchestration-cluster-api` **10.0.0-alpha.43**
   - **Affected endpoint:** `POST /v2/element-instances/wait-states/search`
-  - **Resolution:** The SDK client now exposes `searchElementInstanceWaitStates(input, consistency, options?)`. `c8ctl search wait-state` (`src/commands/search.ts`) calls it via `fetchAllPages()` like every other search command; the `resolveAuthHeaders()` + `rawPostWithHeaders()` workaround was removed. (Those raw-POST helpers remain in `src/core/client.ts` as a general escape hatch for any future gap.)
+  - **Resolution:** The SDK client now exposes `searchElementInstanceWaitStates(input, consistency, options?)`. `c8ctl search wait-state` (`src/commands/search.ts`) calls it via `fetchAllPages()` like every other search command; the `resolveAuthHeaders()` + `rawPostWithHeaders()` workaround was removed. The raw-POST helpers were later deleted (https://github.com/camunda/c8ctl/issues/985): an operation the SDK lacks is an upstream gap to report, not something to work around with a raw `fetch`.
 
 - [x] **`WaitStateType` enum not exported from SDK**
   - **Resolved in:** `@camunda8/orchestration-cluster-api` **10.0.0-alpha.43**
