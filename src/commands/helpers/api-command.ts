@@ -18,7 +18,11 @@ import {
 	type CommandResult,
 	defineCommand,
 } from "../../framework/index.ts";
-import type { ApiCatalog, ApiCommand } from "../../utils/index.ts";
+import {
+	type ApiCatalog,
+	type ApiCommand,
+	isRefreshableApiCatalog,
+} from "../../utils/index.ts";
 
 /** A request as `--dry-run` shows it. */
 export interface ApiRequestPreview {
@@ -49,6 +53,14 @@ export interface ApiCommandDescriptor {
 		input: Record<string, unknown>,
 		parts: ApiInputParts,
 	): ApiRequestPreview;
+	/**
+	 * `c8ctl <namespace> refresh`: rebuild the catalogue from a newer spec
+	 * (or `--reset` it to the SDK's).
+	 */
+	refresh?(
+		ctx: CommandContext,
+		flags: Readonly<Record<string, unknown>>,
+	): Promise<CommandResult>;
 	/** Send the request; failures become `C8ctlError`s. */
 	send(
 		ctx: CommandContext,
@@ -319,6 +331,14 @@ export async function runApiCommand(
 	if (words.length === 1 && words[0] === "catalog") {
 		descriptor.showHelp(ctx.logger, { json: true });
 		return undefined;
+	}
+	if (words.length === 1 && words[0] === "refresh" && descriptor.refresh) {
+		return descriptor.refresh(ctx, flags);
+	}
+	if (isRefreshableApiCatalog(catalog)) {
+		const origin = catalog.origin();
+		if (origin.kind === "sdk" && origin.warning)
+			ctx.logger.warn(origin.warning);
 	}
 	const match = catalog.find(words);
 	if (!match) {

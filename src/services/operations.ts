@@ -26,10 +26,21 @@ import {
 	connect,
 	DEFAULT_PAGE_SIZE,
 	fetchAllPages,
+	getUserDataDir,
 	invokeClientCall,
 	isRecord,
 	type PagedResponse,
 } from "../core/index.ts";
+import {
+	type ApiSpecOperation,
+	type RefreshableNamespace,
+	readCatalogCache,
+} from "../utils/index.ts";
+import {
+	type RawRequestInput,
+	rawRequest,
+	rawRequestPreview,
+} from "./raw-request.ts";
 
 /** An Orchestration Cluster operation: a `CamundaClient` method name. */
 export type ClusterOperation = ClientOperation;
@@ -88,19 +99,24 @@ interface OperationFacts {
 	eventuallyConsistent: boolean;
 }
 
+/** The facts of one spec metadata operation. */
+function factsOf(op: ApiSpecOperation): OperationFacts {
+	return {
+		eventuallyConsistent: op.eventuallyConsistent,
+		...(op.optionalTenantIdsInBody
+			? { tenantDefault: "tenantIds" as const }
+			: op.optionalTenantIdInBody
+				? { tenantDefault: "tenantId" as const }
+				: (op.optionalTenantIdInBodyVariants?.length ?? 0) > 0
+					? { tenantDefault: "tenantIdById" as const }
+					: {}),
+	};
+}
+
 const facts: ReadonlyMap<string, OperationFacts> = new Map(
 	specMetadata.operations.map((op) => [
 		op.operationId.replace(/XML/g, "Xml"),
-		{
-			eventuallyConsistent: op.eventuallyConsistent,
-			...(op.optionalTenantIdsInBody
-				? { tenantDefault: "tenantIds" as const }
-				: op.optionalTenantIdInBody
-					? { tenantDefault: "tenantId" as const }
-					: op.optionalTenantIdInBodyVariants.length > 0
-						? { tenantDefault: "tenantIdById" as const }
-						: {}),
-		},
+		factsOf(op),
 	]),
 );
 
@@ -130,8 +146,12 @@ export function withTenantDefault(
 	operation: string,
 	input: unknown,
 	tenantId: string | undefined,
+	/** The operation's metadata, for an operation the SDK does not know. */
+	spec?: ApiSpecOperation,
 ): unknown {
-	const tenantDefault = facts.get(operation)?.tenantDefault;
+	const tenantDefault = (
+		facts.get(operation) ?? (spec ? factsOf(spec) : undefined)
+	)?.tenantDefault;
 	if (!tenantDefault || !tenantId) return input;
 	const fields = isRecord(input) ? input : {};
 	if (tenantDefault === "tenantIdById") {
@@ -170,16 +190,23 @@ function completeInput<Op extends ClusterOperation>(
  * (…/v2); with `restAddressExact`, it is used as is.
  */
 export function callOperationRequest(
-	input: { operation: string; input: unknown },
+	input: { operation: string; input: unknown; spec?: ApiSpecOperation },
 	tenantId: string | undefined,
 	server: { restAddress: string; restAddressExact?: boolean },
+	ctx: C8ctlContext = {},
 ): OperationRequestPreview {
 	const { operation } = input;
 	if (!isOperationId(operation)) {
-		throw new C8ctlError(
-			"invalid-input",
-			`The SDK has no operation ${operation}`,
-			{ field: "operation" },
+		// Not in the SDK: an operation of a refreshed catalogue, sent raw.
+		const spec = refreshedOperation("cluster-api", operation, input.spec, ctx);
+		const completed = withTenantDefault(operation, input.input, tenantId, spec);
+		return rawRequestPreview(
+			catalogOperationRequest(
+				spec,
+				isRecord(completed) ? completed : {},
+				server.restAddress,
+				{ form: false },
+			),
 		);
 	}
 	const completed = withTenantDefault(operation, input.input, tenantId);
@@ -254,11 +281,22 @@ export interface CallOperationByNameInput extends ClusterInput {
 	input: Record<string, unknown>;
 	/** As `CallOperationInput.waitUpToMs`. */
 	waitUpToMs?: number;
+	/**
+	 * The operation's spec metadata, for an operation the installed SDK does
+	 * not know (from a refreshed catalogue). Default: looked up in the
+	 * refreshed catalogue of `ctx.dataDir`.
+	 */
+	spec?: ApiSpecOperation;
 }
 
 /**
  * `callOperation` for an operation named at run time (e.g. by a generic
  * command): the input and result are not typed per operation.
+ *
+ * An operation the installed SDK does not know, but a refreshed catalogue
+ * (`refreshApiCatalog`) has, is sent through `rawRequest` with the client's
+ * REST address and credentials: same error codes, cancellation and tenant
+ * default as an SDK call.
  *
  * @throws {C8ctlError} as `callOperation`.
  */
@@ -268,11 +306,21 @@ export async function callOperationByName(
 ): Promise<unknown> {
 	const { operation } = input;
 	if (!isClusterOperation(operation)) {
-		throw new C8ctlError(
-			"invalid-input",
-			`The SDK has no operation ${operation}`,
-			{ field: "operation" },
+		const spec = refreshedOperation("cluster-api", operation, input.spec, ctx);
+		const { client, defaultTenantId } = connect(input.target, ctx);
+		const completed = withTenantDefault(
+			operation,
+			input.input,
+			input.tenantId ?? defaultTenantId,
+			spec,
 		);
+		const request = catalogOperationRequest(
+			spec,
+			isRecord(completed) ? completed : {},
+			client.getConfig().restAddress,
+		);
+		const headers = await callCluster(() => client.getAuthHeaders(), ctx);
+		return rawRequest({ ...request, headers }, ctx);
 	}
 	const { client, defaultTenantId } = connect(input.target, ctx);
 	const body = withTenantDefault(
@@ -399,4 +447,127 @@ function isItemOf<Op extends PagedOperation>(
 	_operation: Op,
 ): (item: unknown) => item is OperationItem<Op> {
 	return (item): item is OperationItem<Op> => item !== undefined;
+}
+
+// ─── Operations of a refreshed catalogue ────────────────────────────────────
+
+/**
+ * The metadata of `operation` (operation ID or client method name) for an
+ * operation the SDK does not know: `given`, else the refreshed catalogue of
+ * `namespace` in `ctx.dataDir`.
+ *
+ * @throws {C8ctlError} `invalid-input` when neither has it.
+ */
+export function refreshedOperation(
+	namespace: RefreshableNamespace,
+	operation: string,
+	given: ApiSpecOperation | undefined,
+	ctx: C8ctlContext,
+): ApiSpecOperation {
+	const matches = (op: ApiSpecOperation) =>
+		op.operationId === operation ||
+		op.operationId.replace(/XML/g, "Xml") === operation;
+	if (given) return given;
+	const read = readCatalogCache(namespace, ctx.dataDir ?? getUserDataDir());
+	const found =
+		read.kind === "cache" ? read.cache.operations.find(matches) : undefined;
+	if (!found) {
+		throw new C8ctlError(
+			"invalid-input",
+			`The ${namespace === "hub" ? "Hub SDK" : "SDK"} has no operation ${operation}${read.kind === "cache" ? ", and neither has the refreshed catalog" : ""}`,
+			{ field: "operation" },
+		);
+	}
+	return found;
+}
+
+function pathParamNames(path: string): string[] {
+	return [...path.matchAll(/\{([^{}]+)\}/g)].map((m) => m[1]);
+}
+
+function queryValue(value: unknown): string | string[] {
+	if (Array.isArray(value)) return value.flatMap((v) => queryValue(v));
+	if (typeof value === "object" && value !== null) return JSON.stringify(value);
+	return String(value);
+}
+
+function formValue(form: FormData, name: string, value: unknown): void {
+	if (value === undefined || value === null) return;
+	if (Array.isArray(value)) {
+		for (const v of value) formValue(form, name, v);
+		return;
+	}
+	if (value instanceof Blob) {
+		form.append(name, value, value instanceof File ? value.name : name);
+		return;
+	}
+	form.append(
+		name,
+		typeof value === "object" ? JSON.stringify(value) : String(value),
+	);
+}
+
+/**
+ * The raw request of a spec metadata operation for a flattened input, as
+ * the SDK splits it (`buildOperationRequest`): path parameters fill the
+ * path, query parameters the query string, and the remaining fields form
+ * the body (multipart when the operation takes `multipart/*`).
+ * `restAddress` is the REST base URL; the path is joined verbatim.
+ *
+ * @throws {C8ctlError} `invalid-input` for a missing path parameter.
+ */
+export function catalogOperationRequest(
+	spec: ApiSpecOperation,
+	input: Record<string, unknown>,
+	restAddress: string,
+	/** `form: false` keeps a multipart body as an object (for a preview). */
+	options: { form?: boolean } = {},
+): RawRequestInput {
+	const rest: Record<string, unknown> = Object.assign(
+		Object.create(null),
+		input,
+	);
+	let path = spec.path;
+	const pathNames = pathParamNames(spec.path);
+	for (const name of pathNames) {
+		const value = rest[name];
+		if (value === undefined || value === null || value === "") {
+			throw new C8ctlError(
+				"invalid-input",
+				`Missing path parameter '${name}' for operation ${spec.operationId}`,
+				{ field: name },
+			);
+		}
+		path = path.split(`{${name}}`).join(encodeURIComponent(String(value)));
+		delete rest[name];
+	}
+	const query: Record<string, string | string[]> = Object.create(null);
+	for (const { name } of spec.queryParams) {
+		const value = rest[name];
+		delete rest[name];
+		if (value === undefined || value === null) continue;
+		query[name] = queryValue(value);
+	}
+	const takesBody = spec.requestBodyContentTypes.length > 0;
+	let body: unknown;
+	if (takesBody) {
+		if (
+			options.form !== false &&
+			spec.requestBodyContentTypes.some((t) => t.startsWith("multipart/"))
+		) {
+			const form = new FormData();
+			for (const [name, value] of Object.entries(rest)) {
+				formValue(form, name, value);
+			}
+			body = form;
+		} else {
+			body = { ...rest };
+		}
+	}
+	return {
+		method: spec.method.toUpperCase(),
+		url: `${restAddress}${path}`,
+		...(Object.keys(query).length > 0 && { query }),
+		...(body !== undefined && { body }),
+	};
 }

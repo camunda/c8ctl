@@ -44,6 +44,8 @@ export interface ApiSpecOperation {
 	}[];
 	readonly optionalTenantIdInBody: boolean;
 	readonly optionalTenantIdsInBody: boolean;
+	/** Union body variants that take an optional `tenantId` (by-ID variants). */
+	readonly optionalTenantIdInBodyVariants?: readonly unknown[];
 	readonly requestBodyContentTypes: readonly string[];
 	readonly vendorExtensions?: Readonly<Record<string, unknown>>;
 	readonly cli?: {

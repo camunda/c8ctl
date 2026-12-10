@@ -6,6 +6,7 @@
 // tests/unit/layering-import-boundary.test.ts (Rules A and B).
 
 export * from "./command-local/api-catalog.ts";
+export * from "./command-local/catalog-cache.ts";
 export * from "./command-local/cluster-api-catalog.ts";
 export * from "./command-local/deploy-version.ts";
 export * from "./command-local/hub-api-catalog.ts";

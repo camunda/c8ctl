@@ -1,17 +1,17 @@
 /**
  * The `c8ctl cluster-api` catalog: one command per Orchestration Cluster
- * operation, read from the SDK's spec metadata through the generic
- * catalogue engine (`api-catalog.ts`).
+ * operation, read from the SDK's spec metadata (or a refreshed catalogue,
+ * `catalog-cache.ts`) through the generic catalogue engine (`api-catalog.ts`).
  */
 
 import { specMetadata } from "@camunda8/orchestration-cluster-api/spec-metadata";
-import {
-	type ApiCommand,
-	type ApiExclusion,
-	type ApiMatch,
-	type ApiQueryFlag,
-	createApiCatalog,
+import type {
+	ApiCommand,
+	ApiExclusion,
+	ApiMatch,
+	ApiQueryFlag,
 } from "./api-catalog.ts";
+import { createRefreshableApiCatalog } from "./catalog-cache.ts";
 
 /** A query parameter as a flag of a cluster-api command. */
 export type ClusterApiQueryFlag = ApiQueryFlag;
@@ -22,10 +22,14 @@ export type ClusterApiExclusion = ApiExclusion;
 /** A command found from the words a user typed, and the leftover positionals. */
 export type ClusterApiMatch = ApiMatch;
 
-/** The Orchestration Cluster API catalogue. */
-export const clusterApiCatalog = createApiCatalog({
+/**
+ * The Orchestration Cluster API catalogue: the SDK's, or one refreshed from
+ * a newer spec (`c8ctl cluster-api refresh`).
+ */
+export const clusterApiCatalog = createRefreshableApiCatalog({
 	namespace: "cluster-api",
 	operations: specMetadata.operations,
+	specHash: specMetadata.specHash,
 	// The coverage test fails when the SDK adds a multipart operation that is
 	// missing here.
 	multipartFileFields: {

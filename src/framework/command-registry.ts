@@ -1069,6 +1069,42 @@ const GET_FORM_POSITIONALS = [
 
 // ─── Command Registry ────────────────────────────────────────────────────────
 
+/** Flags of `c8ctl cluster-api refresh` and `c8ctl hub refresh`. */
+const CATALOG_REFRESH_FLAGS: Record<string, FlagDef> = {
+	spec: {
+		type: "string",
+		description:
+			"refresh: build the catalog from this OpenAPI spec (file path or http(s) URL)",
+		rejectEmpty: true,
+	},
+	reset: {
+		type: "boolean",
+		description: "refresh: drop the refreshed catalog and use the SDK's again",
+	},
+};
+
+/** Spec sources only the Orchestration Cluster API has. */
+const CLUSTER_CATALOG_REFRESH_FLAGS: Record<string, FlagDef> = {
+	...CATALOG_REFRESH_FLAGS,
+	ref: {
+		type: "string",
+		description:
+			"refresh: git ref of the spec repository (branch, tag or SHA; default main)",
+		rejectEmpty: true,
+	},
+	repo: {
+		type: "string",
+		description:
+			"refresh: spec repository (default https://github.com/camunda/camunda.git)",
+		rejectEmpty: true,
+	},
+	"from-cluster": {
+		type: "boolean",
+		description:
+			"refresh: use the spec the connected cluster serves (/v3/api-docs)",
+	},
+};
+
 /**
  * Flags of `c8ctl cluster-api`: `--body` plus every query parameter of any
  * generated operation. The handler rejects a flag the chosen operation does
@@ -1099,6 +1135,7 @@ const CLUSTER_API_FLAGS: Record<string, FlagDef> = {
 			},
 		]),
 	),
+	...CLUSTER_CATALOG_REFRESH_FLAGS,
 };
 
 /**
@@ -1133,6 +1170,7 @@ const HUB_FLAGS: Record<string, FlagDef> = {
 			},
 		]),
 	),
+	...CATALOG_REFRESH_FLAGS,
 };
 
 /**
@@ -1195,7 +1233,7 @@ function hubDocsNotes(): string[] {
 		"",
 		"**Generated commands:**",
 		"",
-		...apiDocsTable(hubApiCatalog),
+		...apiDocsTable(hubApiCatalog.sdk()),
 	];
 }
 
@@ -1206,7 +1244,7 @@ function clusterApiDocsNotes(): string[] {
 		"",
 		"**Generated commands:**",
 		"",
-		...apiDocsTable(clusterApiCatalog),
+		...apiDocsTable(clusterApiCatalog.sdk()),
 	];
 }
 
@@ -2675,6 +2713,11 @@ export const COMMAND_REGISTRY = {
 				command: "c8ctl cluster-api process-instance get 2251799813685249",
 				description: "Call an API operation directly (JSON output)",
 			},
+			{
+				command: "c8ctl cluster-api refresh --ref stable/8.9",
+				description:
+					"Pick up operations of a newer Camunda release without upgrading c8ctl",
+			},
 		],
 		resources: clusterApiResources(),
 		resourceWords: clusterApiOperationWords(),
@@ -2683,6 +2726,8 @@ export const COMMAND_REGISTRY = {
 			"Run 'c8ctl cluster-api --help' for every generated command,",
 			"'c8ctl cluster-api <resource> <verb> --help' for one command, and",
 			"'c8ctl cluster-api catalog' for the catalog as JSON.",
+			"'c8ctl cluster-api refresh [--ref <ref> | --spec <file|url> | --from-cluster]'",
+			"picks up operations of a newer API spec; '--reset' restores the SDK catalog.",
 		],
 		docsNotes: clusterApiDocsNotes(),
 	},
@@ -2711,6 +2756,8 @@ export const COMMAND_REGISTRY = {
 			"Run 'c8ctl hub --help' for every generated command,",
 			"'c8ctl hub <resource> <verb> --help' for one command, and",
 			"'c8ctl hub catalog' for the catalog as JSON.",
+			"'c8ctl hub refresh --spec <file|url>' picks up operations of a newer",
+			"Hub spec; '--reset' restores the SDK catalog.",
 			"Configure Hub with CAMUNDA_HUB_ADDRESS and API client credentials",
 			"(CAMUNDA_CLIENT_ID, CAMUNDA_CLIENT_SECRET, CAMUNDA_OAUTH_URL,",
 			"CAMUNDA_HUB_TOKEN_AUDIENCE).",

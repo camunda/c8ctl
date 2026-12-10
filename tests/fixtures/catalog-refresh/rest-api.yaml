@@ -1,0 +1,79 @@
+openapi: 3.0.3
+info:
+  title: Orchestration Cluster API
+  version: "0.1"
+servers:
+  - url: "{schema}://{host}:{port}/v2"
+    variables:
+      schema:
+        default: http
+      host:
+        default: localhost
+      port:
+        default: "8080"
+paths:
+  /topology:
+    get:
+      operationId: getTopology
+      summary: Get cluster topology
+      tags: [Cluster]
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+  /cases/search:
+    post:
+      operationId: searchCases
+      summary: Search cases
+      tags: [Case]
+      x-added-in-version: "8.10"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CaseSearchQuery"
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+  /cases/{caseKey}:
+    get:
+      operationId: getCase
+      summary: Get a case
+      tags: [Case]
+      x-added-in-version: "8.10"
+      parameters:
+        - name: caseKey
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: includeHistory
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+components:
+  schemas:
+    CaseSearchQuery:
+      type: object
+      properties:
+        filter:
+          type: object
+          properties:
+            tenantId:
+              type: string

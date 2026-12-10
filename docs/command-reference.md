@@ -1552,11 +1552,17 @@ Call any Orchestration Cluster API operation; run 'c8ctl cluster-api --help' for
 | `--endTime` | string |  | Query parameter of getUsageMetrics |
 | `--tenantId` | string |  | Query parameter of getUsageMetrics |
 | `--withTenants` | string |  | Query parameter of getUsageMetrics |
+| `--spec` | string |  | refresh: build the catalog from this OpenAPI spec (file path or http(s) URL) |
+| `--reset` | boolean |  | refresh: drop the refreshed catalog and use the SDK's again |
+| `--ref` | string |  | refresh: git ref of the spec repository (branch, tag or SHA; default main) |
+| `--repo` | string |  | refresh: spec repository (default https://github.com/camunda/camunda.git) |
+| `--from-cluster` | boolean |  | refresh: use the spec the connected cluster serves (/v3/api-docs) |
 
 **Examples:**
 
 ```bash
 c8ctl cluster-api process-instance get 2251799813685249     # Call an API operation directly (JSON output)
+c8ctl cluster-api refresh --ref stable/8.9                  # Pick up operations of a newer Camunda release without upgrading c8ctl
 ```
 
 Each command is generated from the SDK's spec metadata: path parameters are positionals, query parameters are flags, `--body` takes the request body as JSON (or `@file`), `--file` uploads a file to a multipart operation (repeatable). JSON responses print as JSON; XML or text responses (such as `process-definition-xml get`) print raw, and binary responses (such as `document get`) are written as bytes to stdout, so redirect them to a file. The client's default tenant is filled in where the API takes one. `--dry-run` previews the request.
@@ -1841,6 +1847,8 @@ Call any Camunda Hub Public API operation; run 'c8ctl hub --help' for the list
 | `--id` | string |  | Query parameter of getClusterUsageMetrics |
 | `--start` | string |  | Query parameter of getClusterUsageMetrics |
 | `--end` | string |  | Query parameter of getClusterUsageMetrics |
+| `--spec` | string |  | refresh: build the catalog from this OpenAPI spec (file path or http(s) URL) |
+| `--reset` | boolean |  | refresh: drop the refreshed catalog and use the SDK's again |
 
 **Examples:**
 

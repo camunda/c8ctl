@@ -24,10 +24,14 @@ import {
 	isRecord,
 	throwIfCancelled,
 } from "../core/index.ts";
+import type { ApiSpecOperation } from "../utils/index.ts";
 import {
+	catalogOperationRequest,
 	type OperationRequestPreview,
 	previewOrInvalidInput,
+	refreshedOperation,
 } from "./operations.ts";
+import { rawRequest, rawRequestPreview } from "./raw-request.ts";
 
 /** A Hub operation: a `HubClient` method name. */
 export type HubOperation = OperationId & keyof HubClient;
@@ -104,15 +108,21 @@ export function isHubOperation(name: string): name is HubOperation {
 
 /** The request `callHubOperation` sends for `input` to `restAddress`. */
 export function callHubOperationRequest(
-	input: { operation: string; input: unknown },
+	input: { operation: string; input: unknown; spec?: ApiSpecOperation },
 	restAddress: string,
+	ctx: C8ctlContext = {},
 ): OperationRequestPreview {
 	const { operation } = input;
 	if (!isHubOperation(operation)) {
-		throw new C8ctlError(
-			"invalid-input",
-			`The Hub SDK has no operation ${operation}`,
-			{ field: "operation" },
+		// Not in the Hub SDK: an operation of a refreshed catalogue, sent raw.
+		const spec = refreshedOperation("hub", operation, input.spec, ctx);
+		return rawRequestPreview(
+			catalogOperationRequest(
+				spec,
+				isRecord(input.input) ? input.input : {},
+				restAddress,
+				{ form: false },
+			),
 		);
 	}
 	return previewOrInvalidInput(() =>
@@ -160,11 +170,19 @@ export interface CallHubOperationByNameInput extends CreateHubClientInput {
 	input: Record<string, unknown>;
 	/** A Hub client to reuse. Default: one created from `ctx`. */
 	client?: HubClient;
+	/**
+	 * The operation's spec metadata, for an operation the installed Hub SDK
+	 * does not know (from a refreshed catalogue). Default: looked up in the
+	 * refreshed Hub catalogue of `ctx.dataDir`.
+	 */
+	spec?: ApiSpecOperation;
 }
 
 /**
  * `callHubOperation` for an operation named at run time: the input and
- * result are not typed per operation.
+ * result are not typed per operation. An operation only a refreshed
+ * catalogue has goes through `rawRequest` with the Hub client's address
+ * and credentials.
  *
  * @throws {C8ctlError} as `callHubOperation`.
  */
@@ -174,11 +192,16 @@ export async function callHubOperationByName(
 ): Promise<unknown> {
 	const { operation } = input;
 	if (!isHubOperation(operation)) {
-		throw new C8ctlError(
-			"invalid-input",
-			`The Hub SDK has no operation ${operation}`,
-			{ field: "operation" },
+		const spec = refreshedOperation("hub", operation, input.spec, ctx);
+		throwIfCancelled(ctx);
+		const client = input.client ?? createHubServiceClient(input, ctx);
+		const request = catalogOperationRequest(
+			spec,
+			input.input,
+			client.getConfig().restAddress,
 		);
+		const headers = await callHub(() => client.getAuthHeaders(), ctx);
+		return rawRequest({ ...request, headers }, ctx);
 	}
 	throwIfCancelled(ctx);
 	const client = input.client ?? createHubServiceClient(input, ctx);

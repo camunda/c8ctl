@@ -10,8 +10,11 @@ import type { InstalledExtension } from "../../services/index.ts";
 import {
 	type ApiCatalog,
 	type ApiCommand,
+	type CatalogOrigin,
 	clusterApiCatalog,
+	describeCatalogOrigin,
 	hubApiCatalog,
+	isRefreshableApiCatalog,
 } from "../../utils/index.ts";
 import {
 	COMMAND_REGISTRY,
@@ -1161,6 +1164,52 @@ interface ApiHelpText {
 	readonly notes?: readonly string[];
 }
 
+/** A catalogue that may have been refreshed (`c8ctl <namespace> refresh`). */
+function refreshInfo(catalog: ApiCatalog):
+	| {
+			origin: CatalogOrigin;
+			/** Operation IDs the installed SDK does not know. */
+			notInSdk: ReadonlySet<string>;
+	  }
+	| undefined {
+	if (!isRefreshableApiCatalog(catalog)) return undefined;
+	const refreshable = catalog;
+	const origin = refreshable.origin();
+	if (origin.kind !== "refreshed") return { origin, notInSdk: new Set() };
+	const sdkIds = new Set(
+		refreshable
+			.sdk()
+			.commands()
+			.map((c) => c.operationId),
+	);
+	return {
+		origin,
+		notInSdk: new Set(
+			refreshable
+				.commands()
+				.map((c) => c.operationId)
+				.filter((id) => !sdkIds.has(id)),
+		),
+	};
+}
+
+function catalogJson(origin: CatalogOrigin) {
+	if (origin.kind === "sdk") {
+		return {
+			source: "sdk" as const,
+			...(origin.warning && { warning: origin.warning }),
+		};
+	}
+	const m = origin.manifest;
+	return {
+		source: "refreshed" as const,
+		from: m.source,
+		fetchedAt: m.fetchedAt,
+		specHash: m.specHash,
+		sdk: m.sdk,
+	};
+}
+
 function apiEntryJson(catalog: ApiCatalog, c: ApiCommand) {
 	return {
 		command: [catalog.namespace, ...c.command].join(" "),
@@ -1240,6 +1289,7 @@ export function showApiHelp(
 	}: { words?: readonly string[]; json?: boolean } = {},
 ): void {
 	const ns = catalog.namespace;
+	const refreshed = refreshInfo(catalog);
 	const match = words.length > 0 ? catalog.find(words) : undefined;
 	const commands = match
 		? [match.command]
@@ -1249,15 +1299,30 @@ export function showApiHelp(
 	if (json || logger.mode === "json") {
 		logger.json({
 			command: ns,
-			commands: commands.map((c) => apiEntryJson(catalog, c)),
+			...(refreshed && { catalog: catalogJson(refreshed.origin) }),
+			commands: commands.map((c) => ({
+				...apiEntryJson(catalog, c),
+				...(refreshed?.notInSdk.has(c.operationId) && { inSdk: false }),
+			})),
 			...(words.length === 0 && {
 				excluded: catalog.exclusions().map((e) => e.operationId),
 			}),
 		});
 		return;
 	}
+	if (refreshed?.origin.kind === "sdk" && refreshed.origin.warning) {
+		logger.warn(refreshed.origin.warning);
+	}
 	if (match) {
-		console.log(`\n${apiDetail(catalog, match.command).join("\n")}`);
+		const lines = apiDetail(catalog, match.command);
+		if (refreshed?.notInSdk.has(match.command.operationId)) {
+			lines.push(
+				"",
+				"  From the refreshed catalog: the installed SDK does not know this",
+				"  operation, so c8ctl sends it as a plain HTTP request.",
+			);
+		}
+		console.log(`\n${lines.join("\n")}`);
 		return;
 	}
 	const width =
@@ -1271,11 +1336,20 @@ export function showApiHelp(
 		"query parameters are flags, and --body takes the request body as JSON",
 		"(or @file). Output is JSON. --dry-run previews the request.",
 		...(text.notes ? ["", ...text.notes] : []),
+		...(refreshed
+			? [
+					"",
+					`Catalog: ${describeCatalogOrigin(refreshed.origin)}.`,
+					refreshed.origin.kind === "refreshed"
+						? `Operations marked (new) are not in the installed SDK. Restore the SDK catalog: c8ctl ${ns} refresh --reset`
+						: `Pick up operations of a newer API spec: c8ctl ${ns} refresh${ns === "hub" ? " --spec <file|url>" : " [--ref <git ref>]"}`,
+				]
+			: []),
 		"",
 		"Commands:",
 		...commands.map(
 			(c) =>
-				`  ${c.command.join(" ").padEnd(width)}${c.summary}${c.audience === "operator" ? " (operator)" : ""}`,
+				`  ${c.command.join(" ").padEnd(width)}${c.summary}${c.audience === "operator" ? " (operator)" : ""}${refreshed?.notInSdk.has(c.operationId) ? " (new)" : ""}`,
 		),
 		"",
 		`Details: c8ctl ${ns} <resource> <verb> --help`,

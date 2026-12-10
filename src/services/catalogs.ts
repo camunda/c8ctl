@@ -1,0 +1,489 @@
+/**
+ * Refreshed API catalogues: let `c8ctl cluster-api` and `c8ctl hub` pick up
+ * operations of a newer API spec after a c8ctl release, without a new c8ctl
+ * or SDK release.
+ *
+ * `refreshApiCatalog` fetches a spec (camunda/camunda at a git ref, a spec
+ * file or URL, or the connected cluster's own spec), turns it into spec
+ * metadata with `camunda-schema-bundler` (the same naming as the SDKs and
+ * d8ctl) and caches it atomically under `<dataDir>/catalogs/<namespace>/`.
+ * The catalogue then runs with the cached metadata whenever its `specHash`
+ * differs from the SDK's; operations the SDK knows still go through the
+ * SDK, and the others go through `rawRequest`
+ * (`callOperationByName` / `callHubOperationByName`).
+ */
+
+import { randomBytes } from "node:crypto";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { specMetadata as hubSpecMetadata } from "@camunda8/hub-api/spec-metadata";
+import { specMetadata as clusterSpecMetadata } from "@camunda8/orchestration-cluster-api/spec-metadata";
+import {
+	type C8ctlContext,
+	C8ctlError,
+	callCluster,
+	connect,
+	emit,
+	getUserDataDir,
+	isRecord,
+	type Target,
+	throwIfCancelled,
+} from "../core/index.ts";
+import {
+	type ApiSpecOperation,
+	CATALOG_CACHE_SCHEMA,
+	type CatalogManifest,
+	type CatalogSpecSource,
+	catalogCacheDir,
+	catalogCacheFile,
+	isSpecOperation,
+	type RefreshableNamespace,
+	readCatalogCache,
+} from "../utils/index.ts";
+import { rawResponse } from "./raw-request.ts";
+
+/** The upstream repository of the Orchestration Cluster API spec. */
+export const CAMUNDA_SPEC_REPO = "https://github.com/camunda/camunda.git";
+
+/** The largest spec accepted from a file, URL or cluster, in bytes. */
+export const MAX_CATALOG_SPEC_BYTES = 20 * 1024 * 1024;
+
+/** The path a cluster serves its OpenAPI document at (springdoc). */
+export const CLUSTER_SPEC_PATH = "/v3/api-docs";
+
+const SDKS: Record<
+	RefreshableNamespace,
+	{
+		name: string;
+		specHash: string;
+		operations: readonly ApiSpecOperation[];
+	}
+> = {
+	"cluster-api": {
+		name: "@camunda8/orchestration-cluster-api",
+		specHash: clusterSpecMetadata.specHash,
+		operations: clusterSpecMetadata.operations,
+	},
+	hub: {
+		name: "@camunda8/hub-api",
+		specHash: hubSpecMetadata.specHash,
+		operations: hubSpecMetadata.operations,
+	},
+};
+
+function invalid(message: string, field: string): C8ctlError {
+	return new C8ctlError("invalid-input", message, { field });
+}
+
+function isNamespace(value: string): value is RefreshableNamespace {
+	return value === "cluster-api" || value === "hub";
+}
+
+function assertNamespace(value: string): RefreshableNamespace {
+	if (!isNamespace(value)) {
+		throw invalid(
+			`'${value}' has no refreshable catalog; use cluster-api or hub.`,
+			"namespace",
+		);
+	}
+	return value;
+}
+
+function dataDirOf(ctx: C8ctlContext): string {
+	return ctx.dataDir ?? getUserDataDir();
+}
+
+/** The installed version of an SDK package, or `unknown`. */
+function sdkVersion(name: string): string {
+	try {
+		let dir = dirname(fileURLToPath(import.meta.resolve(name)));
+		for (let i = 0; i < 6; i++) {
+			const file = join(dir, "package.json");
+			if (existsSync(file)) {
+				const pkg: unknown = JSON.parse(readFileSync(file, "utf8"));
+				if (
+					isRecord(pkg) &&
+					pkg.name === name &&
+					typeof pkg.version === "string"
+				) {
+					return pkg.version;
+				}
+			}
+			dir = dirname(dir);
+		}
+	} catch {
+		// fall through
+	}
+	return "unknown";
+}
+
+// ─── Status ──────────────────────────────────────────────────────────────────
+
+/** The state of a namespace's catalogue. */
+export interface ApiCatalogStatus {
+	namespace: RefreshableNamespace;
+	/**
+	 * `sdk`: no refreshed catalogue (or one with the SDK's spec); `refreshed`:
+	 * the refreshed catalogue is in use; `corrupt`: the cache is unreadable,
+	 * so the SDK catalogue is used.
+	 */
+	state: "sdk" | "refreshed" | "corrupt";
+	/** The refreshed catalogue's manifest, when one is cached and readable. */
+	manifest?: CatalogManifest;
+	/** Why the cache is unreadable (`corrupt`). */
+	reason?: string;
+	/** The SDK the catalogue falls back to. */
+	sdk: { name: string; version: string; specHash: string };
+	/** Operations in the refreshed catalogue that the SDK does not know. */
+	addedOperations?: string[];
+	/** Operations of the SDK that the refreshed catalogue no longer has. */
+	removedOperations?: string[];
+}
+
+function sdkInfo(namespace: RefreshableNamespace) {
+	const sdk = SDKS[namespace];
+	return {
+		name: sdk.name,
+		version: sdkVersion(sdk.name),
+		specHash: sdk.specHash,
+	};
+}
+
+function diff(
+	namespace: RefreshableNamespace,
+	operations: readonly ApiSpecOperation[],
+): { addedOperations: string[]; removedOperations: string[] } {
+	const sdkIds = new Set(SDKS[namespace].operations.map((o) => o.operationId));
+	const ids = new Set(operations.map((o) => o.operationId));
+	return {
+		addedOperations: [...ids].filter((id) => !sdkIds.has(id)).sort(),
+		removedOperations: [...sdkIds].filter((id) => !ids.has(id)).sort(),
+	};
+}
+
+/**
+ * The state of the catalogue of `namespace`, read from the cache (no
+ * network).
+ *
+ * @throws {C8ctlError} `invalid-input` for an unknown namespace.
+ */
+export function getApiCatalogStatus(
+	input: { namespace: string },
+	ctx: C8ctlContext = {},
+): ApiCatalogStatus {
+	const namespace = assertNamespace(input.namespace);
+	const sdk = sdkInfo(namespace);
+	const read = readCatalogCache(namespace, dataDirOf(ctx));
+	if (read.kind === "none") return { namespace, state: "sdk", sdk };
+	if (read.kind === "corrupt") {
+		return { namespace, state: "corrupt", reason: read.reason, sdk };
+	}
+	const { manifest, operations } = read.cache;
+	return {
+		namespace,
+		state: manifest.specHash === sdk.specHash ? "sdk" : "refreshed",
+		manifest,
+		sdk,
+		...diff(namespace, operations),
+	};
+}
+
+// ─── Reset ───────────────────────────────────────────────────────────────────
+
+/**
+ * Drop the refreshed catalogue of `namespace`, so the SDK catalogue is used
+ * again. Returns whether a cache was removed.
+ *
+ * @throws {C8ctlError} `invalid-input` for an unknown namespace.
+ */
+export function resetApiCatalog(
+	input: { namespace: string },
+	ctx: C8ctlContext = {},
+): { namespace: RefreshableNamespace; removed: boolean } {
+	const namespace = assertNamespace(input.namespace);
+	const file = catalogCacheFile(namespace, dataDirOf(ctx));
+	const removed = existsSync(file);
+	rmSync(catalogCacheDir(namespace, dataDirOf(ctx)), {
+		recursive: true,
+		force: true,
+	});
+	return { namespace, removed };
+}
+
+// ─── Refresh ─────────────────────────────────────────────────────────────────
+
+export interface RefreshApiCatalogInput {
+	/** `cluster-api` or `hub`. */
+	namespace: string;
+	/**
+	 * A git ref of the spec repository (branch, tag or SHA), e.g. `main` or
+	 * `stable/8.9`. Cluster API only; the default source of `cluster-api`.
+	 */
+	ref?: string;
+	/** The spec repository. Default: camunda/camunda. */
+	repo?: string;
+	/** A spec file path or http(s) URL (JSON or YAML, one document). */
+	spec?: string;
+	/**
+	 * Fetch the spec the connected cluster serves (`/v3/api-docs`), with its
+	 * credentials. Cluster API only.
+	 */
+	fromCluster?: { target: Target };
+}
+
+export interface RefreshApiCatalogResult extends ApiCatalogStatus {
+	manifest: CatalogManifest;
+	/** True when the fetched spec is the SDK's: the SDK catalogue stays in use. */
+	sameAsSdk: boolean;
+}
+
+/** The bundler, loaded only when a catalogue is refreshed. */
+async function bundler() {
+	return import("camunda-schema-bundler");
+}
+
+function readSpecFile(path: string): Uint8Array {
+	let size: number;
+	try {
+		size = statSync(path).size;
+	} catch (error) {
+		throw invalid(
+			`Cannot read the spec file ${path}: ${error instanceof Error ? error.message : String(error)}`,
+			"spec",
+		);
+	}
+	if (size > MAX_CATALOG_SPEC_BYTES) {
+		throw new C8ctlError(
+			"response-too-large",
+			`The spec is larger than ${MAX_CATALOG_SPEC_BYTES} bytes.`,
+		);
+	}
+	return new Uint8Array(readFileSync(path));
+}
+
+/** Fetch the spec document of `input` into `specDir/rest-api.yaml`. */
+async function fetchInto(
+	namespace: RefreshableNamespace,
+	input: RefreshApiCatalogInput,
+	workDir: string,
+	ctx: C8ctlContext,
+): Promise<{ specDir: string; source: CatalogSpecSource }> {
+	const specDir = join(workDir, "spec");
+	const write = (bytes: Uint8Array) => {
+		mkdirSync(specDir, { recursive: true });
+		// JSON is YAML, so the bundler reads either from rest-api.yaml.
+		writeFileSync(join(specDir, "rest-api.yaml"), bytes);
+	};
+	if (input.spec !== undefined) {
+		if (/^https?:\/\//i.test(input.spec)) {
+			const res = await rawResponse(
+				{
+					method: "GET",
+					url: input.spec,
+					headers: {
+						accept: "application/json, application/yaml, text/yaml, */*;q=0.5",
+					},
+					maxResponseBytes: MAX_CATALOG_SPEC_BYTES,
+					attempts: 3,
+				},
+				ctx,
+			);
+			write(res.bytes);
+		} else {
+			write(readSpecFile(input.spec));
+		}
+		return { specDir, source: { kind: "spec", location: input.spec } };
+	}
+	if (input.fromCluster) {
+		const { client } = connect(input.fromCluster.target, ctx);
+		const restAddress = client.getConfig().restAddress;
+		let url: string;
+		try {
+			url = `${new URL(restAddress).origin}${CLUSTER_SPEC_PATH}`;
+		} catch {
+			throw invalid(
+				`The cluster has no valid REST address (${restAddress}).`,
+				"target",
+			);
+		}
+		const headers = await callCluster(() => client.getAuthHeaders(), ctx);
+		const res = await rawResponse(
+			{
+				method: "GET",
+				url,
+				headers: { ...headers, accept: "application/json" },
+				maxResponseBytes: MAX_CATALOG_SPEC_BYTES,
+				attempts: 3,
+			},
+			ctx,
+		);
+		write(res.bytes);
+		return { specDir, source: { kind: "cluster", url } };
+	}
+	if (namespace === "hub") {
+		throw invalid(
+			"The Hub spec has no public repository: pass --spec <file|url>.",
+			"spec",
+		);
+	}
+	const ref = input.ref ?? "main";
+	const repo = input.repo ?? CAMUNDA_SPEC_REPO;
+	if (!/^[A-Za-z0-9._/-]+$/.test(ref) || ref.startsWith("-")) {
+		throw invalid(`Not a git ref: ${ref}`, "ref");
+	}
+	const { fetchSpec } = await bundler();
+	try {
+		await fetchSpec({ repoUrl: repo, ref, outputDir: specDir });
+	} catch (error) {
+		throw new C8ctlError(
+			"connection-failed",
+			`Cannot fetch the spec of ${repo} at '${ref}' (git must be installed and the ref must exist): ${error instanceof Error ? error.message : String(error)}`,
+			{ cause: error, details: { repo, ref } },
+		);
+	}
+	return { specDir, source: { kind: "ref", repo, ref } };
+}
+
+/**
+ * Bundle the spec in `specDir` into catalogue operations. The bundler
+ * reports progress on the console; that is a host concern (the CLI routes
+ * it away from stdout).
+ */
+async function bundleOperations(
+	specDir: string,
+): Promise<{ specHash: string; operations: ApiSpecOperation[] }> {
+	const { bundle } = await bundler();
+	let metadata: { specHash: string; operations: readonly unknown[] };
+	try {
+		({ metadata } = await bundle({ specDir }));
+	} catch (error) {
+		throw new C8ctlError(
+			"invalid-spec",
+			`The spec cannot be turned into a catalog: ${error instanceof Error ? error.message : String(error)}`,
+			{ cause: error },
+		);
+	}
+	const operations = metadata.operations.filter(isSpecOperation);
+	if (operations.length === 0) {
+		throw new C8ctlError("invalid-spec", "The spec has no operations.");
+	}
+	if (operations.length !== metadata.operations.length) {
+		throw new C8ctlError(
+			"invalid-spec",
+			"The bundler produced operations this c8ctl cannot read.",
+		);
+	}
+	return { specHash: metadata.specHash, operations };
+}
+
+/** Write the cache file atomically (temp file + rename). */
+function commit(
+	namespace: RefreshableNamespace,
+	dataDir: string,
+	manifest: CatalogManifest,
+	operations: readonly ApiSpecOperation[],
+): void {
+	const dir = catalogCacheDir(namespace, dataDir);
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const tmp = join(dir, `.catalog.${randomBytes(6).toString("hex")}.tmp`);
+	try {
+		writeFileSync(tmp, JSON.stringify({ manifest, operations }), {
+			mode: 0o600,
+			flag: "wx",
+		});
+		renameSync(tmp, catalogCacheFile(namespace, dataDir));
+	} finally {
+		rmSync(tmp, { force: true });
+	}
+	// Remove temp files a crashed refresh left behind.
+	for (const entry of readdirSync(dir)) {
+		if (entry.startsWith(".catalog.") && entry.endsWith(".tmp")) {
+			rmSync(join(dir, entry), { force: true });
+		}
+	}
+}
+
+function exactlyOneSource(input: RefreshApiCatalogInput): void {
+	const given = [
+		input.ref !== undefined || input.repo !== undefined,
+		input.spec !== undefined,
+		input.fromCluster !== undefined,
+	].filter(Boolean).length;
+	if (given > 1) {
+		throw invalid(
+			"Choose one spec source: --ref, --spec or --from-cluster.",
+			"source",
+		);
+	}
+	if (input.spec === "") throw invalid("--spec needs a value", "spec");
+	if (input.ref === "") throw invalid("--ref needs a value", "ref");
+}
+
+/**
+ * Refresh the catalogue of `namespace` from a newer spec and cache it
+ * atomically: a failed refresh leaves the previous catalogue in place.
+ *
+ * @throws {C8ctlError} `invalid-input`; `connection-failed` when the spec
+ *   cannot be fetched; the request error codes of `rawRequest` for a spec
+ *   URL or cluster; `invalid-spec` when the spec cannot be bundled;
+ *   `cancelled`.
+ */
+export async function refreshApiCatalog(
+	input: RefreshApiCatalogInput,
+	ctx: C8ctlContext = {},
+): Promise<RefreshApiCatalogResult> {
+	const namespace = assertNamespace(input.namespace);
+	exactlyOneSource(input);
+	if (namespace === "hub" && (input.ref || input.repo || input.fromCluster)) {
+		throw invalid(
+			"The Hub catalog refreshes from a spec only: pass --spec <file|url>.",
+			input.fromCluster ? "fromCluster" : "ref",
+		);
+	}
+	throwIfCancelled(ctx);
+	const dataDir = dataDirOf(ctx);
+	const root = join(dataDir, "catalogs");
+	mkdirSync(root, { recursive: true, mode: 0o700 });
+	const workDir = mkdtempSync(join(root, ".refresh-"));
+	try {
+		emit(ctx, { type: "progress", phase: "fetch", data: { namespace } });
+		const { specDir, source } = await fetchInto(namespace, input, workDir, ctx);
+		throwIfCancelled(ctx);
+		emit(ctx, { type: "progress", phase: "bundle", data: { namespace } });
+		const { specHash, operations } = await bundleOperations(specDir);
+		throwIfCancelled(ctx);
+		const sdk = sdkInfo(namespace);
+		const manifest: CatalogManifest = {
+			schema: CATALOG_CACHE_SCHEMA,
+			namespace,
+			specHash,
+			source,
+			fetchedAt: new Date().toISOString(),
+			sdk,
+			operationCount: operations.length,
+		};
+		commit(namespace, dataDir, manifest, operations);
+		const sameAsSdk = specHash === sdk.specHash;
+		return {
+			namespace,
+			state: sameAsSdk ? "sdk" : "refreshed",
+			manifest,
+			sdk,
+			sameAsSdk,
+			...diff(namespace, operations),
+		};
+	} finally {
+		rmSync(workDir, { recursive: true, force: true });
+	}
+}

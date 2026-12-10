@@ -5,12 +5,16 @@
  */
 
 import { specMetadata } from "@camunda8/hub-api/spec-metadata";
-import { createApiCatalog } from "./api-catalog.ts";
+import { createRefreshableApiCatalog } from "./catalog-cache.ts";
 
-/** The Camunda Hub Public API catalogue. */
-export const hubApiCatalog = createApiCatalog({
+/**
+ * The Camunda Hub Public API catalogue: the SDK's, or one refreshed from a
+ * newer spec (`c8ctl hub refresh`).
+ */
+export const hubApiCatalog = createRefreshableApiCatalog({
 	namespace: "hub",
 	operations: specMetadata.operations,
+	specHash: specMetadata.specHash,
 	// The coverage test fails when the SDK adds a multipart operation that is
 	// missing here. Each file is one part named `readme` or `template`.
 	multipartFileFields: {
