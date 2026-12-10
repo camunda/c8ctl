@@ -23,7 +23,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir, platform } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { C8ctlError } from "./c8ctl-error.ts";
 import { resolveEnvBaseUrl, resolveEnvBasicAuth } from "./env-address.ts";
 import type { OutputMode } from "./logger.ts";
@@ -329,10 +329,45 @@ export function getModelerDataDir(): string {
 	}
 }
 
+/**
+ * Error codes that mean the data directory (or a file in it) cannot be
+ * created or written by this user — a configuration problem, not a bug.
+ */
+const DATA_DIR_WRITE_ERRORS = new Set(["EACCES", "EPERM", "EROFS", "ENOTDIR"]);
+
+/**
+ * Turn a failure to create or write the c8ctl data directory into one
+ * actionable error that names the path and `C8CTL_DATA_DIR` (#1047).
+ * Errors that are not permission/path problems are returned unchanged.
+ */
+export class DataDirWriteError extends Error {
+	constructor(path: string, code: string) {
+		super(
+			`Cannot write to the c8ctl data directory ${path} (${code}). Set C8CTL_DATA_DIR to a directory you can write to.`,
+		);
+		this.name = "DataDirWriteError";
+	}
+}
+
+function dataDirError(err: unknown, path: string): unknown {
+	const code = isRecord(err) && typeof err.code === "string" ? err.code : "";
+	if (!DATA_DIR_WRITE_ERRORS.has(code)) return err;
+	return new DataDirWriteError(path, code);
+}
+
+/**
+ * Create the user data directory if needed. Only call this on a WRITE path:
+ * reads must work (and see "nothing saved yet") when the directory does not
+ * exist, so commands that need no saved state still run (#1047).
+ */
 function ensureUserDataDir(): string {
 	const dir = getUserDataDir();
 	if (!existsSync(dir)) {
-		mkdirSync(dir, { recursive: true });
+		try {
+			mkdirSync(dir, { recursive: true });
+		} catch (err) {
+			throw dataDirError(err, dir);
+		}
 	}
 	return dir;
 }
@@ -351,17 +386,24 @@ export function getPluginsDir(): string {
 export function ensurePluginsDir(): string {
 	const dir = getPluginsDir();
 	if (!existsSync(dir)) {
-		mkdirSync(dir, { recursive: true });
+		try {
+			mkdirSync(dir, { recursive: true });
+		} catch (err) {
+			throw dataDirError(err, getUserDataDir());
+		}
 	}
 	return dir;
 }
 
-function getSessionStatePath(): string {
-	return join(ensureUserDataDir(), "session.json");
+function getSessionStatePath(create = true): string {
+	return join(create ? ensureUserDataDir() : getUserDataDir(), "session.json");
 }
 
-function getProfilesPath(dataDir?: string): string {
-	return join(dataDir ?? ensureUserDataDir(), "profiles.json");
+function getProfilesPath(dataDir?: string, create = true): string {
+	return join(
+		dataDir ?? (create ? ensureUserDataDir() : getUserDataDir()),
+		"profiles.json",
+	);
 }
 
 function getModelerSettingsPath(modelerDir?: string): string {
@@ -761,7 +803,7 @@ function throwCorruptProfiles(
  * mistake corruption for emptiness and clobber the user's profiles.
  */
 export function loadProfiles(dataDir?: string): Profile[] {
-	const profilesPath = getProfilesPath(dataDir);
+	const profilesPath = getProfilesPath(dataDir, false);
 
 	let data: Buffer;
 	let fd: number | undefined;
@@ -938,7 +980,7 @@ export function saveProfiles(profiles: Profile[], dataDir?: string): void {
 		} catch {
 			/* best effort */
 		}
-		throw err;
+		throw dataDirError(err, dirname(profilesPath));
 	}
 }
 
@@ -1325,6 +1367,16 @@ export const DEFAULT_PROFILE_CONFIG: Profile = {
  * rather than reseed. `loadProfiles` already preserved the original bytes.
  */
 export function ensureDefaultProfile(): void {
+	// Seeding is best-effort: when the data directory cannot be created or
+	// written, every command must still start (`--version`, `help`, and
+	// `setup`, whose preflight reports the problem with its fix). A command
+	// that really writes state fails later with an actionable error (#1047).
+	try {
+		ensureUserDataDir();
+	} catch (err) {
+		if (err instanceof DataDirWriteError) return;
+		throw err;
+	}
 	let existing: Profile | undefined;
 	try {
 		existing = getProfile(DEFAULT_PROFILE);
@@ -1335,7 +1387,11 @@ export function ensureDefaultProfile(): void {
 		return;
 	}
 	if (!existing) {
-		addProfile({ ...DEFAULT_PROFILE_CONFIG });
+		try {
+			addProfile({ ...DEFAULT_PROFILE_CONFIG });
+		} catch (err) {
+			if (!(err instanceof DataDirWriteError)) throw err;
+		}
 	}
 }
 
@@ -1350,7 +1406,7 @@ export function loadSessionState(): SessionState {
 	// Always make sure the 'local' profile exists in profiles.json
 	ensureDefaultProfile();
 
-	const path = getSessionStatePath();
+	const path = getSessionStatePath(false);
 
 	if (!existsSync(path)) {
 		return {
@@ -1393,12 +1449,11 @@ export function loadSessionState(): SessionState {
  * `persistedOutputMode`, so it is safe to call mid-handler without
  * clobbering per-invocation overrides like `--json`.
  *
- * Note: calls `getSessionStatePath()` which may create the user
- * data directory as a side effect via `ensureUserDataDir()`.
+ * Does not create the user data directory: a missing file reads as `false`.
  */
 export function readSkipDeployConfirm(): boolean {
 	try {
-		const data = readFileSync(getSessionStatePath(), "utf-8");
+		const data = readFileSync(getSessionStatePath(false), "utf-8");
 		const state: Record<string, unknown> = JSON.parse(data);
 		return state.skipDeployConfirm === true;
 	} catch {
