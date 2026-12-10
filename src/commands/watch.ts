@@ -887,7 +887,18 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		// The project marker was removed: a deploy would now expand to an
 		// enclosing Camunda project while the ledger covers only this
 		// root, so every deploy would read as drift. Require a restart.
-		if (startupHadMarker && !hasProjectMarker(projectRoot, new Map())) {
+		// Strict, guarded check: an unreadable or malformed camunda.json
+		// (e.g. mid-save) is not a removed marker — leave it to the
+		// deploy's guarded error path instead of terminating the watch.
+		let markerPresent: boolean;
+		try {
+			markerPresent = hasProjectMarker(projectRoot, new Map(), {
+				strict: true,
+			});
+		} catch {
+			markerPresent = true;
+		}
+		if (startupHadMarker && !markerPresent) {
 			const message =
 				"The Camunda project marker was removed from the watched project. " +
 				"Restart `c8 watch --project` to watch the new project layout.";

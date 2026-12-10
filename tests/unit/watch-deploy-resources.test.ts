@@ -473,6 +473,21 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		assert.strictEqual(mock.deployments.length, baseline, output);
 	});
 
+	test("a malformed camunda.json in a default-scan project with --force keeps watching and is not read as a removed marker", async () => {
+		const root = createProject(
+			join(tempDir, "malformed-project"),
+			{},
+			{ "a.bpmn": BPMN("a") },
+		);
+		const { w } = await startWatch(root, ["--force"], { settled: false });
+		writeFileSync(join(root, "camunda.json"), "{ not json");
+		writeFileSync(join(root, "a.bpmn"), BPMN("a2"));
+		const code = await w.waitForExit(3000);
+		const output = w.getOutput();
+		assert.strictEqual(code, null, output);
+		assert.doesNotMatch(output, /project marker was removed/);
+	});
+
 	test("an empty-selection edit without --force surfaces the error and stops watching", async () => {
 		const root = makeProject();
 		const { w, baseline } = await startWatch(root);
