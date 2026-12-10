@@ -1092,16 +1092,46 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	 */
 	async function snapshotWatchedFilesAsync(
 		path: string,
+		reuseUnchanged = false,
 	): Promise<Map<string, string>> {
 		const files = watchedSnapshotFiles(path);
 		const signal = snapshotAbort.signal;
 		const prints = await mapBounded(
 			files,
 			SNAPSHOT_CONCURRENCY,
-			(file) => watchedFileFingerprintAsync(file, signal),
+			async (file) => {
+				// Steady polling: a file whose stat (inode, size, mtime,
+				// ctime) is unchanged keeps its last fingerprint, so an idle
+				// watch does not re-read and re-hash every file each second.
+				// The startup window always hashes (the stronger check).
+				const key = statKeyOf(file);
+				const cached = steadyFingerprints.get(file);
+				if (
+					reuseUnchanged &&
+					key !== undefined &&
+					cached !== undefined &&
+					cached.key === key
+				) {
+					return cached.print;
+				}
+				const print = await watchedFileFingerprintAsync(file, signal);
+				if (key === undefined) steadyFingerprints.delete(file);
+				else steadyFingerprints.set(file, { key, print });
+				return print;
+			},
 			signal,
 		);
 		return new Map(files.map((file, index) => [file, prints[index] ?? ""]));
+	}
+
+	const steadyFingerprints = new Map<string, { key: string; print: string }>();
+	function statKeyOf(file: string): string | undefined {
+		try {
+			const s = statSync(file, { bigint: true });
+			return `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+		} catch {
+			return undefined;
+		}
 	}
 
 	const listeners = new Map<
@@ -1420,6 +1450,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				if (discoveryAbort === discoveryAc) discoveryAbort = undefined;
 			});
 	};
+	const reconcileStarted = Date.now();
 	const startupReconcilers = [...startupSnapshots].flatMap(
 		([path, baseline], index) => {
 			const listener = listeners.get(path);
@@ -1427,7 +1458,11 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			return [
 				startStartupReconcile({
 					baseline,
-					scan: () => snapshotWatchedFilesAsync(path),
+					scan: () =>
+						snapshotWatchedFilesAsync(
+							path,
+							Date.now() - reconcileStarted >= STARTUP_RECONCILE_MS,
+						),
 					fingerprintOf: watchedFileFingerprint,
 					beforeScan: index === 0 ? startDiscovery : undefined,
 					onChange: (file) => {

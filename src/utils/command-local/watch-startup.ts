@@ -292,7 +292,9 @@ export function startStartupReconcile(options: StartupReconcileOptions): {
 	tick();
 	// Check the deadline on every interval tick too: a scan that keeps
 	// failing never reaches compare(), and must not poll past durationMs.
-	if (!stopped)
+	// Skip if the initial scan already entered steady mode: a second
+	// interval would overwrite (and leak) the steady timer.
+	if (!stopped && !steady)
 		timer = setInterval(() => {
 			if (Date.now() - started >= options.durationMs) enterSteady();
 			else tick();
