@@ -35,7 +35,7 @@ jobs:
       id-token: write # Vault login in the gate's read-only collect job
     uses: camunda/sdk-infra/.github/workflows/sdk-security-gate.yml@v2.4.0
     with:
-      sdk-infra-ref: v2.2.0
+      sdk-infra-ref: v2.4.0
       override-reason: ${{ vars.SECURITY_GATE_OVERRIDE_REASON }}
       override-expires: ${{ vars.SECURITY_GATE_OVERRIDE_EXPIRES }}
     secrets:
