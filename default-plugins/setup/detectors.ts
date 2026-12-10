@@ -111,7 +111,7 @@ const DEFAULT_HEALTH_TIMEOUT_MS = 3_000;
 /** The `fetch` subset the health check uses. */
 export type HealthFetch = (
 	url: string,
-	init: { signal: AbortSignal },
+	init: { signal: AbortSignal; redirect: "manual" },
 ) => Promise<Response>;
 
 export interface ClusterHealth {
@@ -153,9 +153,19 @@ export async function checkLocalClusterHealth({
 	try {
 		const response = await fetch(LOCAL_CLUSTER_HEALTH_URL, {
 			signal: controller.signal,
+			// A redirect could vouch for a different listener: answer for the
+			// local port itself or not at all.
+			redirect: "manual",
 		});
 		if (!response.ok) {
-			return { healthy: false, detail: `HTTP ${response.status}` };
+			return {
+				healthy: false,
+				detail:
+					response.type === "opaqueredirect" ||
+					(response.status >= 300 && response.status < 400)
+						? "redirected"
+						: `HTTP ${response.status}`,
+			};
 		}
 		let body: unknown;
 		try {
@@ -218,9 +228,19 @@ export async function checkLocalClusterTopology({
 	try {
 		const response = await fetch(LOCAL_CLUSTER_TOPOLOGY_URL, {
 			signal: controller.signal,
+			// A redirect could vouch for a different listener: answer for the
+			// local port itself or not at all.
+			redirect: "manual",
 		});
 		if (!response.ok) {
-			return { verified: false, detail: `HTTP ${response.status}` };
+			return {
+				verified: false,
+				detail:
+					response.type === "opaqueredirect" ||
+					(response.status >= 300 && response.status < 400)
+						? "redirected"
+						: `HTTP ${response.status}`,
+			};
 		}
 		let body: unknown;
 		try {

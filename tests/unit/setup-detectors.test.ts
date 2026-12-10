@@ -361,6 +361,29 @@ describe("checkLocalClusterTopology()", () => {
 		assert.ok(!JSON.stringify(calls[0]?.init).includes("uthorization"));
 	});
 
+	test("a redirect is not followed and not verified", async () => {
+		const inits: { redirect: string }[] = [];
+		const result = await checkLocalClusterTopology({
+			fetch: async (_url, init) => {
+				inits.push(init);
+				return new Response(null, {
+					status: 302,
+					headers: { location: "http://localhost:18080/v2/topology" },
+				});
+			},
+		});
+		assert.deepStrictEqual(result, { verified: false, detail: "redirected" });
+		assert.strictEqual(inits[0]?.redirect, "manual");
+		const health = await checkLocalClusterHealth({
+			fetch: async (_url, init) => {
+				inits.push(init);
+				return new Response(null, { status: 307 });
+			},
+		});
+		assert.deepStrictEqual(health, { healthy: false, detail: "redirected" });
+		assert.strictEqual(inits[1]?.redirect, "manual");
+	});
+
 	test("not verified for a non-topology body", async () => {
 		const result = await checkLocalClusterTopology({
 			fetch: async () => Response.json({ status: "UP" }),
