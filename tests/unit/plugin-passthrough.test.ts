@@ -562,7 +562,7 @@ describe("Passthrough plugin contract (#366)", () => {
 			const result = await c8("completion", "bash");
 			assert.strictEqual(result.status, 0);
 			assert.ok(
-				/pass-through-cmd\)\s*\n\s*COMPREPLY=\(\s*\$\(compgen -f /.test(
+				/'pass-through-cmd'\)\s*\n\s*COMPREPLY=\(\s*\$\(compgen -f /.test(
 					result.stdout,
 				),
 				`bash completion must use file completion for passthrough verbs. stdout did not match.`,
@@ -581,7 +581,9 @@ describe("Passthrough plugin contract (#366)", () => {
 			// The watch verb has alias `w`. Both must appear in a single
 			// alternation pattern that maps to compgen -f.
 			assert.ok(
-				/watch\|w\)\s*\n\s*COMPREPLY=\(\s*\$\(compgen -f /.test(result.stdout),
+				/'watch'\|'w'\)\s*\n\s*COMPREPLY=\(\s*\$\(compgen -f /.test(
+					result.stdout,
+				),
 				`bash completion for fileComplete verb 'watch' must include its alias 'w' in the case pattern. stdout did not match.`,
 			);
 		});
@@ -604,7 +606,7 @@ describe("Passthrough plugin contract (#366)", () => {
 			const result = await c8("completion", "zsh");
 			assert.strictEqual(result.status, 0);
 			assert.ok(
-				/pass-through-cmd\)\s*\n\s*_files\s*\n\s*;;/.test(result.stdout),
+				/'pass-through-cmd'\)\s*\n\s*_files\s*\n\s*;;/.test(result.stdout),
 				`zsh completion must use _files for passthrough verbs. stdout did not match.`,
 			);
 		});
@@ -617,7 +619,7 @@ describe("Passthrough plugin contract (#366)", () => {
 				`zsh completion must declare a global_flags array.`,
 			);
 			assert.ok(
-				/pass-through-cmd\) _arguments \$\{global_flags\[@\]\}/.test(
+				/'pass-through-cmd'\) _arguments \$\{global_flags\[@\]\}/.test(
 					result.stdout,
 				),
 				`zsh completion must route passthrough verbs to _arguments \${global_flags[@]}.`,

@@ -63,13 +63,15 @@ export function sanitizeForLogging(data: unknown): unknown {
 		return data;
 	}
 	if (isRecord(data)) {
-		const result: Record<string, unknown> = {};
-		for (const [key, value] of Object.entries(data)) {
-			result[key] = SENSITIVE_LOG_FIELDS.has(key)
-				? "[REDACTED]"
-				: sanitizeForLogging(value);
-		}
-		return result;
+		// fromEntries defines each key, so a `__proto__` key is kept as data.
+		return Object.fromEntries(
+			Object.entries(data).map(([key, value]) => [
+				key,
+				SENSITIVE_LOG_FIELDS.has(key)
+					? "[REDACTED]"
+					: sanitizeForLogging(value),
+			]),
+		);
 	}
 	return data;
 }

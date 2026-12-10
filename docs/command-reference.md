@@ -1468,6 +1468,61 @@ c8ctl completion install --shell zsh                        # Install completion
 
 ---
 
+### `extension`
+
+Manage runtime extensions: point c8ctl at an OpenAPI spec (URL, file, or a path on the profile's host) to get a command namespace for its API
+
+**Usage:** `c8ctl extension add|list|update|remove`
+
+**Resources:** add, list, update, remove
+
+**Positional arguments:**
+
+- **add:** `<name>` (required)
+- **update:** `<name>` (optional)
+- **remove:** `<name>` (required)
+
+**Resource-specific flags:**
+
+<details>
+<summary><code>add</code></summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--spec` | string | Yes | OpenAPI spec (JSON or YAML): an http(s) URL, a file, or a root-relative path (/…) on the profile's host |
+| `--base-url` | string |  | Where the API is (default: the spec's servers[0].url); a root-relative path for a profile-relative spec |
+| `--operator` | boolean |  | Include operator-audience operations |
+| `--force` | boolean |  | Replace an installed extension of the same name |
+
+</details>
+
+<details>
+<summary><code>list</code></summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--check` | boolean |  | Check each spec for upstream changes |
+
+</details>
+
+<details>
+<summary><code>update</code></summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--all` | boolean |  | Update every installed extension |
+
+</details>
+
+**Examples:**
+
+```bash
+c8ctl extension add billing --spec https://billing.example.com/openapi.json  # Add an extension from an OpenAPI spec URL
+c8ctl billing invoices list                                 # Run a command of an extension
+```
+
+---
+
 ### `cluster-api`
 
 Call any Orchestration Cluster API operation; run 'c8ctl cluster-api --help' for the list

@@ -220,7 +220,7 @@ echo "SUCCESS"
 		const script = completionResult.stdout;
 
 		// Check that get command resources are in the right context
-		const getSection = script.match(/get\)[\s\S]*?;;/);
+		const getSection = script.match(/'get'\)[\s\S]*?;;/);
 		assert.ok(getSection, "Should have get command section");
 		assert.ok(
 			getSection[0].includes("process-instance"),
@@ -241,7 +241,7 @@ echo "SUCCESS"
 		const script = completionResult.stdout;
 
 		// Check completion command resources
-		const completionSection = script.match(/completion\)[\s\S]*?;;/);
+		const completionSection = script.match(/'completion'\)[\s\S]*?;;/);
 		assert.ok(completionSection, "Should have completion command section");
 		assert.ok(completionSection[0].includes("bash"), "Should include bash");
 		assert.ok(completionSection[0].includes("zsh"), "Should include zsh");

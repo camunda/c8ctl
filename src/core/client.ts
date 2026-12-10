@@ -8,8 +8,12 @@ import {
 	type CamundaOptions,
 	createCamundaClient,
 } from "@camunda8/orchestration-cluster-api";
-import { type ClusterConfig, resolveClusterConfig } from "./config.ts";
-import { getLogger } from "./logger.ts";
+import {
+	type ClusterConfig,
+	resolveClusterConfig,
+	setHeaderCaseInsensitive,
+} from "./config.ts";
+import { getLogger, isRecord } from "./logger.ts";
 import { c8ctl } from "./runtime.ts";
 
 type SdkLogTransport = NonNullable<
@@ -449,6 +453,133 @@ export async function withAbort<T>(
 		signal.removeEventListener("abort", onAbort);
 	}
 }
+
+/**
+ * Resolve authentication headers for a given profile. Returns a
+ * Record<string, string> containing the Authorization header (and
+ * Content-Type). Acquires an OAuth token if OAuth credentials are configured.
+ *
+ * Call once per command invocation and reuse across paginated requests to avoid
+ * redundant token fetches.
+ */
+export async function resolveAuthHeaders(
+	profile?: string,
+): Promise<Record<string, string>> {
+	return authHeadersForConfig(resolveClusterConfig(profile));
+}
+
+/**
+ * The request headers that authenticate as `config`: `Content-Type`, the
+ * `Authorization` of its auth strategy (an OAuth client-credentials token
+ * is fetched with `fetchImpl`), then its custom headers. Reads nothing but
+ * `config`, so a caller that resolved a profile without the environment
+ * (an extension) cannot pick up ambient `CAMUNDA_*` credentials.
+ */
+export async function authHeadersForConfig(
+	config: ClusterConfig,
+	fetchImpl: FetchFn = (input, init) => fetch(input, init),
+	signal?: AbortSignal,
+): Promise<Record<string, string>> {
+	const headers: Record<string, string> = {
+		"Content-Type": "application/json",
+	};
+
+	const strategy = effectiveAuthStrategy(config);
+	if (strategy === "OAUTH") {
+		if (!config.clientId || !config.clientSecret) {
+			throw new Error(
+				"Auth strategy OAUTH is selected but CAMUNDA_CLIENT_ID / CAMUNDA_CLIENT_SECRET are missing",
+			);
+		}
+		const tokenUrl = config.oAuthUrl;
+		if (!tokenUrl) {
+			throw new Error(
+				"OAuth credentials are configured but oAuthUrl is missing — cannot acquire token",
+			);
+		}
+		const params: Record<string, string> = {
+			grant_type: "client_credentials",
+			client_id: config.clientId,
+			client_secret: config.clientSecret,
+		};
+		if (config.audience) {
+			params.audience = config.audience;
+		}
+		if (config.scope) {
+			params.scope = config.scope;
+		}
+		// Never follow a redirect: a 307/308 would resend client_secret to
+		// the redirected host.
+		const tokenRes = await fetchImpl(tokenUrl, {
+			method: "POST",
+			redirect: "manual",
+			...(signal && { signal }),
+			headers: { "Content-Type": "application/x-www-form-urlencoded" },
+			body: new URLSearchParams(params),
+		});
+		if (
+			tokenRes.type === "opaqueredirect" ||
+			(tokenRes.status >= 300 && tokenRes.status < 400)
+		) {
+			throw new Error(
+				`OAuth token request was redirected (${tokenRes.status || "redirect"}); c8ctl does not follow redirects for token requests. Use the final token URL (token URL: ${tokenUrl})`,
+			);
+		}
+		if (!tokenRes.ok) {
+			throw new Error(
+				`OAuth token request failed: ${tokenRes.status} ${tokenRes.statusText} (token URL: ${tokenUrl})`,
+			);
+		}
+		const tokenData: unknown = await tokenRes.json();
+		if (isRecord(tokenData) && typeof tokenData.access_token === "string") {
+			headers.Authorization = `Bearer ${tokenData.access_token}`;
+		} else {
+			throw new Error(
+				"OAuth token response did not contain a valid access_token",
+			);
+		}
+	} else if (strategy === "BASIC") {
+		if (!config.username || !config.password) {
+			throw new Error(
+				"Auth strategy BASIC is selected but CAMUNDA_USERNAME / CAMUNDA_PASSWORD are missing",
+			);
+		}
+		const encoded = Buffer.from(
+			`${config.username}:${config.password}`,
+		).toString("base64");
+		headers.Authorization = `Basic ${encoded}`;
+	}
+
+	// Custom headers are applied last so a gateway-fronted profile can
+	// override any header above (e.g. replacing Authorization with its own
+	// gateway API key). Merged case-insensitively — HTTP header names are
+	// case-insensitive, and `buildGatewayFetch`'s SDK-side equivalent uses
+	// `Headers.set`, which already normalizes this way.
+	if (config.headers) {
+		mergeHeadersCaseInsensitive(headers, config.headers);
+	}
+
+	return headers;
+}
+
+/**
+ * Set every entry from `overrides` on `target`, replacing any existing key
+ * that differs only in case rather than adding a second, differently-cased
+ * entry. `target` is a plain `Record<string, string>` (not a `Headers`
+ * instance), since that's the contract `resolveAuthHeaders`/`rawPost*` use
+ * for the one manual REST call that bypasses the SDK client. Delegates to
+ * `setHeaderCaseInsensitive` (shared with `parseHeaderFlags`) for the
+ * per-entry logic.
+ */
+function mergeHeadersCaseInsensitive(
+	target: Record<string, string>,
+	overrides: Record<string, string>,
+): void {
+	for (const [name, value] of Object.entries(overrides)) {
+		setHeaderCaseInsensitive(target, name, value);
+	}
+}
+
 /**
  * Whether requests for `profile` target the REST base URL exactly: either the
  * profile sets `exactBaseUrl`, or the environment sets

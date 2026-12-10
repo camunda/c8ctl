@@ -7,6 +7,7 @@
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { COMMAND_DISPATCH } from "./command-dispatch.ts";
+import { runExtensionCommand } from "./commands/extension.ts";
 import {
 	c8ctl,
 	createClient,
@@ -29,13 +30,17 @@ import {
 	describeMisplacedFlags,
 	detectUnknownFlags,
 	executePluginCommand,
+	extensionFlags,
 	type FlagDef,
+	findInstalledExtension,
+	GLOBAL_FLAGS,
 	getCommandDef,
 	getPluginCommands,
 	getPluginVersionForCommand,
 	globalOptions,
 	isHostIncompatiblePluginCommand,
 	isPassthroughPluginCommand,
+	loadInstalledExtensions,
 	loadInstalledPlugins,
 	type ParsedValues,
 	type PluginCtx,
@@ -203,6 +208,62 @@ function applyGlobalFlags(values: ParsedValues): void {
 }
 
 /**
+ * The context of a command handler. Config access is lazy: createClient()
+ * and resolveTenantId() are deferred until first access, so commands that
+ * never touch ctx.client or ctx.tenantId (e.g. session/profile management)
+ * skip config resolution.
+ */
+function commandContext({
+	values,
+	logger,
+	resource,
+	args,
+	sortOrder = "asc",
+	limit,
+}: {
+	values: ParsedValues;
+	logger: ReturnType<typeof getLogger>;
+	resource: string;
+	args: string[];
+	sortOrder?: SortOrder;
+	limit?: number;
+}): CommandContext {
+	const profile = str(values.profile);
+	let _client: ReturnType<typeof createClient> | undefined;
+	let _tenantId: string | undefined;
+	let _tenantResolved = false;
+	return {
+		get client() {
+			if (!_client) _client = createClient(profile);
+			return _client;
+		},
+		logger,
+		get tenantId() {
+			if (!_tenantResolved) {
+				_tenantId = resolveTenantId(profile);
+				_tenantResolved = true;
+			}
+			return _tenantId;
+		},
+		resource,
+		positionals: args,
+		sortOrder,
+		sortBy: str(values.sortBy),
+		limit,
+		all: bool(values.all),
+		between: str(values.between),
+		dateField: str(values.dateField),
+		version: parseVersionFlag(values),
+		isDryRun: c8ctl.dryRun ?? false,
+		dryRun: createDryRun(c8ctl.dryRun ?? false),
+		verbose: c8ctl.verbose ?? false,
+		quiet: c8ctl.quiet ?? false,
+		profile,
+		yes: bool(values.yes) === true,
+	};
+}
+
+/**
  * Main CLI handler
  */
 async function main() {
@@ -265,8 +326,15 @@ async function main() {
 	const unsupportedNode = describeUnsupportedNode();
 	if (unsupportedNode) getLogger().warn(unsupportedNode);
 
-	// Load installed plugins
+	// Load installed plugins, then the runtime extensions (from their cache;
+	// a built-in or plugin command always wins over an extension name).
 	await loadInstalledPlugins();
+	loadInstalledExtensions({
+		onProgress: (event) => {
+			if (event.type === "warning")
+				getLogger(c8ctl.outputMode).warn(event.message);
+		},
+	});
 
 	// Only global flags may precede the command. A command-specific flag
 	// there would also make stage 1 mistake the flag's value for the verb
@@ -302,6 +370,47 @@ async function main() {
 		return;
 	}
 
+	// `c8ctl <extension> <resource> <verb> …`: an installed runtime extension.
+	// Its flags are `--body` and its query parameters, beside the globals.
+	const extension = findInstalledExtension(rawVerb);
+	if (extension) {
+		const { values: extValues, positionals } = parseFlags({
+			args: stage1.rest,
+			options: analyzePluginFlags(extensionFlags(extension)).options,
+		});
+		// Null-prototype, so a flag named like an inherited property
+		// (`toString`, `constructor`) is read only when given.
+		const values: ParsedValues = Object.assign(
+			Object.create(null),
+			stage1.globals,
+			extValues,
+		);
+		values.version = extValues.version;
+		// A value-less --body or query flag fails here, before any request.
+		validateFlags(values, extensionFlags(extension));
+		applyGlobalFlags(values);
+		const logger = getLogger(c8ctl.outputMode);
+		// Lenient parsing keeps undeclared flags; the request ignores them, so
+		// say so instead of silently sending e.g. an unfiltered search.
+		const declared = extensionFlags(extension);
+		warnUnknownFlags(
+			logger,
+			Object.keys(extValues).filter(
+				(f) => !Object.hasOwn(declared, f) && !Object.hasOwn(GLOBAL_FLAGS, f),
+			),
+			rawVerb,
+			positionals.slice(0, 2).join(" "),
+		);
+		refreshCompletionsIfStale(c8ctl.dryRun ?? false);
+		await runExtensionCommand(
+			extension,
+			commandContext({ values, logger, resource: "", args: positionals }),
+			positionals,
+			values,
+		);
+		return;
+	}
+
 	// Stage 2: parse everything after the verb against
 	// GLOBAL_FLAGS ∪ effectiveFlags(verb, resource). Globals stay accepted
 	// after the verb (lenient variant).
@@ -325,7 +434,11 @@ async function main() {
 			options: analyzePluginFlags(declaringPlugin.flags).options,
 		}).values;
 	}
-	const values: ParsedValues = { ...stage1.globals, ...postVerbValues };
+	const values: ParsedValues = Object.assign(
+		Object.create(null),
+		stage1.globals,
+		postVerbValues,
+	);
 	// `--version` before the verb was handled above; only the post-verb
 	// (string) meaning reaches handlers.
 	values.version = postVerbValues.version;
@@ -696,42 +809,14 @@ async function main() {
 		COMMAND_DISPATCH.get(dispatchKey) ??
 		(useResourceKey ? COMMAND_DISPATCH.get(`${verb}:`) : undefined);
 	if (handler) {
-		const profile = str(values.profile);
-		// Lazy config access: createClient() and resolveTenantId() are deferred
-		// until first access, so commands that never touch ctx.client or
-		// ctx.tenantId (e.g. session/profile management) skip config resolution.
-		let _client: ReturnType<typeof createClient> | undefined;
-		let _tenantId: string | undefined;
-		let _tenantResolved = false;
-		const ctx: CommandContext = {
-			get client() {
-				if (!_client) _client = createClient(profile);
-				return _client;
-			},
+		const ctx = commandContext({
+			values,
 			logger,
-			get tenantId() {
-				if (!_tenantResolved) {
-					_tenantId = resolveTenantId(profile);
-					_tenantResolved = true;
-				}
-				return _tenantId;
-			},
 			resource: useResourceKey ? normalizedResource : resource || "",
-			positionals: args,
+			args,
 			sortOrder,
-			sortBy: str(values.sortBy),
 			limit,
-			all: bool(values.all),
-			between: str(values.between),
-			dateField: str(values.dateField),
-			version: parseVersionFlag(values),
-			isDryRun: c8ctl.dryRun ?? false,
-			dryRun: createDryRun(c8ctl.dryRun ?? false),
-			verbose: c8ctl.verbose ?? false,
-			quiet: c8ctl.quiet ?? false,
-			profile,
-			yes: bool(values.yes) === true,
-		};
+		});
 		await handler.execute(ctx, values, args);
 		return;
 	}

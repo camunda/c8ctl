@@ -199,40 +199,47 @@ export interface CommandDef {
 /**
  * Maps short/plural resource names to their canonical singular form.
  * Used by the dispatch layer to normalize user input before lookup.
+ *
+ * A null-prototype object, so a lookup such as `RESOURCE_ALIASES["constructor"]`
+ * (an extension may name a resource anything) is `undefined`, never an
+ * inherited `Object.prototype` member.
  */
-export const RESOURCE_ALIASES: Record<string, string> = {
-	pi: "process-instance",
-	"process-instances": "process-instance",
-	pd: "process-definition",
-	"process-definitions": "process-definition",
-	ut: "user-task",
-	"user-tasks": "user-task",
-	inc: "incident",
-	incidents: "incident",
-	msg: "message",
-	vars: "variable",
-	variables: "variable",
-	var: "variable",
-	profile: "profile",
-	profiles: "profile",
-	plugin: "plugin",
-	plugins: "plugin",
-	auth: "authorization",
-	authorizations: "authorization",
-	mr: "mapping-rule",
-	"mapping-rules": "mapping-rule",
-	users: "user",
-	roles: "role",
-	groups: "group",
-	tenants: "tenant",
-	ws: "wait-state",
-	"wait-states": "wait-state",
-	ei: "element-instance",
-	"element-instances": "element-instance",
-	"message-subscriptions": "message-subscription",
-	"cluster-variables": "cluster-variable",
-	secrets: "secret",
-};
+export const RESOURCE_ALIASES: Record<string, string> = Object.assign(
+	Object.create(null),
+	{
+		pi: "process-instance",
+		"process-instances": "process-instance",
+		pd: "process-definition",
+		"process-definitions": "process-definition",
+		ut: "user-task",
+		"user-tasks": "user-task",
+		inc: "incident",
+		incidents: "incident",
+		msg: "message",
+		vars: "variable",
+		variables: "variable",
+		var: "variable",
+		profile: "profile",
+		profiles: "profile",
+		plugin: "plugin",
+		plugins: "plugin",
+		auth: "authorization",
+		authorizations: "authorization",
+		mr: "mapping-rule",
+		"mapping-rules": "mapping-rule",
+		users: "user",
+		roles: "role",
+		groups: "group",
+		tenants: "tenant",
+		ws: "wait-state",
+		"wait-states": "wait-state",
+		ei: "element-instance",
+		"element-instances": "element-instance",
+		"message-subscriptions": "message-subscription",
+		"cluster-variables": "cluster-variable",
+		secrets: "secret",
+	},
+);
 
 // ─── Environment Variables ───────────────────────────────────────────────────
 
@@ -1127,6 +1134,42 @@ const HUB_FLAGS: Record<string, FlagDef> = {
 		]),
 	),
 };
+
+/**
+ * Flags of a generated API namespace: `--body` plus every query parameter
+ * and file flag of its catalog (runtime extensions build theirs from this).
+ */
+export function apiCatalogFlags(catalog: ApiCatalog): Record<string, FlagDef> {
+	return {
+		body: {
+			type: "string",
+			description:
+				"Request body as JSON, or @<file> to read it from a file (operations with a body)",
+			rejectEmpty: true,
+		},
+		...Object.fromEntries(
+			[...catalog.fileFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					multiple: true,
+					description: `File to upload, repeatable (multipart operations: ${operations.join(", ")})`,
+					rejectEmpty: true,
+				},
+			]),
+		),
+		...Object.fromEntries(
+			[...catalog.queryFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					description: `Query parameter of ${operations.join(", ")}`,
+					rejectEmpty: true,
+				},
+			]),
+		),
+	};
+}
 
 /** The generated commands of a catalog as Markdown table rows for the docs page. */
 function apiDocsTable(catalog: ApiCatalog): string[] {
@@ -2537,6 +2580,83 @@ export const COMMAND_REGISTRY = {
 				},
 			},
 		},
+	},
+
+	extension: {
+		description: "Add, list, update or remove runtime OpenAPI extensions",
+		helpResource: "add|list|update|remove",
+		helpDescription:
+			"Manage runtime extensions: point c8ctl at an OpenAPI spec (URL, file, or a path on the profile's host) to get a command namespace for its API",
+		mutating: true,
+		requiresResource: true,
+		helpExamples: [
+			{
+				command:
+					"c8ctl extension add billing --spec https://billing.example.com/openapi.json",
+				description: "Add an extension from an OpenAPI spec URL",
+			},
+			{
+				command: "c8ctl billing invoices list",
+				description: "Run a command of an extension",
+			},
+		],
+		resources: ["add", "list", "update", "remove"],
+		flags: {},
+		resourceFlags: {
+			add: {
+				spec: {
+					type: "string" as const,
+					description:
+						"OpenAPI spec (JSON or YAML): an http(s) URL, a file, or a root-relative path (/…) on the profile's host",
+					required: true,
+					rejectEmpty: true,
+				},
+				"base-url": {
+					type: "string" as const,
+					description:
+						"Where the API is (default: the spec's servers[0].url); a root-relative path for a profile-relative spec",
+					rejectEmpty: true,
+				},
+				operator: {
+					type: "boolean" as const,
+					description: "Include operator-audience operations",
+				},
+				force: {
+					type: "boolean" as const,
+					description: "Replace an installed extension of the same name",
+				},
+			},
+			list: {
+				check: {
+					type: "boolean" as const,
+					description: "Check each spec for upstream changes",
+				},
+			},
+			update: {
+				all: {
+					type: "boolean" as const,
+					description: "Update every installed extension",
+				},
+			},
+			remove: {},
+		},
+		resourcePositionals: {
+			add: [
+				{ name: "name", required: true },
+			] as const satisfies readonly PositionalDef[],
+			update: [
+				{ name: "name", required: false },
+			] as const satisfies readonly PositionalDef[],
+			remove: [
+				{ name: "name", required: true },
+			] as const satisfies readonly PositionalDef[],
+		},
+		helpNotes: [
+			"An extension's commands run as 'c8ctl <name> <resource> <verb>'; run",
+			"'c8ctl <name> --help' for the list. Requests carry the auth of --profile",
+			"(given at add time, or per call); a profile-relative spec (/…) follows",
+			"the selected profile's host on each call.",
+		],
 	},
 
 	"cluster-api": {

@@ -666,7 +666,7 @@ describe("cluster-api completion", () => {
 		const zsh = await c8("completion", "zsh");
 		assert.match(
 			zsh.stdout,
-			/cluster-api:process-instance\) compadd -- [^\n]*\bget\b/,
+			/'cluster-api:process-instance'\) compadd -- [^\n]*\bget\b/,
 		);
 		// Positions come from the verb index, so leading flags do not shift them.
 		assert.match(
