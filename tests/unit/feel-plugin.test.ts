@@ -505,7 +505,9 @@ describe("CLI behavioural: feel evaluate --dry-run", () => {
 			`expected cluster dry-run header. Got: ${result.stdout}`,
 		);
 		assert.ok(
-			result.stdout.includes("POST /v2/expression/evaluation"),
+			result.stdout.includes(
+				"POST http://test-cluster/v2/expression/evaluation",
+			),
 			`expected endpoint line. Got: ${result.stdout}`,
 		);
 		assert.ok(
@@ -526,9 +528,50 @@ describe("CLI behavioural: feel evaluate --dry-run", () => {
 		const parsed = JSON.parse(result.stdout);
 		assert.strictEqual(parsed.dryRun, true);
 		assert.strictEqual(parsed.command, "feel evaluate");
-		assert.strictEqual(parsed.endpoint, "POST /v2/expression/evaluation");
+		assert.strictEqual(
+			parsed.endpoint,
+			"POST http://test-cluster/v2/expression/evaluation",
+		);
 		assert.ok(parsed.payload, "payload must be present");
 		assert.strictEqual(parsed.payload.expression, "= 1 + 2");
+	});
+
+	test("cluster dry-run in exact base-URL mode shows the URL sent, without /v2 (#906)", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-feel-test-"));
+		writeFileSync(
+			join(dataDir, "session.json"),
+			JSON.stringify({ outputMode: "json" }),
+		);
+		try {
+			const result = await asyncSpawn(
+				"node",
+				[
+					"--experimental-strip-types",
+					CLI,
+					"feel",
+					"evaluate",
+					"1 + 2",
+					"--dry-run",
+				],
+				{
+					env: {
+						...envWithoutCamundaAuth(),
+						CAMUNDA_BASE_URL: "http://test-cluster/api",
+						CAMUNDA_REST_ADDRESS_EXACT: "true",
+						HOME: "/tmp/c8ctl-test-nonexistent-home",
+						C8CTL_DATA_DIR: dataDir,
+					},
+				},
+			);
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			const parsed = JSON.parse(result.stdout);
+			assert.strictEqual(
+				parsed.endpoint,
+				"POST http://test-cluster/api/expression/evaluation",
+			);
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
 	});
 
 	test("local dry-run prints engine label + expression + variables in text mode", async () => {
