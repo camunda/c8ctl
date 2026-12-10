@@ -15,6 +15,9 @@ import { asyncSpawn, asyncSpawnWithStdin, type SpawnResult } from "./spawn.ts";
 
 const CLI = resolve(import.meta.dirname, "../../src/index.ts");
 
+/** Shared V8 compile cache for CLI subprocesses (see `buildChildEnv`). */
+const COMPILE_CACHE_DIR = join(tmpdir(), "c8ctl-test-compile-cache");
+
 /**
  * Names the failing module if Node's type stripper fails (see the file).
  * A file URL, because `--import` rejects absolute Windows paths (`C:\…`).
@@ -74,6 +77,11 @@ function buildChildEnv(): NodeJS.ProcessEnv {
 	delete env.C8CTL_DEBUG;
 	delete env.NODE_DEBUG;
 	delete env.NODE_OPTIONS;
+	// Every c8() call starts a fresh Node process that compiles the whole CLI
+	// again. A shared on-disk compile cache lets the later ones skip most of
+	// that work (#1008). The cache is keyed by source content, so a changed
+	// file is recompiled; Node ignores the variable where it is unsupported.
+	env.NODE_COMPILE_CACHE ??= COMPILE_CACHE_DIR;
 	return env;
 }
 

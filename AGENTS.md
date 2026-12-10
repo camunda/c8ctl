@@ -311,6 +311,21 @@ Publishing (`.github/workflows/release.yml`) is gated on camunda/sdk-infra's sec
 
 Both `test:unit` and `test:integration` preload `tests/utils/isolate-user-data-dir.ts` via `--import`, which points `C8CTL_DATA_DIR` at a throwaway temp directory (per test subprocess). Several tests create, overwrite and delete `profiles.json`, `session.json` and `plugins.json`; without this preload they would wipe the developer's saved profiles and active-profile selection. Any test code that deletes or overwrites files in `getUserDataDir()` must call `assertIsolatedUserDataDir()` from that module first. `tests/unit/user-data-dir-isolation.test.ts` fails if the preload is dropped. When running a test file directly, pass `--import ./tests/utils/isolate-user-data-dir.ts`.
 
+#### Unit test shards — balanced by recorded duration
+
+`npm run test:unit` runs `scripts/run-unit-tests.ts` (which adds the isolation preload above). Without `C8CTL_TEST_SHARD` it runs every file in `tests/unit/`, or only the unit test files named on its command line. Options are passed to `node --test` (an option that takes a separate value, such as `--import x` or `--test-name-pattern x`, keeps its value), and any other positional argument that is not an existing file in `tests/unit/` is an error, so the runner never falls back to repository-wide discovery that would pick up integration tests. With `C8CTL_TEST_SHARD=<i>/<n>` (set by CI) it runs the files `tests/utils/shard-plan.ts` assigns to that shard, using the per-file seconds in `tests/unit/test-durations.json` (a file not recorded yet counts as the median). Do not go back to `--test-shard`: it splits by file count, and a few long files made the slowest CI shard take ~7× as long as the fastest ([#1008](https://github.com/camunda/c8ctl/issues/1008)).
+
+When files are added or their run time changes a lot, refresh the durations from a full JUnit run:
+
+```bash
+node --experimental-strip-types scripts/run-unit-tests.ts --test-reporter=junit --test-reporter-destination=unit.xml
+node --experimental-strip-types scripts/run-unit-tests.ts --update-durations unit.xml
+```
+
+`tests/unit/shard-plan.test.ts` fails if the recorded durations no longer split the suite into six shards within 2× of each other.
+
+Keep slow tests fast without making them weaker: wait for a real signal (an output line, a pidfile) and stop the process there instead of waiting out a timeout, and shrink retry backoffs through their settings (`CAMUNDA_OAUTH_RETRY_BASE_DELAY_MS`, `C8CTL_C8RUN_DOWNLOAD_RETRY_DELAY_MS`). `c8()` subprocesses share a Node compile cache (`NODE_COMPILE_CACHE`, set in `tests/utils/cli.ts`), and `mapConcurrent` (`tests/utils/concurrency.ts`) runs a per-item subprocess check a few at a time.
+
 #### Test process isolation — `--experimental-test-isolation=none` for integration tests
 
 `tests/unit/*.test.ts` runs with the default per-file process isolation of `node:test`. `tests/integration/*.test.ts` runs with `--experimental-test-isolation=none` (single process for all integration files).

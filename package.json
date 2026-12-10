@@ -46,7 +46,7 @@
     "copy-templates": "node -e \"const fs=require('fs');const src='src/templates';const dest='dist/templates';if(fs.existsSync(src)){fs.cpSync(src,dest,{recursive:true})}\"",
     "prepublishOnly": "npm run build",
     "test": "npm run test:unit && npm run test:integration",
-    "test:unit": "npm run build:dist && node --experimental-strip-types --import ./tests/utils/isolate-user-data-dir.ts --test tests/unit/*.test.ts",
+    "test:unit": "npm run build:dist && node --experimental-strip-types scripts/run-unit-tests.ts",
     "test:integration": "npm run build:vendor && node --experimental-strip-types --experimental-test-isolation=none --import ./tests/utils/isolate-user-data-dir.ts --test tests/integration/*.test.ts",
     "dev": "node src/index.ts",
     "cli": "node src/index.ts",

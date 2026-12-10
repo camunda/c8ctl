@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { c8WithEnv, c8WithOptions, parseJson } from "../utils/cli.ts";
+import { c8SignalledWhen, c8WithEnv, parseJson } from "../utils/cli.ts";
 import { asRecord } from "../utils/guards.ts";
 import { pollUntil } from "../utils/polling.ts";
 
@@ -509,10 +509,16 @@ if (process.argv[2] === 'start') {
 		// doubly-orphaned), so reap them by the PIDs the launcher recorded — even
 		// when an assertion fails. Runs before `afterEach` removes cacheDir.
 		try {
-			// Interrupt c8ctl mid-start. The timeout is a safety bound only — the
-			// readiness poll below (not this deadline) establishes that c8ctl has
-			// reached the hanging launcher before we assert on its side effects.
-			const startPromise = c8WithOptions(
+			// Interrupt c8ctl mid-start (SIGTERM) as soon as the launcher has
+			// written all three .process pidfiles (it runs with cwd=installDir),
+			// so the cluster is live and tracked before the interruption lands.
+			// The timeout is a safety bound only; waiting it out instead of
+			// interrupting on this signal made the test take 30 s (#1008).
+			const pidfilesWritten = () =>
+				["camunda", "connectors", "connectors-sales"].every((name) =>
+					existsSync(join(installDir, `${name}.process`)),
+				);
+			const start = await c8SignalledWhen(
 				{
 					env: {
 						C8RUN_CACHE_DIR: cacheDir,
@@ -521,27 +527,19 @@ if (process.argv[2] === 'start') {
 						TEST_HEALTH: "UP",
 					},
 					timeout: 30_000,
+					signal: "SIGTERM",
+					when: pidfilesWritten,
 				},
 				"cluster",
 				"start",
 				"8.10.1",
 				"--port=9091",
 			);
-			// Fixture-ready signal: the launcher runs with cwd=installDir and has
-			// written all three .process pidfiles, so the cluster is live and
-			// tracked before the interruption lands. Without this, a busy runner
-			// could SIGTERM c8ctl before the pidfiles/port exist.
-			const ready = await pollUntil(
-				async () =>
-					["camunda", "connectors", "connectors-sales"].every((name) =>
-						existsSync(join(installDir, `${name}.process`)),
-					),
-				20_000,
-				50,
+			assert.ok(
+				pidfilesWritten(),
+				"hanging launcher wrote its .process pidfiles",
 			);
-			assert.ok(ready, "hanging launcher wrote its .process pidfiles");
-			const start = await startPromise;
-			assert.equal(start.timedOut, true, start.stderr);
+			assert.notEqual(start.status, 0, start.stderr);
 
 			// The interrupted start left live .process pidfiles behind; the port
 			// must already be recorded so status serves the custom-port URLs.
