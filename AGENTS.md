@@ -473,7 +473,7 @@ function createUser({ name, email, age }: { name: string; email: string; age: nu
 - prefer functional programming over OOP where reasonable
 - prefer concise expressions over verbose control structures
 - when outputting errors, provide clear, concise and actionable hints to the user
-- pay attention to cross-platform compatibility (Linux, macOS, Windows). Native Windows is a supported, CI-verified platform (see the `windows-latest` job in `.github/workflows/test.yml`) — do not special-case WSL-only behavior.
+- pay attention to cross-platform compatibility (Linux, macOS, Windows). Native Windows is a supported, CI-verified platform (the `windows-latest` unit-test jobs in `.github/workflows/test.yml`; the merge queue runs them on Linux, macOS and Windows before a change reaches `main`, which is released on every push; a pull request runs them on Linux only unless it changes platform-sensitive code, listed in `scripts/select-unit-oses.ts`, or is labelled `ci:full-matrix`) — do not special-case WSL-only behavior.
 
 ### BPMN and DMN validation
 
