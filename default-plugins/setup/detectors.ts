@@ -111,7 +111,7 @@ const DEFAULT_HEALTH_TIMEOUT_MS = 3_000;
 /** The `fetch` subset the health check uses. */
 export type HealthFetch = (
 	url: string,
-	init: { signal: AbortSignal },
+	init: { signal: AbortSignal; redirect: "manual" },
 ) => Promise<Response>;
 
 export interface ClusterHealth {
@@ -153,9 +153,19 @@ export async function checkLocalClusterHealth({
 	try {
 		const response = await fetch(LOCAL_CLUSTER_HEALTH_URL, {
 			signal: controller.signal,
+			// A redirect could vouch for a different listener: answer for the
+			// local port itself or not at all.
+			redirect: "manual",
 		});
 		if (!response.ok) {
-			return { healthy: false, detail: `HTTP ${response.status}` };
+			return {
+				healthy: false,
+				detail:
+					response.type === "opaqueredirect" ||
+					(response.status >= 300 && response.status < 400)
+						? "redirected"
+						: `HTTP ${response.status}`,
+			};
 		}
 		let body: unknown;
 		try {
@@ -179,6 +189,84 @@ export async function checkLocalClusterHealth({
 		clearTimeout(timer);
 		// Release a response whose body was not read (e.g. a 503), so an open
 		// connection cannot keep the process alive.
+		controller.abort();
+	}
+}
+
+// ── Local cluster identity ─────────────────────────────────────────
+
+/** The unauthenticated endpoint that identifies a Camunda cluster on 8080. */
+export const LOCAL_CLUSTER_TOPOLOGY_URL = "http://localhost:8080/v2/topology";
+
+export interface ClusterIdentity {
+	/** Whether the listener on 8080 answered as a Camunda cluster. */
+	readonly verified: boolean;
+	/** e.g. "topology with 1 broker", "HTTP 404", "not reachable (ECONNREFUSED)". */
+	readonly detail: string;
+}
+
+/**
+ * Whether the listener on the default REST port is a Camunda cluster: its
+ * topology endpoint answers with a topology (a `brokers` array). A health
+ * endpoint answering UP on 9600 proves nothing about what listens on 8080.
+ * The request carries no credentials, so nothing secret reaches an
+ * unverified listener. One request, no retries.
+ */
+export async function checkLocalClusterTopology({
+	fetch = globalThis.fetch,
+	timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS,
+}: {
+	fetch?: HealthFetch;
+	timeoutMs?: number;
+} = {}): Promise<ClusterIdentity> {
+	const controller = new AbortController();
+	let timedOut = false;
+	const timer = setTimeout(() => {
+		timedOut = true;
+		controller.abort();
+	}, timeoutMs);
+	try {
+		const response = await fetch(LOCAL_CLUSTER_TOPOLOGY_URL, {
+			signal: controller.signal,
+			// A redirect could vouch for a different listener: answer for the
+			// local port itself or not at all.
+			redirect: "manual",
+		});
+		if (!response.ok) {
+			return {
+				verified: false,
+				detail:
+					response.type === "opaqueredirect" ||
+					(response.status >= 300 && response.status < 400)
+						? "redirected"
+						: `HTTP ${response.status}`,
+			};
+		}
+		let body: unknown;
+		try {
+			body = await response.json();
+		} catch (error) {
+			if (timedOut) throw error;
+			return { verified: false, detail: "not a Camunda topology response" };
+		}
+		const brokers =
+			body && typeof body === "object" && "brokers" in body
+				? body.brokers
+				: undefined;
+		if (!Array.isArray(brokers)) {
+			return { verified: false, detail: "not a Camunda topology response" };
+		}
+		return {
+			verified: true,
+			detail: `topology with ${brokers.length} broker${brokers.length === 1 ? "" : "s"}`,
+		};
+	} catch (error) {
+		const reason = timedOut
+			? `timed out after ${timeoutMs / 1000}s`
+			: (causeCode(error) ?? "connection failed");
+		return { verified: false, detail: `not reachable (${reason})` };
+	} finally {
+		clearTimeout(timer);
 		controller.abort();
 	}
 }
