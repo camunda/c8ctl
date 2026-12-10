@@ -615,7 +615,7 @@ describe("Profile management", () => {
 	});
 
 	describe("CLI: c8 use tenant --none", () => {
-		test("clears the active session tenant (#889)", () => {
+		test("clears the active session tenant", () => {
 			const testDataDir = join(tmpdir(), `c8ctl-tenant-none-${Date.now()}`);
 			mkdirSync(testDataDir, { recursive: true });
 			const run = (...args: string[]) =>
