@@ -164,6 +164,34 @@ export function assertNoDotSegmentPathParams(
 	}
 }
 
+/**
+ * Operations that read one page of a search: a POST whose body is a query
+ * (`…Query`, `…QueryRequest`, `…SearchRequest`) or whose path ends in
+ * `/search`. Searches and statistics queries take a `page`; mutations never
+ * do, so `callPagedOperation` refuses those before sending anything.
+ *
+ * The spec metadata does not say whether a response is paged, so a query
+ * whose response has `items` but no `page` is listed in
+ * `unpagedQueryOperations` and refused as well.
+ */
+const unpagedQueryOperations: ReadonlySet<string> = new Set([
+	// ProcessDefinitionElementStatisticsQuery takes only a filter, and its
+	// result has `items` but no `page`.
+	"getProcessDefinitionStatistics",
+]);
+
+const pagedOperations: ReadonlySet<string> = new Set(
+	specMetadata.operations
+		.filter(
+			(op) =>
+				op.method.toLowerCase() === "post" &&
+				!unpagedQueryOperations.has(op.operationId) &&
+				(/\/search$/.test(op.path) ||
+					/Query/.test(op.requestBodySchemaRef ?? "")),
+		)
+		.map((op) => op.operationId.replace(/XML/g, "Xml")),
+);
+
 function isOperationId(name: string): name is OperationId {
 	return Object.hasOwn(operations, name);
 }
@@ -420,6 +448,15 @@ export async function callPagedOperation<Op extends PagedOperation>(
 ): Promise<{ items: OperationItem<Op>[] }> {
 	assertOperation(input.operation);
 	assertNoDotSegmentPathParams(specPaths.get(input.operation), input.input);
+	// Refuse a non-search operation before any request: sending it first
+	// would run a mutation (e.g. `deleteGroup`) and only then fail.
+	if (!pagedOperations.has(input.operation)) {
+		throw new C8ctlError(
+			"invalid-input",
+			`${input.operation} is not a paged search operation`,
+			{ field: "operation" },
+		);
+	}
 	const { client, defaultTenantId } = connect(input.target, ctx);
 	const completed = completeInput(
 		input.operation,
