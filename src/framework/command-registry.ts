@@ -1196,10 +1196,32 @@ export function reloadApiCatalog(namespace: "cluster-api" | "hub"): void {
 	if (namespace === "hub") {
 		hubApiCatalog.reload();
 		replaceFlags(HUB_FLAGS, hubApiFlags());
+		replaceResources(
+			"hub",
+			hubApiCatalog.resources(),
+			hubApiCatalog.operationWords(),
+		);
 	} else {
 		clusterApiCatalog.reload();
 		replaceFlags(CLUSTER_API_FLAGS, clusterApiFlags());
+		replaceResources(
+			"cluster-api",
+			clusterApiResources(),
+			clusterApiOperationWords(),
+		);
 	}
+}
+
+/** Point the registry entry of `namespace` at the reloaded command words. */
+function replaceResources(
+	namespace: "cluster-api" | "hub",
+	resources: string[],
+	words: Record<string, string[]>,
+): void {
+	const entry = COMMAND_REGISTRY[namespace];
+	if (!entry) return;
+	entry.resources = resources;
+	entry.resourceWords = words;
 }
 
 /**

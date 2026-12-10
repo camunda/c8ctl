@@ -213,6 +213,7 @@ export function resetApiCatalog(
 	ctx: C8ctlContext = {},
 ): { namespace: RefreshableNamespace; removed: boolean } {
 	const namespace = assertNamespace(input.namespace);
+	throwIfCancelled(ctx);
 	const file = catalogCacheFile(namespace, dataDirOf(ctx));
 	const removed = existsSync(file);
 	rmSync(catalogCacheDir(namespace, dataDirOf(ctx)), {
@@ -327,6 +328,7 @@ async function fetchInto(
 				headers: { ...headers, accept: "application/json" },
 				maxResponseBytes: MAX_CATALOG_SPEC_BYTES,
 				attempts: 3,
+				credentialed: true,
 			},
 			withClientFetch(client, ctx),
 		);

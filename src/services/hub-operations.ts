@@ -21,6 +21,7 @@ import {
 	C8ctlError,
 	callHub,
 	createHubApiClient,
+	hubClientFetchOf,
 	isRecord,
 	redactHubError,
 	throwIfCancelled,
@@ -203,7 +204,17 @@ export async function callHubOperationByName(
 		);
 		const headers = await callHub(() => client.getAuthHeaders(), ctx);
 		try {
-			return await callHub(() => rawRequest({ ...request, headers }, ctx), ctx);
+			// The client's own fetch (a tokenProvider's bearer token, the
+			// host's fetch); it may add credentials, so never follow redirects.
+			const fetch = hubClientFetchOf(client);
+			return await callHub(
+				() =>
+					rawRequest(
+						{ ...request, headers, credentialed: true },
+						fetch ? { ...ctx, fetch } : ctx,
+					),
+				ctx,
+			);
 		} catch (error) {
 			// rawRequest's 401/403 errors keep the response, which can echo
 			// the bearer token: replace them with the Hub errors.

@@ -49,6 +49,13 @@ export interface RawRequestInput {
 	 * used. Default: no authentication.
 	 */
 	auth?: ClusterConfig;
+	/**
+	 * The request carries credentials that `headers` and `auth` do not show
+	 * (e.g. a client fetch that injects an API key or bearer token), so it
+	 * must not follow a redirect either. Default: only when `auth` or
+	 * `headers` are given.
+	 */
+	credentialed?: boolean;
 	/** The largest response body accepted, in bytes. Default: no limit. */
 	maxResponseBytes?: number;
 	/**
@@ -250,7 +257,9 @@ async function sendOnce(
 	// request that carries any (profile auth or caller-supplied headers such
 	// as X-API-Key) is not redirected automatically.
 	const credentialed =
-		input.auth !== undefined || Object.keys(input.headers ?? {}).length > 0;
+		input.credentialed === true ||
+		input.auth !== undefined ||
+		Object.keys(input.headers ?? {}).length > 0;
 	const res = await fetchImpl(url, {
 		method: input.method.toUpperCase(),
 		headers,

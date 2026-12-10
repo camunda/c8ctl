@@ -7,7 +7,10 @@
  * (e.g. as a `ctx.onProgress` notice).
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
 type ConsoleMethod = "log" | "info" | "warn" | "debug" | "error";
+type Sink = (line: string, level: ConsoleMethod) => void;
 
 const METHODS: readonly ConsoleMethod[] = [
 	"log",
@@ -17,25 +20,48 @@ const METHODS: readonly ConsoleMethod[] = [
 	"error",
 ];
 
-/**
- * Call `fn` with `console.log`/`info`/`warn`/`debug`/`error` replaced by
- * `sink`; the originals are restored when `fn` settles. Nested captures
- * restore in order.
- */
-export async function withConsoleCaptured<T>(
-	sink: (line: string, level: ConsoleMethod) => void,
-	fn: () => Promise<T>,
-): Promise<T> {
+/** The sink of the capture the current async context runs in. */
+const activeSink = new AsyncLocalStorage<Sink>();
+/** Captures in progress, and the console methods to restore after the last. */
+let active = 0;
+let originals: Array<readonly [ConsoleMethod, (...args: unknown[]) => void]> =
+	[];
+
+function install(): void {
 	const target: Record<ConsoleMethod, (...args: unknown[]) => void> = console;
-	const saved = METHODS.map((m) => [m, target[m]] as const);
-	for (const m of METHODS) {
+	originals = METHODS.map((m) => [m, target[m]] as const);
+	for (const [m, original] of originals) {
 		target[m] = (...args: unknown[]) => {
-			sink(args.map(String).join(" "), m);
+			const sink = activeSink.getStore();
+			if (sink) sink(args.map(String).join(" "), m);
+			else Reflect.apply(original, console, args);
 		};
 	}
+}
+
+function uninstall(): void {
+	const target: Record<ConsoleMethod, (...args: unknown[]) => void> = console;
+	for (const [m, original] of originals) target[m] = original;
+	originals = [];
+}
+
+/**
+ * Call `fn` with `console.log`/`info`/`warn`/`debug`/`error` output of its
+ * async context sent to `sink`. Output of other code (including other,
+ * overlapping captures) is routed by async context, so concurrent captures
+ * never see each other's lines and the console is restored once the last
+ * capture settles.
+ */
+export async function withConsoleCaptured<T>(
+	sink: Sink,
+	fn: () => Promise<T>,
+): Promise<T> {
+	if (active === 0) install();
+	active++;
 	try {
-		return await fn();
+		return await activeSink.run(sink, fn);
 	} finally {
-		for (const [m, original] of saved) target[m] = original;
+		active--;
+		if (active === 0) uninstall();
 	}
 }

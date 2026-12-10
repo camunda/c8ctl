@@ -69,19 +69,31 @@ export function createHubApiClient({
 	logLevel,
 }: HubClientOptions): HubClient {
 	const fetchImpl = baseFetch ?? ((input, init) => fetch(input, init));
-	return createHubClient({
+	const effectiveFetch = tokenProvider
+		? withBearerToken(tokenProvider, fetchImpl)
+		: baseFetch;
+	const client = createHubClient({
 		env: logLevel ? { ...env, CAMUNDA_SDK_LOG_LEVEL: logLevel } : { ...env },
 		// SDK diagnostics go to stderr so they never corrupt `--json` stdout.
 		log: { transport: sdkStderrLogTransport },
-		...(tokenProvider
-			? {
-					config: { CAMUNDA_AUTH_STRATEGY: "NONE" },
-					fetch: withBearerToken(tokenProvider, fetchImpl),
-				}
-			: baseFetch
-				? { fetch: baseFetch }
-				: {}),
+		...(tokenProvider && { config: { CAMUNDA_AUTH_STRATEGY: "NONE" } }),
+		...(effectiveFetch && { fetch: effectiveFetch }),
 	});
+	if (effectiveFetch) hubFetches.set(client, effectiveFetch);
+	return client;
+}
+
+/** The fetch each Hub client created here sends its requests with. */
+const hubFetches = new WeakMap<HubClient, typeof fetch>();
+
+/**
+ * The fetch `client` sends its requests with, when c8ctl gave it one (the
+ * bearer-token wrapper of a `tokenProvider`, or the host's fetch). A request
+ * made outside the SDK for the same client (`rawRequest`) must use it, or it
+ * goes out without the client's credentials.
+ */
+export function hubClientFetchOf(client: HubClient): typeof fetch | undefined {
+	return hubFetches.get(client);
 }
 
 const CREDENTIALS_HINT =

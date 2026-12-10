@@ -336,7 +336,12 @@ export async function callOperationByName(
 		);
 		const headers = await callCluster(() => client.getAuthHeaders(), ctx);
 		// The client's fetch: a gateway profile's headers and exact base URL.
-		return rawRequest({ ...request, headers }, withClientFetch(client, ctx));
+		// That fetch may inject credentials (X-Api-Key) the headers here do
+		// not show, so the request never follows a redirect.
+		return rawRequest(
+			{ ...request, headers, credentialed: true },
+			withClientFetch(client, ctx),
+		);
 	}
 	const { client, defaultTenantId } = connect(input.target, ctx);
 	const body = withTenantDefault(

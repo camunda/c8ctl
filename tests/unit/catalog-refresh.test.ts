@@ -521,6 +521,19 @@ describe("API catalog refresh", () => {
 			);
 		});
 
+		test("resetApiCatalog honours an aborted signal and keeps the cache", async () => {
+			const controller = new AbortController();
+			controller.abort();
+			assert.throws(
+				() =>
+					resetApiCatalog(
+						{ namespace: "cluster-api" },
+						{ dataDir, signal: controller.signal },
+					),
+				(e: unknown) => e instanceof C8ctlError && e.code === "cancelled",
+			);
+		});
+
 		test("refreshApiCatalog prints nothing; the bundler's lines are notices", async () => {
 			const notices: string[] = [];
 			const printed: string[] = [];
