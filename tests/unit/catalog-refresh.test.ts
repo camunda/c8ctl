@@ -54,6 +54,7 @@ describe("API catalog refresh", () => {
 	let port: number;
 	let dir: string;
 	let dataDir: string;
+	let clusterServesGroup = true;
 	const requests: {
 		method?: string;
 		url?: string;
@@ -102,7 +103,55 @@ describe("API catalog refresh", () => {
 					return;
 				}
 				res.setHeader("content-type", "application/json");
+				if (req.url === "/v3/api-docs/swagger-config") {
+					res.end(
+						JSON.stringify({
+							urls: clusterServesGroup
+								? [
+										{
+											url: "/v3/api-docs/Orchestration%20Cluster%20API",
+											name: "Orchestration Cluster API",
+										},
+									]
+								: [],
+						}),
+					);
+					return;
+				}
 				if (req.url === "/v3/api-docs") {
+					// springdoc's default document: every controller, Java
+					// method names, paths outside /v2.
+					res.end(
+						JSON.stringify({
+							openapi: "3.0.3",
+							info: { title: "OpenAPI definition", version: "v0" },
+							paths: {
+								"/v2/probes/search": {
+									post: {
+										operationId: "search_4",
+										responses: { "200": { description: "ok" } },
+									},
+								},
+								"/actuator/health": {
+									get: {
+										operationId: "health",
+										responses: { "200": { description: "ok" } },
+									},
+								},
+							},
+						}),
+					);
+					return;
+				}
+				if (
+					req.url === "/v3/api-docs/Orchestration%20Cluster%20API" &&
+					!clusterServesGroup
+				) {
+					res.statusCode = 404;
+					res.end(JSON.stringify({ title: "Not Found", status: 404 }));
+					return;
+				}
+				if (req.url === "/v3/api-docs/Orchestration%20Cluster%20API") {
 					res.end(
 						JSON.stringify({
 							openapi: "3.0.3",
@@ -444,7 +493,7 @@ describe("API catalog refresh", () => {
 			},
 		});
 
-		test("refreshApiCatalog --from-cluster reads /v3/api-docs", async () => {
+		test("refreshApiCatalog --from-cluster reads the Orchestration Cluster API group", async () => {
 			const result = await refreshApiCatalog(
 				{ namespace: "cluster-api", fromCluster: { target: target() } },
 				{ dataDir },
@@ -463,7 +512,7 @@ describe("API catalog refresh", () => {
 			);
 			assert.deepStrictEqual(result.manifest.source, {
 				kind: "cluster",
-				url: `http://127.0.0.1:${port}/v3/api-docs`,
+				url: `http://127.0.0.1:${port}/v3/api-docs/Orchestration%20Cluster%20API`,
 			});
 			assert.strictEqual(
 				getApiCatalogStatus({ namespace: "cluster-api" }, { dataDir }).state,
@@ -649,8 +698,40 @@ describe("API catalog refresh", () => {
 				},
 				{ dataDir },
 			);
-			const spec = requests.find((r) => r.url === "/v3/api-docs");
+			const spec = requests.find(
+				(r) => r.url === "/v3/api-docs/Orchestration%20Cluster%20API",
+			);
 			assert.strictEqual(spec?.apiKey, "gateway-key");
+		});
+
+		test("--from-cluster without the API group fails and keeps the catalog", async () => {
+			await refreshApiCatalog(
+				{ namespace: "cluster-api", fromCluster: { target: target() } },
+				{ dataDir },
+			);
+			const before = getApiCatalogStatus(
+				{ namespace: "cluster-api" },
+				{ dataDir },
+			);
+			clusterServesGroup = false;
+			try {
+				await assert.rejects(
+					refreshApiCatalog(
+						{ namespace: "cluster-api", fromCluster: { target: target() } },
+						{ dataDir },
+					),
+					(error: unknown) =>
+						error instanceof C8ctlError &&
+						error.code === "invalid-spec" &&
+						/Orchestration Cluster API/.test(error.message),
+				);
+			} finally {
+				clusterServesGroup = true;
+			}
+			assert.deepStrictEqual(
+				getApiCatalogStatus({ namespace: "cluster-api" }, { dataDir }).manifest,
+				before.manifest,
+			);
 		});
 
 		test("refresh rejects several sources and unknown namespaces", async () => {

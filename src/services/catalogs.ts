@@ -60,8 +60,18 @@ export const CAMUNDA_SPEC_REPO = "https://github.com/camunda/camunda.git";
 /** The largest spec accepted from a file, URL or cluster, in bytes. */
 export const MAX_CATALOG_SPEC_BYTES = 20 * 1024 * 1024;
 
-/** The path a cluster serves its OpenAPI document at (springdoc). */
-export const CLUSTER_SPEC_PATH = "/v3/api-docs";
+/**
+ * The springdoc group of the Orchestration Cluster API spec. A cluster's
+ * default document (`/v3/api-docs`) has every controller with Java method
+ * names as operation ids; the curated spec is only this group.
+ */
+export const CLUSTER_SPEC_GROUP = "Orchestration Cluster API";
+
+/** springdoc's list of a cluster's API document groups. */
+export const CLUSTER_SPEC_CONFIG_PATH = "/v3/api-docs/swagger-config";
+
+/** The path a cluster serves the Orchestration Cluster API spec at. */
+export const CLUSTER_SPEC_PATH = `/v3/api-docs/${encodeURIComponent(CLUSTER_SPEC_GROUP)}`;
 
 /** The API prefix of the paths in the cluster's OpenAPI document. */
 const CLUSTER_API_PREFIX = "/v2";
@@ -239,7 +249,7 @@ export interface RefreshApiCatalogInput {
 	/** A spec file path or http(s) URL (JSON or YAML, one document). */
 	spec?: string;
 	/**
-	 * Fetch the spec the connected cluster serves (`/v3/api-docs`), with its
+	 * Fetch the Orchestration Cluster API spec the connected cluster serves (springdoc group `Orchestration Cluster API`), with its
 	 * credentials. Cluster API only.
 	 */
 	fromCluster?: { target: Target };
@@ -273,6 +283,92 @@ function readSpecFile(path: string): Uint8Array {
 		);
 	}
 	return new Uint8Array(readFileSync(path));
+}
+
+/**
+ * The URL of the cluster's Orchestration Cluster API spec: the group's URL
+ * in springdoc's swagger-config, else the group's default path.
+ */
+async function clusterSpecUrl(
+	defaultUrl: string,
+	headers: Record<string, string>,
+	ctx: C8ctlContext,
+): Promise<string> {
+	const origin = new URL(defaultUrl).origin;
+	let config: unknown;
+	try {
+		const res = await rawResponse(
+			{
+				method: "GET",
+				url: `${origin}${CLUSTER_SPEC_CONFIG_PATH}`,
+				headers: { ...headers, accept: "application/json" },
+				maxResponseBytes: MAX_CATALOG_SPEC_BYTES,
+				attempts: 3,
+				credentialed: true,
+			},
+			ctx,
+		);
+		config = JSON.parse(new TextDecoder().decode(res.bytes));
+	} catch (error) {
+		if (error instanceof C8ctlError && error.code === "cancelled") throw error;
+		// No swagger-config: try the group's default path.
+		return defaultUrl;
+	}
+	const urls =
+		isRecord(config) && Array.isArray(config.urls) ? config.urls : [];
+	for (const entry of urls) {
+		if (
+			isRecord(entry) &&
+			entry.name === CLUSTER_SPEC_GROUP &&
+			typeof entry.url === "string"
+		) {
+			try {
+				const url = new URL(entry.url, origin);
+				// Only the cluster's own origin gets its credentials.
+				if (url.origin === origin) return url.href;
+			} catch {
+				// fall through
+			}
+		}
+	}
+	return defaultUrl;
+}
+
+/**
+ * Refuse a cluster document that is not the Orchestration Cluster API
+ * spec (e.g. springdoc's default document of every controller), so a
+ * refresh never replaces the catalogue with Java method names.
+ */
+function assertClusterSpec(bytes: Uint8Array, url: string): void {
+	let doc: unknown;
+	try {
+		doc = JSON.parse(new TextDecoder().decode(bytes));
+	} catch {
+		doc = undefined;
+	}
+	const title =
+		isRecord(doc) && isRecord(doc.info) && typeof doc.info.title === "string"
+			? doc.info.title
+			: undefined;
+	if (title !== CLUSTER_SPEC_GROUP) {
+		throw new C8ctlError(
+			"invalid-spec",
+			`The document at ${url} is not the '${CLUSTER_SPEC_GROUP}' spec (title: ${title === undefined ? "none" : `'${title}'`}). Use --ref <branch> instead; the current catalog is kept.`,
+			{ details: { url, title } },
+		);
+	}
+	const paths =
+		isRecord(doc) && isRecord(doc.paths) ? Object.keys(doc.paths) : [];
+	const outside = paths.filter(
+		(p) => p !== CLUSTER_API_PREFIX && !p.startsWith(`${CLUSTER_API_PREFIX}/`),
+	);
+	if (outside.length > 0) {
+		throw new C8ctlError(
+			"invalid-spec",
+			`The document at ${url} has ${outside.length} path(s) outside ${CLUSTER_API_PREFIX} (e.g. ${outside[0]}); it is not the '${CLUSTER_SPEC_GROUP}' spec. The current catalog is kept.`,
+			{ details: { url } },
+		);
+	}
 }
 
 /** Fetch the spec document of `input` into `specDir/rest-api.yaml`. */
@@ -326,18 +422,33 @@ async function fetchInto(
 			);
 		}
 		const headers = await callCluster(() => client.getAuthHeaders(), ctx);
+		const clientCtx = withClientFetch(client, ctx);
+		url = await clusterSpecUrl(url, headers, clientCtx);
 		// Sent with the client's fetch: a gateway profile's custom headers.
-		const res = await rawResponse(
-			{
-				method: "GET",
-				url,
-				headers: { ...headers, accept: "application/json" },
-				maxResponseBytes: MAX_CATALOG_SPEC_BYTES,
-				attempts: 3,
-				credentialed: true,
-			},
-			withClientFetch(client, ctx),
-		);
+		let res: Awaited<ReturnType<typeof rawResponse>>;
+		try {
+			res = await rawResponse(
+				{
+					method: "GET",
+					url,
+					headers: { ...headers, accept: "application/json" },
+					maxResponseBytes: MAX_CATALOG_SPEC_BYTES,
+					attempts: 3,
+					credentialed: true,
+				},
+				clientCtx,
+			);
+		} catch (error) {
+			if (error instanceof C8ctlError && error.code === "not-found") {
+				throw new C8ctlError(
+					"invalid-spec",
+					`The cluster does not serve the '${CLUSTER_SPEC_GROUP}' spec (${url}). Use --ref <branch> instead; the current catalog is kept.`,
+					{ cause: error, details: { url } },
+				);
+			}
+			throw error;
+		}
+		assertClusterSpec(res.bytes, url);
 		write(res.bytes);
 		// The cluster's document has paths under its API prefix (/v2/…),
 		// whatever gateway mount the profile uses; the catalogue holds paths
@@ -381,13 +492,17 @@ async function fetchInto(
 async function bundleOperations(
 	specDir: string,
 	ctx: C8ctlContext,
+	fromCluster: boolean,
 ): Promise<{ specHash: string; operations: ApiSpecOperation[] }> {
 	const { bundle } = await bundler();
 	let metadata: { specHash: string; operations: readonly unknown[] };
 	try {
 		({ metadata } = await withConsoleCaptured(
 			(message) => emit(ctx, { type: "notice", message }),
-			() => bundle({ specDir }),
+			// A cluster's spec is springdoc's rendering, whose inline schemas
+			// can match several components. The catalogue uses operation
+			// metadata only, not generated types, so they are accepted.
+			() => bundle({ specDir, allowAmbiguousInlines: fromCluster }),
 		));
 	} catch (error) {
 		throw new C8ctlError(
@@ -483,7 +598,11 @@ export async function refreshApiCatalog(
 		);
 		throwIfCancelled(ctx);
 		emit(ctx, { type: "progress", phase: "bundle", data: { namespace } });
-		const bundled = await bundleOperations(specDir, ctx);
+		const bundled = await bundleOperations(
+			specDir,
+			ctx,
+			source.kind === "cluster",
+		);
 		const { specHash } = bundled;
 		const operations =
 			basePath === undefined
