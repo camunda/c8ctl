@@ -150,6 +150,28 @@ describe("limbo plugins are adopted (#1049)", () => {
 		);
 	});
 
+	test("an npm alias named git is not mistaken for an SSH Git source", () => {
+		const alias = "git";
+		const dir = join(dataDir, "plugins", "node_modules", alias);
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			join(dir, "c8ctl-plugin.js"),
+			"export const commands = {};\n",
+		);
+		writeFileSync(
+			join(dir, "package.json"),
+			JSON.stringify({
+				name: "real-plugin-pkg",
+				version: "1.0.0",
+				type: "module",
+				keywords: ["c8ctl"],
+			}),
+		);
+		const r = run(dataDir, "downgrade", "plugin", alias, "0.9.0");
+		assert.match(r.output, /git@npm:real-plugin-pkg@0\.9\.0/);
+		assert.doesNotMatch(r.output, /git@npm:real-plugin-pkg#/);
+	});
+
 	afterEach(() => {
 		rmSync(dataDir, { recursive: true, force: true });
 	});

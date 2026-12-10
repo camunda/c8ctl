@@ -659,13 +659,18 @@ function resolveInstallTarget(
 		return source;
 	}
 
-	if (isUrlSource(source)) return `${source.split("#")[0]}#${version}`;
 	// npm alias source (`alias@npm:real[@range]`): keep the alias and pin the
 	// real package, so the install never fetches an unrelated `alias` package.
+	// Checked before the URL test: an alias named `git` gives `git@npm:...`,
+	// which would otherwise look like an SSH Git source.
 	const alias = parseNpmAliasSource(source);
 	if (alias) return `${alias.alias}@npm:${alias.real}@${version}`;
+	if (isUrlSource(source)) return `${source.split("#")[0]}#${version}`;
 	return `${packageName}@${version}`;
 }
+
+const NPM_PACKAGE_NAME =
+	/^(@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/i;
 
 /**
  * Parse an npm alias spec `alias@npm:real[@range]` (either side may be scoped).
@@ -676,6 +681,7 @@ function parseNpmAliasSource(
 	const idx = source.indexOf("@npm:", 1);
 	if (idx <= 0) return null;
 	const alias = source.slice(0, idx);
+	if (!NPM_PACKAGE_NAME.test(alias)) return null;
 	const rest = source.slice(idx + "@npm:".length);
 	const real = stripVersionSuffix(rest);
 	return real ? { alias, real } : null;
