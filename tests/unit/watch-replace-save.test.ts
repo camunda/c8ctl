@@ -1,5 +1,5 @@
 /**
- * Class-scoped guard (https://github.com/camunda/c8ctl/issues/1048): every
+ * Class-scoped guard: every
  * save of a watched resource is detected, however the editor writes it.
  * vim and JetBrains save by replacing the file (temp file + rename). On
  * Linux with Node 22 the native watch then stops reporting that file, so
