@@ -1,5 +1,5 @@
 /**
- * CLI behaviour for `c8ctl llm setup`: safe dry-run/help/completion output,
+ * CLI behaviour for `c8ctl llm configure`: safe dry-run/help/completion output,
  * the PKCE handoff, and cancellation/error paths that must not write secrets.
  */
 
@@ -243,7 +243,7 @@ async function runLlmSetup({
 					SECRET_STORE_STUB,
 					CLI,
 					"llm",
-					"setup",
+					"configure",
 					...args,
 					"--json",
 				],
@@ -377,19 +377,19 @@ describe("login URL output observer", () => {
 	});
 });
 
-describe("c8ctl llm setup", () => {
+describe("c8ctl llm configure", () => {
 	test("dry-run previews the service and secret names without connecting", async () => {
 		const result = await c8WithEnv(
 			{ C8CTL_LLM_KEY_SERVICE_URL: "http://127.0.0.1:1" },
 			"llm",
-			"setup",
+			"configure",
 			"--dry-run",
 		);
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
 		const output: unknown = JSON.parse(result.stdout);
 		assert.ok(isRecord(output));
 		assert.strictEqual(output.dryRun, true);
-		assert.strictEqual(output.command, "llm setup");
+		assert.strictEqual(output.command, "llm configure");
 		assert.strictEqual(output.serviceUrl, "http://127.0.0.1:1");
 		assert.deepStrictEqual(output.secrets, Object.keys(SECRET_VALUES));
 	});
@@ -404,7 +404,7 @@ describe("c8ctl llm setup", () => {
 
 		assert.strictEqual(result.status, 1, output);
 		assert.match(output, /Could not reach the LLM key service/);
-		assert.match(output, /Start it before running c8ctl llm setup/);
+		assert.match(output, /Start it before running c8ctl llm configure/);
 		assert.strictEqual(result.loginUrl, undefined);
 		assert.doesNotMatch(output, /Waiting for sign-in/);
 	});
@@ -455,10 +455,10 @@ describe("c8ctl llm setup", () => {
 		}
 	});
 
-	test("help and shell completion describe the setup subcommand", async () => {
+	test("help and shell completion describe the configure subcommand", async () => {
 		const help = await c8WithEnv({ C8CTL_OUTPUT_MODE: "text" }, "help", "llm");
 		assert.strictEqual(help.status, 0, `stderr: ${help.stderr}`);
-		assert.match(help.stdout, /setup/);
+		assert.match(help.stdout, /configure/);
 		assert.match(help.stdout, /--service-url/);
 		assert.match(help.stdout, /--timeout/);
 		assert.match(help.stdout, /service must be running/i);
@@ -467,7 +467,7 @@ describe("c8ctl llm setup", () => {
 		const completion = await c8("completion", "bash");
 		assert.strictEqual(completion.status, 0, `stderr: ${completion.stderr}`);
 		assert.match(completion.stdout, /llm/);
-		assert.match(completion.stdout, /setup/);
+		assert.match(completion.stdout, /configure/);
 		assert.match(completion.stdout, /service-url/);
 	});
 
@@ -866,7 +866,7 @@ describe("c8ctl llm setup", () => {
 			assert.match(result.callbackResponse.body, /Key handoff failed</);
 			assert.match(
 				result.callbackResponse.body,
-				/Run <code>c8ctl llm setup<\/code> again in your terminal\./,
+				/Run <code>c8ctl llm configure<\/code> again in your terminal\./,
 			);
 			assert.strictEqual(service.exchanges.length, 1);
 			assert.strictEqual(readFileSync(captureFile, "utf-8"), previousState);

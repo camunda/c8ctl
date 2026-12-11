@@ -88,23 +88,23 @@ The service must be running before sign-in. The command checks reachability befo
 The command waits up to 300 seconds for sign-in by default; use --timeout to change the wait time.`,
 			subcommands: [
 				{
-					name: "setup",
+					name: "configure",
 					description:
 						"Sign in and set the three Camunda-provided LLM connector secrets",
 				},
 			],
 			examples: [
 				{
-					command: "c8ctl llm setup",
+					command: "c8ctl llm configure",
 					description:
 						"Sign in to the local service and configure connector secrets",
 				},
 				{
-					command: "c8ctl llm setup --service-url https://llm.example.com",
+					command: "c8ctl llm configure --service-url https://llm.example.com",
 					description: "Use a different LLM key service",
 				},
 				{
-					command: "c8ctl llm setup --dry-run",
+					command: "c8ctl llm configure --dry-run",
 					description: "Preview the service and secret names without changes",
 				},
 			],
@@ -137,14 +137,14 @@ async function llmHandler(
 	if (!ctx) throw new Error("llm requires the plugin host context");
 
 	try {
-		if (args.length !== 1 || args[0] !== "setup") {
+		if (args.length !== 1 || args[0] !== "configure") {
 			throw new Error(
-				"Usage: c8ctl llm setup [--service-url <origin>] [--timeout <seconds>] [--dry-run]",
+				"Usage: c8ctl llm configure [--service-url <origin>] [--timeout <seconds>] [--dry-run]",
 			);
 		}
 		if (ctx.unrecognizedFlags?.length) {
 			throw new Error(
-				`Unknown flag${ctx.unrecognizedFlags.length === 1 ? "" : "s"} ${ctx.unrecognizedFlags.join(", ")} for 'llm setup'.`,
+				`Unknown flag${ctx.unrecognizedFlags.length === 1 ? "" : "s"} ${ctx.unrecognizedFlags.join(", ")} for 'llm configure'.`,
 			);
 		}
 		if (ctx.suspiciousFlagValues?.length) {
@@ -158,7 +158,7 @@ async function llmHandler(
 		if (ctx.dryRun) {
 			ctx.logger.json({
 				dryRun: true,
-				command: "llm setup",
+				command: "llm configure",
 				serviceUrl,
 				secrets: [...SECRET_NAMES],
 			});
@@ -168,7 +168,7 @@ async function llmHandler(
 		await runLoginFlow({ serviceUrl, timeoutMs, ctx });
 		const success = {
 			status: "success",
-			command: "llm setup",
+			command: "llm configure",
 			message: "Camunda-provided LLM connector secrets are set locally.",
 			secrets: [...SECRET_NAMES],
 		};
@@ -303,12 +303,12 @@ async function checkServiceReachability(serviceUrl: string): Promise<void> {
 		});
 	} catch {
 		throw new Error(
-			`Could not reach the LLM key service at ${serviceUrl}. Start it before running c8ctl llm setup, or set --service-url or ${SERVICE_URL_ENV} to a running service.`,
+			`Could not reach the LLM key service at ${serviceUrl}. Start it before running c8ctl llm configure, or set --service-url or ${SERVICE_URL_ENV} to a running service.`,
 		);
 	}
 	if (response.status >= 500) {
 		throw new Error(
-			`The LLM key service at ${serviceUrl} returned HTTP ${response.status}. Check the service before running c8ctl llm setup.`,
+			`The LLM key service at ${serviceUrl} returned HTTP ${response.status}. Check the service before running c8ctl llm configure.`,
 		);
 	}
 }
@@ -680,7 +680,7 @@ async function setLocalSecrets(secrets: SecretValues): Promise<void> {
 			const detail =
 				error instanceof Error ? error.message : "Unknown failure.";
 			throw new Error(
-				`${detail} Check that local c8run is available and supports secrets. Earlier connector secrets may already have been updated; rerun "c8ctl llm setup" after fixing the local cluster.`,
+				`${detail} Check that local c8run is available and supports secrets. Earlier connector secrets may already have been updated; rerun "c8ctl llm configure" after fixing the local cluster.`,
 			);
 		}
 	}

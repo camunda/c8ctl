@@ -924,7 +924,7 @@ describe("c8ctl setup", () => {
 			assert.strictEqual(result.status, 1, output);
 			stepLine(output, "Configure Camunda-provided LLM access", "ERROR");
 			stepLine(output, "Start the local cluster", "SKIPPED");
-			assert.match(output, /c8ctl llm setup/);
+			assert.match(output, /c8ctl llm configure/);
 			assert.match(
 				output,
 				/c8ctl setup --yes --blueprint ai-agent-chat-with-tools/,
@@ -954,7 +954,7 @@ describe("c8ctl setup", () => {
 			stepLine(output, "Configure Camunda-provided LLM access", "SKIPPED");
 			stepLine(output, "Start the local cluster", "SKIPPED");
 			assert.match(output, /c8ctl cluster install stable/);
-			assert.match(output, /c8ctl llm setup/);
+			assert.match(output, /c8ctl llm configure/);
 			assert.deepStrictEqual(
 				readFileSync(sequence, "utf-8").trim().split(/\r?\n/),
 				["cluster-install"],
