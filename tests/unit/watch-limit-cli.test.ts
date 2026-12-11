@@ -6,7 +6,13 @@
  */
 
 import assert from "node:assert";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -82,6 +88,32 @@ describe("watch fails on a system watcher limit", () => {
 			// Not an uncaught exception escaping the retry timer.
 			assert.doesNotMatch(output, /\n\s+at /);
 			assert.doesNotMatch(output, /node:internal/);
+		});
+
+		test(`${code} when re-arming a single-file watch after a rename exits 1 with a hint`, async () => {
+			const file = join(dir, "a.bpmn");
+			writeFileSync(file, "<definitions/>");
+			const w = startWatchProcess({
+				watchDir: file,
+				dataDir: dir,
+				env: { C8CTL_TEST_WATCH_LIMIT: `${code}|0|rearm` },
+				nodeArgs: ["--import", PRELOAD],
+			});
+			watcher = w;
+			const deadline = Date.now() + DEFAULT_CLI_TIMEOUT;
+			while (!/Watching for changes/.test(w.getOutput())) {
+				assert.ok(Date.now() < deadline, w.getOutput());
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			// Save by replacing the file: the watch reports a rename and re-arms.
+			const tmp = join(dir, "a.bpmn.tmp");
+			writeFileSync(tmp, "<definitions id='x'/>");
+			renameSync(tmp, file);
+			const exit = await w.waitForExit(DEFAULT_CLI_TIMEOUT);
+			const output = w.getOutput();
+			assert.strictEqual(exit, 1, output);
+			assert.match(output, HINTS[code]);
+			assert.doesNotMatch(output, /\n\s+at /);
 		});
 	}
 });
