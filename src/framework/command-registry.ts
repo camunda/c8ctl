@@ -1101,7 +1101,7 @@ const CLUSTER_CATALOG_REFRESH_FLAGS: Record<string, FlagDef> = {
 	"from-cluster": {
 		type: "boolean",
 		description:
-			"refresh: use the spec the connected cluster serves (/v3/api-docs)",
+			"refresh: use the Orchestration Cluster API spec the connected cluster serves (/v3/api-docs/Orchestration Cluster API)",
 	},
 };
 
