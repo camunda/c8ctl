@@ -85,12 +85,18 @@ export const metadata: PluginMetadata = {
 			helpDescription: `Sign in to the local LLM key service with GitHub, then store its API key, endpoint, and default model with c8ctl cluster secrets set.
 The default service is ${DEFAULT_SERVICE_URL}. Set ${SERVICE_URL_ENV} or pass --service-url to use another service. The key is sent to c8run over stdin and is never printed.
 The service must be running before sign-in. The command checks reachability before opening the login page and fails promptly if the service is unavailable.
-The command waits up to 300 seconds for sign-in by default; use --timeout to change the wait time.`,
+The command waits up to 300 seconds for sign-in by default; use --timeout to change the wait time.
+llm remove deletes the three connector secrets from the local store. It needs no key service or sign-in, skips secrets that are not set, and leaves every other secret untouched. --dry-run previews which of the three secrets are present without deleting them.`,
 			subcommands: [
 				{
 					name: "configure",
 					description:
 						"Sign in and set the three Camunda-provided LLM connector secrets",
+				},
+				{
+					name: "remove",
+					description:
+						"Delete the Camunda-provided LLM connector secrets from the local store",
 				},
 			],
 			examples: [
@@ -106,6 +112,15 @@ The command waits up to 300 seconds for sign-in by default; use --timeout to cha
 				{
 					command: "c8ctl llm configure --dry-run",
 					description: "Preview the service and secret names without changes",
+				},
+				{
+					command: "c8ctl llm remove",
+					description:
+						"Delete the three Camunda-provided LLM connector secrets",
+				},
+				{
+					command: "c8ctl llm remove --dry-run",
+					description: "Preview which LLM connector secrets would be deleted",
 				},
 			],
 		},
@@ -136,21 +151,39 @@ async function llmHandler(
 ): Promise<void> {
 	if (!ctx) throw new Error("llm requires the plugin host context");
 
+	const subcommand = args.length === 1 ? args[0] : undefined;
+	const failureLabel =
+		subcommand === "remove"
+			? "Failed to remove Camunda-provided LLM connector secrets"
+			: "Failed to configure Camunda-provided LLM access";
 	try {
-		if (args.length !== 1 || args[0] !== "configure") {
+		if (subcommand !== "configure" && subcommand !== "remove") {
 			throw new Error(
-				"Usage: c8ctl llm configure [--service-url <origin>] [--timeout <seconds>] [--dry-run]",
+				"Usage: c8ctl llm configure [--service-url <origin>] [--timeout <seconds>] [--dry-run]\n       c8ctl llm remove [--dry-run]",
 			);
 		}
 		if (ctx.unrecognizedFlags?.length) {
 			throw new Error(
-				`Unknown flag${ctx.unrecognizedFlags.length === 1 ? "" : "s"} ${ctx.unrecognizedFlags.join(", ")} for 'llm configure'.`,
+				`Unknown flag${ctx.unrecognizedFlags.length === 1 ? "" : "s"} ${ctx.unrecognizedFlags.join(", ")} for 'llm ${subcommand}'.`,
 			);
 		}
 		if (ctx.suspiciousFlagValues?.length) {
 			throw new Error(
 				`"${ctx.suspiciousFlagValues[0]}" looks like a flag but was passed as a value. Fix the invocation before continuing.`,
 			);
+		}
+
+		if (subcommand === "remove") {
+			if (
+				flags?.["service-url"] !== undefined ||
+				flags?.timeout !== undefined
+			) {
+				throw new Error(
+					"--service-url and --timeout only apply to 'llm configure'.",
+				);
+			}
+			await llmRemove(ctx);
+			return;
 		}
 
 		const serviceUrl = resolveServiceUrl(flags?.["service-url"]);
@@ -175,14 +208,142 @@ async function llmHandler(
 		if (ctx.outputMode === "json") ctx.logger.json(success);
 		else ctx.logger.success(success.message);
 	} catch (error) {
-		renderCommandFailure(
-			ctx.logger,
-			"Failed to configure Camunda-provided LLM access",
-			error,
-			{ verbose: ctx.verbose },
-		);
+		renderCommandFailure(ctx.logger, failureLabel, error, {
+			verbose: ctx.verbose,
+		});
 		process.exitCode = 1;
 	}
+}
+
+/**
+ * Delete the three Camunda-provided LLM connector secrets from the local
+ * c8run store. Only the secrets `llm configure` sets are touched, and only
+ * when the store actually holds them — a partial or missing configuration
+ * (for example a Rocket Launch setup) is a successful no-op, as is a
+ * machine without a local c8run installation. No key service or sign-in
+ * is involved. A secret that cannot be deleted is reported and fails the
+ * command; the remaining secrets are still removed.
+ */
+async function llmRemove(ctx: PluginCtx): Promise<void> {
+	const present = await listLlmSecrets();
+	if (ctx.dryRun) {
+		ctx.logger.json({
+			dryRun: true,
+			command: "llm remove",
+			wouldChange: present.length > 0,
+			secrets: present,
+		});
+		return;
+	}
+
+	const removed: SecretName[] = [];
+	const failures: string[] = [];
+	for (const name of present) {
+		try {
+			await deleteLocalSecret(name);
+			removed.push(name);
+		} catch (error) {
+			const detail =
+				error instanceof Error ? error.message : "Unknown failure.";
+			failures.push(`${name}: ${detail}`);
+		}
+	}
+	if (failures.length > 0) {
+		throw new Error(
+			`Could not remove ${failures.length === 1 ? "secret" : "secrets"} ${failures.join("; ")}. Check that local c8run is available and supports secrets.`,
+		);
+	}
+
+	const message =
+		removed.length > 0
+			? `Removed Camunda-provided LLM connector secrets: ${removed.join(", ")}.`
+			: "No Camunda-provided LLM connector secrets are set locally.";
+	if (ctx.outputMode === "json") {
+		ctx.logger.json({
+			status: "success",
+			command: "llm remove",
+			removed,
+			message,
+		});
+	} else if (removed.length > 0) {
+		ctx.logger.success(message);
+	} else {
+		ctx.logger.info(message, { essential: true });
+	}
+}
+
+/**
+ * The LLM secrets currently in the local store, in `SECRET_NAMES` order.
+ * c8run prints one secret name per line; anything else on stdout (and
+ * every unrelated name) is ignored. A machine without a local c8run has
+ * no manageable store, so an empty list stands in for it.
+ */
+async function listLlmSecrets(): Promise<SecretName[]> {
+	const result = await runSecretsCommand(["list"]);
+	if (result.code !== 0) {
+		if (/No c8run installed locally/.test(result.stderr)) return [];
+		throw new Error(
+			`Could not list the local connector secrets: ${result.stderr.trim() || `exit code ${result.code}`}`,
+		);
+	}
+	const present = new Set(
+		result.stdout
+			.split("\n")
+			.map((line) => line.trim())
+			.filter((line) => line.length > 0),
+	);
+	return SECRET_NAMES.filter((name) => present.has(name));
+}
+
+async function deleteLocalSecret(name: SecretName): Promise<void> {
+	const result = await runSecretsCommand(["delete", name, "--yes"]);
+	if (result.code === 0) return;
+	// A secret listed a moment ago can legitimately be gone now.
+	if (result.stderr.includes(`secret "${name}" does not exist`)) return;
+	throw new Error(result.stderr.trim() || `exit code ${result.code}`);
+}
+
+/** Run a `c8ctl cluster secrets` self-invocation, capturing its output. */
+function runSecretsCommand(
+	tail: string[],
+): Promise<{ code: number; stdout: string; stderr: string }> {
+	return new Promise((resolveRun, rejectRun) => {
+		const child = spawn(
+			process.execPath,
+			[
+				...process.execArgv,
+				CLI_ENTRY,
+				"--quiet",
+				"cluster",
+				"secrets",
+				...tail,
+			],
+			{
+				stdio: ["ignore", "pipe", "pipe"],
+				env: { ...process.env, C8CTL_OUTPUT_MODE: "text" },
+			},
+		);
+		let stdout = "";
+		let stderr = "";
+		child.stdout?.setEncoding("utf-8");
+		child.stderr?.setEncoding("utf-8");
+		child.stdout?.on("data", (chunk: string) => {
+			stdout += chunk;
+		});
+		child.stderr?.on("data", (chunk: string) => {
+			stderr += chunk;
+		});
+		child.on("error", (error) => {
+			rejectRun(
+				new Error(
+					`Could not start "c8ctl cluster secrets ${tail.join(" ")}": ${error.message}`,
+				),
+			);
+		});
+		child.on("close", (code) => {
+			resolveRun({ code: code ?? 1, stdout, stderr });
+		});
+	});
 }
 
 function resolveServiceUrl(value: unknown): string {

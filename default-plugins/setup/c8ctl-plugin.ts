@@ -100,6 +100,7 @@ import {
 import { checkPrerequisites, MANUAL_SETUP_LINKS } from "./prerequisites.ts";
 import {
 	inspectSetupRemovalInventory,
+	type SetupLlmSecretsRemoval,
 	type SetupModelerRemoval,
 	type SetupRemovalInventory,
 } from "./removal.ts";
@@ -415,6 +416,36 @@ async function detectModelerRemoval(): Promise<
 			path: removalTarget.path,
 		},
 	};
+}
+
+/**
+ * Probe the llm plugin's own dry run: it reports which of the
+ * Camunda-provided LLM connector secrets the local store holds, so setup
+ * never duplicates the secret names or the store lookup. A false
+ * `wouldChange` value means there is nothing to remove.
+ */
+async function detectLlmSecretsRemoval(): Promise<
+	SetupLlmSecretsRemoval | undefined
+> {
+	const payload: unknown = await captureC8ctlJson([
+		"llm",
+		"remove",
+		"--dry-run",
+	]);
+	if (
+		!isRecord(payload) ||
+		typeof payload.wouldChange !== "boolean" ||
+		!Array.isArray(payload.secrets) ||
+		!payload.secrets.every(
+			(secret): secret is string => typeof secret === "string",
+		)
+	) {
+		throw new Error(
+			'llm remove --dry-run returned an invalid response: expected a boolean "wouldChange" field and a string array "secrets" field.',
+		);
+	}
+	if (!payload.wouldChange) return undefined;
+	return { secrets: payload.secrets };
 }
 
 /** c8run's launcher exits before the services report healthy — poll for it. */
@@ -1080,6 +1111,12 @@ function setupRemovalPreview(inventory: SetupRemovalInventory): {
 		lines.push(`  Warning: ${warning}`);
 	}
 
+	if (inventory.llmSecretsInspectionFailure) {
+		const warning = `Could not inspect the Camunda-provided LLM connector secrets: ${inventory.llmSecretsInspectionFailure.message}. Those secrets were left untouched.`;
+		warnings.push(warning);
+		lines.push(`  Warning: ${warning}`);
+	}
+
 	for (const failure of inventory.blueprintPlanningFailures) {
 		const warning = `Could not inspect setup blueprint marker in ${failure.directory}: ${failure.message}. That project was left untouched.`;
 		warnings.push(warning);
@@ -1105,6 +1142,17 @@ function setupRemovalPreview(inventory: SetupRemovalInventory): {
 			message: inventory.modeler.message,
 		});
 		lines.push(`  ${modelerRemovalLine(inventory.modeler.message)}`);
+	}
+
+	if (inventory.llmSecrets) {
+		items.push({
+			type: "llm-secrets",
+			action: "remove",
+			secrets: [...inventory.llmSecrets.secrets],
+		});
+		lines.push(
+			`  Remove Camunda-provided LLM connector secrets from the local store (${inventory.llmSecrets.secrets.join(", ")})`,
+		);
 	}
 
 	for (const blueprint of inventory.blueprints) {
@@ -1170,6 +1218,7 @@ async function applySetupRemoval(
 		inventory.skillDiscoveryFailures.length +
 		inventory.blueprintPlanningFailures.length +
 		(inventory.modelerInspectionFailure ? 1 : 0) +
+		(inventory.llmSecretsInspectionFailure ? 1 : 0) +
 		(inventory.clusterInspectionFailure ? 1 : 0);
 	for (const failure of inventory.mcpPlanningFailures) {
 		logger.error(
@@ -1195,6 +1244,34 @@ async function applySetupRemoval(
 		logger.error(
 			`Could not inspect the local Camunda 8 Run installation: ${inventory.clusterInspectionFailure.message}. The cluster was left untouched.`,
 		);
+	}
+	if (inventory.llmSecretsInspectionFailure) {
+		logger.error(
+			`Could not inspect the Camunda-provided LLM connector secrets: ${inventory.llmSecretsInspectionFailure.message}. Those secrets were left untouched.`,
+		);
+	}
+
+	// The llm plugin owns the Camunda-provided LLM connector secrets. They
+	// live in the local c8run store, so they are removed before cluster
+	// teardown deletes the c8run binaries the secrets commands need. A
+	// secret set while the confirmation was open is one of the same three
+	// setup-owned names, so it stays within the confirmed scope.
+	if (inventory.llmSecrets) {
+		try {
+			await spawnC8ctl(ctx, ["llm", "remove"], {
+				promoteStdoutLine: (line) =>
+					line.startsWith("Removed Camunda-provided LLM connector secrets") ||
+					line.startsWith("No Camunda-provided LLM connector secrets"),
+				stderrPassthrough: true,
+			});
+		} catch (error) {
+			failures += 1;
+			removalFailure(
+				ctx,
+				"remove the Camunda-provided LLM connector secrets",
+				error,
+			);
+		}
 	}
 
 	// The cluster plugin owns cluster teardown. Re-probe what is running
@@ -1424,6 +1501,7 @@ async function runSetupRemoval(ctx: PluginCtx): Promise<void> {
 	const { logger } = ctx;
 	const inventory = await inspectSetupRemovalInventory({
 		detectModeler: detectModelerRemoval,
+		detectLlmSecrets: detectLlmSecretsRemoval,
 		detectClusterRunning,
 	});
 	const preview = setupRemovalPreview(inventory);
@@ -1445,6 +1523,7 @@ async function runSetupRemoval(ctx: PluginCtx): Promise<void> {
 			inventory.skillDiscoveryFailures.length > 0 ||
 			inventory.blueprintPlanningFailures.length > 0 ||
 			inventory.modelerInspectionFailure ||
+			inventory.llmSecretsInspectionFailure ||
 			inventory.clusterInspectionFailure
 		) {
 			process.exitCode = 1;
@@ -1727,7 +1806,7 @@ A run without a selection (piped output, CI) installs nothing unless you pass --
 
 Exit code 0: every selected setup step succeeded, or nothing was installed for lack of a go-ahead (wizard cancelled with Escape; a piped, --quiet or JSON-mode run without --yes; --json or --dry-run printing the plan). Ctrl+C ends the wizard by signal (130 on POSIX shells). A re-run reuses finished work where possible; deployment, AI Agent and Rocket Launch process starts, LLM setup and skills install repeat by design. Exit code 1: arguments failed validation, or a step failed — other eligible steps still ran, while dependents (and the deploy finale after any failure) were skipped.
 
---remove shows setup-managed MCP entries, Camunda skills, a c8ctl-managed Desktop Modeler installation, marker-listed blueprint files, and the local cluster before removing them: the cluster is stopped, and its runtime data and downloaded binaries are deleted — setup-deployed process state goes with the runtime data. Confirm in the interactive prompt or pass --yes in non-interactive use. --json and --dry-run print only the removal preview. Removal runs the owning commands: cluster stop --purge plus per-version cluster purge and delete, mcp uninstall, skills uninstall, and modeler uninstall. Local edits in skill folders and listed blueprint files are removed; untracked blueprint files are kept. --remove cannot be combined with --modeler, --no-modeler, --docs-mcp, or --blueprint.
+--remove shows setup-managed MCP entries, Camunda skills, a c8ctl-managed Desktop Modeler installation, marker-listed blueprint files, the Camunda-provided LLM connector secrets, and the local cluster before removing them: the LLM connector secrets are deleted from the local store first (c8ctl llm remove), then the cluster is stopped, and its runtime data and downloaded binaries are deleted — setup-deployed process state goes with the runtime data. Confirm in the interactive prompt or pass --yes in non-interactive use. --json and --dry-run print only the removal preview. Removal runs the owning commands: c8ctl llm remove, cluster stop --purge plus per-version cluster purge and delete, mcp uninstall, skills uninstall, and modeler uninstall. Local edits in skill folders and listed blueprint files are removed; untracked blueprint files are kept. --remove cannot be combined with --modeler, --no-modeler, --docs-mcp, or --blueprint.
 
 Removal exits 0 when every requested action succeeds, and 1 if any action fails; the other removal actions still run.`;
 
@@ -1788,7 +1867,7 @@ export const commands: PluginCommands = {
 			remove: {
 				type: "boolean",
 				description:
-					"Preview and remove setup-managed MCP entries, skills, Modeler, blueprint files, and the local cluster",
+					"Preview and remove setup-managed MCP entries, skills, Modeler, blueprint files, LLM connector secrets, and the local cluster",
 			},
 		},
 		handler: setupHandler,
