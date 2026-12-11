@@ -44,11 +44,6 @@ export function networkFix(env: Env, code?: string): string {
 	return `Check your network connection. ${proxy} ${tls}`;
 }
 
-/**
- * Check that `path` is a writable directory, or can be created under its
- * nearest existing ancestor. A real probe directory is created and removed,
- * so Windows ACLs and read-only mounts count, unlike `access(W_OK)`.
- */
 /** Whether a path names any entry, a dangling symlink included. */
 function entryExists(path: string): boolean {
 	try {
@@ -61,6 +56,11 @@ function entryExists(path: string): boolean {
 	}
 }
 
+/**
+ * Check that `path` is a writable directory, or can be created under its
+ * nearest existing ancestor. A real probe directory is created and removed,
+ * so Windows ACLs and read-only mounts count, unlike `access(W_OK)`.
+ */
 export function checkWritableDirectory({
 	id,
 	title,
