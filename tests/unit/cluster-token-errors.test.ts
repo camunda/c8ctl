@@ -7,11 +7,15 @@
  */
 
 import assert from "node:assert";
-import { describe, test } from "node:test";
-import {
-	classifyClusterError,
-	clusterErrorCode,
-} from "../../src/core/cluster-errors.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { isC8ctlError } from "../../src/core/c8ctl-error.ts";
+import { classifyClusterError } from "../../src/core/cluster-errors.ts";
+import { deploy, getTopology } from "../../src/services/index.ts";
+import { listenOnLoopback } from "../utils/http-server.ts";
 
 /** The cluster SDK's error for a failed token request. */
 function tokenFetchFailed(cause: Error): Error {
@@ -77,15 +81,6 @@ describe("cluster token request failures", () => {
 		assert.deepStrictEqual(error.details, { status: 500 });
 	});
 
-	test("a deployment reports the token error, not a rejected deployment", () => {
-		const code = clusterErrorCode(
-			tokenFetchFailed(httpError(401)),
-			"deployment-rejected",
-		);
-
-		assert.strictEqual(code, "unauthorized");
-	});
-
 	test("an unreachable cluster stays a connection failure without a field", () => {
 		const error = classifyClusterError(
 			Object.assign(new TypeError("fetch failed"), {
@@ -97,5 +92,105 @@ describe("cluster token request failures", () => {
 
 		assert.strictEqual(error.code, "connection-failed");
 		assert.strictEqual(error.field, undefined);
+	});
+});
+
+describe("cluster token request failures with the cluster SDK", () => {
+	const clusterRequests: string[] = [];
+	let cluster: Server;
+	let tokenEndpoint: Server;
+	let clusterUrl: string;
+	let rejectingTokenUrl: string;
+	let closedTokenUrl: string;
+
+	before(async () => {
+		cluster = createServer((req, res) => {
+			clusterRequests.push(req.url ?? "");
+			res.statusCode = 401;
+			res.end();
+		});
+		tokenEndpoint = createServer((_req, res) => {
+			res.statusCode = 401;
+			res.end('{"error":"unauthorized_client"}');
+		});
+		clusterUrl = `http://127.0.0.1:${await listenOnLoopback(cluster)}/v2`;
+		rejectingTokenUrl = `http://127.0.0.1:${await listenOnLoopback(tokenEndpoint)}/oauth/token`;
+
+		const closed = createServer();
+		closedTokenUrl = `http://127.0.0.1:${await listenOnLoopback(closed)}/oauth/token`;
+		closed.close();
+	});
+
+	after(() => {
+		cluster.close();
+		tokenEndpoint.close();
+	});
+
+	function oauthCluster(oAuthUrl: string) {
+		return {
+			cluster: {
+				baseUrl: clusterUrl,
+				authStrategy: "OAUTH" as const,
+				clientId: "client",
+				clientSecret: "secret",
+				audience: "zeebe",
+				oAuthUrl,
+			},
+		};
+	}
+
+	const ctx = { env: { CAMUNDA_OAUTH_RETRY_MAX: "1" } };
+
+	async function errorOf(call: Promise<unknown>) {
+		try {
+			await call;
+		} catch (error) {
+			assert.ok(isC8ctlError(error), `not a C8ctlError: ${error}`);
+			return error;
+		}
+		assert.fail("the call did not fail");
+	}
+
+	function topologyError(oAuthUrl: string) {
+		clusterRequests.length = 0;
+		return errorOf(getTopology({ target: oauthCluster(oAuthUrl) }, ctx));
+	}
+
+	test("an unreachable token endpoint fails before the cluster is called", async () => {
+		const error = await topologyError(closedTokenUrl);
+
+		assert.strictEqual(error.code, "connection-failed");
+		assert.strictEqual(error.field, "oAuthUrl");
+		assert.deepStrictEqual(clusterRequests, []);
+	});
+
+	test("rejected client credentials are unauthorized", async () => {
+		const error = await topologyError(rejectingTokenUrl);
+
+		assert.strictEqual(error.code, "unauthorized");
+		assert.deepStrictEqual(clusterRequests, []);
+	});
+
+	test("a deployment with an unreachable token endpoint reports the OAuth URL", async () => {
+		const project = mkdtempSync(join(tmpdir(), "c8ctl-token-deploy-"));
+		writeFileSync(
+			join(project, "process.bpmn"),
+			'<?xml version="1.0" encoding="UTF-8"?>\n<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="Definitions_1">\n  <bpmn:process id="Process_1" isExecutable="true" />\n</bpmn:definitions>\n',
+		);
+		clusterRequests.length = 0;
+
+		try {
+			const error = await errorOf(
+				deploy({ target: oauthCluster(closedTokenUrl), paths: [project] }, ctx),
+			);
+
+			assert.strictEqual(error.code, "connection-failed");
+			assert.strictEqual(error.field, "oAuthUrl");
+			assert.match(error.message, /Cannot reach the OAuth token endpoint/);
+			assert.strictEqual(error.cause, undefined);
+			assert.deepStrictEqual(clusterRequests, []);
+		} finally {
+			rmSync(project, { recursive: true, force: true });
+		}
 	});
 });
