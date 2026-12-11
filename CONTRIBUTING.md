@@ -54,24 +54,22 @@ c8ctl/
 
 ## Testing
 
-### Run all tests
+### Run the tests
+
+`npm test` runs the unit tests (same as `npm run test:unit`):
 
 ```bash
 npm test
 ```
 
-### Run unit tests only
-
-```bash
-npm run test:unit
-```
-
 ### Run integration tests
 
-Integration tests require a running Camunda 8 instance at `http://localhost:8080`.
+Integration tests mutate the cluster they run against (deployments, instances, suspensions, batch operations), so they are opt-in and need a **disposable** Camunda 8 cluster at `http://localhost:8080`.
 
-1. Start a local Camunda 8 instance (for example, using `c8ctl cluster start`)
-2. Run: `npm run test:integration`
+1. Start a throwaway local Camunda 8 instance (for example, using `c8ctl cluster start`)
+2. Run: `C8CTL_INTEGRATION=1 CAMUNDA_BASE_URL=http://localhost:8080/v2 npm run test:integration`
+
+Without both variables the command skips with a message; it never falls back to whatever listens on localhost:8080.
 
 ## Adding new commands
 

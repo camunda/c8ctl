@@ -264,6 +264,9 @@ jobs:
         run: npm run test:integration
         env:
           CAMUNDA_VERSION: ${{ matrix.camunda }}
+          # Integration tests are opt-in (#1074): the throwaway cluster above.
+          C8CTL_INTEGRATION: '1'
+          CAMUNDA_BASE_URL: http://localhost:8080/v2
           NODE_OPTIONS: --test-shard=${{ matrix.shard }}
 
       - name: Show Camunda logs on failure

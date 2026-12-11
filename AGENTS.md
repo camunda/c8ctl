@@ -290,6 +290,15 @@ Never skip the lint and type-check steps before pushing.
 - run `npm run build` before `npm test` — this enables the full test suite and prevents build-dependent tests from being skipped. It also catches compilation and type errors early.
 - on changes, make sure all tests pass and a build via `npm run build` works without errors
 
+#### Integration tests are opt-in — never against whatever answers on localhost:8080
+
+`npm test` runs the unit tests only. The integration suite deploys processes, starts instances and suspends and batch-operates on definitions, so `npm run test:integration` (`scripts/run-integration-tests.ts`) skips with a message unless both are set:
+
+- `C8CTL_INTEGRATION=1` — your confirmation that the target is a **disposable** test cluster;
+- `CAMUNDA_BASE_URL` — the explicit cluster address (there is no fallback; today it must be on `http://localhost:8080`, which parts of the suite address directly).
+
+CI sets both for its throwaway Docker cluster. Agents must not set them unless the engineer has started a disposable cluster for this purpose: on shared machines, localhost:8080 may be a live engine ([#1074](https://github.com/camunda/c8ctl/issues/1074)).
+
 #### Release security gate
 
 Publishing (`.github/workflows/release.yml`) is gated on camunda/sdk-infra's security gate. It blocks while there are open code scanning or runtime Dependabot alerts at `high` or above, or any secret scanning alert. See [RELEASE.md](RELEASE.md#security-gate) for what it checks and how to unblock it.
