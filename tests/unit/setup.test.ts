@@ -3350,7 +3350,14 @@ describe("c8ctl setup", () => {
 		const stub = stubbedExecution({ progress: true });
 		try {
 			const result = await runInteractive(
-				[{ waitFor: "Docs MCP server", keys: "\t\r" }],
+				[
+					{
+						waitFor: "Docs MCP server",
+						// Keep this test focused on cluster progress, not the
+						// later Modeler install and other setup components.
+						keys: "\x1b[B \x1b[B \x1b[B \x1b[B \t\r",
+					},
+				],
 				{
 					nodeArgs: stub.options.nodeArgs,
 					env: {
@@ -3371,6 +3378,13 @@ describe("c8ctl setup", () => {
 				result.stdout.includes("\r\x1b[K  Downloaded Camunda 8.10 for darwin"),
 			);
 			assert.ok(!result.stdout.includes("\x1eC8CTL_PROGRESS_V1"));
+			const output = stripVTControlCharacters(result.stdout + result.stderr);
+			stepLine(output, "Install Desktop Modeler", "SKIPPED");
+			stepLine(output, "Create the blueprint project", "SKIPPED");
+			stepLine(output, "Deploy and start the process", "SKIPPED");
+			stepLine(output, "Install AI assistant skills", "SKIPPED");
+			stepLine(output, "Configure the cluster MCP server", "SKIPPED");
+			stepLine(output, "Configure the docs MCP server", "SKIPPED");
 		} finally {
 			stub.cleanup();
 		}
