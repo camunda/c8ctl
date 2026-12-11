@@ -1460,53 +1460,47 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
     throw new Error(`c8run binary not found at ${binaryPath}`);
   }
 
-  const markerFile = join(config.cacheDir, ACTIVE_MARKER_FILE);
-  const versionFile = join(config.cacheDir, VERSION_MARKER_FILE);
-  const portFile = join(config.cacheDir, PORT_MARKER_FILE);
-
-  if (existsSync(markerFile)) {
-    // Check whether actual cluster processes are still alive.
-    // If they are, refuse to start a second instance.
-    // If not, the marker is stale (e.g. crash, WSL restart, force-kill)
-    // — clean it up automatically and proceed with the start.
-    if (hasRunningClusterPidfiles(config.cacheDir)) {
-      logger.warn('A cluster appears to be running already.');
-      if (existsSync(versionFile)) {
-        const runningVersion = readFileSync(versionFile, 'utf-8').trim();
-        if (runningVersion) {
-          logger.info(`Detected running version marker: ${runningVersion}`, { essential: true });
-        }
-      }
-      logger.info(
-        `Use "c8ctl cluster stop" to stop it first.${stalePidfileHint(config.cacheDir)}`,
-        { essential: true },
+  const record = readRunningClusterRecord(config.cacheDir);
+  if (hasRunningClusterPidfiles(config.cacheDir)) {
+    const hasLiveRecordedProcesses =
+      liveRecordedPids(config.cacheDir).length > 0 ||
+      livePidfileSurvivors(record).length > 0;
+    const livePidfileVersions = getLivePidfileVersions(
+      config.cacheDir,
+      record ? pidfileValidationSignatures(record) : new Map(),
+    );
+    const startupSucceeded =
+      record?.startupSucceeded === true && record.startupFailed !== true;
+    const orphanedRecord =
+      hasLiveRecordedProcesses && livePidfileVersions.length === 0;
+    if (!startupSucceeded || orphanedRecord) {
+      const reason = orphanedRecord
+        ? 'a live process is recorded without a matching install-directory PID file'
+        : 'the previous startup was not recorded as successful';
+      logger.warn(
+        `A cluster process appears to be running already (${reason}).`,
       );
-      return;
+      if (record?.version) {
+        logger.info(`Detected running version from the durable PID record: ${record.version}`, { essential: true });
+      }
+      throw new Error(
+        `Refusing to start while cluster processes remain but startup is not confirmed. Stop them first with "c8ctl cluster stop".${stalePidfileHint(config.cacheDir)}`,
+      );
     }
 
-    // Stale marker — no live processes found. Clean up and continue.
-    logger.warn('Found stale cluster marker (no running processes detected). Cleaning up.');
-    if (existsSync(markerFile)) rmSync(markerFile);
-    if (existsSync(versionFile)) rmSync(versionFile);
-    rmSync(portFile, { force: true });
-  } else if (hasRunningClusterPidfiles(config.cacheDir)) {
-    // No active marker, but a live process is still tracked — typically an
-    // orphan recorded only in the durable cache-root PID record after its
-    // install dir was replaced/removed (#560). Refuse rather than launch a
-    // second instance: a successful start would overwrite the record with a
-    // fresh snapshot (losing the orphan's PID), and on the default ports it
-    // would collide with the still-running process. Preserve the record so
-    // "c8ctl cluster stop" can still find and reap the orphan.
-    logger.warn(
-      'A cluster process appears to be running already (no active marker, but a live tracked process was found).',
-    );
-    const record = readRunningClusterRecord(config.cacheDir);
+    logger.warn('A cluster appears to be running already.');
     if (record?.version) {
       logger.info(`Detected running version from the durable PID record: ${record.version}`, { essential: true });
     }
-    throw new Error(
-      `Refusing to start while cluster processes survive without an active marker. Stop them first with "c8ctl cluster stop".${stalePidfileHint(config.cacheDir)}`,
+    logger.info(
+      `Use "c8ctl cluster stop" to stop it first.${stalePidfileHint(config.cacheDir)}`,
+      { essential: true },
     );
+    return;
+  }
+
+  if (record) {
+    logger.warn('Found stale cluster record (no running processes detected). Cleaning up.');
   }
 
   // Retire stale pidfiles using the prior signatures before dropping the stale
@@ -1516,14 +1510,15 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
 
   logger.info('Starting Camunda 8 local cluster...');
 
-  // Persist the chosen port BEFORE spawning c8run. If c8ctl is interrupted
-  // while the launcher is still running (SIGINT/SIGTERM, crash), c8run's
-  // `.process` pidfiles can remain live without the success/failure writes
-  // below ever running — and `cluster status` reads the recorded port whenever
-  // tracked processes survive. Without this early write, recovery status would
-  // advertise the default port for a cluster actually serving on the custom
-  // one.
-  writeFileSync(portFile, String(port));
+  // Persist the chosen version and port before spawning c8run so status and
+  // stop can recover the target if startup is interrupted.
+  writeRunningClusterRecord(config.cacheDir, {
+    version: config.version,
+    pids: [],
+    signatures: {},
+    pidfileSurvivors: [],
+    port,
+  });
 
   // c8run passes its environment to every Java process it launches. An
   // inherited SERVER_PORT would therefore move the bundled Connectors runtime
@@ -1542,9 +1537,7 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
     const spawnError = await new Promise((resolve) => {
       proc.once('error', resolve);
     });
-    if (!hasRunningClusterPidfiles(config.cacheDir)) {
-      rmSync(portFile, { force: true });
-    }
+    if (!hasRunningClusterPidfiles(config.cacheDir)) clearRunningClusterRecord(config.cacheDir);
     logger.error(`Failed to spawn c8run: ${spawnError.message}`);
     logger.error('Failed to start cluster process: no PID received from c8run.');
     logger.error(`Check logs in: ${logDir}`);
@@ -1588,7 +1581,7 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
     });
   } catch (error) {
     if (!hasRunningClusterPidfiles(config.cacheDir)) {
-      rmSync(portFile, { force: true });
+      clearRunningClusterRecord(config.cacheDir);
     }
     throw error;
   }
@@ -1597,18 +1590,11 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
     // A failed tenant probe leaves healthy engines alive; preserve their identity
     // for stop/status even if the installation directory is subsequently replaced.
     try {
-      recordRunningClusterPids(config, { skipEmpty: true, startupFailed: true });
-      // Persist the port for the survivors too: the success-only marker write
-      // below never runs on this path, so without it a failed custom-port
-      // start would leave status reporting the default port for processes
-      // that actually serve on the custom one.
-      writeFileSync(portFile, String(port));
+      recordRunningClusterPids(config, { skipEmpty: true, startupFailed: true, port });
     } catch (error) {
       logger.warn(`Could not record surviving cluster processes: ${formatErrorWithCause(error)}. Use "c8ctl cluster stop" while the installation is still present.`);
     }
-    if (!hasRunningClusterPidfiles(config.cacheDir)) {
-      rmSync(portFile, { force: true });
-    }
+    if (!hasRunningClusterPidfiles(config.cacheDir)) clearRunningClusterRecord(config.cacheDir);
     if (startupOutput.trim()) {
       logger.error(`c8run output:\n${startupOutput.trim()}`);
     }
@@ -1630,47 +1616,27 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
   const isReady = await waitForClusterReady();
 
   if (isReady) {
-    // Publish the durable PID record BEFORE the active marker. If c8ctl is
-    // interrupted between these writes, a record-without-marker is recoverable
-    // (status/stop still see the live process via the record), whereas a
-    // marker-without-record would let the stale-marker cleanup path drop the
-    // markers and leave the process orphaned with no handle to reap it (#560).
-    //
-    // The record write is nevertheless best-effort: if it throws (e.g. the
-    // cache root is unwritable / disk full), we must NOT abort here and leave a
-    // just-started, healthy cluster with NEITHER a record NOR markers — that
-    // strands it for both `status` and `stop`. The install dir still exists at
-    // this point, so the markers + c8run's own `.process` pidfiles keep the
-    // cluster fully trackable and stoppable; only the extra orphan-recovery
-    // handle (needed later, if the dir is removed) is missing, which we warn on.
+    // The install dir and its .process pidfiles remain available if persisting
+    // the full PID snapshot fails, so the cluster can still be stopped.
     try {
-      recordRunningClusterPids(config);
+      recordRunningClusterPids(config, { startupSucceeded: true, port });
     } catch (error) {
       logger.warn(
         `Could not persist the durable cluster PID record (${
           error instanceof Error ? error.message : String(error)
-        }); the cluster is still tracked via its markers and pidfiles.`,
+        }); the cluster is still tracked via its install-directory pidfiles.`,
       );
     }
-    writeFileSync(markerFile, 'running');
-    writeFileSync(versionFile, config.version);
-    writeFileSync(portFile, String(port));
     printSummary(startupOutput, config.version, port);
   } else {
     // Readiness can fail even after c8run exits successfully. Retain the same
     // recovery handle as a nonzero launcher exit before reporting failure.
     try {
-      recordRunningClusterPids(config, { skipEmpty: true, startupFailed: true });
-      // Persist the port for the survivors too (same reason as the nonzero
-      // launcher exit path above): without it, status would report the
-      // default port for processes serving on the custom one.
-      writeFileSync(portFile, String(port));
+      recordRunningClusterPids(config, { skipEmpty: true, startupFailed: true, port });
     } catch (error) {
       logger.warn(`Could not record surviving cluster processes: ${formatErrorWithCause(error)}. Use "c8ctl cluster stop" while the installation is still present.`);
     }
-    if (!hasRunningClusterPidfiles(config.cacheDir)) {
-      rmSync(portFile, { force: true });
-    }
+    if (!hasRunningClusterPidfiles(config.cacheDir)) clearRunningClusterRecord(config.cacheDir);
     logger.error(
       'Cluster failed to start within timeout.',
     );
@@ -2133,13 +2099,11 @@ function sanitizePidfileSurvivors(survivors) {
   return clean;
 }
 
-/**
- * Read the durable running-cluster PID record (see PID_RECORD_FILE). Returns
- * `{ version, pids }` or null when absent/unparseable. This record lives at
- * the cache root, so it survives a running version's install dir being
- * replaced or deleted — the case that otherwise orphans the process (#560).
- */
-export function readRunningClusterRecord(cacheDir) {
+function normalizeClusterPort(port) {
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+}
+
+function readRunningClusterRecordFile(cacheDir) {
   const filePath = getPidRecordPath(cacheDir);
   if (!existsSync(filePath)) {
     return null;
@@ -2165,40 +2129,120 @@ export function readRunningClusterRecord(cacheDir) {
           ),
         )
       : {};
-  // Reject any record that lacks a non-empty version attribution. A record
-  // with no version but stray PIDs (e.g. a malformed/hand-edited cluster.pids)
-  // would otherwise let liveRecordedPids()/reapClusterProcesses() treat those
-  // PIDs as cluster-owned and signal them with no version to attribute them to
-  // — a path to killing an unrelated live process during `cluster stop` (#560).
-  if (!version) {
-    return null;
-  }
-  // Reject a record whose version fails the same path-traversal guard applied
-  // to CLI-supplied versions. `version` is later interpolated into join() paths
-  // by getC8RunBinaryPath during `cluster stop`, so a malformed record such as
-  // `foo/../../tmp` could otherwise bypass validateVersionSpec and make stop
-  // inspect/execute a binary outside the cache root (#560). Treat an invalid
-  // record as unusable rather than trusting on-disk state.
-  try {
-    validateVersionSpec(version);
-  } catch {
-    return null;
-  }
   const pidfileSurvivors = sanitizePidfileSurvivors(parsed.pidfileSurvivors);
+  // Metadata-only records may omit a version, but every process still needs a
+  // validated version before it can be signalled.
+  if (!version && (pids.length > 0 || pidfileSurvivors.length > 0)) {
+    return null;
+  }
+  if (version) {
+    // The version is interpolated into paths during stop, so reject malformed
+    // values rather than trusting on-disk state.
+    try {
+        validateVersionSpec(version);
+    } catch {
+        return null;
+    }
+  }
+  const port = normalizeClusterPort(parsed.port);
   return {
     version,
     pids,
     signatures,
     pidfileSurvivors,
+    ...(port === null ? {} : { port }),
     ...(parsed.startupFailed === true ? { startupFailed: true } : {}),
+    ...(parsed.startupSucceeded === true && parsed.startupFailed !== true
+      ? { startupSucceeded: true }
+      : {}),
   };
 }
 
+/**
+ * Read the durable running-cluster record. Legacy marker files are migrated
+ * once, with the durable record taking precedence, then removed.
+ */
+export function readRunningClusterRecord(cacheDir) {
+  const recordPath = getPidRecordPath(cacheDir);
+  const record = readRunningClusterRecordFile(cacheDir);
+  const activeMarkerPath = join(cacheDir, ACTIVE_MARKER_FILE);
+  const versionMarkerPath = join(cacheDir, VERSION_MARKER_FILE);
+  const portMarkerPath = join(cacheDir, PORT_MARKER_FILE);
+  const legacyFiles = [activeMarkerPath, versionMarkerPath, portMarkerPath];
+  if (!legacyFiles.some(existsSync)) {
+    return record;
+  }
+  if (existsSync(recordPath) && !record) {
+    return null;
+  }
+
+  const legacyVersion = existsSync(versionMarkerPath)
+    ? readFileSync(versionMarkerPath, 'utf-8').trim()
+    : '';
+  let validLegacyVersion = null;
+  if (legacyVersion) {
+    try {
+        validateVersionSpec(legacyVersion);
+        validLegacyVersion = legacyVersion;
+    } catch {
+        // Invalid legacy versions cannot be used to find or stop a binary.
+    }
+  }
+  const legacyPortText = existsSync(portMarkerPath)
+    ? readFileSync(portMarkerPath, 'utf-8').trim()
+    : '';
+  const parsedLegacyPort = /^\d+$/.test(legacyPortText)
+    ? Number(legacyPortText)
+    : null;
+  const legacyPort = normalizeClusterPort(parsedLegacyPort);
+  const version = record?.version ?? validLegacyVersion;
+  const port = record?.port ?? legacyPort;
+  const startupSucceeded =
+    record?.startupSucceeded === true ||
+    (record?.startupFailed !== true && existsSync(activeMarkerPath));
+  if (
+    !record ||
+    version !== record.version ||
+    port !== record.port ||
+    (startupSucceeded && !record.startupSucceeded)
+  ) {
+    writeRunningClusterRecord(cacheDir, {
+        version,
+        pids: record?.pids ?? [],
+        signatures: record?.signatures ?? {},
+        pidfileSurvivors: record?.pidfileSurvivors ?? [],
+        startupFailed: record?.startupFailed,
+        startupSucceeded,
+        port,
+    });
+  }
+  for (const legacyFile of legacyFiles) {
+    rmSync(legacyFile, { force: true });
+  }
+  return readRunningClusterRecordFile(cacheDir);
+}
+
 /** Persist the durable running-cluster PID record. */
-export function writeRunningClusterRecord(
-  cacheDir,
-  { version, pids, signatures, pidfileSurvivors, startupFailed },
-) {
+export function writeRunningClusterRecord(cacheDir, recordState) {
+  const {
+    version,
+    pids,
+    signatures,
+    pidfileSurvivors,
+    startupFailed,
+    startupSucceeded,
+    port,
+  } = recordState;
+  const previousRecord = readRunningClusterRecordFile(cacheDir);
+  const recordedPort = Object.hasOwn(recordState, 'port')
+    ? normalizeClusterPort(port)
+    : previousRecord?.port;
+  const recordedStartupSucceeded =
+    startupFailed === true
+      ? false
+      : startupSucceeded === undefined
+        ? previousRecord?.startupSucceeded === true
+        : startupSucceeded === true;
   mkdirSync(cacheDir, { recursive: true });
   const cleanPids = Array.isArray(pids)
     ? [...new Set(pids.filter((pid) => Number.isInteger(pid) && pid > 0))]
@@ -2225,7 +2269,11 @@ export function writeRunningClusterRecord(
     pids: cleanPids,
     signatures: cleanSignatures,
     pidfileSurvivors: cleanPidfileSurvivors,
+    port: normalizeClusterPort(recordedPort),
     ...(startupFailed === true ? { startupFailed: true } : {}),
+    ...(recordedStartupSucceeded && startupFailed !== true
+      ? { startupSucceeded: true }
+      : {}),
   });
   try {
     writeFileSync(tmpPath, payload);
@@ -2504,10 +2552,13 @@ export function recordRunningClusterPids(
     signatureOf = processStartSignature,
     skipEmpty = false,
     startupFailed = false,
+    startupSucceeded,
+    port,
     signatureAttempts = 3,
     signatureRetryDelayMs = 250,
   } = {},
 ) {
+  const previousRecord = readRunningClusterRecord(config.cacheDir);
   const canFingerprint = platformSupportsProcessSignature();
   const pids = [];
   const signatures = {};
@@ -2548,8 +2599,29 @@ export function recordRunningClusterPids(
     }
   }
   if (skipEmpty && pids.length === 0) return 0;
-  writeRunningClusterRecord(config.cacheDir, { version: config.version, pids, signatures, startupFailed });
+  writeRunningClusterRecord(config.cacheDir, {
+    version: config.version,
+    pids,
+    signatures,
+    startupFailed,
+    startupSucceeded:
+      startupFailed ? false : startupSucceeded ?? previousRecord?.startupSucceeded,
+    port: port === undefined ? previousRecord?.port : normalizeClusterPort(port),
+  });
   return pids.length;
+}
+
+function getLivePidfileVersions(cacheDir, knownSignatures = new Map()) {
+  const installedVersions = existsSync(cacheDir)
+    ? readdirSync(cacheDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && entry.name.startsWith('c8run-'))
+        .map((entry) => entry.name.slice('c8run-'.length))
+        .sort()
+    : [];
+  return installedVersions.filter(
+    (version) =>
+      livePidfileEntries(cacheDir, { version, knownSignatures }).length > 0,
+  );
 }
 
 /**
@@ -2862,29 +2934,10 @@ export async function waitForClusterExit(cacheDir, { timeoutMs = 60_000, interva
   return true;
 }
 
-// Read-only preview of the version `stopC8Run` would return (and `stop --purge`
-// would purge), assuming the stop succeeds, but changing nothing on disk.
-// Mirrors stopC8Run's attribution: every live process it would stop — c8run
-// pidfile processes and the durable record's live PIDs/recovery survivors —
-// contributes its version, and a purge target exists only when they all agree.
-// Returns null when no single version can be determined (#927).
-function previewStopTarget(cacheDir) {
+function getLiveClusterVersions(cacheDir) {
   const record = readRunningClusterRecord(cacheDir);
   const signatures = record ? pidfileValidationSignatures(record) : new Map();
-  const versionFile = join(cacheDir, VERSION_MARKER_FILE);
-  const markerVersion = existsSync(versionFile)
-    ? readFileSync(versionFile, 'utf-8').trim()
-    : '';
-  const installed = existsSync(cacheDir)
-    ? readdirSync(cacheDir, { withFileTypes: true })
-        .filter((e) => e.isDirectory() && e.name.startsWith('c8run-'))
-        .map((e) => e.name.slice('c8run-'.length))
-    : [];
-  const versions = new Set(
-    installed.filter((version) =>
-      livePidfileEntries(cacheDir, { version, knownSignatures: signatures }).length > 0,
-    ),
-  );
+  const versions = new Set(getLivePidfileVersions(cacheDir, signatures));
   if (record) {
     for (const { version, pid, signature } of recordedClusterPidSignatures(record).values()) {
       if (version && recordedPidIsLive(pid, signature)) versions.add(version);
@@ -2893,12 +2946,14 @@ function previewStopTarget(cacheDir) {
       if (survivor.version) versions.add(survivor.version);
     }
   }
-  if (versions.size === 0) {
-    // Stale marker: a real stop returns the marker version (if any).
-    return existsSync(join(cacheDir, ACTIVE_MARKER_FILE)) && markerVersion
-      ? markerVersion
-      : null;
-  }
+  return versions;
+}
+
+// Read-only preview of the version `stopC8Run` would return (and `stop --purge`
+// would purge), assuming the stop succeeds, but changing nothing on disk.
+// Returns null when no single version can be determined (#927).
+function previewStopTarget(cacheDir) {
+  const versions = getLiveClusterVersions(cacheDir);
   return versions.size === 1 ? versions.values().next().value : null;
 }
 
@@ -2908,8 +2963,6 @@ export async function stopC8Run(
   { timeoutMs = 60_000, purge = false } = {},
 ) {
   const logger = getLogger();
-  const markerFile = join(config.cacheDir, ACTIVE_MARKER_FILE);
-  const versionFile = join(config.cacheDir, VERSION_MARKER_FILE);
   const record = readRunningClusterRecord(config.cacheDir);
   const pidfileSignatures = record
     ? pidfileValidationSignatures(record)
@@ -2923,68 +2976,21 @@ export async function stopC8Run(
     retireStale: true,
   });
 
-  const markerExists = existsSync(markerFile);
   const clusterAppearsRunning = hasRunningClusterPidfiles(config.cacheDir);
 
-  if (!markerExists && !clusterAppearsRunning) {
-    // Nothing live to stop. Retire any stale record left by a crash/kill so its
-    // dead PIDs cannot later be mistaken for this cluster (#560). No process is
-    // serving, so the port record is stale too — drop it, otherwise a later
-    // status would keep advertising the old custom port for a stopped cluster.
+  if (!clusterAppearsRunning) {
     clearStaleRunningClusterRecord(config.cacheDir);
-    rmSync(join(config.cacheDir, PORT_MARKER_FILE), { force: true });
-    logger.warn(
-      'No cluster is currently running.',
-    );
+    logger.warn('No cluster is currently running.');
     return;
   }
 
-  if (markerExists && !clusterAppearsRunning) {
-    // Stale marker left behind (e.g. crash or forced kill). Clean up and
-    // return early — there is nothing to stop.
-    logger.warn(
-      'Cluster marker file found, but no running cluster processes detected. Cleaning up stale marker.',
-    );
-    let staleVersion = null;
-    if (existsSync(versionFile)) {
-      const v = readFileSync(versionFile, 'utf-8').trim();
-      if (v) staleVersion = v;
-      rmSync(versionFile);
-    }
-    if (existsSync(markerFile)) {
-      rmSync(markerFile);
-    }
-    rmSync(join(config.cacheDir, PORT_MARKER_FILE), { force: true });
-    clearRunningClusterRecord(config.cacheDir);
-    return staleVersion;
-  }
-
-  if (!markerExists && clusterAppearsRunning) {
-    logger.warn(
-      'Cluster marker file is missing, but running cluster processes were detected. Proceeding with stop.',
-    );
-  }
-
-  const installedVersions = existsSync(config.cacheDir)
-    ? readdirSync(config.cacheDir, { withFileTypes: true })
-        .filter(
-          (entry) =>
-            entry.isDirectory() && entry.name.startsWith('c8run-'),
-        )
-        .map((entry) => entry.name.slice('c8run-'.length))
-        .sort()
-    : [];
-  const livePidfileVersions = installedVersions.filter((version) =>
-    livePidfileEntries(config.cacheDir, {
-      version,
-      knownSignatures: pidfileSignatures,
-    }).length > 0,
+  const livePidfileVersions = getLivePidfileVersions(
+    config.cacheDir,
+    pidfileSignatures,
   );
 
   const versionsToTry = [];
-  const markerVersion = existsSync(versionFile)
-    ? readFileSync(versionFile, 'utf-8').trim()
-    : '';
+  const recordVersion = record?.version ?? '';
   let stoppedVersion = null;
 
   const addLiveVersion = (version) => {
@@ -2997,11 +3003,10 @@ export async function stopC8Run(
     }
   };
 
-  // Prefer the requested version, then the marker and durable record. If
+  // Prefer the requested version, then the durable record. If
   // neither identifies the live process, use the version whose pidfile does.
   addLiveVersion(config.version);
-  addLiveVersion(markerVersion);
-  addLiveVersion(record?.version);
+  addLiveVersion(recordVersion);
   for (const version of livePidfileVersions) {
     addLiveVersion(version);
   }
@@ -3170,7 +3175,7 @@ export async function stopC8Run(
         }
 
         const purgeHint = purge
-          ? ` Once they exit, run: c8ctl cluster purge ${markerVersion || record?.version || version}.`
+          ? ` Once they exit, run: c8ctl cluster purge ${recordVersion || version}.`
           : '';
         lastError = new Error(
           `Stop command reported success, but c8run ${version} processes are still running.${purgeHint}`,
@@ -3250,6 +3255,8 @@ export async function stopC8Run(
         signatures: latestRecord?.signatures ?? {},
         pidfileSurvivors: recoveredPidfileSurvivors,
         startupFailed: latestRecord?.startupFailed,
+        startupSucceeded: latestRecord?.startupSucceeded,
+        port: latestRecord?.port ?? record?.port,
       });
     }
   }
@@ -3261,18 +3268,14 @@ export async function stopC8Run(
     retireStale: true,
   });
 
-  // Markers are always cleared (a stale marker or version file would block
-  // future starts). Keep the durable PID record while any tracked process or
-  // unverified pidfile survivor may still be alive so a later stop can retry.
-  if (existsSync(markerFile)) {
-    rmSync(markerFile);
-  }
-  if (existsSync(versionFile)) {
-    rmSync(versionFile);
-  }
   const remainingPids = liveRecordedPids(config.cacheDir);
   const unverifiedPidfilePids = liveUnverifiedPidfileSurvivors(config.cacheDir);
-  if (remainingPids.length === 0 && unverifiedPidfilePids.length === 0) {
+  const processesStillRunning =
+    remainingPids.length > 0 ||
+    unverifiedPidfilePids.length > 0 ||
+    pidfileSurvivors.length > 0 ||
+    hasRunningClusterPidfiles(config.cacheDir);
+  if (!processesStillRunning) {
     clearRunningClusterRecord(config.cacheDir);
   } else {
     if (remainingPids.length > 0) {
@@ -3286,20 +3289,6 @@ export async function stopC8Run(
           'version-attributed recovery record without signalling them.',
       );
     }
-  }
-
-  // The port record describes the cluster that was just stopped. Only drop it
-  // once NOTHING still tracks a live process — neither the durable PID record
-  // nor c8run's own `.process` pidfiles. `remainingPids` alone misses a process
-  // tracked only by a pidfile (e.g. one the durable record never captured, or
-  // whose record was already cleared), so gating on it would delete the port
-  // while that survivor still serves — and a later `cluster status` would
-  // advertise the default port for a custom-port cluster.
-  if (
-    pidfileSurvivors.length === 0 &&
-    !hasRunningClusterPidfiles(config.cacheDir)
-  ) {
-    rmSync(join(config.cacheDir, PORT_MARKER_FILE), { force: true });
   }
 
   if (attempted === 0 && !hadSuccessfulStop) {
@@ -3350,7 +3339,7 @@ export async function stopC8Run(
       const pidLabel = remainingPidfilePids.length === 1 ? 'PID' : 'PIDs';
       const purgeVersion =
         livePidfileSurvivors(persistedRecord)[0]?.version ||
-        markerVersion ||
+        recordVersion ||
         persistedRecord?.version ||
         record?.version;
       const purgeHint =
@@ -3377,7 +3366,7 @@ export async function stopC8Run(
     const pidLabel = unverifiedPidfilePids.length === 1 ? 'PID' : 'PIDs';
     const purgeVersion =
       livePidfileSurvivors(persistedRecord)[0]?.version ||
-      markerVersion ||
+      recordVersion ||
       persistedRecord?.version ||
       record?.version;
     const purgeHint =
@@ -3579,18 +3568,16 @@ export function buildC8RunLaunchEnv(env, platform = osPlatform()) {
 }
 
 /**
- * True when a cluster is currently running, returning its version. Requires
- * both marker files plus a live pidfile — a stale marker with no live
- * process must not misdirect a secrets call at a version that is not
- * actually running.
+ * True when the durable record identifies a currently running cluster.
+ * A stale record with no matching live process must not misdirect secrets
+ * operations to a version that is not actually running.
  */
-function runningMarkerVersion(cacheDir) {
-  const markerFile = join(cacheDir, ACTIVE_MARKER_FILE);
-  const versionFile = join(cacheDir, VERSION_MARKER_FILE);
-  if (!existsSync(markerFile) || !existsSync(versionFile)) return null;
-  if (!hasRunningClusterPidfiles(cacheDir)) return null;
-  const version = readFileSync(versionFile, 'utf-8').trim();
-  return version || null;
+function runningClusterVersion(cacheDir) {
+  const record = readRunningClusterRecord(cacheDir);
+  if (!record?.version || !isVersionInstanceRunning(cacheDir, record.version)) {
+    return null;
+  }
+  return record.version;
 }
 
 /**
@@ -3609,7 +3596,7 @@ export async function selectSecretsVersion(cacheDir, { explicit } = {}) {
     return resolveVersion(explicit, { preferLocal: true, cacheDir });
   }
 
-  const running = runningMarkerVersion(cacheDir);
+  const running = runningClusterVersion(cacheDir);
   if (running) return running;
 
   const installed = getInstalledVersionsList(cacheDir)
@@ -3740,32 +3727,25 @@ export function clusterUrls(port = DEFAULT_HTTP_PORT) {
 
 /** HTTP port recorded by the latest start attempt, or the c8run default. */
 export function readClusterPort(cacheDir) {
-  const portFile = join(cacheDir, PORT_MARKER_FILE);
-  if (!existsSync(portFile)) return DEFAULT_HTTP_PORT;
-  const raw = readFileSync(portFile, 'utf-8').trim();
-  const port = /^\d+$/.test(raw) ? Number(raw) : NaN;
-  return port >= 1 && port <= 65535 ? port : DEFAULT_HTTP_PORT;
+  return readRunningClusterRecord(cacheDir)?.port ?? DEFAULT_HTTP_PORT;
 }
 
 export async function clusterStatus(cacheDir) {
   const logger = getLogger();
-  const markerFile = join(cacheDir, ACTIVE_MARKER_FILE);
-  const versionFile = join(cacheDir, VERSION_MARKER_FILE);
-
-  const markerExists = existsSync(markerFile);
   const record = readRunningClusterRecord(cacheDir);
-  // A live process may exist without (or despite) a marker — e.g. after its
-  // install dir was replaced/removed, orphaning it (#560). Detect it so status
-  // never reports "stopped" while a tracked cluster process is still alive.
+  // Include both the recorded process identities and c8run's live pidfiles so
+  // a process remains visible if its install dir was replaced or its start was
+  // interrupted before the durable PID snapshot was written.
   const processesRunning = hasRunningClusterPidfiles(cacheDir);
-  // The port is persisted before c8run starts and may be the only surviving
-  // endpoint record after an interrupted launch. Trust it whenever present;
-  // readClusterPort falls back to the c8run default when it is absent or invalid.
   const CLUSTER_URLS = clusterUrls(readClusterPort(cacheDir));
-  const markerVersion = markerExists && existsSync(versionFile)
-    ? readFileSync(versionFile, 'utf-8').trim() || null
-    : null;
-  const version = markerVersion ?? record?.version ?? null;
+  const version = record?.version ?? null;
+  const livePidfileVersions = getLivePidfileVersions(
+    cacheDir,
+    record ? pidfileValidationSignatures(record) : new Map(),
+  );
+  const hasLiveRecordedProcesses =
+    liveRecordedPids(cacheDir).length > 0 ||
+    livePidfileSurvivors(record).length > 0;
 
   // Check live health endpoint regardless of marker
   let isHealthy = false;
@@ -3788,10 +3768,12 @@ export async function clusterStatus(cacheDir) {
   // Only attribute a failure to survivors of that startup, never to unrelated
   // pidfiles or a shared health endpoint that happens to respond.
   const startupFailed = record?.startupFailed === true && liveRecordedPids(cacheDir).length > 0;
-  // A missing marker alone does not explain why processes are still running.
-  const untracked = !markerExists && processesRunning;
+  const untracked =
+    processesRunning &&
+    (record?.startupSucceeded !== true ||
+      (hasLiveRecordedProcesses && livePidfileVersions.length === 0));
 
-  // Startup failure and missing-marker diagnostics take precedence over shared
+  // Startup failure and untracked-process diagnostics take precedence over shared
   // health: a responding endpoint does not establish readiness of every tenant.
   let status;
   if (startupFailed) {
@@ -3800,7 +3782,7 @@ export async function clusterStatus(cacheDir) {
     status = 'running (untracked)';
   } else if (isHealthy) {
     status = 'running';
-  } else if (markerExists) {
+  } else if (processesRunning) {
     status = 'starting or unresponsive';
   } else {
     status = 'stopped';
@@ -3809,7 +3791,7 @@ export async function clusterStatus(cacheDir) {
   const recovery = startupFailed
     ? 'Cluster processes are still running after a failed startup. Review the startup error or c8run logs; a responding shared health endpoint does not mean all tenants are ready. Run c8ctl cluster stop before retrying.'
     : untracked
-      ? 'Cluster processes are still running without an active c8ctl marker. The startup outcome is unknown. Stop them with: c8ctl cluster stop'
+      ? 'Cluster processes are still running without a confirmed successful startup or matching install-directory PID file. The startup outcome is unknown. Stop them with: c8ctl cluster stop'
       : undefined;
 
   if (globalThis.c8ctl?.getLogger().mode === 'json') {
@@ -3823,7 +3805,7 @@ export async function clusterStatus(cacheDir) {
     return;
   }
 
-  if (!markerExists && !isHealthy && !processesRunning) {
+  if (!isHealthy && !processesRunning) {
     console.log('Cluster status: stopped');
     console.log('');
     console.log('  Start with: c8ctl cluster start');
@@ -4040,21 +4022,9 @@ export function assertPlanCurrent(plan) {
   }
 }
 
-// Return true if the given version appears to be currently running.
-// Requires both marker files to identify the running version, then confirms
-// with live .process pidfiles. Without markers we cannot attribute any
-// running process to a specific version, so we return false — consistent
-// with stopC8Run treating marker absence as "not running".
+// Return true if a live recorded process or pidfile belongs to the given version.
 function isVersionRunning(cacheDir, version) {
-  const markerFile = join(cacheDir, ACTIVE_MARKER_FILE);
-  const versionFile = join(cacheDir, VERSION_MARKER_FILE);
-
-  if (!existsSync(markerFile) || !existsSync(versionFile)) return false;
-
-  const markerVersion = readFileSync(versionFile, 'utf-8').trim();
-  if (markerVersion !== version) return false;
-
-  return hasRunningClusterPidfiles(cacheDir);
+  return getLiveClusterVersions(cacheDir).has(version);
 }
 
 // ---------------------------------------------------------------------------
@@ -4085,14 +4055,13 @@ export async function deleteVersion(cacheDir, versionSpec, plan) {
     process.exit(1);
   }
 
-  // Safety backstop: if processes are running but either marker is absent we
-  // cannot confirm the version, so refuse rather than risk deleting a live install.
+  // Refuse when live processes cannot be attributed to an installed version.
   if (
-    (!existsSync(join(cacheDir, ACTIVE_MARKER_FILE)) || !existsSync(join(cacheDir, VERSION_MARKER_FILE))) &&
-    hasRunningClusterPidfiles(cacheDir)
+    hasRunningClusterPidfiles(cacheDir) &&
+    getLiveClusterVersions(cacheDir).size === 0
   ) {
     logger.error(
-      'A cluster appears to be running (processes detected) but the cluster marker is missing. ' +
+      'A cluster appears to be running (processes detected), but its version cannot be confirmed. ' +
       'Run c8ctl cluster stop first.'
     );
     process.exit(1);
@@ -4140,14 +4109,13 @@ export async function purgeClusterData(cacheDir, versionSpec, plan) {
     process.exit(1);
   }
 
-  // Safety backstop: if processes are running but either marker is absent we
-  // cannot confirm the version, so refuse rather than risk purging a live cluster.
+  // Refuse when live processes cannot be attributed to an installed version.
   if (
-    (!existsSync(join(cacheDir, ACTIVE_MARKER_FILE)) || !existsSync(join(cacheDir, VERSION_MARKER_FILE))) &&
-    hasRunningClusterPidfiles(cacheDir)
+    hasRunningClusterPidfiles(cacheDir) &&
+    getLiveClusterVersions(cacheDir).size === 0
   ) {
     logger.error(
-      'A cluster appears to be running (processes detected) but the cluster marker is missing. ' +
+      'A cluster appears to be running (processes detected), but its version cannot be confirmed. ' +
       'Run c8ctl cluster stop first.'
     );
     process.exit(1);
@@ -4349,18 +4317,12 @@ export async function followLogsUntilInterrupted(files, options = {}) {
 
 export async function streamLogs(cacheDir) {
   const logger = getLogger();
-  const markerFile = join(cacheDir, ACTIVE_MARKER_FILE);
-  const versionFile = join(cacheDir, VERSION_MARKER_FILE);
-
-  if (!existsSync(markerFile)) {
+  const version = runningClusterVersion(cacheDir);
+  if (!version && !hasRunningClusterPidfiles(cacheDir)) {
     logger.warn('No cluster is currently running.');
     logger.info('Start one with: c8ctl cluster start', { essential: true });
     return;
   }
-
-  const version = existsSync(versionFile)
-    ? readFileSync(versionFile, 'utf-8').trim()
-    : null;
 
   if (!version) {
     logger.error('Cannot determine running cluster version. Try restarting the cluster.');
