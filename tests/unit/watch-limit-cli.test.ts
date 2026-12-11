@@ -23,8 +23,8 @@ const PRELOAD = pathToFileURL(
 
 const HINTS: Record<string, RegExp> = {
 	ENOSPC: /fs\.inotify\.max_user_watches/,
-	EMFILE: /open files/,
-	ENFILE: /open files/,
+	EMFILE: /ulimit -n \d+/,
+	ENFILE: /system has too many open files/,
 };
 
 describe("watch fails on a system watcher limit", () => {

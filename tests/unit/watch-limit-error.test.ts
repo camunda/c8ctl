@@ -18,13 +18,34 @@ describe("watchLimitError", () => {
 		assert.strictEqual(result.cause, cause);
 	});
 
-	for (const code of ["EMFILE", "ENFILE"]) {
-		test(`${code} is a system limit with an open-files hint`, () => {
-			const result = watchLimitError(errnoError(code, `${code}: too many`));
-			assert.ok(result);
-			assert.match(result.message, /open files/);
-		});
-	}
+	test("EMFILE gets the per-process hint with a number for ulimit -n", () => {
+		const result = watchLimitError(errnoError("EMFILE", "EMFILE: too many"));
+		assert.ok(result);
+		assert.match(result.message, /This process has too many open files/);
+		assert.match(result.message, /ulimit -n \d+/);
+		assert.doesNotMatch(result.message, /sysctl/);
+	});
+
+	test("ENFILE gets the system-wide hint, without ulimit", () => {
+		const result = watchLimitError(errnoError("ENFILE", "ENFILE: too many"));
+		assert.ok(result);
+		assert.match(result.message, /The system has too many open files/);
+		assert.match(result.message, /fs\.file-max=<n>/);
+		assert.match(result.message, /kern\.maxfiles=<n>/);
+		assert.doesNotMatch(result.message, /ulimit/);
+	});
+
+	test("each limit code gets its own hint", () => {
+		const hints = ["ENOSPC", "EMFILE", "ENFILE"].map(
+			(code) => watchLimitError(errnoError(code, code))?.message.split("\n")[1],
+		);
+		assert.ok(hints.every((h) => h));
+		assert.strictEqual(new Set(hints).size, 3);
+	});
+
+	test("an inherited object key is not a limit code", () => {
+		assert.strictEqual(watchLimitError(errnoError("toString", "x")), undefined);
+	});
 
 	for (const code of ["ELOOP", "EACCES", "EPERM", "ENOENT"]) {
 		test(`${code} is an entry error, retried rather than failed`, () => {
