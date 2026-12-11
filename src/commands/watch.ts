@@ -49,7 +49,9 @@ import {
 	resolveIgnoreBaseDir,
 	startStartupReconcile,
 	submittedDiffers,
+	usesTreeWatch,
 	watchLimitError,
+	watchTree,
 } from "../utils/index.ts";
 import {
 	checkServerSupportsExtensions,
@@ -568,6 +570,38 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		let current: FSWatcher | undefined;
 		let closed = false;
 		let warned = false;
+		if (options.recursive && usesTreeWatch()) {
+			// Walk the tree and watch each folder on its own, so a bad entry
+			// is reported and retried by itself, also when it appears while
+			// watching, and the rest of the tree stays watched (#929).
+			const tree = watchTree(
+				path,
+				listener,
+				{
+					onBadEntry: (failedPath, error) => {
+						logger.warn(
+							`⚠️  Cannot watch ${failedPath}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
+						);
+					},
+					onHealthy: () => {
+						if (shuttingDown) return;
+						logger.info(`👁️  Watching ${path} again`);
+						// Changes inside the bad entries produced no events:
+						// reconcile so they are deployed now.
+						onRecovered();
+					},
+					onWatcherError: (_failedPath, error) => {
+						logger.error("Watcher error", normalizeToError(error));
+					},
+					onLimit: (error) => {
+						if (!failWatch) throw error;
+						failWatch(error);
+					},
+				},
+				{ retryMs: WATCH_RETRY_MS },
+			);
+			return { close: () => tree.close() };
+		}
 		const arm = (): void => {
 			if (closed || shuttingDown) return;
 			try {

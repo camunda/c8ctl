@@ -1,0 +1,185 @@
+/**
+ * Direct tests of watchTree's per-folder watching (#929, review of
+ * https://github.com/camunda/c8ctl/pull/1070).
+ */
+import assert from "node:assert";
+import {
+	mkdirSync,
+	mkdtempSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	watch,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, test } from "node:test";
+import { usesTreeWatch, watchTree } from "../../src/utils/index.ts";
+
+const skip = !usesTreeWatch() && "watchTree is used only on Linux";
+
+describe("watchTree", { skip }, () => {
+	let dir: string;
+	let handle: { close: () => void } | undefined;
+	const events: string[] = [];
+	const warnings: string[] = [];
+
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "tree-watch-"));
+		events.length = 0;
+		warnings.length = 0;
+	});
+	afterEach(() => {
+		handle?.close();
+		handle = undefined;
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	const start = (root: string): void => {
+		handle = watchTree(
+			root,
+			(_e, f) => {
+				if (f !== null) events.push(f);
+			},
+			{ onBadEntry: (p) => warnings.push(p), onHealthy: () => {} },
+			{ retryMs: 20 },
+		);
+	};
+	const until = async (cond: () => boolean): Promise<void> => {
+		for (let i = 0; i < 200 && !cond(); i++)
+			await new Promise((r) => setTimeout(r, 10));
+		assert.ok(cond(), `timed out; events: ${events.join(", ")}`);
+	};
+
+	test("reports an edit to an external file-symlink target under the link's path", async () => {
+		const root = join(dir, "w");
+		mkdirSync(root);
+		mkdirSync(join(dir, "shared"));
+		writeFileSync(join(dir, "shared", "main.bpmn"), "a");
+		symlinkSync(join(dir, "shared", "main.bpmn"), join(root, "alias.bpmn"));
+		start(root);
+		writeFileSync(join(dir, "shared", "main.bpmn"), "b");
+		await until(() => events.includes("alias.bpmn"));
+	});
+
+	test("keeps reporting an external file-symlink target after an atomic save", async () => {
+		const root = join(dir, "w");
+		mkdirSync(root);
+		mkdirSync(join(dir, "shared"));
+		const target = join(dir, "shared", "main.bpmn");
+		writeFileSync(target, "a");
+		symlinkSync(target, join(root, "alias.bpmn"));
+		start(root);
+		writeFileSync(join(dir, "shared", ".tmp"), "b");
+		renameSync(join(dir, "shared", ".tmp"), target);
+		await until(() => events.includes("alias.bpmn"));
+		await new Promise((r) => setTimeout(r, 50));
+		events.length = 0;
+		writeFileSync(target, "c");
+		await until(() => events.includes("alias.bpmn"));
+	});
+
+	test("reports and retries a file-symlink target that cannot be watched", async () => {
+		const root = join(dir, "w");
+		mkdirSync(root);
+		mkdirSync(join(dir, "shared"));
+		writeFileSync(join(dir, "shared", "main.bpmn"), "a");
+		symlinkSync(join(dir, "shared", "main.bpmn"), join(root, "alias.bpmn"));
+		let failures = 2;
+		let healthy = 0;
+		handle = watchTree(
+			root,
+			(_e, f) => {
+				if (f !== null) events.push(f);
+			},
+			{ onBadEntry: (p) => warnings.push(p), onHealthy: () => healthy++ },
+			{
+				retryMs: 20,
+				watchFn: (path, l) => {
+					if (path === realpathSync(join(dir, "shared")) && failures-- > 0)
+						throw Object.assign(new Error("denied"), { code: "EACCES" });
+					return watch(path, l);
+				},
+			},
+		);
+		assert.deepStrictEqual(warnings, [join(root, "alias.bpmn")]);
+		await until(() => healthy === 1);
+		assert.strictEqual(warnings.length, 1);
+		writeFileSync(join(dir, "shared", "main.bpmn"), "b");
+		await until(() => events.includes("alias.bpmn"));
+	});
+
+	test("watches a folder reached first through a symlink alias under its own path too", async () => {
+		const root = join(dir, "w");
+		mkdirSync(join(root, "resources"), { recursive: true });
+		symlinkSync(join(root, "resources"), join(root, "a-alias"));
+		start(root);
+		writeFileSync(join(root, "resources", "main.bpmn"), "b");
+		await until(() => events.includes(join("resources", "main.bpmn")));
+	});
+
+	test("re-arms a folder renamed away and recreated", async () => {
+		const root = join(dir, "w");
+		mkdirSync(join(root, "sub"), { recursive: true });
+		start(root);
+		renameSync(join(root, "sub"), join(dir, "old"));
+		mkdirSync(join(root, "sub"));
+		await new Promise((r) => setTimeout(r, 100));
+		events.length = 0;
+		writeFileSync(join(root, "sub", "x.bpmn"), "x");
+		await until(() => events.includes(join("sub", "x.bpmn")));
+	});
+
+	test("reports an unchanged symlink loop once across retries", async () => {
+		const root = join(dir, "w");
+		mkdirSync(root);
+		symlinkSync("loop", join(root, "loop"));
+		start(root);
+		await new Promise((r) => setTimeout(r, 200));
+		assert.deepStrictEqual(warnings, [join(root, "loop")]);
+	});
+
+	test("reports an unchanged symlink loop once when an event reinspects it", async () => {
+		const root = join(dir, "w");
+		mkdirSync(root);
+		symlinkSync("loop", join(root, "loop"));
+		let rootListener:
+			| ((e: string, f: string | Buffer | null) => void)
+			| undefined;
+		handle = watchTree(
+			root,
+			(_e, f) => {
+				if (f !== null) events.push(f);
+			},
+			{ onBadEntry: (p) => warnings.push(p), onHealthy: () => {} },
+			{
+				retryMs: 1000,
+				watchFn: (path, l) => {
+					if (path === root) rootListener = l;
+					return watch(path, l);
+				},
+			},
+		);
+		assert.ok(rootListener);
+		rootListener("change", "loop");
+		rootListener("rename", "loop");
+		assert.deepStrictEqual(warnings, [join(root, "loop")]);
+	});
+
+	test("follows a folder-symlink target renamed away and recreated", async () => {
+		const root = join(dir, "w");
+		mkdirSync(root);
+		mkdirSync(join(dir, "shared"));
+		symlinkSync(join("..", "shared"), join(root, "alias"));
+		start(root);
+		renameSync(join(dir, "shared"), join(dir, "old"));
+		await new Promise((r) => setTimeout(r, 100));
+		mkdirSync(join(dir, "shared"));
+		await new Promise((r) => setTimeout(r, 100));
+		events.length = 0;
+		writeFileSync(join(dir, "shared", "x.bpmn"), "x");
+		await until(() => events.includes(join("alias", "x.bpmn")));
+	});
+});
