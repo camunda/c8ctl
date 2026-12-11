@@ -1557,7 +1557,7 @@ Call any Orchestration Cluster API operation; run 'c8ctl cluster-api --help' for
 | `--reset` | boolean |  | refresh: drop the refreshed catalog and use the SDK's again |
 | `--ref` | string |  | refresh: git ref of the spec repository (branch, tag or SHA; default main) |
 | `--repo` | string |  | refresh: spec repository (default https://github.com/camunda/camunda.git) |
-| `--from-cluster` | boolean |  | refresh: use the spec the connected cluster serves (/v3/api-docs) |
+| `--from-cluster` | boolean |  | refresh: use the Orchestration Cluster API spec the connected cluster serves (/v3/api-docs/Orchestration Cluster API) |
 
 **Examples:**
 

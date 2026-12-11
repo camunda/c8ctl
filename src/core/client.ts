@@ -298,11 +298,27 @@ export function createClientFromConfig(
 
 	const client = createCamundaClient(options);
 	if (options.fetch) gatewayFetches.set(client, options.fetch);
+	if (config.exactBaseUrl) exactBaseClients.add(client);
 	return client;
 }
 
 /** The fetch each client created here sends its requests with. */
 const gatewayFetches = new WeakMap<CamundaClient, FetchFn>();
+
+/** Clients built from a config with `exactBaseUrl` set. */
+const exactBaseClients = new WeakSet<CamundaClient>();
+
+/**
+ * Whether `client` targets its REST base URL exactly: the SDK's
+ * `restAddressExact` (e.g. `CAMUNDA_REST_ADDRESS_EXACT`) or a gateway
+ * profile's `exactBaseUrl` — the same rule `restAddressExactForProfile`
+ * applies to previews.
+ */
+export function clientRestAddressExact(client: CamundaClient): boolean {
+	return (
+		client.getConfig().restAddressExact === true || exactBaseClients.has(client)
+	);
+}
 
 /**
  * The fetch `client` sends its requests with, when c8ctl gave it one (a
