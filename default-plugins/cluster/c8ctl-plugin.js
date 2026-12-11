@@ -268,10 +268,6 @@ function readLocalAliasMapping(cacheDir, alias, { includeRecoverable = false } =
  * build is a prerelease never counts — whether pinned ("c8run-8.10.0-alpha1")
  * or a rolling dir that still holds an alpha build ("c8run-8.10/c8run-8.10.0-alpha1").
  */
-export function _findInstalledAliasTarget(cacheDir, value, alias, opts) {
-  return findInstalledAliasTarget(cacheDir, value, alias, opts);
-}
-
 function findInstalledAliasTarget(cacheDir, value, alias, { includeRecoverable = false } = {}) {
   // includeRecoverable: also count an install that exists only as a recoverable
   // `.replaced-` backup, which the next sweep restores (#927). delete/purge
@@ -298,6 +294,11 @@ function findInstalledAliasTarget(cacheDir, value, alias, { includeRecoverable =
   }
 
   return null;
+}
+
+/** Test-only export of findInstalledAliasTarget. */
+export function _findInstalledAliasTarget(cacheDir, value, alias, opts) {
+  return findInstalledAliasTarget(cacheDir, value, alias, opts);
 }
 
 /** True for a build dir like "c8run-8.10.0-alpha1" (anything with a semver prerelease suffix). */
