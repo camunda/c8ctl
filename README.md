@@ -34,7 +34,7 @@ c8ctl (_pronounced: "cocktail"_) is a minimal-dependency CLI for everything Camu
 - **MCP, Installed**: `c8ctl mcp install` wires the Camunda orchestration MCP server into your AI harness (Claude, Copilot, and more); add `--docs` to include the docs server
 - **Agent Skills**: `c8ctl skills install` adds Camunda AI coding skills to your agent
 - **MCP Proxy**: Bridge local MCP clients to remote Camunda 8 for AI agent integration
-- **Camunda-provided LLM keys**: `c8ctl llm configure` signs in to the local key service and configures connector secrets without printing the API key; `c8ctl llm remove` deletes them again
+- **Camunda-provided LLM keys**: `c8ctl llm configure` signs in to the local key service and configures connector secrets without printing the API key; `c8ctl llm remove` deletes them again and requires local c8run to inspect the store
 - **Agent Flags**: `--dry-run` previews API requests and `--fields` filters output columns; machine-readable JSON help and [CONTEXT.md](CONTEXT.md) give agents the full command surface
 
 ### Extensible

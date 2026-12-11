@@ -86,7 +86,7 @@ export const metadata: PluginMetadata = {
 The default service is ${DEFAULT_SERVICE_URL}. Set ${SERVICE_URL_ENV} or pass --service-url to use another service. The key is sent to c8run over stdin and is never printed.
 The service must be running before sign-in. The command checks reachability before opening the login page and fails promptly if the service is unavailable.
 The command waits up to 300 seconds for sign-in by default; use --timeout to change the wait time.
-llm remove deletes the three connector secrets from the local store. It needs no key service or sign-in, skips secrets that are not set, and leaves every other secret untouched. --dry-run previews which of the three secrets are present without deleting them.`,
+llm remove deletes the three connector secrets from the local store. It needs no key service or sign-in, skips secrets that are not set, and leaves every other secret untouched. A local c8run installation is required to inspect the store. --dry-run previews which of the three secrets are present without deleting them.`,
 			subcommands: [
 				{
 					name: "configure",
@@ -219,9 +219,10 @@ async function llmHandler(
  * Delete the three Camunda-provided LLM connector secrets from the local
  * c8run store. Only the secrets `llm configure` sets are touched, and only
  * when the store actually holds them — a partial or missing configuration
- * (for example a Rocket Launch setup) is a successful no-op, as is a
- * machine without a local c8run installation. No key service or sign-in
- * is involved. A secret that cannot be deleted is reported and fails the
+ * (for example a Rocket Launch setup) is a successful no-op. A local c8run
+ * installation is required to inspect the store because its configured
+ * secrets directory can outlive the binary. No key service or sign-in is
+ * involved. A secret that cannot be deleted is reported and fails the
  * command; the remaining secrets are still removed.
  */
 async function llmRemove(ctx: PluginCtx): Promise<void> {
@@ -247,6 +248,11 @@ async function llmRemove(ctx: PluginCtx): Promise<void> {
 				error instanceof Error ? error.message : "Unknown failure.";
 			failures.push(`${name}: ${detail}`);
 		}
+	}
+	if (removed.length > 0) {
+		ctx.logger.warn(
+			"A running cluster may keep using removed LLM connector secrets until it is restarted.",
+		);
 	}
 	if (failures.length > 0) {
 		throw new Error(
@@ -275,13 +281,17 @@ async function llmRemove(ctx: PluginCtx): Promise<void> {
 /**
  * The LLM secrets currently in the local store, in `SECRET_NAMES` order.
  * c8run prints one secret name per line; anything else on stdout (and
- * every unrelated name) is ignored. A machine without a local c8run has
- * no manageable store, so an empty list stands in for it.
+ * every unrelated name) is ignored. If c8run is unavailable, the store
+ * cannot be inspected and the operation fails closed.
  */
 async function listLlmSecrets(): Promise<SecretName[]> {
 	const result = await runSecretsCommand(["list"]);
 	if (result.code !== 0) {
-		if (/No c8run installed locally/.test(result.stderr)) return [];
+		if (/No c8run installed locally/.test(result.stderr)) {
+			throw new Error(
+				"Cannot inspect the local connector secrets because c8run is not installed locally. Install c8run and retry; the configured secrets directory may still contain values.",
+			);
+		}
 		throw new Error(
 			`Could not list the local connector secrets: ${result.stderr.trim() || `exit code ${result.code}`}`,
 		);

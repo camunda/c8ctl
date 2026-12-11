@@ -210,6 +210,8 @@ describe("c8ctl llm remove", () => {
 			assert.ok(isRecord(output));
 			assert.strictEqual(output.status, "success");
 			assert.deepStrictEqual(output.removed, LLM_SECRETS);
+			assert.match(result.stderr, /"status":"warning"/);
+			assert.match(result.stderr, /running cluster.*restarted/i);
 			assert.deepStrictEqual(readState(sandbox.stateFile), [
 				"UNRELATED_SECRET",
 			]);
@@ -231,6 +233,8 @@ describe("c8ctl llm remove", () => {
 			assert.ok(isRecord(output));
 			assert.strictEqual(output.status, "success");
 			assert.deepStrictEqual(output.removed, ["CAMUNDA_PROVIDED_LLM_API_KEY"]);
+			assert.match(result.stderr, /"status":"warning"/);
+			assert.match(result.stderr, /running cluster.*restarted/i);
 			assert.deepStrictEqual(readState(sandbox.stateFile), []);
 		} finally {
 			sandbox.cleanup();
@@ -251,28 +255,30 @@ describe("c8ctl llm remove", () => {
 			assert.strictEqual(output.status, "success");
 			assert.deepStrictEqual(output.removed, []);
 			assert.match(String(output.message), /No Camunda-provided LLM/);
+			assert.doesNotMatch(result.stderr, /running cluster.*restarted/i);
 		} finally {
 			sandbox.cleanup();
 		}
 	});
 
-	test("succeeds as a no-op when no c8run is installed locally", async () => {
+	test("fails closed when c8run is unavailable but a secrets directory remains", async () => {
 		const tempDir = makeTempDir("c8ctl-llm-remove-no-c8run-");
 		const cacheDir = join(tempDir, "empty-cache");
+		const secretsDir = join(tempDir, "persistent-secrets");
 		mkdirSync(cacheDir, { recursive: true });
+		mkdirSync(secretsDir, { recursive: true });
 		try {
 			const result = await runLlmRemove({
-				env: { C8RUN_CACHE_DIR: cacheDir },
+				env: {
+					C8RUN_CACHE_DIR: cacheDir,
+					C8RUN_SECRETS_DIR: secretsDir,
+				},
 			});
-			assert.strictEqual(
-				result.status,
-				0,
-				`stderr: ${result.stderr}\nstdout: ${result.stdout}`,
-			);
-			const output: unknown = JSON.parse(result.stdout);
-			assert.ok(isRecord(output));
-			assert.strictEqual(output.status, "success");
-			assert.deepStrictEqual(output.removed, []);
+			assert.notStrictEqual(result.status, 0);
+			const output = `${result.stdout}\n${result.stderr}`;
+			assert.match(output, /Cannot inspect the local connector secrets/i);
+			assert.match(output, /c8run/i);
+			assert.doesNotMatch(result.stdout, /"status":"success"/);
 		} finally {
 			rmSync(tempDir, { recursive: true, force: true });
 		}
@@ -291,6 +297,8 @@ describe("c8ctl llm remove", () => {
 			assert.notStrictEqual(result.status, 0);
 			const output = `${result.stdout}\n${result.stderr}`;
 			assert.match(output, /CAMUNDA_PROVIDED_LLM_API_ENDPOINT/);
+			assert.match(result.stderr, /"status":"warning"/);
+			assert.match(result.stderr, /running cluster.*restarted/i);
 			// The failure of one secret does not stop the others.
 			assert.deepStrictEqual(readState(sandbox.stateFile), [
 				"CAMUNDA_PROVIDED_LLM_API_ENDPOINT",

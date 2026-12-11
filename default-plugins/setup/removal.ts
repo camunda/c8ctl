@@ -128,7 +128,8 @@ export async function inspectSetupRemovalInventory({
 	/**
 	 * The Camunda-provided LLM connector secrets the local store holds, in
 	 * the llm plugin's own words (`llm remove --dry-run`). Removal runs
-	 * before cluster teardown, while a c8run binary is still available.
+	 * before cluster teardown deletes c8run binaries; an unavailable binary
+	 * makes the probe fail closed and the secrets are left untouched.
 	 */
 	detectLlmSecrets?: () => Promise<SetupLlmSecretsRemoval | undefined>;
 	/**
