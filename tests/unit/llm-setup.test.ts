@@ -497,9 +497,11 @@ describe("c8ctl llm setup", () => {
 			);
 			assert.ok(result.callbackResponse);
 			assert.strictEqual(result.callbackResponse.status, 200);
-			assert.match(result.callbackResponse.body, /Camunda-provided LLM/);
-			assert.match(result.callbackResponse.body, /@octocat/);
-			assert.match(result.callbackResponse.body, /GitHub account: 42 days old/);
+			assert.match(result.callbackResponse.body, /aria-label="Camunda"/);
+			assert.match(result.callbackResponse.body, /Key received/);
+			assert.match(result.callbackResponse.body, /Signed in as @octocat\./);
+			// Account age is anti-abuse metadata, not profile chrome.
+			assert.doesNotMatch(result.callbackResponse.body, /\d+ days? old/);
 			assert.match(
 				result.callbackResponse.body,
 				/Your key is ready, with \$3\.25 of credit left\./,
@@ -711,7 +713,7 @@ describe("c8ctl llm setup", () => {
 			});
 			assert.notStrictEqual(result.status, 0);
 			assert.ok(result.callbackResponse);
-			assert.match(result.callbackResponse.body, /Key handoff failed\./);
+			assert.match(result.callbackResponse.body, /Key handoff failed</);
 			assert.strictEqual(service.exchanges.length, 0);
 			assert.strictEqual(readFileSync(captureFile, "utf-8"), previousState);
 		} finally {
@@ -780,7 +782,7 @@ describe("c8ctl llm setup", () => {
 				/callback.*safety deadline/i,
 			);
 			assert.ok(callbackResponse);
-			assert.match(callbackResponse.body, /Key handoff failed\./);
+			assert.match(callbackResponse.body, /Key handoff failed</);
 			assert.strictEqual(service.exchanges.length, 0);
 		} finally {
 			clearTimeout(callbackReleaseTimer);
@@ -861,7 +863,11 @@ describe("c8ctl llm setup", () => {
 			});
 			assert.notStrictEqual(result.status, 0);
 			assert.ok(result.callbackResponse);
-			assert.match(result.callbackResponse.body, /Key handoff failed\./);
+			assert.match(result.callbackResponse.body, /Key handoff failed</);
+			assert.match(
+				result.callbackResponse.body,
+				/Run <code>c8ctl llm setup<\/code> again in your terminal\./,
+			);
 			assert.strictEqual(service.exchanges.length, 1);
 			assert.strictEqual(readFileSync(captureFile, "utf-8"), previousState);
 			assert.ok(
@@ -898,7 +904,7 @@ describe("c8ctl llm setup", () => {
 
 			assert.notStrictEqual(result.status, 0);
 			assert.ok(result.callbackResponse);
-			assert.match(result.callbackResponse.body, /Key handoff failed\./);
+			assert.match(result.callbackResponse.body, /Key handoff failed</);
 			assert.strictEqual(service.exchanges.length, 1);
 			assert.strictEqual(redirectTarget.exchanges.length, 0);
 			assert.strictEqual(readFileSync(captureFile, "utf-8"), previousState);
@@ -928,7 +934,7 @@ describe("c8ctl llm setup", () => {
 			});
 			assert.notStrictEqual(result.status, 0);
 			assert.ok(result.callbackResponse);
-			assert.match(result.callbackResponse.body, /Key handoff failed\./);
+			assert.match(result.callbackResponse.body, /Key handoff failed</);
 			assert.match(
 				`${result.stdout}\n${result.stderr}`,
 				/Earlier connector secrets may already have been updated/,
@@ -991,7 +997,7 @@ describe("c8ctl llm setup", () => {
 				),
 			);
 			assert.ok(!result.callbackResponse.body.includes("<script>"));
-			assert.match(result.callbackResponse.body, /GitHub account: 1 day old/);
+			assert.doesNotMatch(result.callbackResponse.body, /\d+ days? old/);
 			assert.match(
 				result.callbackResponse.body,
 				/Your key is ready, with \$4\.97 of credit left\./,
@@ -1031,6 +1037,7 @@ describe("c8ctl llm setup", () => {
 			assert.doesNotMatch(result.callbackResponse.body, /credit left/);
 			assert.doesNotMatch(result.callbackResponse.body, /\{\{[A-Z_]+\}\}/);
 			assert.doesNotMatch(result.callbackResponse.body, /undefined|NaN/);
+			assert.doesNotMatch(result.callbackResponse.body, /Signed in as/);
 			assert.match(
 				result.callbackResponse.body,
 				/You can close this tab and go back to the terminal\./,

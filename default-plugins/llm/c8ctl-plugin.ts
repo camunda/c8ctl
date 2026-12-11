@@ -39,7 +39,6 @@ interface ExchangeResult {
 	limitUsd?: number;
 	status?: "created" | "reissued";
 	githubLogin?: string;
-	accountAgeDays?: number;
 }
 
 const HTML_ESCAPES: Record<string, string> = {
@@ -611,13 +610,6 @@ async function exchangeCode({
 	) {
 		result.githubLogin = payload.githubLogin.trim();
 	}
-	if (
-		typeof payload.accountAgeDays === "number" &&
-		Number.isSafeInteger(payload.accountAgeDays) &&
-		payload.accountAgeDays >= 0
-	) {
-		result.accountAgeDays = payload.accountAgeDays;
-	}
 	return result;
 }
 
@@ -628,33 +620,37 @@ function escapeHtml(value: string): string {
 	);
 }
 
+// The template comes from the llm-key-service handoff pages. Its credit and
+// sign-off lines assume the exchange payload carried them; when an optional
+// field is missing, the whole line degrades to its plain form instead of
+// rendering a half-filled sentence.
 function renderCallbackSuccessPage(exchange: ExchangeResult): string {
-	const githubHandle = exchange.githubLogin ? `@${exchange.githubLogin}` : "";
-	const accountAge =
-		exchange.accountAgeDays !== undefined
-			? `GitHub account: ${exchange.accountAgeDays} day${exchange.accountAgeDays === 1 ? "" : "s"} old`
-			: "";
-	const statusMessage =
-		exchange.limitUsd !== undefined
-			? `Your key is ready, with $${exchange.limitUsd.toFixed(2)} of credit left.`
-			: "Your key is ready.";
+	let page = CALLBACK_SUCCESS_TEMPLATE;
+	if (exchange.limitUsd === undefined) {
+		page = page.replace(
+			/, with \$\{\{REMAINING_BUDGET\}\} of credit left\./,
+			".",
+		);
+	}
+	if (!exchange.githubLogin) {
+		page = page.replace(
+			"Signed in as @{{GITHUB_LOGIN}}. You can close this tab",
+			"You can close this tab",
+		);
+	}
 	const reissueNote =
 		exchange.status === "reissued"
 			? "Your old key is disabled, and its remaining credit moved to this key."
 			: "";
 	const replacements: Record<string, string> = {
-		GITHUB_HANDLE: githubHandle,
-		ACCOUNT_AGE: accountAge,
-		STATUS_MESSAGE: statusMessage,
+		REMAINING_BUDGET: exchange.limitUsd?.toFixed(2) ?? "",
 		REISSUE_NOTE: reissueNote,
+		GITHUB_LOGIN: exchange.githubLogin ?? "",
 	};
-	return CALLBACK_SUCCESS_TEMPLATE.replace(
-		/\{\{([A-Z_]+)\}\}/g,
-		(placeholder, name: string) => {
-			if (!Object.hasOwn(replacements, name)) return placeholder;
-			return escapeHtml(replacements[name]);
-		},
-	);
+	return page.replace(/\{\{([A-Z_]+)\}\}/g, (placeholder, name: string) => {
+		if (!Object.hasOwn(replacements, name)) return placeholder;
+		return escapeHtml(replacements[name]);
+	});
 }
 
 function readSecret(
