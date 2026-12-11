@@ -127,10 +127,62 @@ import {
 // searches PATH for a `camunda-modeler` executable instead — the tests
 // put a real fixture file on PATH for that.
 
+// Keep the plugin's host-wide lifecycle lock inside each setup fixture.
+const LIFECYCLE_LOCK_PREFIX = "/tmp/c8ctl-modeler-lifecycle.lock";
+
+function remapLifecycleLockPath(path: fs.PathLike): fs.PathLike {
+	if (typeof path !== "string") return path;
+	const root = process.env.C8CTL_SETUP_STUB_LOCK_ROOT;
+	return root && path.startsWith(LIFECYCLE_LOCK_PREFIX)
+		? root + path.slice(LIFECYCLE_LOCK_PREFIX.length)
+		: path;
+}
+
+function remapFilesystemArgument(path: unknown): unknown {
+	return typeof path === "string" ? remapLifecycleLockPath(path) : path;
+}
+
 const originalExistsSync = fs.existsSync;
 fs.existsSync = (path: fs.PathLike): boolean =>
 	/Camunda Modeler\.app$|Camunda Modeler\.exe$/.test(String(path)) ||
-	originalExistsSync(path);
+	originalExistsSync(remapLifecycleLockPath(path));
+
+const originalReadFileSync = fs.readFileSync;
+Object.defineProperty(fs, "readFileSync", {
+	value: (...args: unknown[]) =>
+		Reflect.apply(originalReadFileSync, fs, [
+			remapFilesystemArgument(args[0]),
+			...args.slice(1),
+		]),
+});
+
+const originalWriteFileSync = fs.writeFileSync;
+Object.defineProperty(fs, "writeFileSync", {
+	value: (...args: unknown[]) =>
+		Reflect.apply(originalWriteFileSync, fs, [
+			remapFilesystemArgument(args[0]),
+			...args.slice(1),
+		]),
+});
+
+const originalLinkSync = fs.linkSync;
+Object.defineProperty(fs, "linkSync", {
+	value: (...args: unknown[]) =>
+		Reflect.apply(originalLinkSync, fs, [
+			remapFilesystemArgument(args[0]),
+			remapFilesystemArgument(args[1]),
+			...args.slice(2),
+		]),
+});
+
+const originalUnlinkSync = fs.unlinkSync;
+Object.defineProperty(fs, "unlinkSync", {
+	value: (...args: unknown[]) =>
+		Reflect.apply(originalUnlinkSync, fs, [
+			remapFilesystemArgument(args[0]),
+			...args.slice(1),
+		]),
+});
 
 const originalReaddirSync = fs.readdirSync;
 Object.defineProperty(fs, "readdirSync", {
@@ -168,7 +220,9 @@ Object.defineProperty(fs, "lstatSync", {
 				{ code: markerError },
 			);
 		}
-		return Reflect.apply(originalLstatSync, fs, args);
+		const mappedArgs = [...args];
+		mappedArgs[0] = remapFilesystemArgument(mappedArgs[0]);
+		return Reflect.apply(originalLstatSync, fs, mappedArgs);
 	},
 });
 

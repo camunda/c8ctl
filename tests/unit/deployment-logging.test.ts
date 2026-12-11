@@ -32,8 +32,10 @@ describe("Deployment Logging", () => {
 		// (see src/core/config.ts:getUserDataDir).
 		process.env.C8CTL_DATA_DIR = testDir;
 		process.env.C8CTL_MODELER_DIR = join(testDir, "modeler");
+		// This test stops at the API boundary. Do not let it deploy to a
+		// developer's default localhost cluster when one is running.
+		process.env.CAMUNDA_BASE_URL = "http://127.0.0.1:0";
 		// Clear all Camunda env vars to ensure test isolation
-		delete process.env.CAMUNDA_BASE_URL;
 		delete process.env.CAMUNDA_CLIENT_ID;
 		delete process.env.CAMUNDA_CLIENT_SECRET;
 		delete process.env.CAMUNDA_TOKEN_AUDIENCE;

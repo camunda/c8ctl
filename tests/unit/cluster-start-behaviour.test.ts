@@ -128,6 +128,64 @@ describe("CLI behavioural: cluster start failure", () => {
 		assert.doesNotMatch(combined, /TypeError/);
 	});
 
+	const schemeLessPasswords = [
+		["plain password", "mirror-password-canary"],
+		["password containing @", "mirror@password-canary"],
+		["password starting with //", "//mirror-password-canary"],
+	] as const;
+	for (const command of ["start", "install"] as const) {
+		const commandArgs =
+			command === "start"
+				? ["--c8-version", "0.0.0-nonexistent"]
+				: ["0.0.0-nonexistent"];
+		for (const [passwordCase, password] of schemeLessPasswords) {
+			for (const outputMode of ["text", "json"] as const) {
+				test(`${command} redacts scheme-less mirror credentials in ${outputMode} output (${passwordCase})`, async () => {
+					const dataDir = mkdtempSync(
+						join(tmpdir(), "c8ctl-scheme-less-mirror-"),
+					);
+					writeFileSync(
+						join(dataDir, "session.json"),
+						JSON.stringify({ outputMode: "text" }),
+					);
+					try {
+						const result = await c8WithOptions(
+							{
+								env: {
+									C8CTL_DATA_DIR: dataDir,
+									C8RUN_CACHE_DIR: join(dataDir, "cache"),
+									C8CTL_C8RUN_DOWNLOAD_URL: `qauser:${password}@127.0.0.1:9/`,
+								},
+							},
+							...(outputMode === "json" ? ["--json"] : []),
+							"cluster",
+							command,
+							...commandArgs,
+						);
+						const output = result.stdout + result.stderr;
+						assert.strictEqual(
+							result.status,
+							1,
+							"invalid mirror URL exits with an error",
+						);
+						assert.doesNotMatch(
+							output,
+							/qauser|mirror-password-canary|mirror@password-canary/,
+							"credentials must not appear in text or JSON output",
+						);
+						assert.match(
+							output,
+							/URL must start with http:\/\/ or https:\/\//,
+							"the error explains how to fix the URL",
+						);
+					} finally {
+						rmSync(dataDir, { recursive: true, force: true });
+					}
+				});
+			}
+		}
+	}
+
 	for (const password of ["sec-canary-x", "sec@canary-x", "sec canary-x"]) {
 		test(`list-remote with credentials in C8CTL_C8RUN_DOWNLOAD_URL redacts them in the error (password ${JSON.stringify(password)})`, async () => {
 			const result = await c8WithEnv(
@@ -148,6 +206,34 @@ describe("CLI behavioural: cluster start failure", () => {
 			assert.doesNotMatch(combined, /qauser/);
 		});
 	}
+
+	test("verbose output redacts proxy credentials when the proxy URL has no scheme", async () => {
+		const result = await c8WithEnv(
+			{
+				C8CTL_C8RUN_DOWNLOAD_URL: baseUrl,
+				HTTPS_PROXY: "proxyuser:proxy@password@proxy.example:3128",
+				NODE_USE_ENV_PROXY: "0",
+			},
+			"cluster",
+			"start",
+			"--c8-version",
+			"0.0.0-nonexistent",
+			"--verbose",
+		);
+
+		const output = result.stdout + result.stderr;
+		assert.strictEqual(
+			result.status,
+			1,
+			"the local 404 is reported as an error",
+		);
+		assert.doesNotMatch(
+			output,
+			/proxyuser|proxy@password/,
+			"proxy credentials must not appear in verbose output",
+		);
+		assert.match(output, /HTTPS_PROXY=\(set\)/);
+	});
 });
 
 describe("CLI behavioural: cluster start with a dropping download", () => {

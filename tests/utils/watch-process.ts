@@ -13,11 +13,10 @@
  * one helper avoids drift between the two surfaces.
  */
 
-import { type ChildProcessByStdio, spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { Readable } from "node:stream";
 import { makeTestEnv } from "./mocks.ts";
 import { pollUntil } from "./polling.ts";
 
@@ -101,10 +100,12 @@ export interface StartWatchOptions {
 	env?: Record<string, string>;
 	/** Extra Node.js flags placed before the CLI entry (e.g. `--import`). */
 	nodeArgs?: string[];
+	/** Pipe stdin so tests can send a deterministic signal to the child. */
+	stdin?: boolean;
 }
 
 export interface WatchProcess {
-	readonly child: ChildProcessByStdio<null, Readable, Readable>;
+	readonly child: ChildProcess;
 	/** Combined stdout+stderr captured so far. */
 	getOutput: () => string;
 	/**
@@ -112,6 +113,8 @@ export interface WatchProcess {
 	 * had to be SIGKILLed after `timeoutMs`.
 	 */
 	waitForExit: (timeoutMs?: number) => Promise<number | null>;
+	/** Send data to stdin when the process was started with `stdin: true`. */
+	sendInput: (input: string) => void;
 	/**
 	 * Always-safe cleanup: if the child is still alive, SIGKILL it and
 	 * wait for exit. Designed for use in `finally` blocks so a failed
@@ -138,9 +141,10 @@ export function startWatchProcess(options: StartWatchOptions): WatchProcess {
 		cwd = PROJECT_ROOT,
 		env: extraEnv = {},
 		nodeArgs = [],
+		stdin = false,
 	} = options;
 
-	const child = spawn(
+	const child: ChildProcess = spawn(
 		"node",
 		[
 			"--experimental-strip-types",
@@ -153,10 +157,13 @@ export function startWatchProcess(options: StartWatchOptions): WatchProcess {
 		{
 			cwd,
 			env: { ...makeTestEnv({ C8CTL_DATA_DIR: dataDir }), ...extraEnv },
-			stdio: ["ignore", "pipe", "pipe"],
+			stdio: [stdin ? "pipe" : "ignore", "pipe", "pipe"],
 		},
 	);
 
+	if (!child.stdout || !child.stderr) {
+		throw new Error("Watch process output streams must be piped.");
+	}
 	let output = "";
 	child.stdout.on("data", (chunk: Buffer) => {
 		output += chunk.toString();
@@ -198,6 +205,13 @@ export function startWatchProcess(options: StartWatchOptions): WatchProcess {
 		await waitForExit(timeoutMs);
 	};
 
+	const sendInput = (input: string): void => {
+		if (!child.stdin) {
+			throw new Error("This watch process was not started with piped stdin.");
+		}
+		child.stdin.write(input);
+	};
+
 	const kill = async (): Promise<void> => {
 		if (isAlive()) {
 			child.kill("SIGTERM");
@@ -210,6 +224,7 @@ export function startWatchProcess(options: StartWatchOptions): WatchProcess {
 		child,
 		getOutput: () => output,
 		waitForExit,
+		sendInput,
 		cleanup,
 		kill,
 	};
