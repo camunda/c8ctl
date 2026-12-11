@@ -47,6 +47,7 @@
     "prepublishOnly": "npm run build",
     "test": "npm run test:unit",
     "test:unit": "npm run build:dist && node --experimental-strip-types scripts/run-unit-tests.ts",
+    "test:unit:stress": "npm run test:unit -- --test-concurrency=64",
     "test:integration": "npm run build:vendor && node --experimental-strip-types scripts/run-integration-tests.ts",
     "dev": "node src/index.ts",
     "cli": "node src/index.ts",

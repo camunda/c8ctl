@@ -62,6 +62,12 @@ c8ctl/
 npm test
 ```
 
+To stress test-process startup and readiness deadlines, run the full unit suite with 64 test files in parallel:
+
+```bash
+npm run test:unit:stress
+```
+
 ### Run integration tests
 
 Integration tests mutate the cluster they run against (deployments, instances, suspensions, batch operations), so they are opt-in and need a **disposable** Camunda 8 cluster at `http://localhost:8080`.
