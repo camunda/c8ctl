@@ -332,34 +332,63 @@ export function getModelerDataDir(): string {
 /**
  * Error codes that mean the data directory (or a file in it) cannot be
  * created or written by this user — a configuration problem, not a bug.
+ * ENOENT and ELOOP cover a data directory that is a dangling or looping
+ * symlink, which `mkdirSync({ recursive: true })` cannot create through.
  */
 const DATA_DIR_WRITE_ERRORS = new Set([
 	"EACCES",
 	"EPERM",
 	"EROFS",
 	"ENOTDIR",
+	"ENOENT",
+	"ELOOP",
 	"ENOSPC",
 	"EDQUOT",
 ]);
 
+/** Error codes that mean a path in the data directory cannot be looked up. */
+const DATA_DIR_READ_ERRORS = new Set(["EACCES", "EPERM"]);
+
 /**
- * Turn a failure to create or write the c8ctl data directory into one
- * actionable error that names the path and `C8CTL_DATA_DIR`.
- * Errors that are not permission/path problems are returned unchanged.
+ * The c8ctl data directory (or a file in it) cannot be created, read or
+ * written. A `C8ctlError` with the stable code `data-dir-unavailable`, so
+ * hosts can branch on it; `details` keeps the path and the filesystem code,
+ * and `cause` the original error. The message is host-neutral: the CLI adds
+ * its `C8CTL_DATA_DIR` hint when rendering (`dataDirErrorMessage`).
  */
-export class DataDirWriteError extends Error {
-	constructor(path: string, code: string) {
+export class DataDirWriteError extends C8ctlError {
+	readonly path: string;
+	readonly fsCode: string;
+	constructor(
+		path: string,
+		fsCode: string,
+		cause?: unknown,
+		operation: "write to" | "read" = "write to",
+	) {
 		super(
-			`Cannot write to the c8ctl data directory ${path} (${code}). Set C8CTL_DATA_DIR to a directory you can write to.`,
+			"data-dir-unavailable",
+			`Cannot ${operation} the c8ctl data directory ${path} (${fsCode}).`,
+			{ details: { path, fsCode, operation }, cause },
 		);
 		this.name = "DataDirWriteError";
+		this.path = path;
+		this.fsCode = fsCode;
 	}
 }
 
+/** The CLI rendering of a `DataDirWriteError`: its message plus the fix. */
+export function dataDirErrorMessage(error: DataDirWriteError): string {
+	return `${error.message} Set C8CTL_DATA_DIR to a directory you can write to.`;
+}
+
+function fsCodeOf(err: unknown): string {
+	return isRecord(err) && typeof err.code === "string" ? err.code : "";
+}
+
 function dataDirError(err: unknown, path: string): unknown {
-	const code = isRecord(err) && typeof err.code === "string" ? err.code : "";
+	const code = fsCodeOf(err);
 	if (!DATA_DIR_WRITE_ERRORS.has(code)) return err;
-	return new DataDirWriteError(path, code);
+	return new DataDirWriteError(path, code, err);
 }
 
 /**
@@ -885,6 +914,11 @@ export function loadProfiles(dataDir?: string): Profile[] {
 		if (!(isRecord(err) && typeof err.code === "string")) {
 			throw err;
 		}
+		// A permission problem on the data directory or a parent: report it
+		// as a data-directory error (still a throw, never "empty").
+		if (DATA_DIR_READ_ERRORS.has(err.code)) {
+			throw new DataDirWriteError(dirname(profilesPath), err.code, err, "read");
+		}
 		throw new Error(
 			`Failed to read profiles at ${profilesPath}: ${err instanceof Error ? err.message : String(err)}. ` +
 				`Refusing to treat an unreadable profiles file as empty (that would ` +
@@ -951,7 +985,13 @@ export function loadProfiles(dataDir?: string): Profile[] {
  * either the whole old file or the whole new one, never a partial one.
  */
 export function saveProfiles(profiles: Profile[], dataDir?: string): void {
-	if (dataDir !== undefined) mkdirSync(dataDir, { recursive: true });
+	if (dataDir !== undefined) {
+		try {
+			mkdirSync(dataDir, { recursive: true });
+		} catch (err) {
+			throw dataDirError(err, dataDir);
+		}
+	}
 	const profilesPath = getProfilesPath(dataDir);
 	const profilesFile: ProfilesFile = { profiles };
 	// Randomise the temp name and open it EXCLUSIVE + no-follow (O_EXCL |

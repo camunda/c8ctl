@@ -10,11 +10,14 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
+import { isC8ctlError } from "../../src/core/c8ctl-error.ts";
+import { addProfile } from "../../src/services/profiles.ts";
 import { c8WithEnv } from "../utils/cli.ts";
 
 const isRoot = process.getuid?.() === 0;
@@ -28,12 +31,16 @@ describe("unwritable c8ctl data directory", () => {
 		writeFileSync(join(base, "afile"), "");
 		mkdirSync(join(base, "ro"));
 		chmodSync(join(base, "ro"), 0o500);
+		symlinkSync(join(base, "missing-target"), join(base, "dangling"));
+		mkdirSync(join(base, "locked", "data"), { recursive: true });
+		chmodSync(join(base, "locked"), 0o000);
 		chmodSync(base, 0o500);
 	});
 
 	after(() => {
 		chmodSync(base, 0o700);
 		chmodSync(join(base, "ro"), 0o700);
+		chmodSync(join(base, "locked"), 0o700);
 		rmSync(base, { recursive: true, force: true });
 	});
 
@@ -156,4 +163,87 @@ describe("unwritable c8ctl data directory", () => {
 		assert.match(r.stderr, /C8CTL_DATA_DIR/);
 		assert.doesNotMatch(r.stderr, /Unexpected error|\n\s+at /);
 	});
+
+	test("--version works when C8CTL_DATA_DIR is a dangling symlink", {
+		skip: process.platform === "win32",
+	}, async () => {
+		const r = await c8WithEnv(
+			{ C8CTL_DATA_DIR: join(base, "dangling") },
+			"--version",
+		);
+		assert.strictEqual(r.status, 0, r.stderr);
+		assert.strictEqual(r.stderr.trim(), "");
+	});
+
+	test("add profile names C8CTL_DATA_DIR when C8CTL_DATA_DIR is a dangling symlink", {
+		skip: skipPerms,
+	}, async () => {
+		const r = await c8WithEnv(
+			{ C8CTL_DATA_DIR: join(base, "dangling") },
+			"add",
+			"profile",
+			"x",
+			"--baseUrl",
+			"http://localhost:8080",
+		);
+		assert.strictEqual(r.status, 1);
+		assert.match(r.stderr, /C8CTL_DATA_DIR/);
+		assert.doesNotMatch(r.stderr, /Unexpected error|\n\s+at /);
+	});
+
+	test("add profile names C8CTL_DATA_DIR when a parent cannot be traversed", {
+		skip: skipPerms,
+	}, async () => {
+		const dir = join(base, "locked", "data");
+		const r = await c8WithEnv(
+			{ C8CTL_DATA_DIR: dir },
+			"add",
+			"profile",
+			"x",
+			"--baseUrl",
+			"http://localhost:8080",
+		);
+		assert.strictEqual(r.status, 1);
+		assert.match(r.stderr, /C8CTL_DATA_DIR/);
+		assert.ok(r.stderr.includes(dir), r.stderr);
+		assert.doesNotMatch(r.stderr, /Unexpected error|\n\s+at /);
+	});
+
+	test("list profiles rejects an untraversable profile store instead of listing none", {
+		skip: skipPerms,
+	}, async () => {
+		const r = await c8WithEnv(
+			{ C8CTL_DATA_DIR: join(base, "locked", "data") },
+			"list",
+			"profiles",
+		);
+		assert.strictEqual(r.status, 1, r.stdout);
+		assert.match(r.stderr, /C8CTL_DATA_DIR/);
+	});
+
+	for (const [label, sub] of [
+		["cannot be created", ["data"]],
+		["is not traversable", ["locked", "data"]],
+		["is under a regular file", ["afile", "data"]],
+	] as const) {
+		test(`profile service throws data-dir-unavailable when ctx.dataDir ${label}`, {
+			skip: skipPerms,
+		}, async () => {
+			const dataDir = join(base, ...sub);
+			await assert.rejects(
+				addProfile(
+					{ profile: { name: "x", baseUrl: "http://localhost:8080" } },
+					{ dataDir },
+				),
+				(err: unknown) => {
+					assert.ok(isC8ctlError(err), String(err));
+					assert.strictEqual(err.code, "data-dir-unavailable");
+					assert.ok(typeof err.details?.fsCode === "string");
+					assert.ok(err.cause !== undefined);
+					assert.doesNotMatch(err.message, /C8CTL_DATA_DIR/);
+					return true;
+				},
+			);
+		});
+	}
 });
