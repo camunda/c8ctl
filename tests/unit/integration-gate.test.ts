@@ -1,4 +1,5 @@
 import assert from "node:assert";
+import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
 import {
 	integrationArgs,
@@ -37,8 +38,11 @@ describe("integration test gate (#1074)", () => {
 });
 
 describe("integrationArgs (#1074)", () => {
-	const all = ["tests/integration/a.test.ts", "tests/integration/b.test.ts"];
-	const root = new URL("../..", import.meta.url).pathname;
+	const all = [
+		join("tests", "integration", "a.test.ts"),
+		join("tests", "integration", "b.test.ts"),
+	];
+	const root = resolve(import.meta.dirname, "../..");
 
 	test("keeps a separate option value and runs every integration file", () => {
 		for (const opt of ["--test-name-pattern", "--test-reporter"]) {
@@ -51,13 +55,16 @@ describe("integrationArgs (#1074)", () => {
 
 	test("named integration files restrict the run", () => {
 		assert.deepStrictEqual(
-			integrationArgs(["tests/integration/b.test.ts"], all, root),
-			{ flags: [], files: ["tests/integration/b.test.ts"] },
+			integrationArgs([join("tests", "integration", "b.test.ts")], all, root),
+			{ flags: [], files: [all[1]] },
 		);
 	});
 
 	test("refuses a positional that is not an integration test file", () => {
-		assert.ok("error" in integrationArgs(["tests/unit/x.test.ts"], all, root));
+		assert.ok(
+			"error" in
+				integrationArgs([join("tests", "unit", "x.test.ts")], all, root),
+		);
 	});
 
 	test("refuses a value option without its value", () => {
