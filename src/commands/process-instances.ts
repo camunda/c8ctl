@@ -46,6 +46,7 @@ import {
 	parseVariablesFlag,
 	processInstancesEmptyMessage,
 	toBatchMoveInstruction,
+	validateVersionFlag,
 } from "../utils/index.ts";
 
 /**
@@ -61,7 +62,7 @@ export const listProcessInstancesCommand = defineServiceCommand(
 			businessId: flags.businessId,
 			// `--version` is a global flag, parsed as a string after the verb
 			// (stage 2 of the two-stage parser) and surfaced as scope.version.
-			version: scope.version,
+			version: validateVersionFlag(scope.version),
 			state: flags.state,
 			all: scope.all,
 			between: scope.between,
@@ -138,7 +139,7 @@ function createInputOf(
 	}
 	return {
 		processDefinitionId,
-		version: ctx.version,
+		version: validateVersionFlag(ctx.version, { allowLatest: true }),
 		// Parse variables early for clear error reporting
 		variables: flags.variables
 			? parseVariablesFlag({ raw: flags.variables })

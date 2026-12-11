@@ -176,6 +176,49 @@ describe("rawRequest: authentication", () => {
 		assert.strictEqual(calls[0].redirect, "manual");
 	});
 
+	test("accept and if-none-match headers follow a redirect", async () => {
+		const { calls, fetch } = mockFetch(() => {
+			const res = json({ ok: true });
+			Object.defineProperty(res, "url", { value: "http://other.test/final" });
+			return res;
+		});
+		const res = await rawResponse(
+			{
+				method: "GET",
+				url: URL_,
+				headers: { Accept: "application/yaml", "if-none-match": '"e1"' },
+			},
+			{ fetch },
+		);
+		assert.strictEqual(calls[0].redirect, undefined);
+		assert.strictEqual(res.url, "http://other.test/final");
+	});
+
+	test("credentialed: true still refuses a redirect with only accept", async () => {
+		const { calls, fetch } = mockFetch(
+			() =>
+				new Response(null, {
+					status: 302,
+					headers: { location: "http://other.test/x" },
+				}),
+		);
+		assert.strictEqual(
+			await code(
+				rawRequest(
+					{
+						method: "GET",
+						url: URL_,
+						headers: { accept: "application/json" },
+						credentialed: true,
+					},
+					{ fetch },
+				),
+			),
+			"request-rejected",
+		);
+		assert.strictEqual(calls[0].redirect, "manual");
+	});
+
 	test("the OAuth token request does not follow a redirect", async () => {
 		const { calls, fetch } = mockFetch(
 			() =>

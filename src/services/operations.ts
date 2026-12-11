@@ -122,6 +122,76 @@ const facts: ReadonlyMap<string, OperationFacts> = new Map(
 	]),
 );
 
+const specPaths: ReadonlyMap<string, string> = new Map(
+	specMetadata.operations.map((op) => [
+		op.operationId.replace(/XML/g, "Xml"),
+		op.path,
+	]),
+);
+
+/**
+ * Refuse `.` and `..` as path parameters: URL normalisation removes such a
+ * dot segment, so the request would go to a different endpoint (another
+ * operation) than the one named and previewed.
+ *
+ * @throws {C8ctlError} `invalid-input` for a dot-segment path parameter.
+ */
+export function assertNoDotSegmentPathParams(
+	path: string | undefined,
+	input: unknown,
+): void {
+	if (!path || !isRecord(input)) return;
+	for (const name of pathParamNames(path)) {
+		const value = input[name];
+		if (value === undefined || value === null) continue;
+		let text: string;
+		try {
+			text = String(value);
+		} catch {
+			throw new C8ctlError(
+				"invalid-input",
+				`Path parameter '${name}' is not a valid value`,
+				{ field: name },
+			);
+		}
+		if (text === "." || text === "..") {
+			throw new C8ctlError(
+				"invalid-input",
+				`Path parameter '${name}' must not be '${text}'`,
+				{ field: name },
+			);
+		}
+	}
+}
+
+/**
+ * Operations that read one page of a search: a POST whose body is a query
+ * (`…Query`, `…QueryRequest`, `…SearchRequest`) or whose path ends in
+ * `/search`. Searches and statistics queries take a `page`; mutations never
+ * do, so `callPagedOperation` refuses those before sending anything.
+ *
+ * The spec metadata does not say whether a response is paged, so a query
+ * whose response has `items` but no `page` is listed in
+ * `unpagedQueryOperations` and refused as well.
+ */
+const unpagedQueryOperations: ReadonlySet<string> = new Set([
+	// ProcessDefinitionElementStatisticsQuery takes only a filter, and its
+	// result has `items` but no `page`.
+	"getProcessDefinitionStatistics",
+]);
+
+const pagedOperations: ReadonlySet<string> = new Set(
+	specMetadata.operations
+		.filter(
+			(op) =>
+				op.method.toLowerCase() === "post" &&
+				!unpagedQueryOperations.has(op.operationId) &&
+				(/\/search$/.test(op.path) ||
+					/Query/.test(op.requestBodySchemaRef ?? "")),
+		)
+		.map((op) => op.operationId.replace(/XML/g, "Xml")),
+);
+
 function isOperationId(name: string): name is OperationId {
 	return Object.hasOwn(operations, name);
 }
@@ -211,6 +281,7 @@ export function callOperationRequest(
 			),
 		);
 	}
+	assertNoDotSegmentPathParams(specPaths.get(operation), input.input);
 	const completed = withTenantDefault(operation, input.input, tenantId);
 	return previewOrInvalidInput(() =>
 		buildOperationRequest(
@@ -262,6 +333,7 @@ export async function callOperation<Op extends ClusterOperation>(
 	ctx: C8ctlContext = {},
 ): Promise<OperationResult<Op>> {
 	assertOperation(input.operation);
+	assertNoDotSegmentPathParams(specPaths.get(input.operation), input.input);
 	const { client, defaultTenantId } = connect(input.target, ctx);
 	const consistency = consistencyOf(input.operation, input.waitUpToMs);
 	const call = {
@@ -343,6 +415,7 @@ export async function callOperationByName(
 			withClientFetch(client, ctx),
 		);
 	}
+	assertNoDotSegmentPathParams(specPaths.get(operation), input.input);
 	const { client, defaultTenantId } = connect(input.target, ctx);
 	const body = withTenantDefault(
 		operation,
@@ -374,6 +447,16 @@ export async function callPagedOperation<Op extends PagedOperation>(
 	ctx: C8ctlContext = {},
 ): Promise<{ items: OperationItem<Op>[] }> {
 	assertOperation(input.operation);
+	assertNoDotSegmentPathParams(specPaths.get(input.operation), input.input);
+	// Refuse a non-search operation before any request: sending it first
+	// would run a mutation (e.g. `deleteGroup`) and only then fail.
+	if (!pagedOperations.has(input.operation)) {
+		throw new C8ctlError(
+			"invalid-input",
+			`${input.operation} is not a paged search operation`,
+			{ field: "operation" },
+		);
+	}
 	const { client, defaultTenantId } = connect(input.target, ctx);
 	const completed = completeInput(
 		input.operation,
@@ -548,6 +631,7 @@ export function catalogOperationRequest(
 		Object.create(null),
 		input,
 	);
+	assertNoDotSegmentPathParams(spec.path, input);
 	let path = spec.path;
 	const pathNames = pathParamNames(spec.path);
 	for (const name of pathNames) {

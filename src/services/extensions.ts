@@ -101,6 +101,12 @@ export interface ExtensionManifest {
 	etag?: string;
 	/** The resolved spec URL the ETag belongs to. */
 	etagUrl?: string;
+	/**
+	 * The URL that served the spec, when a redirect moved it from `spec`.
+	 * A relative `servers` entry resolves against it, so a new redirect
+	 * target counts as a change even when the bytes are identical.
+	 */
+	servedFrom?: string;
 	/** When the spec was fetched (ISO 8601). */
 	fetchedAt: string;
 }
@@ -207,6 +213,7 @@ function parseManifest(value: unknown, name: string): ExtensionManifest {
 	const profile = str(value.profile);
 	const etag = str(value.etag);
 	const etagUrl = str(value.etagUrl);
+	const servedFrom = str(value.servedFrom);
 	return {
 		name,
 		source,
@@ -218,6 +225,7 @@ function parseManifest(value: unknown, name: string): ExtensionManifest {
 		sha256,
 		...(etag !== undefined && { etag }),
 		...(etagUrl !== undefined && { etagUrl }),
+		...(servedFrom !== undefined && { servedFrom }),
 		fetchedAt,
 	};
 }
@@ -428,6 +436,8 @@ interface Fetched {
 	etag?: string;
 	/** The absolute URL it came from (`file:` URL for a file). */
 	url: string;
+	/** The URL that served it, when a redirect moved it from `url`. */
+	servedFrom?: string;
 }
 
 async function fetchSpec(
@@ -471,23 +481,40 @@ async function fetchSpec(
 			? cached.etag
 			: undefined;
 	const auth = authConfig(profile, ctx);
-	const res = await rawResponse(
-		{
-			method: "GET",
-			url,
-			headers: {
-				accept: "application/json, application/yaml, text/yaml, */*;q=0.5",
-				...(etag && { "if-none-match": etag }),
+	const get = (validator: string | undefined) =>
+		rawResponse(
+			{
+				method: "GET",
+				url,
+				headers: {
+					accept: "application/json, application/yaml, text/yaml, */*;q=0.5",
+					...(validator && { "if-none-match": validator }),
+				},
+				...(auth && { auth }),
+				maxResponseBytes: MAX_SPEC_BYTES,
+				attempts: 3,
 			},
-			...(auth && { auth }),
-			maxResponseBytes: MAX_SPEC_BYTES,
-			attempts: 3,
-		},
-		ctx,
-	);
+			ctx,
+		);
+	let res = await get(etag);
+	const redirected = (r: { url?: string }) => !!r.url && r.url !== url;
+	if (res.status === 304) {
+		// A 304 from a redirect target only says that target matched the
+		// validator, not that the resource the ETag was stored for did:
+		// fetch it again, unconditionally.
+		if (!redirected(res)) return { url, ...(etag && { etag }) };
+		res = await get(undefined);
+	}
+	const servedFrom = redirected(res) ? res.url : undefined;
 	const newEtag = res.headers.etag;
-	if (res.status === 304) return { url, ...(etag && { etag }) };
-	return { bytes: res.bytes, url, ...(newEtag && { etag: newEtag }) };
+	return {
+		bytes: res.bytes,
+		url,
+		...(servedFrom && { servedFrom }),
+		// An ETag belongs to the resource that sent it; a redirected spec
+		// keeps none, so every check downloads and compares it in full.
+		...(newEtag && !servedFrom && { etag: newEtag }),
+	};
 }
 
 function sha256(bytes: Uint8Array): string {
@@ -550,7 +577,13 @@ function storedBaseUrl(
 async function build(
 	base: Omit<
 		ExtensionManifest,
-		"baseUrl" | "sha256" | "etag" | "etagUrl" | "fetchedAt" | "baseUrlFromSpec"
+		| "baseUrl"
+		| "sha256"
+		| "etag"
+		| "etagUrl"
+		| "servedFrom"
+		| "fetchedAt"
+		| "baseUrlFromSpec"
 	>,
 	explicitBaseUrl: string | undefined,
 	fetched: Fetched & { bytes: Uint8Array },
@@ -561,10 +594,17 @@ async function build(
 	});
 	const manifest: ExtensionManifest = {
 		...base,
-		baseUrl: storedBaseUrl(base.source, explicitBaseUrl, doc, fetched.url),
+		baseUrl: storedBaseUrl(
+			base.source,
+			explicitBaseUrl,
+			doc,
+			// The servers rule applies to the host that actually served it.
+			fetched.servedFrom ?? fetched.url,
+		),
 		baseUrlFromSpec: explicitBaseUrl === undefined,
 		sha256: sha256(fetched.bytes),
 		...(fetched.etag && { etag: fetched.etag, etagUrl: fetched.url }),
+		...(fetched.servedFrom && { servedFrom: fetched.servedFrom }),
 		fetchedAt: new Date().toISOString(),
 	};
 	return {
@@ -693,7 +733,13 @@ async function checkSpec(
 	const auth = m.source === "relative" ? (profile ?? m.profile) : m.profile;
 	const fetched = await fetchSpec(m, auth, m, ctx);
 	if (!fetched.bytes) return { changed: false, fetched };
-	return { changed: sha256(fetched.bytes) !== m.sha256, fetched };
+	return {
+		changed:
+			sha256(fetched.bytes) !== m.sha256 ||
+			// The same bytes from another URL can resolve to another API.
+			fetched.servedFrom !== m.servedFrom,
+		fetched,
+	};
 }
 
 export interface ListExtensionsInput {

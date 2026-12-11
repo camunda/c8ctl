@@ -52,8 +52,9 @@ export interface RawRequestInput {
 	/**
 	 * The request carries credentials that `headers` and `auth` do not show
 	 * (e.g. a client fetch that injects an API key or bearer token), so it
-	 * must not follow a redirect either. Default: only when `auth` or
-	 * `headers` are given.
+	 * must not follow a redirect either. Default: only when `auth` or a
+	 * header other than a content-negotiation or caching header (such as
+	 * `accept` or `if-none-match`) is given.
 	 */
 	credentialed?: boolean;
 	/** The largest response body accepted, in bytes. Default: no limit. */
@@ -79,7 +80,25 @@ export interface RawResponse {
 	headers: Record<string, string>;
 	/** The response body (empty for 204 and 304). */
 	bytes: Uint8Array;
+	/** The URL that answered, after any redirect it followed. */
+	url: string;
 }
+
+/**
+ * Request headers that never carry credentials: a request whose only extra
+ * headers are these may follow a redirect.
+ */
+const NON_CREDENTIAL_HEADERS = new Set([
+	"accept",
+	"accept-language",
+	"cache-control",
+	"content-type",
+	"if-match",
+	"if-modified-since",
+	"if-none-match",
+	"if-unmodified-since",
+	"user-agent",
+]);
 
 /** An HTTP error response, shaped so `classifyClusterError` reads it. */
 class HttpError extends Error {
@@ -255,11 +274,14 @@ async function sendOnce(
 	}
 	// Credentials must never follow a redirect to another origin, so a
 	// request that carries any (profile auth or caller-supplied headers such
-	// as X-API-Key) is not redirected automatically.
+	// as X-API-Key) is not redirected automatically. Content-negotiation and
+	// caching headers (Accept, If-None-Match, …) are not credentials.
 	const credentialed =
 		input.credentialed === true ||
 		input.auth !== undefined ||
-		Object.keys(input.headers ?? {}).length > 0;
+		Object.keys(input.headers ?? {}).some(
+			(name) => !NON_CREDENTIAL_HEADERS.has(name.toLowerCase()),
+		);
 	const res = await fetchImpl(url, {
 		method: input.method.toUpperCase(),
 		headers,
@@ -291,7 +313,12 @@ async function sendOnce(
 			problemBody(text, res.headers.get("content-type") ?? ""),
 		);
 	}
-	return { status: res.status, headers: responseHeaders, bytes };
+	return {
+		status: res.status,
+		headers: responseHeaders,
+		bytes,
+		url: res.url || url,
+	};
 }
 
 /**

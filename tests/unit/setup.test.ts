@@ -1066,6 +1066,24 @@ describe("c8ctl setup", () => {
 		}
 	});
 
+	test("a foreign listener answering UP on 9600 is not reused and nothing is deployed to 8080", async () => {
+		const stub = stubbedExecution({ clusterUp: true });
+		stub.options.env.C8CTL_SETUP_STUB_FOREIGN_8080 = "1";
+		const capture = join(stub.home, "deploy-capture.json");
+		stub.options.env.C8CTL_SETUP_STUB_DEPLOY_CAPTURE = capture;
+		try {
+			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.strictEqual(result.status, 1, out);
+			stepLine(out, "Start the local cluster", "ERROR");
+			assert.match(out, /localhost:8080 is not a Camunda cluster \(HTTP 404\)/);
+			stepLine(out, "Deploy and start the process", "SKIPPED");
+			assert.ok(!existsSync(capture), "a deployment reached port 8080");
+		} finally {
+			stub.cleanup();
+		}
+	});
+
 	test("Ctrl+C during a step prints how to continue and ends by signal", {
 		// kill("SIGINT") force-terminates a Windows child without running
 		// its handler, so the signal path is only observable on POSIX.

@@ -170,6 +170,8 @@ describe("extension lifecycle through the CLI", () => {
 	const specAuth: (string | undefined)[] = [];
 	/** The ETag of the served spec; the server answers 304 when it matches. */
 	let specEtag: string | undefined;
+	/** Where /moved.json redirects to; undefined serves the spec there. */
+	let redirectTo: string | undefined;
 
 	function specJson(summary = "List invoices"): string {
 		return JSON.stringify({
@@ -213,7 +215,19 @@ describe("extension lifecycle through the CLI", () => {
 				body += c;
 			});
 			req.on("end", () => {
-				if (req.url === "/spec.json" || req.url === "/v2/openapi.json") {
+				if (req.url === "/moved.json" && redirectTo !== undefined) {
+					res.statusCode = 302;
+					res.setHeader("location", redirectTo);
+					res.end();
+					return;
+				}
+				if (
+					req.url === "/spec.json" ||
+					req.url === "/v2/openapi.json" ||
+					req.url === "/moved.json" ||
+					req.url === "/a/spec.json" ||
+					req.url === "/b/spec.json"
+				) {
 					specAuth.push(req.headers.authorization);
 					if (specEtag) {
 						if (req.headers["if-none-match"] === specEtag) {
@@ -251,6 +265,7 @@ describe("extension lifecycle through the CLI", () => {
 		requests.length = 0;
 		specAuth.length = 0;
 		specEtag = undefined;
+		redirectTo = undefined;
 		servedSpec = specJson();
 	});
 
@@ -377,6 +392,89 @@ describe("extension lifecycle through the CLI", () => {
 		const again = parseJson(await json("extension", "update", "--all"));
 		assert.ok(Array.isArray(again));
 		assert.strictEqual(again[0]?.updated, false);
+	});
+
+	/** The billing spec with a path-relative server (`api`). */
+	function pathRelativeSpec(): string {
+		return JSON.stringify({
+			...JSON.parse(specJson()),
+			servers: [{ url: "api" }],
+		});
+	}
+
+	test("a relative server resolves against the redirect target", async () => {
+		servedSpec = pathRelativeSpec();
+		redirectTo = "/a/spec.json";
+		const spec = `http://127.0.0.1:${port}/moved.json`;
+		await ok("extension", "add", "billing", "--spec", spec);
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(requests.at(-1)?.url, "/a/api/invoices");
+		const current = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(current));
+		assert.strictEqual(current[0]?.status, "current");
+
+		// The same bytes from another target resolve to another API.
+		redirectTo = "/b/spec.json";
+		const changed = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(changed));
+		assert.strictEqual(changed[0]?.status, "changed");
+		const updated = parseJson(await json("extension", "update", "billing"));
+		assert.ok(Array.isArray(updated));
+		assert.strictEqual(updated[0]?.updated, true);
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(requests.at(-1)?.url, "/b/api/invoices");
+	});
+
+	test("a 304 from a new redirect target does not keep the old spec", async () => {
+		servedSpec = pathRelativeSpec();
+		specEtag = '"v1"';
+		const spec = `http://127.0.0.1:${port}/moved.json`;
+		await ok("extension", "add", "billing", "--spec", spec);
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(requests.at(-1)?.url, "/api/invoices");
+
+		// The stored ETag now reaches a target that matches it.
+		redirectTo = "/b/spec.json";
+		const changed = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(changed));
+		assert.strictEqual(changed[0]?.status, "changed");
+		await ok("extension", "update", "billing");
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(requests.at(-1)?.url, "/b/api/invoices");
+	});
+
+	test("a redirected spec's servers rule applies to the final host", async () => {
+		const front = createServer((_req, res) => {
+			res.statusCode = 302;
+			res.setHeader("location", `http://127.0.0.1:${port}/spec.json`);
+			res.end();
+		});
+		const frontPort = await listenOnLoopback(front);
+		try {
+			const spec = `http://127.0.0.1:${frontPort}/spec.json`;
+			// A root-relative server lands on the host that served the spec.
+			await ok("extension", "add", "billing", "--spec", spec);
+			await ok("billing", "invoices", "search");
+			assert.strictEqual(requests.at(-1)?.url, "/api/invoices");
+
+			// A server on the original (now another) host is refused...
+			servedSpec = widgetSpec([{ url: `http://127.0.0.1:${frontPort}/api` }]);
+			const result = await run("extension", "add", "widgets", "--spec", spec);
+			assert.notStrictEqual(result.status, 0);
+			assert.match(`${result.stdout}${result.stderr}`, /--base-url/);
+			// ...unless the user names it.
+			await ok(
+				"extension",
+				"add",
+				"widgets",
+				"--spec",
+				spec,
+				"--base-url",
+				`http://127.0.0.1:${frontPort}/api`,
+			);
+		} finally {
+			front.close();
+		}
 	});
 
 	test("a root-relative spec is fetched from the profile's host", async () => {

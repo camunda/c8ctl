@@ -50,6 +50,7 @@ import {
 	startStartupReconcile,
 	submittedDiffers,
 	usesTreeWatch,
+	watchLimitError,
 	watchTree,
 } from "../utils/index.ts";
 import {
@@ -557,6 +558,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// entry (a symlink loop, a file without read permission) makes the
 	// whole watch throw. Report it and retry until the entry is fixed,
 	// instead of failing: the descriptor poll keeps reporting meanwhile.
+	// A system limit (ENOSPC, EMFILE, ENFILE) is not a bad entry and fails.
 	// An error on the watched path itself still fails the command.
 	const retryTimers = new Set<ReturnType<typeof setTimeout>>();
 	const watchWithRetry = (
@@ -613,6 +615,13 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			} catch (error) {
 				const failedPath =
 					error instanceof Error && "path" in error ? String(error.path) : path;
+				// A system limit (inotify watches, open files) is not a bad
+				// entry: nothing in the tree can be fixed, every retry walks the
+				// whole tree again, and nothing is watched meanwhile. Fail as
+				// before the retry existed, and say how to raise the limit —
+				// also on the watched path itself or a non-recursive watch.
+				const limitError = watchLimitError(error);
+				if (limitError) throw limitError;
 				if (!options.recursive || resolve(failedPath) === path) throw error;
 				if (!warned) {
 					logger.warn(
@@ -622,7 +631,16 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				}
 				const timer = setTimeout(() => {
 					retryTimers.delete(timer);
-					arm();
+					// A throw here would escape the timer as an uncaught
+					// exception, skipping shutdown and the error output:
+					// fail the running watch instead.
+					try {
+						arm();
+					} catch (retryError) {
+						const failure = normalizeToError(retryError, "Watch failed");
+						if (!failWatch) throw failure;
+						failWatch(failure);
+					}
 				}, WATCH_RETRY_MS);
 				retryTimers.add(timer);
 			}
