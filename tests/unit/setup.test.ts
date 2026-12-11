@@ -3441,6 +3441,35 @@ describe("c8ctl setup", () => {
 		}
 	});
 
+	test("interactive: preflight reports a data directory under a regular file", async () => {
+		const stub = stubbedExecution();
+		const parentFile = join(stub.home, "not-a-dir");
+		writeFileSync(parentFile, "");
+		stub.options.env.C8CTL_DATA_DIR = join(parentFile, "data");
+		try {
+			const result = await runInteractive(
+				[
+					{ waitFor: PROMPT_TEXT, keys: " \x1b[B \t\r" },
+					{ waitFor: ENVIRONMENT_PROMPT_TEXT, keys: "\r" },
+				],
+				{
+					nodeArgs: stub.options.nodeArgs,
+					env: stub.options.env,
+					cwd: stub.cwd,
+				},
+			);
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.strictEqual(result.status, 0, out);
+			assert.match(out, /c8ctl data directory/);
+			assert.match(out, /Set C8CTL_DATA_DIR to a directory you can write to\./);
+			assert.match(out, /Cancelled — nothing was changed\./);
+			assert.doesNotMatch(out, /Unexpected error/);
+			assert.ok(!existsSync(join(stub.cwd, "rocket-launch")));
+		} finally {
+			stub.cleanup();
+		}
+	});
+
 	test("interactive: can continue after preflight warnings", async () => {
 		const stub = stubbedExecution();
 		stub.options.env.C8CTL_SETUP_STUB_GH_VERSION = "2.94.0";

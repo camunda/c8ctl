@@ -7,8 +7,8 @@ import { join } from "node:path";
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import {
 	c8ctl,
-	ensurePluginsDir,
 	getLogger,
+	getPluginsDir,
 	type Logger,
 	type OutputMode,
 	SilentError,
@@ -665,7 +665,9 @@ export async function loadInstalledPlugins({
 	await loadDefaultPlugins();
 
 	// Then load user-installed plugins
-	const pluginsDir = ensurePluginsDir();
+	// Read-only: do not create the plugins directory just to look into it, so
+	// startup works when the data directory cannot be created.
+	const pluginsDir = getPluginsDir();
 	const nodeModulesPath = join(pluginsDir, "node_modules");
 
 	if (!existsSync(nodeModulesPath)) {

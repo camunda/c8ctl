@@ -11,6 +11,7 @@
  * about using --verbose.
  */
 
+import { DataDirWriteError, dataDirErrorMessage } from "./config.ts";
 import type { Logger } from "./logger.ts";
 import { isRecord } from "./logger.ts";
 import { c8ctl } from "./runtime.ts";
@@ -110,6 +111,14 @@ export function handleCommandError(
 		// Caller already rendered a rich user-facing message. Don't
 		// stack a "Failed to ...: <message>" + verbose-hint summary on
 		// top — just exit non-zero.
+		process.exit(1);
+	}
+
+	// A data-directory write failure is a configuration problem whose message
+	// already names the path and the fix: render it as one line, with no
+	// "Failed to ..." heading, verbose hint or stack.
+	if (error instanceof DataDirWriteError) {
+		logger.error(dataDirErrorMessage(error));
 		process.exit(1);
 	}
 

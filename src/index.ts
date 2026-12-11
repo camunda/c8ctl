@@ -11,6 +11,8 @@ import { runExtensionCommand } from "./commands/extension.ts";
 import {
 	c8ctl,
 	createClient,
+	DataDirWriteError,
+	dataDirErrorMessage,
 	describeUnsupportedNode,
 	getLogger,
 	getModelerDataDir,
@@ -842,6 +844,10 @@ try {
 				// A SilentError carries a message that is already the complete,
 				// user-facing diagnosis (see core/errors.ts). Render it as one
 				// error line — "Unexpected error" plus a stack would bury it.
+				if (error instanceof DataDirWriteError) {
+					getLogger(c8ctl.outputMode).error(dataDirErrorMessage(error));
+					process.exit(1);
+				}
 				if (error instanceof SilentError) {
 					getLogger(c8ctl.outputMode).error(error.message);
 					process.exit(1);

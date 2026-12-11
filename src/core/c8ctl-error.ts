@@ -36,6 +36,8 @@ export const C8CTL_ERROR_CODES = {
 		"Several resources in one deployment share a multipart filename.",
 	"profile-not-found": "The profile does not exist (see `field`).",
 	"profile-exists": "A profile with this name already exists.",
+	"data-dir-unavailable":
+		"The c8ctl data directory (or a file in it) cannot be created, read or written (see details.path, details.fsCode).",
 	"invalid-connection":
 		"The cluster configuration is incomplete or invalid, e.g. BASIC auth without a password (see details.issues).",
 	"connection-failed": "The cluster cannot be reached.",

@@ -23,7 +23,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir, platform } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { C8ctlError } from "./c8ctl-error.ts";
 import { resolveEnvBaseUrl, resolveEnvBasicAuth } from "./env-address.ts";
 import type { OutputMode } from "./logger.ts";
@@ -329,10 +329,81 @@ export function getModelerDataDir(): string {
 	}
 }
 
+/**
+ * Error codes that mean the data directory (or a file in it) cannot be
+ * created or written by this user — a configuration problem, not a bug.
+ * ENOENT and ELOOP cover a data directory that is a dangling or looping
+ * symlink, which `mkdirSync({ recursive: true })` cannot create through.
+ */
+const DATA_DIR_WRITE_ERRORS = new Set([
+	"EACCES",
+	"EPERM",
+	"EROFS",
+	"ENOTDIR",
+	"ENOENT",
+	"ELOOP",
+	"ENOSPC",
+	"EDQUOT",
+]);
+
+/** Error codes that mean a path in the data directory cannot be looked up. */
+const DATA_DIR_READ_ERRORS = new Set(["EACCES", "EPERM"]);
+
+/**
+ * The c8ctl data directory (or a file in it) cannot be created, read or
+ * written. A `C8ctlError` with the stable code `data-dir-unavailable`, so
+ * hosts can branch on it; `details` keeps the path and the filesystem code,
+ * and `cause` the original error. The message is host-neutral: the CLI adds
+ * its `C8CTL_DATA_DIR` hint when rendering (`dataDirErrorMessage`).
+ */
+export class DataDirWriteError extends C8ctlError {
+	readonly path: string;
+	readonly fsCode: string;
+	constructor(
+		path: string,
+		fsCode: string,
+		cause?: unknown,
+		operation: "write to" | "read" = "write to",
+	) {
+		super(
+			"data-dir-unavailable",
+			`Cannot ${operation} the c8ctl data directory ${path} (${fsCode}).`,
+			{ details: { path, fsCode, operation }, cause },
+		);
+		this.name = "DataDirWriteError";
+		this.path = path;
+		this.fsCode = fsCode;
+	}
+}
+
+/** The CLI rendering of a `DataDirWriteError`: its message plus the fix. */
+export function dataDirErrorMessage(error: DataDirWriteError): string {
+	return `${error.message} Set C8CTL_DATA_DIR to a directory you can write to.`;
+}
+
+function fsCodeOf(err: unknown): string {
+	return isRecord(err) && typeof err.code === "string" ? err.code : "";
+}
+
+function dataDirError(err: unknown, path: string): unknown {
+	const code = fsCodeOf(err);
+	if (!DATA_DIR_WRITE_ERRORS.has(code)) return err;
+	return new DataDirWriteError(path, code, err);
+}
+
+/**
+ * Create the user data directory if needed. Only call this on a WRITE path:
+ * reads must work (and see "nothing saved yet") when the directory does not
+ * exist, so commands that need no saved state still run.
+ */
 function ensureUserDataDir(): string {
 	const dir = getUserDataDir();
 	if (!existsSync(dir)) {
-		mkdirSync(dir, { recursive: true });
+		try {
+			mkdirSync(dir, { recursive: true });
+		} catch (err) {
+			throw dataDirError(err, dir);
+		}
 	}
 	return dir;
 }
@@ -351,17 +422,24 @@ export function getPluginsDir(): string {
 export function ensurePluginsDir(): string {
 	const dir = getPluginsDir();
 	if (!existsSync(dir)) {
-		mkdirSync(dir, { recursive: true });
+		try {
+			mkdirSync(dir, { recursive: true });
+		} catch (err) {
+			throw dataDirError(err, getUserDataDir());
+		}
 	}
 	return dir;
 }
 
-function getSessionStatePath(): string {
-	return join(ensureUserDataDir(), "session.json");
+function getSessionStatePath(create = true): string {
+	return join(create ? ensureUserDataDir() : getUserDataDir(), "session.json");
 }
 
-function getProfilesPath(dataDir?: string): string {
-	return join(dataDir ?? ensureUserDataDir(), "profiles.json");
+function getProfilesPath(dataDir?: string, create = true): string {
+	return join(
+		dataDir ?? (create ? ensureUserDataDir() : getUserDataDir()),
+		"profiles.json",
+	);
 }
 
 function getModelerSettingsPath(modelerDir?: string): string {
@@ -652,13 +730,15 @@ function pathEntryExists(path: string): boolean {
 		lstatSync(path);
 		return true;
 	} catch (err) {
-		// Only an ENOENT from `lstatSync` PROVES the entry is genuinely absent.
-		// Any OTHER failure (ENOTDIR, EACCES, EIO…) means the path is present but
-		// unstattable — e.g. on Windows a data-directory path that is a regular
-		// file can yield ENOENT from `readFileSync` yet ENOTDIR from `lstatSync`.
-		// Treat those as "exists/unreadable" so `loadProfiles` routes them to the
+		// Only ENOENT, or ENOTDIR (a parent is a regular file, so nothing can be
+		// stored there), from `lstatSync` PROVES the entry is absent. Any OTHER
+		// failure (EACCES, EIO…) means the path may be present but unstattable:
+		// treat it as "exists/unreadable" so `loadProfiles` routes it to the
 		// protected throw path instead of seeding over an unreadable store.
-		if (isRecord(err) && err.code === "ENOENT") return false;
+		// ENOTDIR from `lstatSync` means a PARENT is a regular file, so the
+		// entry itself cannot exist either.
+		if (isRecord(err) && (err.code === "ENOENT" || err.code === "ENOTDIR"))
+			return false;
 		return true;
 	}
 }
@@ -761,7 +841,7 @@ function throwCorruptProfiles(
  * mistake corruption for emptiness and clobber the user's profiles.
  */
 export function loadProfiles(dataDir?: string): Profile[] {
-	const profilesPath = getProfilesPath(dataDir);
+	const profilesPath = getProfilesPath(dataDir, false);
 
 	let data: Buffer;
 	let fd: number | undefined;
@@ -798,6 +878,17 @@ export function loadProfiles(dataDir?: string): Profile[] {
 		// ENOENT and route every other failure to the protected throw path, so
 		// seeding can never proceed from a false "empty" state and clobber the
 		// user's saved profiles.
+		// ENOTDIR: a parent of the profiles path is a regular file, so no
+		// profiles can be stored there — "no profiles yet", provided `lstatSync`
+		// confirms the entry is absent. A later write reports the bad directory
+		// through `DataDirWriteError`.
+		if (
+			isRecord(err) &&
+			err.code === "ENOTDIR" &&
+			!pathEntryExists(profilesPath)
+		) {
+			return [];
+		}
 		if (isRecord(err) && err.code === "ENOENT") {
 			// `openSync` also returns ENOENT for a DANGLING symlink (the link
 			// exists, its target does not). That is NOT "no profiles yet": a
@@ -822,6 +913,11 @@ export function loadProfiles(dataDir?: string): Profile[] {
 		// re-wrapping it as a raw read failure.
 		if (!(isRecord(err) && typeof err.code === "string")) {
 			throw err;
+		}
+		// A permission problem on the data directory or a parent: report it
+		// as a data-directory error (still a throw, never "empty").
+		if (DATA_DIR_READ_ERRORS.has(err.code)) {
+			throw new DataDirWriteError(dirname(profilesPath), err.code, err, "read");
 		}
 		throw new Error(
 			`Failed to read profiles at ${profilesPath}: ${err instanceof Error ? err.message : String(err)}. ` +
@@ -889,7 +985,13 @@ export function loadProfiles(dataDir?: string): Profile[] {
  * either the whole old file or the whole new one, never a partial one.
  */
 export function saveProfiles(profiles: Profile[], dataDir?: string): void {
-	if (dataDir !== undefined) mkdirSync(dataDir, { recursive: true });
+	if (dataDir !== undefined) {
+		try {
+			mkdirSync(dataDir, { recursive: true });
+		} catch (err) {
+			throw dataDirError(err, dataDir);
+		}
+	}
 	const profilesPath = getProfilesPath(dataDir);
 	const profilesFile: ProfilesFile = { profiles };
 	// Randomise the temp name and open it EXCLUSIVE + no-follow (O_EXCL |
@@ -938,7 +1040,7 @@ export function saveProfiles(profiles: Profile[], dataDir?: string): void {
 		} catch {
 			/* best effort */
 		}
-		throw err;
+		throw dataDirError(err, dirname(profilesPath));
 	}
 }
 
@@ -1325,6 +1427,16 @@ export const DEFAULT_PROFILE_CONFIG: Profile = {
  * rather than reseed. `loadProfiles` already preserved the original bytes.
  */
 export function ensureDefaultProfile(): void {
+	// Seeding is best-effort: when the data directory cannot be created or
+	// written, every command must still start (`--version`, `help`, and
+	// `setup`, whose preflight reports the problem with its fix). A command
+	// that really writes state fails later with an actionable error.
+	try {
+		ensureUserDataDir();
+	} catch (err) {
+		if (err instanceof DataDirWriteError) return;
+		throw err;
+	}
 	let existing: Profile | undefined;
 	try {
 		existing = getProfile(DEFAULT_PROFILE);
@@ -1335,7 +1447,11 @@ export function ensureDefaultProfile(): void {
 		return;
 	}
 	if (!existing) {
-		addProfile({ ...DEFAULT_PROFILE_CONFIG });
+		try {
+			addProfile({ ...DEFAULT_PROFILE_CONFIG });
+		} catch (err) {
+			if (!(err instanceof DataDirWriteError)) throw err;
+		}
 	}
 }
 
@@ -1350,7 +1466,7 @@ export function loadSessionState(): SessionState {
 	// Always make sure the 'local' profile exists in profiles.json
 	ensureDefaultProfile();
 
-	const path = getSessionStatePath();
+	const path = getSessionStatePath(false);
 
 	if (!existsSync(path)) {
 		return {
@@ -1393,12 +1509,11 @@ export function loadSessionState(): SessionState {
  * `persistedOutputMode`, so it is safe to call mid-handler without
  * clobbering per-invocation overrides like `--json`.
  *
- * Note: calls `getSessionStatePath()` which may create the user
- * data directory as a side effect via `ensureUserDataDir()`.
+ * Does not create the user data directory: a missing file reads as `false`.
  */
 export function readSkipDeployConfirm(): boolean {
 	try {
-		const data = readFileSync(getSessionStatePath(), "utf-8");
+		const data = readFileSync(getSessionStatePath(false), "utf-8");
 		const state: Record<string, unknown> = JSON.parse(data);
 		return state.skipDeployConfirm === true;
 	} catch {
@@ -1418,16 +1533,25 @@ export function saveSkipDeployConfirm(value: boolean): void {
 		const parsed: unknown = JSON.parse(data);
 		const state = isRecord(parsed) ? parsed : {};
 		state.skipDeployConfirm = value;
-		writeFileSync(path, JSON.stringify(state, null, 2), "utf-8");
+		try {
+			writeFileSync(path, JSON.stringify(state, null, 2), "utf-8");
+		} catch (writeErr) {
+			throw dataDirError(writeErr, dirname(path));
+		}
 	} catch (err: unknown) {
 		// Missing file — create with the flag. Any other IO or parse
 		// error is unexpected and must not silently clobber the file.
+		if (err instanceof DataDirWriteError) throw err;
 		if (isRecord(err) && err.code === "ENOENT") {
-			writeFileSync(
-				path,
-				JSON.stringify({ skipDeployConfirm: value }, null, 2),
-				"utf-8",
-			);
+			try {
+				writeFileSync(
+					path,
+					JSON.stringify({ skipDeployConfirm: value }, null, 2),
+					"utf-8",
+				);
+			} catch (writeErr) {
+				throw dataDirError(writeErr, dirname(path));
+			}
 			return;
 		}
 		throw err;
@@ -1465,15 +1589,19 @@ export function saveSessionState(
 	}
 
 	const path = getSessionStatePath();
-	writeFileSync(
-		path,
-		JSON.stringify(
-			stateToSave,
-			(_, value) => (value === undefined ? null : value),
-			2,
-		),
-		"utf-8",
-	);
+	try {
+		writeFileSync(
+			path,
+			JSON.stringify(
+				stateToSave,
+				(_, value) => (value === undefined ? null : value),
+				2,
+			),
+			"utf-8",
+		);
+	} catch (err) {
+		throw dataDirError(err, dirname(path));
+	}
 }
 
 /**
