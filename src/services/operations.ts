@@ -539,7 +539,9 @@ export const CLUSTER_SCOPED_PREFIX = "/cluster/v2";
 /** The base a catalogue path is appended to. */
 function catalogBase(restAddress: string, path: string): string {
 	if (!path.startsWith(`${CLUSTER_SCOPED_PREFIX}/`)) return restAddress;
-	const trimmed = restAddress.replace(/\/+$/, "");
+	let end = restAddress.length;
+	while (end > 0 && restAddress[end - 1] === "/") end--;
+	const trimmed = restAddress.slice(0, end);
 	return trimmed.endsWith("/v2") ? trimmed.slice(0, -"/v2".length) : trimmed;
 }
 
