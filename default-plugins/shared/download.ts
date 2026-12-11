@@ -340,6 +340,7 @@ function fileSizeOrZero(file: string): number {
 }
 
 export function redactUrl(value: string, fallback = "(invalid URL)"): string {
+	if (!/^https?:\/\//i.test(value) && value.includes("@")) return fallback;
 	try {
 		const url = new URL(value);
 		if (url.username || url.password) {
@@ -384,6 +385,9 @@ function invalidDownloadUrlReason(value: string): string | null {
 		return "not a valid URL";
 	}
 	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+		if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+			return "URL must start with http:// or https://";
+		}
 		return `unsupported protocol ${parsed.protocol} (use http or https)`;
 	}
 	if (parsed.username || parsed.password) {
