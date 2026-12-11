@@ -268,6 +268,10 @@ function readLocalAliasMapping(cacheDir, alias, { includeRecoverable = false } =
  * build is a prerelease never counts — whether pinned ("c8run-8.10.0-alpha1")
  * or a rolling dir that still holds an alpha build ("c8run-8.10/c8run-8.10.0-alpha1").
  */
+export function _findInstalledAliasTarget(cacheDir, value, alias, opts) {
+  return findInstalledAliasTarget(cacheDir, value, alias, opts);
+}
+
 function findInstalledAliasTarget(cacheDir, value, alias, { includeRecoverable = false } = {}) {
   // includeRecoverable: also count an install that exists only as a recoverable
   // `.replaced-` backup, which the next sweep restores (#927). delete/purge
@@ -363,7 +367,11 @@ function installedBuildName(cacheDir, version, { includeRecoverable = false } = 
     installDir = findRecoverableBackup(cacheDir, version) ?? undefined;
   }
   const binaryPath = findC8RunBinaryPath({ cacheDir, version, installDir });
-  return binaryPath ? basename(dirname(binaryPath)) : null;
+  if (!binaryPath) return null;
+  // A launcher directly inside a recoverable backup names the backup dir, not
+  // a build; report the canonical name the sweep will restore it to.
+  if (installDir && dirname(binaryPath) === installDir) return `c8run-${version}`;
+  return basename(dirname(binaryPath));
 }
 
 /** The prerelease build installed for `version`, or null when none is installed or it is GA. */
