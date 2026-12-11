@@ -6,9 +6,11 @@ import assert from "node:assert";
 import {
 	mkdirSync,
 	mkdtempSync,
+	realpathSync,
 	renameSync,
 	rmSync,
 	symlinkSync,
+	watch,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -58,6 +60,53 @@ describe("watchTree", { skip }, () => {
 		writeFileSync(join(dir, "shared", "main.bpmn"), "a");
 		symlinkSync(join(dir, "shared", "main.bpmn"), join(root, "alias.bpmn"));
 		start(root);
+		writeFileSync(join(dir, "shared", "main.bpmn"), "b");
+		await until(() => events.includes("alias.bpmn"));
+	});
+
+	test("keeps reporting an external file-symlink target after an atomic save", async () => {
+		const root = join(dir, "w");
+		mkdirSync(root);
+		mkdirSync(join(dir, "shared"));
+		const target = join(dir, "shared", "main.bpmn");
+		writeFileSync(target, "a");
+		symlinkSync(target, join(root, "alias.bpmn"));
+		start(root);
+		writeFileSync(join(dir, "shared", ".tmp"), "b");
+		renameSync(join(dir, "shared", ".tmp"), target);
+		await until(() => events.includes("alias.bpmn"));
+		await new Promise((r) => setTimeout(r, 50));
+		events.length = 0;
+		writeFileSync(target, "c");
+		await until(() => events.includes("alias.bpmn"));
+	});
+
+	test("reports and retries a file-symlink target that cannot be watched", async () => {
+		const root = join(dir, "w");
+		mkdirSync(root);
+		mkdirSync(join(dir, "shared"));
+		writeFileSync(join(dir, "shared", "main.bpmn"), "a");
+		symlinkSync(join(dir, "shared", "main.bpmn"), join(root, "alias.bpmn"));
+		let failures = 2;
+		let healthy = 0;
+		handle = watchTree(
+			root,
+			(_e, f) => {
+				if (f !== null) events.push(f);
+			},
+			{ onBadEntry: (p) => warnings.push(p), onHealthy: () => healthy++ },
+			{
+				retryMs: 20,
+				watchFn: (path, l) => {
+					if (path === realpathSync(join(dir, "shared")) && failures-- > 0)
+						throw Object.assign(new Error("denied"), { code: "EACCES" });
+					return watch(path, l);
+				},
+			},
+		);
+		assert.deepStrictEqual(warnings, [join(root, "alias.bpmn")]);
+		await until(() => healthy === 1);
+		assert.strictEqual(warnings.length, 1);
 		writeFileSync(join(dir, "shared", "main.bpmn"), "b");
 		await until(() => events.includes("alias.bpmn"));
 	});

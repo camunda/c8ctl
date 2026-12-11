@@ -19,7 +19,7 @@ import {
 	statSync,
 	watch,
 } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 
 export interface TreeWatchHooks {
 	/** A path inside the tree cannot be watched; called once per path until it is fixed. */
@@ -80,6 +80,8 @@ export function watchTree(
 	const linkWatchers = new Map<string, FSWatcher>();
 	/** Bad entries waiting for a retry. */
 	const bad = new Set<string>();
+	/** Entries whose watcher ended (e.g. removed), looked at once more on the next retry. */
+	const ended = new Set<string>();
 	/** Bad entries already reported, kept across failed retries so each is reported once. */
 	const reported = new Set<string>();
 	let hadBad = false;
@@ -111,21 +113,41 @@ export function watchTree(
 		linkWatchers.delete(path);
 	};
 
-	/** Watch the target of a file symlink and report its changes under the link's path. */
-	const watchLinkTarget = (path: string): void => {
+	/**
+	 * Watch the target of a file symlink and report its changes under the
+	 * link's path. The target's folder is watched (filtered to the target's
+	 * name), so an atomic save that replaces the target keeps being seen.
+	 * Returns false when the target could not be watched (reported and retried).
+	 */
+	const watchLinkTarget = (path: string): boolean => {
 		unwatchLink(path);
+		let target: string;
 		try {
-			if (!lstatSync(path).isSymbolicLink()) return;
-			const w = watchFn(realpathSync(path), (eventType) =>
-				emit(eventType, path),
-			);
-			w.on("error", () => {
-				w.close();
-				if (linkWatchers.get(path) === w) linkWatchers.delete(path);
-			});
-			linkWatchers.set(path, w);
+			if (!lstatSync(path).isSymbolicLink()) return true;
+			target = realpathSync(path);
 		} catch {
 			// The target vanished; the link's own folder event covers it.
+			return true;
+		}
+		const name = basename(target);
+		try {
+			const w = watchFn(dirname(target), (eventType, filename) => {
+				if (filename === null || filename.toString() === name)
+					emit(eventType, path);
+			});
+			w.on("error", (error) => {
+				w.close();
+				if (linkWatchers.get(path) !== w) return;
+				linkWatchers.delete(path);
+				if (errorCode(error) === "ENOENT") scheduleRetry(path);
+				else markBad(path, error);
+			});
+			linkWatchers.set(path, w);
+			return true;
+		} catch (error) {
+			if (errorCode(error) === "ENOENT") return true;
+			markBad(path, error);
+			return false;
 		}
 	};
 
@@ -169,8 +191,7 @@ export function watchTree(
 			return;
 		}
 		if (!isDir) {
-			clearBad(path);
-			watchLinkTarget(path);
+			if (watchLinkTarget(path)) clearBad(path);
 			if (announce) emit("rename", path);
 			return;
 		}
@@ -220,7 +241,7 @@ export function watchTree(
 			// A removed folder ends its watcher; anything else is retried.
 			const code = errorCode(error);
 			if (code !== "ENOENT" && code !== "EPERM") markBad(dir, error);
-			else scheduleRetry();
+			else scheduleRetry(dir);
 		});
 		watchers.set(dir, watcher);
 		realDirs.set(dir, real);
@@ -284,34 +305,23 @@ export function watchTree(
 		hooks.onHealthy();
 	};
 
-	function scheduleRetry(): void {
+	/** Retry bad entries soon; `endedPath` is also looked at once more. */
+	function scheduleRetry(endedPath?: string): void {
+		if (endedPath !== undefined) ended.add(endedPath);
 		if (closed || retryTimer) return;
 		retryTimer = setTimeout(() => {
 			retryTimer = undefined;
 			if (closed) return;
-			for (const path of [...bad]) {
+			// Only the failed or ended entries are looked at again; the
+			// healthy part of the tree is not rescanned.
+			const again = new Set([...bad, ...ended]);
+			ended.clear();
+			for (const path of again) {
 				bad.delete(path);
 				addEntry(path, true);
 			}
 			for (const p of [...reported]) if (!bad.has(p)) reported.delete(p);
-			// Folders whose watcher ended may have been recreated.
-			for (const dir of [...watchers.keys()]) {
-				try {
-					for (const name of readdirSync(dir)) {
-						const child = join(dir, name);
-						if (!watchers.has(child) && !bad.has(child)) {
-							try {
-								if (statSync(child).isDirectory()) addEntry(child, true);
-							} catch {
-								// Reported by the retry above or by an event.
-							}
-						}
-					}
-				} catch {
-					// The folder is gone; its parent's event handles it.
-				}
-			}
-			if (bad.size > 0) scheduleRetry();
+			if (bad.size > 0 || ended.size > 0) scheduleRetry();
 			else checkHealthy();
 		}, options.retryMs);
 	}
