@@ -140,4 +140,46 @@ describe("watchTree", { skip }, () => {
 		await new Promise((r) => setTimeout(r, 200));
 		assert.deepStrictEqual(warnings, [join(root, "loop")]);
 	});
+
+	test("reports an unchanged symlink loop once when an event reinspects it", async () => {
+		const root = join(dir, "w");
+		mkdirSync(root);
+		symlinkSync("loop", join(root, "loop"));
+		let rootListener:
+			| ((e: string, f: string | Buffer | null) => void)
+			| undefined;
+		handle = watchTree(
+			root,
+			(_e, f) => {
+				if (f !== null) events.push(f);
+			},
+			{ onBadEntry: (p) => warnings.push(p), onHealthy: () => {} },
+			{
+				retryMs: 1000,
+				watchFn: (path, l) => {
+					if (path === root) rootListener = l;
+					return watch(path, l);
+				},
+			},
+		);
+		assert.ok(rootListener);
+		rootListener("change", "loop");
+		rootListener("rename", "loop");
+		assert.deepStrictEqual(warnings, [join(root, "loop")]);
+	});
+
+	test("follows a folder-symlink target renamed away and recreated", async () => {
+		const root = join(dir, "w");
+		mkdirSync(root);
+		mkdirSync(join(dir, "shared"));
+		symlinkSync(join("..", "shared"), join(root, "alias"));
+		start(root);
+		renameSync(join(dir, "shared"), join(dir, "old"));
+		await new Promise((r) => setTimeout(r, 100));
+		mkdirSync(join(dir, "shared"));
+		await new Promise((r) => setTimeout(r, 100));
+		events.length = 0;
+		writeFileSync(join(dir, "shared", "x.bpmn"), "x");
+		await until(() => events.includes(join("alias", "x.bpmn")));
+	});
 });

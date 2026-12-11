@@ -15,11 +15,12 @@ import {
 	type FSWatcher,
 	lstatSync,
 	readdirSync,
+	readlinkSync,
 	realpathSync,
 	statSync,
 	watch,
 } from "node:fs";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { watchLimitError } from "./watch-constants.ts";
 
 export interface TreeWatchHooks {
@@ -182,8 +183,53 @@ export function watchTree(
 		for (const p of [...linkWatchers.keys()]) {
 			if (p === path || p.startsWith(path + sep)) unwatchLink(p);
 		}
+		// Only the retry queue is cleared: `reported` is kept, so an entry
+		// that is still bad after reinspection is not reported twice. It is
+		// cleared when the entry resolves or is removed (see pruneReported).
 		for (const p of [...bad]) {
-			if (p === path || p.startsWith(path + sep)) clearBad(p);
+			if (p === path || p.startsWith(path + sep)) bad.delete(p);
+		}
+	};
+
+	/** Forget reported entries at or below `path` that are no longer bad. */
+	const pruneReported = (path: string): void => {
+		for (const p of [...reported]) {
+			if ((p === path || p.startsWith(path + sep)) && !bad.has(p))
+				reported.delete(p);
+		}
+	};
+
+	/**
+	 * A dangling symlink: watch the folder its target would appear in, so
+	 * that a target folder renamed away and recreated (`W/alias -> ../shared`)
+	 * is watched again once it is back.
+	 */
+	const watchDanglingLink = (path: string): void => {
+		let target: string;
+		try {
+			if (!lstatSync(path).isSymbolicLink()) return;
+			target = resolve(dirname(path), readlinkSync(path));
+		} catch {
+			return;
+		}
+		const name = basename(target);
+		try {
+			const w = watchFn(dirname(target), (_eventType, filename) => {
+				if (filename !== null && filename.toString() !== name) return;
+				if (linkWatchers.get(path) !== w) return;
+				unwatchLink(path);
+				addEntry(path, true);
+				checkHealthy();
+			});
+			w.on("error", () => {
+				w.close();
+				if (linkWatchers.get(path) === w) linkWatchers.delete(path);
+			});
+			linkWatchers.set(path, w);
+		} catch (error) {
+			// The target's folder is missing too: nothing more to follow.
+			// A system limit still fails the watch.
+			if (watchLimitError(error)) markBad(path, error);
 		}
 	};
 
@@ -203,6 +249,7 @@ export function watchTree(
 			if (code === "ENOENT" || code === "ENOTDIR") {
 				clearBad(path);
 				unwatchLink(path);
+				watchDanglingLink(path);
 				return;
 			}
 			markBad(path, error);
@@ -290,6 +337,25 @@ export function watchTree(
 		filename: string | Buffer | null,
 	): void => {
 		if (closed) return;
+		if (dir !== root && watchers.has(dir)) {
+			// The watched folder itself was removed or replaced (e.g. the
+			// target of a folder symlink renamed away and recreated): the
+			// event names the folder, not a child. Re-arm it.
+			let replaced: boolean;
+			try {
+				replaced = statSync(dir).ino !== dirInodes.get(dir);
+			} catch {
+				replaced = true;
+			}
+			if (replaced) {
+				emit(eventType, dir);
+				unwatchBelow(dir);
+				addEntry(dir, true);
+				pruneReported(dir);
+				checkHealthy();
+				return;
+			}
+		}
 		if (filename === null || filename === undefined) {
 			emit(eventType, dir);
 			return;
@@ -310,6 +376,7 @@ export function watchTree(
 			if (replaced || bad.has(path)) {
 				unwatchBelow(path);
 				addEntry(path, true);
+				pruneReported(path);
 				checkHealthy();
 			}
 			return;
