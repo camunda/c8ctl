@@ -16,6 +16,7 @@ import {
 	type C8ctlContext,
 	C8ctlError,
 	cancelledError,
+	classifyClusterError,
 	clusterErrorCode,
 	connect,
 	emit,
@@ -23,6 +24,7 @@ import {
 	problemOf,
 	type Target,
 	throwIfCancelled,
+	tokenFetchFailureOf,
 	withAbort,
 } from "../core/index.ts";
 import {
@@ -529,6 +531,8 @@ function classifyDeploymentError(
 	resources: ResourceFile[],
 	resolvedPaths: string[],
 ): C8ctlError {
+	// The deployment never reached the cluster: report the token error as is.
+	if (tokenFetchFailureOf(error)) return classifyClusterError(error);
 	const raw = isRecord(error) ? error : {};
 	const problem = problemOf(error);
 	const status = problem?.status;

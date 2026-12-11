@@ -40,7 +40,8 @@ export const C8CTL_ERROR_CODES = {
 		"The c8ctl data directory (or a file in it) cannot be created, read or written (see details.path, details.fsCode).",
 	"invalid-connection":
 		"The cluster configuration is incomplete or invalid, e.g. BASIC auth without a password (see details.issues).",
-	"connection-failed": "The cluster cannot be reached.",
+	"connection-failed":
+		'The cluster, or the OAuth token endpoint (`field: "oAuthUrl"`, status in details.status), cannot be reached.',
 	unauthorized: "The cluster rejected the credentials (HTTP 401).",
 	forbidden: "The credentials lack the permission (HTTP 403).",
 	"payload-too-large": "The request exceeds the cluster's size limit (413).",
