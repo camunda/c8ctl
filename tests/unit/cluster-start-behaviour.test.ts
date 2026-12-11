@@ -131,6 +131,7 @@ describe("CLI behavioural: cluster start failure", () => {
 	const schemeLessPasswords = [
 		["plain password", "mirror-password-canary"],
 		["password containing @", "mirror@password-canary"],
+		["password starting with //", "//mirror-password-canary"],
 	] as const;
 	for (const command of ["start", "install"] as const) {
 		const commandArgs =
