@@ -34,6 +34,13 @@
       "depNameTemplate": "camunda/sdk-infra",
       "datasourceTemplate": "github-tags",
       "versioningTemplate": "semver"
+    },
+    {
+      "description": "Release tooling is pinned in release.yml's npx invocation (kept out of devDependencies so npm audit stays clean of the npm CLI bundle that @semantic-release/npm pulls in); keep those pins updated like any other dependency.",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/release\\.yml$/"],
+      "matchStrings": ["--package\\s+(?<depName>@?[a-z0-9./-]+?)@(?<currentValue>\\d+\\.\\d+\\.\\d+[a-z0-9.-]*)"],
+      "datasourceTemplate": "npm"
     }
   ],
   "packageRules": [

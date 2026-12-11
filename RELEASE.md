@@ -8,7 +8,7 @@ The release workflow is [.github/workflows/release.yml](.github/workflows/releas
 
 1. **Tests run first** (lint, typecheck, unit + integration against Camunda 8 via Docker Compose). The job calls the reusable test workflow (`test.yml`, Ubuntu only), so release runs are gated on the same checks.
    Alongside them, the **security gate** checks the repository's open security alerts (see [Security gate](#security-gate)).
-2. If tests and the security gate pass, the workflow runs `npx semantic-release`.
+2. If tests and the security gate pass, the workflow runs semantic-release via `npx` with the tooling pinned in the workflow file (kept out of `devDependencies` so the repository's dependency tree — and `npm audit` — stays free of the vulnerable npm CLI bundle that `@semantic-release/npm` depends on; the release job still downloads it at release time, which is tracked upstream at https://github.com/npm/cli/issues/10404).
 3. `semantic-release`:
    - determines the next version from commit messages (Conventional Commits)
    - generates release notes
@@ -32,7 +32,7 @@ A failure of the gate itself (Vault unreachable, an API error) also blocks. Re-r
 
 To unblock a release:
 
-- **Fix the alert**, or **dismiss it in the Security tab with a reason** if it is a false positive or a tolerable risk. Example: the dev-only `tar`/`glob`/`minimatch`/`undici` alerts inside the npm that `@semantic-release/npm` bundles are dismissed as tolerable risk until https://github.com/npm/cli/issues/10404 is fixed. This is the normal fix.
+- **Fix the alert**, or **dismiss it in the Security tab with a reason** if it is a false positive or a tolerable risk.
 - **Override (hotfixes only):** set the repository variables `SECURITY_GATE_OVERRIDE_REASON` and `SECURITY_GATE_OVERRIDE_EXPIRES` (`YYYY-MM-DD`, at most 30 days ahead). While valid, findings and gate errors become warnings. Remove both variables after the release.
 
 ## Branch and channel strategy

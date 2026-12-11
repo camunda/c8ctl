@@ -87,8 +87,17 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Disabled while repo is private. See: https://github.com/camunda/c8ctl/issues/12
-          NPM_CONFIG_PROVENANCE: 'false' 
-        run: NODE_AUTH_TOKEN="" npx semantic-release
+          NPM_CONFIG_PROVENANCE: 'false'
+        # Release tooling is pinned here instead of devDependencies so the repo's
+        # dependency tree (and npm audit) stays free of the npm CLI bundle that
+        # @semantic-release/npm pulls in. Renovate keeps these pins updated.
+        run: |
+          NODE_AUTH_TOKEN="" npx --yes \
+            --package semantic-release@25.0.9 \
+            --package @semantic-release/github@12.0.11 \
+            --package @semantic-release/npm@13.2.0 \
+            --package @semantic-release/release-notes-generator@14.1.1 \
+            semantic-release
 
   notify-release-failure:
     needs: [test, security-gate, release]
