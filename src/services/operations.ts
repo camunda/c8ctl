@@ -25,6 +25,7 @@ import {
 	C8ctlError,
 	callCluster,
 	clientFetchOf,
+	clientRestAddressExact,
 	connect,
 	DEFAULT_PAGE_SIZE,
 	fetchAllPages,
@@ -207,7 +208,7 @@ export function callOperationRequest(
 				spec,
 				isRecord(completed) ? completed : {},
 				server.restAddress,
-				{ form: false },
+				{ form: false, restAddressExact: server.restAddressExact === true },
 			),
 		);
 	}
@@ -333,6 +334,7 @@ export async function callOperationByName(
 			spec,
 			isRecord(completed) ? completed : {},
 			client.getConfig().restAddress,
+			{ restAddressExact: clientRestAddressExact(client) },
 		);
 		const headers = await callCluster(() => client.getAuthHeaders(), ctx);
 		// The client's fetch: a gateway profile's headers and exact base URL.
@@ -537,7 +539,12 @@ function formValue(form: FormData, name: string, value: unknown): void {
 export const CLUSTER_SCOPED_PREFIX = "/cluster/v2";
 
 /** The base a catalogue path is appended to. */
-function catalogBase(restAddress: string, path: string): string {
+function catalogBase(
+	restAddress: string,
+	path: string,
+	restAddressExact: boolean,
+): string {
+	if (restAddressExact) return restAddress;
 	if (!path.startsWith(`${CLUSTER_SCOPED_PREFIX}/`)) return restAddress;
 	let end = restAddress.length;
 	while (end > 0 && restAddress[end - 1] === "/") end--;
@@ -552,7 +559,8 @@ function catalogBase(restAddress: string, path: string): string {
  * the body (multipart when the operation takes `multipart/*`).
  * `restAddress` is the REST base URL; the path is joined to it verbatim,
  * except a cluster-scoped (`/cluster/v2/…`) path, which is joined to the
- * REST base's parent.
+ * REST base's parent — unless `restAddressExact` is set, when the base is
+ * used verbatim, as the SDK's `buildOperationRequest` does.
  *
  * @throws {C8ctlError} `invalid-input` for a missing path parameter.
  */
@@ -561,7 +569,7 @@ export function catalogOperationRequest(
 	input: Record<string, unknown>,
 	restAddress: string,
 	/** `form: false` keeps a multipart body as an object (for a preview). */
-	options: { form?: boolean } = {},
+	options: { form?: boolean; restAddressExact?: boolean } = {},
 ): RawRequestInput {
 	const rest: Record<string, unknown> = Object.assign(
 		Object.create(null),
@@ -606,7 +614,7 @@ export function catalogOperationRequest(
 	}
 	return {
 		method: spec.method.toUpperCase(),
-		url: `${catalogBase(restAddress, spec.path)}${path}`,
+		url: `${catalogBase(restAddress, spec.path, options.restAddressExact === true)}${path}`,
 		...(Object.keys(query).length > 0 && { query }),
 		...(body !== undefined && { body }),
 	};

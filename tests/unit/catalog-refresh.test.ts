@@ -910,6 +910,16 @@ describe("API catalog refresh", () => {
 				url("getClusterProbeStatus", `${base}/gw/v2/`),
 				`${base}/gw/cluster/v2/probes/status`,
 			);
+			// Exact-address mode joins the base verbatim, as the SDK does.
+			assert.strictEqual(
+				callOperationRequest(
+					{ operation: "getClusterProbeStatus", input: {} },
+					undefined,
+					{ restAddress: `${base}/v2`, restAddressExact: true },
+					{ dataDir },
+				).url,
+				`${base}/v2/cluster/v2/probes/status`,
+			);
 			const sent = await callOperationByName(
 				{ target: target(), operation: "getClusterProbeStatus", input: {} },
 				{ dataDir },
@@ -917,6 +927,21 @@ describe("API catalog refresh", () => {
 			assert.deepStrictEqual(sent, {
 				method: "GET",
 				url: "/cluster/v2/probes/status",
+				body: "",
+			});
+			const sentExact = await callOperationByName(
+				{
+					target: {
+						cluster: { ...target().cluster, exactBaseUrl: true },
+					},
+					operation: "getClusterProbeStatus",
+					input: {},
+				},
+				{ dataDir },
+			);
+			assert.deepStrictEqual(sentExact, {
+				method: "GET",
+				url: "/v2/cluster/v2/probes/status",
 				body: "",
 			});
 		});

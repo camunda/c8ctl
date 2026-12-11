@@ -298,6 +298,7 @@ export function createClientFromConfig(
 
 	const client = createCamundaClient(options);
 	if (options.fetch) gatewayFetches.set(client, options.fetch);
+	if (config.exactBaseUrl) exactBaseClients.add(client);
 	return client;
 }
 
@@ -310,6 +311,21 @@ const gatewayFetches = new WeakMap<CamundaClient, FetchFn>();
  * host's fetch). A request made outside the SDK for the same connection
  * (`rawRequest`) uses it, so it reaches the same URL with the same headers.
  */
+/** Clients built from a config with `exactBaseUrl` set. */
+const exactBaseClients = new WeakSet<CamundaClient>();
+
+/**
+ * Whether `client` targets its REST base URL exactly: the SDK's
+ * `restAddressExact` (e.g. `CAMUNDA_REST_ADDRESS_EXACT`) or a gateway
+ * profile's `exactBaseUrl` — the same rule `restAddressExactForProfile`
+ * applies to previews.
+ */
+export function clientRestAddressExact(client: CamundaClient): boolean {
+	return (
+		client.getConfig().restAddressExact === true || exactBaseClients.has(client)
+	);
+}
+
 export function clientFetchOf(client: CamundaClient): FetchFn | undefined {
 	return gatewayFetches.get(client);
 }
