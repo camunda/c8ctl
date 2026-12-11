@@ -618,7 +618,7 @@ Object.defineProperty(childProcess, "spawn", {
 			isRecord(spawnOptions) && isRecord(spawnOptions.env)
 				? spawnOptions.env
 				: undefined;
-		if (argv.includes("llm") && argv.includes("setup")) {
+		if (argv.includes("llm") && argv.includes("configure")) {
 			recordSetupAction("llm-setup");
 			if (failStep === "setup-llm") {
 				return fakeChild(1, {

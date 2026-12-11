@@ -1,6 +1,6 @@
 # c8ctl default LLM plugin
 
-`c8ctl llm setup` signs in to the local LLM key service and stores its API key,
+`c8ctl llm configure` signs in to the local LLM key service and stores its API key,
 API endpoint, and default model as local connector secrets. The API key is sent
 to `c8ctl cluster secrets set` through stdin and is never printed.
 

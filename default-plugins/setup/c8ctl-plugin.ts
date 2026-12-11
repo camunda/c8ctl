@@ -514,7 +514,7 @@ function promoteLlmSetupLine(ctx: PluginCtx): (line: string) => boolean {
 async function runLlmSetup(ctx: PluginCtx, run: SetupRun): Promise<void> {
 	const promoteLine = promoteLlmSetupLine(ctx);
 	try {
-		await spawnC8ctl(ctx, ["llm", "setup"], {
+		await spawnC8ctl(ctx, ["llm", "configure"], {
 			promoteStdoutLine: promoteLine,
 			promoteStderrLine: promoteLine,
 			// Setup owns opening the URL when the parent has an interactive
@@ -525,7 +525,7 @@ async function runLlmSetup(ctx: PluginCtx, run: SetupRun): Promise<void> {
 		const detail = error instanceof Error ? error.message : String(error);
 		const blueprintId = run.blueprint?.id ?? AI_AGENT_BLUEPRINT_ID;
 		throw new Error(
-			`${detail}\nRetry sign-in with: c8ctl llm setup. Then re-run setup: c8ctl setup --yes --blueprint ${blueprintId}.`,
+			`${detail}\nRetry sign-in with: c8ctl llm configure. Then re-run setup: c8ctl setup --yes --blueprint ${blueprintId}.`,
 		);
 	}
 }
@@ -887,7 +887,7 @@ async function executePlan(
 			);
 			if (step.id === "setup-llm") {
 				logger.info(
-					"After installing Camunda 8 Run, finish LLM setup with: c8ctl llm setup",
+					"After installing Camunda 8 Run, finish LLM setup with: c8ctl llm configure",
 					{ essential: true },
 				);
 			}
@@ -1607,7 +1607,7 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 
 	if (selected.has("cluster") && !selected.has("llm")) {
 		logger.info(
-			"LLM setup was skipped. Configure LLM access before running AI Agents with: c8ctl llm setup",
+			"LLM setup was skipped. Configure LLM access before running AI Agents with: c8ctl llm configure",
 			{ essential: true },
 		);
 	}
@@ -1719,11 +1719,11 @@ const SETUP_HELP_DESCRIPTION = `Guided first-run setup: install a local cluster,
 
 The wizard can start a local cluster, install Desktop Modeler, create and deploy an example project, and set up AI assistant tooling. The AI Agent Chat With Tools example is the default; choose Rocket Launch with --blueprint rocket-launch. Nothing is installed without your say.
 
-Setup installs Camunda 8 Run, configures Camunda-provided LLM access with c8ctl llm setup, then starts the cluster, deploys the selected example and starts an instance. The AI Agent starts with a sample inputText request. On success, the next steps link to the instance in Operate, show how to inspect or run it again with a different request, and explain how to start another instance from Tasklist's "How can I help you today?" form. The LLM key service must be running before setup (default http://localhost:4444; set C8CTL_LLM_KEY_SERVICE_URL to use another origin). Setup checks reachability before opening sign-in and reports recovery steps if the service is unavailable. In an interactive terminal, setup opens the sign-in link in a browser; otherwise it prints the link.
+Setup installs Camunda 8 Run, configures Camunda-provided LLM access with c8ctl llm configure, then starts the cluster, deploys the selected example and starts an instance. The AI Agent starts with a sample inputText request. On success, the next steps link to the instance in Operate, show how to inspect or run it again with a different request, and explain how to start another instance from Tasklist's "How can I help you today?" form. The LLM key service must be running before setup (default http://localhost:4444; set C8CTL_LLM_KEY_SERVICE_URL to use another origin). Setup checks reachability before opening sign-in and reports recovery steps if the service is unavailable. In an interactive terminal, setup opens the sign-in link in a browser; otherwise it prints the link.
 
 Each step ends in [SUCCESS], [ERROR] or [SKIPPED]; a step's own output is shown only when it fails, and a failed step does not stop the rest. The example project, LLM Access and cluster MCP server need the local cluster — deselect the cluster and those options are disabled. LLM Access is pre-selected and signs in with GitHub during its step; deselect it to skip LLM configuration. The local cluster opens Operate when it reports healthy; the docs MCP server asks you to sign in on first use — announced up front.
 
-A run without a selection (piped output, CI) installs nothing unless you pass --yes; --json prints the plan without executing. --blueprint accepts ai-agent-chat-with-tools (default) or rocket-launch. If LLM setup fails, retry with c8ctl llm setup, then run c8ctl setup --yes --blueprint ai-agent-chat-with-tools.
+A run without a selection (piped output, CI) installs nothing unless you pass --yes; --json prints the plan without executing. --blueprint accepts ai-agent-chat-with-tools (default) or rocket-launch. If LLM setup fails, retry with c8ctl llm configure, then run c8ctl setup --yes --blueprint ai-agent-chat-with-tools.
 
 Exit code 0: every selected setup step succeeded, or nothing was installed for lack of a go-ahead (wizard cancelled with Escape; a piped, --quiet or JSON-mode run without --yes; --json or --dry-run printing the plan). Ctrl+C ends the wizard by signal (130 on POSIX shells). A re-run reuses finished work where possible; deployment, AI Agent and Rocket Launch process starts, LLM setup and skills install repeat by design. Exit code 1: arguments failed validation, or a step failed — other eligible steps still ran, while dependents (and the deploy finale after any failure) were skipped.
 

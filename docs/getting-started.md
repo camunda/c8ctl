@@ -51,7 +51,7 @@ c8ctl setup --yes                            # set up the defaults, without prom
 c8ctl setup --blueprint rocket-launch --yes  # use Rocket Launch instead
 ```
 
-Setup installs Camunda 8 Run, runs `c8ctl llm setup` to configure Camunda-provided LLM access, then starts the cluster, deploys the selected example and starts an instance. Start the LLM key service before setup (default `http://localhost:4444`; set `C8CTL_LLM_KEY_SERVICE_URL` to use another origin). Setup checks reachability before opening sign-in and fails with recovery instructions if the service is unavailable; the cluster does not start until LLM setup succeeds. Setup opens its sign-in URL in an interactive terminal and prints the URL otherwise. After deployment, setup starts the default AI Agent Chat With Tools example with a sample `inputText` request. Its next steps link directly to the running instance in Operate and show how to inspect it with `c8ctl get process-instance <key> --profile local`. To start another request, use the displayed `c8ctl run` example with a different `inputText`, or open Tasklist at `http://localhost:8080/tasklist` (login `demo/demo`) and submit the initial form labeled "How can I help you today?" (`inputText`). Rocket Launch retains its automatic process start. If auto-start fails, setup reports the cause and a retry command; it does not show a running-instance link. If LLM setup fails or is skipped, the step report includes `c8ctl llm setup` as the recovery command.
+Setup installs Camunda 8 Run, runs `c8ctl llm configure` to configure Camunda-provided LLM access, then starts the cluster, deploys the selected example and starts an instance. Start the LLM key service before setup (default `http://localhost:4444`; set `C8CTL_LLM_KEY_SERVICE_URL` to use another origin). Setup checks reachability before opening sign-in and fails with recovery instructions if the service is unavailable; the cluster does not start until LLM setup succeeds. Setup opens its sign-in URL in an interactive terminal and prints the URL otherwise. After deployment, setup starts the default AI Agent Chat With Tools example with a sample `inputText` request. Its next steps link directly to the running instance in Operate and show how to inspect it with `c8ctl get process-instance <key> --profile local`. To start another request, use the displayed `c8ctl run` example with a different `inputText`, or open Tasklist at `http://localhost:8080/tasklist` (login `demo/demo`) and submit the initial form labeled "How can I help you today?" (`inputText`). Rocket Launch retains its automatic process start. If auto-start fails, setup reports the cause and a retry command; it does not show a running-instance link. If LLM setup fails or is skipped, the step report includes `c8ctl llm configure` as the recovery command.
 
 To start another AI Agent instance with a different request from the directory where you ran setup:
 
@@ -205,7 +205,7 @@ With the [LLM key service](https://github.com/camunda/llm-key-service) running
 at its default local origin, sign in and configure the local connector secrets:
 
 ```bash
-c8ctl llm setup
+c8ctl llm configure
 ```
 
 The command opens a browser for GitHub sign-in, then stores

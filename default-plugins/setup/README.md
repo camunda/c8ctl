@@ -12,7 +12,7 @@ development.
   and signs in with GitHub during its step. Nothing is installed without a
   selection or `--yes`.
 - `c8ctl setup --yes` — set up the defaults without prompting, including the
-  AI Agent example. Setup installs Camunda 8 Run, runs `c8ctl llm setup`, then
+  AI Agent example. Setup installs Camunda 8 Run, runs `c8ctl llm configure`, then
   starts the cluster, deploys the example and starts an instance with a sample
   `inputText` request. The next steps link to the running instance in Operate,
   show how to inspect and run it again with a different request, and explain
@@ -37,7 +37,7 @@ reimplementing them: `c8ctl cluster start`/`stop` (cluster plugin),
 `c8ctl modeler install` (modeler plugin), `c8ctl skills install` (skills
 plugin), `c8ctl mcp install` (mcp plugin) and `c8ctl deploy` (core). After
 deployment, setup starts the process through the cluster client.
-Setup runs `c8ctl cluster install stable`, then `c8ctl llm setup` for LLM
+Setup runs `c8ctl cluster install stable`, then `c8ctl llm configure` for LLM
 Access, and starts the cluster only after LLM setup succeeds; deselecting LLM
 Access skips the LLM step and lets the cluster start directly. Children run
 pinned to text output; their progress is buffered and surfaces only when a
