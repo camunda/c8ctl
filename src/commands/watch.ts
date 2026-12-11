@@ -615,7 +615,15 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				current.on("error", (error) => {
 					logger.error("Watcher error", error);
 				});
-			} catch {
+			} catch (error) {
+				// A system limit is not a missing file: retrying hides it.
+				// Fail the watch with the same hint `arm()` gives.
+				const limitError = watchLimitError(error);
+				if (limitError) {
+					if (!failWatch) throw limitError;
+					failWatch(limitError);
+					return;
+				}
 				// The file is momentarily missing: retry shortly.
 				const timer = setTimeout(() => {
 					retryTimers.delete(timer);
