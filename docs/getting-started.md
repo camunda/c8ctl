@@ -309,6 +309,16 @@ c8 use profile local-9091
 
 Set the port with `--port`, not the `SERVER_PORT` environment variable: c8run would pass `SERVER_PORT` to Connectors too, so the CLI removes it before launching c8run.
 
+### Run without the bundled Connectors runtime
+
+To run your own Connectors runtime against the local cluster, start the cluster without the bundled one:
+
+```bash
+c8 cluster start --disable-connectors
+```
+
+`--disable-connectors` is start-only and requires Camunda 8 Run 8.10+. It skips the Connectors runtime of the default engine and of every physical tenant. The CLI waits only for Camunda to become healthy, so startup does not wait for Connectors.
+
 ### Supported platforms
 
 - macOS (x86_64, aarch64)

@@ -686,6 +686,43 @@ describe("Cluster Plugin – parsePluginArgs", () => {
 		assert.strictEqual(result.purge, false);
 	});
 
+	test("forwards --disable-connectors to c8run start", () => {
+		const result = plugin.parsePluginArgs(["start", "--disable-connectors"]);
+		assert.strictEqual(result.disableConnectors, true);
+		assert.deepStrictEqual(result.startArgs, ["--disable-connectors"]);
+	});
+
+	test("--disable-connectors combines with --port and a version", () => {
+		const result = plugin.parsePluginArgs([
+			"start",
+			"--disable-connectors",
+			"8.10",
+			"--port",
+			"9091",
+		]);
+		assert.strictEqual(result.version, "8.10");
+		assert.deepStrictEqual(result.startArgs, [
+			"--disable-connectors",
+			"--port",
+			"9091",
+		]);
+	});
+
+	test("the default launch keeps the bundled connectors", () => {
+		const result = plugin.parsePluginArgs(["start"]);
+		assert.strictEqual(result.disableConnectors, undefined);
+		assert.strictEqual(result.startArgs, undefined);
+	});
+
+	test("rejects --disable-connectors outside the start subcommand", () => {
+		for (const sub of ["stop", "status", "install"]) {
+			assert.throws(
+				() => plugin.parsePluginArgs([sub, "--disable-connectors"]),
+				/--disable-connectors can only be used with the start subcommand/,
+			);
+		}
+	});
+
 	test("throws when --c8-version has no value (end of args)", () => {
 		assert.throws(
 			() => plugin.parsePluginArgs(["--c8-version"]),

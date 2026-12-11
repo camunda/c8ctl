@@ -70,6 +70,17 @@ describe("cluster start --port argument handling", () => {
 	});
 });
 
+test("cluster help lists --disable-connectors as a start-only flag", async () => {
+	const result = await c8WithEnv(
+		{ C8CTL_OUTPUT_MODE: "text" },
+		"help",
+		"cluster",
+	);
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /--disable-connectors\s+\(start only\)/);
+	assert.match(result.stdout, /c8ctl cluster start --disable-connectors/);
+});
+
 describe("cluster URLs follow the HTTP port", () => {
 	test("defaults to 8080", () => {
 		const urls = clusterUrls();
@@ -166,6 +177,7 @@ describe("cluster start --port through the CLI", {
 for a in "$@"; do printf 'ARG:%s\\n' "$a"; done
 printf 'SERVER_PORT:%s\\n' "$SERVER_PORT"
 case "$*" in *legacy*) printf 'flag provided but not defined: -port\\n';; esac
+case "$*" in *old*) printf 'flag provided but not defined: -disable-connectors\\n';; esac
 exit 7
 `,
 		);
@@ -214,6 +226,38 @@ exit 7
 		);
 		assert.equal(result.status, 7);
 		assert.match(result.stderr, /does not support --port/);
+	});
+
+	test("forwards --disable-connectors to c8run start", async () => {
+		const result = await cluster({}, "start", "8.10.1", "--disable-connectors");
+		assert.equal(result.status, 7);
+		assert.match(result.stderr, /ARG:start\nARG:--disable-connectors\n/);
+		assert.doesNotMatch(result.stderr, /does not support --disable-connectors/);
+	});
+
+	test("dry-run previews --disable-connectors in the c8run arguments", async () => {
+		const result = await cluster(
+			{},
+			"start",
+			"8.10.1",
+			"--disable-connectors",
+			"--dry-run",
+		);
+		assert.equal(result.status, 0, result.stderr);
+		assert.match(result.stdout, /"args":\["start","--disable-connectors"\]/);
+		assert.doesNotMatch(result.stderr, /ARG:/);
+	});
+
+	test("explains when the cached c8run does not support --disable-connectors", async () => {
+		const result = await cluster(
+			{},
+			"start",
+			"8.10.1",
+			"--disable-connectors",
+			"--physical-tenants=old",
+		);
+		assert.equal(result.status, 7);
+		assert.match(result.stderr, /does not support --disable-connectors/);
 	});
 });
 

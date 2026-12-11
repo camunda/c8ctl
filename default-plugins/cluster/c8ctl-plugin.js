@@ -547,13 +547,14 @@ export const metadata = {
       // so the subcommand flags are documented via `flagsHint` instead.
       passthrough: true,
       passthroughHint:
-        '--purge, --debug, --port, --physical-tenants and --c8-version are read by the plugin. For local management, physical-tenants and --physical-tenant are forwarded unchanged to a compatible c8run release.',
+        '--purge, --debug, --port, --physical-tenants, --disable-connectors and --c8-version are read by the plugin. For local management, physical-tenants and --physical-tenant are forwarded unchanged to a compatible c8run release.',
       flagsHint: [
         '--c8-version <version>  Camunda version, alias or major.minor (alternative to the positional <version>)',
         '--debug                 (start, stop) Stream raw c8run output',
         '--purge                 (stop only) Also delete runtime data after stopping',
         '--physical-tenants <ids> (start only) Comma-separated physical tenants for this run (repeatable; Camunda 8.10+)',
         '--port <number>          (start only) Main Camunda HTTP port (default 8080; gRPC 26500 and health 9600 stay fixed)',
+        '--disable-connectors     (start only) Skip the bundled Connectors runtime, for example to run your own (Camunda 8.10+)',
         '--physical-tenant <id>   (secrets only) Scope secrets to one physical tenant (also --physical-tenant=<id>)',
       ],
       subcommands: [
@@ -575,6 +576,7 @@ export const metadata = {
         { command: 'c8ctl cluster start 8.8', description: 'Start the latest cached 8.8.x release' },
         { command: 'c8ctl cluster start 8.9.0-alpha5', description: 'Start a specific version' },
         { command: 'c8ctl cluster start --port 9091', description: 'Start a local cluster serving HTTP on port 9091' },
+        { command: 'c8ctl cluster start --disable-connectors', description: 'Start a local cluster without the bundled Connectors runtime' },
         { command: 'c8ctl cluster stop', description: 'Stop the running cluster' },
         { command: 'c8ctl cluster status', description: 'Show whether a cluster is running and how to connect' },
         { command: 'c8ctl cluster logs', description: 'Stream log output from the running cluster' },
@@ -1617,6 +1619,9 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
     }
     if (/flag provided but not defined: -port\b/.test(startupOutput)) {
       logger.error('This cached c8run build does not support --port. Install a newer Camunda 8 Run build (for example "c8ctl cluster install 8.10") or start without --port.');
+    }
+    if (/flag provided but not defined: -disable-connectors\b/.test(startupOutput)) {
+      logger.error('This cached c8run build does not support --disable-connectors. Install a Camunda 8.10+ build with "c8ctl cluster install 8.10" or start without --disable-connectors.');
     }
     logger.error(
       `c8run start exited with code ${exitCode ?? 'unknown'}${exitSignal ? ` (signal: ${exitSignal})` : ''}. Cluster will not be marked as running.`,
@@ -4455,6 +4460,14 @@ export function parsePluginArgs(args) {
       continue;
     }
 
+    if (arg === '--disable-connectors') {
+      result.disableConnectors = true;
+      result.startArgs ??= [];
+      result.startArgs.push(arg);
+      i += 1;
+      continue;
+    }
+
     if (arg === '--c8-version') {
       const next = args[i + 1];
       if (!next || next.startsWith('-')) {
@@ -4509,6 +4522,9 @@ export function parsePluginArgs(args) {
 
   if (result.port !== undefined && result.subcommand !== 'start') {
     throw new Error('--port can only be used with the start subcommand');
+  }
+  if (result.disableConnectors && result.subcommand !== 'start') {
+    throw new Error('--disable-connectors can only be used with the start subcommand');
   }
   if (result.startArgs && result.subcommand !== 'start') {
     throw new Error('--physical-tenants can only be used with the start subcommand');
