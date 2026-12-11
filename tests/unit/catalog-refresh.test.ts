@@ -863,6 +863,64 @@ describe("API catalog refresh", () => {
 			});
 		}
 
+		test("--from-cluster accepts cluster-scoped /cluster/v2 paths beside /v2 ones", async () => {
+			const op = (operationId: string) => ({
+				get: {
+					operationId,
+					responses: { "200": { description: "ok" } },
+				},
+			});
+			clusterDocOverride = {
+				openapi: "3.0.3",
+				info: { title: "Orchestration Cluster API", version: "0.1" },
+				paths: {
+					"/v2/probes/latest": op("getLatestProbe"),
+					"/cluster/v2/probes/status": op("getClusterProbeStatus"),
+				},
+			};
+			try {
+				const result = await refreshApiCatalog(
+					{ namespace: "cluster-api", fromCluster: { target: target() } },
+					{ dataDir },
+				);
+				assert.ok(result.addedOperations?.includes("getLatestProbe"));
+				assert.ok(result.addedOperations?.includes("getClusterProbeStatus"));
+			} finally {
+				clusterDocOverride = undefined;
+			}
+			const url = (operation: string, restAddress: string) =>
+				callOperationRequest(
+					{ operation, input: {} },
+					undefined,
+					{ restAddress },
+					{ dataDir },
+				).url;
+			const base = `http://127.0.0.1:${port}`;
+			// /v2 paths stay relative to the REST base; /cluster/v2 paths sit
+			// beside it, not under it.
+			assert.strictEqual(
+				url("getLatestProbe", `${base}/v2`),
+				`${base}/v2/probes/latest`,
+			);
+			assert.strictEqual(
+				url("getClusterProbeStatus", `${base}/v2`),
+				`${base}/cluster/v2/probes/status`,
+			);
+			assert.strictEqual(
+				url("getClusterProbeStatus", `${base}/gw/v2/`),
+				`${base}/gw/cluster/v2/probes/status`,
+			);
+			const sent = await callOperationByName(
+				{ target: target(), operation: "getClusterProbeStatus", input: {} },
+				{ dataDir },
+			);
+			assert.deepStrictEqual(sent, {
+				method: "GET",
+				url: "/cluster/v2/probes/status",
+				body: "",
+			});
+		});
+
 		test("--from-cluster accepts ambiguous inline schemas; --spec rejects them", async () => {
 			const twin = {
 				type: "object",

@@ -51,7 +51,7 @@ import {
 	readCatalogCache,
 	withConsoleCaptured,
 } from "../utils/index.ts";
-import { withClientFetch } from "./operations.ts";
+import { CLUSTER_SCOPED_PREFIX, withClientFetch } from "./operations.ts";
 import { rawResponse } from "./raw-request.ts";
 
 /** The upstream repository of the Orchestration Cluster API spec. */
@@ -359,13 +359,18 @@ function assertClusterSpec(bytes: Uint8Array, url: string): void {
 	}
 	const paths =
 		isRecord(doc) && isRecord(doc.paths) ? Object.keys(doc.paths) : [];
+	// The group has paths under /v2 and, for cluster-scoped endpoints,
+	// under /cluster/v2 (kept absolute; see catalogOperationRequest).
 	const outside = paths.filter(
-		(p) => p !== CLUSTER_API_PREFIX && !p.startsWith(`${CLUSTER_API_PREFIX}/`),
+		(p) =>
+			p !== CLUSTER_API_PREFIX &&
+			!p.startsWith(`${CLUSTER_API_PREFIX}/`) &&
+			!p.startsWith(`${CLUSTER_SCOPED_PREFIX}/`),
 	);
 	if (outside.length > 0) {
 		throw new C8ctlError(
 			"invalid-spec",
-			`The document at ${url} has ${outside.length} path(s) outside ${CLUSTER_API_PREFIX} (e.g. ${outside[0]}); it is not the '${CLUSTER_SPEC_GROUP}' spec. The current catalog is kept.`,
+			`The document at ${url} has ${outside.length} path(s) outside ${CLUSTER_API_PREFIX} and ${CLUSTER_SCOPED_PREFIX} (e.g. ${outside[0]}); it is not the '${CLUSTER_SPEC_GROUP}' spec. The current catalog is kept.`,
 			{ details: { url } },
 		);
 	}

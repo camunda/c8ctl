@@ -537,6 +537,21 @@ function formValue(form: FormData, name: string, value: unknown): void {
  *
  * @throws {C8ctlError} `invalid-input` for a missing path parameter.
  */
+/**
+ * The root of the Orchestration Cluster API's cluster-scoped paths
+ * (`/cluster/v2/…`). A catalogue keeps these paths whole: they are not
+ * under the REST base (`…/v2`) but beside it, so they are sent to the
+ * REST base's parent.
+ */
+export const CLUSTER_SCOPED_PREFIX = "/cluster/v2";
+
+/** The base a catalogue path is appended to. */
+function catalogBase(restAddress: string, path: string): string {
+	if (!path.startsWith(`${CLUSTER_SCOPED_PREFIX}/`)) return restAddress;
+	const trimmed = restAddress.replace(/\/+$/, "");
+	return trimmed.endsWith("/v2") ? trimmed.slice(0, -"/v2".length) : trimmed;
+}
+
 export function catalogOperationRequest(
 	spec: ApiSpecOperation,
 	input: Record<string, unknown>,
@@ -587,7 +602,7 @@ export function catalogOperationRequest(
 	}
 	return {
 		method: spec.method.toUpperCase(),
-		url: `${restAddress}${path}`,
+		url: `${catalogBase(restAddress, spec.path)}${path}`,
 		...(Object.keys(query).length > 0 && { query }),
 		...(body !== undefined && { body }),
 	};
