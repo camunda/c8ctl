@@ -369,10 +369,13 @@ function installedBuildName(cacheDir, version, { includeRecoverable = false } = 
   }
   const binaryPath = findC8RunBinaryPath({ cacheDir, version, installDir });
   if (!binaryPath) return null;
-  // A launcher directly inside a recoverable backup names the backup dir, not
-  // a build; report the canonical name the sweep will restore it to.
-  if (installDir && dirname(binaryPath) === installDir) return `c8run-${version}`;
-  return basename(dirname(binaryPath));
+  // Only a versioned build dir names a build. A launcher at the install root
+  // (a recoverable backup's dir is not a build name) or in the generic `c8run/`
+  // subdir runs the install's own version: report the canonical name.
+  const buildDir = basename(dirname(binaryPath));
+  return buildDir.startsWith(`c8run-${version}`) && !(installDir && dirname(binaryPath) === installDir)
+    ? buildDir
+    : `c8run-${version}`;
 }
 
 /** The prerelease build installed for `version`, or null when none is installed or it is GA. */

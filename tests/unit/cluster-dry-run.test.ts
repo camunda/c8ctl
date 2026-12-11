@@ -362,32 +362,39 @@ describe("cluster delete/purge act on exactly the previewed installation (#927)"
 		});
 	}
 
-	for (const [mapping, expected] of [
-		["8.10.0-alpha1", false],
-		["8.9.3", true],
-	] as const) {
-		test(`stable on a root-level backup launcher (${mapping}) uses the canonical build name`, () => {
-			const dir = mkdtempSync(join(tmpdir(), "c8ctl-plan-"));
-			try {
-				const backup = join(dir, `.replaced-c8run-${mapping}-${deadPid}`);
-				const exe = process.platform === "win32" ? "c8run.exe" : "c8run";
-				mkdirSync(backup, { recursive: true });
-				writeFileSync(join(backup, exe), "");
-				writeFileSync(join(dir, "alias-stable.resolved"), mapping);
-				const resolved = plugin._findInstalledAliasTarget(
-					dir,
-					mapping,
-					"stable",
-					{
-						includeRecoverable: true,
-					},
-				);
-				assert.strictEqual(resolved === mapping, expected);
-			} finally {
-				rmSync(dir, { recursive: true, force: true });
-			}
-		});
-	}
+	for (const [layout, canonical, sub] of [
+		["root-level backup", false, ""],
+		["nested backup", false, "c8run"],
+		["nested canonical", true, "c8run"],
+	] as const)
+		for (const [mapping, expected] of [
+			["8.10.0-alpha1", false],
+			["8.9.3", true],
+		] as const) {
+			test(`stable on a ${layout} launcher (${mapping}) uses the canonical build name`, () => {
+				const dir = mkdtempSync(join(tmpdir(), "c8ctl-plan-"));
+				try {
+					const backup = canonical
+						? join(dir, `c8run-${mapping}`)
+						: join(dir, `.replaced-c8run-${mapping}-${deadPid}`);
+					const exe = process.platform === "win32" ? "c8run.exe" : "c8run";
+					mkdirSync(join(backup, sub), { recursive: true });
+					writeFileSync(join(backup, sub, exe), "");
+					writeFileSync(join(dir, "alias-stable.resolved"), mapping);
+					const resolved = plugin._findInstalledAliasTarget(
+						dir,
+						mapping,
+						"stable",
+						{
+							includeRecoverable: true,
+						},
+					);
+					assert.strictEqual(resolved === mapping, expected);
+				} finally {
+					rmSync(dir, { recursive: true, force: true });
+				}
+			});
+		}
 
 	test("an unchanged restored backup passes the check", async () => {
 		const dir = setup();
