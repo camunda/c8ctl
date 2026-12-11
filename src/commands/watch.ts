@@ -1115,7 +1115,11 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					return cached.print;
 				}
 				const print = await watchedFileFingerprintAsync(file, signal);
-				if (key === undefined) steadyFingerprints.delete(file);
+				// Only successful reads are cached: a failed read (`err:…`)
+				// is retried next poll so recovery is detected even when
+				// the stat key does not change.
+				if (key === undefined || print.startsWith("err:"))
+					steadyFingerprints.delete(file);
 				else steadyFingerprints.set(file, { key, print });
 				return print;
 			},
