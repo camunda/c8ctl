@@ -205,7 +205,7 @@ async function getDynamicAliases() {
 
 export async function resolveVersion(
   versionSpec,
-  { preferLocal = false, offline = false, cacheDir, persist = true } = {},
+  { preferLocal = false, offline = false, cacheDir, persist = true, includeRecoverable = false } = {},
 ) {
   if (!isVersionAlias(versionSpec)) return versionSpec;
 
@@ -219,7 +219,7 @@ export async function resolveVersion(
 
   // start: use cached alias if the version is installed (deterministic)
   if (preferLocal && cacheDir) {
-    const local = readLocalAliasMapping(cacheDir, versionSpec);
+    const local = readLocalAliasMapping(cacheDir, versionSpec, { includeRecoverable });
     if (local) return local;
   }
 
@@ -237,7 +237,7 @@ export async function resolveVersion(
 
   // Remote unavailable — fall back to persisted alias if the version is installed
   if (!preferLocal && cacheDir) {
-    const local = readLocalAliasMapping(cacheDir, versionSpec);
+    const local = readLocalAliasMapping(cacheDir, versionSpec, { includeRecoverable });
     if (local) return local;
   }
 
@@ -249,12 +249,12 @@ function getAliasMappingPath(cacheDir, alias) {
   return join(cacheDir, `alias-${alias}.resolved`);
 }
 
-function readLocalAliasMapping(cacheDir, alias) {
+function readLocalAliasMapping(cacheDir, alias, { includeRecoverable = false } = {}) {
   const filePath = getAliasMappingPath(cacheDir, alias);
   if (!existsSync(filePath)) return null;
   try {
     // Only use the cached mapping if the version is actually installed
-    return findInstalledAliasTarget(cacheDir, readFileSync(filePath, 'utf-8').trim(), alias);
+    return findInstalledAliasTarget(cacheDir, readFileSync(filePath, 'utf-8').trim(), alias, { includeRecoverable });
   } catch {
     return null;
   }
@@ -268,9 +268,12 @@ function readLocalAliasMapping(cacheDir, alias) {
  * build is a prerelease never counts — whether pinned ("c8run-8.10.0-alpha1")
  * or a rolling dir that still holds an alpha build ("c8run-8.10/c8run-8.10.0-alpha1").
  */
-function findInstalledAliasTarget(cacheDir, value, alias) {
+function findInstalledAliasTarget(cacheDir, value, alias, { includeRecoverable = false } = {}) {
+  // includeRecoverable: also count an install that exists only as a recoverable
+  // `.replaced-` backup, which the next sweep restores (#927). delete/purge
+  // resolve with it so the alias names what they will act on after the sweep.
   const accepts = (version) => {
-    const build = installedBuildName(cacheDir, version);
+    const build = installedBuildName(cacheDir, version, { includeRecoverable });
     if (!build) return false;
     return alias !== 'stable' || !isPrereleaseBuild(build);
   };
@@ -278,7 +281,10 @@ function findInstalledAliasTarget(cacheDir, value, alias) {
   if (accepts(value)) return value;
 
   if (isMinorVersionPattern(value)) {
-    const installedVersions = getInstalledVersionsList(cacheDir)
+    const installedVersions = [...new Set([
+      ...getInstalledVersionsList(cacheDir),
+      ...(includeRecoverable ? getRecoverableVersionsList(cacheDir) : []),
+    ])]
       .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
     const match = installedVersions
       .filter((v) => v.startsWith(value + '.'))
@@ -351,8 +357,12 @@ function refuseIfClusterDataAtRisk(config) {
 }
 
 /** Name of the build dir whose c8run would launch for `version` (e.g. "c8run-8.10.0-alpha1"), or null. */
-function installedBuildName(cacheDir, version) {
-  const binaryPath = findC8RunBinaryPath({ cacheDir, version });
+function installedBuildName(cacheDir, version, { includeRecoverable = false } = {}) {
+  let installDir;
+  if (includeRecoverable && !existsSync(join(cacheDir, `c8run-${version}`))) {
+    installDir = findRecoverableBackup(cacheDir, version) ?? undefined;
+  }
+  const binaryPath = findC8RunBinaryPath({ cacheDir, version, installDir });
   return binaryPath ? basename(dirname(binaryPath)) : null;
 }
 
@@ -708,6 +718,35 @@ export function validateVersionSpec(versionSpec) {
 // Download & installation
 // ---------------------------------------------------------------------------
 
+/**
+ * The first `.replaced-c8run-<version>-<pid>` backup of a dead owner, in
+ * readdir order — the one `sweepStaleInstallDirs` would restore — or null.
+ */
+function findRecoverableBackup(cacheDir, version) {
+  if (!existsSync(cacheDir)) return null;
+  for (const entry of readdirSync(cacheDir, { withFileTypes: true })) {
+    const match = entry.isDirectory() && STALE_INSTALL_DIR.exec(entry.name);
+    if (match && match[1] === 'replaced' && match[2] === `c8run-${version}` && !isPidAlive(Number(match[3]))) {
+      return join(cacheDir, entry.name);
+    }
+  }
+  return null;
+}
+
+/** Versions present only as recoverable backups (no canonical install dir). */
+function getRecoverableVersionsList(cacheDir) {
+  if (!existsSync(cacheDir)) return [];
+  const versions = new Set();
+  for (const entry of readdirSync(cacheDir, { withFileTypes: true })) {
+    const match = entry.isDirectory() && STALE_INSTALL_DIR.exec(entry.name);
+    if (match && match[1] === 'replaced' && !isPidAlive(Number(match[3])) &&
+        !existsSync(join(cacheDir, match[2]))) {
+      versions.add(match[2].slice('c8run-'.length));
+    }
+  }
+  return [...versions];
+}
+
 function getInstalledVersionsList(cacheDir) {
   if (!existsSync(cacheDir)) return [];
   return readdirSync(cacheDir, { withFileTypes: true })
@@ -905,7 +944,7 @@ export function resolveExtractCommand({ archivePath, targetDir, platform }) {
 }
 
 export function findC8RunBinaryPath(config) {
-  const installDir = join(config.cacheDir, `c8run-${config.version}`);
+  const installDir = config.installDir ?? join(config.cacheDir, `c8run-${config.version}`);
   const platformInfo = getPlatformIdentifier();
 
   if (!existsSync(installDir)) {
@@ -3905,7 +3944,7 @@ export async function listRemoteVersions() {
 async function resolveVersionArg(cacheDir, versionSpec, { persist = true } = {}) {
   validateVersionSpec(versionSpec);
   return isVersionAlias(versionSpec)
-    ? await resolveVersion(versionSpec, { preferLocal: true, cacheDir, persist })
+    ? await resolveVersion(versionSpec, { preferLocal: true, cacheDir, persist, includeRecoverable: true })
     : versionSpec;
 }
 
@@ -3926,15 +3965,9 @@ export async function planInstallTarget(cacheDir, versionSpec, { persist = true 
   if (existsSync(installDir)) {
     source = 'installed';
     sourceDir = installDir;
-  } else if (existsSync(cacheDir)) {
-    for (const entry of readdirSync(cacheDir, { withFileTypes: true })) {
-      const match = entry.isDirectory() && STALE_INSTALL_DIR.exec(entry.name);
-      if (match && match[1] === 'replaced' && match[2] === `c8run-${version}` && !isPidAlive(Number(match[3]))) {
-        source = 'recoverable-backup';
-        sourceDir = join(cacheDir, entry.name);
-        break;
-      }
-    }
+  } else {
+    sourceDir = findRecoverableBackup(cacheDir, version);
+    if (sourceDir) source = 'recoverable-backup';
   }
   return { version, installDir, source, sourceDir, identity: dirIdentity(sourceDir) };
 }
@@ -3947,6 +3980,29 @@ function dirIdentity(dir) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Bring the cache into the state the plan previewed, refusing — before any
+ * destructive cleanup — when it changed (#927). A planned backup is restored
+ * by this function itself, and only when the canonical dir is still absent
+ * and the backup is still the planned one; on conflict nothing is moved or
+ * deleted, so the backup and its data survive. Only after that are the other
+ * stale dirs swept.
+ */
+export function applyPlan(cacheDir, plan) {
+  if (plan.source === 'recoverable-backup') {
+    if (existsSync(plan.installDir) || dirIdentity(plan.sourceDir) !== plan.identity) {
+      throw new Error(
+        `The installation for ${plan.version} changed on disk after it was resolved ` +
+        `(expected recoverable-backup at ${plan.sourceDir}). Nothing was changed; run the command again.`,
+      );
+    }
+    renameSync(plan.sourceDir, plan.installDir);
+  }
+  assertPlanCurrent(plan);
+  sweepStaleInstallDirs(cacheDir);
+  assertPlanCurrent(plan);
 }
 
 /** Throw unless `plan.installDir` is still exactly the installation the plan resolved. */
@@ -3992,7 +4048,7 @@ export async function deleteVersion(cacheDir, versionSpec, plan) {
   // Act on exactly the installation that was resolved (and previewed) once.
   if (!plan) {
     plan = await planInstallTarget(cacheDir, versionSpec);
-    sweepStaleInstallDirs(cacheDir);
+    applyPlan(cacheDir, plan);
   }
   assertPlanCurrent(plan);
   const resolvedVersion = plan.version;
@@ -4045,7 +4101,7 @@ export async function purgeClusterData(cacheDir, versionSpec, plan) {
 
   if (!plan) {
     plan = await planInstallTarget(cacheDir, versionSpec);
-    sweepStaleInstallDirs(cacheDir);
+    applyPlan(cacheDir, plan);
   }
   assertPlanCurrent(plan);
   const resolvedVersion = plan.version;
@@ -4660,8 +4716,8 @@ export const commands = {
         }));
         return;
       }
-      sweepStaleInstallDirs(theCache);
       try {
+        applyPlan(theCache, plan);
         if (parsed.subcommand === 'delete') {
           await deleteVersion(theCache, parsed.version, plan);
         } else {

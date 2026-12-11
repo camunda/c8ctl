@@ -318,6 +318,50 @@ describe("cluster delete/purge act on exactly the previewed installation (#927)"
 		}
 	});
 
+	test("a conflicting install found at apply time preserves the planned backup", async () => {
+		const dir = setup();
+		try {
+			const plan = await plugin.planInstallTarget(dir, version, {
+				persist: false,
+			});
+			// Another install lands before the plan is applied.
+			const other = join(dir, `c8run-${version}`);
+			mkdirSync(join(other, "camunda-data"), { recursive: true });
+			assert.throws(() => plugin.applyPlan(dir, plan), /changed on disk/);
+			for (const act of [plugin.deleteVersion, plugin.purgeClusterData]) {
+				await assert.rejects(() => act(dir, version, plan), /changed on disk/);
+			}
+			assert.ok(
+				existsSync(join(plan.sourceDir, "camunda-data")),
+				"the planned backup and its data survive",
+			);
+			assert.ok(existsSync(join(other, "camunda-data")), "nothing deleted");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	for (const mapping of ["8.9", "8.9.3"]) {
+		test(`an alias mapped to a backup-only install (${mapping}) resolves to it`, async () => {
+			const dir = mkdtempSync(join(tmpdir(), "c8ctl-plan-"));
+			try {
+				const backup = join(dir, `.replaced-c8run-8.9.3-${deadPid}`);
+				const exe = process.platform === "win32" ? "c8run.exe" : "c8run";
+				mkdirSync(join(backup, "c8run-8.9.3"), { recursive: true });
+				writeFileSync(join(backup, "c8run-8.9.3", exe), "");
+				writeFileSync(join(dir, "alias-stable.resolved"), mapping);
+				const plan = await plugin.planInstallTarget(dir, "stable", {
+					persist: false,
+				});
+				assert.strictEqual(plan.version, "8.9.3");
+				assert.strictEqual(plan.source, "recoverable-backup");
+				assert.strictEqual(plan.sourceDir, backup);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+	}
+
 	test("an unchanged restored backup passes the check", async () => {
 		const dir = setup();
 		try {
