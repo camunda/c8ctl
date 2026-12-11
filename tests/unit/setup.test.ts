@@ -246,6 +246,10 @@ function stubbedExecution({
 				// would have their real harness config rewritten by the test.
 				CLAUDE_CONFIG_DIR: join(home, ".claude"),
 				COPILOT_HOME: join(home, ".copilot"),
+				C8CTL_SETUP_STUB_LIFECYCLE_LOCK_ROOT: join(
+					cwd,
+					"modeler-lifecycle.lock",
+				),
 				...(clusterUp ? { C8CTL_SETUP_STUB_CLUSTER: "up" } : {}),
 				...(failStep ? { C8CTL_SETUP_STUB_FAIL: failStep } : {}),
 				...(capture ? { C8CTL_SETUP_STUB_CAPTURE: capture } : {}),
