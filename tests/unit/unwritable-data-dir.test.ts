@@ -31,7 +31,9 @@ describe("unwritable c8ctl data directory", () => {
 		writeFileSync(join(base, "afile"), "");
 		mkdirSync(join(base, "ro"));
 		chmodSync(join(base, "ro"), 0o500);
-		symlinkSync(join(base, "missing-target"), join(base, "dangling"));
+		if (process.platform !== "win32") {
+			symlinkSync(join(base, "missing-target"), join(base, "dangling"));
+		}
 		mkdirSync(join(base, "locked", "data"), { recursive: true });
 		chmodSync(join(base, "locked"), 0o000);
 		chmodSync(base, 0o500);
