@@ -29,3 +29,12 @@ export function watchLimitError(error: unknown): Error | undefined {
 	const hint = WATCH_LIMIT_HINTS[code];
 	return new Error(`${error.message}\n  ${hint}`, { cause: error });
 }
+
+/**
+ * Whether a composite fingerprint (`stat|stat|hash`) may be cached for steady
+ * polling: any segment that failed (`err:…`, the content read included, which
+ * sits at the end) must be re-read on the next poll.
+ */
+export function isCacheableFingerprint(print: string): boolean {
+	return !print.split("|").some((segment) => segment.startsWith("err:"));
+}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { isCacheableFingerprint } from "../../src/commands/watch.ts";
+import { isCacheableFingerprint } from "../../src/utils/index.ts";
 
 describe("watch steady fingerprint cache", () => {
 	test("caches a fully successful fingerprint", () => {

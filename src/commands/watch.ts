@@ -39,6 +39,7 @@ import {
 	deployResourcesStateOf,
 	hasProjectMarker,
 	type Ignore,
+	isCacheableFingerprint,
 	isIgnored,
 	loadDeployAlwaysRules,
 	loadIgnoreRules,
@@ -1639,15 +1640,6 @@ async function watchedFileFingerprintAsync(
 	signal?: AbortSignal,
 ): Promise<string> {
 	return `${descriptorFingerprint(path)}|${await contentHashAsync(path, signal)}`;
-}
-
-/**
- * Whether a composite fingerprint (`stat|stat|hash`) may be cached for steady
- * polling: any segment that failed (`err:…`, the content read included, which
- * sits at the end) must be re-read on the next poll.
- */
-export function isCacheableFingerprint(print: string): boolean {
-	return !print.split("|").some((segment) => segment.startsWith("err:"));
 }
 
 /** Files read and hashed at once by the startup poll. */
