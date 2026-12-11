@@ -44,6 +44,8 @@ describe("watch fails on a system watcher limit", () => {
 	const run = async (code: string, entryErrors: number, where = "") => {
 		const watchDir = join(dir, "w");
 		mkdirSync(watchDir);
+		// A folder for the per-folder tree watch (Linux) to fail on.
+		mkdirSync(join(watchDir, "sub"));
 		writeFileSync(join(watchDir, "a.bpmn"), "<definitions/>");
 		const w = startWatchProcess({
 			watchDir,

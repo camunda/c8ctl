@@ -20,6 +20,7 @@ import {
 	watch,
 } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
+import { watchLimitError } from "./watch-constants.ts";
 
 export interface TreeWatchHooks {
 	/** A path inside the tree cannot be watched; called once per path until it is fixed. */
@@ -28,6 +29,12 @@ export interface TreeWatchHooks {
 	onHealthy: () => void;
 	/** A folder watcher failed after it was armed. */
 	onWatcherError?: (path: string, error: unknown) => void;
+	/**
+	 * A system limit (ENOSPC, EMFILE, ENFILE) was hit while watching: the
+	 * error carries a hint on how to raise it. The tree watch is closed;
+	 * nothing is retried. During the first walk the error is thrown instead.
+	 */
+	onLimit?: (error: Error) => void;
 }
 
 export interface TreeWatchOptions {
@@ -58,7 +65,8 @@ function errorCode(error: unknown): string | undefined {
 /**
  * Watch `root` and everything below it. `listener` receives events with
  * `filename` relative to `root`, like `fs.watch(root, { recursive: true })`.
- * Fails (throws) only when `root` itself cannot be watched.
+ * Fails (throws) when `root` itself cannot be watched, or on a system
+ * limit during the first walk (with a hint, see `watchLimitError`).
  */
 export function watchTree(
 	root: string,
@@ -86,6 +94,7 @@ export function watchTree(
 	const reported = new Set<string>();
 	let hadBad = false;
 	let closed = false;
+	let armed = false;
 	let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
 	const emit = (eventType: string, path: string): void => {
@@ -94,6 +103,15 @@ export function watchTree(
 	};
 
 	const markBad = (path: string, error: unknown): void => {
+		// A system limit is not a bad entry: nothing in the tree can be
+		// fixed, and every retry would hit it again. Fail instead.
+		const limitError = watchLimitError(error);
+		if (limitError) {
+			if (!armed) throw limitError;
+			close();
+			hooks.onLimit?.(limitError);
+			return;
+		}
 		bad.add(path);
 		hadBad = true;
 		if (!reported.has(path)) {
@@ -326,16 +344,22 @@ export function watchTree(
 		}, options.retryMs);
 	}
 
-	addDir(root, false);
+	function close(): void {
+		closed = true;
+		if (retryTimer) clearTimeout(retryTimer);
+		for (const w of watchers.values()) w.close();
+		watchers.clear();
+		for (const w of linkWatchers.values()) w.close();
+		linkWatchers.clear();
+	}
 
-	return {
-		close: () => {
-			closed = true;
-			if (retryTimer) clearTimeout(retryTimer);
-			for (const w of watchers.values()) w.close();
-			watchers.clear();
-			for (const w of linkWatchers.values()) w.close();
-			linkWatchers.clear();
-		},
-	};
+	try {
+		addDir(root, false);
+	} catch (error) {
+		close();
+		throw watchLimitError(error) ?? error;
+	}
+	armed = true;
+
+	return { close };
 }

@@ -5,11 +5,16 @@
  * `<entry errors>` recursive calls throw ELOOP (a bad entry, retried);
  * every later one throws `<code>` (ENOSPC, EMFILE or ENFILE). An optional
  * third field `root` reports the error on the watched path itself.
+ *
+ * Where `c8 watch` walks the tree itself (Linux, see `usesTreeWatch`),
+ * each folder gets a non-recursive watch. There the failures are made by
+ * the watch on the `sub` folder (or on the watched folder `w` with
+ * `root`), so the test's tree must contain `w/sub`.
  */
 
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const spec = process.env.C8CTL_TEST_WATCH_LIMIT;
 if (spec) {
@@ -24,6 +29,18 @@ if (spec) {
 			options !== null &&
 			"recursive" in options &&
 			options.recursive === true;
+		const treeTarget =
+			!recursive &&
+			typeof path === "string" &&
+			basename(path) === (where === "root" ? "w" : "sub");
+		if (treeTarget) {
+			calls++;
+			const failCode = calls <= entryErrors ? "ELOOP" : code;
+			throw Object.assign(
+				new Error(`${failCode}: simulated, watch '${path}'`),
+				{ code: failCode, path },
+			);
+		}
 		if (recursive && typeof path === "string") {
 			calls++;
 			const failCode = calls <= entryErrors ? "ELOOP" : code;

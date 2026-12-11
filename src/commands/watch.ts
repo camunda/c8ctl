@@ -593,6 +593,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					onWatcherError: (_failedPath, error) => {
 						logger.error("Watcher error", normalizeToError(error));
 					},
+					onLimit: (error) => {
+						if (!failWatch) throw error;
+						failWatch(error);
+					},
 				},
 				{ retryMs: WATCH_RETRY_MS },
 			);
