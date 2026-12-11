@@ -3909,6 +3909,57 @@ async function resolveVersionArg(cacheDir, versionSpec, { persist = true } = {})
     : versionSpec;
 }
 
+/**
+ * Resolve, once and without side effects, the installation a delete/purge
+ * acts on (#927). `version` is resolved like the real command does; the
+ * install is either `c8run-<version>` itself or, when that is missing, a
+ * recoverable `.replaced-` backup left by an interrupted install, which
+ * `sweepStaleInstallDirs` would move back into place. `identity` pins the
+ * directory (device + inode survive the restoring rename), so the command can
+ * refuse to act if the state changed after this plan was made.
+ */
+export async function planInstallTarget(cacheDir, versionSpec, { persist = true } = {}) {
+  const version = await resolveVersionArg(cacheDir, versionSpec, { persist });
+  const installDir = join(cacheDir, `c8run-${version}`);
+  let source = null;
+  let sourceDir = null;
+  if (existsSync(installDir)) {
+    source = 'installed';
+    sourceDir = installDir;
+  } else if (existsSync(cacheDir)) {
+    for (const entry of readdirSync(cacheDir, { withFileTypes: true })) {
+      const match = entry.isDirectory() && STALE_INSTALL_DIR.exec(entry.name);
+      if (match && match[1] === 'replaced' && match[2] === `c8run-${version}` && !isPidAlive(Number(match[3]))) {
+        source = 'recoverable-backup';
+        sourceDir = join(cacheDir, entry.name);
+        break;
+      }
+    }
+  }
+  return { version, installDir, source, sourceDir, identity: dirIdentity(sourceDir) };
+}
+
+function dirIdentity(dir) {
+  if (!dir) return null;
+  try {
+    const st = statSync(dir);
+    return `${st.dev}:${st.ino}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Throw unless `plan.installDir` is still exactly the installation the plan resolved. */
+export function assertPlanCurrent(plan) {
+  if (dirIdentity(plan.installDir) !== plan.identity) {
+    throw new Error(
+      `The installation for ${plan.version} changed on disk after it was resolved ` +
+      `(expected ${plan.source ? `${plan.source} at ${plan.sourceDir}` : 'no installation'}). ` +
+      'Nothing was changed; run the command again.',
+    );
+  }
+}
+
 // Return true if the given version appears to be currently running.
 // Requires both marker files to identify the running version, then confirms
 // with live .process pidfiles. Without markers we cannot attribute any
@@ -3930,7 +3981,7 @@ function isVersionRunning(cacheDir, version) {
 // Delete cached version
 // ---------------------------------------------------------------------------
 
-export async function deleteVersion(cacheDir, versionSpec) {
+export async function deleteVersion(cacheDir, versionSpec, plan) {
   const logger = getLogger();
 
   if (!versionSpec) {
@@ -3938,8 +3989,13 @@ export async function deleteVersion(cacheDir, versionSpec) {
     process.exit(1);
   }
 
-  // Major.minor patterns like 8.8 are used as-is since the cache dir is named c8run-8.8.
-  const resolvedVersion = await resolveVersionArg(cacheDir, versionSpec);
+  // Act on exactly the installation that was resolved (and previewed) once.
+  if (!plan) {
+    plan = await planInstallTarget(cacheDir, versionSpec);
+    sweepStaleInstallDirs(cacheDir);
+  }
+  assertPlanCurrent(plan);
+  const resolvedVersion = plan.version;
 
   // Prevent deleting a currently running version
   if (isVersionRunning(cacheDir, resolvedVersion)) {
@@ -3967,11 +4023,12 @@ export async function deleteVersion(cacheDir, versionSpec) {
   // Guard on the install dir, not on the binary: the dir can survive
   // without its launcher (partial/corrupt install), and delete should
   // still remove what is left rather than report the version unremovable.
-  if (!existsSync(join(cacheDir, `c8run-${resolvedVersion}`))) {
+  if (!plan.identity) {
     logger.warn(`Version ${versionSpec} is not installed locally.`);
     return;
   }
 
+  assertPlanCurrent(plan);
   purgeInstalledVersion(config, { reason: 'as requested' });
   // Retire a stale durable record with no live PIDs so its dead (possibly
   // reused) PIDs are not later mistaken for this cluster (#560).
@@ -3983,10 +4040,15 @@ export async function deleteVersion(cacheDir, versionSpec) {
 // Purge cluster data
 // ---------------------------------------------------------------------------
 
-export async function purgeClusterData(cacheDir, versionSpec) {
+export async function purgeClusterData(cacheDir, versionSpec, plan) {
   const logger = getLogger();
 
-  const resolvedVersion = await resolveVersionArg(cacheDir, versionSpec);
+  if (!plan) {
+    plan = await planInstallTarget(cacheDir, versionSpec);
+    sweepStaleInstallDirs(cacheDir);
+  }
+  assertPlanCurrent(plan);
+  const resolvedVersion = plan.version;
 
   // Prevent purging a currently running version
   if (isVersionRunning(cacheDir, resolvedVersion)) {
@@ -4011,11 +4073,12 @@ export async function purgeClusterData(cacheDir, versionSpec) {
     process.exit(1);
   }
 
-  const installDir = join(cacheDir, `c8run-${resolvedVersion}`);
-  if (!existsSync(installDir)) {
+  const installDir = plan.installDir;
+  if (!plan.identity) {
     logger.error(`Version ${resolvedVersion} is not installed locally.`);
     process.exit(1);
   }
+  assertPlanCurrent(plan);
 
   // Not only beside the launcher that would run: an older build of a rolling
   // install, or an install that lost its launcher, can hold data too, and
@@ -4573,44 +4636,39 @@ export const commands = {
 
     // Dry-run delete/purge: preview the target and change nothing (#927).
     // Aliases resolve as the real command does, without persisting (#927).
-    if (ctx?.dryRun && (parsed.subcommand === 'delete' || parsed.subcommand === 'purge')) {
-      let target;
+    if (parsed.subcommand === 'delete' || parsed.subcommand === 'purge') {
+      const theCache = getCacheDir();
+      // Resolve the target installation once (#927): the preview shows it, and
+      // the real command acts on that same plan, aborting if it went stale.
+      let plan;
       try {
-        target = await resolveVersionArg(getCacheDir(), parsed.version, { persist: false });
+        plan = await planInstallTarget(theCache, parsed.version, { persist: !ctx?.dryRun });
       } catch (error) {
         logger.error(error.message);
         process.exit(1);
       }
-      console.log(JSON.stringify({
-        dryRun: true,
-        command: `cluster ${parsed.subcommand}`,
-        version: target,
-        requestedVersion: parsed.version,
-        installDir: join(getCacheDir(), `c8run-${target}`),
-        args: [parsed.subcommand, parsed.version],
-      }));
-      return;
-    }
-
-    if (parsed.subcommand === 'delete' || parsed.subcommand === 'purge') {
-      sweepStaleInstallDirs(getCacheDir());
-    }
-
-    if (parsed.subcommand === 'delete') {
-      try {
-        await deleteVersion(getCacheDir(), parsed.version);
-      } catch (error) {
-        logger.error(`Failed to delete version: ${error}`);
-        process.exit(1);
+      if (ctx?.dryRun) {
+        console.log(JSON.stringify({
+          dryRun: true,
+          command: `cluster ${parsed.subcommand}`,
+          version: plan.version,
+          requestedVersion: parsed.version,
+          installDir: plan.installDir,
+          source: plan.source,
+          sourceDir: plan.sourceDir,
+          args: [parsed.subcommand, parsed.version],
+        }));
+        return;
       }
-      return;
-    }
-
-    if (parsed.subcommand === 'purge') {
+      sweepStaleInstallDirs(theCache);
       try {
-        await purgeClusterData(getCacheDir(), parsed.version);
+        if (parsed.subcommand === 'delete') {
+          await deleteVersion(theCache, parsed.version, plan);
+        } else {
+          await purgeClusterData(theCache, parsed.version, plan);
+        }
       } catch (error) {
-        logger.error(`Failed to purge cluster data: ${error}`);
+        logger.error(`Failed to ${parsed.subcommand === 'delete' ? 'delete version' : 'purge cluster data'}: ${error.message ?? error}`);
         process.exit(1);
       }
       return;

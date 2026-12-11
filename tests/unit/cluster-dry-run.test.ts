@@ -239,3 +239,95 @@ describe("CLI behavioural: cluster --dry-run resolves targets like the real comm
 		}
 	});
 });
+
+describe("cluster delete/purge act on exactly the previewed installation (#927)", () => {
+	const version = "8.10.13";
+	// A pid that cannot be alive, like an interrupted install's dead owner.
+	const deadPid = 2 ** 22 + 1;
+
+	function setup(): string {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-plan-"));
+		const backup = join(dir, `.replaced-c8run-${version}-${deadPid}`);
+		mkdirSync(join(backup, "camunda-data"), { recursive: true });
+		writeFileSync(join(backup, "marker"), "backup");
+		return dir;
+	}
+
+	test("preview and delete name the same interrupted-install backup", async () => {
+		const dir = setup();
+		try {
+			const env = { C8RUN_CACHE_DIR: dir };
+			const dry = await c8WithEnv(
+				env,
+				"--dry-run",
+				"cluster",
+				"delete",
+				version,
+			);
+			assert.strictEqual(dry.status, 0, dry.stderr);
+			const line = dry.stdout.split("\n").find((l) => l.includes('"dryRun"'));
+			assert.ok(line, dry.stdout);
+			const preview = JSON.parse(line);
+			assert.strictEqual(preview.source, "recoverable-backup");
+			assert.strictEqual(
+				preview.sourceDir,
+				join(dir, `.replaced-c8run-${version}-${deadPid}`),
+			);
+			assert.strictEqual(preview.installDir, join(dir, `c8run-${version}`));
+			assert.ok(existsSync(preview.sourceDir), "dry-run must not restore");
+
+			const plan = await plugin.planInstallTarget(dir, version, {
+				persist: false,
+			});
+			assert.deepStrictEqual(
+				{ installDir: plan.installDir, sourceDir: plan.sourceDir },
+				{ installDir: preview.installDir, sourceDir: preview.sourceDir },
+			);
+
+			const real = await c8WithEnv(env, "cluster", "delete", version);
+			assert.strictEqual(real.status, 0, real.stderr);
+			assert.ok(!existsSync(preview.installDir));
+			assert.ok(!existsSync(preview.sourceDir));
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a state change between resolution and execution aborts", async () => {
+		const dir = setup();
+		try {
+			const plan = await plugin.planInstallTarget(dir, version, {
+				persist: false,
+			});
+			// Another install lands in place of the backup that was resolved.
+			const other = join(dir, `c8run-${version}`);
+			mkdirSync(join(other, "camunda-data"), { recursive: true });
+			plugin.sweepStaleInstallDirs(dir);
+			assert.throws(() => plugin.assertPlanCurrent(plan), /changed on disk/);
+			await assert.rejects(
+				() => plugin.deleteVersion(dir, version, plan),
+				/changed on disk/,
+			);
+			await assert.rejects(
+				() => plugin.purgeClusterData(dir, version, plan),
+				/changed on disk/,
+			);
+			assert.ok(existsSync(join(other, "camunda-data")), "nothing deleted");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("an unchanged restored backup passes the check", async () => {
+		const dir = setup();
+		try {
+			const plan = await plugin.planInstallTarget(dir, version, {
+				persist: false,
+			});
+			plugin.sweepStaleInstallDirs(dir);
+			plugin.assertPlanCurrent(plan);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
