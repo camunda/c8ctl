@@ -15,7 +15,8 @@
 
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
+import { splitRunnerArgs } from "../tests/utils/shard-plan.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 
@@ -68,19 +69,62 @@ export function integrationGate(
 	return { run: true, baseUrl };
 }
 
+/**
+ * Splits the runner's arguments into `node --test` options and integration
+ * test files. Options that take a separate value (`--test-name-pattern x`)
+ * keep it, so the value is never mistaken for a file. Without named files it
+ * runs every integration test: `node --test` with no files would discover
+ * every test in the repository instead.
+ */
+export function integrationArgs(
+	args: readonly string[],
+	allFiles: readonly string[],
+	cwd: string,
+): { flags: string[]; files: string[] } | { error: string } {
+	const known = new Set(allFiles);
+	const { namedFiles, flags, unknown, missingValues } = splitRunnerArgs(
+		args,
+		(arg) => {
+			for (const base of [cwd, ROOT]) {
+				const file = relative(ROOT, resolve(base, arg));
+				if (known.has(file)) return file;
+			}
+			return undefined;
+		},
+	);
+	if (missingValues.length > 0) {
+		return { error: `Missing value for option: ${missingValues.join(", ")}` };
+	}
+	if (unknown.length > 0) {
+		return {
+			error:
+				`Not an integration test file in tests/integration: ${unknown.join(", ")}\n` +
+				"Pass options that take a value as --option=value if the runner does not know them.",
+		};
+	}
+	return { flags, files: namedFiles.length > 0 ? namedFiles : [...allFiles] };
+}
+
 if (import.meta.main) {
 	const gate = integrationGate(process.env);
 	if (!gate.run) {
 		(gate.fail ? console.error : console.log)(gate.reason);
 		process.exit(gate.fail ? 1 : 0);
 	}
-	const args = process.argv.slice(2);
-	const files = args.some((a) => !a.startsWith("-"))
-		? []
-		: readdirSync(join(ROOT, "tests", "integration"))
-				.filter((f) => f.endsWith(".test.ts"))
-				.sort()
-				.map((f) => join("tests", "integration", f));
+	const allFiles = readdirSync(join(ROOT, "tests", "integration"))
+		.filter((f) => f.endsWith(".test.ts"))
+		.sort()
+		.map((f) => join("tests", "integration", f));
+	const parsed = integrationArgs(
+		process.argv.slice(2),
+		allFiles,
+		process.cwd(),
+	);
+	if ("error" in parsed) {
+		console.error(parsed.error);
+		process.exit(2);
+	}
+	const { flags: args, files } = parsed;
 	const result = spawnSync(
 		process.execPath,
 		[

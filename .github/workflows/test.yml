@@ -267,6 +267,10 @@ jobs:
           # Integration tests are opt-in (#1074): the throwaway cluster above.
           C8CTL_INTEGRATION: '1'
           CAMUNDA_BASE_URL: http://localhost:8080/v2
+          # Setting CAMUNDA_BASE_URL bypasses the local profile, so pass its
+          # demo/demo Basic-auth credentials too (the 8.8 cluster needs them).
+          CAMUNDA_USERNAME: demo
+          CAMUNDA_PASSWORD: demo
           NODE_OPTIONS: --test-shard=${{ matrix.shard }}
 
       - name: Show Camunda logs on failure
