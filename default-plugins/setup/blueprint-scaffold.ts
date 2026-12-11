@@ -88,6 +88,11 @@ export const SETUP_BLUEPRINTS = [
 		processFile: "ai-agent-chat-with-tools.bpmn",
 		startMode: "auto",
 		startVariables: AI_AGENT_START_VARIABLES,
+		// Same labeled-line structure as Rocket Launch (see below) — both
+		// boxes stay interchangeable up to the blueprint-specific extra,
+		// which here is starting another request from Tasklist. The
+		// credentials line is not repeated: the Watch-it line above
+		// already named them, and Tasklist uses the same login.
 		nextSteps: ({ projectDir, processInstanceKey }) => [
 			"Process instance is running on the local cluster.",
 			`Watch it:   http://localhost:8080/operate/processes/${processInstanceKey}`,
@@ -95,9 +100,8 @@ export const SETUP_BLUEPRINTS = [
 			`Inspect it: c8ctl get process-instance ${processInstanceKey} --profile local`,
 			'Use tenant: c8ctl use tenant "<default>"',
 			`Run again:  c8ctl run "${join(projectDir, "ai-agent-chat-with-tools.bpmn")}" --profile local --variables '${JSON.stringify(AI_AGENT_REPEAT_VARIABLES)}'`,
-			"Tasklist: http://localhost:8080/tasklist",
-			"(login using demo / demo as username / password)",
-			'Start another AI Agent Chat With Tools instance by submitting the "How can I help you today?" form (inputText) with a new request.',
+			"Tasklist:   http://localhost:8080/tasklist",
+			'            start another instance via the "How can I help you today?" form (inputText)',
 		],
 	},
 	{
