@@ -50,6 +50,7 @@
  *                                   "probe-cluster-status",
  *                                   "probe-cluster-status-after-first-probe",
  *                                   "install-cluster", "setup-llm",
+ *                                   "remove-llm-secrets", "probe-llm-secrets",
  *                                   "install-skills", "list-skills",
  *                                   "remove-modeler", "probe-modeler",
  *                                   "list-blueprint-directories").
@@ -91,6 +92,12 @@
  *   C8CTL_SETUP_STUB_MCP_CONFLICT_PATH=file — replace the orchestration
  *                                   entry with a foreign one before the
  *                                   first `mcp uninstall` child.
+ *   C8CTL_SETUP_STUB_LLM_SECRETS=a,b — the fake `llm remove` children
+ *                                   treat these secret names as present
+ *                                   (default: none, so existing removal
+ *                                   tests opt in explicitly); "malformed"
+ *                                   makes the dry-run probe omit
+ *                                   `wouldChange`.
  */
 
 import childProcess from "node:child_process";
@@ -631,6 +638,55 @@ Object.defineProperty(childProcess, "spawn", {
 					"Waiting for sign-in. Local connector secrets will not change until the exchange succeeds.\n",
 			});
 		}
+		// `llm remove` self-invocations: the dry-run probe answers the JSON
+		// preview, the real child reports the removal. The present secrets
+		// are pinned by the test; the default (unset) is an empty store.
+		if (argv.includes("llm") && argv.includes("remove")) {
+			const llmSecretsEnv = process.env.C8CTL_SETUP_STUB_LLM_SECRETS;
+			if (argv.includes("--dry-run")) {
+				if (failStep === "probe-llm-secrets") {
+					return fakeChild(1, {
+						stderr: "stubbed LLM secrets probe failure\n",
+					});
+				}
+				if (llmSecretsEnv === "malformed") {
+					return fakeChild(0, {
+						stdout: `${JSON.stringify({
+							dryRun: true,
+							command: "llm remove",
+						})}\n`,
+					});
+				}
+				const present =
+					llmSecretsEnv === undefined || llmSecretsEnv === ""
+						? []
+						: llmSecretsEnv.split(",");
+				return fakeChild(0, {
+					stdout: `${JSON.stringify({
+						dryRun: true,
+						command: "llm remove",
+						wouldChange: present.length > 0,
+						secrets: present,
+					})}\n`,
+				});
+			}
+			recordSetupAction("remove-llm-secrets");
+			if (failStep === "remove-llm-secrets") {
+				return fakeChild(1, {
+					stderr: "stubbed LLM secrets removal failure diagnostics\n",
+				});
+			}
+			const present =
+				llmSecretsEnv === undefined || llmSecretsEnv === ""
+					? []
+					: llmSecretsEnv.split(",");
+			return fakeChild(0, {
+				stdout:
+					present.length > 0
+						? `Removed Camunda-provided LLM connector secrets: ${present.join(", ")}.\n`
+						: "No Camunda-provided LLM connector secrets are set locally.\n",
+			});
+		}
 		const mcpConflictPath = process.env.C8CTL_SETUP_STUB_MCP_CONFLICT_PATH;
 		if (
 			!mcpConflictInjected &&
@@ -763,6 +819,7 @@ Object.defineProperty(childProcess, "spawn", {
 						stderr: "stubbed cluster stop failure diagnostics\n",
 					});
 				}
+				recordSetupAction("cluster-stop");
 				if (!isClusterRunning()) {
 					return fakeChild(0, {
 						stderr: "No cluster is currently running.\n",
@@ -794,6 +851,7 @@ Object.defineProperty(childProcess, "spawn", {
 						stderr: "stubbed cluster purge failure diagnostics\n",
 					});
 				}
+				recordSetupAction(`cluster-purge:${versionArg}`);
 				// Real layout: runtime data sits next to the version's binary —
 				// camunda-data plus the camunda-zeebe-* journal directory.
 				const deleted = purgeVersionData(versionArg);
@@ -809,6 +867,7 @@ Object.defineProperty(childProcess, "spawn", {
 						stderr: "stubbed cluster delete failure diagnostics\n",
 					});
 				}
+				recordSetupAction(`cluster-delete:${versionArg}`);
 				if (
 					stubCacheDir &&
 					fs.existsSync(join(stubCacheDir, `c8run-${versionArg}`))

@@ -2151,6 +2151,196 @@ describe("c8ctl setup", () => {
 		}
 	});
 
+	test("--remove previews and removes the LLM connector secrets before cluster teardown", async () => {
+		const stub = stubbedExecution();
+		const sequence = join(stub.cwd, "removal-sequence.txt");
+		try {
+			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(
+				installed.status,
+				0,
+				installed.stderr + installed.stdout,
+			);
+			stub.options.env.C8CTL_SETUP_STUB_LLM_SECRETS =
+				"CAMUNDA_PROVIDED_LLM_API_KEY,CAMUNDA_PROVIDED_LLM_API_ENDPOINT,CAMUNDA_PROVIDED_LLM_DEFAULT_MODEL";
+			stub.options.env.C8CTL_SETUP_STUB_SEQUENCE = sequence;
+
+			const jsonPreview = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--json",
+			);
+			assert.strictEqual(jsonPreview.status, 0, jsonPreview.stderr);
+			const jsonPayload: unknown = JSON.parse(jsonPreview.stdout);
+			assert.ok(isRecord(jsonPayload) && Array.isArray(jsonPayload.items));
+			const llmItem = jsonPayload.items.find(
+				(item: unknown) => isRecord(item) && item.type === "llm-secrets",
+			);
+			assert.ok(isRecord(llmItem));
+			assert.strictEqual(llmItem.action, "remove");
+			assert.deepStrictEqual(llmItem.secrets, [
+				"CAMUNDA_PROVIDED_LLM_API_KEY",
+				"CAMUNDA_PROVIDED_LLM_API_ENDPOINT",
+				"CAMUNDA_PROVIDED_LLM_DEFAULT_MODEL",
+			]);
+			// Previews never invoke the removal child.
+			assert.ok(!existsSync(sequence));
+
+			const preview = await c8WithOptions(stub.options, "setup", "--remove");
+			assert.strictEqual(preview.status, 0, preview.stderr + preview.stdout);
+			assert.match(
+				preview.stdout,
+				/Remove Camunda-provided LLM connector secrets from the local store \(CAMUNDA_PROVIDED_LLM_API_KEY, CAMUNDA_PROVIDED_LLM_API_ENDPOINT, CAMUNDA_PROVIDED_LLM_DEFAULT_MODEL\)/,
+			);
+			assert.match(
+				preview.stdout,
+				/Run "c8ctl setup --remove --yes" to confirm/,
+			);
+			assert.ok(!existsSync(sequence));
+
+			const removed = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			assert.strictEqual(removed.status, 0, removed.stderr + removed.stdout);
+			assert.match(
+				removed.stdout,
+				/Removed Camunda-provided LLM connector secrets: CAMUNDA_PROVIDED_LLM_API_KEY/,
+			);
+			assert.match(removed.stdout, /Setup removal finished\./);
+			// The secrets go before the cluster teardown: deleting the c8run
+			// binaries first would orphan them. The running version is purged
+			// by `stop --purge`, so only the stop and the delete show up.
+			const actions = readFileSync(sequence, "utf-8").trim().split(/\r?\n/);
+			const llmIndex = actions.indexOf("remove-llm-secrets");
+			assert.ok(llmIndex >= 0, `actions: ${actions.join(", ")}`);
+			for (const teardown of ["cluster-stop", "cluster-delete:8.10"]) {
+				const teardownIndex = actions.indexOf(teardown);
+				assert.ok(teardownIndex >= 0, `actions: ${actions.join(", ")}`);
+				assert.ok(
+					llmIndex < teardownIndex,
+					`remove-llm-secrets must precede ${teardown}: ${actions.join(", ")}`,
+				);
+			}
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("--remove omits the LLM secrets when the local store holds none", async () => {
+		const stub = stubbedExecution();
+		const sequence = join(stub.cwd, "removal-sequence.txt");
+		try {
+			const installed = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--blueprint",
+				"rocket-launch",
+			);
+			assert.strictEqual(
+				installed.status,
+				0,
+				installed.stderr + installed.stdout,
+			);
+			stub.options.env.C8CTL_SETUP_STUB_SEQUENCE = sequence;
+
+			const preview = await c8WithOptions(stub.options, "setup", "--remove");
+			assert.strictEqual(preview.status, 0, preview.stderr + preview.stdout);
+			assert.doesNotMatch(preview.stdout, /LLM connector secrets/);
+
+			const removed = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			assert.strictEqual(removed.status, 0, removed.stderr + removed.stdout);
+			// The removal child never runs when there is nothing to remove.
+			assert.ok(
+				!existsSync(sequence) ||
+					!readFileSync(sequence, "utf-8").includes("remove-llm-secrets"),
+			);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("continues the remaining removals when the LLM secrets removal fails", async () => {
+		const stub = stubbedExecution();
+		try {
+			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(
+				installed.status,
+				0,
+				installed.stderr + installed.stdout,
+			);
+			stub.options.env.C8CTL_SETUP_STUB_LLM_SECRETS =
+				"CAMUNDA_PROVIDED_LLM_API_KEY";
+			stub.options.env.C8CTL_SETUP_STUB_FAIL = "remove-llm-secrets";
+
+			const removal = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			const output = `${removal.stderr}\n${removal.stdout}`;
+			assert.strictEqual(removal.status, 1, output);
+			assert.match(
+				output,
+				/Could not remove the Camunda-provided LLM connector secrets/,
+			);
+			// The other removals still ran.
+			assert.match(output, /Removed Camunda skill "camunda-c8ctl"/);
+			assert.match(output, /Stopped local Camunda 8 cluster/);
+			assert.match(output, /Setup removal finished with 1 failed action/);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("leaves the LLM secrets untouched when their probe fails", async () => {
+		const stub = stubbedExecution();
+		const sequence = join(stub.cwd, "removal-sequence.txt");
+		try {
+			const installed = await c8WithOptions(stub.options, "setup", "--yes");
+			assert.strictEqual(
+				installed.status,
+				0,
+				installed.stderr + installed.stdout,
+			);
+			stub.options.env.C8CTL_SETUP_STUB_LLM_SECRETS =
+				"CAMUNDA_PROVIDED_LLM_API_KEY";
+			stub.options.env.C8CTL_SETUP_STUB_FAIL = "probe-llm-secrets";
+			stub.options.env.C8CTL_SETUP_STUB_SEQUENCE = sequence;
+
+			const removal = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+			);
+			const output = `${removal.stderr}\n${removal.stdout}`;
+			assert.strictEqual(removal.status, 1, output);
+			assert.match(
+				output,
+				/Warning: Could not inspect the Camunda-provided LLM connector secrets.*left untouched/,
+			);
+			// The removal child never ran, but the cluster teardown did.
+			assert.ok(
+				!existsSync(sequence) ||
+					!readFileSync(sequence, "utf-8").includes("remove-llm-secrets"),
+			);
+			assert.match(output, /Stopped local Camunda 8 cluster/);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
 	test("fails removal when the Modeler probe omits its target", async () => {
 		const stub = stubbedExecution();
 		try {

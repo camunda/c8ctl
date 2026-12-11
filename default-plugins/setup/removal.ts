@@ -49,6 +49,15 @@ export interface SetupModelerInspectionFailure {
 	readonly message: string;
 }
 
+export interface SetupLlmSecretsRemoval {
+	/** The Camunda-provided LLM connector secrets the local store holds. */
+	readonly secrets: readonly string[];
+}
+
+export interface SetupLlmSecretsInspectionFailure {
+	readonly message: string;
+}
+
 export interface SetupClusterRemoval {
 	/**
 	 * Installed Camunda 8 Run versions. Teardown stops the local cluster,
@@ -85,6 +94,10 @@ export interface SetupRemovalInventory {
 	readonly blueprintPlanningFailures: readonly SetupBlueprintPlanningFailure[];
 	readonly modeler: SetupModelerRemoval | undefined;
 	readonly modelerInspectionFailure: SetupModelerInspectionFailure | undefined;
+	readonly llmSecrets: SetupLlmSecretsRemoval | undefined;
+	readonly llmSecretsInspectionFailure:
+		| SetupLlmSecretsInspectionFailure
+		| undefined;
 	readonly cluster: SetupClusterRemoval | undefined;
 	readonly clusterInspectionFailure: SetupClusterInspectionFailure | undefined;
 }
@@ -107,10 +120,17 @@ const SETUP_MCP_HARNESSES = [
 export async function inspectSetupRemovalInventory({
 	cwd = process.cwd(),
 	detectModeler,
+	detectLlmSecrets,
 	detectClusterRunning,
 }: {
 	cwd?: string;
 	detectModeler?: () => Promise<SetupModelerRemoval | undefined>;
+	/**
+	 * The Camunda-provided LLM connector secrets the local store holds, in
+	 * the llm plugin's own words (`llm remove --dry-run`). Removal runs
+	 * before cluster teardown, while a c8run binary is still available.
+	 */
+	detectLlmSecrets?: () => Promise<SetupLlmSecretsRemoval | undefined>;
 	/**
 	 * The local cluster's running state in the cluster plugin's own words.
 	 * Needed to find a running cluster whose install dir was removed, even
@@ -192,6 +212,18 @@ export async function inspectSetupRemovalInventory({
 		}
 	}
 
+	let llmSecrets: SetupLlmSecretsRemoval | undefined;
+	let llmSecretsInspectionFailure: SetupLlmSecretsInspectionFailure | undefined;
+	if (detectLlmSecrets) {
+		try {
+			llmSecrets = await detectLlmSecrets();
+		} catch (error) {
+			llmSecretsInspectionFailure = {
+				message: error instanceof Error ? error.message : String(error),
+			};
+		}
+	}
+
 	// Setup's local cluster is the cache the cluster plugin manages. The
 	// detector mirrors that plugin's install layout, so a cache the plugin
 	// sees is a cache teardown can hand back to its stop/purge/delete. Every
@@ -228,6 +260,8 @@ export async function inspectSetupRemovalInventory({
 		blueprintPlanningFailures,
 		modeler,
 		modelerInspectionFailure,
+		llmSecrets,
+		llmSecretsInspectionFailure,
 		cluster,
 		clusterInspectionFailure,
 	};
