@@ -529,15 +529,6 @@ function formValue(form: FormData, name: string, value: unknown): void {
 }
 
 /**
- * The raw request of a spec metadata operation for a flattened input, as
- * the SDK splits it (`buildOperationRequest`): path parameters fill the
- * path, query parameters the query string, and the remaining fields form
- * the body (multipart when the operation takes `multipart/*`).
- * `restAddress` is the REST base URL; the path is joined verbatim.
- *
- * @throws {C8ctlError} `invalid-input` for a missing path parameter.
- */
-/**
  * The root of the Orchestration Cluster API's cluster-scoped paths
  * (`/cluster/v2/…`). A catalogue keeps these paths whole: they are not
  * under the REST base (`…/v2`) but beside it, so they are sent to the
@@ -552,6 +543,17 @@ function catalogBase(restAddress: string, path: string): string {
 	return trimmed.endsWith("/v2") ? trimmed.slice(0, -"/v2".length) : trimmed;
 }
 
+/**
+ * The raw request of a spec metadata operation for a flattened input, as
+ * the SDK splits it (`buildOperationRequest`): path parameters fill the
+ * path, query parameters the query string, and the remaining fields form
+ * the body (multipart when the operation takes `multipart/*`).
+ * `restAddress` is the REST base URL; the path is joined to it verbatim,
+ * except a cluster-scoped (`/cluster/v2/…`) path, which is joined to the
+ * REST base's parent.
+ *
+ * @throws {C8ctlError} `invalid-input` for a missing path parameter.
+ */
 export function catalogOperationRequest(
 	spec: ApiSpecOperation,
 	input: Record<string, unknown>,
