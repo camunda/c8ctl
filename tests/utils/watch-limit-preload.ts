@@ -5,8 +5,9 @@
  * `<entry errors>` recursive calls throw ELOOP (a bad entry, retried);
  * every later one throws `<code>` (ENOSPC, EMFILE or ENFILE). An optional
  * third field `root` reports the error on the watched path itself; with
- * `rearm`, recursive calls pass through and only non-recursive (single
- * file) calls after the first throw `<code>`, as when re-arming the watch.
+ * `rearm`, a stdin signal emits a synthetic rename event on the first
+ * single-file watcher, then the next watch call throws `<code>`. This isolates
+ * the re-arm handler from platform-specific rename and open-file semantics.
  *
  * Where `c8 watch` walks the tree itself (Linux, see `usesTreeWatch`),
  * each folder gets a non-recursive watch. There the failures are made by
@@ -14,6 +15,7 @@
  * `root`), so the test's tree must contain `w/sub`.
  */
 
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, join } from "node:path";
@@ -31,14 +33,26 @@ if (spec) {
 			options !== null &&
 			"recursive" in options &&
 			options.recursive === true;
-		if (where === "rearm") {
-			if (!recursive && typeof path === "string" && ++calls > 1) {
+		if (where === "rearm" && !recursive && typeof path === "string") {
+			calls++;
+			if (calls > 1) {
 				throw Object.assign(new Error(`${code}: simulated, watch '${path}'`), {
 					code,
 					path,
 				});
 			}
-			return Reflect.apply(original, fs, args);
+			const listener = args[2];
+			if (typeof listener !== "function") {
+				return Reflect.apply(original, fs, args);
+			}
+			const watcher = Object.assign(new EventEmitter(), { close: () => {} });
+			watcher.on("change", () => {
+				Reflect.apply(listener, undefined, ["rename", basename(path)]);
+			});
+			process.stdin.once("data", () => {
+				watcher.emit("change");
+			});
+			return watcher;
 		}
 		const treeTarget =
 			!recursive &&

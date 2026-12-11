@@ -385,7 +385,7 @@ function invalidDownloadUrlReason(value: string): string | null {
 		return "not a valid URL";
 	}
 	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-		if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+		if (value.includes("@") || !/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
 			return "URL must start with http:// or https://";
 		}
 		return `unsupported protocol ${parsed.protocol} (use http or https)`;
