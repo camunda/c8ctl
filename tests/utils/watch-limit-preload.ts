@@ -4,7 +4,9 @@
  * `C8CTL_TEST_WATCH_LIMIT`: `<code>|<entry errors>`. The first
  * `<entry errors>` recursive calls throw ELOOP (a bad entry, retried);
  * every later one throws `<code>` (ENOSPC, EMFILE or ENFILE). An optional
- * third field `root` reports the error on the watched path itself.
+ * third field `root` reports the error on the watched path itself; with
+ * `rearm`, recursive calls pass through and only non-recursive (single
+ * file) calls after the first throw `<code>`, as when re-arming the watch.
  *
  * Where `c8 watch` walks the tree itself (Linux, see `usesTreeWatch`),
  * each folder gets a non-recursive watch. There the failures are made by
@@ -29,6 +31,15 @@ if (spec) {
 			options !== null &&
 			"recursive" in options &&
 			options.recursive === true;
+		if (where === "rearm") {
+			if (!recursive && typeof path === "string" && ++calls > 1) {
+				throw Object.assign(new Error(`${code}: simulated, watch '${path}'`), {
+					code,
+					path,
+				});
+			}
+			return Reflect.apply(original, fs, args);
+		}
 		const treeTarget =
 			!recursive &&
 			typeof path === "string" &&

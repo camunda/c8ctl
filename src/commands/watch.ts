@@ -39,6 +39,7 @@ import {
 	deployResourcesStateOf,
 	hasProjectMarker,
 	type Ignore,
+	isCacheableFingerprint,
 	isIgnored,
 	loadDeployAlwaysRules,
 	loadIgnoreRules,
@@ -602,10 +603,43 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			);
 			return { close: () => tree.close() };
 		}
+		// A single-file watch follows the inode: after a save that replaces
+		// the file (temp file + rename), Node reports one `rename` and then
+		// nothing. Re-arm it on the path so later saves are reported again.
+		const rearm = (): void => {
+			if (closed || shuttingDown) return;
+			current?.close();
+			current = undefined;
+			try {
+				current = watch(path, options, onEvent);
+				current.on("error", (error) => {
+					logger.error("Watcher error", error);
+				});
+			} catch (error) {
+				// A system limit is not a missing file: retrying hides it.
+				// Fail the watch with the same hint `arm()` gives.
+				const limitError = watchLimitError(error);
+				if (limitError) {
+					if (!failWatch) throw limitError;
+					failWatch(limitError);
+					return;
+				}
+				// The file is momentarily missing: retry shortly.
+				const timer = setTimeout(() => {
+					retryTimers.delete(timer);
+					rearm();
+				}, WATCH_RETRY_MS);
+				retryTimers.add(timer);
+			}
+		};
+		const onEvent = (eventType: string, filename: string | null): void => {
+			listener(eventType, filename);
+			if (!options.recursive && eventType === "rename") rearm();
+		};
 		const arm = (): void => {
 			if (closed || shuttingDown) return;
 			try {
-				current = watch(path, options, listener);
+				current = watch(path, options, onEvent);
 				current.on("error", (error) => {
 					logger.error("Watcher error", error);
 				});
@@ -1067,16 +1101,50 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	 */
 	async function snapshotWatchedFilesAsync(
 		path: string,
+		reuseUnchanged = false,
 	): Promise<Map<string, string>> {
 		const files = watchedSnapshotFiles(path);
 		const signal = snapshotAbort.signal;
 		const prints = await mapBounded(
 			files,
 			SNAPSHOT_CONCURRENCY,
-			(file) => watchedFileFingerprintAsync(file, signal),
+			async (file) => {
+				// Steady polling: a file whose stat (inode, size, mtime,
+				// ctime) is unchanged keeps its last fingerprint, so an idle
+				// watch does not re-read and re-hash every file each second.
+				// The startup window always hashes (the stronger check).
+				const key = statKeyOf(file);
+				const cached = steadyFingerprints.get(file);
+				if (
+					reuseUnchanged &&
+					key !== undefined &&
+					cached !== undefined &&
+					cached.key === key
+				) {
+					return cached.print;
+				}
+				const print = await watchedFileFingerprintAsync(file, signal);
+				// Only successful reads are cached: a failed read (`err:…`)
+				// is retried next poll so recovery is detected even when
+				// the stat key does not change.
+				if (key === undefined || !isCacheableFingerprint(print))
+					steadyFingerprints.delete(file);
+				else steadyFingerprints.set(file, { key, print });
+				return print;
+			},
 			signal,
 		);
 		return new Map(files.map((file, index) => [file, prints[index] ?? ""]));
+	}
+
+	const steadyFingerprints = new Map<string, { key: string; print: string }>();
+	function statKeyOf(file: string): string | undefined {
+		try {
+			const s = statSync(file, { bigint: true });
+			return `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+		} catch {
+			return undefined;
+		}
 	}
 
 	const listeners = new Map<
@@ -1395,6 +1463,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				if (discoveryAbort === discoveryAc) discoveryAbort = undefined;
 			});
 	};
+	const reconcileStarted = Date.now();
 	const startupReconcilers = [...startupSnapshots].flatMap(
 		([path, baseline], index) => {
 			const listener = listeners.get(path);
@@ -1402,7 +1471,11 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			return [
 				startStartupReconcile({
 					baseline,
-					scan: () => snapshotWatchedFilesAsync(path),
+					scan: () =>
+						snapshotWatchedFilesAsync(
+							path,
+							Date.now() - reconcileStarted >= STARTUP_RECONCILE_MS,
+						),
 					fingerprintOf: watchedFileFingerprint,
 					beforeScan: index === 0 ? startDiscovery : undefined,
 					onChange: (file) => {
@@ -1429,6 +1502,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					},
 					intervalMs: STARTUP_RECONCILE_INTERVAL_MS,
 					durationMs: STARTUP_RECONCILE_MS,
+					// Keep polling by path afterwards: a file replaced by a
+					// save (temp file + rename) can drop out of the native
+					// watch (Linux, Node 22), so later saves produce no event.
+					steadyIntervalMs: STEADY_RECONCILE_INTERVAL_MS,
 				}),
 			];
 		},
@@ -1521,6 +1598,13 @@ const WATCH_RETRY_MS = 500;
  */
 const STARTUP_RECONCILE_MS = 5000;
 const STARTUP_RECONCILE_INTERVAL_MS = 250;
+
+/**
+ * After the startup window, the watched files are still polled by path at
+ * this rate, so saves that replace a file (vim, JetBrains safe write) are
+ * deployed even when the native watch stopped reporting that file.
+ */
+const STEADY_RECONCILE_INTERVAL_MS = 1000;
 
 /**
  * Stat fingerprint of the descriptor (and of the link itself, so a dangling
