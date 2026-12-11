@@ -766,9 +766,17 @@ describe("c8ctl setup", () => {
 				output,
 				/Run again:\s+c8ctl run ".*ai-agent-chat-with-tools[/\\]ai-agent-chat-with-tools\.bpmn" --profile local --variables '\{"inputText":"write me a haiku about the ocean"\}'/,
 			);
-			assert.match(output, /Tasklist: http:\/\/localhost:8080\/tasklist/);
-			assert.match(output, /login using demo \/ demo as username \/ password/);
-			assert.match(output, /"How can I help you today\?"/);
+			assert.match(output, /Tasklist:\s+http:\/\/localhost:8080\/tasklist/);
+			assert.match(
+				output,
+				/start another instance via the "How can I help you today\?" form \(inputText\)/,
+			);
+			// The login hint is stated once (on the Watch-it line), not
+			// repeated for Tasklist — both paths share the structure.
+			assert.strictEqual(
+				(output.match(/login using demo \/ demo/g) ?? []).length,
+				1,
+			);
 			assert.match(output, /inputText/);
 			assert.ok(
 				existsSync(
@@ -923,7 +931,7 @@ describe("c8ctl setup", () => {
 			);
 			assert.doesNotMatch(
 				output,
-				/Tasklist: http:\/\/localhost:8080\/tasklist/,
+				/Tasklist:\s+http:\/\/localhost:8080\/tasklist/,
 			);
 			assert.deepStrictEqual(
 				readFileSync(sequence, "utf-8").trim().split(/\r?\n/),
@@ -3395,8 +3403,11 @@ describe("c8ctl setup", () => {
 				out,
 				/Watch it:\s+http:\/\/localhost:8080\/operate\/processes\/2251799813686751/,
 			);
-			assert.match(out, /Tasklist: http:\/\/localhost:8080\/tasklist/);
-			assert.match(out, /"How can I help you today\?"/);
+			assert.match(out, /Tasklist:\s+http:\/\/localhost:8080\/tasklist/);
+			assert.match(
+				out,
+				/start another instance via the "How can I help you today\?" form \(inputText\)/,
+			);
 			assert.ok(existsSync(processInstanceCapture));
 			assert.deepStrictEqual(
 				readFileSync(sequence, "utf-8").trim().split(/\r?\n/),

@@ -5,115 +5,36 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Key received | Camunda</title>
   <style>
-    :root {
-      --sand-50: #F5F3ED;
-      --sand-100: #DFDDD8;
-      --white: #fff;
-      --ink: #1B1B1B;
-      --muted: #6F6F6F;
-      --orange: #FC5D0D;
-      --green-400: #D5F37B;
-      --link: #C2430A;
-      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-    }
+    :root { font-family: Poppins, system-ui, -apple-system, "Segoe UI", sans-serif; color: #1B1B1B; }
     * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      display: grid;
-      place-items: center;
-      background: var(--sand-50);
-      color: var(--ink);
-      padding: 48px 24px;
-    }
-    main {
-      width: min(100%, 720px);
-      background: var(--white);
-      border: 1px solid var(--sand-100);
-      padding: 44px 56px;
-      display: grid;
-      justify-items: center;
-      gap: 20px;
-      text-align: center;
-    }
-    .brand {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      border: 1px solid var(--sand-100);
-      padding: 6px 14px;
-      font-family: Georgia, "Times New Roman", serif;
-      font-size: 15px;
-    }
-    .brand::before {
-      content: "";
-      width: 10px;
-      height: 10px;
-      background: var(--orange);
-    }
-    .user {
-      display: grid;
-      gap: 4px;
-    }
-    .user b {
-      font-size: 16px;
-      font-weight: 600;
-      color: var(--ink);
-    }
-    .user span {
-      font-size: 12.5px;
-      color: var(--muted);
-    }
-    .user b:empty,
-    .user span:empty,
-    .user:has(b:empty):has(span:empty) {
-      display: none;
-    }
-    .msg {
-      width: 100%;
-      padding: 12px 16px;
-      font-size: 14px;
-      line-height: 1.5;
-      text-align: left;
-    }
-    .msg.ok {
-      background: #eef9ce;
-      background: color-mix(in srgb, var(--green-400) 35%, transparent);
-      color: var(--ink);
-    }
-    p {
-      margin: 0;
-      color: var(--muted);
-      line-height: 1.55;
-      font-size: 14px;
-    }
-    .note {
-      font-size: 13px;
-    }
-    .note:empty {
-      display: none;
-    }
-    .next a {
-      color: var(--link);
-    }
-    @media (max-width: 480px) {
-      body { padding: 24px 16px; }
-      main { padding: 32px 24px; }
-    }
+    body { display: grid; min-height: 100vh; margin: 0; padding: 32px 16px; place-items: center; background: #f4f4f4; }
+    main { display: grid; width: 480px; max-width: 100%; gap: 16px; padding: 32px; border: 1px solid #e0e0e0; border-radius: 8px; background: #fff; text-align: center; }
+    svg { justify-self: center; display: block; }
+    h1 { margin: 0; font-size: 20px; font-weight: 500; line-height: 1.3; }
+    p { margin: 0; color: #6F6F6F; font-size: 14px; line-height: 1.5; }
+    b { color: #1B1B1B; font-weight: 500; }
+    a { color: #C2430A; }
+    code { color: #1B1B1B; font: 500 13px ui-monospace, Menlo, monospace; }
+    .box { display: grid; gap: 6px; padding: 12px 16px; border-radius: 8px; background: #f4f4f4; text-align: left; }
+    .next { display: grid; gap: 6px; padding: 12px 16px; border: 1px solid #e0e0e0; border-radius: 8px; text-align: left; }
+    .note { color: #1B1B1B; }
+    .note:empty { display: none; }
+    .muted { font-size: 12px; }
   </style>
 </head>
 <body>
   <main>
-    <span class="brand">Camunda-provided LLM</span>
-    <div class="user">
-      <b>{{GITHUB_HANDLE}}</b>
-      <span>{{ACCOUNT_AGE}}</span>
+    <svg width="48" height="48" viewBox="0 0 65 64" aria-label="Camunda" role="img"><rect x="0.5" width="64" height="64" rx="3" fill="#161616"/><path d="M32.4636 41.5587C37.3252 41.5587 39.8274 38.6922 39.8647 33.6485V29.4781H35.1852V33.9755C35.1852 36.2252 34.2041 37.0241 32.6084 37.0241C31.0479 37.0241 30.0317 36.2252 30.0317 33.9755V16.9712C30.0317 14.7215 31.0127 13.8501 32.6084 13.8874C34.169 13.8874 35.1852 14.7566 35.1852 17.0064V20.3716H39.8647V17.323C39.8647 12.2793 37.3604 9.41486 32.4988 9.41486C27.6371 9.41486 25.1287 12.2793 25.0977 17.323V33.6857C25.0977 38.657 27.6123 41.5587 32.4636 41.5587Z" fill="#fff"/><path d="M39.8647 46.1658H25.0977V54.5106H39.8647V46.1658Z" fill="#FC5D0D"/></svg>
+    <h1>Key received</h1>
+    <div class="box">
+      <p><b>Your key is ready, with ${{REMAINING_BUDGET}} of credit left.</b></p>
+      <p>c8ctl has set up the connector secrets on your local cluster automatically.</p>
+      <p class="note">{{REISSUE_NOTE}}</p>
     </div>
-    <div class="msg ok">{{STATUS_MESSAGE}}</div>
-    <p class="note">{{REISSUE_NOTE}}</p>
-    <p>c8ctl has set up the connector secrets on your local cluster automatically.</p>
-    <p class="next">Next, follow the <a href="https://docs.camunda.io/docs/guides/getting-started-agentic-orchestration/" target="_blank" rel="noopener">Build your first AI agent</a> guide.</p>
-    <p>You can close this tab and go back to the terminal.</p>
+    <div class="next">
+      <p>Next, follow the <a href="https://docs.camunda.io/docs/guides/getting-started-agentic-orchestration/" target="_blank" rel="noopener">Build your first AI agent</a> guide.</p>
+    </div>
+    <p class="muted">Signed in as @{{GITHUB_LOGIN}}. You can close this tab and go back to the terminal.</p>
   </main>
 </body>
 </html>
