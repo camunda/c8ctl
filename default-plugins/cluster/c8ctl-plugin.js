@@ -1080,7 +1080,7 @@ export function isLockOwnerStale(owner, lockPath) {
  * and only under it. A guard left by a recoverer that died is reported as
  * `{ staleGuard }` and never removed here.
  */
-export function removeStaleLock(lockPath, observedRaw) {
+export function removeStaleLock(lockPath, observedRaw, { _beforeGuardRecheck } = {}) {
   const guardPath = `${lockPath}.recover`;
   let fd;
   try {
@@ -1095,6 +1095,7 @@ export function removeStaleLock(lockPath, observedRaw) {
     if (!guard.missing && isLockOwnerStale(guard.owner, guardPath)) {
       // The guard may have been freed by a recoverer that just finished
       // (its stat then fails with ENOENT): that is a retry, not a crash.
+      _beforeGuardRecheck?.();
       const again = readLockOwner(guardPath);
       if (again.missing || again.raw !== guard.raw) return {};
       return { staleGuard: guardPath };

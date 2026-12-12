@@ -306,9 +306,42 @@ catch { console.log('lost'); process.exit(0); }
 		const guardPath = `${lockPath}.recover`;
 		mkdirSync(tempDir, { recursive: true });
 		writeFileSync(lockPath, JSON.stringify({ pid: 2 ** 22 + 3 }));
-		// An empty, fresh guard: a recoverer between create and write.
-		writeFileSync(guardPath, "");
-		assert.deepStrictEqual(plugin.removeStaleLock(lockPath, "x"), {});
+		// A guard that looks stale (dead pid) at the first read, then is freed
+		// by its recoverer before the re-read.
+		writeFileSync(guardPath, JSON.stringify({ pid: 2 ** 22 + 5 }));
+		assert.deepStrictEqual(
+			plugin.removeStaleLock(lockPath, "x", {
+				_beforeGuardRecheck: () => rmSync(guardPath, { force: true }),
+			}),
+			{},
+		);
+	});
+
+	test("a recover guard replaced while being checked is a retry, not a crash", () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.6");
+		const guardPath = `${lockPath}.recover`;
+		mkdirSync(tempDir, { recursive: true });
+		writeFileSync(lockPath, JSON.stringify({ pid: 2 ** 22 + 3 }));
+		writeFileSync(guardPath, JSON.stringify({ pid: 2 ** 22 + 5 }));
+		assert.deepStrictEqual(
+			plugin.removeStaleLock(lockPath, "x", {
+				_beforeGuardRecheck: () =>
+					writeFileSync(guardPath, JSON.stringify({ pid: process.pid })),
+			}),
+			{},
+		);
+	});
+
+	test("a dead recover guard that stays put is reported, not freed", () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.6");
+		const guardPath = `${lockPath}.recover`;
+		mkdirSync(tempDir, { recursive: true });
+		writeFileSync(lockPath, JSON.stringify({ pid: 2 ** 22 + 3 }));
+		writeFileSync(guardPath, JSON.stringify({ pid: 2 ** 22 + 5 }));
+		assert.deepStrictEqual(plugin.removeStaleLock(lockPath, "x"), {
+			staleGuard: guardPath,
+		});
+		assert.strictEqual(existsSync(guardPath), true);
 	});
 
 	for (const subcommand of ["delete", "purge"]) {
