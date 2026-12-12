@@ -423,6 +423,13 @@ const CREATE_PI_FLAGS = {
 		type: "string",
 		description: "JSON variables (or @file.json / @- to read from file/stdin)",
 	},
+	startElementId: {
+		type: "string",
+		multiple: true,
+		rejectEmpty: true,
+		description:
+			"Start the instance at this element instead of the start event (repeatable)",
+	},
 	awaitCompletion: {
 		type: "boolean",
 		description: "Wait for process to complete",
@@ -1608,6 +1615,11 @@ export const COMMAND_REGISTRY = {
 			},
 			{
 				command:
+					"c8ctl create pi --id=myProcess --startElementId=Activity_1 --startElementId=Activity_2",
+				description: "Create a process instance starting at specific elements",
+			},
+			{
+				command:
 					"c8ctl create user --username=john --name='John Doe' --email=john@example.com --password=secret",
 				description: "Create a user",
 			},
@@ -1926,6 +1938,13 @@ export const COMMAND_REGISTRY = {
 				type: "string",
 				description:
 					"JSON variables (or @file.json / @- to read from file/stdin)",
+			},
+			startElementId: {
+				type: "string",
+				multiple: true,
+				rejectEmpty: true,
+				description:
+					"Start the instance at this element instead of the start event (repeatable)",
 			},
 			fetchVariables: {
 				type: "boolean",

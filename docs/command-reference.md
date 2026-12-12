@@ -569,6 +569,7 @@ Create a resource (process instance, identity)
 | `--bpmnProcessId` | string |  | BPMN process ID (alias for --processDefinitionId) |
 | `--businessId` | string |  | Business ID for the process instance (Camunda 8.9+) |
 | `--variables` | string |  | JSON variables (or @file.json / @- to read from file/stdin) |
+| `--startElementId` | string |  | Start the instance at this element instead of the start event (repeatable) |
 | `--awaitCompletion` | boolean |  | Wait for process to complete |
 | `--fetchVariables` | boolean |  | Fetch result variables on completion |
 | `--requestTimeout` | string |  | Await timeout in milliseconds |
@@ -659,6 +660,7 @@ Create a resource (process instance, identity)
 ```bash
 c8ctl create pi --id=myProcess --businessId=order-123       # Create a process instance with a Business ID
 c8ctl create pi --id=myProcess --awaitCompletion            # Create and await completion
+c8ctl create pi --id=myProcess --startElementId=Activity_1 --startElementId=Activity_2  # Create a process instance starting at specific elements
 c8ctl create user --username=john --name='John Doe' --email=john@example.com --password=secret  # Create a user
 c8ctl create cluster-variable MY_VAR --value='{"url":"https://example.org"}'  # Create a global cluster variable
 ```
@@ -862,6 +864,7 @@ Create and await process instance completion (server-side waiting)
 | `--bpmnProcessId` | string |  | BPMN process ID (alias for --processDefinitionId) |
 | `--businessId` | string |  | Business ID for the process instance (Camunda 8.9+) |
 | `--variables` | string |  | JSON variables (or @file.json / @- to read from file/stdin) |
+| `--startElementId` | string |  | Start the instance at this element instead of the start event (repeatable) |
 | `--fetchVariables` | boolean |  | Fetch result variables on completion |
 | `--requestTimeout` | string |  | Await timeout in milliseconds |
 
