@@ -107,7 +107,7 @@ describe("data-dir-unavailable is reported consistently", () => {
 
 	after(() => {
 		if (!skipPerms) {
-				chmodSync(join(base, "ro"), 0o700);
+			chmodSync(join(base, "ro"), 0o700);
 			chmodSync(join(base, "ro-parent"), 0o700);
 			chmodSync(join(base, "locked"), 0o700);
 		}
@@ -115,7 +115,9 @@ describe("data-dir-unavailable is reported consistently", () => {
 	});
 
 	for (const row of ROWS) {
-		test(`data directory ${row.label}`, { skip: row.perms === true && skipPerms }, async () => {
+		test(`data directory ${row.label}`, {
+			skip: row.perms === true && skipPerms,
+		}, async () => {
 			const dir = join(base, ...row.sub);
 			const seen: Record<"text" | "json", Map<string, Surface[]>> = {
 				text: new Map(),
@@ -147,11 +149,18 @@ describe("data-dir-unavailable is reported consistently", () => {
 					const lines = r.stderr.trim().split("\n");
 					assert.strictEqual(lines.length, 1, where);
 					const line = lines[0];
-					assert.ok(line.includes(dir), where);
 					assert.match(line, /C8CTL_DATA_DIR/, where);
-					if (mode === "json") {
+					if (mode === "text") {
+						assert.ok(line.includes(dir), where);
+					} else {
+						// JSON escapes Windows backslashes, so check the parsed message.
 						const parsed: unknown = JSON.parse(line);
 						assert.ok(typeof parsed === "object" && parsed !== null, where);
+						const message = Reflect.get(parsed, "message");
+						assert.ok(
+							typeof message === "string" && message.includes(dir),
+							where,
+						);
 						assert.strictEqual(
 							Reflect.get(parsed, "code"),
 							"data-dir-unavailable",
