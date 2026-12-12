@@ -95,4 +95,64 @@ describe("watch: events without a filename", () => {
 	test("single-file mode detects the change", async () => {
 		await changeIsDetected(true);
 	});
+
+	test("folder mode detects a change in a nested folder", async () => {
+		const dir = join(testDir, "w");
+		mkdirSync(join(dir, "sub", "deep"), { recursive: true });
+		const file = join(dir, "sub", "deep", "n.bpmn");
+		writeFileSync(file, "<bpmn v='1'/>");
+		const output = await detect(dir, [], "n.bpmn", () => {
+			writeFileSync(file, "<bpmn v='2'/>");
+		});
+		assert.ok(output.includes("n.bpmn"));
+	});
+
+	test("descriptor mode detects a newly created matching file", async () => {
+		const dir = join(testDir, "p");
+		mkdirSync(join(dir, "src"), { recursive: true });
+		writeFileSync(
+			join(dir, "camunda.json"),
+			JSON.stringify({ deployResources: ["src/**/*.bpmn"] }),
+		);
+		writeFileSync(join(dir, "src", "a.bpmn"), "<bpmn/>");
+		await detect(dir, ["--project"], "src/new.bpmn", () => {
+			writeFileSync(join(dir, "src", "new.bpmn"), "<bpmn/>");
+		});
+	});
 });
+
+async function detect(
+	watchDir: string,
+	extraArgs: string[],
+	expected: string,
+	change: () => void,
+): Promise<string> {
+	const watch = startWatchProcess({
+		watchDir,
+		dataDir: join(testDir, ".c8ctl-data"),
+		extraArgs: ["--force", ...extraArgs],
+		nodeArgs: ["--import", NAMELESS_WATCH],
+		env: { C8CTL_WATCH_NO_RECONCILE: "1" },
+	});
+	try {
+		const ready = await pollUntil(
+			async () => watch.getOutput().includes("Watching for changes"),
+			15000,
+			10,
+		);
+		assert.ok(ready, `Watcher never reached readiness:\n${watch.getOutput()}`);
+		change();
+		const detected = await pollUntil(
+			async () =>
+				/Change detected: [^\n]*/
+					.exec(watch.getOutput())?.[0]
+					.includes(expected) ?? false,
+			15000,
+			50,
+		);
+		assert.ok(detected, `Change was not detected:\n${watch.getOutput()}`);
+		return watch.getOutput();
+	} finally {
+		await watch.cleanup();
+	}
+}

@@ -1199,8 +1199,52 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			// reports every candidate once.
 		}
 
-		const listener = (eventType: string, filename: string | null): void => {
+		// Descriptor mode: a nameless event may be a newly created file
+		// that matches `deployResources` but is not selected yet, so the
+		// current patterns are resolved again. Checks run one at a time so
+		// the stat baseline is never raced.
+		let descriptorNameless: Promise<void> = Promise.resolve();
+		const descriptorNamelessCheck = (root: string): void => {
+			descriptorNameless = descriptorNameless.then(async () => {
+				let current: string[] = [];
+				try {
+					current = (await resolveSelection(root)) ?? [];
+				} catch {
+					// An invalid selection is reported by the change path:
+					// fall back to the known selection here.
+				}
+				if (shuttingDown) return;
+				const candidates = [...new Set([...selected, ...current])].map((rel) =>
+					join(root, ...rel.split("/")),
+				);
+				candidates.push(join(root, CAMUNDA_PROJECT_FILE));
+				const changed = changedSinceNamelessCheck(path, candidates);
+				if (changed.length === 0) return;
+				for (const file of changed) {
+					pendingChanges.add(relative(root, file).split(sep).join("/"));
+				}
+				scheduleDescriptorModeChange(root, DEBOUNCE_DELAY);
+			});
+		};
+
+		const listener = (eventType: string, reported: string | null): void => {
+			let filename = reported;
+			if (filename) {
+				// The tree watcher reports a nameless event inside a nested
+				// folder as that folder's name. A folder is never a resource:
+				// treat it as a nameless event and re-check the candidates.
+				const absolute = isDirectory ? join(path, filename) : path;
+				try {
+					if (statSync(absolute).isDirectory()) filename = null;
+				} catch {
+					// Gone: a deletion, handled as a named event below.
+				}
+			}
 			if (!filename) {
+				if (descriptorMode && projectRoot) {
+					descriptorNamelessCheck(projectRoot);
+					return;
+				}
 				// Node may report a change without a filename (a supported
 				// `fs.watch` callback value). Recover by re-checking the
 				// candidate files, but forward only those whose stat changed
@@ -1222,15 +1266,6 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					return;
 				}
 				if (changed.length === 0) return;
-				if (descriptorMode && projectRoot) {
-					for (const file of changed) {
-						pendingChanges.add(
-							relative(projectRoot, file).split(sep).join("/"),
-						);
-					}
-					scheduleDescriptorModeChange(projectRoot, DEBOUNCE_DELAY);
-					return;
-				}
 				for (const file of changed) {
 					listener(
 						eventType,
