@@ -1147,6 +1147,30 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		}
 	}
 
+	// Last stat key per file seen by the nameless-event fallback, per
+	// watched path. A file is reported when its key differs (new,
+	// modified, replaced or deleted).
+	const namelessStats = new Map<string, Map<string, string | undefined>>();
+	function changedSinceNamelessCheck(
+		watched: string,
+		files: string[],
+	): string[] {
+		const previous = namelessStats.get(watched) ?? new Map();
+		const next = new Map<string, string | undefined>();
+		const changed: string[] = [];
+		for (const file of files) {
+			const key = statKeyOf(file);
+			next.set(file, key);
+			if (!previous.has(file) || previous.get(file) !== key) changed.push(file);
+		}
+		for (const file of previous.keys()) {
+			if (!next.has(file) && previous.get(file) !== undefined)
+				changed.push(file);
+		}
+		namelessStats.set(watched, next);
+		return changed;
+	}
+
 	const listeners = new Map<
 		string,
 		(eventType: string, filename: string | null) => void
@@ -1157,25 +1181,61 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		const stats = statSync(path);
 		const isDirectory = stats.isDirectory();
 
+		// Candidate files a nameless event may refer to.
+		const namelessCandidates = (): string[] => {
+			if (descriptorMode && projectRoot) {
+				const root = projectRoot;
+				return [
+					...selected.map((rel) => join(root, rel)),
+					join(root, CAMUNDA_PROJECT_FILE),
+				];
+			}
+			return isDirectory ? watchedFilesUnder(path) : [path];
+		};
+		try {
+			changedSinceNamelessCheck(path, namelessCandidates());
+		} catch {
+			// Seeding is best effort: the first nameless event then
+			// reports every candidate once.
+		}
+
 		const listener = (eventType: string, filename: string | null): void => {
 			if (!filename) {
 				// Node may report a change without a filename (a supported
-				// `fs.watch` callback value). Recover by re-checking every
-				// candidate file: the debounce and the content ledger drop
-				// the ones that did not change, and each file still passes
-				// the extension, descriptor and .c8ignore checks below.
+				// `fs.watch` callback value). Recover by re-checking the
+				// candidate files, but forward only those whose stat changed
+				// since the last nameless check: re-forwarding every
+				// candidate would reset each debounce timer, so frequent
+				// unrelated writes could postpone a real save indefinitely.
+				// Each forwarded file still passes the extension, descriptor
+				// and .c8ignore checks below.
+				let changed: string[];
+				try {
+					changed = changedSinceNamelessCheck(path, namelessCandidates());
+				} catch (error) {
+					// Listing can fail (e.g. .c8ignore became unreadable):
+					// report it instead of ending the watch.
+					logger.error(
+						`Failed to list files under ${path}`,
+						normalizeToError(error, "Listing files failed"),
+					);
+					return;
+				}
+				if (changed.length === 0) return;
 				if (descriptorMode && projectRoot) {
-					for (const rel of selected) pendingChanges.add(rel);
-					pendingChanges.add(CAMUNDA_PROJECT_FILE);
+					for (const file of changed) {
+						pendingChanges.add(
+							relative(projectRoot, file).split(sep).join("/"),
+						);
+					}
 					scheduleDescriptorModeChange(projectRoot, DEBOUNCE_DELAY);
 					return;
 				}
-				if (!isDirectory) {
-					listener(eventType, basename(path));
-					return;
-				}
-				for (const file of watchedFilesUnder(path)) {
-					listener(eventType, relative(path, file));
+				for (const file of changed) {
+					listener(
+						eventType,
+						isDirectory ? relative(path, file) : basename(path),
+					);
 				}
 				return;
 			}
@@ -1484,10 +1544,13 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			});
 	};
 	const reconcileStarted = Date.now();
+	// Test hook: C8CTL_WATCH_NO_RECONCILE=1 turns polling off so tests can
+	// exercise the native-event path on its own.
+	const reconcileDisabled = process.env.C8CTL_WATCH_NO_RECONCILE === "1";
 	const startupReconcilers = [...startupSnapshots].flatMap(
 		([path, baseline], index) => {
 			const listener = listeners.get(path);
-			if (!listener) return [];
+			if (!listener || reconcileDisabled) return [];
 			return [
 				startStartupReconcile({
 					baseline,

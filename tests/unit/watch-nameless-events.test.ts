@@ -29,7 +29,10 @@ afterEach(() => {
 	rmSync(testDir, { recursive: true, force: true });
 });
 
-async function changeIsDetected(watchFile: boolean): Promise<string> {
+async function changeIsDetected(
+	watchFile: boolean,
+	noisy = false,
+): Promise<string> {
 	const dir = join(testDir, "w");
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(join(dir, ".c8ignore"), "ignored.bpmn\n");
@@ -43,7 +46,11 @@ async function changeIsDetected(watchFile: boolean): Promise<string> {
 		dataDir: join(testDir, ".c8ctl-data"),
 		extraArgs: ["--force"],
 		nodeArgs: ["--import", NAMELESS_WATCH],
+		// Polling would also report the change (with a filename): turn it
+		// off so only the nameless native events can detect it.
+		env: { C8CTL_WATCH_NO_RECONCILE: "1" },
 	});
+	let noise: ReturnType<typeof setInterval> | undefined;
 	try {
 		const ready = await pollUntil(
 			async () => watch.getOutput().includes("Watching for changes"),
@@ -51,6 +58,12 @@ async function changeIsDetected(watchFile: boolean): Promise<string> {
 			10,
 		);
 		assert.ok(ready, `Watcher never reached readiness:\n${watch.getOutput()}`);
+		if (noisy) {
+			let n = 0;
+			noise = setInterval(() => {
+				writeFileSync(join(dir, "noise.log"), String(n++));
+			}, 50);
+		}
 		writeFileSync(ignored, "<bpmn v='2'/>");
 		writeFileSync(file, "<bpmn v='2'/>");
 		const detected = await pollUntil(
@@ -61,6 +74,7 @@ async function changeIsDetected(watchFile: boolean): Promise<string> {
 		assert.ok(detected, `Change was not detected:\n${watch.getOutput()}`);
 		return watch.getOutput();
 	} finally {
+		if (noise) clearInterval(noise);
 		await watch.cleanup();
 	}
 }
@@ -72,6 +86,10 @@ describe("watch: events without a filename", () => {
 			!output.includes("ignored.bpmn"),
 			`An ignored file was reported:\n${output}`,
 		);
+	});
+
+	test("frequent unrelated writes do not postpone a real change", async () => {
+		await changeIsDetected(false, true);
 	});
 
 	test("single-file mode detects the change", async () => {
