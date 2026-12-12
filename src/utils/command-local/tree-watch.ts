@@ -64,6 +64,28 @@ function errorCode(error: unknown): string | undefined {
 }
 
 /**
+ * Whether an event from a watcher on `watchedDir` is about the watched
+ * folder itself being removed or moved away. inotify then reports the
+ * folder's own name as `filename` (and the watcher stops), which looks like
+ * a child of that name, so check that no such child exists. A folder
+ * removed and recreated often gets the same inode number back, so the
+ * inode alone cannot tell that the folder was replaced.
+ */
+function isSelfEvent(
+	watchedDir: string,
+	filename: string | Buffer | null,
+): boolean {
+	if (filename === null || filename.toString() !== basename(watchedDir))
+		return false;
+	try {
+		lstatSync(join(watchedDir, filename.toString()));
+		return false;
+	} catch {
+		return true;
+	}
+}
+
+/**
  * Watch `root` and everything below it. `listener` receives events with
  * `filename` relative to `root`, like `fs.watch(root, { recursive: true })`.
  * Fails (throws) when `root` itself cannot be watched, or on a system
@@ -149,8 +171,19 @@ export function watchTree(
 			return true;
 		}
 		const name = basename(target);
+		const folder = dirname(target);
 		try {
-			const w = watchFn(dirname(target), (eventType, filename) => {
+			const w = watchFn(folder, (eventType, filename) => {
+				if (linkWatchers.get(path) !== w) return;
+				if (isSelfEvent(folder, filename)) {
+					// The target's folder was removed or replaced (rm and
+					// recreate, or an atomic rename): this watcher is bound to
+					// the old folder. Resolve the link again and re-arm.
+					emit(eventType, path);
+					unwatchLink(path);
+					addEntry(path, false);
+					return;
+				}
 				if (filename === null || filename.toString() === name)
 					emit(eventType, path);
 			});
@@ -343,7 +376,9 @@ export function watchTree(
 			// event names the folder, not a child. Re-arm it.
 			let replaced: boolean;
 			try {
-				replaced = statSync(dir).ino !== dirInodes.get(dir);
+				replaced =
+					isSelfEvent(dir, filename) ||
+					statSync(dir).ino !== dirInodes.get(dir);
 			} catch {
 				replaced = true;
 			}

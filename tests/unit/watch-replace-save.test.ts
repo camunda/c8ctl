@@ -125,3 +125,57 @@ describe("watch: saves after a save that replaces the file are detected", () => 
 		});
 	});
 });
+
+describe("watch: a watched file that stays missing", () => {
+	test("warns once per failure streak while re-arming the single-file watch", async () => {
+		const dir = join(testDir, "w");
+		mkdirSync(dir, { recursive: true });
+		const file = join(dir, "x.bpmn");
+		writeFileSync(file, "<bpmn v='1'/>");
+		const watch = startWatchProcess({
+			watchDir: file,
+			dataDir: join(testDir, ".c8ctl-data"),
+			extraArgs: ["--force"],
+			nodeArgs: [],
+		});
+		const warning = `Cannot watch ${file}`;
+		const again = `Watching ${file} again`;
+		try {
+			const ready = await pollUntil(
+				async () => watch.getOutput().includes("Watching for changes"),
+				15000,
+				10,
+			);
+			assert.ok(
+				ready,
+				`Watcher never reached readiness:\n${watch.getOutput()}`,
+			);
+
+			for (let streak = 1; streak <= 2; streak++) {
+				rmSync(file);
+				const warned = await pollUntil(
+					async () => count(watch.getOutput(), warning) >= streak,
+					15000,
+					50,
+				);
+				assert.ok(warned, `No retry warning:\n${watch.getOutput()}`);
+				// Several more retries fail while the file stays missing.
+				await new Promise((r) => setTimeout(r, 2000));
+				assert.strictEqual(
+					count(watch.getOutput(), warning),
+					streak,
+					`The retry warning repeated within one streak:\n${watch.getOutput()}`,
+				);
+				writeFileSync(file, `<bpmn v='${streak + 1}'/>`);
+				const back = await pollUntil(
+					async () => count(watch.getOutput(), again) >= streak,
+					15000,
+					50,
+				);
+				assert.ok(back, `The watch was not re-armed:\n${watch.getOutput()}`);
+			}
+		} finally {
+			await watch.cleanup();
+		}
+	});
+});

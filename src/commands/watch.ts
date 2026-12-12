@@ -606,6 +606,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		// A single-file watch follows the inode: after a save that replaces
 		// the file (temp file + rename), Node reports one `rename` and then
 		// nothing. Re-arm it on the path so later saves are reported again.
+		// Failed re-arms in a row. A save that replaces the file leaves it
+		// missing only briefly, so the first failure is silent; a longer
+		// streak is reported once, and its end once.
+		let rearmFailures = 0;
 		const rearm = (): void => {
 			if (closed || shuttingDown) return;
 			current?.close();
@@ -615,6 +619,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				current.on("error", (error) => {
 					logger.error("Watcher error", error);
 				});
+				// The path poll deploys the file that came back.
+				if (rearmFailures > 1) logger.info(`👁️  Watching ${path} again`);
+				rearmFailures = 0;
 			} catch (error) {
 				// A system limit is not a missing file: retrying hides it.
 				// Fail the watch with the same hint `arm()` gives.
@@ -625,6 +632,12 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					return;
 				}
 				// The file is momentarily missing: retry shortly.
+				rearmFailures++;
+				if (rearmFailures === 2) {
+					logger.warn(
+						`⚠️  Cannot watch ${path}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is back.`,
+					);
+				}
 				const timer = setTimeout(() => {
 					retryTimers.delete(timer);
 					rearm();

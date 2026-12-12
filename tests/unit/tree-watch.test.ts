@@ -182,4 +182,60 @@ describe("watchTree", { skip }, () => {
 		writeFileSync(join(dir, "shared", "x.bpmn"), "x");
 		await until(() => events.includes(join("alias", "x.bpmn")));
 	});
+	test("follows a folder-symlink target replaced by an atomic rename", async () => {
+		const root = join(dir, "w");
+		mkdirSync(root);
+		mkdirSync(join(dir, "shared"));
+		symlinkSync(join("..", "shared"), join(root, "alias"));
+		start(root);
+		mkdirSync(join(dir, "shared.new"));
+		renameSync(join(dir, "shared"), join(dir, "old"));
+		renameSync(join(dir, "shared.new"), join(dir, "shared"));
+		await new Promise((r) => setTimeout(r, 100));
+		events.length = 0;
+		writeFileSync(join(dir, "shared", "x.bpmn"), "x");
+		await until(() => events.includes(join("alias", "x.bpmn")));
+	});
+
+	test("follows a folder-symlink target removed and recreated", async () => {
+		const root = join(dir, "w");
+		mkdirSync(root);
+		mkdirSync(join(dir, "shared"));
+		writeFileSync(join(dir, "shared", "x.bpmn"), "a");
+		symlinkSync(join("..", "shared"), join(root, "alias"));
+		start(root);
+		rmSync(join(dir, "shared"), { recursive: true });
+		mkdirSync(join(dir, "shared"));
+		writeFileSync(join(dir, "shared", "x.bpmn"), "b");
+		await new Promise((r) => setTimeout(r, 100));
+		events.length = 0;
+		writeFileSync(join(dir, "shared", "x.bpmn"), "c");
+		await until(() => events.includes(join("alias", "x.bpmn")));
+	});
+
+	for (const how of ["removed and recreated", "replaced by an atomic rename"]) {
+		test(`keeps reporting an external file-symlink target whose folder is ${how}`, async () => {
+			const root = join(dir, "w");
+			mkdirSync(root);
+			mkdirSync(join(dir, "shared"));
+			const target = join(dir, "shared", "main.bpmn");
+			writeFileSync(target, "a");
+			symlinkSync(target, join(root, "alias.bpmn"));
+			start(root);
+			if (how === "removed and recreated") {
+				rmSync(join(dir, "shared"), { recursive: true });
+				mkdirSync(join(dir, "shared"));
+			} else {
+				mkdirSync(join(dir, "shared.new"));
+				writeFileSync(join(dir, "shared.new", "main.bpmn"), "b");
+				renameSync(join(dir, "shared"), join(dir, "old"));
+				renameSync(join(dir, "shared.new"), join(dir, "shared"));
+			}
+			writeFileSync(target, "b");
+			await new Promise((r) => setTimeout(r, 100));
+			events.length = 0;
+			writeFileSync(target, "c");
+			await until(() => events.includes("alias.bpmn"));
+		});
+	}
 });
