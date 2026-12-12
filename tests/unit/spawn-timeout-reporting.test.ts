@@ -203,18 +203,26 @@ describe("asyncSpawn kill escalation", () => {
 	});
 
 	// The direct child exits at once, but a descendant inherits its stdout and
-	// stderr and keeps them open. execFile then never calls back on its own;
-	// asyncSpawn must still settle by destroying the pipes.
+	// stderr and keeps them open, so the child's exit alone never settles the
+	// call. Pins that the helper still settles as timed out once the deadline
+	// passes (execFile's timeout kill destroys the pipes; asyncSpawn's SIGKILL
+	// escalation is the backstop), rather than waiting on the descendant.
 	test("a descendant holding the inherited pipes does not hang the helper", async () => {
 		const grandchild =
 			"setTimeout(() => process.exit(0), 60000)";
 		const parent = `const c = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: 'inherit' }); process.stdout.write('pid:' + c.pid + '\\n'); c.unref(); process.exit(0);`;
 		const started = Date.now();
 		const result = await asyncSpawn(process.execPath, ["-e", parent], {
-			timeout: 500,
+			// Well past Node's startup time, so the descendant is always spawned
+			// before the deadline.
+			timeout: 3000,
 		});
 		const pid = Number(/pid:(\d+)/.exec(result.stdout)?.[1]);
 		try {
+			assert.ok(
+				Number.isInteger(pid) && pid > 0,
+				`descendant was spawned (stdout: ${JSON.stringify(result.stdout)})`,
+			);
 			assert.equal(result.timedOut, true);
 			assert.ok(Date.now() - started < 30_000, "settled within the bound");
 		} finally {
