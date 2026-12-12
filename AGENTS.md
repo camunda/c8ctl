@@ -292,7 +292,7 @@ Never skip the lint and type-check steps before pushing.
 
 #### Integration tests are opt-in — never against whatever answers on localhost:8080
 
-`npm test` runs the unit tests only. The integration suite deploys processes, starts instances and suspends and batch-operates on definitions, so `npm run test:integration` (`scripts/run-integration-tests.ts`) needs both of these. Without `C8CTL_INTEGRATION` it skips with a message (exit 0); with `C8CTL_INTEGRATION=1` but no `CAMUNDA_BASE_URL` it fails with an error (exit 1):
+`npm test` runs the unit tests only. The integration suite deploys processes, starts instances and suspends and batch-operates on definitions, so `npm run test:integration` (`scripts/run-integration-tests.ts`) needs both of these. Without `C8CTL_INTEGRATION` it skips with a message (exit 0); with `C8CTL_INTEGRATION=1` and a missing, invalid or non-`http://localhost:8080` `CAMUNDA_BASE_URL` it fails with an error (exit 1):
 
 - `C8CTL_INTEGRATION=1` — your confirmation that the target is a **disposable** test cluster;
 - `CAMUNDA_BASE_URL` — the explicit cluster address (there is no fallback; today it must be on `http://localhost:8080`, which parts of the suite address directly).
