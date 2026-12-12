@@ -381,21 +381,21 @@ describe("API catalog refresh", () => {
 		writeFileSync(a, "<bpmn-content-a/>");
 		writeFileSync(b, "document-content-b");
 
-		const cases: { args: string[]; url: string; parts: string[] }[] = [
+		const cases: { args: string[]; url: string; field: string }[] = [
 			{
 				args: ["deployment", "create", "--file", a, "--file", b],
 				url: "/v2/deployments",
-				parts: ["resources"],
+				field: "resources",
 			},
 			{
 				args: ["document", "create", "--file", b],
 				url: "/v2/documents",
-				parts: ["file"],
+				field: "file",
 			},
 			{
 				args: ["documents", "create", "--file", a, "--file", b],
 				url: "/v2/documents/batch",
-				parts: ["files"],
+				field: "files",
 			},
 		];
 		for (const c of cases) {
@@ -408,16 +408,32 @@ describe("API catalog refresh", () => {
 			);
 			assert.strictEqual(sent.method, "POST");
 			assert.match(sent.contentType ?? "", /^multipart\/form-data; boundary=/);
-			for (const part of c.parts) {
-				assert.match(sent.body, new RegExp(`name="${part}"`));
-			}
+			// Every file is its own part, under the operation's field, with
+			// its name and contents; there are no other file parts.
+			const boundary = /boundary=(.+)$/.exec(sent.contentType ?? "")?.[1];
+			assert.ok(boundary, `${c.url} has no multipart boundary`);
+			const fileParts = sent.body
+				.split(`--${boundary.replace(/^"|"$/g, "")}`)
+				.map((raw) => {
+					const sep = raw.indexOf("\r\n\r\n");
+					if (sep < 0) return undefined;
+					const head = raw.slice(0, sep);
+					const filename = /filename="([^"]*)"/.exec(head)?.[1];
+					if (filename === undefined) return undefined;
+					return {
+						field: /\bname="([^"]*)"/.exec(head)?.[1],
+						filename,
+						content: raw.slice(sep + 4).replace(/\r\n$/, ""),
+					};
+				})
+				.filter((p) => p !== undefined);
 			const files = c.args.filter((_, i) => c.args[i - 1] === "--file");
-			for (const f of files) {
-				const name = f === a ? "multipart-a.bpmn" : "multipart-b.txt";
-				const content = f === a ? "<bpmn-content-a/>" : "document-content-b";
-				assert.match(sent.body, new RegExp(`filename="${name}"`));
-				assert.ok(sent.body.includes(content), `${c.url} lacks ${name}`);
-			}
+			const expected = files.map((f) => ({
+				field: c.field,
+				filename: f === a ? "multipart-a.bpmn" : "multipart-b.txt",
+				content: f === a ? "<bpmn-content-a/>" : "document-content-b",
+			}));
+			assert.deepStrictEqual(fileParts, expected, `${c.url} file parts`);
 		}
 		// A multipart command without its file flag is invalid input.
 		const missing = await run("cluster-api", "document", "create");
@@ -1236,6 +1252,21 @@ describe("API catalog refresh", () => {
 					e.code === "invalid-input" &&
 					e.field === "spec" &&
 					e.message.startsWith(`Cannot read the spec file ${missing}: `),
+			);
+			// A directory passes the size check but fails the read: the same
+			// contract.
+			const directory = join(dir, "spec-directory.yaml");
+			mkdirSync(directory, { recursive: true });
+			await assert.rejects(
+				refreshApiCatalog(
+					{ namespace: "cluster-api", spec: directory },
+					{ dataDir },
+				),
+				(e: unknown) =>
+					e instanceof C8ctlError &&
+					e.code === "invalid-input" &&
+					e.field === "spec" &&
+					e.message.startsWith(`Cannot read the spec file ${directory}: `),
 			);
 			// ...and a failed refresh leaves the unreadable cache as it was.
 			assert.strictEqual(
