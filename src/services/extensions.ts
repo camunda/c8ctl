@@ -506,6 +506,21 @@ async function fetchSpec(
 		res = await get(undefined);
 	}
 	const servedFrom = redirected(res) ? res.url : undefined;
+	if (
+		servedFrom &&
+		new URL(url).protocol === "https:" &&
+		new URL(servedFrom).protocol !== "https:"
+	) {
+		// Like mixed content in a browser: the API base URL resolves against
+		// the URL that served the spec, so following this redirect would
+		// send the profile's credentials over plain http to a host the user
+		// named with https.
+		throw new C8ctlError(
+			"request-rejected",
+			`The spec URL ${url} redirected to ${servedFrom}; c8ctl does not follow a redirect from https to http. Use an https spec URL that does not redirect to http.`,
+			{ field: "spec" },
+		);
+	}
 	const newEtag = res.headers.etag;
 	return {
 		bytes: res.bytes,
