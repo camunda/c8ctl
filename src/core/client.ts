@@ -153,7 +153,14 @@ export function buildGatewayFetch(opts: {
 			request.headers.set(name, value);
 		}
 
-		return delegate(request);
+		// Forward the caller's signal in the fetch init, not only on the
+		// Request: undici links a Request's signal to its source signal
+		// through a WeakRef (nodejs/undici#4068), so after GC an abort on
+		// the source no longer reaches the fetch and the socket stays open
+		// (#979).
+		return init?.signal
+			? delegate(request, { signal: init.signal })
+			: delegate(request);
 	};
 }
 
