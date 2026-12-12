@@ -1,5 +1,5 @@
 /**
- * Cross-process version lock for the cluster plugin (#569): a start in its
+ * Cross-process version lock for the cluster plugin: a start in its
  * spawn window must not have its install removed by a concurrent
  * install/delete/purge of the same version.
  */
@@ -18,6 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { c8WithEnv } from "../utils/cli.ts";
 
 // @ts-expect-error — JS plugin has no declaration file
 const plugin = await import("../../default-plugins/cluster/c8ctl-plugin.js");
@@ -54,7 +55,7 @@ async function killAndWait(child: ChildProcess) {
 	await exited;
 }
 
-describe("Cluster Plugin – version lock (#569)", () => {
+describe("Cluster Plugin – version lock", () => {
 	let tempDir: string;
 	let child: ChildProcess | undefined;
 
@@ -178,4 +179,92 @@ describe("Cluster Plugin – version lock (#569)", () => {
 		});
 		release();
 	});
+
+	test("stale recovery never deletes a live replacement lock", async () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.9");
+		// A stale lock that contender A has read...
+		const staleRaw = JSON.stringify({ pid: 2 ** 22 + 1 });
+		writeFileSync(lockPath, staleRaw);
+		// ...then B replaces it with a live lock before A recovers.
+		rmSync(lockPath);
+		({ child } = await holdLockInChild(lockPath));
+		const liveRaw = readFileSync(lockPath, "utf-8");
+		plugin.removeStaleLock(lockPath, staleRaw);
+		assert.strictEqual(readFileSync(lockPath, "utf-8"), liveRaw);
+		assert.strictEqual(existsSync(`${lockPath}.recover`), false);
+		// A third contender still cannot take it.
+		await assert.rejects(
+			plugin.acquireVersionLock(tempDir, "8.9", { timeoutMs: 50, pollMs: 10 }),
+			/in use by another c8ctl process/,
+		);
+	});
+
+	test("many contenders racing over a stale lock: exactly one wins", async () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.9");
+		writeFileSync(lockPath, JSON.stringify({ pid: 2 ** 22 + 1 }));
+		const script = `
+const p = await import(${JSON.stringify(new URL("../../default-plugins/cluster/c8ctl-plugin.js", import.meta.url).href)});
+try { await p.acquireVersionLock(${JSON.stringify(tempDir)}, '8.9', { timeoutMs: 1500, pollMs: 5 }); console.log('won'); setTimeout(() => process.exit(0), 3000); }
+catch { console.log('lost'); process.exit(0); }
+`;
+		const kids = Array.from({ length: 6 }, () =>
+			spawn(process.execPath, ["--input-type=module", "-e", script], {
+				stdio: ["ignore", "pipe", "inherit"],
+			}),
+		);
+		const outs = await Promise.all(
+			kids.map(
+				(k) =>
+					new Promise<string>((resolve) => {
+						let out = "";
+						k.stdout?.on("data", (d: Buffer) => {
+							out += d.toString();
+							if (/won|lost/.test(out)) resolve(out.trim());
+						});
+					}),
+			),
+		);
+		await Promise.all(kids.map(killAndWait));
+		assert.strictEqual(
+			outs.filter((o) => o === "won").length,
+			1,
+			outs.join(","),
+		);
+	});
+
+	test("the cache sweep leaves a locked version's backup alone", async () => {
+		const backup = join(tempDir, `.replaced-c8run-8.9-${2 ** 22 + 1}`);
+		mkdirSync(backup, { recursive: true });
+		({ child } = await holdLockInChild(
+			plugin.getVersionLockPath(tempDir, "8.9"),
+		));
+		plugin.sweepStaleInstallDirs(tempDir);
+		assert.strictEqual(existsSync(backup), true);
+		assert.strictEqual(existsSync(join(tempDir, "c8run-8.9")), false);
+	});
+
+	for (const subcommand of ["delete", "purge"]) {
+		test(`CLI: cluster ${subcommand} leaves a starting version untouched`, async () => {
+			const version = "8.9.5";
+			// A start paused before publishing its running record: it holds the
+			// lock, and the install (here an interrupted-install backup) is on disk.
+			const backup = join(tempDir, `.replaced-c8run-${version}-${2 ** 22 + 1}`);
+			const data = join(backup, "camunda-data");
+			mkdirSync(data, { recursive: true });
+			writeFileSync(join(data, "marker"), "data");
+			({ child } = await holdLockInChild(
+				plugin.getVersionLockPath(tempDir, version),
+			));
+			const res = await c8WithEnv(
+				{ C8RUN_CACHE_DIR: tempDir, C8CTL_CLUSTER_LOCK_WAIT_MS: "200" },
+				"cluster",
+				subcommand,
+				version,
+			);
+			assert.notStrictEqual(res.status, 0, res.stdout);
+			assert.match(res.stderr + res.stdout, /in use by another c8ctl process/);
+			assert.strictEqual(readFileSync(join(data, "marker"), "utf-8"), "data");
+			assert.strictEqual(existsSync(join(tempDir, `c8run-${version}`)), false);
+		});
+	}
 });

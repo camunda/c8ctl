@@ -20,7 +20,6 @@ import {
   rmSync,
   readdirSync,
   unlinkSync,
-  linkSync,
   readFileSync,
   readSync,
   realpathSync,
@@ -1013,7 +1012,7 @@ export function getC8RunBinaryPath(config) {
 }
 
 // ---------------------------------------------------------------------------
-// Cross-process version lock (#569)
+// Cross-process version lock
 // ---------------------------------------------------------------------------
 //
 // `cluster start` only publishes its running record once c8run is healthy, so
@@ -1072,33 +1071,50 @@ export function isLockOwnerStale(owner, lockPath) {
   return false;
 }
 
-function removeStaleLock(lockPath, observedRaw) {
-  // Move the stale lock aside atomically, then confirm we moved the one we
-  // judged stale. If another process replaced it in between, put theirs back.
-  const aside = `${lockPath}.stale-${process.pid}-${Date.now()}`;
+/**
+ * Remove a lock judged stale, but only if it is still the exact lock that was
+ * judged. Recoverers serialise on a `<lock>.recover` guard (itself an `O_EXCL`
+ * file) and re-read the lock under it, so a recoverer that read an old stale
+ * lock can never delete a live replacement another contender created after
+ * that read. Live holders never touch the guard: only stale locks are deleted,
+ * and only under it.
+ */
+export function removeStaleLock(lockPath, observedRaw) {
+  const guardPath = `${lockPath}.recover`;
+  let fd;
   try {
-    renameSync(lockPath, aside);
+    fd = openSync(guardPath, 'wx');
   } catch (error) {
-    if (error && error.code === 'ENOENT') return;
-    throw error;
-  }
-  let movedRaw = null;
-  try {
-    movedRaw = readFileSync(aside, 'utf-8');
-  } catch {
-    // ignore
-  }
-  if (movedRaw !== observedRaw) {
-    try {
-      linkSync(aside, lockPath);
-    } catch {
-      // someone else already holds a new lock; nothing more we can do
+    if (!error || error.code !== 'EEXIST') throw error;
+    // Another recoverer is at work; take its guard over only if it died.
+    const guard = readLockOwner(guardPath);
+    if (!guard.missing && isLockOwnerStale(guard.owner, guardPath)) {
+      try {
+        unlinkSync(guardPath);
+      } catch {
+        // ignore: someone else cleared it
+      }
     }
+    return;
   }
   try {
-    unlinkSync(aside);
-  } catch {
-    // ignore
+    writeFileSync(fd, JSON.stringify({ pid: process.pid, signature: processStartSignature(process.pid) }));
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    const current = readLockOwner(lockPath);
+    if (!current.missing && current.raw === observedRaw && isLockOwnerStale(current.owner, lockPath)) {
+      unlinkSync(lockPath);
+    }
+  } catch (error) {
+    if (!error || error.code !== 'ENOENT') throw error;
+  } finally {
+    try {
+      unlinkSync(guardPath);
+    } catch {
+      // ignore
+    }
   }
 }
 
@@ -1162,6 +1178,7 @@ export async function acquireVersionLock(
     version,
     createdAt: new Date().toISOString(),
   });
+  let lastTry = false;
   for (;;) {
     try {
       const fd = openSync(lockPath, 'wx');
@@ -1180,7 +1197,12 @@ export async function acquireVersionLock(
     if (missing) continue;
     if (isLockOwnerStale(owner, lockPath)) {
       removeStaleLock(lockPath, raw);
-      continue;
+      // Retry at once; past the deadline, allow one last attempt only.
+      if (Date.now() < deadline || !lastTry) {
+        lastTry = Date.now() >= deadline;
+        await new Promise((r) => setTimeout(r, 1));
+        continue;
+      }
     }
     if (Date.now() >= deadline) {
       const who = owner
@@ -1228,7 +1250,7 @@ export function purgeInstalledVersion(config, { reason } = {}) {
     );
   }
   // Nor while another process holds this version's lock: a concurrent start
-  // is between spawn and publishing its running record (#569).
+  // is between spawn and publishing its running record.
   const holder = versionLockHolder(config.cacheDir, config.version);
   if (holder) {
     throw new Error(
@@ -1553,6 +1575,9 @@ export function sweepStaleInstallDirs(cacheDir) {
   for (const entry of readdirSync(cacheDir, { withFileTypes: true })) {
     const match = entry.isDirectory() && STALE_INSTALL_DIR.exec(entry.name);
     if (!match || isPidAlive(Number(match[3]))) continue;
+    // Leave a version another c8ctl process holds locked (e.g. a start in
+    // its spawn window) to that process.
+    if (versionLockHolder(cacheDir, match[2].slice('c8run-'.length))) continue;
     const dir = join(cacheDir, entry.name);
     try {
       const installDir = join(cacheDir, match[2]);
@@ -4238,6 +4263,7 @@ export function applyPlan(cacheDir, plan) {
   assertPlanCurrent(plan);
   sweepStaleInstallDirs(cacheDir);
   assertPlanCurrent(plan);
+  plan.applied = true;
 }
 
 /** Throw unless `plan.installDir` is still exactly the installation the plan resolved. */
@@ -4273,14 +4299,13 @@ function isVersionRunning(cacheDir, version) {
 // ---------------------------------------------------------------------------
 
 export async function deleteVersion(cacheDir, versionSpec, plan) {
-  if (!plan) {
-    plan = await planInstallTarget(cacheDir, versionSpec);
-    applyPlan(cacheDir, plan);
-  }
-  const locked = plan;
-  return withVersionLock(cacheDir, plan.version, 'cluster delete', () =>
-    deleteVersionLocked(cacheDir, versionSpec, locked),
-  );
+  // Plan without touching the cache, then restore backups and sweep only
+  // once this version's lock is held, so a concurrent start is never changed.
+  const target = plan ?? (await planInstallTarget(cacheDir, versionSpec));
+  return withVersionLock(cacheDir, target.version, 'cluster delete', () => {
+    if (!target.applied) applyPlan(cacheDir, target);
+    return deleteVersionLocked(cacheDir, versionSpec, target);
+  });
 }
 
 async function deleteVersionLocked(cacheDir, versionSpec, plan) {
@@ -4292,10 +4317,6 @@ async function deleteVersionLocked(cacheDir, versionSpec, plan) {
   }
 
   // Act on exactly the installation that was resolved (and previewed) once.
-  if (!plan) {
-    plan = await planInstallTarget(cacheDir, versionSpec);
-    applyPlan(cacheDir, plan);
-  }
   assertPlanCurrent(plan);
   const resolvedVersion = plan.version;
 
@@ -4343,23 +4364,18 @@ async function deleteVersionLocked(cacheDir, versionSpec, plan) {
 // ---------------------------------------------------------------------------
 
 export async function purgeClusterData(cacheDir, versionSpec, plan) {
-  if (!plan) {
-    plan = await planInstallTarget(cacheDir, versionSpec);
-    applyPlan(cacheDir, plan);
-  }
-  const locked = plan;
-  return withVersionLock(cacheDir, plan.version, 'cluster purge', () =>
-    purgeClusterDataLocked(cacheDir, versionSpec, locked),
-  );
+  // Plan without touching the cache, then restore backups and sweep only
+  // once this version's lock is held, so a concurrent start is never changed.
+  const target = plan ?? (await planInstallTarget(cacheDir, versionSpec));
+  return withVersionLock(cacheDir, target.version, 'cluster purge', () => {
+    if (!target.applied) applyPlan(cacheDir, target);
+    return purgeClusterDataLocked(cacheDir, versionSpec, target);
+  });
 }
 
 async function purgeClusterDataLocked(cacheDir, versionSpec, plan) {
   const logger = getLogger();
 
-  if (!plan) {
-    plan = await planInstallTarget(cacheDir, versionSpec);
-    applyPlan(cacheDir, plan);
-  }
   assertPlanCurrent(plan);
   const resolvedVersion = plan.version;
 
@@ -4974,7 +4990,6 @@ export const commands = {
         return;
       }
       try {
-        applyPlan(theCache, plan);
         if (parsed.subcommand === 'delete') {
           await deleteVersion(theCache, parsed.version, plan);
         } else {
@@ -5069,7 +5084,7 @@ export const commands = {
       try {
         // Hold the version lock across install and spawn until the running
         // record is published, so no concurrent install/delete/purge can
-        // remove the install mid-start (#569).
+        // remove the install mid-start.
         await withVersionLock(theCacheDir, version, 'cluster start', async () => {
           await ensureC8RunInstalled(config);
           await startC8Run(config, parsed.debug, parsed.startArgs, parsed.port);
