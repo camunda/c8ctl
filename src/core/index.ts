@@ -15,6 +15,7 @@ export * from "./environment.ts";
 export * from "./errors.ts";
 export * from "./hub-client.ts";
 export * from "./input.ts";
+export * from "./install-method.ts";
 export * from "./logger.ts";
 export * from "./node-version.ts";
 export * from "./runtime.ts";
