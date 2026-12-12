@@ -410,23 +410,7 @@ describe("API catalog refresh", () => {
 			assert.match(sent.contentType ?? "", /^multipart\/form-data; boundary=/);
 			// Every file is its own part, under the operation's field, with
 			// its name and contents; there are no other file parts.
-			const boundary = /boundary=(.+)$/.exec(sent.contentType ?? "")?.[1];
-			assert.ok(boundary, `${c.url} has no multipart boundary`);
-			const fileParts = sent.body
-				.split(`--${boundary.replace(/^"|"$/g, "")}`)
-				.map((raw) => {
-					const sep = raw.indexOf("\r\n\r\n");
-					if (sep < 0) return undefined;
-					const head = raw.slice(0, sep);
-					const filename = /filename="([^"]*)"/.exec(head)?.[1];
-					if (filename === undefined) return undefined;
-					return {
-						field: /\bname="([^"]*)"/.exec(head)?.[1],
-						filename,
-						content: raw.slice(sep + 4).replace(/\r\n$/, ""),
-					};
-				})
-				.filter((p) => p !== undefined);
+			const fileParts = multipartFileParts(sent, c.url);
 			const files = c.args.filter((_, i) => c.args[i - 1] === "--file");
 			const expected = files.map((f) => ({
 				field: c.field,
@@ -463,11 +447,44 @@ describe("API catalog refresh", () => {
 		assert.ok(sent, `nothing sent: ${result.stdout}${result.stderr}`);
 		assert.strictEqual(sent.method, "PUT");
 		assert.match(sent.contentType ?? "", /^multipart\/form-data; boundary=/);
-		assert.match(sent.body, /name="readme"; filename="asset-readme.md"/);
-		assert.match(sent.body, /name="template"; filename="asset-template.json"/);
-		assert.ok(sent.body.includes("# readme"));
-		assert.ok(sent.body.includes('{"id":"asset-template"}'));
+		// Each file is its own part, under its own field, with its own name
+		// and contents; there are no other file parts.
+		assert.deepStrictEqual(multipartFileParts(sent, sent.url ?? ""), [
+			{
+				field: "readme",
+				filename: "asset-readme.md",
+				content: "---\ntemplate: asset-template.json\n---\n# readme",
+			},
+			{
+				field: "template",
+				filename: "asset-template.json",
+				content: '{"id":"asset-template"}',
+			},
+		]);
 	});
+
+	function multipartFileParts(
+		sent: { contentType?: string; body: string },
+		label: string,
+	) {
+		const boundary = /boundary=(.+)$/.exec(sent.contentType ?? "")?.[1];
+		assert.ok(boundary, `${label} has no multipart boundary`);
+		return sent.body
+			.split(`--${boundary.replace(/^"|"$/g, "")}`)
+			.map((raw) => {
+				const sep = raw.indexOf("\r\n\r\n");
+				if (sep < 0) return undefined;
+				const head = raw.slice(0, sep);
+				const filename = /filename="([^"]*)"/.exec(head)?.[1];
+				if (filename === undefined) return undefined;
+				return {
+					field: /\bname="([^"]*)"/.exec(head)?.[1],
+					filename,
+					content: raw.slice(sep + 4).replace(/\r\n$/, ""),
+				};
+			})
+			.filter((p) => p !== undefined);
+	}
 
 	function runHub(...args: string[]) {
 		return c8WithOptions(
