@@ -1616,6 +1616,10 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
     throw error;
   }
 
+  if (debug) {
+    writeDebug(`c8run exited with code ${exitCode ?? 'unknown'}${exitSignal ? ` (signal: ${exitSignal})` : ''} after writing ${Buffer.byteLength(startupOutput, "utf8")} bytes of output`);
+  }
+
   if (exitCode !== 0) {
     // A failed tenant probe leaves healthy engines alive; preserve their identity
     // for stop/status even if the installation directory is subsequently replaced.
@@ -1648,9 +1652,6 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
     process.exit(typeof exitCode === 'number' && exitCode > 0 ? exitCode : 1);
   }
 
-  if (debug) {
-    writeDebug(`c8run exited with code ${exitCode} after writing ${Buffer.byteLength(startupOutput, "utf8")} bytes of output`);
-  }
   logger.info('Cluster process launched, waiting for cluster to be ready...');
 
   const isReady = await waitForClusterReady(CLUSTER_STARTUP_TIMEOUT_MS, debug);

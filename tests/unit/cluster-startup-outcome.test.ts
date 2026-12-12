@@ -265,6 +265,24 @@ if (process.argv[2] === 'start') {
 		});
 	}
 
+	test("failed launcher with --debug still reports the output-size diagnostic", async () => {
+		await launcher(7);
+		const result = await cluster(
+			"DOWN",
+			"start",
+			"8.10.1",
+			"--physical-tenants=sales",
+			"--debug",
+		);
+		assert.equal(result.status, 7, result.stderr);
+		assert.match(
+			result.stderr,
+			/\[debug\] c8run exited with code 7 after writing \d+ bytes of output/,
+		);
+		assert.doesNotMatch(result.stdout, /\[debug\]/);
+		await cluster("DOWN", "stop");
+	});
+
 	for (const { health, exitCode, expectedCode, error } of [
 		{ health: "UP", exitCode: 7, expectedCode: 7, error: /sales NOT READY/ },
 		{ health: "DOWN", exitCode: 7, expectedCode: 7, error: /sales NOT READY/ },
