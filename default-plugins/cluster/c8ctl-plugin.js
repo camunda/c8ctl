@@ -13,6 +13,7 @@ import {
   closeSync,
   existsSync,
   fstatSync,
+  linkSync,
   mkdirSync,
   openSync,
   writeFileSync,
@@ -1072,6 +1073,39 @@ export function isLockOwnerStale(owner, lockPath) {
 }
 
 /**
+ * Remove a file judged stale without a check-then-unlink race: move it aside
+ * atomically and delete it only if the moved content is what was judged. A
+ * live file another process created after the judgement is moved back (via an
+ * `O_EXCL`-style link, so it never clobbers a newer one) instead of deleted.
+ */
+export function takeOverStaleFile(path, observedRaw) {
+  const aside = `${path}.stale-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  try {
+    renameSync(path, aside);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return false;
+    throw error;
+  }
+  let movedRaw;
+  try {
+    movedRaw = readFileSync(aside, 'utf-8');
+  } catch {
+    movedRaw = undefined;
+  }
+  if (movedRaw === observedRaw) {
+    rmSync(aside, { force: true });
+    return true;
+  }
+  try {
+    linkSync(aside, path);
+  } catch {
+    // a newer file already took its place; the moved one is superseded
+  }
+  rmSync(aside, { force: true });
+  return false;
+}
+
+/**
  * Remove a lock judged stale, but only if it is still the exact lock that was
  * judged. Recoverers serialise on a `<lock>.recover` guard (itself an `O_EXCL`
  * file) and re-read the lock under it, so a recoverer that read an old stale
@@ -1089,11 +1123,7 @@ export function removeStaleLock(lockPath, observedRaw) {
     // Another recoverer is at work; take its guard over only if it died.
     const guard = readLockOwner(guardPath);
     if (!guard.missing && isLockOwnerStale(guard.owner, guardPath)) {
-      try {
-        unlinkSync(guardPath);
-      } catch {
-        // ignore: someone else cleared it
-      }
+      takeOverStaleFile(guardPath, guard.raw);
     }
     return;
   }

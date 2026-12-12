@@ -199,6 +199,20 @@ describe("Cluster Plugin – version lock", () => {
 		);
 	});
 
+	test("stale guard takeover never deletes a live replacement guard", () => {
+		const guardPath = `${plugin.getVersionLockPath(tempDir, "8.9")}.recover`;
+		const deadRaw = JSON.stringify({ pid: 2 ** 22 + 1 });
+		// B judged a dead guard stale, but C has since replaced it with a live one.
+		const liveRaw = JSON.stringify({ pid: process.pid });
+		writeFileSync(guardPath, liveRaw);
+		assert.strictEqual(plugin.takeOverStaleFile(guardPath, deadRaw), false);
+		assert.strictEqual(readFileSync(guardPath, "utf-8"), liveRaw);
+		// The dead guard B actually judged is removed.
+		writeFileSync(guardPath, deadRaw);
+		assert.strictEqual(plugin.takeOverStaleFile(guardPath, deadRaw), true);
+		assert.strictEqual(existsSync(guardPath), false);
+	});
+
 	test("many contenders racing over a stale lock: exactly one wins", async () => {
 		const lockPath = plugin.getVersionLockPath(tempDir, "8.9");
 		writeFileSync(lockPath, JSON.stringify({ pid: 2 ** 22 + 1 }));
