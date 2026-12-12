@@ -48,7 +48,7 @@ c8ctl extension update billing  # fetch the spec again and regenerate the comman
 c8ctl extension update --all
 ```
 
-`--check` reports `current`, `changed`, or `error` per extension; with `--dry-run` it downloads nothing. `update` keeps the old commands when the new spec is invalid.
+`--check` reports `current`, `changed`, or `error` per extension; with `--dry-run` it downloads nothing. `update` keeps the old commands when the new spec is invalid. A spec counts as `changed` when its bytes change, or when the same bytes now resolve to another API base URL (for example a relative server behind a redirect that now goes elsewhere); a redirect to a URL whose query rotates, such as a signed download link, does not change it.
 
 ## Remove an extension
 
