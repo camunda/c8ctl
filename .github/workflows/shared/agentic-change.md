@@ -3,7 +3,7 @@
 
 ## Bounded implementation
 
-Implement in the sandbox workspace, using failing regression tests first. Run
+Implement in the task checkout (`task/`) inside the sandbox, using failing regression tests first. Run
 build, typecheck and unit tests there as described in the shared validation
 scope; report the exact commands and outcomes. Existing required Test CI runs
 live integration and cross-platform checks after the trusted commit is created.
@@ -23,7 +23,7 @@ Call `report_change` exactly once using the shared byte-preserving transport.
 The decoded report must be JSON with complete
 full UTF-8 contents of each touched file, not a patch, shell script, archive or
 external path. A deletion uses `content:null`. At most 20 files, 200000 UTF-8 bytes
-per file and 750000 bytes per report; paths are repository-relative. Do not
+per file and 750000 bytes per report; paths are repository-relative (relative to `task/`). Do not
 include unchanged files. The trusted coordinator validates the allowlist, mode,
 size, current state and exact head SHA again before writing anything.
 

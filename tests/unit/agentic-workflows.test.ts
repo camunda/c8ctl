@@ -62,6 +62,8 @@ describe("agentic worker control boundaries", () => {
 			assert.match(source, /github\.actor == vars\.C8CTL_APP_BOT_LOGIN/);
 			assert.match(source, /github\.run_attempt == 1/);
 			assert.match(source, /group-concurrency-queue: false/);
+			assert.match(source, /^ {2}copilot-requests: none$/m);
+			assert.match(source, /^ {2}report-issues: false$/m);
 			assert.doesNotMatch(lock, /^\s+queue:/m);
 			for (const group of lock.matchAll(/^\s+group: (.+)$/gm))
 				assert.ok(group[1]?.includes("github.run_id"));
@@ -102,7 +104,7 @@ describe("agentic worker control boundaries", () => {
 			assert.match(agentConfig, /"enableTokenSteering":false/);
 			assert.match(agentConfig, /"modelFallback":\{"enabled":false\}/);
 			assert.equal(
-				/^\s+actions: read$/m.test(agent),
+				/^\s+actions: read(?: #.*)?$/m.test(agent),
 				kind === "reimplement",
 				"Only reimplementation may read Actions job logs",
 			);
@@ -118,7 +120,7 @@ describe("agentic worker control boundaries", () => {
 			}
 			assert.doesNotMatch(
 				agent,
-				/^\s+(?:contents|issues|pull-requests|actions): write$/m,
+				/^\s+(?:contents|issues|pull-requests|actions): write(?: #.*)?$/m,
 			);
 			assert.doesNotMatch(lock, /(?:C8CTL_APP_PRIVATE_KEY|C8CTL_APP_ID)/);
 			assert.doesNotMatch(
@@ -137,7 +139,24 @@ describe("agentic worker control boundaries", () => {
 		assert.match(common, /ref: \$\{\{ github\.sha \}\}/);
 		assert.match(common, /worker\.ts prepare/);
 		assert.match(common, /pre-agent-steps:/);
-		assert.match(common, /git.*rev-parse.*HEAD/);
+		assert.match(common, /git.*"-C", "task", "rev-parse", "HEAD"/);
+		// gh-aw v1: the workspace stays on the trusted commit; the task's
+		// untrusted ref is a separate, data-only checkout in task/.
+		const frontmatter = common.split("\n---\n")[0] ?? "";
+		const checkout = frontmatter
+			.split("\ncheckout:\n")[1]
+			?.split("\ntools:")[0];
+		assert.ok(checkout);
+		const entries = checkout.split(/\n {2}- /);
+		assert.equal(entries.length, 2);
+		assert.match(entries[0] ?? "", /ref: \$\{\{ github\.sha \}\}/);
+		assert.match(entries[1] ?? "", /path: task\n/);
+		assert.match(entries[1] ?? "", /head_sha/);
+		assert.match(entries[1] ?? "", /data-only: true/);
+		for (const { kind } of workers) {
+			const lock = workflow(`agentic-${kind}.lock.yml`);
+			assert.match(lock, /^\s+path: task$/m);
+		}
 		assert.match(common, /package-manager-cache: false/);
 		assert.match(common, /node-version: "22"/);
 		assert.doesNotMatch(
