@@ -1,7 +1,7 @@
 name: Extract served spec
 
 # Extracts the Orchestration Cluster API group document a real cluster serves
-# into a unit-test fixture (camunda/c8ctl#1088). Run it on a branch, download
+# into a unit-test fixture. Run it on a branch, download
 # the artifact and commit it.
 on:
   workflow_dispatch:

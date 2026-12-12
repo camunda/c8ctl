@@ -508,7 +508,7 @@ async function bundleOperations(
 			// can match several components. The catalogue uses operation
 			// metadata only, not generated types, so they are accepted.
 			// springdoc also inlines the named oneOf variants of some request
-			// bodies (camunda/camunda#73332); a variant with an optional
+			// bodies; a variant with an optional
 			// tenantId is listed as `inline:<operationId>#<index>`, so the
 			// default tenant is still filled in for those operations.
 			() =>

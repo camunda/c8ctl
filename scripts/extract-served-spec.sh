@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Extract the Orchestration Cluster API group document that a real Camunda
 # cluster serves (springdoc), normalised for stable diffs, into a unit-test
-# fixture. Used for camunda/c8ctl#1088: the served document inlines the named
-# oneOf variants of some request bodies, which hand-written fixtures miss.
+# fixture. The served document inlines the named oneOf variants of some
+# request bodies, which hand-written fixtures miss, so the tenant default
+# could silently drop for those operations.
 #
 # Usage: scripts/extract-served-spec.sh [image-tag] [output-dir]
 # Needs Docker, curl and Node.js. Starts the image with the same settings as
-# assets/c8/<version>/docker-compose.yml (on port 8080), then removes it.
+# assets/c8/<version>/docker-compose.yml (on localhost:8080), then removes it.
 set -euo pipefail
 
 TAG="${1:-8.11.0-alpha2}"
@@ -22,7 +23,7 @@ trap cleanup EXIT
 docker pull "$IMAGE"
 DIGEST="$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE")"
 
-docker run -d --name "$NAME" -p 8080:8080 \
+docker run -d --name "$NAME" -p 127.0.0.1:8080:8080 \
 	-e SPRING_PROFILES_ACTIVE=broker,consolidated-auth \
 	-e CAMUNDA_SECURITY_AUTHENTICATION_UNPROTECTEDAPI=true \
 	-e CAMUNDA_SECURITY_AUTHORIZATIONS_ENABLED=false \
@@ -61,11 +62,18 @@ RAW="$(mktemp)"
 AUTH=(-u demo:demo)
 curl -sS -i "${AUTH[@]}" http://localhost:8080/v3/api-docs/swagger-config | head -20 || true
 # springdoc may answer with an empty body while the application warms up.
+fetched=0
 for _ in $(seq 1 40); do
-	curl -fsS "${AUTH[@]}" "http://localhost:8080/v3/api-docs/Orchestration%20Cluster%20API" -o "$RAW"
-	[ -s "$RAW" ] && break
+	if curl -fsS "${AUTH[@]}" "http://localhost:8080/v3/api-docs/Orchestration%20Cluster%20API" -o "$RAW" && [ -s "$RAW" ]; then
+		fetched=1
+		break
+	fi
 	sleep 3
 done
+if [ "$fetched" != 1 ]; then
+	echo "Could not fetch the API group document" >&2
+	exit 1
+fi
 
 node "$ROOT/scripts/normalize-served-spec.mjs" "$RAW" "$ROOT/$OUT_DIR/orchestration-cluster-api.json"
 rm -f "$RAW"

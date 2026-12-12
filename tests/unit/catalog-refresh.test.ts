@@ -542,7 +542,7 @@ describe("API catalog refresh", () => {
 			);
 		});
 
-		test("--from-cluster bundles the served 8.11 document and keeps the tenant default (#1088)", async () => {
+		test("--from-cluster bundles the served 8.11 document and keeps the tenant default", async () => {
 			clusterDocOverride = JSON.parse(readFileSync(SERVED_8_11, "utf8"));
 			try {
 				await refreshApiCatalog(
