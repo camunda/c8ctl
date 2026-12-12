@@ -59,6 +59,22 @@ const FIXTURE = resolve(
 	"catalog-refresh",
 	"rest-api.yaml",
 );
+// Refreshed specs with the SDK's multipart operations (and one new one, so
+// the refreshed catalogue differs from the SDK's).
+const MULTIPART_FIXTURE = resolve(
+	__dirname,
+	"..",
+	"fixtures",
+	"catalog-refresh",
+	"rest-api-multipart.yaml",
+);
+const HUB_MULTIPART_FIXTURE = resolve(
+	__dirname,
+	"..",
+	"fixtures",
+	"catalog-refresh",
+	"hub-api-multipart.yaml",
+);
 
 describe("API catalog refresh", () => {
 	let server: Server;
@@ -79,6 +95,7 @@ describe("API catalog refresh", () => {
 		body: string;
 		auth?: string;
 		apiKey?: string;
+		contentType?: string;
 	}[] = [];
 
 	before(async () => {
@@ -105,6 +122,7 @@ describe("API catalog refresh", () => {
 					url: req.url,
 					body,
 					auth: req.headers.authorization,
+					contentType: req.headers["content-type"],
 					...(typeof apiKey === "string" && { apiKey }),
 				});
 				if (req.url?.startsWith("/api/v2/widgets/forbidden")) {
@@ -352,6 +370,87 @@ describe("API catalog refresh", () => {
 				e.startsWith(".refresh-"),
 			),
 		);
+	});
+
+	test("refreshed cluster-api multipart operations take --file end to end", async () => {
+		await ok("cluster-api", "refresh", "--spec", MULTIPART_FIXTURE);
+		const help = await ok("cluster-api", "--help");
+		assert.match(help.stdout, /Catalog: refreshed/);
+		const a = join(dir, "multipart-a.bpmn");
+		const b = join(dir, "multipart-b.txt");
+		writeFileSync(a, "<bpmn-content-a/>");
+		writeFileSync(b, "document-content-b");
+
+		const cases: { args: string[]; url: string; parts: string[] }[] = [
+			{
+				args: ["deployment", "create", "--file", a, "--file", b],
+				url: "/v2/deployments",
+				parts: ["resources"],
+			},
+			{
+				args: ["document", "create", "--file", b],
+				url: "/v2/documents",
+				parts: ["file"],
+			},
+			{
+				args: ["documents", "create", "--file", a, "--file", b],
+				url: "/v2/documents/batch",
+				parts: ["files"],
+			},
+		];
+		for (const c of cases) {
+			requests.length = 0;
+			const result = await run("cluster-api", ...c.args);
+			const sent = requests.find((r) => r.url?.startsWith(c.url));
+			assert.ok(
+				sent,
+				`cluster-api ${c.args.join(" ")} sent nothing to ${c.url}: ${result.stdout}${result.stderr}`,
+			);
+			assert.strictEqual(sent.method, "POST");
+			assert.match(sent.contentType ?? "", /^multipart\/form-data; boundary=/);
+			for (const part of c.parts) {
+				assert.match(sent.body, new RegExp(`name="${part}"`));
+			}
+			const files = c.args.filter((_, i) => c.args[i - 1] === "--file");
+			for (const f of files) {
+				const name = f === a ? "multipart-a.bpmn" : "multipart-b.txt";
+				const content = f === a ? "<bpmn-content-a/>" : "document-content-b";
+				assert.match(sent.body, new RegExp(`filename="${name}"`));
+				assert.ok(sent.body.includes(content), `${c.url} lacks ${name}`);
+			}
+		}
+		// A multipart command without its file flag is invalid input.
+		const missing = await run("cluster-api", "document", "create");
+		assert.notStrictEqual(missing.status, 0);
+		assert.match(missing.stdout + missing.stderr, /--file is required/);
+	});
+
+	test("a refreshed hub multipart operation takes --readme and --template end to end", async () => {
+		await okHub("hub", "refresh", "--spec", HUB_MULTIPART_FIXTURE);
+		const readme = join(dir, "asset-readme.md");
+		const template = join(dir, "asset-template.json");
+		writeFileSync(readme, "---\ntemplate: asset-template.json\n---\n# readme");
+		writeFileSync(template, '{"id":"asset-template"}');
+		requests.length = 0;
+		const result = await runHub(
+			"hub",
+			"catalog-assets",
+			"ingest",
+			"--readme",
+			readme,
+			"--template",
+			template,
+		);
+		const sent = requests.find((r) =>
+			r.url?.startsWith("/api/v2/catalog/assets/ingestion"),
+		);
+		assert.ok(sent, `nothing sent: ${result.stdout}${result.stderr}`);
+		assert.strictEqual(sent.method, "PUT");
+		assert.match(sent.contentType ?? "", /^multipart\/form-data; boundary=/);
+		assert.match(sent.body, /name="readme"; filename="asset-readme.md"/);
+		assert.match(sent.body, /name="template"; filename="asset-template.json"/);
+		assert.ok(sent.body.includes("# readme"));
+		assert.ok(sent.body.includes('{"id":"asset-template"}'));
 	});
 
 	function runHub(...args: string[]) {
@@ -1082,6 +1181,66 @@ describe("API catalog refresh", () => {
 					e instanceof C8ctlError &&
 					e.code === "invalid-input" &&
 					e.field === "namespace",
+			);
+		});
+
+		test("an unreadable catalog file keeps the services' error contract", async () => {
+			await refreshApiCatalog(
+				{ namespace: "cluster-api", spec: FIXTURE },
+				{ dataDir },
+			);
+			// Replace the cache file with a directory: reading it fails
+			// (EISDIR) on every platform.
+			const file = join(dataDir, "catalogs", "cluster-api", "catalog.json");
+			rmSync(file);
+			mkdirSync(file);
+
+			// The status reports the unreadable cache; it does not throw.
+			const status = getApiCatalogStatus(
+				{ namespace: "cluster-api" },
+				{ dataDir },
+			);
+			assert.strictEqual(status.state, "corrupt");
+			assert.strictEqual(typeof status.reason, "string");
+			assert.ok(status.reason && status.reason.length > 0);
+			assert.strictEqual(status.manifest, undefined);
+
+			// The SDK catalogue is used: a refreshed-only operation is an
+			// unknown operation, with the same code and field as without a
+			// refresh.
+			await assert.rejects(
+				callOperationByName(
+					{
+						target: target(),
+						operation: "getWidget",
+						input: { widgetKey: "1" },
+					},
+					{ dataDir },
+				),
+				(e: unknown) =>
+					e instanceof C8ctlError &&
+					e.code === "invalid-input" &&
+					e.field === "operation" &&
+					/getWidget/.test(e.message),
+			);
+
+			// An unreadable spec file is invalid input for `spec`.
+			const missing = join(dir, "no-such-spec.yaml");
+			await assert.rejects(
+				refreshApiCatalog(
+					{ namespace: "cluster-api", spec: missing },
+					{ dataDir },
+				),
+				(e: unknown) =>
+					e instanceof C8ctlError &&
+					e.code === "invalid-input" &&
+					e.field === "spec" &&
+					e.message.startsWith(`Cannot read the spec file ${missing}: `),
+			);
+			// ...and a failed refresh leaves the unreadable cache as it was.
+			assert.strictEqual(
+				getApiCatalogStatus({ namespace: "cluster-api" }, { dataDir }).state,
+				"corrupt",
 			);
 		});
 	});
