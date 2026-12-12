@@ -665,6 +665,61 @@ export function formatC8RunOutput(text) {
     .join('\n');
 }
 
+// A fragment that may still grow into a c8run log-record header.
+const C8RUN_LOG_HEADER_PREFIX = /^\s*(?:\d{1,2}(?::(?:\d{1,2}(?::\d{0,2})?)?)?\s?(?:[AP]M?)?\s*[A-Z]{0,3})?$/;
+
+/**
+ * Line-aware stderr writer for c8run: complete lines are reformatted; a
+ * trailing fragment is written immediately unless it could still be the
+ * beginning of a log-record header. Text after a written fragment continues
+ * that line and is passed through unformatted.
+ */
+export function createC8RunStderrWriter(out) {
+  let pending = '';
+  let atLineStart = true;
+  const emitFragment = (fragment) => {
+    if (!fragment) return;
+    if (!atLineStart) {
+      out(fragment);
+      return;
+    }
+    const plain = fragment.replace(/\u001b\[[0-9;]*m/g, '');
+    if (C8RUN_LOG_RECORD.test(plain)) {
+      out(formatC8RunOutput(fragment));
+      atLineStart = false;
+    } else if (C8RUN_LOG_HEADER_PREFIX.test(plain)) {
+      pending = fragment;
+    } else {
+      out(fragment);
+      atLineStart = false;
+    }
+  };
+  return {
+    write(text) {
+      const buffered = pending + text;
+      pending = '';
+      const lastNewline = buffered.lastIndexOf('\n');
+      if (lastNewline === -1) {
+        emitFragment(buffered);
+        return;
+      }
+      const complete = buffered.slice(0, lastNewline + 1);
+      if (atLineStart) {
+        out(formatC8RunOutput(complete));
+      } else {
+        const firstNewline = complete.indexOf('\n');
+        out(complete.slice(0, firstNewline + 1) + formatC8RunOutput(complete.slice(firstNewline + 1)));
+      }
+      atLineStart = true;
+      emitFragment(buffered.slice(lastNewline + 1));
+    },
+    flush() {
+      if (pending) out(formatC8RunOutput(pending));
+      pending = '';
+    },
+  };
+}
+
 /**
  * Hint for a cached c8run build that predates the physical-tenant CLI.
  * "c8ctl cluster install 8.10" alone does not help when an older 8.10 build is
@@ -3812,18 +3867,13 @@ async function runClusterLocalCommand(
 
     let stderrTail = '';
     // Reformat only complete lines: a log record split across chunks would
-    // otherwise miss the line-anchored formatter. The remainder is flushed on close.
-    let pendingLine = '';
+    // otherwise miss the line-anchored formatter. An unterminated fragment is
+    // held back only while it could still be the start of a log record, so a
+    // newline-free prompt (e.g. "secrets set" asking for a value) shows at once.
+    const writer = createC8RunStderrWriter((s) => process.stderr.write(s));
     proc.stderr?.on('data', (chunk) => {
       const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
-      const buffered = pendingLine + text;
-      const lastNewline = buffered.lastIndexOf('\n');
-      if (lastNewline === -1) {
-        pendingLine = buffered;
-      } else {
-        process.stderr.write(formatC8RunOutput(buffered.slice(0, lastNewline + 1)));
-        pendingLine = buffered.slice(lastNewline + 1);
-      }
+      writer.write(text);
       stderrTail = (stderrTail + text).slice(-4096);
     });
 
@@ -3831,10 +3881,7 @@ async function runClusterLocalCommand(
       reject(new Error(`Failed to spawn c8run: ${err.message}`));
     });
     proc.on('close', (code) => {
-      if (pendingLine) {
-        process.stderr.write(formatC8RunOutput(pendingLine));
-        pendingLine = '';
-      }
+      writer.flush();
       const hint = command === 'secrets'
         ? mapSecretsFailure(code ?? 1, stderrTail, version)
         : code !== 0 && /unsupported operation:\s*physical-tenants/i.test(stderrTail)

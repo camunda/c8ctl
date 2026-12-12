@@ -3747,7 +3747,7 @@ describe("Cluster Plugin – isRollingVersion", () => {
 	});
 });
 
-describe("Cluster Plugin – formatC8RunOutput (#624)", () => {
+describe("Cluster Plugin – formatC8RunOutput", () => {
 	test("reformats c8run log records into plain messages", () => {
 		assert.strictEqual(
 			plugin.formatC8RunOutput(
@@ -3767,7 +3767,7 @@ describe("Cluster Plugin – formatC8RunOutput (#624)", () => {
 	});
 });
 
-describe("Cluster Plugin – physicalTenantsUnsupportedHint (#624)", () => {
+describe("Cluster Plugin – physicalTenantsUnsupportedHint", () => {
 	test("explains the required build and how to refresh the cached rolling version", () => {
 		const hint = plugin.physicalTenantsUnsupportedHint(
 			"8.10",
@@ -3780,7 +3780,7 @@ describe("Cluster Plugin – physicalTenantsUnsupportedHint (#624)", () => {
 	});
 });
 
-describe("Cluster Plugin – quiet 'already installed' on start (#624)", () => {
+describe("Cluster Plugin – quiet 'already installed' on start", () => {
 	const run = async (extra: Record<string, unknown>) => {
 		const dir = mkdtempSync(join(tmpdir(), "c8ctl-624-"));
 		const binaryDir = join(dir, "c8run-8.8.1", "c8run-8.8.1");
@@ -7263,7 +7263,7 @@ describe("Cluster Plugin – runClusterSecrets", () => {
 		assert.strictEqual(exitCode, 3);
 	});
 
-	test("reformats c8run log records split across stderr chunks (#624)", async () => {
+	test("reformats c8run log records split across stderr chunks", async () => {
 		installFakeBinary("8.9");
 		const { spawnFn } = makeFakeSpawn({
 			stderrChunks: ["6:11AM ER", "R tenant missing\n9:57AM WRN sl", "ow"],
@@ -7290,6 +7290,35 @@ describe("Cluster Plugin – runClusterSecrets", () => {
 		assert.strictEqual(
 			written.join(""),
 			"Error: tenant missing\nWarning: slow",
+		);
+	});
+
+	test("shows a newline-free c8run prompt before the child exits", () => {
+		const written: string[] = [];
+		const writer = plugin.createC8RunStderrWriter((s: string) =>
+			written.push(s),
+		);
+		writer.write("Enter value for API_KEY: ");
+		assert.strictEqual(written.join(""), "Enter value for API_KEY: ");
+		writer.write("x\n6:11AM ERR boom\n");
+		assert.strictEqual(
+			written.join(""),
+			"Enter value for API_KEY: x\nError: boom\n",
+		);
+	});
+
+	test("passes text after an emitted fragment through as the same line", () => {
+		const written: string[] = [];
+		const writer = plugin.createC8RunStderrWriter((s: string) =>
+			written.push(s),
+		);
+		writer.write("note: ");
+		writer.write("6:11AM ERR not a header\n9:57AM WRN ");
+		writer.write("slow");
+		writer.flush();
+		assert.strictEqual(
+			written.join(""),
+			"note: 6:11AM ERR not a header\nWarning: slow",
 		);
 	});
 
