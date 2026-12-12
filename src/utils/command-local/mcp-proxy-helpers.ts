@@ -145,6 +145,9 @@ export function normalizeRemoteMcpUrl(
 /** Default interval (seconds) between remote `tools/list` polls in mcp-proxy. */
 export const DEFAULT_MCP_POLL_INTERVAL_SECONDS = 15;
 
+/** Largest delay Node's timers accept (2^31 - 1 ms); larger values fall back to 1 ms. */
+export const MAX_MCP_POLL_INTERVAL_MS = 2_147_483_647;
+
 /**
  * Parse the `--poll-interval` flag (seconds) for mcp-proxy.
  * `undefined` → default; `0` disables polling. Throws on invalid input.
@@ -160,7 +163,13 @@ export function parsePollInterval(value: string | undefined): number {
 			`Invalid --poll-interval '${value}': expected a non-negative number of seconds (0 disables polling)`,
 		);
 	}
-	return Math.round(Number(trimmed) * 1000);
+	const ms = Math.round(Number(trimmed) * 1000);
+	if (!Number.isFinite(ms) || ms > MAX_MCP_POLL_INTERVAL_MS) {
+		throw new Error(
+			`Invalid --poll-interval '${value}': must be at most ${MAX_MCP_POLL_INTERVAL_MS / 1000} seconds`,
+		);
+	}
+	return ms;
 }
 
 /**

@@ -51,6 +51,8 @@ class McpProxy {
 	private pollTimer: ReturnType<typeof setInterval> | null = null;
 	private polling = false;
 	private lastToolsSignature: string | null = null;
+	/** Tools forwarded so far in the client's current paginated listing. */
+	private pagedTools: unknown[] = [];
 
 	constructor(
 		camundaClient: CamundaClient,
@@ -139,14 +141,17 @@ class McpProxy {
 			// Create the local server and set up request forwarding handlers
 			this.mcpServer = this.createLocalServer();
 			this.setupHandlers(this.mcpServer);
+			// Poll only once the client finished the initialization
+			// handshake, so no list_changed notification precedes it.
+			this.mcpServer.server.oninitialized = () => {
+				this.startPolling();
+			};
 
 			// Create STDIO transport for local server
 			this.serverTransport = new StdioServerTransport();
 
 			// Connect server to STDIO transport
 			await this.mcpServer.connect(this.serverTransport);
-
-			this.startPolling();
 		} catch (error) {
 			this.logger.error(
 				`Failed to start MCP proxy: ${error instanceof Error ? error.message : String(error)}`,
@@ -199,9 +204,13 @@ class McpProxy {
 					const result = await this.client.listTools(request.params);
 					this.logger.debug("Received tools/list response");
 					// Track what the local client has seen, so polling only
-					// notifies about changes after this point.
-					if (!request.params?.cursor && !result.nextCursor) {
-						this.lastToolsSignature = toolsSignature(result.tools);
+					// notifies about changes after this point. A paginated
+					// listing is recorded once its last page was forwarded.
+					if (!request.params?.cursor) this.pagedTools = [];
+					this.pagedTools.push(...result.tools);
+					if (!result.nextCursor) {
+						this.lastToolsSignature = toolsSignature(this.pagedTools);
+						this.pagedTools = [];
 					}
 					return result;
 				} catch (error) {
@@ -281,7 +290,7 @@ class McpProxy {
 	}
 
 	private startPolling(): void {
-		if (this.pollIntervalMs <= 0) return;
+		if (this.pollIntervalMs <= 0 || this.pollTimer) return;
 		this.logger.debug(
 			`Polling remote tools/list every ${this.pollIntervalMs / 1000}s`,
 		);
