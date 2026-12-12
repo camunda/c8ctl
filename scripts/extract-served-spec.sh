@@ -46,7 +46,7 @@ docker run -d --name "$NAME" -p 127.0.0.1:8080:8080 \
 
 echo "Waiting for http://localhost:8080/v2/topology (timeout ${TIMEOUT}s)"
 deadline=$((SECONDS + TIMEOUT))
-until [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/v2/topology)" = "200" ]; do
+until [ "$(curl -s --connect-timeout 5 --max-time 10 -o /dev/null -w '%{http_code}' http://localhost:8080/v2/topology)" = "200" ]; do
 	if [ "$SECONDS" -ge "$deadline" ]; then
 		docker logs "$NAME" | tail -100
 		echo "Cluster not ready after ${TIMEOUT}s" >&2
@@ -60,11 +60,11 @@ RAW="$(mktemp)"
 # The API docs are not under the unprotected /v2 API: sign in as the demo
 # user created above (without a user, the cluster redirects to /admin/setup).
 AUTH=(-u demo:demo)
-curl -sS -i "${AUTH[@]}" http://localhost:8080/v3/api-docs/swagger-config | head -20 || true
+curl -sS --connect-timeout 5 --max-time 30 -i "${AUTH[@]}" http://localhost:8080/v3/api-docs/swagger-config | head -20 || true
 # springdoc may answer with an empty body while the application warms up.
 fetched=0
 for _ in $(seq 1 40); do
-	if curl -fsS "${AUTH[@]}" "http://localhost:8080/v3/api-docs/Orchestration%20Cluster%20API" -o "$RAW" && [ -s "$RAW" ]; then
+	if curl -fsS --connect-timeout 5 --max-time 120 "${AUTH[@]}" "http://localhost:8080/v3/api-docs/Orchestration%20Cluster%20API" -o "$RAW" && [ -s "$RAW" ]; then
 		fetched=1
 		break
 	fi
