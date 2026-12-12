@@ -327,7 +327,7 @@ describe("buildGatewayFetch", () => {
 	});
 });
 
-describe("buildGatewayFetch abort signal (#979)", () => {
+describe("buildGatewayFetch abort signal", () => {
 	test("forwards the caller's init signal to the delegate", async () => {
 		const seen: (AbortSignal | null | undefined)[] = [];
 		const gatewayFetch = buildGatewayFetch({
