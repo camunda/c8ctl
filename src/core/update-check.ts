@@ -27,7 +27,11 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getUserDataDir } from "./config.ts";
-import { isHomebrewInstall, upgradeCommand } from "./install-method.ts";
+import {
+	_resetInstallMethodForTesting,
+	isHomebrewInstall,
+	upgradeCommand,
+} from "./install-method.ts";
 import { isRecord } from "./logger.ts";
 import { c8ctl, isUnversionedDevBuild } from "./runtime.ts";
 
@@ -297,6 +301,7 @@ export function printUpdateNotification(): void {
 export function _resetForTesting(): void {
 	pendingNotification = undefined;
 	spawner = spawnWorker;
+	_resetInstallMethodForTesting();
 }
 
 /** Override how the worker is launched (for testing only). */

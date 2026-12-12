@@ -34,6 +34,11 @@ export function isHomebrewInstall(): boolean {
 	return cachedHomebrew;
 }
 
+/** Forget the cached detection (for testing only). */
+export function _resetInstallMethodForTesting(): void {
+	cachedHomebrew = undefined;
+}
+
 /**
  * The upgrade instruction for the given npm dist-tag channel, as a sentence
  * fragment that follows "Upgrade with" / "upgrade c8ctl with". It ends with a period.

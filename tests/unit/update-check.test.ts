@@ -303,6 +303,41 @@ describe("printUpdateNotification (from cached check)", () => {
 	});
 });
 
+describe("printUpdateNotification for a Homebrew install (auto-detected)", () => {
+	let originalArgv1: string | undefined;
+	beforeEach(() => {
+		originalArgv1 = process.argv[1];
+		process.argv[1] =
+			"/opt/homebrew/Cellar/c8ctl/1.0.0/libexec/lib/node_modules/@camunda8/cli/dist/index.js";
+	});
+	afterEach(() => {
+		if (originalArgv1 === undefined) process.argv.splice(1, 1);
+		else process.argv[1] = originalArgv1;
+		_resetForTesting();
+	});
+
+	test("stable: suggests brew upgrade with the catch-up note, no npm advice", () => {
+		writeCheck({ checkedAt: Date.now(), versions: { latest: "2.0.0" } });
+		invoke("1.0.0");
+		assert.match(output(), /brew upgrade c8ctl/);
+		assert.match(output(), /Homebrew may take up to an hour to catch up/);
+		assert.doesNotMatch(output(), /npm install/);
+		assert.doesNotMatch(output(), /EACCES/);
+	});
+
+	test("alpha: suggests the npm alpha install, without the catch-up note", () => {
+		writeCheck({
+			checkedAt: Date.now(),
+			versions: { latest: "1.0.0", alpha: "2.0.0-alpha.10" },
+		});
+		invoke("2.0.0-alpha.5");
+		assert.match(output(), /npm install -g @camunda8\/cli@alpha/);
+		assert.match(output(), /Homebrew formula follows stable releases only/);
+		assert.doesNotMatch(output(), /catch up/);
+		assert.doesNotMatch(output(), /brew upgrade/);
+	});
+});
+
 describe("runUpdateCheck (worker side)", () => {
 	test("records every dist-tag from one response", async () => {
 		registry = distTags({ latest: "2.0.0", alpha: "3.0.0-alpha.1" });
