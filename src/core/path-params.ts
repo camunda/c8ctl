@@ -61,17 +61,19 @@ export function assertNoDotSegmentPathValue(
 }
 
 /**
- * Refuse `.` and `..` as path parameters of `path` in `input`.
+ * Refuse `.` and `..` as path parameters of `path` in `input`. Pass
+ * `encoded: true` when the caller percent-encodes the values into the path.
  *
  * @throws {C8ctlError} `invalid-input` for a dot-segment path parameter.
  */
 export function assertNoDotSegmentPathParams(
 	path: string | undefined,
 	input: unknown,
+	options: { readonly encoded?: boolean } = {},
 ): void {
 	if (!path || !isRecord(input)) return;
 	for (const name of pathParamNames(path)) {
-		assertNoDotSegmentPathValue(name, input[name]);
+		assertNoDotSegmentPathValue(name, input[name], options);
 	}
 }
 

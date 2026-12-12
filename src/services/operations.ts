@@ -623,7 +623,7 @@ export function catalogOperationRequest(
 		Object.create(null),
 		input,
 	);
-	assertNoDotSegmentPathParams(spec.path, input);
+	assertNoDotSegmentPathParams(spec.path, input, { encoded: true });
 	let path = spec.path;
 	const pathNames = pathParamNames(spec.path);
 	for (const name of pathNames) {
