@@ -7,6 +7,8 @@
  * third field `root` reports the error on the watched path itself; with
  * `rearm`, recursive calls pass through and only non-recursive (single
  * file) calls after the first throw `<code>`, as when re-arming the watch.
+ * `rearm-silent` does the same, but the first single-file watch never
+ * delivers events: only the stat poll can see a replacing save and re-arm.
  *
  * Where `c8 watch` walks the tree itself (Linux, see `usesTreeWatch`),
  * each folder gets a non-recursive watch. There the failures are made by
@@ -31,12 +33,15 @@ if (spec) {
 			options !== null &&
 			"recursive" in options &&
 			options.recursive === true;
-		if (where === "rearm") {
+		if (where === "rearm" || where === "rearm-silent") {
 			if (!recursive && typeof path === "string" && ++calls > 1) {
 				throw Object.assign(new Error(`${code}: simulated, watch '${path}'`), {
 					code,
 					path,
 				});
+			}
+			if (!recursive && where === "rearm-silent") {
+				return Reflect.apply(original, fs, [path, options, () => {}]);
 			}
 			return Reflect.apply(original, fs, args);
 		}
