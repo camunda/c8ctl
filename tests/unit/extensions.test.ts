@@ -1323,8 +1323,9 @@ describe("spec redirects from https to http", () => {
 	test("refuses an intermediate http hop before requesting it", async () => {
 		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-1091-"));
 		const requested: string[] = [];
-		const chain: typeof fetch = async (input) => {
+		const chain: typeof fetch = async (input, init) => {
 			const target = String(input);
+			assert.strictEqual(init?.redirect, "manual");
 			requested.push(target);
 			if (target === "https://example.com/spec.json") {
 				return new Response(null, {

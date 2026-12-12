@@ -292,12 +292,14 @@ async function sendOnce(
 			(name) => !NON_CREDENTIAL_HEADERS.has(name.toLowerCase()),
 		);
 	const manual = credentialed || input.refuseDowngradeRedirects === true;
+	let method = input.method.toUpperCase();
+	let sendBody = body;
 	const send = (target: string) =>
 		fetchImpl(target, {
-			method: input.method.toUpperCase(),
+			method,
 			headers,
 			...(manual && { redirect: "manual" as const }),
-			...(body !== undefined && { body }),
+			...(sendBody !== undefined && { body: sendBody }),
 			...(signal && { signal }),
 		});
 	let current = url;
@@ -308,6 +310,8 @@ async function sendOnce(
 			if (!(res.status >= 300 && res.status < 400 && res.status !== 304)) {
 				break;
 			}
+			// Release the redirect's connection before any check can throw.
+			await res.body?.cancel();
 			if (!location || hops >= MAX_REDIRECTS) {
 				throw new C8ctlError(
 					"request-rejected",
@@ -324,7 +328,16 @@ async function sendOnce(
 					`${current} redirected to ${next}; c8ctl does not follow a redirect from https to http.`,
 				);
 			}
-			await res.body?.cancel();
+			// Fetch's redirect rules: 303 (except HEAD), and 301/302 for a
+			// POST, continue as a GET without a body; 307/308 keep both.
+			if (
+				(res.status === 303 && method !== "HEAD") ||
+				((res.status === 301 || res.status === 302) && method === "POST")
+			) {
+				method = "GET";
+				sendBody = undefined;
+				headers.delete("content-type");
+			}
 			current = next;
 			res = await send(current);
 		}
