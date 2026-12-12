@@ -1649,7 +1649,7 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
   }
 
   if (debug) {
-    writeDebug(`c8run exited with code ${exitCode} after writing ${startupOutput.length} bytes of output`);
+    writeDebug(`c8run exited with code ${exitCode} after writing ${Buffer.byteLength(startupOutput, "utf8")} bytes of output`);
   }
   logger.info('Cluster process launched, waiting for cluster to be ready...');
 
