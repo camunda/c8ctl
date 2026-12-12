@@ -737,6 +737,49 @@ function storePackageSource(pluginsDir: string, packageName: string): string {
 }
 
 /**
+ * The dependency spec under which the plugin store installed a package, read
+ * from `<pluginsDir>/package.json` (dependencies and the other dependency
+ * fields). Undefined when the store does not list it.
+ */
+function storeDependencySpec(
+	pluginsDir: string,
+	packageName: string,
+): string | undefined {
+	try {
+		const pkg: unknown = JSON.parse(
+			readFileSync(join(pluginsDir, "package.json"), "utf-8"),
+		);
+		if (typeof pkg !== "object" || pkg === null) return undefined;
+		for (const field of [
+			"dependencies",
+			"optionalDependencies",
+			"devDependencies",
+		]) {
+			const deps: unknown = Reflect.get(pkg, field);
+			if (typeof deps !== "object" || deps === null) continue;
+			const spec: unknown = Reflect.get(deps, packageName);
+			if (typeof spec === "string") return spec;
+		}
+	} catch {
+		// no readable store manifest
+	}
+	return undefined;
+}
+
+/**
+ * Whether an npm dependency spec resolves through the npm registry: a version,
+ * range or dist-tag, or an `npm:` alias. File, directory, tarball, URL and git
+ * specs are not (#1090).
+ */
+function isRegistrySpec(spec: string): boolean {
+	const s = spec.trim();
+	if (/^npm:/i.test(s)) return true;
+	if (s.includes(":") || s.includes("/") || s.includes("\\")) return false;
+	if (/\.(tgz|tar|tar\.gz)$/i.test(s)) return false;
+	return /^[\w.^~<>=|* -]*$/.test(s);
+}
+
+/**
  * Adopt a limbo plugin (#1049): one present in the plugin store
  * (`plugins/node_modules`) but missing from the registry (`plugins.json`).
  * Startup loading scans the store, so such a plugin works; registering it with
@@ -754,6 +797,16 @@ function adoptLimboPlugin(
 	// so transitive deps and traversal names like "../foo" are never registered.
 	if (!scanInstalledPlugins(join(pluginsDir, "node_modules")).has(packageName))
 		return false;
+	// A plugin the store installed from a file, tarball, URL or git source
+	// must keep that source: adopting it under its bare name would make
+	// upgrade/downgrade/sync install the npm package of the same name (#1090).
+	const spec = storeDependencySpec(pluginsDir, packageName);
+	if (spec !== undefined && !isRegistrySpec(spec)) {
+		logger.warn(
+			`Plugin ${packageName} is not in the registry and was installed from a non-registry source (${spec}); not adopting it. Run "c8ctl load plugin --from <source>" to register it again.`,
+		);
+		return false;
+	}
 	addPluginToRegistry(packageName, storePackageSource(pluginsDir, packageName));
 	logger.info(`Adopted unregistered plugin ${packageName} into the registry`, {
 		essential: true,

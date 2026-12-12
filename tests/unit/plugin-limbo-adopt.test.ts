@@ -204,6 +204,50 @@ describe("limbo plugins are adopted (#1049)", () => {
 		assert.deepStrictEqual(registeredNames(dataDir), [`${NAME}=${NAME}`]);
 	});
 
+	for (const spec of [
+		"file:../c8ctl-plugin-limbo-adopt-test-1.0.0.tgz",
+		"file:/tmp/local-checkout",
+		"git+https://github.com/example/plugin.git",
+		"github:example/plugin",
+		"https://example.com/plugin.tgz",
+	]) {
+		for (const [verb, extra] of [
+			["upgrade", []],
+			["downgrade", ["0.9.0"]],
+			["sync", []],
+		] as const) {
+			test(`${verb} does not adopt a limbo plugin installed from ${spec} (#1090)`, () => {
+				writeFileSync(
+					join(dataDir, "plugins", "package.json"),
+					JSON.stringify({ dependencies: { [NAME]: spec } }),
+				);
+				const args =
+					verb === "sync"
+						? ["sync", "plugins"]
+						: [verb, "plugin", NAME, ...extra];
+				const r = run(dataDir, ...args);
+				assert.doesNotMatch(r.output, /Adopted unregistered plugin/);
+				assert.match(r.output, /non-registry source/);
+				assert.doesNotMatch(r.output, /Upgrading plugin|Downgrading plugin/);
+				assert.deepStrictEqual(registeredNames(dataDir), []);
+				assert.ok(
+					existsSync(join(dataDir, "plugins", "node_modules", NAME)),
+					"the plugin must stay installed",
+				);
+			});
+		}
+	}
+
+	test("a limbo plugin installed from a registry range is adopted", () => {
+		writeFileSync(
+			join(dataDir, "plugins", "package.json"),
+			JSON.stringify({ dependencies: { [NAME]: "^1.0.0" } }),
+		);
+		const r = run(dataDir, "sync", "plugins");
+		assert.match(r.output, /Adopted unregistered plugin/);
+		assert.deepStrictEqual(registeredNames(dataDir), [`${NAME}=${NAME}`]);
+	});
+
 	test("upgrade plugin still fails for a plugin that is nowhere", () => {
 		const r = run(dataDir, "upgrade", "plugin", "c8ctl-plugin-nowhere-xyz");
 		assert.notStrictEqual(r.status, 0);
