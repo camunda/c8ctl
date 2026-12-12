@@ -642,7 +642,10 @@ function isUrlSource(source: string): boolean {
 	return (
 		source.includes("://") ||
 		source.startsWith("git+") ||
-		/^git@[^:/@]+:/.test(source) ||
+		// SSH scp-style Git source with any user (`deploy@host:org/x.git`).
+		// npm alias specs (`name@npm:real`) also match, so callers check
+		// parseNpmAliasSource first.
+		/^[^@/:\s]+@[^:/@\s]+:/.test(source) ||
 		source.startsWith("github:")
 	);
 }
@@ -703,6 +706,8 @@ function latestInstallTarget(source: string): string {
  * reinstalled as stored: they have no registry version to move to.
  */
 function isLocalSource(source: string): boolean {
+	// URL/Git sources are never local, even when a ref ends in `.tgz`.
+	if (parseNpmAliasSource(source) || isUrlSource(source)) return false;
 	return (
 		source.startsWith("file:") ||
 		/^(\.{1,2}|~)?[\\/]/.test(source) ||

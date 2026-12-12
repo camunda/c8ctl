@@ -172,6 +172,21 @@ describe("limbo plugins are adopted (#1049)", () => {
 			saved: "git@example.com:o/x.git",
 		},
 		{
+			label: "SSH Git source with a non-git user",
+			reg: {
+				name: NAME,
+				source: "deploy@git.example.com:org/plugin.git#v0.9.0",
+			},
+			spec: "deploy@git.example.com:org/plugin.git",
+			saved: "deploy@git.example.com:org/plugin.git",
+		},
+		{
+			label: "Git source with a ref ending in .tgz",
+			reg: { name: NAME, source: "git+https://example.com/x.git#release.tgz" },
+			spec: "git+https://example.com/x.git",
+			saved: "git+https://example.com/x.git",
+		},
+		{
 			label: "local .tgz archive",
 			reg: { name: NAME, source: "my-plugin.tgz" },
 			spec: "my-plugin.tgz",
