@@ -642,7 +642,7 @@ function isUrlSource(source: string): boolean {
 	return (
 		source.includes("://") ||
 		source.startsWith("git+") ||
-		source.startsWith("git@") ||
+		/^git@[^:/@]+:/.test(source) ||
 		source.startsWith("github:")
 	);
 }
@@ -677,6 +677,7 @@ function resolveInstallTarget(
  * source with its version stripped, never from the registry name.
  */
 function unpinnedSource(source: string): string {
+	if (isLocalSource(source)) return source;
 	const alias = parseNpmAliasSource(source);
 	if (alias) return `${alias.alias}@npm:${alias.real}`;
 	if (isUrlSource(source)) return source.split("#")[0];
@@ -689,11 +690,25 @@ function unpinnedSource(source: string): string {
  * (or the default ref of a URL source), never a version pinned earlier.
  */
 function latestInstallTarget(source: string): string {
+	if (isLocalSource(source)) return source;
 	const base = unpinnedSource(source);
 	if (parseNpmAliasSource(base) || NPM_PACKAGE_NAME.test(base)) {
 		return `${base}@latest`;
 	}
 	return base;
+}
+
+/**
+ * Local sources (`file:` specs, paths, tarballs such as `my-plugin.tgz`) are
+ * reinstalled as stored: they have no registry version to move to.
+ */
+function isLocalSource(source: string): boolean {
+	return (
+		source.startsWith("file:") ||
+		/^(\.{1,2}|~)?[\\/]/.test(source) ||
+		/^[a-z]:[\\/]/i.test(source) ||
+		/\.(tgz|tar|tar\.gz)$/i.test(source)
+	);
 }
 
 const NPM_PACKAGE_NAME =

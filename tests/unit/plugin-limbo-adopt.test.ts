@@ -159,6 +159,30 @@ describe("limbo plugins are adopted (#1049)", () => {
 			spec: "git+https://example.com/x.git",
 			saved: "git+https://example.com/x.git",
 		},
+		{
+			label: "npm package named git",
+			reg: { name: "git", source: "git@0.9.0" },
+			spec: "git@latest",
+			saved: "git",
+		},
+		{
+			label: "SSH Git source",
+			reg: { name: NAME, source: "git@example.com:o/x.git#v0.9.0" },
+			spec: "git@example.com:o/x.git",
+			saved: "git@example.com:o/x.git",
+		},
+		{
+			label: "local .tgz archive",
+			reg: { name: NAME, source: "my-plugin.tgz" },
+			spec: "my-plugin.tgz",
+			saved: "my-plugin.tgz",
+		},
+		{
+			label: "local .tar.gz archive",
+			reg: { name: NAME, source: "my-plugin.tar.gz" },
+			spec: "my-plugin.tar.gz",
+			saved: "my-plugin.tar.gz",
+		},
 	]) {
 		test(
 			`successful plain upgrade saves the unpinned source (${c.label})`,
