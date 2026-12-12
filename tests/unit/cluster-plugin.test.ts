@@ -7307,6 +7307,20 @@ describe("Cluster Plugin – runClusterSecrets", () => {
 		);
 	});
 
+	test("reformats a coloured record split at every chunk boundary", () => {
+		const record = "\u001b[90m6:11AM\u001b[0m \u001b[31mERR\u001b[0m boom\n";
+		for (let i = 1; i < record.length; i++) {
+			const written: string[] = [];
+			const writer = plugin.createC8RunStderrWriter((s: string) =>
+				written.push(s),
+			);
+			writer.write(record.slice(0, i));
+			writer.write(record.slice(i));
+			writer.flush();
+			assert.strictEqual(written.join(""), "Error: boom\n", `split at ${i}`);
+		}
+	});
+
 	test("passes text after an emitted fragment through as the same line", () => {
 		const written: string[] = [];
 		const writer = plugin.createC8RunStderrWriter((s: string) =>

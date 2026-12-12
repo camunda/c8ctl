@@ -683,7 +683,9 @@ export function createC8RunStderrWriter(out) {
       out(fragment);
       return;
     }
-    const plain = fragment.replace(/\u001b\[[0-9;]*m/g, '');
+    // A chunk may end inside an ANSI colour escape; hold such a tail back so
+    // the header can still be classified once the escape is complete.
+    const plain = fragment.replace(/\u001b\[[0-9;]*m/g, '').replace(/\u001b(?:\[[0-9;]*)?$/, '');
     if (C8RUN_LOG_RECORD.test(plain)) {
       out(formatC8RunOutput(fragment));
       atLineStart = false;
