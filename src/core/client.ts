@@ -60,8 +60,6 @@ function normalizeBaseUrl(baseUrl: string): string {
 	}
 }
 
-/** Without a regex, which is quadratic on a long run of slashes. */
-
 /**
  * Wrap a fetch implementation so every request made under a gateway-fronted
  * profile carries its custom headers and, when `exactBaseUrl` is set,

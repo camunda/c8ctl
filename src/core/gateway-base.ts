@@ -4,7 +4,7 @@
  * catalogue operations, manual REST requests) agrees on the same root.
  */
 
-/** Strip every trailing `/` from `value`. */
+/** Strip every trailing `/` from `value`, without a regex (quadratic on a long run of slashes). */
 export function trimTrailingSlashes(value: string): string {
 	let end = value.length;
 	while (end > 0 && value[end - 1] === "/") end--;
