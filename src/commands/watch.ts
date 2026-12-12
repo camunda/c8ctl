@@ -902,6 +902,8 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	const currentIgnoreRules = (): Ignore | null =>
 		descriptorMode ? null : loadIgnoreRules(ignoreBaseDir);
 
+	/** Watched paths found missing, so their deletion is logged once. */
+	const missingTargets = new Set<string>();
 	/** The files a change event under `target` would deploy, sorted. */
 	const watchedFilesUnder = (target: string): string[] => {
 		const rules = currentIgnoreRules();
@@ -911,12 +913,29 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				? listTreePruned(target, rules)
 				: [target];
 		} catch (error) {
+			// A deleted watched path is not a listing failure: the steady
+			// poll would otherwise log it on every tick. Report it once and
+			// resume when it reappears (the next poll sees it as a change).
+			if (
+				error instanceof Error &&
+				"code" in error &&
+				error.code === "ENOENT"
+			) {
+				if (!missingTargets.has(target)) {
+					missingTargets.add(target);
+					logger.info(
+						`⚠️  ${basename(target)} no longer exists; waiting for it to reappear`,
+					);
+				}
+				return [];
+			}
 			logger.error(
 				`Cannot list ${target}`,
 				normalizeToError(error, "Listing failed"),
 			);
 			return [];
 		}
+		missingTargets.delete(target);
 		return entries
 			.filter((file) => {
 				if (!effectiveExtensions.includes(extname(file))) return false;
@@ -1259,10 +1278,15 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				// Check if file still exists (might have been deleted).
 				// In project mode, deletions are meaningful changes — the
 				// project should be redeployed without the removed file.
+				// The poll may already have reported this deletion: log it once.
 				if (!projectMode && !existsSync(fullPath)) {
-					logger.info(`⚠️  File deleted, skipping: ${basename(file)}`);
+					if (!missingTargets.has(fullPath)) {
+						missingTargets.add(fullPath);
+						logger.info(`⚠️  File deleted, skipping: ${basename(file)}`);
+					}
 					return;
 				}
+				missingTargets.delete(fullPath);
 				// A directory named like a resource (e.g. `models.bpmn/`) is
 				// not a resource: its deploy would scan its files while the
 				// claim hashes the directory, so it would drift forever.
