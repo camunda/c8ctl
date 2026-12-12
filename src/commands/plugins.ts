@@ -738,8 +738,10 @@ function storePackageSource(pluginsDir: string, packageName: string): string {
 
 /**
  * The dependency spec under which the plugin store installed a package, read
- * from `<pluginsDir>/package.json`. optionalDependencies is read first, as npm
- * lets it override dependencies for the same package. Undefined when the store does not list it.
+ * from `<pluginsDir>/package.json`. When several dependency fields list the
+ * package, a non-registry spec wins (fail closed): npm's field precedence
+ * differs between fields and versions, so a local spec in any field means the
+ * plugin may be local. Undefined when the store does not list it.
  */
 function storeDependencySpec(
 	pluginsDir: string,
@@ -753,6 +755,7 @@ function storeDependencySpec(
 			),
 		);
 		if (typeof pkg !== "object" || pkg === null) return undefined;
+		let first: string | undefined;
 		for (const field of [
 			"optionalDependencies",
 			"dependencies",
@@ -762,8 +765,11 @@ function storeDependencySpec(
 			const deps: unknown = Reflect.get(pkg, field);
 			if (typeof deps !== "object" || deps === null) continue;
 			const spec: unknown = Reflect.get(deps, packageName);
-			if (typeof spec === "string") return spec;
+			if (typeof spec !== "string") continue;
+			if (!isRegistrySpec(spec)) return spec;
+			first ??= spec;
 		}
+		return first;
 	} catch {
 		// no readable store manifest
 	}
@@ -781,7 +787,7 @@ function isRegistrySpec(spec: string): boolean {
 	if (s.includes(":") || s.includes("/") || s.includes("\\")) return false;
 	// npm treats a spec starting with "." (".", "..", ".local-plugin") as a path.
 	if (s.startsWith(".")) return false;
-	if (/\.(tgz|tar|tar\.gz)$/i.test(s)) return false;
+	if (/\.(tgz|tzst|tar|tar\.gz|tar\.zst)$/i.test(s)) return false;
 	// Versions, ranges, and dist-tags (URI-safe punctuation like "next!" or "canary(1)").
 	return /^[\w.^~<>=|*+!'()\s-]*$/.test(s);
 }

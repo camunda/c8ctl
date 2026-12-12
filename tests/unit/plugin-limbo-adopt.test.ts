@@ -213,6 +213,8 @@ describe("limbo plugins are adopted (#1049)", () => {
 		".",
 		"..",
 		".local-plugin",
+		"local-plugin.tar.zst",
+		"local-plugin.tzst",
 	]) {
 		for (const [verb, extra] of [
 			["upgrade", []],
@@ -240,6 +242,20 @@ describe("limbo plugins are adopted (#1049)", () => {
 			});
 		}
 	}
+
+	test("a local spec in devDependencies wins over a registry range in dependencies", () => {
+		writeFileSync(
+			join(dataDir, "plugins", "package.json"),
+			JSON.stringify({
+				dependencies: { [NAME]: "^1.0.0" },
+				devDependencies: { [NAME]: "file:../local-plugin" },
+			}),
+		);
+		const r = run(dataDir, "upgrade", "plugin", NAME);
+		assert.doesNotMatch(r.output, /Adopted unregistered plugin/);
+		assert.match(r.output, /non-registry source/);
+		assert.deepStrictEqual(registeredNames(dataDir), []);
+	});
 
 	for (const spec of [
 		"^1.0.0",
