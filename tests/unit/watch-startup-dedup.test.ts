@@ -328,6 +328,31 @@ describe("submitted-content check", () => {
 		assert.notStrictEqual(ledger.claim(file, [file]), null);
 	});
 
+	test("save A, deploy reads B, undo to A: the undo deploys and B is a duplicate", () => {
+		// The ledger records the buffers the deploy submitted, not the claim.
+		writeFileSync(file, "<a/>");
+		const ledger = new DeployLedger();
+		ledger.record(file, [file]);
+		writeFileSync(file, "<a2/>");
+		const claimed = ledger.claim(file, [file]);
+		assert.ok(claimed, "save A deploys");
+		writeFileSync(file, "<b/>");
+		const submitted = new Map([[file, contentHash(file)]]);
+		assert.strictEqual(submittedDiffers(claimed, submitted), true);
+		ledger.recordSubmitted(file, claimed, submitted);
+		assert.strictEqual(
+			ledger.claim(file, [file]),
+			null,
+			"B (what was deployed) is a duplicate",
+		);
+		writeFileSync(file, "<a2/>");
+		assert.notStrictEqual(
+			ledger.claim(file, [file]),
+			null,
+			"undo back to A deploys",
+		);
+	});
+
 	test("the same content submitted as claimed keeps the record", () => {
 		const ledger = new DeployLedger();
 		const claimed = ledger.record(file, [file]);
