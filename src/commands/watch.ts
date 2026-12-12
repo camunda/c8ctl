@@ -564,7 +564,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	const retryTimers = new Set<ReturnType<typeof setTimeout>>();
 	// Single-file watches by path: re-arm the native watch when the stat poll
 	// sees the file was replaced, so it does not depend on which of the poll
-	// and the native `rename` event comes first (#1096).
+	// and the native `rename` event comes first.
 	const rearmIfReplaced = new Map<string, () => void>();
 	const watchWithRetry = (
 		path: string,

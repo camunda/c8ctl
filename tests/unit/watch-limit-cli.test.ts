@@ -88,7 +88,7 @@ describe("watch fails on a system watcher limit", () => {
 		// `rearm`: native events arrive, and whichever of the `rename` event
 		// and the stat poll sees the save first re-arms the watch.
 		// `rearm-silent`: no native events, so only the stat poll can see
-		// the replaced file and re-arm (#1096).
+		// the replaced file and re-arm.
 		for (const mode of ["rearm", "rearm-silent"]) {
 			test(`${code} when re-arming a single-file watch after a rename exits 1 with a hint (${mode})`, async () => {
 				const file = join(dir, "a.bpmn");

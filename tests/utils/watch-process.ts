@@ -43,8 +43,8 @@ const REPLACE_SAVE_BUDGET_MS = 5_000;
  * while another process has the file open: the running watcher stats and
  * reads watched files every second, and antivirus scans new files. Editors
  * retry this rename, so the save does too, within a bounded budget, and
- * fails with the cause instead of a raw EPERM when the file stays held
- * (#1096). On other platforms the first error is thrown as is.
+ * fails with the cause instead of a raw EPERM when the file stays held.
+ * On other platforms the first error is thrown as is.
  */
 export function replaceFileAtomically(
 	target: string,
