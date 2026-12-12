@@ -493,6 +493,7 @@ async function fetchSpec(
 				...(auth && { auth }),
 				maxResponseBytes: MAX_SPEC_BYTES,
 				attempts: 3,
+				refuseDowngradeRedirects: true,
 			},
 			ctx,
 		);
@@ -506,6 +507,8 @@ async function fetchSpec(
 		res = await get(undefined);
 	}
 	const servedFrom = redirected(res) ? res.url : undefined;
+	// rawResponse refuses each https-to-http hop before requesting it; this
+	// also covers a final URL reported by a fetch that followed redirects.
 	if (
 		servedFrom &&
 		new URL(url).protocol === "https:" &&
