@@ -359,7 +359,15 @@ export function watchTree(
 		const handle = { close: () => {} };
 		try {
 			const w = watchFn(folder, (_eventType, filename) => {
-				if (filename !== null && filename.toString() !== name) return;
+				// Re-resolve on the missing entry, and on the watched folder's
+				// own events (it can be deleted next, e.g. `external` after
+				// `external/shared`), even when it holds a same-named child.
+				if (
+					filename !== null &&
+					filename.toString() !== name &&
+					filename.toString() !== basename(folder)
+				)
+					return;
 				if (linkWatchers.get(path) !== handle) return;
 				unwatchLink(path);
 				addEntry(path, true);

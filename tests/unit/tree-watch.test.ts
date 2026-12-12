@@ -319,6 +319,36 @@ describe("watchTree", { skip }, () => {
 		await until(() => events.includes("alias.bpmn"));
 	});
 
+	test("keeps watching an external file-symlink target whose folders are removed one at a time", async () => {
+		// Watchers see real paths; the temp dir may sit behind a symlink.
+		const real = realpathSync(dir);
+		const root = join(dir, "w");
+		mkdirSync(root);
+		// `ext/shared` holds a same-named child, so the fallback watch on
+		// `ext` must also react to `ext`'s own deletion, not only to `shared`.
+		mkdirSync(join(dir, "ext", "shared", "ext"), { recursive: true });
+		const target = join(dir, "ext", "shared", "main.bpmn");
+		writeFileSync(target, "a");
+		symlinkSync(target, join(root, "alias.bpmn"));
+		const armed: string[] = [];
+		start(root, (path, l) => {
+			const w = watch(path, l);
+			armed.push(realpathSync(path));
+			return w;
+		});
+		rmSync(join(dir, "ext", "shared"), { recursive: true });
+		await until(() => armed.at(-1) === join(real, "ext"));
+		rmSync(join(dir, "ext"), { recursive: true });
+		await until(() => armed.at(-1) === real);
+		armed.length = 0;
+		mkdirSync(join(dir, "ext", "shared"), { recursive: true });
+		writeFileSync(target, "b");
+		await until(() => armed.includes(join(real, "ext", "shared")));
+		events.length = 0;
+		writeFileSync(target, "c");
+		await until(() => events.includes("alias.bpmn"));
+	});
+
 	test("keeps watching a chained file symlink whose final target folder is recreated", async () => {
 		// Watchers see real paths; the temp dir may sit behind a symlink.
 		const real = realpathSync(dir);
