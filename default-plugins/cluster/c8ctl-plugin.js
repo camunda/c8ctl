@@ -1093,6 +1093,10 @@ export function removeStaleLock(lockPath, observedRaw) {
     // Report it so the caller fails closed with a manual-removal hint.
     const guard = readLockOwner(guardPath);
     if (!guard.missing && isLockOwnerStale(guard.owner, guardPath)) {
+      // The guard may have been freed by a recoverer that just finished
+      // (its stat then fails with ENOENT): that is a retry, not a crash.
+      const again = readLockOwner(guardPath);
+      if (again.missing || again.raw !== guard.raw) return {};
       return { staleGuard: guardPath };
     }
     return {};
@@ -1226,6 +1230,46 @@ export async function acquireVersionLock(
     }
     await new Promise((r) => setTimeout(r, pollMs));
   }
+}
+
+/**
+ * Take the per-version lock without waiting: returns a release function, or
+ * null when a live process (or a crashed recoverer's guard) holds it.
+ */
+export function tryAcquireVersionLockSync(cacheDir, version, operation = 'cluster housekeeping') {
+  const lockPath = getVersionLockPath(cacheDir, version);
+  const held = heldVersionLocks.get(lockPath);
+  if (held) {
+    held.count += 1;
+    return () => releaseVersionLock(lockPath);
+  }
+  const content = JSON.stringify({
+    pid: process.pid,
+    signature: processStartSignature(process.pid),
+    operation,
+    version,
+    createdAt: new Date().toISOString(),
+  });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = openSync(lockPath, 'wx');
+      try {
+        writeFileSync(fd, content);
+      } finally {
+        closeSync(fd);
+      }
+      heldVersionLocks.set(lockPath, { count: 1 });
+      installLockExitHook();
+      return () => releaseVersionLock(lockPath);
+    } catch (error) {
+      if (!error || error.code !== 'EEXIST') throw error;
+    }
+    const { missing, raw, owner } = readLockOwner(lockPath);
+    if (missing) continue;
+    if (!isLockOwnerStale(owner, lockPath)) return null;
+    if (removeStaleLock(lockPath, raw).staleGuard) return null;
+  }
+  return null;
 }
 
 function releaseVersionLock(lockPath) {
@@ -1586,9 +1630,16 @@ export function sweepStaleInstallDirs(cacheDir) {
   for (const entry of readdirSync(cacheDir, { withFileTypes: true })) {
     const match = entry.isDirectory() && STALE_INSTALL_DIR.exec(entry.name);
     if (!match || isPidAlive(Number(match[3]))) continue;
-    // Leave a version another c8ctl process holds locked (e.g. a start in
-    // its spawn window) to that process.
-    if (versionLockHolder(cacheDir, match[2].slice('c8run-'.length))) continue;
+    // Hold the version's lock through the mutation, so a concurrent start
+    // cannot reserve the install between the check and the rename/removal.
+    // A version another c8ctl process holds locked is left to that process.
+    let release;
+    try {
+      release = tryAcquireVersionLockSync(cacheDir, match[2].slice('c8run-'.length));
+    } catch {
+      release = null;
+    }
+    if (!release) continue;
     const dir = join(cacheDir, entry.name);
     try {
       const installDir = join(cacheDir, match[2]);
@@ -1599,6 +1650,8 @@ export function sweepStaleInstallDirs(cacheDir) {
       }
     } catch {
       // Best effort: housekeeping must not fail the command that triggered it.
+    } finally {
+      release();
     }
   }
 }

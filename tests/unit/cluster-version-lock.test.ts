@@ -283,6 +283,34 @@ catch { console.log('lost'); process.exit(0); }
 		assert.strictEqual(existsSync(join(tempDir, "c8run-8.9")), false);
 	});
 
+	test("the cache sweep holds the version lock while restoring, then frees it", () => {
+		const backup = join(tempDir, `.replaced-c8run-8.8-${2 ** 22 + 1}`);
+		mkdirSync(backup, { recursive: true });
+		plugin.sweepStaleInstallDirs(tempDir);
+		assert.strictEqual(existsSync(join(tempDir, "c8run-8.8")), true);
+		assert.strictEqual(
+			existsSync(plugin.getVersionLockPath(tempDir, "8.8")),
+			false,
+		);
+	});
+
+	test("tryAcquireVersionLockSync refuses a live holder", async () => {
+		({ child } = await holdLockInChild(
+			plugin.getVersionLockPath(tempDir, "8.7"),
+		));
+		assert.strictEqual(plugin.tryAcquireVersionLockSync(tempDir, "8.7"), null);
+	});
+
+	test("a recover guard that is freed while being checked is a retry, not a crash", () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.6");
+		const guardPath = `${lockPath}.recover`;
+		mkdirSync(tempDir, { recursive: true });
+		writeFileSync(lockPath, JSON.stringify({ pid: 2 ** 22 + 3 }));
+		// An empty, fresh guard: a recoverer between create and write.
+		writeFileSync(guardPath, "");
+		assert.deepStrictEqual(plugin.removeStaleLock(lockPath, "x"), {});
+	});
+
 	for (const subcommand of ["delete", "purge"]) {
 		test(`CLI: cluster ${subcommand} leaves a starting version untouched`, async () => {
 			const version = "8.9.5";
