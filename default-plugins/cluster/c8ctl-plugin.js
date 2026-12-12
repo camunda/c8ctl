@@ -2868,7 +2868,7 @@ export async function waitForClusterExit(cacheDir, { timeoutMs = 60_000, interva
 // pidfile processes and the durable record's live PIDs/recovery survivors —
 // contributes its version, and a purge target exists only when they all agree.
 // Returns null when no single version can be determined (#927).
-function previewStopTarget(cacheDir) {
+export function previewStopTarget(cacheDir) {
   const record = readRunningClusterRecord(cacheDir);
   const signatures = record ? pidfileValidationSignatures(record) : new Map();
   const versionFile = join(cacheDir, VERSION_MARKER_FILE);
@@ -2887,7 +2887,12 @@ function previewStopTarget(cacheDir) {
   );
   if (record) {
     for (const { version, pid, signature } of recordedClusterPidSignatures(record).values()) {
-      if (version && recordedPidIsLive(pid, signature)) versions.add(version);
+      // Same rule as stopC8Run (liveRecordedPids): a live recorded PID whose
+      // start signature is unavailable is unverified, not stopped — stop keeps
+      // treating it as running, so it still attributes its version (#1086).
+      if (version && recordedPidStatus(pid, signature) !== 'stale') {
+        versions.add(version);
+      }
     }
     for (const survivor of livePidfileSurvivors(record)) {
       if (survivor.version) versions.add(survivor.version);

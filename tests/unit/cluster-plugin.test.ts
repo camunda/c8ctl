@@ -6220,6 +6220,84 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 		}
 	});
 
+	test("stop --purge preview and stop agree on an unverifiable live recorded PID (#1086)", {
+		skip: process.platform === "win32",
+	}, async () => {
+		const child = spawnIdleNode();
+		const originalPlatform = os.platform;
+		const originalPath = process.env.PATH;
+
+		try {
+			await waitForChildStart(child);
+			assert.ok(child.pid, "the recorded process must have a PID");
+			const pid = child.pid;
+			const mockBinDir = join(tempDir, "unverifiable-mock-bin");
+			mkdirSync(mockBinDir, { recursive: true });
+			// ps fails: the live PID's start signature is unavailable.
+			writeFileSync(join(mockBinDir, "ps"), "#!/bin/sh\nexit 1\n", {
+				mode: 0o755,
+			});
+			os.platform = () => "darwin";
+			syncBuiltinESMExports();
+			process.env.PATH = originalPath
+				? `${mockBinDir}${delimiter}${originalPath}`
+				: mockBinDir;
+
+			const runningVersion = "8.10.7";
+			const staleVersion = "8.10.5";
+			mkdirSync(join(tempDir, `c8run-${runningVersion}`), { recursive: true });
+			mkdirSync(join(tempDir, `c8run-${staleVersion}`), { recursive: true });
+			// A stale marker names another install; only the durable record
+			// tracks the live (unverifiable) process.
+			writeFileSync(join(tempDir, "cluster.active"), "running");
+			writeFileSync(join(tempDir, "cluster.version"), staleVersion);
+			plugin.writeRunningClusterRecord(tempDir, {
+				version: runningVersion,
+				pids: [pid],
+				signatures: { [pid]: "ps:Mon Jan 1 00:00:00 2020 /cluster" },
+			});
+			assert.strictEqual(plugin.processStartSignature(pid), null);
+
+			const preview = plugin.previewStopTarget(tempDir);
+			assert.strictEqual(
+				preview,
+				runningVersion,
+				"the preview must name the version stop treats as running, not the stale marker",
+			);
+
+			await assert.rejects(
+				() =>
+					plugin.stopC8Run({ cacheDir: tempDir, version: "8.10" }, false, {
+						timeoutMs: 25,
+						purge: true,
+					}),
+				/Stop incomplete/,
+			);
+			assert.strictEqual(plugin.isPidAlive(pid), true);
+			assert.deepStrictEqual(plugin.liveRecordedPids(tempDir), [pid]);
+			assert.strictEqual(
+				plugin.readRunningClusterRecord(tempDir)?.version,
+				preview,
+				"stop keeps tracking the same version the preview named",
+			);
+		} finally {
+			if (originalPath === undefined) {
+				delete process.env.PATH;
+			} else {
+				process.env.PATH = originalPath;
+			}
+			os.platform = originalPlatform;
+			syncBuiltinESMExports();
+			if (child.pid && plugin.isPidAlive(child.pid)) {
+				try {
+					process.kill(child.pid, "SIGKILL");
+				} catch {
+					// already gone
+				}
+			}
+		}
+	});
+
 	test("does not reap a recorded PID when its current signature cannot be read", {
 		skip: process.platform === "win32",
 	}, async () => {
