@@ -14,6 +14,7 @@ import {
   existsSync,
   fstatSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
   writeFileSync,
@@ -25,6 +26,8 @@ import {
   readSync,
   realpathSync,
   statSync,
+  symlinkSync,
+  unlinkSync,
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { chmod } from 'node:fs/promises';
@@ -592,11 +595,13 @@ export const metadata = {
       // so the subcommand flags are documented via `flagsHint` instead.
       passthrough: true,
       passthroughHint:
-        '--purge, --debug, --port, --physical-tenants and --c8-version are read by the plugin. For local management, physical-tenants and --physical-tenant are forwarded unchanged to a compatible c8run release.',
+        '--purge, --debug, --port, --physical-tenants, --from, --as and --c8-version are read by the plugin. For local management, physical-tenants and --physical-tenant are forwarded unchanged to a compatible c8run release.',
       flagsHint: [
         '--c8-version <version>  Camunda version, alias or major.minor (all subcommands; start/install/delete/purge also accept it as a positional <version>)',
         '--debug                 (start, stop) Stream raw c8run output',
         '--purge                 (stop only) Also delete runtime data after stopping',
+        '--from <dir>            (install only) Link a locally built c8run instead of downloading it',
+        '--as <version>          (install --from only) Version name for the linked build (default: the dir name)',
         '--physical-tenants <ids> (start only) Comma-separated physical tenants for this run (repeatable; Camunda 8.10+)',
         '--port <number>          (start only) Main Camunda HTTP port (default 8080; gRPC 26500 and health 9600 stay fixed)',
         '--physical-tenant <id>   (secrets only) Scope secrets to one physical tenant (also --physical-tenant=<id>)',
@@ -626,6 +631,7 @@ export const metadata = {
         { command: 'c8ctl cluster list', description: 'List locally cached versions and available aliases' },
         { command: 'c8ctl cluster list-remote', description: 'List all versions available on the remote download server' },
         { command: 'c8ctl cluster install 8.8', description: 'Download a version without starting it' },
+        { command: 'c8ctl cluster install --from ~/src/camunda/c8run --as 8.10.0', description: 'Use a locally built c8run (linked, never deleted)' },
         { command: 'c8ctl cluster delete 8.8', description: 'Remove a locally cached version' },
         { command: 'c8ctl cluster purge 8.8', description: 'Delete runtime data for a version (binary stays intact)' },
         { command: 'c8ctl cluster stop --purge', description: 'Stop the running cluster and delete its runtime data' },
@@ -902,10 +908,97 @@ function getRecoverableVersionsList(cacheDir) {
   return [...versions];
 }
 
+/**
+ * True for a cache entry that is a directory or a symlink to one (#623): a
+ * linked local build (`cluster install --from <dir>`) is a symlink, which
+ * `Dirent.isDirectory()` alone would skip.
+ */
+function isDirEntry(cacheDir, entry) {
+  if (entry.isDirectory()) return true;
+  if (!entry.isSymbolicLink()) return false;
+  try {
+    return statSync(join(cacheDir, entry.name)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** True if `c8run-<version>` in the cache is a link to an external (local) build (#623). */
+export function isLinkedInstall(cacheDir, version) {
+  try {
+    return lstatSync(join(cacheDir, `c8run-${version}`)).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** Refuse a destructive operation on a linked build: it would act on the developer's tree (#623). */
+function refuseIfLinked(cacheDir, version, action) {
+  if (isLinkedInstall(cacheDir, version)) {
+    const target = realpathOrSelf(join(cacheDir, `c8run-${version}`));
+    throw new Error(
+      `Refusing to ${action} c8run ${version}: it is a linked local build (${target}), not a download. ` +
+        'c8ctl never deletes files in a linked build. Remove the link with ' +
+        `"c8ctl cluster delete ${version}", or clean up the build directory yourself.`,
+    );
+  }
+}
+
+function realpathOrSelf(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * Register a locally built c8run directory as `c8run-<version>` in the cache,
+ * as a symlink (#623). The build is used as-is: never downloaded over, updated
+ * or deleted by c8ctl.
+ */
+export function linkLocalBuild(cacheDir, fromDir, version) {
+  const source = resolve(fromDir);
+  if (!existsSync(source) || !statSync(source).isDirectory()) {
+    throw new Error(`--from must point to a c8run directory; "${fromDir}" is not a directory.`);
+  }
+  if (!findC8RunBinaryPath({ installDir: source })) {
+    throw new Error(`No c8run launcher found in "${source}". Point --from at a built c8run directory.`);
+  }
+  const linkPath = join(cacheDir, `c8run-${version}`);
+  let existing = null;
+  try {
+    existing = lstatSync(linkPath);
+  } catch {
+    // absent
+  }
+  if (existing) {
+    if (!existing.isSymbolicLink()) {
+      throw new Error(
+        `c8run ${version} is already installed as a download. Choose another name with --as, ` +
+          `or remove it first with "c8ctl cluster delete ${version}".`,
+      );
+    }
+    if (isVersionInstanceRunning(cacheDir, version)) {
+      throw new Error(`c8run ${version} is running. Stop it first with "c8ctl cluster stop".`);
+    }
+    unlinkSync(linkPath);
+  }
+  mkdirSync(cacheDir, { recursive: true });
+  symlinkSync(source, linkPath, osPlatform() === 'win32' ? 'junction' : 'dir');
+  return linkPath;
+}
+
+/** Derive a version name for `--from` without `--as`: the dir name if it is `c8run-<version>` or a version. */
+export function deriveLinkedVersion(fromDir) {
+  const name = basename(resolve(fromDir)).replace(/^c8run-/, '');
+  return /^\d+\.\d+(\.\d+)?([-.][0-9A-Za-z.-]+)?$/.test(name) ? name : null;
+}
+
 function getInstalledVersionsList(cacheDir) {
   if (!existsSync(cacheDir)) return [];
   return readdirSync(cacheDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name.startsWith('c8run-'))
+    .filter((entry) => isDirEntry(cacheDir, entry) && entry.name.startsWith('c8run-'))
     .map((entry) => entry.name.slice('c8run-'.length))
     .sort();
 }
@@ -1542,6 +1635,13 @@ export function purgeInstalledVersion(config, { reason } = {}) {
   }
 
   const installDir = join(config.cacheDir, `c8run-${config.version}`);
+  if (isLinkedInstall(config.cacheDir, config.version)) {
+    if (!config.unlinkLinked) refuseIfLinked(config.cacheDir, config.version, 'replace');
+    // Remove only the link; the linked build directory is never touched (#623).
+    logger.info(`Removing link to local build for ${config.version} (the build directory is kept)...`);
+    unlinkSync(installDir);
+    return;
+  }
   const platformInfo = getPlatformIdentifier();
   const archiveFile = join(
     config.cacheDir,
@@ -1639,6 +1739,9 @@ export async function ensureC8RunInstalled(config) {
       `c8run ${config.version} holds a prerelease build (${prereleaseBuild.slice('c8run-'.length)}); ` +
         '"stable" needs a GA build, so it will be replaced.',
     );
+  } else if (isLinkedInstall(config.cacheDir, config.version) && isC8RunInstalled(config)) {
+    // A linked local build is used as-is: never updated or replaced (#623).
+    logger.info(`c8run ${config.version} is a linked local build; using it as-is.`);
   } else if (isC8RunInstalled(config)) {
     if (config.checkForUpdates) {
       // Explicitly asked to check for updates (e.g. install subcommand with a rolling version)
@@ -2418,7 +2521,7 @@ function collectPidfileEntries(cacheDir, { version } = {}) {
     ];
   } else {
     versionDirs = readdirSync(cacheDir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && entry.name.startsWith('c8run-'))
+      .filter((entry) => isDirEntry(cacheDir, entry) && entry.name.startsWith('c8run-'))
       .map((entry) => ({
         version: entry.name.slice('c8run-'.length),
         path: join(cacheDir, entry.name),
@@ -3303,7 +3406,7 @@ function findPidfileSurvivors(attempts, cacheDir) {
   const currentVersions = existsSync(cacheDir)
     ? readdirSync(cacheDir, { withFileTypes: true })
         .filter(
-          (entry) => entry.isDirectory() && entry.name.startsWith('c8run-'),
+          (entry) => isDirEntry(cacheDir, entry) && entry.name.startsWith('c8run-'),
         )
         .map((entry) => entry.name.slice('c8run-'.length))
     : [];
@@ -3449,7 +3552,7 @@ export function previewStopTarget(cacheDir) {
     : '';
   const installed = existsSync(cacheDir)
     ? readdirSync(cacheDir, { withFileTypes: true })
-        .filter((e) => e.isDirectory() && e.name.startsWith('c8run-'))
+        .filter((e) => isDirEntry(cacheDir, e) && e.name.startsWith('c8run-'))
         .map((e) => e.name.slice('c8run-'.length))
     : [];
   const versions = new Set(
@@ -3546,7 +3649,7 @@ export async function stopC8Run(
     ? readdirSync(config.cacheDir, { withFileTypes: true })
         .filter(
           (entry) =>
-            entry.isDirectory() && entry.name.startsWith('c8run-'),
+            isDirEntry(config.cacheDir, entry) && entry.name.startsWith('c8run-'),
         )
         .map((entry) => entry.name.slice('c8run-'.length))
         .sort()
@@ -4456,6 +4559,9 @@ export async function listInstalledVersions(cacheDir) {
   if (globalThis.c8ctl?.getLogger().mode === 'json') {
     logger.json({
       installed: installedVersions,
+      linked: Object.fromEntries(installedVersions
+        .filter((v) => isLinkedInstall(cacheDir, v))
+        .map((v) => [v, realpathOrSelf(join(cacheDir, `c8run-${v}`))])),
       aliases: Object.fromEntries(aliasEntries),
     });
     return;
@@ -4468,7 +4574,8 @@ export async function listInstalledVersions(cacheDir) {
   } else {
     console.log('Installed versions:');
     for (const v of installedVersions) {
-      console.log(`  ${v}`);
+      const linked = isLinkedInstall(cacheDir, v);
+      console.log(linked ? `  ${v}  (linked → ${realpathOrSelf(join(cacheDir, `c8run-${v}`))})` : `  ${v}`);
     }
   }
 
@@ -4699,7 +4806,7 @@ async function deleteVersionLocked(cacheDir, versionSpec, plan) {
   }
 
   assertPlanCurrent(plan);
-  purgeInstalledVersion(config, { reason: 'as requested' });
+  purgeInstalledVersion({ ...config, unlinkLinked: true }, { reason: 'as requested' });
   // Retire a stale durable record with no live PIDs so its dead (possibly
   // reused) PIDs are not later mistaken for this cluster (#560).
   clearStaleRunningClusterRecord(cacheDir);
@@ -4755,6 +4862,7 @@ async function purgeClusterDataLocked(cacheDir, versionSpec, plan) {
     process.exit(1);
   }
   assertPlanCurrent(plan);
+  refuseIfLinked(cacheDir, resolvedVersion, 'purge runtime data of');
 
   // Not only beside the launcher that would run: an older build of a rolling
   // install, or an install that lost its launcher, can hold data too, and
@@ -5075,6 +5183,18 @@ export function parsePluginArgs(args) {
       continue;
     }
 
+    if (arg === '--from' || arg.startsWith('--from=') || arg === '--as' || arg.startsWith('--as=')) {
+      const name = arg.startsWith('--from') ? 'from' : 'as';
+      const inline = arg.includes('=');
+      const value = inline ? arg.slice(arg.indexOf('=') + 1) : args[i + 1];
+      if (!value || (!inline && value.startsWith('-'))) {
+        throw new Error(`Missing value for --${name}. Example: c8ctl cluster install --from ~/src/camunda/c8run --as 8.10.0`);
+      }
+      result[name] = value;
+      i += inline ? 1 : 2;
+      continue;
+    }
+
     if (arg === '--debug') {
       result.debug = true;
       i += 1;
@@ -5103,6 +5223,15 @@ export function parsePluginArgs(args) {
     i += 1;
   }
 
+  if ((result.from !== undefined || result.as !== undefined) && result.subcommand !== 'install') {
+    throw new Error('--from and --as can only be used with the install subcommand');
+  }
+  if (result.as !== undefined && result.from === undefined) {
+    throw new Error('--as requires --from. Example: c8ctl cluster install --from ~/src/camunda/c8run --as 8.10.0');
+  }
+  if (result.from !== undefined && result.version !== null) {
+    throw new Error('Use --as to name a linked build, not a positional version. Example: c8ctl cluster install --from <dir> --as 8.10.0');
+  }
   if (result.port !== undefined && result.subcommand !== 'start') {
     throw new Error('--port can only be used with the start subcommand');
   }
@@ -5184,6 +5313,7 @@ export const commands = {
       console.log('  c8ctl cluster list');
       console.log('  c8ctl cluster list-remote');
       console.log('  c8ctl cluster install <version>');
+      console.log('  c8ctl cluster install --from <dir> [--as <version>]');
       console.log('  c8ctl cluster delete <version>');
       console.log('  c8ctl cluster purge <version>');
       console.log('  c8ctl cluster secrets [--c8-version <version>] [--physical-tenant <id>] <set|list|path|delete|import|...>');
@@ -5206,6 +5336,7 @@ export const commands = {
       console.log('  --c8-version <version> Camunda version, alias, or major.minor (default: stable); works for every subcommand');
       console.log('  <version>              Positional alias for --c8-version (start, install, delete, purge)');
       console.log('  --debug                Stream raw c8run output and startup diagnostics (spawn command, health checks)');
+      console.log('  --from <dir> [--as <version>] (install only) Link a locally built c8run instead of downloading');
       console.log('  --purge                (stop only) also delete runtime data after stopping');
       console.log('  --physical-tenants <ids> (start only) Extra physical tenants for this run; repeatable');
       console.log('  --physical-tenant <id>   (secrets only) Scope secrets to one physical tenant (also --physical-tenant=<id>)');
@@ -5293,6 +5424,38 @@ export const commands = {
         await streamLogs(getCacheDir());
       } catch (error) {
         logger.error(`Failed to stream logs: ${error}`);
+        process.exit(1);
+      }
+      return;
+    }
+
+    // install --from: link a locally built c8run into the cache (#623).
+    if (parsed.subcommand === 'install' && parsed.from !== undefined) {
+      try {
+        const version = parsed.as ?? deriveLinkedVersion(parsed.from);
+        if (!version) {
+          throw new Error('Cannot derive a version from the directory name. Name the build with --as, for example: --as 8.10.0');
+        }
+        validateVersionSpec(version);
+        if (isVersionAlias(version)) {
+          throw new Error(`--as must be a version, not the alias "${version}". Example: --as 8.10.0`);
+        }
+        const cacheDir = getCacheDir();
+        if (ctx?.dryRun) {
+          console.log(JSON.stringify({
+            dryRun: true,
+            command: 'cluster install',
+            version,
+            from: resolve(parsed.from),
+            installDir: join(cacheDir, `c8run-${version}`),
+            args: ['install', '--from', parsed.from, '--as', version],
+          }));
+          return;
+        }
+        linkLocalBuild(cacheDir, parsed.from, version);
+        logger.info(`Linked local build ${resolve(parsed.from)} as c8run ${version}. Start it with: c8ctl cluster start ${version}`);
+      } catch (error) {
+        logger.error(`Failed to link local build: ${error.message ?? error}`);
         process.exit(1);
       }
       return;
