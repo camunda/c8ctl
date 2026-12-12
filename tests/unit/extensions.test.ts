@@ -210,6 +210,21 @@ describe("extension request bodies: only bodies --body can build get commands", 
 					}),
 				},
 			},
+			"/array-twice": {
+				post: {
+					operationId: "jsonArrayTwice",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{ $ref: "#/components/schemas/Items" },
+									{ allOf: [{ $ref: "#/components/schemas/Items" }] },
+								],
+							},
+						},
+					}),
+				},
+			},
 			"/string": {
 				post: {
 					operationId: "jsonString",
@@ -267,6 +282,7 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			vendorJson: true,
 			composedObject: true,
 			jsonArray: false,
+			jsonArrayTwice: false,
 			jsonString: false,
 			multipart: false,
 			form: false,

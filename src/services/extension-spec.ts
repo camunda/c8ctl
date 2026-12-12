@@ -153,8 +153,22 @@ function schemaAcceptsObject(
 ): boolean {
 	if (schema === undefined || schema === true) return true;
 	if (!isRecord(schema)) return false;
+	// Only a true cycle (the schema is on the current path) short-circuits;
+	// the same schema reached again through a sibling branch is re-evaluated.
 	if (visiting.has(schema)) return true;
 	visiting.add(schema);
+	try {
+		return objectAccepted(doc, schema, visiting);
+	} finally {
+		visiting.delete(schema);
+	}
+}
+
+function objectAccepted(
+	doc: Json,
+	schema: Record<string, unknown>,
+	visiting: Set<unknown>,
+): boolean {
 	if (typeof schema.$ref === "string") {
 		return schemaAcceptsObject(doc, pointer(doc, schema.$ref), visiting);
 	}
