@@ -27,7 +27,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getUserDataDir } from "./config.ts";
-import { GLOBAL_NPM_INSTALL_PERMISSION_HINT } from "./environment.ts";
+import { isHomebrewInstall, upgradeCommand } from "./install-method.ts";
 import { isRecord } from "./logger.ts";
 import { c8ctl, isUnversionedDevBuild } from "./runtime.ts";
 
@@ -256,14 +256,15 @@ export function startUpdateCheck(currentVersion: string): void {
 	if (!remoteVersion || !isNewer(currentVersion, remoteVersion)) return;
 	if (readJson(NOTIFICATION_FILE)?.notifiedVersion === remoteVersion) return;
 
-	const installCmd =
-		channel === "alpha"
-			? "npm install -g @camunda8/cli@alpha"
-			: "npm install -g @camunda8/cli";
+	const homebrew = isHomebrewInstall();
+	const brewDelay =
+		homebrew && channel !== "alpha"
+			? " (Homebrew may take up to an hour to catch up.)"
+			: "";
 	pendingNotification = {
 		message:
 			`A newer version of c8ctl is available (${currentVersion} → ${remoteVersion}). ` +
-			`Update with: ${installCmd}. ${GLOBAL_NPM_INSTALL_PERMISSION_HINT}`,
+			`Update with ${upgradeCommand(channel, homebrew)}${brewDelay}`,
 		version: remoteVersion,
 	};
 }

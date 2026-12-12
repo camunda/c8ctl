@@ -12,6 +12,7 @@ import {
 	handleCommandError,
 	type Logger,
 	SilentError,
+	upgradeCommand,
 } from "../core/index.ts";
 import {
 	addPluginToRegistry,
@@ -1359,7 +1360,7 @@ export const doctorPluginCommand = defineCommand(
 					"names appears above under a different plugin, that plugin has taken it over and it works.",
 			);
 			say(
-				"To resolve: upgrade c8ctl with 'npm install -g @camunda8/cli@latest', or install a plugin " +
+				`To resolve: upgrade c8ctl with ${upgradeCommand("latest")} Or install a plugin ` +
 					"release that supports this version. See docs/plugins.md for the requirement contract.",
 			);
 		}
