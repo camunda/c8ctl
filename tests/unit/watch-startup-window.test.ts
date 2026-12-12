@@ -22,11 +22,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { startMockCluster } from "../utils/deploy-resources.ts";
+import {
+	MUTATE_AFTER_READS,
+	startMockCluster,
+} from "../utils/deploy-resources.ts";
 import { pollUntil } from "../utils/polling.ts";
 import { startWatchProcess } from "../utils/watch-process.ts";
 
 const RUNS = 5;
+
+/** Reads of the watched file before the deploy reads it (two at startup, then the claim). */
+const UNDO_READS = 3;
 
 /**
  * Simulates a watch backend that delivers no native events (FSEvents not
@@ -540,6 +546,69 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 			assert.ok(
 				followed,
 				`The pending edit was lost after the deployment finished:\n${watch.getOutput()}`,
+			);
+		} finally {
+			release();
+			await watch.cleanup();
+			await cluster.close();
+		}
+	});
+
+	test("an undo while the deployment request is pending deploys the restored content", async () => {
+		// The deploy claims A but reads B (a save between the claim and the
+		// read); A is restored while B's request is still held. A must be
+		// submitted once the request completes (the pending-key wait and
+		// the post-deploy recheck both lead there).
+		const dir = join(testDir, "undo-pending");
+		mkdirSync(dir, { recursive: true });
+		const file = join(dir, "main.bpmn");
+		writeFileSync(file, "<bpmn-start/>");
+		const cluster = await startMockCluster({ gatewayVersion: "8.8.0" });
+		const release = cluster.holdNextDeployment();
+		const watch = startWatchProcess({
+			watchDir: dir,
+			dataDir: join(testDir, ".c8ctl-data"),
+			env: {
+				CAMUNDA_BASE_URL: cluster.baseUrl,
+				C8CTL_TEST_MUTATE_AFTER_READS: `${file}|${UNDO_READS}|<bpmn-b/>`,
+			},
+			nodeArgs: ["--import", MUTATE_AFTER_READS],
+		});
+		const count = () => cluster.deployments.length;
+		try {
+			const ready = await pollUntil(
+				async () => watch.getOutput().includes("Watching for changes"),
+				15000,
+				10,
+			);
+			assert.ok(
+				ready,
+				`Watcher never reached readiness:\n${watch.getOutput()}`,
+			);
+			writeFileSync(file, "<bpmn-a/>");
+			const sent = await pollUntil(async () => count() >= 1, 15000, 50);
+			assert.ok(sent, `Change was not reported:\n${watch.getOutput()}`);
+			assert.match(
+				cluster.deploymentBodies[0] ?? "",
+				/<bpmn-b\/>/,
+				`The deployment did not read B:\n${watch.getOutput()}`,
+			);
+			// Restore A while B's request is held, past the cooldown.
+			await pollUntil(async () => false, 2500, 100);
+			writeFileSync(file, "<bpmn-a/>");
+			await pollUntil(async () => false, 1500, 100);
+			release();
+			const redeployed = await pollUntil(
+				async () =>
+					cluster.deploymentBodies.some(
+						(body, i) => i > 0 && body.includes("<bpmn-a/>"),
+					),
+				15000,
+				50,
+			);
+			assert.ok(
+				redeployed,
+				`The restored content was never deployed:\n${watch.getOutput()}`,
 			);
 		} finally {
 			release();
