@@ -332,6 +332,16 @@ async function sendOnce(
 				);
 			}
 			const next = new URL(location, current).toString();
+			const nextProtocol = new URL(next).protocol;
+			// Fetch rejects a redirect to any scheme other than http(s)
+			// (data:, file:, blob:, …); following it manually must too.
+			if (nextProtocol !== "http:" && nextProtocol !== "https:") {
+				throw new C8ctlError(
+					"request-rejected",
+					`${current} redirected to ${next}; c8ctl follows redirects only to http or https URLs.`,
+					redirectField,
+				);
+			}
 			if (
 				new URL(current).protocol === "https:" &&
 				new URL(next).protocol !== "https:"

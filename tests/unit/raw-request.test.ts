@@ -496,6 +496,39 @@ describe("rawRequest: refuseDowngradeRedirects", () => {
 		});
 	}
 
+	for (const target of [
+		"data:application/json,{}",
+		"file:///etc/passwd",
+		"blob:http://example.com/x",
+		"ftp://example.com/x",
+	]) {
+		test(`refuses an http redirect to ${target.split(":")[0]}:`, async () => {
+			const seen: string[] = [];
+			const fetch: typeof globalThis.fetch = async (input) => {
+				seen.push(String(input));
+				return seen.length === 1
+					? new Response("", { status: 302, headers: { location: target } })
+					: new Response("{}", { status: 200 });
+			};
+			await assert.rejects(
+				rawRequest(
+					{
+						method: "GET",
+						url: "http://example.com/a",
+						refuseDowngradeRedirects: true,
+						redirectErrorField: "spec",
+					},
+					{ fetch },
+				),
+				(error: unknown) =>
+					error instanceof C8ctlError &&
+					error.code === "request-rejected" &&
+					error.field === "spec",
+			);
+			assert.deepStrictEqual(seen, ["http://example.com/a"]);
+		});
+	}
+
 	test("cancels a rejected redirect's body", async () => {
 		for (const [url, statuses] of [
 			["https://example.com/a", [302]],
