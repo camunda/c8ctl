@@ -326,3 +326,41 @@ describe("buildGatewayFetch", () => {
 		});
 	});
 });
+
+describe("buildGatewayFetch abort signal (#979)", () => {
+	test("forwards the caller's init signal to the delegate", async () => {
+		const seen: (AbortSignal | null | undefined)[] = [];
+		const gatewayFetch = buildGatewayFetch({
+			baseUrl: "http://localhost:8080",
+			headers: { "X-Api-Key": "secret" },
+			exactBaseUrl: true,
+			delegate: async (_input, init) => {
+				seen.push(init?.signal);
+				return new Response(null, { status: 200 });
+			},
+		});
+		const ac = new AbortController();
+		await gatewayFetch(
+			new Request("http://localhost:8080/v2/deployments", {
+				method: "POST",
+				body: "{}",
+			}),
+			{ signal: ac.signal },
+		);
+		assert.strictEqual(seen[0], ac.signal);
+	});
+
+	test("passes no init when the caller gave no signal", async () => {
+		const inits: unknown[] = [];
+		const gatewayFetch = buildGatewayFetch({
+			baseUrl: "http://localhost:8080/v2",
+			headers: { "X-Api-Key": "secret" },
+			delegate: async (_input, init) => {
+				inits.push(init);
+				return new Response(null, { status: 200 });
+			},
+		});
+		await gatewayFetch(new Request("http://localhost:8080/v2/topology"));
+		assert.strictEqual(inits[0], undefined);
+	});
+});
