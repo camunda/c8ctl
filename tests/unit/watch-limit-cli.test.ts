@@ -108,7 +108,25 @@ describe("watch fails on a system watcher limit", () => {
 			// Save by replacing the file: the watch reports a rename and re-arms.
 			const tmp = join(dir, "a.bpmn.tmp");
 			writeFileSync(tmp, "<definitions id='x'/>");
-			renameSync(tmp, file);
+			// Windows can refuse to replace a file another process holds
+			// open (the watcher, an antivirus scan) with a transient EPERM or
+			// EBUSY; retry until the replace lands.
+			for (;;) {
+				try {
+					renameSync(tmp, file);
+					break;
+				} catch (error) {
+					const errCode =
+						error instanceof Error && "code" in error ? error.code : undefined;
+					if (
+						(errCode !== "EPERM" && errCode !== "EBUSY") ||
+						Date.now() >= deadline
+					) {
+						throw error;
+					}
+					await new Promise((r) => setTimeout(r, 50));
+				}
+			}
 			const exit = await w.waitForExit(DEFAULT_CLI_TIMEOUT);
 			const output = w.getOutput();
 			assert.strictEqual(exit, 1, output);
