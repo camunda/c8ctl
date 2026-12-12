@@ -86,7 +86,7 @@
     "@camunda8/hub-api": "0.2.0",
     "@camunda8/orchestration-cluster-api": "11.0.0-alpha.34",
     "@modelcontextprotocol/sdk": "^1.29.0",
-    "camunda-schema-bundler": "^2.6.1",
+    "camunda-schema-bundler": "^2.7.0",
     "jsonc-parser": "^3.3.1",
     "semver": "^7.6.3",
     "yaml": "^2.9.1"

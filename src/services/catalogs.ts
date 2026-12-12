@@ -507,7 +507,16 @@ async function bundleOperations(
 			// A cluster's spec is springdoc's rendering, whose inline schemas
 			// can match several components. The catalogue uses operation
 			// metadata only, not generated types, so they are accepted.
-			() => bundle({ specDir, allowAmbiguousInlines: fromCluster }),
+			// springdoc also inlines the named oneOf variants of some request
+			// bodies (camunda/camunda#73332); a variant with an optional
+			// tenantId is listed as `inline:<operationId>#<index>`, so the
+			// default tenant is still filled in for those operations.
+			() =>
+				bundle({
+					specDir,
+					allowAmbiguousInlines: fromCluster,
+					allowInlineTenantVariants: fromCluster,
+				}),
 		));
 	} catch (error) {
 		throw new C8ctlError(
