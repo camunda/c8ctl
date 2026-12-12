@@ -13,7 +13,6 @@ import {
   closeSync,
   existsSync,
   fstatSync,
-  linkSync,
   mkdirSync,
   openSync,
   writeFileSync,
@@ -1200,6 +1199,15 @@ export async function acquireVersionLock(
     if (missing) continue;
     if (isLockOwnerStale(owner, lockPath)) {
       ({ staleGuard } = removeStaleLock(lockPath, raw));
+      if (staleGuard) {
+        // A crashed recoverer's guard blocks recovery for good: fail now
+        // instead of spinning until the deadline, and do not blame the
+        // dead owner as a live one.
+        throw new Error(
+          `c8run ${version} is locked by a crashed c8ctl process (PID ${owner?.pid ?? 'unknown'}). ` +
+            `A crashed c8ctl process left ${staleGuard} behind; if no other c8ctl process is running, remove it and ${lockPath}.`,
+        );
+      }
       // Retry at once; past the deadline, allow one last attempt only.
       if (Date.now() < deadline || !lastTry) {
         lastTry = Date.now() >= deadline;
@@ -1213,9 +1221,7 @@ export async function acquireVersionLock(
         : 'another c8ctl process';
       throw new Error(
         `c8run ${version} is in use by ${who}. Wait for it to finish and try again. ` +
-          (staleGuard
-            ? `A crashed c8ctl process left ${staleGuard} behind; if no other c8ctl process is running, remove it and ${lockPath}.`
-            : `If no such process is running, remove ${lockPath}.`),
+          `If no such process is running, remove ${lockPath}.`,
       );
     }
     await new Promise((r) => setTimeout(r, pollMs));

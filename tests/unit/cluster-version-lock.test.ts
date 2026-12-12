@@ -210,10 +210,20 @@ describe("Cluster Plugin – version lock", () => {
 		});
 		assert.strictEqual(readFileSync(guardPath, "utf-8"), deadRaw);
 		assert.strictEqual(readFileSync(lockPath, "utf-8"), deadRaw);
+		// Fails at once (no spin until the deadline) and names the crash,
+		// not a live owner.
+		const started = Date.now();
 		await assert.rejects(
-			plugin.acquireVersionLock(tempDir, "8.9", { timeoutMs: 50, pollMs: 10 }),
-			(error: Error) => error.message.includes(guardPath),
+			plugin.acquireVersionLock(tempDir, "8.9", {
+				timeoutMs: 30_000,
+				pollMs: 10,
+			}),
+			(error: Error) =>
+				error.message.includes(guardPath) &&
+				error.message.includes("crashed") &&
+				!error.message.includes("in use by"),
 		);
+		assert.ok(Date.now() - started < 5_000);
 		assert.strictEqual(readFileSync(guardPath, "utf-8"), deadRaw);
 	});
 
