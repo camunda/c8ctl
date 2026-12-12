@@ -210,6 +210,9 @@ describe("limbo plugins are adopted (#1049)", () => {
 		"git+https://github.com/example/plugin.git",
 		"github:example/plugin",
 		"https://example.com/plugin.tgz",
+		".",
+		"..",
+		".local-plugin",
 	]) {
 		for (const [verb, extra] of [
 			["upgrade", []],
@@ -244,6 +247,8 @@ describe("limbo plugins are adopted (#1049)", () => {
 		"^1.0.0+build.1",
 		">=1.0.0\t<2.0.0",
 		">=1.0.0\n<2.0.0",
+		"next!",
+		"canary(1)",
 	]) {
 		test(`a limbo plugin installed from registry spec ${spec} is adopted`, () => {
 			writeFileSync(
@@ -268,6 +273,31 @@ describe("limbo plugins are adopted (#1049)", () => {
 		assert.doesNotMatch(r.output, /Adopted unregistered plugin/);
 		assert.match(r.output, /non-registry source/);
 		assert.deepStrictEqual(registeredNames(dataDir), []);
+	});
+
+	test("peerDependencies non-registry spec is not adopted", () => {
+		writeFileSync(
+			join(dataDir, "plugins", "package.json"),
+			JSON.stringify({
+				peerDependencies: { [NAME]: "file:/tmp/local-checkout" },
+			}),
+		);
+		const r = run(dataDir, "sync", "plugins");
+		assert.doesNotMatch(r.output, /Adopted unregistered plugin/);
+		assert.match(r.output, /non-registry source/);
+		assert.deepStrictEqual(registeredNames(dataDir), []);
+	});
+
+	test("the non-registry warning does not print the spec (may hold credentials)", () => {
+		writeFileSync(
+			join(dataDir, "plugins", "package.json"),
+			JSON.stringify({
+				dependencies: { [NAME]: "git+https://user:s3cret@host/p.git" },
+			}),
+		);
+		const r = run(dataDir, "sync", "plugins");
+		assert.match(r.output, /non-registry source/);
+		assert.doesNotMatch(r.output, /s3cret/);
 	});
 
 	for (const verb of ["upgrade", "sync"] as const) {

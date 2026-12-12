@@ -757,6 +757,7 @@ function storeDependencySpec(
 			"optionalDependencies",
 			"dependencies",
 			"devDependencies",
+			"peerDependencies",
 		]) {
 			const deps: unknown = Reflect.get(pkg, field);
 			if (typeof deps !== "object" || deps === null) continue;
@@ -778,8 +779,11 @@ function isRegistrySpec(spec: string): boolean {
 	const s = spec.trim();
 	if (/^npm:/i.test(s)) return true;
 	if (s.includes(":") || s.includes("/") || s.includes("\\")) return false;
+	// npm treats a spec starting with "." (".", "..", ".local-plugin") as a path.
+	if (s.startsWith(".")) return false;
 	if (/\.(tgz|tar|tar\.gz)$/i.test(s)) return false;
-	return /^[\w.^~<>=|*+\s-]*$/.test(s);
+	// Versions, ranges, and dist-tags (URI-safe punctuation like "next!" or "canary(1)").
+	return /^[\w.^~<>=|*+!'()\s-]*$/.test(s);
 }
 
 /**
@@ -806,7 +810,7 @@ function adoptLimboPlugin(
 	const spec = storeDependencySpec(pluginsDir, packageName);
 	if (spec !== undefined && !isRegistrySpec(spec)) {
 		logger.warn(
-			`Plugin ${packageName} is not in the registry and was installed from a non-registry source (${spec}); not adopting it. Run "c8ctl load plugin --from <source>" to register it again.`,
+			`Plugin ${packageName} is not in the registry and was installed from a non-registry source; not adopting it. Run "c8ctl load plugin --from <source>" to register it again.`,
 		);
 		return false;
 	}
