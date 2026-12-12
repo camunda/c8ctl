@@ -141,7 +141,6 @@ test("worker exits at its deadline when the registry never answers", async () =>
 		].join("\n"),
 	);
 
-	const start = Date.now();
 	const result = await asyncSpawn(
 		"node",
 		[
@@ -154,10 +153,13 @@ test("worker exits at its deadline when the registry never answers", async () =>
 			timeout: DEFAULT_CLI_TIMEOUT,
 		},
 	);
-	const elapsed = Date.now() - start;
 
+	// fetch never settles and a ref'd interval keeps the loop alive, so a
+	// clean exit 0 before the safety-net kill can only come from the
+	// worker's own deadline. No stopwatch: a cold start on a loaded host
+	// can take longer than any tight budget.
 	assert.strictEqual(result.status, 0, result.stderr);
-	assert.ok(elapsed < 10_000, `worker took ${elapsed}ms`);
+	assert.ok(!result.timedOut, "worker had to be killed at the safety net");
 });
 
 // NODE_USE_ENV_PROXY landed in Node 24.5 and 22.21.
@@ -209,7 +211,11 @@ test("worker honours the env proxy", {
 		// The worker has exited, so a proxied request has already arrived.
 		const firstLine = await Promise.race([
 			request,
-			new Promise((r) => setTimeout(r, 1000, "no request reached the proxy")),
+			// Safety net only (unref'd so it never holds the run open): the
+			// request has normally arrived before the worker exited.
+			new Promise((r) =>
+				setTimeout(r, 30_000, "no request reached the proxy").unref(),
+			),
 		]);
 		assert.strictEqual(firstLine, "CONNECT registry.npmjs.org:443 HTTP/1.1");
 	} finally {

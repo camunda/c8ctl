@@ -483,9 +483,17 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		const { w } = await startWatch(root, ["--force"], { settled: false });
 		writeFileSync(join(root, "camunda.json"), "{ not json");
 		writeFileSync(join(root, "a.bpmn"), BPMN("a2"));
-		const code = await w.waitForExit(3000);
+		// Synchronise on the watcher reporting the malformed descriptor, then
+		// prove it is still watching by having it deploy a repaired edit. A
+		// fixed wall-clock wait would pass vacuously on a loaded host (the
+		// edit not processed yet) instead of observing the behaviour.
+		await waitUntil(() => w.getOutput().includes("Invalid JSON in"), w);
+		const baseline = mock.deployments.length;
+		writeFileSync(join(root, "camunda.json"), "{}");
+		writeFileSync(join(root, "a.bpmn"), BPMN("a3"));
+		await waitUntil(() => mock.deployments.length > baseline, w);
 		const output = w.getOutput();
-		assert.strictEqual(code, null, output);
+		assert.strictEqual(w.child.exitCode, null, output);
 		assert.doesNotMatch(output, /project marker was removed/);
 	});
 
