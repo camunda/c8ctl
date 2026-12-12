@@ -442,19 +442,20 @@ async function fetchInto(
 		}
 		const headers = await callCluster(() => client.getAuthHeaders(), ctx);
 		const clientCtx = withClientFetch(client, ctx);
-		let advertised: string | undefined;
+		// Each base contributes its advertised document, else its default
+		// one; a 404, or a document that is not the API group (e.g. a
+		// gateway answering any path), moves on to the next base's document.
+		const candidates: string[] = [];
 		for (const base of bases) {
-			advertised = await clusterSpecUrl(base, headers, clientCtx);
-			if (advertised !== undefined) break;
+			const advertised = await clusterSpecUrl(base, headers, clientCtx);
+			const candidate = advertised ?? `${base}${CLUSTER_SPEC_PATH}`;
+			if (!candidates.includes(candidate)) candidates.push(candidate);
 		}
-		const candidates =
-			advertised !== undefined
-				? [advertised]
-				: bases.map((base) => `${base}${CLUSTER_SPEC_PATH}`);
 		// Sent with the client's fetch: a gateway profile's custom headers.
 		let res: Awaited<ReturnType<typeof rawResponse>> | undefined;
 		let url = candidates[0] ?? "";
 		let notFound: C8ctlError | undefined;
+		let rejected: unknown;
 		for (const candidate of candidates) {
 			try {
 				res = await rawResponse(
@@ -469,7 +470,6 @@ async function fetchInto(
 					clientCtx,
 				);
 				url = candidate;
-				break;
 			} catch (error) {
 				if (error instanceof C8ctlError && error.code === "not-found") {
 					notFound ??= error;
@@ -477,7 +477,15 @@ async function fetchInto(
 				}
 				throw error;
 			}
+			try {
+				assertClusterSpec(res.bytes, candidate);
+				break;
+			} catch (error) {
+				rejected ??= error;
+				res = undefined;
+			}
 		}
+		if (res === undefined && rejected !== undefined) throw rejected;
 		if (res === undefined) {
 			throw new C8ctlError(
 				"invalid-spec",
@@ -485,7 +493,6 @@ async function fetchInto(
 				{ cause: notFound, details: { url } },
 			);
 		}
-		assertClusterSpec(res.bytes, url);
 		write(res.bytes);
 		// The cluster's document has paths under its API prefix (/v2/…),
 		// whatever gateway mount the profile uses; the catalogue holds paths
