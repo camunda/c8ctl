@@ -87,6 +87,13 @@ describe("limbo plugins are adopted (#1049)", () => {
 		);
 	}
 
+	test("upgrade plugin without a version ignores a pin left by a downgrade (#1079)", () => {
+		writeRegistry([{ name: NAME, source: `${NAME}@0.9.0` }]);
+		const r = run(dataDir, "upgrade", "plugin", NAME);
+		assert.match(r.output, new RegExp(`${NAME}@latest`));
+		assert.doesNotMatch(r.output, new RegExp(`${NAME}@0\\.9\\.0`));
+	});
+
 	test("sync plugins does not re-adopt a version-pinned registration", () => {
 		writeRegistry([{ name: `${NAME}@1.0.0`, source: `${NAME}@1.0.0` }]);
 		const r = run(dataDir, "sync", "plugins");

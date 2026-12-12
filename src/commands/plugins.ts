@@ -656,7 +656,7 @@ function resolveInstallTarget(
 	version?: string,
 ): string {
 	if (!version) {
-		return source;
+		return latestInstallTarget(source, packageName);
 	}
 
 	// npm alias source (`alias@npm:real[@range]`): keep the alias and pin the
@@ -667,6 +667,32 @@ function resolveInstallTarget(
 	if (alias) return `${alias.alias}@npm:${alias.real}@${version}`;
 	if (isUrlSource(source)) return `${source.split("#")[0]}#${version}`;
 	return `${packageName}@${version}`;
+}
+
+/**
+ * Unpinned form of a plugin source: the npm name, alias or URL without the
+ * version or ref a `downgrade`/versioned `upgrade` pinned (#1079). Local
+ * (`file:`) and other sources are returned unchanged.
+ */
+function unpinnedSource(source: string, packageName: string): string {
+	const alias = parseNpmAliasSource(source);
+	if (alias) return `${alias.alias}@npm:${alias.real}`;
+	if (isUrlSource(source)) return source.split("#")[0];
+	if (source === packageName || source.startsWith(`${packageName}@`)) {
+		return packageName;
+	}
+	return source;
+}
+
+/**
+ * Install target for a plain `upgrade plugin <name>`: the latest release
+ * (or the default ref of a URL source), never a version pinned earlier.
+ */
+function latestInstallTarget(source: string, packageName: string): string {
+	const base = unpinnedSource(source, packageName);
+	if (parseNpmAliasSource(base)) return `${base}@latest`;
+	if (base === packageName) return `${packageName}@latest`;
+	return base;
 }
 
 const NPM_PACKAGE_NAME =
@@ -1078,10 +1104,12 @@ export const upgradePluginCommand = defineCommand(
 				stdio: "inherit",
 			});
 
-			// Update registry with new source if version was specified
-			if (version) {
-				addPluginToRegistry(packageName, installTarget);
-			}
+			// Record the source: the pinned target for a versioned upgrade,
+			// the unpinned base otherwise, so an earlier pin is dropped (#1079).
+			addPluginToRegistry(
+				packageName,
+				version ? installTarget : unpinnedSource(source, packageName),
+			);
 
 			// Clear plugin cache
 			clearLoadedPlugins();
