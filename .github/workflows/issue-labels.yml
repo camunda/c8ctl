@@ -1,0 +1,19 @@
+# Labels issues from the issue form and from "Found-by: / Affects: / Severity: / Type:" lines,
+# so issues opened in the browser and by agents over the API are labelled the same way.
+# Implementation and rules: camunda/sdk-infra (sdk-issue-labels.yml, policies/AGENTS.md#opening-issues).
+# The labels and how to choose them: AGENTS.md, "Opening and triaging issues".
+name: Issue labels
+
+on:
+  issues:
+    types: [opened, edited, reopened, labeled, unlabeled]
+
+permissions:
+  issues: write
+
+jobs:
+  label:
+    uses: camunda/sdk-infra/.github/workflows/sdk-issue-labels.yml@22f75a2cbcb6383768b3a5de310140dcd9ce7c9e # v1
+    with:
+      # Bugs from anyone else (except bots) default to found-by/user.
+      team: 'jwulf,bojtospeter,Szik'

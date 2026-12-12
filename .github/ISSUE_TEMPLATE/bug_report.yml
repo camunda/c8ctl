@@ -1,0 +1,68 @@
+name: Bug report
+description: Something doesn't work as documented or intended
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened?
+      description: What you ran, what you expected, and what happened instead. Include the command, its output and errors (use --verbose).
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Steps to reproduce
+      description: The smallest set of commands and files that shows the problem.
+  - type: input
+    attributes:
+      label: c8ctl version
+      description: The output of `c8ctl --version`.
+      placeholder: e.g. 4.7.0
+  - type: input
+    attributes:
+      label: Camunda version
+      placeholder: e.g. 8.8.0, SaaS or Self-Managed, or c8run
+  - type: input
+    attributes:
+      label: Operating system and Node.js version
+      placeholder: e.g. macOS 15, Node 22.20.0
+  - type: dropdown
+    attributes:
+      label: How was this found?
+      description: Which quality layer caught it. If you use c8ctl, pick the first option.
+      options:
+        - Using c8ctl (as a user, or reported by one)
+        - Code review
+        - CI (build, tests, publish)
+        - Conformance test
+        - Performance test
+        - Integration (docs examples, other tooling such as Desktop Modeler or the generated API test suite)
+        - Manual test against a cluster
+        - Audit (security, API surface, runtime)
+      default: 0
+    validations:
+      required: true
+  - type: dropdown
+    attributes:
+      label: Which release line?
+      description: Where the bug is present. Leave as "Don't know" if unsure; a maintainer will set it.
+      options:
+        - Don't know
+        - main (alpha / next release)
+        - stable (latest release)
+        - Both
+      default: 0
+  - type: dropdown
+    attributes:
+      label: Severity
+      description: Leave as "Don't know" if unsure; a maintainer will set it.
+      options:
+        - Don't know
+        - "Critical: data loss, security, or production down; no workaround"
+        - "High: core feature broken; workaround is painful"
+        - "Medium: broken, with a reasonable workaround"
+        - "Low: cosmetic, typing, or docs-level inaccuracy"
+      default: 0
+  - type: input
+    attributes:
+      label: Introduced-by
+      description: Optional. The commit, PR (#123) or release tag that caused it, if you know.
