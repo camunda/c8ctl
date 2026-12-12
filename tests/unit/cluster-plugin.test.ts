@@ -6220,7 +6220,7 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 		}
 	});
 
-	test("stop --purge preview and stop agree on an unverifiable live recorded PID (#1086)", {
+	test("stop --purge preview and stop agree on an unverifiable live recorded PID", {
 		skip: process.platform === "win32",
 	}, async () => {
 		const child = spawnIdleNode();

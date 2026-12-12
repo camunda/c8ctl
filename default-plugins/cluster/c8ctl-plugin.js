@@ -2889,7 +2889,7 @@ export function previewStopTarget(cacheDir) {
     for (const { version, pid, signature } of recordedClusterPidSignatures(record).values()) {
       // Same rule as stopC8Run (liveRecordedPids): a live recorded PID whose
       // start signature is unavailable is unverified, not stopped — stop keeps
-      // treating it as running, so it still attributes its version (#1086).
+      // treating it as running, so it still attributes its version.
       if (version && recordedPidStatus(pid, signature) !== 'stale') {
         versions.add(version);
       }
