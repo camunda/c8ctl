@@ -112,8 +112,7 @@ describe("dot-segment path parameters in classic commands and extensions", () =>
 		});
 	}
 
-	// Encoded dots too: the WHATWG URL parser treats `%2e` as `.`.
-	for (const value of [".", "..", "%2e%2e", "%2E", ".%2e"]) {
+	for (const value of [".", ".."]) {
 		test(`an extension operation refuses '${value}'`, () => {
 			assert.throws(
 				() =>
@@ -141,6 +140,19 @@ describe("dot-segment path parameters in classic commands and extensions", () =>
 			input: { thingKey: "..x" },
 		});
 		assert.match(JSON.stringify(request), /\/things\/\.\.x/);
+		// Extensions percent-encode the value, so encoded dots are literal IDs.
+		for (const [value, encoded] of [
+			["%2e%2e", "%252e%252e"],
+			["%2E", "%252E"],
+			[".%2e", ".%252e"],
+		]) {
+			const literal = extensionOperationRequest({
+				extension,
+				operation: "getThing",
+				input: { thingKey: value },
+			});
+			assert.ok(JSON.stringify(literal).includes(`/things/${encoded}`));
+		}
 		assert.strictEqual(sent, 0);
 	});
 });

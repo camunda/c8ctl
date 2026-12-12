@@ -979,7 +979,7 @@ export function extensionOperationRequest(
 		if (value === undefined || value === null || value === "") {
 			throw invalid(`Missing path parameter ${name}`, name);
 		}
-		assertNoDotSegmentPathValue(name, value);
+		assertNoDotSegmentPathValue(name, value, { encoded: true });
 		path = path.split(`{${name}}`).join(encodeURIComponent(String(value)));
 	}
 	const pathNames = new Set(known);

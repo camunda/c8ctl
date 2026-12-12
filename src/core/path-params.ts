@@ -12,8 +12,10 @@ export function pathParamNames(path: string): string[] {
 	return [...path.matchAll(/\{([^{}]+)\}/g)].map((m) => m[1]);
 }
 
-function isDotSegment(text: string): boolean {
+function isDotSegment(text: string, encoded: boolean): boolean {
 	if (text === "." || text === "..") return true;
+	// A percent-encoded value (`%` becomes `%25`) cannot decode to a dot.
+	if (encoded) return false;
 	// The WHATWG URL parser also treats `%2e` as a dot in a path segment.
 	const lowered = text.toLowerCase();
 	return (
@@ -27,13 +29,16 @@ function isDotSegment(text: string): boolean {
 /**
  * Refuse a dot segment as the value of path parameter `name`: URL
  * normalisation removes it, so the request would go to a different endpoint
- * (another operation) than the one named and previewed.
+ * (another operation) than the one named and previewed. Pass
+ * `encoded: true` when the caller percent-encodes the value into the path:
+ * then only a raw `.` or `..` is refused, since `%2e` becomes `%252e`.
  *
  * @throws {C8ctlError} `invalid-input` with `field` = `name`.
  */
 export function assertNoDotSegmentPathValue(
 	name: string,
 	value: unknown,
+	options: { readonly encoded?: boolean } = {},
 ): void {
 	if (value === undefined || value === null) return;
 	let text: string;
@@ -46,7 +51,7 @@ export function assertNoDotSegmentPathValue(
 			{ field: name },
 		);
 	}
-	if (isDotSegment(text)) {
+	if (isDotSegment(text, options.encoded === true)) {
 		throw new C8ctlError(
 			"invalid-input",
 			`Path parameter '${name}' must not be '${text}'`,
