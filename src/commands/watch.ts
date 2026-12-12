@@ -1203,15 +1203,26 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		// that matches `deployResources` but is not selected yet, so the
 		// current patterns are resolved again. Checks run one at a time so
 		// the stat baseline is never raced.
+		// Notifications that arrive while a check is queued coalesce into
+		// it, so a burst runs at most one walk after the current one.
 		let descriptorNameless: Promise<void> = Promise.resolve();
+		let descriptorNamelessQueued = false;
+		// Set while the last re-resolution failed, so a failure is routed
+		// to the selection-error path once rather than on every event.
+		let descriptorResolveFailed = false;
 		const descriptorNamelessCheck = (root: string): void => {
+			if (descriptorNamelessQueued || shuttingDown) return;
+			descriptorNamelessQueued = true;
 			descriptorNameless = descriptorNameless.then(async () => {
+				descriptorNamelessQueued = false;
+				if (shuttingDown) return;
 				let current: string[] = [];
+				let failed = false;
 				try {
 					current = (await resolveSelection(root)) ?? [];
 				} catch {
-					// An invalid selection is reported by the change path:
-					// fall back to the known selection here.
+					// Reported by the change path, which resolves again.
+					failed = true;
 				}
 				if (shuttingDown) return;
 				const candidates = [...new Set([...selected, ...current])].map((rel) =>
@@ -1219,7 +1230,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				);
 				candidates.push(join(root, CAMUNDA_PROJECT_FILE));
 				const changed = changedSinceNamelessCheck(path, candidates);
-				if (changed.length === 0) return;
+				const newFailure = failed && !descriptorResolveFailed;
+				descriptorResolveFailed = failed;
+				if (changed.length === 0 && !newFailure) return;
 				for (const file of changed) {
 					pendingChanges.add(relative(root, file).split(sep).join("/"));
 				}
@@ -1227,7 +1240,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			});
 		};
 
-		const listener = (eventType: string, reported: string | null): void => {
+		const listener = (_eventType: string, reported: string | null): void => {
 			let filename = reported;
 			if (filename) {
 				// The tree watcher reports a nameless event inside a nested
@@ -1266,15 +1279,18 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					return;
 				}
 				if (changed.length === 0) return;
+				// Forward the already-diffed files straight to the named
+				// path: re-entering the listener would turn a file replaced
+				// by a directory into another nameless event and lose it.
 				for (const file of changed) {
-					listener(
-						eventType,
-						isDirectory ? relative(path, file) : basename(path),
-					);
+					handleNamed(isDirectory ? relative(path, file) : basename(path));
 				}
 				return;
 			}
+			handleNamed(filename);
+		};
 
+		const handleNamed = (filename: string): void => {
 			const file = filename;
 
 			if (descriptorMode && projectRoot) {

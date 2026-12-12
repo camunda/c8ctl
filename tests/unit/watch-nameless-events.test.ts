@@ -7,7 +7,13 @@
  */
 
 import assert from "node:assert";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -118,6 +124,55 @@ describe("watch: events without a filename", () => {
 		await detect(dir, ["--project"], "src/new.bpmn", () => {
 			writeFileSync(join(dir, "src", "new.bpmn"), "<bpmn/>");
 		});
+	});
+
+	test("project mode keeps a resource replaced by a folder as a deletion", async () => {
+		const dir = join(testDir, "d");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "camunda.json"), "{}");
+		writeFileSync(join(dir, "a.bpmn"), "<bpmn/>");
+		writeFileSync(join(dir, "x.bpmn"), "<bpmn/>");
+		await detect(dir, ["--project"], "x.bpmn", () => {
+			rmSync(join(dir, "x.bpmn"));
+			mkdirSync(join(dir, "x.bpmn"));
+		});
+	});
+
+	test("descriptor mode reports an unreadable new matching path", async () => {
+		const dir = join(testDir, "u");
+		mkdirSync(join(dir, "src"), { recursive: true });
+		writeFileSync(
+			join(dir, "camunda.json"),
+			JSON.stringify({ deployResources: ["src/**/*.bpmn"] }),
+		);
+		writeFileSync(join(dir, "src", "a.bpmn"), "<bpmn/>");
+		const watch = startWatchProcess({
+			watchDir: dir,
+			dataDir: join(testDir, ".c8ctl-data"),
+			extraArgs: ["--force", "--project"],
+			nodeArgs: ["--import", NAMELESS_WATCH],
+			env: { C8CTL_WATCH_NO_RECONCILE: "1" },
+		});
+		try {
+			const ready = await pollUntil(
+				async () => watch.getOutput().includes("Watching for changes"),
+				15000,
+				10,
+			);
+			assert.ok(
+				ready,
+				`Watcher never reached readiness:\n${watch.getOutput()}`,
+			);
+			symlinkSync(join(dir, "missing"), join(dir, "src", "new.bpmn"));
+			const reported = await pollUntil(
+				async () => watch.getOutput().includes("Invalid resource selection"),
+				15000,
+				50,
+			);
+			assert.ok(reported, `Failure was not reported:\n${watch.getOutput()}`);
+		} finally {
+			await watch.cleanup();
+		}
 	});
 });
 
