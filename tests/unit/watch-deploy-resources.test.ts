@@ -1061,6 +1061,13 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 					assert.strictEqual(mock.deployments.length, 0);
 					return;
 				}
+				// A change between the per-path reads must fail startup: watch
+				// must never start with either snapshot.
+				assert.notStrictEqual(
+					index,
+					1,
+					`watch started despite a descriptor change between the per-path reads:\n${w.getOutput()}`,
+				);
 				assert.match(w.getOutput(), descriptorBanner);
 				assert.doesNotMatch(w.getOutput(), /Monitoring extensions/);
 				writeFileSync(join(root, "notes.md"), "# edited");
