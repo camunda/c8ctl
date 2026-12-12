@@ -255,6 +255,9 @@ describe("findDirectSdkUse", () => {
 			const { createProcessInstance, getTopology: topo } = client;
 			const bound = client["getTopology"].bind(client);
 			const { ["getIncident"]: inc } = client;
+			({ getTopology: op2 } = client);
+			({ searchIncidents } = client);
+			[{ getIncident: g }] = [client];
 		`;
 		assert.deepStrictEqual(
 			findDirectSdkUse("example.ts", source).map((v) => v.text),
@@ -266,6 +269,9 @@ describe("findDirectSdkUse", () => {
 				"getTopology: topo",
 				'client["getTopology"]',
 				'["getIncident"]: inc',
+				"getTopology: op2",
+				"searchIncidents",
+				"getIncident: g",
 			],
 		);
 	});
@@ -404,6 +410,11 @@ describe("findUnwrappedSdkCalls", () => {
 			const esc = await callCluster(async () => client.getTopology.bind(client), ctx);
 			callCluster(async () => { const { searchIncidents: s } = client; return s; }, ctx);
 			callCluster(() => (client.getTopology)(), ctx);
+			callCluster(() => { let op; ({ getTopology: op } = client); return op.call(client); }, ctx);
+			const later = await callCluster(async () => () => client.getTopology.call(client), ctx);
+			const later2 = await callCluster(async () => () => client.getIncident(key), ctx);
+			callCluster(() => (client.getTopology.call)(client), ctx);
+			callCluster((signal) => fetchAllPages((page) => client.searchIncidents.call(client, page), signal), ctx);
 		`;
 		assert.deepStrictEqual(
 			findUnwrappedSdkCalls("example.ts", source).map((v) => v.text),
@@ -413,6 +424,9 @@ describe("findUnwrappedSdkCalls", () => {
 				'["getTopology"]: topo',
 				"client.getTopology",
 				"searchIncidents: s",
+				"getTopology: op",
+				"client.getTopology",
+				"client.getIncident(key)",
 			],
 		);
 	});

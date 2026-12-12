@@ -147,7 +147,60 @@ function isSdkOperationReference(node: ts.Node): boolean {
 				: undefined;
 		return name !== undefined && SDK_OPERATIONS.has(name);
 	}
+	// Destructuring assignment: `({ getTopology: op } = client)`.
+	if (
+		(ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) &&
+		ts.isObjectLiteralExpression(node.parent) &&
+		isAssignmentTarget(node.parent)
+	) {
+		const key = node.name;
+		const literalKey = ts.isComputedPropertyName(key)
+			? skipParens(key.expression)
+			: key;
+		const name =
+			ts.isIdentifier(literalKey) || ts.isStringLiteralLike(literalKey)
+				? literalKey.text
+				: undefined;
+		return name !== undefined && SDK_OPERATIONS.has(name);
+	}
 	return false;
+}
+
+/**
+ * Whether an object literal is the target of a destructuring assignment:
+ * the left of `=`, a `for (… of …)` initializer, or nested in such a target.
+ */
+function isAssignmentTarget(node: ts.Expression): boolean {
+	let outer: ts.Node = node;
+	for (;;) {
+		const parent = outer.parent;
+		if (ts.isParenthesizedExpression(parent)) {
+			outer = parent;
+		} else if (
+			(ts.isPropertyAssignment(parent) && parent.initializer === outer) ||
+			ts.isShorthandPropertyAssignment(parent) ||
+			ts.isSpreadAssignment(parent) ||
+			ts.isSpreadElement(parent)
+		) {
+			outer = parent.parent;
+		} else if (ts.isArrayLiteralExpression(parent)) {
+			outer = parent;
+		} else if (
+			ts.isBinaryExpression(parent) &&
+			parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+			parent.left === outer
+		) {
+			return true;
+		} else if (ts.isBinaryExpression(parent) && parent.left === outer) {
+			// Default value in a nested target: `{ a: { b } = {} }`.
+			outer = parent;
+		} else {
+			return (
+				(ts.isForOfStatement(parent) || ts.isForInStatement(parent)) &&
+				parent.initializer === outer
+			);
+		}
+	}
 }
 
 /** Find SDK client creation and SDK operation calls. */
@@ -296,9 +349,24 @@ function insideCallCluster(node: ts.Node): boolean {
 		) {
 			return true;
 		}
+		// A nested function only runs inside the wrapper when it is handed
+		// to a call as a callback (`fetchAllPages(() => …)`). Any other
+		// function (returned, stored, a method) can escape and run later.
+		if (ts.isFunctionLike(child) && !isCallbackArgument(child)) return false;
 		child = n;
 	}
 	return false;
+}
+
+/** Whether a function is passed directly (through parens) as a call argument. */
+function isCallbackArgument(fn: ts.Node): boolean {
+	let outer: ts.Node = fn;
+	while (ts.isParenthesizedExpression(outer.parent)) outer = outer.parent;
+	const parent = outer.parent;
+	return (
+		(ts.isCallExpression(parent) || ts.isNewExpression(parent)) &&
+		(parent.arguments ?? []).some((a) => a === outer)
+	);
 }
 
 /**
@@ -315,11 +383,14 @@ function isInvokedInPlace(node: ts.Node): boolean {
 	if (
 		ts.isPropertyAccessExpression(parent) &&
 		parent.expression === outer &&
-		["call", "apply"].includes(parent.name.text) &&
-		ts.isCallExpression(parent.parent) &&
-		parent.parent.expression === parent
+		["call", "apply"].includes(parent.name.text)
 	) {
-		return true;
+		// `(client.op.call)(client)` invokes the same way.
+		let callee: ts.Node = parent;
+		while (ts.isParenthesizedExpression(callee.parent)) callee = callee.parent;
+		return (
+			ts.isCallExpression(callee.parent) && callee.parent.expression === callee
+		);
 	}
 	return (
 		ts.isCallExpression(parent) &&
