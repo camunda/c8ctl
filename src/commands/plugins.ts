@@ -656,7 +656,7 @@ function resolveInstallTarget(
 	version?: string,
 ): string {
 	if (!version) {
-		return latestInstallTarget(source, packageName);
+		return latestInstallTarget(source);
 	}
 
 	// npm alias source (`alias@npm:real[@range]`): keep the alias and pin the
@@ -666,32 +666,33 @@ function resolveInstallTarget(
 	const alias = parseNpmAliasSource(source);
 	if (alias) return `${alias.alias}@npm:${alias.real}@${version}`;
 	if (isUrlSource(source)) return `${source.split("#")[0]}#${version}`;
-	return `${packageName}@${version}`;
+	return `${stripVersionSuffix(packageName)}@${version}`;
 }
 
 /**
  * Unpinned form of a plugin source: the npm name, alias or URL without the
- * version or ref a `downgrade`/versioned `upgrade` pinned (#1079). Local
- * (`file:`) and other sources are returned unchanged.
+ * version or ref a `downgrade`/versioned `upgrade` pinned. Local (`file:`)
+ * and other sources are returned unchanged. The registry name may itself be
+ * version-qualified (`load plugin foo@0.9.0`), so the npm name comes from the
+ * source with its version stripped, never from the registry name.
  */
-function unpinnedSource(source: string, packageName: string): string {
+function unpinnedSource(source: string): string {
 	const alias = parseNpmAliasSource(source);
 	if (alias) return `${alias.alias}@npm:${alias.real}`;
 	if (isUrlSource(source)) return source.split("#")[0];
-	if (source === packageName || source.startsWith(`${packageName}@`)) {
-		return packageName;
-	}
-	return source;
+	const bare = stripVersionSuffix(source);
+	return NPM_PACKAGE_NAME.test(bare) ? bare : source;
 }
 
 /**
  * Install target for a plain `upgrade plugin <name>`: the latest release
  * (or the default ref of a URL source), never a version pinned earlier.
  */
-function latestInstallTarget(source: string, packageName: string): string {
-	const base = unpinnedSource(source, packageName);
-	if (parseNpmAliasSource(base)) return `${base}@latest`;
-	if (base === packageName) return `${packageName}@latest`;
+function latestInstallTarget(source: string): string {
+	const base = unpinnedSource(source);
+	if (parseNpmAliasSource(base) || NPM_PACKAGE_NAME.test(base)) {
+		return `${base}@latest`;
+	}
 	return base;
 }
 
@@ -1105,10 +1106,10 @@ export const upgradePluginCommand = defineCommand(
 			});
 
 			// Record the source: the pinned target for a versioned upgrade,
-			// the unpinned base otherwise, so an earlier pin is dropped (#1079).
+			// the unpinned base otherwise, so an earlier pin is dropped.
 			addPluginToRegistry(
 				packageName,
-				version ? installTarget : unpinnedSource(source, packageName),
+				version ? installTarget : unpinnedSource(source),
 			);
 
 			// Clear plugin cache

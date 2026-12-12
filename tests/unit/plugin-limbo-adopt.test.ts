@@ -6,6 +6,7 @@
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -14,7 +15,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 
@@ -87,11 +88,101 @@ describe("limbo plugins are adopted (#1049)", () => {
 		);
 	}
 
-	test("upgrade plugin without a version ignores a pin left by a downgrade (#1079)", () => {
+	test("upgrade plugin without a version ignores a pin left by a downgrade", () => {
 		writeRegistry([{ name: NAME, source: `${NAME}@0.9.0` }]);
 		const r = run(dataDir, "upgrade", "plugin", NAME);
 		assert.match(r.output, new RegExp(`${NAME}@latest`));
 		assert.doesNotMatch(r.output, new RegExp(`${NAME}@0\\.9\\.0`));
+	});
+
+	/**
+	 * Run a CLI upgrade against a stub `npm` on PATH that records its install
+	 * spec and succeeds, so the registry write after a successful install runs.
+	 */
+	function upgradeWithStubNpm(...args: string[]) {
+		const binDir = join(dataDir, "stub-bin");
+		mkdirSync(binDir, { recursive: true });
+		const log = join(dataDir, "npm-args.log");
+		const stub = join(binDir, "npm");
+		writeFileSync(stub, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexit 0\n`);
+		chmodSync(stub, 0o755);
+		const r = spawnSync(
+			"node",
+			[
+				"--experimental-strip-types",
+				join(process.cwd(), "src/index.ts"),
+				...args,
+			],
+			{
+				encoding: "utf-8",
+				stdio: "pipe",
+				timeout: DEFAULT_CLI_TIMEOUT,
+				env: {
+					...process.env,
+					C8CTL_DATA_DIR: dataDir,
+					PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
+				},
+			},
+		);
+		const installs = existsSync(log)
+			? readFileSync(log, "utf-8")
+					.split("\n")
+					.filter((l) => l.startsWith("install "))
+			: [];
+		return { status: r.status, output: `${r.stdout}${r.stderr}`, installs };
+	}
+
+	const posixOnly = { skip: process.platform === "win32" };
+
+	for (const c of [
+		{
+			label: "package name",
+			reg: { name: NAME, source: `${NAME}@0.9.0` },
+			spec: `${NAME}@latest`,
+			saved: NAME,
+		},
+		{
+			label: "version-qualified registry name",
+			reg: { name: `${NAME}@0.9.0`, source: `${NAME}@0.9.0` },
+			spec: `${NAME}@latest`,
+			saved: NAME,
+		},
+		{
+			label: "npm alias",
+			reg: { name: NAME, source: `${NAME}@npm:real-pkg@0.9.0` },
+			spec: `${NAME}@npm:real-pkg@latest`,
+			saved: `${NAME}@npm:real-pkg`,
+		},
+		{
+			label: "Git ref",
+			reg: { name: NAME, source: "git+https://example.com/x.git#v0.9.0" },
+			spec: "git+https://example.com/x.git",
+			saved: "git+https://example.com/x.git",
+		},
+	]) {
+		test(
+			`successful plain upgrade saves the unpinned source (${c.label})`,
+			posixOnly,
+			() => {
+				writeRegistry([c.reg]);
+				const r = upgradeWithStubNpm("upgrade", "plugin", c.reg.name);
+				assert.strictEqual(r.status, 0, r.output);
+				assert.ok(
+					r.installs.some((l) => l.split(" ").includes(c.spec)),
+					`expected install of ${c.spec}, got ${JSON.stringify(r.installs)}`,
+				);
+				assert.deepStrictEqual(registeredNames(dataDir), [
+					`${c.reg.name}=${c.saved}`,
+				]);
+			},
+		);
+	}
+
+	test("successful versioned upgrade still saves its pin", posixOnly, () => {
+		writeRegistry([{ name: NAME, source: NAME }]);
+		const r = upgradeWithStubNpm("upgrade", "plugin", NAME, "1.2.3");
+		assert.strictEqual(r.status, 0, r.output);
+		assert.deepStrictEqual(registeredNames(dataDir), [`${NAME}=${NAME}@1.2.3`]);
 	});
 
 	test("sync plugins does not re-adopt a version-pinned registration", () => {
