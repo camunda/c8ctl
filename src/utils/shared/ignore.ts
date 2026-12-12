@@ -170,7 +170,10 @@ function markDotPatternSegment(segment: string): string {
 		} else if (c === ".") {
 			out += `[.${DOT_MARK}]`;
 		} else if (c === "[") {
-			const close = segment.indexOf("]", i + (/[!^]/.test(segment[i + 1] ?? "") ? 3 : 2));
+			const close = segment.indexOf(
+				"]",
+				i + (/[!^]/.test(segment[i + 1] ?? "") ? 3 : 2),
+			);
 			if (close === -1) {
 				out += c;
 				continue;
