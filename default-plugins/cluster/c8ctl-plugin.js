@@ -1438,7 +1438,7 @@ function printSummary(rawOutput, version, port = DEFAULT_HTTP_PORT, debug = fals
 
   if (summary && debug) {
     // --debug already streamed c8run's raw output, summary included; don't
-    // print it a second time (#283).
+    // print it a second time.
     console.log('');
   } else if (summary) {
     console.log(`\n${summary}\n`);
