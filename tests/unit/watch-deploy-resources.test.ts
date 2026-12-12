@@ -50,6 +50,7 @@ import {
 } from "../utils/deploy-resources.ts";
 import { pollUntil } from "../utils/polling.ts";
 import {
+	replaceFileAtomically,
 	startWatchProcess,
 	type WatchProcess,
 } from "../utils/watch-process.ts";
@@ -370,9 +371,11 @@ describe('Spec: Watch and live updates — "c8ctl watch --project: watches the r
 		const root = makeProject();
 		const { w, baseline } = await startWatch(root);
 		const saveAtomically = (patterns: string[]) => {
-			const temp = join(root, ".camunda.json.swp");
-			writeFileSync(temp, descriptor(patterns));
-			renameSync(temp, join(root, "camunda.json"));
+			replaceFileAtomically(
+				join(root, "camunda.json"),
+				descriptor(patterns),
+				join(root, ".camunda.json.swp"),
+			);
 		};
 		saveAtomically(["resources/**"]);
 		await waitForDeploymentOf(
