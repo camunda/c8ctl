@@ -233,13 +233,13 @@ describe("limbo plugins are adopted (#1049)", () => {
 		});
 	}
 
-	test("a manifest without the plugin keyword is neither adopted nor loaded (#1066)", () => {
+	test("a manifest without the plugin keyword is neither adopted nor loaded", () => {
 		const name = "c8ctl-plugin-no-keyword";
 		const dir = join(dataDir, "plugins", "node_modules", name);
 		mkdirSync(dir, { recursive: true });
 		writeFileSync(
 			join(dir, "c8ctl-plugin.js"),
-			"export const commands = { 'nokw-cmd': async () => { console.log('NOKW-LOADED'); } };\n",
+			"console.log('NOKW-LOADED');\nexport const commands = { 'nokw-cmd': async () => {} };\n",
 		);
 		writeFileSync(
 			join(dir, "package.json"),
@@ -249,6 +249,7 @@ describe("limbo plugins are adopted (#1049)", () => {
 
 		const sync = run(dataDir, "sync", "plugins");
 		assert.doesNotMatch(sync.output, /Adopted unregistered plugin/);
+		assert.doesNotMatch(sync.output, /NOKW-LOADED/);
 		for (const [verb, extra] of [
 			["upgrade", []],
 			["downgrade", ["0.9.0"]],
@@ -264,6 +265,7 @@ describe("limbo plugins are adopted (#1049)", () => {
 
 		const list = run(dataDir, "list", "plugins");
 		assert.ok(!list.output.includes(name), list.output);
+		assert.doesNotMatch(list.output, /NOKW-LOADED/);
 		const load = run(dataDir, "nokw-cmd");
 		assert.doesNotMatch(load.output, /NOKW-LOADED/);
 	});

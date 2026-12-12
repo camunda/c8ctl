@@ -26,7 +26,7 @@ import { checkHostCompat, readHostRequirement } from "./plugin-compat.ts";
 import { analyzePluginFlags } from "./plugin-flags.ts";
 
 /**
- * The one is-a-plugin predicate (#1066): a package in the plugin store is a
+ * The one is-a-plugin predicate: a package in the plugin store is a
  * c8ctl plugin when it has a `c8ctl-plugin.js`/`.ts` manifest and its
  * package.json lists the `c8ctl` or `c8ctl-plugin` keyword. Startup loading
  * and `sync`/`upgrade`/`downgrade` adoption both use it, so sync never adopts
