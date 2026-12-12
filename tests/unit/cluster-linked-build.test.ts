@@ -162,4 +162,36 @@ describe("Cluster Plugin – linked local builds", () => {
 			/--as requires --from/,
 		);
 	});
+	test("ensureC8RunInstalled uses a linked build as-is", async () => {
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0");
+		await plugin.ensureC8RunInstalled({ cacheDir, version: "8.10.0" });
+		assert.ok(lstatSync(join(cacheDir, "c8run-8.10.0")).isSymbolicLink());
+	});
+
+	test("ensureC8RunInstalled refuses a linked prerelease build for stable", async () => {
+		const pre = join(root, "pre");
+		mkdirSync(join(pre, "c8run-8.10.0-alpha1"), { recursive: true });
+		writeFileSync(join(pre, "c8run-8.10.0-alpha1", C8RUN_BINARY), "");
+		symlinkSync(pre, join(cacheDir, "c8run-8.10.0"), linkType);
+		await assert.rejects(
+			plugin.ensureC8RunInstalled({
+				cacheDir,
+				version: "8.10.0",
+				requireGA: true,
+			}),
+			/linked to a local prerelease build/,
+		);
+		assert.ok(lstatSync(join(cacheDir, "c8run-8.10.0")).isSymbolicLink());
+	});
+
+	test("ensureC8RunInstalled refuses a linked build without a launcher", async () => {
+		const empty = join(root, "empty");
+		mkdirSync(empty);
+		symlinkSync(empty, join(cacheDir, "c8run-8.10.0"), linkType);
+		await assert.rejects(
+			plugin.ensureC8RunInstalled({ cacheDir, version: "8.10.0" }),
+			/no c8run launcher was found/,
+		);
+		assert.ok(lstatSync(join(cacheDir, "c8run-8.10.0")).isSymbolicLink());
+	});
 });

@@ -1728,6 +1728,25 @@ export async function hasNewerVersionAvailable(config) {
 export async function ensureC8RunInstalled(config) {
   const logger = getLogger();
 
+  // A linked local build (#623) is never downloaded over, updated or replaced:
+  // check it before any prerelease/update/download branch.
+  if (isLinkedInstall(config.cacheDir, config.version)) {
+    if (!isC8RunInstalled(config)) {
+      throw new Error(
+        `c8run ${config.version} is linked to a local build, but no c8run launcher was found there. ` +
+          `Fix the linked build or unlink it with "c8ctl cluster delete ${config.version}".`,
+      );
+    }
+    if (config.requireGA && installedPrereleaseBuild(config.cacheDir, config.version)) {
+      throw new Error(
+        `c8run ${config.version} is linked to a local prerelease build; "stable" needs a GA build. ` +
+          `Start it by its version instead, or unlink it with "c8ctl cluster delete ${config.version}".`,
+      );
+    }
+    logger.info(`c8run ${config.version} is a linked local build; using it as-is.`);
+    return;
+  }
+
   // `stable` must never launch a prerelease, e.g. a rolling dir still holding
   // the alpha build installed through `alpha` before that minor went GA.
   const prereleaseBuild = config.requireGA ? installedPrereleaseBuild(config.cacheDir, config.version) : null;
@@ -1739,9 +1758,6 @@ export async function ensureC8RunInstalled(config) {
       `c8run ${config.version} holds a prerelease build (${prereleaseBuild.slice('c8run-'.length)}); ` +
         '"stable" needs a GA build, so it will be replaced.',
     );
-  } else if (isLinkedInstall(config.cacheDir, config.version) && isC8RunInstalled(config)) {
-    // A linked local build is used as-is: never updated or replaced (#623).
-    logger.info(`c8run ${config.version} is a linked local build; using it as-is.`);
   } else if (isC8RunInstalled(config)) {
     if (config.checkForUpdates) {
       // Explicitly asked to check for updates (e.g. install subcommand with a rolling version)
