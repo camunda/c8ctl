@@ -497,7 +497,11 @@ async function fetchSpec(
 			ctx,
 		);
 	let res = await get(etag);
-	const redirected = (r: { url?: string }) => !!r.url && r.url !== url;
+	// Compare with the normalized request URL (no fragment): a spec URL that
+	// only differs in spelling (`HTTP://`, `/./`, `#frag`) is not a redirect.
+	const requested = normalizedUrl(url);
+	const redirected = (r: { url?: string }) =>
+		!!r.url && normalizedUrl(r.url) !== requested;
 	if (res.status === 304) {
 		// A 304 from a redirect target only says that target matched the
 		// validator, not that the resource the ETag was stored for did:
@@ -515,6 +519,16 @@ async function fetchSpec(
 		// keeps none, so every check downloads and compares it in full.
 		...(newEtag && !servedFrom && { etag: newEtag }),
 	};
+}
+
+function normalizedUrl(url: string): string {
+	try {
+		const parsed = new URL(url);
+		parsed.hash = "";
+		return parsed.toString();
+	} catch {
+		return url;
+	}
 }
 
 function sha256(bytes: Uint8Array): string {
@@ -733,13 +747,41 @@ async function checkSpec(
 	const auth = m.source === "relative" ? (profile ?? m.profile) : m.profile;
 	const fetched = await fetchSpec(m, auth, m, ctx);
 	if (!fetched.bytes) return { changed: false, fetched };
+	if (sha256(fetched.bytes) !== m.sha256) return { changed: true, fetched };
 	return {
-		changed:
-			sha256(fetched.bytes) !== m.sha256 ||
-			// The same bytes from another URL can resolve to another API.
-			fetched.servedFrom !== m.servedFrom,
+		changed: await baseUrlMoved(m, fetched.bytes, fetched),
 		fetched,
 	};
+}
+
+/**
+ * Whether the same spec bytes now resolve to another API base URL, because
+ * they were served from another URL. Only the resolved base URL counts: a
+ * signed redirect target whose query rotates serves the same API.
+ */
+async function baseUrlMoved(
+	m: ExtensionManifest,
+	bytes: Uint8Array,
+	fetched: Fetched,
+): Promise<boolean> {
+	if (fetched.servedFrom === m.servedFrom) return false;
+	// With --base-url the served URL cannot change the API.
+	if (!m.baseUrlFromSpec) return false;
+	try {
+		const doc = await parseSpecDocument(new TextDecoder().decode(bytes));
+		return (
+			storedBaseUrl(
+				m.source,
+				undefined,
+				doc,
+				fetched.servedFrom ?? fetched.url,
+			) !== m.baseUrl
+		);
+	} catch {
+		// It no longer resolves (e.g. a server on another host): an update
+		// reports why.
+		return true;
+	}
 }
 
 export interface ListExtensionsInput {
