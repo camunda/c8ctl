@@ -172,10 +172,25 @@ export function watchTree(
 		}
 		const name = basename(target);
 		const folder = dirname(target);
+		let folderIno: number | undefined;
+		try {
+			folderIno = statSync(folder).ino;
+		} catch {
+			// Checked again by the first event.
+		}
 		try {
 			const w = watchFn(folder, (eventType, filename) => {
 				if (linkWatchers.get(path) !== w) return;
-				if (isSelfEvent(folder, filename)) {
+				// A same-named child (`shared/shared`) hides the self-event, so
+				// also compare the folder's identity, like directory watchers do.
+				let replaced: boolean;
+				try {
+					replaced =
+						isSelfEvent(folder, filename) || statSync(folder).ino !== folderIno;
+				} catch {
+					replaced = true;
+				}
+				if (replaced) {
 					// The target's folder was removed or replaced (rm and
 					// recreate, or an atomic rename): this watcher is bound to
 					// the old folder. Resolve the link again and re-arm.
@@ -260,9 +275,11 @@ export function watchTree(
 			});
 			linkWatchers.set(path, w);
 		} catch (error) {
-			// The target's folder is missing too: nothing more to follow.
-			// A system limit still fails the watch.
+			// The target's folder is missing too (e.g. still being
+			// recreated): look again on the next retry so the link is
+			// watched once it is back. A system limit fails the watch.
 			if (watchLimitError(error)) markBad(path, error);
+			else if (errorCode(error) === "ENOENT") scheduleRetry(path);
 		}
 	};
 

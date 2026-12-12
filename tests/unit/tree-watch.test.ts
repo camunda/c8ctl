@@ -238,4 +238,41 @@ describe("watchTree", { skip }, () => {
 			await until(() => events.includes("alias.bpmn"));
 		});
 	}
+
+	test("keeps reporting an external file-symlink target whose folder is replaced by one with a same-named child", async () => {
+		const root = join(dir, "w");
+		mkdirSync(root);
+		mkdirSync(join(dir, "shared"));
+		const target = join(dir, "shared", "main.bpmn");
+		writeFileSync(target, "a");
+		symlinkSync(target, join(root, "alias.bpmn"));
+		start(root);
+		mkdirSync(join(dir, "shared.new", "shared"), { recursive: true });
+		writeFileSync(join(dir, "shared.new", "main.bpmn"), "b");
+		renameSync(join(dir, "shared"), join(dir, "old"));
+		renameSync(join(dir, "shared.new"), join(dir, "shared"));
+		writeFileSync(target, "b");
+		await new Promise((r) => setTimeout(r, 100));
+		events.length = 0;
+		writeFileSync(target, "c");
+		await until(() => events.includes("alias.bpmn"));
+	});
+
+	test("keeps watching an external file-symlink target whose folder is recreated after its removal was seen", async () => {
+		const root = join(dir, "w");
+		mkdirSync(root);
+		mkdirSync(join(dir, "ext", "shared"), { recursive: true });
+		const target = join(dir, "ext", "shared", "main.bpmn");
+		writeFileSync(target, "a");
+		symlinkSync(target, join(root, "alias.bpmn"));
+		start(root);
+		rmSync(join(dir, "ext"), { recursive: true });
+		await new Promise((r) => setTimeout(r, 100));
+		mkdirSync(join(dir, "ext", "shared"), { recursive: true });
+		writeFileSync(target, "b");
+		await new Promise((r) => setTimeout(r, 150));
+		events.length = 0;
+		writeFileSync(target, "c");
+		await until(() => events.includes("alias.bpmn"));
+	});
 });
