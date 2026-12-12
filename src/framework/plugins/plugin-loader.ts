@@ -26,6 +26,37 @@ import { checkHostCompat, readHostRequirement } from "./plugin-compat.ts";
 import { analyzePluginFlags } from "./plugin-flags.ts";
 
 /**
+ * The one is-a-plugin predicate (#1066): a package in the plugin store is a
+ * c8ctl plugin when it has a `c8ctl-plugin.js`/`.ts` manifest and its
+ * package.json lists the `c8ctl` or `c8ctl-plugin` keyword. Startup loading
+ * and `sync`/`upgrade`/`downgrade` adoption both use it, so sync never adopts
+ * a package that startup would not load.
+ */
+export function isC8ctlPluginPackage(packagePath: string): boolean {
+	if (
+		!existsSync(join(packagePath, "c8ctl-plugin.js")) &&
+		!existsSync(join(packagePath, "c8ctl-plugin.ts"))
+	) {
+		return false;
+	}
+	try {
+		const pkg: unknown = JSON.parse(
+			readFileSync(join(packagePath, "package.json"), "utf-8"),
+		);
+		if (typeof pkg !== "object" || pkg === null || !("keywords" in pkg)) {
+			return false;
+		}
+		const { keywords } = pkg;
+		return (
+			Array.isArray(keywords) &&
+			(keywords.includes("c8ctl") || keywords.includes("c8ctl-plugin"))
+		);
+	} catch {
+		return false;
+	}
+}
+
+/**
  * Typed, documented host context passed to plugin command handlers as
  * the third argument (#377).
  *
@@ -735,29 +766,16 @@ export async function loadInstalledPlugins({
 			}
 
 			try {
-				// Check for c8ctl-plugin entry point files first
-				const pluginFileJs = join(packagePath, "c8ctl-plugin.js");
-				const pluginFileTs = join(packagePath, "c8ctl-plugin.ts");
-
-				if (!existsSync(pluginFileJs) && !existsSync(pluginFileTs)) {
-					logger.debug(`No c8ctl-plugin.js/ts found for ${packageName}`);
-					continue;
-				}
-
-				// Read package.json to check keywords
-				const packageJson = JSON.parse(readFileSync(packageJsonPath, "utf-8"));
-
-				// Plugin must have c8ctl or c8ctl-plugin in keywords
-				const isC8ctlPlugin =
-					packageJson.keywords?.includes("c8ctl") ||
-					packageJson.keywords?.includes("c8ctl-plugin");
-
-				if (!isC8ctlPlugin) {
+				if (!isC8ctlPluginPackage(packagePath)) {
 					logger.debug(
-						`Package ${packageName} has c8ctl-plugin file but missing keywords (keywords: ${packageJson.keywords?.join(", ") || "none"})`,
+						`Package ${packageName} is not a c8ctl plugin (needs a c8ctl-plugin.js/ts manifest and the c8ctl or c8ctl-plugin keyword)`,
 					);
 					continue;
 				}
+
+				const pluginFileJs = join(packagePath, "c8ctl-plugin.js");
+				const pluginFileTs = join(packagePath, "c8ctl-plugin.ts");
+				const packageJson = JSON.parse(readFileSync(packageJsonPath, "utf-8"));
 
 				logger.debug(`Found c8ctl plugin candidate: ${packageName}`);
 

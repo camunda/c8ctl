@@ -26,6 +26,7 @@ import {
 	getPluginIncompatibilities,
 	getRegisteredPlugins,
 	getVersionFromSource,
+	isC8ctlPluginPackage,
 	isPluginRegistered,
 	readHostRequirement,
 	removePluginFromRegistry,
@@ -273,31 +274,6 @@ export const loadPluginCommand = defineCommand(
 );
 
 /**
- * Check if a package has a c8ctl plugin file
- */
-function hasPluginFile(packagePath: string): boolean {
-	return (
-		existsSync(join(packagePath, "c8ctl-plugin.js")) ||
-		existsSync(join(packagePath, "c8ctl-plugin.ts"))
-	);
-}
-
-/**
- * Check if a package is a valid c8ctl plugin
- */
-function isValidPlugin(pkgPath: string): boolean {
-	const pkgJsonPath = join(pkgPath, "package.json");
-	if (!existsSync(pkgJsonPath)) return false;
-
-	try {
-		const pkgJson = JSON.parse(readFileSync(pkgJsonPath, "utf-8"));
-		return hasPluginFile(pkgPath) && pkgJson.keywords?.includes("c8ctl");
-	} catch {
-		return false;
-	}
-}
-
-/**
  * Get package name from a valid plugin directory
  */
 function getPackageName(pkgPath: string): string | null {
@@ -415,7 +391,7 @@ function getInstalledPluginNames(pluginsDir: string): Set<string> {
 
 	for (const dependencyName of listTopLevelDependencies(pluginsDir)) {
 		const pkgPath = resolvePackagePath(nodeModulesPath, dependencyName);
-		if (!isValidPlugin(pkgPath)) continue;
+		if (!isC8ctlPluginPackage(pkgPath)) continue;
 		const name = getPackageName(pkgPath);
 		if (name) {
 			names.add(name);
@@ -451,7 +427,11 @@ function extractPackageNameFromUrl(
 				for (const dependencyName of dependencyNames) {
 					const pkgPath = resolvePackagePath(nodeModulesPath, dependencyName);
 					const name = getPackageName(pkgPath);
-					if (name && !existingNames.has(name) && isValidPlugin(pkgPath)) {
+					if (
+						name &&
+						!existingNames.has(name) &&
+						isC8ctlPluginPackage(pkgPath)
+					) {
 						return name;
 					}
 				}
@@ -460,7 +440,7 @@ function extractPackageNameFromUrl(
 			// Fallback: return the first valid plugin found
 			for (const dependencyName of dependencyNames) {
 				const pkgPath = resolvePackagePath(nodeModulesPath, dependencyName);
-				if (!isValidPlugin(pkgPath)) continue;
+				if (!isC8ctlPluginPackage(pkgPath)) continue;
 				const name = getPackageName(pkgPath);
 				if (name) return name;
 			}
@@ -597,7 +577,7 @@ function addPluginIfFound(
 				.forEach((scopedPkg) => {
 					const packageNameWithScope = `${entry}/${scopedPkg}`;
 					const packagePath = join(nodeModulesPath, entry, scopedPkg);
-					if (hasPluginFile(packagePath)) {
+					if (isC8ctlPluginPackage(packagePath)) {
 						installedPlugins.add(packageNameWithScope);
 					}
 				});
@@ -607,7 +587,7 @@ function addPluginIfFound(
 	} else {
 		// Regular package
 		const packagePath = join(nodeModulesPath, entry);
-		if (hasPluginFile(packagePath)) {
+		if (isC8ctlPluginPackage(packagePath)) {
 			installedPlugins.add(entry);
 		}
 	}
