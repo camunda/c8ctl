@@ -15,6 +15,11 @@
  *   sit inside `callCluster(…)` (`callHub(…)` for the Hub API) so failures become `C8ctlError`s and
  *   `ctx.signal` cancels it.
  *
+ * `findDirectSdkUse` and `findUnwrappedSdkCalls` also flag an SDK operation
+ * reached by indirection (`isSdkOperationReference`): a method extracted or
+ * destructured from a client, or passed to a helper, which could otherwise
+ * send the request where neither scan sees a call.
+ *
  * AST-based, so operation names in comments and strings are ignored.
  */
 
@@ -94,6 +99,49 @@ function isSdkOperationCall(node: ts.CallExpression): boolean {
 	return name !== undefined && SDK_OPERATIONS.has(name);
 }
 
+/**
+ * An SDK operation reached by indirection rather than called in place: a
+ * method extracted from a client (`const op = client.getTopology`,
+ * `client.getTopology.call(client)`, `helper(client.getTopology)`) or
+ * destructured from one (`const { getTopology } = client`). Such a reference
+ * lets a helper send the request later, out of sight of the call-site scans.
+ */
+function isSdkOperationReference(node: ts.Node): boolean {
+	if (
+		ts.isPropertyAccessExpression(node) ||
+		(ts.isElementAccessExpression(node) &&
+			ts.isStringLiteralLike(node.argumentExpression))
+	) {
+		const name = literalMemberName(node);
+		if (name === undefined || !SDK_OPERATIONS.has(name)) return false;
+		const parent = node.parent;
+		// Called in place: reported as the call itself.
+		if (ts.isCallExpression(parent) && parent.expression === node) return false;
+		if (ts.isNewExpression(parent) && parent.expression === node) return false;
+		// `x.getTopology = …` / `delete x.getTopology` is not an SDK request.
+		if (
+			ts.isBinaryExpression(parent) &&
+			parent.left === node &&
+			parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+		) {
+			return false;
+		}
+		if (ts.isDeleteExpression(parent) || ts.isTypeOfExpression(parent)) {
+			return false;
+		}
+		return true;
+	}
+	if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
+		const key = node.propertyName ?? node.name;
+		const name =
+			ts.isIdentifier(key) || ts.isStringLiteralLike(key)
+				? key.text
+				: undefined;
+		return name !== undefined && SDK_OPERATIONS.has(name);
+	}
+	return false;
+}
+
 /** Find SDK client creation and SDK operation calls. */
 export function findDirectSdkUse(
 	fileName: string,
@@ -115,6 +163,8 @@ export function findDirectSdkUse(
 					report(node, "operation");
 				}
 			}
+		} else if (isSdkOperationReference(node)) {
+			report(node, "operation");
 		}
 		ts.forEachChild(node, visit);
 	};
@@ -256,8 +306,8 @@ export function findUnwrappedSdkCalls(
 	const report = reporter(sf, found);
 	const visit = (node: ts.Node) => {
 		if (
-			ts.isCallExpression(node) &&
-			isRequestCall(node) &&
+			((ts.isCallExpression(node) && isRequestCall(node)) ||
+				isSdkOperationReference(node)) &&
 			!insideCallCluster(node)
 		) {
 			report(node);

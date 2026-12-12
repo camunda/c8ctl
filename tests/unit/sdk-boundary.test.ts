@@ -12,6 +12,11 @@
  * 3. In `src/services/**` SDK calls are expected, but every SDK operation
  *    call sits inside `callCluster(…)` (directly or via `fetchAllPages`).
  *
+ * Rules 1 and 3 also catch an operation reached by indirection: a method
+ * extracted, bound, destructured or passed to a helper
+ * (`withRetry(client.getIncident, …)`), which would otherwise send the
+ * request where no call-site scan sees it.
+ *
  * Every exception is a `file + reason` allow-list entry. An entry that no
  * longer matches a violation fails the guard, so the lists only shrink.
  *
@@ -242,6 +247,35 @@ describe("findDirectSdkUse", () => {
 		);
 	});
 
+	test("flags SDK operations reached through helpers or indirection", () => {
+		const source = `
+			const op = ctx.client.getTopology;
+			await client.searchIncidents.call(client, {});
+			await withRetry(client.getIncident, key);
+			const { createProcessInstance, getTopology: topo } = client;
+			const bound = client["getTopology"].bind(client);
+		`;
+		assert.deepStrictEqual(
+			findDirectSdkUse("example.ts", source).map((v) => v.text),
+			[
+				"ctx.client.getTopology",
+				"client.searchIncidents",
+				"client.getIncident",
+				"createProcessInstance",
+				"getTopology: topo",
+				'client["getTopology"]',
+			],
+		);
+	});
+
+	test("does not flag assigning or typeof-checking an operation member", () => {
+		const source = `
+			mock.getTopology = async () => ({});
+			if (typeof client.getTopology === "function") {}
+		`;
+		assert.deepStrictEqual(findDirectSdkUse("example.ts", source), []);
+	});
+
 	test("does not flag service calls", () => {
 		const source = `
 			await callOperation({ ...clusterInputOf(ctx), operation: "getTopology", input: undefined }, {});
@@ -340,6 +374,19 @@ describe("findUnwrappedSdkCalls", () => {
 				"client[input.operation].call(client, input.input)",
 				"invokeClientCall(client, call)",
 			],
+		);
+	});
+
+	test("flags an SDK operation handed to a helper outside callCluster", () => {
+		const source = `
+			const send = client.getIncident.bind(client);
+			const { searchIncidents } = client;
+			callCluster(() => send(key), ctx);
+			callCluster(() => client.getTopology.call(client), ctx);
+		`;
+		assert.deepStrictEqual(
+			findUnwrappedSdkCalls("example.ts", source).map((v) => v.text),
+			["client.getIncident", "searchIncidents"],
 		);
 	});
 
