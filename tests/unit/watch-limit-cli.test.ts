@@ -6,19 +6,14 @@
  */
 
 import assert from "node:assert";
-import {
-	mkdirSync,
-	mkdtempSync,
-	renameSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { DEFAULT_CLI_TIMEOUT } from "../utils/cli.ts";
 import {
+	replaceFileAtomically,
 	startWatchProcess,
 	type WatchProcess,
 } from "../utils/watch-process.ts";
@@ -90,30 +85,34 @@ describe("watch fails on a system watcher limit", () => {
 			assert.doesNotMatch(output, /node:internal/);
 		});
 
-		test(`${code} when re-arming a single-file watch after a rename exits 1 with a hint`, async () => {
-			const file = join(dir, "a.bpmn");
-			writeFileSync(file, "<definitions/>");
-			const w = startWatchProcess({
-				watchDir: file,
-				dataDir: dir,
-				env: { C8CTL_TEST_WATCH_LIMIT: `${code}|0|rearm` },
-				nodeArgs: ["--import", PRELOAD],
+		// `rearm`: native events arrive, and whichever of the `rename` event
+		// and the stat poll sees the save first re-arms the watch.
+		// `rearm-silent`: no native events, so only the stat poll can see
+		// the replaced file and re-arm.
+		for (const mode of ["rearm", "rearm-silent"]) {
+			test(`${code} when re-arming a single-file watch after a rename exits 1 with a hint (${mode})`, async () => {
+				const file = join(dir, "a.bpmn");
+				writeFileSync(file, "<definitions/>");
+				const w = startWatchProcess({
+					watchDir: file,
+					dataDir: dir,
+					env: { C8CTL_TEST_WATCH_LIMIT: `${code}|0|${mode}` },
+					nodeArgs: ["--import", PRELOAD],
+				});
+				watcher = w;
+				const deadline = Date.now() + DEFAULT_CLI_TIMEOUT;
+				while (!/Watching for changes/.test(w.getOutput())) {
+					assert.ok(Date.now() < deadline, w.getOutput());
+					await new Promise((r) => setTimeout(r, 50));
+				}
+				// Save by replacing the file: re-arming hits the simulated limit.
+				replaceFileAtomically(file, "<definitions id='x'/>");
+				const exit = await w.waitForExit(DEFAULT_CLI_TIMEOUT);
+				const output = w.getOutput();
+				assert.strictEqual(exit, 1, output);
+				assert.match(output, HINTS[code]);
+				assert.doesNotMatch(output, /\n\s+at /);
 			});
-			watcher = w;
-			const deadline = Date.now() + DEFAULT_CLI_TIMEOUT;
-			while (!/Watching for changes/.test(w.getOutput())) {
-				assert.ok(Date.now() < deadline, w.getOutput());
-				await new Promise((r) => setTimeout(r, 50));
-			}
-			// Save by replacing the file: the watch reports a rename and re-arms.
-			const tmp = join(dir, "a.bpmn.tmp");
-			writeFileSync(tmp, "<definitions id='x'/>");
-			renameSync(tmp, file);
-			const exit = await w.waitForExit(DEFAULT_CLI_TIMEOUT);
-			const output = w.getOutput();
-			assert.strictEqual(exit, 1, output);
-			assert.match(output, HINTS[code]);
-			assert.doesNotMatch(output, /\n\s+at /);
-		});
+		}
 	}
 });
