@@ -13,6 +13,7 @@ export * from "./context.ts";
 export * from "./env-address.ts";
 export * from "./environment.ts";
 export * from "./errors.ts";
+export * from "./gateway-base.ts";
 export * from "./hub-client.ts";
 export * from "./input.ts";
 export * from "./logger.ts";
