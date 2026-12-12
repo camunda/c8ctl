@@ -22,6 +22,7 @@ import type {
 	ClusterInput,
 } from "../core/index.ts";
 import {
+	assertNoDotSegmentPathParams,
 	C8ctlError,
 	callCluster,
 	clientFetchOf,
@@ -33,6 +34,7 @@ import {
 	invokeClientCall,
 	isRecord,
 	type PagedResponse,
+	pathParamNames,
 } from "../core/index.ts";
 import {
 	type ApiSpecOperation,
@@ -130,40 +132,7 @@ const specPaths: ReadonlyMap<string, string> = new Map(
 	]),
 );
 
-/**
- * Refuse `.` and `..` as path parameters: URL normalisation removes such a
- * dot segment, so the request would go to a different endpoint (another
- * operation) than the one named and previewed.
- *
- * @throws {C8ctlError} `invalid-input` for a dot-segment path parameter.
- */
-export function assertNoDotSegmentPathParams(
-	path: string | undefined,
-	input: unknown,
-): void {
-	if (!path || !isRecord(input)) return;
-	for (const name of pathParamNames(path)) {
-		const value = input[name];
-		if (value === undefined || value === null) continue;
-		let text: string;
-		try {
-			text = String(value);
-		} catch {
-			throw new C8ctlError(
-				"invalid-input",
-				`Path parameter '${name}' is not a valid value`,
-				{ field: name },
-			);
-		}
-		if (text === "." || text === "..") {
-			throw new C8ctlError(
-				"invalid-input",
-				`Path parameter '${name}' must not be '${text}'`,
-				{ field: name },
-			);
-		}
-	}
-}
+export { assertNoDotSegmentPathParams };
 
 /**
  * Operations that read one page of a search: a POST whose body is a query
@@ -585,10 +554,6 @@ export function refreshedOperation(
 		);
 	}
 	return found;
-}
-
-function pathParamNames(path: string): string[] {
-	return [...path.matchAll(/\{([^{}]+)\}/g)].map((m) => m[1]);
 }
 
 function queryValue(value: unknown): string | string[] {
