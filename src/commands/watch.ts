@@ -1248,10 +1248,15 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				// Check if file still exists (might have been deleted).
 				// In project mode, deletions are meaningful changes — the
 				// project should be redeployed without the removed file.
+				// The poll may already have reported this deletion: log it once.
 				if (!projectMode && !existsSync(fullPath)) {
-					logger.info(`⚠️  File deleted, skipping: ${basename(file)}`);
+					if (!missingTargets.has(fullPath)) {
+						missingTargets.add(fullPath);
+						logger.info(`⚠️  File deleted, skipping: ${basename(file)}`);
+					}
 					return;
 				}
+				missingTargets.delete(fullPath);
 				// A directory named like a resource (e.g. `models.bpmn/`) is
 				// not a resource: its deploy would scan its files while the
 				// claim hashes the directory, so it would drift forever.
