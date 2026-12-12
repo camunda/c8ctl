@@ -48,6 +48,35 @@ describe("CLI behavioural: create process-instance", () => {
 		assert.deepStrictEqual(body.variables, { foo: "bar" });
 	});
 
+	test("--dry-run maps repeated --startElementId to startInstructions", async () => {
+		const result = await c8(
+			"create",
+			"pi",
+			"--dry-run",
+			"--id",
+			"my-process",
+			"--startElementId",
+			"Billing",
+			"--startElementId",
+			"Shipping",
+			"--awaitCompletion",
+		);
+		assert.strictEqual(result.status, 0, result.stderr);
+		const body = asRecord(parseJson(result).body, "dry-run body");
+		assert.deepStrictEqual(body.startInstructions, [
+			{ elementId: "Billing" },
+			{ elementId: "Shipping" },
+		]);
+		assert.strictEqual(body.awaitCompletion, true);
+	});
+
+	test("--dry-run omits startInstructions without --startElementId", async () => {
+		const result = await c8("create", "pi", "--dry-run", "--id", "my-process");
+		assert.strictEqual(result.status, 0, result.stderr);
+		const body = asRecord(parseJson(result).body, "dry-run body");
+		assert.strictEqual(body.startInstructions, undefined);
+	});
+
 	test("--dry-run includes businessId when provided", async () => {
 		const result = await c8(
 			"create",

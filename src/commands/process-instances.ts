@@ -128,6 +128,7 @@ function createInputOf(
 		variables?: string;
 		businessId?: string;
 		requestTimeout?: string;
+		startElementId?: string[];
 	},
 ) {
 	const processDefinitionId =
@@ -145,6 +146,9 @@ function createInputOf(
 			? parseVariablesFlag({ raw: flags.variables })
 			: undefined,
 		businessId: flags.businessId,
+		startInstructions: flags.startElementId?.length
+			? flags.startElementId.map((elementId) => ({ elementId }))
+			: undefined,
 		requestTimeout:
 			flags.requestTimeout !== undefined
 				? parseInt(flags.requestTimeout, 10)
