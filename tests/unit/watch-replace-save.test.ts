@@ -139,6 +139,7 @@ describe("watch: a deleted watched file is reported once and resumed", () => {
 			nodeArgs: [],
 		});
 		const gone = "no longer exists";
+		const deleted = "File deleted, skipping";
 		try {
 			const ready = await pollUntil(
 				async () => watch.getOutput().includes("Watching for changes"),
@@ -153,7 +154,9 @@ describe("watch: a deleted watched file is reported once and resumed", () => {
 
 			rmSync(file);
 			const logged = await pollUntil(
-				async () => watch.getOutput().includes(gone),
+				async () =>
+					watch.getOutput().includes(gone) ||
+					watch.getOutput().includes(deleted),
 				15000,
 				50,
 			);
@@ -161,7 +164,8 @@ describe("watch: a deleted watched file is reported once and resumed", () => {
 			// Several steady polls (1 s each) while the file is missing.
 			await new Promise((r) => setTimeout(r, 3500));
 			const out = watch.getOutput();
-			assert.strictEqual(count(out, gone), 1, out);
+			// One deletion, one notice: from the poll or the listener.
+			assert.strictEqual(count(out, gone) + count(out, deleted), 1, out);
 			assert.strictEqual(count(out, "Cannot list"), 0, out);
 			assert.strictEqual(count(out, "ENOENT"), 0, out);
 
