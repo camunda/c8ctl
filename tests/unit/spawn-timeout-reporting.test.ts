@@ -26,7 +26,10 @@
  */
 
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
 import { asyncSpawn, asyncSpawnWithStdin } from "../utils/spawn.ts";
 
 // Stays alive until killed; the timeout below is the only thing that ends it.
@@ -181,16 +184,43 @@ describe("spawn helpers: timeout reporting (regression guard)", () => {
 
 // A child that ignores the timeout's SIGTERM must not hang the test.
 // asyncSpawn escalates to SIGKILL (and then closes the pipes), so it settles.
+// If that escalation ever regresses, the fixture would outlive the test and
+// keep the shard alive: each test therefore carries an explicit timeout, and
+// the after-hook SIGKILLs every fixture process (and descendant) it spawned,
+// unconditionally — so a regression fails fast instead of hanging CI.
 describe("asyncSpawn kill escalation", () => {
+	const pidDir = mkdtempSync(join(tmpdir(), "c8ctl-spawn-escalation-"));
+	const pidFile = join(pidDir, "fixture.pid");
+	const spawnedPids = new Set<number>();
+	const ESCALATION_TEST_TIMEOUT_MS = 20_000;
+
+	after(() => {
+		try {
+			const recorded = Number(readFileSync(pidFile, "utf8"));
+			if (Number.isInteger(recorded) && recorded > 0) spawnedPids.add(recorded);
+		} catch {
+			// fixture never started
+		}
+		for (const pid of spawnedPids) {
+			try {
+				process.kill(pid, "SIGKILL");
+			} catch {
+				// already gone
+			}
+		}
+		rmSync(pidDir, { recursive: true, force: true });
+	});
+
 	test("a child that ignores SIGTERM is still settled as timed out", {
 		skip:
 			process.platform === "win32" && "SIGTERM cannot be ignored on Windows",
+		timeout: ESCALATION_TEST_TIMEOUT_MS,
 	}, async () => {
 		const result = await asyncSpawn(
 			process.execPath,
 			[
 				"-e",
-				"process.on('SIGTERM', () => {}); process.stdout.write('ready'); setInterval(() => {}, 1000)",
+				`require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); process.on('SIGTERM', () => {}); process.stdout.write('ready'); setInterval(() => {}, 1000)`,
 			],
 			// asyncSpawn buffers output until exit, so the parent cannot observe
 			// readiness; a deadline well past Node's startup time instead ensures
@@ -207,9 +237,10 @@ describe("asyncSpawn kill escalation", () => {
 	// call. Pins that the helper still settles as timed out once the deadline
 	// passes (execFile's timeout kill destroys the pipes; asyncSpawn's SIGKILL
 	// escalation is the backstop), rather than waiting on the descendant.
-	test("a descendant holding the inherited pipes does not hang the helper", async () => {
-		const grandchild =
-			"setTimeout(() => process.exit(0), 60000)";
+	test("a descendant holding the inherited pipes does not hang the helper", {
+		timeout: ESCALATION_TEST_TIMEOUT_MS,
+	}, async () => {
+		const grandchild = "setTimeout(() => process.exit(0), 60000)";
 		const parent = `const c = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: 'inherit' }); process.stdout.write('pid:' + c.pid + '\\n'); c.unref(); process.exit(0);`;
 		const started = Date.now();
 		const result = await asyncSpawn(process.execPath, ["-e", parent], {
@@ -218,6 +249,7 @@ describe("asyncSpawn kill escalation", () => {
 			timeout: 3000,
 		});
 		const pid = Number(/pid:(\d+)/.exec(result.stdout)?.[1]);
+		if (Number.isInteger(pid) && pid > 0) spawnedPids.add(pid);
 		try {
 			assert.ok(
 				Number.isInteger(pid) && pid > 0,
