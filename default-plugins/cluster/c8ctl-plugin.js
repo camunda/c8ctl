@@ -591,7 +591,7 @@ export const metadata = {
       passthroughHint:
         '--purge, --debug, --port, --physical-tenants and --c8-version are read by the plugin. For local management, physical-tenants and --physical-tenant are forwarded unchanged to a compatible c8run release.',
       flagsHint: [
-        '--c8-version <version>  Camunda version, alias or major.minor (all subcommands; start/install also accept it as a positional <version>)',
+        '--c8-version <version>  Camunda version, alias or major.minor (all subcommands; start/install/delete/purge also accept it as a positional <version>)',
         '--debug                 (start, stop) Stream raw c8run output',
         '--purge                 (stop only) Also delete runtime data after stopping',
         '--physical-tenants <ids> (start only) Comma-separated physical tenants for this run (repeatable; Camunda 8.10+)',
@@ -3811,9 +3811,19 @@ async function runClusterLocalCommand(
     });
 
     let stderrTail = '';
+    // Reformat only complete lines: a log record split across chunks would
+    // otherwise miss the line-anchored formatter. The remainder is flushed on close.
+    let pendingLine = '';
     proc.stderr?.on('data', (chunk) => {
       const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
-      process.stderr.write(formatC8RunOutput(text));
+      const buffered = pendingLine + text;
+      const lastNewline = buffered.lastIndexOf('\n');
+      if (lastNewline === -1) {
+        pendingLine = buffered;
+      } else {
+        process.stderr.write(formatC8RunOutput(buffered.slice(0, lastNewline + 1)));
+        pendingLine = buffered.slice(lastNewline + 1);
+      }
       stderrTail = (stderrTail + text).slice(-4096);
     });
 
@@ -3821,6 +3831,10 @@ async function runClusterLocalCommand(
       reject(new Error(`Failed to spawn c8run: ${err.message}`));
     });
     proc.on('close', (code) => {
+      if (pendingLine) {
+        process.stderr.write(formatC8RunOutput(pendingLine));
+        pendingLine = '';
+      }
       const hint = command === 'secrets'
         ? mapSecretsFailure(code ?? 1, stderrTail, version)
         : code !== 0 && /unsupported operation:\s*physical-tenants/i.test(stderrTail)

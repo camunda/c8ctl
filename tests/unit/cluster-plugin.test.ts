@@ -24,6 +24,7 @@ import {
 	before,
 	beforeEach,
 	describe,
+	mock,
 	test,
 } from "node:test";
 import { mockProcessExit } from "../utils/mocks.ts";
@@ -7260,6 +7261,36 @@ describe("Cluster Plugin – runClusterSecrets", () => {
 		}
 
 		assert.strictEqual(exitCode, 3);
+	});
+
+	test("reformats c8run log records split across stderr chunks (#624)", async () => {
+		installFakeBinary("8.9");
+		const { spawnFn } = makeFakeSpawn({
+			stderrChunks: ["6:11AM ER", "R tenant missing\n9:57AM WRN sl", "ow"],
+		});
+		const written: string[] = [];
+		const writeMock = mock.method(
+			process.stderr,
+			"write",
+			(chunk: string | Uint8Array) => {
+				written.push(String(chunk));
+				return true;
+			},
+		);
+		try {
+			await plugin.runClusterSecrets(tempDir, ["list"], {
+				explicitVersion: "8.9",
+				spawnFn,
+				cwd: tempDir,
+				env: {},
+			});
+		} finally {
+			writeMock.mock.restore();
+		}
+		assert.strictEqual(
+			written.join(""),
+			"Error: tenant missing\nWarning: slow",
+		);
 	});
 
 	test("maps c8run's unsupported-operation stderr to an upgrade hint", async () => {
