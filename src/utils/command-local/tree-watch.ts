@@ -34,7 +34,8 @@ import { watchLimitError } from "./watch-constants.ts";
 /**
  * Resolve `path` component by component, following every symlink (the
  * path's own and its folders'), and return the existing folder and the name
- * in it of the first component that does not exist. `undefined` when the
+ * in it of the first component that does not exist (or that is a file
+ * where a folder is needed). `undefined` when the
  * path resolves fully, loops, or cannot be read.
  */
 export const findMissing = (
@@ -54,9 +55,12 @@ export const findMissing = (
 			isLink = lstatSync(next).isSymbolicLink();
 		} catch (error) {
 			const code = errorCode(error);
-			return code === "ENOENT" || code === "ENOTDIR"
-				? { folder: cur, name }
-				: undefined;
+			if (code === "ENOENT") return { folder: cur, name };
+			// `cur` exists but is not a folder (a file where a folder should
+			// be): it is what has to be replaced, so watch its parent for it.
+			if (code === "ENOTDIR" && cur !== parse(cur).root)
+				return { folder: dirname(cur), name: basename(cur) };
+			return undefined;
 		}
 		if (!isLink) {
 			cur = next;

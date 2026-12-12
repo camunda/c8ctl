@@ -16,7 +16,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { usesTreeWatch, watchTree } from "../../src/utils/index.ts";
+import {
+	findMissing,
+	usesTreeWatch,
+	watchTree,
+} from "../../src/utils/index.ts";
 
 const skip = !usesTreeWatch() && "watchTree is used only on Linux";
 
@@ -372,5 +376,26 @@ describe("watchTree", { skip }, () => {
 		events.length = 0;
 		writeFileSync(target, "c");
 		await until(() => events.includes("alias.bpmn"));
+	});
+});
+
+describe("findMissing", () => {
+	test("a file where a folder is needed is reported in its parent", () => {
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), "c8-findmissing-")));
+		try {
+			writeFileSync(join(dir, "shared"), "");
+			symlinkSync(join(dir, "shared", "main.bpmn"), join(dir, "alias.bpmn"));
+			assert.deepStrictEqual(findMissing(join(dir, "alias.bpmn")), {
+				folder: dir,
+				name: "shared",
+			});
+			rmSync(join(dir, "shared"));
+			assert.deepStrictEqual(findMissing(join(dir, "alias.bpmn")), {
+				folder: dir,
+				name: "shared",
+			});
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
