@@ -132,7 +132,44 @@ function matchesPatternEntry(
 	path: string,
 	{ entryGlobs }: ParsedPattern,
 ): boolean {
-	return entryGlobs.some((g) => matchesGlob(path, g));
+	return entryGlobs.some((g) => matchesGlobDot(path, g));
+}
+
+/**
+ * Marks a path segment that starts with a dot. `path.matchesGlob` never lets
+ * `*`, `?` or `**` match a dot-prefixed segment, but gitignore does (#1078).
+ * Prefixing such segments, in the path and in the pattern, with a character
+ * that is not a dot lets the wildcards match them, while a literal leading
+ * dot in the pattern (`.git/`, `.*`) still requires a dot in the path.
+ */
+const DOT_MARK = "\uE000";
+
+function markDotSegments(path: string): string {
+	return path
+		.split("/")
+		.map((s) => (s.startsWith(".") ? `${DOT_MARK}${s}` : s))
+		.join("/");
+}
+
+function markDotPatternSegments(pattern: string): string {
+	return pattern
+		.split("/")
+		.map((s) => {
+			if (s.startsWith(".")) return `${DOT_MARK}${s}`;
+			// A leading `?` may match the dot of a dot-prefixed name.
+			if (s.startsWith("?")) return `{${DOT_MARK}.,?}${s.slice(1)}`;
+			return s;
+		})
+		.join("/");
+}
+
+/**
+ * `matchesGlob` with gitignore's dot rule: wildcards also match names that
+ * start with a dot. Used for `.c8ignore` only; `deployResources` keeps the
+ * documented rule that wildcards skip dot names.
+ */
+export function matchesGlobDot(path: string, pattern: string): boolean {
+	return matchesGlob(markDotSegments(path), markDotPatternSegments(pattern));
 }
 
 /**

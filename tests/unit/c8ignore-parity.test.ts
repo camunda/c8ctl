@@ -367,6 +367,63 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 			["x/sub/a", true],
 		],
 	},
+	// Wildcards match dot-prefixed names, as in gitignore (#1078).
+	{
+		name: "directory-only globstar (keep/**/) matches dot-prefixed subfolders",
+		patterns: ["keep/**/"],
+		expect: [
+			["a.bpmn", false],
+			["keep/kept.bpmn", false],
+			["keep/.archive/", true],
+			["keep/.archive/old.bpmn", true],
+			["keep/sub/s.bpmn", true],
+			[".dot/dt.bpmn", false],
+		],
+	},
+	{
+		name: "globstar directory (keep/**) matches dot-prefixed entries",
+		patterns: ["keep/**"],
+		expect: [
+			["a.bpmn", false],
+			["keep/kept.bpmn", true],
+			["keep/.archive/", true],
+			["keep/.archive/old.bpmn", true],
+			["keep/.hidden.bpmn", true],
+			[".dot/dt.bpmn", false],
+		],
+	},
+	{
+		name: "wildcard directory (*/) matches dot-prefixed folders",
+		patterns: ["*/", "!keep/**/"],
+		expect: [
+			["a.bpmn", false],
+			[".dot/", true],
+			[".dot/dt.bpmn", true],
+			["keep/kept.bpmn", true],
+			["keep/.archive/old.bpmn", true],
+		],
+	},
+	{
+		name: "wildcards match dot-prefixed names (*.log, ?git, **/x)",
+		patterns: ["*.log", "**/cache/", "?env"],
+		expect: [
+			[".log", true],
+			["a/.x.log", true],
+			[".hidden/cache/a", true],
+			[".env", true],
+			["xenv", true],
+			["a.bpmn", false],
+		],
+	},
+	{
+		name: "literal dot patterns still require the dot (.*/)",
+		patterns: [".*/"],
+		expect: [
+			[".dot/dt.bpmn", true],
+			["keep/.archive/old.bpmn", true],
+			["keep/sub/s.bpmn", false],
+		],
+	},
 ];
 
 describe(".c8ignore — .gitignore matcher parity (regression guard)", () => {
