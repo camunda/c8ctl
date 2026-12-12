@@ -2830,7 +2830,13 @@ export const COMMAND_REGISTRY = {
 		mutating: false,
 		requiresResource: false,
 		resources: [],
-		flags: {},
+		flags: {
+			"poll-interval": {
+				type: "string",
+				description:
+					"Seconds between polls of the remote tool list; on change, MCP clients are notified (default: 15, 0 disables)",
+			},
+		},
 		helpNotes: [
 			"MCP paths:",
 			"  /mcp/cluster      Cluster administration tools (default)",

@@ -1942,6 +1942,12 @@ Start a STDIO MCP proxy (bridges local MCP clients to remote Camunda 8)
 
 **Usage:** `c8ctl mcp-proxy [mcp-path]`
 
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--poll-interval` | string |  | Seconds between polls of the remote tool list; on change, MCP clients are notified (default: 15, 0 disables) |
+
 ---
 
 ### `feedback`

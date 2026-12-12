@@ -18,7 +18,12 @@ import {
 	normalizeToError,
 } from "../core/index.ts";
 import { defineCommand, getVersion } from "../framework/index.ts";
-import { createCamundaFetch, normalizeRemoteMcpUrl } from "../utils/index.ts";
+import {
+	createCamundaFetch,
+	normalizeRemoteMcpUrl,
+	parsePollInterval,
+	toolsSignature,
+} from "../utils/index.ts";
 
 /**
  * MCP Proxy that bridges STDIO (local) to HTTP (remote) with Camunda authentication.
@@ -39,16 +44,23 @@ class McpProxy {
 	private client: Client;
 	private clientTransport: StreamableHTTPClientTransport;
 
-	private mcpServer: McpServer;
+	private mcpServer: McpServer | null = null;
 	private serverTransport: StdioServerTransport | null = null;
+
+	private pollIntervalMs: number;
+	private pollTimer: ReturnType<typeof setInterval> | null = null;
+	private polling = false;
+	private lastToolsSignature: string | null = null;
 
 	constructor(
 		camundaClient: CamundaClient,
 		logger: Logger,
 		mcpServerPath: string,
+		pollIntervalMs = 0,
 	) {
 		this.camundaClient = camundaClient;
 		this.logger = logger;
+		this.pollIntervalMs = pollIntervalMs;
 
 		this.mcpRemoteUrl = normalizeRemoteMcpUrl(
 			this.camundaClient.getConfig().restAddress,
@@ -63,25 +75,36 @@ class McpProxy {
 			},
 		);
 
-		const version = getVersion();
-
 		// Create MCP client to call remote server
 		this.client = new Client(
-			{ name: "c8ctl-mcp-proxy", version },
+			{ name: "c8ctl-mcp-proxy", version: getVersion() },
 			{ capabilities: {} },
 		);
+	}
 
-		// Initialize MCP server for STDIO (stateless mode - tools only)
-		this.mcpServer = new McpServer(
+	/**
+	 * Create the local STDIO server once the remote is connected, so the
+	 * remote's `instructions` (and server name) can be passed on to the
+	 * local MCP client.
+	 */
+	private createLocalServer(): McpServer {
+		const remoteInfo = this.client.getServerVersion();
+		const instructions = this.client.getInstructions();
+		return new McpServer(
 			{
-				name: "c8ctl-mcp-proxy",
-				version,
+				name: remoteInfo?.name
+					? `c8ctl-mcp-proxy (${remoteInfo.name})`
+					: "c8ctl-mcp-proxy",
+				version: getVersion(),
 			},
 			{
 				capabilities: {
-					// Only advertise tools capability
-					tools: {},
+					// Only advertise tools; the proxy polls the remote and sends
+					// notifications/tools/list_changed itself, because the
+					// remote (stateless HTTP) never does.
+					tools: { listChanged: this.pollIntervalMs > 0 },
 				},
+				...(instructions ? { instructions } : {}),
 			},
 		);
 	}
@@ -113,14 +136,17 @@ class McpProxy {
 			await this.client.connect(this.clientTransport);
 			this.logger.info("Connected to remote MCP server");
 
-			// Set up request forwarding handlers
-			this.setupHandlers();
+			// Create the local server and set up request forwarding handlers
+			this.mcpServer = this.createLocalServer();
+			this.setupHandlers(this.mcpServer);
 
 			// Create STDIO transport for local server
 			this.serverTransport = new StdioServerTransport();
 
 			// Connect server to STDIO transport
 			await this.mcpServer.connect(this.serverTransport);
+
+			this.startPolling();
 		} catch (error) {
 			this.logger.error(
 				`Failed to start MCP proxy: ${error instanceof Error ? error.message : String(error)}`,
@@ -142,9 +168,11 @@ class McpProxy {
 	async stop(): Promise<void> {
 		this.logger.info("Stopping MCP proxy...");
 
+		this.stopPolling();
+
 		try {
 			// Close server (internally closes serverTransport)
-			await this.mcpServer.close();
+			await this.mcpServer?.close();
 
 			// Close client (internally closes clientTransport)
 			await this.client.close();
@@ -161,15 +189,20 @@ class McpProxy {
 	 * Set up request forwarding handlers for tools only (stateless mode)
 	 * Forwards requests from STDIO server to remote MCP client
 	 */
-	private setupHandlers(): void {
+	private setupHandlers(mcpServer: McpServer): void {
 		// Forward tools/list to remote server
-		this.mcpServer.server.setRequestHandler(
+		mcpServer.server.setRequestHandler(
 			ListToolsRequestSchema,
 			async (request) => {
 				this.logger.debug("Forwarding tools/list request");
 				try {
 					const result = await this.client.listTools(request.params);
 					this.logger.debug("Received tools/list response");
+					// Track what the local client has seen, so polling only
+					// notifies about changes after this point.
+					if (!request.params?.cursor && !result.nextCursor) {
+						this.lastToolsSignature = toolsSignature(result.tools);
+					}
 					return result;
 				} catch (error) {
 					this.logger.error(
@@ -182,7 +215,7 @@ class McpProxy {
 		);
 
 		// Forward tools/call to remote server
-		this.mcpServer.server.setRequestHandler(
+		mcpServer.server.setRequestHandler(
 			CallToolRequestSchema,
 			async (request) => {
 				this.logger.debug(`Forwarding tools/call: ${request.params?.name}`);
@@ -206,6 +239,63 @@ class McpProxy {
 			"Request handlers registered (tools only, stateless mode)",
 		);
 	}
+
+	/** Fetch the full remote tool list (following pagination cursors). */
+	private async fetchAllTools(): Promise<unknown[]> {
+		const tools: unknown[] = [];
+		let cursor: string | undefined;
+		do {
+			const page = await this.client.listTools(cursor ? { cursor } : {});
+			tools.push(...page.tools);
+			cursor = page.nextCursor;
+		} while (cursor);
+		return tools;
+	}
+
+	/**
+	 * Poll the remote tools/list and notify the local client when the tool
+	 * set changes (e.g. a process was deployed mid-session).
+	 */
+	async pollOnce(): Promise<boolean> {
+		if (this.polling) return false;
+		this.polling = true;
+		try {
+			const signature = toolsSignature(await this.fetchAllTools());
+			if (this.lastToolsSignature === null) {
+				this.lastToolsSignature = signature;
+				return false;
+			}
+			if (signature === this.lastToolsSignature) return false;
+			this.lastToolsSignature = signature;
+			this.logger.debug("Remote tool list changed; notifying client");
+			await this.mcpServer?.server.sendToolListChanged();
+			return true;
+		} catch (error) {
+			this.logger.debug(
+				`tools/list poll failed: ${error instanceof Error ? error.message : String(error)}`,
+			);
+			return false;
+		} finally {
+			this.polling = false;
+		}
+	}
+
+	private startPolling(): void {
+		if (this.pollIntervalMs <= 0) return;
+		this.logger.debug(
+			`Polling remote tools/list every ${this.pollIntervalMs / 1000}s`,
+		);
+		void this.pollOnce();
+		this.pollTimer = setInterval(() => {
+			void this.pollOnce();
+		}, this.pollIntervalMs);
+		this.pollTimer.unref?.();
+	}
+
+	private stopPolling(): void {
+		if (this.pollTimer) clearInterval(this.pollTimer);
+		this.pollTimer = null;
+	}
 }
 
 // ─── defineCommand ───────────────────────────────────────────────────────────
@@ -216,74 +306,84 @@ class McpProxy {
  * Long-running: stays alive until SIGINT/SIGTERM, then stops the proxy
  * and resolves so the framework returns naturally with `{ kind: "never" }`.
  */
-export const mcpProxyCommand = defineCommand("mcp-proxy", "", async (ctx) => {
-	const allPositionals = ctx.resource
-		? [ctx.resource, ...ctx.positionals]
-		: ctx.positionals;
+export const mcpProxyCommand = defineCommand(
+	"mcp-proxy",
+	"",
+	async (ctx, flags) => {
+		const allPositionals = ctx.resource
+			? [ctx.resource, ...ctx.positionals]
+			: ctx.positionals;
 
-	const stderrLogWriter: LogWriter = {
-		log(...data: unknown[]): void {
-			console.error(...data);
-		},
-		error(...data: unknown[]): void {
-			console.error(...data);
-		},
-	};
-
-	const logger = new Logger(stderrLogWriter);
-	const mcpServerPath = allPositionals[0] ?? "/mcp/cluster";
-
-	let proxy: McpProxy | null = null;
-	try {
-		// Client creation resolves the cluster config (and validates
-		// CAMUNDA_AUTH_STRATEGY), so it must sit inside this try: a config
-		// error escaping to the framework would print hints to stdout and
-		// corrupt the MCP protocol channel.
-		const camundaClient = createClient(ctx.profile, {
-			log: {
-				transport: (evt) => {
-					logger.json(evt);
-				},
+		const stderrLogWriter: LogWriter = {
+			log(...data: unknown[]): void {
+				console.error(...data);
 			},
-		});
-		proxy = new McpProxy(camundaClient, logger, mcpServerPath);
-		await proxy.start();
+			error(...data: unknown[]): void {
+				console.error(...data);
+			},
+		};
 
-		// Block until a shutdown signal is received, then stop the proxy
-		// and resolve so the handler returns. The framework treats this as
-		// `{ kind: "never" }` and the process exits naturally.
-		await new Promise<void>((resolve) => {
-			const shutdown = (signal: string): void => {
-				logger.info(`Received ${signal}, shutting down gracefully...`);
-				const stop = proxy ? proxy.stop().catch(() => {}) : Promise.resolve();
-				void stop.then(() => resolve());
-			};
-			process.once("SIGINT", () => shutdown("SIGINT"));
-			process.once("SIGTERM", () => shutdown("SIGTERM"));
-			// Publish readiness only after graceful-shutdown signals are registered.
-			logger.info("MCP proxy started successfully");
-		});
-	} catch (error) {
-		const normalizedError = normalizeToError(error, "MCP proxy failed");
+		const logger = new Logger(stderrLogWriter);
+		const mcpServerPath = allPositionals[0] ?? "/mcp/cluster";
 
-		if (proxy) await proxy.stop().catch(() => {});
+		let proxy: McpProxy | null = null;
+		try {
+			// Client creation resolves the cluster config (and validates
+			// CAMUNDA_AUTH_STRATEGY), so it must sit inside this try: a config
+			// error escaping to the framework would print hints to stdout and
+			// corrupt the MCP protocol channel.
+			const camundaClient = createClient(ctx.profile, {
+				log: {
+					transport: (evt) => {
+						logger.json(evt);
+					},
+				},
+			});
+			const pollIntervalMs = parsePollInterval(flags["poll-interval"]);
+			proxy = new McpProxy(
+				camundaClient,
+				logger,
+				mcpServerPath,
+				pollIntervalMs,
+			);
+			await proxy.start();
 
-		// In verbose mode users want the full stack trace, so re-throw and
-		// let Node print it to stderr. The framework's default error handler
-		// short-circuits to a plain rethrow when verbose is set
-		// (see src/errors.ts), so no stdout hint is emitted in that path.
-		if (ctx.verbose) {
-			throw normalizedError;
+			// Block until a shutdown signal is received, then stop the proxy
+			// and resolve so the handler returns. The framework treats this as
+			// `{ kind: "never" }` and the process exits naturally.
+			await new Promise<void>((resolve) => {
+				const shutdown = (signal: string): void => {
+					logger.info(`Received ${signal}, shutting down gracefully...`);
+					const stop = proxy ? proxy.stop().catch(() => {}) : Promise.resolve();
+					void stop.then(() => resolve());
+				};
+				process.once("SIGINT", () => shutdown("SIGINT"));
+				process.once("SIGTERM", () => shutdown("SIGTERM"));
+				// Publish readiness only after graceful-shutdown signals are registered.
+				logger.info("MCP proxy started successfully");
+			});
+		} catch (error) {
+			const normalizedError = normalizeToError(error, "MCP proxy failed");
+
+			if (proxy) await proxy.stop().catch(() => {});
+
+			// In verbose mode users want the full stack trace, so re-throw and
+			// let Node print it to stderr. The framework's default error handler
+			// short-circuits to a plain rethrow when verbose is set
+			// (see src/errors.ts), so no stdout hint is emitted in that path.
+			if (ctx.verbose) {
+				throw normalizedError;
+			}
+
+			// MCP-proxy uses STDIO for protocol; we must NOT let the framework's
+			// default error handler write hints to stdout (that would corrupt
+			// the MCP stream for any remaining client read). Log to stderr via
+			// our stderr-backed logger and surface failure through the exit
+			// code instead of re-throwing into `handleCommandError`.
+			process.exitCode = 1;
+			logger.error(`mcp-proxy failed: ${normalizedError.message}`);
 		}
 
-		// MCP-proxy uses STDIO for protocol; we must NOT let the framework's
-		// default error handler write hints to stdout (that would corrupt
-		// the MCP stream for any remaining client read). Log to stderr via
-		// our stderr-backed logger and surface failure through the exit
-		// code instead of re-throwing into `handleCommandError`.
-		process.exitCode = 1;
-		logger.error(`mcp-proxy failed: ${normalizedError.message}`);
-	}
-
-	return { kind: "never" };
-});
+		return { kind: "never" };
+	},
+);
