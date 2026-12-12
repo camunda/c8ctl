@@ -13,6 +13,7 @@ import {
 	resolveClusterConfig,
 	setHeaderCaseInsensitive,
 } from "./config.ts";
+import { restBase, trimTrailingSlashes } from "./gateway-base.ts";
 import { getLogger, isRecord } from "./logger.ts";
 import { c8ctl } from "./runtime.ts";
 
@@ -60,11 +61,6 @@ function normalizeBaseUrl(baseUrl: string): string {
 }
 
 /** Without a regex, which is quadratic on a long run of slashes. */
-function trimTrailingSlashes(value: string): string {
-	let end = value.length;
-	while (end > 0 && value[end - 1] === "/") end--;
-	return value.slice(0, end);
-}
 
 /**
  * Wrap a fetch implementation so every request made under a gateway-fronted
@@ -99,9 +95,7 @@ export function buildGatewayFetch(opts: {
 	const headerEntries = Object.entries(opts.headers ?? {});
 
 	const strippedBase = normalizeBaseUrl(opts.baseUrl);
-	const sdkComputedBase = /\/v2$/i.test(strippedBase)
-		? strippedBase
-		: `${strippedBase}/v2`;
+	const sdkComputedBase = restBase(strippedBase);
 
 	// When baseUrl already ends in /v2, the SDK never appends anything, so
 	// rewriting would always produce the same URL the request already has.
@@ -639,5 +633,5 @@ export function restBaseUrlForProfile(profile?: string): string {
 	const config = resolveClusterConfig(profile);
 	const stripped = trimTrailingSlashes(config.baseUrl.trim());
 	if (restAddressExactForProfile(profile)) return stripped;
-	return /\/v2$/i.test(stripped) ? stripped : `${stripped}/v2`;
+	return restBase(stripped);
 }

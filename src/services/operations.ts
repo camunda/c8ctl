@@ -29,6 +29,7 @@ import {
 	connect,
 	DEFAULT_PAGE_SIZE,
 	fetchAllPages,
+	gatewayRoot,
 	getUserDataDir,
 	invokeClientCall,
 	isRecord,
@@ -629,10 +630,7 @@ function catalogBase(
 ): string {
 	if (restAddressExact) return restAddress;
 	if (!path.startsWith(`${CLUSTER_SCOPED_PREFIX}/`)) return restAddress;
-	let end = restAddress.length;
-	while (end > 0 && restAddress[end - 1] === "/") end--;
-	const trimmed = restAddress.slice(0, end);
-	return trimmed.endsWith("/v2") ? trimmed.slice(0, -"/v2".length) : trimmed;
+	return gatewayRoot(restAddress);
 }
 
 /**
