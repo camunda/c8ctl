@@ -118,7 +118,9 @@ export function handleCommandError(
 	// already names the path and the fix: render it as one line, with no
 	// "Failed to ..." heading, verbose hint or stack.
 	if (error instanceof DataDirWriteError) {
-		logger.error(dataDirErrorMessage(error));
+		logger.error(dataDirErrorMessage(error), undefined, {
+			code: error.code,
+		});
 		process.exit(1);
 	}
 

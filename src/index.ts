@@ -845,7 +845,13 @@ try {
 				// user-facing diagnosis (see core/errors.ts). Render it as one
 				// error line — "Unexpected error" plus a stack would bury it.
 				if (error instanceof DataDirWriteError) {
-					getLogger(c8ctl.outputMode).error(dataDirErrorMessage(error));
+					getLogger(c8ctl.outputMode).error(
+						dataDirErrorMessage(error),
+						undefined,
+						{
+							code: error.code,
+						},
+					);
 					process.exit(1);
 				}
 				if (error instanceof SilentError) {

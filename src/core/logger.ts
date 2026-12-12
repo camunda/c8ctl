@@ -310,7 +310,7 @@ export class Logger {
 		}
 	}
 
-	error(message: string, error?: Error): void {
+	error(message: string, error?: Error, options: { code?: string } = {}): void {
 		if (this.mode === "text") {
 			this._writeError(`✗ ${message}`);
 			if (error) {
@@ -326,6 +326,7 @@ export class Logger {
 			}
 		} else {
 			const output: Record<string, unknown> = { status: "error", message };
+			if (options.code !== undefined) output.code = options.code;
 			if (error) {
 				output.error = error.message;
 				// The stable code is the machine-readable part of the error
