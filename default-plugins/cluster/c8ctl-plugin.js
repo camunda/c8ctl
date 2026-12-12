@@ -19,6 +19,8 @@ import {
   renameSync,
   rmSync,
   readdirSync,
+  unlinkSync,
+  linkSync,
   readFileSync,
   readSync,
   realpathSync,
@@ -1010,6 +1012,206 @@ export function getC8RunBinaryPath(config) {
   return binaryPath;
 }
 
+// ---------------------------------------------------------------------------
+// Cross-process version lock (#569)
+// ---------------------------------------------------------------------------
+//
+// `cluster start` only publishes its running record once c8run is healthy, so
+// before that a concurrent `install --check-for-updates`, `delete` or `purge`
+// of the same version could not see it and would remove the install out from
+// under it. Every operation that mutates `c8run-<version>` or launches from it
+// therefore holds a per-version lockfile for its whole critical section.
+//
+// The lock is a bespoke `O_EXCL` file (`open(..., 'wx')`), which is atomic on
+// Linux, macOS and Windows, so no dependency or `flock` is needed. It records
+// the holder's PID and process start signature; a lock whose holder is gone
+// (or whose PID was reused by another process) is stale and is taken over, so
+// a crashed holder never wedges the cache.
+
+const LOCK_STALE_EMPTY_MS = 10_000;
+const heldVersionLocks = new Map();
+let lockExitHookInstalled = false;
+
+export function getVersionLockPath(cacheDir, version) {
+  return join(cacheDir, `c8run-${version}.lock`);
+}
+
+function readLockOwner(lockPath) {
+  let raw;
+  try {
+    raw = readFileSync(lockPath, 'utf-8');
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return { missing: true };
+    throw error;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && Number.isInteger(parsed.pid)) return { raw, owner: parsed };
+  } catch {
+    // fall through: unparsable (holder crashed between create and write)
+  }
+  return { raw, owner: null };
+}
+
+/** True when the lock's recorded holder is no longer the live process that took it. */
+export function isLockOwnerStale(owner, lockPath) {
+  if (!owner) {
+    // Unreadable content: only stale once it is old enough that a writer
+    // cannot still be between create and write.
+    try {
+      return Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_EMPTY_MS;
+    } catch {
+      return true;
+    }
+  }
+  if (!isPidAlive(owner.pid)) return true;
+  if (owner.signature) {
+    const current = processStartSignature(owner.pid);
+    if (current && current !== owner.signature) return true;
+  }
+  return false;
+}
+
+function removeStaleLock(lockPath, observedRaw) {
+  // Move the stale lock aside atomically, then confirm we moved the one we
+  // judged stale. If another process replaced it in between, put theirs back.
+  const aside = `${lockPath}.stale-${process.pid}-${Date.now()}`;
+  try {
+    renameSync(lockPath, aside);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return;
+    throw error;
+  }
+  let movedRaw = null;
+  try {
+    movedRaw = readFileSync(aside, 'utf-8');
+  } catch {
+    // ignore
+  }
+  if (movedRaw !== observedRaw) {
+    try {
+      linkSync(aside, lockPath);
+    } catch {
+      // someone else already holds a new lock; nothing more we can do
+    }
+  }
+  try {
+    unlinkSync(aside);
+  } catch {
+    // ignore
+  }
+}
+
+function installLockExitHook() {
+  if (lockExitHookInstalled) return;
+  lockExitHookInstalled = true;
+  process.on('exit', () => {
+    for (const lockPath of heldVersionLocks.keys()) {
+      releaseLockFile(lockPath);
+    }
+  });
+}
+
+function releaseLockFile(lockPath) {
+  heldVersionLocks.delete(lockPath);
+  const { owner } = readLockOwner(lockPath);
+  if (owner && owner.pid === process.pid) {
+    try {
+      unlinkSync(lockPath);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/**
+ * Describe who holds the version lock, if anyone other than this process does.
+ * Returns null when it is free, stale, or held by this process.
+ */
+export function versionLockHolder(cacheDir, version) {
+  const lockPath = getVersionLockPath(cacheDir, version);
+  const { missing, owner } = readLockOwner(lockPath);
+  if (missing) return null;
+  if (owner && owner.pid === process.pid) return null;
+  if (isLockOwnerStale(owner, lockPath)) return null;
+  return owner ?? { pid: null };
+}
+
+/**
+ * Acquire the per-version lock, waiting up to `timeoutMs` for a live holder.
+ * Re-entrant within one process. Returns a release function.
+ */
+export async function acquireVersionLock(
+  cacheDir,
+  version,
+  { operation = 'cluster operation', timeoutMs, pollMs = 100 } = {},
+) {
+  const lockPath = getVersionLockPath(cacheDir, version);
+  const held = heldVersionLocks.get(lockPath);
+  if (held) {
+    held.count += 1;
+    return () => releaseVersionLock(lockPath);
+  }
+  const waitMs = timeoutMs ?? msFromEnv('C8CTL_CLUSTER_LOCK_WAIT_MS', 2000);
+  mkdirSync(cacheDir, { recursive: true });
+  const deadline = Date.now() + waitMs;
+  const content = JSON.stringify({
+    pid: process.pid,
+    signature: processStartSignature(process.pid),
+    operation,
+    version,
+    createdAt: new Date().toISOString(),
+  });
+  for (;;) {
+    try {
+      const fd = openSync(lockPath, 'wx');
+      try {
+        writeFileSync(fd, content);
+      } finally {
+        closeSync(fd);
+      }
+      heldVersionLocks.set(lockPath, { count: 1 });
+      installLockExitHook();
+      return () => releaseVersionLock(lockPath);
+    } catch (error) {
+      if (!error || error.code !== 'EEXIST') throw error;
+    }
+    const { missing, raw, owner } = readLockOwner(lockPath);
+    if (missing) continue;
+    if (isLockOwnerStale(owner, lockPath)) {
+      removeStaleLock(lockPath, raw);
+      continue;
+    }
+    if (Date.now() >= deadline) {
+      const who = owner
+        ? `another c8ctl process (PID ${owner.pid}${owner.operation ? `, ${owner.operation}` : ''})`
+        : 'another c8ctl process';
+      throw new Error(
+        `c8run ${version} is in use by ${who}. Wait for it to finish and try again. ` +
+          `If no such process is running, remove ${lockPath}.`,
+      );
+    }
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
+function releaseVersionLock(lockPath) {
+  const held = heldVersionLocks.get(lockPath);
+  if (!held) return;
+  held.count -= 1;
+  if (held.count <= 0) releaseLockFile(lockPath);
+}
+
+/** Run `fn` while holding the per-version lock. */
+export async function withVersionLock(cacheDir, version, operation, fn) {
+  const release = await acquireVersionLock(cacheDir, version, { operation });
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
 export function purgeInstalledVersion(config, { reason } = {}) {
   const logger = getLogger();
 
@@ -1023,6 +1225,15 @@ export function purgeInstalledVersion(config, { reason } = {}) {
     throw new Error(
       `Refusing to remove c8run ${config.version}: an instance started from this version is still running. ` +
         'Stop it first with "c8ctl cluster stop".',
+    );
+  }
+  // Nor while another process holds this version's lock: a concurrent start
+  // is between spawn and publishing its running record (#569).
+  const holder = versionLockHolder(config.cacheDir, config.version);
+  if (holder) {
+    throw new Error(
+      `Refusing to remove c8run ${config.version}: it is in use by another c8ctl process` +
+        `${holder.pid ? ` (PID ${holder.pid}${holder.operation ? `, ${holder.operation}` : ''})` : ''}.`,
     );
   }
 
@@ -4062,6 +4273,17 @@ function isVersionRunning(cacheDir, version) {
 // ---------------------------------------------------------------------------
 
 export async function deleteVersion(cacheDir, versionSpec, plan) {
+  if (!plan) {
+    plan = await planInstallTarget(cacheDir, versionSpec);
+    applyPlan(cacheDir, plan);
+  }
+  const locked = plan;
+  return withVersionLock(cacheDir, plan.version, 'cluster delete', () =>
+    deleteVersionLocked(cacheDir, versionSpec, locked),
+  );
+}
+
+async function deleteVersionLocked(cacheDir, versionSpec, plan) {
   const logger = getLogger();
 
   if (!versionSpec) {
@@ -4121,6 +4343,17 @@ export async function deleteVersion(cacheDir, versionSpec, plan) {
 // ---------------------------------------------------------------------------
 
 export async function purgeClusterData(cacheDir, versionSpec, plan) {
+  if (!plan) {
+    plan = await planInstallTarget(cacheDir, versionSpec);
+    applyPlan(cacheDir, plan);
+  }
+  const locked = plan;
+  return withVersionLock(cacheDir, plan.version, 'cluster purge', () =>
+    purgeClusterDataLocked(cacheDir, versionSpec, locked),
+  );
+}
+
+async function purgeClusterDataLocked(cacheDir, versionSpec, plan) {
   const logger = getLogger();
 
   if (!plan) {
@@ -4834,8 +5067,13 @@ export const commands = {
 
     if (parsed.subcommand === 'start') {
       try {
-        await ensureC8RunInstalled(config);
-        await startC8Run(config, parsed.debug, parsed.startArgs, parsed.port);
+        // Hold the version lock across install and spawn until the running
+        // record is published, so no concurrent install/delete/purge can
+        // remove the install mid-start (#569).
+        await withVersionLock(theCacheDir, version, 'cluster start', async () => {
+          await ensureC8RunInstalled(config);
+          await startC8Run(config, parsed.debug, parsed.startArgs, parsed.port);
+        });
       } catch (error) {
         logger.error(`Failed to start cluster: ${formatErrorWithCause(error)}`);
         await flushStartHints(config);
@@ -4881,7 +5119,9 @@ export const commands = {
       }
     } else if (parsed.subcommand === 'install') {
       try {
-        await ensureC8RunInstalled(config);
+        await withVersionLock(theCacheDir, version, 'cluster install', () =>
+          ensureC8RunInstalled(config),
+        );
         logger.info(`Version ${version} is ready. Start it with: c8ctl cluster start ${parsed.version || ''}`);
       } catch (error) {
         logger.error(`Failed to install version: ${formatErrorWithCause(error)}`);
