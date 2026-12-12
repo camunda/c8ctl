@@ -170,22 +170,54 @@ function markDotPatternSegment(segment: string): string {
 		} else if (c === ".") {
 			out += `[.${DOT_MARK}]`;
 		} else if (c === "[") {
-			const close = segment.indexOf(
-				"]",
-				i + (/[!^]/.test(segment[i + 1] ?? "") ? 3 : 2),
-			);
+			const close = classEnd(segment, i);
 			if (close === -1) {
 				out += c;
 				continue;
 			}
-			const cls = segment.slice(i, close);
-			out += cls.includes(".") ? `${cls}${DOT_MARK}]` : `${cls}]`;
+			const cls = segment.slice(i, close + 1);
+			// Ask the matcher itself whether the class accepts a dot (ranges
+			// such as `[+-0]`, negations, POSIX classes), then let the class
+			// or the marker match, without editing the class.
+			// A negated class that rejects the dot must reject the marker too.
+			if (matchesGlob("x.", `x${cls}`)) {
+				out += `@(${cls}|${DOT_MARK})`;
+			} else if (cls[1] === "!" || cls[1] === "^") {
+				const body = cls.slice(2);
+				const first = body[0] === "]" || body[0] === "-" ? `\\${body}` : body;
+				out += `[${cls[1]}${DOT_MARK}${first}`;
+			} else {
+				out += cls;
+			}
 			i = close;
 		} else {
 			out += c;
 		}
 	}
 	return out;
+}
+
+/**
+ * Index of the `]` closing the bracket expression that opens at `start`, or -1.
+ * A `]` right after `[`, `[!` or `[^` is literal, a backslash escapes the next
+ * character, and `[:name:]` (also `[.x.]`, `[=x=]`) is skipped as a whole.
+ */
+function classEnd(segment: string, start: number): number {
+	let j = start + 1;
+	if (segment[j] === "!" || segment[j] === "^") j++;
+	if (segment[j] === "]") j++;
+	for (; j < segment.length; j++) {
+		const c = segment[j];
+		if (c === "\\") {
+			j++;
+		} else if (c === "[" && /[:.=]/.test(segment[j + 1] ?? "")) {
+			const end = segment.indexOf(`${segment[j + 1]}]`, j + 2);
+			if (end !== -1) j = end + 1;
+		} else if (c === "]") {
+			return j;
+		}
+	}
+	return -1;
 }
 
 function markDotPatternSegments(pattern: string): string {

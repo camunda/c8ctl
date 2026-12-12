@@ -441,6 +441,50 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		],
 	},
 	{
+		name: "class with a literal hyphen keeps its members ([.-]archive/)",
+		patterns: ["[.-]archive/"],
+		expect: [
+			[".archive/a.bpmn", true],
+			["-archive/a.bpmn", true],
+			["xarchive/a.bpmn", false],
+		],
+	},
+	{
+		name: "negated class with a hyphen ([!.-]archive/)",
+		patterns: ["[!.-]archive/"],
+		expect: [
+			[".archive/a.bpmn", false],
+			["-archive/a.bpmn", false],
+			["xarchive/a.bpmn", true],
+		],
+	},
+	{
+		name: "range that contains the dot ([+-0]archive/)",
+		patterns: ["[+-0]archive/"],
+		expect: [
+			[".archive/a.bpmn", true],
+			["-archive/a.bpmn", true],
+			["xarchive/a.bpmn", false],
+		],
+	},
+	{
+		name: "negated range that contains the dot ([!+-0]archive/)",
+		patterns: ["[!+-0]archive/"],
+		expect: [
+			[".archive/a.bpmn", false],
+			["xarchive/a.bpmn", true],
+		],
+	},
+	{
+		name: "POSIX class next to a literal dot ([[:alpha:].]archive/)",
+		patterns: ["[[:alpha:].]archive/"],
+		expect: [
+			["aarchive/a.bpmn", true],
+			[".archive/a.bpmn", true],
+			["1archive/a.bpmn", false],
+		],
+	},
+	{
 		name: "literal dot patterns still require the dot (.*/)",
 		patterns: [".*/"],
 		expect: [
