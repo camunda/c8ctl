@@ -32,7 +32,10 @@ import {
 	specOperations,
 	specServerUrl,
 } from "../../src/services/extension-spec.ts";
-import { removeExtension } from "../../src/services/extensions.ts";
+import {
+	addExtension,
+	removeExtension,
+} from "../../src/services/extensions.ts";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
 
@@ -1261,5 +1264,114 @@ describe("specServerUrl", () => {
 			specServerUrl({ servers: [{ url: "/api" }] }, url),
 			"https://example.com/api",
 		);
+	});
+});
+
+describe("spec redirects from https to http", () => {
+	const spec = JSON.stringify({
+		openapi: "3.0.0",
+		info: { title: "t", version: "1" },
+		servers: [{ url: "/api" }],
+		paths: {},
+	});
+	function servedFrom(finalUrl: string): typeof fetch {
+		return async () => {
+			const res = new Response(spec, {
+				status: 200,
+				headers: { "content-type": "application/json" },
+			});
+			Object.defineProperty(res, "url", { value: finalUrl });
+			return res;
+		};
+	}
+
+	test("refuses an https spec URL that redirects to http", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-1091-"));
+		try {
+			await assert.rejects(
+				addExtension(
+					{ name: "billing", spec: { url: "https://example.com/spec.json" } },
+					{ dataDir, fetch: servedFrom("http://example.com/spec.json") },
+				),
+				(error: unknown) =>
+					error instanceof C8ctlError &&
+					error.field === "spec" &&
+					/https to http/.test(error.message),
+			);
+			assert.strictEqual(
+				existsSync(join(dataDir, "extensions", "billing")),
+				false,
+			);
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	test("keeps an https redirect target and its https base URL", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-1091-"));
+		try {
+			const added = await addExtension(
+				{ name: "billing", spec: { url: "https://example.com/spec.json" } },
+				{ dataDir, fetch: servedFrom("https://example.com/v2/spec.json") },
+			);
+			assert.strictEqual(added.baseUrl, "https://example.com/api");
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	test("refuses an intermediate http hop before requesting it", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-1091-"));
+		const requested: string[] = [];
+		const chain: typeof fetch = async (input) => {
+			const target = String(input);
+			requested.push(target);
+			if (target === "https://example.com/spec.json") {
+				return new Response(null, {
+					status: 302,
+					headers: { location: "http://evil.example/hop" },
+				});
+			}
+			return new Response(null, {
+				status: 302,
+				headers: { location: "https://evil.example/spec.json" },
+			});
+		};
+		try {
+			await assert.rejects(
+				addExtension(
+					{ name: "billing", spec: { url: "https://example.com/spec.json" } },
+					{ dataDir, fetch: chain },
+				),
+				(error: unknown) =>
+					error instanceof C8ctlError && /https to http/.test(error.message),
+			);
+			assert.deepStrictEqual(requested, ["https://example.com/spec.json"]);
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	test("follows an https-only redirect chain hop by hop", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-1091-"));
+		const chain: typeof fetch = async (input) =>
+			String(input) === "https://example.com/spec.json"
+				? new Response(null, {
+						status: 301,
+						headers: { location: "/v2/spec.json" },
+					})
+				: new Response(spec, {
+						status: 200,
+						headers: { "content-type": "application/json" },
+					});
+		try {
+			const added = await addExtension(
+				{ name: "billing", spec: { url: "https://example.com/spec.json" } },
+				{ dataDir, fetch: chain },
+			);
+			assert.strictEqual(added.baseUrl, "https://example.com/api");
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
 	});
 });

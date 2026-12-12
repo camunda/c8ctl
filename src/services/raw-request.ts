@@ -64,7 +64,16 @@ export interface RawRequestInput {
 	 * Only `GET` and `HEAD` are retried. Default: 1 (no retry).
 	 */
 	attempts?: number;
+	/**
+	 * Follow redirects one hop at a time and refuse any hop from https to
+	 * http before it is requested (only for requests without credentials,
+	 * which never follow a redirect). Default: false.
+	 */
+	refuseDowngradeRedirects?: boolean;
 }
+
+/** The most redirect hops followed when they are followed one at a time. */
+const MAX_REDIRECTS = 20;
 
 /** A request as `--dry-run` shows it. */
 export interface RawRequestPreview {
@@ -282,13 +291,44 @@ async function sendOnce(
 		Object.keys(input.headers ?? {}).some(
 			(name) => !NON_CREDENTIAL_HEADERS.has(name.toLowerCase()),
 		);
-	const res = await fetchImpl(url, {
-		method: input.method.toUpperCase(),
-		headers,
-		...(credentialed && { redirect: "manual" as const }),
-		...(body !== undefined && { body }),
-		...(signal && { signal }),
-	});
+	const manual = credentialed || input.refuseDowngradeRedirects === true;
+	const send = (target: string) =>
+		fetchImpl(target, {
+			method: input.method.toUpperCase(),
+			headers,
+			...(manual && { redirect: "manual" as const }),
+			...(body !== undefined && { body }),
+			...(signal && { signal }),
+		});
+	let current = url;
+	let res = await send(current);
+	if (!credentialed && input.refuseDowngradeRedirects === true) {
+		for (let hops = 0; ; hops++) {
+			const location = res.headers.get("location");
+			if (!(res.status >= 300 && res.status < 400 && res.status !== 304)) {
+				break;
+			}
+			if (!location || hops >= MAX_REDIRECTS) {
+				throw new C8ctlError(
+					"request-rejected",
+					`The server redirected the request from ${current} ${location ? `more than ${MAX_REDIRECTS} times` : "without a Location header"}.`,
+				);
+			}
+			const next = new URL(location, current).toString();
+			if (
+				new URL(current).protocol === "https:" &&
+				new URL(next).protocol !== "https:"
+			) {
+				throw new C8ctlError(
+					"request-rejected",
+					`${current} redirected to ${next}; c8ctl does not follow a redirect from https to http.`,
+				);
+			}
+			await res.body?.cancel();
+			current = next;
+			res = await send(current);
+		}
+	}
 	const bytes = await readLimited(res, input.maxResponseBytes);
 	const responseHeaders: Record<string, string> = {};
 	res.headers.forEach((value, name) => {
@@ -317,7 +357,7 @@ async function sendOnce(
 		status: res.status,
 		headers: responseHeaders,
 		bytes,
-		url: res.url || url,
+		url: res.url || current,
 	};
 }
 
