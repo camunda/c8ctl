@@ -1345,9 +1345,35 @@ describe("spec redirects from https to http", () => {
 					{ dataDir, fetch: chain },
 				),
 				(error: unknown) =>
-					error instanceof C8ctlError && /https to http/.test(error.message),
+					error instanceof C8ctlError &&
+					error.code === "request-rejected" &&
+					error.field === "spec" &&
+					/https to http/.test(error.message),
 			);
 			assert.deepStrictEqual(requested, ["https://example.com/spec.json"]);
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	test("names the spec field when the first hop goes from https to http", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-1091-"));
+		const firstHop: typeof fetch = async () =>
+			new Response(null, {
+				status: 301,
+				headers: { location: "http://example.com/spec.json" },
+			});
+		try {
+			await assert.rejects(
+				addExtension(
+					{ name: "billing", spec: { url: "https://example.com/spec.json" } },
+					{ dataDir, fetch: firstHop },
+				),
+				(error: unknown) =>
+					error instanceof C8ctlError &&
+					error.code === "request-rejected" &&
+					error.field === "spec",
+			);
 		} finally {
 			rmSync(dataDir, { recursive: true, force: true });
 		}

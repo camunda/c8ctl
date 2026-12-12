@@ -70,6 +70,8 @@ export interface RawRequestInput {
 	 * which never follow a redirect). Default: false.
 	 */
 	refuseDowngradeRedirects?: boolean;
+	/** The `field` a refused redirect hop's error names (e.g. `spec`). */
+	redirectErrorField?: string;
 }
 
 /** The most redirect hops followed when they are followed one at a time. */
@@ -305,6 +307,10 @@ async function sendOnce(
 	let current = url;
 	let res = await send(current);
 	if (!credentialed && input.refuseDowngradeRedirects === true) {
+		const redirectField =
+			input.redirectErrorField !== undefined
+				? { field: input.redirectErrorField }
+				: undefined;
 		for (let hops = 0; ; hops++) {
 			const location = res.headers.get("location");
 			if (!(res.status >= 300 && res.status < 400 && res.status !== 304)) {
@@ -316,6 +322,7 @@ async function sendOnce(
 				throw new C8ctlError(
 					"request-rejected",
 					`The server redirected the request from ${current} ${location ? `more than ${MAX_REDIRECTS} times` : "without a Location header"}.`,
+					redirectField,
 				);
 			}
 			const next = new URL(location, current).toString();
@@ -326,6 +333,7 @@ async function sendOnce(
 				throw new C8ctlError(
 					"request-rejected",
 					`${current} redirected to ${next}; c8ctl does not follow a redirect from https to http.`,
+					redirectField,
 				);
 			}
 			// Fetch's redirect rules: 303 (except HEAD), and 301/302 for a

@@ -494,6 +494,7 @@ async function fetchSpec(
 				maxResponseBytes: MAX_SPEC_BYTES,
 				attempts: 3,
 				refuseDowngradeRedirects: true,
+				redirectErrorField: "spec",
 			},
 			ctx,
 		);
