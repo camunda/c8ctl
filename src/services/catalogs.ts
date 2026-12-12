@@ -290,17 +290,17 @@ function readSpecFile(path: string): Uint8Array {
  * in springdoc's swagger-config, else the group's default path.
  */
 async function clusterSpecUrl(
-	defaultUrl: string,
+	base: string,
 	headers: Record<string, string>,
 	ctx: C8ctlContext,
-): Promise<string> {
-	const origin = new URL(defaultUrl).origin;
+): Promise<string | undefined> {
+	const origin = new URL(base).origin;
 	let config: unknown;
 	try {
 		const res = await rawResponse(
 			{
 				method: "GET",
-				url: `${origin}${CLUSTER_SPEC_CONFIG_PATH}`,
+				url: `${base}${CLUSTER_SPEC_CONFIG_PATH}`,
 				headers: { ...headers, accept: "application/json" },
 				maxResponseBytes: MAX_CATALOG_SPEC_BYTES,
 				attempts: 3,
@@ -312,7 +312,7 @@ async function clusterSpecUrl(
 	} catch (error) {
 		if (error instanceof C8ctlError && error.code === "cancelled") throw error;
 		// No swagger-config: try the group's default path.
-		return defaultUrl;
+		return undefined;
 	}
 	const urls =
 		isRecord(config) && Array.isArray(config.urls) ? config.urls : [];
@@ -331,7 +331,21 @@ async function clusterSpecUrl(
 			}
 		}
 	}
-	return defaultUrl;
+	return undefined;
+}
+
+/**
+ * The bases the cluster's spec may be served under, most specific first:
+ * the REST address's parent (without a trailing `/v2`, the base
+ * cluster-scoped operations use), then the origin root.
+ */
+export function clusterSpecBases(restAddress: string): string[] {
+	const url = new URL(restAddress);
+	let path = url.pathname.replace(/\/+$/, "");
+	if (path.endsWith("/v2")) path = path.slice(0, -"/v2".length);
+	path = path.replace(/\/+$/, "");
+	const parent = `${url.origin}${path}`;
+	return parent === url.origin ? [url.origin] : [parent, url.origin];
 }
 
 /**
@@ -417,9 +431,9 @@ async function fetchInto(
 	if (input.fromCluster) {
 		const { client } = connect(input.fromCluster.target, ctx);
 		const restAddress = client.getConfig().restAddress;
-		let url: string;
+		let bases: string[];
 		try {
-			url = `${new URL(restAddress).origin}${CLUSTER_SPEC_PATH}`;
+			bases = clusterSpecBases(restAddress);
 		} catch {
 			throw invalid(
 				`The cluster has no valid REST address (${restAddress}).`,
@@ -428,30 +442,48 @@ async function fetchInto(
 		}
 		const headers = await callCluster(() => client.getAuthHeaders(), ctx);
 		const clientCtx = withClientFetch(client, ctx);
-		url = await clusterSpecUrl(url, headers, clientCtx);
+		let advertised: string | undefined;
+		for (const base of bases) {
+			advertised = await clusterSpecUrl(base, headers, clientCtx);
+			if (advertised !== undefined) break;
+		}
+		const candidates =
+			advertised !== undefined
+				? [advertised]
+				: bases.map((base) => `${base}${CLUSTER_SPEC_PATH}`);
 		// Sent with the client's fetch: a gateway profile's custom headers.
-		let res: Awaited<ReturnType<typeof rawResponse>>;
-		try {
-			res = await rawResponse(
-				{
-					method: "GET",
-					url,
-					headers: { ...headers, accept: "application/json" },
-					maxResponseBytes: MAX_CATALOG_SPEC_BYTES,
-					attempts: 3,
-					credentialed: true,
-				},
-				clientCtx,
-			);
-		} catch (error) {
-			if (error instanceof C8ctlError && error.code === "not-found") {
-				throw new C8ctlError(
-					"invalid-spec",
-					`The cluster does not serve the '${CLUSTER_SPEC_GROUP}' spec (${url}). Use --ref <branch> instead; the current catalog is kept.`,
-					{ cause: error, details: { url } },
+		let res: Awaited<ReturnType<typeof rawResponse>> | undefined;
+		let url = candidates[0] ?? "";
+		let notFound: C8ctlError | undefined;
+		for (const candidate of candidates) {
+			try {
+				res = await rawResponse(
+					{
+						method: "GET",
+						url: candidate,
+						headers: { ...headers, accept: "application/json" },
+						maxResponseBytes: MAX_CATALOG_SPEC_BYTES,
+						attempts: 3,
+						credentialed: true,
+					},
+					clientCtx,
 				);
+				url = candidate;
+				break;
+			} catch (error) {
+				if (error instanceof C8ctlError && error.code === "not-found") {
+					notFound ??= error;
+					continue;
+				}
+				throw error;
 			}
-			throw error;
+		}
+		if (res === undefined) {
+			throw new C8ctlError(
+				"invalid-spec",
+				`The cluster does not serve the '${CLUSTER_SPEC_GROUP}' spec (${url}). Use --ref <branch> instead; the current catalog is kept.`,
+				{ cause: notFound, details: { url } },
+			);
 		}
 		assertClusterSpec(res.bytes, url);
 		write(res.bytes);

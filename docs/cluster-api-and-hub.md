@@ -80,6 +80,8 @@ c8ctl hub refresh --spec https://example.com/hub.json # Hub: a spec file or URL
 c8ctl cluster-api refresh --reset                     # use the SDK catalog again
 ```
 
+`--from-cluster` looks for the spec under the path of the REST address first (for `https://host/core/v2`, under `https://host/core/v3/api-docs/…`), then at the root of the host.
+
 `--ref` clones the spec directory of camunda/camunda (`--repo` for another repository) and needs `git`. c8ctl builds the catalog with the same naming rules as the SDKs and caches it in its data directory (`catalogs/<namespace>/catalog.json`). A refresh replaces the cache atomically: a failed refresh leaves the previous catalog in place. If the cache is unreadable, c8ctl warns and uses the SDK catalog.
 
 `--help` shows where the catalog comes from, and marks the commands that the installed SDK does not know with `(new)`; `catalog` reports the same in its `catalog` key and with `"inSdk": false`. c8ctl still sends every operation the SDK knows through the SDK. A new operation goes out as a plain HTTP request to the profile's REST address, with the profile's credentials, custom headers and `exactBaseUrl` setting and the active tenant as the default, and `--dry-run` previews it. A query parameter of a new operation named like a `refresh` flag (`spec`, `reset`, `ref`, `repo`, `from-cluster`) gets a `query-` prefix too. Refresh and reset regenerate installed shell completions. Commands use the operation-level metadata only: the minimum Camunda version of a new field is not shown yet.

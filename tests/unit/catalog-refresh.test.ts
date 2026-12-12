@@ -25,6 +25,7 @@ import { C8ctlError } from "../../src/core/index.ts";
 import {
 	callOperationByName,
 	callOperationRequest,
+	clusterSpecBases,
 	getApiCatalogStatus,
 	refreshApiCatalog,
 	resetApiCatalog,
@@ -73,6 +74,9 @@ describe("API catalog refresh", () => {
 	const DEFAULT_GROUP_PATH = "/v3/api-docs/Orchestration%20Cluster%20API";
 	let groupDocPath = DEFAULT_GROUP_PATH;
 	let advertisedGroupUrl: string | undefined;
+	// When set, the spec endpoints are served only under this path prefix.
+	let specPrefix = "";
+	let swaggerConfigMissing = false;
 	const requests: {
 		method?: string;
 		url?: string;
@@ -118,6 +122,19 @@ describe("API catalog refresh", () => {
 							detail: `rejected token ${HUB_TOKEN}`,
 						}),
 					);
+					return;
+				}
+				if (specPrefix && req.url?.includes("/v3/api-docs")) {
+					if (!req.url.startsWith(`${specPrefix}/`)) {
+						res.statusCode = 404;
+						res.end();
+						return;
+					}
+					req.url = req.url.slice(specPrefix.length);
+				}
+				if (swaggerConfigMissing && req.url === "/v3/api-docs/swagger-config") {
+					res.statusCode = 404;
+					res.end();
 					return;
 				}
 				res.setHeader("content-type", "application/json");
@@ -778,6 +795,77 @@ describe("API catalog refresh", () => {
 				(r) => r.url === "/v3/api-docs/Orchestration%20Cluster%20API",
 			);
 			assert.strictEqual(spec?.apiKey, "gateway-key");
+		});
+
+		test("--from-cluster finds the spec under the REST address's path", async () => {
+			specPrefix = "/core";
+			advertisedGroupUrl = "/core/v3/api-docs/Orchestration Cluster API";
+			try {
+				const result = await refreshApiCatalog(
+					{
+						namespace: "cluster-api",
+						fromCluster: {
+							target: {
+								cluster: {
+									baseUrl: `http://127.0.0.1:${port}/core/v2`,
+									authStrategy: "NONE" as const,
+								},
+							},
+						},
+					},
+					{ dataDir },
+				);
+				assert.deepStrictEqual(result.manifest.source, {
+					kind: "cluster",
+					url: `http://127.0.0.1:${port}/core/v3/api-docs/Orchestration%20Cluster%20API`,
+				});
+			} finally {
+				specPrefix = "";
+				advertisedGroupUrl = undefined;
+			}
+		});
+
+		test("--from-cluster falls back to the default group path under the REST address's path", async () => {
+			specPrefix = "/core";
+			swaggerConfigMissing = true;
+			try {
+				const result = await refreshApiCatalog(
+					{
+						namespace: "cluster-api",
+						fromCluster: {
+							target: {
+								cluster: {
+									baseUrl: `http://127.0.0.1:${port}/core/v2`,
+									authStrategy: "NONE" as const,
+								},
+							},
+						},
+					},
+					{ dataDir },
+				);
+				assert.deepStrictEqual(result.manifest.source, {
+					kind: "cluster",
+					url: `http://127.0.0.1:${port}/core${DEFAULT_GROUP_PATH}`,
+				});
+			} finally {
+				specPrefix = "";
+				swaggerConfigMissing = false;
+			}
+		});
+
+		test("clusterSpecBases tries the REST address's parent, then the origin", () => {
+			assert.deepStrictEqual(clusterSpecBases("https://h/core/v2"), [
+				"https://h/core",
+				"https://h",
+			]);
+			assert.deepStrictEqual(clusterSpecBases("https://h/core/v2/"), [
+				"https://h/core",
+				"https://h",
+			]);
+			assert.deepStrictEqual(clusterSpecBases("https://h/v2"), ["https://h"]);
+			assert.deepStrictEqual(clusterSpecBases("https://h:8080"), [
+				"https://h:8080",
+			]);
 		});
 
 		test("--from-cluster follows a custom same-origin group URL from swagger-config", async () => {
