@@ -1387,8 +1387,13 @@ export function extractStartupSummary(rawOutput) {
   return summaryLines.join('\n').trim();
 }
 
-async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS) {
+function writeDebug(message) {
+  process.stderr.write(`[debug] ${message}\n`);
+}
+
+async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS, debug = false) {
   const logger = getLogger();
+  let attempt = 0;
   const startTime = Date.now();
   const healthUrl = 'http://localhost:9600/actuator/health';
   const progressLabel = 'Waiting for Camunda 8 Run to become healthy';
@@ -1397,18 +1402,27 @@ async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS) {
   const endActivity = startActivity(progressLabel);
 
   while (Date.now() - startTime < maxWaitMs) {
+    attempt += 1;
     try {
       const response = await fetch(healthUrl);
       if (response.ok) {
         const data = await response.json();
+        if (debug) {
+          writeDebug(`Health check #${attempt} (${Date.now() - startTime}ms): HTTP ${response.status}, status ${data.status}`);
+        }
         if (data.status === 'UP') {
           logger.info('Cluster is ready!');
           endActivity(true);
           return true;
         }
+      } else if (debug) {
+        writeDebug(`Health check #${attempt} (${Date.now() - startTime}ms): HTTP ${response.status}`);
       }
-    } catch {
+    } catch (error) {
       // Cluster not ready yet, continue polling
+      if (debug) {
+        writeDebug(`Health check #${attempt} (${Date.now() - startTime}ms): ${formatErrorWithCause(error)}`);
+      }
     }
 
     await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -1419,10 +1433,14 @@ async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS) {
   return false;
 }
 
-function printSummary(rawOutput, version, port = DEFAULT_HTTP_PORT) {
+function printSummary(rawOutput, version, port = DEFAULT_HTTP_PORT, debug = false) {
   const summary = extractStartupSummary(rawOutput);
 
-  if (summary) {
+  if (summary && debug) {
+    // --debug already streamed c8run's raw output, summary included; don't
+    // print it a second time (#283).
+    console.log('');
+  } else if (summary) {
     console.log(`\n${summary}\n`);
   } else {
     // c8run daemonizes so captured output is often empty — print known defaults
@@ -1530,6 +1548,11 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
   // onto the Camunda port as well (port clash) — use --port instead. On Windows
   // the variable name is case-insensitive, so the exclusion must be too.
   const launchEnv = buildC8RunLaunchEnv(resolveLocalStoreEnv(process.env, process.cwd()));
+  if (debug) {
+    writeDebug(`Spawning: ${[binaryPath, 'start', ...startArgs].join(' ')}`);
+    writeDebug(`Working directory: ${dirname(binaryPath)}`);
+    writeDebug(`Logs: ${logDir}`);
+  }
   const proc = spawn(binaryPath, ['start', ...startArgs], {
     stdio: ['ignore', 'pipe', 'pipe'],
     cwd: dirname(binaryPath),
@@ -1625,9 +1648,12 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
     process.exit(typeof exitCode === 'number' && exitCode > 0 ? exitCode : 1);
   }
 
+  if (debug) {
+    writeDebug(`c8run exited with code ${exitCode} after writing ${startupOutput.length} bytes of output`);
+  }
   logger.info('Cluster process launched, waiting for cluster to be ready...');
 
-  const isReady = await waitForClusterReady();
+  const isReady = await waitForClusterReady(CLUSTER_STARTUP_TIMEOUT_MS, debug);
 
   if (isReady) {
     // Publish the durable PID record BEFORE the active marker. If c8ctl is
@@ -1655,7 +1681,7 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
     writeFileSync(markerFile, 'running');
     writeFileSync(versionFile, config.version);
     writeFileSync(portFile, String(port));
-    printSummary(startupOutput, config.version, port);
+    printSummary(startupOutput, config.version, port, debug);
   } else {
     // Readiness can fail even after c8run exits successfully. Retain the same
     // recovery handle as a nonzero launcher exit before reporting failure.
@@ -4609,7 +4635,7 @@ export const commands = {
       console.log('Options:');
       console.log('  <version>              Camunda version, alias, or major.minor (default: stable)');
       console.log('  --c8-version <version> Alternative flag form for version');
-      console.log('  --debug                Stream raw c8run output during start');
+      console.log('  --debug                Stream raw c8run output and startup diagnostics (spawn command, health checks)');
       console.log('  --purge                (stop only) also delete runtime data after stopping');
       console.log('  --physical-tenants <ids> (start only) Extra physical tenants for this run; repeatable');
       console.log('  --physical-tenant <id>   (secrets only) Scope secrets to one physical tenant (also --physical-tenant=<id>)');
