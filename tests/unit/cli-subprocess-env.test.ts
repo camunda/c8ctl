@@ -1,6 +1,6 @@
 /**
  * The CLI test subprocesses must not inherit the test runner's
- * NODE_OPTIONS (#769, hypothesis 3). CI runs `node --test` with
+ * NODE_OPTIONS. CI runs `node --test` with
  * `NODE_OPTIONS=--test-shard=<i>/<n>`; a child that inherited it would get
  * flags meant for the test runner, not the CLI.
  */
