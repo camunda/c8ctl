@@ -136,31 +136,57 @@ function matchesPatternEntry(
 }
 
 /**
- * Marks a path segment that starts with a dot. `path.matchesGlob` never lets
- * `*`, `?` or `**` match a dot-prefixed segment, but gitignore does (#1078).
- * Prefixing such segments, in the path and in the pattern, with a character
- * that is not a dot lets the wildcards match them, while a literal leading
- * dot in the pattern (`.git/`, `.*`) still requires a dot in the path.
+ * Replaces the leading dot of a path segment. `path.matchesGlob` never lets
+ * `*`, `?` or `**` match a dot-prefixed segment, but gitignore does.
+ * Replacing that dot, in the path and in the pattern, with one character that
+ * is not a dot lets the wildcards match it while keeping character counts
+ * (`?` still stands for exactly one character). A dot in the pattern
+ * (`.git/`, `*.log`, `[.]x`) also accepts the marker, so a literal dot still
+ * requires a dot in the path.
  */
 const DOT_MARK = "\uE000";
 
 function markDotSegments(path: string): string {
 	return path
 		.split("/")
-		.map((s) => (s.startsWith(".") ? `${DOT_MARK}${s}` : s))
+		.map((s) => (s.startsWith(".") ? `${DOT_MARK}${s.slice(1)}` : s))
 		.join("/");
 }
 
+/**
+ * Lets every dot of a pattern segment match the marker: a literal dot
+ * (`.`, `\\.`) outside a class becomes `[.<marker>]`, and a bracket class that
+ * accepts a dot also accepts the marker. The marker only ever stands at the
+ * start of a path segment, so this matters only where the dot can line up
+ * with it (`.git`, `*.log`, `[.]archive`).
+ */
+function markDotPatternSegment(segment: string): string {
+	let out = "";
+	for (let i = 0; i < segment.length; i++) {
+		const c = segment[i];
+		if (c === "\\" && i + 1 < segment.length) {
+			const next = segment[++i];
+			out += next === "." ? `[.${DOT_MARK}]` : `\\${next}`;
+		} else if (c === ".") {
+			out += `[.${DOT_MARK}]`;
+		} else if (c === "[") {
+			const close = segment.indexOf("]", i + (/[!^]/.test(segment[i + 1] ?? "") ? 3 : 2));
+			if (close === -1) {
+				out += c;
+				continue;
+			}
+			const cls = segment.slice(i, close);
+			out += cls.includes(".") ? `${cls}${DOT_MARK}]` : `${cls}]`;
+			i = close;
+		} else {
+			out += c;
+		}
+	}
+	return out;
+}
+
 function markDotPatternSegments(pattern: string): string {
-	return pattern
-		.split("/")
-		.map((s) => {
-			if (s.startsWith(".")) return `${DOT_MARK}${s}`;
-			// A leading `?` may match the dot of a dot-prefixed name.
-			if (s.startsWith("?")) return `{${DOT_MARK}.,?}${s.slice(1)}`;
-			return s;
-		})
-		.join("/");
+	return pattern.split("/").map(markDotPatternSegment).join("/");
 }
 
 /**

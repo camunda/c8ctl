@@ -367,7 +367,7 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 			["x/sub/a", true],
 		],
 	},
-	// Wildcards match dot-prefixed names, as in gitignore (#1078).
+	// Wildcards match dot-prefixed names, as in gitignore.
 	{
 		name: "directory-only globstar (keep/**/) matches dot-prefixed subfolders",
 		patterns: ["keep/**/"],
@@ -413,6 +413,31 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 			[".env", true],
 			["xenv", true],
 			["a.bpmn", false],
+		],
+	},
+	{
+		name: "? keeps its character count on dot-prefixed names",
+		patterns: ["*???/", "??x"],
+		expect: [
+			[".a/", false],
+			[".a/f.bpmn", false],
+			[".ab/", true],
+			[".ab/f.bpmn", true],
+			[".x", false],
+			[".ax", true],
+			["abx", true],
+		],
+	},
+	{
+		name: "bracket classes match a leading dot ([.]archive/, [!.]*/)",
+		patterns: ["[.]archive/", "[!.]*/"],
+		expect: [
+			[".archive/", true],
+			[".archive/old.bpmn", true],
+			["xarchive/a.bpmn", true],
+			[".other/", false],
+			[".other/o.bpmn", false],
+			["sub/s.bpmn", true],
 		],
 	},
 	{
