@@ -415,6 +415,12 @@ describe("findUnwrappedSdkCalls", () => {
 			const later2 = await callCluster(async () => () => client.getIncident(key), ctx);
 			callCluster(() => (client.getTopology.call)(client), ctx);
 			callCluster((signal) => fetchAllPages((page) => client.searchIncidents.call(client, page), signal), ctx);
+			callCluster(() => (async () => client.getTopology())(), ctx);
+			callCluster(() => (function () { return client.getTopology(); })(), ctx);
+			const send2 = await callCluster(async () => Promise.resolve(() => client.getTopology.call(client)), ctx);
+			callCluster(async () => { setTimeout(() => client.getIncident(key), 0); }, ctx);
+			callCluster(() => unknownHelper(() => client.getTopology()), ctx);
+			callCluster(() => (function* () { yield client.getTopology(); })(), ctx);
 		`;
 		assert.deepStrictEqual(
 			findUnwrappedSdkCalls("example.ts", source).map((v) => v.text),
@@ -427,6 +433,10 @@ describe("findUnwrappedSdkCalls", () => {
 				"getTopology: op",
 				"client.getTopology",
 				"client.getIncident(key)",
+				"client.getTopology",
+				"client.getIncident(key)",
+				"client.getTopology()",
+				"client.getTopology()",
 			],
 		);
 	});

@@ -349,23 +349,52 @@ function insideCallCluster(node: ts.Node): boolean {
 		) {
 			return true;
 		}
-		// A nested function only runs inside the wrapper when it is handed
-		// to a call as a callback (`fetchAllPages(() => …)`). Any other
-		// function (returned, stored, a method) can escape and run later.
+		// A nested function only runs inside the wrapper when it is invoked
+		// immediately or handed to a helper that awaits it
+		// (`fetchAllPages(() => …)`). Any other function (returned, stored,
+		// deferred, a method) can escape and run later.
 		if (ts.isFunctionLike(child) && !isCallbackArgument(child)) return false;
 		child = n;
 	}
 	return false;
 }
 
-/** Whether a function is passed directly (through parens) as a call argument. */
+/**
+ * Helpers known to call and await their callback before they return, so a
+ * request sent from it stays inside the wrapper: `fetchAllPages` and
+ * `withAbort` (`src/core/client.ts`), `formOrNull` (`src/services/forms.ts`).
+ * Any other callee (`Promise.resolve`, `setTimeout`, an unknown helper) may
+ * keep the function and run it after the wrapper has finished.
+ */
+const AWAITED_CALLBACK_HELPERS: ReadonlySet<string> = new Set([
+	"fetchAllPages",
+	"withAbort",
+	"formOrNull",
+]);
+
+/**
+ * Whether a function runs, and is awaited, inside the code that encloses it:
+ * it is invoked immediately (`(async () => …)()`), or passed directly as an
+ * argument to a helper in `AWAITED_CALLBACK_HELPERS`. A generator is never
+ * treated as run in place: calling it only creates an iterator.
+ */
 function isCallbackArgument(fn: ts.Node): boolean {
+	if (
+		(ts.isFunctionExpression(fn) || ts.isFunctionDeclaration(fn)) &&
+		fn.asteriskToken
+	) {
+		return false;
+	}
 	let outer: ts.Node = fn;
 	while (ts.isParenthesizedExpression(outer.parent)) outer = outer.parent;
 	const parent = outer.parent;
+	if (!ts.isCallExpression(parent)) return false;
+	if (parent.expression === outer) return true;
+	const callee = skipParens(parent.expression);
 	return (
-		(ts.isCallExpression(parent) || ts.isNewExpression(parent)) &&
-		(parent.arguments ?? []).some((a) => a === outer)
+		ts.isIdentifier(callee) &&
+		AWAITED_CALLBACK_HELPERS.has(callee.text) &&
+		parent.arguments.some((a) => a === outer)
 	);
 }
 
