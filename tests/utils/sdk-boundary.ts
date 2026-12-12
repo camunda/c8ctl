@@ -95,7 +95,7 @@ function literalMemberName(callee: ts.Expression): string | undefined {
 }
 
 function isSdkOperationCall(node: ts.CallExpression): boolean {
-	const name = literalMemberName(node.expression);
+	const name = literalMemberName(skipParens(node.expression));
 	return name !== undefined && SDK_OPERATIONS.has(name);
 }
 
@@ -114,14 +114,19 @@ function isSdkOperationReference(node: ts.Node): boolean {
 	) {
 		const name = literalMemberName(node);
 		if (name === undefined || !SDK_OPERATIONS.has(name)) return false;
-		const parent = node.parent;
+		// Look through parentheses: `(client.getTopology)()` and
+		// `typeof (client.getTopology)` are judged by their real context.
+		let outer: ts.Node = node;
+		while (ts.isParenthesizedExpression(outer.parent)) outer = outer.parent;
+		const parent = outer.parent;
 		// Called in place: reported as the call itself.
-		if (ts.isCallExpression(parent) && parent.expression === node) return false;
-		if (ts.isNewExpression(parent) && parent.expression === node) return false;
+		if (ts.isCallExpression(parent) && parent.expression === outer)
+			return false;
+		if (ts.isNewExpression(parent) && parent.expression === outer) return false;
 		// `x.getTopology = …` / `delete x.getTopology` is not an SDK request.
 		if (
 			ts.isBinaryExpression(parent) &&
-			parent.left === node &&
+			parent.left === outer &&
 			parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
 		) {
 			return false;
@@ -133,9 +138,12 @@ function isSdkOperationReference(node: ts.Node): boolean {
 	}
 	if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
 		const key = node.propertyName ?? node.name;
+		const literalKey = ts.isComputedPropertyName(key)
+			? skipParens(key.expression)
+			: key;
 		const name =
-			ts.isIdentifier(key) || ts.isStringLiteralLike(key)
-				? key.text
+			ts.isIdentifier(literalKey) || ts.isStringLiteralLike(literalKey)
+				? literalKey.text
 				: undefined;
 		return name !== undefined && SDK_OPERATIONS.has(name);
 	}
@@ -152,7 +160,7 @@ export function findDirectSdkUse(
 	const report = reporter(sf, found);
 	const visit = (node: ts.Node) => {
 		if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-			const callee = node.expression;
+			const callee = skipParens(node.expression);
 			if (ts.isIdentifier(callee) && CLIENT_FACTORIES.has(callee.text)) {
 				report(node, "factory");
 			} else {
@@ -294,6 +302,36 @@ function insideCallCluster(node: ts.Node): boolean {
 }
 
 /**
+ * Whether an SDK operation reference sends its request right where it
+ * stands: `client.op.call(…)`, `client.op.apply(…)` or
+ * `Reflect.apply(client.op, …)`. Any other reference (`.bind`, a bare value,
+ * destructuring) can escape a request wrapper's callback and run later,
+ * outside its cancellation and error mapping.
+ */
+function isInvokedInPlace(node: ts.Node): boolean {
+	let outer: ts.Node = node;
+	while (ts.isParenthesizedExpression(outer.parent)) outer = outer.parent;
+	const parent = outer.parent;
+	if (
+		ts.isPropertyAccessExpression(parent) &&
+		parent.expression === outer &&
+		["call", "apply"].includes(parent.name.text) &&
+		ts.isCallExpression(parent.parent) &&
+		parent.parent.expression === parent
+	) {
+		return true;
+	}
+	return (
+		ts.isCallExpression(parent) &&
+		parent.arguments[0] === outer &&
+		ts.isPropertyAccessExpression(parent.expression) &&
+		ts.isIdentifier(parent.expression.expression) &&
+		parent.expression.expression.text === "Reflect" &&
+		parent.expression.name.text === "apply"
+	);
+}
+
+/**
  * Find SDK operation calls that do not sit inside `callCluster(…)`
  * (directly, or through `fetchAllPages` inside it).
  */
@@ -306,9 +344,10 @@ export function findUnwrappedSdkCalls(
 	const report = reporter(sf, found);
 	const visit = (node: ts.Node) => {
 		if (
-			((ts.isCallExpression(node) && isRequestCall(node)) ||
-				isSdkOperationReference(node)) &&
-			!insideCallCluster(node)
+			ts.isCallExpression(node) && isRequestCall(node)
+				? !insideCallCluster(node)
+				: isSdkOperationReference(node) &&
+					!(insideCallCluster(node) && isInvokedInPlace(node))
 		) {
 			report(node);
 		}

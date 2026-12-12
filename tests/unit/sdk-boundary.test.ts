@@ -254,6 +254,7 @@ describe("findDirectSdkUse", () => {
 			await withRetry(client.getIncident, key);
 			const { createProcessInstance, getTopology: topo } = client;
 			const bound = client["getTopology"].bind(client);
+			const { ["getIncident"]: inc } = client;
 		`;
 		assert.deepStrictEqual(
 			findDirectSdkUse("example.ts", source).map((v) => v.text),
@@ -264,6 +265,7 @@ describe("findDirectSdkUse", () => {
 				"createProcessInstance",
 				"getTopology: topo",
 				'client["getTopology"]',
+				'["getIncident"]: inc',
 			],
 		);
 	});
@@ -272,6 +274,20 @@ describe("findDirectSdkUse", () => {
 		const source = `
 			mock.getTopology = async () => ({});
 			if (typeof client.getTopology === "function") {}
+			if (typeof (client.getTopology) === "function") {}
+			(mock.getTopology) = async () => ({});
+			delete (mock.getTopology);
+			(client.getTopology)();
+		`;
+		assert.deepStrictEqual(
+			findDirectSdkUse("example.ts", source).map((v) => v.text),
+			["(client.getTopology)()"],
+		);
+	});
+
+	test("does not flag non-request member uses", () => {
+		const source = `
+			mock.getTopology = async () => ({});
 		`;
 		assert.deepStrictEqual(findDirectSdkUse("example.ts", source), []);
 	});
@@ -383,10 +399,21 @@ describe("findUnwrappedSdkCalls", () => {
 			const { searchIncidents } = client;
 			callCluster(() => send(key), ctx);
 			callCluster(() => client.getTopology.call(client), ctx);
+			callCluster(() => Reflect.apply(client.getTopology, client, []), ctx);
+			const { ["getTopology"]: topo } = client;
+			const esc = await callCluster(async () => client.getTopology.bind(client), ctx);
+			callCluster(async () => { const { searchIncidents: s } = client; return s; }, ctx);
+			callCluster(() => (client.getTopology)(), ctx);
 		`;
 		assert.deepStrictEqual(
 			findUnwrappedSdkCalls("example.ts", source).map((v) => v.text),
-			["client.getIncident", "searchIncidents"],
+			[
+				"client.getIncident",
+				"searchIncidents",
+				'["getTopology"]: topo',
+				"client.getTopology",
+				"searchIncidents: s",
+			],
 		);
 	});
 
