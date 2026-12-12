@@ -178,3 +178,24 @@ describe("spawn helpers: timeout reporting (regression guard)", () => {
 		assert.doesNotMatch(result.stderr, /timed out/);
 	});
 });
+
+// #756: a child that ignores the timeout's SIGTERM must not hang the test.
+// asyncSpawn escalates to SIGKILL (and then closes the pipes), so it settles.
+describe("asyncSpawn kill escalation", () => {
+	test("a child that ignores SIGTERM is still settled as timed out", {
+		skip:
+			process.platform === "win32" && "SIGTERM cannot be ignored on Windows",
+	}, async () => {
+		const result = await asyncSpawn(
+			process.execPath,
+			[
+				"-e",
+				"process.on('SIGTERM', () => {}); process.stdout.write('ready'); setInterval(() => {}, 1000)",
+			],
+			{ timeout: 500 },
+		);
+		assert.equal(result.timedOut, true);
+		assert.equal(result.signal, "SIGKILL");
+		assert.match(result.stderr, /timed out after 500 ms/);
+	});
+});

@@ -138,6 +138,10 @@ jobs:
     needs: [agentic-revision, lint, typecheck]
     if: ${{ !cancelled() && needs.lint.result == 'success' && needs.typecheck.result == 'success' && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
     runs-on: ${{ matrix.os }}
+    # Safety net, not a fix: a shard normally takes a few minutes (Windows is
+    # the slowest). A hung test fails the job quickly instead of running until
+    # GitHub's 6-hour default (#756).
+    timeout-minutes: 20
     permissions:
       contents: read
     strategy:
