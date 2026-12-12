@@ -175,6 +175,48 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 		}
 	});
 
+	test("project mode with deployResources: a new alias that changes the selection re-resolves it (missed-event path)", {
+		skip: process.platform === "win32" ? "symlinks need privileges" : false,
+	}, async () => {
+		const dir = join(testDir, "alias-rename");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			join(dir, "camunda.json"),
+			'{"deployResources":["*.bpmn"]}\n',
+		);
+		writeFileSync(join(dir, "z.bpmn"), "<bpmn/>");
+		const watch = startWatchProcess({
+			watchDir: dir,
+			dataDir: join(testDir, ".c8ctl-data"),
+			extraArgs: ["--project"],
+			nodeArgs: ["--import", SLOW_WATCH_START],
+		});
+		try {
+			const ready = await pollUntil(
+				async () => watch.getOutput().includes("Watching for changes"),
+				15000,
+				10,
+			);
+			assert.ok(
+				ready,
+				`Watcher never reached readiness:\n${watch.getOutput()}`,
+			);
+			// Same content as an already deployed file, under a new name.
+			symlinkSync(join(dir, "z.bpmn"), join(dir, "a.bpmn"));
+			const reported = await pollUntil(
+				async () => /Change detected: .*a\.bpmn/.test(watch.getOutput()),
+				15000,
+				50,
+			);
+			assert.ok(
+				reported,
+				`New alias was dropped as a duplicate:\n${watch.getOutput()}`,
+			);
+		} finally {
+			await watch.cleanup();
+		}
+	});
+
 	test("project mode --force with deployResources: the first matching file is discovered when the patterns matched nothing at startup (missed-event path)", async () => {
 		const dir = join(testDir, "create-empty");
 		mkdirSync(dir, { recursive: true });
