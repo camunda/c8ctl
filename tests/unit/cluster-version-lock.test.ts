@@ -199,18 +199,34 @@ describe("Cluster Plugin – version lock", () => {
 		);
 	});
 
-	test("stale guard takeover never deletes a live replacement guard", () => {
-		const guardPath = `${plugin.getVersionLockPath(tempDir, "8.9")}.recover`;
+	test("a guard left by a dead recoverer is never freed; acquisition fails closed", async () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.9");
+		const guardPath = `${lockPath}.recover`;
 		const deadRaw = JSON.stringify({ pid: 2 ** 22 + 1 });
-		// B judged a dead guard stale, but C has since replaced it with a live one.
-		const liveRaw = JSON.stringify({ pid: process.pid });
-		writeFileSync(guardPath, liveRaw);
-		assert.strictEqual(plugin.takeOverStaleFile(guardPath, deadRaw), false);
-		assert.strictEqual(readFileSync(guardPath, "utf-8"), liveRaw);
-		// The dead guard B actually judged is removed.
+		writeFileSync(lockPath, deadRaw);
 		writeFileSync(guardPath, deadRaw);
-		assert.strictEqual(plugin.takeOverStaleFile(guardPath, deadRaw), true);
-		assert.strictEqual(existsSync(guardPath), false);
+		assert.deepStrictEqual(plugin.removeStaleLock(lockPath, deadRaw), {
+			staleGuard: guardPath,
+		});
+		assert.strictEqual(readFileSync(guardPath, "utf-8"), deadRaw);
+		assert.strictEqual(readFileSync(lockPath, "utf-8"), deadRaw);
+		await assert.rejects(
+			plugin.acquireVersionLock(tempDir, "8.9", { timeoutMs: 50, pollMs: 10 }),
+			(error: Error) => error.message.includes(guardPath),
+		);
+		assert.strictEqual(readFileSync(guardPath, "utf-8"), deadRaw);
+	});
+
+	test("a live guard is left alone", () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.9");
+		const guardPath = `${lockPath}.recover`;
+		const deadRaw = JSON.stringify({ pid: 2 ** 22 + 1 });
+		const liveRaw = JSON.stringify({ pid: process.pid });
+		writeFileSync(lockPath, deadRaw);
+		writeFileSync(guardPath, liveRaw);
+		assert.deepStrictEqual(plugin.removeStaleLock(lockPath, deadRaw), {});
+		assert.strictEqual(readFileSync(guardPath, "utf-8"), liveRaw);
+		assert.strictEqual(readFileSync(lockPath, "utf-8"), deadRaw);
 	});
 
 	test("many contenders racing over a stale lock: exactly one wins", async () => {
@@ -218,7 +234,7 @@ describe("Cluster Plugin – version lock", () => {
 		writeFileSync(lockPath, JSON.stringify({ pid: 2 ** 22 + 1 }));
 		const script = `
 const p = await import(${JSON.stringify(new URL("../../default-plugins/cluster/c8ctl-plugin.js", import.meta.url).href)});
-try { await p.acquireVersionLock(${JSON.stringify(tempDir)}, '8.9', { timeoutMs: 1500, pollMs: 5 }); console.log('won'); setTimeout(() => process.exit(0), 3000); }
+try { await p.acquireVersionLock(${JSON.stringify(tempDir)}, '8.9', { timeoutMs: 1500, pollMs: 5 }); console.log('won'); setInterval(() => {}, 60000); }
 catch { console.log('lost'); process.exit(0); }
 `;
 		const kids = Array.from({ length: 6 }, () =>

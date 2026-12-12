@@ -1073,45 +1073,13 @@ export function isLockOwnerStale(owner, lockPath) {
 }
 
 /**
- * Remove a file judged stale without a check-then-unlink race: move it aside
- * atomically and delete it only if the moved content is what was judged. A
- * live file another process created after the judgement is moved back (via an
- * `O_EXCL`-style link, so it never clobbers a newer one) instead of deleted.
- */
-export function takeOverStaleFile(path, observedRaw) {
-  const aside = `${path}.stale-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  try {
-    renameSync(path, aside);
-  } catch (error) {
-    if (error && error.code === 'ENOENT') return false;
-    throw error;
-  }
-  let movedRaw;
-  try {
-    movedRaw = readFileSync(aside, 'utf-8');
-  } catch {
-    movedRaw = undefined;
-  }
-  if (movedRaw === observedRaw) {
-    rmSync(aside, { force: true });
-    return true;
-  }
-  try {
-    linkSync(aside, path);
-  } catch {
-    // a newer file already took its place; the moved one is superseded
-  }
-  rmSync(aside, { force: true });
-  return false;
-}
-
-/**
  * Remove a lock judged stale, but only if it is still the exact lock that was
  * judged. Recoverers serialise on a `<lock>.recover` guard (itself an `O_EXCL`
  * file) and re-read the lock under it, so a recoverer that read an old stale
  * lock can never delete a live replacement another contender created after
  * that read. Live holders never touch the guard: only stale locks are deleted,
- * and only under it.
+ * and only under it. A guard left by a recoverer that died is reported as
+ * `{ staleGuard }` and never removed here.
  */
 export function removeStaleLock(lockPath, observedRaw) {
   const guardPath = `${lockPath}.recover`;
@@ -1120,12 +1088,15 @@ export function removeStaleLock(lockPath, observedRaw) {
     fd = openSync(guardPath, 'wx');
   } catch (error) {
     if (!error || error.code !== 'EEXIST') throw error;
-    // Another recoverer is at work; take its guard over only if it died.
+    // Another recoverer is at work. A guard is held only for a few
+    // synchronous calls, so one left by a dead recoverer is never taken over
+    // automatically: freeing it, even briefly, could let two recoverers in.
+    // Report it so the caller fails closed with a manual-removal hint.
     const guard = readLockOwner(guardPath);
     if (!guard.missing && isLockOwnerStale(guard.owner, guardPath)) {
-      takeOverStaleFile(guardPath, guard.raw);
+      return { staleGuard: guardPath };
     }
-    return;
+    return {};
   }
   try {
     writeFileSync(fd, JSON.stringify({ pid: process.pid, signature: processStartSignature(process.pid) }));
@@ -1146,6 +1117,7 @@ export function removeStaleLock(lockPath, observedRaw) {
       // ignore
     }
   }
+  return {};
 }
 
 function installLockExitHook() {
@@ -1209,6 +1181,7 @@ export async function acquireVersionLock(
     createdAt: new Date().toISOString(),
   });
   let lastTry = false;
+  let staleGuard;
   for (;;) {
     try {
       const fd = openSync(lockPath, 'wx');
@@ -1226,7 +1199,7 @@ export async function acquireVersionLock(
     const { missing, raw, owner } = readLockOwner(lockPath);
     if (missing) continue;
     if (isLockOwnerStale(owner, lockPath)) {
-      removeStaleLock(lockPath, raw);
+      ({ staleGuard } = removeStaleLock(lockPath, raw));
       // Retry at once; past the deadline, allow one last attempt only.
       if (Date.now() < deadline || !lastTry) {
         lastTry = Date.now() >= deadline;
@@ -1240,7 +1213,9 @@ export async function acquireVersionLock(
         : 'another c8ctl process';
       throw new Error(
         `c8run ${version} is in use by ${who}. Wait for it to finish and try again. ` +
-          `If no such process is running, remove ${lockPath}.`,
+          (staleGuard
+            ? `A crashed c8ctl process left ${staleGuard} behind; if no other c8ctl process is running, remove it and ${lockPath}.`
+            : `If no such process is running, remove ${lockPath}.`),
       );
     }
     await new Promise((r) => setTimeout(r, pollMs));
