@@ -565,6 +565,13 @@ export function applySetOverrides(
 	// Track by object reference so qualified sets like `input:foo=...` and
 	// `header:foo=...` preserve their binding type through to warnUnmetConditions.
 	const setProperties = new Set<TemplateProperty>();
+	// Resolve the effective (last-wins) value per property before validating,
+	// so a later override (e.g. --set after --values-file) can replace an
+	// earlier invalid dropdown value instead of failing on it.
+	const effective = new Map<
+		TemplateProperty,
+		{ name: string; value: string }
+	>();
 
 	for (const arg of setArgs) {
 		const { bindingTypeFilter, name, value } = parseSetArg(arg);
@@ -575,13 +582,18 @@ export function applySetOverrides(
 		);
 
 		for (const prop of matches) {
-			const effectiveValue = maybePrependFeel(prop, value);
-			if (prop.choices) {
-				validateDropdownValue(prop, name, effectiveValue);
-			}
-			prop.value = effectiveValue;
+			effective.set(prop, { name, value: maybePrependFeel(prop, value) });
 			setProperties.add(prop);
 		}
+	}
+
+	for (const [prop, { name, value }] of effective) {
+		if (prop.choices) {
+			validateDropdownValue(prop, name, value);
+		}
+	}
+	for (const [prop, { value }] of effective) {
+		prop.value = value;
 	}
 
 	return [...setProperties];

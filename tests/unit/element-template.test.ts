@@ -1033,6 +1033,50 @@ describe("CLI behavioural: element-template apply --values-file", () => {
 		}
 	});
 
+	test("--set replaces an invalid dropdown value from --values-file", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+		const valuesFile = join(tempDir, "values.json");
+		writeFileSync(valuesFile, JSON.stringify({ method: "BREW" }));
+		try {
+			const result = await c8text(
+				"element-template",
+				"apply",
+				TEMPLATE_FILE,
+				"Activity_17s7axj",
+				BPMN_FILE,
+				"--values-file",
+				valuesFile,
+				"--set",
+				"method=POST",
+			);
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.strictEqual(getInputValue(result.stdout, "method"), "POST");
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test("an invalid dropdown value still fails when nothing overrides it", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+		const valuesFile = join(tempDir, "values.json");
+		writeFileSync(valuesFile, JSON.stringify({ method: "BREW" }));
+		try {
+			const result = await c8text(
+				"element-template",
+				"apply",
+				TEMPLATE_FILE,
+				"Activity_17s7axj",
+				BPMN_FILE,
+				"--values-file",
+				valuesFile,
+			);
+			assert.notStrictEqual(result.status, 0);
+			assert.match(result.stderr, /BREW/);
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
 	test("--values-file with --set=<value> form works", async () => {
 		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
 		const valuesFile = join(tempDir, "values.json");
