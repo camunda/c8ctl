@@ -12,7 +12,7 @@
 
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
-import { C8ctlError, type Logger } from "../../core/index.ts";
+import { C8ctlError, isRecord, type Logger } from "../../core/index.ts";
 import {
 	type CommandContext,
 	type CommandResult,
@@ -309,7 +309,35 @@ async function renderResponse(
 			message: `${command.summary || command.operationId} succeeded`,
 		};
 	}
-	return { kind: "get", data: result };
+	return { kind: "get", data: withoutSdkInternals(command, result) };
+}
+
+/**
+ * The SDK enriches each activated job with its own `log` and `clock`
+ * objects (and an `acknowledged` flag): they are not REST response
+ * fields, so they are not printed.
+ */
+const SDK_JOB_INTERNALS = new Set(["log", "clock", "acknowledged"]);
+
+function withoutSdkInternals(command: ApiCommand, result: unknown): unknown {
+	if (command.operationId !== "activateJobs" || !isRecord(result)) {
+		return result;
+	}
+	const { jobs } = result;
+	if (!Array.isArray(jobs)) return result;
+	return {
+		...result,
+		jobs: jobs.map((job: unknown) =>
+			isRecord(job)
+				? Object.fromEntries(
+						Object.entries(job).filter(
+							([key, value]) =>
+								!SDK_JOB_INTERNALS.has(key) && typeof value !== "function",
+						),
+					)
+				: job,
+		),
+	};
 }
 
 /**
