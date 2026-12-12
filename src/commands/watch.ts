@@ -562,6 +562,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// A system limit (ENOSPC, EMFILE, ENFILE) is not a bad entry and fails.
 	// An error on the watched path itself still fails the command.
 	const retryTimers = new Set<ReturnType<typeof setTimeout>>();
+	// Single-file watches by path: re-arm the native watch when the stat poll
+	// sees the file was replaced, so it does not depend on which of the poll
+	// and the native `rename` event comes first.
+	const rearmIfReplaced = new Map<string, () => void>();
 	const watchWithRetry = (
 		path: string,
 		options: { recursive: boolean },
@@ -606,12 +610,26 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		// A single-file watch follows the inode: after a save that replaces
 		// the file (temp file + rename), Node reports one `rename` and then
 		// nothing. Re-arm it on the path so later saves are reported again.
+		// The identity of the file the native watch follows; `undefined`
+		// while nothing is armed.
+		let armedOn: string | undefined;
+		const fileIdentity = (): string | undefined => {
+			try {
+				const s = statSync(path, { bigint: true });
+				return `${s.dev}:${s.ino}`;
+			} catch {
+				return undefined;
+			}
+		};
 		const rearm = (): void => {
 			if (closed || shuttingDown) return;
 			current?.close();
 			current = undefined;
+			armedOn = undefined;
 			try {
+				const identity = fileIdentity();
 				current = watch(path, options, onEvent);
+				armedOn = identity;
 				current.on("error", (error) => {
 					logger.error("Watcher error", error);
 				});
@@ -639,7 +657,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		const arm = (): void => {
 			if (closed || shuttingDown) return;
 			try {
+				const identity = options.recursive ? undefined : fileIdentity();
 				current = watch(path, options, onEvent);
+				armedOn = identity;
 				current.on("error", (error) => {
 					logger.error("Watcher error", error);
 				});
@@ -684,9 +704,19 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			}
 		};
 		arm();
+		if (!options.recursive) {
+			rearmIfReplaced.set(path, () => {
+				if (closed || shuttingDown || current === undefined) return;
+				const identity = fileIdentity();
+				// Replaced by a save (new inode): the native watch still follows
+				// the old file. A missing file is left to the `rename` path.
+				if (identity !== undefined && identity !== armedOn) rearm();
+			});
+		}
 		return {
 			close: () => {
 				closed = true;
+				rearmIfReplaced.delete(path);
 				current?.close();
 			},
 		};
@@ -872,6 +902,8 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	const currentIgnoreRules = (): Ignore | null =>
 		descriptorMode ? null : loadIgnoreRules(ignoreBaseDir);
 
+	/** Watched paths found missing, so their deletion is logged once. */
+	const missingTargets = new Set<string>();
 	/** The files a change event under `target` would deploy, sorted. */
 	const watchedFilesUnder = (target: string): string[] => {
 		const rules = currentIgnoreRules();
@@ -881,12 +913,29 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				? listTreePruned(target, rules)
 				: [target];
 		} catch (error) {
+			// A deleted watched path is not a listing failure: the steady
+			// poll would otherwise log it on every tick. Report it once and
+			// resume when it reappears (the next poll sees it as a change).
+			if (
+				error instanceof Error &&
+				"code" in error &&
+				error.code === "ENOENT"
+			) {
+				if (!missingTargets.has(target)) {
+					missingTargets.add(target);
+					logger.info(
+						`⚠️  ${basename(target)} no longer exists; waiting for it to reappear`,
+					);
+				}
+				return [];
+			}
 			logger.error(
 				`Cannot list ${target}`,
 				normalizeToError(error, "Listing failed"),
 			);
 			return [];
 		}
+		missingTargets.delete(target);
 		return entries
 			.filter((file) => {
 				if (!effectiveExtensions.includes(extname(file))) return false;
@@ -1229,10 +1278,15 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				// Check if file still exists (might have been deleted).
 				// In project mode, deletions are meaningful changes — the
 				// project should be redeployed without the removed file.
+				// The poll may already have reported this deletion: log it once.
 				if (!projectMode && !existsSync(fullPath)) {
-					logger.info(`⚠️  File deleted, skipping: ${basename(file)}`);
+					if (!missingTargets.has(fullPath)) {
+						missingTargets.add(fullPath);
+						logger.info(`⚠️  File deleted, skipping: ${basename(file)}`);
+					}
 					return;
 				}
+				missingTargets.delete(fullPath);
 				// A directory named like a resource (e.g. `models.bpmn/`) is
 				// not a resource: its deploy would scan its files while the
 				// claim hashes the directory, so it would drift forever.
@@ -1480,6 +1534,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					beforeScan: index === 0 ? startDiscovery : undefined,
 					onChange: (file) => {
 						if (shuttingDown) return;
+						// A poll hit for a replaced single file: follow the new
+						// file, as the native `rename` event would.
+						if (file === path) rearmIfReplaced.get(path)?.();
 						if (descriptorMode && projectRoot) {
 							// Only a file already in the selection can be a
 							// duplicate: a new name (e.g. an alias of a selected

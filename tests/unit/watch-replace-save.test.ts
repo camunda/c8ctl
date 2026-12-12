@@ -11,19 +11,16 @@
  */
 
 import assert from "node:assert";
-import {
-	mkdirSync,
-	mkdtempSync,
-	renameSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { pollUntil } from "../utils/polling.ts";
-import { startWatchProcess } from "../utils/watch-process.ts";
+import {
+	replaceFileAtomically,
+	startWatchProcess,
+} from "../utils/watch-process.ts";
 
 /** A watch backend that delivers no native events at all. */
 const NO_EVENTS_WATCH = pathToFileURL(
@@ -83,8 +80,7 @@ async function savesAfterReplaceAreDetected(options: {
 		await new Promise((r) => setTimeout(r, PAST_STARTUP_WINDOW_MS));
 
 		// Save by replacing the file.
-		writeFileSync(`${file}.tmp`, "<bpmn v='2'/>");
-		renameSync(`${file}.tmp`, file);
+		replaceFileAtomically(file, "<bpmn v='2'/>");
 		await waitForDetections(1, "The replacing save");
 
 		// Later saves in place must still be seen.
@@ -94,8 +90,7 @@ async function savesAfterReplaceAreDetected(options: {
 		await waitForDetections(3, "The second in-place save after a replace");
 
 		// A second replacing save is seen too.
-		writeFileSync(`${file}.tmp`, "<bpmn v='5'/>");
-		renameSync(`${file}.tmp`, file);
+		replaceFileAtomically(file, "<bpmn v='5'/>");
 		await waitForDetections(4, "A second replacing save");
 	} finally {
 		await watch.cleanup();
@@ -123,5 +118,61 @@ describe("watch: saves after a save that replaces the file are detected", () => 
 			extraArgs: [],
 			nodeArgs: ["--import", NO_EVENTS_WATCH],
 		});
+	});
+});
+
+describe("watch: a deleted watched file is reported once and resumed", () => {
+	test("single-file mode: delete, wait, recreate", async () => {
+		const dir = join(testDir, "w");
+		mkdirSync(dir, { recursive: true });
+		const file = join(dir, "x.bpmn");
+		writeFileSync(file, "<bpmn v='1'/>");
+		const watch = startWatchProcess({
+			watchDir: file,
+			dataDir: join(testDir, ".c8ctl-data"),
+			extraArgs: ["--force"],
+			nodeArgs: [],
+		});
+		const gone = "no longer exists";
+		const deleted = "File deleted, skipping";
+		try {
+			const ready = await pollUntil(
+				async () => watch.getOutput().includes("Watching for changes"),
+				15000,
+				10,
+			);
+			assert.ok(
+				ready,
+				`Watcher never reached readiness:\n${watch.getOutput()}`,
+			);
+			await new Promise((r) => setTimeout(r, PAST_STARTUP_WINDOW_MS));
+
+			rmSync(file);
+			const logged = await pollUntil(
+				async () =>
+					watch.getOutput().includes(gone) ||
+					watch.getOutput().includes(deleted),
+				15000,
+				50,
+			);
+			assert.ok(logged, `Deletion was not reported:\n${watch.getOutput()}`);
+			// Several steady polls (1 s each) while the file is missing.
+			await new Promise((r) => setTimeout(r, 3500));
+			const out = watch.getOutput();
+			// One deletion, one notice: from the poll or the listener.
+			assert.strictEqual(count(out, gone) + count(out, deleted), 1, out);
+			assert.strictEqual(count(out, "Cannot list"), 0, out);
+			assert.strictEqual(count(out, "ENOENT"), 0, out);
+
+			writeFileSync(file, "<bpmn v='2'/>");
+			const resumed = await pollUntil(
+				async () => count(watch.getOutput(), "Change detected: x.bpmn") >= 1,
+				15000,
+				50,
+			);
+			assert.ok(resumed, `Recreated file not detected:\n${watch.getOutput()}`);
+		} finally {
+			await watch.cleanup();
+		}
 	});
 });

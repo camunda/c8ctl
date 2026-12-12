@@ -122,6 +122,14 @@ const XML_RESPONSE = '<?xml version="1.0"?><definitions id="d"/>';
 const BINARY_RESPONSE = Buffer.from([
 	0x00, 0xff, 0xfe, 0x80, 0x0a, 0xc3, 0x28, 0x7f,
 ]);
+const ACTIVATED_JOB = {
+	jobKey: "2251799813685250",
+	type: "t",
+	retries: 3,
+	processInstanceKey: "2251799813685249",
+	variables: { a: 1 },
+	customHeaders: {},
+};
 let server: Server;
 let baseUrl = "";
 
@@ -136,6 +144,12 @@ before(async () => {
 			if (req.url?.includes("/clock/reset")) {
 				res.statusCode = 204;
 				res.end();
+				return;
+			}
+			if (req.url?.endsWith("/jobs/activation")) {
+				res.statusCode = 200;
+				res.setHeader("content-type", "application/json");
+				res.end(JSON.stringify({ jobs: [ACTIVATED_JOB] }));
 				return;
 			}
 			if (req.url?.includes("/xml")) {
@@ -340,6 +354,20 @@ describe("cluster-api default tenant", () => {
 			timeout: 1000,
 			maxJobsToActivate: 1,
 			tenantIds: ["tenant-a"],
+		});
+	});
+});
+
+describe("cluster-api jobs activate output", () => {
+	test("jobs are printed without the SDK's log and clock objects", async () => {
+		const { real } = await previewAndSend([
+			"jobs",
+			"activate",
+			"--body",
+			'{"type":"t","timeout":1000,"maxJobsToActivate":1}',
+		]);
+		assert.deepStrictEqual(JSON.parse(real.stdout), {
+			jobs: [ACTIVATED_JOB],
 		});
 	});
 });
