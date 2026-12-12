@@ -238,7 +238,13 @@ describe("limbo plugins are adopted (#1049)", () => {
 		}
 	}
 
-	for (const spec of ["^1.0.0", "1.0.0+build.1", "^1.0.0+build.1"]) {
+	for (const spec of [
+		"^1.0.0",
+		"1.0.0+build.1",
+		"^1.0.0+build.1",
+		">=1.0.0\t<2.0.0",
+		">=1.0.0\n<2.0.0",
+	]) {
 		test(`a limbo plugin installed from registry spec ${spec} is adopted`, () => {
 			writeFileSync(
 				join(dataDir, "plugins", "package.json"),
@@ -263,6 +269,21 @@ describe("limbo plugins are adopted (#1049)", () => {
 		assert.match(r.output, /non-registry source/);
 		assert.deepStrictEqual(registeredNames(dataDir), []);
 	});
+
+	for (const verb of ["upgrade", "sync"] as const) {
+		test(`${verb} honors a BOM-prefixed store manifest when checking the source`, () => {
+			writeFileSync(
+				join(dataDir, "plugins", "package.json"),
+				`\uFEFF${JSON.stringify({ dependencies: { [NAME]: "file:/tmp/local-checkout" } })}`,
+			);
+			const args =
+				verb === "sync" ? ["sync", "plugins"] : [verb, "plugin", NAME];
+			const r = run(dataDir, ...args);
+			assert.doesNotMatch(r.output, /Adopted unregistered plugin/);
+			assert.match(r.output, /non-registry source/);
+			assert.deepStrictEqual(registeredNames(dataDir), []);
+		});
+	}
 
 	test("upgrade plugin still fails for a plugin that is nowhere", () => {
 		const r = run(dataDir, "upgrade", "plugin", "c8ctl-plugin-nowhere-xyz");

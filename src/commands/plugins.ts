@@ -722,7 +722,7 @@ function storePackageSource(pluginsDir: string, packageName: string): string {
 					"package.json",
 				),
 				"utf-8",
-			),
+			).replace(/^\uFEFF/, ""),
 		);
 		const name =
 			typeof pkg === "object" && pkg !== null && "name" in pkg
@@ -747,7 +747,10 @@ function storeDependencySpec(
 ): string | undefined {
 	try {
 		const pkg: unknown = JSON.parse(
-			readFileSync(join(pluginsDir, "package.json"), "utf-8"),
+			readFileSync(join(pluginsDir, "package.json"), "utf-8").replace(
+				/^\uFEFF/,
+				"",
+			),
 		);
 		if (typeof pkg !== "object" || pkg === null) return undefined;
 		for (const field of [
@@ -776,7 +779,7 @@ function isRegistrySpec(spec: string): boolean {
 	if (/^npm:/i.test(s)) return true;
 	if (s.includes(":") || s.includes("/") || s.includes("\\")) return false;
 	if (/\.(tgz|tar|tar\.gz)$/i.test(s)) return false;
-	return /^[\w.^~<>=|*+ -]*$/.test(s);
+	return /^[\w.^~<>=|*+\s-]*$/.test(s);
 }
 
 /**
