@@ -138,7 +138,11 @@ describe("watch: events without a filename", () => {
 		});
 	});
 
-	test("descriptor mode reports an unreadable new matching path", async () => {
+	test("descriptor mode reports an unreadable new matching path", {
+		skip:
+			process.platform === "win32" &&
+			"symlinks need elevated rights on Windows",
+	}, async () => {
 		const dir = join(testDir, "u");
 		mkdirSync(join(dir, "src"), { recursive: true });
 		writeFileSync(
