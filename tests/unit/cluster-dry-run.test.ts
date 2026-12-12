@@ -108,9 +108,11 @@ describe("CLI behavioural: cluster --dry-run resolves targets like the real comm
 	let server: Server;
 	let baseUrl: string;
 	let cacheDir: string;
+	let requests = 0;
 
 	before(async () => {
 		server = createServer((_req, res) => {
+			requests++;
 			res.writeHead(200, { "content-type": "text/html" });
 			res.end('<a href="8.9/">8.9/</a><a href="8.10/">8.10/</a>');
 		});
@@ -151,6 +153,58 @@ describe("CLI behavioural: cluster --dry-run resolves targets like the real comm
 			});
 		}
 	}
+
+	const exe = process.platform === "win32" ? "c8run.exe" : "c8run";
+	const installBuild = (dir: string, build: string) => {
+		mkdirSync(join(dir, build), { recursive: true });
+		writeFileSync(join(dir, build, exe), "");
+	};
+
+	test("cluster start 8.10 --dry-run reports the cached patch build (#625)", async () => {
+		cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-dry-run-start-"));
+		try {
+			installBuild(join(cacheDir, "c8run-8.10"), "c8run-8.10.3");
+			const before = requests;
+			const preview = await run("cluster", "start", "8.10", "--dry-run");
+			assert.strictEqual(preview.version, "8.10");
+			assert.strictEqual(preview.requestedVersion, "8.10");
+			assert.strictEqual(preview.cachedVersion, "8.10.3");
+			assert.strictEqual(preview.note, undefined);
+			assert.strictEqual(requests, before, "no network access");
+		} finally {
+			rmSync(cacheDir, { recursive: true, force: true });
+		}
+	});
+
+	test("cluster start 8.10 --dry-run reports null with a note when nothing is cached", async () => {
+		cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-dry-run-start-empty-"));
+		try {
+			const preview = await run("cluster", "start", "8.10", "--dry-run");
+			assert.strictEqual(preview.cachedVersion, null);
+			assert.match(preview.note, /not cached/);
+			assert.ok(!existsSync(join(cacheDir, "c8run-8.10")), "no install");
+		} finally {
+			rmSync(cacheDir, { recursive: true, force: true });
+		}
+	});
+
+	test("resolveCachedStartVersion rejects a prerelease build for stable", () => {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-cached-start-"));
+		try {
+			installBuild(join(dir, "c8run-8.10"), "c8run-8.10.0-alpha1");
+			assert.deepStrictEqual(plugin.resolveCachedStartVersion(dir, "8.10"), {
+				cachedVersion: "8.10.0-alpha1",
+				note: null,
+			});
+			const ga = plugin.resolveCachedStartVersion(dir, "8.10", {
+				requireGA: true,
+			});
+			assert.strictEqual(ga.cachedVersion, null);
+			assert.match(ga.note, /prerelease/);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 
 	test("cluster stop 8.10 --purge --dry-run previews the running installation", async () => {
 		cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-dry-run-stop-"));
