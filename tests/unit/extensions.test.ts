@@ -164,6 +164,7 @@ describe("extension request bodies: only bodies --body can build get commands", 
 		components: {
 			schemas: {
 				Item: { type: "object", properties: { name: { type: "string" } } },
+				Any: {},
 				Items: { type: "array", items: { $ref: "#/components/schemas/Item" } },
 			},
 		},
@@ -259,6 +260,34 @@ describe("extension request bodies: only bodies --body can build get commands", 
 					}),
 				},
 			},
+			"/enum": {
+				post: {
+					operationId: "untypedEnum",
+					...body({ "application/json": { schema: { enum: ["a", "b"] } } }),
+				},
+			},
+			"/const": {
+				post: {
+					operationId: "untypedConst",
+					...body({ "application/json": { schema: { const: [] } } }),
+				},
+			},
+			"/enum-object": {
+				post: {
+					operationId: "objectEnum",
+					...body({ "application/json": { schema: { enum: [{ a: 1 }] } } }),
+				},
+			},
+			"/ref-sibling": {
+				post: {
+					operationId: "refSibling30",
+					...body({
+						"application/json": {
+							schema: { $ref: "#/components/schemas/Any", type: "array" },
+						},
+					}),
+				},
+			},
 			"/octet": {
 				put: {
 					operationId: "octet",
@@ -279,7 +308,7 @@ describe("extension request bodies: only bodies --body can build get commands", 
 		assert.deepStrictEqual(visible, {
 			noBody: true,
 			jsonObject: true,
-			vendorJson: true,
+			vendorJson: false,
 			composedObject: true,
 			jsonArray: false,
 			jsonArrayTwice: false,
@@ -287,9 +316,22 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			multipart: false,
 			form: false,
 			xmlOrJson: true,
+			untypedEnum: false,
+			untypedConst: false,
+			objectEnum: true,
+			refSibling30: true,
 			octet: false,
 			emptyOptional: true,
 		});
+	});
+
+	test("OpenAPI 3.1 applies keywords beside $ref", async () => {
+		const ops = await specOperations({ ...doc, openapi: "3.1.0" });
+		const visible = Object.fromEntries(
+			ops.map((op) => [op.operationId, op.cli !== null]),
+		);
+		assert.strictEqual(visible.refSibling30, false);
+		assert.strictEqual(visible.jsonObject, true);
 	});
 });
 

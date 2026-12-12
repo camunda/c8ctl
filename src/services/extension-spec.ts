@@ -132,13 +132,14 @@ function bodyFields(
 	}
 }
 
-/** Whether a media type is JSON (`application/json`, `application/*+json`). */
-export function isJsonMediaType(type: string): boolean {
-	const essence = (type.split(";")[0] ?? "").trim().toLowerCase();
-	return (
-		essence === "application/json" ||
-		(essence.startsWith("application/") && essence.endsWith("+json"))
-	);
+/**
+ * Whether a media type is exactly `application/json`, the type the
+ * extension command sends its body as. A vendor JSON type
+ * (`application/merge-patch+json`) is not: a server requiring it would
+ * answer 415 to the `application/json` request.
+ */
+function isPlainJsonMediaType(type: string): boolean {
+	return (type.split(";")[0] ?? "").trim().toLowerCase() === "application/json";
 }
 
 /**
@@ -164,14 +165,33 @@ function schemaAcceptsObject(
 	}
 }
 
+function isPlainObject(value: unknown): boolean {
+	return isRecord(value) && !Array.isArray(value);
+}
+
+/** Whether keywords beside `$ref` apply (OpenAPI 3.1 and later). */
+function refSiblingsApply(doc: Json): boolean {
+	const version = typeof doc.openapi === "string" ? doc.openapi : "";
+	return !/^3\.0(\.|$)/.test(version) && !version.startsWith("2");
+}
+
 function objectAccepted(
 	doc: Json,
 	schema: Record<string, unknown>,
 	visiting: Set<unknown>,
 ): boolean {
 	if (typeof schema.$ref === "string") {
-		return schemaAcceptsObject(doc, pointer(doc, schema.$ref), visiting);
+		if (!schemaAcceptsObject(doc, pointer(doc, schema.$ref), visiting)) {
+			return false;
+		}
+		// OpenAPI 3.0 ignores keywords beside `$ref`; 3.1 applies them too.
+		if (!refSiblingsApply(doc)) return true;
 	}
+	// `enum` and `const` restrict the value even without a `type`.
+	if (Array.isArray(schema.enum) && !schema.enum.some(isPlainObject)) {
+		return false;
+	}
+	if ("const" in schema && !isPlainObject(schema.const)) return false;
 	const type = schema.type;
 	if (typeof type === "string" && type !== "object") return false;
 	if (Array.isArray(type) && !type.includes("object")) return false;
@@ -210,7 +230,7 @@ export function requestBodyIsSupported(doc: Json, op: Json): boolean {
 	if (entries.length === 0) return body.required !== true;
 	return entries.some(
 		([type, media]) =>
-			isJsonMediaType(type) &&
+			isPlainJsonMediaType(type) &&
 			schemaAcceptsObject(
 				doc,
 				isRecord(media) ? media.schema : undefined,
