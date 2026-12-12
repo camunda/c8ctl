@@ -137,14 +137,19 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// decisions below use this single read, so an edit landing between
 	// separate reads can't downgrade a deployResources project to the
 	// default scan. Later changes are picked up by the watcher.
-	const startupDescriptors = new Map<string, CamundaProject>();
 	let startupDescriptor: CamundaProject | null = null;
 	if (projectMode) {
 		// Resolve the project root from every watched path and verify they
 		// all belong to the same Camunda project.
 		let resolvedRoot: string | undefined;
+		// Each path's own descriptor read (or `null` for a legacy marker /
+		// no descriptor). Several watched paths read the same descriptor
+		// once each; the reads must agree, or an edit between them could
+		// start the watch in a different mode than one path's read implies.
+		let firstRead: { snapshot: string; path: string } | undefined;
 		for (const p of resolvedPaths) {
-			const root = findProjectRoot(p, undefined, startupDescriptors);
+			const ownDescriptors = new Map<string, CamundaProject>();
+			const root = findProjectRoot(p, undefined, ownDescriptors);
 			if (!root) {
 				throw new Error(
 					`--project: no camunda.json or .process-application marker found above ${p}. ` +
@@ -162,7 +167,17 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				);
 			}
 			resolvedRoot = normalizedRoot;
-			startupDescriptor = startupDescriptors.get(root) ?? null;
+			const ownDescriptor = ownDescriptors.get(root) ?? null;
+			const snapshot = JSON.stringify(ownDescriptor);
+			if (firstRead && snapshot !== firstRead.snapshot) {
+				throw new Error(
+					`--project: ${CAMUNDA_PROJECT_FILE} in ${normalizedRoot} changed while ` +
+						`resolving the watched paths (read for ${firstRead.path} and ${p} ` +
+						"differ). Save the file and run `c8 watch` again.",
+				);
+			}
+			firstRead ??= { snapshot, path: p };
+			startupDescriptor = ownDescriptor;
 		}
 		// Invariant: resolvedPaths always has ≥1 entry (defaults to ["."]),
 		// so the loop above always runs at least once and sets resolvedRoot.
