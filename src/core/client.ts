@@ -226,7 +226,10 @@ export function createClientFromConfig(
 ): CamundaClient {
 	// Build config object for the SDK
 	const sdkConfig: Partial<CamundaOptions["config"]> = {
-		CAMUNDA_REST_ADDRESS: config.baseUrl,
+		// Trim before the SDK sees it: the SDK appends `/v2` unless the address
+		// ends in `/v2` or `/v2/`, so `/V2//` would become `/V2/v2` and the
+		// sent requests would disagree with `--dry-run`'s preview.
+		CAMUNDA_REST_ADDRESS: trimTrailingSlashes(config.baseUrl.trim()),
 	};
 
 	// An explicit CAMUNDA_AUTH_STRATEGY (surfaced on the resolved config)

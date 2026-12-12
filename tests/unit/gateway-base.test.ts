@@ -6,7 +6,11 @@
 
 import assert from "node:assert";
 import { describe, test } from "node:test";
-import { gatewayRoot, restBase } from "../../src/core/index.ts";
+import {
+	createClientFromConfig,
+	gatewayRoot,
+	restBase,
+} from "../../src/core/index.ts";
 import { catalogOperationRequest } from "../../src/services/operations.ts";
 import type { ApiSpecOperation } from "../../src/utils/index.ts";
 
@@ -44,6 +48,16 @@ describe("gateway base normalisation", () => {
 		test(`refreshed cluster-scoped operation on ${base}`, () => {
 			const { url } = catalogOperationRequest(clusterSpec, {}, base);
 			assert.strictEqual(url, "http://gw.example/api/cluster/v2/things");
+		});
+
+		test(`preview and send agree with the pinned SDK on ${base}`, () => {
+			const client = createClientFromConfig({ baseUrl: base }, { env: {} });
+			const sent = client.getConfig().restAddress;
+			assert.strictEqual(sent, restBase(base));
+			assert.strictEqual(
+				catalogOperationRequest(clusterSpec, {}, sent).url,
+				catalogOperationRequest(clusterSpec, {}, base).url,
+			);
 		});
 	}
 });
