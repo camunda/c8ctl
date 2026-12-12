@@ -172,6 +172,8 @@ describe("extension lifecycle through the CLI", () => {
 	let specEtag: string | undefined;
 	/** Where /moved.json redirects to; undefined serves the spec there. */
 	let redirectTo: string | undefined;
+	/** How many spec downloads the server answered with 304. */
+	let notModified = 0;
 
 	function specJson(summary = "List invoices"): string {
 		return JSON.stringify({
@@ -221,16 +223,18 @@ describe("extension lifecycle through the CLI", () => {
 					res.end();
 					return;
 				}
+				const path = req.url?.split("?")[0];
 				if (
-					req.url === "/spec.json" ||
-					req.url === "/v2/openapi.json" ||
-					req.url === "/moved.json" ||
-					req.url === "/a/spec.json" ||
-					req.url === "/b/spec.json"
+					path === "/spec.json" ||
+					path === "/v2/openapi.json" ||
+					path === "/moved.json" ||
+					path === "/a/spec.json" ||
+					path === "/b/spec.json"
 				) {
 					specAuth.push(req.headers.authorization);
 					if (specEtag) {
 						if (req.headers["if-none-match"] === specEtag) {
+							notModified++;
 							res.statusCode = 304;
 							res.end();
 							return;
@@ -266,6 +270,7 @@ describe("extension lifecycle through the CLI", () => {
 		specAuth.length = 0;
 		specEtag = undefined;
 		redirectTo = undefined;
+		notModified = 0;
 		servedSpec = specJson();
 	});
 
@@ -423,6 +428,49 @@ describe("extension lifecycle through the CLI", () => {
 		assert.strictEqual(updated[0]?.updated, true);
 		await ok("billing", "invoices", "search");
 		assert.strictEqual(requests.at(-1)?.url, "/b/api/invoices");
+	});
+
+	test("a rotating signed redirect target keeps the spec current", async () => {
+		redirectTo = "/a/spec.json?sig=1";
+		const spec = `http://127.0.0.1:${port}/moved.json`;
+		await ok("extension", "add", "billing", "--spec", spec);
+		redirectTo = "/a/spec.json?sig=2";
+		const current = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(current));
+		assert.strictEqual(current[0]?.status, "current");
+		const updated = parseJson(await json("extension", "update", "billing"));
+		assert.ok(Array.isArray(updated));
+		assert.strictEqual(updated[0]?.updated, false);
+	});
+
+	test("with --base-url another redirect target keeps the spec current", async () => {
+		servedSpec = pathRelativeSpec();
+		redirectTo = "/a/spec.json";
+		const spec = `http://127.0.0.1:${port}/moved.json`;
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			spec,
+			"--base-url",
+			`http://127.0.0.1:${port}/api`,
+		);
+		redirectTo = "/b/spec.json";
+		const current = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(current));
+		assert.strictEqual(current[0]?.status, "current");
+	});
+
+	test("a spec URL with a fragment is not treated as redirected", async () => {
+		specEtag = '"v1"';
+		const spec = `http://127.0.0.1:${port}/spec.json#frag`;
+		await ok("extension", "add", "billing", "--spec", spec);
+		const current = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(current));
+		assert.strictEqual(current[0]?.status, "current");
+		// The ETag was kept, so the check got a 304 instead of the spec.
+		assert.strictEqual(notModified, 1);
 	});
 
 	test("a 304 from a new redirect target does not keep the old spec", async () => {
