@@ -381,12 +381,12 @@ If you find yourself wanting to promote a flag into the top-level Flags section:
 
 #### Checking that the chain still holds
 
-Load behaviour depends on the Claude Code and harness version (see [#656](https://github.com/camunda/c8ctl/issues/656)), so the guard test alone does not prove agents read this file. Check periodically, and whenever Claude Code or the agent harness changes version:
+Load behaviour depends on the Claude Code and harness version (see [the instruction-loading issue](https://github.com/camunda/c8ctl/issues/656)), so the guard test alone does not prove agents read this file. Check periodically, and whenever Claude Code or the agent harness changes version:
 
-- Search agent-authored PRs and comments for "flaky", "flake", "unrelated", "pre-existing" and claims that a failure passed on re-run. Each hit is a regression.
+- Search agent-authored PRs and comments for "flaky", "flake", "unrelated", "pre-existing" and claims that a failure passed on re-run. Read each hit in context: it is a regression only if it dismisses a failure or reports a retry (the tenet itself, "there are no flaky tests", also matches).
 - Check Actions `run_attempt` on agent-authored PRs: an agent should never re-run a job, and every failure should carry a diagnosis (test defect or product defect).
-- Re-run the canary: in the additional-directory layout agent sessions use, ask a headless agent for a token that appears only in this file and in `CLAUDE.md`.
-- If the Windows `cluster stop` orphan-process symptom recurs, the signature-capture retry from [#654](https://github.com/camunda/c8ctl/pull/654) was not enough; make `cluster stop` independent of the signature query.
+- Re-run the canary: in the additional-directory layout agent sessions use, ask a headless agent for two distinct tokens, one unique to this file and one unique to `CLAUDE.md`, and require both: a token present in both files would be found even if this file never loaded.
+- If the Windows `cluster stop` orphan-process symptom recurs, the [signature-capture retry](https://github.com/camunda/c8ctl/pull/654) was not enough; make `cluster stop` independent of the signature query.
 
 ### Work environment
 
