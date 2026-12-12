@@ -74,11 +74,11 @@ export interface RawRequestInput {
 	redirectErrorField?: string;
 }
 
-/** The most redirect hops followed when they are followed one at a time. */
 /** The redirect statuses fetch follows (Fetch standard, "redirect status"). */
 const FOLLOWED_REDIRECTS: ReadonlySet<number> = new Set([
 	301, 302, 303, 307, 308,
 ]);
+/** The most redirect hops followed when they are followed one at a time. */
 const MAX_REDIRECTS = 20;
 
 /** A request as `--dry-run` shows it. */
