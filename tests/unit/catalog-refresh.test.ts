@@ -28,7 +28,9 @@ import {
 	getApiCatalogStatus,
 	refreshApiCatalog,
 	resetApiCatalog,
+	withTenantDefault,
 } from "../../src/services/index.ts";
+import { readCatalogCache } from "../../src/utils/index.ts";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
 
@@ -39,6 +41,15 @@ const HUB_FIXTURE = resolve(
 	"fixtures",
 	"catalog-refresh",
 	"hub-api.yaml",
+);
+// The group document a real Camunda 8.11 cluster serves (see its README).
+const SERVED_8_11 = resolve(
+	__dirname,
+	"..",
+	"fixtures",
+	"catalog-refresh",
+	"served-8.11",
+	"orchestration-cluster-api.json",
 );
 const HUB_TOKEN = "hub-raw-token-must-not-leak";
 const FIXTURE = resolve(
@@ -529,6 +540,60 @@ describe("API catalog refresh", () => {
 				getApiCatalogStatus({ namespace: "cluster-api" }, { dataDir }).state,
 				"refreshed",
 			);
+		});
+
+		test("--from-cluster bundles the served 8.11 document and keeps the tenant default", async () => {
+			clusterDocOverride = JSON.parse(readFileSync(SERVED_8_11, "utf8"));
+			try {
+				await refreshApiCatalog(
+					{ namespace: "cluster-api", fromCluster: { target: target() } },
+					{ dataDir },
+				);
+			} finally {
+				clusterDocOverride = undefined;
+			}
+			const read = readCatalogCache("cluster-api", dataDir);
+			assert.strictEqual(read.kind, "cache");
+			const operations = read.kind === "cache" ? read.cache.operations : [];
+			for (const [operationId, byId, byKey] of [
+				[
+					"createProcessInstance",
+					{ processDefinitionId: "p" },
+					{ processDefinitionKey: "1" },
+				],
+				[
+					"suspendProcessDefinitions",
+					{ processDefinitionId: "p" },
+					{ processDefinitionKey: "1" },
+				],
+				[
+					"resumeProcessDefinitions",
+					{ processDefinitionId: "p" },
+					{ processDefinitionKey: "1" },
+				],
+			] as const) {
+				const spec = operations.find((o) => o.operationId === operationId);
+				assert.ok(spec, `${operationId} is in the refreshed catalog`);
+				assert.ok(
+					(spec.optionalTenantIdInBodyVariants?.length ?? 0) > 0,
+					`${operationId} lists its tenant variants`,
+				);
+				// A name the SDK does not know, so only the catalog's facts apply.
+				const name = `${operationId}FromCatalog`;
+				assert.deepStrictEqual(withTenantDefault(name, byId, "t1", spec), {
+					...byId,
+					tenantId: "t1",
+				});
+				// The catalog fills in the tenant exactly as the SDK's metadata
+				// does (createProcessInstance sends it by key too).
+				for (const input of [byId, byKey]) {
+					assert.deepStrictEqual(
+						withTenantDefault(name, input, "t1", spec),
+						withTenantDefault(operationId, input, "t1"),
+						`${operationId} ${JSON.stringify(input)}`,
+					);
+				}
+			}
 		});
 
 		test("callOperationByName sends a refreshed operation raw; preview matches", async () => {
