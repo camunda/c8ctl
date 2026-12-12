@@ -160,7 +160,7 @@ describe("CLI behavioural: cluster --dry-run resolves targets like the real comm
 		writeFileSync(join(dir, build, exe), "");
 	};
 
-	test("cluster start 8.10 --dry-run reports the cached patch build (#625)", async () => {
+	test("cluster start 8.10 --dry-run reports the cached patch build", async () => {
 		cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-dry-run-start-"));
 		try {
 			installBuild(join(cacheDir, "c8run-8.10"), "c8run-8.10.3");
@@ -187,6 +187,72 @@ describe("CLI behavioural: cluster --dry-run resolves targets like the real comm
 			rmSync(cacheDir, { recursive: true, force: true });
 		}
 	});
+
+	test("cluster start stable --dry-run rejects a cached prerelease build", async () => {
+		cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-dry-run-start-stable-"));
+		try {
+			installBuild(join(cacheDir, "c8run-8.10"), "c8run-8.10.0-alpha1");
+			const preview = await run("cluster", "start", "stable", "--dry-run");
+			assert.strictEqual(preview.version, "8.10");
+			assert.strictEqual(preview.requestedVersion, "stable");
+			assert.strictEqual(preview.cachedVersion, null);
+			assert.match(preview.note, /prerelease/);
+			assert.doesNotMatch(preview.note, /would refuse/);
+		} finally {
+			rmSync(cacheDir, { recursive: true, force: true });
+		}
+	});
+
+	test("cluster start stable --dry-run reports the refusal when a cached prerelease holds cluster data", async () => {
+		cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-dry-run-start-stable-data-"));
+		try {
+			const install = join(cacheDir, "c8run-8.10");
+			installBuild(install, "c8run-8.10.0-alpha1");
+			mkdirSync(join(install, "c8run-8.10.0-alpha1", "camunda-data"));
+			const preview = await run("cluster", "start", "stable", "--dry-run");
+			assert.strictEqual(preview.cachedVersion, null);
+			assert.match(preview.note, /would refuse/);
+			assert.match(preview.note, /cluster purge 8\.10/);
+		} finally {
+			rmSync(cacheDir, { recursive: true, force: true });
+		}
+	});
+
+	test("cluster start stable --dry-run reports the refusal for data without a launcher", async () => {
+		cacheDir = mkdtempSync(
+			join(tmpdir(), "c8ctl-dry-run-start-stable-nolauncher-"),
+		);
+		try {
+			mkdirSync(join(cacheDir, "c8run-8.10", "camunda-data"), {
+				recursive: true,
+			});
+			const preview = await run("cluster", "start", "stable", "--dry-run");
+			assert.strictEqual(preview.cachedVersion, null);
+			assert.match(preview.note, /no c8run launcher/);
+		} finally {
+			rmSync(cacheDir, { recursive: true, force: true });
+		}
+	});
+
+	for (const layout of ["root", "c8run"]) {
+		test(`resolveCachedStartVersion reports an unknown patch for a launcher in the ${layout} layout`, () => {
+			const dir = mkdtempSync(join(tmpdir(), "c8ctl-cached-start-layout-"));
+			try {
+				const install = join(dir, "c8run-8.10");
+				if (layout === "root") {
+					mkdirSync(install, { recursive: true });
+					writeFileSync(join(install, exe), "");
+				} else {
+					installBuild(install, "c8run");
+				}
+				const result = plugin.resolveCachedStartVersion(dir, "8.10");
+				assert.strictEqual(result.cachedVersion, null);
+				assert.match(result.note, /exact patch build is unknown/);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+	}
 
 	test("resolveCachedStartVersion rejects a prerelease build for stable", () => {
 		const dir = mkdtempSync(join(tmpdir(), "c8ctl-cached-start-"));
