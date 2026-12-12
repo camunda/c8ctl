@@ -1009,12 +1009,25 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 	// between the per-path reads (read 1) must fail the startup with an
 	// actionable error, never start in another mode; later reads behave as
 	// with a single path.
-	for (const [label, action] of [
-		["edited to another selection", descriptor(["*.txt"])],
-		["removed", "delete"],
-		["replaced by {}", "{}"],
-		["broken JSON", "{ broken"],
-		["replaced by a dangling symlink", "dangling"],
+	const changedMidResolution = /changed while resolving the watched paths/;
+	for (const [label, action, startupError] of [
+		[
+			"edited to another selection",
+			descriptor(["*.txt"]),
+			changedMidResolution,
+		],
+		[
+			"removed",
+			"delete",
+			/no camunda\.json or \.process-application marker found/,
+		],
+		["replaced by {}", "{}", changedMidResolution],
+		["broken JSON", "{ broken", /Invalid JSON in .*camunda\.json/],
+		[
+			"replaced by a dangling symlink",
+			"dangling",
+			/camunda\.json: it is a dangling symlink/,
+		],
 	] as const) {
 		for (const index of [1, 2, 3, 4]) {
 			test(`read discipline, two paths: descriptor ${label} after read ${index} → never a different mode`, {
@@ -1044,10 +1057,7 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 				if (!w.getOutput().includes("Press Ctrl+C to stop watching")) {
 					assert.strictEqual(index, 1, w.getOutput());
 					assert.notStrictEqual(await w.waitForExit(SAFETY_NET_MS), 0);
-					assert.match(
-						w.getOutput(),
-						/changed while resolving the watched paths|no camunda\.json|camunda\.json/,
-					);
+					assert.match(w.getOutput(), startupError);
 					assert.strictEqual(mock.deployments.length, 0);
 					return;
 				}
