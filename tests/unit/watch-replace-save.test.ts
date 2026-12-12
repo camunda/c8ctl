@@ -11,19 +11,16 @@
  */
 
 import assert from "node:assert";
-import {
-	mkdirSync,
-	mkdtempSync,
-	renameSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { pollUntil } from "../utils/polling.ts";
-import { startWatchProcess } from "../utils/watch-process.ts";
+import {
+	replaceFileAtomically,
+	startWatchProcess,
+} from "../utils/watch-process.ts";
 
 /** A watch backend that delivers no native events at all. */
 const NO_EVENTS_WATCH = pathToFileURL(
@@ -83,8 +80,7 @@ async function savesAfterReplaceAreDetected(options: {
 		await new Promise((r) => setTimeout(r, PAST_STARTUP_WINDOW_MS));
 
 		// Save by replacing the file.
-		writeFileSync(`${file}.tmp`, "<bpmn v='2'/>");
-		renameSync(`${file}.tmp`, file);
+		replaceFileAtomically(file, "<bpmn v='2'/>");
 		await waitForDetections(1, "The replacing save");
 
 		// Later saves in place must still be seen.
@@ -94,8 +90,7 @@ async function savesAfterReplaceAreDetected(options: {
 		await waitForDetections(3, "The second in-place save after a replace");
 
 		// A second replacing save is seen too.
-		writeFileSync(`${file}.tmp`, "<bpmn v='5'/>");
-		renameSync(`${file}.tmp`, file);
+		replaceFileAtomically(file, "<bpmn v='5'/>");
 		await waitForDetections(4, "A second replacing save");
 	} finally {
 		await watch.cleanup();
