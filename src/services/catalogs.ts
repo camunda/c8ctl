@@ -266,15 +266,19 @@ async function bundler() {
 	return import("camunda-schema-bundler");
 }
 
+function unreadableSpec(path: string, error: unknown): C8ctlError {
+	return invalid(
+		`Cannot read the spec file ${path}: ${error instanceof Error ? error.message : String(error)}`,
+		"spec",
+	);
+}
+
 function readSpecFile(path: string): Uint8Array {
 	let size: number;
 	try {
 		size = statSync(path).size;
 	} catch (error) {
-		throw invalid(
-			`Cannot read the spec file ${path}: ${error instanceof Error ? error.message : String(error)}`,
-			"spec",
-		);
+		throw unreadableSpec(path, error);
 	}
 	if (size > MAX_CATALOG_SPEC_BYTES) {
 		throw new C8ctlError(
@@ -282,7 +286,11 @@ function readSpecFile(path: string): Uint8Array {
 			`The spec is larger than ${MAX_CATALOG_SPEC_BYTES} bytes.`,
 		);
 	}
-	return new Uint8Array(readFileSync(path));
+	try {
+		return new Uint8Array(readFileSync(path));
+	} catch (error) {
+		throw unreadableSpec(path, error);
+	}
 }
 
 /**

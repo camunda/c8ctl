@@ -1,0 +1,128 @@
+openapi: 3.0.3
+info:
+  title: Orchestration Cluster API
+  version: "0.1"
+servers:
+  - url: "{schema}://{host}:{port}/v2"
+    variables:
+      schema:
+        default: http
+      host:
+        default: localhost
+      port:
+        default: "8080"
+paths:
+  /deployments:
+    post:
+      operationId: createDeployment
+      summary: Deploy resources
+      tags: [Resource]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                resources:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+                tenantId:
+                  type: string
+              required: [resources]
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+  /documents:
+    post:
+      operationId: createDocument
+      summary: Upload document
+      tags: [Document]
+      parameters:
+        - name: storeId
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: documentId
+          in: query
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                file:
+                  type: string
+                  format: binary
+              required: [file]
+      responses:
+        "201":
+          description: created
+          content:
+            application/json:
+              schema:
+                type: object
+  /documents/batch:
+    post:
+      operationId: createDocuments
+      summary: Upload multiple documents
+      tags: [Document]
+      parameters:
+        - name: storeId
+          in: query
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                files:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+              required: [files]
+      responses:
+        "201":
+          description: created
+          content:
+            application/json:
+              schema:
+                type: object
+  /widgets/{widgetKey}:
+    get:
+      operationId: getWidget
+      summary: Get a widget
+      tags: [Widget]
+      x-added-in-version: "8.10"
+      parameters:
+        - name: widgetKey
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
