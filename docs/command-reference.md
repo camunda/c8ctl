@@ -667,14 +667,16 @@ c8ctl create cluster-variable MY_VAR --value='{"url":"https://example.org"}'  # 
 
 ### `delete`
 
-Delete a resource by key
+Delete a resource by key. Deleting a process definition also deletes its process instances (running and completed).
 
 **Usage:** `c8ctl delete <resource> <key>`
 
-**Resources:** user, role, group, tenant, auth (authorization), mapping-rule, cluster-variable
+**Resources:** pd (process-definition), resource, user, role, group, tenant, auth (authorization), mapping-rule, cluster-variable
 
 **Positional arguments:**
 
+- **process-definition:** `<key>` (optional)
+- **resource:** `<key>` (required)
 - **user:** `<username>` (required)
 - **role:** `<roleId>` (required)
 - **group:** `<groupId>` (required)
@@ -694,10 +696,33 @@ Delete a resource by key
 
 </details>
 
+<details>
+<summary><code>process-definition</code> (<code>pd</code>)</summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--processDefinitionId` | string |  | Delete every version of this BPMN process ID (or one with --version) |
+| `--tenantId` | string |  | Tenant ID (only with --processDefinitionId) |
+| `--deleteHistory` | boolean |  | Also delete the historic data of the definition |
+
+</details>
+
+<details>
+<summary><code>resource</code></summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--deleteHistory` | boolean |  | Also delete the historic data (process and decision requirements definitions) |
+
+</details>
+
 **Examples:**
 
 ```bash
 c8ctl delete user john                                      # Delete user
+c8ctl delete pd 2251799813685249                            # Delete one process definition version (and its instances)
+c8ctl delete pd --processDefinitionId order-process --yes   # Delete every version of a process ID
+c8ctl delete resource 2251799813686001                      # Delete a deployed resource (decision requirements, form, ...) by key
 ```
 
 ---

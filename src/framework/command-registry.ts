@@ -1015,6 +1015,41 @@ const SUSPEND_RESUME_PD_FLAGS = {
 	},
 } as const satisfies Record<string, FlagDef>;
 
+/**
+ * `delete pd`: a key deletes one process definition version;
+ * `--processDefinitionId` deletes every version of a process (or one with
+ * `--version`).
+ */
+const DELETE_PD_FLAGS = {
+	processDefinitionId: {
+		type: "string",
+		description:
+			"Delete every version of this BPMN process ID (or one with --version)",
+		validate: ProcessDefinitionId.assumeExists,
+	},
+	tenantId: {
+		type: "string",
+		description: "Tenant ID (only with --processDefinitionId)",
+		validate: TenantId.assumeExists,
+	},
+	deleteHistory: {
+		type: "boolean",
+		description: "Also delete the historic data of the definition",
+	},
+} as const satisfies Record<string, FlagDef>;
+
+const DELETE_RESOURCE_FLAGS = {
+	deleteHistory: {
+		type: "boolean",
+		description:
+			"Also delete the historic data (process and decision requirements definitions)",
+	},
+} as const satisfies Record<string, FlagDef>;
+
+const DELETE_RESOURCE_POSITIONALS = [
+	{ name: "key", required: true },
+] as const satisfies readonly PositionalDef[];
+
 const GET_INCIDENT_POSITIONALS = [
 	{
 		name: "key",
@@ -1673,7 +1708,8 @@ export const COMMAND_REGISTRY = {
 
 	delete: {
 		description: "Delete resource",
-		helpDescription: "Delete a resource by key",
+		helpDescription:
+			"Delete a resource by key. Deleting a process definition also deletes its process instances (running and completed).",
 		helpResource: "<resource> <key>",
 		hasDetailedHelp: true,
 		helpFooterLabel: "Show delete command with all flags",
@@ -1681,8 +1717,24 @@ export const COMMAND_REGISTRY = {
 		requiresResource: true,
 		helpExamples: [
 			{ command: "c8ctl delete user john", description: "Delete user" },
+			{
+				command: "c8ctl delete pd 2251799813685249",
+				description:
+					"Delete one process definition version (and its instances)",
+			},
+			{
+				command: "c8ctl delete pd --processDefinitionId order-process --yes",
+				description: "Delete every version of a process ID",
+			},
+			{
+				command: "c8ctl delete resource 2251799813686001",
+				description:
+					"Delete a deployed resource (decision requirements, form, ...) by key",
+			},
 		],
 		resources: [
+			"pd",
+			"resource",
 			"user",
 			"role",
 			"group",
@@ -1694,8 +1746,12 @@ export const COMMAND_REGISTRY = {
 		flags: {},
 		resourceFlags: {
 			"cluster-variable": CLUSTER_VARIABLE_TENANT_FLAG,
+			"process-definition": DELETE_PD_FLAGS,
+			resource: DELETE_RESOURCE_FLAGS,
 		},
 		resourcePositionals: {
+			"process-definition": SUSPEND_RESUME_PD_POSITIONALS,
+			resource: DELETE_RESOURCE_POSITIONALS,
 			user: GET_USER_POSITIONALS,
 			role: GET_ROLE_POSITIONALS,
 			group: GET_GROUP_POSITIONALS,
