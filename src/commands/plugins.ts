@@ -738,8 +738,8 @@ function storePackageSource(pluginsDir: string, packageName: string): string {
 
 /**
  * The dependency spec under which the plugin store installed a package, read
- * from `<pluginsDir>/package.json` (dependencies and the other dependency
- * fields). Undefined when the store does not list it.
+ * from `<pluginsDir>/package.json`. optionalDependencies is read first, as npm
+ * lets it override dependencies for the same package. Undefined when the store does not list it.
  */
 function storeDependencySpec(
 	pluginsDir: string,
@@ -751,8 +751,8 @@ function storeDependencySpec(
 		);
 		if (typeof pkg !== "object" || pkg === null) return undefined;
 		for (const field of [
-			"dependencies",
 			"optionalDependencies",
+			"dependencies",
 			"devDependencies",
 		]) {
 			const deps: unknown = Reflect.get(pkg, field);
@@ -769,14 +769,14 @@ function storeDependencySpec(
 /**
  * Whether an npm dependency spec resolves through the npm registry: a version,
  * range or dist-tag, or an `npm:` alias. File, directory, tarball, URL and git
- * specs are not (#1090).
+ * specs are not.
  */
 function isRegistrySpec(spec: string): boolean {
 	const s = spec.trim();
 	if (/^npm:/i.test(s)) return true;
 	if (s.includes(":") || s.includes("/") || s.includes("\\")) return false;
 	if (/\.(tgz|tar|tar\.gz)$/i.test(s)) return false;
-	return /^[\w.^~<>=|* -]*$/.test(s);
+	return /^[\w.^~<>=|*+ -]*$/.test(s);
 }
 
 /**
@@ -799,7 +799,7 @@ function adoptLimboPlugin(
 		return false;
 	// A plugin the store installed from a file, tarball, URL or git source
 	// must keep that source: adopting it under its bare name would make
-	// upgrade/downgrade/sync install the npm package of the same name (#1090).
+	// upgrade/downgrade/sync install the npm package of the same name.
 	const spec = storeDependencySpec(pluginsDir, packageName);
 	if (spec !== undefined && !isRegistrySpec(spec)) {
 		logger.warn(

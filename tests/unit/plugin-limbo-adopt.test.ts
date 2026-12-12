@@ -216,7 +216,7 @@ describe("limbo plugins are adopted (#1049)", () => {
 			["downgrade", ["0.9.0"]],
 			["sync", []],
 		] as const) {
-			test(`${verb} does not adopt a limbo plugin installed from ${spec} (#1090)`, () => {
+			test(`${verb} does not adopt a limbo plugin installed from ${spec}`, () => {
 				writeFileSync(
 					join(dataDir, "plugins", "package.json"),
 					JSON.stringify({ dependencies: { [NAME]: spec } }),
@@ -238,14 +238,30 @@ describe("limbo plugins are adopted (#1049)", () => {
 		}
 	}
 
-	test("a limbo plugin installed from a registry range is adopted", () => {
+	for (const spec of ["^1.0.0", "1.0.0+build.1", "^1.0.0+build.1"]) {
+		test(`a limbo plugin installed from registry spec ${spec} is adopted`, () => {
+			writeFileSync(
+				join(dataDir, "plugins", "package.json"),
+				JSON.stringify({ dependencies: { [NAME]: spec } }),
+			);
+			const r = run(dataDir, "sync", "plugins");
+			assert.match(r.output, /Adopted unregistered plugin/);
+			assert.deepStrictEqual(registeredNames(dataDir), [`${NAME}=${NAME}`]);
+		});
+	}
+
+	test("optionalDependencies overrides dependencies when checking the source", () => {
 		writeFileSync(
 			join(dataDir, "plugins", "package.json"),
-			JSON.stringify({ dependencies: { [NAME]: "^1.0.0" } }),
+			JSON.stringify({
+				dependencies: { [NAME]: "^1.0.0" },
+				optionalDependencies: { [NAME]: "file:/tmp/local-checkout" },
+			}),
 		);
 		const r = run(dataDir, "sync", "plugins");
-		assert.match(r.output, /Adopted unregistered plugin/);
-		assert.deepStrictEqual(registeredNames(dataDir), [`${NAME}=${NAME}`]);
+		assert.doesNotMatch(r.output, /Adopted unregistered plugin/);
+		assert.match(r.output, /non-registry source/);
+		assert.deepStrictEqual(registeredNames(dataDir), []);
 	});
 
 	test("upgrade plugin still fails for a plugin that is nowhere", () => {
