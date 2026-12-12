@@ -389,12 +389,38 @@ function isCallbackArgument(fn: ts.Node): boolean {
 	while (ts.isParenthesizedExpression(outer.parent)) outer = outer.parent;
 	const parent = outer.parent;
 	if (!ts.isCallExpression(parent)) return false;
-	if (parent.expression === outer) return true;
+	if (parent.expression === outer) {
+		// A synchronous function runs to completion in place; an async one
+		// returns a promise that must be awaited or returned, or its remaining
+		// work (and any request in it) runs after the wrapper settles.
+		const isAsync = ts
+			.getModifiers(fn as ts.FunctionLikeDeclaration)
+			?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword);
+		return !isAsync || isPromiseConsumed(parent);
+	}
 	const callee = skipParens(parent.expression);
 	return (
 		ts.isIdentifier(callee) &&
 		AWAITED_CALLBACK_HELPERS.has(callee.text) &&
-		parent.arguments.some((a) => a === outer)
+		parent.arguments.some((a) => a === outer) &&
+		isPromiseConsumed(parent)
+	);
+}
+
+/**
+ * Whether a call's promise is awaited or returned (`await f()`,
+ * `return f()`, `() => f()`), so the enclosing code does not settle before
+ * it. A discarded promise (`void f()`, `f();`, stored in a variable) lets the
+ * work continue after the request wrapper has finished.
+ */
+function isPromiseConsumed(call: ts.CallExpression): boolean {
+	let outer: ts.Node = call;
+	while (ts.isParenthesizedExpression(outer.parent)) outer = outer.parent;
+	const parent = outer.parent;
+	return (
+		ts.isAwaitExpression(parent) ||
+		ts.isReturnStatement(parent) ||
+		(ts.isArrowFunction(parent) && parent.body === outer)
 	);
 }
 
