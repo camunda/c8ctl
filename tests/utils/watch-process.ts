@@ -14,7 +14,14 @@
  */
 
 import { type ChildProcessByStdio, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, watch, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	renameSync,
+	rmSync,
+	watch,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Readable } from "node:stream";
@@ -26,6 +33,47 @@ const CLI = join(PROJECT_ROOT, "src", "index.ts");
 
 /** Default upper bound for waiting on process exit after a signal. */
 export const DEFAULT_EXIT_TIMEOUT_MS = 5_000;
+
+/** How long a replacing save keeps retrying while Windows holds the target. */
+const REPLACE_SAVE_BUDGET_MS = 5_000;
+
+/**
+ * Save `target` the way editors do: write a temp file, then rename it over
+ * the target. On Windows a rename onto a file fails (EPERM, EBUSY, EACCES)
+ * while another process has the file open: the running watcher stats and
+ * reads watched files every second, and antivirus scans new files. Editors
+ * retry this rename, so the save does too, within a bounded budget, and
+ * fails with the cause instead of a raw EPERM when the file stays held.
+ * On other platforms the first error is thrown as is.
+ */
+export function replaceFileAtomically(
+	target: string,
+	content: string,
+	temp = `${target}.tmp`,
+): void {
+	writeFileSync(temp, content);
+	const deadline = Date.now() + REPLACE_SAVE_BUDGET_MS;
+	for (let attempt = 1; ; attempt++) {
+		try {
+			renameSync(temp, target);
+			return;
+		} catch (error) {
+			const code =
+				error instanceof Error && "code" in error ? String(error.code) : "";
+			const held =
+				process.platform === "win32" &&
+				(code === "EPERM" || code === "EBUSY" || code === "EACCES");
+			if (!held) throw error;
+			if (Date.now() >= deadline) {
+				throw new Error(
+					`Could not replace ${target}: still held by another process after ${attempt} attempts in ${REPLACE_SAVE_BUDGET_MS} ms (${code}).`,
+					{ cause: error },
+				);
+			}
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+		}
+	}
+}
 
 /** The watch tests' own safety net for one file event to be processed. */
 const FILE_EVENT_SAFETY_NET_MS = 15_000;
