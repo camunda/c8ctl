@@ -1004,6 +1004,75 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		}
 	}
 
+	// Several watched paths (#758): the descriptor is read once per path at
+	// startup, then once after arming and once per re-resolution. A change
+	// between the per-path reads (read 1) must fail the startup with an
+	// actionable error, never start in another mode; later reads behave as
+	// with a single path.
+	for (const [label, action] of [
+		["edited to another selection", descriptor(["*.txt"])],
+		["removed", "delete"],
+		["replaced by {}", "{}"],
+		["broken JSON", "{ broken"],
+		["replaced by a dangling symlink", "dangling"],
+	] as const) {
+		for (const index of [1, 2, 3, 4]) {
+			test(`read discipline, two paths: descriptor ${label} after read ${index} → never a different mode`, {
+				skip:
+					action === "dangling" &&
+					process.platform === "win32" &&
+					"symlinks need elevated rights on Windows",
+			}, async () => {
+				const root = racyProject(`multi-${index}-${action.length}`);
+				watcher = startWatchProcess({
+					watchDir: root,
+					dataDir,
+					extraArgs: ["--project", join(root, ".")],
+					env: {
+						CAMUNDA_BASE_URL: mock.baseUrl,
+						C8CTL_TEST_MUTATE_AFTER_READS: `${join(root, "camunda.json")}|${index}|${action}`,
+					},
+					nodeArgs: ["--import", MUTATE_AFTER_READS],
+				});
+				const w = watcher;
+				await waitUntil(
+					() =>
+						w.child.exitCode !== null ||
+						w.getOutput().includes("Press Ctrl+C to stop watching"),
+					w,
+				);
+				if (!w.getOutput().includes("Press Ctrl+C to stop watching")) {
+					assert.strictEqual(index, 1, w.getOutput());
+					assert.notStrictEqual(await w.waitForExit(SAFETY_NET_MS), 0);
+					assert.match(
+						w.getOutput(),
+						/changed while resolving the watched paths|no camunda\.json|camunda\.json/,
+					);
+					assert.strictEqual(mock.deployments.length, 0);
+					return;
+				}
+				assert.match(w.getOutput(), descriptorBanner);
+				assert.doesNotMatch(w.getOutput(), /Monitoring extensions/);
+				writeFileSync(join(root, "notes.md"), "# edited");
+				await waitUntil(
+					() =>
+						w.child.exitCode !== null ||
+						mock.deployments.length > 0 ||
+						/is missing|Invalid resource selection/.test(w.getOutput()),
+					w,
+				);
+				for (const names of mock.deployments) {
+					assert.ok(
+						JSON.stringify(names) === JSON.stringify(["notes.md"]) ||
+							JSON.stringify(names) === JSON.stringify(["prompt.txt"]),
+						`unexpected deployment ${JSON.stringify(names)}:\n${w.getOutput()}`,
+					);
+				}
+				noFallback();
+			});
+		}
+	}
+
 	test("an invalid descriptor at startup fails without --force", () => {
 		const root = createProject(
 			join(tempDir, "bad"),
