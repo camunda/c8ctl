@@ -37,14 +37,17 @@ describe("watchTree", { skip }, () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	const start = (root: string): void => {
+	const start = (
+		root: string,
+		watchFn?: Parameters<typeof watchTree>[3]["watchFn"],
+	): void => {
 		handle = watchTree(
 			root,
 			(_e, f) => {
 				if (f !== null) events.push(f);
 			},
 			{ onBadEntry: (p) => warnings.push(p), onHealthy: () => {} },
-			{ retryMs: 20 },
+			{ retryMs: 20, watchFn },
 		);
 	};
 	const until = async (cond: () => boolean): Promise<void> => {
@@ -259,18 +262,82 @@ describe("watchTree", { skip }, () => {
 	});
 
 	test("keeps watching an external file-symlink target whose folder is recreated after its removal was seen", async () => {
+		// Watchers see real paths; the temp dir may sit behind a symlink.
+		const real = realpathSync(dir);
 		const root = join(dir, "w");
 		mkdirSync(root);
 		mkdirSync(join(dir, "ext", "shared"), { recursive: true });
 		const target = join(dir, "ext", "shared", "main.bpmn");
 		writeFileSync(target, "a");
 		symlinkSync(target, join(root, "alias.bpmn"));
-		start(root);
+		// Record which folders get watched, so the test waits for the removal
+		// to be processed (only the surviving ancestor watched) and then for
+		// the re-arm on the recreated folder, instead of sleeping.
+		const armed: string[] = [];
+		start(root, (path, l) => {
+			const w = watch(path, l);
+			armed.push(realpathSync(path));
+			return w;
+		});
 		rmSync(join(dir, "ext"), { recursive: true });
-		await new Promise((r) => setTimeout(r, 100));
+		await until(() => armed.at(-1) === real);
+		armed.length = 0;
 		mkdirSync(join(dir, "ext", "shared"), { recursive: true });
 		writeFileSync(target, "b");
-		await new Promise((r) => setTimeout(r, 150));
+		await until(() => armed.includes(join(real, "ext", "shared")));
+		events.length = 0;
+		writeFileSync(target, "c");
+		await until(() => events.includes("alias.bpmn"));
+	});
+
+	test("keeps reporting an external file-symlink target whose folder is removed and recreated with a same-named child", async () => {
+		// Watchers see real paths; the temp dir may sit behind a symlink.
+		const real = realpathSync(dir);
+		const root = join(dir, "w");
+		mkdirSync(root);
+		mkdirSync(join(dir, "shared", "shared"), { recursive: true });
+		const target = join(dir, "shared", "main.bpmn");
+		writeFileSync(target, "a");
+		symlinkSync(target, join(root, "alias.bpmn"));
+		const armed: string[] = [];
+		start(root, (path, l) => {
+			const w = watch(path, l);
+			armed.push(realpathSync(path));
+			return w;
+		});
+		armed.length = 0;
+		rmSync(join(dir, "shared"), { recursive: true });
+		mkdirSync(join(dir, "shared", "shared"), { recursive: true });
+		writeFileSync(target, "b");
+		await until(() => armed.includes(join(real, "shared")));
+		events.length = 0;
+		writeFileSync(target, "c");
+		await until(() => events.includes("alias.bpmn"));
+	});
+
+	test("keeps watching a chained file symlink whose final target folder is recreated", async () => {
+		// Watchers see real paths; the temp dir may sit behind a symlink.
+		const real = realpathSync(dir);
+		const root = join(dir, "w");
+		mkdirSync(root);
+		mkdirSync(join(dir, "links"));
+		mkdirSync(join(dir, "ext", "shared"), { recursive: true });
+		const target = join(dir, "ext", "shared", "main.bpmn");
+		writeFileSync(target, "a");
+		symlinkSync(target, join(dir, "links", "mid.bpmn"));
+		symlinkSync(join(dir, "links", "mid.bpmn"), join(root, "alias.bpmn"));
+		const armed: string[] = [];
+		start(root, (path, l) => {
+			const w = watch(path, l);
+			armed.push(realpathSync(path));
+			return w;
+		});
+		rmSync(join(dir, "ext"), { recursive: true });
+		await until(() => armed.at(-1) === real);
+		armed.length = 0;
+		mkdirSync(join(dir, "ext", "shared"), { recursive: true });
+		writeFileSync(target, "b");
+		await until(() => armed.includes(join(real, "ext", "shared")));
 		events.length = 0;
 		writeFileSync(target, "c");
 		await until(() => events.includes("alias.bpmn"));

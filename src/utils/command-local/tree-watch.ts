@@ -107,8 +107,8 @@ export function watchTree(
 	const realDirs = new Map<string, string>();
 	/** Inode of each watched folder, to notice a folder replaced under the same name. */
 	const dirInodes = new Map<string, number>();
-	/** File symlinks → a watcher on their target, which may be outside the tree. */
-	const linkWatchers = new Map<string, FSWatcher>();
+	/** File symlinks → the watchers on their target, which may be outside the tree. */
+	const linkWatchers = new Map<string, { close: () => void }>();
 	/** Bad entries waiting for a retry. */
 	const bad = new Set<string>();
 	/** Entries whose watcher ended (e.g. removed), looked at once more on the next retry. */
@@ -178,9 +178,20 @@ export function watchTree(
 		} catch {
 			// Checked again by the first event.
 		}
+		const handle = { close: () => {} };
+		const rearm = (eventType: string): void => {
+			if (linkWatchers.get(path) !== handle) return;
+			// The target's folder was removed or replaced (rm and recreate, or
+			// an atomic rename): the watcher is bound to the old folder.
+			// Resolve the link again and re-arm.
+			emit(eventType, path);
+			unwatchLink(path);
+			addEntry(path, false);
+		};
+		let w: FSWatcher;
 		try {
-			const w = watchFn(folder, (eventType, filename) => {
-				if (linkWatchers.get(path) !== w) return;
+			w = watchFn(folder, (eventType, filename) => {
+				if (linkWatchers.get(path) !== handle) return;
 				// A same-named child (`shared/shared`) hides the self-event, so
 				// also compare the folder's identity, like directory watchers do.
 				let replaced: boolean;
@@ -191,31 +202,54 @@ export function watchTree(
 					replaced = true;
 				}
 				if (replaced) {
-					// The target's folder was removed or replaced (rm and
-					// recreate, or an atomic rename): this watcher is bound to
-					// the old folder. Resolve the link again and re-arm.
-					emit(eventType, path);
-					unwatchLink(path);
-					addEntry(path, false);
+					rearm(eventType);
 					return;
 				}
 				if (filename === null || filename.toString() === name)
 					emit(eventType, path);
 			});
-			w.on("error", (error) => {
-				w.close();
-				if (linkWatchers.get(path) !== w) return;
-				linkWatchers.delete(path);
-				if (errorCode(error) === "ENOENT") scheduleRetry(path);
-				else markBad(path, error);
-			});
-			linkWatchers.set(path, w);
-			return true;
 		} catch (error) {
 			if (errorCode(error) === "ENOENT") return true;
 			markBad(path, error);
 			return false;
 		}
+		// Watch the folder's parent too, filtered to the folder's name: a
+		// folder removed and recreated may get its inode back and may contain
+		// a same-named child, so neither check above sees the replacement,
+		// but the parent always reports the folder's own removal or rename.
+		const parent = dirname(folder);
+		let pw: FSWatcher | undefined;
+		if (parent !== folder) {
+			try {
+				pw = watchFn(parent, (eventType, filename) => {
+					if (filename !== null && filename.toString() !== basename(folder))
+						return;
+					if (eventType === "rename") rearm(eventType);
+				});
+				pw.on("error", () => pw?.close());
+			} catch (error) {
+				const limitError = watchLimitError(error);
+				if (limitError) {
+					w.close();
+					markBad(path, error);
+					return false;
+				}
+				// Best effort: the folder watcher's own checks still apply.
+			}
+		}
+		handle.close = () => {
+			w.close();
+			pw?.close();
+		};
+		w.on("error", (error) => {
+			handle.close();
+			if (linkWatchers.get(path) !== handle) return;
+			linkWatchers.delete(path);
+			if (errorCode(error) === "ENOENT") scheduleRetry(path);
+			else markBad(path, error);
+		});
+		linkWatchers.set(path, handle);
+		return true;
 	};
 
 	const unwatchBelow = (path: string): void => {
@@ -253,33 +287,63 @@ export function watchTree(
 	 * is watched again once it is back.
 	 */
 	const watchDanglingLink = (path: string): void => {
-		let target: string;
+		// Follow the chain of links (alias -> intermediate -> target) to the
+		// first path that does not exist: that is what has to reappear, and
+		// the intermediate links' folders see nothing when it does.
+		let missing = path;
 		try {
 			if (!lstatSync(path).isSymbolicLink()) return;
-			target = resolve(dirname(path), readlinkSync(path));
+			for (let hops = 0; hops < 40; hops++) {
+				let isLink: boolean;
+				try {
+					isLink = lstatSync(missing).isSymbolicLink();
+				} catch {
+					break;
+				}
+				if (!isLink) break;
+				missing = resolve(dirname(missing), readlinkSync(missing));
+			}
 		} catch {
 			return;
 		}
-		const name = basename(target);
+		// Watch the nearest existing ancestor, filtered to the next name on
+		// the way down to the missing path, so a recreated folder chain
+		// (`ext/shared`) is noticed as soon as its first folder appears.
+		let name = basename(missing);
+		let folder = dirname(missing);
+		for (;;) {
+			try {
+				if (statSync(folder).isDirectory()) break;
+			} catch {
+				// Missing too: look one level up.
+			}
+			const up = dirname(folder);
+			if (up === folder) return;
+			name = basename(folder);
+			folder = up;
+		}
+		const handle = { close: () => {} };
 		try {
-			const w = watchFn(dirname(target), (_eventType, filename) => {
+			const w = watchFn(folder, (_eventType, filename) => {
 				if (filename !== null && filename.toString() !== name) return;
-				if (linkWatchers.get(path) !== w) return;
+				if (linkWatchers.get(path) !== handle) return;
 				unwatchLink(path);
 				addEntry(path, true);
 				checkHealthy();
 			});
+			handle.close = () => w.close();
 			w.on("error", () => {
 				w.close();
-				if (linkWatchers.get(path) === w) linkWatchers.delete(path);
+				if (linkWatchers.get(path) !== handle) return;
+				linkWatchers.delete(path);
+				scheduleRetry(path);
 			});
-			linkWatchers.set(path, w);
+			linkWatchers.set(path, handle);
 		} catch (error) {
-			// The target's folder is missing too (e.g. still being
-			// recreated): look again on the next retry so the link is
-			// watched once it is back. A system limit fails the watch.
+			// The folder vanished meanwhile: look again on the next retry.
+			// A system limit fails the watch.
 			if (watchLimitError(error)) markBad(path, error);
-			else if (errorCode(error) === "ENOENT") scheduleRetry(path);
+			else scheduleRetry(path);
 		}
 	};
 
