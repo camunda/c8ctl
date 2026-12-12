@@ -31,8 +31,8 @@ import { startWatchProcess } from "../utils/watch-process.ts";
 
 const RUNS = 5;
 
-/** Reads of the watched file before the deploy reads it (two at startup, then the claim). */
-const UNDO_READS = 3;
+/** Reads of the watched file up to the claim: two at startup, the failure stamp, then the claim. */
+const UNDO_READS = 4;
 
 /**
  * Simulates a watch backend that delivers no native events (FSEvents not
