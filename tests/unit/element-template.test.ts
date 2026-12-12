@@ -949,12 +949,15 @@ describe("CLI behavioural: element-template apply --values-file", () => {
 	test("--values-file coerces number and boolean values to strings", async () => {
 		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
 		const valuesFile = join(tempDir, "values.json");
-		// Verify the coercion path: write the method as a plain string "GET"
-		// (the HTTP JSON template's method field is a dropdown with string choices).
-		// The key assertion is that the apply succeeds — if the number/boolean
-		// coercion were broken, a numeric value would be passed as-is and the
-		// dropdown validator would reject it.
-		writeFileSync(valuesFile, JSON.stringify({ method: "GET" }));
+		// Real JSON number and boolean values must be serialized as strings.
+		writeFileSync(
+			valuesFile,
+			JSON.stringify({
+				url: 42,
+				"authentication.type": "basic",
+				"authentication.username": true,
+			}),
+		);
 		try {
 			const result = await c8text(
 				"element-template",
@@ -966,7 +969,38 @@ describe("CLI behavioural: element-template apply --values-file", () => {
 				valuesFile,
 			);
 			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
-			assert.strictEqual(getInputValue(result.stdout, "method"), "GET");
+			assert.strictEqual(getInputValue(result.stdout, "url"), "42");
+			assert.strictEqual(
+				getInputValue(result.stdout, "authentication.username"),
+				"true",
+			);
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test("edit rejects --values-file before touching the BPMN", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+		const valuesFile = join(tempDir, "values.json");
+		const bpmnCopy = join(tempDir, "copy.bpmn");
+		writeFileSync(valuesFile, JSON.stringify({ method: "GET" }));
+		const original = readFileSync(BPMN_FILE, "utf8");
+		writeFileSync(bpmnCopy, original);
+		try {
+			const result = await c8text(
+				"element-template",
+				"edit",
+				"Activity_17s7axj",
+				bpmnCopy,
+				"--set",
+				"method=POST",
+				"--values-file",
+				valuesFile,
+				"--in-place",
+			);
+			assert.notStrictEqual(result.status, 0);
+			assert.match(result.stderr, /--values-file is only supported/);
+			assert.strictEqual(readFileSync(bpmnCopy, "utf8"), original);
 		} finally {
 			rmSync(tempDir, { recursive: true, force: true });
 		}
