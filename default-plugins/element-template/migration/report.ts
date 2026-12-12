@@ -124,7 +124,11 @@ export interface MigrationReport {
 		/** Fields the engine cannot read whose binding the target does not keep. */
 		unchecked: Field[];
 	};
-	/** Nothing was dropped, overwritten, reset by a Hidden property or skipped. */
+	/**
+	 * Nothing was dropped, overwritten, reset by a Hidden property, replaced
+	 * by the target template or skipped. A change only in FEEL form ("x" to
+	 * "=x") keeps the value.
+	 */
 	lossless: boolean;
 }
 
@@ -557,6 +561,20 @@ export function buildReport({
 			};
 		});
 
+	// A populated value the target template replaced with a different value
+	// is lost, unless only FEEL normalization changed it ("x" to "=x").
+	// A value a Hidden source property fixed was never the user's.
+	const replacedByDefault = (c: MigrationReport["changed"][number]) => {
+		const prior = find(before, c.key, c.bindingType);
+		return (
+			c.source === "default" &&
+			prior !== undefined &&
+			prior.value !== "" &&
+			c.valueChange.to !== `=${prior.value}` &&
+			!hiddenIn(fromTemplate, prior, "every")
+		);
+	};
+
 	const kept = after
 		.filter(
 			(v) =>
@@ -603,6 +621,7 @@ export function buildReport({
 				).length &&
 			survivingSets.length === facts.set.length &&
 			dropped.length === 0 &&
+			!changed.some(replacedByDefault) &&
 			skipped.guard.length === 0 &&
 			skipped.template.length === 0 &&
 			skipped.noMatch.length === 0 &&

@@ -450,6 +450,52 @@ test("ordinary carry-over previews losses and requires authorization only for ov
 	assert.doesNotMatch(readFileSync(fixture.file, "utf8"), /lost-value/);
 });
 
+describe("a value the target template replaces (#660)", () => {
+	// v1 binds `removed` as an editable String; the target binds it as a Boolean.
+	const boolean = [
+		input("kept", "retained"),
+		input("removed", "", { type: "Boolean", value: true }),
+	];
+
+	test("a replaced value is lossy and requires --allow-lossy", async () => {
+		const fixture = setup({ targetProperties: boolean });
+		const preview = await fixture.run("--in-place", "--dry-run", "--json");
+		assertRefused(preview, ["--in-place", "--dry-run"]);
+		const envelope = JSON.parse(preview.stdout).results[0];
+		assert.equal(envelope.lossless, false);
+		assert.equal(envelope.requiresAuthorization, true);
+		const change = envelope.report.changed.find(
+			(field: { key: string }) => field.key === "removed",
+		);
+		assert.equal(change.source, "default");
+		assert.equal(change.valueChange.from, "lost-value");
+		assert.equal(change.valueChange.to, "=true");
+		fixture.assertUnchanged();
+
+		const dryRun = await fixture.run("--dry-run", "--json");
+		assertRefused(dryRun, ["--dry-run"]);
+		fixture.assertUnchanged();
+
+		const refused = await fixture.run("--in-place");
+		assertRefused(refused, ["--in-place"]);
+		assert.match(refused.stderr, /--allow-lossy/);
+		fixture.assertUnchanged();
+
+		const authorized = await fixture.run("--in-place", "--allow-lossy");
+		assert.equal(authorized.status, 0, authorized.stderr);
+		assert.doesNotMatch(readFileSync(fixture.file, "utf8"), /lost-value/);
+	});
+
+	test("a migration that keeps the value stays lossless", async () => {
+		const fixture = setup({ targetProperties: source.properties });
+		const preview = await fixture.run("--in-place", "--dry-run", "--json");
+		assert.equal(preview.status, 0, preview.stderr);
+		const envelope = JSON.parse(preview.stdout).results[0];
+		assert.equal(envelope.lossless, true);
+		assert.deepEqual(envelope.report.changed, []);
+	});
+});
+
 describe("change floor above the reached version", () => {
 	const floor = (minSourceVersion: number) => ({
 		schemaVersion: 1,
