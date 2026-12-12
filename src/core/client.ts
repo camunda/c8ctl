@@ -13,6 +13,7 @@ import {
 	resolveClusterConfig,
 	setHeaderCaseInsensitive,
 } from "./config.ts";
+import { resolveEnvBaseUrl } from "./env-address.ts";
 import { getLogger, isRecord } from "./logger.ts";
 import { c8ctl } from "./runtime.ts";
 
@@ -184,10 +185,36 @@ export function createClient(
 	additionalSdkConfig: Partial<CamundaOptions> = {},
 ): CamundaClient {
 	const config = resolveClusterConfig(profileFlag);
+	// Only when no profile is selected and the env names a cluster does the
+	// connection come from CAMUNDA_* env vars (resolution step 3). Otherwise
+	// the config came from a profile, which must be self-contained: the SDK
+	// would fill every key c8ctl leaves unset (OAuth URL, audience, tenant,
+	// mTLS, …) from process.env (#773).
+	const fromEnv =
+		profileFlag === undefined &&
+		!c8ctl.activeProfile &&
+		resolveEnvBaseUrl() !== undefined;
 	return createClientFromConfig(config, {
 		logLevel: cliSdkLogLevel(),
+		...(fromEnv ? {} : { env: profileSdkEnv(process.env) }),
 		additionalSdkConfig,
 	});
+}
+
+/**
+ * The environment the SDK may read for a client built from a profile: every
+ * `CAMUNDA_*` variable is removed so none can mix into the profile's
+ * connection, except `CAMUNDA_SDK_LOG_LEVEL`, which stays a user setting.
+ */
+export function profileSdkEnv(
+	env: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+	const result: Record<string, string | undefined> = {};
+	for (const [key, value] of Object.entries(env)) {
+		if (key.startsWith("CAMUNDA_") && key !== "CAMUNDA_SDK_LOG_LEVEL") continue;
+		result[key] = value;
+	}
+	return result;
 }
 
 /**
@@ -620,6 +647,8 @@ function mergeHeadersCaseInsensitive(
  */
 export function restAddressExactForProfile(profile?: string): boolean {
 	if (resolveClusterConfig(profile).exactBaseUrl === true) return true;
+	// A selected profile does not inherit CAMUNDA_* env vars (#773).
+	if (profile !== undefined || c8ctl.activeProfile) return false;
 	const raw = process.env.CAMUNDA_REST_ADDRESS_EXACT?.trim().toLowerCase();
 	return raw !== undefined && ["true", "yes", "1", "on"].includes(raw);
 }

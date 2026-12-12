@@ -1,0 +1,102 @@
+/**
+ * A selected profile is self-contained: CAMUNDA_* variables from the shell
+ * or an SDK project's `.env` must not mix into its connection (#773).
+ */
+
+import assert from "node:assert";
+import { afterEach, beforeEach, describe, test } from "node:test";
+import {
+	createClient,
+	profileSdkEnv,
+	restAddressExactForProfile,
+} from "../../src/core/client.ts";
+import { addProfile, resolveTenantId } from "../../src/core/config.ts";
+import { c8ctl } from "../../src/core/runtime.ts";
+
+const LEAKING_ENV: Record<string, string> = {
+	CAMUNDA_REST_ADDRESS: "http://env-host:8088",
+	CAMUNDA_AUTH_STRATEGY: "NONE",
+	CAMUNDA_CLIENT_ID: "env-id",
+	CAMUNDA_CLIENT_SECRET: "env-secret",
+	CAMUNDA_OAUTH_URL: "https://env-oauth/token",
+	CAMUNDA_TOKEN_AUDIENCE: "env-aud",
+	CAMUNDA_OAUTH_SCOPE: "env-scope",
+	CAMUNDA_DEFAULT_TENANT_ID: "env-tenant",
+	CAMUNDA_REST_ADDRESS_EXACT: "true",
+	CAMUNDA_OAUTH_TIMEOUT_MS: "1234",
+};
+
+describe("selected profile ignores CAMUNDA_* env vars (#773)", () => {
+	let saved: Record<string, string | undefined>;
+	let savedProfile: string | undefined;
+
+	beforeEach(() => {
+		saved = {};
+		for (const [key, value] of Object.entries(LEAKING_ENV)) {
+			saved[key] = process.env[key];
+			process.env[key] = value;
+		}
+		savedProfile = c8ctl.activeProfile;
+		c8ctl.activeProfile = undefined;
+		addProfile({
+			name: "isolated",
+			baseUrl: "http://profile-host:8080",
+			clientId: "profile-id",
+			clientSecret: "profile-secret",
+		});
+	});
+
+	afterEach(() => {
+		for (const [key, value] of Object.entries(saved)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+		c8ctl.activeProfile = savedProfile;
+	});
+
+	for (const [label, select] of [
+		["--profile", () => "isolated"],
+		[
+			"session profile",
+			() => {
+				c8ctl.activeProfile = "isolated";
+				return undefined;
+			},
+		],
+	] as const) {
+		test(`${label}: no key leaks from the environment`, () => {
+			const profileFlag = select();
+			const config = createClient(profileFlag).getConfig();
+			assert.strictEqual(config.restAddress, "http://profile-host:8080/v2");
+			assert.strictEqual(config.restAddressExact, false);
+			assert.strictEqual(config.auth.strategy, "OAUTH");
+			assert.strictEqual(config.oauth.clientId, "profile-id");
+			assert.notStrictEqual(config.oauth.oauthUrl, "https://env-oauth/token");
+			assert.notStrictEqual(config.tokenAudience, "env-aud");
+			assert.notStrictEqual(config.oauth.scope, "env-scope");
+			assert.notStrictEqual(config.defaultTenantId, "env-tenant");
+			assert.notStrictEqual(config.oauth.timeoutMs, 1234);
+			assert.strictEqual(resolveTenantId(profileFlag), "<default>");
+			assert.strictEqual(restAddressExactForProfile(profileFlag), false);
+		});
+	}
+
+	test("without a profile, env vars still apply", () => {
+		const config = createClient().getConfig();
+		assert.strictEqual(config.restAddress, "http://env-host:8088");
+		assert.strictEqual(config.tokenAudience, "env-aud");
+		assert.strictEqual(config.defaultTenantId, "env-tenant");
+		assert.strictEqual(resolveTenantId(), "env-tenant");
+	});
+
+	test("profileSdkEnv keeps CAMUNDA_SDK_LOG_LEVEL and non-CAMUNDA vars", () => {
+		assert.deepStrictEqual(
+			profileSdkEnv({
+				CAMUNDA_SDK_LOG_LEVEL: "debug",
+				CAMUNDA_OAUTH_URL: "x",
+				PATH: "/bin",
+			}),
+			{ CAMUNDA_SDK_LOG_LEVEL: "debug", PATH: "/bin" },
+		);
+	});
+});

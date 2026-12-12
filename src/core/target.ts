@@ -5,7 +5,7 @@
 
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import { C8ctlError } from "./c8ctl-error.ts";
-import { createClientFromConfig } from "./client.ts";
+import { createClientFromConfig, profileSdkEnv } from "./client.ts";
 import {
 	type ClusterConfig,
 	getProfileOrModeler,
@@ -105,7 +105,14 @@ export function connect(target: Target, ctx: C8ctlContext): ConnectedTarget {
 	}
 	const { config, defaultTenantId } = resolveTarget(target, ctx);
 	return {
-		client: createTargetClient(config, ctx),
+		// A profile is self-contained: the host's CAMUNDA_* env must not mix
+		// into it (#773).
+		client: createTargetClient(
+			config,
+			"profile" in target && ctx.env
+				? { ...ctx, env: profileSdkEnv(ctx.env) }
+				: ctx,
+		),
 		...(defaultTenantId === undefined ? {} : { defaultTenantId }),
 	};
 }
