@@ -393,9 +393,12 @@ function isCallbackArgument(fn: ts.Node): boolean {
 		// A synchronous function runs to completion in place; an async one
 		// returns a promise that must be awaited or returned, or its remaining
 		// work (and any request in it) runs after the wrapper settles.
-		const isAsync = ts
-			.getModifiers(fn as ts.FunctionLikeDeclaration)
-			?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword);
+		const isAsync =
+			ts.canHaveModifiers(fn) &&
+			(ts
+				.getModifiers(fn)
+				?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ??
+				false);
 		return !isAsync || isPromiseConsumed(parent);
 	}
 	const callee = skipParens(parent.expression);
