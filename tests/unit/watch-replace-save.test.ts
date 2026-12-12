@@ -125,3 +125,55 @@ describe("watch: saves after a save that replaces the file are detected", () => 
 		});
 	});
 });
+
+describe("watch: a deleted watched file is reported once and resumed", () => {
+	test("single-file mode: delete, wait, recreate", async () => {
+		const dir = join(testDir, "w");
+		mkdirSync(dir, { recursive: true });
+		const file = join(dir, "x.bpmn");
+		writeFileSync(file, "<bpmn v='1'/>");
+		const watch = startWatchProcess({
+			watchDir: file,
+			dataDir: join(testDir, ".c8ctl-data"),
+			extraArgs: ["--force"],
+			nodeArgs: [],
+		});
+		const gone = "no longer exists";
+		try {
+			const ready = await pollUntil(
+				async () => watch.getOutput().includes("Watching for changes"),
+				15000,
+				10,
+			);
+			assert.ok(
+				ready,
+				`Watcher never reached readiness:\n${watch.getOutput()}`,
+			);
+			await new Promise((r) => setTimeout(r, PAST_STARTUP_WINDOW_MS));
+
+			rmSync(file);
+			const logged = await pollUntil(
+				async () => watch.getOutput().includes(gone),
+				15000,
+				50,
+			);
+			assert.ok(logged, `Deletion was not reported:\n${watch.getOutput()}`);
+			// Several steady polls (1 s each) while the file is missing.
+			await new Promise((r) => setTimeout(r, 3500));
+			const out = watch.getOutput();
+			assert.strictEqual(count(out, gone), 1, out);
+			assert.strictEqual(count(out, "Cannot list"), 0, out);
+			assert.strictEqual(count(out, "ENOENT"), 0, out);
+
+			writeFileSync(file, "<bpmn v='2'/>");
+			const resumed = await pollUntil(
+				async () => count(watch.getOutput(), "Change detected: x.bpmn") >= 1,
+				15000,
+				50,
+			);
+			assert.ok(resumed, `Recreated file not detected:\n${watch.getOutput()}`);
+		} finally {
+			await watch.cleanup();
+		}
+	});
+});
