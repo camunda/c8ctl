@@ -342,4 +342,35 @@ describe("watchTree", { skip }, () => {
 		writeFileSync(target, "c");
 		await until(() => events.includes("alias.bpmn"));
 	});
+
+	test("keeps watching a file symlink through a folder symlink whose target folder is recreated", async () => {
+		// Watchers see real paths; the temp dir may sit behind a symlink.
+		const real = realpathSync(dir);
+		const root = join(dir, "w");
+		mkdirSync(root);
+		mkdirSync(join(dir, "links"));
+		mkdirSync(join(dir, "external", "shared"), { recursive: true });
+		const target = join(dir, "external", "shared", "main.bpmn");
+		writeFileSync(target, "a");
+		symlinkSync(join(dir, "external", "shared"), join(dir, "links", "sub"));
+		symlinkSync(
+			join(dir, "links", "sub", "main.bpmn"),
+			join(root, "alias.bpmn"),
+		);
+		const armed: string[] = [];
+		start(root, (path, l) => {
+			const w = watch(path, l);
+			armed.push(realpathSync(path));
+			return w;
+		});
+		rmSync(join(dir, "external"), { recursive: true });
+		await until(() => armed.at(-1) === real);
+		armed.length = 0;
+		mkdirSync(join(dir, "external", "shared"), { recursive: true });
+		writeFileSync(target, "b");
+		await until(() => armed.includes(join(real, "external", "shared")));
+		events.length = 0;
+		writeFileSync(target, "c");
+		await until(() => events.includes("alias.bpmn"));
+	});
 });

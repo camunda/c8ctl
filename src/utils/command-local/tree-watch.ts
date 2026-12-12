@@ -20,8 +20,61 @@ import {
 	statSync,
 	watch,
 } from "node:fs";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import {
+	basename,
+	dirname,
+	join,
+	parse,
+	relative,
+	resolve,
+	sep,
+} from "node:path";
 import { watchLimitError } from "./watch-constants.ts";
+
+/**
+ * Resolve `path` component by component, following every symlink (the
+ * path's own and its folders'), and return the existing folder and the name
+ * in it of the first component that does not exist. `undefined` when the
+ * path resolves fully, loops, or cannot be read.
+ */
+export const findMissing = (
+	path: string,
+): { folder: string; name: string } | undefined => {
+	let rest = resolve(path)
+		.slice(parse(resolve(path)).root.length)
+		.split(sep)
+		.filter(Boolean);
+	let cur = parse(resolve(path)).root;
+	for (let hops = 0; hops < 40; ) {
+		const name = rest.shift();
+		if (name === undefined) return undefined;
+		const next = join(cur, name);
+		let isLink: boolean;
+		try {
+			isLink = lstatSync(next).isSymbolicLink();
+		} catch (error) {
+			const code = errorCode(error);
+			return code === "ENOENT" || code === "ENOTDIR"
+				? { folder: cur, name }
+				: undefined;
+		}
+		if (!isLink) {
+			cur = next;
+			continue;
+		}
+		hops++;
+		let target: string;
+		try {
+			target = resolve(cur, readlinkSync(next));
+		} catch {
+			return undefined;
+		}
+		const root = parse(target).root;
+		rest = [...target.slice(root.length).split(sep).filter(Boolean), ...rest];
+		cur = root;
+	}
+	return undefined;
+};
 
 export interface TreeWatchHooks {
 	/** A path inside the tree cannot be watched; called once per path until it is fixed. */
@@ -287,41 +340,18 @@ export function watchTree(
 	 * is watched again once it is back.
 	 */
 	const watchDanglingLink = (path: string): void => {
-		// Follow the chain of links (alias -> intermediate -> target) to the
-		// first path that does not exist: that is what has to reappear, and
-		// the intermediate links' folders see nothing when it does.
-		let missing = path;
+		// Follow the chain of links (alias -> intermediate -> target), and
+		// symlinked folders on the way (`/links/sub -> /external/shared`), to
+		// the first path component that does not exist: that is what has to
+		// reappear. Watch the folder it would appear in, filtered to its name.
 		try {
 			if (!lstatSync(path).isSymbolicLink()) return;
-			for (let hops = 0; hops < 40; hops++) {
-				let isLink: boolean;
-				try {
-					isLink = lstatSync(missing).isSymbolicLink();
-				} catch {
-					break;
-				}
-				if (!isLink) break;
-				missing = resolve(dirname(missing), readlinkSync(missing));
-			}
 		} catch {
 			return;
 		}
-		// Watch the nearest existing ancestor, filtered to the next name on
-		// the way down to the missing path, so a recreated folder chain
-		// (`ext/shared`) is noticed as soon as its first folder appears.
-		let name = basename(missing);
-		let folder = dirname(missing);
-		for (;;) {
-			try {
-				if (statSync(folder).isDirectory()) break;
-			} catch {
-				// Missing too: look one level up.
-			}
-			const up = dirname(folder);
-			if (up === folder) return;
-			name = basename(folder);
-			folder = up;
-		}
+		const found = findMissing(path);
+		if (!found) return;
+		const { folder, name } = found;
 		const handle = { close: () => {} };
 		try {
 			const w = watchFn(folder, (_eventType, filename) => {
