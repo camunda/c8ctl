@@ -132,6 +132,79 @@ function bodyFields(
 	}
 }
 
+/** Whether a media type is JSON (`application/json`, `application/*+json`). */
+export function isJsonMediaType(type: string): boolean {
+	const essence = (type.split(";")[0] ?? "").trim().toLowerCase();
+	return (
+		essence === "application/json" ||
+		(essence.startsWith("application/") && essence.endsWith("+json"))
+	);
+}
+
+/**
+ * Whether a JSON body schema accepts an object, the only body `--body`
+ * builds (it must be a JSON object). A schema without a type accepts one;
+ * a composition accepts one when its branches allow it.
+ */
+function schemaAcceptsObject(
+	doc: Json,
+	schema: unknown,
+	visiting: Set<unknown>,
+): boolean {
+	if (schema === undefined || schema === true) return true;
+	if (!isRecord(schema)) return false;
+	if (visiting.has(schema)) return true;
+	visiting.add(schema);
+	if (typeof schema.$ref === "string") {
+		return schemaAcceptsObject(doc, pointer(doc, schema.$ref), visiting);
+	}
+	const type = schema.type;
+	if (typeof type === "string" && type !== "object") return false;
+	if (Array.isArray(type) && !type.includes("object")) return false;
+	const all = schema.allOf;
+	if (
+		Array.isArray(all) &&
+		!all.every((s) => schemaAcceptsObject(doc, s, visiting))
+	) {
+		return false;
+	}
+	for (const key of ["oneOf", "anyOf"]) {
+		const list = schema[key];
+		if (
+			Array.isArray(list) &&
+			list.length > 0 &&
+			!list.some((s) => schemaAcceptsObject(doc, s, visiting))
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Whether the extension command can send an operation's request body: it
+ * sends no body, or a JSON object as `application/json`. A body the
+ * operation offers only as another media type (multipart, form, XML,
+ * binary, text) or whose JSON schema is not an object (an array, a
+ * string) cannot be built from `--body`; such an operation gets no command.
+ */
+export function requestBodyIsSupported(doc: Json, op: Json): boolean {
+	if (op.requestBody === undefined) return true;
+	const body = deref(doc, op.requestBody);
+	if (!body || !isRecord(body.content)) return body?.required !== true;
+	const entries = Object.entries(body.content);
+	if (entries.length === 0) return body.required !== true;
+	return entries.some(
+		([type, media]) =>
+			isJsonMediaType(type) &&
+			schemaAcceptsObject(
+				doc,
+				isRecord(media) ? media.schema : undefined,
+				new Set(),
+			),
+	);
+}
+
 /** One operation of the document, before naming. */
 interface RawOperation {
 	operationId: string;
@@ -144,6 +217,8 @@ interface RawOperation {
 	bodyFields: string[];
 	requestBodyContentTypes: string[];
 	hasRequestBody: boolean;
+	/** Whether the command can send the request body (see `requestBodyIsSupported`). */
+	bodySupported: boolean;
 	vendorExtensions?: Record<string, unknown>;
 }
 
@@ -205,6 +280,7 @@ function collectOperations(doc: Json): RawOperation[] {
 				bodyFields: [...fields].sort(),
 				requestBodyContentTypes: contentTypes,
 				hasRequestBody: op.requestBody !== undefined,
+				bodySupported: requestBodyIsSupported(doc, op),
 				...(Object.keys(vendorExtensions).length > 0 && { vendorExtensions }),
 			});
 		}
@@ -245,7 +321,8 @@ export interface SpecOperationsOptions {
 /**
  * The catalogue operations of an OpenAPI document, named with
  * `computeCliNaming`. An operation without a command (`x-cli.exclude`, a
- * method the transport does not send, or an operator operation without
+ * method the transport does not send, a request body it cannot build
+ * (`requestBodyIsSupported`), or an operator operation without
  * `operator`) has `cli: null`.
  *
  * @throws {C8ctlError} `invalid-spec` for a malformed document or `x-cli`,
@@ -282,6 +359,7 @@ export async function specOperations(
 		const visible =
 			cli &&
 			(options.operator || cli.audience !== "operator") &&
+			op.bodySupported &&
 			cliWordsAreSafe(cli, op.queryParams);
 		return {
 			operationId: op.operationId,

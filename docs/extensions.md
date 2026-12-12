@@ -37,6 +37,8 @@ Operations whose command words, positionals or query parameter names are not pla
 
 Operations whose `x-cli` block marks them `audience: operator` are hidden unless you add the extension with `--operator`. `x-cli: { exclude: true }` removes an operation.
 
+An extension command sends its request body as a JSON object (`--body`, sent as `application/json`). Operations whose request body it cannot build get no command: a body offered only as another media type (multipart, form, XML, binary, text), or a JSON body whose schema is not an object (such as an array or a string). An operation that also accepts a JSON object body keeps its command.
+
 The name must be lowercase letters, digits and dashes, and cannot be a `c8ctl` command (for example `list`, `deploy`, `hub`), a plugin command, or an existing extension (pass `--force` to replace it).
 
 ## List, check and update

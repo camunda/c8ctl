@@ -153,6 +153,130 @@ describe("extension naming: camunda-schema-bundler cli-naming vectors", () => {
 	}
 });
 
+describe("extension request bodies: only bodies --body can build get commands", () => {
+	const body = (content: Record<string, unknown>, required = true) => ({
+		requestBody: { required, content },
+	});
+	const doc = {
+		openapi: "3.0.3",
+		info: { title: "t", version: "1" },
+		servers: [{ url: "http://example.test" }],
+		components: {
+			schemas: {
+				Item: { type: "object", properties: { name: { type: "string" } } },
+				Items: { type: "array", items: { $ref: "#/components/schemas/Item" } },
+			},
+		},
+		paths: {
+			"/none": { get: { operationId: "noBody" } },
+			"/json": {
+				post: {
+					operationId: "jsonObject",
+					...body({
+						"application/json": {
+							schema: { $ref: "#/components/schemas/Item" },
+						},
+					}),
+				},
+			},
+			"/vendor-json": {
+				post: {
+					operationId: "vendorJson",
+					...body({ "application/merge-patch+json; charset=utf-8": {} }),
+				},
+			},
+			"/composed": {
+				post: {
+					operationId: "composedObject",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{ type: "string" },
+									{ $ref: "#/components/schemas/Item" },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/array": {
+				post: {
+					operationId: "jsonArray",
+					...body({
+						"application/json": {
+							schema: { $ref: "#/components/schemas/Items" },
+						},
+					}),
+				},
+			},
+			"/string": {
+				post: {
+					operationId: "jsonString",
+					...body({ "application/json": { schema: { type: "string" } } }),
+				},
+			},
+			"/multipart": {
+				post: {
+					operationId: "multipart",
+					...body({
+						"multipart/form-data": {
+							schema: {
+								type: "object",
+								properties: { file: { type: "string", format: "binary" } },
+							},
+						},
+					}),
+				},
+			},
+			"/form": {
+				post: {
+					operationId: "form",
+					...body({ "application/x-www-form-urlencoded": { schema: {} } }),
+				},
+			},
+			"/xml-or-json": {
+				post: {
+					operationId: "xmlOrJson",
+					...body({
+						"application/xml": {},
+						"application/json": { schema: { type: "object" } },
+					}),
+				},
+			},
+			"/octet": {
+				put: {
+					operationId: "octet",
+					...body({ "application/octet-stream": {} }, false),
+				},
+			},
+			"/empty": {
+				post: { operationId: "emptyOptional", requestBody: { content: {} } },
+			},
+		},
+	};
+
+	test("JSON object bodies are advertised, other shapes and media types hidden", async () => {
+		const ops = await specOperations(doc);
+		const visible = Object.fromEntries(
+			ops.map((op) => [op.operationId, op.cli !== null]),
+		);
+		assert.deepStrictEqual(visible, {
+			noBody: true,
+			jsonObject: true,
+			vendorJson: true,
+			composedObject: true,
+			jsonArray: false,
+			jsonString: false,
+			multipart: false,
+			form: false,
+			xmlOrJson: true,
+			octet: false,
+			emptyOptional: true,
+		});
+	});
+});
+
 describe("extension lifecycle through the CLI", () => {
 	let server: Server;
 	let port = 0;
