@@ -179,7 +179,7 @@ describe("spawn helpers: timeout reporting (regression guard)", () => {
 	});
 });
 
-// #756: a child that ignores the timeout's SIGTERM must not hang the test.
+// A child that ignores the timeout's SIGTERM must not hang the test.
 // asyncSpawn escalates to SIGKILL (and then closes the pipes), so it settles.
 describe("asyncSpawn kill escalation", () => {
 	test("a child that ignores SIGTERM is still settled as timed out", {
@@ -192,10 +192,39 @@ describe("asyncSpawn kill escalation", () => {
 				"-e",
 				"process.on('SIGTERM', () => {}); process.stdout.write('ready'); setInterval(() => {}, 1000)",
 			],
-			{ timeout: 500 },
+			// asyncSpawn buffers output until exit, so the parent cannot observe
+			// readiness; a deadline well past Node's startup time instead ensures
+			// the SIGTERM handler is installed before the SIGTERM arrives.
+			{ timeout: 3000 },
 		);
 		assert.equal(result.timedOut, true);
 		assert.equal(result.signal, "SIGKILL");
-		assert.match(result.stderr, /timed out after 500 ms/);
+		assert.match(result.stderr, /timed out after 3000 ms/);
+	});
+
+	// The direct child exits at once, but a descendant inherits its stdout and
+	// stderr and keeps them open. execFile then never calls back on its own;
+	// asyncSpawn must still settle by destroying the pipes.
+	test("a descendant holding the inherited pipes does not hang the helper", async () => {
+		const grandchild =
+			"setTimeout(() => process.exit(0), 60000)";
+		const parent = `const c = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: 'inherit' }); process.stdout.write('pid:' + c.pid + '\\n'); c.unref(); process.exit(0);`;
+		const started = Date.now();
+		const result = await asyncSpawn(process.execPath, ["-e", parent], {
+			timeout: 500,
+		});
+		const pid = Number(/pid:(\d+)/.exec(result.stdout)?.[1]);
+		try {
+			assert.equal(result.timedOut, true);
+			assert.ok(Date.now() - started < 30_000, "settled within the bound");
+		} finally {
+			if (Number.isInteger(pid) && pid > 0) {
+				try {
+					process.kill(pid, "SIGKILL");
+				} catch {
+					// already gone
+				}
+			}
+		}
 	});
 });

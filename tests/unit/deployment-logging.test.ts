@@ -19,7 +19,7 @@ const DEPLOYMENT_TIMEOUT = DEFAULT_CLI_TIMEOUT;
  * A local port with nothing listening on it: bind an ephemeral port, then
  * release it. Deploying there is refused at once (ECONNREFUSED), so the
  * outcome never depends on how long a connection attempt to some default
- * address takes, or on whatever happens to answer on localhost:8080 (#756).
+ * address takes, or on whatever happens to answer on localhost:8080.
  */
 async function closedPortUrl(): Promise<string> {
 	const server = createServer();

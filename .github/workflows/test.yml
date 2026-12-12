@@ -140,7 +140,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Safety net, not a fix: a shard normally takes a few minutes (Windows is
     # the slowest). A hung test fails the job quickly instead of running until
-    # GitHub's 6-hour default (#756).
+    # GitHub's 6-hour default.
     timeout-minutes: 20
     permissions:
       contents: read

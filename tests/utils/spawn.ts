@@ -190,7 +190,7 @@ export async function asyncSpawn(
 		// After the deadline, execFile sends SIGTERM but only calls back once the
 		// child's stdout/stderr close. A child that ignores SIGTERM, or a
 		// grandchild that inherited the pipes, keeps them open and the test hangs
-		// until the CI job is cancelled (#756). So escalate: SIGKILL after a grace
+		// until the CI job is cancelled. So escalate: SIGKILL after a grace
 		// period, then destroy the pipes so the callback runs regardless.
 		let escalation: NodeJS.Timeout | undefined;
 		const deadline =
