@@ -62,9 +62,12 @@ const ROWS: {
 	label: string;
 	sub: string[];
 	failing: Surface[];
+	/** The row relies on POSIX permissions (skipped on Windows and as root). */
+	perms?: boolean;
 }[] = [
 	{
 		label: "missing and cannot be created",
+		perms: true,
 		sub: ["ro-parent", "data"],
 		failing: ["profile creation"],
 	},
@@ -75,24 +78,25 @@ const ROWS: {
 	},
 	{
 		label: "an existing directory that is not writable",
+		perms: true,
 		sub: ["ro"],
 		failing: ["profile creation"],
 	},
 	{
 		label: "not readable or writable",
+		perms: true,
 		sub: ["locked", "data"],
 		failing: ["startup", "profile lookup", "profile creation"],
 	},
 ];
 
-describe("data-dir-unavailable is reported consistently", {
-	skip: skipPerms,
-}, () => {
+describe("data-dir-unavailable is reported consistently", () => {
 	let base: string;
 
 	before(() => {
 		base = mkdtempSync(join(tmpdir(), "c8ctl-datadir-table-"));
 		writeFileSync(join(base, "afile"), "");
+		if (skipPerms) return;
 		mkdirSync(join(base, "ro"));
 		chmodSync(join(base, "ro"), 0o500);
 		mkdirSync(join(base, "ro-parent"));
@@ -102,14 +106,16 @@ describe("data-dir-unavailable is reported consistently", {
 	});
 
 	after(() => {
-		chmodSync(join(base, "ro"), 0o700);
-		chmodSync(join(base, "ro-parent"), 0o700);
-		chmodSync(join(base, "locked"), 0o700);
+		if (!skipPerms) {
+				chmodSync(join(base, "ro"), 0o700);
+			chmodSync(join(base, "ro-parent"), 0o700);
+			chmodSync(join(base, "locked"), 0o700);
+		}
 		rmSync(base, { recursive: true, force: true });
 	});
 
 	for (const row of ROWS) {
-		test(`data directory ${row.label}`, async () => {
+		test(`data directory ${row.label}`, { skip: row.perms === true && skipPerms }, async () => {
 			const dir = join(base, ...row.sub);
 			const seen: Record<"text" | "json", Map<string, Surface[]>> = {
 				text: new Map(),
@@ -118,11 +124,12 @@ describe("data-dir-unavailable is reported consistently", {
 			for (const mode of ["text", "json"] as const) {
 				for (const surface of SURFACE_ORDER) {
 					const r = await c8WithEnv(
-						// No CAMUNDA_BASE_URL: startup must resolve from the data directory.
+						// No CAMUNDA_BASE_URL / CAMUNDA_REST_ADDRESS: startup must resolve from the data directory.
 						{
 							C8CTL_DATA_DIR: dir,
 							C8CTL_OUTPUT_MODE: mode,
 							CAMUNDA_BASE_URL: "",
+							CAMUNDA_REST_ADDRESS: "",
 						},
 						...SURFACES[surface],
 					);
