@@ -1157,8 +1157,28 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		const stats = statSync(path);
 		const isDirectory = stats.isDirectory();
 
-		const listener = (_eventType: string, filename: string | null): void => {
-			if (!filename) return;
+		const listener = (eventType: string, filename: string | null): void => {
+			if (!filename) {
+				// Node may report a change without a filename (a supported
+				// `fs.watch` callback value). Recover by re-checking every
+				// candidate file: the debounce and the content ledger drop
+				// the ones that did not change, and each file still passes
+				// the extension, descriptor and .c8ignore checks below.
+				if (descriptorMode && projectRoot) {
+					for (const rel of selected) pendingChanges.add(rel);
+					pendingChanges.add(CAMUNDA_PROJECT_FILE);
+					scheduleDescriptorModeChange(projectRoot, DEBOUNCE_DELAY);
+					return;
+				}
+				if (!isDirectory) {
+					listener(eventType, basename(path));
+					return;
+				}
+				for (const file of watchedFilesUnder(path)) {
+					listener(eventType, relative(path, file));
+				}
+				return;
+			}
 
 			const file = filename;
 

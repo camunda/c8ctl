@@ -1,0 +1,80 @@
+/**
+ * `fs.watch` may call its listener with `filename: null`. Such events
+ * used to be dropped; the watcher now re-checks its candidate files, so a
+ * change is still detected while .c8ignore rules keep applying.
+ *
+ * All timeouts are safety nets for a hung process, not correctness signals.
+ */
+
+import assert from "node:assert";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { pollUntil } from "../utils/polling.ts";
+import { startWatchProcess } from "../utils/watch-process.ts";
+
+const NAMELESS_WATCH = pathToFileURL(
+	join(process.cwd(), "tests", "fixtures", "nameless-watch-events.mjs"),
+).href;
+
+let testDir: string;
+
+beforeEach(() => {
+	testDir = mkdtempSync(join(tmpdir(), "c8ctl-watch-nameless-"));
+});
+
+afterEach(() => {
+	rmSync(testDir, { recursive: true, force: true });
+});
+
+async function changeIsDetected(watchFile: boolean): Promise<string> {
+	const dir = join(testDir, "w");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, ".c8ignore"), "ignored.bpmn\n");
+	const file = join(dir, "x.bpmn");
+	const ignored = join(dir, "ignored.bpmn");
+	writeFileSync(file, "<bpmn v='1'/>");
+	writeFileSync(ignored, "<bpmn v='1'/>");
+
+	const watch = startWatchProcess({
+		watchDir: watchFile ? file : dir,
+		dataDir: join(testDir, ".c8ctl-data"),
+		extraArgs: ["--force"],
+		nodeArgs: ["--import", NAMELESS_WATCH],
+	});
+	try {
+		const ready = await pollUntil(
+			async () => watch.getOutput().includes("Watching for changes"),
+			15000,
+			10,
+		);
+		assert.ok(ready, `Watcher never reached readiness:\n${watch.getOutput()}`);
+		writeFileSync(ignored, "<bpmn v='2'/>");
+		writeFileSync(file, "<bpmn v='2'/>");
+		const detected = await pollUntil(
+			async () => watch.getOutput().includes("Change detected: x.bpmn"),
+			15000,
+			50,
+		);
+		assert.ok(detected, `Change was not detected:\n${watch.getOutput()}`);
+		return watch.getOutput();
+	} finally {
+		await watch.cleanup();
+	}
+}
+
+describe("watch: events without a filename", () => {
+	test("folder mode detects the change and honours .c8ignore", async () => {
+		const output = await changeIsDetected(false);
+		assert.ok(
+			!output.includes("ignored.bpmn"),
+			`An ignored file was reported:\n${output}`,
+		);
+	});
+
+	test("single-file mode detects the change", async () => {
+		await changeIsDetected(true);
+	});
+});
