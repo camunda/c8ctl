@@ -470,6 +470,32 @@ describe("rawRequest: refuseDowngradeRedirects", () => {
 		assert.notStrictEqual(h.seen[1].body, undefined);
 	});
 
+	for (const status of [300, 305, 306]) {
+		test(`a ${status} is not followed, like fetch`, async () => {
+			const seen: string[] = [];
+			const fetch: typeof globalThis.fetch = async (input) => {
+				seen.push(String(input));
+				return seen.length === 1
+					? new Response("", {
+							status,
+							headers: { location: "http://example.com/b" },
+						})
+					: new Response("{}", { status: 200 });
+			};
+			await assert.rejects(
+				rawRequest(
+					{
+						method: "GET",
+						url: "http://example.com/a",
+						refuseDowngradeRedirects: true,
+					},
+					{ fetch },
+				),
+			);
+			assert.deepStrictEqual(seen, ["http://example.com/a"]);
+		});
+	}
+
 	test("cancels a rejected redirect's body", async () => {
 		for (const [url, statuses] of [
 			["https://example.com/a", [302]],

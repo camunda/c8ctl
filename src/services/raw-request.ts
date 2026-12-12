@@ -75,6 +75,10 @@ export interface RawRequestInput {
 }
 
 /** The most redirect hops followed when they are followed one at a time. */
+/** The redirect statuses fetch follows (Fetch standard, "redirect status"). */
+const FOLLOWED_REDIRECTS: ReadonlySet<number> = new Set([
+	301, 302, 303, 307, 308,
+]);
 const MAX_REDIRECTS = 20;
 
 /** A request as `--dry-run` shows it. */
@@ -313,7 +317,9 @@ async function sendOnce(
 				: undefined;
 		for (let hops = 0; ; hops++) {
 			const location = res.headers.get("location");
-			if (!(res.status >= 300 && res.status < 400 && res.status !== 304)) {
+			// Follow only the statuses fetch follows; any other 3xx (300,
+			// 305, 306, …) is the final response, as it would be in fetch.
+			if (!FOLLOWED_REDIRECTS.has(res.status)) {
 				break;
 			}
 			// Release the redirect's connection before any check can throw.
