@@ -670,8 +670,8 @@ const C8RUN_LOG_HEADER_PREFIX = /^\s*(?:\d{1,2}(?::(?:\d{1,2}(?::\d{0,2})?)?)?\s
 
 /**
  * Line-aware stderr writer for c8run: complete lines are reformatted; a
- * trailing fragment is written immediately unless it could still be the
- * beginning of a log-record header. Text after a written fragment continues
+ * trailing fragment is written immediately unless it is, or could still
+ * become, a log record (those wait for their newline or flush()). Text after a written fragment continues
  * that line and is passed through unformatted.
  */
 export function createC8RunStderrWriter(out) {
@@ -686,10 +686,9 @@ export function createC8RunStderrWriter(out) {
     // A chunk may end inside an ANSI colour escape; hold such a tail back so
     // the header can still be classified once the escape is complete.
     const plain = fragment.replace(/\u001b\[[0-9;]*m/g, '').replace(/\u001b(?:\[[0-9;]*)?$/, '');
-    if (C8RUN_LOG_RECORD.test(plain)) {
-      out(formatC8RunOutput(fragment));
-      atLineStart = false;
-    } else if (C8RUN_LOG_HEADER_PREFIX.test(plain)) {
+    // A recognised log record (or what may still become one) is held until
+    // its newline or flush(), so it is formatted the same however it is split.
+    if (C8RUN_LOG_RECORD.test(plain) || C8RUN_LOG_HEADER_PREFIX.test(plain)) {
       pending = fragment;
     } else {
       out(fragment);

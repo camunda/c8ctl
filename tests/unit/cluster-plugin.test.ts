@@ -7321,6 +7321,19 @@ describe("Cluster Plugin – runClusterSecrets", () => {
 		}
 	});
 
+	test("formats a record whose coloured message arrives after its header", () => {
+		const written: string[] = [];
+		const writer = plugin.createC8RunStderrWriter((s: string) =>
+			written.push(s),
+		);
+		writer.write("6:11AM ERR ");
+		writer.write("\u001b[1mboom\u001b[0m\n");
+		writer.write("6:12AM WRN ");
+		writer.write("\u001b[1mslow\u001b[0m");
+		writer.flush();
+		assert.strictEqual(written.join(""), "Error: boom\nWarning: slow");
+	});
+
 	test("passes text after an emitted fragment through as the same line", () => {
 		const written: string[] = [];
 		const writer = plugin.createC8RunStderrWriter((s: string) =>
