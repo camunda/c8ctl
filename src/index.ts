@@ -461,31 +461,35 @@ async function main() {
 		rawVerb === "--help" ||
 		rawVerb === "-h"
 	) {
-		// `c8ctl help --output json|text` (#243): honour `--output` as a
+		// `c8ctl help --output json|text`: honour `--output` as a
 		// per-invocation output-mode override for help, like `--json`, instead
-		// of treating its value as the command to describe.
-		const helpArgs = stage1.rest;
-		let helpResource: string | undefined = resource;
-		for (let i = 0; i < helpArgs.length; i++) {
-			const arg = helpArgs[i];
-			const mode = arg.startsWith("--output=")
-				? arg.slice("--output=".length)
-				: arg === "--output"
-					? helpArgs[i + 1]
-					: undefined;
-			if (mode === undefined) continue;
+		// of treating its value as the command to describe. Reparse with the
+		// global options so values of global string flags (`--profile demo`)
+		// stay attached to their flag and never become the help topic.
+		const helpParsed = parseFlags({
+			args: stage1.rest,
+			options: {
+				...globalOptions(),
+				output: { type: "string", multiple: true },
+			},
+		});
+		const rawOutput = helpParsed.values.output;
+		const outputs = Array.isArray(rawOutput) ? rawOutput : [];
+		if (outputs.length > 1) {
+			logger.error("--output may only be given once.");
+			process.exit(1);
+		}
+		if (outputs.length === 1) {
+			const mode = outputs[0];
 			if (mode !== "json" && mode !== "text") {
 				logger.error(
-					`Invalid --output value: ${mode ?? "(none)"}. Use "json" or "text".`,
+					`Invalid --output value: ${typeof mode === "string" ? mode : "(none)"}. Use "json" or "text".`,
 				);
 				process.exit(1);
 			}
 			if (values.json !== true) c8ctl.outputMode = mode;
-			helpResource = helpArgs
-				.filter((_a, j) => j !== i && !(arg === "--output" && j === i + 1))
-				.find((a) => !a.startsWith("-"));
-			break;
 		}
+		const helpResource: string | undefined = helpParsed.positionals[0];
 		// Check if user wants help for a specific command
 		if (helpResource) {
 			await showCommandHelp(helpResource);
