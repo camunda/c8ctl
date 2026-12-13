@@ -60,6 +60,11 @@ function forceSetValues(
 	template: Template,
 	setArgs: string[],
 ): void {
+	// Resolve last-wins per property first, so an overridden earlier value
+	// (e.g. from --values-file) is never written: a transient write of a
+	// condition-gating property (method=GET before method=POST) would trigger
+	// conditional template reapplication and drop dependents such as `body`.
+	const effective = new Map<TemplateProperty, string>();
 	for (const arg of setArgs) {
 		const { bindingTypeFilter, name, value } = parseSetArg(arg);
 		const matches = findPropertiesByBindingName(
@@ -68,12 +73,16 @@ function forceSetValues(
 			bindingTypeFilter,
 		);
 		for (const prop of matches) {
-			if (
-				prop.binding &&
-				elementTemplates.isConditionMet(element, template.properties, prop)
-			) {
-				elementTemplates.setPropertyValue(element, prop, value);
-			}
+			effective.delete(prop);
+			effective.set(prop, value);
+		}
+	}
+	for (const [prop, value] of effective) {
+		if (
+			prop.binding &&
+			elementTemplates.isConditionMet(element, template.properties, prop)
+		) {
+			elementTemplates.setPropertyValue(element, prop, value);
 		}
 	}
 }

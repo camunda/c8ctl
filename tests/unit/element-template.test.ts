@@ -1033,6 +1033,51 @@ describe("CLI behavioural: element-template apply --values-file", () => {
 		}
 	});
 
+	test("re-apply keeps the POST body when --set method=POST overrides a file method=GET", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+		const tempBpmn = join(tempDir, "test.bpmn");
+		const valuesFile = join(tempDir, "values.json");
+		writeFileSync(tempBpmn, readFileSync(BPMN_FILE, "utf-8"));
+		writeFileSync(valuesFile, JSON.stringify({ method: "GET" }));
+		try {
+			const first = await c8text(
+				"element-template",
+				"apply",
+				"--in-place",
+				TEMPLATE_FILE,
+				"Activity_17s7axj",
+				tempBpmn,
+				"--set",
+				"method=POST",
+				"--set",
+				'body={"keep":"me"}',
+			);
+			assert.strictEqual(first.status, 0, `stderr: ${first.stderr}`);
+			assert.ok(hasInput(readFileSync(tempBpmn, "utf-8"), "body"));
+
+			const second = await c8text(
+				"element-template",
+				"apply",
+				TEMPLATE_FILE,
+				"Activity_17s7axj",
+				tempBpmn,
+				"--values-file",
+				valuesFile,
+				"--set",
+				"method=POST",
+			);
+			assert.strictEqual(second.status, 0, `stderr: ${second.stderr}`);
+			assert.strictEqual(getInputValue(second.stdout, "method"), "POST");
+			assert.match(
+				getInputValue(second.stdout, "body") ?? "",
+				/keep/,
+				"existing body must survive the overridden file value",
+			);
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
 	test("--set replaces an invalid dropdown value from --values-file", async () => {
 		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
 		const valuesFile = join(tempDir, "values.json");
