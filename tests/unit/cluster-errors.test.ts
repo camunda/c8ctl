@@ -1,0 +1,69 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { clusterErrorCode } from "../../src/core/index.ts";
+
+/** The SDK's shape for an auth failure: AuthSdkError → CamundaAuthError → cause. */
+function authSdkError(cause: unknown, code = "TOKEN_FETCH_FAILED"): Error {
+	const inner = Object.assign(new Error(`${code}: failed`), {
+		name: "CamundaAuthError",
+		code,
+		cause,
+	});
+	return Object.assign(new Error(inner.message), {
+		name: "AuthSdkError",
+		status: undefined,
+		cause: inner,
+	});
+}
+
+function tokenRequestError(status: number): Error {
+	return Object.assign(new Error(`HTTP ${status}`), { status });
+}
+
+describe("clusterErrorCode for SDK auth failures", () => {
+	for (const status of [400, 401, 403]) {
+		test(`token endpoint ${status} is unauthorized`, () => {
+			assert.equal(
+				clusterErrorCode(authSdkError(tokenRequestError(status))),
+				"unauthorized",
+			);
+		});
+	}
+
+	for (const code of [
+		"OAUTH_CONFIG_MISSING",
+		"BASIC_CREDENTIALS_MISSING",
+		"BEARER_TOKEN_MISSING",
+	]) {
+		test(`${code} is unauthorized`, () => {
+			assert.equal(
+				clusterErrorCode(authSdkError(undefined, code)),
+				"unauthorized",
+			);
+		});
+	}
+
+	test("unreachable token endpoint is connection-failed", () => {
+		const fetchError = Object.assign(new TypeError("fetch failed"), {
+			cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }),
+		});
+		assert.equal(
+			clusterErrorCode(authSdkError(fetchError)),
+			"connection-failed",
+		);
+	});
+
+	test("token endpoint server error is not unauthorized", () => {
+		assert.equal(
+			clusterErrorCode(authSdkError(tokenRequestError(503))),
+			"unknown",
+		);
+	});
+
+	test("a 400 problem without an auth error stays request-rejected", () => {
+		assert.equal(
+			clusterErrorCode({ status: 400, title: "INVALID_ARGUMENT" }),
+			"request-rejected",
+		);
+	});
+});
