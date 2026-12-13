@@ -1371,26 +1371,25 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					);
 					return;
 				}
-				if (changed.length === 0) {
-					// Project mode: a nameless event may be a deletion of a
-					// file created after the last nameless check (reported
-					// by a named event), which no stat diff can see. Rescan
-					// the project on any nameless event; the content ledger
-					// drops it when nothing changed.
-					if (projectMode && projectRoot) {
-						const marker = join(projectRoot, CAMUNDA_PROJECT_FILE);
-						handleNamed(
-							isDirectory ? relative(path, marker) : basename(path),
-							true,
-						);
-					}
-					return;
-				}
 				// Forward the already-diffed files straight to the named
 				// path: re-entering the listener would turn a file replaced
 				// by a directory into another nameless event and lose it.
 				for (const file of changed) {
 					handleNamed(isDirectory ? relative(path, file) : basename(path));
+				}
+				// Project mode: a nameless event may be a deletion of a file
+				// created after the last nameless check (reported by a named
+				// event), which no stat diff can see, even when the diff
+				// holds other (e.g. metadata-only) files the extension filter
+				// drops. Rescan the project on every nameless event; the
+				// rescan never postpones a scheduled check, and the content
+				// ledger drops it when nothing changed.
+				if (projectMode && projectRoot) {
+					const marker = join(projectRoot, CAMUNDA_PROJECT_FILE);
+					handleNamed(
+						isDirectory ? relative(path, marker) : basename(path),
+						true,
+					);
 				}
 				return;
 			}

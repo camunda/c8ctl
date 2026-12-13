@@ -301,6 +301,28 @@ describe("watch: events without a filename", () => {
 			});
 		});
 
+		test("project mode detects a deletion when the nameless diff holds only metadata", {
+			timeout: TEST_TIMEOUT_MS,
+		}, async () => {
+			const dir = join(testDir, "mxm");
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, "camunda.json"), "{}");
+			writeFileSync(join(dir, "a.bpmn"), "<bpmn/>");
+			const marker = join(testDir, "nameless-on-m");
+			await withMixedWatcher(dir, marker, async (watch) => {
+				writeFileSync(join(dir, "b.bpmn"), "<bpmn/>");
+				const createdAt = await waitForOutput(
+					watch,
+					/Change detected: b\.bpmn/,
+					0,
+				);
+				writeFileSync(marker, "");
+				rmSync(join(dir, "b.bpmn"));
+				writeFileSync(join(dir, "camunda.json"), '{"x":1}');
+				await waitForOutput(watch, /Change detected:/, createdAt);
+			});
+		});
+
 		test("descriptor mode retries a pending edit after a named error and a nameless dangling-symlink removal", {
 			timeout: TEST_TIMEOUT_MS,
 			skip:
@@ -330,12 +352,22 @@ describe("watch: events without a filename", () => {
 					// path and keeps the edit pending (--force).
 					rmSync(marker);
 					symlinkSync(join(dir, "missing.bpmn"), link);
-					await waitForOutput(watch, /Invalid resource selection/, 0);
+					const errorAt = await waitForOutput(
+						watch,
+						/Invalid resource selection/,
+						0,
+					);
 					// The removal arrives as a nameless event only, and no
 					// candidate's stat changes. No nameless event is injected.
 					writeFileSync(marker, "");
 					rmSync(link);
-					await waitForOutput(watch, /Change detected: [^\n]*src\/a\.bpmn/, 0);
+					// Only output after the selection error counts: a deployment
+					// that fired before it proves no recovery.
+					await waitForOutput(
+						watch,
+						/Change detected: [^\n]*src\/a\.bpmn/,
+						errorAt,
+					);
 				},
 				false,
 			);
