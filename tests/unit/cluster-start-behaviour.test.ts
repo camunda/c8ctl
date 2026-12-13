@@ -133,55 +133,58 @@ describe("CLI behavioural: cluster start failure", () => {
 		["password containing @", "mirror@password-canary"],
 		["password starting with //", "//mirror-password-canary"],
 	] as const;
+	const schemeLessUsers = ["qauser", "https", "http"] as const;
 	for (const command of ["start", "install"] as const) {
 		const commandArgs =
 			command === "start"
 				? ["--c8-version", "0.0.0-nonexistent"]
 				: ["0.0.0-nonexistent"];
 		for (const [passwordCase, password] of schemeLessPasswords) {
-			for (const outputMode of ["text", "json"] as const) {
-				test(`${command} redacts scheme-less mirror credentials in ${outputMode} output (${passwordCase})`, async () => {
-					const dataDir = mkdtempSync(
-						join(tmpdir(), "c8ctl-scheme-less-mirror-"),
-					);
-					writeFileSync(
-						join(dataDir, "session.json"),
-						JSON.stringify({ outputMode: "text" }),
-					);
-					try {
-						const result = await c8WithOptions(
-							{
-								env: {
-									C8CTL_DATA_DIR: dataDir,
-									C8RUN_CACHE_DIR: join(dataDir, "cache"),
-									C8CTL_C8RUN_DOWNLOAD_URL: `qauser:${password}@127.0.0.1:9/`,
+			for (const user of schemeLessUsers) {
+				for (const outputMode of ["text", "json"] as const) {
+					test(`${command} redacts scheme-less mirror credentials in ${outputMode} output (${passwordCase}, user ${user})`, async () => {
+						const dataDir = mkdtempSync(
+							join(tmpdir(), "c8ctl-scheme-less-mirror-"),
+						);
+						writeFileSync(
+							join(dataDir, "session.json"),
+							JSON.stringify({ outputMode: "text" }),
+						);
+						try {
+							const result = await c8WithOptions(
+								{
+									env: {
+										C8CTL_DATA_DIR: dataDir,
+										C8RUN_CACHE_DIR: join(dataDir, "cache"),
+										C8CTL_C8RUN_DOWNLOAD_URL: `${user}:${password}/segment@127.0.0.1:9/`,
+									},
 								},
-							},
-							...(outputMode === "json" ? ["--json"] : []),
-							"cluster",
-							command,
-							...commandArgs,
-						);
-						const output = result.stdout + result.stderr;
-						assert.strictEqual(
-							result.status,
-							1,
-							"invalid mirror URL exits with an error",
-						);
-						assert.doesNotMatch(
-							output,
-							/qauser|mirror-password-canary|mirror@password-canary/,
-							"credentials must not appear in text or JSON output",
-						);
-						assert.match(
-							output,
-							/URL must start with http:\/\/ or https:\/\//,
-							"the error explains how to fix the URL",
-						);
-					} finally {
-						rmSync(dataDir, { recursive: true, force: true });
-					}
-				});
+								...(outputMode === "json" ? ["--json"] : []),
+								"cluster",
+								command,
+								...commandArgs,
+							);
+							const output = result.stdout + result.stderr;
+							assert.strictEqual(
+								result.status,
+								1,
+								"invalid mirror URL exits with an error",
+							);
+							assert.doesNotMatch(
+								output,
+								/qauser|mirror-password-canary|mirror@password-canary|segment@/,
+								"credentials must not appear in text or JSON output",
+							);
+							assert.match(
+								output,
+								/URL must start with http:\/\/ or https:\/\/|contains @ outside its host/,
+								"the error explains how to fix the URL",
+							);
+						} finally {
+							rmSync(dataDir, { recursive: true, force: true });
+						}
+					});
+				}
 			}
 		}
 	}
