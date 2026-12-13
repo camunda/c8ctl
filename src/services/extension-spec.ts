@@ -166,58 +166,92 @@ const ANNOTATION_KEYWORDS = new Set([
  * every object: `true`, `{}`, or `{ type: "object" }` (alone or among
  * other types) with only annotations beside it.
  */
+interface EveryObjectState {
+	/** Schemas on the current `acceptsEveryObject` path (cycle guard). */
+	visiting: Set<unknown>;
+	/** Completed `acceptsEveryObject` results, so shared refs cost linear work. */
+	done: Map<unknown, boolean>;
+	/** `schemaAcceptsObject`'s path and cache, for nested `not`. */
+	acceptsVisiting: Set<unknown>;
+	acceptsDone: Map<unknown, boolean>;
+}
+
 function acceptsEveryObject(
 	doc: Json,
 	schema: unknown,
-	visiting: Set<unknown> = new Set(),
+	state: EveryObjectState,
 ): boolean {
 	if (schema === true) return true;
 	if (!isRecord(schema) || Array.isArray(schema)) return false;
+	const known = state.done.get(schema);
+	if (known !== undefined) return known;
 	// A cycle proves nothing: treat it as not accepting every object.
-	if (visiting.has(schema)) return false;
-	visiting.add(schema);
+	if (state.visiting.has(schema)) return false;
+	state.visiting.add(schema);
 	try {
-		const hasRef = typeof schema.$ref === "string";
-		if (hasRef) {
-			const target = pointer(doc, String(schema.$ref));
-			if (!acceptsEveryObject(doc, target, visiting)) return false;
-			// OpenAPI 3.0 ignores keywords beside `$ref`.
-			if (!refSiblingsApply(doc)) return true;
-		}
-		return Object.entries(schema).every(([key, value]) => {
-			if (ANNOTATION_KEYWORDS.has(key)) return true;
-			if (key === "$ref") return true;
-			if (key === "type") {
-				return (
-					value === "object" ||
-					(Array.isArray(value) && value.includes("object"))
-				);
-			}
-			if (key === "allOf") {
-				return (
-					Array.isArray(value) &&
-					value.every((s) => acceptsEveryObject(doc, s, visiting))
-				);
-			}
-			if (key === "anyOf") {
-				return (
-					Array.isArray(value) &&
-					value.some((s) => acceptsEveryObject(doc, s, visiting))
-				);
-			}
-			if (key === "oneOf") {
-				// Exactly one branch must match: only a single branch is provable.
-				return (
-					Array.isArray(value) &&
-					value.length === 1 &&
-					acceptsEveryObject(doc, value[0], visiting)
-				);
-			}
-			return false;
-		});
+		const result = everyObjectAccepted(doc, schema, state);
+		state.done.set(schema, result);
+		return result;
 	} finally {
-		visiting.delete(schema);
+		state.visiting.delete(schema);
 	}
+}
+
+function everyObjectAccepted(
+	doc: Json,
+	schema: Record<string, unknown>,
+	state: EveryObjectState,
+): boolean {
+	const hasRef = typeof schema.$ref === "string";
+	if (hasRef) {
+		const target = pointer(doc, String(schema.$ref));
+		if (!acceptsEveryObject(doc, target, state)) return false;
+		// OpenAPI 3.0 ignores keywords beside `$ref`.
+		if (!refSiblingsApply(doc)) return true;
+	}
+	return Object.entries(schema).every(([key, value]) => {
+		if (ANNOTATION_KEYWORDS.has(key)) return true;
+		if (key === "$ref") return true;
+		if (key === "type") {
+			return (
+				value === "object" || (Array.isArray(value) && value.includes("object"))
+			);
+		}
+		if (key === "allOf") {
+			return (
+				Array.isArray(value) &&
+				value.every((s) => acceptsEveryObject(doc, s, state))
+			);
+		}
+		if (key === "anyOf") {
+			return (
+				Array.isArray(value) &&
+				value.some((s) => acceptsEveryObject(doc, s, state))
+			);
+		}
+		if (key === "oneOf") {
+			// Exactly one branch must match: only a single branch is provable.
+			return (
+				Array.isArray(value) &&
+				value.length === 1 &&
+				acceptsEveryObject(doc, value[0], state)
+			);
+		}
+		if (key === "additionalProperties") {
+			// `true` or `{}` leaves extra properties unrestricted.
+			return acceptsEveryObject(doc, value, state);
+		}
+		if (key === "not") {
+			// `not X` accepts every object when X accepts none.
+			return !schemaAcceptsObject(
+				doc,
+				value,
+				state.acceptsVisiting,
+				state.acceptsDone,
+			);
+		}
+		return false;
+	});
 }
 
 /**
@@ -281,7 +315,17 @@ function objectAccepted(
 	if (typeof type === "string" && type !== "object") return false;
 	if (Array.isArray(type) && !type.includes("object")) return false;
 	// `not` rejects objects when the negated schema accepts any object.
-	if ("not" in schema && acceptsEveryObject(doc, schema.not)) return false;
+	if (
+		"not" in schema &&
+		acceptsEveryObject(doc, schema.not, {
+			visiting: new Set(),
+			done: new Map(),
+			acceptsVisiting: visiting,
+			acceptsDone: done,
+		})
+	) {
+		return false;
+	}
 	const all = schema.allOf;
 	if (
 		Array.isArray(all) &&

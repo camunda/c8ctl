@@ -171,6 +171,21 @@ describe("extension request bodies: only bodies --body can build get commands", 
 				Obj: { type: "object" },
 				Cycle: { not: { $ref: "#/components/schemas/Cycle" } },
 				Items: { type: "array", items: { $ref: "#/components/schemas/Item" } },
+				// Each level references its predecessor twice: uncached, `not`
+				// over the last level would take 2^40 steps.
+				...Object.fromEntries(
+					Array.from({ length: 41 }, (_, i) => [
+						`Deep${i}`,
+						i === 0
+							? { type: "object" }
+							: {
+									allOf: [
+										{ $ref: `#/components/schemas/Deep${i - 1}` },
+										{ $ref: `#/components/schemas/Deep${i - 1}` },
+									],
+								},
+					]),
+				),
 			},
 		},
 		paths: {
@@ -427,6 +442,46 @@ describe("extension request bodies: only bodies --body can build get commands", 
 					}),
 				},
 			},
+			"/not-additional-true": {
+				post: {
+					operationId: "notAdditionalTrue",
+					...body({
+						"application/json": {
+							schema: { not: { type: "object", additionalProperties: true } },
+						},
+					}),
+				},
+			},
+			"/not-not-string": {
+				post: {
+					operationId: "notNotString",
+					...body({
+						"application/json": {
+							schema: { not: { not: { type: "string" } } },
+						},
+					}),
+				},
+			},
+			"/not-not-object": {
+				post: {
+					operationId: "notNotObject",
+					...body({
+						"application/json": {
+							schema: { not: { not: { type: "object" } } },
+						},
+					}),
+				},
+			},
+			"/not-deep": {
+				post: {
+					operationId: "notDeep",
+					...body({
+						"application/json": {
+							schema: { not: { $ref: "#/components/schemas/Deep40" } },
+						},
+					}),
+				},
+			},
 			"/not-string": {
 				post: {
 					operationId: "notString",
@@ -557,6 +612,10 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			notObject: false,
 			notAnything: false,
 			notString: true,
+			notAdditionalTrue: false,
+			notNotString: false,
+			notNotObject: true,
+			notDeep: false,
 			notConstrainedObject: true,
 			allOfConflict: false,
 			allOfObject: true,
