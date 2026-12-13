@@ -35,6 +35,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import {
+	assertNoDotSegmentPathValue,
 	type C8ctlContext,
 	C8ctlError,
 	type ClusterConfig,
@@ -1039,6 +1040,7 @@ export function extensionOperationRequest(
 		if (value === undefined || value === null || value === "") {
 			throw invalid(`Missing path parameter ${name}`, name);
 		}
+		assertNoDotSegmentPathValue(name, value, { encoded: true });
 		path = path.split(`{${name}}`).join(encodeURIComponent(String(value)));
 	}
 	const pathNames = new Set(known);
