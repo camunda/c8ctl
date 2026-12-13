@@ -169,6 +169,8 @@ export function parsePollInterval(value: string | undefined): number {
 			`Invalid --poll-interval '${value}': must be at most ${MAX_MCP_POLL_INTERVAL_MS / 1000} seconds`,
 		);
 	}
+	// A nonzero value that rounds to 0 ms must not silently disable polling.
+	if (ms === 0 && Number(trimmed) > 0) return 1;
 	return ms;
 }
 

@@ -33,6 +33,8 @@ describe("parsePollInterval", () => {
 	test("parses seconds, including fractions", () => {
 		assert.strictEqual(parsePollInterval("30"), 30_000);
 		assert.strictEqual(parsePollInterval("0.5"), 500);
+		assert.strictEqual(parsePollInterval("0.0001"), 1);
+		assert.strictEqual(parsePollInterval("0.000"), 0);
 	});
 	test("rejects invalid values", () => {
 		assert.throws(() => parsePollInterval("-1"), /--poll-interval/);
