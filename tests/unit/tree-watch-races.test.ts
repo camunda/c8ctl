@@ -1,7 +1,7 @@
 /**
  * Fake-clock tests for watchTree's recovery when a symlink target, or a
  * folder above it, is recreated or replaced while the watcher is being set
- * up (#1154, review of https://github.com/camunda/c8ctl/pull/1118).
+ * up.
  *
  * The clock that drives the retry and link-signature timers is faked, so
  * each test decides exactly when the watcher re-checks; file system events
@@ -19,6 +19,7 @@ import {
 	watch,
 	writeFileSync,
 } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
@@ -31,15 +32,21 @@ const realSetTimeout = globalThis.setTimeout;
 const sleep = (ms: number) => new Promise((r) => realSetTimeout(r, ms));
 
 const POLL_MS = 1000;
+const fsCjs: typeof import("node:fs") = createRequire(import.meta.url)(
+	"node:fs",
+);
 
 describe("watchTree races during setup (fake clock)", { skip }, () => {
 	let dir: string;
 	let handle: { close: () => void } | undefined;
 	const events: string[] = [];
+	/** Every path a watcher was armed on, in order. */
+	const armed: string[] = [];
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "tree-watch-race-"));
 		events.length = 0;
+		armed.length = 0;
 		fired = false;
 		mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
 	});
@@ -66,6 +73,7 @@ describe("watchTree races during setup (fake clock)", { skip }, () => {
 				pollMs: POLL_MS,
 				watchFn: (path, l): FSWatcher => {
 					const w = watch(path, l);
+					armed.push(path);
 					during(path);
 					return w;
 				},
@@ -83,8 +91,23 @@ describe("watchTree races during setup (fake clock)", { skip }, () => {
 			fn();
 		};
 
-	/** Let pending fs events arrive, then advance the fake clock. */
-	const settle = async (): Promise<void> => {
+	/**
+	 * Advance the fake clock before any fs event can be delivered, so that
+	 * recovery comes from polling, not from event-driven re-arming; when
+	 * `rearmed` is given, assert the tick itself re-armed a watcher on a
+	 * path ending in it. Then let events arrive and tick again.
+	 */
+	const settle = async (rearmed?: string): Promise<void> => {
+		const before = armed.length;
+		mock.timers.tick(POLL_MS);
+		mock.timers.tick(POLL_MS);
+		if (rearmed !== undefined) {
+			const fresh = armed.slice(before);
+			assert.ok(
+				fresh.some((p) => p.endsWith(rearmed)),
+				`polling did not re-arm "${rearmed}"; re-armed: ${fresh.join(", ")}`,
+			);
+		}
 		await sleep(50);
 		mock.timers.tick(POLL_MS);
 		await sleep(50);
@@ -134,7 +157,7 @@ describe("watchTree races during setup (fake clock)", { skip }, () => {
 				writeFileSync(target, "b");
 			}),
 		);
-		await settle();
+		await settle("shared");
 		await expectSave(target, "alias.bpmn");
 	});
 
@@ -154,7 +177,7 @@ describe("watchTree races during setup (fake clock)", { skip }, () => {
 				renameSync(join(dir, "shared.new"), join(dir, "shared"));
 			}),
 		);
-		await settle();
+		await settle("shared");
 		await expectSave(target, "alias.bpmn");
 	});
 
@@ -174,7 +197,7 @@ describe("watchTree races during setup (fake clock)", { skip }, () => {
 				renameSync(join(dir, "ext2"), join(dir, "ext"));
 			}),
 		);
-		await settle();
+		await settle("shared");
 		await expectSave(target, "alias.bpmn");
 	});
 
@@ -196,7 +219,7 @@ describe("watchTree races during setup (fake clock)", { skip }, () => {
 				renameSync(join(dir, "ext2"), join(dir, "ext"));
 			}),
 		);
-		await settle();
+		await settle("shared");
 		await expectSave(target, "alias.bpmn");
 	});
 
@@ -212,7 +235,7 @@ describe("watchTree races during setup (fake clock)", { skip }, () => {
 				mkdirSync(join(dir, "shared"));
 			}),
 		);
-		await settle();
+		await settle("alias");
 		await expectSave(join(dir, "shared", "x.bpmn"), join("alias", "x.bpmn"));
 	});
 
@@ -229,7 +252,7 @@ describe("watchTree races during setup (fake clock)", { skip }, () => {
 				renameSync(join(dir, "ext2"), join(dir, "ext"));
 			}),
 		);
-		await settle();
+		await settle("alias");
 		await expectSave(
 			join(dir, "ext", "shared", "x.bpmn"),
 			join("alias", "x.bpmn"),
@@ -252,7 +275,7 @@ describe("watchTree races during setup (fake clock)", { skip }, () => {
 				symlinkSync(join(dir, "b", "main.bpmn"), link);
 			}),
 		);
-		await settle();
+		await settle(join(dir, "b"));
 		await expectSave(join(dir, "b", "main.bpmn"), "alias.bpmn");
 	});
 
@@ -268,7 +291,37 @@ describe("watchTree races during setup (fake clock)", { skip }, () => {
 				writeFileSync(target, "a");
 			}),
 		);
-		await settle();
+		await settle("shared");
 		await expectSave(target, "alias.bpmn");
+	});
+
+	test("a watched target folder replaced with the same inode but a new birth time", async () => {
+		const root = join(dir, "w");
+		mkdirSync(root);
+		mkdirSync(join(dir, "shared"));
+		const shared = join(dir, "shared");
+		const target = join(shared, "main.bpmn");
+		writeFileSync(target, "a");
+		symlinkSync(target, join(root, "alias.bpmn"));
+		start(
+			root,
+			once("shared", () => {}),
+		);
+		// Simulate inode reuse: same dev and inode, later birth time.
+		const realStat = fsCjs.statSync;
+		const stat = mock.method(fsCjs, "statSync", (...args: unknown[]) => {
+			const s = Reflect.apply(realStat, fsCjs, args);
+			if (s && args[0] === shared)
+				Object.defineProperty(s, "birthtimeMs", { value: s.birthtimeMs + 1 });
+			return s;
+		});
+		syncBuiltinESMExports();
+		try {
+			await settle("shared");
+			await expectSave(target, "alias.bpmn");
+		} finally {
+			stat.mock.restore();
+			syncBuiltinESMExports();
+		}
 	});
 });
