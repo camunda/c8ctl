@@ -10,7 +10,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
 	CallToolRequestSchema,
+	ErrorCode,
 	ListToolsRequestSchema,
+	McpError,
 } from "@modelcontextprotocol/sdk/types.js";
 import {
 	createClient,
@@ -218,14 +220,19 @@ class McpProxy {
 					// listing is recorded once its last page was forwarded.
 					const cursor = request.params?.cursor;
 					const pending = cursor ? this.pagedListings.get(cursor) : undefined;
-					const params =
-						cursor && pending
-							? { ...request.params, cursor: pending.remoteCursor }
-							: request.params;
+					// The client only ever holds proxy tokens; an unknown one
+					// (evicted or already consumed) must not reach the remote.
+					if (cursor && !pending) {
+						throw new McpError(
+							ErrorCode.InvalidParams,
+							"Invalid or expired cursor; restart the tools/list listing",
+						);
+					}
+					const params = pending
+						? { ...request.params, cursor: pending.remoteCursor }
+						: request.params;
 					const result = await this.client.listTools(params);
 					this.logger.debug("Received tools/list response");
-					// A continuation of an unknown chain is forwarded untracked.
-					if (cursor && !pending) return result;
 					// Consume the token only once its page was fetched, so a
 					// client may retry a failed continuation.
 					if (cursor) this.pagedListings.delete(cursor);

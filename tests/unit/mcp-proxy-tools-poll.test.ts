@@ -541,6 +541,27 @@ describe("CLI behavioural: mcp-proxy tool-list polling", () => {
 					20,
 				),
 			);
+			// A consumed (or evicted) token is rejected, not sent to the remote.
+			const callsBefore = remote.toolsListCalls();
+			send({
+				jsonrpc: "2.0",
+				id: 6,
+				method: "tools/list",
+				params: { cursor: cursors[0] },
+			});
+			assert.ok(
+				await pollUntil(
+					async () => messages().some((m) => m.id === 6),
+					10_000,
+					20,
+				),
+			);
+			const stale = messages().find((m) => m.id === 6);
+			assert.ok(
+				isRecord(stale?.error) && stale.error.code === -32602,
+				`expected invalid-cursor error: ${JSON.stringify(stale)}`,
+			);
+			assert.strictEqual(remote.toolsListCalls(), callsBefore);
 			// Let polls run; the tool set is unchanged, so no notification.
 			remote.releaseFirstToolsList();
 			const before = remote.toolsListCalls();
