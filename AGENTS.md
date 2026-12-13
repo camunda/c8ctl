@@ -142,6 +142,28 @@ Per-invocation request state â€” whether `--dry-run` / `--verbose` were passed â
 - **Profile services** (`src/services/profiles.ts`): `listProfiles`, `getProfile`, `addProfile`, `updateProfile`, `removeProfile`. They read and write `profiles.json` in `ctx.dataDir` and Modeler connections in `ctx.modelerDir` (read-only); an explicit dir is never created by a read. Results are `ProfileSummary`s: no secrets (client secret, password, header values; `hasClientSecret` and `hasPassword` only say whether one is stored), and `ref` is what a host passes as `target.profile` (`modeler:<connection id>` for a Modeler connection). Every profile created gets an `id`, kept across renames and by `addProfile` with `replace`; a host may pass its own (e.g. to keep the ids of imported connections), and `updateProfile` sets one only on a profile without it (profiles from before ids were generated). A host may also store a `targetType` and the Operate and Tasklist URLs with a profile. A profile with a Modeler connection's id takes that connection over: the `modeler:` entry is no longer listed, and `modeler:<name or id>` resolves to the profile. Once the Modeler imported its connections (`connectionManagerPlugin.c8connectionsImported` in its `settings.json`), c8ctl offers none of the old copy: a `modeler:` name resolves only to a profile that took it over. `updateProfile` keeps stored fields it does not know, e.g. ones a newer c8ctl added. `addProfile` fails with `profile-exists` unless `replace: true`; `updateProfile` keeps the fields an update leaves out (secrets included), removes the ones set to `null`, and renames on a new `name`; changing or removing a `modeler:` profile is `invalid-input`. Session state (`use`, `which`, the active profile) and prompts stay in the CLI: `remove profile` clears the session's active profile itself.
 - **Plugins are CLI surfaces.** A default plugin command is a CLI wrapper like a core command: it parses its arguments, prompts and renders, and the work it shares with hosts is a core service it calls (examples: `feel evaluate` on the cluster calls `evaluateExpression`; `setup` starts its first process instance with `createProcessInstance`). A plugin never calls an operation on an SDK client itself. `build:plugins` loads `src/` from `dist/` in plugin bundles instead of inlining a copy, so a plugin and the core share one `C8ctlError`. Onboarding journeys (`setup`, `modeler install`, `skills install`, `mcp install`) stay plugin-only.
 
+### Opening and triaging issues
+
+c8ctl labels issues like the Camunda SDKs, so its defects count in the same quality metrics. The rules are the "Opening issues" section of [camunda/sdk-infra `policies/AGENTS.md`](https://github.com/camunda/sdk-infra/blob/main/policies/AGENTS.md); this section adds what is specific to c8ctl.
+
+End every issue you open with these lines (one per line, plain text):
+
+```
+Type: bug | enhancement | documentation | question
+Found-by: review | ci | conformance-test | performance-test | integration | manual-test | audit | user
+Affects: main | stable | both
+Severity: critical | high | medium | low
+Introduced-by: <commit, PR or release tag>   (optional)
+```
+
+`Found-by`, `Affects` and `Severity` are required for bugs and left out otherwise. [`.github/workflows/issue-labels.yml`](.github/workflows/issue-labels.yml) (the shared sdk-infra workflow) turns the lines and the issue form's answers into labels, and adds `needs-triage` with a reminder while a bug lacks one of them. An issue created with a workflow's `GITHUB_TOKEN` triggers no workflow, so such a caller sets the labels directly.
+
+- **Found-by** is the layer that caught the bug, not who typed the issue: a bug found while reviewing a PR is `review` even when filed later; failures in this repo's tests or CI are `ci`; bugs found by the generated REST API suite over c8ctl, by Desktop Modeler or other consumers are `integration`; running c8ctl by hand against a cluster (QA included) is `manual-test`; a deliberate sweep or root-causing another bug is `audit`. Anything reported by someone outside the team (users, colleagues, support, Slack) is `user`; the workflow defaults bugs from logins outside its `team` input to it.
+- **Affects:** `main` is the alpha line (npm `alpha`), `stable` the latest release (npm `latest`, the `release` branch). A bug in a feature that is not in the latest release yet affects `main` only.
+- **Severity:** `critical` = data loss, security, or production down with no workaround; `high` = core feature broken, painful workaround; `medium` = broken, reasonable workaround; `low` = cosmetic, docs-level, or test-only. Leaking credentials and destructive wrong operations are at least `high`.
+- **Area:** also add one or two `area/*` labels (the workflow does not set them): `area/commands`, `area/deploy`, `area/api-catalog`, `area/cluster`, `area/plugins`, `area/auth`, `area/mcp`, `area/services`, `area/packaging`, `area/ci`, `area/docs`. The label descriptions say what each covers.
+- A bug report that turns out to be intended behaviour gets `not-a-bug` instead of `bug`.
+
 ### Commit message guidelines
 
 We use Conventional Commits.
