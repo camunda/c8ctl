@@ -1579,10 +1579,15 @@ function uniqueProfileWithId(id: string): Profile | undefined {
 	return matches.length === 1 ? matches[0] : undefined;
 }
 
-/** Id of the profile `name` resolves to, if it has one. */
+/**
+ * Id of the profile `name` resolves to, if it has one that no other c8ctl
+ * profile shares: an ambiguous id could later follow a different profile.
+ */
 function profileIdOf(name: string | undefined): string | undefined {
 	if (name === undefined) return undefined;
-	return getProfileOrModeler(name)?.id;
+	const id = getProfileOrModeler(name)?.id;
+	if (!id) return undefined;
+	return loadProfiles().filter((p) => p.id === id).length > 1 ? undefined : id;
 }
 
 /**
@@ -1696,8 +1701,11 @@ export function saveSessionState(
 	// A save that doesn't select a profile keeps the loaded profile by id,
 	// even if a host renamed it (and gave its old name to another) since.
 	const kept =
-		!selecting && loadedProfile?.name === activeProfile
-			? keptProfile(loadedProfile?.id ?? "")
+		!selecting &&
+		loadedProfile?.id &&
+		activeProfile !== undefined &&
+		loadedProfile.name === activeProfile
+			? keptProfile(loadedProfile.id)
 			: undefined;
 	if (kept) {
 		activeProfile = kept.name;

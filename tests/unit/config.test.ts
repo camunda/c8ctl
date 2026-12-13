@@ -661,6 +661,41 @@ describe("Config Module", () => {
 			assert.strictEqual(c8ctl.activeProfile, "staging");
 		});
 
+		test("an id several profiles have is not kept, so removing one doesn't switch to the other", () => {
+			saveProfiles([
+				{ id: "copied", name: "prod", baseUrl: "https://prod.example.com" },
+				{
+					id: "copied",
+					name: "staging",
+					baseUrl: "https://staging.example.com",
+				},
+			]);
+			writeSession({ activeProfile: "staging", activeProfileId: "copied" });
+			loadSessionState();
+			assert.strictEqual(readSession().activeProfileId, null);
+
+			setActiveProfile("staging");
+			assert.strictEqual(readSession().activeProfileId, null);
+
+			saveProfiles(loadProfiles().filter((p) => p.name !== "staging"));
+			loadSessionState();
+
+			assert.strictEqual(c8ctl.activeProfile, "staging");
+		});
+
+		test("a save with no profile selected never selects one with an empty id", () => {
+			saveProfiles([
+				{ id: "", name: "empty", baseUrl: "https://empty.example.com" },
+			]);
+			writeSession({});
+			loadSessionState();
+
+			setActiveTenant("tenant-a");
+
+			assert.strictEqual(c8ctl.activeProfile, undefined);
+			assert.strictEqual(readSession().activeProfile ?? undefined, undefined);
+		});
+
 		test("loading keeps the id when the profiles can't be read", () => {
 			addProfile({ name: "prod", baseUrl: "https://prod.example.com" });
 			setActiveProfile("prod");
