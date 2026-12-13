@@ -157,6 +157,57 @@ describe("Cluster Plugin – version lock", () => {
 		release();
 	});
 
+	test("a dead holder's lock stays reserved while its launcher is alive", async () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.9");
+		({ child } = await holdLockInChild(join(tempDir, "launcher.lock")));
+		const launcherPid = child.pid;
+		// A holder PID that is certainly gone (exited child).
+		const dead = spawn(process.execPath, ["-e", ""]);
+		await new Promise((r) => dead.once("exit", r));
+		writeFileSync(
+			lockPath,
+			JSON.stringify({
+				pid: dead.pid,
+				operation: "cluster start",
+				launcher: { pid: launcherPid },
+			}),
+		);
+		assert.notStrictEqual(plugin.versionLockHolder(tempDir, "8.9"), null);
+		await assert.rejects(
+			plugin.acquireVersionLock(tempDir, "8.9", { timeoutMs: 0 }),
+			/in use/,
+		);
+		assert.strictEqual(plugin.tryAcquireVersionLockSync(tempDir, "8.9"), null);
+
+		await killAndWait(child);
+		child = undefined;
+		assert.strictEqual(plugin.versionLockHolder(tempDir, "8.9"), null);
+		const release = await plugin.acquireVersionLock(tempDir, "8.9", {
+			timeoutMs: 0,
+		});
+		release();
+	});
+
+	test("recordVersionLockLauncher stores the launcher in a held lock only", async () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.9");
+		assert.strictEqual(
+			plugin.recordVersionLockLauncher(tempDir, "8.9", process.pid),
+			false,
+		);
+		const release = await plugin.acquireVersionLock(tempDir, "8.9", {
+			timeoutMs: 0,
+		});
+		assert.strictEqual(
+			plugin.recordVersionLockLauncher(tempDir, "8.9", process.pid),
+			true,
+		);
+		const owner = JSON.parse(readFileSync(lockPath, "utf-8"));
+		assert.strictEqual(owner.pid, process.pid);
+		assert.strictEqual(owner.launcher.pid, process.pid);
+		release();
+		assert.strictEqual(existsSync(lockPath), false);
+	});
+
 	test("an old unreadable lock is treated as stale, a fresh one is not", async () => {
 		const lockPath = plugin.getVersionLockPath(tempDir, "8.9");
 		writeFileSync(lockPath, "");

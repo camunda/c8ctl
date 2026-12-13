@@ -1063,12 +1063,43 @@ export function isLockOwnerStale(owner, lockPath) {
       return true;
     }
   }
-  if (!isPidAlive(owner.pid)) return true;
-  if (owner.signature) {
-    const current = processStartSignature(owner.pid);
-    if (current && current !== owner.signature) return true;
+  if (isRecordedProcessAlive(owner.pid, owner.signature)) return false;
+  // A holder killed after spawning c8run leaves its launcher behind, still
+  // starting the installation; keep the reservation until that launcher ends.
+  const launcher = owner.launcher;
+  if (launcher && Number.isInteger(launcher.pid)) {
+    return !isRecordedProcessAlive(launcher.pid, launcher.signature);
   }
-  return false;
+  return true;
+}
+
+function isRecordedProcessAlive(pid, signature) {
+  if (!isPidAlive(pid)) return false;
+  if (signature) {
+    const current = processStartSignature(pid);
+    if (current && current !== signature) return false;
+  }
+  return true;
+}
+
+/**
+ * Record a child launcher (c8run) in a version lock this process holds, so the
+ * reservation outlives this process while the launcher is still running.
+ */
+export function recordVersionLockLauncher(cacheDir, version, launcherPid) {
+  const lockPath = getVersionLockPath(cacheDir, version);
+  if (!heldVersionLocks.has(lockPath)) return false;
+  const { owner } = readLockOwner(lockPath);
+  if (!owner || owner.pid !== process.pid) return false;
+  const updated = {
+    ...owner,
+    launcher: { pid: launcherPid, signature: processStartSignature(launcherPid) },
+  };
+  // Replace atomically so a concurrent reader never sees a truncated lock.
+  const tmpPath = `${lockPath}.${process.pid}.tmp`;
+  writeFileSync(tmpPath, JSON.stringify(updated));
+  renameSync(tmpPath, lockPath);
+  return true;
 }
 
 /**
@@ -1853,6 +1884,10 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
     await flushStartHints(config);
     process.exit(1);
   }
+
+  // Keep the version reserved while this launcher lives, even if c8ctl is
+  // killed before c8run writes its pidfiles.
+  recordVersionLockLauncher(config.cacheDir, config.version, proc.pid);
 
   let startupOutput = '';
 
