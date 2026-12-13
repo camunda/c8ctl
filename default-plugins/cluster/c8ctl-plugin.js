@@ -1300,11 +1300,13 @@ export function removeStaleLock(lockPath, observedRaw, { _beforeGuardRecheck, _b
     // Only a guard naming a holder that is verifiably gone is a crash. An
     // unreadable guard names no one whose liveness could be checked, so it
     // is treated as busy however old it is.
-    if (!guard.owner || !isLockOwnerStale(guard.owner, guardPath)) return {};
+    const busy = !guard.owner || !isLockOwnerStale(guard.owner, guardPath);
+    // Re-read before deciding either way: a guard freed or replaced during
+    // the liveness check means its recoverer finished, so retry.
     _beforeGuardRecheck?.();
     const again = readLockOwner(guardPath);
     if (again.missing || again.raw !== guard.raw) continue;
-    return { staleGuard: guardPath };
+    return busy ? {} : { staleGuard: guardPath };
   }
   if (!acquired) return {};
   try {

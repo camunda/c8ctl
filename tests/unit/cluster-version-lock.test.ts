@@ -572,6 +572,22 @@ catch { console.log('lost'); process.exit(0); }
 		assert.strictEqual(readFileSync(lockPath, "utf-8"), deadRaw);
 	});
 
+	test("a live recoverer's guard freed during the liveness check is retaken and the stale lock recovered", () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.4");
+		const guardPath = `${lockPath}.recover`;
+		const deadRaw = JSON.stringify({ pid: 2 ** 22 + 3 });
+		writeFileSync(lockPath, deadRaw);
+		writeFileSync(guardPath, JSON.stringify({ pid: process.pid }));
+		assert.deepStrictEqual(
+			plugin.removeStaleLock(lockPath, deadRaw, {
+				_beforeGuardRecheck: () => rmSync(guardPath, { force: true }),
+			}),
+			{},
+		);
+		assert.strictEqual(existsSync(lockPath), false);
+		assert.strictEqual(existsSync(guardPath), false);
+	});
+
 	for (const subcommand of ["delete", "purge"]) {
 		test(`CLI: cluster ${subcommand} leaves a starting version untouched`, async () => {
 			const version = "8.9.5";
