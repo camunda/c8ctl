@@ -46,6 +46,26 @@ c8ctl cluster install 8.8
 c8ctl cluster delete 8.8
 ```
 
+## Using a locally built c8run
+
+c8run developers can run c8ctl against their own build instead of a download:
+
+```bash
+c8ctl cluster install --from ~/src/camunda/c8run --as 8.10.0
+c8ctl cluster list                 # 8.10.0  (linked → /home/me/src/camunda/c8run)
+c8ctl cluster start 8.10.0
+c8ctl cluster delete 8.10.0        # removes only the link
+```
+
+`install --from` links the directory into the cache as `c8run-<version>` (a
+symlink; `--as` defaults to the directory name when it is a version). A linked
+build is used as-is: `install` and `start` never download over or update it,
+`purge` and `stop --purge` refuse to delete its runtime data, and `delete`
+removes only the link, never the build directory. Name it with the exact
+version or major.minor you will start it with (e.g. `--as 8.10`); aliases such
+as `alpha` resolve to the released version, not to the linked build.
+Symlinks created by hand in the cache are treated the same way.
+
 ## Physical tenants
 
 For physical tenants (supporting Camunda 8.10+ builds):

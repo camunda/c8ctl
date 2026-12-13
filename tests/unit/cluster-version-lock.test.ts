@@ -110,6 +110,33 @@ describe("Cluster Plugin – version lock", () => {
 		assert.strictEqual(existsSync(versionDir), true);
 	});
 
+	test("install --from refuses to (re)link while a start holds the lock", async () => {
+		const build = join(tempDir, "src", "c8run");
+		mkdirSync(build, { recursive: true });
+		writeFileSync(
+			join(build, process.platform === "win32" ? "c8run.exe" : "c8run"),
+			"",
+		);
+		({ child } = await holdLockInChild(
+			plugin.getVersionLockPath(tempDir, "8.10.0"),
+		));
+		const result = await c8WithEnv(
+			{ C8RUN_CACHE_DIR: tempDir, C8CTL_CLUSTER_LOCK_WAIT_MS: "200" },
+			"cluster",
+			"install",
+			"--from",
+			build,
+			"--as",
+			"8.10.0",
+		);
+		assert.notStrictEqual(result.status, 0);
+		assert.match(
+			result.stdout + result.stderr,
+			/in use by another c8ctl process/,
+		);
+		assert.strictEqual(existsSync(join(tempDir, "c8run-8.10.0")), false);
+	});
+
 	test("a concurrent install waits and then fails while the lock is held", async () => {
 		({ child } = await holdLockInChild(
 			plugin.getVersionLockPath(tempDir, "8.9"),
