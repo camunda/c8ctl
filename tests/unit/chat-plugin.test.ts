@@ -105,12 +105,10 @@ function runChat(
 	args: string[],
 	env: Record<string, string | undefined>,
 	stdin = "",
+	outputMode = "text",
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
 	const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-chat-test-"));
-	writeFileSync(
-		join(dataDir, "session.json"),
-		JSON.stringify({ outputMode: "text" }),
-	);
+	writeFileSync(join(dataDir, "session.json"), JSON.stringify({ outputMode }));
 	const cleanEnv: NodeJS.ProcessEnv = {};
 	for (const [key, value] of Object.entries(process.env)) {
 		if (key.startsWith("CAMUNDA_") || key.startsWith("C8CTL_CHAT_")) continue;
@@ -272,7 +270,7 @@ describe("CLI behavioural: chat plugin", () => {
 		}
 	});
 
-	test("interactive mode drops a failed turn, tool calls included", async () => {
+	test("interactive mode keeps executed tool calls of a failed turn", async () => {
 		const mock = await startMock(
 			[
 				{
@@ -299,12 +297,55 @@ describe("CLI behavioural: chat plugin", () => {
 			assert.ok(Array.isArray(messages));
 			assert.deepStrictEqual(
 				messages.slice(1).map((m) => (isRecord(m) ? m.role : m)),
-				["user"],
+				["user", "assistant", "tool", "assistant", "user"],
 			);
-			assert.deepStrictEqual(
-				isRecord(messages[1]) ? messages[1].content : undefined,
-				"two",
+			const note = messages[4];
+			assert.ok(isRecord(note));
+			assert.match(String(note.content), /This turn failed/);
+			const last = messages[5];
+			assert.strictEqual(isRecord(last) ? last.content : undefined, "two");
+		} finally {
+			await mock.close();
+		}
+	});
+
+	test("--dry-run is rejected before any LLM or cluster request", async () => {
+		const mock = await startMock([{ content: "x" }]);
+		try {
+			const r = await runChat(
+				["--prompt", "hi", "--dry-run"],
+				envFor(mock.url),
 			);
+			assert.strictEqual(r.code, 1);
+			assert.match(r.stderr, /does not support --dry-run/);
+			assert.strictEqual(mock.llmRequests.length, 0);
+			assert.strictEqual(mock.toolCalls.length, 0);
+		} finally {
+			await mock.close();
+		}
+	});
+
+	test("JSON mode prints the --prompt answer as JSON", async () => {
+		const mock = await startMock([{ content: "three" }]);
+		try {
+			const r = await runChat(["--prompt", "hi"], envFor(mock.url), "", "json");
+			assert.strictEqual(r.code, 0, r.stderr);
+			assert.deepStrictEqual(JSON.parse(r.stdout), {
+				model: "test-model",
+				reply: "three",
+			});
+		} finally {
+			await mock.close();
+		}
+	});
+
+	test("JSON mode rejects interactive chat", async () => {
+		const mock = await startMock([]);
+		try {
+			const r = await runChat([], envFor(mock.url), "hi\n", "json");
+			assert.strictEqual(r.code, 1);
+			assert.match(r.stderr, /not available in JSON output mode/);
+			assert.strictEqual(mock.llmRequests.length, 0);
 		} finally {
 			await mock.close();
 		}

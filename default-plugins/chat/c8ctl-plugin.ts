@@ -65,7 +65,11 @@ type OpenAiTool = {
 
 type ToolRunner = {
 	tools: OpenAiTool[];
-	call(name: string, args: Record<string, unknown>): Promise<string>;
+	call(
+		name: string,
+		args: Record<string, unknown>,
+		signal?: AbortSignal,
+	): Promise<string>;
 	close(): Promise<void>;
 };
 
@@ -118,6 +122,7 @@ async function complete(
 	config: ChatConfig,
 	messages: ChatMessage[],
 	tools: OpenAiTool[],
+	signal?: AbortSignal,
 ): Promise<{ content: string | null; toolCalls: ToolCall[] }> {
 	const url = `${config.baseUrl.replace(/\/+$/, "")}/chat/completions`;
 	const headers: Record<string, string> = {
@@ -129,6 +134,7 @@ async function complete(
 		response = await fetch(url, {
 			method: "POST",
 			headers,
+			signal,
 			body: JSON.stringify({
 				model: config.model,
 				messages,
@@ -136,6 +142,7 @@ async function complete(
 			}),
 		});
 	} catch (error) {
+		if (signal?.aborted) throw new Error("Cancelled");
 		const message = error instanceof Error ? error.message : String(error);
 		throw new Error(`Cannot reach the LLM at ${url}: ${message}`);
 	}
@@ -166,40 +173,59 @@ async function complete(
 /**
  * Answer the last user message in `messages`, calling tools until the model
  * replies with text. Appends the assistant and tool messages to `messages`.
+ *
+ * Each assistant tool_calls message is appended together with a result for
+ * every call it made, so `messages` stays a valid history even when this
+ * throws: tool calls already executed (and their effects) stay on record.
+ * After `signal` aborts, no further tool is dispatched; the calls left out
+ * are recorded as not executed.
  */
 async function answer(
 	config: ChatConfig,
 	messages: ChatMessage[],
 	tools: ToolRunner,
 	onToolCall: (name: string) => void,
+	signal?: AbortSignal,
 ): Promise<string> {
 	for (let step = 0; step < MAX_STEPS; step++) {
+		if (signal?.aborted) throw new Error("Cancelled");
 		const { content, toolCalls } = await complete(
 			config,
 			messages,
 			tools.tools,
+			signal,
 		);
 		if (toolCalls.length === 0) {
 			const reply = content ?? "";
 			messages.push({ role: "assistant", content: reply });
 			return reply;
 		}
-		messages.push({ role: "assistant", content, tool_calls: toolCalls });
+		const results: ChatMessage[] = [];
 		for (const call of toolCalls) {
-			onToolCall(call.function.name);
 			let result: string;
-			try {
-				const parsed: unknown = JSON.parse(call.function.arguments || "{}");
-				result = await tools.call(
-					call.function.name,
-					isRecord(parsed) ? parsed : {},
-				);
-			} catch (error) {
-				result = `Error: ${error instanceof Error ? error.message : String(error)}`;
+			if (signal?.aborted) {
+				result = "Not executed: cancelled by the user";
+			} else {
+				onToolCall(call.function.name);
+				try {
+					const parsed: unknown = JSON.parse(call.function.arguments || "{}");
+					result = await tools.call(
+						call.function.name,
+						isRecord(parsed) ? parsed : {},
+						signal,
+					);
+				} catch (error) {
+					result = `Error: ${error instanceof Error ? error.message : String(error)}`;
+				}
 			}
-			messages.push({ role: "tool", tool_call_id: call.id, content: result });
+			results.push({ role: "tool", tool_call_id: call.id, content: result });
 		}
+		messages.push(
+			{ role: "assistant", content, tool_calls: toolCalls },
+			...results,
+		);
 	}
+	if (signal?.aborted) throw new Error("Cancelled");
 	throw new Error(`Stopped after ${MAX_STEPS} tool-call rounds`);
 }
 
@@ -230,25 +256,34 @@ async function connectTools(profile: string | undefined): Promise<ToolRunner> {
 
 	const tools: OpenAiTool[] = [];
 	let cursor: string | undefined;
-	do {
-		const page = await client.listTools(cursor ? { cursor } : undefined);
-		for (const tool of page.tools) {
-			tools.push({
-				type: "function",
-				function: {
-					name: tool.name,
-					...(tool.description ? { description: tool.description } : {}),
-					parameters: tool.inputSchema,
-				},
-			});
-		}
-		cursor = page.nextCursor;
-	} while (cursor);
+	try {
+		do {
+			const page = await client.listTools(cursor ? { cursor } : undefined);
+			for (const tool of page.tools) {
+				tools.push({
+					type: "function",
+					function: {
+						name: tool.name,
+						...(tool.description ? { description: tool.description } : {}),
+						parameters: tool.inputSchema,
+					},
+				});
+			}
+			cursor = page.nextCursor;
+		} while (cursor);
+	} catch (error) {
+		await client.close().catch(() => {});
+		throw error;
+	}
 
 	return {
 		tools,
-		async call(name, args) {
-			const result = await client.callTool({ name, arguments: args });
+		async call(name, args, signal) {
+			const result = await client.callTool(
+				{ name, arguments: args },
+				undefined,
+				signal ? { signal } : undefined,
+			);
 			const parts = Array.isArray(result.content) ? result.content : [];
 			const text = parts
 				.map((part: unknown) =>
@@ -272,6 +307,12 @@ async function runChat(
 	profile: string | undefined,
 ): Promise<void> {
 	const config = readChatConfig(process.env);
+	const json = c8ctl.outputMode === "json";
+	if (json && prompt === undefined) {
+		throw new Error(
+			"interactive chat is not available in JSON output mode; use --prompt",
+		);
+	}
 	const tools = await connectTools(profile);
 	const messages: ChatMessage[] = [{ role: "system", content: SYSTEM_PROMPT }];
 	const onToolCall = (name: string) => {
@@ -281,7 +322,8 @@ async function runChat(
 		if (prompt !== undefined) {
 			messages.push({ role: "user", content: prompt });
 			const reply = await answer(config, messages, tools, onToolCall);
-			process.stdout.write(`${reply}\n`);
+			if (json) c8ctl.getLogger().json({ model: config.model, reply });
+			else process.stdout.write(`${reply}\n`);
 			return;
 		}
 
@@ -295,8 +337,16 @@ async function runChat(
 		);
 		rl.setPrompt("you> ");
 		let closed = false;
+		let active: AbortController | undefined;
 		rl.on("close", () => {
 			closed = true;
+		});
+		// Ctrl+C cancels the turn in progress (no further LLM request or
+		// tool call); at the prompt it ends the session. Piped EOF only
+		// closes the interface, so buffered lines are still answered.
+		rl.on("SIGINT", () => {
+			if (active) active.abort();
+			else rl.close();
 		});
 		try {
 			rl.prompt();
@@ -306,19 +356,30 @@ async function runChat(
 				const text = line.trim();
 				if (text === "exit" || text === "quit") break;
 				if (text !== "") {
-					// On failure, roll back the whole turn: answer() may already
-					// have appended an assistant tool_calls message and tool
-					// results, and a partial turn makes the history invalid.
-					const mark = messages.length;
+					// On failure keep the completed tool exchanges (their effects
+					// on the cluster are real) and record that the turn failed,
+					// so the next prompt knows what was already done.
 					messages.push({ role: "user", content: text });
+					active = new AbortController();
 					try {
-						const reply = await answer(config, messages, tools, onToolCall);
+						const reply = await answer(
+							config,
+							messages,
+							tools,
+							onToolCall,
+							active.signal,
+						);
 						process.stdout.write(`c8> ${reply}\n`);
 					} catch (error) {
-						messages.length = mark;
 						const message =
 							error instanceof Error ? error.message : String(error);
+						messages.push({
+							role: "assistant",
+							content: `(This turn failed: ${message}. Tool calls recorded above were executed.)`,
+						});
 						process.stderr.write(`Error: ${message}\n`);
+					} finally {
+						active = undefined;
 					}
 				}
 				if (!closed) rl.prompt();
@@ -339,6 +400,15 @@ async function chatHandler(
 	const prompt = flags?.prompt;
 	if (prompt !== undefined && (typeof prompt !== "string" || !prompt.trim())) {
 		c8ctl.getLogger().error("--prompt requires a non-empty value");
+		process.exitCode = 1;
+		return;
+	}
+	if (ctx?.dryRun) {
+		c8ctl
+			.getLogger()
+			.error(
+				"chat does not support --dry-run: the model chooses and runs cluster tools, which cannot be previewed",
+			);
 		process.exitCode = 1;
 		return;
 	}
