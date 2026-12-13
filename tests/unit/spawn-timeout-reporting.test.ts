@@ -26,7 +26,7 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -195,11 +195,18 @@ describe("asyncSpawn kill escalation", () => {
 	const ESCALATION_TEST_TIMEOUT_MS = 20_000;
 
 	after(() => {
-		try {
-			const recorded = Number(readFileSync(pidFile, "utf8"));
-			if (Number.isInteger(recorded) && recorded > 0) spawnedPids.add(recorded);
-		} catch {
-			// fixture never started
+		// Every fixture records its PID in its own file in pidDir as soon as it
+		// starts, so cleanup works even when a test times out before it could
+		// register the PID itself.
+		for (const name of readdirSync(pidDir)) {
+			if (!name.endsWith(".pid")) continue;
+			try {
+				const recorded = Number(readFileSync(join(pidDir, name), "utf8"));
+				if (Number.isInteger(recorded) && recorded > 0)
+					spawnedPids.add(recorded);
+			} catch {
+				// unreadable: fixture never finished writing
+			}
 		}
 		for (const pid of spawnedPids) {
 			try {
@@ -241,7 +248,8 @@ describe("asyncSpawn kill escalation", () => {
 		timeout: ESCALATION_TEST_TIMEOUT_MS,
 	}, async () => {
 		const grandchild = "setTimeout(() => process.exit(0), 60000)";
-		const parent = `const c = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: 'inherit' }); process.stdout.write('pid:' + c.pid + '\\n'); c.unref(); process.exit(0);`;
+		const descendantPidFile = join(pidDir, "descendant.pid");
+		const parent = `const c = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: 'inherit' }); require('node:fs').writeFileSync(${JSON.stringify(descendantPidFile)}, String(c.pid)); process.stdout.write('pid:' + c.pid + '\\n'); c.unref(); process.exit(0);`;
 		const started = Date.now();
 		const result = await asyncSpawn(process.execPath, ["-e", parent], {
 			// Well past Node's startup time, so the descendant is always spawned
