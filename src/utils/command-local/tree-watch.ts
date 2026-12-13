@@ -38,6 +38,14 @@ import { watchLimitError } from "./watch-constants.ts";
  * where a folder is needed). `undefined` when the
  * path resolves fully, loops, or cannot be read.
  */
+const isDirectory = (path: string): boolean => {
+	try {
+		return lstatSync(path).isDirectory();
+	} catch {
+		return true;
+	}
+};
+
 export const findMissing = (
 	path: string,
 ): { folder: string; name: string } | undefined => {
@@ -55,10 +63,14 @@ export const findMissing = (
 			isLink = lstatSync(next).isSymbolicLink();
 		} catch (error) {
 			const code = errorCode(error);
-			if (code === "ENOENT") return { folder: cur, name };
 			// `cur` exists but is not a folder (a file where a folder should
 			// be): it is what has to be replaced, so watch its parent for it.
-			if (code === "ENOTDIR" && cur !== parse(cur).root)
+			// POSIX reports this as ENOTDIR; Windows reports ENOENT.
+			const notDir =
+				code === "ENOTDIR" ||
+				(code === "ENOENT" && cur !== parse(cur).root && !isDirectory(cur));
+			if (!notDir && code === "ENOENT") return { folder: cur, name };
+			if (notDir && cur !== parse(cur).root)
 				return { folder: dirname(cur), name: basename(cur) };
 			return undefined;
 		}
