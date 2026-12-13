@@ -673,6 +673,42 @@ describe("buildStepPlan", () => {
 		assert.deepStrictEqual(plan.facts.noMatch, [{ from: "a", to: "b" }]);
 	});
 
+	test("records the source values skipped and unmatched mappings read", () => {
+		const unmatched = buildStepPlan(
+			entriesOf({
+				from: "a",
+				to: "b",
+				valueMap: { rules: [{ match: "x", value: "y" }] },
+			}),
+			[elementValue("a", "other")],
+		);
+		assert.deepStrictEqual(unmatched.facts.skippedReads, [
+			{ key: "a", bindingType: "zeebe:input", value: "other" },
+		]);
+		const guarded = buildStepPlan(
+			entriesOf({
+				from: "a",
+				to: "b",
+				when: { path: "kind", equals: "x" },
+			}),
+			[elementValue("a", "v"), elementValue("kind", "other")],
+		);
+		assert.deepStrictEqual(guarded.facts.skippedReads, [
+			{ key: "a", bindingType: "zeebe:input", value: "v" },
+		]);
+		const template = buildStepPlan(
+			entriesOf({
+				to: "b",
+				template: `\${a}/\${c}`,
+				when: { path: "kind", equals: "x" },
+			}),
+			[elementValue("a", "v"), elementValue("kind", "other")],
+		);
+		assert.deepStrictEqual(template.facts.skippedReads, [
+			{ key: "a", bindingType: "zeebe:input", value: "v" },
+		]);
+	});
+
 	test("moves a FEEL expression as-is and reports the skipped value map", () => {
 		const plan = buildStepPlan(
 			entriesOf({

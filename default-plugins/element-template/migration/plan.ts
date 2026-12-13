@@ -50,6 +50,12 @@ export interface PlanFacts {
 	noMatch: { from: string; to: string }[];
 	/** A FEEL expression was moved as-is; its value map was not applied. */
 	feelSkipped: { from: string; to: string }[];
+	/**
+	 * The resolved source values a guard-skipped or unmatched mapping read
+	 * (template references included), so the report counts each lost value
+	 * once. Internal: not shown in the report.
+	 */
+	skippedReads?: (FieldKey & { value: string })[];
 }
 
 export interface StepPlan {
@@ -358,6 +364,7 @@ export function emptyFacts(): PlanFacts {
 		templateSkipped: [],
 		noMatch: [],
 		feelSkipped: [],
+		skippedReads: [],
 	};
 }
 
@@ -370,6 +377,16 @@ export function buildStepPlan(
 ): StepPlan {
 	const facts = emptyFacts();
 	const writes: Write[] = [];
+	const skippedReads: (FieldKey & { value: string })[] = [];
+	const readBy = (source: ElementValue | undefined) => {
+		if (source && isPopulated(source.value)) {
+			skippedReads.push({
+				key: source.key,
+				bindingType: source.bindingType,
+				value: source.value,
+			});
+		}
+	};
 
 	const write = (entry: Entry, to: string, value: string) => {
 		const target = splitBindingPrefix(to);
@@ -422,6 +439,7 @@ export function buildStepPlan(
 			if (!active) {
 				if (resolved.some(isPopulated)) {
 					facts.guardSkipped.push({ from: entry.template, to: entry.to });
+					for (const ref of refs) readBy(lookup(sourceValues, ref));
 				}
 				continue;
 			}
@@ -443,6 +461,7 @@ export function buildStepPlan(
 		if (!active) {
 			if (source && isPopulated(source.value)) {
 				facts.guardSkipped.push({ from: entry.from, to: entry.to });
+				readBy(source);
 			}
 			continue;
 		}
@@ -465,6 +484,7 @@ export function buildStepPlan(
 				const mapped = rule?.value ?? entry.valueMap.default;
 				if (mapped === undefined) {
 					facts.noMatch.push({ from: entry.from, to: entry.to });
+					readBy(source);
 					continue;
 				}
 				value = mapped;
@@ -484,6 +504,14 @@ export function buildStepPlan(
 		(skip) =>
 			!facts.moved.some((move) =>
 				sameTarget(move.from, splitBindingPrefix(skip.from)),
+			),
+	);
+	facts.skippedReads = skippedReads.filter(
+		(read) =>
+			!facts.moved.some(
+				(move) =>
+					move.from.key === read.key &&
+					move.from.bindingType === read.bindingType,
 			),
 	);
 

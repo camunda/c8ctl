@@ -12,7 +12,6 @@ import {
 	type FieldKey,
 	findPropertiesByTarget,
 	sameTarget,
-	splitBindingPrefix,
 } from "./binding.ts";
 import type { ElementValue } from "./element-values.ts";
 import type { MovedFact, PlanFacts } from "./plan.ts";
@@ -154,6 +153,12 @@ const sameField = (a: FieldKey, b: FieldKey) =>
 const sameOrFeel = (a: string, b: string) =>
 	a === b || a === `=${b}` || b === `=${a}`;
 
+/** A skipped or unmatched mapping read this value, which it reports. */
+const readBySkip = (facts: ReportFacts, v: FieldKey & { value: string }) =>
+	(facts.skippedReads ?? []).some(
+		(read) => sameField(read, v) && sameOrFeel(read.value, v.value),
+	);
+
 export function mergeFacts(all: ReportFacts[]): ReportFacts {
 	let moved: ReportFacts["moved"] = [];
 	let set: PlanFacts["set"] = [];
@@ -249,6 +254,7 @@ export function mergeFacts(all: ReportFacts[]): ReportFacts {
 		templateSkipped: all.flatMap((f) => f.templateSkipped),
 		noMatch: all.flatMap((f) => f.noMatch),
 		feelSkipped: all.flatMap((f) => f.feelSkipped),
+		skippedReads: all.flatMap((f) => f.skippedReads ?? []),
 	};
 }
 
@@ -501,7 +507,9 @@ export function buildReport({
 				!(
 					claimedByMap(v) &&
 					sameOrFeel(find(before, v.key, v.bindingType)?.value ?? "", v.value)
-				),
+				) &&
+				// A skipped mapping that read this value already reports it.
+				!readBySkip(facts, v),
 		),
 	].map((v) => {
 		const cause = causeOf(v);
@@ -594,9 +602,7 @@ export function buildReport({
 					sameOrFeel(d.value, prior.value),
 			) &&
 			// Already reported as a skipped mapping that read this value.
-			![...facts.guardSkipped, ...facts.noMatch].some((skip) =>
-				sameTarget(prior, splitBindingPrefix(skip.from)),
-			)
+			!readBySkip(facts, prior)
 		);
 	};
 

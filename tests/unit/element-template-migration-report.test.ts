@@ -1295,7 +1295,12 @@ describe("buildReport: loss tracking across replacements, skipped mappings and F
 				toTemplate: newTemplate,
 				before: [value("provider", "azure")],
 				after: [value("provider", "openai")],
-				facts: facts({ [kind]: [{ from: "provider", to: "provider" }] }),
+				facts: facts({
+					[kind]: [{ from: "provider", to: "provider" }],
+					skippedReads: [
+						{ key: "provider", bindingType: "zeebe:input", value: "azure" },
+					],
+				}),
 				usedRecipe: true,
 				refusal: null,
 			});
@@ -1307,6 +1312,97 @@ describe("buildReport: loss tracking across replacements, skipped mappings and F
 			assert.strictEqual(r.lossless, false);
 		});
 	}
+
+	test("a guarded template skip that read the value counts it once", () => {
+		const r = buildReport({
+			fromTemplate: oldTemplate,
+			toTemplate: newTemplate,
+			before: [value("provider", "azure")],
+			after: [value("provider", "openai")],
+			facts: facts({
+				guardSkipped: [{ from: `\${input:provider}`, to: "effort" }],
+				skippedReads: [
+					{ key: "provider", bindingType: "zeebe:input", value: "azure" },
+				],
+			}),
+			usedRecipe: true,
+			refusal: null,
+		});
+		assert.deepStrictEqual(
+			r.changed.filter((c) => c.replaced).map((c) => c.key),
+			[],
+		);
+		assert.strictEqual(lostCount(r), 1);
+	});
+
+	test("a skip that read another binding of the same key does not hide the replacement", () => {
+		const r = buildReport({
+			fromTemplate: oldTemplate,
+			toTemplate: newTemplate,
+			before: [value("provider", "azure")],
+			after: [value("provider", "openai")],
+			facts: facts({
+				noMatch: [{ from: "provider", to: "effort" }],
+				skippedReads: [
+					{ key: "provider", bindingType: "zeebe:taskHeader", value: "azure" },
+				],
+			}),
+			usedRecipe: true,
+			refusal: null,
+		});
+		assert.deepStrictEqual(
+			r.changed.filter((c) => c.replaced).map((c) => c.key),
+			["provider"],
+		);
+		assert.strictEqual(lostCount(r), 2);
+	});
+
+	test("a skip that read a different value of the field does not hide the replacement", () => {
+		const r = buildReport({
+			fromTemplate: oldTemplate,
+			toTemplate: newTemplate,
+			before: [value("provider", "azure")],
+			after: [value("provider", "openai")],
+			facts: facts({
+				noMatch: [{ from: "provider", to: "effort" }],
+				skippedReads: [
+					{ key: "provider", bindingType: "zeebe:input", value: "other" },
+				],
+			}),
+			usedRecipe: true,
+			refusal: null,
+		});
+		assert.deepStrictEqual(
+			r.changed.filter((c) => c.replaced).map((c) => c.key),
+			["provider"],
+		);
+	});
+
+	test("a skipped value later lost in an implicit step and replaced counts once", () => {
+		const r = buildReport({
+			fromTemplate: oldTemplate,
+			toTemplate: newTemplate,
+			before: [value("provider", "azure")],
+			after: [value("provider", "openai")],
+			facts: facts({
+				noMatch: [{ from: "provider", to: "provider" }],
+				skippedReads: [
+					{ key: "provider", bindingType: "zeebe:input", value: "azure" },
+				],
+			}),
+			usedRecipe: true,
+			refusal: null,
+			lostInImplicitSteps: [value("provider", "=azure")],
+		});
+		assert.deepStrictEqual(r.dropped, []);
+		assert.deepStrictEqual(
+			r.changed.filter((c) => c.replaced).map((c) => c.key),
+			[],
+		);
+		assert.strictEqual(r.skipped.noMatch.length, 1);
+		assert.strictEqual(lostCount(r), 1);
+		assert.strictEqual(r.lossless, false);
+	});
 
 	test("a replaced value no skipped mapping read still counts as lost", () => {
 		const r = buildReport({
