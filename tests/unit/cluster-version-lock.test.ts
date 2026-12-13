@@ -214,7 +214,7 @@ describe("Cluster Plugin – version lock", () => {
 		const lockPath = plugin.getVersionLockPath(tempDir, "8.9");
 		const child = spawn(
 			process.execPath,
-			["-e", "setTimeout(() => {}, 30000)"],
+			["-e", "setInterval(() => {}, 1000)"],
 			{
 				stdio: "ignore",
 			},
