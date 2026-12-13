@@ -907,7 +907,7 @@ function adoptLimboPlugin(
 	}
 	if (!isRegistrySpec(dep.spec)) {
 		logger.warn(
-			`Plugin ${packageName} is not in the registry and was installed from a non-registry source; not adopting it. Run "c8ctl load plugin --from <source>" to register it again.`,
+			`Plugin ${packageName} is not in the registry and was installed from a non-registry source; not adopting it. To register it again, run "c8ctl unload plugin ${packageName} --force", then "c8ctl load plugin --from <source>".`,
 		);
 		return false;
 	}
