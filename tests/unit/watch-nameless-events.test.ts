@@ -26,6 +26,10 @@ import { startMockCluster } from "../utils/deploy-resources.ts";
 import { pollUntil } from "../utils/polling.ts";
 import { startWatchProcess } from "../utils/watch-process.ts";
 
+const MIXED_WATCH = pathToFileURL(
+	join(process.cwd(), "tests", "fixtures", "mixed-watch-events.mjs"),
+).href;
+
 const NAMELESS_WATCH = pathToFileURL(
 	join(process.cwd(), "tests", "fixtures", "nameless-watch-events.mjs"),
 ).href;
@@ -272,6 +276,72 @@ describe("watch: events without a filename", () => {
 		});
 	});
 
+	describe("mixed named and nameless events", () => {
+		test("project mode detects a deletion of a file created by a named event", {
+			timeout: TEST_TIMEOUT_MS,
+		}, async () => {
+			const dir = join(testDir, "mx");
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, "camunda.json"), "{}");
+			writeFileSync(join(dir, "a.bpmn"), "<bpmn/>");
+			const marker = join(testDir, "nameless-on");
+			await withMixedWatcher(dir, marker, async (watch) => {
+				writeFileSync(join(dir, "b.bpmn"), "<bpmn/>");
+				const createdAt = await waitForOutput(
+					watch,
+					/Change detected: b\.bpmn/,
+					0,
+				);
+				// From now on, events carry no filename: the deletion is
+				// only seen as a nameless event, and b.bpmn is not in the
+				// nameless baseline.
+				writeFileSync(marker, "");
+				rmSync(join(dir, "b.bpmn"));
+				await waitForOutput(watch, /Change detected:/, createdAt);
+			});
+		});
+
+		test("descriptor mode retries a pending edit after a named error and a nameless dangling-symlink removal", {
+			timeout: TEST_TIMEOUT_MS,
+			skip:
+				process.platform === "win32" &&
+				"symlinks need elevated rights on Windows",
+		}, async () => {
+			const dir = join(testDir, "mxd");
+			mkdirSync(join(dir, "src"), { recursive: true });
+			writeFileSync(
+				join(dir, "camunda.json"),
+				JSON.stringify({ deployResources: ["src/**/*.bpmn"] }),
+			);
+			writeFileSync(join(dir, "src", "a.bpmn"), "<bpmn/>");
+			const marker = join(testDir, "nameless-on-d");
+			await withMixedWatcher(
+				dir,
+				marker,
+				async (watch) => {
+					const link = join(dir, "src", "new.bpmn");
+					// A nameless event records the edit in the stat baseline
+					// while the selection still resolves...
+					writeFileSync(marker, "");
+					writeFileSync(join(dir, "src", "a.bpmn"), "<bpmn v='2'/>");
+					await new Promise((r) => setTimeout(r, 50));
+					// ...then, within the debounce window, a named event adds
+					// a dangling symlink: the resolution fails on the named
+					// path and keeps the edit pending (--force).
+					rmSync(marker);
+					symlinkSync(join(dir, "missing.bpmn"), link);
+					await waitForOutput(watch, /Invalid resource selection/, 0);
+					// The removal arrives as a nameless event only, and no
+					// candidate's stat changes. No nameless event is injected.
+					writeFileSync(marker, "");
+					rmSync(link);
+					await waitForOutput(watch, /Change detected: [^\n]*src\/a\.bpmn/, 0);
+				},
+				false,
+			);
+		});
+	});
+
 	test("project mode with --extensions=.json sees a nameless camunda.json change", {
 		timeout: TEST_TIMEOUT_MS,
 	}, async () => {
@@ -330,6 +400,32 @@ describe("watch: events without a filename", () => {
 		});
 	}
 });
+
+/** Run `body` against a watcher whose events are nameless while `marker` exists. */
+async function withMixedWatcher(
+	watchDir: string,
+	marker: string,
+	body: (watch: ReturnType<typeof startWatchProcess>) => Promise<void>,
+	inject = true,
+): Promise<void> {
+	const watch = startWatchProcess({
+		watchDir,
+		dataDir: join(testDir, ".c8ctl-data"),
+		extraArgs: ["--force", "--project"],
+		nodeArgs: ["--import", MIXED_WATCH],
+		env: {
+			C8CTL_WATCH_NO_RECONCILE: "1",
+			C8CTL_TEST_NAMELESS_MARKER: marker,
+			...(inject ? {} : { C8CTL_TEST_NO_INJECT: "1" }),
+		},
+	});
+	try {
+		await waitForOutput(watch, /Watching for changes/, 0);
+		await body(watch);
+	} finally {
+		await watch.cleanup();
+	}
+}
 
 /** Run `body` against a watcher started with the nameless-event preload. */
 async function withWatcher(

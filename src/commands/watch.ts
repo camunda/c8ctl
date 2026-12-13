@@ -336,6 +336,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// Project-relative paths changed since the last descriptor-mode
 	// resolution (collapsed by the debounce window).
 	const pendingChanges = new Set<string>();
+	// Set while the last descriptor-mode resolution failed or found no
+	// camunda.json, so the pending changes it kept are retried on recovery.
+	let lastResolutionFailed = false;
 	// Descriptor-mode resolutions and deploys run one at a time, so a
 	// change made during an in-flight deploy is deployed after it and the
 	// newest content always lands last.
@@ -379,6 +382,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		try {
 			const resolved = await resolveSelection(root);
 			if (shuttingDown) return;
+			lastResolutionFailed = resolved === null;
 			if (resolved === null) {
 				// Keep the pending changes: the descriptor is being replaced,
 				// and its re-creation triggers another resolution.
@@ -390,6 +394,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			}
 			next = resolved;
 		} catch (error) {
+			lastResolutionFailed = true;
 			keepPending();
 			const err = normalizeToError(error, "Invalid resource selection");
 			logger.error("Invalid resource selection", err);
@@ -1306,7 +1311,21 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				// retried even when no stat changed since.
 				const transition = failed !== descriptorResolveFailed;
 				descriptorResolveFailed = failed;
-				if (changed.length === 0 && !transition) return;
+				if (changed.length === 0 && !transition) {
+					// The last resolution failed (possibly seen by the named
+					// path, so no transition here) and the selection resolves
+					// now: retry the edits it kept pending (--force). The event
+					// that fixed it (e.g. a dangling symlink removed) may change
+					// no candidate's stat. An already scheduled resolution is
+					// not postponed.
+					if (
+						failed ||
+						!lastResolutionFailed ||
+						pendingChanges.size === 0 ||
+						debounceTimers.has(root)
+					)
+						return;
+				}
 				for (const file of changed) {
 					pendingChanges.add(relative(root, file).split(sep).join("/"));
 				}
@@ -1352,7 +1371,21 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					);
 					return;
 				}
-				if (changed.length === 0) return;
+				if (changed.length === 0) {
+					// Project mode: a nameless event may be a deletion of a
+					// file created after the last nameless check (reported
+					// by a named event), which no stat diff can see. Rescan
+					// the project on any nameless event; the content ledger
+					// drops it when nothing changed.
+					if (projectMode && projectRoot) {
+						const marker = join(projectRoot, CAMUNDA_PROJECT_FILE);
+						handleNamed(
+							isDirectory ? relative(path, marker) : basename(path),
+							true,
+						);
+					}
+					return;
+				}
 				// Forward the already-diffed files straight to the named
 				// path: re-entering the listener would turn a file replaced
 				// by a directory into another nameless event and lose it.
@@ -1364,7 +1397,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			handleNamed(filename);
 		};
 
-		const handleNamed = (filename: string): void => {
+		const handleNamed = (filename: string, rescan = false): void => {
 			const file = filename;
 
 			if (descriptorMode && projectRoot) {
@@ -1374,7 +1407,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			}
 
 			const ext = extname(filename);
-			if (!effectiveExtensions.includes(ext)) {
+			if (!rescan && !effectiveExtensions.includes(ext)) {
 				return;
 			}
 
@@ -1388,7 +1421,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			const fullPath = isDirectory ? resolve(path, filename) : path;
 
 			// Skip files matching .c8ignore rules
-			if (ig && isIgnored(ig, fullPath, ignoreBaseDir)) {
+			if (!rescan && ig && isIgnored(ig, fullPath, ignoreBaseDir)) {
 				return;
 			}
 
@@ -1400,6 +1433,8 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			// into one deploy instead of two concurrent ones.
 			const debounceKey =
 				projectMode && projectRoot ? projectRoot : realIdentity(fullPath);
+			// A rescan never postpones an already scheduled check.
+			if (rescan && debounceTimers.has(debounceKey)) return;
 
 			// Clear any pending debounce for this key and restart the timer.
 			// This ensures we wait until the file system is quiet before reading.
