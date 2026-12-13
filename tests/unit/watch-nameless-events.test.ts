@@ -4,6 +4,10 @@
  * change is still detected while .c8ignore rules keep applying.
  *
  * All timeouts are safety nets for a hung process, not correctness signals.
+ * Every wait has a deadline (`pollUntil`), and each test has an explicit
+ * timeout, so a dropped or coalesced native event fails the test instead
+ * of hanging CI. The preload also injects nameless events on a timer, so
+ * no test depends on the OS delivering a particular `fs.watch` callback.
  */
 
 import assert from "node:assert";
@@ -24,6 +28,11 @@ import { startWatchProcess } from "../utils/watch-process.ts";
 const NAMELESS_WATCH = pathToFileURL(
 	join(process.cwd(), "tests", "fixtures", "nameless-watch-events.mjs"),
 ).href;
+
+/** Upper bound for one test, so a lost event can never hang CI. */
+const TEST_TIMEOUT_MS = 90_000;
+/** Deadline for one expected watcher output line. */
+const EVENT_DEADLINE_MS = 15_000;
 
 let testDir: string;
 
@@ -86,7 +95,9 @@ async function changeIsDetected(
 }
 
 describe("watch: events without a filename", () => {
-	test("folder mode detects the change and honours .c8ignore", async () => {
+	test("folder mode detects the change and honours .c8ignore", {
+		timeout: TEST_TIMEOUT_MS,
+	}, async () => {
 		const output = await changeIsDetected(false);
 		assert.ok(
 			!output.includes("ignored.bpmn"),
@@ -94,15 +105,21 @@ describe("watch: events without a filename", () => {
 		);
 	});
 
-	test("frequent unrelated writes do not postpone a real change", async () => {
+	test("frequent unrelated writes do not postpone a real change", {
+		timeout: TEST_TIMEOUT_MS,
+	}, async () => {
 		await changeIsDetected(false, true);
 	});
 
-	test("single-file mode detects the change", async () => {
+	test("single-file mode detects the change", {
+		timeout: TEST_TIMEOUT_MS,
+	}, async () => {
 		await changeIsDetected(true);
 	});
 
-	test("folder mode detects a change in a nested folder", async () => {
+	test("folder mode detects a change in a nested folder", {
+		timeout: TEST_TIMEOUT_MS,
+	}, async () => {
 		const dir = join(testDir, "w");
 		mkdirSync(join(dir, "sub", "deep"), { recursive: true });
 		const file = join(dir, "sub", "deep", "n.bpmn");
@@ -113,7 +130,9 @@ describe("watch: events without a filename", () => {
 		assert.ok(output.includes("n.bpmn"));
 	});
 
-	test("descriptor mode detects a newly created matching file", async () => {
+	test("descriptor mode detects a newly created matching file", {
+		timeout: TEST_TIMEOUT_MS,
+	}, async () => {
 		const dir = join(testDir, "p");
 		mkdirSync(join(dir, "src"), { recursive: true });
 		writeFileSync(
@@ -126,7 +145,9 @@ describe("watch: events without a filename", () => {
 		});
 	});
 
-	test("project mode keeps a resource replaced by a folder as a deletion", async () => {
+	test("project mode keeps a resource replaced by a folder as a deletion", {
+		timeout: TEST_TIMEOUT_MS,
+	}, async () => {
 		const dir = join(testDir, "d");
 		mkdirSync(dir, { recursive: true });
 		writeFileSync(join(dir, "camunda.json"), "{}");
@@ -139,6 +160,7 @@ describe("watch: events without a filename", () => {
 	});
 
 	test("descriptor mode reports an unreadable new matching path", {
+		timeout: TEST_TIMEOUT_MS,
 		skip:
 			process.platform === "win32" &&
 			"symlinks need elevated rights on Windows",
@@ -178,7 +200,121 @@ describe("watch: events without a filename", () => {
 			await watch.cleanup();
 		}
 	});
+	test("descriptor mode re-deploys a pending change after selection-error recovery", {
+		timeout: TEST_TIMEOUT_MS,
+		skip:
+			process.platform === "win32" &&
+			"symlinks need elevated rights on Windows",
+	}, async () => {
+		const dir = join(testDir, "r");
+		mkdirSync(join(dir, "src"), { recursive: true });
+		writeFileSync(
+			join(dir, "camunda.json"),
+			JSON.stringify({ deployResources: ["src/**/*.bpmn"] }),
+		);
+		writeFileSync(join(dir, "src", "a.bpmn"), "<bpmn/>");
+		await withWatcher(dir, ["--project"], async (watch) => {
+			symlinkSync(join(dir, "missing.bpmn"), join(dir, "src", "new.bpmn"));
+			const errorAt = await waitForOutput(
+				watch,
+				/Invalid resource selection/,
+				0,
+			);
+			// Recover: the link now resolves, and the pending file must
+			// still be picked up by a nameless event.
+			writeFileSync(join(dir, "missing.bpmn"), "<bpmn/>");
+			const recoveredAt = await waitForOutput(
+				watch,
+				/Change detected: [^\n]*src\/new\.bpmn/,
+				errorAt,
+			);
+			// A later edit after recovery is still detected.
+			writeFileSync(join(dir, "src", "a.bpmn"), "<bpmn v='2'/>");
+			await waitForOutput(
+				watch,
+				/Change detected: [^\n]*src\/a\.bpmn/,
+				recoveredAt,
+			);
+		});
+	});
+
+	// The descriptor mode reports a camunda.json change; plain project mode
+	// treats camunda.json as metadata only (no signal), so it is checked by
+	// the later edit alone.
+	for (const [mode, descriptor, metadataSignal] of [
+		["descriptor", { deployResources: ["src/**/*.bpmn"] }, /camunda\.json/],
+		["project", {}, null],
+	] as const) {
+		test(`${mode} mode re-deploys a change made after a project metadata change`, {
+			timeout: TEST_TIMEOUT_MS,
+		}, async () => {
+			const dir = join(testDir, `m-${mode}`);
+			mkdirSync(join(dir, "src"), { recursive: true });
+			writeFileSync(join(dir, "camunda.json"), JSON.stringify(descriptor));
+			writeFileSync(join(dir, "src", "a.bpmn"), "<bpmn/>");
+			await withWatcher(dir, ["--project"], async (watch) => {
+				const startAt = watch.getOutput().length;
+				writeFileSync(
+					join(dir, "camunda.json"),
+					JSON.stringify({ ...descriptor, name: "renamed" }),
+				);
+				const metaAt = metadataSignal
+					? await waitForOutput(watch, metadataSignal, startAt)
+					: startAt;
+				writeFileSync(join(dir, "src", "a.bpmn"), "<bpmn v='2'/>");
+				await waitForOutput(watch, /Change detected: [^\n]*a\.bpmn/, metaAt);
+			});
+		});
+	}
 });
+
+/** Run `body` against a watcher started with the nameless-event preload. */
+async function withWatcher(
+	watchDir: string,
+	extraArgs: string[],
+	body: (watch: ReturnType<typeof startWatchProcess>) => Promise<void>,
+): Promise<void> {
+	const watch = startWatchProcess({
+		watchDir,
+		dataDir: join(testDir, ".c8ctl-data"),
+		extraArgs: ["--force", ...extraArgs],
+		nodeArgs: ["--import", NAMELESS_WATCH],
+		env: { C8CTL_WATCH_NO_RECONCILE: "1" },
+	});
+	try {
+		await waitForOutput(watch, /Watching for changes/, 0);
+		await body(watch);
+	} finally {
+		await watch.cleanup();
+	}
+}
+
+/**
+ * Wait, with a deadline, for `pattern` in the output after offset `from`.
+ * Returns the offset just past the match.
+ */
+async function waitForOutput(
+	watch: ReturnType<typeof startWatchProcess>,
+	pattern: RegExp,
+	from: number,
+): Promise<number> {
+	let end = -1;
+	await pollUntil(
+		async () => {
+			const tail = watch.getOutput().slice(from);
+			const match = pattern.exec(tail);
+			if (match) end = from + match.index + match[0].length;
+			return match !== null;
+		},
+		EVENT_DEADLINE_MS,
+		50,
+	);
+	assert.ok(
+		end >= 0,
+		`Expected ${pattern} within ${EVENT_DEADLINE_MS} ms:\n${watch.getOutput()}`,
+	);
+	return end;
+}
 
 async function detect(
 	watchDir: string,
