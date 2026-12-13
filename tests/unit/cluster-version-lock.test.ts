@@ -6,6 +6,7 @@
 
 import assert from "node:assert";
 import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import {
 	existsSync,
 	mkdirSync,
@@ -206,6 +207,32 @@ describe("Cluster Plugin – version lock", () => {
 		assert.strictEqual(owner.pid, process.pid);
 		assert.strictEqual(owner.launcher.pid, process.pid);
 		release();
+		assert.strictEqual(existsSync(lockPath), false);
+	});
+
+	test("an exiting holder keeps the lock while its recorded child is alive", async () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.9");
+		const child = spawn(
+			process.execPath,
+			["-e", "setTimeout(() => {}, 30000)"],
+			{
+				stdio: "ignore",
+			},
+		);
+		try {
+			assert.ok(Number.isInteger(child.pid));
+			await plugin.acquireVersionLock(tempDir, "8.9", { timeoutMs: 0 });
+			assert.ok(plugin.recordVersionLockLauncher(tempDir, "8.9", child.pid));
+			plugin.releaseHeldVersionLocksOnExit();
+			assert.strictEqual(existsSync(lockPath), true);
+		} finally {
+			child.kill("SIGKILL");
+			await once(child, "exit");
+		}
+		rmSync(lockPath, { force: true });
+		await plugin.acquireVersionLock(tempDir, "8.9", { timeoutMs: 0 });
+		assert.ok(plugin.recordVersionLockLauncher(tempDir, "8.9", child.pid));
+		plugin.releaseHeldVersionLocksOnExit();
 		assert.strictEqual(existsSync(lockPath), false);
 	});
 

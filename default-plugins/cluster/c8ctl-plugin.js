@@ -1208,15 +1208,36 @@ function installLockExitHook() {
   if (lockExitHookInstalled) return;
   lockExitHookInstalled = true;
   process.on('exit', () => {
-    for (const lockPath of heldVersionLocks.keys()) {
-      releaseLockFile(lockPath);
-    }
+    releaseHeldVersionLocksOnExit();
   });
 }
 
-function releaseLockFile(lockPath) {
+/**
+ * Release the version locks this process still holds as it exits (an uncaught
+ * error or an explicit process.exit()). A lock whose recorded child (the c8run
+ * launcher or the archive extractor) is still running is left behind: that
+ * child still works on the installation, and the stale check keeps the
+ * reservation until it ends.
+ */
+export function releaseHeldVersionLocksOnExit() {
+  for (const lockPath of [...heldVersionLocks.keys()]) {
+    releaseLockFile(lockPath, { keepWhileChildAlive: true });
+  }
+}
+
+function releaseLockFile(lockPath, { keepWhileChildAlive = false } = {}) {
   heldVersionLocks.delete(lockPath);
   const { owner } = readLockOwner(lockPath);
+  const child = owner?.launcher;
+  if (
+    keepWhileChildAlive &&
+    child &&
+    Number.isInteger(child.pid) &&
+    child.pid !== process.pid &&
+    isRecordedProcessAlive(child.pid, child.signature)
+  ) {
+    return;
+  }
   if (owner && owner.pid === process.pid) {
     try {
       unlinkSync(lockPath);
