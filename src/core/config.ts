@@ -1504,7 +1504,7 @@ export function loadSessionState(): SessionState {
 			? { name: c8ctl.activeProfile, id: session.id }
 			: undefined;
 		if (session?.persist) {
-			saveSessionState();
+			migrateSessionFile(path, data, state, session.name, session.id);
 		}
 		if (session?.renamedFrom !== undefined) {
 			sessionNotice = `Active profile '${session.renamedFrom}' was renamed to '${session.name}'.`;
@@ -1737,17 +1737,78 @@ export function saveSessionState(
 
 	const path = getSessionStatePath();
 	try {
-		writeFileSync(
+		writeSessionFile(
 			path,
 			JSON.stringify(
 				stateToSave,
 				(_, value) => (value === undefined ? null : value),
 				2,
 			),
-			"utf-8",
 		);
 	} catch (err) {
 		throw dataDirError(err, dirname(path));
+	}
+}
+
+/**
+ * Write session.json atomically (same-directory temp file + rename), so a
+ * concurrent reader sees the whole old or the whole new session, never a
+ * truncated one that would fall back to env vars or `local`.
+ */
+function writeSessionFile(path: string, content: string): void {
+	const tmp = `${path}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`;
+	let fd: number | undefined;
+	try {
+		fd = openSync(
+			tmp,
+			constants.O_WRONLY |
+				constants.O_CREAT |
+				constants.O_EXCL |
+				constants.O_NOFOLLOW,
+			fileMode(path) ?? 0o644,
+		);
+		writeFileSync(fd, content, "utf-8");
+		closeSync(fd);
+		fd = undefined;
+		renameSync(tmp, path);
+	} catch (err) {
+		if (fd !== undefined) closeQuietly(fd);
+		try {
+			rmSync(tmp, { force: true });
+		} catch {
+			/* best effort */
+		}
+		throw err;
+	}
+}
+
+/**
+ * Record a migrated or renamed active profile at startup. Only the name and
+ * id change; everything else is kept as read. The write is skipped when the
+ * file changed since it was read (another process selected a profile), so a
+ * delayed startup write never restores a stale selection. Best effort: a
+ * later save or startup migrates again.
+ */
+function migrateSessionFile(
+	path: string,
+	readContent: string,
+	state: Record<string, unknown>,
+	name: string | undefined,
+	id: string | undefined,
+): void {
+	try {
+		if (readFileSync(path, "utf-8") !== readContent) return;
+		const migrated = { ...state, activeProfile: name, activeProfileId: id };
+		writeSessionFile(
+			path,
+			JSON.stringify(
+				migrated,
+				(_, value) => (value === undefined ? null : value),
+				2,
+			),
+		);
+	} catch {
+		/* best effort */
 	}
 }
 
