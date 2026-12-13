@@ -22,6 +22,7 @@ import type {
 	ClusterInput,
 } from "../core/index.ts";
 import {
+	assertNoDotSegmentPathParams,
 	C8ctlError,
 	callCluster,
 	clientFetchOf,
@@ -29,10 +30,12 @@ import {
 	connect,
 	DEFAULT_PAGE_SIZE,
 	fetchAllPages,
+	gatewayRoot,
 	getUserDataDir,
 	invokeClientCall,
 	isRecord,
 	type PagedResponse,
+	pathParamNames,
 } from "../core/index.ts";
 import {
 	type ApiSpecOperation,
@@ -130,40 +133,7 @@ const specPaths: ReadonlyMap<string, string> = new Map(
 	]),
 );
 
-/**
- * Refuse `.` and `..` as path parameters: URL normalisation removes such a
- * dot segment, so the request would go to a different endpoint (another
- * operation) than the one named and previewed.
- *
- * @throws {C8ctlError} `invalid-input` for a dot-segment path parameter.
- */
-export function assertNoDotSegmentPathParams(
-	path: string | undefined,
-	input: unknown,
-): void {
-	if (!path || !isRecord(input)) return;
-	for (const name of pathParamNames(path)) {
-		const value = input[name];
-		if (value === undefined || value === null) continue;
-		let text: string;
-		try {
-			text = String(value);
-		} catch {
-			throw new C8ctlError(
-				"invalid-input",
-				`Path parameter '${name}' is not a valid value`,
-				{ field: name },
-			);
-		}
-		if (text === "." || text === "..") {
-			throw new C8ctlError(
-				"invalid-input",
-				`Path parameter '${name}' must not be '${text}'`,
-				{ field: name },
-			);
-		}
-	}
-}
+export { assertNoDotSegmentPathParams };
 
 /**
  * Operations that read one page of a search: a POST whose body is a query
@@ -587,10 +557,6 @@ export function refreshedOperation(
 	return found;
 }
 
-function pathParamNames(path: string): string[] {
-	return [...path.matchAll(/\{([^{}]+)\}/g)].map((m) => m[1]);
-}
-
 function queryValue(value: unknown): string | string[] {
 	if (Array.isArray(value)) return value.flatMap((v) => queryValue(v));
 	if (typeof value === "object" && value !== null) return JSON.stringify(value);
@@ -629,10 +595,7 @@ function catalogBase(
 ): string {
 	if (restAddressExact) return restAddress;
 	if (!path.startsWith(`${CLUSTER_SCOPED_PREFIX}/`)) return restAddress;
-	let end = restAddress.length;
-	while (end > 0 && restAddress[end - 1] === "/") end--;
-	const trimmed = restAddress.slice(0, end);
-	return trimmed.endsWith("/v2") ? trimmed.slice(0, -"/v2".length) : trimmed;
+	return gatewayRoot(restAddress);
 }
 
 /**
@@ -658,7 +621,7 @@ export function catalogOperationRequest(
 		Object.create(null),
 		input,
 	);
-	assertNoDotSegmentPathParams(spec.path, input);
+	assertNoDotSegmentPathParams(spec.path, input, { encoded: true });
 	let path = spec.path;
 	const pathNames = pathParamNames(spec.path);
 	for (const name of pathNames) {

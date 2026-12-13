@@ -24,6 +24,7 @@ import { specMetadata } from "@camunda8/hub-api/spec-metadata";
 import {
 	classifyHubError,
 	createHubApiClient,
+	hubClientFetchOf,
 } from "../../src/core/hub-client.ts";
 import { createHubServiceClient } from "../../src/services/index.ts";
 import {
@@ -632,6 +633,53 @@ describe("hub bearer-token seam", () => {
 		await client.getInfo();
 		assert.strictEqual(requests.length, 1);
 		assert.strictEqual(requests[0].authorization, "Bearer user-token");
+	});
+});
+
+describe("hub bearer-token fetch abort signal", () => {
+	const hubEnv = () =>
+		env({
+			CAMUNDA_AUTH_STRATEGY: "NONE",
+		});
+
+	test("forwards the caller's exact signal, which aborts after dispatch", async () => {
+		const seen: { signal?: AbortSignal | null; auth?: string | null }[] = [];
+		const client = createHubApiClient({
+			env: hubEnv(),
+			tokenProvider: async () => "t",
+			fetch: async (input, init) => {
+				seen.push({
+					signal: init?.signal,
+					auth: new Request(input).headers.get("authorization"),
+				});
+				return new Response("{}");
+			},
+		});
+		const wrapped = hubClientFetchOf(client);
+		assert.ok(wrapped);
+		const controller = new AbortController();
+		await wrapped(`${origin}/x`, { signal: controller.signal });
+		assert.strictEqual(seen.length, 1);
+		assert.strictEqual(seen[0].signal, controller.signal);
+		assert.strictEqual(seen[0].auth, "Bearer t");
+		controller.abort();
+		assert.strictEqual(seen[0].signal?.aborted, true);
+	});
+
+	test("passes no init when the caller gave no signal", async () => {
+		const inits: (RequestInit | undefined)[] = [];
+		const client = createHubApiClient({
+			env: hubEnv(),
+			tokenProvider: async () => "t",
+			fetch: async (_input, init) => {
+				inits.push(init);
+				return new Response("{}");
+			},
+		});
+		const wrapped = hubClientFetchOf(client);
+		assert.ok(wrapped);
+		await wrapped(`${origin}/x`);
+		assert.deepStrictEqual(inits, [undefined]);
 	});
 });
 

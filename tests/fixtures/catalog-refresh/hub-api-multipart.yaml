@@ -1,0 +1,52 @@
+openapi: 3.0.3
+info:
+  title: Camunda Hub Public API
+  version: "0.1"
+paths:
+  /catalog/assets/ingestion:
+    put:
+      operationId: ingestCatalogAssets
+      summary: Ingest catalog assets
+      tags: [Catalog]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                readme:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+                template:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+                source:
+                  type: string
+              required: [readme, template]
+      responses:
+        "204":
+          description: ingested
+  /widgets/{widgetKey}:
+    get:
+      operationId: getWidget
+      summary: Get a widget
+      tags: [Widget]
+      x-added-in-version: "8.10"
+      parameters:
+        - name: widgetKey
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object

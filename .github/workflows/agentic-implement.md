@@ -13,6 +13,7 @@ permissions:
   contents: read
   issues: read
   pull-requests: read
+  copilot-requests: none
 imports:
   - shared/agentic-common.md
   - shared/agentic-report-change.md
@@ -39,6 +40,7 @@ safe-outputs:
   report-missing-data: false
   report-failed-jobs: false
   report-failure-as-issue: false
+  report-issues: false
   report-incomplete:
     create-issue: false
   threat-detection:

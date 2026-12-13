@@ -9,7 +9,9 @@
  *   disposable test cluster the suite may freely mutate;
  * - `CAMUNDA_BASE_URL` — the explicit cluster address. There is no default.
  *
- * Without them it skips with a message and exits 0. Arguments are passed on to
+ * Without `C8CTL_INTEGRATION` it skips with a message and exits 0; with it but a
+ * missing, invalid or non-localhost:8080 `CAMUNDA_BASE_URL` it fails (exit 1).
+ * Arguments are passed on to
  * `node --test` (default: every file in tests/integration/).
  */
 

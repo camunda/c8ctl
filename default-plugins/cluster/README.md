@@ -80,7 +80,8 @@ patch releases.
 
 ### `start` vs `install` update behavior
 
-- **`start`** uses the local version if available. A non-blocking remote check runs in the background — if a newer rolling release exists, a hint is printed (e.g. *"A newer server version is available. Install it with: c8ctl cluster install 8.9"*). If the network is unreachable, the hint is silently skipped. When starting a named alias (`stable`, `alpha`) whose newer target is already installed (e.g. via `c8ctl cluster install 8.10`), the check instead updates the cached alias so the next `start` uses that version, without downloading anything. If `start` fails, c8ctl waits up to one second for these checks before exiting, so the hint is not lost.
+- **Version selection:** `--c8-version <version>` works for every subcommand (`start`, `install`, `secrets`, `physical-tenants`, …). `start`, `install`, `delete` and `purge` also accept the version as a positional argument (`c8ctl cluster start 8.10`), as an alias for the flag.
+- **`start`** uses the local version if available. The *"c8run X is already installed"* notice is only printed with `--verbose`. A non-blocking remote check runs in the background — if a newer rolling release exists, a hint is printed (e.g. *"A newer server version is available. Install it with: c8ctl cluster install 8.9"*). If the network is unreachable, the hint is silently skipped. When starting a named alias (`stable`, `alpha`) whose newer target is already installed (e.g. via `c8ctl cluster install 8.10`), the check instead updates the cached alias so the next `start` uses that version, without downloading anything. If `start` fails, c8ctl waits up to one second for these checks before exiting, so the hint is not lost.
 - **`install`** always checks the remote for a newer rolling release (via ETag comparison) and re-downloads if one is available.
 
 If the download server is unreachable, the aliases fall back to the values
@@ -158,6 +159,10 @@ manually (`kill`, or `taskkill` on Windows).
 | Windows  | `%LOCALAPPDATA%\c8run\cache\` |
 
 Set `C8RUN_CACHE_DIR` environment variable to override.
+
+### Concurrent commands
+
+`cluster start`, `install`, `delete` and `purge` hold a per-version lock file (`c8run-<version>.lock` in the cache directory) while they change or launch an installation. A second command for the same version waits briefly (2 seconds, override with `C8CTL_CLUSTER_LOCK_WAIT_MS`) and then fails with the PID of the process holding the lock, so an install or delete can never remove a version that another `cluster start` is still bringing up. A lock left behind by a process that crashed is detected (its PID is gone or was reused) and taken over automatically.
 
 ### Download interruptions
 

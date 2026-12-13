@@ -62,6 +62,12 @@ c8ctl/
 npm test
 ```
 
+To stress test-process startup and readiness deadlines, run the full unit suite with 64 test files in parallel:
+
+```bash
+npm run test:unit:stress
+```
+
 ### Run integration tests
 
 Integration tests mutate the cluster they run against (deployments, instances, suspensions, batch operations), so they are opt-in and need a **disposable** Camunda 8 cluster at `http://localhost:8080`.
@@ -69,7 +75,7 @@ Integration tests mutate the cluster they run against (deployments, instances, s
 1. Start a throwaway local Camunda 8 instance (for example, using `c8ctl cluster start`)
 2. Run: `C8CTL_INTEGRATION=1 CAMUNDA_BASE_URL=http://localhost:8080/v2 npm run test:integration`
 
-Without both variables the command skips with a message; it never falls back to whatever listens on localhost:8080.
+Without `C8CTL_INTEGRATION` the command skips with a message (exit 0). With `C8CTL_INTEGRATION=1` and a missing, invalid or non-`http://localhost:8080` `CAMUNDA_BASE_URL` it fails with an error (exit 1). It never falls back to whatever listens on localhost:8080.
 
 ## Adding new commands
 

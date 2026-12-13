@@ -57,7 +57,11 @@ function withBearerToken(
 	return async (input, init) => {
 		const request = new Request(input, init);
 		request.headers.set("authorization", `Bearer ${await tokenProvider()}`);
-		return base(request);
+		// Keep the caller's signal in the init: a Request's own signal can
+		// lose its link to the source after GC (undici keeps it through a WeakRef).
+		return init?.signal
+			? base(request, { signal: init.signal })
+			: base(request);
 	};
 }
 

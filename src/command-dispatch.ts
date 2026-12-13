@@ -98,6 +98,8 @@ import {
 	upgradePluginCommand,
 } from "./commands/plugins.ts";
 import {
+	deleteProcessDefinitionCommand,
+	deleteResourceCommand,
 	getProcessDefinitionCommand,
 	listProcessDefinitionsCommand,
 	resumeProcessDefinitionCommand,
@@ -216,6 +218,8 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	["create:cluster-variable", createClusterVariableCommand],
 	["update:cluster-variable", updateClusterVariableCommand],
 	["delete:cluster-variable", deleteClusterVariableCommand],
+	["delete:process-definition", deleteProcessDefinitionCommand],
+	["delete:resource", deleteResourceCommand],
 
 	// ── Messages ───────────────────────────────────────────────────────
 	["publish:message", publishMessageCommand],

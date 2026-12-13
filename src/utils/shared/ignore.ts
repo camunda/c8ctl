@@ -132,7 +132,105 @@ function matchesPatternEntry(
 	path: string,
 	{ entryGlobs }: ParsedPattern,
 ): boolean {
-	return entryGlobs.some((g) => matchesGlob(path, g));
+	return entryGlobs.some((g) => matchesGlobDot(path, g));
+}
+
+/**
+ * Replaces the leading dot of a path segment. `path.matchesGlob` never lets
+ * `*`, `?` or `**` match a dot-prefixed segment, but gitignore does.
+ * Replacing that dot, in the path and in the pattern, with one character that
+ * is not a dot lets the wildcards match it while keeping character counts
+ * (`?` still stands for exactly one character). A dot in the pattern
+ * (`.git/`, `*.log`, `[.]x`) also accepts the marker, so a literal dot still
+ * requires a dot in the path.
+ */
+const DOT_MARK = "\uE000";
+
+function markDotSegments(path: string): string {
+	return path
+		.split("/")
+		.map((s) => (s.startsWith(".") ? `${DOT_MARK}${s.slice(1)}` : s))
+		.join("/");
+}
+
+/**
+ * Lets every dot of a pattern segment match the marker: a literal dot
+ * (`.`, `\\.`) outside a class becomes `[.<marker>]`, and a bracket class that
+ * accepts a dot also accepts the marker. The marker only ever stands at the
+ * start of a path segment, so this matters only where the dot can line up
+ * with it (`.git`, `*.log`, `[.]archive`).
+ */
+function markDotPatternSegment(segment: string): string {
+	let out = "";
+	for (let i = 0; i < segment.length; i++) {
+		const c = segment[i];
+		if (c === "\\" && i + 1 < segment.length) {
+			const next = segment[++i];
+			out += next === "." ? `[.${DOT_MARK}]` : `\\${next}`;
+		} else if (c === ".") {
+			out += `[.${DOT_MARK}]`;
+		} else if (c === "[") {
+			const close = classEnd(segment, i);
+			if (close === -1) {
+				out += c;
+				continue;
+			}
+			const cls = segment.slice(i, close + 1);
+			// Ask the matcher itself whether the class accepts a dot (ranges
+			// such as `[+-0]`, negations, POSIX classes), then let the class
+			// or the marker match, without editing the class.
+			// A negated class that rejects the dot must reject the marker too.
+			if (matchesGlob("x.", `x${cls}`)) {
+				out += `@(${cls}|${DOT_MARK})`;
+			} else if (cls[1] === "!" || cls[1] === "^") {
+				const body = cls.slice(2);
+				const first = body[0] === "]" || body[0] === "-" ? `\\${body}` : body;
+				out += `[${cls[1]}${DOT_MARK}${first}`;
+			} else {
+				out += cls;
+			}
+			i = close;
+		} else {
+			out += c;
+		}
+	}
+	return out;
+}
+
+/**
+ * Index of the `]` closing the bracket expression that opens at `start`, or -1.
+ * A `]` right after `[`, `[!` or `[^` is literal, a backslash escapes the next
+ * character, and `[:name:]` (also `[.x.]`, `[=x=]`) is skipped as a whole.
+ */
+function classEnd(segment: string, start: number): number {
+	let j = start + 1;
+	if (segment[j] === "!" || segment[j] === "^") j++;
+	if (segment[j] === "]") j++;
+	for (; j < segment.length; j++) {
+		const c = segment[j];
+		if (c === "\\") {
+			j++;
+		} else if (c === "[" && /[:.=]/.test(segment[j + 1] ?? "")) {
+			const end = segment.indexOf(`${segment[j + 1]}]`, j + 2);
+			if (end !== -1) j = end + 1;
+		} else if (c === "]") {
+			return j;
+		}
+	}
+	return -1;
+}
+
+function markDotPatternSegments(pattern: string): string {
+	return pattern.split("/").map(markDotPatternSegment).join("/");
+}
+
+/**
+ * `matchesGlob` with gitignore's dot rule: wildcards also match names that
+ * start with a dot. Used for `.c8ignore` only; `deployResources` keeps the
+ * documented rule that wildcards skip dot names.
+ */
+export function matchesGlobDot(path: string, pattern: string): boolean {
+	return matchesGlob(markDotSegments(path), markDotPatternSegments(pattern));
 }
 
 /**
