@@ -11,6 +11,7 @@ import {
 	mkdtempSync,
 	readlinkSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
@@ -185,6 +186,34 @@ describe("Cluster Plugin – linked local builds", () => {
 			/linked to a local prerelease build/,
 		);
 		assert.ok(lstatSync(join(cacheDir, "c8run-8.10.0")).isSymbolicLink());
+	});
+
+	test("ensureC8RunInstalled refuses a root-level linked prerelease named by --as", async () => {
+		const pre = join(root, "c8run-8.10.0-alpha1");
+		mkdirSync(pre);
+		writeFileSync(join(pre, C8RUN_BINARY), "");
+		symlinkSync(pre, join(cacheDir, "c8run-8.10"), linkType);
+		await assert.rejects(
+			plugin.ensureC8RunInstalled({
+				cacheDir,
+				version: "8.10",
+				requireGA: true,
+			}),
+			/linked to a local prerelease build/,
+		);
+		await plugin.ensureC8RunInstalled({ cacheDir, version: "8.10" });
+	});
+
+	test("assertPlanCurrent rejects a link swapped for its target directory", async () => {
+		const link = join(cacheDir, "c8run-8.10.0");
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0");
+		const plan = await plugin.planInstallTarget(cacheDir, "8.10.0", {
+			persist: false,
+		});
+		rmSync(link);
+		renameSync(buildDir, link);
+		assert.throws(() => plugin.assertPlanCurrent(plan), /changed on disk/);
+		assert.ok(existsSync(join(link, C8RUN_BINARY)));
 	});
 
 	test("ensureC8RunInstalled refuses a linked build without a launcher", async () => {

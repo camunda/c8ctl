@@ -388,7 +388,24 @@ function installedBuildName(cacheDir, version, { includeRecoverable = false } = 
 /** The prerelease build installed for `version`, or null when none is installed or it is GA. */
 function installedPrereleaseBuild(cacheDir, version) {
   const build = installedBuildName(cacheDir, version);
-  return build && isPrereleaseBuild(build) ? build : null;
+  if (!build) return null;
+  if (isPrereleaseBuild(build)) return build;
+  // A linked local build (#623) is named by its target, not by the cache entry:
+  // `--as 8.10` over `c8run-8.10.0-alpha1` must still count as a prerelease.
+  if (isLinkedInstall(cacheDir, version)) {
+    const binaryPath = findC8RunBinaryPath({ cacheDir, version });
+    for (const dir of [binaryPath && dirname(binaryPath), join(cacheDir, `c8run-${version}`)]) {
+      if (!dir) continue;
+      let real;
+      try {
+        real = basename(realpathSync(dir));
+      } catch {
+        continue;
+      }
+      if (real.startsWith('c8run-') && isPrereleaseBuild(real)) return real;
+    }
+  }
+  return null;
 }
 
 /**
@@ -4718,6 +4735,14 @@ export async function planInstallTarget(cacheDir, versionSpec, { persist = true 
 
 function dirIdentity(dir) {
   if (!dir) return null;
+  // A link (#623), healthy or dangling, is pinned by its own identity: swapping
+  // it for its target directory must fail the plan, not delete the build.
+  try {
+    const lst = lstatSync(dir);
+    if (lst.isSymbolicLink()) return `link:${lst.dev}:${lst.ino}`;
+  } catch {
+    return null;
+  }
   try {
     const st = statSync(dir);
     return `${st.dev}:${st.ino}`;
