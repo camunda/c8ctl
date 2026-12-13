@@ -35,7 +35,7 @@ import {
 	describe,
 	test,
 } from "node:test";
-import { c8SignalledWhen, c8WithEnv } from "../utils/cli.ts";
+import { c8SignalledWhen, c8WithEnv, c8WithOptions } from "../utils/cli.ts";
 import { listenOnLoopback, sendHalfThenDrop } from "../utils/http-server.ts";
 
 describe("CLI behavioural: cluster start failure", () => {
@@ -127,6 +127,27 @@ describe("CLI behavioural: cluster start failure", () => {
 		);
 		assert.doesNotMatch(combined, /TypeError/);
 	});
+
+	for (const password of ["sec-canary-x", "sec@canary-x", "sec canary-x"]) {
+		test(`list-remote with credentials in C8CTL_C8RUN_DOWNLOAD_URL redacts them in the error (password ${JSON.stringify(password)})`, async () => {
+			const result = await c8WithEnv(
+				{
+					C8CTL_C8RUN_DOWNLOAD_URL: baseUrl.replace(
+						"http://",
+						`http://qauser:${password}@`,
+					),
+				},
+				"cluster",
+				"list-remote",
+			);
+
+			const combined = result.stdout + result.stderr;
+			assert.strictEqual(result.status, 1, combined);
+			assert.match(combined, /Failed to query the Camunda Download Center/);
+			assert.doesNotMatch(combined, /canary-x/);
+			assert.doesNotMatch(combined, /qauser/);
+		});
+	}
 });
 
 describe("CLI behavioural: cluster start with a dropping download", () => {
@@ -576,6 +597,62 @@ describe("CLI behavioural: stable never launches a prerelease build", {
 				"an interrupted install must not leave staging dirs behind",
 			);
 		});
+	}
+
+	for (const [signal, exitStatus] of [
+		["SIGINT", 130],
+		["SIGTERM", 143],
+	] as const) {
+		for (const command of ["start", "install"] as const) {
+			test(`${signal} during the swap of cluster ${command} completes the swap and exits ${exitStatus}`, async () => {
+				// Sends the signal from inside the synchronous swap, right after the
+				// staged build is renamed into place, so it is pending until the swap returns.
+				const preload = join(cacheDir, "signal-during-swap.mjs");
+				writeFileSync(
+					preload,
+					[
+						'import fs from "node:fs";',
+						'import { syncBuiltinESMExports } from "node:module";',
+						"const renameSync = fs.renameSync;",
+						"fs.renameSync = (from, to) => {",
+						"\trenameSync(from, to);",
+						`\tif (String(from).includes(".staging-")) process.kill(process.pid, ${JSON.stringify(signal)});`,
+						"};",
+						"syncBuiltinESMExports();",
+					].join("\n"),
+				);
+
+				const result = await c8WithOptions(
+					{
+						nodeArgs: ["--import", preload],
+						env: {
+							C8RUN_CACHE_DIR: cacheDir,
+							C8CTL_OUTPUT_MODE: "text",
+							C8CTL_C8RUN_DOWNLOAD_URL: baseUrl,
+							C8CTL_C8RUN_DOWNLOAD_RETRY_DELAY_MS: "1",
+						},
+					},
+					"cluster",
+					command,
+					...(command === "install" ? ["stable"] : []),
+				);
+				const combined = result.stdout + result.stderr;
+
+				assert.strictEqual(result.status, exitStatus, combined);
+				assert.match(combined, /Replacing the existing c8run 8\.11 build/);
+				assert.doesNotMatch(combined, /installed successfully/);
+				assert.strictEqual(launched(), "", "the cluster must not start");
+				assert.ok(
+					existsSync(join(cacheDir, "c8run-8.11", "c8run-8.11.0", "c8run")),
+					"the swap completes: the GA build is installed",
+				);
+				assert.deepStrictEqual(
+					readdirSync(cacheDir).filter((name) => name.startsWith(".")),
+					[],
+					"no staging or backup dir is left behind",
+				);
+			});
+		}
 	}
 
 	test("delete and purge remove staging and backup dirs of dead processes only", async () => {

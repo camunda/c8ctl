@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import {
 	C8RUN_BINARY,
 	installNetworkGuard,
@@ -355,6 +355,119 @@ describe("Cluster Plugin – runClusterSecrets", () => {
 		}
 
 		assert.strictEqual(exitCode, 3);
+	});
+
+	test("reformats c8run log records split across stderr chunks", async () => {
+		installFakeBinary("8.9");
+		const { spawnFn } = makeFakeSpawn({
+			stderrChunks: ["6:11AM ER", "R tenant missing\n9:57AM WRN sl", "ow"],
+		});
+		const written: string[] = [];
+		const writeMock = mock.method(
+			process.stderr,
+			"write",
+			(chunk: string | Uint8Array) => {
+				written.push(String(chunk));
+				return true;
+			},
+		);
+		try {
+			await plugin.runClusterSecrets(tempDir, ["list"], {
+				explicitVersion: "8.9",
+				spawnFn,
+				cwd: tempDir,
+				env: {},
+			});
+		} finally {
+			writeMock.mock.restore();
+		}
+		assert.strictEqual(
+			written.join(""),
+			"Error: tenant missing\nWarning: slow",
+		);
+	});
+
+	test("shows a newline-free c8run prompt before the child exits", () => {
+		const written: string[] = [];
+		const writer = plugin.createC8RunStderrWriter((s: string) =>
+			written.push(s),
+		);
+		writer.write("Enter value for API_KEY: ");
+		assert.strictEqual(written.join(""), "Enter value for API_KEY: ");
+		writer.write("x\n6:11AM ERR boom\n");
+		assert.strictEqual(
+			written.join(""),
+			"Enter value for API_KEY: x\nError: boom\n",
+		);
+	});
+
+	test("reformats a coloured record split at every chunk boundary", () => {
+		const record = "\u001b[90m6:11AM\u001b[0m \u001b[31mERR\u001b[0m boom\n";
+		for (let i = 1; i < record.length; i++) {
+			const written: string[] = [];
+			const writer = plugin.createC8RunStderrWriter((s: string) =>
+				written.push(s),
+			);
+			writer.write(record.slice(0, i));
+			writer.write(record.slice(i));
+			writer.flush();
+			assert.strictEqual(written.join(""), "Error: boom\n", `split at ${i}`);
+		}
+	});
+
+	test("formats coloured multi-line output the same however it is chunked", () => {
+		const output =
+			"\u001b[90m6:11AM\u001b[0m \u001b[31mERR\u001b[0m boom\n" +
+			"\u001b[1mplain\u001b[0m line\n" +
+			"  \u001b[90m9:57 AM\u001b[0m \u001b[33mWRN\u001b[0m slow\n" +
+			"\u001b[38;5;2m10:00PM INF\u001b[0m ready\n" +
+			"Enter value: ";
+		const expected = plugin.formatC8RunOutput(output);
+		for (let i = 0; i <= output.length; i++) {
+			for (let j = i; j <= output.length; j++) {
+				const written: string[] = [];
+				const writer = plugin.createC8RunStderrWriter((s: string) =>
+					written.push(s),
+				);
+				for (const chunk of [
+					output.slice(0, i),
+					output.slice(i, j),
+					output.slice(j),
+				]) {
+					if (chunk) writer.write(chunk);
+				}
+				writer.flush();
+				assert.strictEqual(written.join(""), expected, `split at ${i}/${j}`);
+			}
+		}
+	});
+
+	test("formats a record whose coloured message arrives after its header", () => {
+		const written: string[] = [];
+		const writer = plugin.createC8RunStderrWriter((s: string) =>
+			written.push(s),
+		);
+		writer.write("6:11AM ERR ");
+		writer.write("\u001b[1mboom\u001b[0m\n");
+		writer.write("6:12AM WRN ");
+		writer.write("\u001b[1mslow\u001b[0m");
+		writer.flush();
+		assert.strictEqual(written.join(""), "Error: boom\nWarning: slow");
+	});
+
+	test("passes text after an emitted fragment through as the same line", () => {
+		const written: string[] = [];
+		const writer = plugin.createC8RunStderrWriter((s: string) =>
+			written.push(s),
+		);
+		writer.write("note: ");
+		writer.write("6:11AM ERR not a header\n9:57AM WRN ");
+		writer.write("slow");
+		writer.flush();
+		assert.strictEqual(
+			written.join(""),
+			"note: 6:11AM ERR not a header\nWarning: slow",
+		);
 	});
 
 	test("maps c8run's unsupported-operation stderr to an upgrade hint", async () => {

@@ -15,6 +15,8 @@ export const hubApiCatalog = createRefreshableApiCatalog({
 	namespace: "hub",
 	operations: specMetadata.operations,
 	specHash: specMetadata.specHash,
+	// `x-added-in-version` is a Camunda version (e.g. 8.10).
+	versionProduct: "Camunda",
 	// The coverage test fails when the SDK adds a multipart operation that is
 	// missing here. Each file is one part named `readme` or `template`.
 	multipartFileFields: {

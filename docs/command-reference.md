@@ -569,6 +569,7 @@ Create a resource (process instance, identity)
 | `--bpmnProcessId` | string |  | BPMN process ID (alias for --processDefinitionId) |
 | `--businessId` | string |  | Business ID for the process instance (Camunda 8.9+) |
 | `--variables` | string |  | JSON variables (or @file.json / @- to read from file/stdin) |
+| `--startElementId` | string |  | Start the instance at this element instead of the start event (repeatable) |
 | `--awaitCompletion` | boolean |  | Wait for process to complete |
 | `--fetchVariables` | boolean |  | Fetch result variables on completion |
 | `--requestTimeout` | string |  | Await timeout in milliseconds |
@@ -659,6 +660,7 @@ Create a resource (process instance, identity)
 ```bash
 c8ctl create pi --id=myProcess --businessId=order-123       # Create a process instance with a Business ID
 c8ctl create pi --id=myProcess --awaitCompletion            # Create and await completion
+c8ctl create pi --id=myProcess --startElementId=Activity_1 --startElementId=Activity_2  # Create a process instance starting at specific elements
 c8ctl create user --username=john --name='John Doe' --email=john@example.com --password=secret  # Create a user
 c8ctl create cluster-variable MY_VAR --value='{"url":"https://example.org"}'  # Create a global cluster variable
 ```
@@ -667,14 +669,16 @@ c8ctl create cluster-variable MY_VAR --value='{"url":"https://example.org"}'  # 
 
 ### `delete`
 
-Delete a resource by key
+Delete a resource by key. Deleting a process definition also deletes its process instances (running ones are cancelled). Their history is kept unless you pass --deleteHistory.
 
 **Usage:** `c8ctl delete <resource> <key>`
 
-**Resources:** user, role, group, tenant, auth (authorization), mapping-rule, cluster-variable
+**Resources:** pd (process-definition), resource, user, role, group, tenant, auth (authorization), mapping-rule, cluster-variable
 
 **Positional arguments:**
 
+- **process-definition:** `<key>` (optional)
+- **resource:** `<key>` (required)
 - **user:** `<username>` (required)
 - **role:** `<roleId>` (required)
 - **group:** `<groupId>` (required)
@@ -694,10 +698,33 @@ Delete a resource by key
 
 </details>
 
+<details>
+<summary><code>process-definition</code> (<code>pd</code>)</summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--processDefinitionId` | string |  | Delete every version of this BPMN process ID (or one with --version) |
+| `--tenantId` | string |  | Tenant ID (only with --processDefinitionId) |
+| `--deleteHistory` | boolean |  | Also delete the historic data of the definition |
+
+</details>
+
+<details>
+<summary><code>resource</code></summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--deleteHistory` | boolean |  | Also delete the historic data (process and decision requirements definitions) |
+
+</details>
+
 **Examples:**
 
 ```bash
 c8ctl delete user john                                      # Delete user
+c8ctl delete pd 2251799813685249                            # Delete one process definition version (and its instances)
+c8ctl delete pd --processDefinitionId order-process --yes   # Delete every version of a process ID
+c8ctl delete resource 2251799813686001                      # Delete a deployed resource (decision requirements, form, ...) by key
 ```
 
 ---
@@ -862,6 +889,7 @@ Create and await process instance completion (server-side waiting)
 | `--bpmnProcessId` | string |  | BPMN process ID (alias for --processDefinitionId) |
 | `--businessId` | string |  | Business ID for the process instance (Camunda 8.9+) |
 | `--variables` | string |  | JSON variables (or @file.json / @- to read from file/stdin) |
+| `--startElementId` | string |  | Start the instance at this element instead of the start event (repeatable) |
 | `--fetchVariables` | boolean |  | Fetch result variables on completion |
 | `--requestTimeout` | string |  | Await timeout in milliseconds |
 
@@ -1557,7 +1585,7 @@ Call any Orchestration Cluster API operation; run 'c8ctl cluster-api --help' for
 | `--reset` | boolean |  | refresh: drop the refreshed catalog and use the SDK's again |
 | `--ref` | string |  | refresh: git ref of the spec repository (branch, tag or SHA; default main) |
 | `--repo` | string |  | refresh: spec repository (default https://github.com/camunda/camunda.git) |
-| `--from-cluster` | boolean |  | refresh: use the spec the connected cluster serves (/v3/api-docs) |
+| `--from-cluster` | boolean |  | refresh: use the Orchestration Cluster API spec the connected cluster serves (/v3/api-docs/Orchestration Cluster API) |
 
 **Examples:**
 
@@ -1942,6 +1970,12 @@ Start a STDIO MCP proxy (bridges local MCP clients to remote Camunda 8)
 
 **Usage:** `c8ctl mcp-proxy [mcp-path]`
 
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--poll-interval` | string |  | Seconds between polls of the remote tool list; on change, MCP clients are notified (default: 15, 0 disables) |
+
 ---
 
 ### `feedback`
@@ -1957,6 +1991,12 @@ Show help (run 'c8ctl help \<command>' for details)
 **Usage:** `c8ctl help [command]`
 
 **Aliases:** `menu`
+
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--output` | string |  | Output format for this help invocation: "json" or "text" (does not persist; --json takes precedence) |
 
 ---
 

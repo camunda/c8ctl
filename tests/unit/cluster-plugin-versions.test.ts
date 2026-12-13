@@ -1212,6 +1212,81 @@ describe("Cluster Plugin – isRollingVersion", () => {
 	});
 });
 
+describe("Cluster Plugin – formatC8RunOutput", () => {
+	test("reformats c8run log records into plain messages", () => {
+		assert.strictEqual(
+			plugin.formatC8RunOutput(
+				"6:11AM ERR tenant not found\n9:57AM WRN slow\n9:57AM INF hello",
+			),
+			"Error: tenant not found\nWarning: slow\nhello",
+		);
+	});
+
+	test("strips ANSI colours and keeps other lines unchanged", () => {
+		assert.strictEqual(
+			plugin.formatC8RunOutput(
+				"\u001b[90m6:11AM\u001b[0m \u001b[31mERR\u001b[0m boom\nplain line",
+			),
+			"Error: boom\nplain line",
+		);
+	});
+});
+
+describe("Cluster Plugin – physicalTenantsUnsupportedHint", () => {
+	test("explains the required build and how to refresh the cached rolling version", () => {
+		const hint = plugin.physicalTenantsUnsupportedHint(
+			"8.10",
+			"--physical-tenants",
+		);
+		assert.match(hint, /does not support --physical-tenants/);
+		assert.match(hint, /Camunda 8\.10 or later/);
+		assert.match(hint, /c8ctl cluster install 8\.10/);
+		assert.match(hint, /not been released yet/);
+	});
+});
+
+describe("Cluster Plugin – quiet 'already installed' on start", () => {
+	const run = async (extra: Record<string, unknown>) => {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-624-"));
+		const binaryDir = join(dir, "c8run-8.8.1", "c8run-8.8.1");
+		mkdirSync(binaryDir, { recursive: true });
+		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
+		const lines: string[] = [];
+		const g: Record<string, unknown> = globalThis;
+		const previous = g.c8ctl;
+		const log = (m: unknown) => lines.push(String(m));
+		g.c8ctl = {
+			getLogger: () => ({ info: log, warn: log, error: log, debug: log }),
+		};
+		try {
+			await plugin.ensureC8RunInstalled({
+				cacheDir: dir,
+				version: "8.8.1",
+				checkForUpdates: false,
+				...extra,
+			});
+		} finally {
+			g.c8ctl = previous;
+			rmSync(dir, { recursive: true, force: true });
+		}
+		return lines.join("\n");
+	};
+
+	test("start hides the notice without --verbose", async () => {
+		assert.doesNotMatch(
+			await run({ quietIfInstalled: true }),
+			/already installed/,
+		);
+	});
+
+	test("start shows the notice with --verbose", async () => {
+		assert.match(
+			await run({ quietIfInstalled: true, verbose: true }),
+			/already installed/,
+		);
+	});
+});
+
 describe("Cluster Plugin – isRemoteMinorNewer", () => {
 	test("true when remote minor is strictly newer", () => {
 		assert.strictEqual(plugin.isRemoteMinorNewer("8.9", "8.8"), true);

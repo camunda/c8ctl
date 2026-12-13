@@ -5,7 +5,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmdirSync, statSync } from "node:fs";
+import { lstatSync, mkdtempSync, rmdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import semver from "semver";
 
@@ -44,6 +44,18 @@ export function networkFix(env: Env, code?: string): string {
 	return `Check your network connection. ${proxy} ${tls}`;
 }
 
+/** Whether a path names any entry, a dangling symlink included. */
+function entryExists(path: string): boolean {
+	try {
+		lstatSync(path);
+		return true;
+	} catch (error) {
+		const code = errorCode(error);
+		if (code === "ENOENT" || code === "ENOTDIR") return false;
+		throw error;
+	}
+}
+
 /**
  * Check that `path` is a writable directory, or can be created under its
  * nearest existing ancestor. A real probe directory is created and removed,
@@ -63,10 +75,7 @@ export function checkWritableDirectory({
 	const target = resolve(path);
 	let directory = target;
 	try {
-		while (
-			!statSync(directory, { throwIfNoEntry: false }) &&
-			dirname(directory) !== directory
-		) {
+		while (!entryExists(directory) && dirname(directory) !== directory) {
 			directory = dirname(directory);
 		}
 		if (!statSync(directory).isDirectory()) {

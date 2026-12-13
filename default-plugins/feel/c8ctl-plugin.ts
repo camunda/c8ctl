@@ -9,7 +9,6 @@
  */
 
 import { styleText } from "node:util";
-import { operations } from "@camunda8/orchestration-cluster-api/operations";
 import {
 	type EvalContext,
 	type EvaluationResult,
@@ -18,6 +17,7 @@ import {
 import { isC8ctlError } from "../../src/core/c8ctl-error.ts";
 import type { Logger } from "../../src/core/logger.ts";
 import type {} from "../../src/core/runtime.ts";
+import { previewRequest } from "../../src/framework/command-framework.ts";
 import type {
 	PluginCommands,
 	PluginCtx,
@@ -605,13 +605,16 @@ async function evaluateSubcommand(
 	if (c8ctl.dryRun) {
 		const normalizedExpression = normalizeExpression(expression);
 		if (parsed.engine === "cluster") {
-			const payload = evaluateExpressionRequest(
+			const request = evaluateExpressionRequest(
 				{ expression, variables },
 				effectiveTenantId,
-			).input;
-			// Method and path come from the SDK operation the evaluation calls.
-			const { method, path } = operations.evaluateExpression;
-			const endpoint = `${method} /v2${path}`;
+			);
+			const payload = request.input;
+			// Method and URL come from the SDK operation the evaluation calls,
+			// resolved with the profile's base URL rules (the `/v2` suffix and
+			// `exactBaseUrl`), like every core command's preview.
+			const { method, url } = previewRequest(request, profile);
+			const endpoint = `${method} ${url}`;
 			if (c8ctl.outputMode === "json") {
 				logger.json({
 					dryRun: true,

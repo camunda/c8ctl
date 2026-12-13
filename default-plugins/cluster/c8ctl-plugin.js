@@ -13,17 +13,22 @@ import {
   closeSync,
   existsSync,
   fstatSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
   writeFileSync,
   renameSync,
   rmSync,
   readdirSync,
+  unlinkSync,
   readFileSync,
   readSync,
   realpathSync,
   statSync,
+  symlinkSync,
 } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { chmod } from 'node:fs/promises';
 import { homedir, platform as osPlatform, arch as osArch, constants as osConstants } from 'node:os';
 import { join, dirname, basename, isAbsolute, relative, resolve } from 'node:path';
@@ -39,6 +44,7 @@ import {
   isRetryableDownloadError,
   quoteForHint,
   redactUrl,
+  redactUrlsInText,
 } from '../shared/download.ts';
 import { formatBytes } from '../shared/format.ts';
 import { startActivity } from '../shared/setup-progress.ts';
@@ -205,7 +211,7 @@ async function getDynamicAliases() {
 
 export async function resolveVersion(
   versionSpec,
-  { preferLocal = false, offline = false, cacheDir } = {},
+  { preferLocal = false, offline = false, cacheDir, persist = true, includeRecoverable = false } = {},
 ) {
   if (!isVersionAlias(versionSpec)) return versionSpec;
 
@@ -219,7 +225,7 @@ export async function resolveVersion(
 
   // start: use cached alias if the version is installed (deterministic)
   if (preferLocal && cacheDir) {
-    const local = readLocalAliasMapping(cacheDir, versionSpec);
+    const local = readLocalAliasMapping(cacheDir, versionSpec, { includeRecoverable });
     if (local) return local;
   }
 
@@ -228,7 +234,8 @@ export async function resolveVersion(
 
   if (dynamic?.[versionSpec]) {
     // Persist for offline use and future preferLocal lookups
-    if (cacheDir) {
+    // persist: false (dry-run) must not write the alias cache (#927).
+    if (cacheDir && persist) {
       storeLocalAliasMapping(cacheDir, versionSpec, dynamic[versionSpec]);
     }
     return dynamic[versionSpec];
@@ -236,7 +243,7 @@ export async function resolveVersion(
 
   // Remote unavailable — fall back to persisted alias if the version is installed
   if (!preferLocal && cacheDir) {
-    const local = readLocalAliasMapping(cacheDir, versionSpec);
+    const local = readLocalAliasMapping(cacheDir, versionSpec, { includeRecoverable });
     if (local) return local;
   }
 
@@ -248,12 +255,12 @@ function getAliasMappingPath(cacheDir, alias) {
   return join(cacheDir, `alias-${alias}.resolved`);
 }
 
-function readLocalAliasMapping(cacheDir, alias) {
+function readLocalAliasMapping(cacheDir, alias, { includeRecoverable = false } = {}) {
   const filePath = getAliasMappingPath(cacheDir, alias);
   if (!existsSync(filePath)) return null;
   try {
     // Only use the cached mapping if the version is actually installed
-    return findInstalledAliasTarget(cacheDir, readFileSync(filePath, 'utf-8').trim(), alias);
+    return findInstalledAliasTarget(cacheDir, readFileSync(filePath, 'utf-8').trim(), alias, { includeRecoverable });
   } catch {
     return null;
   }
@@ -267,17 +274,26 @@ function readLocalAliasMapping(cacheDir, alias) {
  * build is a prerelease never counts — whether pinned ("c8run-8.10.0-alpha1")
  * or a rolling dir that still holds an alpha build ("c8run-8.10/c8run-8.10.0-alpha1").
  */
-function findInstalledAliasTarget(cacheDir, value, alias) {
+function findInstalledAliasTarget(cacheDir, value, alias, { includeRecoverable = false } = {}) {
+  // includeRecoverable: also count an install that exists only as a recoverable
+  // `.replaced-` backup, which the next sweep restores (#927). delete/purge
+  // resolve with it so the alias names what they will act on after the sweep.
   const accepts = (version) => {
-    const build = installedBuildName(cacheDir, version);
+    const build = installedBuildName(cacheDir, version, { includeRecoverable });
     if (!build) return false;
-    return alias !== 'stable' || !isPrereleaseBuild(build);
+    if (alias !== 'stable') return true;
+    if (isPrereleaseBuild(build)) return false;
+    // A linked local build (#623) is named by its target, not its cache entry.
+    return !(isLinkedInstall(cacheDir, version) && installedPrereleaseBuild(cacheDir, version));
   };
 
   if (accepts(value)) return value;
 
   if (isMinorVersionPattern(value)) {
-    const installedVersions = getInstalledVersionsList(cacheDir)
+    const installedVersions = [...new Set([
+      ...getInstalledVersionsList(cacheDir),
+      ...(includeRecoverable ? getRecoverableVersionsList(cacheDir) : []),
+    ])]
       .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
     const match = installedVersions
       .filter((v) => v.startsWith(value + '.'))
@@ -287,6 +303,11 @@ function findInstalledAliasTarget(cacheDir, value, alias) {
   }
 
   return null;
+}
+
+/** Test-only export of findInstalledAliasTarget. */
+export function _findInstalledAliasTarget(cacheDir, value, alias, opts) {
+  return findInstalledAliasTarget(cacheDir, value, alias, opts);
 }
 
 /** True for a build dir like "c8run-8.10.0-alpha1" (anything with a semver prerelease suffix). */
@@ -350,15 +371,45 @@ function refuseIfClusterDataAtRisk(config) {
 }
 
 /** Name of the build dir whose c8run would launch for `version` (e.g. "c8run-8.10.0-alpha1"), or null. */
-function installedBuildName(cacheDir, version) {
-  const binaryPath = findC8RunBinaryPath({ cacheDir, version });
-  return binaryPath ? basename(dirname(binaryPath)) : null;
+function installedBuildName(cacheDir, version, { includeRecoverable = false } = {}) {
+  let installDir;
+  if (includeRecoverable && !existsSync(join(cacheDir, `c8run-${version}`))) {
+    installDir = findRecoverableBackup(cacheDir, version) ?? undefined;
+  }
+  const binaryPath = findC8RunBinaryPath({ cacheDir, version, installDir });
+  if (!binaryPath) return null;
+  // Only a versioned build dir names a build. A launcher at the install root
+  // (a recoverable backup's dir is not a build name) or in the generic `c8run/`
+  // subdir runs the install's own version: report the canonical name.
+  const buildDir = basename(dirname(binaryPath));
+  return buildDir.startsWith(`c8run-${version}`) && !(installDir && dirname(binaryPath) === installDir)
+    ? buildDir
+    : `c8run-${version}`;
 }
 
 /** The prerelease build installed for `version`, or null when none is installed or it is GA. */
 function installedPrereleaseBuild(cacheDir, version) {
   const build = installedBuildName(cacheDir, version);
-  return build && isPrereleaseBuild(build) ? build : null;
+  if (!build) return null;
+  if (isPrereleaseBuild(build)) return build;
+  // A linked local build (#623) is named by its target, not by the cache entry:
+  // `--as 8.10` over `c8run-8.10.0-alpha1` must still count as a prerelease.
+  if (isLinkedInstall(cacheDir, version)) {
+    const binaryPath = findC8RunBinaryPath({ cacheDir, version });
+    for (const dir of [binaryPath && dirname(binaryPath), join(cacheDir, `c8run-${version}`)]) {
+      if (!dir) continue;
+      let real;
+      try {
+        real = basename(realpathSync(dir));
+      } catch {
+        continue;
+      }
+      // Targets may be named with or without the `c8run-` prefix.
+      const name = real.startsWith('c8run-') ? real : `c8run-${real}`;
+      if (isPrereleaseBuild(name)) return name;
+    }
+  }
+  return null;
 }
 
 /**
@@ -380,6 +431,64 @@ function describePrereleaseOnlyStable(cacheDir, version) {
     }
   }
   return null;
+}
+
+/**
+ * The exact cached build a `start` of `version` would launch, without network
+ * access or installing anything. A rolling minor ("8.10") resolves to
+ * the patch build in its install dir ("8.10.3"). Returns
+ * `{ cachedVersion, note }`: `cachedVersion` is null when nothing usable is
+ * cached (a real start would download c8run first), and `note` says why.
+ * `requireGA` mirrors `stable`, which replaces a cached prerelease build and
+ * refuses (before any download) when that would delete cluster data.
+ */
+export function resolveCachedStartVersion(cacheDir, version, { requireGA = false } = {}) {
+  if (requireGA) {
+    // Same read-only safeguard a real `stable` start runs before downloading.
+    try {
+      refuseIfClusterDataAtRisk({ cacheDir, version });
+    } catch (error) {
+      return { cachedVersion: null, note: `A real start would refuse: ${error.message}` };
+    }
+  }
+  // A linked local build (#623) is never downloaded: mirror the checks a real
+  // start runs on it (ensureC8RunInstalled).
+  if (isLinkedInstall(cacheDir, version)) {
+    if (!isC8RunInstalled({ cacheDir, version })) {
+      return {
+        cachedVersion: null,
+        note: `A real start would refuse: c8run ${version} is linked to a local build, but no c8run launcher was found there.`,
+      };
+    }
+    if (requireGA && installedPrereleaseBuild(cacheDir, version)) {
+      return {
+        cachedVersion: null,
+        note: `A real start would refuse: c8run ${version} is linked to a local prerelease build; "stable" needs a GA build.`,
+      };
+    }
+  }
+  const build = installedBuildName(cacheDir, version);
+  if (!build) {
+    return {
+      cachedVersion: null,
+      note: `c8run ${version} is not cached; a real start would download it first.`,
+    };
+  }
+  if (requireGA && isPrereleaseBuild(build)) {
+    return {
+      cachedVersion: null,
+      note: `Only a prerelease build of ${version} is cached (${build.slice('c8run-'.length)}); "stable" would download a GA build.`,
+    };
+  }
+  if (build === `c8run-${version}` && /^\d+\.\d+$/.test(version)) {
+    // Launcher at the install root or in an unversioned `c8run/` dir: the
+    // install runs some ${version} patch build, but its exact patch is unknown.
+    return {
+      cachedVersion: null,
+      note: `c8run ${version} is cached, but its exact patch build is unknown; a real start would launch it.`,
+    };
+  }
+  return { cachedVersion: build.slice('c8run-'.length), note: null };
 }
 
 /** Persist an alias mapping. Returns false if it could not be written. */
@@ -523,11 +632,13 @@ export const metadata = {
       // so the subcommand flags are documented via `flagsHint` instead.
       passthrough: true,
       passthroughHint:
-        '--purge, --debug, --port, --physical-tenants and --c8-version are read by the plugin. For local management, physical-tenants and --physical-tenant are forwarded unchanged to a compatible c8run release.',
+        '--purge, --debug, --port, --physical-tenants, --from, --as and --c8-version are read by the plugin. For local management, physical-tenants and --physical-tenant are forwarded unchanged to a compatible c8run release.',
       flagsHint: [
-        '--c8-version <version>  Camunda version, alias or major.minor (alternative to the positional <version>)',
+        '--c8-version <version>  Camunda version, alias or major.minor (all subcommands; start/install/delete/purge also accept it as a positional <version>)',
         '--debug                 (start, stop) Stream raw c8run output',
         '--purge                 (stop only) Also delete runtime data after stopping',
+        '--from <dir>            (install only) Link a locally built c8run instead of downloading it',
+        '--as <version>          (install --from only) Version name for the linked build (default: the dir name)',
         '--physical-tenants <ids> (start only) Comma-separated physical tenants for this run (repeatable; Camunda 8.10+)',
         '--port <number>          (start only) Main Camunda HTTP port (default 8080; gRPC 26500 and health 9600 stay fixed)',
         '--physical-tenant <id>   (secrets only) Scope secrets to one physical tenant (also --physical-tenant=<id>)',
@@ -557,6 +668,7 @@ export const metadata = {
         { command: 'c8ctl cluster list', description: 'List locally cached versions and available aliases' },
         { command: 'c8ctl cluster list-remote', description: 'List all versions available on the remote download server' },
         { command: 'c8ctl cluster install 8.8', description: 'Download a version without starting it' },
+        { command: 'c8ctl cluster install --from ~/src/camunda/c8run --as 8.10.0', description: 'Use a locally built c8run (linked, never deleted)' },
         { command: 'c8ctl cluster delete 8.8', description: 'Remove a locally cached version' },
         { command: 'c8ctl cluster purge 8.8', description: 'Delete runtime data for a version (binary stays intact)' },
         { command: 'c8ctl cluster stop --purge', description: 'Stop the running cluster and delete its runtime data' },
@@ -575,6 +687,103 @@ export const metadata = {
 // ---------------------------------------------------------------------------
 // Helpers – logger wrapper
 // ---------------------------------------------------------------------------
+
+/**
+ * c8run logs with zerolog's console format (`6:11AM ERR message key=value`).
+ * Until c8run honours C8RUN_CLI_NAME for its own output, reformat those lines
+ * so the user sees `Error: message` instead of raw log records. Lines that do
+ * not look like log records pass through unchanged.
+ */
+const C8RUN_LOG_LEVELS = { TRC: 'Trace', DBG: 'Debug', INF: '', WRN: 'Warning', ERR: 'Error', FTL: 'Error', PNC: 'Error' };
+const C8RUN_LOG_RECORD = /^(\s*)\d{1,2}:\d{2}(?::\d{2})?\s?(?:AM|PM)?\s+(TRC|DBG|INF|WRN|ERR|FTL|PNC)\s+/;
+
+export function formatC8RunOutput(text) {
+  return text
+    .split('\n')
+    .map((line) => {
+      const plain = line.replace(/\u001b\[[0-9;]*m/g, '');
+      const match = C8RUN_LOG_RECORD.exec(plain);
+      if (!match) return line;
+      const label = C8RUN_LOG_LEVELS[match[2]];
+      const rest = plain.slice(match[0].length);
+      return label ? `${match[1]}${label}: ${rest}` : `${match[1]}${rest}`;
+    })
+    .join('\n');
+}
+
+// A fragment that may still grow into a c8run log-record header.
+const C8RUN_LOG_HEADER_PREFIX = /^\s*(?:\d{1,2}(?::(?:\d{1,2}(?::\d{0,2})?)?)?\s?(?:[AP]M?)?\s*[A-Z]{0,3})?$/;
+
+/**
+ * Line-aware stderr writer for c8run: complete lines are reformatted; a
+ * trailing fragment is written immediately unless it is, or could still
+ * become, a log record (those wait for their newline or flush()). Text after a written fragment continues
+ * that line and is passed through unformatted.
+ */
+export function createC8RunStderrWriter(out) {
+  let pending = '';
+  let atLineStart = true;
+  const emitFragment = (fragment) => {
+    if (!fragment) return;
+    if (!atLineStart) {
+      out(fragment);
+      return;
+    }
+    // A chunk may end inside an ANSI colour escape; hold such a tail back so
+    // the header can still be classified once the escape is complete.
+    const plain = fragment.replace(/\u001b\[[0-9;]*m/g, '').replace(/\u001b(?:\[[0-9;]*)?$/, '');
+    // A recognised log record (or what may still become one) is held until
+    // its newline or flush(), so it is formatted the same however it is split.
+    if (C8RUN_LOG_RECORD.test(plain) || C8RUN_LOG_HEADER_PREFIX.test(plain)) {
+      pending = fragment;
+    } else {
+      out(fragment);
+      atLineStart = false;
+    }
+  };
+  return {
+    write(text) {
+      const buffered = pending + text;
+      pending = '';
+      const lastNewline = buffered.lastIndexOf('\n');
+      if (lastNewline === -1) {
+        emitFragment(buffered);
+        return;
+      }
+      const complete = buffered.slice(0, lastNewline + 1);
+      if (atLineStart) {
+        out(formatC8RunOutput(complete));
+      } else {
+        const firstNewline = complete.indexOf('\n');
+        out(complete.slice(0, firstNewline + 1) + formatC8RunOutput(complete.slice(firstNewline + 1)));
+      }
+      atLineStart = true;
+      emitFragment(buffered.slice(lastNewline + 1));
+    },
+    flush() {
+      if (pending) out(formatC8RunOutput(pending));
+      pending = '';
+    },
+  };
+}
+
+/**
+ * Hint for a cached c8run build that predates the physical-tenant CLI.
+ * "c8ctl cluster install 8.10" alone does not help when an older 8.10 build is
+ * already cached, or when no released build contains the feature yet.
+ */
+export function physicalTenantsUnsupportedHint(version, feature) {
+  const minor = /^(\d+\.\d+)/.exec(String(version ?? ''))?.[1];
+  const refresh = minor
+    ? `Refresh the cached rolling ${minor} build with "c8ctl cluster install ${minor}" (it downloads a newer build when one is published)`
+    : 'Refresh the cached build with "c8ctl cluster install <major.minor>"';
+  return (
+    `The cached c8run ${version} build does not support ${feature}. ` +
+    'It needs a c8run build of Camunda 8.10 or later that includes the physical-tenant CLI. ' +
+    `${refresh}, or start a newer version with "c8ctl cluster start --c8-version <version>". ` +
+    'If the latest published build still lacks it, the feature has not been released yet; see "c8ctl cluster list-remote".'
+  );
+}
 
 function getLogger() {
   if (globalThis.c8ctl) {
@@ -709,10 +918,133 @@ export function validateVersionSpec(versionSpec) {
 // Download & installation
 // ---------------------------------------------------------------------------
 
+/**
+ * The first `.replaced-c8run-<version>-<pid>` backup of a dead owner, in
+ * readdir order — the one `sweepStaleInstallDirs` would restore — or null.
+ */
+function findRecoverableBackup(cacheDir, version) {
+  if (!existsSync(cacheDir)) return null;
+  for (const entry of readdirSync(cacheDir, { withFileTypes: true })) {
+    const match = entry.isDirectory() && STALE_INSTALL_DIR.exec(entry.name);
+    if (match && match[1] === 'replaced' && match[2] === `c8run-${version}` && !isPidAlive(Number(match[3]))) {
+      return join(cacheDir, entry.name);
+    }
+  }
+  return null;
+}
+
+/** Versions present only as recoverable backups (no canonical install dir). */
+function getRecoverableVersionsList(cacheDir) {
+  if (!existsSync(cacheDir)) return [];
+  const versions = new Set();
+  for (const entry of readdirSync(cacheDir, { withFileTypes: true })) {
+    const match = entry.isDirectory() && STALE_INSTALL_DIR.exec(entry.name);
+    if (match && match[1] === 'replaced' && !isPidAlive(Number(match[3])) &&
+        !existsSync(join(cacheDir, match[2]))) {
+      versions.add(match[2].slice('c8run-'.length));
+    }
+  }
+  return [...versions];
+}
+
+/**
+ * True for a cache entry that is a directory or a symlink to one (#623): a
+ * linked local build (`cluster install --from <dir>`) is a symlink, which
+ * `Dirent.isDirectory()` alone would skip.
+ */
+function isDirEntry(cacheDir, entry) {
+  if (entry.isDirectory()) return true;
+  if (!entry.isSymbolicLink()) return false;
+  try {
+    return statSync(join(cacheDir, entry.name)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** True if `c8run-<version>` in the cache is a link to an external (local) build (#623). */
+export function isLinkedInstall(cacheDir, version) {
+  try {
+    return lstatSync(join(cacheDir, `c8run-${version}`)).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** Refuse a destructive operation on a linked build: it would act on the developer's tree (#623). */
+function refuseIfLinked(cacheDir, version, action) {
+  if (isLinkedInstall(cacheDir, version)) {
+    const target = realpathOrSelf(join(cacheDir, `c8run-${version}`));
+    throw new Error(
+      `Refusing to ${action} c8run ${version}: it is a linked local build (${target}), not a download. ` +
+        'c8ctl never deletes files in a linked build. Remove the link with ' +
+        `"c8ctl cluster delete ${version}", or clean up the build directory yourself.`,
+    );
+  }
+}
+
+function realpathOrSelf(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * Register a locally built c8run directory as `c8run-<version>` in the cache,
+ * as a symlink (#623). The build is used as-is: never downloaded over, updated
+ * or deleted by c8ctl.
+ */
+export function linkLocalBuild(cacheDir, fromDir, version) {
+  // Dereference symlinks: --from may name the very cache link being
+  // re-registered, which would otherwise be unlinked and point at itself.
+  let source;
+  try {
+    source = realpathSync(resolve(fromDir));
+  } catch {
+    source = null;
+  }
+  if (!source || !statSync(source).isDirectory()) {
+    throw new Error(`--from must point to a c8run directory; "${fromDir}" is not a directory.`);
+  }
+  if (!findC8RunBinaryPath({ installDir: source, version })) {
+    throw new Error(`No c8run launcher found in "${source}". Point --from at a built c8run directory.`);
+  }
+  const linkPath = join(cacheDir, `c8run-${version}`);
+  let existing = null;
+  try {
+    existing = lstatSync(linkPath);
+  } catch {
+    // absent
+  }
+  if (existing) {
+    if (!existing.isSymbolicLink()) {
+      throw new Error(
+        `c8run ${version} is already installed as a download. Choose another name with --as, ` +
+          `or remove it first with "c8ctl cluster delete ${version}".`,
+      );
+    }
+    if (isVersionInstanceRunning(cacheDir, version)) {
+      throw new Error(`c8run ${version} is running. Stop it first with "c8ctl cluster stop".`);
+    }
+    unlinkSync(linkPath);
+  }
+  mkdirSync(cacheDir, { recursive: true });
+  symlinkSync(source, linkPath, osPlatform() === 'win32' ? 'junction' : 'dir');
+  return linkPath;
+}
+
+/** Derive a version name for `--from` without `--as`: the dir name if it is `c8run-<version>` or a version. */
+export function deriveLinkedVersion(fromDir) {
+  const name = basename(resolve(fromDir)).replace(/^c8run-/, '');
+  return /^\d+\.\d+(\.\d+)?([-.][0-9A-Za-z.-]+)?$/.test(name) ? name : null;
+}
+
 function getInstalledVersionsList(cacheDir) {
   if (!existsSync(cacheDir)) return [];
   return readdirSync(cacheDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name.startsWith('c8run-'))
+    .filter((entry) => isDirEntry(cacheDir, entry) && entry.name.startsWith('c8run-'))
     .map((entry) => entry.name.slice('c8run-'.length))
     .sort();
 }
@@ -830,8 +1162,12 @@ async function downloadC8Run(config) {
 // How long an aborted extractor gets to exit before it is killed outright.
 const EXTRACTOR_KILL_GRACE_MS = 3000;
 
-/** Aborting `abortSignal` terminates the extractor; the promise settles once it has exited. */
-async function extractArchive(archivePath, targetDir, { abortSignal } = {}) {
+/**
+ * Aborting `abortSignal` terminates the extractor; the promise settles once it has exited.
+ * With `lock` ({ cacheDir, version }), the extractor is recorded in that held version
+ * lock, so the reservation outlives this process while the extractor still writes files.
+ */
+async function extractArchive(archivePath, targetDir, { abortSignal, lock } = {}) {
   const logger = getLogger();
   logger.info(`Extracting to ${targetDir}...`);
 
@@ -845,6 +1181,14 @@ async function extractArchive(archivePath, targetDir, { abortSignal } = {}) {
 
   return new Promise((resolve, reject) => {
     const proc = spawn(command, args, { stdio: 'inherit' });
+    if (lock && proc.pid) {
+      // A failure to record must not abort the install: this process still holds the lock.
+      try {
+        recordVersionLockLauncher(lock.cacheDir, lock.version, proc.pid);
+      } catch (error) {
+        logger.warn(`Could not record the extractor in the version lock: ${error.message}`);
+      }
+    }
     let killTimer;
     const terminate = () => {
       proc.kill('SIGTERM');
@@ -877,6 +1221,11 @@ async function extractArchive(archivePath, targetDir, { abortSignal } = {}) {
   });
 }
 
+/** Test hook for extractArchive. */
+export function _extractArchive(archivePath, targetDir, opts) {
+  return extractArchive(archivePath, targetDir, opts);
+}
+
 /**
  * Decide which extractor to spawn for a given archive and platform.
  *
@@ -906,7 +1255,7 @@ export function resolveExtractCommand({ archivePath, targetDir, platform }) {
 }
 
 export function findC8RunBinaryPath(config) {
-  const installDir = join(config.cacheDir, `c8run-${config.version}`);
+  const installDir = config.installDir ?? join(config.cacheDir, `c8run-${config.version}`);
   const platformInfo = getPlatformIdentifier();
 
   if (!existsSync(installDir)) {
@@ -959,6 +1308,360 @@ export function getC8RunBinaryPath(config) {
   return binaryPath;
 }
 
+// ---------------------------------------------------------------------------
+// Cross-process version lock
+// ---------------------------------------------------------------------------
+//
+// `cluster start` only publishes its running record once c8run is healthy, so
+// before that a concurrent `install --check-for-updates`, `delete` or `purge`
+// of the same version could not see it and would remove the install out from
+// under it. Every operation that mutates `c8run-<version>` or launches from it
+// therefore holds a per-version lockfile for its whole critical section.
+//
+// The lock is a bespoke `O_EXCL` file (`open(..., 'wx')`), which is atomic on
+// Linux, macOS and Windows, so no dependency or `flock` is needed. It records
+// the holder's PID and process start signature; a lock whose holder is gone
+// (or whose PID was reused by another process) is stale and is taken over, so
+// a crashed holder never wedges the cache.
+
+const LOCK_STALE_EMPTY_MS = 10_000;
+const GUARD_ACQUIRE_ATTEMPTS = 3;
+const heldVersionLocks = new Map();
+let lockExitHookInstalled = false;
+
+export function getVersionLockPath(cacheDir, version) {
+  return join(cacheDir, `c8run-${version}.lock`);
+}
+
+function readLockOwner(lockPath) {
+  let raw;
+  try {
+    raw = readFileSync(lockPath, 'utf-8');
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return { missing: true };
+    throw error;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && Number.isInteger(parsed.pid)) return { raw, owner: parsed };
+  } catch {
+    // fall through: unparsable (holder crashed between create and write)
+  }
+  return { raw, owner: null };
+}
+
+/** True when the lock's recorded holder is no longer the live process that took it. */
+export function isLockOwnerStale(owner, lockPath) {
+  if (!owner) {
+    // Unreadable content: only stale once it is old enough that a writer
+    // cannot still be between create and write.
+    try {
+      return Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_EMPTY_MS;
+    } catch {
+      return true;
+    }
+  }
+  if (isRecordedProcessAlive(owner.pid, owner.signature)) return false;
+  // A holder killed after spawning a child that works on the installation (the
+  // c8run launcher, or the archive extractor) leaves it behind; keep the
+  // reservation until that child ends.
+  const launcher = owner.launcher;
+  if (launcher && Number.isInteger(launcher.pid)) {
+    return !isRecordedProcessAlive(launcher.pid, launcher.signature);
+  }
+  return true;
+}
+
+function isRecordedProcessAlive(pid, signature) {
+  if (!isPidAlive(pid)) return false;
+  if (signature) {
+    const current = processStartSignature(pid);
+    if (current && current !== signature) return false;
+  }
+  return true;
+}
+
+/**
+ * Record a child (the c8run launcher or the archive extractor) in a version lock this process holds, so the
+ * reservation outlives this process while the launcher is still running.
+ */
+export function recordVersionLockLauncher(cacheDir, version, launcherPid) {
+  const lockPath = getVersionLockPath(cacheDir, version);
+  if (!heldVersionLocks.has(lockPath)) return false;
+  const { owner } = readLockOwner(lockPath);
+  if (!owner || owner.pid !== process.pid) return false;
+  const updated = {
+    ...owner,
+    launcher: { pid: launcherPid, signature: processStartSignature(launcherPid) },
+  };
+  // Replace atomically so a concurrent reader never sees a truncated lock.
+  const tmpPath = `${lockPath}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmpPath, JSON.stringify(updated));
+    renameSync(tmpPath, lockPath);
+  } catch (error) {
+    rmSync(tmpPath, { force: true });
+    throw error;
+  }
+  return true;
+}
+
+/**
+ * Remove a lock judged stale, but only if it is still the exact lock that was
+ * judged. Recoverers serialise on a `<lock>.recover` guard (itself an `O_EXCL`
+ * file) and re-read the lock under it, so a recoverer that read an old stale
+ * lock can never delete a live replacement another contender created after
+ * that read. Live holders never touch the guard: only stale locks are deleted,
+ * and only under it. A guard left by a recoverer that died is reported as
+ * `{ staleGuard }` and never removed here.
+ */
+export function removeStaleLock(lockPath, observedRaw, { _beforeGuardRecheck, _beforeGuardCreate } = {}) {
+  const guardPath = `${lockPath}.recover`;
+  // The guard is published with its content already in it (like the lock),
+  // so a recoverer paused between creating and writing it can never be
+  // mistaken for a crashed one. A guard freed or replaced while it is being
+  // checked means its recoverer finished: try to take it again, a bounded
+  // number of times, instead of giving up on the recovery.
+  const guardContent = JSON.stringify({ pid: process.pid, signature: processStartSignature(process.pid) });
+  let acquired = false;
+  for (let attempt = 0; attempt < GUARD_ACQUIRE_ATTEMPTS && !acquired; attempt++) {
+    _beforeGuardCreate?.(attempt);
+    if (createLockFile(guardPath, guardContent)) {
+      acquired = true;
+      break;
+    }
+    // Another recoverer is at work. A guard is held only for a few
+    // synchronous calls, so one left by a dead recoverer is never taken over
+    // automatically: freeing it, even briefly, could let two recoverers in.
+    // Report it so the caller fails closed with a manual-removal hint.
+    const guard = readLockOwner(guardPath);
+    if (guard.missing) continue;
+    // Only a guard naming a holder that is verifiably gone is a crash. An
+    // unreadable guard names no one whose liveness could be checked, so it
+    // is treated as busy however old it is.
+    const busy = !guard.owner || !isLockOwnerStale(guard.owner, guardPath);
+    // Re-read before deciding either way: a guard freed or replaced during
+    // the liveness check means its recoverer finished, so retry.
+    _beforeGuardRecheck?.();
+    const again = readLockOwner(guardPath);
+    if (again.missing || again.raw !== guard.raw) continue;
+    return busy ? {} : { staleGuard: guardPath };
+  }
+  if (!acquired) return {};
+  try {
+    const current = readLockOwner(lockPath);
+    if (!current.missing && current.raw === observedRaw && isLockOwnerStale(current.owner, lockPath)) {
+      unlinkSync(lockPath);
+    }
+  } catch (error) {
+    if (!error || error.code !== 'ENOENT') throw error;
+  } finally {
+    try {
+      unlinkSync(guardPath);
+    } catch {
+      // ignore
+    }
+  }
+  return {};
+}
+
+/**
+ * Create the lock file with `content` already in it. The content is written to
+ * a private temp file first and published with an atomic `link`, which fails
+ * with EEXIST like `O_EXCL`. A published lock is therefore never empty, so no
+ * contender can judge a live writer's lock stale (the empty-lock staleness
+ * rule only covers locks left by older versions or crashed filesystems) and
+ * stale recovery can never delete a lock whose writer is mid-publication.
+ * Returns false when the lock already exists.
+ */
+export function createLockFile(lockPath, content, { _beforePublish } = {}) {
+  const tmpPath = `${lockPath}.${process.pid}.${randomUUID()}.new`;
+  writeFileSync(tmpPath, content, { flag: 'wx' });
+  try {
+    _beforePublish?.();
+    linkSync(tmpPath, lockPath);
+    return true;
+  } catch (error) {
+    if (error && error.code === 'EEXIST') return false;
+    throw error;
+  } finally {
+    rmSync(tmpPath, { force: true });
+  }
+}
+
+function installLockExitHook() {
+  if (lockExitHookInstalled) return;
+  lockExitHookInstalled = true;
+  process.on('exit', () => {
+    releaseHeldVersionLocksOnExit();
+  });
+}
+
+/**
+ * Release the version locks this process still holds as it exits (an uncaught
+ * error or an explicit process.exit()). A lock whose recorded child (the c8run
+ * launcher or the archive extractor) is still running is left behind: that
+ * child still works on the installation, and the stale check keeps the
+ * reservation until it ends.
+ */
+export function releaseHeldVersionLocksOnExit() {
+  for (const lockPath of [...heldVersionLocks.keys()]) {
+    releaseLockFile(lockPath, { keepWhileChildAlive: true });
+  }
+}
+
+function releaseLockFile(lockPath, { keepWhileChildAlive = false } = {}) {
+  heldVersionLocks.delete(lockPath);
+  const { owner } = readLockOwner(lockPath);
+  const child = owner?.launcher;
+  if (
+    keepWhileChildAlive &&
+    child &&
+    Number.isInteger(child.pid) &&
+    child.pid !== process.pid &&
+    isRecordedProcessAlive(child.pid, child.signature)
+  ) {
+    return;
+  }
+  if (owner && owner.pid === process.pid) {
+    try {
+      unlinkSync(lockPath);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/**
+ * Describe who holds the version lock, if anyone other than this process does.
+ * Returns null when it is free, stale, or held by this process.
+ */
+export function versionLockHolder(cacheDir, version) {
+  const lockPath = getVersionLockPath(cacheDir, version);
+  const { missing, owner } = readLockOwner(lockPath);
+  if (missing) return null;
+  if (owner && owner.pid === process.pid) return null;
+  if (isLockOwnerStale(owner, lockPath)) return null;
+  return owner ?? { pid: null };
+}
+
+/**
+ * Acquire the per-version lock, waiting up to `timeoutMs` for a live holder.
+ * Re-entrant within one process. Returns a release function.
+ */
+export async function acquireVersionLock(
+  cacheDir,
+  version,
+  { operation = 'cluster operation', timeoutMs, pollMs = 100 } = {},
+) {
+  const lockPath = getVersionLockPath(cacheDir, version);
+  const held = heldVersionLocks.get(lockPath);
+  if (held) {
+    held.count += 1;
+    return () => releaseVersionLock(lockPath);
+  }
+  const waitMs = timeoutMs ?? msFromEnv('C8CTL_CLUSTER_LOCK_WAIT_MS', 2000);
+  mkdirSync(cacheDir, { recursive: true });
+  const deadline = Date.now() + waitMs;
+  const content = JSON.stringify({
+    pid: process.pid,
+    signature: processStartSignature(process.pid),
+    operation,
+    version,
+    createdAt: new Date().toISOString(),
+    nonce: randomUUID(),
+  });
+  let lastTry = false;
+  let staleGuard;
+  for (;;) {
+    if (createLockFile(lockPath, content)) {
+      heldVersionLocks.set(lockPath, { count: 1 });
+      installLockExitHook();
+      return () => releaseVersionLock(lockPath);
+    }
+    const { missing, raw, owner } = readLockOwner(lockPath);
+    if (missing) continue;
+    if (isLockOwnerStale(owner, lockPath)) {
+      ({ staleGuard } = removeStaleLock(lockPath, raw));
+      if (staleGuard) {
+        // A crashed recoverer's guard blocks recovery for good: fail now
+        // instead of spinning until the deadline, and do not blame the
+        // dead owner as a live one.
+        throw new Error(
+          `c8run ${version} is locked by a crashed c8ctl process (PID ${owner?.pid ?? 'unknown'}). ` +
+            `A crashed c8ctl process left ${staleGuard} behind; if no other c8ctl process is running, remove it and ${lockPath}.`,
+        );
+      }
+      // Retry at once; past the deadline, allow one last attempt only.
+      if (Date.now() < deadline || !lastTry) {
+        lastTry = Date.now() >= deadline;
+        await new Promise((r) => setTimeout(r, 1));
+        continue;
+      }
+    }
+    if (Date.now() >= deadline) {
+      const who = owner
+        ? `another c8ctl process (PID ${owner.pid}${owner.operation ? `, ${owner.operation}` : ''})`
+        : 'another c8ctl process';
+      throw new Error(
+        `c8run ${version} is in use by ${who}. Wait for it to finish and try again. ` +
+          `If no such process is running, remove ${lockPath}.`,
+      );
+    }
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
+/**
+ * Take the per-version lock without waiting: returns a release function, or
+ * null when a live process (or a crashed recoverer's guard) holds it.
+ */
+export function tryAcquireVersionLockSync(cacheDir, version, operation = 'cluster housekeeping') {
+  const lockPath = getVersionLockPath(cacheDir, version);
+  const held = heldVersionLocks.get(lockPath);
+  if (held) {
+    held.count += 1;
+    return () => releaseVersionLock(lockPath);
+  }
+  const content = JSON.stringify({
+    pid: process.pid,
+    signature: processStartSignature(process.pid),
+    operation,
+    version,
+    createdAt: new Date().toISOString(),
+    nonce: randomUUID(),
+  });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (createLockFile(lockPath, content)) {
+      heldVersionLocks.set(lockPath, { count: 1 });
+      installLockExitHook();
+      return () => releaseVersionLock(lockPath);
+    }
+    const { missing, raw, owner } = readLockOwner(lockPath);
+    if (missing) continue;
+    if (!isLockOwnerStale(owner, lockPath)) return null;
+    if (removeStaleLock(lockPath, raw).staleGuard) return null;
+  }
+  return null;
+}
+
+function releaseVersionLock(lockPath) {
+  const held = heldVersionLocks.get(lockPath);
+  if (!held) return;
+  held.count -= 1;
+  if (held.count <= 0) releaseLockFile(lockPath);
+}
+
+/** Run `fn` while holding the per-version lock. */
+export async function withVersionLock(cacheDir, version, operation, fn) {
+  const release = await acquireVersionLock(cacheDir, version, { operation });
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
 export function purgeInstalledVersion(config, { reason } = {}) {
   const logger = getLogger();
 
@@ -974,8 +1677,24 @@ export function purgeInstalledVersion(config, { reason } = {}) {
         'Stop it first with "c8ctl cluster stop".',
     );
   }
+  // Nor while another process holds this version's lock: a concurrent start
+  // is between spawn and publishing its running record.
+  const holder = versionLockHolder(config.cacheDir, config.version);
+  if (holder) {
+    throw new Error(
+      `Refusing to remove c8run ${config.version}: it is in use by another c8ctl process` +
+        `${holder.pid ? ` (PID ${holder.pid}${holder.operation ? `, ${holder.operation}` : ''})` : ''}.`,
+    );
+  }
 
   const installDir = join(config.cacheDir, `c8run-${config.version}`);
+  if (isLinkedInstall(config.cacheDir, config.version)) {
+    if (!config.unlinkLinked) refuseIfLinked(config.cacheDir, config.version, 'replace');
+    // Remove only the link; the linked build directory is never touched (#623).
+    logger.info(`Removing link to local build for ${config.version} (the build directory is kept)...`);
+    unlinkSync(installDir);
+    return;
+  }
   const platformInfo = getPlatformIdentifier();
   const archiveFile = join(
     config.cacheDir,
@@ -1062,6 +1781,25 @@ export async function hasNewerVersionAvailable(config) {
 export async function ensureC8RunInstalled(config) {
   const logger = getLogger();
 
+  // A linked local build (#623) is never downloaded over, updated or replaced:
+  // check it before any prerelease/update/download branch.
+  if (isLinkedInstall(config.cacheDir, config.version)) {
+    if (!isC8RunInstalled(config)) {
+      throw new Error(
+        `c8run ${config.version} is linked to a local build, but no c8run launcher was found there. ` +
+          `Fix the linked build or unlink it with "c8ctl cluster delete ${config.version}".`,
+      );
+    }
+    if (config.requireGA && installedPrereleaseBuild(config.cacheDir, config.version)) {
+      throw new Error(
+        `c8run ${config.version} is linked to a local prerelease build; "stable" needs a GA build. ` +
+          `Start it by its version instead, or unlink it with "c8ctl cluster delete ${config.version}".`,
+      );
+    }
+    logger.info(`c8run ${config.version} is a linked local build; using it as-is.`);
+    return;
+  }
+
   // `stable` must never launch a prerelease, e.g. a rolling dir still holding
   // the alpha build installed through `alpha` before that minor went GA.
   const prereleaseBuild = config.requireGA ? installedPrereleaseBuild(config.cacheDir, config.version) : null;
@@ -1095,8 +1833,11 @@ export async function ensureC8RunInstalled(config) {
       // so a rejected archive never leaves it without a usable install.
       if (!config.requireGA) purgeInstalledVersion(config);
     } else {
-      // Use local installation as-is (start subcommand, or pinned version)
-      logger.info(`c8run ${config.version} is already installed.`);
+      // Use local installation as-is (start subcommand, or pinned version).
+      // On a normal start this is noise; show it only with --verbose.
+      if (config.verbose || !config.quietIfInstalled) {
+        logger.info(`c8run ${config.version} is already installed.`);
+      }
 
       // For rolling versions on start, do a bounded non-blocking check and hint.
       // We store the promise so tests can await it, but we don't block the caller.
@@ -1147,10 +1888,15 @@ export async function ensureC8RunInstalled(config) {
 
   const installDir = join(config.cacheDir, `c8run-${config.version}`);
 
+  // Rechecked after the download: `install --from` may have linked a local
+  // build under this version meanwhile, and extracting would write into it (#623).
+  refuseIfLinked(config.cacheDir, config.version, 'install over');
   if (config.requireGA) {
     await installGABuild(config, archivePath, installDir);
   } else {
-    await extractArchive(archivePath, installDir);
+    await extractArchive(archivePath, installDir, {
+      lock: { cacheDir: config.cacheDir, version: config.version },
+    });
   }
 
   // Clean up the downloaded archive to save disk space
@@ -1187,7 +1933,9 @@ async function installGABuild(config, archivePath, installDir) {
   rmSync(stagingRoot, { recursive: true, force: true });
 
   // `finally` does not run when a signal ends the process, so clean up here.
-  // The swap below is synchronous, so a signal can only land while extracting.
+  // A signal that lands during the synchronous swap below is only delivered on
+  // the next event-loop turn; `finally` waits a full event-loop turn, poll
+  // phase included, before removing these listeners, so the handler still runs and the command exits with 128 + signal.
   const extraction = new AbortController();
   let extracting = Promise.resolve();
   let interrupted = false;
@@ -1205,7 +1953,10 @@ async function installGABuild(config, archivePath, installDir) {
   });
 
   try {
-    extracting = extractArchive(archivePath, stagedDir, { abortSignal: extraction.signal });
+    extracting = extractArchive(archivePath, stagedDir, {
+      abortSignal: extraction.signal,
+      lock: { cacheDir: config.cacheDir, version: config.version },
+    });
     // On an interrupt the handler owns the shutdown; do not let the abort error unwind into the caller first.
     await extracting.catch((error) => {
       if (interrupted) return new Promise(() => {});
@@ -1234,6 +1985,8 @@ async function installGABuild(config, archivePath, installDir) {
 
     // Rechecked here too: data may have been created during the download.
     refuseIfClusterDataAtRisk(config);
+    // And here: a link registered during extraction must never be replaced (#623).
+    refuseIfLinked(config.cacheDir, config.version, 'replace');
 
     const replacing = existsSync(installDir);
     if (replacing) {
@@ -1249,6 +2002,13 @@ async function installGABuild(config, archivePath, installDir) {
     }
     if (replacing) rmSync(backupDir, { recursive: true, force: true });
   } finally {
+    // Let a SIGINT/SIGTERM that arrived during the synchronous swap reach its
+    // handler: removing the listeners first would make Node drop it.
+    // Signals are read in the poll phase. This code may itself run in a poll
+    // phase (after `await chmod`), whose check phase follows without polling
+    // again, so wait two check phases: a full loop turn, poll included, lies between.
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
     for (const [signal, handler] of signalHandlers) process.off(signal, handler);
     rmSync(stagingRoot, { recursive: true, force: true });
   }
@@ -1282,6 +2042,16 @@ export function sweepStaleInstallDirs(cacheDir) {
   for (const entry of readdirSync(cacheDir, { withFileTypes: true })) {
     const match = entry.isDirectory() && STALE_INSTALL_DIR.exec(entry.name);
     if (!match || isPidAlive(Number(match[3]))) continue;
+    // Hold the version's lock through the mutation, so a concurrent start
+    // cannot reserve the install between the check and the rename/removal.
+    // A version another c8ctl process holds locked is left to that process.
+    let release;
+    try {
+      release = tryAcquireVersionLockSync(cacheDir, match[2].slice('c8run-'.length));
+    } catch {
+      release = null;
+    }
+    if (!release) continue;
     const dir = join(cacheDir, entry.name);
     try {
       const installDir = join(cacheDir, match[2]);
@@ -1292,6 +2062,8 @@ export function sweepStaleInstallDirs(cacheDir) {
       }
     } catch {
       // Best effort: housekeeping must not fail the command that triggered it.
+    } finally {
+      release();
     }
   }
 }
@@ -1327,8 +2099,13 @@ export function extractStartupSummary(rawOutput) {
   return summaryLines.join('\n').trim();
 }
 
-async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS) {
+function writeDebug(message) {
+  process.stderr.write(`[debug] ${message}\n`);
+}
+
+async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS, debug = false) {
   const logger = getLogger();
+  let attempt = 0;
   const startTime = Date.now();
   const healthUrl = 'http://localhost:9600/actuator/health';
   const progressLabel = 'Waiting for Camunda 8 Run to become healthy';
@@ -1337,18 +2114,27 @@ async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS) {
   const endActivity = startActivity(progressLabel);
 
   while (Date.now() - startTime < maxWaitMs) {
+    attempt += 1;
     try {
       const response = await fetch(healthUrl);
       if (response.ok) {
         const data = await response.json();
+        if (debug) {
+          writeDebug(`Health check #${attempt} (${Date.now() - startTime}ms): HTTP ${response.status}, status ${data.status}`);
+        }
         if (data.status === 'UP') {
           logger.info('Cluster is ready!');
           endActivity(true);
           return true;
         }
+      } else if (debug) {
+        writeDebug(`Health check #${attempt} (${Date.now() - startTime}ms): HTTP ${response.status}`);
       }
-    } catch {
+    } catch (error) {
       // Cluster not ready yet, continue polling
+      if (debug) {
+        writeDebug(`Health check #${attempt} (${Date.now() - startTime}ms): ${formatErrorWithCause(error)}`);
+      }
     }
 
     await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -1359,10 +2145,14 @@ async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS) {
   return false;
 }
 
-function printSummary(rawOutput, version, port = DEFAULT_HTTP_PORT) {
+function printSummary(rawOutput, version, port = DEFAULT_HTTP_PORT, debug = false) {
   const summary = extractStartupSummary(rawOutput);
 
-  if (summary) {
+  if (summary && debug) {
+    // --debug already streamed c8run's raw output, summary included; don't
+    // print it a second time.
+    console.log('');
+  } else if (summary) {
     console.log(`\n${summary}\n`);
   } else {
     // c8run daemonizes so captured output is often empty — print known defaults
@@ -1458,6 +2248,11 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
   // onto the Camunda port as well (port clash) — use --port instead. On Windows
   // the variable name is case-insensitive, so the exclusion must be too.
   const launchEnv = buildC8RunLaunchEnv(resolveLocalStoreEnv(process.env, process.cwd()));
+  if (debug) {
+    writeDebug(`Spawning: ${[binaryPath, 'start', ...startArgs].join(' ')}`);
+    writeDebug(`Working directory: ${dirname(binaryPath)}`);
+    writeDebug(`Logs: ${logDir}`);
+  }
   const proc = spawn(binaryPath, ['start', ...startArgs], {
     stdio: ['ignore', 'pipe', 'pipe'],
     cwd: dirname(binaryPath),
@@ -1479,6 +2274,16 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
     logger.info(`Print logs with: cat "${logDir}"/*.log`, { essential: true });
     await flushStartHints(config);
     process.exit(1);
+  }
+
+  // Keep the version reserved while this launcher lives, even if c8ctl is
+  // killed before c8run writes its pidfiles.
+  // A failure to record must not release the lock early: this process keeps
+  // holding it while it waits for the launcher below, so only warn.
+  try {
+    recordVersionLockLauncher(config.cacheDir, config.version, proc.pid);
+  } catch (error) {
+    logger.warn(`Could not record the c8run launcher in the version lock: ${error.message}`);
   }
 
   let startupOutput = '';
@@ -1521,6 +2326,10 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
     throw error;
   }
 
+  if (debug) {
+    writeDebug(`c8run exited with code ${exitCode ?? 'unknown'}${exitSignal ? ` (signal: ${exitSignal})` : ''} after writing ${Buffer.byteLength(startupOutput, "utf8")} bytes of output`);
+  }
+
   if (exitCode !== 0) {
     // A failed tenant probe leaves healthy engines alive; preserve their identity
     // for stop/status even if the installation directory is subsequently replaced.
@@ -1536,10 +2345,10 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
       clearRunningClusterRecord(config.cacheDir);
     }
     if (startupOutput.trim()) {
-      logger.error(`c8run output:\n${startupOutput.trim()}`);
+      logger.error(`c8run output:\n${formatC8RunOutput(startupOutput).trim()}`);
     }
     if (startArgs.length > 0 && /flag provided but not defined: -physical-tenants/.test(startupOutput)) {
-      logger.error('This cached c8run build lacks --physical-tenants. Install a Camunda 8.10+ build containing physical-tenant CLI support with "c8ctl cluster install 8.10".');
+      logger.error(physicalTenantsUnsupportedHint(config.version, '--physical-tenants'));
     }
     if (/flag provided but not defined: -port\b/.test(startupOutput)) {
       logger.error('This cached c8run build does not support --port. Install a newer Camunda 8 Run build (for example "c8ctl cluster install 8.10") or start without --port.');
@@ -1553,7 +2362,7 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
 
   logger.info('Cluster process launched, waiting for cluster to be ready...');
 
-  const isReady = await waitForClusterReady();
+  const isReady = await waitForClusterReady(CLUSTER_STARTUP_TIMEOUT_MS, debug);
 
   if (isReady) {
     // Publish the PIDs, port and active flag in one atomic record write before
@@ -1579,7 +2388,7 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
         logger.warn('The cluster is running but not recorded. Stop it with "c8ctl cluster stop" while the installation is still present.');
       }
     }
-    printSummary(startupOutput, config.version, port);
+    printSummary(startupOutput, config.version, port, debug);
   } else {
     // Readiness can fail even after c8run exits successfully. Retain the same
     // recovery handle as a nonzero launcher exit before reporting failure.
@@ -1768,7 +2577,7 @@ function collectPidfileEntries(cacheDir, { version } = {}) {
     ];
   } else {
     versionDirs = readdirSync(cacheDir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && entry.name.startsWith('c8run-'))
+      .filter((entry) => isDirEntry(cacheDir, entry) && entry.name.startsWith('c8run-'))
       .map((entry) => ({
         version: entry.name.slice('c8run-'.length),
         path: join(cacheDir, entry.name),
@@ -2824,7 +3633,7 @@ function findPidfileSurvivors(attempts, cacheDir) {
   const currentVersions = existsSync(cacheDir)
     ? readdirSync(cacheDir, { withFileTypes: true })
         .filter(
-          (entry) => entry.isDirectory() && entry.name.startsWith('c8run-'),
+          (entry) => isDirEntry(cacheDir, entry) && entry.name.startsWith('c8run-'),
         )
         .map((entry) => entry.name.slice('c8run-'.length))
     : [];
@@ -2955,6 +3764,45 @@ export async function waitForClusterExit(cacheDir, { timeoutMs = 60_000, interva
   return true;
 }
 
+// Read-only preview of the version `stopC8Run` would return (and `stop --purge`
+// would purge), assuming the stop succeeds, but changing nothing on disk.
+// Mirrors stopC8Run's attribution: every live process it would stop — c8run
+// pidfile processes and the durable record's live PIDs/recovery survivors —
+// contributes its version, and a purge target exists only when they all agree.
+// Returns null when no single version can be determined (#927).
+export function previewStopTarget(cacheDir) {
+  const record = readRunningClusterRecord(cacheDir);
+  const signatures = record ? pidfileValidationSignatures(record) : new Map();
+  const installed = existsSync(cacheDir)
+    ? readdirSync(cacheDir, { withFileTypes: true })
+        .filter((e) => isDirEntry(cacheDir, e) && e.name.startsWith('c8run-'))
+        .map((e) => e.name.slice('c8run-'.length))
+    : [];
+  const versions = new Set(
+    installed.filter((version) =>
+      livePidfileEntries(cacheDir, { version, knownSignatures: signatures }).length > 0,
+    ),
+  );
+  if (record) {
+    for (const { version, pid, signature } of recordedClusterPidSignatures(record).values()) {
+      // Same rule as stopC8Run (liveRecordedPids): a live recorded PID whose
+      // start signature is unavailable is unverified, not stopped — stop keeps
+      // treating it as running, so it still attributes its version.
+      if (version && recordedPidStatus(pid, signature) !== 'stale') {
+        versions.add(version);
+      }
+    }
+    for (const survivor of livePidfileSurvivors(record)) {
+      if (survivor.version) versions.add(survivor.version);
+    }
+  }
+  if (versions.size === 0) {
+    // Stale active record: a real stop returns the record's version.
+    return record?.active ? record.version : null;
+  }
+  return versions.size === 1 ? versions.values().next().value : null;
+}
+
 export async function stopC8Run(
   config,
   debug = false,
@@ -3010,7 +3858,7 @@ export async function stopC8Run(
     ? readdirSync(config.cacheDir, { withFileTypes: true })
         .filter(
           (entry) =>
-            entry.isDirectory() && entry.name.startsWith('c8run-'),
+            isDirEntry(config.cacheDir, entry) && entry.name.startsWith('c8run-'),
         )
         .map((entry) => entry.name.slice('c8run-'.length))
         .sort()
@@ -3720,9 +4568,14 @@ async function runClusterLocalCommand(
     });
 
     let stderrTail = '';
+    // Reformat only complete lines: a log record split across chunks would
+    // otherwise miss the line-anchored formatter. An unterminated fragment is
+    // held back only while it could still be the start of a log record, so a
+    // newline-free prompt (e.g. "secrets set" asking for a value) shows at once.
+    const writer = createC8RunStderrWriter((s) => process.stderr.write(s));
     proc.stderr?.on('data', (chunk) => {
       const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
-      process.stderr.write(text);
+      writer.write(text);
       stderrTail = (stderrTail + text).slice(-4096);
     });
 
@@ -3730,10 +4583,11 @@ async function runClusterLocalCommand(
       reject(new Error(`Failed to spawn c8run: ${err.message}`));
     });
     proc.on('close', (code) => {
+      writer.flush();
       const hint = command === 'secrets'
         ? mapSecretsFailure(code ?? 1, stderrTail, version)
         : code !== 0 && /unsupported operation:\s*physical-tenants/i.test(stderrTail)
-          ? `c8run ${version} does not support "physical-tenants" yet. Install a Camunda 8.10+ c8run build containing physical-tenant CLI support with "c8ctl cluster install 8.10"; older cached builds may predate this feature.`
+          ? physicalTenantsUnsupportedHint(version, '"physical-tenants"')
           : null;
       if (hint) {
         logger.error(hint);
@@ -3890,6 +4744,9 @@ export async function listInstalledVersions(cacheDir) {
   if (globalThis.c8ctl?.getLogger().mode === 'json') {
     logger.json({
       installed: installedVersions,
+      linked: Object.fromEntries(installedVersions
+        .filter((v) => isLinkedInstall(cacheDir, v))
+        .map((v) => [v, realpathOrSelf(join(cacheDir, `c8run-${v}`))])),
       aliases: Object.fromEntries(aliasEntries),
     });
     return;
@@ -3902,7 +4759,8 @@ export async function listInstalledVersions(cacheDir) {
   } else {
     console.log('Installed versions:');
     for (const v of installedVersions) {
-      console.log(`  ${v}`);
+      const linked = isLinkedInstall(cacheDir, v);
+      console.log(linked ? `  ${v}  (linked → ${realpathOrSelf(join(cacheDir, `c8run-${v}`))})` : `  ${v}`);
     }
   }
 
@@ -3929,7 +4787,9 @@ export async function listRemoteVersions() {
     }
     html = await response.text();
   } catch (error) {
-    logger.error(`Failed to query the Camunda Download Center: ${error}`);
+    logger.error(
+      `Failed to query the Camunda Download Center: ${redactUrlsInText(String(error), [DOWNLOAD_BASE_URL])}`,
+    );
     logger.info('Check your network connection and try again.', { essential: true });
     process.exit(1);
   }
@@ -3980,18 +4840,113 @@ export async function listRemoteVersions() {
 // Validate and resolve a version spec to the locally installed version name.
 // Aliases (stable, alpha) are resolved preferring the local cache so that
 // delete/purge operate on what is actually installed.
-async function resolveVersionArg(cacheDir, versionSpec) {
+async function resolveVersionArg(cacheDir, versionSpec, { persist = true } = {}) {
   validateVersionSpec(versionSpec);
   return isVersionAlias(versionSpec)
-    ? await resolveVersion(versionSpec, { preferLocal: true, cacheDir })
+    ? await resolveVersion(versionSpec, { preferLocal: true, cacheDir, persist, includeRecoverable: true })
     : versionSpec;
+}
+
+/**
+ * Resolve, once and without side effects, the installation a delete/purge
+ * acts on (#927). `version` is resolved like the real command does; the
+ * install is either `c8run-<version>` itself or, when that is missing, a
+ * recoverable `.replaced-` backup left by an interrupted install, which
+ * `sweepStaleInstallDirs` would move back into place. `identity` pins the
+ * directory (device + inode survive the restoring rename), so the command can
+ * refuse to act if the state changed after this plan was made.
+ */
+export async function planInstallTarget(cacheDir, versionSpec, { persist = true } = {}) {
+  const version = await resolveVersionArg(cacheDir, versionSpec, { persist });
+  const installDir = join(cacheDir, `c8run-${version}`);
+  let source = null;
+  let sourceDir = null;
+  // lstat, not exists: a dangling link to a removed local build (#623) must
+  // still be found so delete can remove it.
+  if (existsSync(installDir) || isLinkedInstall(cacheDir, version)) {
+    source = 'installed';
+    sourceDir = installDir;
+  } else {
+    sourceDir = findRecoverableBackup(cacheDir, version);
+    if (sourceDir) source = 'recoverable-backup';
+  }
+  return { version, installDir, source, sourceDir, identity: dirIdentity(sourceDir) };
+}
+
+function dirIdentity(dir) {
+  if (!dir) return null;
+  // A link (#623), healthy or dangling, is pinned by its own identity: swapping
+  // it for its target directory must fail the plan, not delete the build.
+  try {
+    const lst = lstatSync(dir);
+    if (lst.isSymbolicLink()) return `link:${lst.dev}:${lst.ino}`;
+  } catch {
+    return null;
+  }
+  try {
+    const st = statSync(dir);
+    return `${st.dev}:${st.ino}`;
+  } catch {
+    // A dangling link (#623) has no target; pin the link itself.
+    try {
+      const st = lstatSync(dir);
+      return st.isSymbolicLink() ? `link:${st.dev}:${st.ino}` : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+/**
+ * Bring the cache into the state the plan previewed, refusing — before any
+ * destructive cleanup — when it changed (#927). A planned backup is restored
+ * by this function itself, and only when the canonical dir is still absent
+ * and the backup is still the planned one; on conflict nothing is moved or
+ * deleted, so the backup and its data survive. Only after that are the other
+ * stale dirs swept.
+ */
+export function applyPlan(cacheDir, plan) {
+  if (plan.source === 'recoverable-backup') {
+    if (existsSync(plan.installDir) || dirIdentity(plan.sourceDir) !== plan.identity) {
+      throw new Error(
+        `The installation for ${plan.version} changed on disk after it was resolved ` +
+        `(expected recoverable-backup at ${plan.sourceDir}). Nothing was changed; run the command again.`,
+      );
+    }
+    renameSync(plan.sourceDir, plan.installDir);
+  }
+  assertPlanCurrent(plan);
+  sweepStaleInstallDirs(cacheDir);
+  assertPlanCurrent(plan);
+  plan.applied = true;
+}
+
+/** Throw unless `plan.installDir` is still exactly the installation the plan resolved. */
+export function assertPlanCurrent(plan) {
+  if (dirIdentity(plan.installDir) !== plan.identity) {
+    throw new Error(
+      `The installation for ${plan.version} changed on disk after it was resolved ` +
+      `(expected ${plan.source ? `${plan.source} at ${plan.sourceDir}` : 'no installation'}). ` +
+      'Nothing was changed; run the command again.',
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Delete cached version
 // ---------------------------------------------------------------------------
 
-export async function deleteVersion(cacheDir, versionSpec) {
+export async function deleteVersion(cacheDir, versionSpec, plan) {
+  // Plan without touching the cache, then restore backups and sweep only
+  // once this version's lock is held, so a concurrent start is never changed.
+  const target = plan ?? (await planInstallTarget(cacheDir, versionSpec));
+  return withVersionLock(cacheDir, target.version, 'cluster delete', () => {
+    if (!target.applied) applyPlan(cacheDir, target);
+    return deleteVersionLocked(cacheDir, versionSpec, target);
+  });
+}
+
+async function deleteVersionLocked(cacheDir, versionSpec, plan) {
   const logger = getLogger();
 
   if (!versionSpec) {
@@ -3999,8 +4954,9 @@ export async function deleteVersion(cacheDir, versionSpec) {
     process.exit(1);
   }
 
-  // Major.minor patterns like 8.8 are used as-is since the cache dir is named c8run-8.8.
-  const resolvedVersion = await resolveVersionArg(cacheDir, versionSpec);
+  // Act on exactly the installation that was resolved (and previewed) once.
+  assertPlanCurrent(plan);
+  const resolvedVersion = plan.version;
 
   // Prevent deleting a currently running version
   if (runningClusterVersion(cacheDir) === resolvedVersion) {
@@ -4034,12 +4990,13 @@ export async function deleteVersion(cacheDir, versionSpec) {
   // Guard on the install dir, not on the binary: the dir can survive
   // without its launcher (partial/corrupt install), and delete should
   // still remove what is left rather than report the version unremovable.
-  if (!existsSync(join(cacheDir, `c8run-${resolvedVersion}`))) {
+  if (!plan.identity) {
     logger.warn(`Version ${versionSpec} is not installed locally.`);
     return;
   }
 
-  purgeInstalledVersion(config, { reason: 'as requested' });
+  assertPlanCurrent(plan);
+  purgeInstalledVersion({ ...config, unlinkLinked: true }, { reason: 'as requested' });
   // Retire a stale durable record with no live PIDs so its dead (possibly
   // reused) PIDs are not later mistaken for this cluster (#560).
   clearStaleRunningClusterRecord(cacheDir);
@@ -4050,10 +5007,21 @@ export async function deleteVersion(cacheDir, versionSpec) {
 // Purge cluster data
 // ---------------------------------------------------------------------------
 
-export async function purgeClusterData(cacheDir, versionSpec) {
+export async function purgeClusterData(cacheDir, versionSpec, plan) {
+  // Plan without touching the cache, then restore backups and sweep only
+  // once this version's lock is held, so a concurrent start is never changed.
+  const target = plan ?? (await planInstallTarget(cacheDir, versionSpec));
+  return withVersionLock(cacheDir, target.version, 'cluster purge', () => {
+    if (!target.applied) applyPlan(cacheDir, target);
+    return purgeClusterDataLocked(cacheDir, versionSpec, target);
+  });
+}
+
+async function purgeClusterDataLocked(cacheDir, versionSpec, plan) {
   const logger = getLogger();
 
-  const resolvedVersion = await resolveVersionArg(cacheDir, versionSpec);
+  assertPlanCurrent(plan);
+  const resolvedVersion = plan.version;
 
   // Prevent purging a currently running version
   if (runningClusterVersion(cacheDir) === resolvedVersion) {
@@ -4084,11 +5052,13 @@ export async function purgeClusterData(cacheDir, versionSpec) {
     process.exit(1);
   }
 
-  const installDir = join(cacheDir, `c8run-${resolvedVersion}`);
-  if (!existsSync(installDir)) {
+  const installDir = plan.installDir;
+  if (!plan.identity) {
     logger.error(`Version ${resolvedVersion} is not installed locally.`);
     process.exit(1);
   }
+  assertPlanCurrent(plan);
+  refuseIfLinked(cacheDir, resolvedVersion, 'purge runtime data of');
 
   // Not only beside the launcher that would run: an older build of a rolling
   // install, or an install that lost its launcher, can hold data too, and
@@ -4400,6 +5370,18 @@ export function parsePluginArgs(args) {
       continue;
     }
 
+    if (arg === '--from' || arg.startsWith('--from=') || arg === '--as' || arg.startsWith('--as=')) {
+      const name = arg.startsWith('--from') ? 'from' : 'as';
+      const inline = arg.includes('=');
+      const value = inline ? arg.slice(arg.indexOf('=') + 1) : args[i + 1];
+      if (!value || (!inline && value.startsWith('-'))) {
+        throw new Error(`Missing value for --${name}. Example: c8ctl cluster install --from ~/src/camunda/c8run --as 8.10.0`);
+      }
+      result[name] = value;
+      i += inline ? 1 : 2;
+      continue;
+    }
+
     if (arg === '--debug') {
       result.debug = true;
       i += 1;
@@ -4428,6 +5410,15 @@ export function parsePluginArgs(args) {
     i += 1;
   }
 
+  if ((result.from !== undefined || result.as !== undefined) && result.subcommand !== 'install') {
+    throw new Error('--from and --as can only be used with the install subcommand');
+  }
+  if (result.as !== undefined && result.from === undefined) {
+    throw new Error('--as requires --from. Example: c8ctl cluster install --from ~/src/camunda/c8run --as 8.10.0');
+  }
+  if (result.from !== undefined && result.version !== null) {
+    throw new Error('Use --as to name a linked build, not a positional version. Example: c8ctl cluster install --from <dir> --as 8.10.0');
+  }
   if (result.port !== undefined && result.subcommand !== 'start') {
     throw new Error('--port can only be used with the start subcommand');
   }
@@ -4509,6 +5500,7 @@ export const commands = {
       console.log('  c8ctl cluster list');
       console.log('  c8ctl cluster list-remote');
       console.log('  c8ctl cluster install <version>');
+      console.log('  c8ctl cluster install --from <dir> [--as <version>]');
       console.log('  c8ctl cluster delete <version>');
       console.log('  c8ctl cluster purge <version>');
       console.log('  c8ctl cluster secrets [--c8-version <version>] [--physical-tenant <id>] <set|list|path|delete|import|...>');
@@ -4528,9 +5520,10 @@ export const commands = {
       console.log('  physical-tenants  Manage local physical tenants (Camunda 8.10+; forwarded to c8run)');
       console.log('');
       console.log('Options:');
-      console.log('  <version>              Camunda version, alias, or major.minor (default: stable)');
-      console.log('  --c8-version <version> Alternative flag form for version');
-      console.log('  --debug                Stream raw c8run output during start');
+      console.log('  --c8-version <version> Camunda version, alias, or major.minor (default: stable); works for every subcommand');
+      console.log('  <version>              Positional alias for --c8-version (start, install, delete, purge)');
+      console.log('  --debug                Stream raw c8run output and startup diagnostics (spawn command, health checks)');
+      console.log('  --from <dir> [--as <version>] (install only) Link a locally built c8run instead of downloading');
       console.log('  --purge                (stop only) also delete runtime data after stopping');
       console.log('  --physical-tenants <ids> (start only) Extra physical tenants for this run; repeatable');
       console.log('  --physical-tenant <id>   (secrets only) Scope secrets to one physical tenant (also --physical-tenant=<id>)');
@@ -4623,6 +5616,42 @@ export const commands = {
       return;
     }
 
+    // install --from: link a locally built c8run into the cache (#623).
+    if (parsed.subcommand === 'install' && parsed.from !== undefined) {
+      try {
+        const version = parsed.as ?? deriveLinkedVersion(parsed.from);
+        if (!version) {
+          throw new Error('Cannot derive a version from the directory name. Name the build with --as, for example: --as 8.10.0');
+        }
+        validateVersionSpec(version);
+        if (isVersionAlias(version)) {
+          throw new Error(`--as must be a version, not the alias "${version}". Example: --as 8.10.0`);
+        }
+        const cacheDir = getCacheDir();
+        if (ctx?.dryRun) {
+          console.log(JSON.stringify({
+            dryRun: true,
+            command: 'cluster install',
+            version,
+            from: resolve(parsed.from),
+            installDir: join(cacheDir, `c8run-${version}`),
+            args: ['install', '--from', parsed.from, '--as', version],
+          }));
+          return;
+        }
+        // Hold the per-version lock a start holds, so registration never repoints
+        // a link while a start of this version is between spawn and its record.
+        await withVersionLock(cacheDir, version, 'cluster install', () =>
+          linkLocalBuild(cacheDir, parsed.from, version),
+        );
+        logger.info(`Linked local build ${resolve(parsed.from)} as c8run ${version}. Start it with: c8ctl cluster start ${version}`);
+      } catch (error) {
+        logger.error(`Failed to link local build: ${error.message ?? error}`);
+        process.exit(1);
+      }
+      return;
+    }
+
     // install, delete, and purge require an explicit version argument
     if (!parsed.version && (parsed.subcommand === 'install' || parsed.subcommand === 'delete' || parsed.subcommand === 'purge')) {
       const example =
@@ -4635,25 +5664,40 @@ export const commands = {
       process.exit(1);
     }
 
+    // Dry-run delete/purge: preview the target and change nothing (#927).
+    // Aliases resolve as the real command does, without persisting (#927).
     if (parsed.subcommand === 'delete' || parsed.subcommand === 'purge') {
-      sweepStaleInstallDirs(getCacheDir());
-    }
-
-    if (parsed.subcommand === 'delete') {
+      const theCache = getCacheDir();
+      // Resolve the target installation once (#927): the preview shows it, and
+      // the real command acts on that same plan, aborting if it went stale.
+      let plan;
       try {
-        await deleteVersion(getCacheDir(), parsed.version);
+        plan = await planInstallTarget(theCache, parsed.version, { persist: !ctx?.dryRun });
       } catch (error) {
-        logger.error(`Failed to delete version: ${error}`);
+        logger.error(error.message);
         process.exit(1);
       }
-      return;
-    }
-
-    if (parsed.subcommand === 'purge') {
+      if (ctx?.dryRun) {
+        console.log(JSON.stringify({
+          dryRun: true,
+          command: `cluster ${parsed.subcommand}`,
+          version: plan.version,
+          requestedVersion: parsed.version,
+          installDir: plan.installDir,
+          source: plan.source,
+          sourceDir: plan.sourceDir,
+          args: [parsed.subcommand, parsed.version],
+        }));
+        return;
+      }
       try {
-        await purgeClusterData(getCacheDir(), parsed.version);
+        if (parsed.subcommand === 'delete') {
+          await deleteVersion(theCache, parsed.version, plan);
+        } else {
+          await purgeClusterData(theCache, parsed.version, plan);
+        }
       } catch (error) {
-        logger.error(`Failed to purge cluster data: ${error}`);
+        logger.error(`Failed to ${parsed.subcommand === 'delete' ? 'delete version' : 'purge cluster data'}: ${error.message ?? error}`);
         process.exit(1);
       }
       return;
@@ -4678,12 +5722,50 @@ export const commands = {
       // Download Center, so it works offline.
       offline: parsed.subcommand === 'stop',
       cacheDir: theCacheDir,
+      // dry-run must not write the alias cache (#927).
+      persist: !ctx?.dryRun,
     });
 
     // Dry-run start: report the version a real start would select (same
     // local-preferred resolution), but skip install and launch.
     if (ctx?.dryRun && isStart) {
-      console.log(JSON.stringify({ dryRun: true, command: 'cluster start', version, requestedVersion: versionSpec, args: ['start', ...(parsed.startArgs || [])] }));
+      const { cachedVersion, note } = resolveCachedStartVersion(theCacheDir, version, {
+        requireGA: versionSpec === 'stable',
+      });
+      const preview = {
+        dryRun: true,
+        command: 'cluster start',
+        version,
+        requestedVersion: versionSpec,
+        // The exact cached build a real start would launch, or null.
+        cachedVersion,
+        args: ['start', ...(parsed.startArgs || [])],
+      };
+      if (note) preview.note = note;
+      console.log(JSON.stringify(preview));
+      return;
+    }
+
+    // Dry-run stop/install: report the resolved target, but do not stop the
+    // cluster, purge data or download c8run (#927).
+    if (ctx?.dryRun && (parsed.subcommand === 'stop' || parsed.subcommand === 'install')) {
+      const preview = {
+        dryRun: true,
+        command: `cluster ${parsed.subcommand}`,
+        version,
+        requestedVersion: versionSpec,
+        installDir: join(theCacheDir, `c8run-${version}`),
+        args: [parsed.subcommand],
+      };
+      if (parsed.subcommand === 'stop') {
+        preview.purge = parsed.purge === true;
+        // Report the installation a real stop would act on: the live
+        // cluster's version, not the requested one (null if undeterminable).
+        const target = previewStopTarget(theCacheDir);
+        preview.version = target;
+        preview.installDir = target ? join(theCacheDir, `c8run-${target}`) : null;
+      }
+      console.log(JSON.stringify(preview));
       return;
     }
 
@@ -4702,6 +5784,8 @@ export const commands = {
       checkForUpdateHint: parsed.subcommand === 'start' && rolling,
       // --verbose: detailed HTTP diagnostics for the c8run download
       verbose: ctx?.verbose === true,
+      // start: the "already installed" notice is only shown with --verbose
+      quietIfInstalled: parsed.subcommand === 'start',
       // stable: reject (and replace) an install whose build is a prerelease
       requireGA: versionSpec === 'stable',
     };
@@ -4714,8 +5798,13 @@ export const commands = {
 
     if (parsed.subcommand === 'start') {
       try {
-        await ensureC8RunInstalled(config);
-        await startC8Run(config, parsed.debug, parsed.startArgs, parsed.port);
+        // Hold the version lock across install and spawn until the running
+        // record is published, so no concurrent install/delete/purge can
+        // remove the install mid-start.
+        await withVersionLock(theCacheDir, version, 'cluster start', async () => {
+          await ensureC8RunInstalled(config);
+          await startC8Run(config, parsed.debug, parsed.startArgs, parsed.port);
+        });
       } catch (error) {
         logger.error(`Failed to start cluster: ${formatErrorWithCause(error)}`);
         await flushStartHints(config);
@@ -4761,7 +5850,9 @@ export const commands = {
       }
     } else if (parsed.subcommand === 'install') {
       try {
-        await ensureC8RunInstalled(config);
+        await withVersionLock(theCacheDir, version, 'cluster install', () =>
+          ensureC8RunInstalled(config),
+        );
         logger.info(`Version ${version} is ready. Start it with: c8ctl cluster start ${parsed.version || ''}`);
       } catch (error) {
         logger.error(`Failed to install version: ${formatErrorWithCause(error)}`);

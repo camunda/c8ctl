@@ -423,6 +423,13 @@ const CREATE_PI_FLAGS = {
 		type: "string",
 		description: "JSON variables (or @file.json / @- to read from file/stdin)",
 	},
+	startElementId: {
+		type: "string",
+		multiple: true,
+		rejectEmpty: true,
+		description:
+			"Start the instance at this element instead of the start event (repeatable)",
+	},
 	awaitCompletion: {
 		type: "boolean",
 		description: "Wait for process to complete",
@@ -1015,6 +1022,41 @@ const SUSPEND_RESUME_PD_FLAGS = {
 	},
 } as const satisfies Record<string, FlagDef>;
 
+/**
+ * `delete pd`: a key deletes one process definition version;
+ * `--processDefinitionId` deletes every version of a process (or one with
+ * `--version`).
+ */
+const DELETE_PD_FLAGS = {
+	processDefinitionId: {
+		type: "string",
+		description:
+			"Delete every version of this BPMN process ID (or one with --version)",
+		validate: ProcessDefinitionId.assumeExists,
+	},
+	tenantId: {
+		type: "string",
+		description: "Tenant ID (only with --processDefinitionId)",
+		validate: TenantId.assumeExists,
+	},
+	deleteHistory: {
+		type: "boolean",
+		description: "Also delete the historic data of the definition",
+	},
+} as const satisfies Record<string, FlagDef>;
+
+const DELETE_RESOURCE_FLAGS = {
+	deleteHistory: {
+		type: "boolean",
+		description:
+			"Also delete the historic data (process and decision requirements definitions)",
+	},
+} as const satisfies Record<string, FlagDef>;
+
+const DELETE_RESOURCE_POSITIONALS = [
+	{ name: "key", required: true },
+] as const satisfies readonly PositionalDef[];
+
 const GET_INCIDENT_POSITIONALS = [
 	{
 		name: "key",
@@ -1101,7 +1143,7 @@ const CLUSTER_CATALOG_REFRESH_FLAGS: Record<string, FlagDef> = {
 	"from-cluster": {
 		type: "boolean",
 		description:
-			"refresh: use the spec the connected cluster serves (/v3/api-docs)",
+			"refresh: use the Orchestration Cluster API spec the connected cluster serves (/v3/api-docs/Orchestration Cluster API)",
 	},
 };
 
@@ -1608,6 +1650,11 @@ export const COMMAND_REGISTRY = {
 			},
 			{
 				command:
+					"c8ctl create pi --id=myProcess --startElementId=Activity_1 --startElementId=Activity_2",
+				description: "Create a process instance starting at specific elements",
+			},
+			{
+				command:
 					"c8ctl create user --username=john --name='John Doe' --email=john@example.com --password=secret",
 				description: "Create a user",
 			},
@@ -1673,7 +1720,8 @@ export const COMMAND_REGISTRY = {
 
 	delete: {
 		description: "Delete resource",
-		helpDescription: "Delete a resource by key",
+		helpDescription:
+			"Delete a resource by key. Deleting a process definition also deletes its process instances (running ones are cancelled). Their history is kept unless you pass --deleteHistory.",
 		helpResource: "<resource> <key>",
 		hasDetailedHelp: true,
 		helpFooterLabel: "Show delete command with all flags",
@@ -1681,8 +1729,24 @@ export const COMMAND_REGISTRY = {
 		requiresResource: true,
 		helpExamples: [
 			{ command: "c8ctl delete user john", description: "Delete user" },
+			{
+				command: "c8ctl delete pd 2251799813685249",
+				description:
+					"Delete one process definition version (and its instances)",
+			},
+			{
+				command: "c8ctl delete pd --processDefinitionId order-process --yes",
+				description: "Delete every version of a process ID",
+			},
+			{
+				command: "c8ctl delete resource 2251799813686001",
+				description:
+					"Delete a deployed resource (decision requirements, form, ...) by key",
+			},
 		],
 		resources: [
+			"pd",
+			"resource",
 			"user",
 			"role",
 			"group",
@@ -1694,8 +1758,12 @@ export const COMMAND_REGISTRY = {
 		flags: {},
 		resourceFlags: {
 			"cluster-variable": CLUSTER_VARIABLE_TENANT_FLAG,
+			"process-definition": DELETE_PD_FLAGS,
+			resource: DELETE_RESOURCE_FLAGS,
 		},
 		resourcePositionals: {
+			"process-definition": SUSPEND_RESUME_PD_POSITIONALS,
+			resource: DELETE_RESOURCE_POSITIONALS,
 			user: GET_USER_POSITIONALS,
 			role: GET_ROLE_POSITIONALS,
 			group: GET_GROUP_POSITIONALS,
@@ -1926,6 +1994,13 @@ export const COMMAND_REGISTRY = {
 				type: "string",
 				description:
 					"JSON variables (or @file.json / @- to read from file/stdin)",
+			},
+			startElementId: {
+				type: "string",
+				multiple: true,
+				rejectEmpty: true,
+				description:
+					"Start the instance at this element instead of the start event (repeatable)",
 			},
 			fetchVariables: {
 				type: "boolean",
@@ -2830,7 +2905,13 @@ export const COMMAND_REGISTRY = {
 		mutating: false,
 		requiresResource: false,
 		resources: [],
-		flags: {},
+		flags: {
+			"poll-interval": {
+				type: "string",
+				description:
+					"Seconds between polls of the remote tool list; on change, MCP clients are notified (default: 15, 0 disables)",
+			},
+		},
 		helpNotes: [
 			"MCP paths:",
 			"  /mcp/cluster      Cluster administration tools (default)",
@@ -2861,7 +2942,13 @@ export const COMMAND_REGISTRY = {
 		mutating: false,
 		requiresResource: false,
 		resources: [],
-		flags: {},
+		flags: {
+			output: {
+				type: "string",
+				description:
+					'Output format for this help invocation: "json" or "text" (does not persist; --json takes precedence)',
+			},
+		},
 		aliases: ["menu"],
 	},
 

@@ -11,13 +11,13 @@
 
 import createHubClient, { type HubClient } from "@camunda8/hub-api";
 import { C8ctlError, isC8ctlError } from "./c8ctl-error.ts";
-import { type SdkLogLevel, sdkStderrLogTransport } from "./client.ts";
 import {
-	callCluster,
-	classifyClusterError,
-	problemOf,
-} from "./cluster-errors.ts";
-import type { C8ctlContext } from "./context.ts";
+	type SdkLogLevel,
+	sdkStderrLogTransport,
+	withAbort,
+} from "./client.ts";
+import { classifyClusterError, problemOf } from "./cluster-errors.ts";
+import { type C8ctlContext, cancelledError } from "./context.ts";
 
 export type { HubClient };
 
@@ -57,7 +57,11 @@ function withBearerToken(
 	return async (input, init) => {
 		const request = new Request(input, init);
 		request.headers.set("authorization", `Bearer ${await tokenProvider()}`);
-		return base(request);
+		// Keep the caller's signal in the init: a Request's own signal can
+		// lose its link to the source after GC (undici keeps it through a WeakRef).
+		return init?.signal
+			? base(request, { signal: init.signal })
+			: base(request);
 	};
 }
 
@@ -198,16 +202,14 @@ export async function callHub<T>(
 	request: (signal: AbortSignal | undefined) => Promise<T>,
 	ctx: Pick<C8ctlContext, "signal">,
 ): Promise<T> {
+	// Classify the original failure here rather than through `callCluster`:
+	// the cluster classifier drops the cause of a token failure, which would
+	// hide the Hub token status (e.g. HTTP 401) from `classifyHubError`.
+	const { signal } = ctx;
 	try {
-		return await callCluster(request, ctx);
+		return await withAbort(() => request(signal), signal);
 	} catch (error) {
-		if (
-			isC8ctlError(error) &&
-			error.code !== "cancelled" &&
-			error.cause !== undefined
-		) {
-			throw classifyHubError(error.cause);
-		}
-		throw error;
+		if (signal?.aborted) throw cancelledError(signal.reason);
+		throw classifyHubError(error);
 	}
 }

@@ -199,6 +199,46 @@ describe("startStartupReconcile", () => {
 		});
 		assert.deepStrictEqual(changes, ["gone"]);
 	});
+
+	test("steady mode entered by the initial scan leaves no timer after stop", () => {
+		// A leaked interval only keeps the process alive (its tick is a
+		// no-op once stopped), so count live intervals directly.
+		const live = new Set<unknown>();
+		const realSet = globalThis.setInterval;
+		const realClear = globalThis.clearInterval;
+		const trackedSet = (...args: Parameters<typeof setInterval>) => {
+			const handle = realSet(...args);
+			live.add(handle);
+			return handle;
+		};
+		const trackedClear = (handle: Parameters<typeof clearInterval>[0]) => {
+			live.delete(handle);
+			realClear(handle);
+		};
+		Object.assign(globalThis, {
+			setInterval: trackedSet,
+			clearInterval: trackedClear,
+		});
+		try {
+			const r = startStartupReconcile({
+				baseline: new Map(),
+				scan: () => new Map(),
+				fingerprintOf: () => "-",
+				onChange: () => {},
+				intervalMs: INTERVAL,
+				durationMs: 0,
+				steadyIntervalMs: INTERVAL * 2,
+			});
+			assert.strictEqual(live.size, 1, "one interval while steady");
+			r.stop();
+			assert.strictEqual(live.size, 0, "no interval survives stop()");
+		} finally {
+			Object.assign(globalThis, {
+				setInterval: realSet,
+				clearInterval: realClear,
+			});
+		}
+	});
 });
 
 describe("DeployLedger", () => {
@@ -286,6 +326,31 @@ describe("submitted-content check", () => {
 		ledger.forget(file);
 		writeFileSync(file, "<a/>");
 		assert.notStrictEqual(ledger.claim(file, [file]), null);
+	});
+
+	test("save A, deploy reads B, undo to A: the undo deploys and B is a duplicate", () => {
+		// The ledger records the buffers the deploy submitted, not the claim.
+		writeFileSync(file, "<a/>");
+		const ledger = new DeployLedger();
+		ledger.record(file, [file]);
+		writeFileSync(file, "<a2/>");
+		const claimed = ledger.claim(file, [file]);
+		assert.ok(claimed, "save A deploys");
+		writeFileSync(file, "<b/>");
+		const submitted = new Map([[file, contentHash(file)]]);
+		assert.strictEqual(submittedDiffers(claimed, submitted), true);
+		ledger.recordSubmitted(file, claimed, submitted);
+		assert.strictEqual(
+			ledger.claim(file, [file]),
+			null,
+			"B (what was deployed) is a duplicate",
+		);
+		writeFileSync(file, "<a2/>");
+		assert.notStrictEqual(
+			ledger.claim(file, [file]),
+			null,
+			"undo back to A deploys",
+		);
 	});
 
 	test("the same content submitted as claimed keeps the record", () => {

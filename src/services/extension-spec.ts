@@ -132,6 +132,120 @@ function bodyFields(
 	}
 }
 
+/**
+ * Whether a media type is exactly `application/json`, the type the
+ * extension command sends its body as. A vendor JSON type
+ * (`application/merge-patch+json`) is not: a server requiring it would
+ * answer 415 to the `application/json` request.
+ */
+function isPlainJsonMediaType(type: string): boolean {
+	return (type.split(";")[0] ?? "").trim().toLowerCase() === "application/json";
+}
+
+/**
+ * Whether a JSON body schema accepts an object, the only body `--body`
+ * builds (it must be a JSON object). A schema without a type accepts one;
+ * a composition accepts one when its branches allow it.
+ */
+function schemaAcceptsObject(
+	doc: Json,
+	schema: unknown,
+	visiting: Set<unknown>,
+	done: Map<unknown, boolean> = new Map(),
+): boolean {
+	if (schema === undefined || schema === true) return true;
+	if (!isRecord(schema)) return false;
+	// A schema evaluated before (e.g. shared by sibling branches) reuses its
+	// result, so shared references cost linear, not exponential, work.
+	const known = done.get(schema);
+	if (known !== undefined) return known;
+	// Only a true cycle (the schema is on the current path) short-circuits.
+	if (visiting.has(schema)) return true;
+	visiting.add(schema);
+	try {
+		const result = objectAccepted(doc, schema, visiting, done);
+		done.set(schema, result);
+		return result;
+	} finally {
+		visiting.delete(schema);
+	}
+}
+
+function isPlainObject(value: unknown): boolean {
+	return isRecord(value) && !Array.isArray(value);
+}
+
+/** Whether keywords beside `$ref` apply (OpenAPI 3.1 and later). */
+function refSiblingsApply(doc: Json): boolean {
+	const version = typeof doc.openapi === "string" ? doc.openapi : "";
+	return !/^3\.0(\.|$)/.test(version) && !version.startsWith("2");
+}
+
+function objectAccepted(
+	doc: Json,
+	schema: Record<string, unknown>,
+	visiting: Set<unknown>,
+	done: Map<unknown, boolean>,
+): boolean {
+	if (typeof schema.$ref === "string") {
+		if (!schemaAcceptsObject(doc, pointer(doc, schema.$ref), visiting, done)) {
+			return false;
+		}
+		// OpenAPI 3.0 ignores keywords beside `$ref`; 3.1 applies them too.
+		if (!refSiblingsApply(doc)) return true;
+	}
+	// `enum` and `const` restrict the value even without a `type`.
+	if (Array.isArray(schema.enum) && !schema.enum.some(isPlainObject)) {
+		return false;
+	}
+	if ("const" in schema && !isPlainObject(schema.const)) return false;
+	const type = schema.type;
+	if (typeof type === "string" && type !== "object") return false;
+	if (Array.isArray(type) && !type.includes("object")) return false;
+	const all = schema.allOf;
+	if (
+		Array.isArray(all) &&
+		!all.every((s) => schemaAcceptsObject(doc, s, visiting, done))
+	) {
+		return false;
+	}
+	for (const key of ["oneOf", "anyOf"]) {
+		const list = schema[key];
+		if (
+			Array.isArray(list) &&
+			list.length > 0 &&
+			!list.some((s) => schemaAcceptsObject(doc, s, visiting, done))
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Whether the extension command can send an operation's request body: it
+ * sends no body, or a JSON object as `application/json`. A body the
+ * operation offers only as another media type (multipart, form, XML,
+ * binary, text) or whose JSON schema is not an object (an array, a
+ * string) cannot be built from `--body`; such an operation gets no command.
+ */
+export function requestBodyIsSupported(doc: Json, op: Json): boolean {
+	if (op.requestBody === undefined) return true;
+	const body = deref(doc, op.requestBody);
+	if (!body || !isRecord(body.content)) return body?.required !== true;
+	const entries = Object.entries(body.content);
+	if (entries.length === 0) return body.required !== true;
+	return entries.some(
+		([type, media]) =>
+			isPlainJsonMediaType(type) &&
+			schemaAcceptsObject(
+				doc,
+				isRecord(media) ? media.schema : undefined,
+				new Set(),
+			),
+	);
+}
+
 /** One operation of the document, before naming. */
 interface RawOperation {
 	operationId: string;
@@ -144,6 +258,8 @@ interface RawOperation {
 	bodyFields: string[];
 	requestBodyContentTypes: string[];
 	hasRequestBody: boolean;
+	/** Whether the command can send the request body (see `requestBodyIsSupported`). */
+	bodySupported: boolean;
 	vendorExtensions?: Record<string, unknown>;
 }
 
@@ -205,6 +321,7 @@ function collectOperations(doc: Json): RawOperation[] {
 				bodyFields: [...fields].sort(),
 				requestBodyContentTypes: contentTypes,
 				hasRequestBody: op.requestBody !== undefined,
+				bodySupported: requestBodyIsSupported(doc, op),
 				...(Object.keys(vendorExtensions).length > 0 && { vendorExtensions }),
 			});
 		}
@@ -245,7 +362,8 @@ export interface SpecOperationsOptions {
 /**
  * The catalogue operations of an OpenAPI document, named with
  * `computeCliNaming`. An operation without a command (`x-cli.exclude`, a
- * method the transport does not send, or an operator operation without
+ * method the transport does not send, a request body it cannot build
+ * (`requestBodyIsSupported`), or an operator operation without
  * `operator`) has `cli: null`.
  *
  * @throws {C8ctlError} `invalid-spec` for a malformed document or `x-cli`,
@@ -282,6 +400,7 @@ export async function specOperations(
 		const visible =
 			cli &&
 			(options.operator || cli.audience !== "operator") &&
+			op.bodySupported &&
 			cliWordsAreSafe(cli, op.queryParams);
 		return {
 			operationId: op.operationId,

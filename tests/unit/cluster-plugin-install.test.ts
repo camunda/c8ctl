@@ -13,7 +13,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import {
 	C8RUN_BINARY,
@@ -357,6 +357,100 @@ describe("Cluster Plugin – ensureC8RunInstalled", () => {
 			});
 		}
 	});
+
+	for (const [label, response] of [
+		["the remote reports an ETag", { etag: '"etag-remote"' }],
+		[
+			"the remote reports only Last-Modified",
+			{ lm: "Sat, 12 Dec 2026 10:00:00 GMT" },
+		],
+		["the remote reports no version signal", {}],
+		["the update check fails (offline)", null],
+	] as const) {
+		test(`keeps an older cached build without an ETag file and its runtime data when ${label}`, async () => {
+			const config = {
+				cacheDir: tempDir,
+				version: "8.8",
+				isRolling: true,
+				checkForUpdates: true,
+			};
+			// A build cached before c8ctl stored ETags: binary plus runtime data.
+			const installDir = join(tempDir, "c8run-8.8");
+			const binaryDir = join(installDir, "c8run-8.8.1");
+			const dataFile = join(binaryDir, "camunda-data", "segment.log");
+			const journalFile = join(
+				binaryDir,
+				"camunda-zeebe-8.8.1",
+				"data",
+				"raft-partition",
+				"journal.log",
+			);
+			mkdirSync(dirname(dataFile), { recursive: true });
+			mkdirSync(dirname(journalFile), { recursive: true });
+			writeFileSync(join(binaryDir, C8RUN_BINARY), "");
+			writeFileSync(dataFile, "process data");
+			writeFileSync(journalFile, "journal");
+			assert.strictEqual(plugin.readStoredETag(config), null);
+
+			const requests: string[] = [];
+			const originalFetch = globalThis.fetch;
+			Object.defineProperty(globalThis, "fetch", {
+				value: async (_url: string, init?: { method?: string }) => {
+					requests.push(init?.method ?? "GET");
+					if (response === null) throw new Error("getaddrinfo ENOTFOUND");
+					return {
+						ok: true,
+						headers: {
+							get: (h: string) =>
+								h === "etag"
+									? "etag" in response
+										? response.etag
+										: null
+									: h === "last-modified"
+										? "lm" in response
+											? response.lm
+											: null
+										: null,
+						},
+					};
+				},
+				writable: true,
+				configurable: true,
+			});
+
+			try {
+				await plugin.ensureC8RunInstalled(config);
+			} finally {
+				Object.defineProperty(globalThis, "fetch", {
+					value: originalFetch,
+					writable: true,
+					configurable: true,
+				});
+			}
+
+			assert.deepStrictEqual(
+				requests,
+				["HEAD"],
+				"only the update check, no download",
+			);
+			assert.strictEqual(readFileSync(dataFile, "utf-8"), "process data");
+			assert.strictEqual(readFileSync(journalFile, "utf-8"), "journal");
+			assert.ok(existsSync(join(binaryDir, C8RUN_BINARY)), "binary kept");
+			const expected =
+				response === null
+					? null
+					: "etag" in response
+						? response.etag
+						: "lm" in response
+							? response.lm
+							: null;
+			assert.strictEqual(
+				plugin.readStoredETag(config),
+				expected,
+				"records the remote version signal (if any) for the next check",
+			);
+		});
+	}
 
 	test("purgeInstalledVersion removes install dir and ETag file", async () => {
 		const config = {

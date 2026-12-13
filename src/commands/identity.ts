@@ -77,15 +77,9 @@ export {
 } from "./identity-users.ts";
 
 type AssignTargetFlag =
-	| "to-user"
-	| "to-group"
-	| "to-tenant"
-	| "to-mapping-rule";
+	"to-user" | "to-group" | "to-tenant" | "to-mapping-rule";
 type UnassignSourceFlag =
-	| "from-user"
-	| "from-group"
-	| "from-tenant"
-	| "from-mapping-rule";
+	"from-user" | "from-group" | "from-tenant" | "from-mapping-rule";
 
 const ASSIGN_TARGET_FLAGS: readonly AssignTargetFlag[] = [
 	"to-user",

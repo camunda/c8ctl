@@ -142,6 +142,28 @@ Per-invocation request state — whether `--dry-run` / `--verbose` were passed �
 - **Profile services** (`src/services/profiles.ts`): `listProfiles`, `getProfile`, `addProfile`, `updateProfile`, `removeProfile`. They read and write `profiles.json` in `ctx.dataDir` and Modeler connections in `ctx.modelerDir` (read-only); an explicit dir is never created by a read. Results are `ProfileSummary`s: no secrets (client secret, password, header values; `hasClientSecret` and `hasPassword` only say whether one is stored), and `ref` is what a host passes as `target.profile` (`modeler:<connection id>` for a Modeler connection). Every profile created gets an `id`, kept across renames and by `addProfile` with `replace`; a host may pass its own (e.g. to keep the ids of imported connections), and `updateProfile` sets one only on a profile without it (profiles from before ids were generated). A host may also store a `targetType` and the Operate and Tasklist URLs with a profile. A profile with a Modeler connection's id takes that connection over: the `modeler:` entry is no longer listed, and `modeler:<name or id>` resolves to the profile. Once the Modeler imported its connections (`connectionManagerPlugin.c8connectionsImported` in its `settings.json`), c8ctl offers none of the old copy: a `modeler:` name resolves only to a profile that took it over. `updateProfile` keeps stored fields it does not know, e.g. ones a newer c8ctl added. `addProfile` fails with `profile-exists` unless `replace: true`; `updateProfile` keeps the fields an update leaves out (secrets included), removes the ones set to `null`, and renames on a new `name`; changing or removing a `modeler:` profile is `invalid-input`. Session state (`use`, `which`, the active profile) and prompts stay in the CLI: `remove profile` clears the session's active profile itself.
 - **Plugins are CLI surfaces.** A default plugin command is a CLI wrapper like a core command: it parses its arguments, prompts and renders, and the work it shares with hosts is a core service it calls (examples: `feel evaluate` on the cluster calls `evaluateExpression`; `setup` starts its first process instance with `createProcessInstance`). A plugin never calls an operation on an SDK client itself. `build:plugins` loads `src/` from `dist/` in plugin bundles instead of inlining a copy, so a plugin and the core share one `C8ctlError`. Onboarding journeys (`setup`, `modeler install`, `skills install`, `mcp install`) stay plugin-only.
 
+### Opening and triaging issues
+
+c8ctl labels issues like the Camunda SDKs, so its defects count in the same quality metrics. The rules are the "Opening issues" section of [camunda/sdk-infra `policies/AGENTS.md`](https://github.com/camunda/sdk-infra/blob/main/policies/AGENTS.md); this section adds what is specific to c8ctl.
+
+End every issue you open with these lines (one per line, plain text):
+
+```
+Type: bug | enhancement | documentation | question
+Found-by: review | ci | conformance-test | performance-test | integration | manual-test | audit | user
+Affects: main | stable | both
+Severity: critical | high | medium | low
+Introduced-by: <commit, PR or release tag>   (optional)
+```
+
+`Found-by`, `Affects` and `Severity` are required for bugs and left out otherwise. [`.github/workflows/issue-labels.yml`](.github/workflows/issue-labels.yml) (the shared sdk-infra workflow) turns the lines and the issue form's answers into labels, and adds `needs-triage` with a reminder while a bug lacks one of them. An issue created with a workflow's `GITHUB_TOKEN` triggers no workflow, so such a caller sets the labels directly.
+
+- **Found-by** is the layer that caught the bug, not who typed the issue: a bug found while reviewing a PR is `review` even when filed later; failures in this repo's tests or CI are `ci`; bugs found by the generated REST API suite over c8ctl, by Desktop Modeler or other consumers are `integration`; running c8ctl by hand against a cluster (QA included) is `manual-test`; a deliberate sweep or root-causing another bug is `audit`. Anything reported by someone outside the team (users, colleagues, support, Slack) is `user`; the workflow defaults bugs from logins outside its `team` input to it.
+- **Affects:** `main` is the alpha line (npm `alpha`), `stable` the latest release (npm `latest`, the `release` branch). A bug in a feature that is not in the latest release yet affects `main` only.
+- **Severity:** `critical` = data loss, security, or production down with no workaround; `high` = core feature broken, painful workaround; `medium` = broken, reasonable workaround; `low` = cosmetic, docs-level, or test-only. Leaking credentials and destructive wrong operations are at least `high`.
+- **Area:** also add one or two `area/*` labels (the workflow does not set them): `area/commands`, `area/deploy`, `area/api-catalog`, `area/cluster`, `area/plugins`, `area/auth`, `area/mcp`, `area/services`, `area/packaging`, `area/ci`, `area/docs`. The label descriptions say what each covers.
+- A bug report that turns out to be intended behaviour gets `not-a-bug` instead of `bug`.
+
 ### Commit message guidelines
 
 We use Conventional Commits.
@@ -290,6 +312,15 @@ Never skip the lint and type-check steps before pushing.
 - run `npm run build` before `npm test` — this enables the full test suite and prevents build-dependent tests from being skipped. It also catches compilation and type errors early.
 - on changes, make sure all tests pass and a build via `npm run build` works without errors
 
+#### Integration tests are opt-in — never against whatever answers on localhost:8080
+
+`npm test` runs the unit tests only. The integration suite deploys processes, starts instances and suspends and batch-operates on definitions, so `npm run test:integration` (`scripts/run-integration-tests.ts`) needs both of these. Without `C8CTL_INTEGRATION` it skips with a message (exit 0); with `C8CTL_INTEGRATION=1` and a missing, invalid or non-`http://localhost:8080` `CAMUNDA_BASE_URL` it fails with an error (exit 1):
+
+- `C8CTL_INTEGRATION=1` — your confirmation that the target is a **disposable** test cluster;
+- `CAMUNDA_BASE_URL` — the explicit cluster address (there is no fallback; today it must be on `http://localhost:8080`, which parts of the suite address directly).
+
+CI sets both for its throwaway Docker cluster. Agents must not set them unless the engineer has started a disposable cluster for this purpose: on shared machines, localhost:8080 may be a live engine ([#1074](https://github.com/camunda/c8ctl/issues/1074)).
+
 #### Release security gate
 
 Publishing (`.github/workflows/release.yml`) is gated on camunda/sdk-infra's security gate. It blocks while there are open code scanning or runtime Dependabot alerts at `high` or above, or any secret scanning alert. See [RELEASE.md](RELEASE.md#security-gate) for what it checks and how to unblock it.
@@ -368,7 +399,16 @@ If you find yourself wanting to promote a flag into the top-level Flags section:
 - This file is the single source for everything else, including the triage procedure.
 - The `.claude/skills/steward` skill only points here, so it adds no second copy of any rule.
 - Derive, don't duplicate: duplicated content is limited to the stable tenet, so there is no drift surface. Add new rules here, not in `CLAUDE.md` or the skill.
-- [`tests/unit/agent-instructions.test.ts`](tests/unit/agent-instructions.test.ts) guards the chain.
+- [`tests/unit/agent-instructions.test.ts`](tests/unit/agent-instructions.test.ts) guards the chain, including the steward skill's `description`, which is what makes an agent pick the skill for CI failures and PR events.
+
+#### Checking that the chain still holds
+
+Load behaviour depends on the Claude Code and harness version (see [the instruction-loading issue](https://github.com/camunda/c8ctl/issues/656)), so the guard test alone does not prove agents read this file. Check periodically, and whenever Claude Code or the agent harness changes version:
+
+- Search agent-authored PRs and comments for "flaky", "flake", "unrelated", "pre-existing" and claims that a failure passed on re-run. Read each hit in context: it is a regression only if it dismisses a failure or reports a retry (the tenet itself, "there are no flaky tests", also matches).
+- Check Actions `run_attempt` on agent-authored PRs: an agent should never re-run a job, and every failure should carry a diagnosis (test defect or product defect).
+- Re-run the canary: in the additional-directory layout agent sessions use, ask a headless agent for two distinct tokens, one unique to this file and one unique to `CLAUDE.md`, and require both: a token present in both files would be found even if this file never loaded.
+- If the Windows `cluster stop` orphan-process symptom recurs, the [signature-capture retry](https://github.com/camunda/c8ctl/pull/654) was not enough; make `cluster stop` independent of the signature query.
 
 ### Work environment
 

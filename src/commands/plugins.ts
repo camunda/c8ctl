@@ -12,6 +12,7 @@ import {
 	handleCommandError,
 	type Logger,
 	SilentError,
+	upgradeCommand,
 } from "../core/index.ts";
 import {
 	addPluginToRegistry,
@@ -26,6 +27,7 @@ import {
 	getPluginIncompatibilities,
 	getRegisteredPlugins,
 	getVersionFromSource,
+	isC8ctlPluginPackage,
 	isPluginRegistered,
 	readHostRequirement,
 	removePluginFromRegistry,
@@ -273,31 +275,6 @@ export const loadPluginCommand = defineCommand(
 );
 
 /**
- * Check if a package has a c8ctl plugin file
- */
-function hasPluginFile(packagePath: string): boolean {
-	return (
-		existsSync(join(packagePath, "c8ctl-plugin.js")) ||
-		existsSync(join(packagePath, "c8ctl-plugin.ts"))
-	);
-}
-
-/**
- * Check if a package is a valid c8ctl plugin
- */
-function isValidPlugin(pkgPath: string): boolean {
-	const pkgJsonPath = join(pkgPath, "package.json");
-	if (!existsSync(pkgJsonPath)) return false;
-
-	try {
-		const pkgJson = JSON.parse(readFileSync(pkgJsonPath, "utf-8"));
-		return hasPluginFile(pkgPath) && pkgJson.keywords?.includes("c8ctl");
-	} catch {
-		return false;
-	}
-}
-
-/**
  * Get package name from a valid plugin directory
  */
 function getPackageName(pkgPath: string): string | null {
@@ -415,7 +392,7 @@ function getInstalledPluginNames(pluginsDir: string): Set<string> {
 
 	for (const dependencyName of listTopLevelDependencies(pluginsDir)) {
 		const pkgPath = resolvePackagePath(nodeModulesPath, dependencyName);
-		if (!isValidPlugin(pkgPath)) continue;
+		if (!isC8ctlPluginPackage(pkgPath)) continue;
 		const name = getPackageName(pkgPath);
 		if (name) {
 			names.add(name);
@@ -451,7 +428,11 @@ function extractPackageNameFromUrl(
 				for (const dependencyName of dependencyNames) {
 					const pkgPath = resolvePackagePath(nodeModulesPath, dependencyName);
 					const name = getPackageName(pkgPath);
-					if (name && !existingNames.has(name) && isValidPlugin(pkgPath)) {
+					if (
+						name &&
+						!existingNames.has(name) &&
+						isC8ctlPluginPackage(pkgPath)
+					) {
 						return name;
 					}
 				}
@@ -460,7 +441,7 @@ function extractPackageNameFromUrl(
 			// Fallback: return the first valid plugin found
 			for (const dependencyName of dependencyNames) {
 				const pkgPath = resolvePackagePath(nodeModulesPath, dependencyName);
-				if (!isValidPlugin(pkgPath)) continue;
+				if (!isC8ctlPluginPackage(pkgPath)) continue;
 				const name = getPackageName(pkgPath);
 				if (name) return name;
 			}
@@ -597,7 +578,7 @@ function addPluginIfFound(
 				.forEach((scopedPkg) => {
 					const packageNameWithScope = `${entry}/${scopedPkg}`;
 					const packagePath = join(nodeModulesPath, entry, scopedPkg);
-					if (hasPluginFile(packagePath)) {
+					if (isC8ctlPluginPackage(packagePath)) {
 						installedPlugins.add(packageNameWithScope);
 					}
 				});
@@ -607,7 +588,7 @@ function addPluginIfFound(
 	} else {
 		// Regular package
 		const packagePath = join(nodeModulesPath, entry);
-		if (hasPluginFile(packagePath)) {
+		if (isC8ctlPluginPackage(packagePath)) {
 			installedPlugins.add(entry);
 		}
 	}
@@ -642,7 +623,10 @@ function isUrlSource(source: string): boolean {
 	return (
 		source.includes("://") ||
 		source.startsWith("git+") ||
-		source.startsWith("git@") ||
+		// SSH scp-style Git source with any user (`deploy@host:org/x.git`).
+		// npm alias specs (`name@npm:real`) also match, so callers check
+		// parseNpmAliasSource first.
+		/^[^@/:\s]+@[^:/@\s]+:/.test(source) ||
 		source.startsWith("github:")
 	);
 }
@@ -656,12 +640,153 @@ function resolveInstallTarget(
 	version?: string,
 ): string {
 	if (!version) {
-		return source;
+		return latestInstallTarget(source);
 	}
 
-	return isUrlSource(source)
-		? `${source.split("#")[0]}#${version}`
-		: `${packageName}@${version}`;
+	// npm alias source (`alias@npm:real[@range]`): keep the alias and pin the
+	// real package, so the install never fetches an unrelated `alias` package.
+	// Checked before the URL test: an alias named `git` gives `git@npm:...`,
+	// which would otherwise look like an SSH Git source.
+	const alias = parseNpmAliasSource(source);
+	if (alias) return `${alias.alias}@npm:${alias.real}@${version}`;
+	if (isUrlSource(source)) return `${source.split("#")[0]}#${version}`;
+	return `${stripVersionSuffix(packageName)}@${version}`;
+}
+
+/**
+ * Unpinned form of a plugin source: the npm name, alias or URL without the
+ * version or ref a `downgrade`/versioned `upgrade` pinned. Local (`file:`)
+ * and other sources are returned unchanged. The registry name may itself be
+ * version-qualified (`load plugin foo@0.9.0`), so the npm name comes from the
+ * source with its version stripped, never from the registry name.
+ */
+function unpinnedSource(source: string): string {
+	if (isLocalSource(source)) return source;
+	const alias = parseNpmAliasSource(source);
+	if (alias) return `${alias.alias}@npm:${alias.real}`;
+	if (isUrlSource(source)) return source.split("#")[0];
+	const bare = stripVersionSuffix(source);
+	return NPM_PACKAGE_NAME.test(bare) ? bare : source;
+}
+
+/**
+ * Install target for a plain `upgrade plugin <name>`: the latest release
+ * (or the default ref of a URL source), never a version pinned earlier.
+ */
+function latestInstallTarget(source: string): string {
+	if (isLocalSource(source)) return source;
+	const base = unpinnedSource(source);
+	if (parseNpmAliasSource(base) || NPM_PACKAGE_NAME.test(base)) {
+		return `${base}@latest`;
+	}
+	return base;
+}
+
+/**
+ * Local sources (`file:` specs, paths, tarballs such as `my-plugin.tgz`) are
+ * reinstalled as stored: they have no registry version to move to.
+ */
+function isLocalSource(source: string): boolean {
+	// URL/Git sources are never local, even when a ref ends in `.tgz`.
+	if (parseNpmAliasSource(source) || isUrlSource(source)) return false;
+	return (
+		source.startsWith("file:") ||
+		/^(\.{1,2}|~)?[\\/]/.test(source) ||
+		/^[a-z]:[\\/]/i.test(source) ||
+		/\.(tgz|tar|tar\.gz)$/i.test(source)
+	);
+}
+
+const NPM_PACKAGE_NAME =
+	/^(@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/i;
+
+/**
+ * Parse an npm alias spec `alias@npm:real[@range]` (either side may be scoped).
+ */
+function parseNpmAliasSource(
+	source: string,
+): { alias: string; real: string } | null {
+	const idx = source.indexOf("@npm:", 1);
+	if (idx <= 0) return null;
+	const alias = source.slice(0, idx);
+	if (!NPM_PACKAGE_NAME.test(alias)) return null;
+	const rest = source.slice(idx + "@npm:".length);
+	const real = stripVersionSuffix(rest);
+	return real ? { alias, real } : null;
+}
+
+/**
+ * Strip an `@version` / `@npm:...` suffix from a package spec, keeping a
+ * leading scope: `foo@1.2.3` -> `foo`, `@s/foo@1` -> `@s/foo`.
+ */
+function stripVersionSuffix(spec: string): string {
+	const at = spec.indexOf("@", spec.startsWith("@") ? 1 : 0);
+	return at > 0 ? spec.slice(0, at) : spec;
+}
+
+/**
+ * Whether a store package is already registered, also under a version-pinned
+ * or aliased registration (`load plugin foo@1.2.3` registers `foo@1.2.3`).
+ */
+function isStorePackageRegistered(packageName: string): boolean {
+	if (isPluginRegistered(packageName)) return true;
+	return getRegisteredPlugins().some(
+		(p) => stripVersionSuffix(p.name) === packageName,
+	);
+}
+
+/**
+ * npm source to record for a store package: its directory name, or an alias
+ * spec `dir@npm:real` when package.json names a different package.
+ */
+function storePackageSource(pluginsDir: string, packageName: string): string {
+	try {
+		const pkg: unknown = JSON.parse(
+			readFileSync(
+				join(
+					pluginsDir,
+					"node_modules",
+					...packageName.split("/"),
+					"package.json",
+				),
+				"utf-8",
+			),
+		);
+		const name =
+			typeof pkg === "object" && pkg !== null && "name" in pkg
+				? pkg.name
+				: undefined;
+		if (typeof name === "string" && name.length > 0 && name !== packageName)
+			return `${packageName}@npm:${name}`;
+	} catch {
+		// fall back to the directory name
+	}
+	return packageName;
+}
+
+/**
+ * Adopt a limbo plugin (#1049): one present in the plugin store
+ * (`plugins/node_modules`) but missing from the registry (`plugins.json`).
+ * Startup loading scans the store, so such a plugin works; registering it with
+ * its npm source lets the registry-driven verbs (upgrade, downgrade, sync)
+ * manage it. Returns true when the plugin was adopted.
+ */
+function adoptLimboPlugin(
+	logger: Logger,
+	pluginsDir: string,
+	packageName: string,
+): boolean {
+	if (isStorePackageRegistered(packageName)) return false;
+	// Same detection as startup loading/sync: only a real c8ctl plugin
+	// (with a c8ctl-plugin marker file) found by scanning the store is adopted,
+	// so transitive deps and traversal names like "../foo" are never registered.
+	if (!scanInstalledPlugins(join(pluginsDir, "node_modules")).has(packageName))
+		return false;
+	addPluginToRegistry(packageName, storePackageSource(pluginsDir, packageName));
+	logger.info(`Adopted unregistered plugin ${packageName} into the registry`, {
+		essential: true,
+	});
+	return true;
 }
 
 /**
@@ -717,7 +842,7 @@ export const listPluginsCommand = defineCommand(
 					Name: name,
 					Version:
 						getInstalledPluginVersion(nodeModulesPath, name) ?? "Unknown",
-					Status: "⚠ Not in registry",
+					Status: "⚠ Not in registry (limbo)",
 					Source: "Unknown",
 					"Installed At": "Unknown",
 				});
@@ -790,6 +915,12 @@ export const syncPluginsCommand = defineCommand(
 
 		logger.info("Starting plugin synchronization...");
 		logger.info("");
+
+		// Adopt limbo plugins (installed in the store, missing from the
+		// registry) so they are synced like any registered plugin (#1049)
+		for (const name of scanInstalledPlugins(nodeModulesPath)) {
+			adoptLimboPlugin(logger, pluginsDir, name);
+		}
 
 		// Get registered plugins (local source of truth)
 		const registeredPlugins = getRegisteredPlugins();
@@ -921,6 +1052,11 @@ export const upgradePluginCommand = defineCommand(
 			);
 		}
 
+		const pluginsDir = ensurePluginsDir();
+
+		// A limbo plugin (in the store, not in the registry) is adopted (#1049)
+		adoptLimboPlugin(logger, pluginsDir, packageName);
+
 		// Check if plugin is registered
 		if (!isPluginRegistered(packageName)) {
 			logger.info('Run "c8ctl list plugins" to see installed plugins', {
@@ -930,7 +1066,6 @@ export const upgradePluginCommand = defineCommand(
 		}
 
 		const pluginEntry = getPluginEntry(packageName);
-		const pluginsDir = ensurePluginsDir();
 
 		const source = pluginEntry?.source ?? packageName;
 
@@ -971,10 +1106,12 @@ export const upgradePluginCommand = defineCommand(
 				stdio: "inherit",
 			});
 
-			// Update registry with new source if version was specified
-			if (version) {
-				addPluginToRegistry(packageName, installTarget);
-			}
+			// Record the source: the pinned target for a versioned upgrade,
+			// the unpinned base otherwise, so an earlier pin is dropped.
+			addPluginToRegistry(
+				packageName,
+				version ? installTarget : unpinnedSource(source),
+			);
 
 			// Clear plugin cache
 			clearLoadedPlugins();
@@ -1011,6 +1148,11 @@ export const downgradePluginCommand = defineCommand(
 			);
 		}
 
+		const pluginsDir = ensurePluginsDir();
+
+		// A limbo plugin (in the store, not in the registry) is adopted (#1049)
+		adoptLimboPlugin(logger, pluginsDir, packageName);
+
 		// Check if plugin is registered
 		if (!isPluginRegistered(packageName)) {
 			logger.info('Run "c8ctl list plugins" to see installed plugins', {
@@ -1020,7 +1162,6 @@ export const downgradePluginCommand = defineCommand(
 		}
 
 		const pluginEntry = getPluginEntry(packageName);
-		const pluginsDir = ensurePluginsDir();
 
 		const source = pluginEntry?.source ?? packageName;
 
@@ -1248,7 +1389,7 @@ export const doctorPluginCommand = defineCommand(
 					"names appears above under a different plugin, that plugin has taken it over and it works.",
 			);
 			say(
-				"To resolve: upgrade c8ctl with 'npm install -g @camunda8/cli@latest', or install a plugin " +
+				`To resolve: upgrade c8ctl with ${upgradeCommand("latest")} Or install a plugin ` +
 					"release that supports this version. See docs/plugins.md for the requirement contract.",
 			);
 		}

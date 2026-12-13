@@ -34,20 +34,21 @@
     "build:vendor:element-template": "esbuild default-plugins/element-template/vendor-src/bundle-entry.js --bundle --format=cjs --platform=node --outfile=dist/vendor/bpmn-element-templates.cjs",
     "build:vendor:bpmnlint": "node scripts/build-bpmnlint-vendor.mjs",
     "build:plugins": "node scripts/build-plugins.mjs",
-    "build:dist": "npm run clean && tsc && npm run copy-plugins && npm run build:plugins && npm run build:vendor && npm run copy-templates",
+    "build:dist": "npm run clean && node node_modules/typescript/bin/tsc && npm run copy-plugins && npm run build:plugins && npm run build:vendor && npm run copy-templates",
     "build": "npm run lint && npm run sync:readme && npm run sync:docs && npm run build:dist",
     "lint": "biome check src/ tests/ scripts/ default-plugins/",
     "lint:src": "biome check src/ scripts/",
-    "typecheck": "tsc --noEmit -p tsconfig.check.json",
+    "typecheck": "node node_modules/typescript/bin/tsc --noEmit -p tsconfig.check.json",
     "check:architecture": "node --experimental-strip-types --import ./tests/utils/isolate-user-data-dir.ts --test tests/unit/layering-import-boundary.test.ts tests/unit/sdk-boundary.test.ts tests/unit/services-boundary.test.ts tests/unit/no-runtime-global-reads-in-handlers.test.ts",
     "check:layering": "node --experimental-strip-types --import ./tests/utils/isolate-user-data-dir.ts --test tests/unit/layering-import-boundary.test.ts",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "copy-plugins": "node -e \"const fs=require('fs');const src='default-plugins';const dest='dist/default-plugins';if(fs.existsSync(src)){fs.cpSync(src,dest,{recursive:true,filter:(s)=>!s.endsWith('.ts')})}\"",
     "copy-templates": "node -e \"const fs=require('fs');const src='src/templates';const dest='dist/templates';if(fs.existsSync(src)){fs.cpSync(src,dest,{recursive:true})}\"",
     "prepublishOnly": "npm run build",
-    "test": "npm run test:unit && npm run test:integration",
+    "test": "npm run test:unit",
     "test:unit": "npm run build:dist && node --experimental-strip-types scripts/run-unit-tests.ts",
-    "test:integration": "npm run build:vendor && node --experimental-strip-types --experimental-test-isolation=none --import ./tests/utils/isolate-user-data-dir.ts --test tests/integration/*.test.ts",
+    "test:unit:stress": "npm run test:unit -- --test-concurrency=64",
+    "test:integration": "npm run build:vendor && node --experimental-strip-types scripts/run-integration-tests.ts",
     "dev": "node src/index.ts",
     "cli": "node src/index.ts",
     "sync:readme": "node --experimental-strip-types scripts/sync-readme-commands.ts",
@@ -83,9 +84,9 @@
   ],
   "dependencies": {
     "@camunda8/hub-api": "0.2.0",
-    "@camunda8/orchestration-cluster-api": "11.0.0-alpha.34",
+    "@camunda8/orchestration-cluster-api": "11.0.0-alpha.35",
     "@modelcontextprotocol/sdk": "^1.29.0",
-    "camunda-schema-bundler": "^2.6.1",
+    "camunda-schema-bundler": "^2.7.0",
     "jsonc-parser": "^3.3.1",
     "semver": "^7.6.3",
     "yaml": "^2.9.1"
@@ -101,6 +102,7 @@
     "ajv": "^8.20.0",
     "esbuild": "^0.28.0",
     "semantic-release": "^25.0.3",
-    "typescript": "^6.0.2"
+    "typescript": "^7.0.0",
+    "typescript-compiler-api": "npm:typescript@^6.0.3"
   }
 }
