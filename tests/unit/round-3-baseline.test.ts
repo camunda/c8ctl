@@ -337,6 +337,17 @@ describe("baseline: plugins.ts load plugin validation guards", () => {
 });
 
 describe("baseline: plugins.ts unload/upgrade/downgrade plugin guards", () => {
+	for (const name of ["../..", "..", "@scope/..", "foo/../..", "/tmp"]) {
+		test(`\`c8 unload plugin ${name} --force\` → exit 1 + 'Invalid plugin name'`, async () => {
+			const result = await c8("unload", "plugin", name, "--force");
+			assertExitOneWithMessage(
+				result,
+				"Invalid plugin name",
+				`unload plugin (non-package name ${name})`,
+			);
+		});
+	}
+
 	test("`c8 unload plugin nonexistent-pkg-xyz` → exit 1 + 'is neither registered nor installed'", async () => {
 		const result = await c8("unload", "plugin", "nonexistent-pkg-xyz");
 		assertExitOneWithMessage(

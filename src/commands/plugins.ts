@@ -499,6 +499,14 @@ export const unloadPluginCommand = defineCommand(
 			);
 		}
 
+		// The name becomes a path under the store's node_modules: reject
+		// traversal and anything else that is not an npm package name.
+		if (!NPM_PACKAGE_NAME.test(packageName)) {
+			throw new Error(
+				`Invalid plugin name "${packageName}": expected an npm package name such as "my-plugin" or "@scope/my-plugin".`,
+			);
+		}
+
 		const pluginsDir = ensurePluginsDir();
 		const isRegistered = isPluginRegistered(packageName);
 		const isPresent = existsSync(join(pluginsDir, "node_modules", packageName));
