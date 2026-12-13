@@ -891,6 +891,14 @@ describe("Cluster Plugin – purgeClusterData", () => {
 		assert.strictEqual(plugin.hasConflictingLegacyMarker(tempDir), true);
 	});
 
+	test("an unreadable migration note still reports a conflicting marker", () => {
+		writeFileSync(join(tempDir, "cluster.version"), "8.10.1");
+		plugin.writeRunningClusterRecord(tempDir, { version: "8.9", active: true });
+		// A directory stands in for an unreadable cluster.legacy-migrated file.
+		mkdirSync(join(tempDir, "cluster.legacy-migrated"));
+		assert.strictEqual(plugin.hasConflictingLegacyMarker(tempDir), true);
+	});
+
 	test("a marker naming another version replaces a record that owns no cluster", () => {
 		plugin.writeRunningClusterRecord(tempDir, { version: "8.9", port: 8081 });
 		writeFileSync(join(tempDir, "cluster.active"), "");

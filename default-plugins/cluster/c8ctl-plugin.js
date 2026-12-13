@@ -2149,7 +2149,13 @@ function legacyMarkersAlreadyMigrated(
   identity = legacyMarkersIdentity(LEGACY_MARKER_FILES.map((name) => join(cacheDir, name))),
 ) {
   const leftoverFile = join(cacheDir, LEGACY_LEFTOVER_FILE);
-  return existsSync(leftoverFile) && readFileSync(leftoverFile, 'utf-8') === identity;
+  try {
+    return existsSync(leftoverFile) && readFileSync(leftoverFile, 'utf-8') === identity;
+  } catch {
+    // Unreadable bookkeeping: treat the markers as unmigrated, so the
+    // version-conflict check still runs (fail closed).
+    return false;
+  }
 }
 
 function recordOwnsCluster(state) {
