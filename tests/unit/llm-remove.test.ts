@@ -210,6 +210,7 @@ describe("c8ctl llm remove", () => {
 			assert.ok(isRecord(output));
 			assert.strictEqual(output.status, "success");
 			assert.deepStrictEqual(output.removed, LLM_SECRETS);
+			assert.match(String(output.warning), /restarted/);
 			assert.deepStrictEqual(readState(sandbox.stateFile), [
 				"UNRELATED_SECRET",
 			]);
@@ -231,6 +232,7 @@ describe("c8ctl llm remove", () => {
 			assert.ok(isRecord(output));
 			assert.strictEqual(output.status, "success");
 			assert.deepStrictEqual(output.removed, ["CAMUNDA_PROVIDED_LLM_API_KEY"]);
+			assert.match(String(output.warning), /restarted/);
 			assert.deepStrictEqual(readState(sandbox.stateFile), []);
 		} finally {
 			sandbox.cleanup();
@@ -251,6 +253,7 @@ describe("c8ctl llm remove", () => {
 			assert.strictEqual(output.status, "success");
 			assert.deepStrictEqual(output.removed, []);
 			assert.match(String(output.message), /No Camunda-provided LLM/);
+			assert.strictEqual(output.warning, undefined);
 		} finally {
 			sandbox.cleanup();
 		}
@@ -291,6 +294,8 @@ describe("c8ctl llm remove", () => {
 			assert.notStrictEqual(result.status, 0);
 			const output = `${result.stdout}\n${result.stderr}`;
 			assert.match(output, /CAMUNDA_PROVIDED_LLM_API_ENDPOINT/);
+			// The secrets that were removed still need a cluster restart.
+			assert.match(output, /restarted/);
 			// The failure of one secret does not stop the others.
 			assert.deepStrictEqual(readState(sandbox.stateFile), [
 				"CAMUNDA_PROVIDED_LLM_API_ENDPOINT",

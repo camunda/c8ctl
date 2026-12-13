@@ -248,6 +248,14 @@ async function llmRemove(ctx: PluginCtx): Promise<void> {
 			failures.push(`${name}: ${detail}`);
 		}
 	}
+	const restartHint =
+		"A running local cluster may still use the removed secrets until it is restarted (c8ctl cluster stop, then c8ctl cluster start).";
+	if (
+		removed.length > 0 &&
+		(ctx.outputMode !== "json" || failures.length > 0)
+	) {
+		ctx.logger.warn(restartHint);
+	}
 	if (failures.length > 0) {
 		throw new Error(
 			`Could not remove ${failures.length === 1 ? "secret" : "secrets"} ${failures.join("; ")}. Check that local c8run is available and supports secrets.`,
@@ -264,6 +272,7 @@ async function llmRemove(ctx: PluginCtx): Promise<void> {
 			command: "llm remove",
 			removed,
 			message,
+			...(removed.length > 0 ? { warning: restartHint } : {}),
 		});
 	} else if (removed.length > 0) {
 		ctx.logger.success(message);
