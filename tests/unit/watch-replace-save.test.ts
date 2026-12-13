@@ -184,7 +184,7 @@ describe("watch: a deleted watched file is reported once and resumed", () => {
 	});
 });
 
-describe("watch: a single-file watch that cannot be re-armed warns once per failure streak (#1164)", () => {
+describe("watch: a single-file watch that cannot be re-armed warns once per failure streak", () => {
 	test("single-file mode: replaced by a symlink loop, then fixed", {
 		skip: process.platform === "win32" ? "symlinks need privileges" : false,
 	}, async () => {
