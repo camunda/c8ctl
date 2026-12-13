@@ -520,14 +520,16 @@ export function buildReport({
 			(facts.reset ?? []).some((r) => sameTarget(v, r) && r.from === v.value);
 		if (reset && !hiddenIn(fromTemplate, v, "every")) return "hidden";
 	};
+	const readBySkip = skipClaims(facts);
+	// A lost value a skipped or unmatched mapping read is reported there, once.
 	const droppedValues = before.filter(
 		(v) =>
 			v.value !== "" &&
 			(causeOf(v) ||
 				(!claimedFrom(v) && !find(after, v.key, v.bindingType)) ||
-				lostBySource(v)),
+				lostBySource(v)) &&
+			!readBySkip(v),
 	);
-	const readBySkip = skipClaims(facts);
 	const dropped: MigrationReport["dropped"] = [
 		...droppedValues,
 		...lostInImplicitSteps.filter(

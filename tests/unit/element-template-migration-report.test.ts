@@ -1480,6 +1480,43 @@ describe("buildReport: loss tracking across replacements, skipped mappings and F
 		assert.deepStrictEqual(r.dropped, []);
 		assert.strictEqual(lostCount(r), 2);
 	});
+	test("an unmatched mapping whose source binding is removed counts once", () => {
+		const r = buildReport({
+			fromTemplate: oldTemplate,
+			toTemplate: newTemplate,
+			before: [value("provider", "azure")],
+			after: [],
+			facts: facts({
+				noMatch: [{ from: "provider", to: "effort" }],
+				skippedReads: [
+					[{ key: "provider", bindingType: "zeebe:input", value: "azure" }],
+				],
+			}),
+			usedRecipe: true,
+			refusal: null,
+		});
+		assert.deepStrictEqual(r.dropped, []);
+		assert.strictEqual(lostCount(r), 1);
+	});
+	test("an unmatched mapping whose source a Hidden property resets counts once", () => {
+		const r = buildReport({
+			fromTemplate: oldTemplate,
+			toTemplate: newTemplate,
+			before: [value("provider", "azure")],
+			after: [value("provider", "fixed")],
+			facts: facts({
+				noMatch: [{ from: "provider", to: "effort" }],
+				skippedReads: [
+					[{ key: "provider", bindingType: "zeebe:input", value: "azure" }],
+				],
+				reset: [{ key: "provider", bindingType: "zeebe:input", from: "azure" }],
+			}),
+			usedRecipe: true,
+			refusal: null,
+		});
+		assert.deepStrictEqual(r.dropped, []);
+		assert.strictEqual(lostCount(r), 1);
+	});
 	for (const [label, groupsFirst, lossOrder] of [
 		["[a, b] then [a], a lost first", true, ["provider", "maxTokens"]],
 		["[a, b] then [a], b lost first", true, ["maxTokens", "provider"]],
