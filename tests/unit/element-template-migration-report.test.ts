@@ -1480,4 +1480,37 @@ describe("buildReport: loss tracking across replacements, skipped mappings and F
 		assert.deepStrictEqual(r.dropped, []);
 		assert.strictEqual(lostCount(r), 2);
 	});
+	for (const [label, groupsFirst, lossOrder] of [
+		["[a, b] then [a], a lost first", true, ["provider", "maxTokens"]],
+		["[a, b] then [a], b lost first", true, ["maxTokens", "provider"]],
+		["[a] then [a, b], a lost first", false, ["provider", "maxTokens"]],
+		["[a] then [a, b], b lost first", false, ["maxTokens", "provider"]],
+	] as const) {
+		test(`overlapping skipped groups count two losses for two values: ${label}`, () => {
+			const a = { key: "provider", bindingType: "zeebe:input", value: "azure" };
+			const b = { key: "maxTokens", bindingType: "zeebe:input", value: "5" };
+			const vals: Record<string, string> = {
+				provider: "azure",
+				maxTokens: "5",
+			};
+			const r = buildReport({
+				fromTemplate: oldTemplate,
+				toTemplate: newTemplate,
+				before: [value("provider", "azure"), value("maxTokens", "5")],
+				after: [value("provider", "azure"), value("maxTokens", "5")],
+				facts: facts({
+					noMatch: [
+						{ from: "provider", to: "effort" },
+						{ from: `\${provider}/\${maxTokens}`, to: "effort" },
+					],
+					skippedReads: groupsFirst ? [[a, b], [a]] : [[a], [a, b]],
+				}),
+				usedRecipe: true,
+				refusal: null,
+				lostInImplicitSteps: lossOrder.map((k) => value(k, vals[k])),
+			});
+			assert.deepStrictEqual(r.dropped, []);
+			assert.strictEqual(lostCount(r), 2);
+		});
+	}
 });

@@ -155,22 +155,36 @@ const sameOrFeel = (a: string, b: string) =>
 
 /**
  * A skipped or unmatched mapping that read a lost value already reports it.
- * Each skipped entry stands for one lost value: the returned claim consumes
- * the entry, so a second value the same entry read is counted on its own.
+ * Each skipped entry stands for one lost value. Values are matched to
+ * entries by augmenting paths (maximum bipartite matching), so an earlier
+ * claim moves to another entry it could use when a later value needs its
+ * entry: the count does not depend on the order of groups or losses.
  */
 const skipClaims = (facts: ReportFacts) => {
-	const open = [...(facts.skippedReads ?? [])];
-	const claimed: (FieldKey & { value: string })[] = [];
+	const groups = facts.skippedReads ?? [];
+	const values: (FieldKey & { value: string })[] = [];
+	const owner: (number | undefined)[] = groups.map(() => undefined);
 	const same = (a: FieldKey & { value: string }, b: typeof a) =>
 		sameField(a, b) && sameOrFeel(a.value, b.value);
+	const assign = (v: number, seen: Set<number>): boolean => {
+		for (let g = 0; g < groups.length; g++) {
+			if (seen.has(g)) continue;
+			if (!groups[g].some((read) => same(read, values[v]))) continue;
+			seen.add(g);
+			const prev = owner[g];
+			if (prev === undefined || assign(prev, seen)) {
+				owner[g] = v;
+				return true;
+			}
+		}
+		return false;
+	};
 	return (v: FieldKey & { value: string }) => {
 		// The same value lost again in a later step is still one loss.
-		if (claimed.some((c) => same(c, v))) return true;
-		const i = open.findIndex((reads) => reads.some((read) => same(read, v)));
-		if (i === -1) return false;
-		open.splice(i, 1);
-		claimed.push(v);
-		return true;
+		const known = values.findIndex((c) => same(c, v));
+		if (known !== -1) return owner.includes(known);
+		values.push(v);
+		return assign(values.length - 1, new Set());
 	};
 };
 
