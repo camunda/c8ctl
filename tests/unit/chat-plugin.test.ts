@@ -343,6 +343,23 @@ describe("CLI behavioural: chat plugin", () => {
 		}
 	});
 
+	for (const argv of [
+		["--prompt", "Cancel this instance", "--fields", "--dryrun"],
+	]) {
+		test(`refuses a flag swallowed as a value: ${argv.join(" ")}`, async () => {
+			const mock = await startMock([{ content: "should not run" }]);
+			try {
+				const r = await runChat(argv, envFor(mock.url));
+				assert.strictEqual(r.code, 1);
+				assert.match(r.stderr, /Flag-like value --dryrun for 'chat'/);
+				assert.strictEqual(mock.llmRequests.length, 0);
+				assert.strictEqual(mock.toolCalls.length, 0);
+			} finally {
+				await mock.close();
+			}
+		});
+	}
+
 	test("an inherited C8CTL_OUTPUT_MODE does not override the test's mode", async () => {
 		const previous = process.env.C8CTL_OUTPUT_MODE;
 		process.env.C8CTL_OUTPUT_MODE = "json";

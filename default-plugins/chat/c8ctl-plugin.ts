@@ -414,6 +414,18 @@ async function chatHandler(
 		process.exitCode = 1;
 		return;
 	}
+	// A flag can also hide as the value of a string flag
+	// (`--fields --dryrun`), which keeps it out of unrecognizedFlags. The
+	// model may run mutations, so refuse those values too.
+	if (ctx?.suspiciousFlagValues?.length) {
+		c8ctl
+			.getLogger()
+			.error(
+				`Flag-like value${ctx.suspiciousFlagValues.length === 1 ? "" : "s"} ${ctx.suspiciousFlagValues.join(", ")} for 'chat' — a flag is missing its value. Fix the command line before chatting with the cluster.`,
+			);
+		process.exitCode = 1;
+		return;
+	}
 	if (ctx?.dryRun) {
 		c8ctl
 			.getLogger()
