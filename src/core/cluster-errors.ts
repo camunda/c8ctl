@@ -20,14 +20,44 @@ const NETWORK_ERROR_CODES = new Set([
 	"EHOSTUNREACH",
 	"ECONNRESET",
 	"ETIMEDOUT",
+	"EAI_AGAIN",
+	"EPIPE",
+	"UND_ERR_SOCKET",
+	"UND_ERR_CONNECT_TIMEOUT",
+	"UND_ERR_HEADERS_TIMEOUT",
+	"UND_ERR_BODY_TIMEOUT",
+	"CERT_HAS_EXPIRED",
+	"DEPTH_ZERO_SELF_SIGNED_CERT",
+	"SELF_SIGNED_CERT_IN_CHAIN",
+	"UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+	"UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+	"ERR_TLS_CERT_ALTNAME_INVALID",
 ]);
 
-/** The first Node.js error code in the error's `cause` chain. */
-function networkCodeOf(error: unknown): string | undefined {
+/**
+ * The error and its `cause` chain, outermost first (bounded: the SDK
+ * nests a few levels, e.g. AuthSdkError → CamundaAuthError →
+ * TokenRequestError → the fetch error).
+ */
+function causeChain(error: unknown): Record<string, unknown>[] {
+	const chain: Record<string, unknown>[] = [];
 	let current: unknown = error;
-	for (let depth = 0; depth < 5 && isRecord(current); depth++) {
-		if (typeof current.code === "string") return current.code;
+	for (let depth = 0; depth < 8 && isRecord(current); depth++) {
+		chain.push(current);
 		current = current.cause;
+	}
+	return chain;
+}
+
+/**
+ * The first Node.js network error code in the error's `cause` chain. Other
+ * codes (e.g. the SDK's `TOKEN_FETCH_FAILED`) are skipped, so a network
+ * failure under an auth wrapper is still found.
+ */
+function networkCodeOf(error: unknown): string | undefined {
+	for (const link of causeChain(error)) {
+		if (typeof link.code === "string" && NETWORK_ERROR_CODES.has(link.code))
+			return link.code;
 	}
 	return undefined;
 }
@@ -62,12 +92,42 @@ function rejectsCredentials(status: number | undefined): boolean {
 	return status === 400 || status === 401 || status === 403;
 }
 
+/** Statuses of a token endpoint that mean the credentials were rejected. */
+const REJECTED_TOKEN_STATUSES = new Set([400, 401, 403]);
+
+/** SDK auth error codes that mean credentials are missing or unusable. */
+const CREDENTIAL_ERROR_CODES = new Set([
+	"OAUTH_CONFIG_MISSING",
+	"BASIC_CREDENTIALS_MISSING",
+	"BEARER_TOKEN_MISSING",
+]);
+
+/**
+ * Whether the SDK failed to authenticate because the credentials were
+ * rejected or missing. The SDK raises this as an `AuthSdkError` without a
+ * top-level HTTP status; the token endpoint's status sits in its `cause`
+ * chain.
+ */
+export function isCredentialRejected(error: unknown): boolean {
+	const chain = causeChain(error);
+	const isAuth = chain.some(
+		(link) => link.name === "AuthSdkError" || link.name === "CamundaAuthError",
+	);
+	if (!isAuth) return false;
+	return chain.some(
+		(link) =>
+			(typeof link.status === "number" &&
+				REJECTED_TOKEN_STATUSES.has(link.status)) ||
+			(typeof link.code === "string" && CREDENTIAL_ERROR_CODES.has(link.code)),
+	);
+}
+
 /** Whether the cluster could not be reached (the SDK wraps this deeply). */
 export function isClusterUnreachable(error: unknown): boolean {
 	const code = networkCodeOf(error);
-	if (code !== undefined && NETWORK_ERROR_CODES.has(code)) return true;
+	if (code !== undefined) return true;
 	// Other fetch failures (connect timeout, TLS) have codes of their own.
-	return isRecord(error) && error.name === "NetworkSdkError";
+	return causeChain(error).some((link) => link.name === "NetworkSdkError");
 }
 
 /** The RFC 9457 problem detail of a failed request, if it has one. */
@@ -103,6 +163,7 @@ export function clusterErrorCode(
 			: "connection-failed";
 	}
 	if (isClusterUnreachable(error)) return "connection-failed";
+	if (isCredentialRejected(error)) return "unauthorized";
 	const problem = problemOf(error);
 	const status = problem?.status;
 	const title = problem?.title;
