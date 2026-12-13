@@ -9,6 +9,8 @@ import {
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
+	readlinkSync,
+	realpathSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
@@ -16,6 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { c8WithEnv } from "../utils/cli.ts";
 
 // @ts-expect-error — JS plugin has no declaration file
 const plugin = await import("../../default-plugins/cluster/c8ctl-plugin.js");
@@ -193,5 +196,103 @@ describe("Cluster Plugin – linked local builds", () => {
 			/no c8run launcher was found/,
 		);
 		assert.ok(lstatSync(join(cacheDir, "c8run-8.10.0")).isSymbolicLink());
+	});
+
+	test("linkLocalBuild accepts a versioned launcher layout", () => {
+		const versioned = join(root, "versioned");
+		mkdirSync(join(versioned, "c8run-8.10.0"), { recursive: true });
+		writeFileSync(join(versioned, "c8run-8.10.0", C8RUN_BINARY), "");
+		plugin.linkLocalBuild(cacheDir, versioned, "8.10.0");
+		assert.ok(plugin.isLinkedInstall(cacheDir, "8.10.0"));
+	});
+
+	test("linkLocalBuild re-registering via the cache link keeps the real target", () => {
+		const link = join(cacheDir, "c8run-8.10.0");
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0");
+		plugin.linkLocalBuild(cacheDir, link, "8.10.0");
+		assert.strictEqual(readlinkSync(link), realpathSync(buildDir));
+		assert.ok(existsSync(join(link, C8RUN_BINARY)));
+	});
+
+	test("deleteVersion removes a dangling link", async () => {
+		const gone = join(root, "gone");
+		mkdirSync(gone);
+		symlinkSync(gone, join(cacheDir, "c8run-8.10.0"), linkType);
+		rmSync(gone, { recursive: true });
+		await plugin.deleteVersion(cacheDir, "8.10.0");
+		assert.throws(() => lstatSync(join(cacheDir, "c8run-8.10.0")));
+	});
+
+	test("ensureC8RunInstalled refuses to extract over a link made during download", async () => {
+		const { createServer } = await import("node:http");
+		const server = createServer((_req, res) => {
+			// Link the build while the "download" is in flight.
+			plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0");
+			res.writeHead(200, { "content-length": "3" });
+			res.end("abc");
+		});
+		await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+		const address = server.address();
+		const port = typeof address === "object" && address ? address.port : 0;
+		const prev = process.env.C8CTL_C8RUN_DOWNLOAD_URL;
+		process.env.C8CTL_C8RUN_DOWNLOAD_URL = `http://127.0.0.1:${port}/`;
+		try {
+			// DOWNLOAD_BASE_URL is read at load time: load a fresh module instance.
+			const fresh = await import(
+				// @ts-expect-error — JS plugin has no declaration file
+				"../../default-plugins/cluster/c8ctl-plugin.js?link-race"
+			);
+			await assert.rejects(
+				fresh.ensureC8RunInstalled({ cacheDir, version: "8.10.0" }),
+				/linked local build/,
+			);
+		} finally {
+			if (prev === undefined) delete process.env.C8CTL_C8RUN_DOWNLOAD_URL;
+			else process.env.C8CTL_C8RUN_DOWNLOAD_URL = prev;
+			server.close();
+		}
+		assert.ok(existsSync(join(buildDir, C8RUN_BINARY)));
+		assert.ok(plugin.isLinkedInstall(cacheDir, "8.10.0"));
+	});
+
+	test("CLI install --from links, validates and dry-runs", async () => {
+		const env = { C8RUN_CACHE_DIR: cacheDir };
+		const dry = await c8WithEnv(
+			env,
+			"--dry-run",
+			"cluster",
+			"install",
+			"--from",
+			buildDir,
+			"--as",
+			"8.10.0",
+		);
+		assert.strictEqual(dry.status, 0, dry.stderr);
+		assert.match(dry.stdout, /"dryRun":true/);
+		assert.ok(!plugin.isLinkedInstall(cacheDir, "8.10.0"));
+
+		const bad = await c8WithEnv(
+			env,
+			"cluster",
+			"install",
+			"--from",
+			buildDir,
+			"--as",
+			"stable",
+		);
+		assert.notStrictEqual(bad.status, 0);
+		assert.ok(!plugin.isLinkedInstall(cacheDir, "stable"));
+
+		const ok = await c8WithEnv(
+			env,
+			"cluster",
+			"install",
+			"--from",
+			buildDir,
+			"--as",
+			"8.10.0",
+		);
+		assert.strictEqual(ok.status, 0, ok.stderr);
+		assert.ok(plugin.isLinkedInstall(cacheDir, "8.10.0"));
 	});
 });

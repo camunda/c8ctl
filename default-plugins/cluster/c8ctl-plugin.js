@@ -958,11 +958,18 @@ function realpathOrSelf(path) {
  * or deleted by c8ctl.
  */
 export function linkLocalBuild(cacheDir, fromDir, version) {
-  const source = resolve(fromDir);
-  if (!existsSync(source) || !statSync(source).isDirectory()) {
+  // Dereference symlinks: --from may name the very cache link being
+  // re-registered, which would otherwise be unlinked and point at itself.
+  let source;
+  try {
+    source = realpathSync(resolve(fromDir));
+  } catch {
+    source = null;
+  }
+  if (!source || !statSync(source).isDirectory()) {
     throw new Error(`--from must point to a c8run directory; "${fromDir}" is not a directory.`);
   }
-  if (!findC8RunBinaryPath({ installDir: source })) {
+  if (!findC8RunBinaryPath({ installDir: source, version })) {
     throw new Error(`No c8run launcher found in "${source}". Point --from at a built c8run directory.`);
   }
   const linkPath = join(cacheDir, `c8run-${version}`);
@@ -1835,6 +1842,9 @@ export async function ensureC8RunInstalled(config) {
 
   const installDir = join(config.cacheDir, `c8run-${config.version}`);
 
+  // Rechecked after the download: `install --from` may have linked a local
+  // build under this version meanwhile, and extracting would write into it (#623).
+  refuseIfLinked(config.cacheDir, config.version, 'install over');
   if (config.requireGA) {
     await installGABuild(config, archivePath, installDir);
   } else {
@@ -1929,6 +1939,8 @@ async function installGABuild(config, archivePath, installDir) {
 
     // Rechecked here too: data may have been created during the download.
     refuseIfClusterDataAtRisk(config);
+    // And here: a link registered during extraction must never be replaced (#623).
+    refuseIfLinked(config.cacheDir, config.version, 'replace');
 
     const replacing = existsSync(installDir);
     if (replacing) {
@@ -4692,7 +4704,9 @@ export async function planInstallTarget(cacheDir, versionSpec, { persist = true 
   const installDir = join(cacheDir, `c8run-${version}`);
   let source = null;
   let sourceDir = null;
-  if (existsSync(installDir)) {
+  // lstat, not exists: a dangling link to a removed local build (#623) must
+  // still be found so delete can remove it.
+  if (existsSync(installDir) || isLinkedInstall(cacheDir, version)) {
     source = 'installed';
     sourceDir = installDir;
   } else {
@@ -4708,7 +4722,13 @@ function dirIdentity(dir) {
     const st = statSync(dir);
     return `${st.dev}:${st.ino}`;
   } catch {
-    return null;
+    // A dangling link (#623) has no target; pin the link itself.
+    try {
+      const st = lstatSync(dir);
+      return st.isSymbolicLink() ? `link:${st.dev}:${st.ino}` : null;
+    } catch {
+      return null;
+    }
   }
 }
 
