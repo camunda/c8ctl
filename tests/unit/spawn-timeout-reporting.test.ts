@@ -99,6 +99,11 @@ describe("spawn helpers: timeout reporting (regression guard)", () => {
 				result.stderr,
 				new RegExp(`timed out after ${TIMEOUT_MS} ms`),
 			);
+			// The note names the stuck command line (executable and arguments).
+			assert.ok(
+				result.stderr.includes(`: node ${HANG.join(" ")}`),
+				`stderr should name the command line, got: ${result.stderr}`,
+			);
 		});
 
 		test(`${name} reports a handled SIGTERM that exits 0 as a timeout`, async (t) => {
