@@ -415,6 +415,33 @@ describe("Cluster Plugin – runClusterSecrets", () => {
 		}
 	});
 
+	test("formats coloured multi-line output the same however it is chunked", () => {
+		const output =
+			"\u001b[90m6:11AM\u001b[0m \u001b[31mERR\u001b[0m boom\n" +
+			"\u001b[1mplain\u001b[0m line\n" +
+			"  \u001b[90m9:57 AM\u001b[0m \u001b[33mWRN\u001b[0m slow\n" +
+			"\u001b[38;5;2m10:00PM INF\u001b[0m ready\n" +
+			"Enter value: ";
+		const expected = plugin.formatC8RunOutput(output);
+		for (let i = 0; i <= output.length; i++) {
+			for (let j = i; j <= output.length; j++) {
+				const written: string[] = [];
+				const writer = plugin.createC8RunStderrWriter((s: string) =>
+					written.push(s),
+				);
+				for (const chunk of [
+					output.slice(0, i),
+					output.slice(i, j),
+					output.slice(j),
+				]) {
+					if (chunk) writer.write(chunk);
+				}
+				writer.flush();
+				assert.strictEqual(written.join(""), expected, `split at ${i}/${j}`);
+			}
+		}
+	});
+
 	test("formats a record whose coloured message arrives after its header", () => {
 		const written: string[] = [];
 		const writer = plugin.createC8RunStderrWriter((s: string) =>
