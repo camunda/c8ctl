@@ -297,6 +297,20 @@ describe('Spec: Watch and live updates — "c8ctl watch --project: watches the r
 		await waitForDeploymentOf(["main.bpmn"], baseline, w);
 	});
 
+	test("a file whose name starts with '..' is deployed", async () => {
+		const root = createProject(
+			join(tempDir, "dotdot"),
+			{ deployResources: ["resources/**/*.bpmn"] },
+			{ "resources/main.bpmn": BPMN("main") },
+		);
+		mkdirSync(join(root, "resources", "..drafts"), { recursive: true });
+		const { w, baseline } = await startWatch(root);
+		writeFileSync(join(root, "resources", "..drafts", "x.bpmn"), BPMN("x"));
+		await waitForDeploymentOf(["x.bpmn"], baseline, w);
+		writeFileSync(join(root, "resources", "..y.bpmn"), BPMN("y"));
+		await waitForDeploymentOf(["..y.bpmn"], baseline + 1, w);
+	});
+
 	test("changes to files outside the selection do not redeploy", async () => {
 		const root = makeProject();
 		const { w, baseline } = await startWatch(root);

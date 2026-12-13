@@ -886,7 +886,13 @@ function descriptorFingerprint(path: string): string {
  */
 function hasSymlinkBelow(root: string, file: string): boolean {
 	const rel = relative(root, file);
-	if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return true;
+	if (
+		rel === "" ||
+		rel === ".." ||
+		rel.startsWith(`..${sep}`) ||
+		isAbsolute(rel)
+	)
+		return true;
 	let current = root;
 	for (const part of rel.split(sep)) {
 		current = join(current, part);
