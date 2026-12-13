@@ -53,21 +53,19 @@ const writeUnmigratedSession = () =>
 	);
 
 describe("session data integrity", () => {
-	test(
-		"a session rewrite keeps the existing mode despite a restrictive umask",
-		{ skip: platform() === "win32" },
-		() => {
-			saveSessionState({ activeProfile: "merlin", outputMode: "text" });
-			chmodSync(sessionPath(), 0o640);
-			const previous = process.umask(0o077);
-			try {
-				saveSessionState({ activeProfile: "merlin", outputMode: "json" });
-			} finally {
-				process.umask(previous);
-			}
-			assert.strictEqual(fs.statSync(sessionPath()).mode & 0o777, 0o640);
-		},
-	);
+	test("a session rewrite keeps the existing mode despite a restrictive umask", {
+		skip: platform() === "win32",
+	}, () => {
+		saveSessionState({ activeProfile: "merlin", outputMode: "text" });
+		chmodSync(sessionPath(), 0o640);
+		const previous = process.umask(0o077);
+		try {
+			saveSessionState({ activeProfile: "merlin", outputMode: "json" });
+		} finally {
+			process.umask(previous);
+		}
+		assert.strictEqual(fs.statSync(sessionPath()).mode & 0o777, 0o640);
+	});
 
 	test("a session save leaves no temp files", () => {
 		saveSessionState({ activeProfile: "merlin", outputMode: "text" });
