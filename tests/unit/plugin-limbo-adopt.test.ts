@@ -312,6 +312,81 @@ describe("limbo plugins are adopted (#1049)", () => {
 		assert.match(r.output, /Not modifying the plugin store/);
 	});
 
+	for (const [label, otherSpec, peerOnly] of [
+		["an optional peer edge", "^1.0.0", true],
+		["a parent installed at a version its store spec rejects", "^2.0.0", false],
+		["a parent whose store spec is a dist-tag", "next", false],
+	] as const) {
+		test(`store guard: ${label} does not exempt the dependency`, () => {
+			const dep = "c8ctl-plugin-hoisted-dep";
+			const other = "c8ctl-plugin-other";
+			writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
+			const otherDir = join(dataDir, "plugins", "node_modules", other);
+			writePlugin(otherDir, other, peerOnly ? undefined : { [dep]: "^1.0.0" });
+			if (peerOnly) {
+				const pj = join(otherDir, "package.json");
+				writeFileSync(
+					pj,
+					JSON.stringify({
+						...JSON.parse(readFileSync(pj, "utf-8")),
+						peerDependencies: { [dep]: "^1.0.0" },
+						peerDependenciesMeta: { [dep]: { optional: true } },
+					}),
+				);
+			}
+			writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+			writeStoreManifest({ [NAME]: "^1.0.0", [other]: otherSpec });
+			writeRegistry([
+				{ name: NAME, source: NAME },
+				{ name: other, source: other },
+			]);
+			const r = run(dataDir, "upgrade", "plugin", NAME);
+			assert.match(r.output, /Not modifying the plugin store/);
+		});
+	}
+
+	test("store guard: a required peer edge still exempts the dependency", () => {
+		const dep = "c8ctl-plugin-hoisted-dep";
+		const other = "c8ctl-plugin-other";
+		writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
+		const otherDir = join(dataDir, "plugins", "node_modules", other);
+		writePlugin(otherDir, other);
+		const pj = join(otherDir, "package.json");
+		writeFileSync(
+			pj,
+			JSON.stringify({
+				...JSON.parse(readFileSync(pj, "utf-8")),
+				peerDependencies: { [dep]: "^1.0.0" },
+			}),
+		);
+		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+		writeStoreManifest({ [NAME]: "^1.0.0", [other]: "^1.0.0" });
+		writeRegistry([
+			{ name: NAME, source: NAME },
+			{ name: other, source: other },
+		]);
+		const r = run(dataDir, "upgrade", "plugin", NAME);
+		assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+	});
+
+	for (const [label, registered] of [
+		["a full-spec registration", `${NAME}@1.0.0`],
+		["an alias registration", `${NAME}@npm:real-pkg@^1`],
+	] as const) {
+		test(`store guard: sync of ${label} does not exempt the reinstalled plugin's dependencies`, () => {
+			const dep = "c8ctl-plugin-hoisted-dep";
+			writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+			writeStoreManifest({ [NAME]: "^1.0.0" });
+			// The registration names no store directory, so sync reinstalls it.
+			writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME, {
+				[dep]: "^1.0.0",
+			});
+			writeRegistry([{ name: registered, source: registered }]);
+			const r = run(dataDir, "sync", "plugins");
+			assert.match(r.output, /Not modifying the plugin store/);
+		});
+	}
+
 	function writeStoreManifest(
 		deps: Record<string, string>,
 		optional?: Record<string, string>,

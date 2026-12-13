@@ -945,6 +945,7 @@ function hoistedDependencies(
 		// wins over regular), so a copy is only kept for sure when it satisfies
 		// every spec listed for it.
 		const specs = new Map<string, unknown[]>();
+		const peerMeta: unknown = Reflect.get(pkg, "peerDependenciesMeta");
 		for (const field of [
 			"dependencies",
 			"optionalDependencies",
@@ -953,6 +954,10 @@ function hoistedDependencies(
 			const deps: unknown = Reflect.get(pkg, field);
 			if (typeof deps !== "object" || deps === null) continue;
 			for (const [dep, range] of Object.entries(deps)) {
+				// npm leaves a package needed only by an optional peer edge
+				// extraneous, so such an edge never keeps it in the store.
+				if (field === "peerDependencies" && isOptionalPeer(peerMeta, dep))
+					continue;
 				const list = specs.get(dep) ?? [];
 				list.push(range);
 				specs.set(dep, list);
@@ -969,6 +974,50 @@ function hoistedDependencies(
 		}
 	}
 	return topLevel;
+}
+
+/** Whether `peerDependenciesMeta` marks `dep` as an optional peer. */
+function isOptionalPeer(peerMeta: unknown, dep: string): boolean {
+	if (typeof peerMeta !== "object" || peerMeta === null) return false;
+	const meta: unknown = Reflect.get(peerMeta, dep);
+	return (
+		typeof meta === "object" &&
+		meta !== null &&
+		Reflect.get(meta, "optional") === true
+	);
+}
+
+/**
+ * Whether the installed store package `name` matches the spec the store
+ * manifest requests for it (a semver range, or an `npm:real@range` alias whose
+ * installed package is `real`). npm replaces a copy that does not match, so
+ * anything that cannot be checked (dist-tag, file, git, URL) is false.
+ */
+function storeRootMatchesSpec(pluginsDir: string, name: string): boolean {
+	const dep = storeDependencySpec(pluginsDir, name);
+	if (dep.kind !== "spec") return false;
+	const dir = join(pluginsDir, "node_modules", ...name.split("/"));
+	let range = dep.spec.trim();
+	const alias = /^npm:(.+)$/i.exec(range);
+	if (alias) {
+		const target = alias[1];
+		const real = stripVersionSuffix(target);
+		range = target.slice(real.length + 1) || "*";
+		try {
+			const pkg: unknown = JSON.parse(
+				readFileSync(join(dir, "package.json"), "utf-8").replace(/^\uFEFF/, ""),
+			);
+			if (
+				typeof pkg !== "object" ||
+				pkg === null ||
+				Reflect.get(pkg, "name") !== real
+			)
+				return false;
+		} catch {
+			return false;
+		}
+	}
+	return satisfiesDependency(dir, range === "" ? "*" : range);
 }
 
 /**
@@ -1040,14 +1089,13 @@ function assertNoUnknownSourcePlugins(
 ): void {
 	const except = target;
 	const installed = scanInstalledPlugins(join(pluginsDir, "node_modules"));
-	// Only a plugin the store manifest lists survives npm's pruning, so only
-	// those keep their dependencies; registration in plugins.json is not enough.
+	// Only a plugin the store manifest lists, installed at a version matching
+	// its spec, survives npm's install unchanged, so only those keep their
+	// dependencies; registration in plugins.json is not enough.
 	const hoisted = hoistedDependencies(
 		pluginsDir,
 		[...installed].filter(
-			(name) =>
-				name !== target &&
-				storeDependencySpec(pluginsDir, name).kind !== "unknown",
+			(name) => name !== target && storeRootMatchesSpec(pluginsDir, name),
 		),
 	);
 	const unknown = [...installed].filter(
@@ -1256,7 +1304,10 @@ export const syncPluginsCommand = defineCommand(
 				try {
 					// The reinstall may change what this plugin depends on, so its
 					// dependencies are no longer exempt from the store guard.
-					assertNoUnknownSourcePlugins(pluginsDir, plugin.name);
+					assertNoUnknownSourcePlugins(
+						pluginsDir,
+						stripVersionSuffix(plugin.name),
+					);
 					npm({
 						args: [
 							"install",
