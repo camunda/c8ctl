@@ -13,6 +13,7 @@ import {
 } from "../../src/core/client.ts";
 import { addProfile, resolveTenantId } from "../../src/core/config.ts";
 import { c8ctl } from "../../src/core/runtime.ts";
+import { createClusterClient } from "../../src/services/index.ts";
 import { assertIsolatedUserDataDir } from "../utils/isolate-user-data-dir.ts";
 
 const LEAKING_ENV: Record<string, string> = {
@@ -122,5 +123,48 @@ describe("selected profile ignores CAMUNDA_* env vars (#773)", () => {
 			}),
 			{ CAMUNDA_SDK_LOG_LEVEL: "debug", PATH: "/bin" },
 		);
+	});
+});
+
+describe("createClusterClient with a conflicting ctx.env (#773)", () => {
+	const env = { ...LEAKING_ENV, CAMUNDA_SDK_LOG_LEVEL: "warn" };
+
+	beforeEach(() => {
+		assertIsolatedUserDataDir();
+		addProfile({
+			name: "isolated-service",
+			baseUrl: "http://profile-host:8080",
+			clientId: "profile-id",
+			clientSecret: "profile-secret",
+		});
+	});
+
+	test("a profile target ignores CAMUNDA_* connection keys but keeps the log level", async () => {
+		const { client, defaultTenantId } = await createClusterClient(
+			{ target: { profile: "isolated-service" } },
+			{ env },
+		);
+		const config = client.getConfig();
+		assert.strictEqual(config.restAddress, "http://profile-host:8080/v2");
+		assert.strictEqual(config.restAddressExact, false);
+		assert.strictEqual(config.auth.strategy, "OAUTH");
+		assert.strictEqual(config.oauth.clientId, "profile-id");
+		assert.notStrictEqual(config.oauth.oauthUrl, "https://env-oauth/token");
+		assert.notStrictEqual(config.tokenAudience, "env-aud");
+		assert.notStrictEqual(config.oauth.scope, "env-scope");
+		assert.notStrictEqual(config.oauth.timeoutMs, 1234);
+		assert.notStrictEqual(defaultTenantId, "env-tenant");
+		assert.strictEqual(config.logLevel, "warn");
+	});
+
+	test("a cluster target still takes settings from ctx.env", async () => {
+		const { client } = await createClusterClient(
+			{ target: { cluster: { baseUrl: "http://cluster-host:8080" } } },
+			{ env },
+		);
+		const config = client.getConfig();
+		assert.strictEqual(config.tokenAudience, "env-aud");
+		assert.strictEqual(config.oauth.timeoutMs, 1234);
+		assert.strictEqual(config.logLevel, "warn");
 	});
 });
