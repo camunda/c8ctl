@@ -238,8 +238,9 @@ function everyObjectAccepted(
 			);
 		}
 		if (key === "additionalProperties") {
-			// `true` or `{}` leaves extra properties unrestricted.
-			return acceptsEveryObject(doc, value, state);
+			// Only a schema accepting every JSON value (`true`, `{}`) leaves
+			// extra properties unrestricted: they may be of any type.
+			return acceptsEveryValue(value);
 		}
 		if (key === "not") {
 			// `not X` accepts every object when X accepts none.
@@ -252,6 +253,13 @@ function everyObjectAccepted(
 		}
 		return false;
 	});
+}
+
+/** Whether a schema accepts every JSON value: `true` or annotations only. */
+function acceptsEveryValue(schema: unknown): boolean {
+	if (schema === true) return true;
+	if (!isRecord(schema) || Array.isArray(schema)) return false;
+	return Object.keys(schema).every((key) => ANNOTATION_KEYWORDS.has(key));
 }
 
 /**

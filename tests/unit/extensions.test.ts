@@ -490,6 +490,21 @@ describe("extension request bodies: only bodies --body can build get commands", 
 					}),
 				},
 			},
+			"/not-additional-object": {
+				post: {
+					operationId: "notAdditionalObject",
+					...body({
+						"application/json": {
+							schema: {
+								not: {
+									type: "object",
+									additionalProperties: { type: "object" },
+								},
+							},
+						},
+					}),
+				},
+			},
 			"/not-constrained": {
 				post: {
 					operationId: "notConstrainedObject",
@@ -616,6 +631,7 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			notNotString: false,
 			notNotObject: true,
 			notDeep: false,
+			notAdditionalObject: true,
 			notConstrainedObject: true,
 			allOfConflict: false,
 			allOfObject: true,
