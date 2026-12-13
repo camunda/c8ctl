@@ -6,12 +6,14 @@
 import assert from "node:assert";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import {
+	cliSdkEnv,
 	createClient,
 	profileSdkEnv,
 	restAddressExactForProfile,
 } from "../../src/core/client.ts";
 import { addProfile, resolveTenantId } from "../../src/core/config.ts";
 import { c8ctl } from "../../src/core/runtime.ts";
+import { assertIsolatedUserDataDir } from "../utils/isolate-user-data-dir.ts";
 
 const LEAKING_ENV: Record<string, string> = {
 	CAMUNDA_REST_ADDRESS: "http://env-host:8088",
@@ -36,8 +38,11 @@ describe("selected profile ignores CAMUNDA_* env vars (#773)", () => {
 			saved[key] = process.env[key];
 			process.env[key] = value;
 		}
+		saved.CAMUNDA_BASE_URL = process.env.CAMUNDA_BASE_URL;
+		delete process.env.CAMUNDA_BASE_URL;
 		savedProfile = c8ctl.activeProfile;
 		c8ctl.activeProfile = undefined;
+		assertIsolatedUserDataDir();
 		addProfile({
 			name: "isolated",
 			baseUrl: "http://profile-host:8080",
@@ -78,6 +83,10 @@ describe("selected profile ignores CAMUNDA_* env vars (#773)", () => {
 			assert.notStrictEqual(config.oauth.timeoutMs, 1234);
 			assert.strictEqual(resolveTenantId(profileFlag), "<default>");
 			assert.strictEqual(restAddressExactForProfile(profileFlag), false);
+			// Deploys get their env from cliSdkEnv: no CAMUNDA_* connection keys.
+			const env = cliSdkEnv(profileFlag);
+			assert.strictEqual(env.CAMUNDA_OAUTH_URL, undefined);
+			assert.strictEqual(env.CAMUNDA_TOKEN_AUDIENCE, undefined);
 		});
 	}
 
@@ -87,6 +96,21 @@ describe("selected profile ignores CAMUNDA_* env vars (#773)", () => {
 		assert.strictEqual(config.tokenAudience, "env-aud");
 		assert.strictEqual(config.defaultTenantId, "env-tenant");
 		assert.strictEqual(resolveTenantId(), "env-tenant");
+	});
+
+	test("implicit local profile ignores CAMUNDA_REST_ADDRESS_EXACT like the client", () => {
+		delete process.env.CAMUNDA_REST_ADDRESS;
+		assert.strictEqual(restAddressExactForProfile(), false);
+		assert.strictEqual(createClient().getConfig().restAddressExact, false);
+		assert.strictEqual(cliSdkEnv().CAMUNDA_OAUTH_URL, undefined);
+	});
+
+	test("without a profile, cliSdkEnv passes the env through", () => {
+		assert.strictEqual(
+			cliSdkEnv().CAMUNDA_OAUTH_URL,
+			"https://env-oauth/token",
+		);
+		assert.strictEqual(restAddressExactForProfile(), true);
 	});
 
 	test("profileSdkEnv keeps CAMUNDA_SDK_LOG_LEVEL and non-CAMUNDA vars", () => {

@@ -188,15 +188,39 @@ export function createClient(
 	// the config came from a profile, which must be self-contained: the SDK
 	// would fill every key c8ctl leaves unset (OAuth URL, audience, tenant,
 	// mTLS, …) from process.env (#773).
-	const fromEnv =
-		profileFlag === undefined &&
-		!c8ctl.activeProfile &&
-		resolveEnvBaseUrl() !== undefined;
 	return createClientFromConfig(config, {
 		logLevel: cliSdkLogLevel(),
-		...(fromEnv ? {} : { env: profileSdkEnv(process.env) }),
+		...(connectionFromEnv(profileFlag)
+			? {}
+			: { env: profileSdkEnv(process.env) }),
 		additionalSdkConfig,
 	});
+}
+
+/**
+ * Whether the CLI's connection for `profileFlag` comes from CAMUNDA_* env
+ * vars (no profile selected and the env names a cluster). Every other
+ * connection comes from a profile and must not read CAMUNDA_* vars (#773).
+ */
+export function connectionFromEnv(profileFlag?: string): boolean {
+	return (
+		profileFlag === undefined &&
+		!c8ctl.activeProfile &&
+		resolveEnvBaseUrl() !== undefined
+	);
+}
+
+/**
+ * The environment the CLI hands the SDK for `profileFlag`'s connection:
+ * `process.env` when the connection comes from it, otherwise the
+ * profile-safe subset (see `profileSdkEnv`).
+ */
+export function cliSdkEnv(
+	profileFlag?: string,
+): Record<string, string | undefined> {
+	return connectionFromEnv(profileFlag)
+		? process.env
+		: profileSdkEnv(process.env);
 }
 
 /**
@@ -648,8 +672,8 @@ function mergeHeadersCaseInsensitive(
  */
 export function restAddressExactForProfile(profile?: string): boolean {
 	if (resolveClusterConfig(profile).exactBaseUrl === true) return true;
-	// A selected profile does not inherit CAMUNDA_* env vars (#773).
-	if (profile !== undefined || c8ctl.activeProfile) return false;
+	// Only a connection from CAMUNDA_* env vars inherits them (#773).
+	if (!connectionFromEnv(profile)) return false;
 	const raw = process.env.CAMUNDA_REST_ADDRESS_EXACT?.trim().toLowerCase();
 	return raw !== undefined && ["true", "yes", "1", "on"].includes(raw);
 }
