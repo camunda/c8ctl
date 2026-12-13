@@ -148,6 +148,12 @@ export interface Profile {
 
 export interface SessionState {
 	activeProfile?: string;
+	/**
+	 * Id of the active profile, when it has one. Follows the profile when a
+	 * host (Desktop Modeler) renames it; the name stays the fallback for
+	 * sessions and profiles without an id.
+	 */
+	activeProfileId?: string;
 	activeTenant?: string;
 	outputMode: OutputMode;
 	/** When true, deploy skips the profile-selection prompt and uses the active profile. */
@@ -1487,6 +1493,23 @@ export function loadSessionState(): SessionState {
 		c8ctl.outputMode = state.outputMode === "json" ? "json" : "text";
 		persistedOutputMode = c8ctl.outputMode;
 
+		const session = sessionProfile(
+			c8ctl.activeProfile,
+			typeof state.activeProfileId === "string"
+				? state.activeProfileId
+				: undefined,
+		);
+		if (session) c8ctl.activeProfile = session.name;
+		loadedProfile = session?.id
+			? { name: c8ctl.activeProfile, id: session.id }
+			: undefined;
+		if (session?.persist) {
+			migrateSessionFile(path, data, state, session.name, session.id);
+		}
+		if (session?.renamedFrom !== undefined) {
+			sessionNotice = `Active profile '${session.renamedFrom}' was renamed to '${session.name}'.`;
+		}
+
 		return {
 			activeProfile: c8ctl.activeProfile,
 			activeTenant: c8ctl.activeTenant,
@@ -1499,6 +1522,94 @@ export function loadSessionState(): SessionState {
 			activeTenant: c8ctl.activeTenant,
 			outputMode: c8ctl.outputMode,
 		};
+	}
+}
+
+/**
+ * The active profile and id the session loaded. Saves that don't select a
+ * profile keep following this id, so a rename after loading doesn't make
+ * the session switch to another profile that took the old name.
+ */
+let loadedProfile: { name: string | undefined; id: string } | undefined;
+
+/** A notice from `loadSessionState()`, printed once the output mode is known. */
+let sessionNotice: string | undefined;
+
+/**
+ * Print the notice `loadSessionState()` left, if any. Called after the
+ * global flags apply, so `--json` and `--quiet` are honoured.
+ */
+export function printSessionNotice(): void {
+	if (sessionNotice === undefined) return;
+	getLogger().info(sessionNotice, { stream: "stderr" });
+	sessionNotice = undefined;
+}
+
+/**
+ * The session's active profile by its stored id, so a profile a host
+ * renamed stays active under its new name. A session without an id, an id
+ * no profile or several profiles have, resolves by name, as before profiles
+ * had ids. `persist` when the session file needs the new name or id;
+ * `undefined` when the profiles can't be read, so the session stays as is.
+ */
+function sessionProfile(
+	name: string | undefined,
+	id: string | undefined,
+):
+	| { name?: string; id?: string; renamedFrom?: string; persist: boolean }
+	| undefined {
+	if (name === undefined) return { name, persist: false };
+	try {
+		const byId = id ? uniqueProfileWithId(id) : undefined;
+		if (byId) {
+			return byId.name === name
+				? { name, id, persist: false }
+				: { name: byId.name, id, renamedFrom: name, persist: true };
+		}
+		const current = profileIdOf(name);
+		return { name, id: current, persist: current !== id };
+	} catch {
+		return undefined;
+	}
+}
+
+/** The only c8ctl profile with this id; none when no or several have it. */
+function uniqueProfileWithId(id: string): Profile | undefined {
+	const matches = loadProfiles().filter((p) => p.id === id);
+	return matches.length === 1 ? matches[0] : undefined;
+}
+
+/**
+ * Id of the profile `name` resolves to, if it has one that no other c8ctl
+ * profile shares: an ambiguous id could later follow a different profile.
+ */
+function profileIdOf(name: string | undefined): string | undefined {
+	if (name === undefined) return undefined;
+	const id = getProfileOrModeler(name)?.id;
+	if (!id) return undefined;
+	return loadProfiles().filter((p) => p.id === id).length > 1 ? undefined : id;
+}
+
+/**
+ * The id to save with the active profile. When the profiles can't be read,
+ * the stored id stays for the same profile name: a failed read must not
+ * look like a removed profile.
+ */
+function activeProfileIdToSave(name: string | undefined): string | undefined {
+	try {
+		return profileIdOf(name);
+	} catch {
+		try {
+			const state: Record<string, unknown> = JSON.parse(
+				readFileSync(getSessionStatePath(), "utf-8"),
+			);
+			return state.activeProfile === name &&
+				typeof state.activeProfileId === "string"
+				? state.activeProfileId
+				: undefined;
+		} catch {
+			return undefined;
+		}
 	}
 }
 
@@ -1558,6 +1669,19 @@ export function saveSkipDeployConfirm(value: boolean): void {
 	}
 }
 
+/** Set while `setActiveProfile` saves: an explicit selection goes by name. */
+let selectingProfile = false;
+
+/** The only profile with this id, or none (also when profiles can't be read). */
+function keptProfile(id: string): { name: string; id: string } | undefined {
+	try {
+		const p = uniqueProfileWithId(id);
+		return p ? { name: p.name, id } : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * Save session state from c8ctl runtime object to disk
  */
@@ -1565,14 +1689,37 @@ export function saveSessionState(
 	state?: SessionState,
 	overrides?: { skipDeployConfirm?: boolean },
 ): void {
+	const selecting = state !== undefined || selectingProfile;
 	// Use persistedOutputMode (the on-disk value) by default, NOT
 	// c8ctl.outputMode — the latter may carry a per-invocation override
 	// from --json or C8CTL_OUTPUT_MODE that must not leak to disk (#356).
 	//
 	// When called without explicit state (e.g. from setActiveProfile),
 	// preserve skipDeployConfirm from disk rather than silently dropping it.
+	let activeProfile = state?.activeProfile ?? c8ctl.activeProfile;
+	let activeProfileId: string | undefined;
+	// A save that doesn't select a profile keeps the loaded profile by id,
+	// even if a host renamed it (and gave its old name to another) since.
+	const kept =
+		!selecting &&
+		loadedProfile?.id &&
+		activeProfile !== undefined &&
+		loadedProfile.name === activeProfile
+			? keptProfile(loadedProfile.id)
+			: undefined;
+	if (kept) {
+		activeProfile = kept.name;
+		activeProfileId = kept.id;
+		c8ctl.activeProfile = kept.name;
+	} else {
+		activeProfileId = activeProfileIdToSave(activeProfile);
+	}
+	loadedProfile = activeProfileId
+		? { name: activeProfile, id: activeProfileId }
+		: undefined;
 	const stateToSave: SessionState = {
-		activeProfile: state?.activeProfile ?? c8ctl.activeProfile,
+		activeProfile,
+		activeProfileId,
 		activeTenant: state?.activeTenant ?? c8ctl.activeTenant,
 		outputMode: state?.outputMode ?? persistedOutputMode,
 		skipDeployConfirm:
@@ -1590,17 +1737,82 @@ export function saveSessionState(
 
 	const path = getSessionStatePath();
 	try {
-		writeFileSync(
+		writeSessionFile(
 			path,
 			JSON.stringify(
 				stateToSave,
 				(_, value) => (value === undefined ? null : value),
 				2,
 			),
-			"utf-8",
 		);
 	} catch (err) {
 		throw dataDirError(err, dirname(path));
+	}
+}
+
+/**
+ * Write session.json atomically (same-directory temp file + rename), so a
+ * concurrent reader sees the whole old or the whole new session, never a
+ * truncated one that would fall back to env vars or `local`.
+ */
+function writeSessionFile(path: string, content: string): void {
+	const tmp = `${path}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`;
+	let fd: number | undefined;
+	// Keep the existing file's exact mode: the create mode is filtered by the
+	// umask, so a 0640 session would otherwise become 0600 under umask 0077.
+	const mode = fileMode(path);
+	try {
+		fd = openSync(
+			tmp,
+			constants.O_WRONLY |
+				constants.O_CREAT |
+				constants.O_EXCL |
+				constants.O_NOFOLLOW,
+			mode ?? 0o644,
+		);
+		writeFileSync(fd, content, "utf-8");
+		if (mode !== undefined) pinFdMode(fd, mode);
+		closeSync(fd);
+		fd = undefined;
+		renameSync(tmp, path);
+	} catch (err) {
+		if (fd !== undefined) closeQuietly(fd);
+		try {
+			rmSync(tmp, { force: true });
+		} catch {
+			/* best effort */
+		}
+		throw err;
+	}
+}
+
+/**
+ * Record a migrated or renamed active profile at startup. Only the name and
+ * id change; everything else is kept as read. The write is skipped when the
+ * file changed since it was read (another process selected a profile), so a
+ * delayed startup write never restores a stale selection. Best effort: a
+ * later save or startup migrates again.
+ */
+function migrateSessionFile(
+	path: string,
+	readContent: string,
+	state: Record<string, unknown>,
+	name: string | undefined,
+	id: string | undefined,
+): void {
+	try {
+		if (readFileSync(path, "utf-8") !== readContent) return;
+		const migrated = { ...state, activeProfile: name, activeProfileId: id };
+		writeSessionFile(
+			path,
+			JSON.stringify(
+				migrated,
+				(_, value) => (value === undefined ? null : value),
+				2,
+			),
+		);
+	} catch {
+		/* best effort */
 	}
 }
 
@@ -1613,7 +1825,12 @@ export function saveSessionState(
  */
 export function setActiveProfile(name: string): void {
 	c8ctl.activeProfile = name;
-	saveSessionState(undefined, { skipDeployConfirm: false });
+	selectingProfile = true;
+	try {
+		saveSessionState(undefined, { skipDeployConfirm: false });
+	} finally {
+		selectingProfile = false;
+	}
 }
 
 /**

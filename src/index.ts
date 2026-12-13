@@ -18,6 +18,7 @@ import {
 	getModelerDataDir,
 	getUserDataDir,
 	loadSessionState,
+	printSessionNotice,
 	printUpdateNotification,
 	resolveTenantId,
 	SilentError,
@@ -330,6 +331,7 @@ async function main() {
 
 	const unsupportedNode = describeUnsupportedNode();
 	if (unsupportedNode) getLogger().warn(unsupportedNode);
+	printSessionNotice();
 
 	// Load installed plugins, then the runtime extensions (from their cache;
 	// a built-in or plugin command always wins over an extension name).
