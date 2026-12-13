@@ -13,6 +13,8 @@ import {
 	resolveClusterConfig,
 	setHeaderCaseInsensitive,
 } from "./config.ts";
+import { resolveEnvBaseUrl } from "./env-address.ts";
+import { restBase, trimTrailingSlashes } from "./gateway-base.ts";
 import { getLogger, isRecord } from "./logger.ts";
 import { c8ctl } from "./runtime.ts";
 
@@ -59,13 +61,6 @@ function normalizeBaseUrl(baseUrl: string): string {
 	}
 }
 
-/** Without a regex, which is quadratic on a long run of slashes. */
-function trimTrailingSlashes(value: string): string {
-	let end = value.length;
-	while (end > 0 && value[end - 1] === "/") end--;
-	return value.slice(0, end);
-}
-
 /**
  * Wrap a fetch implementation so every request made under a gateway-fronted
  * profile carries its custom headers and, when `exactBaseUrl` is set,
@@ -99,9 +94,7 @@ export function buildGatewayFetch(opts: {
 	const headerEntries = Object.entries(opts.headers ?? {});
 
 	const strippedBase = normalizeBaseUrl(opts.baseUrl);
-	const sdkComputedBase = /\/v2$/i.test(strippedBase)
-		? strippedBase
-		: `${strippedBase}/v2`;
+	const sdkComputedBase = restBase(strippedBase);
 
 	// When baseUrl already ends in /v2, the SDK never appends anything, so
 	// rewriting would always produce the same URL the request already has.
@@ -153,7 +146,13 @@ export function buildGatewayFetch(opts: {
 			request.headers.set(name, value);
 		}
 
-		return delegate(request);
+		// Forward the caller's signal in the fetch init, not only on the
+		// Request: undici links a Request's signal to its source signal
+		// through a WeakRef in undici, so after GC an abort on
+		// the source no longer reaches the fetch and the socket stays open.
+		return init?.signal
+			? delegate(request, { signal: init.signal })
+			: delegate(request);
 	};
 }
 
@@ -184,10 +183,60 @@ export function createClient(
 	additionalSdkConfig: Partial<CamundaOptions> = {},
 ): CamundaClient {
 	const config = resolveClusterConfig(profileFlag);
+	// Only when no profile is selected and the env names a cluster does the
+	// connection come from CAMUNDA_* env vars (resolution step 3). Otherwise
+	// the config came from a profile, which must be self-contained: the SDK
+	// would fill every key c8ctl leaves unset (OAuth URL, audience, tenant,
+	// mTLS, …) from process.env.
 	return createClientFromConfig(config, {
 		logLevel: cliSdkLogLevel(),
+		...(connectionFromEnv(profileFlag)
+			? {}
+			: { env: profileSdkEnv(process.env) }),
 		additionalSdkConfig,
 	});
+}
+
+/**
+ * Whether the CLI's connection for `profileFlag` comes from CAMUNDA_* env
+ * vars (no profile selected and the env names a cluster). Every other
+ * connection comes from a profile and must not read CAMUNDA_* vars.
+ */
+export function connectionFromEnv(profileFlag?: string): boolean {
+	return (
+		profileFlag === undefined &&
+		!c8ctl.activeProfile &&
+		resolveEnvBaseUrl() !== undefined
+	);
+}
+
+/**
+ * The environment the CLI hands the SDK for `profileFlag`'s connection:
+ * `process.env` when the connection comes from it, otherwise the
+ * profile-safe subset (see `profileSdkEnv`).
+ */
+export function cliSdkEnv(
+	profileFlag?: string,
+): Record<string, string | undefined> {
+	return connectionFromEnv(profileFlag)
+		? process.env
+		: profileSdkEnv(process.env);
+}
+
+/**
+ * The environment the SDK may read for a client built from a profile: every
+ * `CAMUNDA_*` variable is removed so none can mix into the profile's
+ * connection, except `CAMUNDA_SDK_LOG_LEVEL`, which stays a user setting.
+ */
+export function profileSdkEnv(
+	env: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+	const result: Record<string, string | undefined> = {};
+	for (const [key, value] of Object.entries(env)) {
+		if (key.startsWith("CAMUNDA_") && key !== "CAMUNDA_SDK_LOG_LEVEL") continue;
+		result[key] = value;
+	}
+	return result;
 }
 
 /**
@@ -234,7 +283,10 @@ export function createClientFromConfig(
 ): CamundaClient {
 	// Build config object for the SDK
 	const sdkConfig: Partial<CamundaOptions["config"]> = {
-		CAMUNDA_REST_ADDRESS: config.baseUrl,
+		// Trim before the SDK sees it: the SDK appends `/v2` unless the address
+		// ends in `/v2` or `/v2/`, so `/V2//` would become `/V2/v2` and the
+		// sent requests would disagree with `--dry-run`'s preview.
+		CAMUNDA_REST_ADDRESS: trimTrailingSlashes(config.baseUrl.trim()),
 	};
 
 	// An explicit CAMUNDA_AUTH_STRATEGY (surfaced on the resolved config)
@@ -298,11 +350,27 @@ export function createClientFromConfig(
 
 	const client = createCamundaClient(options);
 	if (options.fetch) gatewayFetches.set(client, options.fetch);
+	if (config.exactBaseUrl) exactBaseClients.add(client);
 	return client;
 }
 
 /** The fetch each client created here sends its requests with. */
 const gatewayFetches = new WeakMap<CamundaClient, FetchFn>();
+
+/** Clients built from a config with `exactBaseUrl` set. */
+const exactBaseClients = new WeakSet<CamundaClient>();
+
+/**
+ * Whether `client` targets its REST base URL exactly: the SDK's
+ * `restAddressExact` (e.g. `CAMUNDA_REST_ADDRESS_EXACT`) or a gateway
+ * profile's `exactBaseUrl` — the same rule `restAddressExactForProfile`
+ * applies to previews.
+ */
+export function clientRestAddressExact(client: CamundaClient): boolean {
+	return (
+		client.getConfig().restAddressExact === true || exactBaseClients.has(client)
+	);
+}
 
 /**
  * The fetch `client` sends its requests with, when c8ctl gave it one (a
@@ -604,6 +672,8 @@ function mergeHeadersCaseInsensitive(
  */
 export function restAddressExactForProfile(profile?: string): boolean {
 	if (resolveClusterConfig(profile).exactBaseUrl === true) return true;
+	// Only a connection from CAMUNDA_* env vars inherits them.
+	if (!connectionFromEnv(profile)) return false;
 	const raw = process.env.CAMUNDA_REST_ADDRESS_EXACT?.trim().toLowerCase();
 	return raw !== undefined && ["true", "yes", "1", "on"].includes(raw);
 }
@@ -623,5 +693,5 @@ export function restBaseUrlForProfile(profile?: string): string {
 	const config = resolveClusterConfig(profile);
 	const stripped = trimTrailingSlashes(config.baseUrl.trim());
 	if (restAddressExactForProfile(profile)) return stripped;
-	return /\/v2$/i.test(stripped) ? stripped : `${stripped}/v2`;
+	return restBase(stripped);
 }

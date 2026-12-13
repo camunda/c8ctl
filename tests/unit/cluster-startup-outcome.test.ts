@@ -79,7 +79,20 @@ syncBuiltinESMExports();
 const now = Date.now;
 let elapsed = 0;
 Date.now = () => now() + elapsed;
+let probes = 0;
+if (process.env.TEST_HEALTH === 'FLAKY') {
+  // Skip the real 2s poll interval so the unsuccessful probes stay fast.
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...rest) => realSetTimeout(fn, ms === 2000 ? 0 : ms, ...rest);
+}
 globalThis.fetch = async () => {
+  if (process.env.TEST_HEALTH === 'FLAKY') {
+    // Refused, then not ready, then healthy: debug must report each probe.
+    probes += 1;
+    if (probes === 1) throw new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') });
+    if (probes === 2) return new Response('', { status: 503 });
+    return new Response(JSON.stringify({ status: 'UP' }), { status: 200 });
+  }
   // Advance past readiness's deadline after an unsuccessful probe, without a wall-clock race.
   if (process.env.TEST_HEALTH === 'TIMEOUT') elapsed += 120001;
   return new Response(JSON.stringify({ status: process.env.TEST_HEALTH }), { status: 200 });
@@ -149,6 +162,7 @@ if (process.argv[2] === 'start') {
     copyFileSync('../' + name + '.pid', name + '.process');
   }
   if (${exitCode} !== 0) console.error('sales NOT READY');
+  if (process.env.TEST_SUMMARY) console.log('Camunda started\\n- Operate: http://localhost:8080/operate');
   process.exitCode = ${exitCode};
 }
 if (process.argv[2] === 'stop') {
@@ -214,6 +228,60 @@ if (process.argv[2] === 'start') {
 `,
 		);
 	}
+
+	for (const debug of [false, true]) {
+		test(`successful startup ${debug ? "with" : "without"} --debug prints the summary once and diagnostics only on stderr`, async () => {
+			await launcher(0);
+			const result = await c8WithEnv(
+				{ ...clusterEnv("FLAKY"), TEST_SUMMARY: "1" },
+				"cluster",
+				"start",
+				"8.10.1",
+				...(debug ? ["--debug"] : []),
+			);
+			assert.equal(result.status, 0, result.stderr);
+			const summaries =
+				result.stdout.match(/- Operate: http:\/\/localhost:8080\/operate/g) ??
+				[];
+			assert.equal(summaries.length, 1, result.stdout);
+			assert.doesNotMatch(result.stdout, /\[debug\]/);
+			if (debug) {
+				assert.match(result.stderr, /\[debug\] Spawning: .*c8run.* start/);
+				assert.match(
+					result.stderr,
+					/\[debug\] Health check #1 \(\d+ms\): .*ECONNREFUSED/,
+				);
+				assert.match(
+					result.stderr,
+					/\[debug\] Health check #2 \(\d+ms\): HTTP 503\n/,
+				);
+				assert.match(
+					result.stderr,
+					/\[debug\] Health check #3 \(\d+ms\): HTTP 200, status UP/,
+				);
+			} else {
+				assert.doesNotMatch(result.stderr, /\[debug\]/);
+			}
+		});
+	}
+
+	test("failed launcher with --debug still reports the output-size diagnostic", async () => {
+		await launcher(7);
+		const result = await cluster(
+			"DOWN",
+			"start",
+			"8.10.1",
+			"--physical-tenants=sales",
+			"--debug",
+		);
+		assert.equal(result.status, 7, result.stderr);
+		assert.match(
+			result.stderr,
+			/\[debug\] c8run exited with code 7 after writing \d+ bytes of output/,
+		);
+		assert.doesNotMatch(result.stdout, /\[debug\]/);
+		await cluster("DOWN", "stop");
+	});
 
 	for (const { health, exitCode, expectedCode, error } of [
 		{ health: "UP", exitCode: 7, expectedCode: 7, error: /sales NOT READY/ },

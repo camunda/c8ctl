@@ -41,6 +41,18 @@ describe("agent instruction chain", () => {
 		assert.ok(frontmatter, "SKILL.md must start with YAML frontmatter");
 		assert.match(frontmatter[1], /^name:\s*steward\s*$/m);
 		assert.ok(skill.includes("AGENTS.md"), "SKILL.md must reference AGENTS.md");
+		const description = /^description:\s*(.+)$/m.exec(frontmatter[1]);
+		assert.ok(description, "SKILL.md frontmatter must have a description");
+		assert.match(
+			description[1],
+			/CI failures/,
+			"the steward description must name CI failures so agents pick it for them",
+		);
+		assert.match(
+			description[1],
+			/PR event/,
+			"the steward description must name PR events so agents pick it for them",
+		);
 	});
 
 	test("AGENTS.md keeps the no-flaky-tests heading", () => {

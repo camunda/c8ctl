@@ -227,6 +227,14 @@ export async function editSubcommand(args: string[]): Promise<void> {
 		throw new Error(parsed.error);
 	}
 
+	// --values-file is apply-only; reject it before any I/O so it is never
+	// silently ignored while the BPMN is rewritten.
+	if (parsed.valuesFile !== null) {
+		throw new Error(
+			"--values-file is only supported by 'element-template apply'. Use --set name=value with edit.",
+		);
+	}
+
 	const [elementId, bpmnFilePath] = parsed.positionals;
 
 	if (parsed.positionals.length > 2) {

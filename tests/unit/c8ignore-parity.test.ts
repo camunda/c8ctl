@@ -190,6 +190,43 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		],
 	},
 	{
+		name: "directory-only globstar (keep/**/) matches subfolders, not keep/ itself",
+		patterns: ["keep/**/"],
+		expect: [
+			["a.bpmn", false],
+			["keep/", false],
+			["keep/kept.bpmn", false],
+			["keep/sub/", true],
+			["keep/sub/s.bpmn", true],
+			["keep/sub/deep/", true],
+			["keep/sub/deep/d.bpmn", true],
+			["other/other.bpmn", false],
+		],
+	},
+	{
+		name: "directory-only globstar negation cannot re-open an excluded folder",
+		patterns: ["keep/", "!keep/**/"],
+		expect: [
+			["a.bpmn", false],
+			["keep/", true],
+			["keep/kept.bpmn", true],
+			["keep/sub/", true],
+			["keep/sub/s.bpmn", true],
+			["other/other.bpmn", false],
+		],
+	},
+	{
+		name: "directory-only globstar negation after wildcard exclusion",
+		patterns: ["*/", "!keep/**/"],
+		expect: [
+			["a.bpmn", false],
+			["keep/", true],
+			["keep/kept.bpmn", true],
+			["keep/sub/s.bpmn", true],
+			["other/other.bpmn", true],
+		],
+	},
+	{
 		name: "recursive directory negation re-includes matching files at any depth",
 		patterns: ["*.bpmn", "!keep/**"],
 		expect: [
@@ -328,6 +365,132 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 			["x/sub", false],
 			["x/sub/", true],
 			["x/sub/a", true],
+		],
+	},
+	// Wildcards match dot-prefixed names, as in gitignore.
+	{
+		name: "directory-only globstar (keep/**/) matches dot-prefixed subfolders",
+		patterns: ["keep/**/"],
+		expect: [
+			["a.bpmn", false],
+			["keep/kept.bpmn", false],
+			["keep/.archive/", true],
+			["keep/.archive/old.bpmn", true],
+			["keep/sub/s.bpmn", true],
+			[".dot/dt.bpmn", false],
+		],
+	},
+	{
+		name: "globstar directory (keep/**) matches dot-prefixed entries",
+		patterns: ["keep/**"],
+		expect: [
+			["a.bpmn", false],
+			["keep/kept.bpmn", true],
+			["keep/.archive/", true],
+			["keep/.archive/old.bpmn", true],
+			["keep/.hidden.bpmn", true],
+			[".dot/dt.bpmn", false],
+		],
+	},
+	{
+		name: "wildcard directory (*/) matches dot-prefixed folders",
+		patterns: ["*/", "!keep/**/"],
+		expect: [
+			["a.bpmn", false],
+			[".dot/", true],
+			[".dot/dt.bpmn", true],
+			["keep/kept.bpmn", true],
+			["keep/.archive/old.bpmn", true],
+		],
+	},
+	{
+		name: "wildcards match dot-prefixed names (*.log, ?git, **/x)",
+		patterns: ["*.log", "**/cache/", "?env"],
+		expect: [
+			[".log", true],
+			["a/.x.log", true],
+			[".hidden/cache/a", true],
+			[".env", true],
+			["xenv", true],
+			["a.bpmn", false],
+		],
+	},
+	{
+		name: "? keeps its character count on dot-prefixed names",
+		patterns: ["*???/", "??x"],
+		expect: [
+			[".a/", false],
+			[".a/f.bpmn", false],
+			[".ab/", true],
+			[".ab/f.bpmn", true],
+			[".x", false],
+			[".ax", true],
+			["abx", true],
+		],
+	},
+	{
+		name: "bracket classes match a leading dot ([.]archive/, [!.]*/)",
+		patterns: ["[.]archive/", "[!.]*/"],
+		expect: [
+			[".archive/", true],
+			[".archive/old.bpmn", true],
+			["xarchive/a.bpmn", true],
+			[".other/", false],
+			[".other/o.bpmn", false],
+			["sub/s.bpmn", true],
+		],
+	},
+	{
+		name: "class with a literal hyphen keeps its members ([.-]archive/)",
+		patterns: ["[.-]archive/"],
+		expect: [
+			[".archive/a.bpmn", true],
+			["-archive/a.bpmn", true],
+			["xarchive/a.bpmn", false],
+		],
+	},
+	{
+		name: "negated class with a hyphen ([!.-]archive/)",
+		patterns: ["[!.-]archive/"],
+		expect: [
+			[".archive/a.bpmn", false],
+			["-archive/a.bpmn", false],
+			["xarchive/a.bpmn", true],
+		],
+	},
+	{
+		name: "range that contains the dot ([+-0]archive/)",
+		patterns: ["[+-0]archive/"],
+		expect: [
+			[".archive/a.bpmn", true],
+			["-archive/a.bpmn", true],
+			["xarchive/a.bpmn", false],
+		],
+	},
+	{
+		name: "negated range that contains the dot ([!+-0]archive/)",
+		patterns: ["[!+-0]archive/"],
+		expect: [
+			[".archive/a.bpmn", false],
+			["xarchive/a.bpmn", true],
+		],
+	},
+	{
+		name: "POSIX class next to a literal dot ([[:alpha:].]archive/)",
+		patterns: ["[[:alpha:].]archive/"],
+		expect: [
+			["aarchive/a.bpmn", true],
+			[".archive/a.bpmn", true],
+			["1archive/a.bpmn", false],
+		],
+	},
+	{
+		name: "literal dot patterns still require the dot (.*/)",
+		patterns: [".*/"],
+		expect: [
+			[".dot/dt.bpmn", true],
+			["keep/.archive/old.bpmn", true],
+			["keep/sub/s.bpmn", false],
 		],
 	},
 ];

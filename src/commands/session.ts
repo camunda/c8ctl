@@ -5,6 +5,7 @@
 import {
 	c8ctl,
 	clearActiveProfile,
+	clearActiveTenant,
 	getAllProfiles,
 	getLogger,
 	getProfileOrModeler,
@@ -152,7 +153,17 @@ export const useProfileCommand = defineCommand(
 export const useTenantCommand = defineCommand(
 	"use",
 	"tenant",
-	async (_ctx, _flags, args) => {
+	async (_ctx, flags, args) => {
+		if (flags.none) {
+			clearActiveTenant();
+			getLogger().success("Session tenant cleared");
+			return { kind: "none" };
+		}
+		if (!args.tenantId) {
+			throw new Error(
+				"Tenant ID required. Usage: c8 use tenant <tenantId> (or --none to clear)",
+			);
+		}
 		useTenant(args.tenantId);
 		return { kind: "none" };
 	},

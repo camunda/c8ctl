@@ -39,6 +39,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { isRecord } from "../../src/core/index.ts";
+import { usesTreeWatch } from "../../src/utils/index.ts";
 import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 import {
 	createProject,
@@ -49,6 +50,7 @@ import {
 } from "../utils/deploy-resources.ts";
 import { pollUntil } from "../utils/polling.ts";
 import {
+	replaceFileAtomically,
 	startWatchProcess,
 	type WatchProcess,
 } from "../utils/watch-process.ts";
@@ -369,9 +371,11 @@ describe('Spec: Watch and live updates — "c8ctl watch --project: watches the r
 		const root = makeProject();
 		const { w, baseline } = await startWatch(root);
 		const saveAtomically = (patterns: string[]) => {
-			const temp = join(root, ".camunda.json.swp");
-			writeFileSync(temp, descriptor(patterns));
-			renameSync(temp, join(root, "camunda.json"));
+			replaceFileAtomically(
+				join(root, "camunda.json"),
+				descriptor(patterns),
+				join(root, ".camunda.json.swp"),
+			);
 		};
 		saveAtomically(["resources/**"]);
 		await waitForDeploymentOf(
@@ -482,9 +486,17 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		const { w } = await startWatch(root, ["--force"], { settled: false });
 		writeFileSync(join(root, "camunda.json"), "{ not json");
 		writeFileSync(join(root, "a.bpmn"), BPMN("a2"));
-		const code = await w.waitForExit(3000);
+		// Synchronise on the watcher reporting the malformed descriptor, then
+		// prove it is still watching by having it deploy a repaired edit. A
+		// fixed wall-clock wait would pass vacuously on a loaded host (the
+		// edit not processed yet) instead of observing the behaviour.
+		await waitUntil(() => w.getOutput().includes("Invalid JSON in"), w);
+		const baseline = mock.deployments.length;
+		writeFileSync(join(root, "camunda.json"), "{}");
+		writeFileSync(join(root, "a.bpmn"), BPMN("a3"));
+		await waitUntil(() => mock.deployments.length > baseline, w);
 		const output = w.getOutput();
-		assert.strictEqual(code, null, output);
+		assert.strictEqual(w.child.exitCode, null, output);
 		assert.doesNotMatch(output, /project marker was removed/);
 	});
 
@@ -574,11 +586,75 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		await waitForDeploymentOf(["main.bpmn", "prompt.md"], baseline, w);
 	});
 
-	// Only some platforms (Linux on newer Node) make a recursive watch throw
-	// on a bad entry; elsewhere the retry path is never reached.
+	// c8ctl walks the tree itself where Node's recursive watch is
+	// implemented in JavaScript (Linux), and reports bad entries there; on
+	// other platforms only a throwing recursive watch reaches the retry path.
 	const recursiveWatchThrows =
+		!usesTreeWatch() &&
 		!recursiveWatchThrowsOnLoop() &&
 		"recursive watch does not throw on a symlink loop here";
+
+	test("a bad entry in one folder does not stop changes in another folder from being deployed (#929)", {
+		skip: !usesTreeWatch() && "c8ctl walks the tree only where Node does",
+	}, async () => {
+		const root = join(tempDir, "startup-loop");
+		mkdirSync(join(root, "a"), { recursive: true });
+		mkdirSync(join(root, "b"), { recursive: true });
+		writeFileSync(join(root, "b", "z.bpmn"), BPMN("z"));
+		symlinkSync("loop", join(root, "a", "loop"));
+		watcher = startWatchProcess({
+			watchDir: root,
+			dataDir,
+			env: { CAMUNDA_BASE_URL: mock.baseUrl },
+		});
+		const w = watcher;
+		await waitForOutput(/Cannot watch [^\n]*loop[^\n]*Retrying/, w);
+		await waitForOutput(/Press Ctrl\+C to stop watching/, w);
+		const baseline = mock.deployments.length;
+		writeFileSync(join(root, "b", "z.bpmn"), BPMN("z-edited"));
+		await waitForDeploymentOf(["z.bpmn"], baseline, w);
+	});
+
+	for (const [label, makeBad, fixBad, skipReason] of [
+		[
+			"a symlink loop",
+			(dir: string) => symlinkSync("loop", join(dir, "sub", "loop")),
+			(dir: string) => unlinkSync(join(dir, "sub", "loop")),
+			false,
+		],
+		[
+			"an unreadable folder",
+			(dir: string) => mkdirSync(join(dir, "locked"), { mode: 0o000 }),
+			(dir: string) => chmodSync(join(dir, "locked"), 0o755),
+			process.getuid?.() === 0 && "root can read any folder",
+		],
+	] as const) {
+		test(`${label} that appears while watching is reported and retried, and never ends the watch (#929)`, {
+			skip:
+				(!usesTreeWatch() && "c8ctl walks the tree only where Node does") ||
+				skipReason,
+		}, async () => {
+			const root = join(tempDir, "appears");
+			mkdirSync(join(root, "sub"), { recursive: true });
+			writeFileSync(join(root, "sub", "a.bpmn"), BPMN("a"));
+			watcher = startWatchProcess({
+				watchDir: root,
+				dataDir,
+				env: { CAMUNDA_BASE_URL: mock.baseUrl },
+			});
+			const w = watcher;
+			await waitForOutput(/Press Ctrl\+C to stop watching/, w);
+			makeBad(root);
+			await waitForOutput(/Cannot watch [^\n]*Retrying until it is fixed/, w);
+			// The rest of the tree is still watched.
+			const baseline = mock.deployments.length;
+			writeFileSync(join(root, "sub", "a.bpmn"), BPMN("a-edited"));
+			await waitForDeploymentOf(["a.bpmn"], baseline, w);
+			fixBad(root);
+			await waitForOutput(/Watching [^\n]* again/, w);
+			assert.strictEqual(w.child.exitCode, null, "the watch must keep running");
+		});
+	}
 
 	test("a selected file edited while a bad entry blocks watching is deployed once watching resumes", {
 		skip: recursiveWatchThrows,
@@ -919,6 +995,92 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 				const root = racyProject(`discipline-${index}-${action.length}`);
 				const { w } = await startupWatch(root, index, action);
 				assert.match(w.getOutput(), descriptorBanner);
+				writeFileSync(join(root, "notes.md"), "# edited");
+				await waitUntil(
+					() =>
+						w.child.exitCode !== null ||
+						mock.deployments.length > 0 ||
+						/is missing|Invalid resource selection/.test(w.getOutput()),
+					w,
+				);
+				for (const names of mock.deployments) {
+					assert.ok(
+						JSON.stringify(names) === JSON.stringify(["notes.md"]) ||
+							JSON.stringify(names) === JSON.stringify(["prompt.txt"]),
+						`unexpected deployment ${JSON.stringify(names)}:\n${w.getOutput()}`,
+					);
+				}
+				noFallback();
+			});
+		}
+	}
+
+	// Several watched paths (#758): the descriptor is read once per path at
+	// startup, then once after arming and once per re-resolution. A change
+	// between the per-path reads (read 1) must fail the startup with an
+	// actionable error, never start in another mode; later reads behave as
+	// with a single path.
+	const changedMidResolution = /changed while resolving the watched paths/;
+	for (const [label, action, startupError] of [
+		[
+			"edited to another selection",
+			descriptor(["*.txt"]),
+			changedMidResolution,
+		],
+		[
+			"removed",
+			"delete",
+			/no camunda\.json or \.process-application marker found/,
+		],
+		["replaced by {}", "{}", changedMidResolution],
+		["broken JSON", "{ broken", /Invalid JSON in .*camunda\.json/],
+		[
+			"replaced by a dangling symlink",
+			"dangling",
+			/camunda\.json: it is a dangling symlink/,
+		],
+	] as const) {
+		for (const index of [1, 2, 3, 4]) {
+			test(`read discipline, two paths: descriptor ${label} after read ${index} → never a different mode`, {
+				skip:
+					action === "dangling" &&
+					process.platform === "win32" &&
+					"symlinks need elevated rights on Windows",
+			}, async () => {
+				const root = racyProject(`multi-${index}-${action.length}`);
+				watcher = startWatchProcess({
+					watchDir: root,
+					dataDir,
+					extraArgs: ["--project", join(root, ".")],
+					env: {
+						CAMUNDA_BASE_URL: mock.baseUrl,
+						C8CTL_TEST_MUTATE_AFTER_READS: `${join(root, "camunda.json")}|${index}|${action}`,
+					},
+					nodeArgs: ["--import", MUTATE_AFTER_READS],
+				});
+				const w = watcher;
+				await waitUntil(
+					() =>
+						w.child.exitCode !== null ||
+						w.getOutput().includes("Press Ctrl+C to stop watching"),
+					w,
+				);
+				if (!w.getOutput().includes("Press Ctrl+C to stop watching")) {
+					assert.strictEqual(index, 1, w.getOutput());
+					assert.notStrictEqual(await w.waitForExit(SAFETY_NET_MS), 0);
+					assert.match(w.getOutput(), startupError);
+					assert.strictEqual(mock.deployments.length, 0);
+					return;
+				}
+				// A change between the per-path reads must fail startup: watch
+				// must never start with either snapshot.
+				assert.notStrictEqual(
+					index,
+					1,
+					`watch started despite a descriptor change between the per-path reads:\n${w.getOutput()}`,
+				);
+				assert.match(w.getOutput(), descriptorBanner);
+				assert.doesNotMatch(w.getOutput(), /Monitoring extensions/);
 				writeFileSync(join(root, "notes.md"), "# edited");
 				await waitUntil(
 					() =>

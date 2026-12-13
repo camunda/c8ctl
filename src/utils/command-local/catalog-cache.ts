@@ -363,6 +363,7 @@ export function createRefreshableApiCatalog(
 	};
 	const catalog: RefreshableApiCatalog = {
 		namespace: source.namespace,
+		...(source.versionProduct && { versionProduct: source.versionProduct }),
 		commands: () => resolve().catalog.commands(),
 		exclusions: () => resolve().catalog.exclusions(),
 		resources: () => resolve().catalog.resources(),

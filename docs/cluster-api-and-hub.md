@@ -75,10 +75,12 @@ A Camunda release can add API operations before c8ctl ships an SDK that knows th
 c8ctl cluster-api refresh                             # camunda/camunda at main
 c8ctl cluster-api refresh --ref stable/8.10           # a branch, tag or commit
 c8ctl cluster-api refresh --spec ./rest-api.yaml      # a spec file or http(s) URL
-c8ctl cluster-api refresh --from-cluster              # the spec the connected cluster serves (/v3/api-docs)
+c8ctl cluster-api refresh --from-cluster              # the Orchestration Cluster API spec the connected cluster serves (/v3/api-docs/Orchestration Cluster API)
 c8ctl hub refresh --spec https://example.com/hub.json # Hub: a spec file or URL
 c8ctl cluster-api refresh --reset                     # use the SDK catalog again
 ```
+
+`--from-cluster` looks for the spec under the path of the REST address first (for `https://host/core/v2`, under `https://host/core/v3/api-docs/…`), then at the root of the host.
 
 `--ref` clones the spec directory of camunda/camunda (`--repo` for another repository) and needs `git`. c8ctl builds the catalog with the same naming rules as the SDKs and caches it in its data directory (`catalogs/<namespace>/catalog.json`). A refresh replaces the cache atomically: a failed refresh leaves the previous catalog in place. If the cache is unreadable, c8ctl warns and uses the SDK catalog.
 

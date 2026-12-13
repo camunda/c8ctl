@@ -12,6 +12,7 @@ import { relative } from "node:path";
 import {
 	type C8ctlErrorCode,
 	type C8ctlEvent,
+	cliSdkEnv,
 	cliSdkLogLevel,
 	getLogger,
 	isC8ctlError,
@@ -79,7 +80,7 @@ export function checkServerSupportsExtensions(
 	return serverSupportsExtensions(
 		{ target: { cluster: resolveClusterConfig(profile) } },
 		{
-			env: process.env,
+			env: cliSdkEnv(profile),
 			sdkLogLevel: cliSdkLogLevel(),
 			onProgress: (event) => {
 				if (event.type === "warning") getLogger().warn(event.message);
@@ -276,7 +277,7 @@ export async function deployResources(
 			{
 				signal: options.signal,
 				onProgress,
-				env: process.env,
+				env: cliSdkEnv(options.profile),
 				sdkLogLevel: cliSdkLogLevel(),
 			},
 			{

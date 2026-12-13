@@ -22,11 +22,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { startMockCluster } from "../utils/deploy-resources.ts";
+import {
+	MUTATE_AFTER_READS,
+	startMockCluster,
+} from "../utils/deploy-resources.ts";
 import { pollUntil } from "../utils/polling.ts";
 import { startWatchProcess } from "../utils/watch-process.ts";
 
 const RUNS = 5;
+
+/** Reads of the watched file up to the claim: two at startup, the failure stamp, then the claim. */
+const UNDO_READS = 4;
 
 /**
  * Simulates a watch backend that delivers no native events (FSEvents not
@@ -34,6 +40,11 @@ const RUNS = 5;
  */
 const SLOW_WATCH_START = pathToFileURL(
 	join(process.cwd(), "tests", "fixtures", "slow-watch-start.mjs"),
+).href;
+
+/** Slows Date.now() tenfold so the deploy cooldown spans ~10 s real time. */
+const SLOW_CLOCK = pathToFileURL(
+	join(process.cwd(), "tests", "fixtures", "slow-clock.mjs"),
 ).href;
 
 let testDir: string;
@@ -164,6 +175,48 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 			assert.ok(
 				reported,
 				`New matching file was not discovered:\n${watch.getOutput()}`,
+			);
+		} finally {
+			await watch.cleanup();
+		}
+	});
+
+	test("project mode with deployResources: a new alias that changes the selection re-resolves it (missed-event path)", {
+		skip: process.platform === "win32" ? "symlinks need privileges" : false,
+	}, async () => {
+		const dir = join(testDir, "alias-rename");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			join(dir, "camunda.json"),
+			'{"deployResources":["*.bpmn"]}\n',
+		);
+		writeFileSync(join(dir, "z.bpmn"), "<bpmn/>");
+		const watch = startWatchProcess({
+			watchDir: dir,
+			dataDir: join(testDir, ".c8ctl-data"),
+			extraArgs: ["--project"],
+			nodeArgs: ["--import", SLOW_WATCH_START],
+		});
+		try {
+			const ready = await pollUntil(
+				async () => watch.getOutput().includes("Watching for changes"),
+				15000,
+				10,
+			);
+			assert.ok(
+				ready,
+				`Watcher never reached readiness:\n${watch.getOutput()}`,
+			);
+			// Same content as an already deployed file, under a new name.
+			symlinkSync(join(dir, "z.bpmn"), join(dir, "a.bpmn"));
+			const reported = await pollUntil(
+				async () => /Change detected: .*a\.bpmn/.test(watch.getOutput()),
+				15000,
+				50,
+			);
+			assert.ok(
+				reported,
+				`New alias was dropped as a duplicate:\n${watch.getOutput()}`,
 			);
 		} finally {
 			await watch.cleanup();
@@ -501,6 +554,69 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 		}
 	});
 
+	test("an undo while the deployment request is pending deploys the restored content", async () => {
+		// The deploy claims A but reads B (a save between the claim and the
+		// read); A is restored while B's request is still held. A must be
+		// submitted once the request completes (the pending-key wait and
+		// the post-deploy recheck both lead there).
+		const dir = join(testDir, "undo-pending");
+		mkdirSync(dir, { recursive: true });
+		const file = join(dir, "main.bpmn");
+		writeFileSync(file, "<bpmn-start/>");
+		const cluster = await startMockCluster({ gatewayVersion: "8.8.0" });
+		const release = cluster.holdNextDeployment();
+		const watch = startWatchProcess({
+			watchDir: dir,
+			dataDir: join(testDir, ".c8ctl-data"),
+			env: {
+				CAMUNDA_BASE_URL: cluster.baseUrl,
+				C8CTL_TEST_MUTATE_AFTER_READS: `${file}|${UNDO_READS}|<bpmn-b/>`,
+			},
+			nodeArgs: ["--import", MUTATE_AFTER_READS],
+		});
+		const count = () => cluster.deployments.length;
+		try {
+			const ready = await pollUntil(
+				async () => watch.getOutput().includes("Watching for changes"),
+				15000,
+				10,
+			);
+			assert.ok(
+				ready,
+				`Watcher never reached readiness:\n${watch.getOutput()}`,
+			);
+			writeFileSync(file, "<bpmn-a/>");
+			const sent = await pollUntil(async () => count() >= 1, 15000, 50);
+			assert.ok(sent, `Change was not reported:\n${watch.getOutput()}`);
+			assert.match(
+				cluster.deploymentBodies[0] ?? "",
+				/<bpmn-b\/>/,
+				`The deployment did not read B:\n${watch.getOutput()}`,
+			);
+			// Restore A while B's request is held, past the cooldown.
+			await pollUntil(async () => false, 2500, 100);
+			writeFileSync(file, "<bpmn-a/>");
+			await pollUntil(async () => false, 1500, 100);
+			release();
+			const redeployed = await pollUntil(
+				async () =>
+					cluster.deploymentBodies.some(
+						(body, i) => i > 0 && body.includes("<bpmn-a/>"),
+					),
+				15000,
+				50,
+			);
+			assert.ok(
+				redeployed,
+				`The restored content was never deployed:\n${watch.getOutput()}`,
+			);
+		} finally {
+			release();
+			await watch.cleanup();
+			await cluster.close();
+		}
+	});
+
 	test("project mode: an ignored alias of a directory does not hide its unignored path from the ledger", {
 		skip:
 			process.platform === "win32"
@@ -571,4 +687,57 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 			await watch.cleanup();
 		}
 	});
+	for (const [mode, args, setup] of [
+		["extension mode", [], () => {}],
+		[
+			"project mode",
+			["--project"],
+			(dir: string) => writeFileSync(join(dir, "camunda.json"), "{}\n"),
+		],
+	] as const) {
+		test(`${mode}: a save within the cooldown of the previous deploy is deployed, not dropped`, async () => {
+			const dir = join(testDir, `cooldown-${args.length}`);
+			mkdirSync(dir, { recursive: true });
+			setup(dir);
+			const file = join(dir, "main.bpmn");
+			writeFileSync(file, "<bpmn/>");
+			const cluster = await startMockCluster({ gatewayVersion: "8.8.0" });
+			const watch = startWatchProcess({
+				watchDir: dir,
+				dataDir: join(testDir, ".c8ctl-data"),
+				extraArgs: [...args],
+				env: { CAMUNDA_BASE_URL: cluster.baseUrl },
+				// Slow the watcher's clock so the second save always lands
+				// inside the cooldown, independent of runner timing.
+				nodeArgs: ["--import", SLOW_CLOCK],
+			});
+			const count = () => cluster.deployments.length;
+			try {
+				const ready = await pollUntil(
+					async () => watch.getOutput().includes("Watching for changes"),
+					15000,
+					10,
+				);
+				assert.ok(
+					ready,
+					`Watcher never reached readiness:\n${watch.getOutput()}`,
+				);
+				writeFileSync(file, "<bpmn-first/>");
+				const sent = await pollUntil(async () => count() >= 1, 15000, 20);
+				assert.ok(sent, `First save was not deployed:\n${watch.getOutput()}`);
+				// Save again inside the (slowed, ~10 s real) deploy cooldown.
+				writeFileSync(file, "<bpmn-second/>");
+				// Safety net: the postponed save must be deployed once the
+				// (slowed) cooldown has passed.
+				const followed = await pollUntil(async () => count() >= 2, 30000, 50);
+				assert.ok(
+					followed,
+					`A save within the cooldown was never deployed:\n${watch.getOutput()}`,
+				);
+			} finally {
+				await watch.cleanup();
+				await cluster.close();
+			}
+		});
+	}
 });
