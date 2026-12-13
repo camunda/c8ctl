@@ -295,16 +295,40 @@ describe("limbo plugins are adopted (#1049)", () => {
 		});
 	}
 
-	test("store guard: an unregistered plugin listed in the store manifest at a matching version does not block", () => {
+	test("store guard: any unregistered plugin blocks, even one the store manifest lists at a matching version", () => {
 		const other = "c8ctl-plugin-other";
 		writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
 		writePlugin(join(dataDir, "plugins", "node_modules", other), other);
 		writeStoreManifest({ [NAME]: "^1.0.0", [other]: "^1.0.0" });
 		writeRegistry([{ name: NAME, source: NAME }]);
 		const r = run(dataDir, "upgrade", "plugin", NAME);
-		assert.doesNotMatch(r.output, /Not modifying the plugin store/);
-		assert.match(r.output, /Upgrading plugin/);
+		assert.match(r.output, /Not modifying the plugin store/);
+		assert.match(r.output, /c8ctl-plugin-other/);
+		assert.match(r.output, /c8ctl unload plugin <name> --force/);
+		assert.match(r.output, /pass --force/);
+		assert.doesNotMatch(r.output, /Upgrading plugin/);
 	});
+
+	for (const args of [
+		["upgrade", "plugin", NAME],
+		["downgrade", "plugin", NAME, "1.0.0"],
+		["sync", "plugin"],
+		["load", "plugin", NAME],
+	]) {
+		test(`store guard: ${args[0]} --force proceeds past unregistered plugins with a warning`, () => {
+			const other = "c8ctl-plugin-other";
+			writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
+			writePlugin(join(dataDir, "plugins", "node_modules", other), other);
+			writeStoreManifest({ [NAME]: "^1.0.0", [other]: "file:../other" });
+			writeRegistry([{ name: NAME, source: NAME }]);
+			const r = run(dataDir, ...args, "--force");
+			assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+			assert.match(
+				r.output,
+				/unregistered plugin\(s\) c8ctl-plugin-other \(--force\)/,
+			);
+		});
+	}
 
 	for (const [label, overrides] of [
 		["a top-level override", { "c8ctl-plugin-other": "2.0.0" }],

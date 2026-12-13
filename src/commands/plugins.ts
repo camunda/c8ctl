@@ -11,7 +11,6 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import semver from "semver";
 import {
 	c8ctl,
 	ensurePluginsDir,
@@ -208,7 +207,7 @@ export const loadPluginCommand = defineCommand(
 			if (fromUrl) {
 				// Snapshot existing plugins before installation so we can identify the new one
 				const existingPluginNames = getInstalledPluginNames(pluginsDir);
-				assertNoUnknownSourcePlugins(pluginsDir);
+				assertNoUnknownSourcePlugins(logger, pluginsDir, flags.force);
 
 				// Install from URL (file://, https://, git://, etc.)
 				logger.info(`Loading plugin from: ${fromUrl}...`);
@@ -249,7 +248,9 @@ export const loadPluginCommand = defineCommand(
 				// The installed directory is the spec without a version or alias
 				// target: `foo@1`, `@s/foo@1` and `alias@npm:real@1` -> `alias`.
 				assertNoUnknownSourcePlugins(
+					logger,
 					pluginsDir,
+					flags.force,
 					stripVersionSuffix(packageName),
 				);
 				logger.info(`Loading plugin: ${packageName}...`);
@@ -561,12 +562,12 @@ export const unloadPluginCommand = defineCommand(
 		}
 
 		const action = isRegistered ? "Unloading" : "Force-removing";
-		// An unregistered plugin the manifest does not keep is removed by
-		// deleting its directory only: npm uninstall reconciles the whole store
-		// and would prune or replace other unregistered plugins too.
-		const directRemoval =
-			!isRegistered && !isKeptByStoreManifest(pluginsDir, packageName);
-		if (!directRemoval) assertNoUnknownSourcePlugins(pluginsDir, packageName);
+		// An unregistered plugin is removed by deleting its directory only:
+		// npm uninstall reconciles the whole store and would prune or replace
+		// other unregistered plugins too.
+		const directRemoval = !isRegistered;
+		if (!directRemoval)
+			assertNoUnknownSourcePlugins(logger, pluginsDir, force, packageName);
 		logger.info(`${action} plugin: ${packageName}...`);
 
 		try {
@@ -918,191 +919,6 @@ function adoptLimboPlugin(
 	return true;
 }
 
-/** Whether `peerDependenciesMeta` marks `dep` as an optional peer. */
-function isOptionalPeer(peerMeta: unknown, dep: string): boolean {
-	if (typeof peerMeta !== "object" || peerMeta === null) return false;
-	const meta: unknown = Reflect.get(peerMeta, dep);
-	return (
-		typeof meta === "object" &&
-		meta !== null &&
-		Reflect.get(meta, "optional") === true
-	);
-}
-
-/**
- * Whether the installed store package `name` matches the spec the store
- * manifest requests for it (a semver range, or an `npm:real@range` alias whose
- * installed package is `real`). npm replaces a copy that does not match, so
- * anything that cannot be checked (dist-tag, file, git, URL) is false.
- */
-function storeRootMatchesSpec(pluginsDir: string, name: string): boolean {
-	const specs = storeRootSpecs(pluginsDir, name);
-	// npm picks one field's spec when several list the package (and the
-	// precedence differs between fields and versions), so the installed copy
-	// is only kept for sure when it matches every listed spec.
-	return (
-		specs !== undefined &&
-		specs.length > 0 &&
-		specs.every((spec) => storeRootMatchesOneSpec(pluginsDir, name, spec))
-	);
-}
-
-/**
- * Every spec the store manifest lists for `name` in a field that keeps it
- * installed. An optional peer edge does not (npm leaves a package needed only
- * by one extraneous), so it is skipped. `undefined` when the manifest is
- * missing, malformed or unreadable.
- */
-function storeRootSpecs(
-	pluginsDir: string,
-	name: string,
-): string[] | undefined {
-	let pkg: unknown;
-	try {
-		pkg = JSON.parse(
-			readFileSync(join(pluginsDir, "package.json"), "utf-8").replace(
-				/^\uFEFF/,
-				"",
-			),
-		);
-	} catch {
-		return undefined;
-	}
-	if (typeof pkg !== "object" || pkg === null || Array.isArray(pkg))
-		return undefined;
-	const peerMeta: unknown = Reflect.get(pkg, "peerDependenciesMeta");
-	const specs: string[] = [];
-	for (const field of [
-		"optionalDependencies",
-		"dependencies",
-		"devDependencies",
-		"peerDependencies",
-	]) {
-		const deps: unknown = Reflect.get(pkg, field);
-		if (typeof deps !== "object" || deps === null) continue;
-		const spec: unknown = Reflect.get(deps, name);
-		if (spec === undefined) continue;
-		if (field === "peerDependencies" && isOptionalPeer(peerMeta, name))
-			continue;
-		// A non-string spec cannot be checked: fail closed.
-		if (typeof spec !== "string") return [];
-		specs.push(spec);
-	}
-	return specs;
-}
-
-/** Whether the installed store package `name` matches one manifest `spec`. */
-function storeRootMatchesOneSpec(
-	pluginsDir: string,
-	name: string,
-	spec: string,
-): boolean {
-	if (!isRegistrySpec(spec)) return false;
-	const dir = join(pluginsDir, "node_modules", ...name.split("/"));
-	let range = spec.trim();
-	const alias = /^npm:(.+)$/i.exec(range);
-	if (alias) {
-		const target = alias[1];
-		const real = stripVersionSuffix(target);
-		range = target.slice(real.length + 1) || "*";
-		try {
-			const pkg: unknown = JSON.parse(
-				readFileSync(join(dir, "package.json"), "utf-8").replace(/^\uFEFF/, ""),
-			);
-			if (
-				typeof pkg !== "object" ||
-				pkg === null ||
-				Reflect.get(pkg, "name") !== real
-			)
-				return false;
-		} catch {
-			return false;
-		}
-	}
-	return satisfiesDependency(dir, range === "" ? "*" : range);
-}
-
-/**
- * Whether the package in `dir` satisfies the semver `range` it was requested
- * with. Anything that cannot be checked (non-semver spec, unreadable or
- * missing version) is false: the caller fails closed.
- */
-function satisfiesDependency(dir: string, range: unknown): boolean {
-	if (
-		typeof range !== "string" ||
-		semver.validRange(range, { loose: true }) === null
-	)
-		return false;
-	try {
-		const pkg: unknown = JSON.parse(
-			readFileSync(join(dir, "package.json"), "utf-8").replace(/^\uFEFF/, ""),
-		);
-		const version =
-			typeof pkg === "object" && pkg !== null
-				? Reflect.get(pkg, "version")
-				: undefined;
-		return (
-			typeof version === "string" &&
-			semver.valid(version, { loose: true }) !== null &&
-			// Same check as npm's dependency validator: loose, no prerelease
-			// inclusion.
-			semver.satisfies(version, range, { loose: true })
-		);
-	} catch {
-		return false;
-	}
-}
-
-/**
- * Whether the store manifest's npm `overrides` may change `name`: any key at
- * any depth naming it (bare, or with a version/range suffix). npm resolves an
- * overridden edge to the override instead of the manifest spec, so the
- * installed copy is not kept for sure. A missing manifest, or `overrides`
- * that is not an object, counts as overridden (fail closed).
- */
-function isStoreOverridden(pluginsDir: string, name: string): boolean {
-	let pkg: unknown;
-	try {
-		pkg = JSON.parse(
-			readFileSync(join(pluginsDir, "package.json"), "utf-8").replace(
-				/^\uFEFF/,
-				"",
-			),
-		);
-	} catch {
-		return true;
-	}
-	if (typeof pkg !== "object" || pkg === null || Array.isArray(pkg))
-		return true;
-	const overrides: unknown = Reflect.get(pkg, "overrides");
-	if (overrides === undefined) return false;
-	if (typeof overrides !== "object" || overrides === null) return true;
-	const stack: unknown[] = [overrides];
-	while (stack.length > 0) {
-		const node = stack.pop();
-		if (typeof node !== "object" || node === null) continue;
-		for (const [key, value] of Object.entries(node)) {
-			if (key === name || stripVersionSuffix(key) === name) return true;
-			stack.push(value);
-		}
-	}
-	return false;
-}
-
-/**
- * Whether npm keeps the unregistered store plugin `name` unchanged across a
- * store mutation: it is a direct dependency the store manifest lists, at a
- * version matching every spec it lists for it, and no override applies to
- * it. Nothing else is exempt from the store guard, in particular no
- * (transitive) dependency of another plugin.
- */
-function isKeptByStoreManifest(pluginsDir: string, name: string): boolean {
-	return (
-		storeRootMatchesSpec(pluginsDir, name) &&
-		!isStoreOverridden(pluginsDir, name)
-	);
-}
-
 /**
  * Remove `name` from every dependency field of the store manifest. Best
  * effort: a missing or malformed manifest is left as is.
@@ -1136,31 +952,37 @@ function dropStoreManifestEntry(pluginsDir: string, name: string): void {
 }
 
 /**
- * Fail before an npm install modifies the shared plugin store while it holds
- * an unregistered plugin npm might prune or replace (fail closed). The only
- * unregistered plugin allowed is one the store manifest lists as a direct
- * dependency, installed at a version matching every listed spec, with no
- * override applying to it (see `isKeptByStoreManifest`). Being a dependency
- * of another plugin, or having a known (file, git, URL) source, is not
- * enough. `target` is the plugin the operation installs, replaces or
- * removes: it is never itself blocking.
+ * Refuse to modify the shared plugin store while it holds unregistered
+ * (limbo) plugins: an npm install or uninstall reconciles the whole store and
+ * could remove or replace them. `target` is the plugin the operation
+ * installs, replaces or removes: it is never itself blocking. With `force`
+ * the operation goes ahead after a warning.
  */
 function assertNoUnknownSourcePlugins(
+	logger: Logger,
 	pluginsDir: string,
+	force: boolean | undefined,
 	target?: string,
 ): void {
 	const installed = scanInstalledPlugins(join(pluginsDir, "node_modules"));
 	const blocking = [...installed].filter(
-		(name) =>
-			name !== target &&
-			!isStorePackageRegistered(name) &&
-			!isKeptByStoreManifest(pluginsDir, name),
+		(name) => name !== target && !isStorePackageRegistered(name),
 	);
-	if (blocking.length > 0) {
-		throw new Error(
-			`Not modifying the plugin store: unregistered plugin(s) ${blocking.join(", ")} are not kept by the store manifest and npm could remove or replace them. Remove them first with "c8ctl unload plugin <name> --force", then load them again from their source.`,
+	if (blocking.length === 0) return;
+	const list = blocking.join(", ");
+	if (force) {
+		logger.warn(
+			`Modifying the plugin store although it holds unregistered plugin(s) ${list} (--force): npm may remove or replace them.`,
 		);
+		return;
 	}
+	logger.info(
+		`Register each one with "c8ctl load plugin <name>" (or "c8ctl load plugin --from <source>"), remove it with "c8ctl unload plugin <name> --force", or pass --force to proceed anyway.`,
+		{ essential: true },
+	);
+	throw new Error(
+		`Not modifying the plugin store: it holds unregistered plugin(s) ${list}, which npm could remove or replace.`,
+	);
 }
 
 /**
@@ -1280,7 +1102,7 @@ export const listPluginsCommand = defineCommand(
 export const syncPluginsCommand = defineCommand(
 	"sync",
 	"plugin",
-	async (ctx, _flags, _args) => {
+	async (ctx, flags, _args) => {
 		const { logger } = ctx;
 
 		// Get global plugins directory
@@ -1295,7 +1117,7 @@ export const syncPluginsCommand = defineCommand(
 		for (const name of scanInstalledPlugins(nodeModulesPath)) {
 			adoptLimboPlugin(logger, pluginsDir, name);
 		}
-		assertNoUnknownSourcePlugins(pluginsDir);
+		assertNoUnknownSourcePlugins(logger, pluginsDir, flags.force);
 
 		// Get registered plugins (local source of truth)
 		const registeredPlugins = getRegisteredPlugins();
@@ -1355,7 +1177,9 @@ export const syncPluginsCommand = defineCommand(
 				try {
 					// The reinstall replaces this plugin: it is never itself blocking.
 					assertNoUnknownSourcePlugins(
+						logger,
 						pluginsDir,
+						flags.force,
 						stripVersionSuffix(plugin.name),
 					);
 					npm({
@@ -1428,7 +1252,7 @@ export const syncPluginsCommand = defineCommand(
 export const upgradePluginCommand = defineCommand(
 	"upgrade",
 	"plugin",
-	async (ctx, _flags, args) => {
+	async (ctx, flags, args) => {
 		const { logger } = ctx;
 		const packageName = args.package;
 		const version = args.version;
@@ -1451,7 +1275,12 @@ export const upgradePluginCommand = defineCommand(
 			});
 			throw new Error(`Plugin "${packageName}" is not registered.`);
 		}
-		assertNoUnknownSourcePlugins(pluginsDir, stripVersionSuffix(packageName));
+		assertNoUnknownSourcePlugins(
+			logger,
+			pluginsDir,
+			flags.force,
+			stripVersionSuffix(packageName),
+		);
 
 		const pluginEntry = getPluginEntry(packageName);
 
@@ -1530,7 +1359,7 @@ export const upgradePluginCommand = defineCommand(
 export const downgradePluginCommand = defineCommand(
 	"downgrade",
 	"plugin",
-	async (ctx, _flags, args) => {
+	async (ctx, flags, args) => {
 		const { logger } = ctx;
 		const packageName = args.package;
 		const version = args.version;
@@ -1553,7 +1382,12 @@ export const downgradePluginCommand = defineCommand(
 			});
 			throw new Error(`Plugin "${packageName}" is not registered.`);
 		}
-		assertNoUnknownSourcePlugins(pluginsDir, stripVersionSuffix(packageName));
+		assertNoUnknownSourcePlugins(
+			logger,
+			pluginsDir,
+			flags.force,
+			stripVersionSuffix(packageName),
+		);
 
 		const pluginEntry = getPluginEntry(packageName);
 
