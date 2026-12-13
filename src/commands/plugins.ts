@@ -206,7 +206,13 @@ export const loadPluginCommand = defineCommand(
 				// Install from URL (file://, https://, git://, etc.)
 				logger.info(`Loading plugin from: ${fromUrl}...`);
 				npm({
-					args: ["install", toNpmInstallSpec(fromUrl), "--prefix", pluginsDir],
+					args: [
+						"install",
+						toNpmInstallSpec(fromUrl),
+						"--prefix",
+						pluginsDir,
+						...STORE_NPM_FLAGS,
+					],
 					stdio: "inherit",
 				});
 
@@ -241,7 +247,13 @@ export const loadPluginCommand = defineCommand(
 				);
 				logger.info(`Loading plugin: ${packageName}...`);
 				npm({
-					args: ["install", packageName, "--prefix", pluginsDir],
+					args: [
+						"install",
+						packageName,
+						"--prefix",
+						pluginsDir,
+						...STORE_NPM_FLAGS,
+					],
 					stdio: "inherit",
 				});
 
@@ -378,6 +390,7 @@ function listTopLevelDependencies(pluginsDir: string): string[] {
 		"--json",
 		"--prefix",
 		pluginsDir,
+		...STORE_NPM_FLAGS,
 	];
 	const parseDependencyNames = (value: string): string[] => {
 		try {
@@ -555,7 +568,13 @@ export const unloadPluginCommand = defineCommand(
 				throw new Error("unknown install source: removing the directory only");
 			}
 			npm({
-				args: ["uninstall", packageName, "--prefix", pluginsDir],
+				args: [
+					"uninstall",
+					packageName,
+					"--prefix",
+					pluginsDir,
+					...STORE_NPM_FLAGS,
+				],
 				stdio: "inherit",
 			});
 		} catch (uninstallError) {
@@ -704,6 +723,20 @@ function resolveInstallTarget(
 	if (isUrlSource(source)) return `${source.split("#")[0]}#${version}`;
 	return `${packageName}@${version}`;
 }
+
+/**
+ * Flags for every npm command run on the plugin store. They include every
+ * dependency type explicitly so a user's npm config (`omit=dev`,
+ * `omit=optional`, `production=true`, `NODE_ENV=production`) can never make
+ * npm prune plugins the store manifest lists in those fields: `--include`
+ * takes precedence over `--omit`.
+ */
+const STORE_NPM_FLAGS = [
+	"--include=prod",
+	"--include=dev",
+	"--include=optional",
+	"--include=peer",
+];
 
 const NPM_PACKAGE_NAME =
 	/^(@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/i;
@@ -874,6 +907,50 @@ function adoptLimboPlugin(
 }
 
 /**
+ * Store packages that are (transitive) dependencies of the given known
+ * packages, resolved through the hoisted `node_modules` tree: npm keeps them
+ * as long as the package needing them stays, so they are not at risk.
+ */
+function hoistedDependencies(
+	pluginsDir: string,
+	roots: readonly string[],
+): Set<string> {
+	const nodeModules = join(pluginsDir, "node_modules");
+	const seen = new Set<string>();
+	const queue = [...roots];
+	while (queue.length > 0) {
+		const name = queue.pop();
+		if (name === undefined) break;
+		let pkg: unknown;
+		try {
+			pkg = JSON.parse(
+				readFileSync(
+					join(nodeModules, ...name.split("/"), "package.json"),
+					"utf-8",
+				).replace(/^\uFEFF/, ""),
+			);
+		} catch {
+			continue;
+		}
+		if (typeof pkg !== "object" || pkg === null) continue;
+		for (const field of [
+			"dependencies",
+			"optionalDependencies",
+			"peerDependencies",
+		]) {
+			const deps: unknown = Reflect.get(pkg, field);
+			if (typeof deps !== "object" || deps === null) continue;
+			for (const dep of Object.keys(deps)) {
+				if (!NPM_PACKAGE_NAME.test(dep) || seen.has(dep)) continue;
+				seen.add(dep);
+				queue.push(dep);
+			}
+		}
+	}
+	return seen;
+}
+
+/**
  * Fail before an npm install modifies the shared plugin store while it holds
  * unregistered plugins of unknown source: npm prunes store packages that the
  * manifest does not list, so installing another plugin could delete them.
@@ -882,11 +959,18 @@ function assertNoUnknownSourcePlugins(
 	pluginsDir: string,
 	except?: string,
 ): void {
-	const unknown = [
-		...scanInstalledPlugins(join(pluginsDir, "node_modules")),
-	].filter(
+	const installed = scanInstalledPlugins(join(pluginsDir, "node_modules"));
+	const isKnown = (name: string) =>
+		isStorePackageRegistered(name) ||
+		storeDependencySpec(pluginsDir, name).kind !== "unknown";
+	const hoisted = hoistedDependencies(
+		pluginsDir,
+		[...installed].filter(isKnown),
+	);
+	const unknown = [...installed].filter(
 		(name) =>
 			name !== except &&
+			!hoisted.has(name) &&
 			!isStorePackageRegistered(name) &&
 			storeDependencySpec(pluginsDir, name).kind === "unknown",
 	);
@@ -1066,7 +1150,13 @@ export const syncPluginsCommand = defineCommand(
 					// Try npm rebuild first
 					try {
 						npm({
-							args: ["rebuild", plugin.name, "--prefix", pluginsDir],
+							args: [
+								"rebuild",
+								plugin.name,
+								"--prefix",
+								pluginsDir,
+								...STORE_NPM_FLAGS,
+							],
 							stdio: "pipe",
 						});
 						logger.success(`  ✓ ${plugin.name} rebuilt successfully`);
@@ -1087,6 +1177,7 @@ export const syncPluginsCommand = defineCommand(
 							toNpmInstallSpec(plugin.source),
 							"--prefix",
 							pluginsDir,
+							...STORE_NPM_FLAGS,
 						],
 						stdio: "inherit",
 					});
@@ -1201,7 +1292,13 @@ export const upgradePluginCommand = defineCommand(
 
 			// Uninstall current version
 			npm({
-				args: ["uninstall", packageName, "--prefix", pluginsDir],
+				args: [
+					"uninstall",
+					packageName,
+					"--prefix",
+					pluginsDir,
+					...STORE_NPM_FLAGS,
+				],
 				stdio: "pipe",
 			});
 
@@ -1212,6 +1309,7 @@ export const upgradePluginCommand = defineCommand(
 					toNpmInstallSpec(installTarget),
 					"--prefix",
 					pluginsDir,
+					...STORE_NPM_FLAGS,
 				],
 				stdio: "inherit",
 			});
@@ -1296,7 +1394,13 @@ export const downgradePluginCommand = defineCommand(
 
 			// Uninstall current version
 			npm({
-				args: ["uninstall", packageName, "--prefix", pluginsDir],
+				args: [
+					"uninstall",
+					packageName,
+					"--prefix",
+					pluginsDir,
+					...STORE_NPM_FLAGS,
+				],
 				stdio: "pipe",
 			});
 
@@ -1307,6 +1411,7 @@ export const downgradePluginCommand = defineCommand(
 					toNpmInstallSpec(installTarget),
 					"--prefix",
 					pluginsDir,
+					...STORE_NPM_FLAGS,
 				],
 				stdio: "inherit",
 			});

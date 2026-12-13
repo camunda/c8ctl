@@ -21,6 +21,14 @@ import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 const NAME = "c8ctl-plugin-limbo-adopt-test";
 
 function run(dataDir: string, ...args: string[]) {
+	return runWithEnv(dataDir, {}, ...args);
+}
+
+function runWithEnv(
+	dataDir: string,
+	extraEnv: Record<string, string>,
+	...args: string[]
+) {
 	const result = spawnSync(
 		"node",
 		[
@@ -39,6 +47,7 @@ function run(dataDir: string, ...args: string[]) {
 				npm_config_registry: "http://127.0.0.1:9/",
 				npm_config_fetch_retries: "0",
 				npm_config_offline: "true",
+				...extraEnv,
 			},
 		},
 	);
@@ -234,6 +243,99 @@ describe("limbo plugins are adopted (#1049)", () => {
 		const r = run(dataDir, "downgrade", "plugin", alias, "0.9.0");
 		assert.match(r.output, /git@npm:real-plugin-pkg@0\.9\.0/);
 		assert.doesNotMatch(r.output, /git@npm:real-plugin-pkg#/);
+	});
+
+	function writePlugin(
+		dir: string,
+		name: string,
+		deps?: Record<string, string>,
+	) {
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			join(dir, "c8ctl-plugin.js"),
+			"export const commands = {};\n",
+		);
+		writeFileSync(
+			join(dir, "package.json"),
+			JSON.stringify({
+				name,
+				version: "1.0.0",
+				type: "module",
+				keywords: ["c8ctl"],
+				...(deps ? { dependencies: deps } : {}),
+			}),
+		);
+	}
+
+	for (const [label, hoisted] of [
+		["a plugin's hoisted dependency does not block", true],
+		["an unrelated unknown-source plugin still blocks", false],
+	] as const) {
+		test(`store guard: ${label}`, () => {
+			const dep = "c8ctl-plugin-hoisted-dep";
+			writePlugin(
+				join(dataDir, "plugins", "node_modules", NAME),
+				NAME,
+				hoisted ? { [dep]: "^1.0.0" } : undefined,
+			);
+			writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+			writeRegistry([{ name: NAME, source: NAME }]);
+			const r = run(dataDir, "upgrade", "plugin", NAME);
+			if (hoisted) {
+				assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+				assert.match(r.output, /Upgrading plugin/);
+			} else {
+				assert.match(r.output, /Not modifying the plugin store/);
+			}
+		});
+	}
+
+	test("npm omit/production config never prunes existing plugins", () => {
+		const keepDev = "c8ctl-plugin-keep-dev";
+		const keepOpt = "c8ctl-plugin-keep-opt";
+		writePlugin(join(dataDir, "src-dev"), keepDev);
+		writePlugin(join(dataDir, "src-opt"), keepOpt);
+		const pluginsDir = join(dataDir, "plugins");
+		rmSync(join(pluginsDir, "node_modules"), { recursive: true, force: true });
+		const victim = join(dataDir, "src-victim");
+		writePlugin(victim, NAME);
+		writeFileSync(
+			join(pluginsDir, "package.json"),
+			JSON.stringify({
+				dependencies: { [NAME]: "file:../src-victim" },
+				devDependencies: { [keepDev]: "file:../src-dev" },
+				optionalDependencies: { [keepOpt]: "file:../src-opt" },
+			}),
+		);
+		const setup = spawnSync("npm", ["install", "--prefix", pluginsDir], {
+			encoding: "utf-8",
+			env: { ...process.env, npm_config_offline: "true" },
+		});
+		assert.strictEqual(setup.status, 0, `${setup.stdout}${setup.stderr}`);
+		writeRegistry([
+			{ name: NAME, source: "file:../src-victim" },
+			{ name: keepDev, source: "file:../src-dev" },
+			{ name: keepOpt, source: "file:../src-opt" },
+		]);
+		const r = runWithEnv(
+			dataDir,
+			{
+				npm_config_omit: "dev,optional",
+				npm_config_production: "true",
+				NODE_ENV: "production",
+			},
+			"unload",
+			"plugin",
+			NAME,
+		);
+		assert.strictEqual(r.status, 0, r.output);
+		for (const kept of [keepDev, keepOpt]) {
+			assert.ok(
+				existsSync(join(pluginsDir, "node_modules", kept)),
+				`${kept} must stay installed: ${r.output}`,
+			);
+		}
+		assert.ok(!existsSync(join(pluginsDir, "node_modules", NAME)), r.output);
 	});
 
 	afterEach(() => {
