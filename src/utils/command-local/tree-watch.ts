@@ -23,10 +23,10 @@ import {
 import {
 	basename,
 	dirname,
+	isAbsolute,
 	join,
 	parse,
 	relative,
-	resolve,
 	sep,
 } from "node:path";
 import { watchLimitError } from "./watch-constants.ts";
@@ -46,17 +46,25 @@ const isDirectory = (path: string): boolean => {
 	}
 };
 
+const splitPath = (path: string): string[] =>
+	path.split(/[\\/]+/).filter((c) => c !== "" && c !== ".");
+
 export const findMissing = (
 	path: string,
 ): { folder: string; name: string } | undefined => {
-	let rest = resolve(path)
-		.slice(parse(resolve(path)).root.length)
-		.split(sep)
-		.filter(Boolean);
-	let cur = parse(resolve(path)).root;
+	// Components are kept as written: `..` is applied only once the symlinks
+	// before it are followed (`links/sub/../x` with `sub -> ext/shared` is
+	// `ext/x`), as the OS does.
+	const abs = isAbsolute(path) ? path : join(process.cwd(), path);
+	let cur = parse(abs).root;
+	let rest = splitPath(abs.slice(cur.length));
 	for (let hops = 0; hops < 40; ) {
 		const name = rest.shift();
 		if (name === undefined) return undefined;
+		if (name === "..") {
+			cur = dirname(cur);
+			continue;
+		}
 		const next = join(cur, name);
 		let isLink: boolean;
 		try {
@@ -79,17 +87,35 @@ export const findMissing = (
 			continue;
 		}
 		hops++;
-		let target: string;
+		let link: string;
 		try {
-			target = resolve(cur, readlinkSync(next));
+			link = readlinkSync(next);
 		} catch {
 			return undefined;
 		}
-		const root = parse(target).root;
-		rest = [...target.slice(root.length).split(sep).filter(Boolean), ...rest];
-		cur = root;
+		if (isAbsolute(link)) {
+			cur = parse(link).root;
+			rest = [...splitPath(link.slice(cur.length)), ...rest];
+		} else {
+			rest = [...splitPath(link), ...rest];
+		}
 	}
 	return undefined;
+};
+
+/**
+ * What a symlinked entry currently points at: its real path and the
+ * identity (inode and birth time) of the folder watched for it, or where
+ * its target is missing. A change means the watch is stale.
+ */
+const linkSignature = (path: string, isDir: boolean): string => {
+	try {
+		const real = realpathSync(path);
+		const s = statSync(isDir ? real : dirname(real));
+		return `${real}|${s.dev}:${s.ino}:${s.birthtimeMs}`;
+	} catch {
+		return `missing|${JSON.stringify(findMissing(path) ?? null)}`;
+	}
 };
 
 export interface TreeWatchHooks {
@@ -110,6 +136,8 @@ export interface TreeWatchHooks {
 export interface TreeWatchOptions {
 	/** How often bad entries are retried. */
 	retryMs: number;
+	/** How often symlinked entries are checked for a changed target; defaults to `retryMs`. */
+	pollMs?: number;
 	/** Injected for tests; defaults to `fs.watch`. */
 	watchFn?: (
 		path: string,
@@ -318,6 +346,7 @@ export function watchTree(
 			else markBad(path, error);
 		});
 		linkWatchers.set(path, handle);
+		remember(path, false);
 		return true;
 	};
 
@@ -333,6 +362,9 @@ export function watchTree(
 		}
 		for (const p of [...linkWatchers.keys()]) {
 			if (p === path || p.startsWith(path + sep)) unwatchLink(p);
+		}
+		for (const p of [...linkSigs.keys()]) {
+			if (p === path || p.startsWith(path + sep)) linkSigs.delete(p);
 		}
 		// Only the retry queue is cleared: `reported` is kept, so an entry
 		// that is still bad after reinspection is not reported twice. It is
@@ -365,8 +397,14 @@ export function watchTree(
 		} catch {
 			return;
 		}
+		// Remembered even when nothing is missing any more (the target came
+		// back after the failed stat): the timer then sees it resolve.
+		remember(path, false);
 		const found = findMissing(path);
-		if (!found) return;
+		if (!found) {
+			scheduleRetry(path);
+			return;
+		}
 		const { folder, name } = found;
 		const handle = { close: () => {} };
 		try {
@@ -393,6 +431,7 @@ export function watchTree(
 				scheduleRetry(path);
 			});
 			linkWatchers.set(path, handle);
+			remember(path, false);
 		} catch (error) {
 			// The folder vanished meanwhile: look again on the next retry.
 			// A system limit fails the watch.
@@ -484,6 +523,11 @@ export function watchTree(
 			// Checked again by the next event or retry.
 		}
 		clearBad(dir);
+		try {
+			if (dir !== root && lstatSync(dir).isSymbolicLink()) remember(dir, true);
+		} catch {
+			// Checked again by the next event or retry.
+		}
 		let entries: string[];
 		try {
 			entries = readdirSync(dir);
@@ -560,6 +604,43 @@ export function watchTree(
 		hooks.onHealthy();
 	};
 
+	/**
+	 * Symlinked entries (file links, dangling links, folder links) → what
+	 * they pointed at when watched. Events alone cannot see every
+	 * replacement (inode reuse, a parent swapped atomically, an
+	 * intermediate link retargeted, a race with the first resolution), so
+	 * these are compared on a timer and re-armed when they change.
+	 */
+	const linkSigs = new Map<string, { isDir: boolean; sig: string }>();
+	const remember = (path: string, isDir: boolean): void => {
+		linkSigs.set(path, { isDir, sig: linkSignature(path, isDir) });
+	};
+	const pollTimer = setInterval(() => {
+		if (closed) return;
+		for (const [path, { isDir, sig }] of [...linkSigs]) {
+			if (!linkSigs.has(path)) continue;
+			let stillLink: boolean;
+			try {
+				stillLink = lstatSync(path).isSymbolicLink();
+			} catch {
+				stillLink = false;
+			}
+			if (!stillLink) {
+				linkSigs.delete(path);
+				continue;
+			}
+			if (linkSignature(path, isDir) === sig) continue;
+			linkSigs.delete(path);
+			emit("rename", path);
+			unwatchBelow(path);
+			unwatchLink(path);
+			addEntry(path, true);
+			pruneReported(path);
+			checkHealthy();
+		}
+	}, options.pollMs ?? options.retryMs);
+	pollTimer.unref?.();
+
 	/** Retry bad entries soon; `endedPath` is also looked at once more. */
 	function scheduleRetry(endedPath?: string): void {
 		if (endedPath !== undefined) ended.add(endedPath);
@@ -583,6 +664,8 @@ export function watchTree(
 
 	function close(): void {
 		closed = true;
+		clearInterval(pollTimer);
+		linkSigs.clear();
 		if (retryTimer) clearTimeout(retryTimer);
 		for (const w of watchers.values()) w.close();
 		watchers.clear();

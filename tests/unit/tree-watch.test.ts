@@ -336,6 +336,7 @@ describe("watchTree", { skip }, () => {
 			armed.push(realpathSync(path));
 			return w;
 		});
+		armed.length = 0;
 		rmSync(join(dir, "ext", "shared"), { recursive: true });
 		await until(() => armed.at(-1) === join(real, "ext"));
 		rmSync(join(dir, "ext"), { recursive: true });
@@ -407,20 +408,90 @@ describe("watchTree", { skip }, () => {
 		writeFileSync(target, "c");
 		await until(() => events.includes("alias.bpmn"));
 	});
+
+	test("re-arms when an intermediate link of a dangling chain is retargeted", async () => {
+		const root = join(dir, "w");
+		mkdirSync(root);
+		mkdirSync(join(dir, "links"));
+		mkdirSync(join(dir, "real"));
+		const good = join(dir, "real", "main.bpmn");
+		writeFileSync(good, "a");
+		symlinkSync(
+			join(dir, "missing", "main.bpmn"),
+			join(dir, "links", "mid.bpmn"),
+		);
+		symlinkSync(join(dir, "links", "mid.bpmn"), join(root, "alias.bpmn"));
+		start(root);
+		rmSync(join(dir, "links", "mid.bpmn"));
+		symlinkSync(good, join(dir, "links", "mid.bpmn"));
+		await new Promise((r) => setTimeout(r, 100));
+		events.length = 0;
+		writeFileSync(good, "b");
+		await until(() => events.includes("alias.bpmn"));
+	});
+
+	test("re-arms a folder symlink whose target is recreated holding a child named like the alias", async () => {
+		const root = join(dir, "w");
+		mkdirSync(root);
+		mkdirSync(join(dir, "shared", "alias"), { recursive: true });
+		symlinkSync(join(dir, "shared"), join(root, "alias"));
+		start(root);
+		rmSync(join(dir, "shared"), { recursive: true });
+		mkdirSync(join(dir, "shared", "alias"), { recursive: true });
+		await new Promise((r) => setTimeout(r, 100));
+		events.length = 0;
+		writeFileSync(join(dir, "shared", "main.bpmn"), "b");
+		await until(() => events.includes(join("alias", "main.bpmn")));
+	});
+
+	test("re-arms a file symlink whose target's parent folder is swapped atomically", async () => {
+		const root = join(dir, "w");
+		mkdirSync(root);
+		mkdirSync(join(dir, "ext", "shared"), { recursive: true });
+		const target = join(dir, "ext", "shared", "main.bpmn");
+		writeFileSync(target, "a");
+		symlinkSync(target, join(root, "alias.bpmn"));
+		start(root);
+		mkdirSync(join(dir, "ext2", "shared"), { recursive: true });
+		writeFileSync(join(dir, "ext2", "shared", "main.bpmn"), "a");
+		rmSync(join(dir, "ext"), { recursive: true });
+		renameSync(join(dir, "ext2"), join(dir, "ext"));
+		await new Promise((r) => setTimeout(r, 100));
+		events.length = 0;
+		writeFileSync(target, "c");
+		await until(() => events.includes("alias.bpmn"));
+	});
 });
 
 describe("findMissing", () => {
+	test("applies `..` after following the symlink before it", {
+		skip: process.platform === "win32" && "symlinks need privileges on Windows",
+	}, () => {
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), "c8-findmissing-")));
+		try {
+			mkdirSync(join(dir, "links"));
+			mkdirSync(join(dir, "external", "shared"), { recursive: true });
+			symlinkSync(join(dir, "external", "shared"), join(dir, "links", "sub"));
+			assert.deepStrictEqual(
+				findMissing(`${join(dir, "links", "sub")}/../main.bpmn`),
+				{ folder: join(dir, "external"), name: "main.bpmn" },
+			);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test("a file where a folder is needed is reported in its parent", () => {
 		const dir = realpathSync(mkdtempSync(join(tmpdir(), "c8-findmissing-")));
 		try {
+			// No symlink needed (creating one needs privileges on Windows).
 			writeFileSync(join(dir, "shared"), "");
-			symlinkSync(join(dir, "shared", "main.bpmn"), join(dir, "alias.bpmn"));
-			assert.deepStrictEqual(findMissing(join(dir, "alias.bpmn")), {
+			assert.deepStrictEqual(findMissing(join(dir, "shared", "main.bpmn")), {
 				folder: dir,
 				name: "shared",
 			});
 			rmSync(join(dir, "shared"));
-			assert.deepStrictEqual(findMissing(join(dir, "alias.bpmn")), {
+			assert.deepStrictEqual(findMissing(join(dir, "shared", "main.bpmn")), {
 				folder: dir,
 				name: "shared",
 			});
