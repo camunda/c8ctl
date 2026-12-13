@@ -224,7 +224,12 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// Patterns of the last successful resolution: the redeploy uses them
 	// instead of re-reading camunda.json, which may change mid-deploy.
 	let resolvedPatterns: string[] = [];
-	const resolveSelection = async (root: string): Promise<string[] | null> => {
+	// `commit: false` is detection only (the nameless-event check): it
+	// must not replace the patterns a queued or running deploy uses.
+	const resolveSelection = async (
+		root: string,
+		commit = true,
+	): Promise<string[] | null> => {
 		const state = readDeployResourcesState(root);
 		if (state.kind === "no-descriptor") return null;
 		if (state.kind === "no-field") {
@@ -234,7 +239,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			);
 		}
 		const files = await resolveDeployResources(root, state.patterns);
-		resolvedPatterns = state.patterns;
+		if (commit) resolvedPatterns = state.patterns;
 		return files;
 	};
 	let selected: string[] = [];
@@ -1211,6 +1216,30 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		}
 	}
 
+	// Last stat key per file seen by the nameless-event fallback, per
+	// watched path. A file is reported when its key differs (new,
+	// modified, replaced or deleted).
+	const namelessStats = new Map<string, Map<string, string | undefined>>();
+	function changedSinceNamelessCheck(
+		watched: string,
+		files: string[],
+	): string[] {
+		const previous = namelessStats.get(watched) ?? new Map();
+		const next = new Map<string, string | undefined>();
+		const changed: string[] = [];
+		for (const file of files) {
+			const key = statKeyOf(file);
+			next.set(file, key);
+			if (!previous.has(file) || previous.get(file) !== key) changed.push(file);
+		}
+		for (const file of previous.keys()) {
+			if (!next.has(file) && previous.get(file) !== undefined)
+				changed.push(file);
+		}
+		namelessStats.set(watched, next);
+		return changed;
+	}
+
 	const listeners = new Map<
 		string,
 		(eventType: string, filename: string | null) => void
@@ -1221,9 +1250,121 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		const stats = statSync(path);
 		const isDirectory = stats.isDirectory();
 
-		const listener = (_eventType: string, filename: string | null): void => {
-			if (!filename) return;
+		// Candidate files a nameless event may refer to.
+		const namelessCandidates = (): string[] => {
+			if (descriptorMode && projectRoot) {
+				const root = projectRoot;
+				return [
+					...selected.map((rel) => join(root, rel)),
+					join(root, CAMUNDA_PROJECT_FILE),
+				];
+			}
+			// Includes camunda.json in project mode, as the poll does, so a
+			// nameless descriptor edit still reaches the project checks.
+			return isDirectory ? watchedSnapshotFiles(path) : [path];
+		};
+		try {
+			changedSinceNamelessCheck(path, namelessCandidates());
+		} catch {
+			// Seeding is best effort: the first nameless event then
+			// reports every candidate once.
+		}
 
+		// Descriptor mode: a nameless event may be a newly created file
+		// that matches `deployResources` but is not selected yet, so the
+		// current patterns are resolved again. Checks run one at a time so
+		// the stat baseline is never raced.
+		// Notifications that arrive while a check is queued coalesce into
+		// it, so a burst runs at most one walk after the current one.
+		let descriptorNameless: Promise<void> = Promise.resolve();
+		let descriptorNamelessQueued = false;
+		// Set while the last re-resolution failed, so a failure is routed
+		// to the selection-error path once rather than on every event.
+		let descriptorResolveFailed = false;
+		const descriptorNamelessCheck = (root: string): void => {
+			if (descriptorNamelessQueued || shuttingDown) return;
+			descriptorNamelessQueued = true;
+			descriptorNameless = descriptorNameless.then(async () => {
+				descriptorNamelessQueued = false;
+				if (shuttingDown) return;
+				let current: string[] = [];
+				let failed = false;
+				try {
+					current = (await resolveSelection(root, false)) ?? [];
+				} catch {
+					// Reported by the change path, which resolves again.
+					failed = true;
+				}
+				if (shuttingDown) return;
+				const candidates = [...new Set([...selected, ...current])].map((rel) =>
+					join(root, ...rel.split("/")),
+				);
+				candidates.push(join(root, CAMUNDA_PROJECT_FILE));
+				const changed = changedSinceNamelessCheck(path, candidates);
+				// A failure-to-success transition also schedules a resolution:
+				// edits kept pending while selection failed (--force) are
+				// retried even when no stat changed since.
+				const transition = failed !== descriptorResolveFailed;
+				descriptorResolveFailed = failed;
+				if (changed.length === 0 && !transition) return;
+				for (const file of changed) {
+					pendingChanges.add(relative(root, file).split(sep).join("/"));
+				}
+				scheduleDescriptorModeChange(root, DEBOUNCE_DELAY);
+			});
+		};
+
+		const listener = (_eventType: string, reported: string | null): void => {
+			let filename = reported;
+			if (filename) {
+				// The tree watcher reports a nameless event inside a nested
+				// folder as that folder's name. A folder is never a resource:
+				// treat it as a nameless event and re-check the candidates.
+				const absolute = isDirectory ? join(path, filename) : path;
+				try {
+					if (statSync(absolute).isDirectory()) filename = null;
+				} catch {
+					// Gone: a deletion, handled as a named event below.
+				}
+			}
+			if (!filename) {
+				if (descriptorMode && projectRoot) {
+					descriptorNamelessCheck(projectRoot);
+					return;
+				}
+				// Node may report a change without a filename (a supported
+				// `fs.watch` callback value). Recover by re-checking the
+				// candidate files, but forward only those whose stat changed
+				// since the last nameless check: re-forwarding every
+				// candidate would reset each debounce timer, so frequent
+				// unrelated writes could postpone a real save indefinitely.
+				// Each forwarded file still passes the extension, descriptor
+				// and .c8ignore checks below.
+				let changed: string[];
+				try {
+					changed = changedSinceNamelessCheck(path, namelessCandidates());
+				} catch (error) {
+					// Listing can fail (e.g. .c8ignore became unreadable):
+					// report it instead of ending the watch.
+					logger.error(
+						`Failed to list files under ${path}`,
+						normalizeToError(error, "Listing files failed"),
+					);
+					return;
+				}
+				if (changed.length === 0) return;
+				// Forward the already-diffed files straight to the named
+				// path: re-entering the listener would turn a file replaced
+				// by a directory into another nameless event and lose it.
+				for (const file of changed) {
+					handleNamed(isDirectory ? relative(path, file) : basename(path));
+				}
+				return;
+			}
+			handleNamed(filename);
+		};
+
+		const handleNamed = (filename: string): void => {
 			const file = filename;
 
 			if (descriptorMode && projectRoot) {
@@ -1533,10 +1674,13 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			});
 	};
 	const reconcileStarted = Date.now();
+	// Test hook: C8CTL_WATCH_NO_RECONCILE=1 turns polling off so tests can
+	// exercise the native-event path on its own.
+	const reconcileDisabled = process.env.C8CTL_WATCH_NO_RECONCILE === "1";
 	const startupReconcilers = [...startupSnapshots].flatMap(
 		([path, baseline], index) => {
 			const listener = listeners.get(path);
-			if (!listener) return [];
+			if (!listener || reconcileDisabled) return [];
 			return [
 				startStartupReconcile({
 					baseline,
