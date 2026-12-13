@@ -168,7 +168,24 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			schemas: {
 				Item: { type: "object", properties: { name: { type: "string" } } },
 				Any: {},
+				Obj: { type: "object" },
+				Cycle: { not: { $ref: "#/components/schemas/Cycle" } },
 				Items: { type: "array", items: { $ref: "#/components/schemas/Item" } },
+				// Each level references its predecessor twice: uncached, `not`
+				// over the last level would take 2^40 steps.
+				...Object.fromEntries(
+					Array.from({ length: 41 }, (_, i) => [
+						`Deep${i}`,
+						i === 0
+							? { type: "object" }
+							: {
+									allOf: [
+										{ $ref: `#/components/schemas/Deep${i - 1}` },
+										{ $ref: `#/components/schemas/Deep${i - 1}` },
+									],
+								},
+					]),
+				),
 			},
 		},
 		paths: {
@@ -300,6 +317,276 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			"/empty": {
 				post: { operationId: "emptyOptional", requestBody: { content: {} } },
 			},
+			"/range-application": {
+				post: {
+					operationId: "rangeApplication",
+					...body({ "application/*": { schema: { type: "object" } } }),
+				},
+			},
+			"/range-any": {
+				post: {
+					operationId: "rangeAny",
+					...body({ "*/*; q=0.5": {} }),
+				},
+			},
+			"/range-text": {
+				post: {
+					operationId: "rangeText",
+					...body({ "text/*": { schema: { type: "object" } } }),
+				},
+			},
+			"/range-any-array": {
+				post: {
+					operationId: "rangeAnyArray",
+					...body({ "*/*": { schema: { type: "array" } } }),
+				},
+			},
+			"/range-overlap": {
+				post: {
+					operationId: "rangeOverlap",
+					...body({
+						"application/json": { schema: { type: "array" } },
+						"application/*": { schema: { type: "object" } },
+					}),
+				},
+			},
+			"/range-overlap-any": {
+				post: {
+					operationId: "rangeOverlapAny",
+					...body({
+						"*/*": { schema: { type: "object" } },
+						"application/*": { schema: { type: "string" } },
+					}),
+				},
+			},
+			"/not-ref": {
+				post: {
+					operationId: "notRef",
+					...body({
+						"application/json": {
+							schema: { not: { $ref: "#/components/schemas/Obj" } },
+						},
+					}),
+				},
+			},
+			"/not-allof": {
+				post: {
+					operationId: "notAllOf",
+					...body({
+						"application/json": {
+							schema: { not: { allOf: [{ type: "object" }, {}] } },
+						},
+					}),
+				},
+			},
+			"/not-anyof": {
+				post: {
+					operationId: "notAnyOf",
+					...body({
+						"application/json": {
+							schema: {
+								not: {
+									anyOf: [
+										{ type: "string" },
+										{ $ref: "#/components/schemas/Any" },
+									],
+								},
+							},
+						},
+					}),
+				},
+			},
+			"/not-oneof-two": {
+				post: {
+					operationId: "notOneOfTwo",
+					...body({
+						"application/json": {
+							schema: { not: { oneOf: [{ type: "object" }, {}] } },
+						},
+					}),
+				},
+			},
+			"/not-ref-item": {
+				post: {
+					operationId: "notRefItem",
+					...body({
+						"application/json": {
+							schema: { not: { $ref: "#/components/schemas/Item" } },
+						},
+					}),
+				},
+			},
+			"/not-cycle": {
+				post: {
+					operationId: "notCycle",
+					...body({
+						"application/json": {
+							schema: { $ref: "#/components/schemas/Cycle" },
+						},
+					}),
+				},
+			},
+			"/not-object": {
+				post: {
+					operationId: "notObject",
+					...body({
+						"application/json": { schema: { not: { type: "object" } } },
+					}),
+				},
+			},
+			"/not-anything": {
+				post: {
+					operationId: "notAnything",
+					...body({
+						"application/json": { schema: { not: { description: "any" } } },
+					}),
+				},
+			},
+			"/not-additional-true": {
+				post: {
+					operationId: "notAdditionalTrue",
+					...body({
+						"application/json": {
+							schema: { not: { type: "object", additionalProperties: true } },
+						},
+					}),
+				},
+			},
+			"/not-not-string": {
+				post: {
+					operationId: "notNotString",
+					...body({
+						"application/json": {
+							schema: { not: { not: { type: "string" } } },
+						},
+					}),
+				},
+			},
+			"/not-not-object": {
+				post: {
+					operationId: "notNotObject",
+					...body({
+						"application/json": {
+							schema: { not: { not: { type: "object" } } },
+						},
+					}),
+				},
+			},
+			"/not-deep": {
+				post: {
+					operationId: "notDeep",
+					...body({
+						"application/json": {
+							schema: { not: { $ref: "#/components/schemas/Deep40" } },
+						},
+					}),
+				},
+			},
+			"/not-string": {
+				post: {
+					operationId: "notString",
+					...body({
+						"application/json": { schema: { not: { type: "string" } } },
+					}),
+				},
+			},
+			"/not-additional-object": {
+				post: {
+					operationId: "notAdditionalObject",
+					...body({
+						"application/json": {
+							schema: {
+								not: {
+									type: "object",
+									additionalProperties: { type: "object" },
+								},
+							},
+						},
+					}),
+				},
+			},
+			"/not-constrained": {
+				post: {
+					operationId: "notConstrainedObject",
+					...body({
+						"application/json": {
+							schema: { not: { type: "object", required: ["id"] } },
+						},
+					}),
+				},
+			},
+			"/allof-conflict": {
+				post: {
+					operationId: "allOfConflict",
+					...body({
+						"application/json": {
+							schema: { allOf: [{ type: "object" }, { type: "string" }] },
+						},
+					}),
+				},
+			},
+			"/allof-object": {
+				post: {
+					operationId: "allOfObject",
+					...body({
+						"application/json": {
+							schema: {
+								allOf: [
+									{ $ref: "#/components/schemas/Item" },
+									{ properties: { extra: { type: "number" } } },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/anyof-scalars": {
+				post: {
+					operationId: "anyOfScalars",
+					...body({
+						"application/json": {
+							schema: { anyOf: [{ type: "string" }, { type: "number" }] },
+						},
+					}),
+				},
+			},
+			"/anyof-object": {
+				post: {
+					operationId: "anyOfObject",
+					...body({
+						"application/json": {
+							schema: { anyOf: [{ type: "array" }, { type: "object" }] },
+						},
+					}),
+				},
+			},
+			"/oneof-scalars": {
+				post: {
+					operationId: "oneOfScalars",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{ type: "boolean" },
+									{ $ref: "#/components/schemas/Items" },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/allof-not": {
+				post: {
+					operationId: "allOfNot",
+					...body({
+						"application/json": {
+							schema: {
+								allOf: [{ $ref: "#/components/schemas/Item" }, { not: {} }],
+							},
+						},
+					}),
+				},
+			},
 		},
 	};
 
@@ -325,6 +612,33 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			refSibling30: true,
 			octet: false,
 			emptyOptional: true,
+			rangeApplication: true,
+			rangeAny: true,
+			rangeText: false,
+			rangeAnyArray: false,
+			rangeOverlap: false,
+			rangeOverlapAny: false,
+			notRef: false,
+			notAllOf: false,
+			notAnyOf: false,
+			notOneOfTwo: true,
+			notRefItem: true,
+			notCycle: true,
+			notObject: false,
+			notAnything: false,
+			notString: true,
+			notAdditionalTrue: false,
+			notNotString: false,
+			notNotObject: true,
+			notDeep: false,
+			notAdditionalObject: true,
+			notConstrainedObject: true,
+			allOfConflict: false,
+			allOfObject: true,
+			anyOfScalars: false,
+			anyOfObject: true,
+			oneOfScalars: false,
+			allOfNot: false,
 		});
 	});
 
