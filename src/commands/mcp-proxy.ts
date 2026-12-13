@@ -54,7 +54,6 @@ class McpProxy {
 	private pollTimer: ReturnType<typeof setInterval> | null = null;
 	private polling = false;
 	private lastToolsSignature: string | null = null;
-	/** Tools forwarded so far in the client's current paginated listing. */
 	/**
 	 * Tools accumulated per pending listing, keyed by the cursor of the
 	 * page that continues it. Each listing follows its own cursor chain, so
@@ -265,6 +264,7 @@ class McpProxy {
 		if (cursor) {
 			const known = this.pagedListings.get(cursor);
 			if (!known) return;
+			this.pagedListings.delete(cursor);
 			previous = known;
 		}
 		const tools = [...previous, ...result.tools];
