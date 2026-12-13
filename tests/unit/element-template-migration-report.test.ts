@@ -1184,6 +1184,11 @@ describe("buildReport: values lost to Hidden resets and displaced destinations",
 				sourceHidden ? [] : [["provider", "hidden"]],
 			);
 			assert.strictEqual(r.lossless, sourceHidden);
+			// One lost value is reported once: dropped, not also replaced.
+			assert.deepStrictEqual(
+				r.changed.filter((c) => c.replaced).map((c) => c.key),
+				[],
+			);
 		});
 	}
 });
