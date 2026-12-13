@@ -350,11 +350,13 @@ export async function asyncSpawnWithStdin(
 	// a null signal (and exit code 0 or 1) but is still a timeout, so do not
 	// require a terminal signal here.
 	const timedOut = child.killed;
-	if (timedOut) stderr += timeoutNote(
-									options?.timeout,
-									signal ?? "SIGTERM",
-									[command, ...args].join(" "),
-								);
+	if (timedOut) {
+		stderr += timeoutNote(
+			options?.timeout,
+			signal ?? "SIGTERM",
+			[command, ...args].join(" "),
+		);
+	}
 
 	return { stdout, stderr, status: code, signal, timedOut };
 }
