@@ -149,6 +149,45 @@ function templateRef(template: MigrationTemplate): TemplateRef {
 const sameField = (a: FieldKey, b: FieldKey) =>
 	a.key === b.key && a.bindingType === b.bindingType;
 
+/** Equal, or equal up to FEEL normalization ("x" and "=x"). */
+const sameOrFeel = (a: string, b: string) =>
+	a === b || a === `=${b}` || b === `=${a}`;
+
+/**
+ * A skipped or unmatched mapping that read a lost value already reports it.
+ * Each skipped entry stands for one lost value. Values are matched to
+ * entries by augmenting paths (maximum bipartite matching), so an earlier
+ * claim moves to another entry it could use when a later value needs its
+ * entry: the count does not depend on the order of groups or losses.
+ */
+const skipClaims = (facts: ReportFacts) => {
+	const groups = facts.skippedReads ?? [];
+	const values: (FieldKey & { value: string })[] = [];
+	const owner: (number | undefined)[] = groups.map(() => undefined);
+	const same = (a: FieldKey & { value: string }, b: typeof a) =>
+		sameField(a, b) && sameOrFeel(a.value, b.value);
+	const assign = (v: number, seen: Set<number>): boolean => {
+		for (let g = 0; g < groups.length; g++) {
+			if (seen.has(g)) continue;
+			if (!groups[g].some((read) => same(read, values[v]))) continue;
+			seen.add(g);
+			const prev = owner[g];
+			if (prev === undefined || assign(prev, seen)) {
+				owner[g] = v;
+				return true;
+			}
+		}
+		return false;
+	};
+	return (v: FieldKey & { value: string }) => {
+		// The same value lost again in a later step is still one loss.
+		const known = values.findIndex((c) => same(c, v));
+		if (known !== -1) return owner.includes(known);
+		values.push(v);
+		return assign(values.length - 1, new Set());
+	};
+};
+
 export function mergeFacts(all: ReportFacts[]): ReportFacts {
 	let moved: ReportFacts["moved"] = [];
 	let set: PlanFacts["set"] = [];
@@ -244,6 +283,7 @@ export function mergeFacts(all: ReportFacts[]): ReportFacts {
 		templateSkipped: all.flatMap((f) => f.templateSkipped),
 		noMatch: all.flatMap((f) => f.noMatch),
 		feelSkipped: all.flatMap((f) => f.feelSkipped),
+		skippedReads: all.flatMap((f) => f.skippedReads ?? []),
 	};
 }
 
@@ -480,12 +520,15 @@ export function buildReport({
 			(facts.reset ?? []).some((r) => sameTarget(v, r) && r.from === v.value);
 		if (reset && !hiddenIn(fromTemplate, v, "every")) return "hidden";
 	};
+	const readBySkip = skipClaims(facts);
+	// A lost value a skipped or unmatched mapping read is reported there, once.
 	const droppedValues = before.filter(
 		(v) =>
 			v.value !== "" &&
 			(causeOf(v) ||
 				(!claimedFrom(v) && !find(after, v.key, v.bindingType)) ||
-				lostBySource(v)),
+				lostBySource(v)) &&
+			!readBySkip(v),
 	);
 	const dropped: MigrationReport["dropped"] = [
 		...droppedValues,
@@ -495,8 +538,10 @@ export function buildReport({
 				// A surviving map that carries the original value on is not a loss.
 				!(
 					claimedByMap(v) &&
-					find(before, v.key, v.bindingType)?.value === v.value
-				),
+					sameOrFeel(find(before, v.key, v.bindingType)?.value ?? "", v.value)
+				) &&
+				// A skipped mapping that read this value already reports it.
+				!readBySkip(v),
 		),
 	].map((v) => {
 		const cause = causeOf(v);
@@ -579,16 +624,22 @@ export function buildReport({
 			c.valueChange.to !== `=${prior.value}` &&
 			!claimedFrom(prior) &&
 			!hiddenIn(fromTemplate, prior, "every") &&
-			// Already reported as dropped (e.g. an intermediate Hidden reset):
-			// one lost value, counted once.
+			// Already reported as dropped (e.g. an intermediate Hidden reset),
+			// possibly in the FEEL form an earlier step stored it in: one lost
+			// value, counted once.
 			!dropped.some(
 				(d) =>
 					d.key === prior.key &&
 					d.bindingType === prior.bindingType &&
-					d.value === prior.value,
-			)
+					sameOrFeel(d.value, prior.value),
+			) &&
+			// Already reported as a skipped mapping that read this value.
+			!readBySkip(prior)
 		);
 	};
+
+	// Evaluated once: a replacement a skipped entry claims consumes that entry.
+	const replaced = new Set(changed.filter(replacedByDefault));
 
 	const kept = after
 		.filter(
@@ -625,7 +676,7 @@ export function buildReport({
 		added: inTemplateOrder(toTemplate, added, (item) => item),
 		changed: inTemplateOrder(
 			toTemplate,
-			changed.map((c) => (replacedByDefault(c) ? { ...c, replaced: true } : c)),
+			changed.map((c) => (replaced.has(c) ? { ...c, replaced: true } : c)),
 			(item) => item,
 		),
 		moved: inTemplateOrder(toTemplate, moved, (item) => item.to),
@@ -640,7 +691,7 @@ export function buildReport({
 				).length &&
 			survivingSets.length === facts.set.length &&
 			dropped.length === 0 &&
-			!changed.some(replacedByDefault) &&
+			replaced.size === 0 &&
 			skipped.guard.length === 0 &&
 			skipped.template.length === 0 &&
 			skipped.noMatch.length === 0 &&

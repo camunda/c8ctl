@@ -50,6 +50,14 @@ export interface PlanFacts {
 	noMatch: { from: string; to: string }[];
 	/** A FEEL expression was moved as-is; its value map was not applied. */
 	feelSkipped: { from: string; to: string }[];
+	/**
+	 * The populated source values each reported guard-skipped or unmatched
+	 * mapping read (template references included), one group per skipped
+	 * entry. The report lets each skipped entry stand for at most one of the
+	 * values it read, so a value is counted once and independent values are
+	 * each counted. Internal: not shown in the report.
+	 */
+	skippedReads?: (FieldKey & { value: string })[][];
 }
 
 export interface StepPlan {
@@ -358,6 +366,7 @@ export function emptyFacts(): PlanFacts {
 		templateSkipped: [],
 		noMatch: [],
 		feelSkipped: [],
+		skippedReads: [],
 	};
 }
 
@@ -370,6 +379,24 @@ export function buildStepPlan(
 ): StepPlan {
 	const facts = emptyFacts();
 	const writes: Write[] = [];
+	const skippedReads: {
+		skip: object;
+		reads: (FieldKey & { value: string })[];
+	}[] = [];
+	const readBy = (skip: object, sources: (ElementValue | undefined)[]) => {
+		const reads = sources.flatMap((source) =>
+			source && isPopulated(source.value)
+				? [
+						{
+							key: source.key,
+							bindingType: source.bindingType,
+							value: source.value,
+						},
+					]
+				: [],
+		);
+		if (reads.length > 0) skippedReads.push({ skip, reads });
+	};
 
 	const write = (entry: Entry, to: string, value: string) => {
 		const target = splitBindingPrefix(to);
@@ -421,7 +448,12 @@ export function buildStepPlan(
 			const resolved = refs.map((ref) => lookup(sourceValues, ref)?.value);
 			if (!active) {
 				if (resolved.some(isPopulated)) {
-					facts.guardSkipped.push({ from: entry.template, to: entry.to });
+					const skip = { from: entry.template, to: entry.to };
+					facts.guardSkipped.push(skip);
+					readBy(
+						skip,
+						refs.map((ref) => lookup(sourceValues, ref)),
+					);
 				}
 				continue;
 			}
@@ -442,7 +474,9 @@ export function buildStepPlan(
 		const source = lookup(sourceValues, entry.from);
 		if (!active) {
 			if (source && isPopulated(source.value)) {
-				facts.guardSkipped.push({ from: entry.from, to: entry.to });
+				const skip = { from: entry.from, to: entry.to };
+				facts.guardSkipped.push(skip);
+				readBy(skip, [source]);
 			}
 			continue;
 		}
@@ -464,7 +498,9 @@ export function buildStepPlan(
 				);
 				const mapped = rule?.value ?? entry.valueMap.default;
 				if (mapped === undefined) {
-					facts.noMatch.push({ from: entry.from, to: entry.to });
+					const skip = { from: entry.from, to: entry.to };
+					facts.noMatch.push(skip);
+					readBy(skip, [source]);
 					continue;
 				}
 				value = mapped;
@@ -486,6 +522,11 @@ export function buildStepPlan(
 				sameTarget(move.from, splitBindingPrefix(skip.from)),
 			),
 	);
+	// Reads follow their skipped entry: kept while the entry is reported.
+	const reported = new Set<object>([...facts.guardSkipped, ...facts.noMatch]);
+	facts.skippedReads = skippedReads
+		.filter((group) => reported.has(group.skip))
+		.map((group) => group.reads);
 
 	assertNoAmbiguousWrites(writes);
 	const activeProperties = template
