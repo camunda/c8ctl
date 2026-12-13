@@ -26,6 +26,7 @@ import {
 } from "./core/index.ts";
 import {
 	analyzePluginFlags,
+	COMMAND_REGISTRY,
 	type CommandContext,
 	commandRegistryEntries,
 	createDryRun,
@@ -470,7 +471,10 @@ async function main() {
 			args: stage1.rest,
 			options: {
 				...globalOptions(),
-				output: { type: "string", multiple: true },
+				output: {
+					type: COMMAND_REGISTRY.help.flags.output.type,
+					multiple: true,
+				},
 			},
 		});
 		const rawOutput = helpParsed.values.output;

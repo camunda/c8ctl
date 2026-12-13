@@ -1992,6 +1992,12 @@ Show help (run 'c8ctl help \<command>' for details)
 
 **Aliases:** `menu`
 
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--output` | string |  | Output format for this help invocation: "json" or "text" (does not persist; --json takes precedence) |
+
 ---
 
 ### `which`

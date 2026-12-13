@@ -444,13 +444,13 @@ describe("CLI behavioural: help --output", () => {
 				dataDir,
 				"help",
 				"--fields",
-				"Key",
+				"commands",
 				"--output",
 				"json",
 			);
 			assert.strictEqual(top.status, 0, `stderr: ${top.stderr}`);
 			assert.ok(!`${top.stdout}${top.stderr}`.includes("No detailed help"));
-			assert.notStrictEqual(JSON.parse(top.stdout).verb, "Key");
+			assert.ok(Array.isArray(JSON.parse(top.stdout).commands));
 		} finally {
 			rmSync(dataDir, { recursive: true, force: true });
 		}
