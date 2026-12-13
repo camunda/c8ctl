@@ -12,6 +12,19 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 import { getExecField } from "../utils/guards.ts";
 
+/**
+ * Whether the CLI output reports that the (closed) cluster port refused the
+ * connection: the rendered message from `handleDeploymentError`, or a raw
+ * transport error should the rendering change.
+ */
+function isConnectionRefusal(output: string): boolean {
+	return (
+		output.includes("Cannot connect to Camunda cluster (connection refused)") ||
+		output.includes("fetch failed") ||
+		output.includes("ECONNREFUSED")
+	);
+}
+
 // Safety-net kill deadline for deployment commands, never a correctness signal
 const DEPLOYMENT_TIMEOUT = DEFAULT_CLI_TIMEOUT;
 
@@ -130,7 +143,7 @@ describe("Deployment Logging", () => {
 
 		// The error is expected if no Camunda server is running
 		// We're validating the behavior up to the API call
-		if (output.includes("fetch failed") || output.includes("ECONNREFUSED")) {
+		if (isConnectionRefusal(output)) {
 			// Expected: connection error means we got to the deployment attempt
 			assert.ok(true, "Deployment attempted with all resources as expected");
 		} else if (output.includes("Deployment successful")) {
@@ -155,7 +168,7 @@ describe("Deployment Logging", () => {
 		);
 
 		// The error is expected if no Camunda server is running
-		if (output.includes("fetch failed") || output.includes("ECONNREFUSED")) {
+		if (isConnectionRefusal(output)) {
 			assert.ok(
 				true,
 				"Deployment attempted with all resources from mixed structure",
