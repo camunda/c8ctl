@@ -68,7 +68,23 @@ describe("clusterErrorCode for SDK auth failures", () => {
 				"connection-failed",
 			);
 		});
+
+		test(`${code} without an auth wrapper is connection-failed`, () => {
+			const fetchError = Object.assign(new TypeError("fetch failed"), {
+				cause: Object.assign(new Error("transport"), { code }),
+			});
+			assert.equal(clusterErrorCode(fetchError), "connection-failed");
+		});
 	}
+
+	test("an unknown transport code without an auth wrapper is not connection-failed", () => {
+		const fetchError = Object.assign(new TypeError("fetch failed"), {
+			cause: Object.assign(new Error("transport"), {
+				code: "E_NOT_A_NETWORK_CODE",
+			}),
+		});
+		assert.notEqual(clusterErrorCode(fetchError), "connection-failed");
+	});
 
 	test("NetworkSdkError nested in the cause chain is connection-failed", () => {
 		const wrapped = Object.assign(new Error("auth"), {
