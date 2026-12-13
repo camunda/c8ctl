@@ -1123,6 +1123,33 @@ describe("CLI behavioural: element-template apply --values-file", () => {
 		}
 	});
 
+	for (const badKey of ["url=method", ""]) {
+		test(`--values-file rejects property name ${JSON.stringify(badKey)}`, async () => {
+			const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+			const valuesFile = join(tempDir, "values.json");
+			writeFileSync(valuesFile, JSON.stringify({ [badKey]: "POST" }));
+			try {
+				const result = await c8text(
+					"element-template",
+					"apply",
+					TEMPLATE_FILE,
+					"Activity_17s7axj",
+					BPMN_FILE,
+					"--values-file",
+					valuesFile,
+				);
+				assert.strictEqual(result.status, 1);
+				const output = result.stdout + result.stderr;
+				assert.ok(
+					output.includes("invalid property name"),
+					`Should reject the key. Got: ${output.slice(0, 300)}`,
+				);
+			} finally {
+				rmSync(tempDir, { recursive: true, force: true });
+			}
+		});
+	}
+
 	test("--values-file rejects invalid JSON", async () => {
 		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
 		const valuesFile = join(tempDir, "values.json");

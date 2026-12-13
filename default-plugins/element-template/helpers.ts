@@ -757,6 +757,14 @@ export async function readValuesFile(filePath: string): Promise<string[]> {
 
 	const setArgs: string[] = [];
 	for (const [key, value] of Object.entries(parsed)) {
+		// A key containing "=" would be split at the wrong place by
+		// parseSetArg and target a different property; an empty key has no
+		// property at all. Reject both rather than guess.
+		if (key.length === 0 || key.includes("=")) {
+			throw new Error(
+				`--values-file: invalid property name ${JSON.stringify(key)} in ${label}; names must be non-empty and must not contain "="`,
+			);
+		}
 		if (typeof value === "string") {
 			setArgs.push(`${key}=${value}`);
 		} else if (typeof value === "number" || typeof value === "boolean") {
