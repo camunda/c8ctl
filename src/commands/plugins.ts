@@ -907,8 +907,11 @@ function adoptLimboPlugin(
 }
 
 /**
- * Store packages that are (transitive) dependencies of the given known
- * packages, resolved through the hoisted `node_modules` tree: npm keeps them
+ * Top-level store packages that are (transitive) dependencies of the given
+ * known packages. Each dependency is resolved like Node does, relative to the
+ * package that needs it (its own `node_modules`, then each enclosing one), so
+ * a dependency satisfied by a nested copy never exempts an unrelated
+ * top-level package of the same name. npm keeps the packages reached this way
  * as long as the package needing them stays, so they are not at risk.
  */
 function hoistedDependencies(
@@ -916,18 +919,18 @@ function hoistedDependencies(
 	roots: readonly string[],
 ): Set<string> {
 	const nodeModules = join(pluginsDir, "node_modules");
-	const seen = new Set<string>();
-	const queue = [...roots];
+	const topLevel = new Set<string>();
+	const visited = new Set<string>();
+	const queue = roots.map((name) => join(nodeModules, ...name.split("/")));
 	while (queue.length > 0) {
-		const name = queue.pop();
-		if (name === undefined) break;
+		const dir = queue.pop();
+		if (dir === undefined) break;
+		if (visited.has(dir)) continue;
+		visited.add(dir);
 		let pkg: unknown;
 		try {
 			pkg = JSON.parse(
-				readFileSync(
-					join(nodeModules, ...name.split("/"), "package.json"),
-					"utf-8",
-				).replace(/^\uFEFF/, ""),
+				readFileSync(join(dir, "package.json"), "utf-8").replace(/^\uFEFF/, ""),
 			);
 		} catch {
 			continue;
@@ -941,13 +944,40 @@ function hoistedDependencies(
 			const deps: unknown = Reflect.get(pkg, field);
 			if (typeof deps !== "object" || deps === null) continue;
 			for (const dep of Object.keys(deps)) {
-				if (!NPM_PACKAGE_NAME.test(dep) || seen.has(dep)) continue;
-				seen.add(dep);
-				queue.push(dep);
+				if (!NPM_PACKAGE_NAME.test(dep)) continue;
+				const resolved = resolveStoreDependency(nodeModules, dir, dep);
+				if (resolved === undefined) continue;
+				if (resolved === join(nodeModules, ...dep.split("/")))
+					topLevel.add(dep);
+				queue.push(resolved);
 			}
 		}
 	}
-	return seen;
+	return topLevel;
+}
+
+/**
+ * Directory a package at `fromDir` would load `dep` from: the nearest
+ * `node_modules/<dep>` walking up from `fromDir`, never above the store's
+ * top-level `node_modules`.
+ */
+function resolveStoreDependency(
+	nodeModules: string,
+	fromDir: string,
+	dep: string,
+): string | undefined {
+	let dir = fromDir;
+	for (;;) {
+		const candidate =
+			dir === nodeModules
+				? join(dir, ...dep.split("/"))
+				: join(dir, "node_modules", ...dep.split("/"));
+		if (existsSync(join(candidate, "package.json"))) return candidate;
+		if (dir === nodeModules) return undefined;
+		const parent = dirname(dir);
+		if (parent === dir || !parent.startsWith(nodeModules)) return undefined;
+		dir = parent;
+	}
 }
 
 /**

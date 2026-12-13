@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { buildNpmInvocation } from "../../src/utils/shared/npm-exec.ts";
 import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 
 const NAME = "c8ctl-plugin-limbo-adopt-test";
@@ -290,6 +291,17 @@ describe("limbo plugins are adopted (#1049)", () => {
 		});
 	}
 
+	test("store guard: a dependency satisfied by a nested copy does not exempt the top-level plugin of that name", () => {
+		const dep = "c8ctl-plugin-hoisted-dep";
+		const parent = join(dataDir, "plugins", "node_modules", NAME);
+		writePlugin(parent, NAME, { [dep]: "^1.0.0" });
+		writePlugin(join(parent, "node_modules", dep), dep);
+		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+		writeRegistry([{ name: NAME, source: NAME }]);
+		const r = run(dataDir, "upgrade", "plugin", NAME);
+		assert.match(r.output, /Not modifying the plugin store/);
+	});
+
 	test("npm omit/production config never prunes existing plugins", () => {
 		const keepDev = "c8ctl-plugin-keep-dev";
 		const keepOpt = "c8ctl-plugin-keep-opt";
@@ -307,8 +319,13 @@ describe("limbo plugins are adopted (#1049)", () => {
 				optionalDependencies: { [keepOpt]: "file:../src-opt" },
 			}),
 		);
-		const setup = spawnSync("npm", ["install", "--prefix", pluginsDir], {
+		const inv = buildNpmInvocation({
+			args: ["install", "--prefix", pluginsDir],
+		});
+		const setup = spawnSync(inv.command, inv.args, {
 			encoding: "utf-8",
+			shell: inv.shell,
+			...(inv.cwd ? { cwd: inv.cwd } : {}),
 			env: { ...process.env, npm_config_offline: "true" },
 		});
 		assert.strictEqual(setup.status, 0, `${setup.stdout}${setup.stderr}`);
