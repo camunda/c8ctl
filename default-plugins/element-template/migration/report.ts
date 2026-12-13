@@ -578,7 +578,15 @@ export function buildReport({
 			prior.value !== "" &&
 			c.valueChange.to !== `=${prior.value}` &&
 			!claimedFrom(prior) &&
-			!hiddenIn(fromTemplate, prior, "every")
+			!hiddenIn(fromTemplate, prior, "every") &&
+			// Already reported as dropped (e.g. an intermediate Hidden reset):
+			// one lost value, counted once.
+			!dropped.some(
+				(d) =>
+					d.key === prior.key &&
+					d.bindingType === prior.bindingType &&
+					d.value === prior.value,
+			)
 		);
 	};
 
