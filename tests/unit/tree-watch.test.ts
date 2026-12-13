@@ -28,11 +28,16 @@ describe("watchTree", { skip }, () => {
 	let dir: string;
 	let handle: { close: () => void } | undefined;
 	const events: string[] = [];
+	/** Every notification with its type, for checks that must tell a
+	 * content edit (`change`) from a structural one (`rename`). */
+	const typed: { type: string; file: string }[] = [];
+	let lastEventAt = 0;
 	const warnings: string[] = [];
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "tree-watch-"));
 		events.length = 0;
+		typed.length = 0;
 		warnings.length = 0;
 	});
 	afterEach(() => {
@@ -47,8 +52,12 @@ describe("watchTree", { skip }, () => {
 	): void => {
 		handle = watchTree(
 			root,
-			(_e, f) => {
-				if (f !== null) events.push(f);
+			(e, f) => {
+				lastEventAt = Date.now();
+				if (f !== null) {
+					events.push(f);
+					typed.push({ type: e, file: f });
+				}
 			},
 			{ onBadEntry: (p) => warnings.push(p), onHealthy: () => {} },
 			{ retryMs: 20, watchFn },
@@ -61,25 +70,32 @@ describe("watchTree", { skip }, () => {
 	};
 
 	/**
-	 * Write `file` until the write is reported as `expected`. After a
-	 * structural change the watch on `file` may be re-armed a moment
-	 * later, and events from before the change may still be queued, so a
-	 * single write after a fixed sleep depends on event timing. Each
-	 * attempt clears the recorded events and writes new content; the total
-	 * wait stays within the same deadline as `until`.
+	 * Write `file` until the write is reported as a `change` of `expected`.
+	 * After a structural change the watch on `file` may be re-armed a
+	 * moment later, and callbacks from before the change may still be
+	 * queued. Clearing the recorded events does not discard those, and
+	 * structural notifications (re-arms) report `expected` too, so each
+	 * attempt first waits until no notification has arrived for a quiet
+	 * period, then writes and accepts only a `change` notification of
+	 * `expected`, never a `rename`. A broken re-arm therefore fails.
 	 */
 	const untilWriteReported = async (
 		file: string,
 		expected: string,
 	): Promise<void> => {
+		const quietMs = 50;
 		for (let attempt = 0; attempt < 20; attempt++) {
-			events.length = 0;
-			writeFileSync(file, `write-${attempt}`);
-			for (let i = 0; i < 10 && !events.includes(expected); i++)
+			for (let i = 0; i < 50 && Date.now() - lastEventAt < quietMs; i++)
 				await new Promise((r) => setTimeout(r, 10));
-			if (events.includes(expected)) return;
+			typed.length = 0;
+			writeFileSync(file, `write-${attempt}`);
+			const seen = (): boolean =>
+				typed.some((t) => t.type === "change" && t.file === expected);
+			for (let i = 0; i < 10 && !seen(); i++)
+				await new Promise((r) => setTimeout(r, 10));
+			if (seen()) return;
 		}
-		assert.fail(`no write to ${file} was reported as ${expected}`);
+		assert.fail(`no write to ${file} was reported as a change of ${expected}`);
 	};
 
 	test("reports an edit to an external file-symlink target under the link's path", async () => {
