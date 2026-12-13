@@ -498,6 +498,66 @@ describe("limbo plugins are adopted (#1049)", () => {
 		});
 	}
 
+	for (const [label, manifest] of [
+		[
+			"a root whose devDependencies spec (npm's precedence) it does not satisfy",
+			{
+				dependencies: {
+					[NAME]: "^1.0.0",
+					"c8ctl-plugin-other": "^1.0.0",
+				},
+				devDependencies: { "c8ctl-plugin-other": "^2.0.0" },
+			},
+		],
+		[
+			"a root listed only as an optional peer",
+			{
+				dependencies: { [NAME]: "^1.0.0" },
+				peerDependencies: { "c8ctl-plugin-other": "^1.0.0" },
+				peerDependenciesMeta: { "c8ctl-plugin-other": { optional: true } },
+			},
+		],
+	] as const) {
+		test(`store guard: ${label} does not exempt its dependency`, () => {
+			const dep = "c8ctl-plugin-hoisted-dep";
+			const other = "c8ctl-plugin-other";
+			writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
+			writePlugin(join(dataDir, "plugins", "node_modules", other), other, {
+				[dep]: "^1.0.0",
+			});
+			writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+			writeFileSync(
+				join(dataDir, "plugins", "package.json"),
+				JSON.stringify(manifest),
+			);
+			writeRegistry([
+				{ name: NAME, source: NAME },
+				{ name: other, source: other },
+			]);
+			const r = run(dataDir, "upgrade", "plugin", NAME);
+			assert.match(r.output, /Not modifying the plugin store/);
+		});
+	}
+
+	test("store guard: a dependency reached only through the mutation target is not exempt", () => {
+		const dep = "c8ctl-plugin-hoisted-dep";
+		const other = "c8ctl-plugin-other";
+		writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME, {
+			[dep]: "^1.0.0",
+		});
+		writePlugin(join(dataDir, "plugins", "node_modules", other), other, {
+			[NAME]: "^1.0.0",
+		});
+		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+		writeStoreManifest({ [NAME]: "^1.0.0", [other]: "^1.0.0" });
+		writeRegistry([
+			{ name: NAME, source: NAME },
+			{ name: other, source: other },
+		]);
+		const r = run(dataDir, "upgrade", "plugin", NAME);
+		assert.match(r.output, /Not modifying the plugin store/);
+	});
+
 	test("npm omit/production config never prunes existing plugins", () => {
 		const keepDev = "c8ctl-plugin-keep-dev";
 		const keepOpt = "c8ctl-plugin-keep-opt";

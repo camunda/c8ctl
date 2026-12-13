@@ -730,13 +730,16 @@ function resolveInstallTarget(
  * dependency type explicitly so a user's npm config (`omit=dev`,
  * `omit=optional`, `production=true`, `NODE_ENV=production`) can never make
  * npm prune plugins the store manifest lists in those fields: `--include`
- * takes precedence over `--omit`.
+ * takes precedence over `--omit`. `--legacy-peer-deps=false` overrides a
+ * user's `legacy-peer-deps=true`, under which npm ignores peerDependencies
+ * entirely and could prune plugins kept only as required peers.
  */
 const STORE_NPM_FLAGS = [
 	"--include=prod",
 	"--include=dev",
 	"--include=optional",
 	"--include=peer",
+	"--legacy-peer-deps=false",
 ];
 
 const NPM_PACKAGE_NAME =
@@ -922,9 +925,16 @@ function adoptLimboPlugin(
 function hoistedDependencies(
 	pluginsDir: string,
 	roots: readonly string[],
+	excluded?: string,
 ): Set<string> {
 	const nodeModules = join(pluginsDir, "node_modules");
 	const topLevel = new Set<string>();
+	// The mutation target may change or disappear, so nothing reached only
+	// through it (even transitively) is kept for sure: never follow it.
+	const excludedDir =
+		excluded === undefined
+			? undefined
+			: join(nodeModules, ...excluded.split("/"));
 	const visited = new Set<string>();
 	const queue = roots.map((name) => join(nodeModules, ...name.split("/")));
 	while (queue.length > 0) {
@@ -966,7 +976,7 @@ function hoistedDependencies(
 		for (const [dep, ranges] of specs) {
 			if (!NPM_PACKAGE_NAME.test(dep)) continue;
 			const resolved = resolveStoreDependency(nodeModules, dir, dep);
-			if (resolved === undefined) continue;
+			if (resolved === undefined || resolved === excludedDir) continue;
 			if (!ranges.every((range) => satisfiesDependency(resolved, range)))
 				continue;
 			if (resolved === join(nodeModules, ...dep.split("/"))) topLevel.add(dep);
@@ -994,10 +1004,70 @@ function isOptionalPeer(peerMeta: unknown, dep: string): boolean {
  * anything that cannot be checked (dist-tag, file, git, URL) is false.
  */
 function storeRootMatchesSpec(pluginsDir: string, name: string): boolean {
-	const dep = storeDependencySpec(pluginsDir, name);
-	if (dep.kind !== "spec") return false;
+	const specs = storeRootSpecs(pluginsDir, name);
+	// npm picks one field's spec when several list the package (and the
+	// precedence differs between fields and versions), so the installed copy
+	// is only kept for sure when it matches every listed spec.
+	return (
+		specs !== undefined &&
+		specs.length > 0 &&
+		specs.every((spec) => storeRootMatchesOneSpec(pluginsDir, name, spec))
+	);
+}
+
+/**
+ * Every spec the store manifest lists for `name` in a field that keeps it
+ * installed. An optional peer edge does not (npm leaves a package needed only
+ * by one extraneous), so it is skipped. `undefined` when the manifest is
+ * missing, malformed or unreadable.
+ */
+function storeRootSpecs(
+	pluginsDir: string,
+	name: string,
+): string[] | undefined {
+	let pkg: unknown;
+	try {
+		pkg = JSON.parse(
+			readFileSync(join(pluginsDir, "package.json"), "utf-8").replace(
+				/^\uFEFF/,
+				"",
+			),
+		);
+	} catch {
+		return undefined;
+	}
+	if (typeof pkg !== "object" || pkg === null || Array.isArray(pkg))
+		return undefined;
+	const peerMeta: unknown = Reflect.get(pkg, "peerDependenciesMeta");
+	const specs: string[] = [];
+	for (const field of [
+		"optionalDependencies",
+		"dependencies",
+		"devDependencies",
+		"peerDependencies",
+	]) {
+		const deps: unknown = Reflect.get(pkg, field);
+		if (typeof deps !== "object" || deps === null) continue;
+		const spec: unknown = Reflect.get(deps, name);
+		if (spec === undefined) continue;
+		if (field === "peerDependencies" && isOptionalPeer(peerMeta, name))
+			continue;
+		// A non-string spec cannot be checked: fail closed.
+		if (typeof spec !== "string") return [];
+		specs.push(spec);
+	}
+	return specs;
+}
+
+/** Whether the installed store package `name` matches one manifest `spec`. */
+function storeRootMatchesOneSpec(
+	pluginsDir: string,
+	name: string,
+	spec: string,
+): boolean {
+	if (!isRegistrySpec(spec)) return false;
 	const dir = join(pluginsDir, "node_modules", ...name.split("/"));
-	let range = dep.spec.trim();
+	let range = spec.trim();
 	const alias = /^npm:(.+)$/i.exec(range);
 	if (alias) {
 		const target = alias[1];
@@ -1097,6 +1167,7 @@ function assertNoUnknownSourcePlugins(
 		[...installed].filter(
 			(name) => name !== target && storeRootMatchesSpec(pluginsDir, name),
 		),
+		target,
 	);
 	const unknown = [...installed].filter(
 		(name) =>
