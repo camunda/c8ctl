@@ -78,10 +78,10 @@ describe("clusterErrorCode for SDK auth failures", () => {
 		assert.equal(clusterErrorCode(wrapped), "connection-failed");
 	});
 
-	test("token endpoint server error is not unauthorized", () => {
+	test("token endpoint server error is a connection failure, not unauthorized", () => {
 		assert.equal(
 			clusterErrorCode(authSdkError(tokenRequestError(503))),
-			"unknown",
+			"connection-failed",
 		);
 	});
 
