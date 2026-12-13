@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 // biome-ignore lint/style/noRestrictedImports: mcp-proxy uses an SDK client for its auth headers only, never for operations (allow-listed in tests/unit/sdk-boundary.test.ts).
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -55,11 +56,15 @@ class McpProxy {
 	private polling = false;
 	private lastToolsSignature: string | null = null;
 	/**
-	 * Tools accumulated per pending listing, keyed by the cursor of the
-	 * page that continues it. Each listing follows its own cursor chain, so
-	 * overlapping or repeated paginated requests never share state.
+	 * Pending paginated listings, keyed by the proxy continuation token
+	 * handed to the local client in place of the remote cursor. Each
+	 * listing gets its own token even when two listings share a remote
+	 * cursor, so overlapping listings never share or overwrite state.
 	 */
-	private pagedListings = new Map<string, unknown[]>();
+	private pagedListings = new Map<
+		string,
+		{ remoteCursor: string; tools: unknown[] }
+	>();
 
 	constructor(
 		camundaClient: CamundaClient,
@@ -208,13 +213,23 @@ class McpProxy {
 			async (request) => {
 				this.logger.debug("Forwarding tools/list request");
 				try {
-					const result = await this.client.listTools(request.params);
-					this.logger.debug("Received tools/list response");
 					// Track what the local client has seen, so polling only
 					// notifies about changes after this point. A paginated
 					// listing is recorded once its last page was forwarded.
-					this.recordForwardedPage(request.params?.cursor, result);
-					return result;
+					const cursor = request.params?.cursor;
+					const pending = cursor ? this.pagedListings.get(cursor) : undefined;
+					const params =
+						cursor && pending
+							? { ...request.params, cursor: pending.remoteCursor }
+							: request.params;
+					const result = await this.client.listTools(params);
+					this.logger.debug("Received tools/list response");
+					// A continuation of an unknown chain is forwarded untracked.
+					if (cursor && !pending) return result;
+					// Consume the token only once its page was fetched, so a
+					// client may retry a failed continuation.
+					if (cursor) this.pagedListings.delete(cursor);
+					return this.recordForwardedPage(pending?.tools ?? [], result);
 				} catch (error) {
 					this.logger.error(
 						"Failed to forward tools/list",
@@ -252,33 +267,27 @@ class McpProxy {
 	}
 
 	/**
-	 * Record a forwarded tools/list page. A listing's tools are accumulated
-	 * along its cursor chain; it becomes the baseline once its last page was
-	 * forwarded. A continuation of an unknown chain is not recorded.
+	 * Record a forwarded tools/list page of a tracked listing. Its tools
+	 * are accumulated along the listing; it becomes the baseline once its
+	 * last page was forwarded. A page with a next cursor is returned with
+	 * a fresh proxy token in place of the remote cursor.
 	 */
-	private recordForwardedPage(
-		cursor: string | undefined,
-		result: { tools: unknown[]; nextCursor?: string },
-	): void {
-		let previous: unknown[] = [];
-		if (cursor) {
-			const known = this.pagedListings.get(cursor);
-			if (!known) return;
-			this.pagedListings.delete(cursor);
-			previous = known;
-		}
+	private recordForwardedPage<
+		T extends { tools: unknown[]; nextCursor?: string },
+	>(previous: unknown[], result: T): T {
 		const tools = [...previous, ...result.tools];
 		if (!result.nextCursor) {
 			this.lastToolsSignature = toolsSignature(tools);
-			return;
+			return result;
 		}
-		this.pagedListings.delete(result.nextCursor);
-		this.pagedListings.set(result.nextCursor, tools);
+		const token = randomUUID();
+		this.pagedListings.set(token, { remoteCursor: result.nextCursor, tools });
 		while (this.pagedListings.size > MAX_PAGED_LISTINGS) {
 			const oldest = this.pagedListings.keys().next().value;
 			if (oldest === undefined) break;
 			this.pagedListings.delete(oldest);
 		}
+		return { ...result, nextCursor: token };
 	}
 
 	/** Fetch the full remote tool list (following pagination cursors). */

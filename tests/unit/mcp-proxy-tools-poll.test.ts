@@ -80,22 +80,30 @@ function tool(name: string) {
 
 async function startRemote(
 	tools: unknown[],
-	opts: { pageSize?: number; failFirstToolsList?: boolean } = {},
+	opts: {
+		pageSize?: number;
+		failFirstToolsList?: boolean;
+		/** Hold the first tools/list (the initial poll) until released. */
+		holdFirstToolsList?: boolean;
+	} = {},
 ): Promise<{
 	url: string;
 	close: () => Promise<void>;
 	toolsListCalls: () => number;
-	/** Fail a tools/list call when this returns true (the test's barrier). */
-	setRejectToolsList: (fn: (cursor: string | undefined) => boolean) => void;
+	/** Release the held first tools/list. */
+	releaseFirstToolsList: () => void;
 }> {
+	let releaseFirst: () => void = () => {};
+	const firstReleased = new Promise<void>((r) => {
+		releaseFirst = r;
+	});
 	let toolsListCalls = 0;
-	let rejectToolsList: (cursor: string | undefined) => boolean = () => false;
 	const server: Server = createServer((req, res) => {
 		let body = "";
 		req.on("data", (c: Buffer) => {
 			body += c.toString();
 		});
-		req.on("end", () => {
+		req.on("end", async () => {
 			if (req.method !== "POST") {
 				res.statusCode = 405;
 				res.end();
@@ -117,13 +125,11 @@ async function startRemote(
 				};
 			} else if (msg.method === "tools/list") {
 				toolsListCalls++;
-				const rawParams = isRecord(msg.params) ? msg.params : {};
-				const rawCursor =
-					typeof rawParams.cursor === "string" ? rawParams.cursor : undefined;
-				if (
-					(opts.failFirstToolsList && toolsListCalls === 1) ||
-					rejectToolsList(rawCursor)
-				) {
+				// While the initial poll is held, the proxy runs no other poll,
+				// so every other tools/list is the client's own.
+				if (opts.holdFirstToolsList && toolsListCalls === 1)
+					await firstReleased;
+				if (opts.failFirstToolsList && toolsListCalls === 1) {
 					res.setHeader("content-type", "application/json");
 					res.end(
 						JSON.stringify({
@@ -156,9 +162,7 @@ async function startRemote(
 		url: `http://127.0.0.1:${addr.port}`,
 		close: () => new Promise<void>((r) => server.close(() => r())),
 		toolsListCalls: () => toolsListCalls,
-		setRejectToolsList: (fn) => {
-			rejectToolsList = fn;
-		},
+		releaseFirstToolsList: () => releaseFirst(),
 	};
 }
 
@@ -278,18 +282,12 @@ describe("CLI behavioural: mcp-proxy tool-list polling", () => {
 	});
 	test("notifies after a failed initial poll when the client listed a paginated tool set", async () => {
 		const tools: unknown[] = [tool("a"), tool("b"), tool("c")];
-		const remote = await startRemote(tools, { pageSize: 2 });
-		// Barrier: every first-page tools/list fails unless the test grants
-		// one, so no background poll can seed the baseline before the
-		// client's listing and the deployment are complete.
-		let firstPageGrants = 0;
-		remote.setRejectToolsList((cursor) => {
-			if (cursor !== undefined) return false;
-			if (firstPageGrants > 0) {
-				firstPageGrants--;
-				return false;
-			}
-			return true;
+		// The initial poll is held (then fails), so no background poll runs
+		// before the client's listing and the deployment are complete.
+		const remote = await startRemote(tools, {
+			pageSize: 2,
+			holdFirstToolsList: true,
+			failFirstToolsList: true,
 		});
 		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-mcp-poll-"));
 		writeFileSync(
@@ -368,7 +366,6 @@ describe("CLI behavioural: mcp-proxy tool-list polling", () => {
 			assert.ok(
 				await pollUntil(async () => remote.toolsListCalls() >= 1, 10_000, 20),
 			);
-			firstPageGrants = 1;
 			send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
 			assert.ok(
 				await pollUntil(
@@ -396,7 +393,7 @@ describe("CLI behavioural: mcp-proxy tool-list polling", () => {
 			);
 			// A deploy before the next successful poll adds a tool.
 			tools.push(tool("d"));
-			remote.setRejectToolsList(() => false);
+			remote.releaseFirstToolsList();
 			assert.ok(
 				await pollUntil(
 					async () =>
@@ -418,18 +415,11 @@ describe("CLI behavioural: mcp-proxy tool-list polling", () => {
 	});
 	test("does not notify after overlapping paginated listings of an unchanged tool set", async () => {
 		const tools: unknown[] = [tool("a"), tool("b"), tool("c")];
-		const remote = await startRemote(tools, { pageSize: 2 });
-		// Barrier: every first-page tools/list fails unless the test grants
-		// one, so no background poll can seed the baseline before the
-		// client's listing and the deployment are complete.
-		let firstPageGrants = 0;
-		remote.setRejectToolsList((cursor) => {
-			if (cursor !== undefined) return false;
-			if (firstPageGrants > 0) {
-				firstPageGrants--;
-				return false;
-			}
-			return true;
+		// The initial poll is held, so no background poll runs before the
+		// client's listings are complete.
+		const remote = await startRemote(tools, {
+			pageSize: 2,
+			holdFirstToolsList: true,
 		});
 		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-mcp-poll-"));
 		writeFileSync(
@@ -507,7 +497,6 @@ describe("CLI behavioural: mcp-proxy tool-list polling", () => {
 				await pollUntil(async () => remote.toolsListCalls() >= 1, 10_000, 20),
 			);
 			// Two overlapping listings: both first pages, then both last pages.
-			firstPageGrants = 2;
 			send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
 			send({ jsonrpc: "2.0", id: 3, method: "tools/list" });
 			assert.ok(
@@ -519,24 +508,29 @@ describe("CLI behavioural: mcp-proxy tool-list polling", () => {
 					20,
 				),
 			);
-			for (const id of [2, 3]) {
+			const cursors = [2, 3].map((id) => {
 				const page = messages().find((m) => m.id === id);
+				const next = isRecord(page?.result)
+					? page.result.nextCursor
+					: undefined;
 				assert.ok(
-					isRecord(page?.result) && page.result.nextCursor === "2",
+					typeof next === "string",
 					`expected a first page: ${JSON.stringify(page)}`,
 				);
-			}
+				return next;
+			});
+			assert.notStrictEqual(cursors[0], cursors[1]);
 			send({
 				jsonrpc: "2.0",
 				id: 4,
 				method: "tools/list",
-				params: { cursor: "2" },
+				params: { cursor: cursors[0] },
 			});
 			send({
 				jsonrpc: "2.0",
 				id: 5,
 				method: "tools/list",
-				params: { cursor: "2" },
+				params: { cursor: cursors[1] },
 			});
 			assert.ok(
 				await pollUntil(
@@ -547,8 +541,8 @@ describe("CLI behavioural: mcp-proxy tool-list polling", () => {
 					20,
 				),
 			);
-			// Let polls succeed; the tool set is unchanged, so no notification.
-			remote.setRejectToolsList(() => false);
+			// Let polls run; the tool set is unchanged, so no notification.
+			remote.releaseFirstToolsList();
 			const before = remote.toolsListCalls();
 			assert.ok(
 				await pollUntil(
@@ -563,6 +557,168 @@ describe("CLI behavioural: mcp-proxy tool-list polling", () => {
 					(m) => m.method === "notifications/tools/list_changed",
 				),
 				`unexpected tools/list_changed, stdout: ${stdout}`,
+			);
+		} finally {
+			child.kill("SIGTERM");
+			child.stdin.end();
+			await exited;
+			await remote.close();
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+	test("notifies when a stale overlapping listing with a different first page completes last", async () => {
+		const tools: unknown[] = [tool("a"), tool("b"), tool("c")];
+		// The initial poll is held, so no background poll runs before the
+		// client's listings are complete.
+		const remote = await startRemote(tools, {
+			pageSize: 2,
+			holdFirstToolsList: true,
+		});
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-mcp-poll-"));
+		writeFileSync(
+			join(dataDir, "session.json"),
+			JSON.stringify({ outputMode: "json" }),
+		);
+		const child = spawn(
+			process.execPath,
+			[
+				"--experimental-strip-types",
+				CLI,
+				"mcp-proxy",
+				"/mcp/processes",
+				"--poll-interval",
+				"1.5",
+			],
+			{
+				env: {
+					...process.env,
+					HOME: "/tmp/c8ctl-test-nonexistent-home",
+					C8CTL_DATA_DIR: dataDir,
+					CAMUNDA_BASE_URL: undefined,
+					CAMUNDA_REST_ADDRESS: remote.url,
+					CAMUNDA_AUTH_STRATEGY: "NONE",
+				},
+				stdio: ["pipe", "pipe", "pipe"],
+			},
+		);
+		let stdout = "";
+		let stderr = "";
+		child.stdout.on("data", (c: Buffer) => {
+			stdout += c.toString();
+		});
+		child.stderr.on("data", (c: Buffer) => {
+			stderr += c.toString();
+		});
+		const exited = new Promise<void>((r) => child.once("close", () => r()));
+		const messages = (): Record<string, unknown>[] =>
+			stdout
+				.split("\n")
+				.filter((l) => l.trim())
+				.map((l): unknown => JSON.parse(l))
+				.filter(isRecord);
+		const send = (m: unknown) => child.stdin.write(`${JSON.stringify(m)}\n`);
+		try {
+			assert.ok(
+				await pollUntil(
+					async () => stderr.includes("MCP proxy started successfully"),
+					20_000,
+					50,
+				),
+				`proxy did not start: ${stderr}`,
+			);
+			// Polling must not start before the initialization handshake.
+			assert.strictEqual(remote.toolsListCalls(), 0);
+			send({
+				jsonrpc: "2.0",
+				id: 1,
+				method: "initialize",
+				params: {
+					protocolVersion: "2025-03-26",
+					capabilities: {},
+					clientInfo: { name: "test", version: "0" },
+				},
+			});
+			assert.ok(
+				await pollUntil(
+					async () => messages().some((m) => m.id === 1),
+					10_000,
+					20,
+				),
+			);
+			send({ jsonrpc: "2.0", method: "notifications/initialized" });
+			assert.ok(
+				await pollUntil(async () => remote.toolsListCalls() >= 1, 10_000, 20),
+			);
+			// Listing A gets its first page, then a deploy changes the first
+			// page, and listing B runs to completion over the new tool set.
+			send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+			assert.ok(
+				await pollUntil(
+					async () => messages().some((m) => m.id === 2),
+					10_000,
+					20,
+				),
+			);
+			tools.unshift(tool("z"));
+			send({ jsonrpc: "2.0", id: 3, method: "tools/list" });
+			assert.ok(
+				await pollUntil(
+					async () => messages().some((m) => m.id === 3),
+					10_000,
+					20,
+				),
+			);
+			const next = (id: number): string => {
+				const page = messages().find((m) => m.id === id);
+				const c = isRecord(page?.result) ? page.result.nextCursor : undefined;
+				assert.ok(
+					typeof c === "string",
+					`expected a first page: ${JSON.stringify(page)}`,
+				);
+				return c;
+			};
+			const cursorA = next(2);
+			const cursorB = next(3);
+			assert.notStrictEqual(cursorA, cursorB);
+			send({
+				jsonrpc: "2.0",
+				id: 4,
+				method: "tools/list",
+				params: { cursor: cursorB },
+			});
+			assert.ok(
+				await pollUntil(
+					async () => messages().some((m) => m.id === 4),
+					10_000,
+					20,
+				),
+			);
+			// The stale listing A completes last: the client now holds a stale
+			// tool set, so the next poll must notify.
+			send({
+				jsonrpc: "2.0",
+				id: 5,
+				method: "tools/list",
+				params: { cursor: cursorA },
+			});
+			assert.ok(
+				await pollUntil(
+					async () => messages().some((m) => m.id === 5),
+					10_000,
+					20,
+				),
+			);
+			remote.releaseFirstToolsList();
+			assert.ok(
+				await pollUntil(
+					async () =>
+						messages().some(
+							(m) => m.method === "notifications/tools/list_changed",
+						),
+					10_000,
+					20,
+				),
+				`expected a tools/list_changed notification, stdout: ${stdout}`,
 			);
 		} finally {
 			child.kill("SIGTERM");
