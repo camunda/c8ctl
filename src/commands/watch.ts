@@ -209,7 +209,12 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	// Patterns of the last successful resolution: the redeploy uses them
 	// instead of re-reading camunda.json, which may change mid-deploy.
 	let resolvedPatterns: string[] = [];
-	const resolveSelection = async (root: string): Promise<string[] | null> => {
+	// `commit: false` is detection only (the nameless-event check): it
+	// must not replace the patterns a queued or running deploy uses.
+	const resolveSelection = async (
+		root: string,
+		commit = true,
+	): Promise<string[] | null> => {
 		const state = readDeployResourcesState(root);
 		if (state.kind === "no-descriptor") return null;
 		if (state.kind === "no-field") {
@@ -219,7 +224,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			);
 		}
 		const files = await resolveDeployResources(root, state.patterns);
-		resolvedPatterns = state.patterns;
+		if (commit) resolvedPatterns = state.patterns;
 		return files;
 	};
 	let selected: string[] = [];
@@ -1190,7 +1195,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					join(root, CAMUNDA_PROJECT_FILE),
 				];
 			}
-			return isDirectory ? watchedFilesUnder(path) : [path];
+			// Includes camunda.json in project mode, as the poll does, so a
+			// nameless descriptor edit still reaches the project checks.
+			return isDirectory ? watchedSnapshotFiles(path) : [path];
 		};
 		try {
 			changedSinceNamelessCheck(path, namelessCandidates());
@@ -1219,7 +1226,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				let current: string[] = [];
 				let failed = false;
 				try {
-					current = (await resolveSelection(root)) ?? [];
+					current = (await resolveSelection(root, false)) ?? [];
 				} catch {
 					// Reported by the change path, which resolves again.
 					failed = true;
@@ -1230,9 +1237,12 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				);
 				candidates.push(join(root, CAMUNDA_PROJECT_FILE));
 				const changed = changedSinceNamelessCheck(path, candidates);
-				const newFailure = failed && !descriptorResolveFailed;
+				// A failure-to-success transition also schedules a resolution:
+				// edits kept pending while selection failed (--force) are
+				// retried even when no stat changed since.
+				const transition = failed !== descriptorResolveFailed;
 				descriptorResolveFailed = failed;
-				if (changed.length === 0 && !newFailure) return;
+				if (changed.length === 0 && !transition) return;
 				for (const file of changed) {
 					pendingChanges.add(relative(root, file).split(sep).join("/"));
 				}

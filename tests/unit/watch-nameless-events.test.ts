@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { startMockCluster } from "../utils/deploy-resources.ts";
 import { pollUntil } from "../utils/polling.ts";
 import { startWatchProcess } from "../utils/watch-process.ts";
 
@@ -236,6 +237,68 @@ describe("watch: events without a filename", () => {
 				recoveredAt,
 			);
 		});
+	});
+
+	test("descriptor mode retries a retained edit after the broken path is removed", {
+		timeout: TEST_TIMEOUT_MS,
+		skip:
+			process.platform === "win32" &&
+			"symlinks need elevated rights on Windows",
+	}, async () => {
+		const dir = join(testDir, "rm");
+		mkdirSync(join(dir, "src"), { recursive: true });
+		writeFileSync(
+			join(dir, "camunda.json"),
+			JSON.stringify({ deployResources: ["src/**/*.bpmn"] }),
+		);
+		writeFileSync(join(dir, "src", "a.bpmn"), "<bpmn/>");
+		await withWatcher(dir, ["--project"], async (watch) => {
+			const link = join(dir, "src", "new.bpmn");
+			symlinkSync(join(dir, "missing.bpmn"), link);
+			writeFileSync(join(dir, "src", "a.bpmn"), "<bpmn v='2'/>");
+			const errorAt = await waitForOutput(
+				watch,
+				/Invalid resource selection/,
+				0,
+			);
+			// Recover by removing the broken path: no stat of a candidate
+			// changes, yet the retained edit must be retried.
+			rmSync(link);
+			await waitForOutput(
+				watch,
+				/Change detected: [^\n]*src\/a\.bpmn/,
+				errorAt,
+			);
+		});
+	});
+
+	test("project mode with --extensions=.json sees a nameless camunda.json change", {
+		timeout: TEST_TIMEOUT_MS,
+	}, async () => {
+		const dir = join(testDir, "pj");
+		mkdirSync(join(dir, "src"), { recursive: true });
+		writeFileSync(join(dir, "camunda.json"), "{}");
+		writeFileSync(join(dir, "src", "a.bpmn"), "<bpmn/>");
+		// The topology check must report 8.10+ for .json to be watched.
+		const mock = await startMockCluster({ gatewayVersion: "8.10.0" });
+		const watch = startWatchProcess({
+			watchDir: dir,
+			dataDir: join(testDir, ".c8ctl-data"),
+			extraArgs: ["--force", "--project", "--extensions=.json"],
+			nodeArgs: ["--import", NAMELESS_WATCH],
+			env: { C8CTL_WATCH_NO_RECONCILE: "1", CAMUNDA_BASE_URL: mock.baseUrl },
+		});
+		try {
+			await waitForOutput(watch, /Watching for changes/, 0);
+			writeFileSync(
+				join(dir, "camunda.json"),
+				JSON.stringify({ deployResources: ["src/**/*.bpmn"] }),
+			);
+			await waitForOutput(watch, /Restart `c8 watch --project`/, 0);
+		} finally {
+			await watch.cleanup();
+			await mock.close();
+		}
 	});
 
 	// The descriptor mode reports a camunda.json change; plain project mode
