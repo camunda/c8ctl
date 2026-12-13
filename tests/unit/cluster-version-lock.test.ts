@@ -19,7 +19,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { c8WithEnv } from "../utils/cli.ts";
 
 // @ts-expect-error — JS plugin has no declaration file
@@ -526,6 +526,93 @@ catch { console.log('lost'); process.exit(0); }
 			staleGuard: guardPath,
 		});
 		assert.strictEqual(existsSync(guardPath), true);
+	});
+
+	test("a paused live recoverer's guard is never reported as crashed, however old (fake clock)", () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.5");
+		const guardPath = `${lockPath}.recover`;
+		const deadRaw = JSON.stringify({ pid: 2 ** 22 + 3 });
+		writeFileSync(lockPath, deadRaw);
+		// A live recoverer (this process) that is paused while holding the
+		// guard, and one paused before older versions wrote its content.
+		const liveRaw = JSON.stringify({ pid: process.pid });
+		mock.timers.enable({ apis: ["Date"], now: Date.now() });
+		try {
+			for (const guardRaw of [liveRaw, ""]) {
+				writeFileSync(guardPath, guardRaw);
+				mock.timers.tick(24 * 60 * 60 * 1000);
+				assert.deepStrictEqual(plugin.removeStaleLock(lockPath, deadRaw), {});
+				assert.strictEqual(readFileSync(guardPath, "utf-8"), guardRaw);
+				assert.strictEqual(readFileSync(lockPath, "utf-8"), deadRaw);
+			}
+		} finally {
+			mock.timers.reset();
+		}
+	});
+
+	test("a guard freed by a finishing recoverer is retaken and the stale lock recovered (fake clock)", () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.5");
+		const guardPath = `${lockPath}.recover`;
+		const deadRaw = JSON.stringify({ pid: 2 ** 22 + 3 });
+		writeFileSync(lockPath, deadRaw);
+		writeFileSync(guardPath, JSON.stringify({ pid: 2 ** 22 + 5 }));
+		mock.timers.enable({ apis: ["Date"], now: Date.now() });
+		try {
+			assert.deepStrictEqual(
+				plugin.removeStaleLock(lockPath, deadRaw, {
+					_beforeGuardRecheck: () => {
+						mock.timers.tick(60_000);
+						rmSync(guardPath, { force: true });
+					},
+				}),
+				{},
+			);
+		} finally {
+			mock.timers.reset();
+		}
+		assert.strictEqual(existsSync(lockPath), false);
+		assert.strictEqual(existsSync(guardPath), false);
+	});
+
+	test("guard acquisition retries are bounded when the guard keeps being replaced", () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.5");
+		const guardPath = `${lockPath}.recover`;
+		const deadRaw = JSON.stringify({ pid: 2 ** 22 + 3 });
+		writeFileSync(lockPath, deadRaw);
+		let n = 0;
+		const guardRaw = () => JSON.stringify({ pid: 2 ** 22 + 5, n });
+		writeFileSync(guardPath, guardRaw());
+		let creates = 0;
+		assert.deepStrictEqual(
+			plugin.removeStaleLock(lockPath, deadRaw, {
+				_beforeGuardCreate: () => {
+					creates += 1;
+				},
+				_beforeGuardRecheck: () => {
+					n += 1;
+					writeFileSync(guardPath, guardRaw());
+				},
+			}),
+			{},
+		);
+		assert.ok(creates >= 2 && creates <= 5, `attempts: ${creates}`);
+		assert.strictEqual(readFileSync(lockPath, "utf-8"), deadRaw);
+	});
+
+	test("a live recoverer's guard freed during the liveness check is retaken and the stale lock recovered", () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.4");
+		const guardPath = `${lockPath}.recover`;
+		const deadRaw = JSON.stringify({ pid: 2 ** 22 + 3 });
+		writeFileSync(lockPath, deadRaw);
+		writeFileSync(guardPath, JSON.stringify({ pid: process.pid }));
+		assert.deepStrictEqual(
+			plugin.removeStaleLock(lockPath, deadRaw, {
+				_beforeGuardRecheck: () => rmSync(guardPath, { force: true }),
+			}),
+			{},
+		);
+		assert.strictEqual(existsSync(lockPath), false);
+		assert.strictEqual(existsSync(guardPath), false);
 	});
 
 	for (const subcommand of ["delete", "purge"]) {

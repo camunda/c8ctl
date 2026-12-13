@@ -1323,6 +1323,7 @@ export function getC8RunBinaryPath(config) {
 // a crashed holder never wedges the cache.
 
 const LOCK_STALE_EMPTY_MS = 10_000;
+const GUARD_ACQUIRE_ATTEMPTS = 3;
 const heldVersionLocks = new Map();
 let lockExitHookInstalled = false;
 
@@ -1412,33 +1413,39 @@ export function recordVersionLockLauncher(cacheDir, version, launcherPid) {
  * and only under it. A guard left by a recoverer that died is reported as
  * `{ staleGuard }` and never removed here.
  */
-export function removeStaleLock(lockPath, observedRaw, { _beforeGuardRecheck } = {}) {
+export function removeStaleLock(lockPath, observedRaw, { _beforeGuardRecheck, _beforeGuardCreate } = {}) {
   const guardPath = `${lockPath}.recover`;
-  let fd;
-  try {
-    fd = openSync(guardPath, 'wx');
-  } catch (error) {
-    if (!error || error.code !== 'EEXIST') throw error;
+  // The guard is published with its content already in it (like the lock),
+  // so a recoverer paused between creating and writing it can never be
+  // mistaken for a crashed one. A guard freed or replaced while it is being
+  // checked means its recoverer finished: try to take it again, a bounded
+  // number of times, instead of giving up on the recovery.
+  const guardContent = JSON.stringify({ pid: process.pid, signature: processStartSignature(process.pid) });
+  let acquired = false;
+  for (let attempt = 0; attempt < GUARD_ACQUIRE_ATTEMPTS && !acquired; attempt++) {
+    _beforeGuardCreate?.(attempt);
+    if (createLockFile(guardPath, guardContent)) {
+      acquired = true;
+      break;
+    }
     // Another recoverer is at work. A guard is held only for a few
     // synchronous calls, so one left by a dead recoverer is never taken over
     // automatically: freeing it, even briefly, could let two recoverers in.
     // Report it so the caller fails closed with a manual-removal hint.
     const guard = readLockOwner(guardPath);
-    if (!guard.missing && isLockOwnerStale(guard.owner, guardPath)) {
-      // The guard may have been freed by a recoverer that just finished
-      // (its stat then fails with ENOENT): that is a retry, not a crash.
-      _beforeGuardRecheck?.();
-      const again = readLockOwner(guardPath);
-      if (again.missing || again.raw !== guard.raw) return {};
-      return { staleGuard: guardPath };
-    }
-    return {};
+    if (guard.missing) continue;
+    // Only a guard naming a holder that is verifiably gone is a crash. An
+    // unreadable guard names no one whose liveness could be checked, so it
+    // is treated as busy however old it is.
+    const busy = !guard.owner || !isLockOwnerStale(guard.owner, guardPath);
+    // Re-read before deciding either way: a guard freed or replaced during
+    // the liveness check means its recoverer finished, so retry.
+    _beforeGuardRecheck?.();
+    const again = readLockOwner(guardPath);
+    if (again.missing || again.raw !== guard.raw) continue;
+    return busy ? {} : { staleGuard: guardPath };
   }
-  try {
-    writeFileSync(fd, JSON.stringify({ pid: process.pid, signature: processStartSignature(process.pid) }));
-  } finally {
-    closeSync(fd);
-  }
+  if (!acquired) return {};
   try {
     const current = readLockOwner(lockPath);
     if (!current.missing && current.raw === observedRaw && isLockOwnerStale(current.owner, lockPath)) {
