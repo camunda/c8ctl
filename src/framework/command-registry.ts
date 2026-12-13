@@ -2942,7 +2942,13 @@ export const COMMAND_REGISTRY = {
 		mutating: false,
 		requiresResource: false,
 		resources: [],
-		flags: {},
+		flags: {
+			output: {
+				type: "string",
+				description:
+					'Output format for this help invocation: "json" or "text" (does not persist; --json takes precedence)',
+			},
+		},
 		aliases: ["menu"],
 	},
 
