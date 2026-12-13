@@ -119,10 +119,7 @@ export type BlueprintFetch = (
 ) => Promise<BlueprintResponse>;
 
 export type BlueprintProgressPhase =
-	| "listing"
-	| "downloading"
-	| "writing"
-	| "complete";
+	"listing" | "downloading" | "writing" | "complete";
 
 export interface BlueprintProgress {
 	readonly phase: BlueprintProgressPhase;

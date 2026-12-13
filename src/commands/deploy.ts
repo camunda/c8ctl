@@ -80,11 +80,7 @@ function resolveExtensionList(flags: {
 // ── Skipped-files interactive menu ────────────────────────────────
 
 type SkippedFilesAction =
-	| "deploy-once"
-	| "ignore"
-	| "deploy-always"
-	| "ignore-always"
-	| "instructions";
+	"deploy-once" | "ignore" | "deploy-always" | "ignore-always" | "instructions";
 
 /**
  * Present an interactive menu when files are skipped during deployment

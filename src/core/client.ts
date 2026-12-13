@@ -253,12 +253,7 @@ export function cliSdkLogLevel(): SdkLogLevel | undefined {
 
 /** SDK log level, as `CAMUNDA_SDK_LOG_LEVEL` accepts it. */
 export type SdkLogLevel =
-	| "silent"
-	| "error"
-	| "warn"
-	| "info"
-	| "debug"
-	| "trace";
+	"silent" | "error" | "warn" | "info" | "debug" | "trace";
 
 /**
  * Create a client from an already resolved cluster configuration.

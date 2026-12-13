@@ -62,9 +62,7 @@ export interface C8ctlContext extends DataDirs {
  * session and env).
  */
 export type Target =
-	| { profile: string }
-	| { cluster: ClusterConfig }
-	| { client: CamundaClient };
+	{ profile: string } | { cluster: ClusterConfig } | { client: CamundaClient };
 
 export function emit(ctx: C8ctlContext, event: C8ctlEvent): void {
 	ctx.onProgress?.(event);

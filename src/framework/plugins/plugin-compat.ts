@@ -62,10 +62,7 @@ export const HOST_ENGINE_KEY = "c8ctl";
  *   working and `message` says what was skipped.
  */
 export type HostCompatStatus =
-	| "undeclared"
-	| "satisfied"
-	| "incompatible"
-	| "unverifiable";
+	"undeclared" | "satisfied" | "incompatible" | "unverifiable";
 
 export interface HostCompatVerdict {
 	status: HostCompatStatus;
