@@ -594,6 +594,53 @@ describe("extension lifecycle through the CLI", () => {
 		assert.strictEqual(requests[0]?.url, "/api/invoices");
 	});
 
+	/** The billing spec with `x-added-in-version` on getInvoice and the given title. */
+	function addedInSpec(title: string | undefined): string {
+		const spec = JSON.parse(specJson());
+		spec.info =
+			title === undefined ? { version: "1" } : { title, version: "1" };
+		spec.paths["/invoices/{invoiceId}"].get["x-added-in-version"] = "2.3";
+		return JSON.stringify(spec);
+	}
+
+	test("help names the spec title an added-in version belongs to, across invocations and updates", async () => {
+		servedSpec = addedInSpec("Payments API");
+		const url = `http://127.0.0.1:${port}/spec.json`;
+		await ok("extension", "add", "billing", "--spec", url);
+		const first = await ok("billing", "invoice", "get", "--help");
+		assert.match(first.stdout, /Available from Payments API 2\.3/);
+		assert.doesNotMatch(first.stdout, /Camunda/);
+
+		servedSpec = addedInSpec("Ledger API");
+		await ok("extension", "update", "billing");
+		const renamed = await ok("billing", "invoice", "get", "--help");
+		assert.match(renamed.stdout, /Available from Ledger API 2\.3/);
+
+		servedSpec = addedInSpec(undefined);
+		await ok("extension", "update", "billing");
+		const untitled = await ok("billing", "invoice", "get", "--help");
+		assert.match(untitled.stdout, /Added in version 2\.3/);
+		assert.doesNotMatch(untitled.stdout, /Available from/);
+	});
+
+	test("help takes the api title from the cached spec when a legacy manifest lacks it", async () => {
+		servedSpec = addedInSpec("Payments API");
+		const url = `http://127.0.0.1:${port}/spec.json`;
+		await ok("extension", "add", "billing", "--spec", url);
+		const extDir = join(dataDir, "extensions", "billing");
+		const gen = join(
+			extDir,
+			readFileSync(join(extDir, "current"), "utf8").trim(),
+		);
+		const manifestPath = join(gen, "extension.json");
+		const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+		delete manifest.apiTitle;
+		writeFileSync(manifestPath, JSON.stringify(manifest));
+
+		const legacy = await ok("billing", "invoice", "get", "--help");
+		assert.match(legacy.stdout, /Available from Payments API 2\.3/);
+	});
+
 	test("list --check and update detect a changed spec", async () => {
 		await ok(
 			"extension",

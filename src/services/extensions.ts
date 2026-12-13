@@ -110,6 +110,8 @@ export interface ExtensionManifest {
 	servedFrom?: string;
 	/** When the spec was fetched (ISO 8601). */
 	fetchedAt: string;
+	/** The spec's `info.title`, naming the API its versions belong to. */
+	apiTitle?: string;
 }
 
 /** An installed extension: its manifest and catalogue operations. */
@@ -215,6 +217,7 @@ function parseManifest(value: unknown, name: string): ExtensionManifest {
 	const etag = str(value.etag);
 	const etagUrl = str(value.etagUrl);
 	const servedFrom = str(value.servedFrom);
+	const apiTitle = str(value.apiTitle);
 	return {
 		name,
 		source,
@@ -228,6 +231,7 @@ function parseManifest(value: unknown, name: string): ExtensionManifest {
 		...(etagUrl !== undefined && { etagUrl }),
 		...(servedFrom !== undefined && { servedFrom }),
 		fetchedAt,
+		...(apiTitle !== undefined && { apiTitle }),
 	};
 }
 
@@ -252,9 +256,30 @@ function withSafeCli(op: ApiSpecOperation): ApiSpecOperation {
 		: op;
 }
 
+/**
+ * A manifest written before `apiTitle` was stored takes its title from the
+ * cached `spec.json`, so legacy installs name their API without an update.
+ */
+function withCachedTitle(
+	manifest: ExtensionManifest,
+	gen: string,
+): ExtensionManifest {
+	let doc: unknown;
+	try {
+		doc = readJson(join(gen, "spec.json"));
+	} catch {
+		return manifest;
+	}
+	const info = isRecord(doc) && isRecord(doc.info) ? doc.info : undefined;
+	const title = typeof info?.title === "string" ? info.title.trim() : "";
+	return title ? { ...manifest, apiTitle: title } : manifest;
+}
+
 function readSnapshot(root: string, name: string): InstalledExtension {
 	const gen = generationDir(root, name);
-	const manifest = parseManifest(readJson(join(gen, "extension.json")), name);
+	const parsed = parseManifest(readJson(join(gen, "extension.json")), name);
+	const manifest =
+		parsed.apiTitle === undefined ? withCachedTitle(parsed, gen) : parsed;
 	const ops = readJson(join(gen, "operations.json"));
 	if (!Array.isArray(ops) || !ops.every(isOperation)) {
 		throw new Error("operations.json is malformed");
@@ -626,6 +651,9 @@ async function build(
 	const operations = await specOperations(doc, {
 		...(base.operator && { operator: true }),
 	});
+	const info = isRecord(doc.info) ? doc.info : undefined;
+	const title = typeof info?.title === "string" ? info.title.trim() : undefined;
+	const apiTitle = title || undefined;
 	const manifest: ExtensionManifest = {
 		...base,
 		baseUrl: storedBaseUrl(
@@ -640,6 +668,7 @@ async function build(
 		...(fetched.etag && { etag: fetched.etag, etagUrl: fetched.url }),
 		...(fetched.servedFrom && { servedFrom: fetched.servedFrom }),
 		fetchedAt: new Date().toISOString(),
+		...(apiTitle !== undefined && { apiTitle }),
 	};
 	return {
 		extension: { manifest, operations },
