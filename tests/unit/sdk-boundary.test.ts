@@ -12,6 +12,11 @@
  * 3. In `src/services/**` SDK calls are expected, but every SDK operation
  *    call sits inside `callCluster(…)` (directly or via `fetchAllPages`).
  *
+ * Rules 1 and 3 also catch an operation reached by indirection: a method
+ * extracted, bound, destructured or passed to a helper
+ * (`withRetry(client.getIncident, …)`), which would otherwise send the
+ * request where no call-site scan sees it.
+ *
  * Every exception is a `file + reason` allow-list entry. An entry that no
  * longer matches a violation fails the guard, so the lists only shrink.
  *
@@ -242,6 +247,57 @@ describe("findDirectSdkUse", () => {
 		);
 	});
 
+	test("flags SDK operations reached through helpers or indirection", () => {
+		const source = `
+			const op = ctx.client.getTopology;
+			await client.searchIncidents.call(client, {});
+			await withRetry(client.getIncident, key);
+			const { createProcessInstance, getTopology: topo } = client;
+			const bound = client["getTopology"].bind(client);
+			const { ["getIncident"]: inc } = client;
+			({ getTopology: op2 } = client);
+			({ searchIncidents } = client);
+			[{ getIncident: g }] = [client];
+		`;
+		assert.deepStrictEqual(
+			findDirectSdkUse("example.ts", source).map((v) => v.text),
+			[
+				"ctx.client.getTopology",
+				"client.searchIncidents",
+				"client.getIncident",
+				"createProcessInstance",
+				"getTopology: topo",
+				'client["getTopology"]',
+				'["getIncident"]: inc',
+				"getTopology: op2",
+				"searchIncidents",
+				"getIncident: g",
+			],
+		);
+	});
+
+	test("does not flag assigning or typeof-checking an operation member", () => {
+		const source = `
+			mock.getTopology = async () => ({});
+			if (typeof client.getTopology === "function") {}
+			if (typeof (client.getTopology) === "function") {}
+			(mock.getTopology) = async () => ({});
+			delete (mock.getTopology);
+			(client.getTopology)();
+		`;
+		assert.deepStrictEqual(
+			findDirectSdkUse("example.ts", source).map((v) => v.text),
+			["(client.getTopology)()"],
+		);
+	});
+
+	test("does not flag non-request member uses", () => {
+		const source = `
+			mock.getTopology = async () => ({});
+		`;
+		assert.deepStrictEqual(findDirectSdkUse("example.ts", source), []);
+	});
+
 	test("does not flag service calls", () => {
 		const source = `
 			await callOperation({ ...clusterInputOf(ctx), operation: "getTopology", input: undefined }, {});
@@ -341,6 +397,74 @@ describe("findUnwrappedSdkCalls", () => {
 				"invokeClientCall(client, call)",
 			],
 		);
+	});
+
+	test("flags an SDK operation handed to a helper outside callCluster", () => {
+		const source = `
+			const send = client.getIncident.bind(client);
+			const { searchIncidents } = client;
+			callCluster(() => send(key), ctx);
+			callCluster(() => client.getTopology.call(client), ctx);
+			callCluster(() => Reflect.apply(client.getTopology, client, []), ctx);
+			const { ["getTopology"]: topo } = client;
+			const esc = await callCluster(async () => client.getTopology.bind(client), ctx);
+			callCluster(async () => { const { searchIncidents: s } = client; return s; }, ctx);
+			callCluster(() => (client.getTopology)(), ctx);
+			callCluster(() => { let op; ({ getTopology: op } = client); return op.call(client); }, ctx);
+			const later = await callCluster(async () => () => client.getTopology.call(client), ctx);
+			const later2 = await callCluster(async () => () => client.getIncident(key), ctx);
+			callCluster(() => (client.getTopology.call)(client), ctx);
+			callCluster((signal) => fetchAllPages((page) => client.searchIncidents.call(client, page), signal), ctx);
+			callCluster(() => (async () => client.getTopology())(), ctx);
+			callCluster(() => (function () { return client.getTopology(); })(), ctx);
+			const send2 = await callCluster(async () => Promise.resolve(() => client.getTopology.call(client)), ctx);
+			callCluster(async () => { setTimeout(() => client.getIncident(key), 0); }, ctx);
+			callCluster(() => unknownHelper(() => client.getTopology()), ctx);
+			callCluster(() => (function* () { yield client.getTopology(); })(), ctx);
+		`;
+		assert.deepStrictEqual(
+			findUnwrappedSdkCalls("example.ts", source).map((v) => v.text),
+			[
+				"client.getIncident",
+				"searchIncidents",
+				'["getTopology"]: topo',
+				"client.getTopology",
+				"searchIncidents: s",
+				"getTopology: op",
+				"client.getTopology",
+				"client.getIncident(key)",
+				"client.getTopology",
+				"client.getIncident(key)",
+				"client.getTopology()",
+				"client.getTopology()",
+			],
+		);
+	});
+
+	test("flags async invocations whose promise is discarded inside callCluster", () => {
+		const source = `
+			callCluster(async () => { void (async () => { await barrier; return client.getTopology(); })(); }, ctx);
+			callCluster(async (signal) => { fetchAllPages((page) => client.searchIncidents(page), signal); }, ctx);
+			callCluster(async () => { const p = (async () => client.getIncident(key))(); }, ctx);
+		`;
+		assert.deepStrictEqual(
+			findUnwrappedSdkCalls("example.ts", source).map((v) => v.text),
+			[
+				"client.getTopology()",
+				"client.searchIncidents(page)",
+				"client.getIncident(key)",
+			],
+		);
+	});
+
+	test("accepts async invocations that are awaited or returned inside callCluster", () => {
+		const source = `
+			callCluster(async () => { return await (async () => client.getTopology())(); }, ctx);
+			callCluster(async (signal) => { return fetchAllPages((page) => client.searchIncidents(page), signal); }, ctx);
+			callCluster(async () => { await (async () => client.getIncident(key))(); }, ctx);
+			callCluster(() => { (() => { client.getTopology(); })(); }, ctx);
+		`;
+		assert.deepStrictEqual(findUnwrappedSdkCalls("example.ts", source), []);
 	});
 
 	test("accepts dynamic dispatch inside callCluster or callHub", () => {
