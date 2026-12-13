@@ -451,6 +451,22 @@ export function resolveCachedStartVersion(cacheDir, version, { requireGA = false
       return { cachedVersion: null, note: `A real start would refuse: ${error.message}` };
     }
   }
+  // A linked local build (#623) is never downloaded: mirror the checks a real
+  // start runs on it (ensureC8RunInstalled).
+  if (isLinkedInstall(cacheDir, version)) {
+    if (!isC8RunInstalled({ cacheDir, version })) {
+      return {
+        cachedVersion: null,
+        note: `A real start would refuse: c8run ${version} is linked to a local build, but no c8run launcher was found there.`,
+      };
+    }
+    if (requireGA && installedPrereleaseBuild(cacheDir, version)) {
+      return {
+        cachedVersion: null,
+        note: `A real start would refuse: c8run ${version} is linked to a local prerelease build; "stable" needs a GA build.`,
+      };
+    }
+  }
   const build = installedBuildName(cacheDir, version);
   if (!build) {
     return {
@@ -5517,7 +5533,11 @@ export const commands = {
           }));
           return;
         }
-        linkLocalBuild(cacheDir, parsed.from, version);
+        // Hold the per-version lock a start holds, so registration never repoints
+        // a link while a start of this version is between spawn and its record.
+        await withVersionLock(cacheDir, version, 'cluster install', () =>
+          linkLocalBuild(cacheDir, parsed.from, version),
+        );
         logger.info(`Linked local build ${resolve(parsed.from)} as c8run ${version}. Start it with: c8ctl cluster start ${version}`);
       } catch (error) {
         logger.error(`Failed to link local build: ${error.message ?? error}`);

@@ -248,6 +248,31 @@ describe("Cluster Plugin – linked local builds", () => {
 		assert.ok(existsSync(join(link, C8RUN_BINARY)));
 	});
 
+	test("resolveCachedStartVersion previews a refusal for a linked build without a launcher", () => {
+		const empty = join(root, "empty");
+		mkdirSync(empty);
+		symlinkSync(empty, join(cacheDir, "c8run-8.10.0"), linkType);
+		const res = plugin.resolveCachedStartVersion(cacheDir, "8.10.0");
+		assert.strictEqual(res.cachedVersion, null);
+		assert.match(res.note, /would refuse.*no c8run launcher/);
+	});
+
+	test("resolveCachedStartVersion previews a stable refusal for a root-level linked prerelease", () => {
+		for (const name of ["c8run-8.10.0-alpha1", "8.10.0-alpha2"]) {
+			const pre = join(root, name);
+			mkdirSync(pre);
+			writeFileSync(join(pre, C8RUN_BINARY), "");
+			const link = join(cacheDir, "c8run-8.10");
+			rmSync(link, { force: true, recursive: false });
+			symlinkSync(pre, link, linkType);
+			const res = plugin.resolveCachedStartVersion(cacheDir, "8.10", {
+				requireGA: true,
+			});
+			assert.strictEqual(res.cachedVersion, null, name);
+			assert.match(res.note, /would refuse.*prerelease/, name);
+		}
+	});
+
 	test("ensureC8RunInstalled refuses a linked build without a launcher", async () => {
 		const empty = join(root, "empty");
 		mkdirSync(empty);
