@@ -11,7 +11,14 @@
  */
 
 import assert from "node:assert";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -171,6 +178,75 @@ describe("watch: a deleted watched file is reported once and resumed", () => {
 				50,
 			);
 			assert.ok(resumed, `Recreated file not detected:\n${watch.getOutput()}`);
+		} finally {
+			await watch.cleanup();
+		}
+	});
+});
+
+describe("watch: a single-file watch that cannot be re-armed warns once per failure streak", () => {
+	test("single-file mode: replaced by a symlink loop, then fixed", {
+		skip: process.platform === "win32" ? "symlinks need privileges" : false,
+	}, async () => {
+		const dir = join(testDir, "w");
+		mkdirSync(dir, { recursive: true });
+		const file = join(dir, "x.bpmn");
+		writeFileSync(file, "<bpmn v='1'/>");
+		const watch = startWatchProcess({
+			watchDir: file,
+			dataDir: join(testDir, ".c8ctl-data"),
+			extraArgs: ["--force"],
+			nodeArgs: [],
+		});
+		const warning = "Cannot watch";
+		try {
+			const ready = await pollUntil(
+				async () => watch.getOutput().includes("Watching for changes"),
+				15000,
+				10,
+			);
+			assert.ok(
+				ready,
+				`Watcher never reached readiness:\n${watch.getOutput()}`,
+			);
+			await new Promise((r) => setTimeout(r, PAST_STARTUP_WINDOW_MS));
+
+			// Replace the file with a symlink to itself: every re-arm fails.
+			const tmp = join(dir, ".x.bpmn.tmp");
+			symlinkSync(file, tmp);
+			renameSync(tmp, file);
+			const warned = await pollUntil(
+				async () => watch.getOutput().includes(warning),
+				15000,
+				50,
+			);
+			assert.ok(warned, `Failure was not reported:\n${watch.getOutput()}`);
+			// Several retries (500 ms apart) while the loop is in place.
+			await new Promise((r) => setTimeout(r, 2500));
+			assert.strictEqual(
+				count(watch.getOutput(), warning),
+				1,
+				watch.getOutput(),
+			);
+
+			// Fixing it re-arms the watch and ends the streak.
+			replaceFileAtomically(file, "<bpmn v='2'/>");
+			const resumed = await pollUntil(
+				async () => watch.getOutput().includes("again"),
+				15000,
+				50,
+			);
+			assert.ok(resumed, `Watch did not resume:\n${watch.getOutput()}`);
+
+			// A new streak warns again.
+			symlinkSync(file, tmp);
+			renameSync(tmp, file);
+			const warnedAgain = await pollUntil(
+				async () => count(watch.getOutput(), warning) >= 2,
+				15000,
+				50,
+			);
+			assert.ok(warnedAgain, `New streak not reported:\n${watch.getOutput()}`);
 		} finally {
 			await watch.cleanup();
 		}

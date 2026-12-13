@@ -633,6 +633,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		// The identity of the file the native watch follows; `undefined`
 		// while nothing is armed.
 		let armedOn: string | undefined;
+		// Whether the current failure streak of `rearm()` was reported:
+		// warn once per streak, not on every retry, and reset on success.
+		let rearmWarned = false;
 		const fileIdentity = (): string | undefined => {
 			try {
 				const s = statSync(path, { bigint: true });
@@ -653,6 +656,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				current.on("error", (error) => {
 					logger.error("Watcher error", error);
 				});
+				if (rearmWarned) {
+					rearmWarned = false;
+					logger.info(`👁️  Watching ${path} again`);
+				}
 			} catch (error) {
 				// A system limit is not a missing file: retrying hides it.
 				// Fail the watch with the same hint `arm()` gives.
@@ -662,7 +669,17 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					failWatch(limitError);
 					return;
 				}
-				// The file is momentarily missing: retry shortly.
+				// Retry shortly. A missing file is reported by the stat poll;
+				// any other failure (a symlink loop, no permission) is warned
+				// about once per failure streak, not on every retry.
+				const missing =
+					error instanceof Error && "code" in error && error.code === "ENOENT";
+				if (!missing && !rearmWarned) {
+					rearmWarned = true;
+					logger.warn(
+						`⚠️  Cannot watch ${path}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
+					);
+				}
 				const timer = setTimeout(() => {
 					retryTimers.delete(timer);
 					rearm();
