@@ -406,6 +406,48 @@ function describePrereleaseOnlyStable(cacheDir, version) {
   return null;
 }
 
+/**
+ * The exact cached build a `start` of `version` would launch, without network
+ * access or installing anything. A rolling minor ("8.10") resolves to
+ * the patch build in its install dir ("8.10.3"). Returns
+ * `{ cachedVersion, note }`: `cachedVersion` is null when nothing usable is
+ * cached (a real start would download c8run first), and `note` says why.
+ * `requireGA` mirrors `stable`, which replaces a cached prerelease build and
+ * refuses (before any download) when that would delete cluster data.
+ */
+export function resolveCachedStartVersion(cacheDir, version, { requireGA = false } = {}) {
+  if (requireGA) {
+    // Same read-only safeguard a real `stable` start runs before downloading.
+    try {
+      refuseIfClusterDataAtRisk({ cacheDir, version });
+    } catch (error) {
+      return { cachedVersion: null, note: `A real start would refuse: ${error.message}` };
+    }
+  }
+  const build = installedBuildName(cacheDir, version);
+  if (!build) {
+    return {
+      cachedVersion: null,
+      note: `c8run ${version} is not cached; a real start would download it first.`,
+    };
+  }
+  if (requireGA && isPrereleaseBuild(build)) {
+    return {
+      cachedVersion: null,
+      note: `Only a prerelease build of ${version} is cached (${build.slice('c8run-'.length)}); "stable" would download a GA build.`,
+    };
+  }
+  if (build === `c8run-${version}` && /^\d+\.\d+$/.test(version)) {
+    // Launcher at the install root or in an unversioned `c8run/` dir: the
+    // install runs some ${version} patch build, but its exact patch is unknown.
+    return {
+      cachedVersion: null,
+      note: `c8run ${version} is cached, but its exact patch build is unknown; a real start would launch it.`,
+    };
+  }
+  return { cachedVersion: build.slice('c8run-'.length), note: null };
+}
+
 /** Persist an alias mapping. Returns false if it could not be written. */
 export function storeLocalAliasMapping(cacheDir, alias, resolved) {
   try {
@@ -4812,7 +4854,20 @@ export const commands = {
     // Dry-run start: report the version a real start would select (same
     // local-preferred resolution), but skip install and launch.
     if (ctx?.dryRun && isStart) {
-      console.log(JSON.stringify({ dryRun: true, command: 'cluster start', version, requestedVersion: versionSpec, args: ['start', ...(parsed.startArgs || [])] }));
+      const { cachedVersion, note } = resolveCachedStartVersion(theCacheDir, version, {
+        requireGA: versionSpec === 'stable',
+      });
+      const preview = {
+        dryRun: true,
+        command: 'cluster start',
+        version,
+        requestedVersion: versionSpec,
+        // The exact cached build a real start would launch, or null.
+        cachedVersion,
+        args: ['start', ...(parsed.startArgs || [])],
+      };
+      if (note) preview.note = note;
+      console.log(JSON.stringify(preview));
       return;
     }
 
