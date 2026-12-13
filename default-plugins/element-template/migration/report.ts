@@ -12,6 +12,7 @@ import {
 	type FieldKey,
 	findPropertiesByTarget,
 	sameTarget,
+	splitBindingPrefix,
 } from "./binding.ts";
 import type { ElementValue } from "./element-values.ts";
 import type { MovedFact, PlanFacts } from "./plan.ts";
@@ -148,6 +149,10 @@ function templateRef(template: MigrationTemplate): TemplateRef {
 
 const sameField = (a: FieldKey, b: FieldKey) =>
 	a.key === b.key && a.bindingType === b.bindingType;
+
+/** Equal, or equal up to FEEL normalization ("x" and "=x"). */
+const sameOrFeel = (a: string, b: string) =>
+	a === b || a === `=${b}` || b === `=${a}`;
 
 export function mergeFacts(all: ReportFacts[]): ReportFacts {
 	let moved: ReportFacts["moved"] = [];
@@ -495,7 +500,7 @@ export function buildReport({
 				// A surviving map that carries the original value on is not a loss.
 				!(
 					claimedByMap(v) &&
-					find(before, v.key, v.bindingType)?.value === v.value
+					sameOrFeel(find(before, v.key, v.bindingType)?.value ?? "", v.value)
 				),
 		),
 	].map((v) => {
@@ -579,13 +584,18 @@ export function buildReport({
 			c.valueChange.to !== `=${prior.value}` &&
 			!claimedFrom(prior) &&
 			!hiddenIn(fromTemplate, prior, "every") &&
-			// Already reported as dropped (e.g. an intermediate Hidden reset):
-			// one lost value, counted once.
+			// Already reported as dropped (e.g. an intermediate Hidden reset),
+			// possibly in the FEEL form an earlier step stored it in: one lost
+			// value, counted once.
 			!dropped.some(
 				(d) =>
 					d.key === prior.key &&
 					d.bindingType === prior.bindingType &&
-					d.value === prior.value,
+					sameOrFeel(d.value, prior.value),
+			) &&
+			// Already reported as a skipped mapping that read this value.
+			![...facts.guardSkipped, ...facts.noMatch].some((skip) =>
+				sameTarget(prior, splitBindingPrefix(skip.from)),
 			)
 		);
 	};

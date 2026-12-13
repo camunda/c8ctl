@@ -1192,3 +1192,136 @@ describe("buildReport: values lost to Hidden resets and displaced destinations",
 		});
 	}
 });
+
+describe("buildReport: loss tracking across replacements, skipped mappings and FEEL normalization", () => {
+	const lostCount = (r: ReturnType<typeof buildReport>) =>
+		r.dropped.length +
+		r.changed.filter((c) => c.replaced).length +
+		r.skipped.guard.length +
+		r.skipped.noMatch.length;
+
+	test("a value a surviving move carries on is not lost when the target replaces its source", () => {
+		const r = buildReport({
+			fromTemplate: oldTemplate,
+			toTemplate: newTemplate,
+			before: [value("provider", "azure")],
+			after: [value("provider", "openai"), value("effort", "azure")],
+			facts: facts({
+				moved: [
+					{
+						from: { key: "provider", bindingType: "zeebe:input" },
+						to: { key: "effort", bindingType: "zeebe:input" },
+						transformed: false,
+						value: "azure",
+					},
+				],
+			}),
+			usedRecipe: true,
+			refusal: null,
+		});
+		assert.strictEqual(lostCount(r), 0);
+		assert.strictEqual(r.lossless, true);
+	});
+
+	test("a value the target only FEEL-normalised is not replaced", () => {
+		const r = buildReport({
+			fromTemplate: oldTemplate,
+			toTemplate: newTemplate,
+			before: [value("provider", "azure")],
+			after: [value("provider", "=azure")],
+			facts: facts(),
+			usedRecipe: false,
+			refusal: null,
+		});
+		assert.deepStrictEqual(
+			r.changed.map((c) => [c.key, Boolean(c.replaced)]),
+			[["provider", false]],
+		);
+		assert.strictEqual(r.lossless, true);
+	});
+
+	test("a value lost in FEEL form in an implicit step and then replaced counts once", () => {
+		const r = buildReport({
+			fromTemplate: oldTemplate,
+			toTemplate: newTemplate,
+			before: [value("provider", "azure")],
+			after: [value("provider", "openai")],
+			facts: facts(),
+			usedRecipe: false,
+			refusal: null,
+			lostInImplicitSteps: [value("provider", "=azure")],
+		});
+		assert.deepStrictEqual(
+			r.dropped.map((d) => [d.key, d.value]),
+			[["provider", "=azure"]],
+		);
+		assert.deepStrictEqual(
+			r.changed.filter((c) => c.replaced).map((c) => c.key),
+			[],
+		);
+		assert.strictEqual(lostCount(r), 1);
+		assert.strictEqual(r.lossless, false);
+	});
+
+	test("a value a surviving map carries on is not lost when an implicit step stored it FEEL-normalised", () => {
+		const r = buildReport({
+			fromTemplate: oldTemplate,
+			toTemplate: newTemplate,
+			before: [value("maxTokens", "100")],
+			after: [value("effort", "100")],
+			facts: facts({
+				moved: [
+					{
+						from: { key: "maxTokens", bindingType: "zeebe:input" },
+						to: { key: "effort", bindingType: "zeebe:input" },
+						transformed: false,
+						map: true,
+						value: "100",
+					},
+				],
+			}),
+			usedRecipe: false,
+			refusal: null,
+			lostInImplicitSteps: [value("maxTokens", "=100")],
+		});
+		assert.deepStrictEqual(r.dropped, []);
+		assert.strictEqual(r.lossless, true);
+	});
+
+	for (const kind of ["noMatch", "guardSkipped"] as const) {
+		test(`a value a skipped mapping (${kind}) read and the target replaced counts once`, () => {
+			const r = buildReport({
+				fromTemplate: oldTemplate,
+				toTemplate: newTemplate,
+				before: [value("provider", "azure")],
+				after: [value("provider", "openai")],
+				facts: facts({ [kind]: [{ from: "provider", to: "provider" }] }),
+				usedRecipe: true,
+				refusal: null,
+			});
+			assert.deepStrictEqual(
+				r.changed.filter((c) => c.replaced).map((c) => c.key),
+				[],
+			);
+			assert.strictEqual(lostCount(r), 1);
+			assert.strictEqual(r.lossless, false);
+		});
+	}
+
+	test("a replaced value no skipped mapping read still counts as lost", () => {
+		const r = buildReport({
+			fromTemplate: oldTemplate,
+			toTemplate: newTemplate,
+			before: [value("provider", "azure"), value("maxTokens", "5")],
+			after: [value("provider", "openai"), value("maxTokens", "5")],
+			facts: facts({ noMatch: [{ from: "maxTokens", to: "effort" }] }),
+			usedRecipe: true,
+			refusal: null,
+		});
+		assert.deepStrictEqual(
+			r.changed.filter((c) => c.replaced).map((c) => c.key),
+			["provider"],
+		);
+		assert.strictEqual(lostCount(r), 2);
+	});
+});
