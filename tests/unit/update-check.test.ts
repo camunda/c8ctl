@@ -115,6 +115,8 @@ const notificationFile = () => join(tempDir, "last-update-notification.json");
 const readCheck = () => JSON.parse(readFileSync(checkFile(), "utf-8"));
 const writeCheck = (state: unknown) =>
 	writeFileSync(checkFile(), JSON.stringify(state));
+let originalStdoutTTY: boolean;
+let originalStderrTTY: boolean;
 const output = () => consoleLogOutput.join("\n");
 
 /** One CLI invocation: start the check, run the "command", print. */
@@ -155,9 +157,15 @@ beforeEach(() => {
 	process.env.C8CTL_DATA_DIR = tempDir;
 	delete process.env.CI;
 	c8ctl.outputMode = "text";
+	originalStdoutTTY = process.stdout.isTTY;
+	originalStderrTTY = process.stderr.isTTY;
+	process.stdout.isTTY = true;
+	process.stderr.isTTY = true;
 });
 
 afterEach(() => {
+	process.stdout.isTTY = originalStdoutTTY;
+	process.stderr.isTTY = originalStderrTTY;
 	console.log = originalLog;
 	console.error = originalError;
 	globalThis.fetch = originalFetch;
@@ -226,6 +234,24 @@ describe("printUpdateNotification (from cached check)", () => {
 		invoke("1.0.0");
 		assert.ok(output().includes("newer version"), output());
 		assert.deepEqual(stdoutOutput, []);
+	});
+
+	test("stays silent when stdout is not a TTY (piped or redirected)", () => {
+		fresh({ latest: "2.0.0" });
+		process.stdout.isTTY = false;
+		invoke("1.0.0");
+		assert.equal(output(), "");
+		// Not recorded as notified, so a later interactive run still shows it.
+		process.stdout.isTTY = true;
+		invoke("1.0.0");
+		assert.ok(output().includes("newer version"), output());
+	});
+
+	test("stays silent when stderr is not a TTY", () => {
+		fresh({ latest: "2.0.0" });
+		process.stderr.isTTY = false;
+		invoke("1.0.0");
+		assert.equal(output(), "");
 	});
 
 	test("alpha builds compare against the alpha dist-tag", () => {

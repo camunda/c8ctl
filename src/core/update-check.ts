@@ -284,6 +284,10 @@ export function startUpdateCheck(currentVersion: string): void {
 export function printUpdateNotification(): void {
 	if (c8ctl.outputMode === "json" || c8ctl.quiet) return;
 	if (!pendingNotification) return;
+	// The notice is for a human at a terminal. When stdout or stderr is piped
+	// or redirected, a downstream parser or log is reading the output, so stay
+	// silent (and don't record the version as notified).
+	if (!process.stdout.isTTY || !process.stderr.isTTY) return;
 
 	// Persist so we don't nag about this version again (deferred to print time
 	// so JSON-mode suppression doesn't write the cache prematurely)
