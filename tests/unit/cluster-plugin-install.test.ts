@@ -8,6 +8,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -849,6 +850,45 @@ describe("Cluster Plugin – purgeClusterData", () => {
 			startupFailed: true,
 		});
 		assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
+	});
+
+	test("an undeletable migration leftover does not break reading the record", () => {
+		plugin.writeRunningClusterRecord(tempDir, { version: "8.9", active: true });
+		// A directory stands in for a locked cluster.legacy-migrated file.
+		mkdirSync(join(tempDir, "cluster.legacy-migrated"));
+		assert.strictEqual(
+			plugin.readRunningClusterRecord(tempDir)?.version,
+			"8.9",
+		);
+		assert.strictEqual(
+			plugin.readRunningClusterRecord(tempDir)?.version,
+			"8.9",
+		);
+	});
+
+	test("already-migrated leftover markers are not a version conflict", () => {
+		const markers = ["cluster.active", "cluster.version", "cluster.port"].map(
+			(name) => join(tempDir, name),
+		);
+		writeFileSync(markers[1], "8.9");
+		// Record the markers as migrated, the way a migration that could not
+		// delete them does (same identity: inode, size, mtime, birthtime).
+		const identity = JSON.stringify(
+			markers.map((file) => {
+				if (!existsSync(file)) return null;
+				const { ino, size, mtimeMs, birthtimeMs } = statSync(file);
+				return [ino, size, mtimeMs, birthtimeMs];
+			}),
+		);
+		writeFileSync(join(tempDir, "cluster.legacy-migrated"), identity);
+		plugin.writeRunningClusterRecord(tempDir, {
+			version: "8.10.1",
+			active: true,
+		});
+		assert.strictEqual(plugin.hasConflictingLegacyMarker(tempDir), false);
+		// Without the migration note the same marker is a real conflict.
+		rmSync(join(tempDir, "cluster.legacy-migrated"));
+		assert.strictEqual(plugin.hasConflictingLegacyMarker(tempDir), true);
 	});
 
 	test("a marker naming another version replaces a record that owns no cluster", () => {

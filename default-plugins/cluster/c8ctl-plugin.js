@@ -2085,7 +2085,11 @@ function migrateLegacyMarkers(cacheDir) {
   const markerFiles = [activeFile, versionFile, portFile];
   const leftoverFile = join(cacheDir, LEGACY_LEFTOVER_FILE);
   if (!markerFiles.some((file) => existsSync(file))) {
-    rmSync(leftoverFile, { force: true });
+    try {
+      rmSync(leftoverFile, { force: true });
+    } catch {
+      // Best effort: a locked leftover file is harmless and retried later.
+    }
     return;
   }
   try {
@@ -2095,9 +2099,7 @@ function migrateLegacyMarkers(cacheDir) {
     // A marker an older release writes afresh has another identity, so it is
     // still migrated.
     const identity = legacyMarkersIdentity(markerFiles);
-    const alreadyMigrated =
-      existsSync(leftoverFile) && readFileSync(leftoverFile, 'utf-8') === identity;
-    if (!alreadyMigrated) {
+    if (!legacyMarkersAlreadyMigrated(cacheDir, identity)) {
       if (hasConflictingLegacyMarker(cacheDir)) {
         // The marker and the record name different versions: which one runs
         // is ambiguous. Leave both untouched (no PID is reattributed);
@@ -2142,6 +2144,14 @@ function legacyMarkersIdentity(files) {
   );
 }
 
+function legacyMarkersAlreadyMigrated(
+  cacheDir,
+  identity = legacyMarkersIdentity(LEGACY_MARKER_FILES.map((name) => join(cacheDir, name))),
+) {
+  const leftoverFile = join(cacheDir, LEGACY_LEFTOVER_FILE);
+  return existsSync(leftoverFile) && readFileSync(leftoverFile, 'utf-8') === identity;
+}
+
 function recordOwnsCluster(state) {
   return Boolean(
     state && (state.active || state.pids.length > 0 || state.pidfileSurvivors.length > 0),
@@ -2159,6 +2169,8 @@ function readLegacyMarker(file) {
  */
 export function hasConflictingLegacyMarker(cacheDir) {
   try {
+    // Markers already folded in (but left behind, e.g. locked) are not state.
+    if (legacyMarkersAlreadyMigrated(cacheDir)) return false;
     const markerVersion = readLegacyMarker(join(cacheDir, LEGACY_MARKER_FILES[1]));
     const state = parseClusterState(cacheDir);
     return Boolean(
