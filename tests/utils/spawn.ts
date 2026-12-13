@@ -159,8 +159,14 @@ export interface SpawnResult {
 }
 
 /** Note appended to stderr when the helper killed the child on timeout. */
-function timeoutNote(timeout: number | undefined, signal: string): string {
-	return `\n[spawn helper] child timed out after ${timeout} ms and was killed with ${signal}\n`;
+// It names the command line, so a hang in CI shows which subprocess stuck
+// (the Windows element-template-update-refusal hang, #1159).
+function timeoutNote(
+	timeout: number | undefined,
+	signal: string,
+	commandLine: string,
+): string {
+	return `\n[spawn helper] child timed out after ${timeout} ms and was killed with ${signal}: ${commandLine}\n`;
 }
 
 /** Grace between each step of the post-deadline kill escalation. */
@@ -253,7 +259,11 @@ export async function asyncSpawn(
 						(stderr ?? "") +
 						failureNote +
 						(timedOut
-							? timeoutNote(options?.timeout, signal ?? "SIGTERM")
+							? timeoutNote(
+									options?.timeout,
+									signal ?? "SIGTERM",
+									[command, ...args].join(" "),
+								)
 							: ""),
 					status,
 					signal,
@@ -340,7 +350,11 @@ export async function asyncSpawnWithStdin(
 	// a null signal (and exit code 0 or 1) but is still a timeout, so do not
 	// require a terminal signal here.
 	const timedOut = child.killed;
-	if (timedOut) stderr += timeoutNote(options?.timeout, signal ?? "SIGTERM");
+	if (timedOut) stderr += timeoutNote(
+									options?.timeout,
+									signal ?? "SIGTERM",
+									[command, ...args].join(" "),
+								);
 
 	return { stdout, stderr, status: code, signal, timedOut };
 }
