@@ -1499,8 +1499,11 @@ export function loadSessionState(): SessionState {
 				? state.activeProfileId
 				: undefined,
 		);
+		if (session) c8ctl.activeProfile = session.name;
+		loadedProfile = session?.id
+			? { name: c8ctl.activeProfile, id: session.id }
+			: undefined;
 		if (session?.persist) {
-			c8ctl.activeProfile = session.name;
 			saveSessionState();
 		}
 		if (session?.renamedFrom !== undefined) {
@@ -1521,6 +1524,13 @@ export function loadSessionState(): SessionState {
 		};
 	}
 }
+
+/**
+ * The active profile and id the session loaded. Saves that don't select a
+ * profile keep following this id, so a rename after loading doesn't make
+ * the session switch to another profile that took the old name.
+ */
+let loadedProfile: { name: string | undefined; id: string } | undefined;
 
 /** A notice from `loadSessionState()`, printed once the output mode is known. */
 let sessionNotice: string | undefined;
@@ -1545,16 +1555,19 @@ export function printSessionNotice(): void {
 function sessionProfile(
 	name: string | undefined,
 	id: string | undefined,
-): { name?: string; renamedFrom?: string; persist: boolean } | undefined {
+):
+	| { name?: string; id?: string; renamedFrom?: string; persist: boolean }
+	| undefined {
 	if (name === undefined) return { name, persist: false };
 	try {
 		const byId = id ? uniqueProfileWithId(id) : undefined;
 		if (byId) {
 			return byId.name === name
-				? { name, persist: false }
-				: { name: byId.name, renamedFrom: name, persist: true };
+				? { name, id, persist: false }
+				: { name: byId.name, id, renamedFrom: name, persist: true };
 		}
-		return { name, persist: profileIdOf(name) !== id };
+		const current = profileIdOf(name);
+		return { name, id: current, persist: current !== id };
 	} catch {
 		return undefined;
 	}
@@ -1651,6 +1664,19 @@ export function saveSkipDeployConfirm(value: boolean): void {
 	}
 }
 
+/** Set while `setActiveProfile` saves: an explicit selection goes by name. */
+let selectingProfile = false;
+
+/** The only profile with this id, or none (also when profiles can't be read). */
+function keptProfile(id: string): { name: string; id: string } | undefined {
+	try {
+		const p = uniqueProfileWithId(id);
+		return p ? { name: p.name, id } : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * Save session state from c8ctl runtime object to disk
  */
@@ -1658,16 +1684,34 @@ export function saveSessionState(
 	state?: SessionState,
 	overrides?: { skipDeployConfirm?: boolean },
 ): void {
+	const selecting = state !== undefined || selectingProfile;
 	// Use persistedOutputMode (the on-disk value) by default, NOT
 	// c8ctl.outputMode — the latter may carry a per-invocation override
 	// from --json or C8CTL_OUTPUT_MODE that must not leak to disk (#356).
 	//
 	// When called without explicit state (e.g. from setActiveProfile),
 	// preserve skipDeployConfirm from disk rather than silently dropping it.
-	const activeProfile = state?.activeProfile ?? c8ctl.activeProfile;
+	let activeProfile = state?.activeProfile ?? c8ctl.activeProfile;
+	let activeProfileId: string | undefined;
+	// A save that doesn't select a profile keeps the loaded profile by id,
+	// even if a host renamed it (and gave its old name to another) since.
+	const kept =
+		!selecting && loadedProfile?.name === activeProfile
+			? keptProfile(loadedProfile?.id ?? "")
+			: undefined;
+	if (kept) {
+		activeProfile = kept.name;
+		activeProfileId = kept.id;
+		c8ctl.activeProfile = kept.name;
+	} else {
+		activeProfileId = activeProfileIdToSave(activeProfile);
+	}
+	loadedProfile = activeProfileId
+		? { name: activeProfile, id: activeProfileId }
+		: undefined;
 	const stateToSave: SessionState = {
 		activeProfile,
-		activeProfileId: activeProfileIdToSave(activeProfile),
+		activeProfileId,
 		activeTenant: state?.activeTenant ?? c8ctl.activeTenant,
 		outputMode: state?.outputMode ?? persistedOutputMode,
 		skipDeployConfirm:
@@ -1708,7 +1752,12 @@ export function saveSessionState(
  */
 export function setActiveProfile(name: string): void {
 	c8ctl.activeProfile = name;
-	saveSessionState(undefined, { skipDeployConfirm: false });
+	selectingProfile = true;
+	try {
+		saveSessionState(undefined, { skipDeployConfirm: false });
+	} finally {
+		selectingProfile = false;
+	}
 }
 
 /**

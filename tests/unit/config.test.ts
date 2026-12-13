@@ -33,6 +33,7 @@ import {
 	saveProfiles,
 	saveSessionState,
 	setActiveProfile,
+	setActiveTenant,
 	TARGET_TYPES,
 } from "../../src/core/config.ts";
 import { c8ctl } from "../../src/core/runtime.ts";
@@ -593,6 +594,35 @@ describe("Config Module", () => {
 			loadSessionState();
 
 			assert.strictEqual(c8ctl.activeProfile, "prod-old");
+		});
+
+		test("a save after loading keeps the loaded profile when names swap", () => {
+			addProfile({ name: "prod", baseUrl: "https://prod.example.com" });
+			addProfile({ name: "staging", baseUrl: "https://staging.example.com" });
+			setActiveProfile("prod");
+			const id = readSession().activeProfileId;
+			loadSessionState();
+			renameProfile("prod", "Production EU");
+			renameProfile("staging", "prod");
+
+			setActiveTenant("tenant-a");
+
+			assert.strictEqual(readSession().activeProfileId, id);
+			assert.strictEqual(readSession().activeProfile, "Production EU");
+			assert.strictEqual(c8ctl.activeProfile, "Production EU");
+		});
+
+		test("selecting a profile by name after a swap takes that profile", () => {
+			addProfile({ name: "prod", baseUrl: "https://prod.example.com" });
+			addProfile({ name: "staging", baseUrl: "https://staging.example.com" });
+			setActiveProfile("prod");
+			loadSessionState();
+			renameProfile("prod", "Production EU");
+			renameProfile("staging", "prod");
+
+			setActiveProfile("prod");
+
+			assert.strictEqual(readSession().activeProfileId, getProfile("prod")?.id);
 		});
 
 		test("a session without an id resolves by name and gets the id", () => {
