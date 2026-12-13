@@ -511,13 +511,12 @@ export const unloadPluginCommand = defineCommand(
 		}
 
 		const pluginsDir = ensurePluginsDir();
-		// Registry keys for this store package: the exact spec, else every
-		// version-pinned or aliased registration of the same directory.
-		const registryKeys = isPluginRegistered(spec)
-			? [spec]
-			: getRegisteredPlugins()
-					.map((p) => p.name)
-					.filter((n) => stripVersionSuffix(n) === packageName);
+		// Registry keys for this store package: every registration (bare,
+		// version-pinned or aliased) that shares its directory, since the
+		// directory is removed and a leftover key would be reinstalled.
+		const registryKeys = getRegisteredPlugins()
+			.map((p) => p.name)
+			.filter((n) => n === spec || stripVersionSuffix(n) === packageName);
 		const isRegistered = registryKeys.length > 0;
 		const isPresent = existsSync(join(pluginsDir, "node_modules", packageName));
 

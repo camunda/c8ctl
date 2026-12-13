@@ -116,6 +116,16 @@ describe("limbo plugins are adopted (#1049)", () => {
 		});
 	}
 
+	test("unload plugin removes every registration sharing the store directory", () => {
+		writeRegistry([
+			{ name: NAME, source: NAME },
+			{ name: `${NAME}@1.0.0`, source: `${NAME}@1.0.0` },
+		]);
+		const r = run(dataDir, "unload", "plugin", NAME);
+		assert.strictEqual(r.status, 0, r.output);
+		assert.deepStrictEqual(registeredNames(dataDir), []);
+	});
+
 	test("unload plugin by alias spec removes the alias registration", () => {
 		const spec = `${NAME}@npm:real-pkg@1.0.0`;
 		writeRegistry([{ name: spec, source: spec }]);
