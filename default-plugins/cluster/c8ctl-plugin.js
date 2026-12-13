@@ -27,7 +27,6 @@ import {
   realpathSync,
   statSync,
   symlinkSync,
-  unlinkSync,
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { chmod } from 'node:fs/promises';
