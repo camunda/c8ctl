@@ -400,6 +400,24 @@ describe("extension lifecycle through the CLI", () => {
 		assert.doesNotMatch(untitled.stdout, /Available from/);
 	});
 
+	test("help takes the api title from the cached spec when a legacy manifest lacks it", async () => {
+		servedSpec = addedInSpec("Payments API");
+		const url = `http://127.0.0.1:${port}/spec.json`;
+		await ok("extension", "add", "billing", "--spec", url);
+		const extDir = join(dataDir, "extensions", "billing");
+		const gen = join(
+			extDir,
+			readFileSync(join(extDir, "current"), "utf8").trim(),
+		);
+		const manifestPath = join(gen, "extension.json");
+		const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+		delete manifest.apiTitle;
+		writeFileSync(manifestPath, JSON.stringify(manifest));
+
+		const legacy = await ok("billing", "invoice", "get", "--help");
+		assert.match(legacy.stdout, /Available from Payments API 2\.3/);
+	});
+
 	test("list --check and update detect a changed spec", async () => {
 		await ok(
 			"extension",

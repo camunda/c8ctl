@@ -255,9 +255,30 @@ function withSafeCli(op: ApiSpecOperation): ApiSpecOperation {
 		: op;
 }
 
+/**
+ * A manifest written before `apiTitle` was stored takes its title from the
+ * cached `spec.json`, so legacy installs name their API without an update.
+ */
+function withCachedTitle(
+	manifest: ExtensionManifest,
+	gen: string,
+): ExtensionManifest {
+	let doc: unknown;
+	try {
+		doc = readJson(join(gen, "spec.json"));
+	} catch {
+		return manifest;
+	}
+	const info = isRecord(doc) && isRecord(doc.info) ? doc.info : undefined;
+	const title = typeof info?.title === "string" ? info.title.trim() : "";
+	return title ? { ...manifest, apiTitle: title } : manifest;
+}
+
 function readSnapshot(root: string, name: string): InstalledExtension {
 	const gen = generationDir(root, name);
-	const manifest = parseManifest(readJson(join(gen, "extension.json")), name);
+	const parsed = parseManifest(readJson(join(gen, "extension.json")), name);
+	const manifest =
+		parsed.apiTitle === undefined ? withCachedTitle(parsed, gen) : parsed;
 	const ops = readJson(join(gen, "operations.json"));
 	if (!Array.isArray(ops) || !ops.every(isOperation)) {
 		throw new Error("operations.json is malformed");
