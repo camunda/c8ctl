@@ -12,7 +12,16 @@ import {
 	statSync,
 	watch,
 } from "node:fs";
-import { basename, dirname, extname, join, resolve, sep } from "node:path";
+import {
+	basename,
+	dirname,
+	extname,
+	isAbsolute,
+	join,
+	relative,
+	resolve,
+	sep,
+} from "node:path";
 import { normalizeToError, SilentError } from "../core/index.ts";
 import { defineCommand } from "../framework/index.ts";
 import {
@@ -561,9 +570,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		let entries: string[];
 		try {
 			entries = statSync(target).isDirectory()
-				? readdirSync(target, { recursive: true, encoding: "utf8" }).map(
-						(rel) => resolve(target, rel),
-					)
+				? listFilesSkippingSymlinks(target)
 				: [target];
 		} catch (error) {
 			logger.error(
@@ -663,7 +670,11 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 						// deploy scan; a watched path named explicitly may be one.
 						// Checked here, right before the deploy: a file can turn
 						// into a symlink during the debounce (e.g. a git checkout).
-						if (!projectMode && isDirectory && isSymbolicLink(fullPath)) {
+						if (
+							!projectMode &&
+							isDirectory &&
+							hasSymlinkBelow(path, fullPath)
+						) {
 							return;
 						}
 
@@ -868,11 +879,40 @@ function descriptorFingerprint(path: string): string {
 	].join("|");
 }
 
-/** Whether `path` is a symlink; `false` when it cannot be checked. */
-function isSymbolicLink(path: string): boolean {
-	try {
-		return lstatSync(path).isSymbolicLink();
-	} catch {
-		return false;
+/**
+ * Whether `file`, or any directory between `root` (exclusive) and it, is a
+ * symlink. A path that cannot be checked counts as one (fail closed). The
+ * explicitly watched `root` itself may be a symlink.
+ */
+function hasSymlinkBelow(root: string, file: string): boolean {
+	const rel = relative(root, file);
+	if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return true;
+	let current = root;
+	for (const part of rel.split(sep)) {
+		current = join(current, part);
+		try {
+			if (lstatSync(current).isSymbolicLink()) return true;
+		} catch {
+			return true;
+		}
 	}
+	return false;
+}
+
+/**
+ * Every entry under `root`, recursively, without descending into or
+ * listing symlinks (`readdirSync`'s `recursive` follows directory links).
+ */
+function listFilesSkippingSymlinks(root: string): string[] {
+	const files: string[] = [];
+	const stack = [root];
+	for (let dir = stack.pop(); dir !== undefined; dir = stack.pop()) {
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			if (entry.isSymbolicLink()) continue;
+			const full = join(dir, entry.name);
+			if (entry.isDirectory()) stack.push(full);
+			else if (entry.isFile()) files.push(full);
+		}
+	}
+	return files;
 }

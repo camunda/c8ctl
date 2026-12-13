@@ -885,8 +885,8 @@ describe('Spec: "When deployResources is absent, the existing scan rules apply"'
 
 		// as a git checkout does: the file, then a symlink in its place,
 		// within the debounce of the first change
+		// (synchronously back to back, so both land within one debounce)
 		writeFileSync(join(root, "swapped.bpmn"), BPMN("swapped"));
-		await new Promise((resolve) => setTimeout(resolve, 100));
 		unlinkSync(join(root, "swapped.bpmn"));
 		symlinkSync(join(outside, "private.bpmn"), join(root, "swapped.bpmn"));
 		writeFileSync(join(root, "later.bpmn"), BPMN("later"));
@@ -895,6 +895,39 @@ describe('Spec: "When deployResources is absent, the existing scan rules apply"'
 		await waitForDeploymentOf(["later.bpmn"], baseline, w);
 		assert.ok(
 			mock.deployments.every((names) => !names.includes("swapped.bpmn")),
+			JSON.stringify(mock.deployments),
+		);
+	});
+
+	test("a folder replaced by a symlink before its deploy is not followed", {
+		skip:
+			process.platform === "win32" &&
+			"symlinks need elevated rights on Windows",
+	}, async () => {
+		const outside = join(tempDir, "outside-dir");
+		mkdirSync(outside);
+		writeFileSync(join(outside, "private.bpmn"), BPMN("private"));
+		const root = join(tempDir, "ancestor-swap");
+		mkdirSync(join(root, "sub"), { recursive: true });
+		watcher = startWatchProcess({
+			watchDir: root,
+			dataDir,
+			env: { CAMUNDA_BASE_URL: mock.baseUrl },
+		});
+		const w = watcher;
+		await waitForOutput(/Press Ctrl\+C to stop watching/, w);
+		const baseline = mock.deployments.length;
+
+		// a change under sub/, then sub/ replaced by a link to an outside
+		// folder holding a file of the same name, within one debounce
+		writeFileSync(join(root, "sub", "private.bpmn"), BPMN("inside"));
+		rmSync(join(root, "sub"), { recursive: true, force: true });
+		symlinkSync(outside, join(root, "sub"));
+		writeFileSync(join(root, "later.bpmn"), BPMN("later"));
+
+		await waitForDeploymentOf(["later.bpmn"], baseline, w);
+		assert.ok(
+			mock.deployments.every((names) => !names.includes("private.bpmn")),
 			JSON.stringify(mock.deployments),
 		);
 	});
