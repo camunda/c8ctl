@@ -22,6 +22,7 @@ import { HubClient } from "@camunda8/hub-api";
 import { operations } from "@camunda8/hub-api/operations";
 import { specMetadata } from "@camunda8/hub-api/spec-metadata";
 import {
+	callHub,
 	classifyHubError,
 	createHubApiClient,
 } from "../../src/core/hub-client.ts";
@@ -595,6 +596,38 @@ describe("hub token request failures", () => {
 			assert.strictEqual(error.cause, undefined);
 		});
 	}
+
+	for (const status of [400, 401, 403]) {
+		test(`callHub reports a token endpoint ${status} as unauthorized`, async () => {
+			await assert.rejects(
+				callHub(
+					() => Promise.reject(tokenFetchFailed(new Error(`HTTP ${status}`))),
+					{},
+				),
+				(error: unknown) => {
+					assert.ok(error instanceof Error);
+					assert.strictEqual(Reflect.get(error, "code"), "unauthorized");
+					assert.match(error.message, /CAMUNDA_CLIENT_ID/);
+					assert.strictEqual(error.cause, undefined);
+					return true;
+				},
+			);
+		});
+	}
+
+	test("callHub reports a cancelled request as cancelled", async () => {
+		const controller = new AbortController();
+		await assert.rejects(
+			callHub(
+				() => {
+					controller.abort();
+					return Promise.reject(tokenFetchFailed(new Error("HTTP 401")));
+				},
+				{ signal: controller.signal },
+			),
+			(error: unknown) => Reflect.get(Object(error), "code") === "cancelled",
+		);
+	});
 
 	test("a token endpoint 500 is not reported as rejected credentials", () => {
 		const error = classifyHubError(tokenFetchFailed(new Error("HTTP 500")));
