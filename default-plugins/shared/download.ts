@@ -347,7 +347,7 @@ function fileSizeOrZero(file: string): number {
  */
 function hasAtOutsideHttpAuthority(value: string): boolean {
 	if (!value.includes("@")) return false;
-	const authority = /^https?:\/\/([^/?#]*)/i.exec(value);
+	const authority = /^https?:\/\/([^/\\?#]*)/i.exec(value);
 	return !authority || value.lastIndexOf("@") >= authority[0].length;
 }
 

@@ -189,6 +189,36 @@ describe("CLI behavioural: cluster start failure", () => {
 		}
 	}
 
+	for (const url of [
+		"https://127.0.0.1:9\\qauser:bs-canary-secret@evil/x",
+		"http://127.0.0.1:9\\qauser:bs-canary-secret@evil/x",
+	]) {
+		test(`start rejects and redacts a backslash-split mirror URL (${url.split(":")[0]})`, async () => {
+			const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-backslash-mirror-"));
+			try {
+				const result = await c8WithOptions(
+					{
+						env: {
+							C8CTL_DATA_DIR: dataDir,
+							C8RUN_CACHE_DIR: join(dataDir, "cache"),
+							C8CTL_C8RUN_DOWNLOAD_URL: url,
+						},
+					},
+					"cluster",
+					"start",
+					"--c8-version",
+					"0.0.0-nonexistent",
+				);
+				const output = result.stdout + result.stderr;
+				assert.strictEqual(result.status, 1, output);
+				assert.doesNotMatch(output, /bs-canary-secret|qauser/);
+				assert.match(output, /contains @ outside its host/);
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+	}
+
 	for (const password of ["sec-canary-x", "sec@canary-x", "sec canary-x"]) {
 		test(`list-remote with credentials in C8CTL_C8RUN_DOWNLOAD_URL redacts them in the error (password ${JSON.stringify(password)})`, async () => {
 			const result = await c8WithEnv(
