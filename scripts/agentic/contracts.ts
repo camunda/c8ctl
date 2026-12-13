@@ -4,11 +4,7 @@
  * Only the adapter may attach coordinator identities to an untrusted report.
  */
 export type WorkerKind =
-	| "fitness"
-	| "implement"
-	| "review-copilot"
-	| "review-claude"
-	| "reimplement";
+	"fitness" | "implement" | "review-copilot" | "review-claude" | "reimplement";
 
 export interface WorkerTask {
 	version: 1;
