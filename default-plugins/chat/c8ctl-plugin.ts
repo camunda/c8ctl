@@ -306,12 +306,16 @@ async function runChat(
 				const text = line.trim();
 				if (text === "exit" || text === "quit") break;
 				if (text !== "") {
+					// On failure, roll back the whole turn: answer() may already
+					// have appended an assistant tool_calls message and tool
+					// results, and a partial turn makes the history invalid.
+					const mark = messages.length;
 					messages.push({ role: "user", content: text });
 					try {
 						const reply = await answer(config, messages, tools, onToolCall);
 						process.stdout.write(`c8> ${reply}\n`);
 					} catch (error) {
-						messages.pop();
+						messages.length = mark;
 						const message =
 							error instanceof Error ? error.message : String(error);
 						process.stderr.write(`Error: ${message}\n`);

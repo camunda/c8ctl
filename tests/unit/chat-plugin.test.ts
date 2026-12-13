@@ -29,7 +29,7 @@ type LlmRequest = {
  */
 async function startMock(
 	replies: unknown[],
-	opts: { llmStatus?: number } = {},
+	opts: { llmStatus?: number; failCall?: number } = {},
 ) {
 	const llmRequests: LlmRequest[] = [];
 	const toolCalls: unknown[] = [];
@@ -46,8 +46,8 @@ async function startMock(
 					headers: req.headers,
 					body: isRecord(body) ? body : {},
 				});
-				if (opts.llmStatus) {
-					res.statusCode = opts.llmStatus;
+				if (opts.llmStatus || opts.failCall === llmRequests.length) {
+					res.statusCode = opts.llmStatus ?? 500;
 					res.end(JSON.stringify({ error: { message: "model not found" } }));
 					return;
 				}
@@ -266,6 +266,44 @@ describe("CLI behavioural: chat plugin", () => {
 			assert.deepStrictEqual(
 				messages.slice(1).map((m) => (isRecord(m) ? m.content : m)),
 				["one", "first", "two"],
+			);
+		} finally {
+			await mock.close();
+		}
+	});
+
+	test("interactive mode drops a failed turn, tool calls included", async () => {
+		const mock = await startMock(
+			[
+				{
+					content: null,
+					tool_calls: [
+						{
+							id: "call_1",
+							type: "function",
+							function: { name: "searchIncidents", arguments: "{}" },
+						},
+					],
+				},
+				{ content: "recovered" },
+			],
+			{ failCall: 2 },
+		);
+		try {
+			const r = await runChat([], envFor(mock.url), "one\ntwo\nexit\n");
+			assert.strictEqual(r.code, 0, r.stderr);
+			assert.match(r.stderr, /LLM request failed \(500\)/);
+			assert.match(r.stdout, /recovered/);
+			assert.strictEqual(mock.llmRequests.length, 3);
+			const messages = mock.llmRequests[2].body.messages;
+			assert.ok(Array.isArray(messages));
+			assert.deepStrictEqual(
+				messages.slice(1).map((m) => (isRecord(m) ? m.role : m)),
+				["user"],
+			);
+			assert.deepStrictEqual(
+				isRecord(messages[1]) ? messages[1].content : undefined,
+				"two",
 			);
 		} finally {
 			await mock.close();
