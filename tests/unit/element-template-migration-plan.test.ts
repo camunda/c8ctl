@@ -683,7 +683,7 @@ describe("buildStepPlan", () => {
 			[elementValue("a", "other")],
 		);
 		assert.deepStrictEqual(unmatched.facts.skippedReads, [
-			{ key: "a", bindingType: "zeebe:input", value: "other" },
+			[{ key: "a", bindingType: "zeebe:input", value: "other" }],
 		]);
 		const guarded = buildStepPlan(
 			entriesOf({
@@ -694,7 +694,7 @@ describe("buildStepPlan", () => {
 			[elementValue("a", "v"), elementValue("kind", "other")],
 		);
 		assert.deepStrictEqual(guarded.facts.skippedReads, [
-			{ key: "a", bindingType: "zeebe:input", value: "v" },
+			[{ key: "a", bindingType: "zeebe:input", value: "v" }],
 		]);
 		const template = buildStepPlan(
 			entriesOf({
@@ -705,7 +705,46 @@ describe("buildStepPlan", () => {
 			[elementValue("a", "v"), elementValue("kind", "other")],
 		);
 		assert.deepStrictEqual(template.facts.skippedReads, [
-			{ key: "a", bindingType: "zeebe:input", value: "v" },
+			[{ key: "a", bindingType: "zeebe:input", value: "v" }],
+		]);
+	});
+
+	test("keeps an unmatched mapping's reads when another entry moves the same source", () => {
+		const plan = buildStepPlan(
+			entriesOf(
+				{
+					from: "a",
+					to: "b",
+					valueMap: { rules: [{ match: "x", value: "y" }] },
+				},
+				{ from: "a", to: "c" },
+			),
+			[elementValue("a", "other")],
+		);
+		assert.deepStrictEqual(plan.facts.noMatch, [{ from: "a", to: "b" }]);
+		assert.deepStrictEqual(plan.facts.skippedReads, [
+			[{ key: "a", bindingType: "zeebe:input", value: "other" }],
+		]);
+	});
+
+	test("groups every populated value a skipped guarded template read", () => {
+		const plan = buildStepPlan(
+			entriesOf({
+				to: "b",
+				template: `\${a}/\${c}`,
+				when: { path: "kind", equals: "x" },
+			}),
+			[
+				elementValue("a", "v"),
+				elementValue("c", "w"),
+				elementValue("kind", "other"),
+			],
+		);
+		assert.deepStrictEqual(plan.facts.skippedReads, [
+			[
+				{ key: "a", bindingType: "zeebe:input", value: "v" },
+				{ key: "c", bindingType: "zeebe:input", value: "w" },
+			],
 		]);
 	});
 

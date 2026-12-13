@@ -1298,7 +1298,7 @@ describe("buildReport: loss tracking across replacements, skipped mappings and F
 				facts: facts({
 					[kind]: [{ from: "provider", to: "provider" }],
 					skippedReads: [
-						{ key: "provider", bindingType: "zeebe:input", value: "azure" },
+						[{ key: "provider", bindingType: "zeebe:input", value: "azure" }],
 					],
 				}),
 				usedRecipe: true,
@@ -1322,7 +1322,7 @@ describe("buildReport: loss tracking across replacements, skipped mappings and F
 			facts: facts({
 				guardSkipped: [{ from: `\${input:provider}`, to: "effort" }],
 				skippedReads: [
-					{ key: "provider", bindingType: "zeebe:input", value: "azure" },
+					[{ key: "provider", bindingType: "zeebe:input", value: "azure" }],
 				],
 			}),
 			usedRecipe: true,
@@ -1344,7 +1344,13 @@ describe("buildReport: loss tracking across replacements, skipped mappings and F
 			facts: facts({
 				noMatch: [{ from: "provider", to: "effort" }],
 				skippedReads: [
-					{ key: "provider", bindingType: "zeebe:taskHeader", value: "azure" },
+					[
+						{
+							key: "provider",
+							bindingType: "zeebe:taskHeader",
+							value: "azure",
+						},
+					],
 				],
 			}),
 			usedRecipe: true,
@@ -1366,7 +1372,7 @@ describe("buildReport: loss tracking across replacements, skipped mappings and F
 			facts: facts({
 				noMatch: [{ from: "provider", to: "effort" }],
 				skippedReads: [
-					{ key: "provider", bindingType: "zeebe:input", value: "other" },
+					[{ key: "provider", bindingType: "zeebe:input", value: "other" }],
 				],
 			}),
 			usedRecipe: true,
@@ -1387,7 +1393,7 @@ describe("buildReport: loss tracking across replacements, skipped mappings and F
 			facts: facts({
 				noMatch: [{ from: "provider", to: "provider" }],
 				skippedReads: [
-					{ key: "provider", bindingType: "zeebe:input", value: "azure" },
+					[{ key: "provider", bindingType: "zeebe:input", value: "azure" }],
 				],
 			}),
 			usedRecipe: true,
@@ -1418,6 +1424,60 @@ describe("buildReport: loss tracking across replacements, skipped mappings and F
 			r.changed.filter((c) => c.replaced).map((c) => c.key),
 			["provider"],
 		);
+		assert.strictEqual(lostCount(r), 2);
+	});
+
+	test("a skipped guarded template that read two lost values counts both", () => {
+		const r = buildReport({
+			fromTemplate: oldTemplate,
+			toTemplate: newTemplate,
+			before: [value("provider", "azure"), value("maxTokens", "5")],
+			after: [value("provider", "azure"), value("maxTokens", "5")],
+			facts: facts({
+				guardSkipped: [{ from: `\${provider}/\${maxTokens}`, to: "effort" }],
+				skippedReads: [
+					[
+						{ key: "provider", bindingType: "zeebe:input", value: "azure" },
+						{ key: "maxTokens", bindingType: "zeebe:input", value: "5" },
+					],
+				],
+			}),
+			usedRecipe: true,
+			refusal: null,
+			lostInImplicitSteps: [
+				value("provider", "azure"),
+				value("maxTokens", "5"),
+			],
+		});
+		assert.strictEqual(r.dropped.length, 1);
+		assert.strictEqual(lostCount(r), 2);
+		assert.strictEqual(r.lossless, false);
+	});
+
+	test("one skipped entry claims one loss; separate entries each claim their own", () => {
+		const r = buildReport({
+			fromTemplate: oldTemplate,
+			toTemplate: newTemplate,
+			before: [value("provider", "azure"), value("maxTokens", "5")],
+			after: [value("provider", "azure"), value("maxTokens", "5")],
+			facts: facts({
+				noMatch: [
+					{ from: "provider", to: "effort" },
+					{ from: "maxTokens", to: "effort" },
+				],
+				skippedReads: [
+					[{ key: "provider", bindingType: "zeebe:input", value: "azure" }],
+					[{ key: "maxTokens", bindingType: "zeebe:input", value: "5" }],
+				],
+			}),
+			usedRecipe: true,
+			refusal: null,
+			lostInImplicitSteps: [
+				value("provider", "azure"),
+				value("maxTokens", "5"),
+			],
+		});
+		assert.deepStrictEqual(r.dropped, []);
 		assert.strictEqual(lostCount(r), 2);
 	});
 });

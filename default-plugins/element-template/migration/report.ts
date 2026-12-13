@@ -153,11 +153,26 @@ const sameField = (a: FieldKey, b: FieldKey) =>
 const sameOrFeel = (a: string, b: string) =>
 	a === b || a === `=${b}` || b === `=${a}`;
 
-/** A skipped or unmatched mapping read this value, which it reports. */
-const readBySkip = (facts: ReportFacts, v: FieldKey & { value: string }) =>
-	(facts.skippedReads ?? []).some(
-		(read) => sameField(read, v) && sameOrFeel(read.value, v.value),
-	);
+/**
+ * A skipped or unmatched mapping that read a lost value already reports it.
+ * Each skipped entry stands for one lost value: the returned claim consumes
+ * the entry, so a second value the same entry read is counted on its own.
+ */
+const skipClaims = (facts: ReportFacts) => {
+	const open = [...(facts.skippedReads ?? [])];
+	const claimed: (FieldKey & { value: string })[] = [];
+	const same = (a: FieldKey & { value: string }, b: typeof a) =>
+		sameField(a, b) && sameOrFeel(a.value, b.value);
+	return (v: FieldKey & { value: string }) => {
+		// The same value lost again in a later step is still one loss.
+		if (claimed.some((c) => same(c, v))) return true;
+		const i = open.findIndex((reads) => reads.some((read) => same(read, v)));
+		if (i === -1) return false;
+		open.splice(i, 1);
+		claimed.push(v);
+		return true;
+	};
+};
 
 export function mergeFacts(all: ReportFacts[]): ReportFacts {
 	let moved: ReportFacts["moved"] = [];
@@ -498,6 +513,7 @@ export function buildReport({
 				(!claimedFrom(v) && !find(after, v.key, v.bindingType)) ||
 				lostBySource(v)),
 	);
+	const readBySkip = skipClaims(facts);
 	const dropped: MigrationReport["dropped"] = [
 		...droppedValues,
 		...lostInImplicitSteps.filter(
@@ -509,7 +525,7 @@ export function buildReport({
 					sameOrFeel(find(before, v.key, v.bindingType)?.value ?? "", v.value)
 				) &&
 				// A skipped mapping that read this value already reports it.
-				!readBySkip(facts, v),
+				!readBySkip(v),
 		),
 	].map((v) => {
 		const cause = causeOf(v);
@@ -602,9 +618,12 @@ export function buildReport({
 					sameOrFeel(d.value, prior.value),
 			) &&
 			// Already reported as a skipped mapping that read this value.
-			!readBySkip(facts, prior)
+			!readBySkip(prior)
 		);
 	};
+
+	// Evaluated once: a replacement a skipped entry claims consumes that entry.
+	const replaced = new Set(changed.filter(replacedByDefault));
 
 	const kept = after
 		.filter(
@@ -641,7 +660,7 @@ export function buildReport({
 		added: inTemplateOrder(toTemplate, added, (item) => item),
 		changed: inTemplateOrder(
 			toTemplate,
-			changed.map((c) => (replacedByDefault(c) ? { ...c, replaced: true } : c)),
+			changed.map((c) => (replaced.has(c) ? { ...c, replaced: true } : c)),
 			(item) => item,
 		),
 		moved: inTemplateOrder(toTemplate, moved, (item) => item.to),
@@ -656,7 +675,7 @@ export function buildReport({
 				).length &&
 			survivingSets.length === facts.set.length &&
 			dropped.length === 0 &&
-			!changed.some(replacedByDefault) &&
+			replaced.size === 0 &&
 			skipped.guard.length === 0 &&
 			skipped.template.length === 0 &&
 			skipped.noMatch.length === 0 &&
