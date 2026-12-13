@@ -18,6 +18,7 @@ c8ctl (_pronounced: "cocktail"_) is the official command-line interface for Camu
 - **Building Blocks & Projects**: Automatic prioritization of `*_bb-*` folders (🧱) and `camunda.json`-marked projects (📦); `.c8ignore` filters scanning with `.gitignore`-style patterns, and `deployResources` glob patterns in `camunda.json` select a project's deployed files
 - **BPMN Lint & Format**: `c8ctl bpmn lint` checks diagrams against recommended and Camunda-version-specific rules; `c8ctl bpmn format` normalizes them
 - **FEEL Playground**: `c8ctl feel evaluate` evaluates FEEL expressions locally or against a live cluster
+- **Chat**: `c8ctl chat` talks to your cluster in natural language through any OpenAI-compatible LLM (OpenAI, Ollama, local models) and the cluster's MCP gateway tools — see [default-plugins/chat](default-plugins/chat/README.md)
 - **Element Templates**: `c8ctl element-template` applies, edits, and inspects Camunda element templates — including out-of-the-box connector templates — directly on BPMN files
 
 ### Operate any cluster
@@ -38,7 +39,7 @@ c8ctl (_pronounced: "cocktail"_) is the official command-line interface for Camu
 
 ### Extensible
 
-- **Plugin System**: Extend c8ctl with custom commands via npm packages — cluster, setup, modeler, bpmn, feel, element-template, mcp, and skills are themselves default plugins built on it
+- **Plugin System**: Extend c8ctl with custom commands via npm packages — cluster, setup, modeler, bpmn, feel, chat, element-template, mcp, and skills are themselves default plugins built on it
 - **OpenAPI Extensions**: Point c8ctl at any OpenAPI spec (`c8ctl extension add billing --spec <url|file>`) and get `c8ctl billing <resource> <verb>` commands, with help, completion and `--dry-run` — see [docs/extensions.md](docs/extensions.md)
 - **Shell Completion**: Auto-install completions for bash, zsh, and fish with automatic refresh on upgrade
 - **Debug Mode**: Enable detailed logging to stderr with `DEBUG=1` or `C8CTL_DEBUG=true`

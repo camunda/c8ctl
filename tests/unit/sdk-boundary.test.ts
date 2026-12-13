@@ -69,6 +69,8 @@ const DIRECT_SDK_ALLOW_LIST: AllowList = {
 	// Plugins have no `clusterInputOf(ctx)`: they create the client for the
 	// profile they were given and pass it to a service as `{ client }`
 	// (`evaluateExpression`). They call no SDK operation on it.
+	"default-plugins/chat/c8ctl-plugin.ts":
+		"creates the client for the MCP gateway's address and auth headers only",
 	"default-plugins/feel/c8ctl-plugin.ts":
 		"creates the client it passes to evaluateExpression as its target",
 	"default-plugins/setup/c8ctl-plugin.ts":
