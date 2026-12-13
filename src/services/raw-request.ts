@@ -331,7 +331,16 @@ async function sendOnce(
 					redirectField,
 				);
 			}
-			const next = new URL(location, current).toString();
+			let next: string;
+			try {
+				next = new URL(location, current).toString();
+			} catch {
+				throw new C8ctlError(
+					"request-rejected",
+					`${current} redirected to an invalid URL (${location}).`,
+					redirectField,
+				);
+			}
 			const nextProtocol = new URL(next).protocol;
 			// Fetch rejects a redirect to any scheme other than http(s)
 			// (data:, file:, blob:, …); following it manually must too.

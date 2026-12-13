@@ -529,6 +529,72 @@ describe("rawRequest: refuseDowngradeRedirects", () => {
 		});
 	}
 
+	test("a malformed Location is request-rejected and is not followed", async () => {
+		const seen: string[] = [];
+		const fetch: typeof globalThis.fetch = async (input) => {
+			seen.push(String(input));
+			return seen.length === 1
+				? new Response("", {
+						status: 302,
+						headers: { location: "http://[not-a-host/x" },
+					})
+				: new Response("{}", { status: 200 });
+		};
+		await assert.rejects(
+			rawRequest(
+				{
+					method: "GET",
+					url: "http://example.com/a",
+					refuseDowngradeRedirects: true,
+					redirectErrorField: "spec",
+				},
+				{ fetch },
+			),
+			(error: unknown) =>
+				error instanceof C8ctlError &&
+				error.code === "request-rejected" &&
+				error.field === "spec" &&
+				error.message.includes("http://[not-a-host/x"),
+		);
+		assert.deepStrictEqual(seen, ["http://example.com/a"]);
+	});
+
+	for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+		test(`a ${method} that gets 303 continues as a GET without a body or Content-Type`, async () => {
+			const seen: { method?: string; body?: unknown; headers: Headers }[] = [];
+			const fetch: typeof globalThis.fetch = async (_input, init) => {
+				seen.push({
+					method: init?.method,
+					body: init?.body,
+					headers: new Headers(init?.headers),
+				});
+				return seen.length === 1
+					? new Response("", {
+							status: 303,
+							headers: { location: "/b" },
+						})
+					: new Response("{}", { status: 200 });
+			};
+			await rawRequest(
+				{
+					method,
+					url: "http://example.com/a",
+					body: { a: 1 },
+					refuseDowngradeRedirects: true,
+				},
+				{ fetch },
+			);
+			assert.strictEqual(seen.length, 2);
+			assert.strictEqual(
+				seen[0].headers.get("content-type"),
+				"application/json",
+			);
+			assert.strictEqual(seen[1].method, "GET");
+			assert.strictEqual(seen[1].body, undefined);
+			assert.strictEqual(seen[1].headers.get("content-type"), null);
+		});
+	}
+
 	test("cancels a rejected redirect's body", async () => {
 		for (const [url, statuses] of [
 			["https://example.com/a", [302]],
