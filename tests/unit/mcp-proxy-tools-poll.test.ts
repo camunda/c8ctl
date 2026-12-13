@@ -124,12 +124,13 @@ async function startRemote(
 					instructions: "Remote guidance: eventual consistency.",
 				};
 			} else if (msg.method === "tools/list") {
-				toolsListCalls++;
+				// Capture this request's call number before awaiting: the client's
+				// requests advance the counter while the first one is held.
+				const callNumber = ++toolsListCalls;
 				// While the initial poll is held, the proxy runs no other poll,
 				// so every other tools/list is the client's own.
-				if (opts.holdFirstToolsList && toolsListCalls === 1)
-					await firstReleased;
-				if (opts.failFirstToolsList && toolsListCalls === 1) {
+				if (opts.holdFirstToolsList && callNumber === 1) await firstReleased;
+				if (opts.failFirstToolsList && callNumber === 1) {
 					res.setHeader("content-type", "application/json");
 					res.end(
 						JSON.stringify({
