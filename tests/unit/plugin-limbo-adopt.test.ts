@@ -75,6 +75,19 @@ describe("limbo plugins are adopted (#1049)", () => {
 		);
 	});
 
+	beforeEach(() => {
+		// A store manifest listing the plugins from the registry: adoption
+		// requires a known registry source (fail closed otherwise).
+		writeFileSync(
+			join(dataDir, "plugins", "package.json"),
+			JSON.stringify({
+				dependencies: {
+					[NAME]: "^1.0.0",
+				},
+			}),
+		);
+	});
+
 	function writeRegistry(plugins: Array<{ name: string; source: string }>) {
 		writeFileSync(
 			join(dataDir, "plugins.json"),
@@ -139,6 +152,12 @@ describe("limbo plugins are adopted (#1049)", () => {
 				keywords: ["c8ctl"],
 			}),
 		);
+		writeFileSync(
+			join(dataDir, "plugins", "package.json"),
+			JSON.stringify({
+				dependencies: { [alias]: "npm:real-plugin-pkg@^1.0.0" },
+			}),
+		);
 		const r = run(dataDir, "downgrade", "plugin", alias, "0.9.0");
 		assert.match(r.output, /Adopted unregistered plugin/);
 		assert.deepStrictEqual(registeredNames(dataDir), [
@@ -165,6 +184,12 @@ describe("limbo plugins are adopted (#1049)", () => {
 				version: "1.0.0",
 				type: "module",
 				keywords: ["c8ctl"],
+			}),
+		);
+		writeFileSync(
+			join(dataDir, "plugins", "package.json"),
+			JSON.stringify({
+				dependencies: { [alias]: "npm:real-plugin-pkg@^1.0.0" },
 			}),
 		);
 		const r = run(dataDir, "downgrade", "plugin", alias, "0.9.0");
@@ -358,6 +383,69 @@ describe("limbo plugins are adopted (#1049)", () => {
 			assert.doesNotMatch(r.output, /Adopted unregistered plugin/);
 			assert.deepStrictEqual(registeredNames(dataDir), []);
 		});
+	}
+
+	const unknownSources: Array<[string, () => void]> = [
+		["a missing", () => rmSync(join(dataDir, "plugins", "package.json"))],
+		[
+			"a malformed",
+			() =>
+				writeFileSync(join(dataDir, "plugins", "package.json"), "{ not json"),
+		],
+		[
+			"a non-object",
+			() => writeFileSync(join(dataDir, "plugins", "package.json"), "[]"),
+		],
+		[
+			"an unreadable",
+			() => {
+				const manifest = join(dataDir, "plugins", "package.json");
+				rmSync(manifest);
+				// A directory in its place: reading it fails (EISDIR) on every platform.
+				mkdirSync(manifest);
+			},
+		],
+		[
+			"a manifest not listing the plugin, i.e. an unknown-source",
+			() =>
+				writeFileSync(
+					join(dataDir, "plugins", "package.json"),
+					JSON.stringify({ dependencies: { other: "^1.0.0" } }),
+				),
+		],
+	];
+	for (const [label, setup] of unknownSources) {
+		for (const [verb, extra] of [
+			["upgrade", []],
+			["downgrade", ["0.9.0"]],
+			["sync", []],
+		] as const) {
+			test(`${verb} does not adopt a limbo plugin with ${label} store manifest`, () => {
+				setup();
+				const args =
+					verb === "sync"
+						? ["sync", "plugins"]
+						: [verb, "plugin", NAME, ...extra];
+				const r = run(dataDir, ...args);
+				assert.doesNotMatch(r.output, /Adopted unregistered plugin/);
+				assert.match(r.output, /install source is unknown/);
+				assert.ok(r.output.includes(NAME), "the warning names the plugin");
+				assert.ok(
+					r.output.includes(join(dataDir, "plugins", "package.json")),
+					"the warning names the manifest path",
+				);
+				// Never fetched from npm: no upgrade/downgrade/install is attempted.
+				assert.doesNotMatch(
+					r.output,
+					/Upgrading plugin|Downgrading plugin|npm install|Installing/,
+				);
+				assert.deepStrictEqual(registeredNames(dataDir), []);
+				assert.ok(
+					existsSync(join(dataDir, "plugins", "node_modules", NAME)),
+					"the plugin must stay installed",
+				);
+			});
+		}
 	}
 
 	test("upgrade plugin does not adopt a traversal name", () => {

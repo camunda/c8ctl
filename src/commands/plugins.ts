@@ -741,39 +741,43 @@ function storePackageSource(pluginsDir: string, packageName: string): string {
  * from `<pluginsDir>/package.json`. When several dependency fields list the
  * package, a non-registry spec wins (fail closed): npm's field precedence
  * differs between fields and versions, so a local spec in any field means the
- * plugin may be local. Undefined when the store does not list it.
+ * plugin may be local. `unknown` when the manifest is missing, malformed or
+ * unreadable, or does not list the package: its source cannot be known.
  */
 function storeDependencySpec(
 	pluginsDir: string,
 	packageName: string,
-): string | undefined {
+): { kind: "spec"; spec: string } | { kind: "unknown" } {
+	let pkg: unknown;
 	try {
-		const pkg: unknown = JSON.parse(
+		pkg = JSON.parse(
 			readFileSync(join(pluginsDir, "package.json"), "utf-8").replace(
 				/^\uFEFF/,
 				"",
 			),
 		);
-		if (typeof pkg !== "object" || pkg === null) return undefined;
-		let first: string | undefined;
-		for (const field of [
-			"optionalDependencies",
-			"dependencies",
-			"devDependencies",
-			"peerDependencies",
-		]) {
-			const deps: unknown = Reflect.get(pkg, field);
-			if (typeof deps !== "object" || deps === null) continue;
-			const spec: unknown = Reflect.get(deps, packageName);
-			if (typeof spec !== "string") continue;
-			if (!isRegistrySpec(spec)) return spec;
-			first ??= spec;
-		}
-		return first;
 	} catch {
-		// no readable store manifest
+		return { kind: "unknown" };
 	}
-	return undefined;
+	if (typeof pkg !== "object" || pkg === null || Array.isArray(pkg))
+		return { kind: "unknown" };
+	let first: string | undefined;
+	for (const field of [
+		"optionalDependencies",
+		"dependencies",
+		"devDependencies",
+		"peerDependencies",
+	]) {
+		const deps: unknown = Reflect.get(pkg, field);
+		if (typeof deps !== "object" || deps === null) continue;
+		const spec: unknown = Reflect.get(deps, packageName);
+		if (typeof spec !== "string") continue;
+		if (!isRegistrySpec(spec)) return { kind: "spec", spec };
+		first ??= spec;
+	}
+	return first === undefined
+		? { kind: "unknown" }
+		: { kind: "spec", spec: first };
 }
 
 /**
@@ -813,8 +817,14 @@ function adoptLimboPlugin(
 	// A plugin the store installed from a file, tarball, URL or git source
 	// must keep that source: adopting it under its bare name would make
 	// upgrade/downgrade/sync install the npm package of the same name.
-	const spec = storeDependencySpec(pluginsDir, packageName);
-	if (spec !== undefined && !isRegistrySpec(spec)) {
+	const dep = storeDependencySpec(pluginsDir, packageName);
+	if (dep.kind === "unknown") {
+		logger.warn(
+			`Plugin ${packageName} is not in the registry and its install source is unknown (store manifest ${join(pluginsDir, "package.json")} is missing, unreadable, malformed or does not list it); not adopting it. Run "c8ctl load plugin" with its source to register it again.`,
+		);
+		return false;
+	}
+	if (!isRegistrySpec(dep.spec)) {
 		logger.warn(
 			`Plugin ${packageName} is not in the registry and was installed from a non-registry source; not adopting it. Run "c8ctl load plugin --from <source>" to register it again.`,
 		);
