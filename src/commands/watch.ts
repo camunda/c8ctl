@@ -558,6 +558,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		}
 		for (const file of watchedFilesUnder(target)) {
 			if (shuttingDown) return;
+			// An earlier deployment may have taken a while: recheck that the
+			// file was not swapped for (or moved under) a symlink meanwhile.
+			if (file !== target && hasSymlinkBelow(target, file)) continue;
 			await deployForRecovery(file, {
 				plan: [{ kind: "file", path: file, inDescriptorProject: false }],
 				ignoreBaseDir,
