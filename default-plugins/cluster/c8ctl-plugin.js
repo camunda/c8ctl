@@ -2116,16 +2116,29 @@ function migrateLegacyMarkers(cacheDir) {
       const markerWins = Boolean(markerVersion && !recordOwnsCluster(state));
       // An invalid version makes the record unreadable, the same as no record.
       const version = markerWins ? markerVersion : (state?.version ?? markerVersion);
-      if (version && (state || active)) {
-        writeRunningClusterRecord(cacheDir, {
-          ...state,
-          version,
-          port: markerWins ? (markerPort ?? state?.port) : (state?.port ?? markerPort),
-          active: state?.active || active,
-        });
-      }
-      // Remember these exact files as migrated until they are gone.
+      // Remember these exact files as migrated BEFORE folding them in, so the
+      // migration is all-or-nothing: if the note cannot be written, nothing
+      // has changed and the markers are retried later. Writing the record
+      // first would leave imported markers without a note, and a later read
+      // would re-import them over a record a failed start or partial stop
+      // has since cleared — resurrecting `active`.
       writeFileSync(leftoverFile, identity);
+      if (version && (state || active)) {
+        try {
+          // Atomic (temp file + rename): on failure the old record stays.
+          writeRunningClusterRecord(cacheDir, {
+            ...state,
+            version,
+            port: markerWins ? (markerPort ?? state?.port) : (state?.port ?? markerPort),
+            active: state?.active || active,
+          });
+        } catch (error) {
+          // Roll back: the markers were not folded in, so they must stay
+          // unmigrated and be retried on a later read.
+          rmSync(leftoverFile, { force: true });
+          throw error;
+        }
+      }
     }
     for (const file of markerFiles) rmSync(file, { force: true });
     rmSync(leftoverFile, { force: true });

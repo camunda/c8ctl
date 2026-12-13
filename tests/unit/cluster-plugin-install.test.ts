@@ -7,6 +7,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -850,6 +851,54 @@ describe("Cluster Plugin – purgeClusterData", () => {
 			startupFailed: true,
 		});
 		assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
+	});
+
+	test("a failed migration-note write imports nothing, so a failed start stays inactive", () => {
+		writeFileSync(join(tempDir, "cluster.active"), "");
+		writeFileSync(join(tempDir, "cluster.version"), "8.9");
+		// A directory stands in for a migration note that cannot be written.
+		mkdirSync(join(tempDir, "cluster.legacy-migrated"));
+		assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
+		assert.ok(existsSync(join(tempDir, "cluster.active")));
+		// A failed start records its version without the active flag.
+		plugin.writeRunningClusterRecord(tempDir, {
+			version: "8.9",
+			port: 8081,
+			startupFailed: true,
+		});
+		assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
+		assert.notStrictEqual(
+			JSON.parse(readFileSync(join(tempDir, "cluster.pids"), "utf-8")).active,
+			true,
+		);
+	});
+
+	test("a failed migration-note write does not restore active after a partial stop", () => {
+		plugin.writeRunningClusterRecord(tempDir, { version: "8.9", port: 8081 });
+		writeFileSync(join(tempDir, "cluster.active"), "");
+		mkdirSync(join(tempDir, "cluster.legacy-migrated"));
+		assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
+		// A partial stop keeps a surviving PID but clears the active flag.
+		plugin.writeRunningClusterRecord(tempDir, {
+			version: "8.9",
+			port: 8081,
+			pids: [process.pid],
+		});
+		assert.notStrictEqual(
+			plugin.readRunningClusterRecord(tempDir)?.active,
+			true,
+		);
+	});
+
+	test("a failed record write rolls back the migration note", () => {
+		writeFileSync(join(tempDir, "cluster.active"), "");
+		writeFileSync(join(tempDir, "cluster.version"), "8.9");
+		// A directory stands in for a record that cannot be replaced.
+		mkdirSync(join(tempDir, "cluster.pids"));
+		plugin.readRunningClusterRecord(tempDir);
+		assert.ok(!existsSync(join(tempDir, "cluster.legacy-migrated")));
+		assert.ok(existsSync(join(tempDir, "cluster.active")));
+		assert.ok(existsSync(join(tempDir, "cluster.version")));
 	});
 
 	test("an undeletable migration leftover does not break reading the record", () => {
