@@ -899,6 +899,18 @@ describe("Cluster Plugin – purgeClusterData", () => {
 		assert.strictEqual(plugin.hasConflictingLegacyMarker(tempDir), true);
 	});
 
+	test("an unreadable version marker reports a conflict when the record owns a cluster", () => {
+		plugin.writeRunningClusterRecord(tempDir, { version: "8.9", active: true });
+		// A directory stands in for an unreadable cluster.version file.
+		mkdirSync(join(tempDir, "cluster.version"));
+		assert.strictEqual(plugin.hasConflictingLegacyMarker(tempDir), true);
+	});
+
+	test("an unreadable version marker is no conflict when no record owns a cluster", () => {
+		mkdirSync(join(tempDir, "cluster.version"));
+		assert.strictEqual(plugin.hasConflictingLegacyMarker(tempDir), false);
+	});
+
 	test("a marker naming another version replaces a record that owns no cluster", () => {
 		plugin.writeRunningClusterRecord(tempDir, { version: "8.9", port: 8081 });
 		writeFileSync(join(tempDir, "cluster.active"), "");

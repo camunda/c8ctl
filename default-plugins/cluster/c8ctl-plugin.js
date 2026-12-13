@@ -2183,7 +2183,13 @@ export function hasConflictingLegacyMarker(cacheDir) {
       markerVersion && recordOwnsCluster(state) && markerVersion !== state.version,
     );
   } catch {
-    return false;
+    // An unmigrated marker that cannot be read may name another version:
+    // fail closed whenever the record owns a cluster.
+    try {
+      return recordOwnsCluster(parseClusterState(cacheDir));
+    } catch {
+      return true;
+    }
   }
 }
 
