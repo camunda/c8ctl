@@ -1709,7 +1709,7 @@ export const COMMAND_REGISTRY = {
 	delete: {
 		description: "Delete resource",
 		helpDescription:
-			"Delete a resource by key. Deleting a process definition also deletes its process instances (running and completed).",
+			"Delete a resource by key. Deleting a process definition also deletes its process instances (running ones are cancelled). Their history is kept unless you pass --deleteHistory.",
 		helpResource: "<resource> <key>",
 		hasDetailedHelp: true,
 		helpFooterLabel: "Show delete command with all flags",

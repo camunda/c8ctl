@@ -667,7 +667,7 @@ c8ctl create cluster-variable MY_VAR --value='{"url":"https://example.org"}'  # 
 
 ### `delete`
 
-Delete a resource by key. Deleting a process definition also deletes its process instances (running and completed).
+Delete a resource by key. Deleting a process definition also deletes its process instances (running ones are cancelled). Their history is kept unless you pass --deleteHistory.
 
 **Usage:** `c8ctl delete <resource> <key>`
 

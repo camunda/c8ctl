@@ -383,14 +383,29 @@ export const deleteProcessDefinitionCommand = defineCommand(
 
 		const rows: Record<string, unknown>[] = [];
 		for (const pd of items) {
-			await callOperation(
-				{
-					...clusterInputOf(ctx),
-					operation: "deleteResource",
-					input: deleteResourceBody(pd.processDefinitionKey, deleteHistory),
-				},
-				{},
-			);
+			try {
+				await callOperation(
+					{
+						...clusterInputOf(ctx),
+						operation: "deleteResource",
+						input: deleteResourceBody(pd.processDefinitionKey, deleteHistory),
+					},
+					{},
+				);
+			} catch (error) {
+				// Deletions already sent cannot be undone: name them and the
+				// failed key, so the user knows what is gone and what is left.
+				const deleted = rows.map((row) => String(row.Key));
+				const reason = error instanceof Error ? error.message : String(error);
+				throw new Error(
+					`Failed to delete process definition ${describe(pd)}: ${reason}. ` +
+						(deleted.length
+							? `Already deleted (${deleted.length}): ${deleted.join(", ")}. `
+							: "No process definitions were deleted. ") +
+						`Not attempted: ${items.length - deleted.length - 1}.`,
+					{ cause: error },
+				);
+			}
 			rows.push({
 				Key: pd.processDefinitionKey,
 				"Process ID": pd.processDefinitionId,
