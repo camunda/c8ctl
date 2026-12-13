@@ -1245,6 +1245,50 @@ describe("CLI behavioural: element-template apply --values-file", () => {
 		}
 	});
 
+	for (const [kind, badValue] of [
+		["null", null],
+		["object", { nested: "POST" }],
+		["array", ["POST"]],
+	] as const) {
+		test(`--values-file rejects a ${kind} property value without modifying the BPMN (--in-place)`, async () => {
+			const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+			const valuesFile = join(tempDir, "values.json");
+			const tempBpmn = join(tempDir, "process.bpmn");
+			const original = readFileSync(BPMN_FILE);
+			writeFileSync(tempBpmn, original);
+			// A valid property first, so a partial write would be detectable.
+			writeFileSync(
+				valuesFile,
+				JSON.stringify({ url: "https://example.com", method: badValue }),
+			);
+			try {
+				const result = await c8text(
+					"element-template",
+					"apply",
+					TEMPLATE_FILE,
+					"Activity_17s7axj",
+					tempBpmn,
+					"--in-place",
+					"--values-file",
+					valuesFile,
+				);
+				assert.notStrictEqual(result.status, 0);
+				const output = result.stdout + result.stderr;
+				assert.ok(
+					output.includes('property "method"') &&
+						output.includes("unsupported value type"),
+					`Should name the property and reject the type. Got: ${output.slice(0, 300)}`,
+				);
+				assert.ok(
+					readFileSync(tempBpmn).equals(original),
+					"BPMN file must be byte-for-byte unchanged",
+				);
+			} finally {
+				rmSync(tempDir, { recursive: true, force: true });
+			}
+		});
+	}
+
 	test("--values-file rejects missing file", async () => {
 		const result = await c8text(
 			"element-template",
