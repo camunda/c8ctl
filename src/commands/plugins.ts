@@ -623,7 +623,10 @@ function isUrlSource(source: string): boolean {
 	return (
 		source.includes("://") ||
 		source.startsWith("git+") ||
-		source.startsWith("git@") ||
+		// SSH scp-style Git source with any user (`deploy@host:org/x.git`).
+		// npm alias specs (`name@npm:real`) also match, so callers check
+		// parseNpmAliasSource first.
+		/^[^@/:\s]+@[^:/@\s]+:/.test(source) ||
 		source.startsWith("github:")
 	);
 }
@@ -637,7 +640,7 @@ function resolveInstallTarget(
 	version?: string,
 ): string {
 	if (!version) {
-		return source;
+		return latestInstallTarget(source);
 	}
 
 	// npm alias source (`alias@npm:real[@range]`): keep the alias and pin the
@@ -647,7 +650,51 @@ function resolveInstallTarget(
 	const alias = parseNpmAliasSource(source);
 	if (alias) return `${alias.alias}@npm:${alias.real}@${version}`;
 	if (isUrlSource(source)) return `${source.split("#")[0]}#${version}`;
-	return `${packageName}@${version}`;
+	return `${stripVersionSuffix(packageName)}@${version}`;
+}
+
+/**
+ * Unpinned form of a plugin source: the npm name, alias or URL without the
+ * version or ref a `downgrade`/versioned `upgrade` pinned. Local (`file:`)
+ * and other sources are returned unchanged. The registry name may itself be
+ * version-qualified (`load plugin foo@0.9.0`), so the npm name comes from the
+ * source with its version stripped, never from the registry name.
+ */
+function unpinnedSource(source: string): string {
+	if (isLocalSource(source)) return source;
+	const alias = parseNpmAliasSource(source);
+	if (alias) return `${alias.alias}@npm:${alias.real}`;
+	if (isUrlSource(source)) return source.split("#")[0];
+	const bare = stripVersionSuffix(source);
+	return NPM_PACKAGE_NAME.test(bare) ? bare : source;
+}
+
+/**
+ * Install target for a plain `upgrade plugin <name>`: the latest release
+ * (or the default ref of a URL source), never a version pinned earlier.
+ */
+function latestInstallTarget(source: string): string {
+	if (isLocalSource(source)) return source;
+	const base = unpinnedSource(source);
+	if (parseNpmAliasSource(base) || NPM_PACKAGE_NAME.test(base)) {
+		return `${base}@latest`;
+	}
+	return base;
+}
+
+/**
+ * Local sources (`file:` specs, paths, tarballs such as `my-plugin.tgz`) are
+ * reinstalled as stored: they have no registry version to move to.
+ */
+function isLocalSource(source: string): boolean {
+	// URL/Git sources are never local, even when a ref ends in `.tgz`.
+	if (parseNpmAliasSource(source) || isUrlSource(source)) return false;
+	return (
+		source.startsWith("file:") ||
+		/^(\.{1,2}|~)?[\\/]/.test(source) ||
+		/^[a-z]:[\\/]/i.test(source) ||
+		/\.(tgz|tar|tar\.gz)$/i.test(source)
+	);
 }
 
 const NPM_PACKAGE_NAME =
@@ -1059,10 +1106,12 @@ export const upgradePluginCommand = defineCommand(
 				stdio: "inherit",
 			});
 
-			// Update registry with new source if version was specified
-			if (version) {
-				addPluginToRegistry(packageName, installTarget);
-			}
+			// Record the source: the pinned target for a versioned upgrade,
+			// the unpinned base otherwise, so an earlier pin is dropped.
+			addPluginToRegistry(
+				packageName,
+				version ? installTarget : unpinnedSource(source),
+			);
 
 			// Clear plugin cache
 			clearLoadedPlugins();
