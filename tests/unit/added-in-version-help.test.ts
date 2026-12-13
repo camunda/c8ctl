@@ -1,6 +1,6 @@
 /**
  * The help line for `x-added-in-version` names the product the version
- * belongs to (#1150): Camunda for cluster-api and hub, the extension's own
+ * belongs to: Camunda for cluster-api and hub, the extension's own
  * API title for an extension, or a neutral wording when none is known.
  */
 
