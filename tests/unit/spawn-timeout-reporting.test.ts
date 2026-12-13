@@ -263,7 +263,15 @@ describe("asyncSpawn kill escalation", () => {
 				Number.isInteger(pid) && pid > 0,
 				`descendant was spawned (stdout: ${JSON.stringify(result.stdout)})`,
 			);
-			assert.equal(result.timedOut, true);
+			// On Windows the descendant does not keep the child's pipe handles
+			// open past the child's exit, so the call settles as a normal exit;
+			// elsewhere it settles only through the timeout.
+			if (process.platform === "win32") {
+				assert.equal(result.timedOut, false);
+				assert.equal(result.status, 0);
+			} else {
+				assert.equal(result.timedOut, true);
+			}
 			assert.ok(Date.now() - started < 30_000, "settled within the bound");
 		} finally {
 			if (Number.isInteger(pid) && pid > 0) {
