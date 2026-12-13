@@ -60,6 +60,28 @@ describe("watchTree", { skip }, () => {
 		assert.ok(cond(), `timed out; events: ${events.join(", ")}`);
 	};
 
+	/**
+	 * Write `file` until the write is reported as `expected`. After a
+	 * structural change the watch on `file` may be re-armed a moment
+	 * later, and events from before the change may still be queued, so a
+	 * single write after a fixed sleep depends on event timing. Each
+	 * attempt clears the recorded events and writes new content; the total
+	 * wait stays within the same deadline as `until`.
+	 */
+	const untilWriteReported = async (
+		file: string,
+		expected: string,
+	): Promise<void> => {
+		for (let attempt = 0; attempt < 20; attempt++) {
+			events.length = 0;
+			writeFileSync(file, `write-${attempt}`);
+			for (let i = 0; i < 10 && !events.includes(expected); i++)
+				await new Promise((r) => setTimeout(r, 10));
+			if (events.includes(expected)) return;
+		}
+		assert.fail(`no write to ${file} was reported as ${expected}`);
+	};
+
 	test("reports an edit to an external file-symlink target under the link's path", async () => {
 		const root = join(dir, "w");
 		mkdirSync(root);
@@ -82,10 +104,7 @@ describe("watchTree", { skip }, () => {
 		writeFileSync(join(dir, "shared", ".tmp"), "b");
 		renameSync(join(dir, "shared", ".tmp"), target);
 		await until(() => events.includes("alias.bpmn"));
-		await new Promise((r) => setTimeout(r, 50));
-		events.length = 0;
-		writeFileSync(target, "c");
-		await until(() => events.includes("alias.bpmn"));
+		await untilWriteReported(target, "alias.bpmn");
 	});
 
 	test("reports and retries a file-symlink target that cannot be watched", async () => {
@@ -141,10 +160,10 @@ describe("watchTree", { skip }, () => {
 		start(root);
 		renameSync(join(root, "sub"), join(dir, "old"));
 		mkdirSync(join(root, "sub"));
-		await new Promise((r) => setTimeout(r, 100));
-		events.length = 0;
-		writeFileSync(join(root, "sub", "x.bpmn"), "x");
-		await until(() => events.includes(join("sub", "x.bpmn")));
+		await untilWriteReported(
+			join(root, "sub", "x.bpmn"),
+			join("sub", "x.bpmn"),
+		);
 	});
 
 	test("reports an unchanged symlink loop once across retries", async () => {
@@ -192,10 +211,10 @@ describe("watchTree", { skip }, () => {
 		renameSync(join(dir, "shared"), join(dir, "old"));
 		await new Promise((r) => setTimeout(r, 100));
 		mkdirSync(join(dir, "shared"));
-		await new Promise((r) => setTimeout(r, 100));
-		events.length = 0;
-		writeFileSync(join(dir, "shared", "x.bpmn"), "x");
-		await until(() => events.includes(join("alias", "x.bpmn")));
+		await untilWriteReported(
+			join(dir, "shared", "x.bpmn"),
+			join("alias", "x.bpmn"),
+		);
 	});
 	test("follows a folder-symlink target replaced by an atomic rename", async () => {
 		const root = join(dir, "w");
@@ -206,10 +225,10 @@ describe("watchTree", { skip }, () => {
 		mkdirSync(join(dir, "shared.new"));
 		renameSync(join(dir, "shared"), join(dir, "old"));
 		renameSync(join(dir, "shared.new"), join(dir, "shared"));
-		await new Promise((r) => setTimeout(r, 100));
-		events.length = 0;
-		writeFileSync(join(dir, "shared", "x.bpmn"), "x");
-		await until(() => events.includes(join("alias", "x.bpmn")));
+		await untilWriteReported(
+			join(dir, "shared", "x.bpmn"),
+			join("alias", "x.bpmn"),
+		);
 	});
 
 	test("follows a folder-symlink target removed and recreated", async () => {
@@ -222,10 +241,10 @@ describe("watchTree", { skip }, () => {
 		rmSync(join(dir, "shared"), { recursive: true });
 		mkdirSync(join(dir, "shared"));
 		writeFileSync(join(dir, "shared", "x.bpmn"), "b");
-		await new Promise((r) => setTimeout(r, 100));
-		events.length = 0;
-		writeFileSync(join(dir, "shared", "x.bpmn"), "c");
-		await until(() => events.includes(join("alias", "x.bpmn")));
+		await untilWriteReported(
+			join(dir, "shared", "x.bpmn"),
+			join("alias", "x.bpmn"),
+		);
 	});
 
 	for (const how of ["removed and recreated", "replaced by an atomic rename"]) {
@@ -247,10 +266,7 @@ describe("watchTree", { skip }, () => {
 				renameSync(join(dir, "shared.new"), join(dir, "shared"));
 			}
 			writeFileSync(target, "b");
-			await new Promise((r) => setTimeout(r, 100));
-			events.length = 0;
-			writeFileSync(target, "c");
-			await until(() => events.includes("alias.bpmn"));
+			await untilWriteReported(target, "alias.bpmn");
 		});
 	}
 
@@ -267,10 +283,7 @@ describe("watchTree", { skip }, () => {
 		renameSync(join(dir, "shared"), join(dir, "old"));
 		renameSync(join(dir, "shared.new"), join(dir, "shared"));
 		writeFileSync(target, "b");
-		await new Promise((r) => setTimeout(r, 100));
-		events.length = 0;
-		writeFileSync(target, "c");
-		await until(() => events.includes("alias.bpmn"));
+		await untilWriteReported(target, "alias.bpmn");
 	});
 
 	test("keeps watching an external file-symlink target whose folder is recreated after its removal was seen", async () => {
@@ -432,10 +445,7 @@ describe("watchTree", { skip }, () => {
 		start(root);
 		rmSync(join(dir, "links", "mid.bpmn"));
 		symlinkSync(good, join(dir, "links", "mid.bpmn"));
-		await new Promise((r) => setTimeout(r, 100));
-		events.length = 0;
-		writeFileSync(good, "b");
-		await until(() => events.includes("alias.bpmn"));
+		await untilWriteReported(good, "alias.bpmn");
 	});
 
 	test("re-arms a folder symlink whose target is recreated holding a child named like the alias", async () => {
@@ -446,10 +456,10 @@ describe("watchTree", { skip }, () => {
 		start(root);
 		rmSync(join(dir, "shared"), { recursive: true });
 		mkdirSync(join(dir, "shared", "alias"), { recursive: true });
-		await new Promise((r) => setTimeout(r, 100));
-		events.length = 0;
-		writeFileSync(join(dir, "shared", "main.bpmn"), "b");
-		await until(() => events.includes(join("alias", "main.bpmn")));
+		await untilWriteReported(
+			join(dir, "shared", "main.bpmn"),
+			join("alias", "main.bpmn"),
+		);
 	});
 
 	test("re-arms a file symlink whose target's parent folder is swapped atomically", async () => {
@@ -464,10 +474,7 @@ describe("watchTree", { skip }, () => {
 		writeFileSync(join(dir, "ext2", "shared", "main.bpmn"), "a");
 		rmSync(join(dir, "ext"), { recursive: true });
 		renameSync(join(dir, "ext2"), join(dir, "ext"));
-		await new Promise((r) => setTimeout(r, 100));
-		events.length = 0;
-		writeFileSync(target, "c");
-		await until(() => events.includes("alias.bpmn"));
+		await untilWriteReported(target, "alias.bpmn");
 	});
 });
 
