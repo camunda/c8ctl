@@ -78,22 +78,26 @@ describe("watchTree", { skip }, () => {
 	 * attempt first waits until no notification has arrived for a quiet
 	 * period, then writes and accepts only a `change` notification of
 	 * `expected`, never a `rename`. A broken re-arm therefore fails.
+	 * Quiet waits and observation share one 2-second deadline.
 	 */
 	const untilWriteReported = async (
 		file: string,
 		expected: string,
 	): Promise<void> => {
 		const quietMs = 50;
-		for (let attempt = 0; attempt < 20; attempt++) {
-			for (let i = 0; i < 50 && Date.now() - lastEventAt < quietMs; i++)
-				await new Promise((r) => setTimeout(r, 10));
+		const deadline = Date.now() + 2000;
+		const sleep = () => new Promise((r) => setTimeout(r, 10));
+		for (let attempt = 0; Date.now() < deadline; attempt++) {
+			while (Date.now() < deadline && Date.now() - lastEventAt < quietMs)
+				await sleep();
+			if (Date.now() >= deadline) break;
 			typed.length = 0;
 			writeFileSync(file, `write-${attempt}`);
 			const seen = (): boolean =>
 				typed.some((t) => t.type === "change" && t.file === expected);
-			for (let i = 0; i < 10 && !seen(); i++)
-				await new Promise((r) => setTimeout(r, 10));
-			if (seen()) return;
+			const attemptEnd = Math.min(deadline, Date.now() + 100);
+			while (Date.now() < attemptEnd && !seen()) await sleep();
+			if (seen() && Date.now() <= deadline) return;
 		}
 		assert.fail(`no write to ${file} was reported as a change of ${expected}`);
 	};
