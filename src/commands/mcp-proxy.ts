@@ -25,6 +25,9 @@ import {
 	toolsSignature,
 } from "../utils/index.ts";
 
+/** Pending paginated listings tracked at once (oldest are dropped). */
+const MAX_PAGED_LISTINGS = 32;
+
 /**
  * MCP Proxy that bridges STDIO (local) to HTTP (remote) with Camunda authentication.
  *
@@ -52,7 +55,12 @@ class McpProxy {
 	private polling = false;
 	private lastToolsSignature: string | null = null;
 	/** Tools forwarded so far in the client's current paginated listing. */
-	private pagedTools: unknown[] = [];
+	/**
+	 * Tools accumulated per pending listing, keyed by the cursor of the
+	 * page that continues it. Each listing follows its own cursor chain, so
+	 * overlapping or repeated paginated requests never share state.
+	 */
+	private pagedListings = new Map<string, unknown[]>();
 
 	constructor(
 		camundaClient: CamundaClient,
@@ -206,12 +214,7 @@ class McpProxy {
 					// Track what the local client has seen, so polling only
 					// notifies about changes after this point. A paginated
 					// listing is recorded once its last page was forwarded.
-					if (!request.params?.cursor) this.pagedTools = [];
-					this.pagedTools.push(...result.tools);
-					if (!result.nextCursor) {
-						this.lastToolsSignature = toolsSignature(this.pagedTools);
-						this.pagedTools = [];
-					}
+					this.recordForwardedPage(request.params?.cursor, result);
 					return result;
 				} catch (error) {
 					this.logger.error(
@@ -247,6 +250,35 @@ class McpProxy {
 		this.logger.debug(
 			"Request handlers registered (tools only, stateless mode)",
 		);
+	}
+
+	/**
+	 * Record a forwarded tools/list page. A listing's tools are accumulated
+	 * along its cursor chain; it becomes the baseline once its last page was
+	 * forwarded. A continuation of an unknown chain is not recorded.
+	 */
+	private recordForwardedPage(
+		cursor: string | undefined,
+		result: { tools: unknown[]; nextCursor?: string },
+	): void {
+		let previous: unknown[] = [];
+		if (cursor) {
+			const known = this.pagedListings.get(cursor);
+			if (!known) return;
+			previous = known;
+		}
+		const tools = [...previous, ...result.tools];
+		if (!result.nextCursor) {
+			this.lastToolsSignature = toolsSignature(tools);
+			return;
+		}
+		this.pagedListings.delete(result.nextCursor);
+		this.pagedListings.set(result.nextCursor, tools);
+		while (this.pagedListings.size > MAX_PAGED_LISTINGS) {
+			const oldest = this.pagedListings.keys().next().value;
+			if (oldest === undefined) break;
+			this.pagedListings.delete(oldest);
+		}
 	}
 
 	/** Fetch the full remote tool list (following pagination cursors). */
