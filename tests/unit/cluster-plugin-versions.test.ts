@@ -650,6 +650,34 @@ describe("Cluster Plugin – resolveVersion", () => {
 		assert.strictEqual(resolved, "8.8.5", "non-alias should pass through");
 	});
 
+	test("preferLocal uses an installed patch of the remote minor when no alias is cached yet", async () => {
+		// Fresh machine: `cluster install 8.9.1`, then `cluster start` — no alias file exists.
+		seedInstalledVersion(tempDir, "8.9.1");
+		mockFetchWithVersions(`
+      <a href="8.8/">8.8</a><a href="8.8.0/">8.8.0</a>
+      <a href="8.9/">8.9</a><a href="8.9.1/">8.9.1</a>
+    `);
+
+		const resolved = await plugin.resolveVersion("stable", {
+			preferLocal: true,
+			cacheDir: tempDir,
+		});
+		assert.strictEqual(
+			resolved,
+			"8.9.1",
+			"should start installed 8.9.1, not download 8.9",
+		);
+	});
+
+	test("without preferLocal, an installed patch does not replace the remote minor", async () => {
+		seedInstalledVersion(tempDir, "8.9.1");
+		mockFetchWithVersions(`<a href="8.9/">8.9</a><a href="8.9.1/">8.9.1</a>`);
+		const resolved = await plugin.resolveVersion("stable", {
+			cacheDir: tempDir,
+		});
+		assert.strictEqual(resolved, "8.9");
+	});
+
 	test("preferLocal matches installed minor prefix when alias resolves to rolling version (#431)", async () => {
 		// Simulate: alias "stable" → "8.9" (minor/rolling), but installed version is "8.9.5".
 		// The cache dir has c8run-8.9.5, NOT c8run-8.9.
