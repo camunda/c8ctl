@@ -591,7 +591,7 @@ export const metadata = {
       passthroughHint:
         '--purge, --debug, --port, --physical-tenants and --c8-version are read by the plugin. For local management, physical-tenants and --physical-tenant are forwarded unchanged to a compatible c8run release.',
       flagsHint: [
-        '--c8-version <version>  Camunda version, alias or major.minor (alternative to the positional <version>)',
+        '--c8-version <version>  Camunda version, alias or major.minor (all subcommands; start/install/delete/purge also accept it as a positional <version>)',
         '--debug                 (start, stop) Stream raw c8run output',
         '--purge                 (stop only) Also delete runtime data after stopping',
         '--physical-tenants <ids> (start only) Comma-separated physical tenants for this run (repeatable; Camunda 8.10+)',
@@ -641,6 +641,103 @@ export const metadata = {
 // ---------------------------------------------------------------------------
 // Helpers – logger wrapper
 // ---------------------------------------------------------------------------
+
+/**
+ * c8run logs with zerolog's console format (`6:11AM ERR message key=value`).
+ * Until c8run honours C8RUN_CLI_NAME for its own output, reformat those lines
+ * so the user sees `Error: message` instead of raw log records. Lines that do
+ * not look like log records pass through unchanged.
+ */
+const C8RUN_LOG_LEVELS = { TRC: 'Trace', DBG: 'Debug', INF: '', WRN: 'Warning', ERR: 'Error', FTL: 'Error', PNC: 'Error' };
+const C8RUN_LOG_RECORD = /^(\s*)\d{1,2}:\d{2}(?::\d{2})?\s?(?:AM|PM)?\s+(TRC|DBG|INF|WRN|ERR|FTL|PNC)\s+/;
+
+export function formatC8RunOutput(text) {
+  return text
+    .split('\n')
+    .map((line) => {
+      const plain = line.replace(/\u001b\[[0-9;]*m/g, '');
+      const match = C8RUN_LOG_RECORD.exec(plain);
+      if (!match) return line;
+      const label = C8RUN_LOG_LEVELS[match[2]];
+      const rest = plain.slice(match[0].length);
+      return label ? `${match[1]}${label}: ${rest}` : `${match[1]}${rest}`;
+    })
+    .join('\n');
+}
+
+// A fragment that may still grow into a c8run log-record header.
+const C8RUN_LOG_HEADER_PREFIX = /^\s*(?:\d{1,2}(?::(?:\d{1,2}(?::\d{0,2})?)?)?\s?(?:[AP]M?)?\s*[A-Z]{0,3})?$/;
+
+/**
+ * Line-aware stderr writer for c8run: complete lines are reformatted; a
+ * trailing fragment is written immediately unless it is, or could still
+ * become, a log record (those wait for their newline or flush()). Text after a written fragment continues
+ * that line and is passed through unformatted.
+ */
+export function createC8RunStderrWriter(out) {
+  let pending = '';
+  let atLineStart = true;
+  const emitFragment = (fragment) => {
+    if (!fragment) return;
+    if (!atLineStart) {
+      out(fragment);
+      return;
+    }
+    // A chunk may end inside an ANSI colour escape; hold such a tail back so
+    // the header can still be classified once the escape is complete.
+    const plain = fragment.replace(/\u001b\[[0-9;]*m/g, '').replace(/\u001b(?:\[[0-9;]*)?$/, '');
+    // A recognised log record (or what may still become one) is held until
+    // its newline or flush(), so it is formatted the same however it is split.
+    if (C8RUN_LOG_RECORD.test(plain) || C8RUN_LOG_HEADER_PREFIX.test(plain)) {
+      pending = fragment;
+    } else {
+      out(fragment);
+      atLineStart = false;
+    }
+  };
+  return {
+    write(text) {
+      const buffered = pending + text;
+      pending = '';
+      const lastNewline = buffered.lastIndexOf('\n');
+      if (lastNewline === -1) {
+        emitFragment(buffered);
+        return;
+      }
+      const complete = buffered.slice(0, lastNewline + 1);
+      if (atLineStart) {
+        out(formatC8RunOutput(complete));
+      } else {
+        const firstNewline = complete.indexOf('\n');
+        out(complete.slice(0, firstNewline + 1) + formatC8RunOutput(complete.slice(firstNewline + 1)));
+      }
+      atLineStart = true;
+      emitFragment(buffered.slice(lastNewline + 1));
+    },
+    flush() {
+      if (pending) out(formatC8RunOutput(pending));
+      pending = '';
+    },
+  };
+}
+
+/**
+ * Hint for a cached c8run build that predates the physical-tenant CLI.
+ * "c8ctl cluster install 8.10" alone does not help when an older 8.10 build is
+ * already cached, or when no released build contains the feature yet.
+ */
+export function physicalTenantsUnsupportedHint(version, feature) {
+  const minor = /^(\d+\.\d+)/.exec(String(version ?? ''))?.[1];
+  const refresh = minor
+    ? `Refresh the cached rolling ${minor} build with "c8ctl cluster install ${minor}" (it downloads a newer build when one is published)`
+    : 'Refresh the cached build with "c8ctl cluster install <major.minor>"';
+  return (
+    `The cached c8run ${version} build does not support ${feature}. ` +
+    'It needs a c8run build of Camunda 8.10 or later that includes the physical-tenant CLI. ' +
+    `${refresh}, or start a newer version with "c8ctl cluster start --c8-version <version>". ` +
+    'If the latest published build still lacks it, the feature has not been released yet; see "c8ctl cluster list-remote".'
+  );
+}
 
 function getLogger() {
   if (globalThis.c8ctl) {
@@ -1188,8 +1285,11 @@ export async function ensureC8RunInstalled(config) {
       // so a rejected archive never leaves it without a usable install.
       if (!config.requireGA) purgeInstalledVersion(config);
     } else {
-      // Use local installation as-is (start subcommand, or pinned version)
-      logger.info(`c8run ${config.version} is already installed.`);
+      // Use local installation as-is (start subcommand, or pinned version).
+      // On a normal start this is noise; show it only with --verbose.
+      if (config.verbose || !config.quietIfInstalled) {
+        logger.info(`c8run ${config.version} is already installed.`);
+      }
 
       // For rolling versions on start, do a bounded non-blocking check and hint.
       // We store the promise so tests can await it, but we don't block the caller.
@@ -1679,10 +1779,10 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
       rmSync(portFile, { force: true });
     }
     if (startupOutput.trim()) {
-      logger.error(`c8run output:\n${startupOutput.trim()}`);
+      logger.error(`c8run output:\n${formatC8RunOutput(startupOutput).trim()}`);
     }
     if (startArgs.length > 0 && /flag provided but not defined: -physical-tenants/.test(startupOutput)) {
-      logger.error('This cached c8run build lacks --physical-tenants. Install a Camunda 8.10+ build containing physical-tenant CLI support with "c8ctl cluster install 8.10".');
+      logger.error(physicalTenantsUnsupportedHint(config.version, '--physical-tenants'));
     }
     if (/flag provided but not defined: -port\b/.test(startupOutput)) {
       logger.error('This cached c8run build does not support --port. Install a newer Camunda 8 Run build (for example "c8ctl cluster install 8.10") or start without --port.');
@@ -3767,9 +3867,14 @@ async function runClusterLocalCommand(
     });
 
     let stderrTail = '';
+    // Reformat only complete lines: a log record split across chunks would
+    // otherwise miss the line-anchored formatter. An unterminated fragment is
+    // held back only while it could still be the start of a log record, so a
+    // newline-free prompt (e.g. "secrets set" asking for a value) shows at once.
+    const writer = createC8RunStderrWriter((s) => process.stderr.write(s));
     proc.stderr?.on('data', (chunk) => {
       const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
-      process.stderr.write(text);
+      writer.write(text);
       stderrTail = (stderrTail + text).slice(-4096);
     });
 
@@ -3777,10 +3882,11 @@ async function runClusterLocalCommand(
       reject(new Error(`Failed to spawn c8run: ${err.message}`));
     });
     proc.on('close', (code) => {
+      writer.flush();
       const hint = command === 'secrets'
         ? mapSecretsFailure(code ?? 1, stderrTail, version)
         : code !== 0 && /unsupported operation:\s*physical-tenants/i.test(stderrTail)
-          ? `c8run ${version} does not support "physical-tenants" yet. Install a Camunda 8.10+ c8run build containing physical-tenant CLI support with "c8ctl cluster install 8.10"; older cached builds may predate this feature.`
+          ? physicalTenantsUnsupportedHint(version, '"physical-tenants"')
           : null;
       if (hint) {
         logger.error(hint);
@@ -4681,8 +4787,8 @@ export const commands = {
       console.log('  physical-tenants  Manage local physical tenants (Camunda 8.10+; forwarded to c8run)');
       console.log('');
       console.log('Options:');
-      console.log('  <version>              Camunda version, alias, or major.minor (default: stable)');
-      console.log('  --c8-version <version> Alternative flag form for version');
+      console.log('  --c8-version <version> Camunda version, alias, or major.minor (default: stable); works for every subcommand');
+      console.log('  <version>              Positional alias for --c8-version (start, install, delete, purge)');
       console.log('  --debug                Stream raw c8run output and startup diagnostics (spawn command, health checks)');
       console.log('  --purge                (stop only) also delete runtime data after stopping');
       console.log('  --physical-tenants <ids> (start only) Extra physical tenants for this run; repeatable');
@@ -4909,6 +5015,8 @@ export const commands = {
       checkForUpdateHint: parsed.subcommand === 'start' && rolling,
       // --verbose: detailed HTTP diagnostics for the c8run download
       verbose: ctx?.verbose === true,
+      // start: the "already installed" notice is only shown with --verbose
+      quietIfInstalled: parsed.subcommand === 'start',
       // stable: reject (and replace) an install whose build is a prerelease
       requireGA: versionSpec === 'stable',
     };

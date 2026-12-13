@@ -24,6 +24,7 @@ import {
 	before,
 	beforeEach,
 	describe,
+	mock,
 	test,
 } from "node:test";
 import { mockProcessExit } from "../utils/mocks.ts";
@@ -3746,6 +3747,81 @@ describe("Cluster Plugin – isRollingVersion", () => {
 	});
 });
 
+describe("Cluster Plugin – formatC8RunOutput", () => {
+	test("reformats c8run log records into plain messages", () => {
+		assert.strictEqual(
+			plugin.formatC8RunOutput(
+				"6:11AM ERR tenant not found\n9:57AM WRN slow\n9:57AM INF hello",
+			),
+			"Error: tenant not found\nWarning: slow\nhello",
+		);
+	});
+
+	test("strips ANSI colours and keeps other lines unchanged", () => {
+		assert.strictEqual(
+			plugin.formatC8RunOutput(
+				"\u001b[90m6:11AM\u001b[0m \u001b[31mERR\u001b[0m boom\nplain line",
+			),
+			"Error: boom\nplain line",
+		);
+	});
+});
+
+describe("Cluster Plugin – physicalTenantsUnsupportedHint", () => {
+	test("explains the required build and how to refresh the cached rolling version", () => {
+		const hint = plugin.physicalTenantsUnsupportedHint(
+			"8.10",
+			"--physical-tenants",
+		);
+		assert.match(hint, /does not support --physical-tenants/);
+		assert.match(hint, /Camunda 8\.10 or later/);
+		assert.match(hint, /c8ctl cluster install 8\.10/);
+		assert.match(hint, /not been released yet/);
+	});
+});
+
+describe("Cluster Plugin – quiet 'already installed' on start", () => {
+	const run = async (extra: Record<string, unknown>) => {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-624-"));
+		const binaryDir = join(dir, "c8run-8.8.1", "c8run-8.8.1");
+		mkdirSync(binaryDir, { recursive: true });
+		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
+		const lines: string[] = [];
+		const g: Record<string, unknown> = globalThis;
+		const previous = g.c8ctl;
+		const log = (m: unknown) => lines.push(String(m));
+		g.c8ctl = {
+			getLogger: () => ({ info: log, warn: log, error: log, debug: log }),
+		};
+		try {
+			await plugin.ensureC8RunInstalled({
+				cacheDir: dir,
+				version: "8.8.1",
+				checkForUpdates: false,
+				...extra,
+			});
+		} finally {
+			g.c8ctl = previous;
+			rmSync(dir, { recursive: true, force: true });
+		}
+		return lines.join("\n");
+	};
+
+	test("start hides the notice without --verbose", async () => {
+		assert.doesNotMatch(
+			await run({ quietIfInstalled: true }),
+			/already installed/,
+		);
+	});
+
+	test("start shows the notice with --verbose", async () => {
+		assert.match(
+			await run({ quietIfInstalled: true, verbose: true }),
+			/already installed/,
+		);
+	});
+});
+
 describe("Cluster Plugin – extractStartupSummary", () => {
 	const SUMMARY = [
 		"- Operate:                http://localhost:8080/operate",
@@ -7185,6 +7261,92 @@ describe("Cluster Plugin – runClusterSecrets", () => {
 		}
 
 		assert.strictEqual(exitCode, 3);
+	});
+
+	test("reformats c8run log records split across stderr chunks", async () => {
+		installFakeBinary("8.9");
+		const { spawnFn } = makeFakeSpawn({
+			stderrChunks: ["6:11AM ER", "R tenant missing\n9:57AM WRN sl", "ow"],
+		});
+		const written: string[] = [];
+		const writeMock = mock.method(
+			process.stderr,
+			"write",
+			(chunk: string | Uint8Array) => {
+				written.push(String(chunk));
+				return true;
+			},
+		);
+		try {
+			await plugin.runClusterSecrets(tempDir, ["list"], {
+				explicitVersion: "8.9",
+				spawnFn,
+				cwd: tempDir,
+				env: {},
+			});
+		} finally {
+			writeMock.mock.restore();
+		}
+		assert.strictEqual(
+			written.join(""),
+			"Error: tenant missing\nWarning: slow",
+		);
+	});
+
+	test("shows a newline-free c8run prompt before the child exits", () => {
+		const written: string[] = [];
+		const writer = plugin.createC8RunStderrWriter((s: string) =>
+			written.push(s),
+		);
+		writer.write("Enter value for API_KEY: ");
+		assert.strictEqual(written.join(""), "Enter value for API_KEY: ");
+		writer.write("x\n6:11AM ERR boom\n");
+		assert.strictEqual(
+			written.join(""),
+			"Enter value for API_KEY: x\nError: boom\n",
+		);
+	});
+
+	test("reformats a coloured record split at every chunk boundary", () => {
+		const record = "\u001b[90m6:11AM\u001b[0m \u001b[31mERR\u001b[0m boom\n";
+		for (let i = 1; i < record.length; i++) {
+			const written: string[] = [];
+			const writer = plugin.createC8RunStderrWriter((s: string) =>
+				written.push(s),
+			);
+			writer.write(record.slice(0, i));
+			writer.write(record.slice(i));
+			writer.flush();
+			assert.strictEqual(written.join(""), "Error: boom\n", `split at ${i}`);
+		}
+	});
+
+	test("formats a record whose coloured message arrives after its header", () => {
+		const written: string[] = [];
+		const writer = plugin.createC8RunStderrWriter((s: string) =>
+			written.push(s),
+		);
+		writer.write("6:11AM ERR ");
+		writer.write("\u001b[1mboom\u001b[0m\n");
+		writer.write("6:12AM WRN ");
+		writer.write("\u001b[1mslow\u001b[0m");
+		writer.flush();
+		assert.strictEqual(written.join(""), "Error: boom\nWarning: slow");
+	});
+
+	test("passes text after an emitted fragment through as the same line", () => {
+		const written: string[] = [];
+		const writer = plugin.createC8RunStderrWriter((s: string) =>
+			written.push(s),
+		);
+		writer.write("note: ");
+		writer.write("6:11AM ERR not a header\n9:57AM WRN ");
+		writer.write("slow");
+		writer.flush();
+		assert.strictEqual(
+			written.join(""),
+			"note: 6:11AM ERR not a header\nWarning: slow",
+		);
 	});
 
 	test("maps c8run's unsupported-operation stderr to an upgrade hint", async () => {
