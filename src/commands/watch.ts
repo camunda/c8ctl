@@ -1295,7 +1295,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				let current: string[] = [];
 				let failed = false;
 				try {
-					current = (await resolveSelection(root, false)) ?? [];
+					const resolved = await resolveSelection(root, false);
+					// A missing camunda.json (null) is not a recovery either.
+					if (resolved === null) failed = true;
+					else current = resolved;
 				} catch {
 					// Reported by the change path, which resolves again.
 					failed = true;
