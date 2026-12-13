@@ -111,7 +111,12 @@ export interface MigrationReport {
 		valueName?: string;
 		source: ValueSource;
 	})[];
-	changed: (Field & { valueChange: ValueChange; source: ValueSource })[];
+	changed: (Field & {
+		valueChange: ValueChange;
+		source: ValueSource;
+		/** The target template replaced a populated value, which is lost. */
+		replaced?: boolean;
+	})[];
 	moved: MovedItem[];
 	/** Values whose key and value did not change. */
 	kept: Field[];
@@ -610,7 +615,11 @@ export function buildReport({
 		steps,
 		dropped: inTemplateOrder(fromTemplate, dropped, (item) => item),
 		added: inTemplateOrder(toTemplate, added, (item) => item),
-		changed: inTemplateOrder(toTemplate, changed, (item) => item),
+		changed: inTemplateOrder(
+			toTemplate,
+			changed.map((c) => (replacedByDefault(c) ? { ...c, replaced: true } : c)),
+			(item) => item,
+		),
 		moved: inTemplateOrder(toTemplate, moved, (item) => item.to),
 		kept: inTemplateOrder(toTemplate, kept, (item) => item),
 		notes: facts.notes,

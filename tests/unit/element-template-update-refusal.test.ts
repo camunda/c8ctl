@@ -470,7 +470,11 @@ describe("a value the target template replaces", () => {
 		assert.equal(change.source, "default");
 		assert.equal(change.valueChange.from, "lost-value");
 		assert.equal(change.valueChange.to, "=true");
+		assert.equal(change.replaced, true);
 		fixture.assertUnchanged();
+
+		const text = await fixture.run("--in-place", "--dry-run");
+		assert.match(`${text.stdout}${text.stderr}`, /[1-9]\d* lost/);
 
 		const dryRun = await fixture.run("--dry-run", "--json");
 		assertRefused(dryRun, ["--dry-run"]);
