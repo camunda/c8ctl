@@ -838,6 +838,26 @@ function adoptLimboPlugin(
 }
 
 /**
+ * Fail before an npm install modifies the shared plugin store while it holds
+ * unregistered plugins of unknown source: npm prunes store packages that the
+ * manifest does not list, so installing another plugin could delete them.
+ */
+function assertNoUnknownSourcePlugins(pluginsDir: string): void {
+	const unknown = [
+		...scanInstalledPlugins(join(pluginsDir, "node_modules")),
+	].filter(
+		(name) =>
+			!isStorePackageRegistered(name) &&
+			storeDependencySpec(pluginsDir, name).kind === "unknown",
+	);
+	if (unknown.length > 0) {
+		throw new Error(
+			`Not modifying the plugin store: unregistered plugin(s) ${unknown.join(", ")} have an unknown install source and npm could remove them. Register them with "c8ctl load plugin" (with their source) or remove them first.`,
+		);
+	}
+}
+
+/**
  * List installed plugins
  */
 export const listPluginsCommand = defineCommand(
@@ -969,6 +989,7 @@ export const syncPluginsCommand = defineCommand(
 		for (const name of scanInstalledPlugins(nodeModulesPath)) {
 			adoptLimboPlugin(logger, pluginsDir, name);
 		}
+		assertNoUnknownSourcePlugins(pluginsDir);
 
 		// Get registered plugins (local source of truth)
 		const registeredPlugins = getRegisteredPlugins();
@@ -1112,6 +1133,7 @@ export const upgradePluginCommand = defineCommand(
 			});
 			throw new Error(`Plugin "${packageName}" is not registered.`);
 		}
+		assertNoUnknownSourcePlugins(pluginsDir);
 
 		const pluginEntry = getPluginEntry(packageName);
 
@@ -1206,6 +1228,7 @@ export const downgradePluginCommand = defineCommand(
 			});
 			throw new Error(`Plugin "${packageName}" is not registered.`);
 		}
+		assertNoUnknownSourcePlugins(pluginsDir);
 
 		const pluginEntry = getPluginEntry(packageName);
 

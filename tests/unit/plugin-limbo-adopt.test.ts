@@ -158,9 +158,12 @@ describe("limbo plugins are adopted (#1049)", () => {
 				dependencies: { [alias]: "npm:real-plugin-pkg@^1.0.0" },
 			}),
 		);
+		// Register the base plugin: an unregistered unlisted one blocks the store.
+		writeRegistry([{ name: NAME, source: NAME }]);
 		const r = run(dataDir, "downgrade", "plugin", alias, "0.9.0");
 		assert.match(r.output, /Adopted unregistered plugin/);
 		assert.deepStrictEqual(registeredNames(dataDir), [
+			`${NAME}=${NAME}`,
 			`${alias}=${alias}@npm:real-plugin-pkg`,
 		]);
 		assert.match(
@@ -192,6 +195,8 @@ describe("limbo plugins are adopted (#1049)", () => {
 				dependencies: { [alias]: "npm:real-plugin-pkg@^1.0.0" },
 			}),
 		);
+		// Register the base plugin: an unregistered unlisted one blocks the store.
+		writeRegistry([{ name: NAME, source: NAME }]);
 		const r = run(dataDir, "downgrade", "plugin", alias, "0.9.0");
 		assert.match(r.output, /git@npm:real-plugin-pkg@0\.9\.0/);
 		assert.doesNotMatch(r.output, /git@npm:real-plugin-pkg#/);
@@ -446,6 +451,32 @@ describe("limbo plugins are adopted (#1049)", () => {
 				);
 			});
 		}
+	}
+
+	for (const [verb, extra] of [
+		["sync", []],
+		["upgrade", ["other-registered-plugin"]],
+		["downgrade", ["other-registered-plugin", "0.9.0"]],
+	] as const) {
+		test(`${verb} does not modify the store while an unknown-source plugin could be pruned`, () => {
+			writeFileSync(
+				join(dataDir, "plugins", "package.json"),
+				JSON.stringify({ dependencies: {} }),
+			);
+			writeRegistry([
+				{ name: "other-registered-plugin", source: "other-registered-plugin" },
+			]);
+			const args =
+				verb === "sync" ? ["sync", "plugins"] : [verb, "plugin", ...extra];
+			const r = run(dataDir, ...args);
+			assert.notStrictEqual(r.status, 0);
+			assert.match(r.output, /Not modifying the plugin store/);
+			assert.doesNotMatch(
+				r.output,
+				/Upgrading plugin|Downgrading plugin|not found, installing/,
+			);
+			assert.ok(existsSync(join(dataDir, "plugins", "node_modules", NAME)));
+		});
 	}
 
 	test("upgrade plugin does not adopt a traversal name", () => {
