@@ -505,6 +505,52 @@ describe("limbo plugins are adopted (#1049)", () => {
 		assert.doesNotMatch(r.output, /Not modifying the plugin store/);
 	});
 
+	test("load plugin with the npm alias spec of the unknown-source plugin is not blocked by it", () => {
+		writeFileSync(
+			join(dataDir, "plugins", "package.json"),
+			JSON.stringify({ dependencies: {} }),
+		);
+		const r = run(dataDir, "load", "plugin", `${NAME}@npm:real-pkg@1.0.0`);
+		assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+	});
+
+	test("two unknown-source plugins can each be force-removed without pruning the other", () => {
+		writeFileSync(
+			join(dataDir, "plugins", "package.json"),
+			JSON.stringify({ dependencies: {} }),
+		);
+		const other = "c8ctl-plugin-other-limbo";
+		const otherDir = join(dataDir, "plugins", "node_modules", other);
+		mkdirSync(otherDir, { recursive: true });
+		writeFileSync(
+			join(otherDir, "c8ctl-plugin.js"),
+			"export const commands = {};\n",
+		);
+		writeFileSync(
+			join(otherDir, "package.json"),
+			JSON.stringify({
+				name: other,
+				version: "1.0.0",
+				type: "module",
+				keywords: ["c8ctl-plugin"],
+			}),
+		);
+		const r = run(dataDir, "unload", "plugin", NAME, "--force");
+		assert.strictEqual(r.status, 0, r.output);
+		assert.doesNotMatch(
+			r.output,
+			/Not modifying the plugin store|npm uninstall failed/,
+		);
+		assert.ok(!existsSync(join(dataDir, "plugins", "node_modules", NAME)));
+		assert.ok(
+			existsSync(otherDir),
+			"the other unknown-source plugin must survive",
+		);
+		const r2 = run(dataDir, "unload", "plugin", other, "--force");
+		assert.strictEqual(r2.status, 0, r2.output);
+		assert.ok(!existsSync(otherDir));
+	});
+
 	test("upgrade plugin does not adopt a traversal name", () => {
 		const r = run(dataDir, "upgrade", "plugin", `../node_modules/${NAME}`);
 		assert.notStrictEqual(r.status, 0);

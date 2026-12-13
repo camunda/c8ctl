@@ -233,9 +233,11 @@ export const loadPluginCommand = defineCommand(
 				if (!packageName)
 					throw new Error("unreachable: packageName is required");
 
+				// The installed directory is the spec without a version or alias
+				// target: `foo@1`, `@s/foo@1` and `alias@npm:real@1` -> `alias`.
 				assertNoUnknownSourcePlugins(
 					pluginsDir,
-					packageName.replace(/(?!^)@[^@/]*$/, ""),
+					stripVersionSuffix(packageName),
 				);
 				logger.info(`Loading plugin: ${packageName}...`);
 				npm({
@@ -522,21 +524,30 @@ export const unloadPluginCommand = defineCommand(
 		}
 
 		const action = isRegistered ? "Unloading" : "Force-removing";
-		// npm uninstall reconciles the whole store against the manifest, so it
-		// would prune other unregistered plugins of unknown source too.
-		assertNoUnknownSourcePlugins(pluginsDir, packageName);
+		// An unregistered plugin the manifest does not vouch for is removed by
+		// deleting its directory only: npm uninstall reconciles the whole store
+		// and would prune other unknown-source plugins too.
+		const directRemoval =
+			!isRegistered &&
+			storeDependencySpec(pluginsDir, packageName).kind === "unknown";
+		if (!directRemoval) assertNoUnknownSourcePlugins(pluginsDir, packageName);
 		logger.info(`${action} plugin: ${packageName}...`);
 
 		try {
+			if (directRemoval) {
+				throw new Error("unknown install source: removing the directory only");
+			}
 			npm({
 				args: ["uninstall", packageName, "--prefix", pluginsDir],
 				stdio: "inherit",
 			});
 		} catch (uninstallError) {
 			// npm uninstall may fail for untracked/extraneous packages; fall back to physical removal
-			logger.warn(
-				`npm uninstall failed for plugin "${packageName}", attempting manual removal from node_modules`,
-			);
+			if (!directRemoval) {
+				logger.warn(
+					`npm uninstall failed for plugin "${packageName}", attempting manual removal from node_modules`,
+				);
+			}
 			try {
 				rmSync(join(pluginsDir, "node_modules", packageName), {
 					recursive: true,
