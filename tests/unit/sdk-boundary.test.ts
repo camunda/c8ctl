@@ -441,17 +441,21 @@ describe("findUnwrappedSdkCalls", () => {
 		);
 	});
 
-	test("flags async invocations whose promise is discarded inside callCluster", () => {
+	test("flags invocations whose promise is discarded inside callCluster", () => {
 		const source = `
 			callCluster(async () => { void (async () => { await barrier; return client.getTopology(); })(); }, ctx);
 			callCluster(async (signal) => { fetchAllPages((page) => client.searchIncidents(page), signal); }, ctx);
 			callCluster(async () => { const p = (async () => client.getIncident(key))(); }, ctx);
+			callCluster(() => { (() => { client.getTopology(); })(); }, ctx);
+			callCluster(async () => { (function () { return client.getIncident(key); })(); }, ctx);
 		`;
 		assert.deepStrictEqual(
 			findUnwrappedSdkCalls("example.ts", source).map((v) => v.text),
 			[
 				"client.getTopology()",
 				"client.searchIncidents(page)",
+				"client.getIncident(key)",
+				"client.getTopology()",
 				"client.getIncident(key)",
 			],
 		);
@@ -462,7 +466,7 @@ describe("findUnwrappedSdkCalls", () => {
 			callCluster(async () => { return await (async () => client.getTopology())(); }, ctx);
 			callCluster(async (signal) => { return fetchAllPages((page) => client.searchIncidents(page), signal); }, ctx);
 			callCluster(async () => { await (async () => client.getIncident(key))(); }, ctx);
-			callCluster(() => { (() => { client.getTopology(); })(); }, ctx);
+			callCluster(() => (() => client.getTopology())(), ctx);
 		`;
 		assert.deepStrictEqual(findUnwrappedSdkCalls("example.ts", source), []);
 	});

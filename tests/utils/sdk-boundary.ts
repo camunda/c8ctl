@@ -390,16 +390,12 @@ function isCallbackArgument(fn: ts.Node): boolean {
 	const parent = outer.parent;
 	if (!ts.isCallExpression(parent)) return false;
 	if (parent.expression === outer) {
-		// A synchronous function runs to completion in place; an async one
-		// returns a promise that must be awaited or returned, or its remaining
-		// work (and any request in it) runs after the wrapper settles.
-		const isAsync =
-			ts.canHaveModifiers(fn) &&
-			(ts
-				.getModifiers(fn)
-				?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ??
-				false);
-		return !isAsync || isPromiseConsumed(parent);
+		// An invoked function's result must be awaited or returned, whether it
+		// is async or not: a synchronous function can start a request and
+		// discard its promise (`(() => { client.op(); })()`), so the request
+		// runs on after the wrapper settles, outside its cancellation and
+		// error mapping.
+		return isPromiseConsumed(parent);
 	}
 	const callee = skipParens(parent.expression);
 	return (
