@@ -12,6 +12,7 @@ import {
 	type FSWatcher,
 	mkdirSync,
 	mkdtempSync,
+	realpathSync,
 	renameSync,
 	rmSync,
 	symlinkSync,
@@ -44,7 +45,8 @@ describe("watchTree races during setup (fake clock)", { skip }, () => {
 	const armed: string[] = [];
 
 	beforeEach(() => {
-		dir = mkdtempSync(join(tmpdir(), "tree-watch-race-"));
+		// watchTree records real paths; on macOS TMPDIR is a symlink.
+		dir = realpathSync(mkdtempSync(join(tmpdir(), "tree-watch-race-")));
 		events.length = 0;
 		armed.length = 0;
 		fired = false;
