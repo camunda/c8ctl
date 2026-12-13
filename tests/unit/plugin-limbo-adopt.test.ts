@@ -268,8 +268,10 @@ describe("limbo plugins are adopted (#1049)", () => {
 		);
 	}
 
+	// Fail closed (#1108): no unregistered plugin is exempt as a dependency of
+	// another plugin, however that plugin is installed.
 	for (const [label, hoisted] of [
-		["a plugin's hoisted dependency does not block", true],
+		["a plugin's hoisted dependency still blocks", true],
 		["an unrelated unknown-source plugin still blocks", false],
 	] as const) {
 		test(`store guard: ${label}`, () => {
@@ -288,18 +290,124 @@ describe("limbo plugins are adopted (#1049)", () => {
 				{ name: other, source: other },
 			]);
 			const r = run(dataDir, "upgrade", "plugin", NAME);
-			if (hoisted) {
-				assert.ok(
-					existsSync(join(dataDir, "plugins", "node_modules", dep)),
-					r.output,
-				);
-				assert.doesNotMatch(r.output, /Not modifying the plugin store/);
-				assert.match(r.output, /Upgrading plugin/);
-			} else {
-				assert.match(r.output, /Not modifying the plugin store/);
-			}
+			assert.match(r.output, /Not modifying the plugin store/);
+			assert.ok(existsSync(join(dataDir, "plugins", "node_modules", dep)));
 		});
 	}
+
+	test("store guard: an unregistered plugin listed in the store manifest at a matching version does not block", () => {
+		const other = "c8ctl-plugin-other";
+		writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
+		writePlugin(join(dataDir, "plugins", "node_modules", other), other);
+		writeStoreManifest({ [NAME]: "^1.0.0", [other]: "^1.0.0" });
+		writeRegistry([{ name: NAME, source: NAME }]);
+		const r = run(dataDir, "upgrade", "plugin", NAME);
+		assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+		assert.match(r.output, /Upgrading plugin/);
+	});
+
+	for (const [label, overrides] of [
+		["a top-level override", { "c8ctl-plugin-other": "2.0.0" }],
+		["a version-keyed override", { "c8ctl-plugin-other@^1": "2.0.0" }],
+		["a nested override", { "some-parent": { "c8ctl-plugin-other": "2.0.0" } }],
+		["a non-object overrides field", "broken"],
+	] as const) {
+		test(`store guard: an unregistered manifest-listed plugin with ${label} blocks`, () => {
+			const other = "c8ctl-plugin-other";
+			writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
+			writePlugin(join(dataDir, "plugins", "node_modules", other), other);
+			writeFileSync(
+				join(dataDir, "plugins", "package.json"),
+				JSON.stringify({
+					dependencies: { [NAME]: "^1.0.0", [other]: "^1.0.0" },
+					overrides,
+				}),
+			);
+			writeRegistry([{ name: NAME, source: NAME }]);
+			const r = run(dataDir, "upgrade", "plugin", NAME);
+			assert.match(r.output, /Not modifying the plugin store/);
+		});
+	}
+
+	for (const [label, manifest] of [
+		[
+			"listed with a file spec",
+			{
+				dependencies: {
+					[NAME]: "^1.0.0",
+					"c8ctl-plugin-other": "file:../other",
+				},
+			},
+		],
+		[
+			"listed only as an optional peer with a file spec",
+			{
+				dependencies: { [NAME]: "^1.0.0" },
+				peerDependencies: { "c8ctl-plugin-other": "file:../other" },
+				peerDependenciesMeta: { "c8ctl-plugin-other": { optional: true } },
+			},
+		],
+		[
+			"listed only as an optional peer with a matching range",
+			{
+				dependencies: { [NAME]: "^1.0.0" },
+				peerDependencies: { "c8ctl-plugin-other": "^1.0.0" },
+				peerDependenciesMeta: { "c8ctl-plugin-other": { optional: true } },
+			},
+		],
+		[
+			"listed at a range its installed version does not match",
+			{
+				dependencies: { [NAME]: "^1.0.0", "c8ctl-plugin-other": "^2.0.0" },
+			},
+		],
+	] as const) {
+		test(`store guard: an unregistered plugin ${label} blocks`, () => {
+			const other = "c8ctl-plugin-other";
+			writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
+			writePlugin(join(dataDir, "plugins", "node_modules", other), other);
+			writeFileSync(
+				join(dataDir, "plugins", "package.json"),
+				JSON.stringify(manifest),
+			);
+			writeRegistry([{ name: NAME, source: NAME }]);
+			const r = run(dataDir, "upgrade", "plugin", NAME);
+			assert.match(r.output, /Not modifying the plugin store/);
+		});
+	}
+
+	test("store guard: load --from does not exempt an unregistered dependency of the plugin it replaces", () => {
+		const dep = "c8ctl-plugin-hoisted-dep";
+		writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME, {
+			[dep]: "^1.0.0",
+		});
+		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+		writeStoreManifest({ [NAME]: "^1.0.0" });
+		writeRegistry([{ name: NAME, source: NAME }]);
+		const src = join(dataDir, "src-plugin");
+		writePlugin(src, NAME);
+		const r = run(dataDir, "load", "plugin", "--from", `file://${src}`);
+		assert.match(r.output, /Not modifying the plugin store/);
+		assert.ok(existsSync(join(dataDir, "plugins", "node_modules", dep)));
+	});
+
+	test("unload --force of an unregistered file-spec plugin drops its store manifest entry", () => {
+		const other = "c8ctl-plugin-other";
+		writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
+		writePlugin(join(dataDir, "plugins", "node_modules", other), other);
+		writeStoreManifest({ [NAME]: "^1.0.0", [other]: "file:../other" });
+		writeRegistry([{ name: NAME, source: NAME }]);
+		const r = run(dataDir, "unload", "plugin", other, "--force");
+		assert.ok(
+			!existsSync(join(dataDir, "plugins", "node_modules", other)),
+			r.output,
+		);
+		const manifest = JSON.parse(
+			readFileSync(join(dataDir, "plugins", "package.json"), "utf-8"),
+		);
+		assert.deepStrictEqual(manifest.dependencies, { [NAME]: "^1.0.0" });
+		assert.ok(existsSync(join(dataDir, "plugins", "node_modules", NAME)));
+	});
 
 	test("store guard: a dependency satisfied by a nested copy does not exempt the top-level plugin of that name", () => {
 		const dep = "c8ctl-plugin-hoisted-dep";
@@ -345,7 +453,7 @@ describe("limbo plugins are adopted (#1049)", () => {
 		});
 	}
 
-	test("store guard: a required peer edge still exempts the dependency", () => {
+	test("store guard: a required peer edge does not exempt the dependency", () => {
 		const dep = "c8ctl-plugin-hoisted-dep";
 		const other = "c8ctl-plugin-other";
 		writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
@@ -366,7 +474,7 @@ describe("limbo plugins are adopted (#1049)", () => {
 			{ name: other, source: other },
 		]);
 		const r = run(dataDir, "upgrade", "plugin", NAME);
-		assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+		assert.match(r.output, /Not modifying the plugin store/);
 	});
 
 	for (const [label, registered] of [

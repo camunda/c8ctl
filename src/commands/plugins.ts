@@ -2,7 +2,13 @@
  * Plugin management commands
  */
 
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+	existsSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import semver from "semver";
@@ -555,12 +561,11 @@ export const unloadPluginCommand = defineCommand(
 		}
 
 		const action = isRegistered ? "Unloading" : "Force-removing";
-		// An unregistered plugin the manifest does not vouch for is removed by
+		// An unregistered plugin the manifest does not keep is removed by
 		// deleting its directory only: npm uninstall reconciles the whole store
-		// and would prune other unknown-source plugins too.
+		// and would prune or replace other unregistered plugins too.
 		const directRemoval =
-			!isRegistered &&
-			storeDependencySpec(pluginsDir, packageName).kind === "unknown";
+			!isRegistered && !isKeptByStoreManifest(pluginsDir, packageName);
 		if (!directRemoval) assertNoUnknownSourcePlugins(pluginsDir, packageName);
 		logger.info(`${action} plugin: ${packageName}...`);
 
@@ -593,6 +598,9 @@ export const unloadPluginCommand = defineCommand(
 				logger.debug(
 					`Manually removed plugin directory for "${packageName}" from plugins directory`,
 				);
+				// A manifest entry would make the next npm install bring the
+				// plugin back, unregistered and blocking the store again.
+				if (directRemoval) dropStoreManifestEntry(pluginsDir, packageName);
 			} catch (fsError) {
 				const uninstallErrorDetails =
 					uninstallError instanceof Error
@@ -910,82 +918,6 @@ function adoptLimboPlugin(
 	return true;
 }
 
-/**
- * Top-level store packages that are (transitive) dependencies of the given
- * known packages. Each dependency is resolved like Node does, relative to the
- * package that needs it (its own `node_modules`, then each enclosing one), so
- * a dependency satisfied by a nested copy never exempts an unrelated
- * top-level package of the same name. A dependency is only followed when the
- * resolved package's version satisfies the requested semver range: npm
- * replaces a copy that does not satisfy it, so a mismatched, unversioned or
- * non-semver (alias, file, git, URL) dependency fails closed. npm keeps the
- * packages reached this way as long as the package needing them stays, so
- * callers must pass only roots that survive the store mutation.
- */
-function hoistedDependencies(
-	pluginsDir: string,
-	roots: readonly string[],
-	excluded?: string,
-): Set<string> {
-	const nodeModules = join(pluginsDir, "node_modules");
-	const topLevel = new Set<string>();
-	// The mutation target may change or disappear, so nothing reached only
-	// through it (even transitively) is kept for sure: never follow it.
-	const excludedDir =
-		excluded === undefined
-			? undefined
-			: join(nodeModules, ...excluded.split("/"));
-	const visited = new Set<string>();
-	const queue = roots.map((name) => join(nodeModules, ...name.split("/")));
-	while (queue.length > 0) {
-		const dir = queue.pop();
-		if (dir === undefined) break;
-		if (visited.has(dir)) continue;
-		visited.add(dir);
-		let pkg: unknown;
-		try {
-			pkg = JSON.parse(
-				readFileSync(join(dir, "package.json"), "utf-8").replace(/^\uFEFF/, ""),
-			);
-		} catch {
-			continue;
-		}
-		if (typeof pkg !== "object" || pkg === null) continue;
-		// npm picks one spec when a name appears in several fields (optional
-		// wins over regular), so a copy is only kept for sure when it satisfies
-		// every spec listed for it.
-		const specs = new Map<string, unknown[]>();
-		const peerMeta: unknown = Reflect.get(pkg, "peerDependenciesMeta");
-		for (const field of [
-			"dependencies",
-			"optionalDependencies",
-			"peerDependencies",
-		]) {
-			const deps: unknown = Reflect.get(pkg, field);
-			if (typeof deps !== "object" || deps === null) continue;
-			for (const [dep, range] of Object.entries(deps)) {
-				// npm leaves a package needed only by an optional peer edge
-				// extraneous, so such an edge never keeps it in the store.
-				if (field === "peerDependencies" && isOptionalPeer(peerMeta, dep))
-					continue;
-				const list = specs.get(dep) ?? [];
-				list.push(range);
-				specs.set(dep, list);
-			}
-		}
-		for (const [dep, ranges] of specs) {
-			if (!NPM_PACKAGE_NAME.test(dep)) continue;
-			const resolved = resolveStoreDependency(nodeModules, dir, dep);
-			if (resolved === undefined || resolved === excludedDir) continue;
-			if (!ranges.every((range) => satisfiesDependency(resolved, range)))
-				continue;
-			if (resolved === join(nodeModules, ...dep.split("/"))) topLevel.add(dep);
-			queue.push(resolved);
-		}
-	}
-	return topLevel;
-}
-
 /** Whether `peerDependenciesMeta` marks `dep` as an optional peer. */
 function isOptionalPeer(peerMeta: unknown, dep: string): boolean {
 	if (typeof peerMeta !== "object" || peerMeta === null) return false;
@@ -1122,63 +1054,111 @@ function satisfiesDependency(dir: string, range: unknown): boolean {
 }
 
 /**
- * Directory a package at `fromDir` would load `dep` from: the nearest
- * `node_modules/<dep>` walking up from `fromDir`, never above the store's
- * top-level `node_modules`.
+ * Whether the store manifest's npm `overrides` may change `name`: any key at
+ * any depth naming it (bare, or with a version/range suffix). npm resolves an
+ * overridden edge to the override instead of the manifest spec, so the
+ * installed copy is not kept for sure. A missing manifest, or `overrides`
+ * that is not an object, counts as overridden (fail closed).
  */
-function resolveStoreDependency(
-	nodeModules: string,
-	fromDir: string,
-	dep: string,
-): string | undefined {
-	let dir = fromDir;
-	for (;;) {
-		const candidate =
-			dir === nodeModules
-				? join(dir, ...dep.split("/"))
-				: join(dir, "node_modules", ...dep.split("/"));
-		if (existsSync(join(candidate, "package.json"))) return candidate;
-		if (dir === nodeModules) return undefined;
-		const parent = dirname(dir);
-		if (parent === dir || !parent.startsWith(nodeModules)) return undefined;
-		dir = parent;
+function isStoreOverridden(pluginsDir: string, name: string): boolean {
+	let pkg: unknown;
+	try {
+		pkg = JSON.parse(
+			readFileSync(join(pluginsDir, "package.json"), "utf-8").replace(
+				/^\uFEFF/,
+				"",
+			),
+		);
+	} catch {
+		return true;
+	}
+	if (typeof pkg !== "object" || pkg === null || Array.isArray(pkg))
+		return true;
+	const overrides: unknown = Reflect.get(pkg, "overrides");
+	if (overrides === undefined) return false;
+	if (typeof overrides !== "object" || overrides === null) return true;
+	const stack: unknown[] = [overrides];
+	while (stack.length > 0) {
+		const node = stack.pop();
+		if (typeof node !== "object" || node === null) continue;
+		for (const [key, value] of Object.entries(node)) {
+			if (key === name || stripVersionSuffix(key) === name) return true;
+			stack.push(value);
+		}
+	}
+	return false;
+}
+
+/**
+ * Whether npm keeps the unregistered store plugin `name` unchanged across a
+ * store mutation: it is a direct dependency the store manifest lists, at a
+ * version matching every spec it lists for it, and no override applies to
+ * it. Nothing else is exempt from the store guard, in particular no
+ * (transitive) dependency of another plugin.
+ */
+function isKeptByStoreManifest(pluginsDir: string, name: string): boolean {
+	return (
+		storeRootMatchesSpec(pluginsDir, name) &&
+		!isStoreOverridden(pluginsDir, name)
+	);
+}
+
+/**
+ * Remove `name` from every dependency field of the store manifest. Best
+ * effort: a missing or malformed manifest is left as is.
+ */
+function dropStoreManifestEntry(pluginsDir: string, name: string): void {
+	const manifestPath = join(pluginsDir, "package.json");
+	try {
+		const raw = readFileSync(manifestPath, "utf-8").replace(/^\uFEFF/, "");
+		const pkg: unknown = JSON.parse(raw);
+		if (typeof pkg !== "object" || pkg === null || Array.isArray(pkg)) return;
+		let changed = false;
+		for (const field of [
+			"dependencies",
+			"optionalDependencies",
+			"devDependencies",
+			"peerDependencies",
+			"peerDependenciesMeta",
+		]) {
+			const deps: unknown = Reflect.get(pkg, field);
+			if (typeof deps !== "object" || deps === null) continue;
+			if (Object.hasOwn(deps, name)) {
+				Reflect.deleteProperty(deps, name);
+				changed = true;
+			}
+		}
+		if (changed)
+			writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+	} catch {
+		// leave the manifest as is
 	}
 }
 
 /**
  * Fail before an npm install modifies the shared plugin store while it holds
- * unregistered plugins of unknown source: npm prunes store packages that the
- * manifest does not list, so installing another plugin could delete them.
- * `target` is the plugin the operation installs, replaces or removes: it is
- * never itself blocking, and its dependencies are not exempt, since npm may
- * remove them with it (e.g. when an upgrade's reinstall fails).
+ * an unregistered plugin npm might prune or replace (fail closed). The only
+ * unregistered plugin allowed is one the store manifest lists as a direct
+ * dependency, installed at a version matching every listed spec, with no
+ * override applying to it (see `isKeptByStoreManifest`). Being a dependency
+ * of another plugin, or having a known (file, git, URL) source, is not
+ * enough. `target` is the plugin the operation installs, replaces or
+ * removes: it is never itself blocking.
  */
 function assertNoUnknownSourcePlugins(
 	pluginsDir: string,
 	target?: string,
 ): void {
-	const except = target;
 	const installed = scanInstalledPlugins(join(pluginsDir, "node_modules"));
-	// Only a plugin the store manifest lists, installed at a version matching
-	// its spec, survives npm's install unchanged, so only those keep their
-	// dependencies; registration in plugins.json is not enough.
-	const hoisted = hoistedDependencies(
-		pluginsDir,
-		[...installed].filter(
-			(name) => name !== target && storeRootMatchesSpec(pluginsDir, name),
-		),
-		target,
-	);
-	const unknown = [...installed].filter(
+	const blocking = [...installed].filter(
 		(name) =>
-			name !== except &&
-			!hoisted.has(name) &&
+			name !== target &&
 			!isStorePackageRegistered(name) &&
-			storeDependencySpec(pluginsDir, name).kind === "unknown",
+			!isKeptByStoreManifest(pluginsDir, name),
 	);
-	if (unknown.length > 0) {
+	if (blocking.length > 0) {
 		throw new Error(
-			`Not modifying the plugin store: unregistered plugin(s) ${unknown.join(", ")} have an unknown install source and npm could remove them. Remove them first with "c8ctl unload plugin <name> --force", then load them again from their source.`,
+			`Not modifying the plugin store: unregistered plugin(s) ${blocking.join(", ")} are not kept by the store manifest and npm could remove or replace them. Remove them first with "c8ctl unload plugin <name> --force", then load them again from their source.`,
 		);
 	}
 }
@@ -1373,8 +1353,7 @@ export const syncPluginsCommand = defineCommand(
 
 				// Fresh install
 				try {
-					// The reinstall may change what this plugin depends on, so its
-					// dependencies are no longer exempt from the store guard.
+					// The reinstall replaces this plugin: it is never itself blocking.
 					assertNoUnknownSourcePlugins(
 						pluginsDir,
 						stripVersionSuffix(plugin.name),
