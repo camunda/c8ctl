@@ -450,7 +450,7 @@ test("ordinary carry-over previews losses and requires authorization only for ov
 	assert.doesNotMatch(readFileSync(fixture.file, "utf8"), /lost-value/);
 });
 
-describe("a value the target template replaces (#660)", () => {
+describe("a value the target template replaces", () => {
 	// v1 binds `removed` as an editable String; the target binds it as a Boolean.
 	const boolean = [
 		input("kept", "retained"),

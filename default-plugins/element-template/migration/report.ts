@@ -563,7 +563,8 @@ export function buildReport({
 
 	// A populated value the target template replaced with a different value
 	// is lost, unless only FEEL normalization changed it ("x" to "=x").
-	// A value a Hidden source property fixed was never the user's.
+	// A value a Hidden source property fixed was never the user's, and one a
+	// surviving move or map carries elsewhere is preserved there.
 	const replacedByDefault = (c: MigrationReport["changed"][number]) => {
 		const prior = find(before, c.key, c.bindingType);
 		return (
@@ -571,6 +572,7 @@ export function buildReport({
 			prior !== undefined &&
 			prior.value !== "" &&
 			c.valueChange.to !== `=${prior.value}` &&
+			!claimedFrom(prior) &&
 			!hiddenIn(fromTemplate, prior, "every")
 		);
 	};
