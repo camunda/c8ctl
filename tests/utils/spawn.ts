@@ -160,7 +160,7 @@ export interface SpawnResult {
 
 /** Note appended to stderr when the helper killed the child on timeout. */
 // It names the command line, so a hang in CI shows which subprocess stuck
-// (the Windows element-template-update-refusal hang, #1159).
+// (the Windows element-template-update-refusal hang).
 function timeoutNote(
 	timeout: number | undefined,
 	signal: string,
