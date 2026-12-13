@@ -1758,6 +1758,9 @@ export function saveSessionState(
 function writeSessionFile(path: string, content: string): void {
 	const tmp = `${path}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`;
 	let fd: number | undefined;
+	// Keep the existing file's exact mode: the create mode is filtered by the
+	// umask, so a 0640 session would otherwise become 0600 under umask 0077.
+	const mode = fileMode(path);
 	try {
 		fd = openSync(
 			tmp,
@@ -1765,9 +1768,10 @@ function writeSessionFile(path: string, content: string): void {
 				constants.O_CREAT |
 				constants.O_EXCL |
 				constants.O_NOFOLLOW,
-			fileMode(path) ?? 0o644,
+			mode ?? 0o644,
 		);
 		writeFileSync(fd, content, "utf-8");
+		if (mode !== undefined) pinFdMode(fd, mode);
 		closeSync(fd);
 		fd = undefined;
 		renameSync(tmp, path);
