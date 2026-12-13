@@ -139,7 +139,41 @@ function bodyFields(
  * answer 415 to the `application/json` request.
  */
 function isPlainJsonMediaType(type: string): boolean {
-	return (type.split(";")[0] ?? "").trim().toLowerCase() === "application/json";
+	const base = (type.split(";")[0] ?? "").trim().toLowerCase();
+	// A media range (`application/*`, `*/*`) includes `application/json`.
+	return (
+		base === "application/json" || base === "application/*" || base === "*/*"
+	);
+}
+
+/** Keywords that describe a schema without restricting its values. */
+const ANNOTATION_KEYWORDS = new Set([
+	"title",
+	"description",
+	"$comment",
+	"examples",
+	"example",
+	"default",
+	"deprecated",
+	"readOnly",
+	"writeOnly",
+]);
+
+/**
+ * Whether a schema accepts every JSON object, so that `not` it rejects
+ * every object: `true`, `{}`, or `{ type: "object" }` (alone or among
+ * other types) with only annotations beside it.
+ */
+function acceptsEveryObject(schema: unknown): boolean {
+	if (schema === true) return true;
+	if (!isRecord(schema) || Array.isArray(schema)) return false;
+	return Object.entries(schema).every(([key, value]) => {
+		if (ANNOTATION_KEYWORDS.has(key)) return true;
+		if (key !== "type") return false;
+		return (
+			value === "object" || (Array.isArray(value) && value.includes("object"))
+		);
+	});
 }
 
 /**
@@ -202,6 +236,8 @@ function objectAccepted(
 	const type = schema.type;
 	if (typeof type === "string" && type !== "object") return false;
 	if (Array.isArray(type) && !type.includes("object")) return false;
+	// `not` rejects objects when the negated schema accepts any object.
+	if ("not" in schema && acceptsEveryObject(schema.not)) return false;
 	const all = schema.allOf;
 	if (
 		Array.isArray(all) &&
@@ -224,7 +260,8 @@ function objectAccepted(
 
 /**
  * Whether the extension command can send an operation's request body: it
- * sends no body, or a JSON object as `application/json`. A body the
+ * sends no body, or a JSON object as `application/json` (or a media range
+ * that includes it: `application/*`, or the any-type range). A body the
  * operation offers only as another media type (multipart, form, XML,
  * binary, text) or whose JSON schema is not an object (an array, a
  * string) cannot be built from `--body`; such an operation gets no command.

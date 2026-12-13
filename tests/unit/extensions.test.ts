@@ -300,6 +300,136 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			"/empty": {
 				post: { operationId: "emptyOptional", requestBody: { content: {} } },
 			},
+			"/range-application": {
+				post: {
+					operationId: "rangeApplication",
+					...body({ "application/*": { schema: { type: "object" } } }),
+				},
+			},
+			"/range-any": {
+				post: {
+					operationId: "rangeAny",
+					...body({ "*/*; q=0.5": {} }),
+				},
+			},
+			"/range-text": {
+				post: {
+					operationId: "rangeText",
+					...body({ "text/*": { schema: { type: "object" } } }),
+				},
+			},
+			"/range-any-array": {
+				post: {
+					operationId: "rangeAnyArray",
+					...body({ "*/*": { schema: { type: "array" } } }),
+				},
+			},
+			"/not-object": {
+				post: {
+					operationId: "notObject",
+					...body({
+						"application/json": { schema: { not: { type: "object" } } },
+					}),
+				},
+			},
+			"/not-anything": {
+				post: {
+					operationId: "notAnything",
+					...body({
+						"application/json": { schema: { not: { description: "any" } } },
+					}),
+				},
+			},
+			"/not-string": {
+				post: {
+					operationId: "notString",
+					...body({
+						"application/json": { schema: { not: { type: "string" } } },
+					}),
+				},
+			},
+			"/not-constrained": {
+				post: {
+					operationId: "notConstrainedObject",
+					...body({
+						"application/json": {
+							schema: { not: { type: "object", required: ["id"] } },
+						},
+					}),
+				},
+			},
+			"/allof-conflict": {
+				post: {
+					operationId: "allOfConflict",
+					...body({
+						"application/json": {
+							schema: { allOf: [{ type: "object" }, { type: "string" }] },
+						},
+					}),
+				},
+			},
+			"/allof-object": {
+				post: {
+					operationId: "allOfObject",
+					...body({
+						"application/json": {
+							schema: {
+								allOf: [
+									{ $ref: "#/components/schemas/Item" },
+									{ properties: { extra: { type: "number" } } },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/anyof-scalars": {
+				post: {
+					operationId: "anyOfScalars",
+					...body({
+						"application/json": {
+							schema: { anyOf: [{ type: "string" }, { type: "number" }] },
+						},
+					}),
+				},
+			},
+			"/anyof-object": {
+				post: {
+					operationId: "anyOfObject",
+					...body({
+						"application/json": {
+							schema: { anyOf: [{ type: "array" }, { type: "object" }] },
+						},
+					}),
+				},
+			},
+			"/oneof-scalars": {
+				post: {
+					operationId: "oneOfScalars",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{ type: "boolean" },
+									{ $ref: "#/components/schemas/Items" },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/allof-not": {
+				post: {
+					operationId: "allOfNot",
+					...body({
+						"application/json": {
+							schema: {
+								allOf: [{ $ref: "#/components/schemas/Item" }, { not: {} }],
+							},
+						},
+					}),
+				},
+			},
 		},
 	};
 
@@ -325,6 +455,20 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			refSibling30: true,
 			octet: false,
 			emptyOptional: true,
+			rangeApplication: true,
+			rangeAny: true,
+			rangeText: false,
+			rangeAnyArray: false,
+			notObject: false,
+			notAnything: false,
+			notString: true,
+			notConstrainedObject: true,
+			allOfConflict: false,
+			allOfObject: true,
+			anyOfScalars: false,
+			anyOfObject: true,
+			oneOfScalars: false,
+			allOfNot: false,
 		});
 	});
 
