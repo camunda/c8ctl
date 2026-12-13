@@ -461,9 +461,34 @@ async function main() {
 		rawVerb === "--help" ||
 		rawVerb === "-h"
 	) {
+		// `c8ctl help --output json|text` (#243): honour `--output` as a
+		// per-invocation output-mode override for help, like `--json`, instead
+		// of treating its value as the command to describe.
+		const helpArgs = stage1.rest;
+		let helpResource: string | undefined = resource;
+		for (let i = 0; i < helpArgs.length; i++) {
+			const arg = helpArgs[i];
+			const mode = arg.startsWith("--output=")
+				? arg.slice("--output=".length)
+				: arg === "--output"
+					? helpArgs[i + 1]
+					: undefined;
+			if (mode === undefined) continue;
+			if (mode !== "json" && mode !== "text") {
+				logger.error(
+					`Invalid --output value: ${mode ?? "(none)"}. Use "json" or "text".`,
+				);
+				process.exit(1);
+			}
+			if (values.json !== true) c8ctl.outputMode = mode;
+			helpResource = helpArgs
+				.filter((_a, j) => j !== i && !(arg === "--output" && j === i + 1))
+				.find((a) => !a.startsWith("-"));
+			break;
+		}
 		// Check if user wants help for a specific command
-		if (resource) {
-			await showCommandHelp(resource);
+		if (helpResource) {
+			await showCommandHelp(helpResource);
 		} else {
 			showHelp();
 		}

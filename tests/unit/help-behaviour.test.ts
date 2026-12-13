@@ -344,3 +344,54 @@ describe("CLI behavioural: help (text mode)", () => {
 		rmSync(dataDir, { recursive: true, force: true });
 	});
 });
+
+describe("CLI behavioural: help --output (#243)", () => {
+	function textDataDir(): string {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-help-output-"));
+		writeFileSync(
+			join(dir, "session.json"),
+			JSON.stringify({ outputMode: "text" }),
+		);
+		return dir;
+	}
+
+	for (const args of [
+		["help", "--output", "json"],
+		["help", "--output=json"],
+	]) {
+		test(`'c8ctl ${args.join(" ")}' emits JSON top-level help`, async () => {
+			const dataDir = textDataDir();
+			try {
+				const result = await c8text(dataDir, ...args);
+				assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+				assert.ok(!result.stdout.includes("No detailed help available"));
+				const parsed = JSON.parse(result.stdout);
+				assert.ok(Array.isArray(parsed.commands));
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+	}
+
+	test("'c8ctl help list --output json' emits JSON command help", async () => {
+		const dataDir = textDataDir();
+		try {
+			const result = await c8text(dataDir, "help", "list", "--output", "json");
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.strictEqual(JSON.parse(result.stdout).verb, "list");
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	test("'c8ctl help --output yaml' fails with a clear error", async () => {
+		const dataDir = textDataDir();
+		try {
+			const result = await c8text(dataDir, "help", "--output", "yaml");
+			assert.strictEqual(result.status, 1);
+			assert.ok(result.stderr.includes("Invalid --output value: yaml"));
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+});
