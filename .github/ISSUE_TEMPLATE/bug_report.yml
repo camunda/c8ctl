@@ -35,7 +35,7 @@ body:
         - CI (build, tests, publish)
         - Conformance test
         - Performance test
-        - Integration (docs examples, other tooling such as Desktop Modeler or the generated API test suite)
+        - Integration (docs examples, other tooling such as Desktop Modeler or the generated API tests)
         - Manual test against a cluster
         - Audit (security, API surface, runtime)
       default: 0
