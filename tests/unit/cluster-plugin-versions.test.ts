@@ -650,7 +650,7 @@ describe("Cluster Plugin – resolveVersion", () => {
 		assert.strictEqual(resolved, "8.8.5", "non-alias should pass through");
 	});
 
-	test("preferLocal uses an installed patch of the remote minor when no alias is cached yet (#323)", async () => {
+	test("preferLocal uses an installed patch of the remote minor when no alias is cached yet", async () => {
 		// Fresh machine: `cluster install 8.9.1`, then `cluster start` — no alias file exists.
 		seedInstalledVersion(tempDir, "8.9.1");
 		mockFetchWithVersions(`

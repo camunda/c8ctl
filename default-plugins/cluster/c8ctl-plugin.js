@@ -239,7 +239,7 @@ export async function resolveVersion(
       storeLocalAliasMapping(cacheDir, versionSpec, dynamic[versionSpec]);
     }
     // start: an installed pin in the remote target's minor line ("8.9.1" for
-    // "8.9") satisfies the alias, even before any alias mapping was cached (#323).
+    // "8.9") satisfies the alias, even before any alias mapping was cached.
     if (preferLocal && cacheDir) {
       const installed = findInstalledAliasTarget(cacheDir, dynamic[versionSpec], versionSpec, { includeRecoverable });
       if (installed) return installed;
