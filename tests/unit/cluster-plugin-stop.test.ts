@@ -1360,7 +1360,8 @@ describe("Cluster Plugin – stopC8Run", () => {
 						]
 					: [],
 			);
-			assert.strictEqual(plugin.readClusterPort(tempDir), 9091);
+			// The marker names another version than the record, so its port is not adopted.
+			assert.strictEqual(plugin.readClusterPort(tempDir), 8080);
 		} finally {
 			if (survivor.pid && plugin.isPidAlive(survivor.pid)) {
 				try {
@@ -1684,7 +1685,8 @@ describe("Cluster Plugin – stopC8Run", () => {
 				true,
 				"the pidfile-only process must remain alive",
 			);
-			assert.strictEqual(plugin.readClusterPort(tempDir), 9091);
+			// The marker names another version than the record, so its port is not adopted.
+			assert.strictEqual(plugin.readClusterPort(tempDir), 8080);
 		} finally {
 			for (const child of [survivor, stoppedByNextVersion, orphan]) {
 				if (child.pid && plugin.isPidAlive(child.pid)) {

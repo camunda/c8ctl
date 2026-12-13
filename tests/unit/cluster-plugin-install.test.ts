@@ -810,6 +810,58 @@ describe("Cluster Plugin – purgeClusterData", () => {
 		);
 	});
 
+	test("refuses purge when the legacy marker and the record name different versions", async () => {
+		const binaryDir = makeFakeInstall(tempDir, "8.10.1", "c8run-8.10.1");
+		writeFileSync(join(binaryDir, "camunda.process"), String(process.pid));
+		plugin.writeRunningClusterRecord(tempDir, { version: "8.9", active: true });
+		writeFileSync(join(tempDir, "cluster.active"), "");
+		writeFileSync(join(tempDir, "cluster.version"), "8.10.1");
+
+		const restoreExit = mockProcessExit(() => {});
+		try {
+			await plugin.purgeClusterData(tempDir, "8.10.1").catch(() => {});
+			assert.ok(
+				captured.join("\n").includes("two different versions"),
+				"Should refuse while the running version is ambiguous",
+			);
+			assert.ok(existsSync(join(binaryDir, "camunda-data")));
+			assert.ok(existsSync(join(tempDir, "cluster.version")));
+			assert.strictEqual(
+				plugin.readRunningClusterRecord(tempDir)?.version,
+				"8.9",
+			);
+		} finally {
+			restoreExit();
+		}
+	});
+
+	test("a marker that could not be deleted is not re-imported after migration", () => {
+		plugin.writeRunningClusterRecord(tempDir, { version: "8.9", port: 8081 });
+		// A directory cannot be removed by rmSync without `recursive`, standing
+		// in for a locked marker file that survives the migration.
+		mkdirSync(join(tempDir, "cluster.active"));
+		assert.strictEqual(plugin.readRunningClusterRecord(tempDir)?.active, true);
+		assert.ok(existsSync(join(tempDir, "cluster.active")));
+		// A failed start marks the record inactive.
+		plugin.writeRunningClusterRecord(tempDir, {
+			version: "8.9",
+			port: 8081,
+			startupFailed: true,
+		});
+		assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
+	});
+
+	test("a marker naming another version replaces a record that owns no cluster", () => {
+		plugin.writeRunningClusterRecord(tempDir, { version: "8.9", port: 8081 });
+		writeFileSync(join(tempDir, "cluster.active"), "");
+		writeFileSync(join(tempDir, "cluster.version"), "8.10.1");
+		writeFileSync(join(tempDir, "cluster.port"), "9091");
+		const record = plugin.readRunningClusterRecord(tempDir);
+		assert.strictEqual(record?.version, "8.10.1");
+		assert.strictEqual(record?.port, 9091);
+		assert.strictEqual(record?.active, true);
+	});
+
 	test("prevents purge when pidfiles indicate a running cluster but marker is missing", async () => {
 		const binaryDir = makeFakeInstall(tempDir, "8.9", "c8run-8.9.9");
 		// No marker files — only a live pidfile

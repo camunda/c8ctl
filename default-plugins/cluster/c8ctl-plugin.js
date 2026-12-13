@@ -596,6 +596,8 @@ function getLogger() {
 // Older releases kept the active flag, version and port in these files next
 // to the record; they are folded into the record on first read.
 const LEGACY_MARKER_FILES = ['cluster.active', 'cluster.version', 'cluster.port'];
+// Identifies legacy markers already folded into the record that could not be deleted.
+const LEGACY_LEFTOVER_FILE = 'cluster.legacy-migrated';
 const DEFAULT_HTTP_PORT = 8080;
 // Durable running-cluster PID record, written at start time. Unlike c8run's
 // own `.process` pidfiles — which live INSIDE a version's install dir and
@@ -2080,26 +2082,90 @@ function isValidPort(port) {
  */
 function migrateLegacyMarkers(cacheDir) {
   const [activeFile, versionFile, portFile] = LEGACY_MARKER_FILES.map((name) => join(cacheDir, name));
-  if (![activeFile, versionFile, portFile].some((file) => existsSync(file))) return;
-  const read = (file) => (existsSync(file) ? readFileSync(file, 'utf-8').trim() : '');
+  const markerFiles = [activeFile, versionFile, portFile];
+  const leftoverFile = join(cacheDir, LEGACY_LEFTOVER_FILE);
+  if (!markerFiles.some((file) => existsSync(file))) {
+    rmSync(leftoverFile, { force: true });
+    return;
+  }
   try {
-    const state = parseClusterState(cacheDir);
-    const active = existsSync(activeFile);
-    // An invalid version makes the record unreadable, the same as no record.
-    const version = state?.version ?? read(versionFile);
-    if (version && (state || active)) {
-      const rawPort = read(portFile);
-      const port = /^\d+$/.test(rawPort) ? Number(rawPort) : undefined;
-      writeRunningClusterRecord(cacheDir, {
-        ...state,
-        version,
-        port: state?.port ?? port,
-        active: state?.active || active,
-      });
+    // Markers a previous migration already folded in but could not delete
+    // (e.g. a locked file) must never be imported again: they would resurrect
+    // `active` on a record a failed start or partial stop has since cleared.
+    // A marker an older release writes afresh has another identity, so it is
+    // still migrated.
+    const identity = legacyMarkersIdentity(markerFiles);
+    const alreadyMigrated =
+      existsSync(leftoverFile) && readFileSync(leftoverFile, 'utf-8') === identity;
+    if (!alreadyMigrated) {
+      if (hasConflictingLegacyMarker(cacheDir)) {
+        // The marker and the record name different versions: which one runs
+        // is ambiguous. Leave both untouched (no PID is reattributed);
+        // purge refuses while the conflict remains.
+        return;
+      }
+      const state = parseClusterState(cacheDir);
+      const active = existsSync(activeFile);
+      const markerVersion = readLegacyMarker(versionFile);
+      const rawPort = readLegacyMarker(portFile);
+      const markerPort = /^\d+$/.test(rawPort) ? Number(rawPort) : undefined;
+      // A record that owns no cluster (only the last port) yields to a marker
+      // naming another version; a record that owns one never does (see above).
+      const markerWins = Boolean(markerVersion && !recordOwnsCluster(state));
+      // An invalid version makes the record unreadable, the same as no record.
+      const version = markerWins ? markerVersion : (state?.version ?? markerVersion);
+      if (version && (state || active)) {
+        writeRunningClusterRecord(cacheDir, {
+          ...state,
+          version,
+          port: markerWins ? (markerPort ?? state?.port) : (state?.port ?? markerPort),
+          active: state?.active || active,
+        });
+      }
+      // Remember these exact files as migrated until they are gone.
+      writeFileSync(leftoverFile, identity);
     }
-    for (const file of [activeFile, versionFile, portFile]) rmSync(file, { force: true });
+    for (const file of markerFiles) rmSync(file, { force: true });
+    rmSync(leftoverFile, { force: true });
   } catch {
     // Best effort: an unwritable cache dir keeps the old files for a later read.
+  }
+}
+
+function legacyMarkersIdentity(files) {
+  return JSON.stringify(
+    files.map((file) => {
+      if (!existsSync(file)) return null;
+      const { ino, size, mtimeMs, birthtimeMs } = statSync(file);
+      return [ino, size, mtimeMs, birthtimeMs];
+    }),
+  );
+}
+
+function recordOwnsCluster(state) {
+  return Boolean(
+    state && (state.active || state.pids.length > 0 || state.pidfileSurvivors.length > 0),
+  );
+}
+
+function readLegacyMarker(file) {
+  return existsSync(file) ? readFileSync(file, 'utf-8').trim() : '';
+}
+
+/**
+ * True when an unmigrated legacy version marker names a different version
+ * than a record that owns a cluster (active, or tracking processes), so the
+ * running version cannot be determined. `cluster stop` clears the record.
+ */
+export function hasConflictingLegacyMarker(cacheDir) {
+  try {
+    const markerVersion = readLegacyMarker(join(cacheDir, LEGACY_MARKER_FILES[1]));
+    const state = parseClusterState(cacheDir);
+    return Boolean(
+      markerVersion && recordOwnsCluster(state) && markerVersion !== state.version,
+    );
+  } catch {
+    return false;
   }
 }
 
@@ -3907,6 +3973,15 @@ export async function deleteVersion(cacheDir, versionSpec) {
     process.exit(1);
   }
 
+  // The record and an old release's marker disagree on the running version.
+  if (hasConflictingLegacyMarker(cacheDir)) {
+    logger.error(
+      'The cluster state names two different versions, so the running version is unknown. ' +
+      'Run c8ctl cluster stop first.'
+    );
+    process.exit(1);
+  }
+
   // Safety backstop: if processes are running but no record is active we
   // cannot confirm the version, so refuse rather than risk deleting a live install.
   if (!readRunningClusterRecord(cacheDir)?.active && hasRunningClusterPidfiles(cacheDir)) {
@@ -3949,6 +4024,15 @@ export async function purgeClusterData(cacheDir, versionSpec) {
       `Version ${resolvedVersion} is currently running. ` +
       'Stop it first with: c8ctl cluster stop\n' +
       `Or stop and purge in one step: c8ctl cluster stop --purge`
+    );
+    process.exit(1);
+  }
+
+  // The record and an old release's marker disagree on the running version.
+  if (hasConflictingLegacyMarker(cacheDir)) {
+    logger.error(
+      'The cluster state names two different versions, so the running version is unknown. ' +
+      'Run c8ctl cluster stop first.'
     );
     process.exit(1);
   }
