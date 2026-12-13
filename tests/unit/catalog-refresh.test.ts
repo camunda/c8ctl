@@ -25,6 +25,7 @@ import { C8ctlError } from "../../src/core/index.ts";
 import {
 	callOperationByName,
 	callOperationRequest,
+	clusterSpecBases,
 	getApiCatalogStatus,
 	refreshApiCatalog,
 	resetApiCatalog,
@@ -89,6 +90,16 @@ describe("API catalog refresh", () => {
 	const DEFAULT_GROUP_PATH = "/v3/api-docs/Orchestration%20Cluster%20API";
 	let groupDocPath = DEFAULT_GROUP_PATH;
 	let advertisedGroupUrl: string | undefined;
+	// When set, the spec endpoints are served only under this path prefix.
+	let specPrefix = "";
+	let swaggerConfigMissing = false;
+	// When set, sees each request first; returns true when it answered.
+	let intercept:
+		| ((
+				req: IncomingMessage,
+				res: import("node:http").ServerResponse,
+		  ) => boolean)
+		| undefined;
 	const requests: {
 		method?: string;
 		url?: string;
@@ -136,6 +147,20 @@ describe("API catalog refresh", () => {
 							detail: `rejected token ${HUB_TOKEN}`,
 						}),
 					);
+					return;
+				}
+				if (intercept?.(req, res)) return;
+				if (specPrefix && req.url?.includes("/v3/api-docs")) {
+					if (!req.url.startsWith(`${specPrefix}/`)) {
+						res.statusCode = 404;
+						res.end();
+						return;
+					}
+					req.url = req.url.slice(specPrefix.length);
+				}
+				if (swaggerConfigMissing && req.url === "/v3/api-docs/swagger-config") {
+					res.statusCode = 404;
+					res.end();
 					return;
 				}
 				res.setHeader("content-type", "application/json");
@@ -910,6 +935,180 @@ describe("API catalog refresh", () => {
 				(r) => r.url === "/v3/api-docs/Orchestration%20Cluster%20API",
 			);
 			assert.strictEqual(spec?.apiKey, "gateway-key");
+		});
+
+		test("--from-cluster finds the spec under the REST address's path", async () => {
+			specPrefix = "/core";
+			advertisedGroupUrl = "/core/v3/api-docs/Orchestration Cluster API";
+			try {
+				const result = await refreshApiCatalog(
+					{
+						namespace: "cluster-api",
+						fromCluster: {
+							target: {
+								cluster: {
+									baseUrl: `http://127.0.0.1:${port}/core/v2`,
+									authStrategy: "NONE" as const,
+								},
+							},
+						},
+					},
+					{ dataDir },
+				);
+				assert.deepStrictEqual(result.manifest.source, {
+					kind: "cluster",
+					url: `http://127.0.0.1:${port}/core/v3/api-docs/Orchestration%20Cluster%20API`,
+				});
+			} finally {
+				specPrefix = "";
+				advertisedGroupUrl = undefined;
+			}
+		});
+
+		test("--from-cluster falls back to the default group path under the REST address's path", async () => {
+			specPrefix = "/core";
+			swaggerConfigMissing = true;
+			try {
+				const result = await refreshApiCatalog(
+					{
+						namespace: "cluster-api",
+						fromCluster: {
+							target: {
+								cluster: {
+									baseUrl: `http://127.0.0.1:${port}/core/v2`,
+									authStrategy: "NONE" as const,
+								},
+							},
+						},
+					},
+					{ dataDir },
+				);
+				assert.deepStrictEqual(result.manifest.source, {
+					kind: "cluster",
+					url: `http://127.0.0.1:${port}/core${DEFAULT_GROUP_PATH}`,
+				});
+			} finally {
+				specPrefix = "";
+				swaggerConfigMissing = false;
+			}
+		});
+
+		const coreTarget = () => ({
+			cluster: {
+				baseUrl: `http://127.0.0.1:${port}/core/v2`,
+				authStrategy: "NONE" as const,
+			},
+		});
+
+		test("--from-cluster uses the path's default document when only the root advertises one", async () => {
+			// /core has no swagger-config but serves the default group
+			// document; the root advertises a document that does not exist.
+			advertisedGroupUrl = "/missing/doc";
+			intercept = (req, res) => {
+				if (req.url === "/core/v3/api-docs/swagger-config") {
+					res.statusCode = 404;
+					res.end();
+					return true;
+				}
+				if (req.url?.startsWith("/core/v3/api-docs/")) {
+					req.url = req.url.slice("/core".length);
+				}
+				return false;
+			};
+			try {
+				const result = await refreshApiCatalog(
+					{ namespace: "cluster-api", fromCluster: { target: coreTarget() } },
+					{ dataDir },
+				);
+				assert.deepStrictEqual(result.manifest.source, {
+					kind: "cluster",
+					url: `http://127.0.0.1:${port}/core${DEFAULT_GROUP_PATH}`,
+				});
+			} finally {
+				intercept = undefined;
+				advertisedGroupUrl = undefined;
+			}
+		});
+
+		test("--from-cluster falls back to the root when the path's advertised document is missing", async () => {
+			intercept = (req, res) => {
+				if (req.url === "/core/v3/api-docs/swagger-config") {
+					res.setHeader("content-type", "application/json");
+					res.end(
+						JSON.stringify({
+							urls: [
+								{ url: "/core/missing", name: "Orchestration Cluster API" },
+							],
+						}),
+					);
+					return true;
+				}
+				if (req.url === "/core/missing") {
+					res.statusCode = 404;
+					res.end();
+					return true;
+				}
+				return false;
+			};
+			try {
+				const result = await refreshApiCatalog(
+					{ namespace: "cluster-api", fromCluster: { target: coreTarget() } },
+					{ dataDir },
+				);
+				assert.deepStrictEqual(result.manifest.source, {
+					kind: "cluster",
+					url: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+				});
+			} finally {
+				intercept = undefined;
+			}
+		});
+
+		test("--from-cluster does not look up the root once the path's spec is valid", async () => {
+			const seen: string[] = [];
+			intercept = (req, res) => {
+				seen.push(req.url ?? "");
+				if (req.url === "/core/v3/api-docs/swagger-config") {
+					res.statusCode = 404;
+					res.end();
+					return true;
+				}
+				if (req.url?.startsWith("/core/v3/api-docs/")) {
+					req.url = req.url.slice("/core".length);
+				}
+				return false;
+			};
+			try {
+				const result = await refreshApiCatalog(
+					{ namespace: "cluster-api", fromCluster: { target: coreTarget() } },
+					{ dataDir },
+				);
+				assert.deepStrictEqual(result.manifest.source, {
+					kind: "cluster",
+					url: `http://127.0.0.1:${port}/core${DEFAULT_GROUP_PATH}`,
+				});
+				assert.ok(
+					!seen.includes("/v3/api-docs/swagger-config"),
+					`root swagger-config was requested: ${seen.join(", ")}`,
+				);
+			} finally {
+				intercept = undefined;
+			}
+		});
+
+		test("clusterSpecBases tries the REST address's parent, then the origin", () => {
+			assert.deepStrictEqual(clusterSpecBases("https://h/core/v2"), [
+				"https://h/core",
+				"https://h",
+			]);
+			assert.deepStrictEqual(clusterSpecBases("https://h/core/v2/"), [
+				"https://h/core",
+				"https://h",
+			]);
+			assert.deepStrictEqual(clusterSpecBases("https://h/v2"), ["https://h"]);
+			assert.deepStrictEqual(clusterSpecBases("https://h:8080"), [
+				"https://h:8080",
+			]);
 		});
 
 		test("--from-cluster follows a custom same-origin group URL from swagger-config", async () => {

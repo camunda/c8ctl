@@ -298,17 +298,17 @@ function readSpecFile(path: string): Uint8Array {
  * in springdoc's swagger-config, else the group's default path.
  */
 async function clusterSpecUrl(
-	defaultUrl: string,
+	base: string,
 	headers: Record<string, string>,
 	ctx: C8ctlContext,
-): Promise<string> {
-	const origin = new URL(defaultUrl).origin;
+): Promise<string | undefined> {
+	const origin = new URL(base).origin;
 	let config: unknown;
 	try {
 		const res = await rawResponse(
 			{
 				method: "GET",
-				url: `${origin}${CLUSTER_SPEC_CONFIG_PATH}`,
+				url: `${base}${CLUSTER_SPEC_CONFIG_PATH}`,
 				headers: { ...headers, accept: "application/json" },
 				maxResponseBytes: MAX_CATALOG_SPEC_BYTES,
 				attempts: 3,
@@ -320,7 +320,7 @@ async function clusterSpecUrl(
 	} catch (error) {
 		if (error instanceof C8ctlError && error.code === "cancelled") throw error;
 		// No swagger-config: try the group's default path.
-		return defaultUrl;
+		return undefined;
 	}
 	const urls =
 		isRecord(config) && Array.isArray(config.urls) ? config.urls : [];
@@ -339,7 +339,21 @@ async function clusterSpecUrl(
 			}
 		}
 	}
-	return defaultUrl;
+	return undefined;
+}
+
+/**
+ * The bases the cluster's spec may be served under, most specific first:
+ * the REST address's parent (without a trailing `/v2`, the base
+ * cluster-scoped operations use), then the origin root.
+ */
+export function clusterSpecBases(restAddress: string): string[] {
+	const url = new URL(restAddress);
+	let path = url.pathname.replace(/\/+$/, "");
+	if (path.endsWith("/v2")) path = path.slice(0, -"/v2".length);
+	path = path.replace(/\/+$/, "");
+	const parent = `${url.origin}${path}`;
+	return parent === url.origin ? [url.origin] : [parent, url.origin];
 }
 
 /**
@@ -425,9 +439,9 @@ async function fetchInto(
 	if (input.fromCluster) {
 		const { client } = connect(input.fromCluster.target, ctx);
 		const restAddress = client.getConfig().restAddress;
-		let url: string;
+		let bases: string[];
 		try {
-			url = `${new URL(restAddress).origin}${CLUSTER_SPEC_PATH}`;
+			bases = clusterSpecBases(restAddress);
 		} catch {
 			throw invalid(
 				`The cluster has no valid REST address (${restAddress}).`,
@@ -436,32 +450,64 @@ async function fetchInto(
 		}
 		const headers = await callCluster(() => client.getAuthHeaders(), ctx);
 		const clientCtx = withClientFetch(client, ctx);
-		url = await clusterSpecUrl(url, headers, clientCtx);
-		// Sent with the client's fetch: a gateway profile's custom headers.
-		let res: Awaited<ReturnType<typeof rawResponse>>;
-		try {
-			res = await rawResponse(
-				{
-					method: "GET",
-					url,
-					headers: { ...headers, accept: "application/json" },
-					maxResponseBytes: MAX_CATALOG_SPEC_BYTES,
-					attempts: 3,
-					credentialed: true,
-				},
-				clientCtx,
-			);
-		} catch (error) {
-			if (error instanceof C8ctlError && error.code === "not-found") {
-				throw new C8ctlError(
-					"invalid-spec",
-					`The cluster does not serve the '${CLUSTER_SPEC_GROUP}' spec (${url}). Use --ref <branch> instead; the current catalog is kept.`,
-					{ cause: error, details: { url } },
-				);
+		// Each base contributes its advertised document, else its default
+		// one; a 404, or a document that is not the API group (e.g. a
+		// gateway answering any path), moves on to the next base's document.
+		// Each base is discovered, fetched and validated before the next
+		// one is looked up, so a slow later base never delays a good one.
+		const tried = new Set<string>();
+		async function* candidates(): AsyncGenerator<string> {
+			for (const base of bases) {
+				const advertised = await clusterSpecUrl(base, headers, clientCtx);
+				const candidate = advertised ?? `${base}${CLUSTER_SPEC_PATH}`;
+				if (tried.has(candidate)) continue;
+				tried.add(candidate);
+				yield candidate;
 			}
-			throw error;
 		}
-		assertClusterSpec(res.bytes, url);
+		// Sent with the client's fetch: a gateway profile's custom headers.
+		let res: Awaited<ReturnType<typeof rawResponse>> | undefined;
+		let url = "";
+		let notFound: C8ctlError | undefined;
+		let rejected: unknown;
+		for await (const candidate of candidates()) {
+			url ||= candidate;
+			try {
+				res = await rawResponse(
+					{
+						method: "GET",
+						url: candidate,
+						headers: { ...headers, accept: "application/json" },
+						maxResponseBytes: MAX_CATALOG_SPEC_BYTES,
+						attempts: 3,
+						credentialed: true,
+					},
+					clientCtx,
+				);
+				url = candidate;
+			} catch (error) {
+				if (error instanceof C8ctlError && error.code === "not-found") {
+					notFound ??= error;
+					continue;
+				}
+				throw error;
+			}
+			try {
+				assertClusterSpec(res.bytes, candidate);
+				break;
+			} catch (error) {
+				rejected ??= error;
+				res = undefined;
+			}
+		}
+		if (res === undefined && rejected !== undefined) throw rejected;
+		if (res === undefined) {
+			throw new C8ctlError(
+				"invalid-spec",
+				`The cluster does not serve the '${CLUSTER_SPEC_GROUP}' spec (${url}). Use --ref <branch> instead; the current catalog is kept.`,
+				{ cause: notFound, details: { url } },
+			);
+		}
 		write(res.bytes);
 		// The cluster's document has paths under its API prefix (/v2/…),
 		// whatever gateway mount the profile uses; the catalogue holds paths
