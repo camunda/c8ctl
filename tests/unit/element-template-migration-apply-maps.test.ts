@@ -95,6 +95,24 @@ describe("migrateElement maps", () => {
 		assert.strictEqual(report.moved[0].to.key, "limit");
 	});
 
+	test("a value mapped away stays lossless when the target replaces its source binding", async () => {
+		const target: MigrationTemplate = {
+			...NEW,
+			properties: [
+				...NEW.properties,
+				input("maxTokens", "", { type: "Boolean", value: true }),
+			],
+		};
+		const { element, report } = await run(
+			[map("maxTokens", "limit")],
+			{ maxTokens: "512" },
+			undefined,
+			target,
+		);
+		assert.strictEqual(valueAt(element, "limit"), "512");
+		assert.strictEqual(report.lossless, true);
+	});
+
 	test("reports a mapped destination as moved only", async () => {
 		const { report } = await run([map("maxTokens", "limit")]);
 		assert.deepStrictEqual(
