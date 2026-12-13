@@ -151,15 +151,21 @@ function schemaAcceptsObject(
 	doc: Json,
 	schema: unknown,
 	visiting: Set<unknown>,
+	done: Map<unknown, boolean> = new Map(),
 ): boolean {
 	if (schema === undefined || schema === true) return true;
 	if (!isRecord(schema)) return false;
-	// Only a true cycle (the schema is on the current path) short-circuits;
-	// the same schema reached again through a sibling branch is re-evaluated.
+	// A schema evaluated before (e.g. shared by sibling branches) reuses its
+	// result, so shared references cost linear, not exponential, work.
+	const known = done.get(schema);
+	if (known !== undefined) return known;
+	// Only a true cycle (the schema is on the current path) short-circuits.
 	if (visiting.has(schema)) return true;
 	visiting.add(schema);
 	try {
-		return objectAccepted(doc, schema, visiting);
+		const result = objectAccepted(doc, schema, visiting, done);
+		done.set(schema, result);
+		return result;
 	} finally {
 		visiting.delete(schema);
 	}
@@ -179,9 +185,10 @@ function objectAccepted(
 	doc: Json,
 	schema: Record<string, unknown>,
 	visiting: Set<unknown>,
+	done: Map<unknown, boolean>,
 ): boolean {
 	if (typeof schema.$ref === "string") {
-		if (!schemaAcceptsObject(doc, pointer(doc, schema.$ref), visiting)) {
+		if (!schemaAcceptsObject(doc, pointer(doc, schema.$ref), visiting, done)) {
 			return false;
 		}
 		// OpenAPI 3.0 ignores keywords beside `$ref`; 3.1 applies them too.
@@ -198,7 +205,7 @@ function objectAccepted(
 	const all = schema.allOf;
 	if (
 		Array.isArray(all) &&
-		!all.every((s) => schemaAcceptsObject(doc, s, visiting))
+		!all.every((s) => schemaAcceptsObject(doc, s, visiting, done))
 	) {
 		return false;
 	}
@@ -207,7 +214,7 @@ function objectAccepted(
 		if (
 			Array.isArray(list) &&
 			list.length > 0 &&
-			!list.some((s) => schemaAcceptsObject(doc, s, visiting))
+			!list.some((s) => schemaAcceptsObject(doc, s, visiting, done))
 		) {
 			return false;
 		}

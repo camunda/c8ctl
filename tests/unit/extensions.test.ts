@@ -333,6 +333,44 @@ describe("extension request bodies: only bodies --body can build get commands", 
 		assert.strictEqual(visible.refSibling30, false);
 		assert.strictEqual(visible.jsonObject, true);
 	});
+
+	test("shared references are evaluated once, not exponentially", async () => {
+		// Each level references the previous one twice: without memoizing
+		// completed schemas this is 2^40 visits and never finishes.
+		const schemas: Record<string, unknown> = {
+			L0: { type: "array" },
+		};
+		for (let i = 1; i <= 40; i++) {
+			const prev = { $ref: `#/components/schemas/L${i - 1}` };
+			schemas[`L${i}`] = { anyOf: [prev, prev] };
+		}
+		const ops = await specOperations({
+			openapi: "3.0.3",
+			info: { title: "t", version: "1" },
+			components: { schemas },
+			paths: {
+				"/deep": {
+					post: {
+						operationId: "deep",
+						requestBody: {
+							required: true,
+							content: {
+								"application/json": {
+									schema: {
+										allOf: [
+											{ $ref: "#/components/schemas/L40" },
+											{ $ref: "#/components/schemas/L40" },
+										],
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		});
+		assert.strictEqual(ops[0]?.cli, null);
+	});
 });
 
 describe("extension lifecycle through the CLI", () => {
