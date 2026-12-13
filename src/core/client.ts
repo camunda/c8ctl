@@ -187,7 +187,7 @@ export function createClient(
 	// connection come from CAMUNDA_* env vars (resolution step 3). Otherwise
 	// the config came from a profile, which must be self-contained: the SDK
 	// would fill every key c8ctl leaves unset (OAuth URL, audience, tenant,
-	// mTLS, …) from process.env (#773).
+	// mTLS, …) from process.env.
 	return createClientFromConfig(config, {
 		logLevel: cliSdkLogLevel(),
 		...(connectionFromEnv(profileFlag)
@@ -200,7 +200,7 @@ export function createClient(
 /**
  * Whether the CLI's connection for `profileFlag` comes from CAMUNDA_* env
  * vars (no profile selected and the env names a cluster). Every other
- * connection comes from a profile and must not read CAMUNDA_* vars (#773).
+ * connection comes from a profile and must not read CAMUNDA_* vars.
  */
 export function connectionFromEnv(profileFlag?: string): boolean {
 	return (
@@ -672,7 +672,7 @@ function mergeHeadersCaseInsensitive(
  */
 export function restAddressExactForProfile(profile?: string): boolean {
 	if (resolveClusterConfig(profile).exactBaseUrl === true) return true;
-	// Only a connection from CAMUNDA_* env vars inherits them (#773).
+	// Only a connection from CAMUNDA_* env vars inherits them.
 	if (!connectionFromEnv(profile)) return false;
 	const raw = process.env.CAMUNDA_REST_ADDRESS_EXACT?.trim().toLowerCase();
 	return raw !== undefined && ["true", "yes", "1", "on"].includes(raw);

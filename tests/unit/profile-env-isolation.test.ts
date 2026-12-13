@@ -1,6 +1,6 @@
 /**
  * A selected profile is self-contained: CAMUNDA_* variables from the shell
- * or an SDK project's `.env` must not mix into its connection (#773).
+ * or an SDK project's `.env` must not mix into its connection.
  */
 
 import assert from "node:assert";
@@ -29,7 +29,7 @@ const LEAKING_ENV: Record<string, string> = {
 	CAMUNDA_OAUTH_TIMEOUT_MS: "1234",
 };
 
-describe("selected profile ignores CAMUNDA_* env vars (#773)", () => {
+describe("selected profile ignores CAMUNDA_* env vars", () => {
 	let saved: Record<string, string | undefined>;
 	let savedProfile: string | undefined;
 
@@ -126,7 +126,7 @@ describe("selected profile ignores CAMUNDA_* env vars (#773)", () => {
 	});
 });
 
-describe("createClusterClient with a conflicting ctx.env (#773)", () => {
+describe("createClusterClient with a conflicting ctx.env", () => {
 	const env = { ...LEAKING_ENV, CAMUNDA_SDK_LOG_LEVEL: "warn" };
 
 	beforeEach(() => {

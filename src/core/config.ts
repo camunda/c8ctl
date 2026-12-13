@@ -2023,7 +2023,7 @@ export function resolveTenantId(profileFlag?: string): string {
 			return profile.defaultTenantId;
 		}
 		// A selected profile is self-contained: CAMUNDA_DEFAULT_TENANT_ID
-		// does not apply to it (#773).
+		// does not apply to it.
 		return "<default>";
 	}
 

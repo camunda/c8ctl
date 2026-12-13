@@ -106,7 +106,7 @@ export function connect(target: Target, ctx: C8ctlContext): ConnectedTarget {
 	const { config, defaultTenantId } = resolveTarget(target, ctx);
 	return {
 		// A profile is self-contained: the host's CAMUNDA_* env must not mix
-		// into it (#773).
+		// into it.
 		client: createTargetClient(
 			config,
 			"profile" in target && ctx.env
