@@ -943,6 +943,11 @@ async function extractArchive(archivePath, targetDir, { abortSignal, lock } = {}
   });
 }
 
+/** Test hook for extractArchive. */
+export function _extractArchive(archivePath, targetDir, opts) {
+  return extractArchive(archivePath, targetDir, opts);
+}
+
 /**
  * Decide which extractor to spawn for a given archive and platform.
  *
@@ -958,11 +963,6 @@ async function extractArchive(archivePath, targetDir, { abortSignal, lock } = {}
  * @param {{ archivePath: string, targetDir: string, platform: string }} opts
  * @returns {{ command: string, args: string[] }}
  */
-/** Test hook for extractArchive. */
-export function _extractArchive(archivePath, targetDir, opts) {
-  return extractArchive(archivePath, targetDir, opts);
-}
-
 export function resolveExtractCommand({ archivePath, targetDir, platform }) {
   if (archivePath.endsWith('.zip')) {
     if (platform === 'win32') {
