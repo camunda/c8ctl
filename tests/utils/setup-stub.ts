@@ -89,6 +89,8 @@
  *                                   uninstall probe still reports a managed
  *                                   installation (a dangling launcher after a
  *                                   partial removal).
+ *   C8CTL_SETUP_STUB_LIFECYCLE_LOCK_ROOT=path — remap Modeler lifecycle locks
+ *                                   into this setup run's fixture directory.
  *   C8CTL_SETUP_STUB_SKILL_PATH=path — report a listed skill at this
  *                                   path, for removal safety tests.
  *   C8CTL_SETUP_STUB_SKILL_SECOND_PATH=path — report a second path for each
@@ -127,10 +129,28 @@ import {
 // searches PATH for a `camunda-modeler` executable instead — the tests
 // put a real fixture file on PATH for that.
 
+const MODELER_LIFECYCLE_LOCK_PREFIX = "/tmp/c8ctl-modeler-lifecycle.lock";
+const remapModelerLifecycleLockPath = (path: fs.PathLike): fs.PathLike => {
+	if (typeof path !== "string") return path;
+	const root = process.env.C8CTL_SETUP_STUB_LIFECYCLE_LOCK_ROOT;
+	return root && path.startsWith(MODELER_LIFECYCLE_LOCK_PREFIX)
+		? root + path.slice(MODELER_LIFECYCLE_LOCK_PREFIX.length)
+		: path;
+};
+const remapModelerLifecycleLockArguments = (
+	args: unknown[],
+	pathArgumentCount: number,
+): unknown[] =>
+	args.map((argument, index) =>
+		index < pathArgumentCount && typeof argument === "string"
+			? remapModelerLifecycleLockPath(argument)
+			: argument,
+	);
+
 const originalExistsSync = fs.existsSync;
 fs.existsSync = (path: fs.PathLike): boolean =>
 	/Camunda Modeler\.app$|Camunda Modeler\.exe$/.test(String(path)) ||
-	originalExistsSync(path);
+	originalExistsSync(remapModelerLifecycleLockPath(path));
 
 const originalReaddirSync = fs.readdirSync;
 Object.defineProperty(fs, "readdirSync", {
@@ -168,8 +188,52 @@ Object.defineProperty(fs, "lstatSync", {
 				{ code: markerError },
 			);
 		}
-		return Reflect.apply(originalLstatSync, fs, args);
+		return Reflect.apply(
+			originalLstatSync,
+			fs,
+			remapModelerLifecycleLockArguments(args, 1),
+		);
 	},
+});
+
+const originalReadFileSync = fs.readFileSync;
+Object.defineProperty(fs, "readFileSync", {
+	value: (...args: unknown[]) =>
+		Reflect.apply(
+			originalReadFileSync,
+			fs,
+			remapModelerLifecycleLockArguments(args, 1),
+		),
+});
+
+const originalWriteFileSync = fs.writeFileSync;
+Object.defineProperty(fs, "writeFileSync", {
+	value: (...args: unknown[]) =>
+		Reflect.apply(
+			originalWriteFileSync,
+			fs,
+			remapModelerLifecycleLockArguments(args, 1),
+		),
+});
+
+const originalLinkSync = fs.linkSync;
+Object.defineProperty(fs, "linkSync", {
+	value: (...args: unknown[]) =>
+		Reflect.apply(
+			originalLinkSync,
+			fs,
+			remapModelerLifecycleLockArguments(args, 2),
+		),
+});
+
+const originalUnlinkSync = fs.unlinkSync;
+Object.defineProperty(fs, "unlinkSync", {
+	value: (...args: unknown[]) =>
+		Reflect.apply(
+			originalUnlinkSync,
+			fs,
+			remapModelerLifecycleLockArguments(args, 1),
+		),
 });
 
 syncBuiltinESMExports();
