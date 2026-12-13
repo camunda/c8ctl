@@ -168,6 +168,8 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			schemas: {
 				Item: { type: "object", properties: { name: { type: "string" } } },
 				Any: {},
+				Obj: { type: "object" },
+				Cycle: { not: { $ref: "#/components/schemas/Cycle" } },
 				Items: { type: "array", items: { $ref: "#/components/schemas/Item" } },
 			},
 		},
@@ -324,6 +326,91 @@ describe("extension request bodies: only bodies --body can build get commands", 
 					...body({ "*/*": { schema: { type: "array" } } }),
 				},
 			},
+			"/range-overlap": {
+				post: {
+					operationId: "rangeOverlap",
+					...body({
+						"application/json": { schema: { type: "array" } },
+						"application/*": { schema: { type: "object" } },
+					}),
+				},
+			},
+			"/range-overlap-any": {
+				post: {
+					operationId: "rangeOverlapAny",
+					...body({
+						"*/*": { schema: { type: "object" } },
+						"application/*": { schema: { type: "string" } },
+					}),
+				},
+			},
+			"/not-ref": {
+				post: {
+					operationId: "notRef",
+					...body({
+						"application/json": {
+							schema: { not: { $ref: "#/components/schemas/Obj" } },
+						},
+					}),
+				},
+			},
+			"/not-allof": {
+				post: {
+					operationId: "notAllOf",
+					...body({
+						"application/json": {
+							schema: { not: { allOf: [{ type: "object" }, {}] } },
+						},
+					}),
+				},
+			},
+			"/not-anyof": {
+				post: {
+					operationId: "notAnyOf",
+					...body({
+						"application/json": {
+							schema: {
+								not: {
+									anyOf: [
+										{ type: "string" },
+										{ $ref: "#/components/schemas/Any" },
+									],
+								},
+							},
+						},
+					}),
+				},
+			},
+			"/not-oneof-two": {
+				post: {
+					operationId: "notOneOfTwo",
+					...body({
+						"application/json": {
+							schema: { not: { oneOf: [{ type: "object" }, {}] } },
+						},
+					}),
+				},
+			},
+			"/not-ref-item": {
+				post: {
+					operationId: "notRefItem",
+					...body({
+						"application/json": {
+							schema: { not: { $ref: "#/components/schemas/Item" } },
+						},
+					}),
+				},
+			},
+			"/not-cycle": {
+				post: {
+					operationId: "notCycle",
+					...body({
+						"application/json": {
+							schema: { $ref: "#/components/schemas/Cycle" },
+						},
+					}),
+				},
+			},
 			"/not-object": {
 				post: {
 					operationId: "notObject",
@@ -459,6 +546,14 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			rangeAny: true,
 			rangeText: false,
 			rangeAnyArray: false,
+			rangeOverlap: false,
+			rangeOverlapAny: false,
+			notRef: false,
+			notAllOf: false,
+			notAnyOf: false,
+			notOneOfTwo: true,
+			notRefItem: true,
+			notCycle: true,
 			notObject: false,
 			notAnything: false,
 			notString: true,

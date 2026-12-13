@@ -138,12 +138,14 @@ function bodyFields(
  * (`application/merge-patch+json`) is not: a server requiring it would
  * answer 415 to the `application/json` request.
  */
-function isPlainJsonMediaType(type: string): boolean {
+function jsonMediaSpecificity(type: string): number {
 	const base = (type.split(";")[0] ?? "").trim().toLowerCase();
-	// A media range (`application/*`, `*/*`) includes `application/json`.
-	return (
-		base === "application/json" || base === "application/*" || base === "*/*"
-	);
+	// A media range (`application/*`, `*/*`) includes `application/json`;
+	// OpenAPI applies the most specific matching entry.
+	if (base === "application/json") return 3;
+	if (base === "application/*") return 2;
+	if (base === "*/*") return 1;
+	return 0;
 }
 
 /** Keywords that describe a schema without restricting its values. */
@@ -164,16 +166,58 @@ const ANNOTATION_KEYWORDS = new Set([
  * every object: `true`, `{}`, or `{ type: "object" }` (alone or among
  * other types) with only annotations beside it.
  */
-function acceptsEveryObject(schema: unknown): boolean {
+function acceptsEveryObject(
+	doc: Json,
+	schema: unknown,
+	visiting: Set<unknown> = new Set(),
+): boolean {
 	if (schema === true) return true;
 	if (!isRecord(schema) || Array.isArray(schema)) return false;
-	return Object.entries(schema).every(([key, value]) => {
-		if (ANNOTATION_KEYWORDS.has(key)) return true;
-		if (key !== "type") return false;
-		return (
-			value === "object" || (Array.isArray(value) && value.includes("object"))
-		);
-	});
+	// A cycle proves nothing: treat it as not accepting every object.
+	if (visiting.has(schema)) return false;
+	visiting.add(schema);
+	try {
+		const hasRef = typeof schema.$ref === "string";
+		if (hasRef) {
+			const target = pointer(doc, String(schema.$ref));
+			if (!acceptsEveryObject(doc, target, visiting)) return false;
+			// OpenAPI 3.0 ignores keywords beside `$ref`.
+			if (!refSiblingsApply(doc)) return true;
+		}
+		return Object.entries(schema).every(([key, value]) => {
+			if (ANNOTATION_KEYWORDS.has(key)) return true;
+			if (key === "$ref") return true;
+			if (key === "type") {
+				return (
+					value === "object" ||
+					(Array.isArray(value) && value.includes("object"))
+				);
+			}
+			if (key === "allOf") {
+				return (
+					Array.isArray(value) &&
+					value.every((s) => acceptsEveryObject(doc, s, visiting))
+				);
+			}
+			if (key === "anyOf") {
+				return (
+					Array.isArray(value) &&
+					value.some((s) => acceptsEveryObject(doc, s, visiting))
+				);
+			}
+			if (key === "oneOf") {
+				// Exactly one branch must match: only a single branch is provable.
+				return (
+					Array.isArray(value) &&
+					value.length === 1 &&
+					acceptsEveryObject(doc, value[0], visiting)
+				);
+			}
+			return false;
+		});
+	} finally {
+		visiting.delete(schema);
+	}
 }
 
 /**
@@ -237,7 +281,7 @@ function objectAccepted(
 	if (typeof type === "string" && type !== "object") return false;
 	if (Array.isArray(type) && !type.includes("object")) return false;
 	// `not` rejects objects when the negated schema accepts any object.
-	if ("not" in schema && acceptsEveryObject(schema.not)) return false;
+	if ("not" in schema && acceptsEveryObject(doc, schema.not)) return false;
 	const all = schema.allOf;
 	if (
 		Array.isArray(all) &&
@@ -272,14 +316,21 @@ export function requestBodyIsSupported(doc: Json, op: Json): boolean {
 	if (!body || !isRecord(body.content)) return body?.required !== true;
 	const entries = Object.entries(body.content);
 	if (entries.length === 0) return body.required !== true;
-	return entries.some(
-		([type, media]) =>
-			isPlainJsonMediaType(type) &&
-			schemaAcceptsObject(
-				doc,
-				isRecord(media) ? media.schema : undefined,
-				new Set(),
-			),
+	// OpenAPI selects the most specific entry that matches the sent type.
+	let best: unknown;
+	let bestRank = 0;
+	for (const [type, media] of entries) {
+		const rank = jsonMediaSpecificity(type);
+		if (rank > bestRank) {
+			bestRank = rank;
+			best = media;
+		}
+	}
+	if (bestRank === 0) return false;
+	return schemaAcceptsObject(
+		doc,
+		isRecord(best) ? best.schema : undefined,
+		new Set(),
 	);
 }
 
