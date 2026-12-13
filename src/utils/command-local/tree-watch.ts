@@ -259,6 +259,9 @@ export function watchTree(
 	 */
 	const watchLinkTarget = (path: string): boolean => {
 		unwatchLink(path);
+		// Captured before resolving and arming: a target changed during
+		// setup then differs from it, and the timer re-arms the watch.
+		const sigBefore = linkSignature(path, false);
 		let target: string;
 		try {
 			if (!lstatSync(path).isSymbolicLink()) return true;
@@ -346,7 +349,7 @@ export function watchTree(
 			else markBad(path, error);
 		});
 		linkWatchers.set(path, handle);
-		remember(path, false);
+		remember(path, false, sigBefore);
 		return true;
 	};
 
@@ -399,7 +402,8 @@ export function watchTree(
 		}
 		// Remembered even when nothing is missing any more (the target came
 		// back after the failed stat): the timer then sees it resolve.
-		remember(path, false);
+		const sigBefore = linkSignature(path, false);
+		remember(path, false, sigBefore);
 		const found = findMissing(path);
 		if (!found) {
 			scheduleRetry(path);
@@ -431,7 +435,7 @@ export function watchTree(
 				scheduleRetry(path);
 			});
 			linkWatchers.set(path, handle);
-			remember(path, false);
+			remember(path, false, sigBefore);
 		} catch (error) {
 			// The folder vanished meanwhile: look again on the next retry.
 			// A system limit fails the watch.
@@ -472,6 +476,8 @@ export function watchTree(
 
 	const addDir = (dir: string, announce: boolean): void => {
 		if (closed || watchers.has(dir)) return;
+		// Captured before resolving and arming (see watchLinkTarget).
+		const sigBefore = dir === root ? undefined : linkSignature(dir, true);
 		let real: string;
 		try {
 			real = realpathSync(dir);
@@ -524,7 +530,8 @@ export function watchTree(
 		}
 		clearBad(dir);
 		try {
-			if (dir !== root && lstatSync(dir).isSymbolicLink()) remember(dir, true);
+			if (dir !== root && lstatSync(dir).isSymbolicLink())
+				remember(dir, true, sigBefore);
 		} catch {
 			// Checked again by the next event or retry.
 		}
@@ -562,6 +569,10 @@ export function watchTree(
 				replaced = true;
 			}
 			if (replaced) {
+				// A child with the folder's own name (`models/models`) that was
+				// deleted looks the same as a self-event: report it too.
+				if (filename !== null && filename.toString() === basename(dir))
+					emit(eventType, join(dir, filename.toString()));
 				emit(eventType, dir);
 				unwatchBelow(dir);
 				addEntry(dir, true);
@@ -612,8 +623,8 @@ export function watchTree(
 	 * these are compared on a timer and re-armed when they change.
 	 */
 	const linkSigs = new Map<string, { isDir: boolean; sig: string }>();
-	const remember = (path: string, isDir: boolean): void => {
-		linkSigs.set(path, { isDir, sig: linkSignature(path, isDir) });
+	const remember = (path: string, isDir: boolean, sig?: string): void => {
+		linkSigs.set(path, { isDir, sig: sig ?? linkSignature(path, isDir) });
 	};
 	const pollTimer = setInterval(() => {
 		if (closed) return;

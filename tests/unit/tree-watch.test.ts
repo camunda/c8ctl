@@ -127,6 +127,14 @@ describe("watchTree", { skip }, () => {
 		await until(() => events.includes(join("resources", "main.bpmn")));
 	});
 
+	test("reports deleting a child named like its folder (models/models)", async () => {
+		const root = join(dir, "w");
+		mkdirSync(join(root, "models", "models"), { recursive: true });
+		start(root);
+		rmSync(join(root, "models", "models"), { recursive: true });
+		await until(() => events.includes(join("models", "models")));
+	});
+
 	test("re-arms a folder renamed away and recreated", async () => {
 		const root = join(dir, "w");
 		mkdirSync(join(root, "sub"), { recursive: true });
