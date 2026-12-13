@@ -64,7 +64,22 @@ export interface RawRequestInput {
 	 * Only `GET` and `HEAD` are retried. Default: 1 (no retry).
 	 */
 	attempts?: number;
+	/**
+	 * Follow redirects one hop at a time and refuse any hop from https to
+	 * http before it is requested (only for requests without credentials,
+	 * which never follow a redirect). Default: false.
+	 */
+	refuseDowngradeRedirects?: boolean;
+	/** The `field` a refused redirect hop's error names (e.g. `spec`). */
+	redirectErrorField?: string;
 }
+
+/** The redirect statuses fetch follows (Fetch standard, "redirect status"). */
+const FOLLOWED_REDIRECTS: ReadonlySet<number> = new Set([
+	301, 302, 303, 307, 308,
+]);
+/** The most redirect hops followed when they are followed one at a time. */
+const MAX_REDIRECTS = 20;
 
 /** A request as `--dry-run` shows it. */
 export interface RawRequestPreview {
@@ -282,13 +297,75 @@ async function sendOnce(
 		Object.keys(input.headers ?? {}).some(
 			(name) => !NON_CREDENTIAL_HEADERS.has(name.toLowerCase()),
 		);
-	const res = await fetchImpl(url, {
-		method: input.method.toUpperCase(),
-		headers,
-		...(credentialed && { redirect: "manual" as const }),
-		...(body !== undefined && { body }),
-		...(signal && { signal }),
-	});
+	const manual = credentialed || input.refuseDowngradeRedirects === true;
+	let method = input.method.toUpperCase();
+	let sendBody = body;
+	const send = (target: string) =>
+		fetchImpl(target, {
+			method,
+			headers,
+			...(manual && { redirect: "manual" as const }),
+			...(sendBody !== undefined && { body: sendBody }),
+			...(signal && { signal }),
+		});
+	let current = url;
+	let res = await send(current);
+	if (!credentialed && input.refuseDowngradeRedirects === true) {
+		const redirectField =
+			input.redirectErrorField !== undefined
+				? { field: input.redirectErrorField }
+				: undefined;
+		for (let hops = 0; ; hops++) {
+			const location = res.headers.get("location");
+			// Follow only the statuses fetch follows; any other 3xx (300,
+			// 305, 306, …) is the final response, as it would be in fetch.
+			if (!FOLLOWED_REDIRECTS.has(res.status)) {
+				break;
+			}
+			// Release the redirect's connection before any check can throw.
+			await res.body?.cancel();
+			if (!location || hops >= MAX_REDIRECTS) {
+				throw new C8ctlError(
+					"request-rejected",
+					`The server redirected the request from ${current} ${location ? `more than ${MAX_REDIRECTS} times` : "without a Location header"}.`,
+					redirectField,
+				);
+			}
+			const next = new URL(location, current).toString();
+			const nextProtocol = new URL(next).protocol;
+			// Fetch rejects a redirect to any scheme other than http(s)
+			// (data:, file:, blob:, …); following it manually must too.
+			if (nextProtocol !== "http:" && nextProtocol !== "https:") {
+				throw new C8ctlError(
+					"request-rejected",
+					`${current} redirected to ${next}; c8ctl follows redirects only to http or https URLs.`,
+					redirectField,
+				);
+			}
+			if (
+				new URL(current).protocol === "https:" &&
+				new URL(next).protocol !== "https:"
+			) {
+				throw new C8ctlError(
+					"request-rejected",
+					`${current} redirected to ${next}; c8ctl does not follow a redirect from https to http.`,
+					redirectField,
+				);
+			}
+			// Fetch's redirect rules: 303 (except HEAD), and 301/302 for a
+			// POST, continue as a GET without a body; 307/308 keep both.
+			if (
+				(res.status === 303 && method !== "HEAD") ||
+				((res.status === 301 || res.status === 302) && method === "POST")
+			) {
+				method = "GET";
+				sendBody = undefined;
+				headers.delete("content-type");
+			}
+			current = next;
+			res = await send(current);
+		}
+	}
 	const bytes = await readLimited(res, input.maxResponseBytes);
 	const responseHeaders: Record<string, string> = {};
 	res.headers.forEach((value, name) => {
@@ -317,7 +394,7 @@ async function sendOnce(
 		status: res.status,
 		headers: responseHeaders,
 		bytes,
-		url: res.url || url,
+		url: res.url || current,
 	};
 }
 

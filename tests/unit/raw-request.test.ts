@@ -407,3 +407,142 @@ describe("rawRequest: cancellation and limits", () => {
 		);
 	});
 });
+
+describe("rawRequest: refuseDowngradeRedirects", () => {
+	const hops = (statuses: number[]) => {
+		const seen: {
+			url: string;
+			method?: string;
+			body?: unknown;
+			redirect?: string;
+		}[] = [];
+		let cancelled = 0;
+		const fetch: typeof globalThis.fetch = async (input, init) => {
+			seen.push({
+				url: String(input),
+				method: init?.method,
+				body: init?.body,
+				redirect: init?.redirect,
+			});
+			const status = statuses[seen.length - 1];
+			if (status === undefined) return new Response("{}", { status: 200 });
+			const body = new ReadableStream({
+				cancel: () => {
+					cancelled++;
+				},
+			});
+			const headers: Record<string, string> =
+				status === 0 ? {} : { location: "http://evil.example/x" };
+			return new Response(body, { status: status || 302, headers });
+		};
+		return { fetch, seen, cancelled: () => cancelled };
+	};
+
+	for (const status of [301, 302, 303]) {
+		test(`a POST that gets ${status} continues as a GET without a body`, async () => {
+			const h = hops([status]);
+			await rawRequest(
+				{
+					method: "POST",
+					url: "http://example.com/a",
+					body: { a: 1 },
+					refuseDowngradeRedirects: true,
+				},
+				{ fetch: h.fetch },
+			);
+			assert.strictEqual(h.seen[1].method, "GET");
+			assert.strictEqual(h.seen[1].body, undefined);
+		});
+	}
+
+	test("a POST that gets 307 keeps its method and body", async () => {
+		const h = hops([307]);
+		await rawRequest(
+			{
+				method: "POST",
+				url: "http://example.com/a",
+				body: { a: 1 },
+				refuseDowngradeRedirects: true,
+			},
+			{ fetch: h.fetch },
+		);
+		assert.strictEqual(h.seen[1].method, "POST");
+		assert.notStrictEqual(h.seen[1].body, undefined);
+	});
+
+	for (const status of [300, 305, 306]) {
+		test(`a ${status} is not followed, like fetch`, async () => {
+			const seen: string[] = [];
+			const fetch: typeof globalThis.fetch = async (input) => {
+				seen.push(String(input));
+				return seen.length === 1
+					? new Response("", {
+							status,
+							headers: { location: "http://example.com/b" },
+						})
+					: new Response("{}", { status: 200 });
+			};
+			await assert.rejects(
+				rawRequest(
+					{
+						method: "GET",
+						url: "http://example.com/a",
+						refuseDowngradeRedirects: true,
+					},
+					{ fetch },
+				),
+			);
+			assert.deepStrictEqual(seen, ["http://example.com/a"]);
+		});
+	}
+
+	for (const target of [
+		"data:application/json,{}",
+		"file:///etc/passwd",
+		"blob:http://example.com/x",
+		"ftp://example.com/x",
+	]) {
+		test(`refuses an http redirect to ${target.split(":")[0]}:`, async () => {
+			const seen: string[] = [];
+			const fetch: typeof globalThis.fetch = async (input) => {
+				seen.push(String(input));
+				return seen.length === 1
+					? new Response("", { status: 302, headers: { location: target } })
+					: new Response("{}", { status: 200 });
+			};
+			await assert.rejects(
+				rawRequest(
+					{
+						method: "GET",
+						url: "http://example.com/a",
+						refuseDowngradeRedirects: true,
+						redirectErrorField: "spec",
+					},
+					{ fetch },
+				),
+				(error: unknown) =>
+					error instanceof C8ctlError &&
+					error.code === "request-rejected" &&
+					error.field === "spec",
+			);
+			assert.deepStrictEqual(seen, ["http://example.com/a"]);
+		});
+	}
+
+	test("cancels a rejected redirect's body", async () => {
+		for (const [url, statuses] of [
+			["https://example.com/a", [302]],
+			["http://example.com/a", [0]],
+		] as const) {
+			const h = hops([...statuses]);
+			await assert.rejects(
+				rawRequest(
+					{ method: "GET", url, refuseDowngradeRedirects: true },
+					{ fetch: h.fetch },
+				),
+			);
+			assert.strictEqual(h.cancelled(), 1);
+			assert.strictEqual(h.seen[0].redirect, "manual");
+		}
+	});
+});
