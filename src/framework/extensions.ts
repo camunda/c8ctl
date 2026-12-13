@@ -67,6 +67,10 @@ export function extensionCatalog(extension: InstalledExtension): ApiCatalog {
 		catalog = createApiCatalog({
 			namespace: name,
 			operations: extension.operations,
+			// The spec's own API versions, never Camunda's.
+			...(extension.manifest.apiTitle && {
+				versionProduct: extension.manifest.apiTitle,
+			}),
 		});
 		catalogs.set(name, catalog);
 	}

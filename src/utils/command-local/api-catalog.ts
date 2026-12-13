@@ -77,6 +77,12 @@ export interface ApiCatalogSource {
 	 * parameter gets a `query-<name>` flag instead.
 	 */
 	readonly reservedFlags?: readonly string[];
+	/**
+	 * The product or API that `x-added-in-version` versions belong to, e.g.
+	 * `Camunda`. Help says `Available from <product> <version>`, or the
+	 * neutral `Added in version <version>` when it is not set.
+	 */
+	readonly versionProduct?: string;
 }
 
 /** A multipart body field filled with files from a flag. */
@@ -148,6 +154,8 @@ export interface ApiMatch {
 /** The generated commands of one API, and lookups over them. */
 export interface ApiCatalog {
 	readonly namespace: string;
+	/** The product `addedInVersion` belongs to (see `ApiCatalogSource`). */
+	readonly versionProduct?: string;
 	/** Every generated command, sorted by command path. */
 	commands(): readonly ApiCommand[];
 	/** Operations the SDK metadata marks as having no CLI command. */
@@ -270,6 +278,7 @@ export function createApiCatalog(source: ApiCatalogSource): ApiCatalog {
 
 	return {
 		namespace: source.namespace,
+		...(source.versionProduct && { versionProduct: source.versionProduct }),
 		commands: () => commands,
 		exclusions: () => excluded,
 		resources: () =>
