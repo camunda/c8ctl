@@ -71,7 +71,7 @@ fi
 # Typecheck the staged files (transitive imports are still resolved, so any
 # broken code reachable from a staged file is caught — but unrelated WIP in
 # src/ or tests/ won't block the commit). Skip if tsc is not installed.
-if [ ${#all_staged[@]} -gt 0 ] && npx --no-install tsc --version >/dev/null 2>&1; then
+if [ ${#all_staged[@]} -gt 0 ] && node node_modules/typescript/bin/tsc --version >/dev/null 2>&1; then
   repo_root=$(git rev-parse --show-toplevel)
   tmp_tsconfig=$(mktemp "$repo_root/.tsconfig.pre-commit.XXXXXX.json")
   trap 'rm -f "$tmp_tsconfig"' EXIT
@@ -92,7 +92,7 @@ if [ ${#all_staged[@]} -gt 0 ] && npx --no-install tsc --version >/dev/null 2>&1
 }
 EOF
 
-  npx --no-install tsc --noEmit -p "$tmp_tsconfig"
+  node node_modules/typescript/bin/tsc --noEmit -p "$tmp_tsconfig"
   TSC_EXIT=$?
   [ $TSC_EXIT -ne 0 ] && EXIT_CODE=$TSC_EXIT
 elif [ ${#all_staged[@]} -gt 0 ]; then
@@ -108,10 +108,10 @@ fi
 # working tree, not just the staged set. The dirty-file check above guarantees
 # staged src files match disk; only unstaged WIP in *other* files could surface
 # here, which is an acceptable trade for catching regressions at commit time
-# instead of in CI. Needs the TypeScript compiler API, so it shares the tsc
-# availability gate.
+# instead of in CI. Needs the TypeScript compiler API, which comes from the
+# typescript-compiler-api alias (TypeScript 6; TypeScript 7 no longer exports it).
 if [ $((${#staged_src[@]} + ${#staged_plugins[@]})) -gt 0 ]; then
-  if npx --no-install tsc --version >/dev/null 2>&1; then
+  if [ -f node_modules/typescript-compiler-api/package.json ]; then
     guard_output=$(npm run -s check:architecture 2>&1)
     if [ $? -ne 0 ]; then
       echo "pre-commit: architecture guards failed (npm run check:architecture):"
@@ -119,7 +119,7 @@ if [ $((${#staged_src[@]} + ${#staged_plugins[@]})) -gt 0 ]; then
       EXIT_CODE=1
     fi
   else
-    echo "pre-commit: Skipping architecture guards — tsc not installed locally. Run npm install first."
+    echo "pre-commit: Skipping architecture guards — TypeScript compiler API not installed locally. Run npm install first."
   fi
 fi
 

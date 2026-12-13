@@ -27,7 +27,7 @@ import { readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { operations as hubOperations } from "@camunda8/hub-api/operations";
 import { operations as clusterOperations } from "@camunda8/orchestration-cluster-api/operations";
-import ts from "typescript";
+import ts from "typescript-compiler-api";
 
 export const PROJECT_ROOT = resolve(import.meta.dirname, "..", "..");
 
