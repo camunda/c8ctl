@@ -160,6 +160,10 @@ manually (`kill`, or `taskkill` on Windows).
 
 Set `C8RUN_CACHE_DIR` environment variable to override.
 
+### Concurrent commands
+
+`cluster start`, `install`, `delete` and `purge` hold a per-version lock file (`c8run-<version>.lock` in the cache directory) while they change or launch an installation. A second command for the same version waits briefly (2 seconds, override with `C8CTL_CLUSTER_LOCK_WAIT_MS`) and then fails with the PID of the process holding the lock, so an install or delete can never remove a version that another `cluster start` is still bringing up. A lock left behind by a process that crashed is detected (its PID is gone or was reused) and taken over automatically.
+
 ### Download interruptions
 
 The c8run archive is several hundred MB. If the connection drops, `c8ctl cluster start` and `c8ctl cluster install` retry up to three times and resume from where the download stopped when the server supports it. A resumable partial is kept in the cache across command invocations and resumed only when its saved ETag or Last-Modified validator still matches; otherwise c8ctl explains why it restarts from zero. An attempt that receives no data for 60 seconds is aborted and retried. A very slow download emits one warning with an estimated completion time and options to try. If the download still fails, the error names the cause and suggests what to try:
