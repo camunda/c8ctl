@@ -282,12 +282,17 @@ describe("limbo plugins are adopted (#1049)", () => {
 				hoisted ? { [dep]: "^1.0.0" } : undefined,
 			);
 			writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+			writeStoreManifest({ [NAME]: "^1.0.0", [other]: "^1.0.0" });
 			writeRegistry([
 				{ name: NAME, source: NAME },
 				{ name: other, source: other },
 			]);
 			const r = run(dataDir, "upgrade", "plugin", NAME);
 			if (hoisted) {
+				assert.ok(
+					existsSync(join(dataDir, "plugins", "node_modules", dep)),
+					r.output,
+				);
 				assert.doesNotMatch(r.output, /Not modifying the plugin store/);
 				assert.match(r.output, /Upgrading plugin/);
 			} else {
@@ -306,6 +311,79 @@ describe("limbo plugins are adopted (#1049)", () => {
 		const r = run(dataDir, "upgrade", "plugin", NAME);
 		assert.match(r.output, /Not modifying the plugin store/);
 	});
+
+	function writeStoreManifest(
+		deps: Record<string, string>,
+		optional?: Record<string, string>,
+	) {
+		writeFileSync(
+			join(dataDir, "plugins", "package.json"),
+			JSON.stringify({
+				dependencies: deps,
+				...(optional ? { optionalDependencies: optional } : {}),
+			}),
+		);
+	}
+
+	for (const [label, depVersion, deps, optional, manifest] of [
+		[
+			"a parent registered but not listed in the store manifest",
+			"1.0.0",
+			{ "c8ctl-plugin-hoisted-dep": "^1.0.0" },
+			undefined,
+			false,
+		],
+		[
+			"a prerelease outside the requested range",
+			"1.1.0-beta.1",
+			{ "c8ctl-plugin-hoisted-dep": "^1.0.0" },
+			undefined,
+			true,
+		],
+		[
+			"a satisfied regular spec overridden by an optional file spec",
+			"1.0.0",
+			{ "c8ctl-plugin-hoisted-dep": "1.0.0" },
+			{ "c8ctl-plugin-hoisted-dep": "file:../dep" },
+			true,
+		],
+	] as const) {
+		test(`store guard: ${label} does not exempt the dependency`, () => {
+			const dep = "c8ctl-plugin-hoisted-dep";
+			const other = "c8ctl-plugin-other";
+			writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
+			const otherDir = join(dataDir, "plugins", "node_modules", other);
+			writePlugin(otherDir, other, deps);
+			if (optional) {
+				const pj = join(otherDir, "package.json");
+				writeFileSync(
+					pj,
+					JSON.stringify({
+						...JSON.parse(readFileSync(pj, "utf-8")),
+						optionalDependencies: optional,
+					}),
+				);
+			}
+			const depDir = join(dataDir, "plugins", "node_modules", dep);
+			writePlugin(depDir, dep);
+			const depPj = join(depDir, "package.json");
+			writeFileSync(
+				depPj,
+				JSON.stringify({
+					...JSON.parse(readFileSync(depPj, "utf-8")),
+					version: depVersion,
+				}),
+			);
+			if (manifest) writeStoreManifest({ [NAME]: "^1.0.0", [other]: "^1.0.0" });
+			else writeStoreManifest({ [NAME]: "^1.0.0" });
+			writeRegistry([
+				{ name: NAME, source: NAME },
+				{ name: other, source: other },
+			]);
+			const r = run(dataDir, "upgrade", "plugin", NAME);
+			assert.match(r.output, /Not modifying the plugin store/);
+		});
+	}
 
 	for (const [label, range] of [
 		["a version that does not satisfy the requested range", "^2.0.0"],

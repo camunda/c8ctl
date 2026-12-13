@@ -941,6 +941,10 @@ function hoistedDependencies(
 			continue;
 		}
 		if (typeof pkg !== "object" || pkg === null) continue;
+		// npm picks one spec when a name appears in several fields (optional
+		// wins over regular), so a copy is only kept for sure when it satisfies
+		// every spec listed for it.
+		const specs = new Map<string, unknown[]>();
 		for (const field of [
 			"dependencies",
 			"optionalDependencies",
@@ -949,14 +953,19 @@ function hoistedDependencies(
 			const deps: unknown = Reflect.get(pkg, field);
 			if (typeof deps !== "object" || deps === null) continue;
 			for (const [dep, range] of Object.entries(deps)) {
-				if (!NPM_PACKAGE_NAME.test(dep)) continue;
-				const resolved = resolveStoreDependency(nodeModules, dir, dep);
-				if (resolved === undefined) continue;
-				if (!satisfiesDependency(resolved, range)) continue;
-				if (resolved === join(nodeModules, ...dep.split("/")))
-					topLevel.add(dep);
-				queue.push(resolved);
+				const list = specs.get(dep) ?? [];
+				list.push(range);
+				specs.set(dep, list);
 			}
+		}
+		for (const [dep, ranges] of specs) {
+			if (!NPM_PACKAGE_NAME.test(dep)) continue;
+			const resolved = resolveStoreDependency(nodeModules, dir, dep);
+			if (resolved === undefined) continue;
+			if (!ranges.every((range) => satisfiesDependency(resolved, range)))
+				continue;
+			if (resolved === join(nodeModules, ...dep.split("/"))) topLevel.add(dep);
+			queue.push(resolved);
 		}
 	}
 	return topLevel;
@@ -968,7 +977,10 @@ function hoistedDependencies(
  * missing version) is false: the caller fails closed.
  */
 function satisfiesDependency(dir: string, range: unknown): boolean {
-	if (typeof range !== "string" || semver.validRange(range) === null)
+	if (
+		typeof range !== "string" ||
+		semver.validRange(range, { loose: true }) === null
+	)
 		return false;
 	try {
 		const pkg: unknown = JSON.parse(
@@ -980,8 +992,10 @@ function satisfiesDependency(dir: string, range: unknown): boolean {
 				: undefined;
 		return (
 			typeof version === "string" &&
-			semver.valid(version) !== null &&
-			semver.satisfies(version, range, { includePrerelease: true })
+			semver.valid(version, { loose: true }) !== null &&
+			// Same check as npm's dependency validator: loose, no prerelease
+			// inclusion.
+			semver.satisfies(version, range, { loose: true })
 		);
 	} catch {
 		return false;
@@ -1026,12 +1040,15 @@ function assertNoUnknownSourcePlugins(
 ): void {
 	const except = target;
 	const installed = scanInstalledPlugins(join(pluginsDir, "node_modules"));
-	const isKnown = (name: string) =>
-		isStorePackageRegistered(name) ||
-		storeDependencySpec(pluginsDir, name).kind !== "unknown";
+	// Only a plugin the store manifest lists survives npm's pruning, so only
+	// those keep their dependencies; registration in plugins.json is not enough.
 	const hoisted = hoistedDependencies(
 		pluginsDir,
-		[...installed].filter((name) => name !== target && isKnown(name)),
+		[...installed].filter(
+			(name) =>
+				name !== target &&
+				storeDependencySpec(pluginsDir, name).kind !== "unknown",
+		),
 	);
 	const unknown = [...installed].filter(
 		(name) =>
@@ -1237,6 +1254,9 @@ export const syncPluginsCommand = defineCommand(
 
 				// Fresh install
 				try {
+					// The reinstall may change what this plugin depends on, so its
+					// dependencies are no longer exempt from the store guard.
+					assertNoUnknownSourcePlugins(pluginsDir, plugin.name);
 					npm({
 						args: [
 							"install",
