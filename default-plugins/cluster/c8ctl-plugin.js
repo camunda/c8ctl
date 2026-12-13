@@ -13,6 +13,7 @@ import {
   closeSync,
   existsSync,
   fstatSync,
+  linkSync,
   mkdirSync,
   openSync,
   writeFileSync,
@@ -1162,30 +1163,27 @@ export function removeStaleLock(lockPath, observedRaw, { _beforeGuardRecheck } =
 }
 
 /**
- * Create the lock file with `content` and confirm this process owns it.
- * Returns false when the lock already exists, or when this writer was
- * displaced: a contender may judge a still-empty lock stale (a writer
- * suspended between create and write) and replace it, after which this
- * writer's write lands on an unlinked file. Re-reading the path and comparing
- * it with our unique content keeps a displaced writer out of the critical
- * section.
+ * Create the lock file with `content` already in it. The content is written to
+ * a private temp file first and published with an atomic `link`, which fails
+ * with EEXIST like `O_EXCL`. A published lock is therefore never empty, so no
+ * contender can judge a live writer's lock stale (the empty-lock staleness
+ * rule only covers locks left by older versions or crashed filesystems) and
+ * stale recovery can never delete a lock whose writer is mid-publication.
+ * Returns false when the lock already exists.
  */
-export function createLockFile(lockPath, content, { _afterCreate } = {}) {
-  let fd;
+export function createLockFile(lockPath, content, { _beforePublish } = {}) {
+  const tmpPath = `${lockPath}.${process.pid}.${randomUUID()}.new`;
+  writeFileSync(tmpPath, content, { flag: 'wx' });
   try {
-    fd = openSync(lockPath, 'wx');
+    _beforePublish?.();
+    linkSync(tmpPath, lockPath);
+    return true;
   } catch (error) {
     if (error && error.code === 'EEXIST') return false;
     throw error;
-  }
-  try {
-    _afterCreate?.();
-    writeFileSync(fd, content);
   } finally {
-    closeSync(fd);
+    rmSync(tmpPath, { force: true });
   }
-  const { missing, raw } = readLockOwner(lockPath);
-  return !missing && raw === content;
 }
 
 function installLockExitHook() {

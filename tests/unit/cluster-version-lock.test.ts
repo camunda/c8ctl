@@ -10,9 +10,9 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
-	unlinkSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
@@ -209,18 +209,37 @@ describe("Cluster Plugin – version lock", () => {
 		assert.strictEqual(existsSync(lockPath), false);
 	});
 
-	test("a writer displaced before writing its empty lock does not acquire it", () => {
+	test("a lock is never visible without its content", () => {
 		const lockPath = plugin.getVersionLockPath(tempDir, "8.9");
-		const replacement = JSON.stringify({ pid: process.pid, nonce: "other" });
+		let seen: string | undefined = "unset";
 		const acquired = plugin.createLockFile(lockPath, '{"nonce":"mine"}', {
-			_afterCreate: () => {
-				// A contender judged the empty lock stale and replaced it.
-				unlinkSync(lockPath);
-				writeFileSync(lockPath, replacement);
+			_beforePublish: () => {
+				// A stale-lock recoverer looking now must find no lock at all,
+				// never an empty one it could judge stale and delete.
+				seen = existsSync(lockPath)
+					? readFileSync(lockPath, "utf-8")
+					: undefined;
 			},
 		});
+		assert.strictEqual(seen, undefined);
+		assert.strictEqual(acquired, true);
+		assert.strictEqual(readFileSync(lockPath, "utf-8"), '{"nonce":"mine"}');
+		assert.deepStrictEqual(
+			readdirSync(tempDir, { recursive: true }).filter((f) =>
+				String(f).endsWith(".new"),
+			),
+			[],
+		);
+	});
+
+	test("a writer that loses the publish race does not acquire the lock", () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.9");
+		const other = JSON.stringify({ pid: process.pid, nonce: "other" });
+		const acquired = plugin.createLockFile(lockPath, '{"nonce":"mine"}', {
+			_beforePublish: () => writeFileSync(lockPath, other),
+		});
 		assert.strictEqual(acquired, false);
-		assert.strictEqual(readFileSync(lockPath, "utf-8"), replacement);
+		assert.strictEqual(readFileSync(lockPath, "utf-8"), other);
 	});
 
 	test("createLockFile acquires a free lock and refuses an existing one", () => {
