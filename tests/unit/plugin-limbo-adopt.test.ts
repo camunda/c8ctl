@@ -479,6 +479,32 @@ describe("limbo plugins are adopted (#1049)", () => {
 		});
 	}
 
+	for (const args of [
+		["load", "plugin", "another-plugin"],
+		["load", "plugin", "--from", "file:///nonexistent/another-plugin"],
+		["unload", "plugin", "other-registered-plugin"],
+	]) {
+		test(`${args.join(" ")} does not modify the store while an unknown-source plugin could be pruned`, () => {
+			writeFileSync(
+				join(dataDir, "plugins", "package.json"),
+				JSON.stringify({ dependencies: {} }),
+			);
+			writeRegistry([
+				{ name: "other-registered-plugin", source: "other-registered-plugin" },
+			]);
+			const r = run(dataDir, ...args);
+			assert.notStrictEqual(r.status, 0);
+			assert.match(r.output, /Not modifying the plugin store/);
+			assert.doesNotMatch(r.output, /Loading plugin|Unloading plugin/);
+			assert.ok(existsSync(join(dataDir, "plugins", "node_modules", NAME)));
+		});
+	}
+
+	test("unload --force of the unknown-source plugin itself is allowed", () => {
+		const r = run(dataDir, "unload", "plugin", NAME, "--force");
+		assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+	});
+
 	test("upgrade plugin does not adopt a traversal name", () => {
 		const r = run(dataDir, "upgrade", "plugin", `../node_modules/${NAME}`);
 		assert.notStrictEqual(r.status, 0);

@@ -201,6 +201,7 @@ export const loadPluginCommand = defineCommand(
 			if (fromUrl) {
 				// Snapshot existing plugins before installation so we can identify the new one
 				const existingPluginNames = getInstalledPluginNames(pluginsDir);
+				assertNoUnknownSourcePlugins(pluginsDir);
 
 				// Install from URL (file://, https://, git://, etc.)
 				logger.info(`Loading plugin from: ${fromUrl}...`);
@@ -232,6 +233,10 @@ export const loadPluginCommand = defineCommand(
 				if (!packageName)
 					throw new Error("unreachable: packageName is required");
 
+				assertNoUnknownSourcePlugins(
+					pluginsDir,
+					packageName.replace(/(?!^)@[^@/]*$/, ""),
+				);
 				logger.info(`Loading plugin: ${packageName}...`);
 				npm({
 					args: ["install", packageName, "--prefix", pluginsDir],
@@ -517,6 +522,9 @@ export const unloadPluginCommand = defineCommand(
 		}
 
 		const action = isRegistered ? "Unloading" : "Force-removing";
+		// npm uninstall reconciles the whole store against the manifest, so it
+		// would prune other unregistered plugins of unknown source too.
+		assertNoUnknownSourcePlugins(pluginsDir, packageName);
 		logger.info(`${action} plugin: ${packageName}...`);
 
 		try {
@@ -842,17 +850,21 @@ function adoptLimboPlugin(
  * unregistered plugins of unknown source: npm prunes store packages that the
  * manifest does not list, so installing another plugin could delete them.
  */
-function assertNoUnknownSourcePlugins(pluginsDir: string): void {
+function assertNoUnknownSourcePlugins(
+	pluginsDir: string,
+	except?: string,
+): void {
 	const unknown = [
 		...scanInstalledPlugins(join(pluginsDir, "node_modules")),
 	].filter(
 		(name) =>
+			name !== except &&
 			!isStorePackageRegistered(name) &&
 			storeDependencySpec(pluginsDir, name).kind === "unknown",
 	);
 	if (unknown.length > 0) {
 		throw new Error(
-			`Not modifying the plugin store: unregistered plugin(s) ${unknown.join(", ")} have an unknown install source and npm could remove them. Register them with "c8ctl load plugin" (with their source) or remove them first.`,
+			`Not modifying the plugin store: unregistered plugin(s) ${unknown.join(", ")} have an unknown install source and npm could remove them. Remove them first with "c8ctl unload plugin <name> --force", then load them again from their source.`,
 		);
 	}
 }
