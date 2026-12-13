@@ -884,8 +884,12 @@ async function downloadC8Run(config) {
 // How long an aborted extractor gets to exit before it is killed outright.
 const EXTRACTOR_KILL_GRACE_MS = 3000;
 
-/** Aborting `abortSignal` terminates the extractor; the promise settles once it has exited. */
-async function extractArchive(archivePath, targetDir, { abortSignal } = {}) {
+/**
+ * Aborting `abortSignal` terminates the extractor; the promise settles once it has exited.
+ * With `lock` ({ cacheDir, version }), the extractor is recorded in that held version
+ * lock, so the reservation outlives this process while the extractor still writes files.
+ */
+async function extractArchive(archivePath, targetDir, { abortSignal, lock } = {}) {
   const logger = getLogger();
   logger.info(`Extracting to ${targetDir}...`);
 
@@ -899,6 +903,14 @@ async function extractArchive(archivePath, targetDir, { abortSignal } = {}) {
 
   return new Promise((resolve, reject) => {
     const proc = spawn(command, args, { stdio: 'inherit' });
+    if (lock && proc.pid) {
+      // A failure to record must not abort the install: this process still holds the lock.
+      try {
+        recordVersionLockLauncher(lock.cacheDir, lock.version, proc.pid);
+      } catch (error) {
+        logger.warn(`Could not record the extractor in the version lock: ${error.message}`);
+      }
+    }
     let killTimer;
     const terminate = () => {
       proc.kill('SIGTERM');
@@ -946,6 +958,11 @@ async function extractArchive(archivePath, targetDir, { abortSignal } = {}) {
  * @param {{ archivePath: string, targetDir: string, platform: string }} opts
  * @returns {{ command: string, args: string[] }}
  */
+/** Test hook for extractArchive. */
+export function _extractArchive(archivePath, targetDir, opts) {
+  return extractArchive(archivePath, targetDir, opts);
+}
+
 export function resolveExtractCommand({ archivePath, targetDir, platform }) {
   if (archivePath.endsWith('.zip')) {
     if (platform === 'win32') {
@@ -1066,8 +1083,9 @@ export function isLockOwnerStale(owner, lockPath) {
     }
   }
   if (isRecordedProcessAlive(owner.pid, owner.signature)) return false;
-  // A holder killed after spawning c8run leaves its launcher behind, still
-  // starting the installation; keep the reservation until that launcher ends.
+  // A holder killed after spawning a child that works on the installation (the
+  // c8run launcher, or the archive extractor) leaves it behind; keep the
+  // reservation until that child ends.
   const launcher = owner.launcher;
   if (launcher && Number.isInteger(launcher.pid)) {
     return !isRecordedProcessAlive(launcher.pid, launcher.signature);
@@ -1085,7 +1103,7 @@ function isRecordedProcessAlive(pid, signature) {
 }
 
 /**
- * Record a child launcher (c8run) in a version lock this process holds, so the
+ * Record a child (the c8run launcher or the archive extractor) in a version lock this process holds, so the
  * reservation outlives this process while the launcher is still running.
  */
 export function recordVersionLockLauncher(cacheDir, version, launcherPid) {
@@ -1538,7 +1556,9 @@ export async function ensureC8RunInstalled(config) {
   if (config.requireGA) {
     await installGABuild(config, archivePath, installDir);
   } else {
-    await extractArchive(archivePath, installDir);
+    await extractArchive(archivePath, installDir, {
+      lock: { cacheDir: config.cacheDir, version: config.version },
+    });
   }
 
   // Clean up the downloaded archive to save disk space
@@ -1595,7 +1615,10 @@ async function installGABuild(config, archivePath, installDir) {
   });
 
   try {
-    extracting = extractArchive(archivePath, stagedDir, { abortSignal: extraction.signal });
+    extracting = extractArchive(archivePath, stagedDir, {
+      abortSignal: extraction.signal,
+      lock: { cacheDir: config.cacheDir, version: config.version },
+    });
     // On an interrupt the handler owns the shutdown; do not let the abort error unwind into the caller first.
     await extracting.catch((error) => {
       if (interrupted) return new Promise(() => {});

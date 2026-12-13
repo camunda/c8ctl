@@ -209,6 +209,26 @@ describe("Cluster Plugin – version lock", () => {
 		assert.strictEqual(existsSync(lockPath), false);
 	});
 
+	test("the archive extractor is recorded in the held version lock", async () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.9");
+		const release = await plugin.acquireVersionLock(tempDir, "8.9", {
+			timeoutMs: 0,
+		});
+		const archive = join(tempDir, "not-an-archive.tar.gz");
+		writeFileSync(archive, "garbage");
+		// The extraction fails, but the extractor was spawned and must be recorded.
+		await assert.rejects(
+			plugin._extractArchive(archive, join(tempDir, "out"), {
+				lock: { cacheDir: tempDir, version: "8.9" },
+			}),
+		);
+		const owner = JSON.parse(readFileSync(lockPath, "utf-8"));
+		assert.strictEqual(owner.pid, process.pid);
+		assert.ok(Number.isInteger(owner.launcher?.pid));
+		assert.notStrictEqual(owner.launcher.pid, process.pid);
+		release();
+	});
+
 	test("a lock is never visible without its content", () => {
 		const lockPath = plugin.getVersionLockPath(tempDir, "8.9");
 		let seen: string | undefined = "unset";
