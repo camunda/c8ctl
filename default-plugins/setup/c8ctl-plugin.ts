@@ -1259,9 +1259,11 @@ async function applySetupRemoval(
 	if (inventory.llmSecrets) {
 		try {
 			await spawnC8ctl(ctx, ["llm", "remove"], {
+				// logger.success prefixes its line with a status glyph, so
+				// match the confirmation anywhere in the line.
 				promoteStdoutLine: (line) =>
-					line.startsWith("Removed Camunda-provided LLM connector secrets") ||
-					line.startsWith("No Camunda-provided LLM connector secrets"),
+					line.includes("Removed Camunda-provided LLM connector secrets") ||
+					line.includes("No Camunda-provided LLM connector secrets"),
 				stderrPassthrough: true,
 			});
 		} catch (error) {

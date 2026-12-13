@@ -683,8 +683,8 @@ Object.defineProperty(childProcess, "spawn", {
 			return fakeChild(0, {
 				stdout:
 					present.length > 0
-						? `Removed Camunda-provided LLM connector secrets: ${present.join(", ")}.\n`
-						: "No Camunda-provided LLM connector secrets are set locally.\n",
+						? `✓ Removed Camunda-provided LLM connector secrets: ${present.join(", ")}.\n`
+						: "✓ No Camunda-provided LLM connector secrets are set locally.\n",
 			});
 		}
 		const mcpConflictPath = process.env.C8CTL_SETUP_STUB_MCP_CONFLICT_PATH;

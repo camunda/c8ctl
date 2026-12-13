@@ -2211,6 +2211,21 @@ describe("c8ctl setup", () => {
 				/Removed Camunda-provided LLM connector secrets: CAMUNDA_PROVIDED_LLM_API_KEY/,
 			);
 			assert.match(removed.stdout, /Setup removal finished\./);
+
+			// --quiet keeps the removal confirmation, which logger.success
+			// renders behind a status glyph.
+			const quiet = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--remove",
+				"--yes",
+				"--quiet",
+			);
+			assert.strictEqual(quiet.status, 0, quiet.stderr + quiet.stdout);
+			assert.match(
+				quiet.stdout,
+				/Removed Camunda-provided LLM connector secrets: CAMUNDA_PROVIDED_LLM_API_KEY/,
+			);
 			// The secrets go before the cluster teardown: deleting the c8run
 			// binaries first would orphan them. The running version is purged
 			// by `stop --purge`, so only the stop and the delete show up.
