@@ -932,6 +932,38 @@ describe("API catalog refresh", () => {
 			}
 		});
 
+		test("--from-cluster does not look up the root once the path's spec is valid", async () => {
+			const seen: string[] = [];
+			intercept = (req, res) => {
+				seen.push(req.url ?? "");
+				if (req.url === "/core/v3/api-docs/swagger-config") {
+					res.statusCode = 404;
+					res.end();
+					return true;
+				}
+				if (req.url?.startsWith("/core/v3/api-docs/")) {
+					req.url = req.url.slice("/core".length);
+				}
+				return false;
+			};
+			try {
+				const result = await refreshApiCatalog(
+					{ namespace: "cluster-api", fromCluster: { target: coreTarget() } },
+					{ dataDir },
+				);
+				assert.deepStrictEqual(result.manifest.source, {
+					kind: "cluster",
+					url: `http://127.0.0.1:${port}/core${DEFAULT_GROUP_PATH}`,
+				});
+				assert.ok(
+					!seen.includes("/v3/api-docs/swagger-config"),
+					`root swagger-config was requested: ${seen.join(", ")}`,
+				);
+			} finally {
+				intercept = undefined;
+			}
+		});
+
 		test("clusterSpecBases tries the REST address's parent, then the origin", () => {
 			assert.deepStrictEqual(clusterSpecBases("https://h/core/v2"), [
 				"https://h/core",

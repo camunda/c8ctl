@@ -445,18 +445,25 @@ async function fetchInto(
 		// Each base contributes its advertised document, else its default
 		// one; a 404, or a document that is not the API group (e.g. a
 		// gateway answering any path), moves on to the next base's document.
-		const candidates: string[] = [];
-		for (const base of bases) {
-			const advertised = await clusterSpecUrl(base, headers, clientCtx);
-			const candidate = advertised ?? `${base}${CLUSTER_SPEC_PATH}`;
-			if (!candidates.includes(candidate)) candidates.push(candidate);
+		// Each base is discovered, fetched and validated before the next
+		// one is looked up, so a slow later base never delays a good one.
+		const tried = new Set<string>();
+		async function* candidates(): AsyncGenerator<string> {
+			for (const base of bases) {
+				const advertised = await clusterSpecUrl(base, headers, clientCtx);
+				const candidate = advertised ?? `${base}${CLUSTER_SPEC_PATH}`;
+				if (tried.has(candidate)) continue;
+				tried.add(candidate);
+				yield candidate;
+			}
 		}
 		// Sent with the client's fetch: a gateway profile's custom headers.
 		let res: Awaited<ReturnType<typeof rawResponse>> | undefined;
-		let url = candidates[0] ?? "";
+		let url = "";
 		let notFound: C8ctlError | undefined;
 		let rejected: unknown;
-		for (const candidate of candidates) {
+		for await (const candidate of candidates()) {
+			url ||= candidate;
 			try {
 				res = await rawResponse(
 					{
