@@ -204,6 +204,38 @@ describe("Cluster Plugin – linked local builds", () => {
 		await plugin.ensureC8RunInstalled({ cacheDir, version: "8.10" });
 	});
 
+	test("ensureC8RunInstalled refuses an unprefixed linked prerelease named by --as", async () => {
+		const pre = join(root, "8.10.0-alpha1");
+		mkdirSync(pre);
+		writeFileSync(join(pre, C8RUN_BINARY), "");
+		symlinkSync(pre, join(cacheDir, "c8run-8.10"), linkType);
+		await assert.rejects(
+			plugin.ensureC8RunInstalled({
+				cacheDir,
+				version: "8.10",
+				requireGA: true,
+			}),
+			/linked to a local prerelease build/,
+		);
+	});
+
+	test("stable alias selection skips a linked prerelease for an installed GA", () => {
+		const pre = join(root, "c8run-8.10.0-alpha1");
+		mkdirSync(pre);
+		writeFileSync(join(pre, C8RUN_BINARY), "");
+		symlinkSync(pre, join(cacheDir, "c8run-8.10"), linkType);
+		mkdirSync(join(cacheDir, "c8run-8.10.2"));
+		writeFileSync(join(cacheDir, "c8run-8.10.2", C8RUN_BINARY), "");
+		assert.strictEqual(
+			plugin._findInstalledAliasTarget(cacheDir, "8.10", "stable"),
+			"8.10.2",
+		);
+		assert.strictEqual(
+			plugin._findInstalledAliasTarget(cacheDir, "8.10", "latest"),
+			"8.10",
+		);
+	});
+
 	test("assertPlanCurrent rejects a link swapped for its target directory", async () => {
 		const link = join(cacheDir, "c8run-8.10.0");
 		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0");

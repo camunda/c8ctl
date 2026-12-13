@@ -282,7 +282,10 @@ function findInstalledAliasTarget(cacheDir, value, alias, { includeRecoverable =
   const accepts = (version) => {
     const build = installedBuildName(cacheDir, version, { includeRecoverable });
     if (!build) return false;
-    return alias !== 'stable' || !isPrereleaseBuild(build);
+    if (alias !== 'stable') return true;
+    if (isPrereleaseBuild(build)) return false;
+    // A linked local build (#623) is named by its target, not its cache entry.
+    return !(isLinkedInstall(cacheDir, version) && installedPrereleaseBuild(cacheDir, version));
   };
 
   if (accepts(value)) return value;
@@ -402,7 +405,9 @@ function installedPrereleaseBuild(cacheDir, version) {
       } catch {
         continue;
       }
-      if (real.startsWith('c8run-') && isPrereleaseBuild(real)) return real;
+      // Targets may be named with or without the `c8run-` prefix.
+      const name = real.startsWith('c8run-') ? real : `c8run-${real}`;
+      if (isPrereleaseBuild(name)) return name;
     }
   }
   return null;
