@@ -71,6 +71,19 @@ const restrip = (source: string): string => {
 	}
 };
 
+const isInvalidTypeScript = (source: string): boolean => {
+	try {
+		module.stripTypeScriptTypes(source);
+		return false;
+	} catch (error) {
+		return (
+			error instanceof Error &&
+			"code" in error &&
+			error.code === "ERR_INVALID_TYPESCRIPT_SYNTAX"
+		);
+	}
+};
+
 const onDisk = (url: string, source: string): string => {
 	try {
 		const now = readFileSync(fileURLToPath(url), "utf8");
@@ -100,11 +113,14 @@ process.on("uncaughtExceptionMonitor", (error) => {
 	) {
 		return;
 	}
+	const failingUrl =
+		[...recent].reverse().find(({ source }) => isInvalidTypeScript(source))
+			?.url ?? failing;
 	const lines = recent.map(
 		({ url, source }) =>
 			`  ${url} (${source.length} chars, ${hash(source)}): ${onDisk(url, source)}; ${restrip(source)}`,
 	);
 	process.stderr.write(
-		`[ts-strip-diagnostics] ${error.message}\n[ts-strip-diagnostics] failing module: ${failing === undefined ? "unknown" : `${failing}: ${failingNow(failing)}`}\n[ts-strip-diagnostics] last ${recent.length} TypeScript modules loaded, newest last:\n${lines.join("\n")}\n`,
+		`[ts-strip-diagnostics] ${error.message}\n[ts-strip-diagnostics] failing module: ${failingUrl === undefined ? "unknown" : `${failingUrl}: ${failingNow(failingUrl)}`}\n[ts-strip-diagnostics] last ${recent.length} TypeScript modules loaded, newest last:\n${lines.join("\n")}\n`,
 	);
 });

@@ -154,7 +154,7 @@ A flag handler is called as `handler(args, flags, ctx)`. Read global flags from 
 | `--yes` | `ctx.yes` |
 | `--fields` | `ctx.fields` |
 
-`ctx` also carries `ctx.logger`, `ctx.prompt` and a lazily created `ctx.client`. A bare-function handler receives `ctx` as its third argument too, after a `flags` argument that is `undefined`.
+`ctx` also carries `ctx.logger`, `ctx.prompt` and a lazily created `ctx.client`. A bare-function handler receives `ctx` as its third argument too, after a `flags` argument that is `undefined`. Undeclared flags the user typed (for example a mistyped `--harnes`) are warned about and dropped by the host; their names are exposed as `ctx.unrecognizedFlags` so destructive commands can reject them instead of running with a broader scope than intended. Option-like values a string flag swallowed (for example `--fields -harness=cursor`) remain ordinary values — the host exposes them as `ctx.suspiciousFlagValues` without warning, so destructive commands can reject them while other plugins keep receiving them.
 
 #### How flag values are parsed
 
@@ -303,7 +303,7 @@ c8ctl then refuses `load plugin` / `upgrade plugin` / `downgrade plugin` on a ho
 
 Range evaluation delegates to `semver` (npm's own library for `engines` fields), with `includePrerelease` on, so the full npm range grammar is supported — comparators (`>=`, `>`, `<=`, `<`, `^`, `~`, an exact version, `*`), set unions (`"^3 || ^4"`), hyphen ranges (`"3.3.0 - 4.0.0"`), and partial or wildcard versions (`"^4"`, `"4.x"`). Prereleases order as semver specifies (`>=4.0.0` excludes `4.0.0-alpha.1`, and `^4.1.0` excludes `5.0.0-alpha.1`).
 
-A range `semver` cannot parse (`"latest"`, `">=four"`) lands on the same fail-open path as c8ctl running as an unpublished development build: the plugin stays fully enabled, because the check never disables a plugin over a question it could not answer. See [docs/plugins.md](docs/plugins.md#the-c8ctl-version-a-plugin-needs) for the user-facing view.
+A range `semver` cannot parse (`"latest"`, `">=four"`) lands on the same fail-open path as c8ctl running as an unpublished development build: the plugin stays fully enabled, because the check never disables a plugin over a question it could not answer. See [docs/plugins.md](docs/plugins.md#the-cli-version-a-plugin-needs) for the user-facing view.
 
 ### Running npm from a plugin
 

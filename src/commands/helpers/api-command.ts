@@ -1,0 +1,425 @@
+/**
+ * The generic handler of generated API commands
+ * (`c8ctl <namespace> <resource> <verb>`), shared by every API catalogue
+ * (`cluster-api`, `hub`). An API plugs in through an `ApiCommandDescriptor`:
+ * its catalogue, its help, and how a command's input is completed, previewed
+ * and sent.
+ *
+ * Path parameters are positionals, query parameters are flags and the body
+ * is `--body` (JSON, or `@file`). The command builds one client input; the
+ * same value is sent, or previewed by `--dry-run`, so the two cannot drift.
+ */
+
+import { readFileSync } from "node:fs";
+import { basename } from "node:path";
+import { C8ctlError, isRecord, type Logger } from "../../core/index.ts";
+import {
+	type CommandContext,
+	type CommandResult,
+	defineCommand,
+} from "../../framework/index.ts";
+import {
+	type ApiCatalog,
+	type ApiCommand,
+	isRefreshableApiCatalog,
+} from "../../utils/index.ts";
+
+/** A request as `--dry-run` shows it. */
+export interface ApiRequestPreview {
+	readonly method: string;
+	readonly url: string;
+	readonly body?: unknown;
+}
+
+/** How one API's generated commands are completed, previewed and sent. */
+export interface ApiCommandDescriptor {
+	readonly catalog: ApiCatalog;
+	/** Show the command list (or, with `json`, the catalog as JSON). */
+	showHelp(logger: Logger, options?: { json?: boolean }): void;
+	/** Complete the client input before it is previewed or sent (e.g. defaults). */
+	prepare?(
+		ctx: CommandContext,
+		command: ApiCommand,
+		input: Record<string, unknown>,
+	): Record<string, unknown>;
+	/**
+	 * The request `input` makes, built from the SDK's operation map. `parts`
+	 * is the same input before flattening, for an API that keeps the body
+	 * apart from the parameters.
+	 */
+	preview(
+		ctx: CommandContext,
+		command: ApiCommand,
+		input: Record<string, unknown>,
+		parts: ApiInputParts,
+	): ApiRequestPreview;
+	/**
+	 * `c8ctl <namespace> refresh`: rebuild the catalogue from a newer spec
+	 * (or `--reset` it to the SDK's).
+	 */
+	refresh?(
+		ctx: CommandContext,
+		flags: Readonly<Record<string, unknown>>,
+	): Promise<CommandResult>;
+	/** Send the request; failures become `C8ctlError`s. */
+	send(
+		ctx: CommandContext,
+		command: ApiCommand,
+		input: Record<string, unknown>,
+		parts: ApiInputParts,
+	): Promise<unknown>;
+}
+
+function invalid(message: string, field?: string): C8ctlError {
+	return new C8ctlError("invalid-input", message, field ? { field } : {});
+}
+
+/** Read a file the user named; an unreadable file is invalid input for `field`. */
+function readUserFile(path: string, field: string): Buffer {
+	try {
+		return readFileSync(path);
+	} catch (error) {
+		throw invalid(
+			`Cannot read --${field} file ${path}: ${error instanceof Error ? error.message : String(error)}`,
+			field,
+		);
+	}
+}
+
+/** Parse `--body`: inline JSON, or `@<path>` to read JSON from a file. */
+function parseBody(raw: string): Record<string, unknown> {
+	const text = raw.startsWith("@")
+		? readUserFile(raw.slice(1), "body").toString("utf8")
+		: raw;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text);
+	} catch (error) {
+		throw invalid(
+			`--body is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+			"body",
+		);
+	}
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		throw invalid("--body must be a JSON object", "body");
+	}
+	return Object.fromEntries(Object.entries(parsed));
+}
+
+function fileList(value: unknown): string[] {
+	if (typeof value === "string") return [value];
+	return Array.isArray(value)
+		? value.filter((v): v is string => typeof v === "string")
+		: [];
+}
+
+/**
+ * The file uploads of a multipart command, as the SDK's `File` parts: each
+ * body field is filled from its own flag (`--file`, or e.g. `--readme`).
+ */
+function fileParts(
+	catalog: ApiCatalog,
+	command: ApiCommand,
+	name: string,
+	values: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+	const accepted = new Set(command.fileFields.map((f) => f.flag));
+	for (const flag of catalog.fileFlags().keys()) {
+		if (!accepted.has(flag) && fileList(own(values, flag)).length > 0) {
+			throw invalid(`'${name}' does not take --${flag}`, flag);
+		}
+	}
+	const parts = nameMap();
+	for (const field of command.fileFields) {
+		const paths = fileList(own(values, field.flag));
+		if (paths.length === 0) {
+			throw invalid(`--${field.flag} is required for '${name}'`, field.flag);
+		}
+		if (!field.multiple && paths.length > 1) {
+			throw invalid(`'${name}' takes exactly one --${field.flag}`, field.flag);
+		}
+		const files = paths.map(
+			(path) =>
+				new File([readUserFile(path, field.flag)], basename(path), {
+					type: "application/octet-stream",
+				}),
+		);
+		parts[field.name] = field.multiple ? files : files[0];
+	}
+	return parts;
+}
+
+/** A dry-run body with uploaded files shown by name and size. */
+function previewBody(body: unknown): unknown {
+	if (body instanceof File) return { file: body.name, size: body.size };
+	if (Array.isArray(body)) return body.map(previewBody);
+	if (typeof body === "object" && body !== null) {
+		return Object.fromEntries(
+			Object.entries(body).map(([k, v]) => [k, previewBody(v)]),
+		);
+	}
+	return body;
+}
+
+/**
+ * The own value of `key` in `record`: a parameter named like an inherited
+ * property (`constructor`, `toString`, `__proto__`) is not read from the
+ * prototype.
+ */
+function own(record: Readonly<Record<string, unknown>>, key: string): unknown {
+	return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+/** A map keyed by spec-derived names: no prototype, so `__proto__` is a key. */
+function nameMap(): Record<string, unknown> {
+	return Object.create(null);
+}
+
+/** A command's input before flattening. */
+export interface ApiInputParts {
+	/** Positional parameters (path, or query bound to a positional), by name. */
+	readonly params: Record<string, unknown>;
+	/**
+	 * Query parameters given as flags, by name: kept apart from `params` so a
+	 * query parameter may share a path parameter's name.
+	 */
+	readonly query: Record<string, unknown>;
+	/** The parsed `--body`, when given (even `{}`). */
+	readonly body?: Record<string, unknown>;
+	/** Multipart file fields. */
+	readonly files: Record<string, unknown>;
+}
+
+/**
+ * The flattened client-method input of a command: path parameters, query
+ * parameters and body fields in one object, as the SDK clients take it.
+ */
+export function apiInput(
+	args: Parameters<typeof apiInputParts>[0],
+): Record<string, unknown> {
+	return flatten(apiInputParts(args));
+}
+
+function flatten(parts: ApiInputParts): Record<string, unknown> {
+	return Object.assign(
+		nameMap(),
+		parts.body,
+		parts.files,
+		parts.query,
+		parts.params,
+	);
+}
+
+/** The input of a command: its parameters, body and files, apart. */
+export function apiInputParts({
+	catalog,
+	command,
+	args,
+	values,
+}: {
+	catalog: ApiCatalog;
+	command: ApiCommand;
+	args: readonly string[];
+	values: Readonly<Record<string, unknown>>;
+}): ApiInputParts {
+	const name = `${catalog.namespace} ${command.command.join(" ")}`;
+	if (args.length < command.positionals.length) {
+		const missing = command.positionals.slice(args.length);
+		throw invalid(
+			`Missing ${missing.map((p) => `<${p}>`).join(" ")} for '${name}'. Usage: c8ctl ${name} ${command.positionals.map((p) => `<${p}>`).join(" ")}`,
+			missing[0],
+		);
+	}
+	if (args.length > command.positionals.length) {
+		throw invalid(
+			`Unexpected argument(s) for '${name}': ${args.slice(command.positionals.length).join(" ")}`,
+		);
+	}
+	const accepted = new Set(command.queryFlags.map((q) => q.flag));
+	for (const flag of catalog.queryFlags().keys()) {
+		if (own(values, flag) !== undefined && !accepted.has(flag)) {
+			throw invalid(`'${name}' does not take --${flag}`, flag);
+		}
+	}
+	if (typeof values.body === "boolean" || values.body === "") {
+		throw invalid("--body needs a value: JSON, or @<file>", "body");
+	}
+	let body: Record<string, unknown> | undefined;
+	if (typeof values.body === "string") {
+		if (!command.hasBody) {
+			throw invalid(`'${name}' does not take a request body`, "body");
+		}
+		body = parseBody(values.body);
+	}
+	const files = fileParts(catalog, command, name, values);
+	const params = nameMap();
+	command.positionals.forEach((param, i) => {
+		params[param] = args[i];
+	});
+	const query = nameMap();
+	for (const q of command.queryFlags) {
+		const value = own(values, q.flag);
+		if (typeof value === "boolean" || value === "") {
+			throw invalid(`--${q.flag} needs a value`, q.flag);
+		}
+		if (typeof value === "string") query[q.param] = value;
+		else if (
+			q.required &&
+			!(params[q.param] !== undefined && !command.path.includes(`{${q.param}}`))
+		) {
+			// A required query parameter is supplied only by a positional bound
+			// to the query, not by a path parameter of the same name.
+			throw invalid(`--${q.flag} is required for '${name}'`, q.flag);
+		}
+	}
+	return { params, query, ...(body !== undefined && { body }), files };
+}
+
+function isBinary(value: unknown): value is Blob | ArrayBuffer | Uint8Array {
+	return (
+		value instanceof ArrayBuffer ||
+		value instanceof Uint8Array ||
+		(typeof Blob !== "undefined" && value instanceof Blob)
+	);
+}
+
+async function writeBinary(value: Blob | ArrayBuffer | Uint8Array) {
+	const bytes =
+		value instanceof Uint8Array
+			? value
+			: new Uint8Array(
+					value instanceof ArrayBuffer ? value : await value.arrayBuffer(),
+				);
+	process.stdout.write(bytes);
+}
+
+/** Render the response of a generated command. */
+async function renderResponse(
+	command: ApiCommand,
+	result: unknown,
+): Promise<CommandResult> {
+	if (isBinary(result)) {
+		await writeBinary(result);
+		return { kind: "none" };
+	}
+	if (typeof result === "string") return { kind: "raw", content: result };
+	if (result === undefined || result === null || result === "") {
+		return {
+			kind: "success",
+			message: `${command.summary || command.operationId} succeeded`,
+		};
+	}
+	return { kind: "get", data: withoutSdkInternals(command, result) };
+}
+
+/**
+ * The SDK enriches each activated job with its own `log` and `clock`
+ * objects (and an `acknowledged` flag): they are not REST response
+ * fields, so they are not printed.
+ */
+const SDK_JOB_INTERNALS = new Set(["log", "clock", "acknowledged"]);
+
+function withoutSdkInternals(command: ApiCommand, result: unknown): unknown {
+	if (command.operationId !== "activateJobs" || !isRecord(result)) {
+		return result;
+	}
+	const { jobs } = result;
+	if (!Array.isArray(jobs)) return result;
+	return {
+		...result,
+		jobs: jobs.map((job: unknown) =>
+			isRecord(job)
+				? Object.fromEntries(
+						Object.entries(job).filter(
+							([key, value]) =>
+								!SDK_JOB_INTERNALS.has(key) && typeof value !== "function",
+						),
+					)
+				: job,
+		),
+	};
+}
+
+/**
+ * Run one generated command of a namespace: `words` are the command words
+ * and positionals after the namespace verb.
+ */
+export async function runApiCommand(
+	verb: string,
+	descriptor: ApiCommandDescriptor,
+	ctx: CommandContext,
+	words: readonly string[],
+	flags: Readonly<Record<string, unknown>>,
+): Promise<CommandResult | undefined> {
+	const { catalog } = descriptor;
+	if (words.length === 0) {
+		descriptor.showHelp(ctx.logger);
+		return undefined;
+	}
+	if (words.length === 1 && words[0] === "catalog") {
+		descriptor.showHelp(ctx.logger, { json: true });
+		return undefined;
+	}
+	if (words.length === 1 && words[0] === "refresh" && descriptor.refresh) {
+		return descriptor.refresh(ctx, flags);
+	}
+	if (isRefreshableApiCatalog(catalog)) {
+		const origin = catalog.origin();
+		if (origin.kind === "sdk" && origin.warning)
+			ctx.logger.warn(origin.warning);
+	}
+	const match = catalog.find(words);
+	if (!match) {
+		throw invalid(
+			`Unknown ${verb} command: ${words.join(" ")}. Run 'c8ctl ${verb} --help' for the list.`,
+		);
+	}
+	const { command } = match;
+	const parts = apiInputParts({
+		catalog,
+		command,
+		args: match.args,
+		values: flags,
+	});
+	const raw = flatten(parts);
+	const input = descriptor.prepare?.(ctx, command, raw) ?? raw;
+	if (ctx.isDryRun) {
+		// The preview splits the same input the client is sent.
+		const { method, url, body } = descriptor.preview(
+			ctx,
+			command,
+			input,
+			parts,
+		);
+		return {
+			kind: "dryRun",
+			info: {
+				dryRun: true,
+				command: `${verb} ${command.command.join(" ")}`,
+				method,
+				url,
+				...(body !== undefined && { body: previewBody(body) }),
+			},
+		};
+	}
+	return renderResponse(
+		command,
+		await descriptor.send(ctx, command, input, parts),
+	);
+}
+
+/** The handler of every generated command under one namespace verb. */
+export function defineApiCommand(
+	verb: "cluster-api" | "hub",
+	descriptor: ApiCommandDescriptor,
+) {
+	return defineCommand(verb, "", async (ctx, flags) =>
+		runApiCommand(
+			verb,
+			descriptor,
+			ctx,
+			ctx.resource ? [ctx.resource, ...ctx.positionals] : ctx.positionals,
+			flags,
+		),
+	);
+}

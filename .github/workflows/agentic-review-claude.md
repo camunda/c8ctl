@@ -13,6 +13,7 @@ permissions:
   contents: read
   issues: read
   pull-requests: read
+  copilot-requests: none
 imports:
   - shared/agentic-common.md
   - shared/agentic-report-review.md
@@ -23,6 +24,14 @@ env:
 engine:
   id: claude
   model: opus
+  # gh-aw v1.4.8 cannot check the release age of npm-installed engines: it
+  # asks the registry for abbreviated metadata, which has no `time` field, so
+  # the default 3-day cooldown only ever warns. The compiler pins the Claude
+  # Code version (see `engine_versions` in the lock file): when a gh-aw update
+  # changes it, check by hand that the release is at least 3 days old
+  # (`npm view @anthropic-ai/claude-code time`). Remove this override once
+  # gh-aw reads the full npm metadata.
+  cooldown: 0
 max-turns: 30
 timeout-minutes: 30
 max-ai-credits: 100
@@ -34,10 +43,11 @@ sandbox:
     token-steering: false
 safe-outputs:
   github-token: ${{ secrets.GITHUB_TOKEN }}
-  missing-tool: false
-  missing-data: false
+  report-missing-tool: false
+  report-missing-data: false
   report-failed-jobs: false
   report-failure-as-issue: false
+  report-issues: false
   report-incomplete:
     create-issue: false
   threat-detection:

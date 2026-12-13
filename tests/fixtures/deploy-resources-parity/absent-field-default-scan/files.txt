@@ -1,6 +1,7 @@
 main.bpmn
 rules.dmn
 review.form
+script.rpa
 README.md
 prompt.md
 .hidden.bpmn

@@ -21,12 +21,14 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import {
 	c8runCacheDir,
+	camunda8RunInstallDirs,
 	checkLocalClusterHealth,
+	checkLocalClusterTopology,
 	type HealthFetch,
 	installedCamunda8RunVersions,
 	isCamunda8RunInstalled,
 	LOCAL_CLUSTER_HEALTH_URL,
-} from "../../src/utils/index.ts";
+} from "../../default-plugins/setup/detectors.ts";
 
 // @ts-expect-error — JS plugin has no declaration file
 const plugin = await import("../../default-plugins/cluster/c8ctl-plugin.js");
@@ -201,6 +203,27 @@ describe("installedCamunda8RunVersions()", () => {
 	});
 });
 
+describe("camunda8RunInstallDirs()", () => {
+	test("lists every install directory, even without a binary, in version order", () => {
+		writeBinary("c8run-8.10.0", BINARY);
+		writeBinary("c8run-8.9", BINARY);
+		mkdirSync(join(cacheDir, "c8run-8.11.0-alpha1")); // half-extracted
+		mkdirSync(join(cacheDir, "not-c8run"));
+		assert.deepStrictEqual(camunda8RunInstallDirs({ cacheDir }), [
+			"8.9",
+			"8.10.0",
+			"8.11.0-alpha1",
+		]);
+	});
+
+	test("is empty when the cache does not exist", () => {
+		assert.deepStrictEqual(
+			camunda8RunInstallDirs({ cacheDir: join(cacheDir, "missing") }),
+			[],
+		);
+	});
+});
+
 describe("checkLocalClusterHealth()", () => {
 	const respond =
 		(response: () => Promise<Response>): HealthFetch =>
@@ -317,6 +340,70 @@ describe("checkLocalClusterHealth()", () => {
 		assert.deepStrictEqual(result, {
 			healthy: false,
 			detail: "not reachable (timed out after 0.02s)",
+		});
+	});
+});
+
+describe("checkLocalClusterTopology()", () => {
+	test("verified when 8080 answers a topology, without credentials", async () => {
+		const calls: { url: string; init: unknown }[] = [];
+		const result = await checkLocalClusterTopology({
+			fetch: async (url, init) => {
+				calls.push({ url, init });
+				return Response.json({ brokers: [{ nodeId: 0 }], clusterSize: 1 });
+			},
+		});
+		assert.deepStrictEqual(result, {
+			verified: true,
+			detail: "topology with 1 broker",
+		});
+		assert.strictEqual(calls[0]?.url, "http://localhost:8080/v2/topology");
+		assert.ok(!JSON.stringify(calls[0]?.init).includes("uthorization"));
+	});
+
+	test("a redirect is not followed and not verified", async () => {
+		const inits: { redirect: string }[] = [];
+		const result = await checkLocalClusterTopology({
+			fetch: async (_url, init) => {
+				inits.push(init);
+				return new Response(null, {
+					status: 302,
+					headers: { location: "http://localhost:18080/v2/topology" },
+				});
+			},
+		});
+		assert.deepStrictEqual(result, { verified: false, detail: "redirected" });
+		assert.strictEqual(inits[0]?.redirect, "manual");
+		const health = await checkLocalClusterHealth({
+			fetch: async (_url, init) => {
+				inits.push(init);
+				return new Response(null, { status: 307 });
+			},
+		});
+		assert.deepStrictEqual(health, { healthy: false, detail: "redirected" });
+		assert.strictEqual(inits[1]?.redirect, "manual");
+	});
+
+	test("not verified for a non-topology body", async () => {
+		const result = await checkLocalClusterTopology({
+			fetch: async () => Response.json({ status: "UP" }),
+		});
+		assert.strictEqual(result.verified, false);
+	});
+
+	test("not verified for an HTTP error or unreachable port", async () => {
+		const notFound = await checkLocalClusterTopology({
+			fetch: async () => new Response("nope", { status: 404 }),
+		});
+		assert.deepStrictEqual(notFound, { verified: false, detail: "HTTP 404" });
+		const refused = await checkLocalClusterTopology({
+			fetch: async () => {
+				throw Object.assign(new Error("x"), { code: "ECONNREFUSED" });
+			},
+		});
+		assert.deepStrictEqual(refused, {
+			verified: false,
+			detail: "not reachable (ECONNREFUSED)",
 		});
 	});
 });

@@ -15,11 +15,10 @@
  */
 
 import { existsSync, readFileSync, statSync } from "node:fs";
-import {
+import nodePath, {
 	dirname,
 	isAbsolute,
 	join,
-	matchesGlob,
 	relative,
 	resolve,
 	sep,
@@ -38,6 +37,8 @@ export interface Ignore {
 export interface ParsedPattern {
 	negate: boolean;
 	globs: string[];
+	/** Match only this path entry, not descendants inherited from a directory. */
+	entryGlobs: string[];
 }
 
 /**
@@ -81,29 +82,42 @@ export function parsePattern(raw: string): ParsedPattern | null {
 	const anchored = withoutNegate.startsWith("/") || pattern.includes("/");
 
 	let globs: string[];
-	if (dirOnly) {
+	let entryGlobs: string[];
+	if (dirOnly && pattern.endsWith("/**")) {
+		// Directory-only with a trailing globstar (`dir/**/`): match the
+		// subfolders of `dir/` (at any depth) and their contents, but NOT the
+		// `dir/` entry itself — `**` would otherwise match zero segments, so
+		// `dir/` (and files directly inside it) would match. Mirrors git.
+		const core = pattern.slice(0, -3);
+		globs = [`${core}/*/`, `${core}/*/**/`, `${core}/*/*`, `${core}/*/*/**`];
+		entryGlobs = [`${core}/*/`, `${core}/*/**/`];
+	} else if (dirOnly) {
 		// Directory-only (`dir/`): match the directory entry (queried with a
 		// trailing slash) and everything under it, but NOT a bare path of the
 		// same name. `dir/**` matches `dir/` and `dir/child`, never bare `dir`.
 		globs = anchored
 			? [`${pattern}/**`]
 			: [`${pattern}/**`, `**/${pattern}/**`];
+		entryGlobs = anchored ? [`${pattern}/`] : [`${pattern}/`, `**/${pattern}/`];
 	} else if (pattern.endsWith("/**")) {
 		// Contents-only (`dir/**`): match everything inside the directory but
 		// not the directory entry itself.
 		const core = pattern.slice(0, -3);
 		globs = [`${core}/*`, `${core}/*/**`];
+		entryGlobs = [`${core}/*`, `${core}/*/`, `${core}/*/**`];
 	} else if (anchored) {
 		// Anchored entry: match the entry itself (file or directory) and its
 		// contents. e.g. `/src`, `src/build`.
 		globs = [pattern, `${pattern}/**`];
+		entryGlobs = [pattern, `${pattern}/`];
 	} else {
 		// Unanchored entry: match as a file or directory at any depth.
 		// e.g. `*.log` or `target` → the entry and its contents at any depth.
 		globs = [pattern, `**/${pattern}`, `${pattern}/**`, `**/${pattern}/**`];
+		entryGlobs = [pattern, `${pattern}/`, `**/${pattern}`, `**/${pattern}/`];
 	}
 
-	return { negate, globs };
+	return { negate, globs, entryGlobs };
 }
 
 /** Whether a project-relative, `/`-separated path matches a parsed pattern. */
@@ -114,44 +128,154 @@ export function matchesParsedPattern(
 	return globs.some((g) => matchesGlob(path, g));
 }
 
+function matchesPatternEntry(
+	path: string,
+	{ entryGlobs }: ParsedPattern,
+): boolean {
+	return entryGlobs.some((g) => matchesGlobDot(path, g));
+}
+
+/**
+ * Replaces the leading dot of a path segment. `path.matchesGlob` never lets
+ * `*`, `?` or `**` match a dot-prefixed segment, but gitignore does.
+ * Replacing that dot, in the path and in the pattern, with one character that
+ * is not a dot lets the wildcards match it while keeping character counts
+ * (`?` still stands for exactly one character). A dot in the pattern
+ * (`.git/`, `*.log`, `[.]x`) also accepts the marker, so a literal dot still
+ * requires a dot in the path.
+ */
+const DOT_MARK = "\uE000";
+
+function markDotSegments(path: string): string {
+	return path
+		.split("/")
+		.map((s) => (s.startsWith(".") ? `${DOT_MARK}${s.slice(1)}` : s))
+		.join("/");
+}
+
+/**
+ * Lets every dot of a pattern segment match the marker: a literal dot
+ * (`.`, `\\.`) outside a class becomes `[.<marker>]`, and a bracket class that
+ * accepts a dot also accepts the marker. The marker only ever stands at the
+ * start of a path segment, so this matters only where the dot can line up
+ * with it (`.git`, `*.log`, `[.]archive`).
+ */
+function markDotPatternSegment(segment: string): string {
+	let out = "";
+	for (let i = 0; i < segment.length; i++) {
+		const c = segment[i];
+		if (c === "\\" && i + 1 < segment.length) {
+			const next = segment[++i];
+			out += next === "." ? `[.${DOT_MARK}]` : `\\${next}`;
+		} else if (c === ".") {
+			out += `[.${DOT_MARK}]`;
+		} else if (c === "[") {
+			const close = classEnd(segment, i);
+			if (close === -1) {
+				out += c;
+				continue;
+			}
+			const cls = segment.slice(i, close + 1);
+			// Ask the matcher itself whether the class accepts a dot (ranges
+			// such as `[+-0]`, negations, POSIX classes), then let the class
+			// or the marker match, without editing the class.
+			// A negated class that rejects the dot must reject the marker too.
+			if (matchesGlob("x.", `x${cls}`)) {
+				out += `@(${cls}|${DOT_MARK})`;
+			} else if (cls[1] === "!" || cls[1] === "^") {
+				const body = cls.slice(2);
+				const first = body[0] === "]" || body[0] === "-" ? `\\${body}` : body;
+				out += `[${cls[1]}${DOT_MARK}${first}`;
+			} else {
+				out += cls;
+			}
+			i = close;
+		} else {
+			out += c;
+		}
+	}
+	return out;
+}
+
+/**
+ * Index of the `]` closing the bracket expression that opens at `start`, or -1.
+ * A `]` right after `[`, `[!` or `[^` is literal, a backslash escapes the next
+ * character, and `[:name:]` (also `[.x.]`, `[=x=]`) is skipped as a whole.
+ */
+function classEnd(segment: string, start: number): number {
+	let j = start + 1;
+	if (segment[j] === "!" || segment[j] === "^") j++;
+	if (segment[j] === "]") j++;
+	for (; j < segment.length; j++) {
+		const c = segment[j];
+		if (c === "\\") {
+			j++;
+		} else if (c === "[" && /[:.=]/.test(segment[j + 1] ?? "")) {
+			const end = segment.indexOf(`${segment[j + 1]}]`, j + 2);
+			if (end !== -1) j = end + 1;
+		} else if (c === "]") {
+			return j;
+		}
+	}
+	return -1;
+}
+
+function markDotPatternSegments(pattern: string): string {
+	return pattern.split("/").map(markDotPatternSegment).join("/");
+}
+
+/**
+ * `matchesGlob` with gitignore's dot rule: wildcards also match names that
+ * start with a dot. Used for `.c8ignore` only; `deployResources` keeps the
+ * documented rule that wildcards skip dot names.
+ */
+export function matchesGlobDot(path: string, pattern: string): boolean {
+	return matchesGlob(markDotSegments(path), markDotPatternSegments(pattern));
+}
+
+/**
+ * `path.matchesGlob`, looked up at call time. A named import would make Node.js
+ * releases without it (<20.17, 22.0–22.4) fail to load the whole CLI, before
+ * the unsupported-Node.js warning can print.
+ */
+export function matchesGlob(path: string, pattern: string): boolean {
+	return nodePath.matchesGlob(path, pattern);
+}
+
 function buildIgnoreChecker(
 	patterns: ParsedPattern[],
 ): (path: string) => boolean {
-	const matches = matchesParsedPattern;
+	const matchesEntry = matchesPatternEntry;
 
 	// gitignore rule: you cannot re-include a file if a parent directory of
-	// that file is excluded. Returns true when any ancestor of `rel` is
+	// that file is excluded. Returns true when any parent directory of `rel` is
 	// ignored by the first `upTo` patterns (last-match-wins for ancestors).
 	// Ancestors are directories, so they are queried with a trailing slash —
 	// otherwise directory-only patterns (`dir/`) would not match them.
-	const ancestorIgnored = (rel: string, upTo: number): boolean =>
-		rel
-			.split("/")
-			.slice(1)
-			.some((_, depth) => {
-				const ancestor = `${rel
-					.split("/")
-					.slice(0, depth + 1)
-					.join("/")}/`;
-				return patterns
-					.slice(0, upTo)
-					.reduce(
-						(ignored, p) => (matches(ancestor, p) ? !p.negate : ignored),
-						false,
-					);
-			});
+	const ancestorIgnored = (rel: string, upTo: number): boolean => {
+		const pathSegments = rel.split("/");
+		const directorySegments =
+			pathSegments.at(-1) === "" ? pathSegments.slice(0, -1) : pathSegments;
 
-	return (rel: string): boolean =>
-		patterns.reduce<boolean>((ignored, p, i) => {
-			if (!matches(rel, p)) return ignored;
-			if (p.negate) {
-				// A negation can only un-ignore a path if no parent directory is
-				// currently excluded (gitignore rule: excluded dirs cannot be
-				// re-included via negation on their descendants).
-				return ancestorIgnored(rel, i) ? ignored : false;
-			}
-			return true;
+		return directorySegments.slice(0, -1).some((_, depth) => {
+			const ancestor = `${directorySegments.slice(0, depth + 1).join("/")}/`;
+			return patterns
+				.slice(0, upTo)
+				.reduce(
+					(ignored, p) => (matchesEntry(ancestor, p) ? !p.negate : ignored),
+					false,
+				);
+		});
+	};
+
+	return (rel: string): boolean => {
+		const entryIgnored = patterns.reduce<boolean>((ignored, p) => {
+			if (!matchesEntry(rel, p)) return ignored;
+			return !p.negate;
 		}, false);
+
+		return entryIgnored || ancestorIgnored(rel, patterns.length);
+	};
 }
 
 /**
@@ -178,6 +302,7 @@ export function loadIgnoreRules(baseDir: string): Ignore {
  * Check whether a path should be ignored.
  *
  * `filePath` must be an absolute path.
+ * Directory entries must include a trailing path separator.
  * `baseDir` is the root directory the ignore rules are relative to.
  *
  * Returns `true` when the path matches an ignore rule.
@@ -187,10 +312,14 @@ export function isIgnored(
 	filePath: string,
 	baseDir: string,
 ): boolean {
+	const directoryEntry = filePath.endsWith("/") || filePath.endsWith(sep);
 	let rel = relative(baseDir, filePath);
 	// `ignore` expects forward-slash separators
 	if (sep !== "/") {
 		rel = rel.split(sep).join("/");
+	}
+	if (directoryEntry && rel !== "" && !rel.endsWith("/")) {
+		rel += "/";
 	}
 	// Paths outside baseDir can't be ignored.
 	// On Windows, when filePath is on a different drive than baseDir,

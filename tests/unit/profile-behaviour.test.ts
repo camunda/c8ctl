@@ -7,7 +7,7 @@
  */
 
 import assert from "node:assert";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -26,6 +26,97 @@ describe("CLI behavioural: list profiles", () => {
 		const result = await c8("list", "profiles");
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
 		assert.ok(result.stdout.includes("URL"), 'Expected "URL" column header');
+	});
+
+	/**
+	 * List profiles with a `modeler:Local` session, the given Modeler
+	 * connections and c8ctl profiles; returns the names of the marked rows.
+	 */
+	async function listMarked(
+		connections: object[],
+		profiles: object[],
+	): Promise<string[]> {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-active-marker-"));
+		const dataDir = join(dir, "data");
+		const modelerDir = join(dir, "modeler");
+		mkdirSync(dataDir);
+		mkdirSync(modelerDir);
+		writeFileSync(
+			join(modelerDir, "settings.json"),
+			JSON.stringify({ "connectionManagerPlugin.c8connections": connections }),
+		);
+		writeFileSync(join(dataDir, "profiles.json"), JSON.stringify({ profiles }));
+		writeFileSync(
+			join(dataDir, "session.json"),
+			JSON.stringify({ outputMode: "json", activeProfile: "modeler:Local" }),
+		);
+
+		try {
+			const result = await c8WithEnv(
+				{ C8CTL_DATA_DIR: dataDir, C8CTL_MODELER_DIR: modelerDir },
+				"list",
+				"profiles",
+			);
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+
+			const rows: { Name: string; URL: string }[] = JSON.parse(result.stdout);
+			return rows
+				.filter((row) => row.Name.startsWith("* "))
+				.map((row) => `${row.Name} ${row.URL}`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+
+	test("marks the profile that took over the active modeler: connection", async () => {
+		// when
+		const marked = await listMarked(
+			[
+				{
+					id: "connection-basic",
+					name: "Local",
+					targetType: "selfHosted",
+					contactPoint: "http://localhost:8080/v2",
+					authType: "none",
+				},
+			],
+			[
+				{
+					name: "local-prof",
+					baseUrl: "http://localhost:8080/v2",
+					id: "connection-basic",
+				},
+			],
+		);
+
+		// then
+		assert.deepStrictEqual(marked, ["* local-prof http://localhost:8080/v2"]);
+	});
+
+	test("marks the profile commands use when Modeler connections share a name", async () => {
+		// when
+		const marked = await listMarked(
+			[
+				{
+					id: "c1",
+					name: "Local",
+					targetType: "selfHosted",
+					contactPoint: "http://A/v2",
+					authType: "none",
+				},
+				{
+					id: "c2",
+					name: "Local",
+					targetType: "selfHosted",
+					contactPoint: "http://B/v2",
+					authType: "none",
+				},
+			],
+			[{ name: "P", baseUrl: "http://P/v2", id: "c1" }],
+		);
+
+		// then
+		assert.deepStrictEqual(marked, ["* P http://P/v2"]);
 	});
 });
 

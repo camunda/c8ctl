@@ -4,16 +4,26 @@
 // barrel (`../utils/index.ts`), never from deep utils files. Intra-utils imports
 // use direct sibling paths. Enforced by
 // tests/unit/layering-import-boundary.test.ts (Rules A and B).
+
+export * from "./command-local/api-catalog.ts";
+export * from "./command-local/catalog-cache.ts";
+export * from "./command-local/cluster-api-catalog.ts";
 export * from "./command-local/deploy-version.ts";
+export * from "./command-local/hub-api-catalog.ts";
+export * from "./command-local/mcp-install-helpers.ts";
 export * from "./command-local/mcp-proxy-helpers.ts";
 export * from "./command-local/open-helpers.ts";
 export * from "./command-local/process-instance-helpers.ts";
 export * from "./command-local/search-helpers.ts";
-export * from "./command-local/setup-detectors.ts";
-export * from "./command-local/setup-prerequisites.ts";
+export * from "./command-local/skills-install-helpers.ts";
+export * from "./command-local/suspension-rows.ts";
+export * from "./command-local/tree-watch.ts";
 export * from "./command-local/watch-constants.ts";
+export * from "./command-local/watch-startup.ts";
 export * from "./shared/camunda-json.ts";
+export * from "./shared/console-capture.ts";
 export * from "./shared/date-filter.ts";
+export * from "./shared/deploy-resolution.ts";
 export * from "./shared/deploy-resource-selection.ts";
 export * from "./shared/ignore.ts";
 export * from "./shared/npm-exec.ts";

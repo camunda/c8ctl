@@ -4,7 +4,7 @@ This guide covers development setup, testing, project structure, and how to add 
 
 ## Development
 
-- **Native TypeScript**: Runs directly with Node.js 22.18+ (no compilation needed)
+- **Native TypeScript**: Runs directly with Node.js 22.20+ or 24.5+ (no compilation needed)
 
 ### Running the CLI
 
@@ -14,7 +14,7 @@ c8ctl <command>
 # Or using the alias
 c8 <command>
 
-# For local development with Node.js 22.18+ (native TypeScript)
+# For local development with Node.js 22.20+ or 24.5+ (native TypeScript)
 node src/index.ts <command>
 
 # Testing with npm link (requires build first)
@@ -54,24 +54,28 @@ c8ctl/
 
 ## Testing
 
-### Run all tests
+### Run the tests
+
+`npm test` runs the unit tests (same as `npm run test:unit`):
 
 ```bash
 npm test
 ```
 
-### Run unit tests only
+To stress test-process startup and readiness deadlines, run the full unit suite with 64 test files in parallel:
 
 ```bash
-npm run test:unit
+npm run test:unit:stress
 ```
 
 ### Run integration tests
 
-Integration tests require a running Camunda 8 instance at `http://localhost:8080`.
+Integration tests mutate the cluster they run against (deployments, instances, suspensions, batch operations), so they are opt-in and need a **disposable** Camunda 8 cluster at `http://localhost:8080`.
 
-1. Start a local Camunda 8 instance (for example, using `c8ctl cluster start`)
-2. Run: `npm run test:integration`
+1. Start a throwaway local Camunda 8 instance (for example, using `c8ctl cluster start`)
+2. Run: `C8CTL_INTEGRATION=1 CAMUNDA_BASE_URL=http://localhost:8080/v2 npm run test:integration`
+
+Without `C8CTL_INTEGRATION` the command skips with a message (exit 0). With `C8CTL_INTEGRATION=1` and a missing, invalid or non-`http://localhost:8080` `CAMUNDA_BASE_URL` it fails with an error (exit 1). It never falls back to whatever listens on localhost:8080.
 
 ## Adding new commands
 

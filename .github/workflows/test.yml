@@ -43,7 +43,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - id: revision
@@ -107,11 +107,41 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+  architecture:
+    name: Architecture
+    needs: [agentic-revision]
+    if: ${{ !cancelled() && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Architecture guards
+        run: npm run check:architecture
+
   unit-test:
     name: Unit Test (Node ${{ matrix.node }} / ${{ matrix.os }} / shard ${{ matrix.shard }})
     needs: [agentic-revision, lint, typecheck]
     if: ${{ !cancelled() && needs.lint.result == 'success' && needs.typecheck.result == 'success' && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
     runs-on: ${{ matrix.os }}
+    # Safety net, not a fix: a shard normally takes a few minutes (Windows is
+    # the slowest). A hung test fails the job quickly instead of running until
+    # GitHub's 6-hour default.
+    timeout-minutes: 20
     permissions:
       contents: read
     strategy:
@@ -152,17 +182,22 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && matrix.node == 22
         run: npm run build
 
-      # NODE_OPTIONS, not `-- --test-shard=..`: node ignores flags after the globs.
+      # Not `--test-shard`: it splits by file count, and a few long files made
+      # the slowest shard take ~7x the fastest. scripts/run-unit-tests.ts
+      # splits by the per-file durations in tests/unit/test-durations.json.
       - name: Run unit tests (shard ${{ matrix.shard }})
         run: npm run test:unit
         env:
-          NODE_OPTIONS: --test-shard=${{ matrix.shard }}
+          C8CTL_TEST_SHARD: ${{ matrix.shard }}
 
   integration-test:
     name: Integration Test (Node ${{ matrix.node }} / Camunda ${{ matrix.camunda }} / ${{ matrix.os }} / shard ${{ matrix.shard }})
     needs: [agentic-revision]
     if: ${{ !cancelled() && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
     runs-on: ${{ matrix.os }}
+    # A shard takes 1-4 minutes. A hung run fails fast instead of holding
+    # the runner for GitHub's 6-hour default.
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:
@@ -227,9 +262,19 @@ jobs:
 
       # Each shard has its own Camunda; NODE_OPTIONS as in the unit tests.
       - name: Run integration tests (shard ${{ matrix.shard }})
+        # Limit the step, not only the job, so the Camunda logs step below
+        # still runs after a hang.
+        timeout-minutes: 15
         run: npm run test:integration
         env:
           CAMUNDA_VERSION: ${{ matrix.camunda }}
+          # Integration tests are opt-in (#1074): the throwaway cluster above.
+          C8CTL_INTEGRATION: '1'
+          CAMUNDA_BASE_URL: http://localhost:8080/v2
+          # Setting CAMUNDA_BASE_URL bypasses the local profile, so pass its
+          # demo/demo Basic-auth credentials too (the 8.8 cluster needs them).
+          CAMUNDA_USERNAME: demo
+          CAMUNDA_PASSWORD: demo
           NODE_OPTIONS: --test-shard=${{ matrix.shard }}
 
       - name: Show Camunda logs on failure
@@ -262,7 +307,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Publish immutable tested-revision receipt
@@ -285,7 +330,7 @@ jobs:
   test-gate:
     name: Tests passed
     if: always()
-    needs: [lint, typecheck, unit-test, integration-test]
+    needs: [lint, typecheck, architecture, unit-test, integration-test]
     runs-on: ubuntu-latest
     permissions: {}
     steps:

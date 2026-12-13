@@ -7,8 +7,8 @@ import { join } from "node:path";
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import {
 	c8ctl,
-	ensurePluginsDir,
 	getLogger,
+	getPluginsDir,
 	type Logger,
 	type OutputMode,
 	SilentError,
@@ -17,11 +17,44 @@ import type { FlagDef } from "../command-registry.ts";
 import type {
 	ConfirmConfig,
 	ConfirmResult,
+	MultiSelectConfig,
+	MultiSelectResult,
 	SelectConfig,
 	SelectResult,
 } from "../ui/prompt.ts";
 import { checkHostCompat, readHostRequirement } from "./plugin-compat.ts";
 import { analyzePluginFlags } from "./plugin-flags.ts";
+
+/**
+ * The one is-a-plugin predicate: a package in the plugin store is a
+ * c8ctl plugin when it has a `c8ctl-plugin.js`/`.ts` manifest and its
+ * package.json lists the `c8ctl` or `c8ctl-plugin` keyword. Startup loading
+ * and `sync`/`upgrade`/`downgrade` adoption both use it, so sync never adopts
+ * a package that startup would not load.
+ */
+export function isC8ctlPluginPackage(packagePath: string): boolean {
+	if (
+		!existsSync(join(packagePath, "c8ctl-plugin.js")) &&
+		!existsSync(join(packagePath, "c8ctl-plugin.ts"))
+	) {
+		return false;
+	}
+	try {
+		const pkg: unknown = JSON.parse(
+			readFileSync(join(packagePath, "package.json"), "utf-8"),
+		);
+		if (typeof pkg !== "object" || pkg === null || !("keywords" in pkg)) {
+			return false;
+		}
+		const { keywords } = pkg;
+		return (
+			Array.isArray(keywords) &&
+			(keywords.includes("c8ctl") || keywords.includes("c8ctl-plugin"))
+		);
+	} catch {
+		return false;
+	}
+}
 
 /**
  * Typed, documented host context passed to plugin command handlers as
@@ -66,12 +99,32 @@ export interface PluginCtx {
 	yes: boolean;
 	/** Parsed `--fields a,b,c` list, or undefined when not set. */
 	fields?: string[];
+	/**
+	 * Undeclared flags the user typed on this verb (for example a mistyped
+	 * `--harnes`). The host warns and drops them before the handler runs, so
+	 * a destructive command MUST reject when this is non-empty rather than
+	 * proceed with a broader scope than the user intended.
+	 */
+	unrecognizedFlags?: string[];
+	/**
+	 * Option-like values a string flag swallowed (for example
+	 * `--fields -harness=cursor`). The handler still receives them as values,
+	 * and for most plugins they are legitimate input — the host does not
+	 * warn. Destructive commands SHOULD reject them, because they can also
+	 * be a mistyped selector hidden from `unrecognizedFlags`.
+	 */
+	suspiciousFlagValues?: string[];
 	/** Host logger — use `logger.json(...)` for structured output. */
 	logger: Logger;
-	/** Interactive prompts — arrow-key menu and yes/no confirmation. */
+	/** Interactive prompts — arrow-key menu, checkbox list and yes/no confirmation. */
 	prompt: {
 		select: <T>(config: SelectConfig<T>) => Promise<SelectResult<T>>;
+		multiSelect: <T>(
+			config: MultiSelectConfig<T>,
+		) => Promise<MultiSelectResult<T>>;
 		confirm: (config: ConfirmConfig) => Promise<ConfirmResult>;
+		/** True when stdin is an interactive terminal and prompts can render. */
+		isInteractive: () => boolean;
 	};
 	/** Lazily-resolved Camunda client. Reading triggers credential resolution. */
 	readonly client: CamundaClient;
@@ -643,7 +696,9 @@ export async function loadInstalledPlugins({
 	await loadDefaultPlugins();
 
 	// Then load user-installed plugins
-	const pluginsDir = ensurePluginsDir();
+	// Read-only: do not create the plugins directory just to look into it, so
+	// startup works when the data directory cannot be created.
+	const pluginsDir = getPluginsDir();
 	const nodeModulesPath = join(pluginsDir, "node_modules");
 
 	if (!existsSync(nodeModulesPath)) {
@@ -711,29 +766,16 @@ export async function loadInstalledPlugins({
 			}
 
 			try {
-				// Check for c8ctl-plugin entry point files first
-				const pluginFileJs = join(packagePath, "c8ctl-plugin.js");
-				const pluginFileTs = join(packagePath, "c8ctl-plugin.ts");
-
-				if (!existsSync(pluginFileJs) && !existsSync(pluginFileTs)) {
-					logger.debug(`No c8ctl-plugin.js/ts found for ${packageName}`);
-					continue;
-				}
-
-				// Read package.json to check keywords
-				const packageJson = JSON.parse(readFileSync(packageJsonPath, "utf-8"));
-
-				// Plugin must have c8ctl or c8ctl-plugin in keywords
-				const isC8ctlPlugin =
-					packageJson.keywords?.includes("c8ctl") ||
-					packageJson.keywords?.includes("c8ctl-plugin");
-
-				if (!isC8ctlPlugin) {
+				if (!isC8ctlPluginPackage(packagePath)) {
 					logger.debug(
-						`Package ${packageName} has c8ctl-plugin file but missing keywords (keywords: ${packageJson.keywords?.join(", ") || "none"})`,
+						`Package ${packageName} is not a c8ctl plugin (needs a c8ctl-plugin.js/ts manifest and the c8ctl or c8ctl-plugin keyword)`,
 					);
 					continue;
 				}
+
+				const pluginFileJs = join(packagePath, "c8ctl-plugin.js");
+				const pluginFileTs = join(packagePath, "c8ctl-plugin.ts");
+				const packageJson = JSON.parse(readFileSync(packageJsonPath, "utf-8"));
 
 				logger.debug(`Found c8ctl plugin candidate: ${packageName}`);
 

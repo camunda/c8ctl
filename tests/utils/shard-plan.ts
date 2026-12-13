@@ -1,0 +1,167 @@
+/**
+ * Assigns unit test files to CI shards by recorded duration (#1008).
+ *
+ * `node --test --test-shard=i/n` splits by file count, so the few very long
+ * files land unevenly and one shard takes several times longer than another.
+ * This plan uses the durations in `tests/unit/test-durations.json` instead:
+ * longest file first, each to the shard with the least work so far (LPT).
+ * The plan is deterministic, so every shard computes the same split and each
+ * file runs in exactly one shard.
+ */
+
+/** Seconds per test file, keyed by the file's base name. */
+export type Durations = Readonly<Record<string, number>>;
+
+/** Parses `"i/n"` (1-based), as in `--test-shard`. */
+export function parseShard(spec: string): { index: number; total: number } {
+	const match = /^(\d+)\/(\d+)$/.exec(spec.trim());
+	const index = Number(match?.[1]);
+	const total = Number(match?.[2]);
+	if (!match || total < 1 || index < 1 || index > total) {
+		throw new Error(
+			`Invalid shard "${spec}": expected "<index>/<total>" with 1 <= index <= total`,
+		);
+	}
+	return { index, total };
+}
+
+function baseName(file: string): string {
+	return file.split(/[\\/]/).at(-1) ?? file;
+}
+
+/**
+ * The weight of a file: its recorded duration, or the median of the recorded
+ * ones for a file not measured yet (a new test file).
+ */
+function weigher(durations: Durations): (file: string) => number {
+	const known = Object.values(durations).sort((a, b) => a - b);
+	const median =
+		known.length > 0 ? (known[Math.floor(known.length / 2)] ?? 1) : 1;
+	return (file) => durations[baseName(file)] ?? median;
+}
+
+/** Splits `files` into `total` shards; returns each shard's files, sorted. */
+export function planShards(
+	files: readonly string[],
+	durations: Durations,
+	total: number,
+): string[][] {
+	const weight = weigher(durations);
+	const ordered = [...files].sort(
+		(a, b) => weight(b) - weight(a) || a.localeCompare(b),
+	);
+	const shards = Array.from(
+		{ length: total },
+		(): { load: number; files: string[] } => ({ load: 0, files: [] }),
+	);
+	for (const file of ordered) {
+		// First shard with the least load: ties go to the lower index.
+		let target = shards[0];
+		for (const shard of shards) {
+			if (target === undefined || shard.load < target.load) target = shard;
+		}
+		if (target === undefined) break;
+		target.files.push(file);
+		target.load += weight(file);
+	}
+	return shards.map((shard) => shard.files.sort());
+}
+
+/** The files of shard `index` (1-based) of `total`. */
+export function shardFiles(
+	files: readonly string[],
+	durations: Durations,
+	index: number,
+	total: number,
+): string[] {
+	return planShards(files, durations, total)[index - 1] ?? [];
+}
+
+/**
+ * Seconds per file from a `node --test --test-reporter=junit` report: the sum
+ * of its test case durations, keyed by the file's base name.
+ */
+export function durationsFromJunit(xml: string): Record<string, number> {
+	const totals: Record<string, number> = {};
+	for (const tag of xml.match(/<testcase\b[^>]*>/g) ?? []) {
+		const time = Number(/\btime="([\d.]+)"/.exec(tag)?.[1]);
+		const file = /\bfile="([^"]+)"/.exec(tag)?.[1];
+		if (file === undefined || !Number.isFinite(time)) continue;
+		const name = baseName(file);
+		totals[name] = (totals[name] ?? 0) + time;
+	}
+	return Object.fromEntries(
+		Object.entries(totals)
+			.sort(([a], [b]) => a.localeCompare(b))
+			.map(([name, seconds]) => [name, Math.round(seconds * 10) / 10]),
+	);
+}
+
+// Node and `node --test` options that take their value as a separate
+// argument (`--import x`, `-r x`). Their value is consumed with them, so a
+// value that looks like a path is never mistaken for a test file.
+const VALUE_OPTIONS = new Set([
+	"--test-name-pattern",
+	"--test-skip-pattern",
+	"--test-reporter",
+	"--test-reporter-destination",
+	"--test-concurrency",
+	"--test-timeout",
+	"--test-shard",
+	"--test-isolation",
+	"--experimental-test-isolation",
+	"--test-coverage-include",
+	"--test-coverage-exclude",
+	"--test-global-setup",
+	"--import",
+	"--require",
+	"-r",
+	"--loader",
+	"--experimental-loader",
+	"--conditions",
+	"-C",
+	"--env-file",
+	"--input-type",
+	"--watch-path",
+]);
+
+/**
+ * Splits the runner's arguments into unit test files and `node --test`
+ * options. An option listed in VALUE_OPTIONS consumes the next argument as
+ * its value. A remaining positional argument counts as a test file only when
+ * `toUnitFile` maps it to an existing unit test file; any other positional is
+ * returned in `unknown` so the runner can refuse it, instead of handing it to
+ * `node --test` (which would treat it as a file or glob and could run
+ * integration tests). A value-taking option at the end, with no value, is
+ * returned in `missingValues`: `node --test` would take the first test file
+ * as its value.
+ */
+export function splitRunnerArgs(
+	args: readonly string[],
+	toUnitFile: (arg: string) => string | undefined,
+): {
+	namedFiles: string[];
+	flags: string[];
+	unknown: string[];
+	missingValues: string[];
+} {
+	const namedFiles: string[] = [];
+	const missingValues: string[] = [];
+	const flags: string[] = [];
+	const unknown: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i];
+		if (arg.startsWith("-") && arg !== "-") {
+			flags.push(arg);
+			if (VALUE_OPTIONS.has(arg)) {
+				if (i + 1 < args.length) flags.push(args[++i]);
+				else missingValues.push(arg);
+			}
+			continue;
+		}
+		const file = toUnitFile(arg);
+		if (file === undefined) unknown.push(arg);
+		else namedFiles.push(file);
+	}
+	return { namedFiles, flags, unknown, missingValues };
+}

@@ -183,6 +183,37 @@ function protectFlagLikeValues({
 }
 
 /**
+ * Find option-like values supplied to string flags, both inline and as the
+ * next token. Known flags in the next-token position are rewritten by
+ * `protectFlagLikeValues`, so a surviving value such as
+ * `--fields --harnes=cursor` is an undeclared flag the user mistyped. Every
+ * occurrence is reported, including repeated and pre-verb ones, so a later
+ * `--fields name` cannot hide an earlier swallowed selector.
+ */
+export function swallowedOptionLikeValues({
+	args,
+	options,
+	tokens,
+}: {
+	args: readonly string[];
+	options: ParseOptions;
+	tokens: readonly ArgToken[];
+}): string[] {
+	const swallowed: string[] = [];
+	for (const token of tokens) {
+		if (token.kind !== "option") continue;
+		if (options[token.name]?.type !== "string") continue;
+		const raw = token.inlineValue ? token.value : args[token.index + 1];
+		// Dash-letter values are mistyped flags (`-harness=cursor`,
+		// `--harnes=cursor`); dash-digit values (`-5`) are legitimate input.
+		if (raw !== undefined && raw !== "--" && /^--?[a-zA-Z]/.test(raw)) {
+			swallowed.push(raw);
+		}
+	}
+	return swallowed;
+}
+
+/**
  * The one place `parseArgs` is called for command-line parsing. Lenient
  * (`strict: false`): unknown flags never throw — they are reported later as
  * warnings by the unknown-flag detector.

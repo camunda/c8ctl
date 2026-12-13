@@ -10,9 +10,13 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { DEFAULT_CLI_TIMEOUT } from "./deadline.ts";
 import { asyncSpawn, asyncSpawnWithStdin, type SpawnResult } from "./spawn.ts";
 
 const CLI = resolve(import.meta.dirname, "../../src/index.ts");
+
+/** Shared V8 compile cache for CLI subprocesses (see `buildChildEnv`). */
+const COMPILE_CACHE_DIR = join(tmpdir(), "c8ctl-test-compile-cache");
 
 /**
  * Names the failing module if Node's type stripper fails (see the file).
@@ -51,7 +55,7 @@ export interface C8Options {
 	cwd?: string;
 }
 
-export const DEFAULT_CLI_TIMEOUT = 60_000;
+export { DEFAULT_CLI_TIMEOUT };
 
 /**
  * Build the env passed to every spawned CLI process.
@@ -73,6 +77,11 @@ function buildChildEnv(): NodeJS.ProcessEnv {
 	delete env.C8CTL_DEBUG;
 	delete env.NODE_DEBUG;
 	delete env.NODE_OPTIONS;
+	// Every c8() call starts a fresh Node process that compiles the whole CLI
+	// again. A shared on-disk compile cache lets the later ones skip most of
+	// that work (#1008). The cache is keyed by source content, so a changed
+	// file is recompiled; Node ignores the variable where it is unsupported.
+	env.NODE_COMPILE_CACHE ??= COMPILE_CACHE_DIR;
 	return env;
 }
 
@@ -127,9 +136,9 @@ export async function c8WithOptions(
 	};
 	const { stdin } = opts;
 	return stdin === undefined
-		? asyncSpawn("node", argv, options)
+		? asyncSpawn(process.execPath, argv, options)
 		: asyncSpawnWithStdin(
-				"node",
+				process.execPath,
 				argv,
 				(stream) => {
 					stream.write(stdin);
@@ -174,6 +183,59 @@ export function c8WithClosedStdout(
 		child.stdout.destroy();
 		child.on("error", reject);
 		child.on("close", (status) => resolvePromise({ status, stderr }));
+	});
+}
+
+/**
+ * Run the CLI, and once `when()` is true send it `signal`. Polling the
+ * condition rather than using a timer keeps the signal from landing before the
+ * CLI has reached the state under test. `timeout` is only a safety net (SIGKILL).
+ */
+export function c8SignalledWhen(
+	opts: C8Options & { signal: NodeJS.Signals; when: () => boolean },
+	...args: string[]
+): Promise<{ status: number | null; stdout: string; stderr: string }> {
+	const env: NodeJS.ProcessEnv = { ...buildChildEnv(), ...opts.env };
+	for (const [key, value] of Object.entries(opts.env ?? {})) {
+		if (value === undefined) delete env[key];
+	}
+	return new Promise((resolvePromise, reject) => {
+		const child = spawn(
+			"node",
+			[
+				"--experimental-strip-types",
+				"--import",
+				TS_STRIP_DIAGNOSTICS,
+				CLI,
+				...args,
+			],
+			{
+				env,
+				stdio: ["ignore", "pipe", "pipe"],
+				timeout: opts.timeout ?? DEFAULT_CLI_TIMEOUT,
+				killSignal: "SIGKILL",
+			},
+		);
+		let stdout = "";
+		let stderr = "";
+		child.stdout.setEncoding("utf-8");
+		child.stderr.setEncoding("utf-8");
+		child.stdout.on("data", (chunk: string) => {
+			stdout += chunk;
+		});
+		child.stderr.on("data", (chunk: string) => {
+			stderr += chunk;
+		});
+		const poll = setInterval(() => {
+			if (!opts.when()) return;
+			clearInterval(poll);
+			child.kill(opts.signal);
+		}, 50);
+		child.on("error", reject);
+		child.on("close", (status) => {
+			clearInterval(poll);
+			resolvePromise({ status, stdout, stderr });
+		});
 	});
 }
 

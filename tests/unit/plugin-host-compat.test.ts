@@ -419,6 +419,9 @@ describe("checkHostCompat", () => {
 		// The way out has to be in the message itself — this string is the
 		// only thing a user sees when a plugin command refuses to run.
 		assert.match(message, /npm install -g @camunda8\/cli@latest/);
+		assert.match(message, /npm reports EACCES/);
+		assert.match(message, /user-writable npm prefix/);
+		assert.match(message, /avoid running npm with elevated privileges/);
 	});
 
 	test("an unpublished development build fails open", () => {

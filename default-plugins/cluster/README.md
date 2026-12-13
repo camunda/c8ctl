@@ -21,7 +21,10 @@ c8ctl cluster start
 # Start with debug output (streams raw c8run logs)
 c8ctl cluster start --debug
 
-# Stop the running cluster
+# Serve Camunda HTTP on another port (when 8080 is taken)
+c8ctl cluster start --port 9091
+
+# Stop the running cluster (works offline: uses only local installs and pidfiles)
 c8ctl cluster stop
 
 # Check whether a cluster is running and see connection details
@@ -77,11 +80,24 @@ patch releases.
 
 ### `start` vs `install` update behavior
 
-- **`start`** uses the local version if available. A non-blocking remote check runs in the background — if a newer rolling release exists, a hint is printed (e.g. *"A newer server version is available. Install it with: c8ctl cluster install 8.9"*). If the network is unreachable, the hint is silently skipped.
+- **Version selection:** `--c8-version <version>` works for every subcommand (`start`, `install`, `secrets`, `physical-tenants`, …). `start`, `install`, `delete` and `purge` also accept the version as a positional argument (`c8ctl cluster start 8.10`), as an alias for the flag.
+- **`start`** uses the local version if available. The *"c8run X is already installed"* notice is only printed with `--verbose`. A non-blocking remote check runs in the background — if a newer rolling release exists, a hint is printed (e.g. *"A newer server version is available. Install it with: c8ctl cluster install 8.9"*). If the network is unreachable, the hint is silently skipped. When starting a named alias (`stable`, `alpha`) whose newer target is already installed (e.g. via `c8ctl cluster install 8.10`), the check instead updates the cached alias so the next `start` uses that version, without downloading anything. If `start` fails, c8ctl waits up to one second for these checks before exiting, so the hint is not lost.
 - **`install`** always checks the remote for a newer rolling release (via ETag comparison) and re-downloads if one is available.
 
 If the download server is unreachable, the aliases fall back to the values
 shipped in the plugin's `package.json`.
+
+`stable` never launches a prerelease build. If the install for its version
+still holds an alpha build (for example, a `8.11` install made through `alpha`
+before 8.11 went GA), `start` and `install` download the GA build and replace
+it. The GA build is extracted and checked in a staging directory first, so if
+the download or extraction fails, the archive still holds a prerelease, or
+another c8ctl has started that build in the meantime, the alpha build is kept.
+When the download fails, the error says that only a prerelease build is
+installed. A prerelease build that has cluster data, or an install that has
+lost its launcher but still holds data, is never replaced automatically,
+because that would delete the data: keep using a prerelease build with
+`c8ctl cluster start <version>`, or run `c8ctl cluster purge <version>` first.
 
 ### Resilient running-state tracking
 
@@ -115,6 +131,12 @@ Without a known failed startup, live processes lacking an active marker are
 reported as **`running (untracked)`**, with neutral recovery guidance. Both text
 and JSON status include instructions to stop the surviving processes.
 
+`cluster stop` signals a process itself only when the PID record written by
+`cluster start` proves c8ctl owns it (the process start signature matches). For
+an untracked cluster it runs c8run's own `stop`. If processes survive that,
+`cluster stop` exits 1 and lists their PIDs with the command to stop them
+manually (`kill`, or `taskkill` on Windows).
+
 ## How it works
 
 1. **Download**: Automatically downloads the correct c8run binary for your platform from the Camunda Download Center
@@ -138,13 +160,19 @@ and JSON status include instructions to stop the surviving processes.
 
 Set `C8RUN_CACHE_DIR` environment variable to override.
 
+### Concurrent commands
+
+`cluster start`, `install`, `delete` and `purge` hold a per-version lock file (`c8run-<version>.lock` in the cache directory) while they change or launch an installation. A second command for the same version waits briefly (2 seconds, override with `C8CTL_CLUSTER_LOCK_WAIT_MS`) and then fails with the PID of the process holding the lock, so an install or delete can never remove a version that another `cluster start` is still bringing up. A lock left behind by a process that crashed is detected (its PID is gone or was reused) and taken over automatically.
+
 ### Download interruptions
 
-The c8run archive is several hundred MB. If the connection drops, `c8ctl cluster start` and `c8ctl cluster install` retry up to three times and resume from where the download stopped when the server supports it. An attempt that receives no data for 60 seconds is aborted and retried. If the download still fails, the error names the cause and suggests what to try:
+The c8run archive is several hundred MB. If the connection drops, `c8ctl cluster start` and `c8ctl cluster install` retry up to three times and resume from where the download stopped when the server supports it. A resumable partial is kept in the cache across command invocations and resumed only when its saved ETag or Last-Modified validator still matches; otherwise c8ctl explains why it restarts from zero. An attempt that receives no data for 60 seconds is aborted and retried. A very slow download emits one warning with an estimated completion time and options to try. If the download still fails, the error names the cause and suggests what to try:
 
 - Behind a proxy, set `HTTPS_PROXY` together with `NODE_USE_ENV_PROXY=1` (Node.js 22.21+ or 24.5+).
 - Set `C8CTL_C8RUN_DOWNLOAD_URL` to download from a mirror with the same layout as the Camunda Download Center.
 - Add `--verbose` to print HTTP details for each download attempt: request and response headers, timing, throughput, and the full error cause chain.
+
+The C8Run release folders do not publish a checksum manifest, so c8ctl cannot compare the downloaded archive against a release hash.
 
 ## Physical-tenant verification
 

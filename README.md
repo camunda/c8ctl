@@ -1,44 +1,53 @@
-# Cocktail (c8ctl) - Camunda 8 CLI
+# Cocktail (c8ctl) — the official Camunda 8 CLI
 
-c8ctl (_pronounced: "cocktail"_) — a minimal-dependency CLI for Camunda 8 operations built on top of [`@camunda8/orchestration-cluster-api`](https://www.npmjs.com/package/@camunda8/orchestration-cluster-api).
+**Zero to a running Camunda 8 process in one command: `c8ctl setup`.**
+
+c8ctl (_pronounced: "cocktail"_) is the official command-line interface for Camunda 8, built and maintained by Camunda. Start here when you work with Camunda 8 from a terminal, a script, or an AI coding agent: run a local cluster without Docker, deploy and operate processes on any Camunda 8 cluster, manage identity, and call any Orchestration Cluster API or Camunda Hub API operation. Built on [`@camunda8/orchestration-cluster-api`](https://www.npmjs.com/package/@camunda8/orchestration-cluster-api).
 
 ## Features
 
-- **Multi-Tenant Support**: Full support for multi-tenancy across all operations
-- **Profile Management**: Store and manage multiple cluster configurations
-- **Camunda Modeler Integration**: Automatically import and use profiles from Camunda Modeler
-- **Identity Management**: Manage users, roles, groups, tenants, authorizations, and mapping rules
-- **Plugin System**: Extend c8ctl with custom commands via npm packages
-- **Local Cluster**: Run a local Camunda 8 instance directly — no Docker required
-- **MCP Proxy**: Bridge local MCP clients to remote Camunda 8 for AI agent integration
-- **Building Block Deployment**: Automatic prioritization of `*_bb-*` folders during deployment, marked with 🧱 in results
-- **Camunda Project Support**: Resources in folders with a `camunda.json` (or legacy `.process-application`) marker are marked with 📦 in results
-- **Enhanced Deployment Results**: Table view showing file paths, visual indicators, resource details, and versions
-- **Watch Mode**: Monitors a folder for file changes and auto-redeploys (configurable extensions via `--extensions`)
-- **`.c8ignore` Support**: Filter deploy/watch file scanning with `.gitignore`-style patterns; `node_modules/`, `target/`, `.git/` ignored by default
-- **`deployResources` Selection**: Select a project's deployed and watched files with glob patterns in `camunda.json` (allowlist; replaces the extension scan and `.c8ignore` for that project)
-- **Open Applications**: Open Camunda web applications (Operate, Tasklist, Modeler, Optimize) in the browser directly from the CLI
+### Get running fast
+
+- **Guided Setup**: `c8ctl setup` walks you through a complete local environment — local cluster, Desktop Modeler, the Rocket Launch example deployed and running, plus AI assistant tooling. `--yes` takes the defaults, `--remove` tears it all back down
+- **Local Cluster**: Run a local Camunda 8 instance directly — no Docker required — with version aliases, `--port`, connector secrets, and physical tenants
+- **Desktop Modeler**: `c8ctl modeler install` / `update` / `uninstall` manages the Camunda Desktop Modeler from the terminal
+
+### Develop
+
+- **Deploy & Watch**: Deploy processes, DMN, and forms with table-formatted results; watch mode auto-redeploys on file changes (configurable via `--extensions`)
+- **Building Blocks & Projects**: Automatic prioritization of `*_bb-*` folders (🧱) and `camunda.json`-marked projects (📦); `.c8ignore` filters scanning with `.gitignore`-style patterns, and `deployResources` glob patterns in `camunda.json` select a project's deployed files
+- **BPMN Lint & Format**: `c8ctl bpmn lint` checks diagrams against recommended and Camunda-version-specific rules; `c8ctl bpmn format` normalizes them
+- **FEEL Playground**: `c8ctl feel evaluate` evaluates FEEL expressions locally or against a live cluster
+- **Element Templates**: `c8ctl element-template` applies, edits, and inspects Camunda element templates — including out-of-the-box connector templates — directly on BPMN files
+
+### Operate any cluster
+
 - **Search**: Powerful search across process definitions, process instances, user tasks, incidents, jobs, and variables with filter, wildcard, and case-insensitive support
+- **Identity Management**: Manage users, roles, groups, tenants, authorizations, and mapping rules
+- **Multi-Tenant Support**: Full support for multi-tenancy across all operations
+- **Profile Management**: Store and manage multiple cluster configurations; automatically imports read-only profiles from Camunda Modeler
+- **Open Applications**: Open Camunda web applications (Operate, Tasklist, Modeler, Optimize) in the browser directly from the CLI
 - **Flexible Output**: Switch between human-readable text and JSON output modes
+
+### AI-agent ready
+
+- **MCP, Installed**: `c8ctl mcp install` wires the Camunda orchestration MCP server into your AI harness (Claude, Copilot, and more); add `--docs` to include the docs server
+- **Agent Skills**: `c8ctl skills install` adds Camunda AI coding skills to your agent
+- **MCP Proxy**: Bridge local MCP clients to remote Camunda 8 for AI agent integration
+- **Agent Flags**: `--dry-run` previews API requests and `--fields` filters output columns; machine-readable JSON help and [CONTEXT.md](CONTEXT.md) give agents the full command surface
+
+### Extensible
+
+- **Plugin System**: Extend c8ctl with custom commands via npm packages — cluster, setup, modeler, bpmn, feel, element-template, mcp, and skills are themselves default plugins built on it
+- **OpenAPI Extensions**: Point c8ctl at any OpenAPI spec (`c8ctl extension add billing --spec <url|file>`) and get `c8ctl billing <resource> <verb>` commands, with help, completion and `--dry-run` — see [docs/extensions.md](docs/extensions.md)
 - **Shell Completion**: Auto-install completions for bash, zsh, and fish with automatic refresh on upgrade
-- **Agent Flags**: `--dry-run` to preview API requests and `--fields` to filter output columns for AI agents and scripts
 - **Debug Mode**: Enable detailed logging to stderr with `DEBUG=1` or `C8CTL_DEBUG=true`
-
-## Beware the 🤖
-
-_Full transparency_:  
-this cli is also a pilot-coding experiment, practicing [Agentic Engineering](https://addyosmani.com/blog/agentic-engineering/).  
-Guided by humans, the codebase is (mostly) built by your friendly neighborhood LLM, fully dogfooding the Human-in-the-Loop pattern.
-
-Repository automation is documented in the
-[agentic workflows operator guide](.github/AGENTIC-WORKFLOWS.md). Issue implementation,
-dual-engine review, and guarded auto-merge are inactive until explicitly enabled.
 
 ## Installation
 
 ### Requirements
 
-- Node.js >= 22.18.0 (for native TypeScript support)
+- Node.js 22.20.0+ or 24.5.0+ (for native TypeScript support and post-quantum TLS via OpenSSL 3.5)
 
 ### Global Installation (Recommended)
 
@@ -59,6 +68,8 @@ The full documentation is maintained in this repository under [`docs/`](docs/) a
 - [Identity management](docs/identity-management.md) — users, roles, groups, tenants, authorizations, and mapping rules.
 - [Development workflows](docs/development-workflows.md) — deploy, run, watch, profiles, sessions, and the MCP proxy.
 - [Plugins](docs/plugins.md) — scaffold, install, and manage custom commands.
+- [Extensions](docs/extensions.md) — turn any OpenAPI spec into a command namespace at runtime.
+- [Generated API commands](docs/cluster-api-and-hub.md) — call any Orchestration Cluster API or Camunda Hub API operation with `cluster-api` and `hub`.
 - [Command reference](docs/command-reference.md) — every command, flag, resource, and alias.
 
 The `docs/` pages are the single source of truth. When you change CLI behavior, update the relevant page here; a workflow syncs them to camunda-docs.
@@ -69,14 +80,13 @@ The `docs/` pages are the single source of truth. When you change CLI behavior, 
 # Install
 npm install @camunda8/cli -g
 
+# Guided setup: local cluster + Desktop Modeler + example process, deployed and running
+c8ctl setup
+
+# ...or take the manual path:
+
 # Start a local Camunda 8 cluster (no Docker required)
 c8ctl cluster start
-
-# Store a secret for local development (values are never shown or stored by c8ctl)
-c8ctl cluster secrets set OPENAI_API_KEY
-
-# Manage isolated local physical tenants (requires a supporting c8run 8.10+ build)
-c8ctl cluster physical-tenants add sales
 
 # Deploy a process and start an instance
 c8ctl deploy ./my-process.bpmn
@@ -88,6 +98,24 @@ c8ctl list process-instances
 # Show help for any command
 c8ctl help
 c8ctl help <command>
+```
+
+More power-ups:
+
+```bash
+# Manage local connector secrets (values are never shown or stored by c8ctl)
+c8ctl cluster secrets set OPENAI_API_KEY
+
+# Manage isolated local physical tenants (requires a supporting c8run 8.10+ build)
+c8ctl cluster physical-tenants add sales
+
+# Lint a BPMN diagram, evaluate a FEEL expression
+c8ctl bpmn lint my-process.bpmn
+c8ctl feel evaluate 'if amount > 1000 then "manual review" else "auto-approve"' --vars '{"amount": 1200}'
+
+# Plug Camunda into your AI agent
+c8ctl skills install
+c8ctl mcp install
 ```
 
 For everything else, see the [documentation](#documentation) above.
@@ -125,7 +153,7 @@ c8ctl <verb> <resource> [arguments] [flags]
 - `await` - Create and await completion (alias for create --awaitCompletion)
 - `complete` - Complete resource
 - `fail` - Fail a job
-- `update` - Update a job
+- `update` - Update a job or cluster variable
 - `activate` - Activate jobs by type
 - `resolve` - Resolve incident
 - `publish` - Publish message
@@ -149,28 +177,38 @@ c8ctl <verb> <resource> [arguments] [flags]
 - `use` - Set active profile or tenant
 - `output` - Show or set output format
 - `completion` - Generate shell completion script
+- `extension` - Add, list, update or remove runtime OpenAPI extensions
+- `cluster-api` - Call any Orchestration Cluster API operation (generated from the SDK)
+- `hub` - Call any Camunda Hub Public API operation (generated from the SDK)
 - `mcp-proxy` - Start a STDIO to remote HTTP MCP proxy server
 - `feedback` - Open the feedback page to report issues or request features
 - `help` (alias: `menu`) - Show help
 - `which` - Show active profile or output mode
 
-**Resources**: authorization (auth), form, group, incident (inc), job, jobs, mapping-rule (mr), message (msg), plugin, process-definition (pd), process-instance (pi), profile, role, tenant, topology, user, user-task (ut), variable (var, vars), wait-state (ws)
+**Resources**: authorization (auth), catalog-asset, catalog-asset-file-usages, catalog-asset-project-usages, catalog-assets, cluster-registration, cluster-registrations, cluster-usage-metrics, cluster-variable, element-instance (ei), environments, file, files, folder, form, group, incident (inc), info, job, jobs, mapping-rule (mr), member, members, message (msg), message-subscription, plugin, process-definition (pd), process-instance (pi), profile, project, project-catalog-asset-usages, project-environments, project-snapshot, project-snapshot-external-resources, project-snapshot-review, project-snapshots, projects, recently-deleted-files, recently-deleted-folders, recently-deleted-projects, recently-deleted-workspaces, resource, role, secret, tenant, topology, user, user-task (ut), variable (var, vars), version, versions, wait-state (ws), workspace, workspace-environments, workspaces
 <!-- verb-resource-list:end -->
 
 **Tip**: Run `c8ctl help <command>` to see detailed help for specific commands with all available flags.
 
 ## Environment Variables
 
-- `CAMUNDA_BASE_URL`: Cluster base URL
+- `CAMUNDA_BASE_URL`: Cluster base URL (e.g. `http://localhost:8080/v2`)
+- `CAMUNDA_REST_ADDRESS`: SDK-standard alias for `CAMUNDA_BASE_URL`; `CAMUNDA_BASE_URL` wins when both are set
+- `CAMUNDA_AUTH_STRATEGY`: Authentication strategy — `NONE`, `BASIC`, or `OAUTH` (default: derived from the credentials present)
 - `CAMUNDA_CLIENT_ID`: OAuth client ID
 - `CAMUNDA_CLIENT_SECRET`: OAuth client secret
 - `CAMUNDA_TOKEN_AUDIENCE`: OAuth token audience
 - `CAMUNDA_OAUTH_URL`: OAuth token endpoint
+- `CAMUNDA_OAUTH_SCOPE`: OAuth scope (space-separated)
+- `CAMUNDA_USERNAME`: Basic authentication username
+- `CAMUNDA_PASSWORD`: Basic authentication password
 - `CAMUNDA_DEFAULT_TENANT_ID`: Default tenant ID
 - `C8CTL_OUTPUT_MODE`: Per-invocation output mode override (`json` or `text`); does not persist. Lower precedence than `--json`.
 - `C8CTL_DATA_DIR`: Override the OS-default data directory for plugins and session state.
 - `C8CTL_DEBUG` / `DEBUG`: Enable debug logging to stderr (also sets Camunda SDK logging to `debug`).
 - `CAMUNDA_SDK_LOG_LEVEL`: Camunda SDK log level (logs go to stderr). Defaults to `silent`; `--verbose` uses `trace`.
+
+Env vars apply when no `--profile` flag or active session profile is set; a profile always wins. When credential variables are set without a cluster address variable, c8ctl warns that it is falling back to the default `local` profile.
 
 ## Configuration Files
 
@@ -187,6 +225,7 @@ Files:
 - `profiles.json`: Saved cluster configurations
 - `session.json`: Active profile, tenant, and output mode
 - `plugins.json`: Plugin registry tracking installed plugins
+- `extensions/`: Cached specs and commands of runtime OpenAPI extensions
 
 ### Camunda Modeler Configuration
 
@@ -226,3 +265,11 @@ MIT - see [LICENSE](LICENSE)
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, testing, project structure, and how to add new commands. See [AGENTS.md](AGENTS.md) for commit conventions and coding standards.
+
+### How c8ctl is built
+
+c8ctl is built with [agentic engineering](https://addyosmani.com/blog/agentic-engineering/): Camunda engineers guide the work and decide what ships, and AI coding agents write most of the code. Every change reaches `main` through a pull request that must pass CI: linting, type checks, architectural boundary tests, unit tests on Linux, macOS, and Windows, and integration tests against several Camunda 8 versions.
+
+Repository automation is documented in the
+[agentic workflows operator guide](.github/AGENTIC-WORKFLOWS.md). Issue implementation,
+dual-engine review, and guarded auto-merge are inactive until explicitly enabled.

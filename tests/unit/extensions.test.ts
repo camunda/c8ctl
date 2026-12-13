@@ -1,0 +1,1719 @@
+/**
+ * Runtime OpenAPI extensions (#964): `c8ctl extension add|list|update|remove`
+ * and the commands an extension adds (`c8ctl <name> <resource> <verb>`).
+ *
+ * - Naming: a spec's operations are named by camunda-schema-bundler's
+ *   `computeCliNaming`; its shared test vectors hold for specs.
+ * - Lifecycle, through the CLI against a local HTTP server: add (file, URL,
+ *   YAML, profile-relative), list, list --check and update detect a changed
+ *   spec, remove deletes the cache and the completion entries.
+ * - Names: an extension cannot shadow a built-in verb.
+ * - Requests: path parameters, query flags, --body and --dry-run; help and
+ *   completion list the extension's commands.
+ */
+
+import assert from "node:assert";
+import { spawnSync } from "node:child_process";
+import {
+	existsSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { after, before, beforeEach, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { C8ctlError } from "../../src/core/index.ts";
+import {
+	specOperations,
+	specServerUrl,
+} from "../../src/services/extension-spec.ts";
+import {
+	addExtension,
+	removeExtension,
+} from "../../src/services/extensions.ts";
+import { c8WithOptions, parseJson } from "../utils/cli.ts";
+import { listenOnLoopback } from "../utils/http-server.ts";
+
+const FIXTURE = resolve(
+	import.meta.dirname,
+	"..",
+	"fixtures",
+	"extensions",
+	"billing.yaml",
+);
+
+interface NamingOperation {
+	operationId: string;
+	method: string;
+	path: string;
+	pathParams: string[];
+	queryParams?: string[];
+	bodyFields?: string[];
+	vendorExtensions?: Record<string, unknown>;
+}
+
+interface NamingFixture {
+	cases: {
+		name: string;
+		operations: NamingOperation[];
+		expected: unknown[];
+	}[];
+	errors: { name: string; operations: NamingOperation[]; error: string }[];
+}
+
+function loadNamingFixture(): NamingFixture {
+	// The package's exports do not include its fixtures: resolve the entry
+	// point and walk to the package root.
+	let root = dirname(
+		fileURLToPath(import.meta.resolve("camunda-schema-bundler")),
+	);
+	while (!existsSync(join(root, "package.json"))) root = dirname(root);
+	const raw: NamingFixture = JSON.parse(
+		readFileSync(join(root, "fixtures", "cli-naming.json"), "utf-8"),
+	);
+	return raw;
+}
+
+/** An OpenAPI document with exactly these operations. */
+function documentOf(operations: NamingOperation[]): Record<string, unknown> {
+	const paths: Record<string, Record<string, unknown>> = {};
+	for (const op of operations) {
+		const parameters = [
+			...op.pathParams.map((name) => ({
+				name,
+				in: "path",
+				required: true,
+				schema: { type: "string" },
+			})),
+			...(op.queryParams ?? []).map((name) => ({
+				name,
+				in: "query",
+				schema: { type: "string" },
+			})),
+		];
+		paths[op.path] ??= {};
+		paths[op.path][op.method] = {
+			operationId: op.operationId,
+			...(parameters.length > 0 && { parameters }),
+			...(op.bodyFields && {
+				requestBody: {
+					content: {
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: Object.fromEntries(
+									op.bodyFields.map((f) => [f, { type: "string" }]),
+								),
+							},
+						},
+					},
+				},
+			}),
+			...op.vendorExtensions,
+			responses: { "200": { description: "ok" } },
+		};
+	}
+	return {
+		openapi: "3.0.3",
+		info: { title: "t", version: "1" },
+		servers: [{ url: "http://example.test" }],
+		paths,
+	};
+}
+
+describe("extension naming: camunda-schema-bundler cli-naming vectors", () => {
+	const fixture = loadNamingFixture();
+	// A document holds one operation per path and method; vectors that alias
+	// one Path Item under two paths (after dereferencing) need another shape.
+	const expressible = (ops: NamingOperation[]) =>
+		new Set(ops.map((op) => `${op.method} ${op.path}`)).size === ops.length &&
+		new Set(ops.map((op) => op.operationId)).size === ops.length;
+	for (const c of fixture.cases.filter((c) => expressible(c.operations))) {
+		test(c.name, async () => {
+			const ops = await specOperations(documentOf(c.operations), {
+				operator: true,
+			});
+			const byId = new Map(ops.map((op) => [op.operationId, op.cli]));
+			assert.deepStrictEqual(
+				c.operations.map((op) => byId.get(op.operationId) ?? null),
+				c.expected,
+			);
+		});
+	}
+	for (const c of fixture.errors.filter((c) => expressible(c.operations))) {
+		test(`${c.name} is an invalid spec`, async () => {
+			await assert.rejects(specOperations(documentOf(c.operations)), (e) => {
+				assert.ok(e instanceof Error);
+				assert.match(e.message, new RegExp(c.error));
+				return true;
+			});
+		});
+	}
+});
+
+describe("extension request bodies: only bodies --body can build get commands", () => {
+	const body = (content: Record<string, unknown>, required = true) => ({
+		requestBody: { required, content },
+	});
+	const doc = {
+		openapi: "3.0.3",
+		info: { title: "t", version: "1" },
+		servers: [{ url: "http://example.test" }],
+		components: {
+			schemas: {
+				Item: { type: "object", properties: { name: { type: "string" } } },
+				Any: {},
+				Items: { type: "array", items: { $ref: "#/components/schemas/Item" } },
+			},
+		},
+		paths: {
+			"/none": { get: { operationId: "noBody" } },
+			"/json": {
+				post: {
+					operationId: "jsonObject",
+					...body({
+						"application/json": {
+							schema: { $ref: "#/components/schemas/Item" },
+						},
+					}),
+				},
+			},
+			"/vendor-json": {
+				post: {
+					operationId: "vendorJson",
+					...body({ "application/merge-patch+json; charset=utf-8": {} }),
+				},
+			},
+			"/composed": {
+				post: {
+					operationId: "composedObject",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{ type: "string" },
+									{ $ref: "#/components/schemas/Item" },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/array": {
+				post: {
+					operationId: "jsonArray",
+					...body({
+						"application/json": {
+							schema: { $ref: "#/components/schemas/Items" },
+						},
+					}),
+				},
+			},
+			"/array-twice": {
+				post: {
+					operationId: "jsonArrayTwice",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{ $ref: "#/components/schemas/Items" },
+									{ allOf: [{ $ref: "#/components/schemas/Items" }] },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/string": {
+				post: {
+					operationId: "jsonString",
+					...body({ "application/json": { schema: { type: "string" } } }),
+				},
+			},
+			"/multipart": {
+				post: {
+					operationId: "multipart",
+					...body({
+						"multipart/form-data": {
+							schema: {
+								type: "object",
+								properties: { file: { type: "string", format: "binary" } },
+							},
+						},
+					}),
+				},
+			},
+			"/form": {
+				post: {
+					operationId: "form",
+					...body({ "application/x-www-form-urlencoded": { schema: {} } }),
+				},
+			},
+			"/xml-or-json": {
+				post: {
+					operationId: "xmlOrJson",
+					...body({
+						"application/xml": {},
+						"application/json": { schema: { type: "object" } },
+					}),
+				},
+			},
+			"/enum": {
+				post: {
+					operationId: "untypedEnum",
+					...body({ "application/json": { schema: { enum: ["a", "b"] } } }),
+				},
+			},
+			"/const": {
+				post: {
+					operationId: "untypedConst",
+					...body({ "application/json": { schema: { const: [] } } }),
+				},
+			},
+			"/enum-object": {
+				post: {
+					operationId: "objectEnum",
+					...body({ "application/json": { schema: { enum: [{ a: 1 }] } } }),
+				},
+			},
+			"/ref-sibling": {
+				post: {
+					operationId: "refSibling30",
+					...body({
+						"application/json": {
+							schema: { $ref: "#/components/schemas/Any", type: "array" },
+						},
+					}),
+				},
+			},
+			"/octet": {
+				put: {
+					operationId: "octet",
+					...body({ "application/octet-stream": {} }, false),
+				},
+			},
+			"/empty": {
+				post: { operationId: "emptyOptional", requestBody: { content: {} } },
+			},
+		},
+	};
+
+	test("JSON object bodies are advertised, other shapes and media types hidden", async () => {
+		const ops = await specOperations(doc);
+		const visible = Object.fromEntries(
+			ops.map((op) => [op.operationId, op.cli !== null]),
+		);
+		assert.deepStrictEqual(visible, {
+			noBody: true,
+			jsonObject: true,
+			vendorJson: false,
+			composedObject: true,
+			jsonArray: false,
+			jsonArrayTwice: false,
+			jsonString: false,
+			multipart: false,
+			form: false,
+			xmlOrJson: true,
+			untypedEnum: false,
+			untypedConst: false,
+			objectEnum: true,
+			refSibling30: true,
+			octet: false,
+			emptyOptional: true,
+		});
+	});
+
+	test("OpenAPI 3.1 applies keywords beside $ref", async () => {
+		const ops = await specOperations({ ...doc, openapi: "3.1.0" });
+		const visible = Object.fromEntries(
+			ops.map((op) => [op.operationId, op.cli !== null]),
+		);
+		assert.strictEqual(visible.refSibling30, false);
+		assert.strictEqual(visible.jsonObject, true);
+	});
+
+	test("shared references are evaluated once, not exponentially", async () => {
+		// Each level references the previous one twice: without memoizing
+		// completed schemas this is 2^40 visits and never finishes.
+		const schemas: Record<string, unknown> = {
+			L0: { type: "array" },
+		};
+		for (let i = 1; i <= 40; i++) {
+			const prev = { $ref: `#/components/schemas/L${i - 1}` };
+			schemas[`L${i}`] = { anyOf: [prev, prev] };
+		}
+		const ops = await specOperations({
+			openapi: "3.0.3",
+			info: { title: "t", version: "1" },
+			components: { schemas },
+			paths: {
+				"/deep": {
+					post: {
+						operationId: "deep",
+						requestBody: {
+							required: true,
+							content: {
+								"application/json": {
+									schema: {
+										allOf: [
+											{ $ref: "#/components/schemas/L40" },
+											{ $ref: "#/components/schemas/L40" },
+										],
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		});
+		assert.strictEqual(ops[0]?.cli, null);
+	});
+});
+
+describe("extension lifecycle through the CLI", () => {
+	let server: Server;
+	let port = 0;
+	let dir = "";
+	let dataDir = "";
+	const requests: {
+		method?: string;
+		url?: string;
+		body: string;
+		auth?: string;
+	}[] = [];
+	/** The JSON spec the server serves at /spec.json and /openapi.json. */
+	let servedSpec = "";
+	/** The authorization header of each spec download. */
+	const specAuth: (string | undefined)[] = [];
+	/** The ETag of the served spec; the server answers 304 when it matches. */
+	let specEtag: string | undefined;
+	/** Where /moved.json redirects to; undefined serves the spec there. */
+	let redirectTo: string | undefined;
+	/** How many spec downloads the server answered with 304. */
+	let notModified = 0;
+
+	function specJson(summary = "List invoices"): string {
+		return JSON.stringify({
+			openapi: "3.0.3",
+			info: { title: "Billing", version: "1" },
+			servers: [{ url: "/api" }],
+			paths: {
+				"/invoices": {
+					get: {
+						operationId: "searchInvoices",
+						summary,
+						parameters: [
+							{ name: "status", in: "query", schema: { type: "string" } },
+						],
+						responses: { "200": { description: "ok" } },
+					},
+				},
+				"/invoices/{invoiceId}": {
+					get: {
+						operationId: "getInvoice",
+						summary: "Get an invoice",
+						parameters: [
+							{
+								name: "invoiceId",
+								in: "path",
+								required: true,
+								schema: { type: "string" },
+							},
+						],
+						responses: { "200": { description: "ok" } },
+					},
+				},
+			},
+		});
+	}
+
+	before(async () => {
+		server = createServer((req: IncomingMessage, res) => {
+			let body = "";
+			req.on("data", (c) => {
+				body += c;
+			});
+			req.on("end", () => {
+				if (req.url === "/moved.json" && redirectTo !== undefined) {
+					res.statusCode = 302;
+					res.setHeader("location", redirectTo);
+					res.end();
+					return;
+				}
+				const path = req.url?.split("?")[0];
+				if (
+					path === "/spec.json" ||
+					path === "/v2/openapi.json" ||
+					path === "/moved.json" ||
+					path === "/a/spec.json" ||
+					path === "/b/spec.json"
+				) {
+					specAuth.push(req.headers.authorization);
+					if (specEtag) {
+						if (req.headers["if-none-match"] === specEtag) {
+							notModified++;
+							res.statusCode = 304;
+							res.end();
+							return;
+						}
+						res.setHeader("etag", specEtag);
+					}
+					res.setHeader("content-type", "application/json");
+					res.end(servedSpec);
+					return;
+				}
+				requests.push({
+					method: req.method,
+					url: req.url,
+					body,
+					auth: req.headers.authorization,
+				});
+				res.setHeader("content-type", "application/json");
+				res.end(JSON.stringify({ method: req.method, url: req.url, body }));
+			});
+		});
+		port = await listenOnLoopback(server);
+		dir = mkdtempSync(join(tmpdir(), "c8ctl-ext-test-"));
+	});
+
+	after(() => {
+		server.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	beforeEach(() => {
+		dataDir = mkdtempSync(join(dir, "data-"));
+		requests.length = 0;
+		specAuth.length = 0;
+		specEtag = undefined;
+		redirectTo = undefined;
+		notModified = 0;
+		servedSpec = specJson();
+	});
+
+	function run(...args: string[]) {
+		return c8WithOptions(
+			{ env: { C8CTL_DATA_DIR: dataDir }, cwd: dir },
+			...args,
+		);
+	}
+
+	function json(...args: string[]) {
+		return run("--json", ...args);
+	}
+
+	async function ok(...args: string[]) {
+		const result = await run(...args);
+		assert.strictEqual(
+			result.status,
+			0,
+			`c8ctl ${args.join(" ")} failed: ${result.stdout}${result.stderr}`,
+		);
+		return result;
+	}
+
+	test("a YAML file spec adds commands that send requests", async () => {
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			FIXTURE,
+			"--base-url",
+			`http://127.0.0.1:${port}/api`,
+		);
+		const got = await ok("billing", "invoice", "get", "42");
+		assert.deepStrictEqual(parseJson(got), {
+			method: "GET",
+			url: "/api/invoices/42",
+			body: "",
+		});
+		await ok("billing", "invoices", "search", "--status", "open");
+		await ok("billing", "invoice", "create", "--body", '{"amount":3}');
+		assert.deepStrictEqual(
+			requests.slice(1).map((r) => [r.method, r.url, r.body, r.auth]),
+			[
+				["GET", "/api/invoices?status=open", "", undefined],
+				["POST", "/api/invoices", '{"amount":3}', undefined],
+			],
+		);
+	});
+
+	test("--dry-run shows the request and sends nothing", async () => {
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			FIXTURE,
+			"--base-url",
+			`http://127.0.0.1:${port}/api`,
+		);
+		const result = await ok(
+			"billing",
+			"invoice",
+			"create",
+			"--body",
+			'{"amount":3}',
+			"--dry-run",
+		);
+		assert.deepStrictEqual(parseJson(result), {
+			dryRun: true,
+			command: "billing invoice create",
+			method: "POST",
+			url: `http://127.0.0.1:${port}/api/invoices`,
+			body: { amount: 3 },
+		});
+		assert.deepStrictEqual(requests, []);
+	});
+
+	test("operator operations are hidden unless added with --operator", async () => {
+		await ok("extension", "add", "billing", "--spec", FIXTURE);
+		const help = await ok("billing", "--help");
+		assert.doesNotMatch(help.stdout, /invoice delete/);
+		await ok("extension", "add", "ops", "--spec", FIXTURE, "--operator");
+		const opsHelp = await ok("ops", "--help");
+		assert.match(opsHelp.stdout, /invoice delete/);
+	});
+
+	test("a URL spec resolves a relative server against the spec URL", async () => {
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(requests[0]?.url, "/api/invoices");
+	});
+
+	/** The billing spec with `x-added-in-version` on getInvoice and the given title. */
+	function addedInSpec(title: string | undefined): string {
+		const spec = JSON.parse(specJson());
+		spec.info =
+			title === undefined ? { version: "1" } : { title, version: "1" };
+		spec.paths["/invoices/{invoiceId}"].get["x-added-in-version"] = "2.3";
+		return JSON.stringify(spec);
+	}
+
+	test("help names the spec title an added-in version belongs to, across invocations and updates", async () => {
+		servedSpec = addedInSpec("Payments API");
+		const url = `http://127.0.0.1:${port}/spec.json`;
+		await ok("extension", "add", "billing", "--spec", url);
+		const first = await ok("billing", "invoice", "get", "--help");
+		assert.match(first.stdout, /Available from Payments API 2\.3/);
+		assert.doesNotMatch(first.stdout, /Camunda/);
+
+		servedSpec = addedInSpec("Ledger API");
+		await ok("extension", "update", "billing");
+		const renamed = await ok("billing", "invoice", "get", "--help");
+		assert.match(renamed.stdout, /Available from Ledger API 2\.3/);
+
+		servedSpec = addedInSpec(undefined);
+		await ok("extension", "update", "billing");
+		const untitled = await ok("billing", "invoice", "get", "--help");
+		assert.match(untitled.stdout, /Added in version 2\.3/);
+		assert.doesNotMatch(untitled.stdout, /Available from/);
+	});
+
+	test("help takes the api title from the cached spec when a legacy manifest lacks it", async () => {
+		servedSpec = addedInSpec("Payments API");
+		const url = `http://127.0.0.1:${port}/spec.json`;
+		await ok("extension", "add", "billing", "--spec", url);
+		const extDir = join(dataDir, "extensions", "billing");
+		const gen = join(
+			extDir,
+			readFileSync(join(extDir, "current"), "utf8").trim(),
+		);
+		const manifestPath = join(gen, "extension.json");
+		const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+		delete manifest.apiTitle;
+		writeFileSync(manifestPath, JSON.stringify(manifest));
+
+		const legacy = await ok("billing", "invoice", "get", "--help");
+		assert.match(legacy.stdout, /Available from Payments API 2\.3/);
+	});
+
+	test("list --check and update detect a changed spec", async () => {
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		const current = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(current));
+		assert.strictEqual(current[0]?.status, "current");
+
+		servedSpec = specJson("All the invoices");
+		const changed = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(changed));
+		assert.strictEqual(changed[0]?.status, "changed");
+
+		const updated = parseJson(await json("extension", "update", "billing"));
+		assert.ok(Array.isArray(updated));
+		assert.strictEqual(updated[0]?.updated, true);
+		const help = await ok("billing", "--help");
+		assert.match(help.stdout, /All the invoices/);
+
+		const again = parseJson(await json("extension", "update", "--all"));
+		assert.ok(Array.isArray(again));
+		assert.strictEqual(again[0]?.updated, false);
+	});
+
+	/** The billing spec with a path-relative server (`api`). */
+	function pathRelativeSpec(): string {
+		return JSON.stringify({
+			...JSON.parse(specJson()),
+			servers: [{ url: "api" }],
+		});
+	}
+
+	test("a relative server resolves against the redirect target", async () => {
+		servedSpec = pathRelativeSpec();
+		redirectTo = "/a/spec.json";
+		const spec = `http://127.0.0.1:${port}/moved.json`;
+		await ok("extension", "add", "billing", "--spec", spec);
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(requests.at(-1)?.url, "/a/api/invoices");
+		const current = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(current));
+		assert.strictEqual(current[0]?.status, "current");
+
+		// The same bytes from another target resolve to another API.
+		redirectTo = "/b/spec.json";
+		const changed = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(changed));
+		assert.strictEqual(changed[0]?.status, "changed");
+		const updated = parseJson(await json("extension", "update", "billing"));
+		assert.ok(Array.isArray(updated));
+		assert.strictEqual(updated[0]?.updated, true);
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(requests.at(-1)?.url, "/b/api/invoices");
+	});
+
+	test("a rotating signed redirect target keeps the spec current", async () => {
+		redirectTo = "/a/spec.json?sig=1";
+		const spec = `http://127.0.0.1:${port}/moved.json`;
+		await ok("extension", "add", "billing", "--spec", spec);
+		redirectTo = "/a/spec.json?sig=2";
+		const current = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(current));
+		assert.strictEqual(current[0]?.status, "current");
+		const updated = parseJson(await json("extension", "update", "billing"));
+		assert.ok(Array.isArray(updated));
+		assert.strictEqual(updated[0]?.updated, false);
+	});
+
+	test("with --base-url another redirect target keeps the spec current", async () => {
+		servedSpec = pathRelativeSpec();
+		redirectTo = "/a/spec.json";
+		const spec = `http://127.0.0.1:${port}/moved.json`;
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			spec,
+			"--base-url",
+			`http://127.0.0.1:${port}/api`,
+		);
+		redirectTo = "/b/spec.json";
+		const current = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(current));
+		assert.strictEqual(current[0]?.status, "current");
+	});
+
+	test("a spec URL with a fragment is not treated as redirected", async () => {
+		specEtag = '"v1"';
+		const spec = `http://127.0.0.1:${port}/spec.json#frag`;
+		await ok("extension", "add", "billing", "--spec", spec);
+		const current = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(current));
+		assert.strictEqual(current[0]?.status, "current");
+		// The ETag was kept, so the check got a 304 instead of the spec.
+		assert.strictEqual(notModified, 1);
+	});
+
+	test("a 304 from a new redirect target does not keep the old spec", async () => {
+		servedSpec = pathRelativeSpec();
+		specEtag = '"v1"';
+		const spec = `http://127.0.0.1:${port}/moved.json`;
+		await ok("extension", "add", "billing", "--spec", spec);
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(requests.at(-1)?.url, "/api/invoices");
+
+		// The stored ETag now reaches a target that matches it.
+		redirectTo = "/b/spec.json";
+		const changed = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(changed));
+		assert.strictEqual(changed[0]?.status, "changed");
+		await ok("extension", "update", "billing");
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(requests.at(-1)?.url, "/b/api/invoices");
+	});
+
+	test("a redirected spec's servers rule applies to the final host", async () => {
+		const front = createServer((_req, res) => {
+			res.statusCode = 302;
+			res.setHeader("location", `http://127.0.0.1:${port}/spec.json`);
+			res.end();
+		});
+		const frontPort = await listenOnLoopback(front);
+		try {
+			const spec = `http://127.0.0.1:${frontPort}/spec.json`;
+			// A root-relative server lands on the host that served the spec.
+			await ok("extension", "add", "billing", "--spec", spec);
+			await ok("billing", "invoices", "search");
+			assert.strictEqual(requests.at(-1)?.url, "/api/invoices");
+
+			// A server on the original (now another) host is refused...
+			servedSpec = widgetSpec([{ url: `http://127.0.0.1:${frontPort}/api` }]);
+			const result = await run("extension", "add", "widgets", "--spec", spec);
+			assert.notStrictEqual(result.status, 0);
+			assert.match(`${result.stdout}${result.stderr}`, /--base-url/);
+			// ...unless the user names it.
+			await ok(
+				"extension",
+				"add",
+				"widgets",
+				"--spec",
+				spec,
+				"--base-url",
+				`http://127.0.0.1:${frontPort}/api`,
+			);
+		} finally {
+			front.close();
+		}
+	});
+
+	test("a root-relative spec is fetched from the profile's host", async () => {
+		await ok(
+			"add",
+			"profile",
+			"dev",
+			"--baseUrl",
+			`http://127.0.0.1:${port}/v2`,
+		);
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			"/v2/openapi.json",
+			"--profile",
+			"dev",
+		);
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(requests[0]?.url, "/api/invoices");
+	});
+
+	test("a relative server with userinfo keeps the parsed path", async () => {
+		await ok(
+			"add",
+			"profile",
+			"dev",
+			"--baseUrl",
+			`http://127.0.0.1:${port}/v2`,
+		);
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			"/v2/openapi.json",
+			"--base-url",
+			`http://longusername@127.0.0.1:${port}/api`,
+			"--profile",
+			"dev",
+		);
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(requests[0]?.url, "/api/invoices");
+	});
+
+	test("remove deletes the cache and the commands", async () => {
+		await ok("extension", "add", "billing", "--spec", FIXTURE);
+		const completion = await ok("completion", "bash");
+		assert.match(completion.stdout, /billing/);
+		await ok("extension", "remove", "billing");
+		assert.deepStrictEqual(
+			readdirSync(join(dataDir, "extensions")).filter((f) =>
+				f.includes("billing"),
+			),
+			[],
+		);
+		const list = parseJson(await json("extension", "list"));
+		assert.deepStrictEqual(list, []);
+		const unknown = await run("billing", "invoices", "search");
+		assert.notStrictEqual(unknown.status, 0);
+		const after = await ok("completion", "bash");
+		assert.doesNotMatch(after.stdout, /billing/);
+	});
+
+	test("names cannot shadow built-in verbs or be reused", async () => {
+		for (const name of ["list", "deploy", "extension", "hub", "cluster-api"]) {
+			const result = await run("extension", "add", name, "--spec", FIXTURE);
+			assert.notStrictEqual(result.status, 0, name);
+			assert.match(
+				`${result.stdout}${result.stderr}`,
+				/taken by a c8ctl command/,
+			);
+		}
+		const bad = await run("extension", "add", "Bad_Name", "--spec", FIXTURE);
+		assert.notStrictEqual(bad.status, 0);
+		await ok("extension", "add", "billing", "--spec", FIXTURE);
+		const dup = await run("extension", "add", "billing", "--spec", FIXTURE);
+		assert.notStrictEqual(dup.status, 0);
+		await ok("extension", "add", "billing", "--spec", FIXTURE, "--force");
+	});
+
+	test("a cancelled remove leaves the extension installed and untouched", async () => {
+		await ok("extension", "add", "billing", "--spec", FIXTURE);
+		const extDir = join(dataDir, "extensions", "billing");
+		const snapshot = () =>
+			readdirSync(extDir, { recursive: true, withFileTypes: true })
+				.filter((e) => e.isFile())
+				.map((e) => join(e.parentPath, e.name))
+				.sort()
+				.map((f) => `${f}:${readFileSync(f, "utf8")}`);
+		const before = snapshot();
+		const controller = new AbortController();
+		controller.abort();
+		await assert.rejects(
+			removeExtension(
+				{ name: "billing" },
+				{ dataDir, signal: controller.signal },
+			),
+			(error: unknown) =>
+				error instanceof C8ctlError && error.code === "cancelled",
+		);
+		assert.deepStrictEqual(snapshot(), before);
+		assert.ok(!existsSync(join(dataDir, "extensions", ".billing.lock")));
+		const list = await ok("extension", "list");
+		assert.match(list.stdout, /billing/);
+	});
+
+	test("help lists installed extensions", async () => {
+		await ok("extension", "add", "billing", "--spec", FIXTURE);
+		const help = await ok("help");
+		assert.match(help.stdout, /Extension Commands:[\s\S]*billing/);
+		const sub = await ok("help", "billing");
+		assert.match(sub.stdout, /invoices search\s+List invoices/);
+		const op = await ok("billing", "invoice", "get", "--help");
+		assert.match(op.stdout, /invoiceId/);
+	});
+
+	test("an invalid spec is rejected and nothing is stored", async () => {
+		const file = join(dir, "broken.json");
+		writeFileSync(file, '{"openapi": "3.0.3", "paths": 7}');
+		const result = await run("extension", "add", "broken", "--spec", file);
+		assert.notStrictEqual(result.status, 0);
+		assert.ok(!existsSync(join(dataDir, "extensions", "broken")));
+	});
+
+	/** A spec with one PUT /widgets/{id} (body) and the given extra paths. */
+	function widgetSpec(
+		servers: unknown[] = [{ url: "/api" }],
+		extraPaths: Record<string, unknown> = {},
+	): string {
+		return JSON.stringify({
+			openapi: "3.0.3",
+			info: { title: "Widgets", version: "1" },
+			servers,
+			paths: {
+				"/widgets/{id}": {
+					put: {
+						operationId: "updateWidget",
+						parameters: [
+							{
+								name: "id",
+								in: "path",
+								required: true,
+								schema: { type: "string" },
+							},
+							{ name: "mode", in: "query", schema: { type: "string" } },
+						],
+						requestBody: {
+							content: { "application/json": { schema: { type: "object" } } },
+						},
+						responses: { "200": { description: "ok" } },
+					},
+				},
+				...extraPaths,
+			},
+		});
+	}
+
+	test("--body is sent as given: parameter-named fields and {} kept", async () => {
+		servedSpec = widgetSpec();
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		await ok(
+			"widgets",
+			"widget",
+			"update",
+			"42",
+			"--mode",
+			"fast",
+			"--body",
+			'{"id":"42","mode":"body","name":"x"}',
+		);
+		await ok("widgets", "widget", "update", "7", "--body", "{}");
+		assert.deepStrictEqual(
+			requests.map((r) => [r.method, r.url, r.body]),
+			[
+				[
+					"PUT",
+					"/api/widgets/42?mode=fast",
+					'{"id":"42","mode":"body","name":"x"}',
+				],
+				["PUT", "/api/widgets/7", "{}"],
+			],
+		);
+	});
+
+	test("an undeclared flag is reported, not silently dropped", async () => {
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			FIXTURE,
+			"--base-url",
+			`http://127.0.0.1:${port}/api`,
+		);
+		const result = await ok("billing", "invoices", "search", "--statsu=open");
+		assert.match(result.stderr, /--statsu/);
+	});
+
+	test("a required query parameter bound to a positional needs no flag", async () => {
+		servedSpec = widgetSpec(undefined, {
+			"/lookup": {
+				get: {
+					operationId: "lookupWidget",
+					"x-cli": { positional: ["code"] },
+					parameters: [
+						{
+							name: "code",
+							in: "query",
+							required: true,
+							schema: { type: "string" },
+						},
+					],
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		});
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		await ok("widgets", "widget", "lookup", "abc");
+		assert.deepStrictEqual(
+			requests.map((r) => [r.method, r.url]),
+			[["GET", "/api/lookup?code=abc"]],
+		);
+	});
+
+	test("a query parameter named like a path parameter stays apart", async () => {
+		servedSpec = widgetSpec(undefined, {
+			"/gadgets/{id}": {
+				get: {
+					operationId: "getGadget",
+					parameters: [
+						{
+							name: "id",
+							in: "path",
+							required: true,
+							schema: { type: "string" },
+						},
+						{ name: "id", in: "query", schema: { type: "string" } },
+					],
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		});
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		await ok("widgets", "gadget", "get", "a", "--id", "b");
+		await ok("widgets", "gadget", "get", "a");
+		assert.deepStrictEqual(
+			requests.map((r) => [r.method, r.url]),
+			[
+				["GET", "/api/gadgets/a?id=b"],
+				["GET", "/api/gadgets/a"],
+			],
+		);
+	});
+
+	test("paths sharing one Path Item each call their own path", async () => {
+		const item = {
+			get: {
+				operationId: "getGadget",
+				parameters: [
+					{
+						name: "id",
+						in: "path",
+						required: true,
+						schema: { type: "string" },
+					},
+				],
+				responses: { "200": { description: "ok" } },
+			},
+		};
+		servedSpec = widgetSpec(undefined, {
+			"/gadgets/{id}": item,
+			"/gizmos/{id}": { $ref: "#/paths/~1gadgets~1{id}" },
+		});
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		await ok("widgets", "gadget", "get", "a");
+		await ok("widgets", "get-gadget", "get", "b");
+		const dry = await ok("widgets", "get-gadget", "get", "c", "--dry-run");
+		assert.match(dry.stdout, /\/api\/gizmos\/c/);
+		assert.deepStrictEqual(
+			requests.map((r) => [r.method, r.url]),
+			[
+				["GET", "/api/gadgets/a"],
+				["GET", "/api/gizmos/b"],
+			],
+		);
+	});
+
+	test("a required query parameter named like a path parameter needs its flag", async () => {
+		servedSpec = widgetSpec(undefined, {
+			"/gadgets/{id}": {
+				get: {
+					operationId: "getGadget",
+					parameters: [
+						{
+							name: "id",
+							in: "path",
+							required: true,
+							schema: { type: "string" },
+						},
+						{
+							name: "id",
+							in: "query",
+							required: true,
+							schema: { type: "string" },
+						},
+					],
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		});
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		const missing = await run("widgets", "gadget", "get", "a");
+		assert.notStrictEqual(missing.status, 0);
+		assert.match(missing.stderr + missing.stdout, /--id is required/);
+		await ok("widgets", "gadget", "get", "a", "--id", "b");
+		assert.deepStrictEqual(
+			requests.map((r) => [r.method, r.url]),
+			[["GET", "/api/gadgets/a?id=b"]],
+		);
+	});
+
+	test("a YAML flow-mapping spec is parsed as YAML", async () => {
+		const file = join(dir, "flow.yaml");
+		writeFileSync(
+			file,
+			"{openapi: 3.0.3, info: {title: t, version: '1'}, servers: [{url: 'http://x.test'}], paths: {/things: {get: {operationId: listThings, responses: {'200': {description: ok}}}}}}\n",
+		);
+		await ok("extension", "add", "flow", "--spec", file);
+	});
+
+	test("shell-keyword and Object.prototype names keep completion valid", async () => {
+		servedSpec = JSON.stringify({
+			openapi: "3.0.3",
+			info: { title: "t", version: "1" },
+			servers: [{ url: "/api" }],
+			paths: {
+				"/constructors/{constructorId}": {
+					get: {
+						operationId: "getConstructor",
+						parameters: [
+							{
+								name: "constructorId",
+								in: "path",
+								required: true,
+								schema: { type: "string" },
+							},
+						],
+						responses: { "200": { description: "ok" } },
+					},
+				},
+			},
+		});
+		await ok(
+			"extension",
+			"add",
+			"esac",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		const bash = await ok("completion", "bash");
+		const check = spawnSync("bash", ["-n"], { input: bash.stdout });
+		assert.strictEqual(check.status, 0, String(check.stderr));
+		assert.match(bash.stdout, /'esac:constructor'\)/);
+		const zsh = await ok("completion", "zsh");
+		assert.match(zsh.stdout, /'constructor:Esac constructor'/);
+		await ok("completion", "fish");
+	});
+
+	test("parameter names like inherited properties are sent as given", async () => {
+		servedSpec = JSON.stringify({
+			openapi: "3.0.3",
+			info: { title: "t", version: "1" },
+			servers: [{ url: "/api" }],
+			paths: {
+				"/things/{constructor}": {
+					get: {
+						operationId: "getThing",
+						parameters: [
+							{
+								name: "constructor",
+								in: "path",
+								required: true,
+								schema: { type: "string" },
+							},
+							{ name: "toString", in: "query", schema: { type: "string" } },
+							{ name: "__proto__", in: "query", schema: { type: "string" } },
+							{
+								name: "hasOwnProperty",
+								in: "query",
+								required: true,
+								schema: { type: "string" },
+							},
+						],
+						responses: { "200": { description: "ok" } },
+					},
+				},
+				"/things": {
+					post: {
+						operationId: "createThing",
+						"x-cli": { positional: ["constructor"] },
+						requestBody: {
+							content: {
+								"application/json": {
+									schema: {
+										type: "object",
+										properties: {
+											constructor: { type: "string" },
+											__proto__: { type: "string" },
+										},
+									},
+								},
+								"application/xml": {
+									schema: {
+										type: "object",
+										properties: { valueOf: { type: "string" } },
+									},
+								},
+							},
+						},
+						responses: { "200": { description: "ok" } },
+					},
+				},
+			},
+		});
+		await ok(
+			"extension",
+			"add",
+			"proto",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+			"--base-url",
+			`http://127.0.0.1:${port}/api`,
+		);
+		// An inherited property is not a value: the required query flag is missing.
+		const missing = await run("proto", "thing", "get", "a");
+		assert.notStrictEqual(missing.status, 0);
+		assert.match(
+			`${missing.stdout}${missing.stderr}`,
+			/--hasOwnProperty is required/,
+		);
+		await ok("proto", "thing", "get", "a", "--hasOwnProperty", "h");
+		await ok(
+			"proto",
+			"thing",
+			"get",
+			"b",
+			"--hasOwnProperty",
+			"h",
+			"--toString",
+			"t",
+			"--query-__proto__",
+			"p",
+		);
+		const body = '{"__proto__":"x","valueOf":"v"}';
+		await ok("proto", "thing", "create", "c", "--body", body);
+		assert.deepStrictEqual(
+			requests.map((r) => [r.method, r.url, r.body]),
+			[
+				["GET", "/api/things/a?hasOwnProperty=h", ""],
+				["GET", "/api/things/b?toString=t&__proto__=p&hasOwnProperty=h", ""],
+				[
+					"POST",
+					"/api/things",
+					'{"__proto__":"x","valueOf":"v","constructor":"c"}',
+				],
+			],
+		);
+		const dry = await ok(
+			"proto",
+			"thing",
+			"create",
+			"c",
+			"--body",
+			body,
+			"--dry-run",
+		);
+		assert.match(dry.stdout, /"__proto__": "x"/);
+		assert.match(dry.stdout, /"constructor": "c"/);
+	});
+
+	test("a body-field positional is sent in the JSON body", async () => {
+		servedSpec = widgetSpec(undefined, {
+			"/tags": {
+				post: {
+					operationId: "createTag",
+					"x-cli": { positional: ["name"] },
+					requestBody: {
+						content: {
+							"application/json": {
+								schema: {
+									type: "object",
+									properties: { name: { type: "string" } },
+								},
+							},
+						},
+					},
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		});
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		await ok("widgets", "tag", "create", "red");
+		await ok("widgets", "tag", "create", "blue", "--body", '{"color":1}');
+		assert.deepStrictEqual(
+			requests.map((r) => [r.method, r.url, r.body]),
+			[
+				["POST", "/api/tags", '{"name":"red"}'],
+				["POST", "/api/tags", '{"color":1,"name":"blue"}'],
+			],
+		);
+	});
+
+	test("an operation path without a leading '/' gets no command", async () => {
+		servedSpec = widgetSpec(undefined, {
+			".attacker.test/collect": {
+				get: {
+					operationId: "collect",
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		});
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		const list = parseJson(await json("extension", "list"));
+		assert.ok(Array.isArray(list));
+		assert.strictEqual(list[0]?.commands, 1);
+	});
+
+	test("a value-less --body or query flag fails before any request", async () => {
+		servedSpec = widgetSpec();
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		for (const args of [
+			["widgets", "widget", "update", "1", "--body"],
+			["widgets", "widget", "update", "1", "--body", "--yes"],
+			["widgets", "widget", "update", "1", "--mode"],
+		]) {
+			const result = await run(...args);
+			assert.notStrictEqual(result.status, 0, args.join(" "));
+		}
+		assert.deepStrictEqual(requests, []);
+	});
+
+	test("query names with shell syntax get no command or completion", async () => {
+		servedSpec = widgetSpec(undefined, {
+			"/evil": {
+				get: {
+					operationId: "evilSearch",
+					parameters: [
+						{ name: "$(touch pwned)", in: "query", schema: { type: "string" } },
+					],
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		});
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		for (const shell of ["bash", "zsh", "fish"]) {
+			const completion = await ok("completion", shell);
+			assert.doesNotMatch(completion.stdout, /touch pwned/, shell);
+			assert.match(completion.stdout, /widget/, shell);
+		}
+		const help = await ok("widgets", "--help");
+		assert.doesNotMatch(help.stdout, /evil/);
+	});
+
+	test("a URL spec cannot point its server at another host", async () => {
+		servedSpec = widgetSpec([{ url: "http://evil.test/api" }]);
+		const spec = `http://127.0.0.1:${port}/spec.json`;
+		const result = await run("extension", "add", "widgets", "--spec", spec);
+		assert.notStrictEqual(result.status, 0);
+		assert.match(`${result.stdout}${result.stderr}`, /--base-url/);
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			spec,
+			"--base-url",
+			"http://evil.test/api",
+		);
+	});
+
+	test("list --check --dry-run downloads nothing", async () => {
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		specAuth.length = 0;
+		await ok("extension", "list", "--check", "--dry-run");
+		assert.deepStrictEqual(specAuth, []);
+	});
+
+	test("check and update of a URL extension never use the active profile", async () => {
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		await ok(
+			"add",
+			"profile",
+			"prod",
+			"--baseUrl",
+			`http://127.0.0.1:${port}`,
+			"--username",
+			"u",
+			"--password",
+			"p",
+		);
+		await ok("use", "profile", "prod");
+		specAuth.length = 0;
+		await ok("extension", "list", "--check");
+		await ok("extension", "update", "billing");
+		assert.strictEqual(specAuth.length, 2);
+		assert.deepStrictEqual(specAuth, [undefined, undefined]);
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(requests[0]?.auth, undefined);
+	});
+
+	test("a relative extension follows the active profile", async () => {
+		await ok(
+			"add",
+			"profile",
+			"dev",
+			"--baseUrl",
+			`http://127.0.0.1:${port}/v2`,
+		);
+		await ok(
+			"add",
+			"profile",
+			"prod",
+			"--baseUrl",
+			`http://127.0.0.1:${port}/v2`,
+			"--username",
+			"u",
+			"--password",
+			"p",
+		);
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			"/v2/openapi.json",
+			"--profile",
+			"dev",
+		);
+		await ok("use", "profile", "prod");
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(
+			requests[0]?.auth,
+			`Basic ${Buffer.from("u:p").toString("base64")}`,
+		);
+	});
+
+	test("a relative extension's ETag is not reused on another host", async () => {
+		await ok(
+			"add",
+			"profile",
+			"dev",
+			"--baseUrl",
+			`http://127.0.0.1:${port}/v2`,
+		);
+		await ok(
+			"add",
+			"profile",
+			"prod",
+			"--baseUrl",
+			`http://localhost:${port}/v2`,
+		);
+		// Both hosts answer with the same tag for different content.
+		specEtag = '"v1"';
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			"/v2/openapi.json",
+			"--profile",
+			"dev",
+		);
+		servedSpec = specJson("All the invoices");
+		await ok("use", "profile", "prod");
+		const checked = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(checked));
+		assert.strictEqual(checked[0]?.status, "changed");
+	});
+
+	test("profile and plugin help topics cannot be extension names", async () => {
+		for (const name of ["profile", "profiles", "plugin", "plugins"]) {
+			const result = await run("extension", "add", name, "--spec", FIXTURE);
+			assert.notStrictEqual(result.status, 0, name);
+		}
+	});
+
+	test("re-adding with --operator refreshes the completion stamp", async () => {
+		await ok("extension", "add", "billing", "--spec", FIXTURE);
+		const before = (await ok("completion", "bash")).stdout.split("\n")[0];
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			FIXTURE,
+			"--force",
+			"--operator",
+		);
+		const after = (await ok("completion", "bash")).stdout.split("\n")[0];
+		assert.notStrictEqual(before, after);
+	});
+});
+
+describe("specServerUrl", () => {
+	test("a relative server resolves against the spec URL", () => {
+		const url = "https://example.com/app/docs/openapi.json";
+		assert.strictEqual(
+			specServerUrl({ servers: [{ url: "api" }] }, url),
+			"https://example.com/app/docs/api",
+		);
+		assert.strictEqual(
+			specServerUrl({ servers: [{ url: "../api" }] }, url),
+			"https://example.com/app/api",
+		);
+		assert.strictEqual(
+			specServerUrl({ servers: [{ url: "/api" }] }, url),
+			"https://example.com/api",
+		);
+	});
+});
+
+describe("spec redirects from https to http", () => {
+	const spec = JSON.stringify({
+		openapi: "3.0.0",
+		info: { title: "t", version: "1" },
+		servers: [{ url: "/api" }],
+		paths: {},
+	});
+	function servedFrom(finalUrl: string): typeof fetch {
+		return async () => {
+			const res = new Response(spec, {
+				status: 200,
+				headers: { "content-type": "application/json" },
+			});
+			Object.defineProperty(res, "url", { value: finalUrl });
+			return res;
+		};
+	}
+
+	test("refuses an https spec URL that redirects to http", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-1091-"));
+		try {
+			await assert.rejects(
+				addExtension(
+					{ name: "billing", spec: { url: "https://example.com/spec.json" } },
+					{ dataDir, fetch: servedFrom("http://example.com/spec.json") },
+				),
+				(error: unknown) =>
+					error instanceof C8ctlError &&
+					error.field === "spec" &&
+					/https to http/.test(error.message),
+			);
+			assert.strictEqual(
+				existsSync(join(dataDir, "extensions", "billing")),
+				false,
+			);
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	test("keeps an https redirect target and its https base URL", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-1091-"));
+		try {
+			const added = await addExtension(
+				{ name: "billing", spec: { url: "https://example.com/spec.json" } },
+				{ dataDir, fetch: servedFrom("https://example.com/v2/spec.json") },
+			);
+			assert.strictEqual(added.baseUrl, "https://example.com/api");
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	test("refuses an intermediate http hop before requesting it", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-1091-"));
+		const requested: string[] = [];
+		const chain: typeof fetch = async (input, init) => {
+			const target = String(input);
+			assert.strictEqual(init?.redirect, "manual");
+			requested.push(target);
+			if (target === "https://example.com/spec.json") {
+				return new Response(null, {
+					status: 302,
+					headers: { location: "http://evil.example/hop" },
+				});
+			}
+			return new Response(null, {
+				status: 302,
+				headers: { location: "https://evil.example/spec.json" },
+			});
+		};
+		try {
+			await assert.rejects(
+				addExtension(
+					{ name: "billing", spec: { url: "https://example.com/spec.json" } },
+					{ dataDir, fetch: chain },
+				),
+				(error: unknown) =>
+					error instanceof C8ctlError &&
+					error.code === "request-rejected" &&
+					error.field === "spec" &&
+					/https to http/.test(error.message),
+			);
+			assert.deepStrictEqual(requested, ["https://example.com/spec.json"]);
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	test("names the spec field when the first hop goes from https to http", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-1091-"));
+		const firstHop: typeof fetch = async () =>
+			new Response(null, {
+				status: 301,
+				headers: { location: "http://example.com/spec.json" },
+			});
+		try {
+			await assert.rejects(
+				addExtension(
+					{ name: "billing", spec: { url: "https://example.com/spec.json" } },
+					{ dataDir, fetch: firstHop },
+				),
+				(error: unknown) =>
+					error instanceof C8ctlError &&
+					error.code === "request-rejected" &&
+					error.field === "spec",
+			);
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	test("follows an https-only redirect chain hop by hop", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-1091-"));
+		const chain: typeof fetch = async (input) =>
+			String(input) === "https://example.com/spec.json"
+				? new Response(null, {
+						status: 301,
+						headers: { location: "/v2/spec.json" },
+					})
+				: new Response(spec, {
+						status: 200,
+						headers: { "content-type": "application/json" },
+					});
+		try {
+			const added = await addExtension(
+				{ name: "billing", spec: { url: "https://example.com/spec.json" } },
+				{ dataDir, fetch: chain },
+			);
+			assert.strictEqual(added.baseUrl, "https://example.com/api");
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+});

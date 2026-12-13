@@ -15,14 +15,43 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	realpathSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
+import { pollUntil } from "../utils/polling.ts";
+import { startWatchProcess } from "../utils/watch-process.ts";
 
 const CLI_ENTRY = join(process.cwd(), "src", "index.ts");
+
+/**
+ * Start `c8ctl watch <args>` and return its output once `ready` matches,
+ * then stop it. Readiness is observed, not slept for: the deadline is
+ * only a safety net, so a slow (loaded) host still passes while a watcher
+ * that never prints the banner fails with its output.
+ */
+async function watchUntil(args: string[], ready: RegExp): Promise<string> {
+	const watchDir = args[args.length - 1];
+	const w = startWatchProcess({
+		watchDir,
+		dataDir: testDir,
+		extraArgs: args.slice(0, -1),
+	});
+	try {
+		await pollUntil(
+			async () => ready.test(w.getOutput()) || w.child.exitCode !== null,
+			DEFAULT_CLI_TIMEOUT,
+			50,
+		);
+		return w.getOutput();
+	} finally {
+		await w.cleanup();
+	}
+}
 
 let testDir: string;
 
@@ -44,7 +73,7 @@ describe("watch --process-application (#227)", () => {
 			{
 				encoding: "utf-8",
 				stdio: "pipe",
-				timeout: 5000,
+				timeout: DEFAULT_CLI_TIMEOUT,
 				env: {
 					...process.env,
 					C8CTL_DATA_DIR: testDir,
@@ -58,7 +87,7 @@ describe("watch --process-application (#227)", () => {
 		);
 	});
 
-	test("watch --pa is accepted as alias", () => {
+	test("watch --pa is accepted as alias", async () => {
 		// Create a PA with a bpmn file
 		const paRoot = join(testDir, "my-app");
 		mkdirSync(paRoot, { recursive: true });
@@ -66,54 +95,23 @@ describe("watch --process-application (#227)", () => {
 		writeFileSync(join(paRoot, "main.bpmn"), "<definitions/>");
 
 		// Start watch --pa and let it time out — just verify it starts OK
-		const result = spawnSync(
-			"node",
-			["--experimental-strip-types", CLI_ENTRY, "watch", "--pa", paRoot],
-			{
-				encoding: "utf-8",
-				stdio: "pipe",
-				timeout: 10000,
-				env: {
-					...process.env,
-					C8CTL_DATA_DIR: testDir,
-				},
-			},
-		);
-
-		const output = (result.stdout || "") + (result.stderr || "");
+		const output = await watchUntil(["--pa", paRoot], /Watching for changes/);
 		assert.ok(
 			output.includes("Watching for changes"),
 			`--pa should be accepted and start watching, got:\n${output}`,
 		);
 	});
 
-	test("watch --process-application shows PA mode message", () => {
+	test("watch --process-application shows PA mode message", async () => {
 		const paRoot = join(testDir, "my-app");
 		mkdirSync(paRoot, { recursive: true });
 		writeFileSync(join(paRoot, ".process-application"), "");
 		writeFileSync(join(paRoot, "main.bpmn"), "<definitions/>");
 
-		const result = spawnSync(
-			"node",
-			[
-				"--experimental-strip-types",
-				CLI_ENTRY,
-				"watch",
-				"--process-application",
-				paRoot,
-			],
-			{
-				encoding: "utf-8",
-				stdio: "pipe",
-				timeout: 10000,
-				env: {
-					...process.env,
-					C8CTL_DATA_DIR: testDir,
-				},
-			},
+		const output = await watchUntil(
+			["--process-application", paRoot],
+			/Project mode/,
 		);
-
-		const output = (result.stdout || "") + (result.stderr || "");
 		assert.ok(
 			output.includes("Project mode"),
 			`Watch should indicate PA mode in output, got:\n${output}`,
@@ -138,7 +136,7 @@ describe("watch --process-application (#227)", () => {
 			{
 				encoding: "utf-8",
 				stdio: "pipe",
-				timeout: 5000,
+				timeout: DEFAULT_CLI_TIMEOUT,
 				env: {
 					...process.env,
 					C8CTL_DATA_DIR: testDir,
@@ -158,7 +156,7 @@ describe("watch --process-application (#227)", () => {
 		);
 	});
 
-	test("watch --process-application expands watch scope to PA root", () => {
+	test("watch --process-application expands watch scope to PA root", async () => {
 		// PA root with marker, and a subdirectory beneath it
 		const paRoot = join(testDir, "my-app");
 		const subDir = join(paRoot, "src", "processes");
@@ -167,30 +165,10 @@ describe("watch --process-application (#227)", () => {
 		writeFileSync(join(subDir, "main.bpmn"), "<definitions/>");
 
 		// Watch the subdirectory with --process-application
-		const result = spawnSync(
-			"node",
-			[
-				"--experimental-strip-types",
-				CLI_ENTRY,
-				"watch",
-				"--process-application",
-				subDir,
-			],
-			{
-				encoding: "utf-8",
-				stdio: "pipe",
-				// Generous timeout — a safety net for slow CI runners, not a
-				// correctness signal. The assertion fires as soon as the
-				// banner is emitted; the timeout only caps how long we wait.
-				timeout: 10000,
-				env: {
-					...process.env,
-					C8CTL_DATA_DIR: testDir,
-				},
-			},
+		const output = await watchUntil(
+			["--process-application", subDir],
+			/Watching for changes in:[^\n]*\n/,
 		);
-
-		const output = (result.stdout || "") + (result.stderr || "");
 
 		// The "Watching for changes in:" line should show the PA root,
 		// not the subdirectory that was passed on the command line.
@@ -200,8 +178,8 @@ describe("watch --process-application (#227)", () => {
 		assert.ok(watchLine, `Expected "Watching for changes in:" line in output`);
 
 		const normalizedWatchLine = watchLine.replace(/\\/g, "/");
-		const normalizedPaRoot = paRoot.replace(/\\/g, "/");
-		const normalizedSubDir = subDir.replace(/\\/g, "/");
+		const normalizedPaRoot = realpathSync(paRoot).replace(/\\/g, "/");
+		const normalizedSubDir = realpathSync(subDir).replace(/\\/g, "/");
 
 		assert.ok(
 			normalizedWatchLine.includes(normalizedPaRoot),
@@ -238,7 +216,7 @@ describe("watch --process-application (#227)", () => {
 			{
 				encoding: "utf-8",
 				stdio: "pipe",
-				timeout: 5000,
+				timeout: DEFAULT_CLI_TIMEOUT,
 				env: {
 					...process.env,
 					C8CTL_DATA_DIR: testDir,

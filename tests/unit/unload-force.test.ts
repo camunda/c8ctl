@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 
 describe("Unload Plugin --force mode", () => {
 	let testDir: string;
@@ -35,7 +36,7 @@ describe("Unload Plugin --force mode", () => {
 			{
 				encoding: "utf-8",
 				stdio: "pipe",
-				timeout: 5000,
+				timeout: DEFAULT_CLI_TIMEOUT,
 				env: { ...process.env, C8CTL_DATA_DIR: testDir },
 			},
 		);
@@ -65,7 +66,7 @@ describe("Unload Plugin --force mode", () => {
 			{
 				encoding: "utf-8",
 				stdio: "pipe",
-				timeout: 5000,
+				timeout: DEFAULT_CLI_TIMEOUT,
 				env: { ...process.env, C8CTL_DATA_DIR: testDir },
 			},
 		);
@@ -93,7 +94,7 @@ describe("Unload Plugin --force mode", () => {
 			{
 				encoding: "utf-8",
 				stdio: "pipe",
-				timeout: 5000,
+				timeout: DEFAULT_CLI_TIMEOUT,
 				env: { ...process.env, C8CTL_DATA_DIR: testDir },
 			},
 		);
@@ -148,7 +149,7 @@ describe("Unload Plugin --force mode", () => {
 			{
 				encoding: "utf-8",
 				stdio: "pipe",
-				timeout: 5000,
+				timeout: DEFAULT_CLI_TIMEOUT,
 				env: {
 					...process.env,
 					C8CTL_DATA_DIR: testDir,

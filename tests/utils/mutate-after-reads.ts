@@ -3,7 +3,8 @@
  * given number of times, to simulate an edit that lands between two reads
  * of the same invocation. Configured by `C8CTL_TEST_MUTATE_AFTER_READS`:
  * `<absolute path>|<read count>|<action>`, where the action is "delete",
- * "dangling" (replace the file by a dangling symlink) or replacement content. Reads
+ * "dangling" (replace the file by a dangling symlink), "loop" (replace it by
+ * a symlink to itself, so a stat fails with ELOOP) or replacement content. Reads
  * are counted under both the given and the real path of the file.
  * Set `C8CTL_TEST_TRACE_READS=1` to log each counted read to stderr.
  */
@@ -31,6 +32,9 @@ if (spec) {
 				} else if (action === "dangling") {
 					fs.unlinkSync(target);
 					fs.symlinkSync(`${target}.missing-target`, target);
+				} else if (action === "loop") {
+					fs.unlinkSync(target);
+					fs.symlinkSync(target, target);
 				} else {
 					fs.writeFileSync(target, action);
 				}

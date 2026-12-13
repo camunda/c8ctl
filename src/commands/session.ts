@@ -5,6 +5,7 @@
 import {
 	c8ctl,
 	clearActiveProfile,
+	clearActiveTenant,
 	getAllProfiles,
 	getLogger,
 	getProfileOrModeler,
@@ -113,7 +114,13 @@ export const useProfileCommand = defineCommand(
 				);
 			}
 
-			const activeProfile = c8ctl.activeProfile;
+			// the resolved name: `modeler:<name>` of an imported Modeler
+			// connection resolves to the profile that took it over
+			const activeProfile =
+				c8ctl.activeProfile != null
+					? (getProfileOrModeler(c8ctl.activeProfile)?.name ??
+						c8ctl.activeProfile)
+					: undefined;
 			const defaultIndex = Math.max(
 				0,
 				profiles.findIndex((p) => p.name === activeProfile),
@@ -146,7 +153,17 @@ export const useProfileCommand = defineCommand(
 export const useTenantCommand = defineCommand(
 	"use",
 	"tenant",
-	async (_ctx, _flags, args) => {
+	async (_ctx, flags, args) => {
+		if (flags.none) {
+			clearActiveTenant();
+			getLogger().success("Session tenant cleared");
+			return { kind: "none" };
+		}
+		if (!args.tenantId) {
+			throw new Error(
+				"Tenant ID required. Usage: c8 use tenant <tenantId> (or --none to clear)",
+			);
+		}
 		useTenant(args.tenantId);
 		return { kind: "none" };
 	},

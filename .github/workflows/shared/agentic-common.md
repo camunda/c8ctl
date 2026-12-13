@@ -9,8 +9,12 @@ concurrency:
 network:
   allowed: [defaults, github, node]
 checkout:
-  ref: "${{ (fromJSON(inputs.task).kind == 'fitness' || fromJSON(inputs.task).kind == 'implement') && fromJSON(inputs.task).head_sha || format('refs/pull/{0}/head', fromJSON(inputs.task).number) }}"
-  fetch-depth: 0
+  - ref: ${{ github.sha }}
+    fetch-depth: 1
+  - path: task
+    ref: "${{ (fromJSON(inputs.task).kind == 'fitness' || fromJSON(inputs.task).kind == 'implement') && fromJSON(inputs.task).head_sha || format('refs/pull/{0}/head', fromJSON(inputs.task).number) }}"
+    fetch-depth: 0
+    data-only: true
 tools:
   bash: true
   edit:
@@ -27,13 +31,13 @@ jobs:
       issues: read
       pull-requests: read
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .agentic-trusted
           persist-credentials: false
           sparse-checkout: scripts/agentic
-      - uses: actions/setup-node@v7.0.0
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           package-manager-cache: false
@@ -46,7 +50,7 @@ jobs:
   agent:
     needs: [prepare_worker]
 steps:
-  - uses: actions/setup-node@v7.0.0
+  - uses: actions/setup-node@v7
     with:
       node-version: "22"
       package-manager-cache: false
@@ -61,11 +65,22 @@ pre-agent-steps:
       if (task.repository !== process.env.GITHUB_REPOSITORY ||
       task.kind !== process.env.EXPECTED_KIND ||
       !/^[a-f0-9]{40}$/.test(task.head_sha) ||
-      execFileSync("git", ["rev-parse", "HEAD"], {encoding:"utf8"}).trim() !== task.head_sha)
+      execFileSync("git", ["-C", "task", "rev-parse", "HEAD"], {encoding:"utf8"}).trim() !== task.head_sha)
       throw new Error("Checkout does not match the authorized task");'
 ---
 
 ## Trusted boundaries
+
+The workspace root is a checkout of the trusted `main` commit that dispatched
+this run; it holds the trusted agent configuration and host tooling. The task's
+exact reserved commit (the PR head, or `head_sha` for fitness and implement) is
+checked out separately in `task/` as data only: host steps never execute code
+from it, and the pre-agent step only compares its `HEAD` with the reserved SHA.
+Do all task work inside `task/`: read its AGENTS.md, docs and tests, run
+commands there through sandbox agent tools, and report repository-relative
+paths relative to `task/`. Do not read the root checkout's files as the task's
+state, and never propose changes to it.
+
 
 Every worker concurrency group includes `github.run_id`, so distinct runs never
 share a pending queue. The main workflows use gh-aw's documented

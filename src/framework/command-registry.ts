@@ -9,11 +9,16 @@
 import {
 	AuthorizationKey,
 	BusinessId,
+	ClusterVariableKindEnum,
+	ClusterVariableName,
+	ClusterVariableScopeEnum,
 	ElementInstanceKey,
+	ElementInstanceStateEnum,
 	GroupId,
 	IncidentKey,
 	JobKey,
 	MappingRuleId,
+	MessageSubscriptionStateEnum,
 	ProcessDefinitionId,
 	ProcessDefinitionKey,
 	ProcessInstanceKey,
@@ -23,6 +28,14 @@ import {
 	UserTaskKey,
 	WaitStateTypeEnum,
 } from "@camunda8/orchestration-cluster-api";
+import {
+	type ApiCatalog,
+	clusterApiCatalog,
+	clusterApiOperationWords,
+	clusterApiQueryFlags,
+	clusterApiResources,
+	hubApiCatalog,
+} from "../utils/index.ts";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -143,6 +156,16 @@ export interface CommandDef {
 	 */
 	helpDescription?: string;
 	/**
+	 * When false, an error is prefixed "Failed to <verb>" without the resource,
+	 * for verbs whose resource words are not a resource noun (e.g. `cluster-api`).
+	 */
+	errorsNameResource?: boolean;
+	/**
+	 * Shell-completion words offered after a resource word, by resource
+	 * (e.g. the operation words of `cluster-api process-instance`).
+	 */
+	resourceWords?: Readonly<Record<string, readonly string[]>>;
+	/**
 	 * When true, `c8ctl help <verb>` is listed in the footer of main help.
 	 * Derived: true for any verb with a showCommandHelp handler.
 	 */
@@ -157,6 +180,18 @@ export interface CommandDef {
 	 * Each entry: { command, description }. Rendered in declaration order.
 	 */
 	helpExamples?: readonly { command: string; description: string }[];
+	/**
+	 * Extra lines appended to `c8ctl help <verb>` after the flags — for
+	 * usage notes that don't fit the flag schema (e.g. mcp-proxy's
+	 * [mcp-path] values and connection precedence).
+	 */
+	helpNotes?: readonly string[];
+	/**
+	 * Extra Markdown lines rendered only on the generated docs page
+	 * (docs/command-reference.md), after the examples — for content that
+	 * has no place in terminal help (e.g. an exit-code table).
+	 */
+	docsNotes?: readonly string[];
 }
 
 // ─── Resource Aliases ────────────────────────────────────────────────────────
@@ -164,35 +199,86 @@ export interface CommandDef {
 /**
  * Maps short/plural resource names to their canonical singular form.
  * Used by the dispatch layer to normalize user input before lookup.
+ *
+ * A null-prototype object, so a lookup such as `RESOURCE_ALIASES["constructor"]`
+ * (an extension may name a resource anything) is `undefined`, never an
+ * inherited `Object.prototype` member.
  */
-export const RESOURCE_ALIASES: Record<string, string> = {
-	pi: "process-instance",
-	"process-instances": "process-instance",
-	pd: "process-definition",
-	"process-definitions": "process-definition",
-	ut: "user-task",
-	"user-tasks": "user-task",
-	inc: "incident",
-	incidents: "incident",
-	msg: "message",
-	vars: "variable",
-	variables: "variable",
-	var: "variable",
-	profile: "profile",
-	profiles: "profile",
-	plugin: "plugin",
-	plugins: "plugin",
-	auth: "authorization",
-	authorizations: "authorization",
-	mr: "mapping-rule",
-	"mapping-rules": "mapping-rule",
-	users: "user",
-	roles: "role",
-	groups: "group",
-	tenants: "tenant",
-	ws: "wait-state",
-	"wait-states": "wait-state",
-};
+export const RESOURCE_ALIASES: Record<string, string> = Object.assign(
+	Object.create(null),
+	{
+		pi: "process-instance",
+		"process-instances": "process-instance",
+		pd: "process-definition",
+		"process-definitions": "process-definition",
+		ut: "user-task",
+		"user-tasks": "user-task",
+		inc: "incident",
+		incidents: "incident",
+		msg: "message",
+		vars: "variable",
+		variables: "variable",
+		var: "variable",
+		profile: "profile",
+		profiles: "profile",
+		plugin: "plugin",
+		plugins: "plugin",
+		auth: "authorization",
+		authorizations: "authorization",
+		mr: "mapping-rule",
+		"mapping-rules": "mapping-rule",
+		users: "user",
+		roles: "role",
+		groups: "group",
+		tenants: "tenant",
+		ws: "wait-state",
+		"wait-states": "wait-state",
+		ei: "element-instance",
+		"element-instances": "element-instance",
+		"message-subscriptions": "message-subscription",
+		"cluster-variables": "cluster-variable",
+		secrets: "secret",
+	},
+);
+
+// ─── Environment Variables ───────────────────────────────────────────────────
+
+/**
+ * The CAMUNDA_* environment variables c8ctl resolves when no `--profile` or
+ * session profile is selected, rendered as a dedicated "Environment
+ * Variables" section in the top-level `c8ctl help` output and in
+ * `c8ctl help mcp-proxy`. Kept out of the Flags section on purpose — that
+ * section is scoped to GLOBAL_FLAGS (see the class-scoped guard in
+ * tests/unit/help.test.ts), and an env var listed as a flag would imply it
+ * is a CLI option.
+ */
+export const ENVIRONMENT_VARIABLES_HELP: readonly {
+	name: string;
+	description: string;
+}[] = [
+	{
+		name: "CAMUNDA_BASE_URL",
+		description: "Cluster base URL (e.g. http://localhost:8080/v2)",
+	},
+	{
+		name: "CAMUNDA_REST_ADDRESS",
+		description:
+			"SDK-standard alias for CAMUNDA_BASE_URL; CAMUNDA_BASE_URL wins when both are set",
+	},
+	{
+		name: "CAMUNDA_AUTH_STRATEGY",
+		description:
+			"Authentication strategy: NONE, BASIC, or OAUTH (default: derived from the credentials present)",
+	},
+	{ name: "CAMUNDA_CLIENT_ID", description: "OAuth client ID" },
+	{ name: "CAMUNDA_CLIENT_SECRET", description: "OAuth client secret" },
+	{ name: "CAMUNDA_OAUTH_URL", description: "OAuth token endpoint" },
+	{ name: "CAMUNDA_TOKEN_AUDIENCE", description: "OAuth token audience" },
+	{ name: "CAMUNDA_OAUTH_SCOPE", description: "OAuth scope (space-separated)" },
+	{ name: "CAMUNDA_USERNAME", description: "Basic authentication username" },
+	{ name: "CAMUNDA_PASSWORD", description: "Basic authentication password" },
+	{ name: "CAMUNDA_DEFAULT_TENANT_ID", description: "Default tenant ID" },
+];
 
 // ─── Global Flags ────────────────────────────────────────────────────────────
 
@@ -337,6 +423,13 @@ const CREATE_PI_FLAGS = {
 		type: "string",
 		description: "JSON variables (or @file.json / @- to read from file/stdin)",
 	},
+	startElementId: {
+		type: "string",
+		multiple: true,
+		rejectEmpty: true,
+		description:
+			"Start the instance at this element instead of the start event (repeatable)",
+	},
 	awaitCompletion: {
 		type: "boolean",
 		description: "Wait for process to complete",
@@ -477,6 +570,16 @@ const INC_SEARCH_FLAGS = {
 	},
 } as const satisfies Record<string, FlagDef>;
 
+/** `list incident` has no called-instance search. */
+const INC_SEARCH_ONLY_FLAGS = {
+	...INC_SEARCH_FLAGS,
+	includeCalled: {
+		type: "boolean",
+		description:
+			"Also include incidents of the process and decision instances that --processInstanceKey called (combined with other filters: Camunda 8.9+)",
+	},
+} as const satisfies Record<string, FlagDef>;
+
 const JOB_SEARCH_FLAGS = {
 	state: { type: "string", description: "Filter by state" },
 	type: { type: "string", description: "Filter by job type" },
@@ -548,6 +651,77 @@ const TENANT_SEARCH_FLAGS = {
 	name: { type: "string", description: "Filter by name" },
 } as const satisfies Record<string, FlagDef>;
 
+const CLUSTER_VARIABLE_TENANT_FLAG = {
+	tenantId: {
+		type: "string",
+		description: "Tenant ID (tenant scope; omit for global scope)",
+		validate: TenantId.assumeExists,
+	},
+} as const satisfies Record<string, FlagDef>;
+
+const CLUSTER_VARIABLE_VALUE_FLAGS = {
+	value: {
+		type: "string",
+		required: true,
+		description:
+			"JSON object value (or @file.json / @- to read from file/stdin)",
+	},
+	metadata: {
+		type: "string",
+		description:
+			"JSON object of string/number metadata (or @file.json / @-; Camunda 8.10+)",
+	},
+	...CLUSTER_VARIABLE_TENANT_FLAG,
+} as const satisfies Record<string, FlagDef>;
+
+const CREATE_CLUSTER_VARIABLE_FLAGS = {
+	...CLUSTER_VARIABLE_VALUE_FLAGS,
+	kind: {
+		type: "string",
+		description:
+			"Variable kind (JSON, SECRET_REFERENCE; default JSON; Camunda 8.10+)",
+		enum: ClusterVariableKindEnum,
+	},
+} as const satisfies Record<string, FlagDef>;
+
+const CLUSTER_VARIABLE_SEARCH_FLAGS = {
+	name: {
+		type: "string",
+		description: "Filter by name (supports wildcards)",
+	},
+	value: {
+		type: "string",
+		description: "Filter by value (supports wildcards)",
+	},
+	scope: {
+		type: "string",
+		description: "Filter by scope (GLOBAL, TENANT)",
+		enum: ClusterVariableScopeEnum,
+	},
+	tenantId: {
+		type: "string",
+		description: "Filter by tenant ID",
+		validate: TenantId.assumeExists,
+	},
+	kind: {
+		type: "string",
+		description: "Filter by kind (JSON, SECRET_REFERENCE; Camunda 8.10+)",
+		enum: ClusterVariableKindEnum,
+	},
+	fullValue: {
+		type: "boolean",
+		description: "Show full (non-truncated) values",
+	},
+} as const satisfies Record<string, FlagDef>;
+
+const CLUSTER_VARIABLE_POSITIONALS = [
+	{
+		name: "name",
+		required: true,
+		validate: ClusterVariableName.assumeExists,
+	},
+] as const satisfies readonly PositionalDef[];
+
 const AUTH_SEARCH_FLAGS = {
 	ownerId: { type: "string", description: "Filter by owner ID" },
 	ownerType: { type: "string", description: "Filter by owner type" },
@@ -556,6 +730,15 @@ const AUTH_SEARCH_FLAGS = {
 		description: "Filter by resource type",
 	},
 	resourceId: { type: "string", description: "Filter by resource ID" },
+} as const satisfies Record<string, FlagDef>;
+
+const AUTH_SEARCH_OWN_FLAGS = {
+	...AUTH_SEARCH_FLAGS,
+	own: {
+		type: "boolean",
+		description:
+			"Only the authorizations of the authenticated user or client (Camunda 8.10+)",
+	},
 } as const satisfies Record<string, FlagDef>;
 
 const MR_SEARCH_FLAGS = {
@@ -636,6 +819,58 @@ const WAIT_STATE_SEARCH_FLAGS = {
 	},
 } as const satisfies Record<string, FlagDef>;
 
+const ELEMENT_INSTANCE_SEARCH_FLAGS = {
+	processInstanceKey: {
+		type: "string",
+		description: "Filter by process instance key",
+		short: "k",
+		validate: ProcessInstanceKey.assumeExists,
+	},
+	processDefinitionKey: {
+		type: "string",
+		description: "Filter by process definition key",
+		validate: ProcessDefinitionKey.assumeExists,
+	},
+	elementId: {
+		type: "string",
+		description:
+			"Filter by element ID (supports wildcards on Camunda 8.10+, e.g. `*Task*`)",
+	},
+	elementType: {
+		type: "string",
+		description:
+			"Filter by BPMN element type (e.g. SERVICE_TASK, USER_TASK, CALL_ACTIVITY)",
+		enum: WAIT_STATE_ELEMENT_TYPE_ENUM,
+	},
+	state: {
+		type: "string",
+		description: "Filter by state (ACTIVE, COMPLETED, TERMINATED)",
+		enum: ElementInstanceStateEnum,
+	},
+} as const satisfies Record<string, FlagDef>;
+
+const MESSAGE_SUBSCRIPTION_SEARCH_FLAGS = {
+	processInstanceKey: {
+		type: "string",
+		description: "Filter by process instance key",
+		short: "k",
+		validate: ProcessInstanceKey.assumeExists,
+	},
+	messageName: {
+		type: "string",
+		description: "Filter by message name (supports wildcards)",
+	},
+	correlationKey: {
+		type: "string",
+		description: "Filter by correlation key (supports wildcards)",
+	},
+	state: {
+		type: "string",
+		description: "Filter by state (CREATED, CORRELATED, DELETED, MIGRATED)",
+		enum: MessageSubscriptionStateEnum,
+	},
+} as const satisfies Record<string, FlagDef>;
+
 const ASSIGN_FLAGS = {
 	"to-user": { type: "string", description: "Target user ID" },
 	"to-group": { type: "string", description: "Target group ID" },
@@ -664,8 +899,8 @@ const PROFILE_CONNECTION_FLAGS = {
 	oAuthUrl: { type: "string", description: "OAuth token URL" },
 	scope: { type: "string", description: "OAuth scope (space-separated)" },
 	defaultTenantId: { type: "string", description: "Default tenant ID" },
-	username: { type: "string", description: "Basic auth username" },
-	password: { type: "string", description: "Basic auth password" },
+	username: { type: "string", description: "Basic authentication username" },
+	password: { type: "string", description: "Basic authentication password" },
 	"from-file": { type: "string", description: "Import from .env file" },
 	"from-env": {
 		type: "boolean",
@@ -757,6 +992,71 @@ const MIGRATE_PI_POSITIONALS = [
 	},
 ] as const satisfies readonly PositionalDef[];
 
+/**
+ * Optional: a key selects one definition version, `--processDefinitionId`
+ * selects by BPMN process ID instead. The handler enforces exactly one.
+ */
+const SUSPEND_RESUME_PD_POSITIONALS = [
+	{
+		name: "key",
+		validate: ProcessDefinitionKey.assumeExists,
+	},
+] as const satisfies readonly PositionalDef[];
+
+const SUSPEND_RESUME_PD_FLAGS = {
+	processDefinitionId: {
+		type: "string",
+		description:
+			"Select by BPMN process ID instead of key (all versions unless --version is given)",
+		validate: ProcessDefinitionId.assumeExists,
+	},
+	tenantId: {
+		type: "string",
+		description: "Tenant ID (only with --processDefinitionId)",
+		validate: TenantId.assumeExists,
+	},
+	includeProcessInstances: {
+		type: "boolean",
+		description:
+			"Also suspend or resume the running instances through a batch operation",
+	},
+} as const satisfies Record<string, FlagDef>;
+
+/**
+ * `delete pd`: a key deletes one process definition version;
+ * `--processDefinitionId` deletes every version of a process (or one with
+ * `--version`).
+ */
+const DELETE_PD_FLAGS = {
+	processDefinitionId: {
+		type: "string",
+		description:
+			"Delete every version of this BPMN process ID (or one with --version)",
+		validate: ProcessDefinitionId.assumeExists,
+	},
+	tenantId: {
+		type: "string",
+		description: "Tenant ID (only with --processDefinitionId)",
+		validate: TenantId.assumeExists,
+	},
+	deleteHistory: {
+		type: "boolean",
+		description: "Also delete the historic data of the definition",
+	},
+} as const satisfies Record<string, FlagDef>;
+
+const DELETE_RESOURCE_FLAGS = {
+	deleteHistory: {
+		type: "boolean",
+		description:
+			"Also delete the historic data (process and decision requirements definitions)",
+	},
+} as const satisfies Record<string, FlagDef>;
+
+const DELETE_RESOURCE_POSITIONALS = [
+	{ name: "key", required: true },
+] as const satisfies readonly PositionalDef[];
+
 const GET_INCIDENT_POSITIONALS = [
 	{
 		name: "key",
@@ -811,6 +1111,236 @@ const GET_FORM_POSITIONALS = [
 
 // ─── Command Registry ────────────────────────────────────────────────────────
 
+/** Flags of `c8ctl cluster-api refresh` and `c8ctl hub refresh`. */
+const CATALOG_REFRESH_FLAGS: Record<string, FlagDef> = {
+	spec: {
+		type: "string",
+		description:
+			"refresh: build the catalog from this OpenAPI spec (file path or http(s) URL)",
+		rejectEmpty: true,
+	},
+	reset: {
+		type: "boolean",
+		description: "refresh: drop the refreshed catalog and use the SDK's again",
+	},
+};
+
+/** Spec sources only the Orchestration Cluster API has. */
+const CLUSTER_CATALOG_REFRESH_FLAGS: Record<string, FlagDef> = {
+	...CATALOG_REFRESH_FLAGS,
+	ref: {
+		type: "string",
+		description:
+			"refresh: git ref of the spec repository (branch, tag or SHA; default main)",
+		rejectEmpty: true,
+	},
+	repo: {
+		type: "string",
+		description:
+			"refresh: spec repository (default https://github.com/camunda/camunda.git)",
+		rejectEmpty: true,
+	},
+	"from-cluster": {
+		type: "boolean",
+		description:
+			"refresh: use the Orchestration Cluster API spec the connected cluster serves (/v3/api-docs/Orchestration Cluster API)",
+	},
+};
+
+/**
+ * Flags of `c8ctl cluster-api`: `--body` plus every query parameter of any
+ * generated operation. The handler rejects a flag the chosen operation does
+ * not take.
+ */
+function clusterApiFlags(): Record<string, FlagDef> {
+	return {
+		body: {
+			type: "string",
+			description:
+				"Request body as JSON, or @<file> to read it from a file (operations with a body)",
+			rejectEmpty: true,
+		},
+		file: {
+			type: "string",
+			multiple: true,
+			description:
+				"File to upload, repeatable (multipart operations: deployment create, document create, documents create)",
+			rejectEmpty: true,
+		},
+		...Object.fromEntries(
+			[...clusterApiQueryFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					description: `Query parameter of ${operations.join(", ")}`,
+					rejectEmpty: true,
+					...(flag === "tenantId" && { validate: TenantId.assumeExists }),
+				},
+			]),
+		),
+		...CLUSTER_CATALOG_REFRESH_FLAGS,
+	};
+}
+const CLUSTER_API_FLAGS: Record<string, FlagDef> = clusterApiFlags();
+
+/**
+ * Flags of `c8ctl hub`: `--body` plus every query parameter of any generated
+ * Hub operation. The handler rejects a flag the chosen operation does not take.
+ */
+function hubApiFlags(): Record<string, FlagDef> {
+	return {
+		body: {
+			type: "string",
+			description:
+				"Request body as JSON, or @<file> to read it from a file (operations with a body)",
+			rejectEmpty: true,
+		},
+		...Object.fromEntries(
+			[...hubApiCatalog.fileFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					multiple: true,
+					description: `File to upload, repeatable (multipart operations: ${operations.join(", ")})`,
+					rejectEmpty: true,
+				},
+			]),
+		),
+		...Object.fromEntries(
+			[...hubApiCatalog.queryFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					description: `Query parameter of ${operations.join(", ")}`,
+					rejectEmpty: true,
+				},
+			]),
+		),
+		...CATALOG_REFRESH_FLAGS,
+	};
+}
+const HUB_FLAGS: Record<string, FlagDef> = hubApiFlags();
+
+function replaceFlags(
+	target: Record<string, FlagDef>,
+	next: Record<string, FlagDef>,
+): void {
+	for (const key of Object.keys(target)) delete target[key];
+	Object.assign(target, next);
+}
+
+/**
+ * Pick up a refreshed (or reset) catalog in this process: read the
+ * catalog cache of `namespace` again and rebuild its query and file flags,
+ * so help and completions generated afterwards show its operations.
+ */
+export function reloadApiCatalog(namespace: "cluster-api" | "hub"): void {
+	if (namespace === "hub") {
+		hubApiCatalog.reload();
+		replaceFlags(HUB_FLAGS, hubApiFlags());
+		replaceResources(
+			"hub",
+			hubApiCatalog.resources(),
+			hubApiCatalog.operationWords(),
+		);
+	} else {
+		clusterApiCatalog.reload();
+		replaceFlags(CLUSTER_API_FLAGS, clusterApiFlags());
+		replaceResources(
+			"cluster-api",
+			clusterApiResources(),
+			clusterApiOperationWords(),
+		);
+	}
+}
+
+/** Point the registry entry of `namespace` at the reloaded command words. */
+function replaceResources(
+	namespace: "cluster-api" | "hub",
+	resources: string[],
+	words: Record<string, string[]>,
+): void {
+	const entry = COMMAND_REGISTRY[namespace];
+	if (!entry) return;
+	entry.resources = resources;
+	entry.resourceWords = words;
+}
+
+/**
+ * Flags of a generated API namespace: `--body` plus every query parameter
+ * and file flag of its catalog (runtime extensions build theirs from this).
+ */
+export function apiCatalogFlags(catalog: ApiCatalog): Record<string, FlagDef> {
+	return {
+		body: {
+			type: "string",
+			description:
+				"Request body as JSON, or @<file> to read it from a file (operations with a body)",
+			rejectEmpty: true,
+		},
+		...Object.fromEntries(
+			[...catalog.fileFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					multiple: true,
+					description: `File to upload, repeatable (multipart operations: ${operations.join(", ")})`,
+					rejectEmpty: true,
+				},
+			]),
+		),
+		...Object.fromEntries(
+			[...catalog.queryFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					description: `Query parameter of ${operations.join(", ")}`,
+					rejectEmpty: true,
+				},
+			]),
+		),
+	};
+}
+
+/** The generated commands of a catalog as Markdown table rows for the docs page. */
+function apiDocsTable(catalog: ApiCatalog): string[] {
+	return [
+		"| Command | Operation | Summary |",
+		"|---------|-----------|---------|",
+		...catalog
+			.commands()
+			.map(
+				(c) =>
+					`| \`c8ctl ${catalog.namespace} ${[...c.command, ...c.positionals.map((p) => `<${p}>`)].join(" ")}\` | \`${c.operationId}\` | ${c.summary.replace(/[\\|]/g, "\\$&")} |`,
+			),
+		"",
+	];
+}
+
+/** The generated hub commands as a Markdown table for the docs page. */
+function hubDocsNotes(): string[] {
+	return [
+		"Each command is generated from the `@camunda8/hub-api` SDK's spec metadata: path parameters are positionals, query parameters are flags, and `--body` takes the request body as JSON (or `@file`). A multipart operation takes its files from flags named after its parts: `catalog-assets ingest` takes repeatable `--readme` and `--template` (one file each, paired by the README frontmatter). Responses print as JSON. `--dry-run` previews the request.",
+		"",
+		"Hub is configured by the Hub SDK's environment variables: `CAMUNDA_HUB_ADDRESS` (the Hub address; `/api/v2` is appended unless `CAMUNDA_HUB_ADDRESS_EXACT=true`), and the API client credentials `CAMUNDA_CLIENT_ID`, `CAMUNDA_CLIENT_SECRET`, `CAMUNDA_OAUTH_URL` and `CAMUNDA_HUB_TOKEN_AUDIENCE`. A 401 means Hub did not accept the credentials; a 403 means the API client lacks access.",
+		"",
+		"**Generated commands:**",
+		"",
+		...apiDocsTable(hubApiCatalog.sdk()),
+	];
+}
+
+/** The generated cluster-api commands as a Markdown table for the docs page. */
+function clusterApiDocsNotes(): string[] {
+	return [
+		"Each command is generated from the SDK's spec metadata: path parameters are positionals, query parameters are flags, `--body` takes the request body as JSON (or `@file`), `--file` uploads a file to a multipart operation (repeatable). JSON responses print as JSON; XML or text responses (such as `process-definition-xml get`) print raw, and binary responses (such as `document get`) are written as bytes to stdout, so redirect them to a file. The client's default tenant is filled in where the API takes one. `--dry-run` previews the request.",
+		"",
+		"**Generated commands:**",
+		"",
+		...apiDocsTable(clusterApiCatalog.sdk()),
+	];
+}
+
 export const COMMAND_REGISTRY = {
 	// ── Read commands ──────────────────────────────────────────────────────
 
@@ -825,6 +1355,14 @@ export const COMMAND_REGISTRY = {
 			{ command: "c8ctl list pi", description: "List process instances" },
 			{ command: "c8ctl list pd", description: "List process definitions" },
 			{ command: "c8ctl list users", description: "List users" },
+			{
+				command: "c8ctl list cluster-variables",
+				description: "List cluster variables",
+			},
+			{
+				command: "c8ctl list secrets",
+				description: "List secret references (names only; Camunda 8.10+)",
+			},
 		],
 		resources: [
 			"pi",
@@ -840,6 +1378,8 @@ export const COMMAND_REGISTRY = {
 			"tenants",
 			"auth",
 			"mapping-rules",
+			"cluster-variables",
+			"secrets",
 		],
 		// Verb-level `flags` holds only genuinely shared flags. Per-resource
 		// flags live exclusively in `resourceFlags` so unknown-flag detection
@@ -934,6 +1474,29 @@ export const COMMAND_REGISTRY = {
 				command: "c8ctl search ws --elementType=SERVICE_TASK",
 				description: "Search wait states on service tasks",
 			},
+			{
+				command: "c8ctl search ei --processInstanceKey=2251799813685249",
+				description: "Search the element instances of a process instance",
+			},
+			{
+				command:
+					"c8ctl search message-subscriptions --processInstanceKey=2251799813685249",
+				description: "Search the message subscriptions of a process instance",
+			},
+			{
+				command:
+					"c8ctl search inc --processInstanceKey=2251799813685249 --includeCalled",
+				description:
+					"Search incidents of a process instance and the instances it called",
+			},
+			{
+				command: "c8ctl search cluster-variables --name='DB_*'",
+				description: "Search cluster variables by name",
+			},
+			{
+				command: "c8ctl search auth --own --resourceType=CLUSTER_VARIABLE",
+				description: "Search your own authorizations on cluster variables",
+			},
 		],
 		resources: [
 			"pi",
@@ -949,6 +1512,9 @@ export const COMMAND_REGISTRY = {
 			"auth",
 			"mapping-rules",
 			"ws",
+			"ei",
+			"message-subscriptions",
+			"cluster-variables",
 		],
 		// Verb-level `flags` holds only genuinely shared flags. Per-resource
 		// flags live exclusively in `resourceFlags` so unknown-flag detection
@@ -963,16 +1529,19 @@ export const COMMAND_REGISTRY = {
 			"process-definition": PD_SEARCH_FLAGS,
 			"process-instance": PI_SEARCH_FLAGS,
 			"user-task": UT_SEARCH_FLAGS,
-			incident: INC_SEARCH_FLAGS,
+			incident: INC_SEARCH_ONLY_FLAGS,
 			jobs: JOB_SEARCH_FLAGS,
 			variable: VAR_SEARCH_FLAGS,
 			user: USER_SEARCH_FLAGS,
 			role: ROLE_SEARCH_FLAGS,
 			group: GROUP_SEARCH_FLAGS,
 			tenant: TENANT_SEARCH_FLAGS,
-			authorization: AUTH_SEARCH_FLAGS,
+			authorization: AUTH_SEARCH_OWN_FLAGS,
 			"mapping-rule": MR_SEARCH_FLAGS,
 			"wait-state": WAIT_STATE_SEARCH_FLAGS,
+			"element-instance": ELEMENT_INSTANCE_SEARCH_FLAGS,
+			"message-subscription": MESSAGE_SUBSCRIPTION_SEARCH_FLAGS,
+			"cluster-variable": CLUSTER_VARIABLE_SEARCH_FLAGS,
 		},
 	},
 
@@ -1014,6 +1583,10 @@ export const COMMAND_REGISTRY = {
 				description: "Get start form for process definition only",
 			},
 			{ command: "c8ctl get user john", description: "Get user by username" },
+			{
+				command: "c8ctl get cluster-variable MY_VAR --tenantId=acme",
+				description: "Get a tenant-scoped cluster variable",
+			},
 		],
 		resources: [
 			"pi",
@@ -1027,6 +1600,7 @@ export const COMMAND_REGISTRY = {
 			"tenant",
 			"auth",
 			"mapping-rule",
+			"cluster-variable",
 		],
 		// Verb-level `flags` holds only genuinely shared flags. Per-resource
 		// flags live exclusively in `resourceFlags` so unknown-flag detection
@@ -1039,6 +1613,7 @@ export const COMMAND_REGISTRY = {
 			"process-definition": GET_PD_FLAGS,
 			form: GET_FORM_FLAGS,
 			"process-instance": GET_PI_FLAGS,
+			"cluster-variable": CLUSTER_VARIABLE_TENANT_FLAG,
 		},
 		resourcePositionals: {
 			"process-definition": GET_PD_POSITIONALS,
@@ -1051,6 +1626,7 @@ export const COMMAND_REGISTRY = {
 			authorization: GET_AUTHORIZATION_POSITIONALS,
 			"mapping-rule": GET_MAPPING_RULE_POSITIONALS,
 			form: GET_FORM_POSITIONALS,
+			"cluster-variable": CLUSTER_VARIABLE_POSITIONALS,
 		},
 	},
 
@@ -1074,8 +1650,17 @@ export const COMMAND_REGISTRY = {
 			},
 			{
 				command:
+					"c8ctl create pi --id=myProcess --startElementId=Activity_1 --startElementId=Activity_2",
+				description: "Create a process instance starting at specific elements",
+			},
+			{
+				command:
 					"c8ctl create user --username=john --name='John Doe' --email=john@example.com --password=secret",
 				description: "Create a user",
+			},
+			{
+				command: `c8ctl create cluster-variable MY_VAR --value='{"url":"https://example.org"}'`,
+				description: "Create a global cluster variable",
 			},
 		],
 		resources: [
@@ -1086,6 +1671,7 @@ export const COMMAND_REGISTRY = {
 			"tenant",
 			"auth",
 			"mapping-rule",
+			"cluster-variable",
 		],
 		flags: {},
 		// Resource-scoped flags prevent options for one resource from being
@@ -1097,6 +1683,7 @@ export const COMMAND_REGISTRY = {
 			group: CREATE_GROUP_FLAGS,
 			tenant: CREATE_TENANT_FLAGS,
 			"mapping-rule": CREATE_MAPPING_RULE_FLAGS,
+			"cluster-variable": CREATE_CLUSTER_VARIABLE_FLAGS,
 			authorization: {
 				ownerId: {
 					type: "string",
@@ -1126,11 +1713,15 @@ export const COMMAND_REGISTRY = {
 				},
 			},
 		},
+		resourcePositionals: {
+			"cluster-variable": CLUSTER_VARIABLE_POSITIONALS,
+		},
 	},
 
 	delete: {
 		description: "Delete resource",
-		helpDescription: "Delete a resource by key",
+		helpDescription:
+			"Delete a resource by key. Deleting a process definition also deletes its process instances (running ones are cancelled). Their history is kept unless you pass --deleteHistory.",
 		helpResource: "<resource> <key>",
 		hasDetailedHelp: true,
 		helpFooterLabel: "Show delete command with all flags",
@@ -1138,16 +1729,48 @@ export const COMMAND_REGISTRY = {
 		requiresResource: true,
 		helpExamples: [
 			{ command: "c8ctl delete user john", description: "Delete user" },
+			{
+				command: "c8ctl delete pd 2251799813685249",
+				description:
+					"Delete one process definition version (and its instances)",
+			},
+			{
+				command: "c8ctl delete pd --processDefinitionId order-process --yes",
+				description: "Delete every version of a process ID",
+			},
+			{
+				command: "c8ctl delete resource 2251799813686001",
+				description:
+					"Delete a deployed resource (decision requirements, form, ...) by key",
+			},
 		],
-		resources: ["user", "role", "group", "tenant", "auth", "mapping-rule"],
+		resources: [
+			"pd",
+			"resource",
+			"user",
+			"role",
+			"group",
+			"tenant",
+			"auth",
+			"mapping-rule",
+			"cluster-variable",
+		],
 		flags: {},
+		resourceFlags: {
+			"cluster-variable": CLUSTER_VARIABLE_TENANT_FLAG,
+			"process-definition": DELETE_PD_FLAGS,
+			resource: DELETE_RESOURCE_FLAGS,
+		},
 		resourcePositionals: {
+			"process-definition": SUSPEND_RESUME_PD_POSITIONALS,
+			resource: DELETE_RESOURCE_POSITIONALS,
 			user: GET_USER_POSITIONALS,
 			role: GET_ROLE_POSITIONALS,
 			group: GET_GROUP_POSITIONALS,
 			tenant: GET_TENANT_POSITIONALS,
 			authorization: GET_AUTHORIZATION_POSITIONALS,
 			"mapping-rule": GET_MAPPING_RULE_POSITIONALS,
+			"cluster-variable": CLUSTER_VARIABLE_POSITIONALS,
 		},
 	},
 
@@ -1168,32 +1791,65 @@ export const COMMAND_REGISTRY = {
 
 	suspend: {
 		description: "Suspend resource",
-		helpDescription: "Suspend a process instance (Camunda 8.10+)",
-		helpResource: "<resource> <key>",
+		helpDescription:
+			"Suspend a process instance (Camunda 8.10+) or process definition versions (Camunda 8.11+)",
+		helpResource: "<resource> [key]",
 		hasDetailedHelp: true,
 		helpFooterLabel: "Show suspend command with all flags",
 		mutating: true,
 		requiresResource: true,
-		resources: ["pi"],
+		resources: ["pi", "pd"],
 		flags: {},
+		resourceFlags: {
+			"process-definition": SUSPEND_RESUME_PD_FLAGS,
+		},
 		resourcePositionals: {
 			"process-instance": GET_PI_POSITIONALS,
+			"process-definition": SUSPEND_RESUME_PD_POSITIONALS,
 		},
+		helpExamples: [
+			{
+				command: "c8ctl suspend pd 2251799813685249",
+				description: "Suspend one process definition version by key",
+			},
+			{
+				command:
+					"c8ctl suspend pd --processDefinitionId order-process --version 2 --includeProcessInstances",
+				description:
+					"Suspend a version by process ID and its running instances",
+			},
+		],
 	},
 
 	resume: {
 		description: "Resume resource",
-		helpDescription: "Resume a suspended process instance (Camunda 8.10+)",
-		helpResource: "<resource> <key>",
+		helpDescription:
+			"Resume a suspended process instance (Camunda 8.10+) or process definition versions (Camunda 8.11+)",
+		helpResource: "<resource> [key]",
 		hasDetailedHelp: true,
 		helpFooterLabel: "Show resume command with all flags",
 		mutating: true,
 		requiresResource: true,
-		resources: ["pi"],
+		resources: ["pi", "pd"],
 		flags: {},
+		resourceFlags: {
+			"process-definition": SUSPEND_RESUME_PD_FLAGS,
+		},
 		resourcePositionals: {
 			"process-instance": GET_PI_POSITIONALS,
+			"process-definition": SUSPEND_RESUME_PD_POSITIONALS,
 		},
+		helpExamples: [
+			{
+				command: "c8ctl resume pd 2251799813685249",
+				description: "Resume one process definition version by key",
+			},
+			{
+				command:
+					"c8ctl resume pd --processDefinitionId order-process --version 2 --includeProcessInstances",
+				description: "Resume a version by process ID and its instances",
+			},
+		],
 	},
 
 	migrate: {
@@ -1339,6 +1995,13 @@ export const COMMAND_REGISTRY = {
 				description:
 					"JSON variables (or @file.json / @- to read from file/stdin)",
 			},
+			startElementId: {
+				type: "string",
+				multiple: true,
+				rejectEmpty: true,
+				description:
+					"Start the instance at this element instead of the start event (repeatable)",
+			},
 			fetchVariables: {
 				type: "boolean",
 				description: "Fetch result variables on completion",
@@ -1415,27 +2078,31 @@ export const COMMAND_REGISTRY = {
 	},
 
 	update: {
-		description: "Update a job",
+		description: "Update a job or cluster variable",
 		helpDescription:
-			"Update the retries or timeout of a job. At least one of --retries or --timeout must be provided.",
+			"Update a job (retries, timeout) or a cluster variable (value, metadata). For a job, at least one of --retries or --timeout must be provided.",
 		hasDetailedHelp: true,
 		helpFooterLabel: "Show update command with all flags",
 		mutating: true,
 		requiresResource: true,
-		resources: ["job"],
-		flags: {
-			retries: {
-				type: "string",
-				description: "New number of retries for the job",
+		resources: ["job", "cluster-variable"],
+		flags: {},
+		resourceFlags: {
+			job: {
+				retries: {
+					type: "string",
+					description: "New number of retries for the job",
+				},
+				timeout: {
+					type: "string",
+					description: "New job timeout in milliseconds",
+				},
+				operationReference: {
+					type: "string",
+					description: "Optional operation reference (long integer)",
+				},
 			},
-			timeout: {
-				type: "string",
-				description: "New job timeout in milliseconds",
-			},
-			operationReference: {
-				type: "string",
-				description: "Optional operation reference (long integer)",
-			},
+			"cluster-variable": CLUSTER_VARIABLE_VALUE_FLAGS,
 		},
 		resourcePositionals: {
 			job: [
@@ -1445,6 +2112,7 @@ export const COMMAND_REGISTRY = {
 					validate: JobKey.assumeExists,
 				},
 			] as const satisfies readonly PositionalDef[],
+			"cluster-variable": CLUSTER_VARIABLE_POSITIONALS,
 		},
 		helpExamples: [
 			{
@@ -1454,6 +2122,10 @@ export const COMMAND_REGISTRY = {
 			{
 				command: "c8ctl update job 12345 --timeout 60000",
 				description: "Set the job timeout to 60 seconds",
+			},
+			{
+				command: `c8ctl update cluster-variable MY_VAR --value='{"url":"https://example.com"}'`,
+				description: "Replace the value of a global cluster variable",
 			},
 		],
 	},
@@ -1540,7 +2212,8 @@ export const COMMAND_REGISTRY = {
 
 	correlate: {
 		description: "Correlate message",
-		helpDescription: "Correlate a message to a specific process instance",
+		helpDescription:
+			"Correlate a message synchronously (fails if no subscription matches; use publish to buffer). A matching message start event takes priority and starts a new instance; the returned processInstanceKey identifies one affected instance — the message may have correlated to further instances whose keys are not returned.",
 		hasDetailedHelp: true,
 		helpFooterLabel: "Show correlate command with all flags",
 		mutating: true,
@@ -1556,10 +2229,6 @@ export const COMMAND_REGISTRY = {
 				type: "string",
 				description:
 					"JSON variables (or @file.json / @- to read from file/stdin)",
-			},
-			timeToLive: {
-				type: "string",
-				description: "Time to live in milliseconds",
 			},
 		},
 		resourcePositionals: {
@@ -2007,6 +2676,10 @@ export const COMMAND_REGISTRY = {
 		requiresResource: true,
 		helpExamples: [
 			{ command: "c8ctl use profile prod", description: "Set active profile" },
+			{
+				command: "c8ctl use tenant --none",
+				description: "Clear active tenant",
+			},
 		],
 		resources: ["profile", "tenant"],
 		flags: {
@@ -2020,7 +2693,7 @@ export const COMMAND_REGISTRY = {
 				{ name: "name", required: false },
 			] as const satisfies readonly PositionalDef[],
 			tenant: [
-				{ name: "tenantId", required: true },
+				{ name: "tenantId", required: false },
 			] as const satisfies readonly PositionalDef[],
 		},
 	},
@@ -2077,6 +2750,151 @@ export const COMMAND_REGISTRY = {
 		},
 	},
 
+	extension: {
+		description: "Add, list, update or remove runtime OpenAPI extensions",
+		helpResource: "add|list|update|remove",
+		helpDescription:
+			"Manage runtime extensions: point c8ctl at an OpenAPI spec (URL, file, or a path on the profile's host) to get a command namespace for its API",
+		mutating: true,
+		requiresResource: true,
+		helpExamples: [
+			{
+				command:
+					"c8ctl extension add billing --spec https://billing.example.com/openapi.json",
+				description: "Add an extension from an OpenAPI spec URL",
+			},
+			{
+				command: "c8ctl billing invoices list",
+				description: "Run a command of an extension",
+			},
+		],
+		resources: ["add", "list", "update", "remove"],
+		flags: {},
+		resourceFlags: {
+			add: {
+				spec: {
+					type: "string" as const,
+					description:
+						"OpenAPI spec (JSON or YAML): an http(s) URL, a file, or a root-relative path (/…) on the profile's host",
+					required: true,
+					rejectEmpty: true,
+				},
+				"base-url": {
+					type: "string" as const,
+					description:
+						"Where the API is (default: the spec's servers[0].url); a root-relative path for a profile-relative spec",
+					rejectEmpty: true,
+				},
+				operator: {
+					type: "boolean" as const,
+					description: "Include operator-audience operations",
+				},
+				force: {
+					type: "boolean" as const,
+					description: "Replace an installed extension of the same name",
+				},
+			},
+			list: {
+				check: {
+					type: "boolean" as const,
+					description: "Check each spec for upstream changes",
+				},
+			},
+			update: {
+				all: {
+					type: "boolean" as const,
+					description: "Update every installed extension",
+				},
+			},
+			remove: {},
+		},
+		resourcePositionals: {
+			add: [
+				{ name: "name", required: true },
+			] as const satisfies readonly PositionalDef[],
+			update: [
+				{ name: "name", required: false },
+			] as const satisfies readonly PositionalDef[],
+			remove: [
+				{ name: "name", required: true },
+			] as const satisfies readonly PositionalDef[],
+		},
+		helpNotes: [
+			"An extension's commands run as 'c8ctl <name> <resource> <verb>'; run",
+			"'c8ctl <name> --help' for the list. Requests carry the auth of --profile",
+			"(given at add time, or per call); a profile-relative spec (/…) follows",
+			"the selected profile's host on each call.",
+		],
+	},
+
+	"cluster-api": {
+		description:
+			"Call any Orchestration Cluster API operation (generated from the SDK)",
+		helpResource: "<command> [args]",
+		errorsNameResource: false,
+		helpDescription:
+			"Call any Orchestration Cluster API operation; run 'c8ctl cluster-api --help' for the list",
+		hasDetailedHelp: true,
+		helpFooterLabel: "List every Orchestration Cluster API command",
+		mutating: true,
+		requiresResource: false,
+		helpExamples: [
+			{
+				command: "c8ctl cluster-api process-instance get 2251799813685249",
+				description: "Call an API operation directly (JSON output)",
+			},
+			{
+				command: "c8ctl cluster-api refresh --ref stable/8.9",
+				description:
+					"Pick up operations of a newer Camunda release without upgrading c8ctl",
+			},
+		],
+		resources: clusterApiResources(),
+		resourceWords: clusterApiOperationWords(),
+		flags: CLUSTER_API_FLAGS,
+		helpNotes: [
+			"Run 'c8ctl cluster-api --help' for every generated command,",
+			"'c8ctl cluster-api <resource> <verb> --help' for one command, and",
+			"'c8ctl cluster-api catalog' for the catalog as JSON.",
+			"'c8ctl cluster-api refresh [--ref <ref> | --spec <file|url> | --from-cluster]'",
+			"picks up operations of a newer API spec; '--reset' restores the SDK catalog.",
+		],
+		docsNotes: clusterApiDocsNotes(),
+	},
+
+	hub: {
+		description:
+			"Call any Camunda Hub Public API operation (generated from the SDK)",
+		helpResource: "<command> [args]",
+		errorsNameResource: false,
+		helpDescription:
+			"Call any Camunda Hub Public API operation; run 'c8ctl hub --help' for the list",
+		hasDetailedHelp: true,
+		helpFooterLabel: "List every Camunda Hub Public API command",
+		mutating: true,
+		requiresResource: false,
+		helpExamples: [
+			{
+				command: "c8ctl hub workspaces search --body '{}'",
+				description: "Call a Camunda Hub API operation (JSON output)",
+			},
+		],
+		resources: hubApiCatalog.resources(),
+		resourceWords: hubApiCatalog.operationWords(),
+		flags: HUB_FLAGS,
+		helpNotes: [
+			"Run 'c8ctl hub --help' for every generated command,",
+			"'c8ctl hub <resource> <verb> --help' for one command, and",
+			"'c8ctl hub catalog' for the catalog as JSON.",
+			"'c8ctl hub refresh --spec <file|url>' picks up operations of a newer",
+			"Hub spec; '--reset' restores the SDK catalog.",
+			"Configure Hub with CAMUNDA_HUB_ADDRESS and API client credentials",
+			"(CAMUNDA_CLIENT_ID, CAMUNDA_CLIENT_SECRET, CAMUNDA_OAUTH_URL,",
+			"CAMUNDA_HUB_TOKEN_AUDIENCE).",
+		],
+		docsNotes: hubDocsNotes(),
+	},
+
 	"mcp-proxy": {
 		description: "Start a STDIO to remote HTTP MCP proxy server",
 		helpDescription:
@@ -2087,7 +2905,26 @@ export const COMMAND_REGISTRY = {
 		mutating: false,
 		requiresResource: false,
 		resources: [],
-		flags: {},
+		flags: {
+			"poll-interval": {
+				type: "string",
+				description:
+					"Seconds between polls of the remote tool list; on change, MCP clients are notified (default: 15, 0 disables)",
+			},
+		},
+		helpNotes: [
+			"MCP paths:",
+			"  /mcp/cluster      Cluster administration tools (default)",
+			"  /mcp/processes    Process execution tools",
+			"",
+			"Connection (highest precedence first):",
+			"  1. --profile <name>          A saved c8ctl or Modeler profile",
+			"  2. The active session profile (c8ctl use profile <name>)",
+			"  3. Environment variables     CAMUNDA_BASE_URL or CAMUNDA_REST_ADDRESS,",
+			"     plus CAMUNDA_AUTH_STRATEGY (NONE/BASIC/OAUTH) and the credential",
+			"     variables below",
+			"  4. The default 'local' profile (http://localhost:8080/v2, demo/demo)",
+		],
 	},
 
 	feedback: {

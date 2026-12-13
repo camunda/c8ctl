@@ -7,9 +7,11 @@
  * the real runtime as the default, so every outcome is testable.
  */
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import semver from "semver";
+import { displayUrl } from "../../src/core/index.ts";
 
 export type PrerequisiteId = "node" | "platform" | "network";
 
@@ -17,7 +19,7 @@ export interface PrerequisiteResult {
 	readonly id: PrerequisiteId;
 	readonly title: string;
 	readonly ok: boolean;
-	/** What was found, e.g. "Node.js 22.17.1 is installed; c8ctl needs >=22.18.0." */
+	/** What was found, e.g. "Node.js 22.19.0 is installed; c8ctl needs >=22.20.0." */
 	readonly detail: string;
 	/** How to fix a failed check. */
 	readonly hint?: string;
@@ -58,14 +60,17 @@ export const MANUAL_SETUP_LINKS: readonly {
 
 function readRequiredNodeRange(): string | undefined {
 	try {
-		// src/utils/command-local/ and dist/utils/command-local/ are both
-		// three levels below the package root.
-		const pkg: unknown = JSON.parse(
-			readFileSync(
-				join(import.meta.dirname, "..", "..", "..", "package.json"),
-				"utf-8",
-			),
-		);
+		// The plugin's layout differs between development
+		// (default-plugins/setup/, two levels below the repo root) and the
+		// bundled package (dist/default-plugins/setup/, three levels below
+		// the package root) — take the first candidate that exists.
+		const dir = fileURLToPath(new URL(".", import.meta.url));
+		const packageJson = [
+			join(dir, "..", "..", "package.json"),
+			join(dir, "..", "..", "..", "package.json"),
+		].find((candidate) => existsSync(candidate));
+		if (!packageJson) return undefined;
+		const pkg: unknown = JSON.parse(readFileSync(packageJson, "utf-8"));
 		const engines =
 			pkg && typeof pkg === "object" && "engines" in pkg
 				? pkg.engines
@@ -155,26 +160,6 @@ function downloadBaseUrl(env: Env): string {
 		/\/*$/,
 		"/",
 	);
-}
-
-/**
- * A URL safe to print, redacted like the cluster plugin's download URLs:
- * credentials become `***`, and a query string or fragment `?<redacted>`.
- */
-function displayUrl(url: string): string {
-	try {
-		const parsed = new URL(url);
-		if (parsed.username || parsed.password) {
-			parsed.username = "***";
-			parsed.password = "";
-		}
-		const query = parsed.search || parsed.hash ? "?<redacted>" : "";
-		parsed.search = "";
-		parsed.hash = "";
-		return `${parsed.toString()}${query}`;
-	} catch {
-		return "(invalid URL)";
-	}
 }
 
 /** Why a download URL cannot work, as the cluster plugin reports it, or undefined. */

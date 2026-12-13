@@ -23,7 +23,9 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir, platform } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { C8ctlError } from "./c8ctl-error.ts";
+import { resolveEnvBaseUrl, resolveEnvBasicAuth } from "./env-address.ts";
 import type { OutputMode } from "./logger.ts";
 import { getLogger, isRecord } from "./logger.ts";
 import { c8ctl } from "./runtime.ts";
@@ -38,6 +40,10 @@ export const TARGET_TYPES = {
 } as const;
 
 export type TargetType = (typeof TARGET_TYPES)[keyof typeof TARGET_TYPES];
+
+export function isTargetType(value: unknown): value is TargetType {
+	return Object.values(TARGET_TYPES).some((type) => type === value);
+}
 
 export const AUTH_TYPES = {
 	NONE: "none",
@@ -100,6 +106,18 @@ export interface Connection {
 export interface Profile {
 	name: string;
 	baseUrl: string;
+	/**
+	 * Stable identity, kept across renames, e.g. to remember which profile a
+	 * diagram uses. Generated when a profile is created, unless a host sets
+	 * its own. Profiles created before c8ctl generated ids have none.
+	 */
+	id?: string;
+	/** Whether the cluster is SaaS or self-managed, for hosts that ask. */
+	targetType?: TargetType;
+	/** Operate web app URL, when it cannot be derived from `baseUrl`. */
+	operateUrl?: string;
+	/** Tasklist web app URL, when it cannot be derived from `baseUrl`. */
+	tasklistUrl?: string;
 	clientId?: string;
 	clientSecret?: string;
 	audience?: string;
@@ -120,6 +138,12 @@ export interface Profile {
 	 * path does not match c8ctl's assumed suffixing.
 	 */
 	exactBaseUrl?: boolean;
+	/**
+	 * Explicit SDK authentication strategy (from `CAMUNDA_AUTH_STRATEGY` on
+	 * `--from-file` / `--from-env` import). When set it wins over the
+	 * strategy derived from whichever credentials the profile carries.
+	 */
+	authStrategy?: CamundaAuthStrategy;
 }
 
 export interface SessionState {
@@ -152,6 +176,12 @@ export interface ClusterConfig {
 	scope?: string;
 	username?: string;
 	password?: string;
+	/**
+	 * Explicit SDK authentication strategy from `CAMUNDA_AUTH_STRATEGY`
+	 * (NONE/BASIC/OAUTH). When set, `createClient` uses it verbatim instead
+	 * of deriving the strategy from whichever credentials are present.
+	 */
+	authStrategy?: CamundaAuthStrategy;
 	/** See `Profile.headers`. */
 	headers?: Record<string, string>;
 	/** See `Profile.exactBaseUrl`. */
@@ -299,10 +329,81 @@ export function getModelerDataDir(): string {
 	}
 }
 
+/**
+ * Error codes that mean the data directory (or a file in it) cannot be
+ * created or written by this user — a configuration problem, not a bug.
+ * ENOENT and ELOOP cover a data directory that is a dangling or looping
+ * symlink, which `mkdirSync({ recursive: true })` cannot create through.
+ */
+const DATA_DIR_WRITE_ERRORS = new Set([
+	"EACCES",
+	"EPERM",
+	"EROFS",
+	"ENOTDIR",
+	"ENOENT",
+	"ELOOP",
+	"ENOSPC",
+	"EDQUOT",
+]);
+
+/** Error codes that mean a path in the data directory cannot be looked up. */
+const DATA_DIR_READ_ERRORS = new Set(["EACCES", "EPERM"]);
+
+/**
+ * The c8ctl data directory (or a file in it) cannot be created, read or
+ * written. A `C8ctlError` with the stable code `data-dir-unavailable`, so
+ * hosts can branch on it; `details` keeps the path and the filesystem code,
+ * and `cause` the original error. The message is host-neutral: the CLI adds
+ * its `C8CTL_DATA_DIR` hint when rendering (`dataDirErrorMessage`).
+ */
+export class DataDirWriteError extends C8ctlError {
+	readonly path: string;
+	readonly fsCode: string;
+	constructor(
+		path: string,
+		fsCode: string,
+		cause?: unknown,
+		operation: "write to" | "read" = "write to",
+	) {
+		super(
+			"data-dir-unavailable",
+			`Cannot ${operation} the c8ctl data directory ${path} (${fsCode}).`,
+			{ details: { path, fsCode, operation }, cause },
+		);
+		this.name = "DataDirWriteError";
+		this.path = path;
+		this.fsCode = fsCode;
+	}
+}
+
+/** The CLI rendering of a `DataDirWriteError`: its message plus the fix. */
+export function dataDirErrorMessage(error: DataDirWriteError): string {
+	return `${error.message} Set C8CTL_DATA_DIR to a directory you can write to.`;
+}
+
+function fsCodeOf(err: unknown): string {
+	return isRecord(err) && typeof err.code === "string" ? err.code : "";
+}
+
+function dataDirError(err: unknown, path: string): unknown {
+	const code = fsCodeOf(err);
+	if (!DATA_DIR_WRITE_ERRORS.has(code)) return err;
+	return new DataDirWriteError(path, code, err);
+}
+
+/**
+ * Create the user data directory if needed. Only call this on a WRITE path:
+ * reads must work (and see "nothing saved yet") when the directory does not
+ * exist, so commands that need no saved state still run.
+ */
 function ensureUserDataDir(): string {
 	const dir = getUserDataDir();
 	if (!existsSync(dir)) {
-		mkdirSync(dir, { recursive: true });
+		try {
+			mkdirSync(dir, { recursive: true });
+		} catch (err) {
+			throw dataDirError(err, dir);
+		}
 	}
 	return dir;
 }
@@ -321,21 +422,38 @@ export function getPluginsDir(): string {
 export function ensurePluginsDir(): string {
 	const dir = getPluginsDir();
 	if (!existsSync(dir)) {
-		mkdirSync(dir, { recursive: true });
+		try {
+			mkdirSync(dir, { recursive: true });
+		} catch (err) {
+			throw dataDirError(err, getUserDataDir());
+		}
 	}
 	return dir;
 }
 
-function getSessionStatePath(): string {
-	return join(ensureUserDataDir(), "session.json");
+function getSessionStatePath(create = true): string {
+	return join(create ? ensureUserDataDir() : getUserDataDir(), "session.json");
 }
 
-function getProfilesPath(): string {
-	return join(ensureUserDataDir(), "profiles.json");
+function getProfilesPath(dataDir?: string, create = true): string {
+	return join(
+		dataDir ?? (create ? ensureUserDataDir() : getUserDataDir()),
+		"profiles.json",
+	);
 }
 
-function getModelerSettingsPath(): string {
-	return join(getModelerDataDir(), "settings.json");
+function getModelerSettingsPath(modelerDir?: string): string {
+	return join(modelerDir ?? getModelerDataDir(), "settings.json");
+}
+
+/**
+ * Data directories passed explicitly by a host (a service's context).
+ * A missing entry falls back to the platform default; reading through an
+ * explicit directory never creates it.
+ */
+export interface DataDirs {
+	dataDir?: string;
+	modelerDir?: string;
 }
 
 // ============================================================================
@@ -379,6 +497,9 @@ function pinFdMode(fd: number, mode: number): void {
 
 /** The optional, string-typed fields of a `Profile`. */
 const OPTIONAL_STRING_PROFILE_FIELDS = [
+	"id",
+	"operateUrl",
+	"tasklistUrl",
 	"clientId",
 	"clientSecret",
 	"audience",
@@ -425,6 +546,15 @@ function isValidProfile(value: unknown): value is Profile {
 		return false;
 	}
 	if (value.headers !== undefined && !isStringRecord(value.headers)) {
+		return false;
+	}
+	if (value.targetType !== undefined && !isTargetType(value.targetType)) {
+		return false;
+	}
+	if (
+		value.authStrategy !== undefined &&
+		!CAMUNDA_AUTH_STRATEGIES.some((s) => s === value.authStrategy)
+	) {
 		return false;
 	}
 	return true;
@@ -600,13 +730,15 @@ function pathEntryExists(path: string): boolean {
 		lstatSync(path);
 		return true;
 	} catch (err) {
-		// Only an ENOENT from `lstatSync` PROVES the entry is genuinely absent.
-		// Any OTHER failure (ENOTDIR, EACCES, EIO…) means the path is present but
-		// unstattable — e.g. on Windows a data-directory path that is a regular
-		// file can yield ENOENT from `readFileSync` yet ENOTDIR from `lstatSync`.
-		// Treat those as "exists/unreadable" so `loadProfiles` routes them to the
+		// Only ENOENT, or ENOTDIR (a parent is a regular file, so nothing can be
+		// stored there), from `lstatSync` PROVES the entry is absent. Any OTHER
+		// failure (EACCES, EIO…) means the path may be present but unstattable:
+		// treat it as "exists/unreadable" so `loadProfiles` routes it to the
 		// protected throw path instead of seeding over an unreadable store.
-		if (isRecord(err) && err.code === "ENOENT") return false;
+		// ENOTDIR from `lstatSync` means a PARENT is a regular file, so the
+		// entry itself cannot exist either.
+		if (isRecord(err) && (err.code === "ENOENT" || err.code === "ENOTDIR"))
+			return false;
 		return true;
 	}
 }
@@ -708,8 +840,8 @@ function throwCorruptProfiles(
  * preserving the original bytes in a content-addressed backup), so no caller can
  * mistake corruption for emptiness and clobber the user's profiles.
  */
-export function loadProfiles(): Profile[] {
-	const profilesPath = getProfilesPath();
+export function loadProfiles(dataDir?: string): Profile[] {
+	const profilesPath = getProfilesPath(dataDir, false);
 
 	let data: Buffer;
 	let fd: number | undefined;
@@ -746,6 +878,17 @@ export function loadProfiles(): Profile[] {
 		// ENOENT and route every other failure to the protected throw path, so
 		// seeding can never proceed from a false "empty" state and clobber the
 		// user's saved profiles.
+		// ENOTDIR: a parent of the profiles path is a regular file, so no
+		// profiles can be stored there — "no profiles yet", provided `lstatSync`
+		// confirms the entry is absent. A later write reports the bad directory
+		// through `DataDirWriteError`.
+		if (
+			isRecord(err) &&
+			err.code === "ENOTDIR" &&
+			!pathEntryExists(profilesPath)
+		) {
+			return [];
+		}
 		if (isRecord(err) && err.code === "ENOENT") {
 			// `openSync` also returns ENOENT for a DANGLING symlink (the link
 			// exists, its target does not). That is NOT "no profiles yet": a
@@ -770,6 +913,11 @@ export function loadProfiles(): Profile[] {
 		// re-wrapping it as a raw read failure.
 		if (!(isRecord(err) && typeof err.code === "string")) {
 			throw err;
+		}
+		// A permission problem on the data directory or a parent: report it
+		// as a data-directory error (still a throw, never "empty").
+		if (DATA_DIR_READ_ERRORS.has(err.code)) {
+			throw new DataDirWriteError(dirname(profilesPath), err.code, err, "read");
 		}
 		throw new Error(
 			`Failed to read profiles at ${profilesPath}: ${err instanceof Error ? err.message : String(err)}. ` +
@@ -836,8 +984,15 @@ export function loadProfiles(): Profile[] {
  * file and `rename`-ing over the target makes the swap atomic: a reader sees
  * either the whole old file or the whole new one, never a partial one.
  */
-export function saveProfiles(profiles: Profile[]): void {
-	const profilesPath = getProfilesPath();
+export function saveProfiles(profiles: Profile[], dataDir?: string): void {
+	if (dataDir !== undefined) {
+		try {
+			mkdirSync(dataDir, { recursive: true });
+		} catch (err) {
+			throw dataDirError(err, dataDir);
+		}
+	}
+	const profilesPath = getProfilesPath(dataDir);
 	const profilesFile: ProfilesFile = { profiles };
 	// Randomise the temp name and open it EXCLUSIVE + no-follow (O_EXCL |
 	// O_NOFOLLOW) below. The old `<pid>.<ms>.tmp` name was predictable, so in a
@@ -885,55 +1040,89 @@ export function saveProfiles(profiles: Profile[]): void {
 		} catch {
 			/* best effort */
 		}
-		throw err;
+		throw dataDirError(err, dirname(profilesPath));
 	}
 }
 
 /**
  * Get a c8ctl profile by name
  */
-export function getProfile(name: string): Profile | undefined {
-	const profiles = loadProfiles();
+export function getProfile(
+	name: string,
+	dataDir?: string,
+): Profile | undefined {
+	const profiles = loadProfiles(dataDir);
 	return profiles.find((p) => p.name === name);
 }
 
 /**
- * Add a c8ctl profile
+ * Add a c8ctl profile, replacing one with the same name. A profile without
+ * an `id` keeps the id of the profile it replaces, or gets a new one.
  */
-export function addProfile(profile: Profile): void {
-	const profiles = loadProfiles();
+export function addProfile(profile: Profile, dataDir?: string): void {
+	const profiles = loadProfiles(dataDir);
 
 	// Check if profile already exists
 	const existingIndex = profiles.findIndex((p) => p.name === profile.name);
+	const id = profile.id ?? profiles[existingIndex]?.id ?? randomUUID();
 	if (existingIndex >= 0) {
-		profiles[existingIndex] = profile;
+		profiles[existingIndex] = { ...profile, id };
 	} else {
-		profiles.push(profile);
+		profiles.push({ ...profile, id });
 	}
 
-	saveProfiles(profiles);
+	saveProfiles(profiles, dataDir);
 }
 
 /**
- * Remove a c8ctl profile by name
+ * Remove a c8ctl profile by name from profiles.json only; the CLI session
+ * is left as is.
  */
-export function removeProfile(name: string): boolean {
-	const profiles = loadProfiles();
+export function removeStoredProfile(name: string, dataDir?: string): boolean {
+	const profiles = loadProfiles(dataDir);
 	const filtered = profiles.filter((p) => p.name !== name);
 
 	if (filtered.length === profiles.length) {
 		return false;
 	}
 
-	saveProfiles(filtered);
+	saveProfiles(filtered, dataDir);
+	return true;
+}
+
+/**
+ * Remove a c8ctl profile by name, and clear the CLI session's active
+ * profile when it was this one. With an explicit `dataDir`, the session
+ * (which lives in the default data dir) is left as is.
+ */
+export function removeProfile(name: string, dataDir?: string): boolean {
+	const active = dataDir === undefined && isActiveProfile(name);
+
+	if (!removeStoredProfile(name, dataDir)) {
+		return false;
+	}
 
 	// If the removed profile was the active session profile, clear it
 	// so `which profile` doesn't report a ghost profile.
-	if (c8ctl.activeProfile === name) {
+	if (active) {
 		clearActiveProfile();
 	}
 
 	return true;
+}
+
+/**
+ * Whether the session's active profile is this profile, by its name or, for
+ * an imported Modeler connection, by `modeler:<name or id>`.
+ */
+export function isActiveProfile(name: string): boolean {
+	const { activeProfile } = c8ctl;
+	if (activeProfile == null) {
+		return false;
+	}
+	return (
+		activeProfile === name || getProfileOrModeler(activeProfile)?.name === name
+	);
 }
 
 // ============================================================================
@@ -944,34 +1133,68 @@ export const MODELER_PREFIX = "modeler:";
 
 interface ModelerSettingsFile {
 	"connectionManagerPlugin.c8connections"?: Connection[];
+	/** Set by a Modeler that copied its connections into c8ctl profiles. */
+	"connectionManagerPlugin.c8connectionsImported"?: boolean;
 	[key: string]: unknown;
+}
+
+function loadModelerSettings(modelerDir?: string): ModelerSettingsFile {
+	const settingsPath = getModelerSettingsPath(modelerDir);
+
+	if (!existsSync(settingsPath)) {
+		return {};
+	}
+
+	try {
+		const settings = JSON.parse(readFileSync(settingsPath, "utf-8"));
+		return isRecord(settings) ? settings : {};
+	} catch {
+		return {};
+	}
 }
 
 /**
  * Load connections from Modeler's settings.json (read-only)
  * These are NOT modified by c8ctl
  */
-export function loadModelerConnections(): Connection[] {
-	const settingsPath = getModelerSettingsPath();
+export function loadModelerConnections(modelerDir?: string): Connection[] {
+	const connections =
+		loadModelerSettings(modelerDir)["connectionManagerPlugin.c8connections"];
 
-	if (!existsSync(settingsPath)) {
+	if (!connections || !Array.isArray(connections)) {
 		return [];
 	}
 
-	try {
-		const data = readFileSync(settingsPath, "utf-8");
-		const settings: ModelerSettingsFile = JSON.parse(data);
-		const connections = settings["connectionManagerPlugin.c8connections"];
+	// Filter out invalid connections (must have id)
+	return connections.filter((c) => c?.id);
+}
 
-		if (!connections || !Array.isArray(connections)) {
-			return [];
-		}
+/**
+ * Whether the Modeler copied its connections into c8ctl profiles. Its
+ * `settings.json` then keeps an old copy for earlier Modeler versions, which
+ * c8ctl no longer offers: the profiles are the connections.
+ */
+export function isModelerImported(modelerDir?: string): boolean {
+	return (
+		loadModelerSettings(modelerDir)[
+			"connectionManagerPlugin.c8connectionsImported"
+		] === true
+	);
+}
 
-		// Filter out invalid connections (must have id)
-		return connections.filter((c) => c?.id);
-	} catch {
+/**
+ * The Modeler connections c8ctl offers next to its profiles: none once the
+ * Modeler imported them, and none that a profile took over (same id).
+ */
+export function loadBridgedModelerConnections(
+	profiles: Profile[],
+	modelerDir?: string,
+): Connection[] {
+	if (isModelerImported(modelerDir)) {
 		return [];
 	}
+	const ids = new Set(profiles.map((p) => p.id).filter((id) => id));
+	return loadModelerConnections(modelerDir).filter((c) => !ids.has(c.id));
 }
 
 /**
@@ -980,7 +1203,7 @@ export function loadModelerConnections(): Connection[] {
  */
 export function getAllProfiles(): Profile[] {
 	const c8ctlProfiles = loadProfiles();
-	const modelerConnections = loadModelerConnections();
+	const modelerConnections = loadBridgedModelerConnections(c8ctlProfiles);
 
 	// Convert Modeler connections to Profile format with "modeler:" prefix
 	const modelerProfiles = modelerConnections
@@ -995,11 +1218,16 @@ export function getAllProfiles(): Profile[] {
 
 /**
  * Get a profile by name, checking both c8ctl and Modeler sources
- * For Modeler profiles, accepts name with or without "modeler:" prefix
+ * For Modeler profiles, accepts name with or without "modeler:" prefix.
+ * A Modeler connection that a profile took over (same id) resolves to
+ * that profile; once the Modeler imported its connections, only those do.
  */
-export function getProfileOrModeler(name: string): Profile | undefined {
+export function getProfileOrModeler(
+	name: string,
+	dirs: DataDirs = {},
+): Profile | undefined {
 	// Try c8ctl profiles first
-	const c8ctlProfile = getProfile(name);
+	const c8ctlProfile = getProfile(name, dirs.dataDir);
 	if (c8ctlProfile) {
 		return c8ctlProfile;
 	}
@@ -1008,12 +1236,20 @@ export function getProfileOrModeler(name: string): Profile | undefined {
 	const modelerName = name.startsWith(MODELER_PREFIX)
 		? name.slice(MODELER_PREFIX.length)
 		: name;
-	const modelerConnections = loadModelerConnections();
+	const modelerConnections = loadModelerConnections(dirs.modelerDir);
 	const modelerConnection = modelerConnections.find(
 		(c) => c.name === modelerName || c.id === modelerName,
 	);
 
 	if (modelerConnection) {
+		const takenOver = findTakenOverProfile(modelerConnection, dirs.dataDir);
+		if (takenOver) {
+			return takenOver;
+		}
+		if (isModelerImported(dirs.modelerDir)) {
+			return undefined;
+		}
+
 		const profile = connectionToProfile(modelerConnection);
 		return {
 			...profile,
@@ -1022,6 +1258,20 @@ export function getProfileOrModeler(name: string): Profile | undefined {
 	}
 
 	return undefined;
+}
+
+/**
+ * The c8ctl profile that took a Modeler connection over: the one with the
+ * connection's id.
+ */
+export function findTakenOverProfile(
+	connection: Connection,
+	dataDir?: string,
+): Profile | undefined {
+	if (!connection.id) {
+		return undefined;
+	}
+	return loadProfiles(dataDir).find((p) => p.id === connection.id);
 }
 
 // ============================================================================
@@ -1102,6 +1352,7 @@ export function profileToClusterConfig(profile: Profile): ClusterConfig {
 		password: profile.password,
 		headers: profile.headers,
 		exactBaseUrl: profile.exactBaseUrl,
+		authStrategy: profile.authStrategy,
 	};
 }
 
@@ -1176,6 +1427,16 @@ export const DEFAULT_PROFILE_CONFIG: Profile = {
  * rather than reseed. `loadProfiles` already preserved the original bytes.
  */
 export function ensureDefaultProfile(): void {
+	// Seeding is best-effort: when the data directory cannot be created or
+	// written, every command must still start (`--version`, `help`, and
+	// `setup`, whose preflight reports the problem with its fix). A command
+	// that really writes state fails later with an actionable error.
+	try {
+		ensureUserDataDir();
+	} catch (err) {
+		if (err instanceof DataDirWriteError) return;
+		throw err;
+	}
 	let existing: Profile | undefined;
 	try {
 		existing = getProfile(DEFAULT_PROFILE);
@@ -1186,7 +1447,11 @@ export function ensureDefaultProfile(): void {
 		return;
 	}
 	if (!existing) {
-		addProfile({ ...DEFAULT_PROFILE_CONFIG });
+		try {
+			addProfile({ ...DEFAULT_PROFILE_CONFIG });
+		} catch (err) {
+			if (!(err instanceof DataDirWriteError)) throw err;
+		}
 	}
 }
 
@@ -1201,7 +1466,7 @@ export function loadSessionState(): SessionState {
 	// Always make sure the 'local' profile exists in profiles.json
 	ensureDefaultProfile();
 
-	const path = getSessionStatePath();
+	const path = getSessionStatePath(false);
 
 	if (!existsSync(path)) {
 		return {
@@ -1244,12 +1509,11 @@ export function loadSessionState(): SessionState {
  * `persistedOutputMode`, so it is safe to call mid-handler without
  * clobbering per-invocation overrides like `--json`.
  *
- * Note: calls `getSessionStatePath()` which may create the user
- * data directory as a side effect via `ensureUserDataDir()`.
+ * Does not create the user data directory: a missing file reads as `false`.
  */
 export function readSkipDeployConfirm(): boolean {
 	try {
-		const data = readFileSync(getSessionStatePath(), "utf-8");
+		const data = readFileSync(getSessionStatePath(false), "utf-8");
 		const state: Record<string, unknown> = JSON.parse(data);
 		return state.skipDeployConfirm === true;
 	} catch {
@@ -1269,16 +1533,25 @@ export function saveSkipDeployConfirm(value: boolean): void {
 		const parsed: unknown = JSON.parse(data);
 		const state = isRecord(parsed) ? parsed : {};
 		state.skipDeployConfirm = value;
-		writeFileSync(path, JSON.stringify(state, null, 2), "utf-8");
+		try {
+			writeFileSync(path, JSON.stringify(state, null, 2), "utf-8");
+		} catch (writeErr) {
+			throw dataDirError(writeErr, dirname(path));
+		}
 	} catch (err: unknown) {
 		// Missing file — create with the flag. Any other IO or parse
 		// error is unexpected and must not silently clobber the file.
+		if (err instanceof DataDirWriteError) throw err;
 		if (isRecord(err) && err.code === "ENOENT") {
-			writeFileSync(
-				path,
-				JSON.stringify({ skipDeployConfirm: value }, null, 2),
-				"utf-8",
-			);
+			try {
+				writeFileSync(
+					path,
+					JSON.stringify({ skipDeployConfirm: value }, null, 2),
+					"utf-8",
+				);
+			} catch (writeErr) {
+				throw dataDirError(writeErr, dirname(path));
+			}
 			return;
 		}
 		throw err;
@@ -1316,15 +1589,19 @@ export function saveSessionState(
 	}
 
 	const path = getSessionStatePath();
-	writeFileSync(
-		path,
-		JSON.stringify(
-			stateToSave,
-			(_, value) => (value === undefined ? null : value),
-			2,
-		),
-		"utf-8",
-	);
+	try {
+		writeFileSync(
+			path,
+			JSON.stringify(
+				stateToSave,
+				(_, value) => (value === undefined ? null : value),
+				2,
+			),
+			"utf-8",
+		);
+	} catch (err) {
+		throw dataDirError(err, dirname(path));
+	}
 }
 
 /**
@@ -1366,6 +1643,7 @@ export function setOutputMode(mode: OutputMode): void {
 export function hasCamundaEnvVars(): boolean {
 	return !!(
 		process.env.CAMUNDA_BASE_URL ||
+		process.env.CAMUNDA_REST_ADDRESS ||
 		process.env.CAMUNDA_CLIENT_ID ||
 		process.env.CAMUNDA_CLIENT_SECRET ||
 		process.env.CAMUNDA_USERNAME ||
@@ -1377,14 +1655,19 @@ export function hasCamundaEnvVars(): boolean {
  * Profile fields whose value is a plain string — the only fields
  * `ENV_VAR_PROFILE_MAP` may target, since every CAMUNDA_* env var maps to a
  * single string value. `headers` (a map) and `exactBaseUrl` (a boolean)
- * have no env-var equivalent and are deliberately excluded.
+ * have no env-var equivalent and are deliberately excluded; `authStrategy`
+ * (a validated union) is set by `envVarsToProfile` after validation.
  */
 type StringProfileField = {
-	[K in keyof Profile]-?: Profile[K] extends string | undefined ? K : never;
+	[K in keyof Profile]-?: string extends NonNullable<Profile[K]> ? K : never;
 }[keyof Profile];
 
 /**
  * The env var → profile field mapping used by --from-file and --from-env.
+ *
+ * `CAMUNDA_REST_ADDRESS` is intentionally absent: it is an alias for
+ * `CAMUNDA_BASE_URL` (which wins when both are set), resolved by
+ * `envVarsToProfile` after this map is applied.
  */
 export const ENV_VAR_PROFILE_MAP: Record<string, StringProfileField> = {
 	CAMUNDA_BASE_URL: "baseUrl",
@@ -1430,7 +1713,7 @@ export function parseEnvFile(content: string): Record<string, string> {
  * in case rather than adding a second, differently-cased entry. HTTP
  * header names are case-insensitive; a plain `Record<string, string>` is
  * not, so this normalizes that for any code merging header maps built from
- * user input (e.g. `parseHeaderFlags`, `resolveAuthHeaders`).
+ * user input (e.g. `parseHeaderFlags`).
  */
 export function setHeaderCaseInsensitive(
 	target: Record<string, string>,
@@ -1502,7 +1785,9 @@ export function parseHeaderFlags(entries: string[]): Record<string, string> {
 
 /**
  * Build a partial Profile from an env-var map (either from a .env file or process.env).
- * Only keys present in ENV_VAR_PROFILE_MAP are considered.
+ * Only keys present in ENV_VAR_PROFILE_MAP are considered, plus the
+ * `CAMUNDA_REST_ADDRESS` alias for `CAMUNDA_BASE_URL` (the SDK-standard name;
+ * `CAMUNDA_BASE_URL` wins when both are set).
  */
 export function envVarsToProfile(
 	name: string,
@@ -1516,6 +1801,18 @@ export function envVarsToProfile(
 			profile[profileField] = value;
 		}
 	}
+	// Address and basic-auth credentials go through the same alias-aware,
+	// trimming resolvers as live env resolution, so importing an environment
+	// saves exactly the target and credentials that environment would use.
+	profile.baseUrl = resolveEnvBaseUrl(vars) ?? "";
+	const basic = resolveEnvBasicAuth(vars);
+	if (basic.username) profile.username = basic.username;
+	if (basic.password) profile.password = basic.password;
+	// CAMUNDA_AUTH_STRATEGY is validated (not string-mapped) so an imported
+	// profile keeps an explicit NONE/BASIC/OAUTH choice instead of silently
+	// re-deriving it from whatever credentials sit alongside it.
+	const authStrategy = resolveAuthStrategy(vars.CAMUNDA_AUTH_STRATEGY);
+	if (authStrategy) profile.authStrategy = authStrategy;
 	return profile;
 }
 
@@ -1529,6 +1826,15 @@ export function clearActiveProfile(): void {
 }
 
 /**
+ * Clear the active session tenant and persist to disk, so tenant
+ * resolution falls back to the profile's `defaultTenantId`.
+ */
+export function clearActiveTenant(): void {
+	c8ctl.activeTenant = undefined;
+	saveSessionState();
+}
+
+/**
  * Resolve cluster configuration from session, flags, env vars, or defaults
  * Priority: profileFlag → session profile → env vars → default 'local' profile
  */
@@ -1538,6 +1844,68 @@ export function resolveClusterConfig(profileFlag?: string): ClusterConfig {
 	return config;
 }
 
+export const CAMUNDA_AUTH_STRATEGIES = ["NONE", "BASIC", "OAUTH"] as const;
+
+/**
+ * The values `CAMUNDA_AUTH_STRATEGY` accepts, matching the Camunda SDK.
+ */
+export type CamundaAuthStrategy = (typeof CAMUNDA_AUTH_STRATEGIES)[number];
+
+/**
+ * Normalize a raw `CAMUNDA_AUTH_STRATEGY` value to the SDK's canonical
+ * upper-case form. Throws with an actionable message on an unsupported value
+ * — silently ignoring a misspelled strategy would authenticate (or not)
+ * against the user's intent.
+ */
+export function resolveAuthStrategy(
+	raw: string | undefined,
+): CamundaAuthStrategy | undefined {
+	if (!raw?.trim()) return undefined;
+	const strategy = raw.trim().toUpperCase();
+	const match = CAMUNDA_AUTH_STRATEGIES.find(
+		(candidate) => candidate === strategy,
+	);
+	if (!match) {
+		throw new Error(
+			`Unsupported CAMUNDA_AUTH_STRATEGY '${raw.trim()}' — expected one of ${CAMUNDA_AUTH_STRATEGIES.join(", ")}.`,
+		);
+	}
+	return match;
+}
+
+/**
+ * Credential-style CAMUNDA_* variables that are silently dropped when no
+ * cluster address variable is set (resolution falls through to the default
+ * `local` profile). Listing them by name in the warning is what turns a
+ * "connection refused on localhost" mystery into an actionable hint.
+ */
+const SDK_ONLY_ENV_VARS = [
+	"CAMUNDA_CLIENT_ID",
+	"CAMUNDA_CLIENT_SECRET",
+	"CAMUNDA_OAUTH_URL",
+	"CAMUNDA_TOKEN_AUDIENCE",
+	"CAMUNDA_OAUTH_SCOPE",
+	"CAMUNDA_USERNAME",
+	"CAMUNDA_PASSWORD",
+	"CAMUNDA_BASIC_AUTH_USERNAME",
+	"CAMUNDA_BASIC_AUTH_PASSWORD",
+	"CAMUNDA_AUTH_STRATEGY",
+] as const;
+
+/**
+ * Warn when CAMUNDA_* variables are present but cannot take effect because
+ * neither address variable is set — the classic case being an SDK project's
+ * `.env` that sets credentials while c8ctl quietly connects to localhost.
+ */
+function warnOnIgnoredSdkEnvVars(fallbackBaseUrl: string): void {
+	const ignored = SDK_ONLY_ENV_VARS.filter((name) => process.env[name]?.trim());
+	if (ignored.length === 0) return;
+	const logger = getLogger();
+	logger.warn(
+		`${ignored.join(", ")} ${ignored.length === 1 ? "is" : "are"} set but no cluster address variable is — set CAMUNDA_BASE_URL (or CAMUNDA_REST_ADDRESS) to use them. Falling back to the default 'local' profile (${fallbackBaseUrl}).`,
+	);
+}
+
 /**
  * Resolve a profile the user explicitly selected (via `--profile` or the
  * session). An unknown name is an error: silently falling back to another
@@ -1545,17 +1913,21 @@ export function resolveClusterConfig(profileFlag?: string): ClusterConfig {
  */
 function requireExplicitProfile(name: string): Profile {
 	if (name.trim() === "") {
-		throw new Error(
+		throw new C8ctlError(
+			"invalid-input",
 			"Profile name must not be empty. Check that the value passed to --profile is set.",
+			{ field: "profile" },
 		);
 	}
 	const profile = getProfileOrModeler(name);
 	if (!profile) {
-		throw new Error(
+		throw new C8ctlError(
+			"profile-not-found",
 			`Profile '${name}' not found. Run 'c8 list profiles' to see available profiles` +
 				(c8ctl.activeProfile === name
 					? ", or 'c8 use profile --none' to clear the active profile."
 					: "."),
+			{ field: "profile", details: { profile: name } },
 		);
 	}
 	return profile;
@@ -1571,33 +1943,36 @@ function _resolveClusterConfig(profileFlag?: string): ClusterConfig {
 	if (c8ctl.activeProfile) {
 		const profile = requireExplicitProfile(c8ctl.activeProfile);
 		// Warn when env vars are also present — avoids silent surprise
-		// Only warn when CAMUNDA_BASE_URL is set, since resolveClusterConfig
-		// only uses env vars when CAMUNDA_BASE_URL is present
-		if (process.env.CAMUNDA_BASE_URL?.trim()) {
+		// Only warn when a cluster address env var is set, since
+		// resolveClusterConfig only uses env vars when one is present
+		if (resolveEnvBaseUrl()) {
 			const logger = getLogger();
 			logger.warn(
 				`Active profile '${c8ctl.activeProfile}' is overriding CAMUNDA_* environment variables.`,
 			);
+			// stderr explicitly: this runs during client construction, including
+			// in `mcp-proxy`, where stdout carries the MCP protocol stream.
 			logger.info("  To use env vars instead, run: c8 use profile --none", {
 				essential: true,
+				stream: "stderr",
 			});
 			logger.info(
 				"  To create a profile from env vars: c8 add profile <name> --from-env",
-				{ essential: true },
+				{ essential: true, stream: "stderr" },
 			);
 		}
 		return profileToClusterConfig(profile);
 	}
 
 	// 3. Try environment variables
-	const baseUrl = process.env.CAMUNDA_BASE_URL;
+	const baseUrl = resolveEnvBaseUrl();
 	const clientId = process.env.CAMUNDA_CLIENT_ID;
 	const clientSecret = process.env.CAMUNDA_CLIENT_SECRET;
 	const audience = process.env.CAMUNDA_TOKEN_AUDIENCE;
 	const oAuthUrl = process.env.CAMUNDA_OAUTH_URL;
 	const scope = process.env.CAMUNDA_OAUTH_SCOPE;
-	const username = process.env.CAMUNDA_USERNAME;
-	const password = process.env.CAMUNDA_PASSWORD;
+	const { username, password } = resolveEnvBasicAuth();
+	const authStrategy = resolveAuthStrategy(process.env.CAMUNDA_AUTH_STRATEGY);
 
 	if (baseUrl) {
 		return {
@@ -1609,18 +1984,22 @@ function _resolveClusterConfig(profileFlag?: string): ClusterConfig {
 			scope,
 			username,
 			password,
+			authStrategy,
 		};
 	}
 
 	// 4. Default 'local' profile (manifested by ensureDefaultProfile at startup)
 	const localProfile = getProfile(DEFAULT_PROFILE);
 	if (localProfile) {
+		warnOnIgnoredSdkEnvVars(localProfile.baseUrl);
 		return profileToClusterConfig(localProfile);
 	}
 
 	// 5. Hardcoded fallback (safety net, should not be reached)
+	const hardcodedBaseUrl = "http://localhost:8080/v2";
+	warnOnIgnoredSdkEnvVars(hardcodedBaseUrl);
 	return {
-		baseUrl: "http://localhost:8080/v2",
+		baseUrl: hardcodedBaseUrl,
 		username: "demo",
 		password: "demo",
 	};
@@ -1643,6 +2022,9 @@ export function resolveTenantId(profileFlag?: string): string {
 		if (profile.defaultTenantId) {
 			return profile.defaultTenantId;
 		}
+		// A selected profile is self-contained: CAMUNDA_DEFAULT_TENANT_ID
+		// does not apply to it.
+		return "<default>";
 	}
 
 	// 3. Try environment variable

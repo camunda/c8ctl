@@ -6,27 +6,35 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import {
-	addProfile as addProfileConfig,
 	c8ctl,
+	clearActiveProfile,
 	DEFAULT_PROFILE,
 	envVarsToProfile,
-	getAllProfiles,
 	getLogger,
+	getProfileOrModeler,
 	hasCamundaEnvVars,
+	isActiveProfile,
 	MODELER_PREFIX,
 	type Profile,
 	parseEnvFile,
 	parseHeaderFlags,
-	removeProfile as removeProfileConfig,
+	resolveEnvBaseUrl,
 } from "../core/index.ts";
 import { confirm, defineCommand, select } from "../framework/index.ts";
+import {
+	addProfile as addProfileService,
+	listProfiles as listProfilesService,
+	type ProfileInput,
+	removeProfile as removeProfileService,
+	validateProfileName,
+} from "../services/index.ts";
 
 /**
  * List all profiles (c8ctl + Modeler)
  */
-function listProfiles(): void {
+async function listProfiles(): Promise<void> {
 	const logger = getLogger();
-	const profiles = getAllProfiles();
+	const { items: profiles } = await listProfilesService({}, {});
 
 	if (profiles.length === 0) {
 		logger.info("No profiles configured", { essential: true });
@@ -47,24 +55,25 @@ function listProfiles(): void {
 		Source: string;
 	}
 
-	const activeProfile = c8ctl.activeProfile;
-	const tableData: ProfileTableRow[] = profiles.map((profile) => {
-		const isModeler = profile.name.startsWith(MODELER_PREFIX);
-
-		return {
-			Name: profile.name === activeProfile ? `* ${profile.name}` : profile.name,
-			URL: profile.baseUrl || "(not set)",
-			Tenant: profile.defaultTenantId || "<default>",
-			Source: isModeler ? "Modeler" : "c8ctl",
-		};
-	});
+	// Mark the profile the session resolves to, as commands do: a
+	// `modeler:<name>` session resolves to the profile that took the
+	// connection over, which is listed under its own name.
+	const { activeProfile } = c8ctl;
+	const activeName =
+		activeProfile == null
+			? undefined
+			: (getProfileOrModeler(activeProfile)?.name ?? activeProfile);
+	const tableData: ProfileTableRow[] = profiles.map((profile) => ({
+		Name: profile.name === activeName ? `* ${profile.name}` : profile.name,
+		URL: profile.baseUrl || "(not set)",
+		Tenant: profile.tenantId || "<default>",
+		Source: profile.source === "modeler" ? "Modeler" : "c8ctl",
+	}));
 
 	logger.table(tableData);
 
 	// Show hint about read-only Modeler profiles
-	const hasModelerProfiles = profiles.some((p) =>
-		p.name.startsWith(MODELER_PREFIX),
-	);
+	const hasModelerProfiles = profiles.some((p) => p.source === "modeler");
 	if (hasModelerProfiles) {
 		logger.info("");
 		logger.info(
@@ -93,16 +102,28 @@ interface AddProfileOptions {
  * Describe the auth type of a profile for user feedback.
  */
 function describeAuth(profile: Profile): string {
+	if (profile.authStrategy === "NONE") return "None";
+	if (profile.authStrategy === "BASIC") return "Basic auth";
+	if (profile.authStrategy === "OAUTH") return "OAuth (client credentials)";
 	if (profile.clientId && profile.clientSecret)
 		return "OAuth (client credentials)";
 	if (profile.username && profile.password) return "Basic auth";
 	return "None";
 }
 
+/** The service input for a profile in the stored format. */
+function toProfileInput(profile: Profile): ProfileInput {
+	const { defaultTenantId, ...rest } = profile;
+	return { ...rest, tenantId: defaultTenantId };
+}
+
 /**
  * Add a c8ctl profile
  */
-function addProfile(name: string, options: AddProfileOptions): void {
+async function addProfile(
+	name: string,
+	options: AddProfileOptions,
+): Promise<void> {
 	const logger = getLogger();
 
 	// Prevent adding profiles with "modeler:" prefix
@@ -111,10 +132,10 @@ function addProfile(name: string, options: AddProfileOptions): void {
 			"Please choose a different name or manage this profile in Camunda Modeler",
 			{ essential: true },
 		);
-		throw new Error(
-			`Profile names cannot start with "${MODELER_PREFIX}" - this prefix is reserved for Camunda Modeler connections`,
-		);
 	}
+	validateProfileName(name, "name");
+	const save = (profile: Profile) =>
+		addProfileService({ profile: toProfileInput(profile), replace: true }, {});
 
 	let profile: Profile;
 
@@ -140,12 +161,17 @@ function addProfile(name: string, options: AddProfileOptions): void {
 		const vars = parseEnvFile(content);
 		profile = { ...envVarsToProfile(name, vars), headers, exactBaseUrl };
 		if (!profile.baseUrl) {
-			logger.info("The .env file must contain at least CAMUNDA_BASE_URL.", {
-				essential: true,
-			});
-			throw new Error(`CAMUNDA_BASE_URL not found in ${options.envFile}`);
+			logger.info(
+				"The .env file must contain at least CAMUNDA_BASE_URL (or CAMUNDA_REST_ADDRESS).",
+				{
+					essential: true,
+				},
+			);
+			throw new Error(
+				`CAMUNDA_BASE_URL (or CAMUNDA_REST_ADDRESS) not found in ${options.envFile}`,
+			);
 		}
-		addProfileConfig(profile);
+		await save(profile);
 		logger.success(`Profile '${name}' added (from ${options.envFile})`);
 		logger.info(`  Base URL: ${profile.baseUrl}`);
 		logger.info(`  Auth: ${describeAuth(profile)}`);
@@ -153,12 +179,17 @@ function addProfile(name: string, options: AddProfileOptions): void {
 		// --from-env: read from current process environment
 		profile = { ...envVarsToProfile(name, process.env), headers, exactBaseUrl };
 		if (!profile.baseUrl) {
-			logger.info("Set CAMUNDA_BASE_URL before using --from-env.", {
-				essential: true,
-			});
-			throw new Error("CAMUNDA_BASE_URL not set in environment");
+			logger.info(
+				"Set CAMUNDA_BASE_URL (or CAMUNDA_REST_ADDRESS) before using --from-env.",
+				{
+					essential: true,
+				},
+			);
+			throw new Error(
+				"CAMUNDA_BASE_URL (or CAMUNDA_REST_ADDRESS) not set in environment",
+			);
 		}
-		addProfileConfig(profile);
+		await save(profile);
 		logger.success(`Profile '${name}' added (from environment)`);
 		logger.info(`  Base URL: ${profile.baseUrl}`);
 		logger.info(`  Auth: ${describeAuth(profile)}`);
@@ -178,7 +209,7 @@ function addProfile(name: string, options: AddProfileOptions): void {
 			password: options.password,
 			defaultTenantId: options.tenantId,
 		};
-		addProfileConfig(profile);
+		await save(profile);
 		logger.success(`Profile '${name}' added`);
 	}
 
@@ -193,23 +224,23 @@ function addProfile(name: string, options: AddProfileOptions): void {
 /**
  * Remove a c8ctl profile
  */
-function removeProfile(name: string): void {
+async function removeProfile(name: string): Promise<void> {
 	const logger = getLogger();
 
-	// Prevent removing Modeler profiles
+	// Modeler profiles are read-only; the service rejects them.
 	if (name.startsWith(MODELER_PREFIX)) {
 		logger.info("Manage Modeler connections directly in Camunda Modeler", {
 			essential: true,
 		});
-		throw new Error("Cannot remove Modeler profiles via c8ctl");
 	}
 
-	const removed = removeProfileConfig(name);
-	if (removed) {
-		logger.success(`Profile '${name}' removed`);
-	} else {
-		throw new Error(`Profile '${name}' not found`);
+	const active = isActiveProfile(name);
+	await removeProfileService({ name }, {});
+	// The session must not point at a profile that no longer exists.
+	if (active) {
+		clearActiveProfile();
 	}
+	logger.success(`Profile '${name}' removed`);
 }
 
 /**
@@ -221,12 +252,12 @@ function whichProfile(): void {
 	const say = (message: string) => logger.info(message, { essential: true });
 	const active = c8ctl.activeProfile;
 	if (!active) {
-		const hasBaseUrl = !!process.env.CAMUNDA_BASE_URL?.trim();
+		const hasBaseUrl = !!resolveEnvBaseUrl();
 		if (hasBaseUrl) {
 			say("(none — CAMUNDA_* env vars will be used)");
 		} else if (hasCamundaEnvVars()) {
 			say(
-				`${DEFAULT_PROFILE} (default — CAMUNDA_* env vars detected but incomplete; set CAMUNDA_BASE_URL to use them)`,
+				`${DEFAULT_PROFILE} (default — CAMUNDA_* env vars detected but incomplete; set CAMUNDA_BASE_URL or CAMUNDA_REST_ADDRESS to use them)`,
 			);
 		} else {
 			say(`${DEFAULT_PROFILE} (default)`);
@@ -255,8 +286,8 @@ export const removeProfileCommand = defineCommand(
 
 		if (!name) {
 			// No name provided — show interactive picker (c8ctl profiles only)
-			const profiles = getAllProfiles().filter(
-				(p) => !p.name.startsWith(MODELER_PREFIX),
+			const profiles = (await listProfilesService({}, {})).items.filter(
+				(p) => p.source === "c8ctl",
 			);
 			if (profiles.length === 0) {
 				throw new Error("No c8ctl profiles to remove");
@@ -295,7 +326,7 @@ export const removeProfileCommand = defineCommand(
 			}
 		}
 
-		removeProfile(name);
+		await removeProfile(name);
 		return { kind: "none" };
 	},
 );
@@ -304,7 +335,7 @@ export const addProfileCommand = defineCommand(
 	"add",
 	"profile",
 	async (_ctx, flags, args) => {
-		addProfile(args.name, {
+		await addProfile(args.name, {
 			url: flags.baseUrl,
 			clientId: flags.clientId,
 			clientSecret: flags.clientSecret,
@@ -324,6 +355,6 @@ export const addProfileCommand = defineCommand(
 );
 
 export const listProfileCommand = defineCommand("list", "profile", async () => {
-	listProfiles();
+	await listProfiles();
 	return { kind: "none" };
 });

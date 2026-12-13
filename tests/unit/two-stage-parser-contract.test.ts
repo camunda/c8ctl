@@ -34,7 +34,8 @@ import assert from "node:assert";
 import { describe, test } from "node:test";
 import { isRecord } from "../../src/core/logger.ts";
 import { COMMAND_REGISTRY } from "../../src/framework/command-registry.ts";
-import { c8, c8WithOptions } from "../utils/cli.ts";
+import { c8 } from "../utils/cli.ts";
+import { mapConcurrent } from "../utils/concurrency.ts";
 
 /** Parse stdout as JSON and narrow to a record, or fail with context. */
 function parseJsonRecord(
@@ -118,12 +119,11 @@ describe("two-stage parser contract: --help reaches the help renderer", () => {
 		// anyway. The contract is uniform: `--help` after the verb must
 		// always reach the help renderer.
 		//
-		// Long-running / interactive verbs (watch, repl, mcp-proxy) are
-		// invoked with a per-process timeout so a regression that re-allows
-		// the handler to start fails fast (timeout → non-zero status) instead
-		// of stalling the suite.
-		const LONG_RUNNING_VERBS = new Set(["watch", "repl", "mcp-proxy"]);
-		const HELP_TIMEOUT_MS = 5_000;
+		// Long-running / interactive verbs (watch, repl, mcp-proxy) need no
+		// shorter deadline: `c8()` kills a hung child at the safety net, and
+		// a killed child exits non-zero, so a regression that re-allows the
+		// handler to start still fails. A short deadline here would also
+		// fail a correct `--help` that is merely slow on a loaded host.
 		const allVerbs = Object.keys(COMMAND_REGISTRY);
 		assert.ok(
 			allVerbs.length >= 10,
@@ -131,10 +131,10 @@ describe("two-stage parser contract: --help reaches the help renderer", () => {
 		);
 
 		const failures: string[] = [];
-		for (const verb of allVerbs) {
-			const result = LONG_RUNNING_VERBS.has(verb)
-				? await c8WithOptions({ timeout: HELP_TIMEOUT_MS }, verb, "--help")
-				: await c8(verb, "--help");
+		// Each verb still gets its own subprocess; they run a few at a time
+		// instead of one after the other (#1008).
+		const results = await mapConcurrent(allVerbs, (verb) => c8(verb, "--help"));
+		for (const [verb, result] of results) {
 			if (result.status !== 0) {
 				failures.push(
 					`\`c8ctl ${verb} --help\` → exit ${result.status}; stderr: ${result.stderr.slice(0, 200)}`,
@@ -179,8 +179,10 @@ describe("two-stage parser contract: --help reaches the help renderer", () => {
 		);
 
 		const failures: string[] = [];
-		for (const { verb, resource } of cases) {
-			const result = await c8(verb, resource, "--help");
+		const results = await mapConcurrent(cases, ({ verb, resource }) =>
+			c8(verb, resource, "--help"),
+		);
+		for (const [{ verb, resource }, result] of results) {
 			if (result.status !== 0) {
 				failures.push(
 					`\`c8ctl ${verb} ${resource} --help\` → exit ${result.status}; stderr: ${result.stderr.slice(0, 200)}`,

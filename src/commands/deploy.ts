@@ -14,11 +14,11 @@ import { appendFileSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
 	c8ctl,
-	createClient,
 	DEFAULT_PROFILE,
 	getAllProfiles,
 	getProfileOrModeler,
 	readSkipDeployConfirm,
+	resolveEnvBaseUrl,
 	saveSkipDeployConfirm,
 } from "../core/index.ts";
 import { defineCommand, isInteractive, select } from "../framework/index.ts";
@@ -46,7 +46,7 @@ import {
  * Priority: --force (no filtering) > --all-extensions > --extensions > default
  *
  * When `--extensions` is provided, the custom list is *merged* with the
- * default (.bpmn, .dmn, .form) so users add to the baseline rather than
+ * default (.bpmn, .dmn, .form, .rpa) so users add to the baseline rather than
  * replacing it.
  */
 function resolveExtensionList(flags: {
@@ -239,7 +239,7 @@ async function handleSkippedFiles(
 	logMessage(`
 Extension filtering controls which files are included when scanning directories.
 
-  Default allow-list: .bpmn, .dmn, .form
+  Default allow-list: .bpmn, .dmn, .form, .rpa
 
   Flags:
     --extensions=<ext>    Add specific extensions (merged with defaults)
@@ -311,14 +311,16 @@ export const deployCommand = defineCommand("deploy", "", async (ctx, flags) => {
 			const activeConfig =
 				activeProfile != null ? getProfileOrModeler(activeProfile) : undefined;
 			const envIsEffectiveTarget =
-				!!process.env.CAMUNDA_BASE_URL && activeConfig == null;
+				!!resolveEnvBaseUrl() && activeConfig == null;
 
 			if (!envIsEffectiveTarget) {
 				const skipDeployConfirm = readSkipDeployConfirm();
 				if (!skipDeployConfirm) {
+					// the resolved name: `modeler:<name>` of an imported Modeler
+					// connection resolves to the profile that took it over
 					const effectiveName =
 						activeProfile != null && activeConfig != null
-							? activeProfile
+							? activeConfig.name
 							: DEFAULT_PROFILE;
 					const defaultIndex = Math.max(
 						0,
@@ -385,14 +387,19 @@ export const deployCommand = defineCommand("deploy", "", async (ctx, flags) => {
 	// and avoids an unnecessary HTTP call when only previewing.
 	if (ctx.isDryRun) {
 		const { resources: previewResources, skippedExtensions } =
-			collectResourcesForPaths(paths, flags.force, extensionList, true, plan);
+			await collectResourcesForPaths(
+				paths,
+				flags.force,
+				extensionList,
+				true,
+				plan,
+			);
 
 		logSkippedExtensions(skippedExtensions);
 
 		const dr = ctx.dryRun({
 			command: "deploy",
-			method: "POST",
-			endpoint: "/deployments",
+			operation: "createDeployment",
 			profile: deployProfile,
 			body: {
 				tenantId: ctx.tenantId,
@@ -408,7 +415,7 @@ export const deployCommand = defineCommand("deploy", "", async (ctx, flags) => {
 	// `deployResources`-only deploys (see `skipVersionCheck`).
 	const serverSupportsExtensions = skipVersionCheck
 		? true
-		: await checkServerSupportsExtensions(createClient(deployProfile));
+		: await checkServerSupportsExtensions(deployProfile);
 
 	// ── Collect resources and handle skipped files interactively ──
 	// Fall back to the default allow-list on servers that don't support
@@ -434,7 +441,7 @@ export const deployCommand = defineCommand("deploy", "", async (ctx, flags) => {
 		skippedExtensions,
 		effectivePaths: resolvedPaths,
 		ignoreBaseDir,
-	} = collectResourcesForPaths(
+	} = await collectResourcesForPaths(
 		paths,
 		flags.force,
 		effectiveExtensions,

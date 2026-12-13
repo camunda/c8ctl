@@ -29,22 +29,24 @@
  * such explicit patterns can reach them.
  */
 
+import type { Dirent } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
+import { readdir, realpath, stat as statPath } from "node:fs/promises";
+import { join } from "node:path";
 import {
-	lstatSync,
-	readdirSync,
-	readFileSync,
-	realpathSync,
-	statSync,
-} from "node:fs";
-import { join, matchesGlob } from "node:path";
-import { isRecord, normalizeToError } from "../../core/index.ts";
+	isRecord,
+	normalizeToError,
+	throwIfCancelled,
+} from "../../core/index.ts";
 import {
 	CAMUNDA_PROJECT_FILE,
 	type CamundaProject,
+	DeployResourcesError,
 	decodeCamundaJson,
 	parseCamundaJson,
 } from "./camunda-json.ts";
 import {
+	matchesGlob,
 	matchesParsedPattern,
 	type ParsedPattern,
 	parsePattern,
@@ -64,26 +66,6 @@ export const DEPLOY_RESOURCES_DEFAULT_EXCLUSIONS: readonly string[] = [
 	".git/",
 	"/camunda.json",
 ];
-
-/** Tool-agnostic error codes, shared with the parity fixtures. */
-export type DeployResourcesErrorCode =
-	| "invalid-config"
-	| "empty-selection"
-	| "read-error";
-
-/**
- * Raised for an invalid `deployResources` configuration, an empty final
- * selection, or a selected path that cannot be read (`read-error`). `code` matches the `error` value used by the shared parity
- * fixtures.
- */
-export class DeployResourcesError extends Error {
-	readonly code: DeployResourcesErrorCode;
-	constructor(code: DeployResourcesErrorCode, message: string) {
-		super(message);
-		this.name = "DeployResourcesError";
-		this.code = code;
-	}
-}
 
 /** Describe why a single pattern is invalid, or `null` when it is valid. */
 function patternProblem(pattern: string): string | null {
@@ -171,7 +153,8 @@ export function parseDeployResources(
  *   exists.
  * @throws {DeployResourcesError} `invalid-config` when the file exists but
  *   cannot be read.
- * @throws {Error} When `camunda.json` is not valid JSON.
+ * @throws {DeployResourcesError} `invalid-config` when `camunda.json` is
+ *   not valid JSON or not a JSON object.
  */
 export function readProjectDescriptor(dirPath: string): CamundaProject | null {
 	const file = join(dirPath, CAMUNDA_PROJECT_FILE);
@@ -215,7 +198,8 @@ export type DeployResourcesState =
  *
  * @throws {DeployResourcesError} `invalid-config` when the descriptor
  *   cannot be read or the field is invalid.
- * @throws {Error} When `camunda.json` is not valid JSON.
+ * @throws {DeployResourcesError} `invalid-config` when `camunda.json` is
+ *   not valid JSON or not a JSON object.
  */
 export function readDeployResourcesState(
 	projectRoot: string,
@@ -255,7 +239,8 @@ export function deployResourcesStateOf(
  *
  * @returns The patterns, or `null` when there is no descriptor or the
  *   descriptor has no `deployResources` key (default scan applies).
- * @throws {Error} When `camunda.json` is not valid JSON.
+ * @throws {DeployResourcesError} `invalid-config` when `camunda.json` is
+ *   not valid JSON or not a JSON object.
  * @throws {DeployResourcesError} `invalid-config` when the descriptor
  *   cannot be read or the field is invalid.
  */
@@ -469,21 +454,27 @@ export function compileDeployResources(
  *   pattern engine decides (see module docs).
  * - Nested `camunda.json` folders are ordinary folders here: nested
  *   projects are unsupported and are not excluded from the selection.
+ * - Reads the file system asynchronously; `signal` cancels the walk
+ *   between directories (`cancelled`).
  */
-export function selectProjectFiles(
+export async function selectProjectFiles(
 	projectRoot: string,
 	selector: ResourceSelector,
-): string[] {
+	{ signal }: { signal?: AbortSignal } = {},
+): Promise<string[]> {
 	const selected: string[] = [];
 	// Real paths of the directories on the current descent.
 	const activeAncestors = new Set<string>();
 
-	const visit = (dirAbs: string, relDir: string): void => {
+	const visit = async (dirAbs: string, relDir: string): Promise<void> => {
+		throwIfCancelled({ signal });
 		let real: string;
-		let entries: string[];
+		let entries: Dirent[];
 		try {
-			real = realpathSync(dirAbs);
-			entries = readdirSync(dirAbs).sort();
+			real = await realpath(dirAbs);
+			entries = (await readdir(dirAbs, { withFileTypes: true })).sort((a, b) =>
+				a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+			);
 		} catch (error) {
 			// A folder the user excluded explicitly (`!folder/`) is skipped
 			// even if a broad pattern could reach into it.
@@ -493,12 +484,14 @@ export function selectProjectFiles(
 		if (activeAncestors.has(real)) return;
 		activeAncestors.add(real);
 
-		for (const entry of entries) {
+		for (const dirent of entries) {
+			const entry = dirent.name;
 			const abs = join(dirAbs, entry);
 			const rel = relDir ? `${relDir}/${entry}` : entry;
-			let stat: ReturnType<typeof statSync>;
+			let stat: Dirent | Awaited<ReturnType<typeof statPath>>;
 			try {
-				stat = statSync(abs);
+				// Only symlinks need a stat (they are followed).
+				stat = dirent.isSymbolicLink() ? await statPath(abs) : dirent;
 			} catch (error) {
 				// An entry no pattern can select (as a file or as a folder) is
 				// irrelevant. One a pattern can select must never be skipped
@@ -518,27 +511,29 @@ export function selectProjectFiles(
 				throw unreadablePath(abs, error, rel);
 			}
 			if (stat.isDirectory()) {
-				if (selector.couldSelectUnder(rel)) visit(abs, rel);
+				if (selector.couldSelectUnder(rel)) await visit(abs, rel);
 			} else if (stat.isFile() && selector.selects(rel)) {
 				selected.push(rel);
 			}
 		}
 		activeAncestors.delete(real);
 	};
-	visit(projectRoot, "");
+	await visit(projectRoot, "");
 
 	const seenReal = new Set<string>();
-	return selected.sort().filter((rel) => {
+	const unique: string[] = [];
+	for (const rel of selected.sort()) {
 		let key = rel;
 		try {
-			key = realpathSync(join(projectRoot, rel));
+			key = await realpath(join(projectRoot, rel));
 		} catch {
 			// Best effort: fall back to the relative path.
 		}
-		if (seenReal.has(key)) return false;
+		if (seenReal.has(key)) continue;
 		seenReal.add(key);
-		return true;
-	});
+		unique.push(rel);
+	}
+	return unique;
 }
 
 /**
@@ -582,13 +577,15 @@ export function unreadablePath(
  * @throws {DeployResourcesError} `empty-selection` when nothing is
  *   selected (an unmatched pattern alone is silently ignored).
  */
-export function resolveDeployResources(
+export async function resolveDeployResources(
 	projectRoot: string,
 	patterns: readonly string[],
-): string[] {
-	const files = selectProjectFiles(
+	options: { signal?: AbortSignal } = {},
+): Promise<string[]> {
+	const files = await selectProjectFiles(
 		projectRoot,
 		compileDeployResources(patterns),
+		options,
 	);
 	if (files.length === 0) {
 		throw new DeployResourcesError(

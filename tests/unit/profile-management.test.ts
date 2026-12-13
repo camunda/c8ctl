@@ -13,6 +13,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -28,11 +29,20 @@ import {
 	loadSessionState,
 	parseEnvFile,
 	parseHeaderFlags,
+	removeProfile,
 	resolveClusterConfig,
 } from "../../src/core/config.ts";
 import { c8ctl } from "../../src/core/runtime.ts";
 
 const CLI_ENTRY = join(process.cwd(), "src", "index.ts");
+
+/**
+ * Safety net only, not a correctness signal: a CLI subprocess cold-starts
+ * Node with type stripping, which can take several seconds on a loaded
+ * runner. A tight deadline here killed healthy children and surfaced as an
+ * empty-output assertion failure.
+ */
+const CLI_SPAWN_TIMEOUT_MS = 60_000;
 
 describe("Profile management", () => {
 	describe("parseEnvFile", () => {
@@ -144,6 +154,16 @@ describe("Profile management", () => {
 			assert.strictEqual(hasCamundaEnvVars(), true);
 		});
 
+		test("returns true when only CAMUNDA_REST_ADDRESS is set", () => {
+			delete process.env.CAMUNDA_BASE_URL;
+			delete process.env.CAMUNDA_CLIENT_ID;
+			delete process.env.CAMUNDA_CLIENT_SECRET;
+			delete process.env.CAMUNDA_USERNAME;
+			delete process.env.CAMUNDA_PASSWORD;
+			process.env.CAMUNDA_REST_ADDRESS = "http://localhost:8088";
+			assert.strictEqual(hasCamundaEnvVars(), true);
+		});
+
 		test("returns false when no CAMUNDA_* credential vars are set", () => {
 			delete process.env.CAMUNDA_BASE_URL;
 			delete process.env.CAMUNDA_CLIENT_ID;
@@ -235,6 +255,27 @@ describe("Profile management", () => {
 			);
 		});
 
+		test("warns when session profile active and only CAMUNDA_REST_ADDRESS is set", () => {
+			addProfile({
+				name: "rest-profile",
+				baseUrl: "https://profile-cluster.example.com",
+			});
+			c8ctl.activeProfile = "rest-profile";
+			delete process.env.CAMUNDA_BASE_URL;
+			process.env.CAMUNDA_REST_ADDRESS = "http://localhost:8088";
+
+			const config = resolveClusterConfig();
+
+			assert.strictEqual(config.baseUrl, "https://profile-cluster.example.com");
+			const allOutput = `${consoleErrorSpy.join("\n")}\n${consoleLogSpy.join("\n")}`;
+			assert.ok(
+				allOutput.includes(
+					"Active profile 'rest-profile' is overriding CAMUNDA_*",
+				),
+				`Expected env var conflict warning, got:\nstderr: ${consoleErrorSpy.join("\n")}\nstdout: ${consoleLogSpy.join("\n")}`,
+			);
+		});
+
 		test("no warning when no CAMUNDA_* env vars are present", () => {
 			addProfile({
 				name: "clean-profile",
@@ -283,6 +324,32 @@ describe("Profile management", () => {
 			clearActiveProfile();
 			assert.strictEqual(c8ctl.activeProfile, undefined);
 		});
+
+		test("is cleared when the profile an active Modeler alias resolves to is removed", () => {
+			const modelerDir = join(testDataDir, "modeler");
+			mkdirSync(modelerDir);
+			writeFileSync(
+				join(modelerDir, "settings.json"),
+				JSON.stringify({
+					"connectionManagerPlugin.c8connections": [
+						{ id: "connection", name: "Local" },
+					],
+					"connectionManagerPlugin.c8connectionsImported": true,
+				}),
+			);
+			process.env.C8CTL_MODELER_DIR = modelerDir;
+			addProfile({
+				name: "Local profile",
+				baseUrl: "http://localhost:8080/v2",
+				id: "connection",
+			});
+			loadSessionState();
+			c8ctl.activeProfile = "modeler:Local";
+
+			removeProfile("Local profile");
+
+			assert.strictEqual(c8ctl.activeProfile, undefined);
+		});
 	});
 
 	describe("CLI: c8 add profile --from-file", () => {
@@ -312,7 +379,7 @@ describe("Profile management", () => {
 				],
 				{
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: CLI_SPAWN_TIMEOUT_MS,
 					env: { ...process.env, C8CTL_DATA_DIR: testDataDir },
 				},
 			);
@@ -352,7 +419,7 @@ describe("Profile management", () => {
 				],
 				{
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: CLI_SPAWN_TIMEOUT_MS,
 					env: { ...process.env, C8CTL_DATA_DIR: testDataDir },
 				},
 			);
@@ -385,14 +452,14 @@ describe("Profile management", () => {
 				],
 				{
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: CLI_SPAWN_TIMEOUT_MS,
 					env: { ...process.env, C8CTL_DATA_DIR: testDataDir },
 				},
 			);
 
 			const output = (result.stdout ?? "") + (result.stderr ?? "");
 			assert.ok(
-				output.includes("CAMUNDA_BASE_URL not found"),
+				output.includes("CAMUNDA_BASE_URL (or CAMUNDA_REST_ADDRESS) not found"),
 				`Expected missing URL error, got: ${output}`,
 			);
 			assert.notStrictEqual(result.status, 0);
@@ -418,7 +485,7 @@ describe("Profile management", () => {
 				],
 				{
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: CLI_SPAWN_TIMEOUT_MS,
 					env: {
 						...process.env,
 						C8CTL_DATA_DIR: testDataDir,
@@ -462,6 +529,7 @@ describe("Profile management", () => {
 			delete childEnv.CAMUNDA_CLIENT_SECRET;
 			delete childEnv.CAMUNDA_USERNAME;
 			delete childEnv.CAMUNDA_PASSWORD;
+			delete childEnv.CAMUNDA_REST_ADDRESS;
 
 			const result = spawnSync(
 				"node",
@@ -475,14 +543,14 @@ describe("Profile management", () => {
 				],
 				{
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: CLI_SPAWN_TIMEOUT_MS,
 					env: childEnv,
 				},
 			);
 
 			const output = (result.stdout ?? "") + (result.stderr ?? "");
 			assert.ok(
-				output.includes("CAMUNDA_BASE_URL not set"),
+				output.includes("CAMUNDA_BASE_URL (or CAMUNDA_REST_ADDRESS) not set"),
 				`Expected missing URL error, got: ${output}`,
 			);
 			assert.notStrictEqual(result.status, 0);
@@ -502,7 +570,7 @@ describe("Profile management", () => {
 				["--experimental-strip-types", CLI_ENTRY, "use", "profile", "local"],
 				{
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: CLI_SPAWN_TIMEOUT_MS,
 					env: { ...process.env, C8CTL_DATA_DIR: testDataDir },
 				},
 			);
@@ -513,7 +581,7 @@ describe("Profile management", () => {
 				["--experimental-strip-types", CLI_ENTRY, "use", "profile", "--none"],
 				{
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: CLI_SPAWN_TIMEOUT_MS,
 					env: { ...process.env, C8CTL_DATA_DIR: testDataDir },
 				},
 			);
@@ -531,7 +599,7 @@ describe("Profile management", () => {
 				["--experimental-strip-types", CLI_ENTRY, "which", "profile"],
 				{
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: CLI_SPAWN_TIMEOUT_MS,
 					env: { ...process.env, C8CTL_DATA_DIR: testDataDir },
 				},
 			);
@@ -542,6 +610,58 @@ describe("Profile management", () => {
 				`Expected default profile shown, got: ${whichOutput}`,
 			);
 
+			rmSync(testDataDir, { recursive: true, force: true });
+		});
+	});
+
+	describe("CLI: c8 use tenant --none", () => {
+		test("clears the active session tenant", () => {
+			const testDataDir = join(tmpdir(), `c8ctl-tenant-none-${Date.now()}`);
+			mkdirSync(testDataDir, { recursive: true });
+			const run = (...args: string[]) =>
+				spawnSync("node", ["--experimental-strip-types", CLI_ENTRY, ...args], {
+					encoding: "utf-8",
+					timeout: CLI_SPAWN_TIMEOUT_MS,
+					env: { ...process.env, C8CTL_DATA_DIR: testDataDir },
+				});
+			const sessionPath = join(testDataDir, "session.json");
+
+			assert.strictEqual(run("use", "tenant", "remote-tenant").status, 0);
+			assert.ok(
+				readFileSync(sessionPath, "utf-8").includes("remote-tenant"),
+				"Expected tenant to be persisted",
+			);
+
+			const result = run("use", "tenant", "--none");
+			const output = (result.stdout ?? "") + (result.stderr ?? "");
+			assert.strictEqual(result.status, 0, output);
+			assert.ok(
+				output.includes("Session tenant cleared"),
+				`Expected tenant cleared message, got: ${output}`,
+			);
+			assert.ok(
+				!readFileSync(sessionPath, "utf-8").includes("remote-tenant"),
+				"Expected tenant to be removed from session.json",
+			);
+
+			rmSync(testDataDir, { recursive: true, force: true });
+		});
+
+		test("still requires a tenant id without --none", () => {
+			const testDataDir = join(tmpdir(), `c8ctl-tenant-req-${Date.now()}`);
+			mkdirSync(testDataDir, { recursive: true });
+			const result = spawnSync(
+				"node",
+				["--experimental-strip-types", CLI_ENTRY, "use", "tenant"],
+				{
+					encoding: "utf-8",
+					timeout: CLI_SPAWN_TIMEOUT_MS,
+					env: { ...process.env, C8CTL_DATA_DIR: testDataDir },
+				},
+			);
+			const output = (result.stdout ?? "") + (result.stderr ?? "");
+			assert.notStrictEqual(result.status, 0);
+			assert.ok(output.includes("Tenant ID required"), output);
 			rmSync(testDataDir, { recursive: true, force: true });
 		});
 	});
@@ -715,7 +835,7 @@ describe("Profile management", () => {
 				],
 				{
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: CLI_SPAWN_TIMEOUT_MS,
 					env: { ...process.env, C8CTL_DATA_DIR: testDataDir },
 				},
 			);
@@ -753,7 +873,7 @@ describe("Profile management", () => {
 				],
 				{
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: CLI_SPAWN_TIMEOUT_MS,
 					env: { ...process.env, C8CTL_DATA_DIR: testDataDir },
 				},
 			);
@@ -787,7 +907,7 @@ describe("Profile management", () => {
 				],
 				{
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: CLI_SPAWN_TIMEOUT_MS,
 					env: { ...process.env, C8CTL_DATA_DIR: testDataDir },
 				},
 			);
@@ -827,7 +947,7 @@ describe("Profile management", () => {
 				],
 				{
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: CLI_SPAWN_TIMEOUT_MS,
 					env: { ...process.env, C8CTL_DATA_DIR: testDataDir },
 				},
 			);
@@ -860,7 +980,7 @@ describe("Profile management", () => {
 				],
 				{
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: CLI_SPAWN_TIMEOUT_MS,
 					env: { ...process.env, C8CTL_DATA_DIR: testDataDir },
 				},
 			);

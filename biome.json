@@ -127,6 +127,33 @@
 		{
 			"includes": ["src/commands/**/*.ts"],
 			"plugins": ["./plugins/no-process-exit-in-commands.grit"]
+		},
+		{
+			"includes": ["src/commands/**/*.ts"],
+			"linter": {
+				"rules": {
+					"style": {
+						"noRestrictedImports": {
+							"level": "error",
+							"options": {
+								"paths": {
+									"@camunda8/orchestration-cluster-api": "Commands must not use the SDK directly. Call a service from src/services/ (import via ../services/index.ts); re-export needed SDK types from src/services/sdk-types.ts.",
+									"@camunda8/hub-api": "Commands must not use the SDK directly. Call a service from src/services/ (import via ../services/index.ts); re-export needed SDK types from src/services/sdk-types.ts."
+								},
+								"patterns": [
+									{
+										"group": [
+											"@camunda8/orchestration-cluster-api/**",
+											"@camunda8/hub-api/**"
+										],
+										"message": "Commands must not use the SDK directly. Call a service from src/services/ (import via ../services/index.ts); re-export needed SDK types from src/services/sdk-types.ts."
+									}
+								]
+							}
+						}
+					}
+				}
+			}
 		}
 	]
 }

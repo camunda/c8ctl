@@ -111,7 +111,12 @@ export interface MigrationReport {
 		valueName?: string;
 		source: ValueSource;
 	})[];
-	changed: (Field & { valueChange: ValueChange; source: ValueSource })[];
+	changed: (Field & {
+		valueChange: ValueChange;
+		source: ValueSource;
+		/** The target template replaced a populated value, which is lost. */
+		replaced?: boolean;
+	})[];
 	moved: MovedItem[];
 	/** Values whose key and value did not change. */
 	kept: Field[];
@@ -124,7 +129,11 @@ export interface MigrationReport {
 		/** Fields the engine cannot read whose binding the target does not keep. */
 		unchecked: Field[];
 	};
-	/** Nothing was dropped, overwritten, reset by a Hidden property or skipped. */
+	/**
+	 * Nothing was dropped, overwritten, reset by a Hidden property, replaced
+	 * by the target template or skipped. A change only in FEEL form ("x" to
+	 * "=x") keeps the value.
+	 */
 	lossless: boolean;
 }
 
@@ -557,6 +566,30 @@ export function buildReport({
 			};
 		});
 
+	// A populated value the target template replaced with a different value
+	// is lost, unless only FEEL normalization changed it ("x" to "=x").
+	// A value a Hidden source property fixed was never the user's, and one a
+	// surviving move or map carries elsewhere is preserved there.
+	const replacedByDefault = (c: MigrationReport["changed"][number]) => {
+		const prior = find(before, c.key, c.bindingType);
+		return (
+			c.source === "default" &&
+			prior !== undefined &&
+			prior.value !== "" &&
+			c.valueChange.to !== `=${prior.value}` &&
+			!claimedFrom(prior) &&
+			!hiddenIn(fromTemplate, prior, "every") &&
+			// Already reported as dropped (e.g. an intermediate Hidden reset):
+			// one lost value, counted once.
+			!dropped.some(
+				(d) =>
+					d.key === prior.key &&
+					d.bindingType === prior.bindingType &&
+					d.value === prior.value,
+			)
+		);
+	};
+
 	const kept = after
 		.filter(
 			(v) =>
@@ -590,7 +623,11 @@ export function buildReport({
 		steps,
 		dropped: inTemplateOrder(fromTemplate, dropped, (item) => item),
 		added: inTemplateOrder(toTemplate, added, (item) => item),
-		changed: inTemplateOrder(toTemplate, changed, (item) => item),
+		changed: inTemplateOrder(
+			toTemplate,
+			changed.map((c) => (replacedByDefault(c) ? { ...c, replaced: true } : c)),
+			(item) => item,
+		),
 		moved: inTemplateOrder(toTemplate, moved, (item) => item.to),
 		kept: inTemplateOrder(toTemplate, kept, (item) => item),
 		notes: facts.notes,
@@ -603,6 +640,7 @@ export function buildReport({
 				).length &&
 			survivingSets.length === facts.set.length &&
 			dropped.length === 0 &&
+			!changed.some(replacedByDefault) &&
 			skipped.guard.length === 0 &&
 			skipped.template.length === 0 &&
 			skipped.noMatch.length === 0 &&

@@ -3,6 +3,8 @@
  * Handles output in multiple modes (text, json) based on session state
  */
 
+import { isC8ctlError } from "./c8ctl-error.ts";
+import { resolveEnvBaseUrl } from "./env-address.ts";
 import { c8ctl } from "./runtime.ts";
 
 export type OutputMode = "text" | "json";
@@ -61,13 +63,15 @@ export function sanitizeForLogging(data: unknown): unknown {
 		return data;
 	}
 	if (isRecord(data)) {
-		const result: Record<string, unknown> = {};
-		for (const [key, value] of Object.entries(data)) {
-			result[key] = SENSITIVE_LOG_FIELDS.has(key)
-				? "[REDACTED]"
-				: sanitizeForLogging(value);
-		}
-		return result;
+		// fromEntries defines each key, so a `__proto__` key is kept as data.
+		return Object.fromEntries(
+			Object.entries(data).map(([key, value]) => [
+				key,
+				SENSITIVE_LOG_FIELDS.has(key)
+					? "[REDACTED]"
+					: sanitizeForLogging(value),
+			]),
+		);
 	}
 	return data;
 }
@@ -135,7 +139,7 @@ function getLocalClusterHint(error?: Error): string | undefined {
 	// and no CAMUNDA_* env vars are configured (env vars point elsewhere)
 	if (c8ctl.activeProfile !== undefined && c8ctl.activeProfile !== "local")
 		return undefined;
-	if (!c8ctl.activeProfile && process.env.CAMUNDA_BASE_URL) return undefined;
+	if (!c8ctl.activeProfile && resolveEnvBaseUrl()) return undefined;
 
 	const isConnectionError = isNetworkError(error);
 	if (!isConnectionError) return undefined;
@@ -150,6 +154,7 @@ function isNetworkError(error: Error): boolean {
 	const message = error.message || "";
 	// Node.js native fetch surfaces this when the TCP connection is refused
 	if (message.toLowerCase().includes("fetch failed")) return true;
+	if (isC8ctlError(error)) return error.code === "connection-failed";
 
 	// Check for Node.js system error codes (e.g. ECONNREFUSED). The `code` and
 	// `cause` properties are carried by Node's system errors but not declared on
@@ -305,7 +310,7 @@ export class Logger {
 		}
 	}
 
-	error(message: string, error?: Error): void {
+	error(message: string, error?: Error, options: { code?: string } = {}): void {
 		if (this.mode === "text") {
 			this._writeError(`✗ ${message}`);
 			if (error) {
@@ -321,8 +326,16 @@ export class Logger {
 			}
 		} else {
 			const output: Record<string, unknown> = { status: "error", message };
+			if (options.code !== undefined) output.code = options.code;
 			if (error) {
 				output.error = error.message;
+				// The stable code is the machine-readable part of the error
+				// contract; scripts and agents branch on it, not on `error`.
+				if (isC8ctlError(error)) {
+					output.code = error.code;
+					if (error.field !== undefined) output.field = error.field;
+					if (error.problem !== undefined) output.problem = error.problem;
+				}
 				if (isNetworkError(error) && c8ctl.resolvedBaseUrl) {
 					output.url = c8ctl.resolvedBaseUrl;
 				}

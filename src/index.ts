@@ -7,9 +7,13 @@
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { COMMAND_DISPATCH } from "./command-dispatch.ts";
+import { runExtensionCommand } from "./commands/extension.ts";
 import {
 	c8ctl,
 	createClient,
+	DataDirWriteError,
+	dataDirErrorMessage,
+	describeUnsupportedNode,
 	getLogger,
 	getModelerDataDir,
 	getUserDataDir,
@@ -28,19 +32,25 @@ import {
 	describeMisplacedFlags,
 	detectUnknownFlags,
 	executePluginCommand,
+	extensionFlags,
 	type FlagDef,
+	findInstalledExtension,
+	GLOBAL_FLAGS,
 	getCommandDef,
 	getPluginCommands,
 	getPluginVersionForCommand,
 	globalOptions,
 	isHostIncompatiblePluginCommand,
 	isPassthroughPluginCommand,
+	loadInstalledExtensions,
 	loadInstalledPlugins,
 	type ParsedValues,
 	type PluginCtx,
 	parseFlags,
 	parseVerbArgs,
 	confirm as promptConfirm,
+	isInteractive as promptIsInteractive,
+	multiSelect as promptMultiSelect,
 	select as promptSelect,
 	refreshCompletionsIfStale,
 	showCommandHelp,
@@ -50,6 +60,7 @@ import {
 	splitGlobals,
 	stripBlockedFlagTokens,
 	stripGlobalFlags,
+	swallowedOptionLikeValues,
 	typedReservedFlags,
 	undeclaredFlags,
 	validateFlags,
@@ -74,11 +85,18 @@ function bool(value: unknown): boolean | undefined {
 
 /**
  * Parse --version flag value into a number, or undefined if not set.
+ * Anything but a plain (optionally negative) integer, such as "1.5" or "2abc",
+ * yields NaN instead of a silently truncated version. "-1" is kept because it
+ * is the API's latest-version selector.
  */
 function parseVersionFlag(values: Record<string, unknown>): number | undefined {
-	return values.version && typeof values.version === "string"
-		? parseInt(values.version, 10)
-		: undefined;
+	const raw = values.version;
+	if (raw === undefined || raw === false) return undefined;
+	// A bare `--version` (true) or `--version=` ("") is NaN, not "not given",
+	// so readers reject it instead of acting on all versions.
+	return typeof raw === "string" && /^-?\d+$/.test(raw)
+		? Number(raw)
+		: Number.NaN;
 }
 
 /**
@@ -194,6 +212,62 @@ function applyGlobalFlags(values: ParsedValues): void {
 }
 
 /**
+ * The context of a command handler. Config access is lazy: createClient()
+ * and resolveTenantId() are deferred until first access, so commands that
+ * never touch ctx.client or ctx.tenantId (e.g. session/profile management)
+ * skip config resolution.
+ */
+function commandContext({
+	values,
+	logger,
+	resource,
+	args,
+	sortOrder = "asc",
+	limit,
+}: {
+	values: ParsedValues;
+	logger: ReturnType<typeof getLogger>;
+	resource: string;
+	args: string[];
+	sortOrder?: SortOrder;
+	limit?: number;
+}): CommandContext {
+	const profile = str(values.profile);
+	let _client: ReturnType<typeof createClient> | undefined;
+	let _tenantId: string | undefined;
+	let _tenantResolved = false;
+	return {
+		get client() {
+			if (!_client) _client = createClient(profile);
+			return _client;
+		},
+		logger,
+		get tenantId() {
+			if (!_tenantResolved) {
+				_tenantId = resolveTenantId(profile);
+				_tenantResolved = true;
+			}
+			return _tenantId;
+		},
+		resource,
+		positionals: args,
+		sortOrder,
+		sortBy: str(values.sortBy),
+		limit,
+		all: bool(values.all),
+		between: str(values.between),
+		dateField: str(values.dateField),
+		version: parseVersionFlag(values),
+		isDryRun: c8ctl.dryRun ?? false,
+		dryRun: createDryRun(c8ctl.dryRun ?? false),
+		verbose: c8ctl.verbose ?? false,
+		quiet: c8ctl.quiet ?? false,
+		profile,
+		yes: bool(values.yes) === true,
+	};
+}
+
+/**
  * Main CLI handler
  */
 async function main() {
@@ -206,7 +280,8 @@ async function main() {
 	// Stage 1: parse GLOBAL_FLAGS from the front of argv and stop at
 	// the verb. Everything after the verb stays raw for stage 2, which parses
 	// it against that command's own flag table.
-	const stage1 = splitGlobals(process.argv.slice(2));
+	const argv = process.argv.slice(2);
+	const stage1 = splitGlobals(argv);
 
 	// Global flags given before the verb take effect now so plugin loading
 	// (which logs) sees the right output mode; flags after the verb are
@@ -252,8 +327,18 @@ async function main() {
 		npm,
 	});
 
-	// Load installed plugins
+	const unsupportedNode = describeUnsupportedNode();
+	if (unsupportedNode) getLogger().warn(unsupportedNode);
+
+	// Load installed plugins, then the runtime extensions (from their cache;
+	// a built-in or plugin command always wins over an extension name).
 	await loadInstalledPlugins();
+	loadInstalledExtensions({
+		onProgress: (event) => {
+			if (event.type === "warning")
+				getLogger(c8ctl.outputMode).warn(event.message);
+		},
+	});
 
 	// Only global flags may precede the command. A command-specific flag
 	// there would also make stage 1 mistake the flag's value for the verb
@@ -289,6 +374,47 @@ async function main() {
 		return;
 	}
 
+	// `c8ctl <extension> <resource> <verb> …`: an installed runtime extension.
+	// Its flags are `--body` and its query parameters, beside the globals.
+	const extension = findInstalledExtension(rawVerb);
+	if (extension) {
+		const { values: extValues, positionals } = parseFlags({
+			args: stage1.rest,
+			options: analyzePluginFlags(extensionFlags(extension)).options,
+		});
+		// Null-prototype, so a flag named like an inherited property
+		// (`toString`, `constructor`) is read only when given.
+		const values: ParsedValues = Object.assign(
+			Object.create(null),
+			stage1.globals,
+			extValues,
+		);
+		values.version = extValues.version;
+		// A value-less --body or query flag fails here, before any request.
+		validateFlags(values, extensionFlags(extension));
+		applyGlobalFlags(values);
+		const logger = getLogger(c8ctl.outputMode);
+		// Lenient parsing keeps undeclared flags; the request ignores them, so
+		// say so instead of silently sending e.g. an unfiltered search.
+		const declared = extensionFlags(extension);
+		warnUnknownFlags(
+			logger,
+			Object.keys(extValues).filter(
+				(f) => !Object.hasOwn(declared, f) && !Object.hasOwn(GLOBAL_FLAGS, f),
+			),
+			rawVerb,
+			positionals.slice(0, 2).join(" "),
+		);
+		refreshCompletionsIfStale(c8ctl.dryRun ?? false);
+		await runExtensionCommand(
+			extension,
+			commandContext({ values, logger, resource: "", args: positionals }),
+			positionals,
+			values,
+		);
+		return;
+	}
+
 	// Stage 2: parse everything after the verb against
 	// GLOBAL_FLAGS ∪ effectiveFlags(verb, resource). Globals stay accepted
 	// after the verb (lenient variant).
@@ -312,7 +438,11 @@ async function main() {
 			options: analyzePluginFlags(declaringPlugin.flags).options,
 		}).values;
 	}
-	const values: ParsedValues = { ...stage1.globals, ...postVerbValues };
+	const values: ParsedValues = Object.assign(
+		Object.create(null),
+		stage1.globals,
+		postVerbValues,
+	);
 	// `--version` before the verb was handled above; only the post-verb
 	// (string) meaning reaches handlers.
 	values.version = postVerbValues.version;
@@ -375,7 +505,7 @@ async function main() {
 	// (#373) where verbs whose missing-resource guard never fired (deploy,
 	// run, doctor, output, version, …) silently dispatched to the handler.
 	if (values.help) {
-		await showCommandHelp(verb);
+		await showCommandHelp(verb, resource ? [resource, ...args] : []);
 		return;
 	}
 
@@ -426,7 +556,12 @@ async function main() {
 			yes: bool(values.yes) === true,
 			fields: c8ctl.fields,
 			logger,
-			prompt: { select: promptSelect, confirm: promptConfirm },
+			prompt: {
+				select: promptSelect,
+				multiSelect: promptMultiSelect,
+				confirm: promptConfirm,
+				isInteractive: promptIsInteractive,
+			},
 			get client() {
 				if (!_pluginClient) _pluginClient = createClient(pluginProfile);
 				return _pluginClient;
@@ -515,15 +650,41 @@ async function main() {
 				args: filteredArgv,
 				options: mergedOptions,
 			});
+			// A mistyped flag can hide as the value of a string global
+			// (`--fields --harnes=cursor`); repeated or pre-verb occurrences
+			// overwrite each other in the parsed values, so detect them from
+			// the raw tokens instead. The global-options scan must stop at the
+			// verb — post-verb tokens belong to the plugin-aware parse, which
+			// knows the plugin's own flags. These stay out of
+			// unrecognizedFlags: the handler still receives them as values,
+			// and for most plugins dash-prefixed values are legitimate.
+			const preVerbArgv = argv.slice(0, argv.length - stage1.rest.length - 1);
+			pluginCtx.suspiciousFlagValues = [
+				...new Set([
+					...swallowedOptionLikeValues({
+						args: filteredArgv,
+						options: mergedOptions,
+						tokens: pluginParsed.tokens,
+					}),
+					...swallowedOptionLikeValues({
+						args: preVerbArgv,
+						options: builtinOptions,
+						tokens: parseFlags({ args: preVerbArgv, options: builtinOptions })
+							.tokens,
+					}),
+				]),
+			];
+			const unrecognizedPluginFlags = undeclaredFlags({
+				tokens: pluginParsed.tokens,
+				options: mergedOptions,
+			});
 			warnUndeclaredPluginFlags({
 				logger,
 				verb,
-				names: undeclaredFlags({
-					tokens: pluginParsed.tokens,
-					options: mergedOptions,
-				}),
+				names: unrecognizedPluginFlags,
 				declared: Object.keys(analysis.usable),
 			});
+			pluginCtx.unrecognizedFlags = unrecognizedPluginFlags;
 			const extractedFlags: Record<string, unknown> = {};
 			for (const [flagName, def] of Object.entries(cmdFlagDefs)) {
 				if (blockedFlags.has(flagName)) continue;
@@ -560,15 +721,36 @@ async function main() {
 				pluginCtx,
 			);
 		} else {
+			const bareGlobalOptions = globalOptions();
+			const preVerbArgv = argv.slice(0, argv.length - stage1.rest.length - 1);
+			pluginCtx.suspiciousFlagValues = [
+				...new Set([
+					...swallowedOptionLikeValues({
+						args: stage1.rest,
+						options: bareGlobalOptions,
+						tokens: parsed.tokens,
+					}),
+					...swallowedOptionLikeValues({
+						args: preVerbArgv,
+						options: bareGlobalOptions,
+						tokens: parseFlags({
+							args: preVerbArgv,
+							options: bareGlobalOptions,
+						}).tokens,
+					}),
+				]),
+			];
+			const unrecognizedPluginFlags = undeclaredFlags({
+				tokens: parsed.tokens,
+				options: bareGlobalOptions,
+			});
 			warnUndeclaredPluginFlags({
 				logger,
 				verb,
-				names: undeclaredFlags({
-					tokens: parsed.tokens,
-					options: globalOptions(),
-				}),
+				names: unrecognizedPluginFlags,
 				declared: [],
 			});
+			pluginCtx.unrecognizedFlags = unrecognizedPluginFlags;
 			await executePluginCommand(
 				verb,
 				resource ? [resource, ...args] : args,
@@ -631,42 +813,14 @@ async function main() {
 		COMMAND_DISPATCH.get(dispatchKey) ??
 		(useResourceKey ? COMMAND_DISPATCH.get(`${verb}:`) : undefined);
 	if (handler) {
-		const profile = str(values.profile);
-		// Lazy config access: createClient() and resolveTenantId() are deferred
-		// until first access, so commands that never touch ctx.client or
-		// ctx.tenantId (e.g. session/profile management) skip config resolution.
-		let _client: ReturnType<typeof createClient> | undefined;
-		let _tenantId: string | undefined;
-		let _tenantResolved = false;
-		const ctx: CommandContext = {
-			get client() {
-				if (!_client) _client = createClient(profile);
-				return _client;
-			},
+		const ctx = commandContext({
+			values,
 			logger,
-			get tenantId() {
-				if (!_tenantResolved) {
-					_tenantId = resolveTenantId(profile);
-					_tenantResolved = true;
-				}
-				return _tenantId;
-			},
 			resource: useResourceKey ? normalizedResource : resource || "",
-			positionals: args,
+			args,
 			sortOrder,
-			sortBy: str(values.sortBy),
 			limit,
-			all: bool(values.all),
-			between: str(values.between),
-			dateField: str(values.dateField),
-			version: parseVersionFlag(values),
-			isDryRun: c8ctl.dryRun ?? false,
-			dryRun: createDryRun(c8ctl.dryRun ?? false),
-			verbose: c8ctl.verbose ?? false,
-			quiet: c8ctl.quiet ?? false,
-			profile,
-			yes: bool(values.yes) === true,
-		};
+		});
 		await handler.execute(ctx, values, args);
 		return;
 	}
@@ -690,6 +844,16 @@ try {
 				// A SilentError carries a message that is already the complete,
 				// user-facing diagnosis (see core/errors.ts). Render it as one
 				// error line — "Unexpected error" plus a stack would bury it.
+				if (error instanceof DataDirWriteError) {
+					getLogger(c8ctl.outputMode).error(
+						dataDirErrorMessage(error),
+						undefined,
+						{
+							code: error.code,
+						},
+					);
+					process.exit(1);
+				}
 				if (error instanceof SilentError) {
 					getLogger(c8ctl.outputMode).error(error.message);
 					process.exit(1);
