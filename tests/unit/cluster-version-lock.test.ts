@@ -12,6 +12,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	unlinkSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
@@ -206,6 +207,45 @@ describe("Cluster Plugin – version lock", () => {
 		assert.strictEqual(owner.launcher.pid, process.pid);
 		release();
 		assert.strictEqual(existsSync(lockPath), false);
+	});
+
+	test("a writer displaced before writing its empty lock does not acquire it", () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.9");
+		const replacement = JSON.stringify({ pid: process.pid, nonce: "other" });
+		const acquired = plugin.createLockFile(lockPath, '{"nonce":"mine"}', {
+			_afterCreate: () => {
+				// A contender judged the empty lock stale and replaced it.
+				unlinkSync(lockPath);
+				writeFileSync(lockPath, replacement);
+			},
+		});
+		assert.strictEqual(acquired, false);
+		assert.strictEqual(readFileSync(lockPath, "utf-8"), replacement);
+	});
+
+	test("createLockFile acquires a free lock and refuses an existing one", () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.9");
+		assert.strictEqual(plugin.createLockFile(lockPath, "a"), true);
+		assert.strictEqual(plugin.createLockFile(lockPath, "b"), false);
+		assert.strictEqual(readFileSync(lockPath, "utf-8"), "a");
+	});
+
+	test("a failed launcher record leaves the lock held by this process", async () => {
+		const lockPath = plugin.getVersionLockPath(tempDir, "8.9");
+		const release = await plugin.acquireVersionLock(tempDir, "8.9", {
+			timeoutMs: 0,
+		});
+		const tmpPath = `${lockPath}.${process.pid}.tmp`;
+		mkdirSync(tmpPath); // makes the temp-file write fail
+		assert.throws(() =>
+			plugin.recordVersionLockLauncher(tempDir, "8.9", process.pid),
+		);
+		rmSync(tmpPath, { recursive: true });
+		assert.strictEqual(
+			JSON.parse(readFileSync(lockPath, "utf-8")).pid,
+			process.pid,
+		);
+		release();
 	});
 
 	test("an old unreadable lock is treated as stale, a fresh one is not", async () => {

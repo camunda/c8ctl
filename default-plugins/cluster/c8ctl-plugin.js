@@ -25,6 +25,7 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { chmod } from 'node:fs/promises';
 import { homedir, platform as osPlatform, arch as osArch, constants as osConstants } from 'node:os';
 import { join, dirname, basename, isAbsolute, relative, resolve } from 'node:path';
@@ -1097,8 +1098,13 @@ export function recordVersionLockLauncher(cacheDir, version, launcherPid) {
   };
   // Replace atomically so a concurrent reader never sees a truncated lock.
   const tmpPath = `${lockPath}.${process.pid}.tmp`;
-  writeFileSync(tmpPath, JSON.stringify(updated));
-  renameSync(tmpPath, lockPath);
+  try {
+    writeFileSync(tmpPath, JSON.stringify(updated));
+    renameSync(tmpPath, lockPath);
+  } catch (error) {
+    rmSync(tmpPath, { force: true });
+    throw error;
+  }
   return true;
 }
 
@@ -1153,6 +1159,33 @@ export function removeStaleLock(lockPath, observedRaw, { _beforeGuardRecheck } =
     }
   }
   return {};
+}
+
+/**
+ * Create the lock file with `content` and confirm this process owns it.
+ * Returns false when the lock already exists, or when this writer was
+ * displaced: a contender may judge a still-empty lock stale (a writer
+ * suspended between create and write) and replace it, after which this
+ * writer's write lands on an unlinked file. Re-reading the path and comparing
+ * it with our unique content keeps a displaced writer out of the critical
+ * section.
+ */
+export function createLockFile(lockPath, content, { _afterCreate } = {}) {
+  let fd;
+  try {
+    fd = openSync(lockPath, 'wx');
+  } catch (error) {
+    if (error && error.code === 'EEXIST') return false;
+    throw error;
+  }
+  try {
+    _afterCreate?.();
+    writeFileSync(fd, content);
+  } finally {
+    closeSync(fd);
+  }
+  const { missing, raw } = readLockOwner(lockPath);
+  return !missing && raw === content;
 }
 
 function installLockExitHook() {
@@ -1214,22 +1247,15 @@ export async function acquireVersionLock(
     operation,
     version,
     createdAt: new Date().toISOString(),
+    nonce: randomUUID(),
   });
   let lastTry = false;
   let staleGuard;
   for (;;) {
-    try {
-      const fd = openSync(lockPath, 'wx');
-      try {
-        writeFileSync(fd, content);
-      } finally {
-        closeSync(fd);
-      }
+    if (createLockFile(lockPath, content)) {
       heldVersionLocks.set(lockPath, { count: 1 });
       installLockExitHook();
       return () => releaseVersionLock(lockPath);
-    } catch (error) {
-      if (!error || error.code !== 'EEXIST') throw error;
     }
     const { missing, raw, owner } = readLockOwner(lockPath);
     if (missing) continue;
@@ -1281,20 +1307,13 @@ export function tryAcquireVersionLockSync(cacheDir, version, operation = 'cluste
     operation,
     version,
     createdAt: new Date().toISOString(),
+    nonce: randomUUID(),
   });
   for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const fd = openSync(lockPath, 'wx');
-      try {
-        writeFileSync(fd, content);
-      } finally {
-        closeSync(fd);
-      }
+    if (createLockFile(lockPath, content)) {
       heldVersionLocks.set(lockPath, { count: 1 });
       installLockExitHook();
       return () => releaseVersionLock(lockPath);
-    } catch (error) {
-      if (!error || error.code !== 'EEXIST') throw error;
     }
     const { missing, raw, owner } = readLockOwner(lockPath);
     if (missing) continue;
@@ -1887,7 +1906,13 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
 
   // Keep the version reserved while this launcher lives, even if c8ctl is
   // killed before c8run writes its pidfiles.
-  recordVersionLockLauncher(config.cacheDir, config.version, proc.pid);
+  // A failure to record must not release the lock early: this process keeps
+  // holding it while it waits for the launcher below, so only warn.
+  try {
+    recordVersionLockLauncher(config.cacheDir, config.version, proc.pid);
+  } catch (error) {
+    logger.warn(`Could not record the c8run launcher in the version lock: ${error.message}`);
+  }
 
   let startupOutput = '';
 
