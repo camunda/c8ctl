@@ -69,7 +69,17 @@ before(async () => {
 					);
 					return;
 				}
-				res.end("{}");
+				res.end(
+					JSON.stringify({
+						resourceKey: match[1],
+						batchOperation: body.deleteHistory
+							? {
+									batchOperationKey: `9${match[1]}`,
+									batchOperationType: "DELETE_PROCESS_INSTANCE",
+								}
+							: null,
+					}),
+				);
 				return;
 			}
 			res.statusCode = 404;
@@ -156,5 +166,48 @@ describe("delete pd --processDefinitionId against a server", () => {
 		);
 		assert.match(result.stderr, /Not attempted: 1/);
 		assert.strictEqual(deletions().length, 2);
+	});
+
+	test("a failed deletion keeps the typed error code and problem in --json stderr", async () => {
+		failKey = KEYS[1];
+		const result = await run({}, "--yes");
+
+		assert.notStrictEqual(result.status, 0);
+		assert.match(result.stderr, /"code"\s*:\s*"/);
+		assert.match(result.stderr, /"detail"\s*:\s*"boom"/);
+	});
+
+	test("--deleteHistory reports each history cleanup batch operation key", async () => {
+		const result = await run({}, "--yes", "--deleteHistory");
+
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		for (const key of KEYS) assert.match(result.stdout, new RegExp(`9${key}`));
+	});
+
+	test("a failed deletion lists the cleanup keys of completed deletions", async () => {
+		failKey = KEYS[1];
+		const result = await run({}, "--yes", "--deleteHistory");
+
+		assert.notStrictEqual(result.status, 0);
+		assert.match(
+			result.stderr,
+			new RegExp(`History cleanup batch operations: ${KEYS[0]}: 9${KEYS[0]}`),
+		);
+	});
+
+	test("delete pd <key> --deleteHistory reports the cleanup key", async () => {
+		const result = await c8WithEnv(
+			{ CAMUNDA_BASE_URL: baseUrl, CAMUNDA_AUTH_STRATEGY: "NONE" },
+			"delete",
+			"pd",
+			KEYS[0],
+			"--deleteHistory",
+		);
+
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		assert.match(
+			`${result.stdout}${result.stderr}`,
+			new RegExp(`history cleanup batch operation 9${KEYS[0]}`),
+		);
 	});
 });

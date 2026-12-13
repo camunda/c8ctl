@@ -3,6 +3,7 @@
  * services.
  */
 
+import { C8ctlError, isC8ctlError } from "../core/index.ts";
 import {
 	clusterInputOf,
 	confirm,
@@ -240,6 +241,22 @@ function deleteResourceBody(resourceKey: string, deleteHistory?: boolean) {
 	};
 }
 
+/** The asynchronous history-cleanup batch operation key, if one was created. */
+function historyCleanupKey(result: unknown): string | undefined {
+	if (typeof result !== "object" || result === null) return undefined;
+	const op = Reflect.get(result, "batchOperation");
+	if (typeof op !== "object" || op === null) return undefined;
+	const key = Reflect.get(op, "batchOperationKey");
+	return key === undefined || key === null ? undefined : String(key);
+}
+
+function deletedMessage(what: string, result: unknown): string {
+	const key = historyCleanupKey(result);
+	return key
+		? `${what} deleted; history cleanup batch operation ${key}`
+		: `${what} deleted`;
+}
+
 /**
  * Delete a deployed resource (decision requirements, form, process
  * definition, ...) by key.
@@ -258,13 +275,13 @@ export const deleteResourceCommand = defineCommand(
 		});
 		if (dr) return dr;
 
-		await callOperation(
+		const result = await callOperation(
 			{ ...clusterInputOf(ctx), operation: "deleteResource", input },
 			{},
 		);
 		return {
 			kind: "success",
-			message: `Resource ${args.key} deleted`,
+			message: deletedMessage(`Resource ${args.key}`, result),
 		};
 	},
 );
@@ -306,13 +323,13 @@ export const deleteProcessDefinitionCommand = defineCommand(
 			});
 			if (dr) return dr;
 
-			await callOperation(
+			const result = await callOperation(
 				{ ...clusterInputOf(ctx), operation: "deleteResource", input },
 				{},
 			);
 			return {
 				kind: "success",
-				message: `Process definition ${args.key} deleted`,
+				message: deletedMessage(`Process definition ${args.key}`, result),
 			};
 		}
 
@@ -383,8 +400,9 @@ export const deleteProcessDefinitionCommand = defineCommand(
 
 		const rows: Record<string, unknown>[] = [];
 		for (const pd of items) {
+			let result: unknown;
 			try {
-				await callOperation(
+				result = await callOperation(
 					{
 						...clusterInputOf(ctx),
 						operation: "deleteResource",
@@ -396,15 +414,35 @@ export const deleteProcessDefinitionCommand = defineCommand(
 				// Deletions already sent cannot be undone: name them and the
 				// failed key, so the user knows what is gone and what is left.
 				const deleted = rows.map((row) => String(row.Key));
+				const cleanups = rows
+					.filter((row) => row["History Cleanup"])
+					.map((row) => `${row.Key}: ${row["History Cleanup"]}`);
 				const reason = error instanceof Error ? error.message : String(error);
-				throw new Error(
+				const message =
 					`Failed to delete process definition ${describe(pd)}: ${reason}. ` +
-						(deleted.length
-							? `Already deleted (${deleted.length}): ${deleted.join(", ")}. `
-							: "No process definitions were deleted. ") +
-						`Not attempted: ${items.length - deleted.length - 1}.`,
-					{ cause: error },
-				);
+					(deleted.length
+						? `Already deleted (${deleted.length}): ${deleted.join(", ")}. `
+						: "No process definitions were deleted. ") +
+					(cleanups.length
+						? `History cleanup batch operations: ${cleanups.join(", ")}. `
+						: "") +
+					`Not attempted: ${items.length - deleted.length - 1}.`;
+				// Keep the typed error (code, problem) so --json scripts can
+				// still classify the failure.
+				if (isC8ctlError(error)) {
+					throw new C8ctlError(error.code, message, {
+						...(error.field !== undefined && { field: error.field }),
+						...(error.problem !== undefined && { problem: error.problem }),
+						details: {
+							...error.details,
+							deleted,
+							failed: String(pd.processDefinitionKey),
+							notAttempted: items.length - deleted.length - 1,
+						},
+						cause: error,
+					});
+				}
+				throw new Error(message, { cause: error });
 			}
 			rows.push({
 				Key: pd.processDefinitionKey,
@@ -412,6 +450,9 @@ export const deleteProcessDefinitionCommand = defineCommand(
 				Version: pd.version,
 				"Tenant ID": pd.tenantId,
 				Status: "deleted",
+				...(historyCleanupKey(result) && {
+					"History Cleanup": historyCleanupKey(result),
+				}),
 			});
 		}
 		return {
