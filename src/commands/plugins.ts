@@ -490,25 +490,35 @@ export const unloadPluginCommand = defineCommand(
 	"plugin",
 	async (ctx, flags, args) => {
 		const { logger } = ctx;
-		const packageName = args.package;
+		const spec = args.package;
 		const force = flags.force;
 
-		if (!packageName) {
+		if (!spec) {
 			throw new Error(
 				"Package name required. Usage: c8ctl unload plugin <package-name>",
 			);
 		}
 
-		// The name becomes a path under the store's node_modules: reject
-		// traversal and anything else that is not an npm package name.
+		// `load plugin foo@1.0.0` / `alias@npm:real` register the full spec;
+		// the store directory is the bare (alias) name. That name becomes a
+		// path under node_modules: reject traversal and anything else that is
+		// not an npm package name.
+		const packageName = stripVersionSuffix(spec);
 		if (!NPM_PACKAGE_NAME.test(packageName)) {
 			throw new Error(
-				`Invalid plugin name "${packageName}": expected an npm package name such as "my-plugin" or "@scope/my-plugin".`,
+				`Invalid plugin name "${spec}": expected an npm package name such as "my-plugin" or "@scope/my-plugin".`,
 			);
 		}
 
 		const pluginsDir = ensurePluginsDir();
-		const isRegistered = isPluginRegistered(packageName);
+		// Registry keys for this store package: the exact spec, else every
+		// version-pinned or aliased registration of the same directory.
+		const registryKeys = isPluginRegistered(spec)
+			? [spec]
+			: getRegisteredPlugins()
+					.map((p) => p.name)
+					.filter((n) => stripVersionSuffix(n) === packageName);
+		const isRegistered = registryKeys.length > 0;
 		const isPresent = existsSync(join(pluginsDir, "node_modules", packageName));
 
 		if (!isRegistered && !isPresent) {
@@ -584,9 +594,9 @@ export const unloadPluginCommand = defineCommand(
 			}
 		}
 
-		if (isRegistered) {
-			removePluginFromRegistry(packageName);
-			logger.debug(`Removed ${packageName} from plugin registry`);
+		for (const key of registryKeys) {
+			removePluginFromRegistry(key);
+			logger.debug(`Removed ${key} from plugin registry`);
 		}
 
 		clearLoadedPlugins();

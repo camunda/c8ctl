@@ -100,6 +100,30 @@ describe("limbo plugins are adopted (#1049)", () => {
 		);
 	}
 
+	for (const [label, arg] of [
+		["the full spec", `${NAME}@1.0.0`],
+		["the bare name", NAME],
+	]) {
+		test(`unload plugin by ${label} removes a version-pinned registration`, () => {
+			writeRegistry([{ name: `${NAME}@1.0.0`, source: `${NAME}@1.0.0` }]);
+			const r = run(dataDir, "unload", "plugin", arg);
+			assert.strictEqual(r.status, 0, r.output);
+			assert.deepStrictEqual(registeredNames(dataDir), []);
+			assert.ok(
+				!existsSync(join(dataDir, "plugins", "node_modules", NAME)),
+				r.output,
+			);
+		});
+	}
+
+	test("unload plugin by alias spec removes the alias registration", () => {
+		const spec = `${NAME}@npm:real-pkg@1.0.0`;
+		writeRegistry([{ name: spec, source: spec }]);
+		const r = run(dataDir, "unload", "plugin", spec);
+		assert.strictEqual(r.status, 0, r.output);
+		assert.deepStrictEqual(registeredNames(dataDir), []);
+	});
+
 	test("sync plugins does not re-adopt a version-pinned registration", () => {
 		writeRegistry([{ name: `${NAME}@1.0.0`, source: `${NAME}@1.0.0` }]);
 		const r = run(dataDir, "sync", "plugins");
