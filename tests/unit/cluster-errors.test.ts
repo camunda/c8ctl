@@ -53,6 +53,31 @@ describe("clusterErrorCode for SDK auth failures", () => {
 		);
 	});
 
+	for (const code of [
+		"UND_ERR_CONNECT_TIMEOUT",
+		"CERT_HAS_EXPIRED",
+		"UND_ERR_SOCKET",
+		"EAI_AGAIN",
+	]) {
+		test(`${code} under an auth error is connection-failed`, () => {
+			const fetchError = Object.assign(new TypeError("fetch failed"), {
+				cause: Object.assign(new Error("transport"), { code }),
+			});
+			assert.equal(
+				clusterErrorCode(authSdkError(fetchError)),
+				"connection-failed",
+			);
+		});
+	}
+
+	test("NetworkSdkError nested in the cause chain is connection-failed", () => {
+		const wrapped = Object.assign(new Error("auth"), {
+			name: "AuthSdkError",
+			cause: Object.assign(new Error("net"), { name: "NetworkSdkError" }),
+		});
+		assert.equal(clusterErrorCode(wrapped), "connection-failed");
+	});
+
 	test("token endpoint server error is not unauthorized", () => {
 		assert.equal(
 			clusterErrorCode(authSdkError(tokenRequestError(503))),

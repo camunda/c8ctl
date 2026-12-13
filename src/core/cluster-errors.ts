@@ -20,6 +20,18 @@ const NETWORK_ERROR_CODES = new Set([
 	"EHOSTUNREACH",
 	"ECONNRESET",
 	"ETIMEDOUT",
+	"EAI_AGAIN",
+	"EPIPE",
+	"UND_ERR_SOCKET",
+	"UND_ERR_CONNECT_TIMEOUT",
+	"UND_ERR_HEADERS_TIMEOUT",
+	"UND_ERR_BODY_TIMEOUT",
+	"CERT_HAS_EXPIRED",
+	"DEPTH_ZERO_SELF_SIGNED_CERT",
+	"SELF_SIGNED_CERT_IN_CHAIN",
+	"UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+	"UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+	"ERR_TLS_CERT_ALTNAME_INVALID",
 ]);
 
 /**
@@ -115,7 +127,7 @@ export function isClusterUnreachable(error: unknown): boolean {
 	const code = networkCodeOf(error);
 	if (code !== undefined) return true;
 	// Other fetch failures (connect timeout, TLS) have codes of their own.
-	return isRecord(error) && error.name === "NetworkSdkError";
+	return causeChain(error).some((link) => link.name === "NetworkSdkError");
 }
 
 /** The RFC 9457 problem detail of a failed request, if it has one. */
