@@ -32,6 +32,36 @@ function networkCodeOf(error: unknown): string | undefined {
 	return undefined;
 }
 
+/**
+ * A failed OAuth token request: the HTTP status of the token endpoint, or
+ * `undefined` when it was not reached (or timed out). The cluster SDK
+ * reports it as an `AuthSdkError` whose cause is a `CamundaAuthError` with
+ * code `TOKEN_FETCH_FAILED`; its cause carries the `status`.
+ */
+export function tokenFetchFailureOf(
+	error: unknown,
+): { readonly status: number | undefined } | undefined {
+	let current: unknown = error;
+	for (let depth = 0; depth < 5 && isRecord(current); depth++) {
+		if (current.code === "TOKEN_FETCH_FAILED") {
+			const cause = current.cause;
+			return {
+				status:
+					isRecord(cause) && typeof cause.status === "number"
+						? cause.status
+						: undefined,
+			};
+		}
+		current = current.cause;
+	}
+	return undefined;
+}
+
+/** Whether a token endpoint status means the credentials were rejected. */
+function rejectsCredentials(status: number | undefined): boolean {
+	return status === 400 || status === 401 || status === 403;
+}
+
 /** Whether the cluster could not be reached (the SDK wraps this deeply). */
 export function isClusterUnreachable(error: unknown): boolean {
 	const code = networkCodeOf(error);
@@ -64,6 +94,14 @@ export function clusterErrorCode(
 	error: unknown,
 	rejected: C8ctlErrorCode = "request-rejected",
 ): C8ctlErrorCode {
+	// Before the network check: an unreachable token endpoint carries a
+	// network code too, but the cluster itself was never contacted.
+	const token = tokenFetchFailureOf(error);
+	if (token) {
+		return rejectsCredentials(token.status)
+			? "unauthorized"
+			: "connection-failed";
+	}
 	if (isClusterUnreachable(error)) return "connection-failed";
 	const problem = problemOf(error);
 	const status = problem?.status;
@@ -83,11 +121,38 @@ export function clusterErrorCode(
  */
 export function classifyClusterError(error: unknown): C8ctlError {
 	if (isC8ctlError(error)) return error;
+	const token = tokenFetchFailureOf(error);
+	if (token) return tokenError(token.status);
 	const problem = problemOf(error);
 	return new C8ctlError(
 		clusterErrorCode(error),
 		normalizeToError(error, "Request to the cluster failed").message,
 		{ cause: error, ...(problem ? { problem } : {}) },
+	);
+}
+
+/**
+ * The error for a failed OAuth token request. `field` names the OAuth URL
+ * when the token endpoint could not be used, so a host can tell it from an
+ * unreachable cluster. Like the Hub errors, it carries no cause: a token
+ * response may echo credentials.
+ */
+function tokenError(status: number | undefined): C8ctlError {
+	if (rejectsCredentials(status)) {
+		return new C8ctlError(
+			"unauthorized",
+			`The OAuth token endpoint rejected the client credentials (HTTP ${status}). Check the client ID and secret.`,
+		);
+	}
+	return new C8ctlError(
+		"connection-failed",
+		status === undefined
+			? "Cannot reach the OAuth token endpoint. Check the OAuth URL."
+			: `The OAuth token endpoint failed (HTTP ${status}). Check the OAuth URL, then try again.`,
+		{
+			field: "oAuthUrl",
+			...(status === undefined ? {} : { details: { status } }),
+		},
 	);
 }
 
