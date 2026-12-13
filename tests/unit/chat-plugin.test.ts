@@ -111,7 +111,12 @@ function runChat(
 	writeFileSync(join(dataDir, "session.json"), JSON.stringify({ outputMode }));
 	const cleanEnv: NodeJS.ProcessEnv = {};
 	for (const [key, value] of Object.entries(process.env)) {
-		if (key.startsWith("CAMUNDA_") || key.startsWith("C8CTL_CHAT_")) continue;
+		if (
+			key.startsWith("CAMUNDA_") ||
+			key.startsWith("C8CTL_CHAT_") ||
+			key === "C8CTL_OUTPUT_MODE"
+		)
+			continue;
 		cleanEnv[key] = value;
 	}
 	return new Promise((done, fail) => {
@@ -321,6 +326,35 @@ describe("CLI behavioural: chat plugin", () => {
 			assert.strictEqual(mock.llmRequests.length, 0);
 			assert.strictEqual(mock.toolCalls.length, 0);
 		} finally {
+			await mock.close();
+		}
+	});
+
+	test("an unknown flag (e.g. --dryrun) is rejected before any request", async () => {
+		const mock = await startMock([{ content: "x" }]);
+		try {
+			const r = await runChat(["--prompt", "hi", "--dryrun"], envFor(mock.url));
+			assert.strictEqual(r.code, 1);
+			assert.match(r.stderr, /Unknown flag --dryrun for 'chat'/);
+			assert.strictEqual(mock.llmRequests.length, 0);
+			assert.strictEqual(mock.toolCalls.length, 0);
+		} finally {
+			await mock.close();
+		}
+	});
+
+	test("an inherited C8CTL_OUTPUT_MODE does not override the test's mode", async () => {
+		const previous = process.env.C8CTL_OUTPUT_MODE;
+		process.env.C8CTL_OUTPUT_MODE = "json";
+		const mock = await startMock([{ content: "plain" }]);
+		try {
+			const r = await runChat(["--prompt", "hi"], envFor(mock.url));
+			assert.strictEqual(r.code, 0, r.stderr);
+			assert.match(r.stdout, /plain/);
+			assert.throws(() => JSON.parse(r.stdout));
+		} finally {
+			if (previous === undefined) delete process.env.C8CTL_OUTPUT_MODE;
+			else process.env.C8CTL_OUTPUT_MODE = previous;
 			await mock.close();
 		}
 	});

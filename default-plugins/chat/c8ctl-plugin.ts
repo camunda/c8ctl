@@ -403,6 +403,17 @@ async function chatHandler(
 		process.exitCode = 1;
 		return;
 	}
+	// The host only warns about unknown flags and drops them, so a mistyped
+	// `--dryrun` would let the model run real mutations. Refuse instead.
+	if (ctx?.unrecognizedFlags?.length) {
+		c8ctl
+			.getLogger()
+			.error(
+				`Unknown flag${ctx.unrecognizedFlags.length === 1 ? "" : "s"} ${ctx.unrecognizedFlags.join(", ")} for 'chat'. Fix or remove the flag before chatting with the cluster.`,
+			);
+		process.exitCode = 1;
+		return;
+	}
 	if (ctx?.dryRun) {
 		c8ctl
 			.getLogger()

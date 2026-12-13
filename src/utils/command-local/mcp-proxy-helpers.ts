@@ -5,7 +5,7 @@
  */
 
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
-import { isRecord, type Logger } from "../../core/index.ts";
+import { clientFetchOf, isRecord, type Logger } from "../../core/index.ts";
 
 /**
  * Creates a custom fetch function that injects Camunda authentication headers
@@ -20,6 +20,11 @@ export function createCamundaFetch(
 	logger: Logger,
 	timeout: number = 60000,
 ): typeof fetch {
+	// Send through the client's own fetch when c8ctl gave it one, so a
+	// profile's saved custom headers (e.g. X-Api-Key for a gateway) and its
+	// exactBaseUrl handling apply to MCP requests as they do to the SDK's.
+	const send: typeof fetch = (i, init) =>
+		(clientFetchOf(camundaClient) ?? fetch)(i, init);
 	return async (
 		input: string | URL | Request,
 		init?: RequestInit,
@@ -44,7 +49,7 @@ export function createCamundaFetch(
 				: timeoutController.signal;
 
 			// Make the request with merged headers
-			const response = await fetch(input, { ...init, headers, signal });
+			const response = await send(input, { ...init, headers, signal });
 
 			// Handle 401 with token refresh and retry
 			if (response.status === 401) {
@@ -74,7 +79,7 @@ export function createCamundaFetch(
 						? AbortSignal.any([init.signal, retryTimeoutController.signal])
 						: retryTimeoutController.signal;
 
-					return await fetch(input, {
+					return await send(input, {
 						...init,
 						headers: retryHeaders,
 						signal: retrySignal,
