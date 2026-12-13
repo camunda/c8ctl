@@ -1240,6 +1240,13 @@ function apiEntryJson(catalog: ApiCatalog, c: ApiCommand) {
 	};
 }
 
+/** The help line naming the version (of `catalog`'s product) that added an operation. */
+export function addedInLine(catalog: ApiCatalog, version: string): string {
+	return catalog.versionProduct
+		? `Available from ${catalog.versionProduct} ${version}`
+		: `Added in version ${version}`;
+}
+
 function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
 	const lines = [
 		`c8ctl ${catalog.usage(c)}`,
@@ -1248,7 +1255,7 @@ function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
 		`  ${c.method} ${c.path}  (operation ${c.operationId})`,
 	];
 	if (c.addedInVersion)
-		lines.push(`  Available from Camunda ${c.addedInVersion}`);
+		lines.push(`  ${addedInLine(catalog, c.addedInVersion)}`);
 	if (c.audience === "operator") lines.push("  Operator command");
 	for (const alias of c.aliases) {
 		lines.push(`  Alias: c8ctl ${catalog.namespace} ${alias.join(" ")}`);

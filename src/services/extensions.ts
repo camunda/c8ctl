@@ -109,6 +109,8 @@ export interface ExtensionManifest {
 	servedFrom?: string;
 	/** When the spec was fetched (ISO 8601). */
 	fetchedAt: string;
+	/** The spec's `info.title`, naming the API its versions belong to. */
+	apiTitle?: string;
 }
 
 /** An installed extension: its manifest and catalogue operations. */
@@ -214,6 +216,7 @@ function parseManifest(value: unknown, name: string): ExtensionManifest {
 	const etag = str(value.etag);
 	const etagUrl = str(value.etagUrl);
 	const servedFrom = str(value.servedFrom);
+	const apiTitle = str(value.apiTitle);
 	return {
 		name,
 		source,
@@ -227,6 +230,7 @@ function parseManifest(value: unknown, name: string): ExtensionManifest {
 		...(etagUrl !== undefined && { etagUrl }),
 		...(servedFrom !== undefined && { servedFrom }),
 		fetchedAt,
+		...(apiTitle !== undefined && { apiTitle }),
 	};
 }
 
@@ -606,6 +610,9 @@ async function build(
 	const operations = await specOperations(doc, {
 		...(base.operator && { operator: true }),
 	});
+	const info = isRecord(doc.info) ? doc.info : undefined;
+	const title = typeof info?.title === "string" ? info.title.trim() : undefined;
+	const apiTitle = title || undefined;
 	const manifest: ExtensionManifest = {
 		...base,
 		baseUrl: storedBaseUrl(
@@ -620,6 +627,7 @@ async function build(
 		...(fetched.etag && { etag: fetched.etag, etagUrl: fetched.url }),
 		...(fetched.servedFrom && { servedFrom: fetched.servedFrom }),
 		fetchedAt: new Date().toISOString(),
+		...(apiTitle !== undefined && { apiTitle }),
 	};
 	return {
 		extension: { manifest, operations },
