@@ -5,6 +5,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import semver from "semver";
 import {
 	c8ctl,
 	ensurePluginsDir,
@@ -911,8 +912,12 @@ function adoptLimboPlugin(
  * known packages. Each dependency is resolved like Node does, relative to the
  * package that needs it (its own `node_modules`, then each enclosing one), so
  * a dependency satisfied by a nested copy never exempts an unrelated
- * top-level package of the same name. npm keeps the packages reached this way
- * as long as the package needing them stays, so they are not at risk.
+ * top-level package of the same name. A dependency is only followed when the
+ * resolved package's version satisfies the requested semver range: npm
+ * replaces a copy that does not satisfy it, so a mismatched, unversioned or
+ * non-semver (alias, file, git, URL) dependency fails closed. npm keeps the
+ * packages reached this way as long as the package needing them stays, so
+ * callers must pass only roots that survive the store mutation.
  */
 function hoistedDependencies(
 	pluginsDir: string,
@@ -943,10 +948,11 @@ function hoistedDependencies(
 		]) {
 			const deps: unknown = Reflect.get(pkg, field);
 			if (typeof deps !== "object" || deps === null) continue;
-			for (const dep of Object.keys(deps)) {
+			for (const [dep, range] of Object.entries(deps)) {
 				if (!NPM_PACKAGE_NAME.test(dep)) continue;
 				const resolved = resolveStoreDependency(nodeModules, dir, dep);
 				if (resolved === undefined) continue;
+				if (!satisfiesDependency(resolved, range)) continue;
 				if (resolved === join(nodeModules, ...dep.split("/")))
 					topLevel.add(dep);
 				queue.push(resolved);
@@ -954,6 +960,32 @@ function hoistedDependencies(
 		}
 	}
 	return topLevel;
+}
+
+/**
+ * Whether the package in `dir` satisfies the semver `range` it was requested
+ * with. Anything that cannot be checked (non-semver spec, unreadable or
+ * missing version) is false: the caller fails closed.
+ */
+function satisfiesDependency(dir: string, range: unknown): boolean {
+	if (typeof range !== "string" || semver.validRange(range) === null)
+		return false;
+	try {
+		const pkg: unknown = JSON.parse(
+			readFileSync(join(dir, "package.json"), "utf-8").replace(/^\uFEFF/, ""),
+		);
+		const version =
+			typeof pkg === "object" && pkg !== null
+				? Reflect.get(pkg, "version")
+				: undefined;
+		return (
+			typeof version === "string" &&
+			semver.valid(version) !== null &&
+			semver.satisfies(version, range, { includePrerelease: true })
+		);
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -984,18 +1016,22 @@ function resolveStoreDependency(
  * Fail before an npm install modifies the shared plugin store while it holds
  * unregistered plugins of unknown source: npm prunes store packages that the
  * manifest does not list, so installing another plugin could delete them.
+ * `target` is the plugin the operation installs, replaces or removes: it is
+ * never itself blocking, and its dependencies are not exempt, since npm may
+ * remove them with it (e.g. when an upgrade's reinstall fails).
  */
 function assertNoUnknownSourcePlugins(
 	pluginsDir: string,
-	except?: string,
+	target?: string,
 ): void {
+	const except = target;
 	const installed = scanInstalledPlugins(join(pluginsDir, "node_modules"));
 	const isKnown = (name: string) =>
 		isStorePackageRegistered(name) ||
 		storeDependencySpec(pluginsDir, name).kind !== "unknown";
 	const hoisted = hoistedDependencies(
 		pluginsDir,
-		[...installed].filter(isKnown),
+		[...installed].filter((name) => name !== target && isKnown(name)),
 	);
 	const unknown = [...installed].filter(
 		(name) =>
@@ -1294,7 +1330,7 @@ export const upgradePluginCommand = defineCommand(
 			});
 			throw new Error(`Plugin "${packageName}" is not registered.`);
 		}
-		assertNoUnknownSourcePlugins(pluginsDir);
+		assertNoUnknownSourcePlugins(pluginsDir, stripVersionSuffix(packageName));
 
 		const pluginEntry = getPluginEntry(packageName);
 
@@ -1396,7 +1432,7 @@ export const downgradePluginCommand = defineCommand(
 			});
 			throw new Error(`Plugin "${packageName}" is not registered.`);
 		}
-		assertNoUnknownSourcePlugins(pluginsDir);
+		assertNoUnknownSourcePlugins(pluginsDir, stripVersionSuffix(packageName));
 
 		const pluginEntry = getPluginEntry(packageName);
 

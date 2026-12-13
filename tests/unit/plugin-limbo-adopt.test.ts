@@ -274,13 +274,18 @@ describe("limbo plugins are adopted (#1049)", () => {
 	] as const) {
 		test(`store guard: ${label}`, () => {
 			const dep = "c8ctl-plugin-hoisted-dep";
+			const other = "c8ctl-plugin-other";
+			writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
 			writePlugin(
-				join(dataDir, "plugins", "node_modules", NAME),
-				NAME,
+				join(dataDir, "plugins", "node_modules", other),
+				other,
 				hoisted ? { [dep]: "^1.0.0" } : undefined,
 			);
 			writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
-			writeRegistry([{ name: NAME, source: NAME }]);
+			writeRegistry([
+				{ name: NAME, source: NAME },
+				{ name: other, source: other },
+			]);
 			const r = run(dataDir, "upgrade", "plugin", NAME);
 			if (hoisted) {
 				assert.doesNotMatch(r.output, /Not modifying the plugin store/);
@@ -301,6 +306,44 @@ describe("limbo plugins are adopted (#1049)", () => {
 		const r = run(dataDir, "upgrade", "plugin", NAME);
 		assert.match(r.output, /Not modifying the plugin store/);
 	});
+
+	for (const [label, range] of [
+		["a version that does not satisfy the requested range", "^2.0.0"],
+		["a non-semver (local) spec", "file:../dep"],
+	] as const) {
+		test(`store guard: a dependency resolved to ${label} does not exempt it`, () => {
+			const dep = "c8ctl-plugin-hoisted-dep";
+			const other = "c8ctl-plugin-other";
+			writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
+			writePlugin(join(dataDir, "plugins", "node_modules", other), other, {
+				[dep]: range,
+			});
+			writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+			writeRegistry([
+				{ name: NAME, source: NAME },
+				{ name: other, source: other },
+			]);
+			const r = run(dataDir, "upgrade", "plugin", NAME);
+			assert.match(r.output, /Not modifying the plugin store/);
+		});
+	}
+
+	for (const args of [
+		["upgrade", "plugin", NAME],
+		["downgrade", "plugin", NAME, "0.9.0"],
+		["unload", "plugin", NAME],
+	]) {
+		test(`store guard: ${args[0]} does not exempt dependencies of the plugin it may remove`, () => {
+			const dep = "c8ctl-plugin-hoisted-dep";
+			writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME, {
+				[dep]: "^1.0.0",
+			});
+			writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+			writeRegistry([{ name: NAME, source: NAME }]);
+			const r = run(dataDir, ...args);
+			assert.match(r.output, /Not modifying the plugin store/);
+		});
+	}
 
 	test("npm omit/production config never prunes existing plugins", () => {
 		const keepDev = "c8ctl-plugin-keep-dev";
