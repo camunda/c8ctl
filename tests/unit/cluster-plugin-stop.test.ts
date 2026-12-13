@@ -562,9 +562,9 @@ describe("Cluster Plugin – stopC8Run", () => {
 			writeFileSync(join(tempDir, "cluster.active"), "running");
 			writeFileSync(join(tempDir, "cluster.version"), version);
 			writeFileSync(join(tempDir, "cluster.port"), "9091");
-			assert.strictEqual(
-				plugin.readRunningClusterRecord(tempDir),
-				null,
+			assert.deepStrictEqual(
+				plugin.readRunningClusterRecord(tempDir)?.pids,
+				[],
 				"the pidfile has no durable ownership record before stop",
 			);
 			const signature = plugin.processStartSignature(survivor.pid);
@@ -691,6 +691,9 @@ describe("Cluster Plugin – stopC8Run", () => {
 					{ version, pid, signature: previousSignature, signalable: false },
 				],
 			});
+			writeFileSync(join(tempDir, "cluster.active"), "running");
+			writeFileSync(join(tempDir, "cluster.version"), version);
+			writeFileSync(join(tempDir, "cluster.port"), "9091");
 
 			await assert.rejects(
 				() =>
@@ -1360,7 +1363,8 @@ describe("Cluster Plugin – stopC8Run", () => {
 						]
 					: [],
 			);
-			assert.strictEqual(plugin.readClusterPort(tempDir), 9091);
+			// The marker names another version than the record, so its port is not adopted.
+			assert.strictEqual(plugin.readClusterPort(tempDir), 8080);
 		} finally {
 			if (survivor.pid && plugin.isPidAlive(survivor.pid)) {
 				try {
@@ -1684,7 +1688,8 @@ describe("Cluster Plugin – stopC8Run", () => {
 				true,
 				"the pidfile-only process must remain alive",
 			);
-			assert.strictEqual(plugin.readClusterPort(tempDir), 9091);
+			// The marker names another version than the record, so its port is not adopted.
+			assert.strictEqual(plugin.readClusterPort(tempDir), 8080);
 		} finally {
 			for (const child of [survivor, stoppedByNextVersion, orphan]) {
 				if (child.pid && plugin.isPidAlive(child.pid)) {
@@ -2164,6 +2169,56 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 
 		plugin.clearRunningClusterRecord(tempDir);
 		assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
+	});
+
+	test("folds the old marker files into the record and deletes them", () => {
+		const markers = ["cluster.active", "cluster.version", "cluster.port"];
+		const writeMarkers = (version: string, port: string) => {
+			writeFileSync(join(tempDir, "cluster.active"), "running");
+			writeFileSync(join(tempDir, "cluster.version"), version);
+			writeFileSync(join(tempDir, "cluster.port"), port);
+		};
+
+		// Markers next to an existing record add the active flag and the port.
+		plugin.writeRunningClusterRecord(tempDir, {
+			version: "8.9",
+			pids: [111],
+			signatures: { 111: "sig" },
+		});
+		writeMarkers("8.9", "9091");
+		assert.deepStrictEqual(plugin.readRunningClusterRecord(tempDir), {
+			version: "8.9",
+			pids: [111],
+			signatures: { 111: "sig" },
+			pidfileSurvivors: [],
+			port: 9091,
+			active: true,
+		});
+		for (const marker of markers) {
+			assert.strictEqual(existsSync(join(tempDir, marker)), false, marker);
+		}
+
+		// Markers alone become an active record that owns no process.
+		plugin.clearRunningClusterRecord(tempDir);
+		writeMarkers("8.10", "9092");
+		assert.strictEqual(plugin.readClusterPort(tempDir), 9092);
+		assert.deepStrictEqual(plugin.readRunningClusterRecord(tempDir), {
+			version: "8.10",
+			pids: [],
+			signatures: {},
+			pidfileSurvivors: [],
+			port: 9092,
+			active: true,
+		});
+		for (const marker of markers) {
+			assert.strictEqual(existsSync(join(tempDir, marker)), false, marker);
+		}
+
+		// Without a record or an active marker there is nothing to fold.
+		plugin.clearRunningClusterRecord(tempDir);
+		writeFileSync(join(tempDir, "cluster.port"), "9093");
+		assert.strictEqual(plugin.readClusterPort(tempDir), 8080);
+		assert.strictEqual(existsSync(join(tempDir, "cluster.port")), false);
 	});
 
 	test("isVersionInstanceRunning is true from a live .process pidfile", () => {
@@ -2836,7 +2891,7 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 			);
 			const omitted = plugin.readRunningClusterRecord(tempDir);
 			assert.ok(
-				!omitted.pids.includes(pid),
+				!(omitted?.pids ?? []).includes(pid),
 				"a live PID with no capturable signature must be omitted",
 			);
 

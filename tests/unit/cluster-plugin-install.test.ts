@@ -9,6 +9,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -903,6 +904,165 @@ describe("Cluster Plugin – purgeClusterData", () => {
 			false,
 			"camunda-data should be deleted despite stale marker",
 		);
+	});
+
+	test("refuses purge when the legacy marker and the record name different versions", async () => {
+		const binaryDir = makeFakeInstall(tempDir, "8.10.1", "c8run-8.10.1");
+		writeFileSync(join(binaryDir, "camunda.process"), String(process.pid));
+		plugin.writeRunningClusterRecord(tempDir, { version: "8.9", active: true });
+		writeFileSync(join(tempDir, "cluster.active"), "");
+		writeFileSync(join(tempDir, "cluster.version"), "8.10.1");
+
+		const restoreExit = mockProcessExit(() => {});
+		try {
+			await plugin.purgeClusterData(tempDir, "8.10.1").catch(() => {});
+			assert.ok(
+				captured.join("\n").includes("two different versions"),
+				"Should refuse while the running version is ambiguous",
+			);
+			assert.ok(existsSync(join(binaryDir, "camunda-data")));
+			assert.ok(existsSync(join(tempDir, "cluster.version")));
+			assert.strictEqual(
+				plugin.readRunningClusterRecord(tempDir)?.version,
+				"8.9",
+			);
+		} finally {
+			restoreExit();
+		}
+	});
+
+	test("a marker that could not be deleted is not re-imported after migration", () => {
+		plugin.writeRunningClusterRecord(tempDir, { version: "8.9", port: 8081 });
+		// A directory cannot be removed by rmSync without `recursive`, standing
+		// in for a locked marker file that survives the migration.
+		mkdirSync(join(tempDir, "cluster.active"));
+		assert.strictEqual(plugin.readRunningClusterRecord(tempDir)?.active, true);
+		assert.ok(existsSync(join(tempDir, "cluster.active")));
+		// A failed start marks the record inactive.
+		plugin.writeRunningClusterRecord(tempDir, {
+			version: "8.9",
+			port: 8081,
+			startupFailed: true,
+		});
+		assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
+	});
+
+	test("a failed migration-note write imports nothing, so a failed start stays inactive", () => {
+		writeFileSync(join(tempDir, "cluster.active"), "");
+		writeFileSync(join(tempDir, "cluster.version"), "8.9");
+		// A directory stands in for a migration note that cannot be written.
+		mkdirSync(join(tempDir, "cluster.legacy-migrated"));
+		assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
+		assert.ok(existsSync(join(tempDir, "cluster.active")));
+		// A failed start records its version without the active flag.
+		plugin.writeRunningClusterRecord(tempDir, {
+			version: "8.9",
+			port: 8081,
+			startupFailed: true,
+		});
+		assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
+		assert.notStrictEqual(
+			JSON.parse(readFileSync(join(tempDir, "cluster.pids"), "utf-8")).active,
+			true,
+		);
+	});
+
+	test("a failed migration-note write does not restore active after a partial stop", () => {
+		plugin.writeRunningClusterRecord(tempDir, { version: "8.9", port: 8081 });
+		writeFileSync(join(tempDir, "cluster.active"), "");
+		mkdirSync(join(tempDir, "cluster.legacy-migrated"));
+		assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
+		// A partial stop keeps a surviving PID but clears the active flag.
+		plugin.writeRunningClusterRecord(tempDir, {
+			version: "8.9",
+			port: 8081,
+			pids: [process.pid],
+		});
+		assert.notStrictEqual(
+			plugin.readRunningClusterRecord(tempDir)?.active,
+			true,
+		);
+	});
+
+	test("a failed record write rolls back the migration note", () => {
+		writeFileSync(join(tempDir, "cluster.active"), "");
+		writeFileSync(join(tempDir, "cluster.version"), "8.9");
+		// A directory stands in for a record that cannot be replaced.
+		mkdirSync(join(tempDir, "cluster.pids"));
+		plugin.readRunningClusterRecord(tempDir);
+		assert.ok(!existsSync(join(tempDir, "cluster.legacy-migrated")));
+		assert.ok(existsSync(join(tempDir, "cluster.active")));
+		assert.ok(existsSync(join(tempDir, "cluster.version")));
+	});
+
+	test("an undeletable migration leftover does not break reading the record", () => {
+		plugin.writeRunningClusterRecord(tempDir, { version: "8.9", active: true });
+		// A directory stands in for a locked cluster.legacy-migrated file.
+		mkdirSync(join(tempDir, "cluster.legacy-migrated"));
+		assert.strictEqual(
+			plugin.readRunningClusterRecord(tempDir)?.version,
+			"8.9",
+		);
+		assert.strictEqual(
+			plugin.readRunningClusterRecord(tempDir)?.version,
+			"8.9",
+		);
+	});
+
+	test("already-migrated leftover markers are not a version conflict", () => {
+		const markers = ["cluster.active", "cluster.version", "cluster.port"].map(
+			(name) => join(tempDir, name),
+		);
+		writeFileSync(markers[1], "8.9");
+		// Record the markers as migrated, the way a migration that could not
+		// delete them does (same identity: inode, size, mtime, birthtime).
+		const identity = JSON.stringify(
+			markers.map((file) => {
+				if (!existsSync(file)) return null;
+				const { ino, size, mtimeMs, birthtimeMs } = statSync(file);
+				return [ino, size, mtimeMs, birthtimeMs];
+			}),
+		);
+		writeFileSync(join(tempDir, "cluster.legacy-migrated"), identity);
+		plugin.writeRunningClusterRecord(tempDir, {
+			version: "8.10.1",
+			active: true,
+		});
+		assert.strictEqual(plugin.hasConflictingLegacyMarker(tempDir), false);
+		// Without the migration note the same marker is a real conflict.
+		rmSync(join(tempDir, "cluster.legacy-migrated"));
+		assert.strictEqual(plugin.hasConflictingLegacyMarker(tempDir), true);
+	});
+
+	test("an unreadable migration note still reports a conflicting marker", () => {
+		writeFileSync(join(tempDir, "cluster.version"), "8.10.1");
+		plugin.writeRunningClusterRecord(tempDir, { version: "8.9", active: true });
+		// A directory stands in for an unreadable cluster.legacy-migrated file.
+		mkdirSync(join(tempDir, "cluster.legacy-migrated"));
+		assert.strictEqual(plugin.hasConflictingLegacyMarker(tempDir), true);
+	});
+
+	test("an unreadable version marker reports a conflict when the record owns a cluster", () => {
+		plugin.writeRunningClusterRecord(tempDir, { version: "8.9", active: true });
+		// A directory stands in for an unreadable cluster.version file.
+		mkdirSync(join(tempDir, "cluster.version"));
+		assert.strictEqual(plugin.hasConflictingLegacyMarker(tempDir), true);
+	});
+
+	test("an unreadable version marker is no conflict when no record owns a cluster", () => {
+		mkdirSync(join(tempDir, "cluster.version"));
+		assert.strictEqual(plugin.hasConflictingLegacyMarker(tempDir), false);
+	});
+
+	test("a marker naming another version replaces a record that owns no cluster", () => {
+		plugin.writeRunningClusterRecord(tempDir, { version: "8.9", port: 8081 });
+		writeFileSync(join(tempDir, "cluster.active"), "");
+		writeFileSync(join(tempDir, "cluster.version"), "8.10.1");
+		writeFileSync(join(tempDir, "cluster.port"), "9091");
+		const record = plugin.readRunningClusterRecord(tempDir);
+		assert.strictEqual(record?.version, "8.10.1");
+		assert.strictEqual(record?.port, 9091);
+		assert.strictEqual(record?.active, true);
 	});
 
 	test("prevents purge when pidfiles indicate a running cluster but marker is missing", async () => {
