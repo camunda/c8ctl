@@ -24,7 +24,7 @@ scenario cancels it at the end.
 c8 run simple-user-task.bpmn
 ```
 
-capture: piKey = regex:\[Key: (\d+)\]
+capture: piKey = regex:Process instance created \[Key: (\d+)\]
 
 ```expect contains
 Process instance created
