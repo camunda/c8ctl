@@ -40,7 +40,7 @@ describe("CI workflows (#669)", () => {
 		assert.match(lint, /npm run sync:readme:check/);
 	});
 
-	test("every workflow that starts the Docker cluster pulls its images with retries first (#1292)", () => {
+	test("every workflow that starts the Docker cluster pulls its images with retries first", () => {
 		const workflows = readdirSync(WORKFLOWS).filter((f) => /\.ya?ml$/.test(f));
 		let starters = 0;
 		for (const file of workflows) {
