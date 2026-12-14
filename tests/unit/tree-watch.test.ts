@@ -27,7 +27,7 @@ import { pollUntil } from "../utils/polling.ts";
 const skip = !usesTreeWatch() && "watchTree is used only on Linux";
 const WATCH_EVENT_TIMEOUT_MS = DEFAULT_CLI_TIMEOUT;
 const WATCH_EVENT_POLL_MS = 10;
-const WRITE_EVENT_WINDOW_MS = 5_000;
+const WRITE_RETRY_WINDOW_MS = 100;
 
 describe("watchTree", { skip }, () => {
 	let dir: string;
@@ -89,7 +89,7 @@ describe("watchTree", { skip }, () => {
 	 * attempt first waits until no notification has arrived for a quiet
 	 * period, then writes and accepts only a `change` notification of
 	 * `expected`, never a `rename`. A broken re-arm therefore fails.
-	 * Quiet waits and observation share a generous safety deadline.
+	 * Each write gets a short retry window; all attempts share a generous safety deadline.
 	 */
 	const untilWriteReported = async (
 		file: string,
@@ -106,7 +106,7 @@ describe("watchTree", { skip }, () => {
 			writeFileSync(file, `write-${attempt}`);
 			const observationWindow = Math.min(
 				deadline - Date.now(),
-				WRITE_EVENT_WINDOW_MS,
+				WRITE_RETRY_WINDOW_MS,
 			);
 			if (observationWindow <= 0) break;
 			const reported = await pollUntil(
