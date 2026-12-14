@@ -55,25 +55,25 @@ retry: 60s
 ### An unknown key is not found
 
 ```sh
-c8 cluster-api process-instance get 2251799813685249
+c8 cluster-api process-instance get 2251799813685249 --json
 ```
 
 exit: 1
 
-```expect contains stderr
-Failed to cluster-api
+```expect json stderr
+{"status": "error", "code": "not-found", "problem": {"status": 404}}
 ```
 
 ### A rejected body fails with exit 1
 
 ```sh
-c8 cluster-api process-instances search --body '{"filter":{"noSuchField":1}}'
+c8 cluster-api process-instances search --body '{"filter":{"noSuchField":1}}' --json
 ```
 
 exit: 1
 
-```expect contains stderr
-Failed to cluster-api
+```expect json stderr
+{"status": "error", "code": "request-rejected", "problem": {"status": 400}}
 ```
 
 ## Phase 2: refresh from the cluster
