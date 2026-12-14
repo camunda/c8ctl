@@ -98,7 +98,7 @@ Use `--extensions` to add more types to the directory scan (merged with the defa
 c8 deploy ./my-project --extensions=.md,.txt
 ```
 
-Use `--all-extensions` to include every server-supported type (`.md`, `.txt`, `.xml`, `.rpa`, `.json`, `.config`, `.yml`, `.yaml`) without naming each one:
+Use `--all-extensions` to include every server-supported type (`.md`, `.txt`, `.xml`, `.rpa`, `.json`, `.config`, `.yml`, `.yaml`) without naming each one. `--extensions` and `--all-extensions` need Camunda 8.10 or later; on 8.8 and 8.9 the CLI prints a warning and scans the default extensions only:
 
 ```bash
 c8 deploy ./my-project --all-extensions
@@ -264,7 +264,7 @@ c8 watch --extensions=.bpmn,.dmn,.form
 c8 watch --force
 ```
 
-By default, the CLI monitors the same extensions used by `deploy`. Use `--extensions` to override. Use `--force` to continue watching after deployment errors.
+By default, the CLI monitors the same extensions used by `deploy`. Use `--extensions` to add more types (merged with the defaults) or `--all-extensions` to watch every server-supported type. Both need Camunda 8.10 or later: on 8.8 and 8.9 the CLI prints a warning and watches the default extensions. Use `--force` to continue watching after deployment errors.
 
 When watching inside a project (a folder tree containing a `camunda.json` marker file), use `--project` to watch and redeploy the entire project on each change. The legacy flags `--process-application` and `--pa` remain as deprecated aliases:
 
@@ -281,7 +281,7 @@ When the project defines [`deployResources`](#select-resources-with-deployresour
 
 ### Continue watching after deployment errors
 
-By default, the CLI stops watching when a deployment fails with an error. Use `--force` to continue watching and redeploy on subsequent file changes, even after errors:
+When the cluster rejects a resource (`INVALID_ARGUMENT`, for example invalid BPMN), the CLI reports the error and keeps watching, so you can fix the file and save it again. Any other deployment error, such as an unreachable cluster, is meant to stop watching; currently the CLI reports it and keeps watching (known defect). Use `--force` to continue watching and redeploy on subsequent file changes after those errors too:
 
 ```bash
 c8 watch --force
