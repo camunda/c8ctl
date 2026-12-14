@@ -1,0 +1,63 @@
+---
+import "../styles/global.css";
+import { absoluteUrl, links, url } from "../lib/url";
+
+interface Props {
+	title?: string;
+	description?: string;
+	/** Active nav item. */
+	section?: "home" | "blog";
+}
+
+const {
+	title,
+	description = "c8ctl is the official Camunda 8 CLI: one entry point for humans, scripts and AI agents.",
+	section,
+} = Astro.props;
+const fullTitle = title ? `${title} · c8ctl` : "c8ctl · the Camunda 8 CLI";
+const canonical = new URL(Astro.url.pathname, Astro.site).href;
+---
+
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>{fullTitle}</title>
+		<meta name="description" content={description} />
+		<meta name="color-scheme" content="light dark" />
+		<link rel="canonical" href={canonical} />
+		<link rel="icon" href={url("favicon.svg")} type="image/svg+xml" />
+		<link rel="alternate" type="application/rss+xml" title="c8ctl blog" href={absoluteUrl("rss.xml")} />
+		<meta property="og:title" content={fullTitle} />
+		<meta property="og:description" content={description} />
+		<meta property="og:type" content="website" />
+		<meta property="og:url" content={canonical} />
+	</head>
+	<body>
+		<a class="skip-link" href="#main">Skip to content</a>
+		<header class="site-header">
+			<div class="wrap">
+				<a class="brand" href={url()}>c8ctl</a>
+				<nav class="nav" aria-label="Main">
+					<a href={url()} aria-current={section === "home" ? "page" : undefined}>Home</a>
+					<a href={url("blog/")} aria-current={section === "blog" ? "page" : undefined}>Blog</a>
+					<a href={links.docs}>Docs</a>
+					<a href={links.repo}>GitHub</a>
+					<a href={links.npm}>npm</a>
+				</nav>
+			</div>
+		</header>
+		<main id="main"><slot /></main>
+		<footer class="site-footer">
+			<div class="wrap">
+				<span>c8ctl is MIT licensed and maintained by Camunda.</span>
+				<ul>
+					<li><a href={links.repo}>Source</a></li>
+					<li><a href={links.releases}>Releases</a></li>
+					<li><a href={url("rss.xml")}>RSS</a></li>
+				</ul>
+			</div>
+		</footer>
+	</body>
+</html>

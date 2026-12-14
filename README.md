@@ -75,6 +75,8 @@ The full documentation is maintained in this repository under [`docs/`](docs/) a
 
 The `docs/` pages are the single source of truth. When you change CLI behavior, update the relevant page here; a workflow syncs them to camunda-docs.
 
+Release digests and news live on the [c8ctl blog](https://camunda.github.io/c8ctl/blog/).
+
 ## Quick start
 
 ```bash

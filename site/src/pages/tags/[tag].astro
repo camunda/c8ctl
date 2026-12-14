@@ -1,0 +1,34 @@
+---
+import Base from "../../layouts/Base.astro";
+import { formatDate, getPosts } from "../../lib/posts";
+import { url } from "../../lib/url";
+
+export async function getStaticPaths() {
+	const posts = await getPosts();
+	const tags = [...new Set(posts.flatMap((p) => p.data.tags))];
+	return tags.map((tag) => ({
+		params: { tag },
+		props: { tag, posts: posts.filter((p) => p.data.tags.includes(tag)) },
+	}));
+}
+
+const { tag, posts } = Astro.props;
+---
+
+<Base title={`#${tag}`} section="blog">
+	<div class="wrap narrow">
+		<h1 class="page-title">Posts tagged #{tag}</h1>
+		<ul class="post-list">
+			{
+				posts.map((p) => (
+					<li>
+						<h2><a href={url(`blog/${p.id}/`)}>{p.data.title}</a></h2>
+						<div class="meta"><time datetime={p.data.date.toISOString()}>{formatDate(p.data.date)}</time></div>
+						<p>{p.data.summary}</p>
+					</li>
+				))
+			}
+		</ul>
+		<p><a href={url("blog/")}>&larr; All posts</a></p>
+	</div>
+</Base>
