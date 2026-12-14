@@ -5,10 +5,15 @@ on:
 
   pull_request:
     branches: [ main ]
+    # `labeled` re-runs the suite when `ci:full-macos` is added (#1249).
+    types: [ opened, synchronize, reopened, labeled ]
   # A merge queue on main needs `Tests passed` (test-gate) on merge-group refs.
   # Agentic jobs are gated on inputs.agentic_task, which is empty here, so they skip.
   merge_group:
     types: [ checks_requested ]
+  # Weekly full-matrix run on main, including macOS on every Node version (#1249).
+  schedule:
+    - cron: '17 4 * * 1'
   workflow_dispatch:
     inputs:
       agentic_task:
@@ -198,6 +203,10 @@ jobs:
         node: [22, 24, 26]
         os: ${{ fromJSON(inputs.os || '["ubuntu-latest","macos-latest","windows-latest"]') }}
         shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']
+        # macOS runners are scarce (#1249): a pull request runs macOS on
+        # Node 26 only. The merge queue, the weekly schedule, manual runs and
+        # a PR labelled `ci:full-macos` run every Node version on macOS.
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full-macos') && '[{"os":"macos-latest","node":22},{"os":"macos-latest","node":24}]' || '[]') }}
 
     steps:
       - name: Checkout code
@@ -428,3 +437,27 @@ jobs:
       - name: Fail if any required job did not succeed
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
         run: exit 1
+
+  # A failed weekly run has no PR to show it on, so open or update an issue (#1249).
+  notify-scheduled-failure:
+    name: Report scheduled failure
+    needs: [test-gate]
+    if: ${{ always() && github.event_name == 'schedule' && needs.test-gate.result != 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Scheduled full-matrix Test run failed"
+          body="The weekly full-matrix Test run on main failed: $RUN_URL"
+          number=$(gh issue list --state open --search "\"$title\" in:title" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n1)
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"$'\n\nType: bug\nFound-by: ci\nAffects: main\nSeverity: medium'
+          fi

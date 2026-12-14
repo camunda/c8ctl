@@ -114,4 +114,25 @@ describe("CI workflows (#669)", () => {
 			);
 		}
 	});
+
+	test("macOS runs Node 26 only on PRs, the full matrix elsewhere (#1249)", () => {
+		const workflow = read("test.yml");
+		assert.match(workflow, /^ {2}schedule:\n {4}- cron: /m);
+		assert.match(workflow, /^ {2}merge_group:/m);
+		assert.match(workflow, /types: \[[^\]]*\blabeled\b[^\]]*\]/);
+		const unit = jobBlock(workflow, "unit-test");
+		assert.match(unit, /node: \[22, 24, 26\]/);
+		const exclude = unit.match(/^ {8}exclude: \$\{\{ (.+) \}\}$/m)?.[1] ?? "";
+		assert.equal(
+			exclude,
+			'fromJSON(github.event_name == \'pull_request\' && !contains(github.event.pull_request.labels.*.name, \'ci:full-macos\') && \'[{"os":"macos-latest","node":22},{"os":"macos-latest","node":24}]\' || \'[]\')',
+			"exclude macOS Node 22/24 on unlabelled pull_request runs only",
+		);
+		const gate = jobBlock(workflow, "test-gate");
+		assert.match(gate, /needs: \[[^\]]*\bunit-test\b/);
+		const notify = jobBlock(workflow, "notify-scheduled-failure");
+		assert.match(notify, /github\.event_name == 'schedule'/);
+		assert.match(notify, /gh issue create/);
+		assert.match(notify, /gh issue comment/);
+	});
 });
