@@ -22,8 +22,12 @@ const muted = () => marker !== undefined && fs.existsSync(`${marker}.mute`);
 setInterval(() => {
 	if (marker !== undefined && fs.existsSync(`${marker}.emit`)) {
 		const name = fs.readFileSync(`${marker}.emit`, "utf8");
-		fs.rmSync(`${marker}.emit`);
-		for (const callback of callbacks) callback("rename", name, true);
+		// An empty file may be one the test opened but has not written yet:
+		// leave it for the next tick rather than lose the named event.
+		if (name !== "") {
+			fs.rmSync(`${marker}.emit`);
+			for (const callback of callbacks) callback("rename", name, true);
+		}
 	}
 	if (!inject || !nameless()) return;
 	for (const callback of callbacks) callback("change", null);
