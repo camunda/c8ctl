@@ -103,11 +103,11 @@ Invalid URL format. Accepted URL formats include file://, https://, git://
 ### load --from a local directory
 
 ```sh
-c8 load plugin --from file://./plugins/js-plugin
+c8 load plugin --from {{cwdUrl}}/plugins/js-plugin
 ```
 
 ```expect contains
-Plugin loaded successfully from URL [Key: file://./plugins/js-plugin]
+Plugin loaded successfully from URL [Key: {{cwdUrl}}/plugins/js-plugin]
 ```
 
 ### load --from --force loads a second plugin
@@ -116,11 +116,11 @@ Plugin loaded successfully from URL [Key: file://./plugins/js-plugin]
 store the load works as without it.
 
 ```sh
-c8 load plugin --from file://./plugins/plugin-with-flags --force
+c8 load plugin --from {{cwdUrl}}/plugins/plugin-with-flags --force
 ```
 
 ```expect contains
-Plugin loaded successfully from URL [Key: file://./plugins/plugin-with-flags]
+Plugin loaded successfully from URL [Key: {{cwdUrl}}/plugins/plugin-with-flags]
 ```
 
 ### The plugin's command runs
@@ -164,7 +164,7 @@ c8ctl-plugin-test-flags
 ```
 
 ```expect contains
-file://./plugins/js-plugin
+{{cwdUrl}}/plugins/js-plugin
 ```
 
 ### list --json
@@ -174,7 +174,7 @@ c8 list plugin --json
 ```
 
 ```expect json
-[{"Name": "@c8ctl/sample-js-plugin", "Version": "1.0.0", "Source": "file://./plugins/js-plugin"}, {"Name": "c8ctl-plugin-test-flags", "Version": "1.0.0"}]
+[{"Name": "@c8ctl/sample-js-plugin", "Version": "1.0.0", "Source": "{{cwdUrl}}/plugins/js-plugin"}, {"Name": "c8ctl-plugin-test-flags", "Version": "1.0.0"}]
 ```
 
 ### list --all
