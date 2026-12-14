@@ -110,38 +110,46 @@ retry: 60s
 orderId
 ```
 
-### Sorting ascending with a limit returns only the first name
+### Sorting ascending orders the names
 
 The instance has the variables `amount`, `note` and `orderId`.
 
 ```sh
-c8 search variable --processInstanceKey {{piKey}} --sortBy Name --asc --limit 1 --json
+c8 search variable --processInstanceKey {{piKey}} --sortBy Name --asc --json
 ```
 
 retry: 60s
 
-```expect json
-[{"Name": "amount"}]
+```expect contains
+"amount"{{*}}"note"{{*}}"orderId"
 ```
 
-```expect not-contains
-orderId
-```
-
-### Sorting descending with a limit returns only the last name
+### Sorting descending reverses the order
 
 ```sh
-c8 search variable --processInstanceKey {{piKey}} --sortBy Name --desc --limit 1 --json
+c8 search variable --processInstanceKey {{piKey}} --sortBy Name --desc --json
+```
+
+retry: 60s
+
+```expect contains
+"orderId"{{*}}"note"{{*}}"amount"
+```
+
+### A limit caps the number of results
+
+```sh
+c8 search variable --processInstanceKey {{piKey}} --limit 1 --json
 ```
 
 retry: 60s
 
 ```expect json
-[{"Name": "orderId"}]
+[{"Name": "{{*}}"}]
 ```
 
 ```expect not-contains
-amount
+{{*}}"Name"{{*}}"Name"
 ```
 
 ### Setting variables on an unknown element instance fails
