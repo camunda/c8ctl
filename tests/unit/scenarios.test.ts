@@ -21,6 +21,7 @@ import {
 } from "../utils/scenario-coverage.ts";
 import {
 	CREDENTIAL_ENV,
+	camundaVersionSkip,
 	globToRegExp,
 	matches,
 	parseCommand,
@@ -120,6 +121,29 @@ describe("scenario parsing", () => {
 			(e: unknown) =>
 				e instanceof ScenarioSyntaxError && e.message.startsWith("y.md:3:"),
 		);
+	});
+
+	test("camunda: sets the oldest Camunda version a scenario runs on", () => {
+		const body = "# V\n\n### S\n```sh\nc8 help\n```\n";
+		const s = parseScenario("v.md", `---\ncamunda: 8.9\n---\n${body}`);
+		assert.strictEqual(s.camunda, "8.9");
+		assert.strictEqual(parseScenario("v.md", body).camunda, undefined);
+		assert.throws(
+			() => parseScenario("v.md", "---\ncamunda: latest\n---\n"),
+			/camunda must be a minor version/,
+		);
+		assert.match(
+			camundaVersionSkip("8.9", "8.8") ?? "",
+			/needs Camunda 8\.9\+ \(CAMUNDA_VERSION=8\.8\)/,
+		);
+		assert.strictEqual(camundaVersionSkip("8.9", "8.9"), undefined);
+		assert.strictEqual(camundaVersionSkip("8.9", "8.10"), undefined);
+		assert.strictEqual(
+			camundaVersionSkip("8.10", "8.9.3"),
+			"needs Camunda 8.10+ (CAMUNDA_VERSION=8.9.3)",
+		);
+		assert.strictEqual(camundaVersionSkip("8.9", undefined), undefined);
+		assert.strictEqual(camundaVersionSkip(undefined, "8.8"), undefined);
 	});
 
 	test("unknown setup keys and expect options are rejected", () => {

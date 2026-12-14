@@ -80,6 +80,8 @@ export interface Scenario {
 	profiles: { name: string; baseUrl?: string }[];
 	useProfile?: string;
 	tenant?: string;
+	/** Oldest Camunda minor version (e.g. `8.9`) the scenario runs on. */
+	camunda?: string;
 	steps: Step[];
 }
 
@@ -88,6 +90,26 @@ export class ScenarioSyntaxError extends Error {
 		super(`${file}:${line}: ${message}`);
 		this.name = "ScenarioSyntaxError";
 	}
+}
+
+/**
+ * Why a scenario that needs Camunda `minimum` (e.g. `8.9`) is skipped on
+ * the cluster `CAMUNDA_VERSION` names, or undefined when it runs. A
+ * missing or unparsable version runs every scenario.
+ */
+export function camundaVersionSkip(
+	minimum: string | undefined,
+	version: string | undefined,
+): string | undefined {
+	if (minimum === undefined || version === undefined) return undefined;
+	const parse = (v: string) => /^(\d+)\.(\d+)/.exec(v)?.slice(1).map(Number);
+	const want = parse(minimum);
+	const have = parse(version);
+	if (!want || !have) return undefined;
+	const older = have[0] < want[0] || (have[0] === want[0] && have[1] < want[1]);
+	return older
+		? `needs Camunda ${minimum}+ (CAMUNDA_VERSION=${version})`
+		: undefined;
 }
 
 // ─── Parsing ─────────────────────────────────────────────────────────────────
@@ -130,6 +152,7 @@ const KNOWN_SETUP = new Set([
 	"profile",
 	"use-profile",
 	"tenant",
+	"camunda",
 ]);
 
 /** Parse one scenario file's text. `file` is used in messages only. */
@@ -170,6 +193,15 @@ export function parseScenario(file: string, source: string): Scenario {
 		);
 	}
 
+	const camunda = meta.get("camunda");
+	if (camunda && !/^\d+\.\d+$/.test(camunda.value)) {
+		throw new ScenarioSyntaxError(
+			file,
+			camunda.line,
+			`camunda must be a minor version such as 8.9, not ${camunda.value}`,
+		);
+	}
+
 	const scenario: Scenario = {
 		file,
 		title: file,
@@ -183,6 +215,7 @@ export function parseScenario(file: string, source: string): Scenario {
 		profiles,
 		useProfile: meta.get("use-profile")?.value,
 		tenant: meta.get("tenant")?.value,
+		...(camunda && { camunda: camunda.value }),
 		steps: [],
 	};
 
@@ -918,6 +951,7 @@ export function renderChecklist(scenarios: readonly Scenario[]): string {
 		out.push(`## ${s.title}`, "", `Source: \`${s.file}\``);
 		const setup: string[] = [];
 		if (s.cluster) setup.push("needs a cluster");
+		if (s.camunda) setup.push(`Camunda ${s.camunda}+`);
 		if (s.fixtures.length > 0) setup.push(`fixtures: ${s.fixtures.join(", ")}`);
 		if (s.profiles.length > 0) {
 			setup.push(`profiles: ${s.profiles.map((p) => p.name).join(", ")}`);

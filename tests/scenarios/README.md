@@ -76,6 +76,7 @@ The instance is listed in Operate.
 | `use-profile: name` | Makes that profile active, as `c8 use profile` would. |
 | `tenant: id` | The active tenant, as `c8 use tenant` would. |
 | `output: text \| json` | The session output mode (default `text`). |
+| `camunda: 8.9` | The oldest Camunda minor version the scenario needs. It is skipped when `CAMUNDA_VERSION` names an older one (and runs when it is unset). |
 
 Every scenario command runs with an environment built from an empty base: a
 temporary `HOME` and config dirs, its data dir, `CAMUNDA_BASE_URL`, the variables

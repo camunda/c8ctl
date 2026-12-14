@@ -15,6 +15,7 @@ import { describe, test } from "node:test";
 import { integrationGate } from "../../scripts/run-integration-tests.ts";
 import {
 	allScenarioFiles,
+	camundaVersionSkip,
 	parseScenario,
 	prepareScenario,
 	ROOT,
@@ -38,7 +39,7 @@ for (const file of files) {
 	const skipReason =
 		scenario.cluster && !gate.run
 			? "needs a cluster: run through npm run test:scenarios with C8CTL_INTEGRATION=1"
-			: undefined;
+			: camundaVersionSkip(scenario.camunda, process.env.CAMUNDA_VERSION);
 	describe(file, { concurrency: 1 }, () => {
 		const ctx = skipReason
 			? undefined
