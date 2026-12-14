@@ -5,6 +5,7 @@ This guide covers development setup, testing, project structure, and how to add 
 ## Development
 
 - **Native TypeScript**: Runs directly with Node.js 22.20+ or 24.5+ (no compilation needed)
+- **Development Node version**: Node.js 26 ([.nvmrc](.nvmrc)), which the release tooling needs. On Node 22 or 24, everything except releasing works; `npm ci` warns `EBADENGINE` for the `semantic-release` packages.
 
 ### Running the CLI
 
