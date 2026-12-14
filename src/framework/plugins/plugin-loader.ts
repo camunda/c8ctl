@@ -121,6 +121,13 @@ export interface PluginCtx {
 	suspiciousFlagValues?: string[];
 	/** Host logger — use `logger.json(...)` for structured output. */
 	logger: Logger;
+	/**
+	 * Render this command's host help (the same output as
+	 * `c8ctl help <command>`), derived from the plugin's metadata (#251).
+	 * Use it instead of a hand-built usage block, e.g. when the command is
+	 * run without a subcommand.
+	 */
+	showHelp?: () => Promise<void>;
 	/** Interactive prompts — arrow-key menu, checkbox list and yes/no confirmation. */
 	prompt: {
 		select: <T>(config: SelectConfig<T>) => Promise<SelectResult<T>>;
@@ -152,6 +159,23 @@ export interface PluginCommands {
 	[commandName: string]: PluginCommand;
 }
 
+/** One subcommand of a plugin command (#251). */
+export interface PluginSubcommandMeta {
+	name: string;
+	description: string;
+	/** Other names for the subcommand, e.g. `log` for `logs`. */
+	aliases?: string[];
+	/** Positional arguments shown in the usage line, e.g. `[<version>]`. */
+	positionals?: string;
+}
+
+/** A custom section of a plugin command's help (#251). */
+export interface PluginHelpSection {
+	title: string;
+	lines?: string[];
+	render?: () => string[];
+}
+
 export interface PluginMetadata {
 	name?: string;
 	description?: string;
@@ -172,8 +196,19 @@ export interface PluginCommandMeta {
 	description?: string;
 	helpDescription?: string;
 	examples?: { command: string; description: string }[];
-	/** Subcommands for shell completion (e.g. cluster → start, stop, status). */
-	subcommands?: { name: string; description: string }[];
+	/**
+	 * Subcommands, used by help and shell completion (e.g. cluster → start,
+	 * stop, status). See {@link PluginSubcommandMeta}.
+	 */
+	subcommands?: PluginSubcommandMeta[];
+	/**
+	 * Extra help sections rendered after the flags (#251), e.g. the accepted
+	 * version formats. `lines` is static; `render` computes the lines when
+	 * help is shown (dynamic content such as resolved version aliases). It
+	 * must be synchronous and must not block on the network. When both are
+	 * given, `lines` comes first.
+	 */
+	sections?: PluginHelpSection[];
 	/**
 	 * If true, c8ctl strips GLOBAL_FLAGS from argv and forwards everything
 	 * else verbatim to the bare-function handler. Help and JSON help
@@ -982,8 +1017,10 @@ export interface PluginCommandInfo {
 	description?: string;
 	helpDescription?: string;
 	examples?: { command: string; description: string }[];
-	/** Subcommands for shell completion (e.g. cluster → start, stop, status). */
-	subcommands?: { name: string; description: string }[];
+	/** Subcommands for help and shell completion (e.g. cluster → start, stop, status). */
+	subcommands?: PluginSubcommandMeta[];
+	/** Custom help sections (#251). */
+	sections?: PluginHelpSection[];
 	/** True when the command opted into the #366 passthrough contract. */
 	passthrough?: boolean;
 	/** Required when passthrough is true — short text that names the boundary. */
@@ -1050,6 +1087,7 @@ export function getPluginCommandsInfo(): PluginCommandInfo[] {
 				helpDescription: meta?.helpDescription,
 				examples: meta?.examples,
 				subcommands: meta?.subcommands,
+				sections: meta?.sections,
 				passthrough: meta?.passthrough === true ? true : undefined,
 				passthroughHint: meta?.passthroughHint,
 				flagsHint: meta?.flagsHint,

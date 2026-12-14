@@ -644,7 +644,7 @@ export const metadata = {
       passthroughHint:
         '--purge, --debug, --port, --physical-tenants, --from, --as and --c8-version are read by the plugin. For local management, physical-tenants and --physical-tenant are forwarded unchanged to a compatible c8run release.',
       flagsHint: [
-        '--c8-version <version>  Camunda version, alias or major.minor (all subcommands; start/install/delete/purge also accept it as a positional <version>)',
+        '--c8-version <version>  Camunda version, alias or major.minor (default: stable; all subcommands; start/install/delete/purge also accept it as a positional <version>)',
         '--debug                 (start, stop) Stream raw c8run output',
         '--purge                 (stop only) Also delete runtime data after stopping',
         '--from <dir>            (install only) Link a locally built c8run instead of downloading it',
@@ -653,27 +653,48 @@ export const metadata = {
         '--port <number>          (start only) Main Camunda HTTP port (default 8080; gRPC 26500 and health 9600 stay fixed)',
         '--physical-tenant <id>   (secrets only) Scope secrets to one physical tenant (also --physical-tenant=<id>)',
       ],
+      helpDescription:
+        'Download (if needed), start, stop and inspect a local Camunda 8 cluster run by c8run. ' +
+        'start uses a locally installed version if available; install always checks the remote for a newer rolling release.',
       subcommands: [
-        { name: 'start', description: 'Start local Camunda 8 cluster' },
-        { name: 'stop', description: 'Stop local Camunda 8 cluster' },
-        { name: 'status', description: 'Show cluster status' },
-        { name: 'list', description: 'List locally cached versions' },
-        { name: 'list-remote', description: 'List remote versions' },
-        { name: 'install', description: 'Download a version' },
-        { name: 'delete', description: 'Remove a cached version' },
-        { name: 'log', description: 'Stream cluster logs' },
-        { name: 'logs', description: 'Stream cluster logs' },
+        { name: 'start', positionals: '[<version>] [--debug] [--port <number>] [--physical-tenants <ids>]', description: 'Download (if needed) and start a local Camunda 8 cluster' },
+        { name: 'stop', positionals: '[--purge] [--debug]', description: 'Stop the running local Camunda 8 cluster (--purge also deletes runtime data)' },
+        { name: 'status', description: 'Show whether a cluster is running and connection details' },
+        { name: 'logs', aliases: ['log'], description: 'Stream log output from the running cluster' },
+        { name: 'list', description: 'List locally cached versions and available version aliases' },
+        { name: 'list-remote', description: 'List all versions available on the remote download server' },
+        { name: 'install', positionals: '<version> | --from <dir> [--as <version>]', description: 'Download a version without starting it, or link a local c8run build' },
+        { name: 'delete', positionals: '<version>', description: 'Remove a locally cached version to reclaim disk space' },
+        { name: 'purge', positionals: '<version>', description: 'Delete runtime data for a version (binary stays intact, next start is fresh)' },
+        { name: 'secrets', positionals: '[--c8-version <version>] [--physical-tenant <id>] <set|list|path|delete|import|...>', description: 'Manage local development secrets (forwarded to c8run)' },
+        { name: 'physical-tenants', positionals: '[--c8-version <version>] <add|list|remove|reset|path|help>', description: 'Manage local physical tenants (Camunda 8.10+; forwarded to c8run)' },
+      ],
+      sections: [
         {
-          name: 'purge',
-          description: 'Delete runtime data (keeps binary) so the next start is fresh',
+          title: 'A <version> can be',
+          lines: [
+            'stable / alpha         Named aliases',
+            '8.8, 8.9               Major.minor — rolling release for that minor',
+            '8.9.0-alpha5           Exact pinned version',
+          ],
         },
         {
-          name: 'secrets',
-          description: 'Manage local development secrets (passed through to c8run)',
+          title: 'Version aliases',
+          // Dynamic: the cached result of the last remote discovery, else the
+          // package.json fallback. Never blocks on the network.
+          render: () =>
+            getVersionAliasEntriesSync().map(
+              ([alias, resolved]) => `${alias.padEnd(ALIAS_COLUMN_WIDTH)} → ${resolved}`,
+            ),
         },
         {
-          name: 'physical-tenants',
-          description: 'Manage local physical tenants (passed through to c8run; Camunda 8.10+)',
+          title: 'Secrets and physical tenants',
+          lines: [
+            'secrets delegates to c8run\'s own "secrets" command.',
+            'physical-tenants and --physical-tenant are forwarded unchanged to a compatible c8run release.',
+            'c8ctl never sees or stores a secret value. Run "c8ctl cluster secrets help"',
+            'for c8run\'s own secrets help (--help here belongs to c8ctl).',
+          ],
         },
       ],
       examples: [
@@ -5614,89 +5635,14 @@ export const commands = {
     }
 
     if (!parsed.subcommand || !VALID_SUBCOMMANDS.includes(parsed.subcommand)) {
-      printLine('Usage:');
-      printLine('  c8ctl cluster start [<version>] [--debug]');
-      printLine('  c8ctl cluster stop [--purge]');
-      printLine('  c8ctl cluster status');
-      printLine('  c8ctl cluster logs              (alias: log)');
-      printLine('  c8ctl cluster list');
-      printLine('  c8ctl cluster list-remote');
-      printLine('  c8ctl cluster install <version>');
-      printLine('  c8ctl cluster install --from <dir> [--as <version>]');
-      printLine('  c8ctl cluster delete <version>');
-      printLine('  c8ctl cluster purge <version>');
-      printLine(
-        '  c8ctl cluster secrets [--c8-version <version>] [--physical-tenant <id>] <set|list|path|delete|import|...>',
-      );
-      printLine('  c8ctl cluster physical-tenants [--c8-version <version>] <add|list|remove|reset|path|help>');
-      printLine();
-      printLine('Subcommands:');
-      printLine('  start        Download (if needed) and start a local Camunda 8 cluster');
-      printLine('  stop         Stop the running local Camunda 8 cluster (--purge also deletes runtime data)');
-      printLine('  status       Show whether a cluster is running and connection details');
-      printLine('  logs         Stream log output from the running cluster');
-      printLine('  list         List locally cached versions and available version aliases');
-      printLine('  list-remote  List all versions available on the remote download server');
-      printLine('  install      Download a version without starting it');
-      printLine('  delete       Remove a locally cached version to reclaim disk space');
-      printLine('  purge        Delete runtime data for a version (binary stays intact, next start is fresh)');
-      printLine('  secrets      Manage local development secrets (forwarded to c8run)');
-      printLine('  physical-tenants  Manage local physical tenants (Camunda 8.10+; forwarded to c8run)');
-      printLine();
-      printLine('Options:');
-      printLine(
-        '  --c8-version <version> Camunda version, alias, or major.minor (default: stable); works for every subcommand',
-      );
-      printLine('  <version>              Positional alias for --c8-version (start, install, delete, purge)');
-      printLine(
-        '  --debug                Stream raw c8run output and startup diagnostics (spawn command, health checks)',
-      );
-      printLine('  --from <dir> [--as <version>] (install only) Link a locally built c8run instead of downloading');
-      printLine('  --purge                (stop only) also delete runtime data after stopping');
-      printLine('  --physical-tenants <ids> (start only) Extra physical tenants for this run; repeatable');
-      printLine(
-        '  --physical-tenant <id>   (secrets only) Scope secrets to one physical tenant (also --physical-tenant=<id>)',
-      );
-      printLine();
-      printLine('A <version> can be:');
-      printLine('  stable / alpha         Named aliases');
-      printLine('  8.8, 8.9               Major.minor — rolling release for that minor');
-      printLine('  8.9.0-alpha5           Exact pinned version');
-      printLine();
-      printLine('  start uses a locally installed version if available.');
-      printLine('  install always checks the remote for a newer rolling release.');
-      printLine();
-      printLine('Version aliases:');
-      for (const [alias, resolved] of getVersionAliasEntriesSync()) {
-        printLine(`  ${alias.padEnd(ALIAS_COLUMN_WIDTH)} → ${resolved}`);
+      // Help is rendered by the host from `metadata` (#251), the single
+      // source of truth for usage, subcommands, flags and examples.
+      if (parsed.subcommand) logger.error(`Unknown subcommand "${parsed.subcommand}".`);
+      if (typeof ctx?.showHelp === 'function') {
+        await ctx.showHelp();
+      } else {
+        printLine('Usage: c8ctl cluster <subcommand> — run "c8ctl help cluster" for details');
       }
-      printLine();
-      printLine('Examples:');
-      printLine('  c8ctl cluster start              # Start using default alias (stable)');
-      printLine('  c8ctl cluster start stable       # Start latest stable release');
-      printLine('  c8ctl cluster start 8.8           # Start latest cached 8.8.x release');
-      printLine('  c8ctl cluster start 8.9.0-alpha5 # Start specific version');
-      printLine('  c8ctl cluster stop');
-      printLine('  c8ctl cluster status');
-      printLine('  c8ctl cluster logs              (alias: log)');
-      printLine('  c8ctl cluster list');
-      printLine('  c8ctl cluster list-remote');
-      printLine('  c8ctl cluster install 8.8');
-      printLine('  c8ctl cluster delete 8.8');
-      printLine('  c8ctl cluster purge 8.8          # Delete runtime data, keep binary');
-      printLine('  c8ctl cluster stop --purge        # Stop cluster and delete its runtime data');
-      printLine('  c8ctl cluster secrets set OPENAI_API_KEY  # Prompts, no-echo; use --stdin for automation');
-      printLine('  c8ctl cluster secrets list');
-      printLine('  c8ctl cluster secrets import .env.secrets');
-      printLine('  c8ctl cluster secrets delete OPENAI_API_KEY --yes');
-      printLine('  c8ctl cluster physical-tenants --c8-version 8.10 add sales');
-      printLine('  c8ctl cluster start 8.10 --physical-tenants sales,hr');
-      printLine('  c8ctl cluster secrets --physical-tenant sales set OPENAI_API_KEY');
-      printLine();
-      printLine('secrets delegates to c8run\'s own "secrets" command.');
-      printLine('physical-tenants and --physical-tenant are forwarded unchanged to a compatible c8run release.');
-      printLine('c8ctl never sees or stores a secret value. Run "c8ctl cluster secrets help"');
-      printLine("for c8run's own secrets help (--help here belongs to c8ctl).");
       if (parsed.subcommand) process.exitCode = 1;
       return;
     }

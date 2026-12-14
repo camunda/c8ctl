@@ -315,6 +315,68 @@ describe("CLI behavioural: help (text mode)", () => {
 		rmSync(dataDir, { recursive: true, force: true });
 	});
 
+	test("cluster help is rendered from the plugin metadata (#251)", async () => {
+		dataDir = mkdtempSync(join(tmpdir(), "c8ctl-help-test-"));
+		writeFileSync(
+			join(dataDir, "session.json"),
+			JSON.stringify({ outputMode: "text" }),
+		);
+		try {
+			// A bare `c8ctl cluster` asks the host for the same help.
+			for (const args of [["help", "cluster"], ["cluster"]]) {
+				const result = await c8text(dataDir, ...args);
+				assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+				const output = result.stdout + result.stderr;
+				for (const expected of [
+					"Usage:",
+					"c8ctl cluster start [<version>]",
+					"c8ctl cluster delete <version>",
+					"--c8-version",
+					"--debug",
+					"default: stable",
+					"A <version> can be:",
+					"Version aliases:",
+					"Secrets and physical tenants:",
+					"list-remote",
+				]) {
+					assert.ok(output.includes(expected), `missing "${expected}"`);
+				}
+				assert.match(output, /^\s+logs\s+.*\(alias: log\)$/m);
+				assert.match(output, /^\s+stable\s+→/m);
+				assert.match(output, /^\s+alpha\s+→/m);
+				const stopLine = output
+					.split("\n")
+					.find((line) => line.includes("c8ctl cluster stop"));
+				assert.ok(stopLine && !stopLine.includes("<version>"));
+			}
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	test("cluster help JSON carries aliases, positionals and sections (#251)", async () => {
+		dataDir = mkdtempSync(join(tmpdir(), "c8ctl-help-test-"));
+		try {
+			const result = await c8text(dataDir, "help", "cluster", "--json");
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			const json = JSON.parse(result.stdout);
+			const logs = json.subcommands.find(
+				(sub: { name: string }) => sub.name === "logs",
+			);
+			assert.deepStrictEqual(logs.aliases, ["log"]);
+			const start = json.subcommands.find(
+				(sub: { name: string }) => sub.name === "start",
+			);
+			assert.ok(start.positionals.startsWith("[<version>]"));
+			const aliases = json.sections.find(
+				(section: { title: string }) => section.title === "Version aliases",
+			);
+			assert.ok(aliases.lines.some((line: string) => line.includes("→")));
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
 	test("help for plugin command delegates to plugin (c8ctl help cluster)", async () => {
 		dataDir = mkdtempSync(join(tmpdir(), "c8ctl-help-test-"));
 		writeFileSync(
