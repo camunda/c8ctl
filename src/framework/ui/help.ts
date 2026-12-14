@@ -1404,6 +1404,16 @@ export async function showCommandHelp(
 		return;
 	}
 	if (logger.mode === "json") {
+		// Topic pages (env, examples, agents, resources, …) are advertised by
+		// the root help; answer them in JSON mode too instead of falling
+		// through to the "no detailed help" entry.
+		const jsonTopicPage = HELP_TOPICS.some((t) => t.name === command)
+			? renderHelpTopic(command, words[0], getPluginCommandsInfo())
+			: undefined;
+		if (jsonTopicPage !== undefined) {
+			logger.json({ command, topic: command, text: jsonTopicPage });
+			return;
+		}
 		const version = getVersion();
 		const pluginCommandsInfo = getPluginCommandsInfo();
 		const allHelp = buildHelpJson(version, pluginCommandsInfo);

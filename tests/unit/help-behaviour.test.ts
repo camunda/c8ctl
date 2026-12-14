@@ -499,3 +499,21 @@ describe("CLI behavioural: help --output", () => {
 		}
 	});
 });
+
+describe("CLI behavioural: help topic pages in JSON mode", () => {
+	for (const topic of ["env", "agents", "resources", "examples"]) {
+		test(`'c8ctl help ${topic} --json' returns the topic page`, async () => {
+			const dir = mkdtempSync(join(tmpdir(), "c8ctl-help-topic-"));
+			try {
+				const result = await c8text(dir, "help", topic, "--json");
+				assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+				const out = JSON.parse(result.stdout);
+				assert.strictEqual(out.topic, topic);
+				assert.ok(typeof out.text === "string" && out.text.length > 0);
+				assert.ok(!String(out.description ?? "").includes("No detailed help"));
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+	}
+});
