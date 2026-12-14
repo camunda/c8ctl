@@ -21,6 +21,7 @@ import {
 } from "../utils/scenario-coverage.ts";
 import {
 	CREDENTIAL_ENV,
+	camundaVersionSkip,
 	globToRegExp,
 	matches,
 	parseCommand,
@@ -122,6 +123,29 @@ describe("scenario parsing", () => {
 		);
 	});
 
+	test("camunda: sets the oldest Camunda version a scenario runs on", () => {
+		const body = "# V\n\n### S\n```sh\nc8 help\n```\n";
+		const s = parseScenario("v.md", `---\ncamunda: 8.9\n---\n${body}`);
+		assert.strictEqual(s.camunda, "8.9");
+		assert.strictEqual(parseScenario("v.md", body).camunda, undefined);
+		assert.throws(
+			() => parseScenario("v.md", "---\ncamunda: latest\n---\n"),
+			/camunda must be a minor version/,
+		);
+		assert.match(
+			camundaVersionSkip("8.9", "8.8") ?? "",
+			/needs Camunda 8\.9\+ \(CAMUNDA_VERSION=8\.8\)/,
+		);
+		assert.strictEqual(camundaVersionSkip("8.9", "8.9"), undefined);
+		assert.strictEqual(camundaVersionSkip("8.9", "8.10"), undefined);
+		assert.strictEqual(
+			camundaVersionSkip("8.10", "8.9.3"),
+			"needs Camunda 8.10+ (CAMUNDA_VERSION=8.9.3)",
+		);
+		assert.strictEqual(camundaVersionSkip("8.9", undefined), undefined);
+		assert.strictEqual(camundaVersionSkip(undefined, "8.8"), undefined);
+	});
+
 	test("unknown setup keys and expect options are rejected", () => {
 		assert.throws(
 			() => parseScenario("z.md", "---\nfoo: 1\n---\n"),
@@ -182,6 +206,50 @@ describe("scenario commands and matching", () => {
 		assert.ok(!matches(exp("exact"), "a", "a b"));
 		assert.ok(matches(exp("contains"), "Key: {{*}}]", "x Key: 12] y"));
 		assert.ok(matches(exp("contains", true), "boom", "fine"));
+	});
+
+	test("json-length matches an array of exactly N items", () => {
+		const exp = {
+			kind: "json-length" as const,
+			stream: "stdout" as const,
+			negate: false,
+			text: "",
+			line: 1,
+		};
+		assert.ok(matches(exp, "1", '[{"k": 1}]'));
+		assert.ok(matches(exp, " 0\n", "[]"));
+		assert.ok(!matches(exp, "1", '[{"k": 1}, {"k": 2}]'));
+		assert.ok(!matches(exp, "1", "[]"));
+		// Not an array, or not JSON at all.
+		assert.ok(!matches(exp, "1", '{"k": 1}'));
+		assert.ok(!matches(exp, "1", "1 item"));
+		assert.ok(!matches(exp, "0", ""));
+		// JSON lines: the last value is used.
+		assert.ok(matches(exp, "2", "[1]\n[1, 2]"));
+		assert.throws(() => matches(exp, "one", "[1]"), /non-negative integer/);
+	});
+
+	test("an expect json-length block must hold one integer", () => {
+		const ok = parseScenario(
+			"l.md",
+			"# T\n\n### L\n\n```sh\nc8 list users --json\n```\n\n```expect json-length\n1\n```\n",
+		);
+		assert.deepStrictEqual(
+			ok.steps[0].expectations.map((e) => [e.kind, e.stream, e.text]),
+			[["json-length", "stdout", "1"]],
+		);
+		for (const bad of ["x", "-1", "1.5", "", "1 2"]) {
+			assert.throws(
+				() =>
+					parseScenario(
+						"l.md",
+						`# T\n\n### L\n\n\`\`\`sh\nc8 list users --json\n\`\`\`\n\n\`\`\`expect json-length\n${bad}\n\`\`\`\n`,
+					),
+				(e: unknown) =>
+					e instanceof ScenarioSyntaxError && e.message.startsWith("l.md:9:"),
+				`json-length body ${JSON.stringify(bad)}`,
+			);
+		}
 	});
 
 	test("json subset matches nested objects, arrays and wildcards", () => {

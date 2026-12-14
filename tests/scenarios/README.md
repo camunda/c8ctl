@@ -76,6 +76,7 @@ The instance is listed in Operate.
 | `use-profile: name` | Makes that profile active, as `c8 use profile` would. |
 | `tenant: id` | The active tenant, as `c8 use tenant` would. |
 | `output: text \| json` | The session output mode (default `text`). |
+| `camunda: 8.9` | The oldest Camunda minor version the scenario needs. It is skipped when `CAMUNDA_VERSION` names an older one (and runs when it is unset). |
 
 Every scenario command runs with an environment built from an empty base: a
 temporary `HOME` and config dirs, its data dir, `CAMUNDA_BASE_URL`, the variables
@@ -100,7 +101,7 @@ another scenario's (or your own) profiles and session.
 - A step has one ` ```sh ` block with one command, `c8 …` or `c8ctl …`, optionally
   prefixed with `NAME=value` environment assignments. Quotes work as in a shell;
   pipes and redirects do not.
-- ` ```expect [exact|contains|not-contains|json] [stdout|stderr] ` blocks say what
+- ` ```expect [exact|contains|not-contains|json|json-length] [stdout|stderr] ` blocks say what
   the output must show (defaults: `contains`, `stdout`). A step may have several.
   - `exact`: the whole output, ignoring trailing whitespace. An empty block means
     the stream is empty.
@@ -109,6 +110,10 @@ another scenario's (or your own) profiles and session.
     used; any non-JSON line fails the match) and contains the expected JSON as a
     subset: objects may have more keys, and each expected array item must match
     some actual item.
+  - `json-length`: the block holds one non-negative integer N; the output is JSON
+    (parsed as for `json`) and is an array of exactly N items. Use it with a
+    `json` block when the item count matters, e.g. to check `--limit=1`, since a
+    `json` array only says which items are present.
 - `{{*}}` in an expectation matches any text.
 - `{{cwdUrl}}` is the scenario's working directory as an absolute `file://` URL
   (use it rather than `file://./…`, which is not portable to Windows).

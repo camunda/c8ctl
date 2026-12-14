@@ -28,7 +28,7 @@ const FIXTURES_DIR = join(ROOT, "tests", "fixtures");
 
 // ─── Model ───────────────────────────────────────────────────────────────────
 
-export type MatcherKind = "exact" | "contains" | "json";
+export type MatcherKind = "exact" | "contains" | "json" | "json-length";
 export type Stream = "stdout" | "stderr";
 
 export interface Expectation {
@@ -80,6 +80,8 @@ export interface Scenario {
 	profiles: { name: string; baseUrl?: string }[];
 	useProfile?: string;
 	tenant?: string;
+	/** Oldest Camunda minor version (e.g. `8.9`) the scenario runs on. */
+	camunda?: string;
 	steps: Step[];
 }
 
@@ -88,6 +90,26 @@ export class ScenarioSyntaxError extends Error {
 		super(`${file}:${line}: ${message}`);
 		this.name = "ScenarioSyntaxError";
 	}
+}
+
+/**
+ * Why a scenario that needs Camunda `minimum` (e.g. `8.9`) is skipped on
+ * the cluster `CAMUNDA_VERSION` names, or undefined when it runs. A
+ * missing or unparsable version runs every scenario.
+ */
+export function camundaVersionSkip(
+	minimum: string | undefined,
+	version: string | undefined,
+): string | undefined {
+	if (minimum === undefined || version === undefined) return undefined;
+	const parse = (v: string) => /^(\d+)\.(\d+)/.exec(v)?.slice(1).map(Number);
+	const want = parse(minimum);
+	const have = parse(version);
+	if (!want || !have) return undefined;
+	const older = have[0] < want[0] || (have[0] === want[0] && have[1] < want[1]);
+	return older
+		? `needs Camunda ${minimum}+ (CAMUNDA_VERSION=${version})`
+		: undefined;
 }
 
 // ─── Parsing ─────────────────────────────────────────────────────────────────
@@ -130,6 +152,7 @@ const KNOWN_SETUP = new Set([
 	"profile",
 	"use-profile",
 	"tenant",
+	"camunda",
 ]);
 
 /** Parse one scenario file's text. `file` is used in messages only. */
@@ -170,6 +193,15 @@ export function parseScenario(file: string, source: string): Scenario {
 		);
 	}
 
+	const camunda = meta.get("camunda");
+	if (camunda && !/^\d+\.\d+$/.test(camunda.value)) {
+		throw new ScenarioSyntaxError(
+			file,
+			camunda.line,
+			`camunda must be a minor version such as 8.9, not ${camunda.value}`,
+		);
+	}
+
 	const scenario: Scenario = {
 		file,
 		title: file,
@@ -183,6 +215,7 @@ export function parseScenario(file: string, source: string): Scenario {
 		profiles,
 		useProfile: meta.get("use-profile")?.value,
 		tenant: meta.get("tenant")?.value,
+		...(camunda && { camunda: camunda.value }),
 		steps: [],
 	};
 
@@ -255,7 +288,13 @@ export function parseScenario(file: string, source: string): Scenario {
 				let stream: Stream = "stdout";
 				let negate = false;
 				for (const w of words.slice(1)) {
-					if (w === "exact" || w === "contains" || w === "json") kind = w;
+					if (
+						w === "exact" ||
+						w === "contains" ||
+						w === "json" ||
+						w === "json-length"
+					)
+						kind = w;
 					else if (w === "not-contains") {
 						kind = "contains";
 						negate = true;
@@ -264,9 +303,16 @@ export function parseScenario(file: string, source: string): Scenario {
 						throw new ScenarioSyntaxError(
 							file,
 							lineNo,
-							`unknown expect option: ${w} (use exact, contains, not-contains, json, stdout, stderr)`,
+							`unknown expect option: ${w} (use exact, contains, not-contains, json, json-length, stdout, stderr)`,
 						);
 					}
+				}
+				if (kind === "json-length" && !/^\d+$/.test(content.trim())) {
+					throw new ScenarioSyntaxError(
+						file,
+						lineNo,
+						"an ```expect json-length block holds one non-negative integer",
+					);
 				}
 				step.expectations.push({
 					kind,
@@ -617,7 +663,18 @@ export function matches(
 	actual: string,
 ): boolean {
 	let ok: boolean;
-	if (exp.kind === "json") {
+	if (exp.kind === "json-length") {
+		const want = expectedText.trim();
+		if (!/^\d+$/.test(want)) {
+			throw new Error(`expected length is not a non-negative integer: ${want}`);
+		}
+		try {
+			const value = parseJsonOutput(actual);
+			ok = Array.isArray(value) && value.length === Number(want);
+		} catch {
+			ok = false;
+		}
+	} else if (exp.kind === "json") {
 		let parsedExpected: unknown;
 		try {
 			parsedExpected = JSON.parse(expectedText);
@@ -897,11 +954,13 @@ function describeExpectations(step: Step): string[] {
 		}
 		const label = e.negate
 			? "does not contain"
-			: e.kind === "json"
-				? "JSON includes"
-				: e.kind === "exact"
-					? "prints exactly"
-					: "prints";
+			: e.kind === "json-length"
+				? "JSON array length is"
+				: e.kind === "json"
+					? "JSON includes"
+					: e.kind === "exact"
+						? "prints exactly"
+						: "prints";
 		return `${stream}${label} ${mdInline(t)}`;
 	});
 }
@@ -918,6 +977,7 @@ export function renderChecklist(scenarios: readonly Scenario[]): string {
 		out.push(`## ${s.title}`, "", `Source: \`${s.file}\``);
 		const setup: string[] = [];
 		if (s.cluster) setup.push("needs a cluster");
+		if (s.camunda) setup.push(`Camunda ${s.camunda}+`);
 		if (s.fixtures.length > 0) setup.push(`fixtures: ${s.fixtures.join(", ")}`);
 		if (s.profiles.length > 0) {
 			setup.push(`profiles: ${s.profiles.map((p) => p.name).join(", ")}`);
