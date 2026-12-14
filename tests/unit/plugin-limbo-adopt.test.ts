@@ -188,44 +188,73 @@ describe("limbo plugins are adopted (#1049)", () => {
 		assert.ok(!existsSync(dir), r.output);
 	});
 
-	test("unload plugin keeps a leftover directory another store package depends on", {
-		skip: process.platform === "win32",
-	}, () => {
-		// npm retains an uninstalled package that another package still
-		// depends on; deleting it would break the dependent plugin (A -> B).
-		const binDir = join(dataDir, "stub-bin");
-		mkdirSync(binDir, { recursive: true });
-		const stub = join(binDir, "npm");
-		writeFileSync(stub, "#!/bin/sh\nexit 0\n");
-		chmodSync(stub, 0o755);
-		const dir = join(dataDir, "plugins", "node_modules", NAME);
-		const dependent = join(
-			dataDir,
-			"plugins",
-			"node_modules",
-			"dependent-plugin",
-		);
-		mkdirSync(dependent, { recursive: true });
-		writeFileSync(
-			join(dependent, "package.json"),
-			JSON.stringify({
-				name: "dependent-plugin",
-				version: "1.0.0",
-				dependencies: { [NAME]: "^1.0.0" },
-			}),
-		);
-		writeRegistry([{ name: NAME, source: NAME }]);
-		const r = runWithEnv(
-			dataDir,
-			{ PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}` },
-			"unload",
-			"plugin",
-			NAME,
-		);
-		assert.strictEqual(r.status, 0, r.output);
-		assert.deepStrictEqual(registeredNames(dataDir), []);
-		assert.ok(existsSync(dir), r.output);
-	});
+	// npm retains an uninstalled package that another package still depends
+	// on; deleting it would break the dependent (A -> B). The dependent may
+	// sit at the top level, under a dot-prefixed scoped name, or nested under
+	// another package's node_modules. A nested consumer whose own copy
+	// shadows the root one does not need it, so the root copy goes.
+	for (const { label, rel, shadow, keeps } of [
+		{
+			label: "a top-level package",
+			rel: ["dependent-plugin"],
+			shadow: false,
+			keeps: true,
+		},
+		{
+			label: "a dot-prefixed scoped package",
+			rel: ["@scope", ".helper"],
+			shadow: false,
+			keeps: true,
+		},
+		{
+			label: "a nested package",
+			rel: ["a", "node_modules", "middle"],
+			shadow: false,
+			keeps: true,
+		},
+		{
+			label: "a nested package with its own copy",
+			rel: ["a", "node_modules", "middle"],
+			shadow: true,
+			keeps: false,
+		},
+	]) {
+		test(`unload plugin ${keeps ? "keeps" : "removes"} a leftover directory ${label} depends on`, {
+			skip: process.platform === "win32",
+		}, () => {
+			const binDir = join(dataDir, "stub-bin");
+			mkdirSync(binDir, { recursive: true });
+			const stub = join(binDir, "npm");
+			writeFileSync(stub, "#!/bin/sh\nexit 0\n");
+			chmodSync(stub, 0o755);
+			const nm = join(dataDir, "plugins", "node_modules");
+			const dir = join(nm, NAME);
+			const dependent = join(nm, ...rel);
+			mkdirSync(dependent, { recursive: true });
+			writeFileSync(
+				join(dependent, "package.json"),
+				JSON.stringify({
+					name: rel.at(-1),
+					version: "1.0.0",
+					dependencies: { [NAME]: "^1.0.0" },
+				}),
+			);
+			if (shadow) {
+				mkdirSync(join(dependent, "node_modules", NAME), { recursive: true });
+			}
+			writeRegistry([{ name: NAME, source: NAME }]);
+			const r = runWithEnv(
+				dataDir,
+				{ PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}` },
+				"unload",
+				"plugin",
+				NAME,
+			);
+			assert.strictEqual(r.status, 0, r.output);
+			assert.deepStrictEqual(registeredNames(dataDir), []);
+			assert.strictEqual(existsSync(dir), keeps, r.output);
+		});
+	}
 
 	for (const bad of ["../escape", "@scope/..", "@../x", "_plugin", ".plugin"]) {
 		test(`unload --force rejects the invalid name ${bad}`, () => {

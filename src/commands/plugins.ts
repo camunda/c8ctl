@@ -680,65 +680,105 @@ function addPluginIfFound(
 }
 
 /**
- * Top-level store packages (other than `packageName`) whose package.json
- * declares `packageName` as a dependency of any kind. Unreadable packages
+ * Store packages (other than `packageName` itself), at any depth of the
+ * `node_modules` tree, whose package.json declares `packageName` as a
+ * dependency of any kind and would resolve it to the store's top-level copy
+ * (no closer `node_modules/<packageName>` shadows it). Unreadable packages
  * count as dependents, so an unknown shape never deletes a shared copy.
  */
 function storeDependentsOf(
 	nodeModulesPath: string,
 	packageName: string,
 ): string[] {
-	const names: string[] = [];
-	let entries: string[];
-	try {
-		entries = readdirSync(nodeModulesPath);
-	} catch {
-		return ["<unreadable plugin store>"];
-	}
-	for (const entry of entries) {
-		if (entry.startsWith(".")) continue;
-		if (entry.startsWith("@")) {
-			try {
-				for (const sub of readdirSync(join(nodeModulesPath, entry))) {
-					if (!sub.startsWith(".")) names.push(`${entry}/${sub}`);
-				}
-			} catch {
-				// not a directory: skip
-			}
-		} else {
-			names.push(entry);
-		}
-	}
 	const fields = [
 		"dependencies",
 		"optionalDependencies",
 		"peerDependencies",
 	] as const;
 	const dependents: string[] = [];
-	for (const name of names) {
-		if (name === packageName) continue;
-		const pkgJsonPath = join(nodeModulesPath, name, "package.json");
-		if (!existsSync(pkgJsonPath)) continue;
+	const ownRoot = join(nodeModulesPath, packageName);
+	const MAX_DEPTH = 32;
+
+	// Package directories directly inside one node_modules directory.
+	const packagesIn = (dir: string): string[] | undefined => {
+		let entries: string[];
 		try {
-			const parsed: unknown = JSON.parse(readFileSync(pkgJsonPath, "utf-8"));
-			if (typeof parsed !== "object" || parsed === null) continue;
-			const pkg: Record<string, unknown> = { ...parsed };
-			if (
-				fields.some((f) => {
-					const deps = pkg[f];
-					return (
-						typeof deps === "object" &&
-						deps !== null &&
-						Object.hasOwn(deps, packageName)
-					);
-				})
-			) {
-				dependents.push(name);
-			}
+			entries = readdirSync(dir);
 		} catch {
-			dependents.push(name);
+			return undefined;
 		}
-	}
+		const dirs: string[] = [];
+		for (const entry of entries) {
+			// `.bin`, `.package-lock.json`, `.cache`: npm bookkeeping, not packages.
+			if (entry.startsWith(".")) continue;
+			if (entry.startsWith("@")) {
+				try {
+					// Scoped names may start with a dot (`@scope/.helper`).
+					for (const sub of readdirSync(join(dir, entry))) {
+						dirs.push(join(dir, entry, sub));
+					}
+				} catch {
+					// not a directory: skip
+				}
+			} else {
+				dirs.push(join(dir, entry));
+			}
+		}
+		return dirs;
+	};
+
+	// `shadowed`: a node_modules between this level and the store root
+	// already holds its own copy of `packageName`.
+	const walk = (dir: string, depth: number, shadowed: boolean): void => {
+		const pkgDirs = packagesIn(dir);
+		if (pkgDirs === undefined) {
+			dependents.push(`<unreadable ${dir}>`);
+			return;
+		}
+		const levelShadowed =
+			shadowed ||
+			(dir !== nodeModulesPath && existsSync(join(dir, packageName)));
+		for (const pkgDir of pkgDirs) {
+			if (pkgDir === ownRoot) continue;
+			const label = pkgDir.slice(nodeModulesPath.length + 1);
+			const nested = join(pkgDir, "node_modules");
+			const nestedShadows = existsSync(join(nested, packageName));
+			const pkgJsonPath = join(pkgDir, "package.json");
+			if (!levelShadowed && !nestedShadows && existsSync(pkgJsonPath)) {
+				try {
+					const parsed: unknown = JSON.parse(
+						readFileSync(pkgJsonPath, "utf-8"),
+					);
+					if (typeof parsed === "object" && parsed !== null) {
+						const pkg: Record<string, unknown> = { ...parsed };
+						if (
+							fields.some((f) => {
+								const deps = pkg[f];
+								return (
+									typeof deps === "object" &&
+									deps !== null &&
+									Object.hasOwn(deps, packageName)
+								);
+							})
+						) {
+							dependents.push(label);
+						}
+					}
+				} catch {
+					dependents.push(label);
+				}
+			}
+			if (existsSync(nested)) {
+				if (depth >= MAX_DEPTH) {
+					dependents.push(`<too deep ${label}>`);
+				} else {
+					walk(nested, depth + 1, levelShadowed);
+				}
+			}
+		}
+	};
+
+	walk(nodeModulesPath, 0, false);
 	return dependents;
 }
 
