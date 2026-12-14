@@ -5,6 +5,10 @@ on:
 
   pull_request:
     branches: [ main ]
+  # A merge queue on main needs `Tests passed` (test-gate) on merge-group refs.
+  # Agentic jobs are gated on inputs.agentic_task, which is empty here, so they skip.
+  merge_group:
+    types: [ checks_requested ]
   workflow_dispatch:
     inputs:
       agentic_task:

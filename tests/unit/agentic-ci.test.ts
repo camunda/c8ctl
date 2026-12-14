@@ -437,6 +437,19 @@ describe("Test workflow immutable automation path", () => {
 		assert.match(source, /github\.event\.pull_request\.title/);
 	});
 
+	it("runs on merge_group so a merge queue gets the Tests passed check", () => {
+		const source = workflow();
+		assert.match(
+			source,
+			/\n {2}merge_group:\n\s+types: \[ checks_requested \]/,
+		);
+		assert.match(
+			job("agentic-revision"),
+			/if: \$\{\{ inputs\.agentic_task != '' \}\}/,
+		);
+		assert.match(job("test-gate"), /if: always\(\)/);
+	});
+
 	it("preserves every operational matrix, job name, command and lint dependency", () => {
 		assert.match(job("lint"), /name: Lint/);
 		assert.match(job("typecheck"), /name: Typecheck/);
