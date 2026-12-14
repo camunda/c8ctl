@@ -125,61 +125,56 @@ capture: authKeyB = json:0.Key
 [{"Owner ID": "c8ctl-scn-auth-owner-b"}]
 ```
 
-### Search by resource, sorted by owner ascending, with a limit
+### Search by resource, sorted by owner ascending
 
-With two owners on the resource, `--limit=1` keeps only the first row, so
-the row shows the sort direction was applied.
-
-```sh
-c8 search authorizations --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --sortBy="Owner ID" --asc --limit=1 --json
-```
-
-```expect json
-[{"Owner ID": "c8ctl-scn-auth-owner"}]
-```
-
-```expect json-length
-1
-```
-
-### Search by resource, sorted by owner descending, with a limit
+`--sortBy` sorts the fetched rows in the CLI, after `--limit` has cut the
+page, so the sort checks fetch both rows and match their order in the
+output text.
 
 ```sh
-c8 search authorizations --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --sortBy="Owner ID" --desc --limit=1 --json
+c8 search authorizations --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --sortBy="Owner ID" --asc --json
 ```
 
-```expect json
-[{"Owner ID": "c8ctl-scn-auth-owner-b"}]
+```expect contains
+c8ctl-scn-auth-owner"{{*}}c8ctl-scn-auth-owner-b"
 ```
 
-```expect json-length
-1
+### Search by resource, sorted by owner descending
+
+```sh
+c8 search authorizations --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --sortBy="Owner ID" --desc --json
 ```
 
-### Search by resource, sorted by key ascending, with a limit
+```expect contains
+c8ctl-scn-auth-owner-b"{{*}}c8ctl-scn-auth-owner"
+```
+
+### Search by resource, sorted by key ascending
 
 The first authorization was created first, so it has the lower key.
 
 ```sh
-c8 search authorizations --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --sortBy=Key --asc --limit=1 --json
+c8 search authorizations --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --sortBy=Key --asc --json
 ```
 
-```expect json
-[{"Key": "{{authKey}}"}]
+```expect contains
+{{authKey}}"{{*}}{{authKeyB}}"
 ```
 
-```expect json-length
-1
-```
-
-### Search by resource, sorted by key descending, with a limit
+### Search by resource, sorted by key descending
 
 ```sh
-c8 search authorizations --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --sortBy=Key --desc --limit=1 --json
+c8 search authorizations --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --sortBy=Key --desc --json
 ```
 
-```expect json
-[{"Key": "{{authKeyB}}"}]
+```expect contains
+{{authKeyB}}"{{*}}{{authKey}}"
+```
+
+### Search by resource with a limit of 1 returns one row
+
+```sh
+c8 search authorizations --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --limit=1 --json
 ```
 
 ```expect json-length

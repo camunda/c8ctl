@@ -97,6 +97,8 @@ C8CTL_SCN_GLOBAL
 c8 list cluster-variables --sortBy=Name --asc --limit=100 --json
 ```
 
+retry: 60s
+
 ```expect json
 [{"Name": "C8CTL_SCN_GLOBAL", "Scope": "GLOBAL"}, {"Name": "C8CTL_SCN_GLOBAL_B", "Scope": "GLOBAL"}]
 ```
@@ -143,33 +145,36 @@ c8 list cluster-variables --sortBy=Name --desc
 C8CTL_SCN_GLOBAL
 ```
 
-### Sorting ascending with a limit of 1 returns the first name
+### Sorting ascending puts the first name first
 
-With two matching variables, `--limit=1` keeps only the first row, so the
-row shows the sort direction was applied.
+`--sortBy` sorts the fetched rows in the CLI, after `--limit` has cut the
+page, so the sort checks fetch both rows and match their order in the
+output text.
 
 ```sh
-c8 search cluster-variables --name="C8CTL_SCN_GLOBAL*" --scope=GLOBAL --sortBy=Name --asc --limit=1 --json
+c8 search cluster-variables --name="C8CTL_SCN_GLOBAL*" --scope=GLOBAL --sortBy=Name --asc --json
 ```
 
 retry: 60s
 
-```expect json
-[{"Name": "C8CTL_SCN_GLOBAL"}]
+```expect contains
+C8CTL_SCN_GLOBAL"{{*}}C8CTL_SCN_GLOBAL_B"
 ```
 
-```expect json-length
-1
-```
-
-### Sorting descending with a limit of 1 returns the last name
+### Sorting descending puts the last name first
 
 ```sh
-c8 search cluster-variables --name="C8CTL_SCN_GLOBAL*" --scope=GLOBAL --sortBy=Name --desc --limit=1 --json
+c8 search cluster-variables --name="C8CTL_SCN_GLOBAL*" --scope=GLOBAL --sortBy=Name --desc --json
 ```
 
-```expect json
-[{"Name": "C8CTL_SCN_GLOBAL_B"}]
+```expect contains
+C8CTL_SCN_GLOBAL_B"{{*}}C8CTL_SCN_GLOBAL"
+```
+
+### A limit of 1 returns one row
+
+```sh
+c8 search cluster-variables --name="C8CTL_SCN_GLOBAL*" --scope=GLOBAL --limit=1 --json
 ```
 
 ```expect json-length
