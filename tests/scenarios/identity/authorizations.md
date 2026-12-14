@@ -12,9 +12,10 @@ user hits (missing and invalid options, an unknown key) and deletes it again.
 
 Prerequisites: a disposable cluster (`C8CTL_INTEGRATION=1`,
 `CAMUNDA_BASE_URL`). No authorization may exist yet for the owner
-`c8ctl-scn-auth-owner`, and no user with that name; the scenario creates the
-user as the owner (8.8 rejects an authorization for an unknown owner) and
-removes both at the end.
+`c8ctl-scn-auth-owner` or `c8ctl-scn-auth-owner-b`, no user with either name,
+and no other authorization on the resource `c8ctl-scn-process`; the scenario
+creates the users as owners (8.8 rejects an authorization for an unknown
+owner) and removes everything at the end.
 
 ## Create
 
@@ -32,6 +33,26 @@ c8 create user --username=c8ctl-scn-auth-owner --name="Scenario Auth Owner" --pa
 
 ```sh
 c8 create authorization --ownerId=c8ctl-scn-auth-owner --ownerType=USER --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --permissions=READ_PROCESS_DEFINITION,READ_PROCESS_INSTANCE
+```
+
+```expect contains
+✓ Authorization created
+```
+
+### Create a second owner and authorization, for the sort checks
+
+```sh
+c8 create user --username=c8ctl-scn-auth-owner-b --name="Scenario Auth Owner B" --password=scn-secret-auth
+```
+
+```expect contains
+✓ User 'c8ctl-scn-auth-owner-b' created
+```
+
+### Create the second authorization
+
+```sh
+c8 create authorization --ownerId=c8ctl-scn-auth-owner-b --ownerType=USER --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --permissions=READ_PROCESS_DEFINITION
 ```
 
 ```expect contains
@@ -91,14 +112,78 @@ capture: authKey = json:0.Key
 [{"Owner ID": "c8ctl-scn-auth-owner", "Owner Type": "USER", "Resource Type": "PROCESS_DEFINITION", "Resource ID": "c8ctl-scn-process", "Permissions": "{{*}}READ_PROCESS_INSTANCE{{*}}"}]
 ```
 
-### Search by resource, sorted, with a limit
+### Search finds the second authorization's key
 
 ```sh
-c8 search authorizations --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --sortBy="Owner ID" --asc --limit=10
+c8 search auth --ownerId=c8ctl-scn-auth-owner-b --ownerType=USER --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --json
 ```
 
-```expect contains
-c8ctl-scn-auth-owner
+retry: 60s
+capture: authKeyB = json:0.Key
+
+```expect json
+[{"Owner ID": "c8ctl-scn-auth-owner-b"}]
+```
+
+### Search by resource, sorted by owner ascending, with a limit
+
+With two owners on the resource, `--limit=1` keeps only the first row, so
+the row shows the sort direction was applied.
+
+```sh
+c8 search authorizations --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --sortBy="Owner ID" --asc --limit=1 --json
+```
+
+```expect json
+[{"Owner ID": "c8ctl-scn-auth-owner"}]
+```
+
+```expect json-length
+1
+```
+
+### Search by resource, sorted by owner descending, with a limit
+
+```sh
+c8 search authorizations --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --sortBy="Owner ID" --desc --limit=1 --json
+```
+
+```expect json
+[{"Owner ID": "c8ctl-scn-auth-owner-b"}]
+```
+
+```expect json-length
+1
+```
+
+### Search by resource, sorted by key ascending, with a limit
+
+The first authorization was created first, so it has the lower key.
+
+```sh
+c8 search authorizations --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --sortBy=Key --asc --limit=1 --json
+```
+
+```expect json
+[{"Key": "{{authKey}}"}]
+```
+
+```expect json-length
+1
+```
+
+### Search by resource, sorted by key descending, with a limit
+
+```sh
+c8 search authorizations --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --sortBy=Key --desc --limit=1 --json
+```
+
+```expect json
+[{"Key": "{{authKeyB}}"}]
+```
+
+```expect json-length
+1
 ```
 
 ### Get the authorization by its key
@@ -203,6 +288,16 @@ c8 delete auth {{authKey}}
 ✓ Authorization '{{authKey}}' deleted
 ```
 
+### Delete the second authorization
+
+```sh
+c8 delete auth {{authKeyB}}
+```
+
+```expect contains
+✓ Authorization '{{authKeyB}}' deleted
+```
+
 ### The deleted authorization is gone
 
 ```sh
@@ -236,4 +331,14 @@ c8 delete user c8ctl-scn-auth-owner
 
 ```expect contains
 ✓ User 'c8ctl-scn-auth-owner' deleted
+```
+
+### Delete the second owner
+
+```sh
+c8 delete user c8ctl-scn-auth-owner-b
+```
+
+```expect contains
+✓ User 'c8ctl-scn-auth-owner-b' deleted
 ```

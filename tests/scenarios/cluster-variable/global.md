@@ -14,7 +14,8 @@ it again.
 
 Prerequisites: a disposable Camunda 8.9+ cluster (`C8CTL_INTEGRATION=1`,
 `CAMUNDA_BASE_URL`; Camunda 8.8 has no cluster variables). The global
-variable `C8CTL_SCN_GLOBAL` must not exist yet.
+variables `C8CTL_SCN_GLOBAL` and `C8CTL_SCN_GLOBAL_B` must not exist yet;
+no other global variable name may start with `C8CTL_SCN_GLOBAL`.
 
 ## Create
 
@@ -38,6 +39,16 @@ exit: 1
 
 ```expect contains stderr
 Failed to create cluster variable
+```
+
+### Create a second global variable, for the sort checks
+
+```sh
+c8 create cluster-variable C8CTL_SCN_GLOBAL_B --value='{"region":"eu-west"}'
+```
+
+```expect contains
+✓ Cluster variable 'C8CTL_SCN_GLOBAL_B' created (global)
 ```
 
 ## Read
@@ -87,7 +98,7 @@ c8 list cluster-variables --sortBy=Name --asc --limit=100 --json
 ```
 
 ```expect json
-[{"Name": "C8CTL_SCN_GLOBAL", "Scope": "GLOBAL"}]
+[{"Name": "C8CTL_SCN_GLOBAL", "Scope": "GLOBAL"}, {"Name": "C8CTL_SCN_GLOBAL_B", "Scope": "GLOBAL"}]
 ```
 
 ### Search by name with a wildcard, global scope only
@@ -99,7 +110,7 @@ c8 search cluster-variables --name="C8CTL_SCN_GLOB*" --scope=GLOBAL --fullValue 
 retry: 60s
 
 ```expect json
-[{"Name": "C8CTL_SCN_GLOBAL", "Scope": "GLOBAL", "Value": "{{*}}replicas{{*}}"}]
+[{"Name": "C8CTL_SCN_GLOBAL", "Scope": "GLOBAL", "Value": "{{*}}replicas{{*}}"}, {"Name": "C8CTL_SCN_GLOBAL_B", "Scope": "GLOBAL"}]
 ```
 
 ### Search by value, sorted, with a limit
@@ -132,14 +143,37 @@ c8 list cluster-variables --sortBy=Name --desc
 C8CTL_SCN_GLOBAL
 ```
 
-### Search cluster variables sorted ascending
+### Sorting ascending with a limit of 1 returns the first name
+
+With two matching variables, `--limit=1` keeps only the first row, so the
+row shows the sort direction was applied.
 
 ```sh
-c8 search cluster-variables --name="C8CTL_SCN_*" --sortBy=Name --asc
+c8 search cluster-variables --name="C8CTL_SCN_GLOBAL*" --scope=GLOBAL --sortBy=Name --asc --limit=1 --json
 ```
 
-```expect contains
-C8CTL_SCN_GLOBAL
+retry: 60s
+
+```expect json
+[{"Name": "C8CTL_SCN_GLOBAL"}]
+```
+
+```expect json-length
+1
+```
+
+### Sorting descending with a limit of 1 returns the last name
+
+```sh
+c8 search cluster-variables --name="C8CTL_SCN_GLOBAL*" --scope=GLOBAL --sortBy=Name --desc --limit=1 --json
+```
+
+```expect json
+[{"Name": "C8CTL_SCN_GLOBAL_B"}]
+```
+
+```expect json-length
+1
 ```
 
 ## Update
@@ -188,6 +222,16 @@ c8 delete cluster-variable C8CTL_SCN_GLOBAL
 
 ```expect contains
 ✓ Cluster variable 'C8CTL_SCN_GLOBAL' deleted (global)
+```
+
+### Delete the second variable
+
+```sh
+c8 delete cluster-variable C8CTL_SCN_GLOBAL_B
+```
+
+```expect contains
+✓ Cluster variable 'C8CTL_SCN_GLOBAL_B' deleted (global)
 ```
 
 ### The deleted variable is gone
