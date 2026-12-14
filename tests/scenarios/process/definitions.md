@@ -12,7 +12,7 @@ consistent, so the steps that read the search index retry.
 Prerequisites: a disposable cluster. The fixture `simple.bpmn` (process ID
 `simple-process`, no name) is copied into the working directory.
 
-Suspending and resuming definitions needs Camunda 8.9+ (see the manual steps
+Suspending and resuming definitions needs Camunda 8.11+ (see the manual steps
 at the end); the requests are checked in `definitions-dry-run.md`.
 
 ### Deploy the process and capture its definition key
@@ -197,9 +197,9 @@ exit: 1
 ✗ Failed to get process definition
 ```
 
-### manual: suspend and resume a definition (Camunda 8.9+)
+### manual: suspend and resume a definition (Camunda 8.11+)
 
-On a Camunda 8.9+ cluster, with `simple-user-task.bpmn` deployed:
+On a Camunda 8.11+ cluster, with `simple-user-task.bpmn` deployed:
 
 ```sh
 c8 suspend pd --processDefinitionId simple-user-task --includeProcessInstances
