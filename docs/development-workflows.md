@@ -665,12 +665,21 @@ c8 search pi --state ACTIVE --between 2024-01-01..2024-12-31 --dry-run
 
 ### Machine-readable help
 
-In JSON output mode, `c8 help` emits structured JSON describing the full command tree, flags (with types), and agent flags:
+Help comes in levels, each as text or as JSON (`--help --json` answers in JSON for that one call; the session's output mode is unchanged):
 
 ```bash
-c8 output json
-c8 help          # JSON with commands[], globalFlags[], agentFlags[], and resourceAliases
-c8 help list     # JSON for a specific command
+c8 --help --json              # root: one line per command, global and search flags
+c8 search --help --json       # verb: its resources, each with a one-line purpose
+c8 search pi --help --json    # verb + resource: only that resource's flags and examples
+c8 help pi search --json      # the same, in the other word order
+```
+
+Every level has the same shape: `level` (`root`, `verb`, `resource`, `operation` or `topic`), `command`, `usage`, `description`, optional `children`, `flags` (with `scope`: `global`, `search`, `verb` or `resource`), `examples` and `notes`, and `next`: the exact commands that show the level below (empty at a leaf). The full dump is one command, and the completion data can be queried:
+
+```bash
+c8 catalog --json                                  # every command: built-ins, plugins, cluster-api, hub, extensions
+c8 catalog --json --namespace built-in --resource pi
+c8 complete --json --line 'c8ctl search pi --st'  # what can come next
 ```
 
 ## Verbose mode

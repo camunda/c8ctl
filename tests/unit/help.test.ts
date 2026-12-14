@@ -13,7 +13,21 @@ import {
 	showVerbResources,
 	showVersion,
 } from "../../src/framework/ui/help.ts";
+import { buildVerbHelp } from "../../src/framework/ui/help-levels.ts";
 import { isRecord } from "../utils/guards.ts";
+
+/**
+ * Show a verb's help and then the help of each of its resources, like a
+ * user drilling down (`help list`, then `list pi --help`, …). Verb help
+ * lists resources only (#1194); their flags live one level down.
+ */
+async function showVerbDrillDown(verb: string): Promise<void> {
+	await showCommandHelp(verb);
+	const level = buildVerbHelp(verb);
+	for (const child of level?.json.children ?? []) {
+		await showCommandHelp(verb, [child.name]);
+	}
+}
 
 describe("Help Module", () => {
 	let consoleLogSpy: string[];
@@ -36,13 +50,13 @@ describe("Help Module", () => {
 		c8ctl.outputMode = originalOutputMode;
 	});
 
-	test("getVersion returns package version", () => {
+	test("getVersion returns package version", async () => {
 		const version = getVersion();
 		assert.ok(version);
 		assert.match(version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
 	});
 
-	test("showVersion outputs version", () => {
+	test("showVersion outputs version", async () => {
 		showVersion();
 
 		assert.strictEqual(consoleLogSpy.length, 1);
@@ -107,7 +121,7 @@ describe("Help Module", () => {
 		assert.ok(output.includes("--verbose"));
 	});
 
-	test("showVerbResources shows resources for list", () => {
+	test("showVerbResources shows resources for list", async () => {
 		showVerbResources("list");
 
 		const output = consoleLogSpy.join("\n");
@@ -120,7 +134,7 @@ describe("Help Module", () => {
 		assert.ok(output.includes("plugin"));
 	});
 
-	test("showVerbResources shows resources for get", () => {
+	test("showVerbResources shows resources for get", async () => {
 		showVerbResources("get");
 
 		const output = consoleLogSpy.join("\n");
@@ -131,7 +145,7 @@ describe("Help Module", () => {
 		assert.ok(output.includes("form"));
 	});
 
-	test("showVerbResources shows resources for create", () => {
+	test("showVerbResources shows resources for create", async () => {
 		showVerbResources("create");
 
 		const output = consoleLogSpy.join("\n");
@@ -139,7 +153,7 @@ describe("Help Module", () => {
 		assert.ok(output.includes("process-instance"));
 	});
 
-	test("showVerbResources shows resources for complete", () => {
+	test("showVerbResources shows resources for complete", async () => {
 		showVerbResources("complete");
 
 		const output = consoleLogSpy.join("\n");
@@ -148,7 +162,7 @@ describe("Help Module", () => {
 		assert.ok(output.includes("job"));
 	});
 
-	test("showVerbResources shows resources for await", () => {
+	test("showVerbResources shows resources for await", async () => {
 		showVerbResources("await");
 
 		const output = consoleLogSpy.join("\n");
@@ -156,7 +170,7 @@ describe("Help Module", () => {
 		assert.ok(output.includes("process-instance"));
 	});
 
-	test("showVerbResources shows resources for use", () => {
+	test("showVerbResources shows resources for use", async () => {
 		showVerbResources("use");
 
 		const output = consoleLogSpy.join("\n");
@@ -165,7 +179,7 @@ describe("Help Module", () => {
 		assert.ok(output.includes("tenant"));
 	});
 
-	test("showVerbResources shows resources for output", () => {
+	test("showVerbResources shows resources for output", async () => {
 		showVerbResources("output");
 
 		const output = consoleLogSpy.join("\n");
@@ -174,7 +188,7 @@ describe("Help Module", () => {
 		assert.ok(output.includes("text"));
 	});
 
-	test("showVerbResources handles unknown verb", () => {
+	test("showVerbResources handles unknown verb", async () => {
 		showVerbResources("unknown");
 
 		const output = consoleLogSpy.join("\n");
@@ -182,7 +196,7 @@ describe("Help Module", () => {
 		assert.ok(output.includes("c8ctl help"));
 	});
 
-	test("showVerbResources shows resources for load", () => {
+	test("showVerbResources shows resources for load", async () => {
 		showVerbResources("load");
 
 		const output = consoleLogSpy.join("\n");
@@ -190,7 +204,7 @@ describe("Help Module", () => {
 		assert.ok(output.includes("plugin"));
 	});
 
-	test("showVerbResources shows resources for unload", () => {
+	test("showVerbResources shows resources for unload", async () => {
 		showVerbResources("unload");
 
 		const output = consoleLogSpy.join("\n");
@@ -198,7 +212,7 @@ describe("Help Module", () => {
 		assert.ok(output.includes("plugin"));
 	});
 
-	test("showVerbResources shows resources for upgrade", () => {
+	test("showVerbResources shows resources for upgrade", async () => {
 		showVerbResources("upgrade");
 
 		const output = consoleLogSpy.join("\n");
@@ -206,7 +220,7 @@ describe("Help Module", () => {
 		assert.ok(output.includes("plugin"));
 	});
 
-	test("showVerbResources shows resources for downgrade", () => {
+	test("showVerbResources shows resources for downgrade", async () => {
 		showVerbResources("downgrade");
 
 		const output = consoleLogSpy.join("\n");
@@ -214,7 +228,7 @@ describe("Help Module", () => {
 		assert.ok(output.includes("plugin"));
 	});
 
-	test("showVerbResources shows resources for init", () => {
+	test("showVerbResources shows resources for init", async () => {
 		showVerbResources("init");
 
 		const output = consoleLogSpy.join("\n");
@@ -222,7 +236,7 @@ describe("Help Module", () => {
 		assert.ok(output.includes("plugin"));
 	});
 
-	test("showVerbResources shows resources for completion", () => {
+	test("showVerbResources shows resources for completion", async () => {
 		showVerbResources("completion");
 
 		const output = consoleLogSpy.join("\n");
@@ -232,7 +246,7 @@ describe("Help Module", () => {
 		assert.ok(output.includes("fish"));
 	});
 
-	test("showVerbResources shows argument placeholder for run (resources: [], requiresResource: true)", () => {
+	test("showVerbResources shows argument placeholder for run (resources: [], requiresResource: true)", async () => {
 		showVerbResources("run");
 
 		const output = consoleLogSpy.join("\n");
@@ -251,7 +265,7 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showVerbResources shows argument placeholder for deploy (resources: [], requiresResource: false)", () => {
+	test("showVerbResources shows argument placeholder for deploy (resources: [], requiresResource: false)", async () => {
 		showVerbResources("deploy");
 
 		const output = consoleLogSpy.join("\n");
@@ -275,8 +289,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("bash|zsh|fish"));
 	});
 
-	test("showCommandHelp shows list help with resources and flags", () => {
-		showCommandHelp("list");
+	test("showCommandHelp shows list help with resources and flags", async () => {
+		await showVerbDrillDown("list");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl list"));
@@ -303,8 +317,8 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showCommandHelp shows get help with resources and flags", () => {
-		showCommandHelp("get");
+	test("showCommandHelp shows get help with resources and flags", async () => {
+		await showVerbDrillDown("get");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl get"));
@@ -319,8 +333,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("--processDefinition"));
 	});
 
-	test("showCommandHelp shows create help with resources and flags", () => {
-		showCommandHelp("create");
+	test("showCommandHelp shows create help with resources and flags", async () => {
+		await showVerbDrillDown("create");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl create"));
@@ -332,8 +346,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("--variables"));
 	});
 
-	test("showCommandHelp shows complete help with resources and flags", () => {
-		showCommandHelp("complete");
+	test("showCommandHelp shows complete help with resources and flags", async () => {
+		await showVerbDrillDown("complete");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl complete"));
@@ -342,8 +356,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("--variables"));
 	});
 
-	test("showCommandHelp shows search help with resources and flags", () => {
-		showCommandHelp("search");
+	test("showCommandHelp shows search help with resources and flags", async () => {
+		await showVerbDrillDown("search");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl search"));
@@ -381,8 +395,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("--own"));
 	});
 
-	test("showCommandHelp shows deploy help", () => {
-		showCommandHelp("deploy");
+	test("showCommandHelp shows deploy help", async () => {
+		await showVerbDrillDown("deploy");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl deploy"));
@@ -391,8 +405,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("--all-extensions"));
 	});
 
-	test("showCommandHelp shows run help", () => {
-		showCommandHelp("run");
+	test("showCommandHelp shows run help", async () => {
+		await showVerbDrillDown("run");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl run"));
@@ -400,8 +414,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("--variables"));
 	});
 
-	test("showCommandHelp shows watch help", () => {
-		showCommandHelp("watch");
+	test("showCommandHelp shows watch help", async () => {
+		await showVerbDrillDown("watch");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl watch"));
@@ -412,8 +426,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("--all-extensions"));
 	});
 
-	test("showCommandHelp shows open help", () => {
-		showCommandHelp("open");
+	test("showCommandHelp shows open help", async () => {
+		await showVerbDrillDown("open");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl open"));
@@ -424,7 +438,7 @@ describe("Help Module", () => {
 		assert.ok(output.includes("--profile"));
 	});
 
-	test("showVerbResources shows resources for open", () => {
+	test("showVerbResources shows resources for open", async () => {
 		showVerbResources("open");
 
 		const output = consoleLogSpy.join("\n");
@@ -465,16 +479,16 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showCommandHelp shows cancel help", () => {
-		showCommandHelp("cancel");
+	test("showCommandHelp shows cancel help", async () => {
+		await showVerbDrillDown("cancel");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl cancel"));
 		assert.ok(output.includes("process-instance (pi)"));
 	});
 
-	test("showCommandHelp shows migrate help with its flags", () => {
-		showCommandHelp("migrate");
+	test("showCommandHelp shows migrate help with its flags", async () => {
+		await showVerbDrillDown("migrate");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl migrate"));
@@ -484,8 +498,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("--processDefinitionKey"));
 	});
 
-	test("showCommandHelp shows modify help with its flags", () => {
-		showCommandHelp("modify");
+	test("showCommandHelp shows modify help with its flags", async () => {
+		await showVerbDrillDown("modify");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl modify"));
@@ -502,16 +516,16 @@ describe("Help Module", () => {
 		}
 	});
 
-	test("showCommandHelp shows resolve help", () => {
-		showCommandHelp("resolve");
+	test("showCommandHelp shows resolve help", async () => {
+		await showVerbDrillDown("resolve");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl resolve"));
 		assert.ok(output.includes("incident"));
 	});
 
-	test("showCommandHelp shows fail help", () => {
-		showCommandHelp("fail");
+	test("showCommandHelp shows fail help", async () => {
+		await showVerbDrillDown("fail");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl fail"));
@@ -520,8 +534,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("--errorMessage"));
 	});
 
-	test("showCommandHelp shows update help", () => {
-		showCommandHelp("update");
+	test("showCommandHelp shows update help", async () => {
+		await showVerbDrillDown("update");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl update"));
@@ -533,8 +547,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("--metadata"));
 	});
 
-	test("showCommandHelp shows activate help", () => {
-		showCommandHelp("activate");
+	test("showCommandHelp shows activate help", async () => {
+		await showVerbDrillDown("activate");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl activate"));
@@ -546,8 +560,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("--fetchVariable"));
 	});
 
-	test("showCommandHelp shows publish help", () => {
-		showCommandHelp("publish");
+	test("showCommandHelp shows publish help", async () => {
+		await showVerbDrillDown("publish");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl publish"));
@@ -556,8 +570,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("--timeToLive"));
 	});
 
-	test("showCommandHelp shows correlate help", () => {
-		showCommandHelp("correlate");
+	test("showCommandHelp shows correlate help", async () => {
+		await showVerbDrillDown("correlate");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl correlate"));
@@ -565,8 +579,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("--correlationKey"));
 	});
 
-	test("showCommandHelp handles watch alias w", () => {
-		showCommandHelp("w");
+	test("showCommandHelp handles watch alias w", async () => {
+		await showVerbDrillDown("w");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl watch"));
@@ -596,7 +610,7 @@ describe("Help Module", () => {
 		assert.ok(output.includes("c8ctl help plugins"));
 	});
 
-	test("showVerbResources shows resources for help", () => {
+	test("showVerbResources shows resources for help", async () => {
 		showVerbResources("help");
 
 		const output = consoleLogSpy.join("\n");
@@ -624,8 +638,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("plugins"));
 	});
 
-	test("showCommandHelp shows profile management help", () => {
-		showCommandHelp("profiles");
+	test("showCommandHelp shows profile management help", async () => {
+		await showVerbDrillDown("profiles");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("profiles"));
@@ -636,8 +650,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("profile"));
 	});
 
-	test("showCommandHelp shows profile management help for profile alias", () => {
-		showCommandHelp("profile");
+	test("showCommandHelp shows profile management help for profile alias", async () => {
+		await showVerbDrillDown("profile");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("profiles"));
@@ -646,8 +660,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("profile"));
 	});
 
-	test("showCommandHelp shows plugin management help", () => {
-		showCommandHelp("plugin");
+	test("showCommandHelp shows plugin management help", async () => {
+		await showVerbDrillDown("plugin");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("plugin"));
@@ -657,8 +671,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("downgrade"));
 	});
 
-	test("showCommandHelp shows plugin help for plugins alias", () => {
-		showCommandHelp("plugins");
+	test("showCommandHelp shows plugin help for plugins alias", async () => {
+		await showVerbDrillDown("plugins");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("plugin"));
@@ -666,8 +680,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("init"));
 	});
 
-	test("showCommandHelp handles unknown command", () => {
-		showCommandHelp("unknown");
+	test("showCommandHelp handles unknown command", async () => {
+		await showVerbDrillDown("unknown");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("No detailed help available"));
@@ -728,7 +742,7 @@ describe("Help Module", () => {
 
 	// ── JSON Mode Help ────────────────────────────────────────────────────────
 
-	test("showHelp emits JSON structure in JSON mode", () => {
+	test("showHelp emits JSON structure in JSON mode", async () => {
 		c8ctl.outputMode = "json";
 		const jsonSpy: string[] = [];
 		const originalConsoleLog = console.log;
@@ -742,17 +756,15 @@ describe("Help Module", () => {
 		assert.ok(jsonSpy.length > 0, "should have output");
 		const parsed = JSON.parse(jsonSpy[0]);
 		assert.ok(parsed.version, "JSON help should include version");
+		assert.strictEqual(parsed.level, "root");
 		assert.ok(
-			Array.isArray(parsed.commands),
-			"JSON help should include commands array",
+			Array.isArray(parsed.children),
+			"JSON help should include children array",
 		);
+		assert.ok(Array.isArray(parsed.next), "JSON help should include next");
 		assert.ok(
-			Array.isArray(parsed.agentFlags),
-			"JSON help should include agentFlags array",
-		);
-		assert.ok(
-			Array.isArray(parsed.globalFlags),
-			"JSON help should include globalFlags array",
+			Array.isArray(parsed.flags),
+			"JSON help should include flags array",
 		);
 		assert.ok(
 			parsed.resourceAliases,
@@ -760,7 +772,7 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("JSON help agentFlags contains --fields and --dry-run", () => {
+	test("JSON help global flags carry agent descriptions for --fields and --dry-run", async () => {
 		c8ctl.outputMode = "json";
 		const jsonSpy: string[] = [];
 		const originalConsoleLog = console.log;
@@ -772,18 +784,20 @@ describe("Help Module", () => {
 
 		console.log = originalConsoleLog;
 		const parsed = JSON.parse(jsonSpy[0]);
-		const flagNames = parsed.agentFlags.map((f: { flag: string }) => f.flag);
+		const flagNames = parsed.flags
+			.filter((f: { agentDescription?: string }) => f.agentDescription)
+			.map((f: { name: string }) => f.name);
 		assert.ok(
 			flagNames.includes("--fields"),
-			"agentFlags should include --fields",
+			"agent flags should include --fields",
 		);
 		assert.ok(
 			flagNames.includes("--dry-run"),
-			"agentFlags should include --dry-run",
+			"agent flags should include --dry-run",
 		);
 	});
 
-	test("JSON help commands marks mutating commands", () => {
+	test("JSON help commands marks mutating commands", async () => {
 		c8ctl.outputMode = "json";
 		const jsonSpy: string[] = [];
 		const originalConsoleLog = console.log;
@@ -795,19 +809,19 @@ describe("Help Module", () => {
 
 		console.log = originalConsoleLog;
 		const parsed = JSON.parse(jsonSpy[0]);
-		const createCmd = parsed.commands.find(
-			(c: { verb: string }) => c.verb === "create",
+		const createCmd = parsed.children.find(
+			(c: { name: string }) => c.name === "create",
 		);
 		assert.ok(createCmd, "commands should include create");
 		assert.strictEqual(createCmd.mutating, true, "create should be mutating");
-		const listCmd = parsed.commands.find(
-			(c: { verb: string }) => c.verb === "list",
+		const listCmd = parsed.children.find(
+			(c: { name: string }) => c.name === "list",
 		);
 		assert.ok(listCmd, "commands should include list");
 		assert.strictEqual(listCmd.mutating, false, "list should not be mutating");
 	});
 
-	test("showCommandHelp emits JSON in JSON mode", () => {
+	test("showCommandHelp emits JSON in JSON mode", async () => {
 		c8ctl.outputMode = "json";
 		const jsonSpy: string[] = [];
 		const originalConsoleLog = console.log;
@@ -820,13 +834,14 @@ describe("Help Module", () => {
 		console.log = originalConsoleLog;
 		assert.ok(jsonSpy.length > 0, "should have output");
 		const parsed = JSON.parse(jsonSpy[0]);
-		assert.strictEqual(parsed.command, "list");
-		assert.ok(Array.isArray(parsed.agentFlags), "should include agentFlags");
+		assert.strictEqual(parsed.command, "c8ctl list");
+		assert.strictEqual(parsed.level, "verb");
+		assert.ok(Array.isArray(parsed.next), "should include next");
 	});
 
 	// ── Identity Resources ──────────────────────────────────────────────────
 
-	test("showVerbResources shows identity resources for list", () => {
+	test("showVerbResources shows identity resources for list", async () => {
 		showVerbResources("list");
 
 		const output = consoleLogSpy.join("\n");
@@ -850,7 +865,7 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showVerbResources shows identity resources for search", () => {
+	test("showVerbResources shows identity resources for search", async () => {
 		showVerbResources("search");
 
 		const output = consoleLogSpy.join("\n");
@@ -880,7 +895,7 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showVerbResources shows identity resources for get", () => {
+	test("showVerbResources shows identity resources for get", async () => {
 		showVerbResources("get");
 
 		const output = consoleLogSpy.join("\n");
@@ -898,7 +913,7 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showVerbResources shows identity resources for create", () => {
+	test("showVerbResources shows identity resources for create", async () => {
 		showVerbResources("create");
 
 		const output = consoleLogSpy.join("\n");
@@ -922,7 +937,7 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showVerbResources shows resources for delete", () => {
+	test("showVerbResources shows resources for delete", async () => {
 		showVerbResources("delete");
 
 		const output = consoleLogSpy.join("\n");
@@ -947,7 +962,7 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showVerbResources shows resources for assign", () => {
+	test("showVerbResources shows resources for assign", async () => {
 		showVerbResources("assign");
 
 		const output = consoleLogSpy.join("\n");
@@ -964,7 +979,7 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showVerbResources shows resources for unassign", () => {
+	test("showVerbResources shows resources for unassign", async () => {
 		showVerbResources("unassign");
 
 		const output = consoleLogSpy.join("\n");
@@ -987,8 +1002,8 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showCommandHelp shows delete help", () => {
-		showCommandHelp("delete");
+	test("showCommandHelp shows delete help", async () => {
+		await showVerbDrillDown("delete");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl delete"));
@@ -1000,8 +1015,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("mapping-rule"));
 	});
 
-	test("showCommandHelp shows assign help", () => {
-		showCommandHelp("assign");
+	test("showCommandHelp shows assign help", async () => {
+		await showVerbDrillDown("assign");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl assign"));
@@ -1011,8 +1026,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("--to-mapping-rule"));
 	});
 
-	test("showCommandHelp shows unassign help", () => {
-		showCommandHelp("unassign");
+	test("showCommandHelp shows unassign help", async () => {
+		await showVerbDrillDown("unassign");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl unassign"));
@@ -1060,8 +1075,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("mr"), "help should include mr alias");
 	});
 
-	test("showCommandHelp list includes identity resources", () => {
-		showCommandHelp("list");
+	test("showCommandHelp list includes identity resources", async () => {
+		await showVerbDrillDown("list");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("user"), "list help should include user");
@@ -1078,8 +1093,8 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showCommandHelp get includes identity resources", () => {
-		showCommandHelp("get");
+	test("showCommandHelp get includes identity resources", async () => {
+		await showVerbDrillDown("get");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("user"), "get help should include user");
@@ -1096,8 +1111,8 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showCommandHelp create includes identity resources", () => {
-		showCommandHelp("create");
+	test("showCommandHelp create includes identity resources", async () => {
+		await showVerbDrillDown("create");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("user"), "create help should include user");
@@ -1154,8 +1169,8 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showCommandHelp search includes identity resources", () => {
-		showCommandHelp("search");
+	test("showCommandHelp search includes identity resources", async () => {
+		await showVerbDrillDown("search");
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("user"), "search help should include user");
@@ -1188,7 +1203,7 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showVerbResources help includes identity verbs", () => {
+	test("showVerbResources help includes identity verbs", async () => {
 		showVerbResources("help");
 
 		const output = consoleLogSpy.join("\n");
@@ -1207,7 +1222,7 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("JSON help includes identity resources and verbs", () => {
+	test("JSON help includes identity resources and verbs", async () => {
 		c8ctl.outputMode = "json";
 		const jsonSpy: string[] = [];
 		const originalConsoleLog = console.log;
@@ -1221,7 +1236,7 @@ describe("Help Module", () => {
 		const parsed = JSON.parse(jsonSpy[0]);
 
 		// Check for new verbs
-		const verbs = parsed.commands.map((c: { verb: string }) => c.verb);
+		const verbs = parsed.children.map((c: { name: string }) => c.name);
 		assert.ok(verbs.includes("delete"), "JSON help should include delete verb");
 		assert.ok(verbs.includes("assign"), "JSON help should include assign verb");
 		assert.ok(
@@ -1236,26 +1251,29 @@ describe("Help Module", () => {
 		);
 		assert.ok(parsed.resourceAliases.mr, "JSON help should include mr alias");
 
-		// Check identity resources in list verb
-		const listCmd = parsed.commands.find(
-			(c: { verb: string }) => c.verb === "list",
-		);
+		// Check identity resources in the list verb's level
+		const listLevel = buildVerbHelp("list");
+		assert.ok(listLevel, "list has verb help");
+		const listResources = (listLevel.json.children ?? []).flatMap((c) => [
+			c.name,
+			...c.aliases,
+		]);
 		assert.ok(
-			listCmd.resources.includes("users"),
+			listResources.includes("users"),
 			"list resources should include users",
 		);
 		assert.ok(
-			listCmd.resources.includes("roles"),
+			listResources.includes("roles"),
 			"list resources should include roles",
 		);
 		assert.ok(
-			listCmd.resources.includes("auth"),
+			listResources.includes("auth"),
 			"list resources should include auth",
 		);
 
 		// Check delete is mutating
-		const deleteCmd = parsed.commands.find(
-			(c: { verb: string }) => c.verb === "delete",
+		const deleteCmd = parsed.children.find(
+			(c: { name: string }) => c.name === "delete",
 		);
 		assert.ok(deleteCmd, "commands should include delete");
 		assert.strictEqual(deleteCmd.mutating, true, "delete should be mutating");
@@ -1343,14 +1361,18 @@ describe("Top-level help is scoped to global flags (#321)", () => {
 		);
 	});
 
-	test("JSON help payload globalFlags contains exactly the GLOBAL_FLAGS keys", () => {
+	test("JSON help payload globalFlags contains exactly the GLOBAL_FLAGS keys", async () => {
 		c8ctl.outputMode = "json";
 		// The existing console.log spy from beforeEach continues to capture
 		// logger.json output in this test harness after the mode switch.
 		showFullHelp();
 		const raw = consoleLogSpy.join("\n");
-		const parsed: { globalFlags: Array<{ flag: string }> } = JSON.parse(raw);
-		const flagNames = parsed.globalFlags.map((f) => f.flag).sort();
+		const parsed: { flags: Array<{ name: string; scope: string }> } =
+			JSON.parse(raw);
+		const flagNames = parsed.flags
+			.filter((f) => f.scope === "global")
+			.map((f) => f.name)
+			.sort();
 		const expected = Object.keys(GLOBAL_FLAGS)
 			.map((name) => `--${name}`)
 			.sort();
@@ -1382,7 +1404,7 @@ describe("Top-level help is scoped to global flags (#321)", () => {
 
 	for (const [verb, flag] of perVerbFlagCoverage) {
 		test(`c8ctl help ${verb} surfaces ${flag} (was previously top-level)`, async () => {
-			await showCommandHelp(verb);
+			await showVerbDrillDown(verb);
 			const output = consoleLogSpy.join("\n");
 			// Match the flag as a declaration at the start of a line so short
 			// flag names (e.g. --id) are not satisfied by longer flags that
@@ -1440,8 +1462,8 @@ describe("Search flags are consolidated into a single section per verb (#322 fol
 
 	for (const verb of ["list", "search"] as const) {
 		for (const flag of sharedSearchFlags) {
-			test(`c8ctl help ${verb} emits ${flag} exactly once`, async () => {
-				await showCommandHelp(verb);
+			test(`c8ctl ${verb} pi --help emits ${flag} exactly once`, async () => {
+				await showCommandHelp(verb, ["pi"]);
 				const output = consoleLogSpy.join("\n");
 				// Match the flag only when it appears as a flag declaration
 				// (start of a line, after indent) — not when it is referenced
@@ -1461,8 +1483,8 @@ describe("Search flags are consolidated into a single section per verb (#322 fol
 			});
 		}
 
-		test(`c8ctl help ${verb} groups search flags under a dedicated header`, async () => {
-			await showCommandHelp(verb);
+		test(`c8ctl ${verb} pi --help groups search flags under a dedicated header`, async () => {
+			await showCommandHelp(verb, ["pi"]);
 			const output = consoleLogSpy.join("\n");
 			assert.ok(
 				/Search flags/i.test(output),
@@ -1535,7 +1557,7 @@ describe("Help documents the CAMUNDA_* environment variables", () => {
 	});
 
 	test("c8ctl help mcp-proxy documents the mcp-path values and connection selection", async () => {
-		await showCommandHelp("mcp-proxy");
+		await showVerbDrillDown("mcp-proxy");
 		const output = consoleLogSpy.join("\n");
 
 		assert.ok(
@@ -1571,7 +1593,7 @@ describe("Help documents the CAMUNDA_* environment variables", () => {
 		);
 	}
 
-	test("top-level JSON help carries the environment variables", () => {
+	test("top-level JSON help carries the environment variables", async () => {
 		c8ctl.outputMode = "json";
 		showFullHelp();
 		const help = parseJsonOutput();
