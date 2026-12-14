@@ -1856,8 +1856,18 @@ describe("extension lifecycle through the CLI", () => {
 		assert.strictEqual(checked[0]?.status, "changed");
 	});
 
-	test("profile and plugin help topics cannot be extension names", async () => {
-		for (const name of ["profile", "profiles", "plugin", "plugins"]) {
+	test("help topics cannot be extension names", async () => {
+		for (const name of [
+			"profile",
+			"profiles",
+			"plugin",
+			"plugins",
+			"examples",
+			"env",
+			"agents",
+			"resources",
+			"all",
+		]) {
 			const result = await run("extension", "add", name, "--spec", FIXTURE);
 			assert.notStrictEqual(result.status, 0, name);
 		}

@@ -37,6 +37,7 @@ import {
 	isPluginCommand,
 	type PluginCommandInfo,
 } from "../plugins/plugin-loader.ts";
+import { HELP_TOPICS } from "./help-topics.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -634,7 +635,7 @@ Feedback & Issues:
 	);
 }
 
-// ─── Short root help and topic pages (#1193) ────────────────────────────────
+// ─── Short root help and topic pages ────────────────────────────────────────
 
 /** Size budget of the root help text, in bytes. */
 export const ROOT_HELP_BUDGET_BYTES = 2560;
@@ -689,28 +690,33 @@ export const HELP_COMMAND_GROUPS: readonly {
 	},
 ];
 
-/** Help topic pages: `c8ctl help <topic>`. */
-export const HELP_TOPICS: readonly { name: string; description: string }[] = [
-	{
-		name: "examples",
-		description: "Examples (all, or `help examples <verb|plugin>`)",
-	},
-	{ name: "env", description: "Environment variables" },
-	{ name: "agents", description: "Agent flags, JSON output, dry-run" },
-	{ name: "resources", description: "Resource aliases (pi, pd, ut, …)" },
-	{ name: "plugins", description: "Plugin management and loaded plugins" },
-	{ name: "profiles", description: "Profile management" },
-	{ name: "all", description: "The full reference" },
-];
+export { HELP_TOPICS };
 
 /** How many plugin / extension names the root lists before "+N more". */
 const ROOT_NAME_LIMIT = 6;
+/** Byte allowance of one plugin / extension listing line (names only). */
+const ROOT_NAMES_MAX_BYTES = 120;
 
+/**
+ * List names up to ROOT_NAME_LIMIT and ROOT_NAMES_MAX_BYTES, counting the
+ * rest in "+N more", so neither many nor long names grow the root help.
+ */
 function boundedNames(names: readonly string[]): string {
 	const unique = [...new Set(names)];
-	const shown = unique.slice(0, ROOT_NAME_LIMIT);
+	const shown: string[] = [];
+	let size = 0;
+	for (const name of unique) {
+		if (shown.length >= ROOT_NAME_LIMIT) break;
+		const added = Buffer.byteLength(name, "utf8") + (shown.length > 0 ? 2 : 0);
+		if (size + added > ROOT_NAMES_MAX_BYTES) break;
+		shown.push(name);
+		size += added;
+	}
 	const more = unique.length - shown.length;
-	return more > 0 ? `${shown.join(", ")} +${more} more` : shown.join(", ");
+	if (more === 0) return shown.join(", ");
+	return shown.length > 0
+		? `${shown.join(", ")} +${more} more`
+		: `+${more} more`;
 }
 
 /**
@@ -1273,6 +1279,41 @@ function subcommandColumn(subcommands: readonly { name: string }[]): number {
 	return Math.max(16, ...subcommands.map((sub) => sub.name.length + 2));
 }
 
+/** Topic pages that are not also verbs or virtual verb topics. */
+const TOPIC_FIRST: ReadonlySet<string> = new Set([
+	"examples",
+	"env",
+	"agents",
+	"resources",
+	"all",
+]);
+
+/** Render a TOPIC_FIRST page in the current output mode. */
+function showTopicPage(
+	logger: Logger,
+	topic: string,
+	words: readonly string[],
+): void {
+	if (topic === "all") {
+		showFullHelp();
+		return;
+	}
+	const page = renderHelpTopic(topic, words[0], getPluginCommandsInfo());
+	if (page === undefined) {
+		// Only `examples <target>` can miss: the other topics take no target.
+		logger.error(
+			`No verb or plugin named '${words[0]}'. Run 'c8ctl help examples' for all examples.`,
+		);
+		process.exitCode = 1;
+		return;
+	}
+	if (logger.mode === "json") {
+		logger.json({ command: topic, topic, text: page });
+		return;
+	}
+	console.log(page);
+}
+
 /**
  * Show detailed help for a specific command.
  * Dispatches to the generic renderer for all verbs.
@@ -1280,6 +1321,7 @@ function subcommandColumn(subcommands: readonly { name: string }[]): number {
 export async function showCommandHelp(
 	command: string,
 	words: readonly string[] = [],
+	options: { topic?: boolean } = {},
 ): Promise<void> {
 	const logger = getLogger();
 	if (command === "cluster-api") {
@@ -1288,6 +1330,12 @@ export async function showCommandHelp(
 	}
 	if (command === "hub") {
 		showHubHelp(logger, { words });
+		return;
+	}
+	// An explicit `c8ctl help <topic>` names a topic page, even when a plugin
+	// command shares the name (that plugin keeps `c8ctl <name> --help`).
+	if (options.topic && TOPIC_FIRST.has(command)) {
+		showTopicPage(logger, command, words);
 		return;
 	}
 	const extension = findInstalledExtension(command);
@@ -1398,22 +1446,13 @@ export async function showCommandHelp(
 		return;
 	}
 
-	// JSON mode: emit structured help for machine/agent consumption
-	if (logger.mode === "json" && command === "all") {
-		showFullHelp();
+	// Topic pages, in both output modes.
+	if (TOPIC_FIRST.has(command)) {
+		showTopicPage(logger, command, words);
 		return;
 	}
+	// JSON mode: emit structured help for machine/agent consumption
 	if (logger.mode === "json") {
-		// Topic pages (env, examples, agents, resources, …) are advertised by
-		// the root help; answer them in JSON mode too instead of falling
-		// through to the "no detailed help" entry.
-		const jsonTopicPage = HELP_TOPICS.some((t) => t.name === command)
-			? renderHelpTopic(command, words[0], getPluginCommandsInfo())
-			: undefined;
-		if (jsonTopicPage !== undefined) {
-			logger.json({ command, topic: command, text: jsonTopicPage });
-			return;
-		}
 		const version = getVersion();
 		const pluginCommandsInfo = getPluginCommandsInfo();
 		const allHelp = buildHelpJson(version, pluginCommandsInfo);
@@ -1429,23 +1468,6 @@ export async function showCommandHelp(
 			agentFlags: allHelp.agentFlags,
 			environmentVariables: allHelp.environmentVariables,
 		});
-		return;
-	}
-
-	if (command === "all") {
-		showFullHelp();
-		return;
-	}
-	const topicPage = renderHelpTopic(command, words[0], getPluginCommandsInfo());
-	if (topicPage !== undefined) {
-		console.log(topicPage);
-		return;
-	}
-	if (command === "examples") {
-		logger.error(
-			`No verb or plugin named '${words[0]}'. Run 'c8ctl help examples' for all examples.`,
-		);
-		process.exitCode = 1;
 		return;
 	}
 

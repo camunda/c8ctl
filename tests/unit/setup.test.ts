@@ -539,7 +539,7 @@ describe("c8ctl setup", () => {
 		);
 		assert.strictEqual(result.status, 0, result.stderr + result.stdout);
 		// setup is a default plugin: listed with its summary under the loaded
-		// plugin commands; its examples live in `help examples setup` (#1193).
+		// plugin commands; its examples live in `help examples setup`.
 		assert.match(
 			result.stdout,
 			/Loaded plugin commands:[\s\S]*setup\s+Guided first-run setup for local Camunda 8 development/,

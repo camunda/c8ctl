@@ -1,5 +1,5 @@
 /**
- * Short root help, topic pages and help size budgets (#1193).
+ * Short root help, topic pages and help size budgets.
  */
 
 import assert from "node:assert";
@@ -43,7 +43,7 @@ function fakePlugins(n: number): PluginCommandInfo[] {
 	}));
 }
 
-describe("short root help (#1193)", () => {
+describe("short root help", () => {
 	let out: string[];
 	let originalLog: typeof console.log;
 	let originalMode: typeof c8ctl.outputMode;
@@ -97,6 +97,47 @@ describe("short root help (#1193)", () => {
 		);
 		assert.ok(!root.includes("long description"), "no plugin summaries");
 		assert.ok(root.includes("+44 more"));
+	});
+
+	test("root size does not grow with the length of plugin or extension names", () => {
+		const long = (n: number, prefix: string) =>
+			Array.from({ length: n }, (_, i) => `${prefix}-${"x".repeat(400)}-${i}`);
+		for (const n of [1, 3, 50]) {
+			const root = renderRootHelp("1.0.0", long(n, "p"), long(n, "e"));
+			assert.ok(
+				bytes(root) <= ROOT_HELP_BUDGET_BYTES,
+				`${n} long names: ${bytes(root)} bytes`,
+			);
+			assert.ok(root.includes(`+${n} more`), `${n} long names counted`);
+		}
+	});
+
+	test("help examples with an unknown target fails in JSON mode too", async () => {
+		c8ctl.outputMode = "json";
+		const original = process.exitCode;
+		const errors: string[] = [];
+		const originalError = console.error;
+		console.error = (...args: unknown[]) => {
+			errors.push(args.join(" "));
+		};
+		try {
+			await capture(() =>
+				showCommandHelp("examples", ["no-such-thing"], { topic: true }),
+			);
+			assert.strictEqual(process.exitCode, 1);
+			assert.ok(!out.join("\n").includes("No detailed help available"));
+		} finally {
+			console.error = originalError;
+			process.exitCode = original;
+		}
+	});
+
+	test("JSON topic pages answer with the page text", async () => {
+		c8ctl.outputMode = "json";
+		for (const name of ["env", "agents", "resources", "examples"]) {
+			const page = await capture(() => showCommandHelp(name));
+			assert.ok(page.includes(`"topic"`), name);
+		}
 	});
 
 	test("every built-in verb is reachable from a root group, exactly once", () => {
