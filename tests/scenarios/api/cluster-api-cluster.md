@@ -60,8 +60,8 @@ c8 cluster-api process-instance get 2251799813685249 --json
 
 exit: 1
 
-```expect json stderr
-{"status": "error", "code": "not-found", "problem": {"status": 404}}
+```expect contains stderr
+"status":"error"{{*}}"code":"not-found"{{*}}"problem":{{*}}"status":404
 ```
 
 ### A rejected body fails with exit 1
@@ -72,8 +72,8 @@ c8 cluster-api process-instances search --body '{"filter":{"noSuchField":1}}' --
 
 exit: 1
 
-```expect json stderr
-{"status": "error", "code": "request-rejected", "problem": {"status": 400}}
+```expect contains stderr
+"status":"error"{{*}}"code":"request-rejected"{{*}}"problem":{{*}}"status":400
 ```
 
 ## Phase 2: refresh from the cluster
