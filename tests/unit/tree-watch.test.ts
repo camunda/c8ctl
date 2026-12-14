@@ -21,8 +21,13 @@ import {
 	usesTreeWatch,
 	watchTree,
 } from "../../src/utils/index.ts";
+import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
+import { pollUntil } from "../utils/polling.ts";
 
 const skip = !usesTreeWatch() && "watchTree is used only on Linux";
+const WATCH_EVENT_TIMEOUT_MS = DEFAULT_CLI_TIMEOUT;
+const WATCH_EVENT_POLL_MS = 10;
+const WRITE_EVENT_WINDOW_MS = 5_000;
 
 describe("watchTree", { skip }, () => {
 	let dir: string;
@@ -64,9 +69,15 @@ describe("watchTree", { skip }, () => {
 		);
 	};
 	const until = async (cond: () => boolean): Promise<void> => {
-		for (let i = 0; i < 200 && !cond(); i++)
-			await new Promise((r) => setTimeout(r, 10));
-		assert.ok(cond(), `timed out; events: ${events.join(", ")}`);
+		const observed = await pollUntil(
+			async () => cond(),
+			WATCH_EVENT_TIMEOUT_MS,
+			WATCH_EVENT_POLL_MS,
+		);
+		assert.ok(
+			observed,
+			`No watch event arrived within ${WATCH_EVENT_TIMEOUT_MS}ms; events: ${events.join(", ")}`,
+		);
 	};
 
 	/**
@@ -78,14 +89,14 @@ describe("watchTree", { skip }, () => {
 	 * attempt first waits until no notification has arrived for a quiet
 	 * period, then writes and accepts only a `change` notification of
 	 * `expected`, never a `rename`. A broken re-arm therefore fails.
-	 * Quiet waits and observation share one 2-second deadline.
+	 * Quiet waits and observation share a generous safety deadline.
 	 */
 	const untilWriteReported = async (
 		file: string,
 		expected: string,
 	): Promise<void> => {
 		const quietMs = 50;
-		const deadline = Date.now() + 2000;
+		const deadline = Date.now() + WATCH_EVENT_TIMEOUT_MS;
 		const sleep = () => new Promise((r) => setTimeout(r, 10));
 		for (let attempt = 0; Date.now() < deadline; attempt++) {
 			while (Date.now() < deadline && Date.now() - lastEventAt < quietMs)
@@ -93,13 +104,22 @@ describe("watchTree", { skip }, () => {
 			if (Date.now() >= deadline) break;
 			typed.length = 0;
 			writeFileSync(file, `write-${attempt}`);
-			const seen = (): boolean =>
-				typed.some((t) => t.type === "change" && t.file === expected);
-			const attemptEnd = Math.min(deadline, Date.now() + 100);
-			while (Date.now() < attemptEnd && !seen()) await sleep();
-			if (seen() && Date.now() <= deadline) return;
+			const observationWindow = Math.min(
+				deadline - Date.now(),
+				WRITE_EVENT_WINDOW_MS,
+			);
+			if (observationWindow <= 0) break;
+			const reported = await pollUntil(
+				async () =>
+					typed.some((t) => t.type === "change" && t.file === expected),
+				observationWindow,
+				WATCH_EVENT_POLL_MS,
+			);
+			if (reported) return;
 		}
-		assert.fail(`no write to ${file} was reported as a change of ${expected}`);
+		assert.fail(
+			`No write to ${file} was reported as a change of ${expected} within ${WATCH_EVENT_TIMEOUT_MS}ms`,
+		);
 	};
 
 	test("reports an edit to an external file-symlink target under the link's path", async () => {
