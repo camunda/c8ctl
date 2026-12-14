@@ -64,8 +64,8 @@ optimize
 c8 help --json
 ```
 
-```expect contains
-"open"
+```expect json
+{"commands": [{"verb": "open"}]}
 ```
 
 ## Phase 2: error handling

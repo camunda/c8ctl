@@ -77,6 +77,12 @@ The instance is listed in Operate.
 | `tenant: id` | The active tenant, as `c8 use tenant` would. |
 | `output: text \| json` | The session output mode (default `text`). |
 
+Every scenario also runs with a temporary `HOME` and config dirs, and without the
+inherited `CAMUNDA_*`, `ZEEBE_*`, `C8CTL_*` and proxy variables, so it can never
+reach a real cluster with real credentials; set what a scenario needs in `env:`.
+Credentials (`CAMUNDA_USERNAME`, `CAMUNDA_PASSWORD`) reach only `cluster: true`
+scenarios run through the integration gate.
+
 Every scenario gets its own data dir and working directory, so it never sees
 another scenario's (or your own) profiles and session.
 
@@ -92,7 +98,8 @@ another scenario's (or your own) profiles and session.
   - `exact`: the whole output, ignoring trailing whitespace. An empty block means
     the stream is empty.
   - `contains`: the text appears somewhere; `not-contains`: it does not.
-  - `json`: the output (or its last JSON line) contains the expected JSON as a
+  - `json`: the output is JSON (one value, or JSON lines, of which the last is
+    used; any non-JSON line fails the match) and contains the expected JSON as a
     subset: objects may have more keys, and each expected array item must match
     some actual item.
 - `{{*}}` in an expectation matches any text.

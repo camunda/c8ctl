@@ -559,8 +559,10 @@ function jsonSubset(expected: unknown, actual: unknown): boolean {
 }
 
 /**
- * Parse command output as JSON: the whole text, or else the last line that
- * parses (JSON mode can print status lines before the data).
+ * Parse command output as JSON, strictly: the whole text must be one JSON
+ * value, or every non-empty line must be one (JSON lines; the last is
+ * returned). Text output with a JSON-looking line in it is not JSON, so a
+ * `json` expectation cannot pass on a text-mode regression.
  */
 export function parseJsonOutput(text: string): unknown {
 	try {
@@ -570,14 +572,16 @@ export function parseJsonOutput(text: string): unknown {
 			.split("\n")
 			.map((l) => l.trim())
 			.filter((l) => l !== "");
-		for (let i = lines.length - 1; i >= 0; i--) {
+		if (lines.length === 0) throw new Error("output is empty, not JSON");
+		let last: unknown;
+		for (const line of lines) {
 			try {
-				return JSON.parse(lines[i]);
+				last = JSON.parse(line);
 			} catch {
-				// keep looking
+				throw new Error(`output is not JSON: ${line}`);
 			}
 		}
-		throw new Error("output is not JSON");
+		return last;
 	}
 }
 
@@ -625,6 +629,15 @@ export interface RunContext {
 	cwd: string;
 }
 
+/**
+ * Inherited variables that could point a scenario at a real cluster or
+ * change how it is reached: cluster and engine settings and credentials,
+ * c8ctl's own settings, and proxies. They are removed from every scenario
+ * command; a scenario sets what it needs in its own `env:`.
+ */
+export const ISOLATED_ENV =
+	/^(?:CAMUNDA_|ZEEBE_|C8CTL_)|^(?:https?|all|no)_proxy$/i;
+
 export interface ClusterSettings {
 	baseUrl: string;
 }
@@ -639,17 +652,37 @@ export function prepareScenario(
 ): RunContext {
 	const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-scenario-data-"));
 	const cwd = mkdtempSync(join(tmpdir(), "c8ctl-scenario-cwd-"));
+	const home = mkdtempSync(join(tmpdir(), "c8ctl-scenario-home-"));
 	for (const fixture of scenario.fixtures) {
 		cpSync(join(FIXTURES_DIR, fixture), join(cwd, fixture), {
 			recursive: true,
 		});
 	}
-	const env: Record<string, string | undefined> = {
+	const useCluster = cluster !== undefined && scenario.cluster;
+	const env: Record<string, string | undefined> = {};
+	// Clear (undefined = delete in the child) everything inherited that could
+	// reach a real cluster with real credentials or a proxy.
+	for (const key of Object.keys(process.env)) {
+		if (ISOLATED_ENV.test(key)) env[key] = undefined;
+	}
+	Object.assign(env, {
+		// A temp home and config dirs, so nothing is read from (or written
+		// to) the developer's profiles, Modeler connections or plugins.
+		HOME: home,
+		USERPROFILE: home,
+		XDG_CONFIG_HOME: join(home, ".config"),
+		XDG_DATA_HOME: join(home, ".local", "share"),
+		XDG_CACHE_HOME: join(home, ".cache"),
+		APPDATA: join(home, "AppData", "Roaming"),
+		LOCALAPPDATA: join(home, "AppData", "Local"),
 		C8CTL_DATA_DIR: dataDir,
-		...(cluster && scenario.cluster && { CAMUNDA_BASE_URL: cluster.baseUrl }),
+		...(useCluster && { CAMUNDA_BASE_URL: cluster.baseUrl }),
 		...scenario.env,
-	};
+	});
 	const baseUrl = env.CAMUNDA_BASE_URL ?? "http://test-cluster/v2";
+	// Credentials are passed on only to the gated, disposable test cluster.
+	const user = useCluster ? process.env.CAMUNDA_USERNAME : undefined;
+	const password = useCluster ? process.env.CAMUNDA_PASSWORD : undefined;
 	if (scenario.profiles.length > 0) {
 		writeFileSync(
 			join(dataDir, "profiles.json"),
@@ -657,14 +690,8 @@ export function prepareScenario(
 				profiles: scenario.profiles.map((p) => ({
 					name: p.name,
 					baseUrl: p.baseUrl ?? baseUrl,
-					...(!p.baseUrl &&
-						process.env.CAMUNDA_USERNAME && {
-							username: process.env.CAMUNDA_USERNAME,
-						}),
-					...(!p.baseUrl &&
-						process.env.CAMUNDA_PASSWORD && {
-							password: process.env.CAMUNDA_PASSWORD,
-						}),
+					...(!p.baseUrl && user && { username: user }),
+					...(!p.baseUrl && password && { password }),
 				})),
 			}),
 		);

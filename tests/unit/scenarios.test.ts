@@ -196,7 +196,11 @@ describe("scenario commands and matching", () => {
 			),
 		);
 		assert.ok(!matches(exp, '{"a": {"b": 2}}', actual));
-		assert.ok(matches(exp, '{"x": 1}', `status line\n{"x": 1, "y": 2}`));
+		assert.ok(matches(exp, '{"x": 1}', `{"s": 0}\n{"x": 1, "y": 2}`));
+		// Text output is not JSON, even with a JSON-looking line in it.
+		assert.ok(!matches(exp, '{"x": 1}', `status line\n{"x": 1, "y": 2}`));
+		assert.ok(!matches(exp, '"open"', 'Usage: "open"'));
+		assert.ok(!matches(exp, "{}", ""));
 	});
 
 	test("globs", () => {
@@ -288,6 +292,53 @@ describe("scenario runner", () => {
 			/expected \(contains, stdout\) at tests\/scenarios\/broken\.md:10:\n {4}this text is not in the help/,
 		);
 		assert.match(outcome.report, /actual stdout:\n[\s\S]*c8ctl open/);
+	});
+
+	test("scenarios are isolated from the developer environment", () => {
+		const saved = { ...process.env };
+		Object.assign(process.env, {
+			CAMUNDA_CLIENT_SECRET: "real-secret",
+			ZEEBE_ADDRESS: "real:26500",
+			HTTPS_PROXY: "http://proxy:3128",
+			http_proxy: "http://proxy:3128",
+			C8CTL_PROFILE: "prod",
+			CAMUNDA_USERNAME: "real-user",
+			CAMUNDA_PASSWORD: "real-password",
+		});
+		try {
+			const scenario = parseScenario(
+				"tests/scenarios/i.md",
+				"---\nprofile: p\n---\n### I\n```sh\nc8 help\n```\n",
+			);
+			const ctx = prepareScenario(scenario, undefined);
+			for (const key of [
+				"CAMUNDA_CLIENT_SECRET",
+				"ZEEBE_ADDRESS",
+				"HTTPS_PROXY",
+				"http_proxy",
+				"C8CTL_PROFILE",
+				"CAMUNDA_USERNAME",
+			]) {
+				assert.ok(Object.hasOwn(ctx.env, key), key);
+				assert.strictEqual(ctx.env[key], undefined, key);
+			}
+			assert.ok(ctx.env.HOME && ctx.env.HOME !== saved.HOME);
+			assert.ok(ctx.env.XDG_CONFIG_HOME?.startsWith(ctx.env.HOME));
+			assert.ok(ctx.env.C8CTL_DATA_DIR);
+			const profiles = readFileSync(
+				join(ctx.env.C8CTL_DATA_DIR, "profiles.json"),
+				"utf8",
+			);
+			assert.ok(
+				!profiles.includes("real-"),
+				"no credentials without a cluster",
+			);
+		} finally {
+			for (const key of Object.keys(process.env)) {
+				if (!(key in saved)) delete process.env[key];
+			}
+			Object.assign(process.env, saved);
+		}
 	});
 
 	test("the cluster URL is injected only into cluster scenarios", () => {
