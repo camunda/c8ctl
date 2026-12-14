@@ -50,8 +50,12 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ProcessInstanceKey } from "@camunda8/orchestration-cluster-api";
 import {
+	createClientFromConfig,
 	DEFAULT_PROFILE,
+	DEFAULT_PROFILE_CONFIG,
+	getProfile,
 	isRecord,
+	profileToClusterConfig,
 	renderCommandFailure,
 } from "../../src/core/index.ts";
 import type {
@@ -758,7 +762,7 @@ async function runBlueprintDeploy(
 	}
 	logger.info(`Starting a ${SETUP_BLUEPRINT.name} process instance...`);
 	const created = await createProcessInstance({
-		target: { client: c8ctl.createClient(DEFAULT_PROFILE) },
+		target: { client: localClient() },
 		tenantId: LOCAL_TENANT_ID,
 		processDefinitionId: processId,
 		...(SETUP_BLUEPRINT.startVariables !== undefined && {
@@ -836,6 +840,21 @@ async function runSkillsInstall(
 }
 
 /**
+ * The client for the local cluster: the saved 'local' profile, or — after a
+ * deliberate `remove profile local` (#1203) — the built-in default in memory,
+ * without re-saving it.
+ */
+function localClient() {
+	if (getProfile(DEFAULT_PROFILE)) return c8ctl.createClient(DEFAULT_PROFILE);
+	return createClientFromConfig(
+		profileToClusterConfig(DEFAULT_PROFILE_CONFIG),
+		{
+			env: {},
+		},
+	);
+}
+
+/**
  * The `mcp install` command (mcp plugin) owns MCP configuration; setup runs it as
  * a child process pinned to the local profile (the docs server needs no
  * profile). The child's "MCP configuration: …" lines are the step's
@@ -847,6 +866,18 @@ function runMcpInstall(docs: boolean): StepExecutor {
 		// Pre-flight with the same detection rules the installer uses, so
 		// a machine without a known harness soft-skips instead of failing
 		// the step on the child's "no harness" error.
+		// The MCP entry references a saved profile; after a deliberate
+		// `remove profile local` there is none to reference (#1203).
+		if (!docs && !getProfile(DEFAULT_PROFILE)) {
+			return {
+				status: "skipped",
+				reason: `The '${DEFAULT_PROFILE}' profile was removed.`,
+				nextSteps: [
+					`c8ctl add profile ${DEFAULT_PROFILE}`,
+					`c8ctl mcp install --profile ${DEFAULT_PROFILE}`,
+				],
+			};
+		}
 		if (detectMcpHarnesses().length === 0) {
 			return {
 				status: "skipped",

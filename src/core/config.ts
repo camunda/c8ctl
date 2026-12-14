@@ -457,15 +457,39 @@ function getStatePath(dataDir?: string): string {
 	return join(dataDir ?? getUserDataDir(), "state.json");
 }
 
+/**
+ * Read `state.json`. A MISSING file is empty state. Any other failure — an
+ * unreadable or malformed file, or a non-regular entry such as a FIFO
+ * (opened non-blocking, so it cannot hang startup) — throws: it is not
+ * "no tombstone", and treating it so would reseed a removed profile.
+ */
 function readState(dataDir?: string): Record<string, unknown> {
+	const path = getStatePath(dataDir);
+	let fd: number | undefined;
+	let raw: string;
 	try {
-		const parsed: unknown = JSON.parse(
-			readFileSync(getStatePath(dataDir), "utf-8"),
+		fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+		if (!fstatSync(fd).isFile()) {
+			throw new Error(`${path} is not a regular file`);
+		}
+		raw = readFileSync(fd, "utf-8");
+	} catch (err) {
+		if (isRecord(err) && (err.code === "ENOENT" || err.code === "ENOTDIR"))
+			return {};
+		throw new Error(
+			`cannot read ${path}: ${err instanceof Error ? err.message : String(err)}`,
 		);
-		return isRecord(parsed) ? parsed : {};
-	} catch {
-		return {};
+	} finally {
+		if (fd !== undefined) closeSync(fd);
 	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		throw new Error(`${path} is not valid JSON`);
+	}
+	if (!isRecord(parsed)) throw new Error(`${path} is not a JSON object`);
+	return parsed;
 }
 
 /** Whether the user deliberately removed the default 'local' profile. */
@@ -478,8 +502,16 @@ export function setDefaultProfileRemoved(
 	removed: boolean,
 	dataDir?: string,
 ): void {
-	const state = readState(dataDir);
-	if ((state.defaultProfileRemoved === true) === removed) return;
+	let state: Record<string, unknown>;
+	let unreadable = false;
+	try {
+		state = readState(dataDir);
+	} catch {
+		// An unreadable or malformed state.json is replaced atomically below.
+		state = {};
+		unreadable = true;
+	}
+	if (!unreadable && (state.defaultProfileRemoved === true) === removed) return;
 	if (removed) state.defaultProfileRemoved = true;
 	else delete state.defaultProfileRemoved;
 	const path = getStatePath(dataDir);
@@ -1500,9 +1532,9 @@ export function ensureDefaultProfile(): void {
 	}
 	// A deliberate `remove profile local` sticks (#1203): resolution then
 	// falls back to the built-in default in memory, without writing it.
-	if (isDefaultProfileRemoved()) return;
 	let existing: Profile | undefined;
 	try {
+		if (isDefaultProfileRemoved()) return;
 		existing = getProfile(DEFAULT_PROFILE);
 	} catch (err) {
 		getLogger().warn(
@@ -1513,7 +1545,15 @@ export function ensureDefaultProfile(): void {
 	// Re-check the tombstone right before seeding: a concurrent
 	// `remove profile local` writes it before deleting the profile, so a
 	// missing 'local' with a tombstone now present is a removal, not a first run.
-	if (!existing && !isDefaultProfileRemoved()) {
+	if (!existing) {
+		try {
+			if (isDefaultProfileRemoved()) return;
+		} catch (err) {
+			getLogger().warn(
+				`Skipping default-profile seeding: ${err instanceof Error ? err.message : String(err)}`,
+			);
+			return;
+		}
 		try {
 			addProfile({ ...DEFAULT_PROFILE_CONFIG });
 		} catch (err) {

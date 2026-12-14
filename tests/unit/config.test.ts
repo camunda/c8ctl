@@ -4,6 +4,7 @@
  */
 
 import assert from "node:assert";
+import { execFileSync } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
@@ -446,6 +447,24 @@ describe("Config Module", () => {
 			assert.ok(profile);
 			assert.strictEqual(profile.baseUrl, "http://custom:9090/v2");
 			assert.strictEqual(profile.username, "admin");
+		});
+
+		test("a malformed state.json skips seeding instead of reseeding (#1203)", () => {
+			writeFileSync(join(testDataDir, "state.json"), "{not json");
+			ensureDefaultProfile();
+			assert.strictEqual(getProfile("local"), undefined);
+			assert.throws(() => isDefaultProfileRemoved(), /not valid JSON/);
+			// A later remove/add repairs it atomically.
+			addProfile({ ...DEFAULT_PROFILE_CONFIG });
+			assert.strictEqual(isDefaultProfileRemoved(), false);
+		});
+
+		test("a FIFO at state.json does not hang startup (#1203)", {
+			skip: process.platform === "win32",
+		}, () => {
+			execFileSync("mkfifo", [join(testDataDir, "state.json")]);
+			ensureDefaultProfile();
+			assert.strictEqual(getProfile("local"), undefined);
 		});
 
 		test("a removed local profile stays removed across later commands (#1203)", () => {
