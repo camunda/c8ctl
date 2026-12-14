@@ -1183,7 +1183,7 @@ function subcommandLabel(sub: PluginSubcommand): string {
 	return sub.positionals ? `${sub.name} ${sub.positionals}` : sub.name;
 }
 
-/** Usage lines derived from a plugin command's subcommands (#251). */
+/** Usage lines derived from a plugin command's subcommands. */
 function pluginUsageLines(
 	command: string,
 	subcommands: readonly PluginSubcommand[] | undefined,
@@ -1196,7 +1196,7 @@ function pluginUsageLines(
 	];
 }
 
-/** The "Subcommands:" block of plugin help, with aliases (#251). */
+/** The "Subcommands:" block of plugin help, with aliases. */
 function pluginSubcommandLines(
 	subcommands: readonly PluginSubcommand[] | undefined,
 ): string[] {
@@ -1226,7 +1226,7 @@ function pluginExampleLines(examples: PluginCommandInfo["examples"]): string[] {
 }
 
 /**
- * Resolve a plugin command's custom help sections (#251): static `lines`
+ * Resolve a plugin command's custom help sections: static `lines`
  * first, then whatever `render` returns. A failing `render` is reported in
  * the section rather than breaking help.
  */

@@ -123,7 +123,7 @@ export interface PluginCtx {
 	logger: Logger;
 	/**
 	 * Render this command's host help (the same output as
-	 * `c8ctl help <command>`), derived from the plugin's metadata (#251).
+	 * `c8ctl help <command>`), derived from the plugin's metadata.
 	 * Use it instead of a hand-built usage block, e.g. when the command is
 	 * run without a subcommand.
 	 */
@@ -159,7 +159,7 @@ export interface PluginCommands {
 	[commandName: string]: PluginCommand;
 }
 
-/** One subcommand of a plugin command (#251). */
+/** One subcommand of a plugin command. */
 export interface PluginSubcommandMeta {
 	name: string;
 	description: string;
@@ -169,7 +169,7 @@ export interface PluginSubcommandMeta {
 	positionals?: string;
 }
 
-/** A custom section of a plugin command's help (#251). */
+/** A custom section of a plugin command's help. */
 export interface PluginHelpSection {
 	title: string;
 	lines?: string[];
@@ -202,7 +202,7 @@ export interface PluginCommandMeta {
 	 */
 	subcommands?: PluginSubcommandMeta[];
 	/**
-	 * Extra help sections rendered after the flags (#251), e.g. the accepted
+	 * Extra help sections rendered after the flags, e.g. the accepted
 	 * version formats. `lines` is static; `render` computes the lines when
 	 * help is shown (dynamic content such as resolved version aliases). It
 	 * must be synchronous and must not block on the network. When both are
@@ -1019,7 +1019,7 @@ export interface PluginCommandInfo {
 	examples?: { command: string; description: string }[];
 	/** Subcommands for help and shell completion (e.g. cluster → start, stop, status). */
 	subcommands?: PluginSubcommandMeta[];
-	/** Custom help sections (#251). */
+	/** Custom help sections. */
 	sections?: PluginHelpSection[];
 	/** True when the command opted into the #366 passthrough contract. */
 	passthrough?: boolean;

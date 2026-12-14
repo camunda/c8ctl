@@ -5635,7 +5635,7 @@ export const commands = {
     }
 
     if (!parsed.subcommand || !VALID_SUBCOMMANDS.includes(parsed.subcommand)) {
-      // Help is rendered by the host from `metadata` (#251), the single
+      // Help is rendered by the host from `metadata`, the single
       // source of truth for usage, subcommands, flags and examples.
       if (parsed.subcommand) logger.error(`Unknown subcommand "${parsed.subcommand}".`);
       if (typeof ctx?.showHelp === 'function') {

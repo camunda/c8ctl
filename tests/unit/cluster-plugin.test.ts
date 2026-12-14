@@ -177,7 +177,7 @@ describe("Cluster Plugin – commands export", () => {
 // ---------------------------------------------------------------------------
 
 describe("Cluster Plugin – command usage output", () => {
-	// Help is rendered by the host from the plugin's metadata (#251): the
+	// Help is rendered by the host from the plugin's metadata: the
 	// handler only asks for it through `ctx.showHelp`. The rendered content
 	// is covered by the `c8ctl help cluster` tests in help-behaviour.test.ts.
 	let captured: string[];

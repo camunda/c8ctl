@@ -1625,7 +1625,7 @@ describe("Help documents the CAMUNDA_* environment variables", () => {
 	});
 });
 
-describe("resolvePluginSections (#251)", () => {
+describe("resolvePluginSections", () => {
 	test("puts static lines before rendered lines", () => {
 		const sections = resolvePluginSections({
 			sections: [{ title: "T", lines: ["a"], render: () => ["b"] }],

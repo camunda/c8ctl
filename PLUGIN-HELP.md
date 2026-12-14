@@ -531,7 +531,7 @@ The help command ([src/framework/ui/help.ts](src/framework/ui/help.ts)):
 
 ### Metadata Structure
 
-c8ctl renders `c8ctl help <command>`, `c8ctl <command> --help` and the JSON help (`--output json`) from this metadata, so it is the single source of truth for a plugin command's help (#251). Don't hand-build a usage block in the handler.
+c8ctl renders `c8ctl help <command>`, `c8ctl <command> --help` and the JSON help (`--output json`) from this metadata, so it is the single source of truth for a plugin command's help. Don't hand-build a usage block in the handler.
 
 ```typescript
 interface PluginMetadata {

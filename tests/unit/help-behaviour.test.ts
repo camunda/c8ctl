@@ -315,7 +315,7 @@ describe("CLI behavioural: help (text mode)", () => {
 		rmSync(dataDir, { recursive: true, force: true });
 	});
 
-	test("cluster help is rendered from the plugin metadata (#251)", async () => {
+	test("cluster help is rendered from the plugin metadata", async () => {
 		dataDir = mkdtempSync(join(tmpdir(), "c8ctl-help-test-"));
 		writeFileSync(
 			join(dataDir, "session.json"),
@@ -354,7 +354,7 @@ describe("CLI behavioural: help (text mode)", () => {
 		}
 	});
 
-	test("cluster help JSON carries aliases, positionals and sections (#251)", async () => {
+	test("cluster help JSON carries aliases, positionals and sections", async () => {
 		dataDir = mkdtempSync(join(tmpdir(), "c8ctl-help-test-"));
 		try {
 			const result = await c8text(dataDir, "help", "cluster", "--json");

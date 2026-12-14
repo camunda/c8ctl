@@ -88,7 +88,9 @@ function pluginCommands(
 		.filter(
 			(p) =>
 				resource === undefined ||
-				(p.subcommands ?? []).some((s) => s.name === resource),
+				(p.subcommands ?? []).some(
+					(s) => s.name === resource || (s.aliases ?? []).includes(resource),
+				),
 		)
 		.map((p) => ({
 			command: `c8ctl ${p.commandName}`,
