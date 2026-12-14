@@ -48,6 +48,19 @@ export interface ApiSpecOperation {
 	readonly optionalTenantIdInBodyVariants?: readonly unknown[];
 	readonly requestBodyContentTypes: readonly string[];
 	readonly vendorExtensions?: Readonly<Record<string, unknown>>;
+	/**
+	 * Documentation of the path and query parameters (description, example,
+	 * type), when the source has it. The SDK spec metadata does not carry it
+	 * yet; extension specs do.
+	 */
+	readonly parameterDocs?: readonly ApiParamDoc[];
+	/**
+	 * The top-level request body fields (JSON bodies), when the source has
+	 * the request schema. Each becomes a `--<field>` flag.
+	 */
+	readonly requestBodyFields?: readonly ApiSchemaField[];
+	/** The success response schema as a field tree, when the source has it. */
+	readonly response?: ApiResponseShape;
 	readonly cli?: {
 		readonly resource: string;
 		readonly verb: string;
@@ -56,6 +69,49 @@ export interface ApiSpecOperation {
 		readonly audience: "public" | "operator";
 		readonly positional: readonly string[];
 	} | null;
+}
+
+/** Documentation of one path or query parameter. */
+export interface ApiParamDoc {
+	readonly name: string;
+	readonly in: "path" | "query";
+	readonly required: boolean;
+	readonly type?: string;
+	readonly description?: string;
+	readonly example?: unknown;
+}
+
+/**
+ * One field of a request or response schema. `type` is a JSON type
+ * (`string`, `integer`, `object`, `array<object>`, …); `fields` are the
+ * nested fields of an object (or of an array's items). A recursive schema
+ * stops where it repeats (no `fields`), so the tree is finite.
+ */
+export interface ApiSchemaField {
+	readonly name: string;
+	readonly type: string;
+	readonly required: boolean;
+	readonly description?: string;
+	readonly fields?: readonly ApiSchemaField[];
+}
+
+/** The success response of an operation: its type and field tree. */
+export interface ApiResponseShape {
+	readonly type: string;
+	readonly fields?: readonly ApiSchemaField[];
+}
+
+/** A top-level request body field as a flag of a generated command. */
+export interface ApiBodyFlag {
+	/** The body field name. */
+	readonly field: string;
+	/** The flag name: the field name, or `body-<name>` when it would shadow another flag. */
+	readonly flag: string;
+	readonly type: string;
+	readonly required: boolean;
+	readonly description?: string;
+	/** True when the flag takes JSON (objects, arrays, unions). */
+	readonly json: boolean;
 }
 
 /** Describes one API for the catalogue engine. */
@@ -119,6 +175,12 @@ export interface ApiCommand {
 	/** Path parameters, in positional order. */
 	readonly positionals: readonly string[];
 	readonly queryFlags: readonly ApiQueryFlag[];
+	/** Path and query parameter documentation (empty when the source has none). */
+	readonly params: readonly ApiParamDoc[];
+	/** Top-level body fields as flags (empty when the source has no request schema). */
+	readonly bodyFlags: readonly ApiBodyFlag[];
+	/** The success response shape, when the source has it. */
+	readonly response?: ApiResponseShape;
 	/** True when the operation takes a request body (`--body`). */
 	readonly hasBody: boolean;
 	/** True when the body is multipart (files), which `--body` JSON cannot express. */
@@ -168,6 +230,8 @@ export interface ApiCatalog {
 	queryFlags(): ReadonlyMap<string, string[]>;
 	/** Every distinct file flag across all commands, by flag name. */
 	fileFlags(): ReadonlyMap<string, string[]>;
+	/** Every distinct body field flag across all commands, by flag name. */
+	bodyFlags(): ReadonlyMap<string, string[]>;
 	/**
 	 * Find the command the words after the namespace name. Accepts the
 	 * command path, any alias path, and — for two-word commands — the
@@ -199,6 +263,35 @@ function queryFlagNames(
 	});
 }
 
+const SCALAR_TYPES = new Set(["string", "integer", "number", "boolean"]);
+
+/**
+ * The flag of each body field: its own name, unless it is reserved or a
+ * query or file flag of the same command, then `body-<name>`.
+ */
+function bodyFlagsOf(
+	fields: readonly ApiSchemaField[],
+	reserved: ReadonlySet<string>,
+	taken: ReadonlySet<string>,
+): ApiBodyFlag[] {
+	const used = new Set(taken);
+	const flags: ApiBodyFlag[] = [];
+	for (const f of fields) {
+		let flag = f.name;
+		while (reserved.has(flag) || used.has(flag)) flag = `body-${flag}`;
+		used.add(flag);
+		flags.push({
+			field: f.name,
+			flag,
+			type: f.type,
+			required: f.required,
+			...(f.description && { description: f.description }),
+			json: !SCALAR_TYPES.has(f.type),
+		});
+	}
+	return flags;
+}
+
 function toCommand(
 	op: ApiSpecOperation,
 	cli: NonNullable<ApiSpecOperation["cli"]>,
@@ -219,6 +312,17 @@ function toCommand(
 		op.queryParams.map((q) => q.name),
 		reserved,
 	);
+	const multipart = op.requestBodyContentTypes.some((t) =>
+		t.startsWith("multipart/"),
+	);
+	const bodyFlags =
+		op.hasRequestBody && !multipart && op.requestBodyFields
+			? bodyFlagsOf(
+					op.requestBodyFields,
+					reserved,
+					new Set([...queryFlags, ...fileFields.map((f) => f.flag)]),
+				).filter((f) => SAFE_FLAG.test(f.flag))
+			: [];
 	return {
 		operationId: op.operationId,
 		clientMethod: op.operationId.replace(/XML/g, "Xml"),
@@ -232,10 +336,11 @@ function toCommand(
 			flag: queryFlags[i],
 			required: q.required,
 		})),
+		params: op.parameterDocs ?? [],
+		bodyFlags,
+		...(op.response && { response: op.response }),
 		hasBody: op.hasRequestBody,
-		multipart: op.requestBodyContentTypes.some((t) =>
-			t.startsWith("multipart/"),
-		),
+		multipart,
 		fileFields,
 		...(tenantDefault && { tenantDefault }),
 		eventuallyConsistent: op.eventuallyConsistent,
@@ -247,6 +352,9 @@ function toCommand(
 		...(typeof added === "string" && { addedInVersion: added }),
 	};
 }
+
+/** A body field name usable as a flag (and in shell completions). */
+const SAFE_FLAG = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
 
 function startsWith(words: readonly string[], path: readonly string[]) {
 	return path.length > 0 && path.every((w, i) => words[i] === w);
@@ -324,6 +432,15 @@ export function createApiCatalog(source: ApiCatalogSource): ApiCatalog {
 			}
 			return flags;
 		},
+		bodyFlags: () => {
+			const flags = new Map<string, string[]>();
+			for (const c of commands) {
+				for (const f of c.bodyFlags) {
+					flags.set(f.flag, [...(flags.get(f.flag) ?? []), c.operationId]);
+				}
+			}
+			return flags;
+		},
 		find: (words) => {
 			let best: ApiMatch | undefined;
 			const consider = (command: ApiCommand, path: readonly string[]) => {
@@ -353,6 +470,11 @@ export function createApiCatalog(source: ApiCatalogSource): ApiCatalog {
 				...command.positionals.map((p) => `<${p}>`),
 				...command.queryFlags.map((q) =>
 					q.required ? `--${q.flag} <value>` : `[--${q.flag} <value>]`,
+				),
+				...command.bodyFlags.map((f) =>
+					f.required
+						? `--${f.flag} <${f.json ? "json" : f.type}>`
+						: `[--${f.flag} <${f.json ? "json" : f.type}>]`,
 				),
 				...(command.hasBody ? ["[--body <json|@file>]"] : []),
 			].join(" "),

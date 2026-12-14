@@ -105,13 +105,82 @@ function filterObjectFields(
 	);
 }
 
+/** Whether one of `fields` names a top-level field of `data`. */
+function namesTopLevelField(
+	data: unknown,
+	fields: readonly string[] | undefined,
+): boolean {
+	if (!fields || !isRecord(data)) return false;
+	const normalize = (field: string) =>
+		field.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
+	const keys = new Set(Object.keys(data).map(normalize));
+	return fields.some((f) => keys.has(normalize(f.split(".")[0] ?? "")));
+}
+
+/**
+ * Select dotted paths (`a.b.c`) from a value: each path keeps its nesting,
+ * and applies to every element of an array it passes through.
+ */
+function selectPaths(data: unknown, paths: readonly string[][]): unknown {
+	if (Array.isArray(data)) return data.map((item) => selectPaths(item, paths));
+	if (!isRecord(data)) return data;
+	const normalize = (field: string) =>
+		field.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
+	// A null-prototype map keeps a JSON key named `__proto__` as a field.
+	const out: Record<string, unknown> = Object.create(null);
+	for (const [key, value] of Object.entries(data)) {
+		const matching = paths.filter(
+			(p) => p.length > 0 && normalize(p[0] ?? "") === normalize(key),
+		);
+		if (matching.length === 0) continue;
+		// A path that ends here selects the whole value.
+		if (matching.some((p) => p.length === 1)) {
+			out[key] = value;
+			continue;
+		}
+		out[key] = selectPaths(
+			value,
+			matching.map((p) => p.slice(1)),
+		);
+	}
+	return out;
+}
+
 /**
  * Apply --fields filtering to arbitrary data.
  * - Array: filter each element's keys
  * - Object: filter object keys
  * - Primitive: return as-is
+ *
+ * A dotted field (`items.processInstanceKey`) keeps nesting and applies to
+ * each element of the arrays on its path. When every field selects inside a
+ * list response's `items`, the response's other top-level fields (`page`)
+ * are kept.
  */
 function filterFields(data: unknown, fields: string[]): unknown {
+	if (fields.some((f) => f.includes("."))) {
+		const normalize = (field: string) =>
+			field.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
+		const paths = fields
+			.map((f) => f.split(".").filter(Boolean))
+			.filter((p) => p.length > 0);
+		const selected = selectPaths(data, paths);
+		if (
+			isRecord(data) &&
+			isRecord(selected) &&
+			Array.isArray(data.items) &&
+			paths.length > 0 &&
+			paths.every((p) => normalize(p[0] ?? "") === "items")
+		) {
+			return Object.fromEntries(
+				Object.entries(data).map(([key, value]) => [
+					key,
+					key === "items" ? selected.items : value,
+				]),
+			);
+		}
+		return selected;
+	}
 	if (Array.isArray(data)) {
 		return data.map((item) =>
 			isRecord(item) ? filterObjectFields(item, fields) : item,
@@ -405,8 +474,18 @@ export class Logger {
 		}
 	}
 
-	json(data: unknown): void {
-		const fields = c8ctl.fields;
+	/**
+	 * Print `data` as JSON, with `--fields` selecting from it. With
+	 * `options.fields` `"preview"` (a dry-run preview, which is a request),
+	 * `--fields` selects only when it names a field of the preview; fields
+	 * meant for the response (`items.key`) leave the preview whole instead
+	 * of emptying it.
+	 */
+	json(data: unknown, options: { fields?: "preview" } = {}): void {
+		const fields =
+			options.fields === "preview" && !namesTopLevelField(data, c8ctl.fields)
+				? undefined
+				: c8ctl.fields;
 		// Apply --fields filtering when set
 		const filtered =
 			fields && fields.length > 0 ? filterFields(data, fields) : data;

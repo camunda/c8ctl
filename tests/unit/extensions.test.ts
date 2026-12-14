@@ -688,6 +688,79 @@ describe("extension request bodies: only bodies --body can build get commands", 
 		});
 		assert.strictEqual(ops[0]?.cli, null);
 	});
+
+	const responseOf = (
+		openapi: string,
+		schemas: Record<string, unknown>,
+		schema: unknown,
+	) =>
+		specOperations({
+			openapi,
+			info: { title: "t", version: "1" },
+			components: { schemas },
+			paths: {
+				"/r": {
+					get: {
+						operationId: "getR",
+						responses: {
+							"200": {
+								description: "ok",
+								content: { "application/json": { schema } },
+							},
+						},
+					},
+				},
+			},
+		});
+
+	test("a self-referencing array response stays finite", async () => {
+		const ops = await responseOf(
+			"3.0.3",
+			{
+				Nested: {
+					type: "array",
+					items: { $ref: "#/components/schemas/Nested" },
+				},
+			},
+			{ type: "array", items: { $ref: "#/components/schemas/Nested" } },
+		);
+		assert.ok(ops[0]?.response?.type.startsWith("array<"));
+	});
+
+	test("a self-referencing union response stays finite", async () => {
+		const ops = await responseOf(
+			"3.0.3",
+			{
+				U: { oneOf: [{ $ref: "#/components/schemas/U" }, { type: "string" }] },
+			},
+			{ $ref: "#/components/schemas/U" },
+		);
+		assert.ok(ops[0]?.response);
+	});
+
+	test("OpenAPI 3.1 keywords beside $ref add fields; 3.0 ignores them", async () => {
+		const schemas = {
+			Base: { type: "object", properties: { id: { type: "string" } } },
+		};
+		const schema = {
+			$ref: "#/components/schemas/Base",
+			properties: { extra: { type: "integer" } },
+			required: ["extra"],
+		};
+		const v31 = await responseOf("3.1.0", schemas, schema);
+		assert.deepStrictEqual(
+			v31[0]?.response?.fields?.map((f) => [f.name, f.required]),
+			[
+				["id", false],
+				["extra", true],
+			],
+		);
+		const v30 = await responseOf("3.0.3", schemas, schema);
+		assert.deepStrictEqual(
+			v30[0]?.response?.fields?.map((f) => f.name),
+			["id"],
+		);
+	});
 });
 
 describe("extension lifecycle through the CLI", () => {
@@ -1301,6 +1374,103 @@ describe("extension lifecycle through the CLI", () => {
 		);
 	});
 
+	test("body field flags merge into the body; --body wins (#1192)", async () => {
+		servedSpec = widgetSpec(undefined, {
+			"/gadgets": {
+				post: {
+					operationId: "createGadget",
+					"x-cli": { command: ["gadgets", "create"] },
+					requestBody: {
+						content: {
+							"application/json": {
+								schema: {
+									type: "object",
+									required: ["name"],
+									properties: {
+										name: { type: "string", description: "Gadget name" },
+										size: { type: "integer" },
+										tags: { type: "array", items: { type: "string" } },
+									},
+								},
+							},
+						},
+					},
+					responses: {
+						"200": {
+							description: "ok",
+							content: {
+								"application/json": {
+									schema: {
+										type: "object",
+										properties: { gadgetKey: { type: "string" } },
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		});
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		await ok(
+			"widgets",
+			"gadgets",
+			"create",
+			"--name",
+			"a",
+			"--size",
+			"3",
+			"--tags",
+			'["x"]',
+			"--body",
+			'{"name":"b"}',
+		);
+		const sent = requests.find((r) => r.url === "/api/gadgets");
+		assert.deepStrictEqual(JSON.parse(sent?.body ?? ""), {
+			name: "b",
+			size: 3,
+			tags: ["x"],
+		});
+		for (const bad of ["1.5", "0x10", "1e3", " "]) {
+			const before = requests.length;
+			const rejected = await run(
+				"widgets",
+				"gadgets",
+				"create",
+				"--name",
+				"a",
+				"--size",
+				bad,
+			);
+			assert.strictEqual(rejected.status, 1, `--size ${bad}`);
+			assert.match(rejected.stderr, /--size must be a integer/);
+			assert.strictEqual(requests.length, before, "nothing is sent");
+		}
+		const help = await json("widgets", "gadgets", "create", "--help");
+		const [entry] = JSON.parse(help.stdout).commands;
+		assert.deepStrictEqual(
+			entry.bodyFields.map((f: { flag: string; required: boolean }) => [
+				f.flag,
+				f.required,
+			]),
+			[
+				["name", true],
+				["size", false],
+				["tags", false],
+			],
+		);
+		assert.deepStrictEqual(entry.response, {
+			type: "object",
+			fields: [{ name: "gadgetKey", type: "string", required: false }],
+		});
+	});
+
 	test("an undeclared flag is reported, not silently dropped", async () => {
 		await ok(
 			"extension",
@@ -1460,6 +1630,13 @@ describe("extension lifecycle through the CLI", () => {
 			requests.map((r) => [r.method, r.url]),
 			[["GET", "/api/gadgets/a?id=b"]],
 		);
+		const help = await ok("widgets", "gadget", "get", "--help", "--json");
+		const params = JSON.parse(help.stdout).commands[0].parameters.map(
+			(p: { name: string; in: string }) => `${p.in}:${p.name}`,
+		);
+		assert.deepStrictEqual(params, ["path:id", "query:id"]);
+		const text = await ok("widgets", "gadget", "get", "--help");
+		assert.match(text.stdout, /--id/);
 	});
 
 	test("a YAML flow-mapping spec is parsed as YAML", async () => {
