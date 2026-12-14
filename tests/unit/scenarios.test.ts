@@ -339,7 +339,7 @@ describe("scenario file selection", () => {
 			"tests/scenarios/op",
 			"tests/scenarios/open/op",
 			"open.md",
-			"tests/scenarios/process",
+			"tests/scenarios/process-inst",
 		]) {
 			assert.throws(
 				() => selectScenarioFiles([partial], ROOT),
