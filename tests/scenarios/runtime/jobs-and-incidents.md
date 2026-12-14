@@ -61,6 +61,30 @@ retry: 60s
 [{"Key": "{{jobKey}}", "Type": "scenario-runtime-job", "Process Instance": "{{piKey}}"}]
 ```
 
+### A case-insensitive type pattern finds the job
+
+`--itype` is applied by c8ctl to the results, so this runs against real data.
+
+```sh
+c8 search jobs --processInstanceKey {{piKey}} --itype "SCENARIO-RUNTIME-*" --json
+```
+
+retry: 60s
+
+```expect json
+[{"Key": "{{jobKey}}", "Type": "scenario-runtime-job"}]
+```
+
+### A non-matching type pattern drops the job
+
+```sh
+c8 search jobs --processInstanceKey {{piKey}} --itype "NO-SUCH-TYPE*" --json
+```
+
+```expect not-contains
+{{jobKey}}
+```
+
 ### Extend the job's timeout
 
 ```sh
@@ -106,6 +130,28 @@ retry: 60s
 
 ```expect json
 [{"Key": "{{incidentKey}}", "Type": "JOB_NO_RETRIES"}]
+```
+
+### A case-insensitive error message pattern finds the incident
+
+```sh
+c8 search incident --processInstanceKey {{piKey}} --ierrorMessage "*SERVICE DOWN*" --iid "SCENARIO-RUNTIME-*" --json
+```
+
+retry: 60s
+
+```expect json
+[{"Key": "{{incidentKey}}", "Message": "payment service down"}]
+```
+
+### A non-matching error message pattern drops the incident
+
+```sh
+c8 search incident --processInstanceKey {{piKey}} --ierrorMessage "*NO SUCH ERROR*" --json
+```
+
+```expect not-contains
+{{incidentKey}}
 ```
 
 ### Get the incident by its key

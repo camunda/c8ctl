@@ -94,6 +94,56 @@ retry: 60s
 [{"Name": "note", "Value": "\"checked\""}]
 ```
 
+### A case-insensitive value pattern drops non-matching variables
+
+```sh
+c8 search variable --processInstanceKey {{piKey}} --ivalue "*CHECK*" --json
+```
+
+retry: 60s
+
+```expect json
+[{"Name": "note"}]
+```
+
+```expect not-contains
+orderId
+```
+
+### Sorting ascending with a limit returns only the first name
+
+The instance has the variables `amount`, `note` and `orderId`.
+
+```sh
+c8 search variable --processInstanceKey {{piKey}} --sortBy Name --asc --limit 1 --json
+```
+
+retry: 60s
+
+```expect json
+[{"Name": "amount"}]
+```
+
+```expect not-contains
+orderId
+```
+
+### Sorting descending with a limit returns only the last name
+
+```sh
+c8 search variable --processInstanceKey {{piKey}} --sortBy Name --desc --limit 1 --json
+```
+
+retry: 60s
+
+```expect json
+[{"Name": "orderId"}]
+```
+
+```expect not-contains
+amount
+```
+
 ### Setting variables on an unknown element instance fails
 
 ```sh
