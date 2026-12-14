@@ -8,6 +8,7 @@ import assert from "node:assert";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { scenarioRunnerArgs } from "../../scripts/run-scenarios.ts";
 import {
 	dispatchKeysByFile,
@@ -445,7 +446,7 @@ describe("scenario runner", () => {
 					env: ctx.env,
 					cwd: ctx.cwd,
 					isolatedEnv: true,
-					nodeArgs: ["--import", preload],
+					nodeArgs: ["--import", pathToFileURL(preload).href],
 				},
 				"--version",
 			);
