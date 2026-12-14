@@ -516,7 +516,7 @@ describe("scenario runner", () => {
 	test("a passing step captures values for later steps", async () => {
 		const scenario = parseScenario(
 			"tests/scenarios/ok.md",
-			"### Help\n\n```sh\nc8 help open\n```\n\ncapture: usage = regex:Usage: (c8ctl open)\n\n### Uses capture\n\n```sh\nc8 help open\n```\n\n```expect contains\n{{usage}} <app>\n```\n",
+			"### Help\n\n```sh\nc8 help open\n```\n\ncapture: usage = regex:Usage: (c8ctl open)\n\n### Uses capture\n\n```sh\nc8 help open\n```\n\n```expect contains\n{{usage}} <resource>\n```\n",
 		);
 		const ctx = prepareScenario(scenario, undefined);
 		assert.ok((await runStep(ctx, scenario.steps[0])).ok);

@@ -32,7 +32,7 @@ c8 help
 Deploy & dev loop{{*}}open
 ```
 
-### Help for open shows the apps and flags
+### Help for open shows the apps
 
 ```sh
 c8 help open
@@ -52,6 +52,12 @@ modeler
 
 ```expect contains
 optimize
+```
+
+### Help for one app shows its flags
+
+```sh
+c8 open operate --help
 ```
 
 ```expect contains
