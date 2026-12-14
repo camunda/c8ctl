@@ -567,23 +567,26 @@ export const unloadPluginCommand = defineCommand(
 			});
 			// Some npm versions report success but leave a package that the
 			// store's package.json doesn't list (seen with npm 10.9 and 11.19
-			// on Linux and Windows). Remove what npm left behind, so the
-			// plugin isn't left on disk unregistered. npm also keeps a package
-			// on purpose when another installed package depends on it: keep
-			// that copy, or the dependent plugin's imports break.
+			// on Linux and Windows). Remove what npm left behind, unless
+			// another store package depends on it (or we can't tell): when
+			// unsure, keep it.
 			const leftover = join(pluginsDir, "node_modules", packageName);
-			const dependents = existsSync(leftover)
-				? storeDependentsOf(join(pluginsDir, "node_modules"), packageName)
-				: [];
-			if (dependents.length > 0) {
-				logger.debug(
-					`Kept "${packageName}" in the plugin store: ${dependents.join(", ")} depend${dependents.length === 1 ? "s" : ""} on it`,
+			if (existsSync(leftover)) {
+				const keepReason = storeDependentOf(
+					join(pluginsDir, "node_modules"),
+					packageName,
 				);
-			} else if (existsSync(leftover)) {
-				rmSync(leftover, { recursive: true, force: true });
-				logger.debug(
-					`Removed the plugin directory npm uninstall left behind for "${packageName}"`,
-				);
+				if (keepReason !== undefined) {
+					logger.warn(
+						`npm uninstall left ${packageName} in the plugin store because ${keepReason}`,
+					);
+				} else {
+					rmSync(leftover, { recursive: true, force: true });
+					dropStoreManifestEntry(pluginsDir, packageName);
+					logger.debug(
+						`Removed the plugin directory npm uninstall left behind for "${packageName}"`,
+					);
+				}
 			}
 		} catch (uninstallError) {
 			// npm uninstall may fail for untracked/extraneous packages; fall back to physical removal
@@ -680,111 +683,54 @@ function addPluginIfFound(
 }
 
 /**
- * Store packages (other than `packageName` itself), at any depth of the
- * `node_modules` tree, whose package.json declares `packageName` as a
- * dependency of any kind and would resolve it to the store's top-level copy
- * (no closer `node_modules/<packageName>` shadows it). Unreadable packages
- * count as dependents, so an unknown shape never deletes a shared copy.
+ * Why `packageName` must stay in the store, or undefined if nothing needs it.
+ * Reads the manifests one level deep (each package and each scoped package
+ * under node_modules), no recursion. An unreadable manifest or directory keeps the package.
  */
-function storeDependentsOf(
+function storeDependentOf(
 	nodeModulesPath: string,
 	packageName: string,
-): string[] {
-	const fields = [
-		"dependencies",
-		"optionalDependencies",
-		"peerDependencies",
-	] as const;
-	const dependents: string[] = [];
-	const ownRoot = join(nodeModulesPath, packageName);
-	const MAX_DEPTH = 32;
-
-	// Package directories directly inside one node_modules directory.
-	const packagesIn = (dir: string): string[] | undefined => {
-		let entries: string[];
-		try {
-			entries = readdirSync(dir);
-		} catch {
-			return undefined;
-		}
-		const dirs: string[] = [];
-		for (const entry of entries) {
-			// `.bin`, `.package-lock.json`, `.cache`: npm bookkeeping, not packages.
+): string | undefined {
+	const fields = ["dependencies", "optionalDependencies", "peerDependencies"];
+	const names: string[] = [];
+	try {
+		for (const entry of readdirSync(nodeModulesPath)) {
 			if (entry.startsWith(".")) continue;
 			if (entry.startsWith("@")) {
-				try {
-					// Scoped names may start with a dot (`@scope/.helper`).
-					for (const sub of readdirSync(join(dir, entry))) {
-						dirs.push(join(dir, entry, sub));
-					}
-				} catch {
-					// not a directory: skip
+				for (const sub of readdirSync(join(nodeModulesPath, entry))) {
+					names.push(`${entry}/${sub}`);
 				}
 			} else {
-				dirs.push(join(dir, entry));
+				names.push(entry);
 			}
 		}
-		return dirs;
-	};
-
-	// A nested copy only shadows the root when Node would resolve it: an
-	// empty or half-removed directory falls through to the root copy, so
-	// require a readable package.json before treating the root as unused.
-	const shadowsIn = (dir: string): boolean =>
-		existsSync(join(dir, packageName, "package.json"));
-
-	// `shadowed`: a node_modules between this level and the store root
-	// already holds its own copy of `packageName`.
-	const walk = (dir: string, depth: number, shadowed: boolean): void => {
-		const pkgDirs = packagesIn(dir);
-		if (pkgDirs === undefined) {
-			dependents.push(`<unreadable ${dir}>`);
-			return;
-		}
-		const levelShadowed =
-			shadowed || (dir !== nodeModulesPath && shadowsIn(dir));
-		for (const pkgDir of pkgDirs) {
-			if (pkgDir === ownRoot) continue;
-			const label = pkgDir.slice(nodeModulesPath.length + 1);
-			const nested = join(pkgDir, "node_modules");
-			const nestedShadows = shadowsIn(nested);
-			const pkgJsonPath = join(pkgDir, "package.json");
-			if (!levelShadowed && !nestedShadows && existsSync(pkgJsonPath)) {
-				try {
-					const parsed: unknown = JSON.parse(
-						readFileSync(pkgJsonPath, "utf-8"),
-					);
-					if (typeof parsed === "object" && parsed !== null) {
-						const pkg: Record<string, unknown> = { ...parsed };
-						if (
-							fields.some((f) => {
-								const deps = pkg[f];
-								return (
-									typeof deps === "object" &&
-									deps !== null &&
-									Object.hasOwn(deps, packageName)
-								);
-							})
-						) {
-							dependents.push(label);
-						}
-					}
-				} catch {
-					dependents.push(label);
+	} catch {
+		return "the plugin store could not be read";
+	}
+	for (const name of names) {
+		if (name === packageName) continue;
+		const pkgJsonPath = join(nodeModulesPath, name, "package.json");
+		if (!existsSync(pkgJsonPath)) continue;
+		try {
+			const pkg: unknown = JSON.parse(readFileSync(pkgJsonPath, "utf-8"));
+			if (typeof pkg !== "object" || pkg === null) {
+				return `the manifest of ${name} could not be read`;
+			}
+			for (const field of fields) {
+				const deps: unknown = Reflect.get(pkg, field);
+				if (
+					typeof deps === "object" &&
+					deps !== null &&
+					Object.hasOwn(deps, packageName)
+				) {
+					return `${name} depends on it`;
 				}
 			}
-			if (existsSync(nested)) {
-				if (depth >= MAX_DEPTH) {
-					dependents.push(`<too deep ${label}>`);
-				} else {
-					walk(nested, depth + 1, levelShadowed);
-				}
-			}
+		} catch {
+			return `the manifest of ${name} could not be read`;
 		}
-	};
-
-	walk(nodeModulesPath, 0, false);
-	return dependents;
+	}
+	return undefined;
 }
 
 /**

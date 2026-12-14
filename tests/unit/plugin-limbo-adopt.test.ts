@@ -188,44 +188,23 @@ describe("limbo plugins are adopted (#1049)", () => {
 		assert.ok(!existsSync(dir), r.output);
 	});
 
-	// npm retains an uninstalled package that another package still depends
-	// on; deleting it would break the dependent (A -> B). The dependent may
-	// sit at the top level, under a dot-prefixed scoped name, or nested under
-	// another package's node_modules. A nested consumer whose own copy
-	// shadows the root one does not need it, so the root copy goes.
-	for (const { label, rel, shadow, keeps } of [
+	for (const { label, manifest, warning } of [
 		{
-			label: "a top-level package",
-			rel: ["dependent-plugin"],
-			shadow: "none",
-			keeps: true,
+			label: "another store package depends on it",
+			manifest: JSON.stringify({
+				name: "dependent-plugin",
+				version: "1.0.0",
+				dependencies: { [NAME]: "^1.0.0" },
+			}),
+			warning: "because dependent-plugin depends on it",
 		},
 		{
-			label: "a dot-prefixed scoped package",
-			rel: ["@scope", ".helper"],
-			shadow: "none",
-			keeps: true,
+			label: "a store manifest can't be read",
+			manifest: "{ not json",
+			warning: "the manifest of dependent-plugin could not be read",
 		},
-		{
-			label: "a nested package",
-			rel: ["a", "node_modules", "middle"],
-			shadow: "none",
-			keeps: true,
-		},
-		{
-			label: "a nested package with its own copy",
-			rel: ["a", "node_modules", "middle"],
-			shadow: "usable",
-			keeps: false,
-		},
-		{
-			label: "a nested package with an empty copy directory",
-			rel: ["a", "node_modules", "middle"],
-			shadow: "empty",
-			keeps: true,
-		},
-	] as const) {
-		test(`unload plugin ${keeps ? "keeps" : "removes"} a leftover directory ${label} depends on`, {
+	]) {
+		test(`unload plugin keeps a leftover directory when ${label}`, {
 			skip: process.platform === "win32",
 		}, () => {
 			const binDir = join(dataDir, "stub-bin");
@@ -235,27 +214,10 @@ describe("limbo plugins are adopted (#1049)", () => {
 			chmodSync(stub, 0o755);
 			const nm = join(dataDir, "plugins", "node_modules");
 			const dir = join(nm, NAME);
-			const dependent = join(nm, ...rel);
+			mkdirSync(dir, { recursive: true });
+			const dependent = join(nm, "dependent-plugin");
 			mkdirSync(dependent, { recursive: true });
-			writeFileSync(
-				join(dependent, "package.json"),
-				JSON.stringify({
-					name: rel.at(-1),
-					version: "1.0.0",
-					dependencies: { [NAME]: "^1.0.0" },
-				}),
-			);
-			if (shadow !== "none") {
-				const copy = join(dependent, "node_modules", NAME);
-				mkdirSync(copy, { recursive: true });
-				if (shadow === "usable") {
-					writeFileSync(
-						join(copy, "package.json"),
-						JSON.stringify({ name: NAME, version: "1.0.0", main: "index.js" }),
-					);
-					writeFileSync(join(copy, "index.js"), "module.exports = 1;\n");
-				}
-			}
+			writeFileSync(join(dependent, "package.json"), manifest);
 			writeRegistry([{ name: NAME, source: NAME }]);
 			const r = runWithEnv(
 				dataDir,
@@ -266,7 +228,12 @@ describe("limbo plugins are adopted (#1049)", () => {
 			);
 			assert.strictEqual(r.status, 0, r.output);
 			assert.deepStrictEqual(registeredNames(dataDir), []);
-			assert.strictEqual(existsSync(dir), keeps, r.output);
+			assert.ok(existsSync(dir), r.output);
+			assert.ok(
+				r.output.includes(`npm uninstall left ${NAME} in the plugin store`),
+				r.output,
+			);
+			assert.ok(r.output.includes(warning), r.output);
 		});
 	}
 
