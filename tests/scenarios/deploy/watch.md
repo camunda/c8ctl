@@ -8,13 +8,19 @@ fixtures: deploy-scenario
 running until stopped with Ctrl+C, so the watch loop itself is checked by a
 person; the argument errors, which end the command, are automated.
 
-A failed deployment does not stop the watcher: a rejected file
-(`INVALID_ARGUMENT`, e.g. invalid BPMN) is reported and watching goes on.
-`--force` keeps it going after every other deployment error too.
+A rejected file (`INVALID_ARGUMENT`, e.g. invalid BPMN) is reported and
+watching goes on, with or without `--force`. Any other deployment error (for
+example an unreachable cluster) stops the watcher unless `--force` is set.
+Source: `src/commands/watch.ts` (`continueOnUserError: true`,
+`continueOnError: flags.force`) and `src/commands/helpers/deploy-helpers.ts`
+(`isUserFixable = problemTitle === "INVALID_ARGUMENT"`); documented in
+`docs/development-workflows.md`, "Continue watching after deployment errors".
 
 Prerequisites: none for the automated steps. The manual steps need a cluster
 (`CAMUNDA_BASE_URL`) and the fixture directory `deploy-scenario` (see
-`deploy-local.md`).
+`deploy-local.md`). They run on every supported version (8.8, 8.9 and 8.10+);
+only the `--extensions` / `--all-extensions` steps behave differently on 8.8
+and 8.9, as described in those steps.
 
 ## Phase 1: help
 
@@ -150,8 +156,15 @@ running. Without `--force` the same error ends the watcher with exit code 1.
 c8 watch deploy-scenario --extensions .md
 ```
 
-Changing the content of `notes.md` now triggers a deployment of it (the cluster accepts or
-rejects it as a generic resource).
+On Camunda 8.10+, changing the content of `notes.md` now triggers a
+deployment of it (the cluster accepts or rejects it as a generic resource).
+
+On Camunda 8.8 and 8.9 this is expected, not a failure: the startup output
+shows `Warning: server does not support extended extensions (requires 8.10+).
+Falling back to default extensions (.bpmn, .dmn, .form, .rpa).`, and changing
+`notes.md` deploys nothing. Source: the version check in `src/commands/watch.ts`
+(`checkServerSupportsExtensions`, `MIN_EXTENDED_EXTENSIONS_VERSION` in
+`src/utils/command-local/deploy-version.ts`).
 
 ### manual: --all-extensions watches every server-supported type
 
@@ -159,7 +172,9 @@ rejects it as a generic resource).
 c8 watch deploy-scenario --all-extensions
 ```
 
-Changing the content of `notes.md` triggers a deployment, as with `--extensions .md`.
+As with `--extensions .md`: on Camunda 8.10+ changing the content of
+`notes.md` triggers a deployment; on 8.8 and 8.9 the same fallback warning is
+shown and `notes.md` is not deployed.
 
 ### manual: --project watches the whole project
 
