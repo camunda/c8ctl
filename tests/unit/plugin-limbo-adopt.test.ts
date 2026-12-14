@@ -163,6 +163,80 @@ describe("limbo plugins are adopted (#1049)", () => {
 		});
 	}
 
+	test("unload plugin removes the directory when npm uninstall succeeds but leaves it", {
+		skip: process.platform === "win32",
+	}, () => {
+		// Some npm versions (10.9 and 11.19 on Linux and Windows) exit 0
+		// without removing a package the store's package.json doesn't list.
+		const binDir = join(dataDir, "stub-bin");
+		mkdirSync(binDir, { recursive: true });
+		const stub = join(binDir, "npm");
+		writeFileSync(stub, "#!/bin/sh\nexit 0\n");
+		chmodSync(stub, 0o755);
+		const dir = join(dataDir, "plugins", "node_modules", NAME);
+		mkdirSync(dir, { recursive: true });
+		writeRegistry([{ name: NAME, source: NAME }]);
+		const r = runWithEnv(
+			dataDir,
+			{ PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}` },
+			"unload",
+			"plugin",
+			NAME,
+		);
+		assert.strictEqual(r.status, 0, r.output);
+		assert.deepStrictEqual(registeredNames(dataDir), []);
+		assert.ok(!existsSync(dir), r.output);
+	});
+
+	for (const { label, manifest, warning } of [
+		{
+			label: "another store package depends on it",
+			manifest: JSON.stringify({
+				name: "dependent-plugin",
+				version: "1.0.0",
+				dependencies: { [NAME]: "^1.0.0" },
+			}),
+			warning: "because dependent-plugin depends on it",
+		},
+		{
+			label: "a store manifest can't be read",
+			manifest: "{ not json",
+			warning: "the manifest of dependent-plugin could not be read",
+		},
+	]) {
+		test(`unload plugin keeps a leftover directory when ${label}`, {
+			skip: process.platform === "win32",
+		}, () => {
+			const binDir = join(dataDir, "stub-bin");
+			mkdirSync(binDir, { recursive: true });
+			const stub = join(binDir, "npm");
+			writeFileSync(stub, "#!/bin/sh\nexit 0\n");
+			chmodSync(stub, 0o755);
+			const nm = join(dataDir, "plugins", "node_modules");
+			const dir = join(nm, NAME);
+			mkdirSync(dir, { recursive: true });
+			const dependent = join(nm, "dependent-plugin");
+			mkdirSync(dependent, { recursive: true });
+			writeFileSync(join(dependent, "package.json"), manifest);
+			writeRegistry([{ name: NAME, source: NAME }]);
+			const r = runWithEnv(
+				dataDir,
+				{ PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}` },
+				"unload",
+				"plugin",
+				NAME,
+			);
+			assert.strictEqual(r.status, 0, r.output);
+			assert.deepStrictEqual(registeredNames(dataDir), []);
+			assert.ok(existsSync(dir), r.output);
+			assert.ok(
+				r.output.includes(`npm uninstall left ${NAME} in the plugin store`),
+				r.output,
+			);
+			assert.ok(r.output.includes(warning), r.output);
+		});
+	}
+
 	for (const bad of ["../escape", "@scope/..", "@../x", "_plugin", ".plugin"]) {
 		test(`unload --force rejects the invalid name ${bad}`, () => {
 			const r = run(dataDir, "unload", "plugin", bad, "--force");

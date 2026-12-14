@@ -565,6 +565,29 @@ export const unloadPluginCommand = defineCommand(
 				],
 				stdio: "inherit",
 			});
+			// Some npm versions report success but leave a package that the
+			// store's package.json doesn't list (seen with npm 10.9 and 11.19
+			// on Linux and Windows). Remove what npm left behind, unless
+			// another store package depends on it (or we can't tell): when
+			// unsure, keep it.
+			const leftover = join(pluginsDir, "node_modules", packageName);
+			if (existsSync(leftover)) {
+				const keepReason = storeDependentOf(
+					join(pluginsDir, "node_modules"),
+					packageName,
+				);
+				if (keepReason !== undefined) {
+					logger.warn(
+						`npm uninstall left ${packageName} in the plugin store because ${keepReason}`,
+					);
+				} else {
+					rmSync(leftover, { recursive: true, force: true });
+					dropStoreManifestEntry(pluginsDir, packageName);
+					logger.debug(
+						`Removed the plugin directory npm uninstall left behind for "${packageName}"`,
+					);
+				}
+			}
 		} catch (uninstallError) {
 			// npm uninstall may fail for untracked/extraneous packages; fall back to physical removal
 			if (!directRemoval) {
@@ -657,6 +680,57 @@ function addPluginIfFound(
 			installedPlugins.add(entry);
 		}
 	}
+}
+
+/**
+ * Why `packageName` must stay in the store, or undefined if nothing needs it.
+ * Reads the manifests one level deep (each package and each scoped package
+ * under node_modules), no recursion. An unreadable manifest or directory keeps the package.
+ */
+function storeDependentOf(
+	nodeModulesPath: string,
+	packageName: string,
+): string | undefined {
+	const fields = ["dependencies", "optionalDependencies", "peerDependencies"];
+	const names: string[] = [];
+	try {
+		for (const entry of readdirSync(nodeModulesPath)) {
+			if (entry.startsWith(".")) continue;
+			if (entry.startsWith("@")) {
+				for (const sub of readdirSync(join(nodeModulesPath, entry))) {
+					names.push(`${entry}/${sub}`);
+				}
+			} else {
+				names.push(entry);
+			}
+		}
+	} catch {
+		return "the plugin store could not be read";
+	}
+	for (const name of names) {
+		if (name === packageName) continue;
+		const pkgJsonPath = join(nodeModulesPath, name, "package.json");
+		if (!existsSync(pkgJsonPath)) continue;
+		try {
+			const pkg: unknown = JSON.parse(readFileSync(pkgJsonPath, "utf-8"));
+			if (typeof pkg !== "object" || pkg === null) {
+				return `the manifest of ${name} could not be read`;
+			}
+			for (const field of fields) {
+				const deps: unknown = Reflect.get(pkg, field);
+				if (
+					typeof deps === "object" &&
+					deps !== null &&
+					Object.hasOwn(deps, packageName)
+				) {
+					return `${name} depends on it`;
+				}
+			}
+		} catch {
+			return `the manifest of ${name} could not be read`;
+		}
+	}
+	return undefined;
 }
 
 /**
