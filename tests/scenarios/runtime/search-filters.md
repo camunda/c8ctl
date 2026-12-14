@@ -1,0 +1,298 @@
+# Search and list filters for jobs, user tasks, incidents, variables and message subscriptions
+
+`c8 search <resource>` and `c8 list <resource>` turn their flags into the
+filter of a search request. This scenario checks, with `--dry-run`, which
+request each flag produces, so it needs no cluster. The cluster scenarios in
+this directory (`jobs.md`, `user-tasks.md`, `messages.md`, `variables.md`)
+run the same searches against real data.
+
+Flags that only change the output (`--sortBy`, `--asc`, `--desc`, `--limit`)
+and the case-insensitive flags (`--iid`, `--itype`, `--iassignee`, `--iname`,
+`--ivalue`, `--ierrorMessage`, which c8ctl applies to the results) do not
+appear in the request body.
+
+## Jobs
+
+### search jobs sends every server-side filter
+
+```sh
+c8 search jobs --state CREATED --type scenario-runtime-job --processInstanceKey 2251799813685250 --processDefinitionKey 2251799813685249 --limit 5 --sortBy Type --asc --dry-run
+```
+
+```expect json
+{"dryRun": true, "command": "search jobs", "method": "POST", "url": "http://test-cluster/v2/jobs/search", "body": {"filter": {"tenantId": "<default>", "state": "CREATED", "type": "scenario-runtime-job", "processInstanceKey": "2251799813685250", "processDefinitionKey": "2251799813685249"}}}
+```
+
+### search jobs with a date range filters on the creation time
+
+```sh
+c8 search jobs --itype "SCENARIO-*" --between 2026-01-01..2026-02-01 --dateField creationTime --desc --dry-run
+```
+
+```expect json
+{"body": {"filter": {"creationTime": {"$gte": "2026-01-01T00:00:00.000Z", "$lte": "2026-02-01T23:59:59.999Z"}}}}
+```
+
+### list jobs sends its state and type filters
+
+```sh
+c8 list jobs --state FAILED --type scenario-runtime-job --limit 5 --sortBy Retries --desc --dry-run
+```
+
+```expect json
+{"command": "list jobs", "url": "http://test-cluster/v2/jobs/search", "body": {"filter": {"tenantId": "<default>", "state": "FAILED", "type": "scenario-runtime-job"}}}
+```
+
+### list jobs with --all and a date range
+
+```sh
+c8 list jobs --all --between 2026-01-01..2026-02-01 --dateField creationTime --asc --dry-run
+```
+
+```expect json
+{"body": {"filter": {"creationTime": {"$gte": "2026-01-01T00:00:00.000Z", "$lte": "2026-02-01T23:59:59.999Z"}}}}
+```
+
+### manual: list jobs filters by process instance, definition and case-insensitive type
+
+Known failing: https://github.com/camunda/c8ctl/issues/1245 (the flags are
+accepted but not sent). Check that the request body's `filter` contains
+`processInstanceKey` and `processDefinitionKey`, and that `--itype` narrows the
+listed jobs, as `search jobs` does.
+
+```sh
+c8 list jobs --processInstanceKey 2251799813685250 --processDefinitionKey 2251799813685249 --itype "SCENARIO-*" --dry-run
+```
+
+## User tasks
+
+### search user-task sends every server-side filter
+
+```sh
+c8 search ut --state CREATED --assignee demo --processInstanceKey 2251799813685250 --processDefinitionKey 2251799813685249 --elementId review --limit 5 --sortBy Name --asc --dry-run
+```
+
+```expect json
+{"command": "search user-tasks", "url": "http://test-cluster/v2/user-tasks/search", "body": {"filter": {"tenantId": "<default>", "state": "CREATED", "assignee": "demo", "processInstanceKey": "2251799813685250", "processDefinitionKey": "2251799813685249", "elementId": "review"}}}
+```
+
+### search user-task with a date range on the creation date
+
+```sh
+c8 search user-task --iassignee "DEM*" --between 2026-01-01..2026-02-01 --dateField creationDate --desc --dry-run
+```
+
+```expect json
+{"body": {"filter": {"creationDate": {"$gte": "2026-01-01T00:00:00.000Z", "$lte": "2026-02-01T23:59:59.999Z"}}}}
+```
+
+### list user-task lists open tasks by default
+
+```sh
+c8 list ut --assignee demo --limit 5 --sortBy Name --asc --dry-run
+```
+
+```expect json
+{"command": "list user-tasks", "url": "http://test-cluster/v2/user-tasks/search", "body": {"filter": {"tenantId": "<default>", "state": "CREATED", "assignee": "demo"}}}
+```
+
+### list user-task with --all drops the default state filter
+
+```sh
+c8 list user-task --all --between 2026-01-01..2026-02-01 --dateField creationDate --desc --dry-run
+```
+
+```expect json
+{"body": {"filter": {"tenantId": "<default>", "creationDate": {"$gte": "2026-01-01T00:00:00.000Z", "$lte": "2026-02-01T23:59:59.999Z"}}}}
+```
+
+```expect not-contains
+"state"
+```
+
+### list user-task with an explicit state
+
+```sh
+c8 list ut --state COMPLETED --dry-run
+```
+
+```expect json
+{"body": {"filter": {"state": "COMPLETED"}}}
+```
+
+### manual: list user-task filters by process instance, definition, element and case-insensitive assignee
+
+Known failing: https://github.com/camunda/c8ctl/issues/1245 (the flags are
+accepted but not sent). Check that the request body's `filter` contains
+`processInstanceKey`, `processDefinitionKey` and `elementId`, and that
+`--iassignee` narrows the listed tasks, as `search user-task` does.
+
+```sh
+c8 list ut --processInstanceKey 2251799813685250 --processDefinitionKey 2251799813685249 --elementId review --iassignee "DEM*" --dry-run
+```
+
+## Incidents
+
+### search incident sends every server-side filter
+
+`--bpmnProcessId`, `--processDefinitionId` and `--id` all filter by the process
+definition id. When several are given, the order on the command line does not
+matter: `--id` wins over `--processDefinitionId`, which wins over
+`--bpmnProcessId`.
+
+```sh
+c8 search incident --state ACTIVE --errorType JOB_NO_RETRIES --errorMessage boom --processInstanceKey 2251799813685250 --processDefinitionKey 2251799813685249 --bpmnProcessId scenario-runtime-job --limit 5 --sortBy Type --asc --dry-run
+```
+
+```expect json
+{"command": "search incidents", "url": "http://test-cluster/v2/incidents/search", "body": {"filter": {"tenantId": "<default>", "state": "ACTIVE", "errorType": "JOB_NO_RETRIES", "errorMessage": "boom", "processInstanceKey": "2251799813685250", "processDefinitionKey": "2251799813685249", "processDefinitionId": "scenario-runtime-job"}}}
+```
+
+### search incident by process definition id
+
+```sh
+c8 search inc --processDefinitionId scenario-runtime-job --dry-run
+```
+
+```expect json
+{"body": {"filter": {"processDefinitionId": "scenario-runtime-job"}}}
+```
+
+### search incident by the --id alias
+
+```sh
+c8 search inc --id scenario-runtime-job --dry-run
+```
+
+```expect json
+{"body": {"filter": {"processDefinitionId": "scenario-runtime-job"}}}
+```
+
+### search incident alias precedence: --id wins over the other aliases
+
+```sh
+c8 search inc --bpmnProcessId from-bpmn --processDefinitionId from-pdid --id from-id --dry-run
+```
+
+```expect json
+{"body": {"filter": {"processDefinitionId": "from-id"}}}
+```
+
+### search incident alias precedence: --processDefinitionId wins over --bpmnProcessId
+
+```sh
+c8 search inc --processDefinitionId from-pdid --bpmnProcessId from-bpmn --dry-run
+```
+
+```expect json
+{"body": {"filter": {"processDefinitionId": "from-pdid"}}}
+```
+
+### search incident with case-insensitive filters and a date range
+
+```sh
+c8 search incident --iid "SCENARIO-*" --ierrorMessage "*BOOM*" --between 2026-01-01..2026-02-01 --dateField creationTime --desc --dry-run
+```
+
+```expect json
+{"body": {"filter": {"creationTime": {"$gte": "2026-01-01T00:00:00.000Z", "$lte": "2026-02-01T23:59:59.999Z"}}}}
+```
+
+### search incident --includeCalled searches the instance and the instances it called
+
+```sh
+c8 search incident --processInstanceKey 2251799813685250 --includeCalled --dry-run
+```
+
+```expect json
+{"method": "POST", "url": "http://test-cluster/v2/process-instances/2251799813685250/incidents/search"}
+```
+
+### list incident sends its state and process instance filters
+
+```sh
+c8 list inc --state ACTIVE --processInstanceKey 2251799813685250 --limit 5 --sortBy Type --asc --dry-run
+```
+
+```expect json
+{"command": "list incidents", "url": "http://test-cluster/v2/incidents/search", "body": {"filter": {"tenantId": "<default>", "state": "ACTIVE", "processInstanceKey": "2251799813685250"}}}
+```
+
+### list incident with --all and a date range
+
+```sh
+c8 list incident --all --between 2026-01-01..2026-02-01 --dateField creationTime --desc --dry-run
+```
+
+```expect json
+{"body": {"filter": {"creationTime": {"$gte": "2026-01-01T00:00:00.000Z", "$lte": "2026-02-01T23:59:59.999Z"}}}}
+```
+
+### manual: list incident filters by error and process definition
+
+Known failing: https://github.com/camunda/c8ctl/issues/1245 (the flags are
+accepted but not sent). Check that the request body's `filter` contains
+`errorType`, `errorMessage`, `processDefinitionKey` and `processDefinitionId`
+(from `--processDefinitionId`, `--bpmnProcessId` or `--id`), and that `--iid`
+and `--ierrorMessage` narrow the listed incidents, as `search incident` does.
+
+```sh
+c8 list inc --errorType JOB_NO_RETRIES --errorMessage boom --processDefinitionKey 2251799813685249 --processDefinitionId scenario-runtime-job --bpmnProcessId scenario-runtime-job --id scenario-runtime-job --iid "SCENARIO-*" --ierrorMessage "*BOOM*" --dry-run
+```
+
+## Variables
+
+### search variable sends every server-side filter
+
+`--value` is the variable's JSON value, so a string value keeps its quotes.
+`--fullValue` asks for untruncated values (`truncateValues=false`).
+
+```sh
+c8 search variable --name orderId --value '"A-1"' --processInstanceKey 2251799813685250 --scopeKey 2251799813685251 --fullValue --limit 5 --sortBy Name --asc --dry-run
+```
+
+```expect json
+{"command": "search variables", "url": "http://test-cluster/v2/variables/search?truncateValues=false", "body": {"filter": {"tenantId": "<default>", "name": "orderId", "value": "\"A-1\"", "processInstanceKey": "2251799813685250", "scopeKey": "2251799813685251"}}}
+```
+
+### search variable with case-insensitive filters
+
+```sh
+c8 search variables --iname "ORDER*" --ivalue "*a-1*" --desc --dry-run
+```
+
+```expect json
+{"command": "search variables", "body": {"filter": {"tenantId": "<default>"}}}
+```
+
+### manual: search variable filters by a date range
+
+Known failing: https://github.com/camunda/c8ctl/issues/1245 (`--between` and
+`--dateField` are accepted but not sent). Check that the request body's
+`filter` has a date range, or that the flags are rejected as not supported.
+
+```sh
+c8 search variable --between 2026-01-01..2026-02-01 --dateField creationTime --dry-run
+```
+
+## Message subscriptions
+
+### search message-subscription sends every server-side filter
+
+```sh
+c8 search message-subscription --messageName scenario-runtime-payment --correlationKey order-1 --processInstanceKey 2251799813685250 --state CREATED --limit 5 --sortBy messageName --asc --dry-run
+```
+
+```expect json
+{"command": "search message-subscription", "url": "http://test-cluster/v2/message-subscriptions/search", "body": {"filter": {"tenantId": "<default>", "messageName": "scenario-runtime-payment", "correlationKey": "order-1", "processInstanceKey": "2251799813685250", "messageSubscriptionState": "CREATED"}}}
+```
+
+### manual: search message-subscription filters by a date range
+
+Known failing: https://github.com/camunda/c8ctl/issues/1245 (`--between` and
+`--dateField` are accepted but not sent). Check that the request body's
+`filter` has a date range, or that the flags are rejected as not supported.
+
+```sh
+c8 search message-subscription --between 2026-01-01..2026-02-01 --dateField lastUpdatedDate --desc --dry-run
+```
