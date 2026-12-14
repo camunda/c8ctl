@@ -117,6 +117,14 @@ c8 list profiles
 Without `C8CTL_MODELER_DIR`, on a machine with Camunda Desktop Modeler and at
 least one saved connection (Linux `~/.config/camunda-modeler/settings.json`,
 macOS `~/Library/Application Support/camunda-modeler/settings.json`, Windows
-`%APPDATA%\camunda-modeler\settings.json`): every connection is listed as
-`modeler:<name>`. Rename a connection in Modeler: the next `c8 list profiles`
-shows the new name, and a connection that was active stays active.
+`%APPDATA%\camunda-modeler\settings.json`):
+
+- Before Modeler imported its connections (no
+  `connectionManagerPlugin.c8connectionsImported` in `settings.json`), every
+  connection not taken over by a c8ctl profile (same id) is listed as
+  `modeler:<name>`. Rename one in Modeler: the next `c8 list profiles` shows
+  the new name. These legacy connections carry no profile id, so an active
+  `modeler:<old name>` selection does not follow the rename; select it again.
+- After the import, no `modeler:` entries are listed; the imported connections
+  are c8ctl profiles. Renaming one keeps it active, because the session follows
+  the profile id.
