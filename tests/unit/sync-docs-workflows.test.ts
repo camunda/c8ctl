@@ -58,6 +58,15 @@ describe("sync docs: Renovate regeneration", () => {
 	const workflow = read("sync-docs-renovate.yml");
 	const job = jobBlock(workflow, "regenerate");
 
+	test("Renovate ignores the regeneration commit's author, so it keeps rebasing its PR", () => {
+		const email = "41898282+github-actions[bot]@users.noreply.github.com";
+		assert.ok(workflow.includes(`git config user.email "${email}"`));
+		const renovate = JSON.parse(
+			readFileSync(join(WORKFLOWS, "..", "renovate.json"), "utf8"),
+		);
+		assert.ok(renovate.gitIgnoredAuthors?.includes(email));
+	});
+
 	test("runs on pull requests that change the package files", () => {
 		assert.match(workflow, /^ {2}pull_request:/m);
 		assert.doesNotMatch(workflow, /pull_request_target/);
