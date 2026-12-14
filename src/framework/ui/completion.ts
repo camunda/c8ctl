@@ -15,6 +15,7 @@ import {
 	GLOBAL_FLAGS,
 	getCommandDef,
 	RESOURCE_ALIASES,
+	resolveVerbAlias,
 } from "../command-registry.ts";
 import {
 	extensionCatalog,
@@ -1398,6 +1399,24 @@ function flagTableFor(
 	return table;
 }
 
+/** Flags valid before the resource: the verb's flags plus every resource bucket. */
+function scanFlagTableFor(verb: string | undefined): Record<string, FlagDef> {
+	const table = flagTableFor(verb, undefined);
+	const def = verb !== undefined ? getCommandDef(verb) : undefined;
+	for (const bucket of Object.values(def?.resourceFlags ?? {})) {
+		for (const [name, flag] of Object.entries(bucket)) {
+			const prior = table[name];
+			// Resources may share a flag name with different values
+			// (`--state`): offer the union, since the resource is not known yet.
+			table[name] =
+				prior?.enum && flag.enum
+					? { ...flag, enum: { ...prior.enum, ...flag.enum } }
+					: flag;
+		}
+	}
+	return table;
+}
+
 function enumValues(def: FlagDef | undefined): string[] {
 	return def?.enum ? Object.values(def.enum) : [];
 }
@@ -1426,7 +1445,15 @@ export function completeTokens(
 		if (token.startsWith("-")) {
 			if (token.includes("=")) continue;
 			const name = token.replace(/^-+/, "");
-			const table = flagTableFor(positionals[0], positionals[1]);
+			// Before the resource is seen, any of the verb's resource flags may
+			// appear (`search --state ACTIVE pi`), like parseVerbArgs.
+			const table =
+				positionals.length < 2
+					? scanFlagTableFor(positionals[0])
+					: flagTableFor(
+							resolveVerbAlias(positionals[0] ?? "", positionals[1]),
+							positionals[1],
+						);
 			const def =
 				table[name] ??
 				Object.values(table).find(
@@ -1438,13 +1465,22 @@ export function completeTokens(
 		positionals.push(token);
 	}
 	const rawVerb = positionals[0];
+	// Resource-aware alias resolution, like dispatch: `rm plugin` → `unload`.
+	const resolvedVerb =
+		rawVerb !== undefined
+			? resolveVerbAlias(rawVerb, positionals[1])
+			: undefined;
 	const verbInfo =
 		rawVerb !== undefined
-			? infos.find((v) => v.verb === rawVerb || v.aliases.includes(rawVerb))
+			? (infos.find((v) => v.verb === resolvedVerb) ??
+				infos.find((v) => v.verb === rawVerb || v.aliases.includes(rawVerb)))
 			: undefined;
 	const verb = verbInfo?.verb ?? rawVerb;
 	const resource = positionals[1];
 	const table = flagTableFor(verb, resource);
+	// A flag's value may come before the resource (`search --state AC`).
+	const valueTable =
+		resource === undefined ? { ...scanFlagTableFor(verb), ...table } : table;
 	const result = (
 		position: CompletionQueryResult["position"],
 		candidates: CompletionCandidate[],
@@ -1461,7 +1497,7 @@ export function completeTokens(
 	if (pendingFlag !== undefined) {
 		return result(
 			"value",
-			enumValues(table[pendingFlag]).map((value) => ({
+			enumValues(valueTable[pendingFlag]).map((value) => ({
 				value,
 				kind: "value",
 			})),
@@ -1470,7 +1506,7 @@ export function completeTokens(
 	const eq = current.match(/^--([^=]+)=(.*)$/);
 	if (eq) {
 		const [, name] = eq;
-		const candidates: CompletionCandidate[] = enumValues(table[name]).map(
+		const candidates: CompletionCandidate[] = enumValues(valueTable[name]).map(
 			(value) => ({ value: `--${name}=${value}`, kind: "value" }),
 		);
 		return result("value", candidates);
@@ -1502,7 +1538,8 @@ export function completeTokens(
 				})),
 			);
 		}
-		if (verbInfo && completesFiles(verbInfo)) {
+		// `run` takes a required file path as its first argument.
+		if (verbInfo && (completesFiles(verbInfo) || verbInfo.verb === "run")) {
 			return result("resource", flagsAtEmpty, true);
 		}
 		return result("resource", [

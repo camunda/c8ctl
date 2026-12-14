@@ -191,7 +191,9 @@ export function buildRootHelpJson(
 			description: def.helpDescription ?? def.description,
 			kind: isApi ? "api" : "built-in",
 			mutating: def.mutating,
-			help: jsonHelpCommand([verb]),
+			// `c8ctl help --help --json` is root help; the help verb's own level
+			// is reached through `help help`.
+			help: jsonHelpCommand(verb === "help" ? ["help", "help"] : [verb]),
 		});
 	}
 	for (const cmd of pluginCommandsInfo) {

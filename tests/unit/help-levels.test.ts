@@ -104,8 +104,10 @@ describe("help levels (#1194)", () => {
 	test("every built-in verb and verb + resource is reachable from the root", async () => {
 		const seen = await walk();
 		for (const [verb, def] of Object.entries(COMMAND_REGISTRY)) {
-			assert.ok(seen.has(verb), `'${verb}' reachable from the root`);
-			const verbLevel = seen.get(verb);
+			// The help verb's own level is `help help` (`help --help` is root).
+			const key = verb === "help" ? "help help" : verb;
+			assert.ok(seen.has(key), `'${verb}' reachable from the root`);
+			const verbLevel = seen.get(key);
 			for (const resource of def.resources) {
 				const names = (verbLevel?.children ?? []).flatMap((c) => [
 					c.name,
@@ -248,6 +250,41 @@ describe("help levels (#1194)", () => {
 		const value = completeLine("c8ctl search pi --state ");
 		assert.strictEqual(value.position, "value");
 		assert.ok(value.candidates.every((c) => c.kind === "value"));
+	});
+
+	test("completion resolves resource flags before the resource and aliases by resource", () => {
+		const early = completeLine("c8ctl search --state ACTIVE pi --st");
+		assert.ok(early.candidates.some((c) => c.value === "--state"));
+		const earlyValue = completeLine("c8ctl search --state ");
+		assert.strictEqual(earlyValue.position, "value");
+		assert.ok(earlyValue.candidates.some((c) => c.value === "ACTIVE"));
+		const rm = completeLine("c8ctl rm plugin --").candidates.map(
+			(c) => c.value,
+		);
+		assert.ok(rm.includes("--force"), JSON.stringify(rm));
+		assert.ok(!rm.includes("--none"), JSON.stringify(rm));
+		const run = completeLine("c8ctl run ./");
+		assert.strictEqual(run.files, true);
+	});
+
+	test("root help's help child reaches the help verb level via the CLI", async () => {
+		const root = JSON.parse(await render([], "json"));
+		const child = root.children.find(
+			(c: { name: string }) => c.name === "help",
+		);
+		assert.strictEqual(child.help, "c8ctl help help --help --json");
+		const result = await c8WithEnv(
+			{ C8CTL_OUTPUT_MODE: "" },
+			...wordsOf(child.help),
+			"--help",
+			"--json",
+		);
+		assert.strictEqual(result.status, 0, result.stderr);
+		const parsed = JSON.parse(result.stdout);
+		assert.strictEqual(parsed.level, "verb");
+		assert.ok(
+			parsed.flags.some((f: { name: string }) => f.name === "--output"),
+		);
 	});
 
 	test("scoped help resolves verb aliases by resource", () => {
