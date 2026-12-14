@@ -36,25 +36,41 @@ function loadAllowList(): string[] {
 }
 
 /**
- * The allow-list on the base branch, or `undefined` when it cannot be read
- * (no base ref fetched, or the file does not exist there yet). The base is
- * `GITHUB_BASE_REF` in a pull request, else `main`.
+ * The allow-list on the base branch, or `undefined` when the base has no
+ * allow-list yet (or, outside PR CI, no base ref is available). The base is
+ * `GITHUB_BASE_REF` in a pull request, else `main`. In PR CI
+ * (`GITHUB_BASE_REF` set) a missing base ref is an error, so a shallow
+ * checkout cannot silently skip the guard.
  */
 function baseAllowList(): string[] | undefined {
-	const base = process.env.GITHUB_BASE_REF || "main";
+	const prBase = process.env.GITHUB_BASE_REF;
+	const base = prBase || "main";
+	const git = (args: string[]) =>
+		execFileSync("git", args, {
+			cwd: ROOT,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "ignore"],
+		});
 	for (const ref of [`origin/${base}`, base]) {
 		try {
-			const text = execFileSync(
-				"git",
-				["show", `${ref}:tests/scenarios/coverage-allowlist.json`],
-				{ cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-			);
-			const parsed: unknown = JSON.parse(text);
-			if (Array.isArray(parsed)) return parsed.map(String);
+			git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
 		} catch {
-			// try the next ref
+			continue;
 		}
+		let text: string;
+		try {
+			text = git(["show", `${ref}:tests/scenarios/coverage-allowlist.json`]);
+		} catch {
+			return undefined; // the base has no allow-list yet
+		}
+		const parsed: unknown = JSON.parse(text);
+		assert.ok(Array.isArray(parsed), `${ref} allow-list is not an array`);
+		return parsed.map(String);
 	}
+	assert.ok(
+		!prBase,
+		`base ref origin/${prBase} is not available; fetch it before running the unit tests`,
+	);
 	return undefined;
 }
 

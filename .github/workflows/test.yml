@@ -158,6 +158,12 @@ jobs:
           ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
           persist-credentials: false
 
+      # The scenario coverage guard compares the allow-list with the PR's base.
+      - name: Fetch base branch
+        shell: bash
+        if: ${{ github.event_name == 'pull_request' }}
+        run: git fetch --no-tags --depth=1 origin "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
+
       - name: Setup Node.js ${{ matrix.node }}
         uses: actions/setup-node@v7
         with:

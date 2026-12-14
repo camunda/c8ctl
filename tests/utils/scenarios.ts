@@ -450,7 +450,12 @@ export function shellSplit(line: string): string[] {
 		const ch = line[i];
 		if (quote) {
 			if (ch === quote) quote = null;
-			else if (ch === "\\" && quote === '"' && i + 1 < line.length)
+			else if (
+				ch === "\\" &&
+				quote === '"' &&
+				i + 1 < line.length &&
+				'$`"\\\n'.includes(line[i + 1])
+			)
 				cur += line[++i];
 			else cur += ch;
 		} else if (ch === "'" || ch === '"') {
@@ -641,7 +646,7 @@ export function prepareScenario(
 	}
 	const env: Record<string, string | undefined> = {
 		C8CTL_DATA_DIR: dataDir,
-		...(cluster && { CAMUNDA_BASE_URL: cluster.baseUrl }),
+		...(cluster && scenario.cluster && { CAMUNDA_BASE_URL: cluster.baseUrl }),
 		...scenario.env,
 	};
 	const baseUrl = env.CAMUNDA_BASE_URL ?? "http://test-cluster/v2";

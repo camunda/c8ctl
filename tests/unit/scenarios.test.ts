@@ -141,6 +141,15 @@ describe("scenario commands and matching", () => {
 		assert.throws(() => parseCommand("ls -la"), /starts with c8/);
 	});
 
+	test('inside double quotes only $ ` " \\ and newline are escapable', () => {
+		assert.deepStrictEqual(
+			parseCommand(
+				String.raw`c8 deploy "C:\fixtures\simple.bpmn" "a\"b" "\$x\\y"`,
+			).args,
+			["deploy", String.raw`C:\fixtures\simple.bpmn`, 'a"b', String.raw`$x\y`],
+		);
+	});
+
 	test("placeholders substitute and report a missing capture", () => {
 		assert.strictEqual(
 			substitute("get {{k}} {{*}}", { k: "42" }, "f:1"),
@@ -281,6 +290,26 @@ describe("scenario runner", () => {
 		assert.match(outcome.report, /actual stdout:\n[\s\S]*c8ctl open/);
 	});
 
+	test("the cluster URL is injected only into cluster scenarios", () => {
+		const cluster = { baseUrl: "http://localhost:8080/v2" };
+		const local = parseScenario(
+			"tests/scenarios/l.md",
+			"### L\n```sh\nc8 help\n```\n",
+		);
+		assert.strictEqual(
+			prepareScenario(local, cluster).env.CAMUNDA_BASE_URL,
+			undefined,
+		);
+		const remote = parseScenario(
+			"tests/scenarios/r.md",
+			"---\ncluster: true\n---\n### R\n```sh\nc8 help\n```\n",
+		);
+		assert.strictEqual(
+			prepareScenario(remote, cluster).env.CAMUNDA_BASE_URL,
+			cluster.baseUrl,
+		);
+	});
+
 	test("a passing step captures values for later steps", async () => {
 		const scenario = parseScenario(
 			"tests/scenarios/ok.md",
@@ -322,6 +351,21 @@ describe("scenario selection for a pull request", () => {
 	];
 	const pick = (...changed: string[]) =>
 		selectScenarios(changed, scenarios, dispatch);
+
+	test("a fixture change runs the scenarios that use the fixture", () => {
+		const withFixture = parseScenario(
+			"tests/scenarios/pi/deploy.md",
+			"---\nfixtures: simple.bpmn\n---\n### D\n```sh\nc8 deploy simple.bpmn\n```\n",
+		);
+		assert.deepStrictEqual(
+			selectScenarios(
+				["tests/fixtures/simple.bpmn"],
+				[...scenarios, withFixture],
+				dispatch,
+			),
+			{ all: false, files: ["tests/scenarios/pi/deploy.md"] },
+		);
+	});
 
 	test("maps a command file to the scenarios of its commands", () => {
 		assert.deepStrictEqual(pick("src/commands/open.ts"), {

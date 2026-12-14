@@ -130,6 +130,14 @@ export function selectScenarios(
 				if (usesPlugin(s, plugin)) selected.add(s.file);
 			continue;
 		}
+		if (file.startsWith("tests/fixtures/")) {
+			const rel = file.slice("tests/fixtures/".length);
+			for (const s of scenarios) {
+				if (s.fixtures.some((f) => rel === f || rel.startsWith(`${f}/`)))
+					selected.add(s.file);
+			}
+			continue;
+		}
 		if (file.startsWith("src/")) return { all: true };
 	}
 	return { all: false, files: [...selected].sort() };
