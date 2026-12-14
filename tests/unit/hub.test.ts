@@ -744,7 +744,7 @@ describe("hub help and completion", () => {
 		const result = await c8WithEnv(env(), "hub", "catalog");
 		assert.strictEqual(result.status, 0, result.stderr);
 		const catalog = parseJson(result);
-		assert.strictEqual(catalog.command, "hub");
+		assert.strictEqual(catalog.command, "c8ctl hub");
 		assert.ok(Array.isArray(catalog.commands));
 		assert.strictEqual(
 			catalog.commands.length,
