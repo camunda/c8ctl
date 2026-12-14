@@ -17,7 +17,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { buildWithNoWarnings } from "./esbuild-build.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const pluginsDir = join(root, "default-plugins");
@@ -56,19 +56,25 @@ function srcFromDist(outfile) {
 
 for (const { name, entry } of plugins) {
 	const outfile = join(root, "dist", "default-plugins", name, "c8ctl-plugin.js");
-	await build({
-		entryPoints: [entry],
-		outfile,
-		bundle: true,
-		format: "esm",
-		platform: "node",
-		target: "node22",
-		// Prefer each dependency's ESM build: a bundled UMD/CJS entry (e.g.
-		// jsonc-parser's) keeps runtime require() calls that fail inside an
-		// ESM bundle.
-		mainFields: ["module", "main"],
-		plugins: [srcFromDist(outfile)],
-		logLevel: "warning",
-	});
+	await buildWithNoWarnings(
+		{
+			entryPoints: [entry],
+			outfile,
+			bundle: true,
+			format: "esm",
+			platform: "node",
+			target: "node22",
+			// Prefer each dependency's ESM build: a bundled UMD/CJS entry (e.g.
+			// jsonc-parser's) keeps runtime require() calls that fail inside an
+			// ESM bundle.
+			mainFields: ["module", "main"],
+			plugins: [srcFromDist(outfile)],
+			// typed-env declares sideEffects as a string, which triggers this
+			// upstream package metadata warning when esbuild bundles it.
+			logOverride: { "package.json": "silent" },
+			logLevel: "warning",
+		},
+		`build:plugins (${name})`,
+	);
 	console.log(`build:plugins — bundled default-plugins/${name}`);
 }

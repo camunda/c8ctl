@@ -6,7 +6,8 @@
 			"!src/templates",
 			"tests/**/*.ts",
 			"scripts/**/*.ts",
-			"default-plugins/**/*.ts"
+			"default-plugins/**/*.ts",
+			"default-plugins/cluster/c8ctl-plugin.js"
 		]
 	},
 	"linter": {
@@ -16,7 +17,8 @@
 			"!/src/templates/**",
 			"tests/**/*.ts",
 			"scripts/**/*.ts",
-			"default-plugins/**/*.ts"
+			"default-plugins/**/*.ts",
+			"default-plugins/cluster/c8ctl-plugin.js"
 		],
 		"rules": {
 			"preset": "recommended",
@@ -152,6 +154,19 @@
 							}
 						}
 					}
+				}
+			}
+		},
+		{
+			"includes": ["default-plugins/cluster/c8ctl-plugin.js"],
+			"javascript": {
+				"formatter": {
+					"indentStyle": "space",
+					"indentWidth": 2,
+					"lineWidth": 120,
+					"quoteStyle": "single",
+					"trailingCommas": "all",
+					"arrowParentheses": "always"
 				}
 			}
 		}

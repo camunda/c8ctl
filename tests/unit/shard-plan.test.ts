@@ -103,6 +103,14 @@ describe("unit test shard plan", () => {
 		});
 	});
 
+	test("reads attributes after a greater-than sign in a JUnit testcase name", () => {
+		const xml =
+			'<testcase name="name includes >" time="0.5" file="/r/tests/unit/greater-than.test.ts"/>';
+		assert.deepStrictEqual(durationsFromJunit(xml), {
+			"greater-than.test.ts": 0.5,
+		});
+	});
+
 	test("the recorded durations split the real suite within 2x", () => {
 		const parsed: unknown = JSON.parse(
 			readFileSync(join(UNIT_DIR, "test-durations.json"), "utf8"),
