@@ -34,7 +34,14 @@ const releaseConfig = {
 	plugins: [
 		"@semantic-release/commit-analyzer",
 		"@semantic-release/release-notes-generator",
-		["@semantic-release/npm", { npmPublish: true }],
+		[
+			"@semantic-release/exec",
+			{
+				prepareCmd: `npm version \${nextRelease.version} --no-git-tag-version --allow-same-version`,
+				publishCmd: `node scripts/release/npm-publish.mjs publish \${nextRelease.version} \${nextRelease.channel || ''}`,
+				addChannelCmd: `node scripts/release/npm-publish.mjs add-channel \${nextRelease.version} \${nextRelease.channel || ''}`,
+			},
+		],
 		[
 			"@semantic-release/github",
 			{

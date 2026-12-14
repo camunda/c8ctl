@@ -95,7 +95,7 @@
     "@biomejs/biome": "^2.4.11",
     "@semantic-release/exec": "^7.1.0",
     "@semantic-release/github": "^12.0.6",
-    "@semantic-release/npm": "^13.1.5",
+    "@semantic-release/npm": "file:./scripts/release/no-npm-plugin",
     "@semantic-release/release-notes-generator": "^14.1.0",
     "@types/node": "^22.20.5",
     "@types/semver": "^7.7.1",
@@ -104,5 +104,8 @@
     "semantic-release": "^25.0.3",
     "typescript": "^7.0.0",
     "typescript-compiler-api": "npm:typescript@^6.0.3"
+  },
+  "overrides": {
+    "@semantic-release/npm": "$@semantic-release/npm"
   }
 }
