@@ -366,8 +366,13 @@ describe("watch: events without a filename", () => {
 					// ...then, within the debounce window, a named event adds
 					// an unreadable folder: the resolution fails on the named
 					// path and keeps the edit pending (--force).
+					// The native event for a new folder arrives as the folder's
+					// name, which the watcher treats as nameless: mute it and
+					// inject a named event for a file below the folder instead.
+					writeFileSync(`${marker}.mute`, "");
 					rmSync(marker);
 					mkdirLocked(link);
+					writeFileSync(`${marker}.emit`, join("src", "locked", "x.bpmn"));
 					const errorAt = await waitForOutput(
 						watch,
 						/Invalid resource selection/,
@@ -376,6 +381,7 @@ describe("watch: events without a filename", () => {
 					// The removal arrives as a nameless event only, and no
 					// candidate's stat changes. No nameless event is injected.
 					writeFileSync(marker, "");
+					rmSync(`${marker}.mute`);
 					rmdirSync(link);
 					// Only output after the selection error counts: a deployment
 					// that fired before it proves no recovery.

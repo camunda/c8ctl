@@ -847,7 +847,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			if (ok && drifted && !shuttingDown) {
 				const timer = setTimeout(() => {
 					retryTimers.delete(timer);
-					void reconcileAfterRecovery(target);
+					void reconcileAfterRecovery(target, watchedRoot);
 				}, DEBOUNCE_DELAY);
 				retryTimers.add(timer);
 			}
@@ -861,8 +861,15 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	 * one bad or clashing file (same name or id in another directory) cannot
 	 * fail the others.
 	 */
-	const reconcileAfterRecovery = async (target: string): Promise<void> => {
+	const reconcileAfterRecovery = async (
+		target: string,
+		watchedRoot?: string,
+	): Promise<void> => {
 		if (shuttingDown) return;
+		// A drift retry passes a file found under a watched folder: keep that
+		// folder as the root, so a symlink swapped in meanwhile is skipped.
+		const root = watchedRoot ?? target;
+		if (root !== target && hasSymlinkBelow(root, target)) return;
 		logger.info(
 			`\n🔄 Redeploying ${target} to catch changes missed while not watching`,
 		);
@@ -888,7 +895,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			if (shuttingDown) return;
 			// An earlier deployment may have taken a while: recheck that the
 			// file was not swapped for (or moved under) a symlink meanwhile.
-			if (file !== target && hasSymlinkBelow(target, file)) continue;
+			if (file !== root && hasSymlinkBelow(root, file)) continue;
 			const identity = realIdentity(file);
 			const claimed = ledger.record(identity, [identity]);
 			await deployForRecovery(
@@ -899,7 +906,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					ignoreBaseDir,
 				},
 				claimed,
-				target,
+				root,
 			);
 		}
 	};
