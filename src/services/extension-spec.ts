@@ -165,41 +165,69 @@ function collectObject(
 	doc: Json,
 	schema: unknown,
 	shape: ObjectShape,
-	refs: readonly string[],
 	required: boolean,
+	done: Map<unknown, boolean> = new Map(),
 ): void {
-	const seen = [...refs];
-	const s = resolveSchema(doc, schema, seen);
-	if (!s) return;
-	if (isRecord(s.properties)) {
-		for (const [name, prop] of Object.entries(s.properties)) {
+	if (!isRecord(schema)) return;
+	// Each schema is collected once per shape (again only to add its
+	// required names): shared references stay linear and cycles end.
+	const prior = done.get(schema);
+	if (prior === true || (prior === false && !required)) return;
+	done.set(schema, required);
+	if (typeof schema.$ref === "string") {
+		collectObject(doc, pointer(doc, schema.$ref), shape, required, done);
+		// OpenAPI 3.0 ignores keywords beside `$ref`; 3.1 applies them too.
+		if (!refSiblingsApply(doc)) return;
+	}
+	if (isRecord(schema.properties)) {
+		for (const [name, prop] of Object.entries(schema.properties)) {
 			if (!shape.properties.has(name)) shape.properties.set(name, prop);
 		}
 	}
-	if (required && Array.isArray(s.required)) {
-		for (const r of s.required)
+	if (required && Array.isArray(schema.required)) {
+		for (const r of schema.required)
 			if (typeof r === "string") shape.required.add(r);
 	}
-	if (Array.isArray(s.allOf)) {
-		for (const sub of s.allOf) collectObject(doc, sub, shape, seen, required);
+	if (Array.isArray(schema.allOf)) {
+		for (const sub of schema.allOf)
+			collectObject(doc, sub, shape, required, done);
 	}
 	// A union's fields are the fields of any variant; none is required.
 	for (const key of ["oneOf", "anyOf"]) {
-		const list = s[key];
+		const list = schema[key];
 		if (Array.isArray(list)) {
-			for (const sub of list) collectObject(doc, sub, shape, seen, false);
+			for (const sub of list) collectObject(doc, sub, shape, false, done);
 		}
 	}
 }
 
+/** Computed schema types, per schema object (a schema belongs to one document). */
+const typeCache = new WeakMap<object, string>();
+
 /** The JSON type of a resolved schema, e.g. `string`, `object`, `array<integer>`. */
-function schemaType(doc: Json, s: Json, refs: readonly string[]): string {
+function schemaType(
+	doc: Json,
+	s: Json,
+	visiting: Set<unknown> = new Set(),
+): string {
+	const cached = typeCache.get(s);
+	if (cached !== undefined) return cached;
+	// A schema already on the path (an array of itself) ends the recursion.
+	if (visiting.has(s)) return "unknown";
+	visiting.add(s);
+	const type = computeSchemaType(doc, s, visiting);
+	visiting.delete(s);
+	typeCache.set(s, type);
+	return type;
+}
+
+function computeSchemaType(doc: Json, s: Json, visiting: Set<unknown>): string {
 	const t = Array.isArray(s.type)
 		? s.type.filter((x) => x !== "null")[0]
 		: s.type;
 	if (t === "array") {
-		const items = resolveSchema(doc, s.items, [...refs]);
-		return `array<${items ? schemaType(doc, items, refs) : "unknown"}>`;
+		const items = resolveSchema(doc, s.items, []);
+		return `array<${items ? schemaType(doc, items, visiting) : "unknown"}>`;
 	}
 	if (typeof t === "string") return t;
 	if (isRecord(s.properties) || Array.isArray(s.allOf)) return "object";
@@ -207,8 +235,8 @@ function schemaType(doc: Json, s: Json, refs: readonly string[]): string {
 	if (Array.isArray(variants)) {
 		const types = new Set(
 			variants.map((v) => {
-				const r = resolveSchema(doc, v, [...refs]);
-				return r ? schemaType(doc, r, refs) : "object";
+				const r = resolveSchema(doc, v, []);
+				return r ? schemaType(doc, r, visiting) : "object";
 			}),
 		);
 		return types.size === 1 ? [...types][0] : "union";
@@ -230,12 +258,13 @@ function schemaFields(
 	const seen = [...refs];
 	const s = resolveSchema(doc, schema, seen);
 	if (!s) return undefined;
-	const type = schemaType(doc, s, seen);
+	const type = schemaType(doc, s);
 	if (type.startsWith("array<")) {
 		return schemaFields(doc, s.items, seen, depth);
 	}
 	const shape: ObjectShape = { properties: new Map(), required: new Set() };
-	collectObject(doc, s, shape, refs, true);
+	// The unresolved schema, so 3.1 keywords beside its `$ref` count too.
+	collectObject(doc, schema, shape, true);
 	if (shape.properties.size === 0) return undefined;
 	return [...shape.properties].map(([name, prop]) => {
 		const propRefs = [...seen];
@@ -248,11 +277,11 @@ function schemaFields(
 				? resolved.description
 				: undefined);
 		const fields = resolved
-			? schemaFields(doc, resolved, propRefs, depth + 1)
+			? schemaFields(doc, prop, seen, depth + 1)
 			: undefined;
 		return {
 			name,
-			type: resolved ? schemaType(doc, resolved, propRefs) : "object",
+			type: resolved ? schemaType(doc, resolved) : "object",
 			required: shape.required.has(name),
 			...(description && { description: description.trim() }),
 			...(fields && fields.length > 0 && { fields }),
@@ -283,9 +312,9 @@ function responseShape(doc: Json, op: Json): ApiResponseShape | undefined {
 		const refs: string[] = [];
 		const s = resolveSchema(doc, schema, refs);
 		if (!s) continue;
-		const fields = schemaFields(doc, s, refs, 0);
+		const fields = schemaFields(doc, schema, [], 0);
 		return {
-			type: schemaType(doc, s, refs),
+			type: schemaType(doc, s),
 			...(fields && fields.length > 0 && { fields }),
 		};
 	}
@@ -307,7 +336,7 @@ function paramDoc(doc: Json, p: Json): ApiParamDoc {
 		name: String(p.name),
 		in: p.in === "path" ? "path" : "query",
 		required: p.in === "path" || p.required === true,
-		...(schema && { type: schemaType(doc, schema, []) }),
+		...(schema && { type: schemaType(doc, schema) }),
 		...(typeof p.description === "string" && {
 			description: p.description.trim(),
 		}),

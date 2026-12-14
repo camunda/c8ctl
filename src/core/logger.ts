@@ -126,7 +126,8 @@ function selectPaths(data: unknown, paths: readonly string[][]): unknown {
 	if (!isRecord(data)) return data;
 	const normalize = (field: string) =>
 		field.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
-	const out: Record<string, unknown> = {};
+	// A null-prototype map keeps a JSON key named `__proto__` as a field.
+	const out: Record<string, unknown> = Object.create(null);
 	for (const [key, value] of Object.entries(data)) {
 		const matching = paths.filter(
 			(p) => p.length > 0 && normalize(p[0] ?? "") === normalize(key),

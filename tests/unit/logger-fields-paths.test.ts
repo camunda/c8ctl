@@ -20,6 +20,13 @@ describe("--fields dotted paths (#1192)", () => {
 	});
 	const data = { items: [{ key: "1", other: 2 }], page: { totalItems: 1 } };
 
+	test("a JSON key named __proto__ is kept as a field", () => {
+		const out = render(JSON.parse('{"__proto__":{"value":1,"x":2}}'), [
+			"__proto__.value",
+		]);
+		assert.strictEqual(JSON.stringify(out), '{"__proto__":{"value":1}}');
+	});
+
 	for (const field of ["items.key", "Items.key", "ITEMS.Key"]) {
 		test(`${field} keeps page, whatever its case`, () => {
 			assert.deepStrictEqual(render(data, [field]), {

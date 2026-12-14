@@ -688,6 +688,79 @@ describe("extension request bodies: only bodies --body can build get commands", 
 		});
 		assert.strictEqual(ops[0]?.cli, null);
 	});
+
+	const responseOf = (
+		openapi: string,
+		schemas: Record<string, unknown>,
+		schema: unknown,
+	) =>
+		specOperations({
+			openapi,
+			info: { title: "t", version: "1" },
+			components: { schemas },
+			paths: {
+				"/r": {
+					get: {
+						operationId: "getR",
+						responses: {
+							"200": {
+								description: "ok",
+								content: { "application/json": { schema } },
+							},
+						},
+					},
+				},
+			},
+		});
+
+	test("a self-referencing array response stays finite", async () => {
+		const ops = await responseOf(
+			"3.0.3",
+			{
+				Nested: {
+					type: "array",
+					items: { $ref: "#/components/schemas/Nested" },
+				},
+			},
+			{ type: "array", items: { $ref: "#/components/schemas/Nested" } },
+		);
+		assert.ok(ops[0]?.response?.type.startsWith("array<"));
+	});
+
+	test("a self-referencing union response stays finite", async () => {
+		const ops = await responseOf(
+			"3.0.3",
+			{
+				U: { oneOf: [{ $ref: "#/components/schemas/U" }, { type: "string" }] },
+			},
+			{ $ref: "#/components/schemas/U" },
+		);
+		assert.ok(ops[0]?.response);
+	});
+
+	test("OpenAPI 3.1 keywords beside $ref add fields; 3.0 ignores them", async () => {
+		const schemas = {
+			Base: { type: "object", properties: { id: { type: "string" } } },
+		};
+		const schema = {
+			$ref: "#/components/schemas/Base",
+			properties: { extra: { type: "integer" } },
+			required: ["extra"],
+		};
+		const v31 = await responseOf("3.1.0", schemas, schema);
+		assert.deepStrictEqual(
+			v31[0]?.response?.fields?.map((f) => [f.name, f.required]),
+			[
+				["id", false],
+				["extra", true],
+			],
+		);
+		const v30 = await responseOf("3.0.3", schemas, schema);
+		assert.deepStrictEqual(
+			v30[0]?.response?.fields?.map((f) => f.name),
+			["id"],
+		);
+	});
 });
 
 describe("extension lifecycle through the CLI", () => {

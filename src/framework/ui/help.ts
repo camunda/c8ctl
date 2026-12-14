@@ -1242,16 +1242,34 @@ function apiEntryJson(catalog: ApiCatalog, c: ApiCommand) {
 	};
 }
 
+/** A positional's parameter: a path parameter, else a query parameter it binds. */
+function positionalDoc(c: ApiCommand, name: string) {
+	return (
+		c.params.find((p) => p.name === name && p.in === "path") ??
+		c.params.find((p) => p.name === name && p.in === "query")
+	);
+}
+
+/** The query flags not already bound to a positional. */
+function queryFlagsOf(c: ApiCommand) {
+	return c.queryFlags.filter((q) => !c.positionals.includes(q.param));
+}
+
 /** The full operation detail for `--help --json` on one command. */
 function apiDetailJson(c: ApiCommand) {
 	return {
 		parameters: c.positionals
 			.map((name) => {
-				const doc = c.params.find((p) => p.name === name && p.in === "path");
-				return { name, in: "path", required: true, ...docFields(doc) };
+				const doc = positionalDoc(c, name);
+				return {
+					name,
+					in: doc?.in ?? "path",
+					required: true,
+					...docFields(doc),
+				};
 			})
 			.concat(
-				c.queryFlags.map((q) => {
+				queryFlagsOf(c).map((q) => {
 					const doc = c.params.find(
 						(p) => p.name === q.param && p.in === "query",
 					);
@@ -1338,10 +1356,10 @@ function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
 	const params = [
 		...c.positionals.map((name) => ({
 			label: `<${name}>`,
-			doc: c.params.find((p) => p.name === name && p.in === "path"),
+			doc: positionalDoc(c, name),
 			required: true,
 		})),
-		...c.queryFlags.map((q) => ({
+		...queryFlagsOf(c).map((q) => ({
 			label: `--${q.flag}`,
 			doc: c.params.find((p) => p.name === q.param && p.in === "query"),
 			required: q.required,
