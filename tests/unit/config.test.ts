@@ -460,7 +460,9 @@ describe("Config Module", () => {
 			assert.strictEqual(isDefaultProfileRemoved(), false);
 		});
 
-		test("a dangling state.json symlink skips seeding instead of reseeding", () => {
+		test("a dangling state.json symlink skips seeding instead of reseeding", {
+			skip: process.platform === "win32" ? "symlinks need privileges" : false,
+		}, () => {
 			symlinkSync(
 				join(testDataDir, "missing.json"),
 				join(testDataDir, "state.json"),
