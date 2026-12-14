@@ -3,6 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 const { values: opts } = parseArgs({
@@ -37,7 +38,7 @@ function fetchPulls() {
 	const q = `repo:${opts.repo} is:pr is:merged merged:${iso(since)}..${iso(until)}`;
 	const out = gh([
 		"-X", "GET", "search/issues", "-f", `q=${q}`, "-f", "per_page=100", "--paginate",
-		"--jq", ".items[] | {number, title, url: .html_url, user: .user.login, merged: .pull_request.merged_at}",
+		"--jq", ".items[] | {number, title, body, url: .html_url, user: .user.login, merged: .pull_request.merged_at}",
 	]);
 	return jsonLines(out).filter((p) => p.merged && new Date(p.merged) >= since && new Date(p.merged) < until);
 }
@@ -55,8 +56,27 @@ function fetchReleases() {
 			const t = new Date(r.published);
 			if (!r.draft && t >= since && t < until) found.push(r);
 		}
-		const last = batch.at(-1);
-		if (batch.length < 100 || new Date(last.published) < since) return found;
+		// The endpoint is not ordered by published_at: read every page.
+		if (batch.length < 100) return found;
+	}
+}
+
+// PR numbers whose squash commit carries a `BREAKING CHANGE:` footer (what semantic-release reads).
+const BREAKING_FOOTER = /^BREAKING CHANGE:/m;
+function fetchBreakingPrs() {
+	const found = new Set();
+	for (let page = 1; ; page++) {
+		const batch = jsonLines(
+			gh([
+				`repos/${opts.repo}/commits?since=${iso(since)}&until=${iso(until)}&per_page=100&page=${page}`,
+				"--jq", ".[] | {message: .commit.message}",
+			]),
+		);
+		for (const { message } of batch) {
+			const n = /^.*\(#(\d+)\)\s*$/.exec(message.split("\n")[0])?.[1];
+			if (n && BREAKING_FOOTER.test(message)) found.add(Number(n));
+		}
+		if (batch.length < 100) return found;
 	}
 }
 
@@ -64,10 +84,10 @@ function fetchReleases() {
 const CC = /^(\w+)(?:\(([^)]+)\))?(!)?:\s*(.+)$/s;
 const escape = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
 
-function classify(pr) {
+function classify(pr, breakingPrs) {
 	const m = CC.exec(pr.title.trim());
 	const type = m ? m[1].toLowerCase() : "other";
-	return { ...pr, type, scope: m?.[2] ?? "", breaking: Boolean(m?.[3]), subject: escape((m ? m[4] : pr.title).trim()) };
+	return { ...pr, type, scope: m?.[2] ?? "", breaking: Boolean(m?.[3]) || breakingPrs.has(pr.number) || BREAKING_FOOTER.test(pr.body ?? ""), subject: escape((m ? m[4] : pr.title).trim()) };
 }
 
 const line = (p) =>
@@ -76,8 +96,8 @@ const byScope = (a, b) => a.scope.localeCompare(b.scope) || a.number - b.number;
 const section = (title, items) =>
 	items.length ? `## ${title}\n\n${items.sort(byScope).map(line).join("\n")}\n` : "";
 
-function render(pulls, releases) {
-	const prs = pulls.map(classify);
+function render(pulls, releases, breakingPrs) {
+	const prs = pulls.map((p) => classify(p, breakingPrs));
 	const pick = (...types) => prs.filter((p) => types.includes(p.type) && !p.breaking);
 	const rest = prs.filter((p) => !p.breaking && !["feat", "fix"].includes(p.type));
 	const stable = releases.filter((r) => !r.pre);
@@ -123,12 +143,12 @@ tags: [weekly]
 
 Merged pull requests and releases in [${opts.repo}](https://github.com/${opts.repo}) from ${day(since)} to ${day(until)}.
 
-${render(pulls, releases)}`;
+${render(pulls, releases, fetchBreakingPrs())}`;
 
 if (opts["dry-run"]) {
 	process.stdout.write(post);
 } else {
-	const out = resolve(opts.out ?? new URL(`../src/content/blog/${day(until)}-this-week-in-c8ctl.md`, import.meta.url).pathname);
+	const out = resolve(opts.out ?? fileURLToPath(new URL(`../src/content/blog/${day(until)}-this-week-in-c8ctl.md`, import.meta.url)));
 	mkdirSync(dirname(out), { recursive: true });
 	writeFileSync(out, post);
 	console.error(`Wrote ${out}`);
