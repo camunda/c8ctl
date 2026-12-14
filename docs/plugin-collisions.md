@@ -78,7 +78,7 @@ needs, so letting alphabetical order hand it the name would leave the user
 with a command that always throws while a working implementation sits
 unreachable.
 
-The disabled plugin keeps its entry in `c8ctl help` and its other
+The disabled plugin keeps its entry in `c8ctl help plugins` and its other
 commands. `doctor plugin` reports the takeover as an ordinary command-name
 collision whose `winner` is the compatible plugin, and lists the disabled
 plugin separately under its incompatibility. A default plugin can never be

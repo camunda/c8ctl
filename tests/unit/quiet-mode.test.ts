@@ -120,7 +120,7 @@ describe("--quiet", () => {
 
 describe("--quiet in help", () => {
 	test("is listed as a global flag", async () => {
-		const result = await run("text", "help");
+		const result = await run("text", "help", "all");
 		assert.match(result.stdout, /^\s+--quiet, -q\s+\S/m);
 	});
 });

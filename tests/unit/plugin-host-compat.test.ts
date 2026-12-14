@@ -900,7 +900,7 @@ describe("enforcement against a published host version (built dist)", () => {
 		// when run, rather than vanishing into "unknown command".
 		const cli = stageHost("3.3.0");
 		const dataDir = stagePlugin(">=4.0.0-alpha.1");
-		const { status, stdout } = await runHost(cli, ["--help"], dataDir);
+		const { status, stdout } = await runHost(cli, ["help", "plugins"], dataDir);
 		assert.equal(status, 0);
 		assert.match(stdout, /host-bare/);
 	});
