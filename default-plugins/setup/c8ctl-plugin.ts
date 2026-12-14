@@ -2051,6 +2051,18 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 	// the run left behind, what to do with it); without one but with a
 	// running cluster, point at the first process run instead.
 	const nextSteps: string[] = [];
+	// The follow-up commands below pin `--profile local`. After a deliberate
+	// `remove profile local` (#1203) setup ran on the built-in default in
+	// memory, so name recreating the profile as their prerequisite.
+	if (
+		(run.blueprintDir || run.clusterStarted) &&
+		!getProfile(DEFAULT_PROFILE)
+	) {
+		nextSteps.push(
+			`The '${DEFAULT_PROFILE}' profile was removed; recreate it first:`,
+			`  c8ctl add profile ${DEFAULT_PROFILE} --baseUrl=${DEFAULT_PROFILE_CONFIG.baseUrl} --username=demo --password=demo`,
+		);
+	}
 	if (run.blueprintDir) {
 		// Outcome lines describe the started instance — claim them only
 		// when the deploy step actually started one. On a failed deploy

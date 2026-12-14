@@ -895,6 +895,55 @@ describe("c8ctl setup", () => {
 		}
 	});
 
+	test("setup after `remove profile local` uses the built-in default without re-saving it (#1203)", async () => {
+		const stub = stubbedExecution();
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-setup-removed-"));
+		stub.options.env.C8CTL_DATA_DIR = dataDir;
+		try {
+			const removed = await c8WithOptions(
+				stub.options,
+				"remove",
+				"profile",
+				"local",
+			);
+			assert.strictEqual(removed.status, 0, removed.stderr + removed.stdout);
+
+			const result = await c8WithOptions(
+				stub.options,
+				"setup",
+				"--yes",
+				"--docs-mcp",
+			);
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.strictEqual(result.status, 0, out);
+			// The instance was created over the in-memory default connection.
+			assert.match(
+				out,
+				/Watch it:\s+http:\/\/localhost:8080\/operate\/processes\/2251799813686751/,
+			);
+			stepLine(out, "Configure the cluster MCP server", "SKIPPED");
+			assert.match(out, /The 'local' profile was removed\./);
+			stepLine(out, "Configure the docs MCP server", "SUCCESS");
+			// The --profile local follow-ups name recreating it first.
+			const recreateAt = out.indexOf("recreate it first:");
+			const inspectAt = out.indexOf("Inspect it:");
+			assert.ok(recreateAt >= 0 && recreateAt < inspectAt, out);
+			assert.match(out, /c8ctl add profile local --baseUrl=/);
+
+			const stored: unknown = JSON.parse(
+				readFileSync(join(dataDir, "profiles.json"), "utf-8"),
+			);
+			assert.ok(isRecord(stored) && Array.isArray(stored.profiles));
+			assert.ok(
+				!stored.profiles.some((p) => isRecord(p) && p.name === "local"),
+				"setup re-saved the removed local profile",
+			);
+		} finally {
+			stub.cleanup();
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
 	test("a cluster warning on stderr completes with [WARNING] and a zero exit code", async () => {
 		const stub = stubbedExecution();
 		stub.options.env.C8CTL_SETUP_STUB_CLUSTER_WARN = "1";
