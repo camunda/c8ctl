@@ -1,0 +1,252 @@
+---
+cluster: true
+fixtures: deploy-scenario, invalid-process.bpmn
+---
+
+# Deploy, run and delete against a cluster
+
+The resource lifecycle: deploy a single BPMN file, then a directory with a
+BPMN process, a DMN decision and a form (`.c8ignore` keeps `drafts/` out),
+start an instance with variables, and delete the deployed resources again.
+The keys change on every run, so the steps capture them.
+
+Prerequisites: a disposable cluster (`C8CTL_INTEGRATION=1`,
+`CAMUNDA_BASE_URL`). The fixture directory `deploy-scenario` (process
+`scenario-order`, decision requirements `scenario-approval` with decision
+`scenario_approval_decision`, form `scenario-order-form`) and
+`invalid-process.bpmn` (rejected by the engine) are copied into the working
+directory.
+
+## Phase 1: deploy
+
+### Deploy a single BPMN file
+
+```sh
+c8 deploy deploy-scenario/order.bpmn
+```
+
+```expect contains
+✓ Deployment successful [Key: {{*}}]
+```
+
+```expect contains
+File{{*}}| Type{{*}}| ID{{*}}| Version{{*}}| Key
+```
+
+```expect contains
+order.bpmn{{*}}| Process{{*}}| scenario-order
+```
+
+### Deploy a directory with BPMN, DMN and a form
+
+```sh
+c8 deploy deploy-scenario
+```
+
+capture: formKey = regex:\|\s*Form\s*\|\s*scenario-order-form\s*\|\s*\d+\s*\|\s*(\d+)
+capture: drdKey = regex:\|\s*Decision Requirements\s*\|\s*scenario-approval\s*\|\s*\d+\s*\|\s*(\d+)
+
+```expect contains
+✓ Deployment successful
+```
+
+```expect contains
+| Decision{{*}}| scenario_approval_decision
+```
+
+```expect contains
+| Form{{*}}| scenario-order-form
+```
+
+```expect contains
+| Process{{*}}| scenario-order
+```
+
+```expect not-contains
+draft
+```
+
+### JSON output lists the deployed resources
+
+```sh
+c8 deploy deploy-scenario/order.bpmn --json
+```
+
+```expect json
+[{"Type": "Process", "ID": "scenario-order"}]
+```
+
+```expect contains stderr
+"message":"Deployment successful"
+```
+
+### The engine rejects an invalid BPMN file
+
+```sh
+c8 deploy invalid-process.bpmn
+```
+
+exit: 1
+
+```expect contains stderr
+✗ Deployment failed
+```
+
+```expect contains stderr
+INVALID_ARGUMENT
+```
+
+## Phase 2: run
+
+### Run starts an instance with variables
+
+```sh
+c8 run deploy-scenario/order.bpmn --variables '{"orderId":"A-1"}'
+```
+
+capture: piKey = regex:Process instance created \[Key: (\d+)\]
+
+```expect contains
+✓ Process instance created [Key: {{*}}]
+```
+
+### The instance has the variables
+
+```sh
+c8 get pi {{piKey}} --variables --json
+```
+
+retry: 60s
+
+```expect json
+{"processInstanceKey": "{{piKey}}", "processDefinitionId": "scenario-order", "variables": [{"name": "orderId", "value": "\"A-1\""}]}
+```
+
+### Run in JSON mode reports the key on stderr
+
+```sh
+c8 run deploy-scenario/order.bpmn --json
+```
+
+```expect json stderr
+{"status": "success", "message": "Process instance created"}
+```
+
+### Run reports a rejected deployment
+
+```sh
+c8 run invalid-process.bpmn
+```
+
+exit: 1
+
+```expect contains stderr
+✗ Failed to run
+```
+
+```expect contains stderr
+INVALID_ARGUMENT
+```
+
+### manual: --businessId sets the Business ID (Camunda 8.9+)
+
+```sh
+c8 run deploy-scenario/order.bpmn --businessId order-123
+```
+
+On Camunda 8.9 or later the instance is created, and
+`c8 search pi --businessId order-123` lists it. (Not automated: the
+integration matrix includes Camunda 8.8, which has no Business IDs.)
+
+## Phase 3: delete
+
+### Delete the form by its resource key
+
+```sh
+c8 delete resource {{formKey}}
+```
+
+```expect contains
+✓ Resource {{formKey}} deleted
+```
+
+### Delete the decision requirements by their resource key
+
+```sh
+c8 delete resource {{drdKey}}
+```
+
+```expect contains
+✓ Resource {{drdKey}} deleted
+```
+
+### Without --yes a non-interactive deletion is refused
+
+Searches are eventually consistent, so the step is retried until the
+definition is found.
+
+```sh
+c8 delete pd --processDefinitionId scenario-order
+```
+
+retry: 60s
+
+exit: 1
+
+```expect contains stderr
+Refusing to delete without confirmation in a non-interactive session. Pass --yes to confirm.
+```
+
+### Delete every version of the process
+
+`--yes` confirms the deletion.
+
+```sh
+c8 delete pd --processDefinitionId scenario-order --yes
+```
+
+```expect contains
+scenario-order
+```
+
+```expect contains
+deleted
+```
+
+### A resource that does not exist
+
+```sh
+c8 delete resource 1
+```
+
+exit: 1
+
+```expect contains stderr
+✗ Failed to delete resource
+```
+
+### No versions are left
+
+Deleted definitions leave the search once the deletion is exported.
+
+```sh
+c8 delete pd --processDefinitionId scenario-order
+```
+
+retry: 60s
+
+```expect contains
+No process definitions found for process ID 'scenario-order'
+```
+
+### manual: --deleteHistory removes the history too (Camunda 8.9+)
+
+```sh
+c8 delete resource <key> --deleteHistory
+```
+
+On Camunda 8.9 or later, deleting a deployed decision requirements or process
+definition with `--deleteHistory` prints
+`Resource <key> deleted; history cleanup batch operation <key>`, and the
+batch operation (`c8 get batch <key>`) completes. For a form the flag is
+ignored. (Not automated: the integration matrix includes Camunda 8.8.)
