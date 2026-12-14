@@ -81,6 +81,13 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Check generated docs are in sync
+        run: |
+          if ! npm run sync:docs:check || ! npm run sync:readme:check; then
+            echo "::error::The generated command reference is out of date. Run 'npm run sync:docs && npm run sync:readme' and commit the result."
+            exit 1
+          fi
+
   typecheck:
     name: Typecheck
     needs: [agentic-revision]
