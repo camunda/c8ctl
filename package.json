@@ -49,6 +49,8 @@
     "test:unit": "npm run build:dist && node --experimental-strip-types scripts/run-unit-tests.ts",
     "test:unit:stress": "npm run test:unit -- --test-concurrency=64",
     "test:integration": "npm run build:vendor && node --experimental-strip-types scripts/run-integration-tests.ts",
+    "test:scenarios": "npm run build:vendor && node --experimental-strip-types scripts/run-scenarios.ts",
+    "test-plan": "node --experimental-strip-types scripts/test-plan.ts",
     "dev": "node src/index.ts",
     "cli": "node src/index.ts",
     "sync:readme": "node --experimental-strip-types scripts/sync-readme-commands.ts",

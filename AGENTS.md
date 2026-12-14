@@ -321,6 +321,10 @@ Never skip the lint and type-check steps before pushing.
 
 CI sets both for its throwaway Docker cluster. Agents must not set them unless the engineer has started a disposable cluster for this purpose: on shared machines, localhost:8080 may be a live engine ([#1074](https://github.com/camunda/c8ctl/issues/1074)).
 
+#### Acceptance scenarios
+
+`npm run test:scenarios [-- <file | directory | glob> …]` runs the Markdown scenarios in `tests/scenarios/` (format: [tests/scenarios/README.md](tests/scenarios/README.md)) behind the same opt-in gate as the integration tests. A PR's integration job runs the scenarios it adds or changes plus those of the commands it touches (`scripts/select-scenarios.ts`); `.github/workflows/scenarios-nightly.yml` runs all of them nightly on the integration matrix. `npm run test-plan` writes the release checklist.
+
 #### Release security gate
 
 Publishing (`.github/workflows/release.yml`) is gated on camunda/sdk-infra's security gate. It blocks while there are open code scanning or runtime Dependabot alerts at `high` or above, or any secret scanning alert. See [RELEASE.md](RELEASE.md#security-gate) for what it checks and how to unblock it.
@@ -378,6 +382,8 @@ The flag is **not** applied to `test:unit` because the unit suite has 66 files a
 - for every implementation, make sure to add or update tests that cover the new functionality. This includes unit tests for individual functions and integration tests for end-to-end scenarios. Tests should be comprehensive and cover edge cases to ensure the robustness of the codebase.
 
 - in any test, only use the implemented CLI commands to interact with the system. Avoid using internal functions or direct API calls in tests, as this can lead to brittle tests that are tightly coupled to the implementation. By using the cli commands, you ensure that your tests are more resilient to changes in the underlying code and better reflect real-world usage.
+
+- every PR that adds or changes user-facing behaviour (a command, a flag, output, an error or exit code) adds or updates an acceptance scenario under [`tests/scenarios/`](tests/scenarios/README.md): a Markdown test plan that `npm run test:scenarios` runs (with the same `C8CTL_INTEGRATION`/`CAMUNDA_BASE_URL` gate as the integration tests) and `npm run test-plan` turns into the release checklist. The coverage guard [`tests/unit/scenario-coverage.test.ts`](tests/unit/scenario-coverage.test.ts) enforces it: every curated `verb:resource` and non-global flag in `COMMAND_REGISTRY` must be exercised by a scenario or listed in `tests/scenarios/coverage-allowlist.json`, and that allow-list may only shrink (remove an entry once a scenario covers it; never add one for a new command). Generated `cluster-api` and `hub` operations are out of scope.
 
 - don't use Promises in tests to wait for the overall system status to settle. Instead, use the polling helper from [tests/utils/polling.ts](tests/utils/polling.ts) to wait for specific conditions to be met.
 
@@ -770,6 +776,7 @@ The key format is `"verb:resource"`. For resourceless verbs (like `deploy`), use
 - **Behaviour tests** — `c8('myverb', 'my-resource', '--dry-run')` proves end-to-end dispatch
 - **Help tests** — verify the command appears in help output
 - **Completion tests** — the new command is automatically included in shell completions (derived from registry)
+- **Acceptance scenario** — a `tests/scenarios/<area>/<name>.md` that exercises the command and each of its flags (the coverage guard fails otherwise)
 
 #### What you get for free
 

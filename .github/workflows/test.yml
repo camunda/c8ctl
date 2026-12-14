@@ -214,6 +214,9 @@ jobs:
         with:
           ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
           persist-credentials: false
+          # Two commits, so the scenario selection can diff the PR merge commit
+          # against its base parent.
+          fetch-depth: 2
 
       - name: Setup Node.js ${{ matrix.node }}
         uses: actions/setup-node@v7
@@ -276,6 +279,39 @@ jobs:
           CAMUNDA_USERNAME: demo
           CAMUNDA_PASSWORD: demo
           NODE_OPTIONS: --test-shard=${{ matrix.shard }}
+
+      # Acceptance scenarios (#1211), once per Node/Camunda pair (shard 1).
+      # A PR runs the scenarios it adds or changes, plus those of the
+      # commands it touches; other triggers run all of them. The nightly
+      # workflow (scenarios-nightly.yml) always runs all of them.
+      - name: Select acceptance scenarios
+        id: scenarios
+        if: ${{ matrix.shard == '1/3' }}
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          AGENTIC_TASK: ${{ inputs.agentic_task }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -z "$AGENTIC_TASK" ]; then
+            # The checked-out PR merge commit's first parent is the base.
+            git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
+            node --experimental-strip-types scripts/select-scenarios.ts < "$RUNNER_TEMP/changed.txt" > "$RUNNER_TEMP/scenarios.txt"
+          else
+            node --experimental-strip-types scripts/select-scenarios.ts --all < /dev/null > "$RUNNER_TEMP/scenarios.txt"
+          fi
+          echo "Selected scenarios:"; cat "$RUNNER_TEMP/scenarios.txt"
+          if [ -s "$RUNNER_TEMP/scenarios.txt" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Run acceptance scenarios
+        if: ${{ steps.scenarios.outputs.run == 'true' }}
+        timeout-minutes: 10
+        shell: bash
+        run: xargs -a "$RUNNER_TEMP/scenarios.txt" npm run test:scenarios --
+        env:
+          C8CTL_INTEGRATION: '1'
+          CAMUNDA_BASE_URL: http://localhost:8080/v2
+          CAMUNDA_USERNAME: demo
+          CAMUNDA_PASSWORD: demo
 
       - name: Show Camunda logs on failure
         if: failure()

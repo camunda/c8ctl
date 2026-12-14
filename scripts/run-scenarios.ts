@@ -1,0 +1,60 @@
+/**
+ * Runs the acceptance scenarios in tests/scenarios/ (#1211).
+ *
+ * Usage:
+ *   npm run test:scenarios [-- <file | directory | glob> …]
+ *
+ * Like `npm run test:integration` it needs `C8CTL_INTEGRATION=1` and an
+ * explicit `CAMUNDA_BASE_URL` for a disposable cluster (#1074): without
+ * `C8CTL_INTEGRATION` it skips (exit 0); with a missing or wrong
+ * `CAMUNDA_BASE_URL` it fails (exit 1). Never point it at a live cluster.
+ */
+
+import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
+import { selectScenarioFiles } from "../tests/utils/scenarios.ts";
+import { integrationGate } from "./run-integration-tests.ts";
+
+const ROOT = resolve(import.meta.dirname, "..");
+
+if (import.meta.main) {
+	const gate = integrationGate(process.env);
+	if (!gate.run) {
+		(gate.fail ? console.error : console.log)(
+			gate.reason.replace("integration tests", "acceptance scenarios"),
+		);
+		process.exit(gate.fail ? 1 : 0);
+	}
+	const args = process.argv.slice(2);
+	const flags = args.filter((a) => a.startsWith("--"));
+	let files: string[];
+	try {
+		files = selectScenarioFiles(
+			args.filter((a) => !a.startsWith("--")),
+			process.env.INIT_CWD ?? process.cwd(),
+		);
+	} catch (error) {
+		console.error(error instanceof Error ? error.message : String(error));
+		process.exit(2);
+	}
+	console.log(
+		`Running ${files.length} scenario file(s):\n  ${files.join("\n  ")}`,
+	);
+	const result = spawnSync(
+		process.execPath,
+		[
+			"--experimental-strip-types",
+			"--import",
+			"./tests/utils/isolate-user-data-dir.ts",
+			"--test",
+			...flags,
+			"tests/scenarios/scenarios.test.ts",
+		],
+		{
+			cwd: ROOT,
+			stdio: "inherit",
+			env: { ...process.env, C8CTL_SCENARIOS: files.join("\n") },
+		},
+	);
+	process.exit(result.status ?? 1);
+}
