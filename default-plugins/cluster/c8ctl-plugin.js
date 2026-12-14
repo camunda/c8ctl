@@ -642,7 +642,7 @@ export const metadata = {
       // so the subcommand flags are documented via `flagsHint` instead.
       passthrough: true,
       passthroughHint:
-        '--purge, --debug, --port, --physical-tenants, --from, --as and --c8-version are read by the plugin. For local management, physical-tenants and --physical-tenant are forwarded unchanged to a compatible c8run release.',
+        '--purge, --debug, --port, --physical-tenants, --disable-connectors, --from, --as and --c8-version are read by the plugin. For local management, physical-tenants and --physical-tenant are forwarded unchanged to a compatible c8run release.',
       flagsHint: [
         '--c8-version <version>  Camunda version, alias or major.minor (default: stable; all subcommands; start/install/delete/purge also accept it as a positional <version>)',
         '--debug                 (start, stop) Stream raw c8run output',
@@ -651,6 +651,7 @@ export const metadata = {
         '--as <version>          (install --from only) Version name for the linked build (default: the dir name)',
         '--physical-tenants <ids> (start only) Comma-separated physical tenants for this run (repeatable; Camunda 8.10+)',
         '--port <number>          (start only) Main Camunda HTTP port (default 8080; gRPC 26500 and health 9600 stay fixed)',
+        '--disable-connectors     (start only) Skip the bundled Connectors runtime, for example to run your own (Camunda 8.10+)',
         '--physical-tenant <id>   (secrets only) Scope secrets to one physical tenant (also --physical-tenant=<id>)',
       ],
       helpDescription:
@@ -659,7 +660,7 @@ export const metadata = {
       subcommands: [
         {
           name: 'start',
-          positionals: '[<version>] [--debug] [--port <number>] [--physical-tenants <ids>]',
+          positionals: '[<version>] [--debug] [--port <number>] [--physical-tenants <ids>] [--disable-connectors]',
           description: 'Download (if needed) and start a local Camunda 8 cluster',
         },
         {
@@ -738,6 +739,10 @@ export const metadata = {
         {
           command: 'c8ctl cluster start --port 9091',
           description: 'Start a local cluster serving HTTP on port 9091',
+        },
+        {
+          command: 'c8ctl cluster start --disable-connectors',
+          description: 'Start a local cluster without the bundled Connectors runtime',
         },
         { command: 'c8ctl cluster stop', description: 'Stop the running cluster' },
         {
@@ -5500,6 +5505,14 @@ export function parsePluginArgs(args) {
       continue;
     }
 
+    if (arg === '--disable-connectors') {
+      result.disableConnectors = true;
+      result.startArgs ??= [];
+      result.startArgs.push(arg);
+      i += 1;
+      continue;
+    }
+
     if (arg === '--c8-version') {
       const next = args[i + 1];
       if (!next || next.startsWith('-')) {
@@ -5579,6 +5592,9 @@ export function parsePluginArgs(args) {
   }
   if (result.port !== undefined && result.subcommand !== 'start') {
     throw new Error('--port can only be used with the start subcommand');
+  }
+  if (result.disableConnectors && result.subcommand !== 'start') {
+    throw new Error('--disable-connectors can only be used with the start subcommand');
   }
   if (result.startArgs && result.subcommand !== 'start') {
     throw new Error('--physical-tenants can only be used with the start subcommand');
@@ -5842,6 +5858,20 @@ export const commands = {
       // dry-run must not write the alias cache (#927).
       persist: !ctx?.dryRun,
     });
+
+    // c8run added --disable-connectors in 8.10. Reject older versions before
+    // the download and the dry-run preview.
+    const resolvedMinor = majorMinorOf(version);
+    if (
+      parsed.disableConnectors &&
+      resolvedMinor &&
+      (resolvedMinor.major < 8 || (resolvedMinor.major === 8 && resolvedMinor.minor < 10))
+    ) {
+      logger.error(
+        `--disable-connectors requires Camunda 8 Run 8.10 or newer (selected: ${version}). Run "c8ctl cluster start 8.10 --disable-connectors".`,
+      );
+      process.exit(1);
+    }
 
     // Dry-run start: report the version a real start would select (same
     // local-preferred resolution), but skip install and launch.

@@ -4,6 +4,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -67,6 +68,17 @@ describe("cluster start --port argument handling", () => {
 			);
 		}
 	});
+});
+
+test("cluster help lists --disable-connectors as a start-only flag", async () => {
+	const result = await c8WithEnv(
+		{ C8CTL_OUTPUT_MODE: "text" },
+		"help",
+		"cluster",
+	);
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /--disable-connectors\s+\(start only\)/);
+	assert.match(result.stdout, /c8ctl cluster start --disable-connectors/);
 });
 
 describe("cluster URLs follow the HTTP port", () => {
@@ -172,6 +184,12 @@ exit 7
 `,
 		);
 		chmodSync(binary, 0o755);
+		// A cached build without --disable-connectors: the CLI must reject the
+		// flag before it launches this binary.
+		const legacyDir = join(cacheDir, "c8run-8.9.3");
+		mkdirSync(legacyDir);
+		writeFileSync(join(legacyDir, "c8run"), readFileSync(binary));
+		chmodSync(join(legacyDir, "c8run"), 0o755);
 	});
 	after(() => rmSync(cacheDir, { recursive: true, force: true }));
 
@@ -216,6 +234,79 @@ exit 7
 		);
 		assert.equal(result.status, 7);
 		assert.match(result.stderr, /does not support --port/);
+	});
+
+	test("forwards --disable-connectors to c8run start", async () => {
+		const result = await cluster({}, "start", "8.10.1", "--disable-connectors");
+		assert.equal(result.status, 7);
+		assert.match(result.stderr, /ARG:start\nARG:--disable-connectors\n/);
+		assert.doesNotMatch(result.stderr, /does not support --disable-connectors/);
+	});
+
+	test("dry-run previews --disable-connectors in the c8run arguments", async () => {
+		const result = await cluster(
+			{},
+			"start",
+			"8.10.1",
+			"--disable-connectors",
+			"--dry-run",
+		);
+		assert.equal(result.status, 0, result.stderr);
+		assert.match(result.stdout, /"args":\["start","--disable-connectors"\]/);
+		assert.doesNotMatch(result.stderr, /ARG:/);
+	});
+
+	test("rejects --disable-connectors for a version before 8.10 without launching c8run", async () => {
+		const result = await cluster({}, "start", "8.9.3", "--disable-connectors");
+		assert.equal(result.status, 1);
+		assert.match(result.stderr, /requires Camunda 8 Run 8\.10 or newer/);
+		assert.match(
+			result.stderr,
+			/c8ctl cluster start 8\.10 --disable-connectors/,
+		);
+		assert.doesNotMatch(result.stderr, /ARG:/);
+	});
+
+	test("dry-run rejects --disable-connectors for a version before 8.10", async () => {
+		const result = await cluster(
+			{},
+			"start",
+			"8.9.3",
+			"--disable-connectors",
+			"--dry-run",
+		);
+		assert.equal(result.status, 1);
+		assert.match(result.stderr, /requires Camunda 8 Run 8\.10 or newer/);
+		assert.doesNotMatch(result.stdout, /dryRun/);
+	});
+
+	test("rejects --disable-connectors when the default alias resolves to a cached build before 8.10", async () => {
+		const mapping = join(cacheDir, "alias-stable.resolved");
+		writeFileSync(mapping, "8.9.3");
+		try {
+			const result = await cluster(
+				{},
+				"start",
+				"--disable-connectors",
+				"--dry-run",
+			);
+			assert.equal(result.status, 1);
+			assert.match(result.stderr, /\(selected: 8\.9\.3\)/);
+		} finally {
+			rmSync(mapping, { force: true });
+		}
+	});
+
+	test("accepts --disable-connectors for a later major version", async () => {
+		const result = await cluster(
+			{},
+			"start",
+			"9.0",
+			"--disable-connectors",
+			"--dry-run",
+		);
+		assert.equal(result.status, 0, result.stderr);
+		assert.match(result.stdout, /"args":\["start","--disable-connectors"\]/);
 	});
 });
 
