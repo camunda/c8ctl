@@ -399,6 +399,20 @@ exit: 1
 Task_DoesNotExist
 ```
 
+### The remaining v1 instance is indexed before the batch
+
+The batch selects instances through the search index.
+
+```sh
+c8 get pi {{rejectKey}} --json
+```
+
+retry: 60s
+
+```expect json
+{"processInstanceKey": "{{rejectKey}}", "processDefinitionKey": "{{sourceKey}}"}
+```
+
 ### migrate pi --processDefinitionKey starts a batch migration
 
 ```sh
@@ -407,6 +421,18 @@ c8 migrate pi --processDefinitionKey {{sourceKey}} --targetProcessDefinitionKey 
 
 ```expect contains
 Batch migration operation created for active instances of process definition {{sourceKey}}
+```
+
+### The batch migrated the remaining instance to v2
+
+```sh
+c8 get pi {{rejectKey}} --json
+```
+
+retry: 60s
+
+```expect json
+{"processInstanceKey": "{{rejectKey}}", "processDefinitionKey": "{{targetKey}}"}
 ```
 
 ## Modify
@@ -467,14 +493,72 @@ exit: 1
 StartEvent_1
 ```
 
+### Deploy the batch modification process
+
+`modification-batch-process` waits at `Task_A`, and nothing else activates
+`Task_B`, so the batch's move is the only way to reach it.
+
+```sh
+c8 deploy modification/modification-batch.bpmn --json
+```
+
+capture: batchDefKey = json:0.Key
+
+```expect json
+[{"ID": "modification-batch-process"}]
+```
+
+### Start an instance for the batch
+
+```sh
+c8 create pi --id modification-batch-process
+```
+
+capture: batchModKey = regex:Process instance created \[Key: (\d+)\]
+
+```expect contains
+✓ Process instance created [Key: {{*}}]
+```
+
+### The instance and its Task_A are indexed before the batch
+
+The batch selects instances through the search index; user tasks are indexed
+separately.
+
+```sh
+c8 search ut --processInstanceKey {{batchModKey}} --state CREATED --json
+```
+
+retry: 60s
+
+```expect json
+[{"Name": "Task A", "Process Instance": "{{batchModKey}}"}]
+```
+
 ### modify pi --processDefinitionKey starts a batch modification
 
 ```sh
-c8 modify pi --processDefinitionKey {{modDefKey}} --move Task_A=Task_B
+c8 modify pi --processDefinitionKey {{batchDefKey}} --move Task_A=Task_B
 ```
 
 ```expect contains
-Batch modification operation created for active instances of process definition {{modDefKey}}
+Batch modification operation created for active instances of process definition {{batchDefKey}}
+```
+
+### The batch moved the token from Task_A to Task_B
+
+```sh
+c8 search ut --processInstanceKey {{batchModKey}} --state CREATED --json
+```
+
+retry: 60s
+
+```expect json
+[{"Name": "Task B", "Process Instance": "{{batchModKey}}"}]
+```
+
+```expect not-contains
+Task A
 ```
 
 ## Newer cluster versions
