@@ -1,6 +1,6 @@
 ---
 cluster: true
-fixtures: simple.bpmn
+fixtures: simple-user-task.bpmn
 ---
 
 # cluster-api against a cluster
@@ -11,15 +11,17 @@ JSON; failures print the cluster's message and exit with 1.
 connected cluster serves.
 
 Prerequisites: a disposable cluster (`C8CTL_INTEGRATION=1`,
-`CAMUNDA_BASE_URL`). The fixture `simple.bpmn` (process id `simple-process`)
-is deployed and started so that a search finds something.
+`CAMUNDA_BASE_URL`). The fixture `simple-user-task.bpmn` (process id
+`simple-user-task`) is deployed and started; its instance waits at a user task,
+so it stays ACTIVE (and is not removed by a short history TTL) until the
+scenario cancels it at the end.
 
 ## Phase 1: requests
 
 ### Deploy and start an instance
 
 ```sh
-c8 run simple.bpmn
+c8 run simple-user-task.bpmn
 ```
 
 capture: piKey = regex:\[Key: (\d+)\]
@@ -37,7 +39,7 @@ c8 cluster-api process-instance get {{piKey}}
 retry: 60s
 
 ```expect json
-{"processInstanceKey": "{{piKey}}", "processDefinitionId": "simple-process"}
+{"processInstanceKey": "{{piKey}}", "processDefinitionId": "simple-user-task"}
 ```
 
 ### A search takes its filter from --body
@@ -106,4 +108,16 @@ c8 cluster-api refresh --reset
 
 ```expect contains
 the SDK catalog is in use again
+```
+
+## Cleanup
+
+### Cancel the instance
+
+```sh
+c8 cancel pi {{piKey}}
+```
+
+```expect contains
+cancelled
 ```
