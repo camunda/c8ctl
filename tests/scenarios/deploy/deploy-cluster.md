@@ -1,6 +1,6 @@
 ---
 cluster: true
-fixtures: deploy-scenario, invalid-process.bpmn
+fixtures: deploy-scenario, invalid-process.bpmn, simple-user-task.bpmn
 ---
 
 # Deploy, run and delete against a cluster
