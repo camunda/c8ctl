@@ -71,7 +71,7 @@ c8 help --json
 ```
 
 ```expect json
-{"commands": [{"verb": "open"}]}
+{"children": [{"name": "open"}]}
 ```
 
 ## Phase 2: error handling
