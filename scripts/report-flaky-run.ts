@@ -99,18 +99,18 @@ export function parseFailingTests(log: string): string[] {
 }
 
 /**
- * The failing tests of each failed job: `gh run view --log-failed` prefixes
- * every line with its job, so the log is split by job and parsed per job. A
- * job with no test names (a setup or readiness step failed) is reported by
- * its job name. The result maps each reported name to the jobs it failed in.
- */
-/**
  * Jobs that only aggregate other jobs' results (the required `Tests passed`
  * gate in test.yml). They fail whenever a job they need fails, so they are
  * never a failure of their own and are not reported.
  */
 export const AGGREGATION_JOBS: ReadonlySet<string> = new Set(["Tests passed"]);
 
+/**
+ * The failing tests of each failed job: `gh run view --log-failed` prefixes
+ * every line with its job, so the log is split by job and parsed per job. A
+ * job with no test names (a setup or readiness step failed) is reported by
+ * its job name. The result maps each reported name to the jobs it failed in.
+ */
 export function parseFailuresByJob(log: string): Map<string, Set<string>> {
 	const byJob = new Map<string, string[]>();
 	for (const line of log.split(/\r?\n/)) {
