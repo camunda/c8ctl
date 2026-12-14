@@ -100,8 +100,12 @@ INVALID_ARGUMENT
 
 ### Run starts an instance with variables
 
+`simple-user-task.bpmn` waits at a user task, so the instance stays active
+until the steps below check its variables and cancel it (a completed instance
+can be removed by history cleanup before the check runs).
+
 ```sh
-c8 run deploy-scenario/order.bpmn --variables '{"orderId":"A-1"}'
+c8 run simple-user-task.bpmn --variables '{"orderId":"A-1"}'
 ```
 
 capture: piKey = regex:Process instance created \[Key: (\d+)\]
@@ -119,7 +123,17 @@ c8 get pi {{piKey}} --variables --json
 retry: 60s
 
 ```expect json
-{"processInstanceKey": "{{piKey}}", "processDefinitionId": "scenario-order", "variables": [{"name": "orderId", "value": "\"A-1\""}]}
+{"processInstanceKey": "{{piKey}}", "processDefinitionId": "simple-user-task", "variables": [{"name": "orderId", "value": "\"A-1\""}]}
+```
+
+### Cancel the waiting instance
+
+```sh
+c8 cancel pi {{piKey}}
+```
+
+```expect contains
+cancelled
 ```
 
 ### Run in JSON mode reports the key on stderr
@@ -225,18 +239,31 @@ exit: 1
 ✗ Failed to delete resource
 ```
 
-### No versions are left
+### No instance can be started from the deleted process
 
-Deleted definitions leave the search once the deletion is exported.
+Deleted definitions can stay searchable (without `--deleteHistory`), so the
+runtime deletion is checked by starting an instance by process ID.
 
 ```sh
-c8 delete pd --processDefinitionId scenario-order
+c8 create pi --id scenario-order
 ```
 
 retry: 60s
 
+exit: 1
+
+```expect contains stderr
+scenario-order
+```
+
+### No definitions match a process ID that was never deployed
+
+```sh
+c8 delete pd --processDefinitionId scenario-never-deployed
+```
+
 ```expect contains
-No process definitions found for process ID 'scenario-order'
+No process definitions found for process ID 'scenario-never-deployed'
 ```
 
 ### manual: --deleteHistory removes the history too (Camunda 8.9+)

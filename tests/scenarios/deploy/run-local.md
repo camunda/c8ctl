@@ -52,12 +52,17 @@ orderId
 
 ### --force accepts a file that is not BPMN
 
+The extension check is skipped, so `run` goes on to read the file and fails
+only when it finds no BPMN process in it (before any request is sent).
+
 ```sh
-c8 run deploy-scenario/approval.dmn --force --dry-run
+c8 run deploy-scenario/approval.dmn --force
 ```
 
-```expect json
-{"command": "run", "requests": [{"url": "http://test-cluster/v2/deployments"}]}
+exit: 1
+
+```expect contains stderr
+Could not extract process ID from BPMN file
 ```
 
 ## Phase 3: errors

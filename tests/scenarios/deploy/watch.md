@@ -116,8 +116,9 @@ no camunda.json or .process-application marker found above
 c8 watch deploy-scenario
 ```
 
-The output ends with `Watching for changes`. Save `order.bpmn` (touch it): the
-output shows `Change detected: order.bpmn` and `Deployment successful` with the
+The output ends with `Watching for changes`. Edit `order.bpmn` (change a task
+name; saving unchanged content deploys nothing, as watch skips identical
+content): the output shows `Change detected: order.bpmn` and `Deployment successful` with the
 deployed process. Editing `drafts/draft.bpmn` (ignored by `.c8ignore`) or
 `notes.md` deploys nothing. Ctrl+C stops the watcher with exit code 0.
 
@@ -138,8 +139,9 @@ with the cluster's `INVALID_ARGUMENT` detail, and the watcher keeps running
 c8 watch deploy-scenario --force
 ```
 
-Stop the cluster (or point `CAMUNDA_BASE_URL` at an unreachable host) and
-touch `order.bpmn`: the connection error is reported and the watcher keeps
+Once the watcher is ready, stop the cluster (changing `CAMUNDA_BASE_URL` in
+the shell does not affect a running watcher) and change a task name in
+`order.bpmn`: the connection error is reported and the watcher keeps
 running. Without `--force` the same error ends the watcher with exit code 1.
 
 ### manual: --extensions watches more file types
@@ -148,7 +150,7 @@ running. Without `--force` the same error ends the watcher with exit code 1.
 c8 watch deploy-scenario --extensions .md
 ```
 
-Editing `notes.md` now triggers a deployment of it (the cluster accepts or
+Changing the content of `notes.md` now triggers a deployment of it (the cluster accepts or
 rejects it as a generic resource).
 
 ### manual: --all-extensions watches every server-supported type
@@ -157,7 +159,7 @@ rejects it as a generic resource).
 c8 watch deploy-scenario --all-extensions
 ```
 
-Editing `notes.md` triggers a deployment, as with `--extensions .md`.
+Changing the content of `notes.md` triggers a deployment, as with `--extensions .md`.
 
 ### manual: --project watches the whole project
 
