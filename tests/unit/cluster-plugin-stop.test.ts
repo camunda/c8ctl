@@ -2080,8 +2080,8 @@ describe("Cluster Plugin – stopC8Run outcomes", () => {
 		rmSync(tempDir, { recursive: true, force: true });
 	});
 
-	async function startChild(script = READY_THEN_IDLE) {
-		const child = spawn(process.execPath, ["-e", script], {
+	async function startChild(script = READY_THEN_IDLE, args: string[] = []) {
+		const child = spawn(process.execPath, ["-e", script, ...args], {
 			stdio: STARTED_STDIO,
 		});
 		children.push(child);
@@ -2218,7 +2218,9 @@ describe("Cluster Plugin – stopC8Run outcomes", () => {
 			// ignored, but recorded: SIGKILL must come after a SIGTERM.
 			const termReceived = join(tempDir, "stubborn-sigterm");
 			const stubborn = await startChild(
-				`process.on("SIGTERM", () => require("node:fs").writeFileSync(${JSON.stringify(termReceived)}, "")); ${READY_THEN_IDLE}`,
+				// The path is passed as an argument, never spliced into the code.
+				`process.on("SIGTERM", () => require("node:fs").writeFileSync(process.argv[1], "")); ${READY_THEN_IDLE}`,
+				[termReceived],
 			);
 			const untracked = await startChild();
 			await recordChildren([polite.pid, stubborn.pid], {
