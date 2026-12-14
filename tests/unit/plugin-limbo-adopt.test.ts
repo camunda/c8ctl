@@ -145,6 +145,33 @@ describe("limbo plugins are adopted (#1049)", () => {
 		assert.deepStrictEqual(registeredNames(dataDir), []);
 	});
 
+	for (const scoped of ["@scope/_plugin", "@scope/.plugin"]) {
+		test(`unload --force accepts the valid scoped npm name ${scoped}`, () => {
+			const dir = join(
+				dataDir,
+				"plugins",
+				"node_modules",
+				...scoped.split("/"),
+			);
+			mkdirSync(dir, { recursive: true });
+			writeRegistry([{ name: scoped, source: scoped }]);
+			const r = run(dataDir, "unload", "plugin", scoped, "--force");
+			assert.strictEqual(r.status, 0, r.output);
+			assert.doesNotMatch(r.output, /Invalid plugin name/);
+			assert.deepStrictEqual(registeredNames(dataDir), []);
+			assert.ok(!existsSync(dir), r.output);
+		});
+	}
+
+	for (const bad of ["../escape", "@scope/..", "@../x", "_plugin", ".plugin"]) {
+		test(`unload --force rejects the invalid name ${bad}`, () => {
+			const r = run(dataDir, "unload", "plugin", bad, "--force");
+			assert.notStrictEqual(r.status, 0, r.output);
+			assert.match(r.output, /Invalid plugin name/);
+			assert.ok(existsSync(join(dataDir, "plugins", "node_modules", NAME)));
+		});
+	}
+
 	test("upgrade plugin without a version ignores a pin left by a downgrade", () => {
 		writeRegistry([{ name: NAME, source: `${NAME}@0.9.0` }]);
 		const r = run(dataDir, "upgrade", "plugin", NAME);

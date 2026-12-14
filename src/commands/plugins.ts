@@ -779,8 +779,30 @@ const STORE_NPM_FLAGS = [
 	"--legacy-peer-deps=false",
 ];
 
-const NPM_PACKAGE_NAME =
-	/^(@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/i;
+/**
+ * npm package-name check, following validate-npm-package-name's rules for
+ * legacy names: an optional `@scope/` then a name, each URL-safe
+ * (`encodeURIComponent` leaves it unchanged), and the whole name not starting
+ * with `.` or `_` (so `@scope/_plugin` and `@scope/.plugin` are valid). The
+ * segments `.` and `..` are rejected too: the name becomes a path under
+ * node_modules, so traversal must never pass.
+ */
+const NPM_PACKAGE_NAME = {
+	test(name: string): boolean {
+		if (!name || name.trim() !== name) return false;
+		if (name.startsWith(".") || name.startsWith("_")) return false;
+		const m = /^(?:@([^/]+)\/)?([^/]+)$/.exec(name);
+		if (!m) return false;
+		const segments = [m[1], m[2]].filter((x): x is string => x !== undefined);
+		return segments.every(
+			(seg) =>
+				seg !== "." &&
+				seg !== ".." &&
+				seg.toLowerCase() !== "node_modules" &&
+				encodeURIComponent(seg) === seg,
+		);
+	},
+};
 
 /**
  * Parse an npm alias spec `alias@npm:real[@range]` (either side may be scoped).
