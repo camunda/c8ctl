@@ -24,6 +24,7 @@ import {
 	getModelerDataDir,
 	getProfile,
 	getUserDataDir,
+	isDefaultProfileRemoved,
 	loadModelerConnections,
 	loadProfiles,
 	loadSessionState,
@@ -442,6 +443,61 @@ describe("Config Module", () => {
 			assert.ok(profile);
 			assert.strictEqual(profile.baseUrl, "http://custom:9090/v2");
 			assert.strictEqual(profile.username, "admin");
+		});
+
+		test("a removed local profile stays removed across later commands (#1203)", () => {
+			ensureDefaultProfile();
+			assert.ok(getProfile("local"));
+			assert.strictEqual(removeProfile("local"), true);
+			assert.strictEqual(isDefaultProfileRemoved(), true);
+			// Any later command runs ensureDefaultProfile via loadSessionState.
+			loadSessionState();
+			ensureDefaultProfile();
+			assert.strictEqual(getProfile("local"), undefined);
+			assert.ok(
+				!readFileSync(join(testDataDir, "profiles.json"), "utf-8").includes(
+					'"local"',
+				),
+			);
+			// Resolution falls back to the built-in default, in memory only.
+			delete process.env.CAMUNDA_BASE_URL;
+			delete process.env.ZEEBE_REST_ADDRESS;
+			const config = resolveClusterConfig();
+			assert.strictEqual(config.baseUrl, "http://localhost:8080/v2");
+			assert.strictEqual(getProfile("local"), undefined);
+		});
+
+		test("add profile local clears the removal tombstone (#1203)", () => {
+			ensureDefaultProfile();
+			removeProfile("local");
+			assert.strictEqual(isDefaultProfileRemoved(), true);
+			addProfile({ name: "local", baseUrl: "http://custom:9090/v2" });
+			assert.strictEqual(isDefaultProfileRemoved(), false);
+			removeProfile("local");
+			addProfile({ name: "local", baseUrl: "http://custom:9090/v2" });
+			ensureDefaultProfile();
+			assert.strictEqual(getProfile("local")?.baseUrl, "http://custom:9090/v2");
+		});
+
+		test("a fresh install still seeds the local profile (#1203)", () => {
+			assert.strictEqual(existsSync(join(testDataDir, "profiles.json")), false);
+			loadSessionState();
+			assert.strictEqual(isDefaultProfileRemoved(), false);
+			assert.strictEqual(
+				getProfile("local")?.baseUrl,
+				"http://localhost:8080/v2",
+			);
+		});
+
+		test("a corrupt profiles.json is never overwritten by default seeding (#1203)", () => {
+			const path = join(testDataDir, "profiles.json");
+			writeFileSync(path, "{ not json", "utf-8");
+			try {
+				ensureDefaultProfile();
+			} catch {
+				// a read error may surface; the file must survive either way
+			}
+			assert.strictEqual(readFileSync(path, "utf-8"), "{ not json");
 		});
 
 		test("loadSessionState does not set activeProfile when no session file exists", () => {

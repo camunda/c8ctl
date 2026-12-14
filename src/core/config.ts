@@ -448,6 +448,49 @@ function getProfilesPath(dataDir?: string, create = true): string {
 	);
 }
 
+/**
+ * c8ctl's persisted internal state (`state.json`, next to `session.json`).
+ * Holds `defaultProfileRemoved`: the tombstone that records a deliberate
+ * `remove profile local`, so `ensureDefaultProfile()` does not reseed it.
+ */
+function getStatePath(dataDir?: string): string {
+	return join(dataDir ?? getUserDataDir(), "state.json");
+}
+
+function readState(dataDir?: string): Record<string, unknown> {
+	try {
+		const parsed: unknown = JSON.parse(
+			readFileSync(getStatePath(dataDir), "utf-8"),
+		);
+		return isRecord(parsed) ? parsed : {};
+	} catch {
+		return {};
+	}
+}
+
+/** Whether the user deliberately removed the default 'local' profile. */
+export function isDefaultProfileRemoved(dataDir?: string): boolean {
+	return readState(dataDir).defaultProfileRemoved === true;
+}
+
+/** Set or clear the default-profile tombstone in `state.json`. */
+export function setDefaultProfileRemoved(
+	removed: boolean,
+	dataDir?: string,
+): void {
+	const state = readState(dataDir);
+	if ((state.defaultProfileRemoved === true) === removed) return;
+	if (removed) state.defaultProfileRemoved = true;
+	else delete state.defaultProfileRemoved;
+	const path = getStatePath(dataDir);
+	try {
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, JSON.stringify(state, null, 2), "utf-8");
+	} catch (err) {
+		throw dataDirError(err, dirname(path));
+	}
+}
+
 function getModelerSettingsPath(modelerDir?: string): string {
 	return join(modelerDir ?? getModelerDataDir(), "settings.json");
 }
@@ -1078,6 +1121,9 @@ export function addProfile(profile: Profile, dataDir?: string): void {
 	}
 
 	saveProfiles(profiles, dataDir);
+	if (profile.name === DEFAULT_PROFILE) {
+		setDefaultProfileRemoved(false, dataDir);
+	}
 }
 
 /**
@@ -1093,6 +1139,9 @@ export function removeStoredProfile(name: string, dataDir?: string): boolean {
 	}
 
 	saveProfiles(filtered, dataDir);
+	if (name === DEFAULT_PROFILE) {
+		setDefaultProfileRemoved(true, dataDir);
+	}
 	return true;
 }
 
@@ -1443,6 +1492,9 @@ export function ensureDefaultProfile(): void {
 		if (err instanceof DataDirWriteError) return;
 		throw err;
 	}
+	// A deliberate `remove profile local` sticks (#1203): resolution then
+	// falls back to the built-in default in memory, without writing it.
+	if (isDefaultProfileRemoved()) return;
 	let existing: Profile | undefined;
 	try {
 		existing = getProfile(DEFAULT_PROFILE);
@@ -2205,14 +2257,15 @@ function _resolveClusterConfig(profileFlag?: string): ClusterConfig {
 		};
 	}
 
-	// 4. Default 'local' profile (manifested by ensureDefaultProfile at startup)
+	// 4. Default 'local' profile (seeded by ensureDefaultProfile, unless the
+	// user removed it — then step 5's built-in default applies)
 	const localProfile = getProfile(DEFAULT_PROFILE);
 	if (localProfile) {
 		warnOnIgnoredSdkEnvVars(localProfile.baseUrl);
 		return profileToClusterConfig(localProfile);
 	}
 
-	// 5. Hardcoded fallback (safety net, should not be reached)
+	// 5. Built-in default (used when the user removed 'local')
 	const hardcodedBaseUrl = "http://localhost:8080/v2";
 	warnOnIgnoredSdkEnvVars(hardcodedBaseUrl);
 	return {
