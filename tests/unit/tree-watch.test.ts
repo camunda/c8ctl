@@ -94,31 +94,40 @@ describe("watchTree", { skip }, () => {
 	const untilWriteReported = async (
 		file: string,
 		expected: string,
+		options: {
+			timeoutMs?: number;
+			write?: (path: string, contents: string) => void;
+		} = {},
 	): Promise<void> => {
+		const { timeoutMs = WATCH_EVENT_TIMEOUT_MS, write = writeFileSync } =
+			options;
 		const quietMs = 50;
-		const deadline = Date.now() + WATCH_EVENT_TIMEOUT_MS;
+		const deadline = Date.now() + timeoutMs;
 		const sleep = () => new Promise((r) => setTimeout(r, 10));
+		const changeReported = () =>
+			typed.some((t) => t.type === "change" && t.file === expected);
 		for (let attempt = 0; Date.now() < deadline; attempt++) {
 			while (Date.now() < deadline && Date.now() - lastEventAt < quietMs)
 				await sleep();
 			if (Date.now() >= deadline) break;
+			// A queued callback can arrive during the quiet period after polling times out.
+			if (attempt > 0 && changeReported()) return;
 			typed.length = 0;
-			writeFileSync(file, `write-${attempt}`);
+			write(file, `write-${attempt}`);
 			const observationWindow = Math.min(
 				deadline - Date.now(),
 				WRITE_RETRY_WINDOW_MS,
 			);
 			if (observationWindow <= 0) break;
 			const reported = await pollUntil(
-				async () =>
-					typed.some((t) => t.type === "change" && t.file === expected),
+				async () => changeReported(),
 				observationWindow,
 				WATCH_EVENT_POLL_MS,
 			);
-			if (reported) return;
+			if (reported || changeReported()) return;
 		}
 		assert.fail(
-			`No write to ${file} was reported as a change of ${expected} within ${WATCH_EVENT_TIMEOUT_MS}ms`,
+			`No write to ${file} was reported as a change of ${expected} within ${timeoutMs}ms`,
 		);
 	};
 
@@ -204,6 +213,30 @@ describe("watchTree", { skip }, () => {
 			join(root, "sub", "x.bpmn"),
 			join("sub", "x.bpmn"),
 		);
+	});
+
+	test("keeps a change delivered at the retry-window boundary", async () => {
+		const root = join(dir, "w");
+		const sub = join(root, "sub");
+		mkdirSync(sub, { recursive: true });
+		const file = join(sub, "x.bpmn");
+		writeFileSync(file, "initial");
+		let notifyChange: (() => void) | undefined;
+		start(root, (path, listener) => {
+			if (path === sub) notifyChange = () => listener("change", "x.bpmn");
+			return watch(path, () => {});
+		});
+		assert.ok(notifyChange, "the file's parent should be watched");
+		await untilWriteReported(file, join("sub", "x.bpmn"), {
+			timeoutMs: 500,
+			write: (path, contents) => {
+				writeFileSync(path, contents);
+				setTimeout(
+					() => notifyChange?.(),
+					WRITE_RETRY_WINDOW_MS - WATCH_EVENT_POLL_MS / 2,
+				);
+			},
+		});
 	});
 
 	test("reports an unchanged symlink loop once across retries", async () => {
