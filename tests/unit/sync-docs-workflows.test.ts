@@ -1,7 +1,7 @@
 /**
  * Guards for the workflows that keep the generated command reference
- * (docs/command-reference.md, README.md) in sync with the command registry
- * (#1210): the Lint job check, the Renovate regeneration and the daily job.
+ * (docs/command-reference.md, README.md) in sync with the command registry:
+ * the Lint job check, the Renovate regeneration and the daily job.
  *
  * Workflows are read as text: there is no YAML parser among the
  * dependencies, and the shape checked here is simple.
@@ -57,6 +57,7 @@ describe("sync docs: Lint job check", () => {
 describe("sync docs: Renovate regeneration", () => {
 	const workflow = read("sync-docs-renovate.yml");
 	const job = jobBlock(workflow, "regenerate");
+	const publish = jobBlock(workflow, "publish");
 
 	test("Renovate ignores the regeneration commit's author, so it keeps rebasing its PR", () => {
 		const email = "41898282+github-actions[bot]@users.noreply.github.com";
@@ -86,13 +87,34 @@ describe("sync docs: Renovate regeneration", () => {
 		);
 	});
 
-	test("pushes with the App token and skips its own commit", () => {
-		assert.match(job, /actions\/create-github-app-token@/);
-		assert.match(job, /token: \$\{\{ steps\.app-token\.outputs\.token \}\}/);
+	test("regenerates without any write credential", () => {
+		assert.match(job, /npm ci/);
 		assert.match(job, /npm run sync:docs/);
 		assert.match(job, /npm run sync:readme/);
 		assert.match(job, /git log -1 --format=%s/);
-		assert.match(job, /git commit -m "docs: regenerate command reference"/);
+		assert.match(job, /persist-credentials: false/);
+		assert.doesNotMatch(job, /app-token|vault-action|id-token/);
+	});
+
+	test("publishes with the App token, without running dependency code", () => {
+		assert.match(publish, /needs: regenerate/);
+		assert.match(publish, /actions\/create-github-app-token@/);
+		assert.match(
+			publish,
+			/token: \$\{\{ steps\.app-token\.outputs\.token \}\}/,
+		);
+		assert.match(publish, /Unexpected artifact contents/);
+		assert.match(publish, /git commit -m "docs: regenerate command reference"/);
+		assert.doesNotMatch(publish, /npm (ci|install|run)/);
+	});
+
+	test("counts a missing reference as a change", () => {
+		for (const block of [job, publish]) {
+			assert.match(
+				block,
+				/git add -- docs\/command-reference\.md README\.md\n\s+if git diff --cached --quiet/,
+			);
+		}
 	});
 
 	test("uses minimal permissions and pinned actions", () => {
@@ -109,6 +131,13 @@ describe("sync docs: daily safety net", () => {
 	test("runs daily and on demand", () => {
 		assert.match(workflow, /^ {2}schedule:\n {4}- cron:/m);
 		assert.match(workflow, /^ {2}workflow_dispatch:/m);
+	});
+
+	test("counts a missing reference as a change", () => {
+		assert.match(
+			job,
+			/git add -- docs\/command-reference\.md README\.md\n\s+if git diff --cached --quiet/,
+		);
 	});
 
 	test("checks out main without persisted credentials", () => {

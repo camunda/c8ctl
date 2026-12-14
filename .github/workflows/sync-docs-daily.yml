@@ -51,7 +51,9 @@ jobs:
         run: |
           npm run sync:docs
           npm run sync:readme
-          if git diff --quiet -- docs/command-reference.md README.md; then
+          # Stage first: a missing (untracked) reference must count as a change.
+          git add -- docs/command-reference.md README.md
+          if git diff --cached --quiet -- docs/command-reference.md README.md; then
             echo "Command reference on main is up to date."
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
