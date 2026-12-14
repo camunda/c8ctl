@@ -116,6 +116,8 @@ Use `--force` to disable extension filtering during directory discovery, deployi
 c8 deploy ./my-project --force
 ```
 
+A directory scan skips symlinks, files and folders alike: it deploys only what is in the folder. Name a linked file explicitly to deploy it. `c8 watch` skips them the same way.
+
 When a project's `camunda.json` defines [`deployResources`](camunda-json.md#deployresources), the descriptor selects the project's files instead, and `--extensions`, `--all-extensions`, and `--force` are rejected with an error. Files named explicitly on the command line are always deployed. See [Select resources with `deployResources`](#select-resources-with-deployresources).
 
 ### Building blocks and projects

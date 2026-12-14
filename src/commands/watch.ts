@@ -17,6 +17,7 @@ import {
 	basename,
 	dirname,
 	extname,
+	isAbsolute,
 	join,
 	relative,
 	resolve,
@@ -770,6 +771,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		key: string,
 		extra: { plan?: DeployPathPlan[]; ignoreBaseDir?: string },
 		claimed: Map<string, string>,
+		watchedRoot?: string,
 	): Promise<void> => {
 		// `key` is the debounce/ledger key change deploys use (the project
 		// root, or the file's real path), so aliases of one file share it.
@@ -786,6 +788,16 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			});
 		}
 		if (shuttingDown) return;
+		// The wait above can be long: recheck that a file found under a
+		// watched folder was not swapped for (or moved under) a symlink.
+		if (
+			watchedRoot !== undefined &&
+			target !== watchedRoot &&
+			hasSymlinkBelow(watchedRoot, target)
+		) {
+			ledger.forget(key);
+			return;
+		}
 		if (target === projectRoot && restartIfDeployResourcesAdded()) return;
 		let ok = false;
 		let drifted = false;
@@ -835,7 +847,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			if (ok && drifted && !shuttingDown) {
 				const timer = setTimeout(() => {
 					retryTimers.delete(timer);
-					void reconcileAfterRecovery(target);
+					void reconcileAfterRecovery(target, watchedRoot);
 				}, DEBOUNCE_DELAY);
 				retryTimers.add(timer);
 			}
@@ -849,8 +861,15 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	 * one bad or clashing file (same name or id in another directory) cannot
 	 * fail the others.
 	 */
-	const reconcileAfterRecovery = async (target: string): Promise<void> => {
+	const reconcileAfterRecovery = async (
+		target: string,
+		watchedRoot?: string,
+	): Promise<void> => {
 		if (shuttingDown) return;
+		// A drift retry passes a file found under a watched folder: keep that
+		// folder as the root, so a symlink swapped in meanwhile is skipped.
+		const root = watchedRoot ?? target;
+		if (root !== target && hasSymlinkBelow(root, target)) return;
 		logger.info(
 			`\n🔄 Redeploying ${target} to catch changes missed while not watching`,
 		);
@@ -874,6 +893,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		}
 		for (const file of files) {
 			if (shuttingDown) return;
+			// An earlier deployment may have taken a while: recheck that the
+			// file was not swapped for (or moved under) a symlink meanwhile.
+			if (file !== root && hasSymlinkBelow(root, file)) continue;
 			const identity = realIdentity(file);
 			const claimed = ledger.record(identity, [identity]);
 			await deployForRecovery(
@@ -884,6 +906,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					ignoreBaseDir,
 				},
 				claimed,
+				root,
 			);
 		}
 	};
@@ -894,40 +917,27 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	 */
 	const listTreePruned = (dir: string, rules: Ignore | null): string[] => {
 		const out: string[] = [];
-		// Directory links are followed, as deployment follows them. Each
-		// entry carries the real paths of its own ancestors, so only a link
-		// back into its own chain (a cycle) is skipped: two aliases of one
-		// directory are both walked, keeping path-based ignore rules exact.
-		const stack: { path: string; ancestors: ReadonlySet<string> }[] = [
-			{ path: dir, ancestors: new Set() },
-		];
-		for (let entry = stack.pop(); entry !== undefined; entry = stack.pop()) {
-			const current = entry.path;
+		// Symlinks are skipped, files and folders alike, as a deploy scan
+		// skips them: a watched folder deploys only what is in it.
+		const stack = [dir];
+		for (
+			let current = stack.pop();
+			current !== undefined;
+			current = stack.pop()
+		) {
 			let dirents: Dirent[];
-			let chain: Set<string>;
 			try {
-				const real = realpathSync(current);
-				if (entry.ancestors.has(real)) continue;
-				chain = new Set(entry.ancestors);
-				chain.add(real);
 				dirents = readdirSync(current, { withFileTypes: true });
 			} catch (error) {
 				if (current === dir) throw error;
 				continue;
 			}
 			for (const dirent of dirents) {
+				if (dirent.isSymbolicLink()) continue;
 				const full = join(current, dirent.name);
-				let isDir = dirent.isDirectory();
-				if (dirent.isSymbolicLink()) {
-					try {
-						isDir = statSync(full).isDirectory();
-					} catch {
-						isDir = false;
-					}
-				}
-				if (isDir) {
+				if (dirent.isDirectory()) {
 					if (rules && isIgnored(rules, `${full}/`, ignoreBaseDir)) continue;
-					stack.push({ path: full, ancestors: chain });
+					stack.push(full);
 				} else {
 					out.push(full);
 				}
@@ -983,8 +993,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				if (!effectiveExtensions.includes(extname(file))) return false;
 				if (basename(file) === CAMUNDA_PROJECT_FILE) return false;
 				if (rules && isIgnored(rules, file, ignoreBaseDir)) return false;
+				// Like a deploy scan, skip symlinks; a watched path named
+				// explicitly may be one.
 				try {
-					return statSync(file).isFile();
+					return (file === target ? statSync(file) : lstatSync(file)).isFile();
 				} catch {
 					return false;
 				}
@@ -1046,7 +1058,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			if (rules && isIgnored(rules, file, ignoreBaseDir)) return false;
 			if (!isIgnored(always, file, ignoreBaseDir)) return false;
 			try {
-				return statSync(file).isFile();
+				return lstatSync(file).isFile();
 			} catch {
 				return false;
 			}
@@ -1452,6 +1464,17 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			// into one deploy instead of two concurrent ones.
 			const debounceKey =
 				projectMode && projectRoot ? projectRoot : realIdentity(fullPath);
+			// A symlink found in a watched folder is never deployed: reject
+			// it before it can replace the debounce timer of the real file
+			// it aliases (same real-path key) and cancel that deploy.
+			if (
+				!projectMode &&
+				isDirectory &&
+				existsSync(fullPath) &&
+				hasSymlinkBelow(path, fullPath)
+			) {
+				return;
+			}
 			// A rescan never postpones an already scheduled check.
 			if (rescan && debounceTimers.has(debounceKey)) return;
 
@@ -1506,6 +1529,14 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					} catch {
 						return;
 					}
+				}
+
+				// A symlink in a watched folder is not deployed, as in a
+				// deploy scan; a watched path named explicitly may be one.
+				// Checked right before the deploy: a file can turn into a
+				// symlink during the debounce (e.g. a git checkout).
+				if (!projectMode && isDirectory && hasSymlinkBelow(path, fullPath)) {
+					return;
 				}
 
 				// Deduplicate by content: a delayed native event, or a poll
@@ -1930,4 +1961,30 @@ function realIdentity(path: string): string {
 	} catch {
 		return path;
 	}
+}
+
+/**
+ * Whether `file`, or any directory between `root` (exclusive) and it, is a
+ * symlink. A path that cannot be checked counts as one (fail closed). The
+ * explicitly watched `root` itself may be a symlink.
+ */
+function hasSymlinkBelow(root: string, file: string): boolean {
+	const rel = relative(root, file);
+	if (
+		rel === "" ||
+		rel === ".." ||
+		rel.startsWith(`..${sep}`) ||
+		isAbsolute(rel)
+	)
+		return true;
+	let current = root;
+	for (const part of rel.split(sep)) {
+		current = join(current, part);
+		try {
+			if (lstatSync(current).isSymbolicLink()) return true;
+		} catch {
+			return true;
+		}
+	}
+	return false;
 }
