@@ -13,9 +13,9 @@ permissions:
 
 jobs:
   label:
-    uses: camunda/sdk-infra/.github/workflows/sdk-issue-labels.yml@3c580393751f3e738291ab61c9562e792901018c # v2.4.0
+    uses: camunda/sdk-infra/.github/workflows/sdk-issue-labels.yml@be7dff4a340a41241f960f028d469fa03b21c358 # v2.5.0
     with:
       # Bugs from anyone else (except bots) default to found-by/user.
       team: 'jwulf,bojtospeter,Szik'
       # Pin the triage scripts to the same commit as the workflow.
-      sdk-infra-ref: 3c580393751f3e738291ab61c9562e792901018c
+      sdk-infra-ref: be7dff4a340a41241f960f028d469fa03b21c358
