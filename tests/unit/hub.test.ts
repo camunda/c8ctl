@@ -22,8 +22,10 @@ import { HubClient } from "@camunda8/hub-api";
 import { operations } from "@camunda8/hub-api/operations";
 import { specMetadata } from "@camunda8/hub-api/spec-metadata";
 import {
+	callHub,
 	classifyHubError,
 	createHubApiClient,
+	hubClientFetchOf,
 } from "../../src/core/hub-client.ts";
 import { createHubServiceClient } from "../../src/services/index.ts";
 import {
@@ -596,6 +598,38 @@ describe("hub token request failures", () => {
 		});
 	}
 
+	for (const status of [400, 401, 403]) {
+		test(`callHub reports a token endpoint ${status} as unauthorized`, async () => {
+			await assert.rejects(
+				callHub(
+					() => Promise.reject(tokenFetchFailed(new Error(`HTTP ${status}`))),
+					{},
+				),
+				(error: unknown) => {
+					assert.ok(error instanceof Error);
+					assert.strictEqual(Reflect.get(error, "code"), "unauthorized");
+					assert.match(error.message, /CAMUNDA_CLIENT_ID/);
+					assert.strictEqual(error.cause, undefined);
+					return true;
+				},
+			);
+		});
+	}
+
+	test("callHub reports a cancelled request as cancelled", async () => {
+		const controller = new AbortController();
+		await assert.rejects(
+			callHub(
+				() => {
+					controller.abort();
+					return Promise.reject(tokenFetchFailed(new Error("HTTP 401")));
+				},
+				{ signal: controller.signal },
+			),
+			(error: unknown) => Reflect.get(Object(error), "code") === "cancelled",
+		);
+	});
+
 	test("a token endpoint 500 is not reported as rejected credentials", () => {
 		const error = classifyHubError(tokenFetchFailed(new Error("HTTP 500")));
 		assert.strictEqual(error.code, "connection-failed");
@@ -632,6 +666,53 @@ describe("hub bearer-token seam", () => {
 		await client.getInfo();
 		assert.strictEqual(requests.length, 1);
 		assert.strictEqual(requests[0].authorization, "Bearer user-token");
+	});
+});
+
+describe("hub bearer-token fetch abort signal", () => {
+	const hubEnv = () =>
+		env({
+			CAMUNDA_AUTH_STRATEGY: "NONE",
+		});
+
+	test("forwards the caller's exact signal, which aborts after dispatch", async () => {
+		const seen: { signal?: AbortSignal | null; auth?: string | null }[] = [];
+		const client = createHubApiClient({
+			env: hubEnv(),
+			tokenProvider: async () => "t",
+			fetch: async (input, init) => {
+				seen.push({
+					signal: init?.signal,
+					auth: new Request(input).headers.get("authorization"),
+				});
+				return new Response("{}");
+			},
+		});
+		const wrapped = hubClientFetchOf(client);
+		assert.ok(wrapped);
+		const controller = new AbortController();
+		await wrapped(`${origin}/x`, { signal: controller.signal });
+		assert.strictEqual(seen.length, 1);
+		assert.strictEqual(seen[0].signal, controller.signal);
+		assert.strictEqual(seen[0].auth, "Bearer t");
+		controller.abort();
+		assert.strictEqual(seen[0].signal?.aborted, true);
+	});
+
+	test("passes no init when the caller gave no signal", async () => {
+		const inits: (RequestInit | undefined)[] = [];
+		const client = createHubApiClient({
+			env: hubEnv(),
+			tokenProvider: async () => "t",
+			fetch: async (_input, init) => {
+				inits.push(init);
+				return new Response("{}");
+			},
+		});
+		const wrapped = hubClientFetchOf(client);
+		assert.ok(wrapped);
+		await wrapped(`${origin}/x`);
+		assert.deepStrictEqual(inits, [undefined]);
 	});
 });
 

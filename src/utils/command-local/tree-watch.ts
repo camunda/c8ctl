@@ -20,8 +20,103 @@ import {
 	statSync,
 	watch,
 } from "node:fs";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import {
+	basename,
+	dirname,
+	isAbsolute,
+	join,
+	parse,
+	relative,
+	sep,
+} from "node:path";
 import { watchLimitError } from "./watch-constants.ts";
+
+/**
+ * Resolve `path` component by component, following every symlink (the
+ * path's own and its folders'), and return the existing folder and the name
+ * in it of the first component that does not exist (or that is a file
+ * where a folder is needed). `undefined` when the
+ * path resolves fully, loops, or cannot be read.
+ */
+const isDirectory = (path: string): boolean => {
+	try {
+		return lstatSync(path).isDirectory();
+	} catch {
+		return true;
+	}
+};
+
+const splitPath = (path: string): string[] =>
+	path.split(/[\\/]+/).filter((c) => c !== "" && c !== ".");
+
+export const findMissing = (
+	path: string,
+): { folder: string; name: string } | undefined => {
+	// Components are kept as written: `..` is applied only once the symlinks
+	// before it are followed (`links/sub/../x` with `sub -> ext/shared` is
+	// `ext/x`), as the OS does.
+	const abs = isAbsolute(path) ? path : join(process.cwd(), path);
+	let cur = parse(abs).root;
+	let rest = splitPath(abs.slice(cur.length));
+	for (let hops = 0; hops < 40; ) {
+		const name = rest.shift();
+		if (name === undefined) return undefined;
+		if (name === "..") {
+			cur = dirname(cur);
+			continue;
+		}
+		const next = join(cur, name);
+		let isLink: boolean;
+		try {
+			isLink = lstatSync(next).isSymbolicLink();
+		} catch (error) {
+			const code = errorCode(error);
+			// `cur` exists but is not a folder (a file where a folder should
+			// be): it is what has to be replaced, so watch its parent for it.
+			// POSIX reports this as ENOTDIR; Windows reports ENOENT.
+			const notDir =
+				code === "ENOTDIR" ||
+				(code === "ENOENT" && cur !== parse(cur).root && !isDirectory(cur));
+			if (!notDir && code === "ENOENT") return { folder: cur, name };
+			if (notDir && cur !== parse(cur).root)
+				return { folder: dirname(cur), name: basename(cur) };
+			return undefined;
+		}
+		if (!isLink) {
+			cur = next;
+			continue;
+		}
+		hops++;
+		let link: string;
+		try {
+			link = readlinkSync(next);
+		} catch {
+			return undefined;
+		}
+		if (isAbsolute(link)) {
+			cur = parse(link).root;
+			rest = [...splitPath(link.slice(cur.length)), ...rest];
+		} else {
+			rest = [...splitPath(link), ...rest];
+		}
+	}
+	return undefined;
+};
+
+/**
+ * What a symlinked entry currently points at: its real path and the
+ * identity (inode and birth time) of the folder watched for it, or where
+ * its target is missing. A change means the watch is stale.
+ */
+const linkSignature = (path: string, isDir: boolean): string => {
+	try {
+		const real = realpathSync(path);
+		const s = statSync(isDir ? real : dirname(real));
+		return `${real}|${s.dev}:${s.ino}:${s.birthtimeMs}`;
+	} catch {
+		return `missing|${JSON.stringify(findMissing(path) ?? null)}`;
+	}
+};
 
 export interface TreeWatchHooks {
 	/** A path inside the tree cannot be watched; called once per path until it is fixed. */
@@ -41,6 +136,8 @@ export interface TreeWatchHooks {
 export interface TreeWatchOptions {
 	/** How often bad entries are retried. */
 	retryMs: number;
+	/** How often symlinked entries are checked for a changed target; defaults to `retryMs`. */
+	pollMs?: number;
 	/** Injected for tests; defaults to `fs.watch`. */
 	watchFn?: (
 		path: string,
@@ -61,6 +158,28 @@ function errorCode(error: unknown): string | undefined {
 	return error instanceof Error && "code" in error
 		? String(error.code)
 		: undefined;
+}
+
+/**
+ * Whether an event from a watcher on `watchedDir` is about the watched
+ * folder itself being removed or moved away. inotify then reports the
+ * folder's own name as `filename` (and the watcher stops), which looks like
+ * a child of that name, so check that no such child exists. A folder
+ * removed and recreated often gets the same inode number back, so the
+ * inode alone cannot tell that the folder was replaced.
+ */
+function isSelfEvent(
+	watchedDir: string,
+	filename: string | Buffer | null,
+): boolean {
+	if (filename === null || filename.toString() !== basename(watchedDir))
+		return false;
+	try {
+		lstatSync(join(watchedDir, filename.toString()));
+		return false;
+	} catch {
+		return true;
+	}
 }
 
 /**
@@ -85,8 +204,8 @@ export function watchTree(
 	const realDirs = new Map<string, string>();
 	/** Inode of each watched folder, to notice a folder replaced under the same name. */
 	const dirInodes = new Map<string, number>();
-	/** File symlinks → a watcher on their target, which may be outside the tree. */
-	const linkWatchers = new Map<string, FSWatcher>();
+	/** File symlinks → the watchers on their target, which may be outside the tree. */
+	const linkWatchers = new Map<string, { close: () => void }>();
 	/** Bad entries waiting for a retry. */
 	const bad = new Set<string>();
 	/** Entries whose watcher ended (e.g. removed), looked at once more on the next retry. */
@@ -140,6 +259,9 @@ export function watchTree(
 	 */
 	const watchLinkTarget = (path: string): boolean => {
 		unwatchLink(path);
+		// Captured before resolving and arming: a target changed during
+		// setup then differs from it, and the timer re-arms the watch.
+		const sigBefore = linkSignature(path, false);
 		let target: string;
 		try {
 			if (!lstatSync(path).isSymbolicLink()) return true;
@@ -149,25 +271,86 @@ export function watchTree(
 			return true;
 		}
 		const name = basename(target);
+		const folder = dirname(target);
+		let folderIno: number | undefined;
 		try {
-			const w = watchFn(dirname(target), (eventType, filename) => {
+			folderIno = statSync(folder).ino;
+		} catch {
+			// Checked again by the first event.
+		}
+		const handle = { close: () => {} };
+		const rearm = (eventType: string): void => {
+			if (linkWatchers.get(path) !== handle) return;
+			// The target's folder was removed or replaced (rm and recreate, or
+			// an atomic rename): the watcher is bound to the old folder.
+			// Resolve the link again and re-arm.
+			emit(eventType, path);
+			unwatchLink(path);
+			addEntry(path, false);
+		};
+		let w: FSWatcher;
+		try {
+			w = watchFn(folder, (eventType, filename) => {
+				if (linkWatchers.get(path) !== handle) return;
+				// A same-named child (`shared/shared`) hides the self-event, so
+				// also compare the folder's identity, like directory watchers do.
+				let replaced: boolean;
+				try {
+					replaced =
+						isSelfEvent(folder, filename) || statSync(folder).ino !== folderIno;
+				} catch {
+					replaced = true;
+				}
+				if (replaced) {
+					rearm(eventType);
+					return;
+				}
 				if (filename === null || filename.toString() === name)
 					emit(eventType, path);
 			});
-			w.on("error", (error) => {
-				w.close();
-				if (linkWatchers.get(path) !== w) return;
-				linkWatchers.delete(path);
-				if (errorCode(error) === "ENOENT") scheduleRetry(path);
-				else markBad(path, error);
-			});
-			linkWatchers.set(path, w);
-			return true;
 		} catch (error) {
 			if (errorCode(error) === "ENOENT") return true;
 			markBad(path, error);
 			return false;
 		}
+		// Watch the folder's parent too, filtered to the folder's name: a
+		// folder removed and recreated may get its inode back and may contain
+		// a same-named child, so neither check above sees the replacement,
+		// but the parent always reports the folder's own removal or rename.
+		const parent = dirname(folder);
+		let pw: FSWatcher | undefined;
+		if (parent !== folder) {
+			try {
+				pw = watchFn(parent, (eventType, filename) => {
+					if (filename !== null && filename.toString() !== basename(folder))
+						return;
+					if (eventType === "rename") rearm(eventType);
+				});
+				pw.on("error", () => pw?.close());
+			} catch (error) {
+				const limitError = watchLimitError(error);
+				if (limitError) {
+					w.close();
+					markBad(path, error);
+					return false;
+				}
+				// Best effort: the folder watcher's own checks still apply.
+			}
+		}
+		handle.close = () => {
+			w.close();
+			pw?.close();
+		};
+		w.on("error", (error) => {
+			handle.close();
+			if (linkWatchers.get(path) !== handle) return;
+			linkWatchers.delete(path);
+			if (errorCode(error) === "ENOENT") scheduleRetry(path);
+			else markBad(path, error);
+		});
+		linkWatchers.set(path, handle);
+		remember(path, false, sigBefore);
+		return true;
 	};
 
 	const unwatchBelow = (path: string): void => {
@@ -182,6 +365,9 @@ export function watchTree(
 		}
 		for (const p of [...linkWatchers.keys()]) {
 			if (p === path || p.startsWith(path + sep)) unwatchLink(p);
+		}
+		for (const p of [...linkSigs.keys()]) {
+			if (p === path || p.startsWith(path + sep)) linkSigs.delete(p);
 		}
 		// Only the retry queue is cleared: `reported` is kept, so an entry
 		// that is still bad after reinspection is not reported twice. It is
@@ -205,31 +391,56 @@ export function watchTree(
 	 * is watched again once it is back.
 	 */
 	const watchDanglingLink = (path: string): void => {
-		let target: string;
+		// Follow the chain of links (alias -> intermediate -> target), and
+		// symlinked folders on the way (`/links/sub -> /external/shared`), to
+		// the first path component that does not exist: that is what has to
+		// reappear. Watch the folder it would appear in, filtered to its name.
 		try {
 			if (!lstatSync(path).isSymbolicLink()) return;
-			target = resolve(dirname(path), readlinkSync(path));
 		} catch {
 			return;
 		}
-		const name = basename(target);
+		// Remembered even when nothing is missing any more (the target came
+		// back after the failed stat): the timer then sees it resolve.
+		const sigBefore = linkSignature(path, false);
+		remember(path, false, sigBefore);
+		const found = findMissing(path);
+		if (!found) {
+			scheduleRetry(path);
+			return;
+		}
+		const { folder, name } = found;
+		const handle = { close: () => {} };
 		try {
-			const w = watchFn(dirname(target), (_eventType, filename) => {
-				if (filename !== null && filename.toString() !== name) return;
-				if (linkWatchers.get(path) !== w) return;
+			const w = watchFn(folder, (_eventType, filename) => {
+				// Re-resolve on the missing entry, and on the watched folder's
+				// own events (it can be deleted next, e.g. `external` after
+				// `external/shared`), even when it holds a same-named child.
+				if (
+					filename !== null &&
+					filename.toString() !== name &&
+					filename.toString() !== basename(folder)
+				)
+					return;
+				if (linkWatchers.get(path) !== handle) return;
 				unwatchLink(path);
 				addEntry(path, true);
 				checkHealthy();
 			});
+			handle.close = () => w.close();
 			w.on("error", () => {
 				w.close();
-				if (linkWatchers.get(path) === w) linkWatchers.delete(path);
+				if (linkWatchers.get(path) !== handle) return;
+				linkWatchers.delete(path);
+				scheduleRetry(path);
 			});
-			linkWatchers.set(path, w);
+			linkWatchers.set(path, handle);
+			remember(path, false, sigBefore);
 		} catch (error) {
-			// The target's folder is missing too: nothing more to follow.
-			// A system limit still fails the watch.
+			// The folder vanished meanwhile: look again on the next retry.
+			// A system limit fails the watch.
 			if (watchLimitError(error)) markBad(path, error);
+			else scheduleRetry(path);
 		}
 	};
 
@@ -265,6 +476,8 @@ export function watchTree(
 
 	const addDir = (dir: string, announce: boolean): void => {
 		if (closed || watchers.has(dir)) return;
+		// Captured before resolving and arming (see watchLinkTarget).
+		const sigBefore = dir === root ? undefined : linkSignature(dir, true);
 		let real: string;
 		try {
 			real = realpathSync(dir);
@@ -316,6 +529,12 @@ export function watchTree(
 			// Checked again by the next event or retry.
 		}
 		clearBad(dir);
+		try {
+			if (dir !== root && lstatSync(dir).isSymbolicLink())
+				remember(dir, true, sigBefore);
+		} catch {
+			// Checked again by the next event or retry.
+		}
 		let entries: string[];
 		try {
 			entries = readdirSync(dir);
@@ -343,11 +562,17 @@ export function watchTree(
 			// event names the folder, not a child. Re-arm it.
 			let replaced: boolean;
 			try {
-				replaced = statSync(dir).ino !== dirInodes.get(dir);
+				replaced =
+					isSelfEvent(dir, filename) ||
+					statSync(dir).ino !== dirInodes.get(dir);
 			} catch {
 				replaced = true;
 			}
 			if (replaced) {
+				// A child with the folder's own name (`models/models`) that was
+				// deleted looks the same as a self-event: report it too.
+				if (filename !== null && filename.toString() === basename(dir))
+					emit(eventType, join(dir, filename.toString()));
 				emit(eventType, dir);
 				unwatchBelow(dir);
 				addEntry(dir, true);
@@ -390,6 +615,43 @@ export function watchTree(
 		hooks.onHealthy();
 	};
 
+	/**
+	 * Symlinked entries (file links, dangling links, folder links) → what
+	 * they pointed at when watched. Events alone cannot see every
+	 * replacement (inode reuse, a parent swapped atomically, an
+	 * intermediate link retargeted, a race with the first resolution), so
+	 * these are compared on a timer and re-armed when they change.
+	 */
+	const linkSigs = new Map<string, { isDir: boolean; sig: string }>();
+	const remember = (path: string, isDir: boolean, sig?: string): void => {
+		linkSigs.set(path, { isDir, sig: sig ?? linkSignature(path, isDir) });
+	};
+	const pollTimer = setInterval(() => {
+		if (closed) return;
+		for (const [path, { isDir, sig }] of [...linkSigs]) {
+			if (!linkSigs.has(path)) continue;
+			let stillLink: boolean;
+			try {
+				stillLink = lstatSync(path).isSymbolicLink();
+			} catch {
+				stillLink = false;
+			}
+			if (!stillLink) {
+				linkSigs.delete(path);
+				continue;
+			}
+			if (linkSignature(path, isDir) === sig) continue;
+			linkSigs.delete(path);
+			emit("rename", path);
+			unwatchBelow(path);
+			unwatchLink(path);
+			addEntry(path, true);
+			pruneReported(path);
+			checkHealthy();
+		}
+	}, options.pollMs ?? options.retryMs);
+	pollTimer.unref?.();
+
 	/** Retry bad entries soon; `endedPath` is also looked at once more. */
 	function scheduleRetry(endedPath?: string): void {
 		if (endedPath !== undefined) ended.add(endedPath);
@@ -413,6 +675,8 @@ export function watchTree(
 
 	function close(): void {
 		closed = true;
+		clearInterval(pollTimer);
+		linkSigs.clear();
 		if (retryTimer) clearTimeout(retryTimer);
 		for (const w of watchers.values()) w.close();
 		watchers.clear();

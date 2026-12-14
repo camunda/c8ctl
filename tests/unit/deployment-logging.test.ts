@@ -5,20 +5,51 @@
 import assert from "node:assert";
 import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 import { getExecField } from "../utils/guards.ts";
 
+/**
+ * Whether the CLI output reports that the (closed) cluster port refused the
+ * connection: the rendered message from `handleDeploymentError`, or a raw
+ * transport error should the rendering change.
+ */
+function isConnectionRefusal(output: string): boolean {
+	return (
+		output.includes("Cannot connect to Camunda cluster (connection refused)") ||
+		output.includes("fetch failed") ||
+		output.includes("ECONNREFUSED")
+	);
+}
+
 // Safety-net kill deadline for deployment commands, never a correctness signal
 const DEPLOYMENT_TIMEOUT = DEFAULT_CLI_TIMEOUT;
+
+/**
+ * A local port with nothing listening on it: bind an ephemeral port, then
+ * release it. Deploying there is refused at once (ECONNREFUSED), so the
+ * outcome never depends on how long a connection attempt to some default
+ * address takes, or on whatever happens to answer on localhost:8080.
+ */
+async function closedPortUrl(): Promise<string> {
+	const server = createServer();
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const address = server.address();
+	await new Promise<void>((resolve) => server.close(() => resolve()));
+	if (address === null || typeof address === "string") {
+		throw new Error("could not allocate a local port");
+	}
+	return `http://127.0.0.1:${address.port}/v2`;
+}
 
 describe("Deployment Logging", () => {
 	let testDir: string;
 	let originalEnv: NodeJS.ProcessEnv;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		// Create isolated test directory for session/profile data
 		testDir = join(tmpdir(), `c8ctl-deploy-log-test-${Date.now()}`);
 		mkdirSync(testDir, { recursive: true });
@@ -41,6 +72,9 @@ describe("Deployment Logging", () => {
 		delete process.env.CAMUNDA_USERNAME;
 		delete process.env.CAMUNDA_PASSWORD;
 		delete process.env.CAMUNDA_DEFAULT_TENANT_ID;
+		// Point the deploy at a closed local port so it fails fast with a
+		// connection refusal the tests can match on.
+		process.env.CAMUNDA_BASE_URL = await closedPortUrl();
 	});
 
 	afterEach(() => {
@@ -109,7 +143,7 @@ describe("Deployment Logging", () => {
 
 		// The error is expected if no Camunda server is running
 		// We're validating the behavior up to the API call
-		if (output.includes("fetch failed") || output.includes("ECONNREFUSED")) {
+		if (isConnectionRefusal(output)) {
 			// Expected: connection error means we got to the deployment attempt
 			assert.ok(true, "Deployment attempted with all resources as expected");
 		} else if (output.includes("Deployment successful")) {
@@ -134,7 +168,7 @@ describe("Deployment Logging", () => {
 		);
 
 		// The error is expected if no Camunda server is running
-		if (output.includes("fetch failed") || output.includes("ECONNREFUSED")) {
+		if (isConnectionRefusal(output)) {
 			assert.ok(
 				true,
 				"Deployment attempted with all resources from mixed structure",

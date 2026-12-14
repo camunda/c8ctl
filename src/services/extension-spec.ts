@@ -132,6 +132,260 @@ function bodyFields(
 	}
 }
 
+/**
+ * Whether a media type is exactly `application/json`, the type the
+ * extension command sends its body as. A vendor JSON type
+ * (`application/merge-patch+json`) is not: a server requiring it would
+ * answer 415 to the `application/json` request.
+ */
+function jsonMediaSpecificity(type: string): number {
+	const base = (type.split(";")[0] ?? "").trim().toLowerCase();
+	// A media range (`application/*`, `*/*`) includes `application/json`;
+	// OpenAPI applies the most specific matching entry.
+	if (base === "application/json") return 3;
+	if (base === "application/*") return 2;
+	if (base === "*/*") return 1;
+	return 0;
+}
+
+/** Keywords that describe a schema without restricting its values. */
+const ANNOTATION_KEYWORDS = new Set([
+	"title",
+	"description",
+	"$comment",
+	"examples",
+	"example",
+	"default",
+	"deprecated",
+	"readOnly",
+	"writeOnly",
+]);
+
+/**
+ * Whether a schema accepts every JSON object, so that `not` it rejects
+ * every object: `true`, `{}`, or `{ type: "object" }` (alone or among
+ * other types) with only annotations beside it.
+ */
+interface EveryObjectState {
+	/** Schemas on the current `acceptsEveryObject` path (cycle guard). */
+	visiting: Set<unknown>;
+	/** Completed `acceptsEveryObject` results, so shared refs cost linear work. */
+	done: Map<unknown, boolean>;
+	/** `schemaAcceptsObject`'s path and cache, for nested `not`. */
+	acceptsVisiting: Set<unknown>;
+	acceptsDone: Map<unknown, boolean>;
+}
+
+function acceptsEveryObject(
+	doc: Json,
+	schema: unknown,
+	state: EveryObjectState,
+): boolean {
+	if (schema === true) return true;
+	if (!isRecord(schema) || Array.isArray(schema)) return false;
+	const known = state.done.get(schema);
+	if (known !== undefined) return known;
+	// A cycle proves nothing: treat it as not accepting every object.
+	if (state.visiting.has(schema)) return false;
+	state.visiting.add(schema);
+	try {
+		const result = everyObjectAccepted(doc, schema, state);
+		state.done.set(schema, result);
+		return result;
+	} finally {
+		state.visiting.delete(schema);
+	}
+}
+
+function everyObjectAccepted(
+	doc: Json,
+	schema: Record<string, unknown>,
+	state: EveryObjectState,
+): boolean {
+	const hasRef = typeof schema.$ref === "string";
+	if (hasRef) {
+		const target = pointer(doc, String(schema.$ref));
+		if (!acceptsEveryObject(doc, target, state)) return false;
+		// OpenAPI 3.0 ignores keywords beside `$ref`.
+		if (!refSiblingsApply(doc)) return true;
+	}
+	return Object.entries(schema).every(([key, value]) => {
+		if (ANNOTATION_KEYWORDS.has(key)) return true;
+		if (key === "$ref") return true;
+		if (key === "type") {
+			return (
+				value === "object" || (Array.isArray(value) && value.includes("object"))
+			);
+		}
+		if (key === "allOf") {
+			return (
+				Array.isArray(value) &&
+				value.every((s) => acceptsEveryObject(doc, s, state))
+			);
+		}
+		if (key === "anyOf") {
+			return (
+				Array.isArray(value) &&
+				value.some((s) => acceptsEveryObject(doc, s, state))
+			);
+		}
+		if (key === "oneOf") {
+			// Exactly one branch must match: only a single branch is provable.
+			return (
+				Array.isArray(value) &&
+				value.length === 1 &&
+				acceptsEveryObject(doc, value[0], state)
+			);
+		}
+		if (key === "additionalProperties") {
+			// Only a schema accepting every JSON value (`true`, `{}`) leaves
+			// extra properties unrestricted: they may be of any type.
+			return acceptsEveryValue(value);
+		}
+		if (key === "not") {
+			// `not X` accepts every object when X accepts none.
+			return !schemaAcceptsObject(
+				doc,
+				value,
+				state.acceptsVisiting,
+				state.acceptsDone,
+			);
+		}
+		return false;
+	});
+}
+
+/** Whether a schema accepts every JSON value: `true` or annotations only. */
+function acceptsEveryValue(schema: unknown): boolean {
+	if (schema === true) return true;
+	if (!isRecord(schema) || Array.isArray(schema)) return false;
+	return Object.keys(schema).every((key) => ANNOTATION_KEYWORDS.has(key));
+}
+
+/**
+ * Whether a JSON body schema accepts an object, the only body `--body`
+ * builds (it must be a JSON object). A schema without a type accepts one;
+ * a composition accepts one when its branches allow it.
+ */
+function schemaAcceptsObject(
+	doc: Json,
+	schema: unknown,
+	visiting: Set<unknown>,
+	done: Map<unknown, boolean> = new Map(),
+): boolean {
+	if (schema === undefined || schema === true) return true;
+	if (!isRecord(schema)) return false;
+	// A schema evaluated before (e.g. shared by sibling branches) reuses its
+	// result, so shared references cost linear, not exponential, work.
+	const known = done.get(schema);
+	if (known !== undefined) return known;
+	// Only a true cycle (the schema is on the current path) short-circuits.
+	if (visiting.has(schema)) return true;
+	visiting.add(schema);
+	try {
+		const result = objectAccepted(doc, schema, visiting, done);
+		done.set(schema, result);
+		return result;
+	} finally {
+		visiting.delete(schema);
+	}
+}
+
+function isPlainObject(value: unknown): boolean {
+	return isRecord(value) && !Array.isArray(value);
+}
+
+/** Whether keywords beside `$ref` apply (OpenAPI 3.1 and later). */
+function refSiblingsApply(doc: Json): boolean {
+	const version = typeof doc.openapi === "string" ? doc.openapi : "";
+	return !/^3\.0(\.|$)/.test(version) && !version.startsWith("2");
+}
+
+function objectAccepted(
+	doc: Json,
+	schema: Record<string, unknown>,
+	visiting: Set<unknown>,
+	done: Map<unknown, boolean>,
+): boolean {
+	if (typeof schema.$ref === "string") {
+		if (!schemaAcceptsObject(doc, pointer(doc, schema.$ref), visiting, done)) {
+			return false;
+		}
+		// OpenAPI 3.0 ignores keywords beside `$ref`; 3.1 applies them too.
+		if (!refSiblingsApply(doc)) return true;
+	}
+	// `enum` and `const` restrict the value even without a `type`.
+	if (Array.isArray(schema.enum) && !schema.enum.some(isPlainObject)) {
+		return false;
+	}
+	if ("const" in schema && !isPlainObject(schema.const)) return false;
+	const type = schema.type;
+	if (typeof type === "string" && type !== "object") return false;
+	if (Array.isArray(type) && !type.includes("object")) return false;
+	// `not` rejects objects when the negated schema accepts any object.
+	if (
+		"not" in schema &&
+		acceptsEveryObject(doc, schema.not, {
+			visiting: new Set(),
+			done: new Map(),
+			acceptsVisiting: visiting,
+			acceptsDone: done,
+		})
+	) {
+		return false;
+	}
+	const all = schema.allOf;
+	if (
+		Array.isArray(all) &&
+		!all.every((s) => schemaAcceptsObject(doc, s, visiting, done))
+	) {
+		return false;
+	}
+	for (const key of ["oneOf", "anyOf"]) {
+		const list = schema[key];
+		if (
+			Array.isArray(list) &&
+			list.length > 0 &&
+			!list.some((s) => schemaAcceptsObject(doc, s, visiting, done))
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Whether the extension command can send an operation's request body: it
+ * sends no body, or a JSON object as `application/json` (or a media range
+ * that includes it: `application/*`, or the any-type range). A body the
+ * operation offers only as another media type (multipart, form, XML,
+ * binary, text) or whose JSON schema is not an object (an array, a
+ * string) cannot be built from `--body`; such an operation gets no command.
+ */
+export function requestBodyIsSupported(doc: Json, op: Json): boolean {
+	if (op.requestBody === undefined) return true;
+	const body = deref(doc, op.requestBody);
+	if (!body || !isRecord(body.content)) return body?.required !== true;
+	const entries = Object.entries(body.content);
+	if (entries.length === 0) return body.required !== true;
+	// OpenAPI selects the most specific entry that matches the sent type.
+	let best: unknown;
+	let bestRank = 0;
+	for (const [type, media] of entries) {
+		const rank = jsonMediaSpecificity(type);
+		if (rank > bestRank) {
+			bestRank = rank;
+			best = media;
+		}
+	}
+	if (bestRank === 0) return false;
+	return schemaAcceptsObject(
+		doc,
+		isRecord(best) ? best.schema : undefined,
+		new Set(),
+	);
+}
+
 /** One operation of the document, before naming. */
 interface RawOperation {
 	operationId: string;
@@ -144,6 +398,8 @@ interface RawOperation {
 	bodyFields: string[];
 	requestBodyContentTypes: string[];
 	hasRequestBody: boolean;
+	/** Whether the command can send the request body (see `requestBodyIsSupported`). */
+	bodySupported: boolean;
 	vendorExtensions?: Record<string, unknown>;
 }
 
@@ -205,6 +461,7 @@ function collectOperations(doc: Json): RawOperation[] {
 				bodyFields: [...fields].sort(),
 				requestBodyContentTypes: contentTypes,
 				hasRequestBody: op.requestBody !== undefined,
+				bodySupported: requestBodyIsSupported(doc, op),
 				...(Object.keys(vendorExtensions).length > 0 && { vendorExtensions }),
 			});
 		}
@@ -245,7 +502,8 @@ export interface SpecOperationsOptions {
 /**
  * The catalogue operations of an OpenAPI document, named with
  * `computeCliNaming`. An operation without a command (`x-cli.exclude`, a
- * method the transport does not send, or an operator operation without
+ * method the transport does not send, a request body it cannot build
+ * (`requestBodyIsSupported`), or an operator operation without
  * `operator`) has `cli: null`.
  *
  * @throws {C8ctlError} `invalid-spec` for a malformed document or `x-cli`,
@@ -282,6 +540,7 @@ export async function specOperations(
 		const visible =
 			cli &&
 			(options.operator || cli.audience !== "operator") &&
+			op.bodySupported &&
 			cliWordsAreSafe(cli, op.queryParams);
 		return {
 			operationId: op.operationId,

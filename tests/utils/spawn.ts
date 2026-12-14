@@ -159,9 +159,18 @@ export interface SpawnResult {
 }
 
 /** Note appended to stderr when the helper killed the child on timeout. */
-function timeoutNote(timeout: number | undefined, signal: string): string {
-	return `\n[spawn helper] child timed out after ${timeout} ms and was killed with ${signal}\n`;
+// It names the command line, so a hang in CI shows which subprocess stuck
+// (the Windows element-template-update-refusal hang).
+function timeoutNote(
+	timeout: number | undefined,
+	signal: string,
+	commandLine: string,
+): string {
+	return `\n[spawn helper] child timed out after ${timeout} ms and was killed with ${signal}: ${commandLine}\n`;
 }
+
+/** Grace between each step of the post-deadline kill escalation. */
+const SETTLE_GRACE_MS = 5_000;
 
 export async function asyncSpawn(
 	command: string,
@@ -184,14 +193,29 @@ export async function asyncSpawn(
 		// zero-delay timer here would fire on the next tick and misreport a
 		// child that merely outlives it as `timedOut: true` — with a spurious
 		// "killed with SIGTERM" note for a process that was never signalled.
+		// After the deadline, execFile sends SIGTERM but only calls back once the
+		// child's stdout/stderr close. A child that ignores SIGTERM, or a
+		// grandchild that inherited the pipes, keeps them open and the test hangs
+		// until the CI job is cancelled. So escalate: SIGKILL after a grace
+		// period, then destroy the pipes so the callback runs regardless.
+		let escalation: NodeJS.Timeout | undefined;
 		const deadline =
 			options?.timeout !== undefined && options.timeout > 0
 				? setTimeout(() => {
 						deadlineExpired = true;
+						escalation = setTimeout(() => {
+							child.kill("SIGKILL");
+							escalation = setTimeout(() => {
+								child.stdout?.destroy();
+								child.stderr?.destroy();
+							}, SETTLE_GRACE_MS);
+							escalation.unref?.();
+						}, SETTLE_GRACE_MS);
+						escalation.unref?.();
 					}, options.timeout)
 				: undefined;
 		deadline?.unref?.();
-		execFileCb(
+		const child = execFileCb(
 			command,
 			args,
 			{
@@ -202,6 +226,7 @@ export async function asyncSpawn(
 			},
 			(err, stdout, stderr) => {
 				if (deadline !== undefined) clearTimeout(deadline);
+				if (escalation !== undefined) clearTimeout(escalation);
 				// A child that handles the timeout's SIGTERM and exits normally
 				// closes with a null signal (and exit code 0 or 1), yet it was
 				// still timed out — so key on the deadline, not a terminal signal.
@@ -234,7 +259,11 @@ export async function asyncSpawn(
 						(stderr ?? "") +
 						failureNote +
 						(timedOut
-							? timeoutNote(options?.timeout, signal ?? "SIGTERM")
+							? timeoutNote(
+									options?.timeout,
+									signal ?? "SIGTERM",
+									[command, ...args].join(" "),
+								)
 							: ""),
 					status,
 					signal,
@@ -321,7 +350,13 @@ export async function asyncSpawnWithStdin(
 	// a null signal (and exit code 0 or 1) but is still a timeout, so do not
 	// require a terminal signal here.
 	const timedOut = child.killed;
-	if (timedOut) stderr += timeoutNote(options?.timeout, signal ?? "SIGTERM");
+	if (timedOut) {
+		stderr += timeoutNote(
+			options?.timeout,
+			signal ?? "SIGTERM",
+			[command, ...args].join(" "),
+		);
+	}
 
 	return { stdout, stderr, status: code, signal, timedOut };
 }

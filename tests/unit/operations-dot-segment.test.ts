@@ -62,6 +62,35 @@ const refreshedSpec: ApiSpecOperation = {
 };
 
 describe("dot-segment path parameters", () => {
+	for (const value of ["%2e%2e", "%2E", ".%2e"]) {
+		test(`refreshed-catalogue request keeps literal '${value}' encoded`, () => {
+			const request = catalogOperationRequest(
+				refreshedSpec,
+				{ thingKey: value },
+				server.restAddress,
+			);
+			assert.ok(
+				String(request.url).endsWith(`/things/${encodeURIComponent(value)}`),
+				String(request.url),
+			);
+		});
+
+		test(`Hub refreshed preview keeps literal '${value}' encoded`, () => {
+			const preview = callHubOperationRequest(
+				{
+					operation: refreshedSpec.operationId,
+					input: { thingKey: value },
+					spec: refreshedSpec,
+				},
+				"http://localhost:8080",
+			);
+			assert.ok(
+				JSON.stringify(preview).includes(encodeURIComponent(value)),
+				JSON.stringify(preview),
+			);
+		});
+	}
+
 	for (const value of [".", ".."]) {
 		test(`cluster preview refuses '${value}'`, () => {
 			assert.throws(

@@ -27,7 +27,11 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getUserDataDir } from "./config.ts";
-import { GLOBAL_NPM_INSTALL_PERMISSION_HINT } from "./environment.ts";
+import {
+	_resetInstallMethodForTesting,
+	isHomebrewInstall,
+	upgradeCommand,
+} from "./install-method.ts";
 import { isRecord } from "./logger.ts";
 import { c8ctl, isUnversionedDevBuild } from "./runtime.ts";
 
@@ -256,14 +260,15 @@ export function startUpdateCheck(currentVersion: string): void {
 	if (!remoteVersion || !isNewer(currentVersion, remoteVersion)) return;
 	if (readJson(NOTIFICATION_FILE)?.notifiedVersion === remoteVersion) return;
 
-	const installCmd =
-		channel === "alpha"
-			? "npm install -g @camunda8/cli@alpha"
-			: "npm install -g @camunda8/cli";
+	const homebrew = isHomebrewInstall();
+	const brewDelay =
+		homebrew && channel !== "alpha"
+			? " (Homebrew may take up to an hour to catch up.)"
+			: "";
 	pendingNotification = {
 		message:
 			`A newer version of c8ctl is available (${currentVersion} → ${remoteVersion}). ` +
-			`Update with: ${installCmd}. ${GLOBAL_NPM_INSTALL_PERMISSION_HINT}`,
+			`Update with ${upgradeCommand(channel, homebrew)}${brewDelay}`,
 		version: remoteVersion,
 	};
 }
@@ -279,6 +284,10 @@ export function startUpdateCheck(currentVersion: string): void {
 export function printUpdateNotification(): void {
 	if (c8ctl.outputMode === "json" || c8ctl.quiet) return;
 	if (!pendingNotification) return;
+	// The notice is for a human at a terminal. When stdout or stderr is piped
+	// or redirected, a downstream parser or log is reading the output, so stay
+	// silent (and don't record the version as notified).
+	if (!process.stdout.isTTY || !process.stderr.isTTY) return;
 
 	// Persist so we don't nag about this version again (deferred to print time
 	// so JSON-mode suppression doesn't write the cache prematurely)
@@ -296,6 +305,7 @@ export function printUpdateNotification(): void {
 export function _resetForTesting(): void {
 	pendingNotification = undefined;
 	spawner = spawnWorker;
+	_resetInstallMethodForTesting();
 }
 
 /** Override how the worker is launched (for testing only). */

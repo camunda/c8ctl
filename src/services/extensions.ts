@@ -35,6 +35,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import {
+	assertNoDotSegmentPathValue,
 	type C8ctlContext,
 	C8ctlError,
 	type ClusterConfig,
@@ -109,6 +110,8 @@ export interface ExtensionManifest {
 	servedFrom?: string;
 	/** When the spec was fetched (ISO 8601). */
 	fetchedAt: string;
+	/** The spec's `info.title`, naming the API its versions belong to. */
+	apiTitle?: string;
 }
 
 /** An installed extension: its manifest and catalogue operations. */
@@ -214,6 +217,7 @@ function parseManifest(value: unknown, name: string): ExtensionManifest {
 	const etag = str(value.etag);
 	const etagUrl = str(value.etagUrl);
 	const servedFrom = str(value.servedFrom);
+	const apiTitle = str(value.apiTitle);
 	return {
 		name,
 		source,
@@ -227,6 +231,7 @@ function parseManifest(value: unknown, name: string): ExtensionManifest {
 		...(etagUrl !== undefined && { etagUrl }),
 		...(servedFrom !== undefined && { servedFrom }),
 		fetchedAt,
+		...(apiTitle !== undefined && { apiTitle }),
 	};
 }
 
@@ -251,9 +256,30 @@ function withSafeCli(op: ApiSpecOperation): ApiSpecOperation {
 		: op;
 }
 
+/**
+ * A manifest written before `apiTitle` was stored takes its title from the
+ * cached `spec.json`, so legacy installs name their API without an update.
+ */
+function withCachedTitle(
+	manifest: ExtensionManifest,
+	gen: string,
+): ExtensionManifest {
+	let doc: unknown;
+	try {
+		doc = readJson(join(gen, "spec.json"));
+	} catch {
+		return manifest;
+	}
+	const info = isRecord(doc) && isRecord(doc.info) ? doc.info : undefined;
+	const title = typeof info?.title === "string" ? info.title.trim() : "";
+	return title ? { ...manifest, apiTitle: title } : manifest;
+}
+
 function readSnapshot(root: string, name: string): InstalledExtension {
 	const gen = generationDir(root, name);
-	const manifest = parseManifest(readJson(join(gen, "extension.json")), name);
+	const parsed = parseManifest(readJson(join(gen, "extension.json")), name);
+	const manifest =
+		parsed.apiTitle === undefined ? withCachedTitle(parsed, gen) : parsed;
 	const ops = readJson(join(gen, "operations.json"));
 	if (!Array.isArray(ops) || !ops.every(isOperation)) {
 		throw new Error("operations.json is malformed");
@@ -493,6 +519,8 @@ async function fetchSpec(
 				...(auth && { auth }),
 				maxResponseBytes: MAX_SPEC_BYTES,
 				attempts: 3,
+				refuseDowngradeRedirects: true,
+				redirectErrorField: "spec",
 			},
 			ctx,
 		);
@@ -510,6 +538,23 @@ async function fetchSpec(
 		res = await get(undefined);
 	}
 	const servedFrom = redirected(res) ? res.url : undefined;
+	// rawResponse refuses each https-to-http hop before requesting it; this
+	// also covers a final URL reported by a fetch that followed redirects.
+	if (
+		servedFrom &&
+		new URL(url).protocol === "https:" &&
+		new URL(servedFrom).protocol !== "https:"
+	) {
+		// Like mixed content in a browser: the API base URL resolves against
+		// the URL that served the spec, so following this redirect would
+		// send the profile's credentials over plain http to a host the user
+		// named with https.
+		throw new C8ctlError(
+			"request-rejected",
+			`The spec URL ${url} redirected to ${servedFrom}; c8ctl does not follow a redirect from https to http. Use an https spec URL that does not redirect to http.`,
+			{ field: "spec" },
+		);
+	}
 	const newEtag = res.headers.etag;
 	return {
 		bytes: res.bytes,
@@ -606,6 +651,9 @@ async function build(
 	const operations = await specOperations(doc, {
 		...(base.operator && { operator: true }),
 	});
+	const info = isRecord(doc.info) ? doc.info : undefined;
+	const title = typeof info?.title === "string" ? info.title.trim() : undefined;
+	const apiTitle = title || undefined;
 	const manifest: ExtensionManifest = {
 		...base,
 		baseUrl: storedBaseUrl(
@@ -620,6 +668,7 @@ async function build(
 		...(fetched.etag && { etag: fetched.etag, etagUrl: fetched.url }),
 		...(fetched.servedFrom && { servedFrom: fetched.servedFrom }),
 		fetchedAt: new Date().toISOString(),
+		...(apiTitle !== undefined && { apiTitle }),
 	};
 	return {
 		extension: { manifest, operations },
@@ -1020,6 +1069,7 @@ export function extensionOperationRequest(
 		if (value === undefined || value === null || value === "") {
 			throw invalid(`Missing path parameter ${name}`, name);
 		}
+		assertNoDotSegmentPathValue(name, value, { encoded: true });
 		path = path.split(`{${name}}`).join(encodeURIComponent(String(value)));
 	}
 	const pathNames = new Set(known);

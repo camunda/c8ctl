@@ -163,12 +163,7 @@ export function formatSetupProgressEvent(
 // ── What setup can install ─────────────────────────────────────────
 
 export type SetupComponentId =
-	| "cluster"
-	| "modeler"
-	| "blueprint"
-	| "skills"
-	| "cluster-mcp"
-	| "docs-mcp";
+	"cluster" | "modeler" | "blueprint" | "skills" | "cluster-mcp" | "docs-mcp";
 
 export interface SetupComponent {
 	readonly id: SetupComponentId;
@@ -412,11 +407,7 @@ export function renderSetupInventory(inventory: SetupInventory): string {
 // ── Step results ───────────────────────────────────────────────────
 
 export type SetupStepStatus =
-	| "success"
-	| "reused"
-	| "warning"
-	| "error"
-	| "skipped";
+	"success" | "reused" | "warning" | "error" | "skipped";
 
 const STATUS_TAGS: Record<SetupStepStatus, string> = {
 	success: "[SUCCESS]",

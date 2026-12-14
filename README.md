@@ -18,6 +18,7 @@ c8ctl (_pronounced: "cocktail"_) is the official command-line interface for Camu
 - **Building Blocks & Projects**: Automatic prioritization of `*_bb-*` folders (🧱) and `camunda.json`-marked projects (📦); `.c8ignore` filters scanning with `.gitignore`-style patterns, and `deployResources` glob patterns in `camunda.json` select a project's deployed files
 - **BPMN Lint & Format**: `c8ctl bpmn lint` checks diagrams against recommended and Camunda-version-specific rules; `c8ctl bpmn format` normalizes them
 - **FEEL Playground**: `c8ctl feel evaluate` evaluates FEEL expressions locally or against a live cluster
+- **Chat**: `c8ctl chat` talks to your cluster in natural language through any OpenAI-compatible LLM (OpenAI, Ollama, local models) and the cluster's MCP gateway tools — see [default-plugins/chat](default-plugins/chat/README.md)
 - **Element Templates**: `c8ctl element-template` applies, edits, and inspects Camunda element templates — including out-of-the-box connector templates — directly on BPMN files
 
 ### Operate any cluster
@@ -38,7 +39,7 @@ c8ctl (_pronounced: "cocktail"_) is the official command-line interface for Camu
 
 ### Extensible
 
-- **Plugin System**: Extend c8ctl with custom commands via npm packages — cluster, setup, modeler, bpmn, feel, element-template, mcp, and skills are themselves default plugins built on it
+- **Plugin System**: Extend c8ctl with custom commands via npm packages — cluster, setup, modeler, bpmn, feel, chat, element-template, mcp, and skills are themselves default plugins built on it
 - **OpenAPI Extensions**: Point c8ctl at any OpenAPI spec (`c8ctl extension add billing --spec <url|file>`) and get `c8ctl billing <resource> <verb>` commands, with help, completion and `--dry-run` — see [docs/extensions.md](docs/extensions.md)
 - **Shell Completion**: Auto-install completions for bash, zsh, and fish with automatic refresh on upgrade
 - **Debug Mode**: Enable detailed logging to stderr with `DEBUG=1` or `C8CTL_DEBUG=true`
@@ -185,7 +186,7 @@ c8ctl <verb> <resource> [arguments] [flags]
 - `help` (alias: `menu`) - Show help
 - `which` - Show active profile or output mode
 
-**Resources**: authorization (auth), catalog-asset, catalog-asset-file-usages, catalog-asset-project-usages, catalog-assets, cluster-registration, cluster-registrations, cluster-usage-metrics, cluster-variable, element-instance (ei), environments, file, files, folder, form, group, incident (inc), info, job, jobs, mapping-rule (mr), member, members, message (msg), message-subscription, plugin, process-definition (pd), process-instance (pi), profile, project, project-catalog-asset-usages, project-environments, project-snapshot, project-snapshot-external-resources, project-snapshot-review, project-snapshots, projects, recently-deleted-files, recently-deleted-folders, recently-deleted-projects, recently-deleted-workspaces, role, secret, tenant, topology, user, user-task (ut), variable (var, vars), version, versions, wait-state (ws), workspace, workspace-environments, workspaces
+**Resources**: authorization (auth), catalog-asset, catalog-asset-file-usages, catalog-asset-project-usages, catalog-assets, cluster-registration, cluster-registrations, cluster-usage-metrics, cluster-variable, element-instance (ei), environments, file, files, folder, form, group, incident (inc), info, job, jobs, mapping-rule (mr), member, members, message (msg), message-subscription, plugin, process-definition (pd), process-instance (pi), profile, project, project-catalog-asset-usages, project-environments, project-snapshot, project-snapshot-external-resources, project-snapshot-review, project-snapshots, projects, recently-deleted-files, recently-deleted-folders, recently-deleted-projects, recently-deleted-workspaces, resource, role, secret, tenant, topology, user, user-task (ut), variable (var, vars), version, versions, wait-state (ws), workspace, workspace-environments, workspaces
 <!-- verb-resource-list:end -->
 
 **Tip**: Run `c8ctl help <command>` to see detailed help for specific commands with all available flags.

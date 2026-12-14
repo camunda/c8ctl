@@ -18,6 +18,7 @@ import {
 	getModelerDataDir,
 	getUserDataDir,
 	loadSessionState,
+	printSessionNotice,
 	printUpdateNotification,
 	resolveTenantId,
 	SilentError,
@@ -26,6 +27,7 @@ import {
 } from "./core/index.ts";
 import {
 	analyzePluginFlags,
+	COMMAND_REGISTRY,
 	type CommandContext,
 	commandRegistryEntries,
 	createDryRun,
@@ -329,6 +331,7 @@ async function main() {
 
 	const unsupportedNode = describeUnsupportedNode();
 	if (unsupportedNode) getLogger().warn(unsupportedNode);
+	printSessionNotice();
 
 	// Load installed plugins, then the runtime extensions (from their cache;
 	// a built-in or plugin command always wins over an extension name).
@@ -461,9 +464,41 @@ async function main() {
 		rawVerb === "--help" ||
 		rawVerb === "-h"
 	) {
+		// `c8ctl help --output json|text`: honour `--output` as a
+		// per-invocation output-mode override for help, like `--json`, instead
+		// of treating its value as the command to describe. Reparse with the
+		// global options so values of global string flags (`--profile demo`)
+		// stay attached to their flag and never become the help topic.
+		const helpParsed = parseFlags({
+			args: stage1.rest,
+			options: {
+				...globalOptions(),
+				output: {
+					type: COMMAND_REGISTRY.help.flags.output.type,
+					multiple: true,
+				},
+			},
+		});
+		const rawOutput = helpParsed.values.output;
+		const outputs = Array.isArray(rawOutput) ? rawOutput : [];
+		if (outputs.length > 1) {
+			logger.error("--output may only be given once.");
+			process.exit(1);
+		}
+		if (outputs.length === 1) {
+			const mode = outputs[0];
+			if (mode !== "json" && mode !== "text") {
+				logger.error(
+					`Invalid --output value: ${typeof mode === "string" ? mode : "(none)"}. Use "json" or "text".`,
+				);
+				process.exit(1);
+			}
+			if (values.json !== true) c8ctl.outputMode = mode;
+		}
+		const helpResource: string | undefined = helpParsed.positionals[0];
 		// Check if user wants help for a specific command
-		if (resource) {
-			await showCommandHelp(resource);
+		if (helpResource) {
+			await showCommandHelp(helpResource);
 		} else {
 			showHelp();
 		}
@@ -845,7 +880,13 @@ try {
 				// user-facing diagnosis (see core/errors.ts). Render it as one
 				// error line — "Unexpected error" plus a stack would bury it.
 				if (error instanceof DataDirWriteError) {
-					getLogger(c8ctl.outputMode).error(dataDirErrorMessage(error));
+					getLogger(c8ctl.outputMode).error(
+						dataDirErrorMessage(error),
+						undefined,
+						{
+							code: error.code,
+						},
+					);
 					process.exit(1);
 				}
 				if (error instanceof SilentError) {

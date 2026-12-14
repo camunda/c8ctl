@@ -28,6 +28,7 @@ import type {
 	Target,
 } from "../core/index.ts";
 import {
+	assertNoDotSegmentOperationParams,
 	getLogger,
 	handleCommandError,
 	type Logger,
@@ -684,6 +685,10 @@ export function previewRequest(
 	request: PreviewableRequest,
 	profile?: string,
 ): DryRunRequestPreview {
+	assertNoDotSegmentOperationParams(
+		request.operation,
+		"input" in request ? request.input : request.pathParams,
+	);
 	if ("input" in request) {
 		const { method, url, body } = buildOperationRequest(
 			request.operation,
