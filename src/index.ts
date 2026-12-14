@@ -498,7 +498,9 @@ async function main() {
 		const helpResource: string | undefined = helpParsed.positionals[0];
 		// Check if user wants help for a specific command
 		if (helpResource) {
-			await showCommandHelp(helpResource);
+			await showCommandHelp(helpResource, helpParsed.positionals.slice(1), {
+				topic: true,
+			});
 		} else {
 			showHelp();
 		}

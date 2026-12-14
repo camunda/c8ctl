@@ -14,6 +14,7 @@ import {
 	VERB_ALIASES,
 } from "./command-registry.ts";
 import { getPluginCommandNames } from "./plugins/plugin-loader.ts";
+import { helpTopicNames } from "./ui/help-topics.ts";
 
 let installed: readonly InstalledExtension[] = [];
 const catalogs = new Map<string, ApiCatalog>();
@@ -40,11 +41,8 @@ export function reservedExtensionNames(): string[] {
 		...getPluginCommandNames(),
 		"help",
 		"menu",
-		// Virtual help topics (`c8ctl help profiles`, `c8ctl help plugin`).
-		"profile",
-		"profiles",
-		"plugin",
-		"plugins",
+		// Help topics (`c8ctl help env`, `c8ctl help profiles`, …).
+		...helpTopicNames(),
 	];
 }
 

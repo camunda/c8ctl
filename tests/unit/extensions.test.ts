@@ -1218,7 +1218,9 @@ describe("extension lifecycle through the CLI", () => {
 	test("help lists installed extensions", async () => {
 		await ok("extension", "add", "billing", "--spec", FIXTURE);
 		const help = await ok("help");
-		assert.match(help.stdout, /Extension Commands:[\s\S]*billing/);
+		assert.match(help.stdout, /^\s+Extensions\s+billing$/m);
+		const all = await ok("help", "all");
+		assert.match(all.stdout, /Extension Commands:[\s\S]*billing/);
 		const sub = await ok("help", "billing");
 		assert.match(sub.stdout, /invoices search\s+List invoices/);
 		const op = await ok("billing", "invoice", "get", "--help");
@@ -1854,8 +1856,18 @@ describe("extension lifecycle through the CLI", () => {
 		assert.strictEqual(checked[0]?.status, "changed");
 	});
 
-	test("profile and plugin help topics cannot be extension names", async () => {
-		for (const name of ["profile", "profiles", "plugin", "plugins"]) {
+	test("help topics cannot be extension names", async () => {
+		for (const name of [
+			"profile",
+			"profiles",
+			"plugin",
+			"plugins",
+			"examples",
+			"env",
+			"agents",
+			"resources",
+			"all",
+		]) {
 			const result = await run("extension", "add", name, "--spec", FIXTURE);
 			assert.notStrictEqual(result.status, 0, name);
 		}

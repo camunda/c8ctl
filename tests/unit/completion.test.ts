@@ -272,6 +272,24 @@ describe("Completion Module", () => {
 		);
 	});
 
+	test("every shell completes the help topics after `help`", () => {
+		const topics = ["examples", "env", "agents", "resources", "all"];
+		showCompletion("bash");
+		const helpLine = consoleLogSpy
+			.join("\n")
+			.split("\n")
+			.find((l) => l.includes("help_resources="));
+		const bashTopics = helpLine?.split('"')[1]?.split(" ") ?? [];
+		for (const topic of topics) assert.ok(bashTopics.includes(topic), topic);
+		for (const shell of ["zsh", "fish"]) {
+			consoleLogSpy.length = 0;
+			showCompletion(shell);
+			const output = consoleLogSpy.join("\n");
+			assert.ok(output.includes("Environment variables"), shell);
+			assert.ok(output.includes("The full reference"), shell);
+		}
+	});
+
 	test("generates bash completion script", () => {
 		showCompletion("bash");
 

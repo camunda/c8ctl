@@ -27,6 +27,7 @@ import {
 	getPluginCommandsInfo,
 	type PluginCommandInfo,
 } from "../plugins/plugin-loader.ts";
+import { HELP_TOPICS } from "./help-topics.ts";
 
 // ─── Typed helpers (same pattern as help.ts) ─────────────────────────────────
 
@@ -345,6 +346,10 @@ function deriveHelpResources(): { name: string; description: string }[] {
 	}
 
 	// Special topics that aren't verbs but have help pages
+	for (const topic of HELP_TOPICS) {
+		if (topic.name === "profiles" || topic.name === "plugins") continue;
+		items.push({ name: topic.name, description: topic.description });
+	}
 	items.push(
 		{
 			name: "profiles",

@@ -9,7 +9,7 @@ import { GLOBAL_FLAGS } from "../../src/framework/command-registry.ts";
 import {
 	getVersion,
 	showCommandHelp,
-	showHelp,
+	showFullHelp,
 	showVerbResources,
 	showVersion,
 } from "../../src/framework/ui/help.ts";
@@ -51,7 +51,7 @@ describe("Help Module", () => {
 	});
 
 	test("showHelp outputs full help text", () => {
-		showHelp();
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 
@@ -268,7 +268,7 @@ describe("Help Module", () => {
 	});
 
 	test("showHelp includes completion command", () => {
-		showHelp();
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("completion"));
@@ -436,7 +436,7 @@ describe("Help Module", () => {
 	});
 
 	test("showHelp includes open command", () => {
-		showHelp();
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("open"), "help should include open command");
@@ -447,7 +447,7 @@ describe("Help Module", () => {
 	});
 
 	test("showHelp includes feedback command and URL", () => {
-		showHelp();
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(
@@ -574,7 +574,7 @@ describe("Help Module", () => {
 	});
 
 	test("showHelp includes all help commands", () => {
-		showHelp();
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl help search"));
@@ -677,7 +677,7 @@ describe("Help Module", () => {
 	// ── Agent Flags ──────────────────────────────────────────────────────────
 
 	test("showHelp includes agent flags section", () => {
-		showHelp();
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(
@@ -692,7 +692,7 @@ describe("Help Module", () => {
 	});
 
 	test("showHelp agent flags section is clearly separated", () => {
-		showHelp();
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		// Section header should be visually separated (uses ━ or similar separator)
@@ -707,7 +707,7 @@ describe("Help Module", () => {
 	});
 
 	test("showHelp --fields description explains context window purpose", () => {
-		showHelp();
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(
@@ -717,7 +717,7 @@ describe("Help Module", () => {
 	});
 
 	test("showHelp --dry-run description explains it applies to all commands", () => {
-		showHelp();
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(
@@ -736,7 +736,7 @@ describe("Help Module", () => {
 			jsonSpy.push(args.join(" "));
 		};
 
-		showHelp();
+		showFullHelp();
 
 		console.log = originalConsoleLog;
 		assert.ok(jsonSpy.length > 0, "should have output");
@@ -768,7 +768,7 @@ describe("Help Module", () => {
 			jsonSpy.push(args.join(" "));
 		};
 
-		showHelp();
+		showFullHelp();
 
 		console.log = originalConsoleLog;
 		const parsed = JSON.parse(jsonSpy[0]);
@@ -791,7 +791,7 @@ describe("Help Module", () => {
 			jsonSpy.push(args.join(" "));
 		};
 
-		showHelp();
+		showFullHelp();
 
 		console.log = originalConsoleLog;
 		const parsed = JSON.parse(jsonSpy[0]);
@@ -1023,7 +1023,7 @@ describe("Help Module", () => {
 	});
 
 	test("showHelp includes identity resources", () => {
-		showHelp();
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("users"), "help should include users resource");
@@ -1041,7 +1041,7 @@ describe("Help Module", () => {
 	});
 
 	test("showHelp includes delete, assign, unassign commands", () => {
-		showHelp();
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("delete"), "help should include delete command");
@@ -1053,7 +1053,7 @@ describe("Help Module", () => {
 	});
 
 	test("showHelp includes identity resource aliases", () => {
-		showHelp();
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("auth"), "help should include auth alias");
@@ -1215,7 +1215,7 @@ describe("Help Module", () => {
 			jsonSpy.push(args.join(" "));
 		};
 
-		showHelp();
+		showFullHelp();
 
 		console.log = originalConsoleLog;
 		const parsed = JSON.parse(jsonSpy[0]);
@@ -1309,7 +1309,7 @@ describe("Top-level help is scoped to global flags (#321)", () => {
 	}
 
 	test("Flags section contains exactly the GLOBAL_FLAGS keys", () => {
-		showHelp();
+		showFullHelp();
 		const flagsSection = extractFlagsSection(consoleLogSpy.join("\n"));
 
 		// Strongest possible guard: extract every `--<name>` token that
@@ -1335,7 +1335,7 @@ describe("Top-level help is scoped to global flags (#321)", () => {
 	});
 
 	test("top-level help output contains no '(use with' context hints", () => {
-		showHelp();
+		showFullHelp();
 		const output = consoleLogSpy.join("\n");
 		assert.ok(
 			!output.includes("(use with '"),
@@ -1347,7 +1347,7 @@ describe("Top-level help is scoped to global flags (#321)", () => {
 		c8ctl.outputMode = "json";
 		// The existing console.log spy from beforeEach continues to capture
 		// logger.json output in this test harness after the mode switch.
-		showHelp();
+		showFullHelp();
 		const raw = consoleLogSpy.join("\n");
 		const parsed: { globalFlags: Array<{ flag: string }> } = JSON.parse(raw);
 		const flagNames = parsed.globalFlags.map((f) => f.flag).sort();
@@ -1501,7 +1501,7 @@ describe("Help documents the CAMUNDA_* environment variables", () => {
 	});
 
 	test("top-level help lists the supported CAMUNDA_* variables", () => {
-		showHelp();
+		showFullHelp();
 		const output = consoleLogSpy.join("\n");
 
 		for (const envVar of [
@@ -1523,7 +1523,7 @@ describe("Help documents the CAMUNDA_* environment variables", () => {
 	});
 
 	test("top-level help documents the CAMUNDA_BASE_URL > CAMUNDA_REST_ADDRESS precedence", () => {
-		showHelp();
+		showFullHelp();
 		const output = consoleLogSpy.join("\n");
 
 		// The alias relationship must be stated, not just both names listed.
@@ -1573,7 +1573,7 @@ describe("Help documents the CAMUNDA_* environment variables", () => {
 
 	test("top-level JSON help carries the environment variables", () => {
 		c8ctl.outputMode = "json";
-		showHelp();
+		showFullHelp();
 		const help = parseJsonOutput();
 		const names = envVarNames(help.environmentVariables);
 		for (const envVar of [
