@@ -1,0 +1,37 @@
+name: Report scheduled Test failure
+
+# A failed weekly full-matrix Test run has no PR to show it on, so open or
+# update an issue. Kept out of test.yml because release.yml calls test.yml as a
+# reusable workflow with `issues: read`, and job permissions are checked statically.
+on:
+  workflow_run:
+    workflows: [ Test ]
+    types: [ completed ]
+
+permissions: {}
+
+jobs:
+  notify:
+    name: Report scheduled failure
+    if: ${{ github.event.workflow_run.event == 'schedule' && github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.conclusion != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          title="Scheduled full-matrix Test run failed"
+          body="The weekly full-matrix Test run on main failed: $RUN_URL"
+          number=$(gh issue list --state open --search "\"$title\" in:title" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n1)
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            # Issues created with github.token trigger no workflow, so the
+            # triage trailer is never turned into labels: set them here.
+            gh issue create --title "$title" --body "$body"$'\n\nType: bug\nFound-by: ci\nAffects: main\nSeverity: medium' \
+              --label bug --label area/ci --label found-by/ci --label affects/main --label severity/medium
+          fi

@@ -115,7 +115,7 @@ describe("CI workflows (#669)", () => {
 		}
 	});
 
-	test("macOS runs Node 26 only on PRs, the full matrix elsewhere (#1249)", () => {
+	test("macOS runs Node 26 only on PRs, the full matrix elsewhere", () => {
 		const workflow = read("test.yml");
 		assert.match(workflow, /^ {2}schedule:\n {4}- cron: /m);
 		assert.match(workflow, /^ {2}merge_group:/m);
@@ -133,8 +133,14 @@ describe("CI workflows (#669)", () => {
 		);
 		const gate = jobBlock(workflow, "test-gate");
 		assert.match(gate, /needs: \[[^\]]*\bunit-test\b/);
-		const notify = jobBlock(workflow, "notify-scheduled-failure");
-		assert.match(notify, /github\.event_name == 'schedule'/);
+		// Reporting lives in its own workflow: test.yml is reusable from release.yml,
+		// whose caller grant (issues: read) a write-scoped job would exceed.
+		assert.doesNotMatch(workflow, /issues: write/);
+		const notify = read("test-scheduled-failure.yml");
+		assert.match(notify, /workflow_run:/);
+		assert.match(notify, /github\.event\.workflow_run\.event == 'schedule'/);
+		assert.match(notify, /--label area\/ci/);
+		assert.match(notify, /--label found-by\/ci/);
 		assert.match(notify, /gh issue create/);
 		assert.match(notify, /gh issue comment/);
 	});
