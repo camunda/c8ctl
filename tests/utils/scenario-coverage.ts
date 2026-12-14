@@ -25,6 +25,18 @@ export const GENERATED_VERBS: ReadonlySet<string> = new Set([
 
 const GLOBAL_FLAG_NAMES = new Set(Object.keys(GLOBAL_FLAGS));
 
+/**
+ * Verbs that also run without a resource when one of these flags is given
+ * (mirrors `isCompletionQuery` in src/index.ts): `c8 complete --line …` is
+ * the completion query, a scope of its own. Its flags belong to that
+ * resourceless scope, not to the verb's resources.
+ */
+export const RESOURCELESS_QUERY_FLAGS: Readonly<
+	Record<string, readonly string[]>
+> = {
+	complete: ["line", "tokens"],
+};
+
 function canonicalResources(resources: readonly string[]): string[] {
 	return [...new Set(resources.map(resolveAlias))];
 }
@@ -35,6 +47,11 @@ export function requiredCoverage(): string[] {
 	for (const [verb, def] of commandRegistryEntries()) {
 		if (GENERATED_VERBS.has(verb)) continue;
 		const resources = canonicalResources(def.resources);
+		const query = RESOURCELESS_QUERY_FLAGS[verb] ?? [];
+		if (resources.length > 0 && query.length > 0) {
+			out.add(verb);
+			for (const flag of query) out.add(`${verb} --${flag}`);
+		}
 		const scopes = resources.length === 0 ? [""] : resources;
 		for (const resource of scopes) {
 			const command = resource === "" ? verb : `${verb}:${resource}`;
@@ -46,6 +63,7 @@ export function requiredCoverage(): string[] {
 				...(resource === "" ? {} : def.resourceFlags?.[resource]),
 			};
 			for (const flag of Object.keys(flags)) {
+				if (resource !== "" && query.includes(flag)) continue;
 				if (!GLOBAL_FLAG_NAMES.has(flag)) out.add(`${command} --${flag}`);
 			}
 		}
@@ -70,11 +88,27 @@ export function coverageOfCommand(line: string): string[] {
 	const resources = canonicalResources(def.resources);
 	let command = verb;
 	let flags: Record<string, unknown> = def.flags;
+	const query = RESOURCELESS_QUERY_FLAGS[verb] ?? [];
+	const options = parsed.tokens.flatMap((t) =>
+		t.kind === "option" ? [t.name] : [],
+	);
+	if (resources.length > 0 && parsed.normalizedResource === "") {
+		if (!options.some((name) => query.includes(name))) return [];
+		const out = [verb];
+		for (const name of new Set(options)) {
+			if (query.includes(name)) out.push(`${verb} --${name}`);
+		}
+		return out;
+	}
 	if (resources.length > 0) {
 		const resource = parsed.normalizedResource;
-		if (resource === "" || !resources.includes(resource)) return [];
+		if (!resources.includes(resource)) return [];
 		command = `${verb}:${resource}`;
-		flags = { ...def.flags, ...def.resourceFlags?.[resource] };
+		flags = Object.fromEntries(
+			Object.entries({ ...def.flags, ...def.resourceFlags?.[resource] }).filter(
+				([name]) => !query.includes(name),
+			),
+		);
 	}
 	const out = [command];
 	for (const token of parsed.tokens) {

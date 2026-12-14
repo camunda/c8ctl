@@ -15,8 +15,12 @@ import {
 	selectScenarios,
 } from "../../scripts/select-scenarios.ts";
 import { c8WithOptions } from "../utils/cli.ts";
-import { coverageOfCommand } from "../utils/scenario-coverage.ts";
 import {
+	coverageOfCommand,
+	requiredCoverage,
+} from "../utils/scenario-coverage.ts";
+import {
+	CREDENTIAL_ENV,
 	globToRegExp,
 	matches,
 	parseCommand,
@@ -512,6 +516,80 @@ describe("scenario runner", () => {
 		const ownEnv = prepareScenario(own, cluster).env;
 		assert.strictEqual(ownEnv.CAMUNDA_USERNAME, "other");
 		assert.ok(!Object.hasOwn(ownEnv, "CAMUNDA_PASSWORD"));
+	});
+
+	test("basic-auth aliases and OAuth scope count as a scenario's own credentials", () => {
+		const cluster = {
+			baseUrl: "http://localhost:8080/v2",
+			username: "demo",
+			password: "demo-pw",
+		};
+		for (const name of [
+			"CAMUNDA_BASIC_AUTH_USERNAME",
+			"CAMUNDA_BASIC_AUTH_PASSWORD",
+			"CAMUNDA_OAUTH_SCOPE",
+		]) {
+			assert.ok(CREDENTIAL_ENV.test(name), name);
+			const s = parseScenario(
+				"tests/scenarios/a.md",
+				`---\ncluster: true\nenv: ${name}=x\n---\n### A\n\`\`\`sh\nc8 help\n\`\`\`\n`,
+			);
+			const env = prepareScenario(s, cluster).env;
+			assert.ok(!Object.hasOwn(env, "CAMUNDA_USERNAME"), name);
+			assert.ok(!Object.hasOwn(env, "CAMUNDA_PASSWORD"), name);
+		}
+	});
+
+	test("a default-URL profile carries the scenario's own credentials", () => {
+		const cluster = {
+			baseUrl: "http://localhost:8080/v2",
+			username: "demo",
+			password: "demo-pw",
+		};
+		const profilesOf = (text: string) => {
+			const ctx = prepareScenario(
+				parseScenario("tests/scenarios/p.md", text),
+				cluster,
+			);
+			return JSON.parse(
+				readFileSync(join(ctx.env.C8CTL_DATA_DIR, "profiles.json"), "utf8"),
+			).profiles[0];
+		};
+		const own = profilesOf(
+			"---\ncluster: true\nprofile: p\nuse-profile: p\nenv: CAMUNDA_USERNAME=u\nenv: CAMUNDA_PASSWORD=pw\n---\n### P\n```sh\nc8 help\n```\n",
+		);
+		assert.strictEqual(own.username, "u");
+		assert.strictEqual(own.password, "pw");
+		const alias = profilesOf(
+			"---\ncluster: true\nprofile: p\nenv: CAMUNDA_BASIC_AUTH_USERNAME=au\nenv: CAMUNDA_BASIC_AUTH_PASSWORD=apw\n---\n### P\n```sh\nc8 help\n```\n",
+		);
+		assert.strictEqual(alias.username, "au");
+		assert.strictEqual(alias.password, "apw");
+		const inherited = profilesOf(
+			"---\ncluster: true\nprofile: p\n---\n### P\n```sh\nc8 help\n```\n",
+		);
+		assert.strictEqual(inherited.username, "demo");
+		assert.strictEqual(inherited.password, "demo-pw");
+	});
+
+	test("the completion query is a resourceless coverage scope", () => {
+		assert.deepStrictEqual(coverageOfCommand("c8 complete --line 'c8 get'"), [
+			"complete",
+			"complete --line",
+		]);
+		assert.deepStrictEqual(coverageOfCommand("c8 complete --tokens get"), [
+			"complete",
+			"complete --tokens",
+		]);
+		assert.deepStrictEqual(
+			coverageOfCommand("c8 complete job 1 --variables '{}' --line x"),
+			["complete:job", "complete:job --variables"],
+		);
+		const required = requiredCoverage();
+		assert.ok(required.includes("complete --line"));
+		assert.ok(required.includes("complete --tokens"));
+		assert.ok(!required.includes("complete:job --line"));
+		assert.ok(!required.includes("complete:user-task --tokens"));
 	});
 
 	test("a passing step captures values for later steps", async () => {

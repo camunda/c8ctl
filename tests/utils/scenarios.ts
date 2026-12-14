@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
+import { resolveEnvBasicAuth } from "../../src/core/index.ts";
 import { c8WithOptions } from "./cli.ts";
 import { pollUntil } from "./polling.ts";
 
@@ -660,7 +661,7 @@ export interface RunContext {
  * override never falls back to them.
  */
 export const CREDENTIAL_ENV =
-	/^(?:CAMUNDA_(?:USERNAME|PASSWORD|CLIENT_ID|CLIENT_SECRET|AUTH_STRATEGY|OAUTH_URL|TOKEN_AUDIENCE|TOKEN_SCOPE|CONSOLE_CLIENT_ID|CONSOLE_CLIENT_SECRET)|ZEEBE_CLIENT_ID|ZEEBE_CLIENT_SECRET)$/i;
+	/^(?:CAMUNDA_(?:USERNAME|PASSWORD|BASIC_AUTH_USERNAME|BASIC_AUTH_PASSWORD|CLIENT_ID|CLIENT_SECRET|AUTH_STRATEGY|OAUTH_URL|TOKEN_AUDIENCE|TOKEN_SCOPE|OAUTH_SCOPE|CONSOLE_CLIENT_ID|CONSOLE_CLIENT_SECRET)|ZEEBE_CLIENT_ID|ZEEBE_CLIENT_SECRET)$/i;
 
 export interface ClusterSettings {
 	baseUrl: string;
@@ -714,6 +715,10 @@ export function prepareScenario(
 		...scenario.env,
 	};
 	const baseUrl = env.CAMUNDA_BASE_URL;
+	// A profile on the default URL carries the final merged credentials
+	// (the cluster's, or the scenario's own, aliases included): the CLI
+	// ignores credential env vars once a profile is selected.
+	const profileAuth = resolveEnvBasicAuth(env);
 	if (scenario.profiles.length > 0) {
 		writeFileSync(
 			join(dataDir, "profiles.json"),
@@ -721,8 +726,10 @@ export function prepareScenario(
 				profiles: scenario.profiles.map((p) => ({
 					name: p.name,
 					baseUrl: p.baseUrl ?? baseUrl,
-					...(!p.baseUrl && user && { username: user }),
-					...(!p.baseUrl && password && { password }),
+					...(!p.baseUrl &&
+						profileAuth.username && { username: profileAuth.username }),
+					...(!p.baseUrl &&
+						profileAuth.password && { password: profileAuth.password }),
 				})),
 			}),
 		);
