@@ -881,12 +881,18 @@ describe("limbo plugins are adopted (#1049)", () => {
 		const inv = buildNpmInvocation({
 			args: ["install", "--prefix", pluginsDir],
 		});
-		const setup = spawnSync(inv.command, inv.args, {
-			encoding: "utf-8",
-			shell: inv.shell,
-			...(inv.cwd ? { cwd: inv.cwd } : {}),
-			env: { ...process.env, npm_config_offline: "true" },
-		});
+		// On Windows (shell: true) pass one pre-built command line with no
+		// argument array, as npm-exec.ts does, to avoid DEP0190.
+		const setup = spawnSync(
+			inv.shell ? [inv.command, ...inv.args].join(" ") : inv.command,
+			inv.shell ? [] : inv.args,
+			{
+				encoding: "utf-8",
+				shell: inv.shell,
+				...(inv.cwd ? { cwd: inv.cwd } : {}),
+				env: { ...process.env, npm_config_offline: "true" },
+			},
+		);
 		assert.strictEqual(setup.status, 0, `${setup.stdout}${setup.stderr}`);
 		writeRegistry([
 			{ name: NAME, source: "file:../src-victim" },
