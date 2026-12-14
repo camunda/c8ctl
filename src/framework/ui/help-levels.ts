@@ -434,6 +434,12 @@ export function buildBuiltinHelp(
 		if (second !== undefined && !second.startsWith("-")) {
 			const level = buildResourceHelp(verb, second);
 			if (level) return level;
+			// `c8ctl help list extension`: `list` is also a resource-first word.
+			const swapped = resolveHelpVerb(second, first);
+			if (swapped) {
+				const swappedLevel = buildResourceHelp(swapped, first);
+				if (swappedLevel) return swappedLevel;
+			}
 		}
 		return buildVerbHelp(verb);
 	}

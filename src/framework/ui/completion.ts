@@ -1517,11 +1517,11 @@ export function completeTokens(
 		return result("value", candidates);
 	}
 	if (current.startsWith("-")) {
-		return result("flag", flagCandidates(table));
+		return result("flag", flagCandidates(valueTable));
 	}
 
 	// At an empty cursor every applicable flag is valid too (#1194).
-	const flagsAtEmpty = current === "" ? flagCandidates(table) : [];
+	const flagsAtEmpty = current === "" ? flagCandidates(valueTable) : [];
 	if (positionals.length === 0) {
 		return result("verb", [
 			...infos.map((v) => ({

@@ -302,6 +302,37 @@ describe("help levels (#1194)", () => {
 		);
 	});
 
+	for (const topic of ["plugin", "plugins"]) {
+		test(`help ${topic} --json is pure JSON`, async () => {
+			const result = await c8WithEnv(
+				{ C8CTL_OUTPUT_MODE: "" },
+				"help",
+				topic,
+				"--json",
+			);
+			assert.strictEqual(result.status, 0, result.stderr);
+			assert.doesNotThrow(() => JSON.parse(result.stdout), result.stdout);
+		});
+	}
+
+	test("resource-first help where the resource is also a verb", () => {
+		assert.strictEqual(
+			buildBuiltinHelp(["list", "extension"])?.json.command,
+			buildBuiltinHelp(["extension", "list"])?.json.command,
+		);
+		assert.match(
+			buildBuiltinHelp(["list", "extension"])?.json.command ?? "",
+			/extension/,
+		);
+	});
+
+	test("flag completion before the resource offers resource flags", () => {
+		const values = completeLine("c8ctl search --st").candidates.map(
+			(c) => c.value,
+		);
+		assert.ok(values.includes("--state"), values.join(","));
+	});
+
 	test("catalog --resource matches API command aliases", () => {
 		const all = buildCatalog({ namespace: "cluster-api" });
 		const cmds = JSON.parse(JSON.stringify(all.namespaces[0].commands));

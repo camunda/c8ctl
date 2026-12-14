@@ -1402,7 +1402,9 @@ export async function showCommandHelp(
 	}
 	if (command === "plugin" || command === "plugins") {
 		showVirtualTopicHelp("plugin", "plugin");
-		console.log(`\n${renderPluginsListing(getPluginCommandsInfo())}`);
+		if (logger.mode !== "json") {
+			console.log(`\n${renderPluginsListing(getPluginCommandsInfo())}`);
+		}
 		return;
 	}
 
