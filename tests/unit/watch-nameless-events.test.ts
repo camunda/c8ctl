@@ -12,10 +12,11 @@
 
 import assert from "node:assert";
 import {
+	chmodSync,
 	mkdirSync,
 	mkdtempSync,
+	rmdirSync,
 	rmSync,
-	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -40,12 +41,25 @@ const TEST_TIMEOUT_MS = 90_000;
 const EVENT_DEADLINE_MS = 15_000;
 
 let testDir: string;
+/** Folders made unreadable by a test, made readable again after it. */
+const lockedDirs: string[] = [];
+/** Creates an unreadable folder at `dir`. */
+function mkdirLocked(dir: string): void {
+	lockedDirs.push(dir);
+	mkdirSync(dir, { mode: 0o000 });
+}
 
 beforeEach(() => {
 	testDir = mkdtempSync(join(tmpdir(), "c8ctl-watch-nameless-"));
 });
 
 afterEach(() => {
+	// An unreadable folder a test created cannot be removed recursively.
+	for (const dir of lockedDirs.splice(0)) {
+		try {
+			chmodSync(dir, 0o755);
+		} catch {}
+	}
 	rmSync(testDir, { recursive: true, force: true });
 });
 
@@ -167,8 +181,8 @@ describe("watch: events without a filename", () => {
 	test("descriptor mode reports an unreadable new matching path", {
 		timeout: TEST_TIMEOUT_MS,
 		skip:
-			process.platform === "win32" &&
-			"symlinks need elevated rights on Windows",
+			(process.platform === "win32" && "POSIX permissions only") ||
+			(process.getuid?.() === 0 && "root can read any folder"),
 	}, async () => {
 		const dir = join(testDir, "u");
 		mkdirSync(join(dir, "src"), { recursive: true });
@@ -194,7 +208,7 @@ describe("watch: events without a filename", () => {
 				ready,
 				`Watcher never reached readiness:\n${watch.getOutput()}`,
 			);
-			symlinkSync(join(dir, "missing"), join(dir, "src", "new.bpmn"));
+			mkdirLocked(join(dir, "src", "locked"));
 			const reported = await pollUntil(
 				async () => watch.getOutput().includes("Invalid resource selection"),
 				15000,
@@ -208,8 +222,8 @@ describe("watch: events without a filename", () => {
 	test("descriptor mode re-deploys a pending change after selection-error recovery", {
 		timeout: TEST_TIMEOUT_MS,
 		skip:
-			process.platform === "win32" &&
-			"symlinks need elevated rights on Windows",
+			(process.platform === "win32" && "POSIX permissions only") ||
+			(process.getuid?.() === 0 && "root can read any folder"),
 	}, async () => {
 		const dir = join(testDir, "r");
 		mkdirSync(join(dir, "src"), { recursive: true });
@@ -219,18 +233,20 @@ describe("watch: events without a filename", () => {
 		);
 		writeFileSync(join(dir, "src", "a.bpmn"), "<bpmn/>");
 		await withWatcher(dir, ["--project"], async (watch) => {
-			symlinkSync(join(dir, "missing.bpmn"), join(dir, "src", "new.bpmn"));
+			const locked = join(dir, "src", "locked");
+			mkdirLocked(locked);
 			const errorAt = await waitForOutput(
 				watch,
 				/Invalid resource selection/,
 				0,
 			);
-			// Recover: the link now resolves, and the pending file must
+			// Recover: the folder is readable again, and a file in it must
 			// still be picked up by a nameless event.
-			writeFileSync(join(dir, "missing.bpmn"), "<bpmn/>");
+			chmodSync(locked, 0o755);
+			writeFileSync(join(locked, "new.bpmn"), "<bpmn/>");
 			const recoveredAt = await waitForOutput(
 				watch,
-				/Change detected: [^\n]*src\/new\.bpmn/,
+				/Change detected: [^\n]*src\/locked\/new\.bpmn/,
 				errorAt,
 			);
 			// A later edit after recovery is still detected.
@@ -246,8 +262,8 @@ describe("watch: events without a filename", () => {
 	test("descriptor mode retries a retained edit after the broken path is removed", {
 		timeout: TEST_TIMEOUT_MS,
 		skip:
-			process.platform === "win32" &&
-			"symlinks need elevated rights on Windows",
+			(process.platform === "win32" && "POSIX permissions only") ||
+			(process.getuid?.() === 0 && "root can read any folder"),
 	}, async () => {
 		const dir = join(testDir, "rm");
 		mkdirSync(join(dir, "src"), { recursive: true });
@@ -257,8 +273,8 @@ describe("watch: events without a filename", () => {
 		);
 		writeFileSync(join(dir, "src", "a.bpmn"), "<bpmn/>");
 		await withWatcher(dir, ["--project"], async (watch) => {
-			const link = join(dir, "src", "new.bpmn");
-			symlinkSync(join(dir, "missing.bpmn"), link);
+			const link = join(dir, "src", "locked");
+			mkdirLocked(link);
 			writeFileSync(join(dir, "src", "a.bpmn"), "<bpmn v='2'/>");
 			const errorAt = await waitForOutput(
 				watch,
@@ -267,7 +283,7 @@ describe("watch: events without a filename", () => {
 			);
 			// Recover by removing the broken path: no stat of a candidate
 			// changes, yet the retained edit must be retried.
-			rmSync(link);
+			rmdirSync(link);
 			await waitForOutput(
 				watch,
 				/Change detected: [^\n]*src\/a\.bpmn/,
@@ -323,11 +339,11 @@ describe("watch: events without a filename", () => {
 			});
 		});
 
-		test("descriptor mode retries a pending edit after a named error and a nameless dangling-symlink removal", {
+		test("descriptor mode retries a pending edit after a named error and a nameless unreadable-folder removal", {
 			timeout: TEST_TIMEOUT_MS,
 			skip:
-				process.platform === "win32" &&
-				"symlinks need elevated rights on Windows",
+				(process.platform === "win32" && "POSIX permissions only") ||
+				(process.getuid?.() === 0 && "root can read any folder"),
 		}, async () => {
 			const dir = join(testDir, "mxd");
 			mkdirSync(join(dir, "src"), { recursive: true });
@@ -341,17 +357,17 @@ describe("watch: events without a filename", () => {
 				dir,
 				marker,
 				async (watch) => {
-					const link = join(dir, "src", "new.bpmn");
+					const link = join(dir, "src", "locked");
 					// A nameless event records the edit in the stat baseline
 					// while the selection still resolves...
 					writeFileSync(marker, "");
 					writeFileSync(join(dir, "src", "a.bpmn"), "<bpmn v='2'/>");
 					await new Promise((r) => setTimeout(r, 50));
 					// ...then, within the debounce window, a named event adds
-					// a dangling symlink: the resolution fails on the named
+					// an unreadable folder: the resolution fails on the named
 					// path and keeps the edit pending (--force).
 					rmSync(marker);
-					symlinkSync(join(dir, "missing.bpmn"), link);
+					mkdirLocked(link);
 					const errorAt = await waitForOutput(
 						watch,
 						/Invalid resource selection/,
@@ -360,7 +376,7 @@ describe("watch: events without a filename", () => {
 					// The removal arrives as a nameless event only, and no
 					// candidate's stat changes. No nameless event is injected.
 					writeFileSync(marker, "");
-					rmSync(link);
+					rmdirSync(link);
 					// Only output after the selection error counts: a deployment
 					// that fired before it proves no recovery.
 					await waitForOutput(

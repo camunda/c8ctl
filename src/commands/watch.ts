@@ -17,6 +17,7 @@ import {
 	basename,
 	dirname,
 	extname,
+	isAbsolute,
 	join,
 	relative,
 	resolve,
@@ -874,6 +875,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		}
 		for (const file of files) {
 			if (shuttingDown) return;
+			// An earlier deployment may have taken a while: recheck that the
+			// file was not swapped for (or moved under) a symlink meanwhile.
+			if (file !== target && hasSymlinkBelow(target, file)) continue;
 			const identity = realIdentity(file);
 			const claimed = ledger.record(identity, [identity]);
 			await deployForRecovery(
@@ -894,40 +898,27 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	 */
 	const listTreePruned = (dir: string, rules: Ignore | null): string[] => {
 		const out: string[] = [];
-		// Directory links are followed, as deployment follows them. Each
-		// entry carries the real paths of its own ancestors, so only a link
-		// back into its own chain (a cycle) is skipped: two aliases of one
-		// directory are both walked, keeping path-based ignore rules exact.
-		const stack: { path: string; ancestors: ReadonlySet<string> }[] = [
-			{ path: dir, ancestors: new Set() },
-		];
-		for (let entry = stack.pop(); entry !== undefined; entry = stack.pop()) {
-			const current = entry.path;
+		// Symlinks are skipped, files and folders alike, as a deploy scan
+		// skips them: a watched folder deploys only what is in it.
+		const stack = [dir];
+		for (
+			let current = stack.pop();
+			current !== undefined;
+			current = stack.pop()
+		) {
 			let dirents: Dirent[];
-			let chain: Set<string>;
 			try {
-				const real = realpathSync(current);
-				if (entry.ancestors.has(real)) continue;
-				chain = new Set(entry.ancestors);
-				chain.add(real);
 				dirents = readdirSync(current, { withFileTypes: true });
 			} catch (error) {
 				if (current === dir) throw error;
 				continue;
 			}
 			for (const dirent of dirents) {
+				if (dirent.isSymbolicLink()) continue;
 				const full = join(current, dirent.name);
-				let isDir = dirent.isDirectory();
-				if (dirent.isSymbolicLink()) {
-					try {
-						isDir = statSync(full).isDirectory();
-					} catch {
-						isDir = false;
-					}
-				}
-				if (isDir) {
+				if (dirent.isDirectory()) {
 					if (rules && isIgnored(rules, `${full}/`, ignoreBaseDir)) continue;
-					stack.push({ path: full, ancestors: chain });
+					stack.push(full);
 				} else {
 					out.push(full);
 				}
@@ -983,8 +974,10 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				if (!effectiveExtensions.includes(extname(file))) return false;
 				if (basename(file) === CAMUNDA_PROJECT_FILE) return false;
 				if (rules && isIgnored(rules, file, ignoreBaseDir)) return false;
+				// Like a deploy scan, skip symlinks; a watched path named
+				// explicitly may be one.
 				try {
-					return statSync(file).isFile();
+					return (file === target ? statSync(file) : lstatSync(file)).isFile();
 				} catch {
 					return false;
 				}
@@ -1046,7 +1039,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			if (rules && isIgnored(rules, file, ignoreBaseDir)) return false;
 			if (!isIgnored(always, file, ignoreBaseDir)) return false;
 			try {
-				return statSync(file).isFile();
+				return lstatSync(file).isFile();
 			} catch {
 				return false;
 			}
@@ -1508,6 +1501,14 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					}
 				}
 
+				// A symlink in a watched folder is not deployed, as in a
+				// deploy scan; a watched path named explicitly may be one.
+				// Checked right before the deploy: a file can turn into a
+				// symlink during the debounce (e.g. a git checkout).
+				if (!projectMode && isDirectory && hasSymlinkBelow(path, fullPath)) {
+					return;
+				}
+
 				// Deduplicate by content: a delayed native event, or a poll
 				// hit, for content already deployed (or present at startup)
 				// deploys nothing.
@@ -1930,4 +1931,30 @@ function realIdentity(path: string): string {
 	} catch {
 		return path;
 	}
+}
+
+/**
+ * Whether `file`, or any directory between `root` (exclusive) and it, is a
+ * symlink. A path that cannot be checked counts as one (fail closed). The
+ * explicitly watched `root` itself may be a symlink.
+ */
+function hasSymlinkBelow(root: string, file: string): boolean {
+	const rel = relative(root, file);
+	if (
+		rel === "" ||
+		rel === ".." ||
+		rel.startsWith(`..${sep}`) ||
+		isAbsolute(rel)
+	)
+		return true;
+	let current = root;
+	for (const part of rel.split(sep)) {
+		current = join(current, part);
+		try {
+			if (lstatSync(current).isSymbolicLink()) return true;
+		} catch {
+			return true;
+		}
+	}
+	return false;
 }
