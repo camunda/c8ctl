@@ -261,7 +261,7 @@ describe("limbo plugins are adopted (#1049)", () => {
 			posixOnly,
 			() => {
 				writeRegistry([c.reg]);
-				// The store guard (#1090) blocks while the fixture plugin sits
+				// The store guard blocks while the fixture plugin sits
 				// unregistered in the store; drop it when another name is upgraded.
 				if (c.reg.name !== NAME)
 					rmSync(join(dataDir, "plugins", "node_modules", NAME), {
@@ -412,7 +412,7 @@ describe("limbo plugins are adopted (#1049)", () => {
 		);
 	}
 
-	// Fail closed (#1108): no unregistered plugin is exempt as a dependency of
+	// Fail closed: no unregistered plugin is exempt as a dependency of
 	// another plugin, however that plugin is installed.
 	for (const [label, hoisted] of [
 		["a plugin's hoisted dependency still blocks", true],
