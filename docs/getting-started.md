@@ -68,14 +68,14 @@ Use `--modeler` / `--no-modeler` to force or skip the Desktop Modeler step regar
 
 ### Remove what setup installed
 
-`--remove` shows the setup-managed MCP entries, Camunda skills, a c8ctl-managed Desktop Modeler installation, the marker-listed blueprint files, and the local cluster before removing them:
+`--remove` shows the setup-managed MCP entries, Camunda skills, a c8ctl-managed Desktop Modeler installation, the marker-listed blueprint files, the Camunda-provided LLM connector secrets, and the local cluster before removing them:
 
 ```bash
 c8ctl setup --remove                        # preview what would be removed
 c8ctl setup --remove --yes                  # remove without prompting
 ```
 
-Confirm in the interactive prompt or pass `--yes` in non-interactive use; `--json` and `--dry-run` print only the removal preview. `--remove` cannot be combined with `--modeler`, `--no-modeler`, `--docs-mcp`, or `--blueprint`. Removal delegates to the owning commands — `c8ctl cluster stop --purge` followed by `c8ctl cluster purge`/`delete` per installed version (the cluster is stopped, and its runtime data and downloaded binaries are deleted — setup-deployed process state goes with the runtime data), `c8ctl mcp uninstall`, `c8ctl skills uninstall`, and `c8ctl modeler uninstall`. Local edits in skill folders and listed blueprint files are removed; untracked blueprint files are kept. The cluster step removes every cached Camunda 8 Run installation — including versions downloaded before or outside setup — together with their runtime data. Removal exits `0` when every requested action succeeds and `1` if any action fails; the other removal actions still run.
+Confirm in the interactive prompt or pass `--yes` in non-interactive use; `--json` and `--dry-run` print only the removal preview. `--remove` cannot be combined with `--modeler`, `--no-modeler`, `--docs-mcp`, or `--blueprint`. Removal delegates to the owning commands — `c8ctl llm remove` for the LLM connector secrets (removed first, while a c8run binary is still available), `c8ctl cluster stop --purge` followed by `c8ctl cluster purge`/`delete` per installed version (the cluster is stopped, and its runtime data and downloaded binaries are deleted — setup-deployed process state goes with the runtime data), `c8ctl mcp uninstall`, `c8ctl skills uninstall`, and `c8ctl modeler uninstall`. Local edits in skill folders and listed blueprint files are removed; untracked blueprint files are kept. The cluster step removes every cached Camunda 8 Run installation — including versions downloaded before or outside setup — together with their runtime data. Removal exits `0` when every requested action succeeds and `1` if any action fails; the other removal actions still run.
 
 ## Manage Camunda Desktop Modeler
 
@@ -223,6 +223,17 @@ remote service. The command checks that it can reach the service before
 opening sign-in and exits with guidance if it cannot. In a non-interactive
 terminal, open the login URL printed by the command. Sign-in waits for 300
 seconds by default; `--timeout` accepts a value from 1 to 3600 seconds.
+
+To remove the three secrets again — no key service or sign-in needed:
+
+```bash
+c8ctl llm remove
+```
+
+Only the `CAMUNDA_PROVIDED_LLM_*` secrets are deleted; every other secret is
+left untouched, and secrets that are not set are skipped. `--dry-run` previews
+which of the three are present without deleting them. `c8ctl setup --remove`
+runs this cleanup before tearing down the local cluster.
 `--dry-run` shows the service origin and secret names without contacting the
 service or changing the local cluster.
 
