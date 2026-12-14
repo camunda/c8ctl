@@ -36,7 +36,7 @@ jobs:
       # Optional: rewrite the generated post with an LLM summary here (deterministic grouping by default).
       - id: date
         run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
-      - uses: peter-evans/create-pull-request@v7
+      - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           add-paths: site/src/content/blog/
           branch: weekly-digest/${{ steps.date.outputs.day }}
