@@ -32,7 +32,7 @@ A failure of the gate itself (Vault unreachable, an API error) also blocks. Re-r
 
 To unblock a release:
 
-- **Fix the alert**, or **dismiss it in the Security tab with a reason** if it is a false positive or a tolerable risk. Example: the dev-only `tar`/`glob`/`minimatch`/`undici` alerts inside the npm that `@semantic-release/npm` bundles are dismissed as tolerable risk until https://github.com/npm/cli/issues/10404 is fixed. This is the normal fix.
+- **Fix the alert**, or **dismiss it in the Security tab with a reason** if it is a false positive or a tolerable risk. This is the normal fix.
 - **Override (hotfixes only):** set the repository variables `SECURITY_GATE_OVERRIDE_REASON` and `SECURITY_GATE_OVERRIDE_EXPIRES` (`YYYY-MM-DD`, at most 30 days ahead). While valid, findings and gate errors become warnings. Remove both variables after the release.
 
 ## Branch and channel strategy
@@ -48,6 +48,20 @@ We publish two “streams”:
   - versions look like `2.0.0`
 
 This is controlled by the `branches` setting in [.releaserc.json](.releaserc.json).
+
+## How a release is published
+
+[.releaserc.json](.releaserc.json) runs these plugins in order:
+
+1. `@semantic-release/commit-analyzer` and `@semantic-release/release-notes-generator` pick the version and write the notes.
+2. `@semantic-release/exec` writes the version into `package.json` (`npm version --no-git-tag-version`), then runs [`scripts/release/npm-publish.mjs`](scripts/release/npm-publish.mjs), which publishes with `npm publish --tag <alpha|latest>`. `prepublishOnly` builds `dist/` first.
+3. `@semantic-release/github` creates the tag, the GitHub release and the "released in" comments.
+
+Publishing uses the npm that comes with the runner's Node. It authenticates with npm trusted publishing (GitHub OIDC, the job's `id-token: write`); there is no npm token. The script refuses an npm older than 11.5.1, the first with trusted publishing, and the workflow's "Smoke GitHub OIDC token exchange" step checks the exchange works before anything is tagged.
+
+c8ctl does not use `@semantic-release/npm`. It installs its own copy of npm, whose bundled `tar`, `glob`, `minimatch` and `undici` carry advisories that no npm release fixes yet (https://github.com/npm/cli/issues/10404), and those copies can't be patched with `overrides`. `semantic-release` still depends on it as a default plugin, so `package.json` replaces it with an empty stub (`scripts/release/no-npm-plugin`, through `overrides`) that throws if it is ever loaded. Don't add it back. `tests/unit/release-config.test.ts` guards this.
+
+The script never moves dist-tags. semantic-release would ask for that (`add-channel`) only if a version released on one branch became reachable from a branch of another channel; with alpha prereleases on `main` and stable releases on `release`, a promotion publishes a new stable version instead. The script fails loudly if it is ever asked.
 
 ## npm publishing and OIDC
 

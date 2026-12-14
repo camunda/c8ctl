@@ -22,8 +22,10 @@ import { pollUntil } from "../utils/polling.ts";
 import { startWatchProcess } from "../utils/watch-process.ts";
 
 const POLL_INTERVAL_MS = 100;
-const STARTUP_TIMEOUT_MS = 5_000;
-const EXIT_TIMEOUT_MS = 5_000;
+// Startup and early-exit deadlines are safety nets for loaded runners. The
+// readiness output and exit status are the signals these tests assert.
+const STARTUP_TIMEOUT_MS = 30_000;
+const EXIT_TIMEOUT_MS = 30_000;
 // SIGINT shutdown does I/O (close fs watchers, abort in-flight HTTP, drain
 // the event loop). On a loaded CI runner that sometimes takes longer than
 // the missing-path early-exit, so we use a more generous budget for the

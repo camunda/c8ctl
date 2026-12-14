@@ -1,0 +1,107 @@
+# Plugin scaffold: init plugin
+
+`c8 init plugin <name>` creates a new TypeScript plugin project,
+`c8ctl-plugin-<name>`, in the current directory from c8ctl's template. A name
+that already starts with `c8ctl-plugin-` is not prefixed twice; without a name
+the plugin is called `myplugin`.
+
+Prerequisites: none (no cluster, no network). Building and loading the scaffold
+needs npm and the network and is a `manual:` step.
+
+## Phase 1: create
+
+### init creates the scaffold
+
+```sh
+c8 init plugin my-plugin
+```
+
+```expect contains
+Creating plugin: c8ctl-plugin-my-plugin...
+```
+
+```expect contains
+Plugin scaffolding created successfully!
+```
+
+```expect contains
+cd c8ctl-plugin-my-plugin
+```
+
+### The prefix is not added twice
+
+```sh
+c8 init plugin c8ctl-plugin-prefixed
+```
+
+```expect contains
+cd c8ctl-plugin-prefixed
+```
+
+```expect not-contains
+c8ctl-plugin-c8ctl-plugin-prefixed
+```
+
+### Without a name the plugin is called myplugin
+
+```sh
+c8 init plugin
+```
+
+```expect contains
+cd c8ctl-plugin-myplugin
+```
+
+## Phase 2: errors
+
+### An existing directory is not overwritten
+
+```sh
+c8 init plugin my-plugin
+```
+
+exit: 1
+
+```expect contains stderr
+Directory "c8ctl-plugin-my-plugin" already exists.
+```
+
+```expect contains
+Choose a different name or remove the existing directory
+```
+
+### The prefix alone is not a name
+
+```sh
+c8 init plugin c8ctl-plugin-
+```
+
+exit: 1
+
+```expect contains stderr
+Plugin name cannot be empty.
+```
+
+### manual: a name that is not a valid npm package name is rejected
+
+```sh
+c8 init plugin "bad name"
+```
+
+The command fails with exit code 1 and creates no directory; so do names with
+`/`, `..` or upper-case letters (`c8 init plugin ../escaped`,
+`c8 init plugin My_Plugin`). Today all of them create a scaffold: known bug
+https://github.com/camunda/c8ctl/issues/1247.
+
+## Phase 3: use the scaffold
+
+### manual: the scaffold builds, loads and runs
+
+```sh
+c8 init plugin hello-world
+```
+
+Follow the printed next steps: `cd c8ctl-plugin-hello-world`, `npm install`,
+`npm run build`, `c8 load plugin --from file://$PWD`. Then `c8 hello` prints the
+template's greeting, `c8 help plugins` lists the `hello` command, and
+`c8 unload plugin c8ctl-plugin-hello-world` removes it again.

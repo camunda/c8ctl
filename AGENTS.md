@@ -306,7 +306,7 @@ npm run build && npm test
 
 Never skip the lint and type-check steps before pushing.
 
-- **only use** Node.js 22 LTS (22.20.0 or later, for OpenSSL 3.5 post-quantum TLS) and respect [.nvmrc](.nvmrc)
+- develop on Node.js 26 LTS and respect [.nvmrc](.nvmrc): the release tooling (`semantic-release` 26 and its plugins) needs Node 26.13 or later, and CI's lint, typecheck, architecture and release jobs run on 26. c8ctl itself still supports Node 22.20+ and 24.5+ (`engines`; 22.20 is the first with OpenSSL 3.5 post-quantum TLS), and the unit and integration matrix keeps testing 22, 24 and 26, so don't use an API newer than Node 22 in `src/` (`@types/node` stays on 22 to catch that). On Node 22 or 24, `npm ci` warns `EBADENGINE` for the release tools; that is expected
 - this is a native Node.js project running TS files
 - there is no build step for development. Only compile for test purposes or release.
 - run `npm run build` before `npm test` — this enables the full test suite and prevents build-dependent tests from being skipped. It also catches compilation and type errors early.
@@ -320,6 +320,18 @@ Never skip the lint and type-check steps before pushing.
 - `CAMUNDA_BASE_URL` — the explicit cluster address (there is no fallback; today it must be on `http://localhost:8080`, which parts of the suite address directly).
 
 CI sets both for its throwaway Docker cluster. Agents must not set them unless the engineer has started a disposable cluster for this purpose: on shared machines, localhost:8080 may be a live engine ([#1074](https://github.com/camunda/c8ctl/issues/1074)).
+
+#### Acceptance scenarios
+
+`npm run test:scenarios [-- <file | directory | glob> …]` runs the Markdown scenarios in `tests/scenarios/` (format: [tests/scenarios/README.md](tests/scenarios/README.md)) behind the same opt-in gate as the integration tests. A PR's integration job runs the scenarios it adds or changes plus those of the commands it touches (`scripts/select-scenarios.ts`); `.github/workflows/scenarios-nightly.yml` runs all of them nightly on the integration matrix. `npm run test-plan` writes the release checklist.
+
+#### CI shape and time budget
+
+- **One Node version source.** `.nvmrc` is the only place the toolchain version is set. Every single-version job (lint, typecheck, architecture, build, audit, release, the agentic jobs) uses `node-version-file: .nvmrc`; only the unit and integration test matrices name versions (22, 24, 26), on purpose. Do not add a `node-version:` literal elsewhere; `tests/unit/ci-workflows.test.ts` guards this.
+- **Build once.** The `Build` job in `test.yml` runs `build:dist` once per run and uploads `dist/`; unit shards download it and run `scripts/run-unit-tests.ts` directly instead of `npm run test:unit` (which rebuilds).
+- **Release does not re-test.** The merge queue runs `test.yml` on the commit that lands on `main`, so `release.yml`'s `Tested in merge queue` job looks up that successful `merge_group` run and skips the suite. Only a commit without one (a push that bypassed the queue) runs the suite before publishing.
+- **macOS runs Node 26 only on PRs.** macOS runners are scarce and bill at 10× Linux, and macOS-only bugs rarely depend on the Node version, so a `pull_request` run tests macOS on Node 26 alone (6 shards instead of 18; Linux and Windows keep 22/24/26). The full macOS matrix runs in the merge queue (`merge_group`), on the weekly `schedule` run on main (a failure opens or updates an issue), on `workflow_dispatch`, and on a PR labelled `ci:full-macos` (read on the next push or reopen; adding a label does not trigger a run, since any label would cancel and re-run the matrix) — add that label to platform-sensitive changes (file watching, data/cache directories, `open`, shell completion, installers). Guarded by `tests/unit/ci-workflows.test.ts`.
+- **Time budget.** PR `Test` wall time: p50 ≤ 6 min, p90 ≤ 8 min. A change that pushes CI past it needs a reason in its PR (or a matching cut elsewhere).
 
 #### Release security gate
 
@@ -379,6 +391,8 @@ The flag is **not** applied to `test:unit` because the unit suite has 66 files a
 - for every implementation, make sure to add or update tests that cover the new functionality. This includes unit tests for individual functions and integration tests for end-to-end scenarios. Tests should be comprehensive and cover edge cases to ensure the robustness of the codebase.
 
 - in any test, only use the implemented CLI commands to interact with the system. Avoid using internal functions or direct API calls in tests, as this can lead to brittle tests that are tightly coupled to the implementation. By using the cli commands, you ensure that your tests are more resilient to changes in the underlying code and better reflect real-world usage.
+
+- every PR that adds or changes user-facing behaviour (a command, a flag, output, an error or exit code) adds or updates an acceptance scenario under [`tests/scenarios/`](tests/scenarios/README.md): a Markdown test plan that `npm run test:scenarios` runs (with the same `C8CTL_INTEGRATION`/`CAMUNDA_BASE_URL` gate as the integration tests) and `npm run test-plan` turns into the release checklist. The coverage guard [`tests/unit/scenario-coverage.test.ts`](tests/unit/scenario-coverage.test.ts) enforces it: every curated `verb:resource` and non-global flag in `COMMAND_REGISTRY` must be exercised by a scenario or listed in `tests/scenarios/coverage-allowlist.json`, and that allow-list may only shrink (remove an entry once a scenario covers it; never add one for a new command). Generated `cluster-api` and `hub` operations are out of scope.
 
 - don't use Promises in tests to wait for the overall system status to settle. Instead, use the polling helper from [tests/utils/polling.ts](tests/utils/polling.ts) to wait for specific conditions to be met.
 
@@ -771,6 +785,7 @@ The key format is `"verb:resource"`. For resourceless verbs (like `deploy`), use
 - **Behaviour tests** — `c8('myverb', 'my-resource', '--dry-run')` proves end-to-end dispatch
 - **Help tests** — verify the command appears in help output
 - **Completion tests** — the new command is automatically included in shell completions (derived from registry)
+- **Acceptance scenario** — a `tests/scenarios/<area>/<name>.md` that exercises the command and each of its flags (the coverage guard fails otherwise)
 
 #### What you get for free
 

@@ -46,6 +46,9 @@ writeFileSync(
  * before the CLI path (e.g. `--import <preload>`), which avoids quoting paths
  * into `NODE_OPTIONS`. `env` is merged over the deterministic test env; an
  * `undefined` value removes the variable. `cwd` sets the working directory.
+ * `isolatedEnv` builds the env from an empty base instead: only `env` plus
+ * the few process-level variables Node needs ({@link ISOLATED_BASE_ENV}),
+ * so nothing (credentials included) is inherited from the parent.
  */
 export interface C8Options {
 	timeout?: number;
@@ -53,6 +56,29 @@ export interface C8Options {
 	nodeArgs?: string[];
 	env?: Record<string, string | undefined>;
 	cwd?: string;
+	isolatedEnv?: boolean;
+}
+
+/**
+ * The only parent variables an `isolatedEnv` child sees: how to find
+ * programs and the temp dir. No cluster, credential or proxy settings.
+ */
+export const ISOLATED_BASE_ENV = [
+	"PATH",
+	"Path",
+	"SystemRoot",
+	"TMPDIR",
+	"TEMP",
+	"TMP",
+] as const;
+
+function isolatedBaseEnv(): NodeJS.ProcessEnv {
+	const env: NodeJS.ProcessEnv = {};
+	for (const key of ISOLATED_BASE_ENV) {
+		if (process.env[key] !== undefined) env[key] = process.env[key];
+	}
+	env.NODE_COMPILE_CACHE = process.env.NODE_COMPILE_CACHE ?? COMPILE_CACHE_DIR;
+	return env;
 }
 
 export { DEFAULT_CLI_TIMEOUT };
@@ -117,7 +143,10 @@ export async function c8WithOptions(
 	opts: C8Options,
 	...args: string[]
 ): Promise<SpawnResult> {
-	const env: NodeJS.ProcessEnv = { ...buildChildEnv(), ...opts.env };
+	const env: NodeJS.ProcessEnv = {
+		...(opts.isolatedEnv ? isolatedBaseEnv() : buildChildEnv()),
+		...opts.env,
+	};
 	for (const [key, value] of Object.entries(opts.env ?? {})) {
 		if (value === undefined) delete env[key];
 	}
@@ -155,7 +184,10 @@ export function c8WithClosedStdout(
 	opts: C8Options,
 	...args: string[]
 ): Promise<{ status: number | null; stderr: string }> {
-	const env: NodeJS.ProcessEnv = { ...buildChildEnv(), ...opts.env };
+	const env: NodeJS.ProcessEnv = {
+		...(opts.isolatedEnv ? isolatedBaseEnv() : buildChildEnv()),
+		...opts.env,
+	};
 	for (const [key, value] of Object.entries(opts.env ?? {})) {
 		if (value === undefined) delete env[key];
 	}
@@ -195,7 +227,10 @@ export function c8SignalledWhen(
 	opts: C8Options & { signal: NodeJS.Signals; when: () => boolean },
 	...args: string[]
 ): Promise<{ status: number | null; stdout: string; stderr: string }> {
-	const env: NodeJS.ProcessEnv = { ...buildChildEnv(), ...opts.env };
+	const env: NodeJS.ProcessEnv = {
+		...(opts.isolatedEnv ? isolatedBaseEnv() : buildChildEnv()),
+		...opts.env,
+	};
 	for (const [key, value] of Object.entries(opts.env ?? {})) {
 		if (value === undefined) delete env[key];
 	}

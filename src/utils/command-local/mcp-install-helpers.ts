@@ -26,7 +26,6 @@ import {
 	type ParseOptions,
 	parse,
 	parseTree,
-	SyntaxKind,
 } from "jsonc-parser";
 import { isRecord } from "../../core/index.ts";
 import { executableIsOnPath } from "./skills-install-helpers.ts";
@@ -229,10 +228,11 @@ function findCommaOffset(
 	const scanner = createScanner(content, true);
 	scanner.setPosition(start);
 	while (scanner.getPosition() < end) {
-		const token = scanner.scan();
+		scanner.scan();
 		const offset = scanner.getTokenOffset();
-		if (token === SyntaxKind.EOF || offset >= end) return undefined;
-		if (token === SyntaxKind.CommaToken) return offset;
+		if (offset >= end || offset >= content.length) return undefined;
+		// Avoid accessing jsonc-parser's ambient const enum with verbatimModuleSyntax.
+		if (content[offset] === ",") return offset;
 	}
 	return undefined;
 }

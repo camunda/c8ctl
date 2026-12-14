@@ -61,7 +61,7 @@ describe("agentic controller trust boundary", () => {
 		assert.match(yaml, /permissions:\n {2}contents: read/);
 		assert.match(yaml, /ref: \$\{\{ github\.sha \}\}/);
 		assert.match(yaml, /persist-credentials: false/);
-		assert.match(yaml, /node-version: "22"/);
+		assert.match(yaml, /node-version-file: \.nvmrc/);
 		assert.match(
 			yaml,
 			/node --experimental-strip-types scripts\/agentic\/coordinator\.ts/,

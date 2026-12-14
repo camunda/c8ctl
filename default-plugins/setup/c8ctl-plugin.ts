@@ -50,8 +50,12 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ProcessInstanceKey } from "@camunda8/orchestration-cluster-api";
 import {
+	createClientFromConfig,
 	DEFAULT_PROFILE,
+	DEFAULT_PROFILE_CONFIG,
+	getProfile,
 	isRecord,
+	profileToClusterConfig,
 	renderCommandFailure,
 } from "../../src/core/index.ts";
 import type {
@@ -758,7 +762,7 @@ async function runBlueprintDeploy(
 	}
 	logger.info(`Starting a ${SETUP_BLUEPRINT.name} process instance...`);
 	const created = await createProcessInstance({
-		target: { client: c8ctl.createClient(DEFAULT_PROFILE) },
+		target: { client: localClient() },
 		tenantId: LOCAL_TENANT_ID,
 		processDefinitionId: processId,
 		...(SETUP_BLUEPRINT.startVariables !== undefined && {
@@ -836,6 +840,21 @@ async function runSkillsInstall(
 }
 
 /**
+ * The client for the local cluster: the saved 'local' profile, or — after a
+ * deliberate `remove profile local` — the built-in default in memory,
+ * without re-saving it.
+ */
+function localClient() {
+	if (getProfile(DEFAULT_PROFILE)) return c8ctl.createClient(DEFAULT_PROFILE);
+	return createClientFromConfig(
+		profileToClusterConfig(DEFAULT_PROFILE_CONFIG),
+		{
+			env: {},
+		},
+	);
+}
+
+/**
  * The `mcp install` command (mcp plugin) owns MCP configuration; setup runs it as
  * a child process pinned to the local profile (the docs server needs no
  * profile). The child's "MCP configuration: …" lines are the step's
@@ -847,6 +866,19 @@ function runMcpInstall(docs: boolean): StepExecutor {
 		// Pre-flight with the same detection rules the installer uses, so
 		// a machine without a known harness soft-skips instead of failing
 		// the step on the child's "no harness" error.
+		// The MCP entry references a saved profile; after a deliberate
+		// `remove profile local` there is none to reference.
+		if (!docs && !getProfile(DEFAULT_PROFILE)) {
+			return {
+				status: "skipped",
+				reason: `The '${DEFAULT_PROFILE}' profile was removed.`,
+				nextSteps: [
+					// Recreate it with the built-in Basic-auth defaults, not an empty profile.
+					`c8ctl add profile ${DEFAULT_PROFILE} --baseUrl=${DEFAULT_PROFILE_CONFIG.baseUrl} --username=demo --password=demo`,
+					`c8ctl mcp install --profile ${DEFAULT_PROFILE}`,
+				],
+			};
+		}
 		if (detectMcpHarnesses().length === 0) {
 			return {
 				status: "skipped",
@@ -2020,6 +2052,18 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 	// the run left behind, what to do with it); without one but with a
 	// running cluster, point at the first process run instead.
 	const nextSteps: string[] = [];
+	// The follow-up commands below pin `--profile local`. After a deliberate
+	// `remove profile local` setup ran on the built-in default in
+	// memory, so name recreating the profile as their prerequisite.
+	if (
+		(run.blueprintDir || run.clusterStarted) &&
+		!getProfile(DEFAULT_PROFILE)
+	) {
+		nextSteps.push(
+			`The '${DEFAULT_PROFILE}' profile was removed; recreate it first:`,
+			`  c8ctl add profile ${DEFAULT_PROFILE} --baseUrl=${DEFAULT_PROFILE_CONFIG.baseUrl} --username=demo --password=demo`,
+		);
+	}
 	if (run.blueprintDir) {
 		// Outcome lines describe the started instance — claim them only
 		// when the deploy step actually started one. On a failed deploy

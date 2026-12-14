@@ -191,7 +191,10 @@ function deriveVerbInfos(pluginCommandsInfo: PluginCommandInfo[]): VerbInfo[] {
 		infos.push({
 			verb: cmd.commandName,
 			description: cmd.description ?? "",
-			resources: (cmd.subcommands ?? []).map((s) => s.name),
+			resources: (cmd.subcommands ?? []).flatMap((s) => [
+				s.name,
+				...(s.aliases ?? []),
+			]),
 			aliases: [],
 			fileComplete: false,
 			passthrough: cmd.passthrough === true,

@@ -16,7 +16,7 @@
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { buildWithNoWarnings } from "./esbuild-build.ts";
 
 const require = createRequire(import.meta.url);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -93,19 +93,22 @@ const lines = [
 	"",
 ];
 
-await build({
-	stdin: {
-		contents: lines.join("\n"),
-		resolveDir: root,
-		sourcefile: "bpmnlint-vendor-entry.cjs",
-		loader: "js",
+await buildWithNoWarnings(
+	{
+		stdin: {
+			contents: lines.join("\n"),
+			resolveDir: root,
+			sourcefile: "bpmnlint-vendor-entry.cjs",
+			loader: "js",
+		},
+		bundle: true,
+		format: "cjs",
+		platform: "node",
+		outfile: resolve(root, "dist/vendor/bpmnlint.cjs"),
+		logLevel: "warning",
 	},
-	bundle: true,
-	format: "cjs",
-	platform: "node",
-	outfile: resolve(root, "dist/vendor/bpmnlint.cjs"),
-	logLevel: "warning",
-});
+	"build:vendor:bpmnlint",
+);
 
 console.log(
 	`build:vendor:bpmnlint — bundled ${bpmnlintRuleNames.length} bpmnlint rules + ` +

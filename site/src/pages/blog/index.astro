@@ -1,0 +1,30 @@
+---
+import Base from "../../layouts/Base.astro";
+import { formatDate, getPosts } from "../../lib/posts";
+import { url } from "../../lib/url";
+
+const posts = await getPosts();
+---
+
+<Base title="Blog" section="blog" description="News and release digests for c8ctl, the Camunda 8 CLI.">
+	<div class="wrap narrow">
+		<h1 class="page-title">Blog</h1>
+		<p class="section-lede">News and release digests for c8ctl. <a href={url("rss.xml")}>Subscribe via RSS</a>.</p>
+		<ul class="post-list">
+			{
+				posts.map((p) => (
+					<li>
+						<h2><a href={url(`blog/${p.id}/`)}>{p.data.title}</a></h2>
+						<div class="meta">
+							<time datetime={p.data.date.toISOString()}>{formatDate(p.data.date)}</time>
+							<span class="tags">
+								{p.data.tags.map((t) => <a href={url(`tags/${t}/`)}>#{t}</a>)}
+							</span>
+						</div>
+						<p>{p.data.summary}</p>
+					</li>
+				))
+			}
+		</ul>
+	</div>
+</Base>

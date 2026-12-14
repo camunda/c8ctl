@@ -177,103 +177,78 @@ describe("Cluster Plugin – commands export", () => {
 // ---------------------------------------------------------------------------
 
 describe("Cluster Plugin – command usage output", () => {
+	// Help is rendered by the host from the plugin's metadata: the
+	// handler only asks for it through `ctx.showHelp`. The rendered content
+	// is covered by the `c8ctl help cluster` tests in help-behaviour.test.ts.
 	let captured: string[];
 	let originalLog: typeof console.log;
-	let originalFetch: typeof globalThis.fetch;
+	let originalError: typeof console.error;
 
 	beforeEach(() => {
 		captured = [];
 		originalLog = console.log;
-		originalFetch = globalThis.fetch;
+		originalError = console.error;
 		console.log = (...args: unknown[]) => {
 			captured.push(args.map(String).join(" "));
 		};
-		// Stub fetch so usage tests never hit the network
-		globalThis.fetch = async () => {
-			throw new Error("offline");
+		console.error = (...args: unknown[]) => {
+			captured.push(args.map(String).join(" "));
 		};
-		plugin._resetDynamicAliasCache();
 	});
 
 	afterEach(() => {
 		console.log = originalLog;
-		globalThis.fetch = originalFetch;
-		plugin._resetDynamicAliasCache();
+		console.error = originalError;
 	});
 
-	test("prints usage when called with no arguments", async () => {
-		await plugin.commands.cluster([]);
-
-		const output = captured.join("\n");
-		assert.ok(output.includes("Usage"), "Should print usage header");
-		assert.ok(output.includes("start"), 'Usage should mention "start"');
-		assert.ok(output.includes("stop"), 'Usage should mention "stop"');
-	});
-
-	test("prints usage and fails when called with an invalid subcommand", async () => {
+	test("asks the host for help when called with no arguments", async () => {
+		let calls = 0;
 		const originalExitCode = process.exitCode;
 		try {
-			await plugin.commands.cluster(["invalid"]);
-			assert.equal(process.exitCode, 1);
-			assert.ok(captured.join("\n").includes("Usage"));
+			await plugin.commands.cluster([], undefined, {
+				showHelp: async () => {
+					calls += 1;
+				},
+			});
+			assert.equal(calls, 1);
+			assert.notEqual(process.exitCode, 1);
 		} finally {
 			process.exitCode = originalExitCode;
 		}
 	});
 
-	test("usage mentions version option", async () => {
-		await plugin.commands.cluster([]);
-
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("--c8-version"),
-			"Should document --c8-version flag",
-		);
+	test("asks the host for help and fails on an invalid subcommand", async () => {
+		let calls = 0;
+		const originalExitCode = process.exitCode;
+		try {
+			await plugin.commands.cluster(["invalid"], undefined, {
+				showHelp: async () => {
+					calls += 1;
+				},
+			});
+			assert.equal(calls, 1);
+			assert.equal(process.exitCode, 1);
+			assert.ok(captured.join("\n").includes('Unknown subcommand "invalid"'));
+		} finally {
+			process.exitCode = originalExitCode;
+		}
 	});
 
-	test("usage mentions --debug flag", async () => {
+	test("points at c8ctl help cluster when the host has no showHelp", async () => {
 		await plugin.commands.cluster([]);
-
-		const output = captured.join("\n");
-		assert.ok(output.includes("--debug"), "Should document --debug flag");
+		assert.ok(captured.join("\n").includes("c8ctl help cluster"));
 	});
 
-	test("usage mentions secrets subcommand", async () => {
-		await plugin.commands.cluster([]);
-
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("secrets"),
-			'Should document "secrets" subcommand',
+	test("keeps no hand-built usage block in the handler", () => {
+		const source = readFileSync(
+			join(
+				import.meta.dirname,
+				"../../default-plugins/cluster/c8ctl-plugin.js",
+			),
+			"utf-8",
 		);
-	});
-
-	test("usage contains examples", async () => {
-		await plugin.commands.cluster([]);
-
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("Examples"),
-			"Should contain an Examples section",
-		);
-	});
-
-	test("usage lists version aliases", async () => {
-		await plugin.commands.cluster([]);
-
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("Version aliases:"),
-			"Should contain a Version aliases section",
-		);
-		assert.ok(
-			/^\s+alpha\s+→/m.test(output),
-			"Should list the alpha alias with arrow separator",
-		);
-		assert.ok(
-			/^\s+stable\s+→/m.test(output),
-			"Should list the stable alias with arrow separator",
-		);
+		assert.ok(!source.includes("printLine('Usage:')"));
+		assert.ok(!source.includes("printLine('Subcommands:')"));
 	});
 });
 
@@ -789,81 +764,6 @@ describe("Cluster Plugin – status and list subcommands", () => {
 		assert.ok(
 			!output.includes("Usage:"),
 			"list subcommand should not print usage",
-		);
-	});
-
-	test("usage mentions status subcommand", async () => {
-		await plugin.commands.cluster([]);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("status"),
-			'Usage should mention "status" subcommand',
-		);
-	});
-
-	test("usage mentions list subcommand", async () => {
-		await plugin.commands.cluster([]);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("list"),
-			'Usage should mention "list" subcommand',
-		);
-	});
-
-	test("usage mentions logs subcommand", async () => {
-		await plugin.commands.cluster([]);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("logs"),
-			'Usage should mention "logs" subcommand',
-		);
-	});
-
-	test("usage mentions list-remote subcommand", async () => {
-		await plugin.commands.cluster([]);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("list-remote"),
-			'Usage should mention "list-remote" subcommand',
-		);
-	});
-
-	test("usage mentions install subcommand", async () => {
-		await plugin.commands.cluster([]);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("install"),
-			'Usage should mention "install" subcommand',
-		);
-	});
-
-	test("usage mentions delete subcommand", async () => {
-		await plugin.commands.cluster([]);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("delete"),
-			'Usage should mention "delete" subcommand',
-		);
-	});
-
-	test("usage shows stable as default alias", async () => {
-		await plugin.commands.cluster([]);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("default: stable"),
-			"Usage should show stable as the default",
-		);
-	});
-
-	test("stop usage does not show a [<version>] argument", async () => {
-		await plugin.commands.cluster([]);
-		const output = captured.join("\n");
-		// The stop line should just be 'c8ctl cluster stop' with no version arg
-		const stopLine = output.split("\n").find((l) => l.includes("cluster stop"));
-		assert.ok(stopLine, "Should have a stop usage line");
-		assert.ok(
-			!stopLine?.includes("[<version>]"),
-			"stop usage should not show [<version>]",
 		);
 	});
 });

@@ -5,10 +5,17 @@ on:
 
   pull_request:
     branches: [ main ]
+    # No `labeled` trigger: every label (area/*, needs-triage, ...) would cancel
+    # the in-flight run and re-run the matrix. `ci:full-macos` takes effect on the
+    # next push or reopen
+    types: [ opened, synchronize, reopened ]
   # A merge queue on main needs `Tests passed` (test-gate) on merge-group refs.
   # Agentic jobs are gated on inputs.agentic_task, which is empty here, so they skip.
   merge_group:
     types: [ checks_requested ]
+  # Weekly full-matrix run on main, including macOS on every Node version
+  schedule:
+    - cron: '17 4 * * 1'
   workflow_dispatch:
     inputs:
       agentic_task:
@@ -49,7 +56,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version-file: .nvmrc
       - id: revision
         name: Authenticate reserved PR, base, and synthetic merge
         env:
@@ -73,10 +80,10 @@ jobs:
           ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
           persist-credentials: false
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js (from .nvmrc)
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version-file: .nvmrc
           cache: 'npm'
 
       - name: Install dependencies
@@ -106,10 +113,10 @@ jobs:
           ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
           persist-credentials: false
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js (from .nvmrc)
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version-file: .nvmrc
           cache: 'npm'
 
       - name: Install dependencies
@@ -132,10 +139,10 @@ jobs:
           ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
           persist-credentials: false
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js (from .nvmrc)
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version-file: .nvmrc
           cache: 'npm'
 
       - name: Install dependencies
@@ -144,10 +151,47 @@ jobs:
       - name: Architecture guards
         run: npm run check:architecture
 
+  # Builds dist/ once per run; every unit shard downloads it instead of
+  # running `build:dist` itself (#669). dist/ is plain JavaScript, so one
+  # build serves every OS and Node leg.
+  build:
+    name: Build
+    needs: [agentic-revision]
+    if: ${{ !cancelled() && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js (from .nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build dist
+        run: npm run build:dist
+
+      - name: Upload dist
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
   unit-test:
     name: Unit Test (Node ${{ matrix.node }} / ${{ matrix.os }} / shard ${{ matrix.shard }})
-    needs: [agentic-revision, lint, typecheck]
-    if: ${{ !cancelled() && needs.lint.result == 'success' && needs.typecheck.result == 'success' && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
+    needs: [agentic-revision, lint, typecheck, build]
+    if: ${{ !cancelled() && needs.lint.result == 'success' && needs.typecheck.result == 'success' && needs.build.result == 'success' && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
     runs-on: ${{ matrix.os }}
     # Safety net, not a fix: a shard normally takes a few minutes (Windows is
     # the slowest). A hung test fails the job quickly instead of running until
@@ -161,6 +205,10 @@ jobs:
         node: [22, 24, 26]
         os: ${{ fromJSON(inputs.os || '["ubuntu-latest","macos-latest","windows-latest"]') }}
         shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']
+        # macOS runners are scarce: a pull request runs macOS on
+        # Node 26 only. The merge queue, the weekly schedule, manual runs and
+        # a PR labelled `ci:full-macos` run every Node version on macOS.
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full-macos') && '[{"os":"macos-latest","node":22},{"os":"macos-latest","node":24}]' || '[]') }}
 
     steps:
       - name: Checkout code
@@ -168,6 +216,12 @@ jobs:
         with:
           ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
           persist-credentials: false
+
+      # The scenario coverage guard compares the allow-list with the PR's base.
+      - name: Fetch base branch
+        shell: bash
+        if: ${{ github.event_name == 'pull_request' }}
+        run: git fetch --no-tags --depth=1 origin "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
 
       - name: Setup Node.js ${{ matrix.node }}
         uses: actions/setup-node@v7
@@ -178,26 +232,20 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # AGENTS.md documents `npm run build` before `npm test` locally, because
-      # some tests exercise the *published* dist layout and skip themselves when
-      # it is absent (tests/unit/plugin-host-compat.test.ts needs a dist/ whose
-      # package.json carries a real version). Without a build step CI silently ran
-      # the weaker subset — a skipped test looks identical to a passing one in the
-      # summary.
-      #
-      # One leg only. Those tests assert OS-agnostic logic, and `npm run build`
-      # re-runs `npm run lint` (already its own job) and rewrites the synced
-      # README/docs blocks, so paying for it six times buys nothing. The other
-      # legs keep skipping them, which is what the skip reason is for.
-      - name: Build (for tests that exercise the published dist layout)
-        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
-        run: npm run build
+      # Some tests exercise the *published* dist layout and skip themselves
+      # when it is absent (tests/unit/plugin-host-compat.test.ts), so every
+      # shard needs dist/. It comes from the build job, not a rebuild here.
+      - name: Download dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
 
       # Not `--test-shard`: it splits by file count, and a few long files made
       # the slowest shard take ~7x the fastest. scripts/run-unit-tests.ts
       # splits by the per-file durations in tests/unit/test-durations.json.
       - name: Run unit tests (shard ${{ matrix.shard }})
-        run: npm run test:unit
+        run: node --experimental-strip-types scripts/run-unit-tests.ts
         env:
           C8CTL_TEST_SHARD: ${{ matrix.shard }}
 
@@ -225,6 +273,9 @@ jobs:
         with:
           ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
           persist-credentials: false
+          # Two commits, so the scenario selection can diff the PR merge commit
+          # against its base parent.
+          fetch-depth: 2
 
       - name: Setup Node.js ${{ matrix.node }}
         uses: actions/setup-node@v7
@@ -240,6 +291,7 @@ jobs:
         run: docker compose up -d
 
       - name: Wait for Camunda to be ready
+        working-directory: assets/c8/${{ matrix.camunda }}
         shell: bash
         run: |
           echo "Waiting for Camunda at localhost:8080..."
@@ -269,7 +321,13 @@ jobs:
             sleep 2
           done
           
-          echo "Camunda may not be fully ready, but continuing with tests..."
+          # Fail here rather than run the suite against a broker that is not
+          # healthy: those failures look like flaky tests (#666).
+          echo "::error::Camunda broker did not become healthy; failing the job."
+          curl -s -u demo:demo http://localhost:8080/v2/topology || true
+          echo
+          docker compose logs
+          exit 1
 
       # Each shard has its own Camunda; NODE_OPTIONS as in the unit tests.
       - name: Run integration tests (shard ${{ matrix.shard }})
@@ -287,6 +345,39 @@ jobs:
           CAMUNDA_USERNAME: demo
           CAMUNDA_PASSWORD: demo
           NODE_OPTIONS: --test-shard=${{ matrix.shard }}
+
+      # Acceptance scenarios (#1211), once per Node/Camunda pair (shard 1).
+      # A PR runs the scenarios it adds or changes, plus those of the
+      # commands it touches; other triggers run all of them. The nightly
+      # workflow (scenarios-nightly.yml) always runs all of them.
+      - name: Select acceptance scenarios
+        id: scenarios
+        if: ${{ matrix.shard == '1/3' }}
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          AGENTIC_TASK: ${{ inputs.agentic_task }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -z "$AGENTIC_TASK" ]; then
+            # The checked-out PR merge commit's first parent is the base.
+            git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
+            node --experimental-strip-types scripts/select-scenarios.ts < "$RUNNER_TEMP/changed.txt" > "$RUNNER_TEMP/scenarios.txt"
+          else
+            node --experimental-strip-types scripts/select-scenarios.ts --all < /dev/null > "$RUNNER_TEMP/scenarios.txt"
+          fi
+          echo "Selected scenarios:"; cat "$RUNNER_TEMP/scenarios.txt"
+          if [ -s "$RUNNER_TEMP/scenarios.txt" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Run acceptance scenarios
+        if: ${{ steps.scenarios.outputs.run == 'true' }}
+        timeout-minutes: 10
+        shell: bash
+        run: xargs -a "$RUNNER_TEMP/scenarios.txt" npm run test:scenarios --
+        env:
+          C8CTL_INTEGRATION: '1'
+          CAMUNDA_BASE_URL: http://localhost:8080/v2
+          CAMUNDA_USERNAME: demo
+          CAMUNDA_PASSWORD: demo
 
       - name: Show Camunda logs on failure
         if: failure()
@@ -320,7 +411,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version-file: .nvmrc
       - name: Publish immutable tested-revision receipt
         env:
           CI_TASK_JSON: ${{ inputs.agentic_task }}
@@ -341,7 +432,7 @@ jobs:
   test-gate:
     name: Tests passed
     if: always()
-    needs: [lint, typecheck, architecture, unit-test, integration-test]
+    needs: [lint, typecheck, architecture, build, unit-test, integration-test]
     runs-on: ubuntu-latest
     permissions: {}
     steps:

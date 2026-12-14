@@ -4,11 +4,14 @@
  */
 
 import assert from "node:assert";
+import { execFileSync } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,16 +27,19 @@ import {
 	getModelerDataDir,
 	getProfile,
 	getUserDataDir,
+	isDefaultProfileRemoved,
 	loadModelerConnections,
 	loadProfiles,
 	loadSessionState,
 	type Profile,
 	removeProfile,
+	removeStoredProfile,
 	resolveClusterConfig,
 	saveProfiles,
 	saveSessionState,
 	setActiveProfile,
 	setActiveTenant,
+	setDefaultProfileRemoved,
 	TARGET_TYPES,
 } from "../../src/core/config.ts";
 import { c8ctl } from "../../src/core/runtime.ts";
@@ -442,6 +448,126 @@ describe("Config Module", () => {
 			assert.ok(profile);
 			assert.strictEqual(profile.baseUrl, "http://custom:9090/v2");
 			assert.strictEqual(profile.username, "admin");
+		});
+
+		test("a malformed state.json skips seeding instead of reseeding", () => {
+			writeFileSync(join(testDataDir, "state.json"), "{not json");
+			ensureDefaultProfile();
+			assert.strictEqual(getProfile("local"), undefined);
+			assert.throws(() => isDefaultProfileRemoved(), /not valid JSON/);
+			// A later remove/add repairs it atomically.
+			addProfile({ ...DEFAULT_PROFILE_CONFIG });
+			assert.strictEqual(isDefaultProfileRemoved(), false);
+		});
+
+		test("a dangling state.json symlink skips seeding instead of reseeding", {
+			skip: process.platform === "win32" ? "symlinks need privileges" : false,
+		}, () => {
+			symlinkSync(
+				join(testDataDir, "missing.json"),
+				join(testDataDir, "state.json"),
+			);
+			assert.throws(() => isDefaultProfileRemoved(), /cannot read/);
+			ensureDefaultProfile();
+			assert.strictEqual(getProfile("local"), undefined);
+		});
+
+		test("a FIFO at state.json does not hang startup", {
+			skip: process.platform === "win32",
+		}, () => {
+			execFileSync("mkfifo", [join(testDataDir, "state.json")]);
+			ensureDefaultProfile();
+			assert.strictEqual(getProfile("local"), undefined);
+		});
+
+		test("a removed local profile stays removed across later commands", () => {
+			ensureDefaultProfile();
+			assert.ok(getProfile("local"));
+			assert.strictEqual(removeProfile("local"), true);
+			assert.strictEqual(isDefaultProfileRemoved(), true);
+			// Any later command runs ensureDefaultProfile via loadSessionState.
+			loadSessionState();
+			ensureDefaultProfile();
+			assert.strictEqual(getProfile("local"), undefined);
+			assert.ok(
+				!readFileSync(join(testDataDir, "profiles.json"), "utf-8").includes(
+					'"local"',
+				),
+			);
+			// Resolution falls back to the built-in default, in memory only.
+			delete process.env.CAMUNDA_BASE_URL;
+			delete process.env.CAMUNDA_REST_ADDRESS;
+			delete process.env.ZEEBE_REST_ADDRESS;
+			const config = resolveClusterConfig();
+			assert.strictEqual(config.baseUrl, "http://localhost:8080/v2");
+			assert.strictEqual(getProfile("local"), undefined);
+		});
+
+		test("add profile local clears the removal tombstone", () => {
+			ensureDefaultProfile();
+			removeProfile("local");
+			assert.strictEqual(isDefaultProfileRemoved(), true);
+			addProfile({ name: "local", baseUrl: "http://custom:9090/v2" });
+			assert.strictEqual(isDefaultProfileRemoved(), false);
+			removeProfile("local");
+			addProfile({ name: "local", baseUrl: "http://custom:9090/v2" });
+			ensureDefaultProfile();
+			assert.strictEqual(getProfile("local")?.baseUrl, "http://custom:9090/v2");
+		});
+
+		test("removing local writes the tombstone before deleting the profile", () => {
+			ensureDefaultProfile();
+			// Make state.json unwritable: a directory squats its path.
+			mkdirSync(join(testDataDir, "state.json"));
+			assert.throws(() => removeProfile("local"));
+			// The failed tombstone write left the profile in place, so a retry can repair it.
+			assert.ok(getProfile("local"));
+			rmSync(join(testDataDir, "state.json"), { recursive: true });
+			assert.strictEqual(removeProfile("local"), true);
+			assert.strictEqual(isDefaultProfileRemoved(), true);
+		});
+
+		test("seeding does not recreate local once its tombstone is written", () => {
+			// The interleaving a concurrent remove produces: tombstone present,
+			// 'local' already gone from profiles.json.
+			ensureDefaultProfile();
+			setDefaultProfileRemoved(true);
+			removeStoredProfile("local");
+			ensureDefaultProfile();
+			assert.strictEqual(getProfile("local"), undefined);
+		});
+
+		test("state.json is written atomically, with no temp files left", () => {
+			setDefaultProfileRemoved(true);
+			assert.deepStrictEqual(
+				JSON.parse(readFileSync(join(testDataDir, "state.json"), "utf-8")),
+				{ defaultProfileRemoved: true },
+			);
+			assert.deepStrictEqual(
+				readdirSync(testDataDir).filter((f) => f.endsWith(".tmp")),
+				[],
+			);
+		});
+
+		test("a fresh install still seeds the local profile", () => {
+			assert.strictEqual(existsSync(join(testDataDir, "profiles.json")), false);
+			loadSessionState();
+			assert.strictEqual(isDefaultProfileRemoved(), false);
+			assert.strictEqual(
+				getProfile("local")?.baseUrl,
+				"http://localhost:8080/v2",
+			);
+		});
+
+		test("a corrupt profiles.json is never overwritten by default seeding", () => {
+			const path = join(testDataDir, "profiles.json");
+			writeFileSync(path, "{ not json", "utf-8");
+			try {
+				ensureDefaultProfile();
+			} catch {
+				// a read error may surface; the file must survive either way
+			}
+			assert.strictEqual(readFileSync(path, "utf-8"), "{ not json");
 		});
 
 		test("loadSessionState does not set activeProfile when no session file exists", () => {
