@@ -135,8 +135,10 @@ c8 list ut --processInstanceKey 2251799813685250 --processDefinitionKey 22517998
 
 ### search incident sends every server-side filter
 
-`--bpmnProcessId` and its alias `--id` filter by the process definition id;
-when several are given, the last one wins.
+`--bpmnProcessId`, `--processDefinitionId` and `--id` all filter by the process
+definition id. When several are given, the order on the command line does not
+matter: `--id` wins over `--processDefinitionId`, which wins over
+`--bpmnProcessId`.
 
 ```sh
 c8 search incident --state ACTIVE --errorType JOB_NO_RETRIES --errorMessage boom --processInstanceKey 2251799813685250 --processDefinitionKey 2251799813685249 --bpmnProcessId scenario-runtime-job --limit 5 --sortBy Type --asc --dry-run
@@ -164,6 +166,26 @@ c8 search inc --id scenario-runtime-job --dry-run
 
 ```expect json
 {"body": {"filter": {"processDefinitionId": "scenario-runtime-job"}}}
+```
+
+### search incident alias precedence: --id wins over the other aliases
+
+```sh
+c8 search inc --bpmnProcessId from-bpmn --processDefinitionId from-pdid --id from-id --dry-run
+```
+
+```expect json
+{"body": {"filter": {"processDefinitionId": "from-id"}}}
+```
+
+### search incident alias precedence: --processDefinitionId wins over --bpmnProcessId
+
+```sh
+c8 search inc --processDefinitionId from-pdid --bpmnProcessId from-bpmn --dry-run
+```
+
+```expect json
+{"body": {"filter": {"processDefinitionId": "from-pdid"}}}
 ```
 
 ### search incident with case-insensitive filters and a date range
