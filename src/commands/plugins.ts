@@ -565,6 +565,17 @@ export const unloadPluginCommand = defineCommand(
 				],
 				stdio: "inherit",
 			});
+			// Some npm versions report success but leave a package that the
+			// store's package.json doesn't list (seen with npm 10.9 and 11.19
+			// on Linux and Windows). Remove what npm left behind, so the
+			// plugin isn't left on disk unregistered.
+			const leftover = join(pluginsDir, "node_modules", packageName);
+			if (existsSync(leftover)) {
+				rmSync(leftover, { recursive: true, force: true });
+				logger.debug(
+					`Removed the plugin directory npm uninstall left behind for "${packageName}"`,
+				);
+			}
 		} catch (uninstallError) {
 			// npm uninstall may fail for untracked/extraneous packages; fall back to physical removal
 			if (!directRemoval) {

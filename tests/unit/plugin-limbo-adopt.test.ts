@@ -163,6 +163,31 @@ describe("limbo plugins are adopted (#1049)", () => {
 		});
 	}
 
+	test("unload plugin removes the directory when npm uninstall succeeds but leaves it", {
+		skip: process.platform === "win32",
+	}, () => {
+		// Some npm versions (10.9 and 11.19 on Linux and Windows) exit 0
+		// without removing a package the store's package.json doesn't list.
+		const binDir = join(dataDir, "stub-bin");
+		mkdirSync(binDir, { recursive: true });
+		const stub = join(binDir, "npm");
+		writeFileSync(stub, "#!/bin/sh\nexit 0\n");
+		chmodSync(stub, 0o755);
+		const dir = join(dataDir, "plugins", "node_modules", NAME);
+		mkdirSync(dir, { recursive: true });
+		writeRegistry([{ name: NAME, source: NAME }]);
+		const r = runWithEnv(
+			dataDir,
+			{ PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}` },
+			"unload",
+			"plugin",
+			NAME,
+		);
+		assert.strictEqual(r.status, 0, r.output);
+		assert.deepStrictEqual(registeredNames(dataDir), []);
+		assert.ok(!existsSync(dir), r.output);
+	});
+
 	for (const bad of ["../escape", "@scope/..", "@../x", "_plugin", ".plugin"]) {
 		test(`unload --force rejects the invalid name ${bad}`, () => {
 			const r = run(dataDir, "unload", "plugin", bad, "--force");
