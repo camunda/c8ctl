@@ -40,6 +40,33 @@ describe("CI workflows (#669)", () => {
 		assert.match(lint, /npm run sync:readme:check/);
 	});
 
+	test("every workflow that starts the Docker cluster pulls its images with retries first", () => {
+		const workflows = readdirSync(WORKFLOWS).filter((f) => /\.ya?ml$/.test(f));
+		let starters = 0;
+		for (const file of workflows) {
+			const workflow = read(file);
+			const up = workflow.indexOf("docker compose up");
+			if (up < 0) continue;
+			starters++;
+			const pull = workflow.indexOf("docker compose pull");
+			assert.ok(
+				pull >= 0 && pull < up,
+				`${file} must run 'docker compose pull' before 'docker compose up'`,
+			);
+			const pullStep = workflow.slice(
+				workflow.lastIndexOf("- name:", pull),
+				up,
+			);
+			assert.match(
+				pullStep,
+				/for attempt in 1 2 3/,
+				`${file}: the pull retries 3 times`,
+			);
+			assert.match(pullStep, /sleep/, `${file}: the pull backs off`);
+		}
+		assert.ok(starters >= 2, "test.yml and scenarios-nightly.yml start Docker");
+	});
+
 	test("npm audit keeps its Slack alert on failure (#1230)", () => {
 		const notify = jobBlock(read("npm-audit.yml"), "notify-audit-failure");
 		assert.match(notify, /needs: \[audit\]/);

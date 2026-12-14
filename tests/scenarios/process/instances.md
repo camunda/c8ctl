@@ -317,6 +317,20 @@ exit: 1
 
 ## Migrate
 
+### Deploy the migration target first, so v1 is always a new version
+
+The batch migration selects every active instance of the v1 definition. An
+unchanged redeployment reuses the latest definition, so if v1 were already the
+latest, instances left by an earlier run would join the batch.
+
+```sh
+c8 deploy migration/migration-v2.bpmn --json
+```
+
+```expect json
+[{"ID": "migration-process"}]
+```
+
 ### Deploy the migration source (v1)
 
 ```sh
@@ -413,14 +427,45 @@ retry: 60s
 {"processInstanceKey": "{{rejectKey}}", "processDefinitionKey": "{{sourceKey}}"}
 ```
 
+### The batch's instances are in the process-instance search index
+
+The batch selects its instances with a process-instance search; an instance
+that is not indexed yet is silently left out.
+
+```sh
+c8 search pi --processDefinitionKey {{sourceKey}} --state ACTIVE --json
+```
+
+retry: 60s
+
+```expect json
+[{"Key": "{{rejectKey}}"}]
+```
+
 ### migrate pi --processDefinitionKey starts a batch migration
 
 ```sh
 c8 migrate pi --processDefinitionKey {{sourceKey}} --targetProcessDefinitionKey {{targetKey}} --map Task_Review=Task_ReviewV2
 ```
 
+capture: migrateBatchKey = regex:\[Key: (\d+)\]
+
 ```expect contains
 Batch migration operation created for active instances of process definition {{sourceKey}}
+```
+
+### The batch migration completed and covered one instance
+
+A batch that matched no instances completes with zero operations.
+
+```sh
+c8 cluster-api batch-operation get {{migrateBatchKey}}
+```
+
+retry: 60s
+
+```expect json
+{"batchOperationKey": "{{migrateBatchKey}}", "state": "COMPLETED", "operationsTotalCount": 1, "operationsFailedCount": 0}
 ```
 
 ### The batch migrated the remaining instance to v2
@@ -493,10 +538,27 @@ exit: 1
 StartEvent_1
 ```
 
+### Deploy another version of the batch modification process
+
+The batch selects every active instance of a definition, and an unchanged
+redeployment reuses the definition, so instances left by an earlier run (or
+the integration tests) would join the batch. Deploying different content
+first makes the next deployment a new version that only this run's instance
+uses.
+
+```sh
+c8 deploy modification/modification-batch-new-version.bpmn --json
+```
+
+```expect json
+[{"ID": "modification-batch-process"}]
+```
+
 ### Deploy the batch modification process
 
 `modification-batch-process` waits at `Task_A`, and nothing else activates
-`Task_B`, so the batch's move is the only way to reach it.
+`Task_B`, so the batch's move is the only way to reach it. The content differs
+from the latest version, so this is a new definition.
 
 ```sh
 c8 deploy modification/modification-batch.bpmn --json
@@ -535,14 +597,50 @@ retry: 60s
 [{"Name": "Task A", "Process Instance": "{{batchModKey}}"}]
 ```
 
+### The batch's instance is in the process-instance search index
+
+The batch selects its instances with a process-instance search, which is
+indexed separately from user tasks; an instance that is not indexed yet is
+silently left out.
+
+```sh
+c8 search pi --processDefinitionKey {{batchDefKey}} --state ACTIVE --json
+```
+
+retry: 60s
+
+```expect json
+[{"Key": "{{batchModKey}}"}]
+```
+
+```expect json-length
+1
+```
+
 ### modify pi --processDefinitionKey starts a batch modification
 
 ```sh
 c8 modify pi --processDefinitionKey {{batchDefKey}} --move Task_A=Task_B
 ```
 
+capture: modifyBatchKey = regex:\[Key: (\d+)\]
+
 ```expect contains
 Batch modification operation created for active instances of process definition {{batchDefKey}}
+```
+
+### The batch modification completed and covered one instance
+
+A batch that matched no instances completes with zero operations.
+
+```sh
+c8 cluster-api batch-operation get {{modifyBatchKey}}
+```
+
+retry: 60s
+
+```expect json
+{"batchOperationKey": "{{modifyBatchKey}}", "state": "COMPLETED", "operationsTotalCount": 1, "operationsFailedCount": 0}
 ```
 
 ### The batch moved the token from Task_A to Task_B

@@ -286,6 +286,25 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Pull Camunda ${{ matrix.camunda }} images
+        working-directory: assets/c8/${{ matrix.camunda }}
+        shell: bash
+        # Docker Hub's CDN times out now and then: retry with backoff.
+        run: |
+          delays=(10 30)
+          for attempt in 1 2 3; do
+            if docker compose pull; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              delay=${delays[$((attempt - 1))]}
+              echo "::warning::docker compose pull failed (attempt $attempt/3); retrying in ${delay}s"
+              sleep "$delay"
+            fi
+          done
+          echo "::error::docker compose pull failed after 3 attempts"
+          exit 1
+
       - name: Start Camunda ${{ matrix.camunda }} with Docker Compose
         working-directory: assets/c8/${{ matrix.camunda }}
         run: docker compose up -d
