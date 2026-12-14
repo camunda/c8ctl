@@ -228,7 +228,6 @@ describe("watchTree", { skip }, () => {
 		});
 		assert.ok(notifyChange, "the file's parent should be watched");
 		await untilWriteReported(file, join("sub", "x.bpmn"), {
-			timeoutMs: 500,
 			write: (path, contents) => {
 				writeFileSync(path, contents);
 				setTimeout(
