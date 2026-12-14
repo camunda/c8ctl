@@ -14,6 +14,7 @@ export * from "./plugins/plugin-flags.ts";
 export * from "./plugins/plugin-loader.ts";
 export * from "./plugins/plugin-registry.ts";
 export * from "./plugins/plugin-version.ts";
+export * from "./ui/catalog.ts";
 export * from "./ui/completion.ts";
 export * from "./ui/help.ts";
 export * from "./ui/prompt.ts";

@@ -448,6 +448,89 @@ function getProfilesPath(dataDir?: string, create = true): string {
 	);
 }
 
+/**
+ * c8ctl's persisted internal state (`state.json`, next to `session.json`).
+ * Holds `defaultProfileRemoved`: the tombstone that records a deliberate
+ * `remove profile local`, so `ensureDefaultProfile()` does not reseed it.
+ */
+function getStatePath(dataDir?: string): string {
+	return join(dataDir ?? getUserDataDir(), "state.json");
+}
+
+/**
+ * Read `state.json`. A MISSING file is empty state. Any other failure — an
+ * unreadable or malformed file, or a non-regular entry such as a FIFO
+ * (opened non-blocking, so it cannot hang startup) — throws: it is not
+ * "no tombstone", and treating it so would reseed a removed profile.
+ */
+function readState(dataDir?: string): Record<string, unknown> {
+	const path = getStatePath(dataDir);
+	let fd: number | undefined;
+	let raw: string;
+	try {
+		fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+		if (!fstatSync(fd).isFile()) {
+			throw new Error(`${path} is not a regular file`);
+		}
+		raw = readFileSync(fd, "utf-8");
+	} catch (err) {
+		// A dangling symlink also opens as ENOENT; only a genuinely absent
+		// entry (lstat fails too) is empty state.
+		if (
+			isRecord(err) &&
+			(err.code === "ENOENT" || err.code === "ENOTDIR") &&
+			!pathEntryExists(path)
+		)
+			return {};
+		throw new Error(
+			`cannot read ${path}: ${err instanceof Error ? err.message : String(err)}`,
+		);
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		throw new Error(`${path} is not valid JSON`);
+	}
+	if (!isRecord(parsed)) throw new Error(`${path} is not a JSON object`);
+	return parsed;
+}
+
+/** Whether the user deliberately removed the default 'local' profile. */
+export function isDefaultProfileRemoved(dataDir?: string): boolean {
+	return readState(dataDir).defaultProfileRemoved === true;
+}
+
+/** Set or clear the default-profile tombstone in `state.json`. */
+export function setDefaultProfileRemoved(
+	removed: boolean,
+	dataDir?: string,
+): void {
+	let state: Record<string, unknown>;
+	let unreadable = false;
+	try {
+		state = readState(dataDir);
+	} catch {
+		// An unreadable or malformed state.json is replaced atomically below.
+		state = {};
+		unreadable = true;
+	}
+	if (!unreadable && (state.defaultProfileRemoved === true) === removed) return;
+	if (removed) state.defaultProfileRemoved = true;
+	else delete state.defaultProfileRemoved;
+	const path = getStatePath(dataDir);
+	try {
+		mkdirSync(dirname(path), { recursive: true });
+		// Atomic replace (temp file + rename), like session.json: a reader never
+		// sees a truncated state.json, which would read as "not removed".
+		writeSessionFile(path, JSON.stringify(state, null, 2));
+	} catch (err) {
+		throw dataDirError(err, dirname(path));
+	}
+}
+
 function getModelerSettingsPath(modelerDir?: string): string {
 	return join(modelerDir ?? getModelerDataDir(), "settings.json");
 }
@@ -1078,6 +1161,9 @@ export function addProfile(profile: Profile, dataDir?: string): void {
 	}
 
 	saveProfiles(profiles, dataDir);
+	if (profile.name === DEFAULT_PROFILE) {
+		setDefaultProfileRemoved(false, dataDir);
+	}
 }
 
 /**
@@ -1092,6 +1178,13 @@ export function removeStoredProfile(name: string, dataDir?: string): boolean {
 		return false;
 	}
 
+	// Publish the tombstone BEFORE deleting 'local': if the state write fails,
+	// the profile is still saved and a retry can repair it; and a concurrent
+	// ensureDefaultProfile() that sees 'local' missing already sees the
+	// tombstone, so it does not reseed it.
+	if (name === DEFAULT_PROFILE) {
+		setDefaultProfileRemoved(true, dataDir);
+	}
 	saveProfiles(filtered, dataDir);
 	return true;
 }
@@ -1443,8 +1536,11 @@ export function ensureDefaultProfile(): void {
 		if (err instanceof DataDirWriteError) return;
 		throw err;
 	}
+	// A deliberate `remove profile local` sticks: resolution then
+	// falls back to the built-in default in memory, without writing it.
 	let existing: Profile | undefined;
 	try {
+		if (isDefaultProfileRemoved()) return;
 		existing = getProfile(DEFAULT_PROFILE);
 	} catch (err) {
 		getLogger().warn(
@@ -1452,7 +1548,18 @@ export function ensureDefaultProfile(): void {
 		);
 		return;
 	}
+	// Re-check the tombstone right before seeding: a concurrent
+	// `remove profile local` writes it before deleting the profile, so a
+	// missing 'local' with a tombstone now present is a removal, not a first run.
 	if (!existing) {
+		try {
+			if (isDefaultProfileRemoved()) return;
+		} catch (err) {
+			getLogger().warn(
+				`Skipping default-profile seeding: ${err instanceof Error ? err.message : String(err)}`,
+			);
+			return;
+		}
 		try {
 			addProfile({ ...DEFAULT_PROFILE_CONFIG });
 		} catch (err) {
@@ -2205,14 +2312,15 @@ function _resolveClusterConfig(profileFlag?: string): ClusterConfig {
 		};
 	}
 
-	// 4. Default 'local' profile (manifested by ensureDefaultProfile at startup)
+	// 4. Default 'local' profile (seeded by ensureDefaultProfile, unless the
+	// user removed it — then step 5's built-in default applies)
 	const localProfile = getProfile(DEFAULT_PROFILE);
 	if (localProfile) {
 		warnOnIgnoredSdkEnvVars(localProfile.baseUrl);
 		return profileToClusterConfig(localProfile);
 	}
 
-	// 5. Hardcoded fallback (safety net, should not be reached)
+	// 5. Built-in default (used when the user removed 'local')
 	const hardcodedBaseUrl = "http://localhost:8080/v2";
 	warnOnIgnoredSdkEnvVars(hardcodedBaseUrl);
 	return {

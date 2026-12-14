@@ -19,6 +19,7 @@ import {
 	defineCommand,
 } from "../../framework/index.ts";
 import {
+	type ApiBodyFlag,
 	type ApiCatalog,
 	type ApiCommand,
 	isRefreshableApiCatalog,
@@ -175,6 +176,53 @@ function nameMap(): Record<string, unknown> {
 	return Object.create(null);
 }
 
+/** The value of a body field flag, parsed by the field's type. */
+function bodyFlagValue(f: ApiBodyFlag, raw: string): unknown {
+	if (f.type === "string") return raw;
+	if (f.type === "integer" || f.type === "number") {
+		const pattern =
+			f.type === "integer"
+				? /^-?\d+$/
+				: /^-?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?$/;
+		const n = Number(raw);
+		if (!pattern.test(raw.trim()) || !Number.isFinite(n)) {
+			throw invalid(`--${f.flag} must be a ${f.type}`, f.flag);
+		}
+		return n;
+	}
+	if (f.type === "boolean") {
+		if (raw === "true") return true;
+		if (raw === "false") return false;
+		throw invalid(`--${f.flag} must be true or false`, f.flag);
+	}
+	try {
+		return JSON.parse(raw);
+	} catch (error) {
+		throw invalid(
+			`--${f.flag} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+			f.flag,
+		);
+	}
+}
+
+/** The body fields given as flags, or undefined when none is. */
+function bodyFlagValues(
+	command: ApiCommand,
+	values: Readonly<Record<string, unknown>>,
+): Record<string, unknown> | undefined {
+	let fields: Record<string, unknown> | undefined;
+	for (const f of command.bodyFlags) {
+		const value = own(values, f.flag);
+		if (value === undefined) continue;
+		if (typeof value !== "string" || value === "") {
+			throw invalid(`--${f.flag} needs a value`, f.flag);
+		}
+		fields ??= nameMap();
+		fields[f.field] = bodyFlagValue(f, value);
+	}
+	return fields;
+}
+
 /** A command's input before flattening. */
 export interface ApiInputParts {
 	/** Positional parameters (path, or query bound to a positional), by name. */
@@ -235,8 +283,14 @@ export function apiInputParts({
 			`Unexpected argument(s) for '${name}': ${args.slice(command.positionals.length).join(" ")}`,
 		);
 	}
-	const accepted = new Set(command.queryFlags.map((q) => q.flag));
-	for (const flag of catalog.queryFlags().keys()) {
+	const accepted = new Set([
+		...command.queryFlags.map((q) => q.flag),
+		...command.bodyFlags.map((f) => f.flag),
+	]);
+	for (const flag of [
+		...catalog.queryFlags().keys(),
+		...catalog.bodyFlags().keys(),
+	]) {
 		if (own(values, flag) !== undefined && !accepted.has(flag)) {
 			throw invalid(`'${name}' does not take --${flag}`, flag);
 		}
@@ -250,6 +304,11 @@ export function apiInputParts({
 			throw invalid(`'${name}' does not take a request body`, "body");
 		}
 		body = parseBody(values.body);
+	}
+	const fieldValues = bodyFlagValues(command, values);
+	if (fieldValues) {
+		// `--body` wins over a body field flag on conflict.
+		body = Object.assign(nameMap(), fieldValues, body);
 	}
 	const files = fileParts(catalog, command, name, values);
 	const params = nameMap();

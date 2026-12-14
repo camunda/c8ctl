@@ -1,0 +1,9 @@
+{
+  "name": "@semantic-release/npm",
+  "version": "0.0.0-c8ctl-stub",
+  "private": true,
+  "description": "Stands in for @semantic-release/npm, which semantic-release depends on as a default plugin. c8ctl does not use it (see scripts/release/npm-publish.mjs and RELEASE.md); the stub keeps its bundled npm out of the dependency tree.",
+  "type": "module",
+  "main": "index.js",
+  "license": "Apache-2.0"
+}

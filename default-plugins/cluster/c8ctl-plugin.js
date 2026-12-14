@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * c8ctl-plugin-cluster
  *
@@ -8,7 +9,8 @@
  *   c8ctl cluster stop  [<version>]
  */
 
-import { spawn, execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
   closeSync,
   existsSync,
@@ -17,44 +19,43 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  writeFileSync,
-  renameSync,
-  rmSync,
   readdirSync,
-  unlinkSync,
   readFileSync,
   readSync,
   realpathSync,
+  renameSync,
+  rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
+  writeFileSync,
 } from 'node:fs';
-import { randomUUID } from 'node:crypto';
 import { chmod } from 'node:fs/promises';
-import { homedir, platform as osPlatform, arch as osArch, constants as osConstants } from 'node:os';
-import { join, dirname, basename, isAbsolute, relative, resolve } from 'node:path';
+import { homedir, arch as osArch, constants as osConstants, platform as osPlatform } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_DOWNLOAD_RETRY_DELAY_MS,
   DEFAULT_DOWNLOAD_STALL_TIMEOUT_MS,
   describeDownloadFailure,
-  downloadWithRetry as sharedDownloadWithRetry,
   errorChain,
   formatErrorWithCause,
   isRetryableDownloadError,
   quoteForHint,
   redactUrl,
   redactUrlsInText,
+  downloadWithRetry as sharedDownloadWithRetry,
 } from '../shared/download.ts';
 import { formatBytes } from '../shared/format.ts';
 import { startActivity } from '../shared/setup-progress.ts';
 
-export {
-  describeDownloadFailure,
-  errorChain,
-  formatErrorWithCause,
-  quoteForHint,
-};
+/** @typedef {{ version: string, pid: number, signature: string | null, signalable: boolean }} PidfileSurvivor */
+/** @typedef {{ version: string, pids: number[], signatures: Record<number, string>, pidfileSurvivors: PidfileSurvivor[], port?: number, active?: boolean, startupFailed?: boolean }} RunningClusterRecord */
+/** @typedef {{ version?: string | null, pids?: number[], signatures?: Record<number, string>, pidfileSurvivors?: PidfileSurvivor[], port?: number, active?: boolean, startupFailed?: boolean }} RunningClusterRecordUpdate */
+/** @typedef {{ pid: number, signature?: string | null, operation?: string, launcher?: { pid: number, signature?: string | null } }} VersionLockOwner */
+
+export { describeDownloadFailure, errorChain, formatErrorWithCause, quoteForHint };
 
 // ---------------------------------------------------------------------------
 // Version aliases – dynamic discovery with package.json fallback
@@ -70,9 +71,7 @@ export function stripTrailingSlashes(value) {
   return value.slice(0, end);
 }
 
-const DOWNLOAD_BASE_URL = `${stripTrailingSlashes(
-  process.env.C8CTL_C8RUN_DOWNLOAD_URL || 'https://downloads.camunda.cloud/release/camunda/c8run/'
-)}/`;
+const DOWNLOAD_BASE_URL = `${stripTrailingSlashes(process.env.C8CTL_C8RUN_DOWNLOAD_URL || 'https://downloads.camunda.cloud/release/camunda/c8run/')}/`;
 
 const _pluginPackageJson = JSON.parse(
   readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'package.json'), 'utf-8'),
@@ -126,10 +125,7 @@ export function isRemoteMinorNewer(remoteVersion, resolvedVersion) {
   const resolved = majorMinorOf(resolvedVersion);
   // If either side is unparseable, fall back to the previous behavior (string inequality).
   if (!remote || !resolved) return remoteVersion !== resolvedVersion;
-  return (
-    remote.major > resolved.major ||
-    (remote.major === resolved.major && remote.minor > resolved.minor)
-  );
+  return remote.major > resolved.major || (remote.major === resolved.major && remote.minor > resolved.minor);
 }
 
 /**
@@ -164,13 +160,13 @@ export async function discoverLatestVersions() {
  */
 export function parseVersionsFromHtml(html) {
   // Match minor-version directories like "8.8/", "8.9/"
-  const minorMatches = [...html.matchAll(/href="(\d+\.\d+)\/"/g)].map(m => m[1]);
+  const minorMatches = [...html.matchAll(/href="(\d+\.\d+)\/"/g)].map((m) => m[1]);
   // Match alpha directories like "8.9.0-alpha5/"
-  const alphaMatches = [...html.matchAll(/href="(\d+\.\d+)\.0-alpha\d+\/"/g)].map(m => m[1]);
+  const alphaMatches = [...html.matchAll(/href="(\d+\.\d+)\.0-alpha\d+\/"/g)].map((m) => m[1]);
   // Match GA release directories like "8.9.0/" or "8.10.4/". Any non-prerelease
   // X.Y.Z directory proves the minor has shipped: a listing can contain a patch
   // release without the X.Y.0 directory (e.g. "8.6.11/" without "8.6.0/").
-  const gaMatches = [...html.matchAll(/href="(\d+\.\d+)\.\d+\/"/g)].map(m => m[1]);
+  const gaMatches = [...html.matchAll(/href="(\d+\.\d+)\.\d+\/"/g)].map((m) => m[1]);
 
   if (minorMatches.length === 0) return null;
 
@@ -185,13 +181,13 @@ export function parseVersionsFromHtml(html) {
 
   // A minor is only in the alpha train if it has alpha dirs but NO GA release yet.
   // Once X.Y.0/ exists, that minor has graduated.
-  const alphaOnlyMinors = [...new Set(alphaMatches)].filter(v => !gaSet.has(v));
+  const alphaOnlyMinors = [...new Set(alphaMatches)].filter((v) => !gaSet.has(v));
   const alphaSet = new Set(alphaOnlyMinors);
 
   const highestMinor = sortedMinors[sortedMinors.length - 1];
 
   // Stable = highest minor that is NOT in the alpha train
-  const stable = sortedMinors.filter(v => !alphaSet.has(v)).pop() || highestMinor;
+  const stable = sortedMinors.filter((v) => !alphaSet.has(v)).pop() || highestMinor;
 
   return {
     stable,
@@ -200,7 +196,8 @@ export function parseVersionsFromHtml(html) {
 }
 
 // Cache the discovery result for the process lifetime
-let _dynamicAliases = undefined;
+/** @type {{ stable: string, alpha: string } | null | undefined} */
+let _dynamicAliases;
 
 async function getDynamicAliases() {
   if (_dynamicAliases === undefined) {
@@ -209,6 +206,10 @@ async function getDynamicAliases() {
   return _dynamicAliases;
 }
 
+/**
+ * @param {string} versionSpec
+ * @param {{ preferLocal?: boolean, offline?: boolean, cacheDir?: string, persist?: boolean, includeRecoverable?: boolean }} [options]
+ */
 export async function resolveVersion(
   versionSpec,
   { preferLocal = false, offline = false, cacheDir, persist = true, includeRecoverable = false } = {},
@@ -218,9 +219,7 @@ export async function resolveVersion(
   // offline: commands that act only on local installs (stop) never query the
   // Download Center. Use the persisted mapping, then the bundled fallback.
   if (offline) {
-    return (cacheDir && readLocalAliasMapping(cacheDir, versionSpec)) ??
-      _fallbackAliases[versionSpec] ??
-      versionSpec;
+    return (cacheDir && readLocalAliasMapping(cacheDir, versionSpec)) ?? _fallbackAliases[versionSpec] ?? versionSpec;
   }
 
   // start: use cached alias if the version is installed (deterministic)
@@ -241,7 +240,9 @@ export async function resolveVersion(
     // start: an installed pin in the remote target's minor line ("8.9.1" for
     // "8.9") satisfies the alias, even before any alias mapping was cached.
     if (preferLocal && cacheDir) {
-      const installed = findInstalledAliasTarget(cacheDir, dynamic[versionSpec], versionSpec, { includeRecoverable });
+      const installed = findInstalledAliasTarget(cacheDir, dynamic[versionSpec], versionSpec, {
+        includeRecoverable,
+      });
       if (installed) return installed;
     }
     return dynamic[versionSpec];
@@ -266,7 +267,9 @@ function readLocalAliasMapping(cacheDir, alias, { includeRecoverable = false } =
   if (!existsSync(filePath)) return null;
   try {
     // Only use the cached mapping if the version is actually installed
-    return findInstalledAliasTarget(cacheDir, readFileSync(filePath, 'utf-8').trim(), alias, { includeRecoverable });
+    return findInstalledAliasTarget(cacheDir, readFileSync(filePath, 'utf-8').trim(), alias, {
+      includeRecoverable,
+    });
   } catch {
     return null;
   }
@@ -296,13 +299,14 @@ function findInstalledAliasTarget(cacheDir, value, alias, { includeRecoverable =
   if (accepts(value)) return value;
 
   if (isMinorVersionPattern(value)) {
-    const installedVersions = [...new Set([
-      ...getInstalledVersionsList(cacheDir),
-      ...(includeRecoverable ? getRecoverableVersionsList(cacheDir) : []),
-    ])]
-      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const installedVersions = [
+      ...new Set([
+        ...getInstalledVersionsList(cacheDir),
+        ...(includeRecoverable ? getRecoverableVersionsList(cacheDir) : []),
+      ]),
+    ].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
     const match = installedVersions
-      .filter((v) => v.startsWith(value + '.'))
+      .filter((v) => v.startsWith(`${value}.`))
       .reverse()
       .find(accepts);
     if (match) return match;
@@ -424,6 +428,7 @@ function installedPrereleaseBuild(cacheDir, version) {
  * cached `stable` mapping (which resolution skips for that reason). Null otherwise.
  */
 function describePrereleaseOnlyStable(cacheDir, version) {
+  /** @type {string | null} */
   let cached = null;
   try {
     cached = readFileSync(getAliasMappingPath(cacheDir, 'stable'), 'utf-8').trim();
@@ -454,7 +459,7 @@ export function resolveCachedStartVersion(cacheDir, version, { requireGA = false
     try {
       refuseIfClusterDataAtRisk({ cacheDir, version });
     } catch (error) {
-      return { cachedVersion: null, note: `A real start would refuse: ${error.message}` };
+      return { cachedVersion: null, note: `A real start would refuse: ${errorMessage(error)}` };
     }
   }
   // A linked local build (#623) is never downloaded: mirror the checks a real
@@ -550,7 +555,7 @@ export function checkBackgroundAliasFreshness(versionSpec, resolvedVersion, cach
   const timeoutId = setTimeout(() => controller.abort(), 5000);
   return fireAndForget(
     fetch(DOWNLOAD_BASE_URL, { signal: controller.signal })
-      .then((res) => res.ok ? res.text() : null)
+      .then((res) => (res.ok ? res.text() : null))
       .then((html) => {
         if (html) {
           const remote = parseVersionsFromHtml(html);
@@ -561,19 +566,19 @@ export function checkBackgroundAliasFreshness(versionSpec, resolvedVersion, cach
             if (storeLocalAliasMapping(cacheDir, versionSpec, remoteVersion)) {
               logger.info(
                 `"${versionSpec}" now resolves to ${remoteVersion}, which is already installed. ` +
-                `The next "c8ctl cluster start ${versionSpec}" will use it.`,
+                  `The next "c8ctl cluster start ${versionSpec}" will use it.`,
               );
             } else {
               // Name the exact install: a plain "8.10" would look for c8run-8.10 and download it.
               logger.info(
                 `"${versionSpec}" now resolves to ${remoteVersion}, which is already installed, ` +
-                `but the cached alias could not be updated. Start it with: c8ctl cluster start ${installed}`,
+                  `but the cached alias could not be updated. Start it with: c8ctl cluster start ${installed}`,
               );
             }
           } else {
             logger.info(
               `A newer "${versionSpec}" release is available (${remoteVersion}). ` +
-              `Install it with: c8ctl cluster install ${versionSpec}`,
+                `Install it with: c8ctl cluster install ${versionSpec}`,
             );
           }
         }
@@ -624,9 +629,8 @@ export const metadata = {
   name: 'cluster',
   description: 'Download, start, stop, and inspect a local Camunda 8 cluster',
   commands: {
-    'cluster': {
-      description:
-        'Manage local Camunda 8 cluster — start, stop, status, logs, install, delete, or list versions',
+    cluster: {
+      description: 'Manage local Camunda 8 cluster — start, stop, status, logs, install, delete, or list versions',
       // A bare-function plugin command only receives parsed positionals from
       // the host; every flag it does not declare is dropped before the handler
       // runs. This command needs raw flags for two reasons: its own
@@ -659,32 +663,95 @@ export const metadata = {
         { name: 'delete', description: 'Remove a cached version' },
         { name: 'log', description: 'Stream cluster logs' },
         { name: 'logs', description: 'Stream cluster logs' },
-        { name: 'purge', description: 'Delete runtime data (keeps binary) so the next start is fresh' },
-        { name: 'secrets', description: 'Manage local development secrets (passed through to c8run)' },
-        { name: 'physical-tenants', description: 'Manage local physical tenants (passed through to c8run; Camunda 8.10+)' },
+        {
+          name: 'purge',
+          description: 'Delete runtime data (keeps binary) so the next start is fresh',
+        },
+        {
+          name: 'secrets',
+          description: 'Manage local development secrets (passed through to c8run)',
+        },
+        {
+          name: 'physical-tenants',
+          description: 'Manage local physical tenants (passed through to c8run; Camunda 8.10+)',
+        },
       ],
       examples: [
-        { command: 'c8ctl cluster start', description: 'Start a local Camunda 8 cluster (latest stable)' },
-        { command: 'c8ctl cluster start 8.8', description: 'Start the latest cached 8.8.x release' },
+        {
+          command: 'c8ctl cluster start',
+          description: 'Start a local Camunda 8 cluster (latest stable)',
+        },
+        {
+          command: 'c8ctl cluster start 8.8',
+          description: 'Start the latest cached 8.8.x release',
+        },
         { command: 'c8ctl cluster start 8.9.0-alpha5', description: 'Start a specific version' },
-        { command: 'c8ctl cluster start --port 9091', description: 'Start a local cluster serving HTTP on port 9091' },
+        {
+          command: 'c8ctl cluster start --port 9091',
+          description: 'Start a local cluster serving HTTP on port 9091',
+        },
         { command: 'c8ctl cluster stop', description: 'Stop the running cluster' },
-        { command: 'c8ctl cluster status', description: 'Show whether a cluster is running and how to connect' },
-        { command: 'c8ctl cluster logs', description: 'Stream log output from the running cluster' },
-        { command: 'c8ctl cluster list', description: 'List locally cached versions and available aliases' },
-        { command: 'c8ctl cluster list-remote', description: 'List all versions available on the remote download server' },
-        { command: 'c8ctl cluster install 8.8', description: 'Download a version without starting it' },
-        { command: 'c8ctl cluster install --from ~/src/camunda/c8run --as 8.10.0', description: 'Use a locally built c8run (linked, never deleted)' },
+        {
+          command: 'c8ctl cluster status',
+          description: 'Show whether a cluster is running and how to connect',
+        },
+        {
+          command: 'c8ctl cluster logs',
+          description: 'Stream log output from the running cluster',
+        },
+        {
+          command: 'c8ctl cluster list',
+          description: 'List locally cached versions and available aliases',
+        },
+        {
+          command: 'c8ctl cluster list-remote',
+          description: 'List all versions available on the remote download server',
+        },
+        {
+          command: 'c8ctl cluster install 8.8',
+          description: 'Download a version without starting it',
+        },
+        {
+          command: 'c8ctl cluster install --from ~/src/camunda/c8run --as 8.10.0',
+          description: 'Use a locally built c8run (linked, never deleted)',
+        },
         { command: 'c8ctl cluster delete 8.8', description: 'Remove a locally cached version' },
-        { command: 'c8ctl cluster purge 8.8', description: 'Delete runtime data for a version (binary stays intact)' },
-        { command: 'c8ctl cluster stop --purge', description: 'Stop the running cluster and delete its runtime data' },
-        { command: 'c8ctl cluster secrets set OPENAI_API_KEY', description: 'Store a secret (prompts, no-echo)' },
-        { command: 'c8ctl cluster secrets list', description: 'List secret names (values are never shown)' },
-        { command: 'c8ctl cluster secrets import .env.secrets', description: 'Import secrets from a dotenv file' },
-        { command: 'c8ctl cluster secrets delete OPENAI_API_KEY --yes', description: 'Delete a secret without prompting' },
-        { command: 'c8ctl cluster physical-tenants --c8-version 8.10 add sales', description: 'Save a physical tenant using an installed 8.10 build' },
-        { command: 'c8ctl cluster start 8.10 --physical-tenants sales,hr', description: 'Start physical tenants for one run only' },
-        { command: 'c8ctl cluster secrets --physical-tenant sales set OPENAI_API_KEY', description: 'Store a secret for one physical tenant' },
+        {
+          command: 'c8ctl cluster purge 8.8',
+          description: 'Delete runtime data for a version (binary stays intact)',
+        },
+        {
+          command: 'c8ctl cluster stop --purge',
+          description: 'Stop the running cluster and delete its runtime data',
+        },
+        {
+          command: 'c8ctl cluster secrets set OPENAI_API_KEY',
+          description: 'Store a secret (prompts, no-echo)',
+        },
+        {
+          command: 'c8ctl cluster secrets list',
+          description: 'List secret names (values are never shown)',
+        },
+        {
+          command: 'c8ctl cluster secrets import .env.secrets',
+          description: 'Import secrets from a dotenv file',
+        },
+        {
+          command: 'c8ctl cluster secrets delete OPENAI_API_KEY --yes',
+          description: 'Delete a secret without prompting',
+        },
+        {
+          command: 'c8ctl cluster physical-tenants --c8-version 8.10 add sales',
+          description: 'Save a physical tenant using an installed 8.10 build',
+        },
+        {
+          command: 'c8ctl cluster start 8.10 --physical-tenants sales,hr',
+          description: 'Start physical tenants for one run only',
+        },
+        {
+          command: 'c8ctl cluster secrets --physical-tenant sales set OPENAI_API_KEY',
+          description: 'Store a secret for one physical tenant',
+        },
       ],
     },
   },
@@ -700,14 +767,25 @@ export const metadata = {
  * so the user sees `Error: message` instead of raw log records. Lines that do
  * not look like log records pass through unchanged.
  */
-const C8RUN_LOG_LEVELS = { TRC: 'Trace', DBG: 'Debug', INF: '', WRN: 'Warning', ERR: 'Error', FTL: 'Error', PNC: 'Error' };
+const C8RUN_LOG_LEVELS = {
+  TRC: 'Trace',
+  DBG: 'Debug',
+  INF: '',
+  WRN: 'Warning',
+  ERR: 'Error',
+  FTL: 'Error',
+  PNC: 'Error',
+};
 const C8RUN_LOG_RECORD = /^(\s*)\d{1,2}:\d{2}(?::\d{2})?\s?(?:AM|PM)?\s+(TRC|DBG|INF|WRN|ERR|FTL|PNC)\s+/;
+const ANSI_ESCAPE = String.fromCharCode(27);
+const ANSI_SGR = new RegExp(`${ANSI_ESCAPE}\\[[0-9;]*m`, 'g');
+const ANSI_ESCAPE_SUFFIX = new RegExp(`${ANSI_ESCAPE}(?:\\[[0-9;]*)?$`);
 
 export function formatC8RunOutput(text) {
   return text
     .split('\n')
     .map((line) => {
-      const plain = line.replace(/\u001b\[[0-9;]*m/g, '');
+      const plain = line.replace(ANSI_SGR, '');
       const match = C8RUN_LOG_RECORD.exec(plain);
       if (!match) return line;
       const label = C8RUN_LOG_LEVELS[match[2]];
@@ -737,7 +815,7 @@ export function createC8RunStderrWriter(out) {
     }
     // A chunk may end inside an ANSI colour escape; hold such a tail back so
     // the header can still be classified once the escape is complete.
-    const plain = fragment.replace(/\u001b\[[0-9;]*m/g, '').replace(/\u001b(?:\[[0-9;]*)?$/, '');
+    const plain = fragment.replace(ANSI_SGR, '').replace(ANSI_ESCAPE_SUFFIX, '');
     // A recognised log record (or what may still become one) is held until
     // its newline or flush(), so it is formatted the same however it is split.
     if (C8RUN_LOG_RECORD.test(plain) || C8RUN_LOG_HEADER_PREFIX.test(plain)) {
@@ -801,7 +879,39 @@ function getLogger() {
     warn: console.warn,
     error: console.error,
     debug: () => {},
+    json: (data) => printLine(JSON.stringify(data)),
+    output: console.log,
   };
+}
+
+/**
+ * Write a line of primary command output (human-readable text) to stdout
+ * through the c8ctl logger, regardless of output mode.
+ */
+function printLine(line = '') {
+  getLogger().output(line);
+}
+
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
+function isRecord(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** @param {unknown} error @returns {string} */
+function errorMessage(error) {
+  if (error instanceof Error) return error.message;
+  if (isRecord(error) && typeof error.message === 'string') return error.message;
+  return String(error);
+}
+
+/** @param {unknown} error @param {string} code @returns {boolean} */
+function hasErrorCode(error, code) {
+  return isRecord(error) && error.code === code;
+}
+
+/** @param {unknown} error */
+function errorCauseOrSelf(error) {
+  return isRecord(error) && 'cause' in error && error.cause != null ? error.cause : error;
 }
 
 // ---------------------------------------------------------------------------
@@ -824,30 +934,30 @@ const CLUSTER_STARTUP_TIMEOUT_MS = 120000;
 const HEALTH_CHECK_TIMEOUT_MS = 3_000;
 const ALIAS_COLUMN_WIDTH = 22;
 
+/** Application name used for c8run's per-user cache directory. */
+const CACHE_APP_NAME = 'c8run';
+
+/**
+ * Per-platform cache locations for c8run, relative to the user's home
+ * directory, with the environment variable that overrides the base dir.
+ * `subPath` is appended below the base directory.
+ */
+const CACHE_DIR_LAYOUT = {
+  darwin: { envVar: undefined, homeBase: ['Library', 'Caches'], subPath: [CACHE_APP_NAME] },
+  win32: { envVar: 'LOCALAPPDATA', homeBase: ['AppData', 'Local'], subPath: [CACHE_APP_NAME, 'cache'] },
+  default: { envVar: 'XDG_CACHE_HOME', homeBase: ['.cache'], subPath: [CACHE_APP_NAME] },
+};
+
 export function getCacheDir() {
   const envDir = process.env.C8RUN_CACHE_DIR;
   if (envDir) {
     return envDir;
   }
 
-  const platform = osPlatform();
   const home = homedir();
-
-  switch (platform) {
-    case 'darwin':
-      return join(home, 'Library', 'Caches', 'c8run');
-    case 'win32':
-      return join(
-        process.env.LOCALAPPDATA || join(home, 'AppData', 'Local'),
-        'c8run',
-        'cache',
-      );
-    default:
-      return join(
-        process.env.XDG_CACHE_HOME || join(home, '.cache'),
-        'c8run',
-      );
-  }
+  const layout = CACHE_DIR_LAYOUT[osPlatform()] ?? CACHE_DIR_LAYOUT.default;
+  const base = (layout.envVar && process.env[layout.envVar]) || join(home, ...layout.homeBase);
+  return join(base, ...layout.subPath);
 }
 
 /**
@@ -914,8 +1024,7 @@ function getPlatformIdentifier() {
 export function validateVersionSpec(versionSpec) {
   if (!/^(?!.*\.\.)([0-9A-Za-z._-]+)$/.test(versionSpec)) {
     throw new Error(
-      `Invalid version string: "${versionSpec}". ` +
-        'Version must contain only alphanumeric characters, dots, hyphens, and underscores.',
+      `Invalid version string: "${versionSpec}". Version must contain only alphanumeric characters, dots, hyphens, and underscores.`,
     );
   }
 }
@@ -945,8 +1054,7 @@ function getRecoverableVersionsList(cacheDir) {
   const versions = new Set();
   for (const entry of readdirSync(cacheDir, { withFileTypes: true })) {
     const match = entry.isDirectory() && STALE_INSTALL_DIR.exec(entry.name);
-    if (match && match[1] === 'replaced' && !isPidAlive(Number(match[3])) &&
-        !existsSync(join(cacheDir, match[2]))) {
+    if (match && match[1] === 'replaced' && !isPidAlive(Number(match[3])) && !existsSync(join(cacheDir, match[2]))) {
       versions.add(match[2].slice('c8run-'.length));
     }
   }
@@ -1005,7 +1113,8 @@ function realpathOrSelf(path) {
 export function linkLocalBuild(cacheDir, fromDir, version) {
   // Dereference symlinks: --from may name the very cache link being
   // re-registered, which would otherwise be unlinked and point at itself.
-  let source;
+  /** @type {string | null} */
+  let source = null;
   try {
     source = realpathSync(resolve(fromDir));
   } catch {
@@ -1018,6 +1127,7 @@ export function linkLocalBuild(cacheDir, fromDir, version) {
     throw new Error(`No c8run launcher found in "${source}". Point --from at a built c8run directory.`);
   }
   const linkPath = join(cacheDir, `c8run-${version}`);
+  /** @type {import('node:fs').Stats | null} */
   let existing = null;
   try {
     existing = lstatSync(linkPath);
@@ -1060,7 +1170,7 @@ function formatLocalVersionsHint(cacheDir) {
   if (versions.length === 0) {
     return 'No versions are installed locally.';
   }
-  return `Locally available versions:\n${versions.map(v => `  ${v}`).join('\n')}`;
+  return `Locally available versions:\n${versions.map((v) => `  ${v}`).join('\n')}`;
 }
 
 function getArchiveName(version) {
@@ -1077,7 +1187,7 @@ const DOWNLOAD_STALL_TIMEOUT_MS = DEFAULT_DOWNLOAD_STALL_TIMEOUT_MS;
 
 function msFromEnv(name, fallback, { allowZero = true } = {}) {
   const raw = process.env[name];
-  if (raw === undefined || raw.trim() === "") return fallback;
+  if (raw === undefined || raw.trim() === '') return fallback;
   const value = Number(raw);
   if (!Number.isFinite(value) || value < 0 || (!allowZero && value === 0)) return fallback;
   return value;
@@ -1146,21 +1256,23 @@ async function downloadC8Run(config) {
       manualDownloadHint: manualHint,
     });
   } catch (error) {
-    if (error.status !== undefined && !isRetryableDownloadError(error)) {
+    const status = isRecord(error) && typeof error.status === 'number' ? error.status : undefined;
+    const keptFileNote = isRecord(error) && typeof error.keptFileNote === 'string' ? error.keptFileNote : undefined;
+    if (status !== undefined && !isRetryableDownloadError(error)) {
       throw new Error(
-        `Failed to download c8run ${version}: HTTP ${error.status}\n` +
+        `Failed to download c8run ${version}: HTTP ${status}\n` +
           `URL: ${redactUrl(downloadUrl)}\n` +
-          (error.keptFileNote ? `${error.keptFileNote}\n` : '') +
+          (keptFileNote ? `${keptFileNote}\n` : '') +
           `Please check the version exists or try a different version.\n\n` +
           formatLocalVersionsHint(cacheDir),
       );
     }
-    throw new Error(`${error.message}\n\n${formatLocalVersionsHint(cacheDir)}`, { cause: error.cause ?? error });
+    throw new Error(`${errorMessage(error)}\n\n${formatLocalVersionsHint(cacheDir)}`, {
+      cause: errorCauseOrSelf(error),
+    });
   }
 
-  logger.info(
-    `Downloaded and saved to ${targetFile} (${formatBytes(result.bytes)})`,
-  );
+  logger.info(`Downloaded and saved to ${targetFile} (${formatBytes(result.bytes)})`);
 
   return { archivePath: targetFile, etag: result.etag };
 }
@@ -1172,6 +1284,11 @@ const EXTRACTOR_KILL_GRACE_MS = 3000;
  * Aborting `abortSignal` terminates the extractor; the promise settles once it has exited.
  * With `lock` ({ cacheDir, version }), the extractor is recorded in that held version
  * lock, so the reservation outlives this process while the extractor still writes files.
+ */
+/**
+ * @param {string} archivePath
+ * @param {string} targetDir
+ * @param {{ abortSignal?: AbortSignal, lock?: { cacheDir: string, version: string } }} [options]
  */
 async function extractArchive(archivePath, targetDir, { abortSignal, lock } = {}) {
   const logger = getLogger();
@@ -1192,7 +1309,7 @@ async function extractArchive(archivePath, targetDir, { abortSignal, lock } = {}
       try {
         recordVersionLockLauncher(lock.cacheDir, lock.version, proc.pid);
       } catch (error) {
-        logger.warn(`Could not record the extractor in the version lock: ${error.message}`);
+        logger.warn(`Could not record the extractor in the version lock: ${errorMessage(error)}`);
       }
     }
     let killTimer;
@@ -1209,7 +1326,7 @@ async function extractArchive(archivePath, targetDir, { abortSignal, lock } = {}
     proc.on('exit', (code, signal) => {
       if (code === 0) {
         logger.info('Extraction complete.');
-        resolve();
+        resolve(undefined);
       } else if (signal) {
         reject(new Error(`Extraction terminated by signal ${signal}`));
       } else {
@@ -1271,11 +1388,7 @@ export function findC8RunBinaryPath(config) {
   const entries = readdirSync(installDir, { withFileTypes: true });
 
   const versionDirs = entries
-    .filter(
-      (entry) =>
-        entry.isDirectory() &&
-        entry.name.startsWith(`c8run-${config.version}`),
-    )
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith(`c8run-${config.version}`))
     .map((entry) => entry.name)
     .sort()
     .reverse();
@@ -1307,9 +1420,7 @@ export function isC8RunInstalled(config) {
 export function getC8RunBinaryPath(config) {
   const binaryPath = findC8RunBinaryPath(config);
   if (!binaryPath) {
-    throw new Error(
-      `c8run ${config.version} binary not found in cache directory`,
-    );
+    throw new Error(`c8run ${config.version} binary not found in cache directory`);
   }
   return binaryPath;
 }
@@ -1344,7 +1455,7 @@ function readLockOwner(lockPath) {
   try {
     raw = readFileSync(lockPath, 'utf-8');
   } catch (error) {
-    if (error && error.code === 'ENOENT') return { missing: true };
+    if (hasErrorCode(error, 'ENOENT')) return { missing: true };
     throw error;
   }
   try {
@@ -1421,6 +1532,11 @@ export function recordVersionLockLauncher(cacheDir, version, launcherPid) {
  * and only under it. A guard left by a recoverer that died is reported as
  * `{ staleGuard }` and never removed here.
  */
+/**
+ * @param {string} lockPath
+ * @param {string} observedRaw
+ * @param {{ _beforeGuardRecheck?: () => void, _beforeGuardCreate?: (attempt: number) => void }} [hooks]
+ */
 export function removeStaleLock(lockPath, observedRaw, { _beforeGuardRecheck, _beforeGuardCreate } = {}) {
   const guardPath = `${lockPath}.recover`;
   // The guard is published with its content already in it (like the lock),
@@ -1428,7 +1544,10 @@ export function removeStaleLock(lockPath, observedRaw, { _beforeGuardRecheck, _b
   // mistaken for a crashed one. A guard freed or replaced while it is being
   // checked means its recoverer finished: try to take it again, a bounded
   // number of times, instead of giving up on the recovery.
-  const guardContent = JSON.stringify({ pid: process.pid, signature: processStartSignature(process.pid) });
+  const guardContent = JSON.stringify({
+    pid: process.pid,
+    signature: processStartSignature(process.pid),
+  });
   let acquired = false;
   for (let attempt = 0; attempt < GUARD_ACQUIRE_ATTEMPTS && !acquired; attempt++) {
     _beforeGuardCreate?.(attempt);
@@ -1460,7 +1579,7 @@ export function removeStaleLock(lockPath, observedRaw, { _beforeGuardRecheck, _b
       unlinkSync(lockPath);
     }
   } catch (error) {
-    if (!error || error.code !== 'ENOENT') throw error;
+    if (!hasErrorCode(error, 'ENOENT')) throw error;
   } finally {
     try {
       unlinkSync(guardPath);
@@ -1480,6 +1599,11 @@ export function removeStaleLock(lockPath, observedRaw, { _beforeGuardRecheck, _b
  * stale recovery can never delete a lock whose writer is mid-publication.
  * Returns false when the lock already exists.
  */
+/**
+ * @param {string} lockPath
+ * @param {string} content
+ * @param {{ _beforePublish?: () => void }} [hooks]
+ */
 export function createLockFile(lockPath, content, { _beforePublish } = {}) {
   const tmpPath = `${lockPath}.${process.pid}.${randomUUID()}.new`;
   writeFileSync(tmpPath, content, { flag: 'wx' });
@@ -1488,7 +1612,7 @@ export function createLockFile(lockPath, content, { _beforePublish } = {}) {
     linkSync(tmpPath, lockPath);
     return true;
   } catch (error) {
-    if (error && error.code === 'EEXIST') return false;
+    if (hasErrorCode(error, 'EEXIST')) return false;
     throw error;
   } finally {
     rmSync(tmpPath, { force: true });
@@ -1554,6 +1678,11 @@ export function versionLockHolder(cacheDir, version) {
 /**
  * Acquire the per-version lock, waiting up to `timeoutMs` for a live holder.
  * Re-entrant within one process. Returns a release function.
+ */
+/**
+ * @param {string} cacheDir
+ * @param {string} version
+ * @param {{ operation?: string, timeoutMs?: number, pollMs?: number }} [options]
  */
 export async function acquireVersionLock(
   cacheDir,
@@ -1668,6 +1797,10 @@ export async function withVersionLock(cacheDir, version, operation, fn) {
   }
 }
 
+/**
+ * @param {{ cacheDir: string, version: string, unlinkLinked?: boolean }} config
+ * @param {{ reason?: string }} [options]
+ */
 export function purgeInstalledVersion(config, { reason } = {}) {
   const logger = getLogger();
 
@@ -1679,8 +1812,7 @@ export function purgeInstalledVersion(config, { reason } = {}) {
   // path relies on this to refuse an in-place upgrade of a running version.
   if (isVersionInstanceRunning(config.cacheDir, config.version)) {
     throw new Error(
-      `Refusing to remove c8run ${config.version}: an instance started from this version is still running. ` +
-        'Stop it first with "c8ctl cluster stop".',
+      `Refusing to remove c8run ${config.version}: an instance started from this version is still running. Stop it first with "c8ctl cluster stop".`,
     );
   }
   // Nor while another process holds this version's lock: a concurrent start
@@ -1814,8 +1946,7 @@ export async function ensureC8RunInstalled(config) {
 
   if (prereleaseBuild) {
     logger.info(
-      `c8run ${config.version} holds a prerelease build (${prereleaseBuild.slice('c8run-'.length)}); ` +
-        '"stable" needs a GA build, so it will be replaced.',
+      `c8run ${config.version} holds a prerelease build (${prereleaseBuild.slice('c8run-'.length)}); "stable" needs a GA build, so it will be replaced.`,
     );
   } else if (isC8RunInstalled(config)) {
     if (config.checkForUpdates) {
@@ -1849,14 +1980,13 @@ export async function ensureC8RunInstalled(config) {
       // We store the promise so tests can await it, but we don't block the caller.
       if (config.checkForUpdateHint) {
         config._hintPromise = fireAndForget(
-          hasNewerVersionAvailable(config)
-            .then((hasUpdate) => {
-              if (hasUpdate) {
-                logger.info(
-                  `A newer server version is available. Install it with: c8ctl cluster install ${config.version}`,
-                );
-              }
-            }),
+          hasNewerVersionAvailable(config).then((hasUpdate) => {
+            if (hasUpdate) {
+              logger.info(
+                `A newer server version is available. Install it with: c8ctl cluster install ${config.version}`,
+              );
+            }
+          }),
         );
       }
 
@@ -1887,7 +2017,7 @@ export async function ensureC8RunInstalled(config) {
     download = await downloadC8Run(config);
   } catch (error) {
     const note = config.requireGA && describePrereleaseOnlyStable(config.cacheDir, config.version);
-    if (note) throw new Error(`${note} ${error?.message ?? error}`, { cause: error?.cause });
+    if (note) throw new Error(`${note} ${errorMessage(error)}`, { cause: errorCauseOrSelf(error) });
     throw error;
   }
   const { archivePath, etag } = download;
@@ -1945,6 +2075,7 @@ async function installGABuild(config, archivePath, installDir) {
   const extraction = new AbortController();
   let extracting = Promise.resolve();
   let interrupted = false;
+  /** @type {Array<[NodeJS.Signals, () => Promise<void>]>} */
   const signalHandlers = INTERRUPT_SIGNALS.map((signal) => {
     const handler = async () => {
       interrupted = true;
@@ -1984,8 +2115,7 @@ async function installGABuild(config, archivePath, installDir) {
     // Rechecked here: another c8ctl may have started this version during the download.
     if (isVersionInstanceRunning(config.cacheDir, config.version)) {
       throw new Error(
-        `Refusing to replace c8run ${config.version}: an instance started from it is still running. ` +
-          'Stop it first with "c8ctl cluster stop".',
+        `Refusing to replace c8run ${config.version}: an instance started from it is still running. Stop it first with "c8ctl cluster stop".`,
       );
     }
 
@@ -2013,13 +2143,14 @@ async function installGABuild(config, archivePath, installDir) {
     // Signals are read in the poll phase. This code may itself run in a poll
     // phase (after `await chmod`), whose check phase follows without polling
     // again, so wait two check phases: a full loop turn, poll included, lies between.
-    await new Promise((resolve) => setImmediate(resolve));
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(() => resolve(undefined)));
+    await new Promise((resolve) => setImmediate(() => resolve(undefined)));
     for (const [signal, handler] of signalHandlers) process.off(signal, handler);
     rmSync(stagingRoot, { recursive: true, force: true });
   }
 }
 
+/** @type {NodeJS.Signals[]} */
 const INTERRUPT_SIGNALS = ['SIGINT', 'SIGTERM'];
 
 function removeStagingRoot(stagingRoot) {
@@ -2079,7 +2210,6 @@ export function sweepStaleInstallDirs(cacheDir) {
 // ---------------------------------------------------------------------------
 
 const STARTUP_SUMMARY_MARKER = '- Operate:';
-const ANSI_SGR = /\u001b\[[0-9;]*m/g;
 
 /**
  * c8run's zerolog console lines (`9:57AM INF …`). The summary is printed
@@ -2087,8 +2217,7 @@ const ANSI_SGR = /\u001b\[[0-9;]*m/g;
  * these log lines while the Connectors runtime still starts. Cut there —
  * printing them after the summary looks like the cluster started twice.
  */
-const C8RUN_LOG_LINE =
-  /^\d{1,2}:\d{2}(?::\d{2})?(?:AM|PM)?\s+(?:DBG|INF|WRN|ERR|FTL|PNC|TRC)\s/;
+const C8RUN_LOG_LINE = /^\d{1,2}:\d{2}(?::\d{2})?(?:AM|PM)?\s+(?:DBG|INF|WRN|ERR|FTL|PNC|TRC)\s/;
 
 export function extractStartupSummary(rawOutput) {
   const output = rawOutput.replace(ANSI_SGR, '');
@@ -2125,8 +2254,11 @@ async function waitForClusterReady(maxWaitMs = CLUSTER_STARTUP_TIMEOUT_MS, debug
       const response = await fetch(healthUrl);
       if (response.ok) {
         const data = await response.json();
+        if (!isRecord(data)) throw new Error('Health check response was not a JSON object');
         if (debug) {
-          writeDebug(`Health check #${attempt} (${Date.now() - startTime}ms): HTTP ${response.status}, status ${data.status}`);
+          writeDebug(
+            `Health check #${attempt} (${Date.now() - startTime}ms): HTTP ${response.status}, status ${String(data.status)}`,
+          );
         }
         if (data.status === 'UP') {
           logger.info('Cluster is ready!');
@@ -2157,33 +2289,35 @@ function printSummary(rawOutput, version, port = DEFAULT_HTTP_PORT, debug = fals
   if (summary && debug) {
     // --debug already streamed c8run's raw output, summary included; don't
     // print it a second time.
-    console.log('');
+    printLine();
   } else if (summary) {
-    console.log(`\n${summary}\n`);
+    printLine(`\n${summary}\n`);
   } else {
     // c8run daemonizes so captured output is often empty — print known defaults
     const urls = clusterUrls(port);
-    console.log('');
-    console.log(`Camunda 8 (${version}) is running:`);
-    console.log('');
-    console.log(`  - Operate:    ${urls.operate}`);
-    console.log(`  - Tasklist:   ${urls.tasklist}`);
-    console.log(`  - Zeebe GRPC: ${urls.zeebeGrpc}`);
-    console.log(`  - Zeebe REST: ${urls.zeebeRest}`);
-    console.log(`  - Health:     ${urls.health}`);
-    console.log('');
-    console.log('  Default credentials: demo / demo');
-    console.log('');
+    printLine();
+    printLine(`Camunda 8 (${version}) is running:`);
+    printLine();
+    printLine(`  - Operate:    ${urls.operate}`);
+    printLine(`  - Tasklist:   ${urls.tasklist}`);
+    printLine(`  - Zeebe GRPC: ${urls.zeebeGrpc}`);
+    printLine(`  - Zeebe REST: ${urls.zeebeRest}`);
+    printLine(`  - Health:     ${urls.health}`);
+    printLine();
+    printLine('  Default credentials: demo / demo');
+    printLine();
   }
 
   if (port !== DEFAULT_HTTP_PORT) {
     // The built-in 'local' profile targets the default port; tell the user how
     // to point c8ctl at this cluster rather than rewriting their profile.
-    console.log(`  c8ctl's 'local' profile targets port ${DEFAULT_HTTP_PORT}. To use this cluster, either:`);
-    console.log(`    c8ctl add profile local-${port} --baseUrl=http://localhost:${port}/v2 --username=demo --password=demo`);
-    console.log(`    c8ctl use profile local-${port}`);
-    console.log(`  or, with no active profile, set CAMUNDA_BASE_URL=http://localhost:${port}/v2`);
-    console.log('');
+    printLine(`  c8ctl's 'local' profile targets port ${DEFAULT_HTTP_PORT}. To use this cluster, either:`);
+    printLine(
+      `    c8ctl add profile local-${port} --baseUrl=http://localhost:${port}/v2 --username=demo --password=demo`,
+    );
+    printLine(`    c8ctl use profile local-${port}`);
+    printLine(`  or, with no active profile, set CAMUNDA_BASE_URL=http://localhost:${port}/v2`);
+    printLine();
   }
 }
 
@@ -2206,10 +2340,9 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
     if (hasRunningClusterPidfiles(config.cacheDir)) {
       logger.warn('A cluster appears to be running already.');
       logger.info(`Detected running version marker: ${record.version}`, { essential: true });
-      logger.info(
-        `Use "c8ctl cluster stop" to stop it first.${stalePidfileHint(config.cacheDir)}`,
-        { essential: true },
-      );
+      logger.info(`Use "c8ctl cluster stop" to stop it first.${stalePidfileHint(config.cacheDir)}`, {
+        essential: true,
+      });
       return;
     }
 
@@ -2226,7 +2359,9 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
       'A cluster process appears to be running already (no active marker, but a live tracked process was found).',
     );
     if (record?.version) {
-      logger.info(`Detected running version from the durable PID record: ${record.version}`, { essential: true });
+      logger.info(`Detected running version from the durable PID record: ${record.version}`, {
+        essential: true,
+      });
     }
     throw new Error(
       `Refusing to start while cluster processes survive without an active marker. Stop them first with "c8ctl cluster stop".${stalePidfileHint(config.cacheDir)}`,
@@ -2269,12 +2404,12 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
     // spawn() reports this failure via an async 'error' event. Wait for it so
     // the actionable OS error is logged before the process exits.
     const spawnError = await new Promise((resolve) => {
-      proc.once('error', resolve);
+      proc.once('error', (error) => resolve(error));
     });
     if (!hasRunningClusterPidfiles(config.cacheDir)) {
       clearRunningClusterRecord(config.cacheDir);
     }
-    logger.error(`Failed to spawn c8run: ${spawnError.message}`);
+    logger.error(`Failed to spawn c8run: ${errorMessage(spawnError)}`);
     logger.error('Failed to start cluster process: no PID received from c8run.');
     logger.error(`Check logs in: ${logDir}`);
     logger.info(`Print logs with: cat "${logDir}"/*.log`, { essential: true });
@@ -2289,7 +2424,7 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
   try {
     recordVersionLockLauncher(config.cacheDir, config.version, proc.pid);
   } catch (error) {
-    logger.warn(`Could not record the c8run launcher in the version lock: ${error.message}`);
+    logger.warn(`Could not record the c8run launcher in the version lock: ${errorMessage(error)}`);
   }
 
   let startupOutput = '';
@@ -2311,7 +2446,9 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
   });
 
   // Wait for the c8run Go binary to exit — it spawns Java services then exits
+  /** @type {number | null} */
   let exitCode = null;
+  /** @type {NodeJS.Signals | null} */
   let exitSignal = null;
 
   try {
@@ -2322,7 +2459,7 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
       proc.on('close', (code, signal) => {
         exitCode = code;
         exitSignal = signal;
-        resolve();
+        resolve(undefined);
       });
     });
   } catch (error) {
@@ -2333,7 +2470,9 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
   }
 
   if (debug) {
-    writeDebug(`c8run exited with code ${exitCode ?? 'unknown'}${exitSignal ? ` (signal: ${exitSignal})` : ''} after writing ${Buffer.byteLength(startupOutput, "utf8")} bytes of output`);
+    writeDebug(
+      `c8run exited with code ${exitCode ?? 'unknown'}${exitSignal ? ` (signal: ${exitSignal})` : ''} after writing ${Buffer.byteLength(startupOutput, 'utf8')} bytes of output`,
+    );
   }
 
   if (exitCode !== 0) {
@@ -2345,7 +2484,9 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
       // that actually serve on the custom one.
       recordRunningClusterPids(config, { skipEmpty: true, startupFailed: true, port });
     } catch (error) {
-      logger.warn(`Could not record surviving cluster processes: ${formatErrorWithCause(error)}. Use "c8ctl cluster stop" while the installation is still present.`);
+      logger.warn(
+        `Could not record surviving cluster processes: ${formatErrorWithCause(error)}. Use "c8ctl cluster stop" while the installation is still present.`,
+      );
     }
     if (!hasRunningClusterPidfiles(config.cacheDir)) {
       clearRunningClusterRecord(config.cacheDir);
@@ -2357,7 +2498,9 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
       logger.error(physicalTenantsUnsupportedHint(config.version, '--physical-tenants'));
     }
     if (/flag provided but not defined: -port\b/.test(startupOutput)) {
-      logger.error('This cached c8run build does not support --port. Install a newer Camunda 8 Run build (for example "c8ctl cluster install 8.10") or start without --port.');
+      logger.error(
+        'This cached c8run build does not support --port. Install a newer Camunda 8 Run build (for example "c8ctl cluster install 8.10") or start without --port.',
+      );
     }
     logger.error(
       `c8run start exited with code ${exitCode ?? 'unknown'}${exitSignal ? ` (signal: ${exitSignal})` : ''}. Cluster will not be marked as running.`,
@@ -2391,7 +2534,9 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
       try {
         writeRunningClusterRecord(config.cacheDir, { version: config.version, port, active: true });
       } catch {
-        logger.warn('The cluster is running but not recorded. Stop it with "c8ctl cluster stop" while the installation is still present.');
+        logger.warn(
+          'The cluster is running but not recorded. Stop it with "c8ctl cluster stop" while the installation is still present.',
+        );
       }
     }
     printSummary(startupOutput, config.version, port, debug);
@@ -2403,14 +2548,14 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
       // exit path above).
       recordRunningClusterPids(config, { skipEmpty: true, startupFailed: true, port });
     } catch (error) {
-      logger.warn(`Could not record surviving cluster processes: ${formatErrorWithCause(error)}. Use "c8ctl cluster stop" while the installation is still present.`);
+      logger.warn(
+        `Could not record surviving cluster processes: ${formatErrorWithCause(error)}. Use "c8ctl cluster stop" while the installation is still present.`,
+      );
     }
     if (!hasRunningClusterPidfiles(config.cacheDir)) {
       clearRunningClusterRecord(config.cacheDir);
     }
-    logger.error(
-      'Cluster failed to start within timeout.',
-    );
+    logger.error('Cluster failed to start within timeout.');
     logger.error(`Check logs in: ${logDir}`);
     logger.info(`Print logs with: cat "${logDir}"/*.log`, { essential: true });
     process.exit(1);
@@ -2426,7 +2571,7 @@ export function isPidAlive(pid) {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return Boolean(error && error.code === 'EPERM');
+    return hasErrorCode(error, 'EPERM');
   }
 }
 
@@ -2445,12 +2590,7 @@ export function isPidAlive(pid) {
  */
 export function platformSupportsProcessSignature() {
   const platform = osPlatform();
-  return (
-    platform === 'linux' ||
-    platform === 'darwin' ||
-    platform.endsWith('bsd') ||
-    platform === 'win32'
-  );
+  return platform === 'linux' || platform === 'darwin' || platform.endsWith('bsd') || platform === 'win32';
 }
 
 export function processStartSignature(pid) {
@@ -2467,7 +2607,10 @@ export function processStartSignature(pid) {
       const stat = readFileSync(`/proc/${pid}/stat`, 'utf-8');
       const rparen = stat.lastIndexOf(')');
       if (rparen === -1) return null;
-      const fields = stat.slice(rparen + 1).trim().split(/\s+/);
+      const fields = stat
+        .slice(rparen + 1)
+        .trim()
+        .split(/\s+/);
       // After ')' the fields are state(3), ppid(4), …; starttime is field 22,
       // i.e. index 19 of this remainder (22 - 3).
       const starttime = fields[19];
@@ -2505,8 +2648,7 @@ export function processStartSignature(pid) {
           '-NoProfile',
           '-NonInteractive',
           '-Command',
-          `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; ` +
-            `if ($p) { $p.CreationDate.ToString('o') }`,
+          `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToString('o') }`,
         ],
         // PowerShell start-up plus a CIM query can exceed 5 s on a loaded
         // machine; a timeout yields no signature, which makes a live orphan
@@ -2570,6 +2712,10 @@ function parsePidfilePids(contents) {
   return [...pids];
 }
 
+/**
+ * @param {string} cacheDir
+ * @param {{ version?: string }} [options]
+ */
 function collectPidfileEntries(cacheDir, { version } = {}) {
   const pidfiles = [];
   if (!existsSync(cacheDir)) {
@@ -2578,9 +2724,7 @@ function collectPidfileEntries(cacheDir, { version } = {}) {
 
   let versionDirs;
   if (version) {
-    versionDirs = [
-      { version, path: join(cacheDir, `c8run-${version}`) },
-    ];
+    versionDirs = [{ version, path: join(cacheDir, `c8run-${version}`) }];
   } else {
     versionDirs = readdirSync(cacheDir, { withFileTypes: true })
       .filter((entry) => isDirEntry(cacheDir, entry) && entry.name.startsWith('c8run-'))
@@ -2652,7 +2796,7 @@ function retireStalePidfileEntry({ path, pid }) {
   try {
     contents = readFileSync(path, 'utf-8');
   } catch (error) {
-    if (error?.code === 'ENOENT') return;
+    if (hasErrorCode(error, 'ENOENT')) return;
     throw error;
   }
 
@@ -2662,9 +2806,7 @@ function retireStalePidfileEntry({ path, pid }) {
   }
 
   // Keep the process-tree entries that are still live when pruning a stale PID.
-  const remainingPids = pids.filter(
-    (candidate) => candidate !== pid && isPidAlive(candidate),
-  );
+  const remainingPids = pids.filter((candidate) => candidate !== pid && isPidAlive(candidate));
   if (remainingPids.length === 0) {
     rmSync(path, { force: true });
     return;
@@ -2673,16 +2815,17 @@ function retireStalePidfileEntry({ path, pid }) {
   try {
     writeFileSync(path, remainingPids.join('\n'));
   } catch (error) {
-    if (error?.code !== 'ENOENT') {
+    if (!hasErrorCode(error, 'ENOENT')) {
       throw error;
     }
   }
 }
 
-function livePidfileEntries(
-  cacheDir,
-  { version, knownSignatures = new Map(), retireStale = false } = {},
-) {
+/**
+ * @param {string} cacheDir
+ * @param {{ version?: string, knownSignatures?: Map<string, string>, retireStale?: boolean }} [options]
+ */
+function livePidfileEntries(cacheDir, { version, knownSignatures = new Map(), retireStale = false } = {}) {
   const signatureChecks = new Map();
   const liveEntries = [];
 
@@ -2702,10 +2845,7 @@ function livePidfileEntries(
     }
 
     if (!signatureChecks.has(key)) {
-      signatureChecks.set(
-        key,
-        recordedPidStatus(entry.pid, recordedSignature) !== 'stale',
-      );
+      signatureChecks.set(key, recordedPidStatus(entry.pid, recordedSignature) !== 'stale');
     }
     if (signatureChecks.get(key)) {
       liveEntries.push(entry);
@@ -2747,13 +2887,7 @@ function hasUnverifiablePidfileSurvivor(cacheDir, version, signatures) {
   return false;
 }
 
-function revalidatePidfileAttempt(
-  cacheDir,
-  version,
-  pidfileAttempt,
-  previousSignatures,
-  record,
-) {
+function revalidatePidfileAttempt(cacheDir, version, pidfileAttempt, previousSignatures, record) {
   const entriesByPid = new Map();
   const stalePids = new Set();
   for (const entry of collectPidfileEntries(cacheDir, { version })) {
@@ -2768,8 +2902,7 @@ function revalidatePidfileAttempt(
     }
     if (!pidfileAttempt.has(entry.pid)) {
       const identity = pidfileIdentity(record, version, entry.pid, null);
-      identity.signature =
-        identity.recordedSignature ?? processStartSignature(entry.pid);
+      identity.signature = identity.recordedSignature ?? processStartSignature(entry.pid);
       pidfileAttempt.set(entry.pid, identity);
       previousSignatures.set(entry.pid, identity.signature);
     }
@@ -2785,9 +2918,7 @@ function revalidatePidfileAttempt(
       }
 
       const expectedSignature =
-        identity.recordedSignature ??
-        identity.signature ??
-        pidfileRecordIdentity(record, version, pid).signature;
+        identity.recordedSignature ?? identity.signature ?? pidfileRecordIdentity(record, version, pid).signature;
       if (typeof expectedSignature !== 'string') {
         hasUnverifiablePidfile = true;
         continue;
@@ -2824,6 +2955,7 @@ function getPidRecordPath(cacheDir) {
   return join(cacheDir, PID_RECORD_FILE);
 }
 
+/** @returns {PidfileSurvivor[]} */
 function sanitizePidfileSurvivors(survivors) {
   if (!Array.isArray(survivors)) {
     return [];
@@ -2841,9 +2973,7 @@ function sanitizePidfileSurvivors(survivors) {
       !version ||
       !Number.isInteger(pid) ||
       pid <= 0 ||
-      (signature !== null &&
-        signature !== undefined &&
-        (typeof signature !== 'string' || !signature))
+      (signature !== null && signature !== undefined && (typeof signature !== 'string' || !signature))
     ) {
       continue;
     }
@@ -2863,8 +2993,7 @@ function sanitizePidfileSurvivors(survivors) {
       pid,
       signature: typeof signature === 'string' ? signature : null,
       signalable:
-        survivor.signalable === true &&
-        (!platformSupportsProcessSignature() || typeof signature === 'string'),
+        survivor.signalable === true && (!platformSupportsProcessSignature() || typeof signature === 'string'),
     });
   }
   return clean;
@@ -2878,12 +3007,10 @@ function sanitizePidfileSurvivors(survivors) {
  * so it survives a running version's install dir being
  * replaced or deleted — the case that otherwise orphans the process (#560).
  */
+/** @returns {RunningClusterRecord | null} */
 export function readRunningClusterRecord(cacheDir) {
   const state = readClusterState(cacheDir);
-  return state &&
-    (state.active || state.pids.length > 0 || state.pidfileSurvivors.length > 0)
-    ? state
-    : null;
+  return state && (state.active || state.pids.length > 0 || state.pidfileSurvivors.length > 0) ? state : null;
 }
 
 function isValidPort(port) {
@@ -2986,10 +3113,9 @@ function legacyMarkersAlreadyMigrated(
   }
 }
 
+/** @param {RunningClusterRecord | null} state */
 function recordOwnsCluster(state) {
-  return Boolean(
-    state && (state.active || state.pids.length > 0 || state.pidfileSurvivors.length > 0),
-  );
+  return Boolean(state && (state.active || state.pids.length > 0 || state.pidfileSurvivors.length > 0));
 }
 
 function readLegacyMarker(file) {
@@ -3007,9 +3133,7 @@ export function hasConflictingLegacyMarker(cacheDir) {
     if (legacyMarkersAlreadyMigrated(cacheDir)) return false;
     const markerVersion = readLegacyMarker(join(cacheDir, LEGACY_MARKER_FILES[1]));
     const state = parseClusterState(cacheDir);
-    return Boolean(
-      markerVersion && recordOwnsCluster(state) && markerVersion !== state.version,
-    );
+    return Boolean(markerVersion && state && recordOwnsCluster(state) && markerVersion !== state.version);
   } catch {
     // An unmigrated marker that cannot be read may name another version:
     // fail closed whenever the record owns a cluster.
@@ -3021,11 +3145,13 @@ export function hasConflictingLegacyMarker(cacheDir) {
   }
 }
 
+/** @returns {RunningClusterRecord | null} */
 function readClusterState(cacheDir) {
   migrateLegacyMarkers(cacheDir);
   return parseClusterState(cacheDir);
 }
 
+/** @returns {RunningClusterRecord | null} */
 function parseClusterState(cacheDir) {
   const filePath = getPidRecordPath(cacheDir);
   if (!existsSync(filePath)) {
@@ -3041,9 +3167,7 @@ function parseClusterState(cacheDir) {
     return null;
   }
   const version = typeof parsed.version === 'string' && parsed.version ? parsed.version : null;
-  const pids = Array.isArray(parsed.pids)
-    ? parsed.pids.filter((pid) => Number.isInteger(pid) && pid > 0)
-    : [];
+  const pids = Array.isArray(parsed.pids) ? parsed.pids.filter((pid) => Number.isInteger(pid) && pid > 0) : [];
   const signatures =
     parsed.signatures && typeof parsed.signatures === 'object' && !Array.isArray(parsed.signatures)
       ? Object.fromEntries(
@@ -3084,14 +3208,16 @@ function parseClusterState(cacheDir) {
 }
 
 /** Persist the durable running-cluster PID record. */
+/**
+ * @param {string} cacheDir
+ * @param {RunningClusterRecordUpdate} record
+ */
 export function writeRunningClusterRecord(
   cacheDir,
   { version, port, active, pids, signatures, pidfileSurvivors, startupFailed },
 ) {
   mkdirSync(cacheDir, { recursive: true });
-  const cleanPids = Array.isArray(pids)
-    ? [...new Set(pids.filter((pid) => Number.isInteger(pid) && pid > 0))]
-    : [];
+  const cleanPids = Array.isArray(pids) ? [...new Set(pids.filter((pid) => Number.isInteger(pid) && pid > 0))] : [];
   const cleanSignatures = {};
   if (signatures && typeof signatures === 'object' && !Array.isArray(signatures)) {
     for (const pid of cleanPids) {
@@ -3160,16 +3286,11 @@ function stalePidfileHint(cacheDir, pids) {
     .filter((entry) => isListed(entry.pid) && isPidAlive(entry.pid))
     .map((entry) => `${entry.path} (PID ${entry.pid})`);
   const record = readRunningClusterRecord(cacheDir);
-  if (
-    liveUnverifiedPidfileSurvivors(cacheDir).some(isListed) &&
-    !record?.pids.some(isPidAlive)
-  ) {
+  if (liveUnverifiedPidfileSurvivors(cacheDir).some(isListed) && !record?.pids.some(isPidAlive)) {
     files.push(getPidRecordPath(cacheDir));
   }
   const unique = [...new Set(files)];
-  return unique.length > 0
-    ? ` If a PID no longer belongs to Camunda, delete: ${unique.join(', ')}.`
-    : '';
+  return unique.length > 0 ? ` If a PID no longer belongs to Camunda, delete: ${unique.join(', ')}.` : '';
 }
 
 function liveUnverifiedPidfileSurvivors(cacheDir) {
@@ -3197,8 +3318,7 @@ function recordedClusterPidSignatures(record) {
 }
 
 function pidfileIdentity(record, version, pid, signature = processStartSignature(pid)) {
-  const { signature: recordedSignature, recordedOwnership } =
-    pidfileRecordIdentity(record, version, pid);
+  const { signature: recordedSignature, recordedOwnership } = pidfileRecordIdentity(record, version, pid);
   return { signature, recordedSignature, recordedOwnership };
 }
 
@@ -3207,17 +3327,13 @@ function pidfileRecordIdentity(record, version, pid) {
     const signature = record.signatures?.[pid] ?? null;
     return {
       signature,
-      recordedOwnership:
-        !platformSupportsProcessSignature() || typeof signature === 'string',
+      recordedOwnership: !platformSupportsProcessSignature() || typeof signature === 'string',
     };
   }
 
   const survivors = record?.pidfileSurvivors ?? [];
   const survivor =
-    survivors.find(
-      (entry) =>
-        entry.version === version && entry.pid === pid && entry.signalable,
-    ) ??
+    survivors.find((entry) => entry.version === version && entry.pid === pid && entry.signalable) ??
     survivors.find((entry) => entry.version === version && entry.pid === pid);
   if (!survivor) {
     return { signature: null, recordedOwnership: false };
@@ -3227,8 +3343,7 @@ function pidfileRecordIdentity(record, version, pid) {
   return {
     signature,
     recordedOwnership:
-      survivor.signalable === true &&
-      (!platformSupportsProcessSignature() || typeof signature === 'string'),
+      survivor.signalable === true && (!platformSupportsProcessSignature() || typeof signature === 'string'),
   };
 }
 
@@ -3238,10 +3353,7 @@ function pidfileValidationSignatures(record) {
     return signatures;
   }
   for (const pid of record.pids) {
-    signatures.set(
-      pidfileIdentityKey(record.version, pid),
-      record.signatures?.[pid],
-    );
+    signatures.set(pidfileIdentityKey(record.version, pid), record.signatures?.[pid]);
   }
   for (const survivor of record?.pidfileSurvivors ?? []) {
     const key = pidfileIdentityKey(survivor.version, survivor.pid);
@@ -3262,8 +3374,7 @@ function nonSignalablePidfileSurvivorSignatures(record) {
     const key = pidfileIdentityKey(survivor.version, survivor.pid);
     if (
       !survivor.signalable &&
-      !pidfileRecordIdentity(record, survivor.version, survivor.pid)
-        .recordedOwnership &&
+      !pidfileRecordIdentity(record, survivor.version, survivor.pid).recordedOwnership &&
       !signatures.has(key)
     ) {
       signatures.set(key, survivor.signature ?? null);
@@ -3284,10 +3395,7 @@ function mergePidfileSurvivors(record, discoveredSurvivors) {
       continue;
     }
     if (record?.version === survivor.version && recordedPids.has(survivor.pid)) {
-      if (
-        !record?.signatures?.[survivor.pid] &&
-        platformSupportsProcessSignature()
-      ) {
+      if (!record?.signatures?.[survivor.pid] && platformSupportsProcessSignature()) {
         seen.add(key);
         merged.push({ ...survivor, signature: null, signalable: false });
       }
@@ -3324,11 +3432,7 @@ export function clearStaleRunningClusterRecord(cacheDir) {
       retireStale: true,
     });
   }
-  if (
-    record &&
-    liveRecordedPids(cacheDir).length === 0 &&
-    livePidfileSurvivors(record).length === 0
-  ) {
+  if (record && liveRecordedPids(cacheDir).length === 0 && livePidfileSurvivors(record).length === 0) {
     // The active flag outlives the processes until start or stop clears it.
     retireRecordedProcesses(cacheDir, { keepActive: true });
   }
@@ -3341,7 +3445,7 @@ export function clearStaleRunningClusterRecord(cacheDir) {
 function retireRecordedProcesses(cacheDir, { keepActive = false } = {}) {
   const state = readClusterState(cacheDir);
   const active = keepActive && state?.active === true;
-  if (state?.port || active) {
+  if (state && (state.port || active)) {
     writeRunningClusterRecord(cacheDir, { version: state.version, port: state.port, active });
   } else {
     clearRunningClusterRecord(cacheDir);
@@ -3404,6 +3508,10 @@ function captureSignature(pid, { signatureOf, attempts, retryDelayMs }) {
  * (`signatureAttempts`, exponential backoff from `signatureRetryDelayMs`)
  * rather than silently dropping the PID.
  */
+/**
+ * @param {{ cacheDir: string, version: string }} config
+ * @param {{ signatureOf?: (pid: number) => string | null, skipEmpty?: boolean, startupFailed?: boolean, port?: number, active?: boolean, signatureAttempts?: number, signatureRetryDelayMs?: number }} [options]
+ */
 export function recordRunningClusterPids(
   config,
   {
@@ -3456,7 +3564,14 @@ export function recordRunningClusterPids(
     }
   }
   if (skipEmpty && pids.length === 0) return 0;
-  writeRunningClusterRecord(config.cacheDir, { version: config.version, port, active, pids, signatures, startupFailed });
+  writeRunningClusterRecord(config.cacheDir, {
+    version: config.version,
+    port,
+    active,
+    pids,
+    signatures,
+    startupFailed,
+  });
   return pids.length;
 }
 
@@ -3467,29 +3582,25 @@ export function recordRunningClusterPids(
  */
 export function isVersionInstanceRunning(cacheDir, version) {
   const record = readRunningClusterRecord(cacheDir);
-  const knownSignatures = record
-    ? pidfileValidationSignatures(record)
-    : new Map();
-  if (
-    livePidfileEntries(cacheDir, { version, knownSignatures }).length > 0
-  ) {
+  const knownSignatures = record ? pidfileValidationSignatures(record) : new Map();
+  if (livePidfileEntries(cacheDir, { version, knownSignatures }).length > 0) {
     return true;
   }
   return Boolean(
     record &&
       ((record.version === version &&
-        record.pids.some((pid) =>
-          recordedPidStatus(pid, record.signatures?.[pid]) !== 'stale',
-        )) ||
-        livePidfileSurvivors(record).some(
-          (survivor) => survivor.version === version,
-        )),
+        record.pids.some((pid) => recordedPidStatus(pid, record.signatures?.[pid]) !== 'stale')) ||
+        livePidfileSurvivors(record).some((survivor) => survivor.version === version)),
   );
 }
 
 /**
  * Send SIGTERM to a PID, wait up to `graceMs` for it to exit, then SIGKILL.
  * Returns true once the process is confirmed gone.
+ */
+/**
+ * @param {number} pid
+ * @param {{ signature?: string | null, graceMs?: number, pollMs?: number }} [options]
  */
 async function terminatePid(pid, { signature, graceMs = 5000, pollMs = 200 } = {}) {
   // Revalidate the recorded identity before EVERY signal, not just numeric
@@ -3575,9 +3686,7 @@ export function hasRunningClusterPidfiles(cacheDir) {
   }
 
   const record = readRunningClusterRecord(cacheDir);
-  const knownSignatures = record
-    ? pidfileValidationSignatures(record)
-    : new Map();
+  const knownSignatures = record ? pidfileValidationSignatures(record) : new Map();
 
   // Primary signal: c8run's own .process pidfiles inside the install dirs.
   if (livePidfileEntries(cacheDir, { knownSignatures }).length > 0) {
@@ -3588,10 +3697,7 @@ export function hasRunningClusterPidfiles(cacheDir) {
   // running version's install dir (and with it the .process pidfiles) has been
   // replaced or deleted, which would otherwise make c8ctl report the live
   // cluster as stopped and leave its process orphaned (#560).
-  return (
-    liveRecordedPids(cacheDir).length > 0 ||
-    livePidfileSurvivors(record).length > 0
-  );
+  return liveRecordedPids(cacheDir).length > 0 || livePidfileSurvivors(record).length > 0;
 }
 
 export function hasLivePidfileProcesses(cacheDir, version, previousSignatures) {
@@ -3613,34 +3719,25 @@ export function hasLivePidfileProcesses(cacheDir, version, previousSignatures) {
     }
   }
 
-  return [...currentPids].some(
-    (pid) => !previousSignatures.has(pid) && isPidAlive(pid),
-  );
+  return [...currentPids].some((pid) => !previousSignatures.has(pid) && isPidAlive(pid));
 }
 
 function findPidfileSurvivors(attempts, cacheDir) {
   const candidates = [];
   const latestRecord = readRunningClusterRecord(cacheDir);
-  const knownSignatures = latestRecord
-    ? pidfileValidationSignatures(latestRecord)
-    : new Map();
+  const knownSignatures = latestRecord ? pidfileValidationSignatures(latestRecord) : new Map();
   for (const { version, processes } of attempts) {
     for (const [pid, identity] of processes) {
       const signature = identity.recordedSignature ?? identity.signature;
       const key = pidfileIdentityKey(version, pid);
-      if (
-        typeof signature === 'string' &&
-        typeof knownSignatures.get(key) !== 'string'
-      ) {
+      if (typeof signature === 'string' && typeof knownSignatures.get(key) !== 'string') {
         knownSignatures.set(key, signature);
       }
     }
   }
   const currentVersions = existsSync(cacheDir)
     ? readdirSync(cacheDir, { withFileTypes: true })
-        .filter(
-          (entry) => isDirEntry(cacheDir, entry) && entry.name.startsWith('c8run-'),
-        )
+        .filter((entry) => isDirEntry(cacheDir, entry) && entry.name.startsWith('c8run-'))
         .map((entry) => entry.name.slice('c8run-'.length))
     : [];
   const currentPidfileKeys = new Set();
@@ -3694,34 +3791,22 @@ function findPidfileSurvivors(attempts, cacheDir) {
     }
 
     const key = pidfileIdentityKey(version, pid);
-    const currentSignature = currentPidfileKeys.has(key)
-      ? currentSignatures.get(key)
-      : processStartSignature(pid);
-    if (
-      identity.recordedSignature &&
-      currentSignature &&
-      currentSignature !== identity.recordedSignature
-    ) {
+    const currentSignature = currentPidfileKeys.has(key) ? currentSignatures.get(key) : processStartSignature(pid);
+    if (identity.recordedSignature && currentSignature && currentSignature !== identity.recordedSignature) {
       continue;
     }
-    if (
-      identity.signature &&
-      currentSignature &&
-      currentSignature !== identity.signature
-    ) {
+    if (identity.signature && currentSignature && currentSignature !== identity.signature) {
       continue;
     }
 
     // A pidfile-captured signature identifies a process but does not prove
     // cluster ownership. Only a previously trusted record makes it signalable.
     const signalable =
-      identity.recordedOwnership &&
-      (!platformSupportsProcessSignature() || Boolean(identity.recordedSignature));
+      identity.recordedOwnership && (!platformSupportsProcessSignature() || Boolean(identity.recordedSignature));
     const survivor = {
       version,
       pid,
-      signature:
-        identity.recordedSignature ?? identity.signature ?? currentSignature ?? null,
+      signature: identity.recordedSignature ?? identity.signature ?? currentSignature ?? null,
       signalable,
     };
     const previous = survivors.get(key);
@@ -3745,10 +3830,9 @@ async function waitForPidfileProcessesExit(
   const deadline = Date.now() + timeoutMs;
   // Keep the polling cheap; only fingerprint PIDs that remain live at timeout.
   while (
-    [...new Set([
-      ...previousSignatures.keys(),
-      ...collectPidfilePids(cacheDir, { version }),
-    ])].some((pid) => isPidAlive(pid))
+    [...new Set([...previousSignatures.keys(), ...collectPidfilePids(cacheDir, { version })])].some((pid) =>
+      isPidAlive(pid),
+    )
   ) {
     if (Date.now() >= deadline) {
       return !hasLivePidfileProcesses(cacheDir, version, previousSignatures);
@@ -3761,6 +3845,10 @@ async function waitForPidfileProcessesExit(
 // `c8run stop` only signals the cluster processes; Java can keep running for a
 // while as it shuts down. Wait for them to exit so a follow-up purge does not
 // mistake a shutting-down cluster for a live one. The timeout is a safety net.
+/**
+ * @param {string} cacheDir
+ * @param {{ timeoutMs?: number, intervalMs?: number }} [options]
+ */
 export async function waitForClusterExit(cacheDir, { timeoutMs = 60_000, intervalMs = 250 } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (hasRunningClusterPidfiles(cacheDir)) {
@@ -3785,9 +3873,7 @@ export function previewStopTarget(cacheDir) {
         .map((e) => e.name.slice('c8run-'.length))
     : [];
   const versions = new Set(
-    installed.filter((version) =>
-      livePidfileEntries(cacheDir, { version, knownSignatures: signatures }).length > 0,
-    ),
+    installed.filter((version) => livePidfileEntries(cacheDir, { version, knownSignatures: signatures }).length > 0),
   );
   if (record) {
     for (const { version, pid, signature } of recordedClusterPidSignatures(record).values()) {
@@ -3809,27 +3895,24 @@ export function previewStopTarget(cacheDir) {
   return versions.size === 1 ? versions.values().next().value : null;
 }
 
-export async function stopC8Run(
-  config,
-  debug = false,
-  { timeoutMs = 60_000, purge = false } = {},
-) {
+/**
+ * @param {{ cacheDir: string, version: string }} config
+ * @param {boolean} [debug]
+ * @param {{ timeoutMs?: number, purge?: boolean }} [options]
+ */
+export async function stopC8Run(config, debug = false, { timeoutMs = 60_000, purge = false } = {}) {
   const logger = getLogger();
-  const record = readRunningClusterRecord(config.cacheDir);
-  const pidfileSignatures = record
-    ? pidfileValidationSignatures(record)
-    : new Map();
-  const nonSignalableSurvivorSignatures = record
-    ? nonSignalablePidfileSurvivorSignatures(record)
-    : new Map();
+  const { cacheDir } = config;
+  const record = readRunningClusterRecord(cacheDir);
+  const pidfileSignatures = pidfileValidationSignatures(record);
 
-  livePidfileEntries(config.cacheDir, {
+  livePidfileEntries(cacheDir, {
     knownSignatures: pidfileSignatures,
     retireStale: true,
   });
 
   const active = record?.active === true;
-  const clusterAppearsRunning = hasRunningClusterPidfiles(config.cacheDir);
+  const clusterAppearsRunning = hasRunningClusterPidfiles(cacheDir);
 
   if (!active && !clusterAppearsRunning) {
     // Nothing live to stop. Drop any stale record left by a crash/kill so its
@@ -3837,121 +3920,169 @@ export async function stopC8Run(
     // pidfiles were retired above. No process is serving, so the port is
     // stale too, otherwise a later status would keep advertising the old
     // custom port for a stopped cluster.
-    clearRunningClusterRecord(config.cacheDir);
-    logger.warn(
-      'No cluster is currently running.',
-    );
+    clearRunningClusterRecord(cacheDir);
+    logger.warn('No cluster is currently running.');
     return;
   }
 
   if (active && !clusterAppearsRunning) {
     // Stale active record left behind (e.g. crash or forced kill). Clean up and
     // return early — there is nothing to stop.
-    logger.warn(
-      'Cluster marker file found, but no running cluster processes detected. Cleaning up stale marker.',
-    );
-    clearRunningClusterRecord(config.cacheDir);
+    logger.warn('Cluster marker file found, but no running cluster processes detected. Cleaning up stale marker.');
+    clearRunningClusterRecord(cacheDir);
     return record.version;
   }
 
-  if (!active && clusterAppearsRunning) {
+  if (!active) {
+    logger.warn('Cluster marker file is missing, but running cluster processes were detected. Proceeding with stop.');
+  }
+
+  const { versionsToTry, attempts } = ownedProcesses(cacheDir, record, pidfileSignatures, config.version);
+  logger.info('Stopping Camunda 8 local cluster...');
+
+  const c8run = await runC8RunStops(versionsToTry, attempts, {
+    cacheDir,
+    record,
+    pidfileSignatures,
+    debug,
+    timeoutMs,
+    purge,
+  });
+
+  // Reap any cluster processes still alive after the c8run stop attempt(s).
+  // In the orphan case (#560) the version's install dir — and with it the
+  // .process pidfiles c8run's own stop relies on — was replaced or removed
+  // while the process kept running, so `c8run stop` cannot see it. The durable
+  // cache-root PID record lets us find and terminate the process directly.
+  const stopCandidates = [...pidfileStopCandidates(attempts), ...liveRecordedIdentities(cacheDir)];
+  const reaped = await reapClusterProcesses(cacheDir);
+  if (reaped > 0) {
     logger.warn(
-      'Cluster marker file is missing, but running cluster processes were detected. Proceeding with stop.',
+      `Terminated ${reaped} orphaned cluster process${reaped === 1 ? '' : 'es'} that c8run no longer tracked.`,
     );
   }
 
-  const installedVersions = existsSync(config.cacheDir)
-    ? readdirSync(config.cacheDir, { withFileTypes: true })
-        .filter(
-          (entry) =>
-            isDirEntry(config.cacheDir, entry) && entry.name.startsWith('c8run-'),
-        )
+  const pidfileSurvivors = findPidfileSurvivors(attempts, cacheDir);
+  const persistedRecord = recordPidfileSurvivors(cacheDir, pidfileSurvivors, pidfileSignatures);
+  const { remainingPids, unverifiedPidfilePids } = clearRecord(cacheDir, pidfileSurvivors);
+
+  throwIfStopIncomplete({
+    cacheDir,
+    record,
+    persistedRecord,
+    purge,
+    attempted: c8run.attempted,
+    stopped: c8run.stoppedVersion !== null || reaped > 0,
+    lastError: c8run.lastError,
+    remainingPids,
+    unverifiedPidfilePids,
+    pidfileSurvivors,
+  });
+
+  logger.info('Cluster stopped.');
+  return stoppedPurgeVersion(c8run.stoppedVersion, stopCandidates);
+}
+
+/**
+ * Add the live pidfile processes of a version to `processes`, keeping the
+ * identity captured the first time a PID was seen.
+ */
+function captureLivePidfiles({ cacheDir, record, pidfileSignatures, version, processes = new Map() }) {
+  for (const { pid } of livePidfileEntries(cacheDir, {
+    version,
+    knownSignatures: pidfileSignatures,
+  })) {
+    if (processes.has(pid)) {
+      continue;
+    }
+    const identity = pidfileIdentity(record, version, pid);
+    if (identity.signature || isPidAlive(pid)) {
+      processes.set(pid, identity);
+    }
+  }
+  return processes;
+}
+
+/**
+ * The versions whose live pidfiles c8run stop should be tried for, in order,
+ * and the identity of each live pidfile process, captured once per version.
+ */
+function ownedProcesses(cacheDir, record, pidfileSignatures, requestedVersion) {
+  const installedVersions = existsSync(cacheDir)
+    ? readdirSync(cacheDir, { withFileTypes: true })
+        .filter((entry) => isDirEntry(cacheDir, entry) && entry.name.startsWith('c8run-'))
         .map((entry) => entry.name.slice('c8run-'.length))
         .sort()
     : [];
-  const livePidfileVersions = installedVersions.filter((version) =>
-    livePidfileEntries(config.cacheDir, {
-      version,
-      knownSignatures: pidfileSignatures,
-    }).length > 0,
+  const livePidfileVersions = installedVersions.filter(
+    (version) =>
+      livePidfileEntries(cacheDir, {
+        version,
+        knownSignatures: pidfileSignatures,
+      }).length > 0,
   );
-
-  const versionsToTry = [];
-  let stoppedVersion = null;
-
-  const addLiveVersion = (version) => {
-    if (
-      version &&
-      livePidfileVersions.includes(version) &&
-      !versionsToTry.includes(version)
-    ) {
-      versionsToTry.push(version);
-    }
-  };
 
   // Prefer the requested version, then the durable record. If neither
   // identifies the live process, use the version whose pidfile does.
-  addLiveVersion(config.version);
-  addLiveVersion(record?.version);
-  for (const version of livePidfileVersions) {
-    addLiveVersion(version);
-  }
-
-  logger.info('Stopping Camunda 8 local cluster...');
-
-  // Snapshot each live pidfile process's identity once; later passes only add
-  // processes that appeared since.
-  const captureLivePidfiles = (version, processes = new Map()) => {
-    for (const { pid } of livePidfileEntries(config.cacheDir, {
-      version,
-      knownSignatures: pidfileSignatures,
-    })) {
-      if (processes.has(pid)) {
-        continue;
-      }
-      const identity = pidfileIdentity(record, version, pid);
-      if (identity.signature || isPidAlive(pid)) {
-        processes.set(pid, identity);
-      }
-    }
-    return processes;
-  };
-  const pidfileAttempts = livePidfileVersions.map((version) => ({
-    version,
-    processes: captureLivePidfiles(version),
-  }));
-  const pidfileAttemptsByVersion = new Map(
-    pidfileAttempts.map(({ version, processes }) => [version, processes]),
+  const versionsToTry = [...new Set([requestedVersion, record?.version, ...livePidfileVersions])].filter(
+    (version) => version && livePidfileVersions.includes(version),
   );
 
+  const attempts = livePidfileVersions.map((version) => ({
+    version,
+    processes: captureLivePidfiles({
+      cacheDir,
+      record,
+      pidfileSignatures,
+      version,
+    }),
+  }));
+  return { versionsToTry, attempts };
+}
+
+/**
+ * Run `c8run stop` for each version in turn until one stops its processes.
+ * Every attempt extends that version's identity map with pidfiles that
+ * appeared since, so survivors can be checked against what c8run was given.
+ */
+/**
+ * @param {string[]} versionsToTry
+ * @param {Array<{ version: string, processes: Map<number, { signature?: string | null, recordedSignature?: string | null }> }>} attempts
+ * @param {{ cacheDir: string, record: RunningClusterRecord | null, pidfileSignatures: Map<string, string>, debug?: boolean, timeoutMs?: number, purge?: boolean }} options
+ */
+async function runC8RunStops(
+  versionsToTry,
+  attempts,
+  { cacheDir, record, pidfileSignatures, debug, timeoutMs, purge },
+) {
+  const nonSignalableSurvivorSignatures = record ? nonSignalablePidfileSurvivorSignatures(record) : new Map();
+  const attemptsByVersion = new Map(attempts.map(({ version, processes }) => [version, processes]));
   let attempted = 0;
-  let hadSuccessfulStop = false;
   let lastError;
 
   for (const version of versionsToTry) {
     // A pidfile can become stale between version discovery and execution. Keep
     // the process identity so an unrelated process that reused its PID cannot
     // make an idle c8run stop look successful.
-    const pidfileAttempt = captureLivePidfiles(
+    const pidfileAttempt = captureLivePidfiles({
+      cacheDir,
+      record,
+      pidfileSignatures,
       version,
-      pidfileAttemptsByVersion.get(version),
-    );
+      processes: attemptsByVersion.get(version),
+    });
     const previousSignatures = new Map();
     for (const [pid, identity] of pidfileAttempt) {
       if (isPidAlive(pid)) {
-        previousSignatures.set(
-          pid,
-          identity.recordedSignature ?? identity.signature,
-        );
+        previousSignatures.set(pid, identity.recordedSignature ?? identity.signature);
       }
     }
     if (previousSignatures.size === 0) {
       continue;
     }
-    const versionConfig = { cacheDir: config.cacheDir, version };
     let binaryPath;
     try {
-      binaryPath = getC8RunBinaryPath(versionConfig);
+      binaryPath = getC8RunBinaryPath({ cacheDir, version });
     } catch {
       continue;
     }
@@ -3959,28 +4090,10 @@ export async function stopC8Run(
     // c8run stop consumes every pidfile for a version, so do not pass it a
     // non-signalable survivor whose saved process identity cannot be checked.
     if (
-      hasUnverifiablePidfileSurvivor(
-        config.cacheDir,
-        version,
-        nonSignalableSurvivorSignatures,
-      )
-    ) {
-      continue;
-    }
-    if (
-      revalidatePidfileAttempt(
-        config.cacheDir,
-        version,
-        pidfileAttempt,
-        previousSignatures,
-        record,
-      )
-    ) {
-      continue;
-    }
-    if (
+      hasUnverifiablePidfileSurvivor(cacheDir, version, nonSignalableSurvivorSignatures) ||
+      revalidatePidfileAttempt(cacheDir, version, pidfileAttempt, previousSignatures, record) ||
       previousSignatures.size === 0 ||
-      livePidfileEntries(config.cacheDir, {
+      livePidfileEntries(cacheDir, {
         version,
         knownSignatures: pidfileSignatures,
         retireStale: true,
@@ -3991,188 +4104,158 @@ export async function stopC8Run(
 
     attempted += 1;
 
-    const { code: exitCode, signal: exitSignal, stdout: procStdout, stderr: procStderr } = await new Promise(
-      (resolve, reject) => {
-        const proc = spawn(binaryPath, ['stop'], {
-          stdio: ['ignore', 'pipe', 'pipe'],
-          cwd: dirname(binaryPath),
-        });
-
-        const stdoutChunks = [];
-        const stderrChunks = [];
-        let stdoutLen = 0;
-        let stderrLen = 0;
-        const MAX_BUFFER = 64 * 1024; // 64 KB cap per stream
-
-        proc.stdout?.on('data', (chunk) => {
-          const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
-          if (debug) {
-            process.stdout.write(text);
-          }
-          if (stdoutLen < MAX_BUFFER) {
-            stdoutChunks.push(text);
-            stdoutLen += text.length;
-          }
-        });
-        proc.stderr?.on('data', (chunk) => {
-          const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
-          if (debug) {
-            process.stderr.write(text);
-          }
-          if (stderrLen < MAX_BUFFER) {
-            stderrChunks.push(text);
-            stderrLen += text.length;
-          }
-        });
-
-        proc.on('close', (code, signal) =>
-          resolve({
-            code,
-            signal,
-            stdout: stdoutChunks.join(''),
-            stderr: stderrChunks.join(''),
-          }),
-        );
-        proc.on('error', reject);
-      },
-    ).catch((error) => {
+    const {
+      code: exitCode,
+      signal: exitSignal,
+      stdout,
+      stderr,
+    } = await runC8RunStop(binaryPath, debug).catch((error) => {
       lastError = error instanceof Error ? error : new Error(String(error));
       return { code: -1, signal: null, stdout: '', stderr: '' };
     });
 
     if (exitCode === 0 || (exitCode === null && !exitSignal)) {
       if (
-        !(await waitForPidfileProcessesExit(
-          config.cacheDir,
-          version,
-          previousSignatures,
-          { timeoutMs },
-        ))
+        await waitForPidfileProcessesExit(cacheDir, version, previousSignatures, {
+          timeoutMs,
+        })
       ) {
-        const candidatePids = new Set([
-          ...previousSignatures.keys(),
-          ...collectPidfilePids(config.cacheDir, { version }),
-        ]);
-        for (const pid of candidatePids) {
-          if (!isPidAlive(pid) || pidfileAttempt.has(pid)) {
-            continue;
-          }
-          pidfileAttempt.set(pid, pidfileIdentity(record, version, pid));
-        }
-
-        const purgeHint = purge
-          ? ` Once they exit, run: c8ctl cluster purge ${record?.version || version}.`
-          : '';
-        lastError = new Error(
-          `Stop command reported success, but c8run ${version} processes are still running.${purgeHint}`,
-        );
-        continue;
+        return { attempted, stoppedVersion: version, lastError };
       }
-      hadSuccessfulStop = true;
-      stoppedVersion = version;
-      break;
+      const candidatePids = new Set([...previousSignatures.keys(), ...collectPidfilePids(cacheDir, { version })]);
+      for (const pid of candidatePids) {
+        if (!isPidAlive(pid) || pidfileAttempt.has(pid)) {
+          continue;
+        }
+        pidfileAttempt.set(pid, pidfileIdentity(record, version, pid));
+      }
+
+      const purgeHint = purge ? ` Once they exit, run: c8ctl cluster purge ${record?.version || version}.` : '';
+      lastError = new Error(
+        `Stop command reported success, but c8run ${version} processes are still running.${purgeHint}`,
+      );
     } else if (exitCode === null && exitSignal) {
-      lastError = new Error(
-        `Stop command terminated by signal ${exitSignal}`,
-      );
+      lastError = new Error(`Stop command terminated by signal ${exitSignal}`);
     } else if (exitCode !== -1) {
-      const output = [procStdout, procStderr].filter(Boolean).join('\n');
-      lastError = new Error(
-        `Stop command failed with code ${exitCode}${output ? `:\n${output}` : ''}`,
-      );
+      const output = [stdout, stderr].filter(Boolean).join('\n');
+      lastError = new Error(`Stop command failed with code ${exitCode}${output ? `:\n${output}` : ''}`);
     }
   }
+  return { attempted, stoppedVersion: null, lastError };
+}
 
-  const pidfileStopCandidates = [];
-  for (const { version, processes } of pidfileAttempts) {
+/** Spawn `c8run stop`, echoing its output with --debug and keeping up to 64 KB per stream. */
+function runC8RunStop(binaryPath, debug) {
+  const MAX_BUFFER = 64 * 1024;
+  return new Promise((resolve, reject) => {
+    const proc = spawn(binaryPath, ['stop'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: dirname(binaryPath),
+    });
+    const collect = (stream, echo) => {
+      const chunks = [];
+      let length = 0;
+      stream?.on('data', (chunk) => {
+        const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
+        if (debug) {
+          echo.write(text);
+        }
+        if (length < MAX_BUFFER) {
+          chunks.push(text);
+          length += text.length;
+        }
+      });
+      return chunks;
+    };
+    const stdoutChunks = collect(proc.stdout, process.stdout);
+    const stderrChunks = collect(proc.stderr, process.stderr);
+
+    proc.on('close', (code, signal) =>
+      resolve({
+        code,
+        signal,
+        stdout: stdoutChunks.join(''),
+        stderr: stderrChunks.join(''),
+      }),
+    );
+    proc.on('error', reject);
+  });
+}
+
+/** Pidfile processes c8run stop was given; a mismatched signature proves a reused PID. */
+function pidfileStopCandidates(attempts) {
+  const candidates = [];
+  for (const { version, processes } of attempts) {
     for (const [pid, identity] of processes) {
-      // A mismatched signature proves the numeric PID was reused.
-      if (
-        identity.recordedSignature &&
-        identity.signature &&
-        identity.recordedSignature !== identity.signature
-      ) {
+      if (identity.recordedSignature && identity.signature && identity.recordedSignature !== identity.signature) {
         continue;
       }
-      pidfileStopCandidates.push({
+      candidates.push({
         version,
         pid,
-        signature:
-          identity.recordedSignature ?? identity.signature ?? null,
+        signature: identity.recordedSignature ?? identity.signature ?? null,
       });
     }
   }
-  const recordBeforeReaping = readRunningClusterRecord(config.cacheDir);
-  const signaturesBeforeReaping = recordBeforeReaping
-    ? recordedClusterPidSignatures(recordBeforeReaping)
-    : new Map();
-  const reaperCandidates = recordBeforeReaping
-    ? [...signaturesBeforeReaping.values()].filter(({ pid, signature }) =>
+  return candidates;
+}
+
+/** The recorded process identities that are still live before reaping. */
+function liveRecordedIdentities(cacheDir) {
+  const record = readRunningClusterRecord(cacheDir);
+  return record
+    ? [...recordedClusterPidSignatures(record).values()].filter(({ pid, signature }) =>
         recordedPidIsLive(pid, signature),
       )
     : [];
+}
 
-  // Reap any cluster processes still alive after the c8run stop attempt(s).
-  // In the orphan case (#560) the version's install dir — and with it the
-  // .process pidfiles c8run's own stop relies on — was replaced or removed
-  // while the process kept running, so `c8run stop` cannot see it. The durable
-  // cache-root PID record lets us find and terminate the process directly.
-  const reaped = await reapClusterProcesses(config.cacheDir);
-  if (reaped > 0) {
-    hadSuccessfulStop = true;
-    logger.warn(
-      `Terminated ${reaped} orphaned cluster process${reaped === 1 ? '' : 'es'} that c8run no longer tracked.`,
-    );
+/** Add live pidfile survivors to the record so a later stop can retry them. */
+function recordPidfileSurvivors(cacheDir, pidfileSurvivors, pidfileSignatures) {
+  const latestRecord = readRunningClusterRecord(cacheDir);
+  const recoveredPidfileSurvivors = mergePidfileSurvivors(latestRecord, pidfileSurvivors);
+  const version = latestRecord?.version ?? recoveredPidfileSurvivors[0]?.version;
+  if (version) {
+    // Rewriting without the active flag clears it: a stopped cluster is no
+    // longer active, even while survivors keep the record.
+    writeRunningClusterRecord(cacheDir, {
+      version,
+      port: readClusterState(cacheDir)?.port,
+      pids: latestRecord?.pids ?? [],
+      signatures: latestRecord?.signatures ?? {},
+      pidfileSurvivors: recoveredPidfileSurvivors,
+      startupFailed: latestRecord?.startupFailed,
+    });
   }
-
-  const pidfileSurvivors = findPidfileSurvivors(pidfileAttempts, config.cacheDir);
-  const latestRecord = readRunningClusterRecord(config.cacheDir);
-  const recoveredPidfileSurvivors = mergePidfileSurvivors(
-    latestRecord,
-    pidfileSurvivors,
-  );
-  if (latestRecord || recoveredPidfileSurvivors.length > 0) {
-    const version =
-      latestRecord?.version ?? recoveredPidfileSurvivors[0]?.version;
-    if (version) {
-      // Rewriting without the active flag clears it: a stopped cluster is no
-      // longer active, even while survivors keep the record.
-      writeRunningClusterRecord(config.cacheDir, {
-        version,
-        port: readClusterState(config.cacheDir)?.port,
-        pids: latestRecord?.pids ?? [],
-        signatures: latestRecord?.signatures ?? {},
-        pidfileSurvivors: recoveredPidfileSurvivors,
-        startupFailed: latestRecord?.startupFailed,
-      });
-    }
-  }
-  const persistedRecord = readRunningClusterRecord(config.cacheDir);
-  livePidfileEntries(config.cacheDir, {
-    knownSignatures: persistedRecord
-      ? pidfileValidationSignatures(persistedRecord)
-      : pidfileSignatures,
+  const persistedRecord = readRunningClusterRecord(cacheDir);
+  livePidfileEntries(cacheDir, {
+    knownSignatures: persistedRecord ? pidfileValidationSignatures(persistedRecord) : pidfileSignatures,
     retireStale: true,
   });
+  return persistedRecord;
+}
 
-  // Keep the durable PID record while any tracked process or unverified
-  // pidfile survivor may still be alive so a later stop can retry.
-  const remainingPids = liveRecordedPids(config.cacheDir);
-  const unverifiedPidfilePids = liveUnverifiedPidfileSurvivors(config.cacheDir);
+/**
+ * Drop the record once nothing it tracks is alive. Keep it while any tracked
+ * process or unverified pidfile survivor may still be alive so a later stop
+ * can retry.
+ */
+function clearRecord(cacheDir, pidfileSurvivors) {
+  const logger = getLogger();
+  const remainingPids = liveRecordedPids(cacheDir);
+  const unverifiedPidfilePids = liveUnverifiedPidfileSurvivors(cacheDir);
   if (remainingPids.length === 0 && unverifiedPidfilePids.length === 0) {
-    retireRecordedProcesses(config.cacheDir);
+    retireRecordedProcesses(cacheDir);
+  } else if (remainingPids.length > 0) {
+    logger.warn(
+      'Some recorded cluster processes could not be confirmed stopped; keeping the durable ' +
+        'PID record so "c8ctl cluster stop" can retry.',
+    );
   } else {
-    if (remainingPids.length > 0) {
-      logger.warn(
-        'Some recorded cluster processes could not be confirmed stopped; keeping the durable ' +
-          'PID record so "c8ctl cluster stop" can retry.',
-      );
-    } else {
-      logger.warn(
-        'Some live c8run pidfile processes have no c8ctl start record; keeping their ' +
-          'version-attributed recovery record without signalling them.',
-      );
-    }
+    logger.warn(
+      'Some live c8run pidfile processes have no c8ctl start record; keeping their ' +
+        'version-attributed recovery record without signalling them.',
+    );
   }
 
   // The recorded port describes the cluster that was just stopped. Only drop it
@@ -4182,72 +4265,68 @@ export async function stopC8Run(
   // whose record was already cleared), so gating on it would delete the port
   // while that survivor still serves — and a later `cluster status` would
   // advertise the default port for a custom-port cluster.
-  if (
-    pidfileSurvivors.length === 0 &&
-    !hasRunningClusterPidfiles(config.cacheDir)
-  ) {
-    clearRunningClusterRecord(config.cacheDir);
+  if (pidfileSurvivors.length === 0 && !hasRunningClusterPidfiles(cacheDir)) {
+    clearRunningClusterRecord(cacheDir);
   }
+  return { remainingPids, unverifiedPidfilePids };
+}
 
-  if (attempted === 0 && !hadSuccessfulStop) {
+function throwIfStopIncomplete({
+  cacheDir,
+  record,
+  persistedRecord,
+  purge,
+  attempted,
+  stopped,
+  lastError,
+  remainingPids,
+  unverifiedPidfilePids,
+  pidfileSurvivors,
+}) {
+  const nothingLeft = remainingPids.length === 0 && unverifiedPidfilePids.length === 0;
+  if (attempted === 0 && !stopped) {
     // ...but only when there is nothing left to reap. If a recorded process is
     // still alive (e.g. reaping hit EPERM), the incomplete-stop diagnostic
     // below carries the actionable PID/retry guidance and must win over this
     // generic "no binary" message even though the install dir is gone (#560).
-    if (
-      remainingPids.length === 0 &&
-      unverifiedPidfilePids.length === 0
-    ) {
-      throw new Error(
-        'Could not find an installed c8run binary to execute stop.',
-      );
+    if (nothingLeft) {
+      throw new Error('Could not find an installed c8run binary to execute stop.');
     }
-  } else if (
-    !hadSuccessfulStop &&
-    lastError &&
-    remainingPids.length === 0 &&
-    unverifiedPidfilePids.length === 0
-  ) {
+  } else if (!stopped && lastError && nothingLeft) {
     throw lastError;
   }
 
-  const remainingPidfilePids = [
-    ...new Set(
-      livePidfileSurvivors(persistedRecord)
-        .filter(
-          (survivor) =>
-            !(
-              persistedRecord?.version === survivor.version &&
-              persistedRecord.pids.includes(survivor.pid)
-            ) &&
-            remainingPids.includes(survivor.pid),
-        )
-        .map((survivor) => survivor.pid),
-    ),
-  ];
+  const lastErrorMessage = lastError instanceof Error ? ` ${lastError.message}` : '';
+  const purgeHint = () => {
+    const purgeVersion =
+      livePidfileSurvivors(persistedRecord)[0]?.version || persistedRecord?.version || record?.version;
+    return purge && purgeVersion ? ` Once they exit, run: c8ctl cluster purge ${purgeVersion}.` : '';
+  };
+  const plural = (count, one, many) => (count === 1 ? one : many);
+  const pidfileProcesses = (pids) => `${pids.length} c8run pidfile ${plural(pids.length, 'process', 'processes')}`;
+  const pidList = (pids) => `${plural(pids.length, 'PID', 'PIDs')}: ${pids.join(', ')}`;
+
   // A partial stop is still a FAILED stop: if any recorded PID is confirmed
   // alive after reaping, the cluster may still hold its ports, so a fresh start
   // would collide. Surface it as an error (the record was retained above) so
   // the CLI exits non-zero and the user retries, rather than reporting success
   // while an orphan lingers (#560).
   if (remainingPids.length > 0) {
+    const remainingPidfilePids = [
+      ...new Set(
+        livePidfileSurvivors(persistedRecord)
+          .filter(
+            (survivor) =>
+              !(persistedRecord?.version === survivor.version && persistedRecord.pids.includes(survivor.pid)) &&
+              remainingPids.includes(survivor.pid),
+          )
+          .map((survivor) => survivor.pid),
+      ),
+    ];
     if (remainingPidfilePids.length === remainingPids.length) {
-      const processLabel =
-        remainingPidfilePids.length === 1 ? 'process' : 'processes';
-      const pidLabel = remainingPidfilePids.length === 1 ? 'PID' : 'PIDs';
-      const purgeVersion =
-        livePidfileSurvivors(persistedRecord)[0]?.version ||
-        persistedRecord?.version ||
-        record?.version;
-      const purgeHint =
-        purge && purgeVersion
-          ? ` Once they exit, run: c8ctl cluster purge ${purgeVersion}.`
-          : '';
-      const lastErrorMessage =
-        lastError instanceof Error ? ` ${lastError.message}` : '';
       throw new Error(
-        `Stop incomplete: ${remainingPidfilePids.length} c8run pidfile ${processLabel} still running (${pidLabel}: ${remainingPidfilePids.join(', ')}). ` +
-          `The durable PID record was kept — retry with "c8ctl cluster stop".${lastErrorMessage}${purgeHint}`,
+        `Stop incomplete: ${pidfileProcesses(remainingPidfilePids)} still running (${pidList(remainingPidfilePids)}). ` +
+          `The durable PID record was kept — retry with "c8ctl cluster stop".${lastErrorMessage}${purgeHint()}`,
       );
     }
     throw new Error(
@@ -4258,52 +4337,33 @@ export async function stopC8Run(
     );
   }
   if (unverifiedPidfilePids.length > 0) {
-    const processLabel =
-      unverifiedPidfilePids.length === 1 ? 'process' : 'processes';
-    const pidLabel = unverifiedPidfilePids.length === 1 ? 'PID' : 'PIDs';
-    const purgeVersion =
-      livePidfileSurvivors(persistedRecord)[0]?.version ||
-      persistedRecord?.version ||
-      record?.version;
-    const purgeHint =
-      purge && purgeVersion
-        ? ` Once they exit, run: c8ctl cluster purge ${purgeVersion}.`
-        : '';
-    const lastErrorMessage =
-      lastError instanceof Error ? ` ${lastError.message}` : '';
     throw new Error(
-      `Stop incomplete: ${unverifiedPidfilePids.length} c8run pidfile ${processLabel} could not be safely reaped because no c8ctl start record proves cluster ownership (${pidLabel}: ${unverifiedPidfilePids.join(', ')}). ` +
-        `The version-attributed recovery record was kept; verify and stop them manually: ${manualKillCommand(unverifiedPidfilePids)}.${stalePidfileHint(config.cacheDir, unverifiedPidfilePids)}${lastErrorMessage}${purgeHint}`,
+      `Stop incomplete: ${pidfileProcesses(unverifiedPidfilePids)} could not be safely reaped because no c8ctl start record proves cluster ownership (${pidList(unverifiedPidfilePids)}). ` +
+        `The version-attributed recovery record was kept; verify and stop them manually: ${manualKillCommand(unverifiedPidfilePids)}.${stalePidfileHint(cacheDir, unverifiedPidfilePids)}${lastErrorMessage}${purgeHint()}`,
     );
   }
   if (pidfileSurvivors.length > 0) {
-    const processLabel = pidfileSurvivors.length === 1 ? 'process' : 'processes';
-    const pidLabel = pidfileSurvivors.length === 1 ? 'PID' : 'PIDs';
-    const lastErrorMessage =
-      lastError instanceof Error ? ` ${lastError.message}` : '';
     const survivorPids = pidfileSurvivors.map(({ pid }) => pid);
     throw new Error(
-        `Stop incomplete: ${pidfileSurvivors.length} c8run pidfile ${processLabel} still running (${pidLabel}: ${survivorPids.join(', ')}). ` +
+      `Stop incomplete: ${pidfileProcesses(survivorPids)} still running (${pidList(survivorPids)}). ` +
         `Retry with "c8ctl cluster stop".${lastErrorMessage}`,
     );
   }
+}
 
-  // A durable record can retain a stale top-level version while its live
-  // pidfile survivors belong to other installs. Only return a purge target
-  // when every stopped process identity points to the same version.
+/**
+ * A durable record can retain a stale top-level version while its live
+ * pidfile survivors belong to other installs. Only return a purge target
+ * when every stopped process identity points to the same version.
+ */
+function stoppedPurgeVersion(stoppedVersion, stopCandidates) {
   const stoppedVersions = new Set(stoppedVersion ? [stoppedVersion] : []);
-  for (const candidate of [...pidfileStopCandidates, ...reaperCandidates]) {
+  for (const candidate of stopCandidates) {
     if (recordedPidStatus(candidate.pid, candidate.signature) === 'stale') {
       stoppedVersions.add(candidate.version);
     }
   }
-  const purgeVersion =
-    stoppedVersions.size === 1
-      ? stoppedVersions.values().next().value
-      : null;
-
-  logger.info('Cluster stopped.');
-  return purgeVersion;
+  return stoppedVersions.size === 1 ? stoppedVersions.values().next().value : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -4332,9 +4392,7 @@ export function withForwardedYes(tail, ctx, command = 'secrets') {
   const terminator = tail.indexOf('--');
   const options = terminator < 0 ? tail : tail.slice(0, terminator);
   if (options.includes('--yes') || options.includes('-y')) return tail;
-  return terminator < 0
-    ? [...tail, '--yes']
-    : [...tail.slice(0, terminator), '--yes', ...tail.slice(terminator)];
+  return terminator < 0 ? [...tail, '--yes'] : [...tail.slice(0, terminator), '--yes', ...tail.slice(terminator)];
 }
 
 /**
@@ -4349,7 +4407,12 @@ export function withForwardedYes(tail, ctx, command = 'secrets') {
  * unreleased c8run's verb set (including one c8ctl has never heard of) is
  * still forwarded and its own error surfaces as-is.
  */
+/**
+ * @param {string[]} tail
+ * @param {string} [command]
+ */
 export function parseSecretsArgs(tail, command = 'secrets') {
+  /** @type {string | null} */
   let version = null;
   let passthrough = tail;
 
@@ -4364,9 +4427,7 @@ export function parseSecretsArgs(tail, command = 'secrets') {
       passthrough = passthrough.slice(2);
     }
     if (!version || version.startsWith('-')) {
-      throw new Error(
-        `Missing value for --c8-version. Example: c8ctl cluster ${command} --c8-version 8.10 list`,
-      );
+      throw new Error(`Missing value for --c8-version. Example: c8ctl cluster ${command} --c8-version 8.10 list`);
     }
   }
 
@@ -4390,6 +4451,10 @@ export function parseSecretsArgs(tail, command = 'secrets') {
  * verb and flag passes through untouched. "-" (stdin) and already-absolute
  * paths are left alone. Never mutates the passthrough array or env object
  * it receives.
+ */
+/**
+ * @param {string[]} passthrough
+ * @param {{ cwd?: string, env?: NodeJS.ProcessEnv }} [options]
  */
 export function resolveSecretsPaths(passthrough, { cwd = process.cwd(), env = process.env } = {}) {
   let resolvedPassthrough = passthrough;
@@ -4455,9 +4520,7 @@ function resolveLocalStoreEnv(env, cwd) {
  */
 export function buildC8RunLaunchEnv(env, platform = osPlatform()) {
   if (platform === 'win32') {
-    return Object.fromEntries(
-      Object.entries(env).filter(([name]) => name.toUpperCase() !== 'SERVER_PORT'),
-    );
+    return Object.fromEntries(Object.entries(env).filter(([name]) => name.toUpperCase() !== 'SERVER_PORT'));
   }
   const { SERVER_PORT: _ignoredServerPort, ...launchEnv } = env;
   return launchEnv;
@@ -4484,6 +4547,10 @@ function runningClusterVersion(cacheDir) {
  * run `secrets list` would be a surprising side effect. Returns null when
  * nothing is installed so the caller can point the user at `cluster install`.
  */
+/**
+ * @param {string} cacheDir
+ * @param {{ explicit?: string }} [options]
+ */
 export async function selectSecretsVersion(cacheDir, { explicit } = {}) {
   if (explicit) {
     validateVersionSpec(explicit);
@@ -4493,8 +4560,7 @@ export async function selectSecretsVersion(cacheDir, { explicit } = {}) {
   const running = runningClusterVersion(cacheDir);
   if (running) return running;
 
-  const installed = getInstalledVersionsList(cacheDir)
-    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const installed = getInstalledVersionsList(cacheDir).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   return installed.length > 0 ? installed[installed.length - 1] : null;
 }
 
@@ -4528,14 +4594,16 @@ export function mapSecretsFailure(exitCode, stderrTail, version) {
  * rely on their defaults (the real `spawn`, the current process's cwd and
  * environment).
  */
-export async function runClusterSecrets(
-  cacheDir,
-  tail,
-  options = {},
-) {
+export async function runClusterSecrets(cacheDir, tail, options = {}) {
   return runClusterLocalCommand('secrets', cacheDir, tail, options);
 }
 
+/**
+ * @param {string} command
+ * @param {string} cacheDir
+ * @param {string[]} tail
+ * @param {{ explicitVersion?: string, spawnFn?: typeof spawn, cwd?: string, env?: NodeJS.ProcessEnv }} [options]
+ */
 async function runClusterLocalCommand(
   command,
   cacheDir,
@@ -4557,14 +4625,15 @@ async function runClusterLocalCommand(
   try {
     binaryPath = getC8RunBinaryPath({ cacheDir, version });
   } catch (error) {
-    logger.error(`Failed to run ${command} command: ${error.message}`);
+    logger.error(`Failed to run ${command} command: ${errorMessage(error)}`);
     process.exit(1);
     return;
   }
 
-  const { passthrough, env: resolvedEnv } = command === 'secrets'
-    ? resolveSecretsPaths(tail, { cwd, env })
-    : { passthrough: tail, env: resolveLocalStoreEnv(env, cwd) };
+  const { passthrough, env: resolvedEnv } =
+    command === 'secrets'
+      ? resolveSecretsPaths(tail, { cwd, env })
+      : { passthrough: tail, env: resolveLocalStoreEnv(env, cwd) };
 
   const exitCode = await new Promise((resolvePromise, reject) => {
     const proc = spawnFn(binaryPath, [command, ...passthrough], {
@@ -4590,11 +4659,12 @@ async function runClusterLocalCommand(
     });
     proc.on('close', (code) => {
       writer.flush();
-      const hint = command === 'secrets'
-        ? mapSecretsFailure(code ?? 1, stderrTail, version)
-        : code !== 0 && /unsupported operation:\s*physical-tenants/i.test(stderrTail)
-          ? physicalTenantsUnsupportedHint(version, '"physical-tenants"')
-          : null;
+      const hint =
+        command === 'secrets'
+          ? mapSecretsFailure(code ?? 1, stderrTail, version)
+          : code !== 0 && /unsupported operation:\s*physical-tenants/i.test(stderrTail)
+            ? physicalTenantsUnsupportedHint(version, '"physical-tenants"')
+            : null;
       if (hint) {
         logger.error(hint);
       }
@@ -4653,7 +4723,7 @@ export async function clusterStatus(cacheDir) {
       const response = await fetch(CLUSTER_URLS.health, { signal: controller.signal });
       if (response.ok) {
         const data = await response.json();
-        isHealthy = data.status === 'UP';
+        isHealthy = isRecord(data) && data.status === 'UP';
       }
     } finally {
       clearTimeout(timeout);
@@ -4701,38 +4771,38 @@ export async function clusterStatus(cacheDir) {
   }
 
   if (!active && !isHealthy && !processesRunning) {
-    console.log('Cluster status: stopped');
-    console.log('');
-    console.log('  Start with: c8ctl cluster start');
+    printLine('Cluster status: stopped');
+    printLine();
+    printLine('  Start with: c8ctl cluster start');
     return;
   }
 
-  console.log(`Cluster status: ${status}`);
+  printLine(`Cluster status: ${status}`);
   if (version) {
-    console.log(`  Version:    ${version}`);
+    printLine(`  Version:    ${version}`);
   }
 
   if (isHealthy) {
-    console.log('');
-    console.log('  - Operate:    ' + CLUSTER_URLS.operate);
-    console.log('  - Tasklist:   ' + CLUSTER_URLS.tasklist);
-    console.log('  - Zeebe GRPC: ' + CLUSTER_URLS.zeebeGrpc);
-    console.log('  - Zeebe REST: ' + CLUSTER_URLS.zeebeRest);
-    console.log('  - Health:     ' + CLUSTER_URLS.health);
-    console.log('');
-    console.log('  Default credentials: demo / demo');
+    printLine();
+    printLine(`  - Operate:    ${CLUSTER_URLS.operate}`);
+    printLine(`  - Tasklist:   ${CLUSTER_URLS.tasklist}`);
+    printLine(`  - Zeebe GRPC: ${CLUSTER_URLS.zeebeGrpc}`);
+    printLine(`  - Zeebe REST: ${CLUSTER_URLS.zeebeRest}`);
+    printLine(`  - Health:     ${CLUSTER_URLS.health}`);
+    printLine();
+    printLine('  Default credentials: demo / demo');
   }
 
   if (recovery) {
     // Keep text and JSON diagnostics identical even when shared health is UP.
-    console.log('');
-    console.log(`  ${recovery}`);
+    printLine();
+    printLine(`  ${recovery}`);
   } else if (!isHealthy) {
-    console.log('');
-    console.log('  The cluster appears to have been started but is not yet responding.');
-    console.log('  Run "c8ctl cluster status" again in a moment, or check the logs.');
+    printLine();
+    printLine('  The cluster appears to have been started but is not yet responding.');
+    printLine('  Run "c8ctl cluster status" again in a moment, or check the logs.');
   }
-  console.log('');
+  printLine();
 }
 
 // ---------------------------------------------------------------------------
@@ -4742,40 +4812,43 @@ export async function clusterStatus(cacheDir) {
 export async function listInstalledVersions(cacheDir) {
   const logger = getLogger();
 
-  const installedVersions = getInstalledVersionsList(cacheDir)
-    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const installedVersions = getInstalledVersionsList(cacheDir).sort((a, b) =>
+    a.localeCompare(b, undefined, { numeric: true }),
+  );
 
   const aliasEntries = await getVersionAliasEntries();
 
   if (globalThis.c8ctl?.getLogger().mode === 'json') {
     logger.json({
       installed: installedVersions,
-      linked: Object.fromEntries(installedVersions
-        .filter((v) => isLinkedInstall(cacheDir, v))
-        .map((v) => [v, realpathOrSelf(join(cacheDir, `c8run-${v}`))])),
+      linked: Object.fromEntries(
+        installedVersions
+          .filter((v) => isLinkedInstall(cacheDir, v))
+          .map((v) => [v, realpathOrSelf(join(cacheDir, `c8run-${v}`))]),
+      ),
       aliases: Object.fromEntries(aliasEntries),
     });
     return;
   }
 
   if (installedVersions.length === 0) {
-    console.log('No versions installed locally.');
-    console.log('');
-    console.log('  Install one with: c8ctl cluster start [version]');
+    printLine('No versions installed locally.');
+    printLine();
+    printLine('  Install one with: c8ctl cluster start [version]');
   } else {
-    console.log('Installed versions:');
+    printLine('Installed versions:');
     for (const v of installedVersions) {
       const linked = isLinkedInstall(cacheDir, v);
-      console.log(linked ? `  ${v}  (linked → ${realpathOrSelf(join(cacheDir, `c8run-${v}`))})` : `  ${v}`);
+      printLine(linked ? `  ${v}  (linked → ${realpathOrSelf(join(cacheDir, `c8run-${v}`))})` : `  ${v}`);
     }
   }
 
-  console.log('');
-  console.log('Version aliases:');
+  printLine();
+  printLine('Version aliases:');
   for (const [alias, resolved] of aliasEntries) {
-    console.log(`  ${alias.padEnd(ALIAS_COLUMN_WIDTH)} → ${resolved}`);
+    printLine(`  ${alias.padEnd(ALIAS_COLUMN_WIDTH)} → ${resolved}`);
   }
-  console.log('');
+  printLine();
 }
 
 // ---------------------------------------------------------------------------
@@ -4801,8 +4874,7 @@ export async function listRemoteVersions() {
   }
 
   // Extract all versioned directories (minor versions like "8.8/" and alpha like "8.9.0-alpha5/")
-  const versionMatches = [...html.matchAll(/href="([\d]+\.[\d]+(?:\.\d+)?(?:-[A-Za-z0-9._-]+)?)\/"/g)]
-    .map(m => m[1]);
+  const versionMatches = [...html.matchAll(/href="([\d]+\.[\d]+(?:\.\d+)?(?:-[A-Za-z0-9._-]+)?)\/"/g)].map((m) => m[1]);
 
   if (versionMatches.length === 0) {
     logger.warn('No versions found on the remote server.');
@@ -4826,17 +4898,17 @@ export async function listRemoteVersions() {
     return;
   }
 
-  console.log('Available versions on remote:');
+  printLine('Available versions on remote:');
   for (const v of sorted) {
-    console.log(`  ${v}`);
+    printLine(`  ${v}`);
   }
 
-  console.log('');
-  console.log('Version aliases:');
+  printLine();
+  printLine('Version aliases:');
   for (const [alias, resolved] of aliasEntries) {
-    console.log(`  ${alias.padEnd(ALIAS_COLUMN_WIDTH)} → ${resolved}`);
+    printLine(`  ${alias.padEnd(ALIAS_COLUMN_WIDTH)} → ${resolved}`);
   }
-  console.log('');
+  printLine();
 }
 
 // ---------------------------------------------------------------------------
@@ -4846,10 +4918,20 @@ export async function listRemoteVersions() {
 // Validate and resolve a version spec to the locally installed version name.
 // Aliases (stable, alpha) are resolved preferring the local cache so that
 // delete/purge operate on what is actually installed.
+/**
+ * @param {string} cacheDir
+ * @param {string} versionSpec
+ * @param {{ persist?: boolean }} [options]
+ */
 async function resolveVersionArg(cacheDir, versionSpec, { persist = true } = {}) {
   validateVersionSpec(versionSpec);
   return isVersionAlias(versionSpec)
-    ? await resolveVersion(versionSpec, { preferLocal: true, cacheDir, persist, includeRecoverable: true })
+    ? await resolveVersion(versionSpec, {
+        preferLocal: true,
+        cacheDir,
+        persist,
+        includeRecoverable: true,
+      })
     : versionSpec;
 }
 
@@ -4862,10 +4944,17 @@ async function resolveVersionArg(cacheDir, versionSpec, { persist = true } = {})
  * directory (device + inode survive the restoring rename), so the command can
  * refuse to act if the state changed after this plan was made.
  */
+/**
+ * @param {string} cacheDir
+ * @param {string} versionSpec
+ * @param {{ persist?: boolean }} [options]
+ */
 export async function planInstallTarget(cacheDir, versionSpec, { persist = true } = {}) {
   const version = await resolveVersionArg(cacheDir, versionSpec, { persist });
   const installDir = join(cacheDir, `c8run-${version}`);
+  /** @type {'installed' | 'recoverable-backup' | null} */
   let source = null;
+  /** @type {string | null} */
   let sourceDir = null;
   // lstat, not exists: a dangling link to a removed local build (#623) must
   // still be found so delete can remove it.
@@ -4916,7 +5005,7 @@ export function applyPlan(cacheDir, plan) {
     if (existsSync(plan.installDir) || dirIdentity(plan.sourceDir) !== plan.identity) {
       throw new Error(
         `The installation for ${plan.version} changed on disk after it was resolved ` +
-        `(expected recoverable-backup at ${plan.sourceDir}). Nothing was changed; run the command again.`,
+          `(expected recoverable-backup at ${plan.sourceDir}). Nothing was changed; run the command again.`,
       );
     }
     renameSync(plan.sourceDir, plan.installDir);
@@ -4932,8 +5021,8 @@ export function assertPlanCurrent(plan) {
   if (dirIdentity(plan.installDir) !== plan.identity) {
     throw new Error(
       `The installation for ${plan.version} changed on disk after it was resolved ` +
-      `(expected ${plan.source ? `${plan.source} at ${plan.sourceDir}` : 'no installation'}). ` +
-      'Nothing was changed; run the command again.',
+        `(expected ${plan.source ? `${plan.source} at ${plan.sourceDir}` : 'no installation'}). ` +
+        'Nothing was changed; run the command again.',
     );
   }
 }
@@ -4966,9 +5055,7 @@ async function deleteVersionLocked(cacheDir, versionSpec, plan) {
 
   // Prevent deleting a currently running version
   if (runningClusterVersion(cacheDir) === resolvedVersion) {
-    logger.error(
-      `Version ${resolvedVersion} is currently running. Stop it first with: c8ctl cluster stop`
-    );
+    logger.error(`Version ${resolvedVersion} is currently running. Stop it first with: c8ctl cluster stop`);
     process.exit(1);
   }
 
@@ -4976,7 +5063,7 @@ async function deleteVersionLocked(cacheDir, versionSpec, plan) {
   if (hasConflictingLegacyMarker(cacheDir)) {
     logger.error(
       'The cluster state names two different versions, so the running version is unknown. ' +
-      'Run c8ctl cluster stop first.'
+        'Run c8ctl cluster stop first.',
     );
     process.exit(1);
   }
@@ -4986,7 +5073,7 @@ async function deleteVersionLocked(cacheDir, versionSpec, plan) {
   if (!readRunningClusterRecord(cacheDir)?.active && hasRunningClusterPidfiles(cacheDir)) {
     logger.error(
       'A cluster appears to be running (processes detected) but the cluster marker is missing. ' +
-      'Run c8ctl cluster stop first.'
+        'Run c8ctl cluster stop first.',
     );
     process.exit(1);
   }
@@ -5019,11 +5106,11 @@ export async function purgeClusterData(cacheDir, versionSpec, plan) {
   const target = plan ?? (await planInstallTarget(cacheDir, versionSpec));
   return withVersionLock(cacheDir, target.version, 'cluster purge', () => {
     if (!target.applied) applyPlan(cacheDir, target);
-    return purgeClusterDataLocked(cacheDir, versionSpec, target);
+    return purgeClusterDataLocked(cacheDir, target);
   });
 }
 
-async function purgeClusterDataLocked(cacheDir, versionSpec, plan) {
+async function purgeClusterDataLocked(cacheDir, plan) {
   const logger = getLogger();
 
   assertPlanCurrent(plan);
@@ -5033,8 +5120,8 @@ async function purgeClusterDataLocked(cacheDir, versionSpec, plan) {
   if (runningClusterVersion(cacheDir) === resolvedVersion) {
     logger.error(
       `Version ${resolvedVersion} is currently running. ` +
-      'Stop it first with: c8ctl cluster stop\n' +
-      `Or stop and purge in one step: c8ctl cluster stop --purge`
+        'Stop it first with: c8ctl cluster stop\n' +
+        `Or stop and purge in one step: c8ctl cluster stop --purge`,
     );
     process.exit(1);
   }
@@ -5043,7 +5130,7 @@ async function purgeClusterDataLocked(cacheDir, versionSpec, plan) {
   if (hasConflictingLegacyMarker(cacheDir)) {
     logger.error(
       'The cluster state names two different versions, so the running version is unknown. ' +
-      'Run c8ctl cluster stop first.'
+        'Run c8ctl cluster stop first.',
     );
     process.exit(1);
   }
@@ -5053,7 +5140,7 @@ async function purgeClusterDataLocked(cacheDir, versionSpec, plan) {
   if (!readRunningClusterRecord(cacheDir)?.active && hasRunningClusterPidfiles(cacheDir)) {
     logger.error(
       'A cluster appears to be running (processes detected) but the cluster marker is missing. ' +
-      'Run c8ctl cluster stop first.'
+        'Run c8ctl cluster stop first.',
     );
     process.exit(1);
   }
@@ -5119,6 +5206,7 @@ function readRange(file, start, end) {
  * line start, so decoding from it never splits a UTF-8 character. Also
  * returns the identity of the scanned file, to detect a later replacement.
  */
+/** @returns {{ offset: number, id: string | undefined }} */
 function tailStart(file, count) {
   const fd = openSync(file, 'r');
   try {
@@ -5127,7 +5215,7 @@ function tailStart(file, count) {
     const size = Number(stats.size);
     const buffer = Buffer.alloc(TAIL_BLOCK_BYTES);
     let newlines = 0;
-    for (let end = size; end > 0;) {
+    for (let end = size; end > 0; ) {
       const start = Math.max(0, end - buffer.length);
       const bytesRead = readSync(fd, buffer, 0, end - start, start);
       for (let i = bytesRead - 1; i >= 0; i--) {
@@ -5143,9 +5231,10 @@ function tailStart(file, count) {
   }
 }
 
-const isMissingFile = error => error?.code === 'ENOENT';
+/** @param {unknown} error */
+const isMissingFile = (error) => hasErrorCode(error, 'ENOENT');
 
-const fileIdentity = stats => `${stats.dev}:${stats.ino}`;
+const fileIdentity = (stats) => `${stats.dev}:${stats.ino}`;
 
 /**
  * Follow log files without `tail`, which Windows does not ship. Prints the
@@ -5153,11 +5242,14 @@ const fileIdentity = stats => `${stats.dev}:${stats.ino}`;
  * as `tail` does), then polls for appended bytes until `signal` aborts.
  * A file that shrinks or is replaced (truncated or rotated) is re-read from the start.
  */
-export async function followLogFiles(files, {
-  signal,
-  write = chunk => process.stdout.write(chunk),
-  intervalMs = 500,
-} = {}) {
+/**
+ * @param {string[]} files
+ * @param {{ signal?: AbortSignal, write?: (chunk: string) => boolean, intervalMs?: number }} [options]
+ */
+export async function followLogFiles(
+  files,
+  { signal, write = (chunk) => process.stdout.write(chunk), intervalMs = 500 } = {},
+) {
   const multiple = files.length > 1;
   let current = null;
   const emit = (file, text) => {
@@ -5195,6 +5287,7 @@ export async function followLogFiles(files, {
 
   const state = new Map();
   for (const file of files) {
+    /** @type {{ offset: number, id: string | undefined }} */
     let start = { offset: 0, id: undefined };
     try {
       start = tailStart(file, FOLLOW_INITIAL_LINES);
@@ -5216,11 +5309,11 @@ export async function followLogFiles(files, {
 
   await new Promise((resolve, reject) => {
     let timer;
-    const settle = error => {
+    const settle = (error) => {
       clearInterval(timer);
       signal?.removeEventListener('abort', stop);
       if (error) reject(error);
-      else resolve();
+      else resolve(undefined);
     };
     // An unexpected read error ends following instead of escaping the timer.
     const tick = () => {
@@ -5242,6 +5335,10 @@ export async function followLogFiles(files, {
 }
 
 /** Follows log files until Ctrl+C, which ends the command cleanly. */
+/**
+ * @param {string[]} files
+ * @param {{ write?: (chunk: string) => boolean, intervalMs?: number }} [options]
+ */
 export async function followLogsUntilInterrupted(files, options = {}) {
   const controller = new AbortController();
   const sigintHandler = () => controller.abort();
@@ -5276,9 +5373,7 @@ export async function streamLogs(cacheDir) {
   const binaryDir = dirname(binaryPath);
   const logDir = join(binaryDir, 'log');
 
-  const existingLogs = LOG_FILES
-    .map(f => join(logDir, f))
-    .filter(f => existsSync(f));
+  const existingLogs = LOG_FILES.map((f) => join(logDir, f)).filter((f) => existsSync(f));
 
   if (existingLogs.length === 0) {
     logger.warn(`No log files found in ${logDir}`);
@@ -5312,7 +5407,7 @@ export async function streamLogs(cacheDir) {
 
     tail.once('close', () => {
       cleanup();
-      resolve();
+      resolve(undefined);
     });
 
     tail.once('error', (error) => {
@@ -5335,10 +5430,14 @@ export function parsePluginArgs(args) {
 
     if (arg === '--physical-tenants' || arg.startsWith('--physical-tenants=')) {
       const value = arg === '--physical-tenants' ? args[i + 1] : arg.slice('--physical-tenants='.length);
-      if (!value || value.startsWith('-')) throw new Error('--physical-tenants requires comma-separated physical tenant IDs');
+      if (!value || value.startsWith('-'))
+        throw new Error('--physical-tenants requires comma-separated physical tenant IDs');
       result.startArgs ??= [];
       result.startArgs.push(arg);
-      if (arg === '--physical-tenants') { result.startArgs.push(value); i++; }
+      if (arg === '--physical-tenants') {
+        result.startArgs.push(value);
+        i++;
+      }
       i++;
       continue;
     }
@@ -5356,7 +5455,7 @@ export function parsePluginArgs(args) {
       const next = args[i + 1];
       if (!next || next.startsWith('-')) {
         throw new Error(
-          'Missing value for --c8-version. Please provide a version, for example: c8ctl cluster start --c8-version 8.6.0'
+          'Missing value for --c8-version. Please provide a version, for example: c8ctl cluster start --c8-version 8.6.0',
         );
       }
       result.version = next;
@@ -5368,7 +5467,7 @@ export function parsePluginArgs(args) {
       const value = arg.slice('--c8-version='.length);
       if (!value) {
         throw new Error(
-          'Missing value for --c8-version. Please provide a version, for example: c8ctl cluster start --c8-version 8.6.0'
+          'Missing value for --c8-version. Please provide a version, for example: c8ctl cluster start --c8-version 8.6.0',
         );
       }
       result.version = value;
@@ -5381,7 +5480,9 @@ export function parsePluginArgs(args) {
       const inline = arg.includes('=');
       const value = inline ? arg.slice(arg.indexOf('=') + 1) : args[i + 1];
       if (!value || (!inline && value.startsWith('-'))) {
-        throw new Error(`Missing value for --${name}. Example: c8ctl cluster install --from ~/src/camunda/c8run --as 8.10.0`);
+        throw new Error(
+          `Missing value for --${name}. Example: c8ctl cluster install --from ~/src/camunda/c8run --as 8.10.0`,
+        );
       }
       result[name] = value;
       i += inline ? 1 : 2;
@@ -5423,7 +5524,9 @@ export function parsePluginArgs(args) {
     throw new Error('--as requires --from. Example: c8ctl cluster install --from ~/src/camunda/c8run --as 8.10.0');
   }
   if (result.from !== undefined && result.version !== null) {
-    throw new Error('Use --as to name a linked build, not a positional version. Example: c8ctl cluster install --from <dir> --as 8.10.0');
+    throw new Error(
+      'Use --as to name a linked build, not a positional version. Example: c8ctl cluster install --from <dir> --as 8.10.0',
+    );
   }
   if (result.port !== undefined && result.subcommand !== 'start') {
     throw new Error('--port can only be used with the start subcommand');
@@ -5449,13 +5552,24 @@ function parsePort(value) {
 // Plugin commands export
 // ---------------------------------------------------------------------------
 
-const VALID_SUBCOMMANDS = ['start', 'stop', 'status', 'list', 'list-remote', 'install', 'delete', 'purge', 'log', 'logs'];
+const VALID_SUBCOMMANDS = [
+  'start',
+  'stop',
+  'status',
+  'list',
+  'list-remote',
+  'install',
+  'delete',
+  'purge',
+  'log',
+  'logs',
+];
 
 export const commands = {
   // `cluster` is a passthrough command (see the metadata): `args` is the raw
   // argv tail after `cluster` with c8ctl's global flags already removed, and
   // `ctx` is the plugin host context. No need to re-read process.argv.
-  'cluster': async (args, _flags, ctx) => {
+  cluster: async (args, _flags, ctx) => {
     const logger = getLogger();
 
     // Local management passthrough is intercepted before parsePluginArgs:
@@ -5467,7 +5581,7 @@ export const commands = {
       try {
         parsedLocal = parseSecretsArgs(withForwardedYes(args.slice(1), ctx, command), command);
       } catch (error) {
-        logger.error(error.message);
+        logger.error(errorMessage(error));
         process.exit(1);
         return;
       }
@@ -5479,7 +5593,9 @@ export const commands = {
         } catch {
           version = parsedLocal.version;
         }
-        console.log(JSON.stringify({ dryRun: true, command: `cluster ${command}`, version, args: parsedLocal.passthrough }));
+        printLine(
+          JSON.stringify({ dryRun: true, command: `cluster ${command}`, version, args: parsedLocal.passthrough }),
+        );
         return;
       }
       await runClusterLocalCommand(command, getCacheDir(), parsedLocal.passthrough, {
@@ -5492,87 +5608,95 @@ export const commands = {
     try {
       parsed = parsePluginArgs(args);
     } catch (error) {
-      logger.error(error.message);
+      logger.error(errorMessage(error));
       process.exit(1);
       return;
     }
 
     if (!parsed.subcommand || !VALID_SUBCOMMANDS.includes(parsed.subcommand)) {
-      console.log('Usage:');
-      console.log('  c8ctl cluster start [<version>] [--debug]');
-      console.log('  c8ctl cluster stop [--purge]');
-      console.log('  c8ctl cluster status');
-      console.log('  c8ctl cluster logs              (alias: log)');
-      console.log('  c8ctl cluster list');
-      console.log('  c8ctl cluster list-remote');
-      console.log('  c8ctl cluster install <version>');
-      console.log('  c8ctl cluster install --from <dir> [--as <version>]');
-      console.log('  c8ctl cluster delete <version>');
-      console.log('  c8ctl cluster purge <version>');
-      console.log('  c8ctl cluster secrets [--c8-version <version>] [--physical-tenant <id>] <set|list|path|delete|import|...>');
-      console.log('  c8ctl cluster physical-tenants [--c8-version <version>] <add|list|remove|reset|path|help>');
-      console.log('');
-      console.log('Subcommands:');
-      console.log('  start        Download (if needed) and start a local Camunda 8 cluster');
-      console.log('  stop         Stop the running local Camunda 8 cluster (--purge also deletes runtime data)');
-      console.log('  status       Show whether a cluster is running and connection details');
-      console.log('  logs         Stream log output from the running cluster');
-      console.log('  list         List locally cached versions and available version aliases');
-      console.log('  list-remote  List all versions available on the remote download server');
-      console.log('  install      Download a version without starting it');
-      console.log('  delete       Remove a locally cached version to reclaim disk space');
-      console.log('  purge        Delete runtime data for a version (binary stays intact, next start is fresh)');
-      console.log('  secrets      Manage local development secrets (forwarded to c8run)');
-      console.log('  physical-tenants  Manage local physical tenants (Camunda 8.10+; forwarded to c8run)');
-      console.log('');
-      console.log('Options:');
-      console.log('  --c8-version <version> Camunda version, alias, or major.minor (default: stable); works for every subcommand');
-      console.log('  <version>              Positional alias for --c8-version (start, install, delete, purge)');
-      console.log('  --debug                Stream raw c8run output and startup diagnostics (spawn command, health checks)');
-      console.log('  --from <dir> [--as <version>] (install only) Link a locally built c8run instead of downloading');
-      console.log('  --purge                (stop only) also delete runtime data after stopping');
-      console.log('  --physical-tenants <ids> (start only) Extra physical tenants for this run; repeatable');
-      console.log('  --physical-tenant <id>   (secrets only) Scope secrets to one physical tenant (also --physical-tenant=<id>)');
-      console.log('');
-      console.log('A <version> can be:');
-      console.log('  stable / alpha         Named aliases');
-      console.log('  8.8, 8.9               Major.minor — rolling release for that minor');
-      console.log('  8.9.0-alpha5           Exact pinned version');
-      console.log('');
-      console.log('  start uses a locally installed version if available.');
-      console.log('  install always checks the remote for a newer rolling release.');
-      console.log('');
-      console.log('Version aliases:');
+      printLine('Usage:');
+      printLine('  c8ctl cluster start [<version>] [--debug]');
+      printLine('  c8ctl cluster stop [--purge]');
+      printLine('  c8ctl cluster status');
+      printLine('  c8ctl cluster logs              (alias: log)');
+      printLine('  c8ctl cluster list');
+      printLine('  c8ctl cluster list-remote');
+      printLine('  c8ctl cluster install <version>');
+      printLine('  c8ctl cluster install --from <dir> [--as <version>]');
+      printLine('  c8ctl cluster delete <version>');
+      printLine('  c8ctl cluster purge <version>');
+      printLine(
+        '  c8ctl cluster secrets [--c8-version <version>] [--physical-tenant <id>] <set|list|path|delete|import|...>',
+      );
+      printLine('  c8ctl cluster physical-tenants [--c8-version <version>] <add|list|remove|reset|path|help>');
+      printLine();
+      printLine('Subcommands:');
+      printLine('  start        Download (if needed) and start a local Camunda 8 cluster');
+      printLine('  stop         Stop the running local Camunda 8 cluster (--purge also deletes runtime data)');
+      printLine('  status       Show whether a cluster is running and connection details');
+      printLine('  logs         Stream log output from the running cluster');
+      printLine('  list         List locally cached versions and available version aliases');
+      printLine('  list-remote  List all versions available on the remote download server');
+      printLine('  install      Download a version without starting it');
+      printLine('  delete       Remove a locally cached version to reclaim disk space');
+      printLine('  purge        Delete runtime data for a version (binary stays intact, next start is fresh)');
+      printLine('  secrets      Manage local development secrets (forwarded to c8run)');
+      printLine('  physical-tenants  Manage local physical tenants (Camunda 8.10+; forwarded to c8run)');
+      printLine();
+      printLine('Options:');
+      printLine(
+        '  --c8-version <version> Camunda version, alias, or major.minor (default: stable); works for every subcommand',
+      );
+      printLine('  <version>              Positional alias for --c8-version (start, install, delete, purge)');
+      printLine(
+        '  --debug                Stream raw c8run output and startup diagnostics (spawn command, health checks)',
+      );
+      printLine('  --from <dir> [--as <version>] (install only) Link a locally built c8run instead of downloading');
+      printLine('  --purge                (stop only) also delete runtime data after stopping');
+      printLine('  --physical-tenants <ids> (start only) Extra physical tenants for this run; repeatable');
+      printLine(
+        '  --physical-tenant <id>   (secrets only) Scope secrets to one physical tenant (also --physical-tenant=<id>)',
+      );
+      printLine();
+      printLine('A <version> can be:');
+      printLine('  stable / alpha         Named aliases');
+      printLine('  8.8, 8.9               Major.minor — rolling release for that minor');
+      printLine('  8.9.0-alpha5           Exact pinned version');
+      printLine();
+      printLine('  start uses a locally installed version if available.');
+      printLine('  install always checks the remote for a newer rolling release.');
+      printLine();
+      printLine('Version aliases:');
       for (const [alias, resolved] of getVersionAliasEntriesSync()) {
-        console.log(`  ${alias.padEnd(ALIAS_COLUMN_WIDTH)} → ${resolved}`);
+        printLine(`  ${alias.padEnd(ALIAS_COLUMN_WIDTH)} → ${resolved}`);
       }
-      console.log('');
-      console.log('Examples:');
-      console.log('  c8ctl cluster start              # Start using default alias (stable)');
-      console.log('  c8ctl cluster start stable       # Start latest stable release');
-      console.log('  c8ctl cluster start 8.8           # Start latest cached 8.8.x release');
-      console.log('  c8ctl cluster start 8.9.0-alpha5 # Start specific version');
-      console.log('  c8ctl cluster stop');
-      console.log('  c8ctl cluster status');
-      console.log('  c8ctl cluster logs              (alias: log)');
-      console.log('  c8ctl cluster list');
-      console.log('  c8ctl cluster list-remote');
-      console.log('  c8ctl cluster install 8.8');
-      console.log('  c8ctl cluster delete 8.8');
-      console.log('  c8ctl cluster purge 8.8          # Delete runtime data, keep binary');
-      console.log('  c8ctl cluster stop --purge        # Stop cluster and delete its runtime data');
-      console.log('  c8ctl cluster secrets set OPENAI_API_KEY  # Prompts, no-echo; use --stdin for automation');
-      console.log('  c8ctl cluster secrets list');
-      console.log('  c8ctl cluster secrets import .env.secrets');
-      console.log('  c8ctl cluster secrets delete OPENAI_API_KEY --yes');
-      console.log('  c8ctl cluster physical-tenants --c8-version 8.10 add sales');
-      console.log('  c8ctl cluster start 8.10 --physical-tenants sales,hr');
-      console.log('  c8ctl cluster secrets --physical-tenant sales set OPENAI_API_KEY');
-      console.log('');
-      console.log('secrets delegates to c8run\'s own "secrets" command.');
-      console.log('physical-tenants and --physical-tenant are forwarded unchanged to a compatible c8run release.');
-      console.log('c8ctl never sees or stores a secret value. Run "c8ctl cluster secrets help"');
-      console.log('for c8run\'s own secrets help (--help here belongs to c8ctl).');
+      printLine();
+      printLine('Examples:');
+      printLine('  c8ctl cluster start              # Start using default alias (stable)');
+      printLine('  c8ctl cluster start stable       # Start latest stable release');
+      printLine('  c8ctl cluster start 8.8           # Start latest cached 8.8.x release');
+      printLine('  c8ctl cluster start 8.9.0-alpha5 # Start specific version');
+      printLine('  c8ctl cluster stop');
+      printLine('  c8ctl cluster status');
+      printLine('  c8ctl cluster logs              (alias: log)');
+      printLine('  c8ctl cluster list');
+      printLine('  c8ctl cluster list-remote');
+      printLine('  c8ctl cluster install 8.8');
+      printLine('  c8ctl cluster delete 8.8');
+      printLine('  c8ctl cluster purge 8.8          # Delete runtime data, keep binary');
+      printLine('  c8ctl cluster stop --purge        # Stop cluster and delete its runtime data');
+      printLine('  c8ctl cluster secrets set OPENAI_API_KEY  # Prompts, no-echo; use --stdin for automation');
+      printLine('  c8ctl cluster secrets list');
+      printLine('  c8ctl cluster secrets import .env.secrets');
+      printLine('  c8ctl cluster secrets delete OPENAI_API_KEY --yes');
+      printLine('  c8ctl cluster physical-tenants --c8-version 8.10 add sales');
+      printLine('  c8ctl cluster start 8.10 --physical-tenants sales,hr');
+      printLine('  c8ctl cluster secrets --physical-tenant sales set OPENAI_API_KEY');
+      printLine();
+      printLine('secrets delegates to c8run\'s own "secrets" command.');
+      printLine('physical-tenants and --physical-tenant are forwarded unchanged to a compatible c8run release.');
+      printLine('c8ctl never sees or stores a secret value. Run "c8ctl cluster secrets help"');
+      printLine("for c8run's own secrets help (--help here belongs to c8ctl).");
       if (parsed.subcommand) process.exitCode = 1;
       return;
     }
@@ -5627,7 +5751,9 @@ export const commands = {
       try {
         const version = parsed.as ?? deriveLinkedVersion(parsed.from);
         if (!version) {
-          throw new Error('Cannot derive a version from the directory name. Name the build with --as, for example: --as 8.10.0');
+          throw new Error(
+            'Cannot derive a version from the directory name. Name the build with --as, for example: --as 8.10.0',
+          );
         }
         validateVersionSpec(version);
         if (isVersionAlias(version)) {
@@ -5635,14 +5761,16 @@ export const commands = {
         }
         const cacheDir = getCacheDir();
         if (ctx?.dryRun) {
-          console.log(JSON.stringify({
-            dryRun: true,
-            command: 'cluster install',
-            version,
-            from: resolve(parsed.from),
-            installDir: join(cacheDir, `c8run-${version}`),
-            args: ['install', '--from', parsed.from, '--as', version],
-          }));
+          printLine(
+            JSON.stringify({
+              dryRun: true,
+              command: 'cluster install',
+              version,
+              from: resolve(parsed.from),
+              installDir: join(cacheDir, `c8run-${version}`),
+              args: ['install', '--from', parsed.from, '--as', version],
+            }),
+          );
           return;
         }
         // Hold the per-version lock a start holds, so registration never repoints
@@ -5650,16 +5778,21 @@ export const commands = {
         await withVersionLock(cacheDir, version, 'cluster install', () =>
           linkLocalBuild(cacheDir, parsed.from, version),
         );
-        logger.info(`Linked local build ${resolve(parsed.from)} as c8run ${version}. Start it with: c8ctl cluster start ${version}`);
+        logger.info(
+          `Linked local build ${resolve(parsed.from)} as c8run ${version}. Start it with: c8ctl cluster start ${version}`,
+        );
       } catch (error) {
-        logger.error(`Failed to link local build: ${error.message ?? error}`);
+        logger.error(`Failed to link local build: ${errorMessage(error)}`);
         process.exit(1);
       }
       return;
     }
 
     // install, delete, and purge require an explicit version argument
-    if (!parsed.version && (parsed.subcommand === 'install' || parsed.subcommand === 'delete' || parsed.subcommand === 'purge')) {
+    if (
+      !parsed.version &&
+      (parsed.subcommand === 'install' || parsed.subcommand === 'delete' || parsed.subcommand === 'purge')
+    ) {
       const example =
         parsed.subcommand === 'delete'
           ? 'c8ctl cluster delete 8.8'
@@ -5680,20 +5813,22 @@ export const commands = {
       try {
         plan = await planInstallTarget(theCache, parsed.version, { persist: !ctx?.dryRun });
       } catch (error) {
-        logger.error(error.message);
+        logger.error(errorMessage(error));
         process.exit(1);
       }
       if (ctx?.dryRun) {
-        console.log(JSON.stringify({
-          dryRun: true,
-          command: `cluster ${parsed.subcommand}`,
-          version: plan.version,
-          requestedVersion: parsed.version,
-          installDir: plan.installDir,
-          source: plan.source,
-          sourceDir: plan.sourceDir,
-          args: [parsed.subcommand, parsed.version],
-        }));
+        printLine(
+          JSON.stringify({
+            dryRun: true,
+            command: `cluster ${parsed.subcommand}`,
+            version: plan.version,
+            requestedVersion: parsed.version,
+            installDir: plan.installDir,
+            source: plan.source,
+            sourceDir: plan.sourceDir,
+            args: [parsed.subcommand, parsed.version],
+          }),
+        );
         return;
       }
       try {
@@ -5703,7 +5838,9 @@ export const commands = {
           await purgeClusterData(theCache, parsed.version, plan);
         }
       } catch (error) {
-        logger.error(`Failed to ${parsed.subcommand === 'delete' ? 'delete version' : 'purge cluster data'}: ${error.message ?? error}`);
+        logger.error(
+          `Failed to ${parsed.subcommand === 'delete' ? 'delete version' : 'purge cluster data'}: ${errorMessage(error)}`,
+        );
         process.exit(1);
       }
       return;
@@ -5716,7 +5853,7 @@ export const commands = {
     try {
       validateVersionSpec(versionSpec);
     } catch (error) {
-      logger.error(error.message);
+      logger.error(errorMessage(error));
       process.exit(1);
     }
     const theCacheDir = getCacheDir();
@@ -5738,6 +5875,7 @@ export const commands = {
       const { cachedVersion, note } = resolveCachedStartVersion(theCacheDir, version, {
         requireGA: versionSpec === 'stable',
       });
+      /** @type {{ dryRun: true, command: string, version: string, requestedVersion: string, cachedVersion: string | null, args: string[], note?: string | null }} */
       const preview = {
         dryRun: true,
         command: 'cluster start',
@@ -5748,13 +5886,14 @@ export const commands = {
         args: ['start', ...(parsed.startArgs || [])],
       };
       if (note) preview.note = note;
-      console.log(JSON.stringify(preview));
+      printLine(JSON.stringify(preview));
       return;
     }
 
     // Dry-run stop/install: report the resolved target, but do not stop the
     // cluster, purge data or download c8run (#927).
     if (ctx?.dryRun && (parsed.subcommand === 'stop' || parsed.subcommand === 'install')) {
+      /** @type {{ dryRun: true, command: string, version: string | null, requestedVersion: string, installDir: string | null, args: string[], purge?: boolean }} */
       const preview = {
         dryRun: true,
         command: `cluster ${parsed.subcommand}`,
@@ -5767,11 +5906,11 @@ export const commands = {
         preview.purge = parsed.purge === true;
         // Report the installation a real stop would act on: the live
         // cluster's version, not the requested one (null if undeterminable).
-        const target = previewStopTarget(theCacheDir);
+        const target = previewStopTarget(theCacheDir) ?? null;
         preview.version = target;
         preview.installDir = target ? join(theCacheDir, `c8run-${target}`) : null;
       }
-      console.log(JSON.stringify(preview));
+      printLine(JSON.stringify(preview));
       return;
     }
 
@@ -5827,8 +5966,9 @@ export const commands = {
         });
         if (parsed.purge) {
           if (!stoppedVersion) {
-            logger.warn('Cannot determine a single version to purge. ' +
-                'To purge manually, run: c8ctl cluster purge <version>');
+            logger.warn(
+              'Cannot determine a single version to purge. ' + 'To purge manually, run: c8ctl cluster purge <version>',
+            );
           } else if (!existsSync(join(theCacheDir, `c8run-${stoppedVersion}`))) {
             // The install dir itself is already gone — e.g. the orphan case
             // where it was removed out from under a running cluster (#560).
@@ -5856,9 +5996,7 @@ export const commands = {
       }
     } else if (parsed.subcommand === 'install') {
       try {
-        await withVersionLock(theCacheDir, version, 'cluster install', () =>
-          ensureC8RunInstalled(config),
-        );
+        await withVersionLock(theCacheDir, version, 'cluster install', () => ensureC8RunInstalled(config));
         logger.info(`Version ${version} is ready. Start it with: c8ctl cluster start ${parsed.version || ''}`);
       } catch (error) {
         logger.error(`Failed to install version: ${formatErrorWithCause(error)}`);

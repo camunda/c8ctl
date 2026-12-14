@@ -271,6 +271,7 @@ test("reserved dispatch waits for discovery, duplicate run claims and missing ou
 const jobNames = [
 	"Lint",
 	"Typecheck",
+	"Build",
 	...[22, 24, 26].flatMap((node) =>
 		["ubuntu-latest", "macos-latest", "windows-latest"].flatMap((os) =>
 			[1, 2, 3, 4, 5, 6].map(

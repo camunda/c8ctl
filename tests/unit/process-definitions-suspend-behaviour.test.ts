@@ -277,11 +277,22 @@ for (const [verb, suffix] of VERBS) {
 			});
 		}
 
-		test("help for the verb lists the process-definition resource and --includeProcessInstances", async () => {
+		test("help for the verb lists the process-definition resource; its level shows --includeProcessInstances", async () => {
+			const verbHelp = await c8WithOptions(
+				{ env: { C8CTL_OUTPUT_MODE: "text" } },
+				"help",
+				verb,
+			);
+			assert.strictEqual(verbHelp.status, 0, `stderr: ${verbHelp.stderr}`);
+			assert.ok(
+				verbHelp.stdout.includes("process-definition"),
+				`stdout: ${verbHelp.stdout}`,
+			);
 			const result = await c8WithOptions(
 				{ env: { C8CTL_OUTPUT_MODE: "text" } },
 				"help",
 				verb,
+				"pd",
 			);
 
 			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);

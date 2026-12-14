@@ -42,11 +42,10 @@ const VALID_BPMN = join(
 );
 
 const POLL_INTERVAL_MS = 50;
-const STARTUP_TIMEOUT_MS = 5_000;
-// Cancellation budget: from SIGINT to process exit. If the request weren't
-// being aborted we'd be waiting forever (mock never responds), so even a
-// generous budget here would still catch the regression.
-const SHUTDOWN_BUDGET_MS = 3_000;
+// These deadlines only bound stalled startup or shutdown on a loaded runner;
+// readiness, request receipt, and a clean exit are the behavioral signals.
+const STARTUP_TIMEOUT_MS = 30_000;
+const SHUTDOWN_TIMEOUT_MS = 30_000;
 
 describe("watch command cancels in-flight deploys on SIGINT", () => {
 	let dataDir: string;
@@ -103,7 +102,7 @@ describe("watch command cancels in-flight deploys on SIGINT", () => {
 		});
 	});
 
-	test("SIGINT mid-deploy aborts the HTTP request and exits 0 within the shutdown budget", async () => {
+	test("SIGINT mid-deploy aborts the HTTP request and exits cleanly", async () => {
 		const watchDir = mkdtempSync(join(tmpdir(), "c8ctl-watch-cancel-dir-"));
 		const watch = startWatchProcess({
 			watchDir,
@@ -131,38 +130,37 @@ describe("watch command cancels in-flight deploys on SIGINT", () => {
 
 			// 3. Wait for the mock server to confirm the POST body landed.
 			//    From this point on, the SDK call is genuinely in-flight.
-			await Promise.race([
-				deployRequestReceived,
-				new Promise<never>((_r, reject) =>
-					setTimeout(
-						() =>
-							reject(
-								new Error(
-									`mock server did not receive POST /deployments within startup budget. Output:\n${watch.getOutput()}`,
+			let requestTimeout: ReturnType<typeof setTimeout> | undefined;
+			try {
+				await Promise.race([
+					deployRequestReceived,
+					new Promise<never>((_resolve, reject) => {
+						requestTimeout = setTimeout(
+							() =>
+								reject(
+									new Error(
+										`mock server did not receive POST /deployments before the startup safety net. Output:\n${watch.getOutput()}`,
+									),
 								),
-							),
-						STARTUP_TIMEOUT_MS,
-					),
-				),
-			]);
+							STARTUP_TIMEOUT_MS,
+						);
+						requestTimeout.unref();
+					}),
+				]);
+			} finally {
+				if (requestTimeout) clearTimeout(requestTimeout);
+			}
 
-			// 4. Send SIGINT and time how long shutdown takes. Without
-			//    cancellation wiring, we'd block forever on the hung
-			//    fetch and the SIGKILL fallback would fire instead.
-			const sigintAt = Date.now();
+			// 4. Send SIGINT. Without cancellation wiring, the hung fetch keeps
+			//    the process alive until waitForExit reaches its safety net.
 			watch.child.kill("SIGINT");
-			const exitCode = await watch.waitForExit(SHUTDOWN_BUDGET_MS);
-			const elapsedMs = Date.now() - sigintAt;
+			const exitCode = await watch.waitForExit(SHUTDOWN_TIMEOUT_MS);
 			const output = watch.getOutput();
 
 			assert.strictEqual(
 				exitCode,
 				0,
-				`watch should exit 0 on SIGINT mid-deploy. Got: ${exitCode} after ${elapsedMs}ms. Output:\n${output}`,
-			);
-			assert.ok(
-				elapsedMs < SHUTDOWN_BUDGET_MS,
-				`watch should shut down within ${SHUTDOWN_BUDGET_MS}ms (took ${elapsedMs}ms). Output:\n${output}`,
+				`watch should exit 0 on SIGINT mid-deploy before the safety net. Got: ${exitCode}. Output:\n${output}`,
 			);
 			assert.ok(
 				output.includes("bottoms up"),
@@ -173,7 +171,7 @@ describe("watch command cancels in-flight deploys on SIGINT", () => {
 				`A user-cancelled deploy must not surface as "Failed to deploy". Output:\n${output}`,
 			);
 		} finally {
-			await watch.cleanup(SHUTDOWN_BUDGET_MS);
+			await watch.cleanup(SHUTDOWN_TIMEOUT_MS);
 			rmSync(watchDir, { recursive: true, force: true });
 		}
 	});

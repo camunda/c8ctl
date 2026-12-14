@@ -370,6 +370,7 @@ export function createRefreshableApiCatalog(
 		operationWords: () => resolve().catalog.operationWords(),
 		queryFlags: () => resolve().catalog.queryFlags(),
 		fileFlags: () => resolve().catalog.fileFlags(),
+		bodyFlags: () => resolve().catalog.bodyFlags(),
 		find: (words) => resolve().catalog.find(words),
 		commandsFor: (resource) => resolve().catalog.commandsFor(resource),
 		usage: (command) => resolve().catalog.usage(command),

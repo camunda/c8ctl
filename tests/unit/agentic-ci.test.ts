@@ -437,6 +437,19 @@ describe("Test workflow immutable automation path", () => {
 		assert.match(source, /github\.event\.pull_request\.title/);
 	});
 
+	it("runs on merge_group so a merge queue gets the Tests passed check", () => {
+		const source = workflow();
+		assert.match(
+			source,
+			/\n {2}merge_group:\n\s+types: \[ checks_requested \]/,
+		);
+		assert.match(
+			job("agentic-revision"),
+			/if: \$\{\{ inputs\.agentic_task != '' \}\}/,
+		);
+		assert.match(job("test-gate"), /if: always\(\)/);
+	});
+
 	it("preserves every operational matrix, job name, command and lint dependency", () => {
 		assert.match(job("lint"), /name: Lint/);
 		assert.match(job("typecheck"), /name: Typecheck/);
@@ -464,16 +477,18 @@ describe("Test workflow immutable automation path", () => {
 		assert.match(job("integration-test"), /os: \[ubuntu-latest\]/);
 		assert.match(
 			job("unit-test"),
-			/needs: \[agentic-revision, lint, typecheck\]/,
+			/needs: \[agentic-revision, lint, typecheck, build\]/,
 		);
-		assert.match(job("lint"), /node-version: 24/);
-		assert.match(job("typecheck"), /node-version: 24/);
+		for (const name of ["lint", "typecheck", "architecture", "build"]) {
+			assert.match(job(name), /node-version-file: \.nvmrc/);
+			assert.doesNotMatch(job(name), /node-version: /);
+		}
 		for (const command of [
 			"npm run lint",
 			"npm run typecheck",
 			"npm run check:architecture",
-			"npm run build",
-			"npm run test:unit",
+			"npm run build:dist",
+			"node --experimental-strip-types scripts/run-unit-tests.ts",
 			"npm run test:integration",
 			"docker compose up -d",
 			"docker compose logs",
@@ -481,7 +496,7 @@ describe("Test workflow immutable automation path", () => {
 		]) {
 			assert.ok(workflow().includes(`run: ${command}`));
 		}
-		assert.equal((workflow().match(/run: npm ci/g) ?? []).length, 5);
+		assert.equal((workflow().match(/run: npm ci/g) ?? []).length, 6);
 	});
 
 	it("runs ordinary CI despite a skipped revision job and validates all automated checkouts", () => {
@@ -489,6 +504,7 @@ describe("Test workflow immutable automation path", () => {
 			"lint",
 			"typecheck",
 			"architecture",
+			"build",
 			"unit-test",
 			"integration-test",
 		]) {
@@ -512,7 +528,7 @@ describe("Test workflow immutable automation path", () => {
 		for (const name of ["agentic-revision", "agentic-ci-receipt"]) {
 			const source = job(name);
 			assert.match(source, /ref: \$\{\{ github\.sha \}\}/);
-			assert.match(source, /node-version: 22/);
+			assert.match(source, /node-version-file: \.nvmrc/);
 			assert.match(source, /contents: read/);
 			assert.doesNotMatch(
 				source,

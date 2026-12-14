@@ -83,7 +83,8 @@ export function shardFiles(
  */
 export function durationsFromJunit(xml: string): Record<string, number> {
 	const totals: Record<string, number> = {};
-	for (const tag of xml.match(/<testcase\b[^>]*>/g) ?? []) {
+	for (const tag of xml.match(/<testcase\b(?:"[^"]*"|'[^']*'|[^'">])*>/g) ??
+		[]) {
 		const time = Number(/\btime="([\d.]+)"/.exec(tag)?.[1]);
 		const file = /\bfile="([^"]+)"/.exec(tag)?.[1];
 		if (file === undefined || !Number.isFinite(time)) continue;

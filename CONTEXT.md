@@ -82,12 +82,18 @@ In JSON output mode, help commands return structured data instead of text:
 
 ```sh
 c8ctl output json
-c8ctl help          # returns full command tree as JSON
-c8ctl help list     # returns list command details as JSON
+c8ctl help          # returns the root help level as JSON
+c8ctl help list     # returns the list verb level (its resources) as JSON
 ```
 
-The JSON help structure contains: `commands`, `globalFlags`, `searchFlags`,
-`agentFlags`, `resourceAliases`.
+Help has levels (root → verb → verb + resource → generated operation), in
+either word order (`search pi --help`, `help pi search`). Every JSON level has
+`level`, `command`, `usage`, `description`, optional `children`, `flags`
+(each with a `scope`), `examples`, `notes`, and `next`: the exact
+`c8ctl … --help --json` commands for the level below. `--help --json` applies
+to one call only. `c8ctl catalog --json` dumps every command (built-ins,
+plugins, cluster-api, hub, extensions); `c8ctl complete --json --line '…'`
+lists what can come next on a partial command line.
 
 ## Direct API Access (`cluster-api`)
 

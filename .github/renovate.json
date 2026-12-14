@@ -3,6 +3,7 @@
   "extends": ["config:recommended", ":semanticCommitTypeAll(chore)"],
   "semanticCommits": "enabled",
   "rebaseWhen": "behind-base-branch",
+  "gitIgnoredAuthors": ["41898282+github-actions[bot]@users.noreply.github.com"],
   "ignorePaths": [
     "**/node_modules/**",
     "**/bower_components/**",
@@ -15,7 +16,12 @@
     "src/templates/**"
   ],
   "automerge": false,
-  "lockFileMaintenance": { "enabled": true, "schedule": ["before 6am on monday"] },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 6am on monday"],
+    "automerge": true,
+    "platformAutomerge": true
+  },
   "platformAutomerge": false,
   "customManagers": [
     {
@@ -53,15 +59,10 @@
       "enabled": false
     },
     {
-      "description": "Same policy for workflow Node versions: actions/setup-node's node-version input resolves through the actions/node-versions GitHub releases, not the node-version datasource. CI deliberately runs fixed Node versions (22 LTS for tooling and release, plus the test matrix); change them by hand.",
+      "description": "Same policy for workflow Node versions: actions/setup-node's node-version input resolves through the actions/node-versions GitHub releases, not the node-version datasource. CI deliberately runs fixed Node versions (26 LTS for tooling and release, plus the 22/24/26 test matrix); change them by hand.",
       "matchManagers": ["github-actions"],
       "matchDepNames": ["node"],
       "enabled": false
-    },
-    {
-      "description": "semantic-release 26 depends on prerelease plugins (@semantic-release/npm 14.0.0-beta, commit-analyzer 14.0.0-beta, release-notes-generator 15.0.0-beta). Stay on 25.x until 26 depends only on stable releases; then remove this rule.",
-      "matchPackageNames": ["semantic-release"],
-      "allowedVersions": "<26"
     },
     {
       "description": "@types/node tracks the lowest supported Node (22, engines ^22.20.0 || >=24.5.0), so code that needs a newer Node API fails typecheck instead of failing at runtime on Node 22. Raise together with the minimum supported Node.",

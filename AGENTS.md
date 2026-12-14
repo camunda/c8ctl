@@ -306,7 +306,7 @@ npm run build && npm test
 
 Never skip the lint and type-check steps before pushing.
 
-- **only use** Node.js 22 LTS (22.20.0 or later, for OpenSSL 3.5 post-quantum TLS) and respect [.nvmrc](.nvmrc)
+- develop on Node.js 26 LTS and respect [.nvmrc](.nvmrc): the release tooling (`semantic-release` 26 and its plugins) needs Node 26.13 or later, and CI's lint, typecheck, architecture and release jobs run on 26. c8ctl itself still supports Node 22.20+ and 24.5+ (`engines`; 22.20 is the first with OpenSSL 3.5 post-quantum TLS), and the unit and integration matrix keeps testing 22, 24 and 26, so don't use an API newer than Node 22 in `src/` (`@types/node` stays on 22 to catch that). On Node 22 or 24, `npm ci` warns `EBADENGINE` for the release tools; that is expected
 - this is a native Node.js project running TS files
 - there is no build step for development. Only compile for test purposes or release.
 - run `npm run build` before `npm test` — this enables the full test suite and prevents build-dependent tests from being skipped. It also catches compilation and type errors early.
@@ -324,6 +324,13 @@ CI sets both for its throwaway Docker cluster. Agents must not set them unless t
 #### Acceptance scenarios
 
 `npm run test:scenarios [-- <file | directory | glob> …]` runs the Markdown scenarios in `tests/scenarios/` (format: [tests/scenarios/README.md](tests/scenarios/README.md)) behind the same opt-in gate as the integration tests. A PR's integration job runs the scenarios it adds or changes plus those of the commands it touches (`scripts/select-scenarios.ts`); `.github/workflows/scenarios-nightly.yml` runs all of them nightly on the integration matrix. `npm run test-plan` writes the release checklist.
+
+#### CI shape and time budget
+
+- **One Node version source.** `.nvmrc` is the only place the toolchain version is set. Every single-version job (lint, typecheck, architecture, build, audit, release, the agentic jobs) uses `node-version-file: .nvmrc`; only the unit and integration test matrices name versions (22, 24, 26), on purpose. Do not add a `node-version:` literal elsewhere; `tests/unit/ci-workflows.test.ts` guards this.
+- **Build once.** The `Build` job in `test.yml` runs `build:dist` once per run and uploads `dist/`; unit shards download it and run `scripts/run-unit-tests.ts` directly instead of `npm run test:unit` (which rebuilds).
+- **Release does not re-test.** The merge queue runs `test.yml` on the commit that lands on `main`, so `release.yml`'s `Tested in merge queue` job looks up that successful `merge_group` run and skips the suite. Only a commit without one (a push that bypassed the queue) runs the suite before publishing.
+- **Time budget.** PR `Test` wall time: p50 ≤ 6 min, p90 ≤ 8 min. A change that pushes CI past it needs a reason in its PR (or a matching cut elsewhere).
 
 #### Release security gate
 
@@ -379,6 +386,7 @@ The flag is **not** applied to `test:unit` because the unit suite has 66 files a
   - the `help` tests
   - [README.md](README.md), the [`docs/`](docs/) pages, and other documentation
   - shell completion
+- `docs/command-reference.md` and the README command list are generated from the command registry. After changing commands, flags or the SDK, run `npm run sync:docs && npm run sync:readme` and commit the result: the Lint job fails when they are stale (`sync:docs:check`, `sync:readme:check`). Renovate PRs that change `package.json`/`package-lock.json` get a regeneration commit (`sync-docs-renovate.yml`), and a daily job (`sync-docs-daily.yml`) opens a `chore/sync-docs` PR if `main` drifts anyway.
 - for every implementation, make sure to add or update tests that cover the new functionality. This includes unit tests for individual functions and integration tests for end-to-end scenarios. Tests should be comprehensive and cover edge cases to ensure the robustness of the codebase.
 
 - in any test, only use the implemented CLI commands to interact with the system. Avoid using internal functions or direct API calls in tests, as this can lead to brittle tests that are tightly coupled to the implementation. By using the cli commands, you ensure that your tests are more resilient to changes in the underlying code and better reflect real-world usage.
