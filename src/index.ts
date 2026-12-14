@@ -499,7 +499,7 @@ async function main() {
 		// Check if user wants help for a specific command (and resource:
 		// `c8ctl help search pi`, or `c8ctl help pi search`)
 		if (helpResource) {
-			await showCommandHelp(helpResource, helpWords);
+			await showCommandHelp(helpResource, helpWords, { topic: true });
 		} else {
 			showHelp();
 		}

@@ -1,0 +1,8 @@
+{
+  "name": "plugin-shadowing-builtins",
+  "version": "0.0.0",
+  "description": "Test plugin whose commands collide with built-in verbs, aliases and help topics",
+  "keywords": ["c8ctl", "c8ctl-plugin"],
+  "main": "c8ctl-plugin.js",
+  "type": "module"
+}

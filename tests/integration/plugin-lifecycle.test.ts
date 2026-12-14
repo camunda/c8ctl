@@ -763,7 +763,7 @@ export const commands = {
 			);
 
 			// Step 6: Make sure the plugin command is available in "c8ctl help"
-			const helpOutput = execSync("node src/index.ts help", {
+			const helpOutput = execSync("node src/index.ts help all", {
 				cwd: process.cwd(),
 				encoding: "utf-8",
 				timeout: 5000,
@@ -1372,7 +1372,7 @@ export const commands = {
 	});
 
 	test("help output includes plugin example commands and descriptions", () => {
-		const output = execSync("node src/index.ts help", {
+		const output = execSync("node src/index.ts help all", {
 			cwd: process.cwd(),
 			encoding: "utf-8",
 			timeout: PLUGIN_TEST_TIMEOUT,
@@ -1393,7 +1393,7 @@ export const commands = {
 	});
 
 	test("help output includes plugin command description", () => {
-		const output = execSync("node src/index.ts help", {
+		const output = execSync("node src/index.ts help all", {
 			cwd: process.cwd(),
 			encoding: "utf-8",
 			timeout: PLUGIN_TEST_TIMEOUT,

@@ -9,7 +9,7 @@ import { GLOBAL_FLAGS } from "../../src/framework/command-registry.ts";
 import {
 	getVersion,
 	showCommandHelp,
-	showHelp,
+	showFullHelp,
 	showVerbResources,
 	showVersion,
 } from "../../src/framework/ui/help.ts";
@@ -64,8 +64,8 @@ describe("Help Module", () => {
 		assert.ok(consoleLogSpy[0].includes("v"));
 	});
 
-	test("showHelp outputs full help text", async () => {
-		showHelp();
+	test("showHelp outputs full help text", () => {
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 
@@ -281,8 +281,8 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showHelp includes completion command", async () => {
-		showHelp();
+	test("showHelp includes completion command", () => {
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("completion"));
@@ -449,8 +449,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("optimize"));
 	});
 
-	test("showHelp includes open command", async () => {
-		showHelp();
+	test("showHelp includes open command", () => {
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("open"), "help should include open command");
@@ -460,8 +460,8 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showHelp includes feedback command and URL", async () => {
-		showHelp();
+	test("showHelp includes feedback command and URL", () => {
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(
@@ -587,8 +587,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("Alias: w"));
 	});
 
-	test("showHelp includes all help commands", async () => {
-		showHelp();
+	test("showHelp includes all help commands", () => {
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("c8ctl help search"));
@@ -690,8 +690,8 @@ describe("Help Module", () => {
 
 	// ── Agent Flags ──────────────────────────────────────────────────────────
 
-	test("showHelp includes agent flags section", async () => {
-		showHelp();
+	test("showHelp includes agent flags section", () => {
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(
@@ -705,8 +705,8 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showHelp agent flags section is clearly separated", async () => {
-		showHelp();
+	test("showHelp agent flags section is clearly separated", () => {
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		// Section header should be visually separated (uses ━ or similar separator)
@@ -720,8 +720,8 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showHelp --fields description explains context window purpose", async () => {
-		showHelp();
+	test("showHelp --fields description explains context window purpose", () => {
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(
@@ -730,8 +730,8 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showHelp --dry-run description explains it applies to all commands", async () => {
-		showHelp();
+	test("showHelp --dry-run description explains it applies to all commands", () => {
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(
@@ -750,7 +750,7 @@ describe("Help Module", () => {
 			jsonSpy.push(args.join(" "));
 		};
 
-		showHelp();
+		showFullHelp();
 
 		console.log = originalConsoleLog;
 		assert.ok(jsonSpy.length > 0, "should have output");
@@ -780,7 +780,7 @@ describe("Help Module", () => {
 			jsonSpy.push(args.join(" "));
 		};
 
-		showHelp();
+		showFullHelp();
 
 		console.log = originalConsoleLog;
 		const parsed = JSON.parse(jsonSpy[0]);
@@ -805,7 +805,7 @@ describe("Help Module", () => {
 			jsonSpy.push(args.join(" "));
 		};
 
-		showHelp();
+		showFullHelp();
 
 		console.log = originalConsoleLog;
 		const parsed = JSON.parse(jsonSpy[0]);
@@ -1037,8 +1037,8 @@ describe("Help Module", () => {
 		assert.ok(output.includes("--from-mapping-rule"));
 	});
 
-	test("showHelp includes identity resources", async () => {
-		showHelp();
+	test("showHelp includes identity resources", () => {
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("users"), "help should include users resource");
@@ -1055,8 +1055,8 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showHelp includes delete, assign, unassign commands", async () => {
-		showHelp();
+	test("showHelp includes delete, assign, unassign commands", () => {
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("delete"), "help should include delete command");
@@ -1067,8 +1067,8 @@ describe("Help Module", () => {
 		);
 	});
 
-	test("showHelp includes identity resource aliases", async () => {
-		showHelp();
+	test("showHelp includes identity resource aliases", () => {
+		showFullHelp();
 
 		const output = consoleLogSpy.join("\n");
 		assert.ok(output.includes("auth"), "help should include auth alias");
@@ -1230,7 +1230,7 @@ describe("Help Module", () => {
 			jsonSpy.push(args.join(" "));
 		};
 
-		showHelp();
+		showFullHelp();
 
 		console.log = originalConsoleLog;
 		const parsed = JSON.parse(jsonSpy[0]);
@@ -1326,8 +1326,8 @@ describe("Top-level help is scoped to global flags (#321)", () => {
 		return tail.slice(0, end).join("\n");
 	}
 
-	test("Flags section contains exactly the GLOBAL_FLAGS keys", async () => {
-		showHelp();
+	test("Flags section contains exactly the GLOBAL_FLAGS keys", () => {
+		showFullHelp();
 		const flagsSection = extractFlagsSection(consoleLogSpy.join("\n"));
 
 		// Strongest possible guard: extract every `--<name>` token that
@@ -1352,8 +1352,8 @@ describe("Top-level help is scoped to global flags (#321)", () => {
 		);
 	});
 
-	test("top-level help output contains no '(use with' context hints", async () => {
-		showHelp();
+	test("top-level help output contains no '(use with' context hints", () => {
+		showFullHelp();
 		const output = consoleLogSpy.join("\n");
 		assert.ok(
 			!output.includes("(use with '"),
@@ -1365,7 +1365,7 @@ describe("Top-level help is scoped to global flags (#321)", () => {
 		c8ctl.outputMode = "json";
 		// The existing console.log spy from beforeEach continues to capture
 		// logger.json output in this test harness after the mode switch.
-		showHelp();
+		showFullHelp();
 		const raw = consoleLogSpy.join("\n");
 		const parsed: { flags: Array<{ name: string; scope: string }> } =
 			JSON.parse(raw);
@@ -1522,8 +1522,8 @@ describe("Help documents the CAMUNDA_* environment variables", () => {
 		c8ctl.outputMode = originalOutputMode;
 	});
 
-	test("top-level help lists the supported CAMUNDA_* variables", async () => {
-		showHelp();
+	test("top-level help lists the supported CAMUNDA_* variables", () => {
+		showFullHelp();
 		const output = consoleLogSpy.join("\n");
 
 		for (const envVar of [
@@ -1544,8 +1544,8 @@ describe("Help documents the CAMUNDA_* environment variables", () => {
 		assert.match(output, /Environment Variables:/);
 	});
 
-	test("top-level help documents the CAMUNDA_BASE_URL > CAMUNDA_REST_ADDRESS precedence", async () => {
-		showHelp();
+	test("top-level help documents the CAMUNDA_BASE_URL > CAMUNDA_REST_ADDRESS precedence", () => {
+		showFullHelp();
 		const output = consoleLogSpy.join("\n");
 
 		// The alias relationship must be stated, not just both names listed.
@@ -1595,7 +1595,7 @@ describe("Help documents the CAMUNDA_* environment variables", () => {
 
 	test("top-level JSON help carries the environment variables", async () => {
 		c8ctl.outputMode = "json";
-		showHelp();
+		showFullHelp();
 		const help = parseJsonOutput();
 		const names = envVarNames(help.environmentVariables);
 		for (const envVar of [

@@ -584,10 +584,10 @@ describe("cluster-api input errors", () => {
 });
 
 describe("cluster-api help", () => {
-	test("c8ctl help lists cluster-api as one line", async () => {
+	test("c8ctl help all lists cluster-api as one line", async () => {
 		const result = await c8("help", "--json");
 		assert.strictEqual(result.status, 0);
-		const text = await c8WithEnv({ C8CTL_OUTPUT_MODE: "text" }, "help");
+		const text = await c8WithEnv({ C8CTL_OUTPUT_MODE: "text" }, "help", "all");
 		const lines = text.stdout
 			.split("\n")
 			.filter((l) => /^\s+cluster-api\s/.test(l));

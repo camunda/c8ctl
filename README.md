@@ -96,9 +96,10 @@ c8ctl run my-process
 # Inspect running instances
 c8ctl list process-instances
 
-# Show help for any command
+# Short overview, then drill down
 c8ctl help
 c8ctl help <command>
+c8ctl help examples deploy   # topics: examples, env, agents, resources, plugins, all
 ```
 
 More power-ups:
@@ -123,7 +124,7 @@ For everything else, see the [documentation](#documentation) above.
 
 ## AI agents and scripting
 
-c8ctl ships flags built for AI agents and scripts — `--fields` (filter output columns), `--dry-run` (preview the API request without executing it), and machine-readable JSON help. They appear in their own section in `c8ctl help`.
+c8ctl ships flags built for AI agents and scripts — `--fields` (filter output columns), `--dry-run` (preview the API request without executing it), and machine-readable JSON help. They are described in `c8ctl help agents`; `c8ctl help all` prints the full reference.
 
 `c8ctl --version` always writes the version result to stdout, including when JSON mode is selected by `--json`, `C8CTL_OUTPUT_MODE`, or the saved preference. See [Output modes](docs/getting-started.md#output-modes) for the text and JSON formats.
 

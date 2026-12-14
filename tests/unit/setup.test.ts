@@ -531,20 +531,28 @@ describe("c8ctl setup", () => {
 		assert.doesNotMatch(result.stdout, /--blueprint/);
 	});
 
-	test("top-level help lists setup with its example", async () => {
+	test("help plugins lists setup and help examples shows its examples", async () => {
 		const result = await c8WithOptions(
 			{ env: { C8CTL_OUTPUT_MODE: "text" } },
-			"--help",
+			"help",
+			"plugins",
 		);
 		assert.strictEqual(result.status, 0, result.stderr + result.stdout);
-		// setup moved to a default plugin: it is listed under Plugin
-		// Commands, and its examples are aggregated into the Examples section.
+		// setup is a default plugin: listed with its summary under the loaded
+		// plugin commands; its examples live in `help examples setup`.
 		assert.match(
 			result.stdout,
-			/Plugin Commands:[\s\S]*setup\s+Guided first-run setup for local Camunda 8 development/,
+			/Loaded plugin commands:[\s\S]*setup\s+Guided first-run setup for local Camunda 8 development/,
 		);
-		assert.match(result.stdout, /c8ctl setup --yes/);
-		assert.match(result.stdout, /c8ctl setup --remove/);
+		const examples = await c8WithOptions(
+			{ env: { C8CTL_OUTPUT_MODE: "text" } },
+			"help",
+			"examples",
+			"setup",
+		);
+		assert.strictEqual(examples.status, 0, examples.stderr + examples.stdout);
+		assert.match(examples.stdout, /c8ctl setup --yes/);
+		assert.match(examples.stdout, /c8ctl setup --remove/);
 	});
 
 	test("completion lists the setup verb", async () => {

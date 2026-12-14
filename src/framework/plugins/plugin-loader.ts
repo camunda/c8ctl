@@ -13,7 +13,12 @@ import {
 	type OutputMode,
 	SilentError,
 } from "../../core/index.ts";
-import type { FlagDef } from "../command-registry.ts";
+import {
+	COMMAND_REGISTRY_BY_VERB,
+	type FlagDef,
+	VERB_ALIASES,
+} from "../command-registry.ts";
+import { helpTopicNames } from "../ui/help-topics.ts";
 import type {
 	ConfirmConfig,
 	ConfirmResult,
@@ -350,6 +355,40 @@ function validatePassthroughCommands(plugin: LoadedPlugin): void {
 }
 
 /**
+ * Names a plugin command may never take: built-in verbs, verb aliases, the
+ * `help`/`menu` words and help topics. Built-ins always win — a plugin command
+ * under one of these names would be unreachable (or would hijack a help page),
+ * so it is neither registered nor advertised in help or completion.
+ */
+export function builtinCommandNames(): Set<string> {
+	return new Set([
+		...Object.keys(COMMAND_REGISTRY_BY_VERB),
+		...Object.keys(VERB_ALIASES),
+		"help",
+		"menu",
+		...helpTopicNames(),
+	]);
+}
+
+/**
+ * Drop plugin commands that collide with a built-in verb, alias or help topic,
+ * warning once per dropped command (naming the plugin and the shadowed name).
+ * Mutates `plugin.commands` in place.
+ */
+function rejectBuiltinShadowing(plugin: LoadedPlugin): void {
+	const builtins = builtinCommandNames();
+	for (const commandName of Object.keys(plugin.commands)) {
+		if (!builtins.has(commandName)) continue;
+		getLogger().warn(
+			`Plugin '${plugin.name}' command '${commandName}' collides with the built-in ` +
+				`'${commandName}' command or help topic. Built-ins take precedence; ` +
+				"the plugin command is not registered.",
+		);
+		delete plugin.commands[commandName];
+	}
+}
+
+/**
  * Reject duplicate plugin command names at load time. If `plugin` declares
  * a command name that is already registered by an earlier-loaded plugin,
  * drop it from `plugin.commands` and emit `logger.warn` naming both
@@ -657,6 +696,7 @@ async function loadDefaultPlugins(): Promise<void> {
 						metadata: plugin.metadata || {},
 					};
 					validatePassthroughCommands(loaded);
+					rejectBuiltinShadowing(loaded);
 					rejectDuplicateCommandNames(loaded);
 					loadedPlugins.set(pluginName, loaded);
 					const commandNames = Object.keys(loaded.commands);
@@ -824,6 +864,7 @@ export async function loadInstalledPlugins({
 						...(hostRequirement === null ? {} : { hostRequirement }),
 					};
 					validatePassthroughCommands(loaded);
+					rejectBuiltinShadowing(loaded);
 					// Before the collision pass, which needs to know whether either
 					// side of a command-name clash is disabled. Installed plugins
 					// only: a default plugin ships inside the c8ctl package, so its
