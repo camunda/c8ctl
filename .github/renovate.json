@@ -64,6 +64,12 @@
       "allowedVersions": "<26"
     },
     {
+      "description": "The @semantic-release/exec 8, github 13, npm 14 and release-notes-generator 15 majors require Node 26. CI and release still run Node 22 (see .nvmrc), so hold them on their current majors until CI and release move to Node 26; then remove this rule. See https://github.com/camunda/c8ctl/pull/1190",
+      "matchPackageNames": ["@semantic-release/exec", "@semantic-release/github", "@semantic-release/npm", "@semantic-release/release-notes-generator"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
       "description": "@types/node tracks the lowest supported Node (22, engines ^22.20.0 || >=24.5.0), so code that needs a newer Node API fails typecheck instead of failing at runtime on Node 22. Raise together with the minimum supported Node.",
       "matchPackageNames": ["@types/node"],
       "allowedVersions": "<23"
