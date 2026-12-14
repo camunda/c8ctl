@@ -5862,9 +5862,14 @@ export const commands = {
     // c8run added --disable-connectors in 8.10. Reject older versions before
     // the download and the dry-run preview.
     const resolvedMinor = majorMinorOf(version);
-    if (parsed.disableConnectors && resolvedMinor &&
-      (resolvedMinor.major < 8 || (resolvedMinor.major === 8 && resolvedMinor.minor < 10))) {
-      logger.error(`--disable-connectors requires Camunda 8 Run 8.10 or newer (selected: ${version}). Run "c8ctl cluster start 8.10 --disable-connectors".`);
+    if (
+      parsed.disableConnectors &&
+      resolvedMinor &&
+      (resolvedMinor.major < 8 || (resolvedMinor.major === 8 && resolvedMinor.minor < 10))
+    ) {
+      logger.error(
+        `--disable-connectors requires Camunda 8 Run 8.10 or newer (selected: ${version}). Run "c8ctl cluster start 8.10 --disable-connectors".`,
+      );
       process.exit(1);
     }
 
