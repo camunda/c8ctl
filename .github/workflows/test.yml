@@ -254,9 +254,10 @@ jobs:
     needs: [agentic-revision]
     if: ${{ !cancelled() && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
     runs-on: ${{ matrix.os }}
-    # A shard takes 1-4 minutes. A hung run fails fast instead of holding
-    # the runner for GitHub's 6-hour default.
-    timeout-minutes: 30
+    # A shard takes 1-4 minutes, plus the acceptance scenarios on shard 1
+    # (below). A hung run fails fast instead of holding the runner for
+    # GitHub's 6-hour default.
+    timeout-minutes: 40
     permissions:
       contents: read
     strategy:
@@ -389,7 +390,11 @@ jobs:
 
       - name: Run acceptance scenarios
         if: ${{ steps.scenarios.outputs.run == 'true' }}
-        timeout-minutes: 10
+        # Full runs (push, merge queue, release) run every scenario serially
+        # on shard 1: 5-8 minutes on Node 24/26, over 10 on Node 22 since the
+        # scenario backfill. Stopgap until the scenarios are spread across
+        # the shards.
+        timeout-minutes: 20
         shell: bash
         run: xargs -a "$RUNNER_TEMP/scenarios.txt" npm run test:scenarios --
         env:
