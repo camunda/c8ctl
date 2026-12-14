@@ -81,7 +81,7 @@ Invalid --permissions: FLY. Valid values:
 ### Search by owner finds it and gives its key
 
 ```sh
-c8 search auth --ownerId=c8ctl-scn-auth-owner --ownerType=USER --json
+c8 search auth --ownerId=c8ctl-scn-auth-owner --ownerType=USER --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --json
 ```
 
 retry: 60s
