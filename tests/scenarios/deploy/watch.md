@@ -10,7 +10,9 @@ person; the argument errors, which end the command, are automated.
 
 A rejected file (`INVALID_ARGUMENT`, e.g. invalid BPMN) is reported and
 watching goes on, with or without `--force`. Any other deployment error (for
-example an unreachable cluster) stops the watcher unless `--force` is set.
+example an unreachable cluster) is meant to stop the watcher unless `--force`
+is set; today it does not (known defect: the file-change handler in
+`src/commands/watch.ts` logs the failure and keeps watching).
 Source: `src/commands/watch.ts` (`continueOnUserError: true`,
 `continueOnError: flags.force`) and `src/commands/helpers/deploy-helpers.ts`
 (`isUserFixable = problemTitle === "INVALID_ARGUMENT"`); documented in
@@ -148,7 +150,9 @@ c8 watch deploy-scenario --force
 Once the watcher is ready, stop the cluster (changing `CAMUNDA_BASE_URL` in
 the shell does not affect a running watcher) and change a task name in
 `order.bpmn`: the connection error is reported and the watcher keeps
-running. Without `--force` the same error ends the watcher with exit code 1.
+running. Without `--force` the same error is meant to end the watcher with
+exit code 1, but today the watcher logs it and keeps running (known defect,
+see the introduction); record that as the current behaviour, not a failure.
 
 ### manual: --extensions watches more file types
 

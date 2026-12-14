@@ -281,7 +281,7 @@ When the project defines [`deployResources`](#select-resources-with-deployresour
 
 ### Continue watching after deployment errors
 
-When the cluster rejects a resource (`INVALID_ARGUMENT`, for example invalid BPMN), the CLI reports the error and keeps watching, so you can fix the file and save it again. Any other deployment error, such as an unreachable cluster, stops watching. Use `--force` to continue watching and redeploy on subsequent file changes after those errors too:
+When the cluster rejects a resource (`INVALID_ARGUMENT`, for example invalid BPMN), the CLI reports the error and keeps watching, so you can fix the file and save it again. Any other deployment error, such as an unreachable cluster, is meant to stop watching; currently the CLI reports it and keeps watching (known defect). Use `--force` to continue watching and redeploy on subsequent file changes after those errors too:
 
 ```bash
 c8 watch --force

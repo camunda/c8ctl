@@ -272,8 +272,15 @@ No process definitions found for process ID 'scenario-never-deployed'
 c8 delete resource <key> --deleteHistory
 ```
 
-On Camunda 8.9 or later, deleting a deployed decision requirements or process
-definition with `--deleteHistory` prints
-`Resource <key> deleted; history cleanup batch operation <key>`, and the
-batch operation (`c8 get batch <key>`) completes. For a form the flag is
-ignored. (Not automated: the integration matrix includes Camunda 8.8.)
+On Camunda 8.9 or later the result depends on the resource:
+
+- Decision requirements: the output is
+  `Resource <key> deleted; history cleanup batch operation <key>`, and the
+  batch operation (`c8 get batch <key>`) completes.
+- Process definition: the output may be just `Resource <key> deleted`, with no
+  batch key — the cluster deletes the history once the running instances have
+  finished. Check that the definition's instances finish and that its history
+  (its process instances in `c8 search pi`) eventually disappears.
+- Form: the flag is ignored.
+
+(Not automated: the integration matrix includes Camunda 8.8.)
