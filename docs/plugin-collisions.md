@@ -54,6 +54,13 @@ visibility affordances:
 > plugin packages and use `c8ctl doctor plugin --json` to verify the
 > `loaded[]` order matches what you expect.
 
+## Built-ins always win
+
+A plugin command named like a built-in verb (`deploy`), a verb alias (`w`,
+`rm`), `help`/`menu` or a help topic (`env`, `profiles`, …) is never
+registered: the loader drops it, warns once naming the plugin and the shadowed
+name, and the command appears in neither help nor shell completion.
+
 Default plugins always load before user-installed plugins (built-ins
 always win). User-vs-user precedence falls back to alphabetical order on
 the canonical key (`package.json#name` for plugin-name comparisons,
