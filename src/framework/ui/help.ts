@@ -1252,7 +1252,11 @@ function positionalDoc(c: ApiCommand, name: string) {
 
 /** The query flags not already bound to a positional. */
 function queryFlagsOf(c: ApiCommand) {
-	return c.queryFlags.filter((q) => !c.positionals.includes(q.param));
+	return c.queryFlags.filter(
+		(q) =>
+			!c.positionals.includes(q.param) ||
+			positionalDoc(c, q.param)?.in === "path",
+	);
 }
 
 /** The full operation detail for `--help --json` on one command. */

@@ -1628,6 +1628,13 @@ describe("extension lifecycle through the CLI", () => {
 			requests.map((r) => [r.method, r.url]),
 			[["GET", "/api/gadgets/a?id=b"]],
 		);
+		const help = await ok("widgets", "gadget", "get", "--help", "--json");
+		const params = JSON.parse(help.stdout).commands[0].parameters.map(
+			(p: { name: string; in: string }) => `${p.in}:${p.name}`,
+		);
+		assert.deepStrictEqual(params, ["path:id", "query:id"]);
+		const text = await ok("widgets", "gadget", "get", "--help");
+		assert.match(text.stdout, /--id/);
 	});
 
 	test("a YAML flow-mapping spec is parsed as YAML", async () => {
