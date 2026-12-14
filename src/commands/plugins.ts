@@ -568,9 +568,18 @@ export const unloadPluginCommand = defineCommand(
 			// Some npm versions report success but leave a package that the
 			// store's package.json doesn't list (seen with npm 10.9 and 11.19
 			// on Linux and Windows). Remove what npm left behind, so the
-			// plugin isn't left on disk unregistered.
+			// plugin isn't left on disk unregistered. npm also keeps a package
+			// on purpose when another installed package depends on it: keep
+			// that copy, or the dependent plugin's imports break.
 			const leftover = join(pluginsDir, "node_modules", packageName);
-			if (existsSync(leftover)) {
+			const dependents = existsSync(leftover)
+				? storeDependentsOf(join(pluginsDir, "node_modules"), packageName)
+				: [];
+			if (dependents.length > 0) {
+				logger.debug(
+					`Kept "${packageName}" in the plugin store: ${dependents.join(", ")} depend${dependents.length === 1 ? "s" : ""} on it`,
+				);
+			} else if (existsSync(leftover)) {
 				rmSync(leftover, { recursive: true, force: true });
 				logger.debug(
 					`Removed the plugin directory npm uninstall left behind for "${packageName}"`,
@@ -668,6 +677,69 @@ function addPluginIfFound(
 			installedPlugins.add(entry);
 		}
 	}
+}
+
+/**
+ * Top-level store packages (other than `packageName`) whose package.json
+ * declares `packageName` as a dependency of any kind. Unreadable packages
+ * count as dependents, so an unknown shape never deletes a shared copy.
+ */
+function storeDependentsOf(
+	nodeModulesPath: string,
+	packageName: string,
+): string[] {
+	const names: string[] = [];
+	let entries: string[];
+	try {
+		entries = readdirSync(nodeModulesPath);
+	} catch {
+		return ["<unreadable plugin store>"];
+	}
+	for (const entry of entries) {
+		if (entry.startsWith(".")) continue;
+		if (entry.startsWith("@")) {
+			try {
+				for (const sub of readdirSync(join(nodeModulesPath, entry))) {
+					if (!sub.startsWith(".")) names.push(`${entry}/${sub}`);
+				}
+			} catch {
+				// not a directory: skip
+			}
+		} else {
+			names.push(entry);
+		}
+	}
+	const fields = [
+		"dependencies",
+		"optionalDependencies",
+		"peerDependencies",
+	] as const;
+	const dependents: string[] = [];
+	for (const name of names) {
+		if (name === packageName) continue;
+		const pkgJsonPath = join(nodeModulesPath, name, "package.json");
+		if (!existsSync(pkgJsonPath)) continue;
+		try {
+			const parsed: unknown = JSON.parse(readFileSync(pkgJsonPath, "utf-8"));
+			if (typeof parsed !== "object" || parsed === null) continue;
+			const pkg: Record<string, unknown> = { ...parsed };
+			if (
+				fields.some((f) => {
+					const deps = pkg[f];
+					return (
+						typeof deps === "object" &&
+						deps !== null &&
+						Object.hasOwn(deps, packageName)
+					);
+				})
+			) {
+				dependents.push(name);
+			}
+		} catch {
+			dependents.push(name);
+		}
+	}
+	return dependents;
 }
 
 /**

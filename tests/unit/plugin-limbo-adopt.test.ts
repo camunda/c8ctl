@@ -188,6 +188,45 @@ describe("limbo plugins are adopted (#1049)", () => {
 		assert.ok(!existsSync(dir), r.output);
 	});
 
+	test("unload plugin keeps a leftover directory another store package depends on", {
+		skip: process.platform === "win32",
+	}, () => {
+		// npm retains an uninstalled package that another package still
+		// depends on; deleting it would break the dependent plugin (A -> B).
+		const binDir = join(dataDir, "stub-bin");
+		mkdirSync(binDir, { recursive: true });
+		const stub = join(binDir, "npm");
+		writeFileSync(stub, "#!/bin/sh\nexit 0\n");
+		chmodSync(stub, 0o755);
+		const dir = join(dataDir, "plugins", "node_modules", NAME);
+		const dependent = join(
+			dataDir,
+			"plugins",
+			"node_modules",
+			"dependent-plugin",
+		);
+		mkdirSync(dependent, { recursive: true });
+		writeFileSync(
+			join(dependent, "package.json"),
+			JSON.stringify({
+				name: "dependent-plugin",
+				version: "1.0.0",
+				dependencies: { [NAME]: "^1.0.0" },
+			}),
+		);
+		writeRegistry([{ name: NAME, source: NAME }]);
+		const r = runWithEnv(
+			dataDir,
+			{ PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}` },
+			"unload",
+			"plugin",
+			NAME,
+		);
+		assert.strictEqual(r.status, 0, r.output);
+		assert.deepStrictEqual(registeredNames(dataDir), []);
+		assert.ok(existsSync(dir), r.output);
+	});
+
 	for (const bad of ["../escape", "@scope/..", "@../x", "_plugin", ".plugin"]) {
 		test(`unload --force rejects the invalid name ${bad}`, () => {
 			const r = run(dataDir, "unload", "plugin", bad, "--force");
