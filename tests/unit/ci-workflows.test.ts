@@ -119,7 +119,10 @@ describe("CI workflows (#669)", () => {
 		const workflow = read("test.yml");
 		assert.match(workflow, /^ {2}schedule:\n {4}- cron: /m);
 		assert.match(workflow, /^ {2}merge_group:/m);
-		assert.match(workflow, /types: \[[^\]]*\blabeled\b[^\]]*\]/);
+		// Any label would cancel and re-run the matrix, so `labeled` must not trigger it.
+		const prTypes = workflow.match(/^ {2}pull_request:\n(?: {4}.*\n)*? {4}types: \[([^\]]*)\]/m)?.[1] ?? "";
+		assert.ok(prTypes.includes("synchronize"), prTypes);
+		assert.doesNotMatch(prTypes, /\blabeled\b/);
 		const unit = jobBlock(workflow, "unit-test");
 		assert.match(unit, /node: \[22, 24, 26\]/);
 		const exclude = unit.match(/^ {8}exclude: \$\{\{ (.+) \}\}$/m)?.[1] ?? "";

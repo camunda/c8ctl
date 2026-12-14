@@ -5,8 +5,10 @@ on:
 
   pull_request:
     branches: [ main ]
-    # `labeled` re-runs the suite when `ci:full-macos` is added (#1249).
-    types: [ opened, synchronize, reopened, labeled ]
+    # No `labeled` trigger: every label (area/*, needs-triage, ...) would cancel
+    # the in-flight run and re-run the matrix. `ci:full-macos` takes effect on the
+    # next push or reopen (#1249).
+    types: [ opened, synchronize, reopened ]
   # A merge queue on main needs `Tests passed` (test-gate) on merge-group refs.
   # Agentic jobs are gated on inputs.agentic_task, which is empty here, so they skip.
   merge_group:
