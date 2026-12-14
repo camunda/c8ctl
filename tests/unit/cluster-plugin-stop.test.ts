@@ -3,7 +3,7 @@
  */
 
 import assert from "node:assert";
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
@@ -19,8 +19,11 @@ import {
 	C8RUN_BINARY,
 	installNetworkGuard,
 	liveSelfRecord,
+	mockProcessExecutablePaths,
 	plugin,
+	READY_THEN_IDLE,
 	SIGNATURE_DEADLINE_MS,
+	STARTED_STDIO,
 	spawnClusterLauncher,
 	spawnIdleNode,
 	spawnShellLauncher,
@@ -2345,8 +2348,8 @@ describe("Cluster Plugin – stopC8Run outcomes", () => {
 						const purgeHint = ` Once they exit, run: c8ctl cluster purge ${version}.`;
 						assert.strictEqual(
 							error.message,
-							`Stop incomplete: 1 c8run pidfile process could not be safely reaped because cluster ownership could not be verified (PID: ${pid}). ` +
-								"The version-attributed recovery record was kept; verify and stop these processes manually." +
+							`Stop incomplete: 1 c8run pidfile process could not be safely reaped because no c8ctl start record proves cluster ownership (PID: ${pid}). ` +
+								`The version-attributed recovery record was kept; verify and stop them manually: ${process.platform === "win32" ? `taskkill /PID ${pid} /F` : `kill ${pid}`}.` +
 								` If a PID no longer belongs to Camunda, delete: ${pidfile} (PID ${pid}), ${join(tempDir, "cluster.pids")}.` +
 								` Stop command reported success, but c8run ${version} processes are still running.${purgeHint}${purgeHint}`,
 						);
@@ -2358,7 +2361,7 @@ describe("Cluster Plugin – stopC8Run outcomes", () => {
 				assert.deepStrictEqual(lines, [
 					NOT_ACTIVE,
 					STOPPING,
-					"Some live c8run pidfile processes have no verifiable start signature; keeping their version-attributed recovery record without signalling them.",
+					"Some live c8run pidfile processes have no c8ctl start record; keeping their version-attributed recovery record without signalling them.",
 				]);
 				assert.strictEqual(plugin.isPidAlive(pid), true);
 				assert.deepStrictEqual(
