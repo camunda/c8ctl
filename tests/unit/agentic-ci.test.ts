@@ -439,8 +439,14 @@ describe("Test workflow immutable automation path", () => {
 
 	it("runs on merge_group so a merge queue gets the Tests passed check", () => {
 		const source = workflow();
-		assert.match(source, /\n  merge_group:\n\s+types: \[ checks_requested \]/);
-		assert.match(job("agentic-revision"), /if: \$\{\{ inputs\.agentic_task != '' \}\}/);
+		assert.match(
+			source,
+			/\n {2}merge_group:\n\s+types: \[ checks_requested \]/,
+		);
+		assert.match(
+			job("agentic-revision"),
+			/if: \$\{\{ inputs\.agentic_task != '' \}\}/,
+		);
 		assert.match(job("test-gate"), /if: always\(\)/);
 	});
 
