@@ -304,6 +304,9 @@ describe("scenario runner", () => {
 			C8CTL_PROFILE: "prod",
 			CAMUNDA_USERNAME: "real-user",
 			CAMUNDA_PASSWORD: "real-password",
+			CAMUNDA_BASE_URL: "http://localhost:8080/v2",
+			CLAUDE_CONFIG_DIR: "/real/claude",
+			COPILOT_HOME: "/real/copilot",
 		});
 		try {
 			const scenario = parseScenario(
@@ -318,10 +321,14 @@ describe("scenario runner", () => {
 				"http_proxy",
 				"C8CTL_PROFILE",
 				"CAMUNDA_USERNAME",
+				"CAMUNDA_PASSWORD",
+				"CLAUDE_CONFIG_DIR",
+				"COPILOT_HOME",
 			]) {
 				assert.ok(Object.hasOwn(ctx.env, key), key);
 				assert.strictEqual(ctx.env[key], undefined, key);
 			}
+			assert.strictEqual(ctx.env.CAMUNDA_BASE_URL, "http://test-cluster/v2");
 			assert.ok(ctx.env.HOME && ctx.env.HOME !== saved.HOME);
 			assert.ok(ctx.env.XDG_CONFIG_HOME?.startsWith(ctx.env.HOME));
 			assert.ok(ctx.env.C8CTL_DATA_DIR);
@@ -349,7 +356,7 @@ describe("scenario runner", () => {
 		);
 		assert.strictEqual(
 			prepareScenario(local, cluster).env.CAMUNDA_BASE_URL,
-			undefined,
+			"http://test-cluster/v2",
 		);
 		const remote = parseScenario(
 			"tests/scenarios/r.md",
@@ -359,6 +366,37 @@ describe("scenario runner", () => {
 			prepareScenario(remote, cluster).env.CAMUNDA_BASE_URL,
 			cluster.baseUrl,
 		);
+	});
+
+	test("cluster scenarios without a profile get the cluster credentials", () => {
+		const saved = { ...process.env };
+		Object.assign(process.env, {
+			CAMUNDA_USERNAME: "demo",
+			CAMUNDA_PASSWORD: "demo-pw",
+		});
+		try {
+			const cluster = { baseUrl: "http://localhost:8080/v2" };
+			const remote = parseScenario(
+				"tests/scenarios/r.md",
+				"---\ncluster: true\n---\n### R\n```sh\nc8 help\n```\n",
+			);
+			const env = prepareScenario(remote, cluster).env;
+			assert.strictEqual(env.CAMUNDA_USERNAME, "demo");
+			assert.strictEqual(env.CAMUNDA_PASSWORD, "demo-pw");
+			const local = parseScenario(
+				"tests/scenarios/l.md",
+				"### L\n```sh\nc8 help\n```\n",
+			);
+			assert.strictEqual(
+				prepareScenario(local, cluster).env.CAMUNDA_PASSWORD,
+				undefined,
+			);
+		} finally {
+			for (const key of Object.keys(process.env)) {
+				if (!(key in saved)) delete process.env[key];
+			}
+			Object.assign(process.env, saved);
+		}
 	});
 
 	test("a passing step captures values for later steps", async () => {

@@ -665,6 +665,9 @@ export function prepareScenario(
 	for (const key of Object.keys(process.env)) {
 		if (ISOLATED_ENV.test(key)) env[key] = undefined;
 	}
+	// MCP install/uninstall prefer these over HOME; keep them in the temp home.
+	env.CLAUDE_CONFIG_DIR = undefined;
+	env.COPILOT_HOME = undefined;
 	Object.assign(env, {
 		// A temp home and config dirs, so nothing is read from (or written
 		// to) the developer's profiles, Modeler connections or plugins.
@@ -676,7 +679,17 @@ export function prepareScenario(
 		APPDATA: join(home, "AppData", "Roaming"),
 		LOCALAPPDATA: join(home, "AppData", "Local"),
 		C8CTL_DATA_DIR: dataDir,
-		...(useCluster && { CAMUNDA_BASE_URL: cluster.baseUrl }),
+		// Non-cluster scenarios get an unreachable dummy URL, never localhost.
+		CAMUNDA_BASE_URL: useCluster ? cluster.baseUrl : "http://test-cluster/v2",
+		// Credentials are passed on only to the gated, disposable test cluster.
+		...(useCluster &&
+			process.env.CAMUNDA_USERNAME !== undefined && {
+				CAMUNDA_USERNAME: process.env.CAMUNDA_USERNAME,
+			}),
+		...(useCluster &&
+			process.env.CAMUNDA_PASSWORD !== undefined && {
+				CAMUNDA_PASSWORD: process.env.CAMUNDA_PASSWORD,
+			}),
 		...scenario.env,
 	});
 	const baseUrl = env.CAMUNDA_BASE_URL ?? "http://test-cluster/v2";
