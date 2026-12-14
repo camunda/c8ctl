@@ -62,14 +62,17 @@ Nothing was installed. Run "c8ctl setup --yes" to set everything up
 
 ## Phase 2: removal preview
 
-### Nothing to remove
+### Removal preview
+
+The inventory depends on what runs on the machine (a local cluster is
+found), so only the preview's shape is checked.
 
 ```sh
 c8 setup --remove --dry-run
 ```
 
 ```expect json
-{"dryRun": true, "command": "setup", "action": "remove", "items": []}
+{"dryRun": true, "command": "setup", "action": "remove"}
 ```
 
 ### Without --yes nothing is removed
