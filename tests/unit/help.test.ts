@@ -8,6 +8,7 @@ import { c8ctl } from "../../src/core/runtime.ts";
 import { GLOBAL_FLAGS } from "../../src/framework/command-registry.ts";
 import {
 	getVersion,
+	resolvePluginSections,
 	showCommandHelp,
 	showFullHelp,
 	showVerbResources,
@@ -1621,5 +1622,30 @@ describe("Help documents the CAMUNDA_* environment variables", () => {
 		assert.ok(
 			envVarNames(help.environmentVariables).includes("CAMUNDA_REST_ADDRESS"),
 		);
+	});
+});
+
+describe("resolvePluginSections", () => {
+	test("puts static lines before rendered lines", () => {
+		const sections = resolvePluginSections({
+			sections: [{ title: "T", lines: ["a"], render: () => ["b"] }],
+		});
+		assert.deepStrictEqual(sections, [{ title: "T", lines: ["a", "b"] }]);
+	});
+
+	test("reports a failing render instead of throwing", () => {
+		const sections = resolvePluginSections({
+			sections: [
+				{
+					title: "T",
+					render: () => {
+						throw new Error("boom");
+					},
+				},
+			],
+		});
+		assert.deepStrictEqual(sections, [
+			{ title: "T", lines: ["(could not render: boom)"] },
+		]);
 	});
 });

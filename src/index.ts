@@ -592,6 +592,7 @@ async function main() {
 			yes: bool(values.yes) === true,
 			fields: c8ctl.fields,
 			logger,
+			showHelp: () => showCommandHelp(verb),
 			prompt: {
 				select: promptSelect,
 				multiSelect: promptMultiSelect,
