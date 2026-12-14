@@ -1,0 +1,109 @@
+# Daily safety net for the generated command reference.
+#
+# The Lint job checks the docs on every PR and Renovate PRs regenerate them,
+# so this should rarely find anything. When main has drifted, it force-pushes
+# the regenerated docs to one fixed branch and opens (or updates) a single PR.
+# The App token is used so that CI runs on that PR.
+name: Sync docs (daily)
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-docs-daily
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Regenerate command reference on main
+    if: github.repository == 'camunda/c8ctl'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # Vault login for the App token
+    env:
+      SYNC_BRANCH: chore/sync-docs
+      PR_TITLE: 'docs: regenerate command reference'
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Regenerate docs
+        id: diff
+        run: |
+          npm run sync:docs
+          npm run sync:readme
+          # Stage first: a missing (untracked) reference must count as a change.
+          git add -- docs/command-reference.md README.md
+          if git diff --cached --quiet -- docs/command-reference.md README.md; then
+            echo "Command reference on main is up to date."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Import App credentials
+        if: steps.diff.outputs.changed == 'true'
+        id: secrets
+        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
+        with:
+          url: ${{ secrets.VAULT_ADDR }}
+          method: jwt
+          path: ${{ secrets.VAULT_JWT_PATH }}
+          role: ${{ secrets.VAULT_JWT_ROLE }}
+          jwtGithubAudience: ${{ secrets.VAULT_JWT_AUDIENCE }}
+          exportEnv: false
+          secrets: |
+            secret/data/products/agentic-experience/github.com/apps/camunda/camunda-sdk-automation GITHUB_APP_ID | APP_ID ;
+            secret/data/products/agentic-experience/github.com/apps/camunda/camunda-sdk-automation GITHUB_APP_PRIVATE_KEY | APP_PRIVATE_KEY ;
+
+      - name: Generate GitHub App token
+        if: steps.diff.outputs.changed == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ steps.secrets.outputs.APP_ID }}
+          private-key: ${{ steps.secrets.outputs.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Push branch and open or update PR
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$SYNC_BRANCH"
+          git add docs/command-reference.md README.md
+          git commit -m "$PR_TITLE"
+          git push --force \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            "HEAD:refs/heads/${SYNC_BRANCH}"
+          existing=$(gh pr list --head "$SYNC_BRANCH" --base main --state open --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            echo "Updated existing PR #${existing}."
+          else
+            gh pr create --base main --head "$SYNC_BRANCH" --title "$PR_TITLE" \
+              --body "The generated command reference on \`main\` has drifted from the command registry. This PR was opened by the daily \`sync-docs-daily\` workflow: it ran \`npm run sync:docs && npm run sync:readme\`. Something bypassed the Lint check or the Renovate regeneration."
+          fi

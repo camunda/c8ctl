@@ -3,6 +3,7 @@
   "extends": ["config:recommended", ":semanticCommitTypeAll(chore)"],
   "semanticCommits": "enabled",
   "rebaseWhen": "behind-base-branch",
+  "gitIgnoredAuthors": ["41898282+github-actions[bot]@users.noreply.github.com"],
   "ignorePaths": [
     "**/node_modules/**",
     "**/bower_components/**",

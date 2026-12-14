@@ -375,6 +375,7 @@ The flag is **not** applied to `test:unit` because the unit suite has 66 files a
   - the `help` tests
   - [README.md](README.md), the [`docs/`](docs/) pages, and other documentation
   - shell completion
+- `docs/command-reference.md` and the README command list are generated from the command registry. After changing commands, flags or the SDK, run `npm run sync:docs && npm run sync:readme` and commit the result: the Lint job fails when they are stale (`sync:docs:check`, `sync:readme:check`). Renovate PRs that change `package.json`/`package-lock.json` get a regeneration commit (`sync-docs-renovate.yml`), and a daily job (`sync-docs-daily.yml`) opens a `chore/sync-docs` PR if `main` drifts anyway.
 - for every implementation, make sure to add or update tests that cover the new functionality. This includes unit tests for individual functions and integration tests for end-to-end scenarios. Tests should be comprehensive and cover edge cases to ensure the robustness of the codebase.
 
 - in any test, only use the implemented CLI commands to interact with the system. Avoid using internal functions or direct API calls in tests, as this can lead to brittle tests that are tightly coupled to the implementation. By using the cli commands, you ensure that your tests are more resilient to changes in the underlying code and better reflect real-world usage.
