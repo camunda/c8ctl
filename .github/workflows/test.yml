@@ -229,6 +229,7 @@ jobs:
         run: docker compose up -d
 
       - name: Wait for Camunda to be ready
+        working-directory: assets/c8/${{ matrix.camunda }}
         shell: bash
         run: |
           echo "Waiting for Camunda at localhost:8080..."
@@ -258,7 +259,13 @@ jobs:
             sleep 2
           done
           
-          echo "Camunda may not be fully ready, but continuing with tests..."
+          # Fail here rather than run the suite against a broker that is not
+          # healthy: those failures look like flaky tests (#666).
+          echo "::error::Camunda broker did not become healthy; failing the job."
+          curl -s -u demo:demo http://localhost:8080/v2/topology || true
+          echo
+          docker compose logs
+          exit 1
 
       # Each shard has its own Camunda; NODE_OPTIONS as in the unit tests.
       - name: Run integration tests (shard ${{ matrix.shard }})
