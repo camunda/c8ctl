@@ -317,7 +317,7 @@ To run your own Connectors runtime against the local cluster, start the cluster 
 c8 cluster start --disable-connectors
 ```
 
-`--disable-connectors` is start-only and requires Camunda 8 Run 8.10+. It skips the Connectors runtime of the default engine and of every physical tenant. The CLI waits only for Camunda to become healthy, so startup does not wait for Connectors.
+`--disable-connectors` is start-only and requires Camunda 8 Run 8.10+. With an older version, `cluster start` stops before it downloads or launches anything.
 
 ### Supported platforms
 

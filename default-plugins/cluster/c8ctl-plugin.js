@@ -1558,9 +1558,6 @@ async function startC8Run(config, debug = false, startArgs = [], port = DEFAULT_
     if (/flag provided but not defined: -port\b/.test(startupOutput)) {
       logger.error('This cached c8run build does not support --port. Install a newer Camunda 8 Run build (for example "c8ctl cluster install 8.10") or start without --port.');
     }
-    if (/flag provided but not defined: -disable-connectors\b/.test(startupOutput)) {
-      logger.error('This cached c8run build does not support --disable-connectors. Install a Camunda 8.10+ build with "c8ctl cluster install 8.10" or start without --disable-connectors.');
-    }
     logger.error(
       `c8run start exited with code ${exitCode ?? 'unknown'}${exitSignal ? ` (signal: ${exitSignal})` : ''}. Cluster will not be marked as running.`,
     );
@@ -4590,6 +4587,15 @@ export const commands = {
       offline: parsed.subcommand === 'stop',
       cacheDir: theCacheDir,
     });
+
+    // c8run added --disable-connectors in 8.10. Reject older versions before
+    // the download and the dry-run preview.
+    const resolvedMinor = majorMinorOf(version);
+    if (parsed.disableConnectors && resolvedMinor &&
+      (resolvedMinor.major < 8 || (resolvedMinor.major === 8 && resolvedMinor.minor < 10))) {
+      logger.error(`--disable-connectors requires Camunda 8 Run 8.10 or newer (selected: ${version}). Run "c8ctl cluster start 8.10 --disable-connectors".`);
+      process.exit(1);
+    }
 
     // Dry-run start: report the version a real start would select (same
     // local-preferred resolution), but skip install and launch.

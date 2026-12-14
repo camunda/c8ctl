@@ -177,11 +177,16 @@ describe("cluster start --port through the CLI", {
 for a in "$@"; do printf 'ARG:%s\\n' "$a"; done
 printf 'SERVER_PORT:%s\\n' "$SERVER_PORT"
 case "$*" in *legacy*) printf 'flag provided but not defined: -port\\n';; esac
-case "$*" in *old*) printf 'flag provided but not defined: -disable-connectors\\n';; esac
 exit 7
 `,
 		);
 		chmodSync(binary, 0o755);
+		// A cached build without --disable-connectors: the CLI must reject the
+		// flag before it launches this binary.
+		const legacyDir = join(cacheDir, "c8run-8.9.3");
+		mkdirSync(legacyDir);
+		writeFileSync(join(legacyDir, "c8run"), readFileSync(binary));
+		chmodSync(join(legacyDir, "c8run"), 0o755);
 	});
 	after(() => rmSync(cacheDir, { recursive: true, force: true }));
 
@@ -248,16 +253,57 @@ exit 7
 		assert.doesNotMatch(result.stderr, /ARG:/);
 	});
 
-	test("explains when the cached c8run does not support --disable-connectors", async () => {
+	test("rejects --disable-connectors for a version before 8.10 without launching c8run", async () => {
+		const result = await cluster({}, "start", "8.9.3", "--disable-connectors");
+		assert.equal(result.status, 1);
+		assert.match(result.stderr, /requires Camunda 8 Run 8\.10 or newer/);
+		assert.match(
+			result.stderr,
+			/c8ctl cluster start 8\.10 --disable-connectors/,
+		);
+		assert.doesNotMatch(result.stderr, /ARG:/);
+	});
+
+	test("dry-run rejects --disable-connectors for a version before 8.10", async () => {
 		const result = await cluster(
 			{},
 			"start",
-			"8.10.1",
+			"8.9.3",
 			"--disable-connectors",
-			"--physical-tenants=old",
+			"--dry-run",
 		);
-		assert.equal(result.status, 7);
-		assert.match(result.stderr, /does not support --disable-connectors/);
+		assert.equal(result.status, 1);
+		assert.match(result.stderr, /requires Camunda 8 Run 8\.10 or newer/);
+		assert.doesNotMatch(result.stdout, /dryRun/);
+	});
+
+	test("rejects --disable-connectors when the default alias resolves to a cached build before 8.10", async () => {
+		const mapping = join(cacheDir, "alias-stable.resolved");
+		writeFileSync(mapping, "8.9.3");
+		try {
+			const result = await cluster(
+				{},
+				"start",
+				"--disable-connectors",
+				"--dry-run",
+			);
+			assert.equal(result.status, 1);
+			assert.match(result.stderr, /\(selected: 8\.9\.3\)/);
+		} finally {
+			rmSync(mapping, { force: true });
+		}
+	});
+
+	test("accepts --disable-connectors for a later major version", async () => {
+		const result = await cluster(
+			{},
+			"start",
+			"9.0",
+			"--disable-connectors",
+			"--dry-run",
+		);
+		assert.equal(result.status, 0, result.stderr);
+		assert.match(result.stdout, /"args":\["start","--disable-connectors"\]/);
 	});
 });
 
