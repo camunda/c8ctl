@@ -801,7 +801,17 @@ function getLogger() {
     warn: console.warn,
     error: console.error,
     debug: () => {},
+    json: (data) => printLine(JSON.stringify(data)),
+    output: console.log,
   };
+}
+
+/**
+ * Write a line of primary command output (human-readable text) to stdout
+ * through the c8ctl logger, regardless of output mode.
+ */
+function printLine(line = '') {
+  getLogger().output(line);
 }
 
 // ---------------------------------------------------------------------------
@@ -824,30 +834,30 @@ const CLUSTER_STARTUP_TIMEOUT_MS = 120000;
 const HEALTH_CHECK_TIMEOUT_MS = 3_000;
 const ALIAS_COLUMN_WIDTH = 22;
 
+/** Application name used for c8run's per-user cache directory. */
+const CACHE_APP_NAME = 'c8run';
+
+/**
+ * Per-platform cache locations for c8run, relative to the user's home
+ * directory, with the environment variable that overrides the base dir.
+ * `subPath` is appended below the base directory.
+ */
+const CACHE_DIR_LAYOUT = {
+  darwin: { envVar: undefined, homeBase: ['Library', 'Caches'], subPath: [CACHE_APP_NAME] },
+  win32: { envVar: 'LOCALAPPDATA', homeBase: ['AppData', 'Local'], subPath: [CACHE_APP_NAME, 'cache'] },
+  default: { envVar: 'XDG_CACHE_HOME', homeBase: ['.cache'], subPath: [CACHE_APP_NAME] },
+};
+
 export function getCacheDir() {
   const envDir = process.env.C8RUN_CACHE_DIR;
   if (envDir) {
     return envDir;
   }
 
-  const platform = osPlatform();
   const home = homedir();
-
-  switch (platform) {
-    case 'darwin':
-      return join(home, 'Library', 'Caches', 'c8run');
-    case 'win32':
-      return join(
-        process.env.LOCALAPPDATA || join(home, 'AppData', 'Local'),
-        'c8run',
-        'cache',
-      );
-    default:
-      return join(
-        process.env.XDG_CACHE_HOME || join(home, '.cache'),
-        'c8run',
-      );
-  }
+  const layout = CACHE_DIR_LAYOUT[osPlatform()] ?? CACHE_DIR_LAYOUT.default;
+  const base = (layout.envVar && process.env[layout.envVar]) || join(home, ...layout.homeBase);
+  return join(base, ...layout.subPath);
 }
 
 /**
@@ -2157,33 +2167,33 @@ function printSummary(rawOutput, version, port = DEFAULT_HTTP_PORT, debug = fals
   if (summary && debug) {
     // --debug already streamed c8run's raw output, summary included; don't
     // print it a second time.
-    console.log('');
+    printLine();
   } else if (summary) {
-    console.log(`\n${summary}\n`);
+    printLine(`\n${summary}\n`);
   } else {
     // c8run daemonizes so captured output is often empty — print known defaults
     const urls = clusterUrls(port);
-    console.log('');
-    console.log(`Camunda 8 (${version}) is running:`);
-    console.log('');
-    console.log(`  - Operate:    ${urls.operate}`);
-    console.log(`  - Tasklist:   ${urls.tasklist}`);
-    console.log(`  - Zeebe GRPC: ${urls.zeebeGrpc}`);
-    console.log(`  - Zeebe REST: ${urls.zeebeRest}`);
-    console.log(`  - Health:     ${urls.health}`);
-    console.log('');
-    console.log('  Default credentials: demo / demo');
-    console.log('');
+    printLine();
+    printLine(`Camunda 8 (${version}) is running:`);
+    printLine();
+    printLine(`  - Operate:    ${urls.operate}`);
+    printLine(`  - Tasklist:   ${urls.tasklist}`);
+    printLine(`  - Zeebe GRPC: ${urls.zeebeGrpc}`);
+    printLine(`  - Zeebe REST: ${urls.zeebeRest}`);
+    printLine(`  - Health:     ${urls.health}`);
+    printLine();
+    printLine('  Default credentials: demo / demo');
+    printLine();
   }
 
   if (port !== DEFAULT_HTTP_PORT) {
     // The built-in 'local' profile targets the default port; tell the user how
     // to point c8ctl at this cluster rather than rewriting their profile.
-    console.log(`  c8ctl's 'local' profile targets port ${DEFAULT_HTTP_PORT}. To use this cluster, either:`);
-    console.log(`    c8ctl add profile local-${port} --baseUrl=http://localhost:${port}/v2 --username=demo --password=demo`);
-    console.log(`    c8ctl use profile local-${port}`);
-    console.log(`  or, with no active profile, set CAMUNDA_BASE_URL=http://localhost:${port}/v2`);
-    console.log('');
+    printLine(`  c8ctl's 'local' profile targets port ${DEFAULT_HTTP_PORT}. To use this cluster, either:`);
+    printLine(`    c8ctl add profile local-${port} --baseUrl=http://localhost:${port}/v2 --username=demo --password=demo`);
+    printLine(`    c8ctl use profile local-${port}`);
+    printLine(`  or, with no active profile, set CAMUNDA_BASE_URL=http://localhost:${port}/v2`);
+    printLine();
   }
 }
 
@@ -4747,38 +4757,38 @@ export async function clusterStatus(cacheDir) {
   }
 
   if (!active && !isHealthy && !processesRunning) {
-    console.log('Cluster status: stopped');
-    console.log('');
-    console.log('  Start with: c8ctl cluster start');
+    printLine('Cluster status: stopped');
+    printLine();
+    printLine('  Start with: c8ctl cluster start');
     return;
   }
 
-  console.log(`Cluster status: ${status}`);
+  printLine(`Cluster status: ${status}`);
   if (version) {
-    console.log(`  Version:    ${version}`);
+    printLine(`  Version:    ${version}`);
   }
 
   if (isHealthy) {
-    console.log('');
-    console.log('  - Operate:    ' + CLUSTER_URLS.operate);
-    console.log('  - Tasklist:   ' + CLUSTER_URLS.tasklist);
-    console.log('  - Zeebe GRPC: ' + CLUSTER_URLS.zeebeGrpc);
-    console.log('  - Zeebe REST: ' + CLUSTER_URLS.zeebeRest);
-    console.log('  - Health:     ' + CLUSTER_URLS.health);
-    console.log('');
-    console.log('  Default credentials: demo / demo');
+    printLine();
+    printLine('  - Operate:    ' + CLUSTER_URLS.operate);
+    printLine('  - Tasklist:   ' + CLUSTER_URLS.tasklist);
+    printLine('  - Zeebe GRPC: ' + CLUSTER_URLS.zeebeGrpc);
+    printLine('  - Zeebe REST: ' + CLUSTER_URLS.zeebeRest);
+    printLine('  - Health:     ' + CLUSTER_URLS.health);
+    printLine();
+    printLine('  Default credentials: demo / demo');
   }
 
   if (recovery) {
     // Keep text and JSON diagnostics identical even when shared health is UP.
-    console.log('');
-    console.log(`  ${recovery}`);
+    printLine();
+    printLine(`  ${recovery}`);
   } else if (!isHealthy) {
-    console.log('');
-    console.log('  The cluster appears to have been started but is not yet responding.');
-    console.log('  Run "c8ctl cluster status" again in a moment, or check the logs.');
+    printLine();
+    printLine('  The cluster appears to have been started but is not yet responding.');
+    printLine('  Run "c8ctl cluster status" again in a moment, or check the logs.');
   }
-  console.log('');
+  printLine();
 }
 
 // ---------------------------------------------------------------------------
@@ -4805,23 +4815,23 @@ export async function listInstalledVersions(cacheDir) {
   }
 
   if (installedVersions.length === 0) {
-    console.log('No versions installed locally.');
-    console.log('');
-    console.log('  Install one with: c8ctl cluster start [version]');
+    printLine('No versions installed locally.');
+    printLine();
+    printLine('  Install one with: c8ctl cluster start [version]');
   } else {
-    console.log('Installed versions:');
+    printLine('Installed versions:');
     for (const v of installedVersions) {
       const linked = isLinkedInstall(cacheDir, v);
-      console.log(linked ? `  ${v}  (linked → ${realpathOrSelf(join(cacheDir, `c8run-${v}`))})` : `  ${v}`);
+      printLine(linked ? `  ${v}  (linked → ${realpathOrSelf(join(cacheDir, `c8run-${v}`))})` : `  ${v}`);
     }
   }
 
-  console.log('');
-  console.log('Version aliases:');
+  printLine();
+  printLine('Version aliases:');
   for (const [alias, resolved] of aliasEntries) {
-    console.log(`  ${alias.padEnd(ALIAS_COLUMN_WIDTH)} → ${resolved}`);
+    printLine(`  ${alias.padEnd(ALIAS_COLUMN_WIDTH)} → ${resolved}`);
   }
-  console.log('');
+  printLine();
 }
 
 // ---------------------------------------------------------------------------
@@ -4872,17 +4882,17 @@ export async function listRemoteVersions() {
     return;
   }
 
-  console.log('Available versions on remote:');
+  printLine('Available versions on remote:');
   for (const v of sorted) {
-    console.log(`  ${v}`);
+    printLine(`  ${v}`);
   }
 
-  console.log('');
-  console.log('Version aliases:');
+  printLine();
+  printLine('Version aliases:');
   for (const [alias, resolved] of aliasEntries) {
-    console.log(`  ${alias.padEnd(ALIAS_COLUMN_WIDTH)} → ${resolved}`);
+    printLine(`  ${alias.padEnd(ALIAS_COLUMN_WIDTH)} → ${resolved}`);
   }
-  console.log('');
+  printLine();
 }
 
 // ---------------------------------------------------------------------------
@@ -5525,7 +5535,7 @@ export const commands = {
         } catch {
           version = parsedLocal.version;
         }
-        console.log(JSON.stringify({ dryRun: true, command: `cluster ${command}`, version, args: parsedLocal.passthrough }));
+        printLine(JSON.stringify({ dryRun: true, command: `cluster ${command}`, version, args: parsedLocal.passthrough }));
         return;
       }
       await runClusterLocalCommand(command, getCacheDir(), parsedLocal.passthrough, {
@@ -5544,81 +5554,81 @@ export const commands = {
     }
 
     if (!parsed.subcommand || !VALID_SUBCOMMANDS.includes(parsed.subcommand)) {
-      console.log('Usage:');
-      console.log('  c8ctl cluster start [<version>] [--debug]');
-      console.log('  c8ctl cluster stop [--purge]');
-      console.log('  c8ctl cluster status');
-      console.log('  c8ctl cluster logs              (alias: log)');
-      console.log('  c8ctl cluster list');
-      console.log('  c8ctl cluster list-remote');
-      console.log('  c8ctl cluster install <version>');
-      console.log('  c8ctl cluster install --from <dir> [--as <version>]');
-      console.log('  c8ctl cluster delete <version>');
-      console.log('  c8ctl cluster purge <version>');
-      console.log('  c8ctl cluster secrets [--c8-version <version>] [--physical-tenant <id>] <set|list|path|delete|import|...>');
-      console.log('  c8ctl cluster physical-tenants [--c8-version <version>] <add|list|remove|reset|path|help>');
-      console.log('');
-      console.log('Subcommands:');
-      console.log('  start        Download (if needed) and start a local Camunda 8 cluster');
-      console.log('  stop         Stop the running local Camunda 8 cluster (--purge also deletes runtime data)');
-      console.log('  status       Show whether a cluster is running and connection details');
-      console.log('  logs         Stream log output from the running cluster');
-      console.log('  list         List locally cached versions and available version aliases');
-      console.log('  list-remote  List all versions available on the remote download server');
-      console.log('  install      Download a version without starting it');
-      console.log('  delete       Remove a locally cached version to reclaim disk space');
-      console.log('  purge        Delete runtime data for a version (binary stays intact, next start is fresh)');
-      console.log('  secrets      Manage local development secrets (forwarded to c8run)');
-      console.log('  physical-tenants  Manage local physical tenants (Camunda 8.10+; forwarded to c8run)');
-      console.log('');
-      console.log('Options:');
-      console.log('  --c8-version <version> Camunda version, alias, or major.minor (default: stable); works for every subcommand');
-      console.log('  <version>              Positional alias for --c8-version (start, install, delete, purge)');
-      console.log('  --debug                Stream raw c8run output and startup diagnostics (spawn command, health checks)');
-      console.log('  --from <dir> [--as <version>] (install only) Link a locally built c8run instead of downloading');
-      console.log('  --purge                (stop only) also delete runtime data after stopping');
-      console.log('  --physical-tenants <ids> (start only) Extra physical tenants for this run; repeatable');
-      console.log('  --physical-tenant <id>   (secrets only) Scope secrets to one physical tenant (also --physical-tenant=<id>)');
-      console.log('');
-      console.log('A <version> can be:');
-      console.log('  stable / alpha         Named aliases');
-      console.log('  8.8, 8.9               Major.minor — rolling release for that minor');
-      console.log('  8.9.0-alpha5           Exact pinned version');
-      console.log('');
-      console.log('  start uses a locally installed version if available.');
-      console.log('  install always checks the remote for a newer rolling release.');
-      console.log('');
-      console.log('Version aliases:');
+      printLine('Usage:');
+      printLine('  c8ctl cluster start [<version>] [--debug]');
+      printLine('  c8ctl cluster stop [--purge]');
+      printLine('  c8ctl cluster status');
+      printLine('  c8ctl cluster logs              (alias: log)');
+      printLine('  c8ctl cluster list');
+      printLine('  c8ctl cluster list-remote');
+      printLine('  c8ctl cluster install <version>');
+      printLine('  c8ctl cluster install --from <dir> [--as <version>]');
+      printLine('  c8ctl cluster delete <version>');
+      printLine('  c8ctl cluster purge <version>');
+      printLine('  c8ctl cluster secrets [--c8-version <version>] [--physical-tenant <id>] <set|list|path|delete|import|...>');
+      printLine('  c8ctl cluster physical-tenants [--c8-version <version>] <add|list|remove|reset|path|help>');
+      printLine();
+      printLine('Subcommands:');
+      printLine('  start        Download (if needed) and start a local Camunda 8 cluster');
+      printLine('  stop         Stop the running local Camunda 8 cluster (--purge also deletes runtime data)');
+      printLine('  status       Show whether a cluster is running and connection details');
+      printLine('  logs         Stream log output from the running cluster');
+      printLine('  list         List locally cached versions and available version aliases');
+      printLine('  list-remote  List all versions available on the remote download server');
+      printLine('  install      Download a version without starting it');
+      printLine('  delete       Remove a locally cached version to reclaim disk space');
+      printLine('  purge        Delete runtime data for a version (binary stays intact, next start is fresh)');
+      printLine('  secrets      Manage local development secrets (forwarded to c8run)');
+      printLine('  physical-tenants  Manage local physical tenants (Camunda 8.10+; forwarded to c8run)');
+      printLine();
+      printLine('Options:');
+      printLine('  --c8-version <version> Camunda version, alias, or major.minor (default: stable); works for every subcommand');
+      printLine('  <version>              Positional alias for --c8-version (start, install, delete, purge)');
+      printLine('  --debug                Stream raw c8run output and startup diagnostics (spawn command, health checks)');
+      printLine('  --from <dir> [--as <version>] (install only) Link a locally built c8run instead of downloading');
+      printLine('  --purge                (stop only) also delete runtime data after stopping');
+      printLine('  --physical-tenants <ids> (start only) Extra physical tenants for this run; repeatable');
+      printLine('  --physical-tenant <id>   (secrets only) Scope secrets to one physical tenant (also --physical-tenant=<id>)');
+      printLine();
+      printLine('A <version> can be:');
+      printLine('  stable / alpha         Named aliases');
+      printLine('  8.8, 8.9               Major.minor — rolling release for that minor');
+      printLine('  8.9.0-alpha5           Exact pinned version');
+      printLine();
+      printLine('  start uses a locally installed version if available.');
+      printLine('  install always checks the remote for a newer rolling release.');
+      printLine();
+      printLine('Version aliases:');
       for (const [alias, resolved] of getVersionAliasEntriesSync()) {
-        console.log(`  ${alias.padEnd(ALIAS_COLUMN_WIDTH)} → ${resolved}`);
+        printLine(`  ${alias.padEnd(ALIAS_COLUMN_WIDTH)} → ${resolved}`);
       }
-      console.log('');
-      console.log('Examples:');
-      console.log('  c8ctl cluster start              # Start using default alias (stable)');
-      console.log('  c8ctl cluster start stable       # Start latest stable release');
-      console.log('  c8ctl cluster start 8.8           # Start latest cached 8.8.x release');
-      console.log('  c8ctl cluster start 8.9.0-alpha5 # Start specific version');
-      console.log('  c8ctl cluster stop');
-      console.log('  c8ctl cluster status');
-      console.log('  c8ctl cluster logs              (alias: log)');
-      console.log('  c8ctl cluster list');
-      console.log('  c8ctl cluster list-remote');
-      console.log('  c8ctl cluster install 8.8');
-      console.log('  c8ctl cluster delete 8.8');
-      console.log('  c8ctl cluster purge 8.8          # Delete runtime data, keep binary');
-      console.log('  c8ctl cluster stop --purge        # Stop cluster and delete its runtime data');
-      console.log('  c8ctl cluster secrets set OPENAI_API_KEY  # Prompts, no-echo; use --stdin for automation');
-      console.log('  c8ctl cluster secrets list');
-      console.log('  c8ctl cluster secrets import .env.secrets');
-      console.log('  c8ctl cluster secrets delete OPENAI_API_KEY --yes');
-      console.log('  c8ctl cluster physical-tenants --c8-version 8.10 add sales');
-      console.log('  c8ctl cluster start 8.10 --physical-tenants sales,hr');
-      console.log('  c8ctl cluster secrets --physical-tenant sales set OPENAI_API_KEY');
-      console.log('');
-      console.log('secrets delegates to c8run\'s own "secrets" command.');
-      console.log('physical-tenants and --physical-tenant are forwarded unchanged to a compatible c8run release.');
-      console.log('c8ctl never sees or stores a secret value. Run "c8ctl cluster secrets help"');
-      console.log('for c8run\'s own secrets help (--help here belongs to c8ctl).');
+      printLine();
+      printLine('Examples:');
+      printLine('  c8ctl cluster start              # Start using default alias (stable)');
+      printLine('  c8ctl cluster start stable       # Start latest stable release');
+      printLine('  c8ctl cluster start 8.8           # Start latest cached 8.8.x release');
+      printLine('  c8ctl cluster start 8.9.0-alpha5 # Start specific version');
+      printLine('  c8ctl cluster stop');
+      printLine('  c8ctl cluster status');
+      printLine('  c8ctl cluster logs              (alias: log)');
+      printLine('  c8ctl cluster list');
+      printLine('  c8ctl cluster list-remote');
+      printLine('  c8ctl cluster install 8.8');
+      printLine('  c8ctl cluster delete 8.8');
+      printLine('  c8ctl cluster purge 8.8          # Delete runtime data, keep binary');
+      printLine('  c8ctl cluster stop --purge        # Stop cluster and delete its runtime data');
+      printLine('  c8ctl cluster secrets set OPENAI_API_KEY  # Prompts, no-echo; use --stdin for automation');
+      printLine('  c8ctl cluster secrets list');
+      printLine('  c8ctl cluster secrets import .env.secrets');
+      printLine('  c8ctl cluster secrets delete OPENAI_API_KEY --yes');
+      printLine('  c8ctl cluster physical-tenants --c8-version 8.10 add sales');
+      printLine('  c8ctl cluster start 8.10 --physical-tenants sales,hr');
+      printLine('  c8ctl cluster secrets --physical-tenant sales set OPENAI_API_KEY');
+      printLine();
+      printLine('secrets delegates to c8run\'s own "secrets" command.');
+      printLine('physical-tenants and --physical-tenant are forwarded unchanged to a compatible c8run release.');
+      printLine('c8ctl never sees or stores a secret value. Run "c8ctl cluster secrets help"');
+      printLine('for c8run\'s own secrets help (--help here belongs to c8ctl).');
       if (parsed.subcommand) process.exitCode = 1;
       return;
     }
@@ -5681,7 +5691,7 @@ export const commands = {
         }
         const cacheDir = getCacheDir();
         if (ctx?.dryRun) {
-          console.log(JSON.stringify({
+          printLine(JSON.stringify({
             dryRun: true,
             command: 'cluster install',
             version,
@@ -5730,7 +5740,7 @@ export const commands = {
         process.exit(1);
       }
       if (ctx?.dryRun) {
-        console.log(JSON.stringify({
+        printLine(JSON.stringify({
           dryRun: true,
           command: `cluster ${parsed.subcommand}`,
           version: plan.version,
@@ -5794,7 +5804,7 @@ export const commands = {
         args: ['start', ...(parsed.startArgs || [])],
       };
       if (note) preview.note = note;
-      console.log(JSON.stringify(preview));
+      printLine(JSON.stringify(preview));
       return;
     }
 
@@ -5817,7 +5827,7 @@ export const commands = {
         preview.version = target;
         preview.installDir = target ? join(theCacheDir, `c8run-${target}`) : null;
       }
-      console.log(JSON.stringify(preview));
+      printLine(JSON.stringify(preview));
       return;
     }
 
