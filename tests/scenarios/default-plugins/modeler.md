@@ -4,8 +4,12 @@
 (Homebrew or a signed download on macOS, winget on Windows, `/usr/bin` as root
 on Linux x64). `modeler remove` is an alias of `uninstall`.
 
-Prerequisites: none for the automated steps, which only preview with
-`--dry-run`. The manual steps change the machine's Modeler installation.
+Prerequisites: network access to the Desktop Modeler release index. The
+automated steps only preview with `--dry-run` and change nothing, but on a
+machine with an existing Modeler (a c8ctl-managed `/usr/bin` installation on
+Linux, or a direct download on macOS) the preview reads the release index
+before it reports what it would do. The manual steps change the machine's
+Modeler installation.
 
 ## Phase 1: preview
 
