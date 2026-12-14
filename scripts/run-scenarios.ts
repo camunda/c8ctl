@@ -13,9 +13,29 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { selectScenarioFiles } from "../tests/utils/scenarios.ts";
+import { splitRunnerArgs } from "../tests/utils/shard-plan.ts";
 import { integrationGate } from "./run-integration-tests.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
+
+/**
+ * Split runner arguments into `node --test` options (keeping value-taking
+ * options with their values, e.g. `--test-reporter spec`) and the selected
+ * scenario files. Throws on a selector that matches nothing.
+ */
+export function scenarioRunnerArgs(
+	args: readonly string[],
+	cwd: string,
+): { flags: string[]; files: string[] } {
+	const { namedFiles, flags, missingValues } = splitRunnerArgs(
+		args,
+		(arg) => arg,
+	);
+	if (missingValues.length > 0) {
+		throw new Error(`Missing value for option: ${missingValues.join(", ")}`);
+	}
+	return { flags, files: selectScenarioFiles(namedFiles, cwd) };
+}
 
 if (import.meta.main) {
 	const gate = integrationGate(process.env);
@@ -25,14 +45,13 @@ if (import.meta.main) {
 		);
 		process.exit(gate.fail ? 1 : 0);
 	}
-	const args = process.argv.slice(2);
-	const flags = args.filter((a) => a.startsWith("--"));
+	let flags: string[];
 	let files: string[];
 	try {
-		files = selectScenarioFiles(
-			args.filter((a) => !a.startsWith("--")),
+		({ flags, files } = scenarioRunnerArgs(
+			process.argv.slice(2),
 			process.env.INIT_CWD ?? process.cwd(),
-		);
+		));
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : String(error));
 		process.exit(2);

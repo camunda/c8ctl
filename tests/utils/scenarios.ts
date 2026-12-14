@@ -398,9 +398,12 @@ export function globToRegExp(glob: string): RegExp {
 	for (let i = 0; i < glob.length; i++) {
 		const ch = glob[i];
 		if (ch === "*" && glob[i + 1] === "*") {
-			re += ".*";
 			i++;
-			if (glob[i + 1] === "/") i++;
+			if (glob[i + 1] === "/") {
+				// `**/`: zero or more whole directory segments.
+				re += "(?:[^/]+/)*";
+				i++;
+			} else re += ".*";
 		} else if (ch === "*") re += "[^/]*";
 		else if (ch === "?") re += "[^/]";
 		else re += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
@@ -849,6 +852,28 @@ function mdInline(text: string): string {
 	return `${ticks}${pad}${text}${pad}${ticks}`;
 }
 
+/** The checklist wording for a step's expectations. */
+function describeExpectations(step: Step): string[] {
+	return step.expectations.map((e) => {
+		const t = e.text
+			.replace(/\{\{\s*\*\s*\}\}/g, "…")
+			.replace(/\s*\n\s*/g, " ")
+			.trim();
+		const stream = e.stream === "stderr" ? "stderr " : "";
+		if (t === "" && e.kind === "exact" && !e.negate) {
+			return `${stream === "" ? "stdout" : "stderr"} is empty`;
+		}
+		const label = e.negate
+			? "does not contain"
+			: e.kind === "json"
+				? "JSON includes"
+				: e.kind === "exact"
+					? "prints exactly"
+					: "prints";
+		return `${stream}${label} ${mdInline(t)}`;
+	});
+}
+
 /** One Markdown checklist covering every scenario, for a release test plan. */
 export function renderChecklist(scenarios: readonly Scenario[]): string {
 	const out: string[] = [
@@ -884,27 +909,15 @@ export function renderChecklist(scenarios: readonly Scenario[]): string {
 			if (step.manual) {
 				const cmd = step.command ? ` Run ${mdInline(step.command)}.` : "";
 				const check = step.prose.replace(/\s*\n\s*/g, " ").trim();
-				out.push(`- [ ] (manual) ${step.title}.${cmd} ${check}`.trimEnd());
+				const expects = describeExpectations(step);
+				const expected =
+					expects.length > 0 ? ` Expected: ${expects.join("; ")}.` : "";
+				out.push(
+					`- [ ] (manual) ${step.title}.${cmd} ${check}${expected}`.trimEnd(),
+				);
 				continue;
 			}
-			const expects = step.expectations.map((e) => {
-				const t = e.text
-					.replace(/\{\{\s*\*\s*\}\}/g, "…")
-					.replace(/\s*\n\s*/g, " ")
-					.trim();
-				const stream = e.stream === "stderr" ? "stderr " : "";
-				if (t === "" && e.kind === "exact" && !e.negate) {
-					return `${stream === "" ? "stdout" : "stderr"} is empty`;
-				}
-				const label = e.negate
-					? "does not contain"
-					: e.kind === "json"
-						? "JSON includes"
-						: e.kind === "exact"
-							? "prints exactly"
-							: "prints";
-				return `${stream}${label} ${mdInline(t)}`;
-			});
+			const expects = describeExpectations(step);
 			expects.push(`exits ${step.exitCode}`);
 			out.push(
 				`- [ ] ${step.title}: ${mdInline(step.command ?? "")} — ${expects.join("; ")}`,

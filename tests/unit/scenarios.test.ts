@@ -8,6 +8,7 @@ import assert from "node:assert";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { scenarioRunnerArgs } from "../../scripts/run-scenarios.ts";
 import {
 	dispatchKeysByFile,
 	selectScenarios,
@@ -222,6 +223,16 @@ describe("scenario commands and matching", () => {
 				"tests/scenarios/open/open.md",
 			),
 		);
+		// `**/` spans whole directory segments, never part of a file name.
+		const deep = globToRegExp("tests/scenarios/**/get.md");
+		assert.ok(deep.test("tests/scenarios/get.md"));
+		assert.ok(deep.test("tests/scenarios/a/b/get.md"));
+		assert.ok(!deep.test("tests/scenarios/process-instance/deploy-run-get.md"));
+		assert.ok(!globToRegExp("tests/**/x.md").test("tests/ax.md"));
+		assert.throws(
+			() => selectScenarioFiles(["tests/scenarios/**/get.md"], ROOT),
+			/No scenario matches/,
+		);
 	});
 });
 
@@ -276,9 +287,39 @@ describe("scenario checklist", () => {
 			/- \[ \] \(manual\) Look at it\. Run `c8 open operate`\. A browser opens\./,
 		);
 	});
+
+	test("keeps a manual step's expectations", () => {
+		const md = renderChecklist([
+			parseScenario(
+				"tests/scenarios/m.md",
+				"### manual: Check it\n\n```sh\nc8 help\n```\n\n```expect contains\nUsage\n```\n",
+			),
+		]);
+		assert.match(
+			md,
+			/- \[ \] \(manual\) Check it\. Run `c8 help`\.\s+Expected: prints `Usage`\./,
+		);
+	});
 });
 
 describe("scenario file selection", () => {
+	test("keeps value-taking runner options with their values", () => {
+		assert.deepStrictEqual(
+			scenarioRunnerArgs(
+				["--test-reporter", "spec", "tests/scenarios/open/open.md"],
+				ROOT,
+			),
+			{
+				flags: ["--test-reporter", "spec"],
+				files: ["tests/scenarios/open/open.md"],
+			},
+		);
+		assert.throws(
+			() => scenarioRunnerArgs(["--test-reporter"], ROOT),
+			/Missing value/,
+		);
+	});
+
 	test("selects exactly the named files, never a prefix or substring", () => {
 		assert.deepStrictEqual(
 			selectScenarioFiles(["tests/scenarios/open/open.md"], ROOT),
