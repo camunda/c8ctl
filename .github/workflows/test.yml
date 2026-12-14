@@ -5,10 +5,17 @@ on:
 
   pull_request:
     branches: [ main ]
+    # No `labeled` trigger: every label (area/*, needs-triage, ...) would cancel
+    # the in-flight run and re-run the matrix. `ci:full-macos` takes effect on the
+    # next push or reopen
+    types: [ opened, synchronize, reopened ]
   # A merge queue on main needs `Tests passed` (test-gate) on merge-group refs.
   # Agentic jobs are gated on inputs.agentic_task, which is empty here, so they skip.
   merge_group:
     types: [ checks_requested ]
+  # Weekly full-matrix run on main, including macOS on every Node version
+  schedule:
+    - cron: '17 4 * * 1'
   workflow_dispatch:
     inputs:
       agentic_task:
@@ -198,6 +205,10 @@ jobs:
         node: [22, 24, 26]
         os: ${{ fromJSON(inputs.os || '["ubuntu-latest","macos-latest","windows-latest"]') }}
         shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']
+        # macOS runners are scarce: a pull request runs macOS on
+        # Node 26 only. The merge queue, the weekly schedule, manual runs and
+        # a PR labelled `ci:full-macos` run every Node version on macOS.
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full-macos') && '[{"os":"macos-latest","node":22},{"os":"macos-latest","node":24}]' || '[]') }}
 
     steps:
       - name: Checkout code

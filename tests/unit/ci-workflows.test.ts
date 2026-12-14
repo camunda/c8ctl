@@ -114,4 +114,37 @@ describe("CI workflows (#669)", () => {
 			);
 		}
 	});
+
+	test("macOS runs Node 26 only on PRs, the full matrix elsewhere", () => {
+		const workflow = read("test.yml");
+		assert.match(workflow, /^ {2}schedule:\n {4}- cron: /m);
+		assert.match(workflow, /^ {2}merge_group:/m);
+		// Any label would cancel and re-run the matrix, so `labeled` must not trigger it.
+		const prTypes =
+			workflow.match(
+				/^ {2}pull_request:\n(?: {4}.*\n)*? {4}types: \[([^\]]*)\]/m,
+			)?.[1] ?? "";
+		assert.ok(prTypes.includes("synchronize"), prTypes);
+		assert.doesNotMatch(prTypes, /\blabeled\b/);
+		const unit = jobBlock(workflow, "unit-test");
+		assert.match(unit, /node: \[22, 24, 26\]/);
+		const exclude = unit.match(/^ {8}exclude: \$\{\{ (.+) \}\}$/m)?.[1] ?? "";
+		assert.equal(
+			exclude,
+			'fromJSON(github.event_name == \'pull_request\' && !contains(github.event.pull_request.labels.*.name, \'ci:full-macos\') && \'[{"os":"macos-latest","node":22},{"os":"macos-latest","node":24}]\' || \'[]\')',
+			"exclude macOS Node 22/24 on unlabelled pull_request runs only",
+		);
+		const gate = jobBlock(workflow, "test-gate");
+		assert.match(gate, /needs: \[[^\]]*\bunit-test\b/);
+		// Reporting lives in its own workflow: test.yml is reusable from release.yml,
+		// whose caller grant (issues: read) a write-scoped job would exceed.
+		assert.doesNotMatch(workflow, /issues: write/);
+		const notify = read("test-scheduled-failure.yml");
+		assert.match(notify, /workflow_run:/);
+		assert.match(notify, /github\.event\.workflow_run\.event == 'schedule'/);
+		assert.match(notify, /--label area\/ci/);
+		assert.match(notify, /--label found-by\/ci/);
+		assert.match(notify, /gh issue create/);
+		assert.match(notify, /gh issue comment/);
+	});
 });
