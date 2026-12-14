@@ -727,6 +727,12 @@ function storeDependentsOf(
 		return dirs;
 	};
 
+	// A nested copy only shadows the root when Node would resolve it: an
+	// empty or half-removed directory falls through to the root copy, so
+	// require a readable package.json before treating the root as unused.
+	const shadowsIn = (dir: string): boolean =>
+		existsSync(join(dir, packageName, "package.json"));
+
 	// `shadowed`: a node_modules between this level and the store root
 	// already holds its own copy of `packageName`.
 	const walk = (dir: string, depth: number, shadowed: boolean): void => {
@@ -736,13 +742,12 @@ function storeDependentsOf(
 			return;
 		}
 		const levelShadowed =
-			shadowed ||
-			(dir !== nodeModulesPath && existsSync(join(dir, packageName)));
+			shadowed || (dir !== nodeModulesPath && shadowsIn(dir));
 		for (const pkgDir of pkgDirs) {
 			if (pkgDir === ownRoot) continue;
 			const label = pkgDir.slice(nodeModulesPath.length + 1);
 			const nested = join(pkgDir, "node_modules");
-			const nestedShadows = existsSync(join(nested, packageName));
+			const nestedShadows = shadowsIn(nested);
 			const pkgJsonPath = join(pkgDir, "package.json");
 			if (!levelShadowed && !nestedShadows && existsSync(pkgJsonPath)) {
 				try {

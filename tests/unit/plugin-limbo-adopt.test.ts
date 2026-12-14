@@ -197,28 +197,34 @@ describe("limbo plugins are adopted (#1049)", () => {
 		{
 			label: "a top-level package",
 			rel: ["dependent-plugin"],
-			shadow: false,
+			shadow: "none",
 			keeps: true,
 		},
 		{
 			label: "a dot-prefixed scoped package",
 			rel: ["@scope", ".helper"],
-			shadow: false,
+			shadow: "none",
 			keeps: true,
 		},
 		{
 			label: "a nested package",
 			rel: ["a", "node_modules", "middle"],
-			shadow: false,
+			shadow: "none",
 			keeps: true,
 		},
 		{
 			label: "a nested package with its own copy",
 			rel: ["a", "node_modules", "middle"],
-			shadow: true,
+			shadow: "usable",
 			keeps: false,
 		},
-	]) {
+		{
+			label: "a nested package with an empty copy directory",
+			rel: ["a", "node_modules", "middle"],
+			shadow: "empty",
+			keeps: true,
+		},
+	] as const) {
 		test(`unload plugin ${keeps ? "keeps" : "removes"} a leftover directory ${label} depends on`, {
 			skip: process.platform === "win32",
 		}, () => {
@@ -239,8 +245,16 @@ describe("limbo plugins are adopted (#1049)", () => {
 					dependencies: { [NAME]: "^1.0.0" },
 				}),
 			);
-			if (shadow) {
-				mkdirSync(join(dependent, "node_modules", NAME), { recursive: true });
+			if (shadow !== "none") {
+				const copy = join(dependent, "node_modules", NAME);
+				mkdirSync(copy, { recursive: true });
+				if (shadow === "usable") {
+					writeFileSync(
+						join(copy, "package.json"),
+						JSON.stringify({ name: NAME, version: "1.0.0", main: "index.js" }),
+					);
+					writeFileSync(join(copy, "index.js"), "module.exports = 1;\n");
+				}
 			}
 			writeRegistry([{ name: NAME, source: NAME }]);
 			const r = runWithEnv(
