@@ -1,0 +1,190 @@
+---
+fixtures: deploy-scenario
+---
+
+# c8 watch
+
+`c8 watch [path...]` (alias `c8 w`) deploys files when they change. It keeps
+running until stopped with Ctrl+C, so the watch loop itself is checked by a
+person; the argument errors, which end the command, are automated.
+
+A rejected file (`INVALID_ARGUMENT`, e.g. invalid BPMN) is reported and
+watching goes on, with or without `--force`. Any other deployment error (for
+example an unreachable cluster) is meant to stop the watcher unless `--force`
+is set; today it does not (known defect: the file-change handler in
+`src/commands/watch.ts` logs the failure and keeps watching).
+Source: `src/commands/watch.ts` (`continueOnUserError: true`,
+`continueOnError: flags.force`) and `src/commands/helpers/deploy-helpers.ts`
+(`isUserFixable = problemTitle === "INVALID_ARGUMENT"`); documented in
+`docs/development-workflows.md`, "Continue watching after deployment errors".
+
+Prerequisites: none for the automated steps. The manual steps need a cluster
+(`CAMUNDA_BASE_URL`) and the fixture directory `deploy-scenario` (see
+`deploy-local.md`). They run on every supported version (8.8, 8.9 and 8.10+);
+only the `--extensions` / `--all-extensions` steps behave differently on 8.8
+and 8.9, as described in those steps.
+
+## Phase 1: help
+
+### Help for watch lists its flags and alias
+
+```sh
+c8 help watch
+```
+
+```expect contains
+Alias: w
+```
+
+```expect contains
+--project
+```
+
+```expect contains
+--process-application           Alias for --project (deprecated)
+```
+
+```expect contains
+--pa                            Alias for --project (deprecated)
+```
+
+## Phase 2: errors
+
+### A path that does not exist
+
+```sh
+c8 watch missing-dir
+```
+
+exit: 1
+
+```expect contains stderr
+✗ Failed to watch
+```
+
+```expect contains stderr
+Path does not exist: {{*}}missing-dir
+```
+
+### The alias reports the same error
+
+```sh
+c8 w missing-dir
+```
+
+exit: 1
+
+```expect contains stderr
+Path does not exist: {{*}}missing-dir
+```
+
+### --project needs a project marker
+
+`deploy-scenario` has no `camunda.json` or `.process-application` above it.
+
+```sh
+c8 watch deploy-scenario --project
+```
+
+exit: 1
+
+```expect contains stderr
+--project: no camunda.json or .process-application marker found above
+```
+
+### --process-application is an alias for --project
+
+```sh
+c8 watch deploy-scenario --process-application
+```
+
+exit: 1
+
+```expect contains stderr
+no camunda.json or .process-application marker found above
+```
+
+### --pa is an alias for --project
+
+```sh
+c8 watch deploy-scenario --pa
+```
+
+exit: 1
+
+```expect contains stderr
+no camunda.json or .process-application marker found above
+```
+
+## Phase 3: the watch loop
+
+### manual: Watching deploys changed files
+
+```sh
+c8 watch deploy-scenario
+```
+
+The output ends with `Watching for changes`. Edit `order.bpmn` (change a task
+name; saving unchanged content deploys nothing, as watch skips identical
+content): the output shows `Change detected: order.bpmn` and `Deployment successful` with the
+deployed process. Editing `drafts/draft.bpmn` (ignored by `.c8ignore`) or
+`notes.md` deploys nothing. Ctrl+C stops the watcher with exit code 0.
+
+### manual: Watching survives a rejected deployment (INVALID_ARGUMENT)
+
+```sh
+c8 watch deploy-scenario
+```
+
+Replace `order.bpmn` with invalid BPMN (for example a start event whose
+outgoing sequence flow does not exist). The output shows `Deployment failed`
+with the cluster's `INVALID_ARGUMENT` detail, and the watcher keeps running
+(no `--force` needed). Restore the valid file: `Deployment successful` follows.
+
+### manual: --force keeps watching after other errors
+
+```sh
+c8 watch deploy-scenario --force
+```
+
+Once the watcher is ready, stop the cluster (changing `CAMUNDA_BASE_URL` in
+the shell does not affect a running watcher) and change a task name in
+`order.bpmn`: the connection error is reported and the watcher keeps
+running. Without `--force` the same error is meant to end the watcher with
+exit code 1, but today the watcher logs it and keeps running (known defect,
+see the introduction); record that as the current behaviour, not a failure.
+
+### manual: --extensions watches more file types
+
+```sh
+c8 watch deploy-scenario --extensions .md
+```
+
+On Camunda 8.10+, changing the content of `notes.md` now triggers a
+deployment of it (the cluster accepts or rejects it as a generic resource).
+
+On Camunda 8.8 and 8.9 this is expected, not a failure: the startup output
+shows `Warning: server does not support extended extensions (requires 8.10+).
+Falling back to default extensions (.bpmn, .dmn, .form, .rpa).`, and changing
+`notes.md` deploys nothing. Source: the version check in `src/commands/watch.ts`
+(`checkServerSupportsExtensions`, `MIN_EXTENDED_EXTENSIONS_VERSION` in
+`src/utils/command-local/deploy-version.ts`).
+
+### manual: --all-extensions watches every server-supported type
+
+```sh
+c8 watch deploy-scenario --all-extensions
+```
+
+As with `--extensions .md`: on Camunda 8.10+ changing the content of
+`notes.md` triggers a deployment; on 8.8 and 8.9 the same fallback warning is
+shown and `notes.md` is not deployed.
+
+### manual: --project watches the whole project
+
+```sh
+c8 watch sub-folder --project
+```
+
+Run it in a project with a `camunda.json` at its root: a change anywhere in the
+project deploys the whole project root, not only `sub-folder`.

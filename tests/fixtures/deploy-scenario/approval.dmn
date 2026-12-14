@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/" id="scenario-approval" name="scenario-approval" namespace="http://camunda.org/schema/1.0/dmn">
+  <decision id="scenario_approval_decision" name="Approval">
+    <decisionTable id="table">
+      <input id="in"><inputExpression id="expr" typeRef="string"><text>x</text></inputExpression></input>
+      <output id="out" name="y" typeRef="string" />
+      <rule id="rule"><inputEntry id="ie"><text>-</text></inputEntry><outputEntry id="oe"><text>"ok"</text></outputEntry></rule>
+    </decisionTable>
+  </decision>
+</definitions>
