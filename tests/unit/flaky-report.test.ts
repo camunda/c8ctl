@@ -10,11 +10,15 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
 import {
+	failedJobNames,
 	issueTitle,
 	newIssueBody,
 	parseFailedJobs,
 	parseFailingTests,
+	parseFailuresByJob,
+	relevantAttempts,
 	TITLE_PREFIX,
+	TRIAGE_LABELS,
 } from "../../scripts/report-flaky-run.ts";
 
 const WORKFLOWS = resolve(
@@ -39,6 +43,113 @@ describe("flaky-run report (#666)", () => {
 			"ignored file change does not trigger deploy",
 			'reports "running (untracked)"',
 		]);
+	});
+
+	test("qualifies tests by suite so equal leaf names stay distinct (spec)", () => {
+		const J = "J\tRun unit tests\t2026-10-15T10:00:00.0000000Z ";
+		const log = [
+			`${J}▶ isWildcard`,
+			`${J}  ✖ returns false for null or undefined (1ms)`,
+			`${J}✖ isWildcard (2ms)`,
+			`${J}▶ matches`,
+			`${J}  ✖ returns false for null or undefined (1ms)`,
+			`${J}✖ matches (2ms)`,
+			`${J}✖ failing tests:`,
+			`${J}✖ returns false for null or undefined (1ms)`,
+		].join("\n");
+		assert.deepStrictEqual(parseFailingTests(log), [
+			"isWildcard > returns false for null or undefined",
+			"isWildcard",
+			"matches > returns false for null or undefined",
+			"matches",
+		]);
+	});
+
+	test("qualifies tests by suite (TAP)", () => {
+		const J = "J\tRun\t2026-10-15T10:00:00.0000000Z ";
+		const log = [
+			`${J}# Subtest: a`,
+			`${J}    # Subtest: same`,
+			`${J}    not ok 1 - same`,
+			`${J}not ok 1 - a`,
+			`${J}# Subtest: b`,
+			`${J}    # Subtest: same`,
+			`${J}    not ok 1 - same`,
+			`${J}not ok 2 - b`,
+		].join("\n");
+		assert.deepStrictEqual(parseFailingTests(log), [
+			"a > same",
+			"a",
+			"b > same",
+			"b",
+		]);
+	});
+
+	test("associates each failure with only the jobs it failed in, falling back per job", () => {
+		const log = [
+			"Win\tRun\t2026-10-15T10:00:00.0000000Z ✖ only on windows (1ms)",
+			"Mac\tRun\t2026-10-15T10:00:00.0000000Z ✖ only on mac (1ms)",
+			"Integration\tWait for Camunda\t2026-10-15T10:00:00.0000000Z broker not ready",
+		].join("\n");
+		const byJob = parseFailuresByJob(log);
+		assert.deepStrictEqual(
+			[...byJob.entries()].map(([k, v]) => [k, [...v]]),
+			[
+				["only on windows", ["Win"]],
+				["only on mac", ["Mac"]],
+				["Integration", ["Integration"]],
+			],
+		);
+		const failed = [
+			{ attempt: 1, url: "u1", jobs: ["Win", "Mac", "Integration"] },
+			{ attempt: 2, url: "u2", jobs: ["Mac"] },
+		];
+		assert.deepStrictEqual(
+			relevantAttempts(failed, new Map([[1, new Set(["Win"])]])),
+			[{ attempt: 1, url: "u1", jobs: ["Win"] }],
+		);
+	});
+
+	test("reads failed job names from the attempt jobs API", () => {
+		assert.deepStrictEqual(
+			failedJobNames([
+				{
+					jobs: [
+						{ name: "A", conclusion: "failure" },
+						{ name: "B", conclusion: "success" },
+					],
+				},
+				{ jobs: [{ name: "C", conclusion: "failure" }] },
+			]),
+			["A", "C"],
+		);
+		assert.deepStrictEqual(failedJobNames({}), []);
+	});
+
+	test("new issues get the triage labels directly", () => {
+		assert.deepStrictEqual(TRIAGE_LABELS, [
+			"found-by/ci",
+			"affects/main",
+			"severity/low",
+		]);
+		const src = readFileSync(
+			resolve(
+				import.meta.dirname,
+				"..",
+				"..",
+				"scripts",
+				"report-flaky-run.ts",
+			),
+			"utf8",
+		);
+		assert.match(src, /TRIAGE_LABELS\.flatMap/);
+	});
+
+	test("the workflow pins actions to commit SHAs", () => {
+		const wf = readFileSync(join(WORKFLOWS, "flaky-report.yml"), "utf8");
+		for (const m of wf.matchAll(/uses:\s*(\S+)/g)) {
+			assert.match(m[1] ?? "", /@[0-9a-f]{40}$/);
+		}
 	});
 
 	test("parses the failed jobs", () => {
