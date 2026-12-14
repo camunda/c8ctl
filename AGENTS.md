@@ -321,6 +321,13 @@ Never skip the lint and type-check steps before pushing.
 
 CI sets both for its throwaway Docker cluster. Agents must not set them unless the engineer has started a disposable cluster for this purpose: on shared machines, localhost:8080 may be a live engine ([#1074](https://github.com/camunda/c8ctl/issues/1074)).
 
+#### CI shape and time budget
+
+- **One Node version source.** `.nvmrc` is the only place the toolchain version is set. Every single-version job (lint, typecheck, architecture, build, audit, release, the agentic jobs) uses `node-version-file: .nvmrc`; only the unit and integration test matrices name versions (22, 24, 26), on purpose. Do not add a `node-version:` literal elsewhere; `tests/unit/ci-workflows.test.ts` guards this.
+- **Build once.** The `Build` job in `test.yml` runs `build:dist` once per run and uploads `dist/`; unit shards download it and run `scripts/run-unit-tests.ts` directly instead of `npm run test:unit` (which rebuilds).
+- **Release does not re-test.** The merge queue runs `test.yml` on the commit that lands on `main`, so `release.yml`'s `Tested in merge queue` job looks up that successful `merge_group` run and skips the suite. Only a commit without one (a push that bypassed the queue) runs the suite before publishing.
+- **Time budget.** PR `Test` wall time: p50 ≤ 6 min, p90 ≤ 8 min. A change that pushes CI past it needs a reason in its PR (or a matching cut elsewhere).
+
 #### Release security gate
 
 Publishing (`.github/workflows/release.yml`) is gated on camunda/sdk-infra's security gate. It blocks while there are open code scanning or runtime Dependabot alerts at `high` or above, or any secret scanning alert. See [RELEASE.md](RELEASE.md#security-gate) for what it checks and how to unblock it.

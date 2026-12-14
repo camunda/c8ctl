@@ -310,6 +310,7 @@ function fixture() {
 		ciJobs: [
 			"Lint",
 			"Typecheck",
+			"Build",
 			...[22, 24, 26].flatMap((node) =>
 				["ubuntu-latest", "macos-latest", "windows-latest"].flatMap((os) =>
 					[1, 2, 3, 4, 5, 6].map(
@@ -365,6 +366,7 @@ function fixture() {
 		releaseJobs: [
 			"Test / Lint",
 			"Test / Typecheck",
+			"Test / Build",
 			...[22, 24, 26].flatMap((node) =>
 				[1, 2, 3, 4, 5, 6].map(
 					(shard) =>
@@ -1472,6 +1474,26 @@ describe("guarded squash merge", () => {
 			mutate(scenario);
 			await blocked(scenario, /Release|publication/i);
 		}
+	});
+
+	test("a current-main Release that the merge queue already tested passes the publication gate", async () => {
+		const queueTested = (release: string) =>
+			[
+				["Tested in merge queue", "success"],
+				["Release", release],
+			].map(([name, conclusion]) => ({
+				name,
+				status: "completed",
+				conclusion,
+			}));
+		const scenario = fixture();
+		scenario.data.releaseJobs = queueTested("success");
+		const result = await mergePullRequest(scenario.options);
+		assert.equal(result.merged, true, result.reason);
+
+		const skipped = fixture();
+		skipped.data.releaseJobs = queueTested("skipped");
+		await blocked(skipped, /Release|publication/i);
 	});
 
 	test("trusted-base release config and full pending history prohibit unknown or major releases", async () => {

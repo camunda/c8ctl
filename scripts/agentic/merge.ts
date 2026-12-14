@@ -816,27 +816,41 @@ async function releaseCI(input: MergeOptions): Promise<void> {
 			"jobs",
 		)
 	).map(object);
-	// Release reuses test.yml; its jobs are reported as "<caller job> / <job>".
-	const expected = [
-		"Test / Lint",
-		"Test / Typecheck",
-		...[22, 24, 26].flatMap((node) =>
-			[1, 2, 3, 4, 5, 6].map(
-				(shard) =>
-					`Test / Unit Test (Node ${node} / ubuntu-latest / shard ${shard}/6)`,
-			),
-		),
-		...[22, 24, 26].flatMap((node) =>
-			["8.8", "8.9", "8.10"].flatMap((camunda) =>
-				[1, 2, 3].map(
-					(shard) =>
-						`Test / Integration Test (Node ${node} / Camunda ${camunda} / ubuntu-latest / shard ${shard}/3)`,
-				),
-			),
-		),
-		"Test / Tests passed",
-		"Release",
-	];
+	// Release skips its own Test run when the merge queue already tested the
+	// commit ("Tested in merge queue" succeeds and the reusable "Test" is
+	// skipped, #669). Otherwise it reuses test.yml, whose jobs are reported as
+	// "<caller job> / <job>", and every one of them must pass.
+	const queueTested = jobs.some(
+		(job) =>
+			job.name === "Tested in merge queue" &&
+			job.status === "completed" &&
+			job.conclusion === "success",
+	);
+	const fullSuite = jobs.some((job) => job.name === "Test / Tests passed");
+	const expected =
+		queueTested && !fullSuite
+			? ["Tested in merge queue", "Release"]
+			: [
+					"Test / Lint",
+					"Test / Typecheck",
+					"Test / Build",
+					...[22, 24, 26].flatMap((node) =>
+						[1, 2, 3, 4, 5, 6].map(
+							(shard) =>
+								`Test / Unit Test (Node ${node} / ubuntu-latest / shard ${shard}/6)`,
+						),
+					),
+					...[22, 24, 26].flatMap((node) =>
+						["8.8", "8.9", "8.10"].flatMap((camunda) =>
+							[1, 2, 3].map(
+								(shard) =>
+									`Test / Integration Test (Node ${node} / Camunda ${camunda} / ubuntu-latest / shard ${shard}/3)`,
+							),
+						),
+					),
+					"Test / Tests passed",
+					"Release",
+				];
 	for (const name of expected) {
 		const selected = jobs.filter((job) => job.name === name);
 		requireGate(

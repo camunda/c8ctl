@@ -379,6 +379,7 @@ export async function observeWorker(input: {
 const CI_JOBS = [
 	"Lint",
 	"Typecheck",
+	"Build",
 	...[22, 24, 26].flatMap((node) =>
 		["ubuntu-latest", "macos-latest", "windows-latest"].flatMap((os) =>
 			[1, 2, 3, 4, 5, 6].map(
@@ -542,7 +543,8 @@ export async function inspectCI(input: {
 		).map(object);
 		const failedPrerequisite = jobs.some(
 			(job) =>
-				["Lint", "Typecheck"].includes(string(job.name)) &&
+				// Build gates the unit matrix too: a failed Build skips it unexpanded.
+				["Lint", "Typecheck", "Build"].includes(string(job.name)) &&
 				["failure", "timed_out"].includes(string(job.conclusion)),
 		);
 		// GitHub skips a dependency-blocked job before expanding its matrix.
