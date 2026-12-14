@@ -485,7 +485,9 @@ export function setDefaultProfileRemoved(
 	const path = getStatePath(dataDir);
 	try {
 		mkdirSync(dirname(path), { recursive: true });
-		writeFileSync(path, JSON.stringify(state, null, 2), "utf-8");
+		// Atomic replace (temp file + rename), like session.json: a reader never
+		// sees a truncated state.json, which would read as "not removed".
+		writeSessionFile(path, JSON.stringify(state, null, 2));
 	} catch (err) {
 		throw dataDirError(err, dirname(path));
 	}
@@ -1138,10 +1140,14 @@ export function removeStoredProfile(name: string, dataDir?: string): boolean {
 		return false;
 	}
 
-	saveProfiles(filtered, dataDir);
+	// Publish the tombstone BEFORE deleting 'local': if the state write fails,
+	// the profile is still saved and a retry can repair it; and a concurrent
+	// ensureDefaultProfile() that sees 'local' missing already sees the
+	// tombstone, so it does not reseed it.
 	if (name === DEFAULT_PROFILE) {
 		setDefaultProfileRemoved(true, dataDir);
 	}
+	saveProfiles(filtered, dataDir);
 	return true;
 }
 
@@ -1504,7 +1510,10 @@ export function ensureDefaultProfile(): void {
 		);
 		return;
 	}
-	if (!existing) {
+	// Re-check the tombstone right before seeding: a concurrent
+	// `remove profile local` writes it before deleting the profile, so a
+	// missing 'local' with a tombstone now present is a removal, not a first run.
+	if (!existing && !isDefaultProfileRemoved()) {
 		try {
 			addProfile({ ...DEFAULT_PROFILE_CONFIG });
 		} catch (err) {

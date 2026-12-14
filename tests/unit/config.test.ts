@@ -7,6 +7,7 @@ import assert from "node:assert";
 import {
 	existsSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
@@ -30,11 +31,13 @@ import {
 	loadSessionState,
 	type Profile,
 	removeProfile,
+	removeStoredProfile,
 	resolveClusterConfig,
 	saveProfiles,
 	saveSessionState,
 	setActiveProfile,
 	setActiveTenant,
+	setDefaultProfileRemoved,
 	TARGET_TYPES,
 } from "../../src/core/config.ts";
 import { c8ctl } from "../../src/core/runtime.ts";
@@ -461,6 +464,7 @@ describe("Config Module", () => {
 			);
 			// Resolution falls back to the built-in default, in memory only.
 			delete process.env.CAMUNDA_BASE_URL;
+			delete process.env.CAMUNDA_REST_ADDRESS;
 			delete process.env.ZEEBE_REST_ADDRESS;
 			const config = resolveClusterConfig();
 			assert.strictEqual(config.baseUrl, "http://localhost:8080/v2");
@@ -477,6 +481,40 @@ describe("Config Module", () => {
 			addProfile({ name: "local", baseUrl: "http://custom:9090/v2" });
 			ensureDefaultProfile();
 			assert.strictEqual(getProfile("local")?.baseUrl, "http://custom:9090/v2");
+		});
+
+		test("removing local writes the tombstone before deleting the profile (#1203)", () => {
+			ensureDefaultProfile();
+			// Make state.json unwritable: a directory squats its path.
+			mkdirSync(join(testDataDir, "state.json"));
+			assert.throws(() => removeProfile("local"));
+			// The failed tombstone write left the profile in place, so a retry can repair it.
+			assert.ok(getProfile("local"));
+			rmSync(join(testDataDir, "state.json"), { recursive: true });
+			assert.strictEqual(removeProfile("local"), true);
+			assert.strictEqual(isDefaultProfileRemoved(), true);
+		});
+
+		test("seeding does not recreate local once its tombstone is written (#1203)", () => {
+			// The interleaving a concurrent remove produces: tombstone present,
+			// 'local' already gone from profiles.json.
+			ensureDefaultProfile();
+			setDefaultProfileRemoved(true);
+			removeStoredProfile("local");
+			ensureDefaultProfile();
+			assert.strictEqual(getProfile("local"), undefined);
+		});
+
+		test("state.json is written atomically, with no temp files left (#1203)", () => {
+			setDefaultProfileRemoved(true);
+			assert.deepStrictEqual(
+				JSON.parse(readFileSync(join(testDataDir, "state.json"), "utf-8")),
+				{ defaultProfileRemoved: true },
+			);
+			assert.deepStrictEqual(
+				readdirSync(testDataDir).filter((f) => f.endsWith(".tmp")),
+				[],
+			);
 		});
 
 		test("a fresh install still seeds the local profile (#1203)", () => {
