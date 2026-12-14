@@ -2312,7 +2312,9 @@ function printSummary(rawOutput, version, port = DEFAULT_HTTP_PORT, debug = fals
     // The built-in 'local' profile targets the default port; tell the user how
     // to point c8ctl at this cluster rather than rewriting their profile.
     printLine(`  c8ctl's 'local' profile targets port ${DEFAULT_HTTP_PORT}. To use this cluster, either:`);
-    printLine(`    c8ctl add profile local-${port} --baseUrl=http://localhost:${port}/v2 --username=demo --password=demo`);
+    printLine(
+      `    c8ctl add profile local-${port} --baseUrl=http://localhost:${port}/v2 --username=demo --password=demo`,
+    );
     printLine(`    c8ctl use profile local-${port}`);
     printLine(`  or, with no active profile, set CAMUNDA_BASE_URL=http://localhost:${port}/v2`);
     printLine();
@@ -4782,11 +4784,11 @@ export async function clusterStatus(cacheDir) {
 
   if (isHealthy) {
     printLine();
-    printLine('  - Operate:    ' + CLUSTER_URLS.operate);
-    printLine('  - Tasklist:   ' + CLUSTER_URLS.tasklist);
-    printLine('  - Zeebe GRPC: ' + CLUSTER_URLS.zeebeGrpc);
-    printLine('  - Zeebe REST: ' + CLUSTER_URLS.zeebeRest);
-    printLine('  - Health:     ' + CLUSTER_URLS.health);
+    printLine(`  - Operate:    ${CLUSTER_URLS.operate}`);
+    printLine(`  - Tasklist:   ${CLUSTER_URLS.tasklist}`);
+    printLine(`  - Zeebe GRPC: ${CLUSTER_URLS.zeebeGrpc}`);
+    printLine(`  - Zeebe REST: ${CLUSTER_URLS.zeebeRest}`);
+    printLine(`  - Health:     ${CLUSTER_URLS.health}`);
     printLine();
     printLine('  Default credentials: demo / demo');
   }
@@ -5591,7 +5593,9 @@ export const commands = {
         } catch {
           version = parsedLocal.version;
         }
-        printLine(JSON.stringify({ dryRun: true, command: `cluster ${command}`, version, args: parsedLocal.passthrough }));
+        printLine(
+          JSON.stringify({ dryRun: true, command: `cluster ${command}`, version, args: parsedLocal.passthrough }),
+        );
         return;
       }
       await runClusterLocalCommand(command, getCacheDir(), parsedLocal.passthrough, {
@@ -5621,7 +5625,9 @@ export const commands = {
       printLine('  c8ctl cluster install --from <dir> [--as <version>]');
       printLine('  c8ctl cluster delete <version>');
       printLine('  c8ctl cluster purge <version>');
-      printLine('  c8ctl cluster secrets [--c8-version <version>] [--physical-tenant <id>] <set|list|path|delete|import|...>');
+      printLine(
+        '  c8ctl cluster secrets [--c8-version <version>] [--physical-tenant <id>] <set|list|path|delete|import|...>',
+      );
       printLine('  c8ctl cluster physical-tenants [--c8-version <version>] <add|list|remove|reset|path|help>');
       printLine();
       printLine('Subcommands:');
@@ -5638,13 +5644,19 @@ export const commands = {
       printLine('  physical-tenants  Manage local physical tenants (Camunda 8.10+; forwarded to c8run)');
       printLine();
       printLine('Options:');
-      printLine('  --c8-version <version> Camunda version, alias, or major.minor (default: stable); works for every subcommand');
+      printLine(
+        '  --c8-version <version> Camunda version, alias, or major.minor (default: stable); works for every subcommand',
+      );
       printLine('  <version>              Positional alias for --c8-version (start, install, delete, purge)');
-      printLine('  --debug                Stream raw c8run output and startup diagnostics (spawn command, health checks)');
+      printLine(
+        '  --debug                Stream raw c8run output and startup diagnostics (spawn command, health checks)',
+      );
       printLine('  --from <dir> [--as <version>] (install only) Link a locally built c8run instead of downloading');
       printLine('  --purge                (stop only) also delete runtime data after stopping');
       printLine('  --physical-tenants <ids> (start only) Extra physical tenants for this run; repeatable');
-      printLine('  --physical-tenant <id>   (secrets only) Scope secrets to one physical tenant (also --physical-tenant=<id>)');
+      printLine(
+        '  --physical-tenant <id>   (secrets only) Scope secrets to one physical tenant (also --physical-tenant=<id>)',
+      );
       printLine();
       printLine('A <version> can be:');
       printLine('  stable / alpha         Named aliases');
@@ -5684,7 +5696,7 @@ export const commands = {
       printLine('secrets delegates to c8run\'s own "secrets" command.');
       printLine('physical-tenants and --physical-tenant are forwarded unchanged to a compatible c8run release.');
       printLine('c8ctl never sees or stores a secret value. Run "c8ctl cluster secrets help"');
-      printLine('for c8run\'s own secrets help (--help here belongs to c8ctl).');
+      printLine("for c8run's own secrets help (--help here belongs to c8ctl).");
       if (parsed.subcommand) process.exitCode = 1;
       return;
     }
@@ -5749,14 +5761,16 @@ export const commands = {
         }
         const cacheDir = getCacheDir();
         if (ctx?.dryRun) {
-          printLine(JSON.stringify({
-            dryRun: true,
-            command: 'cluster install',
-            version,
-            from: resolve(parsed.from),
-            installDir: join(cacheDir, `c8run-${version}`),
-            args: ['install', '--from', parsed.from, '--as', version],
-          }));
+          printLine(
+            JSON.stringify({
+              dryRun: true,
+              command: 'cluster install',
+              version,
+              from: resolve(parsed.from),
+              installDir: join(cacheDir, `c8run-${version}`),
+              args: ['install', '--from', parsed.from, '--as', version],
+            }),
+          );
           return;
         }
         // Hold the per-version lock a start holds, so registration never repoints
@@ -5803,16 +5817,18 @@ export const commands = {
         process.exit(1);
       }
       if (ctx?.dryRun) {
-        printLine(JSON.stringify({
-          dryRun: true,
-          command: `cluster ${parsed.subcommand}`,
-          version: plan.version,
-          requestedVersion: parsed.version,
-          installDir: plan.installDir,
-          source: plan.source,
-          sourceDir: plan.sourceDir,
-          args: [parsed.subcommand, parsed.version],
-        }));
+        printLine(
+          JSON.stringify({
+            dryRun: true,
+            command: `cluster ${parsed.subcommand}`,
+            version: plan.version,
+            requestedVersion: parsed.version,
+            installDir: plan.installDir,
+            source: plan.source,
+            sourceDir: plan.sourceDir,
+            args: [parsed.subcommand, parsed.version],
+          }),
+        );
         return;
       }
       try {

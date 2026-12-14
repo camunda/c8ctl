@@ -17,7 +17,10 @@
 import { existsSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildWithNoWarnings } from "./esbuild-build.ts";
+import {
+	buildWithNoWarnings,
+	isTypedEnvSideEffectsWarning,
+} from "./esbuild-build.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const pluginsDir = join(root, "default-plugins");
@@ -28,6 +31,7 @@ const plugins = readdirSync(pluginsDir).flatMap((name) =>
 		.filter((entry) => existsSync(entry))
 		.map((entry) => ({ name, entry })),
 );
+const typedEnvPackageJson = join(root, "node_modules", "typed-env", "package.json");
 
 /**
  * Load c8ctl's own modules (`src/`) from what tsc emits to `dist/` instead
@@ -69,12 +73,15 @@ for (const { name, entry } of plugins) {
 			// ESM bundle.
 			mainFields: ["module", "main"],
 			plugins: [srcFromDist(outfile)],
-			// typed-env declares sideEffects as a string, which triggers this
-			// upstream package metadata warning when esbuild bundles it.
-			logOverride: { "package.json": "silent" },
 			logLevel: "warning",
 		},
 		`build:plugins (${name})`,
+		(warning) =>
+			isTypedEnvSideEffectsWarning({
+				warning,
+				packageJsonPath: typedEnvPackageJson,
+				workingDirectory: root,
+			}),
 	);
 	console.log(`build:plugins — bundled default-plugins/${name}`);
 }
