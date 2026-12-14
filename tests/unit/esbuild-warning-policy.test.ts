@@ -37,6 +37,27 @@ describe("esbuild warning policy", () => {
 		);
 	});
 
+	test("fails when a log override suppresses a package warning", async () => {
+		await assert.rejects(
+			() =>
+				buildWithNoWarnings(
+					{
+						stdin: {
+							contents: 'import "typed-env";',
+							resolveDir: process.cwd(),
+							sourcefile: "warning-test.js",
+						},
+						bundle: true,
+						write: false,
+						logLevel: "silent",
+						logOverride: { "package.json": "silent" },
+					},
+					"test build",
+				),
+			/test build emitted 1 esbuild warning/,
+		);
+	});
+
 	test("allows only the typed-env sideEffects package warning", async () => {
 		const typedEnvWarningText =
 			'The value for "sideEffects" must be a boolean or an array';

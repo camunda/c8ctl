@@ -25,7 +25,8 @@ export async function buildWithNoWarnings(
 	buildName: string,
 	isAllowedWarning: (warning: Message) => boolean = () => false,
 ): Promise<BuildResult> {
-	const result = await build(options);
+	// logOverride can discard diagnostics before the warning policy sees them.
+	const result = await build({ ...options, logOverride: {} });
 	const unexpectedWarnings = result.warnings.filter(
 		(warning) => !isAllowedWarning(warning),
 	);
