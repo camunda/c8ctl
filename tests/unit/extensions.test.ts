@@ -1362,6 +1362,21 @@ describe("extension lifecycle through the CLI", () => {
 			size: 3,
 			tags: ["x"],
 		});
+		for (const bad of ["1.5", "0x10", "1e3", " "]) {
+			const before = requests.length;
+			const rejected = await run(
+				"widgets",
+				"gadgets",
+				"create",
+				"--name",
+				"a",
+				"--size",
+				bad,
+			);
+			assert.strictEqual(rejected.status, 1, `--size ${bad}`);
+			assert.match(rejected.stderr, /--size must be a integer/);
+			assert.strictEqual(requests.length, before, "nothing is sent");
+		}
 		const help = await json("widgets", "gadgets", "create", "--help");
 		const [entry] = JSON.parse(help.stdout).commands;
 		assert.deepStrictEqual(

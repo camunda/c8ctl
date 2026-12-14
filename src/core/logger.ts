@@ -128,7 +128,9 @@ function selectPaths(data: unknown, paths: readonly string[][]): unknown {
 		field.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
 	const out: Record<string, unknown> = {};
 	for (const [key, value] of Object.entries(data)) {
-		const matching = paths.filter((p) => normalize(p[0]) === normalize(key));
+		const matching = paths.filter(
+			(p) => p.length > 0 && normalize(p[0] ?? "") === normalize(key),
+		);
 		if (matching.length === 0) continue;
 		// A path that ends here selects the whole value.
 		if (matching.some((p) => p.length === 1)) {
@@ -156,13 +158,18 @@ function selectPaths(data: unknown, paths: readonly string[][]): unknown {
  */
 function filterFields(data: unknown, fields: string[]): unknown {
 	if (fields.some((f) => f.includes("."))) {
-		const paths = fields.map((f) => f.split(".").filter(Boolean));
+		const normalize = (field: string) =>
+			field.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
+		const paths = fields
+			.map((f) => f.split(".").filter(Boolean))
+			.filter((p) => p.length > 0);
 		const selected = selectPaths(data, paths);
 		if (
 			isRecord(data) &&
 			isRecord(selected) &&
 			Array.isArray(data.items) &&
-			paths.every((p) => p[0] === "items")
+			paths.length > 0 &&
+			paths.every((p) => normalize(p[0] ?? "") === "items")
 		) {
 			return Object.fromEntries(
 				Object.entries(data).map(([key, value]) => [

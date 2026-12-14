@@ -180,8 +180,12 @@ function nameMap(): Record<string, unknown> {
 function bodyFlagValue(f: ApiBodyFlag, raw: string): unknown {
 	if (f.type === "string") return raw;
 	if (f.type === "integer" || f.type === "number") {
+		const pattern =
+			f.type === "integer"
+				? /^-?\d+$/
+				: /^-?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?$/;
 		const n = Number(raw);
-		if (raw.trim() === "" || !Number.isFinite(n)) {
+		if (!pattern.test(raw.trim()) || !Number.isFinite(n)) {
 			throw invalid(`--${f.flag} must be a ${f.type}`, f.flag);
 		}
 		return n;
