@@ -288,8 +288,8 @@ export const deleteResourceCommand = defineCommand(
 
 /**
  * Delete one process definition version by key, or every version of a
- * process ID (`--processDefinitionId`, optionally `--version`). Deleting a
- * definition also deletes its process instances.
+ * process ID (`--processDefinitionId`, optionally `--version`). Running
+ * instances are not deleted: they finish before the definition is removed.
  */
 export const deleteProcessDefinitionCommand = defineCommand(
 	"delete",
@@ -386,7 +386,7 @@ export const deleteProcessDefinitionCommand = defineCommand(
 
 		if (!ctx.yes) {
 			const answer = await confirm({
-				message: `Delete ${items.length} process definition version(s) and their process instances?\n${items.map((pd) => `  ${describe(pd)}`).join("\n")}\n`,
+				message: `Delete ${items.length} process definition version(s)? Running instances finish first.\n${items.map((pd) => `  ${describe(pd)}`).join("\n")}\n`,
 				defaultValue: false,
 			});
 			if (!answer.value) {
