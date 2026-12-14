@@ -11,6 +11,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -457,6 +458,16 @@ describe("Config Module", () => {
 			// A later remove/add repairs it atomically.
 			addProfile({ ...DEFAULT_PROFILE_CONFIG });
 			assert.strictEqual(isDefaultProfileRemoved(), false);
+		});
+
+		test("a dangling state.json symlink skips seeding instead of reseeding", () => {
+			symlinkSync(
+				join(testDataDir, "missing.json"),
+				join(testDataDir, "state.json"),
+			);
+			assert.throws(() => isDefaultProfileRemoved(), /cannot read/);
+			ensureDefaultProfile();
+			assert.strictEqual(getProfile("local"), undefined);
 		});
 
 		test("a FIFO at state.json does not hang startup", {

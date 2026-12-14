@@ -474,7 +474,13 @@ function readState(dataDir?: string): Record<string, unknown> {
 		}
 		raw = readFileSync(fd, "utf-8");
 	} catch (err) {
-		if (isRecord(err) && (err.code === "ENOENT" || err.code === "ENOTDIR"))
+		// A dangling symlink also opens as ENOENT; only a genuinely absent
+		// entry (lstat fails too) is empty state.
+		if (
+			isRecord(err) &&
+			(err.code === "ENOENT" || err.code === "ENOTDIR") &&
+			!pathEntryExists(path)
+		)
 			return {};
 		throw new Error(
 			`cannot read ${path}: ${err instanceof Error ? err.message : String(err)}`,

@@ -873,7 +873,8 @@ function runMcpInstall(docs: boolean): StepExecutor {
 				status: "skipped",
 				reason: `The '${DEFAULT_PROFILE}' profile was removed.`,
 				nextSteps: [
-					`c8ctl add profile ${DEFAULT_PROFILE}`,
+					// Recreate it with the built-in Basic-auth defaults, not an empty profile.
+					`c8ctl add profile ${DEFAULT_PROFILE} --baseUrl=${DEFAULT_PROFILE_CONFIG.baseUrl} --username=demo --password=demo`,
 					`c8ctl mcp install --profile ${DEFAULT_PROFILE}`,
 				],
 			};
