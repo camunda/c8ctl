@@ -11,8 +11,9 @@ import {
 	commandRegistryEntries,
 	GLOBAL_FLAGS,
 	getCommandDef,
+	parseVerbArgs,
 	resolveAlias,
-	resolveVerbAlias,
+	splitGlobals,
 } from "../../src/framework/index.ts";
 import { parseCommand, type Scenario } from "./scenarios.ts";
 
@@ -38,8 +39,12 @@ export function requiredCoverage(): string[] {
 		for (const resource of scopes) {
 			const command = resource === "" ? verb : `${verb}:${resource}`;
 			out.add(command);
-			const flags =
-				(resource !== "" && def.resourceFlags?.[resource]) || def.flags;
+			// Same merge stage 2 parses with: verb-level flags plus the
+			// resource's bucket.
+			const flags = {
+				...def.flags,
+				...(resource === "" ? {} : def.resourceFlags?.[resource]),
+			};
 			for (const flag of Object.keys(flags)) {
 				if (!GLOBAL_FLAG_NAMES.has(flag)) out.add(`${command} --${flag}`);
 			}
@@ -48,39 +53,34 @@ export function requiredCoverage(): string[] {
 	return [...out].sort();
 }
 
-/** The coverage entries one command line (`c8 …`) exercises. */
+/**
+ * The coverage entries one command line (`c8 …`) exercises. The line is
+ * split the way the CLI parses it (stage 1 globals, then stage 2 against
+ * the verb's flags), so global flags and option values before or after the
+ * verb are never mistaken for the verb or resource.
+ */
 export function coverageOfCommand(line: string): string[] {
 	const { args } = parseCommand(line);
-	const positionals = args.filter((a) => !a.startsWith("-"));
-	const verbWord = positionals[0];
-	if (verbWord === undefined) return [];
-	const verb = resolveVerbAlias(verbWord, positionals[1]);
+	const { verb: rawVerb, rest } = splitGlobals(args);
+	if (rawVerb === undefined) return [];
+	const parsed = parseVerbArgs({ rawVerb, rest });
+	const verb = parsed.verb;
 	const def = getCommandDef(verb);
 	if (!def || GENERATED_VERBS.has(verb)) return [];
 	const resources = canonicalResources(def.resources);
 	let command = verb;
-	let flags = def.flags;
+	let flags: Record<string, unknown> = def.flags;
 	if (resources.length > 0) {
-		const resource =
-			positionals[1] === undefined ? undefined : resolveAlias(positionals[1]);
-		if (resource === undefined || !resources.includes(resource)) return [];
+		const resource = parsed.normalizedResource;
+		if (resource === "" || !resources.includes(resource)) return [];
 		command = `${verb}:${resource}`;
-		flags = def.resourceFlags?.[resource] ?? def.flags;
+		flags = { ...def.flags, ...def.resourceFlags?.[resource] };
 	}
 	const out = [command];
-	const shortToName = new Map<string, string>();
-	for (const [name, f] of Object.entries(flags)) {
-		if (f.short) shortToName.set(f.short, name);
-	}
-	for (const arg of args) {
-		let name: string | undefined;
-		if (arg.startsWith("--")) name = arg.slice(2).split("=")[0];
-		else if (/^-[A-Za-z]$/.test(arg)) name = shortToName.get(arg.slice(1));
-		if (
-			name !== undefined &&
-			Object.hasOwn(flags, name) &&
-			!GLOBAL_FLAG_NAMES.has(name)
-		) {
+	for (const token of parsed.tokens) {
+		if (token.kind !== "option") continue;
+		const name = token.name;
+		if (Object.hasOwn(flags, name) && !GLOBAL_FLAG_NAMES.has(name)) {
 			out.push(`${command} --${name}`);
 		}
 	}

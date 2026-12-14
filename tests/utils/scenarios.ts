@@ -708,6 +708,9 @@ export async function runStep(
 			...args,
 		);
 		const problems: string[] = [];
+		if (result.timedOut) {
+			problems.push("  timed out: the command was stopped by the step timeout");
+		}
 		if (result.status !== step.exitCode) {
 			problems.push(
 				`  exit code: expected ${step.exitCode}, got ${result.status}`,

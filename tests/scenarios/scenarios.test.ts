@@ -54,7 +54,15 @@ for (const file of files) {
 					return;
 				}
 				assert.ok(ctx);
-				const outcome = await runStep(ctx, step);
+				let outcome: Awaited<ReturnType<typeof runStep>>;
+				try {
+					outcome = await runStep(ctx, step);
+				} catch (error) {
+					// A thrown step (bad placeholder, JSON or regex) stops the
+					// scenario like a failed one.
+					failedAt = `${file}:${step.line}`;
+					throw error;
+				}
 				if (!outcome.ok) {
 					failedAt = `${file}:${step.line}`;
 					assert.fail(outcome.report);

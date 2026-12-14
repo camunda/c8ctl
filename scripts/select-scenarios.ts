@@ -20,6 +20,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { splitGlobals } from "../src/framework/index.ts";
 import { coverageOfCommand } from "../tests/utils/scenario-coverage.ts";
 import {
 	allScenarioFiles,
@@ -91,7 +92,7 @@ function exercisesKey(scenario: Scenario, key: string): boolean {
 function usesPlugin(scenario: Scenario, plugin: string): boolean {
 	return scenarioCommands(scenario).some((cmd) => {
 		try {
-			return parseCommand(cmd).args[0] === plugin;
+			return splitGlobals(parseCommand(cmd).args).verb === plugin;
 		} catch {
 			return false;
 		}

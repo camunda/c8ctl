@@ -221,6 +221,25 @@ describe("scenario coverage mapping", () => {
 			[],
 		);
 	});
+
+	test("global flags and their values before the verb are skipped", () => {
+		const entries = coverageOfCommand(
+			"c8 --profile staging list pi --state ACTIVE",
+		);
+		assert.ok(entries.includes("list:process-instance"));
+		assert.ok(entries.includes("list:process-instance --state"));
+		assert.ok(
+			coverageOfCommand("c8 --json get pi 1").includes("get:process-instance"),
+		);
+	});
+
+	test("verb-level flags count for resources with their own bucket", () => {
+		assert.ok(
+			coverageOfCommand("c8 list pi --limit 5").includes(
+				"list:process-instance --limit",
+			),
+		);
+	});
 });
 
 describe("scenario checklist", () => {
@@ -292,6 +311,14 @@ describe("scenario selection for a pull request", () => {
 			"tests/scenarios/feel/f.md",
 			"### F\n```sh\nc8 feel evaluate 1\n```\n",
 		),
+		parseScenario(
+			"tests/scenarios/feel/g.md",
+			"### G\n```sh\nc8 --json feel evaluate 1\n```\n",
+		),
+		parseScenario(
+			"tests/scenarios/pi/list.md",
+			"### L\n```sh\nc8 --profile staging list pi\n```\n",
+		),
 	];
 	const pick = (...changed: string[]) =>
 		selectScenarios(changed, scenarios, dispatch);
@@ -303,7 +330,7 @@ describe("scenario selection for a pull request", () => {
 		});
 		assert.deepStrictEqual(pick("src/commands/process-instances.ts"), {
 			all: false,
-			files: ["tests/scenarios/pi/get.md"],
+			files: ["tests/scenarios/pi/get.md", "tests/scenarios/pi/list.md"],
 		});
 	});
 
@@ -312,7 +339,11 @@ describe("scenario selection for a pull request", () => {
 			pick("tests/scenarios/pi/get.md", "default-plugins/feel/index.ts"),
 			{
 				all: false,
-				files: ["tests/scenarios/feel/f.md", "tests/scenarios/pi/get.md"],
+				files: [
+					"tests/scenarios/feel/f.md",
+					"tests/scenarios/feel/g.md",
+					"tests/scenarios/pi/get.md",
+				],
 			},
 		);
 		assert.deepStrictEqual(pick("README.md"), { all: false, files: [] });

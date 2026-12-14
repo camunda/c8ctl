@@ -9,6 +9,7 @@
  */
 
 import assert from "node:assert";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -32,6 +33,29 @@ function loadAllowList(): string[] {
 		"coverage-allowlist.json must be a JSON array of strings",
 	);
 	return parsed;
+}
+
+/**
+ * The allow-list on the base branch, or `undefined` when it cannot be read
+ * (no base ref fetched, or the file does not exist there yet). The base is
+ * `GITHUB_BASE_REF` in a pull request, else `main`.
+ */
+function baseAllowList(): string[] | undefined {
+	const base = process.env.GITHUB_BASE_REF || "main";
+	for (const ref of [`origin/${base}`, base]) {
+		try {
+			const text = execFileSync(
+				"git",
+				["show", `${ref}:tests/scenarios/coverage-allowlist.json`],
+				{ cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+			);
+			const parsed: unknown = JSON.parse(text);
+			if (Array.isArray(parsed)) return parsed.map(String);
+		} catch {
+			// try the next ref
+		}
+	}
+	return undefined;
 }
 
 describe("acceptance scenario coverage", () => {
@@ -65,6 +89,21 @@ describe("acceptance scenario coverage", () => {
 			stale,
 			[],
 			`Remove these entries from tests/scenarios/coverage-allowlist.json (a scenario covers them now, or the command/flag no longer exists):\n  ${stale.join("\n  ")}`,
+		);
+	});
+
+	test("the allow-list gains no entries relative to the base branch", (t) => {
+		const base = baseAllowList();
+		if (base === undefined) {
+			t.skip("base branch allow-list not available");
+			return;
+		}
+		const baseSet = new Set(base);
+		const added = allowList.filter((e) => !baseSet.has(e));
+		assert.deepStrictEqual(
+			added,
+			[],
+			`These entries are new in tests/scenarios/coverage-allowlist.json. Cover the command/flag with a scenario instead of allow-listing it:\n  ${added.join("\n  ")}`,
 		);
 	});
 
