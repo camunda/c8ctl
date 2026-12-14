@@ -154,7 +154,7 @@ Because the shape of a response is the API's own, it is not reshaped into tables
 c8ctl cluster-api process-instances search --body '{}' --fields=items.processInstanceKey,items.state
 ```
 
-`--fields` selects from the response only: `--dry-run` previews the full request.
+With `--dry-run`, `--fields` selects from the preview only when it names a preview field (`method`, `url`, `body`, …); fields meant for the response leave the preview whole.
 
 ## Connection and authentication
 

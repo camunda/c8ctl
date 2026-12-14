@@ -656,7 +656,7 @@ describe("cluster-api help", () => {
 		assert.strictEqual(search.addedInVersion, "8.6");
 	});
 
-	test("--dry-run previews the request, ignoring --fields (#1192)", async () => {
+	test("--dry-run is not emptied by response --fields (#1192)", async () => {
 		const result = await c8(
 			"cluster-api",
 			"process-instances",

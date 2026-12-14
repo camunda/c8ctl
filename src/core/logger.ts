@@ -105,6 +105,18 @@ function filterObjectFields(
 	);
 }
 
+/** Whether one of `fields` names a top-level field of `data`. */
+function namesTopLevelField(
+	data: unknown,
+	fields: readonly string[] | undefined,
+): boolean {
+	if (!fields || !isRecord(data)) return false;
+	const normalize = (field: string) =>
+		field.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
+	const keys = new Set(Object.keys(data).map(normalize));
+	return fields.some((f) => keys.has(normalize(f.split(".")[0] ?? "")));
+}
+
 /**
  * Select dotted paths (`a.b.c`) from a value: each path keeps its nesting,
  * and applies to every element of an array it passes through.
@@ -455,11 +467,17 @@ export class Logger {
 	}
 
 	/**
-	 * Print `data` as JSON. `--fields` selects from it unless `options.fields`
-	 * is false (e.g. a dry-run preview, which is a request, not a response).
+	 * Print `data` as JSON, with `--fields` selecting from it. With
+	 * `options.fields` `"preview"` (a dry-run preview, which is a request),
+	 * `--fields` selects only when it names a field of the preview; fields
+	 * meant for the response (`items.key`) leave the preview whole instead
+	 * of emptying it.
 	 */
-	json(data: unknown, options: { fields?: boolean } = {}): void {
-		const fields = options.fields === false ? undefined : c8ctl.fields;
+	json(data: unknown, options: { fields?: "preview" } = {}): void {
+		const fields =
+			options.fields === "preview" && !namesTopLevelField(data, c8ctl.fields)
+				? undefined
+				: c8ctl.fields;
 		// Apply --fields filtering when set
 		const filtered =
 			fields && fields.length > 0 ? filterFields(data, fields) : data;

@@ -260,12 +260,24 @@ describe("--fields dotted paths", () => {
 		});
 	});
 
-	test("a JSON preview can opt out of --fields", () => {
+	test("response --fields leave a dry-run preview whole", () => {
 		c8ctl.fields = ["items.processInstanceKey"];
-		new Logger().json({ dryRun: true, body: {} }, { fields: false });
+		new Logger().json({ dryRun: true, body: {} }, { fields: "preview" });
 		assert.deepStrictEqual(JSON.parse(out.join("")), {
 			dryRun: true,
 			body: {},
+		});
+	});
+
+	test("--fields naming preview fields still select from a preview", () => {
+		c8ctl.fields = ["method", "body.filter"];
+		new Logger().json(
+			{ dryRun: true, method: "POST", body: { filter: {}, page: {} } },
+			{ fields: "preview" },
+		);
+		assert.deepStrictEqual(JSON.parse(out.join("")), {
+			method: "POST",
+			body: { filter: {} },
 		});
 	});
 });
