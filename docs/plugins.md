@@ -61,7 +61,11 @@ Output shows version and sync status for each plugin:
 
 - `✓ Installed` — plugin is in the registry and installed.
 - `⚠ Not installed` — plugin is in the registry but missing from disk (run `sync`).
-- `⚠ Not in registry (limbo)` — plugin is installed in the plugin store and loads, but is not tracked in the registry. `upgrade`, `downgrade` and `sync` adopt it: they register it with its npm package name as source and print `Adopted unregistered plugin <name> into the registry`.
+- `⚠ Not in registry (limbo)` — plugin is installed in the plugin store and loads, but is not tracked in the registry. `upgrade`, `downgrade` and `sync` adopt it: they register it with its npm package name as source and print `Adopted unregistered plugin <name> into the registry`. A limbo plugin that the store installed from a file, tarball, URL or git source (its spec in `<dataDir>/plugins/package.json`) is not adopted, so it is never replaced by an npm package of the same name; register it again by running `c8ctl unload plugin <name> --force` first (the store guard blocks `load --from` while the unregistered plugin is in the store), then `c8ctl load plugin --from <source>`.
+
+#### Store guard
+
+`load`, `unload`, `upgrade`, `downgrade` and `sync` run npm on the shared plugin store (`<dataDir>/plugins`), and npm may prune or replace packages it does not need. So c8ctl refuses to modify the store (`Not modifying the plugin store: …`) while it holds any unregistered (limbo) plugin other than the one the command acts on, and lists the plugins that block it. To unblock it, register each one (`c8ctl load plugin <name>` or `c8ctl load plugin --from <source>`), or remove it with `c8ctl unload plugin <name> --force` (this only deletes its directory, so other plugins are untouched). Pass `--force` to go ahead anyway; npm may then remove or replace the unregistered plugins.
 
 ### Upgrade a plugin
 

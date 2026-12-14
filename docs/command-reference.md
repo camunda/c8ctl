@@ -1310,6 +1310,7 @@ Load a c8ctl plugin (npm registry or URL)
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
 | `--from` | string |  | Load plugin from URL |
+| `--force` | boolean |  | Modify the plugin store even while it holds unregistered plugins |
 
 **Examples:**
 
@@ -1338,7 +1339,7 @@ Unload a c8ctl plugin (npm uninstall wrapper)
 
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
-| `--force` | boolean |  | Force unload without confirmation |
+| `--force` | boolean |  | Remove an unregistered plugin, or unload while the store holds unregistered plugins |
 
 ---
 
@@ -1353,6 +1354,12 @@ Upgrade a plugin (respects source type)
 **Positional arguments:**
 
 - **plugin:** `<package>` (required), `<version>` (optional)
+
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--force` | boolean |  | Modify the plugin store even while it holds unregistered plugins |
 
 **Examples:**
 
@@ -1375,6 +1382,12 @@ Downgrade a plugin to a specific version
 
 - **plugin:** `<package>` (required), `<version>` (required)
 
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--force` | boolean |  | Modify the plugin store even while it holds unregistered plugins |
+
 ---
 
 ### `sync`
@@ -1382,6 +1395,12 @@ Downgrade a plugin to a specific version
 Synchronize plugins from registry (rebuild/reinstall)
 
 **Resources:** plugin
+
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--force` | boolean |  | Modify the plugin store even while it holds unregistered plugins |
 
 **Examples:**
 

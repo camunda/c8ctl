@@ -2547,6 +2547,11 @@ export const COMMAND_REGISTRY = {
 				type: "string",
 				description: "Load plugin from URL",
 			},
+			force: {
+				type: "boolean",
+				description:
+					"Modify the plugin store even while it holds unregistered plugins",
+			},
 		},
 		resourcePositionals: {
 			plugin: [
@@ -2565,7 +2570,8 @@ export const COMMAND_REGISTRY = {
 		flags: {
 			force: {
 				type: "boolean",
-				description: "Force unload without confirmation",
+				description:
+					"Remove an unregistered plugin, or unload while the store holds unregistered plugins",
 			},
 		},
 		aliases: ["rm"],
@@ -2593,7 +2599,13 @@ export const COMMAND_REGISTRY = {
 			},
 		],
 		resources: ["plugin"],
-		flags: {},
+		flags: {
+			force: {
+				type: "boolean",
+				description:
+					"Modify the plugin store even while it holds unregistered plugins",
+			},
+		},
 		resourcePositionals: {
 			plugin: [
 				{ name: "package", required: true },
@@ -2608,7 +2620,13 @@ export const COMMAND_REGISTRY = {
 		mutating: false,
 		requiresResource: true,
 		resources: ["plugin"],
-		flags: {},
+		flags: {
+			force: {
+				type: "boolean",
+				description:
+					"Modify the plugin store even while it holds unregistered plugins",
+			},
+		},
 		resourcePositionals: {
 			plugin: [
 				{ name: "package", required: true },
@@ -2626,7 +2644,13 @@ export const COMMAND_REGISTRY = {
 			{ command: "c8ctl sync plugin", description: "Synchronize plugins" },
 		],
 		resources: ["plugin"],
-		flags: {},
+		flags: {
+			force: {
+				type: "boolean",
+				description:
+					"Modify the plugin store even while it holds unregistered plugins",
+			},
+		},
 	},
 
 	init: {
