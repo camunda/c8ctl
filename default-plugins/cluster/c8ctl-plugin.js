@@ -657,17 +657,45 @@ export const metadata = {
         'Download (if needed), start, stop and inspect a local Camunda 8 cluster run by c8run. ' +
         'start uses a locally installed version if available; install always checks the remote for a newer rolling release.',
       subcommands: [
-        { name: 'start', positionals: '[<version>] [--debug] [--port <number>] [--physical-tenants <ids>]', description: 'Download (if needed) and start a local Camunda 8 cluster' },
-        { name: 'stop', positionals: '[--purge] [--debug]', description: 'Stop the running local Camunda 8 cluster (--purge also deletes runtime data)' },
+        {
+          name: 'start',
+          positionals: '[<version>] [--debug] [--port <number>] [--physical-tenants <ids>]',
+          description: 'Download (if needed) and start a local Camunda 8 cluster',
+        },
+        {
+          name: 'stop',
+          positionals: '[--purge] [--debug]',
+          description: 'Stop the running local Camunda 8 cluster (--purge also deletes runtime data)',
+        },
         { name: 'status', description: 'Show whether a cluster is running and connection details' },
         { name: 'logs', aliases: ['log'], description: 'Stream log output from the running cluster' },
         { name: 'list', description: 'List locally cached versions and available version aliases' },
         { name: 'list-remote', description: 'List all versions available on the remote download server' },
-        { name: 'install', positionals: '<version> | --from <dir> [--as <version>]', description: 'Download a version without starting it, or link a local c8run build' },
-        { name: 'delete', positionals: '<version>', description: 'Remove a locally cached version to reclaim disk space' },
-        { name: 'purge', positionals: '<version>', description: 'Delete runtime data for a version (binary stays intact, next start is fresh)' },
-        { name: 'secrets', positionals: '[--c8-version <version>] [--physical-tenant <id>] <set|list|path|delete|import|...>', description: 'Manage local development secrets (forwarded to c8run)' },
-        { name: 'physical-tenants', positionals: '[--c8-version <version>] <add|list|remove|reset|path|help>', description: 'Manage local physical tenants (Camunda 8.10+; forwarded to c8run)' },
+        {
+          name: 'install',
+          positionals: '<version> | --from <dir> [--as <version>]',
+          description: 'Download a version without starting it, or link a local c8run build',
+        },
+        {
+          name: 'delete',
+          positionals: '<version>',
+          description: 'Remove a locally cached version to reclaim disk space',
+        },
+        {
+          name: 'purge',
+          positionals: '<version>',
+          description: 'Delete runtime data for a version (binary stays intact, next start is fresh)',
+        },
+        {
+          name: 'secrets',
+          positionals: '[--c8-version <version>] [--physical-tenant <id>] <set|list|path|delete|import|...>',
+          description: 'Manage local development secrets (forwarded to c8run)',
+        },
+        {
+          name: 'physical-tenants',
+          positionals: '[--c8-version <version>] <add|list|remove|reset|path|help>',
+          description: 'Manage local physical tenants (Camunda 8.10+; forwarded to c8run)',
+        },
       ],
       sections: [
         {
@@ -693,7 +721,7 @@ export const metadata = {
             'secrets delegates to c8run\'s own "secrets" command.',
             'physical-tenants and --physical-tenant are forwarded unchanged to a compatible c8run release.',
             'c8ctl never sees or stores a secret value. Run "c8ctl cluster secrets help"',
-            'for c8run\'s own secrets help (--help here belongs to c8ctl).',
+            "for c8run's own secrets help (--help here belongs to c8ctl).",
           ],
         },
       ],
