@@ -895,7 +895,7 @@ describe("c8ctl setup", () => {
 		}
 	});
 
-	test("setup after `remove profile local` uses the built-in default without re-saving it (#1203)", async () => {
+	test("setup after `remove profile local` uses the built-in default without re-saving it", async () => {
 		const stub = stubbedExecution();
 		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-setup-removed-"));
 		stub.options.env.C8CTL_DATA_DIR = dataDir;

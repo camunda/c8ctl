@@ -1530,7 +1530,7 @@ export function ensureDefaultProfile(): void {
 		if (err instanceof DataDirWriteError) return;
 		throw err;
 	}
-	// A deliberate `remove profile local` sticks (#1203): resolution then
+	// A deliberate `remove profile local` sticks: resolution then
 	// falls back to the built-in default in memory, without writing it.
 	let existing: Profile | undefined;
 	try {

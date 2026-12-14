@@ -449,7 +449,7 @@ describe("Config Module", () => {
 			assert.strictEqual(profile.username, "admin");
 		});
 
-		test("a malformed state.json skips seeding instead of reseeding (#1203)", () => {
+		test("a malformed state.json skips seeding instead of reseeding", () => {
 			writeFileSync(join(testDataDir, "state.json"), "{not json");
 			ensureDefaultProfile();
 			assert.strictEqual(getProfile("local"), undefined);
@@ -459,7 +459,7 @@ describe("Config Module", () => {
 			assert.strictEqual(isDefaultProfileRemoved(), false);
 		});
 
-		test("a FIFO at state.json does not hang startup (#1203)", {
+		test("a FIFO at state.json does not hang startup", {
 			skip: process.platform === "win32",
 		}, () => {
 			execFileSync("mkfifo", [join(testDataDir, "state.json")]);
@@ -467,7 +467,7 @@ describe("Config Module", () => {
 			assert.strictEqual(getProfile("local"), undefined);
 		});
 
-		test("a removed local profile stays removed across later commands (#1203)", () => {
+		test("a removed local profile stays removed across later commands", () => {
 			ensureDefaultProfile();
 			assert.ok(getProfile("local"));
 			assert.strictEqual(removeProfile("local"), true);
@@ -490,7 +490,7 @@ describe("Config Module", () => {
 			assert.strictEqual(getProfile("local"), undefined);
 		});
 
-		test("add profile local clears the removal tombstone (#1203)", () => {
+		test("add profile local clears the removal tombstone", () => {
 			ensureDefaultProfile();
 			removeProfile("local");
 			assert.strictEqual(isDefaultProfileRemoved(), true);
@@ -502,7 +502,7 @@ describe("Config Module", () => {
 			assert.strictEqual(getProfile("local")?.baseUrl, "http://custom:9090/v2");
 		});
 
-		test("removing local writes the tombstone before deleting the profile (#1203)", () => {
+		test("removing local writes the tombstone before deleting the profile", () => {
 			ensureDefaultProfile();
 			// Make state.json unwritable: a directory squats its path.
 			mkdirSync(join(testDataDir, "state.json"));
@@ -514,7 +514,7 @@ describe("Config Module", () => {
 			assert.strictEqual(isDefaultProfileRemoved(), true);
 		});
 
-		test("seeding does not recreate local once its tombstone is written (#1203)", () => {
+		test("seeding does not recreate local once its tombstone is written", () => {
 			// The interleaving a concurrent remove produces: tombstone present,
 			// 'local' already gone from profiles.json.
 			ensureDefaultProfile();
@@ -524,7 +524,7 @@ describe("Config Module", () => {
 			assert.strictEqual(getProfile("local"), undefined);
 		});
 
-		test("state.json is written atomically, with no temp files left (#1203)", () => {
+		test("state.json is written atomically, with no temp files left", () => {
 			setDefaultProfileRemoved(true);
 			assert.deepStrictEqual(
 				JSON.parse(readFileSync(join(testDataDir, "state.json"), "utf-8")),
@@ -536,7 +536,7 @@ describe("Config Module", () => {
 			);
 		});
 
-		test("a fresh install still seeds the local profile (#1203)", () => {
+		test("a fresh install still seeds the local profile", () => {
 			assert.strictEqual(existsSync(join(testDataDir, "profiles.json")), false);
 			loadSessionState();
 			assert.strictEqual(isDefaultProfileRemoved(), false);
@@ -546,7 +546,7 @@ describe("Config Module", () => {
 			);
 		});
 
-		test("a corrupt profiles.json is never overwritten by default seeding (#1203)", () => {
+		test("a corrupt profiles.json is never overwritten by default seeding", () => {
 			const path = join(testDataDir, "profiles.json");
 			writeFileSync(path, "{ not json", "utf-8");
 			try {

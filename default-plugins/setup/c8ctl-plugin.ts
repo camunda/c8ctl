@@ -841,7 +841,7 @@ async function runSkillsInstall(
 
 /**
  * The client for the local cluster: the saved 'local' profile, or — after a
- * deliberate `remove profile local` (#1203) — the built-in default in memory,
+ * deliberate `remove profile local` — the built-in default in memory,
  * without re-saving it.
  */
 function localClient() {
@@ -867,7 +867,7 @@ function runMcpInstall(docs: boolean): StepExecutor {
 		// a machine without a known harness soft-skips instead of failing
 		// the step on the child's "no harness" error.
 		// The MCP entry references a saved profile; after a deliberate
-		// `remove profile local` there is none to reference (#1203).
+		// `remove profile local` there is none to reference.
 		if (!docs && !getProfile(DEFAULT_PROFILE)) {
 			return {
 				status: "skipped",
@@ -2052,7 +2052,7 @@ async function runSetup(ctx: PluginCtx, flags: SetupFlags): Promise<void> {
 	// running cluster, point at the first process run instead.
 	const nextSteps: string[] = [];
 	// The follow-up commands below pin `--profile local`. After a deliberate
-	// `remove profile local` (#1203) setup ran on the built-in default in
+	// `remove profile local` setup ran on the built-in default in
 	// memory, so name recreating the profile as their prerequisite.
 	if (
 		(run.blueprintDir || run.clusterStarted) &&
