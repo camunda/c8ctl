@@ -25,6 +25,7 @@ import {
 	type FlagDef,
 	type PositionalDef,
 	RESOURCE_ALIASES,
+	resolveVerbAlias,
 	SEARCH_FLAGS,
 } from "../command-registry.ts";
 
@@ -101,8 +102,14 @@ function registryEntries(): [string, CommandDef][] {
 }
 
 /** A verb or verb alias → the canonical verb, or undefined. */
-export function resolveHelpVerb(word: string): string | undefined {
+export function resolveHelpVerb(
+	word: string,
+	resource?: string,
+): string | undefined {
 	if (COMMAND_REGISTRY_BY_VERB[word]) return word;
+	// Resource-aware, like dispatch: `rm plugin` → `unload`, `rm profile` → `remove`.
+	const aliased = resolveVerbAlias(word, resource);
+	if (aliased !== word && COMMAND_REGISTRY_BY_VERB[aliased]) return aliased;
 	for (const [verb, def] of registryEntries()) {
 		if (def.aliases?.includes(word)) return verb;
 	}
@@ -420,7 +427,9 @@ export function buildBuiltinHelp(
 ): HelpLevel | undefined {
 	const [first, second] = words;
 	if (first === undefined) return undefined;
-	const verb = resolveHelpVerb(first);
+	const resourceWord =
+		second !== undefined && !second.startsWith("-") ? second : undefined;
+	const verb = resolveHelpVerb(first, resourceWord);
 	if (verb) {
 		if (second !== undefined && !second.startsWith("-")) {
 			const level = buildResourceHelp(verb, second);
@@ -430,7 +439,7 @@ export function buildBuiltinHelp(
 	}
 	// `c8ctl help pi search`: resource first, verb second.
 	if (second !== undefined) {
-		const swapped = resolveHelpVerb(second);
+		const swapped = resolveHelpVerb(second, first);
 		if (swapped) return buildResourceHelp(swapped, first);
 	}
 	return undefined;

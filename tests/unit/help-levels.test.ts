@@ -21,6 +21,7 @@ import {
 	completeTokens,
 } from "../../src/framework/ui/completion.ts";
 import { showCommandHelp, showHelp } from "../../src/framework/ui/help.ts";
+import { buildBuiltinHelp } from "../../src/framework/ui/help-levels.ts";
 import { c8WithEnv } from "../utils/cli.ts";
 
 interface Level {
@@ -227,6 +228,61 @@ describe("help levels (#1194)", () => {
 		const resources = completeTokens(["search"], "");
 		assert.strictEqual(resources.position, "resource");
 		assert.ok(resources.candidates.some((c) => c.value === "pi"));
+	});
+
+	test("empty cursor offers flags alongside positionals", () => {
+		for (const r of [
+			completeLine("c8ctl search pi "),
+			completeTokens(["search", "pi"], ""),
+		]) {
+			const values = r.candidates.map((c) => c.value);
+			assert.ok(values.includes("--state"), JSON.stringify(values));
+			assert.ok(values.includes("--profile"), JSON.stringify(values));
+		}
+		assert.ok(
+			completeTokens(["search"], "").candidates.some(
+				(c) => c.value === "--profile",
+			),
+		);
+		// A pending flag value still offers values only.
+		const value = completeLine("c8ctl search pi --state ");
+		assert.strictEqual(value.position, "value");
+		assert.ok(value.candidates.every((c) => c.kind === "value"));
+	});
+
+	test("scoped help resolves verb aliases by resource", () => {
+		assert.strictEqual(
+			buildBuiltinHelp(["rm", "plugin"])?.json.command,
+			"c8ctl unload plugin",
+		);
+		assert.strictEqual(
+			buildBuiltinHelp(["plugin", "rm"])?.json.command,
+			"c8ctl unload plugin",
+		);
+		assert.strictEqual(
+			buildBuiltinHelp(["rm", "profile"])?.json.command,
+			"c8ctl remove profile",
+		);
+	});
+
+	test("catalog --resource matches API command aliases", () => {
+		const all = buildCatalog({ namespace: "cluster-api" });
+		const cmds = JSON.parse(JSON.stringify(all.namespaces[0].commands));
+		for (const c of cmds.slice(0, 50)) {
+			for (const alias of c.aliases) {
+				const word = alias.split(" ")[1];
+				const narrowed = buildCatalog({
+					namespace: "cluster-api",
+					resource: word,
+				});
+				assert.ok(
+					JSON.stringify(narrowed.namespaces[0].commands).includes(
+						JSON.stringify(c.command),
+					),
+					`${c.command} missing for --resource ${word}`,
+				);
+			}
+		}
 	});
 });
 

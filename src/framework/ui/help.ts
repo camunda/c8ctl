@@ -195,7 +195,7 @@ export function buildRootHelpJson(
 		});
 	}
 	for (const cmd of pluginCommandsInfo) {
-		if (lookupVerb(cmd.commandName)) continue;
+		if (getCommandDef(cmd.commandName)) continue;
 		children.push({
 			name: cmd.commandName,
 			aliases: [],
@@ -813,6 +813,7 @@ function showFlagAwarePluginHelp(command: string): void {
 		logger.json({
 			level: "verb",
 			command,
+			usage: `c8ctl ${command}${(pluginInfo.subcommands ?? []).length > 0 ? " <subcommand>" : ""} [flags]`,
 			verb: command,
 			kind: "plugin",
 			pluginName: pluginInfo.pluginName,
@@ -937,6 +938,7 @@ export async function showCommandHelp(
 				command,
 				verb: command,
 				kind: "passthrough",
+				usage: `c8ctl ${command} [args...]`,
 				description: pluginInfo.description ?? "",
 				helpDescription: pluginInfo.helpDescription,
 				passthroughHint: pluginInfo.passthroughHint,
@@ -1231,7 +1233,18 @@ export function showApiHelp(
 					);
 		logger.json({
 			level: match ? "operation" : words.length > 0 ? "resource" : "verb",
-			command: ns,
+			command: ["c8ctl", ns, ...(match ? match.command.command : words)].join(
+				" ",
+			),
+			usage: match
+				? `c8ctl ${catalog.usage(match.command)}`
+				: words.length > 0
+					? `c8ctl ${ns} ${words[0]} <operation> [flags]`
+					: `c8ctl ${ns} <resource> <operation> [flags]`,
+			description: match
+				? (match.command.summary ?? "")
+				: `${ns} API commands${words.length > 0 ? ` for ${words[0]}` : ""}`,
+			namespace: ns,
 			next,
 			...(refreshed && { catalog: catalogJson(refreshed.origin) }),
 			commands: commands.map((c) => ({

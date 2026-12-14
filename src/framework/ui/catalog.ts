@@ -15,7 +15,11 @@ import {
 	clusterApiCatalog,
 	hubApiCatalog,
 } from "../../utils/index.ts";
-import { COMMAND_REGISTRY, RESOURCE_ALIASES } from "../command-registry.ts";
+import {
+	COMMAND_REGISTRY,
+	getCommandDef,
+	RESOURCE_ALIASES,
+} from "../command-registry.ts";
 import { extensionCatalog } from "../extensions.ts";
 import {
 	getPluginCommandsInfo,
@@ -80,7 +84,7 @@ function pluginCommands(
 	resource: string | undefined,
 ) {
 	return infos
-		.filter((p) => !Object.hasOwn(COMMAND_REGISTRY, p.commandName))
+		.filter((p) => !getCommandDef(p.commandName))
 		.filter(
 			(p) =>
 				resource === undefined ||
@@ -109,7 +113,12 @@ function pluginCommands(
 function apiCommands(catalog: ApiCatalog, resource: string | undefined) {
 	return catalog
 		.commands()
-		.filter((c) => resource === undefined || c.command[0] === resource)
+		.filter(
+			(c) =>
+				resource === undefined ||
+				c.command[0] === resource ||
+				c.aliases.some((a) => a[0] === resource),
+		)
 		.map((c) => apiEntryJson(catalog, c));
 }
 

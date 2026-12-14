@@ -1387,6 +1387,12 @@ function flagTableFor(
 		if (bucket) Object.assign(table, bucket);
 		return table;
 	}
+	// Installed extension namespaces (reachable ones, as shell completion has).
+	const extension = registryEntries().find(([name]) => name === verb);
+	if (extension) {
+		Object.assign(table, extension[1].flags);
+		return table;
+	}
 	const plugin = getPluginCommandsInfo().find((p) => p.commandName === verb);
 	if (plugin?.flags && !plugin.passthrough) Object.assign(table, plugin.flags);
 	return table;
@@ -1473,15 +1479,17 @@ export function completeTokens(
 		return result("flag", flagCandidates(table));
 	}
 
+	// At an empty cursor every applicable flag is valid too (#1194).
+	const flagsAtEmpty = current === "" ? flagCandidates(table) : [];
 	if (positionals.length === 0) {
-		return result(
-			"verb",
-			infos.map((v) => ({
+		return result("verb", [
+			...infos.map((v) => ({
 				value: v.verb,
-				kind: "verb",
+				kind: "verb" as const,
 				description: v.description,
 			})),
-		);
+			...flagsAtEmpty,
+		]);
 	}
 	if (positionals.length === 1) {
 		if (verb === "help") {
@@ -1495,15 +1503,15 @@ export function completeTokens(
 			);
 		}
 		if (verbInfo && completesFiles(verbInfo)) {
-			return result("resource", [], true);
+			return result("resource", flagsAtEmpty, true);
 		}
-		return result(
-			"resource",
-			(verbInfo?.resources ?? []).map((value) => ({
+		return result("resource", [
+			...(verbInfo?.resources ?? []).map((value) => ({
 				value,
-				kind: "resource",
+				kind: "resource" as const,
 			})),
-		);
+			...flagsAtEmpty,
+		]);
 	}
 	const canonical =
 		resource !== undefined ? (RESOURCE_ALIASES[resource] ?? resource) : "";
@@ -1515,7 +1523,10 @@ export function completeTokens(
 			: [];
 	return result(
 		"argument",
-		words.map((value) => ({ value, kind: "word" })),
+		[
+			...words.map((value) => ({ value, kind: "word" as const })),
+			...flagsAtEmpty,
+		],
 		verbInfo !== undefined && completesFiles(verbInfo),
 	);
 }
