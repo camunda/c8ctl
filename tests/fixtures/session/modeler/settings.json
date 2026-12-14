@@ -7,7 +7,7 @@
 			"contactPoint": "http://modeler-local:8080/v2",
 			"authType": "basic",
 			"basicAuthUsername": "demo",
-			"basicAuthPassword": "demo",
+			"basicAuthPassword": "modeler-secret-pw",
 			"tenantId": "modeler-tenant"
 		}
 	]

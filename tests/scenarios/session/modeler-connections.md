@@ -41,7 +41,7 @@ c8 list profiles --json
 ```
 
 ```expect not-contains
-basicAuthPassword
+modeler-secret-pw
 ```
 
 ### --profile selects the connection for one command

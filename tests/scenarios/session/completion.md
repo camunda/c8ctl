@@ -82,7 +82,7 @@ c8 completion install --shell zsh --dry-run
 ```
 
 ```expect contains
-completions/c8ctl.zsh
+completions{{*}}c8ctl.zsh
 ```
 
 ### Install for zsh

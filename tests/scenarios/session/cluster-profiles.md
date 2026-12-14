@@ -18,7 +18,7 @@ credentials; `unreachable` points at a port where nothing listens.
 ### --profile reaches the cluster
 
 ```sh
-c8 list pi --profile cluster
+CAMUNDA_BASE_URL=http://127.0.0.1:1/v2 CAMUNDA_USERNAME=invalid CAMUNDA_PASSWORD=invalid c8 list pi --profile cluster
 ```
 
 ```expect not-contains stderr
@@ -38,7 +38,7 @@ Now using profile: cluster
 ### Commands reach the cluster through the active profile
 
 ```sh
-c8 list pi
+CAMUNDA_BASE_URL=http://127.0.0.1:1/v2 CAMUNDA_USERNAME=invalid CAMUNDA_PASSWORD=invalid c8 list pi
 ```
 
 ```expect not-contains stderr
