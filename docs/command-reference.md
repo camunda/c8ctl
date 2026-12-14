@@ -669,7 +669,7 @@ c8ctl create cluster-variable MY_VAR --value='{"url":"https://example.org"}'  # 
 
 ### `delete`
 
-Delete a resource by key. Deleting a process definition also deletes its process instances (running ones are cancelled). Their history is kept unless you pass --deleteHistory.
+Delete a resource by key. Deleting a process definition stops new instances from starting and drains it: running instances finish first, then the definition is removed. History is kept unless you pass --deleteHistory (Camunda 8.9+), which deletes the history of process and decision requirements definitions and is ignored for other resources (forms, ...).
 
 **Usage:** `c8ctl delete <resource> <key>`
 
@@ -705,7 +705,7 @@ Delete a resource by key. Deleting a process definition also deletes its process
 |------|------|----------|-------------|
 | `--processDefinitionId` | string |  | Delete every version of this BPMN process ID (or one with --version) |
 | `--tenantId` | string |  | Tenant ID (only with --processDefinitionId) |
-| `--deleteHistory` | boolean |  | Also delete the historic data of the definition |
+| `--deleteHistory` | boolean |  | Also delete the historic data of the definition, once its running instances finished (Camunda 8.9+) |
 
 </details>
 
@@ -714,7 +714,7 @@ Delete a resource by key. Deleting a process definition also deletes its process
 
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
-| `--deleteHistory` | boolean |  | Also delete the historic data (process and decision requirements definitions) |
+| `--deleteHistory` | boolean |  | Also delete the historic data (process and decision requirements definitions; ignored for forms and other resources; Camunda 8.9+) |
 
 </details>
 
@@ -722,7 +722,7 @@ Delete a resource by key. Deleting a process definition also deletes its process
 
 ```bash
 c8ctl delete user john                                      # Delete user
-c8ctl delete pd 2251799813685249                            # Delete one process definition version (and its instances)
+c8ctl delete pd 2251799813685249                            # Delete one process definition version (running instances finish first)
 c8ctl delete pd --processDefinitionId order-process --yes   # Delete every version of a process ID
 c8ctl delete resource 2251799813686001                      # Delete a deployed resource (decision requirements, form, ...) by key
 ```
@@ -1312,6 +1312,7 @@ Load a c8ctl plugin (npm registry or URL)
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
 | `--from` | string |  | Load plugin from URL |
+| `--force` | boolean |  | Modify the plugin store even while it holds unregistered plugins |
 
 **Examples:**
 
@@ -1340,7 +1341,7 @@ Unload a c8ctl plugin (npm uninstall wrapper)
 
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
-| `--force` | boolean |  | Force unload without confirmation |
+| `--force` | boolean |  | Remove an unregistered plugin, or unload while the store holds unregistered plugins |
 
 ---
 
@@ -1355,6 +1356,12 @@ Upgrade a plugin (respects source type)
 **Positional arguments:**
 
 - **plugin:** `<package>` (required), `<version>` (optional)
+
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--force` | boolean |  | Modify the plugin store even while it holds unregistered plugins |
 
 **Examples:**
 
@@ -1377,6 +1384,12 @@ Downgrade a plugin to a specific version
 
 - **plugin:** `<package>` (required), `<version>` (required)
 
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--force` | boolean |  | Modify the plugin store even while it holds unregistered plugins |
+
 ---
 
 ### `sync`
@@ -1384,6 +1397,12 @@ Downgrade a plugin to a specific version
 Synchronize plugins from registry (rebuild/reinstall)
 
 **Resources:** plugin
+
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--force` | boolean |  | Modify the plugin store even while it holds unregistered plugins |
 
 **Examples:**
 

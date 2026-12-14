@@ -12,6 +12,7 @@
 
 import assert from "node:assert";
 import {
+	chmodSync,
 	mkdirSync,
 	mkdtempSync,
 	rmSync,
@@ -48,12 +49,25 @@ const SLOW_CLOCK = pathToFileURL(
 ).href;
 
 let testDir: string;
+/** Folders made unreadable by a test, made readable again after it. */
+const lockedDirs: string[] = [];
+/** Creates an unreadable folder at `dir`. */
+function mkdirLocked(dir: string): void {
+	lockedDirs.push(dir);
+	mkdirSync(dir, { mode: 0o000 });
+}
 
 beforeEach(() => {
 	testDir = mkdtempSync(join(tmpdir(), "c8ctl-watch-startup-"));
 });
 
 afterEach(() => {
+	// An unreadable folder a test created cannot be removed recursively.
+	for (const dir of lockedDirs.splice(0)) {
+		try {
+			chmodSync(dir, 0o755);
+		} catch {}
+	}
 	rmSync(testDir, { recursive: true, force: true });
 });
 
@@ -181,9 +195,7 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 		}
 	});
 
-	test("project mode with deployResources: a new alias that changes the selection re-resolves it (missed-event path)", {
-		skip: process.platform === "win32" ? "symlinks need privileges" : false,
-	}, async () => {
+	test("project mode with deployResources: a new copy that changes the selection re-resolves it (missed-event path)", async () => {
 		const dir = join(testDir, "alias-rename");
 		mkdirSync(dir, { recursive: true });
 		writeFileSync(
@@ -208,7 +220,7 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 				`Watcher never reached readiness:\n${watch.getOutput()}`,
 			);
 			// Same content as an already deployed file, under a new name.
-			symlinkSync(join(dir, "z.bpmn"), join(dir, "a.bpmn"));
+			writeFileSync(join(dir, "a.bpmn"), "<bpmn/>");
 			const reported = await pollUntil(
 				async () => /Change detected: .*a\.bpmn/.test(watch.getOutput()),
 				15000,
@@ -216,7 +228,7 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 			);
 			assert.ok(
 				reported,
-				`New alias was dropped as a duplicate:\n${watch.getOutput()}`,
+				`New copy was dropped as a duplicate:\n${watch.getOutput()}`,
 			);
 		} finally {
 			await watch.cleanup();
@@ -261,16 +273,16 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 		}
 	});
 
-	test("project mode with deployResources: a new matching dangling symlink is reported and stops watching without --force (missed-event path)", {
+	test("project mode with deployResources: a new unreadable folder a pattern can reach is reported and stops watching without --force (missed-event path)", {
 		skip:
-			process.platform === "win32" &&
-			"symlinks need elevated rights on Windows",
+			(process.platform === "win32" && "POSIX permissions only") ||
+			(process.getuid?.() === 0 && "root can read any folder"),
 	}, async () => {
 		const dir = join(testDir, "dangling");
 		mkdirSync(dir, { recursive: true });
 		writeFileSync(
 			join(dir, "camunda.json"),
-			'{"deployResources":["*.bpmn"]}\n',
+			'{"deployResources":["**/*.bpmn"]}\n',
 		);
 		writeFileSync(join(dir, "existing.bpmn"), "<bpmn/>");
 		const watch = startWatchProcess({
@@ -289,7 +301,7 @@ describe("watch: a change right after the readiness banner is never lost", () =>
 				ready,
 				`Watcher never reached readiness:\n${watch.getOutput()}`,
 			);
-			symlinkSync(join(dir, "missing.bpmn"), join(dir, "broken.bpmn"));
+			mkdirLocked(join(dir, "locked"));
 			const code = await watch.waitForExit(15000);
 			assert.strictEqual(code, 1, watch.getOutput());
 			assert.match(watch.getOutput(), /Invalid resource selection/);

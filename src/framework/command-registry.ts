@@ -1041,7 +1041,8 @@ const DELETE_PD_FLAGS = {
 	},
 	deleteHistory: {
 		type: "boolean",
-		description: "Also delete the historic data of the definition",
+		description:
+			"Also delete the historic data of the definition, once its running instances finished (Camunda 8.9+)",
 	},
 } as const satisfies Record<string, FlagDef>;
 
@@ -1049,7 +1050,7 @@ const DELETE_RESOURCE_FLAGS = {
 	deleteHistory: {
 		type: "boolean",
 		description:
-			"Also delete the historic data (process and decision requirements definitions)",
+			"Also delete the historic data (process and decision requirements definitions; ignored for forms and other resources; Camunda 8.9+)",
 	},
 } as const satisfies Record<string, FlagDef>;
 
@@ -1721,7 +1722,7 @@ export const COMMAND_REGISTRY = {
 	delete: {
 		description: "Delete resource",
 		helpDescription:
-			"Delete a resource by key. Deleting a process definition also deletes its process instances (running ones are cancelled). Their history is kept unless you pass --deleteHistory.",
+			"Delete a resource by key. Deleting a process definition stops new instances from starting and drains it: running instances finish first, then the definition is removed. History is kept unless you pass --deleteHistory (Camunda 8.9+), which deletes the history of process and decision requirements definitions and is ignored for other resources (forms, ...).",
 		helpResource: "<resource> <key>",
 		hasDetailedHelp: true,
 		helpFooterLabel: "Show delete command with all flags",
@@ -1732,7 +1733,7 @@ export const COMMAND_REGISTRY = {
 			{
 				command: "c8ctl delete pd 2251799813685249",
 				description:
-					"Delete one process definition version (and its instances)",
+					"Delete one process definition version (running instances finish first)",
 			},
 			{
 				command: "c8ctl delete pd --processDefinitionId order-process --yes",
@@ -2560,6 +2561,11 @@ export const COMMAND_REGISTRY = {
 				type: "string",
 				description: "Load plugin from URL",
 			},
+			force: {
+				type: "boolean",
+				description:
+					"Modify the plugin store even while it holds unregistered plugins",
+			},
 		},
 		resourcePositionals: {
 			plugin: [
@@ -2578,7 +2584,8 @@ export const COMMAND_REGISTRY = {
 		flags: {
 			force: {
 				type: "boolean",
-				description: "Force unload without confirmation",
+				description:
+					"Remove an unregistered plugin, or unload while the store holds unregistered plugins",
 			},
 		},
 		aliases: ["rm"],
@@ -2606,7 +2613,13 @@ export const COMMAND_REGISTRY = {
 			},
 		],
 		resources: ["plugin"],
-		flags: {},
+		flags: {
+			force: {
+				type: "boolean",
+				description:
+					"Modify the plugin store even while it holds unregistered plugins",
+			},
+		},
 		resourcePositionals: {
 			plugin: [
 				{ name: "package", required: true },
@@ -2621,7 +2634,13 @@ export const COMMAND_REGISTRY = {
 		mutating: false,
 		requiresResource: true,
 		resources: ["plugin"],
-		flags: {},
+		flags: {
+			force: {
+				type: "boolean",
+				description:
+					"Modify the plugin store even while it holds unregistered plugins",
+			},
+		},
 		resourcePositionals: {
 			plugin: [
 				{ name: "package", required: true },
@@ -2639,7 +2658,13 @@ export const COMMAND_REGISTRY = {
 			{ command: "c8ctl sync plugin", description: "Synchronize plugins" },
 		],
 		resources: ["plugin"],
-		flags: {},
+		flags: {
+			force: {
+				type: "boolean",
+				description:
+					"Modify the plugin store even while it holds unregistered plugins",
+			},
+		},
 	},
 
 	init: {
