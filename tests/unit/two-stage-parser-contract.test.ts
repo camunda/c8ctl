@@ -295,8 +295,8 @@ describe("two-stage parser contract: globals-before-verb baseline", () => {
 		);
 		const parsed = parseJsonRecord(result.stdout, result.stderr);
 		assert.ok(
-			Array.isArray(parsed.commands),
-			"expected top-level help to include a `commands` array",
+			Array.isArray(parsed.children),
+			"expected top-level help to include a `children` array",
 		);
 	});
 });

@@ -183,6 +183,7 @@ c8ctl <verb> <resource> [arguments] [flags]
 - `hub` - Call any Camunda Hub Public API operation (generated from the SDK)
 - `mcp-proxy` - Start a STDIO to remote HTTP MCP proxy server
 - `feedback` - Open the feedback page to report issues or request features
+- `catalog` - Show every command as one catalog (for agents)
 - `help` (alias: `menu`) - Show help
 - `which` - Show active profile or output mode
 

@@ -6,7 +6,7 @@
 
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { COMMAND_DISPATCH } from "./command-dispatch.ts";
+import { COMMAND_DISPATCH, completeQueryCommand } from "./command-dispatch.ts";
 import { runExtensionCommand } from "./commands/extension.ts";
 import {
 	c8ctl,
@@ -495,10 +495,11 @@ async function main() {
 			}
 			if (values.json !== true) c8ctl.outputMode = mode;
 		}
-		const helpResource: string | undefined = helpParsed.positionals[0];
-		// Check if user wants help for a specific command
+		const [helpResource, ...helpWords] = helpParsed.positionals;
+		// Check if user wants help for a specific command (and resource:
+		// `c8ctl help search pi`, or `c8ctl help pi search`)
 		if (helpResource) {
-			await showCommandHelp(helpResource);
+			await showCommandHelp(helpResource, helpWords);
 		} else {
 			showHelp();
 		}
@@ -803,13 +804,27 @@ async function main() {
 	// Derived from COMMAND_REGISTRY.requiresResource.
 	// help/completion are dispatched before this point.
 	// If --help is passed, show verb help instead of the resource error.
-	if (!resource && VERB_REQUIRES_RESOURCE.has(verb)) {
+	// `c8ctl complete --line '…'` / `--tokens …` with no resource is the
+	// completion query (#1194), not `complete ut|job <key>`.
+	const isCompletionQuery =
+		verb === "complete" &&
+		!resource &&
+		(values.line !== undefined || values.tokens !== undefined);
+	if (!resource && VERB_REQUIRES_RESOURCE.has(verb) && !isCompletionQuery) {
 		if (values.help) {
 			showVerbResources(verb);
 			return;
 		}
 		showVerbResources(verb);
 		process.exit(1);
+	}
+	if (isCompletionQuery) {
+		await completeQueryCommand.execute(
+			commandContext({ values, logger, resource: "", args, sortOrder, limit }),
+			values,
+			args,
+		);
+		return;
 	}
 
 	// Flag validation — run all registered validators before dispatch.

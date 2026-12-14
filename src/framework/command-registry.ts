@@ -2028,7 +2028,21 @@ export const COMMAND_REGISTRY = {
 				description:
 					"JSON variables (or @file.json / @- to read from file/stdin)",
 			},
+			line: {
+				type: "string",
+				description:
+					"Without a resource: list what can come next at the end of this partial command line",
+			},
+			tokens: {
+				type: "string",
+				description:
+					"Without a resource: like --line, as comma-separated completed words",
+			},
 		},
+		helpNotes: [
+			"Completion query (no resource): c8ctl complete --json --line 'c8ctl search pi --st'",
+			"  lists the verbs, resources, flags or flag values that can come next.",
+		],
 		resourcePositionals: {
 			"user-task": [
 				{
@@ -2933,6 +2947,36 @@ export const COMMAND_REGISTRY = {
 		requiresResource: false,
 		resources: [],
 		flags: {},
+	},
+
+	catalog: {
+		description: "Show every command as one catalog (for agents)",
+		helpDescription:
+			"Show every command (built-ins, plugins, cluster-api, hub, extensions) as one catalog; use --json",
+		mutating: false,
+		requiresResource: false,
+		resources: [],
+		flags: {
+			namespace: {
+				type: "string",
+				description:
+					"Only this namespace: built-in, plugins, cluster-api, hub, or an extension name",
+			},
+			resource: {
+				type: "string",
+				description: "Only commands on this resource (any alias)",
+			},
+		},
+		helpExamples: [
+			{
+				command: "c8ctl catalog --json",
+				description: "Every command as JSON",
+			},
+			{
+				command: "c8ctl catalog --json --namespace built-in --resource pi",
+				description: "Built-in commands on process instances",
+			},
+		],
 	},
 
 	help: {

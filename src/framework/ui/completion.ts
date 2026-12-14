@@ -1306,3 +1306,222 @@ export function refreshCompletionsIfStale(isDryRun = false): void {
 		}
 	}
 }
+
+// ─── Completion query (`c8ctl complete --json --line '…'`, #1194) ─────────────
+
+/** What can be typed at one position of a command line. */
+export interface CompletionCandidate {
+	value: string;
+	kind: "verb" | "resource" | "word" | "flag" | "value";
+	description?: string;
+}
+
+export interface CompletionQueryResult {
+	/** The completed words before the cursor (without `c8ctl`). */
+	tokens: string[];
+	/** The partial word at the cursor ("" after a space). */
+	current: string;
+	/** What the cursor position expects. */
+	position: "verb" | "resource" | "argument" | "flag" | "value";
+	/** True when the position takes a file path (deploy, run, watch, passthrough verbs). */
+	files?: boolean;
+	candidates: CompletionCandidate[];
+}
+
+/**
+ * Split a command line into completed tokens and the partial word at the
+ * end (the cursor is at the end of the line). Quotes group words.
+ */
+export function splitCompletionLine(line: string): {
+	tokens: string[];
+	current: string;
+} {
+	const words: string[] = [];
+	let word = "";
+	let quote: string | undefined;
+	let inWord = false;
+	for (const ch of line) {
+		if (quote) {
+			if (ch === quote) quote = undefined;
+			else word += ch;
+		} else if (ch === '"' || ch === "'") {
+			quote = ch;
+			inWord = true;
+		} else if (/\s/.test(ch)) {
+			if (inWord) words.push(word);
+			word = "";
+			inWord = false;
+		} else {
+			word += ch;
+			inWord = true;
+		}
+	}
+	const current = inWord ? word : "";
+	return { tokens: words, current };
+}
+
+function flagCandidates(flags: Record<string, FlagDef>): CompletionCandidate[] {
+	return Object.entries(flags).map(([name, def]) => ({
+		value: `--${name}`,
+		kind: "flag" as const,
+		description: def.description,
+	}));
+}
+
+/** Flag table at a position: globals plus the verb's (and resource's) flags. */
+function flagTableFor(
+	verb: string | undefined,
+	resource: string | undefined,
+): Record<string, FlagDef> {
+	const table: Record<string, FlagDef> = { ...GLOBAL_FLAGS };
+	if (verb === undefined) return table;
+	const def = getCommandDef(verb);
+	if (def) {
+		Object.assign(table, def.flags);
+		const canonical =
+			resource !== undefined
+				? (RESOURCE_ALIASES[resource] ?? resource)
+				: undefined;
+		const bucket =
+			canonical !== undefined ? def.resourceFlags?.[canonical] : undefined;
+		if (bucket) Object.assign(table, bucket);
+		return table;
+	}
+	const plugin = getPluginCommandsInfo().find((p) => p.commandName === verb);
+	if (plugin?.flags && !plugin.passthrough) Object.assign(table, plugin.flags);
+	return table;
+}
+
+function enumValues(def: FlagDef | undefined): string[] {
+	return def?.enum ? Object.values(def.enum) : [];
+}
+
+/**
+ * What can come next at the end of `tokens` + `current`: verbs, resources,
+ * resource words, flags or flag values. Reuses the data behind the shell
+ * completion scripts. `tokens` may start with `c8ctl` (it is dropped).
+ */
+export function completeTokens(
+	inputTokens: readonly string[],
+	current: string,
+): CompletionQueryResult {
+	const tokens = [...inputTokens];
+	if (tokens[0] === "c8ctl" || tokens[0] === "c8") tokens.shift();
+	const infos = deriveVerbInfos(getPluginCommandsInfo());
+
+	// Positional words (skipping flags and the values of string flags).
+	const positionals: string[] = [];
+	let pendingFlag: string | undefined;
+	for (const token of tokens) {
+		if (pendingFlag !== undefined) {
+			pendingFlag = undefined;
+			continue;
+		}
+		if (token.startsWith("-")) {
+			if (token.includes("=")) continue;
+			const name = token.replace(/^-+/, "");
+			const table = flagTableFor(positionals[0], positionals[1]);
+			const def =
+				table[name] ??
+				Object.values(table).find(
+					(d) => d.short !== undefined && d.short === name,
+				);
+			if (def?.type === "string") pendingFlag = name;
+			continue;
+		}
+		positionals.push(token);
+	}
+	const rawVerb = positionals[0];
+	const verbInfo =
+		rawVerb !== undefined
+			? infos.find((v) => v.verb === rawVerb || v.aliases.includes(rawVerb))
+			: undefined;
+	const verb = verbInfo?.verb ?? rawVerb;
+	const resource = positionals[1];
+	const table = flagTableFor(verb, resource);
+	const result = (
+		position: CompletionQueryResult["position"],
+		candidates: CompletionCandidate[],
+		files?: boolean,
+	): CompletionQueryResult => ({
+		tokens: [...inputTokens],
+		current,
+		position,
+		...(files ? { files: true } : {}),
+		candidates: candidates.filter((c) => c.value.startsWith(current)),
+	});
+
+	// The value of a string flag: `--state ` or `--state=AC`.
+	if (pendingFlag !== undefined) {
+		return result(
+			"value",
+			enumValues(table[pendingFlag]).map((value) => ({
+				value,
+				kind: "value",
+			})),
+		);
+	}
+	const eq = current.match(/^--([^=]+)=(.*)$/);
+	if (eq) {
+		const [, name] = eq;
+		const candidates: CompletionCandidate[] = enumValues(table[name]).map(
+			(value) => ({ value: `--${name}=${value}`, kind: "value" }),
+		);
+		return result("value", candidates);
+	}
+	if (current.startsWith("-")) {
+		return result("flag", flagCandidates(table));
+	}
+
+	if (positionals.length === 0) {
+		return result(
+			"verb",
+			infos.map((v) => ({
+				value: v.verb,
+				kind: "verb",
+				description: v.description,
+			})),
+		);
+	}
+	if (positionals.length === 1) {
+		if (verb === "help") {
+			return result(
+				"resource",
+				deriveHelpResources().map((r) => ({
+					value: r.name,
+					kind: "resource",
+					description: r.description,
+				})),
+			);
+		}
+		if (verbInfo && completesFiles(verbInfo)) {
+			return result("resource", [], true);
+		}
+		return result(
+			"resource",
+			(verbInfo?.resources ?? []).map((value) => ({
+				value,
+				kind: "resource",
+			})),
+		);
+	}
+	const canonical =
+		resource !== undefined ? (RESOURCE_ALIASES[resource] ?? resource) : "";
+	const words =
+		positionals.length === 2
+			? (verbInfo?.resourceWords[resource ?? ""] ??
+				verbInfo?.resourceWords[canonical] ??
+				[])
+			: [];
+	return result(
+		"argument",
+		words.map((value) => ({ value, kind: "word" })),
+		verbInfo !== undefined && completesFiles(verbInfo),
+	);
+}
+
+/** `completeTokens` for a whole command line (`--line`). */
+export function completeLine(line: string): CompletionQueryResult {
+	const { tokens, current } = splitCompletionLine(line);
+	return completeTokens(tokens, current);
+}

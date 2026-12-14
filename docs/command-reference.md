@@ -919,6 +919,8 @@ Complete a user task or job
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
 | `--variables` | string |  | JSON variables (or @file.json / @- to read from file/stdin) |
+| `--line` | string |  | Without a resource: list what can come next at the end of this partial command line |
+| `--tokens` | string |  | Without a resource: like --line, as comma-separated completed words |
 
 ---
 
@@ -1981,6 +1983,26 @@ Start a STDIO MCP proxy (bridges local MCP clients to remote Camunda 8)
 ### `feedback`
 
 Open the feedback page to report issues or request features
+
+---
+
+### `catalog`
+
+Show every command (built-ins, plugins, cluster-api, hub, extensions) as one catalog; use --json
+
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--namespace` | string |  | Only this namespace: built-in, plugins, cluster-api, hub, or an extension name |
+| `--resource` | string |  | Only commands on this resource (any alias) |
+
+**Examples:**
+
+```bash
+c8ctl catalog --json                                        # Every command as JSON
+c8ctl catalog --json --namespace built-in --resource pi     # Built-in commands on process instances
+```
 
 ---
 
