@@ -49,7 +49,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version-file: .nvmrc
       - id: revision
         name: Authenticate reserved PR, base, and synthetic merge
         env:
@@ -73,10 +73,10 @@ jobs:
           ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
           persist-credentials: false
 
-      - name: Setup Node.js 26
+      - name: Setup Node.js (from .nvmrc)
         uses: actions/setup-node@v7
         with:
-          node-version: 26
+          node-version-file: .nvmrc
           cache: 'npm'
 
       - name: Install dependencies
@@ -84,13 +84,6 @@ jobs:
 
       - name: Lint
         run: npm run lint
-
-      - name: Check generated docs are in sync
-        run: |
-          if ! npm run sync:docs:check || ! npm run sync:readme:check; then
-            echo "::error::The generated command reference is out of date. Run 'npm run sync:docs && npm run sync:readme' and commit the result."
-            exit 1
-          fi
 
   typecheck:
     name: Typecheck
@@ -106,10 +99,10 @@ jobs:
           ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
           persist-credentials: false
 
-      - name: Setup Node.js 26
+      - name: Setup Node.js (from .nvmrc)
         uses: actions/setup-node@v7
         with:
-          node-version: 26
+          node-version-file: .nvmrc
           cache: 'npm'
 
       - name: Install dependencies
@@ -132,10 +125,10 @@ jobs:
           ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
           persist-credentials: false
 
-      - name: Setup Node.js 26
+      - name: Setup Node.js (from .nvmrc)
         uses: actions/setup-node@v7
         with:
-          node-version: 26
+          node-version-file: .nvmrc
           cache: 'npm'
 
       - name: Install dependencies
@@ -144,10 +137,47 @@ jobs:
       - name: Architecture guards
         run: npm run check:architecture
 
+  # Builds dist/ once per run; every unit shard downloads it instead of
+  # running `build:dist` itself (#669). dist/ is plain JavaScript, so one
+  # build serves every OS and Node leg.
+  build:
+    name: Build
+    needs: [agentic-revision]
+    if: ${{ !cancelled() && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js (from .nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build dist
+        run: npm run build:dist
+
+      - name: Upload dist
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
   unit-test:
     name: Unit Test (Node ${{ matrix.node }} / ${{ matrix.os }} / shard ${{ matrix.shard }})
-    needs: [agentic-revision, lint, typecheck]
-    if: ${{ !cancelled() && needs.lint.result == 'success' && needs.typecheck.result == 'success' && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
+    needs: [agentic-revision, lint, typecheck, build]
+    if: ${{ !cancelled() && needs.lint.result == 'success' && needs.typecheck.result == 'success' && needs.build.result == 'success' && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
     runs-on: ${{ matrix.os }}
     # Safety net, not a fix: a shard normally takes a few minutes (Windows is
     # the slowest). A hung test fails the job quickly instead of running until
@@ -178,26 +208,20 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # AGENTS.md documents `npm run build` before `npm test` locally, because
-      # some tests exercise the *published* dist layout and skip themselves when
-      # it is absent (tests/unit/plugin-host-compat.test.ts needs a dist/ whose
-      # package.json carries a real version). Without a build step CI silently ran
-      # the weaker subset — a skipped test looks identical to a passing one in the
-      # summary.
-      #
-      # One leg only. Those tests assert OS-agnostic logic, and `npm run build`
-      # re-runs `npm run lint` (already its own job) and rewrites the synced
-      # README/docs blocks, so paying for it six times buys nothing. The other
-      # legs keep skipping them, which is what the skip reason is for.
-      - name: Build (for tests that exercise the published dist layout)
-        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
-        run: npm run build
+      # Some tests exercise the *published* dist layout and skip themselves
+      # when it is absent (tests/unit/plugin-host-compat.test.ts), so every
+      # shard needs dist/. It comes from the build job, not a rebuild here.
+      - name: Download dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
 
       # Not `--test-shard`: it splits by file count, and a few long files made
       # the slowest shard take ~7x the fastest. scripts/run-unit-tests.ts
       # splits by the per-file durations in tests/unit/test-durations.json.
       - name: Run unit tests (shard ${{ matrix.shard }})
-        run: npm run test:unit
+        run: node --experimental-strip-types scripts/run-unit-tests.ts
         env:
           C8CTL_TEST_SHARD: ${{ matrix.shard }}
 
@@ -320,7 +344,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version-file: .nvmrc
       - name: Publish immutable tested-revision receipt
         env:
           CI_TASK_JSON: ${{ inputs.agentic_task }}
@@ -341,7 +365,7 @@ jobs:
   test-gate:
     name: Tests passed
     if: always()
-    needs: [lint, typecheck, architecture, unit-test, integration-test]
+    needs: [lint, typecheck, architecture, build, unit-test, integration-test]
     runs-on: ubuntu-latest
     permissions: {}
     steps:

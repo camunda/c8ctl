@@ -649,7 +649,7 @@ describe("agentic dependency ownership", () => {
 		assert.match(workflow, /pull_request:/);
 		assert.match(workflow, /workflow_dispatch:/);
 		assert.match(workflow, /contents: read/);
-		assert.match(workflow, /node-version: ['"]?22/);
+		assert.match(workflow, /node-version-file: \.nvmrc/);
 		assert.match(workflow, /maintenance\.ts check/);
 		assert.doesNotMatch(
 			workflow,

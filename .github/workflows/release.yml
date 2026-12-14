@@ -10,8 +10,41 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The merge queue already ran the full Test workflow on the exact commit
+  # that lands on main (a merge-group commit is fast-forwarded, so its SHA is
+  # the pushed SHA), and `release` is only ever fast-forwarded to a commit on
+  # main. Re-running the suite here repeated that work after every merge
+  # (#669). This job looks for that successful merge-queue run; only a commit
+  # without one (a push that bypassed the queue) runs the suite again.
+  tested:
+    name: Tested in merge queue
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      tested: ${{ steps.lookup.outputs.tested }}
+    steps:
+      - id: lookup
+        name: Look up a successful merge-queue Test run for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          count=$(gh api "repos/$REPO/actions/workflows/test.yml/runs?head_sha=$SHA&event=merge_group&status=success&per_page=1" --jq '.total_count')
+          if [ "$count" -gt 0 ]; then
+            echo "tested=true" >> "$GITHUB_OUTPUT"
+            echo "$SHA passed the Test workflow in the merge queue; not re-running it."
+          else
+            echo "tested=false" >> "$GITHUB_OUTPUT"
+            echo "No successful merge-queue Test run for $SHA; running the suite."
+          fi
+
   test:
     name: Test
+    needs: [tested]
+    if: ${{ needs.tested.outputs.tested != 'true' }}
     # Reusable workflows can't exceed the caller's grant, and the permission check is
     # static: test.yml's agentic-revision job (never runs here) needs these read scopes.
     permissions:
@@ -47,7 +80,10 @@ jobs:
   release:
     name: Release
     runs-on: ubuntu-latest
-    needs: [test, security-gate]
+    needs: [tested, test, security-gate]
+    # Publish when the merge queue tested this commit (test skipped) or the
+    # fallback suite passed.
+    if: ${{ !cancelled() && needs.tested.result == 'success' && needs.security-gate.result == 'success' && (needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.tested.outputs.tested == 'true')) }}
     permissions:
       contents: write
       issues: write
@@ -60,10 +96,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup Node.js
+      - name: Setup Node.js (from .nvmrc)
         uses: actions/setup-node@v7
         with:
-          node-version: 26.13.0
+          node-version-file: .nvmrc
           cache: 'npm'
           registry-url: 'https://registry.npmjs.org'
 
@@ -91,7 +127,7 @@ jobs:
         run: NODE_AUTH_TOKEN="" npx semantic-release
 
   notify-release-failure:
-    needs: [test, security-gate, release]
+    needs: [tested, test, security-gate, release]
     if: ${{ always() && contains(needs.*.result, 'failure') }}
     permissions: {}
     uses: camunda/sdk-infra/.github/workflows/sdk-slack-notify.yml@v2.5.0

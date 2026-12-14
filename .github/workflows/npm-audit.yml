@@ -2,7 +2,8 @@ name: npm audit
 
 # Asynchronous (non-merge-blocking) security signal. Runs off the PR-to-merge
 # path on a weekly schedule so dependency vulnerabilities surface via a reliable
-# feedback loop (a failed run posts to Slack via notify-audit-failure) without adding latency to day-to-day merges. Renovate handles
+# feedback loop (failed runs show up in the Actions UI and can be wired to
+# notifications) without adding latency to day-to-day merges. Renovate handles
 # the actual fixes; this job is the tripwire that a high/critical advisory exists.
 #
 # Scoped to production dependencies (`--omit=dev`): the shipped surface is what
@@ -27,10 +28,10 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Setup Node.js 26
+      - name: Setup Node.js (from .nvmrc)
         uses: actions/setup-node@v7
         with:
-          node-version: 26
+          node-version-file: .nvmrc
           cache: 'npm'
 
       - name: Install dependencies
@@ -38,15 +39,3 @@ jobs:
 
       - name: Audit (fail on high or critical)
         run: npm audit --omit=dev --audit-level=high
-
-  notify-audit-failure:
-    needs: [audit]
-    if: ${{ always() && contains(needs.*.result, 'failure') }}
-    permissions: {}
-    uses: camunda/sdk-infra/.github/workflows/sdk-slack-notify.yml@v2.5.0
-    with:
-      repo-name: c8ctl
-      workflow-name: npm audit
-      mention-group: ${{ vars.SLACK_MENTION_GROUP }}
-    secrets:
-      slack-webhook-url: ${{ secrets.SLACK_SDK_ALERTS }}
