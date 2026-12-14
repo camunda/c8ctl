@@ -19,6 +19,10 @@ import { pathToFileURL } from "node:url";
 import { getUserDataDir } from "../../src/core/config.ts";
 import { getExecErrorOutput, getExecField, isRecord } from "../utils/guards.ts";
 
+// These deadlines only stop hung CLI subprocesses; assertions use their output
+// or exit status. Keep enough headroom for loaded workers.
+const PLUGIN_TEST_TIMEOUT = 30_000;
+
 function loadFixturePlugin({
 	source,
 	dataDir,
@@ -214,7 +218,7 @@ describe("Plugin Lifecycle Integration Tests", () => {
 				commandOutput = execSync("node src/index.ts test-command", {
 					cwd: process.cwd(),
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: PLUGIN_TEST_TIMEOUT,
 				});
 			} catch (error) {
 				// Command may exit with 0 or throw, check both outputs
@@ -230,7 +234,7 @@ describe("Plugin Lifecycle Integration Tests", () => {
 			const listOutput = execSync("node src/index.ts list plugins", {
 				cwd: process.cwd(),
 				encoding: "utf-8",
-				timeout: 5000,
+				timeout: PLUGIN_TEST_TIMEOUT,
 			});
 			assert.ok(
 				listOutput.includes("Version"),
@@ -264,7 +268,7 @@ describe("Plugin Lifecycle Integration Tests", () => {
 					cwd: process.cwd(),
 					encoding: "utf-8",
 					stdio: "pipe",
-					timeout: 5000,
+					timeout: PLUGIN_TEST_TIMEOUT,
 				});
 				// If we get here, command didn't fail as expected
 				shouldFail = !failOutput.includes("TEST_COMMAND_EXECUTED");
@@ -309,7 +313,7 @@ describe("Plugin Lifecycle Integration Tests", () => {
 				cwd: process.cwd(),
 				encoding: "utf-8",
 				stdio: "pipe",
-				timeout: 5000,
+				timeout: PLUGIN_TEST_TIMEOUT,
 				env: { ...process.env, C8CTL_DATA_DIR: tempDir },
 			});
 			assert.fail("Unloading a non-existent plugin should fail");
@@ -409,7 +413,7 @@ describe("Plugin Lifecycle Integration Tests", () => {
 			const commandOutput = execSync("node src/index.ts runtime-client-check", {
 				cwd: process.cwd(),
 				encoding: "utf-8",
-				timeout: 5000,
+				timeout: PLUGIN_TEST_TIMEOUT,
 			});
 
 			assert.ok(
@@ -478,7 +482,7 @@ describe("Plugin Lifecycle Integration Tests", () => {
 			const output = execSync(`node src/index.ts init plugin ${name}`, {
 				cwd: process.cwd(),
 				encoding: "utf-8",
-				timeout: 5000,
+				timeout: PLUGIN_TEST_TIMEOUT,
 				env: { ...process.env, C8CTL_DATA_DIR: tempDir },
 			});
 
@@ -526,7 +530,7 @@ describe("Plugin Lifecycle Integration Tests", () => {
 			const output = execSync(`node src/index.ts init plugin ${fullName}`, {
 				cwd: process.cwd(),
 				encoding: "utf-8",
-				timeout: 5000,
+				timeout: PLUGIN_TEST_TIMEOUT,
 				env: { ...process.env, C8CTL_DATA_DIR: tempDir },
 			});
 
@@ -578,7 +582,7 @@ describe("Plugin Lifecycle Integration Tests", () => {
 			const output = execSync(`node src/index.ts init plugin ${name}`, {
 				cwd: process.cwd(),
 				encoding: "utf-8",
-				timeout: 5000,
+				timeout: PLUGIN_TEST_TIMEOUT,
 				env: { ...process.env, C8CTL_DATA_DIR: tempDir },
 			});
 
@@ -641,7 +645,7 @@ describe("Plugin Lifecycle Integration Tests", () => {
 				{
 					cwd: process.cwd(),
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: PLUGIN_TEST_TIMEOUT,
 				},
 			);
 
@@ -747,7 +751,7 @@ export const commands = {
 				commandOutput = execSync("node src/index.ts scaffold-test arg1 arg2", {
 					cwd: process.cwd(),
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: PLUGIN_TEST_TIMEOUT,
 				});
 			} catch (error) {
 				commandOutput = getExecField(error, "stdout");
@@ -766,7 +770,7 @@ export const commands = {
 			const helpOutput = execSync("node src/index.ts help all", {
 				cwd: process.cwd(),
 				encoding: "utf-8",
-				timeout: 5000,
+				timeout: PLUGIN_TEST_TIMEOUT,
 			});
 
 			assert.ok(
@@ -883,7 +887,7 @@ export const commands = {
 				listOutput = execSync("node src/index.ts list profiles", {
 					cwd: process.cwd(),
 					encoding: "utf-8",
-					timeout: 5000,
+					timeout: PLUGIN_TEST_TIMEOUT,
 				});
 			} catch (error) {
 				listOutput =
@@ -1003,7 +1007,7 @@ export const commands = {
 						cwd: process.cwd(),
 						encoding: "utf-8",
 						stdio: "pipe",
-						timeout: 5000,
+						timeout: PLUGIN_TEST_TIMEOUT,
 					},
 				);
 			} catch (error) {
@@ -1122,7 +1126,7 @@ export const commands = {
 						cwd: process.cwd(),
 						encoding: "utf-8",
 						stdio: "pipe",
-						timeout: 5000,
+						timeout: PLUGIN_TEST_TIMEOUT,
 					},
 				);
 			} catch (error) {
@@ -1247,7 +1251,7 @@ export const commands = {
 			const listOutput = execSync("node src/index.ts list plugins", {
 				cwd: process.cwd(),
 				encoding: "utf-8",
-				timeout: 5000,
+				timeout: PLUGIN_TEST_TIMEOUT,
 				env: cliEnv,
 			});
 			assert.ok(
@@ -1300,7 +1304,6 @@ describe("Plugin help includes examples from plugin metadata", () => {
 	const cliEnv = { ...process.env, C8CTL_DATA_DIR: dataDir };
 	const pluginDir = join(tmpdir(), `plugin-help-test-plugin-${process.pid}`);
 	const pluginName = "help-test-plugin";
-	const PLUGIN_TEST_TIMEOUT = 30000;
 
 	before(() => {
 		mkdirSync(pluginDir, { recursive: true });
