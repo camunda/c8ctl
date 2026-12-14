@@ -479,8 +479,8 @@ describe("Test workflow immutable automation path", () => {
 			job("unit-test"),
 			/needs: \[agentic-revision, lint, typecheck\]/,
 		);
-		assert.match(job("lint"), /node-version: 24/);
-		assert.match(job("typecheck"), /node-version: 24/);
+		assert.match(job("lint"), /node-version: 26/);
+		assert.match(job("typecheck"), /node-version: 26/);
 		for (const command of [
 			"npm run lint",
 			"npm run typecheck",

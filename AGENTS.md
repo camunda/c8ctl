@@ -306,7 +306,7 @@ npm run build && npm test
 
 Never skip the lint and type-check steps before pushing.
 
-- **only use** Node.js 22 LTS (22.20.0 or later, for OpenSSL 3.5 post-quantum TLS) and respect [.nvmrc](.nvmrc)
+- develop on Node.js 26 LTS and respect [.nvmrc](.nvmrc): the release tooling (`semantic-release` 26 and its plugins) needs Node 26.13 or later, and CI's lint, typecheck, architecture and release jobs run on 26. c8ctl itself still supports Node 22.20+ and 24.5+ (`engines`; 22.20 is the first with OpenSSL 3.5 post-quantum TLS), and the unit and integration matrix keeps testing 22, 24 and 26, so don't use an API newer than Node 22 in `src/` (`@types/node` stays on 22 to catch that). On Node 22 or 24, `npm ci` warns `EBADENGINE` for the release tools; that is expected
 - this is a native Node.js project running TS files
 - there is no build step for development. Only compile for test purposes or release.
 - run `npm run build` before `npm test` — this enables the full test suite and prevents build-dependent tests from being skipped. It also catches compilation and type errors early.
