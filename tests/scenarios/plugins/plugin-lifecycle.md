@@ -1,0 +1,467 @@
+---
+fixtures: plugins/js-plugin, plugins/plugin-with-flags
+---
+
+# Plugin lifecycle: load, list, upgrade, downgrade, sync, unload, doctor
+
+Plugins add commands to c8ctl. They are npm packages installed into the plugin
+store (`<dataDir>/plugins`) and tracked in the plugin registry
+(`<dataDir>/plugins.json`). This scenario loads two local fixture plugins from
+`file://` sources, runs one of their commands, inspects them with `list plugin`
+and `doctor plugin`, upgrades, downgrades, synchronizes and unloads them, and
+checks the errors users hit on the way.
+
+Prerequisites: npm on the `PATH` (c8ctl runs it against the plugin store). No
+cluster and no network: both plugins come from the scenario's working
+directory. Loading from the npm registry and the unregistered-plugin guard need
+a registry or a prepared store and are `manual:` steps.
+
+## Phase 1: an empty store
+
+### No plugins installed
+
+```sh
+c8 list plugin
+```
+
+```expect contains
+No c8ctl plugins installed
+```
+
+### doctor lists the built-in plugins and no collisions
+
+```sh
+c8 doctor plugin
+```
+
+```expect contains
+c8ctl-plugin-feel
+```
+
+```expect contains
+No plugin collisions detected.
+```
+
+### doctor --json
+
+```sh
+c8 doctor plugin --json
+```
+
+```expect json
+{"loaded": [{"name": "c8ctl-plugin-feel", "commands": ["feel"]}], "collisions": [], "incompatible": [], "flagCollisions": []}
+```
+
+### Sync with nothing registered
+
+```sh
+c8 sync plugin
+```
+
+```expect contains
+No plugins registered. Nothing to sync.
+```
+
+## Phase 2: load
+
+### load without a name or --from fails
+
+```sh
+c8 load plugin
+```
+
+exit: 1
+
+```expect contains stderr
+Package name or URL required. Usage: c8 load plugin <name> or c8 load plugin --from <url>
+```
+
+### load with a URL as the name fails
+
+```sh
+c8 load plugin https://github.com/org/plugin
+```
+
+exit: 1
+
+```expect contains stderr
+Package name cannot be a URL. If you want to load from a URL, use the --from flag.
+```
+
+### load --from a path without a URL scheme fails
+
+```sh
+c8 load plugin --from ./plugins/js-plugin
+```
+
+exit: 1
+
+```expect contains stderr
+Invalid URL format. Accepted URL formats include file://, https://, git://
+```
+
+### load --from a local directory
+
+```sh
+c8 load plugin --from file://./plugins/js-plugin
+```
+
+```expect contains
+Plugin loaded successfully from URL [Key: file://./plugins/js-plugin]
+```
+
+### load --from --force loads a second plugin
+
+`--force` only matters while the store holds unregistered plugins; on a clean
+store the load works as without it.
+
+```sh
+c8 load plugin --from file://./plugins/plugin-with-flags --force
+```
+
+```expect contains
+Plugin loaded successfully from URL [Key: file://./plugins/plugin-with-flags]
+```
+
+### The plugin's command runs
+
+```sh
+c8 analyze sample
+```
+
+```expect contains
+Analyzing with JavaScript plugin...
+```
+
+```expect contains
+Arguments: sample
+```
+
+### Help lists the plugin's commands
+
+```sh
+c8 help plugins
+```
+
+```expect contains
+Analyze processes and workflows
+```
+
+## Phase 3: list and doctor
+
+### list shows both plugins
+
+```sh
+c8 list plugin
+```
+
+```expect contains
+@c8ctl/sample-js-plugin
+```
+
+```expect contains
+c8ctl-plugin-test-flags
+```
+
+```expect contains
+file://./plugins/js-plugin
+```
+
+### list --json
+
+```sh
+c8 list plugin --json
+```
+
+```expect json
+[{"Name": "@c8ctl/sample-js-plugin", "Version": "1.0.0", "Source": "file://./plugins/js-plugin"}, {"Name": "c8ctl-plugin-test-flags", "Version": "1.0.0"}]
+```
+
+### list --all
+
+```sh
+c8 list plugin --all
+```
+
+```expect contains
+@c8ctl/sample-js-plugin
+```
+
+### manual: list sorts, limits and filters by install date
+
+```sh
+c8 list plugin --sortBy Name --desc --limit 1 --between 2001-01-01..2002-01-01 --dateField installedAt
+```
+
+The output is sorted by name in descending order, shows one row, and only
+plugins installed in 2001 (none). Today the flags are accepted and ignored, and
+`--asc` gives the same order as `--desc`: known bug
+https://github.com/camunda/c8ctl/issues/1246.
+
+### manual: list sorts in ascending order
+
+```sh
+c8 list plugin --sortBy Name --asc
+```
+
+The plugins are sorted by name in ascending order, the opposite of the
+previous step. Known bug https://github.com/camunda/c8ctl/issues/1246.
+
+### doctor lists the loaded plugins and their flag collisions
+
+`plugin-with-flags` declares flags that c8ctl reserves (`--verbose`,
+`--profile`, the `-y` alias); doctor reports them and how they behave.
+
+```sh
+c8 doctor plugin
+```
+
+```expect contains
+@c8ctl/sample-js-plugin       | analyze, validate, config
+```
+
+```expect contains
+Plugin flags that collide with c8ctl global flags (3):
+```
+
+```expect contains
+c8ctl-plugin-test-flags | test-collision          | --verbose          | reserved by c8ctl; never passed to the plugin (read it from ctx)
+```
+
+```expect contains
+No plugin name or command collisions detected.
+```
+
+### doctor --json lists the loaded plugins and the flag collisions
+
+```sh
+c8 doctor plugin --json
+```
+
+```expect json
+{"loaded": [{"name": "@c8ctl/sample-js-plugin", "commands": ["analyze", "validate", "config"]}], "collisions": [], "flagCollisions": [{"plugin": "c8ctl-plugin-test-flags", "command": "test-collision", "flag": "verbose", "kind": "name"}, {"plugin": "c8ctl-plugin-test-flags", "command": "test-short-collision", "flag": "label-value", "kind": "short", "short": "y"}]}
+```
+
+## Phase 4: upgrade and downgrade
+
+### upgrade without a name fails
+
+```sh
+c8 upgrade plugin
+```
+
+exit: 1
+
+```expect contains stderr
+Plugin package required. Usage: c8 upgrade plugin <package>
+```
+
+### upgrade an unknown plugin fails
+
+```sh
+c8 upgrade plugin c8ctl-plugin-not-loaded
+```
+
+exit: 1
+
+```expect contains stderr
+Plugin "c8ctl-plugin-not-loaded" is not registered.
+```
+
+### upgrade a file plugin reinstalls it from its source
+
+```sh
+c8 upgrade plugin @c8ctl/sample-js-plugin
+```
+
+```expect contains
+Plugin upgraded successfully [Key: @c8ctl/sample-js-plugin]
+```
+
+### upgrade --force
+
+```sh
+c8 upgrade plugin c8ctl-plugin-test-flags --force
+```
+
+```expect contains
+Plugin upgraded successfully [Key: c8ctl-plugin-test-flags]
+```
+
+### upgrade a file plugin to a version fails
+
+A file source has no versions to choose from.
+
+```sh
+c8 upgrade plugin @c8ctl/sample-js-plugin 1.2.0
+```
+
+exit: 1
+
+```expect contains stderr
+Cannot upgrade file-based plugin "@c8ctl/sample-js-plugin" to a specific version.
+```
+
+### downgrade without a version fails
+
+```sh
+c8 downgrade plugin @c8ctl/sample-js-plugin
+```
+
+exit: 1
+
+```expect contains stderr
+Plugin version required.
+```
+
+### downgrade an unknown plugin fails
+
+```sh
+c8 downgrade plugin c8ctl-plugin-not-loaded 1.0.0
+```
+
+exit: 1
+
+```expect contains stderr
+Plugin "c8ctl-plugin-not-loaded" is not registered.
+```
+
+### downgrade a file plugin fails
+
+```sh
+c8 downgrade plugin @c8ctl/sample-js-plugin 0.9.0 --force
+```
+
+exit: 1
+
+```expect contains stderr
+Cannot downgrade file-based plugin "@c8ctl/sample-js-plugin" by version.
+```
+
+### manual: load, upgrade and downgrade a plugin from the npm registry
+
+Needs the npm registry and a published plugin with at least two versions
+(here `c8ctl-plugin-example`; use any published c8ctl plugin).
+
+```sh
+c8 load plugin c8ctl-plugin-example
+```
+
+Check that `c8 list plugin` shows it with the npm package name as its source,
+`c8 upgrade plugin c8ctl-plugin-example` installs the latest version,
+`c8 downgrade plugin c8ctl-plugin-example <older version>` installs that
+version (the Version column changes), and
+`c8 load plugin c8ctl-plugin-does-not-exist-xyz` fails with exit code 1 and
+"Check that the plugin name/URL is correct and you have network access".
+
+## Phase 5: sync
+
+### sync rebuilds the registered plugins
+
+```sh
+c8 sync plugin
+```
+
+```expect contains
+Synced: 2 plugin(s)
+```
+
+```expect contains
+All plugins synced successfully!
+```
+
+### sync --force
+
+```sh
+c8 sync plugin --force
+```
+
+```expect contains
+All plugins synced successfully!
+```
+
+## Phase 6: unload
+
+### unload without a name fails
+
+```sh
+c8 unload plugin
+```
+
+exit: 1
+
+```expect contains stderr
+Plugin package required. Usage: c8 unload plugin <package>
+```
+
+### unload an unknown plugin fails
+
+```sh
+c8 unload plugin c8ctl-plugin-not-loaded
+```
+
+exit: 1
+
+```expect contains stderr
+Plugin "c8ctl-plugin-not-loaded" is neither registered nor installed in the global plugins directory.
+```
+
+### unload a plugin
+
+```sh
+c8 unload plugin @c8ctl/sample-js-plugin
+```
+
+```expect contains
+Plugin unloaded successfully [Key: @c8ctl/sample-js-plugin]
+```
+
+### unload --force
+
+```sh
+c8 unload plugin c8ctl-plugin-test-flags --force
+```
+
+```expect contains
+Plugin unloaded successfully [Key: c8ctl-plugin-test-flags]
+```
+
+### The store is empty again
+
+```sh
+c8 list plugin
+```
+
+```expect contains
+No c8ctl plugins installed
+```
+
+### The plugin's command is gone
+
+```sh
+c8 help plugins
+```
+
+```expect not-contains
+Analyze processes and workflows
+```
+
+### manual: the store guard and --force with an unregistered plugin
+
+Prepare an unregistered (limbo) plugin: load a plugin from a file source, then
+delete its entry from `<dataDir>/plugins.json` (the plugin stays in
+`<dataDir>/plugins/node_modules`).
+
+```sh
+c8 unload plugin <name>
+```
+
+Check that:
+
+- `c8 list plugin` shows it as `⚠ Not in registry (limbo)`.
+- `c8 load plugin --from file://<other plugin>` fails with exit code 1 and
+  "Not modifying the plugin store: it holds unregistered plugin(s) <name>";
+  with `--force` it warns and loads.
+- `c8 unload plugin <name>` fails with exit code 1 and "is installed in
+  node_modules but not in the registry (limbo state)"; with `--force` it
+  removes the plugin's directory and nothing else.
