@@ -569,6 +569,7 @@ Create a resource (process instance, identity)
 | `--bpmnProcessId` | string |  | BPMN process ID (alias for --processDefinitionId) |
 | `--businessId` | string |  | Business ID for the process instance (Camunda 8.9+) |
 | `--variables` | string |  | JSON variables (or @file.json / @- to read from file/stdin) |
+| `--startElementId` | string |  | Start the instance at this element instead of the start event (repeatable) |
 | `--awaitCompletion` | boolean |  | Wait for process to complete |
 | `--fetchVariables` | boolean |  | Fetch result variables on completion |
 | `--requestTimeout` | string |  | Await timeout in milliseconds |
@@ -659,6 +660,7 @@ Create a resource (process instance, identity)
 ```bash
 c8ctl create pi --id=myProcess --businessId=order-123       # Create a process instance with a Business ID
 c8ctl create pi --id=myProcess --awaitCompletion            # Create and await completion
+c8ctl create pi --id=myProcess --startElementId=Activity_1 --startElementId=Activity_2  # Create a process instance starting at specific elements
 c8ctl create user --username=john --name='John Doe' --email=john@example.com --password=secret  # Create a user
 c8ctl create cluster-variable MY_VAR --value='{"url":"https://example.org"}'  # Create a global cluster variable
 ```
@@ -667,14 +669,16 @@ c8ctl create cluster-variable MY_VAR --value='{"url":"https://example.org"}'  # 
 
 ### `delete`
 
-Delete a resource by key
+Delete a resource by key. Deleting a process definition stops new instances from starting and drains it: running instances finish first, then the definition is removed. History is kept unless you pass --deleteHistory (Camunda 8.9+), which deletes the history of process and decision requirements definitions and is ignored for other resources (forms, ...).
 
 **Usage:** `c8ctl delete <resource> <key>`
 
-**Resources:** user, role, group, tenant, auth (authorization), mapping-rule, cluster-variable
+**Resources:** pd (process-definition), resource, user, role, group, tenant, auth (authorization), mapping-rule, cluster-variable
 
 **Positional arguments:**
 
+- **process-definition:** `<key>` (optional)
+- **resource:** `<key>` (required)
 - **user:** `<username>` (required)
 - **role:** `<roleId>` (required)
 - **group:** `<groupId>` (required)
@@ -694,10 +698,33 @@ Delete a resource by key
 
 </details>
 
+<details>
+<summary><code>process-definition</code> (<code>pd</code>)</summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--processDefinitionId` | string |  | Delete every version of this BPMN process ID (or one with --version) |
+| `--tenantId` | string |  | Tenant ID (only with --processDefinitionId) |
+| `--deleteHistory` | boolean |  | Also delete the historic data of the definition, once its running instances finished (Camunda 8.9+) |
+
+</details>
+
+<details>
+<summary><code>resource</code></summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--deleteHistory` | boolean |  | Also delete the historic data (process and decision requirements definitions; ignored for forms and other resources; Camunda 8.9+) |
+
+</details>
+
 **Examples:**
 
 ```bash
 c8ctl delete user john                                      # Delete user
+c8ctl delete pd 2251799813685249                            # Delete one process definition version (running instances finish first)
+c8ctl delete pd --processDefinitionId order-process --yes   # Delete every version of a process ID
+c8ctl delete resource 2251799813686001                      # Delete a deployed resource (decision requirements, form, ...) by key
 ```
 
 ---
@@ -862,6 +889,7 @@ Create and await process instance completion (server-side waiting)
 | `--bpmnProcessId` | string |  | BPMN process ID (alias for --processDefinitionId) |
 | `--businessId` | string |  | Business ID for the process instance (Camunda 8.9+) |
 | `--variables` | string |  | JSON variables (or @file.json / @- to read from file/stdin) |
+| `--startElementId` | string |  | Start the instance at this element instead of the start event (repeatable) |
 | `--fetchVariables` | boolean |  | Fetch result variables on completion |
 | `--requestTimeout` | string |  | Await timeout in milliseconds |
 
@@ -891,6 +919,8 @@ Complete a user task or job
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
 | `--variables` | string |  | JSON variables (or @file.json / @- to read from file/stdin) |
+| `--line` | string |  | Without a resource: list what can come next at the end of this partial command line |
+| `--tokens` | string |  | Without a resource: like --line, as comma-separated completed words |
 
 ---
 
@@ -1282,6 +1312,7 @@ Load a c8ctl plugin (npm registry or URL)
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
 | `--from` | string |  | Load plugin from URL |
+| `--force` | boolean |  | Modify the plugin store even while it holds unregistered plugins |
 
 **Examples:**
 
@@ -1310,7 +1341,7 @@ Unload a c8ctl plugin (npm uninstall wrapper)
 
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
-| `--force` | boolean |  | Force unload without confirmation |
+| `--force` | boolean |  | Remove an unregistered plugin, or unload while the store holds unregistered plugins |
 
 ---
 
@@ -1325,6 +1356,12 @@ Upgrade a plugin (respects source type)
 **Positional arguments:**
 
 - **plugin:** `<package>` (required), `<version>` (optional)
+
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--force` | boolean |  | Modify the plugin store even while it holds unregistered plugins |
 
 **Examples:**
 
@@ -1347,6 +1384,12 @@ Downgrade a plugin to a specific version
 
 - **plugin:** `<package>` (required), `<version>` (required)
 
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--force` | boolean |  | Modify the plugin store even while it holds unregistered plugins |
+
 ---
 
 ### `sync`
@@ -1354,6 +1397,12 @@ Downgrade a plugin to a specific version
 Synchronize plugins from registry (rebuild/reinstall)
 
 **Resources:** plugin
+
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--force` | boolean |  | Modify the plugin store even while it holds unregistered plugins |
 
 **Examples:**
 
@@ -1407,7 +1456,7 @@ Set active profile or tenant
 **Positional arguments:**
 
 - **profile:** `<name>` (optional)
-- **tenant:** `<tenantId>` (required)
+- **tenant:** `<tenantId>` (optional)
 
 **Flags:**
 
@@ -1419,6 +1468,7 @@ Set active profile or tenant
 
 ```bash
 c8ctl use profile prod                                      # Set active profile
+c8ctl use tenant --none                                     # Clear active tenant
 ```
 
 ---
@@ -1556,7 +1606,7 @@ Call any Orchestration Cluster API operation; run 'c8ctl cluster-api --help' for
 | `--reset` | boolean |  | refresh: drop the refreshed catalog and use the SDK's again |
 | `--ref` | string |  | refresh: git ref of the spec repository (branch, tag or SHA; default main) |
 | `--repo` | string |  | refresh: spec repository (default https://github.com/camunda/camunda.git) |
-| `--from-cluster` | boolean |  | refresh: use the spec the connected cluster serves (/v3/api-docs) |
+| `--from-cluster` | boolean |  | refresh: use the Orchestration Cluster API spec the connected cluster serves (/v3/api-docs/Orchestration Cluster API) |
 
 **Examples:**
 
@@ -1595,6 +1645,7 @@ Each command is generated from the SDK's spec metadata: path parameters are posi
 | `c8ctl cluster-api batch-operation suspend <batchOperationKey>` | `suspendBatchOperation` | Suspend Batch operation |
 | `c8ctl cluster-api batch-operation-items search` | `searchBatchOperationItems` | Search batch operation items |
 | `c8ctl cluster-api batch-operations search` | `searchBatchOperations` | Search batch operations |
+| `c8ctl cluster-api cases search` | `searchCases` | Search cases |
 | `c8ctl cluster-api client-from-group unassign <groupId> <clientId>` | `unassignClientFromGroup` | Unassign a client from a group |
 | `c8ctl cluster-api client-from-tenant unassign <tenantId> <clientId>` | `unassignClientFromTenant` | Unassign a client from a tenant |
 | `c8ctl cluster-api client-to-group assign <groupId> <clientId>` | `assignClientToGroup` | Assign a client to a group |
@@ -1807,7 +1858,7 @@ Each command is generated from the SDK's spec metadata: path parameters are posi
 | `c8ctl cluster-api user-task assign <userTaskKey>` | `assignUserTask` | Assign user task |
 | `c8ctl cluster-api user-task complete <userTaskKey>` | `completeUserTask` | Complete user task |
 | `c8ctl cluster-api user-task get <userTaskKey>` | `getUserTask` | Get user task |
-| `c8ctl cluster-api user-task lookup <userTaskKey>` | `lookupUserTask` | Look up an active user task (alpha) |
+| `c8ctl cluster-api user-task lookup <userTaskKey>` | `lookupUserTask` | Look up an active user task |
 | `c8ctl cluster-api user-task unassign <userTaskKey>` | `unassignUserTask` | Unassign user task |
 | `c8ctl cluster-api user-task update <userTaskKey>` | `updateUserTask` | Update user task |
 | `c8ctl cluster-api user-task-audit-logs search <userTaskKey>` | `searchUserTaskAuditLogs` | Search user task audit logs |
@@ -1940,11 +1991,37 @@ Start a STDIO MCP proxy (bridges local MCP clients to remote Camunda 8)
 
 **Usage:** `c8ctl mcp-proxy [mcp-path]`
 
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--poll-interval` | string |  | Seconds between polls of the remote tool list; on change, MCP clients are notified (default: 15, 0 disables) |
+
 ---
 
 ### `feedback`
 
 Open the feedback page to report issues or request features
+
+---
+
+### `catalog`
+
+Show every command (built-ins, plugins, cluster-api, hub, extensions) as one catalog; use --json
+
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--namespace` | string |  | Only this namespace: built-in, plugins, cluster-api, hub, or an extension name |
+| `--resource` | string |  | Only commands on this resource (any alias) |
+
+**Examples:**
+
+```bash
+c8ctl catalog --json                                        # Every command as JSON
+c8ctl catalog --json --namespace built-in --resource pi     # Built-in commands on process instances
+```
 
 ---
 
@@ -1955,6 +2032,12 @@ Show help (run 'c8ctl help \<command>' for details)
 **Usage:** `c8ctl help [command]`
 
 **Aliases:** `menu`
+
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--output` | string |  | Output format for this help invocation: "json" or "text" (does not persist; --json takes precedence) |
 
 ---
 

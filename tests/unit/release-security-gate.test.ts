@@ -72,6 +72,21 @@ describe("release security gate", () => {
 		}
 	});
 
+	test("the gate loads its script from the release its workflow comes from", () => {
+		// The gate checks camunda/sdk-infra out at `sdk-infra-ref` and runs the
+		// script from there, so a ref left behind on a `uses:` bump runs one
+		// release's workflow with another release's code.
+		const gate = jobBlock(workflow, "security-gate");
+		const uses = gate.match(/sdk-security-gate\.yml@(\S+)/)?.[1];
+		const ref = gate.match(/sdk-infra-ref:\s*(\S+)/)?.[1];
+		assert.ok(uses, "security-gate must pin the gate workflow");
+		assert.strictEqual(
+			ref,
+			uses,
+			"sdk-infra-ref must match the sdk-security-gate.yml pin",
+		);
+	});
+
 	test("the gate is not weakened in the workflow", () => {
 		const gate = jobBlock(workflow, "security-gate");
 		// `report` turns findings into warnings; overrides go through the

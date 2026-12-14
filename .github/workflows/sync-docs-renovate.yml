@@ -1,0 +1,176 @@
+# Regenerate the command reference on Renovate PRs that change dependencies.
+#
+# Renovate does not run repo scripts, so an SDK upgrade that adds or changes
+# operations leaves docs/command-reference.md and README.md stale. This
+# workflow runs both syncs on the PR branch and commits the result.
+#
+# The push uses the GitHub App token: a push with GITHUB_TOKEN does not
+# trigger CI, so the PR could never pass its required checks. Only same-repo
+# branches opened by the Renovate bot are handled; fork code never runs with
+# the App token.
+#
+# Regeneration runs `npm ci`, which executes the upgraded dependencies'
+# lifecycle scripts. So it runs in its own job without any write credential
+# and hands only the two generated files to the publish job, which mints the
+# App token, checks that exactly those files arrived and commits them.
+name: Sync docs (Renovate)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - package.json
+      - package-lock.json
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-docs-renovate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  regenerate:
+    name: Regenerate command reference
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == 'renovate[bot]' &&
+      startsWith(github.event.pull_request.head.ref, 'renovate/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Skip our own regeneration commit
+        id: guard
+        run: |
+          if [ "$(git log -1 --format=%s)" = "docs: regenerate command reference" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node.js
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Install dependencies
+        if: steps.guard.outputs.skip != 'true'
+        run: npm ci
+
+      - name: Regenerate docs
+        id: diff
+        if: steps.guard.outputs.skip != 'true'
+        run: |
+          npm run sync:docs
+          npm run sync:readme
+          # Stage first: a missing (untracked) reference must count as a change.
+          git add -- docs/command-reference.md README.md
+          if git diff --cached --quiet -- docs/command-reference.md README.md; then
+            echo "Command reference is up to date."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            mkdir -p "$RUNNER_TEMP/generated/docs"
+            cp docs/command-reference.md "$RUNNER_TEMP/generated/docs/command-reference.md"
+            cp README.md "$RUNNER_TEMP/generated/README.md"
+          fi
+
+      - name: Upload generated docs
+        if: steps.diff.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: generated-docs
+          path: ${{ runner.temp }}/generated/
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Commit regenerated command reference
+    needs: regenerate
+    if: needs.regenerate.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # Vault login for the App token
+
+    steps:
+      - name: Download generated docs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: generated-docs
+          path: ${{ runner.temp }}/generated
+
+      - name: Check the artifact holds only the generated files
+        run: |
+          cd "$RUNNER_TEMP/generated"
+          actual=$(find . -mindepth 1 \( -type f -o -type l -o -type d \) | LC_ALL=C sort | tr '\n' ' ')
+          expected="./README.md ./docs ./docs/command-reference.md "
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::Unexpected artifact contents: $actual"
+            exit 1
+          fi
+          if [ -L README.md ] || [ -L docs ] || [ -L docs/command-reference.md ]; then
+            echo "::error::Artifact must not contain symlinks"
+            exit 1
+          fi
+
+      - name: Import App credentials
+        id: secrets
+        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
+        with:
+          url: ${{ secrets.VAULT_ADDR }}
+          method: jwt
+          path: ${{ secrets.VAULT_JWT_PATH }}
+          role: ${{ secrets.VAULT_JWT_ROLE }}
+          jwtGithubAudience: ${{ secrets.VAULT_JWT_AUDIENCE }}
+          exportEnv: false
+          secrets: |
+            secret/data/products/agentic-experience/github.com/apps/camunda/camunda-sdk-automation GITHUB_APP_ID | APP_ID ;
+            secret/data/products/agentic-experience/github.com/apps/camunda/camunda-sdk-automation GITHUB_APP_PRIVATE_KEY | APP_PRIVATE_KEY ;
+
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ steps.secrets.outputs.APP_ID }}
+          private-key: ${{ steps.secrets.outputs.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      # The same commit the regenerate job read: if the branch moved since,
+      # the push below is not a fast-forward and fails.
+      - name: Checkout PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: true # the commit step pushes
+
+      - name: Commit and push changes
+        run: |
+          cp "$RUNNER_TEMP/generated/docs/command-reference.md" docs/command-reference.md
+          cp "$RUNNER_TEMP/generated/README.md" README.md
+          git add -- docs/command-reference.md README.md
+          if git diff --cached --quiet -- docs/command-reference.md README.md; then
+            echo "Command reference is up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "docs: regenerate command reference"
+          git push origin "HEAD:refs/heads/${HEAD_REF}"
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}

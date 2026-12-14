@@ -6,16 +6,19 @@
 
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { COMMAND_DISPATCH } from "./command-dispatch.ts";
+import { COMMAND_DISPATCH, completeQueryCommand } from "./command-dispatch.ts";
 import { runExtensionCommand } from "./commands/extension.ts";
 import {
 	c8ctl,
 	createClient,
+	DataDirWriteError,
+	dataDirErrorMessage,
 	describeUnsupportedNode,
 	getLogger,
 	getModelerDataDir,
 	getUserDataDir,
 	loadSessionState,
+	printSessionNotice,
 	printUpdateNotification,
 	resolveTenantId,
 	SilentError,
@@ -24,6 +27,7 @@ import {
 } from "./core/index.ts";
 import {
 	analyzePluginFlags,
+	COMMAND_REGISTRY,
 	type CommandContext,
 	commandRegistryEntries,
 	createDryRun,
@@ -88,11 +92,13 @@ function bool(value: unknown): boolean | undefined {
  * is the API's latest-version selector.
  */
 function parseVersionFlag(values: Record<string, unknown>): number | undefined {
-	return values.version && typeof values.version === "string"
-		? /^-?\d+$/.test(values.version)
-			? Number(values.version)
-			: Number.NaN
-		: undefined;
+	const raw = values.version;
+	if (raw === undefined || raw === false) return undefined;
+	// A bare `--version` (true) or `--version=` ("") is NaN, not "not given",
+	// so readers reject it instead of acting on all versions.
+	return typeof raw === "string" && /^-?\d+$/.test(raw)
+		? Number(raw)
+		: Number.NaN;
 }
 
 /**
@@ -325,6 +331,7 @@ async function main() {
 
 	const unsupportedNode = describeUnsupportedNode();
 	if (unsupportedNode) getLogger().warn(unsupportedNode);
+	printSessionNotice();
 
 	// Load installed plugins, then the runtime extensions (from their cache;
 	// a built-in or plugin command always wins over an extension name).
@@ -457,9 +464,42 @@ async function main() {
 		rawVerb === "--help" ||
 		rawVerb === "-h"
 	) {
-		// Check if user wants help for a specific command
-		if (resource) {
-			await showCommandHelp(resource);
+		// `c8ctl help --output json|text`: honour `--output` as a
+		// per-invocation output-mode override for help, like `--json`, instead
+		// of treating its value as the command to describe. Reparse with the
+		// global options so values of global string flags (`--profile demo`)
+		// stay attached to their flag and never become the help topic.
+		const helpParsed = parseFlags({
+			args: stage1.rest,
+			options: {
+				...globalOptions(),
+				output: {
+					type: COMMAND_REGISTRY.help.flags.output.type,
+					multiple: true,
+				},
+			},
+		});
+		const rawOutput = helpParsed.values.output;
+		const outputs = Array.isArray(rawOutput) ? rawOutput : [];
+		if (outputs.length > 1) {
+			logger.error("--output may only be given once.");
+			process.exit(1);
+		}
+		if (outputs.length === 1) {
+			const mode = outputs[0];
+			if (mode !== "json" && mode !== "text") {
+				logger.error(
+					`Invalid --output value: ${typeof mode === "string" ? mode : "(none)"}. Use "json" or "text".`,
+				);
+				process.exit(1);
+			}
+			if (values.json !== true) c8ctl.outputMode = mode;
+		}
+		const [helpResource, ...helpWords] = helpParsed.positionals;
+		// Check if user wants help for a specific command (and resource:
+		// `c8ctl help search pi`, or `c8ctl help pi search`)
+		if (helpResource) {
+			await showCommandHelp(helpResource, helpWords, { topic: true });
 		} else {
 			showHelp();
 		}
@@ -764,13 +804,27 @@ async function main() {
 	// Derived from COMMAND_REGISTRY.requiresResource.
 	// help/completion are dispatched before this point.
 	// If --help is passed, show verb help instead of the resource error.
-	if (!resource && VERB_REQUIRES_RESOURCE.has(verb)) {
+	// `c8ctl complete --line '…'` / `--tokens …` with no resource is the
+	// completion query (#1194), not `complete ut|job <key>`.
+	const isCompletionQuery =
+		verb === "complete" &&
+		!resource &&
+		(values.line !== undefined || values.tokens !== undefined);
+	if (!resource && VERB_REQUIRES_RESOURCE.has(verb) && !isCompletionQuery) {
 		if (values.help) {
 			showVerbResources(verb);
 			return;
 		}
 		showVerbResources(verb);
 		process.exit(1);
+	}
+	if (isCompletionQuery) {
+		await completeQueryCommand.execute(
+			commandContext({ values, logger, resource: "", args, sortOrder, limit }),
+			values,
+			args,
+		);
+		return;
 	}
 
 	// Flag validation — run all registered validators before dispatch.
@@ -840,6 +894,16 @@ try {
 				// A SilentError carries a message that is already the complete,
 				// user-facing diagnosis (see core/errors.ts). Render it as one
 				// error line — "Unexpected error" plus a stack would bury it.
+				if (error instanceof DataDirWriteError) {
+					getLogger(c8ctl.outputMode).error(
+						dataDirErrorMessage(error),
+						undefined,
+						{
+							code: error.code,
+						},
+					);
+					process.exit(1);
+				}
 				if (error instanceof SilentError) {
 					getLogger(c8ctl.outputMode).error(error.message);
 					process.exit(1);

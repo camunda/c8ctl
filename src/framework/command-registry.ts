@@ -423,6 +423,13 @@ const CREATE_PI_FLAGS = {
 		type: "string",
 		description: "JSON variables (or @file.json / @- to read from file/stdin)",
 	},
+	startElementId: {
+		type: "string",
+		multiple: true,
+		rejectEmpty: true,
+		description:
+			"Start the instance at this element instead of the start event (repeatable)",
+	},
 	awaitCompletion: {
 		type: "boolean",
 		description: "Wait for process to complete",
@@ -1015,6 +1022,42 @@ const SUSPEND_RESUME_PD_FLAGS = {
 	},
 } as const satisfies Record<string, FlagDef>;
 
+/**
+ * `delete pd`: a key deletes one process definition version;
+ * `--processDefinitionId` deletes every version of a process (or one with
+ * `--version`).
+ */
+const DELETE_PD_FLAGS = {
+	processDefinitionId: {
+		type: "string",
+		description:
+			"Delete every version of this BPMN process ID (or one with --version)",
+		validate: ProcessDefinitionId.assumeExists,
+	},
+	tenantId: {
+		type: "string",
+		description: "Tenant ID (only with --processDefinitionId)",
+		validate: TenantId.assumeExists,
+	},
+	deleteHistory: {
+		type: "boolean",
+		description:
+			"Also delete the historic data of the definition, once its running instances finished (Camunda 8.9+)",
+	},
+} as const satisfies Record<string, FlagDef>;
+
+const DELETE_RESOURCE_FLAGS = {
+	deleteHistory: {
+		type: "boolean",
+		description:
+			"Also delete the historic data (process and decision requirements definitions; ignored for forms and other resources; Camunda 8.9+)",
+	},
+} as const satisfies Record<string, FlagDef>;
+
+const DELETE_RESOURCE_POSITIONALS = [
+	{ name: "key", required: true },
+] as const satisfies readonly PositionalDef[];
+
 const GET_INCIDENT_POSITIONALS = [
 	{
 		name: "key",
@@ -1101,7 +1144,7 @@ const CLUSTER_CATALOG_REFRESH_FLAGS: Record<string, FlagDef> = {
 	"from-cluster": {
 		type: "boolean",
 		description:
-			"refresh: use the spec the connected cluster serves (/v3/api-docs)",
+			"refresh: use the Orchestration Cluster API spec the connected cluster serves (/v3/api-docs/Orchestration Cluster API)",
 	},
 };
 
@@ -1243,6 +1286,16 @@ export function apiCatalogFlags(catalog: ApiCatalog): Record<string, FlagDef> {
 					type: "string" as const,
 					multiple: true,
 					description: `File to upload, repeatable (multipart operations: ${operations.join(", ")})`,
+					rejectEmpty: true,
+				},
+			]),
+		),
+		...Object.fromEntries(
+			[...catalog.bodyFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					description: `Request body field of ${operations.join(", ")} (--body wins on conflict)`,
 					rejectEmpty: true,
 				},
 			]),
@@ -1608,6 +1661,11 @@ export const COMMAND_REGISTRY = {
 			},
 			{
 				command:
+					"c8ctl create pi --id=myProcess --startElementId=Activity_1 --startElementId=Activity_2",
+				description: "Create a process instance starting at specific elements",
+			},
+			{
+				command:
 					"c8ctl create user --username=john --name='John Doe' --email=john@example.com --password=secret",
 				description: "Create a user",
 			},
@@ -1673,7 +1731,8 @@ export const COMMAND_REGISTRY = {
 
 	delete: {
 		description: "Delete resource",
-		helpDescription: "Delete a resource by key",
+		helpDescription:
+			"Delete a resource by key. Deleting a process definition stops new instances from starting and drains it: running instances finish first, then the definition is removed. History is kept unless you pass --deleteHistory (Camunda 8.9+), which deletes the history of process and decision requirements definitions and is ignored for other resources (forms, ...).",
 		helpResource: "<resource> <key>",
 		hasDetailedHelp: true,
 		helpFooterLabel: "Show delete command with all flags",
@@ -1681,8 +1740,24 @@ export const COMMAND_REGISTRY = {
 		requiresResource: true,
 		helpExamples: [
 			{ command: "c8ctl delete user john", description: "Delete user" },
+			{
+				command: "c8ctl delete pd 2251799813685249",
+				description:
+					"Delete one process definition version (running instances finish first)",
+			},
+			{
+				command: "c8ctl delete pd --processDefinitionId order-process --yes",
+				description: "Delete every version of a process ID",
+			},
+			{
+				command: "c8ctl delete resource 2251799813686001",
+				description:
+					"Delete a deployed resource (decision requirements, form, ...) by key",
+			},
 		],
 		resources: [
+			"pd",
+			"resource",
 			"user",
 			"role",
 			"group",
@@ -1694,8 +1769,12 @@ export const COMMAND_REGISTRY = {
 		flags: {},
 		resourceFlags: {
 			"cluster-variable": CLUSTER_VARIABLE_TENANT_FLAG,
+			"process-definition": DELETE_PD_FLAGS,
+			resource: DELETE_RESOURCE_FLAGS,
 		},
 		resourcePositionals: {
+			"process-definition": SUSPEND_RESUME_PD_POSITIONALS,
+			resource: DELETE_RESOURCE_POSITIONALS,
 			user: GET_USER_POSITIONALS,
 			role: GET_ROLE_POSITIONALS,
 			group: GET_GROUP_POSITIONALS,
@@ -1927,6 +2006,13 @@ export const COMMAND_REGISTRY = {
 				description:
 					"JSON variables (or @file.json / @- to read from file/stdin)",
 			},
+			startElementId: {
+				type: "string",
+				multiple: true,
+				rejectEmpty: true,
+				description:
+					"Start the instance at this element instead of the start event (repeatable)",
+			},
 			fetchVariables: {
 				type: "boolean",
 				description: "Fetch result variables on completion",
@@ -1953,7 +2039,21 @@ export const COMMAND_REGISTRY = {
 				description:
 					"JSON variables (or @file.json / @- to read from file/stdin)",
 			},
+			line: {
+				type: "string",
+				description:
+					"Without a resource: list what can come next at the end of this partial command line",
+			},
+			tokens: {
+				type: "string",
+				description:
+					"Without a resource: like --line, as comma-separated completed words",
+			},
 		},
+		helpNotes: [
+			"Completion query (no resource): c8ctl complete --json --line 'c8ctl search pi --st'",
+			"  lists the verbs, resources, flags or flag values that can come next.",
+		],
 		resourcePositionals: {
 			"user-task": [
 				{
@@ -2471,6 +2571,11 @@ export const COMMAND_REGISTRY = {
 				type: "string",
 				description: "Load plugin from URL",
 			},
+			force: {
+				type: "boolean",
+				description:
+					"Modify the plugin store even while it holds unregistered plugins",
+			},
 		},
 		resourcePositionals: {
 			plugin: [
@@ -2489,7 +2594,8 @@ export const COMMAND_REGISTRY = {
 		flags: {
 			force: {
 				type: "boolean",
-				description: "Force unload without confirmation",
+				description:
+					"Remove an unregistered plugin, or unload while the store holds unregistered plugins",
 			},
 		},
 		aliases: ["rm"],
@@ -2517,7 +2623,13 @@ export const COMMAND_REGISTRY = {
 			},
 		],
 		resources: ["plugin"],
-		flags: {},
+		flags: {
+			force: {
+				type: "boolean",
+				description:
+					"Modify the plugin store even while it holds unregistered plugins",
+			},
+		},
 		resourcePositionals: {
 			plugin: [
 				{ name: "package", required: true },
@@ -2532,7 +2644,13 @@ export const COMMAND_REGISTRY = {
 		mutating: false,
 		requiresResource: true,
 		resources: ["plugin"],
-		flags: {},
+		flags: {
+			force: {
+				type: "boolean",
+				description:
+					"Modify the plugin store even while it holds unregistered plugins",
+			},
+		},
 		resourcePositionals: {
 			plugin: [
 				{ name: "package", required: true },
@@ -2550,7 +2668,13 @@ export const COMMAND_REGISTRY = {
 			{ command: "c8ctl sync plugin", description: "Synchronize plugins" },
 		],
 		resources: ["plugin"],
-		flags: {},
+		flags: {
+			force: {
+				type: "boolean",
+				description:
+					"Modify the plugin store even while it holds unregistered plugins",
+			},
+		},
 	},
 
 	init: {
@@ -2601,6 +2725,10 @@ export const COMMAND_REGISTRY = {
 		requiresResource: true,
 		helpExamples: [
 			{ command: "c8ctl use profile prod", description: "Set active profile" },
+			{
+				command: "c8ctl use tenant --none",
+				description: "Clear active tenant",
+			},
 		],
 		resources: ["profile", "tenant"],
 		flags: {
@@ -2614,7 +2742,7 @@ export const COMMAND_REGISTRY = {
 				{ name: "name", required: false },
 			] as const satisfies readonly PositionalDef[],
 			tenant: [
-				{ name: "tenantId", required: true },
+				{ name: "tenantId", required: false },
 			] as const satisfies readonly PositionalDef[],
 		},
 	},
@@ -2826,7 +2954,13 @@ export const COMMAND_REGISTRY = {
 		mutating: false,
 		requiresResource: false,
 		resources: [],
-		flags: {},
+		flags: {
+			"poll-interval": {
+				type: "string",
+				description:
+					"Seconds between polls of the remote tool list; on change, MCP clients are notified (default: 15, 0 disables)",
+			},
+		},
 		helpNotes: [
 			"MCP paths:",
 			"  /mcp/cluster      Cluster administration tools (default)",
@@ -2850,6 +2984,36 @@ export const COMMAND_REGISTRY = {
 		flags: {},
 	},
 
+	catalog: {
+		description: "Show every command as one catalog (for agents)",
+		helpDescription:
+			"Show every command (built-ins, plugins, cluster-api, hub, extensions) as one catalog; use --json",
+		mutating: false,
+		requiresResource: false,
+		resources: [],
+		flags: {
+			namespace: {
+				type: "string",
+				description:
+					"Only this namespace: built-in, plugins, cluster-api, hub, or an extension name",
+			},
+			resource: {
+				type: "string",
+				description: "Only commands on this resource (any alias)",
+			},
+		},
+		helpExamples: [
+			{
+				command: "c8ctl catalog --json",
+				description: "Every command as JSON",
+			},
+			{
+				command: "c8ctl catalog --json --namespace built-in --resource pi",
+				description: "Built-in commands on process instances",
+			},
+		],
+	},
+
 	help: {
 		description: "Show help",
 		helpResource: "[command]",
@@ -2857,7 +3021,13 @@ export const COMMAND_REGISTRY = {
 		mutating: false,
 		requiresResource: false,
 		resources: [],
-		flags: {},
+		flags: {
+			output: {
+				type: "string",
+				description:
+					'Output format for this help invocation: "json" or "text" (does not persist; --json takes precedence)',
+			},
+		},
 		aliases: ["menu"],
 	},
 

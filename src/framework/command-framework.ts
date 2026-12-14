@@ -28,6 +28,7 @@ import type {
 	Target,
 } from "../core/index.ts";
 import {
+	assertNoDotSegmentOperationParams,
 	getLogger,
 	handleCommandError,
 	type Logger,
@@ -600,7 +601,8 @@ export function renderResult(result: CommandResult, ctx: CommandContext): void {
 			logger.output(result.content);
 			break;
 		case "dryRun":
-			logger.json(result.info);
+			// --fields meant for the response must not empty the preview.
+			logger.json(result.info, { fields: "preview" });
 			break;
 		case "info":
 			// An info result is the command's answer (e.g. "no form").
@@ -684,6 +686,10 @@ export function previewRequest(
 	request: PreviewableRequest,
 	profile?: string,
 ): DryRunRequestPreview {
+	assertNoDotSegmentOperationParams(
+		request.operation,
+		"input" in request ? request.input : request.pathParams,
+	);
 	if ("input" in request) {
 		const { method, url, body } = buildOperationRequest(
 			request.operation,

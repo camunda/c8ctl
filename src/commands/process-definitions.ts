@@ -3,13 +3,16 @@
  * services.
  */
 
+import { C8ctlError, isC8ctlError } from "../core/index.ts";
 import {
 	clusterInputOf,
+	confirm,
 	defineCommand,
 	defineServiceCommand,
 } from "../framework/index.ts";
 import {
 	callOperation,
+	callPagedOperation,
 	getProcessDefinition,
 	getProcessDefinitionRequest,
 	getProcessDefinitionXml,
@@ -222,6 +225,240 @@ export const resumeProcessDefinitionCommand = defineCommand(
 			kind: "list",
 			items: suspensionRows(result),
 			emptyMessage: "No process definition versions were affected",
+		};
+	},
+);
+
+// ─── delete pd / resource ────────────────────────────────────────────────────
+
+const DELETE_PD_USAGE =
+	"Usage: c8 delete pd <key> [--deleteHistory], or c8 delete pd --processDefinitionId <id> [--version <n>] [--tenantId <id>] [--deleteHistory] [--yes]";
+
+function deleteResourceBody(resourceKey: string, deleteHistory?: boolean) {
+	return {
+		resourceKey,
+		...(deleteHistory && { deleteHistory }),
+	};
+}
+
+/** The asynchronous history-cleanup batch operation key, if one was created. */
+function historyCleanupKey(result: unknown): string | undefined {
+	if (typeof result !== "object" || result === null) return undefined;
+	const op = Reflect.get(result, "batchOperation");
+	if (typeof op !== "object" || op === null) return undefined;
+	const key = Reflect.get(op, "batchOperationKey");
+	return key === undefined || key === null ? undefined : String(key);
+}
+
+function deletedMessage(what: string, result: unknown): string {
+	const key = historyCleanupKey(result);
+	return key
+		? `${what} deleted; history cleanup batch operation ${key}`
+		: `${what} deleted`;
+}
+
+/**
+ * Delete a deployed resource (decision requirements, form, process
+ * definition, ...) by key.
+ */
+export const deleteResourceCommand = defineCommand(
+	"delete",
+	"resource",
+	async (ctx, flags, args) => {
+		const input = deleteResourceBody(args.key, flags.deleteHistory);
+		const dr = ctx.dryRun({
+			command: "delete resource",
+			profile: ctx.profile,
+			operation: "deleteResource",
+			pathParams: { resourceKey: input.resourceKey },
+			...(input.deleteHistory && { body: { deleteHistory: true } }),
+		});
+		if (dr) return dr;
+
+		const result = await callOperation(
+			{ ...clusterInputOf(ctx), operation: "deleteResource", input },
+			{},
+		);
+		return {
+			kind: "success",
+			message: deletedMessage(`Resource ${args.key}`, result),
+		};
+	},
+);
+
+/**
+ * Delete one process definition version by key, or every version of a
+ * process ID (`--processDefinitionId`, optionally `--version`). Running
+ * instances are not deleted: they finish before the definition is removed.
+ */
+export const deleteProcessDefinitionCommand = defineCommand(
+	"delete",
+	"process-definition",
+	async (ctx, flags, args) => {
+		const { profile } = ctx;
+		const { processDefinitionId, deleteHistory } = flags;
+		const version = ctx.version;
+		if (args.key && processDefinitionId) {
+			throw new Error(
+				"Pass either a process definition key or --processDefinitionId, not both",
+			);
+		}
+		if (version !== undefined && !(Number.isInteger(version) && version > 0)) {
+			throw new Error("Invalid --version: it must be a positive integer");
+		}
+
+		if (args.key) {
+			if (version !== undefined || flags.tenantId) {
+				throw new Error(
+					"--version and --tenantId only apply with --processDefinitionId, not with a process definition key",
+				);
+			}
+			const input = deleteResourceBody(args.key, deleteHistory);
+			const dr = ctx.dryRun({
+				command: "delete process-definition",
+				profile,
+				operation: "deleteResource",
+				pathParams: { resourceKey: input.resourceKey },
+				...(input.deleteHistory && { body: { deleteHistory: true } }),
+			});
+			if (dr) return dr;
+
+			const result = await callOperation(
+				{ ...clusterInputOf(ctx), operation: "deleteResource", input },
+				{},
+			);
+			return {
+				kind: "success",
+				message: deletedMessage(`Process definition ${args.key}`, result),
+			};
+		}
+
+		if (!processDefinitionId) {
+			throw new Error(
+				`Process definition key or --processDefinitionId required. ${DELETE_PD_USAGE}`,
+			);
+		}
+
+		const tenantId =
+			flags.tenantId ??
+			(ctx.tenantId ? TenantId.assumeExists(ctx.tenantId) : undefined);
+		const filter = {
+			processDefinitionId,
+			...(version !== undefined && { version }),
+			...(tenantId && { tenantId }),
+		};
+		const searchBody = { filter };
+
+		const dr = ctx.dryRun({
+			command: "delete process-definition",
+			profile,
+			// The search for the matching versions, then one deletion per
+			// version found.
+			requests: [
+				{ operation: "searchProcessDefinitions", body: searchBody },
+				{
+					operation: "deleteResource",
+					pathParams: { resourceKey: "{processDefinitionKey}" },
+					...(deleteHistory && { body: { deleteHistory: true } }),
+				},
+			],
+		});
+		if (dr) return dr;
+
+		const { items } = await callPagedOperation(
+			{
+				...clusterInputOf(ctx),
+				...(tenantId && { tenantId }),
+				operation: "searchProcessDefinitions",
+				input: searchBody,
+			},
+			{},
+		);
+		if (items.length === 0) {
+			return {
+				kind: "info",
+				message: `No process definitions found for process ID '${processDefinitionId}'`,
+			};
+		}
+
+		const describe = (pd: (typeof items)[number]) =>
+			`${pd.processDefinitionId} v${pd.version} (key ${pd.processDefinitionKey}, tenant ${pd.tenantId})`;
+
+		if (!ctx.yes) {
+			const answer = await confirm({
+				message: `Delete ${items.length} process definition version(s)? Running instances finish first.\n${items.map((pd) => `  ${describe(pd)}`).join("\n")}\n`,
+				defaultValue: false,
+			});
+			if (!answer.value) {
+				throw new Error(
+					answer.interactive
+						? "Cancelled"
+						: "Refusing to delete without confirmation in a non-interactive session. Pass --yes to confirm.",
+				);
+			}
+		}
+
+		const rows: Record<string, unknown>[] = [];
+		for (const pd of items) {
+			let result: unknown;
+			try {
+				result = await callOperation(
+					{
+						...clusterInputOf(ctx),
+						operation: "deleteResource",
+						input: deleteResourceBody(pd.processDefinitionKey, deleteHistory),
+					},
+					{},
+				);
+			} catch (error) {
+				// Deletions already sent cannot be undone: name them and the
+				// failed key, so the user knows what is gone and what is left.
+				const deleted = rows.map((row) => String(row.Key));
+				const cleanups = rows
+					.filter((row) => row["History Cleanup"])
+					.map((row) => `${row.Key}: ${row["History Cleanup"]}`);
+				const reason = error instanceof Error ? error.message : String(error);
+				const message =
+					`Failed to delete process definition ${describe(pd)}: ${reason}. ` +
+					(deleted.length
+						? `Already deleted (${deleted.length}): ${deleted.join(", ")}. `
+						: "No process definitions were deleted. ") +
+					(cleanups.length
+						? `History cleanup batch operations: ${cleanups.join(", ")}. `
+						: "") +
+					`Not attempted: ${items.length - deleted.length - 1}.`;
+				// Keep the typed error (code, problem) so --json scripts can
+				// still classify the failure.
+				if (isC8ctlError(error)) {
+					throw new C8ctlError(error.code, message, {
+						...(error.field !== undefined && { field: error.field }),
+						...(error.problem !== undefined && { problem: error.problem }),
+						details: {
+							...error.details,
+							deleted,
+							failed: String(pd.processDefinitionKey),
+							notAttempted: items.length - deleted.length - 1,
+						},
+						cause: error,
+					});
+				}
+				throw new Error(message, { cause: error });
+			}
+			rows.push({
+				Key: pd.processDefinitionKey,
+				"Process ID": pd.processDefinitionId,
+				Version: pd.version,
+				"Tenant ID": pd.tenantId,
+				Status: "deleted",
+				...(historyCleanupKey(result) && {
+					"History Cleanup": historyCleanupKey(result),
+				}),
+			});
+		}
+		return {
+			kind: "list",
+			items: rows,
+			emptyMessage: "No process definitions deleted",
 		};
 	},
 );

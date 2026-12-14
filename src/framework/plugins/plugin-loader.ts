@@ -7,13 +7,18 @@ import { join } from "node:path";
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import {
 	c8ctl,
-	ensurePluginsDir,
 	getLogger,
+	getPluginsDir,
 	type Logger,
 	type OutputMode,
 	SilentError,
 } from "../../core/index.ts";
-import type { FlagDef } from "../command-registry.ts";
+import {
+	COMMAND_REGISTRY_BY_VERB,
+	type FlagDef,
+	VERB_ALIASES,
+} from "../command-registry.ts";
+import { helpTopicNames } from "../ui/help-topics.ts";
 import type {
 	ConfirmConfig,
 	ConfirmResult,
@@ -24,6 +29,37 @@ import type {
 } from "../ui/prompt.ts";
 import { checkHostCompat, readHostRequirement } from "./plugin-compat.ts";
 import { analyzePluginFlags } from "./plugin-flags.ts";
+
+/**
+ * The one is-a-plugin predicate: a package in the plugin store is a
+ * c8ctl plugin when it has a `c8ctl-plugin.js`/`.ts` manifest and its
+ * package.json lists the `c8ctl` or `c8ctl-plugin` keyword. Startup loading
+ * and `sync`/`upgrade`/`downgrade` adoption both use it, so sync never adopts
+ * a package that startup would not load.
+ */
+export function isC8ctlPluginPackage(packagePath: string): boolean {
+	if (
+		!existsSync(join(packagePath, "c8ctl-plugin.js")) &&
+		!existsSync(join(packagePath, "c8ctl-plugin.ts"))
+	) {
+		return false;
+	}
+	try {
+		const pkg: unknown = JSON.parse(
+			readFileSync(join(packagePath, "package.json"), "utf-8"),
+		);
+		if (typeof pkg !== "object" || pkg === null || !("keywords" in pkg)) {
+			return false;
+		}
+		const { keywords } = pkg;
+		return (
+			Array.isArray(keywords) &&
+			(keywords.includes("c8ctl") || keywords.includes("c8ctl-plugin"))
+		);
+	} catch {
+		return false;
+	}
+}
 
 /**
  * Typed, documented host context passed to plugin command handlers as
@@ -315,6 +351,40 @@ function validatePassthroughCommands(plugin: LoadedPlugin): void {
 				delete commandMeta.flagsHint;
 			}
 		}
+	}
+}
+
+/**
+ * Names a plugin command may never take: built-in verbs, verb aliases, the
+ * `help`/`menu` words and help topics. Built-ins always win — a plugin command
+ * under one of these names would be unreachable (or would hijack a help page),
+ * so it is neither registered nor advertised in help or completion.
+ */
+export function builtinCommandNames(): Set<string> {
+	return new Set([
+		...Object.keys(COMMAND_REGISTRY_BY_VERB),
+		...Object.keys(VERB_ALIASES),
+		"help",
+		"menu",
+		...helpTopicNames(),
+	]);
+}
+
+/**
+ * Drop plugin commands that collide with a built-in verb, alias or help topic,
+ * warning once per dropped command (naming the plugin and the shadowed name).
+ * Mutates `plugin.commands` in place.
+ */
+function rejectBuiltinShadowing(plugin: LoadedPlugin): void {
+	const builtins = builtinCommandNames();
+	for (const commandName of Object.keys(plugin.commands)) {
+		if (!builtins.has(commandName)) continue;
+		getLogger().warn(
+			`Plugin '${plugin.name}' command '${commandName}' collides with the built-in ` +
+				`'${commandName}' command or help topic. Built-ins take precedence; ` +
+				"the plugin command is not registered.",
+		);
+		delete plugin.commands[commandName];
 	}
 }
 
@@ -626,6 +696,7 @@ async function loadDefaultPlugins(): Promise<void> {
 						metadata: plugin.metadata || {},
 					};
 					validatePassthroughCommands(loaded);
+					rejectBuiltinShadowing(loaded);
 					rejectDuplicateCommandNames(loaded);
 					loadedPlugins.set(pluginName, loaded);
 					const commandNames = Object.keys(loaded.commands);
@@ -665,7 +736,9 @@ export async function loadInstalledPlugins({
 	await loadDefaultPlugins();
 
 	// Then load user-installed plugins
-	const pluginsDir = ensurePluginsDir();
+	// Read-only: do not create the plugins directory just to look into it, so
+	// startup works when the data directory cannot be created.
+	const pluginsDir = getPluginsDir();
 	const nodeModulesPath = join(pluginsDir, "node_modules");
 
 	if (!existsSync(nodeModulesPath)) {
@@ -733,29 +806,16 @@ export async function loadInstalledPlugins({
 			}
 
 			try {
-				// Check for c8ctl-plugin entry point files first
-				const pluginFileJs = join(packagePath, "c8ctl-plugin.js");
-				const pluginFileTs = join(packagePath, "c8ctl-plugin.ts");
-
-				if (!existsSync(pluginFileJs) && !existsSync(pluginFileTs)) {
-					logger.debug(`No c8ctl-plugin.js/ts found for ${packageName}`);
-					continue;
-				}
-
-				// Read package.json to check keywords
-				const packageJson = JSON.parse(readFileSync(packageJsonPath, "utf-8"));
-
-				// Plugin must have c8ctl or c8ctl-plugin in keywords
-				const isC8ctlPlugin =
-					packageJson.keywords?.includes("c8ctl") ||
-					packageJson.keywords?.includes("c8ctl-plugin");
-
-				if (!isC8ctlPlugin) {
+				if (!isC8ctlPluginPackage(packagePath)) {
 					logger.debug(
-						`Package ${packageName} has c8ctl-plugin file but missing keywords (keywords: ${packageJson.keywords?.join(", ") || "none"})`,
+						`Package ${packageName} is not a c8ctl plugin (needs a c8ctl-plugin.js/ts manifest and the c8ctl or c8ctl-plugin keyword)`,
 					);
 					continue;
 				}
+
+				const pluginFileJs = join(packagePath, "c8ctl-plugin.js");
+				const pluginFileTs = join(packagePath, "c8ctl-plugin.ts");
+				const packageJson = JSON.parse(readFileSync(packageJsonPath, "utf-8"));
 
 				logger.debug(`Found c8ctl plugin candidate: ${packageName}`);
 
@@ -804,6 +864,7 @@ export async function loadInstalledPlugins({
 						...(hostRequirement === null ? {} : { hostRequirement }),
 					};
 					validatePassthroughCommands(loaded);
+					rejectBuiltinShadowing(loaded);
 					// Before the collision pass, which needs to know whether either
 					// side of a command-name clash is disabled. Installed plugins
 					// only: a default plugin ships inside the c8ctl package, so its

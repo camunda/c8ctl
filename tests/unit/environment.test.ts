@@ -1,5 +1,11 @@
 import assert from "node:assert";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	mkdtempSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -31,6 +37,17 @@ describe("checkWritableDirectory", () => {
 		const result = check(join(root, "file", "nested"));
 		assert.strictEqual(result.status, "fail");
 		assert.match(result.detail, /is not a directory/);
+		assert.strictEqual(result.fix, "Fix it.");
+	});
+
+	test("fails with the fix for a dangling symlink instead of probing its parent", {
+		skip: process.platform === "win32" ? "symlinks need privileges" : false,
+	}, () => {
+		const link = join(root, "dangling");
+		symlinkSync(join(root, "missing-target"), link);
+		const result = check(link);
+		assert.strictEqual(result.status, "fail", result.detail);
+		assert.match(result.detail, /dangling.*ENOENT/);
 		assert.strictEqual(result.fix, "Fix it.");
 	});
 

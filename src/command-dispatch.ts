@@ -8,6 +8,7 @@
  * lived in index.ts.
  */
 
+import { catalogCommand } from "./commands/catalog.ts";
 import { clusterApiCommand } from "./commands/cluster-api.ts";
 import {
 	createClusterVariableCommand,
@@ -98,6 +99,8 @@ import {
 	upgradePluginCommand,
 } from "./commands/plugins.ts";
 import {
+	deleteProcessDefinitionCommand,
+	deleteResourceCommand,
 	getProcessDefinitionCommand,
 	listProcessDefinitionsCommand,
 	resumeProcessDefinitionCommand,
@@ -152,6 +155,13 @@ import type { AnyCommandHandler } from "./framework/index.ts";
  * Dispatch map keyed by "verb:resource".
  * For resourceless verbs the key is "verb:" (empty resource).
  */
+/**
+ * `c8ctl complete --line|--tokens` with no resource (#1194). Not in
+ * COMMAND_DISPATCH: `complete:` would also catch `complete <unknown resource>`
+ * through the resource fallback, so `src/index.ts` routes it explicitly.
+ */
+export { completeQueryCommand } from "./commands/complete-query.ts";
+
 export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	string,
 	AnyCommandHandler
@@ -216,6 +226,8 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	["create:cluster-variable", createClusterVariableCommand],
 	["update:cluster-variable", updateClusterVariableCommand],
 	["delete:cluster-variable", deleteClusterVariableCommand],
+	["delete:process-definition", deleteProcessDefinitionCommand],
+	["delete:resource", deleteResourceCommand],
 
 	// ── Messages ───────────────────────────────────────────────────────
 	["publish:message", publishMessageCommand],
@@ -309,6 +321,7 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	["open:modeler", openAppCommand],
 	["open:optimize", openAppCommand],
 	["feedback:", feedbackCommand],
+	["catalog:", catalogCommand],
 	["mcp-proxy:", mcpProxyCommand],
 	["cluster-api:", clusterApiCommand],
 	["hub:", hubCommand],

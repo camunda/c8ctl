@@ -32,7 +32,10 @@ import {
 	specOperations,
 	specServerUrl,
 } from "../../src/services/extension-spec.ts";
-import { removeExtension } from "../../src/services/extensions.ts";
+import {
+	addExtension,
+	removeExtension,
+} from "../../src/services/extensions.ts";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
 
@@ -153,6 +156,613 @@ describe("extension naming: camunda-schema-bundler cli-naming vectors", () => {
 	}
 });
 
+describe("extension request bodies: only bodies --body can build get commands", () => {
+	const body = (content: Record<string, unknown>, required = true) => ({
+		requestBody: { required, content },
+	});
+	const doc = {
+		openapi: "3.0.3",
+		info: { title: "t", version: "1" },
+		servers: [{ url: "http://example.test" }],
+		components: {
+			schemas: {
+				Item: { type: "object", properties: { name: { type: "string" } } },
+				Any: {},
+				Obj: { type: "object" },
+				Cycle: { not: { $ref: "#/components/schemas/Cycle" } },
+				Items: { type: "array", items: { $ref: "#/components/schemas/Item" } },
+				// Each level references its predecessor twice: uncached, `not`
+				// over the last level would take 2^40 steps.
+				...Object.fromEntries(
+					Array.from({ length: 41 }, (_, i) => [
+						`Deep${i}`,
+						i === 0
+							? { type: "object" }
+							: {
+									allOf: [
+										{ $ref: `#/components/schemas/Deep${i - 1}` },
+										{ $ref: `#/components/schemas/Deep${i - 1}` },
+									],
+								},
+					]),
+				),
+			},
+		},
+		paths: {
+			"/none": { get: { operationId: "noBody" } },
+			"/json": {
+				post: {
+					operationId: "jsonObject",
+					...body({
+						"application/json": {
+							schema: { $ref: "#/components/schemas/Item" },
+						},
+					}),
+				},
+			},
+			"/vendor-json": {
+				post: {
+					operationId: "vendorJson",
+					...body({ "application/merge-patch+json; charset=utf-8": {} }),
+				},
+			},
+			"/composed": {
+				post: {
+					operationId: "composedObject",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{ type: "string" },
+									{ $ref: "#/components/schemas/Item" },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/array": {
+				post: {
+					operationId: "jsonArray",
+					...body({
+						"application/json": {
+							schema: { $ref: "#/components/schemas/Items" },
+						},
+					}),
+				},
+			},
+			"/array-twice": {
+				post: {
+					operationId: "jsonArrayTwice",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{ $ref: "#/components/schemas/Items" },
+									{ allOf: [{ $ref: "#/components/schemas/Items" }] },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/string": {
+				post: {
+					operationId: "jsonString",
+					...body({ "application/json": { schema: { type: "string" } } }),
+				},
+			},
+			"/multipart": {
+				post: {
+					operationId: "multipart",
+					...body({
+						"multipart/form-data": {
+							schema: {
+								type: "object",
+								properties: { file: { type: "string", format: "binary" } },
+							},
+						},
+					}),
+				},
+			},
+			"/form": {
+				post: {
+					operationId: "form",
+					...body({ "application/x-www-form-urlencoded": { schema: {} } }),
+				},
+			},
+			"/xml-or-json": {
+				post: {
+					operationId: "xmlOrJson",
+					...body({
+						"application/xml": {},
+						"application/json": { schema: { type: "object" } },
+					}),
+				},
+			},
+			"/enum": {
+				post: {
+					operationId: "untypedEnum",
+					...body({ "application/json": { schema: { enum: ["a", "b"] } } }),
+				},
+			},
+			"/const": {
+				post: {
+					operationId: "untypedConst",
+					...body({ "application/json": { schema: { const: [] } } }),
+				},
+			},
+			"/enum-object": {
+				post: {
+					operationId: "objectEnum",
+					...body({ "application/json": { schema: { enum: [{ a: 1 }] } } }),
+				},
+			},
+			"/ref-sibling": {
+				post: {
+					operationId: "refSibling30",
+					...body({
+						"application/json": {
+							schema: { $ref: "#/components/schemas/Any", type: "array" },
+						},
+					}),
+				},
+			},
+			"/octet": {
+				put: {
+					operationId: "octet",
+					...body({ "application/octet-stream": {} }, false),
+				},
+			},
+			"/empty": {
+				post: { operationId: "emptyOptional", requestBody: { content: {} } },
+			},
+			"/range-application": {
+				post: {
+					operationId: "rangeApplication",
+					...body({ "application/*": { schema: { type: "object" } } }),
+				},
+			},
+			"/range-any": {
+				post: {
+					operationId: "rangeAny",
+					...body({ "*/*; q=0.5": {} }),
+				},
+			},
+			"/range-text": {
+				post: {
+					operationId: "rangeText",
+					...body({ "text/*": { schema: { type: "object" } } }),
+				},
+			},
+			"/range-any-array": {
+				post: {
+					operationId: "rangeAnyArray",
+					...body({ "*/*": { schema: { type: "array" } } }),
+				},
+			},
+			"/range-overlap": {
+				post: {
+					operationId: "rangeOverlap",
+					...body({
+						"application/json": { schema: { type: "array" } },
+						"application/*": { schema: { type: "object" } },
+					}),
+				},
+			},
+			"/range-overlap-any": {
+				post: {
+					operationId: "rangeOverlapAny",
+					...body({
+						"*/*": { schema: { type: "object" } },
+						"application/*": { schema: { type: "string" } },
+					}),
+				},
+			},
+			"/not-ref": {
+				post: {
+					operationId: "notRef",
+					...body({
+						"application/json": {
+							schema: { not: { $ref: "#/components/schemas/Obj" } },
+						},
+					}),
+				},
+			},
+			"/not-allof": {
+				post: {
+					operationId: "notAllOf",
+					...body({
+						"application/json": {
+							schema: { not: { allOf: [{ type: "object" }, {}] } },
+						},
+					}),
+				},
+			},
+			"/not-anyof": {
+				post: {
+					operationId: "notAnyOf",
+					...body({
+						"application/json": {
+							schema: {
+								not: {
+									anyOf: [
+										{ type: "string" },
+										{ $ref: "#/components/schemas/Any" },
+									],
+								},
+							},
+						},
+					}),
+				},
+			},
+			"/not-oneof-two": {
+				post: {
+					operationId: "notOneOfTwo",
+					...body({
+						"application/json": {
+							schema: { not: { oneOf: [{ type: "object" }, {}] } },
+						},
+					}),
+				},
+			},
+			"/not-ref-item": {
+				post: {
+					operationId: "notRefItem",
+					...body({
+						"application/json": {
+							schema: { not: { $ref: "#/components/schemas/Item" } },
+						},
+					}),
+				},
+			},
+			"/not-cycle": {
+				post: {
+					operationId: "notCycle",
+					...body({
+						"application/json": {
+							schema: { $ref: "#/components/schemas/Cycle" },
+						},
+					}),
+				},
+			},
+			"/not-object": {
+				post: {
+					operationId: "notObject",
+					...body({
+						"application/json": { schema: { not: { type: "object" } } },
+					}),
+				},
+			},
+			"/not-anything": {
+				post: {
+					operationId: "notAnything",
+					...body({
+						"application/json": { schema: { not: { description: "any" } } },
+					}),
+				},
+			},
+			"/not-additional-true": {
+				post: {
+					operationId: "notAdditionalTrue",
+					...body({
+						"application/json": {
+							schema: { not: { type: "object", additionalProperties: true } },
+						},
+					}),
+				},
+			},
+			"/not-not-string": {
+				post: {
+					operationId: "notNotString",
+					...body({
+						"application/json": {
+							schema: { not: { not: { type: "string" } } },
+						},
+					}),
+				},
+			},
+			"/not-not-object": {
+				post: {
+					operationId: "notNotObject",
+					...body({
+						"application/json": {
+							schema: { not: { not: { type: "object" } } },
+						},
+					}),
+				},
+			},
+			"/not-deep": {
+				post: {
+					operationId: "notDeep",
+					...body({
+						"application/json": {
+							schema: { not: { $ref: "#/components/schemas/Deep40" } },
+						},
+					}),
+				},
+			},
+			"/not-string": {
+				post: {
+					operationId: "notString",
+					...body({
+						"application/json": { schema: { not: { type: "string" } } },
+					}),
+				},
+			},
+			"/not-additional-object": {
+				post: {
+					operationId: "notAdditionalObject",
+					...body({
+						"application/json": {
+							schema: {
+								not: {
+									type: "object",
+									additionalProperties: { type: "object" },
+								},
+							},
+						},
+					}),
+				},
+			},
+			"/not-constrained": {
+				post: {
+					operationId: "notConstrainedObject",
+					...body({
+						"application/json": {
+							schema: { not: { type: "object", required: ["id"] } },
+						},
+					}),
+				},
+			},
+			"/allof-conflict": {
+				post: {
+					operationId: "allOfConflict",
+					...body({
+						"application/json": {
+							schema: { allOf: [{ type: "object" }, { type: "string" }] },
+						},
+					}),
+				},
+			},
+			"/allof-object": {
+				post: {
+					operationId: "allOfObject",
+					...body({
+						"application/json": {
+							schema: {
+								allOf: [
+									{ $ref: "#/components/schemas/Item" },
+									{ properties: { extra: { type: "number" } } },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/anyof-scalars": {
+				post: {
+					operationId: "anyOfScalars",
+					...body({
+						"application/json": {
+							schema: { anyOf: [{ type: "string" }, { type: "number" }] },
+						},
+					}),
+				},
+			},
+			"/anyof-object": {
+				post: {
+					operationId: "anyOfObject",
+					...body({
+						"application/json": {
+							schema: { anyOf: [{ type: "array" }, { type: "object" }] },
+						},
+					}),
+				},
+			},
+			"/oneof-scalars": {
+				post: {
+					operationId: "oneOfScalars",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{ type: "boolean" },
+									{ $ref: "#/components/schemas/Items" },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/allof-not": {
+				post: {
+					operationId: "allOfNot",
+					...body({
+						"application/json": {
+							schema: {
+								allOf: [{ $ref: "#/components/schemas/Item" }, { not: {} }],
+							},
+						},
+					}),
+				},
+			},
+		},
+	};
+
+	test("JSON object bodies are advertised, other shapes and media types hidden", async () => {
+		const ops = await specOperations(doc);
+		const visible = Object.fromEntries(
+			ops.map((op) => [op.operationId, op.cli !== null]),
+		);
+		assert.deepStrictEqual(visible, {
+			noBody: true,
+			jsonObject: true,
+			vendorJson: false,
+			composedObject: true,
+			jsonArray: false,
+			jsonArrayTwice: false,
+			jsonString: false,
+			multipart: false,
+			form: false,
+			xmlOrJson: true,
+			untypedEnum: false,
+			untypedConst: false,
+			objectEnum: true,
+			refSibling30: true,
+			octet: false,
+			emptyOptional: true,
+			rangeApplication: true,
+			rangeAny: true,
+			rangeText: false,
+			rangeAnyArray: false,
+			rangeOverlap: false,
+			rangeOverlapAny: false,
+			notRef: false,
+			notAllOf: false,
+			notAnyOf: false,
+			notOneOfTwo: true,
+			notRefItem: true,
+			notCycle: true,
+			notObject: false,
+			notAnything: false,
+			notString: true,
+			notAdditionalTrue: false,
+			notNotString: false,
+			notNotObject: true,
+			notDeep: false,
+			notAdditionalObject: true,
+			notConstrainedObject: true,
+			allOfConflict: false,
+			allOfObject: true,
+			anyOfScalars: false,
+			anyOfObject: true,
+			oneOfScalars: false,
+			allOfNot: false,
+		});
+	});
+
+	test("OpenAPI 3.1 applies keywords beside $ref", async () => {
+		const ops = await specOperations({ ...doc, openapi: "3.1.0" });
+		const visible = Object.fromEntries(
+			ops.map((op) => [op.operationId, op.cli !== null]),
+		);
+		assert.strictEqual(visible.refSibling30, false);
+		assert.strictEqual(visible.jsonObject, true);
+	});
+
+	test("shared references are evaluated once, not exponentially", async () => {
+		// Each level references the previous one twice: without memoizing
+		// completed schemas this is 2^40 visits and never finishes.
+		const schemas: Record<string, unknown> = {
+			L0: { type: "array" },
+		};
+		for (let i = 1; i <= 40; i++) {
+			const prev = { $ref: `#/components/schemas/L${i - 1}` };
+			schemas[`L${i}`] = { anyOf: [prev, prev] };
+		}
+		const ops = await specOperations({
+			openapi: "3.0.3",
+			info: { title: "t", version: "1" },
+			components: { schemas },
+			paths: {
+				"/deep": {
+					post: {
+						operationId: "deep",
+						requestBody: {
+							required: true,
+							content: {
+								"application/json": {
+									schema: {
+										allOf: [
+											{ $ref: "#/components/schemas/L40" },
+											{ $ref: "#/components/schemas/L40" },
+										],
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		});
+		assert.strictEqual(ops[0]?.cli, null);
+	});
+
+	const responseOf = (
+		openapi: string,
+		schemas: Record<string, unknown>,
+		schema: unknown,
+	) =>
+		specOperations({
+			openapi,
+			info: { title: "t", version: "1" },
+			components: { schemas },
+			paths: {
+				"/r": {
+					get: {
+						operationId: "getR",
+						responses: {
+							"200": {
+								description: "ok",
+								content: { "application/json": { schema } },
+							},
+						},
+					},
+				},
+			},
+		});
+
+	test("a self-referencing array response stays finite", async () => {
+		const ops = await responseOf(
+			"3.0.3",
+			{
+				Nested: {
+					type: "array",
+					items: { $ref: "#/components/schemas/Nested" },
+				},
+			},
+			{ type: "array", items: { $ref: "#/components/schemas/Nested" } },
+		);
+		assert.ok(ops[0]?.response?.type.startsWith("array<"));
+	});
+
+	test("a self-referencing union response stays finite", async () => {
+		const ops = await responseOf(
+			"3.0.3",
+			{
+				U: { oneOf: [{ $ref: "#/components/schemas/U" }, { type: "string" }] },
+			},
+			{ $ref: "#/components/schemas/U" },
+		);
+		assert.ok(ops[0]?.response);
+	});
+
+	test("OpenAPI 3.1 keywords beside $ref add fields; 3.0 ignores them", async () => {
+		const schemas = {
+			Base: { type: "object", properties: { id: { type: "string" } } },
+		};
+		const schema = {
+			$ref: "#/components/schemas/Base",
+			properties: { extra: { type: "integer" } },
+			required: ["extra"],
+		};
+		const v31 = await responseOf("3.1.0", schemas, schema);
+		assert.deepStrictEqual(
+			v31[0]?.response?.fields?.map((f) => [f.name, f.required]),
+			[
+				["id", false],
+				["extra", true],
+			],
+		);
+		const v30 = await responseOf("3.0.3", schemas, schema);
+		assert.deepStrictEqual(
+			v30[0]?.response?.fields?.map((f) => f.name),
+			["id"],
+		);
+	});
+});
+
 describe("extension lifecycle through the CLI", () => {
 	let server: Server;
 	let port = 0;
@@ -170,6 +780,10 @@ describe("extension lifecycle through the CLI", () => {
 	const specAuth: (string | undefined)[] = [];
 	/** The ETag of the served spec; the server answers 304 when it matches. */
 	let specEtag: string | undefined;
+	/** Where /moved.json redirects to; undefined serves the spec there. */
+	let redirectTo: string | undefined;
+	/** How many spec downloads the server answered with 304. */
+	let notModified = 0;
 
 	function specJson(summary = "List invoices"): string {
 		return JSON.stringify({
@@ -213,10 +827,24 @@ describe("extension lifecycle through the CLI", () => {
 				body += c;
 			});
 			req.on("end", () => {
-				if (req.url === "/spec.json" || req.url === "/v2/openapi.json") {
+				if (req.url === "/moved.json" && redirectTo !== undefined) {
+					res.statusCode = 302;
+					res.setHeader("location", redirectTo);
+					res.end();
+					return;
+				}
+				const path = req.url?.split("?")[0];
+				if (
+					path === "/spec.json" ||
+					path === "/v2/openapi.json" ||
+					path === "/moved.json" ||
+					path === "/a/spec.json" ||
+					path === "/b/spec.json"
+				) {
 					specAuth.push(req.headers.authorization);
 					if (specEtag) {
 						if (req.headers["if-none-match"] === specEtag) {
+							notModified++;
 							res.statusCode = 304;
 							res.end();
 							return;
@@ -251,6 +879,8 @@ describe("extension lifecycle through the CLI", () => {
 		requests.length = 0;
 		specAuth.length = 0;
 		specEtag = undefined;
+		redirectTo = undefined;
+		notModified = 0;
 		servedSpec = specJson();
 	});
 
@@ -351,6 +981,53 @@ describe("extension lifecycle through the CLI", () => {
 		assert.strictEqual(requests[0]?.url, "/api/invoices");
 	});
 
+	/** The billing spec with `x-added-in-version` on getInvoice and the given title. */
+	function addedInSpec(title: string | undefined): string {
+		const spec = JSON.parse(specJson());
+		spec.info =
+			title === undefined ? { version: "1" } : { title, version: "1" };
+		spec.paths["/invoices/{invoiceId}"].get["x-added-in-version"] = "2.3";
+		return JSON.stringify(spec);
+	}
+
+	test("help names the spec title an added-in version belongs to, across invocations and updates", async () => {
+		servedSpec = addedInSpec("Payments API");
+		const url = `http://127.0.0.1:${port}/spec.json`;
+		await ok("extension", "add", "billing", "--spec", url);
+		const first = await ok("billing", "invoice", "get", "--help");
+		assert.match(first.stdout, /Available from Payments API 2\.3/);
+		assert.doesNotMatch(first.stdout, /Camunda/);
+
+		servedSpec = addedInSpec("Ledger API");
+		await ok("extension", "update", "billing");
+		const renamed = await ok("billing", "invoice", "get", "--help");
+		assert.match(renamed.stdout, /Available from Ledger API 2\.3/);
+
+		servedSpec = addedInSpec(undefined);
+		await ok("extension", "update", "billing");
+		const untitled = await ok("billing", "invoice", "get", "--help");
+		assert.match(untitled.stdout, /Added in version 2\.3/);
+		assert.doesNotMatch(untitled.stdout, /Available from/);
+	});
+
+	test("help takes the api title from the cached spec when a legacy manifest lacks it", async () => {
+		servedSpec = addedInSpec("Payments API");
+		const url = `http://127.0.0.1:${port}/spec.json`;
+		await ok("extension", "add", "billing", "--spec", url);
+		const extDir = join(dataDir, "extensions", "billing");
+		const gen = join(
+			extDir,
+			readFileSync(join(extDir, "current"), "utf8").trim(),
+		);
+		const manifestPath = join(gen, "extension.json");
+		const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+		delete manifest.apiTitle;
+		writeFileSync(manifestPath, JSON.stringify(manifest));
+
+		const legacy = await ok("billing", "invoice", "get", "--help");
+		assert.match(legacy.stdout, /Available from Payments API 2\.3/);
+	});
+
 	test("list --check and update detect a changed spec", async () => {
 		await ok(
 			"extension",
@@ -377,6 +1054,132 @@ describe("extension lifecycle through the CLI", () => {
 		const again = parseJson(await json("extension", "update", "--all"));
 		assert.ok(Array.isArray(again));
 		assert.strictEqual(again[0]?.updated, false);
+	});
+
+	/** The billing spec with a path-relative server (`api`). */
+	function pathRelativeSpec(): string {
+		return JSON.stringify({
+			...JSON.parse(specJson()),
+			servers: [{ url: "api" }],
+		});
+	}
+
+	test("a relative server resolves against the redirect target", async () => {
+		servedSpec = pathRelativeSpec();
+		redirectTo = "/a/spec.json";
+		const spec = `http://127.0.0.1:${port}/moved.json`;
+		await ok("extension", "add", "billing", "--spec", spec);
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(requests.at(-1)?.url, "/a/api/invoices");
+		const current = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(current));
+		assert.strictEqual(current[0]?.status, "current");
+
+		// The same bytes from another target resolve to another API.
+		redirectTo = "/b/spec.json";
+		const changed = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(changed));
+		assert.strictEqual(changed[0]?.status, "changed");
+		const updated = parseJson(await json("extension", "update", "billing"));
+		assert.ok(Array.isArray(updated));
+		assert.strictEqual(updated[0]?.updated, true);
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(requests.at(-1)?.url, "/b/api/invoices");
+	});
+
+	test("a rotating signed redirect target keeps the spec current", async () => {
+		redirectTo = "/a/spec.json?sig=1";
+		const spec = `http://127.0.0.1:${port}/moved.json`;
+		await ok("extension", "add", "billing", "--spec", spec);
+		redirectTo = "/a/spec.json?sig=2";
+		const current = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(current));
+		assert.strictEqual(current[0]?.status, "current");
+		const updated = parseJson(await json("extension", "update", "billing"));
+		assert.ok(Array.isArray(updated));
+		assert.strictEqual(updated[0]?.updated, false);
+	});
+
+	test("with --base-url another redirect target keeps the spec current", async () => {
+		servedSpec = pathRelativeSpec();
+		redirectTo = "/a/spec.json";
+		const spec = `http://127.0.0.1:${port}/moved.json`;
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			spec,
+			"--base-url",
+			`http://127.0.0.1:${port}/api`,
+		);
+		redirectTo = "/b/spec.json";
+		const current = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(current));
+		assert.strictEqual(current[0]?.status, "current");
+	});
+
+	test("a spec URL with a fragment is not treated as redirected", async () => {
+		specEtag = '"v1"';
+		const spec = `http://127.0.0.1:${port}/spec.json#frag`;
+		await ok("extension", "add", "billing", "--spec", spec);
+		const current = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(current));
+		assert.strictEqual(current[0]?.status, "current");
+		// The ETag was kept, so the check got a 304 instead of the spec.
+		assert.strictEqual(notModified, 1);
+	});
+
+	test("a 304 from a new redirect target does not keep the old spec", async () => {
+		servedSpec = pathRelativeSpec();
+		specEtag = '"v1"';
+		const spec = `http://127.0.0.1:${port}/moved.json`;
+		await ok("extension", "add", "billing", "--spec", spec);
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(requests.at(-1)?.url, "/api/invoices");
+
+		// The stored ETag now reaches a target that matches it.
+		redirectTo = "/b/spec.json";
+		const changed = parseJson(await json("extension", "list", "--check"));
+		assert.ok(Array.isArray(changed));
+		assert.strictEqual(changed[0]?.status, "changed");
+		await ok("extension", "update", "billing");
+		await ok("billing", "invoices", "search");
+		assert.strictEqual(requests.at(-1)?.url, "/b/api/invoices");
+	});
+
+	test("a redirected spec's servers rule applies to the final host", async () => {
+		const front = createServer((_req, res) => {
+			res.statusCode = 302;
+			res.setHeader("location", `http://127.0.0.1:${port}/spec.json`);
+			res.end();
+		});
+		const frontPort = await listenOnLoopback(front);
+		try {
+			const spec = `http://127.0.0.1:${frontPort}/spec.json`;
+			// A root-relative server lands on the host that served the spec.
+			await ok("extension", "add", "billing", "--spec", spec);
+			await ok("billing", "invoices", "search");
+			assert.strictEqual(requests.at(-1)?.url, "/api/invoices");
+
+			// A server on the original (now another) host is refused...
+			servedSpec = widgetSpec([{ url: `http://127.0.0.1:${frontPort}/api` }]);
+			const result = await run("extension", "add", "widgets", "--spec", spec);
+			assert.notStrictEqual(result.status, 0);
+			assert.match(`${result.stdout}${result.stderr}`, /--base-url/);
+			// ...unless the user names it.
+			await ok(
+				"extension",
+				"add",
+				"widgets",
+				"--spec",
+				spec,
+				"--base-url",
+				`http://127.0.0.1:${frontPort}/api`,
+			);
+		} finally {
+			front.close();
+		}
 	});
 
 	test("a root-relative spec is fetched from the profile's host", async () => {
@@ -488,7 +1291,9 @@ describe("extension lifecycle through the CLI", () => {
 	test("help lists installed extensions", async () => {
 		await ok("extension", "add", "billing", "--spec", FIXTURE);
 		const help = await ok("help");
-		assert.match(help.stdout, /Extension Commands:[\s\S]*billing/);
+		assert.match(help.stdout, /^\s+Extensions\s+billing$/m);
+		const all = await ok("help", "all");
+		assert.match(all.stdout, /Extension Commands:[\s\S]*billing/);
 		const sub = await ok("help", "billing");
 		assert.match(sub.stdout, /invoices search\s+List invoices/);
 		const op = await ok("billing", "invoice", "get", "--help");
@@ -567,6 +1372,103 @@ describe("extension lifecycle through the CLI", () => {
 				["PUT", "/api/widgets/7", "{}"],
 			],
 		);
+	});
+
+	test("body field flags merge into the body; --body wins (#1192)", async () => {
+		servedSpec = widgetSpec(undefined, {
+			"/gadgets": {
+				post: {
+					operationId: "createGadget",
+					"x-cli": { command: ["gadgets", "create"] },
+					requestBody: {
+						content: {
+							"application/json": {
+								schema: {
+									type: "object",
+									required: ["name"],
+									properties: {
+										name: { type: "string", description: "Gadget name" },
+										size: { type: "integer" },
+										tags: { type: "array", items: { type: "string" } },
+									},
+								},
+							},
+						},
+					},
+					responses: {
+						"200": {
+							description: "ok",
+							content: {
+								"application/json": {
+									schema: {
+										type: "object",
+										properties: { gadgetKey: { type: "string" } },
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		});
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		await ok(
+			"widgets",
+			"gadgets",
+			"create",
+			"--name",
+			"a",
+			"--size",
+			"3",
+			"--tags",
+			'["x"]',
+			"--body",
+			'{"name":"b"}',
+		);
+		const sent = requests.find((r) => r.url === "/api/gadgets");
+		assert.deepStrictEqual(JSON.parse(sent?.body ?? ""), {
+			name: "b",
+			size: 3,
+			tags: ["x"],
+		});
+		for (const bad of ["1.5", "0x10", "1e3", " "]) {
+			const before = requests.length;
+			const rejected = await run(
+				"widgets",
+				"gadgets",
+				"create",
+				"--name",
+				"a",
+				"--size",
+				bad,
+			);
+			assert.strictEqual(rejected.status, 1, `--size ${bad}`);
+			assert.match(rejected.stderr, /--size must be a integer/);
+			assert.strictEqual(requests.length, before, "nothing is sent");
+		}
+		const help = await json("widgets", "gadgets", "create", "--help");
+		const [entry] = JSON.parse(help.stdout).commands;
+		assert.deepStrictEqual(
+			entry.bodyFields.map((f: { flag: string; required: boolean }) => [
+				f.flag,
+				f.required,
+			]),
+			[
+				["name", true],
+				["size", false],
+				["tags", false],
+			],
+		);
+		assert.deepStrictEqual(entry.response, {
+			type: "object",
+			fields: [{ name: "gadgetKey", type: "string", required: false }],
+		});
 	});
 
 	test("an undeclared flag is reported, not silently dropped", async () => {
@@ -728,6 +1630,13 @@ describe("extension lifecycle through the CLI", () => {
 			requests.map((r) => [r.method, r.url]),
 			[["GET", "/api/gadgets/a?id=b"]],
 		);
+		const help = await ok("widgets", "gadget", "get", "--help", "--json");
+		const params = JSON.parse(help.stdout).commands[0].parameters.map(
+			(p: { name: string; in: string }) => `${p.in}:${p.name}`,
+		);
+		assert.deepStrictEqual(params, ["path:id", "query:id"]);
+		const text = await ok("widgets", "gadget", "get", "--help");
+		assert.match(text.stdout, /--id/);
 	});
 
 	test("a YAML flow-mapping spec is parsed as YAML", async () => {
@@ -1124,8 +2033,18 @@ describe("extension lifecycle through the CLI", () => {
 		assert.strictEqual(checked[0]?.status, "changed");
 	});
 
-	test("profile and plugin help topics cannot be extension names", async () => {
-		for (const name of ["profile", "profiles", "plugin", "plugins"]) {
+	test("help topics cannot be extension names", async () => {
+		for (const name of [
+			"profile",
+			"profiles",
+			"plugin",
+			"plugins",
+			"examples",
+			"env",
+			"agents",
+			"resources",
+			"all",
+		]) {
 			const result = await run("extension", "add", name, "--spec", FIXTURE);
 			assert.notStrictEqual(result.status, 0, name);
 		}
@@ -1163,5 +2082,141 @@ describe("specServerUrl", () => {
 			specServerUrl({ servers: [{ url: "/api" }] }, url),
 			"https://example.com/api",
 		);
+	});
+});
+
+describe("spec redirects from https to http", () => {
+	const spec = JSON.stringify({
+		openapi: "3.0.0",
+		info: { title: "t", version: "1" },
+		servers: [{ url: "/api" }],
+		paths: {},
+	});
+	function servedFrom(finalUrl: string): typeof fetch {
+		return async () => {
+			const res = new Response(spec, {
+				status: 200,
+				headers: { "content-type": "application/json" },
+			});
+			Object.defineProperty(res, "url", { value: finalUrl });
+			return res;
+		};
+	}
+
+	test("refuses an https spec URL that redirects to http", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-1091-"));
+		try {
+			await assert.rejects(
+				addExtension(
+					{ name: "billing", spec: { url: "https://example.com/spec.json" } },
+					{ dataDir, fetch: servedFrom("http://example.com/spec.json") },
+				),
+				(error: unknown) =>
+					error instanceof C8ctlError &&
+					error.field === "spec" &&
+					/https to http/.test(error.message),
+			);
+			assert.strictEqual(
+				existsSync(join(dataDir, "extensions", "billing")),
+				false,
+			);
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	test("keeps an https redirect target and its https base URL", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-1091-"));
+		try {
+			const added = await addExtension(
+				{ name: "billing", spec: { url: "https://example.com/spec.json" } },
+				{ dataDir, fetch: servedFrom("https://example.com/v2/spec.json") },
+			);
+			assert.strictEqual(added.baseUrl, "https://example.com/api");
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	test("refuses an intermediate http hop before requesting it", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-1091-"));
+		const requested: string[] = [];
+		const chain: typeof fetch = async (input, init) => {
+			const target = String(input);
+			assert.strictEqual(init?.redirect, "manual");
+			requested.push(target);
+			if (target === "https://example.com/spec.json") {
+				return new Response(null, {
+					status: 302,
+					headers: { location: "http://evil.example/hop" },
+				});
+			}
+			return new Response(null, {
+				status: 302,
+				headers: { location: "https://evil.example/spec.json" },
+			});
+		};
+		try {
+			await assert.rejects(
+				addExtension(
+					{ name: "billing", spec: { url: "https://example.com/spec.json" } },
+					{ dataDir, fetch: chain },
+				),
+				(error: unknown) =>
+					error instanceof C8ctlError &&
+					error.code === "request-rejected" &&
+					error.field === "spec" &&
+					/https to http/.test(error.message),
+			);
+			assert.deepStrictEqual(requested, ["https://example.com/spec.json"]);
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	test("names the spec field when the first hop goes from https to http", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-1091-"));
+		const firstHop: typeof fetch = async () =>
+			new Response(null, {
+				status: 301,
+				headers: { location: "http://example.com/spec.json" },
+			});
+		try {
+			await assert.rejects(
+				addExtension(
+					{ name: "billing", spec: { url: "https://example.com/spec.json" } },
+					{ dataDir, fetch: firstHop },
+				),
+				(error: unknown) =>
+					error instanceof C8ctlError &&
+					error.code === "request-rejected" &&
+					error.field === "spec",
+			);
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	test("follows an https-only redirect chain hop by hop", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-1091-"));
+		const chain: typeof fetch = async (input) =>
+			String(input) === "https://example.com/spec.json"
+				? new Response(null, {
+						status: 301,
+						headers: { location: "/v2/spec.json" },
+					})
+				: new Response(spec, {
+						status: 200,
+						headers: { "content-type": "application/json" },
+					});
+		try {
+			const added = await addExtension(
+				{ name: "billing", spec: { url: "https://example.com/spec.json" } },
+				{ dataDir, fetch: chain },
+			);
+			assert.strictEqual(added.baseUrl, "https://example.com/api");
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
 	});
 });

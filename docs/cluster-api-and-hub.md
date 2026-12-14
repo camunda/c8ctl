@@ -38,8 +38,8 @@ c8ctl hub         <resource> <verb> [positionals] [flags]
 
 ```bash
 c8ctl cluster-api --help                          # every command, one line each
-c8ctl cluster-api process-instance --help         # the verbs of one resource
-c8ctl cluster-api process-instance get --help     # usage, HTTP method and path, operation ID, minimum Camunda version
+c8ctl cluster-api process-instance --help         # the verbs of one resource, each with HTTP method, path and minimum Camunda version
+c8ctl cluster-api process-instance get --help     # usage, HTTP method and path, operation ID, minimum Camunda version, parameters
 c8ctl cluster-api catalog                         # the whole catalog as JSON
 ```
 
@@ -54,6 +54,10 @@ c8ctl cluster-api process-instance get <processInstanceKey>
   GET /process-instances/{processInstanceKey}  (operation getProcessInstance)
   Available from Camunda 8.8
 ```
+
+`--help --json` (or `--help` in JSON output mode) prints the same information as JSON. For one command, its entry also has `parameters`, `bodyFields` and, when known, `response` (the response field tree).
+
+The SDK's spec metadata does not carry request and response schemas or parameter descriptions yet, so `cluster-api` and `hub` commands list no body field flags and no response tree; pass the body with `--body`. Extensions, which are read from a full OpenAPI document, have both (see [Extensions](extensions.md)).
 
 `catalog` prints a JSON object with the keys `command`, `commands`, and `excluded`. Each entry of `commands` has `command`, `aliases`, `operationId`, `method`, `path`, `summary`, `positionals`, `flags`, `audience`, and `addedInVersion`:
 
@@ -75,10 +79,12 @@ A Camunda release can add API operations before c8ctl ships an SDK that knows th
 c8ctl cluster-api refresh                             # camunda/camunda at main
 c8ctl cluster-api refresh --ref stable/8.10           # a branch, tag or commit
 c8ctl cluster-api refresh --spec ./rest-api.yaml      # a spec file or http(s) URL
-c8ctl cluster-api refresh --from-cluster              # the spec the connected cluster serves (/v3/api-docs)
+c8ctl cluster-api refresh --from-cluster              # the Orchestration Cluster API spec the connected cluster serves (/v3/api-docs/Orchestration Cluster API)
 c8ctl hub refresh --spec https://example.com/hub.json # Hub: a spec file or URL
 c8ctl cluster-api refresh --reset                     # use the SDK catalog again
 ```
+
+`--from-cluster` looks for the spec under the path of the REST address first (for `https://host/core/v2`, under `https://host/core/v3/api-docs/…`), then at the root of the host.
 
 `--ref` clones the spec directory of camunda/camunda (`--repo` for another repository) and needs `git`. c8ctl builds the catalog with the same naming rules as the SDKs and caches it in its data directory (`catalogs/<namespace>/catalog.json`). A refresh replaces the cache atomically: a failed refresh leaves the previous catalog in place. If the cache is unreadable, c8ctl warns and uses the SDK catalog.
 
@@ -142,7 +148,13 @@ c8ctl hub workspace get <workspaceKey>
 
 A response with a JSON body prints as JSON. XML and text responses, such as `cluster-api process-definition-xml get`, print raw. Binary responses, such as `cluster-api document get`, are written as bytes to standard output, so redirect them to a file. An operation without a response body prints a success message.
 
-Because the shape of a response is the API's own, it is not reshaped into tables. Pipe it to `jq` or another JSON tool.
+Because the shape of a response is the API's own, it is not reshaped into tables. Pipe it to `jq` or another JSON tool, or select fields with `--fields`: a dotted path keeps the nesting and applies to each element of an array on its way, and when every path selects inside a list response's `items`, the other top-level fields (such as `page`) are kept:
+
+```bash
+c8ctl cluster-api process-instances search --body '{}' --fields=items.processInstanceKey,items.state
+```
+
+With `--dry-run`, `--fields` selects from the preview only when it names a preview field (`method`, `url`, `body`, …); fields meant for the response leave the preview whole.
 
 ## Connection and authentication
 

@@ -363,12 +363,14 @@ export function createRefreshableApiCatalog(
 	};
 	const catalog: RefreshableApiCatalog = {
 		namespace: source.namespace,
+		...(source.versionProduct && { versionProduct: source.versionProduct }),
 		commands: () => resolve().catalog.commands(),
 		exclusions: () => resolve().catalog.exclusions(),
 		resources: () => resolve().catalog.resources(),
 		operationWords: () => resolve().catalog.operationWords(),
 		queryFlags: () => resolve().catalog.queryFlags(),
 		fileFlags: () => resolve().catalog.fileFlags(),
+		bodyFlags: () => resolve().catalog.bodyFlags(),
 		find: (words) => resolve().catalog.find(words),
 		commandsFor: (resource) => resolve().catalog.commandsFor(resource),
 		usage: (command) => resolve().catalog.usage(command),

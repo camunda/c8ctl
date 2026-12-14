@@ -35,6 +35,7 @@ import {
 	matchesCaseSensitive,
 	renderWaitStateDetails,
 	toStringFilter,
+	validateVersionFlag,
 	wildcardToRegex,
 } from "../utils/index.ts";
 
@@ -112,7 +113,7 @@ export const searchProcessDefinitionsCommand = defineCommand(
 		const { logger } = ctx;
 		const processDefinitionId =
 			flags.id || flags.processDefinitionId || flags.bpmnProcessId;
-		const version = ctx.version;
+		const version = validateVersionFlag(ctx.version);
 
 		// Build search criteria description for user feedback
 		const criteria: string[] = [];
@@ -144,6 +145,7 @@ export const searchProcessDefinitionsCommand = defineCommand(
 			key: flags.key,
 			iid: flags.iid,
 			iname: flags.iname,
+			limit: ctx.limit,
 		};
 
 		const dr = ctx.dryRun({
@@ -192,7 +194,7 @@ export const searchProcessInstancesCommand = defineCommand(
 		const { logger } = ctx;
 		const processDefinitionId =
 			flags.id || flags.processDefinitionId || flags.bpmnProcessId;
-		const version = ctx.version;
+		const version = validateVersionFlag(ctx.version);
 
 		// Build search criteria description for user feedback
 		const criteria: string[] = [];
@@ -245,6 +247,7 @@ export const searchProcessInstancesCommand = defineCommand(
 			iid: flags.iid,
 			between: ctx.between,
 			dateField: ctx.dateField,
+			limit: ctx.limit,
 		};
 
 		const dr = ctx.dryRun({
@@ -332,6 +335,7 @@ export const searchUserTasksCommand = defineCommand(
 			iassignee: flags.iassignee,
 			between: ctx.between,
 			dateField: ctx.dateField,
+			limit: ctx.limit,
 		};
 
 		const dr = ctx.dryRun({
@@ -435,6 +439,7 @@ export const searchIncidentsCommand = defineCommand(
 			ierrorMessage: flags.ierrorMessage,
 			iid: flags.iid,
 			between: ctx.between,
+			limit: ctx.limit,
 		};
 
 		const dr = ctx.dryRun({
@@ -521,6 +526,7 @@ export const searchJobsCommand = defineCommand(
 			itype: flags.itype,
 			between: ctx.between,
 			dateField: ctx.dateField,
+			limit: ctx.limit,
 		};
 
 		const dr = ctx.dryRun({

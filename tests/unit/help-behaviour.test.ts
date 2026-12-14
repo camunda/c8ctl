@@ -143,13 +143,15 @@ describe("CLI behavioural: help (JSON mode)", () => {
 		const out = JSON.parse(result.stdout);
 		assert.ok(out.version, 'Expected "version" field');
 		assert.ok(out.usage, 'Expected "usage" field');
-		assert.ok(Array.isArray(out.commands), 'Expected "commands" array');
+		assert.strictEqual(out.level, "root");
+		assert.ok(Array.isArray(out.children), 'Expected "children" array');
+		assert.ok(Array.isArray(out.next), 'Expected "next" array');
 	});
 
 	test("help includes all major command verbs", async () => {
 		const result = await c8("help");
 		const out = JSON.parse(result.stdout);
-		const verbs = out.commands.map((c: { verb: string }) => c.verb);
+		const verbs = out.children.map((c: { name: string }) => c.name);
 		for (const verb of [
 			"list",
 			"search",
@@ -175,42 +177,49 @@ describe("CLI behavioural: help (JSON mode)", () => {
 		assert.strictEqual(out.resourceAliases.pd, "process-definition(s)");
 	});
 
-	test("help includes globalFlags, searchFlags, and agentFlags", async () => {
+	test("help includes global flags (with agent descriptions) and search flags", async () => {
 		const result = await c8("help");
 		const out = JSON.parse(result.stdout);
-		assert.ok(Array.isArray(out.globalFlags), 'Expected "globalFlags" array');
-		assert.ok(Array.isArray(out.searchFlags), 'Expected "searchFlags" array');
-		assert.ok(Array.isArray(out.agentFlags), 'Expected "agentFlags" array');
+		const flags: { name: string; scope: string; agentDescription?: string }[] =
+			out.flags;
+		assert.ok(
+			flags.some((f) => f.scope === "global"),
+			"global flags",
+		);
+		assert.ok(
+			flags.some((f) => f.scope === "search"),
+			"search flags",
+		);
+		assert.ok(
+			flags.some((f) => f.name === "--dry-run" && f.agentDescription),
+			"agent description on --dry-run",
+		);
 	});
 
 	test("command-specific help exits 0 and includes the verb", async () => {
 		const result = await c8("help", "list");
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
 		const out = JSON.parse(result.stdout);
-		assert.strictEqual(out.verb, "list");
-		assert.ok(Array.isArray(out.resources), 'Expected "resources" array');
+		assert.strictEqual(out.level, "verb");
+		assert.strictEqual(out.command, "c8ctl list");
+		assert.ok(Array.isArray(out.children), 'Expected "children" array');
 	});
 
 	test("help for search includes resources", async () => {
 		const result = await c8("help", "search");
 		const out = JSON.parse(result.stdout);
-		assert.strictEqual(out.verb, "search");
-		assert.ok(
-			out.resources.includes("pi"),
-			'Expected "pi" in search resources',
-		);
-		assert.ok(
-			out.resources.includes("vars"),
-			'Expected "vars" in search resources',
-		);
+		assert.strictEqual(out.command, "c8ctl search");
+		const names = out.children.map((c: { name: string }) => c.name);
+		assert.ok(names.includes("pi"), 'Expected "pi" in search resources');
+		assert.ok(names.includes("vars"), 'Expected "vars" in search resources');
 	});
 
 	test("help distinguishes mutating from non-mutating commands", async () => {
 		const result = await c8("help");
 		const out = JSON.parse(result.stdout);
-		const list = out.commands.find((c: { verb: string }) => c.verb === "list");
-		const create = out.commands.find(
-			(c: { verb: string }) => c.verb === "create",
+		const list = out.children.find((c: { name: string }) => c.name === "list");
+		const create = out.children.find(
+			(c: { name: string }) => c.name === "create",
 		);
 		assert.strictEqual(list.mutating, false, "list should not be mutating");
 		assert.strictEqual(create.mutating, true, "create should be mutating");
@@ -225,8 +234,15 @@ describe("CLI behavioural: help (JSON mode)", () => {
 		);
 
 		try {
-			for (const verb of ["list", "search", "create", "await", "run"]) {
-				const result = await c8text(dataDir, "help", verb);
+			for (const words of [
+				["list", "pi"],
+				["search", "pi"],
+				["create", "pi"],
+				["await", "pi"],
+				["run"],
+			]) {
+				const verb = words.join(" ");
+				const result = await c8text(dataDir, "help", ...words);
 				assert.strictEqual(result.status, 0, `help ${verb}: ${result.stderr}`);
 				assert.ok(
 					result.stdout.includes("--businessId"),
@@ -343,4 +359,177 @@ describe("CLI behavioural: help (text mode)", () => {
 
 		rmSync(dataDir, { recursive: true, force: true });
 	});
+});
+
+describe("CLI behavioural: help --output", () => {
+	function textDataDir(): string {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-help-output-"));
+		writeFileSync(
+			join(dir, "session.json"),
+			JSON.stringify({ outputMode: "text" }),
+		);
+		return dir;
+	}
+
+	for (const args of [
+		["help", "--output", "json"],
+		["help", "--output=json"],
+	]) {
+		test(`'c8ctl ${args.join(" ")}' emits JSON top-level help`, async () => {
+			const dataDir = textDataDir();
+			try {
+				const result = await c8text(dataDir, ...args);
+				assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+				assert.ok(!result.stdout.includes("No detailed help available"));
+				const parsed = JSON.parse(result.stdout);
+				assert.ok(Array.isArray(parsed.children));
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+	}
+
+	test("'c8ctl help list --output json' emits JSON command help", async () => {
+		const dataDir = textDataDir();
+		try {
+			const result = await c8text(dataDir, "help", "list", "--output", "json");
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.strictEqual(JSON.parse(result.stdout).command, "c8ctl list");
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	function jsonDataDir(): string {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-help-output-"));
+		writeFileSync(
+			join(dir, "session.json"),
+			JSON.stringify({ outputMode: "json" }),
+		);
+		return dir;
+	}
+
+	for (const args of [
+		["help", "--output", "text"],
+		["help", "list", "--output", "text"],
+	]) {
+		test(`'c8ctl ${args.join(" ")}' overrides a JSON session with text`, async () => {
+			const dataDir = jsonDataDir();
+			try {
+				const result = await c8text(dataDir, ...args);
+				assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+				assert.throws(() => JSON.parse(result.stdout));
+				assert.ok(result.stdout.length > 0);
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+	}
+
+	for (const args of [
+		["help", "--json", "--output", "text"],
+		["help", "list", "--json", "--output", "text"],
+	]) {
+		test(`'c8ctl ${args.join(" ")}': --json takes precedence`, async () => {
+			const dataDir = textDataDir();
+			try {
+				const result = await c8text(dataDir, ...args);
+				assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+				JSON.parse(result.stdout);
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+	}
+
+	test("global string flag values are not taken as the help topic", async () => {
+		const dataDir = textDataDir();
+		try {
+			const result = await c8text(
+				dataDir,
+				"help",
+				"--profile",
+				"demo",
+				"list",
+				"--output",
+				"json",
+			);
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.strictEqual(JSON.parse(result.stdout).command, "c8ctl list");
+			const top = await c8text(
+				dataDir,
+				"help",
+				"--fields",
+				"children",
+				"--output",
+				"json",
+			);
+			assert.strictEqual(top.status, 0, `stderr: ${top.stderr}`);
+			assert.ok(!`${top.stdout}${top.stderr}`.includes("No detailed help"));
+			assert.ok(Array.isArray(JSON.parse(top.stdout).children));
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	for (const args of [
+		["help", "--output"],
+		["help", "list", "--output"],
+	]) {
+		test(`'c8ctl ${args.join(" ")}' rejects a missing value`, async () => {
+			const dataDir = textDataDir();
+			try {
+				const result = await c8text(dataDir, ...args);
+				assert.strictEqual(result.status, 1);
+				assert.ok(result.stderr.includes("Invalid --output value"));
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+	}
+
+	for (const args of [
+		["help", "--output=json", "--output=yaml"],
+		["help", "--output", "text", "--output", "json"],
+	]) {
+		test(`'c8ctl ${args.join(" ")}' rejects repeated --output`, async () => {
+			const dataDir = textDataDir();
+			try {
+				const result = await c8text(dataDir, ...args);
+				assert.strictEqual(result.status, 1);
+				assert.ok(result.stderr.includes("--output may only be given once"));
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+	}
+
+	test("'c8ctl help --output yaml' fails with a clear error", async () => {
+		const dataDir = textDataDir();
+		try {
+			const result = await c8text(dataDir, "help", "--output", "yaml");
+			assert.strictEqual(result.status, 1);
+			assert.ok(result.stderr.includes("Invalid --output value: yaml"));
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("CLI behavioural: help topic pages in JSON mode", () => {
+	for (const topic of ["env", "agents", "resources", "examples"]) {
+		test(`'c8ctl help ${topic} --json' returns the topic page`, async () => {
+			const dir = mkdtempSync(join(tmpdir(), "c8ctl-help-topic-"));
+			try {
+				const result = await c8text(dir, "help", topic, "--json");
+				assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+				const out = JSON.parse(result.stdout);
+				assert.strictEqual(out.topic, topic);
+				assert.ok(typeof out.text === "string" && out.text.length > 0);
+				assert.ok(!String(out.description ?? "").includes("No detailed help"));
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+	}
 });

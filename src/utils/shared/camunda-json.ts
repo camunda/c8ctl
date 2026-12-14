@@ -31,9 +31,7 @@ export const PROCESS_APPLICATION_FILE = ".process-application";
 
 /** Tool-agnostic error codes, shared with the parity fixtures. */
 export type DeployResourcesErrorCode =
-	| "invalid-config"
-	| "empty-selection"
-	| "read-error";
+	"invalid-config" | "empty-selection" | "read-error";
 
 /**
  * Raised for an invalid `camunda.json` or `deployResources` configuration

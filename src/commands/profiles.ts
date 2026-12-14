@@ -11,6 +11,7 @@ import {
 	DEFAULT_PROFILE,
 	envVarsToProfile,
 	getLogger,
+	getProfileOrModeler,
 	hasCamundaEnvVars,
 	isActiveProfile,
 	MODELER_PREFIX,
@@ -54,9 +55,16 @@ async function listProfiles(): Promise<void> {
 		Source: string;
 	}
 
-	const activeProfile = c8ctl.activeProfile;
+	// Mark the profile the session resolves to, as commands do: a
+	// `modeler:<name>` session resolves to the profile that took the
+	// connection over, which is listed under its own name.
+	const { activeProfile } = c8ctl;
+	const activeName =
+		activeProfile == null
+			? undefined
+			: (getProfileOrModeler(activeProfile)?.name ?? activeProfile);
 	const tableData: ProfileTableRow[] = profiles.map((profile) => ({
-		Name: profile.name === activeProfile ? `* ${profile.name}` : profile.name,
+		Name: profile.name === activeName ? `* ${profile.name}` : profile.name,
 		URL: profile.baseUrl || "(not set)",
 		Tenant: profile.tenantId || "<default>",
 		Source: profile.source === "modeler" ? "Modeler" : "c8ctl",

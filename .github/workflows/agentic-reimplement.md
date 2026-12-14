@@ -14,6 +14,7 @@ permissions:
   contents: read
   issues: read
   pull-requests: read
+  copilot-requests: none
 imports:
   - shared/agentic-common.md
   - shared/agentic-report-change.md
@@ -41,10 +42,11 @@ sandbox:
     token-steering: false
 safe-outputs:
   github-token: ${{ secrets.GITHUB_TOKEN }}
-  missing-tool: false
-  missing-data: false
+  report-missing-tool: false
+  report-missing-data: false
   report-failed-jobs: false
   report-failure-as-issue: false
+  report-issues: false
   report-incomplete:
     create-issue: false
   threat-detection:

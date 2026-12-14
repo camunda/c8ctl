@@ -658,8 +658,7 @@ function evaluateChecked<T>(
 
 /** A renderable line: a group header, or one of the options. */
 type MultiSelectRow =
-	| { kind: "header"; label: string }
-	| { kind: "option"; index: number };
+	{ kind: "header"; label: string } | { kind: "option"; index: number };
 
 /**
  * Interleave group headers between options. A header is emitted when an

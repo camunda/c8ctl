@@ -25,10 +25,13 @@ import { C8ctlError } from "../../src/core/index.ts";
 import {
 	callOperationByName,
 	callOperationRequest,
+	clusterSpecBases,
 	getApiCatalogStatus,
 	refreshApiCatalog,
 	resetApiCatalog,
+	withTenantDefault,
 } from "../../src/services/index.ts";
+import { readCatalogCache } from "../../src/utils/index.ts";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
 
@@ -40,6 +43,15 @@ const HUB_FIXTURE = resolve(
 	"catalog-refresh",
 	"hub-api.yaml",
 );
+// The group document a real Camunda 8.11 cluster serves (see its README).
+const SERVED_8_11 = resolve(
+	__dirname,
+	"..",
+	"fixtures",
+	"catalog-refresh",
+	"served-8.11",
+	"orchestration-cluster-api.json",
+);
 const HUB_TOKEN = "hub-raw-token-must-not-leak";
 const FIXTURE = resolve(
 	__dirname,
@@ -48,18 +60,53 @@ const FIXTURE = resolve(
 	"catalog-refresh",
 	"rest-api.yaml",
 );
+// Refreshed specs with the SDK's multipart operations (and one new one, so
+// the refreshed catalogue differs from the SDK's).
+const MULTIPART_FIXTURE = resolve(
+	__dirname,
+	"..",
+	"fixtures",
+	"catalog-refresh",
+	"rest-api-multipart.yaml",
+);
+const HUB_MULTIPART_FIXTURE = resolve(
+	__dirname,
+	"..",
+	"fixtures",
+	"catalog-refresh",
+	"hub-api-multipart.yaml",
+);
 
 describe("API catalog refresh", () => {
 	let server: Server;
 	let port: number;
 	let dir: string;
 	let dataDir: string;
+	let clusterServesGroup = true;
+	// When set, served as the Orchestration Cluster API group document.
+	let clusterDocOverride: unknown;
+	// The path the group document is served at (only there), and the URL
+	// swagger-config advertises for it (defaults to that path).
+	const DEFAULT_GROUP_PATH = "/v3/api-docs/Orchestration%20Cluster%20API";
+	let groupDocPath = DEFAULT_GROUP_PATH;
+	let advertisedGroupUrl: string | undefined;
+	// When set, the spec endpoints are served only under this path prefix.
+	let specPrefix = "";
+	let swaggerConfigMissing = false;
+	// When set, sees each request first; returns true when it answered.
+	let intercept:
+		| ((
+				req: IncomingMessage,
+				res: import("node:http").ServerResponse,
+		  ) => boolean)
+		| undefined;
 	const requests: {
 		method?: string;
 		url?: string;
 		body: string;
 		auth?: string;
 		apiKey?: string;
+		contentType?: string;
 	}[] = [];
 
 	before(async () => {
@@ -86,6 +133,7 @@ describe("API catalog refresh", () => {
 					url: req.url,
 					body,
 					auth: req.headers.authorization,
+					contentType: req.headers["content-type"],
 					...(typeof apiKey === "string" && { apiKey }),
 				});
 				if (req.url?.startsWith("/api/v2/widgets/forbidden")) {
@@ -101,8 +149,74 @@ describe("API catalog refresh", () => {
 					);
 					return;
 				}
+				if (intercept?.(req, res)) return;
+				if (specPrefix && req.url?.includes("/v3/api-docs")) {
+					if (!req.url.startsWith(`${specPrefix}/`)) {
+						res.statusCode = 404;
+						res.end();
+						return;
+					}
+					req.url = req.url.slice(specPrefix.length);
+				}
+				if (swaggerConfigMissing && req.url === "/v3/api-docs/swagger-config") {
+					res.statusCode = 404;
+					res.end();
+					return;
+				}
 				res.setHeader("content-type", "application/json");
+				if (req.url === "/v3/api-docs/swagger-config") {
+					res.end(
+						JSON.stringify({
+							urls: clusterServesGroup
+								? [
+										{
+											url: advertisedGroupUrl ?? groupDocPath,
+											name: "Orchestration Cluster API",
+										},
+									]
+								: [],
+						}),
+					);
+					return;
+				}
 				if (req.url === "/v3/api-docs") {
+					// springdoc's default document: every controller, Java
+					// method names, paths outside /v2.
+					res.end(
+						JSON.stringify({
+							openapi: "3.0.3",
+							info: { title: "OpenAPI definition", version: "v0" },
+							paths: {
+								"/v2/probes/search": {
+									post: {
+										operationId: "search_4",
+										responses: { "200": { description: "ok" } },
+									},
+								},
+								"/actuator/health": {
+									get: {
+										operationId: "health",
+										responses: { "200": { description: "ok" } },
+									},
+								},
+							},
+						}),
+					);
+					return;
+				}
+				if (
+					(req.url === DEFAULT_GROUP_PATH || req.url === groupDocPath) &&
+					(req.url !== groupDocPath || !clusterServesGroup)
+				) {
+					res.statusCode = 404;
+					res.end(JSON.stringify({ title: "Not Found", status: 404 }));
+					return;
+				}
+				if (req.url === groupDocPath && clusterDocOverride !== undefined) {
+					res.end(JSON.stringify(clusterDocOverride));
+					return;
+				}
+				if (req.url === groupDocPath) {
 					res.end(
 						JSON.stringify({
 							openapi: "3.0.3",
@@ -176,14 +290,17 @@ describe("API catalog refresh", () => {
 		);
 		const result = parseJson(refreshed);
 		assert.ok(result && typeof result === "object" && !Array.isArray(result));
-		assert.deepStrictEqual(result.addedOperations, ["getCase", "searchCases"]);
+		assert.deepStrictEqual(result.addedOperations, [
+			"getWidget",
+			"searchWidgets",
+		]);
 		assert.strictEqual(result.state, "refreshed");
 		// The bundler's progress output stays off stdout.
 		assert.ok(!refreshed.stdout.includes("camunda-schema-bundler"));
 
 		const help = await ok("cluster-api", "--help");
 		assert.match(help.stdout, /Catalog: refreshed from .*rest-api\.yaml/);
-		assert.match(help.stdout, /case get\s+Get a case \(new\)/);
+		assert.match(help.stdout, /widget get\s+Get a widget \(new\)/);
 		assert.match(help.stdout, /topology get\s+Get cluster topology\n/);
 
 		const catalog = await ok("cluster-api", "catalog");
@@ -194,19 +311,19 @@ describe("API catalog refresh", () => {
 	test("a refreshed operation is sent raw to the profile's REST base", async () => {
 		await ok("cluster-api", "refresh", "--spec", FIXTURE);
 		const got = parseJson(
-			await ok("cluster-api", "case", "get", "7", "--includeHistory", "true"),
+			await ok("cluster-api", "widget", "get", "7", "--includeHistory", "true"),
 		);
 		assert.deepStrictEqual(got, {
 			method: "GET",
-			url: "/v2/cases/7?includeHistory=true",
+			url: "/v2/widgets/7?includeHistory=true",
 			body: "",
 		});
-		await ok("cluster-api", "cases", "search", "--body", '{"filter":{}}');
+		await ok("cluster-api", "widgets", "search", "--body", '{"filter":{}}');
 		assert.deepStrictEqual(
 			requests.map((r) => [r.method, r.url, r.body]),
 			[
-				["GET", "/v2/cases/7?includeHistory=true", ""],
-				["POST", "/v2/cases/search", '{"filter":{}}'],
+				["GET", "/v2/widgets/7?includeHistory=true", ""],
+				["POST", "/v2/widgets/search", '{"filter":{}}'],
 			],
 		);
 	});
@@ -214,13 +331,13 @@ describe("API catalog refresh", () => {
 	test("--dry-run previews a refreshed operation without sending it", async () => {
 		await ok("cluster-api", "refresh", "--spec", FIXTURE);
 		const preview = parseJson(
-			await ok("cluster-api", "case", "get", "9", "--dry-run"),
+			await ok("cluster-api", "widget", "get", "9", "--dry-run"),
 		);
 		assert.deepStrictEqual(preview, {
 			dryRun: true,
-			command: "cluster-api case get",
+			command: "cluster-api widget get",
 			method: "GET",
-			url: `http://127.0.0.1:${port}/v2/cases/9`,
+			url: `http://127.0.0.1:${port}/v2/widgets/9`,
 		});
 		assert.strictEqual(requests.length, 0);
 	});
@@ -243,7 +360,7 @@ describe("API catalog refresh", () => {
 		const help = await ok("cluster-api", "--help");
 		assert.match(help.stdout, /Catalog: SDK/);
 		assert.doesNotMatch(help.stdout, /\(new\)/);
-		const unknown = await run("cluster-api", "case", "get", "7");
+		const unknown = await run("cluster-api", "widget", "get", "7");
 		assert.notStrictEqual(unknown.status, 0);
 	});
 
@@ -268,7 +385,7 @@ describe("API catalog refresh", () => {
 		const failed = await run("cluster-api", "refresh", "--spec", bad);
 		assert.notStrictEqual(failed.status, 0);
 		const help = await ok("cluster-api", "--help");
-		assert.match(help.stdout, /case get\s+Get a case \(new\)/);
+		assert.match(help.stdout, /widget get\s+Get a widget \(new\)/);
 		assert.deepStrictEqual(
 			readdirSync(join(dataDir, "catalogs", "cluster-api")),
 			["catalog.json"],
@@ -279,6 +396,120 @@ describe("API catalog refresh", () => {
 			),
 		);
 	});
+
+	test("refreshed cluster-api multipart operations take --file end to end", async () => {
+		await ok("cluster-api", "refresh", "--spec", MULTIPART_FIXTURE);
+		const help = await ok("cluster-api", "--help");
+		assert.match(help.stdout, /Catalog: refreshed/);
+		const a = join(dir, "multipart-a.bpmn");
+		const b = join(dir, "multipart-b.txt");
+		writeFileSync(a, "<bpmn-content-a/>");
+		writeFileSync(b, "document-content-b");
+
+		const cases: { args: string[]; url: string; field: string }[] = [
+			{
+				args: ["deployment", "create", "--file", a, "--file", b],
+				url: "/v2/deployments",
+				field: "resources",
+			},
+			{
+				args: ["document", "create", "--file", b],
+				url: "/v2/documents",
+				field: "file",
+			},
+			{
+				args: ["documents", "create", "--file", a, "--file", b],
+				url: "/v2/documents/batch",
+				field: "files",
+			},
+		];
+		for (const c of cases) {
+			requests.length = 0;
+			const result = await run("cluster-api", ...c.args);
+			const sent = requests.find((r) => r.url?.startsWith(c.url));
+			assert.ok(
+				sent,
+				`cluster-api ${c.args.join(" ")} sent nothing to ${c.url}: ${result.stdout}${result.stderr}`,
+			);
+			assert.strictEqual(sent.method, "POST");
+			assert.match(sent.contentType ?? "", /^multipart\/form-data; boundary=/);
+			// Every file is its own part, under the operation's field, with
+			// its name and contents; there are no other file parts.
+			const fileParts = multipartFileParts(sent, c.url);
+			const files = c.args.filter((_, i) => c.args[i - 1] === "--file");
+			const expected = files.map((f) => ({
+				field: c.field,
+				filename: f === a ? "multipart-a.bpmn" : "multipart-b.txt",
+				content: f === a ? "<bpmn-content-a/>" : "document-content-b",
+			}));
+			assert.deepStrictEqual(fileParts, expected, `${c.url} file parts`);
+		}
+		// A multipart command without its file flag is invalid input.
+		const missing = await run("cluster-api", "document", "create");
+		assert.notStrictEqual(missing.status, 0);
+		assert.match(missing.stdout + missing.stderr, /--file is required/);
+	});
+
+	test("a refreshed hub multipart operation takes --readme and --template end to end", async () => {
+		await okHub("hub", "refresh", "--spec", HUB_MULTIPART_FIXTURE);
+		const readme = join(dir, "asset-readme.md");
+		const template = join(dir, "asset-template.json");
+		writeFileSync(readme, "---\ntemplate: asset-template.json\n---\n# readme");
+		writeFileSync(template, '{"id":"asset-template"}');
+		requests.length = 0;
+		const result = await runHub(
+			"hub",
+			"catalog-assets",
+			"ingest",
+			"--readme",
+			readme,
+			"--template",
+			template,
+		);
+		const sent = requests.find((r) =>
+			r.url?.startsWith("/api/v2/catalog/assets/ingestion"),
+		);
+		assert.ok(sent, `nothing sent: ${result.stdout}${result.stderr}`);
+		assert.strictEqual(sent.method, "PUT");
+		assert.match(sent.contentType ?? "", /^multipart\/form-data; boundary=/);
+		// Each file is its own part, under its own field, with its own name
+		// and contents; there are no other file parts.
+		assert.deepStrictEqual(multipartFileParts(sent, sent.url ?? ""), [
+			{
+				field: "readme",
+				filename: "asset-readme.md",
+				content: "---\ntemplate: asset-template.json\n---\n# readme",
+			},
+			{
+				field: "template",
+				filename: "asset-template.json",
+				content: '{"id":"asset-template"}',
+			},
+		]);
+	});
+
+	function multipartFileParts(
+		sent: { contentType?: string; body: string },
+		label: string,
+	) {
+		const boundary = /boundary=(.+)$/.exec(sent.contentType ?? "")?.[1];
+		assert.ok(boundary, `${label} has no multipart boundary`);
+		return sent.body
+			.split(`--${boundary.replace(/^"|"$/g, "")}`)
+			.map((raw) => {
+				const sep = raw.indexOf("\r\n\r\n");
+				if (sep < 0) return undefined;
+				const head = raw.slice(0, sep);
+				const filename = /filename="([^"]*)"/.exec(head)?.[1];
+				if (filename === undefined) return undefined;
+				return {
+					field: /\bname="([^"]*)"/.exec(head)?.[1],
+					filename,
+					content: raw.slice(sep + 4).replace(/\r\n$/, ""),
+				};
+			})
+			.filter((p) => p !== undefined);
+	}
 
 	function runHub(...args: string[]) {
 		return c8WithOptions(
@@ -441,7 +672,7 @@ describe("API catalog refresh", () => {
 			},
 		});
 
-		test("refreshApiCatalog --from-cluster reads /v3/api-docs", async () => {
+		test("refreshApiCatalog --from-cluster reads the Orchestration Cluster API group", async () => {
 			const result = await refreshApiCatalog(
 				{ namespace: "cluster-api", fromCluster: { target: target() } },
 				{ dataDir },
@@ -460,12 +691,66 @@ describe("API catalog refresh", () => {
 			);
 			assert.deepStrictEqual(result.manifest.source, {
 				kind: "cluster",
-				url: `http://127.0.0.1:${port}/v3/api-docs`,
+				url: `http://127.0.0.1:${port}/v3/api-docs/Orchestration%20Cluster%20API`,
 			});
 			assert.strictEqual(
 				getApiCatalogStatus({ namespace: "cluster-api" }, { dataDir }).state,
 				"refreshed",
 			);
+		});
+
+		test("--from-cluster bundles the served 8.11 document and keeps the tenant default", async () => {
+			clusterDocOverride = JSON.parse(readFileSync(SERVED_8_11, "utf8"));
+			try {
+				await refreshApiCatalog(
+					{ namespace: "cluster-api", fromCluster: { target: target() } },
+					{ dataDir },
+				);
+			} finally {
+				clusterDocOverride = undefined;
+			}
+			const read = readCatalogCache("cluster-api", dataDir);
+			assert.strictEqual(read.kind, "cache");
+			const operations = read.kind === "cache" ? read.cache.operations : [];
+			for (const [operationId, byId, byKey] of [
+				[
+					"createProcessInstance",
+					{ processDefinitionId: "p" },
+					{ processDefinitionKey: "1" },
+				],
+				[
+					"suspendProcessDefinitions",
+					{ processDefinitionId: "p" },
+					{ processDefinitionKey: "1" },
+				],
+				[
+					"resumeProcessDefinitions",
+					{ processDefinitionId: "p" },
+					{ processDefinitionKey: "1" },
+				],
+			] as const) {
+				const spec = operations.find((o) => o.operationId === operationId);
+				assert.ok(spec, `${operationId} is in the refreshed catalog`);
+				assert.ok(
+					(spec.optionalTenantIdInBodyVariants?.length ?? 0) > 0,
+					`${operationId} lists its tenant variants`,
+				);
+				// A name the SDK does not know, so only the catalog's facts apply.
+				const name = `${operationId}FromCatalog`;
+				assert.deepStrictEqual(withTenantDefault(name, byId, "t1", spec), {
+					...byId,
+					tenantId: "t1",
+				});
+				// The catalog fills in the tenant exactly as the SDK's metadata
+				// does (createProcessInstance sends it by key too).
+				for (const input of [byId, byKey]) {
+					assert.deepStrictEqual(
+						withTenantDefault(name, input, "t1", spec),
+						withTenantDefault(operationId, input, "t1"),
+						`${operationId} ${JSON.stringify(input)}`,
+					);
+				}
+			}
 		});
 
 		test("callOperationByName sends a refreshed operation raw; preview matches", async () => {
@@ -476,23 +761,23 @@ describe("API catalog refresh", () => {
 			const result = await callOperationByName(
 				{
 					target: target(),
-					operation: "getCase",
-					input: { caseKey: "5" },
+					operation: "getWidget",
+					input: { widgetKey: "5" },
 				},
 				{ dataDir },
 			);
 			assert.deepStrictEqual(result, {
 				method: "GET",
-				url: "/v2/cases/5",
+				url: "/v2/widgets/5",
 				body: "",
 			});
 			const preview = callOperationRequest(
-				{ operation: "getCase", input: { caseKey: "5" } },
+				{ operation: "getWidget", input: { widgetKey: "5" } },
 				undefined,
 				{ restAddress: `http://127.0.0.1:${port}/v2` },
 				{ dataDir },
 			);
-			assert.strictEqual(preview.url, `http://127.0.0.1:${port}/v2/cases/5`);
+			assert.strictEqual(preview.url, `http://127.0.0.1:${port}/v2/widgets/5`);
 		});
 
 		test("the raw path keeps the services contract", async () => {
@@ -502,19 +787,23 @@ describe("API catalog refresh", () => {
 			);
 			await assert.rejects(
 				callOperationByName(
-					{ target: target(), operation: "getCase", input: {} },
+					{ target: target(), operation: "getWidget", input: {} },
 					{ dataDir },
 				),
 				(e: unknown) =>
 					e instanceof C8ctlError &&
 					e.code === "invalid-input" &&
-					e.field === "caseKey",
+					e.field === "widgetKey",
 			);
 			const controller = new AbortController();
 			controller.abort();
 			await assert.rejects(
 				callOperationByName(
-					{ target: target(), operation: "getCase", input: { caseKey: "1" } },
+					{
+						target: target(),
+						operation: "getWidget",
+						input: { widgetKey: "1" },
+					},
 					{ dataDir, signal: controller.signal },
 				),
 				(e: unknown) => e instanceof C8ctlError && e.code === "cancelled",
@@ -522,7 +811,11 @@ describe("API catalog refresh", () => {
 			resetApiCatalog({ namespace: "cluster-api" }, { dataDir });
 			await assert.rejects(
 				callOperationByName(
-					{ target: target(), operation: "getCase", input: { caseKey: "1" } },
+					{
+						target: target(),
+						operation: "getWidget",
+						input: { widgetKey: "1" },
+					},
 					{ dataDir },
 				),
 				(e: unknown) =>
@@ -587,14 +880,14 @@ describe("API catalog refresh", () => {
 							headers: { "X-Api-Key": "gateway-key" },
 						},
 					},
-					operation: "getCase",
-					input: { caseKey: "6" },
+					operation: "getWidget",
+					input: { widgetKey: "6" },
 				},
 				{ dataDir },
 			);
 			assert.deepStrictEqual(result, {
 				method: "GET",
-				url: "/gw/cases/6",
+				url: "/gw/widgets/6",
 				body: "",
 			});
 			assert.strictEqual(requests.at(-1)?.apiKey, "gateway-key");
@@ -638,8 +931,472 @@ describe("API catalog refresh", () => {
 				},
 				{ dataDir },
 			);
-			const spec = requests.find((r) => r.url === "/v3/api-docs");
+			const spec = requests.find(
+				(r) => r.url === "/v3/api-docs/Orchestration%20Cluster%20API",
+			);
 			assert.strictEqual(spec?.apiKey, "gateway-key");
+		});
+
+		test("--from-cluster finds the spec under the REST address's path", async () => {
+			specPrefix = "/core";
+			advertisedGroupUrl = "/core/v3/api-docs/Orchestration Cluster API";
+			try {
+				const result = await refreshApiCatalog(
+					{
+						namespace: "cluster-api",
+						fromCluster: {
+							target: {
+								cluster: {
+									baseUrl: `http://127.0.0.1:${port}/core/v2`,
+									authStrategy: "NONE" as const,
+								},
+							},
+						},
+					},
+					{ dataDir },
+				);
+				assert.deepStrictEqual(result.manifest.source, {
+					kind: "cluster",
+					url: `http://127.0.0.1:${port}/core/v3/api-docs/Orchestration%20Cluster%20API`,
+				});
+			} finally {
+				specPrefix = "";
+				advertisedGroupUrl = undefined;
+			}
+		});
+
+		test("--from-cluster falls back to the default group path under the REST address's path", async () => {
+			specPrefix = "/core";
+			swaggerConfigMissing = true;
+			try {
+				const result = await refreshApiCatalog(
+					{
+						namespace: "cluster-api",
+						fromCluster: {
+							target: {
+								cluster: {
+									baseUrl: `http://127.0.0.1:${port}/core/v2`,
+									authStrategy: "NONE" as const,
+								},
+							},
+						},
+					},
+					{ dataDir },
+				);
+				assert.deepStrictEqual(result.manifest.source, {
+					kind: "cluster",
+					url: `http://127.0.0.1:${port}/core${DEFAULT_GROUP_PATH}`,
+				});
+			} finally {
+				specPrefix = "";
+				swaggerConfigMissing = false;
+			}
+		});
+
+		const coreTarget = () => ({
+			cluster: {
+				baseUrl: `http://127.0.0.1:${port}/core/v2`,
+				authStrategy: "NONE" as const,
+			},
+		});
+
+		test("--from-cluster uses the path's default document when only the root advertises one", async () => {
+			// /core has no swagger-config but serves the default group
+			// document; the root advertises a document that does not exist.
+			advertisedGroupUrl = "/missing/doc";
+			intercept = (req, res) => {
+				if (req.url === "/core/v3/api-docs/swagger-config") {
+					res.statusCode = 404;
+					res.end();
+					return true;
+				}
+				if (req.url?.startsWith("/core/v3/api-docs/")) {
+					req.url = req.url.slice("/core".length);
+				}
+				return false;
+			};
+			try {
+				const result = await refreshApiCatalog(
+					{ namespace: "cluster-api", fromCluster: { target: coreTarget() } },
+					{ dataDir },
+				);
+				assert.deepStrictEqual(result.manifest.source, {
+					kind: "cluster",
+					url: `http://127.0.0.1:${port}/core${DEFAULT_GROUP_PATH}`,
+				});
+			} finally {
+				intercept = undefined;
+				advertisedGroupUrl = undefined;
+			}
+		});
+
+		test("--from-cluster falls back to the root when the path's advertised document is missing", async () => {
+			intercept = (req, res) => {
+				if (req.url === "/core/v3/api-docs/swagger-config") {
+					res.setHeader("content-type", "application/json");
+					res.end(
+						JSON.stringify({
+							urls: [
+								{ url: "/core/missing", name: "Orchestration Cluster API" },
+							],
+						}),
+					);
+					return true;
+				}
+				if (req.url === "/core/missing") {
+					res.statusCode = 404;
+					res.end();
+					return true;
+				}
+				return false;
+			};
+			try {
+				const result = await refreshApiCatalog(
+					{ namespace: "cluster-api", fromCluster: { target: coreTarget() } },
+					{ dataDir },
+				);
+				assert.deepStrictEqual(result.manifest.source, {
+					kind: "cluster",
+					url: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+				});
+			} finally {
+				intercept = undefined;
+			}
+		});
+
+		test("--from-cluster does not look up the root once the path's spec is valid", async () => {
+			const seen: string[] = [];
+			intercept = (req, res) => {
+				seen.push(req.url ?? "");
+				if (req.url === "/core/v3/api-docs/swagger-config") {
+					res.statusCode = 404;
+					res.end();
+					return true;
+				}
+				if (req.url?.startsWith("/core/v3/api-docs/")) {
+					req.url = req.url.slice("/core".length);
+				}
+				return false;
+			};
+			try {
+				const result = await refreshApiCatalog(
+					{ namespace: "cluster-api", fromCluster: { target: coreTarget() } },
+					{ dataDir },
+				);
+				assert.deepStrictEqual(result.manifest.source, {
+					kind: "cluster",
+					url: `http://127.0.0.1:${port}/core${DEFAULT_GROUP_PATH}`,
+				});
+				assert.ok(
+					!seen.includes("/v3/api-docs/swagger-config"),
+					`root swagger-config was requested: ${seen.join(", ")}`,
+				);
+			} finally {
+				intercept = undefined;
+			}
+		});
+
+		test("clusterSpecBases tries the REST address's parent, then the origin", () => {
+			assert.deepStrictEqual(clusterSpecBases("https://h/core/v2"), [
+				"https://h/core",
+				"https://h",
+			]);
+			assert.deepStrictEqual(clusterSpecBases("https://h/core/v2/"), [
+				"https://h/core",
+				"https://h",
+			]);
+			assert.deepStrictEqual(clusterSpecBases("https://h/v2"), ["https://h"]);
+			assert.deepStrictEqual(clusterSpecBases("https://h:8080"), [
+				"https://h:8080",
+			]);
+		});
+
+		test("--from-cluster follows a custom same-origin group URL from swagger-config", async () => {
+			groupDocPath = "/custom/docs/oca";
+			try {
+				const result = await refreshApiCatalog(
+					{ namespace: "cluster-api", fromCluster: { target: target() } },
+					{ dataDir },
+				);
+				assert.deepStrictEqual(result.addedOperations, ["searchProbesNew"]);
+				assert.deepStrictEqual(result.manifest.source, {
+					kind: "cluster",
+					url: `http://127.0.0.1:${port}/custom/docs/oca`,
+				});
+				// The default group path is never needed.
+				assert.ok(!requests.some((r) => r.url === DEFAULT_GROUP_PATH));
+			} finally {
+				groupDocPath = DEFAULT_GROUP_PATH;
+			}
+		});
+
+		test("--from-cluster never sends a request to a cross-origin advertised URL", async () => {
+			const foreign: { url?: string; auth?: string; apiKey?: unknown }[] = [];
+			const other = createServer((req, res) => {
+				foreign.push({
+					url: req.url,
+					auth: req.headers.authorization,
+					apiKey: req.headers["x-api-key"],
+				});
+				res.setHeader("content-type", "application/json");
+				res.end("{}");
+			});
+			const otherPort = await listenOnLoopback(other);
+			// Same host, other port: a different origin.
+			advertisedGroupUrl = `http://127.0.0.1:${otherPort}/v3/api-docs/Orchestration%20Cluster%20API`;
+			try {
+				const result = await refreshApiCatalog(
+					{
+						namespace: "cluster-api",
+						fromCluster: {
+							target: {
+								cluster: {
+									baseUrl: `http://127.0.0.1:${port}/v2`,
+									authStrategy: "NONE" as const,
+									headers: { "X-Api-Key": "gateway-key" },
+								},
+							},
+						},
+					},
+					{ dataDir },
+				);
+				// Falls back to the cluster's own default group path.
+				assert.deepStrictEqual(result.manifest.source, {
+					kind: "cluster",
+					url: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+				});
+				assert.deepStrictEqual(foreign, []);
+			} finally {
+				advertisedGroupUrl = undefined;
+				other.close();
+			}
+		});
+
+		test("--from-cluster without the API group fails and keeps the catalog", async () => {
+			await refreshApiCatalog(
+				{ namespace: "cluster-api", fromCluster: { target: target() } },
+				{ dataDir },
+			);
+			const before = getApiCatalogStatus(
+				{ namespace: "cluster-api" },
+				{ dataDir },
+			);
+			clusterServesGroup = false;
+			try {
+				await assert.rejects(
+					refreshApiCatalog(
+						{ namespace: "cluster-api", fromCluster: { target: target() } },
+						{ dataDir },
+					),
+					(error: unknown) =>
+						error instanceof C8ctlError &&
+						error.code === "invalid-spec" &&
+						/Orchestration Cluster API/.test(error.message),
+				);
+			} finally {
+				clusterServesGroup = true;
+			}
+			assert.deepStrictEqual(
+				getApiCatalogStatus({ namespace: "cluster-api" }, { dataDir }).manifest,
+				before.manifest,
+			);
+		});
+
+		// An HTTP 200 document that is not the API group is rejected, and the
+		// cached catalog is kept.
+		for (const [name, doc] of [
+			[
+				"a wrong title",
+				{
+					openapi: "3.0.3",
+					info: { title: "OpenAPI definition", version: "v0" },
+					paths: {},
+				},
+			],
+			[
+				"a path outside /v2",
+				{
+					openapi: "3.0.3",
+					info: { title: "Orchestration Cluster API", version: "0.1" },
+					paths: {
+						"/actuator/health": {
+							get: {
+								operationId: "health",
+								responses: { "200": { description: "ok" } },
+							},
+						},
+					},
+				},
+			],
+		] as const) {
+			test(`--from-cluster rejects a document with ${name} and keeps the catalog`, async () => {
+				await refreshApiCatalog(
+					{ namespace: "cluster-api", fromCluster: { target: target() } },
+					{ dataDir },
+				);
+				const before = getApiCatalogStatus(
+					{ namespace: "cluster-api" },
+					{ dataDir },
+				);
+				clusterDocOverride = doc;
+				try {
+					await assert.rejects(
+						refreshApiCatalog(
+							{ namespace: "cluster-api", fromCluster: { target: target() } },
+							{ dataDir },
+						),
+						(error: unknown) =>
+							error instanceof C8ctlError && error.code === "invalid-spec",
+					);
+				} finally {
+					clusterDocOverride = undefined;
+				}
+				assert.deepStrictEqual(
+					getApiCatalogStatus({ namespace: "cluster-api" }, { dataDir })
+						.manifest,
+					before.manifest,
+				);
+			});
+		}
+
+		test("--from-cluster accepts cluster-scoped /cluster/v2 paths beside /v2 ones", async () => {
+			const op = (operationId: string) => ({
+				get: {
+					operationId,
+					responses: { "200": { description: "ok" } },
+				},
+			});
+			clusterDocOverride = {
+				openapi: "3.0.3",
+				info: { title: "Orchestration Cluster API", version: "0.1" },
+				paths: {
+					"/v2/probes/latest": op("getLatestProbe"),
+					"/cluster/v2/probes/status": op("getClusterProbeStatus"),
+				},
+			};
+			try {
+				const result = await refreshApiCatalog(
+					{ namespace: "cluster-api", fromCluster: { target: target() } },
+					{ dataDir },
+				);
+				assert.ok(result.addedOperations?.includes("getLatestProbe"));
+				assert.ok(result.addedOperations?.includes("getClusterProbeStatus"));
+			} finally {
+				clusterDocOverride = undefined;
+			}
+			const url = (operation: string, restAddress: string) =>
+				callOperationRequest(
+					{ operation, input: {} },
+					undefined,
+					{ restAddress },
+					{ dataDir },
+				).url;
+			const base = `http://127.0.0.1:${port}`;
+			// /v2 paths stay relative to the REST base; /cluster/v2 paths sit
+			// beside it, not under it.
+			assert.strictEqual(
+				url("getLatestProbe", `${base}/v2`),
+				`${base}/v2/probes/latest`,
+			);
+			assert.strictEqual(
+				url("getClusterProbeStatus", `${base}/v2`),
+				`${base}/cluster/v2/probes/status`,
+			);
+			assert.strictEqual(
+				url("getClusterProbeStatus", `${base}/gw/v2/`),
+				`${base}/gw/cluster/v2/probes/status`,
+			);
+			// Exact-address mode joins the base verbatim, as the SDK does.
+			assert.strictEqual(
+				callOperationRequest(
+					{ operation: "getClusterProbeStatus", input: {} },
+					undefined,
+					{ restAddress: `${base}/v2`, restAddressExact: true },
+					{ dataDir },
+				).url,
+				`${base}/v2/cluster/v2/probes/status`,
+			);
+			const sent = await callOperationByName(
+				{ target: target(), operation: "getClusterProbeStatus", input: {} },
+				{ dataDir },
+			);
+			assert.deepStrictEqual(sent, {
+				method: "GET",
+				url: "/cluster/v2/probes/status",
+				body: "",
+			});
+			const sentExact = await callOperationByName(
+				{
+					target: {
+						cluster: { ...target().cluster, exactBaseUrl: true },
+					},
+					operation: "getClusterProbeStatus",
+					input: {},
+				},
+				{ dataDir },
+			);
+			assert.deepStrictEqual(sentExact, {
+				method: "GET",
+				url: "/v2/cluster/v2/probes/status",
+				body: "",
+			});
+		});
+
+		test("--from-cluster accepts ambiguous inline schemas; --spec rejects them", async () => {
+			const twin = {
+				type: "object",
+				properties: { probeKey: { type: "string" } },
+			};
+			const doc = {
+				openapi: "3.0.3",
+				info: { title: "Orchestration Cluster API", version: "0.1" },
+				paths: {
+					"/v2/probes/{probeKey}": {
+						get: {
+							operationId: "getProbeAmbiguous",
+							parameters: [
+								{
+									name: "probeKey",
+									in: "path",
+									required: true,
+									schema: { type: "string" },
+								},
+							],
+							responses: {
+								"200": {
+									description: "ok",
+									content: {
+										"application/json": { schema: { ...twin } },
+									},
+								},
+							},
+						},
+					},
+				},
+				components: { schemas: { ProbeA: twin, ProbeB: twin } },
+			};
+			const file = join(dataDir, "ambiguous.json");
+			writeFileSync(file, JSON.stringify(doc));
+			await assert.rejects(
+				refreshApiCatalog(
+					{ namespace: "cluster-api", spec: file },
+					{ dataDir },
+				),
+				(error: unknown) =>
+					error instanceof C8ctlError &&
+					error.code === "invalid-spec" &&
+					/ambiguous/i.test(error.message),
+			);
+			clusterDocOverride = doc;
+			try {
+				const result = await refreshApiCatalog(
+					{ namespace: "cluster-api", fromCluster: { target: target() } },
+					{ dataDir },
+				);
+				assert.ok(result.addedOperations?.includes("getProbeAmbiguous"));
+			} finally {
+				clusterDocOverride = undefined;
+			}
 		});
 
 		test("refresh rejects several sources and unknown namespaces", async () => {
@@ -656,6 +1413,81 @@ describe("API catalog refresh", () => {
 					e instanceof C8ctlError &&
 					e.code === "invalid-input" &&
 					e.field === "namespace",
+			);
+		});
+
+		test("an unreadable catalog file keeps the services' error contract", async () => {
+			await refreshApiCatalog(
+				{ namespace: "cluster-api", spec: FIXTURE },
+				{ dataDir },
+			);
+			// Replace the cache file with a directory: reading it fails
+			// (EISDIR) on every platform.
+			const file = join(dataDir, "catalogs", "cluster-api", "catalog.json");
+			rmSync(file);
+			mkdirSync(file);
+
+			// The status reports the unreadable cache; it does not throw.
+			const status = getApiCatalogStatus(
+				{ namespace: "cluster-api" },
+				{ dataDir },
+			);
+			assert.strictEqual(status.state, "corrupt");
+			assert.strictEqual(typeof status.reason, "string");
+			assert.ok(status.reason && status.reason.length > 0);
+			assert.strictEqual(status.manifest, undefined);
+
+			// The SDK catalogue is used: a refreshed-only operation is an
+			// unknown operation, with the same code and field as without a
+			// refresh.
+			await assert.rejects(
+				callOperationByName(
+					{
+						target: target(),
+						operation: "getWidget",
+						input: { widgetKey: "1" },
+					},
+					{ dataDir },
+				),
+				(e: unknown) =>
+					e instanceof C8ctlError &&
+					e.code === "invalid-input" &&
+					e.field === "operation" &&
+					/getWidget/.test(e.message),
+			);
+
+			// An unreadable spec file is invalid input for `spec`.
+			const missing = join(dir, "no-such-spec.yaml");
+			await assert.rejects(
+				refreshApiCatalog(
+					{ namespace: "cluster-api", spec: missing },
+					{ dataDir },
+				),
+				(e: unknown) =>
+					e instanceof C8ctlError &&
+					e.code === "invalid-input" &&
+					e.field === "spec" &&
+					e.message.startsWith(`Cannot read the spec file ${missing}: `),
+			);
+			// A directory passes the size check but fails the read: the same
+			// contract.
+			const directory = join(dir, "spec-directory.yaml");
+			mkdirSync(directory, { recursive: true });
+			await assert.rejects(
+				refreshApiCatalog(
+					{ namespace: "cluster-api", spec: directory },
+					{ dataDir },
+				),
+				(e: unknown) =>
+					e instanceof C8ctlError &&
+					e.code === "invalid-input" &&
+					e.field === "spec" &&
+					e.message.startsWith(`Cannot read the spec file ${directory}: `),
+			);
+			// ...and a failed refresh leaves the unreadable cache as it was.
+			assert.strictEqual(
+				getApiCatalogStatus({ namespace: "cluster-api" }, { dataDir }).state,
+				"corrupt",
 			);
 		});
 	});

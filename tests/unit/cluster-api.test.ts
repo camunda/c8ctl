@@ -122,6 +122,14 @@ const XML_RESPONSE = '<?xml version="1.0"?><definitions id="d"/>';
 const BINARY_RESPONSE = Buffer.from([
 	0x00, 0xff, 0xfe, 0x80, 0x0a, 0xc3, 0x28, 0x7f,
 ]);
+const ACTIVATED_JOB = {
+	jobKey: "2251799813685250",
+	type: "t",
+	retries: 3,
+	processInstanceKey: "2251799813685249",
+	variables: { a: 1 },
+	customHeaders: {},
+};
 let server: Server;
 let baseUrl = "";
 
@@ -136,6 +144,12 @@ before(async () => {
 			if (req.url?.includes("/clock/reset")) {
 				res.statusCode = 204;
 				res.end();
+				return;
+			}
+			if (req.url?.endsWith("/jobs/activation")) {
+				res.statusCode = 200;
+				res.setHeader("content-type", "application/json");
+				res.end(JSON.stringify({ jobs: [ACTIVATED_JOB] }));
 				return;
 			}
 			if (req.url?.includes("/xml")) {
@@ -340,6 +354,20 @@ describe("cluster-api default tenant", () => {
 			timeout: 1000,
 			maxJobsToActivate: 1,
 			tenantIds: ["tenant-a"],
+		});
+	});
+});
+
+describe("cluster-api jobs activate output", () => {
+	test("jobs are printed without the SDK's log and clock objects", async () => {
+		const { real } = await previewAndSend([
+			"jobs",
+			"activate",
+			"--body",
+			'{"type":"t","timeout":1000,"maxJobsToActivate":1}',
+		]);
+		assert.deepStrictEqual(JSON.parse(real.stdout), {
+			jobs: [ACTIVATED_JOB],
 		});
 	});
 });
@@ -556,10 +584,10 @@ describe("cluster-api input errors", () => {
 });
 
 describe("cluster-api help", () => {
-	test("c8ctl help lists cluster-api as one line", async () => {
+	test("c8ctl help all lists cluster-api as one line", async () => {
 		const result = await c8("help", "--json");
 		assert.strictEqual(result.status, 0);
-		const text = await c8WithEnv({ C8CTL_OUTPUT_MODE: "text" }, "help");
+		const text = await c8WithEnv({ C8CTL_OUTPUT_MODE: "text" }, "help", "all");
 		const lines = text.stdout
 			.split("\n")
 			.filter((l) => /^\s+cluster-api\s/.test(l));
@@ -598,6 +626,50 @@ describe("cluster-api help", () => {
 			result.stdout,
 			/GET \/process-instances\/\{processInstanceKey\}/,
 		);
+	});
+
+	test("<resource> --help lists each verb with method, path and version (#1192)", async () => {
+		const result = await c8WithEnv(
+			{ C8CTL_OUTPUT_MODE: "text" },
+			"cluster-api",
+			"process-instances",
+			"--help",
+		);
+		assert.strictEqual(result.status, 0);
+		assert.match(
+			result.stdout,
+			/process-instances search\s+Search process instances/,
+		);
+		assert.match(
+			result.stdout,
+			/POST \/process-instances\/search {2}\(Available from Camunda 8\.6\)/,
+		);
+		const help = await c8("cluster-api", "process-instances", "--help");
+		const json = JSON.parse(help.stdout);
+		assert.strictEqual(json.resource, "process-instances");
+		const search = json.commands.find(
+			(c: { operationId: string }) =>
+				c.operationId === "searchProcessInstances",
+		);
+		assert.strictEqual(search.method, "POST");
+		assert.strictEqual(search.path, "/process-instances/search");
+		assert.strictEqual(search.addedInVersion, "8.6");
+	});
+
+	test("--dry-run is not emptied by response --fields (#1192)", async () => {
+		const result = await c8(
+			"cluster-api",
+			"process-instances",
+			"search",
+			"--body",
+			'{"filter":{"state":"ACTIVE"}}',
+			"--fields=items.processInstanceKey",
+			"--dry-run",
+		);
+		assert.strictEqual(result.status, 0, result.stderr);
+		const preview = JSON.parse(result.stdout);
+		assert.strictEqual(preview.method, "POST");
+		assert.deepStrictEqual(preview.body.filter, { state: "ACTIVE" });
 	});
 
 	test("cluster-api catalog lists every command as JSON", async () => {

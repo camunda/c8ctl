@@ -24,18 +24,18 @@ paths:
             application/json:
               schema:
                 type: object
-  /cases/search:
+  /widgets/search:
     post:
-      operationId: searchCases
-      summary: Search cases
-      tags: [Case]
+      operationId: searchWidgets
+      summary: Search widgets
+      tags: [Widget]
       x-added-in-version: "8.10"
       requestBody:
         required: false
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CaseSearchQuery"
+              $ref: "#/components/schemas/WidgetSearchQuery"
       responses:
         "200":
           description: ok
@@ -43,14 +43,14 @@ paths:
             application/json:
               schema:
                 type: object
-  /cases/{caseKey}:
+  /widgets/{widgetKey}:
     get:
-      operationId: getCase
-      summary: Get a case
-      tags: [Case]
+      operationId: getWidget
+      summary: Get a widget
+      tags: [Widget]
       x-added-in-version: "8.10"
       parameters:
-        - name: caseKey
+        - name: widgetKey
           in: path
           required: true
           schema:
@@ -69,7 +69,7 @@ paths:
                 type: object
 components:
   schemas:
-    CaseSearchQuery:
+    WidgetSearchQuery:
       type: object
       properties:
         filter:

@@ -5,6 +5,10 @@ on:
 
   pull_request:
     branches: [ main ]
+  # A merge queue on main needs `Tests passed` (test-gate) on merge-group refs.
+  # Agentic jobs are gated on inputs.agentic_task, which is empty here, so they skip.
+  merge_group:
+    types: [ checks_requested ]
   workflow_dispatch:
     inputs:
       agentic_task:
@@ -81,6 +85,13 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Check generated docs are in sync
+        run: |
+          if ! npm run sync:docs:check || ! npm run sync:readme:check; then
+            echo "::error::The generated command reference is out of date. Run 'npm run sync:docs && npm run sync:readme' and commit the result."
+            exit 1
+          fi
+
   typecheck:
     name: Typecheck
     needs: [agentic-revision]
@@ -138,6 +149,10 @@ jobs:
     needs: [agentic-revision, lint, typecheck]
     if: ${{ !cancelled() && needs.lint.result == 'success' && needs.typecheck.result == 'success' && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
     runs-on: ${{ matrix.os }}
+    # Safety net, not a fix: a shard normally takes a few minutes (Windows is
+    # the slowest). A hung test fails the job quickly instead of running until
+    # GitHub's 6-hour default.
+    timeout-minutes: 20
     permissions:
       contents: read
     strategy:
@@ -178,11 +193,13 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && matrix.node == 22
         run: npm run build
 
-      # NODE_OPTIONS, not `-- --test-shard=..`: node ignores flags after the globs.
+      # Not `--test-shard`: it splits by file count, and a few long files made
+      # the slowest shard take ~7x the fastest. scripts/run-unit-tests.ts
+      # splits by the per-file durations in tests/unit/test-durations.json.
       - name: Run unit tests (shard ${{ matrix.shard }})
         run: npm run test:unit
         env:
-          NODE_OPTIONS: --test-shard=${{ matrix.shard }}
+          C8CTL_TEST_SHARD: ${{ matrix.shard }}
 
   integration-test:
     name: Integration Test (Node ${{ matrix.node }} / Camunda ${{ matrix.camunda }} / ${{ matrix.os }} / shard ${{ matrix.shard }})
@@ -262,6 +279,13 @@ jobs:
         run: npm run test:integration
         env:
           CAMUNDA_VERSION: ${{ matrix.camunda }}
+          # Integration tests are opt-in (#1074): the throwaway cluster above.
+          C8CTL_INTEGRATION: '1'
+          CAMUNDA_BASE_URL: http://localhost:8080/v2
+          # Setting CAMUNDA_BASE_URL bypasses the local profile, so pass its
+          # demo/demo Basic-auth credentials too (the 8.8 cluster needs them).
+          CAMUNDA_USERNAME: demo
+          CAMUNDA_PASSWORD: demo
           NODE_OPTIONS: --test-shard=${{ matrix.shard }}
 
       - name: Show Camunda logs on failure

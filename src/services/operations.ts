@@ -22,16 +22,20 @@ import type {
 	ClusterInput,
 } from "../core/index.ts";
 import {
+	assertNoDotSegmentPathParams,
 	C8ctlError,
 	callCluster,
 	clientFetchOf,
+	clientRestAddressExact,
 	connect,
 	DEFAULT_PAGE_SIZE,
 	fetchAllPages,
+	gatewayRoot,
 	getUserDataDir,
 	invokeClientCall,
 	isRecord,
 	type PagedResponse,
+	pathParamNames,
 } from "../core/index.ts";
 import {
 	type ApiSpecOperation,
@@ -122,6 +126,43 @@ const facts: ReadonlyMap<string, OperationFacts> = new Map(
 	]),
 );
 
+const specPaths: ReadonlyMap<string, string> = new Map(
+	specMetadata.operations.map((op) => [
+		op.operationId.replace(/XML/g, "Xml"),
+		op.path,
+	]),
+);
+
+export { assertNoDotSegmentPathParams };
+
+/**
+ * Operations that read one page of a search: a POST whose body is a query
+ * (`…Query`, `…QueryRequest`, `…SearchRequest`) or whose path ends in
+ * `/search`. Searches and statistics queries take a `page`; mutations never
+ * do, so `callPagedOperation` refuses those before sending anything.
+ *
+ * The spec metadata does not say whether a response is paged, so a query
+ * whose response has `items` but no `page` is listed in
+ * `unpagedQueryOperations` and refused as well.
+ */
+const unpagedQueryOperations: ReadonlySet<string> = new Set([
+	// ProcessDefinitionElementStatisticsQuery takes only a filter, and its
+	// result has `items` but no `page`.
+	"getProcessDefinitionStatistics",
+]);
+
+const pagedOperations: ReadonlySet<string> = new Set(
+	specMetadata.operations
+		.filter(
+			(op) =>
+				op.method.toLowerCase() === "post" &&
+				!unpagedQueryOperations.has(op.operationId) &&
+				(/\/search$/.test(op.path) ||
+					/Query/.test(op.requestBodySchemaRef ?? "")),
+		)
+		.map((op) => op.operationId.replace(/XML/g, "Xml")),
+);
+
 function isOperationId(name: string): name is OperationId {
 	return Object.hasOwn(operations, name);
 }
@@ -207,10 +248,11 @@ export function callOperationRequest(
 				spec,
 				isRecord(completed) ? completed : {},
 				server.restAddress,
-				{ form: false },
+				{ form: false, restAddressExact: server.restAddressExact === true },
 			),
 		);
 	}
+	assertNoDotSegmentPathParams(specPaths.get(operation), input.input);
 	const completed = withTenantDefault(operation, input.input, tenantId);
 	return previewOrInvalidInput(() =>
 		buildOperationRequest(
@@ -262,6 +304,7 @@ export async function callOperation<Op extends ClusterOperation>(
 	ctx: C8ctlContext = {},
 ): Promise<OperationResult<Op>> {
 	assertOperation(input.operation);
+	assertNoDotSegmentPathParams(specPaths.get(input.operation), input.input);
 	const { client, defaultTenantId } = connect(input.target, ctx);
 	const consistency = consistencyOf(input.operation, input.waitUpToMs);
 	const call = {
@@ -333,6 +376,7 @@ export async function callOperationByName(
 			spec,
 			isRecord(completed) ? completed : {},
 			client.getConfig().restAddress,
+			{ restAddressExact: clientRestAddressExact(client) },
 		);
 		const headers = await callCluster(() => client.getAuthHeaders(), ctx);
 		// The client's fetch: a gateway profile's headers and exact base URL.
@@ -343,6 +387,7 @@ export async function callOperationByName(
 			withClientFetch(client, ctx),
 		);
 	}
+	assertNoDotSegmentPathParams(specPaths.get(operation), input.input);
 	const { client, defaultTenantId } = connect(input.target, ctx);
 	const body = withTenantDefault(
 		operation,
@@ -374,6 +419,16 @@ export async function callPagedOperation<Op extends PagedOperation>(
 	ctx: C8ctlContext = {},
 ): Promise<{ items: OperationItem<Op>[] }> {
 	assertOperation(input.operation);
+	assertNoDotSegmentPathParams(specPaths.get(input.operation), input.input);
+	// Refuse a non-search operation before any request: sending it first
+	// would run a mutation (e.g. `deleteGroup`) and only then fail.
+	if (!pagedOperations.has(input.operation)) {
+		throw new C8ctlError(
+			"invalid-input",
+			`${input.operation} is not a paged search operation`,
+			{ field: "operation" },
+		);
+	}
 	const { client, defaultTenantId } = connect(input.target, ctx);
 	const completed = completeInput(
 		input.operation,
@@ -502,10 +557,6 @@ export function refreshedOperation(
 	return found;
 }
 
-function pathParamNames(path: string): string[] {
-	return [...path.matchAll(/\{([^{}]+)\}/g)].map((m) => m[1]);
-}
-
 function queryValue(value: unknown): string | string[] {
 	if (Array.isArray(value)) return value.flatMap((v) => queryValue(v));
 	if (typeof value === "object" && value !== null) return JSON.stringify(value);
@@ -529,11 +580,33 @@ function formValue(form: FormData, name: string, value: unknown): void {
 }
 
 /**
+ * The root of the Orchestration Cluster API's cluster-scoped paths
+ * (`/cluster/v2/…`). A catalogue keeps these paths whole: they are not
+ * under the REST base (`…/v2`) but beside it, so they are sent to the
+ * REST base's parent.
+ */
+export const CLUSTER_SCOPED_PREFIX = "/cluster/v2";
+
+/** The base a catalogue path is appended to. */
+function catalogBase(
+	restAddress: string,
+	path: string,
+	restAddressExact: boolean,
+): string {
+	if (restAddressExact) return restAddress;
+	if (!path.startsWith(`${CLUSTER_SCOPED_PREFIX}/`)) return restAddress;
+	return gatewayRoot(restAddress);
+}
+
+/**
  * The raw request of a spec metadata operation for a flattened input, as
  * the SDK splits it (`buildOperationRequest`): path parameters fill the
  * path, query parameters the query string, and the remaining fields form
  * the body (multipart when the operation takes `multipart/*`).
- * `restAddress` is the REST base URL; the path is joined verbatim.
+ * `restAddress` is the REST base URL; the path is joined to it verbatim,
+ * except a cluster-scoped (`/cluster/v2/…`) path, which is joined to the
+ * REST base's parent — unless `restAddressExact` is set, when the base is
+ * used verbatim, as the SDK's `buildOperationRequest` does.
  *
  * @throws {C8ctlError} `invalid-input` for a missing path parameter.
  */
@@ -542,12 +615,13 @@ export function catalogOperationRequest(
 	input: Record<string, unknown>,
 	restAddress: string,
 	/** `form: false` keeps a multipart body as an object (for a preview). */
-	options: { form?: boolean } = {},
+	options: { form?: boolean; restAddressExact?: boolean } = {},
 ): RawRequestInput {
 	const rest: Record<string, unknown> = Object.assign(
 		Object.create(null),
 		input,
 	);
+	assertNoDotSegmentPathParams(spec.path, input, { encoded: true });
 	let path = spec.path;
 	const pathNames = pathParamNames(spec.path);
 	for (const name of pathNames) {
@@ -587,7 +661,7 @@ export function catalogOperationRequest(
 	}
 	return {
 		method: spec.method.toUpperCase(),
-		url: `${restAddress}${path}`,
+		url: `${catalogBase(restAddress, spec.path, options.restAddressExact === true)}${path}`,
 		...(Object.keys(query).length > 0 && { query }),
 		...(body !== undefined && { body }),
 	};

@@ -15,6 +15,11 @@
  *   sit inside `callCluster(…)` (`callHub(…)` for the Hub API) so failures become `C8ctlError`s and
  *   `ctx.signal` cancels it.
  *
+ * `findDirectSdkUse` and `findUnwrappedSdkCalls` also flag an SDK operation
+ * reached by indirection (`isSdkOperationReference`): a method extracted or
+ * destructured from a client, or passed to a helper, which could otherwise
+ * send the request where neither scan sees a call.
+ *
  * AST-based, so operation names in comments and strings are ignored.
  */
 
@@ -22,7 +27,7 @@ import { readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { operations as hubOperations } from "@camunda8/hub-api/operations";
 import { operations as clusterOperations } from "@camunda8/orchestration-cluster-api/operations";
-import ts from "typescript";
+import ts from "typescript-compiler-api";
 
 export const PROJECT_ROOT = resolve(import.meta.dirname, "..", "..");
 
@@ -90,8 +95,112 @@ function literalMemberName(callee: ts.Expression): string | undefined {
 }
 
 function isSdkOperationCall(node: ts.CallExpression): boolean {
-	const name = literalMemberName(node.expression);
+	const name = literalMemberName(skipParens(node.expression));
 	return name !== undefined && SDK_OPERATIONS.has(name);
+}
+
+/**
+ * An SDK operation reached by indirection rather than called in place: a
+ * method extracted from a client (`const op = client.getTopology`,
+ * `client.getTopology.call(client)`, `helper(client.getTopology)`) or
+ * destructured from one (`const { getTopology } = client`). Such a reference
+ * lets a helper send the request later, out of sight of the call-site scans.
+ */
+function isSdkOperationReference(node: ts.Node): boolean {
+	if (
+		ts.isPropertyAccessExpression(node) ||
+		(ts.isElementAccessExpression(node) &&
+			ts.isStringLiteralLike(node.argumentExpression))
+	) {
+		const name = literalMemberName(node);
+		if (name === undefined || !SDK_OPERATIONS.has(name)) return false;
+		// Look through parentheses: `(client.getTopology)()` and
+		// `typeof (client.getTopology)` are judged by their real context.
+		let outer: ts.Node = node;
+		while (ts.isParenthesizedExpression(outer.parent)) outer = outer.parent;
+		const parent = outer.parent;
+		// Called in place: reported as the call itself.
+		if (ts.isCallExpression(parent) && parent.expression === outer)
+			return false;
+		if (ts.isNewExpression(parent) && parent.expression === outer) return false;
+		// `x.getTopology = …` / `delete x.getTopology` is not an SDK request.
+		if (
+			ts.isBinaryExpression(parent) &&
+			parent.left === outer &&
+			parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+		) {
+			return false;
+		}
+		if (ts.isDeleteExpression(parent) || ts.isTypeOfExpression(parent)) {
+			return false;
+		}
+		return true;
+	}
+	if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
+		const key = node.propertyName ?? node.name;
+		const literalKey = ts.isComputedPropertyName(key)
+			? skipParens(key.expression)
+			: key;
+		const name =
+			ts.isIdentifier(literalKey) || ts.isStringLiteralLike(literalKey)
+				? literalKey.text
+				: undefined;
+		return name !== undefined && SDK_OPERATIONS.has(name);
+	}
+	// Destructuring assignment: `({ getTopology: op } = client)`.
+	if (
+		(ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) &&
+		ts.isObjectLiteralExpression(node.parent) &&
+		isAssignmentTarget(node.parent)
+	) {
+		const key = node.name;
+		const literalKey = ts.isComputedPropertyName(key)
+			? skipParens(key.expression)
+			: key;
+		const name =
+			ts.isIdentifier(literalKey) || ts.isStringLiteralLike(literalKey)
+				? literalKey.text
+				: undefined;
+		return name !== undefined && SDK_OPERATIONS.has(name);
+	}
+	return false;
+}
+
+/**
+ * Whether an object literal is the target of a destructuring assignment:
+ * the left of `=`, a `for (… of …)` initializer, or nested in such a target.
+ */
+function isAssignmentTarget(node: ts.Expression): boolean {
+	let outer: ts.Node = node;
+	for (;;) {
+		const parent = outer.parent;
+		if (ts.isParenthesizedExpression(parent)) {
+			outer = parent;
+		} else if (
+			(ts.isPropertyAssignment(parent) && parent.initializer === outer) ||
+			ts.isShorthandPropertyAssignment(parent) ||
+			ts.isSpreadAssignment(parent) ||
+			ts.isSpreadElement(parent)
+		) {
+			outer = parent.parent;
+		} else if (ts.isArrayLiteralExpression(parent)) {
+			outer = parent;
+		} else if (
+			ts.isBinaryExpression(parent) &&
+			parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+			parent.left === outer
+		) {
+			return true;
+		} else if (ts.isBinaryExpression(parent) && parent.left === outer) {
+			// Default value in a nested target: `{ a: { b } = {} }`.
+			outer = parent;
+		} else {
+			return (
+				(ts.isForOfStatement(parent) || ts.isForInStatement(parent)) &&
+				parent.initializer === outer
+			);
+		}
+	}
 }
 
 /** Find SDK client creation and SDK operation calls. */
@@ -104,7 +213,7 @@ export function findDirectSdkUse(
 	const report = reporter(sf, found);
 	const visit = (node: ts.Node) => {
 		if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-			const callee = node.expression;
+			const callee = skipParens(node.expression);
 			if (ts.isIdentifier(callee) && CLIENT_FACTORIES.has(callee.text)) {
 				report(node, "factory");
 			} else {
@@ -115,6 +224,8 @@ export function findDirectSdkUse(
 					report(node, "operation");
 				}
 			}
+		} else if (isSdkOperationReference(node)) {
+			report(node, "operation");
 		}
 		ts.forEachChild(node, visit);
 	};
@@ -238,9 +349,111 @@ function insideCallCluster(node: ts.Node): boolean {
 		) {
 			return true;
 		}
+		// A nested function only runs inside the wrapper when it is invoked
+		// immediately or handed to a helper that awaits it
+		// (`fetchAllPages(() => …)`). Any other function (returned, stored,
+		// deferred, a method) can escape and run later.
+		if (ts.isFunctionLike(child) && !isCallbackArgument(child)) return false;
 		child = n;
 	}
 	return false;
+}
+
+/**
+ * Helpers known to call and await their callback before they return, so a
+ * request sent from it stays inside the wrapper: `fetchAllPages` and
+ * `withAbort` (`src/core/client.ts`), `formOrNull` (`src/services/forms.ts`).
+ * Any other callee (`Promise.resolve`, `setTimeout`, an unknown helper) may
+ * keep the function and run it after the wrapper has finished.
+ */
+const AWAITED_CALLBACK_HELPERS: ReadonlySet<string> = new Set([
+	"fetchAllPages",
+	"withAbort",
+	"formOrNull",
+]);
+
+/**
+ * Whether a function runs, and is awaited, inside the code that encloses it:
+ * it is invoked immediately (`(async () => …)()`), or passed directly as an
+ * argument to a helper in `AWAITED_CALLBACK_HELPERS`. A generator is never
+ * treated as run in place: calling it only creates an iterator.
+ */
+function isCallbackArgument(fn: ts.Node): boolean {
+	if (
+		(ts.isFunctionExpression(fn) || ts.isFunctionDeclaration(fn)) &&
+		fn.asteriskToken
+	) {
+		return false;
+	}
+	let outer: ts.Node = fn;
+	while (ts.isParenthesizedExpression(outer.parent)) outer = outer.parent;
+	const parent = outer.parent;
+	if (!ts.isCallExpression(parent)) return false;
+	if (parent.expression === outer) {
+		// An invoked function's result must be awaited or returned, whether it
+		// is async or not: a synchronous function can start a request and
+		// discard its promise (`(() => { client.op(); })()`), so the request
+		// runs on after the wrapper settles, outside its cancellation and
+		// error mapping.
+		return isPromiseConsumed(parent);
+	}
+	const callee = skipParens(parent.expression);
+	return (
+		ts.isIdentifier(callee) &&
+		AWAITED_CALLBACK_HELPERS.has(callee.text) &&
+		parent.arguments.some((a) => a === outer) &&
+		isPromiseConsumed(parent)
+	);
+}
+
+/**
+ * Whether a call's promise is awaited or returned (`await f()`,
+ * `return f()`, `() => f()`), so the enclosing code does not settle before
+ * it. A discarded promise (`void f()`, `f();`, stored in a variable) lets the
+ * work continue after the request wrapper has finished.
+ */
+function isPromiseConsumed(call: ts.CallExpression): boolean {
+	let outer: ts.Node = call;
+	while (ts.isParenthesizedExpression(outer.parent)) outer = outer.parent;
+	const parent = outer.parent;
+	return (
+		ts.isAwaitExpression(parent) ||
+		ts.isReturnStatement(parent) ||
+		(ts.isArrowFunction(parent) && parent.body === outer)
+	);
+}
+
+/**
+ * Whether an SDK operation reference sends its request right where it
+ * stands: `client.op.call(…)`, `client.op.apply(…)` or
+ * `Reflect.apply(client.op, …)`. Any other reference (`.bind`, a bare value,
+ * destructuring) can escape a request wrapper's callback and run later,
+ * outside its cancellation and error mapping.
+ */
+function isInvokedInPlace(node: ts.Node): boolean {
+	let outer: ts.Node = node;
+	while (ts.isParenthesizedExpression(outer.parent)) outer = outer.parent;
+	const parent = outer.parent;
+	if (
+		ts.isPropertyAccessExpression(parent) &&
+		parent.expression === outer &&
+		["call", "apply"].includes(parent.name.text)
+	) {
+		// `(client.op.call)(client)` invokes the same way.
+		let callee: ts.Node = parent;
+		while (ts.isParenthesizedExpression(callee.parent)) callee = callee.parent;
+		return (
+			ts.isCallExpression(callee.parent) && callee.parent.expression === callee
+		);
+	}
+	return (
+		ts.isCallExpression(parent) &&
+		parent.arguments[0] === outer &&
+		ts.isPropertyAccessExpression(parent.expression) &&
+		ts.isIdentifier(parent.expression.expression) &&
+		parent.expression.expression.text === "Reflect" &&
+		parent.expression.name.text === "apply"
+	);
 }
 
 /**
@@ -256,9 +469,10 @@ export function findUnwrappedSdkCalls(
 	const report = reporter(sf, found);
 	const visit = (node: ts.Node) => {
 		if (
-			ts.isCallExpression(node) &&
-			isRequestCall(node) &&
-			!insideCallCluster(node)
+			ts.isCallExpression(node) && isRequestCall(node)
+				? !insideCallCluster(node)
+				: isSdkOperationReference(node) &&
+					!(insideCallCluster(node) && isInvokedInPlace(node))
 		) {
 			report(node);
 		}

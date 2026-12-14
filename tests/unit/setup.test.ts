@@ -246,6 +246,10 @@ function stubbedExecution({
 				// would have their real harness config rewritten by the test.
 				CLAUDE_CONFIG_DIR: join(home, ".claude"),
 				COPILOT_HOME: join(home, ".copilot"),
+				C8CTL_SETUP_STUB_LIFECYCLE_LOCK_ROOT: join(
+					cwd,
+					"modeler-lifecycle.lock",
+				),
 				...(clusterUp ? { C8CTL_SETUP_STUB_CLUSTER: "up" } : {}),
 				...(failStep ? { C8CTL_SETUP_STUB_FAIL: failStep } : {}),
 				...(capture ? { C8CTL_SETUP_STUB_CAPTURE: capture } : {}),
@@ -527,20 +531,28 @@ describe("c8ctl setup", () => {
 		assert.doesNotMatch(result.stdout, /--blueprint/);
 	});
 
-	test("top-level help lists setup with its example", async () => {
+	test("help plugins lists setup and help examples shows its examples", async () => {
 		const result = await c8WithOptions(
 			{ env: { C8CTL_OUTPUT_MODE: "text" } },
-			"--help",
+			"help",
+			"plugins",
 		);
 		assert.strictEqual(result.status, 0, result.stderr + result.stdout);
-		// setup moved to a default plugin: it is listed under Plugin
-		// Commands, and its examples are aggregated into the Examples section.
+		// setup is a default plugin: listed with its summary under the loaded
+		// plugin commands; its examples live in `help examples setup`.
 		assert.match(
 			result.stdout,
-			/Plugin Commands:[\s\S]*setup\s+Guided first-run setup for local Camunda 8 development/,
+			/Loaded plugin commands:[\s\S]*setup\s+Guided first-run setup for local Camunda 8 development/,
 		);
-		assert.match(result.stdout, /c8ctl setup --yes/);
-		assert.match(result.stdout, /c8ctl setup --remove/);
+		const examples = await c8WithOptions(
+			{ env: { C8CTL_OUTPUT_MODE: "text" } },
+			"help",
+			"examples",
+			"setup",
+		);
+		assert.strictEqual(examples.status, 0, examples.stderr + examples.stdout);
+		assert.match(examples.stdout, /c8ctl setup --yes/);
+		assert.match(examples.stdout, /c8ctl setup --remove/);
 	});
 
 	test("completion lists the setup verb", async () => {
@@ -1061,6 +1073,24 @@ describe("c8ctl setup", () => {
 			assert.match(out, /Desktop Modeler: installed at .+; setup reuses it/);
 			stepLine(out, "Start the local cluster", "REUSED");
 			assert.match(out, /already running\./);
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("a foreign listener answering UP on 9600 is not reused and nothing is deployed to 8080", async () => {
+		const stub = stubbedExecution({ clusterUp: true });
+		stub.options.env.C8CTL_SETUP_STUB_FOREIGN_8080 = "1";
+		const capture = join(stub.home, "deploy-capture.json");
+		stub.options.env.C8CTL_SETUP_STUB_DEPLOY_CAPTURE = capture;
+		try {
+			const result = await c8WithOptions(stub.options, "setup", "--yes");
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.strictEqual(result.status, 1, out);
+			stepLine(out, "Start the local cluster", "ERROR");
+			assert.match(out, /localhost:8080 is not a Camunda cluster \(HTTP 404\)/);
+			stepLine(out, "Deploy and start the process", "SKIPPED");
+			assert.ok(!existsSync(capture), "a deployment reached port 8080");
 		} finally {
 			stub.cleanup();
 		}
@@ -3332,7 +3362,14 @@ describe("c8ctl setup", () => {
 		const stub = stubbedExecution({ progress: true });
 		try {
 			const result = await runInteractive(
-				[{ waitFor: "Docs MCP server", keys: "\t\r" }],
+				[
+					{
+						waitFor: "Docs MCP server",
+						// Keep this test focused on cluster progress, not the
+						// later Modeler install and other setup components.
+						keys: "\x1b[B \x1b[B \x1b[B \x1b[B \t\r",
+					},
+				],
 				{
 					nodeArgs: stub.options.nodeArgs,
 					env: {
@@ -3353,6 +3390,13 @@ describe("c8ctl setup", () => {
 				result.stdout.includes("\r\x1b[K  Downloaded Camunda 8.10 for darwin"),
 			);
 			assert.ok(!result.stdout.includes("\x1eC8CTL_PROGRESS_V1"));
+			const output = stripVTControlCharacters(result.stdout + result.stderr);
+			stepLine(output, "Install Desktop Modeler", "SKIPPED");
+			stepLine(output, "Create the blueprint project", "SKIPPED");
+			stepLine(output, "Deploy and start the process", "SKIPPED");
+			stepLine(output, "Install AI assistant skills", "SKIPPED");
+			stepLine(output, "Configure the cluster MCP server", "SKIPPED");
+			stepLine(output, "Configure the docs MCP server", "SKIPPED");
 		} finally {
 			stub.cleanup();
 		}
@@ -3417,6 +3461,35 @@ describe("c8ctl setup", () => {
 			assert.match(out, /GitHub CLI 2\.94\.0/);
 			assert.match(out, /Cancelled — nothing was changed\./);
 			assert.doesNotMatch(out, /Start the local cluster/);
+			assert.ok(!existsSync(join(stub.cwd, "rocket-launch")));
+		} finally {
+			stub.cleanup();
+		}
+	});
+
+	test("interactive: preflight reports a data directory under a regular file", async () => {
+		const stub = stubbedExecution();
+		const parentFile = join(stub.home, "not-a-dir");
+		writeFileSync(parentFile, "");
+		stub.options.env.C8CTL_DATA_DIR = join(parentFile, "data");
+		try {
+			const result = await runInteractive(
+				[
+					{ waitFor: PROMPT_TEXT, keys: " \x1b[B \t\r" },
+					{ waitFor: ENVIRONMENT_PROMPT_TEXT, keys: "\r" },
+				],
+				{
+					nodeArgs: stub.options.nodeArgs,
+					env: stub.options.env,
+					cwd: stub.cwd,
+				},
+			);
+			const out = stripVTControlCharacters(result.stdout + result.stderr);
+			assert.strictEqual(result.status, 0, out);
+			assert.match(out, /c8ctl data directory/);
+			assert.match(out, /Set C8CTL_DATA_DIR to a directory you can write to\./);
+			assert.match(out, /Cancelled — nothing was changed\./);
+			assert.doesNotMatch(out, /Unexpected error/);
 			assert.ok(!existsSync(join(stub.cwd, "rocket-launch")));
 		} finally {
 			stub.cleanup();

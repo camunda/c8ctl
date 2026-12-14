@@ -9,6 +9,7 @@ import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import type { OperationId } from "@camunda8/orchestration-cluster-api/operations";
 import { callCluster } from "./cluster-errors.ts";
 import type { C8ctlContext } from "./context.ts";
+import { assertNoDotSegmentOperationParams } from "./path-params.ts";
 
 /** An SDK operation that is a `CamundaClient` method. */
 export type ClientOperation = OperationId & keyof CamundaClient;
@@ -38,12 +39,18 @@ export function clientCall<Op extends ClientOperation>(
 	return { operation, input, ...(consistency && { consistency }) };
 }
 
-/** Start a client call, without error mapping. */
+/**
+ * Start a client call, without error mapping.
+ *
+ * @throws {C8ctlError} `invalid-input` for a `.` or `..` path parameter,
+ *   before anything is sent.
+ */
 export function invokeClientCall<Op extends ClientOperation>(
 	client: CamundaClient,
 	call: ClientCall<Op>,
 ): Promise<ClientCallResult<Op>> {
 	const { operation, input, consistency } = call;
+	assertNoDotSegmentOperationParams(operation, input);
 	const args = consistency ? [input, { consistency }] : [input];
 	return Reflect.apply(client[operation], client, args);
 }

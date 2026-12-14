@@ -258,11 +258,41 @@ for (const [verb, suffix] of VERBS) {
 			});
 		}
 
-		test("help for the verb lists the process-definition resource and --includeProcessInstances", async () => {
+		for (const empty of [["--version"], ["--version="]]) {
+			test(`rejects an empty ${empty[0]} instead of acting on all versions`, async () => {
+				const result = await c8(
+					verb,
+					"pd",
+					"--dry-run",
+					"--processDefinitionId",
+					"order-process",
+					...empty,
+				);
+
+				assert.strictEqual(result.status, 1, `stdout: ${result.stdout}`);
+				assert.ok(
+					result.stderr.includes("Invalid --version"),
+					`stderr: ${result.stderr}`,
+				);
+			});
+		}
+
+		test("help for the verb lists the process-definition resource; its level shows --includeProcessInstances", async () => {
+			const verbHelp = await c8WithOptions(
+				{ env: { C8CTL_OUTPUT_MODE: "text" } },
+				"help",
+				verb,
+			);
+			assert.strictEqual(verbHelp.status, 0, `stderr: ${verbHelp.stderr}`);
+			assert.ok(
+				verbHelp.stdout.includes("process-definition"),
+				`stdout: ${verbHelp.stdout}`,
+			);
 			const result = await c8WithOptions(
 				{ env: { C8CTL_OUTPUT_MODE: "text" } },
 				"help",
 				verb,
+				"pd",
 			);
 
 			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
@@ -288,3 +318,32 @@ for (const [verb, suffix] of VERBS) {
 		});
 	});
 }
+
+describe("CLI behavioural: invalid --version on other readers", () => {
+	const COMMANDS: string[][] = [
+		["create", "pi", "--dry-run", "--id=order-process"],
+		["await", "pi", "--dry-run", "--id=order-process"],
+		["search", "pd", "--id=order-process"],
+		["search", "pi", "--id=order-process"],
+		["list", "pi", "--id=order-process"],
+	];
+	const BAD: string[][] = [
+		["--version"],
+		["--version="],
+		["--version", "1.5"],
+		["--version", "2abc"],
+	];
+	for (const command of COMMANDS) {
+		for (const bad of BAD) {
+			test(`${command.slice(0, 2).join(" ")} rejects ${bad.join(" ")}`, async () => {
+				const result = await c8(...command, ...bad);
+
+				assert.strictEqual(result.status, 1, `stdout: ${result.stdout}`);
+				assert.ok(
+					result.stderr.includes("Invalid --version"),
+					`stderr: ${result.stderr}`,
+				);
+			});
+		}
+	}
+});
