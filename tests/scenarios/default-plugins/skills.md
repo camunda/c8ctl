@@ -23,10 +23,11 @@ c8 skills install --harness claude-code --dry-run
 
 ### No harness is detected
 
-The scenario's `HOME` is empty, so no harness is found.
+The scenario's `HOME` is empty and `PATH` is cleared (so an installed
+`claude` or `copilot` is not found), so no harness is found.
 
 ```sh
-c8 skills list
+PATH= Path= c8 skills list
 ```
 
 exit: 1

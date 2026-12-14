@@ -74,12 +74,11 @@ c8 setup --remove --dry-run
 
 ### Without --yes nothing is removed
 
+The inventory depends on what runs on the machine (a local cluster is
+found), so only the confirmation is checked.
+
 ```sh
 c8 setup --remove
-```
-
-```expect contains
-No setup-managed components were found.
 ```
 
 ```expect contains

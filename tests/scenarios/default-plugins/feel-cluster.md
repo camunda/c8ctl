@@ -7,9 +7,11 @@ cluster: true
 `c8 feel evaluate` without `--engine` evaluates the expression with the
 cluster's FEEL engine (`POST /v2/expression/evaluation`, Camunda 8.9+).
 
-Prerequisites: a disposable Camunda 8.9+ cluster.
+Prerequisites: a disposable Camunda 8.9+ cluster. The scenario runner does not
+gate on the cluster version and CI also runs Camunda 8.8, so these steps are
+manual.
 
-### The cluster evaluates an expression
+### manual: The cluster evaluates an expression
 
 ```sh
 c8 feel evaluate "1 + 2"
@@ -19,7 +21,7 @@ c8 feel evaluate "1 + 2"
 3
 ```
 
-### Variables reach the cluster engine
+### manual: Variables reach the cluster engine
 
 ```sh
 c8 feel evaluate "a + b" --var a=1 --var b=2 --json
@@ -29,7 +31,7 @@ c8 feel evaluate "a + b" --var a=1 --var b=2 --json
 {"result": 3}
 ```
 
-### An explicit --engine cluster is the same
+### manual: An explicit --engine cluster is the same
 
 ```sh
 c8 feel evaluate "upper case(name)" --engine cluster --vars "{\"name\": \"camunda\"}"

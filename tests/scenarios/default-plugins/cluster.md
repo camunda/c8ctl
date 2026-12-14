@@ -7,12 +7,14 @@ run by Camunda 8 Run (c8run): `start`, `stop`, `status`, `logs`, `list`,
 https://github.com/camunda/c8ctl/issues/192.
 
 Prerequisites: none for the automated steps. The scenario's `HOME` is empty,
-so no version is installed and no cluster runs. Downloading and starting a
-cluster (several hundred MB, Java) is manual.
+so no version is installed. The status, stop and logs checks probe
+localhost:9600, which answers when any local cluster runs (the integration
+jobs run one), so they are manual. Downloading and starting a cluster
+(several hundred MB, Java) is manual.
 
 ## Phase 1: an empty machine
 
-### Status without a cluster
+### manual: Status without a cluster
 
 ```sh
 c8 cluster status
@@ -40,7 +42,7 @@ No versions installed locally.
 Version aliases:
 ```
 
-### Stop without a cluster
+### manual: Stop without a cluster
 
 ```sh
 c8 cluster stop
@@ -50,7 +52,7 @@ c8 cluster stop
 No cluster is currently running.
 ```
 
-### Logs without a cluster
+### manual: Logs without a cluster
 
 ```sh
 c8 cluster logs
