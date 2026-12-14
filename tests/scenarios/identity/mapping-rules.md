@@ -123,6 +123,10 @@ c8 list mr --limit=1 --json
 [{"Mapping Rule ID": "{{*}}"}]
 ```
 
+```expect json-length
+1
+```
+
 ### List mapping rules sorted descending
 
 ```sh

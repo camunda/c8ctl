@@ -128,6 +128,10 @@ c8 list groups --limit=1 --json
 [{"Group ID": "{{*}}"}]
 ```
 
+```expect json-length
+1
+```
+
 ### List groups sorted descending
 
 `--sortBy` sorts the table by one of its columns.

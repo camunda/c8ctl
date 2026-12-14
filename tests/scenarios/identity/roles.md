@@ -128,6 +128,10 @@ c8 list roles --limit=1 --json
 [{"Role ID": "{{*}}"}]
 ```
 
+```expect json-length
+1
+```
+
 ### List roles sorted descending
 
 `--sortBy` sorts the table by one of its columns.

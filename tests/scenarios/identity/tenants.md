@@ -128,6 +128,10 @@ c8 list tenants --limit=1 --json
 [{"Tenant ID": "{{*}}"}]
 ```
 
+```expect json-length
+1
+```
+
 ### List tenants sorted descending
 
 `--sortBy` sorts the table by one of its columns.

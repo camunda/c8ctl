@@ -157,6 +157,10 @@ c8 list auth --sortBy=Key --desc --limit=1 --json
 [{"Key": "{{*}}"}]
 ```
 
+```expect json-length
+1
+```
+
 ### Search with no match says so
 
 ```sh

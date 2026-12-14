@@ -28,7 +28,7 @@ const FIXTURES_DIR = join(ROOT, "tests", "fixtures");
 
 // ─── Model ───────────────────────────────────────────────────────────────────
 
-export type MatcherKind = "exact" | "contains" | "json";
+export type MatcherKind = "exact" | "contains" | "json" | "json-length";
 export type Stream = "stdout" | "stderr";
 
 export interface Expectation {
@@ -288,7 +288,13 @@ export function parseScenario(file: string, source: string): Scenario {
 				let stream: Stream = "stdout";
 				let negate = false;
 				for (const w of words.slice(1)) {
-					if (w === "exact" || w === "contains" || w === "json") kind = w;
+					if (
+						w === "exact" ||
+						w === "contains" ||
+						w === "json" ||
+						w === "json-length"
+					)
+						kind = w;
 					else if (w === "not-contains") {
 						kind = "contains";
 						negate = true;
@@ -297,9 +303,16 @@ export function parseScenario(file: string, source: string): Scenario {
 						throw new ScenarioSyntaxError(
 							file,
 							lineNo,
-							`unknown expect option: ${w} (use exact, contains, not-contains, json, stdout, stderr)`,
+							`unknown expect option: ${w} (use exact, contains, not-contains, json, json-length, stdout, stderr)`,
 						);
 					}
+				}
+				if (kind === "json-length" && !/^\d+$/.test(content.trim())) {
+					throw new ScenarioSyntaxError(
+						file,
+						lineNo,
+						"an ```expect json-length block holds one non-negative integer",
+					);
 				}
 				step.expectations.push({
 					kind,
@@ -650,7 +663,18 @@ export function matches(
 	actual: string,
 ): boolean {
 	let ok: boolean;
-	if (exp.kind === "json") {
+	if (exp.kind === "json-length") {
+		const want = expectedText.trim();
+		if (!/^\d+$/.test(want)) {
+			throw new Error(`expected length is not a non-negative integer: ${want}`);
+		}
+		try {
+			const value = parseJsonOutput(actual);
+			ok = Array.isArray(value) && value.length === Number(want);
+		} catch {
+			ok = false;
+		}
+	} else if (exp.kind === "json") {
 		let parsedExpected: unknown;
 		try {
 			parsedExpected = JSON.parse(expectedText);
@@ -930,11 +954,13 @@ function describeExpectations(step: Step): string[] {
 		}
 		const label = e.negate
 			? "does not contain"
-			: e.kind === "json"
-				? "JSON includes"
-				: e.kind === "exact"
-					? "prints exactly"
-					: "prints";
+			: e.kind === "json-length"
+				? "JSON array length is"
+				: e.kind === "json"
+					? "JSON includes"
+					: e.kind === "exact"
+						? "prints exactly"
+						: "prints";
 		return `${stream}${label} ${mdInline(t)}`;
 	});
 }
