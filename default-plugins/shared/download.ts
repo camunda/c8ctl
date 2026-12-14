@@ -339,7 +339,20 @@ function fileSizeOrZero(file: string): number {
 	}
 }
 
+/**
+ * True when a value contains an `@` that is not inside an http(s) authority.
+ * A scheme-less value such as `https:pw/segment@host` (username `https`) or
+ * `qauser:pw@host` parses with the password as host/path, so redaction that
+ * trusts `new URL()` would pass it through verbatim: fail closed instead.
+ */
+function hasAtOutsideHttpAuthority(value: string): boolean {
+	if (!value.includes("@")) return false;
+	const authority = /^https?:\/\/([^/\\?#]*)/i.exec(value);
+	return !authority || value.lastIndexOf("@") >= authority[0].length;
+}
+
 export function redactUrl(value: string, fallback = "(invalid URL)"): string {
+	if (hasAtOutsideHttpAuthority(value)) return fallback;
 	try {
 		const url = new URL(value);
 		if (url.username || url.password) {
@@ -383,7 +396,15 @@ function invalidDownloadUrlReason(value: string): string | null {
 	} catch {
 		return "not a valid URL";
 	}
+	if (hasAtOutsideHttpAuthority(value)) {
+		return /^https?:\/\//i.test(value)
+			? "the URL contains @ outside its host (percent-encode it as %40)"
+			: "URL must start with http:// or https://";
+	}
 	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+		if (value.includes("@") || !/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+			return "URL must start with http:// or https://";
+		}
 		return `unsupported protocol ${parsed.protocol} (use http or https)`;
 	}
 	if (parsed.username || parsed.password) {
