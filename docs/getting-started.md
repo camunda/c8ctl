@@ -522,7 +522,7 @@ Modeler profiles are read-only. They cannot be modified or removed through the C
 
 ### Camunda Modeler integration
 
-The CLI automatically reads profiles from Camunda Modeler's `profiles.json` file. These profiles are:
+The CLI automatically reads the connections saved in Camunda Modeler's `settings.json` file. These profiles are:
 
 - **Read-only**: cannot be modified or deleted via the CLI.
 - **Prefixed**: always displayed with a `modeler:` prefix (for example, `modeler:Local Dev`).
@@ -532,9 +532,9 @@ Platform-specific locations:
 
 | Platform | Path                                                          |
 | :------- | :------------------------------------------------------------ |
-| Linux    | `~/.config/camunda-modeler/profiles.json`                     |
-| macOS    | `~/Library/Application Support/camunda-modeler/profiles.json` |
-| Windows  | `%APPDATA%\camunda-modeler\profiles.json`                     |
+| Linux    | `~/.config/camunda-modeler/settings.json`                     |
+| macOS    | `~/Library/Application Support/camunda-modeler/settings.json` |
+| Windows  | `%APPDATA%\camunda-modeler\settings.json`                     |
 
 ```bash
 # Use a Modeler profile as the active session profile

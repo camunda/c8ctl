@@ -1,0 +1,6 @@
+{
+  "id": "scenario-order-form",
+  "type": "default",
+  "schemaVersion": 16,
+  "components": [{ "key": "name", "label": "Name", "type": "textfield" }]
+}

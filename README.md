@@ -236,9 +236,9 @@ Files:
 
 c8ctl automatically reads profiles from Camunda Modeler (if installed):
 
-- **Linux**: `~/.config/camunda-modeler/profiles.json`
-- **macOS**: `~/Library/Application Support/camunda-modeler/profiles.json`
-- **Windows**: `%APPDATA%\camunda-modeler\profiles.json`
+- **Linux**: `~/.config/camunda-modeler/settings.json`
+- **macOS**: `~/Library/Application Support/camunda-modeler/settings.json`
+- **Windows**: `%APPDATA%\camunda-modeler\settings.json`
 
 Modeler profiles are:
 
