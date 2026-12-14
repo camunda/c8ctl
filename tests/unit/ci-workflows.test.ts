@@ -34,6 +34,18 @@ function jobBlock(workflow: string, name: string): string {
 }
 
 describe("CI workflows (#669)", () => {
+	test("the lint job keeps the generated-docs sync check (#1223)", () => {
+		const lint = jobBlock(read("test.yml"), "lint");
+		assert.match(lint, /npm run sync:docs:check/);
+		assert.match(lint, /npm run sync:readme:check/);
+	});
+
+	test("npm audit keeps its Slack alert on failure (#1230)", () => {
+		const notify = jobBlock(read("npm-audit.yml"), "notify-audit-failure");
+		assert.match(notify, /needs: \[audit\]/);
+		assert.match(notify, /sdk-slack-notify\.yml@/);
+	});
+
 	test("build:dist runs once per Test run and unit shards reuse its artifact", () => {
 		const workflow = read("test.yml");
 		assert.equal(
