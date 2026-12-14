@@ -16,7 +16,12 @@
     "src/templates/**"
   ],
   "automerge": false,
-  "lockFileMaintenance": { "enabled": true, "schedule": ["before 6am on monday"] },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 6am on monday"],
+    "automerge": true,
+    "platformAutomerge": true
+  },
   "platformAutomerge": false,
   "customManagers": [
     {
