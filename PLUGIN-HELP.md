@@ -531,21 +531,41 @@ The help command ([src/framework/ui/help.ts](src/framework/ui/help.ts)):
 
 ### Metadata Structure
 
+c8ctl renders `c8ctl help <command>`, `c8ctl <command> --help` and the JSON help (`--output json`) from this metadata, so it is the single source of truth for a plugin command's help. Don't hand-build a usage block in the handler.
+
 ```typescript
 interface PluginMetadata {
   name?: string;           // Plugin display name (optional)
   description?: string;    // Plugin description (optional)
   commands?: {
     [commandName: string]: {
-      description?: string;  // Command description (shown in help)
-      examples?: {           // Usage examples (shown in help Examples section)
-        command: string;     // Example command string
-        description: string; // Brief description of what the example does
+      description?: string;      // One line, shown in `c8ctl help`
+      helpDescription?: string;  // Longer text for `c8ctl help <command>`
+      subcommands?: {            // Usage lines, "Subcommands:" and shell completion
+        name: string;
+        description: string;
+        aliases?: string[];      // e.g. ["log"] for "logs"; completed and shown as "(alias: log)"
+        positionals?: string;    // e.g. "[<version>]", shown in the usage line
       }[];
+      sections?: {               // Extra help sections, after the flags
+        title: string;
+        lines?: string[];        // Static content
+        render?: () => string[]; // Dynamic content, computed when help is shown.
+                                 // Synchronous; never block on the network.
+      }[];
+      examples?: {               // Shown in the Examples section
+        command: string;
+        description: string;
+      }[];
+      passthrough?: boolean;     // See "Passthrough commands"
+      passthroughHint?: string;
+      flagsHint?: string[];      // Documentation-only flags of a passthrough command
     };
   };
 }
 ```
+
+A handler that wants to show this help itself (for example when it runs without a subcommand) calls `ctx.showHelp()`, which renders exactly what `c8ctl help <command>` does. The `cluster` default plugin does this.
 
 ## Best Practices
 

@@ -1138,6 +1138,7 @@ function showFlagAwarePluginHelp(command: string): void {
 					)
 				: {},
 			subcommands: pluginInfo.subcommands ?? [],
+			sections: resolvePluginSections(pluginInfo),
 			examples: pluginInfo.examples ?? [],
 			globalFlags: allHelp.globalFlags,
 			searchFlags: allHelp.searchFlags,
@@ -1168,23 +1169,97 @@ function showFlagAwarePluginHelp(command: string): void {
 			lines.push(formatFlag(name, def, FLAG_COL));
 		}
 	}
-	if (pluginInfo.subcommands && pluginInfo.subcommands.length > 0) {
-		lines.push("");
-		lines.push("Subcommands:");
-		const SUB_COL = subcommandColumn(pluginInfo.subcommands);
-		for (const sub of pluginInfo.subcommands) {
-			lines.push(`  ${sub.name.padEnd(SUB_COL)}${sub.description}`);
-		}
-	}
-	if (pluginInfo.examples && pluginInfo.examples.length > 0) {
-		lines.push("");
-		lines.push("Examples:");
-		for (const ex of pluginInfo.examples) {
-			lines.push(`  ${ex.command}`);
-			lines.push(`      ${ex.description}`);
-		}
-	}
+	lines.push(...pluginUsageLines(command, pluginInfo.subcommands));
+	lines.push(...pluginSubcommandLines(pluginInfo.subcommands));
+	lines.push(...pluginSectionLines(resolvePluginSections(pluginInfo)));
+	lines.push(...pluginExampleLines(pluginInfo.examples));
 	logger.info(lines.join("\n"), { essential: true });
+}
+
+type PluginSubcommand = NonNullable<PluginCommandInfo["subcommands"]>[number];
+
+/** A subcommand's label in help: its name and positionals. */
+function subcommandLabel(sub: PluginSubcommand): string {
+	return sub.positionals ? `${sub.name} ${sub.positionals}` : sub.name;
+}
+
+/** Usage lines derived from a plugin command's subcommands. */
+function pluginUsageLines(
+	command: string,
+	subcommands: readonly PluginSubcommand[] | undefined,
+): string[] {
+	if (!subcommands || subcommands.length === 0) return [];
+	return [
+		"",
+		"Usage:",
+		...subcommands.map((sub) => `  c8ctl ${command} ${subcommandLabel(sub)}`),
+	];
+}
+
+/** The "Subcommands:" block of plugin help, with aliases. */
+function pluginSubcommandLines(
+	subcommands: readonly PluginSubcommand[] | undefined,
+): string[] {
+	if (!subcommands || subcommands.length === 0) return [];
+	const col = subcommandColumn(subcommands);
+	return [
+		"",
+		"Subcommands:",
+		...subcommands.map((sub) => {
+			const aliases =
+				sub.aliases && sub.aliases.length > 0
+					? ` (alias: ${sub.aliases.join(", ")})`
+					: "";
+			return `  ${sub.name.padEnd(col)}${sub.description}${aliases}`;
+		}),
+	];
+}
+
+/** The "Examples:" block of plugin help. */
+function pluginExampleLines(examples: PluginCommandInfo["examples"]): string[] {
+	if (!examples || examples.length === 0) return [];
+	return [
+		"",
+		"Examples:",
+		...examples.flatMap((ex) => [`  ${ex.command}`, `      ${ex.description}`]),
+	];
+}
+
+/**
+ * Resolve a plugin command's custom help sections: static `lines`
+ * first, then whatever `render` returns. A failing `render` is reported in
+ * the section rather than breaking help.
+ */
+export function resolvePluginSections(
+	info: Pick<PluginCommandInfo, "sections">,
+): { title: string; lines: string[] }[] {
+	return (info.sections ?? []).map((section) => {
+		const lines = [...(section.lines ?? [])];
+		if (typeof section.render === "function") {
+			try {
+				const rendered = section.render();
+				if (Array.isArray(rendered)) {
+					lines.push(...rendered.map((line) => String(line)));
+				}
+			} catch (error) {
+				lines.push(
+					`(could not render: ${error instanceof Error ? error.message : String(error)})`,
+				);
+			}
+		}
+		return { title: section.title, lines };
+	});
+}
+
+/** Text rendering of resolved plugin help sections. */
+function pluginSectionLines(
+	sections: readonly { title: string; lines: readonly string[] }[],
+): string[] {
+	return sections.flatMap((section) => [
+		"",
+		`${section.title}:`,
+		...section.lines.map((line) => (line === "" ? "" : `  ${line}`)),
+	]);
 }
 
 /** Subcommand name column: at least 16 wide, always leaving a gap before the description. */
@@ -1289,6 +1364,7 @@ export async function showCommandHelp(
 				passthroughHint: pluginInfo.passthroughHint,
 				flagsHint: pluginInfo.flagsHint ?? [],
 				subcommands: pluginInfo.subcommands ?? [],
+				sections: resolvePluginSections(pluginInfo),
 				examples: pluginInfo.examples ?? [],
 				globalFlags: allHelp.globalFlags,
 				searchFlags: allHelp.searchFlags,
@@ -1312,14 +1388,8 @@ export async function showCommandHelp(
 		lines.push(
 			`  ${pluginInfo.passthroughHint ?? ""}\n  c8ctl forwards args to the plugin verbatim after stripping its global flags.`,
 		);
-		if (pluginInfo.subcommands && pluginInfo.subcommands.length > 0) {
-			lines.push("");
-			lines.push("Subcommands:");
-			const subCol = subcommandColumn(pluginInfo.subcommands);
-			for (const sub of pluginInfo.subcommands) {
-				lines.push(`  ${sub.name.padEnd(subCol)}${sub.description}`);
-			}
-		}
+		lines.push(...pluginUsageLines(command, pluginInfo.subcommands));
+		lines.push(...pluginSubcommandLines(pluginInfo.subcommands));
 		if (pluginInfo.flagsHint && pluginInfo.flagsHint.length > 0) {
 			lines.push("");
 			lines.push(
@@ -1329,14 +1399,8 @@ export async function showCommandHelp(
 				lines.push(`  ${f}`);
 			}
 		}
-		if (pluginInfo.examples && pluginInfo.examples.length > 0) {
-			lines.push("");
-			lines.push("Examples:");
-			for (const ex of pluginInfo.examples) {
-				lines.push(`  ${ex.command}`);
-				lines.push(`      ${ex.description}`);
-			}
-		}
+		lines.push(...pluginSectionLines(resolvePluginSections(pluginInfo)));
+		lines.push(...pluginExampleLines(pluginInfo.examples));
 		logger.info(lines.join("\n"), { essential: true });
 		return;
 	}

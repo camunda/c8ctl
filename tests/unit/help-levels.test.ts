@@ -333,6 +333,25 @@ describe("help levels (#1194)", () => {
 		assert.ok(values.includes("--state"), values.join(","));
 	});
 
+	test("catalog --resource matches plugin subcommand aliases", async () => {
+		for (const word of ["logs", "log"]) {
+			const result = await c8WithEnv(
+				{ C8CTL_OUTPUT_MODE: "" },
+				"catalog",
+				"--json",
+				"--namespace",
+				"plugins",
+				"--resource",
+				word,
+			);
+			assert.strictEqual(result.status, 0, result.stderr);
+			assert.ok(
+				result.stdout.includes('"c8ctl cluster"'),
+				`cluster missing for --resource ${word}: ${result.stdout}`,
+			);
+		}
+	});
+
 	test("catalog --resource matches API command aliases", () => {
 		const all = buildCatalog({ namespace: "cluster-api" });
 		const cmds = JSON.parse(JSON.stringify(all.namespaces[0].commands));
