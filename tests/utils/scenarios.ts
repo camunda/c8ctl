@@ -411,11 +411,6 @@ export function globToRegExp(glob: string): RegExp {
 	return new RegExp(`^${re}$`);
 }
 
-/**
- * Resolve runner arguments (files, directories or globs, relative to `cwd`
- * or the repository root) to scenario files. Throws on an argument that
- * matches nothing, so a typo never runs zero scenarios silently.
- */
 function isDirectory(path: string): boolean {
 	try {
 		return statSync(path).isDirectory();
@@ -424,6 +419,11 @@ function isDirectory(path: string): boolean {
 	}
 }
 
+/**
+ * Resolve runner arguments (files, directories or globs, relative to `cwd`
+ * or the repository root) to scenario files. Throws on an argument that
+ * matches nothing, so a typo never runs zero scenarios silently.
+ */
 export function selectScenarioFiles(
 	args: readonly string[],
 	cwd: string,
@@ -753,6 +753,23 @@ function indent(text: string): string {
 }
 
 /**
+ * The env of one command: the scenario env with the command's inline
+ * assignments on top. Inline credentials replace the credentials as a whole
+ * (as a scenario's `env:` does), so none of the scenario's or cluster's
+ * credential variables are passed on next to them.
+ */
+export function stepEnv(
+	base: Readonly<Record<string, string>>,
+	inline: Readonly<Record<string, string>>,
+): Record<string, string> {
+	const own = Object.keys(inline).some((k) => CREDENTIAL_ENV.test(k));
+	const kept = Object.fromEntries(
+		Object.entries(base).filter(([k]) => !own || !CREDENTIAL_ENV.test(k)),
+	);
+	return { ...kept, ...inline };
+}
+
+/**
  * Run one automated step. Captured values are added to `ctx.vars`. On a
  * mismatch the outcome carries a report with the command, the expected and
  * actual output, and the scenario file and line.
@@ -767,7 +784,7 @@ export async function runStep(
 	const { env, args } = parseCommand(commandText);
 	const attempt = async () => {
 		const result = await c8WithOptions(
-			{ env: { ...ctx.env, ...env }, cwd: ctx.cwd, isolatedEnv: true },
+			{ env: stepEnv(ctx.env, env), cwd: ctx.cwd, isolatedEnv: true },
 			...args,
 		);
 		const problems: string[] = [];

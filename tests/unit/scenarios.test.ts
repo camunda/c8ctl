@@ -26,6 +26,7 @@ import {
 	runStep,
 	ScenarioSyntaxError,
 	selectScenarioFiles,
+	stepEnv,
 	substitute,
 } from "../utils/scenarios.ts";
 
@@ -601,5 +602,22 @@ describe("scenario selection for a pull request", () => {
 		});
 		assert.deepStrictEqual(pick("src/core/config.ts"), { all: true });
 		assert.deepStrictEqual(pick("tests/utils/scenarios.ts"), { all: true });
+	});
+});
+
+describe("stepEnv", () => {
+	const base = {
+		HOME: "/h",
+		CAMUNDA_USERNAME: "demo",
+		CAMUNDA_PASSWORD: "demo",
+	};
+	test("inline credentials replace the scenario's and cluster's credentials", () => {
+		assert.deepStrictEqual(stepEnv(base, { CAMUNDA_CLIENT_ID: "x" }), {
+			HOME: "/h",
+			CAMUNDA_CLIENT_ID: "x",
+		});
+	});
+	test("inline non-credential env keeps the credentials", () => {
+		assert.deepStrictEqual(stepEnv(base, { FOO: "1" }), { ...base, FOO: "1" });
 	});
 });
