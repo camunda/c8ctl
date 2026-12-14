@@ -317,6 +317,20 @@ exit: 1
 
 ## Migrate
 
+### Deploy the migration target first, so v1 is always a new version
+
+The batch migration selects every active instance of the v1 definition. An
+unchanged redeployment reuses the latest definition, so if v1 were already the
+latest, instances left by an earlier run would join the batch.
+
+```sh
+c8 deploy migration/migration-v2.bpmn --json
+```
+
+```expect json
+[{"ID": "migration-process"}]
+```
+
 ### Deploy the migration source (v1)
 
 ```sh
@@ -524,10 +538,27 @@ exit: 1
 StartEvent_1
 ```
 
+### Deploy another version of the batch modification process
+
+The batch selects every active instance of a definition, and an unchanged
+redeployment reuses the definition, so instances left by an earlier run (or
+the integration tests) would join the batch. Deploying different content
+first makes the next deployment a new version that only this run's instance
+uses.
+
+```sh
+c8 deploy modification/modification-batch-new-version.bpmn --json
+```
+
+```expect json
+[{"ID": "modification-batch-process"}]
+```
+
 ### Deploy the batch modification process
 
 `modification-batch-process` waits at `Task_A`, and nothing else activates
-`Task_B`, so the batch's move is the only way to reach it.
+`Task_B`, so the batch's move is the only way to reach it. The content differs
+from the latest version, so this is a new definition.
 
 ```sh
 c8 deploy modification/modification-batch.bpmn --json
