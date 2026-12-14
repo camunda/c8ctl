@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { resolveEnvBasicAuth } from "../../src/core/index.ts";
 import { c8WithOptions } from "./cli.ts";
 import { pollUntil } from "./polling.ts";
@@ -742,7 +743,14 @@ export function prepareScenario(
 			...(scenario.tenant && { activeTenant: scenario.tenant }),
 		}),
 	);
-	return { scenario, vars: {}, env, cwd };
+	// Built-in: the working directory as an absolute file:// URL (portable,
+	// unlike a relative file://./x URL, which Windows resolves wrongly).
+	return {
+		scenario,
+		vars: { cwdUrl: pathToFileURL(cwd).href },
+		env,
+		cwd,
+	};
 }
 
 export interface StepOutcome {

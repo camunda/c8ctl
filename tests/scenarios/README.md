@@ -110,6 +110,8 @@ another scenario's (or your own) profiles and session.
     subset: objects may have more keys, and each expected array item must match
     some actual item.
 - `{{*}}` in an expectation matches any text.
+- `{{cwdUrl}}` is the scenario's working directory as an absolute `file://` URL
+  (use it rather than `file://./…`, which is not portable to Windows).
 - Directives, each on its own line in the step:
   - `exit: N`: the expected exit code (default `0`).
   - `capture: name = regex:<pattern>` (first group) or `capture: name = json:<a.b.c>`
