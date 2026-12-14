@@ -771,6 +771,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		key: string,
 		extra: { plan?: DeployPathPlan[]; ignoreBaseDir?: string },
 		claimed: Map<string, string>,
+		watchedRoot?: string,
 	): Promise<void> => {
 		// `key` is the debounce/ledger key change deploys use (the project
 		// root, or the file's real path), so aliases of one file share it.
@@ -787,6 +788,16 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			});
 		}
 		if (shuttingDown) return;
+		// The wait above can be long: recheck that a file found under a
+		// watched folder was not swapped for (or moved under) a symlink.
+		if (
+			watchedRoot !== undefined &&
+			target !== watchedRoot &&
+			hasSymlinkBelow(watchedRoot, target)
+		) {
+			ledger.forget(key);
+			return;
+		}
 		if (target === projectRoot && restartIfDeployResourcesAdded()) return;
 		let ok = false;
 		let drifted = false;
@@ -888,6 +899,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					ignoreBaseDir,
 				},
 				claimed,
+				target,
 			);
 		}
 	};
@@ -1445,6 +1457,17 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			// into one deploy instead of two concurrent ones.
 			const debounceKey =
 				projectMode && projectRoot ? projectRoot : realIdentity(fullPath);
+			// A symlink found in a watched folder is never deployed: reject
+			// it before it can replace the debounce timer of the real file
+			// it aliases (same real-path key) and cancel that deploy.
+			if (
+				!projectMode &&
+				isDirectory &&
+				existsSync(fullPath) &&
+				hasSymlinkBelow(path, fullPath)
+			) {
+				return;
+			}
 			// A rescan never postpones an already scheduled check.
 			if (rescan && debounceTimers.has(debounceKey)) return;
 

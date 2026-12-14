@@ -1131,6 +1131,34 @@ describe('Spec: "When deployResources is absent, the existing scan rules apply"'
 		);
 	});
 
+	test("a symlink to a watched file does not cancel that file's deploy", {
+		skip:
+			process.platform === "win32" &&
+			"symlinks need elevated rights on Windows",
+	}, async () => {
+		const root = join(tempDir, "plain-alias-order");
+		mkdirSync(root);
+		writeFileSync(join(root, "main.bpmn"), BPMN("main"));
+		watcher = startWatchProcess({
+			watchDir: root,
+			dataDir,
+			env: { CAMUNDA_BASE_URL: mock.baseUrl },
+		});
+		const w = watcher;
+		await waitForOutput(/Press Ctrl\+C to stop watching/, w);
+		const baseline = mock.deployments.length;
+
+		// the real file's event first, then an alias with the same real path
+		writeFileSync(join(root, "main.bpmn"), BPMN("main-edited"));
+		symlinkSync(join(root, "main.bpmn"), join(root, "alias.bpmn"));
+
+		await waitForDeploymentOf(["main.bpmn"], baseline, w);
+		assert.ok(
+			mock.deployments.every((names) => !names.includes("alias.bpmn")),
+			JSON.stringify(mock.deployments),
+		);
+	});
+
 	test("a file replaced by a symlink before its deploy is not deployed", {
 		skip:
 			process.platform === "win32" &&
