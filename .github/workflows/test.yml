@@ -378,6 +378,7 @@ jobs:
           CAMUNDA_BASE_URL: http://localhost:8080/v2
           CAMUNDA_USERNAME: demo
           CAMUNDA_PASSWORD: demo
+          CAMUNDA_VERSION: ${{ matrix.camunda }}
 
       - name: Show Camunda logs on failure
         if: failure()

@@ -12,10 +12,21 @@ user hits (missing and invalid options, an unknown key) and deletes it again.
 
 Prerequisites: a disposable cluster (`C8CTL_INTEGRATION=1`,
 `CAMUNDA_BASE_URL`). No authorization may exist yet for the owner
-`c8ctl-scn-auth-owner`; the scenario removes the one it creates. The owner does
-not need to exist.
+`c8ctl-scn-auth-owner`, and no user with that name; the scenario creates the
+user as the owner (8.8 rejects an authorization for an unknown owner) and
+removes both at the end.
 
 ## Create
+
+### Create the owner
+
+```sh
+c8 create user --username=c8ctl-scn-auth-owner --name="Scenario Auth Owner" --password=scn-secret-auth
+```
+
+```expect contains
+✓ User 'c8ctl-scn-auth-owner' created
+```
 
 ### Create an authorization
 
@@ -211,4 +222,14 @@ exit: 1
 
 ```expect contains stderr
 Failed to delete authorization
+```
+
+### Delete the owner
+
+```sh
+c8 delete user c8ctl-scn-auth-owner
+```
+
+```expect contains
+✓ User 'c8ctl-scn-auth-owner' deleted
 ```
