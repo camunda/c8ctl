@@ -94,6 +94,16 @@ c8 element-template apply element-templates/rest-v12.json Activity_0mon05l simpl
 Updated simple-service-task.bpmn
 ```
 
+### The values file's URL is on the task
+
+```sh
+c8 bpmn format simple-service-task.bpmn
+```
+
+```expect contains
+<zeebe:input source="https://values.example.com" target="url" />
+```
+
 ### Edit one property of the templated element
 
 ```sh
@@ -102,6 +112,20 @@ c8 element-template edit Activity_0mon05l simple-service-task.bpmn --template el
 
 ```expect contains
 Updated simple-service-task.bpmn
+```
+
+### The edited URL replaced the values file's
+
+```sh
+c8 bpmn format simple-service-task.bpmn
+```
+
+```expect contains
+<zeebe:input source="https://other.example.com" target="url" />
+```
+
+```expect not-contains
+https://values.example.com
 ```
 
 ### Apply an older version to the second task

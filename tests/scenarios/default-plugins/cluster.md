@@ -9,8 +9,10 @@ https://github.com/camunda/c8ctl/issues/192.
 Prerequisites: none for the automated steps. The scenario's `HOME` is empty,
 so no version is installed. The status, stop and logs checks probe
 localhost:9600, which answers when any local cluster runs (the integration
-jobs run one), so they are manual. Downloading and starting a cluster
-(several hundred MB, Java) is manual.
+jobs run one), so they are manual. Starting a real cluster (with or
+without a values file), another port and its logs stay manual on purpose:
+the download is several hundred MB, it needs Java, and localhost:9600 is
+shared with the integration jobs' cluster.
 
 ## Phase 1: an empty machine
 
