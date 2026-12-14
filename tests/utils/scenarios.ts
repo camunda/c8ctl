@@ -8,7 +8,13 @@
  * the checklist generator can use it without a cluster.
  */
 
-import { cpSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import {
+	cpSync,
+	mkdtempSync,
+	readdirSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { c8WithOptions } from "./cli.ts";
@@ -407,6 +413,14 @@ export function globToRegExp(glob: string): RegExp {
  * or the repository root) to scenario files. Throws on an argument that
  * matches nothing, so a typo never runs zero scenarios silently.
  */
+function isDirectory(path: string): boolean {
+	try {
+		return statSync(path).isDirectory();
+	} catch {
+		return false;
+	}
+}
+
 export function selectScenarioFiles(
 	args: readonly string[],
 	cwd: string,
@@ -419,7 +433,11 @@ export function selectScenarioFiles(
 		const matches = all.filter((file) =>
 			candidates.some((c) => {
 				if (/[*?]/.test(c)) return globToRegExp(c).test(file);
-				return file === c || file.startsWith(`${c}/`);
+				// A file matches exactly; a directory selects the files under
+				// it. Never a prefix or substring of a file name.
+				return (
+					file === c || (isDirectory(join(ROOT, c)) && file.startsWith(`${c}/`))
+				);
 			}),
 		);
 		if (matches.length === 0) {
@@ -533,8 +551,11 @@ function wildcardRegExp(text: string, anchored: boolean): RegExp {
 }
 
 function jsonSubset(expected: unknown, actual: unknown): boolean {
-	if (typeof expected === "string" && typeof actual !== "object") {
-		return wildcardRegExp(expected, true).test(String(actual));
+	if (typeof expected === "string") {
+		// The output type must match exactly: "1" never matches 1 or true.
+		return (
+			typeof actual === "string" && wildcardRegExp(expected, true).test(actual)
+		);
 	}
 	if (Array.isArray(expected)) {
 		return (
@@ -625,21 +646,24 @@ function jsonPath(value: unknown, path: string): unknown {
 export interface RunContext {
 	scenario: Scenario;
 	vars: Record<string, string>;
-	env: Record<string, string | undefined>;
+	env: Record<string, string>;
 	cwd: string;
 }
 
 /**
- * Inherited variables that could point a scenario at a real cluster or
- * change how it is reached: cluster and engine settings and credentials,
- * c8ctl's own settings, and proxies. They are removed from every scenario
- * command; a scenario sets what it needs in its own `env:`.
+ * Variables that carry or select credentials. When a scenario sets any of
+ * them in its `env:`, it replaces the cluster credentials as a whole: the
+ * runner's username and password are then not passed on, so a scenario's
+ * override never falls back to them.
  */
-export const ISOLATED_ENV =
-	/^(?:CAMUNDA_|ZEEBE_|C8CTL_)|^(?:https?|all|no)_proxy$/i;
+export const CREDENTIAL_ENV =
+	/^(?:CAMUNDA_(?:USERNAME|PASSWORD|CLIENT_ID|CLIENT_SECRET|AUTH_STRATEGY|OAUTH_URL|TOKEN_AUDIENCE|TOKEN_SCOPE|CONSOLE_CLIENT_ID|CONSOLE_CLIENT_SECRET)|ZEEBE_CLIENT_ID|ZEEBE_CLIENT_SECRET)$/i;
 
 export interface ClusterSettings {
 	baseUrl: string;
+	/** Basic-auth credentials of the disposable test cluster, if any. */
+	username?: string;
+	password?: string;
 }
 
 /**
@@ -659,18 +683,19 @@ export function prepareScenario(
 		});
 	}
 	const useCluster = cluster !== undefined && scenario.cluster;
-	const env: Record<string, string | undefined> = {};
-	// Clear (undefined = delete in the child) everything inherited that could
-	// reach a real cluster with real credentials or a proxy.
-	for (const key of Object.keys(process.env)) {
-		if (ISOLATED_ENV.test(key)) env[key] = undefined;
-	}
-	// MCP install/uninstall prefer these over HOME; keep them in the temp home.
-	env.CLAUDE_CONFIG_DIR = undefined;
-	env.COPILOT_HOME = undefined;
-	Object.assign(env, {
+	// Credentials reach only the gated, disposable test cluster, and only
+	// when the scenario does not bring its own.
+	const ownCredentials = Object.keys(scenario.env).some((k) =>
+		CREDENTIAL_ENV.test(k),
+	);
+	const user = useCluster && !ownCredentials ? cluster.username : undefined;
+	const password = useCluster && !ownCredentials ? cluster.password : undefined;
+	// Built from an empty base (see runStep's isolatedEnv): nothing from the
+	// parent process reaches a scenario command, only what is set here.
+	const env: Record<string, string> = {
 		// A temp home and config dirs, so nothing is read from (or written
-		// to) the developer's profiles, Modeler connections or plugins.
+		// to) the developer's profiles, Modeler connections, MCP configs or
+		// plugins.
 		HOME: home,
 		USERPROFILE: home,
 		XDG_CONFIG_HOME: join(home, ".config"),
@@ -681,21 +706,11 @@ export function prepareScenario(
 		C8CTL_DATA_DIR: dataDir,
 		// Non-cluster scenarios get an unreachable dummy URL, never localhost.
 		CAMUNDA_BASE_URL: useCluster ? cluster.baseUrl : "http://test-cluster/v2",
-		// Credentials are passed on only to the gated, disposable test cluster.
-		...(useCluster &&
-			process.env.CAMUNDA_USERNAME !== undefined && {
-				CAMUNDA_USERNAME: process.env.CAMUNDA_USERNAME,
-			}),
-		...(useCluster &&
-			process.env.CAMUNDA_PASSWORD !== undefined && {
-				CAMUNDA_PASSWORD: process.env.CAMUNDA_PASSWORD,
-			}),
+		...(user !== undefined && { CAMUNDA_USERNAME: user }),
+		...(password !== undefined && { CAMUNDA_PASSWORD: password }),
 		...scenario.env,
-	});
-	const baseUrl = env.CAMUNDA_BASE_URL ?? "http://test-cluster/v2";
-	// Credentials are passed on only to the gated, disposable test cluster.
-	const user = useCluster ? process.env.CAMUNDA_USERNAME : undefined;
-	const password = useCluster ? process.env.CAMUNDA_PASSWORD : undefined;
+	};
+	const baseUrl = env.CAMUNDA_BASE_URL;
 	if (scenario.profiles.length > 0) {
 		writeFileSync(
 			join(dataDir, "profiles.json"),
@@ -749,7 +764,7 @@ export async function runStep(
 	const { env, args } = parseCommand(commandText);
 	const attempt = async () => {
 		const result = await c8WithOptions(
-			{ env: { ...ctx.env, ...env }, cwd: ctx.cwd },
+			{ env: { ...ctx.env, ...env }, cwd: ctx.cwd, isolatedEnv: true },
 			...args,
 		);
 		const problems: string[] = [];

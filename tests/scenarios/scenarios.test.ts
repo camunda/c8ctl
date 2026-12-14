@@ -25,7 +25,12 @@ const selected = (process.env.C8CTL_SCENARIOS ?? "")
 	.split("\n")
 	.map((f) => f.trim())
 	.filter((f) => f !== "");
-const files = selected.length > 0 ? selected : allScenarioFiles();
+const known = allScenarioFiles();
+// Run exactly the files selected: each must name a scenario file as is.
+for (const f of selected) {
+	if (!known.includes(f)) throw new Error(`Not a scenario file: ${f}`);
+}
+const files = selected.length > 0 ? selected : known;
 const gate = integrationGate(process.env);
 
 for (const file of files) {
@@ -39,7 +44,13 @@ for (const file of files) {
 			? undefined
 			: prepareScenario(
 					scenario,
-					gate.run ? { baseUrl: gate.baseUrl } : undefined,
+					gate.run
+						? {
+								baseUrl: gate.baseUrl,
+								username: process.env.CAMUNDA_USERNAME,
+								password: process.env.CAMUNDA_PASSWORD,
+							}
+						: undefined,
 				);
 		let failedAt: string | undefined;
 		scenario.steps.forEach((step, index) => {

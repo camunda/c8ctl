@@ -5,13 +5,14 @@
  */
 
 import assert from "node:assert";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
 	dispatchKeysByFile,
 	selectScenarios,
 } from "../../scripts/select-scenarios.ts";
+import { c8WithOptions } from "../utils/cli.ts";
 import { coverageOfCommand } from "../utils/scenario-coverage.ts";
 import {
 	globToRegExp,
@@ -23,6 +24,7 @@ import {
 	renderChecklist,
 	runStep,
 	ScenarioSyntaxError,
+	selectScenarioFiles,
 	substitute,
 } from "../utils/scenarios.ts";
 
@@ -201,6 +203,12 @@ describe("scenario commands and matching", () => {
 		assert.ok(!matches(exp, '{"x": 1}', `status line\n{"x": 1, "y": 2}`));
 		assert.ok(!matches(exp, '"open"', 'Usage: "open"'));
 		assert.ok(!matches(exp, "{}", ""));
+		// The output type must match exactly.
+		assert.ok(!matches(exp, '{"n": "1"}', '{"n": 1}'));
+		assert.ok(!matches(exp, '{"b": "true"}', '{"b": true}'));
+		assert.ok(!matches(exp, '{"k": "{{*}}"}', '{"k": 12}'));
+		assert.ok(matches(exp, '{"k": "{{*}}"}', '{"k": "12"}'));
+		assert.ok(!matches(exp, '{"n": 1}', '{"n": "1"}'));
 	});
 
 	test("globs", () => {
@@ -270,6 +278,30 @@ describe("scenario checklist", () => {
 	});
 });
 
+describe("scenario file selection", () => {
+	test("selects exactly the named files, never a prefix or substring", () => {
+		assert.deepStrictEqual(
+			selectScenarioFiles(["tests/scenarios/open/open.md"], ROOT),
+			["tests/scenarios/open/open.md"],
+		);
+		assert.deepStrictEqual(
+			selectScenarioFiles(["tests/scenarios/open"], ROOT),
+			["tests/scenarios/open/open.md"],
+		);
+		for (const partial of [
+			"tests/scenarios/op",
+			"tests/scenarios/open/op",
+			"open.md",
+			"tests/scenarios/process",
+		]) {
+			assert.throws(
+				() => selectScenarioFiles([partial], ROOT),
+				/No scenario matches/,
+			);
+		}
+	});
+});
+
 describe("scenario runner", () => {
 	test("a broken expectation fails with the command, expected and actual output, and the file and line", async () => {
 		const scenario = parseScenario(
@@ -300,13 +332,12 @@ describe("scenario runner", () => {
 			CAMUNDA_CLIENT_SECRET: "real-secret",
 			ZEEBE_ADDRESS: "real:26500",
 			HTTPS_PROXY: "http://proxy:3128",
-			http_proxy: "http://proxy:3128",
 			C8CTL_PROFILE: "prod",
 			CAMUNDA_USERNAME: "real-user",
 			CAMUNDA_PASSWORD: "real-password",
 			CAMUNDA_BASE_URL: "http://localhost:8080/v2",
 			CLAUDE_CONFIG_DIR: "/real/claude",
-			COPILOT_HOME: "/real/copilot",
+			SOME_TOKEN: "real-token",
 		});
 		try {
 			const scenario = parseScenario(
@@ -314,24 +345,21 @@ describe("scenario runner", () => {
 				"---\nprofile: p\n---\n### I\n```sh\nc8 help\n```\n",
 			);
 			const ctx = prepareScenario(scenario, undefined);
-			for (const key of [
-				"CAMUNDA_CLIENT_SECRET",
-				"ZEEBE_ADDRESS",
-				"HTTPS_PROXY",
-				"http_proxy",
-				"C8CTL_PROFILE",
-				"CAMUNDA_USERNAME",
-				"CAMUNDA_PASSWORD",
-				"CLAUDE_CONFIG_DIR",
-				"COPILOT_HOME",
-			]) {
-				assert.ok(Object.hasOwn(ctx.env, key), key);
-				assert.strictEqual(ctx.env[key], undefined, key);
-			}
+			// Built from an empty base: only the runner's own variables.
+			assert.deepStrictEqual(Object.keys(ctx.env).sort(), [
+				"APPDATA",
+				"C8CTL_DATA_DIR",
+				"CAMUNDA_BASE_URL",
+				"HOME",
+				"LOCALAPPDATA",
+				"USERPROFILE",
+				"XDG_CACHE_HOME",
+				"XDG_CONFIG_HOME",
+				"XDG_DATA_HOME",
+			]);
 			assert.strictEqual(ctx.env.CAMUNDA_BASE_URL, "http://test-cluster/v2");
-			assert.ok(ctx.env.HOME && ctx.env.HOME !== saved.HOME);
-			assert.ok(ctx.env.XDG_CONFIG_HOME?.startsWith(ctx.env.HOME));
-			assert.ok(ctx.env.C8CTL_DATA_DIR);
+			assert.ok(ctx.env.HOME !== saved.HOME);
+			assert.ok(ctx.env.XDG_CONFIG_HOME.startsWith(ctx.env.HOME));
 			const profiles = readFileSync(
 				join(ctx.env.C8CTL_DATA_DIR, "profiles.json"),
 				"utf8",
@@ -340,6 +368,51 @@ describe("scenario runner", () => {
 				!profiles.includes("real-"),
 				"no credentials without a cluster",
 			);
+		} finally {
+			for (const key of Object.keys(process.env)) {
+				if (!(key in saved)) delete process.env[key];
+			}
+			Object.assign(process.env, saved);
+		}
+	});
+
+	test("a parent CAMUNDA_CLIENT_SECRET is not visible to a scenario command", async () => {
+		const saved = { ...process.env };
+		Object.assign(process.env, {
+			CAMUNDA_CLIENT_SECRET: "parent-secret",
+			CAMUNDA_USERNAME: "parent-user",
+		});
+		try {
+			// The scenario overrides the client id only; the parent's secret
+			// must not fill in the rest.
+			const scenario = parseScenario(
+				"tests/scenarios/s.md",
+				"---\nenv: CAMUNDA_CLIENT_ID=scenario-id\n---\n### S\n```sh\nc8 --version\n```\n",
+			);
+			const ctx = prepareScenario(scenario, undefined);
+			assert.strictEqual(ctx.env.CAMUNDA_CLIENT_ID, "scenario-id");
+			assert.ok(!Object.hasOwn(ctx.env, "CAMUNDA_CLIENT_SECRET"));
+			// And the spawned child really does not see it.
+			const preload = join(ctx.cwd, "dump-env.mjs");
+			writeFileSync(
+				preload,
+				"process.stderr.write('ENV:' + JSON.stringify(process.env) + '\\n');",
+			);
+			const result = await c8WithOptions(
+				{
+					env: ctx.env,
+					cwd: ctx.cwd,
+					isolatedEnv: true,
+					nodeArgs: ["--import", preload],
+				},
+				"--version",
+			);
+			const line = result.stderr.split("\n").find((l) => l.startsWith("ENV:"));
+			assert.ok(line, result.stderr);
+			const childEnv: Record<string, string> = JSON.parse(line.slice(4));
+			assert.strictEqual(childEnv.CAMUNDA_CLIENT_ID, "scenario-id");
+			assert.strictEqual(childEnv.CAMUNDA_CLIENT_SECRET, undefined);
+			assert.strictEqual(childEnv.CAMUNDA_USERNAME, undefined);
 		} finally {
 			for (const key of Object.keys(process.env)) {
 				if (!(key in saved)) delete process.env[key];
@@ -368,35 +441,34 @@ describe("scenario runner", () => {
 		);
 	});
 
-	test("cluster scenarios without a profile get the cluster credentials", () => {
-		const saved = { ...process.env };
-		Object.assign(process.env, {
-			CAMUNDA_USERNAME: "demo",
-			CAMUNDA_PASSWORD: "demo-pw",
-		});
-		try {
-			const cluster = { baseUrl: "http://localhost:8080/v2" };
-			const remote = parseScenario(
-				"tests/scenarios/r.md",
-				"---\ncluster: true\n---\n### R\n```sh\nc8 help\n```\n",
-			);
-			const env = prepareScenario(remote, cluster).env;
-			assert.strictEqual(env.CAMUNDA_USERNAME, "demo");
-			assert.strictEqual(env.CAMUNDA_PASSWORD, "demo-pw");
-			const local = parseScenario(
-				"tests/scenarios/l.md",
-				"### L\n```sh\nc8 help\n```\n",
-			);
-			assert.strictEqual(
-				prepareScenario(local, cluster).env.CAMUNDA_PASSWORD,
-				undefined,
-			);
-		} finally {
-			for (const key of Object.keys(process.env)) {
-				if (!(key in saved)) delete process.env[key];
-			}
-			Object.assign(process.env, saved);
-		}
+	test("cluster credentials reach only cluster scenarios without their own", () => {
+		const cluster = {
+			baseUrl: "http://localhost:8080/v2",
+			username: "demo",
+			password: "demo-pw",
+		};
+		const remote = parseScenario(
+			"tests/scenarios/r.md",
+			"---\ncluster: true\n---\n### R\n```sh\nc8 help\n```\n",
+		);
+		const env = prepareScenario(remote, cluster).env;
+		assert.strictEqual(env.CAMUNDA_USERNAME, "demo");
+		assert.strictEqual(env.CAMUNDA_PASSWORD, "demo-pw");
+		const local = parseScenario(
+			"tests/scenarios/l.md",
+			"### L\n```sh\nc8 help\n```\n",
+		);
+		assert.ok(
+			!Object.hasOwn(prepareScenario(local, cluster).env, "CAMUNDA_PASSWORD"),
+		);
+		// A scenario's own credentials replace the cluster's as a whole.
+		const own = parseScenario(
+			"tests/scenarios/o.md",
+			"---\ncluster: true\nenv: CAMUNDA_USERNAME=other\n---\n### O\n```sh\nc8 help\n```\n",
+		);
+		const ownEnv = prepareScenario(own, cluster).env;
+		assert.strictEqual(ownEnv.CAMUNDA_USERNAME, "other");
+		assert.ok(!Object.hasOwn(ownEnv, "CAMUNDA_PASSWORD"));
 	});
 
 	test("a passing step captures values for later steps", async () => {

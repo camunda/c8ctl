@@ -77,11 +77,18 @@ The instance is listed in Operate.
 | `tenant: id` | The active tenant, as `c8 use tenant` would. |
 | `output: text \| json` | The session output mode (default `text`). |
 
-Every scenario also runs with a temporary `HOME` and config dirs, and without the
-inherited `CAMUNDA_*`, `ZEEBE_*`, `C8CTL_*` and proxy variables, so it can never
-reach a real cluster with real credentials; set what a scenario needs in `env:`.
-Credentials (`CAMUNDA_USERNAME`, `CAMUNDA_PASSWORD`) reach only `cluster: true`
-scenarios run through the integration gate.
+Every scenario command runs with an environment built from an empty base: a
+temporary `HOME` and config dirs, its data dir, `CAMUNDA_BASE_URL`, the variables
+from `env:`, and only `PATH` and the temp-dir variables from your shell. Nothing
+else is inherited (no `CAMUNDA_*`, `ZEEBE_*`, `C8CTL_*` or proxy variables), so a
+scenario can never reach a real cluster with real credentials. Credentials
+(`CAMUNDA_USERNAME`, `CAMUNDA_PASSWORD`) reach only `cluster: true` scenarios run
+through the integration gate, and only when the scenario sets no credentials of its
+own in `env:`: a scenario's credentials replace the runner's, never mix with them.
+
+A `json` expectation matches value types exactly: `"1"` does not match `1`.
+Runner arguments select exactly the named files or directories (or globs), never a
+prefix of a file name.
 
 Every scenario gets its own data dir and working directory, so it never sees
 another scenario's (or your own) profiles and session.
