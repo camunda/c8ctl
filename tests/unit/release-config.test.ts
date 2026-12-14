@@ -23,6 +23,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { after, describe, test } from "node:test";
+import { pathToFileURL } from "node:url";
 
 const PROJECT_ROOT = resolve(import.meta.dirname, "..", "..");
 const SCRIPT = join(PROJECT_ROOT, "scripts", "release", "npm-publish.mjs");
@@ -83,7 +84,7 @@ describe("release config", () => {
 			process.execPath,
 			[
 				"-e",
-				`import(${JSON.stringify(join(PROJECT_ROOT, STUB_DIR, "index.js"))})`,
+				`import(${JSON.stringify(pathToFileURL(join(PROJECT_ROOT, STUB_DIR, "index.js")).href)})`,
 			],
 			{ encoding: "utf8" },
 		);
