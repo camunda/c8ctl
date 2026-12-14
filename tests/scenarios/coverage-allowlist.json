@@ -217,8 +217,6 @@
 	"list:user-task --processInstanceKey",
 	"list:user-task --sortBy",
 	"list:user-task --state",
-	"mcp-proxy",
-	"mcp-proxy --poll-interval",
 	"publish:message",
 	"publish:message --correlationKey",
 	"publish:message --timeToLive",
