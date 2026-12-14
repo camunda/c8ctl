@@ -104,12 +104,19 @@ export function parseFailingTests(log: string): string[] {
  * job with no test names (a setup or readiness step failed) is reported by
  * its job name. The result maps each reported name to the jobs it failed in.
  */
+/**
+ * Jobs that only aggregate other jobs' results (the required `Tests passed`
+ * gate in test.yml). They fail whenever a job they need fails, so they are
+ * never a failure of their own and are not reported.
+ */
+export const AGGREGATION_JOBS: ReadonlySet<string> = new Set(["Tests passed"]);
+
 export function parseFailuresByJob(log: string): Map<string, Set<string>> {
 	const byJob = new Map<string, string[]>();
 	for (const line of log.split(/\r?\n/)) {
 		if (!line.includes("\t")) continue;
 		const job = line.split("\t")[0]?.trim();
-		if (!job) continue;
+		if (!job || AGGREGATION_JOBS.has(job)) continue;
 		const lines = byJob.get(job) ?? [];
 		lines.push(line);
 		byJob.set(job, lines);
@@ -206,7 +213,8 @@ export function failedJobNames(pages: unknown): string[] {
 				"conclusion" in job &&
 				job.conclusion === "failure" &&
 				"name" in job &&
-				typeof job.name === "string"
+				typeof job.name === "string" &&
+				!AGGREGATION_JOBS.has(job.name)
 			) {
 				names.push(job.name);
 			}

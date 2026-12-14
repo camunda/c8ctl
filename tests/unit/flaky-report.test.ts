@@ -126,6 +126,22 @@ describe("flaky-run report (#666)", () => {
 		assert.deepStrictEqual(failedJobNames({}), []);
 	});
 
+	test("aggregation-only jobs are never reported", () => {
+		assert.deepStrictEqual(
+			failedJobNames({
+				jobs: [
+					{ name: "Tests passed", conclusion: "failure" },
+					{ name: "Unit Tests", conclusion: "failure" },
+				],
+			}),
+			["Unit Tests"],
+		);
+		const failures = parseFailuresByJob(
+			"Tests passed\tCheck\t2026-01-01T00:00:00Z Process completed with exit code 1.\n",
+		);
+		assert.deepStrictEqual([...failures.keys()], []);
+	});
+
 	test("new issues get the triage labels directly", () => {
 		assert.deepStrictEqual(TRIAGE_LABELS, [
 			"found-by/ci",
