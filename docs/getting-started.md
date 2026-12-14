@@ -346,6 +346,8 @@ The CLI resolves credentials in the following order:
 
 When no profile has been explicitly set, the CLI defaults to a built-in `local` profile that points to `http://localhost:8080/v2`. This means you can start a local cluster with `c8 cluster start` and immediately run commands without any configuration. If the connection fails, the CLI shows a hint with the URL it tried to connect to.
 
+On first run, c8ctl writes the `local` profile to `profiles.json`. If you remove it with `c8 remove profile local`, the removal sticks: c8ctl records it in its own state file (`state.json` in the data directory, not in `profiles.json`) and does not recreate the profile. Commands without a profile then still fall back to the built-in `http://localhost:8080/v2` default in memory, without writing it back. Running `c8 add profile local ...` clears that record. If `state.json` cannot be read (for example it is malformed), c8ctl warns and does not recreate `local`; `c8 setup` then uses the built-in default to start its process instance and skips the MCP step, which needs a saved profile; its follow-up commands name `c8 add profile local` as their prerequisite.
+
 ### Use environment variables
 
 ```bash
