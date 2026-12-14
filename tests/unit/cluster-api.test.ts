@@ -628,6 +628,50 @@ describe("cluster-api help", () => {
 		);
 	});
 
+	test("<resource> --help lists each verb with method, path and version (#1192)", async () => {
+		const result = await c8WithEnv(
+			{ C8CTL_OUTPUT_MODE: "text" },
+			"cluster-api",
+			"process-instances",
+			"--help",
+		);
+		assert.strictEqual(result.status, 0);
+		assert.match(
+			result.stdout,
+			/process-instances search\s+Search process instances/,
+		);
+		assert.match(
+			result.stdout,
+			/POST \/process-instances\/search {2}\(Available from Camunda 8\.6\)/,
+		);
+		const help = await c8("cluster-api", "process-instances", "--help");
+		const json = JSON.parse(help.stdout);
+		assert.strictEqual(json.resource, "process-instances");
+		const search = json.commands.find(
+			(c: { operationId: string }) =>
+				c.operationId === "searchProcessInstances",
+		);
+		assert.strictEqual(search.method, "POST");
+		assert.strictEqual(search.path, "/process-instances/search");
+		assert.strictEqual(search.addedInVersion, "8.6");
+	});
+
+	test("--dry-run previews the request, ignoring --fields (#1192)", async () => {
+		const result = await c8(
+			"cluster-api",
+			"process-instances",
+			"search",
+			"--body",
+			'{"filter":{"state":"ACTIVE"}}',
+			"--fields=items.processInstanceKey",
+			"--dry-run",
+		);
+		assert.strictEqual(result.status, 0, result.stderr);
+		const preview = JSON.parse(result.stdout);
+		assert.strictEqual(preview.method, "POST");
+		assert.deepStrictEqual(preview.body.filter, { state: "ACTIVE" });
+	});
+
 	test("cluster-api catalog lists every command as JSON", async () => {
 		const result = await c8("cluster-api", "catalog");
 		assert.strictEqual(result.status, 0);

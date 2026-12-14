@@ -39,6 +39,12 @@ Operations whose `x-cli` block marks them `audience: operator` are hidden unless
 
 An extension command sends its request body as a JSON object (`--body`, sent as `application/json`). Operations whose request body it cannot build get no command: a body offered only as another media type (multipart, form, XML, binary, text, or a vendor JSON type such as `application/merge-patch+json`), or a JSON body whose schema accepts no object (such as an array, a string, an `enum`/`const` without an object value, a `not` that excludes every object, or an `allOf`/`anyOf`/`oneOf` no branch of which allows an object). An operation that also accepts a JSON object body, including through a media range such as `application/*` or `*/*`, keeps its command.
 
+`--help` on an extension command shows the parameters (with description and example), the top-level request body fields, and the response field tree, all read from the spec (`$ref`s resolved; a recursive schema stops where it repeats). Each top-level body field is also a flag, `--<field>`: a string, number or boolean field takes its value, an object or array field takes JSON. The flags are merged into the request body, and a field also set in `--body` takes the `--body` value. A field named like a `c8ctl` flag or a query parameter gets a `body-` prefix (`--body-help`). An extension added before this release gets them when it is added again (`c8ctl extension add <name> --spec <spec> --force`) or updated after its spec changes.
+
+```bash
+c8ctl billing invoice create --amount 3 --lines '[{"sku":"a"}]' --dry-run
+```
+
 The name must be lowercase letters, digits and dashes, and cannot be a `c8ctl` command (for example `list`, `deploy`, `hub`), a plugin command, or an existing extension (pass `--force` to replace it).
 
 ## List, check and update

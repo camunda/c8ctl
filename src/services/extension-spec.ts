@@ -12,7 +12,12 @@
  */
 
 import { C8ctlError, isRecord } from "../core/index.ts";
-import type { ApiSpecOperation } from "../utils/index.ts";
+import type {
+	ApiParamDoc,
+	ApiResponseShape,
+	ApiSchemaField,
+	ApiSpecOperation,
+} from "../utils/index.ts";
 
 const HTTP_METHODS = [
 	"get",
@@ -130,6 +135,184 @@ function bodyFields(
 			for (const s of list) bodyFields(doc, s, out, visiting);
 		}
 	}
+}
+
+/** How deep a schema field tree goes before it stops. */
+const MAX_SCHEMA_DEPTH = 8;
+
+/** An object schema's properties and required names, merged through `$ref`, `allOf`, `oneOf`, `anyOf`. */
+interface ObjectShape {
+	properties: Map<string, unknown>;
+	required: Set<string>;
+}
+
+/** A schema with its `$ref`s followed; `refs` collects the refs passed. */
+function resolveSchema(
+	doc: Json,
+	schema: unknown,
+	refs: string[],
+): Json | undefined {
+	let current = schema;
+	while (isRecord(current) && typeof current.$ref === "string") {
+		if (refs.includes(current.$ref)) return undefined;
+		refs.push(current.$ref);
+		current = pointer(doc, current.$ref);
+	}
+	return isRecord(current) ? current : undefined;
+}
+
+function collectObject(
+	doc: Json,
+	schema: unknown,
+	shape: ObjectShape,
+	refs: readonly string[],
+	required: boolean,
+): void {
+	const seen = [...refs];
+	const s = resolveSchema(doc, schema, seen);
+	if (!s) return;
+	if (isRecord(s.properties)) {
+		for (const [name, prop] of Object.entries(s.properties)) {
+			if (!shape.properties.has(name)) shape.properties.set(name, prop);
+		}
+	}
+	if (required && Array.isArray(s.required)) {
+		for (const r of s.required)
+			if (typeof r === "string") shape.required.add(r);
+	}
+	if (Array.isArray(s.allOf)) {
+		for (const sub of s.allOf) collectObject(doc, sub, shape, seen, required);
+	}
+	// A union's fields are the fields of any variant; none is required.
+	for (const key of ["oneOf", "anyOf"]) {
+		const list = s[key];
+		if (Array.isArray(list)) {
+			for (const sub of list) collectObject(doc, sub, shape, seen, false);
+		}
+	}
+}
+
+/** The JSON type of a resolved schema, e.g. `string`, `object`, `array<integer>`. */
+function schemaType(doc: Json, s: Json, refs: readonly string[]): string {
+	const t = Array.isArray(s.type)
+		? s.type.filter((x) => x !== "null")[0]
+		: s.type;
+	if (t === "array") {
+		const items = resolveSchema(doc, s.items, [...refs]);
+		return `array<${items ? schemaType(doc, items, refs) : "unknown"}>`;
+	}
+	if (typeof t === "string") return t;
+	if (isRecord(s.properties) || Array.isArray(s.allOf)) return "object";
+	const variants: unknown = Array.isArray(s.oneOf) ? s.oneOf : s.anyOf;
+	if (Array.isArray(variants)) {
+		const types = new Set(
+			variants.map((v) => {
+				const r = resolveSchema(doc, v, [...refs]);
+				return r ? schemaType(doc, r, refs) : "object";
+			}),
+		);
+		return types.size === 1 ? [...types][0] : "union";
+	}
+	return "unknown";
+}
+
+/**
+ * The fields of an object schema (or of an array's items), as a finite
+ * tree: a `$ref` already on the path, or the depth limit, stops nesting.
+ */
+function schemaFields(
+	doc: Json,
+	schema: unknown,
+	refs: readonly string[],
+	depth: number,
+): ApiSchemaField[] | undefined {
+	if (depth > MAX_SCHEMA_DEPTH) return undefined;
+	const seen = [...refs];
+	const s = resolveSchema(doc, schema, seen);
+	if (!s) return undefined;
+	const type = schemaType(doc, s, seen);
+	if (type.startsWith("array<")) {
+		return schemaFields(doc, s.items, seen, depth);
+	}
+	const shape: ObjectShape = { properties: new Map(), required: new Set() };
+	collectObject(doc, s, shape, refs, true);
+	if (shape.properties.size === 0) return undefined;
+	return [...shape.properties].map(([name, prop]) => {
+		const propRefs = [...seen];
+		const resolved = resolveSchema(doc, prop, propRefs);
+		const description =
+			(isRecord(prop) && typeof prop.description === "string"
+				? prop.description
+				: undefined) ??
+			(resolved && typeof resolved.description === "string"
+				? resolved.description
+				: undefined);
+		const fields = resolved
+			? schemaFields(doc, resolved, propRefs, depth + 1)
+			: undefined;
+		return {
+			name,
+			type: resolved ? schemaType(doc, resolved, propRefs) : "object",
+			required: shape.required.has(name),
+			...(description && { description: description.trim() }),
+			...(fields && fields.length > 0 && { fields }),
+		};
+	});
+}
+
+/** The JSON media schema of a content map (`application/json`, else any `+json`). */
+function jsonSchemaOf(content: unknown): unknown {
+	if (!isRecord(content)) return undefined;
+	const entries = Object.entries(content);
+	const pick =
+		entries.find(([t]) => jsonMediaSpecificity(t) === 3) ??
+		entries.find(([t]) => /[/+]json\b/i.test(t));
+	return pick && isRecord(pick[1]) ? pick[1].schema : undefined;
+}
+
+/** The success (2xx) response shape of an operation, when it has a JSON schema. */
+function responseShape(doc: Json, op: Json): ApiResponseShape | undefined {
+	if (!isRecord(op.responses)) return undefined;
+	const codes = Object.keys(op.responses)
+		.filter((c) => /^2(\d\d|XX)$/i.test(c))
+		.sort();
+	for (const code of codes) {
+		const res = deref(doc, op.responses[code]);
+		const schema = res ? jsonSchemaOf(res.content) : undefined;
+		if (schema === undefined) continue;
+		const refs: string[] = [];
+		const s = resolveSchema(doc, schema, refs);
+		if (!s) continue;
+		const fields = schemaFields(doc, s, refs, 0);
+		return {
+			type: schemaType(doc, s, refs),
+			...(fields && fields.length > 0 && { fields }),
+		};
+	}
+	return undefined;
+}
+
+/** The documentation of a parameter object. */
+function paramDoc(doc: Json, p: Json): ApiParamDoc {
+	const schema = resolveSchema(doc, p.schema, []);
+	const example =
+		p.example ??
+		(isRecord(p.examples)
+			? Object.values(p.examples)
+					.map((e) => (isRecord(e) ? e.value : undefined))
+					.find((v) => v !== undefined)
+			: undefined) ??
+		schema?.example;
+	return {
+		name: String(p.name),
+		in: p.in === "path" ? "path" : "query",
+		required: p.in === "path" || p.required === true,
+		...(schema && { type: schemaType(doc, schema, []) }),
+		...(typeof p.description === "string" && {
+			description: p.description.trim(),
+		}),
+		...(example !== undefined && { example }),
+	};
 }
 
 /**
@@ -401,6 +584,9 @@ interface RawOperation {
 	/** Whether the command can send the request body (see `requestBodyIsSupported`). */
 	bodySupported: boolean;
 	vendorExtensions?: Record<string, unknown>;
+	parameterDocs: ApiParamDoc[];
+	requestBodyFields?: ApiSchemaField[];
+	response?: ApiResponseShape;
 }
 
 function collectOperations(doc: Json): RawOperation[] {
@@ -426,12 +612,14 @@ function collectOperations(doc: Json): RawOperation[] {
 			}
 			const pathParams: string[] = [];
 			const queryParams: { name: string; required: boolean }[] = [];
+			const parameterDocs: ApiParamDoc[] = [];
 			for (const p of merged.values()) {
 				const name = String(p.name);
 				if (p.in === "path") pathParams.push(name);
 				else if (p.in === "query") {
 					queryParams.push({ name, required: p.required === true });
-				}
+				} else continue;
+				parameterDocs.push(paramDoc(doc, p));
 			}
 			const contentTypes: string[] = [];
 			const fields = new Set<string>();
@@ -442,6 +630,12 @@ function collectOperations(doc: Json): RawOperation[] {
 					if (isRecord(media)) bodyFields(doc, media.schema, fields, new Set());
 				}
 			}
+			const bodySchema = body ? jsonSchemaOf(body.content) : undefined;
+			const requestBodyFields =
+				bodySchema !== undefined
+					? schemaFields(doc, bodySchema, [], 0)
+					: undefined;
+			const response = responseShape(doc, op);
 			const vendorExtensions = Object.fromEntries(
 				Object.entries(op).filter(([k]) => k.startsWith("x-")),
 			);
@@ -463,6 +657,9 @@ function collectOperations(doc: Json): RawOperation[] {
 				hasRequestBody: op.requestBody !== undefined,
 				bodySupported: requestBodyIsSupported(doc, op),
 				...(Object.keys(vendorExtensions).length > 0 && { vendorExtensions }),
+				parameterDocs,
+				...(requestBodyFields && { requestBodyFields }),
+				...(response && { response }),
 			});
 		}
 	}
@@ -555,6 +752,11 @@ export async function specOperations(
 			optionalTenantIdsInBody: false,
 			requestBodyContentTypes: op.requestBodyContentTypes,
 			...(op.vendorExtensions && { vendorExtensions: op.vendorExtensions }),
+			...(op.parameterDocs.length > 0 && { parameterDocs: op.parameterDocs }),
+			...(op.requestBodyFields && {
+				requestBodyFields: op.requestBodyFields,
+			}),
+			...(op.response && { response: op.response }),
 			cli: visible
 				? {
 						resource: cli.resource,

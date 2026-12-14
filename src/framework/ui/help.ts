@@ -10,6 +10,8 @@ import type { InstalledExtension } from "../../services/index.ts";
 import {
 	type ApiCatalog,
 	type ApiCommand,
+	type ApiParamDoc,
+	type ApiSchemaField,
 	type CatalogOrigin,
 	clusterApiCatalog,
 	describeCatalogOrigin,
@@ -1240,6 +1242,70 @@ function apiEntryJson(catalog: ApiCatalog, c: ApiCommand) {
 	};
 }
 
+/** The full operation detail for `--help --json` on one command. */
+function apiDetailJson(c: ApiCommand) {
+	return {
+		parameters: c.positionals
+			.map((name) => {
+				const doc = c.params.find((p) => p.name === name && p.in === "path");
+				return { name, in: "path", required: true, ...docFields(doc) };
+			})
+			.concat(
+				c.queryFlags.map((q) => {
+					const doc = c.params.find(
+						(p) => p.name === q.param && p.in === "query",
+					);
+					return {
+						name: q.param,
+						in: "query",
+						flag: q.flag,
+						required: q.required,
+						...docFields(doc),
+					};
+				}),
+			),
+		bodyFields: c.bodyFlags.map((f) => ({
+			name: f.field,
+			flag: f.flag,
+			type: f.type,
+			required: f.required,
+			json: f.json,
+			...(f.description && { description: f.description }),
+		})),
+		...(c.response && { response: c.response }),
+		bodyPrecedence: "--body wins over body field flags on conflict",
+		fields:
+			"--fields=a,b.c selects response fields; dotted paths keep nesting and apply to each element of an array",
+	};
+}
+
+function docFields(doc: ApiParamDoc | undefined) {
+	return {
+		...(doc?.type && { type: doc.type }),
+		...(doc?.description && { description: doc.description }),
+		...(doc?.example !== undefined && { example: doc.example }),
+	};
+}
+
+function exampleText(value: unknown): string {
+	return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+/** The lines of a schema field tree, indented by depth. */
+function fieldTreeLines(
+	fields: readonly ApiSchemaField[],
+	indent: string,
+): string[] {
+	return fields.flatMap((f) => [
+		`${indent}${f.name}${f.required ? "*" : ""}  ${f.type}${f.description ? `  ${firstLine(f.description)}` : ""}`,
+		...(f.fields ? fieldTreeLines(f.fields, `${indent}  `) : []),
+	]);
+}
+
+function firstLine(text: string): string {
+	return text.split("\n")[0]?.trim() ?? "";
+}
+
 /** The help line naming the version (of `catalog`'s product) that added an operation. */
 export function addedInLine(catalog: ApiCatalog, version: string): string {
 	return catalog.versionProduct
@@ -1269,6 +1335,40 @@ function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
 				.map((l) => `  ${l}`),
 		);
 	}
+	const params = [
+		...c.positionals.map((name) => ({
+			label: `<${name}>`,
+			doc: c.params.find((p) => p.name === name && p.in === "path"),
+			required: true,
+		})),
+		...c.queryFlags.map((q) => ({
+			label: `--${q.flag}`,
+			doc: c.params.find((p) => p.name === q.param && p.in === "query"),
+			required: q.required,
+		})),
+	];
+	if (params.length > 0) {
+		lines.push("", "  Parameters:");
+		for (const p of params) {
+			lines.push(
+				`    ${p.label}${p.required ? " (required)" : ""}${p.doc?.type ? `  ${p.doc.type}` : ""}${p.doc?.description ? `  ${firstLine(p.doc.description)}` : ""}`,
+			);
+			if (p.doc?.example !== undefined) {
+				lines.push(`        Example: ${exampleText(p.doc.example)}`);
+			}
+		}
+	}
+	if (c.bodyFlags.length > 0) {
+		lines.push(
+			"",
+			"  Body fields (merged into the request body; --body wins on conflict):",
+		);
+		for (const f of c.bodyFlags) {
+			lines.push(
+				`    --${f.flag} <${f.json ? "json" : f.type}>${f.required ? " (required)" : ""}  ${f.type}${f.description ? `  ${firstLine(f.description)}` : ""}`,
+			);
+		}
+	}
 	if (c.hasBody) {
 		lines.push("", "  --body <json|@file>: the request body as a JSON object.");
 	}
@@ -1279,6 +1379,16 @@ function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
 				: `  --${f.flag} <path>: the file to upload as '${f.name}'.`,
 		);
 	}
+	if (c.response) {
+		lines.push("", `  Response (${c.response.type}; * = required):`);
+		if (c.response.fields)
+			lines.push(...fieldTreeLines(c.response.fields, "    "));
+	}
+	lines.push(
+		"",
+		"  --fields=a,b.c selects response fields; dotted paths keep nesting and",
+		"  apply to each element of an array (e.g. --fields=items.key keeps 'page').",
+	);
 	return lines;
 }
 
@@ -1307,8 +1417,10 @@ export function showApiHelp(
 		logger.json({
 			command: ns,
 			...(refreshed && { catalog: catalogJson(refreshed.origin) }),
+			...(words.length > 0 && !match && { resource: words[0] }),
 			commands: commands.map((c) => ({
 				...apiEntryJson(catalog, c),
+				...(match && apiDetailJson(c)),
 				...(refreshed?.notInSdk.has(c.operationId) && { inSdk: false }),
 			})),
 			...(words.length === 0 && {
@@ -1334,6 +1446,26 @@ export function showApiHelp(
 	}
 	const width =
 		Math.max(...commands.map((c) => c.command.join(" ").length)) + 2;
+	if (words.length > 0) {
+		if (commands.length === 0) {
+			console.log(
+				`\nNo ${ns} commands for '${words.join(" ")}'. Run 'c8ctl ${ns} --help' for the list.`,
+			);
+			return;
+		}
+		const resourceLines = [
+			`c8ctl ${ns} ${words[0]} - ${commands.length} command${commands.length === 1 ? "" : "s"}`,
+			"",
+			...commands.flatMap((c) => [
+				`  ${c.command.join(" ").padEnd(width)}${c.summary}${c.audience === "operator" ? " (operator)" : ""}${refreshed?.notInSdk.has(c.operationId) ? " (new)" : ""}`,
+				`  ${"".padEnd(width)}${c.method} ${c.path}${c.addedInVersion ? `  (${addedInLine(catalog, c.addedInVersion)})` : ""}`,
+			]),
+			"",
+			`Details: c8ctl ${ns} <resource> <verb> --help`,
+		];
+		console.log(`\n${resourceLines.join("\n")}`);
+		return;
+	}
 	const lines = [
 		`c8ctl ${ns} - ${text.title}`,
 		"",

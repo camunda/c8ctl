@@ -1291,6 +1291,16 @@ export function apiCatalogFlags(catalog: ApiCatalog): Record<string, FlagDef> {
 			]),
 		),
 		...Object.fromEntries(
+			[...catalog.bodyFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					description: `Request body field of ${operations.join(", ")} (--body wins on conflict)`,
+					rejectEmpty: true,
+				},
+			]),
+		),
+		...Object.fromEntries(
 			[...catalog.queryFlags()].map(([flag, operations]) => [
 				flag,
 				{

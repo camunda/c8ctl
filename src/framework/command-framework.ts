@@ -601,7 +601,8 @@ export function renderResult(result: CommandResult, ctx: CommandContext): void {
 			logger.output(result.content);
 			break;
 		case "dryRun":
-			logger.json(result.info);
+			// --fields selects response fields; the preview is the request.
+			logger.json(result.info, { fields: false });
 			break;
 		case "info":
 			// An info result is the command's answer (e.g. "no form").

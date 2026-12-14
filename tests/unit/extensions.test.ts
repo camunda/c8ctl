@@ -1299,6 +1299,88 @@ describe("extension lifecycle through the CLI", () => {
 		);
 	});
 
+	test("body field flags merge into the body; --body wins (#1192)", async () => {
+		servedSpec = widgetSpec(undefined, {
+			"/gadgets": {
+				post: {
+					operationId: "createGadget",
+					"x-cli": { command: ["gadgets", "create"] },
+					requestBody: {
+						content: {
+							"application/json": {
+								schema: {
+									type: "object",
+									required: ["name"],
+									properties: {
+										name: { type: "string", description: "Gadget name" },
+										size: { type: "integer" },
+										tags: { type: "array", items: { type: "string" } },
+									},
+								},
+							},
+						},
+					},
+					responses: {
+						"200": {
+							description: "ok",
+							content: {
+								"application/json": {
+									schema: {
+										type: "object",
+										properties: { gadgetKey: { type: "string" } },
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		});
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		await ok(
+			"widgets",
+			"gadgets",
+			"create",
+			"--name",
+			"a",
+			"--size",
+			"3",
+			"--tags",
+			'["x"]',
+			"--body",
+			'{"name":"b"}',
+		);
+		const sent = requests.find((r) => r.url === "/api/gadgets");
+		assert.deepStrictEqual(JSON.parse(sent?.body ?? ""), {
+			name: "b",
+			size: 3,
+			tags: ["x"],
+		});
+		const help = await json("widgets", "gadgets", "create", "--help");
+		const [entry] = JSON.parse(help.stdout).commands;
+		assert.deepStrictEqual(
+			entry.bodyFields.map((f: { flag: string; required: boolean }) => [
+				f.flag,
+				f.required,
+			]),
+			[
+				["name", true],
+				["size", false],
+				["tags", false],
+			],
+		);
+		assert.deepStrictEqual(entry.response, {
+			type: "object",
+			fields: [{ name: "gadgetKey", type: "string", required: false }],
+		});
+	});
+
 	test("an undeclared flag is reported, not silently dropped", async () => {
 		await ok(
 			"extension",
