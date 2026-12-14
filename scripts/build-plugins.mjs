@@ -17,7 +17,10 @@
 import { existsSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import {
+	buildWithNoWarnings,
+	isTypedEnvSideEffectsWarning,
+} from "./esbuild-build.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const pluginsDir = join(root, "default-plugins");
@@ -28,6 +31,7 @@ const plugins = readdirSync(pluginsDir).flatMap((name) =>
 		.filter((entry) => existsSync(entry))
 		.map((entry) => ({ name, entry })),
 );
+const typedEnvPackageJson = join(root, "node_modules", "typed-env", "package.json");
 
 /**
  * Load c8ctl's own modules (`src/`) from what tsc emits to `dist/` instead
@@ -56,19 +60,28 @@ function srcFromDist(outfile) {
 
 for (const { name, entry } of plugins) {
 	const outfile = join(root, "dist", "default-plugins", name, "c8ctl-plugin.js");
-	await build({
-		entryPoints: [entry],
-		outfile,
-		bundle: true,
-		format: "esm",
-		platform: "node",
-		target: "node22",
-		// Prefer each dependency's ESM build: a bundled UMD/CJS entry (e.g.
-		// jsonc-parser's) keeps runtime require() calls that fail inside an
-		// ESM bundle.
-		mainFields: ["module", "main"],
-		plugins: [srcFromDist(outfile)],
-		logLevel: "warning",
-	});
+	await buildWithNoWarnings(
+		{
+			entryPoints: [entry],
+			outfile,
+			bundle: true,
+			format: "esm",
+			platform: "node",
+			target: "node22",
+			// Prefer each dependency's ESM build: a bundled UMD/CJS entry (e.g.
+			// jsonc-parser's) keeps runtime require() calls that fail inside an
+			// ESM bundle.
+			mainFields: ["module", "main"],
+			plugins: [srcFromDist(outfile)],
+			logLevel: "warning",
+		},
+		`build:plugins (${name})`,
+		(warning) =>
+			isTypedEnvSideEffectsWarning({
+				warning,
+				packageJsonPath: typedEnvPackageJson,
+				workingDirectory: root,
+			}),
+	);
 	console.log(`build:plugins — bundled default-plugins/${name}`);
 }
