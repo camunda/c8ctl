@@ -227,7 +227,7 @@ describe("checkNetwork()", () => {
 		assert.doesNotMatch(formatPrerequisiteFailures([result]), /secret/);
 	});
 
-	test("a scheme-less user:pw@host mirror URL never prints the credentials or quotes the user as a protocol (#1281)", async () => {
+	test("a scheme-less user:pw@host mirror URL never prints the credentials or quotes the user as a protocol", async () => {
 		const { fetch, calls } = stubFetch(async () => ({}));
 		const result = await checkNetwork({
 			fetch,
@@ -240,7 +240,7 @@ describe("checkNetwork()", () => {
 		assert.match(result.detail, /must start with http:\/\/ or https:\/\//);
 	});
 
-	test("a backslash mirror URL that moves userinfo into the path never prints it (#1281)", async () => {
+	test("a backslash mirror URL that moves userinfo into the path never prints it", async () => {
 		const { fetch, calls } = stubFetch(async () => ({}));
 		const result = await checkNetwork({
 			fetch,
@@ -257,7 +257,7 @@ describe("checkNetwork()", () => {
 		);
 	});
 
-	test("a scheme-less C8CTL_MODELER_DOWNLOAD_URL never prints the credentials in preflight (#1281)", async () => {
+	test("a scheme-less C8CTL_MODELER_DOWNLOAD_URL never prints the credentials in preflight", async () => {
 		const checks = await checkSetupEnvironment({
 			selected: new Set(["modeler"]),
 			cwd: tmpdir(),

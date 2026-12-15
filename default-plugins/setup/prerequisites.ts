@@ -171,7 +171,7 @@ function downloadUrlProblem(url: string): string | undefined {
 		return "not a valid URL";
 	}
 	// A scheme-less `user:pw@host` parses with the username as the scheme;
-	// never quote it back as a protocol (#1281).
+	// never quote it back as a protocol.
 	if (hasAtOutsideHttpAuthority(url)) {
 		return /^https?:\/\//i.test(url)
 			? "the URL contains @ outside its host (percent-encode it as %40)"
