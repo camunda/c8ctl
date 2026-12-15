@@ -101,7 +101,7 @@ function parseExactJson(text: string, field: string): unknown {
 		if (
 			typeof value === "number" &&
 			source !== undefined &&
-			isUnsafeInteger(value)
+			losesIntegerPrecision(source, value)
 		) {
 			throw new UnsafeIntegerError(source, key);
 		}
@@ -121,11 +121,34 @@ function parseExactJson(text: string, field: string): unknown {
 }
 
 /**
- * An integer value JavaScript cannot represent exactly, however it is spelled
+ * Whether the numeric literal `source` denotes an exact integer that the
+ * parsed double `value` does not equal, however it is spelled
  * (`9007199254740993`, `9007199254740993.0`, `9007199254740993e0`).
+ * Non-integer literals and short scientific values (`1e20`, `1e300`) are
+ * accepted; only literals with more significant digits than a double holds
+ * are refused.
  */
-function isUnsafeInteger(value: number): boolean {
-	return Number.isInteger(value) && !Number.isSafeInteger(value);
+function losesIntegerPrecision(source: string, value: number): boolean {
+	if (Number.isSafeInteger(value) || !Number.isFinite(value)) return false;
+	const m = /^\s*([+-]?)(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d+))?\s*$/.exec(source);
+	if (!m) return false;
+	const [, sign, intPart, frac = "", expText = "0"] = m;
+	const digits = (intPart + frac).replace(/^0+(?=\d)/, "");
+	let exp = Number(expText) - frac.length;
+	let mantissa = digits;
+	while (exp < 0 && mantissa.length > 1 && mantissa.endsWith("0")) {
+		mantissa = mantissa.slice(0, -1);
+		exp++;
+	}
+	if (exp < 0) return false; // a fraction remains: not an integer literal
+	// A literal with at most 15 significant digits (`1e300`, `6.02e23`) is
+	// scientific shorthand: the double nearest to it is what was meant.
+	if (mantissa.replace(/^0+/, "").replace(/0+$/, "").length <= 15) return false;
+	if (exp > 400) return false;
+	let exact = BigInt(mantissa) * 10n ** BigInt(exp);
+	if (sign === "-") exact = -exact;
+	if (!Number.isInteger(value)) return true;
+	return exact !== BigInt(value);
 }
 
 class UnsafeIntegerError extends Error {
@@ -233,7 +256,7 @@ function bodyFlagValue(f: ApiBodyFlag, raw: string): unknown {
 		if (!pattern.test(raw.trim()) || !Number.isFinite(n)) {
 			throw invalid(`--${f.flag} must be a ${f.type}`, f.flag);
 		}
-		if (isUnsafeInteger(n)) {
+		if (losesIntegerPrecision(raw, n)) {
 			throw invalid(unsafeIntegerMessage(`--${f.flag}`, raw.trim()), f.flag);
 		}
 		return n;

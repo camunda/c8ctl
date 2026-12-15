@@ -1510,6 +1510,22 @@ describe("extension lifecycle through the CLI", () => {
 			JSON.parse(requests.at(-1)?.body ?? "").size,
 			9007199254740991,
 		);
+		// Large numbers that are represented exactly (or are not integer
+		// literals) are sent as given, not refused.
+		for (const [body, size] of [
+			['{"name":"b","size":1e20}', 1e20],
+			['{"name":"b","size":1e300}', 1e300],
+			['{"name":"b","size":6.02e23}', 6.02e23],
+			['{"name":"b","size":1.5e16}', 1.5e16],
+			['{"name":"b","size":9007199254740992}', 9007199254740992],
+		] as const) {
+			await ok("widgets", "gadgets", "create", "--body", body);
+			assert.strictEqual(
+				JSON.parse(requests.at(-1)?.body ?? "").size,
+				size,
+				body,
+			);
+		}
 		const help = await json("widgets", "gadgets", "create", "--help");
 		const [entry] = JSON.parse(help.stdout).commands;
 		assert.deepStrictEqual(
