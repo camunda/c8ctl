@@ -521,7 +521,9 @@ function assertIsC8ctlPlugin(pluginsDir: string, name: string): void {
 	const dir = stripVersionSuffix(name);
 	const pkgPath = join(pluginsDir, "node_modules", dir);
 	if (isC8ctlPluginPackage(pkgPath)) return;
-	if (isPluginRegistered(name) || isPluginRegistered(dir)) {
+	// Any registration sharing this store directory (`foo`, `foo@1`, …) keeps
+	// its package: never uninstall what a registered plugin points at.
+	if (isPluginRegistered(name) || isStorePackageRegistered(dir)) {
 		throw new Error(
 			`${notAPluginMessage(dir)}. It replaced the installed package of the registered plugin '${dir}'; run 'c8ctl unload plugin ${dir}' to remove it`,
 		);
@@ -1605,9 +1607,12 @@ export const listPluginsCommand = defineCommand(
 
 			// Add registered plugins
 			for (const plugin of registeredPlugins) {
-				const isInstalled = installedPlugins.has(plugin.name);
+				// A pinned or aliased registration (`foo@1`, `alias@npm:real@1`)
+				// is installed under its bare name.
+				const storeName = stripVersionSuffix(plugin.name);
+				const isInstalled = installedPlugins.has(storeName);
 				const onDiskNotPlugin =
-					!isInstalled && existsSync(join(nodeModulesPath, plugin.name));
+					!isInstalled && existsSync(join(nodeModulesPath, storeName));
 				if (onDiskNotPlugin) notPlugins.push(plugin.name);
 				const installStatus = isInstalled
 					? "✓ Installed"
@@ -1615,7 +1620,7 @@ export const listPluginsCommand = defineCommand(
 						? "⚠ Not a c8ctl plugin"
 						: "⚠ Not installed";
 				const installedVersion = isInstalled
-					? getInstalledPluginVersion(nodeModulesPath, plugin.name)
+					? getInstalledPluginVersion(nodeModulesPath, storeName)
 					: null;
 				const sourceVersion = getVersionFromSource(plugin.source, plugin.name);
 
@@ -1627,7 +1632,7 @@ export const listPluginsCommand = defineCommand(
 					"Installed At": new Date(plugin.installedAt).toLocaleString(),
 				});
 
-				installedPlugins.delete(plugin.name);
+				installedPlugins.delete(storeName);
 			}
 
 			// Add any plugins installed but not in registry
@@ -1751,7 +1756,10 @@ export const syncPluginsCommand = defineCommand(
 
 			try {
 				// Check if plugin is installed in global directory
-				const packageDir = join(nodeModulesPath, plugin.name);
+				const packageDir = join(
+					nodeModulesPath,
+					stripVersionSuffix(plugin.name),
+				);
 				const isInstalled = existsSync(packageDir);
 
 				if (isInstalled) {

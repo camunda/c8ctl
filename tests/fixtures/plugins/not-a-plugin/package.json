@@ -1,0 +1,7 @@
+{
+  "name": "c8ctl-test-not-a-plugin",
+  "version": "1.0.0",
+  "description": "An npm package without the c8ctl plugin keyword (#1273)",
+  "type": "module",
+  "license": "MIT"
+}
