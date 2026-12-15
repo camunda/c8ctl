@@ -6,7 +6,7 @@
  */
 
 import assert from "node:assert";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
@@ -27,6 +27,14 @@ import {
 import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 
 function run(dataDir: string, ...args: string[]) {
+	return runWith(true, dataDir, ...args);
+}
+
+function runOnline(dataDir: string, ...args: string[]) {
+	return runWith(false, dataDir, ...args);
+}
+
+function runWith(offline: boolean, dataDir: string, ...args: string[]) {
 	const result = spawnSync(
 		"node",
 		[
@@ -43,7 +51,7 @@ function run(dataDir: string, ...args: string[]) {
 				C8CTL_DATA_DIR: dataDir,
 				npm_config_registry: "http://127.0.0.1:9/",
 				npm_config_fetch_retries: "0",
-				npm_config_offline: "true",
+				npm_config_offline: offline ? "true" : "false",
 			},
 		},
 	);
@@ -143,6 +151,110 @@ describe("load plugin --from <tarball> names the plugin from the tarball (#1274)
 			"@qa/plugin-x": urlX,
 			"c8ctl-plugin-qa-kw": urlKw,
 		});
+	});
+});
+
+/** Serves `dir` over HTTP from a child process (the CLI runs via spawnSync). */
+function serve(dir: string): { url: string; stop: () => void } {
+	const script =
+		"const h=require('node:http'),f=require('node:fs'),p=require('node:path');" +
+		"const d=process.argv[1];" +
+		"const s=h.createServer((q,r)=>{const t=p.join(d,p.basename(decodeURIComponent(q.url)));" +
+		"if(!f.existsSync(t)){r.statusCode=404;return r.end();}" +
+		"r.setHeader('content-type','application/octet-stream');f.createReadStream(t).pipe(r);});" +
+		"s.listen(0,'127.0.0.1',()=>{f.writeFileSync(p.join(d,'.port'),String(s.address().port));});";
+	const child = spawn(process.execPath, ["-e", script, dir], {
+		stdio: "ignore",
+	});
+	const portFile = join(dir, ".port");
+	const deadline = Date.now() + 10_000;
+	while (!existsSync(portFile) || readFileSync(portFile, "utf-8") === "") {
+		if (Date.now() > deadline) {
+			child.kill();
+			throw new Error("tarball server did not start");
+		}
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+	}
+	const port = readFileSync(portFile, "utf-8");
+	return { url: `http://127.0.0.1:${port}`, stop: () => child.kill() };
+}
+
+// A remote source has no package.json c8ctl can read before installing, so these
+// exercise the remote branches: the store manifest spec, the registered source
+// and the new-plugin filter (#1274).
+describe("load plugin --from <remote source> selects the right registry entry", () => {
+	let root: string;
+	let dataDir: string;
+	let server: { url: string; stop: () => void };
+	let urlA: string;
+	let urlB: string;
+
+	beforeEach(() => {
+		root = mkdtempSync(join(tmpdir(), "c8ctl-remote-name-"));
+		dataDir = join(root, "data");
+		mkdirSync(dataDir);
+		const served = join(root, "served");
+		mkdirSync(served);
+		server = serve(served);
+		const name = (tgz: string) => tgz.split(/[\\/]/).pop() ?? "";
+		urlA = `${server.url}/${name(packPlugin(served, "c8ctl-plugin-qa-remote-a"))}`;
+		urlB = `${server.url}/${name(packPlugin(served, "c8ctl-plugin-qa-remote-b"))}`;
+	});
+
+	afterEach(() => {
+		server.stop();
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	test("names remote installs by their manifest spec and keeps other sources", () => {
+		const urlTgz = pathToFileURL(packPlugin(root, "@qa/plugin-x")).href;
+		for (const url of [urlTgz, urlA, urlB, urlA]) {
+			const r = runOnline(dataDir, "load", "plugin", "--from", url);
+			assert.strictEqual(r.status, 0, r.output);
+		}
+		assert.deepStrictEqual(registry(dataDir), {
+			"@qa/plugin-x": urlTgz,
+			"c8ctl-plugin-qa-remote-a": urlA,
+			"c8ctl-plugin-qa-remote-b": urlB,
+		});
+	});
+
+	test("a restored registered plugin is not taken for the new install", () => {
+		assert.strictEqual(
+			runOnline(dataDir, "load", "plugin", "--from", urlA).status,
+			0,
+		);
+		rmSync(
+			join(dataDir, "plugins", "node_modules", "c8ctl-plugin-qa-remote-a"),
+			{ recursive: true, force: true },
+		);
+		const r = runOnline(dataDir, "load", "plugin", "--from", urlB);
+		assert.strictEqual(r.status, 0, r.output);
+		assert.deepStrictEqual(registry(dataDir), {
+			"c8ctl-plugin-qa-remote-a": urlA,
+			"c8ctl-plugin-qa-remote-b": urlB,
+		});
+	});
+
+	test("an ambiguous source leaves plugins.json unchanged", () => {
+		assert.strictEqual(
+			runOnline(dataDir, "load", "plugin", "--from", urlA).status,
+			0,
+		);
+		// A second store entry (an alias) with the same spec: two packages
+		// now match the source, so the CLI must not pick one.
+		const manifestPath = join(dataDir, "plugins", "package.json");
+		const manifest = JSON.parse(readFileSync(manifestPath, "utf-8"));
+		manifest.dependencies["c8ctl-plugin-qa-remote-alias"] = urlA;
+		writeFileSync(manifestPath, JSON.stringify(manifest));
+		const before = readFileSync(join(dataDir, "plugins.json"), "utf-8");
+		const r = runOnline(dataDir, "load", "plugin", "--from", urlA);
+		assert.notStrictEqual(r.status, 0, r.output);
+		assert.match(r.output, /Could not determine which plugin/);
+		assert.strictEqual(
+			readFileSync(join(dataDir, "plugins.json"), "utf-8"),
+			before,
+		);
 	});
 });
 
