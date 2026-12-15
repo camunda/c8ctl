@@ -41,7 +41,7 @@ import {
 	type UpdateExtensionResult,
 	updateExtension,
 } from "../services/index.ts";
-import type { ApiCommand } from "../utils/index.ts";
+import { type ApiCommand, sanitizeTerminalText } from "../utils/index.ts";
 import { type ApiInputParts, runApiCommand } from "./helpers/api-command.ts";
 
 /** The service context of the CLI: warnings go to the logger. */
@@ -124,6 +124,16 @@ export const extensionAddCommand = defineCommand(
 );
 
 function row(s: ExtensionSummary): Record<string, unknown> {
+	// Spec-derived values (the server URL, a check error) are untrusted:
+	// strip terminal control sequences before they reach the table.
+	const clean = (v: unknown) =>
+		typeof v === "string" ? sanitizeTerminalText(v) : v;
+	return Object.fromEntries(
+		Object.entries(rawRow(s)).map(([k, v]) => [k, clean(v)]),
+	);
+}
+
+function rawRow(s: ExtensionSummary): Record<string, unknown> {
 	return {
 		Name: s.name,
 		Commands: s.commands,
