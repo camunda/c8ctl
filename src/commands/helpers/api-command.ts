@@ -101,8 +101,7 @@ function parseExactJson(text: string, field: string): unknown {
 		if (
 			typeof value === "number" &&
 			source !== undefined &&
-			/^-?\d+$/.test(source) &&
-			!Number.isSafeInteger(value)
+			isUnsafeInteger(value)
 		) {
 			throw new UnsafeIntegerError(source, key);
 		}
@@ -119,6 +118,14 @@ function parseExactJson(text: string, field: string): unknown {
 			field,
 		);
 	}
+}
+
+/**
+ * An integer value JavaScript cannot represent exactly, however it is spelled
+ * (`9007199254740993`, `9007199254740993.0`, `9007199254740993e0`).
+ */
+function isUnsafeInteger(value: number): boolean {
+	return Number.isInteger(value) && !Number.isSafeInteger(value);
 }
 
 class UnsafeIntegerError extends Error {
@@ -226,7 +233,7 @@ function bodyFlagValue(f: ApiBodyFlag, raw: string): unknown {
 		if (!pattern.test(raw.trim()) || !Number.isFinite(n)) {
 			throw invalid(`--${f.flag} must be a ${f.type}`, f.flag);
 		}
-		if (/^-?\d+$/.test(raw.trim()) && !Number.isSafeInteger(n)) {
+		if (isUnsafeInteger(n)) {
 			throw invalid(unsafeIntegerMessage(`--${f.flag}`, raw.trim()), f.flag);
 		}
 		return n;

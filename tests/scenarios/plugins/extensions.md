@@ -158,6 +158,42 @@ c8 billing invoice get 42 --dry-run
 {"dryRun": true, "command": "billing invoice get", "method": "GET", "url": "http://billing.example.com/api/invoices/42"}
 ```
 
+### An integer beyond the exact range is refused, however it is written
+
+c8ctl does not round a number it cannot send exactly; nothing is sent.
+
+```sh
+c8 billing invoice create --amount 9007199254740993.0 --dry-run
+```
+
+exit: 1
+
+```expect contains stderr
+is outside the range c8ctl can send exactly
+```
+
+### The same integer in exponent form in --body is refused
+
+```sh
+c8 billing invoice create --body '{"amount":9007199254740993e0}' --dry-run
+```
+
+exit: 1
+
+```expect contains stderr
+is outside the range c8ctl can send exactly
+```
+
+### The largest exact integer is accepted
+
+```sh
+c8 billing invoice create --amount 9007199254740991 --dry-run
+```
+
+```expect contains
+9007199254740991
+```
+
 ### The operator command is listed
 
 ```sh

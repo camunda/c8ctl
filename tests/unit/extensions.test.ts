@@ -1481,6 +1481,8 @@ describe("extension lifecycle through the CLI", () => {
 			["--size", "-9007199254740993"],
 			["--body", '{"name":"b","size":2251799813686031123}'],
 			["--tags", "[9007199254740993]"],
+			["--body", '{"name":"b","size":9007199254740993.0}'],
+			["--tags", "[9007199254740993e0]"],
 		]) {
 			const before = requests.length;
 			const rejected = await run(
