@@ -184,6 +184,7 @@ function getVersion(): string {
 class C8ctl implements C8ctlPluginRuntime {
 	private _activeProfile?: string;
 	private _activeTenant?: string;
+	private _invocationProfile?: string;
 	private _outputMode: OutputMode = "text";
 	private _fields?: string[];
 	private _dryRun?: boolean;
@@ -220,14 +221,17 @@ class C8ctl implements C8ctlPluginRuntime {
 		if (!this._deps) {
 			throw new Error("c8ctl.init() must be called before createClient()");
 		}
-		return this._deps.createClient(profileFlag, additionalSdkConfig);
+		return this._deps.createClient(
+			profileFlag ?? this._invocationProfile,
+			additionalSdkConfig,
+		);
 	}
 
 	resolveTenantId(profileFlag?: string): string {
 		if (!this._deps) {
 			throw new Error("c8ctl.init() must be called before resolveTenantId()");
 		}
-		return this._deps.resolveTenantId(profileFlag);
+		return this._deps.resolveTenantId(profileFlag ?? this._invocationProfile);
 	}
 
 	getLogger(mode?: OutputMode): Logger {
@@ -293,6 +297,20 @@ class C8ctl implements C8ctlPluginRuntime {
 
 	set activeProfile(value: string | undefined) {
 		this._activeProfile = value;
+	}
+
+	/**
+	 * The `--profile` flag of the current invocation (#1271). Set by the
+	 * composition root before a plugin command runs, so `createClient()` and
+	 * `resolveTenantId()` called without an argument use the same profile as
+	 * `ctx.client` / built-in commands instead of the session profile or env.
+	 */
+	get invocationProfile(): string | undefined {
+		return this._invocationProfile;
+	}
+
+	set invocationProfile(value: string | undefined) {
+		this._invocationProfile = value;
 	}
 
 	get activeTenant(): string | undefined {

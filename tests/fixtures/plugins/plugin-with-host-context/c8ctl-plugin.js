@@ -12,6 +12,20 @@
  */
 
 export const commands = {
+  // #1271: the runtime's argument-less resolveTenantId()/createClient()
+  // must follow the invocation's --profile, like ctx.profile does.
+  'echo-tenant': {
+    flags: {},
+    handler: async (_args, _flags, ctx) => {
+      const rt = globalThis.c8ctl;
+      const client = rt.createClient();
+      console.log(JSON.stringify({
+        runtimeTenant: rt.resolveTenantId(),
+        ctxTenant: rt.resolveTenantId(ctx.profile),
+        runtimeBaseUrl: client.getConfig().restAddress,
+      }));
+    },
+  },
   'echo-ctx': {
     flags: {
       flag1: { type: 'string', description: 'A plugin-declared flag' },

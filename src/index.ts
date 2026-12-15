@@ -582,6 +582,9 @@ async function main() {
 		// resolveClusterConfig() can fall through to CAMUNDA_* env vars,
 		// matching the behaviour of built-in commands.
 		const pluginProfile = str(values.profile) ?? c8ctl.activeProfile;
+		// The runtime's argument-less createClient()/resolveTenantId() must
+		// honour this invocation's --profile like ctx.client does (#1271).
+		c8ctl.invocationProfile = str(values.profile);
 		let _pluginClient: ReturnType<typeof createClient> | undefined;
 		const pluginCtx: PluginCtx = {
 			profile: pluginProfile,

@@ -72,9 +72,16 @@ afterEach(() => {
 	rmSync(testDataDir, { recursive: true, force: true });
 });
 
-async function c8Plugin(...args: string[]): Promise<SpawnResult> {
+async function c8Plugin(
+	...argsAndEnv: Array<string | Record<string, string>>
+): Promise<SpawnResult> {
+	const args = argsAndEnv.filter((a): a is string => typeof a === "string");
+	const extraEnv = argsAndEnv.find(
+		(a): a is Record<string, string> => typeof a !== "string",
+	);
 	const env: NodeJS.ProcessEnv = {
 		...process.env,
+		...extraEnv,
 		CAMUNDA_BASE_URL: "http://test-cluster/v2",
 		HOME: "/tmp/c8ctl-test-nonexistent-home",
 		C8CTL_DATA_DIR: testDataDir,
@@ -218,6 +225,29 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 		const parsed = lastJsonRecord(result.stdout);
 		assert.ok(isRecord(parsed.ctx));
 		assert.strictEqual(parsed.ctx.profile, undefined);
+	});
+
+	test("runtime createClient()/resolveTenantId() without an argument follow --profile (#1271)", async () => {
+		writeFileSync(
+			join(testDataDir, "profiles.json"),
+			JSON.stringify({
+				profiles: [
+					{
+						name: "p1",
+						baseUrl: "http://profile-cluster/v2",
+						defaultTenantId: "p1-tenant",
+					},
+				],
+			}),
+		);
+		const result = await c8Plugin("echo-tenant", "--profile", "p1", {
+			CAMUNDA_DEFAULT_TENANT_ID: "env-tenant",
+		});
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		const parsed = lastJsonRecord(result.stdout);
+		assert.strictEqual(parsed.ctxTenant, "p1-tenant");
+		assert.strictEqual(parsed.runtimeTenant, "p1-tenant");
+		assert.match(String(parsed.runtimeBaseUrl), /profile-cluster/);
 	});
 
 	test("ctx.yes reflects --yes", async () => {
