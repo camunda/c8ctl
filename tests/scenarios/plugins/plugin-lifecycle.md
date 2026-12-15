@@ -465,3 +465,20 @@ Check that:
 - `c8 unload plugin <name>` fails with exit code 1 and "is installed in
   node_modules but not in the registry (limbo state)"; with `--force` it
   removes the plugin's directory and nothing else.
+
+### manual: forced removal keeps what other store packages need
+
+Prepare a registered plugin A whose `package.json` lists an unregistered plugin
+B in `dependencies` (B installed at `<dataDir>/plugins/node_modules/B`), and a
+second case where B is needed only by a package nested in
+`<dataDir>/plugins/node_modules/A/node_modules/`.
+
+Check that:
+
+- `c8 unload plugin B --force` fails with exit code 1, names the dependent
+  ("<A or the nested package> depends on it") and leaves B in place, in both
+  cases.
+- B does not block other store operations: `c8 load plugin --from file://<other
+  plugin>` succeeds without `--force`, because npm keeps B for A.
+- With a source that does not name its package (an `https://…/x.tgz` tarball),
+  B blocks again: the replaced plugin is unknown, so no dependency is exempt.

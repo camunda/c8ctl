@@ -513,10 +513,9 @@ describe("limbo plugins are adopted (#1049)", () => {
 		);
 	}
 
-	// Fail closed: no unregistered plugin is exempt as a dependency of
-	// another plugin, however that plugin is installed.
+	// A dependency of a registered plugin does not block: npm keeps it (#1284).
 	for (const [label, hoisted] of [
-		["a plugin's hoisted dependency still blocks", true],
+		["a registered plugin's hoisted dependency does not block", true],
 		["an unrelated unknown-source plugin still blocks", false],
 	] as const) {
 		test(`store guard: ${label}`, () => {
@@ -535,7 +534,9 @@ describe("limbo plugins are adopted (#1049)", () => {
 				{ name: other, source: other },
 			]);
 			const r = run(dataDir, "upgrade", "plugin", NAME);
-			assert.match(r.output, /Not modifying the plugin store/);
+			if (hoisted)
+				assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+			else assert.match(r.output, /Not modifying the plugin store/);
 			assert.ok(existsSync(join(dataDir, "plugins", "node_modules", dep)));
 		});
 	}
@@ -689,12 +690,25 @@ describe("limbo plugins are adopted (#1049)", () => {
 		assert.match(r.output, /Not modifying the plugin store/);
 	});
 
-	for (const [label, otherSpec, peerOnly] of [
-		["an optional peer edge", "^1.0.0", true],
-		["a parent installed at a version its store spec rejects", "^2.0.0", false],
-		["a parent whose store spec is a dist-tag", "next", false],
+	for (const [label, otherSpec, peerOnly, exempt] of [
+		["an optional peer edge", "^1.0.0", true, false],
+		// npm replaces a parent its store spec rejects, and the new version
+		// may drop the dependency: not exempt (a satisfied spec is).
+		[
+			"a parent installed at a version its store spec rejects",
+			"^2.0.0",
+			false,
+			false,
+		],
+		[
+			"a parent installed at a version its store spec accepts",
+			"^1.0.0",
+			false,
+			true,
+		],
+		["a parent whose store spec is a dist-tag", "next", false, true],
 	] as const) {
-		test(`store guard: ${label} does not exempt the dependency`, () => {
+		test(`store guard: ${label} ${exempt ? "exempts" : "does not exempt"} the dependency`, () => {
 			const dep = "c8ctl-plugin-hoisted-dep";
 			const other = "c8ctl-plugin-other";
 			writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
@@ -718,11 +732,13 @@ describe("limbo plugins are adopted (#1049)", () => {
 				{ name: other, source: other },
 			]);
 			const r = run(dataDir, "upgrade", "plugin", NAME);
-			assert.match(r.output, /Not modifying the plugin store/);
+			if (exempt)
+				assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+			else assert.match(r.output, /Not modifying the plugin store/);
 		});
 	}
 
-	test("store guard: a required peer edge does not exempt the dependency", () => {
+	test("store guard: a required peer edge exempts the dependency (npm installs it)", () => {
 		const dep = "c8ctl-plugin-hoisted-dep";
 		const other = "c8ctl-plugin-other";
 		writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
@@ -743,7 +759,7 @@ describe("limbo plugins are adopted (#1049)", () => {
 			{ name: other, source: other },
 		]);
 		const r = run(dataDir, "upgrade", "plugin", NAME);
-		assert.match(r.output, /Not modifying the plugin store/);
+		assert.doesNotMatch(r.output, /Not modifying the plugin store/);
 	});
 
 	for (const [label, registered] of [
@@ -785,6 +801,8 @@ describe("limbo plugins are adopted (#1049)", () => {
 			undefined,
 			false,
 		],
+		// npm keeps (or replaces) the dependency for its parent: it is never
+		// pruned, whatever its version or spec.
 		[
 			"a prerelease outside the requested range",
 			"1.1.0-beta.1",
@@ -800,7 +818,7 @@ describe("limbo plugins are adopted (#1049)", () => {
 			true,
 		],
 	] as const) {
-		test(`store guard: ${label} does not exempt the dependency`, () => {
+		test(`store guard: ${label} ${manifest ? "exempts" : "does not exempt"} the dependency`, () => {
 			const dep = "c8ctl-plugin-hoisted-dep";
 			const other = "c8ctl-plugin-other";
 			writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
@@ -833,7 +851,9 @@ describe("limbo plugins are adopted (#1049)", () => {
 				{ name: other, source: other },
 			]);
 			const r = run(dataDir, "upgrade", "plugin", NAME);
-			assert.match(r.output, /Not modifying the plugin store/);
+			if (manifest)
+				assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+			else assert.match(r.output, /Not modifying the plugin store/);
 		});
 	}
 
@@ -875,7 +895,7 @@ describe("limbo plugins are adopted (#1049)", () => {
 		});
 	}
 
-	for (const [label, manifest] of [
+	for (const [label, manifest, exempt] of [
 		[
 			"a root whose devDependencies spec (npm's precedence) it does not satisfy",
 			{
@@ -885,6 +905,46 @@ describe("limbo plugins are adopted (#1049)", () => {
 				},
 				devDependencies: { "c8ctl-plugin-other": "^2.0.0" },
 			},
+			false,
+		],
+		[
+			"a root whose devDependencies spec it satisfies over a failing dependencies spec",
+			{
+				dependencies: {
+					[NAME]: "^1.0.0",
+					"c8ctl-plugin-other": "^2.0.0",
+				},
+				devDependencies: { "c8ctl-plugin-other": "^1.0.0" },
+			},
+			true,
+		],
+		[
+			"a root with overrides (not modeled)",
+			{
+				dependencies: { [NAME]: "^1.0.0", "c8ctl-plugin-other": "^1.0.0" },
+				overrides: { "c8ctl-plugin-hoisted-dep": "^2.0.0" },
+			},
+			false,
+		],
+		[
+			"a root whose npm alias names another version",
+			{
+				dependencies: {
+					[NAME]: "^1.0.0",
+					"c8ctl-plugin-other": "npm:c8ctl-plugin-other@^2.0.0",
+				},
+			},
+			false,
+		],
+		[
+			"a root whose npm alias the copy satisfies",
+			{
+				dependencies: {
+					[NAME]: "^1.0.0",
+					"c8ctl-plugin-other": "npm:c8ctl-plugin-other@^1.0.0",
+				},
+			},
+			true,
 		],
 		[
 			"a root listed only as an optional peer",
@@ -893,9 +953,10 @@ describe("limbo plugins are adopted (#1049)", () => {
 				peerDependencies: { "c8ctl-plugin-other": "^1.0.0" },
 				peerDependenciesMeta: { "c8ctl-plugin-other": { optional: true } },
 			},
+			false,
 		],
 	] as const) {
-		test(`store guard: ${label} does not exempt its dependency`, () => {
+		test(`store guard: ${label} ${exempt ? "exempts" : "does not exempt"} its dependency`, () => {
 			const dep = "c8ctl-plugin-hoisted-dep";
 			const other = "c8ctl-plugin-other";
 			writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
@@ -912,7 +973,9 @@ describe("limbo plugins are adopted (#1049)", () => {
 				{ name: other, source: other },
 			]);
 			const r = run(dataDir, "upgrade", "plugin", NAME);
-			assert.match(r.output, /Not modifying the plugin store/);
+			if (exempt)
+				assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+			else assert.match(r.output, /Not modifying the plugin store/);
 		});
 	}
 
@@ -933,6 +996,238 @@ describe("limbo plugins are adopted (#1049)", () => {
 		]);
 		const r = run(dataDir, "upgrade", "plugin", NAME);
 		assert.match(r.output, /Not modifying the plugin store/);
+	});
+
+	test("unload --force refuses to delete a dependency of a registered plugin (#1283)", () => {
+		const dep = "c8ctl-plugin-hoisted-dep";
+		writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME, {
+			[dep]: "^1.0.0",
+		});
+		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+		writeStoreManifest({ [NAME]: "^1.0.0" });
+		writeRegistry([{ name: NAME, source: NAME }]);
+		const r = run(dataDir, "unload", "plugin", dep, "--force");
+		assert.notStrictEqual(r.status, 0, r.output);
+		assert.match(r.output, /Not removing "c8ctl-plugin-hoisted-dep"/);
+		assert.match(r.output, /c8ctl-plugin-limbo-adopt-test depends on it/);
+		assert.ok(existsSync(join(dataDir, "plugins", "node_modules", dep)));
+	});
+
+	test("unload --force keeps a package a nested store package depends on (#1278)", () => {
+		const dep = "c8ctl-plugin-qa-b";
+		const parent = join(dataDir, "plugins", "node_modules", NAME);
+		writePlugin(parent, NAME, { "qa-lib-c": "^2.0.0" });
+		const nested = join(parent, "node_modules", "qa-lib-c");
+		mkdirSync(nested, { recursive: true });
+		writeFileSync(
+			join(nested, "package.json"),
+			JSON.stringify({
+				name: "qa-lib-c",
+				version: "2.0.0",
+				dependencies: { [dep]: "^1.0.0" },
+			}),
+		);
+		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+		writeStoreManifest({ [NAME]: "^1.0.0" });
+		writeRegistry([{ name: NAME, source: NAME }]);
+		const r = run(dataDir, "unload", "plugin", dep, "--force");
+		assert.notStrictEqual(r.status, 0, r.output);
+		assert.match(r.output, /qa-lib-c depends on it/);
+		assert.ok(existsSync(join(dataDir, "plugins", "node_modules", dep)));
+	});
+
+	test("unload --force keeps a package when a store manifest is missing", () => {
+		const dep = "c8ctl-plugin-qa-b";
+		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+		mkdirSync(join(dataDir, "plugins", "node_modules", "no-manifest"), {
+			recursive: true,
+		});
+		const r = run(dataDir, "unload", "plugin", dep, "--force");
+		assert.notStrictEqual(r.status, 0, r.output);
+		assert.match(r.output, /manifest of no-manifest could not be read/);
+		assert.ok(existsSync(join(dataDir, "plugins", "node_modules", dep)));
+	});
+
+	test("unload --force keeps a package a dot-named scoped package depends on", () => {
+		const dep = "c8ctl-plugin-qa-b";
+		const scoped = join(dataDir, "plugins", "node_modules", "@qa", ".dotted");
+		mkdirSync(scoped, { recursive: true });
+		writeFileSync(
+			join(scoped, "package.json"),
+			JSON.stringify({ name: "@qa/.dotted", dependencies: { [dep]: "^1" } }),
+		);
+		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+		const r = run(dataDir, "unload", "plugin", dep, "--force");
+		assert.notStrictEqual(r.status, 0, r.output);
+		assert.match(r.output, /@qa\/\.dotted depends on it/);
+	});
+
+	test("unload --force keeps a package whose only dependent has a nested copy (subpaths may still resolve to it)", () => {
+		const dep = "c8ctl-plugin-qa-b";
+		const parent = join(dataDir, "plugins", "node_modules", NAME);
+		writePlugin(parent, NAME, { [dep]: "^2.0.0" });
+		writePlugin(join(parent, "node_modules", dep), dep);
+		writeFileSync(join(parent, "node_modules", dep, "index.js"), "");
+		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+		const r = run(dataDir, "unload", "plugin", dep, "--force");
+		assert.match(r.output, /depends on it/);
+		assert.ok(existsSync(join(dataDir, "plugins", "node_modules", dep)));
+	});
+
+	test("unload --force keeps a package whose nested copy has no entry point", () => {
+		const dep = "c8ctl-plugin-qa-b";
+		const parent = join(dataDir, "plugins", "node_modules", NAME);
+		writePlugin(parent, NAME, { [dep]: "^1.0.0" });
+		// require() falls back to the top-level copy past this one.
+		const nested = join(parent, "node_modules", dep);
+		mkdirSync(nested, { recursive: true });
+		writeFileSync(
+			join(nested, "package.json"),
+			JSON.stringify({ name: dep, version: "1.0.0" }),
+		);
+		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+		const r = run(dataDir, "unload", "plugin", dep, "--force");
+		assert.match(r.output, /depends on it/);
+		assert.ok(existsSync(join(dataDir, "plugins", "node_modules", dep)));
+	});
+
+	test("unload --force keeps a package whose nested copy has only a c8ctl-plugin entry", () => {
+		const dep = "c8ctl-plugin-qa-b";
+		const parent = join(dataDir, "plugins", "node_modules", NAME);
+		writePlugin(parent, NAME, { [dep]: "^1.0.0" });
+		// require() does not load c8ctl-plugin.js: it falls back past this copy.
+		writePlugin(join(parent, "node_modules", dep), dep);
+		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+		writeFileSync(
+			join(dataDir, "plugins", "node_modules", dep, "index.js"),
+			"",
+		);
+		const r = run(dataDir, "unload", "plugin", dep, "--force");
+		assert.match(r.output, /depends on it/);
+		assert.ok(existsSync(join(dataDir, "plugins", "node_modules", dep)));
+	});
+
+	for (const [label, deps, optional, exempt] of [
+		[
+			"an optionalDependencies range the copy fails overrides dependencies",
+			{ "c8ctl-plugin-shared": "^1.0.0" },
+			{ "c8ctl-plugin-shared": "^2.0.0" },
+			false,
+		],
+		[
+			"an optionalDependencies range the copy satisfies overrides dependencies",
+			{ "c8ctl-plugin-shared": "^2.0.0" },
+			{ "c8ctl-plugin-shared": "^1.0.0" },
+			true,
+		],
+	] as const) {
+		test(`store guard: ${label}`, () => {
+			const shared = "c8ctl-plugin-shared";
+			const dep = "c8ctl-plugin-hoisted-dep";
+			const other = "c8ctl-plugin-other";
+			writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
+			writePlugin(join(dataDir, "plugins", "node_modules", other), other);
+			const otherPj = join(
+				dataDir,
+				"plugins",
+				"node_modules",
+				other,
+				"package.json",
+			);
+			writeFileSync(
+				otherPj,
+				JSON.stringify({
+					...JSON.parse(readFileSync(otherPj, "utf-8")),
+					dependencies: deps,
+					optionalDependencies: optional,
+				}),
+			);
+			writePlugin(join(dataDir, "plugins", "node_modules", shared), shared, {
+				[dep]: "^1.0.0",
+			});
+			writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+			writeStoreManifest({ [NAME]: "^1.0.0", [other]: "^1.0.0" });
+			writeRegistry([
+				{ name: NAME, source: NAME },
+				{ name: other, source: other },
+			]);
+			const r = run(dataDir, "upgrade", "plugin", NAME);
+			if (exempt)
+				assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+			else assert.match(r.output, /Not modifying the plugin store/);
+		});
+	}
+
+	for (const order of ["rejecting first", "accepting first"]) {
+		test(`store guard: a copy one registered plugin accepts exempts its dependencies (${order})`, () => {
+			const shared = "c8ctl-plugin-shared";
+			const dep = "c8ctl-plugin-hoisted-dep";
+			// Registered plugins are visited in directory order: a-… before b-….
+			const [first, second] =
+				order === "rejecting first"
+					? ["c8ctl-plugin-a-rejects", "c8ctl-plugin-b-accepts"]
+					: ["c8ctl-plugin-a-accepts", "c8ctl-plugin-b-rejects"];
+			writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
+			for (const name of [first, second])
+				writePlugin(join(dataDir, "plugins", "node_modules", name), name, {
+					[shared]: name.endsWith("rejects") ? "^2.0.0" : "^1.0.0",
+				});
+			writePlugin(join(dataDir, "plugins", "node_modules", shared), shared, {
+				[dep]: "^1.0.0",
+			});
+			writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+			writeStoreManifest({
+				[NAME]: "^1.0.0",
+				[first]: "^1.0.0",
+				[second]: "^1.0.0",
+			});
+			writeRegistry([
+				{ name: NAME, source: NAME },
+				{ name: first, source: first },
+				{ name: second, source: second },
+			]);
+			const r = run(dataDir, "upgrade", "plugin", NAME);
+			assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+		});
+	}
+
+	test("store guard: load --from a source without a package name exempts no dependency", () => {
+		const dep = "c8ctl-plugin-hoisted-dep";
+		writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME, {
+			[dep]: "^1.0.0",
+		});
+		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+		writeStoreManifest({ [NAME]: "^1.0.0" });
+		writeRegistry([{ name: NAME, source: NAME }]);
+		const r = run(
+			dataDir,
+			"load",
+			"plugin",
+			"--from",
+			"https://example.invalid/plugin.tgz",
+		);
+		assert.match(r.output, /Not modifying the plugin store/);
+	});
+
+	test("store guard: a dependency reached through a nested package of a registered plugin does not block", () => {
+		const dep = "c8ctl-plugin-qa-b";
+		const parent = join(dataDir, "plugins", "node_modules", NAME);
+		writePlugin(parent, NAME, { "qa-lib-c": "^2.0.0" });
+		const nested = join(parent, "node_modules", "qa-lib-c");
+		mkdirSync(nested, { recursive: true });
+		writeFileSync(
+			join(nested, "package.json"),
+			JSON.stringify({
+				name: "qa-lib-c",
+				version: "2.0.0",
+				dependencies: { [dep]: "^1.0.0" },
+			}),
+		);
+		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+		writeStoreManifest({ [NAME]: "file:../a.tgz" });
+		writeRegistry([{ name: NAME, source: "file:///a.tgz" }]);
+		const r = run(dataDir, "sync", "plugins");
+		assert.doesNotMatch(r.output, /Not modifying the plugin store/);
 	});
 
 	test("npm omit/production config never prunes existing plugins", () => {

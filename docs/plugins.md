@@ -65,7 +65,7 @@ Output shows version and sync status for each plugin:
 
 #### Store guard
 
-`load`, `unload`, `upgrade`, `downgrade` and `sync` run npm on the shared plugin store (`<dataDir>/plugins`), and npm may prune or replace packages it does not need. So c8ctl refuses to modify the store (`Not modifying the plugin store: …`) while it holds any unregistered (limbo) plugin other than the one the command acts on, and lists the plugins that block it. To unblock it, register each one (`c8ctl load plugin <name>` or `c8ctl load plugin --from <source>`), or remove it with `c8ctl unload plugin <name> --force` (this only deletes its directory, so other plugins are untouched). Pass `--force` to go ahead anyway; npm may then remove or replace the unregistered plugins.
+`load`, `unload`, `upgrade`, `downgrade` and `sync` run npm on the shared plugin store (`<dataDir>/plugins`), and npm may prune or replace packages it does not need. So c8ctl refuses to modify the store (`Not modifying the plugin store: …`) while it holds any unregistered (limbo) plugin other than the one the command acts on, and lists the plugins that block it. A plugin package that a registered plugin depends on (directly, or through the packages npm installed for it, nested ones included) does not block: npm keeps it. To unblock it, register each one (`c8ctl load plugin <name>` or `c8ctl load plugin --from <source>`), or remove it with `c8ctl unload plugin <name> --force` (this only deletes its directory, so other plugins are untouched; it refuses when another package in the store depends on it, since deleting it would break that package). Pass `--force` to go ahead anyway; npm may then remove or replace the unregistered plugins.
 
 ### Upgrade a plugin
 
