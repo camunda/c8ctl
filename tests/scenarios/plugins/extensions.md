@@ -329,3 +329,72 @@ exit: 1
 ```expect contains stderr
 Unknown command: extension rename
 ```
+
+## Phase 5: recursive schemas and mixed JSON media keys
+
+The `tree` fixture spec has a self-referencing schema (directly, through an
+array's `oneOf` and behind an `allOf` wrapper with an ignored OpenAPI 3.0
+`$ref` sibling) and a request body with a vendor `+json` key listed before
+`application/json`. Its catalog stays bounded and its help renders.
+
+### add a spec with recursive schemas
+
+```sh
+c8 extension add tree --spec ./extensions/tree.yaml
+```
+
+```expect contains
+Extension 'tree' added (2 commands).
+```
+
+### Its commands are listed
+
+```sh
+c8 tree --help
+```
+
+```expect contains
+node create  Create a node
+```
+
+```expect contains
+node get     Get a node
+```
+
+### The recursive response renders in help
+
+```sh
+c8 tree node get --help
+```
+
+```expect contains
+children  array<object>
+```
+
+```expect not-contains
+ignored
+```
+
+### The application/json body is used, whatever the key order
+
+```sh
+c8 tree node create --help
+```
+
+```expect contains
+--label <string> (required)
+```
+
+```expect not-contains
+vendorOnly
+```
+
+### remove the tree extension
+
+```sh
+c8 extension remove tree
+```
+
+```expect contains
+Extension 'tree' removed
+```

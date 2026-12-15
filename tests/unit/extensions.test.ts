@@ -738,6 +738,28 @@ describe("extension request bodies: only bodies --body can build get commands", 
 		assert.ok(ops[0]?.response);
 	});
 
+	test("schemas sharing an allOf base keep their nested fields", async () => {
+		const ref = (n: string) => ({ $ref: `#/components/schemas/${n}` });
+		const ops = await responseOf(
+			"3.0.3",
+			{
+				Entity: { type: "object", properties: { id: { type: "string" } } },
+				Owner: {
+					allOf: [ref("Entity"), { properties: { name: { type: "string" } } }],
+				},
+				Pet: {
+					allOf: [ref("Entity"), { properties: { owner: ref("Owner") } }],
+				},
+			},
+			ref("Pet"),
+		);
+		const owner = ops[0]?.response?.fields?.find((f) => f.name === "owner");
+		assert.deepStrictEqual(owner?.fields?.map((f) => f.name).sort(), [
+			"id",
+			"name",
+		]);
+	});
+
 	test("OpenAPI 3.1 keywords beside $ref add fields; 3.0 ignores them", async () => {
 		const schemas = {
 			Base: { type: "object", properties: { id: { type: "string" } } },
@@ -2217,6 +2239,210 @@ describe("spec redirects from https to http", () => {
 			assert.strictEqual(added.baseUrl, "https://example.com/api");
 		} finally {
 			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("extension field trees stay bounded and media choice is order-independent", () => {
+	const countFields = (fields: unknown): number =>
+		Array.isArray(fields)
+			? fields.reduce(
+					(n: number, f: { fields?: unknown }) => n + 1 + countFields(f.fields),
+					0,
+				)
+			: 0;
+	const specWith = (schemas: Record<string, unknown>, root: string) => ({
+		openapi: "3.0.3",
+		info: { title: "t", version: "1" },
+		servers: [{ url: "http://example.test" }],
+		paths: {
+			"/a": {
+				get: {
+					operationId: "a",
+					responses: {
+						"200": {
+							description: "ok",
+							content: {
+								"application/json": {
+									schema: { $ref: `#/components/schemas/${root}` },
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		components: { schemas },
+	});
+
+	test("an inline oneOf/allOf self-reference stops where it repeats", async () => {
+		const self = { oneOf: [{ $ref: "#/components/schemas/A" }] };
+		const node = { allOf: [{ $ref: "#/components/schemas/Node" }] };
+		const ops = await specOperations(
+			specWith(
+				{
+					A: {
+						type: "object",
+						properties: Object.fromEntries(
+							Array.from({ length: 6 }, (_, i) => [`p${i}`, self]),
+						),
+					},
+				},
+				"A",
+			),
+		);
+		assert.strictEqual(countFields(ops[0]?.response?.fields), 6);
+		const tree = await specOperations(
+			specWith(
+				{
+					Node: {
+						type: "object",
+						properties: {
+							value: { type: "string" },
+							parent: node,
+							left: node,
+							right: node,
+						},
+					},
+				},
+				"Node",
+			),
+		);
+		assert.strictEqual(countFields(tree[0]?.response?.fields), 4);
+	});
+
+	test("a recursion behind an allOf wrapper stops at the first repeat", async () => {
+		const spec = specWith(
+			{
+				A: {
+					type: "object",
+					properties: {
+						v: { type: "string" },
+						next: { oneOf: [{ $ref: "#/components/schemas/A" }] },
+					},
+				},
+				W: { allOf: [{ $ref: "#/components/schemas/A" }] },
+			},
+			"W",
+		);
+		const ops = await specOperations(spec);
+		assert.strictEqual(countFields(ops[0]?.response?.fields), 2);
+	});
+
+	test("an ignored OpenAPI 3.0 $ref sibling does not hide a recursion", async () => {
+		const spec = specWith(
+			{
+				A: {
+					type: "object",
+					properties: {
+						v: { type: "string" },
+						next: { oneOf: [{ $ref: "#/components/schemas/A" }] },
+					},
+				},
+				W: {
+					allOf: [
+						{
+							$ref: "#/components/schemas/A",
+							properties: { ignored: { type: "string" } },
+						},
+					],
+				},
+			},
+			"W",
+		);
+		const ops = await specOperations({ ...spec, openapi: "3.0.3" });
+		assert.strictEqual(countFields(ops[0]?.response?.fields), 2);
+	});
+
+	test("an application/* body beats a vendor +json entry", async () => {
+		const spec = {
+			...specWith({}, "X"),
+			paths: {
+				"/a": {
+					get: {
+						operationId: "a",
+						responses: {
+							"200": {
+								description: "ok",
+								content: {
+									"application/vnd.x+json": {
+										schema: {
+											type: "object",
+											properties: { vendor: { type: "string" } },
+										},
+									},
+									"application/*": {
+										schema: {
+											type: "object",
+											properties: { chosen: { type: "string" } },
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		};
+		const ops = await specOperations(spec);
+		assert.deepStrictEqual(
+			ops[0]?.response?.fields?.map((f: { name: string }) => f.name),
+			["chosen"],
+		);
+	});
+
+	test("a wide non-recursive $ref chain has a bounded field tree", async () => {
+		const schemas: Record<string, unknown> = {};
+		for (let i = 0; i < 11; i++) {
+			schemas[`S${i}`] = {
+				type: "object",
+				properties: Object.fromEntries(
+					Array.from({ length: 10 }, (_, j) => [
+						`f${j}`,
+						i === 10
+							? { type: "string" }
+							: { $ref: `#/components/schemas/S${i + 1}` },
+					]),
+				),
+			};
+		}
+		const started = Date.now();
+		const ops = await specOperations(specWith(schemas, "S0"));
+		const n = countFields(ops[0]?.response?.fields);
+		assert.ok(n > 0 && n <= 500, `fields: ${n}`);
+		assert.ok(Date.now() - started < 5000);
+	});
+
+	test("the exact application/json key decides, whatever the key order", async () => {
+		const docFor = (content: Record<string, unknown>) => ({
+			openapi: "3.0.3",
+			info: { title: "t", version: "1" },
+			servers: [{ url: "http://example.test" }],
+			paths: {
+				"/widgets": {
+					post: {
+						operationId: "createWidget",
+						responses: { "200": { description: "ok" } },
+						requestBody: { content },
+					},
+				},
+			},
+		});
+		const arr = { schema: { type: "array" } };
+		const obj = { schema: { type: "object" } };
+		for (const content of [
+			{ "application/json; charset=utf-8": arr, "application/json": obj },
+			{ "application/json": obj, "application/json; charset=utf-8": arr },
+		]) {
+			const ops = await specOperations(docFor(content));
+			assert.notStrictEqual(ops[0]?.cli, null);
+		}
+		for (const content of [
+			{ "application/json; charset=utf-8": obj, "application/json": arr },
+			{ "application/json": arr, "application/json; charset=utf-8": obj },
+		]) {
+			const ops = await specOperations(docFor(content));
+			assert.strictEqual(ops[0]?.cli, null);
 		}
 	});
 });

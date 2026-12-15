@@ -120,13 +120,37 @@ function bodyFields(
 	}
 }
 
+/**
+ * The JSON media entry of a content map that applies to a sent
+ * `application/json` body, independent of key order: an exact
+ * `application/json` key, then `application/json` with parameters, then
+ * `application/*`, then the any-type range; ties go to the first key in
+ * sorted order. `undefined` when no key matches.
+ */
+function bestJsonMedia(content: Json): [string, unknown] | undefined {
+	let best: [string, unknown] | undefined;
+	let bestRank = 0;
+	for (const [type, media] of Object.entries(content).sort(([a], [b]) =>
+		a < b ? -1 : a > b ? 1 : 0,
+	)) {
+		const exact = type.trim().toLowerCase() === "application/json";
+		const rank = exact ? 4 : jsonMediaSpecificity(type);
+		if (rank > bestRank) {
+			bestRank = rank;
+			best = [type, media];
+		}
+	}
+	return best;
+}
+
 /** The JSON media schema of a content map (`application/json`, else any `+json`). */
 function jsonSchemaOf(content: unknown): unknown {
 	if (!isRecord(content)) return undefined;
-	const entries = Object.entries(content);
 	const pick =
-		entries.find(([t]) => jsonMediaSpecificity(t) === 3) ??
-		entries.find(([t]) => /[/+]json\b/i.test(t));
+		bestJsonMedia(content) ??
+		Object.entries(content)
+			.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+			.find(([t]) => /[/+]json\b/i.test(t));
 	return pick && isRecord(pick[1]) ? pick[1].schema : undefined;
 }
 
@@ -383,16 +407,9 @@ export function requestBodyIsSupported(doc: Json, op: Json): boolean {
 	const entries = Object.entries(body.content);
 	if (entries.length === 0) return body.required !== true;
 	// OpenAPI selects the most specific entry that matches the sent type.
-	let best: unknown;
-	let bestRank = 0;
-	for (const [type, media] of entries) {
-		const rank = jsonMediaSpecificity(type);
-		if (rank > bestRank) {
-			bestRank = rank;
-			best = media;
-		}
-	}
-	if (bestRank === 0) return false;
+	const pick = bestJsonMedia(body.content);
+	if (!pick) return false;
+	const best = pick[1];
 	return schemaAcceptsObject(
 		doc,
 		isRecord(best) ? best.schema : undefined,

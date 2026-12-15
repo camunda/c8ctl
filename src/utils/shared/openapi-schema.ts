@@ -160,29 +160,63 @@ function computeSchemaType(doc: Json, s: Json, visiting: Set<unknown>): string {
 	return "unknown";
 }
 
+/** At most this many fields in one operation's field tree (request or response). */
+const MAX_SCHEMA_FIELDS = 500;
+
+/** The state of one field tree being built. */
+interface FieldTree {
+	/** Fields that may still be added. */
+	budget: number;
+}
+
 /**
  * The fields of an object schema (or of an array's items), as a finite
- * tree: a `$ref` already on the path, or the depth limit, stops nesting.
+ * tree: a schema already on the path (through a `$ref` or an inline
+ * `allOf`/`oneOf`/`anyOf`), the depth limit or the tree's size limit
+ * stops nesting.
  */
 export function schemaFields(
 	doc: Json,
 	schema: unknown,
 	refs: readonly string[],
 	depth: number,
+	tree: FieldTree = { budget: MAX_SCHEMA_FIELDS },
+	ancestors: readonly ReadonlySet<unknown>[] = [],
 ): ApiSchemaField[] | undefined {
-	if (depth > MAX_SCHEMA_DEPTH) return undefined;
+	if (depth > MAX_SCHEMA_DEPTH || tree.budget <= 0) return undefined;
 	const seen = [...refs];
 	const s = resolveSchema(doc, schema, seen);
 	if (!s) return undefined;
 	const type = schemaType(doc, s);
 	if (type.startsWith("array<")) {
-		return schemaFields(doc, s.items, seen, depth);
+		return schemaFields(doc, s.items, seen, depth, tree, ancestors);
 	}
 	const shape: ObjectShape = { properties: new Map(), required: new Set() };
 	// The unresolved schema, so 3.1 keywords beside its `$ref` count too.
-	collectObject(doc, schema, shape, true);
+	const done = new Map<unknown, boolean>();
+	collectObject(doc, schema, shape, true, done);
 	if (shape.properties.size === 0) return undefined;
-	return [...shape.properties].map(([name, prop]) => {
+	// A node is identified by the schemas that contribute its properties
+	// (wrappers without own properties do not count). Repeating an
+	// ancestor's exact set is a recursion; a base shared through `allOf`
+	// with different siblings, or referenced on its own, is not. A `$ref`
+	// whose sibling properties are ignored (OpenAPI 3.0) contributes none.
+	const siblingsApply = refSiblingsApply(doc);
+	const contributors = new Set(
+		[...done.keys()].filter(
+			(k) =>
+				isRecord(k) &&
+				isRecord(k.properties) &&
+				(siblingsApply || typeof k.$ref !== "string"),
+		),
+	);
+	const repeats = (a: ReadonlySet<unknown>): boolean =>
+		a.size === contributors.size && [...a].every((k) => contributors.has(k));
+	if (ancestors.some(repeats)) return undefined;
+	const path = [...ancestors, contributors];
+	const entries = [...shape.properties].slice(0, Math.max(0, tree.budget));
+	tree.budget -= entries.length;
+	return entries.map(([name, prop]) => {
 		const propRefs = [...seen];
 		const resolved = resolveSchema(doc, prop, propRefs);
 		const description =
@@ -193,7 +227,7 @@ export function schemaFields(
 				? resolved.description
 				: undefined);
 		const fields = resolved
-			? schemaFields(doc, prop, seen, depth + 1)
+			? schemaFields(doc, prop, seen, depth + 1, tree, path)
 			: undefined;
 		return {
 			name,
