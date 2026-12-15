@@ -141,9 +141,10 @@ C8CTL_C8RUN_DOWNLOAD_URL='qauser:topsecret@127.0.0.1:9/' C8CTL_MODELER_DOWNLOAD_
 
 Run this only in a disposable environment: `--yes` answers every prompt, so
 setup continues after the failed check and runs the remaining eligible steps
-(it may create blueprint files or install skills). The environment checks
-report both mirrors with `✗` and "URL must start with http:// or https://";
-the C8Run and Modeler steps then fail with the same diagnostic. Neither
+(it may create blueprint files or install skills). The C8Run mirror check
+reports `✗` with "URL must start with http:// or https://"; the Modeler
+reachability check reports `✗` with "Cannot reach (invalid URL)". The C8Run
+and Modeler steps then fail with an invalid-URL diagnostic. Neither
 `qauser` nor `topsecret` appears anywhere in the output.
 
 ### manual: A mirror with credentials in its path never prints them
