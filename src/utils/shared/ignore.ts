@@ -60,10 +60,9 @@ export interface ParsedPattern {
  * - Otherwise the pattern matches at any depth.
  */
 export function parsePattern(raw: string): ParsedPattern | null {
-	// Trim trailing whitespace. The full gitignore spec allows a trailing `\ `
-	// to preserve spaces, but that edge case is not needed here — we
-	// deliberately omit it for simplicity.
-	const trimmed = raw.trimEnd();
+	// Trim trailing whitespace, except a space escaped with a backslash
+	// (`foo\ `), which gitignore keeps.
+	const trimmed = trimUnescapedTrailing(raw);
 	if (!trimmed || trimmed.startsWith("#")) return null;
 
 	const negate = trimmed.startsWith("!");
@@ -74,8 +73,12 @@ export function parsePattern(raw: string): ParsedPattern | null {
 	const withoutTrailing = withoutNegate.replace(/\/$/, "");
 	// A leading / anchors the pattern to the base directory — the slash is a
 	// positional marker, not part of the glob itself.
-	const pattern = withoutTrailing.replace(/^\//, "");
-	if (!pattern) return null;
+	const rawPattern = withoutTrailing.replace(/^\//, "");
+	if (!rawPattern) return null;
+	// `path.matchesGlob` reads a backslash as a path separator, not as an
+	// escape, so gitignore escapes are rewritten into equivalent globs.
+	const pattern = translateEscapes(rawPattern);
+	if (pattern === null) return null;
 
 	// Anchored: a leading slash, or any embedded slash, pins the pattern to the
 	// base directory. Otherwise it matches at any depth.
@@ -118,6 +121,113 @@ export function parsePattern(raw: string): ParsedPattern | null {
 	}
 
 	return { negate, globs, entryGlobs };
+}
+
+/** Trailing whitespace is dropped unless escaped with a backslash. */
+function trimUnescapedTrailing(raw: string): string {
+	let end = raw.trimEnd().length;
+	if (end < raw.length) {
+		let backslashes = 0;
+		for (let k = end - 1; k >= 0 && raw[k] === "\\"; k--) backslashes++;
+		if (backslashes % 2 === 1) end++;
+	}
+	return raw.slice(0, end);
+}
+
+/**
+ * Rewrites gitignore backslash escapes into `path.matchesGlob` syntax, where a
+ * backslash is a path separator. Outside a bracket class, an escaped special
+ * character becomes a one-character class (`\*` → `[*]`); inside a class, the
+ * escapes are resolved and the members reordered so that `]` stands first and
+ * `-` last, where they are literal. Returns `null` for a pattern ending in a
+ * lone backslash, which gitignore treats as matching nothing.
+ */
+export function translateEscapes(pattern: string): string | null {
+	if (!pattern.includes("\\")) return pattern;
+	let out = "";
+	for (let i = 0; i < pattern.length; i++) {
+		const c = pattern[i];
+		if (c === "\\") {
+			if (i + 1 >= pattern.length) return null;
+			out += literalChar(pattern[++i]);
+		} else if (c === "[") {
+			const close = classEnd(pattern, i);
+			if (close === -1) {
+				out += "[[]";
+				continue;
+			}
+			out += translateClass(pattern.slice(i + 1, close));
+			i = close;
+		} else if (c === "(" && out.endsWith("!")) {
+			// `!(` would start an extglob after an escaped `!`.
+			out += "[(]";
+		} else {
+			out += c;
+		}
+	}
+	return out;
+}
+
+/** A single character as a glob that matches exactly that character. */
+function literalChar(c: string): string {
+	if (/[A-Za-z0-9/!^\\]/.test(c)) return c === "\\" ? "\\\\" : c;
+	return c === "]" ? "[]]" : `[${c}]`;
+}
+
+/** Rewrites the body of a bracket class (between `[` and `]`). */
+function translateClass(body: string): string {
+	let negate = "";
+	let k = 0;
+	if (body[0] === "!" || body[0] === "^") {
+		negate = "!";
+		k = 1;
+	}
+	const items: string[] = [];
+	let closeBracket = false;
+	let hyphen = false;
+	const readChar = (): { ch: string; escaped: boolean } => {
+		if (body[k] === "\\" && k + 1 < body.length) {
+			const ch = body[k + 1];
+			k += 2;
+			return { ch, escaped: true };
+		}
+		return { ch: body[k++], escaped: false };
+	};
+	let first = true;
+	while (k < body.length) {
+		if (body[k] === "[" && /[:.=]/.test(body[k + 1] ?? "")) {
+			const end = body.indexOf(`${body[k + 1]}]`, k + 2);
+			if (end !== -1) {
+				items.push(body.slice(k, end + 2));
+				k = end + 2;
+				first = false;
+				continue;
+			}
+		}
+		const start = readChar();
+		const isRange =
+			body[k] === "-" &&
+			k + 1 < body.length &&
+			!(start.ch === "-" && !start.escaped && first);
+		first = false;
+		if (isRange) {
+			k++;
+			const end = readChar();
+			items.push(`${start.ch}-${end.ch}`);
+		} else if (start.ch === "]") {
+			closeBracket = true;
+		} else if (start.ch === "-") {
+			hyphen = true;
+		} else {
+			items.push(start.ch);
+		}
+	}
+	// A leading `!` or `^` would negate the class; move it after another member.
+	if (!negate && (items[0] === "!" || items[0] === "^") && !closeBracket) {
+		if (items.length === 1) return hyphen ? `[-${items[0]}]` : items[0];
+		items.push(...items.splice(0, 1));
+	}
+	return `[${negate}${closeBracket ? "]" : ""}${items.join("")}${hyphen ? "-" : ""}]`;
 }
 
 /** Whether a project-relative, `/`-separated path matches a parsed pattern. */

@@ -573,6 +573,88 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 			["1archive/a.bpmn", false],
 		],
 	},
+	// Backslash escapes (#1333). Expected values checked with
+	// `git check-ignore --no-index`.
+	{
+		name: "escaped - in a negated class ([!.\\-]*/)",
+		patterns: ["[!.\\-]*/"],
+		expect: [
+			["a.bpmn", false],
+			["keep/k.bpmn", true],
+			["-y/dy.bpmn", false],
+			[".dot/dt.bpmn", false],
+		],
+	},
+	{
+		name: "escaped leading - in a negated class ([!\\-.]*/)",
+		patterns: ["[!\\-.]*/"],
+		expect: [
+			["keep/k.bpmn", true],
+			["-y/dy.bpmn", false],
+			[".dot/dt.bpmn", false],
+		],
+	},
+	{
+		name: "escaped - in a class ([\\-.]*/)",
+		patterns: ["[\\-.]*/"],
+		expect: [
+			["keep/k.bpmn", false],
+			["-y/dy.bpmn", true],
+			[".dot/dt.bpmn", true],
+		],
+	},
+	{
+		name: "escaped ] in a class ([\\]x]y)",
+		patterns: ["[\\]x]y"],
+		expect: [
+			["]y", true],
+			["xy", true],
+			["ay", false],
+		],
+	},
+	{
+		name: "escaped * (\\*.bpmn)",
+		patterns: ["\\*.bpmn"],
+		expect: [
+			["a.bpmn", false],
+			["*.bpmn", true],
+			["sub/*.bpmn", true],
+		],
+	},
+	{
+		name: "escaped ? (a\\?)",
+		patterns: ["a\\?"],
+		expect: [
+			["a?", true],
+			["ab", false],
+		],
+	},
+	{
+		name: "escaped [ and ] (\\[x\\])",
+		patterns: ["\\[x\\]"],
+		expect: [
+			["[x]", true],
+			["x", false],
+		],
+	},
+	{
+		name: "escaped leading # and ! (\\#a, \\!b)",
+		patterns: ["\\#a", "\\!b"],
+		expect: [
+			["#a", true],
+			["!b", true],
+			["a", false],
+			["b", false],
+		],
+	},
+	{
+		name: "escaped trailing space (a\\ )",
+		patterns: ["a\\ "],
+		expect: [
+			["a ", true],
+			["a", false],
+		],
+	},
 	{
 		name: "literal dot patterns still require the dot (.*/)",
 		patterns: [".*/"],
