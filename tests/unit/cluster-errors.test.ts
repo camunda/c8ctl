@@ -262,6 +262,14 @@ describe("URL redaction", () => {
 			"failed: http://***@h/x and more",
 		);
 	});
+
+	test("redactUrlsInText redacts the canonical spelling of a known URL", () => {
+		const known = "HTTP://u:pw@LOCALHOST:80/a/../b?tok=secret";
+		const text = `bad: http://u:pw@localhost/b?tok=secret/v2 end`;
+		const result = redactUrlsInText(text, [known]);
+		assert.doesNotMatch(result, /secret|pw/);
+		assert.equal(result, "bad: http://***@localhost/b?<redacted>/v2 end");
+	});
 });
 
 describe("CLI: incomplete OAuth configuration", () => {
