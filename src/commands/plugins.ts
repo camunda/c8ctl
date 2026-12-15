@@ -8,15 +8,18 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import semver from "semver";
 import {
 	c8ctl,
 	ensurePluginsDir,
 	getLogger,
 	handleCommandError,
+	isRecord,
 	type Logger,
 	SilentError,
 	upgradeCommand,
@@ -864,8 +867,12 @@ function storeDependentOf(
 		if (
 			pkg.manifest &&
 			declaredDependencies(pkg.manifest).includes(packageName) &&
-			resolveStoreDependency(dirname(nodeModulesPath), pkg.dir, packageName) ===
-				own
+			resolveStoreDependency(
+				dirname(nodeModulesPath),
+				pkg.dir,
+				packageName,
+				own,
+			) === own
 		)
 			return `${pkg.name} depends on it`;
 	}
@@ -880,15 +887,127 @@ function resolveStoreDependency(
 	storeRoot: string,
 	dir: string,
 	dependency: string,
+	fallbackTo?: string,
 ): string | undefined {
 	let current = dir;
 	for (;;) {
 		const candidate = join(current, "node_modules", ...dependency.split("/"));
-		if (existsSync(candidate)) return candidate;
+		// With `fallbackTo`, a copy Node.js cannot load (no entry point) makes
+		// require fall back to an outer one, so keep looking for `fallbackTo`.
+		if (
+			existsSync(candidate) &&
+			(fallbackTo === undefined ||
+				candidate === fallbackTo ||
+				hasLoadableEntry(candidate))
+		)
+			return candidate;
 		if (current === storeRoot) return undefined;
 		const parent = dirname(current);
 		if (parent === current || !parent.startsWith(storeRoot)) return undefined;
 		current = parent;
+	}
+}
+
+/**
+ * Whether Node.js can load the package in `dir`: it has `exports`, a `main`
+ * that exists (with Node's extensions or as a directory index), or an index
+ * file. An unreadable manifest counts as loadable only through an index file.
+ */
+function hasLoadableEntry(dir: string): boolean {
+	// c8ctl loads a plugin through its c8ctl-plugin entry.
+	if (
+		["c8ctl-plugin.js", "c8ctl-plugin.ts"].some((f) => existsSync(join(dir, f)))
+	)
+		return true;
+	const exts = ["", ".js", ".json", ".node", ".cjs", ".mjs"];
+	const fileExists = (base: string): boolean =>
+		exts.some((e) => {
+			try {
+				return statSync(`${base}${e}`).isFile();
+			} catch {
+				return false;
+			}
+		}) ||
+		["index.js", "index.json", "index.node"].some((f) =>
+			existsSync(join(base, f)),
+		);
+	try {
+		const pkg: unknown = JSON.parse(
+			readFileSync(join(dir, "package.json"), "utf-8").replace(/^\uFEFF/, ""),
+		);
+		if (typeof pkg === "object" && pkg !== null) {
+			if (Reflect.get(pkg, "exports") !== undefined) return true;
+			const main: unknown = Reflect.get(pkg, "main");
+			if (
+				typeof main === "string" &&
+				main !== "" &&
+				fileExists(join(dir, main))
+			)
+				return true;
+		}
+	} catch {
+		// Fall through to the index file.
+	}
+	return ["index.js", "index.json", "index.node"].some((f) =>
+		existsSync(join(dir, f)),
+	);
+}
+
+/**
+ * The version range `manifest` declares for `dependency`, if any.
+ */
+function declaredRange(
+	manifest: Record<string, unknown>,
+	dependency: string,
+): string | undefined {
+	for (const field of [
+		"dependencies",
+		"optionalDependencies",
+		"peerDependencies",
+	]) {
+		const deps: unknown = manifest[field];
+		if (typeof deps !== "object" || deps === null) continue;
+		const range: unknown = Reflect.get(deps, dependency);
+		if (typeof range === "string" && Object.hasOwn(deps, dependency))
+			return range;
+	}
+	return undefined;
+}
+
+/**
+ * Whether npm keeps the installed `manifest` for a request of `range`. For a
+ * semver range, only an installed version that satisfies it is kept (npm
+ * replaces any other, and may prune what it depended on). A spec that is not
+ * a semver range (Git, file, tag) is matched by npm on its resolved source,
+ * which the installed copy came from.
+ */
+function installedSatisfies(
+	manifest: Record<string, unknown> | undefined,
+	range: string | undefined,
+): boolean {
+	if (range === undefined || semver.validRange(range) === null) return true;
+	const version: unknown = manifest?.version;
+	if (typeof version !== "string" || !semver.valid(version)) return false;
+	return semver.satisfies(version, range);
+}
+
+/**
+ * The spec the store manifest requests for `name`, if any.
+ */
+function storeManifestRange(
+	pluginsDir: string,
+	name: string,
+): string | undefined {
+	try {
+		const pkg: unknown = JSON.parse(
+			readFileSync(join(pluginsDir, "package.json"), "utf-8").replace(
+				/^\uFEFF/,
+				"",
+			),
+		);
+		return isRecord(pkg) ? declaredRange(pkg, name) : undefined;
+	} catch {
+		return undefined;
 	}
 }
 
@@ -920,7 +1039,17 @@ function storeDirsNeededByRegisteredPlugins(
 	for (const name of scanInstalledPlugins(nodeModulesPath)) {
 		if (name === target || !isStorePackageRegistered(name)) continue;
 		if (!storeManifestInstalls(pluginsDir, name)) continue;
-		queue.push(join(nodeModulesPath, ...name.split("/")));
+		const dir = join(nodeModulesPath, ...name.split("/"));
+		// npm replaces a plugin whose installed version the store manifest no
+		// longer accepts; its current dependencies may then go.
+		if (
+			!installedSatisfies(
+				byDir.get(dir)?.manifest,
+				storeManifestRange(pluginsDir, name),
+			)
+		)
+			continue;
+		queue.push(dir);
 	}
 	const seen = new Set<string>(queue);
 	// What is reached only through the target may go with it.
@@ -935,7 +1064,15 @@ function storeDirsNeededByRegisteredPlugins(
 			if (resolved === undefined || seen.has(resolved)) continue;
 			seen.add(resolved);
 			needed.add(resolved);
-			queue.push(resolved);
+			// npm replaces a copy the dependent's range rejects: the package
+			// stays, but what the current copy depends on may go.
+			if (
+				installedSatisfies(
+					byDir.get(resolved)?.manifest,
+					declaredRange(manifest, dep),
+				)
+			)
+				queue.push(resolved);
 		}
 	}
 	return needed;

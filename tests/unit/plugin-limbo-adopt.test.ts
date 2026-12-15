@@ -692,10 +692,17 @@ describe("limbo plugins are adopted (#1049)", () => {
 
 	for (const [label, otherSpec, peerOnly, exempt] of [
 		["an optional peer edge", "^1.0.0", true, false],
-		// npm keeps the parent's dependencies whatever version it settles on.
+		// npm replaces a parent its store spec rejects, and the new version
+		// may drop the dependency: not exempt (a satisfied spec is).
 		[
 			"a parent installed at a version its store spec rejects",
 			"^2.0.0",
+			false,
+			false,
+		],
+		[
+			"a parent installed at a version its store spec accepts",
+			"^1.0.0",
 			false,
 			true,
 		],
@@ -1025,6 +1032,23 @@ describe("limbo plugins are adopted (#1049)", () => {
 		const r = run(dataDir, "unload", "plugin", dep, "--force");
 		assert.doesNotMatch(r.output, /depends on it/);
 		assert.ok(!existsSync(join(dataDir, "plugins", "node_modules", dep)));
+	});
+
+	test("unload --force keeps a package whose nested copy has no entry point", () => {
+		const dep = "c8ctl-plugin-qa-b";
+		const parent = join(dataDir, "plugins", "node_modules", NAME);
+		writePlugin(parent, NAME, { [dep]: "^1.0.0" });
+		// require() falls back to the top-level copy past this one.
+		const nested = join(parent, "node_modules", dep);
+		mkdirSync(nested, { recursive: true });
+		writeFileSync(
+			join(nested, "package.json"),
+			JSON.stringify({ name: dep, version: "1.0.0" }),
+		);
+		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+		const r = run(dataDir, "unload", "plugin", dep, "--force");
+		assert.match(r.output, /depends on it/);
+		assert.ok(existsSync(join(dataDir, "plugins", "node_modules", dep)));
 	});
 
 	test("store guard: load --from a source without a package name exempts no dependency", () => {
