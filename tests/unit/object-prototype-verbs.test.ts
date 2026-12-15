@@ -1,6 +1,6 @@
 /**
  * Words inherited from `Object.prototype` (`constructor`, `toString`, …) are
- * not verbs: help and dispatch treat them like any unknown word (#1282).
+ * not verbs: help and dispatch treat them like any unknown word.
  */
 
 import assert from "node:assert";

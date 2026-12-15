@@ -3127,7 +3127,7 @@ export function getCommandDef(verb: string): CommandDef | undefined {
 /**
  * Look up a canonical verb's definition. Only own registry keys count, so
  * words like `constructor` or `toString` (inherited from `Object.prototype`)
- * are unknown verbs rather than crashing lookups (#1282).
+ * are unknown verbs rather than crashing lookups.
  */
 export function lookupCommandDef(verb: string): CommandDef | undefined {
 	return Object.hasOwn(COMMAND_REGISTRY_BY_VERB, verb)
