@@ -699,6 +699,40 @@ describe("API catalog refresh", () => {
 			);
 		});
 
+		for (const [name, ref] of [
+			["a local file", "LOCAL_FILE"],
+			["a missing path", "/tmp/c8ctl-does-not-exist.json"],
+			["/dev/zero", "/dev/zero"],
+			["a file: URL", "file:///etc/passwd"],
+		] as const) {
+			test(`--from-cluster rejects an external $ref to ${name}`, async () => {
+				const canary = join(dataDir, "canary.txt");
+				writeFileSync(canary, "C8CTL_CANARY_MARKER");
+				const doc = JSON.parse(readFileSync(SERVED_8_11, "utf8"));
+				doc.paths["/v2/topology"].get["x-sec"] = {
+					$ref: ref === "LOCAL_FILE" ? canary : ref,
+				};
+				clusterDocOverride = doc;
+				try {
+					await assert.rejects(
+						refreshApiCatalog(
+							{ namespace: "cluster-api", fromCluster: { target: target() } },
+							{ dataDir },
+						),
+						(error: unknown) =>
+							error instanceof C8ctlError &&
+							error.code === "invalid-spec" &&
+							/external \$ref/.test(error.message),
+					);
+				} finally {
+					clusterDocOverride = undefined;
+				}
+				assert.ok(
+					!existsSync(join(dataDir, "catalogs", "cluster-api", "catalog.json")),
+				);
+			});
+		}
+
 		test("--from-cluster bundles the served 8.11 document and keeps the tenant default", async () => {
 			clusterDocOverride = JSON.parse(readFileSync(SERVED_8_11, "utf8"));
 			try {

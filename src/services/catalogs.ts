@@ -28,6 +28,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { specMetadata as hubSpecMetadata } from "@camunda8/hub-api/spec-metadata";
 import { specMetadata as clusterSpecMetadata } from "@camunda8/orchestration-cluster-api/spec-metadata";
+import { parse as parseYaml } from "yaml";
 import {
 	type C8ctlContext,
 	C8ctlError,
@@ -361,6 +362,47 @@ export function clusterSpecBases(restAddress: string): string[] {
  * spec (e.g. springdoc's default document of every controller), so a
  * refresh never replaces the catalogue with Java method names.
  */
+/**
+ * A fetched spec must be self-contained: the bundler follows external
+ * `$ref`s (local files, `file:` URLs), so a served document could make
+ * c8ctl read local files into the catalog or hang on `/dev/zero`. Only
+ * local `#/…` pointers are accepted.
+ */
+function assertSelfContained(bytes: Uint8Array, url: string): void {
+	let doc: unknown;
+	try {
+		doc = parseYaml(new TextDecoder().decode(bytes), {
+			maxAliasCount: 10_000,
+		});
+	} catch (error) {
+		throw new C8ctlError(
+			"invalid-spec",
+			`The document at ${url} cannot be parsed: ${error instanceof Error ? error.message : String(error)}`,
+			{ cause: error, details: { url } },
+		);
+	}
+	const stack: unknown[] = [doc];
+	while (stack.length > 0) {
+		const node = stack.pop();
+		if (Array.isArray(node)) {
+			stack.push(...node);
+		} else if (isRecord(node)) {
+			const ref = node.$ref;
+			if (
+				ref !== undefined &&
+				(typeof ref !== "string" || !ref.startsWith("#"))
+			) {
+				throw new C8ctlError(
+					"invalid-spec",
+					`The document at ${url} has an external $ref (${typeof ref === "string" ? ref : "non-string"}); only local '#/…' references are allowed.`,
+					{ details: { url } },
+				);
+			}
+			stack.push(...Object.values(node));
+		}
+	}
+}
+
 function assertClusterSpec(bytes: Uint8Array, url: string): void {
 	let doc: unknown;
 	try {
@@ -430,6 +472,7 @@ async function fetchInto(
 				},
 				ctx,
 			);
+			assertSelfContained(res.bytes, input.spec);
 			write(res.bytes);
 		} else {
 			write(readSpecFile(input.spec));
@@ -517,6 +560,7 @@ async function fetchInto(
 				{ cause: notFound, details: { url } },
 			);
 		}
+		assertSelfContained(res.bytes, url);
 		write(res.bytes);
 		// The cluster's document has paths under its API prefix (/v2/…),
 		// whatever gateway mount the profile uses; the catalogue holds paths
