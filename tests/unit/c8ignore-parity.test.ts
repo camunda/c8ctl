@@ -469,6 +469,16 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		],
 	},
 	{
+		name: "negated class with a POSIX class then -- ([!.[:digit:]--]eep/)",
+		patterns: ["[!.[:digit:]--]eep/"],
+		expect: [
+			["keep/a.bpmn", true],
+			[".eep/a.bpmn", false],
+			["1eep/a.bpmn", false],
+			["-eep/a.bpmn", false],
+		],
+	},
+	{
 		name: "negated class with a range then a literal - ([!a-c-]eep/)",
 		patterns: ["[!a-c-]eep/"],
 		expect: [

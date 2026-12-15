@@ -208,7 +208,8 @@ function markDotPatternSegment(segment: string): string {
  * Whether a bracket class body (without `[`, `[!` and `]`) ends in a `-` that
  * is a literal rather than the end of a range such as `+--`. Walks the body
  * as terms: `[:name:]`-style classes, escaped characters, ranges `a-b` and
- * single characters; a first `]` or `-` is literal.
+ * single characters; a first `]` or `-` is literal, and a `[:name:]` class
+ * cannot start a range.
  */
 function endsWithLiteralHyphen(content: string): boolean {
 	if (content.length < 2 || !content.endsWith("-")) return false;
@@ -224,7 +225,9 @@ function endsWithLiteralHyphen(content: string): boolean {
 	while (k < content.length) {
 		if (k === content.length - 1) return true;
 		const next = term(k);
-		if (content[next] === "-" && next + 1 < content.length) {
+		// A `[:name:]` class cannot start a range, so a `-` after it is literal.
+		const isNamedClass = content[k] === "[" && content[k + 1] === ":";
+		if (!isNamedClass && content[next] === "-" && next + 1 < content.length) {
 			k = term(next + 1);
 		} else {
 			k = next;
