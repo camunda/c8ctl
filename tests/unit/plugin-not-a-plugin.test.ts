@@ -119,4 +119,49 @@ describe("packages that are not c8ctl plugins (#1273)", () => {
 		assert.doesNotMatch(sync.output, /All plugins synced successfully/);
 		assert.match(sync.output, /is not a c8ctl plugin/);
 	});
+	test("load accepts a plugin given as a versioned npm spec", () => {
+		const dir = makePackage(root, ["c8ctl-plugin"]);
+		const res = run(
+			dataDir,
+			"load",
+			"plugin",
+			`c8ctl-plugin-qa-nokw@${pathToFileURL(dir).href}`,
+		);
+		assert.strictEqual(res.status, 0, res.output);
+		assert.doesNotMatch(res.output, /is not a c8ctl plugin/);
+	});
+
+	test("re-loading a registered plugin with a non-plugin says it replaced it", () => {
+		const good = makePackage(root, ["c8ctl-plugin"]);
+		const load = run(
+			dataDir,
+			"load",
+			"plugin",
+			"--from",
+			pathToFileURL(good).href,
+		);
+		assert.strictEqual(load.status, 0, load.output);
+		const bad = join(root, "bad");
+		mkdirSync(bad);
+		writeFileSync(
+			join(bad, "package.json"),
+			JSON.stringify({ name: "c8ctl-plugin-qa-nokw", version: "2.0.0" }),
+		);
+		writeFileSync(
+			join(bad, "c8ctl-plugin.js"),
+			"export const commands = {};\n",
+		);
+		const res = run(
+			dataDir,
+			"load",
+			"plugin",
+			"--force",
+			"--from",
+			pathToFileURL(bad).href,
+		);
+		assert.notStrictEqual(res.status, 0, res.output);
+		assert.match(res.output, /is not a c8ctl plugin/);
+		assert.match(res.output, /c8ctl unload plugin c8ctl-plugin-qa-nokw/);
+		assert.doesNotMatch(res.output, /It was not registered/);
+	});
 });

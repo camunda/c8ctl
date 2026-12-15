@@ -516,19 +516,27 @@ class NotAPluginError extends Error {
  * so it does not linger there unnoticed.
  */
 function assertIsC8ctlPlugin(pluginsDir: string, name: string): void {
-	const pkgPath = join(pluginsDir, "node_modules", name);
+	// A versioned or aliased spec (`foo@1`, `alias@npm:real@1`) is installed
+	// under its bare name.
+	const dir = stripVersionSuffix(name);
+	const pkgPath = join(pluginsDir, "node_modules", dir);
 	if (isC8ctlPluginPackage(pkgPath)) return;
-	if (existsSync(pkgPath) && !isPluginRegistered(name)) {
+	if (isPluginRegistered(name) || isPluginRegistered(dir)) {
+		throw new Error(
+			`${notAPluginMessage(dir)}. It replaced the installed package of the registered plugin '${dir}'; run 'c8ctl unload plugin ${dir}' to remove it`,
+		);
+	}
+	if (existsSync(pkgPath)) {
 		try {
 			npm({
-				args: ["uninstall", name, "--prefix", pluginsDir, ...STORE_NPM_FLAGS],
+				args: ["uninstall", dir, "--prefix", pluginsDir, ...STORE_NPM_FLAGS],
 				stdio: "pipe",
 			});
 		} catch {
 			// Best effort: the error below is what matters.
 		}
 	}
-	throw new Error(`${notAPluginMessage(name)}. It was not registered`);
+	throw new Error(`${notAPluginMessage(dir)}. It was not registered`);
 }
 
 /**
