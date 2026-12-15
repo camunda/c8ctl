@@ -1,6 +1,6 @@
 /**
- * Linked local c8run builds (`cluster install --from`, #623) with live
- * processes (#1165): `cluster status` and `cluster stop` find processes started
+ * Linked local c8run builds (`cluster install --from`) with live
+ * processes: `cluster status` and `cluster stop` find processes started
  * from the linked build, and `stop --purge` never deletes runtime data inside
  * the linked source tree.
  */

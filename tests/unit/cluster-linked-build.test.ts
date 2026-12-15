@@ -332,7 +332,6 @@ describe("Cluster Plugin – linked local builds", () => {
 			// instance. It keeps its own held-lock table, so towards `plugin`
 			// it behaves like another c8ctl process sharing the lock files.
 			const fresh = await import(
-				// @ts-expect-error — JS plugin has no declaration file
 				`../../default-plugins/cluster/c8ctl-plugin.js?${tag}`
 			);
 			await fn(fresh);
@@ -396,14 +395,20 @@ describe("Cluster Plugin – linked local builds", () => {
 						cacheDir,
 						version: "8.10.0",
 					});
-					await pollUntil(async () => existsSync(started), 10_000, 20);
 					try {
-						plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0");
-					} catch (error) {
-						linkError = error;
+						assert.ok(
+							await pollUntil(async () => existsSync(started), 10_000, 20),
+							"extraction did not start",
+						);
+						try {
+							plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0");
+						} catch (error) {
+							linkError = error;
+						}
+					} finally {
+						writeFileSync(proceed, "");
+						await install;
 					}
-					writeFileSync(proceed, "");
-					await install;
 				},
 				{ tag: "extract-race" },
 			);

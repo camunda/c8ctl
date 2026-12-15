@@ -1182,7 +1182,7 @@ export function linkLocalBuild(cacheDir, fromDir, version) {
   }
   // Take the per-version lock (re-entrant when the caller holds it): another
   // process installing or extracting this version must never get a link
-  // swapped in underneath it (#1165).
+  // swapped in underneath it.
   mkdirSync(cacheDir, { recursive: true });
   const release = tryAcquireVersionLockSync(cacheDir, version, 'cluster install --from');
   if (!release) {
@@ -1993,7 +1993,7 @@ export async function ensureC8RunInstalled(config) {
   // Hold the per-version lock (a cross-process lock file) for the whole check,
   // download and extraction, so `install --from` in another process can never
   // link a local build under this version while the archive is extracted into
-  // it (#1165). Re-entrant: CLI callers already hold it.
+  // it. Re-entrant: CLI callers already hold it.
   return withVersionLock(config.cacheDir, config.version, 'cluster install', () => ensureC8RunInstalledLocked(config));
 }
 
