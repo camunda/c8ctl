@@ -759,6 +759,51 @@ describe("API catalog refresh", () => {
 			}
 		});
 
+		for (const [tag, body] of [
+			["!!omap", "!!omap [{c: {$ref: 'file:///etc/passwd'}}]"],
+			["!!pairs", "!!pairs [{c: {$ref: 'file:///etc/passwd'}}]"],
+			["!!set", "!!set {a: null}"],
+		]) {
+			test(`--spec <url> rejects a YAML ${tag} collection`, async () => {
+				clusterDocOverride = `openapi: 3.0.3\ninfo: {title: x, version: '1'}\nx: ${body}\npaths: {}\n`;
+				try {
+					await assert.rejects(
+						refreshApiCatalog(
+							{
+								namespace: "cluster-api",
+								spec: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+							},
+							{ dataDir },
+						),
+						(error: unknown) =>
+							error instanceof C8ctlError &&
+							error.code === "invalid-spec" &&
+							/external \$ref|!!omap/.test(error.message),
+					);
+				} finally {
+					clusterDocOverride = undefined;
+				}
+			});
+		}
+
+		test("--spec <url> checks a spec with a 250,000-entry enum without a RangeError", async () => {
+			const values = Array.from({ length: 250_000 }, (_, i) => i).join(",");
+			clusterDocOverride = `{"openapi":"3.0.3","info":{"title":"x","version":"1"},"paths":{},"components":{"schemas":{"E":{"type":"integer","enum":[${values}]}}}}`;
+			try {
+				await refreshApiCatalog(
+					{
+						namespace: "cluster-api",
+						spec: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+					},
+					{ dataDir },
+				).catch((error: unknown) => {
+					assert.ok(!(error instanceof RangeError), String(error));
+				});
+			} finally {
+				clusterDocOverride = undefined;
+			}
+		});
+
 		test("--from-cluster bundles the served 8.11 document and keeps the tenant default", async () => {
 			clusterDocOverride = JSON.parse(readFileSync(SERVED_8_11, "utf8"));
 			try {

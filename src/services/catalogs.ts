@@ -384,8 +384,18 @@ function assertSelfContained(bytes: Uint8Array, url: string): void {
 			if (seen.has(node)) continue;
 			seen.add(node);
 		}
+		if (node instanceof Map || node instanceof Set) {
+			// `!!omap`/`!!set` parse to Map/Set here, but the bundler's parser
+			// sees them as plain arrays, so their `$ref`s would slip past this
+			// walk. OpenAPI never needs them: refuse them outright.
+			throw new C8ctlError(
+				"invalid-spec",
+				`The document at ${url} uses a YAML !!omap, !!pairs or !!set collection, which OpenAPI does not allow.`,
+				{ details: { url } },
+			);
+		}
 		if (Array.isArray(node)) {
-			stack.push(...node);
+			for (const child of node) stack.push(child);
 		} else if (isRecord(node)) {
 			const ref = node.$ref;
 			if (
@@ -398,7 +408,7 @@ function assertSelfContained(bytes: Uint8Array, url: string): void {
 					{ details: { url } },
 				);
 			}
-			stack.push(...Object.values(node));
+			for (const child of Object.values(node)) stack.push(child);
 		}
 	}
 }
