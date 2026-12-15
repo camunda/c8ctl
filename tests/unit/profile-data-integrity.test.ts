@@ -76,7 +76,7 @@ function seedExpectingSkipWarning(opts: { backup?: boolean } = {}): string {
 	};
 	try {
 		ensureDefaultProfile();
-		// The warning is deferred until the output mode is known (#1275).
+		// The warning is deferred until the output mode is known.
 		printSessionNotice();
 	} finally {
 		logger.warn = originalWarn;

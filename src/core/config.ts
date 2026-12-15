@@ -16,6 +16,7 @@ import {
 	lstatSync,
 	mkdirSync,
 	openSync,
+	readdirSync,
 	readFileSync,
 	renameSync,
 	rmSync,
@@ -1517,17 +1518,29 @@ export const DEFAULT_PROFILE_CONFIG: Profile = {
 /** A seeding warning, printed by `printSessionNotice()` once the output mode is known. */
 let seedingWarning: string | undefined;
 
+/** Whether the data directory itself can be listed. */
+function isDataDirReadable(): boolean {
+	try {
+		readdirSync(getUserDataDir());
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Keep a seeding failure for later: `ensureDefaultProfile` runs before the
  * global flags apply, so printing now would ignore `--json` and `--quiet`.
  * An unreadable data directory gets no warning at all: a command that needs
- * the profiles reports it with the single `data-dir-unavailable` line (#1131),
- * and one that doesn't (`--version`, `help`) should not be noisy about it.
+ * the profiles reports it with the single `data-dir-unavailable` line, and
+ * one that doesn't (`--version`, `help`) should not be noisy about it. A
+ * state file that cannot be read inside a readable directory (a directory
+ * or dangling symlink in its place) still gets the warning.
  */
 function deferSeedingWarning(err: unknown): void {
 	if (err instanceof C8ctlError && err.code === "data-dir-unavailable") return;
 	const message = err instanceof Error ? err.message : String(err);
-	if (message.startsWith("cannot read ")) return;
+	if (message.startsWith("cannot read ") && !isDataDirReadable()) return;
 	seedingWarning = `Skipping default-profile seeding: ${message}`;
 }
 
