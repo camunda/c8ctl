@@ -210,6 +210,21 @@ describe("Cluster Plugin – linked local builds", () => {
 		assert.doesNotMatch(note, /purge/);
 	});
 
+	test("stable start preview still prints when the cache link points to a regular file", () => {
+		const file = join(root, "not-a-dir");
+		writeFileSync(file, "");
+		symlinkSync(file, join(cacheDir, "c8run-8.10.0"), "file");
+		for (const requireGA of [true, false]) {
+			const { cachedVersion, note } = plugin.resolveCachedStartVersion(
+				cacheDir,
+				"8.10.0",
+				{ requireGA },
+			);
+			assert.strictEqual(cachedVersion, null);
+			assert.match(note ?? "", /A real start would refuse|not cached/);
+		}
+	});
+
 	test("ensureC8RunInstalled refuses a root-level linked prerelease named by --as", async () => {
 		const pre = join(root, "c8run-8.10.0-alpha1");
 		mkdirSync(pre);

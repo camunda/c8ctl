@@ -459,19 +459,25 @@ export function resolveCachedStartVersion(cacheDir, version, { requireGA = false
   // them before the data-at-risk check, which would recommend a purge that a
   // linked build refuses.
   if (isLinkedInstall(cacheDir, version)) {
-    if (!isC8RunInstalled({ cacheDir, version })) {
-      return {
-        cachedVersion: null,
-        note: `A real start would refuse: c8run ${version} is linked to a local build, but no c8run launcher was found there.`,
-      };
-    }
-    if (requireGA && installedPrereleaseBuild(cacheDir, version)) {
-      return {
-        cachedVersion: null,
-        note:
-          `A real start would refuse: c8run ${version} is linked to a local prerelease build; "stable" needs a GA build. ` +
-          `Start it by its version with "c8ctl cluster start ${version}", or unlink it with "c8ctl cluster delete ${version}".`,
-      };
+    // A broken link (e.g. to a regular file) makes these lookups throw; the
+    // preview must still print, so report it as a refusal note.
+    try {
+      if (!isC8RunInstalled({ cacheDir, version })) {
+        return {
+          cachedVersion: null,
+          note: `A real start would refuse: c8run ${version} is linked to a local build, but no c8run launcher was found there.`,
+        };
+      }
+      if (requireGA && installedPrereleaseBuild(cacheDir, version)) {
+        return {
+          cachedVersion: null,
+          note:
+            `A real start would refuse: c8run ${version} is linked to a local prerelease build; "stable" needs a GA build. ` +
+            `Start it by its version with "c8ctl cluster start ${version}", or unlink it with "c8ctl cluster delete ${version}".`,
+        };
+      }
+    } catch (error) {
+      return { cachedVersion: null, note: `A real start would refuse: ${errorMessage(error)}` };
     }
   } else if (requireGA) {
     // Same read-only safeguard a real `stable` start runs before downloading.
