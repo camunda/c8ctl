@@ -215,7 +215,9 @@ export const loadPluginCommand = defineCommand(
 					pluginsDir,
 					flags.force,
 					undefined,
-					getPackageNameFromSourceUrl(fromUrl) ?? undefined,
+					// null: the source does not name its package, so any registered
+					// plugin may be the one replaced and no exemption is safe.
+					getPackageNameFromSourceUrl(fromUrl),
 				);
 
 				// Install from URL (file://, https://, git://, etc.)
@@ -724,13 +726,15 @@ interface StorePackage {
 function walkStorePackages(nodeModulesPath: string): StorePackage[] {
 	const found: StorePackage[] = [];
 	const visit = (modulesDir: string, depth: number): void => {
-		if (depth > 32 || !existsSync(modulesDir)) return;
+		if (!existsSync(modulesDir)) return;
+		// An incomplete scan is not safe to act on: fail instead.
+		if (depth > 32)
+			throw new Error(`the plugin store is nested too deep at ${modulesDir}`);
 		const dirs: Array<{ name: string; dir: string }> = [];
 		for (const entry of readdirSync(modulesDir)) {
 			if (entry.startsWith(".")) continue;
 			if (entry.startsWith("@")) {
 				for (const sub of readdirSync(join(modulesDir, entry))) {
-					if (sub.startsWith(".")) continue;
 					dirs.push({
 						name: `${entry}/${sub}`,
 						dir: join(modulesDir, entry, sub),
@@ -743,18 +747,19 @@ function walkStorePackages(nodeModulesPath: string): StorePackage[] {
 		for (const { name, dir } of dirs) {
 			let manifest: Record<string, unknown> | undefined;
 			let unreadable = false;
-			const pkgJsonPath = join(dir, "package.json");
-			if (existsSync(pkgJsonPath)) {
-				try {
-					const pkg: unknown = JSON.parse(
-						readFileSync(pkgJsonPath, "utf-8").replace(/^\uFEFF/, ""),
-					);
-					if (typeof pkg === "object" && pkg !== null && !Array.isArray(pkg))
-						manifest = Object.fromEntries(Object.entries(pkg));
-					else unreadable = true;
-				} catch {
-					unreadable = true;
-				}
+			// A missing manifest counts as unreadable: its dependencies are unknown.
+			try {
+				const pkg: unknown = JSON.parse(
+					readFileSync(join(dir, "package.json"), "utf-8").replace(
+						/^\uFEFF/,
+						"",
+					),
+				);
+				if (typeof pkg === "object" && pkg !== null && !Array.isArray(pkg))
+					manifest = Object.fromEntries(Object.entries(pkg));
+				else unreadable = true;
+			} catch {
+				unreadable = true;
 			}
 			found.push({ name, dir, manifest, unreadable });
 			let symlink = false;
@@ -854,9 +859,13 @@ function storeDependentOf(
 		// The package itself and what it ships inside are removed with it.
 		if (pkg.dir === own || pkg.dir.startsWith(`${own}${sep}`)) continue;
 		if (pkg.unreadable) return `the manifest of ${pkg.name} could not be read`;
+		// Only a dependency that resolves to this copy needs it; a nested copy
+		// of the same name serves the dependent instead.
 		if (
 			pkg.manifest &&
-			declaredDependencies(pkg.manifest).includes(packageName)
+			declaredDependencies(pkg.manifest).includes(packageName) &&
+			resolveStoreDependency(dirname(nodeModulesPath), pkg.dir, packageName) ===
+				own
 		)
 			return `${pkg.name} depends on it`;
 	}
@@ -1281,21 +1290,23 @@ function dropStoreManifestEntry(pluginsDir: string, name: string): void {
  * installs, replaces or removes: it is never itself blocking. With `force`
  * the operation goes ahead after a warning. A plugin that a registered
  * plugin depends on does not block: npm keeps it. Dependencies of `target`, or
- * of `replaces` (a plugin the operation may replace), do not count.
+ * of `replaces` (a plugin the operation may replace), do not count. A
+ * `replaces` of null means the replaced plugin is unknown: then no
+ * dependency is exempt.
  */
 function assertNoUnknownSourcePlugins(
 	logger: Logger,
 	pluginsDir: string,
 	force: boolean | undefined,
 	target?: string,
-	replaces: string | undefined = target,
+	replaces: string | null | undefined = target,
 ): void {
 	const nodeModulesPath = join(pluginsDir, "node_modules");
 	const installed = scanInstalledPlugins(nodeModulesPath);
 	let blocking = [...installed].filter(
 		(name) => name !== target && !isStorePackageRegistered(name),
 	);
-	if (blocking.length > 0) {
+	if (blocking.length > 0 && replaces !== null) {
 		// A dependency of a registered plugin is one npm needs and keeps.
 		const needed = storeDirsNeededByRegisteredPlugins(pluginsDir, replaces);
 		blocking = blocking.filter(

@@ -990,6 +990,61 @@ describe("limbo plugins are adopted (#1049)", () => {
 		assert.ok(existsSync(join(dataDir, "plugins", "node_modules", dep)));
 	});
 
+	test("unload --force keeps a package when a store manifest is missing", () => {
+		const dep = "c8ctl-plugin-qa-b";
+		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+		mkdirSync(join(dataDir, "plugins", "node_modules", "no-manifest"), {
+			recursive: true,
+		});
+		const r = run(dataDir, "unload", "plugin", dep, "--force");
+		assert.notStrictEqual(r.status, 0, r.output);
+		assert.match(r.output, /manifest of no-manifest could not be read/);
+		assert.ok(existsSync(join(dataDir, "plugins", "node_modules", dep)));
+	});
+
+	test("unload --force keeps a package a dot-named scoped package depends on", () => {
+		const dep = "c8ctl-plugin-qa-b";
+		const scoped = join(dataDir, "plugins", "node_modules", "@qa", ".dotted");
+		mkdirSync(scoped, { recursive: true });
+		writeFileSync(
+			join(scoped, "package.json"),
+			JSON.stringify({ name: "@qa/.dotted", dependencies: { [dep]: "^1" } }),
+		);
+		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+		const r = run(dataDir, "unload", "plugin", dep, "--force");
+		assert.notStrictEqual(r.status, 0, r.output);
+		assert.match(r.output, /@qa\/\.dotted depends on it/);
+	});
+
+	test("unload --force removes a package whose only dependent uses a nested copy", () => {
+		const dep = "c8ctl-plugin-qa-b";
+		const parent = join(dataDir, "plugins", "node_modules", NAME);
+		writePlugin(parent, NAME, { [dep]: "^2.0.0" });
+		writePlugin(join(parent, "node_modules", dep), dep);
+		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+		const r = run(dataDir, "unload", "plugin", dep, "--force");
+		assert.doesNotMatch(r.output, /depends on it/);
+		assert.ok(!existsSync(join(dataDir, "plugins", "node_modules", dep)));
+	});
+
+	test("store guard: load --from a source without a package name exempts no dependency", () => {
+		const dep = "c8ctl-plugin-hoisted-dep";
+		writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME, {
+			[dep]: "^1.0.0",
+		});
+		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+		writeStoreManifest({ [NAME]: "^1.0.0" });
+		writeRegistry([{ name: NAME, source: NAME }]);
+		const r = run(
+			dataDir,
+			"load",
+			"plugin",
+			"--from",
+			"https://example.invalid/plugin.tgz",
+		);
+		assert.match(r.output, /Not modifying the plugin store/);
+	});
+
 	test("store guard: a dependency reached through a nested package of a registered plugin does not block", () => {
 		const dep = "c8ctl-plugin-qa-b";
 		const parent = join(dataDir, "plugins", "node_modules", NAME);
