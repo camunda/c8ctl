@@ -7,10 +7,11 @@ import {
 	lstatSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import semver from "semver";
 import {
@@ -41,7 +42,7 @@ import {
 	readHostRequirement,
 	removePluginFromRegistry,
 } from "../framework/index.ts";
-import { npm } from "../utils/index.ts";
+import { getPackageNameFromTarball, npm } from "../utils/index.ts";
 
 export { getInstalledPluginVersion, getVersionFromSource };
 
@@ -371,7 +372,8 @@ function getPackageNameFromSourceUrl(url: string): string | null {
 
 	if (!sourcePath) return null;
 
-	const packageName = getPackageName(sourcePath);
+	const packageName =
+		getPackageName(sourcePath) ?? getPackageNameFromTarball(sourcePath);
 	if (packageName && packageName.trim() !== "") {
 		return packageName;
 	}
@@ -442,56 +444,95 @@ function getInstalledPluginNames(pluginsDir: string): Set<string> {
 }
 
 /**
- * Extract package name from URL or installed package
- * Tries to read package.json from installed package, falls back to URL parsing.
- * When existingNames is provided, prefers a newly installed plugin not in that set.
+ * Whether the store manifest spec `spec` installs the source `url`. File specs
+ * are compared as resolved paths (npm records them relative to the store);
+ * other specs as text, ignoring npm's `git+` prefix.
+ */
+function specMatchesSource(
+	spec: string,
+	url: string,
+	pluginsDir: string,
+): boolean {
+	const trimmed = spec.trim();
+	if (/^file:/i.test(url)) {
+		let sourcePath: string;
+		try {
+			sourcePath = resolve(fileURLToPath(url));
+		} catch {
+			return false;
+		}
+		const specPath = /^file:\/\//i.test(trimmed)
+			? (() => {
+					try {
+						return fileURLToPath(trimmed);
+					} catch {
+						return null;
+					}
+				})()
+			: resolve(pluginsDir, trimmed.replace(/^file:/i, ""));
+		if (!specPath) return false;
+		const real = (p: string) => {
+			try {
+				return realpathSync(p);
+			} catch {
+				return resolve(p);
+			}
+		};
+		return real(specPath) === real(sourcePath);
+	}
+	const norm = (s: string) => s.replace(/^git\+/i, "").replace(/\/+$/, "");
+	return norm(trimmed) === norm(url.trim());
+}
+
+/**
+ * Name the plugin that `load plugin --from <url>` installed.
+ *
+ * In order: the package.json at the source (a directory or a local tarball);
+ * the store manifest entry whose spec is this source (#1283's dependency
+ * check); the one plugin that appeared with this install and is not already
+ * registered. It never guesses: when none of these names exactly one package,
+ * it throws rather than write the source onto another plugin's registry entry
+ * (#1274).
  */
 function extractPackageNameFromUrl(
 	url: string,
 	pluginsDir: string,
-	existingNames?: Set<string>,
+	existingNames: Set<string>,
 ): string {
 	const sourcePackageName = getPackageNameFromSourceUrl(url);
 	if (sourcePackageName) {
 		return sourcePackageName;
 	}
 
-	// Try to scan node_modules to find the package by reading package.json
-	try {
-		const nodeModulesPath = join(pluginsDir, "node_modules");
-		if (existsSync(nodeModulesPath)) {
-			const dependencyNames = listTopLevelDependencies(pluginsDir);
+	const nodeModulesPath = join(pluginsDir, "node_modules");
+	const dependencyNames = existsSync(nodeModulesPath)
+		? listTopLevelDependencies(pluginsDir)
+		: [];
 
-			if (existingNames) {
-				// Prefer the newly installed plugin (not present before install)
-				for (const dependencyName of dependencyNames) {
-					const pkgPath = resolvePackagePath(nodeModulesPath, dependencyName);
-					const name = getPackageName(pkgPath);
-					if (
-						name &&
-						!existingNames.has(name) &&
-						isC8ctlPluginPackage(pkgPath)
-					) {
-						return name;
-					}
-				}
-			}
+	const bySpec = dependencyNames.filter((name) => {
+		const dep = storeDependencySpec(pluginsDir, name);
+		return dep.kind === "spec" && specMatchesSource(dep.spec, url, pluginsDir);
+	});
+	if (bySpec.length === 1) return bySpec[0];
 
-			// Fallback: return the first valid plugin found
-			for (const dependencyName of dependencyNames) {
-				const pkgPath = resolvePackagePath(nodeModulesPath, dependencyName);
-				if (!isC8ctlPluginPackage(pkgPath)) continue;
-				const name = getPackageName(pkgPath);
-				if (name) return name;
-			}
-		}
-	} catch (_error) {
-		// Fall through to URL-based name extraction
+	const registered = new Set(getRegisteredPlugins().map((p) => p.name));
+	const added = dependencyNames.filter((dependencyName) => {
+		const pkgPath = resolvePackagePath(nodeModulesPath, dependencyName);
+		const name = getPackageName(pkgPath);
+		return (
+			name !== null &&
+			!existingNames.has(name) &&
+			!registered.has(name) &&
+			isC8ctlPluginPackage(pkgPath)
+		);
+	});
+	if (added.length === 1) {
+		return getPackageName(resolvePackagePath(nodeModulesPath, added[0])) ?? "";
 	}
 
-	// Fallback: extract from URL pattern
-	const match = url.match(/\/([^/]+?)(\.git)?$/);
-	return match ? match[1] : url.replace(/[^a-zA-Z0-9-_@/]/g, "-");
+	throw new Error(
+		`Could not determine which plugin ${url} installed; the plugin registry was not changed`,
+	);
 }
 
 /**
@@ -1948,7 +1989,6 @@ export const initPluginCommand = defineCommand(
 	async (ctx, _flags, args) => {
 		const { logger } = ctx;
 		const { mkdirSync, writeFileSync } = await import("node:fs");
-		const { resolve } = await import("node:path");
 
 		const rawName = args.name || "myplugin";
 		// Convention over configuration: plugin name is the suffix after 'c8ctl-plugin-'
