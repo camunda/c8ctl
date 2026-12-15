@@ -459,6 +459,25 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		],
 	},
 	{
+		name: "negated class ending in a range to - ([!.+--]eep/)",
+		patterns: ["[!.+--]eep/"],
+		expect: [
+			["keep/a.bpmn", true],
+			[".eep/a.bpmn", false],
+			["-eep/a.bpmn", false],
+			[",eep/a.bpmn", false],
+		],
+	},
+	{
+		name: "negated class with a range then a literal - ([!a-c-]eep/)",
+		patterns: ["[!a-c-]eep/"],
+		expect: [
+			["keep/a.bpmn", true],
+			["beep/a.bpmn", false],
+			["-eep/a.bpmn", false],
+		],
+	},
+	{
 		name: "negated class with a leading - ([!-.]eep/)",
 		patterns: ["[!-.]eep/"],
 		expect: [
