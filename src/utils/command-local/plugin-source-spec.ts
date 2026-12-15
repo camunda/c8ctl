@@ -23,6 +23,8 @@ function canonical(
 	ref: string,
 ): string | null {
 	const namespace = namespaceWithSlash.slice(0, -1);
+	// GitLab routes (`/-/jobs/artifacts/...`, `/-/archive/...`) are not repos.
+	if (namespace.split("/").includes("-")) return null;
 	if (host !== "gitlab" && namespace.includes("/")) return null;
 	return `${host}:${namespace}/${repo}${ref}`;
 }
@@ -62,7 +64,9 @@ export function normalizePluginSourceSpec(spec: string): string {
 	try {
 		const u = new URL(s);
 		const host = HOSTS[u.hostname.toLowerCase()];
-		if (host && /^(https?|git|ssh):$/i.test(u.protocol)) {
+		// A query string selects content (e.g. `?job=` on GitLab artifact
+		// downloads), so such a URL is never a plain repo reference.
+		if (host && !u.search && /^(https?|git|ssh):$/i.test(u.protocol)) {
 			const m = /^\/((?:[^/]+\/)+)([^/]+?)(?:\.git)?$/.exec(u.pathname);
 			const hosted = m && canonical(host, m[1], m[2], ref);
 			if (hosted) return hosted;

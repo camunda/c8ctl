@@ -84,4 +84,22 @@ describe("normalizePluginSourceSpec", () => {
 			"https://example.com/o/repo.git",
 		);
 	});
+
+	test("keeps artifact URLs with queries or GitLab routes distinct", () => {
+		const a =
+			"https://gitlab.com/g/r/-/jobs/artifacts/main/raw/plugin.tgz?job=plugin-a";
+		const b =
+			"https://gitlab.com/g/r/-/jobs/artifacts/main/raw/plugin.tgz?job=plugin-b";
+		assert.strictEqual(normalizePluginSourceSpec(a), a);
+		assert.notStrictEqual(
+			normalizePluginSourceSpec(a),
+			normalizePluginSourceSpec(b),
+		);
+		assert.strictEqual(
+			normalizePluginSourceSpec("https://github.com/o/repo?x=1"),
+			"https://github.com/o/repo?x=1",
+		);
+		const route = "https://gitlab.com/g/r/-/archive/main/r-main.tgz";
+		assert.strictEqual(normalizePluginSourceSpec(route), route);
+	});
 });
