@@ -168,6 +168,60 @@ describe("CLI behavioural: chat plugin", () => {
 		assert.match(r.stderr, /C8CTL_CHAT_BASE_URL is not set/);
 	});
 
+	test("rejects userinfo in C8CTL_CHAT_BASE_URL without printing the password", async () => {
+		for (const base of [
+			"http://user:s3cr3t-pw@127.0.0.1:9/v1",
+			"https://user:s3cr3t-pw@127.0.0.1:9/v1",
+		]) {
+			for (const extra of [[], ["--json"]]) {
+				const r = await runChat(["--prompt", "hi", ...extra], {
+					C8CTL_CHAT_BASE_URL: base,
+					C8CTL_CHAT_MODEL: "m",
+				});
+				assert.strictEqual(r.code, 1);
+				assert.match(
+					r.stdout + r.stderr,
+					/must not contain a user name or password/,
+				);
+				assert.doesNotMatch(r.stdout + r.stderr, /s3cr3t-pw/);
+			}
+		}
+	});
+
+	test("redacts userinfo of the cluster URL in the MCP gateway error", async () => {
+		const r = await runChat(["--prompt", "hi"], {
+			CAMUNDA_REST_ADDRESS: "http://u:s3cr3t-pw@127.0.0.1:9",
+			C8CTL_CHAT_BASE_URL: "http://127.0.0.1:9/v1",
+			C8CTL_CHAT_MODEL: "m",
+		});
+		assert.strictEqual(r.code, 1);
+		assert.doesNotMatch(r.stdout + r.stderr, /s3cr3t-pw/);
+		assert.match(r.stderr, /MCP gateway at http:\/\/\*\*\*@127\.0\.0\.1:9/);
+	});
+
+	test("redacts a query-string secret of the LLM URL in the fetch error", async () => {
+		const mock = await startMock([]);
+		try {
+			for (const mode of ["text", "json"]) {
+				const r = await runChat(
+					["--prompt", "hi"],
+					{
+						CAMUNDA_REST_ADDRESS: mock.url,
+						C8CTL_CHAT_BASE_URL: "http://127.0.0.1:9/v1?api_key=leaky-key-123",
+						C8CTL_CHAT_MODEL: "m",
+					},
+					"",
+					mode,
+				);
+				assert.strictEqual(r.code, 1);
+				assert.match(r.stdout + r.stderr, /Cannot reach the LLM at/);
+				assert.doesNotMatch(r.stdout + r.stderr, /leaky-key-123/);
+			}
+		} finally {
+			await mock.close();
+		}
+	});
+
 	test("names a missing C8CTL_CHAT_MODEL", async () => {
 		const r = await runChat(["--prompt", "hi"], {
 			C8CTL_CHAT_BASE_URL: "http://127.0.0.1:9/v1",

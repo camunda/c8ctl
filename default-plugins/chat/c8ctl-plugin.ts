@@ -18,6 +18,7 @@
 import { createInterface } from "node:readline";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { redactUrl, redactUrlsInText } from "../../src/core/index.ts";
 import type {} from "../../src/core/runtime.ts";
 import type {
 	PluginCommands,
@@ -81,11 +82,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 // Configuration
 // ---------------------------------------------------------------------------
 
+/** True when a URL carries userinfo (fetch refuses such URLs anyway). */
+function hasUserinfo(value: string): boolean {
+	try {
+		const url = new URL(value);
+		if (url.username || url.password) return true;
+	} catch {
+		// fall through to the textual check
+	}
+	return /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(value);
+}
+
 function readChatConfig(env: NodeJS.ProcessEnv): ChatConfig {
 	const baseUrl = env.C8CTL_CHAT_BASE_URL?.trim();
 	if (!baseUrl) {
 		throw new Error(
 			"C8CTL_CHAT_BASE_URL is not set. Set it to an OpenAI-compatible endpoint, e.g. https://api.openai.com/v1 or http://localhost:11434/v1 (Ollama).",
+		);
+	}
+	if (hasUserinfo(baseUrl)) {
+		throw new Error(
+			`C8CTL_CHAT_BASE_URL must not contain a user name or password (${redactUrl(baseUrl, "(redacted URL)")}). Pass the API key in C8CTL_CHAT_API_KEY instead.`,
 		);
 	}
 	const model = env.C8CTL_CHAT_MODEL?.trim();
@@ -144,7 +161,9 @@ async function complete(
 	} catch (error) {
 		if (signal?.aborted) throw new Error("Cancelled");
 		const message = error instanceof Error ? error.message : String(error);
-		throw new Error(`Cannot reach the LLM at ${url}: ${message}`);
+		throw new Error(
+			`Cannot reach the LLM at ${redactUrl(url, "(redacted URL)")}: ${redactUrlsInText(message, [url])}`,
+		);
 	}
 	const text = await response.text();
 	if (!response.ok) {
@@ -250,7 +269,7 @@ async function connectTools(profile: string | undefined): Promise<ToolRunner> {
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		throw new Error(
-			`Cannot connect to the cluster's MCP gateway at ${url}: ${message}. Check the profile and that the MCP gateway is enabled (Camunda 8.9+).`,
+			`Cannot connect to the cluster's MCP gateway at ${redactUrl(url, "(redacted URL)")}: ${redactUrlsInText(message, [url])}. Check the profile and that the MCP gateway is enabled (Camunda 8.9+).`,
 		);
 	}
 
