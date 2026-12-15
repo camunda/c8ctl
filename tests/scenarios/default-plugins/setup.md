@@ -132,3 +132,30 @@ c8 setup --remove --yes
 
 The local cluster is stopped and purged, and setup's MCP entries, skills,
 Modeler and blueprint files are removed. Exit code 0.
+
+### manual: A malformed download mirror never prints its credentials
+
+```sh
+C8CTL_C8RUN_DOWNLOAD_URL='qauser:topsecret@127.0.0.1:9/' C8CTL_MODELER_DOWNLOAD_URL='qauser:topsecret@127.0.0.1:9/' c8 setup --yes
+```
+
+Run this only in a disposable environment: `--yes` answers every prompt, so
+setup continues after the failed check and runs the remaining eligible steps
+(it may create blueprint files or install skills). The C8Run mirror check
+reports `✗` with "URL must start with http:// or https://"; the Modeler
+reachability check reports `✗` with "Cannot reach (invalid URL)". The C8Run
+and Modeler steps then fail with an invalid-URL diagnostic. Neither
+`qauser` nor `topsecret` appears anywhere in the output.
+
+### manual: A mirror with credentials in its path never prints them
+
+```sh
+C8CTL_C8RUN_DOWNLOAD_URL='http://127.0.0.1:9\qauser:topsecret@evil.example/x' c8 setup --yes
+```
+
+Run this only in a disposable environment: `--yes` answers every prompt, so
+setup does not stop after the diagnostic. Only the C8Run mirror is overridden,
+so other steps (Modeler included) download and install normally. The C8Run
+prerequisite step reports the mirror as invalid ("URL must start with http://
+or https://" or another URL problem); neither `qauser` nor `topsecret` appears
+anywhere in the output, and no request is sent to the mirror.

@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import semver from "semver";
-import { displayUrl } from "../../src/core/index.ts";
+import { displayUrl, hasAtOutsideHttpAuthority } from "../../src/core/index.ts";
 
 export type PrerequisiteId = "node" | "platform" | "network";
 
@@ -170,7 +170,17 @@ function downloadUrlProblem(url: string): string | undefined {
 	} catch {
 		return "not a valid URL";
 	}
+	// A scheme-less `user:pw@host` parses with the username as the scheme;
+	// never quote it back as a protocol.
+	if (hasAtOutsideHttpAuthority(url)) {
+		return /^https?:\/\//i.test(url)
+			? "the URL contains @ outside its host (percent-encode it as %40)"
+			: "URL must start with http:// or https://";
+	}
 	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+		if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) {
+			return "URL must start with http:// or https://";
+		}
 		return `unsupported protocol ${parsed.protocol} (use http or https)`;
 	}
 	if (parsed.username || parsed.password) {
