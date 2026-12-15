@@ -177,6 +177,22 @@ exit: 1
 ✗ Deployment failed
 ```
 
+### With --json, the failure carries a stable code
+
+```sh
+c8 deploy simple.bpmn --json
+```
+
+exit: 1
+
+```expect contains stderr
+"message":"Deployment failed"
+```
+
+```expect contains stderr
+"code":"connection-failed"
+```
+
 ### manual: Deploying the current directory of a Camunda project
 
 ```sh
