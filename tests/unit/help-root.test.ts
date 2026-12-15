@@ -12,6 +12,7 @@ import {
 	HELP_TOPICS,
 	ROOT_HELP_BUDGET_BYTES,
 	renderExamplesTopic,
+	renderHelpTopic,
 	renderRootHelp,
 	showCommandHelp,
 	showHelp,
@@ -204,6 +205,23 @@ describe("short root help", () => {
 			renderExamplesTopic("no-such-thing", plugins),
 			undefined,
 		);
+	});
+
+	test("help examples strips escape sequences from plugin examples", () => {
+		const plugins = fakePlugins(1).map((p) => ({
+			...p,
+			examples: [
+				{
+					command: "c8ctl evil \u001b]0;X\u0007run",
+					description: "Do \u001b[31mthings\u001b[0m",
+				},
+			],
+		}));
+		const page = renderHelpTopic("examples", plugins[0].pluginName, plugins);
+		assert.ok(page?.includes("c8ctl evil run"));
+		assert.ok(page?.includes("Do things"));
+		assert.ok(!page?.includes("\u001b"));
+		assert.ok(!page?.includes("\u0007"));
 	});
 
 	test("env, agents and resources topics carry the moved sections", async () => {

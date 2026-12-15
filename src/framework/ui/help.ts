@@ -961,8 +961,11 @@ export function renderHelpTopic(
 	plugins: readonly PluginCommandInfo[],
 ): string | undefined {
 	switch (topic) {
-		case "examples":
-			return renderExamplesTopic(arg, plugins);
+		case "examples": {
+			// Plugin examples are third-party text: strip escape sequences.
+			const page = renderExamplesTopic(arg, plugins);
+			return page === undefined ? undefined : sanitizeTerminalText(page);
+		}
 		case "env":
 			return renderEnvTopic();
 		case "agents":
@@ -1297,7 +1300,7 @@ function showTopicPage(
 	if (page === undefined) {
 		// Only `examples <target>` can miss: the other topics take no target.
 		logger.error(
-			`No verb or plugin named '${words[0]}'. Run 'c8ctl help examples' for all examples.`,
+			`No verb or plugin named '${sanitizeTerminalText(words[0] ?? "")}'. Run 'c8ctl help examples' for all examples.`,
 		);
 		process.exitCode = 1;
 		return;
@@ -1306,7 +1309,7 @@ function showTopicPage(
 		logger.json({ command: topic, topic, text: page });
 		return;
 	}
-	console.log(page);
+	console.log(sanitizeTerminalText(page));
 }
 
 /**
