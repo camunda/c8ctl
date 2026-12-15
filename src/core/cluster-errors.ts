@@ -211,10 +211,11 @@ export function classifyClusterError(error: unknown): C8ctlError {
 		error,
 		"Request to the cluster failed",
 	).message;
+	const rawProblem = problemOf(error);
 	// A base URL with userinfo: fetch refuses it and quotes the URL, password
 	// included. Report it as a configuration error, without the original
 	// error (its message and stack carry the password).
-	if (CREDENTIALS_IN_URL.test(message)) {
+	if (rawProblem === undefined && CREDENTIALS_IN_URL.test(message)) {
 		// The quoted URL is left out: a raw `@` or space in the password
 		// defeats any pattern-based redaction of it.
 		return new C8ctlError(
@@ -225,14 +226,15 @@ export function classifyClusterError(error: unknown): C8ctlError {
 	}
 	// A URL fetch cannot parse: its message quotes the URL, which may carry
 	// a password (raw `@` or space). Report it without the URL or the cause.
-	if (UNPARSABLE_URL.test(message)) {
+	// Only for a local failure: a cluster rejection (problem detail) that
+	// mentions an invalid URL stays a cluster rejection.
+	if (rawProblem === undefined && UNPARSABLE_URL.test(message)) {
 		return new C8ctlError(
 			"invalid-connection",
 			"The cluster URL is not a valid URL. Check the cluster URL; credentials belong in the authentication settings, not in the URL.",
 			{ field: "baseUrl" },
 		);
 	}
-	const rawProblem = problemOf(error);
 	const problem = rawProblem ? redactProblem(rawProblem) : undefined;
 	const redacted = redactCredentialUrls(redactUrlsInText(message));
 	const changed =

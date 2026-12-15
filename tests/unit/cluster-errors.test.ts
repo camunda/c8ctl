@@ -119,6 +119,24 @@ describe("clusterErrorCode for SDK auth failures", () => {
 });
 
 describe("classifyClusterError: connection and configuration failures", () => {
+	test("a cluster rejection mentioning an invalid URL stays request-rejected", () => {
+		for (const detail of [
+			"Invalid URL in connector property",
+			"Failed to parse URL from variable",
+			"cannot use https://user:pass@x as URL",
+		]) {
+			const error = Object.assign(new Error(detail), {
+				status: 400,
+				title: "INVALID_ARGUMENT",
+				detail,
+			});
+			const result = classifyClusterError(error);
+			assert.equal(result.code, "request-rejected", detail);
+			assert.notEqual(result.field, "baseUrl");
+			assert.ok(result.problem);
+		}
+	});
+
 	test("a TLS protocol mismatch or not-yet-valid certificate is connection-failed", () => {
 		for (const code of ["ERR_SSL_WRONG_VERSION_NUMBER", "CERT_NOT_YET_VALID"]) {
 			const error = new TypeError("fetch failed", {
