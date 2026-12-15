@@ -81,8 +81,14 @@ jobs:
 
       - name: Run every acceptance scenario
         timeout-minutes: 20
-        run: npm run test:scenarios
+        run: |
+          npm run build:dist
+          npm run test:scenarios
         env:
+          # Run the steps against dist/: Node 22 cannot compile-cache the
+          # type-stripped sources, which made each `c8` start ~40% slower
+          # there.
+          C8CTL_TEST_CLI: dist
           CAMUNDA_VERSION: ${{ matrix.camunda }}
           # The throwaway cluster above (#1074).
           C8CTL_INTEGRATION: '1'

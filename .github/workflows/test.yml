@@ -251,8 +251,8 @@ jobs:
 
   integration-test:
     name: Integration Test (Node ${{ matrix.node }} / Camunda ${{ matrix.camunda }} / ${{ matrix.os }} / shard ${{ matrix.shard }})
-    needs: [agentic-revision]
-    if: ${{ !cancelled() && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
+    needs: [agentic-revision, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
     runs-on: ${{ matrix.os }}
     # A shard takes 1-4 minutes, plus the acceptance scenarios on shard 1
     # (below). A hung run fails fast instead of holding the runner for
@@ -388,6 +388,15 @@ jobs:
           echo "Selected scenarios:"; cat "$RUNNER_TEMP/scenarios.txt"
           if [ -s "$RUNNER_TEMP/scenarios.txt" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; fi
 
+      # The scenarios run against dist/ (C8CTL_TEST_CLI below), from
+      # the build job like the unit shards.
+      - name: Download dist
+        if: ${{ steps.scenarios.outputs.run == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
       - name: Run acceptance scenarios
         if: ${{ steps.scenarios.outputs.run == 'true' }}
         # Full runs (push, merge queue, release) run every scenario serially
@@ -398,6 +407,10 @@ jobs:
         shell: bash
         run: xargs -a "$RUNNER_TEMP/scenarios.txt" npm run test:scenarios --
         env:
+          # Run the steps against dist/: Node 22 cannot compile-cache the
+          # type-stripped sources, which made each `c8` start ~40% slower
+          # there.
+          C8CTL_TEST_CLI: dist
           C8CTL_INTEGRATION: '1'
           CAMUNDA_BASE_URL: http://localhost:8080/v2
           CAMUNDA_USERNAME: demo

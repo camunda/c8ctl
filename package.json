@@ -45,6 +45,7 @@
     "copy-plugins": "node -e \"const fs=require('fs');const src='default-plugins';const dest='dist/default-plugins';if(fs.existsSync(src)){fs.cpSync(src,dest,{recursive:true,filter:(s)=>!s.endsWith('.ts')})}\"",
     "copy-templates": "node -e \"const fs=require('fs');const src='src/templates';const dest='dist/templates';if(fs.existsSync(src)){fs.cpSync(src,dest,{recursive:true})}\"",
     "prepublishOnly": "npm run build",
+    "bench:startup": "node --experimental-strip-types scripts/bench-startup.ts",
     "test": "npm run test:unit",
     "test:unit": "npm run build:dist && node --experimental-strip-types scripts/run-unit-tests.ts",
     "test:unit:stress": "npm run test:unit -- --test-concurrency=64",
