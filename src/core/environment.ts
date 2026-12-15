@@ -100,27 +100,67 @@ export function checkWritableDirectory({
 	}
 }
 
-/** The `fetch` subset the reachability check uses. */
 /**
- * A URL safe to print, redacted like the cluster plugin's download URLs:
- * credentials become `***`, and a query string or fragment `?<redacted>`.
+ * True when a value contains an `@` that is not inside an http(s) authority.
+ * A scheme-less value such as `https:pw/segment@host` (username `https`) or
+ * `user:pw@host` parses with the password as host/path, so redaction that
+ * trusts `new URL()` would pass it through verbatim: fail closed instead.
  */
-export function displayUrl(url: string): string {
+export function hasAtOutsideHttpAuthority(value: string): boolean {
+	if (!value.includes("@")) return false;
+	const authority = /^https?:\/\/([^/\\?#]*)/i.exec(value);
+	return !authority || value.lastIndexOf("@") >= authority[0].length;
+}
+
+/**
+ * A URL safe to print: credentials become `***`, and a query string or
+ * fragment `?<redacted>`. A value that cannot be parsed safely (invalid, or
+ * a scheme-less `user:pw@host`) becomes `fallback`.
+ */
+export function redactUrl(value: string, fallback = "(invalid URL)"): string {
+	if (hasAtOutsideHttpAuthority(value)) return fallback;
 	try {
-		const parsed = new URL(url);
-		if (parsed.username || parsed.password) {
-			parsed.username = "***";
-			parsed.password = "";
+		const url = new URL(value);
+		if (url.username || url.password) {
+			url.username = "***";
+			url.password = "";
 		}
-		const query = parsed.search || parsed.hash ? "?<redacted>" : "";
-		parsed.search = "";
-		parsed.hash = "";
-		return `${parsed.toString()}${query}`;
+		const query = url.search || url.hash ? "?<redacted>" : "";
+		url.search = "";
+		url.hash = "";
+		return `${url.toString()}${query}`;
 	} catch {
-		return "(invalid URL)";
+		return fallback;
 	}
 }
 
+/** A URL safe to print (see `redactUrl`). */
+export function displayUrl(url: string): string {
+	return redactUrl(url);
+}
+
+/**
+ * Redacts credentials in any URL embedded in free text, such as an error
+ * message from undici that quotes the request URL verbatim.
+ *
+ * Pass the URLs the caller requested as `knownUrls`: each is replaced verbatim
+ * by its `redactUrl` form first, because a raw `@` or space in a password
+ * defeats the generic pattern below.
+ */
+export function redactUrlsInText(
+	text: string,
+	knownUrls: readonly string[] = [],
+): string {
+	let result = text;
+	for (const known of knownUrls) {
+		if (known && /[@?#]/.test(known)) {
+			result = result.split(known).join(redactUrl(known, "(redacted URL)"));
+		}
+	}
+	return result.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]*@/gi, "$1***@");
+}
+
+/** The `fetch` subset the reachability check uses. */
 export type HeadFetch = (
 	url: string,
 	init: { method: "HEAD"; redirect: "manual"; signal: AbortSignal },

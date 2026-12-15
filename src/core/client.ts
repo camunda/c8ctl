@@ -8,12 +8,14 @@ import {
 	type CamundaOptions,
 	createCamundaClient,
 } from "@camunda8/orchestration-cluster-api";
+import { C8ctlError } from "./c8ctl-error.ts";
 import {
 	type ClusterConfig,
 	resolveClusterConfig,
 	setHeaderCaseInsensitive,
 } from "./config.ts";
 import { resolveEnvBaseUrl } from "./env-address.ts";
+import { normalizeToError } from "./errors.ts";
 import { restBase, trimTrailingSlashes } from "./gateway-base.ts";
 import { getLogger, isRecord } from "./logger.ts";
 import { c8ctl } from "./runtime.ts";
@@ -188,13 +190,40 @@ export function createClient(
 	// the config came from a profile, which must be self-contained: the SDK
 	// would fill every key c8ctl leaves unset (OAuth URL, audience, tenant,
 	// mTLS, …) from process.env.
-	return createClientFromConfig(config, {
-		logLevel: cliSdkLogLevel(),
-		...(connectionFromEnv(profileFlag)
-			? {}
-			: { env: profileSdkEnv(process.env) }),
-		additionalSdkConfig,
-	});
+	try {
+		return createClientFromConfig(config, {
+			logLevel: cliSdkLogLevel(),
+			...(connectionFromEnv(profileFlag)
+				? {}
+				: { env: profileSdkEnv(process.env) }),
+			additionalSdkConfig,
+		});
+	} catch (error) {
+		throw invalidConnection(error);
+	}
+}
+
+/**
+ * The SDK rejects an incomplete configuration with a
+ * `CamundaConfigurationError`; its issues name configuration keys only.
+ * Any other error is returned unchanged.
+ */
+export function invalidConnection(error: unknown): unknown {
+	if (!isRecord(error) || error.name !== "CamundaConfigurationError") {
+		return error;
+	}
+	const issues = Array.isArray(error.errors)
+		? error.errors.filter(isRecord).map((issue) => ({
+				code: issue.code,
+				...(issue.key === undefined ? {} : { key: issue.key }),
+				message: issue.message,
+			}))
+		: [];
+	return new C8ctlError(
+		"invalid-connection",
+		normalizeToError(error, "Invalid cluster configuration").message,
+		{ cause: error, details: { issues } },
+	);
 }
 
 /**

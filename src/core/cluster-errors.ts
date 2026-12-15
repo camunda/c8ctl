@@ -9,8 +9,9 @@ import {
 	isC8ctlError,
 	type ProblemDetail,
 } from "./c8ctl-error.ts";
-import { withAbort } from "./client.ts";
+import { invalidConnection, withAbort } from "./client.ts";
 import { type C8ctlContext, cancelledError } from "./context.ts";
+import { redactUrlsInText } from "./environment.ts";
 import { normalizeToError } from "./errors.ts";
 import { isRecord } from "./logger.ts";
 
@@ -32,7 +33,27 @@ const NETWORK_ERROR_CODES = new Set([
 	"UNABLE_TO_VERIFY_LEAF_SIGNATURE",
 	"UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
 	"ERR_TLS_CERT_ALTNAME_INVALID",
+	"ERR_SSL_WRONG_VERSION_NUMBER",
+	"CERT_NOT_YET_VALID",
 ]);
+
+/** undici's message for a request URL with userinfo (`user:pw@host`). */
+const CREDENTIALS_IN_URL = /URL that includes credentials/i;
+
+/** fetch's message for a request URL it cannot parse; it quotes the URL. */
+const UNPARSABLE_URL = /Failed to parse URL from|Invalid URL/i;
+
+/**
+ * Redact every URL in free text that may carry userinfo. Fails closed: from
+ * a scheme to the last `@` after it (and the rest of that token) is replaced,
+ * so a raw `@` or space in a password cannot leave part of it visible.
+ */
+export function redactCredentialUrls(text: string): string {
+	return text.replace(
+		/\b[a-z][a-z0-9+.-]*:\/\/[\s\S]*@\S*/gi,
+		"(redacted URL)",
+	);
+}
 
 /**
  * The error and its `cause` chain, outermost first (bounded: the SDK
@@ -182,14 +203,60 @@ export function clusterErrorCode(
  */
 export function classifyClusterError(error: unknown): C8ctlError {
 	if (isC8ctlError(error)) return error;
+	const configError = invalidConnection(error);
+	if (isC8ctlError(configError)) return configError;
 	const token = tokenFetchFailureOf(error);
 	if (token) return tokenError(token.status);
-	const problem = problemOf(error);
-	return new C8ctlError(
-		clusterErrorCode(error),
-		normalizeToError(error, "Request to the cluster failed").message,
-		{ cause: error, ...(problem ? { problem } : {}) },
-	);
+	const message = normalizeToError(
+		error,
+		"Request to the cluster failed",
+	).message;
+	const rawProblem = problemOf(error);
+	// A base URL with userinfo: fetch refuses it and quotes the URL, password
+	// included. Report it as a configuration error, without the original
+	// error (its message and stack carry the password).
+	if (rawProblem === undefined && CREDENTIALS_IN_URL.test(message)) {
+		// The quoted URL is left out: a raw `@` or space in the password
+		// defeats any pattern-based redaction of it.
+		return new C8ctlError(
+			"invalid-connection",
+			"The cluster URL must not contain credentials. Remove the user name and password from the URL and configure authentication separately.",
+			{ field: "baseUrl" },
+		);
+	}
+	// A URL fetch cannot parse: its message quotes the URL, which may carry
+	// a password (raw `@` or space). Report it without the URL or the cause.
+	// Only for a local failure: a cluster rejection (problem detail) that
+	// mentions an invalid URL stays a cluster rejection.
+	if (rawProblem === undefined && UNPARSABLE_URL.test(message)) {
+		return new C8ctlError(
+			"invalid-connection",
+			"The cluster URL is not a valid URL. Check the cluster URL; credentials belong in the authentication settings, not in the URL.",
+			{ field: "baseUrl" },
+		);
+	}
+	const problem = rawProblem ? redactProblem(rawProblem) : undefined;
+	const redacted = redactCredentialUrls(redactUrlsInText(message));
+	const changed =
+		redacted !== message ||
+		(rawProblem !== undefined &&
+			JSON.stringify(problem) !== JSON.stringify(rawProblem));
+	return new C8ctlError(clusterErrorCode(error), redacted, {
+		...(changed ? {} : { cause: error }),
+		...(problem ? { problem } : {}),
+	});
+}
+
+/** A problem detail with credentials in its string fields redacted. */
+function redactProblem(problem: ProblemDetail): ProblemDetail {
+	const out: ProblemDetail = {};
+	for (const [key, value] of Object.entries(problem)) {
+		out[key] =
+			typeof value === "string"
+				? redactCredentialUrls(redactUrlsInText(value))
+				: value;
+	}
+	return out;
 }
 
 /**

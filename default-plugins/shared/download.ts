@@ -12,7 +12,15 @@ import {
 } from "node:fs";
 import { platform as osPlatform } from "node:os";
 import { finished } from "node:stream/promises";
-import { isRecord, type Logger } from "../../src/core/index.ts";
+import {
+	hasAtOutsideHttpAuthority,
+	isRecord,
+	type Logger,
+	redactUrl,
+} from "../../src/core/index.ts";
+
+export { redactUrl, redactUrlsInText } from "../../src/core/index.ts";
+
 import {
 	formatBytes,
 	formatBytesOf,
@@ -337,56 +345,6 @@ function fileSizeOrZero(file: string): number {
 	} catch {
 		return 0;
 	}
-}
-
-/**
- * True when a value contains an `@` that is not inside an http(s) authority.
- * A scheme-less value such as `https:pw/segment@host` (username `https`) or
- * `qauser:pw@host` parses with the password as host/path, so redaction that
- * trusts `new URL()` would pass it through verbatim: fail closed instead.
- */
-function hasAtOutsideHttpAuthority(value: string): boolean {
-	if (!value.includes("@")) return false;
-	const authority = /^https?:\/\/([^/\\?#]*)/i.exec(value);
-	return !authority || value.lastIndexOf("@") >= authority[0].length;
-}
-
-export function redactUrl(value: string, fallback = "(invalid URL)"): string {
-	if (hasAtOutsideHttpAuthority(value)) return fallback;
-	try {
-		const url = new URL(value);
-		if (url.username || url.password) {
-			url.username = "***";
-			url.password = "";
-		}
-		const query = url.search || url.hash ? "?<redacted>" : "";
-		url.search = "";
-		url.hash = "";
-		return `${url.toString()}${query}`;
-	} catch {
-		return fallback;
-	}
-}
-
-/**
- * Redacts credentials in any URL embedded in free text, such as an error
- * message from undici that quotes the request URL verbatim.
- *
- * Pass the URLs the caller requested as `knownUrls`: each is replaced verbatim
- * by its `redactUrl` form first, because a raw `@` or space in a password
- * defeats the generic pattern below.
- */
-export function redactUrlsInText(
-	text: string,
-	knownUrls: readonly string[] = [],
-): string {
-	let result = text;
-	for (const known of knownUrls) {
-		if (known && /[@?#]/.test(known)) {
-			result = result.split(known).join(redactUrl(known, "(redacted URL)"));
-		}
-	}
-	return result.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]*@/gi, "$1***@");
 }
 
 function invalidDownloadUrlReason(value: string): string | null {

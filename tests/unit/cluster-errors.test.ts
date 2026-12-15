@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, test } from "node:test";
-import { clusterErrorCode } from "../../src/core/index.ts";
+import {
+	classifyClusterError,
+	clusterErrorCode,
+	displayUrl,
+	redactUrlsInText,
+} from "../../src/core/index.ts";
+import { c8WithOptions } from "../utils/cli.ts";
 
 /** The SDK's shape for an auth failure: AuthSdkError → CamundaAuthError → cause. */
 function authSdkError(cause: unknown, code = "TOKEN_FETCH_FAILED"): Error {
@@ -106,5 +115,177 @@ describe("clusterErrorCode for SDK auth failures", () => {
 			clusterErrorCode({ status: 400, title: "INVALID_ARGUMENT" }),
 			"request-rejected",
 		);
+	});
+});
+
+describe("classifyClusterError: connection and configuration failures", () => {
+	test("a cluster rejection mentioning an invalid URL stays request-rejected", () => {
+		for (const detail of [
+			"Invalid URL in connector property",
+			"Failed to parse URL from variable",
+			"cannot use https://user:pass@x as URL",
+		]) {
+			const error = Object.assign(new Error(detail), {
+				status: 400,
+				title: "INVALID_ARGUMENT",
+				detail,
+			});
+			const result = classifyClusterError(error);
+			assert.equal(result.code, "request-rejected", detail);
+			assert.notEqual(result.field, "baseUrl");
+			assert.ok(result.problem);
+		}
+	});
+
+	test("a TLS protocol mismatch or not-yet-valid certificate is connection-failed", () => {
+		for (const code of ["ERR_SSL_WRONG_VERSION_NUMBER", "CERT_NOT_YET_VALID"]) {
+			const error = new TypeError("fetch failed", {
+				cause: Object.assign(new Error(code), { code }),
+			});
+			assert.equal(clusterErrorCode(error), "connection-failed");
+			assert.equal(classifyClusterError(error).code, "connection-failed");
+		}
+	});
+
+	test("an incomplete configuration is invalid-connection", () => {
+		const error = Object.assign(
+			new Error("CONFIG_MISSING_REQUIRED: Missing CAMUNDA_CLIENT_SECRET"),
+			{ name: "CamundaConfigurationError", errors: [] },
+		);
+		assert.equal(classifyClusterError(error).code, "invalid-connection");
+	});
+
+	test("a base URL with userinfo is invalid-connection and redacted", () => {
+		const error = new TypeError(
+			"Request cannot be constructed from a URL that includes credentials: http://user:s3cret@127.0.0.1:59999/v2/x",
+		);
+		const result = classifyClusterError(error);
+		assert.equal(result.code, "invalid-connection");
+		assert.equal(result.field, "baseUrl");
+		assert.ok(!JSON.stringify(result.toJSON()).includes("s3cret"));
+		assert.ok(!(result.stack ?? "").includes("s3cret"));
+		assert.equal(result.cause, undefined);
+	});
+
+	test("a real Request error for a password with a raw @ or space leaks nothing", () => {
+		for (const [url, secret] of [
+			["http://user:first@s3cret@127.0.0.1:1/v2/x", "s3cret"],
+			["http://user:my s3cret@127.0.0.1:1/v2/x", "s3cret"],
+		] as const) {
+			let caught: unknown;
+			try {
+				new Request(url);
+			} catch (error) {
+				caught = error;
+			}
+			assert.ok(caught, "Request must reject a URL with credentials");
+			const result = classifyClusterError(caught);
+			assert.equal(result.code, "invalid-connection");
+			assert.ok(!result.message.includes(secret));
+			assert.ok(!(result.stack ?? "").includes(secret));
+			assert.ok(!JSON.stringify(result.toJSON()).includes(secret));
+		}
+	});
+
+	test("a problem detail quoting a URL with credentials is redacted", () => {
+		const error = Object.assign(new Error("rejected"), {
+			status: 400,
+			title: "INVALID_ARGUMENT",
+			detail: "cannot fetch https://u:pw-s3cret@host/x",
+			instance: "https://u:pw-s3cret@host/i",
+		});
+		const result = classifyClusterError(error);
+		assert.equal(result.code, "request-rejected");
+		assert.ok(!JSON.stringify(result.toJSON()).includes("s3cret"));
+		assert.equal(result.cause, undefined);
+	});
+
+	test("an unparsable URL with credentials is invalid-connection and leaks nothing", () => {
+		for (const [url, secret] of [
+			["http://user:s3cret@[bad/v2/x", "s3cret"],
+			["http://user:my s3cret@bad host/v2/x", "s3cret"],
+		] as const) {
+			let caught: unknown;
+			try {
+				new Request(url);
+			} catch (error) {
+				caught = error;
+			}
+			assert.ok(caught, "Request must reject the URL");
+			const result = classifyClusterError(caught);
+			assert.equal(result.code, "invalid-connection");
+			assert.equal(result.cause, undefined);
+			assert.ok(!result.message.includes(secret));
+			assert.ok(!(result.stack ?? "").includes(secret));
+			assert.ok(!JSON.stringify(result.toJSON()).includes(secret));
+		}
+	});
+
+	test("problem fields with a raw @ or space in the password are redacted", () => {
+		for (const url of [
+			"http://u:first@s3cret@host/x",
+			"http://u:my s3cret@host/x",
+		]) {
+			const error = Object.assign(new Error("rejected"), {
+				status: 400,
+				title: "INVALID_ARGUMENT",
+				detail: `cannot fetch ${url} now`,
+				instance: url,
+			});
+			const result = classifyClusterError(error);
+			assert.ok(!JSON.stringify(result.toJSON()).includes("s3cret"), url);
+			assert.ok(!result.message.includes("s3cret"));
+		}
+	});
+
+	test("other messages quoting a URL with credentials are redacted", () => {
+		const result = classifyClusterError(
+			new Error("boom at https://u:s3cret@host/path"),
+		);
+		assert.ok(!result.message.includes("s3cret"));
+		assert.equal(result.cause, undefined);
+	});
+});
+
+describe("URL redaction", () => {
+	test("displayUrl redacts userinfo and fails closed on scheme-less userinfo", () => {
+		assert.equal(
+			displayUrl("http://u:pw@host:1/a?x=1"),
+			"http://***@host:1/a?<redacted>",
+		);
+		assert.equal(displayUrl("user:pw@host"), "(invalid URL)");
+	});
+
+	test("redactUrlsInText redacts URLs inside free text", () => {
+		assert.equal(
+			redactUrlsInText("failed: http://u:pw@h/x and more"),
+			"failed: http://***@h/x and more",
+		);
+	});
+});
+
+describe("CLI: incomplete OAuth configuration", () => {
+	test("list process-instances --json fails with invalid-connection before any request", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-oauth-config-"));
+		try {
+			const result = await c8WithOptions(
+				{
+					env: {
+						C8CTL_DATA_DIR: dataDir,
+						CAMUNDA_REST_ADDRESS: "http://127.0.0.1:1",
+						CAMUNDA_AUTH_STRATEGY: "OAUTH",
+						CAMUNDA_CLIENT_ID: "client-id",
+						CAMUNDA_CLIENT_SECRET: undefined,
+					},
+				},
+				"list",
+				"process-instances",
+				"--json",
+			);
+			assert.equal(result.status, 1, result.stdout + result.stderr);
+			assert.match(result.stderr, /"code":"invalid-connection"/);
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
 	});
 });
