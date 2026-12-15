@@ -1230,64 +1230,89 @@ describe("limbo plugins are adopted (#1049)", () => {
 		assert.doesNotMatch(r.output, /Not modifying the plugin store/);
 	});
 
-	test("npm omit/production config never prunes existing plugins", () => {
-		const keepDev = "c8ctl-plugin-keep-dev";
-		const keepOpt = "c8ctl-plugin-keep-opt";
-		writePlugin(join(dataDir, "src-dev"), keepDev);
-		writePlugin(join(dataDir, "src-opt"), keepOpt);
-		const pluginsDir = join(dataDir, "plugins");
-		rmSync(join(pluginsDir, "node_modules"), { recursive: true, force: true });
-		const victim = join(dataDir, "src-victim");
-		writePlugin(victim, NAME);
-		writeFileSync(
-			join(pluginsDir, "package.json"),
-			JSON.stringify({
-				dependencies: { [NAME]: "file:../src-victim" },
-				devDependencies: { [keepDev]: "file:../src-dev" },
-				optionalDependencies: { [keepOpt]: "file:../src-opt" },
-			}),
-		);
-		const inv = buildNpmInvocation({
-			args: ["install", "--prefix", pluginsDir],
-		});
-		// On Windows (shell: true) pass one pre-built command line with no
-		// argument array, as npm-exec.ts does, to avoid DEP0190.
-		const setup = spawnSync(
-			inv.shell ? [inv.command, ...inv.args].join(" ") : inv.command,
-			inv.shell ? [] : inv.args,
-			{
-				encoding: "utf-8",
-				shell: inv.shell,
-				...(inv.cwd ? { cwd: inv.cwd } : {}),
-				env: { ...process.env, npm_config_offline: "true" },
-			},
-		);
-		assert.strictEqual(setup.status, 0, `${setup.stdout}${setup.stderr}`);
-		writeRegistry([
-			{ name: NAME, source: "file:../src-victim" },
-			{ name: keepDev, source: "file:../src-dev" },
-			{ name: keepOpt, source: "file:../src-opt" },
-		]);
-		const r = runWithEnv(
-			dataDir,
+	// Each omission setting on its own, and all together: `--omit=optional`
+	// alone is the path a user's npmrc most often sets. The unit matrix runs
+	// this on Windows with the newest Node (and its bundled npm), where npm
+	// prints config deprecation warnings; they must never fail the command.
+	for (const [label, omitEnv] of [
+		["npm_config_omit=optional", { npm_config_omit: "optional" }],
+		["npm_config_omit=dev", { npm_config_omit: "dev" }],
+		["npm_config_production=true", { npm_config_production: "true" }],
+		["NODE_ENV=production", { NODE_ENV: "production" }],
+		[
+			"omit=dev,optional with production config",
 			{
 				npm_config_omit: "dev,optional",
 				npm_config_production: "true",
 				NODE_ENV: "production",
 			},
-			"unload",
-			"plugin",
-			NAME,
-		);
-		assert.strictEqual(r.status, 0, r.output);
-		for (const kept of [keepDev, keepOpt]) {
-			assert.ok(
-				existsSync(join(pluginsDir, "node_modules", kept)),
-				`${kept} must stay installed: ${r.output}`,
+		],
+	] as const) {
+		test(`npm config ${label} never prunes existing plugins`, () => {
+			const keepDev = "c8ctl-plugin-keep-dev";
+			const keepOpt = "c8ctl-plugin-keep-opt";
+			writePlugin(join(dataDir, "src-dev"), keepDev);
+			writePlugin(join(dataDir, "src-opt"), keepOpt);
+			const pluginsDir = join(dataDir, "plugins");
+			rmSync(join(pluginsDir, "node_modules"), {
+				recursive: true,
+				force: true,
+			});
+			const victim = join(dataDir, "src-victim");
+			writePlugin(victim, NAME);
+			writeFileSync(
+				join(pluginsDir, "package.json"),
+				JSON.stringify({
+					dependencies: { [NAME]: "file:../src-victim" },
+					devDependencies: { [keepDev]: "file:../src-dev" },
+					optionalDependencies: { [keepOpt]: "file:../src-opt" },
+				}),
 			);
-		}
-		assert.ok(!existsSync(join(pluginsDir, "node_modules", NAME)), r.output);
-	});
+			const inv = buildNpmInvocation({
+				args: ["install", "--prefix", pluginsDir],
+			});
+			// On Windows (shell: true) pass one pre-built command line with no
+			// argument array, as npm-exec.ts does, to avoid DEP0190.
+			const setup = spawnSync(
+				inv.shell ? [inv.command, ...inv.args].join(" ") : inv.command,
+				inv.shell ? [] : inv.args,
+				{
+					encoding: "utf-8",
+					shell: inv.shell,
+					...(inv.cwd ? { cwd: inv.cwd } : {}),
+					env: { ...process.env, npm_config_offline: "true" },
+				},
+			);
+			assert.strictEqual(setup.status, 0, `${setup.stdout}${setup.stderr}`);
+			for (const kept of [keepDev, keepOpt, NAME]) {
+				assert.ok(
+					existsSync(join(pluginsDir, "node_modules", kept)),
+					`setup must install ${kept}: ${setup.stdout}${setup.stderr}`,
+				);
+			}
+			writeRegistry([
+				{ name: NAME, source: "file:../src-victim" },
+				{ name: keepDev, source: "file:../src-dev" },
+				{ name: keepOpt, source: "file:../src-opt" },
+			]);
+			const r = runWithEnv(dataDir, omitEnv, "unload", "plugin", NAME);
+			assert.strictEqual(r.status, 0, r.output);
+			assert.doesNotMatch(r.output, /npm (ERR!|error)/i, r.output);
+			for (const kept of [keepDev, keepOpt]) {
+				assert.ok(
+					existsSync(join(pluginsDir, "node_modules", kept)),
+					`${kept} must stay installed: ${r.output}`,
+				);
+			}
+			assert.ok(!existsSync(join(pluginsDir, "node_modules", NAME)), r.output);
+			const manifest: { optionalDependencies?: Record<string, string> } =
+				JSON.parse(readFileSync(join(pluginsDir, "package.json"), "utf-8"));
+			assert.ok(
+				manifest.optionalDependencies?.[keepOpt],
+				`the store manifest must keep ${keepOpt}: ${JSON.stringify(manifest)}`,
+			);
+		});
+	}
 
 	afterEach(() => {
 		rmSync(dataDir, { recursive: true, force: true });
