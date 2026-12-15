@@ -1,0 +1,235 @@
+/**
+ * OpenAPI schema walking shared by the runtime extension adapter
+ * (`services/extension-spec.ts`) and the SDK spec metadata catalogues
+ * (`command-local/spec-metadata-docs.ts`): parameter docs and request and
+ * response field trees from a document holding `#/components/schemas`.
+ */
+
+import { C8ctlError, isRecord } from "../../core/index.ts";
+import type {
+	ApiParamDoc,
+	ApiSchemaField,
+} from "../command-local/api-catalog.ts";
+
+/** A JSON object of an OpenAPI document. */
+export type SpecJson = Record<string, unknown>;
+type Json = SpecJson;
+
+/** The `invalid-spec` error of a spec that cannot be read. */
+export function invalidSpec(message: string, cause?: unknown): C8ctlError {
+	return new C8ctlError("invalid-spec", message, {
+		...(cause !== undefined && { cause }),
+	});
+}
+
+/** Follow a local JSON pointer (`#/a/b`) in `doc`. */
+export function specPointer(doc: Json, ref: string): unknown {
+	if (!ref.startsWith("#")) {
+		throw invalidSpec(
+			`The spec references another document (${ref}); only local references (#/…) are supported. Bundle the spec first.`,
+		);
+	}
+	let node: unknown = doc;
+	for (const raw of ref.slice(1).split("/").filter(Boolean)) {
+		const key = decodeURIComponent(raw).replace(/~1/g, "/").replace(/~0/g, "~");
+		if (!isRecord(node) && !Array.isArray(node)) {
+			throw invalidSpec(`Unresolvable reference ${ref}`);
+		}
+		node = Reflect.get(node, key);
+		if (node === undefined) throw invalidSpec(`Unresolvable reference ${ref}`);
+	}
+	return node;
+}
+
+/** How deep a schema field tree goes before it stops. */
+const MAX_SCHEMA_DEPTH = 8;
+
+/** An object schema's properties and required names, merged through `$ref`, `allOf`, `oneOf`, `anyOf`. */
+interface ObjectShape {
+	properties: Map<string, unknown>;
+	required: Set<string>;
+}
+
+/** A schema with its `$ref`s followed; `refs` collects the refs passed. */
+export function resolveSchema(
+	doc: Json,
+	schema: unknown,
+	refs: string[],
+): Json | undefined {
+	let current = schema;
+	while (isRecord(current) && typeof current.$ref === "string") {
+		if (refs.includes(current.$ref)) return undefined;
+		refs.push(current.$ref);
+		current = specPointer(doc, current.$ref);
+	}
+	return isRecord(current) ? current : undefined;
+}
+
+function collectObject(
+	doc: Json,
+	schema: unknown,
+	shape: ObjectShape,
+	required: boolean,
+	done: Map<unknown, boolean> = new Map(),
+): void {
+	if (!isRecord(schema)) return;
+	// Each schema is collected once per shape (again only to add its
+	// required names): shared references stay linear and cycles end.
+	const prior = done.get(schema);
+	if (prior === true || (prior === false && !required)) return;
+	done.set(schema, required);
+	if (typeof schema.$ref === "string") {
+		collectObject(doc, specPointer(doc, schema.$ref), shape, required, done);
+		// OpenAPI 3.0 ignores keywords beside `$ref`; 3.1 applies them too.
+		if (!refSiblingsApply(doc)) return;
+	}
+	if (isRecord(schema.properties)) {
+		for (const [name, prop] of Object.entries(schema.properties)) {
+			if (!shape.properties.has(name)) shape.properties.set(name, prop);
+		}
+	}
+	if (required && Array.isArray(schema.required)) {
+		for (const r of schema.required)
+			if (typeof r === "string") shape.required.add(r);
+	}
+	if (Array.isArray(schema.allOf)) {
+		for (const sub of schema.allOf)
+			collectObject(doc, sub, shape, required, done);
+	}
+	// A union's fields are the fields of any variant; none is required.
+	for (const key of ["oneOf", "anyOf"]) {
+		const list = schema[key];
+		if (Array.isArray(list)) {
+			for (const sub of list) collectObject(doc, sub, shape, false, done);
+		}
+	}
+}
+
+/** Computed schema types, per schema object (a schema belongs to one document). */
+const typeCache = new WeakMap<object, string>();
+
+/** The JSON type of a resolved schema, e.g. `string`, `object`, `array<integer>`. */
+export function schemaType(
+	doc: Json,
+	s: Json,
+	visiting: Set<unknown> = new Set(),
+): string {
+	const cached = typeCache.get(s);
+	if (cached !== undefined) return cached;
+	// A schema already on the path (an array of itself) ends the recursion.
+	if (visiting.has(s)) return "unknown";
+	visiting.add(s);
+	const type = computeSchemaType(doc, s, visiting);
+	visiting.delete(s);
+	typeCache.set(s, type);
+	return type;
+}
+
+function computeSchemaType(doc: Json, s: Json, visiting: Set<unknown>): string {
+	const t = Array.isArray(s.type)
+		? s.type.filter((x) => x !== "null")[0]
+		: s.type;
+	if (t === "array") {
+		const items = resolveSchema(doc, s.items, []);
+		return `array<${items ? schemaType(doc, items, visiting) : "unknown"}>`;
+	}
+	if (typeof t === "string") return t;
+	if (isRecord(s.properties)) return "object";
+	if (Array.isArray(s.allOf)) {
+		// A wrapper (`allOf: [{ $ref: Key }]` plus a description) has the
+		// type of what it wraps; a merge of objects is an object.
+		const types = new Set(
+			s.allOf.map((v) => {
+				const r = resolveSchema(doc, v, []);
+				return r ? schemaType(doc, r, visiting) : "object";
+			}),
+		);
+		const only = types.size === 1 ? [...types][0] : undefined;
+		return only && only !== "unknown" ? only : "object";
+	}
+	const variants: unknown = Array.isArray(s.oneOf) ? s.oneOf : s.anyOf;
+	if (Array.isArray(variants)) {
+		const types = new Set(
+			variants.map((v) => {
+				const r = resolveSchema(doc, v, []);
+				return r ? schemaType(doc, r, visiting) : "object";
+			}),
+		);
+		return types.size === 1 ? [...types][0] : "union";
+	}
+	return "unknown";
+}
+
+/**
+ * The fields of an object schema (or of an array's items), as a finite
+ * tree: a `$ref` already on the path, or the depth limit, stops nesting.
+ */
+export function schemaFields(
+	doc: Json,
+	schema: unknown,
+	refs: readonly string[],
+	depth: number,
+): ApiSchemaField[] | undefined {
+	if (depth > MAX_SCHEMA_DEPTH) return undefined;
+	const seen = [...refs];
+	const s = resolveSchema(doc, schema, seen);
+	if (!s) return undefined;
+	const type = schemaType(doc, s);
+	if (type.startsWith("array<")) {
+		return schemaFields(doc, s.items, seen, depth);
+	}
+	const shape: ObjectShape = { properties: new Map(), required: new Set() };
+	// The unresolved schema, so 3.1 keywords beside its `$ref` count too.
+	collectObject(doc, schema, shape, true);
+	if (shape.properties.size === 0) return undefined;
+	return [...shape.properties].map(([name, prop]) => {
+		const propRefs = [...seen];
+		const resolved = resolveSchema(doc, prop, propRefs);
+		const description =
+			(isRecord(prop) && typeof prop.description === "string"
+				? prop.description
+				: undefined) ??
+			(resolved && typeof resolved.description === "string"
+				? resolved.description
+				: undefined);
+		const fields = resolved
+			? schemaFields(doc, prop, seen, depth + 1)
+			: undefined;
+		return {
+			name,
+			type: resolved ? schemaType(doc, resolved) : "object",
+			required: shape.required.has(name),
+			...(description && { description: description.trim() }),
+			...(fields && fields.length > 0 && { fields }),
+		};
+	});
+}
+
+/** The documentation of a parameter object. */
+export function specParamDoc(doc: Json, p: Json): ApiParamDoc {
+	const schema = resolveSchema(doc, p.schema, []);
+	const example =
+		p.example ??
+		(isRecord(p.examples)
+			? Object.values(p.examples)
+					.map((e) => (isRecord(e) ? e.value : undefined))
+					.find((v) => v !== undefined)
+			: undefined) ??
+		schema?.example;
+	return {
+		name: String(p.name),
+		in: p.in === "path" ? "path" : "query",
+		required: p.in === "path" || p.required === true,
+		...(schema && { type: schemaType(doc, schema) }),
+		...(typeof p.description === "string" && {
+			description: p.description.trim(),
+		}),
+		...(example !== undefined && { example }),
+	};
+}
+
+/** Whether keywords beside `$ref` apply (OpenAPI 3.1 and later). */
+export function refSiblingsApply(doc: Json): boolean {
+	const version = typeof doc.openapi === "string" ? doc.openapi : "";
+	return !/^3\.0(\.|$)/.test(version) && !version.startsWith("2");
+}

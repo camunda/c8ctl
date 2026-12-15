@@ -703,7 +703,8 @@ describe("Passthrough plugin contract (#366)", () => {
 			const lines = result.stdout
 				.split("\n")
 				.filter(
-					(l) => l.startsWith("complete -c c8") && l.includes("-l profile"),
+					(l) =>
+						l.startsWith("complete -c c8") && /(^|\s)-l profile(\s|$)/.test(l),
 				);
 			assert.ok(lines.length > 0, "expected fish completion for --profile");
 			for (const line of lines) {

@@ -6,6 +6,7 @@
 
 import { specMetadata } from "@camunda8/hub-api/spec-metadata";
 import { createRefreshableApiCatalog } from "./catalog-cache.ts";
+import { withSpecMetadataDocs } from "./spec-metadata-docs.ts";
 
 /**
  * The Camunda Hub Public API catalogue: the SDK's, or one refreshed from a
@@ -13,7 +14,12 @@ import { createRefreshableApiCatalog } from "./catalog-cache.ts";
  */
 export const hubApiCatalog = createRefreshableApiCatalog({
 	namespace: "hub",
-	operations: specMetadata.operations,
+	// Parameter docs, body field flags and the response tree come from the
+	// SDK's component schemas.
+	operations: withSpecMetadataDocs(
+		specMetadata.operations,
+		specMetadata.schemas,
+	),
 	specHash: specMetadata.specHash,
 	// `x-added-in-version` is a Camunda version (e.g. 8.10).
 	versionProduct: "Camunda",

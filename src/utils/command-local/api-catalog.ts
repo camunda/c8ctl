@@ -50,8 +50,8 @@ export interface ApiSpecOperation {
 	readonly vendorExtensions?: Readonly<Record<string, unknown>>;
 	/**
 	 * Documentation of the path and query parameters (description, example,
-	 * type), when the source has it. The SDK spec metadata does not carry it
-	 * yet; extension specs do.
+	 * type), when the source has it: the SDK spec metadata
+	 * (`spec-metadata-docs.ts`) and extension specs.
 	 */
 	readonly parameterDocs?: readonly ApiParamDoc[];
 	/**
