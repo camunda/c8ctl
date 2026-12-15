@@ -1,6 +1,6 @@
 ---
 cluster: true
-fixtures: deploy-scenario, invalid-process.bpmn, simple-user-task.bpmn
+fixtures: deploy-scenario, deploy-scenario-redeploy, invalid-process.bpmn, simple-user-task.bpmn
 ---
 
 # Deploy, run and delete against a cluster
@@ -14,7 +14,7 @@ Prerequisites: a disposable cluster (`C8CTL_INTEGRATION=1`,
 `CAMUNDA_BASE_URL`). The fixture directory `deploy-scenario` (process
 `scenario-order`, decision requirements `scenario-approval` with decision
 `scenario_approval_decision`, form `scenario-order-form`) and
-`invalid-process.bpmn` (rejected by the engine) are copied into the working
+`invalid-process.bpmn` (rejected by the engine) and `deploy-scenario-redeploy` (a changed `scenario-order`) are copied into the working
 directory.
 
 ## Phase 1: deploy
