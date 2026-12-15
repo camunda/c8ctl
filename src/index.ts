@@ -270,9 +270,6 @@ function commandContext({
 }
 
 /**
- * Main CLI handler
- */
-/**
  * The `--profile` value given before the verb, else after it (`--profile x`
  * or `--profile=x`), read before any command's flag table is known.
  */
@@ -293,6 +290,9 @@ function earlyProfileFlag(
 	return undefined;
 }
 
+/**
+ * Main CLI handler
+ */
 async function main() {
 	// Load session state from disk at startup
 	loadSessionState();
