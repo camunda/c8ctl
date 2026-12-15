@@ -87,20 +87,86 @@ function readUserFile(path: string, field: string): Buffer {
 	}
 }
 
+/**
+ * `JSON.parse` that refuses an integer literal JavaScript cannot represent
+ * exactly (beyond Number.MAX_SAFE_INTEGER), instead of rounding it.
+ */
+function parseExactJson(text: string, field: string): unknown {
+	const reviver = (
+		key: string,
+		value: unknown,
+		context?: { source?: string },
+	): unknown => {
+		const source = context?.source;
+		if (
+			typeof value === "number" &&
+			source !== undefined &&
+			losesIntegerPrecision(source, value)
+		) {
+			throw new UnsafeIntegerError(source, key);
+		}
+		return value;
+	};
+	try {
+		return JSON.parse(text, reviver);
+	} catch (error) {
+		if (error instanceof UnsafeIntegerError) {
+			throw invalid(unsafeIntegerMessage(`--${field}`, error.source), field);
+		}
+		throw invalid(
+			`--${field} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+			field,
+		);
+	}
+}
+
+/**
+ * Whether the numeric literal `source` cannot be sent exactly: it overflows
+ * to a non-finite double (sent as `null`), or it denotes an integer outside
+ * the safe range written with more significant digits than a double holds,
+ * however it is spelled (`9007199254740993`, `9007199254740993.0`,
+ * `.9007199254740993e16`). Such an integer is refused even when the double
+ * equals it, because `JSON.stringify` may print it differently
+ * (`1000000000000000128` is sent as `1000000000000000100`). Non-integer
+ * literals and short scientific values (`1e20`, `6.02e23`) are accepted.
+ */
+function losesIntegerPrecision(source: string, value: number): boolean {
+	if (!Number.isFinite(value)) return true;
+	if (Number.isSafeInteger(value)) return false;
+	const m = /^\s*([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?\s*$/.exec(source);
+	if (!m) return false;
+	const [, , intPart = "", frac = "", expText = "0"] = m;
+	if (intPart === "" && frac === "") return false;
+	let mantissa = (intPart + frac).replace(/^0+(?=\d)/, "");
+	let exp = Number(expText) - frac.length;
+	while (exp < 0 && mantissa.length > 1 && mantissa.endsWith("0")) {
+		mantissa = mantissa.slice(0, -1);
+		exp++;
+	}
+	if (exp < 0) return false; // a fraction remains: not an integer literal
+	// A literal with at most 15 significant digits (`1e300`, `6.02e23`) is
+	// scientific shorthand: the double nearest to it is what was meant.
+	return mantissa.replace(/^0+/, "").replace(/0+$/, "").length > 15;
+}
+
+class UnsafeIntegerError extends Error {
+	readonly source: string;
+	constructor(source: string, key: string) {
+		super(`unsafe integer ${source} at ${key}`);
+		this.source = source;
+	}
+}
+
+function unsafeIntegerMessage(where: string, digits: string): string {
+	return `${where}: ${digits} is not finite or is outside the range c8ctl can send exactly (±${Number.MAX_SAFE_INTEGER})`;
+}
+
 /** Parse `--body`: inline JSON, or `@<path>` to read JSON from a file. */
 function parseBody(raw: string): Record<string, unknown> {
 	const text = raw.startsWith("@")
 		? readUserFile(raw.slice(1), "body").toString("utf8")
 		: raw;
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(text);
-	} catch (error) {
-		throw invalid(
-			`--body is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
-			"body",
-		);
-	}
+	const parsed = parseExactJson(text, "body");
 	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
 		throw invalid("--body must be a JSON object", "body");
 	}
@@ -185,8 +251,11 @@ function bodyFlagValue(f: ApiBodyFlag, raw: string): unknown {
 				? /^-?\d+$/
 				: /^-?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?$/;
 		const n = Number(raw);
-		if (!pattern.test(raw.trim()) || !Number.isFinite(n)) {
+		if (!pattern.test(raw.trim()) || Number.isNaN(n)) {
 			throw invalid(`--${f.flag} must be a ${f.type}`, f.flag);
+		}
+		if (losesIntegerPrecision(raw, n)) {
+			throw invalid(unsafeIntegerMessage(`--${f.flag}`, raw.trim()), f.flag);
 		}
 		return n;
 	}
@@ -195,14 +264,7 @@ function bodyFlagValue(f: ApiBodyFlag, raw: string): unknown {
 		if (raw === "false") return false;
 		throw invalid(`--${f.flag} must be true or false`, f.flag);
 	}
-	try {
-		return JSON.parse(raw);
-	} catch (error) {
-		throw invalid(
-			`--${f.flag} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
-			f.flag,
-		);
-	}
+	return parseExactJson(raw, f.flag);
 }
 
 /** The body fields given as flags, or undefined when none is. */
