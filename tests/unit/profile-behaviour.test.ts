@@ -28,10 +28,13 @@ describe("CLI behavioural: list profiles", () => {
 		assert.ok(result.stdout.includes("URL"), 'Expected "URL" column header');
 	});
 
-	test("with no profiles, hints at a command that exists (#1277)", async () => {
+	test("with no profiles, hints at a command that exists", async () => {
 		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-no-profiles-"));
 		try {
-			const env = { C8CTL_DATA_DIR: dataDir };
+			const env = {
+				C8CTL_DATA_DIR: dataDir,
+				C8CTL_MODELER_DIR: join(dataDir, "no-modeler"),
+			};
 			const removed = await c8WithEnv(env, "remove", "profile", "local");
 			assert.strictEqual(removed.status, 0, `stderr: ${removed.stderr}`);
 			const result = await c8WithEnv(env, "list", "profiles");

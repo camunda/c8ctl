@@ -442,6 +442,63 @@ exit: 1
 Profile name required. Usage: c8 remove profile <name>
 ```
 
+### Remove the prod profile
+
+```sh
+c8 remove profile prod
+```
+
+```expect contains
+Profile 'prod' removed
+```
+
+### Remove the gateway profile
+
+```sh
+c8 remove profile gateway
+```
+
+```expect contains
+Profile 'gateway' removed
+```
+
+### Remove the envprofile profile
+
+```sh
+c8 remove profile envprofile
+```
+
+```expect contains
+Profile 'envprofile' removed
+```
+
+### Remove the local profile
+
+```sh
+c8 remove profile local
+```
+
+```expect contains
+Profile 'local' removed
+```
+
+### With no profiles, list hints at the add profile command
+
+`C8CTL_MODELER_DIR` points at a directory without Modeler connections, so
+none are listed.
+
+```sh
+C8CTL_MODELER_DIR=session/no-modeler c8 list profiles
+```
+
+```expect contains
+c8ctl add profile <name> --baseUrl <cluster-url>
+```
+
+```expect not-contains
+profiles add
+```
+
 ### manual: remove profile --none clears the active profile
 
 ```sh
