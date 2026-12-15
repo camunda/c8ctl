@@ -1,5 +1,5 @@
 ---
-fixtures: plugins/js-plugin, plugins/plugin-with-flags
+fixtures: plugins/js-plugin, plugins/plugin-with-flags, plugins/tarballs
 ---
 
 # Plugin lifecycle: load, list, upgrade, downgrade, sync, unload, doctor
@@ -380,7 +380,58 @@ c8 sync plugin --force
 All plugins synced successfully!
 ```
 
-## Phase 6: unload
+## Phase 6: reload from a tarball
+
+A `.tgz` source does not name its package, so c8ctl reads the name from the
+tarball's `package.json`. Reloading an installed tarball must keep the registry
+entry on that package and leave the other plugins' sources alone
+(https://github.com/camunda/c8ctl/issues/1274).
+
+### load --from a local tarball
+
+```sh
+c8 load plugin --from {{cwdUrl}}/plugins/tarballs/c8ctl-sample-js-plugin-1.0.0.tgz
+```
+
+```expect contains
+Plugin loaded successfully from URL [Key: {{cwdUrl}}/plugins/tarballs/c8ctl-sample-js-plugin-1.0.0.tgz]
+```
+
+### reload the same tarball
+
+```sh
+c8 load plugin --from {{cwdUrl}}/plugins/tarballs/c8ctl-sample-js-plugin-1.0.0.tgz
+```
+
+```expect contains
+Plugin loaded successfully from URL [Key: {{cwdUrl}}/plugins/tarballs/c8ctl-sample-js-plugin-1.0.0.tgz]
+```
+
+### the tarball plugin and the other plugin keep their own sources
+
+```sh
+c8 list plugin --json
+```
+
+```expect json
+[{"Name": "@c8ctl/sample-js-plugin", "Source": "{{cwdUrl}}/plugins/tarballs/c8ctl-sample-js-plugin-1.0.0.tgz"}, {"Name": "c8ctl-plugin-test-flags", "Source": "{{cwdUrl}}/plugins/plugin-with-flags"}]
+```
+
+```expect json-length
+2
+```
+
+### the tarball plugin's command runs
+
+```sh
+c8 analyze sample
+```
+
+```expect contains
+Analyzing with JavaScript plugin...
+```
+
+## Phase 7: unload
 
 ### unload without a name fails
 
