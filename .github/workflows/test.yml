@@ -366,8 +366,8 @@ jobs:
           CAMUNDA_PASSWORD: demo
           NODE_OPTIONS: --test-shard=${{ matrix.shard }}
 
-      # Acceptance scenarios (#1211), split across the shards of each
-      # Node/Camunda pair by recorded duration (#1296): every shard runs its
+      # Acceptance scenarios, split across the shards of each
+      # Node/Camunda pair by recorded duration: every shard runs its
       # part against its own cluster, and each file runs on exactly one shard.
       # A PR runs the scenarios it adds or changes, plus those of the
       # commands it touches; other triggers run all of them. The nightly
@@ -404,7 +404,7 @@ jobs:
         # A shard's part takes about 3.5 minutes on Node 22; about 2x headroom.
         timeout-minutes: 8
         shell: bash
-        run: xargs -a "$RUNNER_TEMP/scenarios.txt" npm run test:scenarios --
+        run: xargs -a "$RUNNER_TEMP/scenarios.txt" npm run test:scenarios -- --test-reporter=tap
         env:
           # Run the steps against dist/: Node 22 cannot compile-cache the
           # type-stripped sources, which made each `c8` start ~40% slower

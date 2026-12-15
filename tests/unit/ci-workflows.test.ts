@@ -176,7 +176,7 @@ describe("CI workflows (#669)", () => {
 	});
 });
 
-describe("acceptance scenarios in CI (#1296)", () => {
+describe("acceptance scenarios in CI", () => {
 	test("every integration shard runs its own part of the scenarios", () => {
 		const job = jobBlock(read("test.yml"), "integration-test");
 		const select = job.slice(

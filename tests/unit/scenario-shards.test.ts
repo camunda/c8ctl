@@ -1,5 +1,5 @@
 /**
- * The acceptance scenarios split across the integration shards (#1296):
+ * The acceptance scenarios split across the integration shards:
  * deterministic, balanced by the recorded durations, and every selected file
  * runs on exactly one shard.
  */

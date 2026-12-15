@@ -7,8 +7,8 @@
  *
  * Prints the selected scenario files, one per line (nothing when none apply).
  * With `--all` it prints every scenario file and ignores its input.
- * With `--shard <i>/<n>` it prints only shard i's part of the selection
- * (#1296): the files are split by the durations recorded in
+ * With `--shard <i>/<n>` it prints only shard i's part of the selection:
+ * the files are split by the durations recorded in
  * `tests/scenarios/scenario-durations.json`, longest first, each to the
  * shard with the least work so far (`tests/utils/shard-plan.ts`). The split
  * is deterministic, so every CI shard computes the same plan and each file
