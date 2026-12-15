@@ -9,8 +9,9 @@ import {
 	isC8ctlError,
 	type ProblemDetail,
 } from "./c8ctl-error.ts";
-import { withAbort } from "./client.ts";
+import { invalidConnection, withAbort } from "./client.ts";
 import { type C8ctlContext, cancelledError } from "./context.ts";
+import { redactUrlsInText } from "./environment.ts";
 import { normalizeToError } from "./errors.ts";
 import { isRecord } from "./logger.ts";
 
@@ -32,7 +33,12 @@ const NETWORK_ERROR_CODES = new Set([
 	"UNABLE_TO_VERIFY_LEAF_SIGNATURE",
 	"UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
 	"ERR_TLS_CERT_ALTNAME_INVALID",
+	"ERR_SSL_WRONG_VERSION_NUMBER",
+	"CERT_NOT_YET_VALID",
 ]);
+
+/** undici's message for a request URL with userinfo (`user:pw@host`). */
+const CREDENTIALS_IN_URL = /URL that includes credentials/i;
 
 /**
  * The error and its `cause` chain, outermost first (bounded: the SDK
@@ -182,14 +188,30 @@ export function clusterErrorCode(
  */
 export function classifyClusterError(error: unknown): C8ctlError {
 	if (isC8ctlError(error)) return error;
+	const configError = invalidConnection(error);
+	if (isC8ctlError(configError)) return configError;
 	const token = tokenFetchFailureOf(error);
 	if (token) return tokenError(token.status);
+	const message = normalizeToError(
+		error,
+		"Request to the cluster failed",
+	).message;
+	// A base URL with userinfo: fetch refuses it and quotes the URL, password
+	// included. Report it as a configuration error, without the original
+	// error (its message and stack carry the password).
+	if (CREDENTIALS_IN_URL.test(message)) {
+		return new C8ctlError(
+			"invalid-connection",
+			`The cluster URL must not contain credentials: ${redactUrlsInText(message)}`,
+			{ field: "baseUrl" },
+		);
+	}
 	const problem = problemOf(error);
-	return new C8ctlError(
-		clusterErrorCode(error),
-		normalizeToError(error, "Request to the cluster failed").message,
-		{ cause: error, ...(problem ? { problem } : {}) },
-	);
+	const redacted = redactUrlsInText(message);
+	return new C8ctlError(clusterErrorCode(error), redacted, {
+		...(redacted === message ? { cause: error } : {}),
+		...(problem ? { problem } : {}),
+	});
 }
 
 /**

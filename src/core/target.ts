@@ -5,15 +5,17 @@
 
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import { C8ctlError } from "./c8ctl-error.ts";
-import { createClientFromConfig, profileSdkEnv } from "./client.ts";
+import {
+	createClientFromConfig,
+	invalidConnection,
+	profileSdkEnv,
+} from "./client.ts";
 import {
 	type ClusterConfig,
 	getProfileOrModeler,
 	profileToClusterConfig,
 } from "./config.ts";
 import { type C8ctlContext, type Target, throwIfCancelled } from "./context.ts";
-import { normalizeToError } from "./errors.ts";
-import { isRecord } from "./logger.ts";
 
 export interface ResolvedTarget {
 	config: ClusterConfig;
@@ -67,28 +69,6 @@ export function createTargetClient(
 	} catch (error) {
 		throw invalidConnection(error);
 	}
-}
-
-/**
- * The SDK rejects an incomplete configuration with a
- * `CamundaConfigurationError`; its issues name configuration keys only.
- */
-function invalidConnection(error: unknown): unknown {
-	if (!isRecord(error) || error.name !== "CamundaConfigurationError") {
-		return error;
-	}
-	const issues = Array.isArray(error.errors)
-		? error.errors.filter(isRecord).map((issue) => ({
-				code: issue.code,
-				...(issue.key === undefined ? {} : { key: issue.key }),
-				message: issue.message,
-			}))
-		: [];
-	return new C8ctlError(
-		"invalid-connection",
-		normalizeToError(error, "Invalid cluster configuration").message,
-		{ cause: error, details: { issues } },
-	);
 }
 
 /** A connected target: the client to use and the profile's default tenant. */

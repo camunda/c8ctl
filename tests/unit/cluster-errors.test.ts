@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { clusterErrorCode } from "../../src/core/index.ts";
+import {
+	classifyClusterError,
+	clusterErrorCode,
+	displayUrl,
+	redactUrlsInText,
+} from "../../src/core/index.ts";
 
 /** The SDK's shape for an auth failure: AuthSdkError → CamundaAuthError → cause. */
 function authSdkError(cause: unknown, code = "TOKEN_FETCH_FAILED"): Error {
@@ -105,6 +110,63 @@ describe("clusterErrorCode for SDK auth failures", () => {
 		assert.equal(
 			clusterErrorCode({ status: 400, title: "INVALID_ARGUMENT" }),
 			"request-rejected",
+		);
+	});
+});
+
+describe("classifyClusterError: connection and configuration failures", () => {
+	test("a TLS protocol mismatch or not-yet-valid certificate is connection-failed (#1288)", () => {
+		for (const code of ["ERR_SSL_WRONG_VERSION_NUMBER", "CERT_NOT_YET_VALID"]) {
+			const error = new TypeError("fetch failed", {
+				cause: Object.assign(new Error(code), { code }),
+			});
+			assert.equal(clusterErrorCode(error), "connection-failed");
+			assert.equal(classifyClusterError(error).code, "connection-failed");
+		}
+	});
+
+	test("an incomplete configuration is invalid-connection (#1286)", () => {
+		const error = Object.assign(
+			new Error("CONFIG_MISSING_REQUIRED: Missing CAMUNDA_CLIENT_SECRET"),
+			{ name: "CamundaConfigurationError", errors: [] },
+		);
+		assert.equal(classifyClusterError(error).code, "invalid-connection");
+	});
+
+	test("a base URL with userinfo is invalid-connection and redacted (#1287)", () => {
+		const error = new TypeError(
+			"Request cannot be constructed from a URL that includes credentials: http://user:s3cret@127.0.0.1:59999/v2/x",
+		);
+		const result = classifyClusterError(error);
+		assert.equal(result.code, "invalid-connection");
+		assert.equal(result.field, "baseUrl");
+		assert.ok(!JSON.stringify(result.toJSON()).includes("s3cret"));
+		assert.ok(!(result.stack ?? "").includes("s3cret"));
+		assert.equal(result.cause, undefined);
+	});
+
+	test("other messages quoting a URL with credentials are redacted", () => {
+		const result = classifyClusterError(
+			new Error("boom at https://u:s3cret@host/path"),
+		);
+		assert.ok(!result.message.includes("s3cret"));
+		assert.equal(result.cause, undefined);
+	});
+});
+
+describe("URL redaction", () => {
+	test("displayUrl redacts userinfo and fails closed on scheme-less userinfo", () => {
+		assert.equal(
+			displayUrl("http://u:pw@host:1/a?x=1"),
+			"http://***@host:1/a?<redacted>",
+		);
+		assert.equal(displayUrl("user:pw@host"), "(invalid URL)");
+	});
+
+	test("redactUrlsInText redacts URLs inside free text", () => {
+		assert.equal(
+			redactUrlsInText("failed: http://u:pw@h/x and more"),
+			"failed: http://***@h/x and more",
 		);
 	});
 });
