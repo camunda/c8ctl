@@ -211,7 +211,7 @@ describe("Cluster Plugin – selectSecretsVersion", () => {
 	});
 
 	for (const persist of [true, false]) {
-		test(`an explicit alias ${persist ? "stores" : "does not store (dry-run)"} the alias mapping (#1289)`, async () => {
+		test(`an explicit alias ${persist ? "stores" : "does not store (dry-run)"} the alias mapping`, async () => {
 			const originalFetch = globalThis.fetch;
 			plugin._resetDynamicAliasCache();
 			// @ts-expect-error — mock fetch: remote says stable is 8.11

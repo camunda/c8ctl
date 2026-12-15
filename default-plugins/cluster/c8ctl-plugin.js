@@ -4604,7 +4604,7 @@ function runningClusterVersion(cacheDir) {
 /**
  * @param {string} cacheDir
  * @param {{ explicit?: string, persist?: boolean }} [options]
- *   persist: false (dry-run) must not write the alias cache (#927, #1289).
+ *   persist: false (dry-run) must not write the alias cache.
  */
 export async function selectSecretsVersion(cacheDir, { explicit, persist = true } = {}) {
   if (explicit) {
