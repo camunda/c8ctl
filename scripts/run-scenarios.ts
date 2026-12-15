@@ -11,7 +11,8 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { selectScenarioFiles } from "../tests/utils/scenarios.ts";
 import { splitRunnerArgs } from "../tests/utils/shard-plan.ts";
 import { integrationGate } from "./run-integration-tests.ts";
@@ -44,6 +45,16 @@ if (import.meta.main) {
 			gate.reason.replace("integration tests", "acceptance scenarios"),
 		);
 		process.exit(gate.fail ? 1 : 0);
+	}
+	// C8CTL_TEST_CLI=dist runs the steps against the compiled CLI (#1297).
+	if (
+		process.env.C8CTL_TEST_CLI === "dist" &&
+		!existsSync(join(ROOT, "dist/index.js"))
+	) {
+		console.error(
+			"C8CTL_TEST_CLI=dist, but dist/index.js is missing: run `npm run build:dist` first.",
+		);
+		process.exit(2);
 	}
 	let flags: string[];
 	let files: string[];

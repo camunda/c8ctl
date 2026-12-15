@@ -13,7 +13,27 @@ import { pathToFileURL } from "node:url";
 import { DEFAULT_CLI_TIMEOUT } from "./deadline.ts";
 import { asyncSpawn, asyncSpawnWithStdin, type SpawnResult } from "./spawn.ts";
 
-const CLI = resolve(import.meta.dirname, "../../src/index.ts");
+const SRC_CLI = resolve(import.meta.dirname, "../../src/index.ts");
+const DIST_CLI = resolve(import.meta.dirname, "../../dist/index.js");
+
+/**
+ * The CLI entry the subprocess helpers start: the TypeScript sources, or
+ * the compiled `dist/index.js` when `C8CTL_TEST_CLI=dist` (#1297).
+ *
+ * Node 22's compile cache does not cover type-stripped modules (Node 24+
+ * caches them), so on Node 22 every start-up from the sources compiles the
+ * whole CLI again: about 1.1 s against 0.75 s on Node 24/26. The compiled
+ * entry is cached on every version (~0.65 s). The acceptance scenarios,
+ * which spawn hundreds of short `c8` processes, run against `dist/`.
+ */
+export function cliEntry(env: NodeJS.ProcessEnv = process.env): string {
+	const choice = env.C8CTL_TEST_CLI;
+	if (choice === undefined || choice === "" || choice === "src") return SRC_CLI;
+	if (choice === "dist") return DIST_CLI;
+	throw new Error(`C8CTL_TEST_CLI must be "src" or "dist", got "${choice}"`);
+}
+
+const CLI = cliEntry();
 
 /** Shared V8 compile cache for CLI subprocesses (see `buildChildEnv`). */
 const COMPILE_CACHE_DIR = join(tmpdir(), "c8ctl-test-compile-cache");

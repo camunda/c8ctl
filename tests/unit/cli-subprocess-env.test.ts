@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
-import { c8WithOptions } from "../utils/cli.ts";
+import { c8WithOptions, cliEntry } from "../utils/cli.ts";
 
 const REPORT_NODE_OPTIONS = `data:text/javascript,${encodeURIComponent(
 	"process.stderr.write('child NODE_OPTIONS=' + JSON.stringify(process.env.NODE_OPTIONS ?? null) + '\\n');",
@@ -28,5 +28,29 @@ describe("CLI test subprocess environment", () => {
 		);
 		assert.equal(result.status, 0, result.stderr);
 		assert.match(result.stderr, /child NODE_OPTIONS=null/);
+	});
+});
+
+describe("CLI test subprocess entry (#1297)", () => {
+	test("starts the TypeScript sources by default", () => {
+		assert.match(cliEntry({}), /[\\/]src[\\/]index\.ts$/);
+		assert.match(
+			cliEntry({ C8CTL_TEST_CLI: "src" }),
+			/[\\/]src[\\/]index\.ts$/,
+		);
+	});
+
+	test("starts dist/index.js with C8CTL_TEST_CLI=dist", () => {
+		assert.match(
+			cliEntry({ C8CTL_TEST_CLI: "dist" }),
+			/[\\/]dist[\\/]index\.js$/,
+		);
+	});
+
+	test("rejects any other value", () => {
+		assert.throws(
+			() => cliEntry({ C8CTL_TEST_CLI: "build" }),
+			/C8CTL_TEST_CLI must be "src" or "dist"/,
+		);
 	});
 });
