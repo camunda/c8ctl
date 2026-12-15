@@ -148,5 +148,16 @@ operations are out of scope.
   those of the commands it touches (`scripts/select-scenarios.ts`: command files
   map to commands through `src/command-dispatch.ts`, plugin directories to their
   verb; anything unclear runs every scenario).
+- Other runs (push to `main`, release, merge queue) run every scenario.
+- The selection is split across the three integration shards of each
+  Node/Camunda pair (`select-scenarios.ts --shard <i>/3`, #1296): each shard
+  runs its part against its own cluster, after its integration tests, and
+  every file runs on exactly one shard. The split is balanced by the seconds
+  per file in `scenario-durations.json` (a new file counts as the median).
+  Refresh it from the CI logs of a full run (download each shard's
+  "Run acceptance scenarios" log):
+  `node --experimental-strip-types scripts/select-scenarios.ts --update-durations <log>...`.
+  `tests/unit/scenario-shards.test.ts` fails when a scenario file has no
+  recorded duration.
 - `.github/workflows/scenarios-nightly.yml` runs every scenario nightly on the
-  integration matrix.
+  integration matrix (unsplit, per cell).
