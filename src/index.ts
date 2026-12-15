@@ -270,24 +270,30 @@ function commandContext({
 }
 
 /**
- * The `--profile` value given before the verb, else after it (`--profile x`
- * or `--profile=x`), read before any command's flag table is known.
+ * The `--profile` value the final parser will select, read before any
+ * command's flag table is known: last occurrence wins, and a value after the
+ * verb overrides one given before it (`--profile x` or `--profile=x`).
  */
 function earlyProfileFlag(
 	globals: Record<string, unknown>,
 	rest: readonly string[],
 ): string | undefined {
-	if (typeof globals.profile === "string") return globals.profile;
+	let profile =
+		typeof globals.profile === "string" ? globals.profile : undefined;
 	for (let i = 0; i < rest.length; i++) {
 		const token = rest[i];
 		if (token === "--") break;
-		if (token.startsWith("--profile=")) return token.slice("--profile=".length);
-		if (token === "--profile") {
+		if (token.startsWith("--profile=")) {
+			profile = token.slice("--profile=".length);
+		} else if (token === "--profile") {
 			const next = rest[i + 1];
-			return next !== undefined && !next.startsWith("-") ? next : undefined;
+			if (next !== undefined && !next.startsWith("-")) {
+				profile = next;
+				i++;
+			}
 		}
 	}
-	return undefined;
+	return profile;
 }
 
 /**

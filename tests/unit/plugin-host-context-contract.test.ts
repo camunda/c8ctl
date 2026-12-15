@@ -251,6 +251,38 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 		assert.match(String(parsed.runtimeBaseUrl), /profile-cluster/);
 	});
 
+	for (const args of [
+		["--profile", "p0", "echo-tenant", "--profile", "p1"],
+		["echo-tenant", "--profile", "p0", "--profile", "p1"],
+		["echo-tenant", "--profile=p0", "--profile=p1"],
+	]) {
+		test(`the last --profile wins at import time too: ${args.join(" ")}`, async () => {
+			writeFileSync(
+				join(testDataDir, "profiles.json"),
+				JSON.stringify({
+					profiles: [
+						{
+							name: "p0",
+							baseUrl: "http://p0-cluster/v2",
+							defaultTenantId: "p0-tenant",
+						},
+						{
+							name: "p1",
+							baseUrl: "http://p1-cluster/v2",
+							defaultTenantId: "p1-tenant",
+						},
+					],
+				}),
+			);
+			const result = await c8Plugin(...args);
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			const parsed = lastJsonRecord(result.stdout);
+			assert.strictEqual(parsed.ctxTenant, "p1-tenant");
+			assert.strictEqual(parsed.runtimeTenant, "p1-tenant");
+			assert.strictEqual(parsed.importTimeTenant, "p1-tenant");
+		});
+	}
+
 	test("ctx.yes reflects --yes", async () => {
 		const result = await c8Plugin("echo-ctx", "--yes");
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
