@@ -1028,6 +1028,17 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	const ledger = new DeployLedger();
 	/** Stat+content stamps of the files of a failed attempt, per key. */
 	const failedLedgerStamps = new Map<string, string>();
+	// Stat-only stamp (no content read) of a key's files as of the last
+	// nameless-event rescan that found nothing to deploy. Writes to ignored
+	// files raise nameless events that rescan the project; while no deployed
+	// file's stat changed, a rescan stops here instead of reading and
+	// hashing every project file again. Named events always hash.
+	const quietRescanStats = new Map<string, string>();
+	const statStampOf = (files: readonly string[]): string =>
+		[...new Set(files)]
+			.sort()
+			.map((file) => `${file}\0${descriptorFingerprint(file)}`)
+			.join("\n");
 	const stampOf = (files: readonly string[]): string =>
 		[...new Set(files)]
 			.sort()
@@ -1560,11 +1571,20 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				}
 				// The same write as a failed attempt (a delayed duplicate
 				// report) is not retried; saving again (new stat) is.
+				const statStamp = statStampOf(ledgerFiles);
+				if (rescan && quietRescanStats.get(debounceKey) === statStamp) return;
+				quietRescanStats.delete(debounceKey);
 				const stamp = stampOf(ledgerFiles);
-				if (failedLedgerStamps.get(debounceKey) === stamp) return;
+				if (failedLedgerStamps.get(debounceKey) === stamp) {
+					if (rescan) quietRescanStats.set(debounceKey, statStamp);
+					return;
+				}
 				failedLedgerStamps.delete(debounceKey);
 				const claimed = ledger.claim(debounceKey, ledgerFiles);
-				if (!claimed) return;
+				if (!claimed) {
+					if (rescan) quietRescanStats.set(debounceKey, statStamp);
+					return;
+				}
 
 				logger.info(`\n🔄 Change detected: ${basename(file)}`);
 				recentlyDeployed.set(debounceKey, Date.now());
