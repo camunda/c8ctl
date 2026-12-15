@@ -459,6 +459,66 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		],
 	},
 	{
+		name: "negated class with a leading - ([!-.]eep/)",
+		patterns: ["[!-.]eep/"],
+		expect: [
+			["keep/a.bpmn", true],
+			[".eep/a.bpmn", false],
+			["-eep/a.bpmn", false],
+		],
+	},
+	{
+		name: "negated class with a leading - ([!-.]*/)",
+		patterns: ["[!-.]*/"],
+		expect: [
+			["a.bpmn", false],
+			["keep/kept.bpmn", true],
+			["keep/.archive/old.bpmn", true],
+			["keep/sub/s.bpmn", true],
+			[".dot/dt.bpmn", false],
+		],
+	},
+	{
+		name: "negated class with a leading - ([^-.]eep/)",
+		patterns: ["[^-.]eep/"],
+		expect: [
+			["keep/a.bpmn", true],
+			[".eep/a.bpmn", false],
+			["-eep/a.bpmn", false],
+		],
+	},
+	{
+		name: "negated class with a leading - ([^-.]*/)",
+		patterns: ["[^-.]*/"],
+		expect: [
+			["a.bpmn", false],
+			["keep/kept.bpmn", true],
+			["keep/.archive/old.bpmn", true],
+			["keep/sub/s.bpmn", true],
+			[".dot/dt.bpmn", false],
+		],
+	},
+	{
+		name: "negated class with a leading ] ([!].]eep/)",
+		patterns: ["[!].]eep/"],
+		expect: [
+			["keep/a.bpmn", true],
+			[".eep/a.bpmn", false],
+			["]eep/a.bpmn", false],
+		],
+	},
+	{
+		name: "negated class with a leading ] ([!].]*/)",
+		patterns: ["[!].]*/"],
+		expect: [
+			["a.bpmn", false],
+			["keep/kept.bpmn", true],
+			["keep/.archive/old.bpmn", true],
+			["keep/sub/s.bpmn", true],
+			[".dot/dt.bpmn", false],
+		],
+	},
+	{
 		name: "range that contains the dot ([+-0]archive/)",
 		patterns: ["[+-0]archive/"],
 		expect: [

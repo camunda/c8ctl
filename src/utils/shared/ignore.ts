@@ -183,9 +183,15 @@ function markDotPatternSegment(segment: string): string {
 			if (matchesGlob("x.", `x${cls}`)) {
 				out += `@(${cls}|${DOT_MARK})`;
 			} else if (cls[1] === "!" || cls[1] === "^") {
-				const body = cls.slice(2);
-				const first = body[0] === "]" || body[0] === "-" ? `\\${body}` : body;
-				out += `[${cls[1]}${DOT_MARK}${first}`;
+				// Add the marker last, so a leading `-` or `]` stays literal:
+				// `matchesGlob` reads a backslash as a separator, not an escape.
+				// A trailing `-` stays last to remain literal too.
+				const content = cls.slice(2, -1);
+				const marked =
+					content.length > 1 && content.endsWith("-")
+						? `${content.slice(0, -1)}${DOT_MARK}-`
+						: `${content}${DOT_MARK}`;
+				out += `[${cls[1]}${marked}]`;
 			} else {
 				out += cls;
 			}
