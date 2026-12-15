@@ -2243,7 +2243,7 @@ describe("spec redirects from https to http", () => {
 	});
 });
 
-describe("extension field trees stay bounded (#1279) and media choice is order-independent (#1269)", () => {
+describe("extension field trees stay bounded and media choice is order-independent", () => {
 	const countFields = (fields: unknown): number =>
 		Array.isArray(fields)
 			? fields.reduce(
@@ -2309,6 +2309,61 @@ describe("extension field trees stay bounded (#1279) and media choice is order-i
 			),
 		);
 		assert.strictEqual(countFields(tree[0]?.response?.fields), 4);
+	});
+
+	test("a recursion behind an allOf wrapper stops at the first repeat", async () => {
+		const spec = specWith(
+			{
+				A: {
+					type: "object",
+					properties: {
+						v: { type: "string" },
+						next: { oneOf: [{ $ref: "#/components/schemas/A" }] },
+					},
+				},
+				W: { allOf: [{ $ref: "#/components/schemas/A" }] },
+			},
+			"W",
+		);
+		const ops = await specOperations(spec);
+		assert.strictEqual(countFields(ops[0]?.response?.fields), 2);
+	});
+
+	test("an application/* body beats a vendor +json entry", async () => {
+		const spec = {
+			...specWith({}, "X"),
+			paths: {
+				"/a": {
+					get: {
+						operationId: "a",
+						responses: {
+							"200": {
+								description: "ok",
+								content: {
+									"application/vnd.x+json": {
+										schema: {
+											type: "object",
+											properties: { vendor: { type: "string" } },
+										},
+									},
+									"application/*": {
+										schema: {
+											type: "object",
+											properties: { chosen: { type: "string" } },
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		};
+		const ops = await specOperations(spec);
+		assert.deepStrictEqual(
+			ops[0]?.response?.fields?.map((f: { name: string }) => f.name),
+			["chosen"],
+		);
 	});
 
 	test("a wide non-recursive $ref chain has a bounded field tree", async () => {

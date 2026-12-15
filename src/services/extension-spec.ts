@@ -265,12 +265,12 @@ function schemaFields(
 	refs: readonly string[],
 	depth: number,
 	tree: FieldTree = { budget: MAX_SCHEMA_FIELDS },
-	ancestors: ReadonlySet<unknown> = new Set(),
+	ancestors: readonly ReadonlySet<unknown>[] = [],
 ): ApiSchemaField[] | undefined {
 	if (depth > MAX_SCHEMA_DEPTH || tree.budget <= 0) return undefined;
 	const seen = [...refs];
 	const s = resolveSchema(doc, schema, seen);
-	if (!s || ancestors.has(s)) return undefined;
+	if (!s) return undefined;
 	const type = schemaType(doc, s);
 	if (type.startsWith("array<")) {
 		return schemaFields(doc, s.items, seen, depth, tree, ancestors);
@@ -280,15 +280,17 @@ function schemaFields(
 	const done = new Map<unknown, boolean>();
 	collectObject(doc, schema, shape, true, done);
 	if (shape.properties.size === 0) return undefined;
-	// The path holds the schemas expanded so far (`$ref` targets and inline
-	// wrappers). Merging one of them again, directly or through an inline
-	// `oneOf`/`allOf`, is a recursion. A base merged only through `allOf`
-	// is never on the path: unrelated schemas sharing it are not recursive.
-	for (const key of done.keys()) {
-		if (key !== schema && ancestors.has(key)) return undefined;
-	}
-	const path = new Set(ancestors);
-	path.add(s);
+	// A node is identified by the schemas that contribute its properties
+	// (wrappers without own properties do not count). Repeating an
+	// ancestor's exact set is a recursion; a base shared through `allOf`
+	// with different siblings, or referenced on its own, is not.
+	const contributors = new Set(
+		[...done.keys()].filter((k) => isRecord(k) && isRecord(k.properties)),
+	);
+	const repeats = (a: ReadonlySet<unknown>): boolean =>
+		a.size === contributors.size && [...a].every((k) => contributors.has(k));
+	if (ancestors.some(repeats)) return undefined;
+	const path = [...ancestors, contributors];
 	const entries = [...shape.properties].slice(0, Math.max(0, tree.budget));
 	tree.budget -= entries.length;
 	return entries.map(([name, prop]) => {
@@ -340,13 +342,11 @@ function bestJsonMedia(content: Json): [string, unknown] | undefined {
 /** The JSON media schema of a content map (`application/json`, else any `+json`). */
 function jsonSchemaOf(content: unknown): unknown {
 	if (!isRecord(content)) return undefined;
-	const exact = bestJsonMedia(content);
 	const pick =
-		exact && jsonMediaSpecificity(exact[0]) === 3
-			? exact
-			: Object.entries(content)
-					.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-					.find(([t]) => /[/+]json\b/i.test(t));
+		bestJsonMedia(content) ??
+		Object.entries(content)
+			.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+			.find(([t]) => /[/+]json\b/i.test(t));
 	return pick && isRecord(pick[1]) ? pick[1].schema : undefined;
 }
 
