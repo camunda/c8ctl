@@ -760,7 +760,11 @@ export const metadata = {
 				"--engine local to evaluate offline via feelin (note: feelin does not support " +
 				"all Camunda FEEL extensions; result may differ from cluster).",
 			subcommands: [
-				{ name: "evaluate", description: "Evaluate a FEEL expression" },
+				{
+					name: "evaluate",
+					positionals: "'<expression>'",
+					description: "Evaluate a FEEL expression",
+				},
 			],
 			examples: [
 				{
