@@ -18,6 +18,7 @@ import {
 	type Profile,
 	parseEnvFile,
 	parseHeaderFlags,
+	redactUrl,
 	resolveEnvBaseUrl,
 } from "../core/index.ts";
 import { confirm, defineCommand, select } from "../framework/index.ts";
@@ -28,6 +29,15 @@ import {
 	removeProfile as removeProfileService,
 	validateProfileName,
 } from "../services/index.ts";
+
+
+/**
+ * A base URL safe to print: one that may carry credentials, a query or a
+ * fragment is redacted; any other is shown as stored.
+ */
+function safeUrl(url: string): string {
+	return /[@?#]/.test(url) ? redactUrl(url) : url;
+}
 
 /**
  * List all profiles (c8ctl + Modeler)
@@ -65,7 +75,7 @@ async function listProfiles(): Promise<void> {
 			: (getProfileOrModeler(activeProfile)?.name ?? activeProfile);
 	const tableData: ProfileTableRow[] = profiles.map((profile) => ({
 		Name: profile.name === activeName ? `* ${profile.name}` : profile.name,
-		URL: profile.baseUrl || "(not set)",
+		URL: profile.baseUrl ? safeUrl(profile.baseUrl) : "(not set)",
 		Tenant: profile.tenantId || "<default>",
 		Source: profile.source === "modeler" ? "Modeler" : "c8ctl",
 	}));
@@ -173,7 +183,7 @@ async function addProfile(
 		}
 		await save(profile);
 		logger.success(`Profile '${name}' added (from ${options.envFile})`);
-		logger.info(`  Base URL: ${profile.baseUrl}`);
+		logger.info(`  Base URL: ${safeUrl(profile.baseUrl)}`);
 		logger.info(`  Auth: ${describeAuth(profile)}`);
 	} else if (options.fromEnv) {
 		// --from-env: read from current process environment
@@ -191,7 +201,7 @@ async function addProfile(
 		}
 		await save(profile);
 		logger.success(`Profile '${name}' added (from environment)`);
-		logger.info(`  Base URL: ${profile.baseUrl}`);
+		logger.info(`  Base URL: ${safeUrl(profile.baseUrl)}`);
 		logger.info(`  Auth: ${describeAuth(profile)}`);
 	} else {
 		// Manual flags
@@ -297,7 +307,7 @@ export const removeProfileCommand = defineCommand(
 				message: "Which profile do you want to remove?",
 				options: profiles.map((p) => ({
 					label: p.name,
-					description: p.baseUrl || "(no URL)",
+					description: p.baseUrl ? safeUrl(p.baseUrl) : "(no URL)",
 					value: p.name,
 				})),
 			});

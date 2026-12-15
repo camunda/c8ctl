@@ -5,6 +5,7 @@
 
 import { isC8ctlError } from "./c8ctl-error.ts";
 import { resolveEnvBaseUrl } from "./env-address.ts";
+import { redactUrl } from "./environment.ts";
 import { c8ctl } from "./runtime.ts";
 
 export type OutputMode = "text" | "json";
@@ -385,7 +386,7 @@ export class Logger {
 			if (error) {
 				const urlInfo =
 					isNetworkError(error) && c8ctl.resolvedBaseUrl
-						? ` (${c8ctl.resolvedBaseUrl})`
+						? ` (${redactUrl(c8ctl.resolvedBaseUrl)})`
 						: "";
 				this._writeError(`  ${error.message}${urlInfo}`);
 			}
@@ -406,7 +407,7 @@ export class Logger {
 					if (error.problem !== undefined) output.problem = error.problem;
 				}
 				if (isNetworkError(error) && c8ctl.resolvedBaseUrl) {
-					output.url = c8ctl.resolvedBaseUrl;
+					output.url = redactUrl(c8ctl.resolvedBaseUrl);
 				}
 				if (error.stack) {
 					output.stack = error.stack;

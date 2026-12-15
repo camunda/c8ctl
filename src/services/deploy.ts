@@ -22,6 +22,9 @@ import {
 	emit,
 	isRecord,
 	problemOf,
+	redactCredentialUrls,
+	redactProblem,
+	redactUrlsInText,
 	type Target,
 	throwIfCancelled,
 	tokenFetchFailureOf,
@@ -533,22 +536,34 @@ function classifyDeploymentError(
 ): C8ctlError {
 	// The deployment never reached the cluster: report the token error as is.
 	if (tokenFetchFailureOf(error)) return classifyClusterError(error);
+	// A base URL with userinfo or one fetch cannot parse: the cluster error
+	// mapping reports it without the URL (it carries the password).
+	const generic = classifyClusterError(error);
+	if (generic.code === "invalid-connection") return generic;
 	const raw = isRecord(error) ? error : {};
-	const problem = problemOf(error);
+	const rawProblem = problemOf(error);
+	const problem = rawProblem ? redactProblem(rawProblem) : undefined;
 	const status = problem?.status;
 	const title = problem?.title;
 	const code = clusterErrorCode(error, "deployment-rejected");
 
-	const message =
+	const rawMessage =
 		status === 413
 			? "Payload too large (HTTP 413)"
 			: (title ??
 				(error instanceof Error && error.message ? error.message : undefined) ??
 				(typeof raw.message === "string" ? raw.message : undefined) ??
 				"Deployment request failed");
+	const message = redactCredentialUrls(redactUrlsInText(rawMessage));
+	// Keep the original error as the cause only when nothing was redacted:
+	// its message and stack would carry the credentials.
+	const changed =
+		message !== rawMessage ||
+		(rawProblem !== undefined &&
+			JSON.stringify(problem) !== JSON.stringify(rawProblem));
 
 	return new C8ctlError(code, message, {
-		cause: error,
+		...(changed ? {} : { cause: error }),
 		...(problem ? { problem } : {}),
 		details: {
 			attempted: resources.map((r) => ({
