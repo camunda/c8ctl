@@ -399,7 +399,7 @@ export const deleteProcessDefinitionCommand = defineCommand(
 		}
 
 		const rows: Record<string, unknown>[] = [];
-		for (const pd of items) {
+		for (const [index, pd] of items.entries()) {
 			let result: unknown;
 			try {
 				result = await callOperation(
@@ -411,9 +411,25 @@ export const deleteProcessDefinitionCommand = defineCommand(
 					{},
 				);
 			} catch (error) {
+				// The search still lists versions deleted without
+				// --deleteHistory. Such a version is already gone: report it
+				// and go on with the others.
+				if (isC8ctlError(error) && error.code === "not-found") {
+					rows.push({
+						Key: pd.processDefinitionKey,
+						"Process ID": pd.processDefinitionId,
+						Version: pd.version,
+						"Tenant ID": pd.tenantId,
+						Status: "already deleted",
+					});
+					continue;
+				}
 				// Deletions already sent cannot be undone: name them and the
 				// failed key, so the user knows what is gone and what is left.
-				const deleted = rows.map((row) => String(row.Key));
+				const deleted = rows
+					.filter((row) => row.Status === "deleted")
+					.map((row) => String(row.Key));
+				const notAttempted = items.length - index - 1;
 				const cleanups = rows
 					.filter((row) => row["History Cleanup"])
 					.map((row) => `${row.Key}: ${row["History Cleanup"]}`);
@@ -426,7 +442,7 @@ export const deleteProcessDefinitionCommand = defineCommand(
 					(cleanups.length
 						? `History cleanup batch operations: ${cleanups.join(", ")}. `
 						: "") +
-					`Not attempted: ${items.length - deleted.length - 1}.`;
+					`Not attempted: ${notAttempted}.`;
 				// Keep the typed error (code, problem) so --json scripts can
 				// still classify the failure.
 				if (isC8ctlError(error)) {
@@ -437,7 +453,7 @@ export const deleteProcessDefinitionCommand = defineCommand(
 							...error.details,
 							deleted,
 							failed: String(pd.processDefinitionKey),
-							notAttempted: items.length - deleted.length - 1,
+							notAttempted,
 						},
 						cause: error,
 					});
