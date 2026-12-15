@@ -200,18 +200,34 @@ export function classifyClusterError(error: unknown): C8ctlError {
 	// included. Report it as a configuration error, without the original
 	// error (its message and stack carry the password).
 	if (CREDENTIALS_IN_URL.test(message)) {
+		// The quoted URL is left out: a raw `@` or space in the password
+		// defeats any pattern-based redaction of it.
 		return new C8ctlError(
 			"invalid-connection",
-			`The cluster URL must not contain credentials: ${redactUrlsInText(message)}`,
+			"The cluster URL must not contain credentials. Remove the user name and password from the URL and configure authentication separately.",
 			{ field: "baseUrl" },
 		);
 	}
-	const problem = problemOf(error);
+	const rawProblem = problemOf(error);
+	const problem = rawProblem ? redactProblem(rawProblem) : undefined;
 	const redacted = redactUrlsInText(message);
+	const changed =
+		redacted !== message ||
+		(rawProblem !== undefined &&
+			JSON.stringify(problem) !== JSON.stringify(rawProblem));
 	return new C8ctlError(clusterErrorCode(error), redacted, {
-		...(redacted === message ? { cause: error } : {}),
+		...(changed ? {} : { cause: error }),
 		...(problem ? { problem } : {}),
 	});
+}
+
+/** A problem detail with credentials in its string fields redacted. */
+function redactProblem(problem: ProblemDetail): ProblemDetail {
+	const out: ProblemDetail = {};
+	for (const [key, value] of Object.entries(problem)) {
+		out[key] = typeof value === "string" ? redactUrlsInText(value) : value;
+	}
+	return out;
 }
 
 /**
