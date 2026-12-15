@@ -45,7 +45,7 @@ Patterns follow a similar syntax to [`.gitignore`](https://git-scm.com/docs/giti
 
 When `deployResources` is present, it acts as an allowlist: selection starts empty, the default extension scan does not apply, and `.c8ignore` is ignored. When it is omitted, the default scan rules apply unchanged.
 
-Excluded by default, but selectable through explicit allowlisting: `node_modules/`, `target/`, `.git/`, and the project-root `camunda.json`.
+Excluded by default: `node_modules/`, `target/`, `.git/`, and the project-root `camunda.json`. Wildcards never match these paths, so `**/*` does not select them. A pattern selects them only when it names them literally, before any wildcard — for example `target/**`, `target/classes/**`, or `camunda.json`.
 
 Wildcard patterns never select files whose name starts with a dot. A pattern naming the file explicitly (for example `resources/.prompt.md`) selects it. Hidden directories are traversed normally.
 

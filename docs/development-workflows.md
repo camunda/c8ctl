@@ -170,7 +170,7 @@ Define [`deployResources`](camunda-json.md#deployresources) in `camunda.json` to
 }
 ```
 
-This selects everything under `resources/` and the generated resources under `target/classes/`, excludes drafts except `keep.bpmn`, and selects the hidden prompt file by explicit name. Use `["**/*"]` to select all non-hidden project files. For the full pattern semantics — ordering, default exclusions, hidden files — see the [`deployResources` specification](camunda-json.md#deployresources).
+This selects everything under `resources/` and the generated resources under `target/classes/`, excludes drafts except `keep.bpmn`, and selects the hidden prompt file by explicit name. Use `["**/*"]` to select all non-hidden project files outside the default exclusions (`node_modules/`, `target/`, `.git/`, and the root `camunda.json`). For the full pattern semantics — ordering, default exclusions, hidden files — see the [`deployResources` specification](camunda-json.md#deployresources).
 
 ## Run
 
