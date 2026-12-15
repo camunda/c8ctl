@@ -71,9 +71,16 @@ components:
   schemas:
     WidgetSearchQuery:
       type: object
+      x-properties-added-in-version:
+        - propertyName: sort
+          addedInVersion: "8.11"
       properties:
         filter:
           type: object
           properties:
             tenantId:
               type: string
+        sort:
+          type: array
+          items:
+            type: string

@@ -122,7 +122,7 @@ function apiCommands(catalog: ApiCatalog, resource: string | undefined) {
 				c.command[0] === resource ||
 				c.aliases.some((a) => a[0] === resource),
 		)
-		.map((c) => apiEntryJson(catalog, c));
+		.map((c) => apiEntryJson(catalog, c, { fieldVersions: true }));
 }
 
 /** Build the full catalog, optionally narrowed to one namespace or resource. */

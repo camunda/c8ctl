@@ -23,6 +23,8 @@ import {
 	type ApiCatalog,
 	type ApiCommand,
 	isRefreshableApiCatalog,
+	isVersionNewer,
+	versionedInputs,
 } from "../../utils/index.ts";
 
 /** A request as `--dry-run` shows it. */
@@ -62,6 +64,12 @@ export interface ApiCommandDescriptor {
 		ctx: CommandContext,
 		flags: Readonly<Record<string, unknown>>,
 	): Promise<CommandResult>;
+	/**
+	 * The version of the target server, to warn about fields it predates.
+	 * Called only when the command uses a field that states a version;
+	 * `undefined` (or a failure) skips the warning.
+	 */
+	serverVersion?(ctx: CommandContext): Promise<string | undefined>;
 	/** Send the request; failures become `C8ctlError`s. */
 	send(
 		ctx: CommandContext,
@@ -523,10 +531,40 @@ export async function runApiCommand(
 			},
 		};
 	}
+	await warnNewerFields(descriptor, ctx, command, parts);
 	return renderResponse(
 		command,
 		await descriptor.send(ctx, command, input, parts),
 	);
+}
+
+/**
+ * Warn when the command uses a field or query parameter that the spec says
+ * was added in a newer server version than the target runs.
+ */
+async function warnNewerFields(
+	descriptor: ApiCommandDescriptor,
+	ctx: CommandContext,
+	command: ApiCommand,
+	parts: ApiInputParts,
+): Promise<void> {
+	if (!descriptor.serverVersion) return;
+	const used = versionedInputs(command, parts);
+	if (used.length === 0) return;
+	let server: string | undefined;
+	try {
+		server = await descriptor.serverVersion(ctx);
+	} catch {
+		return;
+	}
+	if (!server) return;
+	const product = descriptor.catalog.versionProduct;
+	for (const u of used) {
+		if (isVersionNewer(u.addedInVersion, server) !== true) continue;
+		ctx.logger.warn(
+			`${u.label} needs ${product ? `${product} ` : "version "}${u.addedInVersion} or later; the cluster runs ${server}. It may reject or ignore it.`,
+		);
+	}
 }
 
 /** The handler of every generated command under one namespace verb. */

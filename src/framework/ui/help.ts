@@ -1560,7 +1560,16 @@ function catalogJson(origin: CatalogOrigin) {
 	};
 }
 
-export function apiEntryJson(catalog: ApiCatalog, c: ApiCommand) {
+/**
+ * One command's catalog entry. `fieldVersions` adds the versions of its body
+ * fields (`bodyFieldsAddedInVersion`); the resource level leaves them out
+ * to stay small, and an operation's detail lists them per body field.
+ */
+export function apiEntryJson(
+	catalog: ApiCatalog,
+	c: ApiCommand,
+	{ fieldVersions = false }: { fieldVersions?: boolean } = {},
+) {
 	return {
 		command: [catalog.namespace, ...c.command].join(" "),
 		aliases: c.aliases.map((a) => [catalog.namespace, ...a].join(" ")),
@@ -1570,11 +1579,17 @@ export function apiEntryJson(catalog: ApiCatalog, c: ApiCommand) {
 		summary: c.summary,
 		positionals: c.positionals,
 		flags: [
-			...c.queryFlags.map((q) => ({
-				name: q.flag,
-				queryParam: q.param,
-				required: q.required,
-			})),
+			...c.queryFlags.map((q) => {
+				const added = c.params.find(
+					(p) => p.name === q.param && p.in === "query",
+				)?.addedInVersion;
+				return {
+					name: q.flag,
+					queryParam: q.param,
+					required: q.required,
+					...(added && { addedInVersion: added }),
+				};
+			}),
 			...(c.hasBody
 				? [{ name: "body", required: false, multipart: c.multipart }]
 				: []),
@@ -1587,6 +1602,10 @@ export function apiEntryJson(catalog: ApiCatalog, c: ApiCommand) {
 		],
 		audience: c.audience,
 		...(c.addedInVersion && { addedInVersion: c.addedInVersion }),
+		...(fieldVersions &&
+			c.bodyFieldVersions && {
+				bodyFieldsAddedInVersion: c.bodyFieldVersions,
+			}),
 	};
 }
 
@@ -1641,6 +1660,7 @@ function apiDetailJson(c: ApiCommand) {
 			required: f.required,
 			json: f.json,
 			...(f.description && { description: f.description }),
+			...(f.addedInVersion && { addedInVersion: f.addedInVersion }),
 		})),
 		...(c.response && { response: c.response }),
 		bodyPrecedence: "--body wins over body field flags on conflict",
@@ -1654,6 +1674,7 @@ function docFields(doc: ApiParamDoc | undefined) {
 		...(doc?.type && { type: doc.type }),
 		...(doc?.description && { description: doc.description }),
 		...(doc?.example !== undefined && { example: doc.example }),
+		...(doc?.addedInVersion && { addedInVersion: doc.addedInVersion }),
 	};
 }
 
@@ -1663,13 +1684,25 @@ function exampleText(value: unknown): string {
 
 /** The lines of a schema field tree, indented by depth. */
 function fieldTreeLines(
+	catalog: ApiCatalog,
 	fields: readonly ApiSchemaField[],
 	indent: string,
 ): string[] {
 	return fields.flatMap((f) => [
-		`${indent}${f.name}${f.required ? "*" : ""}  ${f.type}${f.description ? `  ${firstLine(f.description)}` : ""}`,
-		...(f.fields ? fieldTreeLines(f.fields, `${indent}  `) : []),
+		`${indent}${f.name}${f.required ? "*" : ""}  ${f.type}${sinceText(catalog, f.addedInVersion)}${f.description ? `  ${firstLine(f.description)}` : ""}`,
+		...(f.fields ? fieldTreeLines(catalog, f.fields, `${indent}  `) : []),
 	]);
+}
+
+/** The short version note of a field or parameter, e.g. `  (Camunda 8.10+)`. */
+export function sinceText(
+	catalog: ApiCatalog,
+	version: string | undefined,
+): string {
+	if (!version) return "";
+	return catalog.versionProduct
+		? `  (${catalog.versionProduct} ${version}+)`
+		: `  (version ${version}+)`;
 }
 
 function firstLine(text: string): string {
@@ -1721,7 +1754,7 @@ function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
 		lines.push("", "  Parameters:");
 		for (const p of params) {
 			lines.push(
-				`    ${p.label}${p.required ? " (required)" : ""}${p.doc?.type ? `  ${p.doc.type}` : ""}${p.doc?.description ? `  ${firstLine(p.doc.description)}` : ""}`,
+				`    ${p.label}${p.required ? " (required)" : ""}${p.doc?.type ? `  ${p.doc.type}` : ""}${sinceText(catalog, p.doc?.addedInVersion)}${p.doc?.description ? `  ${firstLine(p.doc.description)}` : ""}`,
 			);
 			if (p.doc?.example !== undefined) {
 				lines.push(`        Example: ${exampleText(p.doc.example)}`);
@@ -1735,7 +1768,7 @@ function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
 		);
 		for (const f of c.bodyFlags) {
 			lines.push(
-				`    --${f.flag} <${f.json ? "json" : f.type}>${f.required ? " (required)" : ""}  ${f.type}${f.description ? `  ${firstLine(f.description)}` : ""}`,
+				`    --${f.flag} <${f.json ? "json" : f.type}>${f.required ? " (required)" : ""}  ${f.type}${sinceText(catalog, f.addedInVersion)}${f.description ? `  ${firstLine(f.description)}` : ""}`,
 			);
 		}
 	}
@@ -1752,7 +1785,7 @@ function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
 	if (c.response) {
 		lines.push("", `  Response (${c.response.type}; * = required):`);
 		if (c.response.fields)
-			lines.push(...fieldTreeLines(c.response.fields, "    "));
+			lines.push(...fieldTreeLines(catalog, c.response.fields, "    "));
 	}
 	lines.push(
 		"",
@@ -1811,7 +1844,7 @@ export function showApiHelp(
 			...(refreshed && { catalog: catalogJson(refreshed.origin) }),
 			...(words.length > 0 && !match && { resource: words[0] }),
 			commands: commands.map((c) => ({
-				...apiEntryJson(catalog, c),
+				...apiEntryJson(catalog, c, { fieldVersions: words.length === 0 }),
 				...(match && apiDetailJson(c)),
 				...(refreshed?.notInSdk.has(c.operationId) && { inSdk: false }),
 			})),

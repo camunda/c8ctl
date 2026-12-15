@@ -308,6 +308,27 @@ describe("API catalog refresh", () => {
 		assert.match(catalog.stdout, /"inSdk": false/);
 	});
 
+	test("a refreshed catalog carries field-level addedInVersion into help", async () => {
+		await ok("cluster-api", "refresh", "--spec", FIXTURE);
+		const help = await ok("cluster-api", "widgets", "search", "--help");
+		assert.match(
+			help.stdout,
+			/--sort <json>\s+array<string>\s+\(Camunda 8\.11\+\)/,
+		);
+		const cached = readCatalogCache("cluster-api", dataDir);
+		assert.strictEqual(cached.kind, "cache");
+		const op = cached.cache.operations.find(
+			(o) => o.operationId === "searchWidgets",
+		);
+		assert.deepStrictEqual(
+			op?.requestBodyFields?.map((f) => [f.name, f.addedInVersion]),
+			[
+				["filter", undefined],
+				["sort", "8.11"],
+			],
+		);
+	});
+
 	test("a refreshed operation is sent raw to the profile's REST base", async () => {
 		await ok("cluster-api", "refresh", "--spec", FIXTURE);
 		const got = parseJson(

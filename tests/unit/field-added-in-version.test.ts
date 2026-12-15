@@ -1,0 +1,269 @@
+/**
+ * Field-level `addedInVersion`: the spec's `x-properties-added-in-version`
+ * reaches the catalogue's body flags and response tree, `--help` and
+ * `catalog` show it, and a command warns when it uses a field that is newer
+ * than the target cluster.
+ */
+
+import assert from "node:assert";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import {
+	type ApiSpecOperation,
+	createApiCatalog,
+	isVersionNewer,
+	versionedInputs,
+	withSpecMetadataDocs,
+} from "../../src/utils/index.ts";
+import { c8WithEnv, parseJson } from "../utils/cli.ts";
+import { listenOnLoopback } from "../utils/http-server.ts";
+
+const SCHEMAS = {
+	WidgetRequest: {
+		type: "object",
+		required: ["name"],
+		properties: {
+			name: { type: "string" },
+			colour: { type: "string" },
+			shape: { $ref: "#/components/schemas/Shape" },
+		},
+		"x-properties-added-in-version": [
+			{ propertyName: "name", addedInVersionOverride: "8.6" },
+			{ propertyName: "colour", addedInVersion: "8.10" },
+		],
+	},
+	Shape: {
+		type: "object",
+		properties: { sides: { type: "integer" } },
+		"x-properties-added-in-version": [
+			{ propertyName: "sides", addedInVersion: "8.9" },
+		],
+	},
+};
+
+const OPERATION: ApiSpecOperation & {
+	requestBodySchemaRef: string;
+	successResponseSchemaRef: string;
+	parameters: unknown[];
+} = {
+	operationId: "createWidget",
+	path: "/widgets",
+	method: "POST",
+	eventuallyConsistent: false,
+	hasRequestBody: true,
+	queryParams: [{ name: "dryRunMode", required: false }],
+	parameters: [
+		{
+			name: "dryRunMode",
+			in: "query",
+			schema: { type: "boolean", "x-added-in-version": "8.11" },
+		},
+	],
+	optionalTenantIdInBody: false,
+	optionalTenantIdsInBody: false,
+	requestBodyContentTypes: ["application/json"],
+	requestBodySchemaRef: "WidgetRequest",
+	successResponseSchemaRef: "WidgetRequest",
+	cli: {
+		resource: "widget",
+		verb: "create",
+		command: ["widget", "create"],
+		aliases: [],
+		audience: "public",
+		positional: [],
+	},
+};
+
+describe("field-level addedInVersion in the catalog", () => {
+	const [op] = withSpecMetadataDocs([OPERATION], SCHEMAS);
+	const catalog = createApiCatalog({
+		namespace: "test-api",
+		operations: [op],
+		versionProduct: "Camunda",
+	});
+	const [command] = catalog.commands();
+
+	test("body fields (nested too) and parameters carry versions; responses do not", () => {
+		assert.deepStrictEqual(
+			op.requestBodyFields?.map((f) => [f.name, f.addedInVersion]),
+			[
+				["name", "8.6"],
+				["colour", "8.10"],
+				["shape", undefined],
+			],
+		);
+		const shape = op.requestBodyFields?.find((f) => f.name === "shape");
+		assert.strictEqual(shape?.fields?.[0]?.addedInVersion, "8.9");
+		// Response trees leave the versions out.
+		const response = op.response?.fields?.find((f) => f.name === "shape");
+		assert.strictEqual(response?.fields?.[0]?.name, "sides");
+		assert.strictEqual(response?.fields?.[0]?.addedInVersion, undefined);
+		assert.strictEqual(op.parameterDocs?.[0]?.addedInVersion, "8.11");
+	});
+
+	test("body flags and the command keep the field versions", () => {
+		assert.deepStrictEqual(
+			command.bodyFlags.map((f) => [f.flag, f.addedInVersion]),
+			[
+				["name", "8.6"],
+				["colour", "8.10"],
+				["shape", undefined],
+			],
+		);
+		assert.deepStrictEqual(command.bodyFieldVersions, {
+			name: "8.6",
+			colour: "8.10",
+		});
+	});
+
+	test("versionedInputs lists only the used fields that state a version", () => {
+		assert.deepStrictEqual(
+			versionedInputs(command, {
+				query: { dryRunMode: "true" },
+				body: { colour: "red", shape: {} },
+			}),
+			[
+				{ label: "--dryRunMode", addedInVersion: "8.11" },
+				{ label: "body field 'colour'", addedInVersion: "8.10" },
+			],
+		);
+		assert.deepStrictEqual(versionedInputs(command, { query: {} }), []);
+	});
+
+	test("isVersionNewer compares on the segments the field names", () => {
+		assert.strictEqual(isVersionNewer("8.10", "8.9.3"), true);
+		assert.strictEqual(isVersionNewer("8.10", "8.10.0-SNAPSHOT"), false);
+		assert.strictEqual(isVersionNewer("8.9", "8.10.1"), false);
+		assert.strictEqual(isVersionNewer("8.10", "9.0.0"), false);
+		assert.strictEqual(isVersionNewer("8.10", "unknown"), undefined);
+	});
+});
+
+describe("field-level addedInVersion through the CLI", () => {
+	let server: Server;
+	let baseUrl = "";
+	let gatewayVersion = "8.9.0";
+	const urls: string[] = [];
+	let dataDir = "";
+
+	before(async () => {
+		dataDir = mkdtempSync(join(tmpdir(), "c8ctl-field-version-"));
+		server = createServer((req, res) => {
+			req.resume();
+			req.on("end", () => {
+				urls.push(`${req.method} ${req.url}`);
+				res.setHeader("content-type", "application/json");
+				if (req.url?.endsWith("/topology")) {
+					res.end(
+						JSON.stringify({
+							brokers: [],
+							clusterSize: 1,
+							partitionsCount: 1,
+							replicationFactor: 1,
+							gatewayVersion,
+							lastCompletedChangeId: "-1",
+						}),
+					);
+					return;
+				}
+				res.statusCode = 204;
+				res.end();
+			});
+		});
+		const port = await listenOnLoopback(server);
+		baseUrl = `http://127.0.0.1:${port}/v2`;
+	});
+
+	after(async () => {
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+		rmSync(dataDir, { recursive: true, force: true });
+	});
+
+	const env = () => ({
+		CAMUNDA_BASE_URL: baseUrl,
+		CAMUNDA_AUTH_STRATEGY: "NONE",
+		CAMUNDA_SDK_HTTP_RETRY_MAX_ATTEMPTS: "1",
+		CAMUNDA_SDK_VALIDATION: "none",
+		C8CTL_DATA_DIR: dataDir,
+	});
+
+	test("--help shows the version of each body field", async () => {
+		const r = await c8WithEnv(env(), "cluster-api", "job", "update", "--help");
+		assert.strictEqual(r.status, 0, r.stderr);
+		assert.match(
+			r.stdout,
+			/--jobLeaseToken <string> {2}string {2}\(Camunda 8\.10\+\)/,
+		);
+	});
+
+	test("--help --json and catalog carry the field versions", async () => {
+		const help = await c8WithEnv(
+			env(),
+			"cluster-api",
+			"job",
+			"update",
+			"--help",
+			"--json",
+		);
+		assert.strictEqual(help.status, 0, help.stderr);
+		assert.match(
+			help.stdout,
+			/"name":\s?"jobLeaseToken",[^}]*"addedInVersion":\s?"8\.10"/,
+		);
+		const catalog = await c8WithEnv(env(), "cluster-api", "catalog");
+		assert.strictEqual(catalog.status, 0, catalog.stderr);
+		const entries = parseJson(catalog);
+		const commands =
+			entries && typeof entries === "object" && "commands" in entries
+				? entries.commands
+				: undefined;
+		assert.ok(Array.isArray(commands));
+		const update = commands.find(
+			(c: { operationId?: string }) => c.operationId === "updateJob",
+		);
+		assert.strictEqual(update?.bodyFieldsAddedInVersion?.jobLeaseToken, "8.10");
+	});
+
+	test("a field newer than the cluster warns; a current one does not", async () => {
+		const args = [
+			"cluster-api",
+			"job",
+			"update",
+			"1",
+			"--changeset",
+			"{}",
+			"--jobLeaseToken",
+			"t",
+		];
+		gatewayVersion = "8.9.0";
+		const old = await c8WithEnv(env(), ...args);
+		assert.strictEqual(old.status, 0, old.stderr);
+		assert.match(
+			old.stdout + old.stderr,
+			/body field 'jobLeaseToken' needs Camunda 8\.10 or later; the cluster runs 8\.9\.0/,
+		);
+
+		gatewayVersion = "8.10.0";
+		const current = await c8WithEnv(env(), ...args);
+		assert.strictEqual(current.status, 0, current.stderr);
+		assert.doesNotMatch(current.stdout + current.stderr, /needs Camunda/);
+	});
+
+	test("a command that uses no versioned field does not probe the cluster", async () => {
+		urls.length = 0;
+		const r = await c8WithEnv(
+			env(),
+			"cluster-api",
+			"job",
+			"update",
+			"1",
+			"--changeset",
+			"{}",
+		);
+		assert.strictEqual(r.status, 0, r.stderr);
+		assert.ok(!urls.some((u) => u.endsWith("/topology")), urls.join(", "));
+	});
+});

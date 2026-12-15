@@ -79,6 +79,8 @@ export interface ApiParamDoc {
 	readonly type?: string;
 	readonly description?: string;
 	readonly example?: unknown;
+	/** The earliest server version with the parameter, when the spec states it. */
+	readonly addedInVersion?: string;
 }
 
 /**
@@ -92,6 +94,8 @@ export interface ApiSchemaField {
 	readonly type: string;
 	readonly required: boolean;
 	readonly description?: string;
+	/** The earliest server version with the field, when the spec states it. */
+	readonly addedInVersion?: string;
 	readonly fields?: readonly ApiSchemaField[];
 }
 
@@ -112,6 +116,8 @@ export interface ApiBodyFlag {
 	readonly description?: string;
 	/** True when the flag takes JSON (objects, arrays, unions). */
 	readonly json: boolean;
+	/** The earliest server version with the field, when the spec states it. */
+	readonly addedInVersion?: string;
 }
 
 /** Describes one API for the catalogue engine. */
@@ -181,6 +187,11 @@ export interface ApiCommand {
 	readonly bodyFlags: readonly ApiBodyFlag[];
 	/** The success response shape, when the source has it. */
 	readonly response?: ApiResponseShape;
+	/**
+	 * The earliest server version of each top-level body field that states
+	 * one (including fields without a flag), by field name.
+	 */
+	readonly bodyFieldVersions?: Readonly<Record<string, string>>;
 	/** True when the operation takes a request body (`--body`). */
 	readonly hasBody: boolean;
 	/** True when the body is multipart (files), which `--body` JSON cannot express. */
@@ -287,6 +298,7 @@ function bodyFlagsOf(
 			required: f.required,
 			...(f.description && { description: f.description }),
 			json: !SCALAR_TYPES.has(f.type),
+			...(f.addedInVersion && { addedInVersion: f.addedInVersion }),
 		});
 	}
 	return flags;
@@ -323,6 +335,9 @@ function toCommand(
 					new Set([...queryFlags, ...fileFields.map((f) => f.flag)]),
 				).filter((f) => SAFE_FLAG.test(f.flag))
 			: [];
+	const bodyFieldVersions = op.requestBodyFields
+		? fieldVersions(op.requestBodyFields)
+		: undefined;
 	return {
 		operationId: op.operationId,
 		clientMethod: op.operationId.replace(/XML/g, "Xml"),
@@ -339,6 +354,7 @@ function toCommand(
 		params: op.parameterDocs ?? [],
 		bodyFlags,
 		...(op.response && { response: op.response }),
+		...(bodyFieldVersions && { bodyFieldVersions }),
 		hasBody: op.hasRequestBody,
 		multipart,
 		fileFields,
@@ -351,6 +367,16 @@ function toCommand(
 		audience: cli.audience,
 		...(typeof added === "string" && { addedInVersion: added }),
 	};
+}
+
+/** The versions of the fields that state one, by name. */
+function fieldVersions(
+	fields: readonly ApiSchemaField[],
+): Record<string, string> | undefined {
+	const entries = fields.flatMap((f) =>
+		f.addedInVersion ? [[f.name, f.addedInVersion] as const] : [],
+	);
+	return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
 /** A body field name usable as a flag (and in shell completions). */
@@ -479,4 +505,65 @@ export function createApiCatalog(source: ApiCatalogSource): ApiCatalog {
 				...(command.hasBody ? ["[--body <json|@file>]"] : []),
 			].join(" "),
 	};
+}
+
+function versionParts(version: string): number[] | undefined {
+	const m = /^\s*v?(\d+(?:\.\d+)*)/.exec(version);
+	return m?.[1] ? m[1].split(".").map(Number) : undefined;
+}
+
+/**
+ * Whether `required` (e.g. `8.10`) is newer than the server version
+ * `actual` (e.g. `8.9.2`, `8.10.0-SNAPSHOT`), compared on the segments
+ * `required` names. `undefined` when either cannot be read.
+ */
+export function isVersionNewer(
+	required: string,
+	actual: string,
+): boolean | undefined {
+	const need = versionParts(required);
+	const have = versionParts(actual);
+	if (!need || !have) return undefined;
+	for (let i = 0; i < need.length; i++) {
+		const a = have[i] ?? 0;
+		const n = need[i] ?? 0;
+		if (n !== a) return n > a;
+	}
+	return false;
+}
+
+/** A field or parameter a command invocation uses, with its version. */
+export interface ApiVersionedInput {
+	/** What the user gave, e.g. `--page-size` or `body field 'priority'`. */
+	readonly label: string;
+	readonly addedInVersion: string;
+}
+
+/**
+ * The fields and query parameters of `command` that an invocation uses and
+ * that state the server version that added them.
+ */
+export function versionedInputs(
+	command: ApiCommand,
+	used: {
+		readonly query: Readonly<Record<string, unknown>>;
+		readonly body?: Readonly<Record<string, unknown>>;
+	},
+): ApiVersionedInput[] {
+	const out: ApiVersionedInput[] = [];
+	for (const q of command.queryFlags) {
+		if (!Object.hasOwn(used.query, q.param)) continue;
+		const v = command.params.find(
+			(p) => p.name === q.param && p.in === "query",
+		)?.addedInVersion;
+		if (v) out.push({ label: `--${q.flag}`, addedInVersion: v });
+	}
+	const versions = command.bodyFieldVersions ?? {};
+	for (const field of Object.keys(used.body ?? {})) {
+		if (!Object.hasOwn(versions, field)) continue;
+		const v = versions[field];
+		if (!v) continue;
+		out.push({ label: `body field '${field}'`, addedInVersion: v });
+	}
+	return out;
 }

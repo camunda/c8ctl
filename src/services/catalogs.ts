@@ -50,6 +50,7 @@ import {
 	type RefreshableNamespace,
 	readCatalogCache,
 	withConsoleCaptured,
+	withSpecMetadataDocs,
 } from "../utils/index.ts";
 import { CLUSTER_SCOPED_PREFIX, withClientFetch } from "./operations.ts";
 import { rawResponse } from "./raw-request.ts";
@@ -563,7 +564,11 @@ async function bundleOperations(
 	fromCluster: boolean,
 ): Promise<{ specHash: string; operations: ApiSpecOperation[] }> {
 	const { bundle } = await bundler();
-	let metadata: { specHash: string; operations: readonly unknown[] };
+	let metadata: {
+		specHash: string;
+		operations: readonly unknown[];
+		schemas?: Readonly<Record<string, unknown>>;
+	};
 	try {
 		({ metadata } = await withConsoleCaptured(
 			(message) => emit(ctx, { type: "notice", message }),
@@ -598,7 +603,13 @@ async function bundleOperations(
 			"The bundler produced operations this c8ctl cannot read.",
 		);
 	}
-	return { specHash: metadata.specHash, operations };
+	// Parameter docs, body field flags, the response tree and each field's
+	// `addedInVersion` come from the bundled component schemas, and are
+	// cached with the operations.
+	return {
+		specHash: metadata.specHash,
+		operations: withSpecMetadataDocs(operations, metadata.schemas),
+	};
 }
 
 /** Write the cache file atomically (temp file + rename). */
