@@ -30,7 +30,6 @@ import {
 	validateProfileName,
 } from "../services/index.ts";
 
-
 /**
  * A base URL safe to print: one that may carry credentials, a query or a
  * fragment is redacted; any other is shown as stored.
