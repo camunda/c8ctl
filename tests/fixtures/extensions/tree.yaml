@@ -1,0 +1,70 @@
+openapi: 3.0.3
+info:
+  title: Tree
+  version: "1"
+servers:
+  - url: http://127.0.0.1:47124/api
+paths:
+  /nodes/{nodeId}:
+    get:
+      operationId: getNode
+      summary: Get a node
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeView"
+  /nodes:
+    post:
+      operationId: createNode
+      summary: Create a node
+      requestBody:
+        content:
+          application/vnd.tree+json:
+            schema:
+              type: object
+              properties:
+                vendorOnly:
+                  type: string
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewNode"
+      responses:
+        "200":
+          description: ok
+components:
+  schemas:
+    Node:
+      type: object
+      properties:
+        value:
+          type: string
+        parent:
+          $ref: "#/components/schemas/Node"
+        children:
+          type: array
+          items:
+            oneOf:
+              - $ref: "#/components/schemas/Node"
+    NodeView:
+      allOf:
+        - $ref: "#/components/schemas/Node"
+          properties:
+            ignored:
+              type: string
+    NewNode:
+      type: object
+      required: [label]
+      properties:
+        label:
+          type: string
+        child:
+          $ref: "#/components/schemas/NewNode"
