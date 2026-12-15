@@ -8,6 +8,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -152,6 +153,38 @@ describe("CLI behavioural: cluster --dry-run resolves targets like the real comm
 				}
 			});
 		}
+	}
+
+	for (const sub of ["secrets", "physical-tenants"]) {
+		test(`cluster ${sub} --c8-version stable --dry-run neither creates nor changes the alias mapping`, async () => {
+			cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-dry-run-local-"));
+			try {
+				const aliasFile = join(cacheDir, "alias-stable.resolved");
+				const argv = [
+					"cluster",
+					sub,
+					"--c8-version",
+					"stable",
+					"list",
+					"--dry-run",
+				];
+				const preview = await run(...argv);
+				assert.deepStrictEqual(preview.args, ["list"]);
+				assert.ok(
+					!existsSync(aliasFile),
+					"dry-run must not create the alias mapping",
+				);
+				writeFileSync(aliasFile, "8.7");
+				await run(...argv);
+				assert.strictEqual(
+					readFileSync(aliasFile, "utf8"),
+					"8.7",
+					"dry-run must not change the alias mapping",
+				);
+			} finally {
+				rmSync(cacheDir, { recursive: true, force: true });
+			}
+		});
 	}
 
 	const exe = process.platform === "win32" ? "c8run.exe" : "c8run";

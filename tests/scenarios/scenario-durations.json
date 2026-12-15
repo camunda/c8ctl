@@ -8,6 +8,7 @@
 	"tests/scenarios/cluster-variable/tenant.md": 8.9,
 	"tests/scenarios/cluster-variable/validation.md": 7.5,
 	"tests/scenarios/cluster/disable-connectors.md": 1.9,
+	"tests/scenarios/cluster/local-passthrough-dry-run.md": 1.9,
 	"tests/scenarios/default-plugins/bpmn.md": 6.6,
 	"tests/scenarios/default-plugins/chat.md": 1.3,
 	"tests/scenarios/default-plugins/cluster.md": 4.8,
