@@ -696,7 +696,13 @@ describe("cluster-api help", () => {
 			"--json",
 		);
 		assert.strictEqual(json.status, 0, json.stderr);
-		const [search] = parseJson(json).commands;
+		const help: {
+			commands: Array<{
+				bodyFields: Array<{ name: string }>;
+				response: { type: string; fields: Array<{ name: string }> };
+			}>;
+		} = JSON.parse(json.stdout);
+		const [search] = help.commands;
 		const names = search.bodyFields.map((f: { name: string }) => f.name);
 		for (const name of ["filter", "page", "sort"]) {
 			assert.ok(names.includes(name), `bodyFields has ${name}`);
