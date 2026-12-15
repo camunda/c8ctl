@@ -64,24 +64,34 @@ function causeChain(error: unknown): Record<string, unknown>[] {
 	// Breadth-first over `cause` and an `AggregateError`'s `errors` (Node
 	// reports a failed dual-stack connect as one, possibly nested), bounded
 	// in size and guarded against cycles.
-	const chain: Record<string, unknown>[] = [];
+	// Both the retained records and the work are bounded: a value is
+	// enqueued only once (seen-on-enqueue) and at most MAX_LINKS values are
+	// ever enqueued or scanned, so a duplicate-heavy or huge aggregate
+	// cannot stall classification.
+	const MAX_LINKS = 32;
+	const MAX_DEPTH = 8;
 	const seen = new Set<unknown>();
-	const queue: { value: unknown; depth: number }[] = [
-		{ value: error, depth: 0 },
-	];
-	while (queue.length > 0 && chain.length < 32) {
-		const next = queue.shift();
-		if (!next) break;
-		const { value, depth } = next;
-		if (!isRecord(value) || seen.has(value) || depth >= 8) continue;
+	const queue: { value: Record<string, unknown>; depth: number }[] = [];
+	const enqueue = (value: unknown, depth: number): boolean => {
+		if (queue.length >= MAX_LINKS) return false;
+		if (!isRecord(value) || seen.has(value) || depth >= MAX_DEPTH) return true;
 		seen.add(value);
-		chain.push(value);
-		queue.push({ value: value.cause, depth: depth + 1 });
+		queue.push({ value, depth });
+		return true;
+	};
+	enqueue(error, 0);
+	for (let i = 0; i < queue.length; i++) {
+		const { value, depth } = queue[i];
+		if (!enqueue(value.cause, depth + 1)) break;
 		if (Array.isArray(value.errors)) {
-			for (const inner of value.errors)
-				queue.push({ value: inner, depth: depth + 1 });
+			const errors: unknown[] = value.errors;
+			const scan = Math.min(errors.length, MAX_LINKS * 4);
+			for (let j = 0; j < scan; j++) {
+				if (!enqueue(errors[j], depth + 1)) break;
+			}
 		}
 	}
+	const chain = queue.map((entry) => entry.value);
 	return chain;
 }
 
