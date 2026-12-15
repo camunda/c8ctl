@@ -8,7 +8,6 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
-	statSync,
 	writeFileSync,
 } from "node:fs";
 import { dirname, join, sep } from "node:path";
@@ -892,13 +891,14 @@ function resolveStoreDependency(
 	let current = dir;
 	for (;;) {
 		const candidate = join(current, "node_modules", ...dependency.split("/"));
-		// With `fallbackTo`, a copy Node.js cannot load (no entry point) makes
-		// require fall back to an outer one, so keep looking for `fallbackTo`.
+		// With `fallbackTo`, a nearer copy does not prove `fallbackTo` unused:
+		// a copy Node.js cannot load falls back to an outer one, and so may a
+		// subpath request (`dep/feature.js`) the nearer copy lacks. Which
+		// subpaths a dependent requests is unknown, so keep looking for
+		// `fallbackTo` past any nearer copy.
 		if (
 			existsSync(candidate) &&
-			(fallbackTo === undefined ||
-				candidate === fallbackTo ||
-				hasLoadableEntry(candidate))
+			(fallbackTo === undefined || candidate === fallbackTo)
 		)
 			return candidate;
 		if (current === storeRoot) return undefined;
@@ -909,56 +909,18 @@ function resolveStoreDependency(
 }
 
 /**
- * Whether Node.js can load the package in `dir`: it has `exports`, a `main`
- * that exists (with Node's extensions or as a directory index), or an index
- * file. An unreadable manifest counts as loadable only through an index file.
- */
-function hasLoadableEntry(dir: string): boolean {
-	// A c8ctl-plugin entry alone does not satisfy require(): Node.js skips
-	// such a copy and loads an outer one.
-	const exts = ["", ".js", ".json", ".node", ".cjs", ".mjs"];
-	const fileExists = (base: string): boolean =>
-		exts.some((e) => {
-			try {
-				return statSync(`${base}${e}`).isFile();
-			} catch {
-				return false;
-			}
-		}) ||
-		["index.js", "index.json", "index.node"].some((f) =>
-			existsSync(join(base, f)),
-		);
-	try {
-		const pkg: unknown = JSON.parse(
-			readFileSync(join(dir, "package.json"), "utf-8").replace(/^\uFEFF/, ""),
-		);
-		if (typeof pkg === "object" && pkg !== null) {
-			if (Reflect.get(pkg, "exports") !== undefined) return true;
-			const main: unknown = Reflect.get(pkg, "main");
-			if (
-				typeof main === "string" &&
-				main !== "" &&
-				fileExists(join(dir, main))
-			)
-				return true;
-		}
-	} catch {
-		// Fall through to the index file.
-	}
-	return ["index.js", "index.json", "index.node"].some((f) =>
-		existsSync(join(dir, f)),
-	);
-}
-
-/**
  * The version range `manifest` declares for `dependency`, if any.
  * `optionalDependencies` overrides `dependencies`, as in npm.
  */
 function declaredRange(
 	manifest: Record<string, unknown>,
 	dependency: string,
+	root = false,
 ): string | undefined {
 	for (const field of [
+		// npm installs the root's devDependencies too and loads those edges
+		// last, so they win over the root's other specs.
+		...(root ? ["devDependencies"] : []),
 		"optionalDependencies",
 		"dependencies",
 		"peerDependencies",
@@ -983,7 +945,18 @@ function installedSatisfies(
 	manifest: Record<string, unknown> | undefined,
 	range: string | undefined,
 ): boolean {
-	if (range === undefined || semver.validRange(range) === null) return true;
+	if (range === undefined) return true;
+	// An npm alias (`npm:real@^2`) names the package and the range it must
+	// satisfy: npm replaces a copy of another package or version.
+	if (range.startsWith("npm:")) {
+		const spec = range.slice(4);
+		const at = spec.indexOf("@", 1);
+		const realName = at === -1 ? spec : spec.slice(0, at);
+		const realRange = at === -1 ? "*" : spec.slice(at + 1) || "*";
+		if (manifest?.name !== realName) return false;
+		if (semver.validRange(realRange) === null) return false;
+		range = realRange;
+	} else if (semver.validRange(range) === null) return true;
 	const version: unknown = manifest?.version;
 	if (typeof version !== "string" || !semver.valid(version)) return false;
 	return semver.satisfies(version, range);
@@ -1003,9 +976,29 @@ function storeManifestRange(
 				"",
 			),
 		);
-		return isRecord(pkg) ? declaredRange(pkg, name) : undefined;
+		return isRecord(pkg) ? declaredRange(pkg, name, true) : undefined;
 	} catch {
 		return undefined;
+	}
+}
+
+/**
+ * Whether the store manifest declares `overrides` (any value but an empty
+ * object). An unreadable manifest counts as declaring them.
+ */
+function storeManifestHasOverrides(pluginsDir: string): boolean {
+	const path = join(pluginsDir, "package.json");
+	if (!existsSync(path)) return false;
+	try {
+		const pkg: unknown = JSON.parse(
+			readFileSync(path, "utf-8").replace(/^\uFEFF/, ""),
+		);
+		if (!isRecord(pkg)) return true;
+		const overrides = pkg.overrides;
+		if (overrides === undefined) return false;
+		return !(isRecord(overrides) && Object.keys(overrides).length === 0);
+	} catch {
+		return true;
 	}
 }
 
@@ -1028,6 +1021,9 @@ function storeDirsNeededByRegisteredPlugins(
 	} catch {
 		return needed;
 	}
+	// Root overrides can make npm replace any copy below, which this does not
+	// model: follow nothing, so the guard stays closed.
+	if (storeManifestHasOverrides(pluginsDir)) return needed;
 	const byDir = new Map(packages.map((p) => [p.dir, p]));
 	const queue: string[] = [];
 	const targetDir =

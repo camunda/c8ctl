@@ -905,6 +905,45 @@ describe("limbo plugins are adopted (#1049)", () => {
 				},
 				devDependencies: { "c8ctl-plugin-other": "^2.0.0" },
 			},
+			false,
+		],
+		[
+			"a root whose devDependencies spec it satisfies over a failing dependencies spec",
+			{
+				dependencies: {
+					[NAME]: "^1.0.0",
+					"c8ctl-plugin-other": "^2.0.0",
+				},
+				devDependencies: { "c8ctl-plugin-other": "^1.0.0" },
+			},
+			true,
+		],
+		[
+			"a root with overrides (not modeled)",
+			{
+				dependencies: { [NAME]: "^1.0.0", "c8ctl-plugin-other": "^1.0.0" },
+				overrides: { "c8ctl-plugin-hoisted-dep": "^2.0.0" },
+			},
+			false,
+		],
+		[
+			"a root whose npm alias names another version",
+			{
+				dependencies: {
+					[NAME]: "^1.0.0",
+					"c8ctl-plugin-other": "npm:c8ctl-plugin-other@^2.0.0",
+				},
+			},
+			false,
+		],
+		[
+			"a root whose npm alias the copy satisfies",
+			{
+				dependencies: {
+					[NAME]: "^1.0.0",
+					"c8ctl-plugin-other": "npm:c8ctl-plugin-other@^1.0.0",
+				},
+			},
 			true,
 		],
 		[
@@ -1023,7 +1062,7 @@ describe("limbo plugins are adopted (#1049)", () => {
 		assert.match(r.output, /@qa\/\.dotted depends on it/);
 	});
 
-	test("unload --force removes a package whose only dependent uses a nested copy", () => {
+	test("unload --force keeps a package whose only dependent has a nested copy (subpaths may still resolve to it)", () => {
 		const dep = "c8ctl-plugin-qa-b";
 		const parent = join(dataDir, "plugins", "node_modules", NAME);
 		writePlugin(parent, NAME, { [dep]: "^2.0.0" });
@@ -1031,8 +1070,8 @@ describe("limbo plugins are adopted (#1049)", () => {
 		writeFileSync(join(parent, "node_modules", dep, "index.js"), "");
 		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
 		const r = run(dataDir, "unload", "plugin", dep, "--force");
-		assert.doesNotMatch(r.output, /depends on it/);
-		assert.ok(!existsSync(join(dataDir, "plugins", "node_modules", dep)));
+		assert.match(r.output, /depends on it/);
+		assert.ok(existsSync(join(dataDir, "plugins", "node_modules", dep)));
 	});
 
 	test("unload --force keeps a package whose nested copy has no entry point", () => {
