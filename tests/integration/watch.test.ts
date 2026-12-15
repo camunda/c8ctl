@@ -20,7 +20,10 @@ import { startWatchProcess } from "../utils/watch-process.ts";
 
 const PROJECT_ROOT = resolve(import.meta.dirname, "..", "..");
 const VALID_BPMN = join(PROJECT_ROOT, "tests", "fixtures", "simple.bpmn");
+// Polls synchronize on observable output; these deadlines only guard against
+// a stalled CLI or cluster on a loaded integration runner.
 const POLL_TIMEOUT_MS = 30_000;
+const STARTUP_TIMEOUT_MS = POLL_TIMEOUT_MS;
 const POLL_INTERVAL_MS = 500;
 
 // Mirror the watch command's deploy cooldown with a small buffer
@@ -90,11 +93,14 @@ describe("Watch Command Integration Tests (requires Camunda 8 at localhost:8080)
 		const watch = startWatch(testWatchDir, dataDir);
 
 		try {
-			// Wait for the watcher to initialize
-			await pollUntil(
+			const ready = await pollUntil(
 				async () => watch.getOutput().includes("Watching for changes"),
-				5000,
+				STARTUP_TIMEOUT_MS,
 				POLL_INTERVAL_MS,
+			);
+			assert.ok(
+				ready,
+				`Expected watcher readiness before the safety net.\nActual output:\n${watch.getOutput()}`,
 			);
 
 			// Copy a valid BPMN file into the watched directory to trigger deploy
@@ -123,11 +129,14 @@ describe("Watch Command Integration Tests (requires Camunda 8 at localhost:8080)
 		const watch = startWatch(testWatchDir, dataDir, ["--force"]);
 
 		try {
-			// Wait for the watcher to initialize (should show force mode message)
-			await pollUntil(
+			const ready = await pollUntil(
 				async () => watch.getOutput().includes("Force mode"),
-				5000,
+				STARTUP_TIMEOUT_MS,
 				POLL_INTERVAL_MS,
+			);
+			assert.ok(
+				ready,
+				`Expected force-mode readiness before the safety net.\nActual output:\n${watch.getOutput()}`,
 			);
 
 			// Step 1: write an invalid BPMN to trigger a deployment error.
@@ -212,11 +221,14 @@ describe("Watch Command Integration Tests (requires Camunda 8 at localhost:8080)
 		const watch = startWatch(testWatchDir, dataDir);
 
 		try {
-			// Wait for the watcher to initialize (should NOT show force mode message)
-			await pollUntil(
+			const ready = await pollUntil(
 				async () => watch.getOutput().includes("Watching for changes"),
-				5000,
+				STARTUP_TIMEOUT_MS,
 				POLL_INTERVAL_MS,
+			);
+			assert.ok(
+				ready,
+				`Expected watcher readiness before the safety net.\nActual output:\n${watch.getOutput()}`,
 			);
 
 			// Step 1: write an invalid BPMN to trigger an INVALID_ARGUMENT deployment error
@@ -294,7 +306,7 @@ describe("Watch Command Integration Tests (requires Camunda 8 at localhost:8080)
 
 	test("watch --extensions merges custom extensions with defaults", async () => {
 		const testWatchDir = mkdtempSync(join(tmpdir(), "c8ctl-watch-ext-"));
-		// --extensions=.xml merges with defaults (.bpmn, .dmn, .form).
+		// --extensions=.xml merges with defaults (.bpmn, .dmn, .form, .rpa).
 		// On servers <8.10, extensions are clamped to defaults and a
 		// warning is shown — the test asserts that fallback instead.
 		const watch = startWatch(testWatchDir, dataDir, ["--extensions=.xml"]);
@@ -303,7 +315,7 @@ describe("Watch Command Integration Tests (requires Camunda 8 at localhost:8080)
 			// Wait for the watcher to initialise
 			const initialized = await pollUntil(
 				async () => watch.getOutput().includes("Monitoring extensions:"),
-				5000,
+				STARTUP_TIMEOUT_MS,
 				POLL_INTERVAL_MS,
 			);
 			assert.ok(

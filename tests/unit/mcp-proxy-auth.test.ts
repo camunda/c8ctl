@@ -4,6 +4,7 @@
 
 import assert from "node:assert";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { createClientFromConfig } from "../../src/core/client.ts";
 import type { Logger } from "../../src/core/logger.ts";
 import { createCamundaFetch } from "../../src/utils/command-local/mcp-proxy-helpers.ts";
 import { makeMockClient, makeMockLogger } from "../utils/mocks.ts";
@@ -49,6 +50,25 @@ describe("createCamundaFetch", () => {
 			"Bearer test-token",
 		);
 		assert.strictEqual(capturedHeaders?.get("X-Custom-Header"), "custom-value");
+	});
+
+	test("sends a profile's saved custom headers through the client's fetch", async () => {
+		let captured: Headers | undefined;
+		global.fetch = async (
+			_input: string | URL | Request,
+			init?: RequestInit,
+		) => {
+			captured =
+				_input instanceof Request ? _input.headers : new Headers(init?.headers);
+			return new Response("ok", { status: 200 });
+		};
+		const client = createClientFromConfig(
+			{ baseUrl: "http://127.0.0.1:9/v2", headers: { "X-Api-Key": "saved" } },
+			{ env: {} },
+		);
+		const customFetch = createCamundaFetch(client, mockLogger);
+		await customFetch("http://127.0.0.1:9/mcp/cluster", {});
+		assert.strictEqual(captured?.get("X-Api-Key"), "saved");
 	});
 
 	test("merges auth headers with existing request headers", async () => {

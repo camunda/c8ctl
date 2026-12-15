@@ -3,6 +3,8 @@
  * Handles output in multiple modes (text, json) based on session state
  */
 
+import { isC8ctlError } from "./c8ctl-error.ts";
+import { resolveEnvBaseUrl } from "./env-address.ts";
 import { c8ctl } from "./runtime.ts";
 
 export type OutputMode = "text" | "json";
@@ -61,13 +63,15 @@ export function sanitizeForLogging(data: unknown): unknown {
 		return data;
 	}
 	if (isRecord(data)) {
-		const result: Record<string, unknown> = {};
-		for (const [key, value] of Object.entries(data)) {
-			result[key] = SENSITIVE_LOG_FIELDS.has(key)
-				? "[REDACTED]"
-				: sanitizeForLogging(value);
-		}
-		return result;
+		// fromEntries defines each key, so a `__proto__` key is kept as data.
+		return Object.fromEntries(
+			Object.entries(data).map(([key, value]) => [
+				key,
+				SENSITIVE_LOG_FIELDS.has(key)
+					? "[REDACTED]"
+					: sanitizeForLogging(value),
+			]),
+		);
 	}
 	return data;
 }
@@ -101,13 +105,82 @@ function filterObjectFields(
 	);
 }
 
+/** Whether one of `fields` names a top-level field of `data`. */
+function namesTopLevelField(
+	data: unknown,
+	fields: readonly string[] | undefined,
+): boolean {
+	if (!fields || !isRecord(data)) return false;
+	const normalize = (field: string) =>
+		field.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
+	const keys = new Set(Object.keys(data).map(normalize));
+	return fields.some((f) => keys.has(normalize(f.split(".")[0] ?? "")));
+}
+
+/**
+ * Select dotted paths (`a.b.c`) from a value: each path keeps its nesting,
+ * and applies to every element of an array it passes through.
+ */
+function selectPaths(data: unknown, paths: readonly string[][]): unknown {
+	if (Array.isArray(data)) return data.map((item) => selectPaths(item, paths));
+	if (!isRecord(data)) return data;
+	const normalize = (field: string) =>
+		field.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
+	// A null-prototype map keeps a JSON key named `__proto__` as a field.
+	const out: Record<string, unknown> = Object.create(null);
+	for (const [key, value] of Object.entries(data)) {
+		const matching = paths.filter(
+			(p) => p.length > 0 && normalize(p[0] ?? "") === normalize(key),
+		);
+		if (matching.length === 0) continue;
+		// A path that ends here selects the whole value.
+		if (matching.some((p) => p.length === 1)) {
+			out[key] = value;
+			continue;
+		}
+		out[key] = selectPaths(
+			value,
+			matching.map((p) => p.slice(1)),
+		);
+	}
+	return out;
+}
+
 /**
  * Apply --fields filtering to arbitrary data.
  * - Array: filter each element's keys
  * - Object: filter object keys
  * - Primitive: return as-is
+ *
+ * A dotted field (`items.processInstanceKey`) keeps nesting and applies to
+ * each element of the arrays on its path. When every field selects inside a
+ * list response's `items`, the response's other top-level fields (`page`)
+ * are kept.
  */
 function filterFields(data: unknown, fields: string[]): unknown {
+	if (fields.some((f) => f.includes("."))) {
+		const normalize = (field: string) =>
+			field.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
+		const paths = fields
+			.map((f) => f.split(".").filter(Boolean))
+			.filter((p) => p.length > 0);
+		const selected = selectPaths(data, paths);
+		if (
+			isRecord(data) &&
+			isRecord(selected) &&
+			Array.isArray(data.items) &&
+			paths.length > 0 &&
+			paths.every((p) => normalize(p[0] ?? "") === "items")
+		) {
+			return Object.fromEntries(
+				Object.entries(data).map(([key, value]) => [
+					key,
+					key === "items" ? selected.items : value,
+				]),
+			);
+		}
+		return selected;
+	}
 	if (Array.isArray(data)) {
 		return data.map((item) =>
 			isRecord(item) ? filterObjectFields(item, fields) : item,
@@ -135,7 +208,7 @@ function getLocalClusterHint(error?: Error): string | undefined {
 	// and no CAMUNDA_* env vars are configured (env vars point elsewhere)
 	if (c8ctl.activeProfile !== undefined && c8ctl.activeProfile !== "local")
 		return undefined;
-	if (!c8ctl.activeProfile && process.env.CAMUNDA_BASE_URL) return undefined;
+	if (!c8ctl.activeProfile && resolveEnvBaseUrl()) return undefined;
 
 	const isConnectionError = isNetworkError(error);
 	if (!isConnectionError) return undefined;
@@ -150,6 +223,7 @@ function isNetworkError(error: Error): boolean {
 	const message = error.message || "";
 	// Node.js native fetch surfaces this when the TCP connection is refused
 	if (message.toLowerCase().includes("fetch failed")) return true;
+	if (isC8ctlError(error)) return error.code === "connection-failed";
 
 	// Check for Node.js system error codes (e.g. ECONNREFUSED). The `code` and
 	// `cause` properties are carried by Node's system errors but not declared on
@@ -227,11 +301,19 @@ export class Logger {
 		this._logWriter.error(...data);
 	}
 
-	/** Override the stream for primary output while preserving mode-aware formatting. */
+	/**
+	 * Informational message. Hidden by `--quiet` unless `essential` — use
+	 * that for a command's answer (e.g. `which profile`) and for hints that
+	 * explain a warning or error. `stream` overrides where it is written.
+	 */
 	info(
 		message: string,
-		{ stream }: { stream?: "stdout" | "stderr" } = {},
+		{
+			stream,
+			essential = false,
+		}: { stream?: "stdout" | "stderr"; essential?: boolean } = {},
 	): void {
+		if (c8ctl.quiet && !essential) return;
 		const content =
 			this.mode === "text"
 				? message
@@ -271,7 +353,17 @@ export class Logger {
 		}
 	}
 
+	/**
+	 * Success confirmation. Hidden by `--quiet`, except that a `key` is
+	 * data (e.g. a new process instance's key): quiet text mode prints it
+	 * bare on stdout, and JSON mode keeps the record, which carries it.
+	 */
 	success(message: string, key?: string | number): void {
+		if (c8ctl.quiet && key === undefined) return;
+		if (c8ctl.quiet && this.mode === "text") {
+			this._writeLog(String(key));
+			return;
+		}
 		if (this.mode === "text") {
 			if (key !== undefined) {
 				this._writeLog(`✓ ${message} [Key: ${key}]`);
@@ -287,7 +379,7 @@ export class Logger {
 		}
 	}
 
-	error(message: string, error?: Error): void {
+	error(message: string, error?: Error, options: { code?: string } = {}): void {
 		if (this.mode === "text") {
 			this._writeError(`✗ ${message}`);
 			if (error) {
@@ -303,8 +395,16 @@ export class Logger {
 			}
 		} else {
 			const output: Record<string, unknown> = { status: "error", message };
+			if (options.code !== undefined) output.code = options.code;
 			if (error) {
 				output.error = error.message;
+				// The stable code is the machine-readable part of the error
+				// contract; scripts and agents branch on it, not on `error`.
+				if (isC8ctlError(error)) {
+					output.code = error.code;
+					if (error.field !== undefined) output.field = error.field;
+					if (error.problem !== undefined) output.problem = error.problem;
+				}
 				if (isNetworkError(error) && c8ctl.resolvedBaseUrl) {
 					output.url = c8ctl.resolvedBaseUrl;
 				}
@@ -374,8 +474,18 @@ export class Logger {
 		}
 	}
 
-	json(data: unknown): void {
-		const fields = c8ctl.fields;
+	/**
+	 * Print `data` as JSON, with `--fields` selecting from it. With
+	 * `options.fields` `"preview"` (a dry-run preview, which is a request),
+	 * `--fields` selects only when it names a field of the preview; fields
+	 * meant for the response (`items.key`) leave the preview whole instead
+	 * of emptying it.
+	 */
+	json(data: unknown, options: { fields?: "preview" } = {}): void {
+		const fields =
+			options.fields === "preview" && !namesTopLevelField(data, c8ctl.fields)
+				? undefined
+				: c8ctl.fields;
 		// Apply --fields filtering when set
 		const filtered =
 			fields && fields.length > 0 ? filterFields(data, fields) : data;

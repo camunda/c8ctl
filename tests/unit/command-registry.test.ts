@@ -35,6 +35,9 @@ const SEARCH_FLAGS_MAP: Readonly<Record<string, FlagDef>> = SEARCH_FLAGS;
 
 describe("COMMAND_REGISTRY completeness", () => {
 	const EXPECTED_VERBS = [
+		"catalog",
+		"cluster-api",
+		"extension",
 		"list",
 		"search",
 		"get",
@@ -69,6 +72,7 @@ describe("COMMAND_REGISTRY completeness", () => {
 		"use",
 		"output",
 		"completion",
+		"hub",
 		"mcp-proxy",
 		"feedback",
 		"help",
@@ -534,7 +538,6 @@ describe("mutating flag correctness", () => {
 		"unassign",
 		"completion",
 	];
-
 	const NON_MUTATING_VERBS = [
 		"list",
 		"search",

@@ -8,7 +8,15 @@ import {
 	type CamundaOptions,
 	createCamundaClient,
 } from "@camunda8/orchestration-cluster-api";
-import { resolveClusterConfig, setHeaderCaseInsensitive } from "./config.ts";
+import { C8ctlError } from "./c8ctl-error.ts";
+import {
+	type ClusterConfig,
+	resolveClusterConfig,
+	setHeaderCaseInsensitive,
+} from "./config.ts";
+import { resolveEnvBaseUrl } from "./env-address.ts";
+import { normalizeToError } from "./errors.ts";
+import { restBase, trimTrailingSlashes } from "./gateway-base.ts";
 import { getLogger, isRecord } from "./logger.ts";
 import { c8ctl } from "./runtime.ts";
 
@@ -49,9 +57,9 @@ type FetchFn = NonNullable<CamundaOptions["fetch"]>;
 function normalizeBaseUrl(baseUrl: string): string {
 	const trimmed = baseUrl.trim();
 	try {
-		return new URL(trimmed).toString().replace(/\/+$/, "");
+		return trimTrailingSlashes(new URL(trimmed).toString());
 	} catch {
-		return trimmed.replace(/\/+$/, "");
+		return trimTrailingSlashes(trimmed);
 	}
 }
 
@@ -88,9 +96,7 @@ export function buildGatewayFetch(opts: {
 	const headerEntries = Object.entries(opts.headers ?? {});
 
 	const strippedBase = normalizeBaseUrl(opts.baseUrl);
-	const sdkComputedBase = /\/v2$/i.test(strippedBase)
-		? strippedBase
-		: `${strippedBase}/v2`;
+	const sdkComputedBase = restBase(strippedBase);
 
 	// When baseUrl already ends in /v2, the SDK never appends anything, so
 	// rewriting would always produce the same URL the request already has.
@@ -142,8 +148,33 @@ export function buildGatewayFetch(opts: {
 			request.headers.set(name, value);
 		}
 
-		return delegate(request);
+		// Forward the caller's signal in the fetch init, not only on the
+		// Request: undici links a Request's signal to its source signal
+		// through a WeakRef in undici, so after GC an abort on
+		// the source no longer reaches the fetch and the socket stays open.
+		return init?.signal
+			? delegate(request, { signal: init.signal })
+			: delegate(request);
 	};
+}
+
+/**
+ * The auth strategy actually used for a resolved config: an explicit
+ * `authStrategy` wins; otherwise it is derived from complete credential sets
+ * (OAuth before Basic). Shared by SDK construction and manual header
+ * resolution so both paths authenticate identically.
+ */
+export function effectiveAuthStrategy(config: {
+	authStrategy?: "NONE" | "BASIC" | "OAUTH";
+	clientId?: string;
+	clientSecret?: string;
+	username?: string;
+	password?: string;
+}): "NONE" | "BASIC" | "OAUTH" {
+	if (config.authStrategy) return config.authStrategy;
+	if (config.clientId && config.clientSecret) return "OAUTH";
+	if (config.username && config.password) return "BASIC";
+	return "NONE";
 }
 
 /**
@@ -154,50 +185,175 @@ export function createClient(
 	additionalSdkConfig: Partial<CamundaOptions> = {},
 ): CamundaClient {
 	const config = resolveClusterConfig(profileFlag);
+	// Only when no profile is selected and the env names a cluster does the
+	// connection come from CAMUNDA_* env vars (resolution step 3). Otherwise
+	// the config came from a profile, which must be self-contained: the SDK
+	// would fill every key c8ctl leaves unset (OAuth URL, audience, tenant,
+	// mTLS, …) from process.env.
+	try {
+		return createClientFromConfig(config, {
+			logLevel: cliSdkLogLevel(),
+			...(connectionFromEnv(profileFlag)
+				? {}
+				: { env: profileSdkEnv(process.env) }),
+			additionalSdkConfig,
+		});
+	} catch (error) {
+		throw invalidConnection(error);
+	}
+}
 
+/**
+ * The SDK rejects an incomplete configuration with a
+ * `CamundaConfigurationError`; its issues name configuration keys only.
+ * Any other error is returned unchanged.
+ */
+export function invalidConnection(error: unknown): unknown {
+	if (!isRecord(error) || error.name !== "CamundaConfigurationError") {
+		return error;
+	}
+	const issues = Array.isArray(error.errors)
+		? error.errors.filter(isRecord).map((issue) => ({
+				code: issue.code,
+				...(issue.key === undefined ? {} : { key: issue.key }),
+				message: issue.message,
+			}))
+		: [];
+	return new C8ctlError(
+		"invalid-connection",
+		normalizeToError(error, "Invalid cluster configuration").message,
+		{ cause: error, details: { issues } },
+	);
+}
+
+/**
+ * Whether the CLI's connection for `profileFlag` comes from CAMUNDA_* env
+ * vars (no profile selected and the env names a cluster). Every other
+ * connection comes from a profile and must not read CAMUNDA_* vars.
+ */
+export function connectionFromEnv(profileFlag?: string): boolean {
+	return (
+		profileFlag === undefined &&
+		!c8ctl.activeProfile &&
+		resolveEnvBaseUrl() !== undefined
+	);
+}
+
+/**
+ * The environment the CLI hands the SDK for `profileFlag`'s connection:
+ * `process.env` when the connection comes from it, otherwise the
+ * profile-safe subset (see `profileSdkEnv`).
+ */
+export function cliSdkEnv(
+	profileFlag?: string,
+): Record<string, string | undefined> {
+	return connectionFromEnv(profileFlag)
+		? process.env
+		: profileSdkEnv(process.env);
+}
+
+/**
+ * The environment the SDK may read for a client built from a profile: every
+ * `CAMUNDA_*` variable is removed so none can mix into the profile's
+ * connection, except `CAMUNDA_SDK_LOG_LEVEL`, which stays a user setting.
+ */
+export function profileSdkEnv(
+	env: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+	const result: Record<string, string | undefined> = {};
+	for (const [key, value] of Object.entries(env)) {
+		if (key.startsWith("CAMUNDA_") && key !== "CAMUNDA_SDK_LOG_LEVEL") continue;
+		result[key] = value;
+	}
+	return result;
+}
+
+/**
+ * The SDK log level the CLI uses: trace with --verbose, debug when c8ctl
+ * debug logging is enabled, otherwise silent — unless the user set
+ * CAMUNDA_SDK_LOG_LEVEL (then `undefined`, so the SDK reads it).
+ */
+export function cliSdkLogLevel(): SdkLogLevel | undefined {
+	if (c8ctl.verbose) return "trace";
+	if (getLogger().debugEnabled) return "debug";
+	if (!process.env.CAMUNDA_SDK_LOG_LEVEL) return "silent";
+	return undefined;
+}
+
+/** SDK log level, as `CAMUNDA_SDK_LOG_LEVEL` accepts it. */
+export type SdkLogLevel =
+	"silent" | "error" | "warn" | "info" | "debug" | "trace";
+
+/**
+ * Create a client from an already resolved cluster configuration.
+ *
+ * Reads no runtime state. Embedders pass `env: {}` so the SDK does not pick
+ * up `CAMUNDA_*` variables of the host process, and their own `fetch` for
+ * proxies and certificates.
+ */
+export function createClientFromConfig(
+	config: ClusterConfig,
+	{
+		logLevel,
+		env,
+		fetch: hostFetch,
+		additionalSdkConfig = {},
+	}: {
+		logLevel?: SdkLogLevel;
+		env?: Record<string, string | undefined>;
+		fetch?: FetchFn;
+		additionalSdkConfig?: Partial<CamundaOptions>;
+	} = {},
+): CamundaClient {
 	// Build config object for the SDK
 	const sdkConfig: Partial<CamundaOptions["config"]> = {
-		CAMUNDA_REST_ADDRESS: config.baseUrl,
+		// Trim before the SDK sees it: the SDK appends `/v2` unless the address
+		// ends in `/v2` or `/v2/`, so `/V2//` would become `/V2/v2` and the
+		// sent requests would disagree with `--dry-run`'s preview.
+		CAMUNDA_REST_ADDRESS: trimTrailingSlashes(config.baseUrl.trim()),
 	};
 
-	// Add OAuth configuration if present
-	if (config.clientId && config.clientSecret) {
-		sdkConfig.CAMUNDA_AUTH_STRATEGY = "OAUTH";
+	// An explicit CAMUNDA_AUTH_STRATEGY (surfaced on the resolved config)
+	// wins over the strategy derived from whichever credentials are present
+	// — e.g. an SDK `.env` with CAMUNDA_AUTH_STRATEGY=NONE must stay
+	// unauthenticated even if stale credentials sit alongside it. The
+	// credential keys are passed through unconditionally: the SDK merges its
+	// config over process.env, so omitting them here would not stop it from
+	// picking the same CAMUNDA_* variables up itself, and leaving them in
+	// keeps the resolution visible in one place.
+	if (config.clientId) {
 		sdkConfig.CAMUNDA_CLIENT_ID = config.clientId;
-		sdkConfig.CAMUNDA_CLIENT_SECRET = config.clientSecret;
-		if (config.audience) {
-			sdkConfig.CAMUNDA_TOKEN_AUDIENCE = config.audience;
-		}
-		if (config.oAuthUrl) {
-			sdkConfig.CAMUNDA_OAUTH_URL = config.oAuthUrl;
-		}
-		if (config.scope) {
-			sdkConfig.CAMUNDA_OAUTH_SCOPE = config.scope;
-		}
 	}
-	// Add Basic auth configuration if present
-	else if (config.username && config.password) {
-		sdkConfig.CAMUNDA_AUTH_STRATEGY = "BASIC";
+	if (config.clientSecret) {
+		sdkConfig.CAMUNDA_CLIENT_SECRET = config.clientSecret;
+	}
+	if (config.audience) {
+		sdkConfig.CAMUNDA_TOKEN_AUDIENCE = config.audience;
+	}
+	if (config.oAuthUrl) {
+		sdkConfig.CAMUNDA_OAUTH_URL = config.oAuthUrl;
+	}
+	if (config.scope) {
+		sdkConfig.CAMUNDA_OAUTH_SCOPE = config.scope;
+	}
+	if (config.username) {
 		sdkConfig.CAMUNDA_BASIC_AUTH_USERNAME = config.username;
+	}
+	if (config.password) {
 		sdkConfig.CAMUNDA_BASIC_AUTH_PASSWORD = config.password;
 	}
-	// No authentication
-	else {
-		sdkConfig.CAMUNDA_AUTH_STRATEGY = "NONE";
+
+	sdkConfig.CAMUNDA_AUTH_STRATEGY = effectiveAuthStrategy(config);
+
+	if (logLevel) {
+		sdkConfig.CAMUNDA_SDK_LOG_LEVEL = logLevel;
 	}
 
-	// SDK logging: trace with --verbose, debug when c8ctl debug logging is
-	// enabled, otherwise silent unless the user set CAMUNDA_SDK_LOG_LEVEL.
-	if (c8ctl.verbose) {
-		sdkConfig.CAMUNDA_SDK_LOG_LEVEL = "trace";
-	} else if (getLogger().debugEnabled) {
-		sdkConfig.CAMUNDA_SDK_LOG_LEVEL = "debug";
-	} else if (!process.env.CAMUNDA_SDK_LOG_LEVEL) {
-		sdkConfig.CAMUNDA_SDK_LOG_LEVEL = "silent";
-	}
-
+	const delegate = additionalSdkConfig.fetch ?? hostFetch;
 	const options: Partial<CamundaOptions> = {
 		config: sdkConfig,
+		...(env === undefined ? {} : { env }),
+		...(hostFetch === undefined ? {} : { fetch: hostFetch }),
 		...additionalSdkConfig,
 		log: { transport: sdkStderrLogTransport, ...additionalSdkConfig.log },
 	};
@@ -212,11 +368,42 @@ export function createClient(
 			baseUrl: config.baseUrl,
 			headers: config.headers,
 			exactBaseUrl: config.exactBaseUrl,
-			delegate: additionalSdkConfig.fetch,
+			delegate,
 		});
 	}
 
-	return createCamundaClient(options);
+	const client = createCamundaClient(options);
+	if (options.fetch) gatewayFetches.set(client, options.fetch);
+	if (config.exactBaseUrl) exactBaseClients.add(client);
+	return client;
+}
+
+/** The fetch each client created here sends its requests with. */
+const gatewayFetches = new WeakMap<CamundaClient, FetchFn>();
+
+/** Clients built from a config with `exactBaseUrl` set. */
+const exactBaseClients = new WeakSet<CamundaClient>();
+
+/**
+ * Whether `client` targets its REST base URL exactly: the SDK's
+ * `restAddressExact` (e.g. `CAMUNDA_REST_ADDRESS_EXACT`) or a gateway
+ * profile's `exactBaseUrl` — the same rule `restAddressExactForProfile`
+ * applies to previews.
+ */
+export function clientRestAddressExact(client: CamundaClient): boolean {
+	return (
+		client.getConfig().restAddressExact === true || exactBaseClients.has(client)
+	);
+}
+
+/**
+ * The fetch `client` sends its requests with, when c8ctl gave it one (a
+ * gateway profile's custom headers and `exactBaseUrl` rewrite, or the
+ * host's fetch). A request made outside the SDK for the same connection
+ * (`rawRequest`) uses it, so it reaches the same URL with the same headers.
+ */
+export function clientFetchOf(client: CamundaClient): FetchFn | undefined {
+	return gatewayFetches.get(client);
 }
 
 /**
@@ -272,9 +459,21 @@ export async function fetchAllPages<
 	filter: F,
 	pageSize = DEFAULT_PAGE_SIZE,
 	maxItems = DEFAULT_MAX_ITEMS,
+	signal?: AbortSignal,
+	options: {
+		offset?: boolean;
+		/** Where to start: a caller's `after` cursor or `from` offset. */
+		start?: { after?: string; from?: number };
+	} = {},
 ): Promise<T[]> {
 	const allItems: T[] = [];
-	let cursor: string | undefined;
+	let cursor: string | undefined = options.start?.after || undefined;
+	// Offset-only searches (e.g. statistics) return no cursor: page by `from`.
+	const startFrom =
+		cursor === undefined && (options.start?.from ?? 0) > 0
+			? options.start?.from
+			: undefined;
+	let from: number | undefined = startFrom;
 	const seenCursors = new Set<string>();
 	const consistencyOpts = { consistency: { waitUpToMs: 0 } };
 
@@ -284,10 +483,14 @@ export async function fetchAllPages<
 			page: {
 				limit: pageSize,
 				...(cursor ? { after: cursor } : {}),
+				...(from !== undefined ? { from } : {}),
 			},
 		};
 
-		const result = await searchFn(pageFilter, consistencyOpts);
+		const result = await withAbort(
+			() => searchFn(pageFilter, consistencyOpts),
+			signal,
+		);
 
 		if (result.items.length) {
 			allItems.push(...result.items);
@@ -301,12 +504,25 @@ export async function fetchAllPages<
 		const endCursor = result.page.endCursor;
 		const totalItems = Number(result.page.totalItems);
 
-		if (!endCursor || seenCursors.has(endCursor)) break;
-		if (allItems.length >= totalItems) break;
+		const offset = startFrom ?? 0;
+		// totalItems counts the whole result set, so count the items skipped by
+		// a starting offset too (also after switching to cursor paging).
+		if (offset + allItems.length >= totalItems) break;
 		if (!result.items.length) break;
+		if (!endCursor) {
+			// No cursor: with `offset`, continue by `from` while the total says
+			// more items exist (offset-only searches, e.g. statistics).
+			if (!options.offset || cursor !== undefined) break;
+			if (!Number.isFinite(totalItems)) break;
+			from = offset + allItems.length;
+			continue;
+		}
+		if (seenCursors.has(endCursor)) break;
 
 		seenCursors.add(endCursor);
 		cursor = endCursor;
+		// The API pages by offset XOR cursor: never send both.
+		from = undefined;
 		// biome-ignore lint/correctness/noConstantCondition: intentional infinite loop with multiple break conditions
 	} while (true);
 
@@ -314,28 +530,35 @@ export async function fetchAllPages<
 }
 
 /**
- * Emit a dry-run preview of an API request if dry-run mode is active.
- * Returns true when the preview was emitted (caller should return early),
- * false when normal execution should continue.
+ * Run a request under `signal`. Rejects with the signal's reason when it
+ * is aborted before or while the request runs, and cancels the SDK's
+ * request (`CancelablePromise.cancel()`), so it is not left running.
+ * Cancelling a mutation that was already sent does not undo it.
  */
-export function emitDryRun(opts: {
-	command: string;
-	method: string;
-	endpoint: string;
-	profile?: string;
-	body?: unknown;
-}): boolean {
-	if (!c8ctl.dryRun) return false;
-	const config = resolveClusterConfig(opts.profile);
-	const logger = getLogger();
-	logger.json({
-		dryRun: true,
-		command: opts.command,
-		method: opts.method,
-		url: `${config.baseUrl}${opts.endpoint}`,
-		...(opts.body !== undefined && { body: opts.body }),
+export async function withAbort<T>(
+	start: () => Promise<T>,
+	signal: AbortSignal | undefined,
+): Promise<T> {
+	if (!signal) return start();
+	signal.throwIfAborted();
+	const request = start();
+	let onAbort = () => {};
+	const aborted = new Promise<never>((_, reject) => {
+		onAbort = () => {
+			if ("cancel" in request && typeof request.cancel === "function") {
+				request.cancel();
+			}
+			reject(signal.reason);
+		};
+		signal.addEventListener("abort", onAbort, { once: true });
 	});
-	return true;
+	// The losing side of the race must not surface as an unhandled rejection.
+	request.catch(() => {});
+	try {
+		return await Promise.race([request, aborted]);
+	} finally {
+		signal.removeEventListener("abort", onAbort);
+	}
 }
 
 /**
@@ -349,12 +572,32 @@ export function emitDryRun(opts: {
 export async function resolveAuthHeaders(
 	profile?: string,
 ): Promise<Record<string, string>> {
-	const config = resolveClusterConfig(profile);
+	return authHeadersForConfig(resolveClusterConfig(profile));
+}
+
+/**
+ * The request headers that authenticate as `config`: `Content-Type`, the
+ * `Authorization` of its auth strategy (an OAuth client-credentials token
+ * is fetched with `fetchImpl`), then its custom headers. Reads nothing but
+ * `config`, so a caller that resolved a profile without the environment
+ * (an extension) cannot pick up ambient `CAMUNDA_*` credentials.
+ */
+export async function authHeadersForConfig(
+	config: ClusterConfig,
+	fetchImpl: FetchFn = (input, init) => fetch(input, init),
+	signal?: AbortSignal,
+): Promise<Record<string, string>> {
 	const headers: Record<string, string> = {
 		"Content-Type": "application/json",
 	};
 
-	if (config.clientId && config.clientSecret) {
+	const strategy = effectiveAuthStrategy(config);
+	if (strategy === "OAUTH") {
+		if (!config.clientId || !config.clientSecret) {
+			throw new Error(
+				"Auth strategy OAUTH is selected but CAMUNDA_CLIENT_ID / CAMUNDA_CLIENT_SECRET are missing",
+			);
+		}
 		const tokenUrl = config.oAuthUrl;
 		if (!tokenUrl) {
 			throw new Error(
@@ -372,11 +615,23 @@ export async function resolveAuthHeaders(
 		if (config.scope) {
 			params.scope = config.scope;
 		}
-		const tokenRes = await fetch(tokenUrl, {
+		// Never follow a redirect: a 307/308 would resend client_secret to
+		// the redirected host.
+		const tokenRes = await fetchImpl(tokenUrl, {
 			method: "POST",
+			redirect: "manual",
+			...(signal && { signal }),
 			headers: { "Content-Type": "application/x-www-form-urlencoded" },
 			body: new URLSearchParams(params),
 		});
+		if (
+			tokenRes.type === "opaqueredirect" ||
+			(tokenRes.status >= 300 && tokenRes.status < 400)
+		) {
+			throw new Error(
+				`OAuth token request was redirected (${tokenRes.status || "redirect"}); c8ctl does not follow redirects for token requests. Use the final token URL (token URL: ${tokenUrl})`,
+			);
+		}
 		if (!tokenRes.ok) {
 			throw new Error(
 				`OAuth token request failed: ${tokenRes.status} ${tokenRes.statusText} (token URL: ${tokenUrl})`,
@@ -390,7 +645,12 @@ export async function resolveAuthHeaders(
 				"OAuth token response did not contain a valid access_token",
 			);
 		}
-	} else if (config.username && config.password) {
+	} else if (strategy === "BASIC") {
+		if (!config.username || !config.password) {
+			throw new Error(
+				"Auth strategy BASIC is selected but CAMUNDA_USERNAME / CAMUNDA_PASSWORD are missing",
+			);
+		}
 		const encoded = Buffer.from(
 			`${config.username}:${config.password}`,
 		).toString("base64");
@@ -428,6 +688,21 @@ function mergeHeadersCaseInsensitive(
 }
 
 /**
+ * Whether requests for `profile` target the REST base URL exactly: either the
+ * profile sets `exactBaseUrl`, or the environment sets
+ * `CAMUNDA_REST_ADDRESS_EXACT`, which the SDK client inherits from
+ * `process.env`. The environment value is parsed with the SDK's boolean
+ * vocabulary so previews and manual requests agree with the client.
+ */
+export function restAddressExactForProfile(profile?: string): boolean {
+	if (resolveClusterConfig(profile).exactBaseUrl === true) return true;
+	// Only a connection from CAMUNDA_* env vars inherits them.
+	if (!connectionFromEnv(profile)) return false;
+	const raw = process.env.CAMUNDA_REST_ADDRESS_EXACT?.trim().toLowerCase();
+	return raw !== undefined && ["true", "yes", "1", "on"].includes(raw);
+}
+
+/**
  * Mirror the SDK's own `/v2` auto-append rule (see `buildGatewayFetch` for
  * why there is no config flag to control this) for a manually-built REST
  * request. Returns `config.baseUrl` (trailing slashes stripped) untouched
@@ -438,68 +713,9 @@ function mergeHeadersCaseInsensitive(
  * `${baseUrl}${endpoint}` concatenation never produces a double slash
  * (`endpoint` always starts with `/`).
  */
-function restBaseUrlForProfile(profile?: string): string {
+export function restBaseUrlForProfile(profile?: string): string {
 	const config = resolveClusterConfig(profile);
-	const stripped = config.baseUrl.trim().replace(/\/+$/, "");
-	if (config.exactBaseUrl) return stripped;
-	return /\/v2$/i.test(stripped) ? stripped : `${stripped}/v2`;
-}
-
-/**
- * Make an authenticated POST request to a Camunda REST endpoint that is not yet
- * covered by the SDK. Resolves auth from the cluster config on each call.
- *
- * For paginated calls, prefer resolving auth once with `resolveAuthHeaders()`
- * and calling `rawPostWithHeaders()` to avoid repeated token fetches.
- */
-export async function rawPost(
-	client: CamundaClient,
-	endpoint: string,
-	body: unknown,
-	profile?: string,
-): Promise<unknown> {
-	const headers = await resolveAuthHeaders(profile);
-	return rawPostWithHeaders(client, endpoint, body, headers, profile);
-}
-
-/**
- * Make a POST request using pre-resolved auth headers. Use this inside
- * pagination loops after calling `resolveAuthHeaders()` once.
- *
- * `profile` is optional for backward compatibility: when omitted, the base
- * URL falls back to `client.getConfig().restAddress` (the SDK's own
- * resolved address), which does not honor a profile's `exactBaseUrl`.
- */
-export async function rawPostWithHeaders(
-	client: CamundaClient,
-	endpoint: string,
-	body: unknown,
-	headers: Record<string, string>,
-	profile?: string,
-): Promise<unknown> {
-	const baseUrl =
-		profile === undefined
-			? client.getConfig().restAddress
-			: restBaseUrlForProfile(profile);
-
-	const res = await fetch(`${baseUrl}${endpoint}`, {
-		method: "POST",
-		headers,
-		body: JSON.stringify(body),
-	});
-
-	if (!res.ok) {
-		let detail = "";
-		try {
-			const text = await res.text();
-			if (text) detail = ` — ${text.slice(0, 500)}`;
-		} catch {
-			// ignore body read failure
-		}
-		throw new Error(
-			`API request failed: ${res.status} ${res.statusText}${detail}`,
-		);
-	}
-
-	return res.json();
+	const stripped = trimTrailingSlashes(config.baseUrl.trim());
+	if (restAddressExactForProfile(profile)) return stripped;
+	return restBase(stripped);
 }

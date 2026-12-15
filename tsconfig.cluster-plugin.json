@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.check.json",
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noImplicitAny": false // The legacy plugin is being typed incrementally.
+  },
+  "include": ["default-plugins/cluster/c8ctl-plugin.js"]
+}

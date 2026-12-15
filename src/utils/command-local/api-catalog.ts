@@ -1,0 +1,482 @@
+/**
+ * A generated command catalogue: one command per API operation, read from an
+ * SDK's spec metadata.
+ *
+ * The engine knows nothing about a particular API. An API is described by its
+ * namespace (the c8ctl verb, e.g. `cluster-api` or `hub`) and its spec
+ * metadata operations; command names (resource, verb, aliases, positionals)
+ * come verbatim from each operation's `cli` block. Nothing here derives a name
+ * from an operation ID or a path, so c8ctl cannot drift from other CLIs that
+ * read the same metadata.
+ */
+
+/**
+ * Flag names a query parameter must not take: global c8ctl flags it would
+ * shadow, and `__proto__`, which `node:util` `parseArgs` never returns.
+ */
+const RESERVED_FLAG_NAMES: ReadonlySet<string> = new Set([
+	"help",
+	"version",
+	"profile",
+	"dry-run",
+	"verbose",
+	"quiet",
+	"fields",
+	"json",
+	"yes",
+	"body",
+	"file",
+	"__proto__",
+]);
+
+/** The fields of one spec metadata operation the catalogue reads. */
+export interface ApiSpecOperation {
+	readonly operationId: string;
+	readonly path: string;
+	readonly method: string;
+	readonly summary?: string;
+	readonly description?: string;
+	readonly eventuallyConsistent: boolean;
+	readonly hasRequestBody: boolean;
+	readonly queryParams: readonly {
+		readonly name: string;
+		readonly required: boolean;
+	}[];
+	readonly optionalTenantIdInBody: boolean;
+	readonly optionalTenantIdsInBody: boolean;
+	/** Union body variants that take an optional `tenantId` (by-ID variants). */
+	readonly optionalTenantIdInBodyVariants?: readonly unknown[];
+	readonly requestBodyContentTypes: readonly string[];
+	readonly vendorExtensions?: Readonly<Record<string, unknown>>;
+	/**
+	 * Documentation of the path and query parameters (description, example,
+	 * type), when the source has it: the SDK spec metadata
+	 * (`spec-metadata-docs.ts`) and extension specs.
+	 */
+	readonly parameterDocs?: readonly ApiParamDoc[];
+	/**
+	 * The top-level request body fields (JSON bodies), when the source has
+	 * the request schema. Each becomes a `--<field>` flag.
+	 */
+	readonly requestBodyFields?: readonly ApiSchemaField[];
+	/** The success response schema as a field tree, when the source has it. */
+	readonly response?: ApiResponseShape;
+	readonly cli?: {
+		readonly resource: string;
+		readonly verb: string;
+		readonly command: readonly string[];
+		readonly aliases: readonly (readonly string[])[];
+		readonly audience: "public" | "operator";
+		readonly positional: readonly string[];
+	} | null;
+}
+
+/** Documentation of one path or query parameter. */
+export interface ApiParamDoc {
+	readonly name: string;
+	readonly in: "path" | "query";
+	readonly required: boolean;
+	readonly type?: string;
+	readonly description?: string;
+	readonly example?: unknown;
+}
+
+/**
+ * One field of a request or response schema. `type` is a JSON type
+ * (`string`, `integer`, `object`, `array<object>`, …); `fields` are the
+ * nested fields of an object (or of an array's items). A recursive schema
+ * stops where it repeats (no `fields`), so the tree is finite.
+ */
+export interface ApiSchemaField {
+	readonly name: string;
+	readonly type: string;
+	readonly required: boolean;
+	readonly description?: string;
+	readonly fields?: readonly ApiSchemaField[];
+}
+
+/** The success response of an operation: its type and field tree. */
+export interface ApiResponseShape {
+	readonly type: string;
+	readonly fields?: readonly ApiSchemaField[];
+}
+
+/** A top-level request body field as a flag of a generated command. */
+export interface ApiBodyFlag {
+	/** The body field name. */
+	readonly field: string;
+	/** The flag name: the field name, or `body-<name>` when it would shadow another flag. */
+	readonly flag: string;
+	readonly type: string;
+	readonly required: boolean;
+	readonly description?: string;
+	/** True when the flag takes JSON (objects, arrays, unions). */
+	readonly json: boolean;
+}
+
+/** Describes one API for the catalogue engine. */
+export interface ApiCatalogSource {
+	/** The c8ctl verb the commands live under, e.g. `cluster-api`. */
+	readonly namespace: string;
+	/** The spec metadata operations. */
+	readonly operations: readonly ApiSpecOperation[];
+	/**
+	 * The body fields that carry the uploaded files of each multipart
+	 * operation, and the flag that fills each.
+	 */
+	readonly multipartFileFields?: Readonly<
+		Record<string, readonly ApiFileField[]>
+	>;
+	/**
+	 * Further flag names of the namespace's command (e.g. `refresh`'s
+	 * `--spec` and `--reset`) that a query parameter must not take: such a
+	 * parameter gets a `query-<name>` flag instead.
+	 */
+	readonly reservedFlags?: readonly string[];
+	/**
+	 * The product or API that `x-added-in-version` versions belong to, e.g.
+	 * `Camunda`. Help says `Available from <product> <version>`, or the
+	 * neutral `Added in version <version>` when it is not set.
+	 */
+	readonly versionProduct?: string;
+}
+
+/** A multipart body field filled with files from a flag. */
+export interface ApiFileField {
+	/** The body field (multipart part name). */
+	readonly name: string;
+	/** True when the field takes several files (the flag repeats). */
+	readonly multiple: boolean;
+	/** The flag that names the files, e.g. `file`. */
+	readonly flag: string;
+}
+
+/** A query parameter as a flag of a generated command. */
+export interface ApiQueryFlag {
+	/** The query parameter name in the request. */
+	readonly param: string;
+	/** The flag name: the parameter name, or `query-<name>` when it would shadow a c8ctl flag. */
+	readonly flag: string;
+	readonly required: boolean;
+}
+
+/** One generated `c8ctl <namespace> <resource> <verb>` command. */
+export interface ApiCommand {
+	/** The spec `operationId`. */
+	readonly operationId: string;
+	/** The client method (the operationId with `XML` spelled `Xml`). */
+	readonly clientMethod: string;
+	readonly resource: string;
+	readonly verb: string;
+	/** The command path after the namespace. */
+	readonly command: readonly string[];
+	/** Further command paths after the namespace. */
+	readonly aliases: readonly (readonly string[])[];
+	/** Path parameters, in positional order. */
+	readonly positionals: readonly string[];
+	readonly queryFlags: readonly ApiQueryFlag[];
+	/** Path and query parameter documentation (empty when the source has none). */
+	readonly params: readonly ApiParamDoc[];
+	/** Top-level body fields as flags (empty when the source has no request schema). */
+	readonly bodyFlags: readonly ApiBodyFlag[];
+	/** The success response shape, when the source has it. */
+	readonly response?: ApiResponseShape;
+	/** True when the operation takes a request body (`--body`). */
+	readonly hasBody: boolean;
+	/** True when the body is multipart (files), which `--body` JSON cannot express. */
+	readonly multipart: boolean;
+	/** The multipart body fields, and the flag that fills each (empty when none). */
+	readonly fileFields: readonly ApiFileField[];
+	/**
+	 * The tenant field the client fills from its configured default tenant when
+	 * the body omits it (`tenantId`, or `tenantIds` for job/probe activation).
+	 */
+	readonly tenantDefault?: "tenantId" | "tenantIds";
+	readonly eventuallyConsistent: boolean;
+	readonly method: string;
+	readonly path: string;
+	readonly summary: string;
+	readonly description: string;
+	readonly audience: "public" | "operator";
+	/** The earliest server version with the operation, when the spec states it. */
+	readonly addedInVersion?: string;
+}
+
+/** Operations the metadata excludes from CLIs (`cli: null`), with their ID. */
+export interface ApiExclusion {
+	readonly operationId: string;
+}
+
+/** A command found from the words a user typed, and the leftover positionals. */
+export interface ApiMatch {
+	readonly command: ApiCommand;
+	readonly args: string[];
+}
+
+/** The generated commands of one API, and lookups over them. */
+export interface ApiCatalog {
+	readonly namespace: string;
+	/** The product `addedInVersion` belongs to (see `ApiCatalogSource`). */
+	readonly versionProduct?: string;
+	/** Every generated command, sorted by command path. */
+	commands(): readonly ApiCommand[];
+	/** Operations the SDK metadata marks as having no CLI command. */
+	exclusions(): readonly ApiExclusion[];
+	/** The distinct resource words (first command word), sorted. */
+	resources(): string[];
+	/** The operation words that follow each resource word, over every command and alias path. */
+	operationWords(): Record<string, string[]>;
+	/** Every distinct query flag across all commands, by flag name. */
+	queryFlags(): ReadonlyMap<string, string[]>;
+	/** Every distinct file flag across all commands, by flag name. */
+	fileFlags(): ReadonlyMap<string, string[]>;
+	/** Every distinct body field flag across all commands, by flag name. */
+	bodyFlags(): ReadonlyMap<string, string[]>;
+	/**
+	 * Find the command the words after the namespace name. Accepts the
+	 * command path, any alias path, and — for two-word commands — the
+	 * reversed order. The longest matching path wins.
+	 */
+	find(words: readonly string[]): ApiMatch | undefined;
+	/** Commands whose path starts with `resource` (for per-resource help). */
+	commandsFor(resource: string): readonly ApiCommand[];
+	/** The usage line of a command, e.g. `cluster-api process-instance get <processInstanceKey>`. */
+	usage(command: ApiCommand): string;
+}
+
+/**
+ * The flag of each query parameter. A parameter keeps its own name unless it
+ * is reserved; a reserved one takes `query-<name>`, prefixed again until it
+ * names no other parameter's flag, so every parameter gets its own flag.
+ */
+function queryFlagNames(
+	params: readonly string[],
+	reserved: ReadonlySet<string>,
+): string[] {
+	const taken = new Set(params.filter((p) => !reserved.has(p)));
+	return params.map((param) => {
+		if (!reserved.has(param)) return param;
+		let flag = `query-${param}`;
+		while (taken.has(flag)) flag = `query-${flag}`;
+		taken.add(flag);
+		return flag;
+	});
+}
+
+const SCALAR_TYPES = new Set(["string", "integer", "number", "boolean"]);
+
+/**
+ * The flag of each body field: its own name, unless it is reserved or a
+ * query or file flag of the same command, then `body-<name>`.
+ */
+function bodyFlagsOf(
+	fields: readonly ApiSchemaField[],
+	reserved: ReadonlySet<string>,
+	taken: ReadonlySet<string>,
+): ApiBodyFlag[] {
+	const used = new Set(taken);
+	const flags: ApiBodyFlag[] = [];
+	for (const f of fields) {
+		let flag = f.name;
+		while (reserved.has(flag) || used.has(flag)) flag = `body-${flag}`;
+		used.add(flag);
+		flags.push({
+			field: f.name,
+			flag,
+			type: f.type,
+			required: f.required,
+			...(f.description && { description: f.description }),
+			json: !SCALAR_TYPES.has(f.type),
+		});
+	}
+	return flags;
+}
+
+function toCommand(
+	op: ApiSpecOperation,
+	cli: NonNullable<ApiSpecOperation["cli"]>,
+	source: ApiCatalogSource,
+	reserved: ReadonlySet<string>,
+): ApiCommand {
+	const added = op.vendorExtensions?.["x-added-in-version"];
+	const fields = source.multipartFileFields ?? {};
+	const fileFields = Object.hasOwn(fields, op.operationId)
+		? fields[op.operationId]
+		: [];
+	const tenantDefault = op.optionalTenantIdsInBody
+		? "tenantIds"
+		: op.optionalTenantIdInBody
+			? "tenantId"
+			: undefined;
+	const queryFlags = queryFlagNames(
+		op.queryParams.map((q) => q.name),
+		reserved,
+	);
+	const multipart = op.requestBodyContentTypes.some((t) =>
+		t.startsWith("multipart/"),
+	);
+	const bodyFlags =
+		op.hasRequestBody && !multipart && op.requestBodyFields
+			? bodyFlagsOf(
+					op.requestBodyFields,
+					reserved,
+					new Set([...queryFlags, ...fileFields.map((f) => f.flag)]),
+				).filter((f) => SAFE_FLAG.test(f.flag))
+			: [];
+	return {
+		operationId: op.operationId,
+		clientMethod: op.operationId.replace(/XML/g, "Xml"),
+		resource: cli.resource,
+		verb: cli.verb,
+		command: cli.command,
+		aliases: cli.aliases,
+		positionals: cli.positional,
+		queryFlags: op.queryParams.map((q, i) => ({
+			param: q.name,
+			flag: queryFlags[i],
+			required: q.required,
+		})),
+		params: op.parameterDocs ?? [],
+		bodyFlags,
+		...(op.response && { response: op.response }),
+		hasBody: op.hasRequestBody,
+		multipart,
+		fileFields,
+		...(tenantDefault && { tenantDefault }),
+		eventuallyConsistent: op.eventuallyConsistent,
+		method: op.method.toUpperCase(),
+		path: op.path,
+		summary: op.summary ?? "",
+		description: op.description ?? "",
+		audience: cli.audience,
+		...(typeof added === "string" && { addedInVersion: added }),
+	};
+}
+
+/** A body field name usable as a flag (and in shell completions). */
+const SAFE_FLAG = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+
+function startsWith(words: readonly string[], path: readonly string[]) {
+	return path.length > 0 && path.every((w, i) => words[i] === w);
+}
+
+/** Build the command catalogue of one API from its spec metadata. */
+export function createApiCatalog(source: ApiCatalogSource): ApiCatalog {
+	const commands: ApiCommand[] = [];
+	const excluded: ApiExclusion[] = [];
+	// A query flag must not shadow a global flag, a flag of the namespace's
+	// own commands, or a file flag of any of its multipart operations.
+	const reserved = new Set([
+		...RESERVED_FLAG_NAMES,
+		...(source.reservedFlags ?? []),
+		...Object.values(source.multipartFileFields ?? {}).flatMap((fields) =>
+			fields.map((f) => f.flag),
+		),
+	]);
+	for (const op of source.operations) {
+		if (!op.cli) {
+			excluded.push({ operationId: op.operationId });
+			continue;
+		}
+		commands.push(toCommand(op, op.cli, source, reserved));
+	}
+	commands.sort((a, b) =>
+		a.command.join(" ").localeCompare(b.command.join(" ")),
+	);
+
+	return {
+		namespace: source.namespace,
+		...(source.versionProduct && { versionProduct: source.versionProduct }),
+		commands: () => commands,
+		exclusions: () => excluded,
+		resources: () =>
+			[
+				...new Set(
+					commands.flatMap((c) => [
+						c.command[0],
+						...c.aliases.map((a) => a[0]),
+					]),
+				),
+			]
+				.filter((r) => r !== undefined && r !== "")
+				.sort(),
+		operationWords: () => {
+			const words = new Map<string, Set<string>>();
+			for (const c of commands) {
+				for (const [resource, operation] of [c.command, ...c.aliases]) {
+					if (!resource || !operation) continue;
+					const set = words.get(resource) ?? new Set<string>();
+					set.add(operation);
+					words.set(resource, set);
+				}
+			}
+			return Object.fromEntries(
+				[...words].map(([resource, set]) => [resource, [...set].sort()]),
+			);
+		},
+		queryFlags: () => {
+			const flags = new Map<string, string[]>();
+			for (const c of commands) {
+				for (const q of c.queryFlags) {
+					flags.set(q.flag, [...(flags.get(q.flag) ?? []), c.operationId]);
+				}
+			}
+			return flags;
+		},
+		fileFlags: () => {
+			const flags = new Map<string, string[]>();
+			for (const c of commands) {
+				for (const f of c.fileFields) {
+					flags.set(f.flag, [...(flags.get(f.flag) ?? []), c.operationId]);
+				}
+			}
+			return flags;
+		},
+		bodyFlags: () => {
+			const flags = new Map<string, string[]>();
+			for (const c of commands) {
+				for (const f of c.bodyFlags) {
+					flags.set(f.flag, [...(flags.get(f.flag) ?? []), c.operationId]);
+				}
+			}
+			return flags;
+		},
+		find: (words) => {
+			let best: ApiMatch | undefined;
+			const consider = (command: ApiCommand, path: readonly string[]) => {
+				if (!startsWith(words, path)) return;
+				if (best && best.args.length <= words.length - path.length) return;
+				best = { command, args: words.slice(path.length) };
+			};
+			for (const command of commands) {
+				for (const path of [command.command, ...command.aliases]) {
+					consider(command, path);
+					if (path.length === 2) consider(command, [path[1], path[0]]);
+				}
+			}
+			return best;
+		},
+		commandsFor: (resource) =>
+			commands.filter(
+				(c) =>
+					c.command[0] === resource ||
+					c.command[1] === resource ||
+					c.aliases.some((a) => a[0] === resource),
+			),
+		usage: (command) =>
+			[
+				source.namespace,
+				...command.command,
+				...command.positionals.map((p) => `<${p}>`),
+				...command.queryFlags.map((q) =>
+					q.required ? `--${q.flag} <value>` : `[--${q.flag} <value>]`,
+				),
+				...command.bodyFlags.map((f) =>
+					f.required
+						? `--${f.flag} <${f.json ? "json" : f.type}>`
+						: `[--${f.flag} <${f.json ? "json" : f.type}>]`,
+				),
+				...(command.hasBody ? ["[--body <json|@file>]"] : []),
+			].join(" "),
+	};
+}

@@ -2,10 +2,12 @@
  * Shell completion commands — derived from COMMAND_REGISTRY + plugins.
  */
 
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, platform, userInfo } from "node:os";
 import { join } from "node:path";
 import { c8ctl, getLogger, getUserDataDir } from "../../core/index.ts";
+import { clusterApiCatalog, hubApiCatalog } from "../../utils/index.ts";
 import {
 	COMMAND_REGISTRY,
 	type CommandDef,
@@ -13,17 +15,68 @@ import {
 	GLOBAL_FLAGS,
 	getCommandDef,
 	RESOURCE_ALIASES,
+	resolveVerbAlias,
 } from "../command-registry.ts";
+import {
+	extensionCatalog,
+	extensionFlags,
+	extensionsStamp,
+	installedExtensions,
+	reservedExtensionNames,
+} from "../extensions.ts";
 import {
 	getPluginCommandsInfo,
 	type PluginCommandInfo,
 } from "../plugins/plugin-loader.ts";
+import { HELP_TOPICS } from "./help-topics.ts";
 
 // ─── Typed helpers (same pattern as help.ts) ─────────────────────────────────
 
-/** Typed entries for COMMAND_REGISTRY — avoids per-loop casts. */
+/**
+ * Typed entries for COMMAND_REGISTRY, plus one entry per installed runtime
+ * extension (its namespace, generated like `hub`) — avoids per-loop casts.
+ */
 function registryEntries(): [string, CommandDef][] {
-	return Object.entries(COMMAND_REGISTRY);
+	const reserved = new Set(reservedExtensionNames());
+	const extensions: [string, CommandDef][] = installedExtensions()
+		.filter((e) => !reserved.has(e.manifest.name))
+		.map((e) => {
+			const catalog = extensionCatalog(e);
+			return [
+				e.manifest.name,
+				{
+					description: `Extension: ${e.manifest.spec}`,
+					mutating: true,
+					requiresResource: false,
+					resources: catalog.resources(),
+					resourceWords: catalog.operationWords(),
+					flags: extensionFlags(e),
+				},
+			];
+		});
+	return [...Object.entries(COMMAND_REGISTRY), ...extensions];
+}
+
+/**
+ * The completion version header: the CLI version, plus a hash of the
+ * installed extensions and refreshed API catalogs, so adding, updating or
+ * removing one refreshes installed completions.
+ */
+export function completionStamp(): string {
+	const catalogs = [clusterApiCatalog, hubApiCatalog]
+		.map((catalog) => {
+			const origin = catalog.origin();
+			return origin.kind === "refreshed"
+				? `${catalog.namespace}@${origin.manifest.specHash}`
+				: "";
+		})
+		.filter((s) => s !== "");
+	const stamp = [extensionsStamp(), ...catalogs]
+		.filter((s) => s !== "")
+		.join(",");
+	if (stamp === "") return c8ctl.version;
+	const hash = createHash("sha256").update(stamp).digest("hex").slice(0, 12);
+	return `${c8ctl.version}+ext.${hash}`;
 }
 
 /** Typed entries for a flag record — avoids per-loop casts. */
@@ -104,6 +157,8 @@ interface VerbInfo {
 	 * know what flags the wrapped external tool accepts.
 	 */
 	passthrough: boolean;
+	/** Words offered after a resource word, by resource. */
+	resourceWords: Readonly<Record<string, readonly string[]>>;
 }
 
 function deriveVerbInfos(pluginCommandsInfo: PluginCommandInfo[]): VerbInfo[] {
@@ -127,6 +182,7 @@ function deriveVerbInfos(pluginCommandsInfo: PluginCommandInfo[]): VerbInfo[] {
 			aliases: def.aliases ?? [],
 			fileComplete,
 			passthrough: false,
+			resourceWords: def.resourceWords ?? {},
 		});
 	}
 
@@ -135,10 +191,14 @@ function deriveVerbInfos(pluginCommandsInfo: PluginCommandInfo[]): VerbInfo[] {
 		infos.push({
 			verb: cmd.commandName,
 			description: cmd.description ?? "",
-			resources: (cmd.subcommands ?? []).map((s) => s.name),
+			resources: (cmd.subcommands ?? []).flatMap((s) => [
+				s.name,
+				...(s.aliases ?? []),
+			]),
 			aliases: [],
 			fileComplete: false,
 			passthrough: cmd.passthrough === true,
+			resourceWords: {},
 		});
 	}
 
@@ -290,6 +350,10 @@ function deriveHelpResources(): { name: string; description: string }[] {
 	}
 
 	// Special topics that aren't verbs but have help pages
+	for (const topic of HELP_TOPICS) {
+		if (topic.name === "profiles" || topic.name === "plugins") continue;
+		items.push({ name: topic.name, description: topic.description });
+	}
 	items.push(
 		{
 			name: "profiles",
@@ -344,6 +408,13 @@ function generateBashCompletion(): string {
 		for (const a of v.aliases) allVerbs.add(a);
 	}
 
+	const bashResourceWordCases = resourceWordEntries(verbInfos)
+		.map(
+			({ verbs, resource, words }) =>
+				`          ${casePattern(verbs.map((v) => `${v}:${resource}`))})\n            COMPREPLY=( $(compgen -W "${words.join(" ")}" -- "\${cur}") )\n            return ;;`,
+		)
+		.join("\n");
+
 	const verbsStr = [...allVerbs].join(" ");
 	const flagsStr = allFlags.join(" ");
 	const globalFlagsStr = globalFlags.join(" ");
@@ -373,8 +444,7 @@ function generateBashCompletion(): string {
 			// deploy/run/watch and #366 passthrough verbs complete with
 			// files. Include aliases in the case pattern so e.g. `c8ctl
 			// w <TAB>` (alias for `watch`) gets file completion too.
-			const filePattern =
-				v.aliases.length > 0 ? `${v.verb}|${v.aliases.join("|")}` : v.verb;
+			const filePattern = casePattern([v.verb, ...v.aliases]);
 			caseBranches.push(
 				`        ${filePattern})\n          COMPREPLY=( $(compgen -f -- "\${cur}") )\n          ;;`,
 			);
@@ -387,15 +457,12 @@ function generateBashCompletion(): string {
 		resourceVars.push(`  local ${varName}="${v.resources.join(" ")}"`);
 
 		// Include aliases in the case pattern
-		const casePattern =
-			v.aliases.length > 0 ? `${v.verb}|${v.aliases.join("|")}` : v.verb;
-
 		caseBranches.push(
-			`        ${casePattern})\n          COMPREPLY=( $(compgen -W "\${${varName}}" -- "\${cur}") )\n          ;;`,
+			`        ${casePattern([v.verb, ...v.aliases])})\n          COMPREPLY=( $(compgen -W "\${${varName}}" -- "\${cur}") )\n          ;;`,
 		);
 	}
 
-	return `# c8ctl-completion-version: ${c8ctl.version}
+	return `# c8ctl-completion-version: ${completionStamp()}
 # c8ctl bash completion
 _c8ctl_completions() {
   local cur prev words cword
@@ -443,7 +510,7 @@ ${resourceVars.join("\n")}
 ${reachablePluginCmds(pluginCmds)
 	.map(
 		(cmd) =>
-			`      ${cmd.commandName})\n        COMPREPLY=( $(compgen -W "${[...globalFlags, ...Object.keys(cmd.flags ?? {}).map((name) => `--${name}`)].join(" ")}" -- "\${cur}") )\n        return ;;`,
+			`      ${casePattern([cmd.commandName])})\n        COMPREPLY=( $(compgen -W "${[...globalFlags, ...Object.keys(cmd.flags ?? {}).map((name) => `--${name}`)].join(" ")}" -- "\${cur}") )\n        return ;;`,
 	)
 	.join("\n")}
     esac
@@ -464,6 +531,11 @@ ${caseBranches.join("\n")}
     *)
       # Complete flags or files
       local verb="\${words[1]}"
+      if (( cword == verb_index + 2 )) && [[ \${cur} != -* ]]; then
+        case "\${words[verb_index]}:\${words[verb_index+1]}" in
+${bashResourceWordCases}
+        esac
+      fi
       local flag_set="\${flags}"
       # If the current verb is a passthrough plugin command, restrict
       # flag completion to GLOBAL_FLAGS only.
@@ -522,7 +594,9 @@ function generateZshCompletion(): string {
 	const globalFlagEntryLines = globalFlagsOnly.map(toZshFlagEntry);
 	const pluginCaseLines = reachablePluginCmds(pluginCmds).map(
 		(cmd) =>
-			`      ${cmd.commandName})\n        flags=(\n${pluginFlagList(cmd)
+			`      ${casePattern([cmd.commandName])})\n        flags=(\n${pluginFlagList(
+				cmd,
+			)
 				.map(toZshFlagEntry)
 				.join(
 					"\n",
@@ -546,10 +620,8 @@ function generateZshCompletion(): string {
 		}
 
 		if (completesFiles(v)) {
-			const casePattern =
-				v.aliases.length > 0 ? `${v.verb}|${v.aliases.join("|")}` : v.verb;
 			resourceCases.push(
-				`        ${casePattern})\n          _files\n          ;;`,
+				`        ${casePattern([v.verb, ...v.aliases])})\n          _files\n          ;;`,
 			);
 			continue;
 		}
@@ -560,15 +632,20 @@ function generateZshCompletion(): string {
 			(r) =>
 				`            '${r}:${escZsh(capitalize(v.verb))} ${resourceDisplayName(r)}'`,
 		);
-		const casePattern =
-			v.aliases.length > 0 ? `${v.verb}|${v.aliases.join("|")}` : v.verb;
 		resourceCases.push(
-			`        ${casePattern})\n          resources=(\n${entries.join("\n")}\n          )\n          _describe 'resource' resources\n          ;;`,
+			`        ${casePattern([v.verb, ...v.aliases])})\n          resources=(\n${entries.join("\n")}\n          )\n          _describe 'resource' resources\n          ;;`,
 		);
 	}
 
+	const zshResourceWordCases = resourceWordEntries(verbInfos)
+		.map(
+			({ verbs, resource, words }) =>
+				`          ${casePattern(verbs.map((v) => `${v}:${resource}`))}) compadd -- ${words.join(" ")}; return ;;`,
+		)
+		.join("\n");
+
 	return `#compdef c8ctl c8
-# c8ctl-completion-version: ${c8ctl.version}
+# c8ctl-completion-version: ${completionStamp()}
 
 _c8ctl() {
   local -a verbs resources flags global_flags
@@ -617,10 +694,15 @@ ${resourceCases.join("\n")}
       esac
       ;;
     *)
+      if (( CURRENT == verb_index + 2 )) && [[ \${words[CURRENT]} != -* ]]; then
+        case "\${words[verb_index]}:\${words[verb_index+1]}" in
+${zshResourceWordCases}
+        esac
+      fi
       # Passthrough verbs (#366): only c8ctl globals are meaningful;
       # everything else is forwarded verbatim to the wrapped tool.
       case "\${words[2]}" in
-${passthroughVerbs.map((v) => `        ${v.verb}) _arguments \${global_flags[@]}; return ;;`).join("\n") || "        # (no passthrough verbs registered)"}
+${passthroughVerbs.map((v) => `        ${casePattern([v.verb])}) _arguments \${global_flags[@]}; return ;;`).join("\n") || "        # (no passthrough verbs registered)"}
       esac
       _arguments \${flags[@]}
       ;;
@@ -832,12 +914,64 @@ function generateFishCompletion(): string {
 		lines.push("");
 	}
 
-	lines.unshift(`# c8ctl-completion-version: ${c8ctl.version}`);
+	const wordEntries = resourceWordEntries(verbInfos);
+	if (wordEntries.length > 0) {
+		// Prints the positional words before the cursor, skipping global
+		// flags and their values, so `--profile demo` before the verb does
+		// not shift the verb and resource positions.
+		lines.push(
+			"function __c8ctl_positionals",
+			"  set -l toks (commandline -opc)",
+			"  set -e toks[1]",
+			"  set -l skip 0",
+			"  for t in $toks",
+			"    if test $skip -eq 1",
+			"      set skip 0",
+			`      if contains -- (string replace -r '=.*' '' -- $t) ${globalFlagTokens().join(" ")}`,
+			"      else",
+			"        continue",
+			"      end",
+			"    end",
+			"    switch $t",
+			`      case ${globalValueOptions().join(" ")}`,
+			"        set skip 1",
+			"      case '-*'",
+			"      case '*'",
+			"        echo $t",
+			"    end",
+			"  end",
+			"end",
+			"",
+		);
+	}
+	for (const { verbs, resource, words } of wordEntries) {
+		const condition = `set -l p (__c8ctl_positionals); test (count $p) -eq 2; and contains -- $p[1] ${verbs.join(" ")}; and test $p[2] = ${resource}`;
+		for (const cmd of ["c8ctl", "c8"]) {
+			lines.push(
+				`complete -c ${cmd} -n '${condition}' -a '${words.join(" ")}'`,
+			);
+		}
+	}
+
+	lines.unshift(`# c8ctl-completion-version: ${completionStamp()}`);
 
 	return `${lines.join("\n")}\n`;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+/** Every (verb form, resource, words) triple of the verbs' resource words. */
+function resourceWordEntries(verbInfos: VerbInfo[]) {
+	return verbInfos.flatMap((v) =>
+		Object.entries(v.resourceWords)
+			.filter(([, words]) => words.length > 0)
+			.map(([resource, words]) => ({
+				verbs: [v.verb, ...v.aliases],
+				resource,
+				words,
+			})),
+	);
+}
 
 function capitalize(s: string): string {
 	return s.charAt(0).toUpperCase() + s.slice(1);
@@ -847,6 +981,15 @@ function capitalize(s: string): string {
 function resourceDisplayName(resource: string): string {
 	const canonical = RESOURCE_ALIASES[resource] ?? resource;
 	return canonical.replace(/-/g, " ") + (resource !== canonical ? "s" : "");
+}
+
+/**
+ * A bash/zsh `case` pattern matching exactly these literal words. Each word is
+ * single-quoted, so a name that is a shell keyword (`esac`) or holds pattern
+ * characters cannot break or widen the generated script.
+ */
+function casePattern(words: string[]): string {
+	return words.map((w) => `'${w.replace(/'/g, "'\\''")}'`).join("|");
 }
 
 function escZsh(s: string): string {
@@ -1119,10 +1262,11 @@ export function installCompletion(
 		logger.info(`  ${buildSourceLine(completionFile)}`);
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
-		logger.info(`Target path: ${completionFile}`);
+		logger.info(`Target path: ${completionFile}`, { essential: true });
 		if (rcFile) {
 			logger.info(
 				`Add this line manually to your shell config:\n  ${buildSourceLine(completionFile)}`,
+				{ essential: true },
 			);
 		}
 		throw new Error(`Failed to install completions: ${msg}`);
@@ -1141,7 +1285,7 @@ export function refreshCompletionsIfStale(isDryRun = false): void {
 	if (isDryRun) return;
 
 	// Use the same source of truth as generateForShell() for version headers
-	const currentVersion = c8ctl.version;
+	const currentVersion = completionStamp();
 
 	// Check each shell — user may have installed for multiple shells
 	for (const shell of ["bash", "zsh", "fish"]) {
@@ -1170,4 +1314,270 @@ export function refreshCompletionsIfStale(isDryRun = false): void {
 			// Best-effort — don't crash if the write fails
 		}
 	}
+}
+
+// ─── Completion query (`c8ctl complete --json --line '…'`, #1194) ─────────────
+
+/** What can be typed at one position of a command line. */
+export interface CompletionCandidate {
+	value: string;
+	kind: "verb" | "resource" | "word" | "flag" | "value";
+	description?: string;
+}
+
+export interface CompletionQueryResult {
+	/** The completed words before the cursor (without `c8ctl`). */
+	tokens: string[];
+	/** The partial word at the cursor ("" after a space). */
+	current: string;
+	/** What the cursor position expects. */
+	position: "verb" | "resource" | "argument" | "flag" | "value";
+	/** True when the position takes a file path (deploy, run, watch, passthrough verbs). */
+	files?: boolean;
+	candidates: CompletionCandidate[];
+}
+
+/**
+ * Split a command line into completed tokens and the partial word at the
+ * end (the cursor is at the end of the line). Quotes group words.
+ */
+export function splitCompletionLine(line: string): {
+	tokens: string[];
+	current: string;
+} {
+	const words: string[] = [];
+	let word = "";
+	let quote: string | undefined;
+	let inWord = false;
+	for (const ch of line) {
+		if (quote) {
+			if (ch === quote) quote = undefined;
+			else word += ch;
+		} else if (ch === '"' || ch === "'") {
+			quote = ch;
+			inWord = true;
+		} else if (/\s/.test(ch)) {
+			if (inWord) words.push(word);
+			word = "";
+			inWord = false;
+		} else {
+			word += ch;
+			inWord = true;
+		}
+	}
+	const current = inWord ? word : "";
+	return { tokens: words, current };
+}
+
+function flagCandidates(flags: Record<string, FlagDef>): CompletionCandidate[] {
+	return Object.entries(flags).map(([name, def]) => ({
+		value: `--${name}`,
+		kind: "flag" as const,
+		description: def.description,
+	}));
+}
+
+/** Flag table at a position: globals plus the verb's (and resource's) flags. */
+function flagTableFor(
+	verb: string | undefined,
+	resource: string | undefined,
+): Record<string, FlagDef> {
+	const table: Record<string, FlagDef> = { ...GLOBAL_FLAGS };
+	if (verb === undefined) return table;
+	const def = getCommandDef(verb);
+	if (def) {
+		Object.assign(table, def.flags);
+		const canonical =
+			resource !== undefined
+				? (RESOURCE_ALIASES[resource] ?? resource)
+				: undefined;
+		const bucket =
+			canonical !== undefined ? def.resourceFlags?.[canonical] : undefined;
+		if (bucket) Object.assign(table, bucket);
+		return table;
+	}
+	// Installed extension namespaces (reachable ones, as shell completion has).
+	const extension = registryEntries().find(([name]) => name === verb);
+	if (extension) {
+		Object.assign(table, extension[1].flags);
+		return table;
+	}
+	const plugin = getPluginCommandsInfo().find((p) => p.commandName === verb);
+	if (plugin?.flags && !plugin.passthrough) Object.assign(table, plugin.flags);
+	return table;
+}
+
+/** Flags valid before the resource: the verb's flags plus every resource bucket. */
+function scanFlagTableFor(verb: string | undefined): Record<string, FlagDef> {
+	const table = flagTableFor(verb, undefined);
+	const def = verb !== undefined ? getCommandDef(verb) : undefined;
+	for (const bucket of Object.values(def?.resourceFlags ?? {})) {
+		for (const [name, flag] of Object.entries(bucket)) {
+			const prior = table[name];
+			// Resources may share a flag name with different values
+			// (`--state`): offer the union, since the resource is not known yet.
+			table[name] =
+				prior?.enum && flag.enum
+					? { ...flag, enum: { ...prior.enum, ...flag.enum } }
+					: flag;
+		}
+	}
+	return table;
+}
+
+function enumValues(def: FlagDef | undefined): string[] {
+	return def?.enum ? Object.values(def.enum) : [];
+}
+
+/**
+ * What can come next at the end of `tokens` + `current`: verbs, resources,
+ * resource words, flags or flag values. Reuses the data behind the shell
+ * completion scripts. `tokens` may start with `c8ctl` (it is dropped).
+ */
+export function completeTokens(
+	inputTokens: readonly string[],
+	current: string,
+): CompletionQueryResult {
+	const tokens = [...inputTokens];
+	if (tokens[0] === "c8ctl" || tokens[0] === "c8") tokens.shift();
+	const infos = deriveVerbInfos(getPluginCommandsInfo());
+
+	// Positional words (skipping flags and the values of string flags).
+	const positionals: string[] = [];
+	let pendingFlag: string | undefined;
+	for (const token of tokens) {
+		if (pendingFlag !== undefined) {
+			pendingFlag = undefined;
+			continue;
+		}
+		if (token.startsWith("-")) {
+			if (token.includes("=")) continue;
+			const name = token.replace(/^-+/, "");
+			// Before the resource is seen, any of the verb's resource flags may
+			// appear (`search --state ACTIVE pi`), like parseVerbArgs.
+			const table =
+				positionals.length < 2
+					? scanFlagTableFor(positionals[0])
+					: flagTableFor(
+							resolveVerbAlias(positionals[0] ?? "", positionals[1]),
+							positionals[1],
+						);
+			const def =
+				table[name] ??
+				Object.values(table).find(
+					(d) => d.short !== undefined && d.short === name,
+				);
+			if (def?.type === "string") pendingFlag = name;
+			continue;
+		}
+		positionals.push(token);
+	}
+	const rawVerb = positionals[0];
+	// Resource-aware alias resolution, like dispatch: `rm plugin` → `unload`.
+	const resolvedVerb =
+		rawVerb !== undefined
+			? resolveVerbAlias(rawVerb, positionals[1])
+			: undefined;
+	const verbInfo =
+		rawVerb !== undefined
+			? (infos.find((v) => v.verb === resolvedVerb) ??
+				infos.find((v) => v.verb === rawVerb || v.aliases.includes(rawVerb)))
+			: undefined;
+	const verb = verbInfo?.verb ?? rawVerb;
+	const resource = positionals[1];
+	const table = flagTableFor(verb, resource);
+	// A flag's value may come before the resource (`search --state AC`).
+	const valueTable =
+		resource === undefined ? { ...scanFlagTableFor(verb), ...table } : table;
+	const result = (
+		position: CompletionQueryResult["position"],
+		candidates: CompletionCandidate[],
+		files?: boolean,
+	): CompletionQueryResult => ({
+		tokens: [...inputTokens],
+		current,
+		position,
+		...(files ? { files: true } : {}),
+		candidates: candidates.filter((c) => c.value.startsWith(current)),
+	});
+
+	// The value of a string flag: `--state ` or `--state=AC`.
+	if (pendingFlag !== undefined) {
+		return result(
+			"value",
+			enumValues(valueTable[pendingFlag]).map((value) => ({
+				value,
+				kind: "value",
+			})),
+		);
+	}
+	const eq = current.match(/^--([^=]+)=(.*)$/);
+	if (eq) {
+		const [, name] = eq;
+		const candidates: CompletionCandidate[] = enumValues(valueTable[name]).map(
+			(value) => ({ value: `--${name}=${value}`, kind: "value" }),
+		);
+		return result("value", candidates);
+	}
+	if (current.startsWith("-")) {
+		return result("flag", flagCandidates(valueTable));
+	}
+
+	// At an empty cursor every applicable flag is valid too (#1194).
+	const flagsAtEmpty = current === "" ? flagCandidates(valueTable) : [];
+	if (positionals.length === 0) {
+		return result("verb", [
+			...infos.map((v) => ({
+				value: v.verb,
+				kind: "verb" as const,
+				description: v.description,
+			})),
+			...flagsAtEmpty,
+		]);
+	}
+	if (positionals.length === 1) {
+		if (verb === "help") {
+			return result(
+				"resource",
+				deriveHelpResources().map((r) => ({
+					value: r.name,
+					kind: "resource",
+					description: r.description,
+				})),
+			);
+		}
+		// `run` takes a required file path as its first argument.
+		if (verbInfo && (completesFiles(verbInfo) || verbInfo.verb === "run")) {
+			return result("resource", flagsAtEmpty, true);
+		}
+		return result("resource", [
+			...(verbInfo?.resources ?? []).map((value) => ({
+				value,
+				kind: "resource" as const,
+			})),
+			...flagsAtEmpty,
+		]);
+	}
+	const canonical =
+		resource !== undefined ? (RESOURCE_ALIASES[resource] ?? resource) : "";
+	const words =
+		positionals.length === 2
+			? (verbInfo?.resourceWords[resource ?? ""] ??
+				verbInfo?.resourceWords[canonical] ??
+				[])
+			: [];
+	return result(
+		"argument",
+		[
+			...words.map((value) => ({ value, kind: "word" as const })),
+			...flagsAtEmpty,
+		],
+		verbInfo !== undefined && completesFiles(verbInfo),
+	);
+}
+
+/** `completeTokens` for a whole command line (`--line`). */
+export function completeLine(line: string): CompletionQueryResult {
+	const { tokens, current } = splitCompletionLine(line);
+	return completeTokens(tokens, current);
 }

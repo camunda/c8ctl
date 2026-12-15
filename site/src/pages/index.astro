@@ -1,0 +1,110 @@
+---
+import Base from "../layouts/Base.astro";
+import { featureGroups } from "../data/features";
+import { formatDate, getPosts } from "../lib/posts";
+import { links, url } from "../lib/url";
+
+const latest = (await getPosts()).slice(0, 3);
+
+// Render `code` spans and "(4.8 alpha)" badges from feature copy.
+const inline = (s: string) =>
+	s
+		.replace(/&/g, "&amp;")
+		.replace(/</g, "&lt;")
+		.replace(/`([^`]+)`/g, "<code>$1</code>")
+		.replace(/\(4\.8 alpha\)/g, '<span class="badge">4.8 alpha</span>');
+---
+
+<Base section="home">
+	<div class="wrap">
+		<section class="hero">
+			<div class="hero-grid">
+				<div>
+					<p class="eyebrow">Cocktail · the Camunda 8 CLI</p>
+					<h1>Zero to a running process in <em>one command</em>.</h1>
+					<p class="lede">
+						c8ctl is the official command-line interface for Camunda 8: one entry point for humans, scripts and AI
+						coding agents. Run a local cluster without Docker, deploy and operate processes on any cluster, and
+						call any Orchestration Cluster or Hub API operation.
+					</p>
+					<div class="cta">
+						<a class="btn primary" href="#install">Install</a>
+						<a class="btn" href={url("blog/")}>Read the blog</a>
+						<a class="btn" href={links.repo}>GitHub</a>
+					</div>
+				</div>
+				<div id="install">
+					<pre class="cmd" aria-label="Install and run"><code><span class="c"># Requires Node.js 22.20+ or 24.5+</span>
+<span class="p">$ </span>npm install @camunda8/cli -g
+
+<span class="c"># Guided setup: local cluster, Modeler, example process</span>
+<span class="p">$ </span>c8ctl setup
+
+<span class="c"># ...or the manual path</span>
+<span class="p">$ </span>c8ctl cluster start
+<span class="p">$ </span>c8ctl deploy ./my-process.bpmn
+<span class="p">$ </span>c8ctl run my-process
+<span class="p">$ </span>c8ctl list process-instances</code></pre>
+					<p class="section-lede" style="margin-top: 0.75rem; font-size: 0.9rem;">
+						Installs <code>c8ctl</code> and its short alias <code>c8</code>. Pre-release features ship on the
+						<code>alpha</code> npm tag.
+					</p>
+				</div>
+			</div>
+		</section>
+
+		<section class="block" id="features">
+			<h2>What you can do</h2>
+			<p class="section-lede">
+				Items marked <span class="badge">4.8 alpha</span> are in the 4.8 alpha line of c8ctl.
+			</p>
+			<div class="grid">
+				{
+					featureGroups.map((g) => (
+						<div class="card">
+							<h3>{g.title}</h3>
+							<ul>
+								{g.features.map((f) => (
+									<li>
+										<strong>{f.title}</strong> {f.alpha && <span class="badge">4.8 alpha</span>}
+										<br />
+										<span set:html={inline(f.body)} />
+									</li>
+								))}
+							</ul>
+						</div>
+					))
+				}
+			</div>
+		</section>
+
+		<section class="block" id="latest">
+			<h2>From the blog</h2>
+			<ul class="post-list">
+				{
+					latest.map((p) => (
+						<li>
+							<h3><a href={url(`blog/${p.id}/`)}>{p.data.title}</a></h3>
+							<div class="meta">
+								<time datetime={p.data.date.toISOString()}>{formatDate(p.data.date)}</time>
+							</div>
+							<p>{p.data.summary}</p>
+						</li>
+					))
+				}
+			</ul>
+			<p><a href={url("blog/")}>All posts</a> · <a href={url("rss.xml")}>RSS</a></p>
+		</section>
+
+		<section class="block" id="links">
+			<h2>Links</h2>
+			<div class="links">
+				<a href={links.repo}>GitHub repository<span>Source, issues and discussions</span></a>
+				<a href={links.releases}>Releases<span>Changelogs for stable and alpha</span></a>
+				<a href={links.npm}>npm: @camunda8/cli<span>npm install @camunda8/cli -g</span></a>
+				<a href={links.docs}>Documentation<span>Guides on docs.camunda.io</span></a>
+				<a href={url("blog/")}>Blog<span>What's new in c8ctl</span></a>
+			</div>
+		</section>
+	</div>
+</Base>

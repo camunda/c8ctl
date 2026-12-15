@@ -5,22 +5,50 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getLogger } from "../../core/index.ts";
+import { getLogger, type Logger } from "../../core/index.ts";
+import type { InstalledExtension } from "../../services/index.ts";
+import {
+	type ApiCatalog,
+	type ApiCommand,
+	type ApiParamDoc,
+	type ApiSchemaField,
+	type CatalogOrigin,
+	clusterApiCatalog,
+	describeCatalogOrigin,
+	hubApiCatalog,
+	isRefreshableApiCatalog,
+	sanitizeTerminalText,
+} from "../../utils/index.ts";
 import {
 	COMMAND_REGISTRY,
-	COMMAND_REGISTRY_BY_VERB,
 	type CommandDef,
+	ENVIRONMENT_VARIABLES_HELP,
 	type FlagDef,
 	GLOBAL_FLAGS,
 	getCommandDef,
+	lookupCommandDef,
 	RESOURCE_ALIASES,
 	SEARCH_FLAGS,
 } from "../command-registry.ts";
+import {
+	extensionCatalog,
+	findInstalledExtension,
+	installedExtensions,
+} from "../extensions.ts";
 import {
 	getPluginCommandsInfo,
 	isPluginCommand,
 	type PluginCommandInfo,
 } from "../plugins/plugin-loader.ts";
+import {
+	buildBuiltinHelp,
+	type HelpChildJson,
+	type HelpFlagJson,
+	type HelpLevelJson,
+	jsonHelpCommand,
+	resolveHelpVerb,
+} from "./help-levels.ts";
+import { HELP_TOPICS } from "./help-topics.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -37,13 +65,8 @@ function flagEntries(flags: Record<string, FlagDef>): [string, FlagDef][] {
 
 /** Look up a verb in COMMAND_REGISTRY, returning undefined for unknown verbs. */
 function lookupVerb(verb: string): CommandDef | undefined {
-	return COMMAND_REGISTRY_BY_VERB[verb];
+	return lookupCommandDef(verb);
 }
-
-/**
- * Build structured JSON help data for machine/agent consumption.
- * Returned by showHelp() and showCommandHelp() in JSON output mode.
- */
 
 interface HelpFlag {
 	flag: string;
@@ -53,23 +76,20 @@ interface HelpFlag {
 	appliesTo?: string;
 }
 
-interface HelpCommand {
-	verb: string;
-	resource: string;
-	resources: string[];
-	description: string;
-	mutating: boolean;
-	examples?: Array<{ command: string; description: string }> | string[];
-}
-
-interface HelpJson {
-	version: string;
-	usage: string;
-	commands: HelpCommand[];
-	resourceAliases: Record<string, string>;
+/** Global, search and agent flags plus env vars: the envelope of plugin help JSON. */
+interface SharedFlagsJson {
 	globalFlags: HelpFlag[];
 	searchFlags: HelpFlag[];
 	agentFlags: HelpFlag[];
+	environmentVariables: Array<{ name: string; description: string }>;
+}
+
+/** The root help level's JSON: the shared level shape plus root-only facts. */
+export interface RootHelpJson extends HelpLevelJson {
+	level: "root";
+	version: string;
+	resourceAliases: Record<string, string>;
+	environmentVariables: Array<{ name: string; description: string }>;
 }
 
 /**
@@ -95,93 +115,53 @@ function formatFlag(name: string, def: FlagDef, col: number): string {
 	return `    ${(flag + typeHint).padEnd(col)}${def.description}`;
 }
 
-/**
- * Build structured JSON help data for machine/agent consumption.
- * Derived entirely from COMMAND_REGISTRY.
- */
-function buildHelpJson(
-	version: string,
-	pluginCommandsInfo: PluginCommandInfo[],
-): HelpJson {
-	const commands: HelpCommand[] = [];
-
-	for (const [verb, def] of registryEntries()) {
-		commands.push({
-			verb,
-			resource: deriveResourcePlaceholder(verb, def),
-			resources: [...def.resources],
-			description: def.helpDescription ?? def.description,
-			mutating: def.mutating,
-		});
-	}
-
-	for (const cmd of pluginCommandsInfo) {
-		commands.push({
-			verb: cmd.commandName,
-			resource: "",
-			resources: [],
-			description: cmd.description || "",
-			mutating: false,
-			examples: cmd.examples || [],
-		});
-	}
-
-	// Derive resource aliases: short alias → canonical(s)
-	const resourceAliases: Record<string, string> = {};
+/** Short resource aliases → "canonical(s)", as on the root help page. */
+function shortResourceAliases(): Record<string, string> {
+	const aliases: Record<string, string> = {};
 	for (const [alias, canonical] of Object.entries(RESOURCE_ALIASES)) {
 		if (alias.length <= 4 && alias !== canonical) {
-			resourceAliases[alias] = `${canonical}(s)`;
+			aliases[alias] = `${canonical}(s)`;
 		}
 	}
+	return aliases;
+}
 
-	// Derive global flags from GLOBAL_FLAGS only.
-	// Per #321, SEARCH_FLAGS belong in `searchFlags`, not `globalFlags`.
-	const globalFlags: HelpFlag[] = [];
-	for (const [name, def] of flagEntries(GLOBAL_FLAGS)) {
-		globalFlags.push({
-			flag: `--${name}`,
-			type: def.type,
-			description: def.description,
-			...(def.short ? { short: `-${def.short}` } : {}),
-		});
-	}
-
-	// Derive search flags from SEARCH_FLAGS plus list/search resourceFlags
-	const searchFlags: HelpFlag[] = [];
-	const seenSearchFlags = new Set<string>();
-	for (const [name, def] of Object.entries(SEARCH_FLAGS)) {
-		seenSearchFlags.add(name);
-		searchFlags.push({
-			flag: `--${name}`,
-			type: def.type,
-			description: def.description,
-		});
+/** Search flags shared by every list/search resource, plus their per-resource filters. */
+function searchFlagEntries(): [string, FlagDef][] {
+	const entries: [string, FlagDef][] = [];
+	const seen = new Set<string>();
+	for (const [name, def] of flagEntries(SEARCH_FLAGS)) {
+		seen.add(name);
+		entries.push([name, def]);
 	}
 	for (const verb of ["list", "search"] as const) {
 		const cmdDef = lookupVerb(verb);
-		if (cmdDef?.resourceFlags) {
-			for (const resourceFlags of Object.values(cmdDef.resourceFlags)) {
-				for (const [name, fd] of flagEntries(resourceFlags)) {
-					if (!seenSearchFlags.has(name)) {
-						seenSearchFlags.add(name);
-						searchFlags.push({
-							flag: `--${name}`,
-							type: fd.type,
-							description: fd.description,
-						});
-					}
+		for (const resourceFlags of Object.values(cmdDef?.resourceFlags ?? {})) {
+			for (const [name, fd] of flagEntries(resourceFlags)) {
+				if (!seen.has(name)) {
+					seen.add(name);
+					entries.push([name, fd]);
 				}
 			}
 		}
 	}
+	return entries;
+}
 
+/** The flag envelope that plugin and passthrough help JSON carries. */
+function sharedFlagsJson(): SharedFlagsJson {
 	return {
-		version,
-		usage: "c8ctl <command> [resource] [options]",
-		commands,
-		resourceAliases,
-		globalFlags,
-		searchFlags,
+		globalFlags: flagEntries(GLOBAL_FLAGS).map(([name, def]) => ({
+			flag: `--${name}`,
+			type: def.type,
+			description: def.description,
+			...(def.short ? { short: `-${def.short}` } : {}),
+		})),
+		searchFlags: searchFlagEntries().map(([name, def]) => ({
+			flag: `--${name}`,
+			type: def.type,
+			description: def.description,
+		})),
 		agentFlags: flagEntries(GLOBAL_FLAGS)
 			.filter(([, f]) => f.agentDescription)
 			.map(([name, f]) => ({
@@ -190,6 +170,93 @@ function buildHelpJson(
 				description: (f.agentDescription ?? "").replace(/\n/g, " "),
 				...(f.agentAppliesTo ? { appliesTo: f.agentAppliesTo } : {}),
 			})),
+		environmentVariables: ENVIRONMENT_VARIABLES_HELP.map((v) => ({ ...v })),
+	};
+}
+
+/**
+ * The root help level as JSON (#1194): every command one line each (built-in
+ * verbs, plugin commands, the generated API namespaces and extensions), the
+ * global and search flags, aliases and env vars, and `next` pointing at
+ * each command's own help. No examples and no per-resource flags: those
+ * live one or two levels down, and `c8ctl catalog --json` is the full dump.
+ */
+export function buildRootHelpJson(
+	version: string,
+	pluginCommandsInfo: readonly PluginCommandInfo[],
+): RootHelpJson {
+	const children: HelpChildJson[] = [];
+	for (const [verb, def] of registryEntries()) {
+		const isApi = verb === "cluster-api" || verb === "hub";
+		children.push({
+			name: verb,
+			aliases: [...(def.aliases ?? [])],
+			usage: `c8ctl ${verb} ${deriveResourcePlaceholder(verb, def)}`.trim(),
+			description: def.helpDescription ?? def.description,
+			kind: isApi ? "api" : "built-in",
+			mutating: def.mutating,
+			// `c8ctl help --help --json` is root help; the help verb's own level
+			// is reached through `help help`.
+			help: jsonHelpCommand(verb === "help" ? ["help", "help"] : [verb]),
+		});
+	}
+	for (const cmd of pluginCommandsInfo) {
+		if (getCommandDef(cmd.commandName)) continue;
+		children.push({
+			name: cmd.commandName,
+			aliases: [],
+			usage: `c8ctl ${cmd.commandName}`,
+			description: cmd.description || "",
+			kind: "plugin",
+			help: jsonHelpCommand([cmd.commandName]),
+		});
+	}
+	for (const extension of reachableExtensions()) {
+		children.push({
+			name: extension.manifest.name,
+			aliases: [],
+			usage: `c8ctl ${extension.manifest.name} <resource> <verb> [args]`,
+			description: extensionDescription(extension),
+			kind: "extension",
+			mutating: true,
+			help: jsonHelpCommand([extension.manifest.name]),
+		});
+	}
+	const flags: HelpFlagJson[] = [
+		...flagEntries(GLOBAL_FLAGS).map(([name, def]) => ({
+			name: `--${name}`,
+			...(def.short ? { short: `-${def.short}` } : {}),
+			type: def.type,
+			description: def.description,
+			scope: "global" as const,
+			...(def.agentDescription
+				? { agentDescription: def.agentDescription.replace(/\n/g, " ") }
+				: {}),
+			...(def.agentAppliesTo ? { appliesTo: def.agentAppliesTo } : {}),
+		})),
+		...searchFlagEntries().map(([name, def]) => ({
+			name: `--${name}`,
+			type: def.type,
+			description: def.description,
+			scope: "search" as const,
+		})),
+	];
+	return {
+		level: "root",
+		command: "c8ctl",
+		version,
+		usage: "c8ctl <command> [resource] [options]",
+		description: "Camunda 8 CLI",
+		children,
+		flags,
+		resourceAliases: shortResourceAliases(),
+		environmentVariables: ENVIRONMENT_VARIABLES_HELP.map((v) => ({ ...v })),
+		notes: [
+			"Help narrows per level: c8ctl help <verb>, then c8ctl <verb> <resource> --help.",
+			"Add --json to any help for this shape; follow `next` for the level below.",
+			"Full machine-readable dump: c8ctl catalog --json. What can come next: c8ctl complete --json --line '<partial command>'.",
+		],
+		next: children.map((c) => c.help),
 	};
 }
 
@@ -206,7 +273,10 @@ export function getVersion(): string {
  * Display version
  */
 export function showVersion(): void {
-	getLogger().info(`c8ctl v${getVersion()}`, { stream: "stdout" });
+	getLogger().info(`c8ctl v${getVersion()}`, {
+		stream: "stdout",
+		essential: true,
+	});
 }
 
 // ─── Derived help generation ─────────────────────────────────────────────────
@@ -313,6 +383,24 @@ function generateFlagsSection(): string {
 }
 
 /**
+ * Generate the Environment Variables section from ENVIRONMENT_VARIABLES_HELP.
+ * These are the CAMUNDA_* variables c8ctl resolves when no `--profile` or
+ * session profile is selected — documented here so an SDK project's `.env`
+ * (CAMUNDA_REST_ADDRESS, CAMUNDA_AUTH_STRATEGY, …) is discoverable.
+ */
+function generateEnvironmentVariablesSection(): string {
+	const lines: string[] = [];
+	const COL = 28;
+	for (const { name, description } of ENVIRONMENT_VARIABLES_HELP) {
+		lines.push(`  ${name.padEnd(COL)}${description}`);
+	}
+	lines.push(
+		"  Env vars apply when no --profile or session profile is selected; a profile always wins.",
+	);
+	return lines.join("\n");
+}
+
+/**
  * Generate the Search Flags section from SEARCH_FLAGS and
  * all unique search-specific flags across command resourceFlags.
  */
@@ -323,7 +411,7 @@ function generateSearchFlagsSection(): string {
 	// Collect unique search flags from list and search commands
 	const searchFlagMap = new Map<string, FlagDef>();
 	for (const verb of ["list", "search"] as const) {
-		const def = COMMAND_REGISTRY[verb];
+		const def: CommandDef = COMMAND_REGISTRY[verb];
 		if (def.resourceFlags) {
 			for (const resourceFlags of Object.values(def.resourceFlags)) {
 				for (const [name, flagDef] of Object.entries(resourceFlags)) {
@@ -490,16 +578,17 @@ function generateAgentFlagsSection(): string {
 }
 
 /**
- * Display full help
+ * Display the full reference (`c8ctl help all`): every command, flag,
+ * environment variable, alias and example, including plugin examples.
  */
-export function showHelp(): void {
+export function showFullHelp(): void {
 	const logger = getLogger();
 	const version = getVersion();
 	const pluginCommandsInfo = getPluginCommandsInfo();
 
 	// JSON mode: emit structured command tree for machine consumption
 	if (logger.mode === "json") {
-		logger.json(buildHelpJson(version, pluginCommandsInfo));
+		logger.json(buildRootHelpJson(version, pluginCommandsInfo));
 		return;
 	}
 
@@ -508,14 +597,31 @@ export function showHelp(): void {
 		pluginSection = "\n\nPlugin Commands:";
 		for (const cmd of pluginCommandsInfo) {
 			const desc = cmd.description ? `  ${cmd.description}` : "";
-			pluginSection += `\n  ${cmd.commandName.padEnd(20)}${desc}`;
+			pluginSection += sanitizeTerminalText(
+				`\n  ${cmd.commandName.padEnd(20)}${desc}`,
+			);
+		}
+	}
+
+	const extensions = reachableExtensions();
+	if (extensions.length > 0) {
+		pluginSection += "\n\nExtension Commands:";
+		for (const extension of extensions) {
+			pluginSection += sanitizeTerminalText(
+				`\n  ${extension.manifest.name.padEnd(20)}  ${extensionDescription(extension)}`,
+			);
 		}
 	}
 
 	let pluginExamples = "";
 	for (const cmd of pluginCommandsInfo) {
 		for (const ex of cmd.examples ?? []) {
-			pluginExamples += `\n  ${ex.command.padEnd(35)}${ex.description}`;
+			// Match generateExamplesSection: at least two spaces between the
+			// command and its description, however long the command is.
+			const padding = Math.max(2, 36 - ex.command.length - 2);
+			pluginExamples += sanitizeTerminalText(
+				`\n  ${ex.command}${" ".repeat(padding)}${ex.description}`,
+			);
 		}
 	}
 
@@ -526,6 +632,7 @@ export function showHelp(): void {
 	const helpFooter = generateHelpFooter();
 	const examplesSection = generateExamplesSection();
 	const agentFlagsSection = generateAgentFlagsSection();
+	const envVarsSection = generateEnvironmentVariablesSection();
 
 	console.log(
 		`
@@ -544,6 +651,9 @@ ${searchFlagsSection}
 
 Resource Aliases:
 ${resourceAliases}
+
+Environment Variables:
+${envVarsSection}
 
 ━━━ Agent Flags (for programmatic / AI-agent consumption) ━━━
 
@@ -565,6 +675,307 @@ Feedback & Issues:
   Or run: c8ctl feedback
 `.trim(),
 	);
+}
+
+// ─── Short root help and topic pages ────────────────────────────────────────
+
+/** Size budget of the root help text, in bytes. */
+export const ROOT_HELP_BUDGET_BYTES = 2560;
+
+/**
+ * Command groups shown on the root help, one line each. Every built-in verb
+ * belongs to exactly one group so `c8ctl help <verb>` is reachable from the
+ * root (guarded by a unit test).
+ */
+export const HELP_COMMAND_GROUPS: readonly {
+	readonly title: string;
+	readonly verbs: readonly string[];
+}[] = [
+	{
+		title: "Process work",
+		verbs: [
+			"list",
+			"search",
+			"get",
+			"create",
+			"await",
+			"cancel",
+			"delete",
+			"suspend",
+			"resume",
+			"migrate",
+			"modify",
+			"activate",
+			"complete",
+			"fail",
+			"update",
+			"resolve",
+			"publish",
+			"correlate",
+			"set",
+		],
+	},
+	{ title: "Identity", verbs: ["assign", "unassign"] },
+	{ title: "Deploy & dev loop", verbs: ["deploy", "run", "watch", "open"] },
+	{ title: "API namespaces", verbs: ["cluster-api", "hub", "extension"] },
+	{
+		title: "Profiles & session",
+		verbs: ["add", "remove", "use", "which", "output"],
+	},
+	{
+		title: "Plugins",
+		verbs: ["load", "unload", "upgrade", "downgrade", "sync", "init", "doctor"],
+	},
+	{
+		title: "Other",
+		verbs: ["completion", "catalog", "mcp-proxy", "feedback", "help"],
+	},
+];
+
+export { HELP_TOPICS };
+
+/** How many plugin / extension names the root lists before "+N more". */
+const ROOT_NAME_LIMIT = 6;
+/** Byte allowance of one plugin / extension listing line (names only). */
+const ROOT_NAMES_MAX_BYTES = 120;
+
+/**
+ * List names up to ROOT_NAME_LIMIT and ROOT_NAMES_MAX_BYTES, counting the
+ * rest in "+N more", so neither many nor long names grow the root help.
+ */
+function boundedNames(names: readonly string[]): string {
+	const unique = [...new Set(names)];
+	const shown: string[] = [];
+	let size = 0;
+	for (const name of unique) {
+		if (shown.length >= ROOT_NAME_LIMIT) break;
+		const added = Buffer.byteLength(name, "utf8") + (shown.length > 0 ? 2 : 0);
+		if (size + added > ROOT_NAMES_MAX_BYTES) break;
+		shown.push(name);
+		size += added;
+	}
+	const more = unique.length - shown.length;
+	if (more === 0) return shown.join(", ");
+	return shown.length > 0
+		? `${shown.join(", ")} +${more} more`
+		: `+${more} more`;
+}
+
+/**
+ * Render the short root help. Pure: plugins and extensions are passed in, so
+ * the size guard can test it with fake plugins. Its size does not grow with
+ * the number of plugins: they are listed by name, capped, and their summaries
+ * and examples live in `c8ctl help plugins` and `c8ctl help examples <plugin>`.
+ */
+export function renderRootHelp(
+	version: string,
+	pluginCommands: readonly string[],
+	extensionNames: readonly string[] = [],
+): string {
+	const lines: string[] = [];
+	lines.push(`c8ctl - Camunda 8 CLI v${version}`);
+	lines.push("");
+	lines.push("Usage: c8ctl <verb> <resource> [args] [flags]");
+	lines.push(
+		"  Resources have short aliases (pi, pd, ut, inc …): c8ctl help resources",
+	);
+	lines.push("");
+	lines.push("Commands:");
+	const col = Math.max(...HELP_COMMAND_GROUPS.map((g) => g.title.length)) + 4;
+	for (const group of HELP_COMMAND_GROUPS) {
+		lines.push(`  ${group.title.padEnd(col)}${group.verbs.join(" ")}`);
+	}
+	if (pluginCommands.length > 0) {
+		lines.push(
+			`  ${"Plugin commands".padEnd(col)}${boundedNames(pluginCommands.map(sanitizeTerminalText))}`,
+		);
+	}
+	if (extensionNames.length > 0) {
+		lines.push(
+			`  ${"Extensions".padEnd(col)}${boundedNames(extensionNames.map(sanitizeTerminalText))}`,
+		);
+	}
+	lines.push("");
+	lines.push(
+		"Connection: --profile <name>, `c8ctl use profile`, or CAMUNDA_* env (help env)",
+	);
+	lines.push(
+		"Output:     --json for machine-readable output (help agents); --fields to pick",
+	);
+	lines.push(
+		"Dry run:    --dry-run prints the request a mutation would send, sends nothing",
+	);
+	lines.push("");
+	lines.push("More help:");
+	lines.push(
+		"  c8ctl help <verb>                 Resources and flags of a verb",
+	);
+	lines.push("  c8ctl <verb> <resource> --help    Help for one command");
+	const topicCol = 34;
+	for (const topic of HELP_TOPICS) {
+		lines.push(
+			`  ${`c8ctl help ${topic.name}`.padEnd(topicCol)}${topic.description}`,
+		);
+	}
+	lines.push("");
+	lines.push("Feedback: c8ctl feedback");
+	return lines.join("\n");
+}
+
+/**
+ * Display the short root help (`c8ctl`, `c8ctl help`, `c8ctl --help`).
+ * JSON mode still returns the full structured command tree.
+ */
+export function showHelp(): void {
+	const logger = getLogger();
+	const version = getVersion();
+	const pluginCommandsInfo = getPluginCommandsInfo();
+	if (logger.mode === "json") {
+		logger.json(buildRootHelpJson(version, pluginCommandsInfo));
+		return;
+	}
+	console.log(
+		renderRootHelp(
+			version,
+			pluginCommandsInfo.map((p) => p.commandName),
+			reachableExtensions().map((e) => e.manifest.name),
+		),
+	);
+}
+
+function formatExampleLines(
+	examples: readonly { command: string; description: string }[],
+): string[] {
+	return examples.map((ex) => {
+		const padding = Math.max(2, 36 - ex.command.length - 2);
+		return `  ${ex.command}${" ".repeat(padding)}${ex.description}`;
+	});
+}
+
+/** Resolve a verb or verb alias to its registry key. */
+function resolveVerbName(name: string): string | undefined {
+	if (lookupVerb(name)) return name;
+	for (const [v, d] of registryEntries()) {
+		if (d.aliases?.includes(name)) return v;
+	}
+	return undefined;
+}
+
+/**
+ * Render `c8ctl help examples [verb|plugin]`. Returns undefined when the
+ * argument names neither a verb nor a plugin (or plugin command).
+ */
+export function renderExamplesTopic(
+	target: string | undefined,
+	plugins: readonly PluginCommandInfo[],
+): string | undefined {
+	if (!target) {
+		const lines = ["c8ctl help examples - Examples", ""];
+		for (const [verb, def] of registryEntries()) {
+			if (!def.helpExamples?.length) continue;
+			lines.push(`${verb}:`);
+			lines.push(...formatExampleLines(def.helpExamples));
+			lines.push("");
+		}
+		const withExamples = plugins.filter((p) => p.examples?.length);
+		if (withExamples.length > 0) {
+			lines.push(
+				`Plugin examples: c8ctl help examples <plugin> (${boundedNames(withExamples.map((p) => p.pluginName))})`,
+			);
+		}
+		return lines.join("\n").trimEnd();
+	}
+	const verb = resolveVerbName(target);
+	if (verb) {
+		const def = lookupCommandDef(verb);
+		const examples = def?.helpExamples ?? [];
+		const lines = [`c8ctl help examples ${verb}`, ""];
+		lines.push(
+			...(examples.length > 0
+				? formatExampleLines(examples)
+				: [`  No examples for ${verb}. See: c8ctl help ${verb}`]),
+		);
+		return lines.join("\n");
+	}
+	const matching = plugins.filter(
+		(p) => p.pluginName === target || p.commandName === target,
+	);
+	if (matching.length === 0) return undefined;
+	const lines = [`c8ctl help examples ${target}`, ""];
+	for (const p of matching) {
+		lines.push(...formatExampleLines(p.examples ?? []));
+	}
+	if (lines.length === 2) lines.push(`  No examples for ${target}.`);
+	return lines.join("\n");
+}
+
+function renderEnvTopic(): string {
+	return [
+		"c8ctl help env - Environment variables",
+		"",
+		generateEnvironmentVariablesSection(),
+	].join("\n");
+}
+
+function renderAgentsTopic(): string {
+	return [
+		"c8ctl help agents - Agent flags (for programmatic / AI-agent consumption)",
+		"",
+		generateAgentFlagsSection(),
+		"",
+		"JSON output: --json (or `c8ctl output json`) returns structured output,",
+		"  and help itself as structured JSON: c8ctl help --json",
+		"Dry run: --dry-run on a mutation prints { method, url, body } and sends nothing.",
+	].join("\n");
+}
+
+function renderResourcesTopic(): string {
+	return [
+		"c8ctl help resources - Resource aliases",
+		"",
+		generateResourceAliases(),
+		"",
+		"Which resources a verb takes: c8ctl help <verb>",
+	].join("\n");
+}
+
+function renderPluginsListing(plugins: readonly PluginCommandInfo[]): string {
+	if (plugins.length === 0) return "Loaded plugin commands: none";
+	const lines = ["Loaded plugin commands:"];
+	for (const p of plugins) {
+		const desc = p.description ? `  ${p.description}` : "";
+		lines.push(`  ${p.commandName.padEnd(20)}${desc}`);
+	}
+	lines.push("");
+	lines.push(
+		"Plugin help and examples: c8ctl help <command>, c8ctl help examples <plugin>",
+	);
+	return lines.join("\n");
+}
+
+/**
+ * Render a text help topic page (`c8ctl help <topic> [arg]`). Returns
+ * undefined when `topic` is not a topic page handled here.
+ */
+export function renderHelpTopic(
+	topic: string,
+	arg: string | undefined,
+	plugins: readonly PluginCommandInfo[],
+): string | undefined {
+	switch (topic) {
+		case "examples":
+			// Raw text: JSON output keeps it unchanged; showTopicPage sanitizes
+			// the terminal output.
+			return renderExamplesTopic(arg, plugins);
+		case "env":
+			return renderEnvTopic();
+		case "agents":
+			return renderAgentsTopic();
+		case "resources":
+			return renderResourcesTopic();
+		default:
+			return undefined;
+	}
 }
 
 // ─── Derived verb help ───────────────────────────────────────────────────────
@@ -619,147 +1030,10 @@ export function showVerbResources(verb: string): void {
 	console.log(`Available resources:\n  ${displayNames.join(", ")}`);
 }
 
-/**
- * Show detailed help for a verb, derived entirely from COMMAND_REGISTRY.
- * Renders: title, usage, aliases, per-resource flags, verb-level flags.
- */
+/** The text answer for a help topic that names no command. */
 function showGenericVerbHelp(verb: string): void {
-	const def = lookupVerb(verb);
-	if (!def) {
-		console.log(`\nNo detailed help available for: ${verb}`);
-		console.log('Run "c8ctl help" for general usage information.');
-		return;
-	}
-	const lines: string[] = [];
-	const FLAG_COL = 32;
-
-	// Title
-	lines.push(`c8ctl ${verb} - ${def.helpDescription ?? def.description}`);
-	lines.push("");
-
-	// Usage
-	const resource = deriveResourcePlaceholder(verb, def);
-	lines.push(`Usage: c8ctl ${verb} ${resource} [flags]`.trim());
-
-	// Aliases
-	if (def.aliases?.length) {
-		lines.push("");
-		lines.push(`Alias: ${def.aliases.join(", ")}`);
-	}
-
-	// Per-resource sections (when resourceFlags exist)
-	if (def.resourceFlags && Object.keys(def.resourceFlags).length > 0) {
-		lines.push("");
-		lines.push("Resources and their available flags:");
-
-		for (const res of def.resources) {
-			const canonical = RESOURCE_ALIASES[res] ?? res;
-			const displayName = resourceDisplayName(res);
-
-			// Positionals for this resource
-			const positionals = def.resourcePositionals?.[canonical];
-			const posStr = positionals
-				? ` ${positionals.map((p) => (p.required ? `<${p.name}>` : `[${p.name}]`)).join(" ")}`
-				: "";
-
-			lines.push("");
-			lines.push(`  ${displayName}${posStr}`);
-
-			// Resource-specific flags
-			const resFlags = def.resourceFlags[canonical];
-			if (resFlags) {
-				for (const [name, flagDef] of flagEntries(resFlags)) {
-					lines.push(formatFlag(name, flagDef, FLAG_COL));
-				}
-			}
-
-			// SEARCH_FLAGS are NOT emitted per resource — they are a coherent
-			// shared shape across all list/search resources and are rendered
-			// once, below, under a dedicated "Search flags" section.
-
-			// --profile always applicable
-			lines.push(
-				formatFlag(
-					"profile",
-					{ type: "string", description: "Use specific profile" },
-					FLAG_COL,
-				),
-			);
-		}
-	} else if (def.resources.length > 0) {
-		// Simple resource list with positionals (no per-resource flags)
-		lines.push("");
-		lines.push("Resources:");
-		for (const res of def.resources) {
-			const canonical = RESOURCE_ALIASES[res] ?? res;
-			const displayName = resourceDisplayName(res);
-			const positionals = def.resourcePositionals?.[canonical];
-			const posStr = positionals
-				? ` ${positionals.map((p) => (p.required ? `<${p.name}>` : `[${p.name}]`)).join(" ")}`
-				: "";
-			lines.push(`  ${displayName}${posStr}`);
-		}
-	}
-
-	// Consolidated Search flags section for list/search verbs.
-	// SEARCH_FLAGS describe a coherent shared shape that applies to every
-	// list/search resource — render once here instead of repeating per resource.
-	if (verb === "list" || verb === "search") {
-		lines.push("");
-		lines.push("Search flags (apply to all resources above):");
-		for (const [name, flagDef] of flagEntries(SEARCH_FLAGS)) {
-			lines.push(formatFlag(name, flagDef, FLAG_COL));
-		}
-	}
-
-	// Verb-level flags: exclude SEARCH_FLAGS (rendered above in their dedicated
-	// section) and any flag names already rendered under a per-resource block
-	// via def.resourceFlags. Without this filter, verbs like list/search would
-	// repeat every per-resource flag here, making the section extremely noisy.
-	const excludedVerbFlagNames = new Set(Object.keys(SEARCH_FLAGS));
-	if (def.resourceFlags) {
-		for (const resourceFlags of Object.values(def.resourceFlags)) {
-			for (const name of Object.keys(resourceFlags)) {
-				excludedVerbFlagNames.add(name);
-			}
-		}
-	}
-	const verbFlags = Object.entries(def.flags).filter(
-		([name]) => !excludedVerbFlagNames.has(name),
-	);
-	if (verbFlags.length > 0) {
-		lines.push("");
-		lines.push("Flags:");
-		for (const [name, flagDef] of verbFlags) {
-			lines.push(formatFlag(name, flagDef, FLAG_COL));
-		}
-		// Add --profile if not already shown via resourceFlags
-		if (!def.resourceFlags || Object.keys(def.resourceFlags).length === 0) {
-			lines.push(
-				formatFlag(
-					"profile",
-					{ type: "string", description: "Use specific profile" },
-					FLAG_COL,
-				),
-			);
-		}
-	} else if (
-		!def.resourceFlags ||
-		Object.keys(def.resourceFlags).length === 0
-	) {
-		// No verb flags and no resource flags — still show --profile
-		lines.push("");
-		lines.push("Flags:");
-		lines.push(
-			formatFlag(
-				"profile",
-				{ type: "string", description: "Use specific profile" },
-				FLAG_COL,
-			),
-		);
-	}
-
-	console.log(`\n${lines.join("\n")}`);
+	console.log(`\nNo detailed help available for: ${verb}`);
+	console.log('Run "c8ctl help" for general usage information.');
 }
 
 /**
@@ -769,6 +1043,8 @@ function showGenericVerbHelp(verb: string): void {
 function showVirtualTopicHelp(topic: string, resource: string): void {
 	const lines: string[] = [];
 	const FLAG_COL = 32;
+	const canonical = RESOURCE_ALIASES[resource] ?? resource;
+	const children: HelpChildJson[] = [];
 
 	lines.push(
 		`c8ctl ${topic} - ${topic.charAt(0).toUpperCase() + topic.slice(1)} management`,
@@ -779,7 +1055,6 @@ function showVirtualTopicHelp(topic: string, resource: string): void {
 
 	// Find all verbs that operate on this resource
 	for (const [verb, def] of registryEntries()) {
-		const canonical = RESOURCE_ALIASES[resource] ?? resource;
 		if (!def.resources.some((r) => (RESOURCE_ALIASES[r] ?? r) === canonical))
 			continue;
 
@@ -787,6 +1062,14 @@ function showVirtualTopicHelp(topic: string, resource: string): void {
 		const posStr = positionals
 			? ` ${positionals.map((p) => (p.required ? `<${p.name}>` : `[${p.name}]`)).join(" ")}`
 			: "";
+		children.push({
+			name: verb,
+			aliases: [...(def.aliases ?? [])],
+			usage: `c8ctl ${verb} ${resource}${posStr}`,
+			description: def.description,
+			mutating: def.mutating,
+			help: jsonHelpCommand([verb, resource]),
+		});
 
 		lines.push(`  ${verb} ${resource}${posStr}`);
 		lines.push(`    ${def.description}`);
@@ -804,6 +1087,18 @@ function showVirtualTopicHelp(topic: string, resource: string): void {
 		lines.push("");
 	}
 
+	const logger = getLogger();
+	if (logger.mode === "json") {
+		logger.json({
+			level: "topic",
+			command: `c8ctl help ${topic}`,
+			usage: `c8ctl <command> ${resource} [args] [flags]`,
+			description: `${topic.charAt(0).toUpperCase() + topic.slice(1)} management`,
+			children,
+			next: children.map((c) => c.help),
+		} satisfies HelpLevelJson);
+		return;
+	}
 	console.log(`\n${lines.join("\n").trimEnd()}`);
 }
 
@@ -828,11 +1123,11 @@ function showFlagAwarePluginHelp(command: string): void {
 	}
 
 	if (logger.mode === "json") {
-		const version = getVersion();
-		const pluginCommandsInfo = getPluginCommandsInfo();
-		const allHelp = buildHelpJson(version, pluginCommandsInfo);
+		const allHelp = sharedFlagsJson();
 		logger.json({
+			level: "verb",
 			command,
+			usage: `c8ctl ${command}${(pluginInfo.subcommands ?? []).length > 0 ? " <subcommand>" : ""} [flags]`,
 			verb: command,
 			kind: "plugin",
 			pluginName: pluginInfo.pluginName,
@@ -853,10 +1148,14 @@ function showFlagAwarePluginHelp(command: string): void {
 						]),
 					)
 				: {},
+			subcommands: pluginInfo.subcommands ?? [],
+			sections: resolvePluginSections(pluginInfo),
 			examples: pluginInfo.examples ?? [],
 			globalFlags: allHelp.globalFlags,
 			searchFlags: allHelp.searchFlags,
 			agentFlags: allHelp.agentFlags,
+			environmentVariables: allHelp.environmentVariables,
+			next: [],
 		});
 		return;
 	}
@@ -881,23 +1180,97 @@ function showFlagAwarePluginHelp(command: string): void {
 			lines.push(formatFlag(name, def, FLAG_COL));
 		}
 	}
-	if (pluginInfo.subcommands && pluginInfo.subcommands.length > 0) {
-		lines.push("");
-		lines.push("Subcommands:");
-		const SUB_COL = subcommandColumn(pluginInfo.subcommands);
-		for (const sub of pluginInfo.subcommands) {
-			lines.push(`  ${sub.name.padEnd(SUB_COL)}${sub.description}`);
+	lines.push(...pluginUsageLines(command, pluginInfo.subcommands));
+	lines.push(...pluginSubcommandLines(pluginInfo.subcommands));
+	lines.push(...pluginSectionLines(resolvePluginSections(pluginInfo)));
+	lines.push(...pluginExampleLines(pluginInfo.examples));
+	logger.info(sanitizeTerminalText(lines.join("\n")), { essential: true });
+}
+
+type PluginSubcommand = NonNullable<PluginCommandInfo["subcommands"]>[number];
+
+/** A subcommand's label in help: its name and positionals. */
+function subcommandLabel(sub: PluginSubcommand): string {
+	return sub.positionals ? `${sub.name} ${sub.positionals}` : sub.name;
+}
+
+/** Usage lines derived from a plugin command's subcommands. */
+function pluginUsageLines(
+	command: string,
+	subcommands: readonly PluginSubcommand[] | undefined,
+): string[] {
+	if (!subcommands || subcommands.length === 0) return [];
+	return [
+		"",
+		"Usage:",
+		...subcommands.map((sub) => `  c8ctl ${command} ${subcommandLabel(sub)}`),
+	];
+}
+
+/** The "Subcommands:" block of plugin help, with aliases. */
+function pluginSubcommandLines(
+	subcommands: readonly PluginSubcommand[] | undefined,
+): string[] {
+	if (!subcommands || subcommands.length === 0) return [];
+	const col = subcommandColumn(subcommands);
+	return [
+		"",
+		"Subcommands:",
+		...subcommands.map((sub) => {
+			const aliases =
+				sub.aliases && sub.aliases.length > 0
+					? ` (alias: ${sub.aliases.join(", ")})`
+					: "";
+			return `  ${sub.name.padEnd(col)}${sub.description}${aliases}`;
+		}),
+	];
+}
+
+/** The "Examples:" block of plugin help. */
+function pluginExampleLines(examples: PluginCommandInfo["examples"]): string[] {
+	if (!examples || examples.length === 0) return [];
+	return [
+		"",
+		"Examples:",
+		...examples.flatMap((ex) => [`  ${ex.command}`, `      ${ex.description}`]),
+	];
+}
+
+/**
+ * Resolve a plugin command's custom help sections: static `lines`
+ * first, then whatever `render` returns. A failing `render` is reported in
+ * the section rather than breaking help.
+ */
+export function resolvePluginSections(
+	info: Pick<PluginCommandInfo, "sections">,
+): { title: string; lines: string[] }[] {
+	return (info.sections ?? []).map((section) => {
+		const lines = [...(section.lines ?? [])];
+		if (typeof section.render === "function") {
+			try {
+				const rendered = section.render();
+				if (Array.isArray(rendered)) {
+					lines.push(...rendered.map((line) => String(line)));
+				}
+			} catch (error) {
+				lines.push(
+					`(could not render: ${error instanceof Error ? error.message : String(error)})`,
+				);
+			}
 		}
-	}
-	if (pluginInfo.examples && pluginInfo.examples.length > 0) {
-		lines.push("");
-		lines.push("Examples:");
-		for (const ex of pluginInfo.examples) {
-			lines.push(`  ${ex.command}`);
-			lines.push(`      ${ex.description}`);
-		}
-	}
-	logger.info(lines.join("\n"));
+		return { title: section.title, lines };
+	});
+}
+
+/** Text rendering of resolved plugin help sections. */
+function pluginSectionLines(
+	sections: readonly { title: string; lines: readonly string[] }[],
+): string[] {
+	return sections.flatMap((section) => [
+		"",
+		`${section.title}:`,
+		...section.lines.map((line) => (line === "" ? "" : `  ${line}`)),
+	]);
 }
 
 /** Subcommand name column: at least 16 wide, always leaving a gap before the description. */
@@ -905,12 +1278,70 @@ function subcommandColumn(subcommands: readonly { name: string }[]): number {
 	return Math.max(16, ...subcommands.map((sub) => sub.name.length + 2));
 }
 
+/** Topic pages that are not also verbs or virtual verb topics. */
+const TOPIC_FIRST: ReadonlySet<string> = new Set([
+	"examples",
+	"env",
+	"agents",
+	"resources",
+	"all",
+]);
+
+/** Render a TOPIC_FIRST page in the current output mode. */
+function showTopicPage(
+	logger: Logger,
+	topic: string,
+	words: readonly string[],
+): void {
+	if (topic === "all") {
+		showFullHelp();
+		return;
+	}
+	const page = renderHelpTopic(topic, words[0], getPluginCommandsInfo());
+	if (page === undefined) {
+		// Only `examples <target>` can miss: the other topics take no target.
+		logger.error(
+			`No verb or plugin named '${sanitizeTerminalText(words[0] ?? "")}'. Run 'c8ctl help examples' for all examples.`,
+		);
+		process.exitCode = 1;
+		return;
+	}
+	if (logger.mode === "json") {
+		logger.json({ command: topic, topic, text: page });
+		return;
+	}
+	console.log(sanitizeTerminalText(page));
+}
+
 /**
  * Show detailed help for a specific command.
  * Dispatches to the generic renderer for all verbs.
  */
-export async function showCommandHelp(command: string): Promise<void> {
+export async function showCommandHelp(
+	command: string,
+	words: readonly string[] = [],
+	options: { topic?: boolean } = {},
+): Promise<void> {
 	const logger = getLogger();
+	if (command === "cluster-api") {
+		showClusterApiHelp(logger, { words });
+		return;
+	}
+	if (command === "hub") {
+		showHubHelp(logger, { words });
+		return;
+	}
+	// An explicit `c8ctl help <topic>` names a topic page, even when a plugin
+	// command shares the name (that plugin keeps `c8ctl <name> --help`).
+	if (options.topic && TOPIC_FIRST.has(command)) {
+		showTopicPage(logger, command, words);
+		return;
+	}
+	const extension = findInstalledExtension(command);
+	if (extension) {
+		showExtensionHelp(logger, extension, { words });
+		return;
+	}
 
 	// Passthrough plugin contract (#366): if the command is a registered
 	// passthrough plugin command AND the name does not collide with a
@@ -932,22 +1363,25 @@ export async function showCommandHelp(command: string): Promise<void> {
 			// present regardless of `kind`. Passthrough adds the
 			// `kind: "passthrough"` discriminator plus the passthrough-only
 			// fields on top.
-			const version = getVersion();
-			const pluginCommandsInfo = getPluginCommandsInfo();
-			const allHelp = buildHelpJson(version, pluginCommandsInfo);
+			const allHelp = sharedFlagsJson();
 			logger.json({
+				level: "verb",
 				command,
 				verb: command,
 				kind: "passthrough",
+				usage: `c8ctl ${command} [args...]`,
 				description: pluginInfo.description ?? "",
 				helpDescription: pluginInfo.helpDescription,
 				passthroughHint: pluginInfo.passthroughHint,
 				flagsHint: pluginInfo.flagsHint ?? [],
 				subcommands: pluginInfo.subcommands ?? [],
+				sections: resolvePluginSections(pluginInfo),
 				examples: pluginInfo.examples ?? [],
 				globalFlags: allHelp.globalFlags,
 				searchFlags: allHelp.searchFlags,
 				agentFlags: allHelp.agentFlags,
+				environmentVariables: allHelp.environmentVariables,
+				next: [],
 			});
 			return;
 		}
@@ -965,14 +1399,8 @@ export async function showCommandHelp(command: string): Promise<void> {
 		lines.push(
 			`  ${pluginInfo.passthroughHint ?? ""}\n  c8ctl forwards args to the plugin verbatim after stripping its global flags.`,
 		);
-		if (pluginInfo.subcommands && pluginInfo.subcommands.length > 0) {
-			lines.push("");
-			lines.push("Subcommands:");
-			const subCol = subcommandColumn(pluginInfo.subcommands);
-			for (const sub of pluginInfo.subcommands) {
-				lines.push(`  ${sub.name.padEnd(subCol)}${sub.description}`);
-			}
-		}
+		lines.push(...pluginUsageLines(command, pluginInfo.subcommands));
+		lines.push(...pluginSubcommandLines(pluginInfo.subcommands));
 		if (pluginInfo.flagsHint && pluginInfo.flagsHint.length > 0) {
 			lines.push("");
 			lines.push(
@@ -982,35 +1410,66 @@ export async function showCommandHelp(command: string): Promise<void> {
 				lines.push(`  ${f}`);
 			}
 		}
-		if (pluginInfo.examples && pluginInfo.examples.length > 0) {
-			lines.push("");
-			lines.push("Examples:");
-			for (const ex of pluginInfo.examples) {
-				lines.push(`  ${ex.command}`);
-				lines.push(`      ${ex.description}`);
-			}
-		}
-		logger.info(lines.join("\n"));
+		lines.push(...pluginSectionLines(resolvePluginSections(pluginInfo)));
+		lines.push(...pluginExampleLines(pluginInfo.examples));
+		logger.info(sanitizeTerminalText(lines.join("\n")), { essential: true });
 		return;
 	}
 
-	// JSON mode: emit structured help for machine/agent consumption
-	if (logger.mode === "json") {
-		const version = getVersion();
-		const pluginCommandsInfo = getPluginCommandsInfo();
-		const allHelp = buildHelpJson(version, pluginCommandsInfo);
-		const commandEntry = allHelp.commands.find((c) => c.verb === command);
-		logger.json({
-			command,
-			...(commandEntry ?? {
-				verb: command,
-				description: `No detailed help available for: ${command}`,
-			}),
-			globalFlags: allHelp.globalFlags,
-			searchFlags: allHelp.searchFlags,
-			agentFlags: allHelp.agentFlags,
-		});
+	// Flag-aware plugin commands render their own declarative help in both
+	// output modes — this check must precede the generic JSON branch, which
+	// would otherwise answer with the thin allHelp entry (no flags, no
+	// helpDescription). Alias resolution runs first so a plugin command
+	// never shadows a built-in verb's alias.
+	let resolvedPluginVerb = command;
+	if (!lookupVerb(command)) {
+		for (const [v, d] of registryEntries()) {
+			if (d.aliases?.includes(command)) {
+				resolvedPluginVerb = v;
+				break;
+			}
+		}
+	}
+	if (!lookupVerb(resolvedPluginVerb) && isPluginCommand(resolvedPluginVerb)) {
+		showFlagAwarePluginHelp(resolvedPluginVerb);
 		return;
+	}
+
+	// Topic pages, in both output modes.
+	if (TOPIC_FIRST.has(command)) {
+		showTopicPage(logger, command, words);
+		return;
+	}
+	// Built-in verbs: the verb level, or the verb + resource level when a
+	// resource follows (either word order: `help search pi`, `help pi search`).
+	const isTopic =
+		command === "profiles" ||
+		command === "profile" ||
+		command === "plugin" ||
+		command === "plugins";
+	if (!isTopic || (words[0] !== undefined && resolveHelpVerb(words[0]))) {
+		const level = buildBuiltinHelp([command, ...words]);
+		if (level) {
+			// mcp-proxy's connection notes point at the credential variables.
+			const withEnv = command === "mcp-proxy";
+			if (logger.mode === "json") {
+				logger.json(
+					withEnv
+						? {
+								...level.json,
+								environmentVariables: ENVIRONMENT_VARIABLES_HELP.map((v) => ({
+									...v,
+								})),
+							}
+						: level.json,
+				);
+			} else {
+				console.log(
+					`\n${level.text}${withEnv ? `\n${generateEnvironmentVariablesSection()}` : ""}`,
+				);
+			}
+			return;
+		}
 	}
 
 	// Virtual help topics that span multiple verbs
@@ -1020,32 +1479,486 @@ export async function showCommandHelp(command: string): Promise<void> {
 	}
 	if (command === "plugin" || command === "plugins") {
 		showVirtualTopicHelp("plugin", "plugin");
+		if (logger.mode !== "json") {
+			console.log(
+				sanitizeTerminalText(
+					`\n${renderPluginsListing(getPluginCommandsInfo())}`,
+				),
+			);
+		}
 		return;
 	}
 
-	// Resolve verb aliases (e.g. "w" → "watch")
-	let resolvedVerb = command;
-	if (!lookupVerb(command)) {
-		for (const [v, d] of registryEntries()) {
-			if (d.aliases?.includes(command)) {
-				resolvedVerb = v;
-				break;
+	if (logger.mode === "json") {
+		logger.json({
+			level: "topic",
+			command: `c8ctl ${command}`,
+			usage: "c8ctl help",
+			description: `No detailed help available for: ${command}`,
+			next: [jsonHelpCommand([])],
+		} satisfies HelpLevelJson);
+		return;
+	}
+	showGenericVerbHelp(command);
+}
+
+// ─── Generated API commands (cluster-api, hub) ───────────────────────────────
+
+/** How the help of one generated API namespace is titled. */
+interface ApiHelpText {
+	/** e.g. "Call any Orchestration Cluster API operation". */
+	readonly title: string;
+	/** Where the commands come from (default "the SDK"). */
+	readonly generatedFrom?: string;
+	/** Extra explanation lines after the standard generated-commands text. */
+	readonly notes?: readonly string[];
+}
+
+/** A catalogue that may have been refreshed (`c8ctl <namespace> refresh`). */
+function refreshInfo(catalog: ApiCatalog):
+	| {
+			origin: CatalogOrigin;
+			/** Operation IDs the installed SDK does not know. */
+			notInSdk: ReadonlySet<string>;
+	  }
+	| undefined {
+	if (!isRefreshableApiCatalog(catalog)) return undefined;
+	const refreshable = catalog;
+	const origin = refreshable.origin();
+	if (origin.kind !== "refreshed") return { origin, notInSdk: new Set() };
+	const sdkIds = new Set(
+		refreshable
+			.sdk()
+			.commands()
+			.map((c) => c.operationId),
+	);
+	return {
+		origin,
+		notInSdk: new Set(
+			refreshable
+				.commands()
+				.map((c) => c.operationId)
+				.filter((id) => !sdkIds.has(id)),
+		),
+	};
+}
+
+function catalogJson(origin: CatalogOrigin) {
+	if (origin.kind === "sdk") {
+		return {
+			source: "sdk" as const,
+			...(origin.warning && { warning: origin.warning }),
+		};
+	}
+	const m = origin.manifest;
+	return {
+		source: "refreshed" as const,
+		from: m.source,
+		fetchedAt: m.fetchedAt,
+		specHash: m.specHash,
+		sdk: m.sdk,
+	};
+}
+
+export function apiEntryJson(catalog: ApiCatalog, c: ApiCommand) {
+	return {
+		command: [catalog.namespace, ...c.command].join(" "),
+		aliases: c.aliases.map((a) => [catalog.namespace, ...a].join(" ")),
+		operationId: c.operationId,
+		method: c.method,
+		path: c.path,
+		summary: c.summary,
+		positionals: c.positionals,
+		flags: [
+			...c.queryFlags.map((q) => ({
+				name: q.flag,
+				queryParam: q.param,
+				required: q.required,
+			})),
+			...(c.hasBody
+				? [{ name: "body", required: false, multipart: c.multipart }]
+				: []),
+			...c.fileFields.map((f) => ({
+				name: f.flag,
+				required: true,
+				multiple: f.multiple,
+				bodyField: f.name,
+			})),
+		],
+		audience: c.audience,
+		...(c.addedInVersion && { addedInVersion: c.addedInVersion }),
+	};
+}
+
+/** A positional's parameter: a path parameter, else a query parameter it binds. */
+function positionalDoc(c: ApiCommand, name: string) {
+	return (
+		c.params.find((p) => p.name === name && p.in === "path") ??
+		c.params.find((p) => p.name === name && p.in === "query")
+	);
+}
+
+/** The query flags not already bound to a positional. */
+function queryFlagsOf(c: ApiCommand) {
+	return c.queryFlags.filter(
+		(q) =>
+			!c.positionals.includes(q.param) ||
+			positionalDoc(c, q.param)?.in === "path",
+	);
+}
+
+/** The full operation detail for `--help --json` on one command. */
+function apiDetailJson(c: ApiCommand) {
+	return {
+		parameters: c.positionals
+			.map((name) => {
+				const doc = positionalDoc(c, name);
+				return {
+					name,
+					in: doc?.in ?? "path",
+					required: true,
+					...docFields(doc),
+				};
+			})
+			.concat(
+				queryFlagsOf(c).map((q) => {
+					const doc = c.params.find(
+						(p) => p.name === q.param && p.in === "query",
+					);
+					return {
+						name: q.param,
+						in: "query",
+						flag: q.flag,
+						required: q.required,
+						...docFields(doc),
+					};
+				}),
+			),
+		bodyFields: c.bodyFlags.map((f) => ({
+			name: f.field,
+			flag: f.flag,
+			type: f.type,
+			required: f.required,
+			json: f.json,
+			...(f.description && { description: f.description }),
+		})),
+		...(c.response && { response: c.response }),
+		bodyPrecedence: "--body wins over body field flags on conflict",
+		fields:
+			"--fields=a,b.c selects response fields; dotted paths keep nesting and apply to each element of an array",
+	};
+}
+
+function docFields(doc: ApiParamDoc | undefined) {
+	return {
+		...(doc?.type && { type: doc.type }),
+		...(doc?.description && { description: doc.description }),
+		...(doc?.example !== undefined && { example: doc.example }),
+	};
+}
+
+function exampleText(value: unknown): string {
+	return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+/** The lines of a schema field tree, indented by depth. */
+function fieldTreeLines(
+	fields: readonly ApiSchemaField[],
+	indent: string,
+): string[] {
+	return fields.flatMap((f) => [
+		`${indent}${f.name}${f.required ? "*" : ""}  ${f.type}${f.description ? `  ${firstLine(f.description)}` : ""}`,
+		...(f.fields ? fieldTreeLines(f.fields, `${indent}  `) : []),
+	]);
+}
+
+function firstLine(text: string): string {
+	return text.split("\n")[0]?.trim() ?? "";
+}
+
+/** The help line naming the version (of `catalog`'s product) that added an operation. */
+export function addedInLine(catalog: ApiCatalog, version: string): string {
+	return catalog.versionProduct
+		? `Available from ${catalog.versionProduct} ${version}`
+		: `Added in version ${version}`;
+}
+
+function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
+	const lines = [
+		`c8ctl ${catalog.usage(c)}`,
+		"",
+		`  ${c.summary || c.operationId}`,
+		`  ${c.method} ${c.path}  (operation ${c.operationId})`,
+	];
+	if (c.addedInVersion)
+		lines.push(`  ${addedInLine(catalog, c.addedInVersion)}`);
+	if (c.audience === "operator") lines.push("  Operator command");
+	for (const alias of c.aliases) {
+		lines.push(`  Alias: c8ctl ${catalog.namespace} ${alias.join(" ")}`);
+	}
+	if (c.description) {
+		lines.push(
+			"",
+			...c.description
+				.trim()
+				.split("\n")
+				.map((l) => `  ${l}`),
+		);
+	}
+	const params = [
+		...c.positionals.map((name) => ({
+			label: `<${name}>`,
+			doc: positionalDoc(c, name),
+			required: true,
+		})),
+		...queryFlagsOf(c).map((q) => ({
+			label: `--${q.flag}`,
+			doc: c.params.find((p) => p.name === q.param && p.in === "query"),
+			required: q.required,
+		})),
+	];
+	if (params.length > 0) {
+		lines.push("", "  Parameters:");
+		for (const p of params) {
+			lines.push(
+				`    ${p.label}${p.required ? " (required)" : ""}${p.doc?.type ? `  ${p.doc.type}` : ""}${p.doc?.description ? `  ${firstLine(p.doc.description)}` : ""}`,
+			);
+			if (p.doc?.example !== undefined) {
+				lines.push(`        Example: ${exampleText(p.doc.example)}`);
 			}
 		}
 	}
+	if (c.bodyFlags.length > 0) {
+		lines.push(
+			"",
+			"  Body fields (merged into the request body; --body wins on conflict):",
+		);
+		for (const f of c.bodyFlags) {
+			lines.push(
+				`    --${f.flag} <${f.json ? "json" : f.type}>${f.required ? " (required)" : ""}  ${f.type}${f.description ? `  ${firstLine(f.description)}` : ""}`,
+			);
+		}
+	}
+	if (c.hasBody) {
+		lines.push("", "  --body <json|@file>: the request body as a JSON object.");
+	}
+	for (const f of c.fileFields) {
+		lines.push(
+			f.multiple
+				? `  --${f.flag} <path>: a file to upload as '${f.name}'; repeat for several files.`
+				: `  --${f.flag} <path>: the file to upload as '${f.name}'.`,
+		);
+	}
+	if (c.response) {
+		lines.push("", `  Response (${c.response.type}; * = required):`);
+		if (c.response.fields)
+			lines.push(...fieldTreeLines(c.response.fields, "    "));
+	}
+	lines.push(
+		"",
+		"  --fields=a,b.c selects response fields; dotted paths keep nesting and",
+		"  apply to each element of an array (e.g. --fields=items.key keeps 'page').",
+	);
+	return lines;
+}
 
-	// If the verb is still not in the registry, check if it's a plugin command.
-	// Render the plugin's declarative help (#377) — derived from
-	// `metadata.commands[verb]` plus typed `flags` declarations. The
-	// plugin's own handler is NOT invoked; previously help was rendered
-	// by side-effect of calling the handler with no args, which leaked
-	// the boundary between host and plugin (the plugin had to know it
-	// was being asked for help, parse argv itself, and produce a
-	// consistent shape — none of which it could be relied on to do).
-	if (!lookupVerb(resolvedVerb) && isPluginCommand(resolvedVerb)) {
-		showFlagAwarePluginHelp(resolvedVerb);
+/**
+ * Help for a generated API namespace: the command list, one command's
+ * details, or (with `json`, or in JSON output mode) the catalog for agents.
+ */
+export function showApiHelp(
+	logger: Logger,
+	catalog: ApiCatalog,
+	text: ApiHelpText,
+	{
+		words = [],
+		json = false,
+	}: { words?: readonly string[]; json?: boolean } = {},
+): void {
+	const ns = catalog.namespace;
+	const refreshed = refreshInfo(catalog);
+	const match = words.length > 0 ? catalog.find(words) : undefined;
+	const commands = match
+		? [match.command]
+		: words.length > 0
+			? catalog.commandsFor(words[0])
+			: catalog.commands();
+	if (json || logger.mode === "json") {
+		// The level below: a namespace's resources, a resource's operations;
+		// an operation is a leaf (#1194).
+		const next = match
+			? []
+			: words.length > 0
+				? commands.map((c) => jsonHelpCommand([ns, ...c.command]))
+				: [...new Set(commands.map((c) => c.command[0]))].map((resource) =>
+						jsonHelpCommand([ns, resource]),
+					);
+		logger.json({
+			level: match ? "operation" : words.length > 0 ? "resource" : "verb",
+			command: ["c8ctl", ns, ...(match ? match.command.command : words)].join(
+				" ",
+			),
+			usage: match
+				? `c8ctl ${catalog.usage(match.command)}`
+				: words.length > 0
+					? `c8ctl ${ns} ${words[0]} <operation> [flags]`
+					: `c8ctl ${ns} <resource> <operation> [flags]`,
+			description: match
+				? (match.command.summary ?? "")
+				: `${ns} API commands${words.length > 0 ? ` for ${words[0]}` : ""}`,
+			namespace: ns,
+			next,
+			...(refreshed && { catalog: catalogJson(refreshed.origin) }),
+			...(words.length > 0 && !match && { resource: words[0] }),
+			commands: commands.map((c) => ({
+				...apiEntryJson(catalog, c),
+				...(match && apiDetailJson(c)),
+				...(refreshed?.notInSdk.has(c.operationId) && { inSdk: false }),
+			})),
+			...(words.length === 0 && {
+				excluded: catalog.exclusions().map((e) => e.operationId),
+			}),
+		});
 		return;
 	}
+	if (refreshed?.origin.kind === "sdk" && refreshed.origin.warning) {
+		logger.warn(refreshed.origin.warning);
+	}
+	if (match) {
+		const lines = apiDetail(catalog, match.command);
+		if (refreshed?.notInSdk.has(match.command.operationId)) {
+			lines.push(
+				"",
+				"  From the refreshed catalog: the installed SDK does not know this",
+				"  operation, so c8ctl sends it as a plain HTTP request.",
+			);
+		}
+		console.log(sanitizeTerminalText(`\n${lines.join("\n")}`));
+		return;
+	}
+	const width =
+		Math.max(...commands.map((c) => c.command.join(" ").length)) + 2;
+	if (words.length > 0) {
+		if (commands.length === 0) {
+			console.log(
+				`\nNo ${ns} commands for '${words.join(" ")}'. Run 'c8ctl ${ns} --help' for the list.`,
+			);
+			return;
+		}
+		const resourceLines = [
+			`c8ctl ${ns} ${words[0]} - ${commands.length} command${commands.length === 1 ? "" : "s"}`,
+			"",
+			...commands.flatMap((c) => [
+				`  ${c.command.join(" ").padEnd(width)}${c.summary}${c.audience === "operator" ? " (operator)" : ""}${refreshed?.notInSdk.has(c.operationId) ? " (new)" : ""}`,
+				`  ${"".padEnd(width)}${c.method} ${c.path}${c.addedInVersion ? `  (${addedInLine(catalog, c.addedInVersion)})` : ""}`,
+			]),
+			"",
+			`Details: c8ctl ${ns} <resource> <verb> --help`,
+		];
+		console.log(sanitizeTerminalText(`\n${resourceLines.join("\n")}`));
+		return;
+	}
+	const lines = [
+		`c8ctl ${ns} - ${text.title}`,
+		"",
+		`Usage: c8ctl ${ns} <resource> <verb> [positionals] [flags]`,
+		"",
+		`Commands are generated from ${text.generatedFrom ?? "the SDK"}. Path parameters are positionals,`,
+		"query parameters are flags, and --body takes the request body as JSON",
+		"(or @file). Output is JSON. --dry-run previews the request.",
+		...(text.notes ? ["", ...text.notes] : []),
+		...(refreshed
+			? [
+					"",
+					`Catalog: ${describeCatalogOrigin(refreshed.origin)}.`,
+					refreshed.origin.kind === "refreshed"
+						? `Operations marked (new) are not in the installed SDK. Restore the SDK catalog: c8ctl ${ns} refresh --reset`
+						: `Pick up operations of a newer API spec: c8ctl ${ns} refresh${ns === "hub" ? " --spec <file|url>" : " [--ref <git ref>]"}`,
+				]
+			: []),
+		"",
+		"Commands:",
+		...commands.map(
+			(c) =>
+				`  ${c.command.join(" ").padEnd(width)}${c.summary}${c.audience === "operator" ? " (operator)" : ""}${refreshed?.notInSdk.has(c.operationId) ? " (new)" : ""}`,
+		),
+		"",
+		`Details: c8ctl ${ns} <resource> <verb> --help`,
+		`Catalog for agents: c8ctl ${ns} catalog (JSON)`,
+	];
+	console.log(sanitizeTerminalText(`\n${lines.join("\n")}`));
+}
 
-	showGenericVerbHelp(resolvedVerb);
+/** Help for `c8ctl cluster-api` (see `showApiHelp`). */
+export function showClusterApiHelp(
+	logger: Logger,
+	options: { words?: readonly string[]; json?: boolean } = {},
+): void {
+	showApiHelp(
+		logger,
+		clusterApiCatalog,
+		{ title: "Call any Orchestration Cluster API operation" },
+		options,
+	);
+}
+
+/** Help for `c8ctl hub` (see `showApiHelp`). */
+export function showHubHelp(
+	logger: Logger,
+	options: { words?: readonly string[]; json?: boolean } = {},
+): void {
+	showApiHelp(
+		logger,
+		hubApiCatalog,
+		{
+			title: "Call any Camunda Hub Public API operation",
+			notes: [
+				"Hub is configured by environment variables: CAMUNDA_HUB_ADDRESS, and",
+				"API client credentials (CAMUNDA_CLIENT_ID, CAMUNDA_CLIENT_SECRET,",
+				"CAMUNDA_OAUTH_URL, CAMUNDA_HUB_TOKEN_AUDIENCE).",
+			],
+		},
+		options,
+	);
+}
+
+// ─── Runtime extensions ──────────────────────────────────────────────────────
+
+/** Installed extensions that dispatch (a built-in or plugin command wins). */
+export function reachableExtensions(): InstalledExtension[] {
+	return installedExtensions().filter((e) =>
+		findInstalledExtension(e.manifest.name),
+	);
+}
+
+function extensionDescription(extension: InstalledExtension): string {
+	const n = extensionCatalog(extension).commands().length;
+	return `Extension (${n} command${n === 1 ? "" : "s"}) from ${extension.manifest.spec}`;
+}
+
+/** Help for an extension namespace, `c8ctl <name>` (see `showApiHelp`). */
+export function showExtensionHelp(
+	logger: Logger,
+	extension: InstalledExtension,
+	options: { words?: readonly string[]; json?: boolean } = {},
+): void {
+	const m = extension.manifest;
+	showApiHelp(
+		logger,
+		extensionCatalog(extension),
+		{
+			title: `Extension from ${m.spec}`,
+			generatedFrom: "the extension's OpenAPI spec",
+			notes: [
+				m.source === "relative"
+					? `API: ${m.baseUrl || "/"} on the selected profile's host.`
+					: `API: ${m.baseUrl}`,
+				m.profile
+					? `Auth: profile '${m.profile}' (override with --profile).`
+					: "Auth: none (pass --profile <name> to use a profile's credentials).",
+				`Refresh: c8ctl extension update ${m.name}`,
+			],
+		},
+		options,
+	);
 }

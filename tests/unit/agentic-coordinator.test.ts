@@ -854,41 +854,43 @@ test("ready-for-review and intent edits restart unchanged-SHA PRs without refund
 	}
 });
 
-test("GitHub's collapsed skipped unit matrix after failed typecheck starts one budgeted repair", async () => {
-	const f = fixture("pr");
-	await reconcile({ ...options, github: f.github });
-	for (const kind of ["review-copilot", "review-claude"] as const)
-		f.complete(kind, cleanReview);
-	const run = f.runs.find((item) => item.id === 501);
-	assert.ok(run);
-	run.conclusion = "failure";
-	const receipt = object(f.reports.get(501));
-	object(receipt.jobs).typecheck = "failure";
-	object(receipt.jobs).unit = "skipped";
-	const list = f.github.list;
-	f.github.list = async (path, key) => {
-		const result = await list(path, key);
-		if (!path.endsWith("/501/attempts/1/jobs")) return result;
-		return [
-			...result
-				.map(object)
-				.filter((job) => !string(job.name).startsWith("Unit Test"))
-				.map((job) =>
-					job.name === "Typecheck" ? { ...job, conclusion: "failure" } : job,
-				),
-			{
-				name: `Unit Test (Node \${{ matrix.node }} / \${{ matrix.os }} / shard \${{ matrix.shard }})`,
-				status: "completed",
-				conclusion: "skipped",
-			},
-		];
-	};
-	await reconcile({ ...options, github: f.github });
-	assert.equal(f.state().phase, "implementing");
-	assert.equal(f.state().reimplementation_attempts, 1);
-	assert.equal(f.tasks.at(-1)?.kind, "reimplement");
-	assert.equal(f.statuses.at(-1)?.state, "pending");
-});
+for (const prerequisite of ["Typecheck", "Build"] as const)
+	test(`GitHub's collapsed skipped unit matrix after failed ${prerequisite} starts one budgeted repair`, async () => {
+		const f = fixture("pr");
+		await reconcile({ ...options, github: f.github });
+		for (const kind of ["review-copilot", "review-claude"] as const)
+			f.complete(kind, cleanReview);
+		const run = f.runs.find((item) => item.id === 501);
+		assert.ok(run);
+		run.conclusion = "failure";
+		const receipt = object(f.reports.get(501));
+		if (prerequisite === "Typecheck")
+			object(receipt.jobs).typecheck = "failure";
+		object(receipt.jobs).unit = "skipped";
+		const list = f.github.list;
+		f.github.list = async (path, key) => {
+			const result = await list(path, key);
+			if (!path.endsWith("/501/attempts/1/jobs")) return result;
+			return [
+				...result
+					.map(object)
+					.filter((job) => !string(job.name).startsWith("Unit Test"))
+					.map((job) =>
+						job.name === prerequisite ? { ...job, conclusion: "failure" } : job,
+					),
+				{
+					name: `Unit Test (Node \${{ matrix.node }} / \${{ matrix.os }} / shard \${{ matrix.shard }})`,
+					status: "completed",
+					conclusion: "skipped",
+				},
+			];
+		};
+		await reconcile({ ...options, github: f.github });
+		assert.equal(f.state().phase, "implementing");
+		assert.equal(f.state().reimplementation_attempts, 1);
+		assert.equal(f.tasks.at(-1)?.kind, "reimplement");
+		assert.equal(f.statuses.at(-1)?.state, "pending");
+	});
 
 function fixture(subject: "issue" | "pr" = "issue") {
 	const mutations: { method: string; path: string; body: unknown }[] = [];
@@ -1213,6 +1215,7 @@ function fixture(subject: "issue" | "pr" = "issue") {
 					"Agentic CI Receipt",
 					"Lint",
 					"Typecheck",
+					"Build",
 					...[22, 24, 26].flatMap((node) =>
 						["ubuntu-latest", "macos-latest", "windows-latest"].flatMap((os) =>
 							[1, 2, 3, 4, 5, 6].map(

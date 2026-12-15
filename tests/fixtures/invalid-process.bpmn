@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  id="Definitions_invalid" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="invalid-process" isExecutable="true">
+    <bpmn:startEvent id="Start">
+      <bpmn:outgoing>Flow_missing</bpmn:outgoing>
+    </bpmn:startEvent>
+  </bpmn:process>
+</bpmn:definitions>

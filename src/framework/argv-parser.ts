@@ -33,6 +33,7 @@ import {
 	type FlagDef,
 	GLOBAL_FLAGS,
 	getCommandDef,
+	lookupCommandDef,
 	resolveAlias,
 	resolveVerbAlias,
 	VERB_ALIASES,
@@ -183,6 +184,37 @@ function protectFlagLikeValues({
 }
 
 /**
+ * Find option-like values supplied to string flags, both inline and as the
+ * next token. Known flags in the next-token position are rewritten by
+ * `protectFlagLikeValues`, so a surviving value such as
+ * `--fields --harnes=cursor` is an undeclared flag the user mistyped. Every
+ * occurrence is reported, including repeated and pre-verb ones, so a later
+ * `--fields name` cannot hide an earlier swallowed selector.
+ */
+export function swallowedOptionLikeValues({
+	args,
+	options,
+	tokens,
+}: {
+	args: readonly string[];
+	options: ParseOptions;
+	tokens: readonly ArgToken[];
+}): string[] {
+	const swallowed: string[] = [];
+	for (const token of tokens) {
+		if (token.kind !== "option") continue;
+		if (options[token.name]?.type !== "string") continue;
+		const raw = token.inlineValue ? token.value : args[token.index + 1];
+		// Dash-letter values are mistyped flags (`-harness=cursor`,
+		// `--harnes=cursor`); dash-digit values (`-5`) are legitimate input.
+		if (raw !== undefined && raw !== "--" && /^--?[a-zA-Z]/.test(raw)) {
+			swallowed.push(raw);
+		}
+	}
+	return swallowed;
+}
+
+/**
  * The one place `parseArgs` is called for command-line parsing. Lenient
  * (`strict: false`): unknown flags never throw — they are reported later as
  * warnings by the unknown-flag detector.
@@ -290,7 +322,7 @@ function verbTargets(rawVerb: string): string[] {
 function verbLocatorOptions(rawVerb: string): ParseOptions {
 	const options = globalOptions();
 	for (const target of verbTargets(rawVerb)) {
-		const def = COMMAND_REGISTRY_BY_VERB[target];
+		const def = lookupCommandDef(target);
 		if (!def) continue;
 		addOptions({ target: options, defs: def.flags });
 		for (const bucket of Object.values(def.resourceFlags ?? {})) {
@@ -439,6 +471,16 @@ export function stripGlobalFlags(argv: readonly string[]): string[] {
 				i += argv[i + 1] === "--" ? 1 : 2; // consume short flag and its value, never the terminator
 				continue;
 			}
+		} else if (
+			tok.startsWith("-") &&
+			tok.length > 2 &&
+			[...tok.slice(1)].every((c) => booleanShorts.has(c))
+		) {
+			// A bundle of boolean global shorts (`-qy`). A bundle with any other
+			// character is left alone: it may be the wrapped tool's own option
+			// with an attached value, which only that tool can parse.
+			i++;
+			continue;
 		}
 		out.push(tok);
 		i++;

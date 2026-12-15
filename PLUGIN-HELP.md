@@ -127,6 +127,7 @@ Only c8ctl's **global** flags are reserved. A plugin flag cannot use these names
 | `--profile` | |
 | `--dry-run` | |
 | `--verbose` | |
+| `--quiet` | `-q` |
 | `--fields` | |
 | `--json` | |
 | `--yes` | `-y` |
@@ -148,11 +149,12 @@ A flag handler is called as `handler(args, flags, ctx)`. Read global flags from 
 | `--profile` (or the session profile) | `ctx.profile` |
 | `--dry-run` | `ctx.dryRun` |
 | `--verbose` | `ctx.verbose` |
+| `--quiet` | `ctx.quiet` |
 | `--json` / session output mode | `ctx.outputMode` |
 | `--yes` | `ctx.yes` |
 | `--fields` | `ctx.fields` |
 
-`ctx` also carries `ctx.logger`, `ctx.prompt` and a lazily created `ctx.client`. A bare-function handler receives `ctx` as its third argument too, after a `flags` argument that is `undefined`.
+`ctx` also carries `ctx.logger`, `ctx.prompt` and a lazily created `ctx.client`. A bare-function handler receives `ctx` as its third argument too, after a `flags` argument that is `undefined`. Undeclared flags the user typed (for example a mistyped `--harnes`) are warned about and dropped by the host; their names are exposed as `ctx.unrecognizedFlags` so destructive commands can reject them instead of running with a broader scope than intended. Option-like values a string flag swallowed (for example `--fields -harness=cursor`) remain ordinary values — the host exposes them as `ctx.suspiciousFlagValues` without warning, so destructive commands can reject them while other plugins keep receiving them.
 
 #### How flag values are parsed
 
@@ -258,7 +260,7 @@ export const commands = {
 ```
 
 - A command is **either** passthrough **or** `{ flags, handler }` — declaring both is rejected at load time, so a command cannot mix declared flags with raw ones. A command whose subcommands need both (like `cluster`, which has its own `--purge` and forwards arbitrary flags to `c8run secrets`) should be a passthrough command and parse its own flags.
-- c8ctl strips only its **global** flags (`--help`, `--version`/`-v`, `--profile`, `--dry-run`, `--verbose`, `--fields`, `--json`, `--yes`/`-y`), including the value of string-typed ones. They are not forwarded. If the wrapped tool needs one of those names (for example `--yes`), read the host's interpretation from `ctx` (`ctx.yes`, `ctx.profile`, `ctx.dryRun`, ...) and forward it explicitly.
+- c8ctl strips only its **global** flags (`--help`, `--version`/`-v`, `--profile`, `--dry-run`, `--verbose`, `--quiet`/`-q`, `--fields`, `--json`, `--yes`/`-y`), including the value of string-typed ones. They are not forwarded. If the wrapped tool needs one of those names (for example `--yes`), read the host's interpretation from `ctx` (`ctx.yes`, `ctx.profile`, `ctx.dryRun`, ...) and forward it explicitly.
 - A `--` terminator is forwarded too, and everything after it verbatim, global flag names included.
 - `flagsHint` documents flags handled by the plugin or underlying tool. It does not declare host-parsed flags or shell completions. Passthrough flag completion offers only global flags; subcommands and file completion remain available.
 - Use `passthroughHint` to describe which arguments the plugin handles and which it forwards. For example, `cluster secrets` handles a leading `--c8-version` and forwards `--physical-tenant` unchanged to c8run.
@@ -283,6 +285,8 @@ Use the client factory when your plugin needs direct Camunda API access, `resolv
 
 Use `logger.output(content)` for raw stdout content and `logger.json(data)` for structured data with `--fields` filtering.
 
+With `--quiet`, `logger.info` and `logger.success` print nothing, except that `logger.success(message, key)` still prints the key (bare on stdout in text mode; JSON mode keeps the record). Pass `{ essential: true }` to `logger.info` when the message is the command's answer or explains a warning or error, so it still prints. Data written with `logger.output`, `logger.json` or `logger.table`, warnings and errors are never hidden.
+
 ### Declaring the c8ctl version you need
 
 This surface grows: `npm({ ... })` is newer than the rest of it, and a plugin calling it on an older c8ctl gets `TypeError: c8ctl.npm is not a function` from inside its own handler. Declare the floor instead, in the plugin's `package.json` (#523):
@@ -299,7 +303,7 @@ c8ctl then refuses `load plugin` / `upgrade plugin` / `downgrade plugin` on a ho
 
 Range evaluation delegates to `semver` (npm's own library for `engines` fields), with `includePrerelease` on, so the full npm range grammar is supported — comparators (`>=`, `>`, `<=`, `<`, `^`, `~`, an exact version, `*`), set unions (`"^3 || ^4"`), hyphen ranges (`"3.3.0 - 4.0.0"`), and partial or wildcard versions (`"^4"`, `"4.x"`). Prereleases order as semver specifies (`>=4.0.0` excludes `4.0.0-alpha.1`, and `^4.1.0` excludes `5.0.0-alpha.1`).
 
-A range `semver` cannot parse (`"latest"`, `">=four"`) lands on the same fail-open path as c8ctl running as an unpublished development build: the plugin stays fully enabled, because the check never disables a plugin over a question it could not answer. See [docs/plugins.md](docs/plugins.md#the-c8ctl-version-a-plugin-needs) for the user-facing view.
+A range `semver` cannot parse (`"latest"`, `">=four"`) lands on the same fail-open path as c8ctl running as an unpublished development build: the plugin stays fully enabled, because the check never disables a plugin over a question it could not answer. See [docs/plugins.md](docs/plugins.md#the-cli-version-a-plugin-needs) for the user-facing view.
 
 ### Running npm from a plugin
 
@@ -527,21 +531,41 @@ The help command ([src/framework/ui/help.ts](src/framework/ui/help.ts)):
 
 ### Metadata Structure
 
+c8ctl renders `c8ctl help <command>`, `c8ctl <command> --help` and the JSON help (`--output json`) from this metadata, so it is the single source of truth for a plugin command's help. Don't hand-build a usage block in the handler.
+
 ```typescript
 interface PluginMetadata {
   name?: string;           // Plugin display name (optional)
   description?: string;    // Plugin description (optional)
   commands?: {
     [commandName: string]: {
-      description?: string;  // Command description (shown in help)
-      examples?: {           // Usage examples (shown in help Examples section)
-        command: string;     // Example command string
-        description: string; // Brief description of what the example does
+      description?: string;      // One line, shown in `c8ctl help`
+      helpDescription?: string;  // Longer text for `c8ctl help <command>`
+      subcommands?: {            // Usage lines, "Subcommands:" and shell completion
+        name: string;
+        description: string;
+        aliases?: string[];      // e.g. ["log"] for "logs"; completed and shown as "(alias: log)"
+        positionals?: string;    // e.g. "[<version>]", shown in the usage line
       }[];
+      sections?: {               // Extra help sections, after the flags
+        title: string;
+        lines?: string[];        // Static content
+        render?: () => string[]; // Dynamic content, computed when help is shown.
+                                 // Synchronous; never block on the network.
+      }[];
+      examples?: {               // Shown in the Examples section
+        command: string;
+        description: string;
+      }[];
+      passthrough?: boolean;     // See "Passthrough commands"
+      passthroughHint?: string;
+      flagsHint?: string[];      // Documentation-only flags of a passthrough command
     };
   };
 }
 ```
+
+A handler that wants to show this help itself (for example when it runs without a subcommand) calls `ctx.showHelp()`, which renders exactly what `c8ctl help <command>` does. The `cluster` default plugin does this.
 
 ## Best Practices
 

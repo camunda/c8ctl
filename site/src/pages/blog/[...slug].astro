@@ -1,0 +1,27 @@
+---
+import { render } from "astro:content";
+import Base from "../../layouts/Base.astro";
+import { formatDate, getPosts } from "../../lib/posts";
+import { url } from "../../lib/url";
+
+export async function getStaticPaths() {
+	return (await getPosts()).map((post) => ({ params: { slug: post.id }, props: { post } }));
+}
+
+const { post } = Astro.props;
+const { Content } = await render(post);
+---
+
+<Base title={post.data.title} section="blog" description={post.data.summary}>
+	<article class="wrap narrow">
+		<p class="meta" style="margin-top: 2.5rem;"><a href={url("blog/")}>&larr; Blog</a></p>
+		<h1 class="page-title" style="margin-top: 0.75rem;">{post.data.title}</h1>
+		<div class="meta">
+			<time datetime={post.data.date.toISOString()}>{formatDate(post.data.date)}</time>
+			<span class="tags">
+				{post.data.tags.map((t) => <a href={url(`tags/${t}/`)}>#{t}</a>)}
+			</span>
+		</div>
+		<div class="prose"><Content /></div>
+	</article>
+</Base>

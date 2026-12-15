@@ -419,6 +419,9 @@ describe("checkHostCompat", () => {
 		// The way out has to be in the message itself — this string is the
 		// only thing a user sees when a plugin command refuses to run.
 		assert.match(message, /npm install -g @camunda8\/cli@latest/);
+		assert.match(message, /npm reports EACCES/);
+		assert.match(message, /user-writable npm prefix/);
+		assert.match(message, /avoid running npm with elevated privileges/);
 	});
 
 	test("an unpublished development build fails open", () => {
@@ -897,7 +900,7 @@ describe("enforcement against a published host version (built dist)", () => {
 		// when run, rather than vanishing into "unknown command".
 		const cli = stageHost("3.3.0");
 		const dataDir = stagePlugin(">=4.0.0-alpha.1");
-		const { status, stdout } = await runHost(cli, ["--help"], dataDir);
+		const { status, stdout } = await runHost(cli, ["help", "plugins"], dataDir);
 		assert.equal(status, 0);
 		assert.match(stdout, /host-bare/);
 	});

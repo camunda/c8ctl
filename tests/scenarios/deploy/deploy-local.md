@@ -1,0 +1,222 @@
+---
+fixtures: deploy-scenario, deploy-scenario-classes, simple.bpmn
+---
+
+# c8 deploy: discovery and errors without a cluster
+
+`c8 deploy [path...]` sends BPMN, DMN and form files to the cluster in one
+deployment. A directory is scanned for files with a deployable extension
+(`.bpmn`, `.dmn`, `.form`); `.c8ignore` excludes paths, `--extensions` and
+`--all-extensions` widen the scan, and `--force` deploys any file type. An
+explicit file path is always deployed as given.
+
+`--dry-run` shows the deployment request and the files it would carry, so the
+discovery rules are checked here without a cluster. The deployments themselves
+are in `deploy-cluster.md`.
+
+Prerequisites: none (no cluster is contacted). The fixture directory
+`deploy-scenario` holds `order.bpmn`, `approval.dmn`, `order-form.form`,
+`notes.md`, a `.c8ignore` with `drafts/`, and `drafts/draft.bpmn`.
+
+## Phase 1: help
+
+### Help for deploy lists its flags
+
+```sh
+c8 help deploy
+```
+
+```expect contains
+Usage: c8ctl deploy [path...] [flags]
+```
+
+```expect contains
+--extensions <extensions>
+```
+
+```expect contains
+--all-extensions
+```
+
+```expect contains
+--force
+```
+
+## Phase 2: what a deployment carries
+
+### A single BPMN file
+
+```sh
+c8 deploy simple.bpmn --dry-run
+```
+
+```expect json
+{"dryRun": true, "command": "deploy", "method": "POST", "url": "http://test-cluster/v2/deployments", "body": {"resources": [{"name": "simple.bpmn"}]}}
+```
+
+### A directory: BPMN, DMN and form, .c8ignore applied
+
+`drafts/` is listed in the directory's `.c8ignore`, so `drafts/draft.bpmn` is
+not deployed. `notes.md` is skipped, and the skip is reported on stderr.
+
+```sh
+c8 deploy deploy-scenario --dry-run --json
+```
+
+```expect json
+{"body": {"resources": [{"name": "approval.dmn"}, {"name": "order-form.form"}, {"name": "order.bpmn"}]}}
+```
+
+```expect not-contains
+draft.bpmn
+```
+
+```expect not-contains
+notes.md
+```
+
+```expect contains stderr
+Skipped files with extensions not in the allow-list (.md)
+```
+
+### A .c8ignore negated class with a leading -
+
+`deploy-scenario-classes/.c8ignore` holds `[!-.]eep/`: it ignores a directory
+named `?eep` whose first character is neither `-` nor `.`. So `keep/` is
+ignored and `-eep/deployed.bpmn` is deployed.
+
+```sh
+c8 deploy deploy-scenario-classes --dry-run --json
+```
+
+```expect json
+{"body": {"resources": [{"name": "deployed.bpmn"}]}}
+```
+
+```expect not-contains
+kept-out.bpmn
+```
+
+### Several explicit files
+
+```sh
+c8 deploy deploy-scenario/approval.dmn deploy-scenario/order-form.form --dry-run --json
+```
+
+```expect json
+{"body": {"resources": [{"name": "approval.dmn"}, {"name": "order-form.form"}]}}
+```
+
+```expect not-contains
+order.bpmn
+```
+
+### --extensions adds a file type to the scan
+
+```sh
+c8 deploy deploy-scenario --extensions .md --dry-run --json
+```
+
+```expect json
+{"body": {"resources": [{"name": "approval.dmn"}, {"name": "notes.md"}, {"name": "order-form.form"}, {"name": "order.bpmn"}]}}
+```
+
+```expect not-contains
+draft.bpmn
+```
+
+```expect exact stderr
+```
+
+### --all-extensions scans every server-supported type
+
+```sh
+c8 deploy deploy-scenario --all-extensions --dry-run --json
+```
+
+```expect json
+{"body": {"resources": [{"name": "notes.md"}, {"name": "order.bpmn"}]}}
+```
+
+```expect not-contains
+draft.bpmn
+```
+
+### --force deploys any file type
+
+```sh
+c8 deploy deploy-scenario --force --dry-run --json
+```
+
+```expect json
+{"body": {"resources": [{"name": "notes.md"}, {"name": "order.bpmn"}]}}
+```
+
+```expect not-contains
+draft.bpmn
+```
+
+### An explicit file bypasses the extension allow-list
+
+```sh
+c8 deploy deploy-scenario/notes.md --dry-run --json
+```
+
+```expect json
+{"body": {"resources": [{"name": "notes.md"}]}}
+```
+
+## Phase 3: errors
+
+### A path that does not exist
+
+```sh
+c8 deploy missing.bpmn
+```
+
+exit: 1
+
+```expect contains stderr
+✗ Failed to deploy
+  No deployable files found in the specified paths
+```
+
+### The cluster cannot be reached
+
+The scenario's base URL (`http://test-cluster/v2`) does not resolve.
+
+```sh
+c8 deploy simple.bpmn
+```
+
+exit: 1
+
+```expect contains stderr
+✗ Deployment failed
+```
+
+### With --json, the failure carries a stable code
+
+```sh
+c8 deploy simple.bpmn --json
+```
+
+exit: 1
+
+```expect contains stderr
+"message":"Deployment failed"
+```
+
+```expect contains stderr
+"code":"connection-failed"
+```
+
+### manual: Deploying the current directory of a Camunda project
+
+```sh
+c8 deploy
+```
+
+Run it in a subdirectory of a project with a `camunda.json` at its root: the
+whole project root is deployed (not only the subdirectory), and the table lists
+every file with its type, ID, version and key.

@@ -491,6 +491,16 @@ describe("renderFlagsTable()", () => {
 		assert.ok(result[3]?.includes("Verbose mode"));
 		assert.ok(!result[3]?.includes("Yes"));
 	});
+
+	test("escapes bare angle brackets in descriptions for MDX", () => {
+		const [, , row] = renderFlagsTable({
+			body: {
+				type: "string",
+				description: "JSON, or @<file> to read it (see `@<file>`)",
+			},
+		});
+		assert.ok(row?.includes("or @\\<file> to read it (see `@<file>`)"));
+	});
 });
 
 // ─── renderPositionals() ────────────────────────────────────────────────────

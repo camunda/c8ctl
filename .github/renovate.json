@@ -3,6 +3,7 @@
   "extends": ["config:recommended", ":semanticCommitTypeAll(chore)"],
   "semanticCommits": "enabled",
   "rebaseWhen": "behind-base-branch",
+  "gitIgnoredAuthors": ["41898282+github-actions[bot]@users.noreply.github.com"],
   "ignorePaths": [
     "**/node_modules/**",
     "**/bower_components/**",
@@ -15,6 +16,12 @@
     "src/templates/**"
   ],
   "automerge": false,
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 6am on monday"],
+    "automerge": true,
+    "platformAutomerge": true
+  },
   "platformAutomerge": false,
   "customManagers": [
     {
@@ -24,13 +31,43 @@
       "depNameTemplate": "github/gh-aw",
       "datasourceTemplate": "github-releases",
       "versioningTemplate": "semver"
+    },
+    {
+      "description": "The security gate checks camunda/sdk-infra out at its sdk-infra-ref input to load the gate script; keep that ref on the same release as the gate's `uses:` pin.",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": ["sdk-infra-ref:\\s*(?<currentValue>v\\d+\\.\\d+\\.\\d+)"],
+      "depNameTemplate": "camunda/sdk-infra",
+      "datasourceTemplate": "github-tags",
+      "versioningTemplate": "semver"
     }
   ],
   "packageRules": [
     {
+      "description": "Update every camunda/sdk-infra reference (the reusable-workflow `uses:` pins and the gate's sdk-infra-ref input) in one PR, so they never point at different releases.",
+      "matchPackageNames": ["camunda/sdk-infra"],
+      "groupName": "camunda/sdk-infra"
+    },
+    {
+      "description": "bpmnlint 12 requires Node >= 24; stay on 11.x while the toolchain pins Node 22. See https://github.com/camunda/c8ctl/issues/752",
+      "matchPackageNames": ["bpmnlint"],
+      "allowedVersions": "<12"
+    },
+    {
       "description": "AGENTS.md pins the toolchain to Node 22 LTS and treats .nvmrc as authoritative; never bump the Node version.",
       "matchDatasources": ["node-version"],
       "enabled": false
+    },
+    {
+      "description": "Same policy for workflow Node versions: actions/setup-node's node-version input resolves through the actions/node-versions GitHub releases, not the node-version datasource. CI deliberately runs fixed Node versions (26 LTS for tooling and release, plus the 22/24/26 test matrix); change them by hand.",
+      "matchManagers": ["github-actions"],
+      "matchDepNames": ["node"],
+      "enabled": false
+    },
+    {
+      "description": "@types/node tracks the lowest supported Node (22, engines ^22.20.0 || >=24.5.0), so code that needs a newer Node API fails typecheck instead of failing at runtime on Node 22. Raise together with the minimum supported Node.",
+      "matchPackageNames": ["@types/node"],
+      "allowedVersions": "<23"
     },
     {
       "description": "Check the compiler daily; GitHub release metadata, not numeric tag shape, decides stability. Toolchain changes require manual review.",
@@ -50,6 +87,11 @@
       "description": "assets/c8/8.8, 8.9 and 8.10 pin the camunda/camunda image to a specific test-matrix version (in docker-compose.yml via CAMUNDA_VERSION, and in .env). Renovate has already auto-bumped this pin twice (PR #500, PR #543), breaking the release; do not let it touch these paths again.",
       "matchFileNames": ["assets/c8/8.8/**", "assets/c8/8.9/**", "assets/c8/8.10/**"],
       "enabled": false
+    },
+    {
+      "description": "The AST guard tests use the TypeScript compiler API (ts.createSourceFile, ts.forEachChild, ...), which TypeScript 7 no longer exports. They import it via this TypeScript 6 alias while tsc itself runs on TypeScript 7. Remove the alias once the guards move to TypeScript 7's AST API.",
+      "matchDepNames": ["typescript-compiler-api"],
+      "allowedVersions": "<7"
     }
   ],
   "vulnerabilityAlerts": { "enabled": true },

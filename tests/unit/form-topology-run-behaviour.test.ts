@@ -25,6 +25,21 @@ function assertDryRun(
 	);
 }
 
+/**
+ * The requests a multi-request dry-run lists, in the order they are sent.
+ */
+function previewRequests(
+	out: Record<string, unknown>,
+): Record<string, unknown>[] {
+	assert.ok(
+		Array.isArray(out.requests),
+		`expected requests[], got ${JSON.stringify(out)}`,
+	);
+	return out.requests.map((r: unknown, i: number) =>
+		asRecord(r, `requests[${i}]`),
+	);
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 //  Topology
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -84,17 +99,17 @@ describe("CLI behavioural: get form", () => {
 		});
 	});
 
-	test("--dry-run without type flag emits generic form lookup", async () => {
-		const result = await c8("get", "form", "abc", "--dry-run");
+	test("--dry-run without type flag lists both form lookups in order", async () => {
+		const result = await c8("get", "form", "42", "--dry-run");
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
 		const out = parseJson(result);
 		assert.strictEqual(out.dryRun, true);
-		assert.strictEqual(out.method, "GET");
-		// The generic form lookup tries user-tasks first, then process-definitions
-		assert.ok(
-			getUrl(out).includes("/user-tasks/abc/form"),
-			`Expected URL to contain /user-tasks/abc/form, got "${out.url}"`,
-		);
+		// The generic form lookup tries the user task first, then the process definition
+		const [userTask, startForm] = previewRequests(out);
+		assert.strictEqual(userTask.method, "GET");
+		assert.ok(getUrl(userTask).endsWith("/user-tasks/42/form"));
+		assert.strictEqual(startForm.method, "GET");
+		assert.ok(getUrl(startForm).endsWith("/process-definitions/42/form"));
 	});
 
 	test("rejects missing key with exit code 1", async () => {
@@ -108,30 +123,24 @@ describe("CLI behavioural: get form", () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe("CLI behavioural: run", () => {
-	test("--dry-run emits POST with path in body", async () => {
+	test("--dry-run lists the deployment, then the process instance", async () => {
 		const result = await c8("run", "test.bpmn", "--dry-run");
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
 		const out = parseJson(result);
 		assert.strictEqual(out.dryRun, true);
-		assert.strictEqual(out.method, "POST");
-		// The URL must mention BOTH underlying API calls (deployment +
-		// process instance). Pre-#288 coverage guard: pins the
-		// composite-endpoint shape so the planned move of the body into
-		// the defineCommand handler cannot silently drop one of them.
-		const url = getUrl(out);
-		assert.ok(
-			url.includes("/deployments"),
-			`Expected URL to contain /deployments, got "${url}"`,
+		// Both underlying API calls must appear, in the order they are sent.
+		const [deployment, instance] = previewRequests(out);
+		assert.strictEqual(deployment.method, "POST");
+		assert.ok(getUrl(deployment).endsWith("/deployments"));
+		assert.strictEqual(
+			asRecord(deployment.body, "deployment body").path,
+			"test.bpmn",
 		);
-		assert.ok(
-			url.includes("/process-instances"),
-			`Expected URL to contain /process-instances, got "${url}"`,
-		);
-		const body = asRecord(out.body, "dry-run body");
-		assert.strictEqual(body.path, "test.bpmn");
+		assert.strictEqual(instance.method, "POST");
+		assert.ok(getUrl(instance).endsWith("/process-instances"));
 	});
 
-	test("--dry-run includes variables in body", async () => {
+	test("--dry-run includes variables in the process instance body", async () => {
 		const result = await c8(
 			"run",
 			"test.bpmn",
@@ -140,14 +149,12 @@ describe("CLI behavioural: run", () => {
 			'{"x":1}',
 		);
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
-		const out = parseJson(result);
-		assert.strictEqual(out.dryRun, true);
-		const body = asRecord(out.body, "dry-run body");
-		assert.strictEqual(body.path, "test.bpmn");
+		const [, instance] = previewRequests(parseJson(result));
+		const body = asRecord(instance.body, "process instance body");
 		assert.strictEqual(body.variables, '{"x":1}');
 	});
 
-	test("--dry-run includes businessId in body", async () => {
+	test("--dry-run includes businessId in the process instance body", async () => {
 		const result = await c8(
 			"run",
 			"test.bpmn",
@@ -156,7 +163,8 @@ describe("CLI behavioural: run", () => {
 			"order-123",
 		);
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
-		const body = asRecord(parseJson(result).body, "dry-run body");
+		const [, instance] = previewRequests(parseJson(result));
+		const body = asRecord(instance.body, "process instance body");
 		assert.strictEqual(body.businessId, "order-123");
 	});
 
@@ -185,7 +193,8 @@ describe("CLI behavioural: run", () => {
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
 		const out = parseJson(result);
 		assert.strictEqual(out.dryRun, true);
-		const body = asRecord(out.body, "dry-run body");
+		const [deployment] = previewRequests(out);
+		const body = asRecord(deployment.body, "deployment body");
 		assert.strictEqual(body.path, "process.unsupported");
 	});
 });

@@ -8,9 +8,26 @@
  * lived in index.ts.
  */
 
+import { catalogCommand } from "./commands/catalog.ts";
+import { clusterApiCommand } from "./commands/cluster-api.ts";
+import {
+	createClusterVariableCommand,
+	deleteClusterVariableCommand,
+	getClusterVariableCommand,
+	listClusterVariablesCommand,
+	searchClusterVariablesCommand,
+	updateClusterVariableCommand,
+} from "./commands/cluster-variables.ts";
 import { completionCommand } from "./commands/completion.ts";
 import { deployCommand } from "./commands/deploy.ts";
+import {
+	extensionAddCommand,
+	extensionListCommand,
+	extensionRemoveCommand,
+	extensionUpdateCommand,
+} from "./commands/extension.ts";
 import { getFormCommand } from "./commands/forms.ts";
+import { hubCommand } from "./commands/hub.ts";
 import {
 	assignFallbackCommand,
 	assignGroupCommand,
@@ -82,8 +99,12 @@ import {
 	upgradePluginCommand,
 } from "./commands/plugins.ts";
 import {
+	deleteProcessDefinitionCommand,
+	deleteResourceCommand,
 	getProcessDefinitionCommand,
 	listProcessDefinitionsCommand,
+	resumeProcessDefinitionCommand,
+	suspendProcessDefinitionCommand,
 } from "./commands/process-definitions.ts";
 import {
 	awaitProcessInstanceCommand,
@@ -104,14 +125,17 @@ import {
 } from "./commands/profiles.ts";
 import { runCommand } from "./commands/run.ts";
 import {
+	searchElementInstancesCommand,
 	searchIncidentsCommand,
 	searchJobsCommand,
+	searchMessageSubscriptionsCommand,
 	searchProcessDefinitionsCommand,
 	searchProcessInstancesCommand,
 	searchUserTasksCommand,
 	searchVariablesCommand,
 	searchWaitStatesCommand,
 } from "./commands/search.ts";
+import { listSecretsCommand } from "./commands/secrets.ts";
 import {
 	outputCommand,
 	useProfileCommand,
@@ -131,6 +155,13 @@ import type { AnyCommandHandler } from "./framework/index.ts";
  * Dispatch map keyed by "verb:resource".
  * For resourceless verbs the key is "verb:" (empty resource).
  */
+/**
+ * `c8ctl complete --line|--tokens` with no resource (#1194). Not in
+ * COMMAND_DISPATCH: `complete:` would also catch `complete <unknown resource>`
+ * through the resource fallback, so `src/index.ts` routes it explicitly.
+ */
+export { completeQueryCommand } from "./commands/complete-query.ts";
+
 export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	string,
 	AnyCommandHandler
@@ -162,6 +193,8 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	["cancel:process-instance", cancelProcessInstanceCommand],
 	["suspend:process-instance", suspendProcessInstanceCommand],
 	["resume:process-instance", resumeProcessInstanceCommand],
+	["suspend:process-definition", suspendProcessDefinitionCommand],
+	["resume:process-definition", resumeProcessDefinitionCommand],
 	["migrate:process-instance", migrateProcessInstanceCommand],
 	["modify:process-instance", modifyProcessInstanceCommand],
 	["await:process-instance", awaitProcessInstanceCommand],
@@ -186,9 +219,22 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	["fail:job", failJobCommand],
 	["update:job", updateJobCommand],
 
+	// ── Cluster variables ──────────────────────────────────────────────
+	["list:cluster-variable", listClusterVariablesCommand],
+	["search:cluster-variable", searchClusterVariablesCommand],
+	["get:cluster-variable", getClusterVariableCommand],
+	["create:cluster-variable", createClusterVariableCommand],
+	["update:cluster-variable", updateClusterVariableCommand],
+	["delete:cluster-variable", deleteClusterVariableCommand],
+	["delete:process-definition", deleteProcessDefinitionCommand],
+	["delete:resource", deleteResourceCommand],
+
 	// ── Messages ───────────────────────────────────────────────────────
 	["publish:message", publishMessageCommand],
 	["correlate:message", correlateMessageCommand],
+
+	// ── Secrets ────────────────────────────────────────────────────────
+	["list:secret", listSecretsCommand],
 
 	// ── Topology / forms ───────────────────────────────────────────────
 	["get:topology", getTopologyCommand],
@@ -208,6 +254,8 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	["search:authorization", searchIdentityAuthorizationsCommand],
 	["search:mapping-rule", searchIdentityMappingRulesCommand],
 	["search:wait-state", searchWaitStatesCommand],
+	["search:element-instance", searchElementInstancesCommand],
+	["search:message-subscription", searchMessageSubscriptionsCommand],
 
 	// ── Identity: list ─────────────────────────────────────────────────
 	["list:user", listUsersCommand],
@@ -273,5 +321,12 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	["open:modeler", openAppCommand],
 	["open:optimize", openAppCommand],
 	["feedback:", feedbackCommand],
+	["catalog:", catalogCommand],
 	["mcp-proxy:", mcpProxyCommand],
+	["cluster-api:", clusterApiCommand],
+	["hub:", hubCommand],
+	["extension:add", extensionAddCommand],
+	["extension:list", extensionListCommand],
+	["extension:update", extensionUpdateCommand],
+	["extension:remove", extensionRemoveCommand],
 ]);

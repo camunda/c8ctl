@@ -19,7 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { c8WithOptions } from "../utils/cli.ts";
+import { c8WithOptions, DEFAULT_CLI_TIMEOUT } from "../utils/cli.ts";
 import {
 	labelledInput as input,
 	seedTemplateCache,
@@ -30,7 +30,7 @@ import { pollUntil } from "../utils/polling.ts";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const CLI = join(ROOT, "src/index.ts");
-const CLI_TIMEOUT = 30_000;
+const CLI_TIMEOUT = DEFAULT_CLI_TIMEOUT;
 const TASK = "Activity_17s7axj";
 const FIXTURE = join(ROOT, "tests/fixtures/simple.bpmn");
 const cliEnv = (dir: string) =>
@@ -102,7 +102,12 @@ async function pauseMigration({
 	const child = spawn(
 		process.execPath,
 		["--inspect-brk=127.0.0.1:0", CLI, "element-template", ...args],
-		{ cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"], timeout: 120_000 },
+		{
+			cwd: ROOT,
+			env,
+			stdio: ["ignore", "pipe", "pipe"],
+			timeout: DEFAULT_CLI_TIMEOUT,
+		},
 	);
 	let stdout = "";
 	let stderr = "";
@@ -123,7 +128,7 @@ async function pauseMigration({
 	let socket: WebSocket | undefined;
 	const finish = async () => {
 		assert.ok(
-			await pollUntil(async () => closed, 15_000, 20),
+			await pollUntil(async () => closed, DEFAULT_CLI_TIMEOUT, 20),
 			`CLI did not exit: ${stderr}`,
 		);
 		if (spawnError) throw spawnError;
@@ -138,7 +143,7 @@ async function pauseMigration({
 		assert.ok(
 			await pollUntil(
 				async () => /ws:\/\/127\.0\.0\.1:\d+\/[^\s]+/.test(stderr) || closed,
-				15_000,
+				DEFAULT_CLI_TIMEOUT,
 				20,
 			),
 			`Inspector did not start: ${stderr}`,
@@ -169,12 +174,19 @@ async function pauseMigration({
 				replies.set(message.id, { ...message });
 			}
 		});
-		assert.ok(await pollUntil(async () => opened, 15_000, 20), protocolError);
+		assert.ok(
+			await pollUntil(async () => opened, DEFAULT_CLI_TIMEOUT, 20),
+			protocolError,
+		);
 		const send = async (method: string, params: object = {}) => {
 			const request = ++id;
 			connection.send(JSON.stringify({ id: request, method, params }));
 			assert.ok(
-				await pollUntil(async () => replies.has(request), 15_000, 20),
+				await pollUntil(
+					async () => replies.has(request),
+					DEFAULT_CLI_TIMEOUT,
+					20,
+				),
 				`${method}: ${protocolError || stderr}`,
 			);
 			const reply = replies.get(request);
@@ -184,7 +196,10 @@ async function pauseMigration({
 		};
 		await send("Debugger.enable");
 		await send("Runtime.runIfWaitingForDebugger");
-		assert.ok(await pollUntil(async () => pauses === 1, 15_000, 20), stderr);
+		assert.ok(
+			await pollUntil(async () => pauses === 1, DEFAULT_CLI_TIMEOUT, 20),
+			stderr,
+		);
 		const evaluate = async (expression: string) => {
 			const reply = await send("Runtime.evaluate", {
 				expression,
@@ -207,7 +222,7 @@ async function pauseMigration({
 		await evaluate(pauseScript(pause, bpmn));
 		await send("Debugger.resume");
 		assert.ok(
-			await pollUntil(async () => pauses === 2, 15_000, 20),
+			await pollUntil(async () => pauses === 2, DEFAULT_CLI_TIMEOUT, 20),
 			`Migration did not reach the ${pause} pause: ${stderr}`,
 		);
 		assert.equal(await evaluate("globalThis.__c8ctlPausedAt"), pause);
@@ -229,7 +244,7 @@ async function pauseMigration({
 				});
 				connection.close();
 				assert.ok(
-					await pollUntil(async () => detached, 15_000, 20),
+					await pollUntil(async () => detached, DEFAULT_CLI_TIMEOUT, 20),
 					`Inspector session did not close: ${stderr}`,
 				);
 				return finish();
@@ -238,7 +253,11 @@ async function pauseMigration({
 				const previous = pauses;
 				await send("Debugger.resume");
 				assert.ok(
-					await pollUntil(async () => pauses === previous + 1, 15_000, 20),
+					await pollUntil(
+						async () => pauses === previous + 1,
+						DEFAULT_CLI_TIMEOUT,
+						20,
+					),
 					`Injected partial write did not pause: ${stderr}`,
 				);
 			},

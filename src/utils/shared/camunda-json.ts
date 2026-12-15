@@ -21,13 +21,31 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { isRecord, normalizeToError } from "../../core/index.ts";
+import { C8ctlError, isRecord, normalizeToError } from "../../core/index.ts";
 
 /** File that marks a folder as a Camunda project. */
 export const CAMUNDA_PROJECT_FILE = "camunda.json";
 
 /** Legacy marker, superseded by {@link CAMUNDA_PROJECT_FILE}. */
 export const PROCESS_APPLICATION_FILE = ".process-application";
+
+/** Tool-agnostic error codes, shared with the parity fixtures. */
+export type DeployResourcesErrorCode =
+	"invalid-config" | "empty-selection" | "read-error";
+
+/**
+ * Raised for an invalid `camunda.json` or `deployResources` configuration
+ * (including malformed JSON), an empty final selection, or a selected
+ * path that cannot be read (`read-error`). `code` matches the `error`
+ * value used by the shared parity fixtures.
+ */
+export class DeployResourcesError extends C8ctlError {
+	declare readonly code: DeployResourcesErrorCode;
+	constructor(code: DeployResourcesErrorCode, message: string) {
+		super(code, message);
+		this.name = "DeployResourcesError";
+	}
+}
 
 /**
  * Parsed contents of a `camunda.json` descriptor. Mirrors the JSON shape
@@ -39,6 +57,14 @@ export interface CamundaProject {
 		/** ID of the linked project in Camunda Hub. */
 		projectId?: string;
 	};
+	/**
+	 * Raw value of the optional `deployResources` field, kept verbatim
+	 * when the key is present (even when it is `null` or wrong-typed) so
+	 * the integration that consumes it can validate strictly and report
+	 * a precise error. Absent key → property absent. Validate with
+	 * `parseDeployResources` from `deploy-resource-selection.ts`.
+	 */
+	deployResources?: unknown;
 }
 
 /**
@@ -58,8 +84,8 @@ export function decodeCamundaJson(buffer: Buffer): string {
  *
  * @param content - Raw file contents (after {@link decodeCamundaJson}).
  * @param source - Path used in error messages.
- * @throws {Error} When the content is not valid JSON or the top level is
- *   not an object.
+ * @throws {DeployResourcesError} `invalid-config` when the content is not
+ *   valid JSON or the top level is not an object.
  */
 export function parseCamundaJson(
 	content: string,
@@ -75,14 +101,16 @@ export function parseCamundaJson(
 	try {
 		parsed = JSON.parse(content);
 	} catch (error) {
-		throw new Error(
+		throw new DeployResourcesError(
+			"invalid-config",
 			`Invalid JSON in ${source}: ${normalizeToError(error).message}. ` +
 				"camunda.json must contain a JSON object; use {} for an empty descriptor",
 		);
 	}
 
 	if (!isRecord(parsed)) {
-		throw new Error(
+		throw new DeployResourcesError(
+			"invalid-config",
 			`${source} must contain a single JSON object; use {} for an empty descriptor`,
 		);
 	}
@@ -95,6 +123,10 @@ export function parseCamundaJson(
 			typeof hub.projectId === "string" ? { projectId: hub.projectId } : {};
 	}
 
+	if (Object.hasOwn(parsed, "deployResources")) {
+		project.deployResources = parsed.deployResources;
+	}
+
 	return project;
 }
 
@@ -102,7 +134,8 @@ export function parseCamundaJson(
  * Read and parse the `camunda.json` descriptor in a directory.
  * Returns `null` when no readable descriptor exists.
  *
- * @throws {Error} When the file exists but is not valid JSON.
+ * @throws {DeployResourcesError} `invalid-config` when the file exists but
+ *   is not valid JSON.
  */
 export function readCamundaProject(dirPath: string): CamundaProject | null {
 	const filePath = join(dirPath, CAMUNDA_PROJECT_FILE);

@@ -86,6 +86,8 @@ export interface C8ctlPluginRuntime {
 	dryRun?: boolean;
 	/** When true, enables SDK trace logging and surfaces raw errors instead of user-friendly messages */
 	verbose?: boolean;
+	/** When true, informational and success messages are not printed (data, warnings and errors still are) */
+	quiet?: boolean;
 	createClient(
 		profileFlag?: string,
 		additionalSdkConfig?: Partial<CamundaOptions>,
@@ -182,10 +184,12 @@ function getVersion(): string {
 class C8ctl implements C8ctlPluginRuntime {
 	private _activeProfile?: string;
 	private _activeTenant?: string;
+	private _invocationProfile?: string;
 	private _outputMode: OutputMode = "text";
 	private _fields?: string[];
 	private _dryRun?: boolean;
 	private _verbose?: boolean;
+	private _quiet?: boolean;
 	private _resolvedBaseUrl?: string;
 	private _deps?: C8ctlDeps;
 
@@ -217,14 +221,17 @@ class C8ctl implements C8ctlPluginRuntime {
 		if (!this._deps) {
 			throw new Error("c8ctl.init() must be called before createClient()");
 		}
-		return this._deps.createClient(profileFlag, additionalSdkConfig);
+		return this._deps.createClient(
+			profileFlag ?? this._invocationProfile,
+			additionalSdkConfig,
+		);
 	}
 
 	resolveTenantId(profileFlag?: string): string {
 		if (!this._deps) {
 			throw new Error("c8ctl.init() must be called before resolveTenantId()");
 		}
-		return this._deps.resolveTenantId(profileFlag);
+		return this._deps.resolveTenantId(profileFlag ?? this._invocationProfile);
 	}
 
 	getLogger(mode?: OutputMode): Logger {
@@ -292,6 +299,21 @@ class C8ctl implements C8ctlPluginRuntime {
 		this._activeProfile = value;
 	}
 
+	/**
+	 * The `--profile` flag of the current invocation. Set by the
+	 * composition root before plugins load and again before a plugin command
+	 * runs, so `createClient()` and
+	 * `resolveTenantId()` called without an argument use the same profile as
+	 * `ctx.client` / built-in commands instead of the session profile or env.
+	 */
+	get invocationProfile(): string | undefined {
+		return this._invocationProfile;
+	}
+
+	set invocationProfile(value: string | undefined) {
+		this._invocationProfile = value;
+	}
+
 	get activeTenant(): string | undefined {
 		return this._activeTenant;
 	}
@@ -330,6 +352,14 @@ class C8ctl implements C8ctlPluginRuntime {
 
 	set verbose(value: boolean | undefined) {
 		this._verbose = value;
+	}
+
+	get quiet(): boolean | undefined {
+		return this._quiet;
+	}
+
+	set quiet(value: boolean | undefined) {
+		this._quiet = value;
 	}
 
 	get resolvedBaseUrl(): string | undefined {

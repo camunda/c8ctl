@@ -154,6 +154,9 @@ export const metadata = {
 				"Pass --set multiple times to set multiple properties. " +
 				"Prefix with a binding type (input | output | header | property | taskDefinition) when the same name " +
 				"is bound across multiple types — e.g. --set input:correlationKey=order-42.\n\n" +
+				"apply --values-file <path> loads a JSON object mapping binding names to values, equivalent to " +
+				"passing one --set per entry. Use --values-file - to read the JSON from stdin. " +
+				"When both --values-file and --set target the same property, --set wins.\n\n" +
 				"edit --set name=value updates a property on an element that already has a template applied, " +
 				"without re-running template application — it never resets other template-owned content " +
 				"(including hand-customized extension values a template doesn't fully control) and doesn't need " +
@@ -190,34 +193,41 @@ export const metadata = {
 			subcommands: [
 				{
 					name: "search",
+					positionals: "<query>",
 					description: "Search out-of-the-box element templates",
 				},
 				{
 					name: "info",
+					positionals: "<template>",
 					description:
 						"Show template metadata (id, version, applies-to, description) and a pointer to get-properties",
 				},
 				{
 					name: "get-properties",
+					positionals: "<template> [<name>...]",
 					description:
 						"List settable properties (use --detailed for full detail cards)",
 				},
 				{
 					name: "apply",
+					positionals: "<template> <element-id> [<file.bpmn>]",
 					description: "Apply a Camunda element template to a BPMN element",
 				},
 				{
 					name: "edit",
+					positionals: "<element-id> [<file.bpmn>] --set name=value",
 					description:
 						"Update a property on an element that already has a template applied, without re-applying it",
 				},
 				{
 					name: "update",
+					positionals: "<template-id> [<element-id>] [<file.bpmn>]",
 					description:
 						"Move all elements of a template to its latest version, or to another template, migrating their values",
 				},
 				{
 					name: "get",
+					positionals: "<template>",
 					description: "Print the raw template JSON to stdout (pipe-friendly)",
 				},
 				{
@@ -285,6 +295,12 @@ export const metadata = {
 						"c8ctl element-template apply io.camunda.connectors.HttpJson.v2 Task_1 process.bpmn --set method=POST --set url=https://api.example.com",
 					description:
 						"Set property values via --set name=value (one per --set; discover names via get-properties)",
+				},
+				{
+					command:
+						"c8ctl element-template apply io.camunda.connectors.HttpJson.v2 Task_1 process.bpmn --values-file config.json --in-place",
+					description:
+						"Set multiple properties from a JSON file mapping binding names to values (use --values-file - to read from stdin)",
 				},
 				{
 					command:
@@ -372,6 +388,11 @@ export const commands = {
 				multiple: true,
 				description:
 					"Set a property value: name=value (repeatable; binding name from get-properties; = auto-prepended for feel=required properties) [apply|edit]",
+			},
+			"values-file": {
+				type: "string",
+				description:
+					"Path to a JSON file mapping binding names to values (use - to read from stdin) [apply]",
 			},
 			detailed: {
 				type: "boolean",

@@ -1,0 +1,258 @@
+# Process definition requests and argument checks
+
+What `search`, `get`, `suspend`, `resume` and `delete` send for process
+definitions, and how they reject arguments that don't fit together. Every
+step uses `--dry-run` or fails before any request, so no cluster is needed.
+
+`list pd` and `search pd` accept filter flags they don't send
+(https://github.com/camunda/c8ctl/issues/1243); those steps are manual until
+that is fixed.
+
+## Search
+
+### search pd sends the ID, name and key filters
+
+`--bpmnProcessId`, `--id` and `--processDefinitionId` are the same filter.
+
+```sh
+c8 search pd --bpmnProcessId order-process --name "Order*" --key 2251799813685249 --dry-run
+```
+
+```expect json
+{"dryRun": true, "command": "search process-definitions", "method": "POST", "url": "http://test-cluster/v2/process-definitions/search", "body": {"filter": {"processDefinitionId": "order-process", "name": {"$like": "Order*"}, "processDefinitionKey": "2251799813685249"}}}
+```
+
+### search pd --id is the process ID filter
+
+```sh
+c8 search pd --id order-process --dry-run
+```
+
+```expect json
+{"body": {"filter": {"processDefinitionId": "order-process"}}}
+```
+
+### search pd --processDefinitionId is the process ID filter
+
+```sh
+c8 search pd --processDefinitionId order-process --dry-run
+```
+
+```expect json
+{"body": {"filter": {"processDefinitionId": "order-process"}}}
+```
+
+### search pd --iid and --iname filter case-insensitively
+
+The case-insensitive filters run on the results, so the request has no
+filter for them; `--sortBy`, `--asc`, `--desc` and `--limit` shape the
+results too.
+
+```sh
+c8 search pd --iid ORDER-PROCESS --iname "*order*" --sortBy Version --asc --limit 5 --dry-run
+```
+
+```expect json
+{"command": "search process-definitions", "body": {"filter": {}}}
+```
+
+```expect not-contains
+ORDER-PROCESS
+```
+
+### search pd --desc is accepted
+
+```sh
+c8 search pd --sortBy Version --desc --dry-run
+```
+
+```expect json
+{"command": "search process-definitions"}
+```
+
+### manual: search pd --between and --dateField are not applied
+
+Known failing: https://github.com/camunda/c8ctl/issues/1243. Process
+definitions have no date field, yet the flags are offered and silently dropped.
+
+```sh
+c8 search pd --between 2024-01-01..2024-12-31 --dateField creationTime --dry-run
+```
+
+Expected after the fix: the command rejects the flags (or warns that they are
+not recognized) instead of sending a request without them.
+
+## List
+
+### list pd lists every definition of the tenant
+
+```sh
+c8 list pd --dry-run
+```
+
+```expect json
+{"command": "list process-definitions", "method": "POST", "url": "http://test-cluster/v2/process-definitions/search", "body": {"filter": {"tenantId": "<default>"}}}
+```
+
+### manual: list pd applies its filter flags
+
+Known failing: https://github.com/camunda/c8ctl/issues/1243. `list pd` accepts
+the filters of `search pd` but sends only the tenant.
+
+```sh
+c8 list pd --bpmnProcessId order-process --id order-process --processDefinitionId order-process --name Order --key 2251799813685249 --iid ORDER-PROCESS --iname order --between 2024-01-01..2024-12-31 --dateField creationTime --dry-run
+```
+
+Expected after the fix: the request body's filter has `processDefinitionId`,
+`name` and `processDefinitionKey`, and the results are filtered by `--iid` and
+`--iname` (or the command rejects the flags it does not support).
+
+## Get
+
+### get pd reads one definition by key
+
+```sh
+c8 get pd 2251799813685249 --dry-run
+```
+
+```expect json
+{"command": "get process-definition", "method": "GET", "url": "http://test-cluster/v2/process-definitions/2251799813685249"}
+```
+
+### get pd --xml reads its BPMN XML
+
+```sh
+c8 get pd 2251799813685249 --xml --dry-run
+```
+
+```expect json
+{"command": "get process-definition xml", "method": "GET", "url": "http://test-cluster/v2/process-definitions/2251799813685249/xml"}
+```
+
+### get pd without a key fails
+
+```sh
+c8 get pd
+```
+
+exit: 1
+
+```expect contains stderr
+Process definition key required. Usage: c8 get process-definition <key>
+```
+
+## Suspend and resume
+
+### suspend pd by key, with its running instances
+
+```sh
+c8 suspend pd 2251799813685249 --includeProcessInstances --dry-run
+```
+
+```expect json
+{"command": "suspend process-definition", "method": "POST", "url": "http://test-cluster/v2/process-definitions/suspension", "body": {"processDefinitionKey": "2251799813685249", "includeProcessInstances": true}}
+```
+
+### suspend pd by process ID, version and tenant
+
+```sh
+c8 suspend pd --processDefinitionId order-process --version 2 --tenantId tenant-a --dry-run
+```
+
+```expect json
+{"command": "suspend process-definition", "body": {"processDefinitionId": "order-process", "processDefinitionVersion": 2, "tenantId": "tenant-a"}}
+```
+
+### resume pd by process ID, with its running instances
+
+```sh
+c8 resume pd --processDefinitionId order-process --tenantId tenant-a --includeProcessInstances --dry-run
+```
+
+```expect json
+{"command": "resume process-definition", "method": "POST", "url": "http://test-cluster/v2/process-definitions/resumption", "body": {"processDefinitionId": "order-process", "tenantId": "tenant-a", "includeProcessInstances": true}}
+```
+
+### resume pd by key
+
+```sh
+c8 resume pd 2251799813685249 --dry-run
+```
+
+```expect json
+{"command": "resume process-definition", "body": {"processDefinitionKey": "2251799813685249"}}
+```
+
+### suspend pd needs a key or a process ID
+
+```sh
+c8 suspend pd --dry-run
+```
+
+exit: 1
+
+```expect contains stderr
+✗ Failed to suspend process definition
+```
+
+```expect contains stderr
+Process definition key or --processDefinitionId required.
+```
+
+### suspend pd rejects a key together with a process ID
+
+```sh
+c8 suspend pd 2251799813685249 --processDefinitionId order-process --dry-run
+```
+
+exit: 1
+
+```expect contains stderr
+Pass either a process definition key or --processDefinitionId, not both
+```
+
+### resume pd rejects --tenantId with a key
+
+```sh
+c8 resume pd 2251799813685249 --tenantId tenant-a --dry-run
+```
+
+exit: 1
+
+```expect contains stderr
+--version and --tenantId only apply with --processDefinitionId, not with a process definition key
+```
+
+## Delete
+
+### delete pd by key
+
+```sh
+c8 delete pd 2251799813685249 --deleteHistory --dry-run
+```
+
+```expect json
+{"command": "delete process-definition", "method": "POST", "url": "http://test-cluster/v2/resources/2251799813685249/deletion", "body": {"deleteHistory": true}}
+```
+
+### delete pd by process ID searches the versions first
+
+```sh
+c8 delete pd --processDefinitionId order-process --tenantId tenant-a --dry-run
+```
+
+```expect json
+{"command": "delete process-definition", "requests": [{"method": "POST", "url": "http://test-cluster/v2/process-definitions/search", "body": {"filter": {"processDefinitionId": "order-process", "tenantId": "tenant-a"}}}]}
+```
+
+### delete pd needs a key or a process ID
+
+```sh
+c8 delete pd --dry-run
+```
+
+exit: 1
+
+```expect contains stderr
+Process definition key or --processDefinitionId required.
+```

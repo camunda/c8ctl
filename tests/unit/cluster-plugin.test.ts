@@ -4,7 +4,6 @@
 
 import assert from "node:assert";
 import { spawn } from "node:child_process";
-import { EventEmitter } from "node:events";
 import {
 	existsSync,
 	mkdirSync,
@@ -14,111 +13,31 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import {
+	C8RUN_BINARY,
+	installNetworkGuard,
+	liveSelfRecord,
+	plugin,
+	spawnIdleNode,
+	waitForChildStart,
+} from "../utils/cluster-plugin.ts";
 import { mockProcessExit } from "../utils/mocks.ts";
-import { pollUntil, pollUntilValue } from "../utils/polling.ts";
+import { pollUntil } from "../utils/polling.ts";
 
-// @ts-expect-error — JS plugin has no declaration file; typed via runtime shape assertions below
-const plugin = await import("../../default-plugins/cluster/c8ctl-plugin.js");
+installNetworkGuard();
 
-/** Platform-correct binary name: c8run.exe on Windows, c8run elsewhere. */
-const C8RUN_BINARY = process.platform === "win32" ? "c8run.exe" : "c8run";
+describe("Cluster Plugin – stripTrailingSlashes", () => {
+	test("removes trailing separators without altering long internal separator runs", () => {
+		const internalSeparatorRun = `${"/".repeat(50_000)}child`;
 
-/**
- * Upper bound for obtaining a real process start signature. On Windows each
- * lookup is a blocking `powershell` + CIM call with a 10 s per-call timeout in
- * the plugin, and the first call of a run pays the cold-start cost. A 30 s
- * deadline therefore allowed only three attempts (t=0, 10, 20 s), so a slow
- * runner failed the test without the lookup ever having a fair chance. The
- * signature itself is the readiness signal; this is only a safety net sized to
- * a dozen attempts, so do not tighten it back.
- */
-const SIGNATURE_DEADLINE_MS = 120_000;
-
-/**
- * Build a durable running-cluster record for a live PID that `recordedPidIsLive`
- * accepts on BOTH fingerprinting and non-fingerprinting platforms. Since #568 a
- * record entry on a fingerprinting platform MUST carry a start signature to be
- * trusted (a signature-less entry there is treated as a stale/legacy pidfile and
- * rejected), so this captures the real signature where the platform can produce
- * one and degrades to a signature-less record only where it cannot.
- */
-async function liveSelfRecord({
-	version = "8.9",
-	pid = process.pid,
-	signatureOf = plugin.processStartSignature,
-	canFingerprint = plugin.platformSupportsProcessSignature(),
-	timeoutMs = SIGNATURE_DEADLINE_MS,
-}: {
-	version?: string;
-	pid?: number;
-	signatureOf?: (pid: number) => string | null;
-	canFingerprint?: boolean;
-	timeoutMs?: number;
-} = {}) {
-	// A real signature is the readiness signal. The deadline only bounds setup
-	// when Windows CIM/PowerShell is slow; it must never produce an unsigned record.
-	const sig = canFingerprint
-		? await pollUntilValue(
-				async () => signatureOf(pid) || undefined,
-				timeoutMs,
-				100,
-				`process start signature for PID ${pid}`,
-			)
-		: null;
-	return {
-		version,
-		pids: [pid],
-		signatures: sig ? { [pid]: sig } : {},
-	};
-}
-
-describe("Cluster Plugin – live PID record fixture", () => {
-	test("waits for a signature after a transient lookup failure", async () => {
-		const queriedPids: number[] = [];
-		const record = await liveSelfRecord({
-			version: "8.8",
-			pid: 1234,
-			canFingerprint: true,
-			signatureOf: (pid) => {
-				queriedPids.push(pid);
-				return queriedPids.length === 1 ? null : "fixture-start";
-			},
-		});
-
-		assert.deepStrictEqual(record, {
-			version: "8.8",
-			pids: [1234],
-			signatures: { 1234: "fixture-start" },
-		});
-		assert.deepStrictEqual(queriedPids, [1234, 1234]);
-	});
-
-	test("fails explicitly when the signature acquisition deadline expires", async () => {
-		await assert.rejects(
-			liveSelfRecord({
-				pid: 1234,
-				canFingerprint: true,
-				signatureOf: () => null,
-				timeoutMs: 0,
-			}),
-			/timed out waiting for process start signature for PID 1234/,
+		assert.strictEqual(
+			plugin.stripTrailingSlashes(internalSeparatorRun),
+			internalSeparatorRun,
 		);
-	});
-
-	test("uses an unsigned record only on platforms without fingerprint support", async () => {
-		const record = await liveSelfRecord({
-			pid: 1234,
-			canFingerprint: false,
-			signatureOf: () =>
-				assert.fail("Unsupported platforms must not query a signature"),
-		});
-		assert.deepStrictEqual(record, {
-			version: "8.9",
-			pids: [1234],
-			signatures: {},
-		});
+		assert.strictEqual(plugin.stripTrailingSlashes("path///"), "path");
+		assert.strictEqual(plugin.stripTrailingSlashes("////"), "");
 	});
 });
 
@@ -258,208 +177,78 @@ describe("Cluster Plugin – commands export", () => {
 // ---------------------------------------------------------------------------
 
 describe("Cluster Plugin – command usage output", () => {
+	// Help is rendered by the host from the plugin's metadata: the
+	// handler only asks for it through `ctx.showHelp`. The rendered content
+	// is covered by the `c8ctl help cluster` tests in help-behaviour.test.ts.
 	let captured: string[];
 	let originalLog: typeof console.log;
-	let originalFetch: typeof globalThis.fetch;
+	let originalError: typeof console.error;
 
 	beforeEach(() => {
 		captured = [];
 		originalLog = console.log;
-		originalFetch = globalThis.fetch;
+		originalError = console.error;
 		console.log = (...args: unknown[]) => {
 			captured.push(args.map(String).join(" "));
 		};
-		// Stub fetch so usage tests never hit the network
-		globalThis.fetch = async () => {
-			throw new Error("offline");
+		console.error = (...args: unknown[]) => {
+			captured.push(args.map(String).join(" "));
 		};
-		plugin._resetDynamicAliasCache();
 	});
 
 	afterEach(() => {
 		console.log = originalLog;
-		globalThis.fetch = originalFetch;
-		plugin._resetDynamicAliasCache();
+		console.error = originalError;
 	});
 
-	test("prints usage when called with no arguments", async () => {
-		await plugin.commands.cluster([]);
-
-		const output = captured.join("\n");
-		assert.ok(output.includes("Usage"), "Should print usage header");
-		assert.ok(output.includes("start"), 'Usage should mention "start"');
-		assert.ok(output.includes("stop"), 'Usage should mention "stop"');
-	});
-
-	test("prints usage and fails when called with an invalid subcommand", async () => {
+	test("asks the host for help when called with no arguments", async () => {
+		let calls = 0;
 		const originalExitCode = process.exitCode;
 		try {
-			await plugin.commands.cluster(["invalid"]);
-			assert.equal(process.exitCode, 1);
-			assert.ok(captured.join("\n").includes("Usage"));
+			await plugin.commands.cluster([], undefined, {
+				showHelp: async () => {
+					calls += 1;
+				},
+			});
+			assert.equal(calls, 1);
+			assert.notEqual(process.exitCode, 1);
 		} finally {
 			process.exitCode = originalExitCode;
 		}
 	});
 
-	test("usage mentions version option", async () => {
-		await plugin.commands.cluster([]);
-
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("--c8-version"),
-			"Should document --c8-version flag",
-		);
-	});
-
-	test("usage mentions --debug flag", async () => {
-		await plugin.commands.cluster([]);
-
-		const output = captured.join("\n");
-		assert.ok(output.includes("--debug"), "Should document --debug flag");
-	});
-
-	test("usage mentions secrets subcommand", async () => {
-		await plugin.commands.cluster([]);
-
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("secrets"),
-			'Should document "secrets" subcommand',
-		);
-	});
-
-	test("usage contains examples", async () => {
-		await plugin.commands.cluster([]);
-
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("Examples"),
-			"Should contain an Examples section",
-		);
-	});
-
-	test("usage lists version aliases", async () => {
-		await plugin.commands.cluster([]);
-
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("Version aliases:"),
-			"Should contain a Version aliases section",
-		);
-		assert.ok(
-			/^\s+alpha\s+→/m.test(output),
-			"Should list the alpha alias with arrow separator",
-		);
-		assert.ok(
-			/^\s+stable\s+→/m.test(output),
-			"Should list the stable alias with arrow separator",
-		);
-	});
-});
-
-// ---------------------------------------------------------------------------
-// cluster command – version validation (invalid versions → process.exit)
-// ---------------------------------------------------------------------------
-
-describe("Cluster Plugin – version validation", () => {
-	test("rejects version with path traversal (..)", () => {
-		assert.throws(
-			() => plugin.validateVersionSpec("../etc/passwd"),
-			/Invalid version string/,
-			"Should throw for path traversal version",
-		);
-	});
-
-	test("rejects version with shell metacharacters", () => {
-		assert.throws(
-			() => plugin.validateVersionSpec("8.8; rm -rf /"),
-			/Invalid version string/,
-			"Should throw for version with spaces/semicolons",
-		);
-	});
-
-	test("rejects version with slashes", () => {
-		assert.throws(
-			() => plugin.validateVersionSpec("8.8/evil"),
-			/Invalid version string/,
-			"Should throw for version containing slashes",
-		);
-	});
-
-	test("accepts valid semver-like version strings", () => {
-		const validVersions = [
-			"8.8",
-			"8.9.0",
-			"8.9.0-alpha5",
-			"8.8.1-rc1",
-			"latest",
-			"stable",
-		];
-
-		for (const version of validVersions) {
-			assert.doesNotThrow(
-				() => plugin.validateVersionSpec(version),
-				`Version "${version}" should not trigger a validation error`,
-			);
+	test("asks the host for help and fails on an invalid subcommand", async () => {
+		let calls = 0;
+		const originalExitCode = process.exitCode;
+		try {
+			await plugin.commands.cluster(["invalid"], undefined, {
+				showHelp: async () => {
+					calls += 1;
+				},
+			});
+			assert.equal(calls, 1);
+			assert.equal(process.exitCode, 1);
+			assert.ok(captured.join("\n").includes('Unknown subcommand "invalid"'));
+		} finally {
+			process.exitCode = originalExitCode;
 		}
 	});
-});
 
-// ---------------------------------------------------------------------------
-// resolveExtractCommand (issue #540 — native Windows extraction)
-// ---------------------------------------------------------------------------
-
-describe("Cluster Plugin – resolveExtractCommand", () => {
-	const archivePath = "/cache/c8run-8.9.13-windows-x86_64.zip";
-	const targetDir = "/cache/c8run-8.9.13";
-
-	test("uses `tar -xf` for a .zip on Windows (no POSIX unzip)", () => {
-		const { command, args } = plugin.resolveExtractCommand({
-			archivePath,
-			targetDir,
-			platform: "win32",
-		});
-		assert.strictEqual(command, "tar");
-		assert.deepStrictEqual(args, ["-xf", archivePath, "-C", targetDir]);
+	test("points at c8ctl help cluster when the host has no showHelp", async () => {
+		await plugin.commands.cluster([]);
+		assert.ok(captured.join("\n").includes("c8ctl help cluster"));
 	});
 
-	test("uses `unzip -q` for a .zip on macOS", () => {
-		const { command, args } = plugin.resolveExtractCommand({
-			archivePath: "/cache/c8run-8.9.13-macos-aarch64.zip",
-			targetDir,
-			platform: "darwin",
-		});
-		assert.strictEqual(command, "unzip");
-		assert.deepStrictEqual(args, [
-			"-q",
-			"/cache/c8run-8.9.13-macos-aarch64.zip",
-			"-d",
-			targetDir,
-		]);
-	});
-
-	test("uses `tar -xzf` for a .tar.gz on Linux", () => {
-		const tgz = "/cache/c8run-8.9.13-linux-x86_64.tar.gz";
-		const { command, args } = plugin.resolveExtractCommand({
-			archivePath: tgz,
-			targetDir,
-			platform: "linux",
-		});
-		assert.strictEqual(command, "tar");
-		assert.deepStrictEqual(args, ["-xzf", tgz, "-C", targetDir]);
-	});
-
-	test("throws on an unsupported archive format", () => {
-		assert.throws(
-			() =>
-				plugin.resolveExtractCommand({
-					archivePath: "/cache/c8run.rar",
-					targetDir,
-					platform: "win32",
-				}),
-			/Unsupported archive format/,
+	test("keeps no hand-built usage block in the handler", () => {
+		const source = readFileSync(
+			join(
+				import.meta.dirname,
+				"../../default-plugins/cluster/c8ctl-plugin.js",
+			),
+			"utf-8",
 		);
+		assert.ok(!source.includes("printLine('Usage:')"));
+		assert.ok(!source.includes("printLine('Subcommands:')"));
 	});
 });
 
@@ -525,6 +314,31 @@ describe("Cluster Plugin – parsePluginArgs", () => {
 		assert.strictEqual(result.purge, false);
 	});
 
+	test("--disable-connectors combines with --port and a version", () => {
+		const result = plugin.parsePluginArgs([
+			"start",
+			"--disable-connectors",
+			"8.10",
+			"--port",
+			"9091",
+		]);
+		assert.strictEqual(result.version, "8.10");
+		assert.deepStrictEqual(result.startArgs, [
+			"--disable-connectors",
+			"--port",
+			"9091",
+		]);
+	});
+
+	test("rejects --disable-connectors outside the start subcommand", () => {
+		for (const sub of ["stop", "status", "install"]) {
+			assert.throws(
+				() => plugin.parsePluginArgs([sub, "--disable-connectors"]),
+				/--disable-connectors can only be used with the start subcommand/,
+			);
+		}
+	});
+
 	test("throws when --c8-version has no value (end of args)", () => {
 		assert.throws(
 			() => plugin.parsePluginArgs(["--c8-version"]),
@@ -547,1021 +361,145 @@ describe("Cluster Plugin – parsePluginArgs", () => {
 	});
 });
 
-// ---------------------------------------------------------------------------
-// findC8RunBinaryPath / isC8RunInstalled / getC8RunBinaryPath
-// ---------------------------------------------------------------------------
-
-describe("Cluster Plugin – findC8RunBinaryPath", () => {
-	let tempDir: string;
-
-	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
-	});
-
-	afterEach(() => {
-		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
-	});
-
-	test("returns null when install dir does not exist", () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		const result = plugin.findC8RunBinaryPath(config);
-		assert.strictEqual(result, null);
-	});
-
-	test("returns null when install dir exists but no binary", () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		mkdirSync(join(tempDir, "c8run-8.8"), { recursive: true });
-		const result = plugin.findC8RunBinaryPath(config);
-		assert.strictEqual(result, null);
-	});
-
-	test("returns path when binary exists in versioned subdir", () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		const binaryDir = join(tempDir, "c8run-8.8", "c8run-8.8.1");
-		mkdirSync(binaryDir, { recursive: true });
-		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
-		const result = plugin.findC8RunBinaryPath(config);
-		assert.ok(result !== null, "should find binary");
-		assert.ok(result?.includes("c8run"), "path should reference binary name");
-	});
-});
-
-describe("Cluster Plugin – isC8RunInstalled", () => {
-	let tempDir: string;
-
-	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
-	});
-
-	afterEach(() => {
-		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
-	});
-
-	test("returns false when not installed", () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		assert.strictEqual(plugin.isC8RunInstalled(config), false);
-	});
-
-	test("returns true when binary exists", () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		const binaryDir = join(tempDir, "c8run-8.8", "c8run-8.8.1");
-		mkdirSync(binaryDir, { recursive: true });
-		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
-		assert.strictEqual(plugin.isC8RunInstalled(config), true);
-	});
-});
-
-describe("Cluster Plugin – getC8RunBinaryPath", () => {
-	let tempDir: string;
-
-	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
-	});
-
-	afterEach(() => {
-		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
-	});
-
-	test("throws when binary not found", () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		assert.throws(
-			() => plugin.getC8RunBinaryPath(config),
-			/c8run 8\.8 binary not found/,
-		);
-	});
-
-	test("returns path when binary exists", () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		const binaryDir = join(tempDir, "c8run-8.8", "c8run-8.8.1");
-		mkdirSync(binaryDir, { recursive: true });
-		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
-		const result = plugin.getC8RunBinaryPath(config);
-		assert.ok(
-			typeof result === "string" && result.length > 0,
-			"should return a non-empty path",
-		);
-	});
-});
-
-// ---------------------------------------------------------------------------
-// purgeInstalledVersion
-// ---------------------------------------------------------------------------
-
-describe("Cluster Plugin – purgeInstalledVersion", () => {
-	let tempDir: string;
-
-	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
-	});
-
-	afterEach(() => {
-		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
-	});
-
-	test("removes the install dir when it exists", () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		const installDir = join(tempDir, "c8run-8.8");
+describe("Cluster Plugin – start spawn errors", () => {
+	test("prints the c8run spawn error when the launcher cannot be executed", {
+		skip: process.platform === "win32",
+	}, async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
+		const installDir = join(tempDir, "c8run-8.8.0");
 		mkdirSync(installDir, { recursive: true });
-		writeFileSync(join(installDir, "dummy"), "");
-
-		plugin.purgeInstalledVersion(config);
-
-		assert.strictEqual(
-			existsSync(installDir),
-			false,
-			"install dir should be removed",
-		);
-	});
-
-	test("does not throw when install dir does not exist", () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		assert.doesNotThrow(() => plugin.purgeInstalledVersion(config));
-	});
-
-	test("also removes the stored ETag file when it exists", () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		plugin.storeETag(config, '"abc123"');
-		const etagFile = join(tempDir, "c8run-8.8.etag");
-		assert.ok(existsSync(etagFile), "ETag file should exist before purge");
-
-		plugin.purgeInstalledVersion(config);
-
-		assert.strictEqual(
-			existsSync(etagFile),
-			false,
-			"ETag file should be removed by purge",
-		);
-	});
-
-	test("accepts a custom reason for the log message", () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		const installDir = join(tempDir, "c8run-8.8");
-		mkdirSync(installDir, { recursive: true });
-
-		// Should not throw when called with reason
-		assert.doesNotThrow(() =>
-			plugin.purgeInstalledVersion(config, { reason: "as requested" }),
-		);
-		assert.strictEqual(
-			existsSync(installDir),
-			false,
-			"install dir should be removed",
-		);
-	});
-});
-
-// ---------------------------------------------------------------------------
-// readStoredETag / storeETag
-// ---------------------------------------------------------------------------
-
-describe("Cluster Plugin – readStoredETag / storeETag", () => {
-	let tempDir: string;
-
-	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
-	});
-
-	afterEach(() => {
-		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
-	});
-
-	test("readStoredETag returns null when no ETag file exists", () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		assert.strictEqual(plugin.readStoredETag(config), null);
-	});
-
-	test("storeETag writes and readStoredETag reads back the value", () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		plugin.storeETag(config, '"etag-value-123"');
-		assert.strictEqual(plugin.readStoredETag(config), '"etag-value-123"');
-	});
-
-	test("storeETag creates the cache dir if it does not exist", () => {
-		const nestedDir = join(tempDir, "nested", "cache");
-		const config = { cacheDir: nestedDir, version: "8.8" };
-		assert.doesNotThrow(() => plugin.storeETag(config, '"etag"'));
-		assert.ok(existsSync(nestedDir), "cache dir should be created");
-	});
-
-	test("readStoredETag returns null for empty file", () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		writeFileSync(join(tempDir, "c8run-8.8.etag"), "");
-		assert.strictEqual(plugin.readStoredETag(config), null);
-	});
-});
-
-// ---------------------------------------------------------------------------
-// hasNewerVersionAvailable
-// ---------------------------------------------------------------------------
-
-describe("Cluster Plugin – hasNewerVersionAvailable", () => {
-	let tempDir: string;
-	let originalFetch: typeof globalThis.fetch;
-
-	// Minimal stub type matching only what the plugin uses
-	type FetchStub = (
-		url: string,
-		init?: RequestInit,
-	) => Promise<{ ok: boolean; headers: { get: (h: string) => string | null } }>;
-
-	function stubFetch(impl: FetchStub) {
-		// We must replace globalThis.fetch which is typed as readonly in strict TS;
-		// Object.defineProperty allows the replacement without an unsafe cast.
-		Object.defineProperty(globalThis, "fetch", {
-			value: impl,
-			writable: true,
-			configurable: true,
-		});
-	}
-
-	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
-		originalFetch = globalThis.fetch;
-	});
-
-	afterEach(() => {
-		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
-		Object.defineProperty(globalThis, "fetch", {
-			value: originalFetch,
-			writable: true,
-			configurable: true,
-		});
-	});
-
-	test("returns false and records ETag when no ETag is stored (upgrade scenario)", async () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		assert.strictEqual(
-			plugin.readStoredETag(config),
-			null,
-			"no ETag stored initially",
-		);
-
-		stubFetch(async () => ({
-			ok: true,
-			headers: { get: (h: string) => (h === "etag" ? '"etag-initial"' : null) },
-		}));
-
-		const result = await plugin.hasNewerVersionAvailable(config);
-		assert.strictEqual(
-			result,
-			false,
-			"should not trigger re-download on first check",
-		);
-		assert.strictEqual(
-			plugin.readStoredETag(config),
-			'"etag-initial"',
-			"should record the remote ETag for future checks",
-		);
-	});
-
-	test("returns false when stored ETag matches remote ETag", async () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		plugin.storeETag(config, '"etag-abc"');
-
-		stubFetch(async () => ({
-			ok: true,
-			headers: { get: (h: string) => (h === "etag" ? '"etag-abc"' : null) },
-		}));
-
-		const result = await plugin.hasNewerVersionAvailable(config);
-		assert.strictEqual(result, false, "same ETag means no new version");
-	});
-
-	test("asks for the identity encoding, like the download whose ETag was stored", async () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		plugin.storeETag(config, '"etag-abc"');
-
-		// A server with Vary: Accept-Encoding gives the gzip variant another ETag.
-		stubFetch(async (_url, init) => {
-			const identity =
-				new Headers(init?.headers).get("accept-encoding") === "identity";
-			return {
-				ok: true,
-				headers: {
-					get: (h: string) =>
-						h === "etag"
-							? identity
-								? '"etag-abc"'
-								: 'W/"etag-abc-gzip"'
-							: null,
-				},
-			};
+		writeFileSync(join(installDir, C8RUN_BINARY), "not executable", {
+			mode: 0o644,
 		});
 
-		const result = await plugin.hasNewerVersionAvailable(config);
-		assert.strictEqual(
-			result,
-			false,
-			"the unchanged archive must not be re-downloaded",
-		);
-	});
-
-	test("returns true when stored ETag differs from remote ETag", async () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		plugin.storeETag(config, '"etag-old"');
-
-		stubFetch(async () => ({
-			ok: true,
-			headers: { get: (h: string) => (h === "etag" ? '"etag-new"' : null) },
-		}));
-
-		const result = await plugin.hasNewerVersionAvailable(config);
-		assert.strictEqual(
-			result,
-			true,
-			"different ETag means new version available",
-		);
-	});
-
-	test("returns false when network request fails", async () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		plugin.storeETag(config, '"etag-abc"');
-
-		stubFetch(async () => {
-			throw new Error("Network error");
-		});
-
-		const result = await plugin.hasNewerVersionAvailable(config);
-		assert.strictEqual(
-			result,
-			false,
-			"network failure should not force a re-download",
-		);
-	});
-
-	test("returns false when server responds with non-OK status", async () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		plugin.storeETag(config, '"etag-abc"');
-
-		stubFetch(async () => ({ ok: false, headers: { get: () => null } }));
-
-		const result = await plugin.hasNewerVersionAvailable(config);
-		assert.strictEqual(
-			result,
-			false,
-			"server error should not force a re-download",
-		);
-	});
-
-	test("returns false when server provides no ETag or Last-Modified", async () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		plugin.storeETag(config, '"etag-abc"');
-
-		stubFetch(async () => ({
-			ok: true,
-			headers: { get: () => null },
-		}));
-
-		const result = await plugin.hasNewerVersionAvailable(config);
-		assert.strictEqual(
-			result,
-			false,
-			"no version signal from server should not force re-download",
-		);
-	});
-});
-
-// ---------------------------------------------------------------------------
-// ensureC8RunInstalled
-// ---------------------------------------------------------------------------
-
-describe("Cluster Plugin – ensureC8RunInstalled", () => {
-	let tempDir: string;
-
-	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
-	});
-
-	afterEach(() => {
-		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
-	});
-
-	test("returns without error when exact version is already installed", async () => {
-		const config = {
-			cacheDir: tempDir,
-			version: "8.8.1",
-			isRolling: false,
-			checkForUpdates: false,
+		const previousCacheDir = process.env.C8RUN_CACHE_DIR;
+		const originalError = console.error;
+		const originalLog = console.log;
+		const captured: string[] = [];
+		process.env.C8RUN_CACHE_DIR = tempDir;
+		console.error = (...args: unknown[]) => {
+			captured.push(args.map(String).join(" "));
 		};
-		const binaryDir = join(tempDir, "c8run-8.8.1", "c8run-8.8.1");
-		mkdirSync(binaryDir, { recursive: true });
-		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
-
-		await assert.doesNotReject(() => plugin.ensureC8RunInstalled(config));
-	});
-
-	test("does not purge exact version when already installed (never re-download)", async () => {
-		const config = {
-			cacheDir: tempDir,
-			version: "8.8.1",
-			isRolling: false,
-			checkForUpdates: false,
+		console.log = (...args: unknown[]) => {
+			captured.push(args.map(String).join(" "));
 		};
-		const installDir = join(tempDir, "c8run-8.8.1");
-		const binaryDir = join(installDir, "c8run-8.8.1");
-		mkdirSync(binaryDir, { recursive: true });
-		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
-
-		await assert.doesNotReject(() => plugin.ensureC8RunInstalled(config));
-
-		assert.strictEqual(
-			existsSync(installDir),
-			true,
-			"exact version install dir should NOT be purged",
-		);
-	});
-
-	test("does not purge alias install when remote ETag matches stored ETag", async () => {
-		const config = {
-			cacheDir: tempDir,
-			version: "8.8",
-			isRolling: true,
-			checkForUpdates: true,
-		};
-		const installDir = join(tempDir, "c8run-8.8");
-		const binaryDir = join(installDir, "c8run-8.8.1");
-		mkdirSync(binaryDir, { recursive: true });
-		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
-		plugin.storeETag(config, '"etag-current"');
-
-		const originalFetch = globalThis.fetch;
-		Object.defineProperty(globalThis, "fetch", {
-			value: async () => ({
-				ok: true,
-				headers: {
-					get: (h: string) => (h === "etag" ? '"etag-current"' : null),
-				},
-			}),
-			writable: true,
-			configurable: true,
-		});
+		const restoreExit = mockProcessExit();
 
 		try {
-			await assert.doesNotReject(() => plugin.ensureC8RunInstalled(config));
-			assert.strictEqual(
-				existsSync(installDir),
-				true,
-				"install dir should NOT be purged when ETag matches",
-			);
+			await plugin.commands.cluster(["start", "8.8.0"]).catch(() => {});
 		} finally {
-			Object.defineProperty(globalThis, "fetch", {
-				value: originalFetch,
-				writable: true,
-				configurable: true,
-			});
+			restoreExit();
+			console.error = originalError;
+			console.log = originalLog;
+			if (previousCacheDir === undefined) delete process.env.C8RUN_CACHE_DIR;
+			else process.env.C8RUN_CACHE_DIR = previousCacheDir;
+			rmSync(tempDir, { recursive: true, force: true });
 		}
-	});
 
-	test("purgeInstalledVersion removes install dir and ETag file", async () => {
-		const config = {
-			cacheDir: tempDir,
-			version: "8.8",
-			isRolling: true,
-			checkForUpdates: true,
-		};
-		const installDir = join(tempDir, "c8run-8.8");
-		const binaryDir = join(installDir, "c8run-8.8.1");
-		mkdirSync(binaryDir, { recursive: true });
-		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
-		plugin.storeETag(config, '"etag-old"');
-
-		assert.strictEqual(
-			plugin.isC8RunInstalled(config),
-			true,
-			"should be installed before test",
-		);
-
-		plugin.purgeInstalledVersion(config);
-
-		assert.strictEqual(
-			existsSync(installDir),
-			false,
-			"install dir should be removed",
-		);
-		assert.strictEqual(
-			plugin.readStoredETag(config),
-			null,
-			"ETag file should be removed",
-		);
-		assert.strictEqual(
-			plugin.isC8RunInstalled(config),
-			false,
-			"should not be installed after purge",
-		);
-	});
-});
-
-// ---------------------------------------------------------------------------
-// parseVersionsFromHtml – dynamic version discovery
-// ---------------------------------------------------------------------------
-
-describe("Cluster Plugin – parseVersionsFromHtml", () => {
-	test("extracts stable and alpha from a realistic listing", () => {
-		// Real-world pattern: 8.7 and 8.8 went GA (have both alpha dirs and X.Y.0/), 8.9 is current alpha
-		// Stable = highest minor NOT in the alpha train (8.7/8.8 graduated, 8.9 is alpha-only → stable is 8.8)
-		const html = `
-      <a href="8.6/">8.6</a>
-      <a href="8.6.11/">8.6.11</a>
-      <a href="8.7/">8.7</a>
-      <a href="8.7.0-alpha5/">8.7.0-alpha5</a>
-      <a href="8.7.0/">8.7.0</a>
-      <a href="8.8.0-alpha2/">8.8.0-alpha2</a>
-      <a href="8.8.0-alpha3/">8.8.0-alpha3</a>
-      <a href="8.8.0/">8.8.0</a>
-      <a href="8.8/">8.8</a>
-      <a href="8.8.1/">8.8.1</a>
-      <a href="8.9.0-alpha1/">8.9.0-alpha1</a>
-      <a href="8.9.0-alpha5/">8.9.0-alpha5</a>
-      <a href="8.9/">8.9</a>
-    `;
-		const result = plugin.parseVersionsFromHtml(html);
-		assert.ok(result, "should return a result");
-		assert.strictEqual(
-			result.stable,
-			"8.8",
-			"stable should be highest minor below the alpha train",
-		);
-		assert.strictEqual(
-			result.alpha,
-			"8.9",
-			"alpha should be highest minor overall",
+		assert.ok(
+			captured.some((line) => line.includes("Failed to spawn c8run:")),
+			"should include the launcher spawn error",
 		);
 	});
 
-	test("when no alphas exist, stable and alpha are the same", () => {
-		const html = `
-      <a href="8.6/">8.6</a>
-      <a href="8.7/">8.7</a>
-      <a href="8.8/">8.8</a>
-    `;
-		const result = plugin.parseVersionsFromHtml(html);
-		assert.ok(result, "should return a result");
-		assert.strictEqual(result.stable, "8.8");
-		assert.strictEqual(result.alpha, "8.8");
-	});
+	test("clears a stale PID record before spawning a replacement cluster", {
+		skip:
+			process.platform === "win32" ||
+			!plugin.platformSupportsProcessSignature(),
+	}, async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
+		const version = "8.8.0";
+		const installDir = join(tempDir, `c8run-${version}`);
+		const pidfile = join(installDir, "camunda.process");
+		const recordPath = join(tempDir, "cluster.pids");
+		const recordStateAtSpawn = join(tempDir, "record-state-at-spawn");
+		const child = spawnIdleNode();
+		const previousCacheDir = process.env.C8RUN_CACHE_DIR;
+		const originalError = console.error;
+		const originalLog = console.log;
+		process.env.C8RUN_CACHE_DIR = tempDir;
+		console.error = () => {};
+		console.log = () => {};
+		const restoreExit = mockProcessExit();
 
-	test("handles future major versions correctly", () => {
-		const html = `
-      <a href="8.8/">8.8</a>
-      <a href="8.9/">8.9</a>
-      <a href="9.0.0-alpha1/">9.0.0-alpha1</a>
-      <a href="9.0/">9.0</a>
-    `;
-		const result = plugin.parseVersionsFromHtml(html);
-		assert.ok(result, "should return a result");
-		assert.strictEqual(
-			result.stable,
-			"8.9",
-			"stable is highest without alpha dirs",
-		);
-		assert.strictEqual(result.alpha, "9.0", "alpha is highest overall");
-	});
-
-	test("returns null for empty or no-match HTML", () => {
-		assert.strictEqual(plugin.parseVersionsFromHtml(""), null);
-		assert.strictEqual(
-			plugin.parseVersionsFromHtml("<html>no versions</html>"),
-			null,
-		);
-	});
-
-	test("deduplicates minor versions", () => {
-		const html = `
-      <a href="8.8/">8.8</a>
-      <a href="8.8/">8.8</a>
-      <a href="8.9.0-alpha1/">8.9.0-alpha1</a>
-      <a href="8.9.0-alpha2/">8.9.0-alpha2</a>
-      <a href="8.9/">8.9</a>
-    `;
-		const result = plugin.parseVersionsFromHtml(html);
-		assert.ok(result);
-		assert.strictEqual(result.stable, "8.8");
-		assert.strictEqual(result.alpha, "8.9");
-	});
-
-	test("graduated alpha: minor with both alphas and GA release is not the alpha train", () => {
-		// 8.9 went GA (8.9.0/ exists), so its alpha dirs are historical.
-		// With no new alpha train above 8.9, stable = alpha = 8.9.
-		const html = `
-      <a href="8.6/">8.6</a>
-      <a href="8.7/">8.7</a>
-      <a href="8.7.0-alpha5/">8.7.0-alpha5</a>
-      <a href="8.7.0/">8.7.0</a>
-      <a href="8.8/">8.8</a>
-      <a href="8.8.0-alpha2/">8.8.0-alpha2</a>
-      <a href="8.8.0/">8.8.0</a>
-      <a href="8.8.1/">8.8.1</a>
-      <a href="8.9.0-alpha1/">8.9.0-alpha1</a>
-      <a href="8.9.0-alpha5/">8.9.0-alpha5</a>
-      <a href="8.9.0/">8.9.0</a>
-      <a href="8.9/">8.9</a>
-    `;
-		const result = plugin.parseVersionsFromHtml(html);
-		assert.ok(result, "should return a result");
-		assert.strictEqual(
-			result.stable,
-			"8.9",
-			"stable should be 8.9 since it has gone GA",
-		);
-		assert.strictEqual(
-			result.alpha,
-			"8.9",
-			"alpha should be 8.9 (highest minor)",
-		);
-	});
-
-	test("graduated minor without an X.Y.0 directory is not the alpha train", () => {
-		// 8.10 has historical alpha dirs and a published patch release (8.10.4/),
-		// but no 8.10.0/ directory. A shipped patch release proves the minor is GA,
-		// so stable must resolve to 8.10 rather than falling back to 8.9.
-		const html = `
-      <a href="8.8/">8.8</a>
-      <a href="8.8.0/">8.8.0</a>
-      <a href="8.9/">8.9</a>
-      <a href="8.9.0/">8.9.0</a>
-      <a href="8.9.5/">8.9.5</a>
-      <a href="8.10/">8.10</a>
-      <a href="8.10.0-alpha1/">8.10.0-alpha1</a>
-      <a href="8.10.0-alpha2/">8.10.0-alpha2</a>
-      <a href="8.10.4/">8.10.4</a>
-    `;
-		const result = plugin.parseVersionsFromHtml(html);
-		assert.ok(result, "should return a result");
-		assert.strictEqual(
-			result.stable,
-			"8.10",
-			"stable should be 8.10 since a patch release has shipped",
-		);
-		assert.strictEqual(result.alpha, "8.10");
-	});
-
-	test("alpha-only minor with no release directories stays in the alpha train across two-digit minors", () => {
-		// 8.10 only has alpha dirs: it is still the alpha train, and 8.9 (numerically
-		// lower, lexically higher) must remain stable.
-		const html = `
-      <a href="8.9/">8.9</a>
-      <a href="8.9.0/">8.9.0</a>
-      <a href="8.10/">8.10</a>
-      <a href="8.10.0-alpha1/">8.10.0-alpha1</a>
-    `;
-		const result = plugin.parseVersionsFromHtml(html);
-		assert.ok(result, "should return a result");
-		assert.strictEqual(result.stable, "8.9");
-		assert.strictEqual(result.alpha, "8.10");
-	});
-
-	test("graduated alpha with new alpha train above", () => {
-		// 8.9 went GA, and 9.0 alphas have started
-		const html = `
-      <a href="8.8/">8.8</a>
-      <a href="8.8.0/">8.8.0</a>
-      <a href="8.9/">8.9</a>
-      <a href="8.9.0-alpha1/">8.9.0-alpha1</a>
-      <a href="8.9.0/">8.9.0</a>
-      <a href="9.0.0-alpha1/">9.0.0-alpha1</a>
-      <a href="9.0/">9.0</a>
-    `;
-		const result = plugin.parseVersionsFromHtml(html);
-		assert.ok(result, "should return a result");
-		assert.strictEqual(
-			result.stable,
-			"8.9",
-			"stable should be 8.9 (GA, below alpha train)",
-		);
-		assert.strictEqual(
-			result.alpha,
-			"9.0",
-			"alpha should be 9.0 (highest minor)",
-		);
-	});
-});
-
-// ---------------------------------------------------------------------------
-// resolveVersion – alias resolution with preferLocal and background freshness
-// ---------------------------------------------------------------------------
-
-describe("Cluster Plugin – resolveVersion", () => {
-	let tempDir: string;
-	let originalFetch: typeof globalThis.fetch;
-
-	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-resolve-"));
-		originalFetch = globalThis.fetch;
-		plugin._resetDynamicAliasCache();
-	});
-
-	afterEach(() => {
-		globalThis.fetch = originalFetch;
-		plugin._resetDynamicAliasCache();
-		rmSync(tempDir, { recursive: true, force: true });
-	});
-
-	function seedInstalledVersion(cacheDir: string, version: string) {
-		// Create a fake c8run installation so readLocalAliasMapping considers the alias valid
-		const installDir = join(cacheDir, `c8run-${version}`, `c8run-${version}`);
-		mkdirSync(installDir, { recursive: true });
-		writeFileSync(join(installDir, C8RUN_BINARY), "fake");
-	}
-
-	function mockFetchWithVersions(html: string) {
-		// @ts-expect-error — mock fetch for testing
-		globalThis.fetch = async () => ({
-			ok: true,
-			text: async () => html,
-		});
-	}
-
-	function mockFetchOffline() {
-		globalThis.fetch = async () => {
-			throw new Error("offline");
-		};
-	}
-
-	test("preferLocal returns cached alias when version is installed", async () => {
-		seedInstalledVersion(tempDir, "8.8");
-		plugin.storeLocalAliasMapping(tempDir, "stable", "8.8");
-
-		// Remote says stable is 8.9, but preferLocal should return 8.8
-		mockFetchWithVersions(`
-      <a href="8.8/">8.8</a><a href="8.8.0/">8.8.0</a>
-      <a href="8.9/">8.9</a><a href="8.9.0/">8.9.0</a>
-    `);
-
-		const resolved = await plugin.resolveVersion("stable", {
-			preferLocal: true,
-			cacheDir: tempDir,
-		});
-		assert.strictEqual(resolved, "8.8", "should use cached alias, not remote");
-	});
-
-	test("without preferLocal, remote takes precedence", async () => {
-		seedInstalledVersion(tempDir, "8.8");
-		plugin.storeLocalAliasMapping(tempDir, "stable", "8.8");
-
-		mockFetchWithVersions(`
-      <a href="8.8/">8.8</a><a href="8.8.0/">8.8.0</a>
-      <a href="8.9/">8.9</a><a href="8.9.0/">8.9.0</a>
-    `);
-
-		const resolved = await plugin.resolveVersion("stable", {
-			cacheDir: tempDir,
-		});
-		assert.strictEqual(resolved, "8.9", "should use remote resolution");
-
-		// Cache should also be updated
-		const cached = readFileSync(
-			join(tempDir, "alias-stable.resolved"),
-			"utf-8",
-		).trim();
-		assert.strictEqual(cached, "8.9", "should update cached alias");
-	});
-
-	test("offline with preferLocal falls back to cached alias", async () => {
-		seedInstalledVersion(tempDir, "8.8");
-		plugin.storeLocalAliasMapping(tempDir, "stable", "8.8");
-		mockFetchOffline();
-
-		const resolved = await plugin.resolveVersion("stable", {
-			preferLocal: true,
-			cacheDir: tempDir,
-		});
-		assert.strictEqual(resolved, "8.8", "should use cached alias when offline");
-	});
-
-	test("offline without preferLocal falls back to cached alias", async () => {
-		seedInstalledVersion(tempDir, "8.8");
-		plugin.storeLocalAliasMapping(tempDir, "stable", "8.8");
-		mockFetchOffline();
-
-		const resolved = await plugin.resolveVersion("stable", {
-			cacheDir: tempDir,
-		});
-		assert.strictEqual(
-			resolved,
-			"8.8",
-			"should fall back to cached alias when offline",
-		);
-	});
-
-	test("offline without a persisted alias uses the package fallback", async () => {
-		mockFetchOffline();
-
-		const resolved = await plugin.resolveVersion("stable", {
-			cacheDir: tempDir,
-		});
-		assert.strictEqual(
-			resolved,
-			"8.10",
-			"should use the package fallback when offline without a cached alias",
-		);
-	});
-
-	test("offline with preferLocal and no persisted alias uses the package fallback", async () => {
-		mockFetchOffline();
-
-		const resolved = await plugin.resolveVersion("stable", {
-			preferLocal: true,
-			cacheDir: tempDir,
-		});
-		assert.strictEqual(
-			resolved,
-			"8.10",
-			"should use the package fallback when starting offline without a cached alias",
-		);
-	});
-
-	test("non-alias version specs pass through unchanged", async () => {
-		const resolved = await plugin.resolveVersion("8.8.5", {
-			cacheDir: tempDir,
-		});
-		assert.strictEqual(resolved, "8.8.5", "non-alias should pass through");
-	});
-
-	test("preferLocal matches installed minor prefix when alias resolves to rolling version (#431)", async () => {
-		// Simulate: alias "stable" → "8.9" (minor/rolling), but installed version is "8.9.5".
-		// The cache dir has c8run-8.9.5, NOT c8run-8.9.
-		// Current bug: readLocalAliasMapping does an exact match on "8.9" → not found → re-downloads.
-		// Fix: should find c8run-8.9.5 because it starts with "8.9."
-		const cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
 		try {
-			// Simulate installed version 8.9.5 (full semver directory)
-			const installDir = join(cacheDir, "c8run-8.9.5", "c8run-8.9.5");
+			await waitForChildStart(child);
+			assert.ok(child.pid, "spawned child must have a PID");
+			const pid = child.pid;
+			const priorRecord = await liveSelfRecord({ version, pid });
+			const priorSignature = priorRecord.signatures[pid];
+
 			mkdirSync(installDir, { recursive: true });
-			writeFileSync(join(installDir, C8RUN_BINARY), "fake");
-
-			// Simulate the alias cache: stable → 8.9 (minor version pattern)
-			plugin.storeLocalAliasMapping(cacheDir, "stable", "8.9");
-
-			// Remote is unreachable — preferLocal should still find the installed version
-			mockFetchOffline();
-
-			const resolved = await plugin.resolveVersion("stable", {
-				preferLocal: true,
-				cacheDir,
+			writeFileSync(pidfile, String(pid));
+			plugin.writeRunningClusterRecord(tempDir, {
+				version,
+				pids: [pid],
+				signatures: { [pid]: `${priorSignature}-previous-owner` },
 			});
+			writeFileSync(
+				join(installDir, C8RUN_BINARY),
+				`#!/bin/sh\nif grep -q previous-owner "${recordPath}"; then printf present > "${recordStateAtSpawn}"; else printf cleared > "${recordStateAtSpawn}"; fi\nexit 1\n`,
+				{ mode: 0o755 },
+			);
+
+			await plugin.commands.cluster(["start", version]).catch(() => {});
+
 			assert.strictEqual(
-				resolved,
-				"8.9.5",
-				"should find installed 8.9.5 when alias maps to rolling 8.9",
+				readFileSync(recordStateAtSpawn, "utf-8"),
+				"cleared",
+				"a replacement must not inherit a stale PID signature if startup is interrupted",
 			);
 		} finally {
-			rmSync(cacheDir, { recursive: true, force: true });
-		}
-	});
-});
-
-// ---------------------------------------------------------------------------
-// checkBackgroundAliasFreshness
-// ---------------------------------------------------------------------------
-
-describe("Cluster Plugin – checkBackgroundAliasFreshness", () => {
-	let originalFetch: typeof globalThis.fetch;
-	let loggedMessages: string[];
-	let originalC8ctl: typeof globalThis.c8ctl;
-
-	beforeEach(() => {
-		originalFetch = globalThis.fetch;
-		originalC8ctl = globalThis.c8ctl;
-		loggedMessages = [];
-		globalThis.c8ctl = {
-			// @ts-expect-error — partial Logger mock for testing
-			getLogger: () => ({
-				info: (msg: string) => loggedMessages.push(msg),
-				warn: () => {},
-				error: () => {},
-				debug: () => {},
-			}),
-		};
-		plugin._resetDynamicAliasCache();
-	});
-
-	afterEach(() => {
-		globalThis.fetch = originalFetch;
-		globalThis.c8ctl = originalC8ctl;
-		plugin._resetDynamicAliasCache();
-	});
-
-	test("prints hint when remote alias differs from resolved version", async () => {
-		// @ts-expect-error — mock fetch
-		globalThis.fetch = async () => ({
-			ok: true,
-			text: async () => `
-        <a href="8.8/">8.8</a><a href="8.8.0/">8.8.0</a>
-        <a href="8.9/">8.9</a><a href="8.9.0/">8.9.0</a>
-      `,
-		});
-
-		await plugin.checkBackgroundAliasFreshness("stable", "8.8");
-
-		assert.ok(
-			loggedMessages.some(
-				(m: string) =>
-					m.includes("newer") &&
-					m.includes("8.9") &&
-					m.includes("cluster install"),
-			),
-			`Should print upgrade hint, got: ${loggedMessages.join("; ")}`,
-		);
-	});
-
-	test("does not print hint when resolved version is a concrete pin in the same minor (#434)", async () => {
-		// Remote alpha train: 8.10 has alpha dirs but no GA yet → alpha alias = 8.10.
-		// Local alpha resolved to the concrete pin 8.10.0-alpha1 (same minor line).
-		// @ts-expect-error — mock fetch
-		globalThis.fetch = async () => ({
-			ok: true,
-			text: async () => `
-        <a href="8.9/">8.9</a><a href="8.9.0/">8.9.0</a>
-        <a href="8.10/">8.10</a><a href="8.10.0-alpha1/">8.10.0-alpha1</a>
-      `,
-		});
-
-		await plugin.checkBackgroundAliasFreshness("alpha", "8.10.0-alpha1");
-
-		assert.strictEqual(
-			loggedMessages.filter((m: string) => m.includes("newer")).length,
-			0,
-			"Should not print upgrade hint when the resolved pin is in the same minor line",
-		);
-	});
-
-	test("does not print hint when remote alias matches resolved version", async () => {
-		// @ts-expect-error — mock fetch
-		globalThis.fetch = async () => ({
-			ok: true,
-			text: async () => `
-        <a href="8.9/">8.9</a><a href="8.9.0/">8.9.0</a>
-      `,
-		});
-
-		await plugin.checkBackgroundAliasFreshness("stable", "8.9");
-
-		assert.strictEqual(
-			loggedMessages.filter((m: string) => m.includes("newer")).length,
-			0,
-			"Should not print upgrade hint when versions match",
-		);
-	});
-
-	test("does not persist alias mapping (start remains deterministic)", async () => {
-		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-bg-"));
-		try {
-			// Seed a cached alias file pointing to 8.8
-			plugin.storeLocalAliasMapping(tempDir, "stable", "8.8");
-
-			// @ts-expect-error — mock fetch: remote says stable is 8.9
-			globalThis.fetch = async () => ({
-				ok: true,
-				text: async () => `
-          <a href="8.8/">8.8</a><a href="8.8.0/">8.8.0</a>
-          <a href="8.9/">8.9</a><a href="8.9.0/">8.9.0</a>
-        `,
-			});
-
-			await plugin.checkBackgroundAliasFreshness("stable", "8.8");
-
-			// The alias file should still point to 8.8 — not overwritten to 8.9
-			const cached = readFileSync(
-				join(tempDir, "alias-stable.resolved"),
-				"utf-8",
-			).trim();
-			assert.strictEqual(
-				cached,
-				"8.8",
-				"background check must not update persisted alias",
-			);
-		} finally {
+			restoreExit();
+			console.error = originalError;
+			console.log = originalLog;
+			if (previousCacheDir === undefined) delete process.env.C8RUN_CACHE_DIR;
+			else process.env.C8RUN_CACHE_DIR = previousCacheDir;
+			if (child.pid && plugin.isPidAlive(child.pid)) {
+				try {
+					process.kill(child.pid, "SIGKILL");
+				} catch {
+					// already gone
+				}
+			}
 			rmSync(tempDir, { recursive: true, force: true });
 		}
 	});
+});
 
-	test("stays silent when offline (fetch throws)", async () => {
-		globalThis.fetch = async () => {
-			throw new Error("Network unreachable");
+// ---------------------------------------------------------------------------
+// flushStartHints
+// ---------------------------------------------------------------------------
+
+describe("Cluster Plugin – flushStartHints", () => {
+	test("waits for pending start hints before a failed start exits", async () => {
+		const printed: string[] = [];
+		const config = {
+			_aliasHintPromise: new Promise<void>((resolve) =>
+				setTimeout(() => {
+					printed.push("alias hint");
+					resolve();
+				}, 20),
+			),
+			_hintPromise: Promise.resolve().then(() => {
+				printed.push("rolling hint");
+			}),
 		};
 
-		await assert.doesNotReject(
-			() => plugin.checkBackgroundAliasFreshness("stable", "8.8"),
-			"should swallow network errors",
-		);
+		await plugin.flushStartHints(config, 1000);
 
-		assert.strictEqual(
-			loggedMessages.length,
-			0,
-			"should not log anything when offline",
-		);
+		assert.deepStrictEqual(printed.sort(), ["alias hint", "rolling hint"]);
 	});
 
-	test("stays silent when server returns non-OK", async () => {
-		// @ts-expect-error — mock fetch
-		globalThis.fetch = async () => ({ ok: false, text: async () => "" });
+	test("gives up after the timeout when a hint never settles", async () => {
+		const config = { _aliasHintPromise: new Promise(() => {}) };
+		const started = Date.now();
 
-		await plugin.checkBackgroundAliasFreshness("stable", "8.8");
+		await plugin.flushStartHints(config, 50);
 
-		assert.strictEqual(
-			loggedMessages.length,
-			0,
-			"should not log anything on non-OK response",
+		assert.ok(
+			Date.now() - started < 1000,
+			"must not block the failed start beyond the timeout",
 		);
 	});
 });
@@ -1670,6 +608,7 @@ describe("Cluster Plugin – clusterStatus", () => {
 
 	test('reports "starting or unresponsive" when marker exists but health unreachable', async () => {
 		writeFileSync(join(tempDir, "cluster.active"), "running");
+		writeFileSync(join(tempDir, "cluster.version"), "8.9");
 
 		await plugin.clusterStatus(tempDir);
 		const output = captured.join("\n");
@@ -1776,83 +715,6 @@ describe("Cluster Plugin – clusterStatus", () => {
 });
 
 // ---------------------------------------------------------------------------
-// listInstalledVersions
-// ---------------------------------------------------------------------------
-
-describe("Cluster Plugin – listInstalledVersions", () => {
-	let tempDir: string;
-	let captured: string[];
-	let originalLog: typeof console.log;
-
-	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
-		captured = [];
-		originalLog = console.log;
-		console.log = (...args: unknown[]) => {
-			captured.push(args.map(String).join(" "));
-		};
-	});
-
-	afterEach(() => {
-		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
-		console.log = originalLog;
-	});
-
-	test("reports no versions when cache dir is empty", async () => {
-		await plugin.listInstalledVersions(tempDir);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("No versions installed"),
-			"Should report no versions",
-		);
-	});
-
-	test("reports no versions when cache dir does not exist", async () => {
-		await plugin.listInstalledVersions(join(tempDir, "nonexistent"));
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("No versions installed"),
-			"Should report no versions for missing dir",
-		);
-	});
-
-	test("lists installed version directories", async () => {
-		mkdirSync(join(tempDir, "c8run-8.8"), { recursive: true });
-		mkdirSync(join(tempDir, "c8run-8.9"), { recursive: true });
-
-		await plugin.listInstalledVersions(tempDir);
-		const output = captured.join("\n");
-		assert.ok(output.includes("8.8"), "Should list installed version 8.8");
-		assert.ok(output.includes("8.9"), "Should list installed version 8.9");
-	});
-
-	test("sorts versions numerically (8.9 before 8.10)", async () => {
-		mkdirSync(join(tempDir, "c8run-8.10"), { recursive: true });
-		mkdirSync(join(tempDir, "c8run-8.9"), { recursive: true });
-		mkdirSync(join(tempDir, "c8run-8.6"), { recursive: true });
-
-		await plugin.listInstalledVersions(tempDir);
-		const output = captured.join("\n");
-		const idx6 = output.indexOf("8.6");
-		const idx9 = output.indexOf("8.9");
-		const idx10 = output.indexOf("8.10");
-		assert.ok(idx6 < idx9, "8.6 should appear before 8.9");
-		assert.ok(idx9 < idx10, "8.9 should appear before 8.10");
-	});
-
-	test("always shows version aliases section", async () => {
-		await plugin.listInstalledVersions(tempDir);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("Version aliases"),
-			"Should show version aliases section",
-		);
-		assert.ok(/alpha\s+→/.test(output), "Should show alpha alias");
-		assert.ok(/stable\s+→/.test(output), "Should show stable alias");
-	});
-});
-
-// ---------------------------------------------------------------------------
 // cluster command – status and list subcommands via commands export
 // ---------------------------------------------------------------------------
 
@@ -1902,691 +764,6 @@ describe("Cluster Plugin – status and list subcommands", () => {
 		assert.ok(
 			!output.includes("Usage:"),
 			"list subcommand should not print usage",
-		);
-	});
-
-	test("usage mentions status subcommand", async () => {
-		await plugin.commands.cluster([]);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("status"),
-			'Usage should mention "status" subcommand',
-		);
-	});
-
-	test("usage mentions list subcommand", async () => {
-		await plugin.commands.cluster([]);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("list"),
-			'Usage should mention "list" subcommand',
-		);
-	});
-
-	test("usage mentions logs subcommand", async () => {
-		await plugin.commands.cluster([]);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("logs"),
-			'Usage should mention "logs" subcommand',
-		);
-	});
-
-	test("usage mentions list-remote subcommand", async () => {
-		await plugin.commands.cluster([]);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("list-remote"),
-			'Usage should mention "list-remote" subcommand',
-		);
-	});
-
-	test("usage mentions install subcommand", async () => {
-		await plugin.commands.cluster([]);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("install"),
-			'Usage should mention "install" subcommand',
-		);
-	});
-
-	test("usage mentions delete subcommand", async () => {
-		await plugin.commands.cluster([]);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("delete"),
-			'Usage should mention "delete" subcommand',
-		);
-	});
-
-	test("usage shows stable as default alias", async () => {
-		await plugin.commands.cluster([]);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("default: stable"),
-			"Usage should show stable as the default",
-		);
-	});
-
-	test("stop usage does not show a [<version>] argument", async () => {
-		await plugin.commands.cluster([]);
-		const output = captured.join("\n");
-		// The stop line should just be 'c8ctl cluster stop' with no version arg
-		const stopLine = output.split("\n").find((l) => l.includes("cluster stop"));
-		assert.ok(stopLine, "Should have a stop usage line");
-		assert.ok(
-			!stopLine?.includes("[<version>]"),
-			"stop usage should not show [<version>]",
-		);
-	});
-});
-
-// ---------------------------------------------------------------------------
-// deleteVersion
-// ---------------------------------------------------------------------------
-
-describe("Cluster Plugin – deleteVersion", () => {
-	let tempDir: string;
-	let captured: string[];
-	let originalLog: typeof console.log;
-	let originalWarn: typeof console.warn;
-	let originalError: typeof console.error;
-	let originalExit: typeof process.exit;
-
-	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
-		captured = [];
-		originalLog = console.log;
-		originalWarn = console.warn;
-		originalError = console.error;
-		originalExit = process.exit;
-		console.log = (...args: unknown[]) => {
-			captured.push(args.map(String).join(" "));
-		};
-		console.warn = (...args: unknown[]) => {
-			captured.push(args.map(String).join(" "));
-		};
-		console.error = (...args: unknown[]) => {
-			captured.push(args.map(String).join(" "));
-		};
-	});
-
-	afterEach(() => {
-		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
-		console.log = originalLog;
-		console.warn = originalWarn;
-		console.error = originalError;
-		process.exit = originalExit;
-	});
-
-	test("removes an installed version", async () => {
-		const installDir = join(tempDir, "c8run-8.8");
-		const binaryDir = join(installDir, "c8run-8.8.1");
-		mkdirSync(binaryDir, { recursive: true });
-		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
-
-		await plugin.deleteVersion(tempDir, "8.8");
-		assert.strictEqual(
-			existsSync(installDir),
-			false,
-			"install dir should be removed",
-		);
-	});
-
-	test("warns when version is not installed", async () => {
-		await plugin.deleteVersion(tempDir, "9.9");
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("not installed"),
-			"Should warn that version is not installed",
-		);
-	});
-
-	test("prevents deleting a currently running version", async () => {
-		const installDir = join(tempDir, "c8run-8.8");
-		const binaryDir = join(installDir, "c8run-8.8.1");
-		mkdirSync(binaryDir, { recursive: true });
-		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
-		writeFileSync(join(tempDir, "cluster.active"), "running");
-		writeFileSync(join(tempDir, "cluster.version"), "8.8");
-		// Live pidfile so isVersionRunning() returns true
-		writeFileSync(join(binaryDir, "camunda.process"), String(process.pid));
-
-		let exitCalled = false;
-		const restoreExit = mockProcessExit(() => {
-			exitCalled = true;
-		});
-
-		try {
-			await assert.rejects(() => plugin.deleteVersion(tempDir, "8.8"), /exit/);
-			assert.ok(
-				exitCalled,
-				"Should call process.exit when trying to delete running version",
-			);
-		} finally {
-			restoreExit();
-		}
-	});
-
-	test("prevents deleting when pidfiles indicate a running cluster but marker is missing", async () => {
-		const binaryDir = join(tempDir, "c8run-8.8", "c8run-8.8.1");
-		mkdirSync(binaryDir, { recursive: true });
-		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
-		// No marker files — only a live pidfile
-		writeFileSync(join(binaryDir, "camunda.process"), String(process.pid));
-
-		const restoreExit = mockProcessExit(() => {});
-
-		try {
-			await plugin.deleteVersion(tempDir, "8.8").catch(() => {});
-			const output = captured.join("\n");
-			assert.ok(
-				output.includes("marker is missing"),
-				"Should error about missing marker when processes are detected",
-			);
-		} finally {
-			restoreExit();
-		}
-	});
-
-	test("prevents deleting when cluster.active exists but cluster.version is missing and pidfiles present", async () => {
-		const binaryDir = join(tempDir, "c8run-8.8", "c8run-8.8.1");
-		mkdirSync(binaryDir, { recursive: true });
-		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
-		// Partial marker state: active exists but version file is absent
-		writeFileSync(join(tempDir, "cluster.active"), "");
-		writeFileSync(join(binaryDir, "camunda.process"), String(process.pid));
-
-		const restoreExit = mockProcessExit(() => {});
-
-		try {
-			await plugin.deleteVersion(tempDir, "8.8").catch(() => {});
-			const output = captured.join("\n");
-			assert.ok(
-				output.includes("marker is missing"),
-				"Should error about missing marker when cluster.version is absent",
-			);
-		} finally {
-			restoreExit();
-		}
-	});
-});
-
-// ---------------------------------------------------------------------------
-// purgeClusterData
-// ---------------------------------------------------------------------------
-
-describe("Cluster Plugin – purgeClusterData", () => {
-	let tempDir: string;
-	let captured: string[];
-	let originalLog: typeof console.log;
-	let originalWarn: typeof console.warn;
-	let originalError: typeof console.error;
-	let originalExit: typeof process.exit;
-
-	function makeFakeInstall(
-		cacheDir: string,
-		version: string,
-		versionDir: string,
-	) {
-		const binaryDir = join(cacheDir, `c8run-${version}`, versionDir);
-		mkdirSync(binaryDir, { recursive: true });
-		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
-		// camunda-data dir (history data + app state)
-		mkdirSync(join(binaryDir, "camunda-data"), { recursive: true });
-		writeFileSync(join(binaryDir, "camunda-data", "elasticsearch.db"), "data");
-		// camunda-zeebe-* dir with data subdir (Zeebe journal)
-		const zeebeDir = join(binaryDir, `camunda-zeebe-${versionDir}`);
-		mkdirSync(join(zeebeDir, "data"), { recursive: true });
-		writeFileSync(join(zeebeDir, "data", "raft.log"), "journal");
-		mkdirSync(join(zeebeDir, "lib"), { recursive: true });
-		writeFileSync(join(zeebeDir, "lib", "zeebe.jar"), "binary");
-		return binaryDir;
-	}
-
-	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
-		captured = [];
-		originalLog = console.log;
-		originalWarn = console.warn;
-		originalError = console.error;
-		originalExit = process.exit;
-		console.log = (...args: unknown[]) =>
-			captured.push(args.map(String).join(" "));
-		console.warn = (...args: unknown[]) =>
-			captured.push(args.map(String).join(" "));
-		console.error = (...args: unknown[]) =>
-			captured.push(args.map(String).join(" "));
-	});
-
-	afterEach(() => {
-		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
-		console.log = originalLog;
-		console.warn = originalWarn;
-		console.error = originalError;
-		process.exit = originalExit;
-	});
-
-	test("deletes camunda-data and zeebe data dirs, preserves binary and zeebe lib", async () => {
-		const binaryDir = makeFakeInstall(tempDir, "8.9", "c8run-8.9.9");
-
-		await plugin.purgeClusterData(tempDir, "8.9");
-
-		assert.strictEqual(
-			existsSync(join(binaryDir, "camunda-data")),
-			false,
-			"camunda-data should be removed",
-		);
-		const zeebeDataDir = join(binaryDir, "camunda-zeebe-c8run-8.9.9", "data");
-		assert.strictEqual(
-			existsSync(zeebeDataDir),
-			false,
-			"zeebe data dir should be removed",
-		);
-		assert.ok(
-			existsSync(join(binaryDir, C8RUN_BINARY)),
-			"binary should be preserved",
-		);
-		assert.ok(
-			existsSync(join(binaryDir, "camunda-zeebe-c8run-8.9.9", "lib")),
-			"zeebe lib should be preserved",
-		);
-	});
-
-	test("logs what was deleted and what was preserved", async () => {
-		makeFakeInstall(tempDir, "8.9", "c8run-8.9.9");
-
-		await plugin.purgeClusterData(tempDir, "8.9");
-
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("purged") ||
-				output.includes("deleted") ||
-				output.includes("Purged") ||
-				output.includes("Deleted"),
-			"Should log what was deleted",
-		);
-		assert.ok(
-			output.includes("preserved") ||
-				output.includes("intact") ||
-				output.includes("binary"),
-			"Should mention what was preserved",
-		);
-	});
-
-	test("purges leftover data when the install dir survives but the binary is gone", async () => {
-		const binaryDir = makeFakeInstall(tempDir, "8.9", "c8run-8.9.9");
-		// Simulate a partial/corrupt install: the binary is gone but the install
-		// dir and its runtime data remain (e.g. the orphan case in #560).
-		rmSync(join(binaryDir, C8RUN_BINARY));
-		assert.strictEqual(
-			plugin.isC8RunInstalled({ cacheDir: tempDir, version: "8.9" }),
-			false,
-			"precondition: the binary must be absent",
-		);
-
-		await plugin.purgeClusterData(tempDir, "8.9");
-
-		assert.strictEqual(
-			existsSync(join(binaryDir, "camunda-data")),
-			false,
-			"camunda-data must be purged even with the binary missing",
-		);
-		assert.strictEqual(
-			existsSync(join(binaryDir, "camunda-zeebe-c8run-8.9.9", "data")),
-			false,
-			"zeebe data must be purged even with the binary missing",
-		);
-	});
-
-	test("errors and exits when version is not installed", async () => {
-		const restoreExit = mockProcessExit(() => {});
-		try {
-			await assert.rejects(
-				() => plugin.purgeClusterData(tempDir, "9.9"),
-				/exit/,
-			);
-			const output = captured.join("\n");
-			assert.ok(
-				output.includes("not installed") || output.includes("9.9"),
-				"Should report version not found",
-			);
-		} finally {
-			restoreExit();
-		}
-	});
-
-	test("works when camunda-data does not exist (e.g. never started)", async () => {
-		const binaryDir = join(tempDir, "c8run-8.9", "c8run-8.9.9");
-		mkdirSync(binaryDir, { recursive: true });
-		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
-
-		// Should not throw even with no data dirs to delete
-		await plugin.purgeClusterData(tempDir, "8.9");
-
-		const output = captured.join("\n");
-		assert.ok(output.length > 0, "Should produce some output");
-	});
-
-	test("rejects invalid version spec (path traversal attempt)", async () => {
-		await assert.rejects(
-			() => plugin.purgeClusterData(tempDir, "../evil"),
-			/Invalid version/,
-		);
-	});
-
-	test("rejects version spec with double-dot sequence", async () => {
-		await assert.rejects(
-			() => plugin.purgeClusterData(tempDir, "8..9"),
-			/Invalid version/,
-		);
-	});
-
-	test("purges successfully even when a different version is currently running", async () => {
-		const binaryDir = makeFakeInstall(tempDir, "8.9", "c8run-8.9.9");
-		// Simulate version 8.10 running (different from the 8.9 we are purging)
-		writeFileSync(join(tempDir, "cluster.active"), "");
-		writeFileSync(join(tempDir, "cluster.version"), "8.10");
-		const runningVersionDir = join(tempDir, "c8run-8.10");
-		mkdirSync(runningVersionDir, { recursive: true });
-		writeFileSync(
-			join(runningVersionDir, "camunda.process"),
-			String(process.pid),
-		);
-
-		// 8.9's data dirs should be deleted without error
-		await plugin.purgeClusterData(tempDir, "8.9");
-
-		assert.strictEqual(
-			existsSync(join(binaryDir, "camunda-data")),
-			false,
-			"8.9 camunda-data should be purged regardless of 8.10 running",
-		);
-		// 8.10's directory should be untouched
-		assert.ok(
-			existsSync(runningVersionDir),
-			"Running version directory should be untouched",
-		);
-	});
-
-	test("errors and exits when the target version is currently running", async () => {
-		const binaryDir = makeFakeInstall(tempDir, "8.9", "c8run-8.9.9");
-		writeFileSync(join(tempDir, "cluster.active"), "");
-		writeFileSync(join(tempDir, "cluster.version"), "8.9");
-		// Live pidfile so isVersionRunning() returns true
-		writeFileSync(join(binaryDir, "camunda.process"), String(process.pid));
-
-		const restoreExit = mockProcessExit(() => {});
-		try {
-			await assert.rejects(
-				() => plugin.purgeClusterData(tempDir, "8.9"),
-				/exit/,
-			);
-			const output = captured.join("\n");
-			assert.ok(
-				output.includes("running") || output.includes("Stop"),
-				"Should tell the user to stop the cluster first",
-			);
-			assert.ok(
-				output.includes("--purge"),
-				"Should hint at cluster stop --purge",
-			);
-		} finally {
-			restoreExit();
-		}
-	});
-
-	test("purges successfully when marker is stale (no live process)", async () => {
-		const binaryDir = makeFakeInstall(tempDir, "8.9", "c8run-8.9.9");
-		// Marker files exist but no .process file → cluster is not actually running
-		writeFileSync(join(tempDir, "cluster.active"), "");
-		writeFileSync(join(tempDir, "cluster.version"), "8.9");
-
-		await plugin.purgeClusterData(tempDir, "8.9");
-
-		assert.strictEqual(
-			existsSync(join(binaryDir, "camunda-data")),
-			false,
-			"camunda-data should be deleted despite stale marker",
-		);
-	});
-
-	test("prevents purge when pidfiles indicate a running cluster but marker is missing", async () => {
-		const binaryDir = makeFakeInstall(tempDir, "8.9", "c8run-8.9.9");
-		// No marker files — only a live pidfile
-		writeFileSync(join(binaryDir, "camunda.process"), String(process.pid));
-
-		const restoreExit = mockProcessExit(() => {});
-		try {
-			await plugin.purgeClusterData(tempDir, "8.9").catch(() => {});
-			const output = captured.join("\n");
-			assert.ok(
-				output.includes("marker is missing"),
-				"Should error about missing marker when processes are detected",
-			);
-		} finally {
-			restoreExit();
-		}
-	});
-
-	test("prevents purge when cluster.active exists but cluster.version is missing and pidfiles present", async () => {
-		const binaryDir = makeFakeInstall(tempDir, "8.9", "c8run-8.9.9");
-		// Partial marker state: active exists but version file is absent
-		writeFileSync(join(tempDir, "cluster.active"), "");
-		writeFileSync(join(binaryDir, "camunda.process"), String(process.pid));
-
-		const restoreExit = mockProcessExit(() => {});
-		try {
-			await plugin.purgeClusterData(tempDir, "8.9").catch(() => {});
-			const output = captured.join("\n");
-			assert.ok(
-				output.includes("marker is missing"),
-				"Should error about missing marker when cluster.version is absent",
-			);
-		} finally {
-			restoreExit();
-		}
-	});
-
-	test("deletes data dirs from multiple camunda-zeebe-* subdirectories", async () => {
-		const binaryDir = makeFakeInstall(tempDir, "8.9", "c8run-8.9.9");
-		// Add a second zeebe distribution dir
-		const zeebeDir2 = join(binaryDir, "camunda-zeebe-connector-8.9.9");
-		mkdirSync(join(zeebeDir2, "data"), { recursive: true });
-		writeFileSync(join(zeebeDir2, "data", "raft.log"), "journal");
-		mkdirSync(join(zeebeDir2, "lib"), { recursive: true });
-		writeFileSync(join(zeebeDir2, "lib", "connector.jar"), "binary");
-
-		await plugin.purgeClusterData(tempDir, "8.9");
-
-		assert.strictEqual(
-			existsSync(join(binaryDir, "camunda-zeebe-c8run-8.9.9", "data")),
-			false,
-			"First zeebe data dir should be deleted",
-		);
-		assert.strictEqual(
-			existsSync(join(zeebeDir2, "data")),
-			false,
-			"Second zeebe data dir should also be deleted",
-		);
-		assert.ok(
-			existsSync(join(zeebeDir2, "lib")),
-			"Second zeebe lib dir should be preserved",
-		);
-	});
-
-	test("handles camunda-zeebe-* dir that has no data subdir (lib-only)", async () => {
-		const binaryDir = join(tempDir, "c8run-8.9", "c8run-8.9.9");
-		mkdirSync(binaryDir, { recursive: true });
-		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
-		const zeebeDir = join(binaryDir, "camunda-zeebe-8.9.9");
-		mkdirSync(join(zeebeDir, "lib"), { recursive: true });
-		writeFileSync(join(zeebeDir, "lib", "zeebe.jar"), "binary");
-		// No data subdir created
-
-		await plugin.purgeClusterData(tempDir, "8.9");
-
-		assert.ok(
-			existsSync(join(zeebeDir, "lib")),
-			"zeebe lib should remain untouched",
-		);
-	});
-});
-
-// ---------------------------------------------------------------------------
-// listRemoteVersions
-// ---------------------------------------------------------------------------
-
-describe("Cluster Plugin – listRemoteVersions", () => {
-	let captured: string[];
-	let originalLog: typeof console.log;
-	let originalFetch: typeof globalThis.fetch;
-
-	beforeEach(() => {
-		captured = [];
-		originalLog = console.log;
-		console.log = (...args: unknown[]) => {
-			captured.push(args.map(String).join(" "));
-		};
-		originalFetch = globalThis.fetch;
-	});
-
-	afterEach(() => {
-		console.log = originalLog;
-		Object.defineProperty(globalThis, "fetch", {
-			value: originalFetch,
-			writable: true,
-			configurable: true,
-		});
-	});
-
-	test("lists versions from remote HTML listing", async () => {
-		Object.defineProperty(globalThis, "fetch", {
-			value: async () => ({
-				ok: true,
-				text: async () => `
-          <a href="8.6/">8.6</a>
-          <a href="8.7/">8.7</a>
-          <a href="8.8/">8.8</a>
-          <a href="8.9.0-alpha1/">8.9.0-alpha1</a>
-          <a href="8.9/">8.9</a>
-        `,
-			}),
-			writable: true,
-			configurable: true,
-		});
-
-		await plugin.listRemoteVersions();
-		const output = captured.join("\n");
-		assert.ok(output.includes("8.6"), "Should list version 8.6");
-		assert.ok(output.includes("8.8"), "Should list version 8.8");
-		assert.ok(output.includes("8.9.0-alpha1"), "Should list alpha version");
-		assert.ok(output.includes("Available versions"), "Should have a header");
-	});
-
-	test("sorts versions numerically (8.9 before 8.10, alpha2 before alpha10)", async () => {
-		Object.defineProperty(globalThis, "fetch", {
-			value: async () => ({
-				ok: true,
-				text: async () => `
-          <a href="8.10/">8.10</a>
-          <a href="8.9/">8.9</a>
-          <a href="8.9.0-alpha10/">8.9.0-alpha10</a>
-          <a href="8.9.0-alpha2/">8.9.0-alpha2</a>
-        `,
-			}),
-			writable: true,
-			configurable: true,
-		});
-
-		await plugin.listRemoteVersions();
-		const output = captured.join("\n");
-		const alpha2Idx = output.indexOf("8.9.0-alpha2");
-		const alpha10Idx = output.indexOf("8.9.0-alpha10");
-		const v9Idx =
-			output.indexOf("8.9\n") >= 0
-				? output.indexOf("8.9\n")
-				: output.indexOf("  8.9");
-		const v10Idx = output.indexOf("8.10");
-		assert.ok(alpha2Idx < alpha10Idx, "alpha2 should appear before alpha10");
-		assert.ok(v9Idx < v10Idx, "8.9 should appear before 8.10");
-	});
-
-	test("exits with error when network fails", async () => {
-		Object.defineProperty(globalThis, "fetch", {
-			value: async () => {
-				throw new Error("Network error");
-			},
-			writable: true,
-			configurable: true,
-		});
-
-		let exitCalled = false;
-		const restoreExit = mockProcessExit(() => {
-			exitCalled = true;
-		});
-
-		try {
-			await assert.rejects(() => plugin.listRemoteVersions(), /exit/);
-			assert.ok(exitCalled, "Should exit on network error");
-		} finally {
-			restoreExit();
-		}
-	});
-});
-
-// ---------------------------------------------------------------------------
-// streamLogs
-// ---------------------------------------------------------------------------
-
-describe("Cluster Plugin – streamLogs", () => {
-	let tempDir: string;
-	let captured: string[];
-	let originalLog: typeof console.log;
-	let originalWarn: typeof console.warn;
-
-	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
-		captured = [];
-		originalLog = console.log;
-		originalWarn = console.warn;
-		console.log = (...args: unknown[]) => {
-			captured.push(args.map(String).join(" "));
-		};
-		console.warn = (...args: unknown[]) => {
-			captured.push(args.map(String).join(" "));
-		};
-	});
-
-	afterEach(() => {
-		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
-		console.log = originalLog;
-		console.warn = originalWarn;
-	});
-
-	test("warns when no cluster is running", async () => {
-		await plugin.streamLogs(tempDir);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("No cluster is currently running"),
-			"Should warn no cluster running",
-		);
-	});
-
-	test("warns when no log files found", async () => {
-		writeFileSync(join(tempDir, "cluster.active"), "running");
-		writeFileSync(join(tempDir, "cluster.version"), "8.8");
-
-		// Create an install dir with a binary but no log dir
-		const binaryDir = join(tempDir, "c8run-8.8", "c8run-8.8.1");
-		mkdirSync(binaryDir, { recursive: true });
-		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
-
-		await plugin.streamLogs(tempDir);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("No log files found"),
-			"Should warn about missing log files",
 		);
 	});
 });
@@ -2705,11 +882,20 @@ describe("Cluster Plugin – logs, list-remote, install, delete subcommands", ()
 
 	test("install subcommand does not print usage", async () => {
 		const restoreExit = mockProcessExit();
+		// The stubbed fetch fails every download attempt; keep the retries but
+		// not their real backoff, which made this test take 14 s (#1008).
+		const originalRetryDelay = process.env.C8CTL_C8RUN_DOWNLOAD_RETRY_DELAY_MS;
+		process.env.C8CTL_C8RUN_DOWNLOAD_RETRY_DELAY_MS = "1";
 
 		try {
 			await plugin.commands.cluster(["install", "8.8"]).catch(() => {});
 		} finally {
 			restoreExit();
+			if (originalRetryDelay === undefined) {
+				delete process.env.C8CTL_C8RUN_DOWNLOAD_RETRY_DELAY_MS;
+			} else {
+				process.env.C8CTL_C8RUN_DOWNLOAD_RETRY_DELAY_MS = originalRetryDelay;
+			}
 		}
 		const output = captured.join("\n");
 		assert.ok(
@@ -2775,22 +961,25 @@ describe("Cluster Plugin – logs, list-remote, install, delete subcommands", ()
 	}) {
 		const cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-stop-purge-"));
 		const installDir = join(cacheDir, "c8run-8.9", "c8run-8.9.1");
+		const componentMetadata = join(
+			installDir,
+			"camunda-zeebe-8.9.1",
+			"bin",
+			"camunda",
+		);
 		const dataDirs = [
 			join(installDir, "camunda-data"),
 			join(installDir, "camunda-zeebe-8.9.1", "data"),
 		];
 		for (const d of dataDirs) mkdirSync(d, { recursive: true });
 		const readyFile = join(cacheDir, "ready");
-		// Short sleeps in a loop (no long-lived background child) so nothing leaks
-		// once the shell exits; `touch` runs only after the trap is installed.
-		const slow = spawn(
-			"sh",
-			[
-				"-c",
-				`trap "sleep 1; exit 0" TERM; touch "${readyFile}"; while :; do sleep 0.1; done`,
-			],
-			{ stdio: "ignore" },
+		mkdirSync(dirname(componentMetadata), { recursive: true });
+		writeFileSync(
+			componentMetadata,
+			`#!/bin/sh\ntrap "sleep 1; exit 0" TERM\ntouch "${readyFile}"\nwhile :; do sleep 0.1; done\n`,
+			{ mode: 0o755 },
 		);
+		const slow = spawn(componentMetadata, [], { stdio: "ignore" });
 		const pid = slow.pid;
 		assert.ok(pid, "slow process should have a pid");
 		const ready = await pollUntil(async () => existsSync(readyFile), 5000, 20);
@@ -2903,1039 +1092,41 @@ describe("Cluster Plugin – logs, list-remote, install, delete subcommands", ()
 	});
 });
 
-// ---------------------------------------------------------------------------
-// isMinorVersionPattern / isRollingVersion
-// ---------------------------------------------------------------------------
+describe("Cluster Plugin – extractStartupSummary", () => {
+	const SUMMARY = [
+		"- Operate:                http://localhost:8080/operate",
+		"- Tasklist:               http://localhost:8080/tasklist",
+		"",
+		"Run `./c8run help` to see available commands and options.",
+	].join("\n");
 
-describe("Cluster Plugin – isMinorVersionPattern", () => {
-	test("recognizes major.minor patterns", () => {
-		assert.strictEqual(plugin.isMinorVersionPattern("8.8"), true);
-		assert.strictEqual(plugin.isMinorVersionPattern("8.9"), true);
-		assert.strictEqual(plugin.isMinorVersionPattern("9.0"), true);
-		assert.strictEqual(plugin.isMinorVersionPattern("10.1"), true);
+	test("returns the summary when nothing follows it", () => {
+		const raw = `System Version Information\n...\n${SUMMARY}\n`;
+		assert.strictEqual(plugin.extractStartupSummary(raw), SUMMARY);
 	});
 
-	test("rejects non major.minor patterns", () => {
-		assert.strictEqual(plugin.isMinorVersionPattern("stable"), false);
-		assert.strictEqual(plugin.isMinorVersionPattern("alpha"), false);
-		assert.strictEqual(plugin.isMinorVersionPattern("8.9.0-alpha5"), false);
-		assert.strictEqual(plugin.isMinorVersionPattern("8.8.1"), false);
-		assert.strictEqual(plugin.isMinorVersionPattern("8"), false);
-		assert.strictEqual(plugin.isMinorVersionPattern("latest"), false);
-	});
-});
-
-describe("Cluster Plugin – isRollingVersion", () => {
-	test("returns true for named aliases", () => {
-		assert.strictEqual(plugin.isRollingVersion("stable"), true);
-		assert.strictEqual(plugin.isRollingVersion("alpha"), true);
+	test("strips ANSI SGR codes from the returned summary", () => {
+		const raw = `System Version Information\n...\n\u001b[90m${SUMMARY}\u001b[0m\n`;
+		assert.strictEqual(plugin.extractStartupSummary(raw), SUMMARY);
 	});
 
-	test("returns true for major.minor patterns", () => {
-		assert.strictEqual(plugin.isRollingVersion("8.8"), true);
-		assert.strictEqual(plugin.isRollingVersion("8.9"), true);
-	});
-
-	test("returns false for pinned versions", () => {
-		assert.strictEqual(plugin.isRollingVersion("8.9.0-alpha5"), false);
-		assert.strictEqual(plugin.isRollingVersion("8.8.1"), false);
-		assert.strictEqual(plugin.isRollingVersion("latest"), false);
-	});
-});
-
-describe("Cluster Plugin – isRemoteMinorNewer", () => {
-	test("true when remote minor is strictly newer", () => {
-		assert.strictEqual(plugin.isRemoteMinorNewer("8.9", "8.8"), true);
-		assert.strictEqual(plugin.isRemoteMinorNewer("8.10", "8.9"), true);
-		assert.strictEqual(plugin.isRemoteMinorNewer("9.0", "8.99"), true);
-	});
-
-	test("false when remote minor matches resolved minor line (#434)", () => {
-		assert.strictEqual(
-			plugin.isRemoteMinorNewer("8.10", "8.10.0-alpha1"),
-			false,
-		);
-		assert.strictEqual(plugin.isRemoteMinorNewer("8.9", "8.9"), false);
-		assert.strictEqual(plugin.isRemoteMinorNewer("8.9", "8.9.0"), false);
-	});
-
-	test("false when remote minor is older", () => {
-		assert.strictEqual(plugin.isRemoteMinorNewer("8.8", "8.9"), false);
-		assert.strictEqual(
-			plugin.isRemoteMinorNewer("8.9", "8.10.0-alpha1"),
-			false,
-		);
-	});
-});
-
-// ---------------------------------------------------------------------------
-// ensureC8RunInstalled – start vs install update behavior
-// ---------------------------------------------------------------------------
-
-describe("Cluster Plugin – ensureC8RunInstalled start vs install behavior", () => {
-	let tempDir: string;
-	let originalFetch: typeof globalThis.fetch;
-
-	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
-		originalFetch = globalThis.fetch;
-	});
-
-	afterEach(() => {
-		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
-		Object.defineProperty(globalThis, "fetch", {
-			value: originalFetch,
-			writable: true,
-			configurable: true,
-		});
-	});
-
-	test("start (checkForUpdateHint=true) does not block or re-download, but checks remote for hint", async () => {
-		// Simulate: 8.8 is installed locally with an old ETag, remote has a new ETag
-		const config: {
-			cacheDir: string;
-			version: string;
-			isRolling: boolean;
-			checkForUpdates: boolean;
-			checkForUpdateHint: boolean;
-			_hintPromise?: Promise<unknown>;
-		} = {
-			cacheDir: tempDir,
-			version: "8.8",
-			isRolling: true,
-			checkForUpdates: false,
-			checkForUpdateHint: true,
-		};
-		const binaryDir = join(tempDir, "c8run-8.8", "c8run-8.8.1");
-		mkdirSync(binaryDir, { recursive: true });
-		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
-		plugin.storeETag(config, '"etag-old"');
-
-		let fetchCalled = false;
-		Object.defineProperty(globalThis, "fetch", {
-			value: async () => {
-				fetchCalled = true;
-				return { ok: true, headers: { get: () => '"etag-new"' } };
-			},
-			writable: true,
-			configurable: true,
-		});
-
-		await plugin.ensureC8RunInstalled(config);
-
-		// Await the hint promise (stored on config by ensureC8RunInstalled)
-		await config._hintPromise;
-
-		// start DOES fire a remote check for the hint
-		assert.strictEqual(
-			fetchCalled,
-			true,
-			"start should check remote for update hint",
-		);
-		// But it should NOT purge or re-download — install dir stays
+	test("cuts the c8run log lines that follow the summary", () => {
+		// c8run prints the summary once Camunda is healthy, then keeps
+		// logging to stderr while Connectors starts — dumping that tail
+		// looks like a second startup.
+		const raw = `${SUMMARY}\n\n-------------------------------------------\n\u001b[90m9:57AM\u001b[0m \u001b[32mINF\u001b[0m Started process: /tmp/c8run/connectors.process pid=31924\n9:57AM INF All processes are running and healthy, exiting script...\n`;
+		const extracted = plugin.extractStartupSummary(raw);
+		assert.ok(extracted.startsWith("- Operate:"), extracted);
 		assert.ok(
-			existsSync(join(tempDir, "c8run-8.8")),
-			"should not purge the install",
+			extracted.includes("-------------------------------------------"),
+			extracted,
 		);
+		assert.ok(!extracted.includes("INF"), extracted);
+		assert.ok(!extracted.includes("exiting script"), extracted);
 	});
 
-	test("install (checkForUpdates=true) checks remote ETag for rolling versions", async () => {
-		// Simulate: 8.8 is installed locally, remote ETag matches
-		const config = {
-			cacheDir: tempDir,
-			version: "8.8",
-			isRolling: true,
-			checkForUpdates: true,
-		};
-		const binaryDir = join(tempDir, "c8run-8.8", "c8run-8.8.1");
-		mkdirSync(binaryDir, { recursive: true });
-		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
-		plugin.storeETag(config, '"etag-current"');
-
-		Object.defineProperty(globalThis, "fetch", {
-			value: async () => ({
-				ok: true,
-				headers: {
-					get: (h: string) => (h === "etag" ? '"etag-current"' : null),
-				},
-			}),
-			writable: true,
-			configurable: true,
-		});
-
-		await plugin.ensureC8RunInstalled(config);
-
-		// Should still be installed (ETag matches, no update needed)
-		assert.ok(
-			existsSync(join(tempDir, "c8run-8.8")),
-			"should keep install when ETag matches",
-		);
-	});
-
-	test("start with minor version succeeds offline (hint check swallows error)", async () => {
-		const config: {
-			cacheDir: string;
-			version: string;
-			isRolling: boolean;
-			checkForUpdates: boolean;
-			checkForUpdateHint: boolean;
-			_hintPromise?: Promise<unknown>;
-		} = {
-			cacheDir: tempDir,
-			version: "8.8",
-			isRolling: true,
-			checkForUpdates: false,
-			checkForUpdateHint: true,
-		};
-		const binaryDir = join(tempDir, "c8run-8.8", "c8run-8.8.1");
-		mkdirSync(binaryDir, { recursive: true });
-		writeFileSync(join(binaryDir, C8RUN_BINARY), "");
-
-		Object.defineProperty(globalThis, "fetch", {
-			value: async () => {
-				throw new Error("Network unreachable");
-			},
-			writable: true,
-			configurable: true,
-		});
-
-		await assert.doesNotReject(
-			() => plugin.ensureC8RunInstalled(config),
-			"start with local minor version should succeed even when network fails",
-		);
-
-		// Await the hint promise — it should resolve (swallowing the error) without throwing
-		await assert.doesNotReject(
-			() => config._hintPromise ?? Promise.resolve(),
-			"hint check should swallow network errors",
-		);
-
-		// Install should still be there
-		assert.ok(
-			existsSync(join(tempDir, "c8run-8.8")),
-			"should not purge the install",
-		);
-	});
-});
-
-// ---------------------------------------------------------------------------
-// stopC8Run
-// ---------------------------------------------------------------------------
-
-describe("Cluster Plugin – stopC8Run", () => {
-	let tempDir: string;
-	let captured: string[];
-	let originalLog: typeof console.log;
-	let originalWarn: typeof console.warn;
-
-	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
-		captured = [];
-		originalLog = console.log;
-		originalWarn = console.warn;
-		console.log = (...args: unknown[]) => {
-			captured.push(args.map(String).join(" "));
-		};
-		console.warn = (...args: unknown[]) => {
-			captured.push(args.map(String).join(" "));
-		};
-	});
-
-	afterEach(() => {
-		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
-		console.log = originalLog;
-		console.warn = originalWarn;
-	});
-
-	test("returns early with warning when no marker and no running pidfiles", async () => {
-		const config = { cacheDir: tempDir, version: "8.8" };
-		await plugin.stopC8Run(config);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("No cluster is currently running"),
-			"Should warn no cluster running",
-		);
-	});
-
-	test("returns early even when installed versions exist but no marker and no running pidfiles", async () => {
-		// Create an installed version directory (but no marker, no running processes)
-		const versionDir = join(tempDir, "c8run-8.8", "c8run-8.8.1");
-		mkdirSync(versionDir, { recursive: true });
-
-		const config = { cacheDir: tempDir, version: "8.8" };
-		await plugin.stopC8Run(config);
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("No cluster is currently running"),
-			"Should warn no cluster running",
-		);
-		assert.ok(!output.includes("Stopping"), "Should not attempt to stop");
-	});
-
-	test("cleans up stale markers and returns early when marker exists but no processes running", async () => {
-		// Simulate stale marker left behind after a crash
-		writeFileSync(join(tempDir, "cluster.active"), "");
-		writeFileSync(join(tempDir, "cluster.version"), "8.8.1");
-
-		const config = { cacheDir: tempDir, version: "8.8" };
-		const result = await plugin.stopC8Run(config);
-
-		const output = captured.join("\n");
-		assert.ok(
-			output.includes("stale marker"),
-			"Should warn about stale marker",
-		);
-		assert.ok(!output.includes("Stopping"), "Should not attempt to stop");
-		// Marker files should be cleaned up
-		assert.ok(
-			!existsSync(join(tempDir, "cluster.active")),
-			"Active marker should be removed",
-		);
-		assert.ok(
-			!existsSync(join(tempDir, "cluster.version")),
-			"Version marker should be removed",
-		);
-		// Return value should carry the version so stop --purge can proceed
-		assert.strictEqual(
-			result,
-			"8.8.1",
-			"Should return the stale version so stop --purge can purge it",
-		);
-	});
-});
-
-// ---------------------------------------------------------------------------
-// hasRunningClusterPidfiles
-// ---------------------------------------------------------------------------
-
-describe("Cluster Plugin – hasRunningClusterPidfiles", () => {
-	let tempDir: string;
-
-	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
-	});
-
-	afterEach(() => {
-		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
-	});
-
-	test("returns false when cache dir does not exist", () => {
-		const result = plugin.hasRunningClusterPidfiles(
-			join(tempDir, "nonexistent"),
-		);
-		assert.strictEqual(result, false);
-	});
-
-	test("returns false when no version directories exist", () => {
-		const result = plugin.hasRunningClusterPidfiles(tempDir);
-		assert.strictEqual(result, false);
-	});
-
-	test("returns false when .process files contain invalid PIDs", () => {
-		const versionDir = join(tempDir, "c8run-8.8", "c8run-8.8.1");
-		mkdirSync(versionDir, { recursive: true });
-		writeFileSync(join(versionDir, "camunda.process"), "not-a-number");
-		const result = plugin.hasRunningClusterPidfiles(tempDir);
-		assert.strictEqual(result, false);
-	});
-
-	test("returns false when .process files reference non-running PIDs", () => {
-		const versionDir = join(tempDir, "c8run-8.8", "c8run-8.8.1");
-		mkdirSync(versionDir, { recursive: true });
-		// Use a PID that almost certainly does not exist
-		writeFileSync(join(versionDir, "camunda.process"), "999999999");
-		const result = plugin.hasRunningClusterPidfiles(tempDir);
-		assert.strictEqual(result, false);
-	});
-
-	test("returns true when a .process file references the current process PID", () => {
-		const versionDir = join(tempDir, "c8run-8.8", "c8run-8.8.1");
-		mkdirSync(versionDir, { recursive: true });
-		// Use our own PID — guaranteed to be running
-		writeFileSync(join(versionDir, "camunda.process"), String(process.pid));
-		const result = plugin.hasRunningClusterPidfiles(tempDir);
-		assert.strictEqual(result, true);
-	});
-
-	test("ignores non-.process files", () => {
-		const versionDir = join(tempDir, "c8run-8.8", "c8run-8.8.1");
-		mkdirSync(versionDir, { recursive: true });
-		writeFileSync(join(versionDir, "camunda.log"), String(process.pid));
-		const result = plugin.hasRunningClusterPidfiles(tempDir);
-		assert.strictEqual(result, false);
-	});
-
-	// #560 — the durable PID record must keep a running instance visible even
-	// after its install dir (and its .process pidfiles) is replaced/removed.
-	test("returns true from the durable PID record when the install dir is gone", async () => {
-		// No c8run-* dirs at all — only the cache-root record, referencing a
-		// live PID (our own). This is the orphaned-process scenario.
-		plugin.writeRunningClusterRecord(tempDir, await liveSelfRecord());
-		assert.strictEqual(plugin.hasRunningClusterPidfiles(tempDir), true);
-	});
-
-	test("returns false from the durable PID record when its PIDs are dead", () => {
-		plugin.writeRunningClusterRecord(tempDir, {
-			version: "8.9",
-			pids: [999999999],
-		});
-		assert.strictEqual(plugin.hasRunningClusterPidfiles(tempDir), false);
-	});
-});
-
-// ---------------------------------------------------------------------------
-// #560 — durable running-cluster PID record & orphan reaping
-// ---------------------------------------------------------------------------
-
-describe("Cluster Plugin – running-cluster PID record (#560)", () => {
-	let tempDir: string;
-
-	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
-	});
-
-	afterEach(() => {
-		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
-	});
-
-	test("write/read/clear round-trips the record", () => {
-		assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
-
-		plugin.writeRunningClusterRecord(tempDir, {
-			version: "8.9",
-			pids: [111, 222, 111],
-		});
-		const record = plugin.readRunningClusterRecord(tempDir);
-		assert.strictEqual(record.version, "8.9");
-		// De-duplicated, positive integers only.
-		assert.deepStrictEqual([...record.pids].sort(), [111, 222]);
-
-		plugin.clearRunningClusterRecord(tempDir);
-		assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
-	});
-
-	test("isVersionInstanceRunning is true from a live .process pidfile", () => {
-		const versionDir = join(tempDir, "c8run-8.9", "c8run-8.9.5");
-		mkdirSync(versionDir, { recursive: true });
-		writeFileSync(join(versionDir, "camunda.process"), String(process.pid));
-		assert.strictEqual(plugin.isVersionInstanceRunning(tempDir, "8.9"), true);
-	});
-
-	test("isVersionInstanceRunning is true from the record after the install dir is removed", async () => {
-		// No install dir; only the durable record attributes a live PID to 8.9.
-		plugin.writeRunningClusterRecord(tempDir, await liveSelfRecord());
-		assert.strictEqual(plugin.isVersionInstanceRunning(tempDir, "8.9"), true);
-		// A different version is not implicated by that record.
-		assert.strictEqual(plugin.isVersionInstanceRunning(tempDir, "8.8"), false);
-	});
-
-	test("purgeInstalledVersion refuses to remove a running version's install dir", () => {
-		const versionDir = join(tempDir, "c8run-8.9", "c8run-8.9.5");
-		mkdirSync(versionDir, { recursive: true });
-		writeFileSync(join(versionDir, "camunda.process"), String(process.pid));
-
-		assert.throws(
-			() => plugin.purgeInstalledVersion({ cacheDir: tempDir, version: "8.9" }),
-			/still running/i,
-		);
-		// The install dir must survive the refused purge.
-		assert.strictEqual(existsSync(versionDir), true);
-	});
-
-	test("stopC8Run reaps an orphaned process the record still tracks after its install dir is gone", async () => {
-		// A real, long-lived child stands in for the orphaned Java process.
-		const child = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
-		await new Promise<void>((resolveSpawn, rejectSpawn) => {
-			child.once("spawn", () => resolveSpawn());
-			child.once("error", rejectSpawn);
-		});
-
-		try {
-			assert.ok(child.pid, "spawned child must have a PID");
-			// Markers + record survive; the install dir (and its binary) does NOT,
-			// exactly as when a running version's cache dir is replaced/removed.
-			writeFileSync(join(tempDir, "cluster.active"), "running");
-			writeFileSync(join(tempDir, "cluster.version"), "8.9");
-			plugin.writeRunningClusterRecord(
-				tempDir,
-				await liveSelfRecord({ pid: child.pid }),
-			);
-
-			assert.strictEqual(plugin.isPidAlive(child.pid), true);
-
-			const stopped = await plugin.stopC8Run({
-				cacheDir: tempDir,
-				version: "8.9",
-			});
-
-			// The orphan is terminated…
-			await pollUntil(async () => !plugin.isPidAlive(child.pid), 5000, 50);
-			assert.strictEqual(plugin.isPidAlive(child.pid), false);
-			// …markers and the record are cleaned up…
-			assert.strictEqual(existsSync(join(tempDir, "cluster.active")), false);
-			assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
-			// …and stop reports the version it stopped.
-			assert.strictEqual(stopped, "8.9");
-		} finally {
-			if (child.pid && plugin.isPidAlive(child.pid)) {
-				try {
-					process.kill(child.pid, "SIGKILL");
-				} catch {
-					// already gone
-				}
-			}
-		}
-	});
-
-	// #560 — a rolling `install` must refuse to replace a version's install dir
-	// while an instance started from it is still running (only the durable PID
-	// record, not a pidfile, may witness it). Otherwise the in-place upgrade
-	// orphans the process and frees none of its ports.
-	test("ensureC8RunInstalled rejects a rolling update while a live PID record exists, leaving the install intact", async () => {
-		const installDir = join(tempDir, "c8run-8.9", "c8run-8.9.5");
-		mkdirSync(installDir, { recursive: true });
-		// A c8run binary so isC8RunInstalled() is true and findC8RunBinaryPath resolves.
-		writeFileSync(join(installDir, C8RUN_BINARY), "#!/bin/sh\n");
-		const config = { cacheDir: tempDir, version: "8.9", checkForUpdates: true };
-		// Stored ETag differs from the (stubbed) remote ETag → an update is available.
-		plugin.storeETag(config, "old-etag");
-		// The durable record is the ONLY witness that the version is still running
-		// (no .process pidfile), exactly the orphan-prevention path under test.
-		plugin.writeRunningClusterRecord(tempDir, await liveSelfRecord());
-
-		const originalFetch = globalThis.fetch;
-		Object.defineProperty(globalThis, "fetch", {
-			value: async () => ({
-				ok: true,
-				headers: { get: (h: string) => (h === "etag" ? "new-etag" : null) },
-			}),
-			writable: true,
-			configurable: true,
-		});
-		try {
-			await assert.rejects(
-				() => plugin.ensureC8RunInstalled(config),
-				/still running/i,
-			);
-			// The install dir must survive the refused rolling update.
-			assert.strictEqual(existsSync(join(installDir, C8RUN_BINARY)), true);
-		} finally {
-			Object.defineProperty(globalThis, "fetch", {
-				value: originalFetch,
-				writable: true,
-				configurable: true,
-			});
-		}
-	});
-
-	// #560/#568 — the download/extract fallback must also refuse to run over a
-	// live instance. When the install dir exists but its binary is missing,
-	// isC8RunInstalled() is false, so the rolling-update guard is skipped and
-	// control falls through to download/extract, which would extract into the
-	// live version dir and overwrite files under the running cluster.
-	test("ensureC8RunInstalled refuses to (re)install over a running instance whose binary is missing", async () => {
-		const installDir = join(tempDir, "c8run-8.9", "c8run-8.9.5");
-		mkdirSync(installDir, { recursive: true });
-		// Deliberately NO c8run binary → isC8RunInstalled() is false.
-		// A live instance is still attributed to 8.9 via the durable record.
-		plugin.writeRunningClusterRecord(tempDir, await liveSelfRecord());
-		const config = { cacheDir: tempDir, version: "8.9" };
-
-		await assert.rejects(
-			() => plugin.ensureC8RunInstalled(config),
-			/still running/i,
-		);
-		// The refusal fires before any download/extract, so the dir is untouched.
-		assert.strictEqual(existsSync(installDir), true);
-	});
-
-	// #560 — the PID-reuse guard: a recorded PID is only honoured when its
-	// captured start signature still matches, so a reused numeric PID is not
-	// mistaken for the original cluster process.
-	test("recordedPidIsLive honours a matching signature and rejects a mismatch", () => {
-		const sig = plugin.processStartSignature(process.pid);
-		if (sig) {
-			// Platform can fingerprint: the real signature matches (live), a
-			// deliberately wrong one does not (treated as a reused PID → not live).
-			assert.strictEqual(plugin.recordedPidIsLive(process.pid, sig), true);
-			assert.strictEqual(
-				plugin.recordedPidIsLive(process.pid, `${sig}-tampered-mismatch`),
-				false,
-			);
-		} else {
-			// Platform cannot fingerprint (e.g. unsupported OS): degrade to a
-			// liveness-only check so a real orphan is never stranded.
-			assert.strictEqual(
-				plugin.recordedPidIsLive(process.pid, "unverifiable"),
-				true,
-			);
-		}
-		// A dead PID is never live, regardless of any recorded signature.
-		assert.strictEqual(plugin.recordedPidIsLive(999999999, "whatever"), false);
-	});
-
-	// #568 — a recorded entry with NO signature is trusted (liveness only) ONLY
-	// where the platform cannot fingerprint. On a fingerprinting platform our
-	// writer always signs live PIDs, so a signature-less entry can only be a
-	// stale/legacy/hand-edited cluster.pids and must be rejected rather than risk
-	// signalling a reused, unrelated process.
-	test("recordedPidIsLive rejects a signature-less live PID on fingerprinting platforms", () => {
-		const canFingerprint = plugin.platformSupportsProcessSignature();
-		const live = plugin.recordedPidIsLive(process.pid, undefined);
-		if (canFingerprint) {
-			assert.strictEqual(
-				live,
-				false,
-				"a signature-less record entry must not be trusted where fingerprinting is available",
-			);
-		} else {
-			assert.strictEqual(
-				live,
-				true,
-				"where no PID can carry a signature, degrade to liveness-only so a real orphan is never stranded",
-			);
-		}
-	});
-
-	// #568 — the same enforcement observed end-to-end: a signature-less durable
-	// record must not keep a version "running" on a fingerprinting platform.
-	test("isVersionInstanceRunning ignores a signature-less record on fingerprinting platforms", () => {
-		plugin.writeRunningClusterRecord(tempDir, {
-			version: "8.9",
-			pids: [process.pid],
-		});
-		const expected = !plugin.platformSupportsProcessSignature();
-		assert.strictEqual(
-			plugin.isVersionInstanceRunning(tempDir, "8.9"),
-			expected,
-		);
-	});
-
-	test("liveRecordedPids drops a recorded PID whose start signature no longer matches", () => {
-		const sig = plugin.processStartSignature(process.pid);
-		if (!sig) {
-			// Signature-based discrimination is not available on this platform;
-			// the guard degrades to liveness-only, which other tests already cover.
-			return;
-		}
-		plugin.writeRunningClusterRecord(tempDir, {
-			version: "8.9",
-			pids: [process.pid],
-			signatures: { [process.pid]: `${sig}-reused-pid` },
-		});
-		// The PID is alive but its signature mismatches → it is NOT ours.
-		assert.deepStrictEqual(plugin.liveRecordedPids(tempDir), []);
-		assert.strictEqual(plugin.isVersionInstanceRunning(tempDir, "8.9"), false);
-	});
-
-	test("stopC8Run does not terminate a live PID whose recorded signature no longer matches", async () => {
-		// A real, long-lived child stands in for an unrelated process that reused
-		// the recorded numeric PID after the original cluster process exited.
-		const child = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
-		await new Promise<void>((resolveSpawn, rejectSpawn) => {
-			child.once("spawn", () => resolveSpawn());
-			child.once("error", rejectSpawn);
-		});
-
-		try {
-			const sig = plugin.processStartSignature(child.pid);
-			if (!sig || child.pid == null) {
-				// Cannot fingerprint on this platform — skip; the liveness-only
-				// fallback is intentional and covered elsewhere.
-				return;
-			}
-			const pid = child.pid;
-			writeFileSync(join(tempDir, "cluster.active"), "running");
-			writeFileSync(join(tempDir, "cluster.version"), "8.9");
-			// Recorded with a signature that will NOT match the live child.
-			plugin.writeRunningClusterRecord(tempDir, {
-				version: "8.9",
-				pids: [pid],
-				signatures: { [pid]: `${sig}-stale-reused` },
-			});
-
-			await plugin.stopC8Run({ cacheDir: tempDir, version: "8.9" });
-
-			// The unrelated process must be left untouched…
-			assert.strictEqual(plugin.isPidAlive(child.pid), true);
-			// …and the now-unmatched record is cleared (no live recorded PIDs).
-			assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
-		} finally {
-			if (child.pid && plugin.isPidAlive(child.pid)) {
-				try {
-					process.kill(child.pid, "SIGKILL");
-				} catch {
-					// already gone
-				}
-			}
-		}
-	});
-
-	// #560 — the start call site itself must persist the durable record. Drive
-	// the snapshot function used at that call site with a live child's pidfile
-	// and assert the cache-root record captures the live PID and its signature,
-	// so a regression that drops this snapshot cannot pass unnoticed.
-	test("recordRunningClusterPids snapshots the live PID and its signature from the install dir", () => {
-		const child = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
-		return new Promise<void>((resolveSpawn, rejectSpawn) => {
-			child.once("spawn", () => resolveSpawn());
-			child.once("error", rejectSpawn);
-		})
-			.then(() => {
-				if (child.pid == null) {
-					throw new Error("spawned child has no PID");
-				}
-				const pid = child.pid;
-				const versionDir = join(tempDir, "c8run-8.9", "c8run-8.9.5");
-				mkdirSync(versionDir, { recursive: true });
-				writeFileSync(join(versionDir, "camunda.process"), String(pid));
-
-				plugin.recordRunningClusterPids({ cacheDir: tempDir, version: "8.9" });
-
-				const record = plugin.readRunningClusterRecord(tempDir);
-				assert.strictEqual(record.version, "8.9");
-				assert.ok(
-					record.pids.includes(pid),
-					"the record must contain the live PID from the install dir",
-				);
-				const sig = plugin.processStartSignature(pid);
-				if (sig) {
-					assert.strictEqual(
-						record.signatures?.[pid],
-						sig,
-						"the record must capture the live PID's start signature",
-					);
-				}
-			})
-			.finally(() => {
-				if (child.pid && plugin.isPidAlive(child.pid)) {
-					try {
-						process.kill(child.pid, "SIGKILL");
-					} catch {
-						// already gone
-					}
-				}
-			});
-	});
-
-	// #560 — a record with no version attribution must never expose its PIDs;
-	// otherwise a malformed cluster.pids could aim `cluster stop` at an
-	// unrelated live process.
-	test("readRunningClusterRecord rejects a record with no version even when it has PIDs", () => {
-		writeFileSync(
-			join(tempDir, "cluster.pids"),
-			JSON.stringify({ version: null, pids: [process.pid] }),
-		);
-		assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
-		assert.deepStrictEqual(plugin.liveRecordedPids(tempDir), []);
-	});
-
-	// #560 — cleanup / no-running paths must retire a stale record (no live
-	// PIDs) but keep one that still tracks a live process.
-	test("clearStaleRunningClusterRecord drops a dead-PID record but keeps a live one", async () => {
-		// Dead PID → the record is stale and must be retired.
-		plugin.writeRunningClusterRecord(tempDir, {
-			version: "8.9",
-			pids: [999999999],
-		});
-		plugin.clearStaleRunningClusterRecord(tempDir);
-		assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
-
-		// Live PID → the record must survive.
-		plugin.writeRunningClusterRecord(tempDir, await liveSelfRecord());
-		plugin.clearStaleRunningClusterRecord(tempDir);
-		assert.notStrictEqual(plugin.readRunningClusterRecord(tempDir), null);
-	});
-
-	// #560 — a record whose version fails the path-traversal guard must be
-	// treated as unusable, so `cluster stop` never interpolates a traversal
-	// version into a binary path.
-	test("readRunningClusterRecord rejects a record whose version fails validateVersionSpec", () => {
-		writeFileSync(
-			join(tempDir, "cluster.pids"),
-			JSON.stringify({ version: "foo/../../tmp", pids: [process.pid] }),
-		);
-		assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
-		assert.deepStrictEqual(plugin.liveRecordedPids(tempDir), []);
-
-		// A well-formed version is still accepted.
-		writeFileSync(
-			join(tempDir, "cluster.pids"),
-			JSON.stringify({ version: "8.9.5", pids: [process.pid] }),
-		);
-		assert.strictEqual(
-			plugin.readRunningClusterRecord(tempDir)?.version,
-			"8.9.5",
-		);
-	});
-
-	// #560 — termination is gated on the recorded start signature, not bare
-	// numeric liveness: a live PID whose signature no longer matches (PID reuse)
-	// must NOT be signalled, and reaping must report it as not-terminated.
-	test("reapClusterProcesses never signals a live PID whose recorded signature no longer matches", async () => {
-		const child = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
-		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				child.once("spawn", () => resolveSpawn());
-				child.once("error", rejectSpawn);
-			});
-			if (child.pid == null) {
-				throw new Error("spawned child has no PID");
-			}
-			const pid = child.pid;
-			// Record the live PID but with a signature that cannot match it,
-			// standing in for a PID that was reused by an unrelated process.
-			plugin.writeRunningClusterRecord(tempDir, {
-				version: "8.9",
-				pids: [pid],
-				signatures: { [pid]: "linux:0-stale-reused" },
-			});
-
-			const reaped = await plugin.reapClusterProcesses(tempDir);
-
-			assert.strictEqual(
-				reaped,
-				0,
-				"a signature-mismatched PID must not be reaped",
-			);
-			assert.strictEqual(
-				plugin.isPidAlive(pid),
-				true,
-				"the unrelated live process must be left untouched",
-			);
-		} finally {
-			if (child.pid && plugin.isPidAlive(child.pid)) {
-				try {
-					process.kill(child.pid, "SIGKILL");
-				} catch {
-					// already gone
-				}
-			}
-		}
-	});
-
-	// #560 — on a platform that can fingerprint processes, a recorded PID must
-	// never be persisted without a signature: otherwise a number reused after
-	// the process exits would fall back to numeric-only liveness and the reap
-	// path could signal an unrelated process.
-	test("recordRunningClusterPids records no PID without a signature on a fingerprinting platform", async () => {
-		const child = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
-		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				child.once("spawn", () => resolveSpawn());
-				child.once("error", rejectSpawn);
-			});
-			if (child.pid == null) {
-				throw new Error("spawned child has no PID");
-			}
-			const pid = child.pid;
-			const versionDir = join(tempDir, "c8run-8.9", "c8run-8.9.5");
-			mkdirSync(versionDir, { recursive: true });
-			writeFileSync(join(versionDir, "camunda.process"), String(pid));
-
-			plugin.recordRunningClusterPids({ cacheDir: tempDir, version: "8.9" });
-
-			const record = plugin.readRunningClusterRecord(tempDir);
-			if (plugin.platformSupportsProcessSignature()) {
-				for (const recordedPid of record.pids) {
-					assert.ok(
-						record.signatures?.[recordedPid],
-						`recorded PID ${recordedPid} must carry a signature on a fingerprinting platform`,
-					);
-				}
-			}
-		} finally {
-			if (child.pid && plugin.isPidAlive(child.pid)) {
-				try {
-					process.kill(child.pid, "SIGKILL");
-				} catch {
-					// already gone
-				}
-			}
-		}
-	});
-
-	// #560 — the fingerprinting-capability check must be true on every
-	// CI-supported platform (Linux, macOS, Windows), so the record-building path
-	// omits un-fingerprintable PIDs rather than degrading to liveness-only.
-	test("platformSupportsProcessSignature is true on supported platforms", () => {
-		assert.strictEqual(plugin.platformSupportsProcessSignature(), true);
-	});
-
-	// #560 — deterministic coverage for the null-signature branch: a PID that is
-	// live at record time but whose fingerprint cannot be captured (the process
-	// exited in the capture window, or `ps` failed) must be OMITTED on a
-	// fingerprinting platform, never persisted without a signature. The signature
-	// source is injected so the branch is exercised without racing a real exit.
-	test("recordRunningClusterPids omits a live PID whose signature cannot be captured", async () => {
-		if (!plugin.platformSupportsProcessSignature()) {
-			return; // liveness-only fallback platform: no signature branch to exercise
-		}
-		const child = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
-		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				child.once("spawn", () => resolveSpawn());
-				child.once("error", rejectSpawn);
-			});
-			if (child.pid == null) {
-				throw new Error("spawned child has no PID");
-			}
-			const pid = child.pid;
-			const versionDir = join(tempDir, "c8run-8.9", "c8run-8.9.5");
-			mkdirSync(versionDir, { recursive: true });
-			writeFileSync(join(versionDir, "camunda.process"), String(pid));
-
-			// Signature capture forced to fail for a genuinely live PID.
-			plugin.recordRunningClusterPids(
-				{ cacheDir: tempDir, version: "8.9" },
-				{ signatureOf: () => null },
-			);
-			const omitted = plugin.readRunningClusterRecord(tempDir);
-			assert.ok(
-				!omitted.pids.includes(pid),
-				"a live PID with no capturable signature must be omitted",
-			);
-
-			// With a signature the same live PID is recorded and carries it.
-			plugin.recordRunningClusterPids(
-				{ cacheDir: tempDir, version: "8.9" },
-				{ signatureOf: () => "stub-signature" },
-			);
-			const kept = plugin.readRunningClusterRecord(tempDir);
-			assert.ok(
-				kept.pids.includes(pid),
-				"a fingerprintable live PID must be recorded",
-			);
-			assert.strictEqual(kept.signatures?.[pid], "stub-signature");
-		} finally {
-			if (child.pid && plugin.isPidAlive(child.pid)) {
-				try {
-					process.kill(child.pid, "SIGKILL");
-				} catch {
-					// already gone
-				}
-			}
-		}
-	});
-
-	// A fingerprint query that fails or times out once on a LIVE process (a slow
-	// PowerShell/CIM call on a loaded Windows runner) must not leave the process
-	// out of the stop record: stop only reaps recorded PIDs, so a dropped PID is
-	// orphaned. The signature source is injected so the transient failure is
-	// deterministic.
-	test("recordRunningClusterPids retries a transient signature failure so stop still reaps the process", async () => {
-		if (!plugin.platformSupportsProcessSignature()) {
-			return; // liveness-only fallback platform: no signature branch to exercise
-		}
-		const child = spawn(
-			process.execPath,
-			["-e", "setInterval(() => {}, 1e9)"],
-			{ stdio: "ignore" },
-		);
-		try {
-			await new Promise<void>((resolveSpawn, rejectSpawn) => {
-				child.once("spawn", () => resolveSpawn());
-				child.once("error", rejectSpawn);
-			});
-			if (child.pid == null) {
-				throw new Error("spawned child has no PID");
-			}
-			const pid = child.pid;
-			const versionDir = join(tempDir, "c8run-8.9", "c8run-8.9.5");
-			mkdirSync(versionDir, { recursive: true });
-			writeFileSync(join(versionDir, "camunda.process"), String(pid));
-
-			let calls = 0;
-			plugin.recordRunningClusterPids(
-				{ cacheDir: tempDir, version: "8.9" },
-				{
-					signatureOf: (candidate: number) => {
-						calls += 1;
-						return calls === 1 ? null : plugin.processStartSignature(candidate);
-					},
-					signatureRetryDelayMs: 1,
-				},
-			);
-
-			assert.strictEqual(calls, 2, "the failed query must be retried once");
-			const record = plugin.readRunningClusterRecord(tempDir);
-			assert.ok(
-				record.pids.includes(pid),
-				"a live PID whose first signature query failed must still be recorded",
-			);
-			assert.ok(
-				record.signatures?.[pid],
-				"the recorded PID must carry a signature",
-			);
-
-			assert.strictEqual(await plugin.reapClusterProcesses(tempDir), 1);
-			assert.ok(
-				await pollUntil(async () => !plugin.isPidAlive(pid), 10_000, 50),
-				"the recorded process must be terminated by the stop backstop",
-			);
-		} finally {
-			if (child.pid && plugin.isPidAlive(child.pid)) {
-				try {
-					process.kill(child.pid, "SIGKILL");
-				} catch {
-					// already gone
-				}
-			}
-		}
-	});
-
-	// The retry is only for a process that is still alive: a PID that is gone is
-	// a final answer, and a signature that never materialises is still never
-	// persisted as a bare PID (that would re-open the PID-reuse hazard).
-	test("recordRunningClusterPids does not retry a dead PID and never records an unsigned one", () => {
-		if (!plugin.platformSupportsProcessSignature()) {
-			return;
-		}
-		const versionDir = join(tempDir, "c8run-8.9", "c8run-8.9.5");
-		mkdirSync(versionDir, { recursive: true });
-		const deadPid = 2 ** 22 + 12345;
-		assert.strictEqual(plugin.isPidAlive(deadPid), false);
-		writeFileSync(join(versionDir, "camunda.process"), String(deadPid));
-
-		let calls = 0;
-		plugin.recordRunningClusterPids(
-			{ cacheDir: tempDir, version: "8.9" },
-			{
-				signatureOf: () => {
-					calls += 1;
-					return null;
-				},
-				signatureRetryDelayMs: 1,
-				skipEmpty: true,
-			},
-		);
-
-		assert.strictEqual(calls, 1, "a dead PID must not be retried");
-		assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
+	test("returns null without the summary marker", () => {
+		assert.strictEqual(plugin.extractStartupSummary("no summary here"), null);
 	});
 });
 
@@ -4001,391 +1192,5 @@ describe("Cluster Plugin – withForwardedYes", () => {
 		const tail = ["delete", "K"];
 		plugin.withForwardedYes(tail, { yes: true });
 		assert.deepStrictEqual(tail, ["delete", "K"]);
-	});
-});
-
-describe("Cluster Plugin – parseSecretsArgs", () => {
-	test("returns the tail unchanged when there is no --c8-version", () => {
-		const result = plugin.parseSecretsArgs(["set", "API_KEY"]);
-		assert.deepStrictEqual(result, {
-			version: null,
-			passthrough: ["set", "API_KEY"],
-		});
-	});
-
-	test("strips a leading --c8-version and its value", () => {
-		const result = plugin.parseSecretsArgs(["--c8-version", "8.10", "list"]);
-		assert.deepStrictEqual(result, { version: "8.10", passthrough: ["list"] });
-	});
-
-	test("strips a leading --c8-version=<value> form", () => {
-		const result = plugin.parseSecretsArgs(["--c8-version=8.10", "list"]);
-		assert.deepStrictEqual(result, { version: "8.10", passthrough: ["list"] });
-	});
-
-	test("throws when --c8-version=<value> has an empty value", () => {
-		assert.throws(
-			() => plugin.parseSecretsArgs(["--c8-version=", "list"]),
-			/Missing value for --c8-version/,
-		);
-	});
-
-	test("leaves a non-leading --c8-version untouched", () => {
-		const result = plugin.parseSecretsArgs(["list", "--c8-version", "8.10"]);
-		assert.deepStrictEqual(result, {
-			version: null,
-			passthrough: ["list", "--c8-version", "8.10"],
-		});
-	});
-
-	test("forwards an unknown verb unchanged (no c8ctl-side allowlist)", () => {
-		const result = plugin.parseSecretsArgs(["doctor"]);
-		assert.deepStrictEqual(result, { version: null, passthrough: ["doctor"] });
-	});
-
-	test("throws on an empty tail", () => {
-		assert.throws(
-			() => plugin.parseSecretsArgs([]),
-			/usage: c8ctl cluster secrets/,
-		);
-	});
-
-	test("throws when --c8-version has no value", () => {
-		assert.throws(
-			() => plugin.parseSecretsArgs(["--c8-version"]),
-			/Missing value for --c8-version/,
-		);
-	});
-
-	test("throws when --c8-version's value looks like a flag", () => {
-		assert.throws(
-			() => plugin.parseSecretsArgs(["--c8-version", "--stdin"]),
-			/Missing value for --c8-version/,
-		);
-	});
-});
-
-describe("Cluster Plugin – resolveSecretsPaths", () => {
-	test("absolutizes a relative import file against cwd", () => {
-		const result = plugin.resolveSecretsPaths(["import", "./secrets.env"], {
-			cwd: "/home/user/project",
-			env: {},
-		});
-		assert.deepStrictEqual(result.passthrough, [
-			"import",
-			resolve("/home/user/project", "./secrets.env"),
-		]);
-	});
-
-	test("leaves '-' (stdin) untouched for import", () => {
-		const result = plugin.resolveSecretsPaths(["import", "-"], {
-			cwd: "/home/user/project",
-			env: {},
-		});
-		assert.deepStrictEqual(result.passthrough, ["import", "-"]);
-	});
-
-	test("leaves an already-absolute import path untouched", () => {
-		const result = plugin.resolveSecretsPaths(["import", "/already/abs.env"], {
-			cwd: "/home/user/project",
-			env: {},
-		});
-		assert.deepStrictEqual(result.passthrough, ["import", "/already/abs.env"]);
-	});
-
-	test("leaves non-import verbs untouched", () => {
-		const result = plugin.resolveSecretsPaths(["list"], {
-			cwd: "/home/user/project",
-			env: {},
-		});
-		assert.deepStrictEqual(result.passthrough, ["list"]);
-	});
-
-	test("absolutizes a relative C8RUN_SECRETS_DIR without mutating the input env", () => {
-		const env = { C8RUN_SECRETS_DIR: ".secrets" };
-		const result = plugin.resolveSecretsPaths(["list"], {
-			cwd: "/home/user",
-			env,
-		});
-		assert.strictEqual(
-			result.env.C8RUN_SECRETS_DIR,
-			resolve("/home/user", ".secrets"),
-		);
-		assert.strictEqual(
-			env.C8RUN_SECRETS_DIR,
-			".secrets",
-			"input env must not be mutated",
-		);
-	});
-
-	test("leaves an already-absolute C8RUN_SECRETS_DIR untouched", () => {
-		const env = { C8RUN_SECRETS_DIR: "/abs/secrets" };
-		const result = plugin.resolveSecretsPaths(["list"], {
-			cwd: "/home/user",
-			env,
-		});
-		assert.strictEqual(result.env.C8RUN_SECRETS_DIR, "/abs/secrets");
-	});
-
-	test("returns the same env reference when there is nothing to resolve", () => {
-		const env = {};
-		const result = plugin.resolveSecretsPaths(["list"], {
-			cwd: "/home/user",
-			env,
-		});
-		assert.strictEqual(result.env, env);
-	});
-});
-
-describe("Cluster Plugin – selectSecretsVersion", () => {
-	let tempDir: string;
-
-	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
-	});
-
-	afterEach(() => {
-		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
-	});
-
-	test("an explicit version always wins", async () => {
-		const result = await plugin.selectSecretsVersion(tempDir, {
-			explicit: "8.9.0-alpha5",
-		});
-		assert.strictEqual(result, "8.9.0-alpha5");
-	});
-
-	test("rejects an invalid explicit version", async () => {
-		await assert.rejects(
-			() => plugin.selectSecretsVersion(tempDir, { explicit: "../evil" }),
-			/Invalid version string/,
-		);
-	});
-
-	test("prefers the currently running cluster's version over installed ones", async () => {
-		writeFileSync(join(tempDir, "cluster.active"), "running");
-		writeFileSync(join(tempDir, "cluster.version"), "8.9.0-alpha5");
-		mkdirSync(join(tempDir, "c8run-8.10"), { recursive: true });
-		const runningDir = join(
-			tempDir,
-			"c8run-8.9.0-alpha5",
-			"c8run-8.9.0-alpha5.1",
-		);
-		mkdirSync(runningDir, { recursive: true });
-		writeFileSync(join(runningDir, "camunda.process"), String(process.pid));
-
-		const result = await plugin.selectSecretsVersion(tempDir, {});
-		assert.strictEqual(result, "8.9.0-alpha5");
-	});
-
-	test("falls back to the highest installed version when nothing is running", async () => {
-		mkdirSync(join(tempDir, "c8run-8.8"), { recursive: true });
-		mkdirSync(join(tempDir, "c8run-8.10"), { recursive: true });
-
-		const result = await plugin.selectSecretsVersion(tempDir, {});
-		assert.strictEqual(result, "8.10");
-	});
-
-	test("returns null when nothing is running or installed", async () => {
-		const result = await plugin.selectSecretsVersion(tempDir, {});
-		assert.strictEqual(result, null);
-	});
-});
-
-describe("Cluster Plugin – mapSecretsFailure", () => {
-	test("returns null on a successful exit", () => {
-		const result = plugin.mapSecretsFailure(
-			0,
-			"unsupported operation: secrets",
-			"8.9",
-		);
-		assert.strictEqual(result, null);
-	});
-
-	test("maps c8run's unsupported-operation error to an upgrade hint", () => {
-		const result = plugin.mapSecretsFailure(
-			1,
-			"unsupported operation: secrets\n",
-			"8.9",
-		);
-		assert.ok(result?.includes("8.9"), "hint should name the resolved version");
-		assert.ok(
-			result?.includes("c8ctl cluster install 8.9"),
-			"hint should suggest refreshing the install",
-		);
-	});
-
-	test("leaves any other c8run failure untouched", () => {
-		const result = plugin.mapSecretsFailure(
-			1,
-			'invalid secret name "1BAD"',
-			"8.9",
-		);
-		assert.strictEqual(result, null);
-	});
-});
-
-describe("Cluster Plugin – runClusterSecrets", () => {
-	let tempDir: string;
-	let captured: string[];
-	let originalError: typeof console.error;
-
-	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
-		captured = [];
-		originalError = console.error;
-		console.error = (...args: unknown[]) => {
-			captured.push(args.map(String).join(" "));
-		};
-	});
-
-	afterEach(() => {
-		console.error = originalError;
-		if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
-	});
-
-	function installFakeBinary(version: string) {
-		const binaryDir = join(tempDir, `c8run-${version}`, `c8run-${version}.1`);
-		mkdirSync(binaryDir, { recursive: true });
-		const binaryPath = join(binaryDir, C8RUN_BINARY);
-		writeFileSync(binaryPath, "");
-		return binaryPath;
-	}
-
-	/** Minimal stand-in for the ChildProcess spawn() returns: an EventEmitter with a stderr stream. */
-	class FakeC8RunProcess extends EventEmitter {
-		readonly stderr = new EventEmitter();
-	}
-
-	function makeFakeSpawn({
-		exitCode = 0,
-		stderrChunks = [],
-	}: {
-		exitCode?: number;
-		stderrChunks?: string[];
-	} = {}) {
-		const calls: {
-			command: string;
-			args: string[];
-			options: Record<string, unknown>;
-		}[] = [];
-		const spawnFn = (
-			command: string,
-			args: string[],
-			options: Record<string, unknown>,
-		) => {
-			const proc = new FakeC8RunProcess();
-			calls.push({ command, args, options });
-			queueMicrotask(() => {
-				for (const chunk of stderrChunks) {
-					proc.stderr.emit("data", Buffer.from(chunk));
-				}
-				proc.emit("close", exitCode);
-			});
-			return proc;
-		};
-		return { spawnFn, calls };
-	}
-
-	test("spawns c8run secrets with the forwarded args, inherited stdio, and the binary's own cwd", async () => {
-		const binaryPath = installFakeBinary("8.9");
-		const { spawnFn, calls } = makeFakeSpawn();
-
-		await plugin.runClusterSecrets(tempDir, ["set", "API_KEY", "--stdin"], {
-			explicitVersion: "8.9",
-			spawnFn,
-			cwd: tempDir,
-			env: {},
-		});
-
-		assert.strictEqual(calls.length, 1);
-		assert.strictEqual(calls[0].command, binaryPath);
-		assert.deepStrictEqual(calls[0].args, [
-			"secrets",
-			"set",
-			"API_KEY",
-			"--stdin",
-		]);
-		assert.strictEqual(calls[0].options.cwd, dirname(binaryPath));
-		assert.deepStrictEqual(calls[0].options.stdio, [
-			"inherit",
-			"inherit",
-			"pipe",
-		]);
-	});
-
-	test("propagates a non-zero exit code from c8run", async () => {
-		installFakeBinary("8.9");
-		const { spawnFn } = makeFakeSpawn({ exitCode: 3 });
-		let exitCode: number | string | null | undefined;
-		const restoreExit = mockProcessExit((code) => {
-			exitCode = code;
-		});
-
-		try {
-			await plugin
-				.runClusterSecrets(tempDir, ["list"], {
-					explicitVersion: "8.9",
-					spawnFn,
-					cwd: tempDir,
-					env: {},
-				})
-				.catch(() => {});
-		} finally {
-			restoreExit();
-		}
-
-		assert.strictEqual(exitCode, 3);
-	});
-
-	test("maps c8run's unsupported-operation stderr to an upgrade hint", async () => {
-		installFakeBinary("8.9");
-		const { spawnFn } = makeFakeSpawn({
-			exitCode: 1,
-			stderrChunks: ["unsupported operation: secrets\n"],
-		});
-		const restoreExit = mockProcessExit();
-
-		try {
-			await plugin
-				.runClusterSecrets(tempDir, ["list"], {
-					explicitVersion: "8.9",
-					spawnFn,
-					cwd: tempDir,
-					env: {},
-				})
-				.catch(() => {});
-		} finally {
-			restoreExit();
-		}
-
-		const output = captured.join("\n");
-		assert.ok(output.includes('does not support "secrets"'));
-		assert.ok(output.includes("c8ctl cluster install 8.9"));
-	});
-
-	test("exits 1 with an install hint when nothing is installed", async () => {
-		const { spawnFn, calls } = makeFakeSpawn();
-		const restoreExit = mockProcessExit();
-
-		try {
-			await plugin
-				.runClusterSecrets(tempDir, ["list"], {
-					spawnFn,
-					cwd: tempDir,
-					env: {},
-				})
-				.catch(() => {});
-		} finally {
-			restoreExit();
-		}
-
-		assert.strictEqual(
-			calls.length,
-			0,
-			"should never spawn without a resolved version",
-		);
-		const output = captured.join("\n");
-		assert.ok(output.includes("No c8run installed locally"));
 	});
 });

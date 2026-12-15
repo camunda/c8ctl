@@ -5,6 +5,7 @@
 import {
 	c8ctl,
 	clearActiveProfile,
+	clearActiveTenant,
 	getAllProfiles,
 	getLogger,
 	getProfileOrModeler,
@@ -70,23 +71,26 @@ export function setOutputFormat(mode: string): void {
  */
 export function showSessionState(): void {
 	const logger = getLogger();
+	const say = (message: string) => logger.info(message, { essential: true });
 
-	logger.info("\nCurrent Session State:");
-	logger.info(`  Active Profile: ${c8ctl.activeProfile || "(none)"}`);
-	logger.info(`  Active Tenant: ${c8ctl.activeTenant || "(none)"}`);
-	logger.info(`  Output Mode: ${c8ctl.outputMode}`);
-	logger.info("");
+	say("\nCurrent Session State:");
+	say(`  Active Profile: ${c8ctl.activeProfile || "(none)"}`);
+	say(`  Active Tenant: ${c8ctl.activeTenant || "(none)"}`);
+	say(`  Output Mode: ${c8ctl.outputMode}`);
+	say("");
 }
 
 // ─── defineCommand wrappers ──────────────────────────────────────────────────
 
 export const outputCommand = defineCommand("output", "", async (ctx) => {
 	if (!ctx.resource) {
-		ctx.logger.info(`Current output mode: ${c8ctl.outputMode}`);
+		const say = (message: string) =>
+			ctx.logger.info(message, { essential: true });
+		say(`Current output mode: ${c8ctl.outputMode}`);
 		if (c8ctl.outputMode === "text") {
-			ctx.logger.info("");
+			say("");
 		}
-		ctx.logger.info("Available modes: json|text");
+		say("Available modes: json|text");
 		return { kind: "none" };
 	}
 	setOutputFormat(ctx.resource);
@@ -110,7 +114,13 @@ export const useProfileCommand = defineCommand(
 				);
 			}
 
-			const activeProfile = c8ctl.activeProfile;
+			// the resolved name: `modeler:<name>` of an imported Modeler
+			// connection resolves to the profile that took it over
+			const activeProfile =
+				c8ctl.activeProfile != null
+					? (getProfileOrModeler(c8ctl.activeProfile)?.name ??
+						c8ctl.activeProfile)
+					: undefined;
 			const defaultIndex = Math.max(
 				0,
 				profiles.findIndex((p) => p.name === activeProfile),
@@ -143,7 +153,17 @@ export const useProfileCommand = defineCommand(
 export const useTenantCommand = defineCommand(
 	"use",
 	"tenant",
-	async (_ctx, _flags, args) => {
+	async (_ctx, flags, args) => {
+		if (flags.none) {
+			clearActiveTenant();
+			getLogger().success("Session tenant cleared");
+			return { kind: "none" };
+		}
+		if (!args.tenantId) {
+			throw new Error(
+				"Tenant ID required. Usage: c8 use tenant <tenantId> (or --none to clear)",
+			);
+		}
 		useTenant(args.tenantId);
 		return { kind: "none" };
 	},
@@ -151,6 +171,6 @@ export const useTenantCommand = defineCommand(
 
 export const whichOutputCommand = defineCommand("which", "output", async () => {
 	const logger = getLogger();
-	logger.info(c8ctl.outputMode);
+	logger.info(c8ctl.outputMode, { essential: true });
 	return { kind: "none" };
 });

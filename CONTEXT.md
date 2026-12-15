@@ -68,6 +68,8 @@ Emits a JSON object to stdout and exits 0:
 
 `{ "dryRun": true, "command": "...", "method": "...", "url": "...", "body": ... }`
 
+A command that sends several requests (`run`, `get form` without a type flag) prints them in order instead: `{ "dryRun": true, "command": "...", "requests": [{ "method": "...", "url": "...", "body": ... }] }`
+
 ```sh
 c8ctl create pi --id=my-process --dry-run
 c8ctl deploy ./my-process.bpmn --dry-run
@@ -80,14 +82,58 @@ In JSON output mode, help commands return structured data instead of text:
 
 ```sh
 c8ctl output json
-c8ctl help          # returns full command tree as JSON
-c8ctl help list     # returns list command details as JSON
+c8ctl help          # returns the root help level as JSON
+c8ctl help list     # returns the list verb level (its resources) as JSON
 ```
 
-The JSON help structure contains: `commands`, `globalFlags`, `searchFlags`,
-`agentFlags`, `resourceAliases`.
+Help has levels (root → verb → verb + resource → generated operation), in
+either word order (`search pi --help`, `help pi search`). Every JSON level has
+`level`, `command`, `usage`, `description`, optional `children`, `flags`
+(each with a `scope`), `examples`, `notes`, and `next`: the exact
+`c8ctl … --help --json` commands for the level below. `--help --json` applies
+to one call only. `c8ctl catalog --json` dumps every command (built-ins,
+plugins, cluster-api, hub, extensions); `c8ctl complete --json --line '…'`
+lists what can come next on a partial command line.
+
+## Direct API Access (`cluster-api`)
+
+`c8ctl cluster-api <resource> <verb>` calls any Orchestration Cluster API operation. The commands are generated from the SDK's spec metadata, so every operation the installed SDK supports has one.
+
+```bash
+c8ctl cluster-api --help                                   # every command
+c8ctl cluster-api catalog                                  # the catalog as JSON
+c8ctl cluster-api process-instance get <processInstanceKey>
+c8ctl cluster-api variables search --body '{"filter":{"name":"x"}}' --dry-run
+```
+
+Path parameters are positionals, query parameters are flags, `--body` takes the JSON body (or `@file`). JSON responses print as JSON; operations that return XML or text (e.g. `process-definition-xml get`) print it raw, and binary responses (document downloads) are written as bytes to stdout, so redirect them to a file. `--dry-run` shows the request.
+
+## Camunda Hub API (`hub`)
+
+`c8ctl hub <resource> <verb>` calls any Camunda Hub Public API operation. The commands are generated from the `@camunda8/hub-api` SDK's spec metadata by the same engine as `cluster-api`.
+
+```bash
+c8ctl hub --help                                           # every command
+c8ctl hub catalog                                          # the catalog as JSON
+c8ctl hub workspace get <workspaceKey>
+c8ctl hub workspaces search --body '{}' --dry-run
+```
+
+Configuration comes from the Hub SDK's environment variables: `CAMUNDA_HUB_ADDRESS` plus the API client credentials `CAMUNDA_CLIENT_ID`, `CAMUNDA_CLIENT_SECRET`, `CAMUNDA_OAUTH_URL` and `CAMUNDA_HUB_TOKEN_AUDIENCE`. A 401 means Hub did not accept the credentials; a 403 means the API client lacks access to Hub.
 
 ## MCP Proxy
+
+Configure user-scoped client connections before starting an AI harness:
+
+```sh
+c8ctl mcp install                         # orchestration, all detected harnesses
+c8ctl mcp install --docs                  # docs only, no cluster profile needed
+c8ctl mcp install cursor --docs --orchestration
+c8ctl mcp uninstall cursor --docs         # leaves orchestration untouched
+c8ctl mcp list                            # read-only: managed entries and their profiles
+```
+
+Orchestration references the selected saved profile and does not copy credentials. Use `--profile` and `--alias` for another cluster. `--dry-run` previews the selected entries without writing. See `c8ctl help mcp` for supported harnesses.
 
 An MCP (Model Context Protocol) proxy is available:
 
@@ -107,6 +153,7 @@ Use `c8ctl help mcp-proxy` for full setup and configuration details.
 ## Error Handling
 
 - In JSON mode, errors emit `{"status":"error","message":"..."}` to stderr
+- Classified errors also carry a stable `code` (e.g. `profile-not-found`, `invalid-config`, `no-deployable-files`, `connection-failed`, `deployment-rejected`, `invalid-spec`, `extension-not-found`), and when known the input `field` and the cluster's RFC 9457 `problem`. Branch on `code`, not on the message text
 - Exit code 1 on error, 0 on success (including `--dry-run`)
 - Warnings emit `{"status":"warning","message":"..."}` to stderr
 

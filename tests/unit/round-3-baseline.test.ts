@@ -337,6 +337,17 @@ describe("baseline: plugins.ts load plugin validation guards", () => {
 });
 
 describe("baseline: plugins.ts unload/upgrade/downgrade plugin guards", () => {
+	for (const name of ["../..", "..", "@scope/..", "foo/../..", "/tmp"]) {
+		test(`\`c8 unload plugin ${name} --force\` → exit 1 + 'Invalid plugin name'`, async () => {
+			const result = await c8("unload", "plugin", name, "--force");
+			assertExitOneWithMessage(
+				result,
+				"Invalid plugin name",
+				`unload plugin (non-package name ${name})`,
+			);
+		});
+	}
+
 	test("`c8 unload plugin nonexistent-pkg-xyz` → exit 1 + 'is neither registered nor installed'", async () => {
 		const result = await c8("unload", "plugin", "nonexistent-pkg-xyz");
 		assertExitOneWithMessage(
@@ -453,7 +464,7 @@ describe("baseline: profiles.ts validation guards", () => {
 				// In JSON mode, backslashes in paths are doubled by JSON.stringify.
 				// On Windows, path.join() uses backslashes; we must match the
 				// JSON-encoded form (each \ becomes \\) that appears in stderr.
-				`CAMUNDA_BASE_URL not found in ${envFile.replaceAll("\\", "\\\\")}`,
+				`CAMUNDA_BASE_URL (or CAMUNDA_REST_ADDRESS) not found in ${envFile.replaceAll("\\", "\\\\")}`,
 				"add profile (env file missing CAMUNDA_BASE_URL)",
 			);
 		} finally {
@@ -475,7 +486,7 @@ describe("baseline: profiles.ts validation guards", () => {
 		);
 		assertExitOneWithMessage(
 			result,
-			"CAMUNDA_BASE_URL not set in environment",
+			"CAMUNDA_BASE_URL (or CAMUNDA_REST_ADDRESS) not set in environment",
 			"add profile --from-env (CAMUNDA_BASE_URL='')",
 		);
 	});

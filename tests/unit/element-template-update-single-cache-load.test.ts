@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { c8WithOptions } from "../utils/cli.ts";
+import { c8WithOptions, DEFAULT_CLI_TIMEOUT } from "../utils/cli.ts";
 import {
 	labelledInput as input,
 	seedTemplateCache,
@@ -76,7 +76,7 @@ async function run(...args: string[]) {
 				C8CTL_MODELER_DIR: join(dir, "modeler"),
 				HOME: dir,
 			},
-			timeout: 30_000,
+			timeout: DEFAULT_CLI_TIMEOUT,
 		},
 		"element-template",
 		...args,

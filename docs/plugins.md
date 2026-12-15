@@ -1,15 +1,15 @@
 ---
 id: plugins
-title: "Extend c8ctl with plugins"
+title: "Extend the Camunda 8 CLI with plugins"
 sidebar_label: "Plugins"
-description: "Scaffold, install, and manage c8ctl plugins to add custom commands to the Camunda 8 CLI."
+description: "Scaffold, install, and manage plugins to add custom commands to the Camunda 8 CLI (c8ctl)."
 ---
 
 <!-- This page is maintained in the c8ctl repository (https://github.com/camunda/c8ctl, in docs/) and
      is synced to camunda-docs automatically. Do not edit it in camunda-docs — changes will be
      overwritten. Edit the source in the c8ctl repo instead. -->
 
-`c8ctl` supports a global plugin system that lets you add custom commands. Plugins are installed globally to a user-specific directory and tracked in a registry file (`plugins.json`).
+The Camunda 8 CLI (`c8ctl`) supports a global plugin system that lets you add custom commands. Plugins are installed globally to a user-specific directory and tracked in a registry file (`plugins.json`).
 
 ## Plugin storage locations
 
@@ -26,7 +26,7 @@ You can override the data directory with the `C8CTL_DATA_DIR` environment variab
 Generate a new plugin project from a TypeScript template:
 
 ```bash
-c8ctl init plugin my-plugin
+c8 init plugin my-plugin
 ```
 
 This creates a project directory with all necessary files, build configuration, and an `AGENTS.md` guide for autonomous plugin implementation.
@@ -61,7 +61,11 @@ Output shows version and sync status for each plugin:
 
 - `✓ Installed` — plugin is in the registry and installed.
 - `⚠ Not installed` — plugin is in the registry but missing from disk (run `sync`).
-- `⚠ Not in registry` — plugin is installed but not tracked in the registry.
+- `⚠ Not in registry (limbo)` — plugin is installed in the plugin store and loads, but is not tracked in the registry. `upgrade`, `downgrade` and `sync` adopt it: they register it with its npm package name as source and print `Adopted unregistered plugin <name> into the registry`. A limbo plugin that the store installed from a file, tarball, URL or git source (its spec in `<dataDir>/plugins/package.json`) is not adopted, so it is never replaced by an npm package of the same name; register it again by running `c8ctl unload plugin <name> --force` first (the store guard blocks `load --from` while the unregistered plugin is in the store), then `c8ctl load plugin --from <source>`.
+
+#### Store guard
+
+`load`, `unload`, `upgrade`, `downgrade` and `sync` run npm on the shared plugin store (`<dataDir>/plugins`), and npm may prune or replace packages it does not need. So c8ctl refuses to modify the store (`Not modifying the plugin store: …`) while it holds any unregistered (limbo) plugin other than the one the command acts on, and lists the plugins that block it. A plugin package that a registered plugin depends on (directly, or through the packages npm installed for it, nested ones included) does not block: npm keeps it. To unblock it, register each one (`c8ctl load plugin <name>` or `c8ctl load plugin --from <source>`), or remove it with `c8ctl unload plugin <name> --force` (this only deletes its directory, so other plugins are untouched; it refuses when another package in the store depends on it, since deleting it would break that package). Pass `--force` to go ahead anyway; npm may then remove or replace the unregistered plugins.
 
 ### Upgrade a plugin
 
@@ -95,7 +99,7 @@ c8 unload plugin my-custom-plugin
 
 ### Synchronize plugins
 
-Synchronize all plugins from the registry. Rebuilds installed plugins and reinstalls any that are missing:
+Synchronize all plugins from the registry. First adopts any limbo plugin (installed but not registered) into the registry, then rebuilds installed plugins and reinstalls any that are missing:
 
 ```bash
 c8 sync plugins
@@ -113,11 +117,11 @@ c8 doctor plugin
 c8 doctor plugin --json
 ```
 
-Built-in commands always take precedence over plugin commands, and the first plugin to register a given command wins — with one exception: a plugin disabled by its declared `engines.c8ctl` (see below) yields the command name to a compatible plugin regardless of load order, because its own copy could only ever refuse to run. `doctor plugin` shows which registrations were kept and which were shadowed, plus each plugin's declared requirement and whether this c8ctl satisfies it.
+Built-in commands always take precedence over plugin commands, and the first plugin to register a given command wins, with one exception: a plugin disabled by its declared `engines.c8ctl` (see below) yields the command name to a compatible plugin regardless of load order, because its own copy could only ever refuse to run. `doctor plugin` shows which registrations were kept and which were shadowed, plus each plugin's declared requirement and whether the installed CLI version satisfies it.
 
-## The c8ctl version a plugin needs
+## The CLI version a plugin needs
 
-The plugin runtime grows over time — `c8ctl.npm()`, for instance, does not exist in every published c8ctl. A plugin that uses a newer runtime API declares the floor it needs in its own `package.json`:
+The plugin runtime grows over time. For example, `c8ctl.npm()` does not exist in every published CLI version. A plugin that uses a newer runtime API declares the floor it needs in its own `package.json`:
 
 ```json
 {
@@ -128,22 +132,22 @@ The plugin runtime grows over time — `c8ctl.npm()`, for instance, does not exi
 }
 ```
 
-The field is optional — a plugin that declares nothing is treated exactly as it was before. When it *is* declared and this c8ctl does not satisfy it:
+The field is optional. A plugin that declares nothing is treated exactly as it was before. When it *is* declared and the installed CLI version does not satisfy it:
 
-- `c8 load plugin`, `c8 upgrade plugin`, and `c8 downgrade plugin` **fail** instead of reporting success. The plugin is still installed; what you don't get is a green exit code on an install that cannot work. (Pinning an older release is the likeliest way to land on one built for an older c8ctl, so `downgrade` matters most here.)
-- The plugin still loads and still appears in `c8 help`, but every one of its commands refuses to run and prints which c8ctl it needs. A visible command that explains itself beats a missing one that reads as a typo.
+- `c8 load plugin`, `c8 upgrade plugin`, and `c8 downgrade plugin` **fail** instead of reporting success. The plugin is still installed; what you don't get is a green exit code on an install that cannot work. (Pinning an older release is the likeliest way to land on one built for an older CLI version, so `downgrade` matters most here.)
+- The plugin still loads and still appears in `c8 help`, but every one of its commands refuses to run and prints which CLI version it needs. A visible command that explains itself beats a missing one that reads as a typo.
 - `c8 doctor plugin` lists it under incompatible plugins, in text and in `--json`.
 
 Range evaluation is npm's own `semver` — the same library `npm install` uses for `engines` fields — so the full range grammar is supported: comparators (`>=`, `>`, `<=`, `<`, `^`, `~`, an exact version, `*`), set unions (`"^3 || ^4"`), hyphen ranges (`"3.3.0 - 4.0.0"`), and partial or wildcard versions (`"4"`, `"4.x"`). Prereleases order as semver specifies, so `>=4.0.0` is *not* satisfied by `4.0.0-alpha.1` — declare `>=4.0.0-alpha.1` when an alpha is enough — and `^`/`~` exclude prereleases of the version they bound (`^4.1.0` does not admit `5.0.0-alpha.1`).
 
-**Prereleases count.** Unlike `npm install`, which excludes prerelease versions from a range unless you opt in, this check treats them as ordinary versions: a host on `4.1.0-alpha.3` satisfies `>=4.0.0-alpha.1`. That is deliberate — c8ctl publishes alphas, and refusing to run a plugin on the very channel its requirement was written for would disable working setups. One consequence to know: `^`/`~` still desugar the way npm does, to an upper bound that excludes prereleases (`^4.1.0` means `>=4.1.0 <5.0.0-0`), while a hand-written `<5.0.0` means exactly what it says and does admit `5.0.0-alpha.1`. Spell the bound explicitly if that distinction matters to your plugin.
+**Prereleases count.** Unlike `npm install`, which excludes prerelease versions from a range unless you opt in, this check treats them as ordinary versions: a host on `4.1.0-alpha.3` satisfies `>=4.0.0-alpha.1`. That is deliberate. The CLI publishes alphas, and refusing to run a plugin on the very channel its requirement was written for would disable working setups. One consequence to know: `^`/`~` still desugar the way npm does, to an upper bound that excludes prereleases (`^4.1.0` means `>=4.1.0 <5.0.0-0`), while a hand-written `<5.0.0` means exactly what it says and does admit `5.0.0-alpha.1`. Spell the bound explicitly if that distinction matters to your plugin.
 
-Two cases deliberately disable nothing, because c8ctl could not evaluate the requirement rather than having found it unmet:
+Two cases deliberately disable nothing, because the CLI could not evaluate the requirement rather than having found it unmet:
 
-- c8ctl running from an unpublished development build, whose version says nothing about its API surface.
-- A range c8ctl cannot parse (`"latest"`, `">=four"`), which is reported as a warning pointing at npm's semver range syntax.
+- The CLI running from an unpublished development build, whose version says nothing about its API surface.
+- A range the CLI cannot parse (`"latest"`, `">=four"`), which is reported as a warning pointing at npm's semver range syntax.
 
-To resolve a genuine incompatibility, either upgrade c8ctl (`npm install -g @camunda8/cli@latest`) or install a plugin release that supports the c8ctl you have.
+To resolve a genuine incompatibility, either upgrade the CLI (`npm install -g @camunda8/cli@latest`) or install a plugin release that supports your CLI version.
 
 ## Plugin structure
 
@@ -178,17 +182,17 @@ export const commands = {
 
 ## Plugin runtime API
 
-At runtime, `c8ctl` injects a global object via `globalThis.c8ctl` that plugins can use to interact with the Camunda cluster and the `c8ctl` environment.
+At runtime, the CLI injects a global object via `globalThis.c8ctl` that plugins can use to interact with the Camunda cluster and the CLI environment.
 
 | Method/field                         | Description                                                                              |
 | :----------------------------------- | :--------------------------------------------------------------------------------------- |
-| `createClient(profile?, sdkConfig?)` | Create a Camunda SDK client. Optionally pass a profile name to use specific credentials. |
+| `createClient(profile?, sdkConfig?)` | Create a Camunda SDK client. Without a profile, uses the invocation's `--profile`, then the session profile, then env vars. |
 | `resolveTenantId(profile?)`          | Resolve the active tenant ID using the same fallback logic as built-in commands.         |
-| `getLogger()`                        | Get the `c8ctl` logger instance (respects the current output mode).                      |
-| `getUserDataDir()`                   | Absolute path of the `c8ctl` user data directory (honours `C8CTL_DATA_DIR`).             |
-| `getModelerDataDir()`                | Absolute path of the Camunda Desktop Modeler user data directory (honours `C8CTL_MODELER_DIR`). |
-| `npm({ args, stdout?, stdio? })`     | Run npm the way `c8ctl` does, portably. See [Running npm from a plugin](#running-npm-from-a-plugin). |
-| `version`                            | `c8ctl` version string.                                                                  |
+| `getLogger()`                        | Get the CLI logger instance (respects the current output mode).                      |
+| `getUserDataDir()`                   | Absolute path of the CLI user data directory (honors `C8CTL_DATA_DIR`).             |
+| `getModelerDataDir()`                | Absolute path of the Camunda Desktop Modeler user data directory (honors `C8CTL_MODELER_DIR`). |
+| `npm({ args, stdout?, stdio? })`     | Run npm the way the CLI does, portably. See [Running npm from a plugin](#running-npm-from-a-plugin). |
+| `version`                            | CLI version string.                                                                  |
 | `nodeVersion`                        | Node.js version.                                                                         |
 | `platform`                           | Operating system (`linux`, `darwin`, `win32`).                                           |
 | `arch`                               | CPU architecture.                                                                        |
@@ -200,6 +204,8 @@ At runtime, `c8ctl` injects a global object via `globalThis.c8ctl` that plugins 
 ### Logger output
 
 `logger.info(message)` formats messages for the current output mode: plain text on stdout in text mode, or `{"status":"info","message":"..."}` on stderr in JSON mode. For a message that is the command's primary result, use `logger.info(message, { stream: "stdout" })`. Use `{ stream: "stderr" }` to keep a diagnostic on stderr in either mode. The override affects only that call, preserves formatting, and does not apply `--fields` filtering.
+
+With `--quiet`, `logger.info` and `logger.success` print nothing, except that `logger.success(message, key)` still prints the key (bare on stdout in text mode; JSON mode keeps the record). Pass `{ essential: true }` to `logger.info` when the message is the command's answer or explains a warning or error, so it still prints. Data written with `logger.output`, `logger.json` or `logger.table`, warnings and errors are never hidden.
 
 `logger.output(content)` writes raw content to stdout without formatting it, while `logger.json(data)` writes structured data with `--fields` filtering.
 
@@ -262,7 +268,7 @@ export const commands = {
 
 ## Help integration
 
-When plugins export a `metadata.commands` object with descriptions, those commands appear in the `c8ctl help` output under a **Plugin Commands** section:
+When plugins export a `metadata.commands` object with descriptions, those commands appear in the `c8 help` output under a **Plugin Commands** section:
 
 ```text
 c8ctl - Camunda 8 CLI v2.2.0
@@ -323,7 +329,7 @@ c8 load plugin <package-name>
 ## Best practices
 
 - Use unique command names to avoid conflicts with built-in commands.
-- Provide descriptions in `metadata.commands` so users discover your commands in `c8ctl help`.
+- Provide descriptions in `metadata.commands` so users discover your commands in `c8 help`.
 - Keep descriptions concise and aim for a single line under 60 characters, starting with an imperative verb.
 - Transpile TypeScript to JavaScript before publishing. The `c8ctl-plugin.js` entry point in `node_modules` must be JavaScript, because Node.js does not support type stripping in `node_modules`.
-- Use `createClient()` from the runtime API to create SDK clients rather than importing the SDK directly. This ensures credentials and tenant resolution follow `c8ctl` conventions.
+- Use `createClient()` from the runtime API to create SDK clients rather than importing the SDK directly. This ensures credentials and tenant resolution follow CLI conventions.

@@ -54,6 +54,13 @@ visibility affordances:
 > plugin packages and use `c8ctl doctor plugin --json` to verify the
 > `loaded[]` order matches what you expect.
 
+## Built-ins always win
+
+A plugin command named like a built-in verb (`deploy`), a verb alias (`w`,
+`rm`), `help`/`menu` or a help topic (`env`, `profiles`, …) is never
+registered: the loader drops it, warns once naming the plugin and the shadowed
+name, and the command appears in neither help nor shell completion.
+
 Default plugins always load before user-installed plugins (built-ins
 always win). User-vs-user precedence falls back to alphabetical order on
 the canonical key (`package.json#name` for plugin-name comparisons,
@@ -71,14 +78,14 @@ install-directory entry for command-name comparisons).
 ### The one exception: a plugin disabled by `engines.c8ctl`
 
 A plugin whose declared host requirement this c8ctl does not satisfy
-([plugins.md](plugins.md#the-c8ctl-version-a-plugin-needs)) loses a
+([plugins.md](plugins.md#the-cli-version-a-plugin-needs)) loses a
 command-name collision to a compatible plugin **regardless of load
 order**. Its own copy of that command exists only to report which c8ctl it
 needs, so letting alphabetical order hand it the name would leave the user
 with a command that always throws while a working implementation sits
 unreachable.
 
-The disabled plugin keeps its entry in `c8ctl help` and its other
+The disabled plugin keeps its entry in `c8ctl help plugins` and its other
 commands. `doctor plugin` reports the takeover as an ordinary command-name
 collision whose `winner` is the compatible plugin, and lists the disabled
 plugin separately under its incompatibility. A default plugin can never be

@@ -14,15 +14,119 @@
  */
 
 import { type ChildProcessByStdio, spawn } from "node:child_process";
+import {
+	mkdirSync,
+	mkdtempSync,
+	renameSync,
+	rmSync,
+	watch,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Readable } from "node:stream";
 import { makeTestEnv } from "./mocks.ts";
+import { pollUntil } from "./polling.ts";
 
 const PROJECT_ROOT = resolve(import.meta.dirname, "..", "..");
 const CLI = join(PROJECT_ROOT, "src", "index.ts");
 
 /** Default upper bound for waiting on process exit after a signal. */
 export const DEFAULT_EXIT_TIMEOUT_MS = 5_000;
+
+/** How long a replacing save keeps retrying while Windows holds the target. */
+const REPLACE_SAVE_BUDGET_MS = 5_000;
+
+/**
+ * Save `target` the way editors do: write a temp file, then rename it over
+ * the target. On Windows a rename onto a file fails (EPERM, EBUSY, EACCES)
+ * while another process has the file open: the running watcher stats and
+ * reads watched files every second, and antivirus scans new files. Editors
+ * retry this rename, so the save does too, within a bounded budget, and
+ * fails with the cause instead of a raw EPERM when the file stays held.
+ * On other platforms the first error is thrown as is.
+ */
+export function replaceFileAtomically(
+	target: string,
+	content: string,
+	temp = `${target}.tmp`,
+): void {
+	writeFileSync(temp, content);
+	const deadline = Date.now() + REPLACE_SAVE_BUDGET_MS;
+	for (let attempt = 1; ; attempt++) {
+		try {
+			renameSync(temp, target);
+			return;
+		} catch (error) {
+			const code =
+				error instanceof Error && "code" in error ? String(error.code) : "";
+			const held =
+				process.platform === "win32" &&
+				(code === "EPERM" || code === "EBUSY" || code === "EACCES");
+			if (!held) throw error;
+			if (Date.now() >= deadline) {
+				throw new Error(
+					`Could not replace ${target}: still held by another process after ${attempt} attempts in ${REPLACE_SAVE_BUDGET_MS} ms (${code}).`,
+					{ cause: error },
+				);
+			}
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+		}
+	}
+}
+
+/** The watch tests' own safety net for one file event to be processed. */
+const FILE_EVENT_SAFETY_NET_MS = 15_000;
+
+/**
+ * Prove the OS delivers recursive directory events before any watch test
+ * runs. The watch tests' readiness signals pass through the stat poll on
+ * camunda.json, which works without file-system events. When the OS
+ * stops delivering them in time (seen with a saturated macOS `fseventsd`,
+ * which delayed every event by about a minute), each test would instead
+ * time out with an empty deployment list and look like a product defect.
+ * This fails once with the actual cause.
+ */
+async function assertFileEventsDelivered(): Promise<void> {
+	const dir = mkdtempSync(join(tmpdir(), "c8ctl-watch-probe-"));
+	mkdirSync(join(dir, "sub"));
+	let delivered = false;
+	const watcher = watch(dir, { recursive: true }, (_event, filename) => {
+		if (filename?.endsWith("probe.txt")) delivered = true;
+	});
+	try {
+		// Rewrite on every attempt: FSEvents may not report a change made
+		// right after the watch is armed. A failed write ends the probe with
+		// its own error, not an event-delivery diagnostic.
+		let attempt = 0;
+		let writeError: unknown;
+		const ok = await pollUntil(
+			async () => {
+				if (delivered) return true;
+				try {
+					writeFileSync(join(dir, "sub", "probe.txt"), String(attempt++));
+				} catch (error) {
+					writeError = error;
+					return true;
+				}
+				return false;
+			},
+			FILE_EVENT_SAFETY_NET_MS,
+			100,
+		);
+		if (writeError) throw writeError;
+		if (!ok) {
+			throw new Error(
+				`The OS delivered no file-system event for ${dir} within ${FILE_EVENT_SAFETY_NET_MS} ms, so every watch test would time out. This is the test machine, not c8ctl: on macOS, check whether fseventsd is saturated (high CPU) and restart it (sudo killall fseventsd).`,
+			);
+		}
+	} finally {
+		watcher.close();
+		rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+	}
+}
+
+await assertFileEventsDelivered();
 
 export interface StartWatchOptions {
 	/** Directory the watcher should observe. */
@@ -43,6 +147,8 @@ export interface StartWatchOptions {
 	 * server via `CAMUNDA_BASE_URL`.
 	 */
 	env?: Record<string, string>;
+	/** Extra Node.js flags placed before the CLI entry (e.g. `--import`). */
+	nodeArgs?: string[];
 }
 
 export interface WatchProcess {
@@ -79,11 +185,19 @@ export function startWatchProcess(options: StartWatchOptions): WatchProcess {
 		extraArgs = [],
 		cwd = PROJECT_ROOT,
 		env: extraEnv = {},
+		nodeArgs = [],
 	} = options;
 
 	const child = spawn(
 		"node",
-		["--experimental-strip-types", CLI, "watch", ...extraArgs, watchDir],
+		[
+			"--experimental-strip-types",
+			...nodeArgs,
+			CLI,
+			"watch",
+			...extraArgs,
+			watchDir,
+		],
 		{
 			cwd,
 			env: { ...makeTestEnv({ C8CTL_DATA_DIR: dataDir }), ...extraEnv },

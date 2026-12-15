@@ -655,6 +655,7 @@ export function renderReportText(
 		report.added.length + report.changed.length + report.moved.length;
 	const lost =
 		report.dropped.length +
+		report.changed.filter((c) => c.replaced).length +
 		guard.length +
 		template.length +
 		noMatch.length +

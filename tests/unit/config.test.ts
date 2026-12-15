@@ -4,7 +4,16 @@
  */
 
 import assert from "node:assert";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -18,14 +27,19 @@ import {
 	getModelerDataDir,
 	getProfile,
 	getUserDataDir,
+	isDefaultProfileRemoved,
 	loadModelerConnections,
 	loadProfiles,
 	loadSessionState,
 	type Profile,
 	removeProfile,
+	removeStoredProfile,
 	resolveClusterConfig,
 	saveProfiles,
+	saveSessionState,
 	setActiveProfile,
+	setActiveTenant,
+	setDefaultProfileRemoved,
 	TARGET_TYPES,
 } from "../../src/core/config.ts";
 import { c8ctl } from "../../src/core/runtime.ts";
@@ -436,6 +450,126 @@ describe("Config Module", () => {
 			assert.strictEqual(profile.username, "admin");
 		});
 
+		test("a malformed state.json skips seeding instead of reseeding", () => {
+			writeFileSync(join(testDataDir, "state.json"), "{not json");
+			ensureDefaultProfile();
+			assert.strictEqual(getProfile("local"), undefined);
+			assert.throws(() => isDefaultProfileRemoved(), /not valid JSON/);
+			// A later remove/add repairs it atomically.
+			addProfile({ ...DEFAULT_PROFILE_CONFIG });
+			assert.strictEqual(isDefaultProfileRemoved(), false);
+		});
+
+		test("a dangling state.json symlink skips seeding instead of reseeding", {
+			skip: process.platform === "win32" ? "symlinks need privileges" : false,
+		}, () => {
+			symlinkSync(
+				join(testDataDir, "missing.json"),
+				join(testDataDir, "state.json"),
+			);
+			assert.throws(() => isDefaultProfileRemoved(), /cannot read/);
+			ensureDefaultProfile();
+			assert.strictEqual(getProfile("local"), undefined);
+		});
+
+		test("a FIFO at state.json does not hang startup", {
+			skip: process.platform === "win32",
+		}, () => {
+			execFileSync("mkfifo", [join(testDataDir, "state.json")]);
+			ensureDefaultProfile();
+			assert.strictEqual(getProfile("local"), undefined);
+		});
+
+		test("a removed local profile stays removed across later commands", () => {
+			ensureDefaultProfile();
+			assert.ok(getProfile("local"));
+			assert.strictEqual(removeProfile("local"), true);
+			assert.strictEqual(isDefaultProfileRemoved(), true);
+			// Any later command runs ensureDefaultProfile via loadSessionState.
+			loadSessionState();
+			ensureDefaultProfile();
+			assert.strictEqual(getProfile("local"), undefined);
+			assert.ok(
+				!readFileSync(join(testDataDir, "profiles.json"), "utf-8").includes(
+					'"local"',
+				),
+			);
+			// Resolution falls back to the built-in default, in memory only.
+			delete process.env.CAMUNDA_BASE_URL;
+			delete process.env.CAMUNDA_REST_ADDRESS;
+			delete process.env.ZEEBE_REST_ADDRESS;
+			const config = resolveClusterConfig();
+			assert.strictEqual(config.baseUrl, "http://localhost:8080/v2");
+			assert.strictEqual(getProfile("local"), undefined);
+		});
+
+		test("add profile local clears the removal tombstone", () => {
+			ensureDefaultProfile();
+			removeProfile("local");
+			assert.strictEqual(isDefaultProfileRemoved(), true);
+			addProfile({ name: "local", baseUrl: "http://custom:9090/v2" });
+			assert.strictEqual(isDefaultProfileRemoved(), false);
+			removeProfile("local");
+			addProfile({ name: "local", baseUrl: "http://custom:9090/v2" });
+			ensureDefaultProfile();
+			assert.strictEqual(getProfile("local")?.baseUrl, "http://custom:9090/v2");
+		});
+
+		test("removing local writes the tombstone before deleting the profile", () => {
+			ensureDefaultProfile();
+			// Make state.json unwritable: a directory squats its path.
+			mkdirSync(join(testDataDir, "state.json"));
+			assert.throws(() => removeProfile("local"));
+			// The failed tombstone write left the profile in place, so a retry can repair it.
+			assert.ok(getProfile("local"));
+			rmSync(join(testDataDir, "state.json"), { recursive: true });
+			assert.strictEqual(removeProfile("local"), true);
+			assert.strictEqual(isDefaultProfileRemoved(), true);
+		});
+
+		test("seeding does not recreate local once its tombstone is written", () => {
+			// The interleaving a concurrent remove produces: tombstone present,
+			// 'local' already gone from profiles.json.
+			ensureDefaultProfile();
+			setDefaultProfileRemoved(true);
+			removeStoredProfile("local");
+			ensureDefaultProfile();
+			assert.strictEqual(getProfile("local"), undefined);
+		});
+
+		test("state.json is written atomically, with no temp files left", () => {
+			setDefaultProfileRemoved(true);
+			assert.deepStrictEqual(
+				JSON.parse(readFileSync(join(testDataDir, "state.json"), "utf-8")),
+				{ defaultProfileRemoved: true },
+			);
+			assert.deepStrictEqual(
+				readdirSync(testDataDir).filter((f) => f.endsWith(".tmp")),
+				[],
+			);
+		});
+
+		test("a fresh install still seeds the local profile", () => {
+			assert.strictEqual(existsSync(join(testDataDir, "profiles.json")), false);
+			loadSessionState();
+			assert.strictEqual(isDefaultProfileRemoved(), false);
+			assert.strictEqual(
+				getProfile("local")?.baseUrl,
+				"http://localhost:8080/v2",
+			);
+		});
+
+		test("a corrupt profiles.json is never overwritten by default seeding", () => {
+			const path = join(testDataDir, "profiles.json");
+			writeFileSync(path, "{ not json", "utf-8");
+			try {
+				ensureDefaultProfile();
+			} catch {
+				// a read error may surface; the file must survive either way
+			}
+			assert.strictEqual(readFileSync(path, "utf-8"), "{ not json");
+		});
+
 		test("loadSessionState does not set activeProfile when no session file exists", () => {
 			const state = loadSessionState();
 			assert.strictEqual(state.activeProfile, undefined);
@@ -511,6 +645,212 @@ describe("Config Module", () => {
 			const config = resolveClusterConfig();
 			assert.strictEqual(config.baseUrl, "http://localhost:9000/v2");
 			assert.strictEqual(config.username, "admin");
+		});
+	});
+
+	describe("Active profile id", () => {
+		let testDataDir: string;
+		let originalEnv: NodeJS.ProcessEnv;
+
+		beforeEach(() => {
+			testDataDir = join(tmpdir(), `c8ctl-data-session-id-${Date.now()}`);
+			mkdirSync(testDataDir, { recursive: true });
+			originalEnv = { ...process.env };
+			process.env.C8CTL_DATA_DIR = testDataDir;
+			c8ctl.activeProfile = undefined;
+		});
+
+		afterEach(() => {
+			if (existsSync(testDataDir)) {
+				rmSync(testDataDir, { recursive: true, force: true });
+			}
+			process.env = originalEnv;
+			c8ctl.activeProfile = undefined;
+		});
+
+		const writeSession = (session: object) =>
+			writeFileSync(
+				join(testDataDir, "session.json"),
+				JSON.stringify({ outputMode: "text", ...session }),
+				"utf-8",
+			);
+
+		const readSession = (): Record<string, unknown> =>
+			JSON.parse(readFileSync(join(testDataDir, "session.json"), "utf-8"));
+
+		const renameProfile = (from: string, to: string) =>
+			saveProfiles(
+				loadProfiles().map((profile) =>
+					profile.name === from ? { ...profile, name: to } : profile,
+				),
+			);
+
+		test("use profile stores the profile's id", () => {
+			addProfile({ name: "prod", baseUrl: "https://prod.example.com" });
+
+			setActiveProfile("prod");
+
+			assert.deepStrictEqual(
+				{
+					activeProfile: readSession().activeProfile,
+					activeProfileId: readSession().activeProfileId,
+				},
+				{ activeProfile: "prod", activeProfileId: getProfile("prod")?.id },
+			);
+		});
+
+		test("a renamed profile stays active under its new name", () => {
+			addProfile({ name: "prod", baseUrl: "https://prod.example.com" });
+			setActiveProfile("prod");
+			renameProfile("prod", "Production EU");
+
+			loadSessionState();
+
+			assert.strictEqual(c8ctl.activeProfile, "Production EU");
+			assert.strictEqual(readSession().activeProfile, "Production EU");
+		});
+
+		test("the session follows its profile, not a profile that took over its name", () => {
+			addProfile({ name: "prod", baseUrl: "https://prod.example.com" });
+			addProfile({ name: "staging", baseUrl: "https://staging.example.com" });
+			setActiveProfile("prod");
+			renameProfile("prod", "prod-old");
+			renameProfile("staging", "prod");
+
+			loadSessionState();
+
+			assert.strictEqual(c8ctl.activeProfile, "prod-old");
+		});
+
+		test("a save after loading keeps the loaded profile when names swap", () => {
+			addProfile({ name: "prod", baseUrl: "https://prod.example.com" });
+			addProfile({ name: "staging", baseUrl: "https://staging.example.com" });
+			setActiveProfile("prod");
+			const id = readSession().activeProfileId;
+			loadSessionState();
+			renameProfile("prod", "Production EU");
+			renameProfile("staging", "prod");
+
+			setActiveTenant("tenant-a");
+
+			assert.strictEqual(readSession().activeProfileId, id);
+			assert.strictEqual(readSession().activeProfile, "Production EU");
+			assert.strictEqual(c8ctl.activeProfile, "Production EU");
+		});
+
+		test("selecting a profile by name after a swap takes that profile", () => {
+			addProfile({ name: "prod", baseUrl: "https://prod.example.com" });
+			addProfile({ name: "staging", baseUrl: "https://staging.example.com" });
+			setActiveProfile("prod");
+			loadSessionState();
+			renameProfile("prod", "Production EU");
+			renameProfile("staging", "prod");
+
+			setActiveProfile("prod");
+
+			assert.strictEqual(readSession().activeProfileId, getProfile("prod")?.id);
+		});
+
+		test("a session without an id resolves by name and gets the id", () => {
+			addProfile({ name: "prod", baseUrl: "https://prod.example.com" });
+			writeSession({ activeProfile: "prod" });
+
+			loadSessionState();
+
+			assert.strictEqual(c8ctl.activeProfile, "prod");
+			assert.strictEqual(readSession().activeProfileId, getProfile("prod")?.id);
+		});
+
+		test("a session whose profile was removed resolves by name", () => {
+			writeSession({ activeProfile: "prod", activeProfileId: "removed-id" });
+			addProfile({ name: "prod", baseUrl: "https://new-prod.example.com" });
+
+			loadSessionState();
+
+			assert.strictEqual(c8ctl.activeProfile, "prod");
+			assert.strictEqual(readSession().activeProfileId, getProfile("prod")?.id);
+		});
+
+		test("an id several profiles have resolves by name", () => {
+			saveProfiles([
+				{ id: "copied", name: "prod", baseUrl: "https://prod.example.com" },
+				{
+					id: "copied",
+					name: "staging",
+					baseUrl: "https://staging.example.com",
+				},
+			]);
+			writeSession({ activeProfile: "staging", activeProfileId: "copied" });
+
+			loadSessionState();
+
+			assert.strictEqual(c8ctl.activeProfile, "staging");
+		});
+
+		test("an id several profiles have is not kept, so removing one doesn't switch to the other", () => {
+			saveProfiles([
+				{ id: "copied", name: "prod", baseUrl: "https://prod.example.com" },
+				{
+					id: "copied",
+					name: "staging",
+					baseUrl: "https://staging.example.com",
+				},
+			]);
+			writeSession({ activeProfile: "staging", activeProfileId: "copied" });
+			loadSessionState();
+			assert.strictEqual(readSession().activeProfileId, null);
+
+			setActiveProfile("staging");
+			assert.strictEqual(readSession().activeProfileId, null);
+
+			saveProfiles(loadProfiles().filter((p) => p.name !== "staging"));
+			loadSessionState();
+
+			assert.strictEqual(c8ctl.activeProfile, "staging");
+		});
+
+		test("a save with no profile selected never selects one with an empty id", () => {
+			saveProfiles([
+				{ id: "", name: "empty", baseUrl: "https://empty.example.com" },
+			]);
+			writeSession({});
+			loadSessionState();
+
+			setActiveTenant("tenant-a");
+
+			assert.strictEqual(c8ctl.activeProfile, undefined);
+			assert.strictEqual(readSession().activeProfile ?? undefined, undefined);
+		});
+
+		test("loading keeps the id when the profiles can't be read", () => {
+			addProfile({ name: "prod", baseUrl: "https://prod.example.com" });
+			setActiveProfile("prod");
+			const id = readSession().activeProfileId;
+			writeFileSync(join(testDataDir, "profiles.json"), "{", "utf-8");
+
+			loadSessionState();
+
+			assert.strictEqual(readSession().activeProfileId, id);
+		});
+
+		test("saving keeps the id when the profiles can't be read", () => {
+			addProfile({ name: "prod", baseUrl: "https://prod.example.com" });
+			setActiveProfile("prod");
+			const id = readSession().activeProfileId;
+			writeFileSync(join(testDataDir, "profiles.json"), "{", "utf-8");
+
+			saveSessionState();
+
+			assert.strictEqual(readSession().activeProfileId, id);
+		});
+
+		test("a profile without an id is stored by name only", () => {
+			saveProfiles([{ name: "legacy", baseUrl: "https://legacy.example.com" }]);
+
+			setActiveProfile("legacy");
+
+			assert.strictEqual(readSession().activeProfile, "legacy");
+			assert.strictEqual(readSession().activeProfileId, null);
 		});
 	});
 });

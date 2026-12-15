@@ -33,6 +33,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { isRecord } from "../../src/core/logger.ts";
 import { GLOBAL_FLAGS } from "../../src/framework/command-registry.ts";
+import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 import { asyncSpawn, type SpawnResult } from "../utils/spawn.ts";
 
 const FIXTURE_DIR = join(
@@ -71,9 +72,16 @@ afterEach(() => {
 	rmSync(testDataDir, { recursive: true, force: true });
 });
 
-async function c8Plugin(...args: string[]): Promise<SpawnResult> {
+async function c8Plugin(
+	...argsAndEnv: Array<string | Record<string, string>>
+): Promise<SpawnResult> {
+	const args = argsAndEnv.filter((a): a is string => typeof a === "string");
+	const extraEnv = argsAndEnv.find(
+		(a): a is Record<string, string> => typeof a !== "string",
+	);
 	const env: NodeJS.ProcessEnv = {
 		...process.env,
+		...extraEnv,
 		CAMUNDA_BASE_URL: "http://test-cluster/v2",
 		HOME: "/tmp/c8ctl-test-nonexistent-home",
 		C8CTL_DATA_DIR: testDataDir,
@@ -87,7 +95,7 @@ async function c8Plugin(...args: string[]): Promise<SpawnResult> {
 		["--experimental-strip-types", "src/index.ts", ...args],
 		{
 			env,
-			timeout: 10_000,
+			timeout: DEFAULT_CLI_TIMEOUT,
 		},
 	);
 }
@@ -159,6 +167,46 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 		assert.strictEqual(parsed.ctx.verbose, true);
 	});
 
+	test("ctx.quiet reflects --quiet", async () => {
+		const result = await c8Plugin("echo-ctx", "--quiet");
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		const parsed = lastJsonRecord(result.stdout);
+		assert.ok(isRecord(parsed.ctx));
+		assert.strictEqual(parsed.ctx.quiet, true);
+	});
+
+	test("ctx.quiet is false when --quiet is omitted", async () => {
+		const result = await c8Plugin("echo-ctx");
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		const parsed = lastJsonRecord(result.stdout);
+		assert.ok(isRecord(parsed.ctx));
+		assert.strictEqual(parsed.ctx.quiet, false);
+	});
+
+	// `-lq` is `-l` with the value "q", not `-l` plus `-q`. Only the parse
+	// that knows the plugin's flags can tell, so quiet must follow it.
+	test("an attached string value that looks like -q does not enable quiet", async () => {
+		const result = await c8Plugin("echo-ctx", "-lq");
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		const parsed = lastJsonRecord(result.stdout);
+		assert.ok(isRecord(parsed.ctx) && isRecord(parsed.flags));
+		assert.strictEqual(parsed.flags.label, "q");
+		assert.strictEqual(parsed.ctx.quiet, false);
+	});
+
+	for (const args of [
+		["echo-ctx", "-l", "x", "-q"],
+		["-q", "echo-ctx", "-lq"],
+	]) {
+		test(`a real -q still enables quiet: ${args.join(" ")}`, async () => {
+			const result = await c8Plugin(...args);
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			const parsed = lastJsonRecord(result.stdout);
+			assert.ok(isRecord(parsed.ctx));
+			assert.strictEqual(parsed.ctx.quiet, true);
+		});
+	}
+
 	test("ctx.profile reflects --profile", async () => {
 		const result = await c8Plugin("echo-ctx", "--profile", "myprofile");
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
@@ -178,6 +226,62 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 		assert.ok(isRecord(parsed.ctx));
 		assert.strictEqual(parsed.ctx.profile, undefined);
 	});
+
+	test("runtime createClient()/resolveTenantId() without an argument follow --profile", async () => {
+		writeFileSync(
+			join(testDataDir, "profiles.json"),
+			JSON.stringify({
+				profiles: [
+					{
+						name: "p1",
+						baseUrl: "http://profile-cluster/v2",
+						defaultTenantId: "p1-tenant",
+					},
+				],
+			}),
+		);
+		const result = await c8Plugin("echo-tenant", "--profile", "p1", {
+			CAMUNDA_DEFAULT_TENANT_ID: "env-tenant",
+		});
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		const parsed = lastJsonRecord(result.stdout);
+		assert.strictEqual(parsed.ctxTenant, "p1-tenant");
+		assert.strictEqual(parsed.runtimeTenant, "p1-tenant");
+		assert.strictEqual(parsed.importTimeTenant, "p1-tenant");
+		assert.match(String(parsed.runtimeBaseUrl), /profile-cluster/);
+	});
+
+	for (const args of [
+		["--profile", "p0", "echo-tenant", "--profile", "p1"],
+		["echo-tenant", "--profile", "p0", "--profile", "p1"],
+		["echo-tenant", "--profile=p0", "--profile=p1"],
+	]) {
+		test(`the last --profile wins at import time too: ${args.join(" ")}`, async () => {
+			writeFileSync(
+				join(testDataDir, "profiles.json"),
+				JSON.stringify({
+					profiles: [
+						{
+							name: "p0",
+							baseUrl: "http://p0-cluster/v2",
+							defaultTenantId: "p0-tenant",
+						},
+						{
+							name: "p1",
+							baseUrl: "http://p1-cluster/v2",
+							defaultTenantId: "p1-tenant",
+						},
+					],
+				}),
+			);
+			const result = await c8Plugin(...args);
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			const parsed = lastJsonRecord(result.stdout);
+			assert.strictEqual(parsed.ctxTenant, "p1-tenant");
+			assert.strictEqual(parsed.runtimeTenant, "p1-tenant");
+			assert.strictEqual(parsed.importTimeTenant, "p1-tenant");
+		});
+	}
 
 	test("ctx.yes reflects --yes", async () => {
 		const result = await c8Plugin("echo-ctx", "--yes");
@@ -248,6 +352,7 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 			["profile", "profile"],
 			["dry-run", "dryRun"],
 			["verbose", "verbose"],
+			["quiet", "quiet"],
 			["fields", "fields"],
 			["json", "outputMode"], // --json toggles outputMode
 			["yes", "yes"],

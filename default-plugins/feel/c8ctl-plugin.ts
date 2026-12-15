@@ -14,13 +14,20 @@ import {
 	type EvaluationResult,
 	evaluate as feelinEvaluate,
 } from "feelin";
+import { isC8ctlError } from "../../src/core/c8ctl-error.ts";
 import type { Logger } from "../../src/core/logger.ts";
 import type {} from "../../src/core/runtime.ts";
+import { previewRequest } from "../../src/framework/command-framework.ts";
 import type {
 	PluginCommands,
 	PluginCtx,
 	PluginMetadata,
 } from "../../src/framework/plugins/plugin-loader.ts";
+import {
+	evaluateExpression,
+	evaluateExpressionRequest,
+	normalizeExpression,
+} from "../../src/services/expressions.ts";
 
 if (!globalThis.c8ctl) throw new Error("c8ctl runtime not initialised");
 const c8ctl = globalThis.c8ctl;
@@ -177,11 +184,6 @@ function parseArgs(args: string[]): ParsedArgs {
  * the user omits it. Whitespace before `=` would still be treated as a
  * static, so we trim first.
  */
-function normalizeExpression(expression: string): string {
-	const trimmed = expression.trimStart();
-	return trimmed.startsWith("=") ? trimmed : `= ${trimmed}`;
-}
-
 function parseVarsJson(
 	vars: string | undefined,
 ): Record<string, unknown> | undefined {
@@ -443,18 +445,23 @@ async function evaluateCluster({
 	}
 
 	try {
-		const response = await client.evaluateExpression({
-			expression: normalizeExpression(expression),
-			...(variables !== undefined ? { variables } : {}),
-			...(tenantId ? { tenantId } : {}),
+		const response = await evaluateExpression({
+			target: { client },
+			tenantId,
+			expression,
+			variables,
 		});
 		return {
 			expression,
 			result: response.result ?? null,
-			warnings: response.warnings.map((w) => ({ message: w.message })),
+			warnings: response.warnings.map(({ message }) => ({ message })),
 		};
 	} catch (error) {
-		const classified = classifyClusterError(error);
+		// The cluster's answer (status, title, detail) is the error's problem;
+		// without one, the cluster was not reached.
+		const classified = classifyClusterError(
+			isC8ctlError(error) ? (error.problem ?? {}) : error,
+		);
 		const lines = [classified.title];
 		if (classified.hint) lines.push(`  Hint: ${classified.hint}`);
 		const wrapped = new Error(lines.join("\n"));
@@ -598,21 +605,26 @@ async function evaluateSubcommand(
 	if (c8ctl.dryRun) {
 		const normalizedExpression = normalizeExpression(expression);
 		if (parsed.engine === "cluster") {
-			const payload = {
-				expression: normalizedExpression,
-				...(variables !== undefined ? { variables } : {}),
-				...(effectiveTenantId ? { tenantId: effectiveTenantId } : {}),
-			};
+			const request = evaluateExpressionRequest(
+				{ expression, variables },
+				effectiveTenantId,
+			);
+			const payload = request.input;
+			// Method and URL come from the SDK operation the evaluation calls,
+			// resolved with the profile's base URL rules (the `/v2` suffix and
+			// `exactBaseUrl`), like every core command's preview.
+			const { method, url } = previewRequest(request, profile);
+			const endpoint = `${method} ${url}`;
 			if (c8ctl.outputMode === "json") {
 				logger.json({
 					dryRun: true,
 					command: "feel evaluate",
-					endpoint: "POST /v2/expression/evaluation",
+					endpoint,
 					payload,
 				});
 			} else {
 				logger.output("Dry run — no cluster request sent.");
-				logger.output("  POST /v2/expression/evaluation");
+				logger.output(`  ${endpoint}`);
 				logger.output(
 					`  ${JSON.stringify(payload, null, 2).split("\n").join("\n  ")}`,
 				);
@@ -711,8 +723,12 @@ async function feelHandler(
 		const lead = subcommand
 			? `Unknown subcommand '${subcommand}'.`
 			: "c8ctl feel requires a subcommand.";
-		logger.info(`${lead} Available: ${validSubcommands.join(", ")}`);
-		logger.info("Run 'c8ctl feel --help' for full usage.");
+		logger.info(`${lead} Available: ${validSubcommands.join(", ")}`, {
+			essential: true,
+		});
+		logger.info("Run 'c8ctl feel --help' for full usage.", {
+			essential: true,
+		});
 		process.exitCode = 1;
 		return;
 	}
@@ -744,7 +760,11 @@ export const metadata = {
 				"--engine local to evaluate offline via feelin (note: feelin does not support " +
 				"all Camunda FEEL extensions; result may differ from cluster).",
 			subcommands: [
-				{ name: "evaluate", description: "Evaluate a FEEL expression" },
+				{
+					name: "evaluate",
+					positionals: "'<expression>'",
+					description: "Evaluate a FEEL expression",
+				},
 			],
 			examples: [
 				{

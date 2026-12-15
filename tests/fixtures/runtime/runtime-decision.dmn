@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/" id="scenario-runtime-drg" name="Scenario runtime decisions" namespace="http://camunda.org/schema/1.0/dmn">
+  <decision id="scenario-runtime-decision" name="Approve amount">
+    <decisionTable id="table" hitPolicy="FIRST">
+      <input id="input-amount" label="Amount">
+        <inputExpression id="input-amount-expr" typeRef="number">
+          <text>amount</text>
+        </inputExpression>
+      </input>
+      <output id="output-approved" label="Approved" name="approved" typeRef="boolean" />
+      <rule id="rule-small">
+        <inputEntry id="rule-small-in">
+          <text>&lt; 1000</text>
+        </inputEntry>
+        <outputEntry id="rule-small-out">
+          <text>true</text>
+        </outputEntry>
+      </rule>
+      <rule id="rule-large">
+        <inputEntry id="rule-large-in">
+          <text>&gt;= 1000</text>
+        </inputEntry>
+        <outputEntry id="rule-large-out">
+          <text>false</text>
+        </outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+</definitions>

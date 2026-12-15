@@ -914,6 +914,512 @@ describe("CLI behavioural: element-template apply --set", () => {
 });
 
 // ---------------------------------------------------------------------------
+// element-template apply --values-file
+// ---------------------------------------------------------------------------
+
+describe("CLI behavioural: element-template apply --values-file", () => {
+	test("--values-file sets properties from a JSON file", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+		const valuesFile = join(tempDir, "values.json");
+		writeFileSync(
+			valuesFile,
+			JSON.stringify({ method: "POST", url: "https://example.com/api" }),
+		);
+		try {
+			const result = await c8text(
+				"element-template",
+				"apply",
+				TEMPLATE_FILE,
+				"Activity_17s7axj",
+				BPMN_FILE,
+				"--values-file",
+				valuesFile,
+			);
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.strictEqual(getInputValue(result.stdout, "method"), "POST");
+			assert.strictEqual(
+				getInputValue(result.stdout, "url"),
+				"https://example.com/api",
+			);
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test("--values-file coerces number and boolean values to strings", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+		const valuesFile = join(tempDir, "values.json");
+		// Real JSON number and boolean values must be serialized as strings.
+		writeFileSync(
+			valuesFile,
+			JSON.stringify({
+				url: 42,
+				"authentication.type": "basic",
+				"authentication.username": true,
+			}),
+		);
+		try {
+			const result = await c8text(
+				"element-template",
+				"apply",
+				TEMPLATE_FILE,
+				"Activity_17s7axj",
+				BPMN_FILE,
+				"--values-file",
+				valuesFile,
+			);
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.strictEqual(getInputValue(result.stdout, "url"), "42");
+			assert.strictEqual(
+				getInputValue(result.stdout, "authentication.username"),
+				"true",
+			);
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test("edit rejects --values-file before touching the BPMN", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+		const valuesFile = join(tempDir, "values.json");
+		const bpmnCopy = join(tempDir, "copy.bpmn");
+		writeFileSync(valuesFile, JSON.stringify({ method: "GET" }));
+		const original = readFileSync(BPMN_FILE, "utf8");
+		writeFileSync(bpmnCopy, original);
+		try {
+			const result = await c8text(
+				"element-template",
+				"edit",
+				"Activity_17s7axj",
+				bpmnCopy,
+				"--set",
+				"method=POST",
+				"--values-file",
+				valuesFile,
+				"--in-place",
+			);
+			assert.notStrictEqual(result.status, 0);
+			assert.match(result.stderr, /--values-file is only supported/);
+			assert.strictEqual(readFileSync(bpmnCopy, "utf8"), original);
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test("--set overrides --values-file when both target the same property", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+		const valuesFile = join(tempDir, "values.json");
+		writeFileSync(valuesFile, JSON.stringify({ method: "GET" }));
+		try {
+			const result = await c8text(
+				"element-template",
+				"apply",
+				TEMPLATE_FILE,
+				"Activity_17s7axj",
+				BPMN_FILE,
+				"--values-file",
+				valuesFile,
+				"--set",
+				"method=POST",
+			);
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.strictEqual(
+				getInputValue(result.stdout, "method"),
+				"POST",
+				"--set should override --values-file",
+			);
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test("re-apply keeps the POST body when --set method=POST overrides a file method=GET", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+		const tempBpmn = join(tempDir, "test.bpmn");
+		const valuesFile = join(tempDir, "values.json");
+		writeFileSync(tempBpmn, readFileSync(BPMN_FILE, "utf-8"));
+		writeFileSync(valuesFile, JSON.stringify({ method: "GET" }));
+		try {
+			const first = await c8text(
+				"element-template",
+				"apply",
+				"--in-place",
+				TEMPLATE_FILE,
+				"Activity_17s7axj",
+				tempBpmn,
+				"--set",
+				"method=POST",
+				"--set",
+				'body={"keep":"me"}',
+			);
+			assert.strictEqual(first.status, 0, `stderr: ${first.stderr}`);
+			assert.ok(hasInput(readFileSync(tempBpmn, "utf-8"), "body"));
+
+			const second = await c8text(
+				"element-template",
+				"apply",
+				TEMPLATE_FILE,
+				"Activity_17s7axj",
+				tempBpmn,
+				"--values-file",
+				valuesFile,
+				"--set",
+				"method=POST",
+			);
+			assert.strictEqual(second.status, 0, `stderr: ${second.stderr}`);
+			assert.strictEqual(getInputValue(second.stdout, "method"), "POST");
+			assert.match(
+				getInputValue(second.stdout, "body") ?? "",
+				/keep/,
+				"existing body must survive the overridden file value",
+			);
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test("--set replaces an invalid dropdown value from --values-file", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+		const valuesFile = join(tempDir, "values.json");
+		writeFileSync(valuesFile, JSON.stringify({ method: "BREW" }));
+		try {
+			const result = await c8text(
+				"element-template",
+				"apply",
+				TEMPLATE_FILE,
+				"Activity_17s7axj",
+				BPMN_FILE,
+				"--values-file",
+				valuesFile,
+				"--set",
+				"method=POST",
+			);
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.strictEqual(getInputValue(result.stdout, "method"), "POST");
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test("an invalid dropdown value still fails when nothing overrides it", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+		const valuesFile = join(tempDir, "values.json");
+		writeFileSync(valuesFile, JSON.stringify({ method: "BREW" }));
+		try {
+			const result = await c8text(
+				"element-template",
+				"apply",
+				TEMPLATE_FILE,
+				"Activity_17s7axj",
+				BPMN_FILE,
+				"--values-file",
+				valuesFile,
+			);
+			assert.notStrictEqual(result.status, 0);
+			assert.match(result.stderr, /BREW/);
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test("--values-file with --set=<value> form works", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+		const valuesFile = join(tempDir, "values.json");
+		writeFileSync(valuesFile, JSON.stringify({ method: "GET" }));
+		try {
+			const result = await c8text(
+				"element-template",
+				"apply",
+				TEMPLATE_FILE,
+				"Activity_17s7axj",
+				BPMN_FILE,
+				`--values-file=${valuesFile}`,
+				"--set=method=POST",
+			);
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.strictEqual(getInputValue(result.stdout, "method"), "POST");
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test("--values-file rejects unknown property name", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+		const valuesFile = join(tempDir, "values.json");
+		writeFileSync(valuesFile, JSON.stringify({ nonexistent: "value" }));
+		try {
+			const result = await c8text(
+				"element-template",
+				"apply",
+				TEMPLATE_FILE,
+				"Activity_17s7axj",
+				BPMN_FILE,
+				"--values-file",
+				valuesFile,
+			);
+			assert.strictEqual(result.status, 1);
+			const output = result.stdout + result.stderr;
+			assert.ok(
+				output.includes('Unknown property "nonexistent"'),
+				`Should report unknown property. Got: ${output.slice(0, 300)}`,
+			);
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	for (const badKey of ["url=method", ""]) {
+		test(`--values-file rejects property name ${JSON.stringify(badKey)}`, async () => {
+			const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+			const valuesFile = join(tempDir, "values.json");
+			writeFileSync(valuesFile, JSON.stringify({ [badKey]: "POST" }));
+			try {
+				const result = await c8text(
+					"element-template",
+					"apply",
+					TEMPLATE_FILE,
+					"Activity_17s7axj",
+					BPMN_FILE,
+					"--values-file",
+					valuesFile,
+				);
+				assert.strictEqual(result.status, 1);
+				const output = result.stdout + result.stderr;
+				assert.ok(
+					output.includes("invalid property name"),
+					`Should reject the key. Got: ${output.slice(0, 300)}`,
+				);
+			} finally {
+				rmSync(tempDir, { recursive: true, force: true });
+			}
+		});
+	}
+
+	test("--values-file rejects invalid JSON", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+		const valuesFile = join(tempDir, "values.json");
+		writeFileSync(valuesFile, "not json {");
+		try {
+			const result = await c8text(
+				"element-template",
+				"apply",
+				TEMPLATE_FILE,
+				"Activity_17s7axj",
+				BPMN_FILE,
+				"--values-file",
+				valuesFile,
+			);
+			assert.strictEqual(result.status, 1);
+			const output = result.stdout + result.stderr;
+			assert.ok(
+				output.includes("invalid JSON"),
+				`Should report invalid JSON. Got: ${output.slice(0, 300)}`,
+			);
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test("--values-file rejects non-object JSON (array)", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+		const valuesFile = join(tempDir, "values.json");
+		writeFileSync(valuesFile, JSON.stringify([{ method: "POST" }]));
+		try {
+			const result = await c8text(
+				"element-template",
+				"apply",
+				TEMPLATE_FILE,
+				"Activity_17s7axj",
+				BPMN_FILE,
+				"--values-file",
+				valuesFile,
+			);
+			assert.strictEqual(result.status, 1);
+			const output = result.stdout + result.stderr;
+			assert.ok(
+				output.includes("expected a JSON object"),
+				`Should report expected object. Got: ${output.slice(0, 300)}`,
+			);
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	for (const [kind, badValue] of [
+		["null", null],
+		["object", { nested: "POST" }],
+		["array", ["POST"]],
+	] as const) {
+		test(`--values-file rejects a ${kind} property value without modifying the BPMN (--in-place)`, async () => {
+			const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+			const valuesFile = join(tempDir, "values.json");
+			const tempBpmn = join(tempDir, "process.bpmn");
+			const original = readFileSync(BPMN_FILE);
+			writeFileSync(tempBpmn, original);
+			// A valid property first, so a partial write would be detectable.
+			writeFileSync(
+				valuesFile,
+				JSON.stringify({ url: "https://example.com", method: badValue }),
+			);
+			try {
+				const result = await c8text(
+					"element-template",
+					"apply",
+					TEMPLATE_FILE,
+					"Activity_17s7axj",
+					tempBpmn,
+					"--in-place",
+					"--values-file",
+					valuesFile,
+				);
+				assert.notStrictEqual(result.status, 0);
+				const output = result.stdout + result.stderr;
+				assert.ok(
+					output.includes('property "method"') &&
+						output.includes("unsupported value type"),
+					`Should name the property and reject the type. Got: ${output.slice(0, 300)}`,
+				);
+				assert.ok(
+					readFileSync(tempBpmn).equals(original),
+					"BPMN file must be byte-for-byte unchanged",
+				);
+			} finally {
+				rmSync(tempDir, { recursive: true, force: true });
+			}
+		});
+	}
+
+	test("--values-file rejects missing file", async () => {
+		const result = await c8text(
+			"element-template",
+			"apply",
+			TEMPLATE_FILE,
+			"Activity_17s7axj",
+			BPMN_FILE,
+			"--values-file",
+			"/nonexistent/values.json",
+		);
+		assert.strictEqual(result.status, 1);
+		const output = result.stdout + result.stderr;
+		assert.ok(
+			output.includes("not found"),
+			`Should report file not found. Got: ${output.slice(0, 300)}`,
+		);
+	});
+
+	test("--values-file requires an argument", async () => {
+		const result = await c8text(
+			"element-template",
+			"apply",
+			TEMPLATE_FILE,
+			"Activity_17s7axj",
+			BPMN_FILE,
+			"--values-file",
+		);
+		assert.strictEqual(result.status, 1);
+		const output = result.stdout + result.stderr;
+		assert.ok(
+			output.includes("--values-file requires"),
+			`Should report missing argument. Got: ${output.slice(0, 300)}`,
+		);
+	});
+
+	test("--values-file - reads JSON values from stdin", async () => {
+		const values = JSON.stringify({
+			method: "POST",
+			url: "https://stdin.example.com",
+		});
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+		writeFileSync(
+			join(dataDir, "session.json"),
+			JSON.stringify({ outputMode: "text" }),
+		);
+		try {
+			const result = await asyncSpawnWithStdin(
+				"node",
+				[
+					"--experimental-strip-types",
+					CLI,
+					"element-template",
+					"apply",
+					TEMPLATE_FILE,
+					"Activity_17s7axj",
+					BPMN_FILE,
+					"--values-file",
+					"-",
+				],
+				(stdin) => {
+					stdin.write(values);
+				},
+				{
+					cwd: REPO_ROOT,
+					env: {
+						...process.env,
+						CAMUNDA_BASE_URL: "http://test-cluster/v2",
+						HOME: "/tmp/c8ctl-test-nonexistent-home",
+						C8CTL_DATA_DIR: dataDir,
+					},
+				},
+			);
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.strictEqual(getInputValue(result.stdout, "method"), "POST");
+			assert.strictEqual(
+				getInputValue(result.stdout, "url"),
+				"https://stdin.example.com",
+			);
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	test("--values-file - rejects when no BPMN file path is given (stdin conflict)", async () => {
+		// Both BPMN and values can't come from stdin simultaneously.
+		const values = JSON.stringify({ method: "POST" });
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-et-test-"));
+		writeFileSync(
+			join(dataDir, "session.json"),
+			JSON.stringify({ outputMode: "text" }),
+		);
+		try {
+			const result = await asyncSpawnWithStdin(
+				"node",
+				[
+					"--experimental-strip-types",
+					CLI,
+					"element-template",
+					"apply",
+					TEMPLATE_FILE,
+					"Activity_17s7axj",
+					// Note: no BPMN file path — would require stdin for BPMN too
+					"--values-file",
+					"-",
+				],
+				(stdin) => {
+					stdin.write(values);
+				},
+				{
+					cwd: REPO_ROOT,
+					env: {
+						...process.env,
+						CAMUNDA_BASE_URL: "http://test-cluster/v2",
+						HOME: "/tmp/c8ctl-test-nonexistent-home",
+						C8CTL_DATA_DIR: dataDir,
+					},
+				},
+			);
+			assert.strictEqual(result.status, 1);
+			const output = result.stdout + result.stderr;
+			assert.ok(
+				output.includes("cannot be combined with stdin BPMN input"),
+				`Should report stdin conflict. Got: ${output.slice(0, 300)}`,
+			);
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+});
+
+// ---------------------------------------------------------------------------
 // element-template info — template metadata card only
 // ---------------------------------------------------------------------------
 
@@ -3793,6 +4299,11 @@ function ootbTemplate(id: string, version: number) {
 function syncEnv(dataDir: string, packageDir: string) {
 	return {
 		...process.env,
+		// `npm run -s test:unit` exports npm_config_loglevel=silent, and the
+		// npm that sync spawns would inherit it and print no errors. Pin npm's
+		// default so the npm output these tests assert on does not depend on
+		// how the suite was started.
+		npm_config_loglevel: "notice",
 		HOME: "/tmp/c8ctl-test-nonexistent-home",
 		C8CTL_DATA_DIR: dataDir,
 		C8CTL_ELEMENT_TEMPLATES_PACKAGE: packageDir,

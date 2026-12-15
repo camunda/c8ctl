@@ -5,7 +5,7 @@
  */
 
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
-import { isRecord, type Logger } from "../../core/index.ts";
+import { clientFetchOf, isRecord, type Logger } from "../../core/index.ts";
 
 /**
  * Creates a custom fetch function that injects Camunda authentication headers
@@ -20,6 +20,11 @@ export function createCamundaFetch(
 	logger: Logger,
 	timeout: number = 60000,
 ): typeof fetch {
+	// Send through the client's own fetch when c8ctl gave it one, so a
+	// profile's saved custom headers (e.g. X-Api-Key for a gateway) and its
+	// exactBaseUrl handling apply to MCP requests as they do to the SDK's.
+	const send: typeof fetch = (i, init) =>
+		(clientFetchOf(camundaClient) ?? fetch)(i, init);
 	return async (
 		input: string | URL | Request,
 		init?: RequestInit,
@@ -44,7 +49,7 @@ export function createCamundaFetch(
 				: timeoutController.signal;
 
 			// Make the request with merged headers
-			const response = await fetch(input, { ...init, headers, signal });
+			const response = await send(input, { ...init, headers, signal });
 
 			// Handle 401 with token refresh and retry
 			if (response.status === 401) {
@@ -74,7 +79,7 @@ export function createCamundaFetch(
 						? AbortSignal.any([init.signal, retryTimeoutController.signal])
 						: retryTimeoutController.signal;
 
-					return await fetch(input, {
+					return await send(input, {
 						...init,
 						headers: retryHeaders,
 						signal: retrySignal,
@@ -140,4 +145,57 @@ export function normalizeRemoteMcpUrl(
 	} catch (_e) {
 		return url;
 	}
+}
+
+/** Default interval (seconds) between remote `tools/list` polls in mcp-proxy. */
+export const DEFAULT_MCP_POLL_INTERVAL_SECONDS = 15;
+
+/** Largest delay Node's timers accept (2^31 - 1 ms); larger values fall back to 1 ms. */
+export const MAX_MCP_POLL_INTERVAL_MS = 2_147_483_647;
+
+/**
+ * Parse the `--poll-interval` flag (seconds) for mcp-proxy.
+ * `undefined` → default; `0` disables polling. Throws on invalid input.
+ * Returns the interval in milliseconds (0 = disabled).
+ */
+export function parsePollInterval(value: string | undefined): number {
+	if (value === undefined || value === "") {
+		return DEFAULT_MCP_POLL_INTERVAL_SECONDS * 1000;
+	}
+	const trimmed = value.trim();
+	if (!/^\d+(\.\d+)?$/.test(trimmed)) {
+		throw new Error(
+			`Invalid --poll-interval '${value}': expected a non-negative number of seconds (0 disables polling)`,
+		);
+	}
+	const ms = Math.round(Number(trimmed) * 1000);
+	if (!Number.isFinite(ms) || ms > MAX_MCP_POLL_INTERVAL_MS) {
+		throw new Error(
+			`Invalid --poll-interval '${value}': must be at most ${MAX_MCP_POLL_INTERVAL_MS / 1000} seconds`,
+		);
+	}
+	// A nonzero value that rounds to 0 ms must not silently disable polling.
+	if (ms === 0 && Number(trimmed) > 0) return 1;
+	return ms;
+}
+
+/**
+ * Build a stable signature of a `tools/list` result (tool names and schemas),
+ * so the proxy can detect when the remote tool set changed.
+ */
+export function toolsSignature(tools: readonly unknown[]): string {
+	const canonical = (value: unknown): unknown => {
+		if (Array.isArray(value)) return value.map(canonical);
+		if (isRecord(value)) {
+			return Object.fromEntries(
+				Object.keys(value)
+					.sort()
+					.map((k) => [k, canonical(value[k])]),
+			);
+		}
+		return value;
+	};
+	const entries = tools.map((t) => JSON.stringify(canonical(t)));
+	entries.sort();
+	return JSON.stringify(entries);
 }

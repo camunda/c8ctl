@@ -36,4 +36,20 @@ describe("SDK logging is routed to stderr", () => {
 		assert.doesNotMatch(result.stdout, /\[camunda-sdk\]/);
 		assert.doesNotMatch(result.stderr, /\[camunda-sdk\]/);
 	});
+
+	test("hub: CAMUNDA_SDK_LOG_LEVEL=debug logs to stderr, not --json stdout", async () => {
+		const result = await c8WithEnv(
+			{
+				CAMUNDA_SDK_LOG_LEVEL: "debug",
+				CAMUNDA_HUB_ADDRESS: "http://127.0.0.1:1",
+				CAMUNDA_AUTH_STRATEGY: "NONE",
+			},
+			"--json",
+			"hub",
+			"info",
+			"get",
+		);
+		assert.doesNotMatch(result.stdout, /\[camunda-sdk\]/);
+		assert.match(result.stderr, /\[camunda-sdk\]\[debug\]/);
+	});
 });

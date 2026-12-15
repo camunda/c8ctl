@@ -18,6 +18,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 import { asyncSpawn, type SpawnResult } from "../utils/spawn.ts";
 
 const CLI = resolve(import.meta.dirname, "..", "..", "src", "index.ts");
@@ -75,7 +76,7 @@ async function c8Deploy(
 				C8CTL_MODELER_DIR: join(dir, "no-modeler"),
 				...envOverrides,
 			},
-			timeout: 15_000,
+			timeout: DEFAULT_CLI_TIMEOUT,
 		},
 	);
 }

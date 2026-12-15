@@ -80,6 +80,11 @@ export function formatFlag(name: string, def: FlagDef): string {
 	return def.short ? `${long} / \`-${def.short}\`` : long;
 }
 
+/** Escape `<` outside backtick spans: MDX parses a bare `<name>` as a JSX tag. */
+export function escapeMdxAngleBrackets(text: string): string {
+	return text.replace(/`[^`]*`|(<)/g, (match, lt) => (lt ? "\\<" : match));
+}
+
 /** Render a flags table */
 export function renderFlagsTable(flags: Record<string, FlagDef>): string[] {
 	const entries = Object.entries(flags);
@@ -91,7 +96,7 @@ export function renderFlagsTable(flags: Record<string, FlagDef>): string[] {
 	for (const [name, def] of entries) {
 		const req = def.required ? "Yes" : "";
 		lines.push(
-			`| ${formatFlag(name, def)} | ${def.type} | ${req} | ${def.description} |`,
+			`| ${formatFlag(name, def)} | ${def.type} | ${req} | ${escapeMdxAngleBrackets(def.description)} |`,
 		);
 	}
 	return lines;
@@ -111,10 +116,7 @@ export function renderPositionals(
 
 /** Get the display description for a verb (escapes bare angle brackets for MDX compatibility) */
 function verbDescription(def: CommandDef): string {
-	const desc = def.helpDescription ?? def.description;
-	// Escape < that are NOT inside backtick spans (MDX treats them as JSX tags).
-	// Replace < only when not preceded by a backtick context.
-	return desc.replace(/`[^`]*`|(<)/g, (match, lt) => (lt ? "\\<" : match));
+	return escapeMdxAngleBrackets(def.helpDescription ?? def.description);
 }
 
 /** Resolve resource short name to canonical, returning the display form */
@@ -205,8 +207,8 @@ export function generateCommandContent(
 			lines.push("");
 		}
 
-		// Resources
-		if (def.resources.length > 0) {
+		// Resources (cluster-api lists its generated commands in docsNotes instead)
+		if (def.resources.length > 0 && verb !== "cluster-api") {
 			const resourceList = def.resources
 				.map((r) => resourceDisplay(r))
 				.join(", ");
@@ -274,6 +276,12 @@ export function generateCommandContent(
 				lines.push(`${ex.command}${pad}# ${ex.description}`);
 			}
 			lines.push("```");
+			lines.push("");
+		}
+
+		// Docs-only notes (e.g. an exit-code table) — not part of help.
+		if (def.docsNotes && def.docsNotes.length > 0) {
+			lines.push(...def.docsNotes);
 			lines.push("");
 		}
 
@@ -410,9 +418,7 @@ export function generateVerbResourceList(): string {
 			def.aliases && def.aliases.length > 0
 				? ` (alias: \`${def.aliases[0]}\`)`
 				: "";
-		const desc = def.description.replace(/`[^`]*`|(<)/g, (match, lt) =>
-			lt ? "\\<" : match,
-		);
+		const desc = escapeMdxAngleBrackets(def.description);
 		lines.push(`- \`${verb}\`${aliasStr} - ${desc}`);
 	}
 	lines.push("");
@@ -425,6 +431,8 @@ export function generateVerbResourceList(): string {
 		"output",
 		"open",
 		"cluster",
+		"cluster-api",
+		"extension",
 		"which",
 	]);
 	const canonicalResources = new Set<string>();

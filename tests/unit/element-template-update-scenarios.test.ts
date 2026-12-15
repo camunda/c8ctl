@@ -14,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
-import { c8WithOptions } from "../utils/cli.ts";
+import { c8WithOptions, DEFAULT_CLI_TIMEOUT } from "../utils/cli.ts";
 import {
 	labelledInput as input,
 	seedTemplateCache,
@@ -31,7 +31,7 @@ import {
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const FIXTURES = join(ROOT, "tests/fixtures");
-const CLI_TIMEOUT = 30_000;
+const CLI_TIMEOUT = DEFAULT_CLI_TIMEOUT;
 const TASK = "Activity_17s7axj";
 const FIXTURE = join(FIXTURES, "simple.bpmn");
 const spawnCli = (dir: string, args: string[]) =>
@@ -378,9 +378,13 @@ const ALL_TEMPLATED = [
 	"Task_Agent",
 ];
 
+/** Escapes a literal so it matches only itself inside a `RegExp`. */
+const escapeRegExp = (value: string) =>
+	value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 function elementXml(xml: string, id: string): string {
 	const match = xml.match(
-		new RegExp(`<bpmn:(\\w+) id="${id}"[\\s\\S]*?</bpmn:\\1>`),
+		new RegExp(`<bpmn:(\\w+) id="${escapeRegExp(id)}"[\\s\\S]*?</bpmn:\\1>`),
 	);
 	assert.ok(match, `element ${id} not found`);
 	return match[0];
@@ -396,7 +400,9 @@ function templateOf(xml: string, id: string) {
 
 function inputOf(xml: string, id: string, target: string) {
 	return elementXml(xml, id).match(
-		new RegExp(`<zeebe:input source="([^"]*)" target="${target}" />`),
+		new RegExp(
+			`<zeebe:input source="([^"]*)" target="${escapeRegExp(target)}" />`,
+		),
 	)?.[1];
 }
 

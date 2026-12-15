@@ -1,0 +1,78 @@
+/**
+ * Canonical form of a plugin source, so `load plugin --from <url>` can find
+ * the store manifest entry npm wrote for it. npm rewrites hosted git sources:
+ * `https://github.com/o/repo`, `git+https://github.com/o/repo.git` and
+ * `git@github.com:o/repo.git` are all recorded as `github:o/repo`.
+ */
+
+const HOSTS: Record<string, string> = {
+	"github.com": "github",
+	"gitlab.com": "gitlab",
+	"bitbucket.org": "bitbucket",
+};
+
+/**
+ * `<host>:<namespace>/<repo>[#ref]`, or null when the namespace has more
+ * segments than the host allows: only GitLab has nested groups
+ * (`gitlab:group/subgroup/repo`); GitHub and Bitbucket take one owner.
+ */
+function canonical(
+	host: string,
+	namespaceWithSlash: string,
+	repo: string,
+	ref: string,
+): string | null {
+	const namespace = namespaceWithSlash.slice(0, -1);
+	// GitLab routes (`/-/jobs/artifacts/...`, `/-/archive/...`) are not repos.
+	if (namespace.split("/").includes("-")) return null;
+	if (host !== "gitlab" && namespace.includes("/")) return null;
+	return `${host}:${namespace}/${repo}${ref}`;
+}
+
+/**
+ * Normalize a non-file plugin source spec for comparison. Hosted git sources
+ * (URL, scp-like or shortcut form; with or without `git+`, `.git` and a
+ * trailing `/`) become `<host>:<owner>/<repo>[#ref]`; other specs only lose
+ * the `git+` prefix and trailing slashes.
+ */
+export function normalizePluginSourceSpec(spec: string): string {
+	let s = spec.trim();
+	let ref = "";
+	const hash = s.indexOf("#");
+	if (hash !== -1) {
+		ref = s.slice(hash);
+		s = s.slice(0, hash);
+	}
+	s = s.replace(/^git\+/i, "").replace(/\/+$/, "");
+
+	const shortcut =
+		/^(github|gitlab|bitbucket):((?:[^/]+\/)+)([^/]+?)(?:\.git)?$/i.exec(s);
+	if (shortcut) {
+		const host = shortcut[1].toLowerCase();
+		const hosted = canonical(host, shortcut[2], shortcut[3], ref);
+		if (hosted) return hosted;
+	}
+
+	const scp =
+		/^(?:[^@/:]+@)?([^:/]+\.[^:/]+):((?:[^/]+\/)+)([^/]+?)(?:\.git)?$/.exec(s);
+	if (scp) {
+		const host = HOSTS[scp[1].toLowerCase()];
+		const hosted = host && canonical(host, scp[2], scp[3], ref);
+		if (hosted) return hosted;
+	}
+
+	try {
+		const u = new URL(s);
+		const host = HOSTS[u.hostname.toLowerCase()];
+		// A query string selects content (e.g. `?job=` on GitLab artifact
+		// downloads), so such a URL is never a plain repo reference.
+		if (host && !u.search && /^(https?|git|ssh):$/i.test(u.protocol)) {
+			const m = /^\/((?:[^/]+\/)+)([^/]+?)(?:\.git)?$/.exec(u.pathname);
+			const hosted = m && canonical(host, m[1], m[2], ref);
+			if (hosted) return hosted;
+		}
+	} catch {
+		// not a URL: compare as text
+	}
+	return `${s}${ref}`;
+}

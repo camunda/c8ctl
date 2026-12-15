@@ -143,6 +143,37 @@ describe("Passthrough plugin contract (#366)", () => {
 			);
 		});
 
+		test("strips a bundle made only of boolean global short flags", async () => {
+			for (const bundle of ["-qy", "-yq"]) {
+				const result = await c8("pass-through-cmd", bundle, "--from", "URL");
+				assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+				assert.deepStrictEqual(JSON.parse(result.stdout).args, [
+					"--from",
+					"URL",
+				]);
+			}
+		});
+
+		test("forwards a bundle that is not only global short flags verbatim", async () => {
+			// `-qx` may be the wrapped tool's own `-q` with flags, or a short
+			// option with an attached value; only the tool can tell.
+			const result = await c8("pass-through-cmd", "-qx", "target");
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.deepStrictEqual(JSON.parse(result.stdout).args, ["-qx", "target"]);
+		});
+
+		test("forwards a lone `-` (stdin) verbatim", async () => {
+			const result = await c8("pass-through-cmd", "-", "-qy");
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.deepStrictEqual(JSON.parse(result.stdout).args, ["-"]);
+		});
+
+		test("forwards a global short bundle after `--` verbatim", async () => {
+			const result = await c8("pass-through-cmd", "--", "-qy");
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.deepStrictEqual(JSON.parse(result.stdout).args, ["--", "-qy"]);
+		});
+
 		test("strips GLOBAL_FLAGS from forwarded args (string flag with value)", async () => {
 			const result = await c8(
 				"pass-through-cmd",
@@ -531,7 +562,7 @@ describe("Passthrough plugin contract (#366)", () => {
 			const result = await c8("completion", "bash");
 			assert.strictEqual(result.status, 0);
 			assert.ok(
-				/pass-through-cmd\)\s*\n\s*COMPREPLY=\(\s*\$\(compgen -f /.test(
+				/'pass-through-cmd'\)\s*\n\s*COMPREPLY=\(\s*\$\(compgen -f /.test(
 					result.stdout,
 				),
 				`bash completion must use file completion for passthrough verbs. stdout did not match.`,
@@ -550,7 +581,9 @@ describe("Passthrough plugin contract (#366)", () => {
 			// The watch verb has alias `w`. Both must appear in a single
 			// alternation pattern that maps to compgen -f.
 			assert.ok(
-				/watch\|w\)\s*\n\s*COMPREPLY=\(\s*\$\(compgen -f /.test(result.stdout),
+				/'watch'\|'w'\)\s*\n\s*COMPREPLY=\(\s*\$\(compgen -f /.test(
+					result.stdout,
+				),
 				`bash completion for fileComplete verb 'watch' must include its alias 'w' in the case pattern. stdout did not match.`,
 			);
 		});
@@ -573,7 +606,7 @@ describe("Passthrough plugin contract (#366)", () => {
 			const result = await c8("completion", "zsh");
 			assert.strictEqual(result.status, 0);
 			assert.ok(
-				/pass-through-cmd\)\s*\n\s*_files\s*\n\s*;;/.test(result.stdout),
+				/'pass-through-cmd'\)\s*\n\s*_files\s*\n\s*;;/.test(result.stdout),
 				`zsh completion must use _files for passthrough verbs. stdout did not match.`,
 			);
 		});
@@ -586,7 +619,7 @@ describe("Passthrough plugin contract (#366)", () => {
 				`zsh completion must declare a global_flags array.`,
 			);
 			assert.ok(
-				/pass-through-cmd\) _arguments \$\{global_flags\[@\]\}/.test(
+				/'pass-through-cmd'\) _arguments \$\{global_flags\[@\]\}/.test(
 					result.stdout,
 				),
 				`zsh completion must route passthrough verbs to _arguments \${global_flags[@]}.`,
@@ -670,7 +703,8 @@ describe("Passthrough plugin contract (#366)", () => {
 			const lines = result.stdout
 				.split("\n")
 				.filter(
-					(l) => l.startsWith("complete -c c8") && l.includes("-l profile"),
+					(l) =>
+						l.startsWith("complete -c c8") && /(^|\s)-l profile(\s|$)/.test(l),
 				);
 			assert.ok(lines.length > 0, "expected fish completion for --profile");
 			for (const line of lines) {
