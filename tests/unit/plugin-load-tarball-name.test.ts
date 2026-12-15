@@ -272,3 +272,36 @@ describe("readManifestFromTar rejects malformed entry sizes", () => {
 		});
 	}
 });
+
+describe("readManifestFromTar with several manifests", () => {
+	function entry(path: string, text: string): Buffer {
+		const body = Buffer.from(text);
+		const header = Buffer.alloc(512);
+		header.write(path, 0);
+		header.write(body.length.toString(8).padStart(11, "0"), 124);
+		header[156] = 0x30;
+		const padded = Buffer.alloc(Math.ceil(body.length / 512) * 512);
+		body.copy(padded);
+		return Buffer.concat([header, padded]);
+	}
+	const end = Buffer.alloc(1024);
+
+	test("returns the single manifest", () => {
+		const tar = Buffer.concat([
+			entry("package/package.json", '{"name":"a"}'),
+			end,
+		]);
+		assert.strictEqual(readManifestFromTar(tar), '{"name":"a"}');
+	});
+
+	for (const second of ["package/package.json", "other/package.json"]) {
+		test(`returns null when ${second} repeats the manifest`, () => {
+			const tar = Buffer.concat([
+				entry("package/package.json", '{"name":"a"}'),
+				entry(second, '{"name":"b"}'),
+				end,
+			]);
+			assert.strictEqual(readManifestFromTar(tar), null);
+		});
+	}
+});

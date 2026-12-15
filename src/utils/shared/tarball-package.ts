@@ -48,13 +48,16 @@ function isManifestPath(path: string): boolean {
 	return parts.length === 2 && parts[1] === "package.json";
 }
 
-/** Extract the package.json text from tar bytes, or null. */
+/** Extract the package.json text from tar bytes, or null (also when there are several). */
 export function readManifestFromTar(tar: Buffer): string | null {
+	// A tarball with several manifests is ambiguous: which one npm leaves on
+	// disk depends on extraction order, so report none rather than guess.
+	let manifest: string | null = null;
 	let offset = 0;
 	let pendingPath: string | undefined;
 	while (offset + BLOCK <= tar.length) {
 		const header = tar.subarray(offset, offset + BLOCK);
-		if (header.every((b) => b === 0)) return null;
+		if (header.every((b) => b === 0)) return manifest;
 		const size = readOctal(header, 124, 12);
 		// A malformed size (non-numeric, negative, or past the end of the
 		// archive) would stall or overrun the cursor: treat it as unreadable.
@@ -85,10 +88,11 @@ export function readManifestFromTar(tar: Buffer): string | null {
 		const path = pendingPath ?? (prefix ? `${prefix}/${name}` : name);
 		pendingPath = undefined;
 		if ((type === "0" || type === "\0") && isManifestPath(path)) {
-			return body.toString("utf-8");
+			if (manifest !== null) return null;
+			manifest = body.toString("utf-8");
 		}
 	}
-	return null;
+	return manifest;
 }
 
 /**

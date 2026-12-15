@@ -48,6 +48,32 @@ describe("normalizePluginSourceSpec", () => {
 		);
 	});
 
+	test("keeps nested GitLab namespaces in every form", () => {
+		for (const spec of [
+			"https://gitlab.com/team/sub/plugin.git",
+			"git+ssh://git@gitlab.com/team/sub/plugin.git",
+			"git@gitlab.com:team/sub/plugin.git",
+			"gitlab:team/sub/plugin",
+		]) {
+			assert.strictEqual(
+				normalizePluginSourceSpec(spec),
+				"gitlab:team/sub/plugin",
+				spec,
+			);
+		}
+	});
+
+	test("does not map nested paths on single-owner hosts", () => {
+		assert.strictEqual(
+			normalizePluginSourceSpec("https://github.com/o/repo/tree"),
+			"https://github.com/o/repo/tree",
+		);
+		assert.strictEqual(
+			normalizePluginSourceSpec("github:o/x/repo"),
+			"github:o/x/repo",
+		);
+	});
+
 	test("does not merge different repos or other hosts", () => {
 		assert.notStrictEqual(
 			normalizePluginSourceSpec("https://github.com/o/a"),

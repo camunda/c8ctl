@@ -12,6 +12,22 @@ const HOSTS: Record<string, string> = {
 };
 
 /**
+ * `<host>:<namespace>/<repo>[#ref]`, or null when the namespace has more
+ * segments than the host allows: only GitLab has nested groups
+ * (`gitlab:group/subgroup/repo`); GitHub and Bitbucket take one owner.
+ */
+function canonical(
+	host: string,
+	namespaceWithSlash: string,
+	repo: string,
+	ref: string,
+): string | null {
+	const namespace = namespaceWithSlash.slice(0, -1);
+	if (host !== "gitlab" && namespace.includes("/")) return null;
+	return `${host}:${namespace}/${repo}${ref}`;
+}
+
+/**
  * Normalize a non-file plugin source spec for comparison. Hosted git sources
  * (URL, scp-like or shortcut form; with or without `git+`, `.git` and a
  * trailing `/`) become `<host>:<owner>/<repo>[#ref]`; other specs only lose
@@ -28,24 +44,28 @@ export function normalizePluginSourceSpec(spec: string): string {
 	s = s.replace(/^git\+/i, "").replace(/\/+$/, "");
 
 	const shortcut =
-		/^(github|gitlab|bitbucket):([^/]+)\/([^/]+?)(?:\.git)?$/i.exec(s);
+		/^(github|gitlab|bitbucket):((?:[^/]+\/)+)([^/]+?)(?:\.git)?$/i.exec(s);
 	if (shortcut) {
-		return `${shortcut[1].toLowerCase()}:${shortcut[2]}/${shortcut[3]}${ref}`;
+		const host = shortcut[1].toLowerCase();
+		const hosted = canonical(host, shortcut[2], shortcut[3], ref);
+		if (hosted) return hosted;
 	}
 
 	const scp =
-		/^(?:[^@/:]+@)?([^:/]+\.[^:/]+):([^/]+)\/([^/]+?)(?:\.git)?$/.exec(s);
+		/^(?:[^@/:]+@)?([^:/]+\.[^:/]+):((?:[^/]+\/)+)([^/]+?)(?:\.git)?$/.exec(s);
 	if (scp) {
 		const host = HOSTS[scp[1].toLowerCase()];
-		if (host) return `${host}:${scp[2]}/${scp[3]}${ref}`;
+		const hosted = host && canonical(host, scp[2], scp[3], ref);
+		if (hosted) return hosted;
 	}
 
 	try {
 		const u = new URL(s);
 		const host = HOSTS[u.hostname.toLowerCase()];
 		if (host && /^(https?|git|ssh):$/i.test(u.protocol)) {
-			const m = /^\/([^/]+)\/([^/]+?)(?:\.git)?$/.exec(u.pathname);
-			if (m) return `${host}:${m[1]}/${m[2]}${ref}`;
+			const m = /^\/((?:[^/]+\/)+)([^/]+?)(?:\.git)?$/.exec(u.pathname);
+			const hosted = m && canonical(host, m[1], m[2], ref);
+			if (hosted) return hosted;
 		}
 	} catch {
 		// not a URL: compare as text
