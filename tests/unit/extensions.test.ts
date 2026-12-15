@@ -1483,6 +1483,12 @@ describe("extension lifecycle through the CLI", () => {
 			["--tags", "[9007199254740993]"],
 			["--body", '{"name":"b","size":9007199254740993.0}'],
 			["--tags", "[9007199254740993e0]"],
+			// Exact doubles that JSON.stringify prints differently.
+			["--size", "1000000000000000128"],
+			["--body", '{"name":"b","size":9007199254740992}'],
+			// Overflow to Infinity, which would be sent as null.
+			["--body", '{"name":"b","size":1e400}'],
+			["--tags", `[${"9".repeat(400)}]`],
 		]) {
 			const before = requests.length;
 			const rejected = await run(
@@ -1517,7 +1523,6 @@ describe("extension lifecycle through the CLI", () => {
 			['{"name":"b","size":1e300}', 1e300],
 			['{"name":"b","size":6.02e23}', 6.02e23],
 			['{"name":"b","size":1.5e16}', 1.5e16],
-			['{"name":"b","size":9007199254740992}', 9007199254740992],
 		] as const) {
 			await ok("widgets", "gadgets", "create", "--body", body);
 			assert.strictEqual(

@@ -121,21 +121,24 @@ function parseExactJson(text: string, field: string): unknown {
 }
 
 /**
- * Whether the numeric literal `source` denotes an exact integer that the
- * parsed double `value` does not equal, however it is spelled
- * (`9007199254740993`, `9007199254740993.0`, `9007199254740993e0`).
- * Non-integer literals and short scientific values (`1e20`, `1e300`) are
- * accepted; only literals with more significant digits than a double holds
- * are refused.
+ * Whether the numeric literal `source` cannot be sent exactly: it overflows
+ * to a non-finite double (sent as `null`), or it denotes an integer outside
+ * the safe range written with more significant digits than a double holds,
+ * however it is spelled (`9007199254740993`, `9007199254740993.0`,
+ * `.9007199254740993e16`). Such an integer is refused even when the double
+ * equals it, because `JSON.stringify` may print it differently
+ * (`1000000000000000128` is sent as `1000000000000000100`). Non-integer
+ * literals and short scientific values (`1e20`, `6.02e23`) are accepted.
  */
 function losesIntegerPrecision(source: string, value: number): boolean {
-	if (Number.isSafeInteger(value) || !Number.isFinite(value)) return false;
-	const m = /^\s*([+-]?)(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d+))?\s*$/.exec(source);
+	if (!Number.isFinite(value)) return true;
+	if (Number.isSafeInteger(value)) return false;
+	const m = /^\s*([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?\s*$/.exec(source);
 	if (!m) return false;
-	const [, sign, intPart, frac = "", expText = "0"] = m;
-	const digits = (intPart + frac).replace(/^0+(?=\d)/, "");
+	const [, , intPart = "", frac = "", expText = "0"] = m;
+	if (intPart === "" && frac === "") return false;
+	let mantissa = (intPart + frac).replace(/^0+(?=\d)/, "");
 	let exp = Number(expText) - frac.length;
-	let mantissa = digits;
 	while (exp < 0 && mantissa.length > 1 && mantissa.endsWith("0")) {
 		mantissa = mantissa.slice(0, -1);
 		exp++;
@@ -143,12 +146,7 @@ function losesIntegerPrecision(source: string, value: number): boolean {
 	if (exp < 0) return false; // a fraction remains: not an integer literal
 	// A literal with at most 15 significant digits (`1e300`, `6.02e23`) is
 	// scientific shorthand: the double nearest to it is what was meant.
-	if (mantissa.replace(/^0+/, "").replace(/0+$/, "").length <= 15) return false;
-	if (exp > 400) return false;
-	let exact = BigInt(mantissa) * 10n ** BigInt(exp);
-	if (sign === "-") exact = -exact;
-	if (!Number.isInteger(value)) return true;
-	return exact !== BigInt(value);
+	return mantissa.replace(/^0+/, "").replace(/0+$/, "").length > 15;
 }
 
 class UnsafeIntegerError extends Error {
@@ -160,7 +158,7 @@ class UnsafeIntegerError extends Error {
 }
 
 function unsafeIntegerMessage(where: string, digits: string): string {
-	return `${where}: ${digits} is outside the range c8ctl can send exactly (±${Number.MAX_SAFE_INTEGER})`;
+	return `${where}: ${digits} is not finite or is outside the range c8ctl can send exactly (±${Number.MAX_SAFE_INTEGER})`;
 }
 
 /** Parse `--body`: inline JSON, or `@<path>` to read JSON from a file. */
@@ -253,7 +251,7 @@ function bodyFlagValue(f: ApiBodyFlag, raw: string): unknown {
 				? /^-?\d+$/
 				: /^-?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?$/;
 		const n = Number(raw);
-		if (!pattern.test(raw.trim()) || !Number.isFinite(n)) {
+		if (!pattern.test(raw.trim()) || Number.isNaN(n)) {
 			throw invalid(`--${f.flag} must be a ${f.type}`, f.flag);
 		}
 		if (losesIntegerPrecision(raw, n)) {
