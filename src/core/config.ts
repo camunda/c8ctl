@@ -1514,17 +1514,6 @@ export const DEFAULT_PROFILE_CONFIG: Profile = {
 	password: "demo",
 };
 
-/**
- * Ensure the default 'local' profile exists in profiles.json.
- * If no 'local' profile is configured, creates one with the localhost defaults.
- *
- * Runs on virtually every command (via `loadSessionState`). It MUST NOT be the
- * thing that destroys a user's profiles: if `getProfile` throws because
- * profiles.json is present but unreadable/corrupt, seeding here would reload the
- * (still-unreadable) file, see zero profiles, and overwrite it — wiping every
- * saved profile. So on a read failure we warn and leave the file untouched
- * rather than reseed. `loadProfiles` already preserved the original bytes.
- */
 /** A seeding warning, printed by `printSessionNotice()` once the output mode is known. */
 let seedingWarning: string | undefined;
 
@@ -1542,6 +1531,17 @@ function deferSeedingWarning(err: unknown): void {
 	seedingWarning = `Skipping default-profile seeding: ${message}`;
 }
 
+/**
+ * Ensure the default 'local' profile exists in profiles.json.
+ * If no 'local' profile is configured, creates one with the localhost defaults.
+ *
+ * Runs on virtually every command (via `loadSessionState`). It MUST NOT be the
+ * thing that destroys a user's profiles: if `getProfile` throws because
+ * profiles.json is present but unreadable/corrupt, seeding here would reload the
+ * (still-unreadable) file, see zero profiles, and overwrite it — wiping every
+ * saved profile. So on a read failure we warn and leave the file untouched
+ * rather than reseed. `loadProfiles` already preserved the original bytes.
+ */
 export function ensureDefaultProfile(): void {
 	// Seeding is best-effort: when the data directory cannot be created or
 	// written, every command must still start (`--version`, `help`, and
