@@ -33,20 +33,28 @@ function baseName(file: string): string {
  * The weight of a file: its recorded duration, or the median of the recorded
  * ones for a file not measured yet (a new test file).
  */
-function weigher(durations: Durations): (file: string) => number {
+function weigher(
+	durations: Durations,
+	keyOf: (file: string) => string,
+): (file: string) => number {
 	const known = Object.values(durations).sort((a, b) => a - b);
 	const median =
 		known.length > 0 ? (known[Math.floor(known.length / 2)] ?? 1) : 1;
-	return (file) => durations[baseName(file)] ?? median;
+	return (file) => durations[keyOf(file)] ?? median;
 }
 
-/** Splits `files` into `total` shards; returns each shard's files, sorted. */
+/**
+ * Splits `files` into `total` shards; returns each shard's files, sorted.
+ * `keyOf` maps a file to its key in `durations` (default: its base name; the
+ * acceptance scenarios key by repository path, as their base names repeat).
+ */
 export function planShards(
 	files: readonly string[],
 	durations: Durations,
 	total: number,
+	keyOf: (file: string) => string = baseName,
 ): string[][] {
-	const weight = weigher(durations);
+	const weight = weigher(durations, keyOf);
 	const ordered = [...files].sort(
 		(a, b) => weight(b) - weight(a) || a.localeCompare(b),
 	);
@@ -73,8 +81,9 @@ export function shardFiles(
 	durations: Durations,
 	index: number,
 	total: number,
+	keyOf: (file: string) => string = baseName,
 ): string[] {
-	return planShards(files, durations, total)[index - 1] ?? [];
+	return planShards(files, durations, total, keyOf)[index - 1] ?? [];
 }
 
 /**

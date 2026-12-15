@@ -7,6 +7,18 @@
  *
  * Prints the selected scenario files, one per line (nothing when none apply).
  * With `--all` it prints every scenario file and ignores its input.
+ * With `--shard <i>/<n>` it prints only shard i's part of the selection:
+ * the files are split by the durations recorded in
+ * `tests/scenarios/scenario-durations.json`, longest first, each to the
+ * shard with the least work so far (`tests/utils/shard-plan.ts`). The split
+ * is deterministic, so every CI shard computes the same plan and each file
+ * runs on exactly one shard. A file without a recorded duration weighs the
+ * median of the recorded ones.
+ *
+ * Refresh the durations from the logs of a full scenario run (the default
+ * `node --test` output in CI, timestamps and all; a log of one shard
+ * updates only its files):
+ *   node --experimental-strip-types scripts/select-scenarios.ts --update-durations <log>...
  *
  * - A changed scenario file runs itself.
  * - A file under `src/commands/` maps to commands through the dispatch map
@@ -18,7 +30,7 @@
  *   the scenario runner, dependencies), every scenario runs.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { splitGlobals } from "../src/framework/index.ts";
 import { coverageOfCommand } from "../tests/utils/scenario-coverage.ts";
@@ -29,6 +41,11 @@ import {
 	ROOT,
 	type Scenario,
 } from "../tests/utils/scenarios.ts";
+import {
+	type Durations,
+	parseShard,
+	shardFiles,
+} from "../tests/utils/shard-plan.ts";
 
 /** Files whose change makes every scenario run. */
 const RUN_ALL_FILES = new Set([
@@ -143,8 +160,93 @@ export function selectScenarios(
 	return { all: false, files: [...selected].sort() };
 }
 
+/** Where the per-file scenario durations (seconds) are recorded. */
+export const SCENARIO_DURATIONS_FILE = join(
+	ROOT,
+	"tests",
+	"scenarios",
+	"scenario-durations.json",
+);
+
+/** Shard `index` of `total` of the selected scenario files. */
+export function shardScenarios(
+	files: readonly string[],
+	durations: Durations,
+	index: number,
+	total: number,
+): string[] {
+	return shardFiles(files, durations, index, total, (file) => file);
+}
+
+/**
+ * Seconds per scenario file from `node --test` TAP output: the
+ * `duration_ms` of each top-level `ok N - tests/scenarios/….md` (or
+ * `not ok`). CI log timestamps before each line are ignored.
+ */
+export function durationsFromTap(log: string): Record<string, number> {
+	const out: Record<string, number> = {};
+	let file: string | undefined;
+	for (const raw of log.split("\n")) {
+		const line = raw.replace(/^\S+Z /, "").replace(/\r$/, "");
+		const done = /^(?:not )?ok \d+ - (tests\/scenarios\/\S+\.md)$/.exec(line);
+		if (done) {
+			file = done[1];
+			continue;
+		}
+		if (file === undefined) continue;
+		const ms = /^ {2}duration_ms: ([\d.]+)/.exec(line);
+		if (ms) {
+			out[file] = Math.round(Number(ms[1]) / 100) / 10;
+			file = undefined;
+		} else if (!/^ {2}/.test(line)) {
+			file = undefined;
+		}
+	}
+	return out;
+}
+
+function readDurations(): Durations {
+	return existsSync(SCENARIO_DURATIONS_FILE)
+		? JSON.parse(readFileSync(SCENARIO_DURATIONS_FILE, "utf8"))
+		: {};
+}
+
+if (import.meta.main && process.argv[2] === "--update-durations") {
+	const logs = process.argv.slice(3);
+	if (logs.length === 0) {
+		console.error("Usage: select-scenarios.ts --update-durations <log>...");
+		process.exit(2);
+	}
+	const found: Record<string, number> = Object.assign(
+		{},
+		...logs.map((log) => durationsFromTap(readFileSync(log, "utf8"))),
+	);
+	if (Object.keys(found).length === 0) {
+		console.error(`No scenario durations in ${logs.join(", ")}; unchanged.`);
+		process.exit(1);
+	}
+	// Merge over the recorded durations; drop files that no longer exist.
+	const existing = new Set(allScenarioFiles());
+	const merged = Object.fromEntries(
+		Object.entries({ ...readDurations(), ...found })
+			.filter(([file]) => existing.has(file))
+			.sort(([a], [b]) => a.localeCompare(b)),
+	);
+	writeFileSync(
+		SCENARIO_DURATIONS_FILE,
+		`${JSON.stringify(merged, null, "\t")}\n`,
+	);
+	console.log(
+		`Recorded ${Object.keys(found).length} scenario durations in ${SCENARIO_DURATIONS_FILE}`,
+	);
+	process.exit(0);
+}
+
 if (import.meta.main) {
 	const all = process.argv.includes("--all");
+	const shardAt = process.argv.indexOf("--shard");
+	const shard =
+		shardAt >= 0 ? parseShard(process.argv[shardAt + 1] ?? "") : undefined;
 	const input = all ? "" : readFileSync(0, "utf8");
 	const scenarios = allScenarioFiles().map((file) =>
 		parseScenario(file, readFileSync(join(ROOT, file), "utf8")),
@@ -154,6 +256,10 @@ if (import.meta.main) {
 		? dispatchKeysByFile(readFileSync(dispatchFile, "utf8"))
 		: new Map<string, string[]>();
 	const result = selectScenarios(input.split("\n"), scenarios, dispatch);
-	const files = all || result.all ? scenarios.map((s) => s.file) : result.files;
+	const selected =
+		all || result.all ? scenarios.map((s) => s.file) : result.files;
+	const files = shard
+		? shardScenarios(selected, readDurations(), shard.index, shard.total)
+		: selected;
 	if (files.length > 0) process.stdout.write(`${files.join("\n")}\n`);
 }

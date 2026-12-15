@@ -175,3 +175,33 @@ describe("CI workflows (#669)", () => {
 		assert.match(notify, /gh issue comment/);
 	});
 });
+
+describe("acceptance scenarios in CI", () => {
+	test("every integration shard runs its own part of the scenarios", () => {
+		const job = jobBlock(read("test.yml"), "integration-test");
+		const select = job.slice(
+			job.indexOf("- name: Select acceptance scenarios"),
+		);
+		const step = select.slice(0, select.indexOf("- name: Run acceptance"));
+		assert.ok(step.length > 0, "the job selects acceptance scenarios");
+		// No shard-1-only condition: each shard selects its part.
+		assert.doesNotMatch(step, /matrix\.shard ==/);
+		assert.match(step, /SHARD: \$\{\{ matrix\.shard \}\}/);
+		const calls = step.match(/scripts\/select-scenarios\.ts[^\n]*/g) ?? [];
+		assert.equal(calls.length, 2, "a PR selection and a full selection");
+		for (const call of calls) assert.match(call, /--shard "\$SHARD"/);
+		assert.match(job, /shard: \[[^\]]*'1\/3'[^\]]*'2\/3'[^\]]*'3\/3'/);
+	});
+
+	test("the scenario step limit stays at about 2x a shard's run", () => {
+		const job = jobBlock(read("test.yml"), "integration-test");
+		const run = job.slice(job.indexOf("- name: Run acceptance scenarios"));
+		const limit = Number(/timeout-minutes: (\d+)/.exec(run)?.[1]);
+		assert.ok(limit > 0 && limit <= 10, `scenario step limit ${limit}`);
+	});
+
+	test("the nightly workflow still runs every scenario per cell", () => {
+		const nightly = read("scenarios-nightly.yml");
+		assert.doesNotMatch(nightly, /--shard/);
+	});
+});
