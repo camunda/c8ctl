@@ -143,7 +143,6 @@ function trimUnescapedTrailing(raw: string): string {
  * lone backslash, which gitignore treats as matching nothing.
  */
 export function translateEscapes(pattern: string): string | null {
-	if (!pattern.includes("\\")) return pattern;
 	let out = "";
 	for (let i = 0; i < pattern.length; i++) {
 		const c = pattern[i];
@@ -170,8 +169,54 @@ export function translateEscapes(pattern: string): string | null {
 
 /** A single character as a glob that matches exactly that character. */
 function literalChar(c: string): string {
-	if (/[A-Za-z0-9/!^\\]/.test(c)) return c === "\\" ? "\\\\" : c;
+	const marker = LITERAL_MARKS[c];
+	if (marker) return marker;
+	if (/[A-Za-z0-9/!^]/.test(c)) return c;
 	return c === "]" ? "[]]" : `[${c}]`;
+}
+
+/**
+ * Characters `path.matchesGlob` cannot match literally: a backslash is a
+ * separator, and braces trigger brace expansion even inside a class. The
+ * pattern spells them as private-use markers, and the path is rewritten with
+ * the same markers before matching (see `markLiteralChars`).
+ */
+const LITERAL_MARKS: Record<string, string> = {
+	"\\": "\uE001",
+	"{": "\uE002",
+	"}": "\uE003",
+};
+
+function markLiteralChars(path: string): string {
+	return path.replace(/[\\{}]/g, (c) => LITERAL_MARKS[c]);
+}
+
+/**
+ * Splits the range `start-end` into members safe inside a class: subranges
+ * without `]`, `\\`, `{` or `}`, plus those characters on their own (as
+ * `]` or markers). An inverted range matches nothing, as in git.
+ */
+function splitRange(start: string, end: string): string[] {
+	const from = start.codePointAt(0) ?? 0;
+	const to = end.codePointAt(0) ?? 0;
+	if (from > to) return [];
+	const parts: string[] = [];
+	let runStart = from;
+	const flush = (upTo: number) => {
+		if (upTo < runStart) return;
+		const a = String.fromCodePoint(runStart);
+		const b = String.fromCodePoint(upTo);
+		parts.push(upTo === runStart ? a : `${a}-${b}`);
+	};
+	for (const special of ["\\", "]", "{", "}"]) {
+		const code = special.codePointAt(0) ?? 0;
+		if (code < from || code > to) continue;
+		flush(code - 1);
+		parts.push(LITERAL_MARKS[special] ?? special);
+		runStart = code + 1;
+	}
+	flush(to);
+	return parts;
 }
 
 /** Rewrites the body of a bracket class (between `[` and `]`). */
@@ -213,20 +258,35 @@ function translateClass(body: string): string {
 		if (isRange) {
 			k++;
 			const end = readChar();
-			items.push(`${start.ch}-${end.ch}`);
+			for (const part of splitRange(start.ch, end.ch)) {
+				if (part === "]") closeBracket = true;
+				else if (part === "-") hyphen = true;
+				else items.push(part);
+			}
 		} else if (start.ch === "]") {
 			closeBracket = true;
 		} else if (start.ch === "-") {
 			hyphen = true;
 		} else {
-			items.push(start.ch);
+			items.push(LITERAL_MARKS[start.ch] ?? start.ch);
 		}
 	}
-	// A leading `!` or `^` would negate the class; move it after another member.
-	if (!negate && (items[0] === "!" || items[0] === "^") && !closeBracket) {
-		if (items.length === 1) return hyphen ? `[-${items[0]}]` : items[0];
-		items.push(...items.splice(0, 1));
+	// A leading `!` or `^` (alone or as a range start) would negate the
+	// class; move it after another member.
+	if (!negate && !closeBracket && /^[!^]/.test(items[0] ?? "")) {
+		const rest = items.findIndex((it) => !/^[!^]/.test(it));
+		if (rest !== -1) {
+			items.unshift(...items.splice(rest, 1));
+		} else if (items[0].length === 1 && items.length === 1) {
+			return hyphen ? `[-${items[0]}]` : items[0];
+		} else {
+			// Only `!`/`^` members: lead with the last range's end, a member anyway.
+			const last = items[items.length - 1];
+			items.unshift(last[last.length - 1]);
+		}
 	}
+	if (!negate && !closeBracket && !hyphen && items.length === 0)
+		return "\uE00F"; // matches no path
 	return `[${negate}${closeBracket ? "]" : ""}${items.join("")}${hyphen ? "-" : ""}]`;
 }
 
@@ -235,14 +295,16 @@ export function matchesParsedPattern(
 	path: string,
 	{ globs }: ParsedPattern,
 ): boolean {
-	return globs.some((g) => matchesGlob(path, g));
+	const marked = markLiteralChars(path);
+	return globs.some((g) => matchesGlob(marked, g));
 }
 
 function matchesPatternEntry(
 	path: string,
 	{ entryGlobs }: ParsedPattern,
 ): boolean {
-	return entryGlobs.some((g) => matchesGlobDot(path, g));
+	const marked = markLiteralChars(path);
+	return entryGlobs.some((g) => matchesGlobDot(marked, g));
 }
 
 /**
@@ -553,12 +615,11 @@ export function loadDeployAlwaysRules(baseDir: string): Ignore | null {
 	const positivePatterns: ParsedPattern[] = [];
 
 	for (const raw of content.split("\n")) {
-		const trimmed = raw.trimEnd();
 		// Parse the full line so `parsePattern` handles comment detection,
 		// negation stripping, and anchoring correctly. A manual `!` strip
 		// before parsing would mis-classify patterns like `!#file` (the `#`
 		// would be treated as a comment after the `!` is removed).
-		const parsed = parsePattern(trimmed);
+		const parsed = parsePattern(raw);
 		if (parsed?.negate) {
 			positivePatterns.push({ ...parsed, negate: false });
 		}

@@ -40,7 +40,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { isIgnored, loadIgnoreRules } from "../../src/utils/shared/ignore.ts";
+import {
+	isIgnored,
+	loadDeployAlwaysRules,
+	loadIgnoreRules,
+} from "../../src/utils/shared/ignore.ts";
 
 /**
  * A single parity case: a `.c8ignore` rule set plus the expected
@@ -573,7 +577,7 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 			["1archive/a.bpmn", false],
 		],
 	},
-	// Backslash escapes (#1333). Expected values checked with
+	// Backslash escapes. Expected values checked with
 	// `git check-ignore --no-index`.
 	{
 		name: "escaped - in a negated class ([!.\\-]*/)",
@@ -653,6 +657,52 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		expect: [
 			["a ", true],
 			["a", false],
+		],
+	},
+	{
+		name: "escaped literal backslash (\\\\*.bpmn)",
+		patterns: ["\\\\*.bpmn"],
+		expect: [
+			["\\a.bpmn", true],
+			["a.bpmn", false],
+			["sub/a.bpmn", false],
+		],
+	},
+	{
+		name: "escaped braces stay literal (\\{a,b\\}.bpmn)",
+		patterns: ["\\{a,b\\}.bpmn"],
+		expect: [
+			["{a,b}.bpmn", true],
+			["a.bpmn", false],
+			["b.bpmn", false],
+		],
+	},
+	{
+		name: "escaped ! as a range start ([\\!-a].bpmn)",
+		patterns: ["[\\!-a].bpmn"],
+		expect: [
+			["a.bpmn", true],
+			["!.bpmn", true],
+			["z.bpmn", false],
+		],
+	},
+	{
+		name: "escaped ^ as a range start ([\\^-a].bpmn)",
+		patterns: ["[\\^-a].bpmn"],
+		expect: [
+			["a.bpmn", true],
+			["_.bpmn", true],
+			["z.bpmn", false],
+		],
+	},
+	{
+		name: "escaped ] as a range end ([A-\\]].bpmn)",
+		patterns: ["[A-\\]].bpmn"],
+		expect: [
+			["A.bpmn", true],
+			["].bpmn", true],
+			["\\.bpmn", true],
+			["a.bpmn", false],
 		],
 	},
 	{
@@ -768,5 +818,20 @@ describe(".c8ignore — isIgnored() functional contract for deploy/watch", () =>
 	test("the base directory itself is never ignored", () => {
 		const ig = loadIgnoreRules(baseDir);
 		assert.strictEqual(isIgnored(ig, baseDir, baseDir), false);
+	});
+});
+
+describe(".c8ignore — deploy-always rules keep escaped trailing spaces", () => {
+	test("!a\\  re-includes the file `a `", () => {
+		const dir = mkdtempSync(join(tmpdir(), "c8ignore-always-"));
+		try {
+			writeFileSync(join(dir, ".c8ignore"), "*\n!a\\ \n");
+			const rules = loadDeployAlwaysRules(dir);
+			assert.ok(rules, "expected deploy-always rules");
+			assert.strictEqual(rules.ignores("a "), true);
+			assert.strictEqual(rules.ignores("a"), false);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
