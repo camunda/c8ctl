@@ -8,8 +8,10 @@
 
 import assert from "node:assert";
 import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { checkSetupEnvironment } from "../../default-plugins/setup/preflight.ts";
 import {
 	checkNetwork,
 	checkNodeVersion,
@@ -223,6 +225,52 @@ describe("checkNetwork()", () => {
 		});
 		assert.strictEqual(result.ok, false);
 		assert.doesNotMatch(formatPrerequisiteFailures([result]), /secret/);
+	});
+
+	test("a scheme-less user:pw@host mirror URL never prints the credentials or quotes the user as a protocol (#1281)", async () => {
+		const { fetch, calls } = stubFetch(async () => ({}));
+		const result = await checkNetwork({
+			fetch,
+			env: { C8CTL_C8RUN_DOWNLOAD_URL: "qauser:topsecret@127.0.0.1:9/" },
+		});
+		assert.strictEqual(result.ok, false);
+		assert.strictEqual(calls.length, 0);
+		const text = `${result.detail} ${formatPrerequisiteFailures([result])}`;
+		assert.doesNotMatch(text, /topsecret|qauser/);
+		assert.match(result.detail, /must start with http:\/\/ or https:\/\//);
+	});
+
+	test("a backslash mirror URL that moves userinfo into the path never prints it (#1281)", async () => {
+		const { fetch, calls } = stubFetch(async () => ({}));
+		const result = await checkNetwork({
+			fetch,
+			env: {
+				C8CTL_C8RUN_DOWNLOAD_URL:
+					"http://127.0.0.1:9\\qauser:topsecret@evil.example/x",
+			},
+		});
+		assert.strictEqual(result.ok, false);
+		assert.strictEqual(calls.length, 0);
+		assert.doesNotMatch(
+			`${result.detail} ${formatPrerequisiteFailures([result])}`,
+			/topsecret|qauser/,
+		);
+	});
+
+	test("a scheme-less C8CTL_MODELER_DOWNLOAD_URL never prints the credentials in preflight (#1281)", async () => {
+		const checks = await checkSetupEnvironment({
+			selected: new Set(["modeler"]),
+			cwd: tmpdir(),
+			dataDir: tmpdir(),
+			env: { C8CTL_MODELER_DOWNLOAD_URL: "qauser:topsecret@127.0.0.1:9/" },
+			fetch: async () => {
+				throw Object.assign(new Error("qauser:topsecret@127.0.0.1:9/"), {
+					code: "ECONNREFUSED",
+				});
+			},
+			runCommand: () => ({ status: 1, stdout: "" }),
+		});
+		assert.doesNotMatch(JSON.stringify(checks), /topsecret|qauser/);
 	});
 
 	test("an error without a code is reported generically, not by its message", async () => {
