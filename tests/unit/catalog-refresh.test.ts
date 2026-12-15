@@ -1064,6 +1064,69 @@ describe("API catalog refresh", () => {
 			}
 		});
 
+		for (const status of [401, 403, 500]) {
+			test(`--from-cluster falls back to the root when the path's document answers ${status}`, async () => {
+				intercept = (req, res) => {
+					if (req.url === "/core/v3/api-docs/swagger-config") {
+						res.statusCode = 404;
+						res.end();
+						return true;
+					}
+					if (req.url?.startsWith("/core/v3/api-docs/")) {
+						res.statusCode = status;
+						res.end();
+						return true;
+					}
+					return false;
+				};
+				try {
+					const result = await refreshApiCatalog(
+						{ namespace: "cluster-api", fromCluster: { target: coreTarget() } },
+						{ dataDir },
+					);
+					assert.deepStrictEqual(result.manifest.source, {
+						kind: "cluster",
+						url: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+					});
+				} finally {
+					intercept = undefined;
+				}
+			});
+		}
+
+		test("--from-cluster reports the path's 401 when the root fails too", async () => {
+			intercept = (req, res) => {
+				if (req.url?.endsWith("/swagger-config")) {
+					res.statusCode = 404;
+					res.end();
+					return true;
+				}
+				if (req.url?.startsWith("/core/v3/api-docs/")) {
+					res.statusCode = 401;
+					res.end();
+					return true;
+				}
+				if (req.url?.startsWith("/v3/api-docs/")) {
+					res.statusCode = 404;
+					res.end();
+					return true;
+				}
+				return false;
+			};
+			try {
+				await assert.rejects(
+					refreshApiCatalog(
+						{ namespace: "cluster-api", fromCluster: { target: coreTarget() } },
+						{ dataDir },
+					),
+					(error: unknown) =>
+						error instanceof C8ctlError && error.code === "unauthorized",
+				);
+			} finally {
+				intercept = undefined;
+			}
+		});
+
 		test("--from-cluster does not look up the root once the path's spec is valid", async () => {
 			const seen: string[] = [];
 			intercept = (req, res) => {

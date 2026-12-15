@@ -470,6 +470,9 @@ async function fetchInto(
 		let url = "";
 		let notFound: C8ctlError | undefined;
 		let rejected: unknown;
+		// The first other failure (401, 403, 5xx, …): the next base is still
+		// tried, and this error is reported only when no base serves the spec.
+		let failed: unknown;
 		for await (const candidate of candidates()) {
 			url ||= candidate;
 			try {
@@ -490,7 +493,12 @@ async function fetchInto(
 					notFound ??= error;
 					continue;
 				}
-				throw error;
+				if (error instanceof C8ctlError && error.code === "cancelled") {
+					throw error;
+				}
+				if (ctx.signal?.aborted) throw error;
+				failed ??= error;
+				continue;
 			}
 			try {
 				assertClusterSpec(res.bytes, candidate);
@@ -500,6 +508,7 @@ async function fetchInto(
 				res = undefined;
 			}
 		}
+		if (res === undefined && failed !== undefined) throw failed;
 		if (res === undefined && rejected !== undefined) throw rejected;
 		if (res === undefined) {
 			throw new C8ctlError(

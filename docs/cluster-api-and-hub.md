@@ -84,7 +84,7 @@ c8ctl hub refresh --spec https://example.com/hub.json # Hub: a spec file or URL
 c8ctl cluster-api refresh --reset                     # use the SDK catalog again
 ```
 
-`--from-cluster` looks for the spec under the path of the REST address first (for `https://host/core/v2`, under `https://host/core/v3/api-docs/…`), then at the root of the host.
+`--from-cluster` looks for the spec under the path of the REST address first (for `https://host/core/v2`, under `https://host/core/v3/api-docs/…`), then at the root of the host. Any failure under the path (404, 401, 403, 5xx, or a document that is not the API group) moves on to the root; the path's error is reported only when the root fails too.
 
 `--ref` clones the spec directory of camunda/camunda (`--repo` for another repository) and needs `git`. c8ctl builds the catalog with the same naming rules as the SDKs and caches it in its data directory (`catalogs/<namespace>/catalog.json`). A refresh replaces the cache atomically: a failed refresh leaves the previous catalog in place. If the cache is unreadable, c8ctl warns and uses the SDK catalog.
 
