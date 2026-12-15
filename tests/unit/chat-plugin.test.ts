@@ -199,6 +199,30 @@ describe("CLI behavioural: chat plugin", () => {
 		assert.match(r.stderr, /MCP gateway at http:\/\/\*\*\*@127\.0\.0\.1:9/);
 	});
 
+	test("redacts the query of a non-canonical cluster URL in the MCP gateway error", async () => {
+		for (const address of [
+			"HTTP://u:pw@127.0.0.1:9/custom?tok=leaky-tok-1",
+			"http://u:pw@127.0.0.1:9/a/../custom?tok=leaky-tok-1",
+			"http://u:pw@127.1:9/custom?tok=leaky-tok-1 x",
+		]) {
+			for (const mode of ["text", "json"]) {
+				const r = await runChat(
+					["--prompt", "hi"],
+					{
+						CAMUNDA_REST_ADDRESS: address,
+						C8CTL_CHAT_BASE_URL: "http://127.0.0.1:9/v1",
+						C8CTL_CHAT_MODEL: "m",
+					},
+					"",
+					mode,
+				);
+				assert.strictEqual(r.code, 1);
+				assert.match(r.stdout + r.stderr, /MCP gateway at/);
+				assert.doesNotMatch(r.stdout + r.stderr, /leaky-tok-1/);
+			}
+		}
+	});
+
 	test("redacts a query-string secret of the LLM URL in the fetch error", async () => {
 		const mock = await startMock([]);
 		try {

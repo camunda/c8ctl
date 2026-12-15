@@ -145,7 +145,8 @@ export function displayUrl(url: string): string {
  *
  * Pass the URLs the caller requested as `knownUrls`: each is replaced verbatim
  * by its `redactUrl` form first, because a raw `@` or space in a password
- * defeats the generic pattern below.
+ * defeats the generic pattern below. Its WHATWG-canonical `href` is replaced
+ * as well, since that is the spelling undici quotes.
  */
 export function redactUrlsInText(
 	text: string,
@@ -153,8 +154,19 @@ export function redactUrlsInText(
 ): string {
 	let result = text;
 	for (const known of knownUrls) {
-		if (known && /[@?#]/.test(known)) {
-			result = result.split(known).join(redactUrl(known, "(redacted URL)"));
+		if (!known || !/[@?#]/.test(known)) continue;
+		const replacement = redactUrl(known, "(redacted URL)");
+		// undici quotes the WHATWG-serialized href (lower-case scheme and host,
+		// default port and dot segments removed, characters percent-encoded),
+		// so replace that spelling too, longest first.
+		const spellings = new Set([known]);
+		try {
+			spellings.add(new URL(known).href);
+		} catch {
+			// Not parseable: only the verbatim spelling can be matched.
+		}
+		for (const spelling of [...spellings].sort((a, b) => b.length - a.length)) {
+			result = result.split(spelling).join(replacement);
 		}
 	}
 	return result.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]*@/gi, "$1***@");
