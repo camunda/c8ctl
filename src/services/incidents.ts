@@ -13,6 +13,7 @@ import {
 	sendClientCall,
 } from "../core/index.ts";
 import { buildDateFilter, parseBetween } from "../utils/index.ts";
+import { callOperation } from "./operations.ts";
 
 type Incident = Awaited<ReturnType<CamundaClient["getIncident"]>>;
 
@@ -92,8 +93,14 @@ export async function getIncident(
 	input: IncidentKeyInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<Incident> {
-	const { client } = connect(input.target, ctx);
-	return sendClientCall(client, getIncidentRequest(input), ctx);
+	return callOperation(
+		{
+			...input,
+			operation: "getIncident",
+			input: { incidentKey: input.incidentKey },
+		},
+		ctx,
+	);
 }
 
 export function resolveIncidentRequest(input: IncidentKeyInput) {

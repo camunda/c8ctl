@@ -9,8 +9,8 @@ import {
 	clientCall,
 	connect,
 	fetchAllPages,
-	sendClientCall,
 } from "../core/index.ts";
+import { callOperation } from "./operations.ts";
 
 type ProcessDefinition = Awaited<
 	ReturnType<CamundaClient["getProcessDefinition"]>
@@ -72,8 +72,14 @@ export async function getProcessDefinition(
 	input: ProcessDefinitionKeyInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<ProcessDefinition> {
-	const { client } = connect(input.target, ctx);
-	return sendClientCall(client, getProcessDefinitionRequest(input), ctx);
+	return callOperation(
+		{
+			...input,
+			operation: "getProcessDefinition",
+			input: { processDefinitionKey: input.processDefinitionKey },
+		},
+		ctx,
+	);
 }
 
 export function getProcessDefinitionXmlRequest(
@@ -91,6 +97,12 @@ export async function getProcessDefinitionXml(
 	input: ProcessDefinitionKeyInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<string> {
-	const { client } = connect(input.target, ctx);
-	return sendClientCall(client, getProcessDefinitionXmlRequest(input), ctx);
+	return callOperation(
+		{
+			...input,
+			operation: "getProcessDefinitionXml",
+			input: { processDefinitionKey: input.processDefinitionKey },
+		},
+		ctx,
+	);
 }
