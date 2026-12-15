@@ -29,10 +29,19 @@ type LlmRequest = {
  */
 async function startMock(
 	replies: unknown[],
-	opts: { llmStatus?: number; failCall?: number } = {},
+	opts: {
+		llmStatus?: number;
+		failCall?: number;
+		/** Tool names per tools/list call; the last entry repeats. */
+		toolLists?: string[][];
+		/** How the gateway rejects a call to a tool it does not list. */
+		unknownTool?: "rpc-error" | "is-error";
+	} = {},
 ) {
 	const llmRequests: LlmRequest[] = [];
 	const toolCalls: unknown[] = [];
+	let listCalls = 0;
+	let listed = ["searchIncidents"];
 	const server = createServer((req, res) => {
 		let raw = "";
 		req.on("data", (c: Buffer) => {
@@ -69,21 +78,41 @@ async function startMock(
 						serverInfo: { name: "Cluster", version: "8.9.0" },
 					};
 				} else if (body.method === "tools/list") {
+					const lists = opts.toolLists ?? [["searchIncidents"]];
+					listed = lists[Math.min(listCalls, lists.length - 1)];
+					listCalls++;
 					result = {
-						tools: [
-							{
-								name: "searchIncidents",
-								description: "Search incidents",
-								inputSchema: {
-									type: "object",
-									properties: { state: { type: "string" } },
-								},
+						tools: listed.map((name) => ({
+							name,
+							description: "Search incidents",
+							inputSchema: {
+								type: "object",
+								properties: { state: { type: "string" } },
 							},
-						],
+						})),
 					};
 				} else if (body.method === "tools/call") {
 					toolCalls.push(body.params);
-					result = { content: [{ type: "text", text: '{"total":3}' }] };
+					const name = isRecord(body.params) ? body.params.name : undefined;
+					if (typeof name === "string" && !listed.includes(name)) {
+						if (opts.unknownTool === "is-error") {
+							result = {
+								isError: true,
+								content: [{ type: "text", text: `Unknown tool: ${name}` }],
+							};
+						} else {
+							res.end(
+								JSON.stringify({
+									jsonrpc: "2.0",
+									id: body.id,
+									error: { code: -32602, message: `Unknown tool: ${name}` },
+								}),
+							);
+							return;
+						}
+					} else {
+						result = { content: [{ type: "text", text: '{"total":3}' }] };
+					}
 				}
 				res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
 				return;
@@ -97,6 +126,9 @@ async function startMock(
 		url: `http://127.0.0.1:${port}`,
 		llmRequests,
 		toolCalls,
+		get listCalls() {
+			return listCalls;
+		},
 		close: () => new Promise<void>((r) => server.close(() => r())),
 	};
 }
@@ -351,6 +383,127 @@ describe("CLI behavioural: chat plugin", () => {
 		} finally {
 			await mock.close();
 		}
+	});
+
+	const callNewTool = {
+		content: null,
+		tool_calls: [
+			{
+				id: "call_1",
+				type: "function",
+				function: { name: "newTool", arguments: "{}" },
+			},
+		],
+	};
+
+	for (const unknownTool of ["rpc-error", "is-error"] as const) {
+		test(`a call to an unknown tool (${unknownTool}) re-lists the tools once and retries`, async () => {
+			// The gateway added newTool after the first listing.
+			const mock = await startMock([callNewTool, { content: "done" }], {
+				toolLists: [["searchIncidents"], ["searchIncidents", "newTool"]],
+				unknownTool,
+			});
+			try {
+				const r = await runChat(["--prompt", "go"], envFor(mock.url));
+				assert.strictEqual(r.code, 0, r.stderr);
+				assert.strictEqual(mock.listCalls, 2);
+				assert.strictEqual(mock.toolCalls.length, 2);
+				const messages = mock.llmRequests[1].body.messages;
+				assert.ok(Array.isArray(messages));
+				assert.deepStrictEqual(messages.at(-1), {
+					role: "tool",
+					tool_call_id: "call_1",
+					content: '{"total":3}',
+				});
+				const tools = mock.llmRequests[1].body.tools;
+				assert.ok(Array.isArray(tools) && tools.length === 2);
+			} finally {
+				await mock.close();
+			}
+		});
+	}
+
+	test("a call still failing after the re-list is retried only once", async () => {
+		const mock = await startMock([callNewTool, { content: "done" }]);
+		try {
+			const r = await runChat(["--prompt", "go"], envFor(mock.url));
+			assert.strictEqual(r.code, 0, r.stderr);
+			assert.strictEqual(mock.listCalls, 2);
+			assert.strictEqual(mock.toolCalls.length, 2);
+			const messages = mock.llmRequests[1].body.messages;
+			assert.ok(Array.isArray(messages));
+			const last = messages.at(-1);
+			assert.ok(isRecord(last) && typeof last.content === "string");
+			assert.match(last.content, /^Error: .*Unknown tool: newTool/);
+		} finally {
+			await mock.close();
+		}
+	});
+
+	test("a successful call does not re-list the tools", async () => {
+		const mock = await startMock([
+			{
+				content: null,
+				tool_calls: [
+					{
+						id: "call_1",
+						type: "function",
+						function: { name: "searchIncidents", arguments: "{}" },
+					},
+				],
+			},
+			{ content: "done" },
+		]);
+		try {
+			const r = await runChat(["--prompt", "go"], envFor(mock.url));
+			assert.strictEqual(r.code, 0, r.stderr);
+			assert.strictEqual(mock.listCalls, 1);
+		} finally {
+			await mock.close();
+		}
+	});
+
+	test("a turn re-lists the tools when the cached list is stale", async () => {
+		const mock = await startMock(
+			[{ content: "first" }, { content: "second" }],
+			{
+				toolLists: [["searchIncidents"], ["searchIncidents", "newTool"]],
+			},
+		);
+		try {
+			const r = await runChat(
+				[],
+				{ ...envFor(mock.url), C8CTL_CHAT_TOOLS_TTL_SECONDS: "0" },
+				"one\ntwo\nexit\n",
+			);
+			assert.strictEqual(r.code, 0, r.stderr);
+			// One listing at connect, then one per turn.
+			assert.strictEqual(mock.listCalls, 3);
+			const tools = mock.llmRequests[1].body.tools;
+			assert.ok(Array.isArray(tools) && tools.length === 2);
+		} finally {
+			await mock.close();
+		}
+	});
+
+	test("a turn reuses a fresh cached tool list", async () => {
+		const mock = await startMock([{ content: "first" }, { content: "second" }]);
+		try {
+			const r = await runChat([], envFor(mock.url), "one\ntwo\nexit\n");
+			assert.strictEqual(r.code, 0, r.stderr);
+			assert.strictEqual(mock.listCalls, 1);
+		} finally {
+			await mock.close();
+		}
+	});
+
+	test("rejects an invalid C8CTL_CHAT_TOOLS_TTL_SECONDS", async () => {
+		const r = await runChat(["--prompt", "hi"], {
+			...envFor("http://127.0.0.1:9"),
+			C8CTL_CHAT_TOOLS_TTL_SECONDS: "soon",
+		});
+		assert.strictEqual(r.code, 1);
+		assert.match(r.stderr, /C8CTL_CHAT_TOOLS_TTL_SECONDS must be/);
 	});
 
 	test("interactive mode keeps executed tool calls of a failed turn", async () => {

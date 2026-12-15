@@ -9,6 +9,9 @@
  *   C8CTL_CHAT_BASE_URL  e.g. https://api.openai.com/v1 or http://localhost:11434/v1
  *   C8CTL_CHAT_MODEL     e.g. gpt-4o-mini or llama3.1
  *   C8CTL_CHAT_API_KEY   optional (not needed for most local models)
+ *   C8CTL_CHAT_TOOLS_TTL_SECONDS  optional; how long the discovered cluster
+ *                        tools are reused before a turn lists them again
+ *                        (default 300)
  *
  * Usage:
  *   c8ctl chat                      interactive REPL
@@ -18,6 +21,7 @@
 import { createInterface } from "node:readline";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { redactUrl, redactUrlsInText } from "../../src/core/index.ts";
 import type {} from "../../src/core/runtime.ts";
 import type {
@@ -37,6 +41,11 @@ const c8ctl = globalThis.c8ctl;
 const MCP_PATH = "/mcp/cluster";
 /** Upper bound on LLM ↔ tool round trips for one user message. */
 const MAX_STEPS = 20;
+/**
+ * The MCP gateway sends no tools/list_changed notifications, so the tool list
+ * is listed again at the start of a turn once it is older than this.
+ */
+const DEFAULT_TOOLS_TTL_MS = 5 * 60 * 1000;
 
 const SYSTEM_PROMPT =
 	"You are an assistant for a Camunda 8 cluster, run from the c8ctl CLI. " +
@@ -65,7 +74,9 @@ type OpenAiTool = {
 };
 
 type ToolRunner = {
-	tools: OpenAiTool[];
+	readonly tools: OpenAiTool[];
+	/** List the tools again if the cached list is older than the TTL. */
+	refreshIfStale(signal?: AbortSignal): Promise<void>;
 	call(
 		name: string,
 		args: Record<string, unknown>,
@@ -91,6 +102,35 @@ function hasUserinfo(value: string): boolean {
 		// fall through to the textual check
 	}
 	return /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(value);
+}
+
+function readToolsTtlMs(env: NodeJS.ProcessEnv): number {
+	const raw = env.C8CTL_CHAT_TOOLS_TTL_SECONDS?.trim();
+	if (!raw) return DEFAULT_TOOLS_TTL_MS;
+	const seconds = Number(raw);
+	if (!Number.isFinite(seconds) || seconds < 0) {
+		throw new Error(
+			`C8CTL_CHAT_TOOLS_TTL_SECONDS must be a non-negative number of seconds, got '${raw}'.`,
+		);
+	}
+	return seconds * 1000;
+}
+
+/**
+ * Whether a failed tool call may be caused by a stale tool list: the tool is
+ * unknown to the gateway, or the arguments do not match its schema.
+ */
+const STALE_TOOL_TEXT =
+	/unknown tool|tool\b.*\bnot found|no such tool|invalid (arguments|params|parameters|input)|schema/i;
+
+function isStaleToolError(error: unknown): boolean {
+	if (error instanceof McpError) {
+		return (
+			error.code === ErrorCode.InvalidParams ||
+			error.code === ErrorCode.MethodNotFound
+		);
+	}
+	return false;
 }
 
 function readChatConfig(env: NodeJS.ProcessEnv): ChatConfig {
@@ -206,6 +246,7 @@ async function answer(
 	onToolCall: (name: string) => void,
 	signal?: AbortSignal,
 ): Promise<string> {
+	await tools.refreshIfStale(signal);
 	for (let step = 0; step < MAX_STEPS; step++) {
 		if (signal?.aborted) throw new Error("Cancelled");
 		const { content, toolCalls } = await complete(
@@ -252,7 +293,10 @@ async function answer(
 // Cluster tools (MCP gateway)
 // ---------------------------------------------------------------------------
 
-async function connectTools(profile: string | undefined): Promise<ToolRunner> {
+async function connectTools(
+	profile: string | undefined,
+	ttlMs: number,
+): Promise<ToolRunner> {
 	const logger = c8ctl.getLogger();
 	const camunda = c8ctl.createClient(profile);
 	const url = normalizeRemoteMcpUrl(camunda.getConfig().restAddress, MCP_PATH);
@@ -273,13 +317,16 @@ async function connectTools(profile: string | undefined): Promise<ToolRunner> {
 		);
 	}
 
-	const tools: OpenAiTool[] = [];
-	let cursor: string | undefined;
-	try {
+	async function listTools(signal?: AbortSignal): Promise<OpenAiTool[]> {
+		const listed: OpenAiTool[] = [];
+		let cursor: string | undefined;
 		do {
-			const page = await client.listTools(cursor ? { cursor } : undefined);
+			const page = await client.listTools(
+				cursor ? { cursor } : undefined,
+				signal ? { signal } : undefined,
+			);
 			for (const tool of page.tools) {
-				tools.push({
+				listed.push({
 					type: "function",
 					function: {
 						name: tool.name,
@@ -290,28 +337,70 @@ async function connectTools(profile: string | undefined): Promise<ToolRunner> {
 			}
 			cursor = page.nextCursor;
 		} while (cursor);
+		return listed;
+	}
+
+	let tools: OpenAiTool[];
+	let listedAt: number;
+	try {
+		tools = await listTools();
+		listedAt = Date.now();
 	} catch (error) {
 		await client.close().catch(() => {});
 		throw error;
 	}
+	const refresh = async (signal?: AbortSignal) => {
+		tools = await listTools(signal);
+		listedAt = Date.now();
+	};
 
-	return {
-		tools,
-		async call(name, args, signal) {
-			const result = await client.callTool(
+	/** Call once; a stale-tool failure is returned as `{ stale }`. */
+	async function callOnce(
+		name: string,
+		args: Record<string, unknown>,
+		signal?: AbortSignal,
+	): Promise<{ text: string; stale: boolean }> {
+		let result: Awaited<ReturnType<typeof client.callTool>>;
+		try {
+			result = await client.callTool(
 				{ name, arguments: args },
 				undefined,
 				signal ? { signal } : undefined,
 			);
-			const parts = Array.isArray(result.content) ? result.content : [];
-			const text = parts
-				.map((part: unknown) =>
-					isRecord(part) && typeof part.text === "string"
-						? part.text
-						: JSON.stringify(part),
-				)
-				.join("\n");
-			return result.isError ? `Error: ${text}` : text;
+		} catch (error) {
+			if (isStaleToolError(error)) {
+				const message = error instanceof Error ? error.message : String(error);
+				return { text: `Error: ${message}`, stale: true };
+			}
+			throw error;
+		}
+		const parts = Array.isArray(result.content) ? result.content : [];
+		const text = parts
+			.map((part: unknown) =>
+				isRecord(part) && typeof part.text === "string"
+					? part.text
+					: JSON.stringify(part),
+			)
+			.join("\n");
+		if (!result.isError) return { text, stale: false };
+		return { text: `Error: ${text}`, stale: STALE_TOOL_TEXT.test(text) };
+	}
+
+	return {
+		get tools() {
+			return tools;
+		},
+		async refreshIfStale(signal) {
+			if (Date.now() - listedAt >= ttlMs) await refresh(signal);
+		},
+		async call(name, args, signal) {
+			const first = await callOnce(name, args, signal);
+			if (!first.stale) return first.text;
+			// The gateway's tools may have changed since they were listed:
+			// list them again (the next LLM request sees the new list) and
+			// retry this call once.
+			await refresh(signal);
+			return (await callOnce(name, args, signal)).text;
 		},
 		close: () => client.close(),
 	};
@@ -332,7 +421,7 @@ async function runChat(
 			"interactive chat is not available in JSON output mode; use --prompt",
 		);
 	}
-	const tools = await connectTools(profile);
+	const tools = await connectTools(profile, readToolsTtlMs(process.env));
 	const messages: ChatMessage[] = [{ role: "system", content: SYSTEM_PROMPT }];
 	const onToolCall = (name: string) => {
 		process.stderr.write(`  → ${name}\n`);
