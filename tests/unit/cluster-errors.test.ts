@@ -110,6 +110,57 @@ describe("clusterErrorCode for SDK auth failures", () => {
 		);
 	});
 
+	for (const name of ["AbortError", "TimeoutError"]) {
+		test(`auth-wrapped OAuth deadline ${name} is connection-failed`, () => {
+			const abort = new DOMException("The operation was aborted", name);
+			// A wrapper code other than TOKEN_FETCH_FAILED, so the abort itself
+			// decides the classification.
+			assert.equal(
+				clusterErrorCode(authSdkError(abort, "TOKEN_REQUEST_ABORTED")),
+				"connection-failed",
+			);
+		});
+	}
+
+	test("a bare AbortError (no auth wrapper) stays unknown", () => {
+		assert.equal(
+			clusterErrorCode(new DOMException("aborted", "AbortError")),
+			"unknown",
+		);
+	});
+
+	test("nested AggregateError with network codes is connection-failed", () => {
+		const inner = new AggregateError(
+			[
+				Object.assign(new Error("v6"), { code: "ECONNREFUSED" }),
+				Object.assign(new Error("v4"), { code: "ETIMEDOUT" }),
+			],
+			"inner",
+		);
+		const outer = new AggregateError([inner], "outer");
+		const fetchError = Object.assign(new TypeError("fetch failed"), {
+			cause: outer,
+		});
+		assert.equal(clusterErrorCode(fetchError), "connection-failed");
+		assert.equal(
+			clusterErrorCode(authSdkError(fetchError, "OTHER")),
+			"connection-failed",
+		);
+	});
+
+	test("an AggregateError without network codes stays unknown", () => {
+		const agg = new AggregateError([new Error("a"), new Error("b")], "x");
+		assert.equal(clusterErrorCode(agg), "unknown");
+	});
+
+	test("a cyclic cause chain terminates", () => {
+		const a: Record<string, unknown> = { name: "Error" };
+		const b: Record<string, unknown> = { name: "Error", cause: a };
+		a.cause = b;
+		a.errors = [b];
+		assert.equal(clusterErrorCode(a), "unknown");
+	});
+
 	test("a 400 problem without an auth error stays request-rejected", () => {
 		assert.equal(
 			clusterErrorCode({ status: 400, title: "INVALID_ARGUMENT" }),

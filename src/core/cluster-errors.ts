@@ -61,13 +61,49 @@ export function redactCredentialUrls(text: string): string {
  * TokenRequestError → the fetch error).
  */
 function causeChain(error: unknown): Record<string, unknown>[] {
+	// Breadth-first over `cause` and an `AggregateError`'s `errors` (Node
+	// reports a failed dual-stack connect as one, possibly nested), bounded
+	// in size and guarded against cycles.
 	const chain: Record<string, unknown>[] = [];
-	let current: unknown = error;
-	for (let depth = 0; depth < 8 && isRecord(current); depth++) {
-		chain.push(current);
-		current = current.cause;
+	const seen = new Set<unknown>();
+	const queue: { value: unknown; depth: number }[] = [
+		{ value: error, depth: 0 },
+	];
+	while (queue.length > 0 && chain.length < 32) {
+		const next = queue.shift();
+		if (!next) break;
+		const { value, depth } = next;
+		if (!isRecord(value) || seen.has(value) || depth >= 8) continue;
+		seen.add(value);
+		chain.push(value);
+		queue.push({ value: value.cause, depth: depth + 1 });
+		if (Array.isArray(value.errors)) {
+			for (const inner of value.errors)
+				queue.push({ value: inner, depth: depth + 1 });
+		}
 	}
 	return chain;
+}
+
+/** Whether the chain has an SDK auth wrapper. */
+function isAuthWrapped(chain: Record<string, unknown>[]): boolean {
+	return chain.some(
+		(link) => link.name === "AuthSdkError" || link.name === "CamundaAuthError",
+	);
+}
+
+/**
+ * Whether a request timed out: a `TimeoutError` (e.g. `AbortSignal.timeout`)
+ * anywhere in the chain, or an `AbortError` under the auth wrapper (the
+ * token request's deadline). A caller's own cancellation is handled before
+ * classification (`callCluster` checks its signal first).
+ */
+function isDeadlineAbort(error: unknown): boolean {
+	const chain = causeChain(error);
+	if (chain.some((link) => link.name === "TimeoutError")) return true;
+	return (
+		isAuthWrapped(chain) && chain.some((link) => link.name === "AbortError")
+	);
 }
 
 /**
@@ -131,10 +167,7 @@ const CREDENTIAL_ERROR_CODES = new Set([
  */
 export function isCredentialRejected(error: unknown): boolean {
 	const chain = causeChain(error);
-	const isAuth = chain.some(
-		(link) => link.name === "AuthSdkError" || link.name === "CamundaAuthError",
-	);
-	if (!isAuth) return false;
+	if (!isAuthWrapped(chain)) return false;
 	return chain.some(
 		(link) =>
 			(typeof link.status === "number" &&
@@ -147,6 +180,7 @@ export function isCredentialRejected(error: unknown): boolean {
 export function isClusterUnreachable(error: unknown): boolean {
 	const code = networkCodeOf(error);
 	if (code !== undefined) return true;
+	if (isDeadlineAbort(error)) return true;
 	// Other fetch failures (connect timeout, TLS) have codes of their own.
 	return causeChain(error).some((link) => link.name === "NetworkSdkError");
 }
