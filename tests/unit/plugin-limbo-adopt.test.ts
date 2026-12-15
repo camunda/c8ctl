@@ -1028,6 +1028,7 @@ describe("limbo plugins are adopted (#1049)", () => {
 		const parent = join(dataDir, "plugins", "node_modules", NAME);
 		writePlugin(parent, NAME, { [dep]: "^2.0.0" });
 		writePlugin(join(parent, "node_modules", dep), dep);
+		writeFileSync(join(parent, "node_modules", dep, "index.js"), "");
 		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
 		const r = run(dataDir, "unload", "plugin", dep, "--force");
 		assert.doesNotMatch(r.output, /depends on it/);
@@ -1050,6 +1051,106 @@ describe("limbo plugins are adopted (#1049)", () => {
 		assert.match(r.output, /depends on it/);
 		assert.ok(existsSync(join(dataDir, "plugins", "node_modules", dep)));
 	});
+
+	test("unload --force keeps a package whose nested copy has only a c8ctl-plugin entry", () => {
+		const dep = "c8ctl-plugin-qa-b";
+		const parent = join(dataDir, "plugins", "node_modules", NAME);
+		writePlugin(parent, NAME, { [dep]: "^1.0.0" });
+		// require() does not load c8ctl-plugin.js: it falls back past this copy.
+		writePlugin(join(parent, "node_modules", dep), dep);
+		writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+		writeFileSync(
+			join(dataDir, "plugins", "node_modules", dep, "index.js"),
+			"",
+		);
+		const r = run(dataDir, "unload", "plugin", dep, "--force");
+		assert.match(r.output, /depends on it/);
+		assert.ok(existsSync(join(dataDir, "plugins", "node_modules", dep)));
+	});
+
+	for (const [label, deps, optional, exempt] of [
+		[
+			"an optionalDependencies range the copy fails overrides dependencies",
+			{ "c8ctl-plugin-shared": "^1.0.0" },
+			{ "c8ctl-plugin-shared": "^2.0.0" },
+			false,
+		],
+		[
+			"an optionalDependencies range the copy satisfies overrides dependencies",
+			{ "c8ctl-plugin-shared": "^2.0.0" },
+			{ "c8ctl-plugin-shared": "^1.0.0" },
+			true,
+		],
+	] as const) {
+		test(`store guard: ${label}`, () => {
+			const shared = "c8ctl-plugin-shared";
+			const dep = "c8ctl-plugin-hoisted-dep";
+			const other = "c8ctl-plugin-other";
+			writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
+			writePlugin(join(dataDir, "plugins", "node_modules", other), other);
+			const otherPj = join(
+				dataDir,
+				"plugins",
+				"node_modules",
+				other,
+				"package.json",
+			);
+			writeFileSync(
+				otherPj,
+				JSON.stringify({
+					...JSON.parse(readFileSync(otherPj, "utf-8")),
+					dependencies: deps,
+					optionalDependencies: optional,
+				}),
+			);
+			writePlugin(join(dataDir, "plugins", "node_modules", shared), shared, {
+				[dep]: "^1.0.0",
+			});
+			writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+			writeStoreManifest({ [NAME]: "^1.0.0", [other]: "^1.0.0" });
+			writeRegistry([
+				{ name: NAME, source: NAME },
+				{ name: other, source: other },
+			]);
+			const r = run(dataDir, "upgrade", "plugin", NAME);
+			if (exempt)
+				assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+			else assert.match(r.output, /Not modifying the plugin store/);
+		});
+	}
+
+	for (const order of ["rejecting first", "accepting first"]) {
+		test(`store guard: a copy one registered plugin accepts exempts its dependencies (${order})`, () => {
+			const shared = "c8ctl-plugin-shared";
+			const dep = "c8ctl-plugin-hoisted-dep";
+			// Registered plugins are visited in directory order: a-… before b-….
+			const [first, second] =
+				order === "rejecting first"
+					? ["c8ctl-plugin-a-rejects", "c8ctl-plugin-b-accepts"]
+					: ["c8ctl-plugin-a-accepts", "c8ctl-plugin-b-rejects"];
+			writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME);
+			for (const name of [first, second])
+				writePlugin(join(dataDir, "plugins", "node_modules", name), name, {
+					[shared]: name.endsWith("rejects") ? "^2.0.0" : "^1.0.0",
+				});
+			writePlugin(join(dataDir, "plugins", "node_modules", shared), shared, {
+				[dep]: "^1.0.0",
+			});
+			writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+			writeStoreManifest({
+				[NAME]: "^1.0.0",
+				[first]: "^1.0.0",
+				[second]: "^1.0.0",
+			});
+			writeRegistry([
+				{ name: NAME, source: NAME },
+				{ name: first, source: first },
+				{ name: second, source: second },
+			]);
+			const r = run(dataDir, "upgrade", "plugin", NAME);
+			assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+		});
+	}
 
 	test("store guard: load --from a source without a package name exempts no dependency", () => {
 		const dep = "c8ctl-plugin-hoisted-dep";

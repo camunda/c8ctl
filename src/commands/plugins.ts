@@ -789,8 +789,8 @@ function declaredDependencies(
 ): string[] {
 	const names: string[] = [];
 	for (const field of [
-		"dependencies",
 		"optionalDependencies",
+		"dependencies",
 		"peerDependencies",
 	]) {
 		const deps: unknown = manifest[field];
@@ -914,11 +914,8 @@ function resolveStoreDependency(
  * file. An unreadable manifest counts as loadable only through an index file.
  */
 function hasLoadableEntry(dir: string): boolean {
-	// c8ctl loads a plugin through its c8ctl-plugin entry.
-	if (
-		["c8ctl-plugin.js", "c8ctl-plugin.ts"].some((f) => existsSync(join(dir, f)))
-	)
-		return true;
+	// A c8ctl-plugin entry alone does not satisfy require(): Node.js skips
+	// such a copy and loads an outer one.
 	const exts = ["", ".js", ".json", ".node", ".cjs", ".mjs"];
 	const fileExists = (base: string): boolean =>
 		exts.some((e) => {
@@ -955,14 +952,15 @@ function hasLoadableEntry(dir: string): boolean {
 
 /**
  * The version range `manifest` declares for `dependency`, if any.
+ * `optionalDependencies` overrides `dependencies`, as in npm.
  */
 function declaredRange(
 	manifest: Record<string, unknown>,
 	dependency: string,
 ): string | undefined {
 	for (const field of [
-		"dependencies",
 		"optionalDependencies",
+		"dependencies",
 		"peerDependencies",
 	]) {
 		const deps: unknown = manifest[field];
@@ -1051,9 +1049,9 @@ function storeDirsNeededByRegisteredPlugins(
 			continue;
 		queue.push(dir);
 	}
-	const seen = new Set<string>(queue);
-	// What is reached only through the target may go with it.
-	if (targetDir !== undefined) seen.add(targetDir);
+	// Copies whose dependencies are followed. A copy is queued only through
+	// an edge whose range accepts it, whatever order edges are visited in.
+	const queued = new Set<string>(queue);
 	while (queue.length > 0) {
 		const dir = queue.shift();
 		if (dir === undefined) break;
@@ -1061,18 +1059,21 @@ function storeDirsNeededByRegisteredPlugins(
 		if (!manifest) continue;
 		for (const dep of declaredDependencies(manifest, true)) {
 			const resolved = resolveStoreDependency(pluginsDir, dir, dep);
-			if (resolved === undefined || seen.has(resolved)) continue;
-			seen.add(resolved);
+			// What is reached only through the target may go with it.
+			if (resolved === undefined || resolved === targetDir) continue;
 			needed.add(resolved);
 			// npm replaces a copy the dependent's range rejects: the package
 			// stays, but what the current copy depends on may go.
 			if (
+				!queued.has(resolved) &&
 				installedSatisfies(
 					byDir.get(resolved)?.manifest,
 					declaredRange(manifest, dep),
 				)
-			)
+			) {
+				queued.add(resolved);
 				queue.push(resolved);
+			}
 		}
 	}
 	return needed;
