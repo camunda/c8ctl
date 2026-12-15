@@ -23,6 +23,7 @@ import {
 	deserializeFlags,
 	type InferFlags,
 	type InferPositionals,
+	invalidPositionalMessage,
 	type ResolvedFlags,
 	type ResolvedPositionals,
 } from "../../src/framework/command-framework.ts";
@@ -487,5 +488,33 @@ describe("ResolvedFlags / ResolvedPositionals (compile-time)", () => {
 		const _check: Args = {};
 		void _check;
 		assert.ok(true, "compiles — empty positionals");
+	});
+});
+
+describe("invalidPositionalMessage (#1244)", () => {
+	test("names the key and says it must be a number for a non-numeric key", () => {
+		let error: unknown;
+		try {
+			ProcessInstanceKey.assumeExists("abc");
+		} catch (e) {
+			error = e;
+		}
+		assert.ok(error, "SDK should reject a non-numeric key");
+		assert.strictEqual(
+			invalidPositionalMessage("key", "process-instance", "abc", error),
+			"Invalid process instance key 'abc': it must be a number",
+		);
+	});
+
+	test("keeps an already descriptive name and strips ANSI codes", () => {
+		assert.strictEqual(
+			invalidPositionalMessage(
+				"processInstanceKey",
+				"process-instance",
+				"x",
+				new Error("\x1b[31mbad value\x1b[0m"),
+			),
+			"Invalid process instance key 'x': bad value",
+		);
 	});
 });
