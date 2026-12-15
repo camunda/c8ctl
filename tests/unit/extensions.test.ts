@@ -738,6 +738,28 @@ describe("extension request bodies: only bodies --body can build get commands", 
 		assert.ok(ops[0]?.response);
 	});
 
+	test("schemas sharing an allOf base keep their nested fields", async () => {
+		const ref = (n: string) => ({ $ref: `#/components/schemas/${n}` });
+		const ops = await responseOf(
+			"3.0.3",
+			{
+				Entity: { type: "object", properties: { id: { type: "string" } } },
+				Owner: {
+					allOf: [ref("Entity"), { properties: { name: { type: "string" } } }],
+				},
+				Pet: {
+					allOf: [ref("Entity"), { properties: { owner: ref("Owner") } }],
+				},
+			},
+			ref("Pet"),
+		);
+		const owner = ops[0]?.response?.fields?.find((f) => f.name === "owner");
+		assert.deepStrictEqual(owner?.fields?.map((f) => f.name).sort(), [
+			"id",
+			"name",
+		]);
+	});
+
 	test("OpenAPI 3.1 keywords beside $ref add fields; 3.0 ignores them", async () => {
 		const schemas = {
 			Base: { type: "object", properties: { id: { type: "string" } } },

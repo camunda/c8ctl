@@ -280,15 +280,14 @@ function schemaFields(
 	const done = new Map<unknown, boolean>();
 	collectObject(doc, schema, shape, true, done);
 	if (shape.properties.size === 0) return undefined;
-	// Every schema merged into this object is on the path: one that comes
-	// back below (also through an inline `oneOf`) is a recursion and stops.
+	// The path holds the schemas expanded so far (`$ref` targets and inline
+	// wrappers). Merging one of them again, directly or through an inline
+	// `oneOf`/`allOf`, is a recursion. A base merged only through `allOf`
+	// is never on the path: unrelated schemas sharing it are not recursive.
 	for (const key of done.keys()) {
 		if (key !== schema && ancestors.has(key)) return undefined;
 	}
 	const path = new Set(ancestors);
-	for (const key of done.keys()) {
-		if (isRecord(key) && isRecord(key.properties)) path.add(key);
-	}
 	path.add(s);
 	const entries = [...shape.properties].slice(0, Math.max(0, tree.budget));
 	tree.budget -= entries.length;
