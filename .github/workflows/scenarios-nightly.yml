@@ -87,7 +87,7 @@ jobs:
         env:
           # Run the steps against dist/: Node 22 cannot compile-cache the
           # type-stripped sources, which made each `c8` start ~40% slower
-          # there (#1297).
+          # there.
           C8CTL_TEST_CLI: dist
           CAMUNDA_VERSION: ${{ matrix.camunda }}
           # The throwaway cluster above (#1074).

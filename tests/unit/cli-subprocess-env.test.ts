@@ -31,7 +31,7 @@ describe("CLI test subprocess environment", () => {
 	});
 });
 
-describe("CLI test subprocess entry (#1297)", () => {
+describe("CLI test subprocess entry", () => {
 	test("starts the TypeScript sources by default", () => {
 		assert.match(cliEntry({}), /[\\/]src[\\/]index\.ts$/);
 		assert.match(

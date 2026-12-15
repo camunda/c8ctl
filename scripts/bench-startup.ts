@@ -1,5 +1,5 @@
 /**
- * Measure c8ctl start-up time (#1297).
+ * Measure c8ctl start-up time.
  *
  * Runs a trivial command several times through each entry the CLI is started
  * from: the TypeScript sources with type stripping (what the `c8()` test
@@ -52,8 +52,25 @@ for (const { name, argv } of entries) {
 			if (cache) env.NODE_COMPILE_CACHE = cacheDir;
 			else delete env.NODE_COMPILE_CACHE;
 			const start = performance.now();
-			spawnSync(process.execPath, [...argv, ...args], { env, stdio: "ignore" });
-			times.push(performance.now() - start);
+			const result = spawnSync(process.execPath, [...argv, ...args], {
+				env,
+				stdio: ["ignore", "ignore", "pipe"],
+				encoding: "utf8",
+			});
+			const elapsed = performance.now() - start;
+			if (result.error || result.status !== 0 || result.signal) {
+				const reason = result.error
+					? result.error.message
+					: result.signal
+						? `signal ${result.signal}`
+						: `exit code ${result.status}`;
+				console.error(`${name}: c8 ${args.join(" ")} failed (${reason})`);
+				if (result.stderr) console.error(result.stderr.trim());
+				rmSync(cacheDir, { recursive: true, force: true });
+				rmSync(home, { recursive: true, force: true });
+				process.exit(1);
+			}
+			times.push(elapsed);
 		}
 		rmSync(cacheDir, { recursive: true, force: true });
 		const warm = times.slice(1).sort((a, b) => a - b);

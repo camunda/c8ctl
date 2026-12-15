@@ -387,7 +387,7 @@ jobs:
           echo "Selected scenarios:"; cat "$RUNNER_TEMP/scenarios.txt"
           if [ -s "$RUNNER_TEMP/scenarios.txt" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; fi
 
-      # The scenarios run against dist/ (C8CTL_TEST_CLI below, #1297), from
+      # The scenarios run against dist/ (C8CTL_TEST_CLI below), from
       # the build job like the unit shards.
       - name: Download dist
         if: ${{ steps.scenarios.outputs.run == 'true' }}
@@ -404,7 +404,7 @@ jobs:
         env:
           # Run the steps against dist/: Node 22 cannot compile-cache the
           # type-stripped sources, which made each `c8` start ~40% slower
-          # there (#1297).
+          # there.
           C8CTL_TEST_CLI: dist
           C8CTL_INTEGRATION: '1'
           CAMUNDA_BASE_URL: http://localhost:8080/v2

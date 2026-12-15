@@ -18,7 +18,7 @@ const DIST_CLI = resolve(import.meta.dirname, "../../dist/index.js");
 
 /**
  * The CLI entry the subprocess helpers start: the TypeScript sources, or
- * the compiled `dist/index.js` when `C8CTL_TEST_CLI=dist` (#1297).
+ * the compiled `dist/index.js` when `C8CTL_TEST_CLI=dist`.
  *
  * Node 22's compile cache does not cover type-stripped modules (Node 24+
  * caches them), so on Node 22 every start-up from the sources compiles the

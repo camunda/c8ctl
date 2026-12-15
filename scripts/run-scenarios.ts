@@ -46,7 +46,7 @@ if (import.meta.main) {
 		);
 		process.exit(gate.fail ? 1 : 0);
 	}
-	// C8CTL_TEST_CLI=dist runs the steps against the compiled CLI (#1297).
+	// C8CTL_TEST_CLI=dist runs the steps against the compiled CLI.
 	if (
 		process.env.C8CTL_TEST_CLI === "dist" &&
 		!existsSync(join(ROOT, "dist/index.js"))
