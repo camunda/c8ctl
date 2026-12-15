@@ -372,6 +372,21 @@ function objectAccepted(
 	) {
 		return false;
 	}
+	if (!objectKeywordsSatisfiable(schema)) return false;
+	// `oneOf` needs exactly one branch to match: two branches that each
+	// accept every object leave no object matching only one.
+	const one = schema.oneOf;
+	if (Array.isArray(one) && one.length > 1) {
+		const state: EveryObjectState = {
+			visiting: new Set(),
+			done: new Map(),
+			acceptsVisiting: visiting,
+			acceptsDone: done,
+		};
+		if (one.filter((s) => acceptsEveryObject(doc, s, state)).length > 1) {
+			return false;
+		}
+	}
 	const all = schema.allOf;
 	if (
 		Array.isArray(all) &&
@@ -388,6 +403,42 @@ function objectAccepted(
 		) {
 			return false;
 		}
+	}
+	return true;
+}
+
+/**
+ * Whether the object keywords of one schema leave some object valid: a
+ * required property that is forbidden (`false`, or absent from
+ * `properties` with `additionalProperties: false`), or property counts
+ * no object can meet, make the schema accept no object.
+ */
+function objectKeywordsSatisfiable(schema: Record<string, unknown>): boolean {
+	const props: Record<string, unknown> =
+		isRecord(schema.properties) && !Array.isArray(schema.properties)
+			? schema.properties
+			: {};
+	const closed = schema.additionalProperties === false;
+	const required = Array.isArray(schema.required)
+		? [...new Set(schema.required.filter((r) => typeof r === "string"))]
+		: [];
+	for (const name of required) {
+		const prop = Object.hasOwn(props, name) ? props[name] : undefined;
+		if (prop === false) return false;
+		if (prop === undefined && closed) return false;
+	}
+	const min =
+		typeof schema.minProperties === "number" ? schema.minProperties : 0;
+	const max =
+		typeof schema.maxProperties === "number"
+			? schema.maxProperties
+			: Number.POSITIVE_INFINITY;
+	if (min > max || required.length > max) return false;
+	// A closed schema without `patternProperties` allows only its listed
+	// properties (those not set to `false`).
+	if (closed && !("patternProperties" in schema)) {
+		const allowed = Object.values(props).filter((p) => p !== false).length;
+		if (min > allowed) return false;
 	}
 	return true;
 }

@@ -164,6 +164,11 @@ describe("extension request bodies: only bodies --body can build get commands", 
 		openapi: "3.0.3",
 		info: { title: "t", version: "1" },
 		servers: [{ url: "http://example.test" }],
+		// `$defs` at the document root, reached by a `$ref` under `not`.
+		$defs: {
+			AnyObject: { type: "object" },
+			Named: { type: "object", required: ["name"] },
+		},
 		components: {
 			schemas: {
 				Item: { type: "object", properties: { name: { type: "string" } } },
@@ -575,6 +580,132 @@ describe("extension request bodies: only bodies --body can build get commands", 
 					}),
 				},
 			},
+			"/empty-props-closed": {
+				post: {
+					operationId: "emptyPropsClosed",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {},
+								additionalProperties: false,
+							},
+						},
+					}),
+				},
+			},
+			"/empty-props-required": {
+				post: {
+					operationId: "emptyPropsRequired",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {},
+								additionalProperties: false,
+								required: ["id"],
+							},
+						},
+					}),
+				},
+			},
+			"/empty-props-open-required": {
+				post: {
+					operationId: "emptyPropsOpenRequired",
+					...body({
+						"application/json": {
+							schema: { type: "object", properties: {}, required: ["id"] },
+						},
+					}),
+				},
+			},
+			"/required-false": {
+				post: {
+					operationId: "requiredFalse",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: { id: false },
+								required: ["id"],
+							},
+						},
+					}),
+				},
+			},
+			"/min-over-max": {
+				post: {
+					operationId: "minOverMax",
+					...body({
+						"application/json": {
+							schema: { type: "object", minProperties: 2, maxProperties: 1 },
+						},
+					}),
+				},
+			},
+			"/min-over-closed": {
+				post: {
+					operationId: "minOverClosed",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: { a: {} },
+								additionalProperties: false,
+								minProperties: 2,
+							},
+						},
+					}),
+				},
+			},
+			"/oneof-overlap": {
+				post: {
+					operationId: "oneOfOverlap",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{ type: "object" },
+									{ $ref: "#/components/schemas/Any" },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/oneof-disjoint": {
+				post: {
+					operationId: "oneOfDisjoint",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{ type: "object", required: ["a"] },
+									{ type: "object", required: ["b"] },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/not-defs-any": {
+				post: {
+					operationId: "notDefsAny",
+					...body({
+						"application/json": {
+							schema: { not: { $ref: "#/$defs/AnyObject" } },
+						},
+					}),
+				},
+			},
+			"/not-defs-item": {
+				post: {
+					operationId: "notDefsItem",
+					...body({
+						"application/json": { schema: { not: { $ref: "#/$defs/Named" } } },
+					}),
+				},
+			},
 			"/allof-not": {
 				post: {
 					operationId: "allOfNot",
@@ -639,6 +770,16 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			anyOfObject: true,
 			oneOfScalars: false,
 			allOfNot: false,
+			emptyPropsClosed: true,
+			emptyPropsRequired: false,
+			emptyPropsOpenRequired: true,
+			requiredFalse: false,
+			minOverMax: false,
+			minOverClosed: false,
+			oneOfOverlap: false,
+			oneOfDisjoint: true,
+			notDefsAny: false,
+			notDefsItem: true,
 		});
 	});
 
