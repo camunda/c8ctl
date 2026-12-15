@@ -17,6 +17,7 @@ import {
 	describeCatalogOrigin,
 	hubApiCatalog,
 	isRefreshableApiCatalog,
+	sanitizeTerminalText,
 } from "../../utils/index.ts";
 import {
 	COMMAND_REGISTRY,
@@ -596,7 +597,9 @@ export function showFullHelp(): void {
 		pluginSection = "\n\nPlugin Commands:";
 		for (const cmd of pluginCommandsInfo) {
 			const desc = cmd.description ? `  ${cmd.description}` : "";
-			pluginSection += `\n  ${cmd.commandName.padEnd(20)}${desc}`;
+			pluginSection += sanitizeTerminalText(
+				`\n  ${cmd.commandName.padEnd(20)}${desc}`,
+			);
 		}
 	}
 
@@ -604,7 +607,9 @@ export function showFullHelp(): void {
 	if (extensions.length > 0) {
 		pluginSection += "\n\nExtension Commands:";
 		for (const extension of extensions) {
-			pluginSection += `\n  ${extension.manifest.name.padEnd(20)}  ${extensionDescription(extension)}`;
+			pluginSection += sanitizeTerminalText(
+				`\n  ${extension.manifest.name.padEnd(20)}  ${extensionDescription(extension)}`,
+			);
 		}
 	}
 
@@ -614,7 +619,9 @@ export function showFullHelp(): void {
 			// Match generateExamplesSection: at least two spaces between the
 			// command and its description, however long the command is.
 			const padding = Math.max(2, 36 - ex.command.length - 2);
-			pluginExamples += `\n  ${ex.command}${" ".repeat(padding)}${ex.description}`;
+			pluginExamples += sanitizeTerminalText(
+				`\n  ${ex.command}${" ".repeat(padding)}${ex.description}`,
+			);
 		}
 	}
 
@@ -1173,7 +1180,7 @@ function showFlagAwarePluginHelp(command: string): void {
 	lines.push(...pluginSubcommandLines(pluginInfo.subcommands));
 	lines.push(...pluginSectionLines(resolvePluginSections(pluginInfo)));
 	lines.push(...pluginExampleLines(pluginInfo.examples));
-	logger.info(lines.join("\n"), { essential: true });
+	logger.info(sanitizeTerminalText(lines.join("\n")), { essential: true });
 }
 
 type PluginSubcommand = NonNullable<PluginCommandInfo["subcommands"]>[number];
@@ -1401,7 +1408,7 @@ export async function showCommandHelp(
 		}
 		lines.push(...pluginSectionLines(resolvePluginSections(pluginInfo)));
 		lines.push(...pluginExampleLines(pluginInfo.examples));
-		logger.info(lines.join("\n"), { essential: true });
+		logger.info(sanitizeTerminalText(lines.join("\n")), { essential: true });
 		return;
 	}
 
@@ -1469,7 +1476,11 @@ export async function showCommandHelp(
 	if (command === "plugin" || command === "plugins") {
 		showVirtualTopicHelp("plugin", "plugin");
 		if (logger.mode !== "json") {
-			console.log(`\n${renderPluginsListing(getPluginCommandsInfo())}`);
+			console.log(
+				sanitizeTerminalText(
+					`\n${renderPluginsListing(getPluginCommandsInfo())}`,
+				),
+			);
 		}
 		return;
 	}
@@ -1818,7 +1829,7 @@ export function showApiHelp(
 				"  operation, so c8ctl sends it as a plain HTTP request.",
 			);
 		}
-		console.log(`\n${lines.join("\n")}`);
+		console.log(sanitizeTerminalText(`\n${lines.join("\n")}`));
 		return;
 	}
 	const width =
@@ -1840,7 +1851,7 @@ export function showApiHelp(
 			"",
 			`Details: c8ctl ${ns} <resource> <verb> --help`,
 		];
-		console.log(`\n${resourceLines.join("\n")}`);
+		console.log(sanitizeTerminalText(`\n${resourceLines.join("\n")}`));
 		return;
 	}
 	const lines = [
@@ -1871,7 +1882,7 @@ export function showApiHelp(
 		`Details: c8ctl ${ns} <resource> <verb> --help`,
 		`Catalog for agents: c8ctl ${ns} catalog (JSON)`,
 	];
-	console.log(`\n${lines.join("\n")}`);
+	console.log(sanitizeTerminalText(`\n${lines.join("\n")}`));
 }
 
 /** Help for `c8ctl cluster-api` (see `showApiHelp`). */

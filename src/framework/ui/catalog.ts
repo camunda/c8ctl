@@ -14,6 +14,7 @@ import {
 	type ApiCatalog,
 	clusterApiCatalog,
 	hubApiCatalog,
+	sanitizeTerminalText,
 } from "../../utils/index.ts";
 import {
 	COMMAND_REGISTRY,
@@ -194,7 +195,8 @@ export function catalogText(catalog: CatalogJson): string {
 		lines.push("");
 	}
 	lines.push("Machine-readable: c8ctl catalog --json");
-	return lines.join("\n");
+	// Descriptions come from extension specs and plugins: no escape sequences (#1260).
+	return sanitizeTerminalText(lines.join("\n"));
 }
 
 function describeEntry(entry: unknown): {
