@@ -413,7 +413,7 @@ export const deleteProcessDefinitionCommand = defineCommand(
 			} catch (error) {
 				// The search still lists versions deleted without
 				// --deleteHistory. Such a version is already gone: report it
-				// and go on with the others (#1272).
+				// and go on with the others.
 				if (isC8ctlError(error) && error.code === "not-found") {
 					rows.push({
 						Key: pd.processDefinitionKey,

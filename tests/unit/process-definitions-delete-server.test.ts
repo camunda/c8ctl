@@ -183,7 +183,7 @@ describe("delete pd --processDefinitionId against a server", () => {
 		assert.strictEqual(deletions().length, 2);
 	});
 
-	test("an already-deleted version is reported and does not stop the others (#1272)", async () => {
+	test("an already-deleted version is reported and does not stop the others", async () => {
 		goneKey = KEYS[1];
 		const result = await run({}, "--yes");
 

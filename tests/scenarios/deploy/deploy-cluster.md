@@ -256,6 +256,48 @@ exit: 1
 scenario-order
 ```
 
+### Deploy a new version of the deleted process
+
+The versions deleted above stay searchable (without `--deleteHistory`).
+
+```sh
+c8 deploy deploy-scenario-redeploy/order.bpmn
+```
+
+```expect contains
+order.bpmn{{*}}| Process{{*}}| scenario-order
+```
+
+### Deleting by process ID skips the deleted versions and deletes the new one
+
+```sh
+c8 delete pd --processDefinitionId scenario-order --yes
+```
+
+retry: 60s
+
+```expect contains
+already deleted
+```
+
+```expect contains
+| deleted
+```
+
+### No instance can be started from the redeployed process
+
+```sh
+c8 create pi --id scenario-order
+```
+
+retry: 60s
+
+exit: 1
+
+```expect contains stderr
+scenario-order
+```
+
 ### No definitions match a process ID that was never deployed
 
 ```sh
