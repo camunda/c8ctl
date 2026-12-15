@@ -358,11 +358,6 @@ export function clusterSpecBases(restAddress: string): string[] {
 }
 
 /**
- * Refuse a cluster document that is not the Orchestration Cluster API
- * spec (e.g. springdoc's default document of every controller), so a
- * refresh never replaces the catalogue with Java method names.
- */
-/**
  * A fetched spec must be self-contained: the bundler follows external
  * `$ref`s (local files, `file:` URLs), so a served document could make
  * c8ctl read local files into the catalog or hang on `/dev/zero`. Only
@@ -382,8 +377,13 @@ function assertSelfContained(bytes: Uint8Array, url: string): void {
 		);
 	}
 	const stack: unknown[] = [doc];
+	const seen = new Set<object>();
 	while (stack.length > 0) {
 		const node = stack.pop();
+		if (typeof node === "object" && node !== null) {
+			if (seen.has(node)) continue;
+			seen.add(node);
+		}
 		if (Array.isArray(node)) {
 			stack.push(...node);
 		} else if (isRecord(node)) {
@@ -403,6 +403,11 @@ function assertSelfContained(bytes: Uint8Array, url: string): void {
 	}
 }
 
+/**
+ * Refuse a cluster document that is not the Orchestration Cluster API
+ * spec (e.g. springdoc's default document of every controller), so a
+ * refresh never replaces the catalogue with Java method names.
+ */
 function assertClusterSpec(bytes: Uint8Array, url: string): void {
 	let doc: unknown;
 	try {

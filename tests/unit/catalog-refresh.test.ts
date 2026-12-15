@@ -213,7 +213,11 @@ describe("API catalog refresh", () => {
 					return;
 				}
 				if (req.url === groupDocPath && clusterDocOverride !== undefined) {
-					res.end(JSON.stringify(clusterDocOverride));
+					res.end(
+						typeof clusterDocOverride === "string"
+							? clusterDocOverride
+							: JSON.stringify(clusterDocOverride),
+					);
 					return;
 				}
 				if (req.url === groupDocPath) {
@@ -732,6 +736,28 @@ describe("API catalog refresh", () => {
 				);
 			});
 		}
+
+		test("--spec <url> rejects a self-referencing YAML alias without hanging", async () => {
+			clusterDocOverride =
+				"openapi: 3.0.3\ninfo: {title: x, version: '1'}\nloop: &x {c: {$ref: 'file:///etc/passwd'}, b: *x}\npaths: {}\n";
+			try {
+				await assert.rejects(
+					refreshApiCatalog(
+						{
+							namespace: "cluster-api",
+							spec: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+						},
+						{ dataDir },
+					),
+					(error: unknown) =>
+						error instanceof C8ctlError &&
+						error.code === "invalid-spec" &&
+						/external \$ref/.test(error.message),
+				);
+			} finally {
+				clusterDocOverride = undefined;
+			}
+		});
 
 		test("--from-cluster bundles the served 8.11 document and keeps the tenant default", async () => {
 			clusterDocOverride = JSON.parse(readFileSync(SERVED_8_11, "utf8"));
