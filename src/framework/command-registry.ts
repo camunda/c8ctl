@@ -1149,6 +1149,21 @@ const CLUSTER_CATALOG_REFRESH_FLAGS: Record<string, FlagDef> = {
 };
 
 /**
+ * Branded SDK types of cluster-api body field flags, so a malformed value is
+ * rejected up front like the same flag on a curated command.
+ */
+const CLUSTER_BODY_FLAG_VALIDATORS: Readonly<
+	Record<string, FlagDef["validate"]>
+> = {
+	processDefinitionKey: ProcessDefinitionKey.assumeExists,
+	processDefinitionId: ProcessDefinitionId.assumeExists,
+	processInstanceKey: ProcessInstanceKey.assumeExists,
+	parentProcessInstanceKey: ProcessInstanceKey.assumeExists,
+	username: Username.assumeExists,
+	tenantId: TenantId.assumeExists,
+};
+
+/**
  * Flags of `c8ctl cluster-api`: `--body` plus every query parameter and
  * top-level body field of any generated operation. The handler rejects a flag the chosen operation does
  * not take.
@@ -1175,6 +1190,9 @@ function clusterApiFlags(): Record<string, FlagDef> {
 					type: "string" as const,
 					description: `Request body field of ${operations.join(", ")} (--body wins on conflict)`,
 					rejectEmpty: true,
+					...(CLUSTER_BODY_FLAG_VALIDATORS[flag] && {
+						validate: CLUSTER_BODY_FLAG_VALIDATORS[flag],
+					}),
 				},
 			]),
 		),
