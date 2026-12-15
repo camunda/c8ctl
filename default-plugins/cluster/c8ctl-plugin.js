@@ -4603,12 +4603,13 @@ function runningClusterVersion(cacheDir) {
  */
 /**
  * @param {string} cacheDir
- * @param {{ explicit?: string }} [options]
+ * @param {{ explicit?: string, persist?: boolean }} [options]
+ *   persist: false (dry-run) must not write the alias cache (#927, #1289).
  */
-export async function selectSecretsVersion(cacheDir, { explicit } = {}) {
+export async function selectSecretsVersion(cacheDir, { explicit, persist = true } = {}) {
   if (explicit) {
     validateVersionSpec(explicit);
-    return resolveVersion(explicit, { preferLocal: true, cacheDir });
+    return resolveVersion(explicit, { preferLocal: true, cacheDir, persist });
   }
 
   const running = runningClusterVersion(cacheDir);
@@ -5654,7 +5655,7 @@ export const commands = {
         // Local-only lookup (no download) so the preview shows the c8run that would run.
         let version = null;
         try {
-          version = await selectSecretsVersion(getCacheDir(), { explicit: parsedLocal.version });
+          version = await selectSecretsVersion(getCacheDir(), { explicit: parsedLocal.version, persist: false });
         } catch {
           version = parsedLocal.version;
         }
