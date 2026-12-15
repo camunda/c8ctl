@@ -1499,3 +1499,45 @@ describe("deployment safety checks", () => {
 		);
 	});
 });
+
+// ─── #1270: --json deploy failures keep the stable code ───────────────────
+describe("deploy --json failure carries the stable code", () => {
+	const lastJson = (stderr: string): Record<string, unknown> => {
+		const line = stderr
+			.trim()
+			.split("\n")
+			.filter((l) => l.startsWith("{"))
+			.find((l) => l.includes('"Deployment failed"'));
+		assert.ok(line, stderr);
+		return JSON.parse(line);
+	};
+
+	test("a rejected deployment prints a stable code", async () => {
+		mock = await startMockCluster({
+			gatewayVersion: "8.8.0",
+			rejectDeployments: true,
+		});
+		const root = project({}, { "main.bpmn": BPMN("main") });
+		const result = await c8WithEnv(
+			{ CAMUNDA_BASE_URL: mock.baseUrl },
+			"deploy",
+			root,
+			"--json",
+		);
+		assert.strictEqual(result.status, 1, result.stderr);
+		const out = lastJson(result.stderr);
+		assert.strictEqual(typeof out.code, "string", result.stderr);
+	});
+
+	test("an unreachable cluster prints code connection-failed", async () => {
+		const root = project({}, { "main.bpmn": BPMN("main") });
+		const result = await c8WithEnv(
+			{ CAMUNDA_BASE_URL: "http://127.0.0.1:9/v2" },
+			"deploy",
+			root,
+			"--json",
+		);
+		assert.strictEqual(result.status, 1, result.stderr);
+		assert.strictEqual(lastJson(result.stderr).code, "connection-failed");
+	});
+});
