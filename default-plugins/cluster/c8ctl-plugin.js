@@ -214,7 +214,14 @@ export async function resolveVersion(
   versionSpec,
   { preferLocal = false, offline = false, cacheDir, persist = true, includeRecoverable = false } = {},
 ) {
-  if (!isVersionAlias(versionSpec)) return versionSpec;
+  if (!isVersionAlias(versionSpec)) {
+    // start: a linked local build (#623) in a rolling minor line ("8.10")
+    // wins over the rolling download (#1166).
+    if (preferLocal && cacheDir && !includeRecoverable && isMinorVersionPattern(versionSpec)) {
+      return findLinkedAliasTarget(cacheDir, versionSpec, versionSpec) ?? versionSpec;
+    }
+    return versionSpec;
+  }
 
   // offline: commands that act only on local installs (stop) never query the
   // Download Center. Use the persisted mapping, then the bundled fallback.
@@ -224,7 +231,7 @@ export async function resolveVersion(
 
   // start: use cached alias if the version is installed (deterministic)
   if (preferLocal && cacheDir) {
-    const local = readLocalAliasMapping(cacheDir, versionSpec, { includeRecoverable });
+    const local = readLocalAliasMapping(cacheDir, versionSpec, { includeRecoverable, preferLinked: true });
     if (local) return local;
   }
 
@@ -242,10 +249,17 @@ export async function resolveVersion(
     if (preferLocal && cacheDir) {
       const installed = findInstalledAliasTarget(cacheDir, dynamic[versionSpec], versionSpec, {
         includeRecoverable,
+        preferLinked: true,
       });
       if (installed) return installed;
     }
     return dynamic[versionSpec];
+  }
+
+  // start, remote unavailable: a linked build in the bundled fallback's line still wins (#1166).
+  if (preferLocal && cacheDir && _fallbackAliases[versionSpec]) {
+    const linked = findLinkedAliasTarget(cacheDir, _fallbackAliases[versionSpec], versionSpec);
+    if (linked) return linked;
   }
 
   // Remote unavailable — fall back to persisted alias if the version is installed
@@ -262,13 +276,14 @@ function getAliasMappingPath(cacheDir, alias) {
   return join(cacheDir, `alias-${alias}.resolved`);
 }
 
-function readLocalAliasMapping(cacheDir, alias, { includeRecoverable = false } = {}) {
+function readLocalAliasMapping(cacheDir, alias, { includeRecoverable = false, preferLinked = false } = {}) {
   const filePath = getAliasMappingPath(cacheDir, alias);
   if (!existsSync(filePath)) return null;
   try {
     // Only use the cached mapping if the version is actually installed
     return findInstalledAliasTarget(cacheDir, readFileSync(filePath, 'utf-8').trim(), alias, {
       includeRecoverable,
+      preferLinked,
     });
   } catch {
     return null;
@@ -283,7 +298,14 @@ function readLocalAliasMapping(cacheDir, alias, { includeRecoverable = false } =
  * build is a prerelease never counts — whether pinned ("c8run-8.10.0-alpha1")
  * or a rolling dir that still holds an alpha build ("c8run-8.10/c8run-8.10.0-alpha1").
  */
-function findInstalledAliasTarget(cacheDir, value, alias, { includeRecoverable = false } = {}) {
+function findInstalledAliasTarget(cacheDir, value, alias, { includeRecoverable = false, preferLinked = false } = {}) {
+  // preferLinked (start): a linked local build (#623) matching the target wins
+  // over any downloaded install (#1166). delete/purge never set it.
+  if (preferLinked && !includeRecoverable) {
+    const linked = findLinkedAliasTarget(cacheDir, value, alias);
+    if (linked) return linked;
+  }
+
   // includeRecoverable: also count an install that exists only as a recoverable
   // `.replaced-` backup, which the next sweep restores (#927). delete/purge
   // resolve with it so the alias names what they will act on after the sweep.
@@ -313,6 +335,32 @@ function findInstalledAliasTarget(cacheDir, value, alias, { includeRecoverable =
   }
 
   return null;
+}
+
+/**
+ * The linked local build (#623) that satisfies an alias or rolling target, or
+ * null (#1166). Precedence: a link named exactly `value`, then the highest
+ * linked version in the `value` minor line ("8.10.0-SNAPSHOT" for "8.10").
+ * For `stable`, a linked prerelease build never counts. A link without a
+ * c8run launcher is skipped.
+ */
+export function findLinkedAliasTarget(cacheDir, value, alias) {
+  const accepts = (version) => {
+    if (!isLinkedInstall(cacheDir, version)) return false;
+    if (!isC8RunInstalled({ cacheDir, version })) return false;
+    const build = installedBuildName(cacheDir, version);
+    if (!build) return false;
+    if (alias !== 'stable') return true;
+    return !isPrereleaseBuild(build) && !installedPrereleaseBuild(cacheDir, version);
+  };
+  if (accepts(value)) return value;
+  if (!isMinorVersionPattern(value)) return null;
+  return (
+    getInstalledVersionsList(cacheDir)
+      .filter((v) => v.startsWith(`${value}.`) || v.startsWith(`${value}-`))
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+      .find(accepts) ?? null
+  );
 }
 
 /** Test-only export of findInstalledAliasTarget. */

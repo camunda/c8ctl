@@ -61,9 +61,13 @@ c8ctl cluster delete 8.10.0        # removes only the link
 symlink; `--as` defaults to the directory name when it is a version). A linked
 build is used as-is: `install` and `start` never download over or update it,
 `purge` and `stop --purge` refuse to delete its runtime data, and `delete`
-removes only the link, never the build directory. Name it with the exact
-version or major.minor you will start it with (e.g. `--as 8.10`); aliases such
-as `alpha` resolve to the released version, not to the linked build.
+removes only the link, never the build directory.
+
+`start` with a rolling spec or alias prefers a linked build in the line it
+resolves to, over a download: `start 8.10` and `start alpha` (when `alpha` is
+8.10) launch a linked `8.10` or, failing that, the highest linked `8.10.x`
+(e.g. `8.10.0-SNAPSHOT`). `stable` never picks a linked prerelease. Other
+commands (`install`, `delete`, `purge`) keep resolving to the released version.
 Symlinks created by hand in the cache are treated the same way.
 
 ## Physical tenants
