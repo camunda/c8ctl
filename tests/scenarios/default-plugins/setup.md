@@ -137,6 +137,15 @@ Modeler and blueprint files are removed. Exit code 0.
 
 ```sh
 C8CTL_C8RUN_DOWNLOAD_URL='qauser:topsecret@127.0.0.1:9/' C8CTL_MODELER_DOWNLOAD_URL='qauser:topsecret@127.0.0.1:9/' c8 setup --yes
+```
+
+The environment checks report the mirror with `✗` and "URL must start with
+http:// or https://" before any step runs; neither `qauser` nor `topsecret`
+appears anywhere in the output. Answer the "Continue anyway?" prompt with no.
+
+### manual: A mirror with credentials in its path never prints them
+
+```sh
 C8CTL_C8RUN_DOWNLOAD_URL='http://127.0.0.1:9\qauser:topsecret@evil.example/x' c8 setup --yes
 ```
 
