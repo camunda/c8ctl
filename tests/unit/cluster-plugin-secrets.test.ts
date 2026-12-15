@@ -209,6 +209,32 @@ describe("Cluster Plugin – selectSecretsVersion", () => {
 		const result = await plugin.selectSecretsVersion(tempDir, {});
 		assert.strictEqual(result, null);
 	});
+
+	for (const persist of [true, false]) {
+		test(`an explicit alias ${persist ? "stores" : "does not store (dry-run)"} the alias mapping`, async () => {
+			const originalFetch = globalThis.fetch;
+			plugin._resetDynamicAliasCache();
+			// @ts-expect-error — mock fetch: remote says stable is 8.11
+			globalThis.fetch = async () => ({
+				ok: true,
+				text: async () =>
+					'<a href="8.10/">8.10</a><a href="8.10.13/">8.10.13</a><a href="8.11/">8.11</a><a href="8.11.0/">8.11.0</a>',
+			});
+			try {
+				await plugin.selectSecretsVersion(tempDir, {
+					explicit: "stable",
+					persist,
+				});
+				assert.strictEqual(
+					existsSync(join(tempDir, "alias-stable.resolved")),
+					persist,
+				);
+			} finally {
+				globalThis.fetch = originalFetch;
+				plugin._resetDynamicAliasCache();
+			}
+		});
+	}
 });
 
 describe("Cluster Plugin – mapSecretsFailure", () => {

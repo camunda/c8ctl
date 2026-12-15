@@ -1,6 +1,6 @@
 ---
 cluster: true
-fixtures: deploy-scenario, invalid-process.bpmn, simple-user-task.bpmn
+fixtures: deploy-scenario, deploy-scenario-redeploy, invalid-process.bpmn, simple-user-task.bpmn
 ---
 
 # Deploy, run and delete against a cluster
@@ -14,7 +14,7 @@ Prerequisites: a disposable cluster (`C8CTL_INTEGRATION=1`,
 `CAMUNDA_BASE_URL`). The fixture directory `deploy-scenario` (process
 `scenario-order`, decision requirements `scenario-approval` with decision
 `scenario_approval_decision`, form `scenario-order-form`) and
-`invalid-process.bpmn` (rejected by the engine) are copied into the working
+`invalid-process.bpmn` (rejected by the engine) and `deploy-scenario-redeploy` (a changed `scenario-order`) are copied into the working
 directory.
 
 ## Phase 1: deploy
@@ -243,6 +243,48 @@ exit: 1
 
 Deleted definitions can stay searchable (without `--deleteHistory`), so the
 runtime deletion is checked by starting an instance by process ID.
+
+```sh
+c8 create pi --id scenario-order
+```
+
+retry: 60s
+
+exit: 1
+
+```expect contains stderr
+scenario-order
+```
+
+### Deploy a new version of the deleted process
+
+The versions deleted above stay searchable (without `--deleteHistory`).
+
+```sh
+c8 deploy deploy-scenario-redeploy/order.bpmn
+```
+
+```expect contains
+order.bpmn{{*}}| Process{{*}}| scenario-order
+```
+
+### Deleting by process ID skips the deleted versions and deletes the new one
+
+```sh
+c8 delete pd --processDefinitionId scenario-order --yes
+```
+
+retry: 60s
+
+```expect contains
+already deleted
+```
+
+```expect contains
+| deleted
+```
+
+### No instance can be started from the redeployed process
 
 ```sh
 c8 create pi --id scenario-order

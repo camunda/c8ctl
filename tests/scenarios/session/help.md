@@ -183,3 +183,45 @@ exit: 1
 ```expect contains stderr
 Invalid --output value: yaml. Use "json" or "text".
 ```
+
+### Object.prototype words are unknown help topics
+
+```sh
+c8 help constructor
+```
+
+```expect contains
+No detailed help available for: constructor
+```
+
+```expect not-contains stderr
+TypeError
+```
+
+### An Object.prototype word is an unknown command
+
+```sh
+c8 constructor
+```
+
+exit: 1
+
+```expect contains stderr
+Unknown command: constructor
+```
+
+```expect not-contains stderr
+TypeError
+```
+
+### help examples rejects an Object.prototype word as a verb
+
+```sh
+c8 help examples toString
+```
+
+exit: 1
+
+```expect contains stderr
+No verb or plugin named 'toString'
+```

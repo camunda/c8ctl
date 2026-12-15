@@ -33,6 +33,7 @@ import {
 	type FlagDef,
 	GLOBAL_FLAGS,
 	getCommandDef,
+	lookupCommandDef,
 	resolveAlias,
 	resolveVerbAlias,
 	VERB_ALIASES,
@@ -321,7 +322,7 @@ function verbTargets(rawVerb: string): string[] {
 function verbLocatorOptions(rawVerb: string): ParseOptions {
 	const options = globalOptions();
 	for (const target of verbTargets(rawVerb)) {
-		const def = COMMAND_REGISTRY_BY_VERB[target];
+		const def = lookupCommandDef(target);
 		if (!def) continue;
 		addOptions({ target: options, defs: def.flags });
 		for (const bucket of Object.values(def.resourceFlags ?? {})) {

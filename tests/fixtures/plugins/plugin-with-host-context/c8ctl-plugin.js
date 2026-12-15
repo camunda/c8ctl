@@ -11,7 +11,31 @@
  * boolean.
  */
 
+// Captured while the module is evaluated: import-time runtime calls must
+// already follow the invocation's --profile.
+let importTimeTenant = null;
+try {
+  importTimeTenant = globalThis.c8ctl?.resolveTenantId?.() ?? null;
+} catch {
+  importTimeTenant = null;
+}
+
 export const commands = {
+  // The runtime's argument-less resolveTenantId()/createClient()
+  // must follow the invocation's --profile, like ctx.profile does.
+  'echo-tenant': {
+    flags: {},
+    handler: async (_args, _flags, ctx) => {
+      const rt = globalThis.c8ctl;
+      const client = rt.createClient();
+      console.log(JSON.stringify({
+        runtimeTenant: rt.resolveTenantId(),
+        importTimeTenant,
+        ctxTenant: rt.resolveTenantId(ctx.profile),
+        runtimeBaseUrl: client.getConfig().restAddress,
+      }));
+    },
+  },
   'echo-ctx': {
     flags: {
       flag1: { type: 'string', description: 'A plugin-declared flag' },

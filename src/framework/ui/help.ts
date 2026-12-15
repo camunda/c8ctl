@@ -20,12 +20,12 @@ import {
 } from "../../utils/index.ts";
 import {
 	COMMAND_REGISTRY,
-	COMMAND_REGISTRY_BY_VERB,
 	type CommandDef,
 	ENVIRONMENT_VARIABLES_HELP,
 	type FlagDef,
 	GLOBAL_FLAGS,
 	getCommandDef,
+	lookupCommandDef,
 	RESOURCE_ALIASES,
 	SEARCH_FLAGS,
 } from "../command-registry.ts";
@@ -64,7 +64,7 @@ function flagEntries(flags: Record<string, FlagDef>): [string, FlagDef][] {
 
 /** Look up a verb in COMMAND_REGISTRY, returning undefined for unknown verbs. */
 function lookupVerb(verb: string): CommandDef | undefined {
-	return COMMAND_REGISTRY_BY_VERB[verb];
+	return lookupCommandDef(verb);
 }
 
 interface HelpFlag {
@@ -878,7 +878,7 @@ export function renderExamplesTopic(
 	}
 	const verb = resolveVerbName(target);
 	if (verb) {
-		const def = COMMAND_REGISTRY_BY_VERB[verb];
+		const def = lookupCommandDef(verb);
 		const examples = def?.helpExamples ?? [];
 		const lines = [`c8ctl help examples ${verb}`, ""];
 		lines.push(
