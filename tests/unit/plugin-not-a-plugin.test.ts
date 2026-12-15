@@ -7,6 +7,8 @@
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
 import {
+	chmodSync,
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -14,12 +16,20 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 
 function run(dataDir: string, ...args: string[]) {
+	return runWith({}, dataDir, ...args);
+}
+
+function runWith(
+	extraEnv: Record<string, string>,
+	dataDir: string,
+	...args: string[]
+) {
 	const result = spawnSync(
 		"node",
 		[
@@ -37,6 +47,7 @@ function run(dataDir: string, ...args: string[]) {
 				npm_config_registry: "http://127.0.0.1:9/",
 				npm_config_fetch_retries: "0",
 				npm_config_offline: "true",
+				...extraEnv,
 			},
 		},
 	);
@@ -91,6 +102,109 @@ describe("packages that are not c8ctl plugins (#1273)", () => {
 		const list = run(dataDir, "list", "plugins");
 		assert.doesNotMatch(list.output, /c8ctl-plugin-qa-nokw/);
 	});
+
+	/**
+	 * A tarball of a package without the keyword that depends on a store-only
+	 * package (also a tarball, so npm installs both into the store).
+	 */
+	function makePackageWithDependency(): string {
+		const dep = join(root, "qa-dep");
+		mkdirSync(dep, { recursive: true });
+		writeFileSync(
+			join(dep, "package.json"),
+			JSON.stringify({ name: "c8ctl-qa-store-only-dep", version: "1.0.0" }),
+		);
+		const depTgz = pack(dep);
+		const dir = makePackage(root);
+		const pj = join(dir, "package.json");
+		writeFileSync(
+			pj,
+			JSON.stringify({
+				...JSON.parse(readFileSync(pj, "utf-8")),
+				dependencies: {
+					"c8ctl-qa-store-only-dep": pathToFileURL(depTgz).href,
+				},
+			}),
+		);
+		return pack(dir);
+	}
+
+	function pack(dir: string): string {
+		const res = spawnSync("npm", ["pack", "--pack-destination", root], {
+			cwd: dir,
+			encoding: "utf-8",
+			shell: process.platform === "win32",
+		});
+		assert.strictEqual(res.status, 0, res.stderr);
+		return join(root, res.stdout.trim().split("\n").pop() ?? "");
+	}
+
+	/**
+	 * A PATH whose `npm` runs `uninstall` as given by `uninstall` (a shell
+	 * snippet) and delegates everything else to the real npm.
+	 */
+	function npmShimPath(uninstall: string): Record<string, string> {
+		const realNpm = spawnSync("sh", ["-c", "command -v npm"], {
+			encoding: "utf-8",
+		}).stdout.trim();
+		const bin = join(root, "shim-bin");
+		mkdirSync(bin, { recursive: true });
+		const shim = join(bin, "npm");
+		writeFileSync(
+			shim,
+			`#!/bin/sh\nif [ "$1" = uninstall ]; then ${uninstall}; fi\nexec "${realNpm}" "$@"\n`,
+		);
+		chmodSync(shim, 0o755);
+		return { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` };
+	}
+
+	test("a rejected package leaves nothing behind in the store", () => {
+		const dir = makePackageWithDependency();
+		const res = run(
+			dataDir,
+			"load",
+			"plugin",
+			"--from",
+			pathToFileURL(dir).href,
+		);
+		assert.notStrictEqual(res.status, 0, res.output);
+		assert.match(res.output, /is not a c8ctl plugin/);
+		assert.doesNotMatch(res.output, /removing it from the plugin store failed/);
+		const nm = join(dataDir, "plugins", "node_modules");
+		assert.strictEqual(existsSync(join(nm, "c8ctl-plugin-qa-nokw")), false);
+		assert.strictEqual(existsSync(join(nm, "c8ctl-qa-store-only-dep")), false);
+	});
+
+	for (const [label, uninstall] of [
+		["fails", "echo uninstall broke >&2; exit 1"],
+		["leaves the package behind", "exit 0"],
+	] as const) {
+		test(`a rejected package whose uninstall ${label} is reported as an error`, {
+			skip: process.platform === "win32" ? "POSIX npm shim" : false,
+		}, () => {
+			const dir = makePackageWithDependency();
+			const res = runWith(
+				npmShimPath(uninstall),
+				dataDir,
+				"load",
+				"plugin",
+				"--from",
+				pathToFileURL(dir).href,
+			);
+			assert.notStrictEqual(res.status, 0, res.output);
+			assert.match(res.output, /removing it from the plugin store failed/);
+			const nm = join(dataDir, "plugins", "node_modules");
+			assert.ok(
+				res.output.includes(join(nm, "c8ctl-plugin-qa-nokw")),
+				res.output,
+			);
+			assert.ok(
+				res.output.includes(join(nm, "c8ctl-qa-store-only-dep")),
+				res.output,
+			);
+			assert.doesNotMatch(res.output, /loaded successfully/);
+		});
+	}
 
 	test("list and sync report a registered non-plugin package without success", () => {
 		// Load it as a plugin, then drop the keyword: the registry entry now

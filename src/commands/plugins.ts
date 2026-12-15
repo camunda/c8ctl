@@ -528,17 +528,89 @@ function assertIsC8ctlPlugin(pluginsDir: string, name: string): void {
 			`${notAPluginMessage(dir)}. It replaced the installed package of the registered plugin '${dir}'; run 'c8ctl unload plugin ${dir}' to remove it`,
 		);
 	}
+	// Everything the rejected package brought into the store must go with it:
+	// the package itself and the hoisted dependencies no registered plugin needs.
+	const leftoverCandidates = [
+		pkgPath,
+		...storeOnlyDependencyDirs(pluginsDir, pkgPath),
+	];
+	let uninstallFailure: string | undefined;
 	if (existsSync(pkgPath)) {
 		try {
 			npm({
 				args: ["uninstall", dir, "--prefix", pluginsDir, ...STORE_NPM_FLAGS],
 				stdio: "pipe",
 			});
-		} catch {
-			// Best effort: the error below is what matters.
+		} catch (error) {
+			uninstallFailure = error instanceof Error ? error.message : String(error);
 		}
 	}
+	const leftovers = leftoverCandidates.filter((p) => existsSync(p));
+	if (uninstallFailure !== undefined || leftovers.length > 0) {
+		const reason =
+			uninstallFailure !== undefined
+				? `"npm uninstall ${dir}" failed (${uninstallFailure.split("\n")[0]})`
+				: `"npm uninstall ${dir}" did not remove it`;
+		const left =
+			leftovers.length > 0
+				? ` Left in the plugin store: ${leftovers.join(", ")}`
+				: "";
+		throw new Error(
+			`${notAPluginMessage(dir)}. It was not registered, but removing it from the plugin store failed: ${reason}.${left}`,
+		);
+	}
 	throw new Error(`${notAPluginMessage(dir)}. It was not registered`);
+}
+
+/**
+ * The hoisted store directories that `pkgPath` depends on (transitively) and
+ * that neither a registered plugin nor its dependencies need: uninstalling
+ * the package must remove them.
+ */
+function storeOnlyDependencyDirs(
+	pluginsDir: string,
+	pkgPath: string,
+): string[] {
+	const nodeModulesPath = join(pluginsDir, "node_modules");
+	const needed = storeDirsNeededByRegisteredPlugins(pluginsDir, undefined);
+	const result: string[] = [];
+	const seen = new Set<string>([pkgPath]);
+	const queue = [pkgPath];
+	for (
+		let current = queue.shift();
+		current !== undefined;
+		current = queue.shift()
+	) {
+		let manifest: unknown;
+		try {
+			manifest = JSON.parse(
+				readFileSync(join(current, "package.json"), "utf-8"),
+			);
+		} catch {
+			continue;
+		}
+		if (!isRecord(manifest)) continue;
+		const names = new Set<string>();
+		for (const field of ["dependencies", "optionalDependencies"]) {
+			const deps = manifest[field];
+			if (deps && typeof deps === "object") {
+				for (const name of Object.keys(deps)) names.add(name);
+			}
+		}
+		for (const name of names) {
+			// A copy nested under the package goes with it; only hoisted ones
+			// can be left behind.
+			if (existsSync(join(current, "node_modules", ...name.split("/"))))
+				continue;
+			const depDir = join(nodeModulesPath, ...name.split("/"));
+			if (seen.has(depDir) || !existsSync(depDir)) continue;
+			seen.add(depDir);
+			if (needed.has(depDir) || isStorePackageRegistered(name)) continue;
+			result.push(depDir);
+			queue.push(depDir);
+		}
+	}
+	return result;
 }
 
 /**
@@ -1767,6 +1839,20 @@ export const syncPluginsCommand = defineCommand(
 					stripVersionSuffix(plugin.name),
 				);
 				const isInstalled = existsSync(packageDir);
+
+				// The store guard runs before sync touches the store in any way
+				// (rebuild, reinstall). A pinned or aliased registration
+				// (`foo@1`, `alias@npm:real@1`) is reinstalled from its spec, so
+				// its own dependencies are not exempt. A bare registration was
+				// already checked before the loop.
+				if (stripVersionSuffix(plugin.name) !== plugin.name) {
+					assertNoUnknownSourcePlugins(
+						logger,
+						pluginsDir,
+						flags.force,
+						stripVersionSuffix(plugin.name),
+					);
+				}
 
 				if (isInstalled) {
 					logger.info(
