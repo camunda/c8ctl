@@ -1149,8 +1149,8 @@ const CLUSTER_CATALOG_REFRESH_FLAGS: Record<string, FlagDef> = {
 };
 
 /**
- * Flags of `c8ctl cluster-api`: `--body` plus every query parameter of any
- * generated operation. The handler rejects a flag the chosen operation does
+ * Flags of `c8ctl cluster-api`: `--body` plus every query parameter and
+ * top-level body field of any generated operation. The handler rejects a flag the chosen operation does
  * not take.
  */
 function clusterApiFlags(): Record<string, FlagDef> {
@@ -1169,6 +1169,16 @@ function clusterApiFlags(): Record<string, FlagDef> {
 			rejectEmpty: true,
 		},
 		...Object.fromEntries(
+			[...clusterApiCatalog.bodyFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					description: `Request body field of ${operations.join(", ")} (--body wins on conflict)`,
+					rejectEmpty: true,
+				},
+			]),
+		),
+		...Object.fromEntries(
 			[...clusterApiQueryFlags()].map(([flag, operations]) => [
 				flag,
 				{
@@ -1185,8 +1195,8 @@ function clusterApiFlags(): Record<string, FlagDef> {
 const CLUSTER_API_FLAGS: Record<string, FlagDef> = clusterApiFlags();
 
 /**
- * Flags of `c8ctl hub`: `--body` plus every query parameter of any generated
- * Hub operation. The handler rejects a flag the chosen operation does not take.
+ * Flags of `c8ctl hub`: `--body` plus every query parameter and top-level
+ * body field of any generated Hub operation. The handler rejects a flag the chosen operation does not take.
  */
 function hubApiFlags(): Record<string, FlagDef> {
 	return {
@@ -1203,6 +1213,16 @@ function hubApiFlags(): Record<string, FlagDef> {
 					type: "string" as const,
 					multiple: true,
 					description: `File to upload, repeatable (multipart operations: ${operations.join(", ")})`,
+					rejectEmpty: true,
+				},
+			]),
+		),
+		...Object.fromEntries(
+			[...hubApiCatalog.bodyFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					description: `Request body field of ${operations.join(", ")} (--body wins on conflict)`,
 					rejectEmpty: true,
 				},
 			]),

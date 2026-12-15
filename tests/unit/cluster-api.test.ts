@@ -672,6 +672,86 @@ describe("cluster-api help", () => {
 		assert.deepStrictEqual(preview.body.filter, { state: "ACTIVE" });
 	});
 
+	test("search --help lists body field flags and the response tree from the SDK schemas (#1201)", async () => {
+		const text = await c8WithEnv(
+			{ C8CTL_OUTPUT_MODE: "text" },
+			"cluster-api",
+			"process-instances",
+			"search",
+			"--help",
+		);
+		assert.strictEqual(text.status, 0, text.stderr);
+		for (const flag of ["--filter", "--page", "--sort"]) {
+			assert.match(text.stdout, new RegExp(`${flag} <json>`));
+		}
+		assert.match(text.stdout, /Response \(object/);
+		assert.match(text.stdout, /items\*\s+array<object>/);
+		assert.match(text.stdout, /processInstanceKey\*\s+string/);
+
+		const json = await c8(
+			"cluster-api",
+			"process-instances",
+			"search",
+			"--help",
+			"--json",
+		);
+		assert.strictEqual(json.status, 0, json.stderr);
+		const [search] = parseJson(json).commands;
+		const names = search.bodyFields.map((f: { name: string }) => f.name);
+		for (const name of ["filter", "page", "sort"]) {
+			assert.ok(names.includes(name), `bodyFields has ${name}`);
+		}
+		assert.strictEqual(search.response.type, "object");
+		assert.ok(
+			search.response.fields.some((f: { name: string }) => f.name === "items"),
+		);
+	});
+
+	test("parameter docs come from the SDK spec metadata (#1201)", async () => {
+		const result = await c8WithEnv(
+			{ C8CTL_OUTPUT_MODE: "text" },
+			"cluster-api",
+			"process-instance",
+			"get",
+			"--help",
+		);
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.match(
+			result.stdout,
+			/<processInstanceKey> \(required\)\s+string\s+The process instance key\./,
+		);
+		assert.match(result.stdout, /Example: /);
+	});
+
+	test("a body field flag is merged into the --dry-run body; --body wins (#1201)", async () => {
+		const result = await c8(
+			"cluster-api",
+			"process-instances",
+			"search",
+			'--filter={"state":"ACTIVE"}',
+			"--dry-run",
+		);
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.deepStrictEqual(JSON.parse(result.stdout).body, {
+			filter: { state: "ACTIVE" },
+		});
+		const both = await c8(
+			"cluster-api",
+			"process-instances",
+			"search",
+			'--filter={"state":"ACTIVE"}',
+			'--page={"limit":5}',
+			"--body",
+			'{"filter":{"state":"COMPLETED"}}',
+			"--dry-run",
+		);
+		assert.strictEqual(both.status, 0, both.stderr);
+		assert.deepStrictEqual(JSON.parse(both.stdout).body, {
+			filter: { state: "COMPLETED" },
+			page: { limit: 5 },
+		});
+	});
+
 	test("cluster-api catalog lists every command as JSON", async () => {
 		const result = await c8("cluster-api", "catalog");
 		assert.strictEqual(result.status, 0);
