@@ -1109,6 +1109,57 @@ describe("extension lifecycle through the CLI", () => {
 		assert.match(catalogJson, /\\u001b\[31mRED/);
 	});
 
+	test("list and add errors strip escape sequences from the spec's server URL", async () => {
+		const withServer = (url: string) =>
+			JSON.stringify({ ...JSON.parse(specJson()), servers: [{ url }] });
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: the test looks for them.
+		const control = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
+		servedSpec = withServer(
+			`http://127.0.0.1:${port}/api\u001b]52;c;SGVsbG8=\u0007`,
+		);
+		await ok(
+			"extension",
+			"add",
+			"srv",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		const list = (await ok("extension", "list")).stdout;
+		assert.match(list, new RegExp(`127\\.0\\.0\\.1:${port}/api`));
+		assert.doesNotMatch(
+			list,
+			control,
+			"extension list printed a control character",
+		);
+
+		const file = join(dir, "ftp-server.json");
+		writeFileSync(file, withServer("ftp://h/p\u001b]0;ERRTITLE\u0007"));
+		const ftp = await run("extension", "add", "e2", "--spec", file);
+		assert.notStrictEqual(ftp.status, 0);
+		assert.match(ftp.stderr, /ftp:\/\/h\/p/);
+		assert.doesNotMatch(
+			ftp.stderr,
+			control,
+			"ftp error printed a control character",
+		);
+
+		servedSpec = withServer("http://other.invalid/api\u001b]0;XHOST\u0007");
+		const host = await run(
+			"extension",
+			"add",
+			"e3",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		assert.notStrictEqual(host.status, 0);
+		assert.match(host.stderr, /other\.invalid\/api/);
+		assert.doesNotMatch(
+			host.stderr,
+			control,
+			"host error printed a control character",
+		);
+	});
+
 	/** The billing spec with a path-relative server (`api`). */
 	function pathRelativeSpec(): string {
 		return JSON.stringify({

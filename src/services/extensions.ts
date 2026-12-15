@@ -45,7 +45,7 @@ import {
 	resolveTarget,
 	throwIfCancelled,
 } from "../core/index.ts";
-import type { ApiSpecOperation } from "../utils/index.ts";
+import { type ApiSpecOperation, sanitizeTerminalText } from "../utils/index.ts";
 import {
 	cliWordsAreSafe,
 	parseSpecDocument,
@@ -597,17 +597,20 @@ function storedBaseUrl(
 	} else {
 		absolute = specServerUrl(doc, fetchedFrom);
 	}
+	// The URL may come from a downloaded spec: strip terminal control
+	// sequences before it goes into an error message that gets printed.
+	const shown = sanitizeTerminalText(absolute);
 	let url: URL;
 	try {
 		url = new URL(absolute);
 	} catch {
-		throw invalid(`Not an absolute base URL: ${absolute}`, "baseUrl");
+		throw invalid(`Not an absolute base URL: ${shown}`, "baseUrl");
 	}
 	if (url.protocol !== "http:" && url.protocol !== "https:") {
 		throw invalid(
 			fromSpec
-				? `The spec's server (${absolute}) is not an http(s) URL; pass --base-url <url>.`
-				: `Not an http(s) base URL: ${absolute}`,
+				? `The spec's server (${shown}) is not an http(s) URL; pass --base-url <url>.`
+				: `Not an http(s) base URL: ${shown}`,
 			"baseUrl",
 		);
 	}
@@ -616,14 +619,14 @@ function storedBaseUrl(
 		// A downloaded spec must not send the profile's credentials to
 		// another host; only the user can name one, with --base-url.
 		throw invalid(
-			`The spec's server ${absolute} is not on the spec's host ${origin}; pass --base-url <url> to use it.`,
+			`The spec's server ${shown} is not on the spec's host ${origin}; pass --base-url <url> to use it.`,
 			"baseUrl",
 		);
 	}
 	if (source !== "relative") return absolute;
 	if (url.origin !== origin) {
 		throw invalid(
-			`The API server ${absolute} is not on the profile's host ${origin}; a relative extension follows the profile, so its API must be on the same host. Pass --base-url <path>.`,
+			`The API server ${shown} is not on the profile's host ${origin}; a relative extension follows the profile, so its API must be on the same host. Pass --base-url <path>.`,
 			"baseUrl",
 		);
 	}
