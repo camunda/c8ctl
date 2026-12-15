@@ -40,6 +40,7 @@ import {
 	ensureDefaultProfile,
 	loadProfiles,
 	type Profile,
+	printSessionNotice,
 	saveProfiles,
 } from "../../src/core/config.ts";
 import { getLogger } from "../../src/core/logger.ts";
@@ -75,6 +76,8 @@ function seedExpectingSkipWarning(opts: { backup?: boolean } = {}): string {
 	};
 	try {
 		ensureDefaultProfile();
+		// The warning is deferred until the output mode is known.
+		printSessionNotice();
 	} finally {
 		logger.warn = originalWarn;
 	}

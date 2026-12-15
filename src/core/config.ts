@@ -7,15 +7,18 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import {
+	accessSync,
 	closeSync,
 	constants,
 	existsSync,
 	fchmodSync,
+	constants as fsConstants,
 	fstatSync,
 	linkSync,
 	lstatSync,
 	mkdirSync,
 	openSync,
+	readdirSync,
 	readFileSync,
 	renameSync,
 	rmSync,
@@ -1514,6 +1517,39 @@ export const DEFAULT_PROFILE_CONFIG: Profile = {
 	password: "demo",
 };
 
+/** A seeding warning, printed by `printSessionNotice()` once the output mode is known. */
+let seedingWarning: string | undefined;
+
+/** Whether the data directory itself can be listed. */
+function isDataDirReadable(): boolean {
+	try {
+		// Listing (R) is not enough: a 0400 directory lists but cannot be
+		// traversed (X), so reading the files inside it still fails.
+		const dir = getUserDataDir();
+		accessSync(dir, fsConstants.R_OK | fsConstants.X_OK);
+		readdirSync(dir);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Keep a seeding failure for later: `ensureDefaultProfile` runs before the
+ * global flags apply, so printing now would ignore `--json` and `--quiet`.
+ * An unreadable data directory gets no warning at all: a command that needs
+ * the profiles reports it with the single `data-dir-unavailable` line, and
+ * one that doesn't (`--version`, `help`) should not be noisy about it. A
+ * state file that cannot be read inside a readable directory (a directory
+ * or dangling symlink in its place) still gets the warning.
+ */
+function deferSeedingWarning(err: unknown): void {
+	if (err instanceof C8ctlError && err.code === "data-dir-unavailable") return;
+	const message = err instanceof Error ? err.message : String(err);
+	if (message.startsWith("cannot read ") && !isDataDirReadable()) return;
+	seedingWarning = `Skipping default-profile seeding: ${message}`;
+}
+
 /**
  * Ensure the default 'local' profile exists in profiles.json.
  * If no 'local' profile is configured, creates one with the localhost defaults.
@@ -1543,9 +1579,7 @@ export function ensureDefaultProfile(): void {
 		if (isDefaultProfileRemoved()) return;
 		existing = getProfile(DEFAULT_PROFILE);
 	} catch (err) {
-		getLogger().warn(
-			`Skipping default-profile seeding: ${err instanceof Error ? err.message : String(err)}`,
-		);
+		deferSeedingWarning(err);
 		return;
 	}
 	// Re-check the tombstone right before seeding: a concurrent
@@ -1555,9 +1589,7 @@ export function ensureDefaultProfile(): void {
 		try {
 			if (isDefaultProfileRemoved()) return;
 		} catch (err) {
-			getLogger().warn(
-				`Skipping default-profile seeding: ${err instanceof Error ? err.message : String(err)}`,
-			);
+			deferSeedingWarning(err);
 			return;
 		}
 		try {
@@ -1647,6 +1679,10 @@ let sessionNotice: string | undefined;
  * global flags apply, so `--json` and `--quiet` are honoured.
  */
 export function printSessionNotice(): void {
+	if (seedingWarning !== undefined) {
+		if (!c8ctl.quiet) getLogger().warn(seedingWarning);
+		seedingWarning = undefined;
+	}
 	if (sessionNotice === undefined) return;
 	getLogger().info(sessionNotice, { stream: "stderr" });
 	sessionNotice = undefined;
