@@ -289,6 +289,10 @@ export const loadPluginCommand = defineCommand(
 				successDetail = packageName;
 			}
 
+			// Refuse a package that is not a c8ctl plugin (#1273): registering
+			// it would leave an entry that `list` reports and `sync` cannot fix.
+			assertIsC8ctlPlugin(pluginsDir, pluginName);
+
 			// Add to plugin registry
 			addPluginToRegistry(pluginName, pluginSource);
 			logger.debug(`Added ${pluginName} to plugin registry`);
@@ -486,6 +490,45 @@ function specMatchesSource(
 		return real(specPath) === real(sourcePath);
 	}
 	return normalizePluginSourceSpec(trimmed) === normalizePluginSourceSpec(url);
+}
+
+/**
+ * The message for a store package that is on disk but fails the is-a-plugin
+ * predicate (#1273).
+ */
+function notAPluginMessage(name: string): string {
+	return `${name} is not a c8ctl plugin: it needs a c8ctl-plugin.js (or .ts) and a "c8ctl" or "c8ctl-plugin" keyword in its package.json`;
+}
+
+/** Sync: a registered package that is on disk but is not a c8ctl plugin. */
+class NotAPluginError extends Error {
+	constructor(name: string) {
+		super(
+			`${notAPluginMessage(name)}. Remove it with "c8ctl unload plugin ${name}"`,
+		);
+		this.name = "NotAPluginError";
+	}
+}
+
+/**
+ * Throws when the package installed into the store as `name` is not a c8ctl
+ * plugin. A package that is not registered is removed from the store again,
+ * so it does not linger there unnoticed.
+ */
+function assertIsC8ctlPlugin(pluginsDir: string, name: string): void {
+	const pkgPath = join(pluginsDir, "node_modules", name);
+	if (isC8ctlPluginPackage(pkgPath)) return;
+	if (existsSync(pkgPath) && !isPluginRegistered(name)) {
+		try {
+			npm({
+				args: ["uninstall", name, "--prefix", pluginsDir, ...STORE_NPM_FLAGS],
+				stdio: "pipe",
+			});
+		} catch {
+			// Best effort: the error below is what matters.
+		}
+	}
+	throw new Error(`${notAPluginMessage(name)}. It was not registered`);
 }
 
 /**
@@ -1548,10 +1591,21 @@ export const listPluginsCommand = defineCommand(
 				"Installed At": string;
 			}> = [];
 
+			// Registered packages on disk that are not c8ctl plugins (#1273):
+			// sync cannot fix them, so they get their own advice.
+			const notPlugins: string[] = [];
+
 			// Add registered plugins
 			for (const plugin of registeredPlugins) {
 				const isInstalled = installedPlugins.has(plugin.name);
-				const installStatus = isInstalled ? "✓ Installed" : "⚠ Not installed";
+				const onDiskNotPlugin =
+					!isInstalled && existsSync(join(nodeModulesPath, plugin.name));
+				if (onDiskNotPlugin) notPlugins.push(plugin.name);
+				const installStatus = isInstalled
+					? "✓ Installed"
+					: onDiskNotPlugin
+						? "⚠ Not a c8ctl plugin"
+						: "⚠ Not installed";
 				const installedVersion = isInstalled
 					? getInstalledPluginVersion(nodeModulesPath, plugin.name)
 					: null;
@@ -1586,7 +1640,10 @@ export const listPluginsCommand = defineCommand(
 			}
 
 			// Check if there are sync issues
-			const needsSync = plugins.some((p) => p.Status !== "✓ Installed");
+			const needsSync = plugins.some(
+				(p) =>
+					p.Status !== "✓ Installed" && p.Status !== "⚠ Not a c8ctl plugin",
+			);
 
 			logger.table(plugins);
 
@@ -1594,6 +1651,13 @@ export const listPluginsCommand = defineCommand(
 				logger.info("");
 				logger.info(
 					'Some plugins are out of sync. Run "c8ctl sync plugins" to synchronize your plugins',
+				);
+			}
+
+			for (const name of notPlugins) {
+				logger.info("");
+				logger.info(
+					`${notAPluginMessage(name)}. Remove it with "c8ctl unload plugin ${name}"`,
 				);
 			}
 
@@ -1699,10 +1763,14 @@ export const syncPluginsCommand = defineCommand(
 							],
 							stdio: "pipe",
 						});
+						if (!isC8ctlPluginPackage(packageDir)) {
+							throw new NotAPluginError(plugin.name);
+						}
 						logger.success(`  ✓ ${plugin.name} rebuilt successfully`);
 						syncedCount++;
 						continue;
-					} catch (_rebuildError) {
+					} catch (rebuildError) {
+						if (rebuildError instanceof NotAPluginError) throw rebuildError;
 						logger.info(`  ⚠ Rebuild failed, attempting fresh install...`);
 					}
 				} else {
@@ -1728,6 +1796,9 @@ export const syncPluginsCommand = defineCommand(
 						],
 						stdio: "inherit",
 					});
+					if (!isC8ctlPluginPackage(packageDir)) {
+						throw new NotAPluginError(plugin.name);
+					}
 					logger.success(`  ✓ ${plugin.name} installed successfully`);
 					syncedCount++;
 				} catch (installError) {
