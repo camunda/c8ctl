@@ -40,6 +40,21 @@ const NETWORK_ERROR_CODES = new Set([
 /** undici's message for a request URL with userinfo (`user:pw@host`). */
 const CREDENTIALS_IN_URL = /URL that includes credentials/i;
 
+/** fetch's message for a request URL it cannot parse; it quotes the URL. */
+const UNPARSABLE_URL = /Failed to parse URL from|Invalid URL/i;
+
+/**
+ * Redact every URL in free text that may carry userinfo. Fails closed: from
+ * a scheme to the last `@` after it (and the rest of that token) is replaced,
+ * so a raw `@` or space in a password cannot leave part of it visible.
+ */
+export function redactCredentialUrls(text: string): string {
+	return text.replace(
+		/\b[a-z][a-z0-9+.-]*:\/\/[\s\S]*@\S*/gi,
+		"(redacted URL)",
+	);
+}
+
 /**
  * The error and its `cause` chain, outermost first (bounded: the SDK
  * nests a few levels, e.g. AuthSdkError → CamundaAuthError →
@@ -208,9 +223,18 @@ export function classifyClusterError(error: unknown): C8ctlError {
 			{ field: "baseUrl" },
 		);
 	}
+	// A URL fetch cannot parse: its message quotes the URL, which may carry
+	// a password (raw `@` or space). Report it without the URL or the cause.
+	if (UNPARSABLE_URL.test(message)) {
+		return new C8ctlError(
+			"invalid-connection",
+			"The cluster URL is not a valid URL. Check the cluster URL; credentials belong in the authentication settings, not in the URL.",
+			{ field: "baseUrl" },
+		);
+	}
 	const rawProblem = problemOf(error);
 	const problem = rawProblem ? redactProblem(rawProblem) : undefined;
-	const redacted = redactUrlsInText(message);
+	const redacted = redactCredentialUrls(redactUrlsInText(message));
 	const changed =
 		redacted !== message ||
 		(rawProblem !== undefined &&
@@ -225,7 +249,10 @@ export function classifyClusterError(error: unknown): C8ctlError {
 function redactProblem(problem: ProblemDetail): ProblemDetail {
 	const out: ProblemDetail = {};
 	for (const [key, value] of Object.entries(problem)) {
-		out[key] = typeof value === "string" ? redactUrlsInText(value) : value;
+		out[key] =
+			typeof value === "string"
+				? redactCredentialUrls(redactUrlsInText(value))
+				: value;
 	}
 	return out;
 }

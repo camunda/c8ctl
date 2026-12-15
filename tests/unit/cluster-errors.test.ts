@@ -182,6 +182,44 @@ describe("classifyClusterError: connection and configuration failures", () => {
 		assert.equal(result.cause, undefined);
 	});
 
+	test("an unparsable URL with credentials is invalid-connection and leaks nothing", () => {
+		for (const [url, secret] of [
+			["http://user:s3cret@[bad/v2/x", "s3cret"],
+			["http://user:my s3cret@bad host/v2/x", "s3cret"],
+		] as const) {
+			let caught: unknown;
+			try {
+				new Request(url);
+			} catch (error) {
+				caught = error;
+			}
+			assert.ok(caught, "Request must reject the URL");
+			const result = classifyClusterError(caught);
+			assert.equal(result.code, "invalid-connection");
+			assert.equal(result.cause, undefined);
+			assert.ok(!result.message.includes(secret));
+			assert.ok(!(result.stack ?? "").includes(secret));
+			assert.ok(!JSON.stringify(result.toJSON()).includes(secret));
+		}
+	});
+
+	test("problem fields with a raw @ or space in the password are redacted", () => {
+		for (const url of [
+			"http://u:first@s3cret@host/x",
+			"http://u:my s3cret@host/x",
+		]) {
+			const error = Object.assign(new Error("rejected"), {
+				status: 400,
+				title: "INVALID_ARGUMENT",
+				detail: `cannot fetch ${url} now`,
+				instance: url,
+			});
+			const result = classifyClusterError(error);
+			assert.ok(!JSON.stringify(result.toJSON()).includes("s3cret"), url);
+			assert.ok(!result.message.includes("s3cret"));
+		}
+	});
+
 	test("other messages quoting a URL with credentials are redacted", () => {
 		const result = classifyClusterError(
 			new Error("boom at https://u:s3cret@host/path"),
