@@ -6,7 +6,13 @@
 
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -119,6 +125,34 @@ describe("packages that are not c8ctl plugins (#1273)", () => {
 		assert.doesNotMatch(sync.output, /All plugins synced successfully/);
 		assert.match(sync.output, /is not a c8ctl plugin/);
 	});
+	test("list shows every registration sharing one installed plugin as installed", () => {
+		const dir = makePackage(root, ["c8ctl-plugin"]);
+		const load = run(
+			dataDir,
+			"load",
+			"plugin",
+			"--from",
+			pathToFileURL(dir).href,
+		);
+		assert.strictEqual(load.status, 0, load.output);
+		// A second, pinned registration for the same package directory.
+		const registryPath = join(dataDir, "plugins.json");
+		const registry = JSON.parse(readFileSync(registryPath, "utf-8"));
+		const [entry] = registry.plugins;
+		registry.plugins.push({ ...entry, name: "c8ctl-plugin-qa-nokw@1.0.0" });
+		writeFileSync(registryPath, JSON.stringify(registry));
+
+		const list = run(dataDir, "list", "plugins");
+		assert.strictEqual(list.status, 0, list.output);
+		assert.doesNotMatch(list.output, /Not a c8ctl plugin/);
+		assert.doesNotMatch(list.output, /c8ctl unload plugin/);
+		assert.strictEqual(
+			list.output.match(/✓ Installed/g)?.length,
+			2,
+			list.output,
+		);
+	});
+
 	test("load accepts a plugin given as a versioned npm spec", () => {
 		const dir = makePackage(root, ["c8ctl-plugin"]);
 		const res = run(

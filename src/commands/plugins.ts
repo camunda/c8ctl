@@ -1590,7 +1590,12 @@ export const listPluginsCommand = defineCommand(
 			// Check global plugins directory
 			const pluginsDir = ensurePluginsDir();
 			const nodeModulesPath = join(pluginsDir, "node_modules");
-			const installedPlugins = scanInstalledPlugins(nodeModulesPath);
+			// Immutable snapshot: several registrations (`foo`, `foo@1.0.0`)
+			// may share one store directory, so it must not shrink while rows
+			// are built. Limbo entries are tracked separately.
+			const installedPlugins: ReadonlySet<string> =
+				scanInstalledPlugins(nodeModulesPath);
+			const registeredStoreNames = new Set<string>();
 
 			// Build unified list with status
 			const plugins: Array<{
@@ -1632,11 +1637,12 @@ export const listPluginsCommand = defineCommand(
 					"Installed At": new Date(plugin.installedAt).toLocaleString(),
 				});
 
-				installedPlugins.delete(storeName);
+				registeredStoreNames.add(storeName);
 			}
 
 			// Add any plugins installed but not in registry
 			for (const name of installedPlugins) {
+				if (registeredStoreNames.has(name)) continue;
 				plugins.push({
 					Name: name,
 					Version:
