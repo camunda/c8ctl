@@ -300,8 +300,9 @@ class C8ctl implements C8ctlPluginRuntime {
 	}
 
 	/**
-	 * The `--profile` flag of the current invocation (#1271). Set by the
-	 * composition root before a plugin command runs, so `createClient()` and
+	 * The `--profile` flag of the current invocation. Set by the
+	 * composition root before plugins load and again before a plugin command
+	 * runs, so `createClient()` and
 	 * `resolveTenantId()` called without an argument use the same profile as
 	 * `ctx.client` / built-in commands instead of the session profile or env.
 	 */

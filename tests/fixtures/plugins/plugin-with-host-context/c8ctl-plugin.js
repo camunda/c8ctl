@@ -11,8 +11,17 @@
  * boolean.
  */
 
+// Captured while the module is evaluated: import-time runtime calls must
+// already follow the invocation's --profile.
+let importTimeTenant = null;
+try {
+  importTimeTenant = globalThis.c8ctl?.resolveTenantId?.() ?? null;
+} catch {
+  importTimeTenant = null;
+}
+
 export const commands = {
-  // #1271: the runtime's argument-less resolveTenantId()/createClient()
+  // The runtime's argument-less resolveTenantId()/createClient()
   // must follow the invocation's --profile, like ctx.profile does.
   'echo-tenant': {
     flags: {},
@@ -21,6 +30,7 @@ export const commands = {
       const client = rt.createClient();
       console.log(JSON.stringify({
         runtimeTenant: rt.resolveTenantId(),
+        importTimeTenant,
         ctxTenant: rt.resolveTenantId(ctx.profile),
         runtimeBaseUrl: client.getConfig().restAddress,
       }));

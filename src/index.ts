@@ -272,6 +272,27 @@ function commandContext({
 /**
  * Main CLI handler
  */
+/**
+ * The `--profile` value given before the verb, else after it (`--profile x`
+ * or `--profile=x`), read before any command's flag table is known.
+ */
+function earlyProfileFlag(
+	globals: Record<string, unknown>,
+	rest: readonly string[],
+): string | undefined {
+	if (typeof globals.profile === "string") return globals.profile;
+	for (let i = 0; i < rest.length; i++) {
+		const token = rest[i];
+		if (token === "--") break;
+		if (token.startsWith("--profile=")) return token.slice("--profile=".length);
+		if (token === "--profile") {
+			const next = rest[i + 1];
+			return next !== undefined && !next.startsWith("-") ? next : undefined;
+		}
+	}
+	return undefined;
+}
+
 async function main() {
 	// Load session state from disk at startup
 	loadSessionState();
@@ -332,6 +353,11 @@ async function main() {
 	const unsupportedNode = describeUnsupportedNode();
 	if (unsupportedNode) getLogger().warn(unsupportedNode);
 	printSessionNotice();
+
+	// Bind this invocation's --profile before plugin modules are evaluated,
+	// so runtime createClient()/resolveTenantId() calls made at import time
+	// already follow it. Re-bound below from the command's parsed flags.
+	c8ctl.invocationProfile = earlyProfileFlag(stage1.globals, stage1.rest);
 
 	// Load installed plugins, then the runtime extensions (from their cache;
 	// a built-in or plugin command always wins over an extension name).
@@ -583,7 +609,7 @@ async function main() {
 		// matching the behaviour of built-in commands.
 		const pluginProfile = str(values.profile) ?? c8ctl.activeProfile;
 		// The runtime's argument-less createClient()/resolveTenantId() must
-		// honour this invocation's --profile like ctx.client does (#1271).
+		// honour this invocation's --profile like ctx.client does.
 		c8ctl.invocationProfile = str(values.profile);
 		let _pluginClient: ReturnType<typeof createClient> | undefined;
 		const pluginCtx: PluginCtx = {

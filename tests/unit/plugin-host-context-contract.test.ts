@@ -227,7 +227,7 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 		assert.strictEqual(parsed.ctx.profile, undefined);
 	});
 
-	test("runtime createClient()/resolveTenantId() without an argument follow --profile (#1271)", async () => {
+	test("runtime createClient()/resolveTenantId() without an argument follow --profile", async () => {
 		writeFileSync(
 			join(testDataDir, "profiles.json"),
 			JSON.stringify({
@@ -247,6 +247,7 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 		const parsed = lastJsonRecord(result.stdout);
 		assert.strictEqual(parsed.ctxTenant, "p1-tenant");
 		assert.strictEqual(parsed.runtimeTenant, "p1-tenant");
+		assert.strictEqual(parsed.importTimeTenant, "p1-tenant");
 		assert.match(String(parsed.runtimeBaseUrl), /profile-cluster/);
 	});
 
