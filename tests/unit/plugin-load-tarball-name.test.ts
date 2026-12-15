@@ -19,7 +19,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { getPackageNameFromTarball } from "../../src/utils/shared/tarball-package.ts";
+import { buildNpmInvocation } from "../../src/utils/shared/npm-exec.ts";
+import {
+	getPackageNameFromTarball,
+	readManifestFromTar,
+} from "../../src/utils/shared/tarball-package.ts";
 import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 
 function run(dataDir: string, ...args: string[]) {
@@ -63,11 +67,16 @@ function packPlugin(root: string, name: string): string {
 		join(dir, "c8ctl-plugin.js"),
 		"export const metadata = { commands: {} };\nexport const commands = {};\n",
 	);
-	const r = spawnSync("npm", ["pack", "--pack-destination", root], {
-		cwd: dir,
-		encoding: "utf-8",
-		shell: process.platform === "win32",
+	const inv = buildNpmInvocation({
+		args: ["pack", "--pack-destination", root],
 	});
+	// On Windows (shell: true) pass one pre-built, quoted command line, as
+	// npm-exec.ts does, so a path with spaces stays one argument (and no DEP0190).
+	const r = spawnSync(
+		inv.shell ? [inv.command, ...inv.args].join(" ") : inv.command,
+		inv.shell ? [] : inv.args,
+		{ cwd: dir, encoding: "utf-8", shell: inv.shell },
+	);
 	assert.strictEqual(r.status, 0, r.stderr);
 	const file = r.stdout.trim().split(/\r?\n/).pop() ?? "";
 	return join(root, file);
@@ -135,4 +144,19 @@ describe("load plugin --from <tarball> names the plugin from the tarball (#1274)
 			"c8ctl-plugin-qa-kw": urlKw,
 		});
 	});
+});
+
+describe("readManifestFromTar rejects malformed entry sizes", () => {
+	for (const size of ["-0000001000", "77777777777", "zzz"]) {
+		test(`size field ${JSON.stringify(size)} returns null without hanging`, () => {
+			const header = Buffer.alloc(512);
+			header.write("package/README", 0);
+			header.write(size, 124);
+			header[156] = 0x30;
+			assert.strictEqual(
+				readManifestFromTar(Buffer.concat([header, Buffer.alloc(1024)])),
+				null,
+			);
+		});
+	}
 });

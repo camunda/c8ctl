@@ -56,6 +56,15 @@ export function readManifestFromTar(tar: Buffer): string | null {
 		const header = tar.subarray(offset, offset + BLOCK);
 		if (header.every((b) => b === 0)) return null;
 		const size = readOctal(header, 124, 12);
+		// A malformed size (non-numeric, negative, or past the end of the
+		// archive) would stall or overrun the cursor: treat it as unreadable.
+		if (
+			!Number.isSafeInteger(size) ||
+			size < 0 ||
+			offset + BLOCK + size > tar.length
+		) {
+			return null;
+		}
 		const type = String.fromCharCode(header[156] || 0x30);
 		const prefix = readString(header, 345, 155);
 		const name = readString(header, 0, 100);

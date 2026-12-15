@@ -521,20 +521,23 @@ function extractPackageNameFromUrl(
 
 	const registeredEntries = getRegisteredPlugins();
 	// A reload of a registered source: the entry that recorded this source.
-	const bySource = registeredEntries.filter(
-		(p) =>
-			normalizePluginSourceSpec(p.source) === normalizePluginSourceSpec(url),
-	);
-	if (bySource.length === 1) return bySource[0].name;
+	// Only when no store spec matched — if several did (e.g. the source now
+	// serves a renamed package), the old entry must not win over the new one.
+	if (bySpec.length === 0) {
+		const bySource = registeredEntries.filter(
+			(p) =>
+				normalizePluginSourceSpec(p.source) === normalizePluginSourceSpec(url),
+		);
+		if (bySource.length === 1) return bySource[0].name;
+	}
 
-	const registered = new Set(registeredEntries.map((p) => p.name));
 	const added = dependencyNames.filter((dependencyName) => {
 		const pkgPath = resolvePackagePath(nodeModulesPath, dependencyName);
 		const name = getPackageName(pkgPath);
 		return (
 			name !== null &&
 			!existingNames.has(name) &&
-			!registered.has(name) &&
+			!isStorePackageRegistered(name) &&
 			isC8ctlPluginPackage(pkgPath)
 		);
 	});
@@ -544,7 +547,7 @@ function extractPackageNameFromUrl(
 
 	throw new Error(
 		`Could not determine which plugin ${url} installed, so it was not registered. ` +
-			"npm already installed it into the plugin store; run 'c8ctl sync plugin' to bring the store back in line with the plugin registry",
+			"npm already installed it into the plugin store; run 'c8ctl list plugins' to find the unregistered (limbo) entry, 'c8ctl unload plugin <name> --force' to remove it, then load it again",
 	);
 }
 
