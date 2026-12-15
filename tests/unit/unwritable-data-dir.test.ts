@@ -69,6 +69,58 @@ describe("unwritable c8ctl data directory", () => {
 		assert.doesNotMatch(r.stderr, /Unexpected error/);
 	});
 
+	// #1275: the seeding warning ran before --json/--quiet applied and
+	// duplicated the single data-dir-unavailable line.
+	describe("an unreadable data directory (chmod 000)", () => {
+		const dir = () => join(base, "ro-unreadable");
+		before(() => {
+			if (skipPerms) return;
+			chmodSync(base, 0o700);
+			mkdirSync(dir());
+			chmodSync(dir(), 0o000);
+			chmodSync(base, 0o500);
+		});
+		after(() => {
+			if (skipPerms) return;
+			chmodSync(dir(), 0o700);
+		});
+
+		test("--json: stderr carries only the JSON error line", {
+			skip: skipPerms,
+		}, async () => {
+			const r = await c8WithEnv(
+				{ C8CTL_DATA_DIR: dir() },
+				"list",
+				"profiles",
+				"--json",
+			);
+			assert.strictEqual(r.status, 1, r.stderr);
+			const lines = r.stderr.trim().split("\n");
+			assert.strictEqual(lines.length, 1, r.stderr);
+			assert.strictEqual(JSON.parse(lines[0]).code, "data-dir-unavailable");
+		});
+
+		test("--version --json prints no plain-text warning", {
+			skip: skipPerms,
+		}, async () => {
+			const r = await c8WithEnv(
+				{ C8CTL_DATA_DIR: dir() },
+				"--version",
+				"--json",
+			);
+			assert.strictEqual(r.status, 0, r.stderr);
+			assert.doesNotMatch(r.stderr, /Skipping default-profile seeding/);
+		});
+
+		test("text mode prints a single error line", {
+			skip: skipPerms,
+		}, async () => {
+			const r = await c8WithEnv({ C8CTL_DATA_DIR: dir() }, "list", "profiles");
+			assert.strictEqual(r.status, 1, r.stderr);
+			assert.strictEqual(r.stderr.trim().split("\n").length, 1, r.stderr);
+		});
+	});
+
 	test("a write names the path and C8CTL_DATA_DIR without a stack trace", {
 		skip: skipPerms,
 	}, async () => {
