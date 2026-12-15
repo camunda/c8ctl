@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { sanitizeTerminalText } from "../../src/utils/index.ts";
 
-describe("sanitizeTerminalText (#1260)", () => {
+describe("sanitizeTerminalText", () => {
 	test("strips CSI, OSC and BEL from the issue's example", () => {
 		const raw =
 			"Get invoice \u001b[31mRED\u001b[0m \u001b]52;c;SGVsbG8=\u0007 \u001b]0;TITLE\u0007";
@@ -22,7 +22,14 @@ describe("sanitizeTerminalText (#1260)", () => {
 	});
 	test("strips a lone or unterminated escape", () => {
 		assert.equal(sanitizeTerminalText("a\u001b"), "a");
-		assert.equal(sanitizeTerminalText("a\u001b]0;never ends"), "a");
+		assert.equal(sanitizeTerminalText("a\u001b]0;never ends"), "a0;never ends");
+	});
+	test("an unterminated string does not swallow the text after it", () => {
+		assert.equal(
+			sanitizeTerminalText("one \u001b]0;open\ntwo\u0007 three\nfooter"),
+			"one 0;open\ntwo three\nfooter",
+		);
+		assert.equal(sanitizeTerminalText("a\u009d0;open\nnext"), "a0;open\nnext");
 	});
 	test("leaves ordinary text, including non-ASCII, unchanged", () => {
 		const text = "Rechnung abrufen — ünïcødé 請求書\n  line two";

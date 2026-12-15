@@ -17,6 +17,7 @@ import {
 	showCommandHelp,
 	showHelp,
 } from "../../src/framework/ui/help.ts";
+import { sanitizeTerminalText } from "../../src/utils/index.ts";
 
 /** Cap for every topic page (except examples) and every `help <verb>`. */
 const PAGE_BUDGET_BYTES = 16 * 1024;
@@ -217,11 +218,26 @@ describe("short root help", () => {
 				},
 			],
 		}));
+		// The raw page (what --json returns) keeps the original text.
 		const page = renderHelpTopic("examples", plugins[0].pluginName, plugins);
-		assert.ok(page?.includes("c8ctl evil run"));
-		assert.ok(page?.includes("Do things"));
-		assert.ok(!page?.includes("\u001b"));
-		assert.ok(!page?.includes("\u0007"));
+		assert.ok(page?.includes("\u001b]0;X\u0007"));
+		// The terminal output is sanitized.
+		const out = sanitizeTerminalText(page ?? "");
+		assert.ok(out.includes("c8ctl evil run"));
+		assert.ok(out.includes("Do things"));
+		assert.ok(!out.includes("\u001b"));
+		assert.ok(!out.includes("\u0007"));
+	});
+
+	test("root help strips escape sequences from plugin and extension names", () => {
+		const out = renderRootHelp(
+			"1.0.0",
+			["evil\u001b]52;c;SGk=\u0007cmd"],
+			["ext\u001b[31m1"],
+		);
+		assert.ok(out.includes("evilcmd"));
+		assert.ok(out.includes("ext1"));
+		assert.ok(!out.includes("\u001b"));
 	});
 
 	test("env, agents and resources topics carry the moved sections", async () => {

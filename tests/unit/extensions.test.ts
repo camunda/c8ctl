@@ -1056,7 +1056,7 @@ describe("extension lifecycle through the CLI", () => {
 		assert.strictEqual(again[0]?.updated, false);
 	});
 
-	test("help and catalog strip escape sequences from spec text (#1260)", async () => {
+	test("help and catalog strip escape sequences from spec text", async () => {
 		servedSpec = specJson(
 			"List \u001b[31mRED\u001b[0m \u001b]52;c;SGVsbG8=\u0007\u001b]0;TITLE\u0007invoices\u009b2J\r",
 		);

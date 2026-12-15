@@ -195,7 +195,7 @@ export function catalogText(catalog: CatalogJson): string {
 		lines.push("");
 	}
 	lines.push("Machine-readable: c8ctl catalog --json");
-	// Descriptions come from extension specs and plugins: no escape sequences (#1260).
+	// Descriptions come from extension specs and plugins: no escape sequences.
 	return sanitizeTerminalText(lines.join("\n"));
 }
 

@@ -744,7 +744,9 @@ const ROOT_NAMES_MAX_BYTES = 120;
  * rest in "+N more", so neither many nor long names grow the root help.
  */
 function boundedNames(names: readonly string[]): string {
-	const unique = [...new Set(names)];
+	// Plugin and extension names are third-party text: sanitize each one
+	// before measuring it.
+	const unique = [...new Set(names.map(sanitizeTerminalText))];
 	const shown: string[] = [];
 	let size = 0;
 	for (const name of unique) {
@@ -961,11 +963,10 @@ export function renderHelpTopic(
 	plugins: readonly PluginCommandInfo[],
 ): string | undefined {
 	switch (topic) {
-		case "examples": {
-			// Plugin examples are third-party text: strip escape sequences.
-			const page = renderExamplesTopic(arg, plugins);
-			return page === undefined ? undefined : sanitizeTerminalText(page);
-		}
+		case "examples":
+			// Raw text: JSON output keeps it unchanged; showTopicPage sanitizes
+			// the terminal output.
+			return renderExamplesTopic(arg, plugins);
 		case "env":
 			return renderEnvTopic();
 		case "agents":
