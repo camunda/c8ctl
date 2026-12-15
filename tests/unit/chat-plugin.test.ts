@@ -199,6 +199,29 @@ describe("CLI behavioural: chat plugin", () => {
 		assert.match(r.stderr, /MCP gateway at http:\/\/\*\*\*@127\.0\.0\.1:9/);
 	});
 
+	test("redacts a query-string secret of the LLM URL in the fetch error", async () => {
+		const mock = await startMock([]);
+		try {
+			for (const mode of ["text", "json"]) {
+				const r = await runChat(
+					["--prompt", "hi"],
+					{
+						CAMUNDA_REST_ADDRESS: mock.url,
+						C8CTL_CHAT_BASE_URL: "http://127.0.0.1:9/v1?api_key=leaky-key-123",
+						C8CTL_CHAT_MODEL: "m",
+					},
+					"",
+					mode,
+				);
+				assert.strictEqual(r.code, 1);
+				assert.match(r.stdout + r.stderr, /Cannot reach the LLM at/);
+				assert.doesNotMatch(r.stdout + r.stderr, /leaky-key-123/);
+			}
+		} finally {
+			await mock.close();
+		}
+	});
+
 	test("names a missing C8CTL_CHAT_MODEL", async () => {
 		const r = await runChat(["--prompt", "hi"], {
 			C8CTL_CHAT_BASE_URL: "http://127.0.0.1:9/v1",

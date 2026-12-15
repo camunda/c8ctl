@@ -34,6 +34,38 @@ exit: 1
 Cannot connect to the cluster's MCP gateway at http://127.0.0.1:9/mcp/cluster
 ```
 
+### Credentials in the model endpoint are refused
+
+```sh
+C8CTL_CHAT_BASE_URL=http://user:hunter2-pw@127.0.0.1:9/v1 C8CTL_CHAT_MODEL=test c8 chat --prompt "hi"
+```
+
+exit: 1
+
+```expect contains stderr
+must not contain a user name or password
+```
+
+```expect not-contains stderr
+hunter2-pw
+```
+
+### Credentials are refused in JSON output too
+
+```sh
+C8CTL_CHAT_BASE_URL=http://user:hunter2-pw@127.0.0.1:9/v1 C8CTL_CHAT_MODEL=test C8CTL_OUTPUT_MODE=json c8 chat --prompt "hi"
+```
+
+exit: 1
+
+```expect not-contains stdout
+hunter2-pw
+```
+
+```expect not-contains stderr
+hunter2-pw
+```
+
 ## Phase 2: with a model
 
 ### manual: One question
