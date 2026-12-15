@@ -426,4 +426,41 @@ describe("Cluster Plugin – linked local builds", () => {
 			"8.10",
 		);
 	});
+
+	test("with the Download Center down, only start prefers a linked build in the fallback line (#1166)", async () => {
+		mkdirSync(join(cacheDir, "c8run-8.10"), { recursive: true });
+		writeFileSync(join(cacheDir, "c8run-8.10", C8RUN_BINARY), "");
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0-SNAPSHOT");
+		plugin._resetDynamicAliasCache();
+		const originalFetch = globalThis.fetch;
+		Object.defineProperty(globalThis, "fetch", {
+			value: async () => {
+				throw new TypeError("fetch failed");
+			},
+			writable: true,
+			configurable: true,
+		});
+		try {
+			assert.strictEqual(
+				await plugin.resolveVersion("alpha", { preferLocal: true, cacheDir }),
+				"8.10.0-SNAPSHOT",
+			);
+			// delete/purge keep targeting the downloaded install, not the link.
+			assert.strictEqual(
+				await plugin.resolveVersion("alpha", {
+					preferLocal: true,
+					cacheDir,
+					includeRecoverable: true,
+				}),
+				"8.10",
+			);
+		} finally {
+			Object.defineProperty(globalThis, "fetch", {
+				value: originalFetch,
+				writable: true,
+				configurable: true,
+			});
+			plugin._resetDynamicAliasCache();
+		}
+	});
 });

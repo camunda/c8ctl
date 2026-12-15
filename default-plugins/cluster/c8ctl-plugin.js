@@ -257,7 +257,7 @@ export async function resolveVersion(
   }
 
   // start, remote unavailable: a linked build in the bundled fallback's line still wins (#1166).
-  if (preferLocal && cacheDir && _fallbackAliases[versionSpec]) {
+  if (preferLocal && cacheDir && !includeRecoverable && _fallbackAliases[versionSpec]) {
     const linked = findLinkedAliasTarget(cacheDir, _fallbackAliases[versionSpec], versionSpec);
     if (linked) return linked;
   }
