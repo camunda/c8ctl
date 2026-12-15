@@ -434,3 +434,70 @@ c8 extension remove tree
 ```expect contains
 Extension 'tree' removed
 ```
+
+## Phase 6: control characters in a spec's server URL
+
+A spec's server URL is untrusted text. `extension list` and the `add` errors
+strip terminal control sequences from it, while `--json` keeps the stored
+value as it is. The fixtures put an OSC title sequence (`ESC ] 0 ; HIJACKED
+BEL`) after the URL.
+
+### add a spec whose server URL carries an escape sequence
+
+```sh
+c8 extension add esc --spec ./extensions/escape-server.yaml
+```
+
+```expect contains
+Extension 'esc' added (1 commands).
+```
+
+### list shows the URL without the escape sequence
+
+```sh
+c8 extension list
+```
+
+```expect contains
+http://127.0.0.1:47123/api
+```
+
+```expect not-contains
+HIJACKED
+```
+
+### list --json keeps the stored value
+
+```sh
+c8 extension list --json
+```
+
+```expect contains
+]0;HIJACKED
+```
+
+### remove the esc extension
+
+```sh
+c8 extension remove esc
+```
+
+```expect contains
+Extension 'esc' removed
+```
+
+### add with a non-http server URL fails without the escape sequence
+
+```sh
+c8 extension add escftp --spec ./extensions/escape-ftp-server.yaml
+```
+
+exit: 1
+
+```expect contains stderr
+ftp://example.com/p
+```
+
+```expect not-contains stderr
+HIJACKED
+```
