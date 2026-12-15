@@ -4,12 +4,13 @@
 
 import {
 	existsSync,
+	lstatSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	c8ctl,
@@ -209,7 +210,13 @@ export const loadPluginCommand = defineCommand(
 			if (fromUrl) {
 				// Snapshot existing plugins before installation so we can identify the new one
 				const existingPluginNames = getInstalledPluginNames(pluginsDir);
-				assertNoUnknownSourcePlugins(logger, pluginsDir, flags.force);
+				assertNoUnknownSourcePlugins(
+					logger,
+					pluginsDir,
+					flags.force,
+					undefined,
+					getPackageNameFromSourceUrl(fromUrl) ?? undefined,
+				);
 
 				// Install from URL (file://, https://, git://, etc.)
 				logger.info(`Loading plugin from: ${fromUrl}...`);
@@ -547,6 +554,23 @@ export const unloadPluginCommand = defineCommand(
 		// npm uninstall reconciles the whole store and would prune or replace
 		// other unregistered plugins too.
 		const directRemoval = !isRegistered;
+		if (directRemoval) {
+			// Deleting the directory of a package another store package
+			// depends on would break that package (e.g. a registered plugin).
+			const keepReason = storeDependentOf(
+				join(pluginsDir, "node_modules"),
+				packageName,
+			);
+			if (keepReason !== undefined) {
+				logger.info(
+					`Unload the plugin that depends on it instead; npm removes ${packageName} when nothing needs it any more.`,
+					{ essential: true },
+				);
+				throw new Error(
+					`Not removing "${packageName}" from the plugin store: ${keepReason}.`,
+				);
+			}
+		}
 		if (!directRemoval)
 			assertNoUnknownSourcePlugins(logger, pluginsDir, force, packageName);
 		logger.info(`${action} plugin: ${packageName}...`);
@@ -682,55 +706,230 @@ function addPluginIfFound(
 	}
 }
 
+/** A package found in the plugin store, at any depth. */
+interface StorePackage {
+	/** Its directory name (`foo` or `@scope/foo`). */
+	name: string;
+	dir: string;
+	/** Parsed manifest, or undefined when it is missing or unreadable. */
+	manifest: Record<string, unknown> | undefined;
+	unreadable: boolean;
+}
+
+/**
+ * Every package in the plugin store, including the ones npm nests inside
+ * other packages (`node_modules/a/node_modules/b`). Symlinked packages are
+ * listed but not descended into. Throws when a directory cannot be read.
+ */
+function walkStorePackages(nodeModulesPath: string): StorePackage[] {
+	const found: StorePackage[] = [];
+	const visit = (modulesDir: string, depth: number): void => {
+		if (depth > 32 || !existsSync(modulesDir)) return;
+		const dirs: Array<{ name: string; dir: string }> = [];
+		for (const entry of readdirSync(modulesDir)) {
+			if (entry.startsWith(".")) continue;
+			if (entry.startsWith("@")) {
+				for (const sub of readdirSync(join(modulesDir, entry))) {
+					if (sub.startsWith(".")) continue;
+					dirs.push({
+						name: `${entry}/${sub}`,
+						dir: join(modulesDir, entry, sub),
+					});
+				}
+			} else {
+				dirs.push({ name: entry, dir: join(modulesDir, entry) });
+			}
+		}
+		for (const { name, dir } of dirs) {
+			let manifest: Record<string, unknown> | undefined;
+			let unreadable = false;
+			const pkgJsonPath = join(dir, "package.json");
+			if (existsSync(pkgJsonPath)) {
+				try {
+					const pkg: unknown = JSON.parse(
+						readFileSync(pkgJsonPath, "utf-8").replace(/^\uFEFF/, ""),
+					);
+					if (typeof pkg === "object" && pkg !== null && !Array.isArray(pkg))
+						manifest = Object.fromEntries(Object.entries(pkg));
+					else unreadable = true;
+				} catch {
+					unreadable = true;
+				}
+			}
+			found.push({ name, dir, manifest, unreadable });
+			let symlink = false;
+			try {
+				symlink = lstatSync(dir).isSymbolicLink();
+			} catch {
+				symlink = true;
+			}
+			if (!symlink) visit(join(dir, "node_modules"), depth + 1);
+		}
+	};
+	visit(nodeModulesPath, 0);
+	return found;
+}
+
+/**
+ * Names a store package depends on: dependencies, optional dependencies and
+ * peer dependencies (with `requiredOnly`, optional peers are left out: npm
+ * does not install them for the package).
+ */
+function declaredDependencies(
+	manifest: Record<string, unknown>,
+	requiredOnly = false,
+): string[] {
+	const names: string[] = [];
+	for (const field of [
+		"dependencies",
+		"optionalDependencies",
+		"peerDependencies",
+	]) {
+		const deps: unknown = manifest[field];
+		if (typeof deps === "object" && deps !== null && !Array.isArray(deps))
+			names.push(...Object.keys(deps));
+	}
+	if (!requiredOnly) return names;
+	const meta: unknown = manifest.peerDependenciesMeta;
+	const isOptionalPeer = (name: string): boolean => {
+		const deps: unknown = manifest.dependencies;
+		const optDeps: unknown = manifest.optionalDependencies;
+		for (const d of [deps, optDeps])
+			if (typeof d === "object" && d !== null && Object.hasOwn(d, name))
+				return false;
+		if (typeof meta !== "object" || meta === null) return false;
+		const entry: unknown = Reflect.get(meta, name);
+		return (
+			typeof entry === "object" &&
+			entry !== null &&
+			Reflect.get(entry, "optional") === true
+		);
+	};
+	return names.filter((n) => !isOptionalPeer(n));
+}
+
+/**
+ * Whether the store manifest makes npm install `name`: it lists it in
+ * `dependencies` or `optionalDependencies` (a root peer or dev dependency
+ * alone does not keep a package on every npm version and config).
+ */
+function storeManifestInstalls(pluginsDir: string, name: string): boolean {
+	try {
+		const pkg: unknown = JSON.parse(
+			readFileSync(join(pluginsDir, "package.json"), "utf-8").replace(
+				/^\uFEFF/,
+				"",
+			),
+		);
+		if (typeof pkg !== "object" || pkg === null) return false;
+		return ["dependencies", "optionalDependencies"].some((field) => {
+			const deps: unknown = Reflect.get(pkg, field);
+			return (
+				typeof deps === "object" && deps !== null && Object.hasOwn(deps, name)
+			);
+		});
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Why `packageName` must stay in the store, or undefined if nothing needs it.
- * Reads the manifests one level deep (each package and each scoped package
- * under node_modules), no recursion. An unreadable manifest or directory keeps the package.
+ * Reads the manifest of every store package, nested ones included (npm nests
+ * a dependency when two packages need different versions of it). An
+ * unreadable manifest or directory keeps the package: when unsure, keep it.
  */
 function storeDependentOf(
 	nodeModulesPath: string,
 	packageName: string,
 ): string | undefined {
-	const fields = ["dependencies", "optionalDependencies", "peerDependencies"];
-	const names: string[] = [];
+	let packages: StorePackage[];
 	try {
-		for (const entry of readdirSync(nodeModulesPath)) {
-			if (entry.startsWith(".")) continue;
-			if (entry.startsWith("@")) {
-				for (const sub of readdirSync(join(nodeModulesPath, entry))) {
-					names.push(`${entry}/${sub}`);
-				}
-			} else {
-				names.push(entry);
-			}
-		}
+		packages = walkStorePackages(nodeModulesPath);
 	} catch {
 		return "the plugin store could not be read";
 	}
-	for (const name of names) {
-		if (name === packageName) continue;
-		const pkgJsonPath = join(nodeModulesPath, name, "package.json");
-		if (!existsSync(pkgJsonPath)) continue;
-		try {
-			const pkg: unknown = JSON.parse(readFileSync(pkgJsonPath, "utf-8"));
-			if (typeof pkg !== "object" || pkg === null) {
-				return `the manifest of ${name} could not be read`;
-			}
-			for (const field of fields) {
-				const deps: unknown = Reflect.get(pkg, field);
-				if (
-					typeof deps === "object" &&
-					deps !== null &&
-					Object.hasOwn(deps, packageName)
-				) {
-					return `${name} depends on it`;
-				}
-			}
-		} catch {
-			return `the manifest of ${name} could not be read`;
-		}
+	const own = join(nodeModulesPath, ...packageName.split("/"));
+	for (const pkg of packages) {
+		// The package itself and what it ships inside are removed with it.
+		if (pkg.dir === own || pkg.dir.startsWith(`${own}${sep}`)) continue;
+		if (pkg.unreadable) return `the manifest of ${pkg.name} could not be read`;
+		if (
+			pkg.manifest &&
+			declaredDependencies(pkg.manifest).includes(packageName)
+		)
+			return `${pkg.name} depends on it`;
 	}
 	return undefined;
+}
+
+/**
+ * The directory Node.js resolves `dependency` to from the package in `dir`:
+ * the nearest `node_modules/<dependency>` up to the store root.
+ */
+function resolveStoreDependency(
+	storeRoot: string,
+	dir: string,
+	dependency: string,
+): string | undefined {
+	let current = dir;
+	for (;;) {
+		const candidate = join(current, "node_modules", ...dependency.split("/"));
+		if (existsSync(candidate)) return candidate;
+		if (current === storeRoot) return undefined;
+		const parent = dirname(current);
+		if (parent === current || !parent.startsWith(storeRoot)) return undefined;
+		current = parent;
+	}
+}
+
+/**
+ * Top-level store directories that registered plugins (other than `target`,
+ * which the operation may replace or remove) need: their dependencies,
+ * followed transitively the way Node.js resolves them. npm keeps those, so
+ * they never block the store. Only plugins the store manifest lists count:
+ * npm prunes the others, and what they depend on with them.
+ */
+function storeDirsNeededByRegisteredPlugins(
+	pluginsDir: string,
+	target: string | undefined,
+): Set<string> {
+	const nodeModulesPath = join(pluginsDir, "node_modules");
+	const needed = new Set<string>();
+	let packages: StorePackage[];
+	try {
+		packages = walkStorePackages(nodeModulesPath);
+	} catch {
+		return needed;
+	}
+	const byDir = new Map(packages.map((p) => [p.dir, p]));
+	const queue: string[] = [];
+	const targetDir =
+		target === undefined
+			? undefined
+			: join(nodeModulesPath, ...target.split("/"));
+	for (const name of scanInstalledPlugins(nodeModulesPath)) {
+		if (name === target || !isStorePackageRegistered(name)) continue;
+		if (!storeManifestInstalls(pluginsDir, name)) continue;
+		queue.push(join(nodeModulesPath, ...name.split("/")));
+	}
+	const seen = new Set<string>(queue);
+	// What is reached only through the target may go with it.
+	if (targetDir !== undefined) seen.add(targetDir);
+	while (queue.length > 0) {
+		const dir = queue.shift();
+		if (dir === undefined) break;
+		const manifest = byDir.get(dir)?.manifest;
+		if (!manifest) continue;
+		for (const dep of declaredDependencies(manifest, true)) {
+			const resolved = resolveStoreDependency(pluginsDir, dir, dep);
+			if (resolved === undefined || seen.has(resolved)) continue;
+			seen.add(resolved);
+			needed.add(resolved);
+			queue.push(resolved);
+		}
+	}
+	return needed;
 }
 
 /**
@@ -1080,18 +1279,29 @@ function dropStoreManifestEntry(pluginsDir: string, name: string): void {
  * (limbo) plugins: an npm install or uninstall reconciles the whole store and
  * could remove or replace them. `target` is the plugin the operation
  * installs, replaces or removes: it is never itself blocking. With `force`
- * the operation goes ahead after a warning.
+ * the operation goes ahead after a warning. A plugin that a registered
+ * plugin depends on does not block: npm keeps it. Dependencies of `target`, or
+ * of `replaces` (a plugin the operation may replace), do not count.
  */
 function assertNoUnknownSourcePlugins(
 	logger: Logger,
 	pluginsDir: string,
 	force: boolean | undefined,
 	target?: string,
+	replaces: string | undefined = target,
 ): void {
-	const installed = scanInstalledPlugins(join(pluginsDir, "node_modules"));
-	const blocking = [...installed].filter(
+	const nodeModulesPath = join(pluginsDir, "node_modules");
+	const installed = scanInstalledPlugins(nodeModulesPath);
+	let blocking = [...installed].filter(
 		(name) => name !== target && !isStorePackageRegistered(name),
 	);
+	if (blocking.length > 0) {
+		// A dependency of a registered plugin is one npm needs and keeps.
+		const needed = storeDirsNeededByRegisteredPlugins(pluginsDir, replaces);
+		blocking = blocking.filter(
+			(name) => !needed.has(join(nodeModulesPath, ...name.split("/"))),
+		);
+	}
 	if (blocking.length === 0) return;
 	const list = blocking.join(", ");
 	if (force) {
