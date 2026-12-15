@@ -1474,6 +1474,40 @@ describe("extension lifecycle through the CLI", () => {
 			assert.match(rejected.stderr, /--size must be a integer/);
 			assert.strictEqual(requests.length, before, "nothing is sent");
 		}
+		// Integers JavaScript cannot represent exactly are refused, not rounded.
+		for (const args of [
+			["--size", "9007199254740993"],
+			["--size", "99999999999999999999999"],
+			["--size", "-9007199254740993"],
+			["--body", '{"name":"b","size":2251799813686031123}'],
+			["--tags", "[9007199254740993]"],
+		]) {
+			const before = requests.length;
+			const rejected = await run(
+				"widgets",
+				"gadgets",
+				"create",
+				"--name",
+				"a",
+				...args,
+			);
+			assert.strictEqual(rejected.status, 1, args.join(" "));
+			assert.match(rejected.stderr, /outside the range c8ctl can send exactly/);
+			assert.strictEqual(requests.length, before, "nothing is sent");
+		}
+		await ok(
+			"widgets",
+			"gadgets",
+			"create",
+			"--name",
+			"a",
+			"--size",
+			"9007199254740991",
+		);
+		assert.strictEqual(
+			JSON.parse(requests.at(-1)?.body ?? "").size,
+			9007199254740991,
+		);
 		const help = await json("widgets", "gadgets", "create", "--help");
 		const [entry] = JSON.parse(help.stdout).commands;
 		assert.deepStrictEqual(

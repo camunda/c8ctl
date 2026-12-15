@@ -87,20 +87,58 @@ function readUserFile(path: string, field: string): Buffer {
 	}
 }
 
+/**
+ * `JSON.parse` that refuses an integer literal JavaScript cannot represent
+ * exactly (beyond Number.MAX_SAFE_INTEGER), instead of rounding it.
+ */
+function parseExactJson(text: string, field: string): unknown {
+	const reviver = (
+		key: string,
+		value: unknown,
+		context?: { source?: string },
+	): unknown => {
+		const source = context?.source;
+		if (
+			typeof value === "number" &&
+			source !== undefined &&
+			/^-?\d+$/.test(source) &&
+			!Number.isSafeInteger(value)
+		) {
+			throw new UnsafeIntegerError(source, key);
+		}
+		return value;
+	};
+	try {
+		return JSON.parse(text, reviver);
+	} catch (error) {
+		if (error instanceof UnsafeIntegerError) {
+			throw invalid(unsafeIntegerMessage(`--${field}`, error.source), field);
+		}
+		throw invalid(
+			`--${field} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+			field,
+		);
+	}
+}
+
+class UnsafeIntegerError extends Error {
+	readonly source: string;
+	constructor(source: string, key: string) {
+		super(`unsafe integer ${source} at ${key}`);
+		this.source = source;
+	}
+}
+
+function unsafeIntegerMessage(where: string, digits: string): string {
+	return `${where}: ${digits} is outside the range c8ctl can send exactly (±${Number.MAX_SAFE_INTEGER})`;
+}
+
 /** Parse `--body`: inline JSON, or `@<path>` to read JSON from a file. */
 function parseBody(raw: string): Record<string, unknown> {
 	const text = raw.startsWith("@")
 		? readUserFile(raw.slice(1), "body").toString("utf8")
 		: raw;
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(text);
-	} catch (error) {
-		throw invalid(
-			`--body is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
-			"body",
-		);
-	}
+	const parsed = parseExactJson(text, "body");
 	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
 		throw invalid("--body must be a JSON object", "body");
 	}
@@ -188,6 +226,9 @@ function bodyFlagValue(f: ApiBodyFlag, raw: string): unknown {
 		if (!pattern.test(raw.trim()) || !Number.isFinite(n)) {
 			throw invalid(`--${f.flag} must be a ${f.type}`, f.flag);
 		}
+		if (/^-?\d+$/.test(raw.trim()) && !Number.isSafeInteger(n)) {
+			throw invalid(unsafeIntegerMessage(`--${f.flag}`, raw.trim()), f.flag);
+		}
 		return n;
 	}
 	if (f.type === "boolean") {
@@ -195,14 +236,7 @@ function bodyFlagValue(f: ApiBodyFlag, raw: string): unknown {
 		if (raw === "false") return false;
 		throw invalid(`--${f.flag} must be true or false`, f.flag);
 	}
-	try {
-		return JSON.parse(raw);
-	} catch (error) {
-		throw invalid(
-			`--${f.flag} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
-			f.flag,
-		);
-	}
+	return parseExactJson(raw, f.flag);
 }
 
 /** The body fields given as flags, or undefined when none is. */
