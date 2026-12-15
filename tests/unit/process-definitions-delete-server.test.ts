@@ -16,6 +16,7 @@ type Captured = { method: string; url: string; body: Record<string, unknown> };
 const KEYS = ["2251799813685001", "2251799813685002", "2251799813685003"];
 let requests: Captured[] = [];
 let failKey: string | undefined;
+let goneKey: string | undefined;
 let server: Server;
 let baseUrl = "";
 
@@ -56,6 +57,19 @@ before(async () => {
 			}
 			const match = url.match(/\/resources\/(\d+)\/deletion$/);
 			if (match) {
+				if (match[1] === goneKey) {
+					res.statusCode = 404;
+					res.setHeader("content-type", "application/problem+json");
+					res.end(
+						JSON.stringify({
+							type: "about:blank",
+							title: "NOT_FOUND",
+							status: 404,
+							detail: "no resource found",
+						}),
+					);
+					return;
+				}
 				if (match[1] === failKey) {
 					res.statusCode = 500;
 					res.setHeader("content-type", "application/problem+json");
@@ -95,6 +109,7 @@ after(() => new Promise<void>((resolve) => server.close(() => resolve())));
 beforeEach(() => {
 	requests = [];
 	failKey = undefined;
+	goneKey = undefined;
 });
 
 function run(env: Record<string, string>, ...args: string[]) {
@@ -166,6 +181,28 @@ describe("delete pd --processDefinitionId against a server", () => {
 		);
 		assert.match(result.stderr, /Not attempted: 1/);
 		assert.strictEqual(deletions().length, 2);
+	});
+
+	test("an already-deleted version is reported and does not stop the others", async () => {
+		goneKey = KEYS[1];
+		const result = await run({}, "--yes");
+
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		assert.deepStrictEqual(
+			deletions().map((u) => u.match(/resources\/(\d+)\//)?.[1]),
+			KEYS,
+		);
+		assert.match(result.stdout, /already deleted/);
+	});
+
+	test("a failure after an already-deleted version counts only real deletions", async () => {
+		goneKey = KEYS[0];
+		failKey = KEYS[1];
+		const result = await run({}, "--yes");
+
+		assert.notStrictEqual(result.status, 0);
+		assert.match(result.stderr, /No process definitions were deleted/);
+		assert.match(result.stderr, /Not attempted: 1/);
 	});
 
 	test("a failed deletion keeps the typed error code and problem in --json stderr", async () => {

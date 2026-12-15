@@ -57,7 +57,7 @@ c8ctl cluster-api process-instance get <processInstanceKey>
 
 `--help --json` (or `--help` in JSON output mode) prints the same information as JSON. For one command, its entry also has `parameters`, `bodyFields` and, when known, `response` (the response field tree).
 
-The SDK's spec metadata does not carry request and response schemas or parameter descriptions yet, so `cluster-api` and `hub` commands list no body field flags and no response tree; pass the body with `--body`. Extensions, which are read from a full OpenAPI document, have both (see [Extensions](extensions.md)).
+The SDKs' spec metadata carries the request and response schemas and the parameter descriptions, so `--help` shows each parameter's description and example and, when known, the response field tree. Each top-level field of a JSON request body is also a flag: `--<field>`: a string, number or boolean field takes its value, an object or array field takes JSON; a field named like a `c8ctl` flag or a query parameter gets a `body-` prefix. The field flags are merged into the request body; when you also pass `--body`, a field set in `--body` wins over the same field flag. Extensions, which are read from a full OpenAPI document, work the same way (see [Extensions](extensions.md)).
 
 `catalog` prints a JSON object with the keys `command`, `commands`, and `excluded`. Each entry of `commands` has `command`, `aliases`, `operationId`, `method`, `path`, `summary`, `positionals`, `flags`, `audience`, and `addedInVersion`:
 
@@ -84,7 +84,7 @@ c8ctl hub refresh --spec https://example.com/hub.json # Hub: a spec file or URL
 c8ctl cluster-api refresh --reset                     # use the SDK catalog again
 ```
 
-`--from-cluster` looks for the spec under the path of the REST address first (for `https://host/core/v2`, under `https://host/core/v3/api-docs/…`), then at the root of the host.
+`--from-cluster` looks for the spec under the path of the REST address first (for `https://host/core/v2`, under `https://host/core/v3/api-docs/…`), then at the root of the host. Any failure under the path (404, 401, 403, 5xx, or a document that is not the API group) moves on to the root; the path's error is reported only when the root fails too.
 
 `--ref` clones the spec directory of camunda/camunda (`--repo` for another repository) and needs `git`. c8ctl builds the catalog with the same naming rules as the SDKs and caches it in its data directory (`catalogs/<namespace>/catalog.json`). A refresh replaces the cache atomically: a failed refresh leaves the previous catalog in place. If the cache is unreadable, c8ctl warns and uses the SDK catalog.
 

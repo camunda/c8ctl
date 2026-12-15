@@ -1149,8 +1149,23 @@ const CLUSTER_CATALOG_REFRESH_FLAGS: Record<string, FlagDef> = {
 };
 
 /**
- * Flags of `c8ctl cluster-api`: `--body` plus every query parameter of any
- * generated operation. The handler rejects a flag the chosen operation does
+ * Branded SDK types of cluster-api body field flags, so a malformed value is
+ * rejected up front like the same flag on a curated command.
+ */
+const CLUSTER_BODY_FLAG_VALIDATORS: Readonly<
+	Record<string, FlagDef["validate"]>
+> = {
+	processDefinitionKey: ProcessDefinitionKey.assumeExists,
+	processDefinitionId: ProcessDefinitionId.assumeExists,
+	processInstanceKey: ProcessInstanceKey.assumeExists,
+	parentProcessInstanceKey: ProcessInstanceKey.assumeExists,
+	username: Username.assumeExists,
+	tenantId: TenantId.assumeExists,
+};
+
+/**
+ * Flags of `c8ctl cluster-api`: `--body` plus every query parameter and
+ * top-level body field of any generated operation. The handler rejects a flag the chosen operation does
  * not take.
  */
 function clusterApiFlags(): Record<string, FlagDef> {
@@ -1169,6 +1184,19 @@ function clusterApiFlags(): Record<string, FlagDef> {
 			rejectEmpty: true,
 		},
 		...Object.fromEntries(
+			[...clusterApiCatalog.bodyFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					description: `Request body field of ${operations.join(", ")} (--body wins on conflict)`,
+					rejectEmpty: true,
+					...(CLUSTER_BODY_FLAG_VALIDATORS[flag] && {
+						validate: CLUSTER_BODY_FLAG_VALIDATORS[flag],
+					}),
+				},
+			]),
+		),
+		...Object.fromEntries(
 			[...clusterApiQueryFlags()].map(([flag, operations]) => [
 				flag,
 				{
@@ -1185,8 +1213,8 @@ function clusterApiFlags(): Record<string, FlagDef> {
 const CLUSTER_API_FLAGS: Record<string, FlagDef> = clusterApiFlags();
 
 /**
- * Flags of `c8ctl hub`: `--body` plus every query parameter of any generated
- * Hub operation. The handler rejects a flag the chosen operation does not take.
+ * Flags of `c8ctl hub`: `--body` plus every query parameter and top-level
+ * body field of any generated Hub operation. The handler rejects a flag the chosen operation does not take.
  */
 function hubApiFlags(): Record<string, FlagDef> {
 	return {
@@ -1203,6 +1231,16 @@ function hubApiFlags(): Record<string, FlagDef> {
 					type: "string" as const,
 					multiple: true,
 					description: `File to upload, repeatable (multipart operations: ${operations.join(", ")})`,
+					rejectEmpty: true,
+				},
+			]),
+		),
+		...Object.fromEntries(
+			[...hubApiCatalog.bodyFlags()].map(([flag, operations]) => [
+				flag,
+				{
+					type: "string" as const,
+					description: `Request body field of ${operations.join(", ")} (--body wins on conflict)`,
 					rejectEmpty: true,
 				},
 			]),
@@ -3117,10 +3155,22 @@ export function resolveAlias(resource: string): string {
  * returns the first match. Use VERB_ALIASES directly for multi-target aliases.
  */
 export function getCommandDef(verb: string): CommandDef | undefined {
-	const direct = COMMAND_REGISTRY_BY_VERB[verb];
+	const direct = lookupCommandDef(verb);
 	if (direct) return direct;
+	if (!Object.hasOwn(VERB_ALIASES, verb)) return undefined;
 	const targets = VERB_ALIASES[verb];
-	return targets ? COMMAND_REGISTRY_BY_VERB[targets[0]] : undefined;
+	return targets.length > 0 ? lookupCommandDef(targets[0]) : undefined;
+}
+
+/**
+ * Look up a canonical verb's definition. Only own registry keys count, so
+ * words like `constructor` or `toString` (inherited from `Object.prototype`)
+ * are unknown verbs rather than crashing lookups.
+ */
+export function lookupCommandDef(verb: string): CommandDef | undefined {
+	return Object.hasOwn(COMMAND_REGISTRY_BY_VERB, verb)
+		? COMMAND_REGISTRY_BY_VERB[verb]
+		: undefined;
 }
 
 /**
@@ -3153,7 +3203,7 @@ export function resolveVerbAlias(verb: string, resource?: string): string {
 	if (resource) {
 		const normalizedResource = resolveAlias(resource);
 		for (const candidate of targets) {
-			const def = COMMAND_REGISTRY_BY_VERB[candidate];
+			const def = lookupCommandDef(candidate);
 			if (def?.resources?.includes(normalizedResource)) {
 				return candidate;
 			}

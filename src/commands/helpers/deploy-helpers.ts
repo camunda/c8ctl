@@ -10,6 +10,7 @@
 
 import { relative } from "node:path";
 import {
+	C8ctlError,
 	type C8ctlErrorCode,
 	type C8ctlEvent,
 	cliSdkEnv,
@@ -308,6 +309,7 @@ export async function deployResources(
 				options.continueOnError,
 				options.continueOnUserError,
 				options.verbose === true,
+				error,
 			);
 			// Rendered and continued (continueOnError / continueOnUserError):
 			// nothing was deployed.
@@ -508,6 +510,7 @@ function handleDeploymentError(
 	continueOnError?: boolean,
 	continueOnUserError?: boolean,
 	verbose?: boolean,
+	classified?: C8ctlError,
 ): void {
 	// Extract problem title early to determine whether this is a user-fixable error
 	const raw: Record<string, unknown> = isRecord(error) ? error : {};
@@ -591,7 +594,17 @@ function handleDeploymentError(
 		status === 413 ? "Payload too large (HTTP 413)" : title;
 
 	// Display the main error
-	logger.error("Deployment failed", new Error(effectiveTitle));
+	// Keep the classification (stable `code`, input `field`, RFC 9457
+	// `problem`) so `--json` output carries it like every other command.
+	logger.error(
+		"Deployment failed",
+		classified
+			? new C8ctlError(classified.code, effectiveTitle, {
+					field: classified.field,
+					problem: classified.problem,
+				})
+			: new Error(effectiveTitle),
+	);
 
 	// Display the detailed error message if available
 	if (detail) {

@@ -404,6 +404,59 @@ describe("hub dry run equals the request the SDK sends", () => {
 });
 
 describe("hub input", () => {
+	test("search --help lists body field flags and the response tree from the SDK schemas", async () => {
+		const text = await c8WithEnv(
+			{ ...env(), C8CTL_OUTPUT_MODE: "text" },
+			"hub",
+			"catalog-assets",
+			"search",
+			"--help",
+		);
+		assert.strictEqual(text.status, 0, text.stderr);
+		for (const flag of ["--filter", "--page", "--sort"]) {
+			assert.match(text.stdout, new RegExp(`${flag} <json>`));
+		}
+		assert.match(text.stdout, /Response \(object/);
+		assert.match(text.stdout, /items\*\s+array<object>/);
+
+		const json = await c8WithEnv(
+			env(),
+			"hub",
+			"catalog-assets",
+			"search",
+			"--help",
+			"--json",
+		);
+		assert.strictEqual(json.status, 0, json.stderr);
+		const help: {
+			commands: Array<{
+				bodyFields: Array<{ name: string }>;
+				response: { type: string };
+			}>;
+		} = JSON.parse(json.stdout);
+		const [search] = help.commands;
+		const names = search.bodyFields.map((f: { name: string }) => f.name);
+		for (const name of ["filter", "page", "sort"]) {
+			assert.ok(names.includes(name), `bodyFields has ${name}`);
+		}
+		assert.strictEqual(search.response.type, "object");
+	});
+
+	test("a body field flag is merged into the --dry-run body", async () => {
+		const result = await c8WithEnv(
+			env(),
+			"hub",
+			"catalog-assets",
+			"search",
+			'--filter={"name":"x"}',
+			"--dry-run",
+		);
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.deepStrictEqual(JSON.parse(result.stdout).body, {
+			filter: { name: "x" },
+		});
+	});
+
 	test("a missing positional names the parameter", async () => {
 		const result = await c8WithEnv(env(), "hub", "workspace", "get");
 		assert.notStrictEqual(result.status, 0);

@@ -1,5 +1,5 @@
 ---
-fixtures: deploy-scenario, simple.bpmn
+fixtures: deploy-scenario, deploy-scenario-classes, simple.bpmn
 ---
 
 # c8 deploy: discovery and errors without a cluster
@@ -77,6 +77,24 @@ notes.md
 
 ```expect contains stderr
 Skipped files with extensions not in the allow-list (.md)
+```
+
+### A .c8ignore negated class with a leading -
+
+`deploy-scenario-classes/.c8ignore` holds `[!-.]eep/`: it ignores a directory
+named `?eep` whose first character is neither `-` nor `.`. So `keep/` is
+ignored and `-eep/deployed.bpmn` is deployed.
+
+```sh
+c8 deploy deploy-scenario-classes --dry-run --json
+```
+
+```expect json
+{"body": {"resources": [{"name": "deployed.bpmn"}]}}
+```
+
+```expect not-contains
+kept-out.bpmn
 ```
 
 ### Several explicit files
@@ -175,6 +193,22 @@ exit: 1
 
 ```expect contains stderr
 ✗ Deployment failed
+```
+
+### With --json, the failure carries a stable code
+
+```sh
+c8 deploy simple.bpmn --json
+```
+
+exit: 1
+
+```expect contains stderr
+"message":"Deployment failed"
+```
+
+```expect contains stderr
+"code":"connection-failed"
 ```
 
 ### manual: Deploying the current directory of a Camunda project

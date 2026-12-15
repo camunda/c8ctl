@@ -12,6 +12,7 @@ import type {
 	ApiQueryFlag,
 } from "./api-catalog.ts";
 import { createRefreshableApiCatalog } from "./catalog-cache.ts";
+import { withSpecMetadataDocs } from "./spec-metadata-docs.ts";
 
 /** A query parameter as a flag of a cluster-api command. */
 export type ClusterApiQueryFlag = ApiQueryFlag;
@@ -28,7 +29,12 @@ export type ClusterApiMatch = ApiMatch;
  */
 export const clusterApiCatalog = createRefreshableApiCatalog({
 	namespace: "cluster-api",
-	operations: specMetadata.operations,
+	// Parameter docs, body field flags and the response tree come from the
+	// SDK's component schemas.
+	operations: withSpecMetadataDocs(
+		specMetadata.operations,
+		specMetadata.schemas,
+	),
 	specHash: specMetadata.specHash,
 	// `x-added-in-version` is a Camunda version (e.g. 8.10).
 	versionProduct: "Camunda",

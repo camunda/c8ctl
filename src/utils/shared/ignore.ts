@@ -183,9 +183,16 @@ function markDotPatternSegment(segment: string): string {
 			if (matchesGlob("x.", `x${cls}`)) {
 				out += `@(${cls}|${DOT_MARK})`;
 			} else if (cls[1] === "!" || cls[1] === "^") {
-				const body = cls.slice(2);
-				const first = body[0] === "]" || body[0] === "-" ? `\\${body}` : body;
-				out += `[${cls[1]}${DOT_MARK}${first}`;
+				// Add the marker last, so a leading `-` or `]` stays literal:
+				// `matchesGlob` reads a backslash as a separator, not an escape.
+				// A trailing `-` stays last to remain literal too.
+				// A trailing `-` that closes a range (`+--`) is an endpoint, not a
+				// literal, so it must keep its place.
+				const content = cls.slice(2, -1);
+				const marked = endsWithLiteralHyphen(content)
+					? `${content.slice(0, -1)}${DOT_MARK}-`
+					: `${content}${DOT_MARK}`;
+				out += `[${cls[1]}${marked}]`;
 			} else {
 				out += cls;
 			}
@@ -195,6 +202,38 @@ function markDotPatternSegment(segment: string): string {
 		}
 	}
 	return out;
+}
+
+/**
+ * Whether a bracket class body (without `[`, `[!` and `]`) ends in a `-` that
+ * is a literal rather than the end of a range such as `+--`. Walks the body
+ * as terms: `[:name:]`-style classes, escaped characters, ranges `a-b` and
+ * single characters; a first `]` or `-` is literal, and a `[:name:]` class
+ * cannot start a range.
+ */
+function endsWithLiteralHyphen(content: string): boolean {
+	if (content.length < 2 || !content.endsWith("-")) return false;
+	const term = (k: number): number => {
+		if (content[k] === "\\") return k + 2;
+		if (content[k] === "[" && /[:.=]/.test(content[k + 1] ?? "")) {
+			const end = content.indexOf(`${content[k + 1]}]`, k + 2);
+			if (end !== -1) return end + 2;
+		}
+		return k + 1;
+	};
+	let k = 0;
+	while (k < content.length) {
+		if (k === content.length - 1) return true;
+		const next = term(k);
+		// A `[:name:]` class cannot start a range, so a `-` after it is literal.
+		const isNamedClass = content[k] === "[" && content[k + 1] === ":";
+		if (!isNamedClass && content[next] === "-" && next + 1 < content.length) {
+			k = term(next + 1);
+		} else {
+			k = next;
+		}
+	}
+	return false;
 }
 
 /**
