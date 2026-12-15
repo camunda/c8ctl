@@ -628,7 +628,7 @@ describe("cluster-api help", () => {
 		);
 	});
 
-	test("<resource> --help lists each verb with method, path and version (#1192)", async () => {
+	test("<resource> --help lists each verb with method, path and version", async () => {
 		const result = await c8WithEnv(
 			{ C8CTL_OUTPUT_MODE: "text" },
 			"cluster-api",
@@ -656,7 +656,7 @@ describe("cluster-api help", () => {
 		assert.strictEqual(search.addedInVersion, "8.6");
 	});
 
-	test("--dry-run is not emptied by response --fields (#1192)", async () => {
+	test("--dry-run is not emptied by response --fields", async () => {
 		const result = await c8(
 			"cluster-api",
 			"process-instances",
@@ -672,7 +672,7 @@ describe("cluster-api help", () => {
 		assert.deepStrictEqual(preview.body.filter, { state: "ACTIVE" });
 	});
 
-	test("search --help lists body field flags and the response tree from the SDK schemas (#1201)", async () => {
+	test("search --help lists body field flags and the response tree from the SDK schemas", async () => {
 		const text = await c8WithEnv(
 			{ C8CTL_OUTPUT_MODE: "text" },
 			"cluster-api",
@@ -707,7 +707,7 @@ describe("cluster-api help", () => {
 		);
 	});
 
-	test("parameter docs come from the SDK spec metadata (#1201)", async () => {
+	test("parameter docs come from the SDK spec metadata", async () => {
 		const result = await c8WithEnv(
 			{ C8CTL_OUTPUT_MODE: "text" },
 			"cluster-api",
@@ -723,7 +723,7 @@ describe("cluster-api help", () => {
 		assert.match(result.stdout, /Example: /);
 	});
 
-	test("a body field flag is merged into the --dry-run body; --body wins (#1201)", async () => {
+	test("a body field flag is merged into the --dry-run body; --body wins", async () => {
 		const result = await c8(
 			"cluster-api",
 			"process-instances",

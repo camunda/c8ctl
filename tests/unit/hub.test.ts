@@ -404,7 +404,7 @@ describe("hub dry run equals the request the SDK sends", () => {
 });
 
 describe("hub input", () => {
-	test("search --help lists body field flags and the response tree from the SDK schemas (#1201)", async () => {
+	test("search --help lists body field flags and the response tree from the SDK schemas", async () => {
 		const text = await c8WithEnv(
 			{ ...env(), C8CTL_OUTPUT_MODE: "text" },
 			"hub",
@@ -436,7 +436,7 @@ describe("hub input", () => {
 		assert.strictEqual(search.response.type, "object");
 	});
 
-	test("a body field flag is merged into the --dry-run body (#1201)", async () => {
+	test("a body field flag is merged into the --dry-run body", async () => {
 		const result = await c8WithEnv(
 			env(),
 			"hub",

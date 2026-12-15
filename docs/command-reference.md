@@ -1585,6 +1585,107 @@ Call any Orchestration Cluster API operation; run 'c8ctl cluster-api --help' for
 |------|------|----------|-------------|
 | `--body` | string |  | Request body as JSON, or @\<file> to read it from a file (operations with a body) |
 | `--file` | string |  | File to upload, repeatable (multipart operations: deployment create, document create, documents create) |
+| `--elements` | string |  | Request body field of activateAdHocSubProcessActivities (--body wins on conflict) |
+| `--cancelRemainingInstances` | string |  | Request body field of activateAdHocSubProcessActivities (--body wins on conflict) |
+| `--password` | string |  | Request body field of createAdminUser, createUser, updateUser (--body wins on conflict) |
+| `--username` | string |  | Request body field of createAdminUser, createUser (--body wins on conflict) |
+| `--name` | string |  | Request body field of createAdminUser, createGlobalClusterVariable, createGroup, updateGroup, createMappingRule, updateMappingRule, correlateMessage, publishMessage, createRole, updateRole, createTenant, updateTenant, createTenantClusterVariable, createUser, updateUser (--body wins on conflict) |
+| `--email` | string |  | Request body field of createAdminUser, createUser, updateUser (--body wins on conflict) |
+| `--sort` | string |  | Request body field of searchAgentDefinitions, searchAgentInstanceHistory, searchAgentInstances, searchAuditLogs, searchAuthorizations, searchBatchOperationItems, searchBatchOperations, searchCases, searchClientsForGroup, searchClientsForRole, searchClientsForTenant, searchClusterVariables, searchCorrelatedMessageSubscriptions, searchDecisionDefinitions, searchDecisionInstances, searchDecisionRequirements, searchElementInstanceIncidents, searchElementInstanceWaitStates, searchElementInstances, searchGlobalTaskListeners, searchGroupIdsForTenant, searchGroups, searchGroupsForRole, searchIncidents, searchJobs, searchMappingRule, searchMappingRulesForGroup, searchMappingRulesForRole, searchMappingRulesForTenant, searchMessageSubscriptions, searchOwnAuthorizations, getProcessDefinitionInstanceStatistics, getProcessDefinitionInstanceVersionStatistics, searchProcessDefinitions, searchProcessInstanceIncidents, getProcessInstanceStatisticsByDefinition, getProcessInstanceStatisticsByError, searchProcessInstances, searchResources, searchRoles, searchRolesForGroup, searchRolesForTenant, searchTenants, searchUserTaskAuditLogs, searchUserTaskEffectiveVariables, searchUserTaskVariables, searchUserTasks, searchUsers, searchUsersForGroup, searchUsersForRole, searchUsersForTenant, searchVariableHistory, searchVariables (--body wins on conflict) |
+| `--filter` | string |  | Request body field of searchAgentDefinitions, searchAgentInstanceHistory, searchAgentInstances, searchAuditLogs, searchAuthorizations, searchBatchOperationItems, searchBatchOperations, searchCases, searchClusterVariables, searchCorrelatedMessageSubscriptions, searchDecisionDefinitions, searchDecisionInstances, deleteDecisionInstancesBatchOperation, searchDecisionRequirements, searchElementInstanceIncidents, searchElementInstanceWaitStates, searchElementInstances, searchGlobalTaskListeners, searchGroups, searchIncidents, resolveIncidentsBatchOperation, getJobErrorStatistics, getJobTimeSeriesStatistics, getJobTypeStatistics, getJobWorkerStatistics, searchJobs, updateJobsBatchOperation, searchMappingRule, searchMappingRulesForGroup, searchMappingRulesForRole, searchMappingRulesForTenant, searchMessageSubscriptions, searchOwnAuthorizations, getProcessDefinitionInstanceVersionStatistics, getProcessDefinitionMessageSubscriptionStatistics, getProcessDefinitionStatistics, searchProcessDefinitionVariableNames, searchProcessDefinitions, searchProcessInstanceIncidents, getProcessInstanceStatisticsByDefinition, searchProcessInstances, cancelProcessInstancesBatchOperation, deleteProcessInstancesBatchOperation, migrateProcessInstancesBatchOperation, modifyProcessInstancesBatchOperation, resumeProcessInstancesBatchOperation, suspendProcessInstancesBatchOperation, searchResources, searchRoles, searchRolesForGroup, searchRolesForTenant, listSecrets, searchTenants, searchUserTaskAuditLogs, searchUserTaskEffectiveVariables, searchUserTaskVariables, searchUserTasks, searchUsers, searchUsersForRole, searchVariableHistory, searchVariables (--body wins on conflict) |
+| `--page` | string |  | Request body field of searchAgentDefinitions, searchAgentInstanceHistory, searchAgentInstances, searchAuditLogs, searchAuthorizations, searchBatchOperationItems, searchBatchOperations, searchCases, searchClientsForGroup, searchClientsForRole, searchClientsForTenant, searchClusterVariables, searchCorrelatedMessageSubscriptions, searchDecisionDefinitions, searchDecisionInstances, searchDecisionRequirements, searchElementInstanceIncidents, searchElementInstanceWaitStates, searchElementInstances, searchGlobalTaskListeners, searchGroupIdsForTenant, searchGroups, searchGroupsForRole, searchIncidents, getJobErrorStatistics, getJobTimeSeriesStatistics, getJobTypeStatistics, getJobWorkerStatistics, searchJobs, searchMappingRule, searchMappingRulesForGroup, searchMappingRulesForRole, searchMappingRulesForTenant, searchMessageSubscriptions, searchOwnAuthorizations, getProcessDefinitionInstanceStatistics, getProcessDefinitionInstanceVersionStatistics, getProcessDefinitionMessageSubscriptionStatistics, searchProcessDefinitionVariableNames, searchProcessDefinitions, searchProcessInstanceIncidents, getProcessInstanceStatisticsByDefinition, getProcessInstanceStatisticsByError, searchProcessInstances, searchResources, searchRoles, searchRolesForGroup, searchRolesForTenant, searchTenants, searchUserTaskAuditLogs, searchUserTaskEffectiveVariables, searchUserTaskVariables, searchUserTasks, searchUsers, searchUsersForGroup, searchUsersForRole, searchUsersForTenant, searchVariableHistory, searchVariables (--body wins on conflict) |
+| `--elementInstanceKey` | string |  | Request body field of createAgentInstance, updateAgentInstance (--body wins on conflict) |
+| `--jobKey` | string |  | Request body field of createAgentInstance, updateAgentInstance (--body wins on conflict) |
+| `--jobLeaseToken` | string |  | Request body field of createAgentInstance, updateAgentInstance, completeJob, failJob, updateJob, throwJobError (--body wins on conflict) |
+| `--history` | string |  | Request body field of createAgentInstance, updateAgentInstance (--body wins on conflict) |
+| `--status` | string |  | Request body field of updateAgentInstance (--body wins on conflict) |
+| `--overrides` | string |  | Request body field of restoreAsClusterAdmin (--body wins on conflict) |
+| `--from` | string |  | Query parameter of getGlobalJobStatistics |
+| `--to` | string |  | Query parameter of getGlobalJobStatistics |
+| `--backupIds` | string |  | Request body field of restoreAsClusterAdmin, restore (--body wins on conflict) |
+| `--ownerId` | string |  | Request body field of createAuthorization, updateAuthorization (--body wins on conflict) |
+| `--ownerType` | string |  | Request body field of createAuthorization, updateAuthorization (--body wins on conflict) |
+| `--resourceId` | string |  | Request body field of createAuthorization, updateAuthorization (--body wins on conflict) |
+| `--resourceType` | string |  | Request body field of createAuthorization, updateAuthorization (--body wins on conflict) |
+| `--permissionTypes` | string |  | Request body field of createAuthorization, updateAuthorization (--body wins on conflict) |
+| `--resourcePropertyName` | string |  | Request body field of createAuthorization, updateAuthorization (--body wins on conflict) |
+| `--offset` | string |  | Request body field of addClock (--body wins on conflict) |
+| `--timestamp` | string |  | Request body field of pinClock (--body wins on conflict) |
+| `--replicationLagThreshold` | string |  | Request body field of triggerClusterRebalance (--body wins on conflict) |
+| `--replicationTimeout` | string |  | Request body field of triggerClusterRebalance (--body wins on conflict) |
+| `--maxTransferAttempts` | string |  | Request body field of triggerClusterRebalance (--body wins on conflict) |
+| `--leaderWaitTimeout` | string |  | Request body field of triggerClusterRebalance (--body wins on conflict) |
+| `--tenantId` | string |  | Query parameter of getUsageMetrics |
+| `--processDefinitionKey` | string |  | Request body field of evaluateConditionals, resumeProcessDefinitions, suspendProcessDefinitions, createProcessInstance (--body wins on conflict) |
+| `--variables` | string |  | Request body field of evaluateConditionals, evaluateDecision, createElementInstanceVariables, evaluateExpression, completeJob, failJob, throwJobError, correlateMessage, publishMessage, createProcessInstance, broadcastSignal, completeUserTask (--body wins on conflict) |
+| `--decisionDefinitionId` | string |  | Request body field of evaluateDecision (--body wins on conflict) |
+| `--decisionDefinitionKey` | string |  | Request body field of evaluateDecision (--body wins on conflict) |
+| `--operationReference` | string |  | Request body field of deleteDecisionInstance, deleteDecisionInstancesBatchOperation, createElementInstanceVariables, resolveIncident, resolveIncidentsBatchOperation, updateJob, updateJobsBatchOperation, cancelProcessInstance, createProcessInstance, deleteProcessInstance, migrateProcessInstance, modifyProcessInstance, resumeProcessInstance, suspendProcessInstance, cancelProcessInstancesBatchOperation, deleteProcessInstancesBatchOperation, migrateProcessInstancesBatchOperation, modifyProcessInstancesBatchOperation, resumeProcessInstancesBatchOperation, suspendProcessInstancesBatchOperation, deleteResource (--body wins on conflict) |
+| `--timeToLive` | string |  | Request body field of createDocumentLink, publishMessage (--body wins on conflict) |
+| `--local` | string |  | Request body field of createElementInstanceVariables (--body wins on conflict) |
+| `--expression` | string |  | Request body field of evaluateExpression (--body wins on conflict) |
+| `--scopeKey` | string |  | Request body field of evaluateExpression (--body wins on conflict) |
+| `--value` | string |  | Request body field of createGlobalClusterVariable, updateGlobalClusterVariable, createTenantClusterVariable, updateTenantClusterVariable (--body wins on conflict) |
+| `--metadata` | string |  | Request body field of createGlobalClusterVariable, updateGlobalClusterVariable, createTenantClusterVariable, updateTenantClusterVariable (--body wins on conflict) |
+| `--kind` | string |  | Request body field of createGlobalClusterVariable, createTenantClusterVariable (--body wins on conflict) |
+| `--id` | string |  | Request body field of createGlobalTaskListener (--body wins on conflict) |
+| `--eventTypes` | string |  | Request body field of createGlobalTaskListener, updateGlobalTaskListener (--body wins on conflict) |
+| `--type` | string |  | Request body field of createGlobalTaskListener, updateGlobalTaskListener, activateJobs (--body wins on conflict) |
+| `--retries` | string |  | Request body field of createGlobalTaskListener, updateGlobalTaskListener, failJob (--body wins on conflict) |
+| `--afterNonGlobal` | string |  | Request body field of createGlobalTaskListener, updateGlobalTaskListener (--body wins on conflict) |
+| `--priority` | string |  | Request body field of createGlobalTaskListener, updateGlobalTaskListener (--body wins on conflict) |
+| `--groupId` | string |  | Request body field of createGroup (--body wins on conflict) |
+| `--description` | string |  | Request body field of createGroup, updateGroup, createRole, updateRole, createTenant, updateTenant (--body wins on conflict) |
+| `--backupId` | string |  | Request body field of takeHistoryBackup, takeHistoryBackupAsClusterAdmin, takeRuntimeBackup, takeRuntimeBackupAsClusterAdmin (--body wins on conflict) |
+| `--result` | string |  | Request body field of completeJob (--body wins on conflict) |
+| `--businessId` | string |  | Request body field of completeJob, correlateMessage, publishMessage, createProcessInstance, assignProcessInstanceBusinessId (--body wins on conflict) |
+| `--errorMessage` | string |  | Request body field of failJob, throwJobError (--body wins on conflict) |
+| `--retryBackOff` | string |  | Request body field of failJob (--body wins on conflict) |
+| `--changeset` | string |  | Request body field of updateJob, updateJobsBatchOperation, updateUserTask (--body wins on conflict) |
+| `--errorCode` | string |  | Request body field of throwJobError (--body wins on conflict) |
+| `--worker` | string |  | Request body field of activateJobs, activateProbes (--body wins on conflict) |
+| `--timeout` | string |  | Request body field of activateJobs (--body wins on conflict) |
+| `--maxJobsToActivate` | string |  | Request body field of activateJobs (--body wins on conflict) |
+| `--fetchVariable` | string |  | Request body field of activateJobs (--body wins on conflict) |
+| `--requestTimeout` | string |  | Request body field of activateJobs, createProbe, activateProbes, createProcessInstance (--body wins on conflict) |
+| `--tenantIds` | string |  | Request body field of activateJobs, activateProbes (--body wins on conflict) |
+| `--tenantFilter` | string |  | Request body field of activateJobs, activateProbes (--body wins on conflict) |
+| `--withLease` | string |  | Request body field of activateJobs (--body wins on conflict) |
+| `--mappingRuleId` | string |  | Request body field of createMappingRule (--body wins on conflict) |
+| `--claimName` | string |  | Request body field of createMappingRule, updateMappingRule (--body wins on conflict) |
+| `--claimValue` | string |  | Request body field of createMappingRule, updateMappingRule (--body wins on conflict) |
+| `--correlationKey` | string |  | Request body field of correlateMessage, publishMessage (--body wins on conflict) |
+| `--messageId` | string |  | Request body field of publishMessage (--body wins on conflict) |
+| `--outcome` | string |  | Request body field of answerProbe (--body wins on conflict) |
+| `--data` | string |  | Request body field of answerProbe (--body wins on conflict) |
+| `--message` | string |  | Request body field of answerProbe (--body wins on conflict) |
+| `--probeId` | string |  | Request body field of createProbe (--body wins on conflict) |
+| `--input` | string |  | Request body field of createProbe (--body wins on conflict) |
+| `--probeIds` | string |  | Request body field of activateProbes (--body wins on conflict) |
+| `--maxProbesToActivate` | string |  | Request body field of activateProbes (--body wins on conflict) |
+| `--includeProcessInstances` | string |  | Request body field of resumeProcessDefinitions, suspendProcessDefinitions (--body wins on conflict) |
+| `--processDefinitionId` | string |  | Request body field of resumeProcessDefinitions, suspendProcessDefinitions, createProcessInstance (--body wins on conflict) |
+| `--processDefinitionVersion` | string |  | Request body field of resumeProcessDefinitions, suspendProcessDefinitions, createProcessInstance (--body wins on conflict) |
+| `--startInstructions` | string |  | Request body field of createProcessInstance (--body wins on conflict) |
+| `--runtimeInstructions` | string |  | Request body field of createProcessInstance (--body wins on conflict) |
+| `--awaitCompletion` | string |  | Request body field of createProcessInstance (--body wins on conflict) |
+| `--fetchVariables` | string |  | Request body field of createProcessInstance, lookupUserTask (--body wins on conflict) |
+| `--tags` | string |  | Request body field of createProcessInstance (--body wins on conflict) |
+| `--processDefinitionVersionTag` | string |  | Request body field of createProcessInstance (--body wins on conflict) |
+| `--targetProcessDefinitionKey` | string |  | Request body field of migrateProcessInstance (--body wins on conflict) |
+| `--mappingInstructions` | string |  | Request body field of migrateProcessInstance (--body wins on conflict) |
+| `--activateInstructions` | string |  | Request body field of modifyProcessInstance (--body wins on conflict) |
+| `--moveInstructions` | string |  | Request body field of modifyProcessInstance, modifyProcessInstancesBatchOperation (--body wins on conflict) |
+| `--terminateInstructions` | string |  | Request body field of modifyProcessInstance (--body wins on conflict) |
+| `--migrationPlan` | string |  | Request body field of migrateProcessInstancesBatchOperation (--body wins on conflict) |
+| `--deleteHistory` | string |  | Request body field of deleteResource (--body wins on conflict) |
+| `--roleId` | string |  | Request body field of createRole (--body wins on conflict) |
+| `--references` | string |  | Request body field of resolveSecrets (--body wins on conflict) |
+| `--signalName` | string |  | Request body field of broadcastSignal (--body wins on conflict) |
+| `--assignee` | string |  | Request body field of assignUserTask (--body wins on conflict) |
+| `--allowOverride` | string |  | Request body field of assignUserTask (--body wins on conflict) |
+| `--action` | string |  | Request body field of assignUserTask, completeUserTask, updateUserTask (--body wins on conflict) |
+| `--includeVariables` | string |  | Request body field of searchUserTasks (--body wins on conflict) |
 | `--physicalTenantId` | string |  | Query parameter of restoreAsClusterAdmin, changeClusterModeAsClusterAdmin, deleteHistoryBackupAsClusterAdmin, getHistoryBackupAsClusterAdmin, takeHistoryBackupAsClusterAdmin, listHistoryBackupsAsClusterAdmin, deleteRuntimeBackupAsClusterAdmin, getRuntimeBackupAsClusterAdmin, takeRuntimeBackupAsClusterAdmin, deleteRuntimeBackupStateAsClusterAdmin, getRuntimeBackupStateAsClusterAdmin, syncRuntimeBackupStateAsClusterAdmin, listRuntimeBackupsAsClusterAdmin |
 | `--dryRun` | string |  | Query parameter of restoreAsClusterAdmin, changeClusterMode, changeClusterModeAsClusterAdmin, triggerClusterRebalance, restore |
 | `--soft` | string |  | Query parameter of pauseClusterExporting, pauseExporting |
@@ -1593,14 +1694,11 @@ Call any Orchestration Cluster API operation; run 'c8ctl cluster-api --help' for
 | `--storeId` | string |  | Query parameter of createDocument, deleteDocument, getDocument, createDocumentLink, createDocuments |
 | `--documentId` | string |  | Query parameter of createDocument |
 | `--contentHash` | string |  | Query parameter of getDocument, createDocumentLink |
-| `--from` | string |  | Query parameter of getGlobalJobStatistics |
-| `--to` | string |  | Query parameter of getGlobalJobStatistics |
 | `--jobType` | string |  | Query parameter of getGlobalJobStatistics |
 | `--prefix` | string |  | Query parameter of listHistoryBackups, listHistoryBackupsAsClusterAdmin, listRuntimeBackups, listRuntimeBackupsAsClusterAdmin |
 | `--query-verbose` | string |  | Query parameter of listHistoryBackups, listHistoryBackupsAsClusterAdmin |
 | `--startTime` | string |  | Query parameter of getUsageMetrics |
 | `--endTime` | string |  | Query parameter of getUsageMetrics |
-| `--tenantId` | string |  | Query parameter of getUsageMetrics |
 | `--withTenants` | string |  | Query parameter of getUsageMetrics |
 | `--spec` | string |  | refresh: build the catalog from this OpenAPI spec (file path or http(s) URL) |
 | `--reset` | boolean |  | refresh: drop the refreshed catalog and use the SDK's again |
@@ -1895,6 +1993,32 @@ Call any Camunda Hub Public API operation; run 'c8ctl hub --help' for the list
 | `--body` | string |  | Request body as JSON, or @\<file> to read it from a file (operations with a body) |
 | `--readme` | string |  | File to upload, repeatable (multipart operations: ingestCatalogAssets) |
 | `--template` | string |  | File to upload, repeatable (multipart operations: ingestCatalogAssets) |
+| `--page` | string |  | Request body field of searchCatalogAssetFileUsages, searchCatalogAssetProjectUsages, searchCatalogAssets, searchFiles, searchMembers, searchProjectCatalogAssetUsages, searchProjectSnapshots, searchProjects, searchRecentlyDeletedFiles, searchRecentlyDeletedFolders, searchRecentlyDeletedProjects, searchRecentlyDeletedWorkspaces, searchVersions, searchWorkspaces (--body wins on conflict) |
+| `--sort` | string |  | Request body field of searchCatalogAssetFileUsages, searchCatalogAssetProjectUsages, searchCatalogAssets, searchFiles, searchMembers, searchProjectCatalogAssetUsages, searchProjectSnapshots, searchProjects, searchRecentlyDeletedFiles, searchRecentlyDeletedFolders, searchRecentlyDeletedProjects, searchRecentlyDeletedWorkspaces, searchVersions, searchWorkspaces (--body wins on conflict) |
+| `--filter` | string |  | Request body field of searchCatalogAssetFileUsages, searchCatalogAssetProjectUsages, searchCatalogAssets, searchFiles, searchMembers, searchProjectCatalogAssetUsages, searchProjectSnapshots, searchProjects, searchRecentlyDeletedFiles, searchRecentlyDeletedFolders, searchRecentlyDeletedProjects, searchRecentlyDeletedWorkspaces, searchVersions, searchWorkspaces (--body wins on conflict) |
+| `--clusterId` | string |  | Request body field of createClusterRegistration (--body wins on conflict) |
+| `--clusterName` | string |  | Request body field of createClusterRegistration (--body wins on conflict) |
+| `--body-version` | string |  | Request body field of createClusterRegistration, restoreVersion (--body wins on conflict) |
+| `--license` | string |  | Request body field of createClusterRegistration (--body wins on conflict) |
+| `--profiles` | string |  | Request body field of createClusterRegistration (--body wins on conflict) |
+| `--properties` | string |  | Request body field of createClusterRegistration (--body wins on conflict) |
+| `--name` | string |  | Request body field of createFile, updateFile, createFolder, updateFolder, createProject, updateProject, createProjectSnapshot, updateProjectSnapshot, createVersion, updateVersion, createWorkspace, updateWorkspace (--body wins on conflict) |
+| `--projectKey` | string |  | Request body field of createFile, updateFile, createFolder, updateFolder, createProjectSnapshot (--body wins on conflict) |
+| `--folderKey` | string |  | Request body field of createFile, updateFile (--body wins on conflict) |
+| `--type` | string |  | Request body field of createFile (--body wins on conflict) |
+| `--content` | string |  | Request body field of createFile, updateFile (--body wins on conflict) |
+| `--revision` | string |  | Request body field of updateFile (--body wins on conflict) |
+| `--parentFolderKey` | string |  | Request body field of createFolder, updateFolder (--body wins on conflict) |
+| `--email` | string |  | Request body field of addMember (--body wins on conflict) |
+| `--role` | string |  | Request body field of addMember (--body wins on conflict) |
+| `--workspaceKey` | string |  | Request body field of createProject, updateProject (--body wins on conflict) |
+| `--description` | string |  | Request body field of createProjectSnapshot, updateProjectSnapshot, createVersion, updateVersion, createWorkspace, updateWorkspace (--body wins on conflict) |
+| `--targetWorkspaceKey` | string |  | Request body field of duplicateProjectSnapshot (--body wins on conflict) |
+| `--status` | string |  | Request body field of submitProjectSnapshotReview (--body wins on conflict) |
+| `--comment` | string |  | Request body field of submitProjectSnapshotReview (--body wins on conflict) |
+| `--fileKey` | string |  | Request body field of createVersion (--body wins on conflict) |
+| `--organizationPublic` | string |  | Request body field of createVersion, updateVersion (--body wins on conflict) |
+| `--environmentIds` | string |  | Request body field of replaceWorkspaceEnvironments (--body wins on conflict) |
 | `--id` | string |  | Query parameter of getClusterUsageMetrics |
 | `--start` | string |  | Query parameter of getClusterUsageMetrics |
 | `--end` | string |  | Query parameter of getClusterUsageMetrics |
