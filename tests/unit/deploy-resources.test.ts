@@ -1500,7 +1500,7 @@ describe("deployment safety checks", () => {
 	});
 });
 
-// ─── #1270: --json deploy failures keep the stable code ───────────────────
+// ─── --json deploy failures keep the stable code, field and problem ──────
 describe("deploy --json failure carries the stable code", () => {
 	const lastJson = (stderr: string): Record<string, unknown> => {
 		const line = stderr
@@ -1526,7 +1526,34 @@ describe("deploy --json failure carries the stable code", () => {
 		);
 		assert.strictEqual(result.status, 1, result.stderr);
 		const out = lastJson(result.stderr);
-		assert.strictEqual(typeof out.code, "string", result.stderr);
+		assert.strictEqual(out.code, "deployment-rejected", result.stderr);
+		assert.match(
+			JSON.stringify(out.problem),
+			/"title":"INVALID_ARGUMENT".*"status":400|"status":400.*"title":"INVALID_ARGUMENT"/,
+			result.stderr,
+		);
+	});
+
+	test("a failing OAuth endpoint prints field oAuthUrl", async () => {
+		mock = await startMockCluster({ gatewayVersion: "8.8.0" });
+		const root = project({}, { "main.bpmn": BPMN("main") });
+		const result = await c8WithEnv(
+			{
+				CAMUNDA_BASE_URL: "http://127.0.0.1:9/v2",
+				CAMUNDA_OAUTH_URL: `${mock.baseUrl}/oauth-unavailable`,
+				CAMUNDA_CLIENT_ID: "client",
+				CAMUNDA_CLIENT_SECRET: "secret",
+				CAMUNDA_OAUTH_RETRY_MAX: "1",
+				CAMUNDA_OAUTH_RETRY_BASE_DELAY_MS: "1",
+			},
+			"deploy",
+			root,
+			"--json",
+		);
+		assert.strictEqual(result.status, 1, result.stderr);
+		const out = lastJson(result.stderr);
+		assert.strictEqual(out.code, "connection-failed", result.stderr);
+		assert.strictEqual(out.field, "oAuthUrl", result.stderr);
 	});
 
 	test("an unreachable cluster prints code connection-failed", async () => {
