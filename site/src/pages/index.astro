@@ -20,13 +20,13 @@ const inline = (s: string) =>
 		<section class="hero">
 			<div class="hero-grid">
 				<div>
-					<p class="eyebrow">Cocktail · the Camunda 8 CLI</p>
-					<h1>Zero to a running process in <em>one command</em>.</h1>
-					<p class="lede">
+					<p class="eyebrow"><span>Cocktail · the Camunda 8 CLI</span></p>
+					<h1><span class="block">Zero to a running process in <em>one command</em>.</span></h1>
+					<p class="lede"><span>
 						c8ctl is the official command-line interface for Camunda 8: one entry point for humans, scripts and AI
 						coding agents. Run a local cluster without Docker, deploy and operate processes on any cluster, and
 						call any Orchestration Cluster or Hub API operation.
-					</p>
+					</span></p>
 					<div class="cta">
 						<a class="btn primary" href="#install">Install</a>
 						<a class="btn" href={url("blog/")}>Read the blog</a>
@@ -34,7 +34,9 @@ const inline = (s: string) =>
 					</div>
 				</div>
 				<div id="install">
-					<pre class="cmd" aria-label="Install and run"><code><span class="c"># Requires Node.js 22.20+ or 24.5+</span>
+					<div class="term">
+					<div class="term-bar" aria-hidden="true"><span class="sq"></span><span class="sq"></span><span class="sq"></span><span>~ c8ctl</span></div>
+					<pre class="cmd" tabindex="0" aria-label="Install and run"><code><span class="c"># Requires Node.js 22.20+ or 24.5+</span>
 <span class="p">$ </span>npm install @camunda8/cli -g
 
 <span class="c"># Guided setup: local cluster, Modeler, example process</span>
@@ -45,7 +47,8 @@ const inline = (s: string) =>
 <span class="p">$ </span>c8ctl deploy ./my-process.bpmn
 <span class="p">$ </span>c8ctl run my-process
 <span class="p">$ </span>c8ctl list process-instances</code></pre>
-					<p class="section-lede" style="margin-top: 0.75rem; font-size: 0.9rem;">
+					</div>
+					<p class="install-note">
 						Installs <code>c8ctl</code> and its short alias <code>c8</code>. Pre-release features ship on the
 						<code>alpha</code> npm tag.
 					</p>
@@ -54,7 +57,7 @@ const inline = (s: string) =>
 		</section>
 
 		<section class="block" id="features">
-			<h2>What you can do</h2>
+			<h2 class="section-title">What you can do</h2>
 			<p class="section-lede">
 				Items marked <span class="badge">4.8 alpha</span> are in the 4.8 alpha line of c8ctl.
 			</p>
@@ -79,7 +82,7 @@ const inline = (s: string) =>
 		</section>
 
 		<section class="block" id="latest">
-			<h2>From the blog</h2>
+			<h2 class="section-title">From the blog</h2>
 			<ul class="post-list">
 				{
 					latest.map((p) => (
@@ -97,7 +100,7 @@ const inline = (s: string) =>
 		</section>
 
 		<section class="block" id="links">
-			<h2>Links</h2>
+			<h2 class="section-title">Links</h2>
 			<div class="links">
 				<a href={links.repo}>GitHub repository<span>Source, issues and discussions</span></a>
 				<a href={links.releases}>Releases<span>Changelogs for stable and alpha</span></a>
