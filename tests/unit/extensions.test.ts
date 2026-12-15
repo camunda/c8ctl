@@ -2220,3 +2220,127 @@ describe("spec redirects from https to http", () => {
 		}
 	});
 });
+
+describe("extension field trees stay bounded (#1279) and media choice is order-independent (#1269)", () => {
+	const countFields = (fields: unknown): number =>
+		Array.isArray(fields)
+			? fields.reduce(
+					(n: number, f: { fields?: unknown }) => n + 1 + countFields(f.fields),
+					0,
+				)
+			: 0;
+	const specWith = (schemas: Record<string, unknown>, root: string) => ({
+		openapi: "3.0.3",
+		info: { title: "t", version: "1" },
+		servers: [{ url: "http://example.test" }],
+		paths: {
+			"/a": {
+				get: {
+					operationId: "a",
+					responses: {
+						"200": {
+							description: "ok",
+							content: {
+								"application/json": {
+									schema: { $ref: `#/components/schemas/${root}` },
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		components: { schemas },
+	});
+
+	test("an inline oneOf/allOf self-reference stops where it repeats", async () => {
+		const self = { oneOf: [{ $ref: "#/components/schemas/A" }] };
+		const node = { allOf: [{ $ref: "#/components/schemas/Node" }] };
+		const ops = await specOperations(
+			specWith(
+				{
+					A: {
+						type: "object",
+						properties: Object.fromEntries(
+							Array.from({ length: 6 }, (_, i) => [`p${i}`, self]),
+						),
+					},
+				},
+				"A",
+			),
+		);
+		assert.strictEqual(countFields(ops[0]?.response?.fields), 6);
+		const tree = await specOperations(
+			specWith(
+				{
+					Node: {
+						type: "object",
+						properties: {
+							value: { type: "string" },
+							parent: node,
+							left: node,
+							right: node,
+						},
+					},
+				},
+				"Node",
+			),
+		);
+		assert.strictEqual(countFields(tree[0]?.response?.fields), 4);
+	});
+
+	test("a wide non-recursive $ref chain has a bounded field tree", async () => {
+		const schemas: Record<string, unknown> = {};
+		for (let i = 0; i < 11; i++) {
+			schemas[`S${i}`] = {
+				type: "object",
+				properties: Object.fromEntries(
+					Array.from({ length: 10 }, (_, j) => [
+						`f${j}`,
+						i === 10
+							? { type: "string" }
+							: { $ref: `#/components/schemas/S${i + 1}` },
+					]),
+				),
+			};
+		}
+		const started = Date.now();
+		const ops = await specOperations(specWith(schemas, "S0"));
+		const n = countFields(ops[0]?.response?.fields);
+		assert.ok(n > 0 && n <= 500, `fields: ${n}`);
+		assert.ok(Date.now() - started < 5000);
+	});
+
+	test("the exact application/json key decides, whatever the key order", async () => {
+		const docFor = (content: Record<string, unknown>) => ({
+			openapi: "3.0.3",
+			info: { title: "t", version: "1" },
+			servers: [{ url: "http://example.test" }],
+			paths: {
+				"/widgets": {
+					post: {
+						operationId: "createWidget",
+						responses: { "200": { description: "ok" } },
+						requestBody: { content },
+					},
+				},
+			},
+		});
+		const arr = { schema: { type: "array" } };
+		const obj = { schema: { type: "object" } };
+		for (const content of [
+			{ "application/json; charset=utf-8": arr, "application/json": obj },
+			{ "application/json": obj, "application/json; charset=utf-8": arr },
+		]) {
+			const ops = await specOperations(docFor(content));
+			assert.notStrictEqual(ops[0]?.cli, null);
+		}
+		for (const content of [
+			{ "application/json; charset=utf-8": obj, "application/json": arr },
+			{ "application/json": arr, "application/json; charset=utf-8": obj },
+		]) {
+			const ops = await specOperations(docFor(content));
+			assert.strictEqual(ops[0]?.cli, null);
+		}
+	});
+});

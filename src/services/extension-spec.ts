@@ -244,29 +244,55 @@ function computeSchemaType(doc: Json, s: Json, visiting: Set<unknown>): string {
 	return "unknown";
 }
 
+/** At most this many fields in one operation's field tree (request or response). */
+const MAX_SCHEMA_FIELDS = 500;
+
+/** The state of one field tree being built. */
+interface FieldTree {
+	/** Fields that may still be added. */
+	budget: number;
+}
+
 /**
  * The fields of an object schema (or of an array's items), as a finite
- * tree: a `$ref` already on the path, or the depth limit, stops nesting.
+ * tree: a schema already on the path (through a `$ref` or an inline
+ * `allOf`/`oneOf`/`anyOf`), the depth limit or the tree's size limit
+ * stops nesting.
  */
 function schemaFields(
 	doc: Json,
 	schema: unknown,
 	refs: readonly string[],
 	depth: number,
+	tree: FieldTree = { budget: MAX_SCHEMA_FIELDS },
+	ancestors: ReadonlySet<unknown> = new Set(),
 ): ApiSchemaField[] | undefined {
-	if (depth > MAX_SCHEMA_DEPTH) return undefined;
+	if (depth > MAX_SCHEMA_DEPTH || tree.budget <= 0) return undefined;
 	const seen = [...refs];
 	const s = resolveSchema(doc, schema, seen);
-	if (!s) return undefined;
+	if (!s || ancestors.has(s)) return undefined;
 	const type = schemaType(doc, s);
 	if (type.startsWith("array<")) {
-		return schemaFields(doc, s.items, seen, depth);
+		return schemaFields(doc, s.items, seen, depth, tree, ancestors);
 	}
 	const shape: ObjectShape = { properties: new Map(), required: new Set() };
 	// The unresolved schema, so 3.1 keywords beside its `$ref` count too.
-	collectObject(doc, schema, shape, true);
+	const done = new Map<unknown, boolean>();
+	collectObject(doc, schema, shape, true, done);
 	if (shape.properties.size === 0) return undefined;
-	return [...shape.properties].map(([name, prop]) => {
+	// Every schema merged into this object is on the path: one that comes
+	// back below (also through an inline `oneOf`) is a recursion and stops.
+	for (const key of done.keys()) {
+		if (key !== schema && ancestors.has(key)) return undefined;
+	}
+	const path = new Set(ancestors);
+	for (const key of done.keys()) {
+		if (isRecord(key) && isRecord(key.properties)) path.add(key);
+	}
+	path.add(s);
+	const entries = [...shape.properties].slice(0, Math.max(0, tree.budget));
+	tree.budget -= entries.length;
+	return entries.map(([name, prop]) => {
 		const propRefs = [...seen];
 		const resolved = resolveSchema(doc, prop, propRefs);
 		const description =
@@ -277,7 +303,7 @@ function schemaFields(
 				? resolved.description
 				: undefined);
 		const fields = resolved
-			? schemaFields(doc, prop, seen, depth + 1)
+			? schemaFields(doc, prop, seen, depth + 1, tree, path)
 			: undefined;
 		return {
 			name,
@@ -289,13 +315,39 @@ function schemaFields(
 	});
 }
 
+/**
+ * The JSON media entry of a content map that applies to a sent
+ * `application/json` body, independent of key order: an exact
+ * `application/json` key, then `application/json` with parameters, then
+ * `application/*`, then the any-type range; ties go to the first key in
+ * sorted order. `undefined` when no key matches.
+ */
+function bestJsonMedia(content: Json): [string, unknown] | undefined {
+	let best: [string, unknown] | undefined;
+	let bestRank = 0;
+	for (const [type, media] of Object.entries(content).sort(([a], [b]) =>
+		a < b ? -1 : a > b ? 1 : 0,
+	)) {
+		const exact = type.trim().toLowerCase() === "application/json";
+		const rank = exact ? 4 : jsonMediaSpecificity(type);
+		if (rank > bestRank) {
+			bestRank = rank;
+			best = [type, media];
+		}
+	}
+	return best;
+}
+
 /** The JSON media schema of a content map (`application/json`, else any `+json`). */
 function jsonSchemaOf(content: unknown): unknown {
 	if (!isRecord(content)) return undefined;
-	const entries = Object.entries(content);
+	const exact = bestJsonMedia(content);
 	const pick =
-		entries.find(([t]) => jsonMediaSpecificity(t) === 3) ??
-		entries.find(([t]) => /[/+]json\b/i.test(t));
+		exact && jsonMediaSpecificity(exact[0]) === 3
+			? exact
+			: Object.entries(content)
+					.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+					.find(([t]) => /[/+]json\b/i.test(t));
 	return pick && isRecord(pick[1]) ? pick[1].schema : undefined;
 }
 
@@ -581,16 +633,9 @@ export function requestBodyIsSupported(doc: Json, op: Json): boolean {
 	const entries = Object.entries(body.content);
 	if (entries.length === 0) return body.required !== true;
 	// OpenAPI selects the most specific entry that matches the sent type.
-	let best: unknown;
-	let bestRank = 0;
-	for (const [type, media] of entries) {
-		const rank = jsonMediaSpecificity(type);
-		if (rank > bestRank) {
-			bestRank = rank;
-			best = media;
-		}
-	}
-	if (bestRank === 0) return false;
+	const pick = bestJsonMedia(body.content);
+	if (!pick) return false;
+	const best = pick[1];
 	return schemaAcceptsObject(
 		doc,
 		isRecord(best) ? best.schema : undefined,
