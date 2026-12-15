@@ -270,6 +270,33 @@ function commandContext({
 }
 
 /**
+ * The `--profile` value the final parser will select, read before any
+ * command's flag table is known: last occurrence wins, and a value after the
+ * verb overrides one given before it (`--profile x` or `--profile=x`).
+ */
+function earlyProfileFlag(
+	globals: Record<string, unknown>,
+	rest: readonly string[],
+): string | undefined {
+	let profile =
+		typeof globals.profile === "string" ? globals.profile : undefined;
+	for (let i = 0; i < rest.length; i++) {
+		const token = rest[i];
+		if (token === "--") break;
+		if (token.startsWith("--profile=")) {
+			profile = token.slice("--profile=".length);
+		} else if (token === "--profile") {
+			const next = rest[i + 1];
+			if (next !== undefined && !next.startsWith("-")) {
+				profile = next;
+				i++;
+			}
+		}
+	}
+	return profile;
+}
+
+/**
  * Main CLI handler
  */
 async function main() {
@@ -332,6 +359,11 @@ async function main() {
 	const unsupportedNode = describeUnsupportedNode();
 	if (unsupportedNode) getLogger().warn(unsupportedNode);
 	printSessionNotice();
+
+	// Bind this invocation's --profile before plugin modules are evaluated,
+	// so runtime createClient()/resolveTenantId() calls made at import time
+	// already follow it. Re-bound below from the command's parsed flags.
+	c8ctl.invocationProfile = earlyProfileFlag(stage1.globals, stage1.rest);
 
 	// Load installed plugins, then the runtime extensions (from their cache;
 	// a built-in or plugin command always wins over an extension name).
@@ -582,6 +614,9 @@ async function main() {
 		// resolveClusterConfig() can fall through to CAMUNDA_* env vars,
 		// matching the behaviour of built-in commands.
 		const pluginProfile = str(values.profile) ?? c8ctl.activeProfile;
+		// The runtime's argument-less createClient()/resolveTenantId() must
+		// honour this invocation's --profile like ctx.client does.
+		c8ctl.invocationProfile = str(values.profile);
 		let _pluginClient: ReturnType<typeof createClient> | undefined;
 		const pluginCtx: PluginCtx = {
 			profile: pluginProfile,

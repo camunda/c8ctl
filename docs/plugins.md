@@ -186,7 +186,7 @@ At runtime, the CLI injects a global object via `globalThis.c8ctl` that plugins 
 
 | Method/field                         | Description                                                                              |
 | :----------------------------------- | :--------------------------------------------------------------------------------------- |
-| `createClient(profile?, sdkConfig?)` | Create a Camunda SDK client. Optionally pass a profile name to use specific credentials. |
+| `createClient(profile?, sdkConfig?)` | Create a Camunda SDK client. Without a profile, uses the invocation's `--profile`, then the session profile, then env vars. |
 | `resolveTenantId(profile?)`          | Resolve the active tenant ID using the same fallback logic as built-in commands.         |
 | `getLogger()`                        | Get the CLI logger instance (respects the current output mode).                      |
 | `getUserDataDir()`                   | Absolute path of the CLI user data directory (honors `C8CTL_DATA_DIR`).             |
