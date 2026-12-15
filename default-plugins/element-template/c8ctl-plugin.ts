@@ -193,34 +193,41 @@ export const metadata = {
 			subcommands: [
 				{
 					name: "search",
+					positionals: "<query>",
 					description: "Search out-of-the-box element templates",
 				},
 				{
 					name: "info",
+					positionals: "<template>",
 					description:
 						"Show template metadata (id, version, applies-to, description) and a pointer to get-properties",
 				},
 				{
 					name: "get-properties",
+					positionals: "<template> [<name>...]",
 					description:
 						"List settable properties (use --detailed for full detail cards)",
 				},
 				{
 					name: "apply",
+					positionals: "<template> <element-id> [<file.bpmn>]",
 					description: "Apply a Camunda element template to a BPMN element",
 				},
 				{
 					name: "edit",
+					positionals: "<element-id> [<file.bpmn>]",
 					description:
 						"Update a property on an element that already has a template applied, without re-applying it",
 				},
 				{
 					name: "update",
+					positionals: "<template-id> [<element-id>] [<file.bpmn>]",
 					description:
 						"Move all elements of a template to its latest version, or to another template, migrating their values",
 				},
 				{
 					name: "get",
+					positionals: "<template>",
 					description: "Print the raw template JSON to stdout (pipe-friendly)",
 				},
 				{

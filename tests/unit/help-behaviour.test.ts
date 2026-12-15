@@ -354,6 +354,45 @@ describe("CLI behavioural: help (text mode)", () => {
 		}
 	});
 
+	test("feel and element-template help show required arguments in Usage (#1276)", async () => {
+		dataDir = mkdtempSync(join(tmpdir(), "c8ctl-help-test-"));
+		writeFileSync(
+			join(dataDir, "session.json"),
+			JSON.stringify({ outputMode: "text" }),
+		);
+		try {
+			const cases: Array<[string, string[]]> = [
+				["feel", ["c8ctl feel evaluate '<expression>'"]],
+				[
+					"element-template",
+					[
+						"c8ctl element-template search <query>",
+						"c8ctl element-template info <template>",
+						"c8ctl element-template get-properties <template> [<name>...]",
+						"c8ctl element-template apply <template> <element-id> [<file.bpmn>]",
+						"c8ctl element-template edit <element-id> [<file.bpmn>]",
+						"c8ctl element-template update <template-id> [<element-id>] [<file.bpmn>]",
+						"c8ctl element-template get <template>",
+						"c8ctl element-template sync",
+					],
+				],
+			];
+			for (const [command, expectedLines] of cases) {
+				const result = await c8text(dataDir, "help", command);
+				assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+				const usage = result.stdout.split("Usage:")[1] ?? "";
+				const usageLines = usage
+					.split("\n\n")[0]
+					.split("\n")
+					.map((line) => line.trim())
+					.filter(Boolean);
+				assert.deepStrictEqual(usageLines, expectedLines);
+			}
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
 	test("cluster help JSON carries aliases, positionals and sections", async () => {
 		dataDir = mkdtempSync(join(tmpdir(), "c8ctl-help-test-"));
 		try {
