@@ -696,6 +696,27 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		],
 	},
 	{
+		name: "class of only escaped ! and ^ ([\\!^].bpmn, [\\^!].bpmn)",
+		patterns: ["[\\!^]x.bpmn", "[\\^!]y.bpmn"],
+		expect: [
+			["!x.bpmn", true],
+			["^x.bpmn", true],
+			["ax.bpmn", false],
+			["!y.bpmn", true],
+			["^y.bpmn", true],
+			["ay.bpmn", false],
+		],
+	},
+	{
+		name: "class of only ! and ^ plus a hyphen ([\\!^-]z.bpmn)",
+		patterns: ["[\\!^-]z.bpmn"],
+		expect: [
+			["!z.bpmn", true],
+			["-z.bpmn", true],
+			["az.bpmn", false],
+		],
+	},
+	{
 		name: "escaped ] as a range end ([A-\\]].bpmn)",
 		patterns: ["[A-\\]].bpmn"],
 		expect: [

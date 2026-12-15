@@ -280,9 +280,16 @@ function translateClass(body: string): string {
 		} else if (items[0].length === 1 && items.length === 1) {
 			return hyphen ? `[-${items[0]}]` : items[0];
 		} else {
-			// Only `!`/`^` members: lead with the last range's end, a member anyway.
-			const last = items[items.length - 1];
-			items.unshift(last[last.length - 1]);
+			// Only `!`/`^` members. Lead with a char inside one of the ranges
+			// (the one after its `!`/`^` start); with no range there is no safe
+			// leader, so match the literal members by alternation instead.
+			const range = items.find((it) => it.length > 1);
+			if (!range) {
+				const alts = [...new Set(items)];
+				if (hyphen) alts.push("-");
+				return `@(${alts.join("|")})`;
+			}
+			items.unshift(String.fromCharCode(range.charCodeAt(0) + 1));
 		}
 	}
 	if (!negate && !closeBracket && !hyphen && items.length === 0)
