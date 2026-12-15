@@ -7,10 +7,12 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import {
+	accessSync,
 	closeSync,
 	constants,
 	existsSync,
 	fchmodSync,
+	constants as fsConstants,
 	fstatSync,
 	linkSync,
 	lstatSync,
@@ -1521,7 +1523,11 @@ let seedingWarning: string | undefined;
 /** Whether the data directory itself can be listed. */
 function isDataDirReadable(): boolean {
 	try {
-		readdirSync(getUserDataDir());
+		// Listing (R) is not enough: a 0400 directory lists but cannot be
+		// traversed (X), so reading the files inside it still fails.
+		const dir = getUserDataDir();
+		accessSync(dir, fsConstants.R_OK | fsConstants.X_OK);
+		readdirSync(dir);
 		return true;
 	} catch {
 		return false;
