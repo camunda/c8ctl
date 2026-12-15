@@ -17,7 +17,7 @@ export function sanitizeTerminalText(text: string): string {
 			// unterminated string loses only its introducer (removed below), so
 			// one hostile value cannot swallow the text that follows it.
 			.replace(
-				/(?:\u001b[\]PX^_]|[\u0090\u0098\u009d\u009e\u009f])[^\n\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c)/g,
+				/(?:\u001b[\]PX^_]|[\u0090\u0098\u009d\u009e\u009f])[^\n\u0007\u001b\u0090\u0098\u009c-\u009f]*(?:\u0007|\u001b\\|\u009c)/g,
 				"",
 			)
 			// CSI: ESC [ (or U+009B), parameters, intermediates, final byte.
