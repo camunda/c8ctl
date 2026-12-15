@@ -557,8 +557,17 @@ function classifyDeploymentError(
 	const message = redactCredentialUrls(redactUrlsInText(rawMessage));
 	// Keep the original error as the cause only when nothing was redacted:
 	// its message and stack would carry the credentials.
+	const originalMessage =
+		error instanceof Error
+			? error.message
+			: typeof raw.message === "string"
+				? raw.message
+				: undefined;
 	const changed =
 		message !== rawMessage ||
+		(originalMessage !== undefined &&
+			redactCredentialUrls(redactUrlsInText(originalMessage)) !==
+				originalMessage) ||
 		(rawProblem !== undefined &&
 			JSON.stringify(problem) !== JSON.stringify(rawProblem));
 

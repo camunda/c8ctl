@@ -4,7 +4,7 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -141,4 +141,34 @@ describe("profiles do not print the base URL password", () => {
 			assert.match(out, /leak/);
 			assert.ok(!out.includes(SECRET), out);
 		}));
+});
+
+describe("profile imports do not echo the base URL password", () => {
+	const baseUrl = `http://user:${SECRET}@127.0.0.1:9`;
+	for (const mode of ["--from-env", "--from-file"]) {
+		for (const json of [true, false]) {
+			test(`${mode} (${json ? "--json" : "text"})`, () =>
+				withDataDir(async (dir) => {
+					const envFile = join(dir, "cluster.env");
+					writeFileSync(envFile, `CAMUNDA_BASE_URL=${baseUrl}\n`);
+					const result = await c8WithOptions(
+						{
+							env: {
+								C8CTL_DATA_DIR: dir,
+								...(mode === "--from-env" ? { CAMUNDA_BASE_URL: baseUrl } : {}),
+							},
+						},
+						"add",
+						"profile",
+						"leak",
+						...(mode === "--from-env" ? [mode] : [mode, envFile]),
+						...(json ? ["--json"] : []),
+					);
+					const out = result.stdout + result.stderr;
+					assert.equal(result.status, 0, out);
+					assert.match(out, /leak/);
+					assert.ok(!out.includes(SECRET), out);
+				}));
+		}
+	}
 });
