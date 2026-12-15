@@ -215,7 +215,7 @@ export const metadata = {
 				},
 				{
 					name: "edit",
-					positionals: "<element-id> [<file.bpmn>]",
+					positionals: "<element-id> [<file.bpmn>] --set name=value",
 					description:
 						"Update a property on an element that already has a template applied, without re-applying it",
 				},

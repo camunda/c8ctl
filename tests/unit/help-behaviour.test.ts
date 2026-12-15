@@ -354,7 +354,7 @@ describe("CLI behavioural: help (text mode)", () => {
 		}
 	});
 
-	test("feel and element-template help show required arguments in Usage (#1276)", async () => {
+	test("feel and element-template help show required arguments in Usage", async () => {
 		dataDir = mkdtempSync(join(tmpdir(), "c8ctl-help-test-"));
 		writeFileSync(
 			join(dataDir, "session.json"),
@@ -370,7 +370,7 @@ describe("CLI behavioural: help (text mode)", () => {
 						"c8ctl element-template info <template>",
 						"c8ctl element-template get-properties <template> [<name>...]",
 						"c8ctl element-template apply <template> <element-id> [<file.bpmn>]",
-						"c8ctl element-template edit <element-id> [<file.bpmn>]",
+						"c8ctl element-template edit <element-id> [<file.bpmn>] --set name=value",
 						"c8ctl element-template update <template-id> [<element-id>] [<file.bpmn>]",
 						"c8ctl element-template get <template>",
 						"c8ctl element-template sync",
