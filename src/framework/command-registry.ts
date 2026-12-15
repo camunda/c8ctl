@@ -3117,10 +3117,22 @@ export function resolveAlias(resource: string): string {
  * returns the first match. Use VERB_ALIASES directly for multi-target aliases.
  */
 export function getCommandDef(verb: string): CommandDef | undefined {
-	const direct = COMMAND_REGISTRY_BY_VERB[verb];
+	const direct = lookupCommandDef(verb);
 	if (direct) return direct;
+	if (!Object.hasOwn(VERB_ALIASES, verb)) return undefined;
 	const targets = VERB_ALIASES[verb];
-	return targets ? COMMAND_REGISTRY_BY_VERB[targets[0]] : undefined;
+	return targets.length > 0 ? lookupCommandDef(targets[0]) : undefined;
+}
+
+/**
+ * Look up a canonical verb's definition. Only own registry keys count, so
+ * words like `constructor` or `toString` (inherited from `Object.prototype`)
+ * are unknown verbs rather than crashing lookups.
+ */
+export function lookupCommandDef(verb: string): CommandDef | undefined {
+	return Object.hasOwn(COMMAND_REGISTRY_BY_VERB, verb)
+		? COMMAND_REGISTRY_BY_VERB[verb]
+		: undefined;
 }
 
 /**
@@ -3153,7 +3165,7 @@ export function resolveVerbAlias(verb: string, resource?: string): string {
 	if (resource) {
 		const normalizedResource = resolveAlias(resource);
 		for (const candidate of targets) {
-			const def = COMMAND_REGISTRY_BY_VERB[candidate];
+			const def = lookupCommandDef(candidate);
 			if (def?.resources?.includes(normalizedResource)) {
 				return candidate;
 			}

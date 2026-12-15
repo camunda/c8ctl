@@ -20,9 +20,9 @@
 
 import {
 	COMMAND_REGISTRY,
-	COMMAND_REGISTRY_BY_VERB,
 	type CommandDef,
 	type FlagDef,
+	lookupCommandDef,
 	type PositionalDef,
 	RESOURCE_ALIASES,
 	resolveVerbAlias,
@@ -106,10 +106,10 @@ export function resolveHelpVerb(
 	word: string,
 	resource?: string,
 ): string | undefined {
-	if (COMMAND_REGISTRY_BY_VERB[word]) return word;
+	if (lookupCommandDef(word)) return word;
 	// Resource-aware, like dispatch: `rm plugin` → `unload`, `rm profile` → `remove`.
 	const aliased = resolveVerbAlias(word, resource);
-	if (aliased !== word && COMMAND_REGISTRY_BY_VERB[aliased]) return aliased;
+	if (aliased !== word && lookupCommandDef(aliased)) return aliased;
 	for (const [verb, def] of registryEntries()) {
 		if (def.aliases?.includes(word)) return verb;
 	}
@@ -312,7 +312,7 @@ function resourceChildren(verb: string, def: CommandDef): HelpChildJson[] {
  * flags and examples.
  */
 export function buildVerbHelp(verb: string): HelpLevel | undefined {
-	const def = COMMAND_REGISTRY_BY_VERB[verb];
+	const def = lookupCommandDef(verb);
 	if (!def) return undefined;
 	const description = def.helpDescription ?? def.description;
 	const hasResources = def.resources.length > 0;
@@ -377,7 +377,7 @@ export function buildResourceHelp(
 	verb: string,
 	word: string,
 ): HelpLevel | undefined {
-	const def = COMMAND_REGISTRY_BY_VERB[verb];
+	const def = lookupCommandDef(verb);
 	if (!def) return undefined;
 	const resource = resolveHelpResource(def, word);
 	if (resource === undefined) return undefined;
