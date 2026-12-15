@@ -1078,6 +1078,37 @@ describe("extension lifecycle through the CLI", () => {
 		assert.strictEqual(again[0]?.updated, false);
 	});
 
+	test("help and catalog strip escape sequences from spec text", async () => {
+		servedSpec = specJson(
+			"List \u001b[31mRED\u001b[0m \u001b]52;c;SGVsbG8=\u0007\u001b]0;TITLE\u0007invoices\u009b2J\r",
+		);
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		for (const args of [
+			["billing", "--help"],
+			["billing", "invoices", "--help"],
+			["billing", "invoices", "search", "--help"],
+			["catalog"],
+		]) {
+			const out = (await ok(...args)).stdout;
+			assert.match(out, /List RED invoices/, `c8ctl ${args.join(" ")}`);
+			assert.doesNotMatch(
+				out,
+				// biome-ignore lint/suspicious/noControlCharactersInRegex: the test looks for them.
+				/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/,
+				`c8ctl ${args.join(" ")} printed a control character`,
+			);
+		}
+		// JSON escapes the bytes and keeps the spec's text as it is.
+		const catalogJson = (await ok("catalog", "--json")).stdout;
+		assert.match(catalogJson, /\\u001b\[31mRED/);
+	});
+
 	/** The billing spec with a path-relative server (`api`). */
 	function pathRelativeSpec(): string {
 		return JSON.stringify({
