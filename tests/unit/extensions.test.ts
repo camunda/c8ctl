@@ -2329,6 +2329,31 @@ describe("extension field trees stay bounded and media choice is order-independe
 		assert.strictEqual(countFields(ops[0]?.response?.fields), 2);
 	});
 
+	test("an ignored OpenAPI 3.0 $ref sibling does not hide a recursion", async () => {
+		const spec = specWith(
+			{
+				A: {
+					type: "object",
+					properties: {
+						v: { type: "string" },
+						next: { oneOf: [{ $ref: "#/components/schemas/A" }] },
+					},
+				},
+				W: {
+					allOf: [
+						{
+							$ref: "#/components/schemas/A",
+							properties: { ignored: { type: "string" } },
+						},
+					],
+				},
+			},
+			"W",
+		);
+		const ops = await specOperations({ ...spec, openapi: "3.0.3" });
+		assert.strictEqual(countFields(ops[0]?.response?.fields), 2);
+	});
+
 	test("an application/* body beats a vendor +json entry", async () => {
 		const spec = {
 			...specWith({}, "X"),

@@ -283,9 +283,16 @@ function schemaFields(
 	// A node is identified by the schemas that contribute its properties
 	// (wrappers without own properties do not count). Repeating an
 	// ancestor's exact set is a recursion; a base shared through `allOf`
-	// with different siblings, or referenced on its own, is not.
+	// with different siblings, or referenced on its own, is not. A `$ref`
+	// whose sibling properties are ignored (OpenAPI 3.0) contributes none.
+	const siblingsApply = refSiblingsApply(doc);
 	const contributors = new Set(
-		[...done.keys()].filter((k) => isRecord(k) && isRecord(k.properties)),
+		[...done.keys()].filter(
+			(k) =>
+				isRecord(k) &&
+				isRecord(k.properties) &&
+				(siblingsApply || typeof k.$ref !== "string"),
+		),
 	);
 	const repeats = (a: ReadonlySet<unknown>): boolean =>
 		a.size === contributors.size && [...a].every((k) => contributors.has(k));
