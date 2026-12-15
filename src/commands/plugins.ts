@@ -42,7 +42,11 @@ import {
 	readHostRequirement,
 	removePluginFromRegistry,
 } from "../framework/index.ts";
-import { getPackageNameFromTarball, npm } from "../utils/index.ts";
+import {
+	getPackageNameFromTarball,
+	normalizePluginSourceSpec,
+	npm,
+} from "../utils/index.ts";
 
 export { getInstalledPluginVersion, getVersionFromSource };
 
@@ -446,7 +450,8 @@ function getInstalledPluginNames(pluginsDir: string): Set<string> {
 /**
  * Whether the store manifest spec `spec` installs the source `url`. File specs
  * are compared as resolved paths (npm records them relative to the store);
- * other specs as text, ignoring npm's `git+` prefix.
+ * other specs after `normalizePluginSourceSpec` (npm records hosted git
+ * sources as `github:o/repo`).
  */
 function specMatchesSource(
 	spec: string,
@@ -480,8 +485,7 @@ function specMatchesSource(
 		};
 		return real(specPath) === real(sourcePath);
 	}
-	const norm = (s: string) => s.replace(/^git\+/i, "").replace(/\/+$/, "");
-	return norm(trimmed) === norm(url.trim());
+	return normalizePluginSourceSpec(trimmed) === normalizePluginSourceSpec(url);
 }
 
 /**
@@ -515,7 +519,15 @@ function extractPackageNameFromUrl(
 	});
 	if (bySpec.length === 1) return bySpec[0];
 
-	const registered = new Set(getRegisteredPlugins().map((p) => p.name));
+	const registeredEntries = getRegisteredPlugins();
+	// A reload of a registered source: the entry that recorded this source.
+	const bySource = registeredEntries.filter(
+		(p) =>
+			normalizePluginSourceSpec(p.source) === normalizePluginSourceSpec(url),
+	);
+	if (bySource.length === 1) return bySource[0].name;
+
+	const registered = new Set(registeredEntries.map((p) => p.name));
 	const added = dependencyNames.filter((dependencyName) => {
 		const pkgPath = resolvePackagePath(nodeModulesPath, dependencyName);
 		const name = getPackageName(pkgPath);
@@ -531,7 +543,8 @@ function extractPackageNameFromUrl(
 	}
 
 	throw new Error(
-		`Could not determine which plugin ${url} installed; the plugin registry was not changed`,
+		`Could not determine which plugin ${url} installed, so it was not registered. ` +
+			"npm already installed it into the plugin store; run 'c8ctl sync plugin' to bring the store back in line with the plugin registry",
 	);
 }
 
