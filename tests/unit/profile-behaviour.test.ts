@@ -28,6 +28,25 @@ describe("CLI behavioural: list profiles", () => {
 		assert.ok(result.stdout.includes("URL"), 'Expected "URL" column header');
 	});
 
+	test("with no profiles, hints at a command that exists (#1277)", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-no-profiles-"));
+		try {
+			const env = { C8CTL_DATA_DIR: dataDir };
+			const removed = await c8WithEnv(env, "remove", "profile", "local");
+			assert.strictEqual(removed.status, 0, `stderr: ${removed.stderr}`);
+			const result = await c8WithEnv(env, "list", "profiles");
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			const output = result.stdout + result.stderr;
+			assert.ok(
+				output.includes("c8ctl add profile <name> --baseUrl <cluster-url>"),
+				`Expected the add profile hint, got: ${output}`,
+			);
+			assert.ok(!output.includes("profiles add"), output);
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
 	/**
 	 * List profiles with a `modeler:Local` session, the given Modeler
 	 * connections and c8ctl profiles; returns the names of the marked rows.

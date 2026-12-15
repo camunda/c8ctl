@@ -40,7 +40,7 @@ async function listProfiles(): Promise<void> {
 		logger.info("No profiles configured", { essential: true });
 		logger.info("");
 		logger.info(
-			"Add a profile with: c8ctl profiles add <name> --url <cluster-url>",
+			"Add a profile with: c8ctl add profile <name> --baseUrl <cluster-url>",
 		);
 		logger.info(
 			'Or configure connections in Camunda Modeler and they will appear with "modeler:" prefix.',
