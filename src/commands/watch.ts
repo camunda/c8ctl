@@ -795,6 +795,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			target !== watchedRoot &&
 			hasSymlinkBelow(watchedRoot, target)
 		) {
+			quietRescanStats.delete(key);
 			ledger.forget(key);
 			return;
 		}
@@ -838,6 +839,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			// Not deployed: the next report must deploy. Deployed content
 			// other than the claim (a save landed in between) is recorded as
 			// submitted, so the recheck below skips it if still on disk.
+			quietRescanStats.delete(key);
 			if (!ok) ledger.forget(key);
 			else if (drifted && lastSubmitted)
 				ledger.recordSubmitted(key, claimed, lastSubmitted, realIdentity);
@@ -1641,6 +1643,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					// the claim and the deploy's read) is not what was recorded.
 					// Deployed content other than the claim is recorded as
 					// submitted, so the recheck below skips it if still on disk.
+					quietRescanStats.delete(debounceKey);
 					if (!deployed) ledger.forget(debounceKey);
 					else if (drifted && lastSubmitted)
 						ledger.recordSubmitted(

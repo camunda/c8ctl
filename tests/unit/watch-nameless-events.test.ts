@@ -564,3 +564,64 @@ async function detect(
 		await watch.cleanup();
 	}
 }
+
+describe("watch: quiet nameless rescans", () => {
+	test("skip unchanged files, yet deploy a later edit, also after an in-flight deploy", {
+		timeout: TEST_TIMEOUT_MS,
+	}, async () => {
+		const dir = join(testDir, "q");
+		mkdirSync(join(dir, "src"), { recursive: true });
+		writeFileSync(join(dir, "camunda.json"), "{}");
+		writeFileSync(join(dir, ".c8ignore"), "noise.log\n");
+		const file = join(dir, "src", "a.bpmn");
+		writeFileSync(file, "<bpmn v='1'/>");
+		const mock = await startMockCluster();
+		const watch = startWatchProcess({
+			watchDir: dir,
+			dataDir: join(testDir, ".c8ctl-data"),
+			extraArgs: ["--force", "--project"],
+			nodeArgs: ["--import", NAMELESS_WATCH],
+			env: { C8CTL_WATCH_NO_RECONCILE: "1", CAMUNDA_BASE_URL: mock.baseUrl },
+		});
+		let n = 0;
+		const noise = setInterval(() => {
+			writeFileSync(join(dir, "noise.log"), String(n++));
+		}, 50);
+		try {
+			await waitForOutput(watch, /Watching for changes/, 0);
+			// Rescans while a deploy of the key is in flight must not
+			// suppress later edits once it completes.
+			const release = mock.holdNextDeployment();
+			const base = mock.deployments.length;
+			writeFileSync(file, "<bpmn v='2'/>");
+			assert.ok(
+				await pollUntil(
+					async () => mock.deployments.length > base,
+					EVENT_DEADLINE_MS,
+					20,
+				),
+				`No deployment:\n${watch.getOutput()}`,
+			);
+			await new Promise((r) => setTimeout(r, 600));
+			release();
+			await new Promise((r) => setTimeout(r, 1500));
+			const settled = mock.deployments.length;
+			// Unrelated noise alone deploys nothing.
+			await new Promise((r) => setTimeout(r, 1500));
+			assert.strictEqual(mock.deployments.length, settled, watch.getOutput());
+			writeFileSync(file, "<bpmn v='3'/>");
+			assert.ok(
+				await pollUntil(
+					async () => mock.deployments.length > settled,
+					EVENT_DEADLINE_MS,
+					20,
+				),
+				`Later edit was not deployed:\n${watch.getOutput()}`,
+			);
+		} finally {
+			clearInterval(noise);
+			await watch.cleanup();
+			await mock.close();
+		}
+	});
+});
