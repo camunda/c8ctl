@@ -132,6 +132,29 @@ describe("skip-count ratchet", () => {
 		);
 	});
 
+	test("counts skip options composed into runner options by other calls", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'test("a", Object.assign({}, { skip: true }), () => {});',
+					'it("b", merge(base, wrap({ todo: true })), () => {});',
+					"const opts = Object.assign({}, { skip: isWin });",
+					'test("c", opts, () => {});',
+					"const inner = merge({ todo });",
+					"const outer = { ...inner, timeout: 5 };",
+					'describe("d", outer, () => {});',
+					"let later;",
+					"later = Object.assign({}, { skip: 1 });",
+					'test("e", later, () => {});',
+					'test("f", cond ? merge({ skip: true }) : {}, () => {});',
+					"const lines = filterOutput(out, { skip: isProgressLine });",
+					'test("g", () => { assert.ok(lines); helper({ skip: x }); });',
+				].join("\n"),
+			),
+			6,
+		);
+	});
+
 	test("counts skip options passed to runner modifiers", () => {
 		assert.strictEqual(
 			countSkipSites(
