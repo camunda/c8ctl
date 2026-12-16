@@ -274,8 +274,16 @@ function unescapeClass(cls: string): string {
 		let start = from;
 		// Visit only the special characters inside the range, never every
 		// code point: a wide range such as `一-龥` stays a constant-time cut.
+		// A backslash cannot be written as a member, only spanned by a range.
+		// When the range reaches from `[` to `_`, keep `[-_` whole (its `]`
+		// and `^` are inner points, so literal) and cut only outside it.
+		const bridge = from <= 0x5b && to >= 0x5f;
 		for (const c of SPECIAL_CODES) {
 			if (c < from || c > to) continue;
+			if (bridge && c >= 0x5c && c <= 0x5e) {
+				if (c === 0x5c) singles.add("]").add("^");
+				continue;
+			}
 			const ch = String.fromCodePoint(c);
 			emit(start, c - 1);
 			if (ch !== "\\") singles.add(ch);

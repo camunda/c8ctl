@@ -111,6 +111,18 @@ c8 deploy deploy-scenario-escaped --dry-run --json
 {"body": {"resources": [{"name": "mx.bpmn"}]}}
 ```
 
+```expect not-contains
+ax.bpmn
+```
+
+```expect not-contains
+-x.bpmn
+```
+
+```expect not-contains
+zx.bpmn
+```
+
 ### Several explicit files
 
 ```sh
