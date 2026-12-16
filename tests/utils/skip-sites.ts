@@ -8,182 +8,208 @@
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
+import ts from "typescript-compiler-api";
 
 export const SKIP_SCAN_ROOTS = ["tests"];
 
-// Property `skip:` / `todo:`, shorthand `{ skip }` / `, todo,`, and
-// `.skip(` / `.todo(` calls. Matched on code with strings, template text,
-// regex literals and comments blanked out (`codeOnly`).
-// An option property is not counted when its object literal is passed directly
-// to a call of something other than a test runner (`filter(out, { skip: fn })`):
-// that is an unrelated `skip` option. Objects stored in variables, spread or
-// passed to `test`/`it`/`describe`/`suite` (`t.test`, `test.only` too) still count, so
-// `const posixOnly = { skip: … }` cannot hide a skip.
-const SKIP_SITE =
-	/\b(?:skip|todo)\s*:|[{,]\s*(?:skip|todo)\s*(?=[,}])|\.(?:skip|todo)\s*\(/g;
-const RUNNER_CALLEE =
-	/(?:^|[^\w$.]|\.)(?:test|it|describe|suite)(?:\s*\.\s*(?:only|skip|todo))?\s*$/;
+const TEST_RUNNER_NAMES = new Set(["test", "it", "describe", "suite"]);
+const TEST_RUNNER_MODIFIERS = new Set(["only", "skip", "todo"]);
 
-/** Index of the `{` enclosing `at`, or -1. */
-function enclosingBrace(code: string, at: number): number {
-	let depth = 0;
-	for (let k = at - 1; k >= 0; k--) {
-		const c = code[k];
-		if (c === "}" || c === ")" || c === "]") depth++;
-		else if (c === "(" || c === "[") depth--;
-		else if (c === "{") {
-			if (depth === 0) return k;
-			depth--;
-		}
-		if (depth < 0) return -1;
-	}
-	return -1;
+function isCallable(node: ts.Node): node is ts.FunctionLikeDeclaration {
+	return (
+		ts.isFunctionDeclaration(node) ||
+		ts.isFunctionExpression(node) ||
+		ts.isArrowFunction(node)
+	);
 }
 
-/** Whether the `{` at `brace` is a direct argument of a non-test-runner call. */
-function isOtherCallArgument(code: string, brace: number): boolean {
-	let depth = 0;
-	for (let k = brace - 1; k >= 0; k--) {
-		const c = code[k];
-		if (c === ")" || c === "]" || c === "}") depth++;
-		else if (c === "[" || c === "{") {
-			if (depth === 0) return false;
-			depth--;
-		} else if (c === "(") {
-			if (depth === 0) {
-				const before = code.slice(0, k);
-				return /[\w$]\s*$/.test(before) && !RUNNER_CALLEE.test(before);
+function callableName(node: ts.FunctionLikeDeclaration): string | undefined {
+	if (
+		(ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) &&
+		node.name
+	) {
+		return node.name.text;
+	}
+	if (
+		node.parent &&
+		ts.isVariableDeclaration(node.parent) &&
+		ts.isIdentifier(node.parent.name)
+	) {
+		return node.parent.name.text;
+	}
+	return undefined;
+}
+
+function isRunnerCall(
+	call: ts.CallExpression,
+	runnerNames: ReadonlySet<string>,
+): boolean {
+	const expression = call.expression;
+	if (ts.isIdentifier(expression)) return runnerNames.has(expression.text);
+	if (!ts.isPropertyAccessExpression(expression)) return false;
+	const member = expression.name.text;
+	if (TEST_RUNNER_NAMES.has(member)) {
+		return ts.isIdentifier(expression.expression);
+	}
+	return (
+		TEST_RUNNER_MODIFIERS.has(member) &&
+		ts.isIdentifier(expression.expression) &&
+		runnerNames.has(expression.expression.text)
+	);
+}
+
+function referencedRunner(call: ts.CallExpression): string | undefined {
+	const expression = call.expression;
+	if (ts.isIdentifier(expression)) return expression.text;
+	if (!ts.isPropertyAccessExpression(expression)) return undefined;
+	const member = expression.name.text;
+	if (
+		(TEST_RUNNER_NAMES.has(member) || TEST_RUNNER_MODIFIERS.has(member)) &&
+		ts.isIdentifier(expression.expression)
+	) {
+		return TEST_RUNNER_MODIFIERS.has(member)
+			? expression.expression.text
+			: member;
+	}
+	return undefined;
+}
+
+function runnerNamesIn(source: ts.SourceFile): Set<string> {
+	const runnerNames = new Set(TEST_RUNNER_NAMES);
+	for (const statement of source.statements) {
+		if (
+			!ts.isImportDeclaration(statement) ||
+			!ts.isStringLiteral(statement.moduleSpecifier) ||
+			statement.moduleSpecifier.text !== "node:test" ||
+			!statement.importClause?.namedBindings ||
+			!ts.isNamedImports(statement.importClause.namedBindings)
+		) {
+			continue;
+		}
+		for (const element of statement.importClause.namedBindings.elements) {
+			const imported = element.propertyName?.text ?? element.name.text;
+			if (TEST_RUNNER_NAMES.has(imported)) runnerNames.add(element.name.text);
+		}
+	}
+
+	const wrappers = new Set<string>();
+	const callsByWrapper = new Map<string, Set<string>>();
+	const collect = (node: ts.Node): void => {
+		if (isCallable(node)) {
+			const name = callableName(node);
+			if (name) wrappers.add(name);
+		}
+		if (ts.isCallExpression(node)) {
+			let owner = node.parent;
+			while (owner && !isCallable(owner)) owner = owner.parent;
+			const name = owner ? callableName(owner) : undefined;
+			const target = referencedRunner(node);
+			if (name && target) {
+				const calls = callsByWrapper.get(name) ?? new Set<string>();
+				calls.add(target);
+				callsByWrapper.set(name, calls);
 			}
-			depth--;
-		} else if (depth === 0 && c === ";") return false;
-	}
-	return false;
-}
-
-/**
- * Replaces the contents of comments, string and template literals (but not
- * template `${…}` expressions) and regex literals with spaces, keeping
- * newlines, so a pattern only matches real syntax.
- */
-export function codeOnly(source: string): string {
-	const out: string[] = [];
-	// Brace depth per open template `${`; a `}` at depth 0 resumes the template.
-	const templates: number[] = [];
-	let i = 0;
-	let last = ""; // last significant code character (for regex detection)
-	const blank = (from: number, to: number) => {
-		for (let k = from; k < to; k++) out.push(source[k] === "\n" ? "\n" : " ");
-	};
-	const template = () => {
-		// i is just after the opening backtick or a closing `}` of `${`.
-		const from = i;
-		while (i < source.length) {
-			const c = source[i];
-			if (c === "\\") i += 2;
-			else if (c === "`") {
-				blank(from, i);
-				out.push("`");
-				i++;
-				last = "`";
-				return;
-			} else if (c === "$" && source[i + 1] === "{") {
-				blank(from, i);
-				out.push("${");
-				i += 2;
-				templates.push(0);
-				last = "{";
-				return;
-			} else i++;
 		}
-		blank(from, source.length);
+		ts.forEachChild(node, collect);
 	};
-	while (i < source.length) {
-		const c = source[i];
-		const next = source[i + 1];
-		if (c === "/" && next === "/") {
-			const end = source.indexOf("\n", i);
-			const to = end < 0 ? source.length : end;
-			blank(i, to);
-			i = to;
-		} else if (c === "/" && next === "*") {
-			const end = source.indexOf("*/", i + 2);
-			const to = end < 0 ? source.length : end + 2;
-			blank(i, to);
-			i = to;
-		} else if (c === "'" || c === '"') {
-			const from = i++;
-			while (i < source.length && source[i] !== c && source[i] !== "\n")
-				i += source[i] === "\\" ? 2 : 1;
-			i++;
-			const to = Math.min(i, source.length);
-			const body = source.slice(from + 1, to - 1);
-			// Keep a quoted `"skip"` / `"todo"` property name (`{ "skip": true }`):
-			// an object-key position (after `{` or `,`) and a following colon, so a
-			// ternary value (`cond ? "skip" : "run"`) is not taken for a key.
+	collect(source);
+
+	let changed = true;
+	while (changed) {
+		changed = false;
+		for (const name of wrappers) {
+			if (runnerNames.has(name)) continue;
 			if (
-				source[to - 1] === c &&
-				(last === "{" || last === ",") &&
-				(body === "skip" || body === "todo") &&
-				/^\s*:/.test(source.slice(to))
+				[...(callsByWrapper.get(name) ?? [])].some((target) =>
+					runnerNames.has(target),
+				)
 			) {
-				out.push(" ", body, " ");
-			} else blank(from, to);
-			last = "a";
-		} else if (c === "`") {
-			out.push("`");
-			i++;
-			template();
-		} else if (
-			c === "/" &&
-			(last === "" || "(,=:[!&|?{};+-*%<>~^".includes(last))
-		) {
-			const from = i++;
-			let inClass = false;
-			while (i < source.length && source[i] !== "\n") {
-				const r = source[i];
-				if (r === "\\") i++;
-				else if (r === "[") inClass = true;
-				else if (r === "]") inClass = false;
-				else if (r === "/" && !inClass) break;
-				i++;
+				runnerNames.add(name);
+				changed = true;
 			}
-			i++;
-			blank(from, Math.min(i, source.length));
-			last = "a";
-		} else if (
-			c === "}" &&
-			templates.length > 0 &&
-			templates[templates.length - 1] === 0
-		) {
-			templates.pop();
-			out.push("}");
-			i++;
-			template();
-		} else {
-			if (templates.length > 0) {
-				if (c === "{") templates[templates.length - 1]++;
-				else if (c === "}") templates[templates.length - 1]--;
-			}
-			out.push(c);
-			if (!/\s/.test(c)) last = /[\w$)\]]/.test(c) ? "a" : c;
-			i++;
 		}
 	}
-	return out.join("");
+	return runnerNames;
+}
+
+function unwrappedExpression(expression: ts.Expression): ts.Expression {
+	if (
+		ts.isParenthesizedExpression(expression) ||
+		ts.isAsExpression(expression) ||
+		ts.isTypeAssertionExpression(expression) ||
+		ts.isNonNullExpression(expression) ||
+		ts.isSatisfiesExpression(expression)
+	) {
+		return unwrappedExpression(expression.expression);
+	}
+	return expression;
+}
+
+function directCallArgument(
+	node: ts.ObjectLiteralExpression,
+): ts.CallExpression | undefined {
+	const expression = unwrappedExpression(node);
+	const parent = expression.parent;
+	if (
+		ts.isCallExpression(parent) &&
+		parent.arguments.some(
+			(argument) => unwrappedExpression(argument) === expression,
+		)
+	) {
+		return parent;
+	}
+	return undefined;
+}
+
+function optionPropertyName(name: ts.PropertyName): string | undefined {
+	if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) return name.text;
+	if (
+		ts.isComputedPropertyName(name) &&
+		ts.isStringLiteralLike(name.expression)
+	) {
+		return name.expression.text;
+	}
+	return undefined;
 }
 
 export function countSkipSites(source: string): number {
-	const code = codeOnly(source);
+	const sourceFile = ts.createSourceFile(
+		"skip-sites.test.ts",
+		source,
+		ts.ScriptTarget.Latest,
+		true,
+		ts.ScriptKind.TS,
+	);
+	const runnerNames = runnerNamesIn(sourceFile);
 	let n = 0;
-	for (const m of code.matchAll(SKIP_SITE)) {
-		if (m[0].startsWith(".")) n++;
-		else {
-			const brace = m[0].startsWith("{")
-				? m.index
-				: enclosingBrace(code, m.index);
-			if (brace < 0 || !isOtherCallArgument(code, brace)) n++;
+	const visit = (node: ts.Node): void => {
+		if (
+			ts.isCallExpression(node) &&
+			ts.isPropertyAccessExpression(node.expression) &&
+			(node.expression.name.text === "skip" ||
+				node.expression.name.text === "todo")
+		) {
+			n++;
+		} else if (ts.isObjectLiteralExpression(node)) {
+			const call = directCallArgument(node);
+			const isOtherCall =
+				call !== undefined && !isRunnerCall(call, runnerNames);
+			if (!isOtherCall) {
+				for (const member of node.properties) {
+					if (
+						(ts.isPropertyAssignment(member) ||
+							ts.isShorthandPropertyAssignment(member)) &&
+						(optionPropertyName(member.name) === "skip" ||
+							optionPropertyName(member.name) === "todo")
+					) {
+						n++;
+					}
+				}
+			}
 		}
-	}
+		ts.forEachChild(node, visit);
+	};
+	visit(sourceFile);
 	return n;
 }
 

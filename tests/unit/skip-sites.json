@@ -39,7 +39,7 @@
 	"tests/unit/modeler-install.test.ts": 77,
 	"tests/unit/open.test.ts": 1,
 	"tests/unit/plugin-host-compat.test.ts": 12,
-	"tests/unit/plugin-limbo-adopt.test.ts": 1,
+	"tests/unit/plugin-limbo-adopt.test.ts": 3,
 	"tests/unit/plugin-not-a-plugin.test.ts": 1,
 	"tests/unit/profile-data-integrity.test.ts": 3,
 	"tests/unit/prompt.test.ts": 3,

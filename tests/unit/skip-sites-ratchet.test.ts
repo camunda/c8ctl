@@ -88,6 +88,19 @@ describe("skip-count ratchet", () => {
 		);
 	});
 
+	test("ignores ternary values and regex literals after return", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'test("a", () => { const label = condition ? "skip" : "run"; });',
+					"test('b', () => { const label = condition ? skip : run; });",
+					"test('c', () => { return /skip:\\s*true/.test(value); });",
+				].join("\n"),
+			),
+			0,
+		);
+	});
+
 	test("ignores skip options passed to non-runner calls", () => {
 		assert.strictEqual(
 			countSkipSites(
@@ -101,6 +114,21 @@ describe("skip-count ratchet", () => {
 				].join("\n"),
 			),
 			4,
+		);
+	});
+
+	test("counts options passed through test wrapper functions", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'import { test as nodeTest } from "node:test";',
+					"function ltest(name, options, fn) { nodeTest(name, options, fn); }",
+					"const wrapped = (name, options, fn) => ltest(name, options, fn);",
+					'ltest("a", { skip: true }, () => {});',
+					'wrapped("b", { todo: true }, () => {});',
+				].join("\n"),
+			),
+			2,
 		);
 	});
 
