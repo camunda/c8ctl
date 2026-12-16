@@ -528,6 +528,21 @@ describe("nullable request-body flags", () => {
 			false,
 		],
 		[
+			"nullable type narrowed by an enum without null",
+			{ type: "string", nullable: true, enum: ["a"] },
+			false,
+		],
+		[
+			"nullable type narrowed by a non-null const",
+			{ type: "integer", nullable: true, const: 1 },
+			false,
+		],
+		[
+			"nullable type with an enum listing null",
+			{ type: "string", nullable: true, enum: ["a", null] },
+			true,
+		],
+		[
 			"nullable type narrowed by a const",
 			{ type: ["integer", "null"], const: 1 },
 			false,

@@ -324,10 +324,11 @@ interface NullableWalk {
 }
 
 function nullableWalk(doc: Json, s: Json, w: NullableWalk): boolean {
-	if (s.nullable === true) return true;
-	// An enum or const without null refuses it, even beside a null type.
+	// An enum or const without null refuses it, even beside a null type
+	// or `nullable: true`, which only adds null to `type`.
 	if (Array.isArray(s.enum) && !s.enum.includes(null)) return false;
 	if ("const" in s && s.const !== null) return false;
+	if (s.nullable === true) return true;
 	if (s.type === "null") return true;
 	if (Array.isArray(s.type)) return s.type.includes("null");
 	// An OpenAPI 3.1 value constraint: null passes only when listed.
