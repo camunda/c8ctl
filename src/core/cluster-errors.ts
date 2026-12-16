@@ -61,7 +61,8 @@ export function redactCredentialUrls(text: string): string {
  * query string.
  */
 export function redactSecretText(text: string): string {
-	return redactCredentialUrls(redactUrlsInText(redactSecretAssignments(text)));
+	// URLs first: assignment redaction can remove the `@` that marks userinfo.
+	return redactSecretAssignments(redactCredentialUrls(redactUrlsInText(text)));
 }
 
 /**

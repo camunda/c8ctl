@@ -182,8 +182,10 @@ const SECRET_ASSIGNMENT = new RegExp(
 		"([A-Za-z0-9_.-]*?(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|bearer[_-]?token))" +
 		String.raw`(["']?\s*[=:]\s*)` +
 		// Double-quoted, single-quoted (backslash escapes allowed in both;
-		// an unterminated quote runs to the end of the line), or bare.
-		String.raw`("(?:[^"\\\n]|\\.)*(?:"|\\?$)|'(?:[^'\\\n]|\\.)*(?:'|\\?$)|[^\s"',;&)}\]]+)`,
+		// an unterminated quote runs to the end of the line), or bare. A bare
+		// value runs to the next whitespace (fail closed: punctuation may be
+		// part of the credential).
+		String.raw`("(?:[^"\\\n]|\\.)*(?:"|\\?$)|'(?:[^'\\\n]|\\.)*(?:'|\\?$)|\S+)`,
 	"gim",
 );
 

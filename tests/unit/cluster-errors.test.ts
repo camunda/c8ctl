@@ -406,6 +406,28 @@ describe("CLI: incomplete OAuth configuration", () => {
 });
 
 describe("credential redaction in nested causes and quoted values", () => {
+	test("URL credentials are redacted before assignments can strip the @", () => {
+		const out = redactSecretText(`GET http://user:p${SECRET}secret=x@host/x`);
+		assert.ok(!out.includes(SECRET), out);
+		assert.ok(!out.includes("user:p"), out);
+	});
+
+	test("bare values with punctuation inside or leading are fully redacted", () => {
+		for (const value of [
+			`ab,${SECRET}`,
+			`ab)${SECRET}`,
+			`;${SECRET}`,
+			`&${SECRET}`,
+			`]}${SECRET}`,
+		]) {
+			const out = redactSecretAssignments(
+				`CAMUNDA_CLIENT_SECRET=${value} tail`,
+			);
+			assert.ok(!out.includes(SECRET), out);
+			assert.match(out, /=\*\*\* tail$/);
+		}
+	});
+
 	const SECRET = "s3cr3t-value";
 
 	test("double-quoted values with escaped quotes are redacted", () => {
