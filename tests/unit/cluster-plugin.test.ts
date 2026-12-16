@@ -17,8 +17,10 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import {
 	C8RUN_BINARY,
+	hostCanFingerprint,
 	installNetworkGuard,
 	liveSelfRecord,
+	NEEDS_REAL_SIGNATURES,
 	plugin,
 	spawnIdleNode,
 	waitForChildStart,
@@ -403,9 +405,7 @@ describe("Cluster Plugin – start spawn errors", () => {
 	});
 
 	test("clears a stale PID record before spawning a replacement cluster", {
-		skip:
-			process.platform === "win32" ||
-			!plugin.platformSupportsProcessSignature(),
+		skip: process.platform === "win32" || !hostCanFingerprint(),
 	}, async () => {
 		const tempDir = mkdtempSync(join(tmpdir(), "c8ctl-test-"));
 		const version = "8.8.0";
@@ -997,7 +997,7 @@ describe("Cluster Plugin – logs, list-remote, install, delete subcommands", ()
 	}
 
 	test("stop --purge waits for a slow-shutting-down cluster and then purges", {
-		skip: process.platform === "win32",
+		skip: process.platform === "win32" || NEEDS_REAL_SIGNATURES,
 	}, async () => {
 		const { cacheDir, dataDirs, slow } = await setupStopPurgeFixture({
 			killOnStop: true,
