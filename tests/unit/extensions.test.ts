@@ -3503,6 +3503,28 @@ describe("a stale active profile does not block an extension call", () => {
 		});
 	}
 
+	test("an unreadable profile store fails instead of ignoring the active profile", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-stale-"));
+		try {
+			const specFile = join(dataDir, "spec.json");
+			writeFileSync(specFile, spec);
+			await addExtension(
+				{ name: "billing", spec: { file: specFile } },
+				{ dataDir },
+			);
+			const profilesFile = join(dataDir, "profiles.json");
+			writeFileSync(profilesFile, "{ not json");
+			const extension = getExtension({ name: "billing" }, { dataDir });
+			assert.throws(
+				() =>
+					resolveExtensionCall({ extension, activeProfile: "p" }, { dataDir }),
+				/corrupt/,
+			);
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
 	test("an explicit missing profile still fails", async () => {
 		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-stale-"));
 		try {

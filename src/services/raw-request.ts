@@ -26,7 +26,6 @@ import {
 	throwIfCancelled,
 } from "../core/index.ts";
 
-/** A query parameter value; an array repeats the parameter. */
 /** Query parameter names whose values are treated as secrets in messages. */
 const SECRET_PARAM =
 	/(token|secret|passw(or)?d|pwd|key|auth|sig(nature)?|credential|session|code)/i;
@@ -72,6 +71,7 @@ export function redactUrls(text: string): string {
 		);
 }
 
+/** A query parameter value; an array repeats the parameter. */
 export type RawQueryValue = string | number | boolean | readonly string[];
 
 export interface RawRequestInput {

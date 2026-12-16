@@ -1162,19 +1162,20 @@ export function resolveExtensionCall(
 	const m = input.extension.manifest;
 	let activeProfile = input.activeProfile;
 	if (input.profile === undefined && activeProfile !== undefined) {
-		try {
-			if (profileExtensionEndpoint(activeProfile, m.name, ctx) !== undefined) {
-				return { profile: activeProfile, profileEndpoint: true };
-			}
-		} catch (error) {
-			if (!(error instanceof C8ctlError)) throw error;
-			// A stale session profile (removed or invalid) must not block the
-			// call: ignore it, as if no profile were active.
+		// A stale session profile (removed) must not block the call: ignore
+		// it, as if no profile were active. Only a missing profile is stale;
+		// any other failure (e.g. a corrupt stored entry) is raised, so the
+		// call never silently moves to another cluster.
+		if (!getProfileOrModeler(activeProfile, ctx)) {
 			emit(ctx, {
 				type: "warning",
-				message: `Ignoring the active profile '${sanitizeTerminalText(activeProfile)}': ${redactUrls(error.message)}`,
+				message: `Ignoring the active profile '${sanitizeTerminalText(activeProfile)}': it was not found.`,
 			});
 			activeProfile = undefined;
+		} else if (
+			profileExtensionEndpoint(activeProfile, m.name, ctx) !== undefined
+		) {
+			return { profile: activeProfile, profileEndpoint: true };
 		}
 	}
 	const selected = input.profile ?? activeProfile;
