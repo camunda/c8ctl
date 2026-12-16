@@ -624,6 +624,71 @@ describe("extension request bodies: only bodies --body can build get commands", 
 					}),
 				},
 			},
+			"/empty-pattern-required": {
+				post: {
+					operationId: "emptyPatternRequired",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {},
+								patternProperties: {},
+								additionalProperties: false,
+								required: ["id"],
+							},
+						},
+					}),
+				},
+			},
+			"/empty-pattern-min": {
+				post: {
+					operationId: "emptyPatternMin",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {},
+								patternProperties: {},
+								additionalProperties: false,
+								minProperties: 1,
+							},
+						},
+					}),
+				},
+			},
+			"/one-of-neutral-overlap": {
+				post: {
+					operationId: "oneOfNeutralOverlap",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{ type: "object", properties: {}, required: [] },
+									{ type: "object", patternProperties: {}, minProperties: 0 },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/read-only-required-max": {
+				post: {
+					operationId: "readOnlyRequiredMax",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {
+									id: { type: "string", readOnly: true },
+									name: { type: "string" },
+								},
+								required: ["id", "name"],
+								maxProperties: 1,
+							},
+						},
+					}),
+				},
+			},
 			"/empty-props-open-required": {
 				post: {
 					operationId: "emptyPropsOpenRequired",
@@ -788,6 +853,10 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			emptyPropsClosed: true,
 			emptyPropsRequired: false,
 			patternPropsRequired: true,
+			emptyPatternRequired: false,
+			emptyPatternMin: false,
+			oneOfNeutralOverlap: false,
+			readOnlyRequiredMax: true,
 			emptyPropsOpenRequired: true,
 			requiredFalse: false,
 			minOverMax: false,
