@@ -1033,8 +1033,8 @@ export function showVerbResources(verb: string): void {
 
 /** The text answer for a help topic that names no command. */
 function showGenericVerbHelp(verb: string): void {
-	console.log(`\nNo detailed help available for: ${verb}`);
-	console.log('Run "c8ctl help" for general usage information.');
+	console.error(`\nNo detailed help available for: ${verb}`);
+	console.error('Run "c8ctl help" for general usage information.');
 }
 
 /**
@@ -1498,9 +1498,11 @@ export async function showCommandHelp(
 			description: `No detailed help available for: ${command}`,
 			next: [jsonHelpCommand([])],
 		} satisfies HelpLevelJson);
+		process.exitCode = 1;
 		return;
 	}
 	showGenericVerbHelp(command);
+	process.exitCode = 1;
 }
 
 // ─── Generated API commands (cluster-api, hub) ───────────────────────────────
