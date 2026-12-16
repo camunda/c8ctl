@@ -1119,7 +1119,22 @@ export function profileExtensionEndpoint(
 	}
 	const entries = stored.extensions;
 	if (!isRecord(entries) || !Object.hasOwn(entries, name)) return undefined;
-	return parseEndpoint(entries[name]);
+	const entry = entries[name];
+	// A malformed entry fails closed: ignoring it would send the request to
+	// another endpoint (the extension's default) with this profile selected.
+	if (
+		!isRecord(entry) ||
+		(entry.baseUrl !== undefined &&
+			(typeof entry.baseUrl !== "string" || entry.baseUrl === "")) ||
+		(entry.auth !== undefined && !isRecord(entry.auth))
+	) {
+		throw new C8ctlError(
+			"invalid-input",
+			`Profile '${profile}' has a malformed endpoint for extension '${name}': 'baseUrl' must be a non-empty string and 'auth' an object.`,
+			{ field: "profile" },
+		);
+	}
+	return parseEndpoint(entry);
 }
 
 export interface ResolveExtensionProfileInput {

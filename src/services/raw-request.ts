@@ -51,13 +51,31 @@ export function redactUrl(url: string): string {
 	} catch {
 		// fall through to the textual redaction
 	}
-	return url
-		.replace(/(^|\/\/|\s)[^/?#@\s]+@/g, "$1***@")
-		.replace(
-			/([?&;]([^=&#\s]*)=)([^&#\s]*)/g,
-			(match, prefix: string, name: string) =>
-				SECRET_PARAM.test(name) ? `${prefix}***` : match,
-		);
+	return redactUserinfo(url).replace(
+		/([?&;]([^=&#\s]*)=)([^&#\s]*)/g,
+		(match, prefix: string, name: string) =>
+			SECRET_PARAM.test(name) ? `${prefix}***` : match,
+	);
+}
+
+/**
+ * `text` with the userinfo (`user:pass@`) of each whitespace-separated token
+ * masked. A linear scan, not a backtracking regex (CodeQL polynomial ReDoS).
+ */
+function redactUserinfo(text: string): string {
+	return text
+		.split(/(\s+)/)
+		.map((token) => {
+			if (/^\s/.test(token)) return token;
+			const scheme = token.indexOf("//");
+			const start = scheme === -1 ? 0 : scheme + 2;
+			let end = start;
+			while (end < token.length && !"/?#".includes(token[end] ?? "")) end++;
+			const at = token.lastIndexOf("@", end - 1);
+			if (at < start || at === start) return token;
+			return `${token.slice(0, start)}***${token.slice(at)}`;
+		})
+		.join("");
 }
 
 /** Every URL in `text` redacted with `redactUrl`. */

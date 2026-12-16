@@ -3543,4 +3543,43 @@ describe("a stale active profile does not block an extension call", () => {
 			rmSync(dataDir, { recursive: true, force: true });
 		}
 	});
+	for (const [label, entry] of [
+		["a non-string baseUrl", { baseUrl: 123, auth: { username: "u" } }],
+		["an empty baseUrl", { baseUrl: "" }],
+		["a non-object auth", { baseUrl: "http://prod.invalid", auth: "x" }],
+		["a non-object entry", "http://prod.invalid"],
+	] as const) {
+		test(`a profile entry with ${label} fails instead of using the default endpoint`, async () => {
+			const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-bad-"));
+			try {
+				const specFile = join(dataDir, "spec.json");
+				writeFileSync(specFile, spec);
+				await addExtension(
+					{ name: "billing", spec: { file: specFile } },
+					{ dataDir },
+				);
+				writeFileSync(
+					join(dataDir, "profiles.json"),
+					JSON.stringify({
+						profiles: [
+							{
+								name: "prod",
+								baseUrl: "http://localhost:1",
+								extensions: { billing: entry },
+							},
+						],
+					}),
+				);
+				const extension = getExtension({ name: "billing" }, { dataDir });
+				assert.throws(
+					() =>
+						resolveExtensionCall({ extension, profile: "prod" }, { dataDir }),
+					(error: unknown) =>
+						error instanceof C8ctlError && error.code === "invalid-input",
+				);
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+	}
 });
