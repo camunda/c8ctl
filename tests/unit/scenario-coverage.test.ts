@@ -1,5 +1,5 @@
 /**
- * Coverage guard for the acceptance scenarios (#1211).
+ * Coverage guard for the acceptance scenarios.
  *
  * Every curated `verb:resource` in COMMAND_REGISTRY, and every flag of it
  * except the global ones, must be exercised by at least one scenario in
@@ -27,9 +27,8 @@ import {
 
 const ALLOWLIST_DIR = join(SCENARIOS_DIR, "coverage-allowlist");
 const ALLOWLIST_REL = "tests/scenarios/coverage-allowlist";
-/** The pre-#1399 single-file allow-list, still read from an older base. */
-const LEGACY_ALLOWLIST_REL =
-	"tests/scenarios/coverage-allowlist.json";
+/** The older single-file allow-list, still read from a base from before the per-command split. */
+const LEGACY_ALLOWLIST_REL = "tests/scenarios/coverage-allowlist.json";
 
 /** The allow-list file an entry belongs in: its command, `:` as `-`. */
 function groupOf(entry: string): string {
@@ -80,6 +79,24 @@ function baseAllowList(): string[] | undefined {
 			encoding: "utf8",
 			stdio: ["ignore", "pipe", "ignore"],
 		});
+	const found = resolveBaseAllowList(git, base);
+	assert.ok(
+		found !== undefined || !required,
+		`base ref origin/${base} is not available; fetch it before running the unit tests`,
+	);
+	return found;
+}
+
+/**
+ * Reads the allow-list from the first of `origin/<base>`, `<base>` that
+ * resolves. A resolved base with neither the directory nor the single file
+ * has an empty allow-list (every entry was removed), so the no-growth check
+ * still runs. `undefined` only when no base ref resolves.
+ */
+function resolveBaseAllowList(
+	git: (args: string[]) => string,
+	base: string,
+): string[] | undefined {
 	for (const ref of [`origin/${base}`, base]) {
 		try {
 			git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
@@ -109,13 +126,9 @@ function baseAllowList(): string[] | undefined {
 				`${ref} allow-list`,
 			);
 		} catch {
-			return undefined; // the base has no allow-list yet
+			return []; // the base has no allow-list: every entry was removed
 		}
 	}
-	assert.ok(
-		!required,
-		`base ref origin/${base} is not available; fetch it before running the unit tests`,
-	);
 	return undefined;
 }
 
@@ -167,6 +180,18 @@ describe("acceptance scenario coverage", () => {
 			[],
 			`These entries are new in tests/scenarios/coverage-allowlist/<command>.json. Cover the command/flag with a scenario instead of allow-listing it:\n  ${added.join("\n  ")}`,
 		);
+	});
+
+	test("a base with no allow-list counts as an empty one", () => {
+		const git = (args: string[]) => {
+			if (args[0] === "rev-parse") return "abc\n";
+			throw new Error("not found");
+		};
+		assert.deepStrictEqual(resolveBaseAllowList(git, "main"), []);
+		const noRef = () => {
+			throw new Error("no ref");
+		};
+		assert.strictEqual(resolveBaseAllowList(noRef, "main"), undefined);
 	});
 
 	test("each allow-list file is sorted, has no duplicates and holds only its command", () => {
