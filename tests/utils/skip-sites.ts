@@ -117,9 +117,12 @@ export function codeOnly(source: string): string {
 			i++;
 			const to = Math.min(i, source.length);
 			const body = source.slice(from + 1, to - 1);
-			// Keep a quoted `"skip"` / `"todo"` property name (`{ "skip": true }`).
+			// Keep a quoted `"skip"` / `"todo"` property name (`{ "skip": true }`):
+			// an object-key position (after `{` or `,`) and a following colon, so a
+			// ternary value (`cond ? "skip" : "run"`) is not taken for a key.
 			if (
 				source[to - 1] === c &&
+				(last === "{" || last === ",") &&
 				(body === "skip" || body === "todo") &&
 				/^\s*:/.test(source.slice(to))
 			) {
