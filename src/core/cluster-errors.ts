@@ -65,22 +65,20 @@ export function redactCredentialUrls(text: string): string {
  * query string.
  */
 export function redactSecretText(text: string): string {
-	// URL and assignment spans are found against the same text and merged,
-	// so neither can hide part of a credential the other covers.
-	const base = redactUrlsInText(text);
-	const urlSpans: RedactionSpan[] = [];
-	for (const m of base.matchAll(CREDENTIAL_URL)) {
+	// Credential-URL and assignment spans are collected from the original
+	// text and merged before any URL normalization, so rewriting a URL can
+	// never erase an assignment key (or vice versa) before its span is found.
+	const spans: RedactionSpan[] = [];
+	for (const m of text.matchAll(CREDENTIAL_URL)) {
 		const start = m.index ?? 0;
-		urlSpans.push({
+		spans.push({
 			start,
 			end: start + m[0].length,
 			replacement: "(redacted URL)",
 		});
 	}
-	return applyRedactionSpans(base, [
-		...urlSpans,
-		...secretAssignmentSpans(base),
-	]);
+	spans.push(...secretAssignmentSpans(text));
+	return redactUrlsInText(applyRedactionSpans(text, spans));
 }
 
 /**

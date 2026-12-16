@@ -471,6 +471,18 @@ describe("credential redaction in nested causes and quoted values", () => {
 		assert.ok(!out.includes("more"), out);
 	});
 
+	test("compact JSON with a URL before a password with @ and spaces hides it", () => {
+		for (const text of [
+			`{"url":"http://h/a?q=1","password":"p@ss ${SECRET} tail"}`,
+			`{"url":"https://h","password":"x@y ${SECRET} tail"}`,
+			`{"a":"http://h/x","clientSecret":"a b@${SECRET} tail"}`,
+		]) {
+			const out = redactSecretText(text);
+			assert.ok(!out.includes(SECRET), out);
+			assert.ok(!out.includes("tail"), out);
+		}
+	});
+
 	test("an unterminated quoted value is redacted to the end of the line", () => {
 		const out = redactSecretAssignments(`secret="${SECRET} rest\nnext line`);
 		assert.equal(out, 'secret="***"\nnext line');
