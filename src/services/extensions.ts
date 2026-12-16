@@ -48,6 +48,7 @@ import {
 	MODELER_PREFIX,
 	type ProfileExtensionAuth,
 	type ProfileExtensionEndpoint,
+	parseHeaderFlags,
 	resolveTarget,
 	saveProfiles,
 	throwIfCancelled,
@@ -1049,6 +1050,49 @@ function parseEndpoint(value: unknown): ProfileExtensionEndpoint | undefined {
 }
 
 /**
+ * Validate a host-supplied header map with the CLI's `--header` rules: an
+ * HTTP token name, no line break in the value, and names that differ only
+ * in case collapse to the last one. Never echoes a value.
+ *
+ * @throws {C8ctlError} `invalid-input` for field `header`.
+ */
+function validateEndpointHeaders(
+	headers: unknown,
+): Record<string, string> | undefined {
+	if (headers === undefined) return undefined;
+	if (!isRecord(headers)) {
+		throw invalid("Headers must be an object of name to value.", "header");
+	}
+	const entries: string[] = [];
+	for (const [name, value] of Object.entries(headers)) {
+		if (typeof value !== "string") {
+			throw invalid(
+				`Header "${sanitizeTerminalText(name)}" must have a string value.`,
+				"header",
+			);
+		}
+		if (name.includes(":") || name.trim() !== name) {
+			throw invalid(
+				`Invalid header "${sanitizeTerminalText(name)}" — not a valid HTTP token (letters, digits, and !#$%&'*+-.^_\`|~ only)`,
+				"header",
+			);
+		}
+		entries.push(`${name}:${value}`);
+	}
+	try {
+		return parseHeaderFlags(entries);
+	} catch (error) {
+		throw invalid(
+			(error instanceof Error ? error.message : String(error)).replace(
+				"--header",
+				"header",
+			),
+			"header",
+		);
+	}
+}
+
+/**
  * The entry of `profile` for extension `name`, if it has one.
  *
  * @throws {C8ctlError} `profile-not-found`.
@@ -1208,7 +1252,12 @@ export async function setExtensionEndpoint(
 	}
 	if (input.auth !== undefined) {
 		const auth = parseEndpoint({ auth: input.auth })?.auth;
-		if (auth) endpoint.auth = auth;
+		if (auth) {
+			const headers = validateEndpointHeaders(input.auth.headers);
+			if (headers !== undefined) auth.headers = headers;
+			else delete auth.headers;
+			endpoint.auth = auth;
+		}
 	}
 	if (endpoint.baseUrl === undefined && endpoint.auth === undefined) {
 		throw invalid(

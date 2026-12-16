@@ -37,6 +37,7 @@ import {
 	callExtensionOperationRequest,
 	getExtension,
 	removeExtension,
+	setExtensionEndpoint,
 } from "../../src/services/extensions.ts";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
@@ -3303,6 +3304,72 @@ describe("extension field trees stay bounded and media choice is order-independe
 		]) {
 			const ops = await specOperations(docFor(content));
 			assert.strictEqual(ops[0]?.cli, null);
+		}
+	});
+});
+
+describe("setExtensionEndpoint validates host-supplied headers", () => {
+	function dataDirWithProfile(): string {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-ext-headers-"));
+		writeFileSync(
+			join(dir, "profiles.json"),
+			JSON.stringify({
+				profiles: [{ name: "p", baseUrl: "http://localhost:1/v2" }],
+			}),
+		);
+		return dir;
+	}
+
+	for (const [label, headers] of [
+		["a name that is not an HTTP token", { "X Bad": "a" }],
+		["a name with a colon", { "X:Bad": "a" }],
+		["a value with a line break", { "X-Ok": "a\r\nInjected: b" }],
+		["a non-string value", { "X-Ok": 1 }],
+	] as const) {
+		test(`rejects ${label} with invalid-input`, async () => {
+			const dataDir = dataDirWithProfile();
+			try {
+				await assert.rejects(
+					setExtensionEndpoint(
+						{
+							profile: "p",
+							name: "ext",
+							// Malformed host input, untyped as a host's JSON would be.
+							auth: JSON.parse(JSON.stringify({ headers })),
+						},
+						{ dataDir },
+					),
+					(error: unknown) =>
+						error instanceof C8ctlError &&
+						error.code === "invalid-input" &&
+						error.field === "header" &&
+						!error.message.includes("Injected"),
+				);
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+	}
+
+	test("keeps only the last of names that differ in case", async () => {
+		const dataDir = dataDirWithProfile();
+		try {
+			await setExtensionEndpoint(
+				{
+					profile: "p",
+					name: "ext",
+					auth: { headers: { "x-key": "1", "X-Key": "2" } },
+				},
+				{ dataDir },
+			);
+			const stored = JSON.parse(
+				readFileSync(join(dataDir, "profiles.json"), "utf8"),
+			);
+			assert.deepStrictEqual(stored.profiles[0].extensions.ext.auth.headers, {
+				"X-Key": "2",
+			});
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
 		}
 	});
 });
