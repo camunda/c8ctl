@@ -12,6 +12,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -79,7 +80,9 @@ describe("packages that are not c8ctl plugins", () => {
 	let dataDir: string;
 
 	beforeEach(() => {
-		root = mkdtempSync(join(tmpdir(), "c8ctl-nokw-"));
+		// realpathSync.native expands Windows 8.3 short names (RUNNER~1):
+		// pathToFileURL encodes "~" as %7E, which npm then reads literally.
+		root = realpathSync.native(mkdtempSync(join(tmpdir(), "c8ctl-nokw-")));
 		dataDir = join(root, "data");
 		mkdirSync(dataDir, { recursive: true });
 	});
