@@ -58,9 +58,9 @@ function createRedactedError(
 function looksLikeUrl(value: string): boolean {
 	const trimmed = value.trim();
 	if (!/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return false;
-	// An explicit `scheme://` value is a URL even when unparseable (e.g. a
-	// space in the host): redactUrl then prints its fallback instead.
-	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return true;
+	// An HTTP(S)-scheme value, or any `scheme:/` value, is a URL even when
+	// unparseable (e.g. `http:/bad host`): redactUrl then prints its fallback.
+	if (/^(?:https?:|[a-z][a-z0-9+.-]*:\/)/i.test(trimmed)) return true;
 	try {
 		new URL(trimmed);
 		return true;

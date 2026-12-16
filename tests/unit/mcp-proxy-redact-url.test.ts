@@ -119,8 +119,10 @@ describe("mcp-proxy redacts cluster URL credentials and query tokens", () => {
 		"http://127.0.0.1:59999/custom?tok=SECRET",
 		"HTTP:/127.0.0.1:59999/custom?tok=SECRET",
 		"http:127.0.0.1:59999/custom?tok=SECRET",
+		"http:/bad host:59999/custom?tok=SECRET",
+		"HTTPS:bad host:59999/custom?tok=SECRET",
 	]) {
-		test(`redacts query token in constructor-time config.hydrated (${address.slice(0, 7)})`, () => {
+		test(`redacts query token in constructor-time config.hydrated (${address.slice(0, 14)})`, () => {
 			dataDir = makeDataDir("text");
 			const secretTok = "hydratedTok5150";
 			const result = spawnSync(
@@ -142,7 +144,8 @@ describe("mcp-proxy redacts cluster URL credentials and query tokens", () => {
 			);
 			assert.strictEqual(result.error, undefined, String(result.error));
 			assert.match(result.stderr, /config\.hydrated/);
-			assert.match(result.stderr, /\?<redacted>/);
+			// Unparseable addresses are replaced whole by the fallback.
+			assert.match(result.stderr, /\?<redacted>|\(redacted URL\)/);
 			assert.ok(!result.stdout.includes(secretTok), result.stdout);
 			assert.ok(!result.stderr.includes(secretTok), result.stderr);
 		});
