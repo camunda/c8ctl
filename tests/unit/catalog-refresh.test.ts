@@ -304,6 +304,7 @@ describe("API catalog refresh", () => {
 		const result = parseJson(refreshed);
 		assert.ok(result && typeof result === "object" && !Array.isArray(result));
 		assert.deepStrictEqual(result.addedOperations, [
+			"createWidgetTag",
 			"getWidget",
 			"searchWidgets",
 		]);
@@ -363,6 +364,44 @@ describe("API catalog refresh", () => {
 		);
 		assert.ok(!(result.stdout + result.stderr).includes("\u001b"));
 		assert.ok(!(result.stdout + result.stderr).includes("\u0007"));
+	});
+
+	test("body-bound positionals are version-checked with request precedence", async () => {
+		await ok("cluster-api", "refresh", "--spec", FIXTURE);
+
+		const positional = await ok(
+			"cluster-api",
+			"widget-tag",
+			"create",
+			"red",
+			"code-value",
+			"7",
+		);
+		assert.match(
+			positional.stdout + positional.stderr,
+			/body field 'name' needs Camunda 8\.11 or later; the cluster runs 8\.9\.0/,
+		);
+		assert.ok(
+			requests.some((r) => r.url === "/v2/widgets/tags/7?code=code-value"),
+		);
+		assert.ok(requests.some((r) => r.body === '{"name":"red"}'));
+
+		requests.length = 0;
+		const overridden = await ok(
+			"cluster-api",
+			"widget-tag",
+			"create",
+			"blue",
+			"code-value",
+			"7",
+			"--body",
+			'{"name":"from-body"}',
+		);
+		assert.match(
+			overridden.stdout + overridden.stderr,
+			/body field 'name' needs Camunda 8\.11 or later; the cluster runs 8\.9\.0/,
+		);
+		assert.ok(requests.some((r) => r.body === '{"name":"blue"}'));
 	});
 
 	test("a refreshed operation is sent raw to the profile's REST base", async () => {

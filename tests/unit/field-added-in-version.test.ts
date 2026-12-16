@@ -226,6 +226,42 @@ describe("field-level addedInVersion in the catalog", () => {
 		);
 	});
 
+	test("versionedInputs checks body-bound positionals but not path/query bindings as body", () => {
+		const bound = {
+			...command,
+			positionals: ["name", "code", "tagId"],
+			params: [
+				{
+					name: "code",
+					in: "query",
+					required: false,
+					addedInVersion: "8.12",
+				},
+				{
+					name: "tagId",
+					in: "path",
+					required: true,
+					addedInVersion: "8.12",
+				},
+			],
+			bodyFieldVersions: {
+				name: "8.11",
+				code: "8.13",
+				tagId: "8.14",
+			},
+		} satisfies typeof command;
+		assert.deepStrictEqual(
+			versionedInputs(bound, {
+				query: {},
+				params: { name: "red", code: "filter", tagId: "7" },
+			}),
+			[
+				{ label: "<code>", addedInVersion: "8.12" },
+				{ label: "body field 'name'", addedInVersion: "8.11" },
+			],
+		);
+	});
+
 	test("isVersionNewer compares on the segments the field names", () => {
 		assert.strictEqual(isVersionNewer("8.10", "8.9.3"), true);
 		assert.strictEqual(isVersionNewer("8.10", "8.10.0-SNAPSHOT"), false);

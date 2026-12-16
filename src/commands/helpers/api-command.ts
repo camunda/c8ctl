@@ -5,9 +5,10 @@
  * its catalogue, its help, and how a command's input is completed, previewed
  * and sent.
  *
- * Path parameters are positionals, query parameters are flags and the body
- * is `--body` (JSON, or `@file`). The command builds one client input; the
- * same value is sent, or previewed by `--dry-run`, so the two cannot drift.
+ * Parameters and body fields may be positionals; query parameters are flags
+ * and the body may also be supplied as `--body` (JSON, or `@file`). The
+ * command builds one client input; the same value is sent or previewed by
+ * `--dry-run`, so the two cannot drift.
  */
 
 import { readFileSync } from "node:fs";
@@ -296,7 +297,7 @@ function bodyFlagValues(
 
 /** A command's input before flattening. */
 export interface ApiInputParts {
-	/** Positional parameters (path, or query bound to a positional), by name. */
+	/** Positional parameters (path, query or body-bound), by name. */
 	readonly params: Record<string, unknown>;
 	/**
 	 * Query parameters given as flags, by name: kept apart from `params` so a
