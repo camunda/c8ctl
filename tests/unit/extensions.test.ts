@@ -36,6 +36,7 @@ import {
 	addExtension,
 	callExtensionOperationRequest,
 	getExtension,
+	listExtensions,
 	removeExtension,
 	resolveExtensionCall,
 	setExtensionEndpoint,
@@ -3376,7 +3377,146 @@ describe("setExtensionEndpoint validates host-supplied headers", () => {
 	});
 });
 
+describe("a malformed stored endpoint entry fails closed", () => {
+	const spec = JSON.stringify({
+		openapi: "3.0.0",
+		info: { title: "t", version: "1" },
+		servers: [{ url: "https://dev-api.example.com/v1" }],
+		paths: {
+			"/invoices": { get: { operationId: "listInvoices", responses: {} } },
+		},
+	});
+
+	async function setup(entry: unknown): Promise<string> {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-malformed-"));
+		const specFile = join(dataDir, "spec.json");
+		writeFileSync(specFile, spec);
+		writeFileSync(
+			join(dataDir, "profiles.json"),
+			JSON.stringify({
+				profiles: [
+					{ name: "dev", baseUrl: "http://localhost:1/v2" },
+					{ name: "prod", baseUrl: "http://localhost:2/v2" },
+				],
+			}),
+		);
+		await addExtension(
+			{ name: "billing", spec: { file: specFile }, profile: "dev" },
+			{ dataDir },
+		);
+		const file = join(dataDir, "profiles.json");
+		const stored = JSON.parse(readFileSync(file, "utf8"));
+		stored.profiles[1].extensions = { billing: entry };
+		writeFileSync(file, JSON.stringify(stored));
+		return dataDir;
+	}
+
+	const rejectsProd = (error: unknown) =>
+		error instanceof C8ctlError &&
+		error.code === "invalid-input" &&
+		error.message.includes("'prod'") &&
+		error.message.includes("'billing'");
+
+	for (const [label, entry] of [
+		["a non-string baseUrl", { baseUrl: 123 }],
+		["an empty baseUrl", { baseUrl: "" }],
+		["a baseUrl with a query string", { baseUrl: "https://x.example/api?a" }],
+		["a non-http baseUrl", { baseUrl: "ftp://x.example/api" }],
+		[
+			"a baseUrl with embedded credentials",
+			{ baseUrl: "https://u:pw@x.example/api" },
+		],
+		["an entry that is not an object", "https://x.example/api"],
+		["a null entry", null],
+		["auth that is not an object", { auth: "secret" }],
+		["a non-string auth field", { auth: { clientId: 1 } }],
+		["an unknown auth strategy", { auth: { authStrategy: "BOGUS" } }],
+		["a non-string header value", { auth: { headers: { "X-Key": 1 } } }],
+		["headers that are not an object", { auth: { headers: "X-Key: 1" } }],
+	] as const) {
+		test(`${label} is an error, not a fallback to another endpoint`, async () => {
+			const dataDir = await setup(entry);
+			try {
+				const extension = getExtension({ name: "billing" }, { dataDir });
+				assert.throws(
+					() =>
+						callExtensionOperationRequest(
+							{
+								extension,
+								operation: "listInvoices",
+								input: {},
+								profile: "prod",
+							},
+							{ dataDir },
+						),
+					rejectsProd,
+				);
+				assert.throws(
+					() =>
+						resolveExtensionCall(
+							{ extension, activeProfile: "prod" },
+							{ dataDir },
+						),
+					rejectsProd,
+				);
+				const [listed] = await listExtensions(
+					{ allProfiles: true },
+					{ dataDir },
+				);
+				assert.strictEqual(listed.profileEndpoints?.length, 1);
+				assert.strictEqual(listed.profileEndpoints?.[0].profile, "prod");
+				assert.ok(listed.profileEndpoints?.[0].error);
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+	}
+
+	for (const [label, auth] of [
+		["a non-string auth field", { clientId: 1 }],
+		["an unknown auth strategy", { authStrategy: "BOGUS" }],
+	] as const) {
+		test(`setExtensionEndpoint rejects ${label} instead of dropping it`, async () => {
+			const dataDir = await setup({});
+			try {
+				await assert.rejects(
+					setExtensionEndpoint(
+						{
+							profile: "prod",
+							name: "billing",
+							// Malformed host input, untyped as a host's JSON would be.
+							auth: JSON.parse(JSON.stringify(auth)),
+						},
+						{ dataDir },
+					),
+					(error: unknown) =>
+						error instanceof C8ctlError &&
+						error.code === "invalid-input" &&
+						error.field === "auth",
+				);
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+	}
+});
+
 describe("URLs in messages never carry credentials", () => {
+	test("redactUrls stays linear on long scheme-like runs", () => {
+		const text = `${"a".repeat(200_000)} ${"a1+.-".repeat(40_000)} ${";?".repeat(100_000)}`;
+		const started = performance.now();
+		assert.strictEqual(redactUrls(text), text);
+		assert.strictEqual(
+			redactUrl(`x ${";?".repeat(100_000)}`),
+			`x ${";?".repeat(100_000)}`,
+		);
+		// A safety net, not a benchmark: a quadratic scan takes minutes here.
+		assert.ok(performance.now() - started < 2_000);
+		assert.strictEqual(
+			redactUrls(`see ${"a".repeat(64)}://u:pw@host/x`),
+			`see ${"a".repeat(64)}://***@host/x`,
+		);
+	});
 	for (const [label, url, secret] of [
 		["userinfo", "https://alice:s3cret@example.com/api", "s3cret"],
 		["a user without password", "https://tok3n@example.com/api", "tok3n"],

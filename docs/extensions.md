@@ -68,7 +68,7 @@ A call resolves its profile and endpoint in this order:
 2. otherwise, for a root-relative spec, the selected profile's host (else the profile the extension was added with), with that profile's credentials;
 3. otherwise, for a URL or file spec, the extension's own API, with the credentials of `--profile`, else of the profile it was added with.
 
-A relative endpoint on a profile without a usable REST address fails with "profile X has no endpoint for extension Y" and sends nothing. `extension list` shows the profile an extension was added with (`Added with`) and, for the selected profile, the effective profile and endpoint; `--all-profiles` also lists every profile's entry (without secrets). The spec cache stays global, keyed by name; `extension list --check` compares the cached spec with its source.
+A relative endpoint on a profile without a usable REST address fails with "profile X has no endpoint for extension Y" and sends nothing. So does a malformed entry (e.g. a hand-edited `profiles.json` with a non-string `baseUrl`): c8ctl never falls back to another endpoint; replace the entry with `set-endpoint` or remove it with `unset-endpoint`. `extension list` shows the profile an extension was added with (`Added with`) and, for the selected profile, the effective profile and endpoint; `--all-profiles` also lists every profile's entry (without secrets), marking a malformed one. The spec cache stays global, keyed by name; `extension list --check` compares the cached spec with its source.
 
 ## List, check and update
 

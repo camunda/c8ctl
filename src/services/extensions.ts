@@ -173,6 +173,8 @@ export interface ProfileEndpointSummary {
 	baseUrl?: string;
 	/** Whether the entry carries its own credentials. */
 	hasAuth: boolean;
+	/** Why the entry is malformed; calls under this profile fail with it. */
+	error?: string;
 }
 
 function invalid(message: string, field: string): C8ctlError {
@@ -1027,32 +1029,79 @@ const AUTH_STRING_FIELDS = [
 	"password",
 ] as const;
 
-/** A well-formed endpoint entry, or undefined (a malformed one is ignored). */
-function parseEndpoint(value: unknown): ProfileExtensionEndpoint | undefined {
-	if (!isRecord(value)) return undefined;
-	const endpoint: ProfileExtensionEndpoint = {};
-	const baseUrl = str(value.baseUrl);
-	if (baseUrl !== undefined && baseUrl !== "") endpoint.baseUrl = baseUrl;
-	if (isRecord(value.auth)) {
-		const raw = value.auth;
-		const auth: ProfileExtensionAuth = {};
-		for (const field of AUTH_STRING_FIELDS) {
-			const v = str(raw[field]);
-			if (v !== undefined) auth[field] = v;
+/**
+ * Endpoint credentials, validated field by field. A malformed field is an
+ * error, never dropped: dropping it would send the request with other
+ * credentials than the ones configured.
+ *
+ * @throws {C8ctlError} `invalid-input` for field `auth` or `header`.
+ */
+function parseEndpointAuth(raw: unknown): ProfileExtensionAuth {
+	if (!isRecord(raw)) {
+		throw invalid("The endpoint's auth must be an object.", "auth");
+	}
+	const auth: ProfileExtensionAuth = {};
+	for (const field of AUTH_STRING_FIELDS) {
+		const v = raw[field];
+		if (v === undefined) continue;
+		if (typeof v !== "string") {
+			throw invalid(`The endpoint's auth ${field} must be a string.`, "auth");
 		}
-		if (
-			isRecord(raw.headers) &&
-			Object.values(raw.headers).every((v) => typeof v === "string")
-		) {
-			auth.headers = Object.fromEntries(
-				Object.entries(raw.headers).map(([k, v]) => [k, String(v)]),
-			);
-		}
+		auth[field] = v;
+	}
+	const headers = validateEndpointHeaders(raw.headers);
+	if (headers !== undefined) auth.headers = headers;
+	if (raw.authStrategy !== undefined) {
 		const strategy = CAMUNDA_AUTH_STRATEGIES.find(
 			(s) => s === raw.authStrategy,
 		);
-		if (strategy) auth.authStrategy = strategy;
-		endpoint.auth = auth;
+		if (!strategy) {
+			throw invalid(
+				`The endpoint's auth strategy must be one of ${CAMUNDA_AUTH_STRATEGIES.join(", ")}.`,
+				"auth",
+			);
+		}
+		auth.authStrategy = strategy;
+	}
+	return auth;
+}
+
+/**
+ * The stored entry of `profile` for extension `name`, validated as
+ * `setExtensionEndpoint` validates it. A malformed entry is an error, never
+ * ignored: ignoring it would send the call to another endpoint (e.g. the
+ * one the extension was added with) with this profile's credentials.
+ *
+ * @throws {C8ctlError} `invalid-input`.
+ */
+function parseStoredEndpoint(
+	value: unknown,
+	profile: string,
+	name: string,
+): ProfileExtensionEndpoint {
+	const shown = sanitizeTerminalText(profile);
+	const fail = (reason: string, field: string) =>
+		invalid(
+			`Profile '${shown}' has a malformed endpoint for extension '${name}': ${reason.replace(/\.?$/, ".")} Replace it with 'c8ctl extension set-endpoint ${name} --profile ${shown} …' or remove it with 'c8ctl extension unset-endpoint ${name} --profile ${shown}'.`,
+			field,
+		);
+	if (!isRecord(value)) throw fail("it is not an object.", "profile");
+	const endpoint: ProfileExtensionEndpoint = {};
+	try {
+		if (value.baseUrl !== undefined) {
+			if (typeof value.baseUrl !== "string") {
+				throw invalid("baseUrl must be a string.", "baseUrl");
+			}
+			endpoint.baseUrl = validateEndpointBaseUrl(value.baseUrl, "baseUrl");
+		}
+		if (value.auth !== undefined) {
+			endpoint.auth = parseEndpointAuth(value.auth);
+		}
+	} catch (error) {
+		if (error instanceof C8ctlError && error.code === "invalid-input") {
+			throw fail(error.message, error.field ?? "profile");
+		}
+		throw error;
 	}
 	return endpoint;
 }
@@ -1119,22 +1168,7 @@ export function profileExtensionEndpoint(
 	}
 	const entries = stored.extensions;
 	if (!isRecord(entries) || !Object.hasOwn(entries, name)) return undefined;
-	const entry = entries[name];
-	// A malformed entry fails closed: ignoring it would send the request to
-	// another endpoint (the extension's default) with this profile selected.
-	if (
-		!isRecord(entry) ||
-		(entry.baseUrl !== undefined &&
-			(typeof entry.baseUrl !== "string" || entry.baseUrl === "")) ||
-		(entry.auth !== undefined && !isRecord(entry.auth))
-	) {
-		throw new C8ctlError(
-			"invalid-input",
-			`Profile '${profile}' has a malformed endpoint for extension '${name}': 'baseUrl' must be a non-empty string and 'auth' an object.`,
-			{ field: "profile" },
-		);
-	}
-	return parseEndpoint(entry);
+	return parseStoredEndpoint(entries[name], profile, name);
 }
 
 export interface ResolveExtensionProfileInput {
@@ -1221,10 +1255,17 @@ export interface SetExtensionEndpointInput {
 	auth?: ProfileExtensionAuth;
 }
 
-function validateEndpointBaseUrl(baseUrl: string): string {
+/**
+ * @param label How the value is named in a message: the flag for input,
+ *   the stored field for a stored entry.
+ */
+function validateEndpointBaseUrl(
+	baseUrl: string,
+	label = "--base-url",
+): string {
 	if (baseUrl.includes("?") || baseUrl.includes("#")) {
 		throw invalid(
-			"--base-url must not carry a query string or fragment; operation paths are appended to it.",
+			`${label} must not carry a query string or fragment; operation paths are appended to it.`,
 			"baseUrl",
 		);
 	}
@@ -1234,19 +1275,19 @@ function validateEndpointBaseUrl(baseUrl: string): string {
 		url = new URL(baseUrl);
 	} catch {
 		throw invalid(
-			`--base-url ${shownUrl(baseUrl)} is neither an http(s) URL nor a root-relative path (/…) on the profile's host.`,
+			`${label} ${shownUrl(baseUrl)} is neither an http(s) URL nor a root-relative path (/…) on the profile's host.`,
 			"baseUrl",
 		);
 	}
 	if (url.protocol !== "https:" && url.protocol !== "http:") {
 		throw invalid(
-			`--base-url must be an http(s) URL or a root-relative path: ${shownUrl(baseUrl)}`,
+			`${label} must be an http(s) URL or a root-relative path: ${shownUrl(baseUrl)}`,
 			"baseUrl",
 		);
 	}
 	if (url.username || url.password) {
 		throw invalid(
-			"--base-url must not carry credentials; set them on the endpoint's auth.",
+			`${label} must not carry credentials; set them on the endpoint's auth.`,
 			"baseUrl",
 		);
 	}
@@ -1292,13 +1333,7 @@ export async function setExtensionEndpoint(
 		endpoint.baseUrl = validateEndpointBaseUrl(input.baseUrl);
 	}
 	if (input.auth !== undefined) {
-		const auth = parseEndpoint({ auth: input.auth })?.auth;
-		if (auth) {
-			const headers = validateEndpointHeaders(input.auth.headers);
-			if (headers !== undefined) auth.headers = headers;
-			else delete auth.headers;
-			endpoint.auth = auth;
-		}
+		endpoint.auth = parseEndpointAuth(input.auth);
 	}
 	if (endpoint.baseUrl === undefined && endpoint.auth === undefined) {
 		throw invalid(
@@ -1388,8 +1423,17 @@ function profileEndpointsOf(
 	const result: ProfileEndpointSummary[] = [];
 	for (const p of loadProfiles(ctx.dataDir)) {
 		if (!isRecord(p.extensions) || !Object.hasOwn(p.extensions, name)) continue;
-		const endpoint = parseEndpoint(p.extensions[name]);
-		if (!endpoint) continue;
+		let endpoint: ProfileExtensionEndpoint;
+		try {
+			endpoint = parseStoredEndpoint(p.extensions[name], p.name, name);
+		} catch (error) {
+			result.push({
+				profile: p.name,
+				hasAuth: false,
+				error: error instanceof Error ? error.message : String(error),
+			});
+			continue;
+		}
 		result.push({
 			profile: p.name,
 			...(endpoint.baseUrl !== undefined && { baseUrl: endpoint.baseUrl }),

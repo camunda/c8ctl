@@ -80,8 +80,9 @@ function redactUserinfo(text: string): string {
 
 /** Every URL in `text` redacted with `redactUrl`. */
 export function redactUrls(text: string): string {
+	// The scheme is bounded so a long scheme-like run scans in linear time.
 	return text
-		.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, (u) => redactUrl(u))
+		.replace(/[a-z][a-z0-9+.-]{0,31}:\/\/[^\s"'<>]+/gi, (u) => redactUrl(u))
 		.replace(
 			/([?&;]([^=?&;#\s]*)=)([^&;#\s]*)/g,
 			(match, prefix: string, name: string) =>

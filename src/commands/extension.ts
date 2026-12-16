@@ -159,9 +159,10 @@ function rawRow(s: ExtensionSummary): Record<string, unknown> {
 		}),
 		...(s.profileEndpoints !== undefined && {
 			"Profile endpoints": s.profileEndpoints
-				.map(
-					(e) =>
-						`${e.profile}=${e.baseUrl ?? "(default)"}${e.hasAuth ? " +auth" : ""}`,
+				.map((e) =>
+					e.error !== undefined
+						? `${e.profile}=(malformed)`
+						: `${e.profile}=${e.baseUrl ?? "(default)"}${e.hasAuth ? " +auth" : ""}`,
 				)
 				.join(", "),
 		}),
