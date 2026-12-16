@@ -551,7 +551,7 @@ export function searchVariablesRequest(
 	tenantId: string | undefined,
 ) {
 	for (const field of ["between", "dateField"] as const) {
-		if (input[field]) {
+		if (input[field] !== undefined) {
 			throw new C8ctlError(
 				"invalid-input",
 				`--${field} is not supported for variables: the API has no date field to filter variables on`,

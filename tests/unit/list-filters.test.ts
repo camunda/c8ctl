@@ -79,3 +79,15 @@ describe("list filters (#1245)", () => {
 		);
 	});
 });
+
+describe("search variable rejects empty unsupported date options (#1245)", () => {
+	for (const field of ["between", "dateField"] as const) {
+		test(`--${field}= is rejected`, () => {
+			assert.throws(
+				() => searchVariablesRequest({ [field]: "" }, "t"),
+				(err: { code?: string; field?: string }) =>
+					err.code === "invalid-input" && err.field === field,
+			);
+		});
+	}
+});
