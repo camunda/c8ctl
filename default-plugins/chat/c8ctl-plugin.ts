@@ -117,20 +117,45 @@ function readToolsTtlMs(env: NodeJS.ProcessEnv): number {
 }
 
 /**
- * Whether a failed tool call may be caused by a stale tool list: the tool is
- * unknown to the gateway, or the arguments do not match its schema.
+ * How to react to a failed tool call that may be caused by a stale tool list.
+ *
+ * - `retry`: the gateway rejected the call before running the tool (the tool
+ *   is unknown, or the arguments fail its input schema), so re-list the tools
+ *   and call it once more.
+ * - `refresh`: the failure may come from a stale list, but the tool may have
+ *   run (e.g. its output failed the output schema): re-list the tools so the
+ *   next LLM request sees them, but never replay the call.
+ * - `none`: an ordinary failure.
  */
-const STALE_TOOL_TEXT =
-	/unknown tool|tool\b.*\bnot found|no such tool|invalid (arguments|params|parameters|input)|schema/i;
+type StaleAction = "retry" | "refresh" | "none";
 
-function isStaleToolError(error: unknown): boolean {
-	if (error instanceof McpError) {
-		return (
-			error.code === ErrorCode.InvalidParams ||
-			error.code === ErrorCode.MethodNotFound
-		);
+/** Failures reported before the tool runs. */
+const PRE_EXECUTION_TEXT =
+	/unknown tool|tool\b.*\bnot found|no such tool|input validation error|invalid (arguments|input)/i;
+/** Failures that may be reported after the tool ran. */
+const POST_EXECUTION_TEXT = /output|structured content/i;
+/** Failures that may point to a changed tool definition. */
+const SCHEMA_TEXT = /schema|invalid (params|parameters)/i;
+
+function classifyStaleText(text: string): StaleAction {
+	if (POST_EXECUTION_TEXT.test(text)) {
+		return /validation|invalid/i.test(text) || SCHEMA_TEXT.test(text)
+			? "refresh"
+			: "none";
 	}
-	return false;
+	if (PRE_EXECUTION_TEXT.test(text)) return "retry";
+	if (SCHEMA_TEXT.test(text)) return "refresh";
+	return "none";
+}
+
+function classifyStaleError(error: unknown): StaleAction {
+	if (!(error instanceof McpError)) return "none";
+	if (error.code === ErrorCode.MethodNotFound) return "retry";
+	if (error.code !== ErrorCode.InvalidParams) return "none";
+	const action = classifyStaleText(error.message);
+	// An InvalidParams error that names no known pre-execution cause is
+	// ambiguous: refresh, but do not replay.
+	return action === "retry" ? "retry" : "refresh";
 }
 
 function readChatConfig(env: NodeJS.ProcessEnv): ChatConfig {
@@ -354,12 +379,12 @@ async function connectTools(
 		listedAt = Date.now();
 	};
 
-	/** Call once; a stale-tool failure is returned as `{ stale }`. */
+	/** Call once; a possibly stale-tool failure is returned as `{ stale }`. */
 	async function callOnce(
 		name: string,
 		args: Record<string, unknown>,
 		signal?: AbortSignal,
-	): Promise<{ text: string; stale: boolean }> {
+	): Promise<{ text: string; stale: StaleAction }> {
 		let result: Awaited<ReturnType<typeof client.callTool>>;
 		try {
 			result = await client.callTool(
@@ -368,9 +393,10 @@ async function connectTools(
 				signal ? { signal } : undefined,
 			);
 		} catch (error) {
-			if (isStaleToolError(error)) {
+			const stale = classifyStaleError(error);
+			if (stale !== "none") {
 				const message = error instanceof Error ? error.message : String(error);
-				return { text: `Error: ${message}`, stale: true };
+				return { text: `Error: ${message}`, stale };
 			}
 			throw error;
 		}
@@ -382,8 +408,8 @@ async function connectTools(
 					: JSON.stringify(part),
 			)
 			.join("\n");
-		if (!result.isError) return { text, stale: false };
-		return { text: `Error: ${text}`, stale: STALE_TOOL_TEXT.test(text) };
+		if (!result.isError) return { text, stale: "none" };
+		return { text: `Error: ${text}`, stale: classifyStaleText(text) };
 	}
 
 	return {
@@ -395,11 +421,13 @@ async function connectTools(
 		},
 		async call(name, args, signal) {
 			const first = await callOnce(name, args, signal);
-			if (!first.stale) return first.text;
+			if (first.stale === "none") return first.text;
 			// The gateway's tools may have changed since they were listed:
-			// list them again (the next LLM request sees the new list) and
-			// retry this call once.
+			// list them again (the next LLM request sees the new list). Retry
+			// the call once only when it was rejected before the tool ran, so
+			// a tool that did run is never executed twice.
 			await refresh(signal);
+			if (first.stale === "refresh") return first.text;
 			return (await callOnce(name, args, signal)).text;
 		},
 		close: () => client.close(),

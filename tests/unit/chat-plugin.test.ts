@@ -36,12 +36,21 @@ async function startMock(
 		toolLists?: string[][];
 		/** How the gateway rejects a call to a tool it does not list. */
 		unknownTool?: "rpc-error" | "is-error";
+		/** Input schema property per tools/list call; the last entry repeats. */
+		schemaProps?: string[];
+		/** Failure per call of a listed tool (by call index); none = success. */
+		callFailures?: (
+			| { rpc: { code: number; message: string } }
+			| { isError: string }
+			| undefined
+		)[];
 	} = {},
 ) {
 	const llmRequests: LlmRequest[] = [];
 	const toolCalls: unknown[] = [];
 	let listCalls = 0;
 	let listed = ["searchIncidents"];
+	let knownCalls = 0;
 	const server = createServer((req, res) => {
 		let raw = "";
 		req.on("data", (c: Buffer) => {
@@ -80,6 +89,8 @@ async function startMock(
 				} else if (body.method === "tools/list") {
 					const lists = opts.toolLists ?? [["searchIncidents"]];
 					listed = lists[Math.min(listCalls, lists.length - 1)];
+					const props = opts.schemaProps ?? ["state"];
+					const prop = props[Math.min(listCalls, props.length - 1)];
 					listCalls++;
 					result = {
 						tools: listed.map((name) => ({
@@ -87,7 +98,7 @@ async function startMock(
 							description: "Search incidents",
 							inputSchema: {
 								type: "object",
-								properties: { state: { type: "string" } },
+								properties: { [prop]: { type: "string" } },
 							},
 						})),
 					};
@@ -111,7 +122,24 @@ async function startMock(
 							return;
 						}
 					} else {
-						result = { content: [{ type: "text", text: '{"total":3}' }] };
+						const failure = opts.callFailures?.[knownCalls];
+						knownCalls++;
+						if (failure && "rpc" in failure) {
+							res.end(
+								JSON.stringify({
+									jsonrpc: "2.0",
+									id: body.id,
+									error: failure.rpc,
+								}),
+							);
+							return;
+						}
+						result = failure
+							? {
+									isError: true,
+									content: [{ type: "text", text: failure.isError }],
+								}
+							: { content: [{ type: "text", text: '{"total":3}' }] };
 					}
 				}
 				res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
@@ -435,6 +463,130 @@ describe("CLI behavioural: chat plugin", () => {
 			const last = messages.at(-1);
 			assert.ok(isRecord(last) && typeof last.content === "string");
 			assert.match(last.content, /^Error: .*Unknown tool: newTool/);
+		} finally {
+			await mock.close();
+		}
+	});
+
+	const callSearch = {
+		content: null,
+		tool_calls: [
+			{
+				id: "call_1",
+				type: "function",
+				function: { name: "searchIncidents", arguments: '{"state":"x"}' },
+			},
+		],
+	};
+
+	function schemaPropOf(tools: unknown): unknown {
+		if (!Array.isArray(tools) || !isRecord(tools[0])) return undefined;
+		const fn = tools[0].function;
+		if (!isRecord(fn) || !isRecord(fn.parameters)) return undefined;
+		const props = fn.parameters.properties;
+		return isRecord(props) ? Object.keys(props)[0] : undefined;
+	}
+
+	test("a MethodNotFound rejection re-lists the tools once and retries", async () => {
+		const mock = await startMock([callSearch, { content: "done" }], {
+			callFailures: [{ rpc: { code: -32601, message: "Method not found" } }],
+		});
+		try {
+			const r = await runChat(["--prompt", "go"], envFor(mock.url));
+			assert.strictEqual(r.code, 0, r.stderr);
+			assert.strictEqual(mock.listCalls, 2);
+			assert.strictEqual(mock.toolCalls.length, 2);
+		} finally {
+			await mock.close();
+		}
+	});
+
+	for (const kind of ["rpc-error", "is-error"] as const) {
+		test(`a changed input schema (${kind}) re-lists the tools, retries, and the next request sees the new schema`, async () => {
+			const message =
+				"MCP error -32602: Input validation error: Invalid arguments for tool searchIncidents";
+			const mock = await startMock([callSearch, { content: "done" }], {
+				schemaProps: ["state", "status"],
+				callFailures: [
+					kind === "rpc-error"
+						? { rpc: { code: -32602, message } }
+						: { isError: message },
+				],
+			});
+			try {
+				const r = await runChat(["--prompt", "go"], envFor(mock.url));
+				assert.strictEqual(r.code, 0, r.stderr);
+				assert.strictEqual(mock.listCalls, 2);
+				assert.strictEqual(mock.toolCalls.length, 2);
+				assert.strictEqual(
+					schemaPropOf(mock.llmRequests[0].body.tools),
+					"state",
+				);
+				assert.strictEqual(
+					schemaPropOf(mock.llmRequests[1].body.tools),
+					"status",
+				);
+			} finally {
+				await mock.close();
+			}
+		});
+	}
+
+	for (const kind of ["rpc-error", "is-error"] as const) {
+		test(`an output validation failure (${kind}) re-lists the tools but never runs the tool twice`, async () => {
+			const message =
+				"MCP error -32602: Output validation error: Invalid structured content for tool searchIncidents";
+			const mock = await startMock([callSearch, { content: "done" }], {
+				callFailures: [
+					kind === "rpc-error"
+						? { rpc: { code: -32602, message } }
+						: { isError: message },
+				],
+			});
+			try {
+				const r = await runChat(["--prompt", "go"], envFor(mock.url));
+				assert.strictEqual(r.code, 0, r.stderr);
+				assert.strictEqual(mock.toolCalls.length, 1);
+				assert.strictEqual(mock.listCalls, 2);
+				const messages = mock.llmRequests[1].body.messages;
+				assert.ok(Array.isArray(messages));
+				const last = messages.at(-1);
+				assert.ok(isRecord(last) && typeof last.content === "string");
+				assert.match(last.content, /^Error: .*Output validation error/);
+			} finally {
+				await mock.close();
+			}
+		});
+	}
+
+	test("an ambiguous InvalidParams error re-lists the tools but does not retry", async () => {
+		const mock = await startMock([callSearch, { content: "done" }], {
+			callFailures: [{ rpc: { code: -32602, message: "Bad request" } }],
+		});
+		try {
+			const r = await runChat(["--prompt", "go"], envFor(mock.url));
+			assert.strictEqual(r.code, 0, r.stderr);
+			assert.strictEqual(mock.toolCalls.length, 1);
+			assert.strictEqual(mock.listCalls, 2);
+		} finally {
+			await mock.close();
+		}
+	});
+
+	test("an ordinary tool error neither re-lists the tools nor retries", async () => {
+		const mock = await startMock([callSearch, { content: "done" }], {
+			callFailures: [{ isError: "Process instance 123 was not found" }],
+		});
+		try {
+			const r = await runChat(["--prompt", "go"], envFor(mock.url));
+			assert.strictEqual(r.code, 0, r.stderr);
+			assert.strictEqual(mock.toolCalls.length, 1);
+			assert.strictEqual(mock.listCalls, 1);
+			const messages = mock.llmRequests[1].body.messages;
+			assert.ok(Array.isArray(messages));
+			const last = messages.at(-1);
+			assert.ok(isRecord(last) && typeof last.content === "string");
+			assert.match(last.content, /^Error: Process instance 123 was not found/);
 		} finally {
 			await mock.close();
 		}
