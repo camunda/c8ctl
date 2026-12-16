@@ -227,7 +227,33 @@ describe("Cluster Plugin – linked local builds", () => {
 			);
 			assert.strictEqual(cachedVersion, null);
 			assert.match(note ?? "", /^A real start would refuse: /);
+			assert.match(
+				note ?? "",
+				/is a malformed link .*Remove it with "c8ctl cluster delete 8\.10\.0"/,
+			);
 		}
+	});
+
+	test("stable resolution skips a rolling cache link that points to a regular file (#1372)", () => {
+		// `cluster start stable` resolves through findLinkedAliasTarget before
+		// its dry-run preview; a malformed link must not make it throw.
+		const file = join(root, "not-a-dir");
+		mkdirSync(file);
+		symlinkSync(file, join(cacheDir, "c8run-8.10"), linkType);
+		rmSync(file, { recursive: true });
+		writeFileSync(file, "");
+		for (const alias of ["stable", "8.10"]) {
+			assert.strictEqual(
+				plugin.findLinkedAliasTarget(cacheDir, "8.10", alias),
+				null,
+			);
+		}
+		// A valid link in the same line still wins.
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0");
+		assert.strictEqual(
+			plugin.findLinkedAliasTarget(cacheDir, "8.10", "stable"),
+			"8.10.0",
+		);
 	});
 
 	test("ensureC8RunInstalled refuses a root-level linked prerelease named by --as", async () => {
