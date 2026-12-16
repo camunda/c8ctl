@@ -429,6 +429,16 @@ function generateBashCompletion(): string {
 	const resourceVars: string[] = [];
 	const caseBranches: string[] = [];
 
+	for (const [alias, targets] of sharedAliases(verbInfos)) {
+		const varName = `alias_${alias.replace(/-/g, "_")}_resources`;
+		resourceVars.push(
+			`  local ${varName}="${[...new Set(targets.flatMap((t) => t.resources))].join(" ")}"`,
+		);
+		caseBranches.push(
+			`        ${casePattern([alias])})\n          COMPREPLY=( $(compgen -W "\${${varName}}" -- "\${cur}") )\n          ;;`,
+		);
+	}
+
 	for (const v of verbInfos) {
 		if (v.verb === "help") {
 			// Help completes to verbs/topics, not resources
@@ -609,6 +619,17 @@ function generateZshCompletion(): string {
 
 	// Per-verb resource case branches
 	const resourceCases: string[] = [];
+	for (const [alias, targets] of sharedAliases(verbInfos)) {
+		const entries = targets.flatMap((t) =>
+			t.resources.map(
+				(r) =>
+					`            '${r}:${escZsh(capitalize(t.verb))} ${resourceDisplayName(r)}'`,
+			),
+		);
+		resourceCases.push(
+			`        ${casePattern([alias])})\n          resources=(\n${entries.join("\n")}\n          )\n          _describe 'resource' resources\n          ;;`,
+		);
+	}
 	for (const v of verbInfos) {
 		if (v.verb === "help") {
 			const entries = helpResources.map(
@@ -960,6 +981,23 @@ function generateFishCompletion(): string {
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+/**
+ * Aliases that name more than one verb (`rm` → remove and unload), with
+ * those verbs. Shell `case` takes the first matching branch, so these get a
+ * branch of their own, emitted first, offering every target's resources.
+ */
+function sharedAliases(verbInfos: VerbInfo[]): [string, VerbInfo[]][] {
+	const byAlias = new Map<string, VerbInfo[]>();
+	for (const v of verbInfos) {
+		if (completesFiles(v) || v.resources.length === 0) continue;
+		for (const a of v.aliases) byAlias.set(a, [...(byAlias.get(a) ?? []), v]);
+	}
+	return [...byAlias].filter(
+		([alias, targets]) =>
+			targets.length > 1 && !verbInfos.some((v) => v.verb === alias),
+	);
+}
 
 /** Every (verb form, resource, words) triple of the verbs' resource words. */
 function resourceWordEntries(verbInfos: VerbInfo[]) {
@@ -1447,10 +1485,11 @@ function commandPair(
 	);
 	const resolved = resolveCommandWords(first, second);
 	if (resolved?.resource === first && second !== undefined) {
-		// Resource first: only when `first` is no verb itself and the verb
-		// takes it (else `pi search` is not a command help would describe).
+		// Resource first. When `first` is a verb itself (`list extension`),
+		// help already validated the swap; otherwise the verb must take it
+		// (else `pi search` is not a command help would describe).
 		const info = infos.find((v) => v.verb === resolved.verb);
-		if (!isVerb && info?.resources.includes(first))
+		if (info !== undefined && (isVerb || info.resources.includes(first)))
 			return { verb: resolved.verb, resource: first };
 	}
 	const swapped = resolved?.resource === first && second !== undefined;
@@ -1539,7 +1578,7 @@ export function completeTokens(
 		positionals.push(token);
 	}
 	const rawVerb = positionals[0];
-	// Resolve the verb and resource like help does (#1205): aliases
+	// Resolve the verb and resource like help does: aliases
 	// (`rm plugin` → `unload`) and either word order (`pi search`).
 	const pair = commandPair(infos, rawVerb, positionals[1]);
 	const verbInfo =
@@ -1637,7 +1676,7 @@ export function completeTokens(
 		]);
 	}
 	// `help <verb> ` offers its resources, `help <resource> ` the verbs that
-	// take it — the forms `c8ctl help` resolves (#1205).
+	// take it — the forms `c8ctl help` resolves.
 	if (verb === "help") {
 		const topic = positionals[1] ?? "";
 		const candidates: CompletionCandidate[] = [];
@@ -1645,6 +1684,7 @@ export function completeTokens(
 			// Every verb the word names (`rm` → remove and unload).
 			const topicInfos = infos.filter(
 				(v) =>
+					v.verb === topic ||
 					v.verb === resolveCommandWords(topic)?.verb ||
 					v.aliases.includes(topic),
 			);

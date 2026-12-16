@@ -131,7 +131,7 @@ describe("CLI behavioural: cluster plugin completions", () => {
 	test("bash completion includes cluster subcommands", async () => {
 		const result = await c8("completion", "bash");
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
-		// Exact set: a substring check would pass with "logs" alone (#1205).
+		// Exact set: a substring check would pass with "logs" alone.
 		assert.deepStrictEqual(
 			bashClusterSubcommands(result.stdout).sort(),
 			[...CLUSTER_SUBCOMMANDS].sort(),
@@ -150,7 +150,7 @@ describe("CLI behavioural: cluster plugin completions", () => {
 	test("zsh completion includes cluster subcommands", async () => {
 		const result = await c8("completion", "zsh");
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
-		// Exact set: a substring check would pass with "logs" alone (#1205).
+		// Exact set: a substring check would pass with "logs" alone.
 		assert.deepStrictEqual(
 			zshClusterSubcommands(result.stdout).sort(),
 			[...CLUSTER_SUBCOMMANDS].sort(),
@@ -169,7 +169,7 @@ describe("CLI behavioural: cluster plugin completions", () => {
 	test("fish completion includes cluster subcommands", async () => {
 		const result = await c8("completion", "fish");
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
-		// Exact set: a substring check would pass with "logs" alone (#1205).
+		// Exact set: a substring check would pass with "logs" alone.
 		assert.deepStrictEqual(
 			fishClusterSubcommands(result.stdout).sort(),
 			[...CLUSTER_SUBCOMMANDS].sort(),
