@@ -633,6 +633,30 @@ c8 extension unset-endpoint billing --profile ext-prod
 Profile 'ext-prod' has no endpoint for extension 'billing'
 ```
 
+### set-endpoint success redacts semicolon-delimited secrets
+
+```sh
+c8 extension set-endpoint billing --profile ext-prod --base-url "/api;token=sensitive"
+```
+
+```expect contains
+Profile 'ext-prod' now reaches extension 'billing' at /api;token=***
+```
+
+```expect not-contains
+sensitive
+```
+
+### unset the temporary endpoint
+
+```sh
+c8 extension unset-endpoint billing --profile ext-prod
+```
+
+```expect contains
+Profile 'ext-prod' no longer has its own endpoint for extension 'billing'
+```
+
 ### remove the extension
 
 ```sh

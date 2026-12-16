@@ -2465,6 +2465,30 @@ describe("extension lifecycle through the CLI", () => {
 			);
 		}
 
+		test("set-endpoint success redacts semicolon-delimited secrets", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				"/v2/openapi.json",
+				"--profile",
+				"dev",
+			);
+			const result = await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"dev",
+				"--base-url",
+				"/api;token=sensitive",
+			);
+			assert.doesNotMatch(result.stdout, /sensitive/);
+			assert.match(result.stdout, /\/api;token=\*\*\*/);
+		});
+
 		test("a relative extension with no profile entry behaves as before", async () => {
 			await profiles();
 			await ok(

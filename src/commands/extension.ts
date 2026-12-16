@@ -356,9 +356,13 @@ export const extensionSetEndpointCommand = defineCommand(
 			},
 			serviceContext(ctx.logger),
 		);
+		const shownBaseUrl =
+			flags["base-url"] === undefined
+				? "its default endpoint"
+				: sanitizeTerminalText(redactUrl(flags["base-url"]));
 		return {
 			kind: "success",
-			message: `Profile '${profile}' now reaches extension '${args.name}' at ${flags["base-url"] ?? "its default endpoint"}${hasAuth ? " with its own credentials" : ""}`,
+			message: `Profile '${profile}' now reaches extension '${args.name}' at ${shownBaseUrl}${hasAuth ? " with its own credentials" : ""}`,
 		};
 	},
 );
