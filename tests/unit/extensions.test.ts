@@ -174,6 +174,7 @@ describe("extension request bodies: only bodies --body can build get commands", 
 				Item: { type: "object", properties: { name: { type: "string" } } },
 				Any: {},
 				Obj: { type: "object" },
+				ReadOnly: { type: "string", readOnly: true },
 				Cycle: { not: { $ref: "#/components/schemas/Cycle" } },
 				Items: { type: "array", items: { $ref: "#/components/schemas/Item" } },
 				// Each level references its predecessor twice: uncached, `not`
@@ -708,6 +709,24 @@ describe("extension request bodies: only bodies --body can build get commands", 
 					}),
 				},
 			},
+			"/read-only-required-max-ref": {
+				post: {
+					operationId: "readOnlyRequiredMaxRef",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {
+									id: { $ref: "#/components/schemas/ReadOnly" },
+									name: { type: "string" },
+								},
+								required: ["id", "name"],
+								maxProperties: 1,
+							},
+						},
+					}),
+				},
+			},
 			"/empty-props-open-required": {
 				post: {
 					operationId: "emptyPropsOpenRequired",
@@ -877,6 +896,7 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			oneOfNeutralOverlap: false,
 			oneOfReadOnlyRequiredOverlap: false,
 			readOnlyRequiredMax: true,
+			readOnlyRequiredMaxRef: true,
 			emptyPropsOpenRequired: true,
 			requiredFalse: false,
 			minOverMax: false,
