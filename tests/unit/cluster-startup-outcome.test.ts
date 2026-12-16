@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { c8SignalledWhen, c8WithEnv, parseJson } from "../utils/cli.ts";
+import { NEEDS_REAL_SIGNATURES } from "../utils/cluster-plugin.ts";
 import { asRecord } from "../utils/guards.ts";
 import { pollUntil } from "../utils/polling.ts";
 
@@ -364,7 +365,9 @@ if (process.argv[2] === 'start') {
 	}
 
 	for (const outcome of ["failed", "unknown", "pidfiles only"]) {
-		test(`retry with live survivors and ${outcome} outcome fails without launching or replacing records`, async () => {
+		test(`retry with live survivors and ${outcome} outcome fails without launching or replacing records`, {
+			skip: outcome === "pidfiles only" && NEEDS_REAL_SIGNATURES,
+		}, async () => {
 			await launcher(7);
 			assert.equal((await cluster("UP", "start", "8.10.1")).status, 7);
 			const file = join(cacheDir, "cluster.pids");
@@ -422,7 +425,9 @@ if (process.argv[2] === 'start') {
 		assert.equal(stop.status, 0, stop.stderr);
 	});
 
-	test("a healthy start whose record cannot be written still succeeds and stays stoppable", async () => {
+	test("a healthy start whose record cannot be written still succeeds and stays stoppable", {
+		skip: NEEDS_REAL_SIGNATURES,
+	}, async () => {
 		await launcher(0);
 		const start = await c8WithEnv(
 			{ ...clusterEnv("UP"), TEST_RECORD_WRITES_ALLOWED: "1" },
@@ -592,7 +597,9 @@ if (process.argv[2] === 'start') {
 		);
 	});
 
-	test("a failed stop keeps the recorded port while pidfile-only survivors remain", async () => {
+	test("a failed stop keeps the recorded port while pidfile-only survivors remain", {
+		skip: NEEDS_REAL_SIGNATURES,
+	}, async () => {
 		await launcher(0);
 		const start = await cluster("UP", "start", "8.10.1", "--port=9091");
 		assert.equal(start.status, 0, `${start.stderr}\n${start.stdout}`);

@@ -202,17 +202,26 @@ export function mockProcessExecutablePaths(
 export const SIGNATURE_DEADLINE_MS = 120_000;
 
 /**
- * Whether this host can read process start signatures. False inside a macOS
- * Seatbelt sandbox, where setuid `/bin/ps` cannot run (#1393). Tests of the
- * fingerprinting-platform branches (which fake `os.platform` and `ps`) skip
- * when it is false, because the plugin then takes the liveness-only path.
+ * Whether this host can read real process start signatures: a fingerprinting
+ * platform whose signature query can run. False inside a macOS Seatbelt
+ * sandbox, where setuid `/bin/ps` cannot start (#1393); tests that need real
+ * signatures of live processes skip or adapt there.
  */
-export const HOST_CAN_FINGERPRINT = plugin.platformSupportsProcessSignature();
+export function hostCanFingerprint(): boolean {
+	return (
+		plugin.platformSupportsProcessSignature() &&
+		!plugin.processSignatureQueryUnavailable()
+	);
+}
 
-/** Skip reason for tests that need {@link HOST_CAN_FINGERPRINT}. */
-export const NO_FINGERPRINT_SKIP =
-	!HOST_CAN_FINGERPRINT &&
-	"this host cannot read process start signatures (e.g. a macOS sandbox, #1393)";
+/**
+ * Skip reason for tests whose untracked pidfile processes must be verified by
+ * a real start signature: on a host that cannot run ps (macOS sandbox, #1393)
+ * stop correctly refuses to hand such pidfiles to c8run.
+ */
+export const NEEDS_REAL_SIGNATURES =
+	plugin.processSignatureQueryUnavailable() &&
+	"this host cannot read process start signatures (macOS sandbox, #1393)";
 
 /**
  * Build a durable running-cluster record for a live PID that `recordedPidIsLive`
@@ -226,13 +235,16 @@ export async function liveSelfRecord({
 	version = "8.9",
 	pid = process.pid,
 	signatureOf = plugin.processStartSignature,
-	canFingerprint = plugin.platformSupportsProcessSignature(),
+	canFingerprint = hostCanFingerprint(),
+	unverified = !canFingerprint && plugin.processSignatureQueryUnavailable(),
 	timeoutMs = SIGNATURE_DEADLINE_MS,
 }: {
 	version?: string;
 	pid?: number;
 	signatureOf?: (pid: number) => string | null;
 	canFingerprint?: boolean;
+	/** Record the PID as `cluster start` does on a host that cannot run ps (#1393). */
+	unverified?: boolean;
 	timeoutMs?: number;
 } = {}): Promise<{
 	version: string;
@@ -248,7 +260,9 @@ export async function liveSelfRecord({
 				100,
 				`process start signature for PID ${pid}`,
 			)
-		: null;
+		: unverified
+			? plugin.UNVERIFIED_SIGNATURE
+			: null;
 	const signatures: Record<number, string> = {};
 	if (sig) signatures[pid] = sig;
 	return {

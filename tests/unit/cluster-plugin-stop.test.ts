@@ -17,10 +17,11 @@ import { delimiter, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import {
 	C8RUN_BINARY,
+	hostCanFingerprint,
 	installNetworkGuard,
 	liveSelfRecord,
 	mockProcessExecutablePaths,
-	NO_FINGERPRINT_SKIP,
+	NEEDS_REAL_SIGNATURES,
 	plugin,
 	READY_THEN_IDLE,
 	SIGNATURE_DEADLINE_MS,
@@ -72,6 +73,7 @@ describe("Cluster Plugin – live PID record fixture", () => {
 		const record = await liveSelfRecord({
 			pid: 1234,
 			canFingerprint: false,
+			unverified: false,
 			signatureOf: () =>
 				assert.fail("Unsupported platforms must not query a signature"),
 		});
@@ -167,9 +169,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 	});
 
 	test("scopes saved process signatures to their installed version", {
-		skip:
-			process.platform === "win32" ||
-			!plugin.platformSupportsProcessSignature(),
+		skip: process.platform === "win32" || !hostCanFingerprint(),
 	}, async () => {
 		const staleVersion = "8.10.1";
 		const liveVersion = "8.10.5";
@@ -238,9 +238,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 	});
 
 	test("reaps a live survivor using its version-scoped signature", {
-		skip:
-			process.platform === "win32" ||
-			!plugin.platformSupportsProcessSignature(),
+		skip: process.platform === "win32" || !hostCanFingerprint(),
 	}, async () => {
 		const child = spawnIdleNode();
 
@@ -290,7 +288,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 	});
 
 	test("reports an untracked pidfile process that survives c8run stop with a manual kill hint", {
-		skip: process.platform === "win32",
+		skip: process.platform === "win32" || NEEDS_REAL_SIGNATURES,
 	}, async () => {
 		const version = "8.10.1";
 		const installDir = join(tempDir, `c8run-${version}`, `c8run-${version}`);
@@ -543,7 +541,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 	});
 
 	test("keeps an unverified pidfile survivor non-signalable on retry", {
-		skip: process.platform === "win32",
+		skip: process.platform === "win32" || NEEDS_REAL_SIGNATURES,
 	}, async () => {
 		const version = "8.10.1";
 		const installDir = join(tempDir, "c8run-8.10.1", "c8run-8.10.1");
@@ -573,7 +571,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 			);
 			const signature = plugin.processStartSignature(survivor.pid);
 			assert.ok(
-				signature || !plugin.platformSupportsProcessSignature(),
+				signature || !hostCanFingerprint(),
 				"fingerprinting platforms must capture the survivor's identity",
 			);
 
@@ -631,7 +629,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 	});
 
 	test("does not pass an unverified survivor pidfile to c8run when its signature is unavailable", {
-		skip: process.platform === "win32" || NO_FINGERPRINT_SKIP,
+		skip: process.platform === "win32",
 	}, async () => {
 		const replacement = spawnIdleNode();
 		const originalPlatform = os.platform;
@@ -739,9 +737,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 	});
 
 	test("does not signal a replacement process from a mismatched unverified pidfile", {
-		skip:
-			process.platform === "win32" ||
-			!plugin.platformSupportsProcessSignature(),
+		skip: process.platform === "win32" || !hostCanFingerprint(),
 	}, async () => {
 		const replacement = spawnIdleNode();
 
@@ -817,7 +813,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 
 	for (const durableIdentity of ["absent", "signatureless"] as const) {
 		test(`runs c8run's own stop for untracked Elasticsearch and Camunda pidfiles when the record is ${durableIdentity}`, {
-			skip: process.platform === "win32",
+			skip: process.platform === "win32" || NEEDS_REAL_SIGNATURES,
 		}, async () => {
 			const children = ["elasticsearch", "camunda"].map((name) => ({
 				name,
@@ -947,7 +943,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 	});
 
 	test("blocks retrying an unsigned pidfile survivor while its launcher remains available", {
-		skip: process.platform === "win32" || NO_FINGERPRINT_SKIP,
+		skip: process.platform === "win32",
 	}, async () => {
 		const survivor = spawnIdleNode();
 		const originalPlatform = os.platform;
@@ -1053,7 +1049,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 	});
 
 	test("revalidates later-version pidfiles against the captured identity before launch", {
-		skip: process.platform === "win32" || NO_FINGERPRINT_SKIP,
+		skip: process.platform === "win32",
 	}, async () => {
 		const first = spawnIdleNode();
 		const second = spawnIdleNode();
@@ -1316,7 +1312,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 	});
 
 	test("adds pidfile survivor recovery without replacing an existing live record", {
-		skip: process.platform === "win32",
+		skip: process.platform === "win32" || NEEDS_REAL_SIGNATURES,
 	}, async () => {
 		const survivor = spawnIdleNode();
 
@@ -1356,7 +1352,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 			assert.deepStrictEqual(record.signatures, existingRecord.signatures);
 			assert.deepStrictEqual(
 				record.pidfileSurvivors,
-				plugin.platformSupportsProcessSignature()
+				hostCanFingerprint()
 					? [
 							{
 								version,
@@ -1382,7 +1378,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 
 	for (const requestedVersion of ["8.10.5", "8.10"]) {
 		test(`stops the live pidfile version when ${requestedVersion} is requested`, {
-			skip: process.platform === "win32",
+			skip: process.platform === "win32" || NEEDS_REAL_SIGNATURES,
 		}, async () => {
 			const runningBinaryDir = join(tempDir, "c8run-8.10.5", "c8run-8.10.5");
 			const child = spawnClusterLauncher(
@@ -1451,9 +1447,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 	}
 
 	test("recovers a rolling install from its patch-version component launcher", {
-		skip:
-			process.platform === "win32" ||
-			!plugin.platformSupportsProcessSignature(),
+		skip: process.platform === "win32" || !hostCanFingerprint(),
 	}, async () => {
 		const version = "8.10";
 		const installedBuild = "8.10.10";
@@ -1546,7 +1540,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 					},
 				],
 			);
-			if (signature && plugin.platformSupportsProcessSignature()) {
+			if (signature && hostCanFingerprint()) {
 				assert.deepStrictEqual(plugin.liveRecordedPids(tempDir), []);
 				assert.strictEqual(
 					await plugin.reapClusterProcesses(tempDir),
@@ -1586,7 +1580,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 				assert.strictEqual(plugin.isPidAlive(survivor.pid), true);
 			} else {
 				assert.strictEqual(
-					plugin.platformSupportsProcessSignature(),
+					hostCanFingerprint(),
 					false,
 					"supported platforms must capture the survivor signature",
 				);
@@ -1615,7 +1609,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 	});
 
 	test("fails when a pidfile-only process survives later stop and reaper successes", {
-		skip: process.platform === "win32",
+		skip: process.platform === "win32" || NEEDS_REAL_SIGNATURES,
 	}, async () => {
 		const firstVersionDir = join(tempDir, "c8run-8.10.1", "c8run-8.10.1");
 		const secondVersionDir = join(tempDir, "c8run-8.10.2", "c8run-8.10.2");
@@ -1715,7 +1709,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 		},
 	]) {
 		test(`rejects a surviving pidfile after a ${failedStop.name} and later stop success`, {
-			skip: process.platform === "win32",
+			skip: process.platform === "win32" || NEEDS_REAL_SIGNATURES,
 		}, async () => {
 			const firstVersionDir = join(tempDir, "c8run-8.10.1", "c8run-8.10.1");
 			const secondVersionDir = join(tempDir, "c8run-8.10.2", "c8run-8.10.2");
@@ -1803,7 +1797,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 		},
 	]) {
 		test(`rescans pidfiles created after a ${failedStop.name}`, {
-			skip: process.platform === "win32",
+			skip: process.platform === "win32" || NEEDS_REAL_SIGNATURES,
 		}, async () => {
 			const firstVersionDir = join(tempDir, "c8run-8.10.1", "c8run-8.10.1");
 			const secondVersionDir = join(tempDir, "c8run-8.10.2", "c8run-8.10.2");
@@ -1914,7 +1908,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 	}
 
 	test("continues after a reused PID makes c8run stop a no-op", {
-		skip: process.platform === "win32" || NO_FINGERPRINT_SKIP,
+		skip: process.platform === "win32" || NEEDS_REAL_SIGNATURES,
 	}, async () => {
 		const runningBinaryDir = join(tempDir, "c8run-8.10.5", "c8run-8.10.5");
 		const unrelatedChild = spawnIdleNode();
@@ -2031,9 +2025,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 
 describe("Cluster Plugin – stopC8Run outcomes", () => {
 	const POSIX_WITH_SIGNATURES = {
-		skip:
-			process.platform === "win32" ||
-			!plugin.platformSupportsProcessSignature(),
+		skip: process.platform === "win32" || !hostCanFingerprint(),
 	};
 	const version = "8.10.1";
 	const STOPPING = "Stopping Camunda 8 local cluster...";
@@ -2456,7 +2448,7 @@ describe("Cluster Plugin – hasRunningClusterPidfiles", () => {
 	});
 
 	test("ignores a pidfile PID when its recorded signature proves reuse", {
-		skip: !plugin.platformSupportsProcessSignature(),
+		skip: !hostCanFingerprint(),
 	}, async () => {
 		const signature = await pollUntilValue(
 			async () => plugin.processStartSignature(process.pid) || undefined,
@@ -2769,19 +2761,17 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 				false,
 			);
 		} else {
-			// Host cannot fingerprint (unsupported OS, or a macOS sandbox where
-			// `ps` cannot run, #1393): an unsigned record degrades to a
-			// liveness-only check so a real orphan is never stranded…
-			assert.strictEqual(
-				plugin.recordedPidIsLive(process.pid, undefined),
-				true,
-			);
-			// …but a recorded signature that cannot be verified is never trusted:
-			// it was written where fingerprinting worked, and liveness alone
-			// cannot rule out a reused PID.
+			// No signature can be read here (an unsupported OS, or a macOS
+			// sandbox where ps cannot run, #1393): a recorded signature that
+			// cannot be verified is never trusted, and a legacy unsigned record
+			// is trusted on liveness only where no PID can carry a signature.
 			assert.strictEqual(
 				plugin.recordedPidIsLive(process.pid, "unverifiable"),
 				false,
+			);
+			assert.strictEqual(
+				plugin.recordedPidIsLive(process.pid, undefined),
+				!plugin.platformSupportsProcessSignature(),
 			);
 		}
 		// A dead PID is never live, regardless of any recorded signature.
@@ -2794,6 +2784,8 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 	// stale/legacy/hand-edited cluster.pids and must be rejected rather than risk
 	// signalling a reused, unrelated process.
 	test("recordedPidIsLive rejects a signature-less live PID on fingerprinting platforms", () => {
+		// Platform-based: a host that cannot query signatures right now (macOS
+		// sandbox, #1393) still never trusts a legacy unsigned record.
 		const canFingerprint = plugin.platformSupportsProcessSignature();
 		const live = plugin.recordedPidIsLive(process.pid, undefined);
 		if (canFingerprint) {
@@ -2890,7 +2882,7 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 	});
 
 	test("does not reap a recorded PID when its current signature cannot be read", {
-		skip: process.platform === "win32" || NO_FINGERPRINT_SKIP,
+		skip: process.platform === "win32",
 	}, async () => {
 		const child = spawnIdleNode();
 		const originalPlatform = os.platform;
@@ -2990,7 +2982,7 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 			version: "8.9",
 			pids: [process.pid],
 		});
-		const expected = !plugin.platformSupportsProcessSignature();
+		const expected = !hostCanFingerprint();
 		assert.strictEqual(
 			plugin.isVersionInstanceRunning(tempDir, "8.9"),
 			expected,
@@ -3210,7 +3202,7 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 			plugin.recordRunningClusterPids({ cacheDir: tempDir, version: "8.9" });
 
 			const record = plugin.readRunningClusterRecord(tempDir);
-			if (plugin.platformSupportsProcessSignature()) {
+			if (hostCanFingerprint()) {
 				for (const recordedPid of record.pids) {
 					assert.ok(
 						record.signatures?.[recordedPid],
@@ -3233,13 +3225,7 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 	// CI-supported platform (Linux, macOS, Windows), so the record-building path
 	// omits un-fingerprintable PIDs rather than degrading to liveness-only.
 	test("platformSupportsProcessSignature is true on supported platforms", () => {
-		// Every supported platform fingerprints once its signature query can run;
-		// a host where `ps` cannot be started (macOS sandbox, #1393) is covered in
-		// cluster-plugin-signature-probe.test.ts.
-		assert.strictEqual(
-			plugin.platformSupportsProcessSignature({ probe: () => true }),
-			true,
-		);
+		assert.strictEqual(plugin.platformSupportsProcessSignature(), true);
 	});
 
 	// #560 — deterministic coverage for the null-signature branch: a PID that is
@@ -3248,7 +3234,7 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 	// fingerprinting platform, never persisted without a signature. The signature
 	// source is injected so the branch is exercised without racing a real exit.
 	test("recordRunningClusterPids omits a live PID whose signature cannot be captured", async () => {
-		if (!plugin.platformSupportsProcessSignature()) {
+		if (!hostCanFingerprint()) {
 			return; // liveness-only fallback platform: no signature branch to exercise
 		}
 		const child = spawnIdleNode();
@@ -3301,7 +3287,7 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 	// orphaned. The signature source is injected so the transient failure is
 	// deterministic.
 	test("recordRunningClusterPids retries a transient signature failure so stop still reaps the process", async () => {
-		if (!plugin.platformSupportsProcessSignature()) {
+		if (!hostCanFingerprint()) {
 			return; // liveness-only fallback platform: no signature branch to exercise
 		}
 		const child = spawnIdleNode();
@@ -3358,7 +3344,7 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 	// a final answer, and a signature that never materialises is still never
 	// persisted as a bare PID (that would re-open the PID-reuse hazard).
 	test("recordRunningClusterPids does not retry a dead PID and never records an unsigned one", () => {
-		if (!plugin.platformSupportsProcessSignature()) {
+		if (!hostCanFingerprint()) {
 			return;
 		}
 		const versionDir = join(tempDir, "c8run-8.9", "c8run-8.9.5");

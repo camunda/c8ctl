@@ -2733,40 +2733,54 @@ export function isPidAlive(pid) {
 
 /**
  * True on platforms where `processStartSignature()` can produce a real
- * fingerprint (Linux, macOS/BSD, Windows) AND this host can actually run the
- * query. On any other platform no PID can be fingerprinted, so callers must
- * degrade to a liveness-only reuse guard rather than dropping
- * otherwise-trackable PIDs (#560).
+ * fingerprint (Linux, macOS/BSD, Windows). On any other platform no PID can be
+ * fingerprinted, so callers must degrade to a liveness-only reuse guard rather
+ * than dropping otherwise-trackable PIDs (#560).
  *
- * macOS/BSD fingerprint with `ps`, which is setuid root on macOS. A process in
- * a macOS Seatbelt sandbox (`sandbox-exec`, as coding agents run commands)
- * cannot exec a setuid binary under any profile, so there `ps` never starts
- * and every signature would be null. Treating such a host as fingerprinting
- * made live records 'unknown' (never signalled) or 'stale', stranding clusters
- * started there (#1393). So probe once whether `ps` can be spawned at all.
- *
- * `platform` and `probe` are injectable for tests; the default probe is
- * memoized for the life of the process.
+ * A fingerprinting platform can still have a host that cannot run the query
+ * right now (a macOS Seatbelt sandbox cannot exec setuid `/bin/ps`, #1393);
+ * see `processSignatureQueryUnavailable()`. That never turns this false: the
+ * identity checks stay enforced, and only PIDs recorded with
+ * `UNVERIFIED_SIGNATURE` by such a host are accepted on liveness there.
  */
-export function platformSupportsProcessSignature({ platform = osPlatform(), probe = psCanSpawn } = {}) {
-  if (platform === 'linux' || platform === 'win32') return true;
-  if (platform === 'darwin' || platform.endsWith('bsd')) return probe();
-  return false;
+export function platformSupportsProcessSignature({ platform = osPlatform() } = {}) {
+  return platform === 'linux' || platform === 'darwin' || platform.endsWith('bsd') || platform === 'win32';
 }
 
-let psSpawnable;
+/**
+ * Recorded in place of a signature for a live PID that `cluster start` could
+ * not fingerprint because this host cannot run `ps` (macOS sandbox, #1393). It
+ * marks the PID as deliberately tracked without an identity, unlike a legacy
+ * or hand-edited unsigned record. A host that cannot query signatures accepts
+ * it on liveness; a host that can treats it as unknown (kept, never signalled).
+ */
+export const UNVERIFIED_SIGNATURE = 'unverified:no-signature-query';
 
 /**
- * Whether `ps` can be spawned on this host, memoized. Only a failure to start
- * the program (EPERM/EACCES: sandboxed setuid exec; ENOENT: no `ps`) counts as
- * unavailable; a slow or non-zero run still means signatures can be read.
+ * True when this host is on a `ps`-based fingerprinting platform (macOS/BSD)
+ * but cannot start `ps` (EPERM/EACCES in a macOS sandbox, or ENOENT). The
+ * probe is memoized per PATH, so a test (or a caller) that changes PATH gets a
+ * fresh answer. `platform` and `probe` are injectable for tests.
+ */
+export function processSignatureQueryUnavailable({ platform = osPlatform(), probe = psCanSpawn } = {}) {
+  if (platform !== 'darwin' && !platform.endsWith('bsd')) return false;
+  return !probe();
+}
+
+const psSpawnableByPath = new Map();
+
+/**
+ * Whether `ps` can be spawned on this host, memoized per PATH. Only a failure
+ * to start the program counts as unavailable; a slow or non-zero run still
+ * means signatures can be read.
  */
 function psCanSpawn() {
-  if (psSpawnable === undefined) {
+  const key = process.env.PATH ?? '';
+  if (!psSpawnableByPath.has(key)) {
     const result = spawnSync('ps', ['-o', 'pid=', '-p', String(process.pid)], { stdio: 'ignore', timeout: 3000 });
-    psSpawnable = !psSpawnFailed(result.error);
+    psSpawnableByPath.set(key, !psSpawnFailed(result.error));
   }
-  return psSpawnable;
+  return psSpawnableByPath.get(key);
 }
 
 /** True when `error` (from spawnSync) means the program could not be started. */
@@ -2865,15 +2879,21 @@ function recordedPidStatus(pid, signature) {
     // — refuse it. Only non-fingerprinting platforms keep the liveness-only
     // degrade, since there no recorded PID can ever carry a signature and
     // rejecting would strand every real orphan (#560/#568).
-    return platformSupportsProcessSignature() ? 'stale' : 'live';
+    // A host that cannot query signatures right now (macOS sandbox, #1393)
+    // cannot tell a legacy record from a stale one, so keep it visible but
+    // never signalable rather than trusting liveness.
+    if (!platformSupportsProcessSignature()) return 'live';
+    return processSignatureQueryUnavailable() ? 'unknown' : 'stale';
+  }
+  if (signature === UNVERIFIED_SIGNATURE) {
+    // Deliberately tracked without an identity by a host that could not run
+    // `ps`. Such a host can only rely on liveness; any other host keeps it
+    // visible (never dropped, so the cluster is not stranded) but unsignalled.
+    return processSignatureQueryUnavailable() ? 'live' : 'unknown';
   }
   const current = processStartSignature(pid);
   if (current === null) {
     // Unknown identity stays visible to status/stop, but is never signalable.
-    // A recorded signature is only ever written where fingerprinting works, so
-    // it stays unknown even on a host that cannot read signatures now (a
-    // record signed outside a macOS sandbox, checked inside one, #1393):
-    // liveness alone cannot rule out a reused PID there.
     return 'unknown';
   }
   return current === signature ? 'live' : 'stale';
@@ -3066,6 +3086,10 @@ function hasUnverifiablePidfileSurvivor(cacheDir, version, signatures) {
     if (typeof recordedSignature !== 'string') {
       return true;
     }
+    if (recordedSignature === UNVERIFIED_SIGNATURE) {
+      if (processSignatureQueryUnavailable()) continue;
+      return true;
+    }
 
     const currentSignature = processStartSignature(entry.pid);
     if (currentSignature === null) {
@@ -3116,6 +3140,12 @@ function revalidatePidfileAttempt(cacheDir, version, pidfileAttempt, previousSig
         identity.recordedSignature ?? identity.signature ?? pidfileRecordIdentity(record, version, pid).signature;
       if (typeof expectedSignature !== 'string') {
         hasUnverifiablePidfile = true;
+        continue;
+      }
+      if (expectedSignature === UNVERIFIED_SIGNATURE) {
+        // Tracked without an identity (#1393): only a host that cannot query
+        // signatures may accept it on liveness; elsewhere it is unverifiable.
+        if (!processSignatureQueryUnavailable()) hasUnverifiablePidfile = true;
         continue;
       }
 
@@ -3746,6 +3776,12 @@ export function recordRunningClusterPids(
       if (sig) {
         signatures[pid] = sig;
         pids.push(pid);
+      } else if (processSignatureQueryUnavailable() && isPidAlive(pid)) {
+        // This host cannot run `ps` (macOS sandbox, #1393): track the live
+        // PID, marked as deliberately unsigned so it is never mistaken for a
+        // verified one, rather than stranding the cluster.
+        signatures[pid] = UNVERIFIED_SIGNATURE;
+        pids.push(pid);
       } else if (isPidAlive(pid)) {
         getLogger().warn(
           `Could not fingerprint running cluster process ${pid}; it will not be tracked for "c8ctl cluster stop" and may need to be stopped manually.`,
@@ -3904,7 +3940,7 @@ export function hasLivePidfileProcesses(cacheDir, version, previousSignatures) {
     }
 
     const previousSignature = previousSignatures.get(pid);
-    if (!previousSignature) {
+    if (!previousSignature || previousSignature === UNVERIFIED_SIGNATURE) {
       return true;
     }
 
@@ -3987,10 +4023,20 @@ function findPidfileSurvivors(attempts, cacheDir) {
 
     const key = pidfileIdentityKey(version, pid);
     const currentSignature = currentPidfileKeys.has(key) ? currentSignatures.get(key) : processStartSignature(pid);
-    if (identity.recordedSignature && currentSignature && currentSignature !== identity.recordedSignature) {
+    if (
+      identity.recordedSignature &&
+      identity.recordedSignature !== UNVERIFIED_SIGNATURE &&
+      currentSignature &&
+      currentSignature !== identity.recordedSignature
+    ) {
       continue;
     }
-    if (identity.signature && currentSignature && currentSignature !== identity.signature) {
+    if (
+      identity.signature &&
+      identity.signature !== UNVERIFIED_SIGNATURE &&
+      currentSignature &&
+      currentSignature !== identity.signature
+    ) {
       continue;
     }
 

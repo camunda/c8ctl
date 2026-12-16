@@ -1,9 +1,8 @@
 /**
- * `platformSupportsProcessSignature()` must report false where the host cannot
- * read process start signatures, so callers take the liveness-only path at
- * once instead of treating every live PID as unknown (#1393). On macOS that is
- * any process inside a Seatbelt sandbox: `/bin/ps` is setuid root, and a
- * sandboxed process cannot exec a setuid binary.
+ * A macOS process inside a Seatbelt sandbox cannot exec setuid `/bin/ps`, so
+ * it cannot read process start signatures (#1393). The identity checks stay
+ * enforced there; `cluster start` instead records live PIDs with the
+ * UNVERIFIED_SIGNATURE marker, which only such a host accepts on liveness.
  */
 
 import assert from "node:assert";
@@ -25,12 +24,28 @@ function spawnError(code: string): NodeJS.ErrnoException {
 }
 
 describe("platformSupportsProcessSignature", () => {
-	test("linux and win32 always fingerprint, without probing ps", () => {
-		const probe = () => assert.fail("ps must not be probed");
-		for (const p of ["linux", "win32"]) {
+	test("is platform-only: a failed ps probe never disables identity checks", () => {
+		for (const p of ["linux", "win32", "darwin", "freebsd", "openbsd"]) {
 			assert.strictEqual(
-				plugin.platformSupportsProcessSignature({ platform: p, probe }),
+				plugin.platformSupportsProcessSignature({ platform: p }),
 				true,
+				p,
+			);
+		}
+		assert.strictEqual(
+			plugin.platformSupportsProcessSignature({ platform: "aix" }),
+			false,
+		);
+	});
+});
+
+describe("processSignatureQueryUnavailable", () => {
+	test("linux, win32 and others never probe ps", () => {
+		const probe = () => assert.fail("ps must not be probed");
+		for (const p of ["linux", "win32", "aix"]) {
+			assert.strictEqual(
+				plugin.processSignatureQueryUnavailable({ platform: p, probe }),
+				false,
 				p,
 			);
 		}
@@ -40,25 +55,15 @@ describe("platformSupportsProcessSignature", () => {
 		for (const p of ["darwin", "freebsd", "openbsd"]) {
 			for (const usable of [true, false]) {
 				assert.strictEqual(
-					plugin.platformSupportsProcessSignature({
+					plugin.processSignatureQueryUnavailable({
 						platform: p,
 						probe: () => usable,
 					}),
-					usable,
+					!usable,
 					`${p} with ps usable=${usable}`,
 				);
 			}
 		}
-	});
-
-	test("other platforms never fingerprint", () => {
-		assert.strictEqual(
-			plugin.platformSupportsProcessSignature({
-				platform: "aix",
-				probe: () => true,
-			}),
-			false,
-		);
 	});
 });
 
@@ -75,28 +80,51 @@ describe("psSpawnFailed", () => {
 	});
 });
 
+describe("UNVERIFIED_SIGNATURE records", () => {
+	test("are never trusted on a host that can query signatures", {
+		skip: plugin.processSignatureQueryUnavailable() && "host cannot run ps",
+	}, () => {
+		assert.strictEqual(
+			plugin.recordedPidIsLive(process.pid, plugin.UNVERIFIED_SIGNATURE),
+			false,
+		);
+	});
+});
+
 describe("inside a macOS Seatbelt sandbox", () => {
 	const canSandbox =
 		platform() === "darwin" && existsSync("/usr/bin/sandbox-exec");
 
-	test("ps cannot run, so signatures are reported unsupported", {
+	test("ps cannot run; marked records are live, legacy unsigned ones are not", {
 		skip: !canSandbox && "needs macOS sandbox-exec",
 	}, () => {
-		const script = `const p = await import(${JSON.stringify(pluginPath)}); console.log(JSON.stringify([p.platformSupportsProcessSignature(), p.processStartSignature(process.pid)]));`;
-		const result = spawnSync(
-			"/usr/bin/sandbox-exec",
-			[
-				"-p",
-				"(version 1)(allow default)",
-				process.execPath,
-				"--input-type=module",
-				"-e",
-				script,
-			],
-			{ encoding: "utf-8", timeout: 20_000 },
-		);
+		const script = `const p = await import(${JSON.stringify(pluginPath)}); console.log(JSON.stringify([p.processSignatureQueryUnavailable(), p.processStartSignature(process.pid), p.recordedPidIsLive(process.pid, p.UNVERIFIED_SIGNATURE), p.recordedPidIsLive(process.pid, undefined), p.recordedPidIsLive(process.pid, "signed-elsewhere")]));`;
+		const nodeArgs = [process.execPath, "--input-type=module", "-e", script];
+		// Seatbelt cannot nest: when this test already runs sandboxed (ps is
+		// unusable here), run the child directly — it inherits the sandbox.
+		const [command, ...args] = plugin.processSignatureQueryUnavailable()
+			? nodeArgs
+			: [
+					"/usr/bin/sandbox-exec",
+					"-p",
+					"(version 1)(allow default)",
+					...nodeArgs,
+				];
+		const result = spawnSync(command, args, {
+			encoding: "utf-8",
+			timeout: 20_000,
+			// System-only PATH so the child resolves macOS's setuid /bin/ps,
+			// not a wrapper earlier on the caller's PATH.
+			env: { ...process.env, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+		});
 		assert.strictEqual(result.status, 0, result.stderr);
 		const lastLine = result.stdout.trim().split("\n").pop() ?? "";
-		assert.deepStrictEqual(JSON.parse(lastLine), [false, null]);
+		assert.deepStrictEqual(JSON.parse(lastLine), [
+			true,
+			null,
+			true,
+			false,
+			false,
+		]);
 	});
 });

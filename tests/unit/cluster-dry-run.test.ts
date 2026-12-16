@@ -330,7 +330,9 @@ describe("CLI behavioural: cluster --dry-run resolves targets like the real comm
 	});
 
 	test("cluster stop --purge --dry-run previews a process tracked only by cluster.pids", async () => {
-		const canFingerprint = plugin.platformSupportsProcessSignature();
+		const canFingerprint =
+			plugin.platformSupportsProcessSignature() &&
+			!plugin.processSignatureQueryUnavailable();
 		// A recorded PID is only trusted with its start signature, so wait for a
 		// real one (bounded) and fail on timeout rather than skipping the test.
 		const signature = canFingerprint
@@ -340,7 +342,9 @@ describe("CLI behavioural: cluster --dry-run resolves targets like the real comm
 					100,
 					`process start signature for PID ${process.pid}`,
 				)
-			: null;
+			: plugin.processSignatureQueryUnavailable()
+				? plugin.UNVERIFIED_SIGNATURE
+				: null;
 		cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-dry-run-stop-record-"));
 		try {
 			const dir = join(cacheDir, "c8run-8.10.7");
