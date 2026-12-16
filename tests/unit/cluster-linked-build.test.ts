@@ -234,7 +234,7 @@ describe("Cluster Plugin – linked local builds", () => {
 		}
 	});
 
-	test("stable resolution skips a rolling cache link that points to a regular file (#1372)", () => {
+	test("stable resolution skips a rolling cache link that points to a regular file", () => {
 		// `cluster start stable` resolves through findLinkedAliasTarget before
 		// its dry-run preview; a malformed link must not make it throw.
 		const file = join(root, "not-a-dir");
@@ -247,11 +247,19 @@ describe("Cluster Plugin – linked local builds", () => {
 				plugin.findLinkedAliasTarget(cacheDir, "8.10", alias),
 				null,
 			);
+			assert.strictEqual(
+				plugin._findInstalledAliasTarget(cacheDir, "8.10", alias),
+				null,
+			);
 		}
 		// A valid link in the same line still wins.
 		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0");
 		assert.strictEqual(
 			plugin.findLinkedAliasTarget(cacheDir, "8.10", "stable"),
+			"8.10.0",
+		);
+		assert.strictEqual(
+			plugin._findInstalledAliasTarget(cacheDir, "8.10", "stable"),
 			"8.10.0",
 		);
 	});

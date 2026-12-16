@@ -311,7 +311,7 @@ function findInstalledAliasTarget(cacheDir, value, alias, { includeRecoverable =
   // resolve with it so the alias names what they will act on after the sweep.
   // A malformed cache entry (e.g. a link to a regular file) makes these
   // lookups throw: treat it as not installed, so resolution goes on and the
-  // start (or its dry-run preview) reports the bad entry itself (#1372).
+  // start (or its dry-run preview) reports the bad entry itself.
   const accepts = (version) => {
     try {
       const build = installedBuildName(cacheDir, version, { includeRecoverable });
@@ -356,7 +356,7 @@ export function findLinkedAliasTarget(cacheDir, value, alias) {
   const accepts = (version) => {
     if (!isLinkedInstall(cacheDir, version)) return false;
     // A malformed link (e.g. to a regular file) makes these lookups throw:
-    // skip it like a link without a launcher (#1372).
+    // skip it like a link without a launcher.
     try {
       if (!isC8RunInstalled({ cacheDir, version })) return false;
       const build = installedBuildName(cacheDir, version);
