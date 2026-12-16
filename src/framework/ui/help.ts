@@ -1913,9 +1913,14 @@ export function showHubHelp(
 		{
 			title: "Call any Camunda Hub Public API operation",
 			notes: [
-				"Hub is configured by environment variables: CAMUNDA_HUB_ADDRESS, and",
-				"API client credentials (CAMUNDA_CLIENT_ID, CAMUNDA_CLIENT_SECRET,",
-				"CAMUNDA_OAUTH_URL, CAMUNDA_HUB_TOKEN_AUDIENCE).",
+				"Hub is configured by environment variables: CAMUNDA_HUB_ADDRESS",
+				"(SaaS: https://hub.camunda.io) and an organization API client. Paste",
+				"the block from Console's Organization > API page:",
+				"CAMUNDA_CONSOLE_CLIENT_ID, CAMUNDA_CONSOLE_CLIENT_SECRET,",
+				"CAMUNDA_OAUTH_URL, CAMUNDA_CONSOLE_OAUTH_AUDIENCE. It is used in",
+				"preference to CAMUNDA_CLIENT_ID/SECRET (with CAMUNDA_HUB_TOKEN_AUDIENCE),",
+				"which cluster commands keep using. CAMUNDA_CONSOLE_BASE_URL is the",
+				"Console API, not Hub. --verbose names the credential set used.",
 			],
 		},
 		options,

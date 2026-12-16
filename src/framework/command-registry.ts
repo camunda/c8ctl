@@ -1371,7 +1371,7 @@ function hubDocsNotes(): string[] {
 	return [
 		"Each command is generated from the `@camunda8/hub-api` SDK's spec metadata: path parameters are positionals, query parameters are flags, and `--body` takes the request body as JSON (or `@file`). A multipart operation takes its files from flags named after its parts: `catalog-assets ingest` takes repeatable `--readme` and `--template` (one file each, paired by the README frontmatter). Responses print as JSON. `--dry-run` previews the request.",
 		"",
-		"Hub is configured by the Hub SDK's environment variables: `CAMUNDA_HUB_ADDRESS` (the Hub address; `/api/v2` is appended unless `CAMUNDA_HUB_ADDRESS_EXACT=true`), and the API client credentials `CAMUNDA_CLIENT_ID`, `CAMUNDA_CLIENT_SECRET`, `CAMUNDA_OAUTH_URL` and `CAMUNDA_HUB_TOKEN_AUDIENCE`. A 401 means Hub did not accept the credentials; a 403 means the API client lacks access.",
+		"Hub is configured by the Hub SDK's environment variables: `CAMUNDA_HUB_ADDRESS` (the Hub address; `/api/v2` is appended unless `CAMUNDA_HUB_ADDRESS_EXACT=true`), and an organization API client. Paste the block Console emits (Organization management > API): `CAMUNDA_CONSOLE_CLIENT_ID`, `CAMUNDA_CONSOLE_CLIENT_SECRET`, `CAMUNDA_OAUTH_URL` and `CAMUNDA_CONSOLE_OAUTH_AUDIENCE`. The Hub SDK uses that Console set in preference to `CAMUNDA_CLIENT_ID` / `CAMUNDA_CLIENT_SECRET` (with `CAMUNDA_HUB_TOKEN_AUDIENCE`), which it falls back to when no Console set is configured (Self-Managed, existing setups). Cluster commands read only `CAMUNDA_CLIENT_*`, so one shell holds both clients. Setting only one of the Console pair is a configuration error. `CAMUNDA_CONSOLE_BASE_URL` is the Console API, not Hub: SaaS Hub is `https://hub.camunda.io`. `--verbose` names the credential set used. A 401 means Hub did not accept the credentials (on SaaS, a cluster API client does not work for Hub); a 403 means the API client lacks access.",
 		"",
 		"**Generated commands:**",
 		"",
@@ -2965,6 +2965,12 @@ export const COMMAND_REGISTRY = {
 				command: "c8ctl hub workspaces search --body '{}'",
 				description: "Call a Camunda Hub API operation (JSON output)",
 			},
+			{
+				command:
+					"CAMUNDA_HUB_ADDRESS=https://hub.camunda.io CAMUNDA_CONSOLE_CLIENT_ID=<id> CAMUNDA_CONSOLE_CLIENT_SECRET=<secret> CAMUNDA_OAUTH_URL=https://login.cloud.camunda.io/oauth/token CAMUNDA_CONSOLE_OAUTH_AUDIENCE=api.cloud.camunda.io c8ctl hub info get",
+				description:
+					"Call SaaS Hub with the organization API client block from Console",
+			},
 		],
 		resources: hubApiCatalog.resources(),
 		resourceWords: hubApiCatalog.operationWords(),
@@ -2975,9 +2981,11 @@ export const COMMAND_REGISTRY = {
 			"'c8ctl hub catalog' for the catalog as JSON.",
 			"'c8ctl hub refresh --spec <file|url>' picks up operations of a newer",
 			"Hub spec; '--reset' restores the SDK catalog.",
-			"Configure Hub with CAMUNDA_HUB_ADDRESS and API client credentials",
-			"(CAMUNDA_CLIENT_ID, CAMUNDA_CLIENT_SECRET, CAMUNDA_OAUTH_URL,",
-			"CAMUNDA_HUB_TOKEN_AUDIENCE).",
+			"Configure Hub with CAMUNDA_HUB_ADDRESS (SaaS: https://hub.camunda.io)",
+			"and the organization API client block from Console's Organization > API",
+			"page (CAMUNDA_CONSOLE_CLIENT_ID, CAMUNDA_CONSOLE_CLIENT_SECRET,",
+			"CAMUNDA_OAUTH_URL, CAMUNDA_CONSOLE_OAUTH_AUDIENCE). Without it, Hub",
+			"falls back to CAMUNDA_CLIENT_ID/SECRET and CAMUNDA_HUB_TOKEN_AUDIENCE.",
 		],
 		docsNotes: hubDocsNotes(),
 	},

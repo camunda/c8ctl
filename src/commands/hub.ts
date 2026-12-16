@@ -4,10 +4,17 @@
  * command handler, and sent through the generated Hub service.
  *
  * Hub is configured by the Hub client's own `CAMUNDA_*` environment
- * variables (`CAMUNDA_HUB_ADDRESS` and the API client credentials).
+ * variables (`CAMUNDA_HUB_ADDRESS` and the API client credentials: the
+ * Console set `CAMUNDA_CONSOLE_CLIENT_*` first, else `CAMUNDA_CLIENT_*`; the
+ * SDK chooses). `--verbose` names the set used, never its values.
  */
 
-import { type HubClient, hubTokenProvider } from "../core/index.ts";
+import {
+	type HubClient,
+	hubCredentialSetName,
+	hubTokenProvider,
+} from "../core/index.ts";
+import type { CommandContext } from "../framework/index.ts";
 import { showHubHelp } from "../framework/index.ts";
 import {
 	callHubOperationByName,
@@ -21,11 +28,17 @@ import { runCatalogRefresh } from "./helpers/catalog-refresh.ts";
 let client: HubClient | undefined;
 
 /** The Hub client of this invocation, created on first use. */
-function hubClient(): HubClient {
+function hubClient(ctx: Pick<CommandContext, "verbose" | "logger">): HubClient {
+	if (client) return client;
 	const tokenProvider = hubTokenProvider();
-	client ??= createHubServiceClient(tokenProvider ? { tokenProvider } : {}, {
+	client = createHubServiceClient(tokenProvider ? { tokenProvider } : {}, {
 		env: process.env,
 	});
+	if (ctx.verbose && !tokenProvider) {
+		ctx.logger.info(`Hub credentials: ${hubCredentialSetName(client)}`, {
+			stream: "stderr",
+		});
+	}
 	return client;
 }
 
@@ -33,21 +46,21 @@ export const hubCommand = defineApiCommand("hub", {
 	catalog: hubApiCatalog,
 	showHelp: showHubHelp,
 	refresh: (ctx, flags) => runCatalogRefresh("hub", ctx, flags),
-	preview: (_ctx, command, input) =>
+	preview: (ctx, command, input) =>
 		callHubOperationRequest(
 			{
 				operation: command.clientMethod,
 				input,
 				spec: hubApiCatalog.operation(command.operationId),
 			},
-			hubClient().getConfig().restAddress,
+			hubClient(ctx).getConfig().restAddress,
 		),
-	send: (_ctx, command, input) =>
+	send: (ctx, command, input) =>
 		callHubOperationByName(
 			{
 				operation: command.clientMethod,
 				input,
-				client: hubClient(),
+				client: hubClient(ctx),
 				spec: hubApiCatalog.operation(command.operationId),
 			},
 			{},
