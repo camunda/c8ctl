@@ -55,6 +55,7 @@ import {
 	multiSelect as promptMultiSelect,
 	select as promptSelect,
 	refreshCompletionsIfStale,
+	rejectUnsupportedDateFilter,
 	showCommandHelp,
 	showHelp,
 	showVerbResources,
@@ -871,6 +872,7 @@ async function main() {
 		const effectiveFlags =
 			commandDef.resourceFlags?.[normalizedResource] ?? commandDef.flags;
 		validateFlags(values, effectiveFlags);
+		rejectUnsupportedDateFilter(verb, normalizedResource, values);
 	}
 
 	// Unknown flag detection — warn about flags not recognised for this verb × resource.

@@ -326,3 +326,46 @@ export function detectUnknownFlags(
 	}
 	return unknown;
 }
+
+/**
+ * `list` / `search` resources with no date field to filter on. Their
+ * handlers cannot apply `--between` / `--dateField`, so the flags would be
+ * silently dropped (#1248). Resources that do have date fields but do not
+ * apply them yet are tracked separately (#1245).
+ */
+const NO_DATE_FIELD_RESOURCES: ReadonlySet<string> = new Set([
+	"user",
+	"role",
+	"group",
+	"tenant",
+	"authorization",
+	"mapping-rule",
+	"cluster-variable",
+]);
+
+/**
+ * Reject `--between` / `--dateField` on a `list` / `search` resource that
+ * has no date field, instead of returning unfiltered results as if they
+ * were filtered (#1248). Exits 1 with an error naming the flag.
+ */
+export function rejectUnsupportedDateFilter(
+	verb: string,
+	resource: string,
+	values: Record<string, unknown>,
+): void {
+	if (verb !== "list" && verb !== "search") return;
+	const singular = resource.replace(/s$/, "");
+	if (
+		!NO_DATE_FIELD_RESOURCES.has(resource) &&
+		!NO_DATE_FIELD_RESOURCES.has(singular)
+	)
+		return;
+	for (const flag of ["between", "dateField"]) {
+		const raw = values[flag];
+		if (raw === undefined || raw === false) continue;
+		getLogger().error(
+			`--${flag} is not supported for '${verb} ${resource}': this resource has no date field to filter on`,
+		);
+		process.exit(1);
+	}
+}
