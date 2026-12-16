@@ -1,5 +1,5 @@
 ---
-fixtures: plugins/js-plugin, plugins/plugin-with-flags, plugins/tarballs
+fixtures: plugins/js-plugin, plugins/plugin-with-flags, plugins/not-a-plugin, plugins/tarballs
 ---
 
 # Plugin lifecycle: load, list, upgrade, downgrade, sync, unload, doctor
@@ -98,6 +98,35 @@ exit: 1
 
 ```expect contains stderr
 Invalid URL format. Accepted URL formats include file://, https://, git://
+```
+
+### load --from a package that is not a c8ctl plugin fails
+
+A package without the `c8ctl` or `c8ctl-plugin` keyword is refused, removed
+from the store again and not registered.
+
+```sh
+c8 load plugin --from {{cwdUrl}}/plugins/not-a-plugin
+```
+
+exit: 1
+
+```expect contains stderr
+c8ctl-test-not-a-plugin is not a c8ctl plugin
+```
+
+```expect contains stderr
+It was not registered
+```
+
+### The refused package is not listed
+
+```sh
+c8 list plugin
+```
+
+```expect contains
+No c8ctl plugins installed
 ```
 
 ### load --from a local directory
