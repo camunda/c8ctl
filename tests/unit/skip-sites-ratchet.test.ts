@@ -102,6 +102,20 @@ describe("skip-count ratchet", () => {
 		);
 	});
 
+	test("counts skip options passed to runner modifiers", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'test.only("a", { skip: true }, () => {});',
+					'it.only("b", { todo: true }, () => {});',
+					'describe.only("c", { skip }, () => {});',
+					'suite . only("d", { skip: 1 }, () => {});',
+				].join("\n"),
+			),
+			4,
+		);
+	});
+
 	test("no skip sites outside the allow-list", () => {
 		const offenders = Object.keys(counts)
 			.filter((file) => !(file in ALLOWED))

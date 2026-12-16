@@ -1,7 +1,8 @@
 /**
  * Counts skip sites in test files for the skip-count ratchet (#668):
  * `{ skip: … }` / `{ todo: … }` options (shorthand `{ skip }` included) and
- * `.skip(` / `.todo(` calls; options passed straight to a non-runner call are not counted; (`test.skip(…)`, `t.skip(…)`, `describe.todo(…)`).
+ * `.skip(` / `.todo(` calls (`test.skip(…)`, `t.skip(…)`, `describe.todo(…)`).
+ * Options passed straight to a non-runner call are not counted.
  * Comments, strings, template text and regex literals are not counted. The committed allow-list is `tests/unit/skip-sites.json`.
  */
 
@@ -16,11 +17,12 @@ export const SKIP_SCAN_ROOTS = ["tests"];
 // An option property is not counted when its object literal is passed directly
 // to a call of something other than a test runner (`filter(out, { skip: fn })`):
 // that is an unrelated `skip` option. Objects stored in variables, spread or
-// passed to `test`/`it`/`describe`/`suite` (`t.test` too) still count, so
+// passed to `test`/`it`/`describe`/`suite` (`t.test`, `test.only` too) still count, so
 // `const posixOnly = { skip: … }` cannot hide a skip.
 const SKIP_SITE =
 	/\b(?:skip|todo)\s*:|[{,]\s*(?:skip|todo)\s*(?=[,}])|\.(?:skip|todo)\s*\(/g;
-const RUNNER_CALLEE = /(?:^|[^\w$.]|\.)(?:test|it|describe|suite)\s*$/;
+const RUNNER_CALLEE =
+	/(?:^|[^\w$.]|\.)(?:test|it|describe|suite)(?:\s*\.\s*(?:only|skip|todo))?\s*$/;
 
 /** Index of the `{` enclosing `at`, or -1. */
 function enclosingBrace(code: string, at: number): number {
