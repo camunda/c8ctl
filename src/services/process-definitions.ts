@@ -11,22 +11,40 @@ import {
 	fetchAllPages,
 } from "../core/index.ts";
 import { callOperation } from "./operations.ts";
+import { matchesCaseInsensitive } from "../utils/index.ts";
+
+/** Page size when c8ctl filters case-insensitively itself. */
+const CI_PAGE_SIZE = 1000;
 
 type ProcessDefinition = Awaited<
 	ReturnType<CamundaClient["getProcessDefinition"]>
 >;
 
 export interface ListProcessDefinitionsInput {
+	/** Process definition ID (BPMN process ID). */
+	processDefinitionId?: string;
+	name?: string;
+	/** Process definition key. */
+	key?: string;
+	/** Process definition ID, case-insensitive. */
+	iid?: string;
+	/** Name, case-insensitive. */
+	iname?: string;
 	/** Maximum number of process definitions. Default: all. */
 	limit?: number;
 }
 
 /** The search request `listProcessDefinitions` sends. */
 export function listProcessDefinitionsRequest(
-	_input: ListProcessDefinitionsInput,
+	input: ListProcessDefinitionsInput,
 	tenantId: string | undefined,
 ) {
 	const filter: Record<string, unknown> = { tenantId };
+	if (input.processDefinitionId) {
+		filter.processDefinitionId = input.processDefinitionId;
+	}
+	if (input.name) filter.name = input.name;
+	if (input.key) filter.processDefinitionKey = input.key;
 	return {
 		operation: "searchProcessDefinitions" as const,
 		body: { filter },
@@ -42,18 +60,27 @@ export async function listProcessDefinitions(
 		input,
 		input.tenantId ?? defaultTenantId,
 	);
+	const caseInsensitive = !!(input.iid || input.iname);
 	const items = await callCluster(
 		(signal) =>
 			fetchAllPages(
 				(filter, options) => client.searchProcessDefinitions(filter, options),
 				body,
-				undefined,
-				input.limit,
+				caseInsensitive ? CI_PAGE_SIZE : undefined,
+				// If c8ctl filters the items itself, fetch all and limit the matches.
+				caseInsensitive ? undefined : input.limit,
 				signal,
 			),
 		ctx,
 	);
-	return { items };
+	if (!caseInsensitive) return { items };
+	const matches = items.filter(
+		(pd) =>
+			(!input.iid ||
+				matchesCaseInsensitive(pd.processDefinitionId, input.iid)) &&
+			(!input.iname || matchesCaseInsensitive(pd.name, input.iname)),
+	);
+	return { items: matches.slice(0, input.limit) };
 }
 
 export interface ProcessDefinitionKeyInput {

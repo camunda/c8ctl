@@ -4,10 +4,6 @@ What `search`, `get`, `suspend`, `resume` and `delete` send for process
 definitions, and how they reject arguments that don't fit together. Every
 step uses `--dry-run` or fails before any request, so no cluster is needed.
 
-`list pd` and `search pd` accept filter flags they don't send
-(https://github.com/camunda/c8ctl/issues/1243); those steps are manual until
-that is fixed.
-
 ## Search
 
 ### search pd sends the ID, name and key filters
@@ -70,17 +66,20 @@ c8 search pd --sortBy Version --desc --dry-run
 {"command": "search process-definitions"}
 ```
 
-### manual: search pd --between and --dateField are not applied
+### search pd rejects --between and --dateField
 
-Known failing: https://github.com/camunda/c8ctl/issues/1243. Process
-definitions have no date field, yet the flags are offered and silently dropped.
+Process definitions have no date field, so the flags are rejected before any
+request instead of being dropped.
 
 ```sh
 c8 search pd --between 2024-01-01..2024-12-31 --dateField creationTime --dry-run
 ```
 
-Expected after the fix: the command rejects the flags (or warns that they are
-not recognized) instead of sending a request without them.
+exit: 1
+
+```expect contains stderr
+--between and --dateField cannot be used with process definitions
+```
 
 ## List
 
@@ -94,18 +93,30 @@ c8 list pd --dry-run
 {"command": "list process-definitions", "method": "POST", "url": "http://test-cluster/v2/process-definitions/search", "body": {"filter": {"tenantId": "<default>"}}}
 ```
 
-### manual: list pd applies its filter flags
+### list pd sends its filter flags
 
-Known failing: https://github.com/camunda/c8ctl/issues/1243. `list pd` accepts
-the filters of `search pd` but sends only the tenant.
+`--iid` and `--iname` filter the results case-insensitively, so they are not
+in the request.
 
 ```sh
-c8 list pd --bpmnProcessId order-process --id order-process --processDefinitionId order-process --name Order --key 2251799813685249 --iid ORDER-PROCESS --iname order --between 2024-01-01..2024-12-31 --dateField creationTime --dry-run
+c8 list pd --bpmnProcessId order-process --name Order --key 2251799813685249 --iid ORDER-PROCESS --iname order --dry-run
 ```
 
-Expected after the fix: the request body's filter has `processDefinitionId`,
-`name` and `processDefinitionKey`, and the results are filtered by `--iid` and
-`--iname` (or the command rejects the flags it does not support).
+```expect json
+{"command": "list process-definitions", "body": {"filter": {"tenantId": "<default>", "processDefinitionId": "order-process", "name": "Order", "processDefinitionKey": "2251799813685249"}}}
+```
+
+### list pd rejects --between
+
+```sh
+c8 list pd --between 2024-01-01..2024-12-31 --dry-run
+```
+
+exit: 1
+
+```expect contains stderr
+--between cannot be used with process definitions
+```
 
 ## Get
 

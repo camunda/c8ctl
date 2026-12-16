@@ -69,13 +69,44 @@ export const getProcessDefinitionCommand = defineCommand(
 );
 
 /**
+ * Process definitions have no date field, so `--between` / `--dateField`
+ * (verb-level flags of `list` and `search`) cannot filter them: reject them
+ * instead of silently returning unfiltered results.
+ */
+export function rejectDateRangeFlags(scope: {
+	between?: string;
+	dateField?: string;
+}): void {
+	const given = (["between", "dateField"] as const).filter(
+		(name) => scope[name] !== undefined,
+	);
+	if (given.length === 0) return;
+	throw new C8ctlError(
+		"invalid-input",
+		`${given.map((f) => `--${f}`).join(" and ")} cannot be used with process definitions: they have no date field`,
+		{ field: given[0] },
+	);
+}
+
+/**
  * List process definitions
  */
 export const listProcessDefinitionsCommand = defineServiceCommand(
 	"list",
 	"process-definition",
 	{
-		toInput: (_flags, _args, scope) => ({ limit: scope.limit }),
+		toInput: (flags, _args, scope) => {
+			rejectDateRangeFlags(scope);
+			return {
+				processDefinitionId:
+					flags.id || flags.processDefinitionId || flags.bpmnProcessId,
+				name: flags.name,
+				key: flags.key,
+				iid: flags.iid,
+				iname: flags.iname,
+				limit: scope.limit,
+			};
+		},
 		dryRun: {
 			command: "list process-definitions",
 			request: listProcessDefinitionsRequest,
