@@ -1050,6 +1050,20 @@ describe("limbo plugins are adopted (#1049)", {
 			true,
 		],
 		[
+			"an archive source in a directory with spaces",
+			"1.0.0",
+			{ "c8ctl-plugin-hoisted-dep": "1.0.0" },
+			{ "c8ctl-plugin-hoisted-dep": "file:../plugin builds/dep-1.0.0.tgz" },
+			true,
+		],
+		[
+			"a .tar.zst archive source",
+			"1.0.0",
+			{ "c8ctl-plugin-hoisted-dep": "1.0.0" },
+			{ "c8ctl-plugin-hoisted-dep": "file:../dep-1.0.0.tar.zst" },
+			true,
+		],
+		[
 			"an ambiguous (directory) source",
 			"1.0.0",
 			{ "c8ctl-plugin-hoisted-dep": "1.0.0" },
@@ -1745,6 +1759,8 @@ describe("limbo plugins are adopted (#1049)", {
 	for (const [label, source] of [
 		["a directory path", (d: string) => join(d, "src-l")],
 		["a tarball path", (d: string) => join(d, "packs", "qa-a-1.0.0.tgz")],
+		["a bare .tzst archive", () => "qa-a.tzst"],
+		["a bare .tar.zst archive", () => "qa-a.tar.zst"],
 		["a Git shorthand", () => "github:org/repo"],
 		["an SCP-style Git URL", () => "git@github.com:org/repo.git"],
 	] as const) {

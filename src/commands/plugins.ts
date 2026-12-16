@@ -941,11 +941,14 @@ function addPluginIfFound(
  * `@s/foo@1`, `alias@npm:real@1`) rather than a source npm resolves to an
  * unknown package (a path, a tarball, `github:org/repo`, `org/repo`).
  */
+/** Archive file suffixes npm installs as a packed package. */
+const ARCHIVE_SUFFIX = /\.(?:tgz|tzst|tar|tar\.gz|tar\.zst)$/i;
+
 function isPackageNameSpec(spec: string): boolean {
 	if (parseNpmAliasSource(spec)) return true;
 	const name = stripVersionSuffix(spec);
 	if (!NPM_PACKAGE_NAME.test(name)) return false;
-	if (/\.(?:tgz|tar|tar\.gz)$/i.test(name)) return false;
+	if (ARCHIVE_SUFFIX.test(name)) return false;
 	// What follows the name must be a version, range or tag: a tail such as
 	// `@github.com:org/repo.git` makes the whole spec a Git source.
 	const tail = spec.slice(name.length);
@@ -1431,7 +1434,7 @@ function isLocalSource(source: string): boolean {
 		source.startsWith("file:") ||
 		/^(\.{1,2}|~)?[\\/]/.test(source) ||
 		/^[a-z]:[\\/]/i.test(source) ||
-		/\.(tgz|tar|tar\.gz)$/i.test(source)
+		ARCHIVE_SUFFIX.test(source)
 	);
 }
 
@@ -1596,15 +1599,15 @@ function isRegistrySpec(spec: string): boolean {
 	if (s.includes(":") || s.includes("/") || s.includes("\\")) return false;
 	// npm treats a spec starting with "." (".", "..", ".local-plugin") as a path.
 	if (s.startsWith(".")) return false;
-	if (/\.(tgz|tzst|tar|tar\.gz|tar\.zst)$/i.test(s)) return false;
+	if (ARCHIVE_SUFFIX.test(s)) return false;
 	// Versions, ranges, and dist-tags (URI-safe punctuation like "next!" or "canary(1)").
 	return /^[\w.^~<>=|*+!'()\s-]*$/.test(s);
 }
 
 /**
  * Whether npm installs a package from `spec` as a copy in the store, together
- * with its dependencies: a registry spec or an archive (a `.tgz`/`.tar`/
- * `.tar.gz` file or URL). Anything else (a directory, Git, an unrecognised
+ * with its dependencies: a registry spec or an archive (a `.tgz`/`.tzst`/
+ * `.tar`/`.tar.gz`/`.tar.zst` file or URL). Anything else (a directory, Git, an unrecognised
  * shape) is not positively classified, so the store guard treats it as
  * unregistered (fail safe).
  */
@@ -1613,9 +1616,11 @@ function installsDependencies(spec: string): boolean {
 	const s = spec.trim();
 	if (/^git(?:\+[a-z]+)?:|^(?:github|gitlab|bitbucket|gist):/i.test(s))
 		return false;
-	return /^(?:file:|https?:\/\/|\.{0,2}\/)[^\s#?]*\.(?:tgz|tar|tar\.gz)$/i.test(
-		s,
-	);
+	if (!ARCHIVE_SUFFIX.test(s)) return false;
+	// A URL has no whitespace and its path ends before `?`/`#`; a filesystem
+	// path may contain spaces (`file:../plugin builds/qa-a.tgz`).
+	if (/^https?:\/\//i.test(s)) return /^https?:\/\/[^\s#?]+$/i.test(s);
+	return /^(?:file:|\.{0,2}\/)[^#?]+$/i.test(s);
 }
 
 /**
