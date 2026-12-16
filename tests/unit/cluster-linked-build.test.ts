@@ -17,9 +17,10 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { c8WithEnv } from "../utils/cli.ts";
+import { pollUntil } from "../utils/polling.ts";
 
 // @ts-expect-error — JS plugin has no declaration file
 const plugin = await import("../../default-plugins/cluster/c8ctl-plugin.js");
@@ -188,6 +189,47 @@ describe("Cluster Plugin – linked local builds", () => {
 		assert.ok(lstatSync(join(cacheDir, "c8run-8.10.0")).isSymbolicLink());
 	});
 
+	test("stable start preview explains the refusal of a linked prerelease with data instead of recommending a purge", () => {
+		const pre = join(root, "pre");
+		const build = join(pre, "c8run-8.10.0-alpha1");
+		mkdirSync(join(build, "camunda-zeebe-8.10.0-alpha1", "data"), {
+			recursive: true,
+		});
+		writeFileSync(join(build, C8RUN_BINARY), "");
+		symlinkSync(pre, join(cacheDir, "c8run-8.10.0"), linkType);
+		const { cachedVersion, note } = plugin.resolveCachedStartVersion(
+			cacheDir,
+			"8.10.0",
+			{ requireGA: true },
+		);
+		assert.strictEqual(cachedVersion, null);
+		assert.strictEqual(
+			note,
+			'A real start would refuse: c8run 8.10.0 is linked to a local prerelease build; "stable" needs a GA build. ' +
+				'Start it by its version with "c8ctl cluster start 8.10.0", or unlink it with "c8ctl cluster delete 8.10.0".',
+		);
+		assert.doesNotMatch(note, /purge/);
+	});
+
+	test("stable start preview still prints when the cache link points to a regular file", () => {
+		// Link a directory with the usual (Windows-safe) link type, then swap the
+		// target for a regular file so reads through the link fail.
+		const file = join(root, "not-a-dir");
+		mkdirSync(file);
+		symlinkSync(file, join(cacheDir, "c8run-8.10.0"), linkType);
+		rmSync(file, { recursive: true });
+		writeFileSync(file, "");
+		for (const requireGA of [true, false]) {
+			const { cachedVersion, note } = plugin.resolveCachedStartVersion(
+				cacheDir,
+				"8.10.0",
+				{ requireGA },
+			);
+			assert.strictEqual(cachedVersion, null);
+			assert.match(note ?? "", /^A real start would refuse: /);
+		}
+	});
+
 	test("ensureC8RunInstalled refuses a root-level linked prerelease named by --as", async () => {
 		const pre = join(root, "c8run-8.10.0-alpha1");
 		mkdirSync(pre);
@@ -309,13 +351,17 @@ describe("Cluster Plugin – linked local builds", () => {
 		assert.throws(() => lstatSync(join(cacheDir, "c8run-8.10.0")));
 	});
 
-	test("ensureC8RunInstalled refuses to extract over a link made during download", async () => {
+	/** Serve `body` as the c8run archive and load a plugin instance that downloads from it. */
+	async function withArchiveServer(
+		onRequest: () => void,
+		fn: (fresh: typeof plugin) => Promise<void>,
+		{ body = "abc", tag = "link-race" } = {},
+	) {
 		const { createServer } = await import("node:http");
 		const server = createServer((_req, res) => {
-			// Link the build while the "download" is in flight.
-			plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0");
-			res.writeHead(200, { "content-length": "3" });
-			res.end("abc");
+			onRequest();
+			res.writeHead(200, { "content-length": String(body.length) });
+			res.end(body);
 		});
 		await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
 		const address = server.address();
@@ -323,22 +369,102 @@ describe("Cluster Plugin – linked local builds", () => {
 		const prev = process.env.C8CTL_C8RUN_DOWNLOAD_URL;
 		process.env.C8CTL_C8RUN_DOWNLOAD_URL = `http://127.0.0.1:${port}/`;
 		try {
-			// DOWNLOAD_BASE_URL is read at load time: load a fresh module instance.
+			// DOWNLOAD_BASE_URL is read at load time: load a fresh module
+			// instance. It keeps its own held-lock table, so towards `plugin`
+			// it behaves like another c8ctl process sharing the lock files.
 			const fresh = await import(
-				// @ts-expect-error — JS plugin has no declaration file
-				"../../default-plugins/cluster/c8ctl-plugin.js?link-race"
+				`../../default-plugins/cluster/c8ctl-plugin.js?${tag}`
 			);
-			await assert.rejects(
-				fresh.ensureC8RunInstalled({ cacheDir, version: "8.10.0" }),
-				/linked local build/,
-			);
+			await fn(fresh);
 		} finally {
 			if (prev === undefined) delete process.env.C8CTL_C8RUN_DOWNLOAD_URL;
 			else process.env.C8CTL_C8RUN_DOWNLOAD_URL = prev;
 			server.close();
 		}
+	}
+
+	test("install --from cannot link a version while another process downloads it", async () => {
+		let linkError: unknown = null;
+		await withArchiveServer(
+			() => {
+				try {
+					plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0");
+				} catch (error) {
+					linkError = error;
+				}
+			},
+			async (fresh) => {
+				// "abc" is no archive: the extraction itself fails.
+				await assert.rejects(
+					fresh.ensureC8RunInstalled({ cacheDir, version: "8.10.0" }),
+				);
+			},
+		);
+		assert.match(String(linkError), /in use by another c8ctl process/);
+		assert.ok(!plugin.isLinkedInstall(cacheDir, "8.10.0"));
 		assert.ok(existsSync(join(buildDir, C8RUN_BINARY)));
-		assert.ok(plugin.isLinkedInstall(cacheDir, "8.10.0"));
+		assert.ok(existsSync(join(buildDir, "camunda-zeebe-8.10.0", "data")));
+	});
+
+	test("install --from cannot link a version while another process extracts it", {
+		skip: process.platform === "win32",
+	}, async () => {
+		// Fake extractors that hold the extraction open until released.
+		const bin = join(root, "bin");
+		const started = join(root, "extract-started");
+		const proceed = join(root, "extract-proceed");
+		mkdirSync(bin);
+		const script = [
+			"#!/bin/sh",
+			"for target; do :; done",
+			`touch "${started}"`,
+			`while [ ! -e "${proceed}" ]; do sleep 0.05; done`,
+			'mkdir -p "$target"',
+			`printf '' > "$target/${C8RUN_BINARY}"`,
+		].join("\n");
+		for (const name of ["unzip", "tar"]) {
+			writeFileSync(join(bin, name), `${script}\n`, { mode: 0o755 });
+		}
+		const prevPath = process.env.PATH;
+		process.env.PATH = `${bin}${delimiter}${prevPath ?? ""}`;
+		let linkError: unknown = null;
+		try {
+			await withArchiveServer(
+				() => {},
+				async (fresh) => {
+					const install = fresh.ensureC8RunInstalled({
+						cacheDir,
+						version: "8.10.0",
+					});
+					try {
+						assert.ok(
+							await pollUntil(async () => existsSync(started), 10_000, 20),
+							"extraction did not start",
+						);
+						try {
+							plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0");
+						} catch (error) {
+							linkError = error;
+						}
+					} finally {
+						writeFileSync(proceed, "");
+						await install;
+					}
+				},
+				{ tag: "extract-race" },
+			);
+		} finally {
+			process.env.PATH = prevPath;
+		}
+		assert.match(String(linkError), /in use by another c8ctl process/);
+		const installDir = join(cacheDir, "c8run-8.10.0");
+		assert.ok(!lstatSync(installDir).isSymbolicLink());
+		assert.ok(existsSync(join(installDir, C8RUN_BINARY)));
+		// The external tree is untouched.
+		assert.ok(existsSync(join(buildDir, "camunda-zeebe-8.10.0", "data")));
+		assert.ok(!existsSync(join(buildDir, "c8run-8.10.0")));
+		// The lock is released once the install is done.
+		assert.ok(!existsSync(plugin.getVersionLockPath(cacheDir, "8.10.0")));
 	});
 
 	test("CLI install --from links, validates and dry-runs", async () => {
@@ -380,5 +506,101 @@ describe("Cluster Plugin – linked local builds", () => {
 		);
 		assert.strictEqual(ok.status, 0, ok.stderr);
 		assert.ok(plugin.isLinkedInstall(cacheDir, "8.10.0"));
+	});
+	test("a rolling minor start prefers a linked build in its line", async () => {
+		mkdirSync(join(cacheDir, "c8run-8.10"), { recursive: true });
+		writeFileSync(join(cacheDir, "c8run-8.10", C8RUN_BINARY), "");
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0-SNAPSHOT");
+		assert.strictEqual(
+			await plugin.resolveVersion("8.10", { preferLocal: true, cacheDir }),
+			"8.10.0-SNAPSHOT",
+		);
+		// Only start prefers it; other commands keep the spec.
+		assert.strictEqual(
+			await plugin.resolveVersion("8.10", { cacheDir }),
+			"8.10",
+		);
+		assert.strictEqual(
+			await plugin.resolveVersion("8.11", { preferLocal: true, cacheDir }),
+			"8.11",
+		);
+	});
+
+	test("a GA link ranks above a prerelease link of the same release", async () => {
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0-alpha1");
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0");
+		assert.strictEqual(
+			plugin.findLinkedAliasTarget(cacheDir, "8.10", "alpha"),
+			"8.10.0",
+		);
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.1-alpha1");
+		assert.strictEqual(
+			plugin.findLinkedAliasTarget(cacheDir, "8.10", "alpha"),
+			"8.10.1-alpha1",
+		);
+	});
+
+	test("an alias start prefers a linked build in its target line", async () => {
+		mkdirSync(join(cacheDir, "c8run-8.10"), { recursive: true });
+		writeFileSync(join(cacheDir, "c8run-8.10", C8RUN_BINARY), "");
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0-SNAPSHOT");
+		plugin.storeLocalAliasMapping(cacheDir, "alpha", "8.10");
+		assert.strictEqual(
+			await plugin.resolveVersion("alpha", { preferLocal: true, cacheDir }),
+			"8.10.0-SNAPSHOT",
+		);
+		assert.strictEqual(
+			plugin.findLinkedAliasTarget(cacheDir, "8.10", "alpha"),
+			"8.10.0-SNAPSHOT",
+		);
+		// stable never picks a linked prerelease.
+		assert.strictEqual(
+			plugin.findLinkedAliasTarget(cacheDir, "8.10", "stable"),
+			null,
+		);
+		// delete/purge resolve without preferring the link.
+		assert.strictEqual(
+			plugin._findInstalledAliasTarget(cacheDir, "8.10", "alpha", {
+				includeRecoverable: true,
+			}),
+			"8.10",
+		);
+	});
+
+	test("with the Download Center down, only start prefers a linked build in the fallback line", async () => {
+		mkdirSync(join(cacheDir, "c8run-8.10"), { recursive: true });
+		writeFileSync(join(cacheDir, "c8run-8.10", C8RUN_BINARY), "");
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0-SNAPSHOT");
+		plugin._resetDynamicAliasCache();
+		const originalFetch = globalThis.fetch;
+		Object.defineProperty(globalThis, "fetch", {
+			value: async () => {
+				throw new TypeError("fetch failed");
+			},
+			writable: true,
+			configurable: true,
+		});
+		try {
+			assert.strictEqual(
+				await plugin.resolveVersion("alpha", { preferLocal: true, cacheDir }),
+				"8.10.0-SNAPSHOT",
+			);
+			// delete/purge keep targeting the downloaded install, not the link.
+			assert.strictEqual(
+				await plugin.resolveVersion("alpha", {
+					preferLocal: true,
+					cacheDir,
+					includeRecoverable: true,
+				}),
+				"8.10",
+			);
+		} finally {
+			Object.defineProperty(globalThis, "fetch", {
+				value: originalFetch,
+				writable: true,
+				configurable: true,
+			});
+			plugin._resetDynamicAliasCache();
+		}
 	});
 });

@@ -11,8 +11,6 @@ import {
 	deleteMappingRuleRequest,
 	getMappingRule,
 	getMappingRuleRequest,
-	listMappingRules,
-	listMappingRulesRequest,
 	searchMappingRules,
 	searchMappingRulesRequest,
 } from "../services/index.ts";
@@ -39,12 +37,18 @@ export const listMappingRulesCommand = defineServiceCommand(
 	"list",
 	"mapping-rule",
 	{
-		toInput: (_flags, _args, scope) => ({ limit: scope.limit }),
+		toInput: (flags, _args, scope) => ({
+			mappingRuleId: flags.mappingRuleId,
+			name: flags.name,
+			claimName: flags.claimName,
+			claimValue: flags.claimValue,
+			limit: scope.limit,
+		}),
 		dryRun: {
 			command: "list mapping-rules",
-			request: listMappingRulesRequest,
+			request: searchMappingRulesRequest,
 		},
-		service: listMappingRules,
+		service: searchMappingRules,
 		render: ({ items }) => ({
 			kind: "list",
 			items: items.map(row),

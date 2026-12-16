@@ -1,4 +1,7 @@
 ---
+import "@fontsource/libertinus-serif/latin-400.css";
+import "@fontsource/poppins/latin-400.css";
+import "@fontsource/ibm-plex-mono/latin-400.css";
 import "../styles/global.css";
 import { absoluteUrl, links, url } from "../lib/url";
 
@@ -16,6 +19,7 @@ const {
 } = Astro.props;
 const fullTitle = title ? `${title} · c8ctl` : "c8ctl · the Camunda 8 CLI";
 const canonical = new URL(Astro.url.pathname, Astro.site).href;
+const ogImage = absoluteUrl("og-image.png");
 ---
 
 <!doctype html>
@@ -25,7 +29,8 @@ const canonical = new URL(Astro.url.pathname, Astro.site).href;
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<title>{fullTitle}</title>
 		<meta name="description" content={description} />
-		<meta name="color-scheme" content="light dark" />
+		<meta name="color-scheme" content="dark" />
+		<meta name="theme-color" content="#1B1B1B" />
 		<link rel="canonical" href={canonical} />
 		<link rel="icon" href={url("favicon.svg")} type="image/svg+xml" />
 		<link rel="alternate" type="application/rss+xml" title="c8ctl blog" href={absoluteUrl("rss.xml")} />
@@ -33,12 +38,21 @@ const canonical = new URL(Astro.url.pathname, Astro.site).href;
 		<meta property="og:description" content={description} />
 		<meta property="og:type" content="website" />
 		<meta property="og:url" content={canonical} />
+		<meta property="og:image" content={ogImage} />
+		<meta property="og:image:width" content="1200" />
+		<meta property="og:image:height" content="630" />
+		<meta property="og:image:alt" content="Camunda logo and c8ctl, the Camunda 8 CLI" />
+		<meta name="twitter:card" content="summary_large_image" />
+		<meta name="twitter:image" content={ogImage} />
 	</head>
 	<body>
 		<a class="skip-link" href="#main">Skip to content</a>
 		<header class="site-header">
 			<div class="wrap">
-				<a class="brand" href={url()}>c8ctl</a>
+				<a class="brand" href={url()} aria-label="Camunda c8ctl, home">
+					<img class="brand-logo" src={url("camunda-logo-white.svg")} alt="Camunda" width="152" height="52" />
+					<span class="brand-product" aria-hidden="true"><span class="prompt">&gt;</span>c8ctl<span class="cursor"></span></span>
+				</a>
 				<nav class="nav" aria-label="Main">
 					<a href={url()} aria-current={section === "home" ? "page" : undefined}>Home</a>
 					<a href={url("blog/")} aria-current={section === "blog" ? "page" : undefined}>Blog</a>
@@ -52,7 +66,7 @@ const canonical = new URL(Astro.url.pathname, Astro.site).href;
 		<footer class="site-footer">
 			<div class="wrap">
 				<span>c8ctl is MIT licensed and maintained by Camunda.</span>
-				<ul>
+				<ul role="list">
 					<li><a href={links.repo}>Source</a></li>
 					<li><a href={links.releases}>Releases</a></li>
 					<li><a href={url("rss.xml")}>RSS</a></li>

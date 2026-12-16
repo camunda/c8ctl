@@ -20,6 +20,16 @@ Node 22.23.4+ (see `.nvmrc`).
 
 GitHub Pages is the host; the site is host-agnostic (configurable base path) in case Camunda's GitHub Pages bandwidth limits or hosting policy require a move.
 
+## Design
+
+The site follows [Camunda Brand v4.0](https://github.com/camunda/company-handbook) in dark mode (Developer). It is dark only.
+
+- **Colors:** palette tokens at the top of `src/styles/global.css` (Black, Charcoal, Gray, Camunda Green, Purple, Orange and their soft tints). Use the role tokens (`--bg`, `--text`, `--accent`, …), not raw hex values, and keep text at WCAG AA (4.5:1). Purple `#6967FF` is not a text color on Black or Charcoal; use Soft purple.
+- **Type:** Libertinus Serif for headings, Poppins for body, IBM Plex Mono for code. All three are self-hosted through `@fontsource` (no third-party requests) and only weight 400 is loaded; hierarchy comes from size and color, not weight.
+- **Shapes:** square corners and square markers everywhere. Primary buttons are Camunda Green, secondary buttons are outlined.
+- **Code:** `src/styles/shiki-camunda-dark.mjs` is a palette-only syntax theme for post code blocks.
+- **Assets:** `public/camunda-logo-white.svg` (white wordmark, do not recolor or crop its clear space), `public/favicon.svg` (the "C" mark), `public/og-image.png` (social preview, 1200×630) and `src/assets/grid-dark.svg` (the camunda.com dark grid texture).
+
 ## Add a post
 
 Create `src/content/blog/YYYY-MM-DD-slug.md`:
