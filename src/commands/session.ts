@@ -171,6 +171,6 @@ export const useTenantCommand = defineCommand(
 
 export const whichOutputCommand = defineCommand("which", "output", async () => {
 	const logger = getLogger();
-	logger.info(c8ctl.outputMode, { essential: true });
+	logger.info(c8ctl.outputMode, { essential: true, stream: "stdout" });
 	return { kind: "none" };
 });

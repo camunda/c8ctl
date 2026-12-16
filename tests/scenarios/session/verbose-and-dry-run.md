@@ -53,16 +53,23 @@ Profile 'nope' not found
     at 
 ```
 
-### manual: The --verbose hint goes to stderr
+### The --verbose hint goes to stderr
+
+Without `--verbose`, the hint is a diagnostic, so it is printed on stderr with
+the error, and stdout stays empty.
 
 ```sh
 c8 use profile nope
 ```
 
-Without `--verbose`, the hint `For more details on the error, run with the
---verbose flag` is a diagnostic, so it is printed on stderr with the error,
-and stdout stays empty. Known bug: in text mode the hint is printed on stdout
-(https://github.com/camunda/c8ctl/issues/1254).
+exit: 1
+
+```expect contains stderr
+For more details on the error, run with the --verbose flag
+```
+
+```expect exact
+```
 
 ### With --verbose, the error shows its stack trace
 

@@ -258,7 +258,8 @@ async function removeProfile(name: string): Promise<void> {
 function whichProfile(): void {
 	const logger = getLogger();
 	// The profile name is the command's answer, so --quiet keeps it.
-	const say = (message: string) => logger.info(message, { essential: true });
+	const say = (message: string) =>
+		logger.info(message, { essential: true, stream: "stdout" });
 	const active = c8ctl.activeProfile;
 	if (!active) {
 		const hasBaseUrl = !!resolveEnvBaseUrl();
