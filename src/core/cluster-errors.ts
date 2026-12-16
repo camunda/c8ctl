@@ -156,6 +156,10 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 					)
 						return true;
 					if (needs(key)) return true;
+					// An object-valued key (a URL, a record) is traversed
+					// like a value: it is retained and inspectable too.
+					if (typeof key === "object" && key !== null)
+						queue.push({ value: key, depth: depth + 1 });
 					queue.push({ value: item, depth: depth + 1 });
 				}
 			} catch {
@@ -167,47 +171,47 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 		if (depth >= MAX_DEPTH || seen.size >= MAX_LINKS) return true;
 		seen.add(value);
 		const link = value;
-		// A credential-named own property (`clientSecret`, `password`, …)
-		// or a credential header name in a plain header record
-		// (`Authorization`, `Cookie`, …) with a value would be exposed by serializing the retained cause.
-		if (
-			Object.keys(link).some(
-				(key) =>
-					(isSecretKeyName(key) || CREDENTIAL_HEADER.test(key)) &&
-					link[key] !== undefined &&
-					link[key] !== null &&
-					link[key] !== "",
-			)
-		)
-			return true;
-		// Every own string property (message, stack, `input`, a `url`, a
-		// `body`, …) is checked, and every own object-valued property (a
-		// problem detail, a request `config`, `cause`, `errors`) is
-		// traversed under the same limits, so a credential anywhere in the
-		// retained cause counts.
-		for (const key of new Set([
-			...Object.getOwnPropertyNames(link),
-			"message",
-			"stack",
-		])) {
-			let field: unknown;
-			try {
-				field = link[key];
-			} catch {
-				return true;
-			}
-			if (needs(field)) return true;
+		// Every property read is guarded: a throwing getter fails closed.
+		try {
+			// A credential-named own property (`clientSecret`, `password`, …)
+			// or a credential header name in a plain header record
+			// (`Authorization`, `Cookie`, …) with a value would be exposed by serializing the retained cause.
 			if (
-				key !== "cause" &&
-				!(key === "errors" && Array.isArray(field)) &&
-				typeof field === "object" &&
-				field !== null
+				Object.keys(link).some(
+					(key) =>
+						(isSecretKeyName(key) || CREDENTIAL_HEADER.test(key)) &&
+						link[key] !== undefined &&
+						link[key] !== null &&
+						link[key] !== "",
+				)
 			)
-				queue.push({ value: field, depth: depth + 1 });
+				return true;
+			// Every own string property (message, stack, `input`, a `url`, a
+			// `body`, …) is checked, and every own object-valued property (a
+			// problem detail, a request `config`, `cause`, `errors`) is
+			// traversed under the same limits, so a credential anywhere in the
+			// retained cause counts.
+			for (const key of new Set([
+				...Object.getOwnPropertyNames(link),
+				"message",
+				"stack",
+			])) {
+				const field: unknown = link[key];
+				if (needs(field)) return true;
+				if (
+					key !== "cause" &&
+					!(key === "errors" && Array.isArray(field)) &&
+					typeof field === "object" &&
+					field !== null
+				)
+					queue.push({ value: field, depth: depth + 1 });
+			}
+			if (link.cause !== undefined)
+				queue.push({ value: link.cause, depth: depth + 1 });
+			if (Array.isArray(link.errors)) queue.push({ value: link.errors, depth });
+		} catch {
+			return true;
 		}
-		if (link.cause !== undefined)
-			queue.push({ value: link.cause, depth: depth + 1 });
-		if (Array.isArray(link.errors)) queue.push({ value: link.errors, depth });
 	}
 	return false;
 }

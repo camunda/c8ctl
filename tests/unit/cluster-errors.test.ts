@@ -553,6 +553,41 @@ describe("credential redaction in nested causes and quoted values", () => {
 		);
 	});
 
+	test("object-valued Map keys are traversed", () => {
+		const wrap = (cause: unknown) => new Error("request failed", { cause });
+		assert.equal(
+			causeChainNeedsRedaction(
+				wrap({ m: new Map([[new URL("https://u:p@h.example/"), 1]]) }),
+			),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(wrap({ m: new Map([[{ password: "pw" }, 1]]) })),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(wrap({ m: new Map([[{ id: 1 }, 1]]) })),
+			false,
+		);
+	});
+
+	test("throwing getters on credential-named properties fail closed", () => {
+		for (const name of ["password", "Authorization", "cause", "errors"]) {
+			const cause = {};
+			Object.defineProperty(cause, name, {
+				enumerable: true,
+				get() {
+					throw new Error("boom");
+				},
+			});
+			assert.equal(
+				causeChainNeedsRedaction(new Error("x", { cause })),
+				true,
+				name,
+			);
+		}
+	});
+
 	test("plain-object header records with a credential header drop the cause", () => {
 		const wrap = (cause: unknown) => new Error("request failed", { cause });
 		for (const name of [
