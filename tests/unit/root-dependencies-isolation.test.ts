@@ -32,6 +32,9 @@ const CORE_DEPENDENCIES = [
 	"camunda-schema-bundler",
 	// Core MCP configuration editing preserves user comments and formatting.
 	"jsonc-parser",
+	// npm's own spec parser classifies `load plugin` sources (#1433):
+	// src/commands/plugins.ts imports it directly.
+	"npm-package-arg",
 	// Range evaluation for a plugin's declared `engines.c8ctl` (#523) —
 	// src/framework/plugins/plugin-compat.ts imports it directly.
 	"semver",

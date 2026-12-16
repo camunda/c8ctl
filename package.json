@@ -91,6 +91,7 @@
     "@modelcontextprotocol/sdk": "^1.29.0",
     "camunda-schema-bundler": "^2.8.0",
     "jsonc-parser": "^3.3.1",
+    "npm-package-arg": "^13.0.2",
     "semver": "^7.6.3",
     "yaml": "^2.9.1"
   },
@@ -101,6 +102,7 @@
     "@semantic-release/npm": "file:./scripts/release/no-npm-plugin",
     "@semantic-release/release-notes-generator": "^15.0.1",
     "@types/node": "^22.20.5",
+    "@types/npm-package-arg": "^6.1.4",
     "@types/semver": "^7.7.1",
     "ajv": "^8.20.0",
     "esbuild": "^0.28.0",

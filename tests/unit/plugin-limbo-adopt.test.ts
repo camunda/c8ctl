@@ -1503,23 +1503,40 @@ describe("limbo plugins are adopted (#1049)", {
 		);
 	}
 
+	for (const [label, args] of [
+		[
+			"load --from a source without a package name",
+			["--from", "https://example.invalid/plugin.tgz"],
+		],
+		["load of a scoped versioned .tgz registry name", ["@scope/pkg-1.2.3.tgz"]],
+		["load of a versioned .tgz registry name", ["pkg-1.2.3.tgz"]],
+		["load of a positional path source", ["./plugin builds/qa.tgz"]],
+	] as const) {
+		ltest(
+			`store guard: ${label} keeps a registered plugin's dependency exempt`,
+			async () => {
+				const dep = "c8ctl-plugin-hoisted-dep";
+				writePlugin(join(dataDir(), "plugins", "node_modules", NAME), NAME, {
+					[dep]: "^1.0.0",
+				});
+				writePlugin(join(dataDir(), "plugins", "node_modules", dep), dep);
+				writeStoreManifest({ [NAME]: "^1.0.0" });
+				writeRegistry([{ name: NAME, source: NAME }]);
+				const r = await run(dataDir(), "load", "plugin", ...args);
+				assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+			},
+		);
+	}
+
 	ltest(
-		"store guard: load --from a source without a package name exempts no dependency",
+		"store guard: load of a source without a package name still blocks on a plugin npm would prune",
 		async () => {
-			const dep = "c8ctl-plugin-hoisted-dep";
-			writePlugin(join(dataDir(), "plugins", "node_modules", NAME), NAME, {
-				[dep]: "^1.0.0",
-			});
-			writePlugin(join(dataDir(), "plugins", "node_modules", dep), dep);
+			const stray = "c8ctl-plugin-stray";
+			writePlugin(join(dataDir(), "plugins", "node_modules", NAME), NAME);
+			writePlugin(join(dataDir(), "plugins", "node_modules", stray), stray);
 			writeStoreManifest({ [NAME]: "^1.0.0" });
 			writeRegistry([{ name: NAME, source: NAME }]);
-			const r = await run(
-				dataDir(),
-				"load",
-				"plugin",
-				"--from",
-				"https://example.invalid/plugin.tgz",
-			);
+			const r = await run(dataDir(), "load", "plugin", "pkg-1.2.3.tgz");
 			assert.match(r.output, /Not modifying the plugin store/);
 		},
 	);
@@ -1765,7 +1782,7 @@ describe("limbo plugins are adopted (#1049)", {
 		["an SCP-style Git URL", () => "git@github.com:org/repo.git"],
 	] as const) {
 		ltest(
-			`store guard: a positional source naming no package (${label}) exempts nothing`,
+			`store guard: a positional source naming no package (${label}) is not blocked by a registered plugin's dependency`,
 			async () => {
 				const { aTgz, resolvesDependency } = await setUpLinkedDependentStore();
 				const load = await runWithEnv(
@@ -1778,8 +1795,9 @@ describe("limbo plugins are adopted (#1049)", {
 				);
 				assert.strictEqual(load.status, 0, load.output);
 				const r = await run(dataDir(), "load", "plugin", source(dataDir()));
-				assert.match(r.output, /Not modifying the plugin store/);
-				assert.match(r.output, /unregistered plugin\(s\) qa-b/);
+				// The classification never blocks a load (only plugins npm would
+				// prune do): qa-b is a dependency registered qa-a keeps.
+				assert.doesNotMatch(r.output, /Not modifying the plugin store/);
 				assert.ok(await resolvesDependency(), "qa-a must still resolve qa-b");
 			},
 		);
