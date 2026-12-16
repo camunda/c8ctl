@@ -34,6 +34,45 @@ import {
 const MAX_PAGED_LISTINGS = 32;
 
 /**
+ * Create a clean Error containing only redacted name, message, and stack so
+ * unredacted causes or extra properties (such as `ERR_INVALID_URL`'s `input`)
+ * are never printed alongside the stack in `--verbose` mode.
+ */
+function createRedactedError(
+	error: Error,
+	knownUrls: readonly string[],
+): Error {
+	const redacted = new Error(redactUrlsInText(error.message, knownUrls));
+	redacted.name = error.name;
+	if (error.stack) {
+		redacted.stack = redactUrlsInText(error.stack, knownUrls);
+	}
+	return redacted;
+}
+
+/**
+ * Recursively redact credential- or query-bearing URLs inside SDK transport
+ * log events emitted in `--verbose` mode (e.g. `config.hydrated`).
+ */
+function redactLogValue(value: unknown, knownUrls: readonly string[]): unknown {
+	if (typeof value === "string") {
+		if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value) && /[@?#]/.test(value)) {
+			return redactUrl(value);
+		}
+		return redactUrlsInText(value, knownUrls);
+	}
+	if (Array.isArray(value)) {
+		return value.map((item) => redactLogValue(item, knownUrls));
+	}
+	if (value !== null && typeof value === "object") {
+		return Object.fromEntries(
+			Object.entries(value).map(([k, v]) => [k, redactLogValue(v, knownUrls)]),
+		);
+	}
+	return value;
+}
+
+/**
  * MCP Proxy that bridges STDIO (local) to HTTP (remote) with Camunda authentication.
  *
  * Architecture:
@@ -138,10 +177,7 @@ class McpProxy {
 
 	private redactError(error: unknown): Error | undefined {
 		if (!(error instanceof Error)) return undefined;
-		const redacted = new Error(this.redactText(error.message));
-		redacted.name = error.name;
-		if (error.stack) redacted.stack = this.redactText(error.stack);
-		return redacted;
+		return createRedactedError(error, this.knownUrls());
 	}
 
 	/**
@@ -415,7 +451,7 @@ export const mcpProxyCommand = defineCommand(
 			const camundaClient = createClient(ctx.profile, {
 				log: {
 					transport: (evt) => {
-						logger.json(evt);
+						logger.json(redactLogValue(evt, knownUrls));
 					},
 				},
 			});
@@ -450,17 +486,10 @@ export const mcpProxyCommand = defineCommand(
 				logger.info("MCP proxy started successfully");
 			});
 		} catch (error) {
-			const normalizedError = normalizeToError(error, "MCP proxy failed");
-			normalizedError.message = redactUrlsInText(
-				normalizedError.message,
+			const normalizedError = createRedactedError(
+				normalizeToError(error, "MCP proxy failed"),
 				knownUrls,
 			);
-			if (normalizedError.stack) {
-				normalizedError.stack = redactUrlsInText(
-					normalizedError.stack,
-					knownUrls,
-				);
-			}
 
 			if (proxy) await proxy.stop().catch(() => {});
 

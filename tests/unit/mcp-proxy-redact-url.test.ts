@@ -183,4 +183,39 @@ describe("mcp-proxy redacts cluster URL credentials and query tokens", () => {
 			),
 		);
 	});
+
+	test("redacts password, query token, and extra error properties in --verbose mode", () => {
+		dataDir = makeDataDir("text");
+		const secretPw = "verbosePass999";
+		const secretTok = "verboseTok888";
+
+		for (const address of [
+			`http://u:${secretPw}@127.0.0.1:59999/custom?tok=${secretTok}/v2`,
+			`http://u:${secretPw}@bad host:59999/custom?tok=${secretTok}`,
+		]) {
+			const result = spawnSync(
+				process.execPath,
+				["--experimental-strip-types", CLI, "mcp-proxy", "--verbose"],
+				{
+					encoding: "utf-8",
+					stdio: "pipe",
+					timeout: DEFAULT_CLI_TIMEOUT,
+					env: {
+						...process.env,
+						HOME: "/tmp/c8ctl-test-nonexistent-home",
+						C8CTL_DATA_DIR: dataDir,
+						CAMUNDA_BASE_URL: undefined,
+						CAMUNDA_REST_ADDRESS: address,
+						CAMUNDA_AUTH_STRATEGY: "NONE",
+					},
+				},
+			);
+
+			assert.notStrictEqual(result.status, 0);
+			assert.ok(!result.stdout.includes(secretPw), result.stdout);
+			assert.ok(!result.stdout.includes(secretTok), result.stdout);
+			assert.ok(!result.stderr.includes(secretPw), result.stderr);
+			assert.ok(!result.stderr.includes(secretTok), result.stderr);
+		}
+	});
 });
