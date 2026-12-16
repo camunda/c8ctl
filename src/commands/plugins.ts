@@ -288,17 +288,18 @@ export const loadPluginCommand = defineCommand(
 
 				// The installed directory is the spec without a version or alias
 				// target: `foo@1`, `@s/foo@1` and `alias@npm:real@1` -> `alias`.
+				// A positional source that does not name its package (a path,
+				// tarball or Git shorthand) may replace any plugin, like an unnamed
+				// --from source: neither it nor any dependency is exempt.
+				const named = isPackageNameSpec(packageName)
+					? stripVersionSuffix(packageName)
+					: null;
 				assertNoUnknownSourcePlugins(
 					logger,
 					pluginsDir,
 					flags.force,
-					stripVersionSuffix(packageName),
-					// A positional source that does not name its package (a path,
-					// tarball or Git shorthand) may replace any registered plugin,
-					// like an unnamed --from source: no dependency is exempt.
-					isPackageNameSpec(packageName)
-						? stripVersionSuffix(packageName)
-						: null,
+					named ?? undefined,
+					named,
 				);
 				logger.info(`Loading plugin: ${packageName}...`);
 				npm({
@@ -941,17 +942,14 @@ function addPluginIfFound(
  * unknown package (a path, a tarball, `github:org/repo`, `org/repo`).
  */
 function isPackageNameSpec(spec: string): boolean {
-	const match =
-		/^((?:@[a-z0-9~][a-z0-9._~-]*\/)?[a-z0-9~][a-z0-9._~-]*)(?:@(.*))?$/i.exec(
-			spec,
-		);
-	if (!match) return false;
-	// A version, range or tag never holds `:` or `/`; a tail that does is a
-	// source (`git@github.com:org/repo.git`), except an `npm:` alias.
-	const tail = match[2] ?? "";
-	if (/[:/]/.test(tail) && !tail.startsWith("npm:")) return false;
-	const name = match[1] ?? "";
-	return !/\.(?:tgz|tar|tar\.gz)$/i.test(name);
+	if (parseNpmAliasSource(spec)) return true;
+	const name = stripVersionSuffix(spec);
+	if (!NPM_PACKAGE_NAME.test(name)) return false;
+	if (/\.(?:tgz|tar|tar\.gz)$/i.test(name)) return false;
+	// What follows the name must be a version, range or tag: a tail such as
+	// `@github.com:org/repo.git` makes the whole spec a Git source.
+	const tail = spec.slice(name.length);
+	return tail === "" || isRegistrySpec(tail.slice(1));
 }
 
 /** A package found in the plugin store, at any depth. */

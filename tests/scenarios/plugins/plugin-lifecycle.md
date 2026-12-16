@@ -152,11 +152,11 @@ c8 list plugin
 No c8ctl plugins installed
 ```
 
-### A refused package a registered plugin depends on stays in the store
+### A plugin loaded from a directory keeps none of its dependencies in the store
 
-When a registered plugin depends on the refused package, npm keeps the package
-in the store for that plugin. c8ctl says so instead of reporting a failed
-cleanup.
+npm links a plugin loaded from a directory and installs none of its
+dependencies into the store, so a refused package it depends on is removed
+like any other.
 
 ```sh
 c8 load plugin --from {{cwdUrl}}/plugins/plugin-depending-on-not-a-plugin
@@ -166,7 +166,7 @@ c8 load plugin --from {{cwdUrl}}/plugins/plugin-depending-on-not-a-plugin
 Plugin loaded successfully from URL [Key: {{cwdUrl}}/plugins/plugin-depending-on-not-a-plugin]
 ```
 
-### Loading the refused package reports it as retained
+### Loading the refused package removes it again
 
 ```sh
 c8 load plugin --from {{cwdUrl}}/plugins/not-a-plugin
@@ -179,11 +179,11 @@ c8ctl-test-not-a-plugin is not a c8ctl plugin
 ```
 
 ```expect contains stderr
-it stays in the plugin store because a registered plugin depends on it
+It was not registered
 ```
 
 ```expect not-contains stderr
-removing it from the plugin store failed
+it stays in the plugin store
 ```
 
 ### Unloading the dependent plugin empties the store again

@@ -1621,7 +1621,7 @@ describe("limbo plugins are adopted (#1049)", {
 	}
 
 	/**
-	 * #1330: a registered tarball plugin `qa-a` depends on `qa-b`, which is in
+	 * A registered tarball plugin `qa-a` depends on `qa-b`, which is in
 	 * the store but unregistered (limbo). A plugin loaded from a directory is a
 	 * symlink: npm installs none of its dependencies into the store, so its
 	 * listing `qa-b` must not exempt `qa-b` from the store guard.
@@ -1671,7 +1671,7 @@ describe("limbo plugins are adopted (#1049)", {
 	}
 
 	ltest(
-		"store guard: a directory-loaded plugin's dependency on a limbo plugin does not exempt it (#1330)",
+		"store guard: a directory-loaded plugin's dependency on a limbo plugin does not exempt it",
 		async () => {
 			const { pluginsDir, aTgz, srcL, resolvesDependency } =
 				await setUpLinkedDependentStore();
@@ -1724,7 +1724,7 @@ describe("limbo plugins are adopted (#1049)", {
 		["an SCP-style Git URL", () => "git@github.com:org/repo.git"],
 	] as const) {
 		ltest(
-			`store guard: a positional source naming no package (${label}) exempts nothing (#1330)`,
+			`store guard: a positional source naming no package (${label}) exempts nothing`,
 			async () => {
 				const { aTgz, resolvesDependency } = await setUpLinkedDependentStore();
 				const load = await runWithEnv(
@@ -1743,6 +1743,22 @@ describe("limbo plugins are adopted (#1049)", {
 			},
 		);
 	}
+
+	ltest(
+		"store guard: an SCP-style Git source does not exempt an unregistered plugin named like its user",
+		async () => {
+			await setUpLinkedDependentStore();
+			writePlugin(join(dataDir(), "plugins", "node_modules", "git"), "git");
+			const r = await run(
+				dataDir(),
+				"load",
+				"plugin",
+				"git@github.com:org/repo.git",
+			);
+			assert.match(r.output, /Not modifying the plugin store/);
+			assert.match(r.output, /unregistered plugin\(s\)[^\n]*\bgit\b/);
+		},
+	);
 
 	ltest("list plugins marks a limbo plugin", async () => {
 		const r = await run(dataDir(), "list", "plugins");
