@@ -368,6 +368,9 @@ function assertSelfContained(bytes: Uint8Array, url: string): void {
 	try {
 		doc = parseYaml(new TextDecoder().decode(bytes), {
 			maxAliasCount: 10_000,
+			// A collection key (`? [$ref]`) stays a non-`$ref` key here, but the
+			// bundler's parser stringifies it to `$ref`: refuse non-scalar keys.
+			stringKeys: true,
 		});
 	} catch (error) {
 		throw new C8ctlError(

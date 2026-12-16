@@ -763,6 +763,8 @@ describe("API catalog refresh", () => {
 			["!!omap", "!!omap [{c: {$ref: 'file:///etc/passwd'}}]"],
 			["!!pairs", "!!pairs [{c: {$ref: 'file:///etc/passwd'}}]"],
 			["!!set", "!!set {a: null}"],
+			["sequence key", "{ ? [ $ref ] : 'file:///etc/passwd' }"],
+			["mapping key", "{ ? { $ref: 1 } : 'file:///etc/passwd' }"],
 		]) {
 			test(`--spec <url> rejects a YAML ${tag} collection`, async () => {
 				clusterDocOverride = `openapi: 3.0.3\ninfo: {title: x, version: '1'}\nx: ${body}\npaths: {}\n`;
@@ -778,7 +780,7 @@ describe("API catalog refresh", () => {
 						(error: unknown) =>
 							error instanceof C8ctlError &&
 							error.code === "invalid-spec" &&
-							/external \$ref|!!omap/.test(error.message),
+							/external \$ref|!!omap|cannot be parsed/.test(error.message),
 					);
 				} finally {
 					clusterDocOverride = undefined;
