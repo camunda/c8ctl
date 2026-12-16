@@ -50,7 +50,7 @@ describe("CLI behavioural: list profiles", () => {
 		}
 	});
 
-	describe("list flags (#1251)", () => {
+	describe("list flags", () => {
 		async function withProfiles(
 			run: (env: Record<string, string>) => Promise<void>,
 		): Promise<void> {
@@ -95,6 +95,27 @@ describe("CLI behavioural: list profiles", () => {
 				);
 				assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
 				assert.strictEqual(names(result.stdout).length, 2);
+			});
+		});
+
+		test("--all takes precedence over --limit", async () => {
+			await withProfiles(async (env) => {
+				const result = await c8WithEnv(
+					env,
+					"list",
+					"profiles",
+					"--all",
+					"--limit",
+					"1",
+					"--json",
+				);
+				assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+				assert.deepStrictEqual(names(result.stdout).sort(), [
+					"a",
+					"b",
+					"c",
+					"local",
+				]);
 			});
 		});
 

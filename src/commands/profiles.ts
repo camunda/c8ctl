@@ -6,6 +6,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import {
+	C8ctlError,
 	c8ctl,
 	clearActiveProfile,
 	DEFAULT_PROFILE,
@@ -55,10 +56,12 @@ interface ListProfilesOptions {
 async function listProfiles(options: ListProfilesOptions = {}): Promise<void> {
 	const logger = getLogger();
 	// Profiles have no dates, so a date filter cannot apply: reject it rather
-	// than silently listing every profile (#1251).
+	// than silently listing every profile.
 	if (options.between !== undefined || options.dateField !== undefined) {
-		throw new Error(
+		throw new C8ctlError(
+			"invalid-input",
 			"list profiles does not support --between or --dateField: profiles have no date fields",
+			{ field: options.between !== undefined ? "between" : "dateField" },
 		);
 	}
 	const { items: profiles } = await listProfilesService({}, {});
