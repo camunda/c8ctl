@@ -425,7 +425,10 @@ function objectKeywordsSatisfiable(schema: Record<string, unknown>): boolean {
 	for (const name of required) {
 		const prop = Object.hasOwn(props, name) ? props[name] : undefined;
 		if (prop === false) return false;
-		if (prop === undefined && closed) return false;
+		// `patternProperties` may admit the name; assume it does (fail open
+		// toward showing the command).
+		if (prop === undefined && closed && !("patternProperties" in schema))
+			return false;
 	}
 	const min =
 		typeof schema.minProperties === "number" ? schema.minProperties : 0;

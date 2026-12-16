@@ -609,6 +609,21 @@ describe("extension request bodies: only bodies --body can build get commands", 
 					}),
 				},
 			},
+			"/pattern-props-required": {
+				post: {
+					operationId: "patternPropsRequired",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								additionalProperties: false,
+								patternProperties: { "^x-": {} },
+								required: ["x-id"],
+							},
+						},
+					}),
+				},
+			},
 			"/empty-props-open-required": {
 				post: {
 					operationId: "emptyPropsOpenRequired",
@@ -772,6 +787,7 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			allOfNot: false,
 			emptyPropsClosed: true,
 			emptyPropsRequired: false,
+			patternPropsRequired: true,
 			emptyPropsOpenRequired: true,
 			requiredFalse: false,
 			minOverMax: false,
