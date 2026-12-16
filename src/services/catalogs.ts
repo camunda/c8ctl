@@ -378,6 +378,8 @@ function selfContainedSpec(bytes: Uint8Array, url: string): Uint8Array {
 	try {
 		doc = parseYaml(new TextDecoder().decode(bytes), {
 			maxAliasCount: 10_000,
+			// Services never print: yaml would otherwise emit warnings via process.emitWarning.
+			logLevel: "error",
 			// A collection key (`? [$ref]`) stays a non-`$ref` key here, but the
 			// bundler's parser stringifies it to `$ref`: refuse non-scalar keys.
 			stringKeys: true,
