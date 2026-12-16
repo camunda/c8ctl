@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import {
 	C8RUN_BINARY,
+	hostCanFingerprint,
 	installNetworkGuard,
 	liveSelfRecord,
 	plugin,
@@ -34,8 +35,7 @@ import { pollUntil } from "../utils/polling.ts";
 installNetworkGuard();
 
 const POSIX_WITH_SIGNATURES = {
-	skip:
-		process.platform === "win32" || !plugin.platformSupportsProcessSignature(),
+	skip: process.platform === "win32" || !hostCanFingerprint(),
 };
 
 describe("Cluster Plugin – linked local builds with live processes", () => {

@@ -25,6 +25,7 @@ import {
 	type SpecJson,
 	schemaFields,
 	schemaType,
+	withoutFieldVersions,
 } from "../utils/index.ts";
 
 const HTTP_METHODS = [
@@ -168,9 +169,10 @@ function responseShape(doc: Json, op: Json): ApiResponseShape | undefined {
 		const s = resolveSchema(doc, schema, refs);
 		if (!s) continue;
 		const fields = schemaFields(doc, schema, [], 0);
+		const bare = fields && withoutFieldVersions(fields);
 		return {
 			type: schemaType(doc, s),
-			...(fields && fields.length > 0 && { fields }),
+			...(bare && bare.length > 0 && { fields: bare }),
 		};
 	}
 	return undefined;
@@ -457,6 +459,22 @@ function objectAccepted(
  * `properties` with `additionalProperties: false`), or property counts
  * no object can meet, make the schema accept no object.
  */
+/**
+ * Whether a property schema forbids every value: the boolean schema
+ * `false`, directly or through a `$ref` chain that resolves to it. A
+ * cyclic or dangling chain is not treated as forbidding (fail open).
+ */
+function forbidsEveryValue(doc: Json, schema: unknown): boolean {
+	let current = schema;
+	const seen = new Set<string>();
+	while (isRecord(current) && typeof current.$ref === "string") {
+		if (seen.has(current.$ref)) return false;
+		seen.add(current.$ref);
+		current = pointer(doc, current.$ref);
+	}
+	return current === false;
+}
+
 function objectKeywordsSatisfiable(
 	doc: Json,
 	schema: Record<string, unknown>,
@@ -476,7 +494,7 @@ function objectKeywordsSatisfiable(
 		: [];
 	for (const name of required) {
 		const prop = Object.hasOwn(props, name) ? props[name] : undefined;
-		if (prop === false) return false;
+		if (forbidsEveryValue(doc, prop)) return false;
 		// `patternProperties` may admit the name; assume it does (fail open
 		// toward showing the command).
 		if (prop === undefined && closed && !patterns) return false;
@@ -492,7 +510,9 @@ function objectKeywordsSatisfiable(
 	// A closed schema without `patternProperties` allows only its listed
 	// properties (those not set to `false`).
 	if (closed && !patterns) {
-		const allowed = Object.values(props).filter((p) => p !== false).length;
+		const allowed = Object.values(props).filter(
+			(p) => !forbidsEveryValue(doc, p),
+		).length;
 		if (min > allowed) return false;
 	}
 	return true;

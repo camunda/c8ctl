@@ -34,8 +34,27 @@ import {
 } from "../../src/utils/command-local/api-catalog.ts";
 import { clusterApiCatalog } from "../../src/utils/command-local/cluster-api-catalog.ts";
 import { hubApiCatalog } from "../../src/utils/command-local/hub-api-catalog.ts";
-import { c8WithEnv, parseJson } from "../utils/cli.ts";
+import { c8WithOptions, parseJson } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
+
+// Every subprocess here starts from an isolated env: a fixture controls exactly
+// which Hub, Console and cluster settings exist, so variables exported in the
+// developer's shell (Console credentials, a Hub address) cannot leak in.
+const hubTestDataDir = mkdtempSync(join(tmpdir(), "c8ctl-hub-test-"));
+after(() => rmSync(hubTestDataDir, { recursive: true, force: true }));
+function c8WithEnv(extraEnv: Record<string, string>, ...args: string[]) {
+	return c8WithOptions(
+		{
+			isolatedEnv: true,
+			env: {
+				HOME: hubTestDataDir,
+				C8CTL_DATA_DIR: hubTestDataDir,
+				...extraEnv,
+			},
+		},
+		...args,
+	);
+}
 
 /** Every command and alias path of a catalog, with the operation it runs. */
 function commandPaths(catalog: ApiCatalog): [string, string][] {
@@ -214,6 +233,8 @@ interface CapturedRequest {
 
 const SECRET_TOKEN = "hub-secret-token-must-not-leak";
 const requests: CapturedRequest[] = [];
+/** The form bodies the token endpoint received. */
+const tokenRequests: URLSearchParams[] = [];
 let server: Server;
 let origin = "";
 /** The status the Hub capture server answers with (0: the success stub). */
@@ -242,6 +263,7 @@ before(async () => {
 		});
 		req.on("end", () => {
 			if (req.url === "/oauth/token") {
+				tokenRequests.push(new URLSearchParams(body));
 				if (tokenFailWith) {
 					res.statusCode = tokenFailWith;
 					res.setHeader("content-type", "application/json");
@@ -401,6 +423,39 @@ describe("hub dry run equals the request the SDK sends", () => {
 			assert.deepStrictEqual(preview.body, await sentBody(sent[0]));
 		});
 	}
+});
+
+describe("hub address", () => {
+	test("names the fallback address on stderr when CAMUNDA_HUB_ADDRESS is not set", async () => {
+		const result = await c8WithEnv(
+			{ CAMUNDA_HUB_ADDRESS: "" },
+			"hub",
+			"workspaces",
+			"search",
+			"--body",
+			"{}",
+			"--dry-run",
+		);
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.match(
+			result.stderr,
+			/CAMUNDA_HUB_ADDRESS is not set; using http:\/\/localhost:8088\/api\/v2/,
+		);
+	});
+
+	test("stays quiet about the address when CAMUNDA_HUB_ADDRESS is set", async () => {
+		const result = await c8WithEnv(
+			{ CAMUNDA_HUB_ADDRESS: "https://hub.example.com" },
+			"hub",
+			"workspaces",
+			"search",
+			"--body",
+			"{}",
+			"--dry-run",
+		);
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.doesNotMatch(result.stderr, /CAMUNDA_HUB_ADDRESS is not set/);
+	});
 });
 
 describe("hub input", () => {
@@ -607,6 +662,150 @@ describe("hub authentication errors", () => {
 			assert.ok(!output.includes("client-secret-must-not-leak"), output);
 		});
 	}
+});
+
+describe("hub Console credential set", () => {
+	const CONSOLE_SECRET = "console-secret-must-not-leak";
+	const CLUSTER_SECRET = "cluster-secret-must-not-leak";
+	const consoleBlock = () => ({
+		CAMUNDA_CONSOLE_CLIENT_ID: "console-id",
+		CAMUNDA_CONSOLE_CLIENT_SECRET: CONSOLE_SECRET,
+		CAMUNDA_OAUTH_URL: `${origin}/oauth/token`,
+		CAMUNDA_CONSOLE_BASE_URL: "https://api.cloud.camunda.io",
+		CAMUNDA_CONSOLE_OAUTH_AUDIENCE: "api.cloud.camunda.io",
+	});
+	const clusterClient = () => ({
+		CAMUNDA_CLIENT_ID: "cluster-id",
+		CAMUNDA_CLIENT_SECRET: CLUSTER_SECRET,
+	});
+	/** Hub env without an explicit auth strategy: credentials select OAUTH. */
+	function hubEnv(extra: Record<string, string>): Record<string, string> {
+		const { CAMUNDA_AUTH_STRATEGY: _, ...base } = env();
+		return { ...base, ...extra };
+	}
+
+	async function hubInfo(extra: Record<string, string>, ...flags: string[]) {
+		tokenRequests.length = 0;
+		requests.length = 0;
+		return c8WithEnv(hubEnv(extra), "hub", "info", "get", ...flags);
+	}
+
+	test("the Console block alone authenticates with the Console client and audience", async () => {
+		const result = await hubInfo(consoleBlock());
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		assert.strictEqual(tokenRequests[0]?.get("client_id"), "console-id");
+		assert.strictEqual(
+			tokenRequests[0]?.get("audience"),
+			"api.cloud.camunda.io",
+		);
+		assert.strictEqual(requests[0]?.authorization, `Bearer ${SECRET_TOKEN}`);
+	});
+
+	test("with a cluster client too, hub uses the Console set", async () => {
+		const result = await hubInfo({ ...consoleBlock(), ...clusterClient() });
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		assert.deepStrictEqual(
+			tokenRequests.map((t) => t.get("client_id")),
+			["console-id"],
+		);
+	});
+
+	test("with a Console set too, cluster commands use CAMUNDA_CLIENT_*", async () => {
+		tokenRequests.length = 0;
+		await c8WithEnv(
+			{
+				...consoleBlock(),
+				...clusterClient(),
+				CAMUNDA_BASE_URL: `${origin}/v2`,
+				CAMUNDA_AUTH_STRATEGY: "OAUTH",
+				CAMUNDA_SDK_HTTP_RETRY_MAX_ATTEMPTS: "1",
+			},
+			"get",
+			"topology",
+		);
+		assert.ok(tokenRequests.length > 0, "no token request");
+		assert.deepStrictEqual(
+			[...new Set(tokenRequests.map((t) => t.get("client_id")))],
+			["cluster-id"],
+		);
+	});
+
+	test("with only CAMUNDA_CLIENT_*, hub uses it and CAMUNDA_HUB_TOKEN_AUDIENCE", async () => {
+		const result = await hubInfo({
+			...clusterClient(),
+			CAMUNDA_OAUTH_URL: `${origin}/oauth/token`,
+			CAMUNDA_HUB_TOKEN_AUDIENCE: "hub-audience",
+		});
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		assert.strictEqual(tokenRequests[0]?.get("client_id"), "cluster-id");
+		assert.strictEqual(tokenRequests[0]?.get("audience"), "hub-audience");
+	});
+
+	for (const [set, extra] of [
+		["Console", () => ({ ...consoleBlock(), ...clusterClient() })],
+		[
+			"CAMUNDA_CLIENT_*",
+			() => ({
+				...clusterClient(),
+				CAMUNDA_OAUTH_URL: `${origin}/oauth/token`,
+			}),
+		],
+	] as const) {
+		test(`--verbose names the ${set} set and no secret`, async () => {
+			const result = await hubInfo(extra(), "--verbose");
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			const output = result.stdout + result.stderr;
+			assert.match(
+				result.stderr,
+				set === "Console"
+					? /Hub credentials: the Console set \(CAMUNDA_CONSOLE_CLIENT_\*\)/
+					: /Hub credentials: CAMUNDA_CLIENT_\*/,
+			);
+			assert.ok(!output.includes(CONSOLE_SECRET), output);
+			assert.ok(!output.includes(CLUSTER_SECRET), output);
+		});
+	}
+
+	for (const json of [false, true]) {
+		test(`half a Console pair is a configuration error with the hint, and no secret${json ? " (--json)" : ""}`, async () => {
+			const { CAMUNDA_CONSOLE_CLIENT_ID: _, ...half } = consoleBlock();
+			const result = await hubInfo(
+				{ ...half, ...clusterClient() },
+				"--verbose",
+				...(json ? ["--json"] : []),
+			);
+			assert.notStrictEqual(result.status, 0);
+			const output = result.stdout + result.stderr;
+			assert.match(output, /Incomplete Console credential set/);
+			assert.match(output, /Organization > API page/);
+			assert.ok(!output.includes(CONSOLE_SECRET), output);
+			assert.ok(!output.includes(CLUSTER_SECRET), output);
+			assert.strictEqual(tokenRequests.length, 0);
+		});
+	}
+
+	test("CAMUNDA_CONSOLE_BASE_URL without CAMUNDA_HUB_ADDRESS says it is not Hub", async () => {
+		const { CAMUNDA_HUB_ADDRESS: _, ...rest } = hubEnv(consoleBlock());
+		tokenRequests.length = 0;
+		const result = await c8WithEnv(rest, "hub", "info", "get");
+		assert.notStrictEqual(result.status, 0);
+		assert.match(
+			result.stderr,
+			/CAMUNDA_CONSOLE_BASE_URL is the Console API, not Hub/,
+		);
+		assert.match(result.stderr, /SaaS Hub is https:\/\/hub\.camunda\.io/);
+		assert.strictEqual(tokenRequests.length, 0);
+	});
+
+	test("the 401 hint names both sets and says a cluster client does not work", async () => {
+		failWith = 401;
+		const result = await hubInfo(consoleBlock());
+		failWith = 0;
+		assert.notStrictEqual(result.status, 0);
+		assert.match(result.stderr, /cluster API client does not work for Hub/);
+		assert.match(result.stderr, /CAMUNDA_CONSOLE_CLIENT_ID/);
+		assert.match(result.stderr, /CAMUNDA_CLIENT_ID/);
+	});
 });
 
 describe("hub configuration errors", () => {

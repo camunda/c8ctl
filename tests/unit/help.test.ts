@@ -15,6 +15,7 @@ import {
 	showVersion,
 } from "../../src/framework/ui/help.ts";
 import { buildVerbHelp } from "../../src/framework/ui/help-levels.ts";
+import { c8 } from "../utils/cli.ts";
 import { isRecord } from "../utils/guards.ts";
 
 /**
@@ -682,9 +683,21 @@ describe("Help Module", () => {
 	});
 
 	test("showCommandHelp handles unknown command", async () => {
-		await showVerbDrillDown("unknown");
+		const errors: string[] = [];
+		const originalError = console.error;
+		console.error = (...args: unknown[]) => {
+			errors.push(args.join(" "));
+		};
+		const savedExitCode = process.exitCode;
+		try {
+			await showVerbDrillDown("unknown");
+			assert.strictEqual(process.exitCode, 1);
+		} finally {
+			console.error = originalError;
+			process.exitCode = savedExitCode;
+		}
 
-		const output = consoleLogSpy.join("\n");
+		const output = errors.join("\n");
 		assert.ok(output.includes("No detailed help available"));
 		assert.ok(output.includes("unknown"));
 	});
@@ -1647,5 +1660,17 @@ describe("resolvePluginSections", () => {
 		assert.deepStrictEqual(sections, [
 			{ title: "T", lines: ["(could not render: boom)"] },
 		]);
+	});
+});
+
+describe("help for an unknown topic (CLI)", () => {
+	test("help nosuch --json exits 1 and prints a valid topic document", async () => {
+		const result = await c8("help", "nosuch", "--json");
+		assert.strictEqual(result.status, 1);
+		const doc: unknown = JSON.parse(result.stdout);
+		assert.ok(isRecord(doc));
+		assert.strictEqual(doc.level, "topic");
+		assert.strictEqual(doc.command, "c8ctl nosuch");
+		assert.ok(String(doc.description).includes("nosuch"));
 	});
 });

@@ -22,6 +22,7 @@ import {
 	C8ctlError,
 	callHub,
 	createHubApiClient,
+	HUB_CREDENTIALS_HINT,
 	hubClientFetchOf,
 	isRecord,
 	redactHubError,
@@ -63,6 +64,17 @@ export function createHubServiceClient(
 	input: CreateHubClientInput = {},
 	ctx: C8ctlContext = {},
 ): HubClient {
+	const env = ctx.env ?? {};
+	if (
+		env.CAMUNDA_CONSOLE_BASE_URL?.trim() &&
+		!env.CAMUNDA_HUB_ADDRESS?.trim()
+	) {
+		throw new C8ctlError(
+			"invalid-connection",
+			"CAMUNDA_HUB_ADDRESS is not set. CAMUNDA_CONSOLE_BASE_URL is the Console API, not Hub, and is never used as the Hub address: set CAMUNDA_HUB_ADDRESS (SaaS Hub is https://hub.camunda.io).",
+			{ field: "CAMUNDA_HUB_ADDRESS" },
+		);
+	}
 	try {
 		return createHubApiClient({
 			env: ctx.env ?? {},
@@ -75,10 +87,26 @@ export function createHubServiceClient(
 	} catch (error) {
 		throw new C8ctlError(
 			"invalid-connection",
-			`The Hub configuration is invalid: ${error instanceof Error ? error.message : String(error)}`,
+			`The Hub configuration is invalid: ${error instanceof Error ? error.message : String(error)}${credentialsMisconfigured(error) ? ` ${HUB_CREDENTIALS_HINT}` : ""}`,
 			{ cause: error },
 		);
 	}
+}
+
+/** Whether an SDK configuration error is about the client credentials. */
+function credentialsMisconfigured(error: unknown): boolean {
+	const errors: unknown =
+		error instanceof Error ? Reflect.get(error, "errors") : undefined;
+	return (
+		Array.isArray(errors) &&
+		errors.some((issue: unknown) => {
+			const key: unknown =
+				typeof issue === "object" && issue !== null
+					? Reflect.get(issue, "key")
+					: undefined;
+			return typeof key === "string" && /CLIENT_(ID|SECRET)$/.test(key);
+		})
+	);
 }
 
 export interface CallHubOperationInput<Op extends HubOperation>

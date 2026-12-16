@@ -3,8 +3,11 @@
  * error contract (`C8ctlError`).
  *
  * Configuration is the `@camunda8/hub-api` client's own: `CAMUNDA_HUB_ADDRESS`,
- * `CAMUNDA_CLIENT_ID`, `CAMUNDA_CLIENT_SECRET`, `CAMUNDA_OAUTH_URL`,
- * `CAMUNDA_HUB_TOKEN_AUDIENCE` and the other `CAMUNDA_*` variables it reads.
+ * the Console credential set (`CAMUNDA_CONSOLE_CLIENT_ID`,
+ * `CAMUNDA_CONSOLE_CLIENT_SECRET`, `CAMUNDA_CONSOLE_OAUTH_AUDIENCE`), used in
+ * preference to `CAMUNDA_CLIENT_ID` / `CAMUNDA_CLIENT_SECRET`, and
+ * `CAMUNDA_OAUTH_URL`, `CAMUNDA_HUB_TOKEN_AUDIENCE` and the other `CAMUNDA_*`
+ * variables it reads. The SDK chooses the credential set; c8ctl does not.
  * Today Hub accepts API client tokens (OAuth client credentials). A signed-in
  * user's token plugs in through one seam: a `HubTokenProvider`.
  */
@@ -100,8 +103,21 @@ export function hubClientFetchOf(client: HubClient): typeof fetch | undefined {
 	return hubFetches.get(client);
 }
 
-const CREDENTIALS_HINT =
-	"Check CAMUNDA_CLIENT_ID, CAMUNDA_CLIENT_SECRET, CAMUNDA_OAUTH_URL and CAMUNDA_HUB_TOKEN_AUDIENCE: Hub needs an API client token for this Hub (set the credentials, or CAMUNDA_AUTH_STRATEGY=OAUTH if it is NONE).";
+/** What to set so Hub gets an API client token: both credential sets. */
+export const HUB_CREDENTIALS_HINT =
+	"Set CAMUNDA_CONSOLE_CLIENT_ID and CAMUNDA_CONSOLE_CLIENT_SECRET from Console's Organization > API page, or CAMUNDA_CLIENT_ID/SECRET (with CAMUNDA_HUB_TOKEN_AUDIENCE), and CAMUNDA_OAUTH_URL; set CAMUNDA_AUTH_STRATEGY=OAUTH if it is NONE.";
+
+const CREDENTIALS_HINT = `Hub needs an organization-level API client token. ${HUB_CREDENTIALS_HINT}`;
+
+/**
+ * Which credential set a Hub client authenticates with, as the SDK chose it:
+ * the Console set or `CAMUNDA_CLIENT_*`. Never a value.
+ */
+export function hubCredentialSetName(client: HubClient): string {
+	return client.getConfig().oauth.credentialSet === "console"
+		? "the Console set (CAMUNDA_CONSOLE_CLIENT_*)"
+		: "CAMUNDA_CLIENT_*";
+}
 
 /**
  * The HTTP status of a failed OAuth token request, or `undefined` when the
@@ -135,7 +151,7 @@ function hubAuthError(code: "unauthorized" | "forbidden"): C8ctlError {
 	return code === "unauthorized"
 		? new C8ctlError(
 				"unauthorized",
-				`Hub rejected the request as unauthenticated (HTTP 401). ${CREDENTIALS_HINT}`,
+				`Hub rejected the request as unauthenticated (HTTP 401). On SaaS, a cluster API client does not work for Hub: use an organization API client. ${CREDENTIALS_HINT}`,
 			)
 		: new C8ctlError(
 				"forbidden",

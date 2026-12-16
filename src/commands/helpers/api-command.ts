@@ -5,9 +5,10 @@
  * its catalogue, its help, and how a command's input is completed, previewed
  * and sent.
  *
- * Path parameters are positionals, query parameters are flags and the body
- * is `--body` (JSON, or `@file`). The command builds one client input; the
- * same value is sent, or previewed by `--dry-run`, so the two cannot drift.
+ * Parameters and body fields may be positionals; query parameters are flags
+ * and the body may also be supplied as `--body` (JSON, or `@file`). The
+ * command builds one client input; the same value is sent or previewed by
+ * `--dry-run`, so the two cannot drift.
  */
 
 import { readFileSync } from "node:fs";
@@ -23,6 +24,9 @@ import {
 	type ApiCatalog,
 	type ApiCommand,
 	isRefreshableApiCatalog,
+	isVersionNewer,
+	sanitizeTerminalText,
+	versionedInputs,
 } from "../../utils/index.ts";
 
 /** A request as `--dry-run` shows it. */
@@ -62,6 +66,12 @@ export interface ApiCommandDescriptor {
 		ctx: CommandContext,
 		flags: Readonly<Record<string, unknown>>,
 	): Promise<CommandResult>;
+	/**
+	 * The version of the target server, to warn about fields it predates.
+	 * Called only when the command uses a field that states a version;
+	 * `undefined` (or a failure) skips the warning.
+	 */
+	serverVersion?(ctx: CommandContext): Promise<string | undefined>;
 	/** Send the request; failures become `C8ctlError`s. */
 	send(
 		ctx: CommandContext,
@@ -88,8 +98,10 @@ function readUserFile(path: string, field: string): Buffer {
 }
 
 /**
- * `JSON.parse` that refuses an integer literal JavaScript cannot represent
- * exactly (beyond Number.MAX_SAFE_INTEGER), instead of rounding it.
+ * `JSON.parse` that refuses an integer literal c8ctl cannot send exactly,
+ * instead of rounding it: one beyond ±Number.MAX_SAFE_INTEGER written with
+ * more than 15 significant digits, or one that overflows (see
+ * `losesIntegerPrecision`). The bound is Number.MAX_SAFE_INTEGER, not int64.
  */
 function parseExactJson(text: string, field: string): unknown {
 	const reviver = (
@@ -158,7 +170,7 @@ class UnsafeIntegerError extends Error {
 }
 
 function unsafeIntegerMessage(where: string, digits: string): string {
-	return `${where}: ${digits} is not finite or is outside the range c8ctl can send exactly (±${Number.MAX_SAFE_INTEGER})`;
+	return `${where}: ${digits} is not finite or is outside the range c8ctl can send exactly (beyond ±${Number.MAX_SAFE_INTEGER} only with at most 15 significant digits)`;
 }
 
 /** Parse `--body`: inline JSON, or `@<path>` to read JSON from a file. */
@@ -244,6 +256,8 @@ function nameMap(): Record<string, unknown> {
 
 /** The value of a body field flag, parsed by the field's type. */
 function bodyFlagValue(f: ApiBodyFlag, raw: string): unknown {
+	// A scalar flag never turns the text `null` into JSON null: a string
+	// field gets the string "null". JSON null comes only from JSON input.
 	if (f.type === "string") return raw;
 	if (f.type === "integer" || f.type === "number") {
 		const pattern =
@@ -264,7 +278,23 @@ function bodyFlagValue(f: ApiBodyFlag, raw: string): unknown {
 		if (raw === "false") return false;
 		throw invalid(`--${f.flag} must be true or false`, f.flag);
 	}
-	return parseExactJson(raw, f.flag);
+	if (f.type === "union") {
+		// A union may take a plain string: a value that is not JSON is sent
+		// as one, and the cluster validates it against the variants.
+		try {
+			JSON.parse(raw);
+		} catch {
+			return raw;
+		}
+	}
+	const parsed = parseExactJson(raw, f.flag);
+	// JSON null is refused only where the schema is known to refuse it; a
+	// flag from a field tree cached before nullability was recorded keeps
+	// accepting it.
+	if (parsed === null && f.nullable === false) {
+		throw invalid(`--${f.flag} does not take null`, f.flag);
+	}
+	return parsed;
 }
 
 /** The body fields given as flags, or undefined when none is. */
@@ -276,7 +306,11 @@ function bodyFlagValues(
 	for (const f of command.bodyFlags) {
 		const value = own(values, f.flag);
 		if (value === undefined) continue;
-		if (typeof value !== "string" || value === "") {
+		// An empty string is a value of a string field, not a missing one.
+		if (
+			typeof value !== "string" ||
+			(value === "" && f.type !== "string" && f.type !== "union")
+		) {
 			throw invalid(`--${f.flag} needs a value`, f.flag);
 		}
 		fields ??= nameMap();
@@ -287,7 +321,7 @@ function bodyFlagValues(
 
 /** A command's input before flattening. */
 export interface ApiInputParts {
-	/** Positional parameters (path, or query bound to a positional), by name. */
+	/** Positional parameters (path, query or body-bound), by name. */
 	readonly params: Record<string, unknown>;
 	/**
 	 * Query parameters given as flags, by name: kept apart from `params` so a
@@ -523,10 +557,39 @@ export async function runApiCommand(
 			},
 		};
 	}
+	await warnNewerFields(descriptor, ctx, command, parts);
 	return renderResponse(
 		command,
 		await descriptor.send(ctx, command, input, parts),
 	);
+}
+
+/**
+ * Warn when the command uses a field or query parameter that the spec says
+ * was added in a newer server version than the target runs.
+ */
+async function warnNewerFields(
+	descriptor: ApiCommandDescriptor,
+	ctx: CommandContext,
+	command: ApiCommand,
+	parts: ApiInputParts,
+): Promise<void> {
+	if (!descriptor.serverVersion) return;
+	const used = versionedInputs(command, parts);
+	if (used.length === 0) return;
+	let server: string | undefined;
+	try {
+		server = await descriptor.serverVersion(ctx);
+	} catch {
+		return;
+	}
+	if (!server) return;
+	const product = descriptor.catalog.versionProduct;
+	for (const u of used) {
+		if (isVersionNewer(u.addedInVersion, server) !== true) continue;
+		const warning = `${u.label} needs ${product ? `${product} ` : "version "}${u.addedInVersion} or later; the cluster runs ${server}. It may reject or ignore it.`;
+		ctx.logger.warn(sanitizeTerminalText(warning));
+	}
 }
 
 /** The handler of every generated command under one namespace verb. */

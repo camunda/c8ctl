@@ -1,0 +1,14 @@
+[
+	"search:element-instance",
+	"search:element-instance --asc",
+	"search:element-instance --between",
+	"search:element-instance --dateField",
+	"search:element-instance --desc",
+	"search:element-instance --elementId",
+	"search:element-instance --elementType",
+	"search:element-instance --limit",
+	"search:element-instance --processDefinitionKey",
+	"search:element-instance --processInstanceKey",
+	"search:element-instance --sortBy",
+	"search:element-instance --state"
+]

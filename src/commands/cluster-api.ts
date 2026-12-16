@@ -17,6 +17,7 @@ import {
 import {
 	callOperationByName,
 	callOperationRequest,
+	getTopology,
 	withTenantDefault,
 } from "../services/index.ts";
 import { clusterApiCatalog } from "../utils/index.ts";
@@ -55,6 +56,14 @@ export const clusterApiCommand = defineApiCommand("cluster-api", {
 				restAddressExact: restAddressExactForProfile(ctx.profile),
 			},
 		),
+	serverVersion: async (ctx) => {
+		// A probe only: a slow or failing topology request skips the warning.
+		const topology = await getTopology(clusterInputOf(ctx), {
+			signal: AbortSignal.timeout(5000),
+		});
+		const version = topology.gatewayVersion;
+		return typeof version === "string" ? version : undefined;
+	},
 	send: (ctx, command, input) =>
 		callOperationByName(
 			{

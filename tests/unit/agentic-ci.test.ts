@@ -466,7 +466,7 @@ describe("Test workflow immutable automation path", () => {
 			assert.match(job(name), /node: \[22, 24, 26\]/);
 		assert.match(
 			job("unit-test"),
-			/os: \$\{\{ fromJSON\(inputs\.os \|\| '\["ubuntu-latest","macos-latest","windows-latest"\]'\) \}\}/,
+			/os: \$\{\{ fromJSON\(inputs\.os \|\| needs\.unit-oses\.outputs\.oses\) \}\}/,
 		);
 		assert.match(job("unit-test"), /shard: \['1\/6'.*'6\/6'\]/);
 		assert.match(job("integration-test"), /shard: \['1\/3', '2\/3', '3\/3'\]/);
@@ -483,7 +483,7 @@ describe("Test workflow immutable automation path", () => {
 		assert.match(job("integration-test"), /os: \[ubuntu-latest\]/);
 		assert.match(
 			job("unit-test"),
-			/needs: \[agentic-revision, lint, typecheck, build\]/,
+			/needs: \[agentic-revision, lint, typecheck, build, unit-oses\]/,
 		);
 		for (const name of ["lint", "typecheck", "architecture", "build"]) {
 			assert.match(job(name), /node-version-file: \.nvmrc/);

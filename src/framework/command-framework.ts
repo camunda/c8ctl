@@ -488,6 +488,8 @@ export function deserializeFlags<F extends Record<string, FlagDef>>(
 						? strings.map((s) => def.validate?.(s))
 						: strings
 					: undefined;
+		} else if (raw === "" && def.keepEmpty === true) {
+			result[key] = "";
 		} else if (typeof raw === "string" && raw !== "") {
 			result[key] = def.validate ? def.validate(raw) : raw;
 		} else {

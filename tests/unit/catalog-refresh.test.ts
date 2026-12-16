@@ -27,6 +27,7 @@ import {
 	callOperationRequest,
 	clusterSpecBases,
 	getApiCatalogStatus,
+	MAX_CATALOG_SPEC_BYTES,
 	refreshApiCatalog,
 	resetApiCatalog,
 	withTenantDefault,
@@ -164,6 +165,19 @@ describe("API catalog refresh", () => {
 					return;
 				}
 				res.setHeader("content-type", "application/json");
+				if (req.url === "/v2/topology") {
+					res.end(
+						JSON.stringify({
+							brokers: [],
+							clusterSize: 1,
+							partitionsCount: 1,
+							replicationFactor: 1,
+							gatewayVersion: "8.9.0",
+							lastCompletedChangeId: "-1",
+						}),
+					);
+					return;
+				}
 				if (req.url === "/v3/api-docs/swagger-config") {
 					res.end(
 						JSON.stringify({
@@ -213,7 +227,11 @@ describe("API catalog refresh", () => {
 					return;
 				}
 				if (req.url === groupDocPath && clusterDocOverride !== undefined) {
-					res.end(JSON.stringify(clusterDocOverride));
+					res.end(
+						typeof clusterDocOverride === "string"
+							? clusterDocOverride
+							: JSON.stringify(clusterDocOverride),
+					);
 					return;
 				}
 				if (req.url === groupDocPath) {
@@ -243,6 +261,9 @@ describe("API catalog refresh", () => {
 				res.end(JSON.stringify({ method: req.method, url: req.url, body }));
 			});
 		});
+		// Refreshing a large spec holds the event loop for seconds; keep the
+		// idle keep-alive socket open across it so the next request reuses it.
+		server.keepAliveTimeout = 60_000;
 		port = await listenOnLoopback(server);
 		dir = mkdtempSync(join(tmpdir(), "c8ctl-catalog-test-"));
 	});
@@ -291,6 +312,7 @@ describe("API catalog refresh", () => {
 		const result = parseJson(refreshed);
 		assert.ok(result && typeof result === "object" && !Array.isArray(result));
 		assert.deepStrictEqual(result.addedOperations, [
+			"createWidgetTag",
 			"getWidget",
 			"searchWidgets",
 		]);
@@ -306,6 +328,88 @@ describe("API catalog refresh", () => {
 		const catalog = await ok("cluster-api", "catalog");
 		assert.match(catalog.stdout, /"source": "refreshed"/);
 		assert.match(catalog.stdout, /"inSdk": false/);
+	});
+
+	test("a refreshed catalog carries field-level addedInVersion into help", async () => {
+		await ok("cluster-api", "refresh", "--spec", FIXTURE);
+		const help = await ok("cluster-api", "widgets", "search", "--help");
+		assert.match(
+			help.stdout,
+			/--sort <json>\s+array<string>\s+\(Camunda 8\.11\+\)/,
+		);
+		const cached = readCatalogCache("cluster-api", dataDir);
+		assert.strictEqual(cached.kind, "cache");
+		const op = cached.cache.operations.find(
+			(o) => o.operationId === "searchWidgets",
+		);
+		assert.deepStrictEqual(
+			op?.requestBodyFields?.map((f) => [f.name, f.addedInVersion]),
+			[
+				["filter", undefined],
+				["sort", "8.11"],
+			],
+		);
+	});
+
+	test("version warnings sanitize escape sequences from refreshed spec metadata", async () => {
+		const terminalSpec = join(dir, "rest-api-terminal.yaml");
+		const spec = readFileSync(FIXTURE, "utf8").replace(
+			'addedInVersion: "8.11"',
+			'addedInVersion: "99.0\\u001b]52;c;clipboard\\u0007"',
+		);
+		writeFileSync(terminalSpec, spec);
+		await ok("cluster-api", "refresh", "--spec", terminalSpec);
+		const result = await ok(
+			"cluster-api",
+			"widgets",
+			"search",
+			"--body",
+			'{"sort":["name"]}',
+		);
+		assert.match(
+			result.stdout + result.stderr,
+			/body field 'sort' needs Camunda 99\.0/,
+		);
+		assert.ok(!(result.stdout + result.stderr).includes("\u001b"));
+		assert.ok(!(result.stdout + result.stderr).includes("\u0007"));
+	});
+
+	test("body-bound positionals are version-checked with request precedence", async () => {
+		await ok("cluster-api", "refresh", "--spec", FIXTURE);
+
+		const positional = await ok(
+			"cluster-api",
+			"widget-tag",
+			"create",
+			"red",
+			"code-value",
+			"7",
+		);
+		assert.match(
+			positional.stdout + positional.stderr,
+			/body field 'name' needs Camunda 8\.11 or later; the cluster runs 8\.9\.0/,
+		);
+		assert.ok(
+			requests.some((r) => r.url === "/v2/widgets/tags/7?code=code-value"),
+		);
+		assert.ok(requests.some((r) => r.body === '{"name":"red"}'));
+
+		requests.length = 0;
+		const overridden = await ok(
+			"cluster-api",
+			"widget-tag",
+			"create",
+			"blue",
+			"code-value",
+			"7",
+			"--body",
+			'{"name":"from-body"}',
+		);
+		assert.match(
+			overridden.stdout + overridden.stderr,
+			/body field 'name' needs Camunda 8\.11 or later; the cluster runs 8\.9\.0/,
+		);
+		assert.ok(requests.some((r) => r.body === '{"name":"blue"}'));
 	});
 
 	test("a refreshed operation is sent raw to the profile's REST base", async () => {
@@ -696,6 +800,309 @@ describe("API catalog refresh", () => {
 			assert.strictEqual(
 				getApiCatalogStatus({ namespace: "cluster-api" }, { dataDir }).state,
 				"refreshed",
+			);
+		});
+
+		for (const [name, ref] of [
+			["a local file", "LOCAL_FILE"],
+			["a missing path", "/tmp/c8ctl-does-not-exist.json"],
+			["/dev/zero", "/dev/zero"],
+			["a file: URL", "file:///etc/passwd"],
+		] as const) {
+			test(`--from-cluster rejects an external $ref to ${name}`, async () => {
+				const canary = join(dataDir, "canary.txt");
+				writeFileSync(canary, "C8CTL_CANARY_MARKER");
+				const doc = JSON.parse(readFileSync(SERVED_8_11, "utf8"));
+				doc.paths["/v2/topology"].get["x-sec"] = {
+					$ref: ref === "LOCAL_FILE" ? canary : ref,
+				};
+				clusterDocOverride = doc;
+				try {
+					await assert.rejects(
+						refreshApiCatalog(
+							{ namespace: "cluster-api", fromCluster: { target: target() } },
+							{ dataDir },
+						),
+						(error: unknown) =>
+							error instanceof C8ctlError &&
+							error.code === "invalid-spec" &&
+							/external \$ref/.test(error.message),
+					);
+				} finally {
+					clusterDocOverride = undefined;
+				}
+				assert.ok(
+					!existsSync(join(dataDir, "catalogs", "cluster-api", "catalog.json")),
+				);
+			});
+		}
+
+		test("--spec <url> rejects YAML alias amplification past the JSON budget", async () => {
+			const big = "a".repeat(1024 * 1024);
+			const refs = Array.from({ length: 60 }, () => "*s").join(", ");
+			clusterDocOverride = `openapi: 3.0.3\ninfo: {title: x, version: '1'}\nbig: &s ${big}\nx: [${refs}]\npaths: {}\n`;
+			try {
+				await assert.rejects(
+					refreshApiCatalog(
+						{
+							namespace: "cluster-api",
+							spec: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+						},
+						{ dataDir },
+					),
+					(error: unknown) =>
+						error instanceof C8ctlError &&
+						error.code === "invalid-spec" &&
+						/expands to more than/.test(error.message),
+				);
+			} finally {
+				clusterDocOverride = undefined;
+			}
+		});
+
+		for (const [label, scalar] of [
+			["non-ASCII", `"${"\u00e9".repeat(512 * 1024)}"`],
+			["escaped", `"${"\\n".repeat(512 * 1024)}"`],
+		] as const) {
+			test(`--spec <url> counts ${label} characters as escaped UTF-8 bytes in the JSON budget`, async () => {
+				// 512 Ki chars, ~1 MiB as JSON; 45 aliases stay under 40 Mi UTF-16
+				// units but expand past 40 MiB of JSON bytes.
+				const refs = Array.from({ length: 45 }, () => "*s").join(", ");
+				clusterDocOverride = `openapi: 3.0.3\ninfo: {title: x, version: '1'}\nbig: &s ${scalar}\nx: [${refs}]\npaths: {}\n`;
+				try {
+					await assert.rejects(
+						refreshApiCatalog(
+							{
+								namespace: "cluster-api",
+								spec: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+							},
+							{ dataDir },
+						),
+						(error: unknown) =>
+							error instanceof C8ctlError &&
+							error.code === "invalid-spec" &&
+							/expands to more than/.test(error.message),
+					);
+				} finally {
+					clusterDocOverride = undefined;
+				}
+			});
+		}
+
+		test("--spec <url> rejects a small spec whose nested aliases expand past the budget", async () => {
+			// Billion laughs: each level aliases the one below ten times.
+			const lines = [
+				"l0: &l0 [lol, lol, lol, lol, lol, lol, lol, lol, lol, lol]",
+			];
+			for (let i = 1; i <= 9; i++) {
+				const refs = Array.from({ length: 10 }, () => `*l${i - 1}`).join(", ");
+				lines.push(`l${i}: &l${i} [${refs}]`);
+			}
+			const yaml = `openapi: 3.0.3\ninfo: {title: x, version: '1'}\n${lines.join("\n")}\npaths: {}\n`;
+			assert.ok(yaml.length < 4096);
+			clusterDocOverride = yaml;
+			try {
+				await assert.rejects(
+					refreshApiCatalog(
+						{
+							namespace: "cluster-api",
+							spec: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+						},
+						{ dataDir },
+					),
+					(error: unknown) =>
+						error instanceof C8ctlError && error.code === "invalid-spec",
+				);
+			} finally {
+				clusterDocOverride = undefined;
+			}
+		});
+
+		test("--spec <url> accepts a large spec within the JSON budget", async () => {
+			const doc = JSON.parse(readFileSync(SERVED_8_11, "utf8"));
+			// ~8 MiB served (however the test server indents it): under both caps.
+			doc.info["x-pad"] = "a".repeat(8 * 1024 * 1024);
+			clusterDocOverride = doc;
+			try {
+				await refreshApiCatalog(
+					{ namespace: "cluster-api", fromCluster: { target: target() } },
+					{ dataDir },
+				);
+			} finally {
+				clusterDocOverride = undefined;
+			}
+		});
+
+		test("--spec <url> rejects a self-referencing YAML alias without hanging", async () => {
+			clusterDocOverride =
+				"openapi: 3.0.3\ninfo: {title: x, version: '1'}\nloop: &x {c: {$ref: 'file:///etc/passwd'}, b: *x}\npaths: {}\n";
+			try {
+				await assert.rejects(
+					refreshApiCatalog(
+						{
+							namespace: "cluster-api",
+							spec: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+						},
+						{ dataDir },
+					),
+					(error: unknown) =>
+						error instanceof C8ctlError &&
+						error.code === "invalid-spec" &&
+						/external \$ref/.test(error.message),
+				);
+			} finally {
+				clusterDocOverride = undefined;
+			}
+		});
+
+		for (const [tag, body] of [
+			["!!omap", "!!omap [{c: {$ref: 'file:///etc/passwd'}}]"],
+			["!!pairs", "!!pairs [{c: {$ref: 'file:///etc/passwd'}}]"],
+			["!!set", "!!set {a: null}"],
+			["sequence key", "{ ? [ $ref ] : 'file:///etc/passwd' }"],
+			["mapping key", "{ ? { $ref: 1 } : 'file:///etc/passwd' }"],
+			// Parser differentials: duplicate keys and merge keys.
+			["duplicate key", "{ c: {a: 1}, c: {$ref: 'file:///etc/passwd'} }"],
+			["merge key", "{ <<: {$ref: 'file:///etc/passwd'}, a: 1 }"],
+		]) {
+			test(`--spec <url> rejects a YAML ${tag} collection`, async () => {
+				clusterDocOverride = `openapi: 3.0.3\ninfo: {title: x, version: '1'}\nx: ${body}\npaths: {}\n`;
+				try {
+					await assert.rejects(
+						refreshApiCatalog(
+							{
+								namespace: "cluster-api",
+								spec: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+							},
+							{ dataDir },
+						),
+						(error: unknown) =>
+							error instanceof C8ctlError &&
+							error.code === "invalid-spec" &&
+							/external \$ref|!!omap|cannot be parsed/.test(error.message),
+					);
+				} finally {
+					clusterDocOverride = undefined;
+				}
+			});
+		}
+
+		test("--spec <url> rejects a YAML 1.1 !!binary scalar before walking it", async () => {
+			clusterDocOverride = `%YAML 1.1\n---\nopenapi: 3.0.3\ninfo: {title: x, version: '1'}\nx: !!binary aGVsbG8gd29ybGQ=\npaths: {}\n`;
+			try {
+				await assert.rejects(
+					refreshApiCatalog(
+						{
+							namespace: "cluster-api",
+							spec: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+						},
+						{ dataDir },
+					),
+					(error: unknown) =>
+						error instanceof C8ctlError &&
+						error.code === "invalid-spec" &&
+						/!!binary/.test(error.message),
+				);
+			} finally {
+				clusterDocOverride = undefined;
+			}
+		});
+
+		test("--spec <url> refreshes a valid spec whose parameter has a 200,000-value enum", async () => {
+			const values = Array.from({ length: 200_000 }, (_, i) => `c${i}`);
+			clusterDocOverride = {
+				openapi: "3.0.3",
+				info: { title: "x", version: "1" },
+				paths: {
+					"/colors/{color}": {
+						get: {
+							operationId: "getColor",
+							summary: "Get a color",
+							tags: ["Color"],
+							parameters: [
+								{
+									name: "color",
+									in: "path",
+									required: true,
+									schema: { $ref: "#/components/schemas/Color" },
+								},
+								{
+									name: "shade",
+									in: "query",
+									required: false,
+									schema: { $ref: "#/components/schemas/Color" },
+								},
+							],
+							responses: { "200": { description: "ok" } },
+						},
+					},
+				},
+				components: {
+					schemas: { Color: { type: "string", enum: values } },
+				},
+			};
+			try {
+				// Must succeed: a large enum is valid, not a DoS.
+				await refreshApiCatalog(
+					{
+						namespace: "cluster-api",
+						spec: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+					},
+					{ dataDir },
+				);
+			} finally {
+				clusterDocOverride = undefined;
+			}
+			const read = readCatalogCache("cluster-api", dataDir);
+			assert.strictEqual(read.kind, "cache");
+			const op =
+				read.kind === "cache"
+					? read.cache.operations.find((o) => o.operationId === "getColor")
+					: undefined;
+			assert.ok(op, "getColor is in the refreshed catalog");
+			assert.deepStrictEqual(
+				op.queryParams.map((q) => q.name),
+				["shade"],
+			);
+			// The enum's values are usable: the last one goes out as sent.
+			const last = values[values.length - 1];
+			const result = await callOperationByName(
+				{
+					target: target(),
+					operation: "getColor",
+					input: { color: last, shade: values[0] },
+				},
+				{ dataDir },
+			);
+			assert.deepStrictEqual(result, {
+				method: "GET",
+				url: `/v2/colors/${last}?shade=${values[0]}`,
+				body: "",
+			});
+		});
+
+		test("--spec <url> refuses an oversized spec with a clear, bounded error", async () => {
+			clusterDocOverride = `{"openapi":"3.0.3","info":{"title":"x","version":"1"},"paths":{},"x":"${"a".repeat(MAX_CATALOG_SPEC_BYTES)}"}`;
+			try {
+				await assert.rejects(
+					refreshApiCatalog(
+						{
+							namespace: "cluster-api",
+							spec: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+						},
+						{ dataDir },
+					),
+					(error: unknown) =>
+						error instanceof C8ctlError &&
+						error.code === "response-too-large" &&
+						!(error instanceof RangeError),
+				);
+			} finally {
+				clusterDocOverride = undefined;
+			}
+			assert.notStrictEqual(
+				readCatalogCache("cluster-api", dataDir).kind,
+				"cache",
 			);
 		});
 

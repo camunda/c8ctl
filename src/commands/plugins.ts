@@ -21,6 +21,7 @@ import {
 	handleCommandError,
 	isRecord,
 	type Logger,
+	redactUrlsInText,
 	SilentError,
 	sortTableData,
 	upgradeCommand,
@@ -208,6 +209,19 @@ export const loadPluginCommand = defineCommand(
 		// Get global plugins directory
 		const pluginsDir = ensurePluginsDir();
 
+		// The source URL may carry credentials (`https://user:pw@host/…`): every
+		// message that can name it goes through this, including errors thrown
+		// after npm succeeded and JSON-escaped spellings (Windows argument checks).
+		const redactSource = (text: string): string => {
+			if (!fromUrl) return text;
+			const known = [fromUrl, toNpmInstallSpec(fromUrl)];
+			const spellings = [
+				...known,
+				...known.map((u) => JSON.stringify(u).slice(1, -1)),
+			];
+			return redactUrlsInText(text, spellings);
+		};
+
 		try {
 			let pluginName: string;
 			let pluginSource: string;
@@ -230,17 +244,24 @@ export const loadPluginCommand = defineCommand(
 				);
 
 				// Install from URL (file://, https://, git://, etc.)
-				logger.info(`Loading plugin from: ${fromUrl}...`);
-				npm({
-					args: [
-						"install",
-						toNpmInstallSpec(fromUrl),
-						"--prefix",
-						pluginsDir,
-						...STORE_NPM_FLAGS,
-					],
-					stdio: "inherit",
-				});
+				const installSpec = toNpmInstallSpec(fromUrl);
+				logger.info(`Loading plugin from: ${redactSource(fromUrl)}...`);
+				try {
+					npm({
+						args: [
+							"install",
+							installSpec,
+							"--prefix",
+							pluginsDir,
+							...STORE_NPM_FLAGS,
+						],
+						stdio: "inherit",
+					});
+				} catch (npmError) {
+					const raw =
+						npmError instanceof Error ? npmError.message : String(npmError);
+					throw new Error(redactSource(raw));
+				}
 
 				// Extract package name from installed package
 				pluginName = extractPackageNameFromUrl(
@@ -259,7 +280,7 @@ export const loadPluginCommand = defineCommand(
 					throw new Error("Failed to extract plugin name from URL");
 				}
 
-				successDetail = fromUrl;
+				successDetail = redactSource(fromUrl);
 			} else {
 				// Install from npm registry by package name
 				if (!packageName)
@@ -316,6 +337,11 @@ export const loadPluginCommand = defineCommand(
 			// We don't reload in the same process to avoid module cache issues
 			logger.info("Plugin will be available on next command execution");
 		} catch (error) {
+			// Redact in place so the error keeps its type for handleCommandError.
+			if (fromUrl && error instanceof Error) {
+				error.message = redactSource(error.message);
+				if (error.stack) error.stack = redactSource(error.stack);
+			}
 			handleCommandError(logger, "Failed to load plugin", error, [
 				"Check that the plugin name/URL is correct and you have network access if loading from a remote source",
 			]);
@@ -532,9 +558,13 @@ function assertIsC8ctlPlugin(pluginsDir: string, name: string): void {
 	}
 	// Everything the rejected package brought into the store must go with it:
 	// the package itself and the hoisted dependencies no registered plugin needs.
+	// A registered plugin may itself depend on the rejected package: npm then
+	// keeps it in the store, and that is not a cleanup failure.
+	const needed = storeDirsNeededByRegisteredPlugins(pluginsDir, undefined);
+	const retained = needed.has(pkgPath);
 	const leftoverCandidates = [
-		pkgPath,
-		...storeOnlyDependencyDirs(pluginsDir, pkgPath),
+		...(retained ? [] : [pkgPath]),
+		...storeOnlyDependencyDirs(pluginsDir, pkgPath, needed),
 	];
 	let uninstallFailure: string | undefined;
 	if (existsSync(pkgPath)) {
@@ -561,6 +591,11 @@ function assertIsC8ctlPlugin(pluginsDir: string, name: string): void {
 			`${notAPluginMessage(dir)}. It was not registered, but removing it from the plugin store failed: ${reason}.${left}`,
 		);
 	}
+	if (retained) {
+		throw new Error(
+			`${notAPluginMessage(dir)}. It was not registered; it stays in the plugin store because a registered plugin depends on it`,
+		);
+	}
 	throw new Error(`${notAPluginMessage(dir)}. It was not registered`);
 }
 
@@ -572,9 +607,9 @@ function assertIsC8ctlPlugin(pluginsDir: string, name: string): void {
 function storeOnlyDependencyDirs(
 	pluginsDir: string,
 	pkgPath: string,
+	needed: Set<string>,
 ): string[] {
 	const nodeModulesPath = join(pluginsDir, "node_modules");
-	const needed = storeDirsNeededByRegisteredPlugins(pluginsDir, undefined);
 	const result: string[] = [];
 	const seen = new Set<string>([pkgPath]);
 	const queue = [pkgPath];

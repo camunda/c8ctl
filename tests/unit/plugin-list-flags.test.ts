@@ -111,3 +111,43 @@ describe("c8ctl list plugin — shared list flags", () => {
 		);
 	});
 });
+
+describe("c8ctl list plugin — --between rejects other date fields", () => {
+	for (const field of ["creationDate", "startDate", "endDate", "deployedAt"]) {
+		test(`--dateField ${field} fails and names installedAt`, async () => {
+			const result = await asyncSpawn(
+				"node",
+				[
+					"--experimental-strip-types",
+					CLI,
+					"list",
+					"plugin",
+					"--between",
+					"2001-01-01..2002-12-31",
+					"--dateField",
+					field,
+				],
+				{
+					env: {
+						...process.env,
+						CAMUNDA_BASE_URL: "http://test-cluster/v2",
+						HOME: "/tmp/c8ctl-list-plugin-flags-nonexistent-home",
+						C8CTL_DATA_DIR: DATA_DIR,
+					},
+				},
+			);
+			assert.strictEqual(
+				result.status,
+				1,
+				`expected the CLI's error exit code. stdout: ${result.stdout} stderr: ${result.stderr}`,
+			);
+			assert.match(
+				result.stderr,
+				new RegExp(
+					`Invalid --dateField '${field}' for plugins\\. Valid: installedAt`,
+				),
+			);
+			assert.doesNotMatch(result.stdout, /bravo|charlie|alpha/);
+		});
+	}
+});

@@ -79,6 +79,45 @@ describe("CLI behavioural: completion errors", () => {
 
 // ─── cluster plugin completions ──────────────────────────────────────────────
 
+/** Every `cluster` subcommand and alias the plugin declares. */
+const CLUSTER_SUBCOMMANDS = [
+	"start",
+	"stop",
+	"status",
+	"logs",
+	"log",
+	"list",
+	"list-remote",
+	"install",
+	"delete",
+	"purge",
+	"secrets",
+	"physical-tenants",
+];
+
+function bashClusterSubcommands(script: string): string[] {
+	const match = script.match(/local cluster_resources="([^"]*)"/);
+	assert.ok(match, "Expected cluster_resources in bash completions");
+	return match[1].split(/\s+/).filter(Boolean);
+}
+
+function zshClusterSubcommands(script: string): string[] {
+	const match = script.match(/'cluster'\)\n\s*resources=\(\n([\s\S]*?)\n\s*\)/);
+	assert.ok(match, "Expected cluster resources block in zsh completions");
+	return match[1]
+		.split("\n")
+		.map((line) => line.trim().match(/^'([^:']+):/)?.[1])
+		.filter((name): name is string => name !== undefined);
+}
+
+function fishClusterSubcommands(script: string): string[] {
+	return [
+		...script.matchAll(
+			/^complete -c c8ctl -n '__fish_seen_subcommand_from cluster' -a '([^']+)'/gm,
+		),
+	].map((m) => m[1]);
+}
+
 describe("CLI behavioural: cluster plugin completions", () => {
 	test("bash completion includes cluster verb", async () => {
 		const result = await c8("completion", "bash");
@@ -91,22 +130,12 @@ describe("CLI behavioural: cluster plugin completions", () => {
 
 	test("bash completion includes cluster subcommands", async () => {
 		const result = await c8("completion", "bash");
-		for (const sub of [
-			"start",
-			"stop",
-			"status",
-			"list",
-			"list-remote",
-			"install",
-			"delete",
-			"log",
-			"logs",
-		]) {
-			assert.ok(
-				result.stdout.includes(sub),
-				`Expected cluster subcommand "${sub}" in bash completions`,
-			);
-		}
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		// Exact set: a substring check would pass with "logs" alone.
+		assert.deepStrictEqual(
+			bashClusterSubcommands(result.stdout).sort(),
+			[...CLUSTER_SUBCOMMANDS].sort(),
+		);
 	});
 
 	test("zsh completion includes cluster verb with description", async () => {
@@ -120,22 +149,12 @@ describe("CLI behavioural: cluster plugin completions", () => {
 
 	test("zsh completion includes cluster subcommands", async () => {
 		const result = await c8("completion", "zsh");
-		for (const sub of [
-			"start",
-			"stop",
-			"status",
-			"list",
-			"list-remote",
-			"install",
-			"delete",
-			"log",
-			"logs",
-		]) {
-			assert.ok(
-				result.stdout.includes(sub),
-				`Expected cluster subcommand "${sub}" in zsh completions`,
-			);
-		}
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		// Exact set: a substring check would pass with "logs" alone.
+		assert.deepStrictEqual(
+			zshClusterSubcommands(result.stdout).sort(),
+			[...CLUSTER_SUBCOMMANDS].sort(),
+		);
 	});
 
 	test("fish completion includes cluster verb", async () => {
@@ -149,22 +168,12 @@ describe("CLI behavioural: cluster plugin completions", () => {
 
 	test("fish completion includes cluster subcommands", async () => {
 		const result = await c8("completion", "fish");
-		for (const sub of [
-			"start",
-			"stop",
-			"status",
-			"list",
-			"list-remote",
-			"install",
-			"delete",
-			"log",
-			"logs",
-		]) {
-			assert.ok(
-				result.stdout.includes(sub),
-				`Expected cluster subcommand "${sub}" in fish completions`,
-			);
-		}
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		// Exact set: a substring check would pass with "logs" alone.
+		assert.deepStrictEqual(
+			fishClusterSubcommands(result.stdout).sort(),
+			[...CLUSTER_SUBCOMMANDS].sort(),
+		);
 	});
 });
 

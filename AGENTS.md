@@ -393,7 +393,7 @@ The flag is **not** applied to `test:unit` because the unit suite has 66 files a
 
 - in any test, only use the implemented CLI commands to interact with the system. Avoid using internal functions or direct API calls in tests, as this can lead to brittle tests that are tightly coupled to the implementation. By using the cli commands, you ensure that your tests are more resilient to changes in the underlying code and better reflect real-world usage.
 
-- every PR that adds or changes user-facing behaviour (a command, a flag, output, an error or exit code) adds or updates an acceptance scenario under [`tests/scenarios/`](tests/scenarios/README.md): a Markdown test plan that `npm run test:scenarios` runs (with the same `C8CTL_INTEGRATION`/`CAMUNDA_BASE_URL` gate as the integration tests) and `npm run test-plan` turns into the release checklist. The coverage guard [`tests/unit/scenario-coverage.test.ts`](tests/unit/scenario-coverage.test.ts) enforces it: every curated `verb:resource` and non-global flag in `COMMAND_REGISTRY` must be exercised by a scenario or listed in `tests/scenarios/coverage-allowlist.json`, and that allow-list may only shrink (remove an entry once a scenario covers it; never add one for a new command). Generated `cluster-api` and `hub` operations are out of scope.
+- every PR that adds or changes user-facing behaviour (a command, a flag, output, an error or exit code) adds or updates an acceptance scenario under [`tests/scenarios/`](tests/scenarios/README.md): a Markdown test plan that `npm run test:scenarios` runs (with the same `C8CTL_INTEGRATION`/`CAMUNDA_BASE_URL` gate as the integration tests) and `npm run test-plan` turns into the release checklist. The coverage guard [`tests/unit/scenario-coverage.test.ts`](tests/unit/scenario-coverage.test.ts) enforces it: every curated `verb:resource` and non-global flag in `COMMAND_REGISTRY` must be exercised by a scenario or listed in `tests/scenarios/coverage-allowlist/<verb>-<resource>.json` (one file per command), and that allow-list may only shrink (remove an entry once a scenario covers it; never add one for a new command). Generated `cluster-api` and `hub` operations are out of scope.
 
 - don't use Promises in tests to wait for the overall system status to settle. Instead, use the polling helper from [tests/utils/polling.ts](tests/utils/polling.ts) to wait for specific conditions to be met.
 
@@ -473,7 +473,7 @@ function createUser({ name, email, age }: { name: string; email: string; age: nu
 - prefer functional programming over OOP where reasonable
 - prefer concise expressions over verbose control structures
 - when outputting errors, provide clear, concise and actionable hints to the user
-- pay attention to cross-platform compatibility (Linux, macOS, Windows). Native Windows is a supported, CI-verified platform (see the `windows-latest` job in `.github/workflows/test.yml`) — do not special-case WSL-only behavior.
+- pay attention to cross-platform compatibility (Linux, macOS, Windows). Native Windows is a supported, CI-verified platform (the `windows-latest` unit-test jobs in `.github/workflows/test.yml`; the merge queue runs them on Linux, macOS and Windows before a change reaches `main`, which is released on every push; a pull request runs them on Linux only unless it changes platform-sensitive code, listed in `scripts/select-unit-oses.ts`, or is labelled `ci:full-matrix`) — do not special-case WSL-only behavior.
 
 ### BPMN and DMN validation
 

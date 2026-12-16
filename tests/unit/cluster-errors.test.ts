@@ -7,6 +7,7 @@ import {
 	classifyClusterError,
 	clusterErrorCode,
 	displayUrl,
+	isCredentialRejected,
 	redactUrlsInText,
 } from "../../src/core/index.ts";
 import { c8WithOptions } from "../utils/cli.ts";
@@ -108,6 +109,109 @@ describe("clusterErrorCode for SDK auth failures", () => {
 			clusterErrorCode(authSdkError(tokenRequestError(503))),
 			"connection-failed",
 		);
+	});
+
+	for (const name of ["AbortError", "TimeoutError"]) {
+		test(`auth-wrapped OAuth deadline ${name} is connection-failed`, () => {
+			const abort = new DOMException("The operation was aborted", name);
+			// A wrapper code other than TOKEN_FETCH_FAILED, so the abort itself
+			// decides the classification.
+			assert.equal(
+				clusterErrorCode(authSdkError(abort, "TOKEN_REQUEST_ABORTED")),
+				"connection-failed",
+			);
+		});
+	}
+
+	test("a bare AbortError (no auth wrapper) stays unknown", () => {
+		assert.equal(
+			clusterErrorCode(new DOMException("aborted", "AbortError")),
+			"unknown",
+		);
+	});
+
+	test("an AbortError beside (not under) an auth wrapper stays unknown", () => {
+		const authOnly = Object.assign(new Error("auth"), {
+			name: "AuthSdkError",
+			code: "SOME_AUTH_FAILURE",
+		});
+		const sibling = new AggregateError([
+			authOnly,
+			new DOMException("aborted", "AbortError"),
+		]);
+		assert.equal(clusterErrorCode(sibling), "unknown");
+	});
+
+	test("a 401 beside (not under) an auth wrapper is not credential-rejected", () => {
+		const authOnly = Object.assign(new Error("auth"), {
+			name: "AuthSdkError",
+			code: "SOME_AUTH_FAILURE",
+		});
+		const sibling = new AggregateError([
+			authOnly,
+			Object.assign(new Error("http"), { status: 401 }),
+		]);
+		assert.equal(isCredentialRejected(sibling), false);
+	});
+
+	test("nested AggregateError with network codes is connection-failed", () => {
+		const inner = new AggregateError(
+			[
+				Object.assign(new Error("v6"), { code: "ECONNREFUSED" }),
+				Object.assign(new Error("v4"), { code: "ETIMEDOUT" }),
+			],
+			"inner",
+		);
+		const outer = new AggregateError([inner], "outer");
+		const fetchError = Object.assign(new TypeError("fetch failed"), {
+			cause: outer,
+		});
+		assert.equal(clusterErrorCode(fetchError), "connection-failed");
+		assert.equal(
+			clusterErrorCode(authSdkError(fetchError, "OTHER")),
+			"connection-failed",
+		);
+	});
+
+	test("an AggregateError without network codes stays unknown", () => {
+		const agg = new AggregateError([new Error("a"), new Error("b")], "x");
+		assert.equal(clusterErrorCode(agg), "unknown");
+	});
+
+	test("a cyclic cause chain terminates", () => {
+		const a: Record<string, unknown> = { name: "Error" };
+		const b: Record<string, unknown> = { name: "Error", cause: a };
+		a.cause = b;
+		a.errors = [b];
+		assert.equal(clusterErrorCode(a), "unknown");
+	});
+
+	test("a duplicate-heavy AggregateError is scanned with bounded work", () => {
+		const dup = new Error("same");
+		const items: unknown[] = new Array(10_000).fill(dup);
+		items[1] = Object.assign(new Error("v4"), { code: "ECONNREFUSED" });
+		let reads = 0;
+		const counted = new Proxy(items, {
+			get(target, key, receiver) {
+				if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+				return Reflect.get(target, key, receiver);
+			},
+		});
+		const agg = new AggregateError([], "dual-stack");
+		Object.defineProperty(agg, "errors", { value: counted });
+		assert.equal(clusterErrorCode(agg), "connection-failed");
+		assert.ok(reads <= 1_000, `scanned ${reads} aggregate entries`);
+	});
+
+	test("a huge AggregateError does not stall classification", () => {
+		const items: unknown[] = Array.from(
+			{ length: 100_000 },
+			(_, i) => new Error(`e${i}`),
+		);
+		const agg = new AggregateError(items, "many");
+		const started = performance.now();
+		assert.equal(clusterErrorCode(agg), "unknown");
+		assert.ok(performance.now() - started < 1_000);
 	});
 
 	test("a 400 problem without an auth error stays request-rejected", () => {

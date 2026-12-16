@@ -10,6 +10,7 @@ import assert from "node:assert";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
+import { selectUnitOses } from "../../scripts/select-unit-oses.ts";
 
 const WORKFLOWS = join(
 	resolve(import.meta.dirname, "..", ".."),
@@ -180,14 +181,31 @@ describe("CI workflows (#669)", () => {
 		}
 	});
 
-	test("unit tests run on Windows with the newest Node on every PR", () => {
+	test("unit tests run on Windows with the newest Node on every PR that touches plugin or npm code", () => {
 		const unit = jobBlock(read("test.yml"), "unit-test");
 		const nodes = /node: \[([^\]]+)\]/.exec(unit)?.[1];
 		assert.ok(nodes, "unit-test must set a node matrix");
 		const newest = Math.max(...nodes.split(",").map((n) => Number(n.trim())));
-		assert.match(unit, /"windows-latest"/);
-		// The PR exclude list may drop macOS legs, never a Windows one: npm
-		// store-mutation tests must see the newest Node's npm warnings there.
+		// npm store-mutation tests (plugin-limbo-adopt) must see the newest
+		// Node's npm on Windows. A PR that changes that code, or its tests,
+		// runs every OS (scripts/select-unit-oses.ts, guarded by
+		// ci-merge-queue.test.ts); the merge queue always does.
+		for (const file of [
+			"src/commands/plugins.ts",
+			"src/utils/shared/npm-exec.ts",
+			"src/framework/plugins/plugin-loader.ts",
+			"tests/unit/plugin-limbo-adopt.test.ts",
+		]) {
+			assert.ok(
+				selectUnitOses({
+					event: "pull_request",
+					changedFiles: [file],
+					labels: [],
+				}).includes("windows-latest"),
+				`${file} must run the unit tests on Windows`,
+			);
+		}
+		// The PR exclude list may drop macOS legs, never a Windows one.
 		const exclude = /exclude: (.*)/.exec(unit)?.[1] ?? "";
 		assert.doesNotMatch(exclude, /windows/);
 		assert.ok(newest >= 26, `newest unit Node is ${newest}`);

@@ -175,7 +175,7 @@ function markDotPatternSegment(segment: string): string {
 				out += c;
 				continue;
 			}
-			const cls = segment.slice(i, close + 1);
+			const cls = unescapeClass(segment.slice(i, close + 1));
 			// Ask the matcher itself whether the class accepts a dot (ranges
 			// such as `[+-0]`, negations, POSIX classes), then let the class
 			// or the marker match, without editing the class.
@@ -203,6 +203,204 @@ function markDotPatternSegment(segment: string): string {
 	}
 	return out;
 }
+
+/**
+ * Rewrites a bracket class with escaped members (`[a\\-z]`) into a form
+ * `matchesGlob` reads as intended: it treats a backslash as a path separator,
+ * not an escape, so `\\-` would never match. The class is parsed into terms
+ * (single characters, ranges, `[:name:]` classes) and rebuilt from the set
+ * they accept, so moving a member can never change a range or negate the
+ * class: the characters that are only literal in one position (`]`, `-`,
+ * `!`, `^`) are cut out of every range and placed where they are literal
+ * (`]` first, `!`/`^` after another member, `-` last). A non-negated class
+ * whose only members are `!`/`^` becomes an alternation of literals. A
+ * class without a backslash, or one escaping a backslash, is returned
+ * unchanged.
+ */
+const POSIX_RANGES: Record<string, Array<[number, number]>> = {
+	"[:alpha:]": [
+		[0x41, 0x5a],
+		[0x61, 0x7a],
+	],
+	"[:digit:]": [[0x30, 0x39]],
+	"[:alnum:]": [
+		[0x30, 0x39],
+		[0x41, 0x5a],
+		[0x61, 0x7a],
+	],
+	"[:upper:]": [[0x41, 0x5a]],
+	"[:lower:]": [[0x61, 0x7a]],
+	"[:xdigit:]": [
+		[0x30, 0x39],
+		[0x41, 0x46],
+		[0x61, 0x66],
+	],
+	"[:space:]": [
+		[0x09, 0x0d],
+		[0x20, 0x20],
+	],
+	"[:blank:]": [
+		[0x09, 0x09],
+		[0x20, 0x20],
+	],
+	"[:cntrl:]": [
+		[0x00, 0x1f],
+		[0x7f, 0x7f],
+	],
+	"[:punct:]": [
+		[0x21, 0x2f],
+		[0x3a, 0x40],
+		[0x5b, 0x60],
+		[0x7b, 0x7e],
+	],
+	"[:graph:]": [[0x21, 0x7e]],
+	"[:print:]": [[0x20, 0x7e]],
+};
+
+// `/` is cut out too, without becoming a member: a class never matches a
+// path separator, and a range written across it would split the pattern.
+const SPECIAL_CODES = ["!", "-", "/", "\\", "]", "^"]
+	.map((ch) => ch.codePointAt(0) ?? 0)
+	.sort((a, b) => a - b);
+
+function unescapeClass(cls: string): string {
+	if (!cls.includes("\\")) return cls;
+	const neg = cls[1] === "!" || cls[1] === "^" ? cls[1] : "";
+	const body = cls.slice(1 + neg.length, -1);
+	const named: string[] = [];
+	const ranges: Array<[number, number]> = [];
+	const singles = new Set<string>();
+	let k = 0;
+	// Reads one character (escaped or not) at k; undefined for an escaped
+	// backslash or a trailing backslash, which this rewrite cannot represent.
+	const readChar = (): string | undefined => {
+		if (body[k] === "\\") {
+			const next = body[k + 1];
+			k += 2;
+			return next === "\\" ? undefined : next;
+		}
+		return body[k++];
+	};
+	while (k < body.length) {
+		if (body[k] === "[" && /[:.=]/.test(body[k + 1] ?? "")) {
+			const end = body.indexOf(`${body[k + 1]}]`, k + 2);
+			if (end !== -1) {
+				named.push(body.slice(k, end + 2));
+				k = end + 2;
+				continue;
+			}
+		}
+		const lo = readChar();
+		if (lo === undefined) return cls;
+		// An unescaped `-` with a character after it makes a range.
+		if (body[k] === "-" && k + 1 < body.length) {
+			k++;
+			const hi = readChar();
+			if (hi === undefined) return cls;
+			const from = lo.codePointAt(0) ?? 0;
+			const to = hi.codePointAt(0) ?? 0;
+			if (from <= to) ranges.push([from, to]);
+			continue;
+		}
+		singles.add(lo);
+	}
+	// A backslash cannot be a member and `[-_` is the only range that can
+	// carry it; a range spanning it without reaching from `[` to `_` needs
+	// another form. A negated class is turned into its complement first.
+	const gap = (rs: Array<[number, number]>): boolean =>
+		rs.some(([f, t]) => f <= 0x5c && t >= 0x5c && !(f <= 0x5b && t >= 0x5f));
+	if (gap(ranges)) {
+		if (neg) {
+			// Complementing needs every member as a range: expand the POSIX
+			// classes (all ASCII); an unknown one keeps the class as written.
+			const points = [...ranges];
+			for (const n of named) {
+				const rs = POSIX_RANGES[n];
+				if (rs === undefined) return cls;
+				points.push(...rs);
+			}
+			for (const ch of singles) {
+				const c = ch.codePointAt(0) ?? 0;
+				points.push([c, c]);
+			}
+			points.sort((x, y) => x[0] - y[0]);
+			const comp: Array<[number, number]> = [];
+			let next = 1;
+			for (const [f, t] of points) {
+				if (f > next) comp.push([next, f - 1]);
+				next = Math.max(next, t + 1);
+			}
+			if (next <= 0x10ffff) comp.push([next, 0x10ffff]);
+			if (comp.length === 0) return cls;
+			const hasBs = comp.some(([f, t]) => f <= 0x5c && t >= 0x5c);
+			const rest = build("", comp, new Set(), []);
+			return hasBs && gap(comp) ? `@(${rest}|${BACKSLASH_ONLY})` : rest;
+		}
+		return `@(${build("", ranges, singles, named)}|${BACKSLASH_ONLY})`;
+	}
+	return build(neg, ranges, singles, named);
+}
+
+function build(
+	neg: string,
+	ranges: Array<[number, number]>,
+	singles: Set<string>,
+	named: string[],
+): string {
+	const special = new Set(["]", "-", "!", "^", "\\"]);
+	// Cut the position-sensitive characters out of every range.
+	const safe: string[] = [];
+	const emit = (from: number, to: number): void => {
+		if (from > to) return;
+		const a = String.fromCodePoint(from);
+		safe.push(from === to ? a : `${a}-${String.fromCodePoint(to)}`);
+	};
+	for (const [from, to] of ranges) {
+		let start = from;
+		// Visit only the special characters inside the range, never every
+		// code point: a wide range such as `一-龥` stays a constant-time cut.
+		// A backslash cannot be written as a member, only spanned by a range.
+		// When the range reaches from `[` to `_`, keep `[-_` whole (its `]`
+		// and `^` are inner points, so literal) and cut only outside it.
+		const bridge = from <= 0x5b && to >= 0x5f;
+		for (const c of SPECIAL_CODES) {
+			if (c < from || c > to) continue;
+			if (bridge && c >= 0x5c && c <= 0x5e) {
+				if (c === 0x5c) singles.add("]").add("^");
+				continue;
+			}
+			const ch = String.fromCodePoint(c);
+			emit(start, c - 1);
+			if (ch !== "\\" && ch !== "/") singles.add(ch);
+			start = c + 1;
+		}
+		emit(start, to);
+	}
+	for (const ch of singles) if (!special.has(ch)) safe.push(ch);
+	const bracket = singles.has("]") ? "]" : "";
+	const marks = `${singles.has("!") ? "!" : ""}${singles.has("^") ? "^" : ""}`;
+	const hyphen = singles.has("-") ? "-" : "";
+	const members = `${safe.join("")}${named.join("")}`;
+	if (!neg && !bracket && members === "" && marks !== "") {
+		// Nothing may lead the marks except a literal `-`; without one, list
+		// the marks as literals so none of them negates the class.
+		if (hyphen) return `[-${marks}]`;
+		return `@(${[...marks].join("|")})`;
+	}
+	if (!neg && !bracket && members === "" && hyphen) return "[-]";
+	return `[${neg}${bracket}${members}${marks}${hyphen}]`;
+}
+
+/** A class matching only a backslash: everything else, negated. */
+const BACKSLASH_ONLY = build(
+	"!",
+	[
+		[1, 0x5b],
+		[0x5d, 0x10ffff],
+	],
+	new Set(),
+	[],
+);
 
 /**
  * Whether a bracket class body (without `[`, `[!` and `]`) ends in a `-` that

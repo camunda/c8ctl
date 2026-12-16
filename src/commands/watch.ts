@@ -47,6 +47,7 @@ import {
 	mapBounded,
 	readDeployResourcesState,
 	readProjectDescriptor,
+	rescanStatStamp,
 	resolveDeployResources,
 	resolveIgnoreBaseDir,
 	startStartupReconcile,
@@ -1599,18 +1600,27 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				}
 				// The same write as a failed attempt (a delayed duplicate
 				// report) is not retried; saving again (new stat) is.
-				const statStamp = statStampOf(ledgerFiles);
-				if (rescan && quietRescanStats.get(debounceKey) === statStamp) return;
+				// The stat-only stamp serves rescans alone: a named event
+				// (an ordinary save) skips it, so a save does not stat every
+				// project file once more on top of hashing it.
+				const statStamp = rescanStatStamp(rescan, ledgerFiles, statStampOf);
+				if (
+					statStamp !== undefined &&
+					quietRescanStats.get(debounceKey) === statStamp
+				)
+					return;
 				quietRescanStats.delete(debounceKey);
 				const stamp = stampOf(ledgerFiles);
 				if (failedLedgerStamps.get(debounceKey) === stamp) {
-					if (rescan) rememberQuiet(debounceKey, ledgerFiles, statStamp, stamp);
+					if (statStamp !== undefined)
+						rememberQuiet(debounceKey, ledgerFiles, statStamp, stamp);
 					return;
 				}
 				failedLedgerStamps.delete(debounceKey);
 				const claimed = ledger.claim(debounceKey, ledgerFiles);
 				if (!claimed) {
-					if (rescan) rememberQuiet(debounceKey, ledgerFiles, statStamp, stamp);
+					if (statStamp !== undefined)
+						rememberQuiet(debounceKey, ledgerFiles, statStamp, stamp);
 					return;
 				}
 

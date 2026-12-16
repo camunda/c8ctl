@@ -48,6 +48,40 @@ const MAX_SCHEMA_DEPTH = 8;
 interface ObjectShape {
 	properties: Map<string, unknown>;
 	required: Set<string>;
+	/** Property versions from `x-properties-added-in-version`, by name. */
+	versions: Map<string, string>;
+}
+
+/**
+ * The versions a schema's `x-properties-added-in-version` gives its
+ * properties: a list of `{ propertyName, addedInVersion }` (or
+ * `addedInVersionOverride`), as the Camunda spec writes it.
+ */
+function propertyVersions(schema: Json): [string, string][] {
+	const list = schema["x-properties-added-in-version"];
+	if (!Array.isArray(list)) return [];
+	const out: [string, string][] = [];
+	for (const e of list) {
+		if (!isRecord(e) || typeof e.propertyName !== "string") continue;
+		const v =
+			typeof e.addedInVersion === "string"
+				? e.addedInVersion
+				: typeof e.addedInVersionOverride === "string"
+					? e.addedInVersionOverride
+					: undefined;
+		if (v) out.push([e.propertyName, v]);
+	}
+	return out;
+}
+
+/** The `x-added-in-version` of a property or parameter schema, if any. */
+function ownVersion(...schemas: unknown[]): string | undefined {
+	for (const s of schemas) {
+		if (isRecord(s) && typeof s["x-added-in-version"] === "string") {
+			return s["x-added-in-version"];
+		}
+	}
+	return undefined;
 }
 
 /** A schema with its `$ref`s followed; `refs` collects the refs passed. */
@@ -87,6 +121,9 @@ function collectObject(
 		for (const [name, prop] of Object.entries(schema.properties)) {
 			if (!shape.properties.has(name)) shape.properties.set(name, prop);
 		}
+	}
+	for (const [name, version] of propertyVersions(schema)) {
+		if (!shape.versions.has(name)) shape.versions.set(name, version);
 	}
 	if (required && Array.isArray(schema.required)) {
 		for (const r of schema.required)
@@ -144,8 +181,11 @@ function computeSchemaType(doc: Json, s: Json, visiting: Set<unknown>): string {
 				return r ? schemaType(doc, r, visiting) : "object";
 			}),
 		);
+		// An annotation-only member (`{ description }`) does not restrict
+		// the type: `allOf: [{ $ref: Key }, { description }]` is still a Key.
+		types.delete("unknown");
 		const only = types.size === 1 ? [...types][0] : undefined;
-		return only && only !== "unknown" ? only : "object";
+		return only ?? "object";
 	}
 	const variants: unknown = Array.isArray(s.oneOf) ? s.oneOf : s.anyOf;
 	if (Array.isArray(variants)) {
@@ -155,6 +195,8 @@ function computeSchemaType(doc: Json, s: Json, visiting: Set<unknown>): string {
 				return r ? schemaType(doc, r, visiting) : "object";
 			}),
 		);
+		// A `{ type: "null" }` variant only makes the value nullable.
+		if (types.size > 1) types.delete("null");
 		return types.size === 1 ? [...types][0] : "union";
 	}
 	return "unknown";
@@ -191,7 +233,11 @@ export function schemaFields(
 	if (type.startsWith("array<")) {
 		return schemaFields(doc, s.items, seen, depth, tree, ancestors);
 	}
-	const shape: ObjectShape = { properties: new Map(), required: new Set() };
+	const shape: ObjectShape = {
+		properties: new Map(),
+		required: new Set(),
+		versions: new Map(),
+	};
 	// The unresolved schema, so 3.1 keywords beside its `$ref` count too.
 	const done = new Map<unknown, boolean>();
 	collectObject(doc, schema, shape, true, done);
@@ -229,14 +275,124 @@ export function schemaFields(
 		const fields = resolved
 			? schemaFields(doc, prop, seen, depth + 1, tree, path)
 			: undefined;
+		const addedInVersion =
+			shape.versions.get(name) ?? ownVersion(prop, resolved);
 		return {
 			name,
 			type: resolved ? schemaType(doc, resolved) : "object",
 			required: shape.required.has(name),
+			// Always stated, so a field tree from before nullability was
+			// recorded (no `nullable`) can be told from a non-nullable field.
+			nullable: resolved ? schemaNullable(doc, resolved) : prop !== false,
 			...(description && { description: description.trim() }),
+			...(addedInVersion && { addedInVersion }),
 			...(fields && fields.length > 0 && { fields }),
 		};
 	});
+}
+
+/**
+ * A field tree without `addedInVersion`. Response trees leave the versions
+ * out: they matter for the fields a request sends, and they would make the
+ * help of large responses much longer.
+ */
+export function withoutFieldVersions(
+	fields: readonly ApiSchemaField[],
+): ApiSchemaField[] {
+	// A response tree states only `nullable: true`, as before.
+	return fields.map(
+		({ addedInVersion: _, fields: nested, nullable, ...f }) => ({
+			...f,
+			...(nullable === true && { nullable }),
+			...(nested && { fields: withoutFieldVersions(nested) }),
+		}),
+	);
+}
+
+/** Completed nullability results per spec document, keyed by schema. */
+const nullableMemo = new WeakMap<object, WeakMap<object, boolean>>();
+
+/** Whether a resolved schema also takes JSON `null`. */
+export function schemaNullable(doc: Json, s: Json): boolean {
+	let memo = nullableMemo.get(doc);
+	if (!memo) {
+		memo = new WeakMap();
+		nullableMemo.set(doc, memo);
+	}
+	return nullableWalk(doc, s, { visiting: new Set(), memo, cuts: 0 });
+}
+
+interface NullableWalk {
+	visiting: Set<unknown>;
+	memo: WeakMap<object, boolean>;
+	/** Times a schema already on the path ended the recursion. */
+	cuts: number;
+}
+
+function nullableWalk(doc: Json, s: Json, w: NullableWalk): boolean {
+	// An enum or const without null refuses it, even beside a null type
+	// or `nullable: true`, which only adds null to `type`.
+	if (Array.isArray(s.enum) && !s.enum.includes(null)) return false;
+	if ("const" in s && s.const !== null) return false;
+	if (s.nullable === true) return true;
+	if (s.type === "null") return true;
+	if (Array.isArray(s.type)) return s.type.includes("null");
+	// An OpenAPI 3.1 value constraint: null passes only when listed.
+	if ("const" in s) return s.const === null && s.type === undefined;
+	if (Array.isArray(s.enum))
+		return s.type === undefined && s.enum.includes(null);
+	if (s.type !== undefined) return false;
+	// An unconstrained schema (`{}` or annotations only) takes any value.
+	if (
+		!["oneOf", "anyOf", "allOf", "not", "properties", "items"].some(
+			(k) => k in s,
+		)
+	)
+		return true;
+	const known = w.memo.get(s);
+	if (known !== undefined) return known;
+	// A schema already on the path ends the recursion.
+	if (w.visiting.has(s)) {
+		w.cuts++;
+		return false;
+	}
+	w.visiting.add(s);
+	const cutsBefore = w.cuts;
+	let result = false;
+	try {
+		const takesNull = (v: unknown): boolean => {
+			// Boolean schemas: `true` takes any value, `false` none.
+			if (typeof v === "boolean") return v;
+			const r = resolveSchema(doc, v, []);
+			return r !== undefined && nullableWalk(doc, r, w);
+		};
+		// null must satisfy a variant and every `allOf` member; an
+		// annotation-only member (`{ description }`) takes any value. A
+		// schema with neither (`properties`, `items`, `not`) refuses it.
+		const variants: unknown = Array.isArray(s.oneOf) ? s.oneOf : s.anyOf;
+		const allOf: unknown = s.allOf;
+		// `not` takes null when its schema refuses it.
+		const hasNot = "not" in s;
+		const notOk = !hasNot || !takesNull(s.not);
+		// `not` alone does not open a schema that `properties` or
+		// `items` already close to null.
+		const shaped = "properties" in s || "items" in s;
+		result =
+			(Array.isArray(variants) ||
+				Array.isArray(allOf) ||
+				(hasNot && !shaped)) &&
+			notOk &&
+			(!Array.isArray(variants) || variants.some(takesNull)) &&
+			(!Array.isArray(allOf) || allOf.every(takesNull));
+	} finally {
+		w.visiting.delete(s);
+	}
+	// A result that depended on a cut recursion depends on the path, so
+	// only a result reached without one is kept (under `not` a cut can
+	// turn into true, so neither value is safe to keep). Shared branches are
+	// then evaluated once, not once per path that reaches them.
+	if (w.cuts === cutsBefore) w.memo.set(s, result);
+	return result;
 }
 
 /** The documentation of a parameter object. */
@@ -250,6 +406,7 @@ export function specParamDoc(doc: Json, p: Json): ApiParamDoc {
 					.find((v) => v !== undefined)
 			: undefined) ??
 		schema?.example;
+	const addedInVersion = ownVersion(p, p.schema, schema);
 	return {
 		name: String(p.name),
 		in: p.in === "path" ? "path" : "query",
@@ -259,6 +416,7 @@ export function specParamDoc(doc: Json, p: Json): ApiParamDoc {
 			description: p.description.trim(),
 		}),
 		...(example !== undefined && { example }),
+		...(addedInVersion && { addedInVersion }),
 	};
 }
 

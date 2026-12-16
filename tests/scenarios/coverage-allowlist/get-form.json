@@ -1,0 +1,7 @@
+[
+	"get:form",
+	"get:form --pd",
+	"get:form --processDefinition",
+	"get:form --userTask",
+	"get:form --ut"
+]

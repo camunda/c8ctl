@@ -1,0 +1,144 @@
+/**
+ * A macOS process inside a Seatbelt sandbox cannot exec setuid `/bin/ps`, so
+ * it cannot read process start signatures (#1393). The identity checks stay
+ * enforced there; `cluster start` instead records live PIDs with the
+ * UNVERIFIED_SIGNATURE marker, which only such a host accepts on liveness.
+ */
+
+import assert from "node:assert";
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { platform } from "node:os";
+import { describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { plugin } from "../utils/cluster-plugin.ts";
+
+const pluginPath = fileURLToPath(
+	new URL("../../default-plugins/cluster/c8ctl-plugin.js", import.meta.url),
+);
+
+function spawnError(code: string): NodeJS.ErrnoException {
+	const error: NodeJS.ErrnoException = new Error(`spawnSync ps ${code}`);
+	error.code = code;
+	return error;
+}
+
+describe("platformSupportsProcessSignature", () => {
+	test("is platform-only: a failed ps probe never disables identity checks", () => {
+		for (const p of ["linux", "win32", "darwin", "freebsd", "openbsd"]) {
+			assert.strictEqual(
+				plugin.platformSupportsProcessSignature({ platform: p }),
+				true,
+				p,
+			);
+		}
+		assert.strictEqual(
+			plugin.platformSupportsProcessSignature({ platform: "aix" }),
+			false,
+		);
+	});
+});
+
+describe("processSignatureQueryUnavailable", () => {
+	test("linux, win32 and others never probe ps", () => {
+		const probe = () => assert.fail("ps must not be probed");
+		for (const p of ["linux", "win32", "aix"]) {
+			assert.strictEqual(
+				plugin.processSignatureQueryUnavailable({ platform: p, probe }),
+				false,
+				p,
+			);
+		}
+	});
+
+	test("darwin and BSD follow the ps probe", () => {
+		for (const p of ["darwin", "freebsd", "openbsd"]) {
+			for (const usable of [true, false]) {
+				assert.strictEqual(
+					plugin.processSignatureQueryUnavailable({
+						platform: p,
+						probe: () => usable,
+					}),
+					!usable,
+					`${p} with ps usable=${usable}`,
+				);
+			}
+		}
+	});
+});
+
+describe("psSpawnFailed", () => {
+	test("a program that could not start makes ps unavailable", () => {
+		for (const code of ["EPERM", "EACCES", "ENOENT"]) {
+			assert.strictEqual(plugin.psSpawnFailed(spawnError(code)), true, code);
+		}
+	});
+
+	test("a run that started (even slow or failing) keeps ps available", () => {
+		assert.strictEqual(plugin.psSpawnFailed(undefined), false);
+		assert.strictEqual(plugin.psSpawnFailed(spawnError("ETIMEDOUT")), false);
+	});
+});
+
+describe("UNVERIFIED_SIGNATURE records", () => {
+	test("are recognised as unverified markers", () => {
+		assert.ok(plugin.isUnverifiedSignature(plugin.UNVERIFIED_SIGNATURE));
+		assert.ok(!plugin.isUnverifiedSignature("linux:123"));
+		assert.ok(!plugin.isUnverifiedSignature(undefined));
+	});
+
+	test("are never trusted for a signal, even for a live PID", () => {
+		assert.strictEqual(
+			plugin.recordedPidIsLive(process.pid, plugin.UNVERIFIED_SIGNATURE),
+			false,
+		);
+	});
+});
+
+describe("inside a macOS Seatbelt sandbox", () => {
+	const canSandbox =
+		platform() === "darwin" && existsSync("/usr/bin/sandbox-exec");
+
+	test("ps cannot run; no unverified record is ever signalable", {
+		skip: !canSandbox && "needs macOS sandbox-exec",
+	}, () => {
+		const script = `const p = await import(${JSON.stringify(pluginPath)}); console.log(JSON.stringify([p.processSignatureQueryUnavailable(), p.processStartSignature(process.pid), p.recordedPidIsLive(process.pid, undefined), p.recordedPidIsLive(process.pid, "signed-elsewhere"), p.recordedPidIsLive(process.pid, p.UNVERIFIED_SIGNATURE)]));`;
+		const nodeArgs = [process.execPath, "--input-type=module", "-e", script];
+		// Seatbelt cannot nest: when this test already runs sandboxed (ps is
+		// unusable here), run the child directly — it inherits the sandbox.
+		// Decide by the absolute system binary the child will run, not the
+		// caller's PATH (which may lack ps on an unsandboxed runner).
+		// Classify like the production probe: only a failure to START ps means
+		// we are already sandboxed; a timeout or non-zero run does not.
+		const systemPsRuns = !plugin.psSpawnFailed(
+			spawnSync("/bin/ps", ["-o", "pid=", "-p", String(process.pid)], {
+				stdio: "ignore",
+				timeout: 3000,
+			}).error,
+		);
+		const [command, ...args] = !systemPsRuns
+			? nodeArgs
+			: [
+					"/usr/bin/sandbox-exec",
+					"-p",
+					"(version 1)(allow default)",
+					...nodeArgs,
+				];
+		const result = spawnSync(command, args, {
+			encoding: "utf-8",
+			timeout: 20_000,
+			// System-only PATH so the child resolves macOS's setuid /bin/ps,
+			// not a wrapper earlier on the caller's PATH.
+			env: { ...process.env, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+		});
+		assert.strictEqual(result.status, 0, result.stderr);
+		const lastLine = result.stdout.trim().split("\n").pop() ?? "";
+		assert.deepStrictEqual(JSON.parse(lastLine), [
+			true,
+			null,
+			false,
+			false,
+			false,
+		]);
+	});
+});

@@ -2,9 +2,11 @@
 
 `c8 hub <resource> <verb>` calls any Camunda Hub Public API operation,
 generated from the `@camunda8/hub-api` SDK. Hub is configured by environment
-variables only: `CAMUNDA_HUB_ADDRESS` and the API client credentials
-(`CAMUNDA_CLIENT_ID`, `CAMUNDA_CLIENT_SECRET`, `CAMUNDA_OAUTH_URL`,
-`CAMUNDA_HUB_TOKEN_AUDIENCE`). The generated operations are covered by
+variables only: `CAMUNDA_HUB_ADDRESS` and an organization API client, either
+the block Console emits (`CAMUNDA_CONSOLE_CLIENT_ID`,
+`CAMUNDA_CONSOLE_CLIENT_SECRET`, `CAMUNDA_OAUTH_URL`,
+`CAMUNDA_CONSOLE_OAUTH_AUDIENCE`) or, as a fallback, `CAMUNDA_CLIENT_ID`,
+`CAMUNDA_CLIENT_SECRET`, `CAMUNDA_OAUTH_URL` and `CAMUNDA_HUB_TOKEN_AUDIENCE`. The generated operations are covered by
 camunda/api-test-generator; this scenario checks the help, `--dry-run`,
 `--body`, the errors and authentication.
 
@@ -109,7 +111,59 @@ c8 hub refresh --reset
 No refreshed hub catalog; the SDK catalog is in use
 ```
 
-## Phase 3: authentication
+## Phase 3: the Console credential block
+
+### The Console block is the credential set Hub uses
+
+```sh
+CAMUNDA_HUB_ADDRESS=https://hub.camunda.io CAMUNDA_CONSOLE_CLIENT_ID=console-id CAMUNDA_CONSOLE_CLIENT_SECRET=console-secret CAMUNDA_OAUTH_URL=https://login.cloud.camunda.io/oauth/token CAMUNDA_CONSOLE_BASE_URL=https://api.cloud.camunda.io CAMUNDA_CONSOLE_OAUTH_AUDIENCE=api.cloud.camunda.io CAMUNDA_CLIENT_ID=cluster-id CAMUNDA_CLIENT_SECRET=cluster-secret c8 hub info get --dry-run --verbose
+```
+
+```expect contains stderr
+Hub credentials: the Console set (CAMUNDA_CONSOLE_CLIENT_*)
+```
+
+```expect contains
+https://hub.camunda.io/api/v2/info
+```
+
+### Half a Console pair is a configuration error
+
+```sh
+CAMUNDA_HUB_ADDRESS=https://hub.camunda.io CAMUNDA_CONSOLE_CLIENT_ID=console-id c8 hub info get --dry-run
+```
+
+exit: 1
+
+```expect contains stderr
+CAMUNDA_CONSOLE_CLIENT_SECRET is missing
+```
+
+### CAMUNDA_CONSOLE_BASE_URL is not the Hub address
+
+```sh
+CAMUNDA_CONSOLE_BASE_URL=https://api.cloud.camunda.io c8 hub info get --dry-run
+```
+
+exit: 1
+
+```expect contains stderr
+SaaS Hub is https://hub.camunda.io
+```
+
+### manual: The Console block authenticates against SaaS Hub
+
+```sh
+c8 hub workspaces search --body '{}'
+```
+
+With `CAMUNDA_HUB_ADDRESS=https://hub.camunda.io` and the block from Console's
+Organization management > API page pasted as is, the command exits 0 and
+prints the search result. With a cluster client's `CAMUNDA_CLIENT_*` also set,
+`hub` still uses the Console client and `c8 get topology` still uses the
+cluster client.
+
+## Phase 4: authentication
 
 ### manual: Valid credentials return the workspaces
 

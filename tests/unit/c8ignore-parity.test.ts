@@ -548,6 +548,253 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		],
 	},
 	{
+		name: "class with a leading hyphen is a literal - ([-a]x.bpmn)",
+		patterns: ["[-a]x.bpmn"],
+		expect: [
+			["-x.bpmn", true],
+			["ax.bpmn", true],
+			["bx.bpmn", false],
+			["sub/-x.bpmn", true],
+		],
+	},
+	{
+		name: "class with a trailing hyphen is a literal - ([a-]x.bpmn)",
+		patterns: ["[a-]x.bpmn"],
+		expect: [
+			["-x.bpmn", true],
+			["ax.bpmn", true],
+			["bx.bpmn", false],
+			["sub/ax.bpmn", true],
+		],
+	},
+	{
+		name: "class with an escaped hyphen is not a range ([a\\-z]x.bpmn)",
+		patterns: ["[a\\-z]x.bpmn"],
+		expect: [
+			["ax.bpmn", true],
+			["-x.bpmn", true],
+			["zx.bpmn", true],
+			["mx.bpmn", false],
+			["\\x.bpmn", false],
+		],
+	},
+	{
+		name: "range spanning a backslash keeps it ([--z\\-]x.bpmn)",
+		patterns: ["[--z\\-]x.bpmn"],
+		expect: [
+			["\\x.bpmn", process.platform !== "win32"],
+			["]x.bpmn", true],
+			["^x.bpmn", true],
+			["-x.bpmn", true],
+			["zx.bpmn", true],
+			["{x.bpmn", false],
+		],
+	},
+	{
+		name: "range ending at ^ keeps the backslash ([A-^\\-]x.bpmn)",
+		patterns: ["[A-^\\-]x.bpmn"],
+		expect: [
+			["\\x.bpmn", process.platform !== "win32"],
+			["^x.bpmn", true],
+			["Ax.bpmn", true],
+			["-x.bpmn", true],
+			["_x.bpmn", false],
+			["{x.bpmn", false],
+		],
+	},
+	{
+		name: "negated range spanning a backslash with a named class ([!A-^\\-[:digit:]]x.bpmn)",
+		patterns: ["[!A-^\\-[:digit:]]x.bpmn"],
+		expect: [
+			["ax.bpmn", true],
+			["_x.bpmn", true],
+			["[x.bpmn", false],
+			["5x.bpmn", false],
+			["-x.bpmn", false],
+			["\\x.bpmn", false],
+		],
+	},
+	{
+		name: "complement range around a slash ([!.A-^\\-]x.bpmn)",
+		patterns: ["[!.A-^\\-]x.bpmn", "[!0-^\\-]y.bpmn"],
+		expect: [
+			["ax.bpmn", true],
+			["_x.bpmn", true],
+			["0x.bpmn", true],
+			[".x.bpmn", false],
+			["[x.bpmn", false],
+			["ay.bpmn", true],
+			["_y.bpmn", true],
+			["0y.bpmn", false],
+		],
+	},
+	{
+		name: "range ending at ] keeps the backslash ([A-\\]\\-]x.bpmn)",
+		patterns: ["[A-\\]\\-]x.bpmn"],
+		expect: [
+			["\\x.bpmn", process.platform !== "win32"],
+			["]x.bpmn", true],
+			["-x.bpmn", true],
+			["^x.bpmn", false],
+			["_x.bpmn", false],
+		],
+	},
+	{
+		name: "negated range ending at ^ excludes the backslash ([!A-^\\-]x.bpmn)",
+		patterns: ["[!A-^\\-]x.bpmn"],
+		expect: [
+			["\\x.bpmn", false],
+			["^x.bpmn", false],
+			["-x.bpmn", false],
+			["_x.bpmn", true],
+			["ax.bpmn", true],
+		],
+	},
+	{
+		name: "negated range spanning a backslash keeps it ([!--z\\-]x.bpmn)",
+		patterns: ["[!--z\\-]x.bpmn"],
+		expect: [
+			["\\x.bpmn", false],
+			["]x.bpmn", false],
+			["{x.bpmn", true],
+		],
+	},
+	{
+		name: "wide Unicode range with an escaped - ([一-龥\\-]x.bpmn)",
+		patterns: ["[一-龥\\-]x.bpmn"],
+		expect: [
+			["一x.bpmn", true],
+			["龥x.bpmn", true],
+			["-x.bpmn", true],
+			["ax.bpmn", false],
+		],
+	},
+	{
+		name: "range spanning specials keeps them as members ([ -~\\-]x.bpmn)",
+		patterns: ["[ -~\\-]x.bpmn"],
+		expect: [
+			["]x.bpmn", true],
+			["!x.bpmn", true],
+			["^x.bpmn", true],
+			["-x.bpmn", true],
+			["mx.bpmn", true],
+			["éx.bpmn", false],
+		],
+	},
+	{
+		name: "class with escaped ! and ] stays non-negated ([\\!\\]a]x.bpmn)",
+		patterns: ["[\\!\\]a]x.bpmn"],
+		expect: [
+			["!x.bpmn", true],
+			["]x.bpmn", true],
+			["ax.bpmn", true],
+			["bx.bpmn", false],
+		],
+	},
+	{
+		name: "class with only an escaped ! is literal ([\\!]x.bpmn)",
+		patterns: ["[\\!]x.bpmn"],
+		expect: [
+			["!x.bpmn", true],
+			["ax.bpmn", false],
+		],
+	},
+	{
+		name: "class with only an escaped ^ is literal ([\\^]x.bpmn)",
+		patterns: ["[\\^]x.bpmn"],
+		expect: [
+			["^x.bpmn", true],
+			["ax.bpmn", false],
+		],
+	},
+	{
+		name: "class with escaped ! and - stays non-negated ([\\!\\-]x.bpmn)",
+		patterns: ["[\\!\\-]x.bpmn"],
+		expect: [
+			["!x.bpmn", true],
+			["-x.bpmn", true],
+			["ax.bpmn", false],
+		],
+	},
+	{
+		name: "escaped ] as a range end keeps the range ([A-\\]]x.bpmn)",
+		patterns: ["[A-\\]]x.bpmn"],
+		expect: [
+			["Bx.bpmn", true],
+			["Zx.bpmn", true],
+			["]x.bpmn", true],
+			["_x.bpmn", false],
+			["-x.bpmn", false],
+		],
+	},
+	{
+		name: "escaped ! as a range start keeps the range ([\\!-0]x.bpmn)",
+		patterns: ["[\\!-0]x.bpmn"],
+		expect: [
+			[",x.bpmn", true],
+			["0x.bpmn", true],
+			["!x.bpmn", true],
+			["ax.bpmn", false],
+		],
+	},
+	{
+		name: "escaped - with a trailing literal - ([a\\--]x.bpmn)",
+		patterns: ["[a\\--]x.bpmn"],
+		expect: [
+			["ax.bpmn", true],
+			["-x.bpmn", true],
+			["bx.bpmn", false],
+		],
+	},
+	{
+		name: "escaped - in a class ending in a literal - ([a\\-z-]x.bpmn)",
+		patterns: ["[a\\-z-]x.bpmn"],
+		expect: [
+			["ax.bpmn", true],
+			["zx.bpmn", true],
+			["-x.bpmn", true],
+			["bx.bpmn", false],
+		],
+	},
+	{
+		name: "escaped - before a literal ! stays non-negated ([\\-!a]x.bpmn)",
+		patterns: ["[\\-!a]x.bpmn"],
+		expect: [
+			["-x.bpmn", true],
+			["!x.bpmn", true],
+			["ax.bpmn", true],
+			["bx.bpmn", false],
+		],
+	},
+	{
+		name: "class of only escaped ! and ^ ([\\!\\^]x.bpmn)",
+		patterns: ["[\\!\\^]x.bpmn"],
+		expect: [
+			["!x.bpmn", true],
+			["^x.bpmn", true],
+			["bx.bpmn", false],
+		],
+	},
+	{
+		name: "lone escaped ! before a group stays literal ([\\!](a).bpmn)",
+		patterns: ["[\\!](a).bpmn"],
+		expect: [
+			["!(a).bpmn", true],
+			["b.bpmn", false],
+			["a.bpmn", false],
+		],
+	},
+	{
+		name: "leading literal - stays literal beside an escaped ] ([-a\\]]x.bpmn)",
+		patterns: ["[-a\\]]x.bpmn"],
+		expect: [
+			["-x.bpmn", true],
+			["ax.bpmn", true],
+			["]x.bpmn", true],
+			["^x.bpmn", false],
+		],
+	},
+	{
 		name: "range that contains the dot ([+-0]archive/)",
 		patterns: ["[+-0]archive/"],
 		expect: [
