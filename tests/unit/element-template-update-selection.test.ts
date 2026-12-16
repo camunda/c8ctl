@@ -29,6 +29,8 @@ const {
 	setup,
 	teardown,
 	assertCleanedUp,
+	runWithPreload,
+	failingImportXmlPreload,
 } = w;
 before(setup);
 after(teardown);
@@ -98,16 +100,16 @@ test("moves to the newest version and applies its recipe", async () => {
 });
 
 test("--to <id>@<n> pins a version and refuses a missing one", async () => {
-	const missing = await run(
+	const missing = await runWithPreload(
 		dataDirWithCache([V1, V2]),
-		"update",
-		V1.id,
-		TASK,
-		ws.versionedBpmn,
-		"--to",
-		`${V1.id}@7`,
+		failingImportXmlPreload(),
+		["update", V1.id, TASK, ws.versionedBpmn, "--to", `${V1.id}@7`],
 	);
-	assert.strictEqual(missing.status, 1);
+	assert.strictEqual(
+		missing.status,
+		1,
+		`signal: ${missing.signal}; timed out: ${missing.timedOut}; stderr: ${missing.stderr}`,
+	);
 	assert.match(missing.stderr, /has no version 7/);
 });
 

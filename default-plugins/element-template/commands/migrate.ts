@@ -521,6 +521,27 @@ async function runMigrateInternal(
 		);
 	}
 
+	const pool = templatePool(
+		bpmnFilePath ? dirname(resolvePath(bpmnFilePath)) : process.cwd(),
+	);
+	const lineages = (ids: (string | undefined)[]) =>
+		migrationTemplates(pool.pool(ids)).filter((t) => ids.includes(t.id));
+	const toRef = parseTemplateRef(parsed.to);
+	let pinnedTarget: MigrationTemplate | undefined;
+	if (toRef?.kind === "id" && toRef.version !== undefined) {
+		redaction.templates = lineages([templateId, toRef.id]);
+		pinnedTarget = await resolveTarget({
+			templateId,
+			to: parsed.to,
+			executionPlatformVersion: engineVersion,
+			templatePool: pool,
+		});
+		redaction.templates = [
+			...lineages([templateId, pinnedTarget.id]),
+			pinnedTarget,
+		];
+	}
+
 	const modeler = createModeler();
 	await modeler.importXML(input.xml);
 	const selected = selectElements(modeler, templateId, elementId);
@@ -528,9 +549,6 @@ async function runMigrateInternal(
 		enumerateElementValues(getExtensionElements(element.businessObject));
 	redaction.values = selected.flatMap(({ element }) => valuesOf(element));
 
-	const pool = templatePool(
-		bpmnFilePath ? dirname(resolvePath(bpmnFilePath)) : process.cwd(),
-	);
 	// An applied version without a local template can only come from the cache.
 	const localVersions = pool.localOf(templateId).map((t) => t.version ?? 0);
 	if (
@@ -545,13 +563,12 @@ async function runMigrateInternal(
 	}
 	// Every version of the involved lineages, engine-incompatible ones too:
 	// a filtered-out source still marks secrets.
-	const lineages = (ids: (string | undefined)[]) =>
-		migrationTemplates(pool.pool(ids)).filter((t) => ids.includes(t.id));
-	// Register the source first: a rejected `--to` quotes the argument.
-	redaction.templates = lineages([templateId]);
-	const toRef = parseTemplateRef(parsed.to);
-	if (toRef?.kind === "id") {
-		redaction.templates = lineages([templateId, toRef.id]);
+	if (!pinnedTarget) {
+		// Register the source first: a rejected `--to` quotes the argument.
+		redaction.templates = lineages([templateId]);
+		if (toRef?.kind === "id") {
+			redaction.templates = lineages([templateId, toRef.id]);
+		}
 	}
 
 	const recipe = parsed.recipePath
@@ -566,12 +583,14 @@ async function runMigrateInternal(
 		);
 	}
 
-	const target = await resolveTarget({
-		templateId,
-		to: parsed.to,
-		executionPlatformVersion: engineVersion,
-		templatePool: pool,
-	});
+	const target =
+		pinnedTarget ??
+		(await resolveTarget({
+			templateId,
+			to: parsed.to,
+			executionPlatformVersion: engineVersion,
+			templatePool: pool,
+		}));
 	// Recipe diagnostics can quote values that only the target knows.
 	redaction.templates = [...lineages([templateId, target.id]), target];
 	const targetRecipe = recipe ?? embeddedRecipe(target);

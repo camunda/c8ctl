@@ -255,6 +255,25 @@ v.Modeler.prototype.saveXML = () => Promise.reject(new Error("saveXML must not r
 		return preload;
 	}
 
+	function failingImportXmlPreload(): string {
+		const bundle = resolve(
+			import.meta.dirname,
+			"..",
+			"..",
+			"dist",
+			"vendor",
+			"bpmn-element-templates.cjs",
+		);
+		const preload = join(ws.workDir, "fail-import-xml.cjs");
+		writeFileSync(
+			preload,
+			`const v = require(${JSON.stringify(bundle)});
+v.Modeler.prototype.importXML = () => Promise.reject(new Error("importXML must not run"));
+`,
+		);
+		return preload;
+	}
+
 	async function seedBpmn(
 		template: object,
 		values: string[],
@@ -352,6 +371,7 @@ v.Modeler.prototype.saveXML = () => Promise.reject(new Error("saveXML must not r
 		run,
 		runWithPreload,
 		failingSaveXmlPreload,
+		failingImportXmlPreload,
 		seedBpmn,
 		seedMulti,
 		copyOf,
