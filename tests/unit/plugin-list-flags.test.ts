@@ -1,5 +1,5 @@
 /**
- * `c8ctl list plugin` honours the shared list flags (#1246): --sortBy with
+ * `c8ctl list plugin` honours the shared list flags: --sortBy with
  * --asc/--desc, --limit (unless --all), and --between on the install date.
  */
 
@@ -8,16 +8,13 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { isRecord } from "../../src/core/index.ts";
 import { asyncSpawn } from "../utils/spawn.ts";
 
 const CLI = "src/index.ts";
 
 function makeDataDir(): string {
 	const dir = mkdtempSync(join(tmpdir(), "c8ctl-list-plugin-flags-"));
-	writeFileSync(
-		join(dir, "session.json"),
-		JSON.stringify({ outputMode: "json" }),
-	);
 	writeFileSync(
 		join(dir, "plugins.json"),
 		JSON.stringify({
@@ -35,7 +32,7 @@ function makeDataDir(): string {
 				{
 					name: "charlie",
 					source: "charlie",
-					installedAt: "2002-06-01T00:00:00.000Z",
+					installedAt: "2002-01-15T00:00:00.000Z",
 				},
 			],
 		}),
@@ -48,7 +45,7 @@ const DATA_DIR = makeDataDir();
 async function names(args: string[]): Promise<string[]> {
 	const result = await asyncSpawn(
 		"node",
-		["--experimental-strip-types", CLI, "list", "plugin", ...args],
+		["--experimental-strip-types", CLI, "list", "plugin", "--json", ...args],
 		{
 			env: {
 				...process.env,
@@ -63,13 +60,18 @@ async function names(args: string[]): Promise<string[]> {
 		!/not recognized/i.test(result.stderr),
 		`no unknown-flag warning expected. stderr: ${result.stderr}`,
 	);
-	// biome-ignore lint/plugin: parsed-JSON contract boundary; shape asserted below
-	const parsed = JSON.parse(result.stdout) as Array<{ Name: string }>;
-	assert.ok(Array.isArray(parsed));
-	return parsed.map((p) => p.Name);
+	const parsed: unknown = JSON.parse(result.stdout);
+	assert.ok(Array.isArray(parsed), `expected a JSON array: ${result.stdout}`);
+	return parsed.map((row: unknown) => {
+		assert.ok(
+			isRecord(row) && typeof row.Name === "string",
+			`expected a row with a string Name: ${JSON.stringify(row)}`,
+		);
+		return row.Name;
+	});
 }
 
-describe("c8ctl list plugin — shared list flags (#1246)", () => {
+describe("c8ctl list plugin — shared list flags", () => {
 	test("--sortBy Name --asc / --desc", async () => {
 		assert.deepStrictEqual(await names(["--sortBy", "Name", "--asc"]), [
 			"alpha",
