@@ -146,6 +146,72 @@ describe("CLI behavioural: list profiles", () => {
 			});
 		});
 
+		test("the active marker does not change the plain-name sort order", async () => {
+			await withProfiles(async (env) => {
+				// given: "local" is active; "* local" would sort first if the
+				// marker were added before sorting
+				const used = await c8WithEnv(env, "use", "profile", "local");
+				assert.strictEqual(used.status, 0, `stderr: ${used.stderr}`);
+
+				// when
+				const asc = await c8WithEnv(
+					env,
+					"list",
+					"profiles",
+					"--sortBy",
+					"Name",
+					"--asc",
+					"--json",
+				);
+
+				// then
+				assert.strictEqual(asc.status, 0, `stderr: ${asc.stderr}`);
+				assert.deepStrictEqual(names(asc.stdout), ["a", "b", "c", "* local"]);
+			});
+		});
+
+		test("the active marker does not change which rows --limit keeps", async () => {
+			await withProfiles(async (env) => {
+				// given
+				const used = await c8WithEnv(env, "use", "profile", "local");
+				assert.strictEqual(used.status, 0, `stderr: ${used.stderr}`);
+
+				// when
+				const limited = await c8WithEnv(
+					env,
+					"list",
+					"profiles",
+					"--sortBy",
+					"Name",
+					"--asc",
+					"--limit",
+					"2",
+					"--json",
+				);
+				const limitedDesc = await c8WithEnv(
+					env,
+					"list",
+					"profiles",
+					"--sortBy",
+					"Name",
+					"--desc",
+					"--limit",
+					"2",
+					"--json",
+				);
+
+				// then
+				assert.strictEqual(limited.status, 0, `stderr: ${limited.stderr}`);
+				assert.deepStrictEqual(names(limited.stdout), ["a", "b"]);
+				assert.strictEqual(
+					limitedDesc.status,
+					0,
+					`stderr: ${limitedDesc.stderr}`,
+				);
+				assert.deepStrictEqual(names(limitedDesc.stdout), ["* local", "c"]);
+			});
+		});
+
 		test("--between and --dateField are rejected", async () => {
 			const between = await c8("list", "profiles", "--between", "2024-01-01..");
 			assert.strictEqual(between.status, 1);
