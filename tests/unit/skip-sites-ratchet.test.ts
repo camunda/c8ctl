@@ -65,10 +65,54 @@ describe("skip-count ratchet", () => {
 					"const d = /\\.skip\\(/;",
 					'/* test.skip("y")',
 					"   { todo: true } */",
-					`const e = \`\${x ? { skip: true } : {}}\`;`,
+					`test(\`e \${x}\`, { skip: true });`,
 				].join("\n"),
 			),
 			1,
+		);
+	});
+
+	test("counts quoted option keys, not quoted values", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'test("a", { "skip": true }, () => {});',
+					"it('b', { 'todo': 'later' }, () => {});",
+					'test("c", { reason: "skip" }, () => {});',
+					'test("skip", { name: "todo" }, () => {});',
+				].join("\n"),
+			),
+			2,
+		);
+	});
+
+	test("ignores a skip option passed straight to a non-runner call", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					"const lines = filterLines(input, { skip: isNoise });",
+					"run({ todo });",
+					"const f = new Forwarder({ write, skip: isNoise });",
+				].join("\n"),
+			),
+			0,
+		);
+	});
+
+	test("counts options however they reach the test", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'describe("a", () => { test("b", { skip: isWin }, () => {}); });',
+					'test.only("c", { todo: true }, () => {});',
+					't.test("d", { skip }, () => {});',
+					"const posixOnly = { skip: isWin };",
+					'test("e", { ...(reason && { skip: reason }) }, () => {});',
+					'const cases = [{ name: "f", skip: isWin }];',
+					'test("g", { timeout: 5, nested: { skip: true } }, () => {});',
+				].join("\n"),
+			),
+			7,
 		);
 	});
 

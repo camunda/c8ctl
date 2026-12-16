@@ -45,7 +45,6 @@
 	"tests/unit/release-config.test.ts": 1,
 	"tests/unit/scenario-coverage.test.ts": 1,
 	"tests/unit/session-data-integrity.test.ts": 1,
-	"tests/unit/setup-helpers.test.ts": 2,
 	"tests/unit/setup.test.ts": 1,
 	"tests/unit/spawn-timeout-reporting.test.ts": 3,
 	"tests/unit/tree-watch-races.test.ts": 1,

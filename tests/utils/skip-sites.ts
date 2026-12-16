@@ -1,8 +1,14 @@
 /**
  * Counts skip sites in test files for the skip-count ratchet (#668):
- * `{ skip: … }` / `{ todo: … }` options (shorthand `{ skip }` included) and
- * `.skip(` / `.todo(` calls (`test.skip(…)`, `t.skip(…)`, `describe.todo(…)`).
- * Comments, strings, template text and regex literals are not counted. The committed allow-list is `tests/unit/skip-sites.json`.
+ * `skip` / `todo` keys of object literals (`skip: …`, shorthand `skip`, quoted
+ * `"skip": …`) and `.skip(` / `.todo(` calls (`test.skip(…)`, `t.skip(…)`,
+ * `describe.todo(…)`). Options may reach a test through a variable, a spread
+ * or a table of cases, so every object literal counts (fail closed), except
+ * one passed straight to a call that is not a test runner (`test`, `it`,
+ * `describe`, `suite`, their `.only`, `t.test`): there `skip` is that
+ * function's own option (e.g. an output filter's). Comments, strings,
+ * template text and regex literals are not counted. The committed allow-list
+ * is `tests/unit/skip-sites.json`.
  */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -10,11 +16,46 @@ import { join, relative } from "node:path";
 
 export const SKIP_SCAN_ROOTS = ["tests"];
 
-// Property `skip:` / `todo:`, shorthand `{ skip }` / `, todo,`, and
-// `.skip(` / `.todo(` calls. Matched on code with strings, template text,
-// regex literals and comments blanked out (`codeOnly`).
-const SKIP_SITE =
-	/\b(?:skip|todo)\s*:|[{,]\s*(?:skip|todo)\s*(?=[,}])|\.(?:skip|todo)\s*\(/g;
+// Matched on code with strings, template text, regex literals and comments
+// blanked out (`codeOnly`).
+const SKIP_CALL = /\.(?:skip|todo)\s*\(/y;
+const OPTION_KEY = /\s*(?:skip|todo)\s*(?=[:,}])/y;
+const CALLEE = /(?:[\w$]+\s*\.\s*)*[\w$]+\s*$/;
+const RUNNERS = new Set(["test", "it", "describe", "suite"]);
+const KEYWORDS = new Set([
+	"if",
+	"for",
+	"while",
+	"switch",
+	"catch",
+	"return",
+	"typeof",
+	"await",
+	"yield",
+	"in",
+	"of",
+	"void",
+	"delete",
+	"case",
+]);
+
+type Paren = "runner" | "call" | "group";
+
+/** What the `(` at `open` is: a test-runner call, another call, or grouping. */
+function parenKind(code: string, open: number): Paren {
+	const before = code.slice(Math.max(0, open - 200), open);
+	const prev = before.trimEnd().at(-1) ?? "";
+	if (prev === ")" || prev === "]" || prev === ">") return "call";
+	const callee = before.match(CALLEE)?.[0];
+	if (!callee) return "group";
+	const names = callee.split(".").map((name) => name.trim());
+	const last = names.at(-1) ?? "";
+	if (names.length === 1 && KEYWORDS.has(last)) return "group";
+	const runner =
+		RUNNERS.has(names.length === 1 || last === "test" ? last : "") ||
+		(last === "only" && RUNNERS.has(names.at(-2) ?? ""));
+	return runner ? "runner" : "call";
+}
 
 /**
  * Replaces the contents of comments, string and template literals (but not
@@ -71,7 +112,16 @@ export function codeOnly(source: string): string {
 			while (i < source.length && source[i] !== c && source[i] !== "\n")
 				i += source[i] === "\\" ? 2 : 1;
 			i++;
-			blank(from, Math.min(i, source.length));
+			const to = Math.min(i, source.length);
+			// Keep a quoted `"skip"` / `'todo'` so a quoted option key counts.
+			const text = source.slice(from + 1, to - 1);
+			if (
+				to - from >= 2 &&
+				source[to - 1] === c &&
+				/^(?:skip|todo)$/.test(text)
+			)
+				out.push(" ", text, " ");
+			else blank(from, to);
 			last = "a";
 		} else if (c === "`") {
 			out.push("`");
@@ -117,7 +167,27 @@ export function codeOnly(source: string): string {
 }
 
 export function countSkipSites(source: string): number {
-	return codeOnly(source).match(SKIP_SITE)?.length ?? 0;
+	const code = codeOnly(source);
+	// Open brackets: `(` with its kind, `[`, or `{`.
+	const stack: (Paren | "[" | "{")[] = [];
+	let n = 0;
+	for (let k = 0; k < code.length; k++) {
+		const c = code[k];
+		SKIP_CALL.lastIndex = k;
+		if (c === "." && SKIP_CALL.test(code)) n++;
+		if (c === "(") stack.push(parenKind(code, k));
+		else if (c === "[" || c === "{") stack.push(c);
+		else if (c === ")" || c === "]" || c === "}") stack.pop();
+		if (
+			(c === "{" || c === ",") &&
+			stack.at(-1) === "{" &&
+			stack.at(-2) !== "call"
+		) {
+			OPTION_KEY.lastIndex = k + 1;
+			if (OPTION_KEY.test(code)) n++;
+		}
+	}
+	return n;
 }
 
 function listTestFiles(dir: string): string[] {
