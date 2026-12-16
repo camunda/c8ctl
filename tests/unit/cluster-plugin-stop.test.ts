@@ -1262,11 +1262,13 @@ describe("Cluster Plugin – stopC8Run", () => {
 			assert.ok(markerOnly.pid, "marker-only process must have a PID");
 			assert.ok(pidfileProcess.pid, "pidfile process must have a PID");
 
-			// Version A is tracked only in cluster.pids.
-			plugin.writeRunningClusterRecord(
-				tempDir,
-				await liveSelfRecord({ version: "8.9", pid: markerOnly.pid }),
-			);
+			// Version A is tracked only in cluster.pids, with an unverified
+			// identity, so the attribution snapshot must count `unknown` PIDs.
+			plugin.writeRunningClusterRecord(tempDir, {
+				version: "8.9",
+				pids: [markerOnly.pid],
+				signatures: { [markerOnly.pid]: plugin.UNVERIFIED_SIGNATURE },
+			});
 			writeFileSync(join(tempDir, "cluster.active"), "running");
 
 			// Version B's c8run stop waits for A to exit before it finishes.

@@ -4260,6 +4260,7 @@ export async function stopC8Run(config, debug = false, { timeoutMs = 60_000, pur
     remainingPids,
     unverifiedPidfilePids,
     pidfileSurvivors,
+    involvedVersions,
   });
 
   logger.info('Cluster stopped.');
@@ -4598,6 +4599,7 @@ function throwIfStopIncomplete({
   remainingPids,
   unverifiedPidfilePids,
   pidfileSurvivors,
+  involvedVersions = new Set(),
 }) {
   const nothingLeft = remainingPids.length === 0 && unverifiedPidfilePids.length === 0;
   if (attempted === 0 && !stopped) {
@@ -4624,12 +4626,22 @@ function throwIfStopIncomplete({
   // wrong installation's data, so ask the user to pick.
   const purgeHint = () => {
     if (!purge) return '';
-    const versions = new Set(livePidfileSurvivors(persistedRecord).map((survivor) => survivor.version));
+    // Every version involved in the stop counts, not only the survivors': a
+    // stop that touched several installations has no unique purge target.
+    const versions = new Set([
+      ...involvedVersions,
+      ...livePidfileSurvivors(persistedRecord).map((survivor) => survivor.version),
+    ]);
     // The top-level version counts only while one of its own recorded PIDs
-    // survived; remainingPids also holds other versions' recovered pidfile
-    // processes, which must not attribute a second installation.
+    // survived AND still matches that record's identity; a surviving PID
+    // number alone may be another version's process reusing it.
     const ownRecord = persistedRecord ?? record;
-    if (ownRecord?.version && ownRecord.pids?.some((pid) => remainingPids.includes(pid))) {
+    if (
+      ownRecord?.version &&
+      ownRecord.pids?.some(
+        (pid) => remainingPids.includes(pid) && recordedPidStatus(pid, ownRecord.signatures?.[pid]) !== 'stale',
+      )
+    ) {
       versions.add(ownRecord.version);
     }
     if (versions.size === 1) return ` Once they exit, run: c8ctl cluster purge ${[...versions][0]}.`;
