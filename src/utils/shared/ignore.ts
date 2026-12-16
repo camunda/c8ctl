@@ -248,6 +248,10 @@ type CharacterClassRange = {
 	to: number;
 	markers: ReadonlySet<string>;
 };
+type PosixCharacterClass = {
+	pattern: string;
+	markers: ReadonlySet<string>;
+};
 
 function encodeLiteralMarker(c: string): string {
 	return `${LITERAL_MARKER_ESCAPE}${c}`;
@@ -459,12 +463,14 @@ export function prepareLiteralMatch(
 	);
 	for (const marker of markerValues) unavailable.add(marker);
 	const ranges = globs.flatMap(characterClassRanges);
+	const classes = globs.flatMap(posixCharacterClasses);
 	const remapped = new Map<string, string>();
 	let nextCandidate = 0xe100;
 	for (const marker of needsRemapping) {
 		const candidate = findLiteralMatchCandidate({
 			unavailable,
 			ranges,
+			classes,
 			start: nextCandidate,
 			marker,
 		});
@@ -512,11 +518,13 @@ export function prepareLiteralMatch(
 function findLiteralMatchCandidate({
 	unavailable,
 	ranges,
+	classes,
 	start,
 	marker,
 }: {
 	unavailable: Set<string>;
 	ranges: readonly CharacterClassRange[];
+	classes: readonly PosixCharacterClass[];
 	start: number;
 	marker: string;
 }): { codePoint: number; candidate: string } | null {
@@ -533,6 +541,10 @@ function findLiteralMatchCandidate({
 				!ranges.some(
 					({ from, to, markers }) =>
 						codePoint >= from && codePoint <= to && !markers.has(marker),
+				) &&
+				!classes.some(
+					({ pattern, markers }) =>
+						matchesGlob(`x${candidate}`, pattern) !== markers.has(marker),
 				)
 			) {
 				return { codePoint, candidate };
@@ -540,6 +552,37 @@ function findLiteralMatchCandidate({
 		}
 	}
 	return null;
+}
+
+function posixCharacterClasses(glob: string): PosixCharacterClass[] {
+	const classes: PosixCharacterClass[] = [];
+	for (let i = 0; i < glob.length; i++) {
+		if (glob[i] !== "[") continue;
+		const close = classEnd(glob, i);
+		if (close === -1) continue;
+		const body = glob.slice(i + 1, close);
+		for (const match of body.matchAll(/\[:[a-z]+:\]/g)) {
+			const name = match[0];
+			if (/^\[:(punct|graph|print|ascii):\]$/.test(name)) continue;
+			const pattern = `x[${name}]`;
+			const markers = new Set(
+				[...LITERAL_MARKER_VALUES].filter((marker) => {
+					const source = literalMarkerSource(marker);
+					return source !== undefined && matchesGlob(`x${source}`, pattern);
+				}),
+			);
+			classes.push({ pattern, markers });
+		}
+		i = close;
+	}
+	return classes;
+}
+
+function literalMarkerSource(marker: string): string | undefined {
+	if (marker === DOT_MARK) return ".";
+	return Object.entries(LITERAL_MARKS).find(
+		([, value]) => value === marker,
+	)?.[0];
 }
 
 function characterClassRanges(glob: string): CharacterClassRange[] {

@@ -44,6 +44,9 @@ import {
 	isIgnored,
 	loadDeployAlwaysRules,
 	loadIgnoreRules,
+	matchesGlob,
+	parsePattern,
+	prepareLiteralMatch,
 } from "../../src/utils/shared/ignore.ts";
 
 /**
@@ -691,6 +694,14 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 			["ba.bpmn", true],
 		],
 	},
+	{
+		name: "remapped literals preserve POSIX control-class membership",
+		patterns: ["[\\^@-\uFFFF[:cntrl:]]*.bpmn"],
+		expect: [
+			[",a.bpmn", false],
+			["@a.bpmn", true],
+		],
+	},
 	// Backslash escapes. Expected values checked with
 	// `git check-ignore --no-index`.
 	{
@@ -1008,6 +1019,26 @@ describe(".c8ignore — .gitignore matcher parity (regression guard)", () => {
 			}
 		});
 	}
+
+	test("remapping preserves positive and negated POSIX class membership", () => {
+		const blockedCandidates = Array.from(
+			{ length: 0xf8ff - 0xe100 + 1 },
+			(_, index) => String.fromCodePoint(0xe100 + index),
+		).join("");
+		const path = `,${blockedCandidates}`;
+
+		for (const pattern of ["[[:cntrl:]]*", "[![:cntrl:]]*"]) {
+			const parsed = parsePattern(pattern);
+			assert.ok(parsed);
+			const expected = parsed.globs.some((glob) => matchesGlob(path, glob));
+			const remapped = prepareLiteralMatch(path, parsed.globs);
+			assert.equal(
+				remapped.globs.some((glob) => matchesGlob(remapped.path, glob)),
+				expected,
+				`remapping changed membership for ${pattern}`,
+			);
+		}
+	});
 });
 
 describe(".c8ignore — isIgnored() functional contract for deploy/watch", () => {
