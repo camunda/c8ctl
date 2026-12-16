@@ -8,10 +8,6 @@ that need a newer cluster than the integration matrix's oldest (Business ID
 on 8.9+, suspend and resume on 8.10+, a single-instance `--move` on 8.9+) are
 covered here and in the manual steps of `instances.md`.
 
-`list pi` accepts some filter flags it doesn't send
-(https://github.com/camunda/c8ctl/issues/1243); that step is manual until it
-is fixed.
-
 ## Create and await
 
 ### create pi sends variables, Business ID, start elements and the await options
@@ -211,18 +207,17 @@ exit: 1
 --limit must be a positive integer.
 ```
 
-### manual: list pi applies the key filters
+### list pi sends the key filters
 
-Known failing: https://github.com/camunda/c8ctl/issues/1243. `list pi`
-accepts these flags but does not send them.
+`--iid` filters the results case-insensitively, so it is not in the request.
 
 ```sh
 c8 list pi --key 2251799813685249 --processDefinitionKey 2251799813685250 --parentProcessInstanceKey 2251799813685251 --iid ORDER-PROCESS --dry-run
 ```
 
-Expected after the fix: the filter has `processInstanceKey`,
-`processDefinitionKey` and `parentProcessInstanceKey`, and the results are
-filtered by `--iid` (as `search pi` does).
+```expect json
+{"command": "list process-instances", "body": {"filter": {"tenantId": "<default>", "processDefinitionKey": "2251799813685250", "processInstanceKey": "2251799813685249", "parentProcessInstanceKey": "2251799813685251", "state": "ACTIVE"}}}
+```
 
 ### search pi sends every filter
 

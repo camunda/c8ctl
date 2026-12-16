@@ -38,6 +38,7 @@ import {
 	validateVersionFlag,
 	wildcardToRegex,
 } from "../utils/index.ts";
+import { rejectDateRangeFlags } from "./process-definitions.ts";
 
 export {
 	API_DEFAULT_PAGE_SIZE,
@@ -110,6 +111,7 @@ export const searchProcessDefinitionsCommand = defineCommand(
 	"search",
 	"process-definition",
 	async (ctx, flags, _args) => {
+		rejectDateRangeFlags(ctx);
 		const { logger } = ctx;
 		const processDefinitionId =
 			flags.id || flags.processDefinitionId || flags.bpmnProcessId;

@@ -60,6 +60,10 @@ export const listProcessInstancesCommand = defineServiceCommand(
 			processDefinitionId:
 				flags.id || flags.processDefinitionId || flags.bpmnProcessId,
 			businessId: flags.businessId,
+			processDefinitionKey: flags.processDefinitionKey,
+			key: flags.key,
+			parentProcessInstanceKey: flags.parentProcessInstanceKey,
+			iid: flags.iid,
 			// `--version` is a global flag, parsed as a string after the verb
 			// (stage 2 of the two-stage parser) and surfaced as scope.version.
 			version: validateVersionFlag(scope.version),
