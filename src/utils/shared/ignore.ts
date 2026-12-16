@@ -205,44 +205,91 @@ function markDotPatternSegment(segment: string): string {
 }
 
 /**
- * Rewrites the escaped members of a bracket class (`[a\\-z]`) into a form
- * `matchesGlob` reads as literals: it treats a backslash as a path separator,
- * not an escape, so `\\-` would never match. An escaped `]` moves to the
- * front of the class, an escaped `-` to the end, an escaped `!`/`^` after the
- * other members, and any other escaped character stays in place without its
- * backslash. A class without a backslash,
- * or one escaping a backslash, is returned unchanged.
+ * Rewrites a bracket class with escaped members (`[a\\-z]`) into a form
+ * `matchesGlob` reads as intended: it treats a backslash as a path separator,
+ * not an escape, so `\\-` would never match. The class is parsed into terms
+ * (single characters, ranges, `[:name:]` classes) and rebuilt from the set
+ * they accept, so moving a member can never change a range or negate the
+ * class: the characters that are only literal in one position (`]`, `-`,
+ * `!`, `^`) are cut out of every range and placed where they are literal
+ * (`]` first, `!`/`^` after another member, `-` last). A non-negated class
+ * whose only members are `!`/`^` becomes an alternation of literals. A
+ * class without a backslash, or one escaping a backslash, is returned
+ * unchanged.
  */
 function unescapeClass(cls: string): string {
 	if (!cls.includes("\\")) return cls;
 	const neg = cls[1] === "!" || cls[1] === "^" ? cls[1] : "";
 	const body = cls.slice(1 + neg.length, -1);
-	let middle = "";
-	let tail = "";
-	let bracket = false;
-	let hyphen = false;
-	for (let k = 0; k < body.length; k++) {
-		const c = body[k];
-		if (c !== "\\") {
-			middle += c;
+	const special = new Set(["]", "-", "!", "^", "\\"]);
+	const named: string[] = [];
+	const ranges: Array<[number, number]> = [];
+	const singles = new Set<string>();
+	let k = 0;
+	// Reads one character (escaped or not) at k; undefined for an escaped
+	// backslash or a trailing backslash, which this rewrite cannot represent.
+	const readChar = (): string | undefined => {
+		if (body[k] === "\\") {
+			const next = body[k + 1];
+			k += 2;
+			return next === "\\" ? undefined : next;
+		}
+		return body[k++];
+	};
+	while (k < body.length) {
+		if (body[k] === "[" && /[:.=]/.test(body[k + 1] ?? "")) {
+			const end = body.indexOf(`${body[k + 1]}]`, k + 2);
+			if (end !== -1) {
+				named.push(body.slice(k, end + 2));
+				k = end + 2;
+				continue;
+			}
+		}
+		const lo = readChar();
+		if (lo === undefined) return cls;
+		// An unescaped `-` with a character after it makes a range.
+		if (body[k] === "-" && k + 1 < body.length) {
+			k++;
+			const hi = readChar();
+			if (hi === undefined) return cls;
+			const from = lo.codePointAt(0) ?? 0;
+			const to = hi.codePointAt(0) ?? 0;
+			if (from <= to) ranges.push([from, to]);
 			continue;
 		}
-		const next = body[++k];
-		if (next === "\\" || next === undefined) return cls;
-		if (next === "]") bracket = true;
-		else if (next === "-") hyphen = true;
-		// An escaped `!`/`^` must not end up first, where it would negate.
-		else if (next === "!" || next === "^") tail += next;
-		else middle += next;
+		singles.add(lo);
 	}
-	if (hyphen && `${middle}${tail}`.endsWith("-")) return cls;
-	// With no other member to lead, an escaped `!`/`^` would come first and
-	// negate the class: lead with the escaped `-`, or emit a lone literal.
-	if (!neg && !bracket && middle === "" && tail !== "") {
-		if (hyphen) return `[-${tail}]`;
-		return tail.length === 1 ? tail : cls;
+	// Cut the position-sensitive characters out of every range.
+	const safe: string[] = [];
+	const emit = (from: number, to: number): void => {
+		if (from > to) return;
+		const a = String.fromCodePoint(from);
+		safe.push(from === to ? a : `${a}-${String.fromCodePoint(to)}`);
+	};
+	for (const [from, to] of ranges) {
+		let start = from;
+		for (let c = from; c <= to; c++) {
+			const ch = String.fromCodePoint(c);
+			if (!special.has(ch)) continue;
+			emit(start, c - 1);
+			if (ch !== "\\") singles.add(ch);
+			start = c + 1;
+		}
+		emit(start, to);
 	}
-	return `[${neg}${bracket ? "]" : ""}${middle}${tail}${hyphen ? "-" : ""}]`;
+	for (const ch of singles) if (!special.has(ch)) safe.push(ch);
+	const bracket = singles.has("]") ? "]" : "";
+	const marks = `${singles.has("!") ? "!" : ""}${singles.has("^") ? "^" : ""}`;
+	const hyphen = singles.has("-") ? "-" : "";
+	const members = `${safe.join("")}${named.join("")}`;
+	if (!neg && !bracket && members === "" && marks !== "") {
+		// Nothing may lead the marks except a literal `-`; without one, list
+		// the marks as literals so none of them negates the class.
+		if (hyphen) return `[-${marks}]`;
+		return `@(${[...marks].join("|")})`;
+	}
+	if (!neg && !bracket && members === "" && hyphen) return "[-]";
+	return `[${neg}${bracket}${members}${marks}${hyphen}]`;
 }
 
 /**

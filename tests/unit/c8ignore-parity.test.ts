@@ -614,6 +614,84 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		],
 	},
 	{
+		name: "escaped ] as a range end keeps the range ([A-\\]]x.bpmn)",
+		patterns: ["[A-\\]]x.bpmn"],
+		expect: [
+			["Bx.bpmn", true],
+			["Zx.bpmn", true],
+			["]x.bpmn", true],
+			["_x.bpmn", false],
+			["-x.bpmn", false],
+		],
+	},
+	{
+		name: "escaped ! as a range start keeps the range ([\\!-0]x.bpmn)",
+		patterns: ["[\\!-0]x.bpmn"],
+		expect: [
+			[",x.bpmn", true],
+			["0x.bpmn", true],
+			["!x.bpmn", true],
+			["ax.bpmn", false],
+		],
+	},
+	{
+		name: "escaped - with a trailing literal - ([a\\--]x.bpmn)",
+		patterns: ["[a\\--]x.bpmn"],
+		expect: [
+			["ax.bpmn", true],
+			["-x.bpmn", true],
+			["bx.bpmn", false],
+		],
+	},
+	{
+		name: "escaped - in a class ending in a literal - ([a\\-z-]x.bpmn)",
+		patterns: ["[a\\-z-]x.bpmn"],
+		expect: [
+			["ax.bpmn", true],
+			["zx.bpmn", true],
+			["-x.bpmn", true],
+			["bx.bpmn", false],
+		],
+	},
+	{
+		name: "escaped - before a literal ! stays non-negated ([\\-!a]x.bpmn)",
+		patterns: ["[\\-!a]x.bpmn"],
+		expect: [
+			["-x.bpmn", true],
+			["!x.bpmn", true],
+			["ax.bpmn", true],
+			["bx.bpmn", false],
+		],
+	},
+	{
+		name: "class of only escaped ! and ^ ([\\!\\^]x.bpmn)",
+		patterns: ["[\\!\\^]x.bpmn"],
+		expect: [
+			["!x.bpmn", true],
+			["^x.bpmn", true],
+			["bx.bpmn", false],
+		],
+	},
+	{
+		name: "lone escaped ! before a group stays literal ([\\!](a).bpmn)",
+		patterns: ["[\\!](a).bpmn"],
+		expect: [
+			["!(a).bpmn", true],
+			["b.bpmn", false],
+			["a.bpmn", false],
+		],
+	},
+	{
+		name: "leading literal - stays literal beside an escaped ] ([-a\\]]x.bpmn)",
+		patterns: ["[-a\\]]x.bpmn"],
+		expect: [
+			["-x.bpmn", true],
+			["ax.bpmn", true],
+			["]x.bpmn", true],
+			["^x.bpmn", false],
+		],
+	},
+	{
 		name: "range that contains the dot ([+-0]archive/)",
 		patterns: ["[+-0]archive/"],
 		expect: [
