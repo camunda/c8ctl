@@ -21,6 +21,7 @@ import {
 	handleCommandError,
 	isRecord,
 	type Logger,
+	redactUrlsInText,
 	SilentError,
 	sortTableData,
 	upgradeCommand,
@@ -230,17 +231,28 @@ export const loadPluginCommand = defineCommand(
 				);
 
 				// Install from URL (file://, https://, git://, etc.)
-				logger.info(`Loading plugin from: ${fromUrl}...`);
-				npm({
-					args: [
-						"install",
-						toNpmInstallSpec(fromUrl),
-						"--prefix",
-						pluginsDir,
-						...STORE_NPM_FLAGS,
-					],
-					stdio: "inherit",
-				});
+				// The source URL may carry credentials (`https://user:pw@host/…`):
+				// never print it raw (#1285).
+				const installSpec = toNpmInstallSpec(fromUrl);
+				const redactSource = (text: string): string =>
+					redactUrlsInText(text, [fromUrl, installSpec]);
+				logger.info(`Loading plugin from: ${redactSource(fromUrl)}...`);
+				try {
+					npm({
+						args: [
+							"install",
+							installSpec,
+							"--prefix",
+							pluginsDir,
+							...STORE_NPM_FLAGS,
+						],
+						stdio: "inherit",
+					});
+				} catch (npmError) {
+					const raw =
+						npmError instanceof Error ? npmError.message : String(npmError);
+					throw new Error(redactSource(raw));
+				}
 
 				// Extract package name from installed package
 				pluginName = extractPackageNameFromUrl(
@@ -259,7 +271,7 @@ export const loadPluginCommand = defineCommand(
 					throw new Error("Failed to extract plugin name from URL");
 				}
 
-				successDetail = fromUrl;
+				successDetail = redactSource(fromUrl);
 			} else {
 				// Install from npm registry by package name
 				if (!packageName)
