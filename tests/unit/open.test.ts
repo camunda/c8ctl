@@ -4,6 +4,13 @@
 
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
+import {
+	chmodSync,
+	existsSync,
+	mkdtempSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -322,6 +329,76 @@ describe("open command", () => {
 					`Expected derived URL for ${app}, got: ${output}`,
 				);
 			});
+		}
+	});
+});
+
+describe("feedback command", () => {
+	test("c8 feedback --dry-run prints the URL and does not open the browser", {
+		skip: process.platform === "win32",
+	}, () => {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-feedback-"));
+		const marker = join(dir, "opened");
+		// Record opener spawns synchronously inside the CLI process: openUrl
+		// detaches and unref()s the child, so a marker written by the child
+		// itself could land after the CLI exits.
+		const preload = join(dir, "record-spawn.cjs");
+		writeFileSync(
+			preload,
+			[
+				'const cp = require("node:child_process");',
+				'const fs = require("node:fs");',
+				'const { syncBuiltinESMExports } = require("node:module");',
+				"const original = cp.spawn;",
+				"cp.spawn = function (command, ...rest) {",
+				'\tif (["open", "xdg-open", "cmd", "cmd.exe", "start"].includes(String(command).split(/[\\\\/]/).pop().toLowerCase())) {',
+				`\t\tfs.writeFileSync(${JSON.stringify(marker)}, String(command));`,
+				"\t}",
+				"\treturn original.call(this, command, ...rest);",
+				"};",
+				"syncBuiltinESMExports();",
+				"",
+			].join("\n"),
+		);
+		for (const name of ["open", "xdg-open"]) {
+			const script = join(dir, name);
+			writeFileSync(script, "#!/bin/sh\nexit 0\n");
+			chmodSync(script, 0o755);
+		}
+		try {
+			const result = spawnSync(
+				process.execPath,
+				[
+					"--require",
+					preload,
+					"--experimental-strip-types",
+					CLI_ENTRY,
+					"feedback",
+					"--dry-run",
+				],
+				{
+					encoding: "utf-8",
+					timeout: DEFAULT_CLI_TIMEOUT,
+					env: {
+						...process.env,
+						PATH: `${dir}:${process.env.PATH ?? ""}`,
+						C8CTL_DATA_DIR: join(dir, "data"),
+					},
+				},
+			);
+			const output = (result.stdout ?? "") + (result.stderr ?? "");
+			assert.strictEqual(result.status, 0, output);
+			assert.ok(
+				output
+					.split(/\s+/)
+					.some((token) =>
+						token.startsWith("https://github.com/camunda/c8ctl/issues"),
+					),
+				output,
+			);
+			assert.ok(!existsSync(marker), "browser opener was spawned");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 });
