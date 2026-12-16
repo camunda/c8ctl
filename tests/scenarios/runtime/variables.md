@@ -14,6 +14,9 @@ Prerequisites: a disposable cluster. `runtime/runtime-user-task.bpmn`
 task, so its variables can be changed. Searches are eventually consistent, so
 the steps that read them retry.
 
+The integration matrix runs this file on Camunda 8.8, 8.9 and 8.10
+(https://github.com/camunda/c8ctl/issues/1290).
+
 ### Run starts an instance with a variable
 
 ```sh

@@ -15,6 +15,9 @@ Prerequisites: a disposable cluster. `runtime/runtime-job.bpmn` (process
 with the custom header `region=eu`. Searches are eventually consistent, so the
 steps that read them retry.
 
+The integration matrix runs this file on Camunda 8.8, 8.9 and 8.10
+(https://github.com/camunda/c8ctl/issues/1290).
+
 ## Start an instance and activate its job
 
 ### Run starts an instance
