@@ -142,7 +142,7 @@ describe("CI workflows (#669)", () => {
 		}
 	});
 
-	test("the gh-aw agentic workflows take Node from .nvmrc (#1234)", () => {
+	test("the gh-aw agentic workflows take Node from .nvmrc", () => {
 		const sources = [
 			...readdirSync(WORKFLOWS).filter((name) => name.endsWith(".md")),
 			...readdirSync(join(WORKFLOWS, "shared"))
