@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import {
 	DOCS_FRONTMATTER,
 	DOCS_PREAMBLE,
+	docsCommand,
 	END_MARKER,
 	filterVerbSpecificFlags,
 	formatFlag,
@@ -193,14 +194,14 @@ describe("verbDescription escapes bare angle brackets for MDX", () => {
 	});
 
 	test("angle brackets inside backtick spans are not escaped", () => {
-		// Usage lines like `c8ctl delete <resource> <key>` should keep < unescaped
+		// Usage lines like `c8 delete <resource> <key>` should keep < unescaped
 		assert.ok(
-			output.includes("`c8ctl delete <resource> <key>`"),
+			output.includes("`c8 delete <resource> <key>`"),
 			"Expected unescaped <resource> <key> inside backtick usage span",
 		);
 		// The escaped form should NOT appear inside backtick spans
 		assert.ok(
-			!output.includes("`c8ctl delete \\<resource>"),
+			!output.includes("`c8 delete \\<resource>"),
 			"Escaped \\<resource> should not appear inside backtick spans",
 		);
 	});
@@ -281,8 +282,8 @@ describe("generateCommandContent(3) includes help examples", () => {
 			test(`verb "${verb}" includes example commands`, () => {
 				for (const ex of def.helpExamples ?? []) {
 					assert.ok(
-						output.includes(ex.command),
-						`Missing example command "${ex.command}" for verb "${verb}"`,
+						output.includes(docsCommand(ex.command)),
+						`Missing example command "${docsCommand(ex.command)}" for verb "${verb}"`,
 					);
 				}
 			});
@@ -791,5 +792,42 @@ describe("generateDocs() output structure", () => {
 	test("does not contain README markers", () => {
 		assert.ok(!output.includes(START_MARKER));
 		assert.ok(!output.includes(END_MARKER));
+	});
+});
+
+// ─── Docs use the short c8 alias ─────────────────────────────────────────────
+
+describe("docsCommand", () => {
+	test("rewrites a leading c8ctl to c8", () => {
+		assert.strictEqual(docsCommand("c8ctl list pi"), "c8 list pi");
+	});
+
+	test("leaves a bare c8ctl command name as c8", () => {
+		assert.strictEqual(docsCommand("c8ctl"), "c8");
+	});
+
+	test("leaves c8ctl in package names and later arguments unchanged", () => {
+		assert.strictEqual(
+			docsCommand("c8ctl load plugin c8ctl-plugin-foo"),
+			"c8 load plugin c8ctl-plugin-foo",
+		);
+		assert.strictEqual(
+			docsCommand("c8ctl-plugin-foo run"),
+			"c8ctl-plugin-foo run",
+		);
+	});
+});
+
+describe("generateCommandContent uses the c8 alias in docs", () => {
+	const output = generateCommandContent(2).join("\n");
+
+	test("usage lines start with c8", () => {
+		assert.ok(!output.includes("**Usage:** `c8ctl "));
+		assert.ok(output.includes("**Usage:** `c8 "));
+	});
+
+	test("example lines start with c8", () => {
+		assert.ok(!/^c8ctl /m.test(output));
+		assert.ok(/^c8 list pi /m.test(output));
 	});
 });

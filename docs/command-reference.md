@@ -2,7 +2,7 @@
 id: command-reference
 title: "Command reference"
 sidebar_label: "Command reference"
-description: "Complete reference of all c8ctl CLI commands, flags, resources, and aliases — auto-generated from the command registry."
+description: "Complete reference of all Camunda 8 CLI (c8ctl) commands, flags, resources, and aliases, auto-generated from the command registry."
 ---
 
 <!-- Auto-generated from COMMAND_REGISTRY in the c8ctl repo. Do not edit manually or in camunda-docs.
@@ -215,11 +215,11 @@ List resources
 **Examples:**
 
 ```bash
-c8ctl list pi                                               # List process instances
-c8ctl list pd                                               # List process definitions
-c8ctl list users                                            # List users
-c8ctl list cluster-variables                                # List cluster variables
-c8ctl list secrets                                          # List secret references (names only; Camunda 8.10+)
+c8 list pi                                                  # List process instances
+c8 list pd                                                  # List process definitions
+c8 list users                                               # List users
+c8 list cluster-variables                                   # List cluster variables
+c8 list secrets                                             # List secret references (names only; Camunda 8.10+)
 ```
 
 ---
@@ -447,25 +447,25 @@ Search resources with filters (wildcards, date ranges, case-insensitive)
 **Examples:**
 
 ```bash
-c8ctl search pi --state=ACTIVE                              # Search for active process instances
-c8ctl search pd --bpmnProcessId=myProcess                   # Search process definitions by ID
-c8ctl search pd --name='*main*'                             # Search process definitions with wildcard
-c8ctl search ut --assignee=john                             # Search user tasks assigned to john
-c8ctl search inc --state=ACTIVE                             # Search for active incidents
-c8ctl search jobs --type=myJobType                          # Search jobs by type
-c8ctl search jobs --type='*service*'                        # Search jobs with type containing "service"
-c8ctl search variables --name=myVar                         # Search for variables by name
-c8ctl search variables --value=foo                          # Search for variables by value
-c8ctl search variables --processInstanceKey=123 --fullValue  # Search variables with full values
-c8ctl search pd --iname='*order*'                           # Case-insensitive search by name
-c8ctl search ut --iassignee=John                            # Case-insensitive search by assignee
-c8ctl search ws --waitStateType=JOB                         # Search wait states of type JOB
-c8ctl search ws --elementType=SERVICE_TASK                  # Search wait states on service tasks
-c8ctl search ei --processInstanceKey=2251799813685249       # Search the element instances of a process instance
-c8ctl search message-subscriptions --processInstanceKey=2251799813685249  # Search the message subscriptions of a process instance
-c8ctl search inc --processInstanceKey=2251799813685249 --includeCalled  # Search incidents of a process instance and the instances it called
-c8ctl search cluster-variables --name='DB_*'                # Search cluster variables by name
-c8ctl search auth --own --resourceType=CLUSTER_VARIABLE     # Search your own authorizations on cluster variables
+c8 search pi --state=ACTIVE                                 # Search for active process instances
+c8 search pd --bpmnProcessId=myProcess                      # Search process definitions by ID
+c8 search pd --name='*main*'                                # Search process definitions with wildcard
+c8 search ut --assignee=john                                # Search user tasks assigned to john
+c8 search inc --state=ACTIVE                                # Search for active incidents
+c8 search jobs --type=myJobType                             # Search jobs by type
+c8 search jobs --type='*service*'                           # Search jobs with type containing "service"
+c8 search variables --name=myVar                            # Search for variables by name
+c8 search variables --value=foo                             # Search for variables by value
+c8 search variables --processInstanceKey=123 --fullValue    # Search variables with full values
+c8 search pd --iname='*order*'                              # Case-insensitive search by name
+c8 search ut --iassignee=John                               # Case-insensitive search by assignee
+c8 search ws --waitStateType=JOB                            # Search wait states of type JOB
+c8 search ws --elementType=SERVICE_TASK                     # Search wait states on service tasks
+c8 search ei --processInstanceKey=2251799813685249          # Search the element instances of a process instance
+c8 search message-subscriptions --processInstanceKey=2251799813685249  # Search the message subscriptions of a process instance
+c8 search inc --processInstanceKey=2251799813685249 --includeCalled  # Search incidents of a process instance and the instances it called
+c8 search cluster-variables --name='DB_*'                   # Search cluster variables by name
+c8 search auth --own --resourceType=CLUSTER_VARIABLE        # Search your own authorizations on cluster variables
 ```
 
 ---
@@ -534,15 +534,15 @@ Get a resource by key
 **Examples:**
 
 ```bash
-c8ctl get pi 123456                                         # Get process instance by key
-c8ctl get pi 123456 --variables                             # Get process instance with variables
-c8ctl get pd 123456                                         # Get process definition by key
-c8ctl get pd 123456 --xml                                   # Get process definition XML
-c8ctl get form 123456                                       # Get form (searches both user task and process definition)
-c8ctl get form 123456 --ut                                  # Get form for user task only
-c8ctl get form 123456 --pd                                  # Get start form for process definition only
-c8ctl get user john                                         # Get user by username
-c8ctl get cluster-variable MY_VAR --tenantId=acme           # Get a tenant-scoped cluster variable
+c8 get pi 123456                                            # Get process instance by key
+c8 get pi 123456 --variables                                # Get process instance with variables
+c8 get pd 123456                                            # Get process definition by key
+c8 get pd 123456 --xml                                      # Get process definition XML
+c8 get form 123456                                          # Get form (searches both user task and process definition)
+c8 get form 123456 --ut                                     # Get form for user task only
+c8 get form 123456 --pd                                     # Get start form for process definition only
+c8 get user john                                            # Get user by username
+c8 get cluster-variable MY_VAR --tenantId=acme              # Get a tenant-scoped cluster variable
 ```
 
 ---
@@ -658,11 +658,11 @@ Create a resource (process instance, identity)
 **Examples:**
 
 ```bash
-c8ctl create pi --id=myProcess --businessId=order-123       # Create a process instance with a Business ID
-c8ctl create pi --id=myProcess --awaitCompletion            # Create and await completion
-c8ctl create pi --id=myProcess --startElementId=Activity_1 --startElementId=Activity_2  # Create a process instance starting at specific elements
-c8ctl create user --username=john --name='John Doe' --email=john@example.com --password=secret  # Create a user
-c8ctl create cluster-variable MY_VAR --value='{"url":"https://example.org"}'  # Create a global cluster variable
+c8 create pi --id=myProcess --businessId=order-123          # Create a process instance with a Business ID
+c8 create pi --id=myProcess --awaitCompletion               # Create and await completion
+c8 create pi --id=myProcess --startElementId=Activity_1 --startElementId=Activity_2  # Create a process instance starting at specific elements
+c8 create user --username=john --name='John Doe' --email=john@example.com --password=secret  # Create a user
+c8 create cluster-variable MY_VAR --value='{"url":"https://example.org"}'  # Create a global cluster variable
 ```
 
 ---
@@ -671,7 +671,7 @@ c8ctl create cluster-variable MY_VAR --value='{"url":"https://example.org"}'  # 
 
 Delete a resource by key. Deleting a process definition stops new instances from starting and drains it: running instances finish first, then the definition is removed. History is kept unless you pass --deleteHistory (Camunda 8.9+), which deletes the history of process and decision requirements definitions and is ignored for other resources (forms, ...).
 
-**Usage:** `c8ctl delete <resource> <key>`
+**Usage:** `c8 delete <resource> <key>`
 
 **Resources:** pd (process-definition), resource, user, role, group, tenant, auth (authorization), mapping-rule, cluster-variable
 
@@ -721,10 +721,10 @@ Delete a resource by key. Deleting a process definition stops new instances from
 **Examples:**
 
 ```bash
-c8ctl delete user john                                      # Delete user
-c8ctl delete pd 2251799813685249                            # Delete one process definition version (running instances finish first)
-c8ctl delete pd --processDefinitionId order-process --yes   # Delete every version of a process ID
-c8ctl delete resource 2251799813686001                      # Delete a deployed resource (decision requirements, form, ...) by key
+c8 delete user john                                         # Delete user
+c8 delete pd 2251799813685249                               # Delete one process definition version (running instances finish first)
+c8 delete pd --processDefinitionId order-process --yes      # Delete every version of a process ID
+c8 delete resource 2251799813686001                         # Delete a deployed resource (decision requirements, form, ...) by key
 ```
 
 ---
@@ -733,7 +733,7 @@ c8ctl delete resource 2251799813686001                      # Delete a deployed 
 
 Cancel a process instance
 
-**Usage:** `c8ctl cancel <resource> <key>`
+**Usage:** `c8 cancel <resource> <key>`
 
 **Resources:** pi (process-instance)
 
@@ -747,7 +747,7 @@ Cancel a process instance
 
 Suspend a process instance (Camunda 8.10+) or process definition versions (Camunda 8.11+)
 
-**Usage:** `c8ctl suspend <resource> [key]`
+**Usage:** `c8 suspend <resource> [key]`
 
 **Resources:** pi (process-instance), pd (process-definition)
 
@@ -772,8 +772,8 @@ Suspend a process instance (Camunda 8.10+) or process definition versions (Camun
 **Examples:**
 
 ```bash
-c8ctl suspend pd 2251799813685249                           # Suspend one process definition version by key
-c8ctl suspend pd --processDefinitionId order-process --version 2 --includeProcessInstances  # Suspend a version by process ID and its running instances
+c8 suspend pd 2251799813685249                              # Suspend one process definition version by key
+c8 suspend pd --processDefinitionId order-process --version 2 --includeProcessInstances  # Suspend a version by process ID and its running instances
 ```
 
 ---
@@ -782,7 +782,7 @@ c8ctl suspend pd --processDefinitionId order-process --version 2 --includeProces
 
 Resume a suspended process instance (Camunda 8.10+) or process definition versions (Camunda 8.11+)
 
-**Usage:** `c8ctl resume <resource> [key]`
+**Usage:** `c8 resume <resource> [key]`
 
 **Resources:** pi (process-instance), pd (process-definition)
 
@@ -807,8 +807,8 @@ Resume a suspended process instance (Camunda 8.10+) or process definition versio
 **Examples:**
 
 ```bash
-c8ctl resume pd 2251799813685249                            # Resume one process definition version by key
-c8ctl resume pd --processDefinitionId order-process --version 2 --includeProcessInstances  # Resume a version by process ID and its instances
+c8 resume pd 2251799813685249                               # Resume one process definition version by key
+c8 resume pd --processDefinitionId order-process --version 2 --includeProcessInstances  # Resume a version by process ID and its instances
 ```
 
 ---
@@ -817,7 +817,7 @@ c8ctl resume pd --processDefinitionId order-process --version 2 --includeProcess
 
 Migrate a process instance, or all active instances of a definition (batch), to another process definition
 
-**Usage:** `c8ctl migrate <resource> [key]`
+**Usage:** `c8 migrate <resource> [key]`
 
 **Resources:** pi (process-instance)
 
@@ -836,7 +836,7 @@ Migrate a process instance, or all active instances of a definition (batch), to 
 **Examples:**
 
 ```bash
-c8ctl migrate pi 2251799813685249 --targetProcessDefinitionKey 2251799813686001 --map Task_A=Task_A2  # Migrate a process instance to a new definition
+c8 migrate pi 2251799813685249 --targetProcessDefinitionKey 2251799813686001 --map Task_A=Task_A2  # Migrate a process instance to a new definition
 ```
 
 ---
@@ -845,7 +845,7 @@ c8ctl migrate pi 2251799813685249 --targetProcessDefinitionKey 2251799813686001 
 
 Modify a running process instance by activating elements, terminating element instances or moving tokens, or move tokens in all active instances of a definition (batch)
 
-**Usage:** `c8ctl modify <resource> [key]`
+**Usage:** `c8 modify <resource> [key]`
 
 **Resources:** pi (process-instance)
 
@@ -867,7 +867,7 @@ Modify a running process instance by activating elements, terminating element in
 **Examples:**
 
 ```bash
-c8ctl modify pi 2251799813685249 --move Task_Charge=Task_Review  # Move a process instance's token to another element
+c8 modify pi 2251799813685249 --move Task_Charge=Task_Review  # Move a process instance's token to another element
 ```
 
 ---
@@ -876,7 +876,7 @@ c8ctl modify pi 2251799813685249 --move Task_Charge=Task_Review  # Move a proces
 
 Create and await process instance completion (server-side waiting)
 
-**Usage:** `c8ctl await <resource>`
+**Usage:** `c8 await <resource>`
 
 **Resources:** pi (process-instance)
 
@@ -896,7 +896,7 @@ Create and await process instance completion (server-side waiting)
 **Examples:**
 
 ```bash
-c8ctl await pi --id=myProcess --businessId=claim-456        # Create with a Business ID and wait for completion
+c8 await pi --id=myProcess --businessId=claim-456           # Create with a Business ID and wait for completion
 ```
 
 ---
@@ -905,7 +905,7 @@ c8ctl await pi --id=myProcess --businessId=claim-456        # Create with a Busi
 
 Complete a user task or job
 
-**Usage:** `c8ctl complete <resource> <key>`
+**Usage:** `c8 complete <resource> <key>`
 
 **Resources:** ut (user-task), job
 
@@ -981,9 +981,9 @@ Update a job (retries, timeout) or a cluster variable (value, metadata). For a j
 **Examples:**
 
 ```bash
-c8ctl update job 12345 --retries 3                          # Set the retry count for a job
-c8ctl update job 12345 --timeout 60000                      # Set the job timeout to 60 seconds
-c8ctl update cluster-variable MY_VAR --value='{"url":"https://example.com"}'  # Replace the value of a global cluster variable
+c8 update job 12345 --retries 3                             # Set the retry count for a job
+c8 update job 12345 --timeout 60000                         # Set the job timeout to 60 seconds
+c8 update cluster-variable MY_VAR --value='{"url":"https://example.com"}'  # Replace the value of a global cluster variable
 ```
 
 ---
@@ -1065,7 +1065,7 @@ Correlate a message synchronously (fails if no subscription matches; use publish
 
 Set variables on an element instance (process instance or flow element scope). Variables are propagated to the outermost scope by default; use --local to restrict to the specified scope.
 
-**Usage:** `c8ctl set variable <key>`
+**Usage:** `c8 set variable <key>`
 
 **Resources:** variable
 
@@ -1083,8 +1083,8 @@ Set variables on an element instance (process instance or flow element scope). V
 **Examples:**
 
 ```bash
-c8ctl set variable 2251799813685249 --variables='{"status":"approved"}'  # Set variables on a process instance
-c8ctl set variable 2251799813685249 --variables='{"x":1}' --local  # Set variables in local scope only
+c8 set variable 2251799813685249 --variables='{"status":"approved"}'  # Set variables on a process instance
+c8 set variable 2251799813685249 --variables='{"x":1}' --local  # Set variables in local scope only
 ```
 
 ---
@@ -1093,7 +1093,7 @@ c8ctl set variable 2251799813685249 --variables='{"x":1}' --local  # Set variabl
 
 Deploy files to Camunda (auto-discovers deployable files in directories). When deploying a directory that is inside a Camunda project (a parent directory contains a camunda.json or .process-application marker), the entire project root is deployed. Explicit file paths are not expanded.
 
-**Usage:** `c8ctl deploy [path...]`
+**Usage:** `c8 deploy [path...]`
 
 **Flags:**
 
@@ -1106,8 +1106,8 @@ Deploy files to Camunda (auto-discovers deployable files in directories). When d
 **Examples:**
 
 ```bash
-c8ctl deploy ./my-process.bpmn                              # Deploy a BPMN file
-c8ctl deploy                                                # Deploy from current directory (detects Camunda project root)
+c8 deploy ./my-process.bpmn                                 # Deploy a BPMN file
+c8 deploy                                                   # Deploy from current directory (detects Camunda project root)
 ```
 
 ---
@@ -1116,7 +1116,7 @@ c8ctl deploy                                                # Deploy from curren
 
 Deploy and start a process instance from a BPMN file
 
-**Usage:** `c8ctl run <path>`
+**Usage:** `c8 run <path>`
 
 **Flags:**
 
@@ -1129,7 +1129,7 @@ Deploy and start a process instance from a BPMN file
 **Examples:**
 
 ```bash
-c8ctl run ./my-process.bpmn --businessId=order-123          # Deploy and start a process with a Business ID
+c8 run ./my-process.bpmn --businessId=order-123             # Deploy and start a process with a Business ID
 ```
 
 ---
@@ -1138,7 +1138,7 @@ c8ctl run ./my-process.bpmn --businessId=order-123          # Deploy and start a
 
 Assign a resource to a target (--to-user, --to-group, etc.)
 
-**Usage:** `c8ctl assign <resource> <id>`
+**Usage:** `c8 assign <resource> <id>`
 
 **Resources:** role, user, group, mapping-rule
 
@@ -1161,7 +1161,7 @@ Assign a resource to a target (--to-user, --to-group, etc.)
 **Examples:**
 
 ```bash
-c8ctl assign role admin --to-user=john                      # Assign role to user
+c8 assign role admin --to-user=john                         # Assign role to user
 ```
 
 ---
@@ -1170,7 +1170,7 @@ c8ctl assign role admin --to-user=john                      # Assign role to use
 
 Unassign a resource from a target (--from-user, --from-group, etc.)
 
-**Usage:** `c8ctl unassign <resource> <id>`
+**Usage:** `c8 unassign <resource> <id>`
 
 **Resources:** role, user, group, mapping-rule
 
@@ -1193,7 +1193,7 @@ Unassign a resource from a target (--from-user, --from-group, etc.)
 **Examples:**
 
 ```bash
-c8ctl unassign role admin --from-user=john                  # Unassign role from user
+c8 unassign role admin --from-user=john                     # Unassign role from user
 ```
 
 ---
@@ -1202,7 +1202,7 @@ c8ctl unassign role admin --from-user=john                  # Unassign role from
 
 Watch files for changes and auto-deploy
 
-**Usage:** `c8ctl watch [path...]`
+**Usage:** `c8 watch [path...]`
 
 **Aliases:** `w`
 
@@ -1220,7 +1220,7 @@ Watch files for changes and auto-deploy
 **Examples:**
 
 ```bash
-c8ctl watch ./src                                           # Watch directory for changes
+c8 watch ./src                                              # Watch directory for changes
 ```
 
 ---
@@ -1229,16 +1229,16 @@ c8ctl watch ./src                                           # Watch directory fo
 
 Open Camunda web app in browser
 
-**Usage:** `c8ctl open <app>`
+**Usage:** `c8 open <app>`
 
 **Resources:** operate, tasklist, modeler, optimize
 
 **Examples:**
 
 ```bash
-c8ctl open operate                                          # Open Camunda Operate in browser
-c8ctl open tasklist                                         # Open Camunda Tasklist in browser
-c8ctl open operate --profile=prod                           # Open Operate using a specific profile
+c8 open operate                                             # Open Camunda Operate in browser
+c8 open tasklist                                            # Open Camunda Tasklist in browser
+c8 open operate --profile=prod                              # Open Operate using a specific profile
 ```
 
 ---
@@ -1277,7 +1277,7 @@ Add a profile
 
 Remove a profile (alias: rm)
 
-**Usage:** `c8ctl remove profile <name>`
+**Usage:** `c8 remove profile <name>`
 
 **Aliases:** `rm`
 
@@ -1299,7 +1299,7 @@ Remove a profile (alias: rm)
 
 Load a c8ctl plugin (npm registry or URL)
 
-**Usage:** `c8ctl load plugin [name|--from url]`
+**Usage:** `c8 load plugin [name|--from url]`
 
 **Resources:** plugin
 
@@ -1317,8 +1317,8 @@ Load a c8ctl plugin (npm registry or URL)
 **Examples:**
 
 ```bash
-c8ctl load plugin my-plugin                                 # Load plugin from npm registry
-c8ctl load plugin --from https://github.com/org/plugin      # Load plugin from URL
+c8 load plugin my-plugin                                    # Load plugin from npm registry
+c8 load plugin --from https://github.com/org/plugin         # Load plugin from URL
 ```
 
 ---
@@ -1327,7 +1327,7 @@ c8ctl load plugin --from https://github.com/org/plugin      # Load plugin from U
 
 Unload a c8ctl plugin (npm uninstall wrapper)
 
-**Usage:** `c8ctl unload plugin <name>`
+**Usage:** `c8 unload plugin <name>`
 
 **Aliases:** `rm`
 
@@ -1349,7 +1349,7 @@ Unload a c8ctl plugin (npm uninstall wrapper)
 
 Upgrade a plugin (respects source type)
 
-**Usage:** `c8ctl upgrade plugin <name> [version]`
+**Usage:** `c8 upgrade plugin <name> [version]`
 
 **Resources:** plugin
 
@@ -1366,8 +1366,8 @@ Upgrade a plugin (respects source type)
 **Examples:**
 
 ```bash
-c8ctl upgrade plugin my-plugin                              # Upgrade plugin to latest version
-c8ctl upgrade plugin my-plugin 1.2.3                        # Upgrade plugin to a specific version (source-aware)
+c8 upgrade plugin my-plugin                                 # Upgrade plugin to latest version
+c8 upgrade plugin my-plugin 1.2.3                           # Upgrade plugin to a specific version (source-aware)
 ```
 
 ---
@@ -1376,7 +1376,7 @@ c8ctl upgrade plugin my-plugin 1.2.3                        # Upgrade plugin to 
 
 Downgrade a plugin to a specific version
 
-**Usage:** `c8ctl downgrade plugin <name> <version>`
+**Usage:** `c8 downgrade plugin <name> <version>`
 
 **Resources:** plugin
 
@@ -1407,7 +1407,7 @@ Synchronize plugins from registry (rebuild/reinstall)
 **Examples:**
 
 ```bash
-c8ctl sync plugin                                           # Synchronize plugins
+c8 sync plugin                                              # Synchronize plugins
 ```
 
 ---
@@ -1425,7 +1425,7 @@ Create a new plugin from TypeScript template
 **Examples:**
 
 ```bash
-c8ctl init plugin my-plugin                                 # Create new plugin from template (c8ctl-plugin-my-plugin)
+c8 init plugin my-plugin                                    # Create new plugin from template (c8ctl-plugin-my-plugin)
 ```
 
 ---
@@ -1439,8 +1439,8 @@ Surface plugin-loading collisions detected at startup (#363). Reports loaded plu
 **Examples:**
 
 ```bash
-c8ctl doctor plugin                                         # List loaded plugins and any load-time collisions
-c8ctl doctor plugin --json                                  # Machine-readable doctor output
+c8 doctor plugin                                            # List loaded plugins and any load-time collisions
+c8 doctor plugin --json                                     # Machine-readable doctor output
 ```
 
 ---
@@ -1449,7 +1449,7 @@ c8ctl doctor plugin --json                                  # Machine-readable d
 
 Set active profile or tenant
 
-**Usage:** `c8ctl use profile|tenant`
+**Usage:** `c8 use profile|tenant`
 
 **Resources:** profile, tenant
 
@@ -1467,8 +1467,8 @@ Set active profile or tenant
 **Examples:**
 
 ```bash
-c8ctl use profile prod                                      # Set active profile
-c8ctl use tenant --none                                     # Clear active tenant
+c8 use profile prod                                         # Set active profile
+c8 use tenant --none                                        # Clear active tenant
 ```
 
 ---
@@ -1477,14 +1477,14 @@ c8ctl use tenant --none                                     # Clear active tenan
 
 Show or set output format
 
-**Usage:** `c8ctl output [json|text]`
+**Usage:** `c8 output [json|text]`
 
 **Resources:** json, text
 
 **Examples:**
 
 ```bash
-c8ctl output json                                           # Switch to JSON output
+c8 output json                                              # Switch to JSON output
 ```
 
 ---
@@ -1493,7 +1493,7 @@ c8ctl output json                                           # Switch to JSON out
 
 Generate shell completion script
 
-**Usage:** `c8ctl completion bash|zsh|fish|install`
+**Usage:** `c8 completion bash|zsh|fish|install`
 
 **Resources:** bash, zsh, fish, install
 
@@ -1511,9 +1511,9 @@ Generate shell completion script
 **Examples:**
 
 ```bash
-c8ctl completion bash                                       # Generate bash completion script
-c8ctl completion install                                    # Auto-detect shell and install completions (auto-refreshes on upgrade)
-c8ctl completion install --shell zsh                        # Install completions for a specific shell
+c8 completion bash                                          # Generate bash completion script
+c8 completion install                                       # Auto-detect shell and install completions (auto-refreshes on upgrade)
+c8 completion install --shell zsh                           # Install completions for a specific shell
 ```
 
 ---
@@ -1522,7 +1522,7 @@ c8ctl completion install --shell zsh                        # Install completion
 
 Manage runtime extensions: point c8ctl at an OpenAPI spec (URL, file, or a path on the profile's host) to get a command namespace for its API
 
-**Usage:** `c8ctl extension add|list|update|remove|set-endpoint|unset-endpoint`
+**Usage:** `c8 extension add|list|update|remove|set-endpoint|unset-endpoint`
 
 **Resources:** add, list, update, remove, set-endpoint, unset-endpoint
 
@@ -1588,9 +1588,9 @@ Manage runtime extensions: point c8ctl at an OpenAPI spec (URL, file, or a path 
 **Examples:**
 
 ```bash
-c8ctl extension add billing --spec https://billing.example.com/openapi.json  # Add an extension from an OpenAPI spec URL
-c8ctl billing invoices list                                 # Run a command of an extension
-c8ctl extension set-endpoint billing --profile prod --base-url https://billing.example.com/api  # Point one profile at its own endpoint for an extension
+c8 extension add billing --spec https://billing.example.com/openapi.json  # Add an extension from an OpenAPI spec URL
+c8 billing invoices list                                    # Run a command of an extension
+c8 extension set-endpoint billing --profile prod --base-url https://billing.example.com/api  # Point one profile at its own endpoint for an extension
 ```
 
 ---
@@ -1599,7 +1599,7 @@ c8ctl extension set-endpoint billing --profile prod --base-url https://billing.e
 
 Call any Orchestration Cluster API operation; run 'c8ctl cluster-api --help' for the list
 
-**Usage:** `c8ctl cluster-api <command> [args]`
+**Usage:** `c8 cluster-api <command> [args]`
 
 **Flags:**
 
@@ -1731,8 +1731,8 @@ Call any Orchestration Cluster API operation; run 'c8ctl cluster-api --help' for
 **Examples:**
 
 ```bash
-c8ctl cluster-api process-instance get 2251799813685249     # Call an API operation directly (JSON output)
-c8ctl cluster-api refresh --ref stable/8.9                  # Pick up operations of a newer Camunda release without upgrading c8ctl
+c8 cluster-api process-instance get 2251799813685249        # Call an API operation directly (JSON output)
+c8 cluster-api refresh --ref stable/8.9                     # Pick up operations of a newer Camunda release without upgrading c8ctl
 ```
 
 Each command is generated from the SDK's spec metadata: path parameters are positionals, query parameters are flags, `--body` takes the request body as JSON (or `@file`), `--file` uploads a file to a multipart operation (repeatable). JSON responses print as JSON; XML or text responses (such as `process-definition-xml get`) print raw, and binary responses (such as `document get`) are written as bytes to stdout, so redirect them to a file. The client's default tenant is filled in where the API takes one. `--dry-run` previews the request.
@@ -2005,7 +2005,7 @@ Each command is generated from the SDK's spec metadata: path parameters are posi
 
 Call any Camunda Hub Public API operation; run 'c8ctl hub --help' for the list
 
-**Usage:** `c8ctl hub <command> [args]`
+**Usage:** `c8 hub <command> [args]`
 
 **Resources:** catalog-asset, catalog-asset-file-usages, catalog-asset-project-usages, catalog-assets, cluster-registration, cluster-registrations, cluster-usage-metrics, environments, file, files, folder, info, member, members, project, project-catalog-asset-usages, project-environments, project-snapshot, project-snapshot-external-resources, project-snapshot-review, project-snapshots, projects, recently-deleted-files, recently-deleted-folders, recently-deleted-projects, recently-deleted-workspaces, version, versions, workspace, workspace-environments, workspaces
 
@@ -2051,7 +2051,7 @@ Call any Camunda Hub Public API operation; run 'c8ctl hub --help' for the list
 **Examples:**
 
 ```bash
-c8ctl hub workspaces search --body '{}'                     # Call a Camunda Hub API operation (JSON output)
+c8 hub workspaces search --body '{}'                        # Call a Camunda Hub API operation (JSON output)
 CAMUNDA_HUB_ADDRESS=https://hub.camunda.io CAMUNDA_CONSOLE_CLIENT_ID=<id> CAMUNDA_CONSOLE_CLIENT_SECRET=<secret> CAMUNDA_OAUTH_URL=https://login.cloud.camunda.io/oauth/token CAMUNDA_CONSOLE_OAUTH_AUDIENCE=api.cloud.camunda.io c8ctl hub info get  # Call SaaS Hub with the organization API client block from Console
 ```
 
@@ -2137,7 +2137,7 @@ Hub is configured by the Hub SDK's environment variables: `CAMUNDA_HUB_ADDRESS` 
 
 Start a STDIO MCP proxy (bridges local MCP clients to remote Camunda 8)
 
-**Usage:** `c8ctl mcp-proxy [mcp-path]`
+**Usage:** `c8 mcp-proxy [mcp-path]`
 
 **Flags:**
 
@@ -2168,8 +2168,8 @@ Show every command (built-ins, plugins, cluster-api, hub, extensions) as one cat
 **Examples:**
 
 ```bash
-c8ctl catalog --json                                        # Every command as JSON
-c8ctl catalog --json --namespace built-in --resource pi     # Built-in commands on process instances
+c8 catalog --json                                           # Every command as JSON
+c8 catalog --json --namespace built-in --resource pi        # Built-in commands on process instances
 ```
 
 ---
@@ -2178,7 +2178,7 @@ c8ctl catalog --json --namespace built-in --resource pi     # Built-in commands 
 
 Show help (run 'c8ctl help \<command>' for details)
 
-**Usage:** `c8ctl help [command]`
+**Usage:** `c8 help [command]`
 
 **Aliases:** `menu`
 
@@ -2199,7 +2199,7 @@ Show active profile or output mode
 **Examples:**
 
 ```bash
-c8ctl which profile                                         # Show currently active profile
-c8ctl which output                                          # Show current output mode
+c8 which profile                                            # Show currently active profile
+c8 which output                                             # Show current output mode
 ```
 
