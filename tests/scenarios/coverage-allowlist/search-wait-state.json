@@ -1,0 +1,15 @@
+[
+	"search:wait-state",
+	"search:wait-state --asc",
+	"search:wait-state --between",
+	"search:wait-state --dateField",
+	"search:wait-state --desc",
+	"search:wait-state --elementId",
+	"search:wait-state --elementInstanceKey",
+	"search:wait-state --elementType",
+	"search:wait-state --limit",
+	"search:wait-state --processInstanceKey",
+	"search:wait-state --rootProcessInstanceKey",
+	"search:wait-state --sortBy",
+	"search:wait-state --waitStateType"
+]
