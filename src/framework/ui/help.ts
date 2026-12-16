@@ -1563,8 +1563,9 @@ function catalogJson(origin: CatalogOrigin) {
 
 /**
  * One command's catalog entry. `fieldVersions` adds the versions of its body
- * fields (`bodyFieldsAddedInVersion`); the resource level leaves them out
- * to stay small, and an operation's detail lists them per body field.
+ * fields by dotted path (`bodyFieldsAddedInVersion`); the resource level
+ * leaves them out to stay small, and an operation's detail lists them per
+ * body field and nested ones in `nestedBodyFieldsAddedInVersion`.
  */
 export function apiEntryJson(
 	catalog: ApiCatalog,
@@ -1729,6 +1730,13 @@ function fieldTreeLines(
 	]);
 }
 
+/** The versions `--help` lists under body field `field`, by dotted path. */
+function nestedVersionsOf(c: ApiCommand, field: string): [string, string][] {
+	return Object.entries(
+		nestedFieldVersions(c).nestedBodyFieldsAddedInVersion ?? {},
+	).filter(([path]) => path.startsWith(`${field}.`));
+}
+
 /** The short version note of a field or parameter, e.g. `  (Camunda 8.10+)`. */
 export function sinceText(
 	catalog: ApiCatalog,
@@ -1805,6 +1813,9 @@ function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
 			lines.push(
 				`    --${f.flag} <${f.json ? "json" : f.type}>${f.required ? " (required)" : ""}  ${f.type}${sinceText(catalog, f.addedInVersion)}${f.description ? `  ${firstLine(f.description)}` : ""}`,
 			);
+			for (const [path, version] of nestedVersionsOf(c, f.field)) {
+				lines.push(`        ${path}${sinceText(catalog, version)}`);
+			}
 		}
 	}
 	if (c.hasBody) {

@@ -10,6 +10,8 @@
  * read the same metadata.
  */
 
+import { isRecord } from "../../core/index.ts";
+
 /**
  * Flag names a query parameter must not take: global c8ctl flags it would
  * shadow, and `__proto__`, which `node:util` `parseArgs` never returns.
@@ -189,8 +191,8 @@ export interface ApiCommand {
 	readonly response?: ApiResponseShape;
 	/**
 	 * The earliest server version of each body field that states one
-	 * (including fields without a flag and nested fields), by dotted path
-	 * (`shape.sides`; array items add no segment).
+	 * (including fields without a flag), by dotted path: `colour`, or
+	 * `shape.sides` for a nested field (array items share their array's path).
 	 */
 	readonly bodyFieldVersions?: Readonly<Record<string, string>>;
 	/** True when the operation takes a request body (`--body`). */
@@ -337,7 +339,10 @@ function toCommand(
 				).filter((f) => SAFE_FLAG.test(f.flag))
 			: [];
 	const bodyFieldVersions = op.requestBodyFields
-		? fieldVersions(op.requestBodyFields)
+		? fieldVersions(
+				op.requestBodyFields,
+				typeof added === "string" ? added : undefined,
+			)
 		: undefined;
 	return {
 		operationId: op.operationId,
@@ -370,19 +375,35 @@ function toCommand(
 	};
 }
 
-/** The versions of the fields that state one, by name. */
+/**
+ * The versions of the fields that state one, by dotted path. Every top-level
+ * field that states a version is listed; a nested field only when it is newer
+ * than the operation and than its nearest ancestor that states a version,
+ * since using it on an older server already uses that ancestor (or the
+ * operation). The spec states a version on most filter operators, so this
+ * keeps help and catalogs small.
+ */
 function fieldVersions(
 	fields: readonly ApiSchemaField[],
+	operationVersion: string | undefined,
 ): Record<string, string> | undefined {
 	const entries: [string, string][] = [];
-	const walk = (list: readonly ApiSchemaField[], prefix: string) => {
+	const walk = (
+		list: readonly ApiSchemaField[],
+		prefix: string,
+		floor: string | undefined,
+	) => {
 		for (const f of list) {
 			const path = `${prefix}${f.name}`;
-			if (f.addedInVersion) entries.push([path, f.addedInVersion]);
-			if (f.fields) walk(f.fields, `${path}.`);
+			const v = f.addedInVersion;
+			const newer =
+				v !== undefined &&
+				(floor === undefined || isVersionNewer(v, floor) !== false);
+			if (v && (prefix === "" || newer)) entries.push([path, v]);
+			if (f.fields) walk(f.fields, `${path}.`, newer ? v : floor);
 		}
 	};
-	walk(fields, "");
+	walk(fields, "", operationVersion);
 	return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
@@ -579,27 +600,28 @@ export function versionedInputs(
 		if (v) out.push({ label: `--${q.flag}`, addedInVersion: v });
 	}
 	const versions = command.bodyFieldVersions ?? {};
+	const paths = Object.keys(versions);
 	const seen = new Set<string>();
-	// Walk the supplied body; array items take the path of their array.
-	const walk = (value: unknown, prefix: string, depth: number) => {
+	// Walks objects and array items, only below paths that lead to a version.
+	const walk = (value: unknown, prefix: string, depth: number): void => {
 		if (depth > 32) return;
 		if (Array.isArray(value)) {
 			for (const item of value) walk(item, prefix, depth + 1);
 			return;
 		}
-		if (typeof value !== "object" || value === null) return;
+		if (!isRecord(value)) return;
 		for (const [key, child] of Object.entries(value)) {
 			const path = `${prefix}${key}`;
-			if (Object.hasOwn(versions, path) && !seen.has(path)) {
-				const v = versions[path];
-				if (v) {
-					seen.add(path);
-					out.push({ label: `body field '${path}'`, addedInVersion: v });
-				}
+			const v = Object.hasOwn(versions, path) ? versions[path] : undefined;
+			if (v && !seen.has(path)) {
+				seen.add(path);
+				out.push({ label: `body field '${path}'`, addedInVersion: v });
 			}
-			walk(child, `${path}.`, depth + 1);
+			if (paths.some((p) => p.startsWith(`${path}.`))) {
+				walk(child, `${path}.`, depth + 1);
+			}
 		}
 	};
-	walk(used.body ?? {}, "", 0);
+	walk(used.body, "", 0);
 	return out;
 }

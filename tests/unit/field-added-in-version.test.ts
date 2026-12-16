@@ -30,6 +30,7 @@ const SCHEMAS = {
 			name: { type: "string" },
 			colour: { type: "string" },
 			shape: { $ref: "#/components/schemas/Shape" },
+			parts: { type: "array", items: { $ref: "#/components/schemas/Part" } },
 		},
 		"x-properties-added-in-version": [
 			{ propertyName: "name", addedInVersionOverride: "8.6" },
@@ -43,6 +44,15 @@ const SCHEMAS = {
 			{ propertyName: "sides", addedInVersion: "8.9" },
 		],
 	},
+	Part: {
+		type: "object",
+		properties: { label: { type: "string" }, size: { type: "integer" } },
+		"x-properties-added-in-version": [
+			// Not newer than the operation (8.7): implied, so left out.
+			{ propertyName: "label", addedInVersion: "8.7" },
+			{ propertyName: "size", addedInVersion: "8.12" },
+		],
+	},
 };
 
 const OPERATION: ApiSpecOperation & {
@@ -54,6 +64,7 @@ const OPERATION: ApiSpecOperation & {
 	path: "/widgets",
 	method: "POST",
 	eventuallyConsistent: false,
+	vendorExtensions: { "x-added-in-version": "8.7" },
 	hasRequestBody: true,
 	queryParams: [{ name: "dryRunMode", required: false }],
 	parameters: [
@@ -94,6 +105,7 @@ describe("field-level addedInVersion in the catalog", () => {
 				["name", "8.6"],
 				["colour", "8.10"],
 				["shape", undefined],
+				["parts", undefined],
 			],
 		);
 		const shape = op.requestBodyFields?.find((f) => f.name === "shape");
@@ -112,19 +124,23 @@ describe("field-level addedInVersion in the catalog", () => {
 				["name", "8.6"],
 				["colour", "8.10"],
 				["shape", undefined],
+				["parts", undefined],
 			],
 		);
+		// Nested fields by dotted path; a nested field not newer than the
+		// operation or its versioned ancestor is implied, so left out.
 		assert.deepStrictEqual(command.bodyFieldVersions, {
 			name: "8.6",
 			colour: "8.10",
 			"shape.sides": "8.9",
+			"parts.size": "8.12",
 		});
 	});
 
 	test("operation JSON help keeps nested field versions", () => {
 		assert.deepStrictEqual(
 			apiDetailJson(command).nestedBodyFieldsAddedInVersion,
-			{ "shape.sides": "8.9" },
+			{ "shape.sides": "8.9", "parts.size": "8.12" },
 		);
 	});
 
@@ -139,21 +155,22 @@ describe("field-level addedInVersion in the catalog", () => {
 				{ label: "body field 'colour'", addedInVersion: "8.10" },
 			],
 		);
-		assert.deepStrictEqual(versionedInputs(command, { query: {} }), []);
-	});
-
-	test("versionedInputs checks nested fields, in objects and arrays", () => {
-		assert.deepStrictEqual(
-			versionedInputs(command, { query: {}, body: { shape: { sides: 3 } } }),
-			[{ label: "body field 'shape.sides'", addedInVersion: "8.9" }],
-		);
+		// Nested objects and array items are checked too, each path once.
 		assert.deepStrictEqual(
 			versionedInputs(command, {
 				query: {},
-				body: { shape: [{ sides: 3 }, { sides: 4 }] },
+				body: {
+					shape: { sides: 3 },
+					parts: [{ label: "a" }, { size: 1 }, { size: 2 }],
+				},
 			}),
-			[{ label: "body field 'shape.sides'", addedInVersion: "8.9" }],
+			[
+				{ label: "body field 'shape.sides'", addedInVersion: "8.9" },
+				{ label: "body field 'parts.size'", addedInVersion: "8.12" },
+			],
 		);
+		assert.deepStrictEqual(versionedInputs(command, { query: {} }), []);
+		// A nested field's name at the top level is not that field.
 		assert.deepStrictEqual(
 			versionedInputs(command, { query: {}, body: { sides: 3 } }),
 			[],
@@ -166,9 +183,9 @@ describe("field-level addedInVersion in the catalog", () => {
 			positionals: ["code", "id"],
 			params: [
 				...command.params,
-				{ name: "code", in: "query", addedInVersion: "8.12" },
-				{ name: "id", in: "path", addedInVersion: "8.12" },
-				{ name: "id", in: "query", addedInVersion: "8.12" },
+				{ name: "code", in: "query", required: false, addedInVersion: "8.12" },
+				{ name: "id", in: "path", required: false, addedInVersion: "8.12" },
+				{ name: "id", in: "query", required: false, addedInVersion: "8.12" },
 			],
 		} satisfies typeof command;
 		assert.deepStrictEqual(
@@ -241,6 +258,8 @@ describe("field-level addedInVersion through the CLI", () => {
 			r.stdout,
 			/--jobLeaseToken <string> {2}string {2}\(Camunda 8\.10\+\)/,
 		);
+		// A nested field shows under its body field.
+		assert.match(r.stdout, /^ {8}changeset\.priority {2}\(Camunda 8\.10\+\)$/m);
 	});
 
 	test("--help --json and catalog carry the field versions", async () => {
@@ -270,6 +289,14 @@ describe("field-level addedInVersion through the CLI", () => {
 			(c: { operationId?: string }) => c.operationId === "updateJob",
 		);
 		assert.strictEqual(update?.bodyFieldsAddedInVersion?.jobLeaseToken, "8.10");
+		assert.strictEqual(
+			update?.bodyFieldsAddedInVersion?.["changeset.priority"],
+			"8.10",
+		);
+		assert.match(
+			help.stdout,
+			/"nestedBodyFieldsAddedInVersion":\s?\{[^}]*"changeset\.priority":\s?"8\.10"/,
+		);
 	});
 
 	test("a field newer than the cluster warns; a current one does not", async () => {
@@ -289,6 +316,22 @@ describe("field-level addedInVersion through the CLI", () => {
 		assert.match(
 			old.stdout + old.stderr,
 			/body field 'jobLeaseToken' needs Camunda 8\.10 or later; the cluster runs 8\.9\.0/,
+		);
+
+		gatewayVersion = "8.9.0";
+		const nested = await c8WithEnv(
+			env(),
+			"cluster-api",
+			"job",
+			"update",
+			"1",
+			"--changeset",
+			'{"priority":5}',
+		);
+		assert.strictEqual(nested.status, 0, nested.stderr);
+		assert.match(
+			nested.stdout + nested.stderr,
+			/body field 'changeset\.priority' needs Camunda 8\.10 or later; the cluster runs 8\.9\.0/,
 		);
 
 		gatewayVersion = "8.10.0";
