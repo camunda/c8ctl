@@ -175,6 +175,8 @@ describe("extension request bodies: only bodies --body can build get commands", 
 				Any: {},
 				Obj: { type: "object" },
 				ReadOnly: { type: "string", readOnly: true },
+				Never: false,
+				NeverRef: { $ref: "#/components/schemas/Never" },
 				Cycle: { not: { $ref: "#/components/schemas/Cycle" } },
 				Items: { type: "array", items: { $ref: "#/components/schemas/Item" } },
 				// Each level references its predecessor twice: uncached, `not`
@@ -751,6 +753,38 @@ describe("extension request bodies: only bodies --body can build get commands", 
 					}),
 				},
 			},
+			"/required-false-ref": {
+				post: {
+					operationId: "requiredFalseRef",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: { id: { $ref: "#/components/schemas/NeverRef" } },
+								required: ["id"],
+							},
+						},
+					}),
+				},
+			},
+			"/min-over-closed-false-ref": {
+				post: {
+					operationId: "minOverClosedFalseRef",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {
+									a: {},
+									b: { $ref: "#/components/schemas/Never" },
+								},
+								additionalProperties: false,
+								minProperties: 2,
+							},
+						},
+					}),
+				},
+			},
 			"/min-over-max": {
 				post: {
 					operationId: "minOverMax",
@@ -899,6 +933,8 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			readOnlyRequiredMaxRef: true,
 			emptyPropsOpenRequired: true,
 			requiredFalse: false,
+			requiredFalseRef: false,
+			minOverClosedFalseRef: false,
 			minOverMax: false,
 			minOverClosed: false,
 			oneOfOverlap: false,
@@ -915,6 +951,7 @@ describe("extension request bodies: only bodies --body can build get commands", 
 		);
 		assert.strictEqual(visible.refSibling30, false);
 		assert.strictEqual(visible.jsonObject, true);
+		assert.strictEqual(visible.requiredFalseRef, false);
 	});
 
 	test("shared references are evaluated once, not exponentially", async () => {
