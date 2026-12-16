@@ -80,9 +80,11 @@ describe("skip-count ratchet", () => {
 					"it('b', { 'todo': 'later' });",
 					'test("c", { skip: false, name: "skip" });',
 					'const list = ["skip", "todo"];',
+					'test("d", () => { const mode = disabled ? "skip" : "run"; });',
+					'test("e", { /* option key */ "skip": true });',
 				].join("\n"),
 			),
-			3,
+			4,
 		);
 	});
 
@@ -93,12 +95,20 @@ describe("skip-count ratchet", () => {
 					"const lines = filterOutput(out, { skip: isProgressLine });",
 					"helper({ todo });",
 					't.test("x", { skip: true });',
+					'test("callback", () => filterOutput(out, { skip: isProgressLine }));',
 					'describe("y", { timeout: 5, nested: { a: 1 }, skip }, () => {});',
 					"const posixOnly = { skip: isWin };",
 					'test("z", { ...(reason && { skip: reason }) }, () => {});',
 				].join("\n"),
 			),
 			4,
+		);
+	});
+
+	test("counts skip options wrapped in helpers passed to a test runner", () => {
+		assert.strictEqual(
+			countSkipSites('test("wrapped", withOptions({ skip: true }), () => {});'),
+			1,
 		);
 	});
 

@@ -60,6 +60,22 @@ function isOtherCallArgument(code: string, brace: number): boolean {
 	return false;
 }
 
+/** Whether a non-runner call containing this object is itself a runner argument. */
+function isRunnerArgument(code: string, brace: number): boolean {
+	let depth = 0;
+	for (let k = brace - 1; k >= 0; k--) {
+		const c = code[k];
+		if (c === ")" || c === "]" || c === "}") depth++;
+		else if (c === "(") {
+			if (depth === 0 && RUNNER_CALLEE.test(code.slice(0, k))) {
+				return !code.slice(k + 1, brace).includes("=>");
+			}
+			if (depth > 0) depth--;
+		} else if ((c === "[" || c === "{") && depth > 0) depth--;
+	}
+	return false;
+}
+
 /**
  * Replaces the contents of comments, string and template literals (but not
  * template `${…}` expressions) and regex literals with spaces, keeping
@@ -117,11 +133,12 @@ export function codeOnly(source: string): string {
 			i++;
 			const to = Math.min(i, source.length);
 			const body = source.slice(from + 1, to - 1);
-			// Keep a quoted `"skip"` / `"todo"` property name (`{ "skip": true }`).
+			// Preserve quoted option names only where an object member can begin.
 			if (
 				source[to - 1] === c &&
 				(body === "skip" || body === "todo") &&
-				/^\s*:/.test(source.slice(to))
+				/^\s*:/.test(source.slice(to)) &&
+				(last === "{" || last === ",")
 			) {
 				out.push(" ", body, " ");
 			} else blank(from, to);
@@ -178,7 +195,13 @@ export function countSkipSites(source: string): number {
 			const brace = m[0].startsWith("{")
 				? m.index
 				: enclosingBrace(code, m.index);
-			if (brace < 0 || !isOtherCallArgument(code, brace)) n++;
+			if (
+				brace < 0 ||
+				!isOtherCallArgument(code, brace) ||
+				isRunnerArgument(code, brace)
+			) {
+				n++;
+			}
 		}
 	}
 	return n;
