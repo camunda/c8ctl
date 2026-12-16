@@ -65,8 +65,8 @@ function loadAllowListFiles(): Map<string, string[]> {
 }
 
 /**
- * The allow-list on the base branch, or `undefined` when the base has no
- * allow-list yet (or, outside CI, no base ref is available). See
+ * The allow-list on the base branch: `[]` when the base has no allow-list
+ * yet, `undefined` only when (outside CI) no base ref is available. See
  * `coverageBase`: in every CI run mode a missing base ref is an error, so a
  * shallow checkout cannot silently skip the guard. Reads the per-group
  * directory, or the legacy single file on a base from before the split.
