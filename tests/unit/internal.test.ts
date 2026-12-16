@@ -478,6 +478,7 @@ describe("@camunda8/cli/internal", () => {
 			"removeProfile",
 			"resetApiCatalog",
 			"resolveDeployment",
+			"resolveExtensionCall",
 			"resolveExtensionProfile",
 			"resolveIncident",
 			"resumeProcessInstance",

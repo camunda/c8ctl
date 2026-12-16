@@ -38,7 +38,7 @@ import {
 	type InstalledExtension,
 	listExtensions,
 	removeExtension,
-	resolveExtensionProfile,
+	resolveExtensionCall,
 	setExtensionEndpoint,
 	type UpdateExtensionResult,
 	unsetExtensionEndpoint,
@@ -398,7 +398,7 @@ export const extensionUnsetEndpointCommand = defineCommand(
  * the extension name; `flags` the parsed flags (`--body`, query flags,
  * globals).
  *
- * The profile a call uses (`resolveExtensionProfile`): the selected profile
+ * The profile a call uses (`resolveExtensionCall`): the selected profile
  * (`--profile`, else the active one) when it has an endpoint entry for the
  * extension; otherwise, for a profile-relative extension, the selected
  * profile, else the one it was added with; for a URL or file extension,
@@ -417,8 +417,9 @@ export async function runExtensionCommand(
 	}
 	const svc = serviceContext(ctx.logger);
 	let profile: string | undefined;
+	let profileEndpoint = false;
 	try {
-		profile = resolveExtensionProfile(
+		({ profile, profileEndpoint } = resolveExtensionCall(
 			{
 				extension,
 				...(ctx.profile !== undefined && { profile: ctx.profile }),
@@ -427,7 +428,7 @@ export async function runExtensionCommand(
 				}),
 			},
 			svc,
-		);
+		));
 	} catch (error) {
 		handleCommandError(ctx.logger ?? getLogger(), `Failed to ${name}`, error);
 		return;
@@ -441,6 +442,7 @@ export async function runExtensionCommand(
 		query: parts.query,
 		...(parts.body !== undefined && { body: parts.body }),
 		...(profile !== undefined && { profile }),
+		profileEndpoint,
 	});
 	try {
 		const result: CommandResult | undefined = await runApiCommand(

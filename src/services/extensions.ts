@@ -1091,17 +1091,38 @@ export function resolveExtensionProfile(
 	input: ResolveExtensionProfileInput,
 	ctx: C8ctlContext = {},
 ): string | undefined {
+	return resolveExtensionCall(input, ctx).profile;
+}
+
+/**
+ * The profile a call of `extension` uses and whether that profile's own
+ * entry for the extension applies. Only the selected profile's entry does:
+ * a fallback to the profile the extension was added with keeps the
+ * extension's own endpoint and that profile's credentials, even when the
+ * fallback profile has an entry.
+ *
+ * @throws {C8ctlError} `profile-not-found`.
+ */
+export function resolveExtensionCall(
+	input: ResolveExtensionProfileInput,
+	ctx: C8ctlContext = {},
+): { profile?: string; profileEndpoint: boolean } {
 	const m = input.extension.manifest;
 	const selected = input.profile ?? input.activeProfile;
 	if (
 		selected !== undefined &&
 		profileExtensionEndpoint(selected, m.name, ctx) !== undefined
 	) {
-		return selected;
+		return { profile: selected, profileEndpoint: true };
 	}
-	return m.source === "relative"
-		? (selected ?? m.profile)
-		: (input.profile ?? m.profile);
+	const profile =
+		m.source === "relative"
+			? (selected ?? m.profile)
+			: (input.profile ?? m.profile);
+	return {
+		...(profile !== undefined && { profile }),
+		profileEndpoint: false,
+	};
 }
 
 export interface SetExtensionEndpointInput {
@@ -1235,7 +1256,7 @@ function describeEndpoint(
 	const m = extension.manifest;
 	let profile: string | undefined;
 	try {
-		profile = resolveExtensionProfile(
+		const resolved = resolveExtensionCall(
 			{
 				extension,
 				...(input.profile !== undefined && { profile: input.profile }),
@@ -1245,7 +1266,10 @@ function describeEndpoint(
 			},
 			ctx,
 		);
-		const endpoint = profileExtensionEndpoint(profile, m.name, ctx);
+		profile = resolved.profile;
+		const endpoint = resolved.profileEndpoint
+			? profileExtensionEndpoint(profile, m.name, ctx)
+			: undefined;
 		return {
 			...(profile !== undefined && { effectiveProfile: profile }),
 			endpoint: baseUrlFor(extension, profile, endpoint, ctx),
@@ -1310,6 +1334,13 @@ export interface CallExtensionOperationInput {
 	 * none, requests are not authenticated.
 	 */
 	profile?: string;
+	/**
+	 * Whether `profile`'s own entry for the extension (endpoint and
+	 * credentials) applies, as `resolveExtensionCall` says. Default: true.
+	 * Pass false when `profile` is only a fallback, e.g. the profile the
+	 * extension was added with.
+	 */
+	profileEndpoint?: boolean;
 }
 
 function findOperation(
@@ -1463,11 +1494,10 @@ export function extensionOperationRequest(
 		}
 		body = Object.assign(Object.create(null), body, bodyPositionals);
 	}
-	const endpoint = profileExtensionEndpoint(
-		profile,
-		extension.manifest.name,
-		ctx,
-	);
+	const endpoint =
+		input.profileEndpoint === false
+			? undefined
+			: profileExtensionEndpoint(profile, extension.manifest.name, ctx);
 	const url = baseUrlFor(extension, profile, endpoint, ctx);
 	// An endpoint with its own credentials uses them, never the profile's.
 	const auth = endpoint?.auth

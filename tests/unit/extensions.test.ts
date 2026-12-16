@@ -2539,6 +2539,47 @@ describe("extension lifecycle through the CLI", () => {
 			);
 		});
 
+		test("a fallback to the add-time profile ignores that profile's entry", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				FIXTURE,
+				"--base-url",
+				`http://127.0.0.1:${port}/api`,
+				"--profile",
+				"dev",
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"dev",
+				"--base-url",
+				`http://127.0.0.1:${port}/dev-only`,
+				"--username",
+				"devapp",
+				"--password",
+				"x",
+			);
+			// prod has no entry: the call falls back to the add-time profile's
+			// credentials and the extension's own API, not dev's entry.
+			await ok("use", "profile", "prod");
+			await ok("billing", "invoices", "search");
+			const listed: Array<Record<string, unknown>> = JSON.parse(
+				(await ok("extension", "list", "--json")).stdout,
+			);
+			assert.deepStrictEqual(
+				requests.map((r) => [r.url, r.auth]),
+				[["/api/invoices", basic("dev", "d")]],
+			);
+			assert.strictEqual(listed[0]?.endpoint, `http://127.0.0.1:${port}/api`);
+			assert.strictEqual(listed[0]?.endpointFromProfile, false);
+		});
+
 		test("an entry's own auth replaces the profile's", async () => {
 			await profiles();
 			await ok(

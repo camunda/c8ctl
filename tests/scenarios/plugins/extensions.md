@@ -501,3 +501,144 @@ ftp://example.com/p
 ```expect not-contains stderr
 HIJACKED
 ```
+
+## Phase 7: per-profile endpoints
+
+A profile can reach an extension at its own endpoint, with its own
+credentials (`extension set-endpoint`). Only the selected profile's entry
+applies: a profile without one keeps the extension's own API, even when the
+profile the extension was added with has an entry.
+
+### add the dev profile
+
+```sh
+c8 add profile ext-dev --baseUrl http://dev.example.com:8080/v2 --username demo --password demo
+```
+
+```expect contains
+Profile 'ext-dev' added
+```
+
+### add the prod profile
+
+```sh
+c8 add profile ext-prod --baseUrl http://prod.example.com:8080/v2 --username demo --password demo
+```
+
+```expect contains
+Profile 'ext-prod' added
+```
+
+### add the extension with the dev profile
+
+```sh
+c8 extension add billing --spec ./extensions/billing.yaml --profile ext-dev --base-url http://billing.example.com/api
+```
+
+```expect contains
+Extension 'billing' added (3 commands).
+```
+
+### set-endpoint with an absolute URL and OAuth credentials
+
+```sh
+c8 extension set-endpoint billing --profile ext-dev --base-url https://dev-billing.example.com/api --clientId dev-client --clientSecret dev-secret --audience billing-api --oAuthUrl https://auth.example.com/oauth/token --scope billing
+```
+
+```expect contains
+Profile 'ext-dev' now reaches extension 'billing' at https://dev-billing.example.com/api with its own credentials
+```
+
+### The dev profile's requests go to its endpoint
+
+```sh
+c8 billing invoice get 42 --dry-run --profile ext-dev
+```
+
+```expect json
+{"dryRun": true, "command": "billing invoice get", "method": "GET", "url": "https://dev-billing.example.com/api/invoices/42"}
+```
+
+### A profile without an entry keeps the extension's own API
+
+```sh
+c8 billing invoice get 42 --dry-run --profile ext-prod
+```
+
+```expect json
+{"dryRun": true, "command": "billing invoice get", "method": "GET", "url": "http://billing.example.com/api/invoices/42"}
+```
+
+### set-endpoint with a root-relative path and basic credentials
+
+```sh
+c8 extension set-endpoint billing --profile ext-prod --base-url /billing --username billing --password secret --header "X-Tenant: prod"
+```
+
+```expect contains
+Profile 'ext-prod' now reaches extension 'billing' at /billing with its own credentials
+```
+
+### The prod profile's requests go to its host
+
+```sh
+c8 billing invoice get 42 --dry-run --profile ext-prod
+```
+
+```expect json
+{"dryRun": true, "command": "billing invoice get", "method": "GET", "url": "http://prod.example.com:8080/billing/invoices/42"}
+```
+
+### set-endpoint --no-auth keeps the default endpoint
+
+```sh
+c8 extension set-endpoint billing --profile ext-prod --no-auth
+```
+
+```expect contains
+Profile 'ext-prod' now reaches extension 'billing' at its default endpoint with its own credentials
+```
+
+### list --all-profiles shows every profile's entry, without secrets
+
+```sh
+c8 extension list --all-profiles --profile ext-prod
+```
+
+```expect contains
+ext-dev=https://dev-billing.example.com/api +auth
+```
+
+```expect not-contains
+dev-secret
+```
+
+### unset-endpoint removes the entry
+
+```sh
+c8 extension unset-endpoint billing --profile ext-prod
+```
+
+```expect contains
+Profile 'ext-prod' no longer has its own endpoint for extension 'billing'
+```
+
+### unset-endpoint without an entry
+
+```sh
+c8 extension unset-endpoint billing --profile ext-prod
+```
+
+```expect contains
+Profile 'ext-prod' has no endpoint for extension 'billing'
+```
+
+### remove the extension
+
+```sh
+c8 extension remove billing
+```
+
+```expect contains
+Extension 'billing' removed
+```
