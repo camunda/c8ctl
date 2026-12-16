@@ -39,7 +39,7 @@ jobs:
           sparse-checkout: scripts/agentic
       - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version-file: .agentic-trusted/.nvmrc
           package-manager-cache: false
       - name: Authorize the coordinator reservation
         env:
@@ -52,7 +52,7 @@ jobs:
 steps:
   - uses: actions/setup-node@v7
     with:
-      node-version: "22"
+      node-version-file: .nvmrc
       package-manager-cache: false
 pre-agent-steps:
   - name: Verify the exact reserved checkout without executing repository code

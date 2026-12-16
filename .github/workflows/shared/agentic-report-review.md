@@ -16,7 +16,7 @@ jobs:
           sparse-checkout: scripts/agentic
       - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version-file: .agentic-trusted/.nvmrc
           package-manager-cache: false
       - uses: actions/download-artifact@v8
         id: agent_output
