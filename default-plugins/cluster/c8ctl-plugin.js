@@ -4217,6 +4217,12 @@ export async function stopC8Run(config, debug = false, { timeoutMs = 60_000, pur
   const { versionsToTry, attempts } = ownedProcesses(cacheDir, record, pidfileSignatures, config.version);
   logger.info('Stopping Camunda 8 local cluster...');
 
+  // Versions of every process alive before shutdown (snapshot taken before c8run stops anything), unverified ones included,
+  // so one that exits during the stop still blocks an automatic purge when
+  // several installations were involved. Attribution only: signalling still
+  // uses stopCandidates/reaping, which never touch unverified processes.
+  const involvedVersions = versionsInvolvedInStop(cacheDir, attempts);
+
   const c8run = await runC8RunStops(versionsToTry, attempts, {
     cacheDir,
     record,
@@ -4232,11 +4238,6 @@ export async function stopC8Run(config, debug = false, { timeoutMs = 60_000, pur
   // while the process kept running, so `c8run stop` cannot see it. The durable
   // cache-root PID record lets us find and terminate the process directly.
   const stopCandidates = [...pidfileStopCandidates(attempts), ...liveRecordedIdentities(cacheDir)];
-  // Versions of every process alive before shutdown, unverified ones included,
-  // so one that exits during the stop still blocks an automatic purge when
-  // several installations were involved. Attribution only: signalling still
-  // uses stopCandidates/reaping, which never touch unverified processes.
-  const involvedVersions = versionsInvolvedInStop(cacheDir, attempts);
   const reaped = await reapClusterProcesses(cacheDir);
   if (reaped > 0) {
     logger.warn(
@@ -4571,6 +4572,11 @@ function clearRecord(cacheDir, pidfileSurvivors) {
   return { remainingPids, unverifiedPidfilePids };
 }
 
+/** Remove the per-attempt "Once they exit, run: c8ctl cluster purge <v>." advice. */
+function stripPurgeAdvice(message) {
+  return message.replace(/ Once they exit, run: c8ctl cluster purge \S+\.$/, '');
+}
+
 function throwIfStopIncomplete({
   cacheDir,
   record,
@@ -4593,16 +4599,16 @@ function throwIfStopIncomplete({
       throw new Error('Could not find an installed c8run binary to execute stop.');
     }
   } else if (!stopped && lastError && nothingLeft) {
+    // Drop per-attempt purge advice: it names the saved record's version, which
+    // may not be the installation c8run actually stopped.
+    if (lastError instanceof Error) lastError.message = stripPurgeAdvice(lastError.message);
     throw lastError;
   }
 
   // The per-attempt error may carry its own purge advice; the final message
   // below gives the only purge advice, so drop it here to never name a
   // version that the survivors do not prove.
-  const lastErrorMessage =
-    lastError instanceof Error
-      ? ` ${lastError.message.replace(/ Once they exit, run: c8ctl cluster purge \S+\.$/, '')}`
-      : '';
+  const lastErrorMessage = lastError instanceof Error ? ` ${stripPurgeAdvice(lastError.message)}` : '';
   // Recommend purging a version only when every survivor belongs to one
   // installation; with several, purging the first one found could delete the
   // wrong installation's data, so ask the user to pick.
