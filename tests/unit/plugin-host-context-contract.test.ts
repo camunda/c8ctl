@@ -283,6 +283,48 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 		});
 	}
 
+	// #1317: import-time profile selection must agree with the final parse.
+	for (const { args, tenant, label } of [
+		{
+			args: ["echo-tenant", "--profile", "-5"],
+			tenant: "neg-tenant",
+			label: "a profile named -5",
+		},
+		{
+			args: ["--profile", "p0", "echo-tenant", "--profile"],
+			tenant: "env-tenant",
+			label: "a trailing valueless --profile",
+		},
+	]) {
+		test(`import-time profile matches the final parse for ${label}`, async () => {
+			writeFileSync(
+				join(testDataDir, "profiles.json"),
+				JSON.stringify({
+					profiles: [
+						{
+							name: "p0",
+							baseUrl: "http://p0-cluster/v2",
+							defaultTenantId: "p0-tenant",
+						},
+						{
+							name: "-5",
+							baseUrl: "http://neg-cluster/v2",
+							defaultTenantId: "neg-tenant",
+						},
+					],
+				}),
+			);
+			const result = await c8Plugin(...args, {
+				CAMUNDA_DEFAULT_TENANT_ID: "env-tenant",
+			});
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			const parsed = lastJsonRecord(result.stdout);
+			assert.strictEqual(parsed.ctxTenant, tenant);
+			assert.strictEqual(parsed.runtimeTenant, tenant);
+			assert.strictEqual(parsed.importTimeTenant, tenant);
+		});
+	}
+
 	test("ctx.yes reflects --yes", async () => {
 		const result = await c8Plugin("echo-ctx", "--yes");
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
