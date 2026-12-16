@@ -183,7 +183,7 @@ const SECRET_ASSIGNMENT = new RegExp(
 		String.raw`(["']?\s*[=:]\s*)` +
 		// Double-quoted, single-quoted (backslash escapes allowed in both;
 		// an unterminated quote runs to the end of the line), or bare.
-		String.raw`("(?:[^"\\\n]|\\.)*(?:"|$)|'(?:[^'\\\n]|\\.)*(?:'|$)|[^\s"',;&)}\]]+)`,
+		String.raw`("(?:[^"\\\n]|\\.)*(?:"|\\?$)|'(?:[^'\\\n]|\\.)*(?:'|\\?$)|[^\s"',;&)}\]]+)`,
 	"gim",
 );
 

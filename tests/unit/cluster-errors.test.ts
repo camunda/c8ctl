@@ -466,6 +466,57 @@ describe("credential redaction in nested causes and quoted values", () => {
 		assert.ok(!JSON.stringify(result.toJSON()).includes(SECRET));
 	});
 
+	test("an unterminated quoted value ending in a backslash is redacted", () => {
+		assert.equal(
+			redactSecretAssignments(`secret="${SECRET}\\`),
+			'secret="***"',
+		);
+		assert.equal(
+			redactSecretAssignments(`secret='${SECRET}\\\nnext`),
+			"secret='***'\nnext",
+		);
+	});
+
+	test("direct type and instance fields of a cause are checked", () => {
+		for (const field of ["type", "instance"]) {
+			const inner = Object.assign(new Error("problem"), {
+				[field]: `http://u:${SECRET}@host/x`,
+			});
+			assert.equal(
+				causeChainNeedsRedaction(new Error("outer", { cause: inner })),
+				true,
+			);
+		}
+	});
+
+	test("a string cause and a string aggregate member are checked", () => {
+		assert.equal(
+			causeChainNeedsRedaction(
+				new Error("outer", { cause: `password=${SECRET}` }),
+			),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(
+				new Error("outer", {
+					cause: new AggregateError([`password=${SECRET}`], "x"),
+				}),
+			),
+			true,
+		);
+	});
+
+	test("a cause chain too large to inspect is dropped", () => {
+		let deep: Error = new Error("leaf");
+		for (let i = 0; i < 20; i++) deep = new Error(`l${i}`, { cause: deep });
+		assert.equal(causeChainNeedsRedaction(deep), true);
+		const wide = new AggregateError(
+			Array.from({ length: 1000 }, () => new Error("x")),
+			"x",
+		);
+		assert.equal(causeChainNeedsRedaction(wide), true);
+	});
+
 	test("a clean cause chain is kept", () => {
 		const outer = new Error("fetch failed", {
 			cause: new AggregateError([new Error("connect ECONNREFUSED")], "x"),

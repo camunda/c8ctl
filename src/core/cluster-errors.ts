@@ -72,17 +72,45 @@ export function redactSecretText(text: string): string {
  * output serialize the chain.
  */
 export function causeChainNeedsRedaction(error: unknown): boolean {
+	// Fails closed: a string leaf that needs redaction, or a chain too big
+	// to inspect completely (depth, link or aggregate-size limits), counts.
+	const MAX_LINKS = 64;
+	const MAX_DEPTH = 8;
+	const MAX_ERRORS = 256;
 	const needs = (value: unknown): boolean =>
 		typeof value === "string" && redactSecretText(value) !== value;
-	return causeChain(error).some(
-		(link) =>
+	const seen = new Set<unknown>();
+	const queue: { value: unknown; depth: number }[] = [
+		{ value: error, depth: 0 },
+	];
+	for (let i = 0; i < queue.length; i++) {
+		const { value, depth } = queue[i];
+		if (needs(value)) return true;
+		if (!isRecord(value) || seen.has(value)) continue;
+		if (depth >= MAX_DEPTH || seen.size >= MAX_LINKS) return true;
+		seen.add(value);
+		const link = value;
+		if (
 			needs(link.message) ||
 			needs(link.stack) ||
 			needs(link.detail) ||
 			needs(link.title) ||
+			needs(link.type) ||
+			needs(link.instance) ||
 			(isRecord(link.problem) &&
-				Object.values(link.problem).some((value) => needs(value))),
-	);
+				Object.values(link.problem).some((field) => needs(field)))
+		)
+			return true;
+		if (link.cause !== undefined)
+			queue.push({ value: link.cause, depth: depth + 1 });
+		if (Array.isArray(link.errors)) {
+			const errors: unknown[] = link.errors;
+			if (errors.length > MAX_ERRORS) return true;
+			for (const member of errors)
+				queue.push({ value: member, depth: depth + 1 });
+		}
+	}
+	return false;
 }
 
 /**
