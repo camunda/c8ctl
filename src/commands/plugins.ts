@@ -532,9 +532,13 @@ function assertIsC8ctlPlugin(pluginsDir: string, name: string): void {
 	}
 	// Everything the rejected package brought into the store must go with it:
 	// the package itself and the hoisted dependencies no registered plugin needs.
+	// A registered plugin may itself depend on the rejected package: npm then
+	// keeps it in the store, and that is not a cleanup failure.
+	const needed = storeDirsNeededByRegisteredPlugins(pluginsDir, undefined);
+	const retained = needed.has(pkgPath);
 	const leftoverCandidates = [
-		pkgPath,
-		...storeOnlyDependencyDirs(pluginsDir, pkgPath),
+		...(retained ? [] : [pkgPath]),
+		...storeOnlyDependencyDirs(pluginsDir, pkgPath, needed),
 	];
 	let uninstallFailure: string | undefined;
 	if (existsSync(pkgPath)) {
@@ -561,6 +565,11 @@ function assertIsC8ctlPlugin(pluginsDir: string, name: string): void {
 			`${notAPluginMessage(dir)}. It was not registered, but removing it from the plugin store failed: ${reason}.${left}`,
 		);
 	}
+	if (retained) {
+		throw new Error(
+			`${notAPluginMessage(dir)}. It was not registered; it stays in the plugin store because a registered plugin depends on it`,
+		);
+	}
 	throw new Error(`${notAPluginMessage(dir)}. It was not registered`);
 }
 
@@ -572,9 +581,9 @@ function assertIsC8ctlPlugin(pluginsDir: string, name: string): void {
 function storeOnlyDependencyDirs(
 	pluginsDir: string,
 	pkgPath: string,
+	needed: Set<string>,
 ): string[] {
 	const nodeModulesPath = join(pluginsDir, "node_modules");
-	const needed = storeDirsNeededByRegisteredPlugins(pluginsDir, undefined);
 	const result: string[] = [];
 	const seen = new Set<string>([pkgPath]);
 	const queue = [pkgPath];

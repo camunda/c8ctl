@@ -215,6 +215,50 @@ describe("packages that are not c8ctl plugins", () => {
 		});
 	}
 
+	test("a rejected package a registered plugin depends on is retained, not a cleanup failure", () => {
+		const nokwTgz = pack(makePackage(root));
+		const host = join(root, "host");
+		mkdirSync(host, { recursive: true });
+		writeFileSync(
+			join(host, "package.json"),
+			JSON.stringify({
+				name: "c8ctl-plugin-qa-host",
+				version: "1.0.0",
+				type: "module",
+				keywords: ["c8ctl-plugin"],
+				dependencies: { "c8ctl-plugin-qa-nokw": pathToFileURL(nokwTgz).href },
+			}),
+		);
+		writeFileSync(
+			join(host, "c8ctl-plugin.js"),
+			"export const metadata = { commands: {} };\nexport const commands = {};\n",
+		);
+		const load = run(
+			dataDir,
+			"load",
+			"plugin",
+			"--from",
+			pathToFileURL(pack(host)).href,
+		);
+		assert.strictEqual(load.status, 0, load.output);
+		const nm = join(dataDir, "plugins", "node_modules");
+		assert.ok(existsSync(join(nm, "c8ctl-plugin-qa-nokw")));
+
+		const res = run(
+			dataDir,
+			"load",
+			"plugin",
+			"--from",
+			pathToFileURL(nokwTgz).href,
+		);
+		assert.notStrictEqual(res.status, 0, res.output);
+		assert.match(res.output, /is not a c8ctl plugin/);
+		assert.match(res.output, /a registered plugin depends on it/);
+		assert.doesNotMatch(res.output, /removing it from the plugin store failed/);
+		assert.ok(existsSync(join(nm, "c8ctl-plugin-qa-nokw")));
+		assert.ok(existsSync(join(nm, "c8ctl-plugin-qa-host")));
+	});
+
 	test("list and sync report a registered non-plugin package without success", () => {
 		// Load it as a plugin, then drop the keyword: the registry entry now
 		// points at a package on disk that is not a c8ctl plugin.
