@@ -281,8 +281,8 @@ function splitRange(start: string, end: string): string[] {
 /**
  * A `[:name:]`, `[.x.]` or `[=x=]` class member, plus the markers of the
  * characters `markLiteralChars` rewrites that it matches: a marker is not
- * punctuation, so `[:punct:]` alone would stop matching `{`. Adding the
- * markers also keeps a negated class rejecting them.
+ * punctuation (or ASCII), so `[:punct:]` alone would stop matching `{`.
+ * Adding the markers also keeps a negated class rejecting them.
  */
 function namedClassMembers(member: string): string[] {
 	const inner = member.slice(2, -2);
@@ -290,7 +290,7 @@ function namedClassMembers(member: string): string[] {
 		const marker = LITERAL_MARKS[inner];
 		return marker ? [marker] : [member];
 	}
-	return /^(punct|graph|print)$/.test(inner)
+	return /^(punct|graph|print|ascii)$/.test(inner)
 		? [member, ...Object.values(LITERAL_MARKS)]
 		: [member];
 }

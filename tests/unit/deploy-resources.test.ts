@@ -323,6 +323,26 @@ describe("Spec: Resource selection and matching", () => {
 		assert.ok(!expansion.selects("{a,b}/x.bpmn"));
 	});
 
+	// `[:print:]` and a negated `[:graph:]` are left out: `path.matchesGlob`
+	// itself mis-evaluates them (`[[:print:]]` rejects `x`, `[![:graph:]]`
+	// accepts it), so there is no consistent behaviour to preserve.
+	for (const [name, negatedToo] of [
+		["punct", true],
+		["graph", false],
+		["ascii", true],
+	] as const) {
+		test(`a [:${name}:] class still matches the punctuation the matcher rewrites`, () => {
+			const s = compileDeployResources([`[[:${name}:]]a.bpmn`]);
+			const negated = compileDeployResources([`[![:${name}:]]a.bpmn`]);
+			for (const c of ["{", "}", ",", "[", "]", "-", "\\"]) {
+				assert.ok(s.selects(`${c}a.bpmn`), `${c}a.bpmn`);
+				if (negatedToo) {
+					assert.ok(!negated.selects(`${c}a.bpmn`), `negated ${c}a.bpmn`);
+				}
+			}
+		});
+	}
+
 	test("an escaped comma stays inside its brace alternative ({a\\,b,c})", () => {
 		const s = compileDeployResources(["res/{a\\,b,c}/*.bpmn"]);
 		assert.ok(s.selects("res/a,b/x.bpmn"));
