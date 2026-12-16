@@ -88,8 +88,10 @@ function readUserFile(path: string, field: string): Buffer {
 }
 
 /**
- * `JSON.parse` that refuses an integer literal JavaScript cannot represent
- * exactly (beyond Number.MAX_SAFE_INTEGER), instead of rounding it.
+ * `JSON.parse` that refuses an integer literal c8ctl cannot send exactly,
+ * instead of rounding it: one beyond ±Number.MAX_SAFE_INTEGER written with
+ * more than 15 significant digits, or one that overflows (see
+ * `losesIntegerPrecision`). The bound is Number.MAX_SAFE_INTEGER, not int64.
  */
 function parseExactJson(text: string, field: string): unknown {
 	const reviver = (
@@ -158,7 +160,7 @@ class UnsafeIntegerError extends Error {
 }
 
 function unsafeIntegerMessage(where: string, digits: string): string {
-	return `${where}: ${digits} is not finite or is outside the range c8ctl can send exactly (±${Number.MAX_SAFE_INTEGER})`;
+	return `${where}: ${digits} is not finite or is outside the range c8ctl can send exactly (beyond ±${Number.MAX_SAFE_INTEGER} only with at most 15 significant digits)`;
 }
 
 /** Parse `--body`: inline JSON, or `@<path>` to read JSON from a file. */

@@ -1561,6 +1561,9 @@ describe("extension lifecycle through the CLI", () => {
 			["--size", "9007199254740993"],
 			["--size", "99999999999999999999999"],
 			["--size", "-9007199254740993"],
+			// Boundary: one past ±Number.MAX_SAFE_INTEGER.
+			["--size", "9007199254740992"],
+			["--size", "-9007199254740992"],
 			["--body", '{"name":"b","size":2251799813686031123}'],
 			["--tags", "[9007199254740993]"],
 			["--body", '{"name":"b","size":9007199254740993.0}'],
@@ -1583,7 +1586,24 @@ describe("extension lifecycle through the CLI", () => {
 			);
 			assert.strictEqual(rejected.status, 1, args.join(" "));
 			assert.match(rejected.stderr, /outside the range c8ctl can send exactly/);
+			assert.match(
+				rejected.stderr,
+				/beyond ±9007199254740991 only with at most 15 significant digits/,
+			);
 			assert.strictEqual(requests.length, before, "nothing is sent");
+		}
+		// Boundary: ±Number.MAX_SAFE_INTEGER and one inside are sent exactly.
+		for (const edge of [
+			"-9007199254740991",
+			"9007199254740990",
+			"-9007199254740990",
+		]) {
+			await ok("widgets", "gadgets", "create", "--name", "a", "--size", edge);
+			assert.strictEqual(
+				JSON.parse(requests.at(-1)?.body ?? "").size,
+				Number(edge),
+				edge,
+			);
 		}
 		await ok(
 			"widgets",
