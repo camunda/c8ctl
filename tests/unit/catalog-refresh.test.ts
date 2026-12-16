@@ -27,6 +27,7 @@ import {
 	callOperationRequest,
 	clusterSpecBases,
 	getApiCatalogStatus,
+	MAX_CATALOG_SPEC_BYTES,
 	refreshApiCatalog,
 	resetApiCatalog,
 	withTenantDefault,
@@ -247,6 +248,9 @@ describe("API catalog refresh", () => {
 				res.end(JSON.stringify({ method: req.method, url: req.url, body }));
 			});
 		});
+		// Refreshing a large spec holds the event loop for seconds; keep the
+		// idle keep-alive socket open across it so the next request reuses it.
+		server.keepAliveTimeout = 60_000;
 		port = await listenOnLoopback(server);
 		dir = mkdtempSync(join(tmpdir(), "c8ctl-catalog-test-"));
 	});
@@ -908,22 +912,102 @@ describe("API catalog refresh", () => {
 			}
 		});
 
-		test("--spec <url> checks a spec with a 250,000-entry enum without a RangeError", async () => {
-			const values = Array.from({ length: 250_000 }, (_, i) => i).join(",");
-			clusterDocOverride = `{"openapi":"3.0.3","info":{"title":"x","version":"1"},"paths":{},"components":{"schemas":{"E":{"type":"integer","enum":[${values}]}}}}`;
+		test("--spec <url> refreshes a valid spec whose parameter has a 200,000-value enum", async () => {
+			const values = Array.from({ length: 200_000 }, (_, i) => `c${i}`);
+			clusterDocOverride = {
+				openapi: "3.0.3",
+				info: { title: "x", version: "1" },
+				paths: {
+					"/colors/{color}": {
+						get: {
+							operationId: "getColor",
+							summary: "Get a color",
+							tags: ["Color"],
+							parameters: [
+								{
+									name: "color",
+									in: "path",
+									required: true,
+									schema: { $ref: "#/components/schemas/Color" },
+								},
+								{
+									name: "shade",
+									in: "query",
+									required: false,
+									schema: { $ref: "#/components/schemas/Color" },
+								},
+							],
+							responses: { "200": { description: "ok" } },
+						},
+					},
+				},
+				components: {
+					schemas: { Color: { type: "string", enum: values } },
+				},
+			};
 			try {
+				// Must succeed: a large enum is valid, not a DoS.
 				await refreshApiCatalog(
 					{
 						namespace: "cluster-api",
 						spec: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
 					},
 					{ dataDir },
-				).catch((error: unknown) => {
-					assert.ok(!(error instanceof RangeError), String(error));
-				});
+				);
 			} finally {
 				clusterDocOverride = undefined;
 			}
+			const read = readCatalogCache("cluster-api", dataDir);
+			assert.strictEqual(read.kind, "cache");
+			const op =
+				read.kind === "cache"
+					? read.cache.operations.find((o) => o.operationId === "getColor")
+					: undefined;
+			assert.ok(op, "getColor is in the refreshed catalog");
+			assert.deepStrictEqual(
+				op.queryParams.map((q) => q.name),
+				["shade"],
+			);
+			// The enum's values are usable: the last one goes out as sent.
+			const last = values[values.length - 1];
+			const result = await callOperationByName(
+				{
+					target: target(),
+					operation: "getColor",
+					input: { color: last, shade: values[0] },
+				},
+				{ dataDir },
+			);
+			assert.deepStrictEqual(result, {
+				method: "GET",
+				url: `/v2/colors/${last}?shade=${values[0]}`,
+				body: "",
+			});
+		});
+
+		test("--spec <url> refuses an oversized spec with a clear, bounded error", async () => {
+			clusterDocOverride = `{"openapi":"3.0.3","info":{"title":"x","version":"1"},"paths":{},"x":"${"a".repeat(MAX_CATALOG_SPEC_BYTES)}"}`;
+			try {
+				await assert.rejects(
+					refreshApiCatalog(
+						{
+							namespace: "cluster-api",
+							spec: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+						},
+						{ dataDir },
+					),
+					(error: unknown) =>
+						error instanceof C8ctlError &&
+						error.code === "response-too-large" &&
+						!(error instanceof RangeError),
+				);
+			} finally {
+				clusterDocOverride = undefined;
+			}
+			assert.notStrictEqual(
+				readCatalogCache("cluster-api", dataDir).kind,
+				"cache",
+			);
 		});
 
 		test("--from-cluster bundles the served 8.11 document and keeps the tenant default", async () => {
