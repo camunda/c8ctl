@@ -595,6 +595,63 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		],
 	},
 	{
+		name: "escaped bangs stay literal across brace alternatives",
+		patterns: ["res/{\\!,foo}(bar).bpmn"],
+		expect: [
+			["res/!(bar).bpmn", true],
+			["res/foo(bar).bpmn", true],
+			["res/unrelated.bpmn", false],
+		],
+	},
+	{
+		name: "dollar-prefixed brace groups stay literal",
+		patterns: ["\x24{draft,final}.bpmn"],
+		expect: [
+			["\x24{draft,final}.bpmn", true],
+			["draft.bpmn", false],
+			["final.bpmn", false],
+		],
+	},
+	{
+		name: "literal marker characters do not collide with translated punctuation",
+		patterns: [
+			"p\\\\*.bpmn",
+			"p\\{*.bpmn",
+			"p\\}*.bpmn",
+			"p,*.bpmn",
+			"p!*.bpmn",
+		],
+		expect: [
+			["p\\name.bpmn", true],
+			["p\uE001name.bpmn", false],
+			["p{name.bpmn", true],
+			["p\uE002name.bpmn", false],
+			["p}name.bpmn", true],
+			["p\uE003name.bpmn", false],
+			["p,name.bpmn", true],
+			["p\uE004name.bpmn", false],
+			["p!name.bpmn", true],
+			["p\uE005name.bpmn", false],
+		],
+	},
+	{
+		name: "literal marker patterns stay distinct from translated punctuation",
+		patterns: ["p\uE004name.bpmn"],
+		expect: [
+			["p\uE004name.bpmn", true],
+			["p,name.bpmn", false],
+			["p\uE003name.bpmn", false],
+		],
+	},
+	{
+		name: "literal dot marker does not match dot-prefixed names",
+		patterns: [".dot.bpmn"],
+		expect: [
+			[".dot.bpmn", true],
+			["\uE000dot.bpmn", false],
+		],
+	},
+	{
 		name: "POSIX punct class matches braces and backslash ([[:punct:]]a.bpmn)",
 		patterns: ["[[:punct:]]a.bpmn"],
 		expect: [

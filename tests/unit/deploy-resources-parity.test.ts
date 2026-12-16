@@ -30,6 +30,7 @@ import {
 	basenames,
 	buildParityProject,
 	CLI_ERROR_SIGNATURE,
+	createProject,
 	deployDryRun,
 	loadParityCases,
 } from "../utils/deploy-resources.ts";
@@ -89,6 +90,17 @@ describe("deployResources parity fixtures: resolver selects the expected paths",
 			assert.deepStrictEqual(await resolve(), [...c.expected.selected].sort());
 		});
 	}
+});
+
+test("literal punctuation does not select files whose names contain matcher markers", async () => {
+	const root = createProject(
+		join(workDir, "literal-marker-collision"),
+		{ deployResources: ["p,*.bpmn"] },
+		["p,.bpmn", "p\uE004.bpmn"],
+	);
+	const result = await deployDryRun([root]);
+	assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+	assert.deepStrictEqual(result.names, ["p,.bpmn"]);
 });
 
 describe("deployResources parity fixtures: c8 deploy --dry-run submits the expected set", {

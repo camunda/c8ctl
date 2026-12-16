@@ -46,6 +46,7 @@ import {
 	parseCamundaJson,
 } from "./camunda-json.ts";
 import {
+	decodeLiteralMarkerEscapes,
 	markLiteralChars,
 	matchesGlob,
 	matchesParsedPattern,
@@ -405,7 +406,7 @@ export function compileDeployResources(
 	// Brace groups are expanded so reachability is checked per alternative.
 	const positiveAlternatives = user
 		.filter((p) => !p.negate)
-		.flatMap((p) => p.globs)
+		.flatMap((p) => p.globs.map(decodeLiteralMarkerEscapes))
 		.flatMap(expandBraces);
 
 	return {
@@ -424,6 +425,7 @@ export function compileDeployResources(
 				const reaches =
 					matchesParsedPattern(`${relDir}/`, p) ||
 					p.globs
+						.map(decodeLiteralMarkerEscapes)
 						.flatMap(expandBraces)
 						.some((glob) => globReachesBelow(dirSegments, glob));
 				return reaches ? false : excluded;

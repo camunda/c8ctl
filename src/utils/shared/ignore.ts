@@ -27,6 +27,8 @@ import nodePath, {
 const DEFAULT_PATTERNS = ["node_modules/", "target/", ".git/"];
 
 const C8IGNORE_FILENAME = ".c8ignore";
+const DOT_MARK = "\uE000";
+const LITERAL_MARKER_ESCAPE = "\0";
 
 /** A compiled set of .c8ignore / default patterns. */
 export interface Ignore {
@@ -144,33 +146,25 @@ function trimUnescapedTrailing(raw: string): string {
  */
 export function translateEscapes(pattern: string): string | null {
 	let out = "";
-	// Whether `out` ends in a `!` that is literal (escaped, or a class
-	// reduced to `!`), so that a following `(` must not start an extglob.
-	let literalBang = false;
 	// Open unescaped braces: `true` for a brace expansion (`{a,b}`,
 	// `{1..3}`), kept for the matcher; `false` for a literal brace.
 	const braces: boolean[] = [];
 	for (let i = 0; i < pattern.length; i++) {
 		const c = pattern[i];
 		let piece: string;
-		let bang = false;
 		if (c === "\\") {
 			if (i + 1 >= pattern.length) return null;
 			piece = literalChar(pattern[++i]);
-			bang = piece === "!";
 		} else if (c === "[") {
 			const close = classEnd(pattern, i);
 			if (close === -1) {
 				piece = "[[]";
 			} else {
 				piece = translateClass(pattern.slice(i + 1, close));
-				bang = piece === "!";
 				i = close;
 			}
-		} else if (c === "(" && literalBang) {
-			piece = "[(]";
 		} else if (c === "{") {
-			const expansion = isBraceExpansion(pattern, i);
+			const expansion = pattern[i - 1] !== "$" && isBraceExpansion(pattern, i);
 			braces.push(expansion);
 			piece = expansion ? "{" : LITERAL_MARKS["{"];
 		} else if (c === "}") {
@@ -180,10 +174,9 @@ export function translateEscapes(pattern: string): string | null {
 			// alternatives; any other comma is literal.
 			piece = braces.at(-1) ? "," : LITERAL_MARKS[","];
 		} else {
-			piece = c;
+			piece = c === "!" && pattern[i + 1] === "(" ? c : literalPatternChar(c);
 		}
 		out += piece;
-		literalBang = bang;
 	}
 	return out;
 }
@@ -226,6 +219,7 @@ function isBraceExpansion(pattern: string, start: number): boolean {
 function literalChar(c: string): string {
 	const marker = LITERAL_MARKS[c];
 	if (marker) return marker;
+	if (LITERAL_MARKER_VALUES.has(c)) return encodeLiteralMarker(c);
 	if (/[A-Za-z0-9/!^]/.test(c)) return c;
 	return c === "]" ? "[]]" : `[${c}]`;
 }
@@ -234,18 +228,51 @@ function literalChar(c: string): string {
  * Characters `path.matchesGlob` cannot match literally: a backslash is a
  * separator, braces trigger brace expansion even inside a class, and a comma
  * inside a brace group splits it even inside a class. The pattern spells them
- * as private-use markers, and the path is rewritten with the same markers
- * before matching (see `markLiteralChars`).
+ * as private-use markers, which are remapped per path before matching so a
+ * filename containing the same private-use character stays distinct.
  */
 const LITERAL_MARKS: Record<string, string> = {
 	"\\": "\uE001",
 	"{": "\uE002",
 	"}": "\uE003",
 	",": "\uE004",
+	"!": "\uE005",
 };
 
+const LITERAL_MARKER_VALUES = new Set([
+	DOT_MARK,
+	...Object.values(LITERAL_MARKS),
+]);
+
+function encodeLiteralMarker(c: string): string {
+	return `${LITERAL_MARKER_ESCAPE}${c}`;
+}
+
+function literalPatternChar(c: string): string {
+	return (
+		LITERAL_MARKS[c] ??
+		(LITERAL_MARKER_VALUES.has(c) ? encodeLiteralMarker(c) : c)
+	);
+}
+
 export function markLiteralChars(path: string): string {
-	return path.replace(/[\\{},]/g, (c) => LITERAL_MARKS[c]);
+	return path.replace(/[\\{},!]/g, (c) => LITERAL_MARKS[c]);
+}
+
+/** Replace the escape tokens for literal marker characters in a translated glob. */
+export function decodeLiteralMarkerEscapes(glob: string): string {
+	let decoded = "";
+	for (let i = 0; i < glob.length; i++) {
+		if (
+			glob[i] === LITERAL_MARKER_ESCAPE &&
+			LITERAL_MARKER_VALUES.has(glob[i + 1] ?? "")
+		) {
+			decoded += glob[++i];
+		} else {
+			decoded += glob[i];
+		}
+	}
+	return decoded;
 }
 
 /**
@@ -258,7 +285,7 @@ export function markLiteralChars(path: string): string {
 function splitRange(start: string, end: string): string[] {
 	const from = start.codePointAt(0) ?? 0;
 	const to = end.codePointAt(0) ?? 0;
-	if (from > to) return [LITERAL_MARKS[start] ?? start];
+	if (from > to) return [literalPatternChar(start)];
 	const parts: string[] = [];
 	let runStart = from;
 	const flush = (upTo: number) => {
@@ -267,11 +294,22 @@ function splitRange(start: string, end: string): string[] {
 		const b = String.fromCodePoint(upTo);
 		parts.push(upTo === runStart ? a : `${a}-${b}`);
 	};
-	for (const special of [",", "-", "[", "\\", "]", "{", "}"]) {
+	for (const special of [
+		"!",
+		",",
+		"-",
+		"[",
+		"\\",
+		"]",
+		"{",
+		"}",
+		DOT_MARK,
+		...Object.values(LITERAL_MARKS),
+	]) {
 		const code = special.codePointAt(0) ?? 0;
 		if (code < from || code > to) continue;
 		flush(code - 1);
-		parts.push(LITERAL_MARKS[special] ?? special);
+		parts.push(literalPatternChar(special));
 		runStart = code + 1;
 	}
 	flush(to);
@@ -288,7 +326,11 @@ function namedClassMembers(member: string): string[] {
 	const inner = member.slice(2, -2);
 	if (member[1] !== ":") {
 		const marker = LITERAL_MARKS[inner];
-		return marker ? [marker] : [member];
+		return marker
+			? [marker]
+			: LITERAL_MARKER_VALUES.has(inner)
+				? [encodeLiteralMarker(inner)]
+				: [member];
 	}
 	return /^(punct|graph|print|ascii)$/.test(inner)
 		? [member, ...Object.values(LITERAL_MARKS)]
@@ -343,7 +385,7 @@ function translateClass(body: string): string {
 		} else if (start === "-") {
 			hyphen = true;
 		} else {
-			items.push(LITERAL_MARKS[start] ?? start);
+			items.push(literalPatternChar(start));
 		}
 	}
 	// A literal `[` goes last, where it cannot open a `[:name:]` class with
@@ -380,16 +422,82 @@ export function matchesParsedPattern(
 	path: string,
 	{ globs }: ParsedPattern,
 ): boolean {
-	const marked = markLiteralChars(path);
-	return globs.some((g) => matchesGlob(marked, g));
+	const match = prepareLiteralMatch(path, globs);
+	return match.globs.some((glob) => matchesGlob(match.path, glob));
 }
 
 function matchesPatternEntry(
 	path: string,
 	{ entryGlobs }: ParsedPattern,
 ): boolean {
-	const marked = markLiteralChars(path);
-	return entryGlobs.some((g) => matchesGlobDot(marked, g));
+	const match = prepareLiteralMatch(path, entryGlobs);
+	return match.globs.some((glob) => matchesGlobDot(match.path, glob));
+}
+
+function prepareLiteralMatch(
+	path: string,
+	globs: string[],
+): { path: string; globs: string[] } {
+	const markerValues = [...LITERAL_MARKER_VALUES];
+	const needsRemapping = new Set(
+		markerValues.filter(
+			(marker) =>
+				path.includes(marker) ||
+				globs.some((glob) => glob.includes(encodeLiteralMarker(marker))),
+		),
+	);
+	const unavailable = new Set(
+		[...path, ...globs].flatMap((value) => [...value]),
+	);
+	for (const marker of markerValues) unavailable.add(marker);
+	const remapped = new Map<string, string>();
+	let nextCandidate = 0xe100;
+	for (const marker of needsRemapping) {
+		while (
+			nextCandidate <= 0xf8ff &&
+			unavailable.has(String.fromCharCode(nextCandidate))
+		) {
+			nextCandidate++;
+		}
+		if (nextCandidate > 0xf8ff) {
+			throw new Error(
+				"Unable to safely match path: no unused marker is available",
+			);
+		}
+		const candidate = String.fromCharCode(nextCandidate++);
+		unavailable.add(candidate);
+		remapped.set(marker, candidate);
+	}
+
+	const markedPath = [...path]
+		.map((character) => {
+			const literalMark = LITERAL_MARKS[character];
+			if (literalMark) return remapped.get(literalMark) ?? literalMark;
+			return character === DOT_MARK
+				? (remapped.get(DOT_MARK) ?? character)
+				: character;
+		})
+		.join("");
+	const markedGlobs = globs.map((glob) => {
+		let marked = "";
+		for (let i = 0; i < glob.length; i++) {
+			if (
+				glob[i] === LITERAL_MARKER_ESCAPE &&
+				LITERAL_MARKER_VALUES.has(glob[i + 1] ?? "")
+			) {
+				const sourceMarker = glob[++i];
+				marked +=
+					sourceMarker === DOT_MARK
+						? (remapped.get(sourceMarker) ?? sourceMarker)
+						: sourceMarker;
+			} else {
+				marked += remapped.get(glob[i]) ?? glob[i];
+			}
+		}
+		return marked;
+	});
+
+	return { path: markedPath, globs: markedGlobs };
 }
 
 /**
@@ -401,8 +509,6 @@ function matchesPatternEntry(
  * (`.git/`, `*.log`, `[.]x`) also accepts the marker, so a literal dot still
  * requires a dot in the path.
  */
-const DOT_MARK = "\uE000";
-
 function markDotSegments(path: string): string {
 	return path
 		.split("/")
