@@ -243,6 +243,11 @@ const LITERAL_MARKER_VALUES = new Set([
 	DOT_MARK,
 	...Object.values(LITERAL_MARKS),
 ]);
+type CharacterClassRange = {
+	from: number;
+	to: number;
+	markers: ReadonlySet<string>;
+};
 
 function encodeLiteralMarker(c: string): string {
 	return `${LITERAL_MARKER_ESCAPE}${c}`;
@@ -434,7 +439,7 @@ function matchesPatternEntry(
 	return match.globs.some((glob) => matchesGlobDot(match.path, glob));
 }
 
-function prepareLiteralMatch(
+export function prepareLiteralMatch(
 	path: string,
 	globs: string[],
 ): { path: string; globs: string[] } {
@@ -443,6 +448,9 @@ function prepareLiteralMatch(
 		markerValues.filter(
 			(marker) =>
 				path.includes(marker) ||
+				Object.entries(LITERAL_MARKS).some(([character, value]) => {
+					return value === marker && path.includes(character);
+				}) ||
 				globs.some((glob) => glob.includes(encodeLiteralMarker(marker))),
 		),
 	);
@@ -450,23 +458,24 @@ function prepareLiteralMatch(
 		[...path, ...globs].flatMap((value) => [...value]),
 	);
 	for (const marker of markerValues) unavailable.add(marker);
+	const ranges = globs.flatMap(characterClassRanges);
 	const remapped = new Map<string, string>();
 	let nextCandidate = 0xe100;
 	for (const marker of needsRemapping) {
-		while (
-			nextCandidate <= 0xf8ff &&
-			unavailable.has(String.fromCharCode(nextCandidate))
-		) {
-			nextCandidate++;
-		}
-		if (nextCandidate > 0xf8ff) {
+		const candidate = findLiteralMatchCandidate({
+			unavailable,
+			ranges,
+			start: nextCandidate,
+			marker,
+		});
+		if (!candidate) {
 			throw new Error(
 				"Unable to safely match path: no unused marker is available",
 			);
 		}
-		const candidate = String.fromCharCode(nextCandidate++);
-		unavailable.add(candidate);
-		remapped.set(marker, candidate);
+		nextCandidate = candidate.codePoint + 1;
+		unavailable.add(candidate.candidate);
+		remapped.set(marker, candidate.candidate);
 	}
 
 	const markedPath = [...path]
@@ -498,6 +507,85 @@ function prepareLiteralMatch(
 	});
 
 	return { path: markedPath, globs: markedGlobs };
+}
+
+function findLiteralMatchCandidate({
+	unavailable,
+	ranges,
+	start,
+	marker,
+}: {
+	unavailable: Set<string>;
+	ranges: readonly CharacterClassRange[];
+	start: number;
+	marker: string;
+}): { codePoint: number; candidate: string } | null {
+	for (const [first, last] of [
+		[start, 0xf8ff],
+		[1, 0xffff],
+	]) {
+		for (let codePoint = first; codePoint <= last; codePoint++) {
+			if (codePoint >= 0xd800 && codePoint <= 0xdfff) continue;
+			const candidate = String.fromCodePoint(codePoint);
+			if (
+				!unavailable.has(candidate) &&
+				!/[\\/{},!()[\]*?]/.test(candidate) &&
+				!ranges.some(
+					({ from, to, markers }) =>
+						codePoint >= from && codePoint <= to && !markers.has(marker),
+				)
+			) {
+				return { codePoint, candidate };
+			}
+		}
+	}
+	return null;
+}
+
+function characterClassRanges(glob: string): CharacterClassRange[] {
+	const ranges: CharacterClassRange[] = [];
+	for (let i = 0; i < glob.length; i++) {
+		if (glob[i] !== "[") continue;
+		const close = classEnd(glob, i);
+		if (close === -1) continue;
+		const body = glob.slice(i + 1, close);
+		const markers = new Set(
+			[...LITERAL_MARKER_VALUES].filter((marker) => {
+				const encoded = encodeLiteralMarker(marker);
+				return marker === DOT_MARK
+					? body.includes(encoded)
+					: body.replaceAll(encoded, "").includes(marker);
+			}),
+		);
+		let k = body[0] === "!" || body[0] === "^" ? 1 : 0;
+		if (body[k] === "]") k++;
+		const readChar = (): string => {
+			if (body[k] === "\\" && k + 1 < body.length) {
+				k++;
+			}
+			return body[k++] ?? "";
+		};
+		while (k < body.length) {
+			if (body[k] === "[" && /[:.=]/.test(body[k + 1] ?? "")) {
+				const end = body.indexOf(`${body[k + 1]}]`, k + 2);
+				if (end !== -1) {
+					k = end + 2;
+					continue;
+				}
+			}
+			const start = readChar();
+			if (body[k] !== "-" || k + 1 >= body.length) continue;
+			k++;
+			const end = readChar();
+			const from = start.codePointAt(0);
+			const to = end.codePointAt(0);
+			if (from !== undefined && to !== undefined && from <= to) {
+				ranges.push({ from, to, markers });
+			}
+		}
+		i = close;
+	}
+	return ranges;
 }
 
 /**

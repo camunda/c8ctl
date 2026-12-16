@@ -644,6 +644,25 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		],
 	},
 	{
+		name: "literal punctuation markers stay outside broad Unicode ranges",
+		patterns: ["[\u0080-\uFFFF]*.bpmn"],
+		expect: [
+			[",a.bpmn", false],
+			["!a.bpmn", false],
+			["{a.bpmn", false],
+			["\uE100a.bpmn", true],
+		],
+	},
+	{
+		name: "literal punctuation markers remain in ranges that include them",
+		patterns: ["[\u0001-\uFFFF]*.bpmn"],
+		expect: [
+			[",a.bpmn", true],
+			["!a.bpmn", true],
+			["{a.bpmn", true],
+		],
+	},
+	{
 		name: "literal dot marker does not match dot-prefixed names",
 		patterns: [".dot.bpmn"],
 		expect: [

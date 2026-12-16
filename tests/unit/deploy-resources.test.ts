@@ -323,6 +323,12 @@ describe("Spec: Resource selection and matching", () => {
 		assert.ok(!expansion.selects("{a,b}/x.bpmn"));
 	});
 
+	test("reachability preserves literal marker identity in negated classes", () => {
+		const selector = compileDeployResources(["res/[!\uE004]/*.bpmn"]);
+		assert.ok(selector.selects("res/,/a.bpmn"));
+		assert.ok(selector.couldSelectUnder("res/,"));
+	});
+
 	// `[:print:]` and a negated `[:graph:]` are left out: `path.matchesGlob`
 	// itself mis-evaluates them (`[[:print:]]` rejects `x`, `[![:graph:]]`
 	// accepts it), so there is no consistent behaviour to preserve.
@@ -376,6 +382,19 @@ describe("Spec: Resource selection and matching", () => {
 		const result = await deployDryRun([root]);
 		assert.strictEqual(result.status, 0, result.stderr);
 		assert.deepStrictEqual(result.names, ["ab.bpmn", "c.bpmn"]);
+	});
+
+	test("directory reachability does not prune a literal marker directory selected by a class", async () => {
+		const root = project(
+			{ deployResources: ["res/[!\uE004]/*.bpmn"] },
+			{
+				"res/,/a.bpmn": BPMN("comma"),
+				"res/\uE004/b.bpmn": BPMN("marker"),
+			},
+		);
+		const result = await deployDryRun([root]);
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.deepStrictEqual(result.names, ["a.bpmn"]);
 	});
 
 	test("a negated extglob still selects (resources/!(draft)/*.bpmn)", () => {

@@ -46,12 +46,11 @@ import {
 	parseCamundaJson,
 } from "./camunda-json.ts";
 import {
-	decodeLiteralMarkerEscapes,
-	markLiteralChars,
 	matchesGlob,
 	matchesParsedPattern,
 	type ParsedPattern,
 	parsePattern,
+	prepareLiteralMatch,
 } from "./ignore.ts";
 
 /** Name of the descriptor field. */
@@ -389,6 +388,14 @@ function globReachesBelow(
 	);
 }
 
+function patternReachesBelow(relDir: string, glob: string): boolean {
+	const match = prepareLiteralMatch(relDir, [glob]);
+	const dirSegments = match.path.split("/").filter(Boolean);
+	return expandBraces(match.globs[0]).some((expanded) =>
+		globReachesBelow(dirSegments, expanded),
+	);
+}
+
 /**
  * Compile validated `deployResources` patterns into a selector.
  * Call {@link parseDeployResources} first to validate raw input.
@@ -403,11 +410,7 @@ export function compileDeployResources(
 		.map(parsePattern)
 		.filter((p): p is ParsedPattern => p !== null);
 	const ordered = [...defaults, ...user];
-	// Brace groups are expanded so reachability is checked per alternative.
-	const positiveAlternatives = user
-		.filter((p) => !p.negate)
-		.flatMap((p) => p.globs.map(decodeLiteralMarkerEscapes))
-		.flatMap(expandBraces);
+	const positivePatterns = user.filter((p) => !p.negate);
 
 	return {
 		patterns: [...patterns],
@@ -415,19 +418,13 @@ export function compileDeployResources(
 			// In pattern order: a `!` pattern matching the folder excludes it;
 			// a later positive pattern that matches the folder or can reach
 			// below it cancels that, since it may select files inside.
-			// Segments use the path form the globs were written for (see
-			// `markLiteralChars`), as `matchesParsedPattern` does.
-			const dirSegments = markLiteralChars(relDir).split("/").filter(Boolean);
 			return ordered.reduce<boolean>((excluded, p) => {
 				if (p.negate) {
 					return matchesParsedPattern(`${relDir}/`, p) ? true : excluded;
 				}
 				const reaches =
 					matchesParsedPattern(`${relDir}/`, p) ||
-					p.globs
-						.map(decodeLiteralMarkerEscapes)
-						.flatMap(expandBraces)
-						.some((glob) => globReachesBelow(dirSegments, glob));
+					p.globs.some((glob) => patternReachesBelow(relDir, glob));
 				return reaches ? false : excluded;
 			}, false);
 		},
@@ -438,11 +435,8 @@ export function compileDeployResources(
 				false,
 			),
 		couldSelectUnder: (relDir) => {
-			// Segments use the path form the globs were written for (see
-			// `markLiteralChars`), as `matchesParsedPattern` does.
-			const dirSegments = markLiteralChars(relDir).split("/").filter(Boolean);
-			return positiveAlternatives.some((glob) =>
-				globReachesBelow(dirSegments, glob),
+			return positivePatterns.some((pattern) =>
+				pattern.globs.some((glob) => patternReachesBelow(relDir, glob)),
 			);
 		},
 	};
