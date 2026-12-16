@@ -374,8 +374,13 @@ function nullableWalk(doc: Json, s: Json, w: NullableWalk): boolean {
 		// `not` takes null when its schema refuses it.
 		const hasNot = "not" in s;
 		const notOk = !hasNot || !takesNull(s.not);
+		// `not` alone does not open a schema that `properties` or
+		// `items` already close to null.
+		const shaped = "properties" in s || "items" in s;
 		result =
-			(Array.isArray(variants) || Array.isArray(allOf) || hasNot) &&
+			(Array.isArray(variants) ||
+				Array.isArray(allOf) ||
+				(hasNot && !shaped)) &&
 			notOk &&
 			(!Array.isArray(variants) || variants.some(takesNull)) &&
 			(!Array.isArray(allOf) || allOf.every(takesNull));
@@ -383,9 +388,10 @@ function nullableWalk(doc: Json, s: Json, w: NullableWalk): boolean {
 		w.visiting.delete(s);
 	}
 	// A result that depended on a cut recursion depends on the path, so
-	// only a result reached without one is kept. Shared branches are
+	// only a result reached without one is kept (under `not` a cut can
+	// turn into true, so neither value is safe to keep). Shared branches are
 	// then evaluated once, not once per path that reaches them.
-	if (result || w.cuts === cutsBefore) w.memo.set(s, result);
+	if (w.cuts === cutsBefore) w.memo.set(s, result);
 	return result;
 }
 

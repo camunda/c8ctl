@@ -1786,6 +1786,10 @@ describe("extension lifecycle through the CLI", () => {
 										picky: { type: ["object", "null"], enum: [{ a: 1 }] },
 										negated: { not: { type: "string" } },
 										notnull: { not: { type: ["string", "null"] } },
+										shapednot: {
+											properties: { a: {} },
+											not: { type: "string" },
+										},
 										truthy: true,
 										allyes: { allOf: [true, {}] },
 									},
@@ -1867,6 +1871,7 @@ describe("extension lifecycle through the CLI", () => {
 			["--fixed", /--fixed does not take null/],
 			["--picky", /--picky does not take null/],
 			["--notnull", /--notnull does not take null/],
+			["--shapednot", /--shapednot does not take null/],
 		] as const) {
 			const res = await run("widgets", "labels", "create", "red", flag, "null");
 			assert.strictEqual(res.status, 1, flag);
@@ -1904,6 +1909,7 @@ describe("extension lifecycle through the CLI", () => {
 				"picky",
 				"negated",
 				"notnull",
+				"shapednot",
 				"truthy",
 				"allyes",
 			],
