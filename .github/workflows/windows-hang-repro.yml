@@ -12,9 +12,8 @@ name: Windows hang repro
 # hangs and 0 failures, and no Windows unit shard of test.yml failed in this
 # test file across ~300 runs after the harness merged (2026-12-13..16). A
 # 40-iteration dispatch (run 49663204342) was started as a further attempt.
-# The bounded subprocess waits from
-# https://github.com/camunda/c8ctl/pull/1129 stay in place; if the hang comes
-# back, the timeout note from tests/utils/spawn.ts names the stuck command and
+# The test helpers keep bounding every subprocess wait with a deadline; if the
+# hang comes back, the timeout note from tests/utils/spawn.ts names the stuck command and
 # this workflow can be dispatched again.
 
 on:
