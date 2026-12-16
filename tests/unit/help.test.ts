@@ -682,9 +682,21 @@ describe("Help Module", () => {
 	});
 
 	test("showCommandHelp handles unknown command", async () => {
-		await showVerbDrillDown("unknown");
+		const errors: string[] = [];
+		const originalError = console.error;
+		console.error = (...args: unknown[]) => {
+			errors.push(args.join(" "));
+		};
+		const savedExitCode = process.exitCode;
+		try {
+			await showVerbDrillDown("unknown");
+			assert.strictEqual(process.exitCode, 1);
+		} finally {
+			console.error = originalError;
+			process.exitCode = savedExitCode;
+		}
 
-		const output = consoleLogSpy.join("\n");
+		const output = errors.join("\n");
 		assert.ok(output.includes("No detailed help available"));
 		assert.ok(output.includes("unknown"));
 	});

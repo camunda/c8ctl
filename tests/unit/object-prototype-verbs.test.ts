@@ -32,6 +32,7 @@ describe("Object.prototype words are not verbs", () => {
 	test("help constructor gives the unknown-topic message, no stack trace", async () => {
 		const r = await c8("help", "constructor");
 		const out = r.stdout + r.stderr;
+		assert.strictEqual(r.status, 1, out);
 		assert.ok(!out.includes("TypeError"), out);
 		assert.ok(out.includes("No detailed help available for: constructor"), out);
 	});
