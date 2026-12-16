@@ -1721,6 +1721,7 @@ describe("limbo plugins are adopted (#1049)", {
 		["a directory path", (d: string) => join(d, "src-l")],
 		["a tarball path", (d: string) => join(d, "packs", "qa-a-1.0.0.tgz")],
 		["a Git shorthand", () => "github:org/repo"],
+		["an SCP-style Git URL", () => "git@github.com:org/repo.git"],
 	] as const) {
 		ltest(
 			`store guard: a positional source naming no package (${label}) exempts nothing (#1330)`,

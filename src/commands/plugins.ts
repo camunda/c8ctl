@@ -942,10 +942,14 @@ function addPluginIfFound(
  */
 function isPackageNameSpec(spec: string): boolean {
 	const match =
-		/^((?:@[a-z0-9~][a-z0-9._~-]*\/)?[a-z0-9~][a-z0-9._~-]*)(?:@.*)?$/i.exec(
+		/^((?:@[a-z0-9~][a-z0-9._~-]*\/)?[a-z0-9~][a-z0-9._~-]*)(?:@(.*))?$/i.exec(
 			spec,
 		);
 	if (!match) return false;
+	// A version, range or tag never holds `:` or `/`; a tail that does is a
+	// source (`git@github.com:org/repo.git`), except an `npm:` alias.
+	const tail = match[2] ?? "";
+	if (/[:/]/.test(tail) && !tail.startsWith("npm:")) return false;
 	const name = match[1] ?? "";
 	return !/\.(?:tgz|tar|tar\.gz)$/i.test(name);
 }
