@@ -571,6 +571,51 @@ describe("credential redaction in nested causes and quoted values", () => {
 		);
 	});
 
+	test("header tuples and native Request/Response causes are checked", () => {
+		const wrap = (cause: unknown) => new Error("request failed", { cause });
+		const token = ["Bearer", "CANARY"].join(" ");
+		assert.equal(
+			causeChainNeedsRedaction(wrap({ headers: [["Authorization", token]] })),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(wrap({ headers: [["Cookie", "a=b"]] })),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(wrap({ headers: [["accept", "json"]] })),
+			false,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(
+				wrap(
+					new Request("http://localhost/", {
+						headers: { Authorization: token },
+					}),
+				),
+			),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(
+				new Error("x", {
+					cause: new Request("http://localhost/?access_token=abc"),
+				}),
+			),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(
+				wrap(new Response(null, { headers: { "Set-Cookie": "s=1" } })),
+			),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(wrap(new Request("http://localhost/"))),
+			false,
+		);
+	});
+
 	test("throwing getters on credential-named properties fail closed", () => {
 		for (const name of ["password", "Authorization", "cause", "errors"]) {
 			const cause = {};

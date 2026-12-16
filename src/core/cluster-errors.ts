@@ -119,6 +119,19 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 			seen.add(value);
 			const members: unknown[] = value;
 			if (members.length > MAX_ERRORS) return true;
+			// A name/value tuple (`[["Authorization", "Bearer …"]]`, the
+			// array form of headers): a credential name with a value counts,
+			// since traversing its members alone would separate the two.
+			const [name, item] = members;
+			if (
+				members.length === 2 &&
+				typeof name === "string" &&
+				(isSecretKeyName(name) || CREDENTIAL_HEADER.test(name)) &&
+				item !== undefined &&
+				item !== null &&
+				item !== ""
+			)
+				return true;
 			for (const member of members)
 				queue.push({ value: member, depth: depth + 1 });
 			continue;
@@ -127,6 +140,24 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 		// own-property walk below cannot see: check its serialized form.
 		if (value instanceof URL) {
 			if (needs(value.href)) return true;
+			continue;
+		}
+		// A native Request or Response keeps its URL and headers in
+		// inherited accessors over internal state: check the URL and
+		// traverse the headers.
+		if (
+			(typeof Request !== "undefined" && value instanceof Request) ||
+			(typeof Response !== "undefined" && value instanceof Response)
+		) {
+			if (seen.has(value)) continue;
+			if (depth >= MAX_DEPTH || seen.size >= MAX_LINKS) return true;
+			seen.add(value);
+			try {
+				if (needs(value.url)) return true;
+				queue.push({ value: value.headers, depth: depth + 1 });
+			} catch {
+				return true;
+			}
 			continue;
 		}
 		// Map, Set, Headers and URLSearchParams keep their entries in
