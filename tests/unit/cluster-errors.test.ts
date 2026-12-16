@@ -518,6 +518,41 @@ describe("credential redaction in nested causes and quoted values", () => {
 		assert.equal(causeChainNeedsRedaction(clean), false);
 	});
 
+	test("Headers, URLSearchParams, Map and Set entries are checked", () => {
+		const wrap = (cause: unknown) => new Error("request failed", { cause });
+		assert.equal(
+			causeChainNeedsRedaction(
+				wrap({ headers: new Headers({ authorization: "Bearer s3cr3t" }) }),
+			),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(
+				wrap({ params: new URLSearchParams("client_secret=abc") }),
+			),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(wrap({ m: new Map([["password", "pw"]]) })),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(
+				wrap({ s: new Set(["https://u:p@h.example/"]) }),
+			),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(
+				wrap({
+					headers: new Headers({ accept: "application/json" }),
+					params: new URLSearchParams("page=1"),
+				}),
+			),
+			false,
+		);
+	});
+
 	test("object-valued errors with a credential drop the cause", () => {
 		const outer = new Error("request failed", {
 			cause: { errors: { clientSecret: "abc" } },

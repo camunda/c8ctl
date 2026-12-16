@@ -82,6 +82,10 @@ export function redactSecretText(text: string): string {
 	return redactUrlsInText(applyRedactionSpans(text, spans));
 }
 
+/** Header names whose value is a credential (`Authorization`, `Cookie`, …). */
+const CREDENTIAL_HEADER =
+	/^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)$/i;
+
 /**
  * Whether any link of the error's `cause` chain (including the members of
  * an `AggregateError`, nested) carries text that `redactSecretText` would
@@ -123,6 +127,40 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 		// own-property walk below cannot see: check its serialized form.
 		if (value instanceof URL) {
 			if (needs(value.href)) return true;
+			continue;
+		}
+		// Map, Set, Headers and URLSearchParams keep their entries in
+		// internal slots too: check each key (a credential name, or text
+		// that needs redaction) and traverse each value under the limits.
+		if (
+			value instanceof Map ||
+			value instanceof Set ||
+			value instanceof URLSearchParams ||
+			(typeof Headers !== "undefined" && value instanceof Headers)
+		) {
+			if (seen.has(value)) continue;
+			if (depth >= MAX_DEPTH || seen.size >= MAX_LINKS) return true;
+			seen.add(value);
+			let count = 0;
+			try {
+				for (const entry of value) {
+					if (++count > MAX_ERRORS) return true;
+					const [key, item]: unknown[] =
+						value instanceof Set ? [undefined, entry] : entry;
+					if (
+						typeof key === "string" &&
+						(isSecretKeyName(key) || CREDENTIAL_HEADER.test(key)) &&
+						item !== undefined &&
+						item !== null &&
+						item !== ""
+					)
+						return true;
+					if (needs(key)) return true;
+					queue.push({ value: item, depth: depth + 1 });
+				}
+			} catch {
+				return true;
+			}
 			continue;
 		}
 		if (!isRecord(value) || seen.has(value)) continue;
