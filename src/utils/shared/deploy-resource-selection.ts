@@ -83,11 +83,13 @@ function patternProblem(pattern: string): string | null {
 	// A single leading `/` is the gitignore root anchor (same as .c8ignore),
 	// not an absolute path. Absolute paths that cannot be anchors are
 	// invalid: a Windows drive letter, a UNC root (`//server`, `\\server`)
-	// or any leading backslash.
+	// or a backslash-rooted path (`\resources\**`). A leading backslash that
+	// escapes a character with a meaning at the start of a pattern (`\#`,
+	// `\!`, `\*`, `\?`, `\[`, `\{`) is a gitignore escape, not a path root.
 	if (
 		/^[A-Za-z]:/.test(body) ||
 		body.startsWith("//") ||
-		body.startsWith("\\")
+		/^\\(?![#!*?[{])/.test(body)
 	) {
 		return "patterns are relative to the project root; drive-letter, UNC and backslash-rooted paths are not allowed (a leading / anchors the pattern to the project root)";
 	}

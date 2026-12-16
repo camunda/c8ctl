@@ -1,0 +1,6 @@
+#notes.bpmn
+!draft.bpmn
+[x].bpmn
+x.bpmn
+notes.bpmn
+draft.bpmn

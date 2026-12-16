@@ -37,7 +37,7 @@ Selects which files in the project are its resources, using an array of glob pat
 
 Patterns use the same syntax as [`.c8ignore`](development-workflows.md#exclude-files-with-c8ignore), a subset of [`.gitignore`](https://git-scm.com/docs/gitignore), but reversed: patterns **select** files instead of excluding them.
 
-- Patterns are relative to the project root and use `/` separators. `..`, Windows drive letters (`C:/...`), UNC paths (`//server/...`) and paths starting with a backslash are invalid.
+- Patterns are relative to the project root and use `/` separators. `..`, Windows drive letters (`C:/...`), UNC paths (`//server/...`) and backslash-rooted paths (`\resources\**`) are invalid. A leading backslash that escapes `#`, `!`, `*`, `?`, `[` or `{` is a pattern escape, as in `.c8ignore`: `\#notes.bpmn` selects the file `#notes.bpmn`.
 - A pattern without a `/` at the start or in the middle matches at any depth (`*.bpmn`, `drafts/`). A leading `/` anchors the pattern to the project root, as in `.c8ignore` and `.gitignore`: `/process.bpmn` selects only the root file, while `process.bpmn` also selects `sub/process.bpmn`. A pattern with a `/` in the middle is anchored too (`resources/**`). A leading `/` is never a file system path: `/Users/me/project/**` is a root-anchored pattern that simply matches nothing. A directory pattern such as `resources/` selects everything inside matching directories.
 - Prefix a pattern with `!` to deselect matches.
 - Selection starts empty. Patterns apply in order, and the last matching pattern wins for each file.

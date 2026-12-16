@@ -361,6 +361,10 @@ describe("Spec: Resource selection and matching", () => {
 		["a leading ..", "../shared/**"],
 		["an embedded ..", "resources/../../shared/**"],
 		["a .. hidden by trailing whitespace", "resources/.. "],
+		["a backslash-rooted Windows path", "\\resources\\**"],
+		["a backslash UNC root", "\\\\server\\share\\**"],
+		["a backslash followed by a slash", "\\/resources/**"],
+		["a negated backslash-rooted path", "!\\resources\\drafts"],
 	] as const) {
 		test(`"Containment: patterns are project-root-relative; absolute paths and .. are invalid" — ${label} fails without deploying`, async () => {
 			const root = project(
@@ -373,6 +377,37 @@ describe("Spec: Resource selection and matching", () => {
 				await deployDryRun([root]),
 				CLI_ERROR_SIGNATURE["invalid-config"],
 			);
+		});
+	}
+
+	for (const [label, pattern, selected, unselected] of [
+		["\\#", "\\#notes.bpmn", "#notes.bpmn", "notes.bpmn"],
+		["\\!", "\\!draft.bpmn", "!draft.bpmn", "draft.bpmn"],
+		["\\[", "\\[x].bpmn", "[x].bpmn", "x.bpmn"],
+		["\\{", "\\{a,b}.bpmn", "{a,b}.bpmn", "a.bpmn"],
+		["negated \\#", "!\\#notes.bpmn", undefined, "#notes.bpmn"],
+	] as const) {
+		test(`"same syntax as .c8ignore" — a leading ${label} escape is valid and selects the literal name`, async () => {
+			const patterns = pattern.startsWith("!")
+				? ["*.bpmn", pattern]
+				: [pattern];
+			const root = project(
+				{ deployResources: patterns },
+				{
+					[unselected]: BPMN("unselected"),
+					...(selected ? { [selected]: BPMN("selected") } : {}),
+					"other.bpmn": BPMN("other"),
+				},
+			);
+			const result = await deployDryRun([root]);
+			assert.strictEqual(result.status, 0, result.stderr);
+			assert.deepStrictEqual(
+				result.names,
+				selected ? [selected] : ["other.bpmn"],
+			);
+			const s = compileDeployResources(patterns);
+			if (selected) assert.ok(s.selects(selected));
+			assert.ok(!s.selects(unselected));
 		});
 	}
 

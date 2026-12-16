@@ -1,0 +1,5 @@
+{
+  "description": "A leading backslash escapes a character that would otherwise start a comment, a negation or a pattern: \\#, \\! and \\[ select the literal names, as in .c8ignore.",
+  "spec": "deployResources matching uses the same pattern engine and syntax as c8ctl's .c8ignore implementation (gitignore subset), evaluated relative to the project root with / separators.",
+  "selected": ["!draft.bpmn", "#notes.bpmn", "[x].bpmn"]
+}

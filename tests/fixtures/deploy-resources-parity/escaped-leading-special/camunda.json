@@ -1,0 +1,7 @@
+{
+  "deployResources": [
+    "\\#notes.bpmn",
+    "\\!draft.bpmn",
+    "\\[x].bpmn"
+  ]
+}

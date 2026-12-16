@@ -54,8 +54,10 @@ or, for a case that must fail without deploying anything:
   - `invalid-config`: a `camunda.json` that is not valid JSON or whose top
     level is not an object, a wrong field type, a wrong entry type, or an
     invalid pattern (empty, a bare `!`, a `#` comment, a drive letter, a UNC root
-    such as `//server`, a leading backslash, or containing `..`). A single
-    leading `/` is not invalid: it anchors the pattern to the project root.
+    such as `//server`, a backslash-rooted path such as `\resources`, or
+    containing `..`). A single leading `/` is not invalid: it anchors the
+    pattern to the project root. A leading backslash before `#`, `!`, `*`,
+    `?`, `[` or `{` is not invalid either: it escapes that character.
   - `empty-selection`: the final selection is empty.
 
   Tools word their own messages; only the error class must match.
@@ -69,7 +71,7 @@ or, for a case that must fail without deploying anything:
 | `defaults-*`, `broad-wildcard*`, `explicit-file-below-default-exclusion` | Default exclusions (`node_modules/`, `target/`, `.git/`, root `camunda.json`) and how a matching positive pattern overrides them. |
 | `hidden-*` | Hidden-file rule. |
 | `descendant-reinclusion` | Positive patterns select descendants directly and re-include below an excluded directory. |
-| `gitignore-syntax`, `repeated-separator`, `dot-segment`, `leading-slash-*` | Syntax inherited from the `.c8ignore` engine, including the leading-`/` root anchor. Repeated `/` separators and inner `.` segments are collapsed by the matcher, and directory discovery must agree with it. |
+| `gitignore-syntax`, `escaped-leading-special`, `repeated-separator`, `dot-segment`, `leading-slash-*` | Syntax inherited from the `.c8ignore` engine, including the leading-`/` root anchor. Repeated `/` separators and inner `.` segments are collapsed by the matcher, and directory discovery must agree with it. |
 | `unmatched-pattern-ignored`, `c8ignore-ignored-when-field-present`, `c8ignore-unreadable-when-field-present`, `nested-project-not-excluded` | Ignored inputs. With `deployResources`, `.c8ignore` is not read at all, so a directory named `.c8ignore` does no harm. |
 | `invalid-*`, `empty-*` | Validation errors. |
 | `bom-utf8`, `bom-utf16le` | `camunda.json` starts with a UTF-8 or UTF-16LE byte-order mark; tools must decode it (a `.gitattributes` keeps these bytes unconverted). |
