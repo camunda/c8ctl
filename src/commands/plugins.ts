@@ -239,8 +239,8 @@ export const loadPluginCommand = defineCommand(
 					pluginsDir,
 					flags.force,
 					undefined,
-					// null when the source does not name its package; the
-					// classification never blocks the load (see the guard).
+					// null when the source does not name its package: it may
+					// replace any registered plugin (see the guard).
 					getPackageNameFromSourceUrl(fromUrl),
 				);
 
@@ -289,15 +289,16 @@ export const loadPluginCommand = defineCommand(
 
 				// The installed directory is the spec without a version or alias
 				// target: `foo@1`, `@s/foo@1` and `alias@npm:real@1` -> `alias`.
-				// A positional source that does not name its package (a path or
-				// Git shorthand) is never blocked for that alone: like an unnamed
-				// --from source, registered plugins' dependencies stay exempt.
+				// A positional source that does not name its package (a path, an
+				// archive or Git shorthand) may replace any registered plugin,
+				// like an unnamed --from source.
 				const named = packageNameOfSpec(packageName);
 				assertNoUnknownSourcePlugins(
 					logger,
 					pluginsDir,
 					flags.force,
 					named ?? undefined,
+					named,
 				);
 				logger.info(`Loading plugin: ${packageName}...`);
 				npm({
@@ -942,8 +943,8 @@ const ARCHIVE_SUFFIX = /\.(?:tgz|tzst|tar|tar\.gz|tar\.zst)$/i;
  * `@s/pkg-1.2.3.tgz`, `alias@npm:real@1` -> `alias`), parsed with npm's own
  * spec parser (npm-package-arg), or null for a source npm resolves to a
  * package not known in advance (a path, `github:org/repo`, `org/repo`).
- * A bare archive-like name (`pkg-1.2.3.tgz`) is a valid package name and is
- * treated as naming that package, so it is never misclassified as unnamed.
+ * A bare archive filename (`pkg-1.2.3.tgz`) is a file to npm, so it is
+ * unnamed too: its filename says nothing about the package inside.
  */
 function packageNameOfSpec(spec: string): string | null {
 	let parsed: npa.Result;
@@ -960,13 +961,6 @@ function packageNameOfSpec(spec: string): string | null {
 			parsed.type === "tag")
 	) {
 		return parsed.name;
-	}
-	if (
-		parsed.type === "file" &&
-		!/[\\/:]/.test(spec) &&
-		NPM_PACKAGE_NAME.test(spec)
-	) {
-		return spec;
 	}
 	return null;
 }
@@ -1713,6 +1707,24 @@ function dropStoreManifestEntry(pluginsDir: string, name: string): void {
 }
 
 /**
+ * The store directories npm keeps whichever registered plugin an unnamed
+ * source replaces: those still needed when any single one of them goes.
+ */
+function neededWhicheverPluginIsReplaced(pluginsDir: string): Set<string> {
+	const nodeModulesPath = join(pluginsDir, "node_modules");
+	let needed: Set<string> | undefined;
+	for (const name of scanInstalledPlugins(nodeModulesPath)) {
+		if (!isStorePackageRegistered(name)) continue;
+		const keptWithout = storeDirsNeededByRegisteredPlugins(pluginsDir, name);
+		needed =
+			needed === undefined
+				? keptWithout
+				: new Set([...needed].filter((dir) => keptWithout.has(dir)));
+	}
+	return needed ?? new Set();
+}
+
+/**
  * Refuse to modify the shared plugin store while it holds unregistered
  * (limbo) plugins: an npm install or uninstall reconciles the whole store and
  * could remove or replace them. `target` is the plugin the operation
@@ -1720,9 +1732,9 @@ function dropStoreManifestEntry(pluginsDir: string, name: string): void {
  * the operation goes ahead after a warning. A plugin that a registered
  * plugin depends on does not block: npm keeps it. Dependencies of `target`, or
  * of `replaces` (a plugin the operation may replace), do not count. A
- * `replaces` of null means the source does not name its package: how the
- * source is classified never blocks a load, so the dependencies every
- * registered plugin needs stay exempt and only plugins npm would prune block.
+ * `replaces` of null means the source does not name its package, so it may
+ * replace any registered plugin: a dependency stays exempt only when npm
+ * keeps it whichever registered plugin is replaced (another one needs it).
  */
 function assertNoUnknownSourcePlugins(
 	logger: Logger,
@@ -1738,10 +1750,10 @@ function assertNoUnknownSourcePlugins(
 	);
 	if (blocking.length > 0) {
 		// A dependency of a registered plugin is one npm needs and keeps.
-		const needed = storeDirsNeededByRegisteredPlugins(
-			pluginsDir,
-			replaces ?? undefined,
-		);
+		const needed =
+			replaces === null
+				? neededWhicheverPluginIsReplaced(pluginsDir)
+				: storeDirsNeededByRegisteredPlugins(pluginsDir, replaces);
 		blocking = blocking.filter(
 			(name) => !needed.has(join(nodeModulesPath, ...name.split("/"))),
 		);

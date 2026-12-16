@@ -1503,17 +1503,31 @@ describe("limbo plugins are adopted (#1049)", {
 		);
 	}
 
+	ltest(
+		"store guard: load of a scoped versioned .tgz registry name keeps a registered plugin's dependency exempt",
+		async () => {
+			const dep = "c8ctl-plugin-hoisted-dep";
+			writePlugin(join(dataDir(), "plugins", "node_modules", NAME), NAME, {
+				[dep]: "^1.0.0",
+			});
+			writePlugin(join(dataDir(), "plugins", "node_modules", dep), dep);
+			writeStoreManifest({ [NAME]: "^1.0.0" });
+			writeRegistry([{ name: NAME, source: NAME }]);
+			const r = await run(dataDir(), "load", "plugin", "@scope/pkg-1.2.3.tgz");
+			assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+		},
+	);
+
 	for (const [label, args] of [
 		[
 			"load --from a source without a package name",
 			["--from", "https://example.invalid/plugin.tgz"],
 		],
-		["load of a scoped versioned .tgz registry name", ["@scope/pkg-1.2.3.tgz"]],
-		["load of a versioned .tgz registry name", ["pkg-1.2.3.tgz"]],
+		["load of a bare archive filename", ["pkg-1.2.3.tgz"]],
 		["load of a positional path source", ["./plugin builds/qa.tgz"]],
 	] as const) {
 		ltest(
-			`store guard: ${label} keeps a registered plugin's dependency exempt`,
+			`store guard: ${label} does not exempt a dependency only the plugin it may replace needs`,
 			async () => {
 				const dep = "c8ctl-plugin-hoisted-dep";
 				writePlugin(join(dataDir(), "plugins", "node_modules", NAME), NAME, {
@@ -1523,10 +1537,44 @@ describe("limbo plugins are adopted (#1049)", {
 				writeStoreManifest({ [NAME]: "^1.0.0" });
 				writeRegistry([{ name: NAME, source: NAME }]);
 				const r = await run(dataDir(), "load", "plugin", ...args);
+				assert.match(r.output, /Not modifying the plugin store/);
+			},
+		);
+
+		ltest(
+			`store guard: ${label} keeps a dependency two registered plugins need exempt`,
+			async () => {
+				const dep = "c8ctl-plugin-hoisted-dep";
+				const other = "c8ctl-plugin-other";
+				for (const name of [NAME, other]) {
+					writePlugin(join(dataDir(), "plugins", "node_modules", name), name, {
+						[dep]: "^1.0.0",
+					});
+				}
+				writePlugin(join(dataDir(), "plugins", "node_modules", dep), dep);
+				writeStoreManifest({ [NAME]: "^1.0.0", [other]: "^1.0.0" });
+				writeRegistry([
+					{ name: NAME, source: NAME },
+					{ name: other, source: other },
+				]);
+				const r = await run(dataDir(), "load", "plugin", ...args);
 				assert.doesNotMatch(r.output, /Not modifying the plugin store/);
 			},
 		);
 	}
+
+	ltest(
+		"store guard: a bare archive filename does not exempt a limbo plugin of that name",
+		async () => {
+			const stray = "pkg-1.2.3.tgz";
+			writePlugin(join(dataDir(), "plugins", "node_modules", NAME), NAME);
+			writePlugin(join(dataDir(), "plugins", "node_modules", stray), stray);
+			writeStoreManifest({ [NAME]: "^1.0.0" });
+			writeRegistry([{ name: NAME, source: NAME }]);
+			const r = await run(dataDir(), "load", "plugin", "pkg-1.2.3.tgz");
+			assert.match(r.output, /Not modifying the plugin store/);
+		},
+	);
 
 	ltest(
 		"store guard: load of a source without a package name still blocks on a plugin npm would prune",
@@ -1741,8 +1789,8 @@ describe("limbo plugins are adopted (#1049)", {
 			);
 			assert.strictEqual(load.status, 0, load.output);
 			assert.ok(await resolvesDependency(), "qa-a must resolve qa-b");
-			// qa-b is now limbo, but qa-a (a tarball) needs it and npm keeps it:
-			// loading the directory plugin qa-l passes the guard.
+			// qa-b is now limbo and only qa-a needs it: a directory source names
+			// no package and may replace qa-a, so loading qa-l needs --force.
 			const linked = await runWithEnv(
 				dataDir(),
 				{},
@@ -1750,6 +1798,7 @@ describe("limbo plugins are adopted (#1049)", {
 				"plugin",
 				"--from",
 				pathToFileURL(srcL).href,
+				"--force",
 			);
 			assert.strictEqual(linked.status, 0, linked.output);
 			assert.ok(
@@ -1773,16 +1822,38 @@ describe("limbo plugins are adopted (#1049)", {
 		},
 	);
 
+	for (const [label, spec] of [
+		["a bare .tzst name", "qa-a.tzst"],
+		["a bare .tar.zst name", "qa-a.tar.zst"],
+	] as const) {
+		ltest(
+			`store guard: ${label}, which npm resolves as a registry package, keeps a registered plugin's dependency exempt`,
+			async () => {
+				const { aTgz, resolvesDependency } = await setUpLinkedDependentStore();
+				const load = await runWithEnv(
+					dataDir(),
+					{},
+					"load",
+					"plugin",
+					"--from",
+					pathToFileURL(aTgz).href,
+				);
+				assert.strictEqual(load.status, 0, load.output);
+				const r = await run(dataDir(), "load", "plugin", spec);
+				assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+				assert.ok(await resolvesDependency(), "qa-a must still resolve qa-b");
+			},
+		);
+	}
+
 	for (const [label, source] of [
 		["a directory path", (d: string) => join(d, "src-l")],
 		["a tarball path", (d: string) => join(d, "packs", "qa-a-1.0.0.tgz")],
-		["a bare .tzst archive", () => "qa-a.tzst"],
-		["a bare .tar.zst archive", () => "qa-a.tar.zst"],
 		["a Git shorthand", () => "github:org/repo"],
 		["an SCP-style Git URL", () => "git@github.com:org/repo.git"],
 	] as const) {
 		ltest(
-			`store guard: a positional source naming no package (${label}) is not blocked by a registered plugin's dependency`,
+			`store guard: a positional source naming no package (${label}) does not exempt the dependency of the only plugin it may replace`,
 			async () => {
 				const { aTgz, resolvesDependency } = await setUpLinkedDependentStore();
 				const load = await runWithEnv(
@@ -1795,9 +1866,8 @@ describe("limbo plugins are adopted (#1049)", {
 				);
 				assert.strictEqual(load.status, 0, load.output);
 				const r = await run(dataDir(), "load", "plugin", source(dataDir()));
-				// The classification never blocks a load (only plugins npm would
-				// prune do): qa-b is a dependency registered qa-a keeps.
-				assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+				// The source may be a new qa-a without qa-b, so npm could prune it.
+				assert.match(r.output, /Not modifying the plugin store/);
 				assert.ok(await resolvesDependency(), "qa-a must still resolve qa-b");
 			},
 		);
