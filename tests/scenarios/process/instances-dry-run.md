@@ -511,13 +511,18 @@ exit: 1
 Process instance key or --processDefinitionKey required.
 ```
 
-### manual: a non-numeric key is rejected without a stack trace
-
-Known failing: https://github.com/camunda/c8ctl/issues/1244.
+### a non-numeric key is rejected without a stack trace
 
 ```sh
 c8 cancel pi abc
 ```
 
-Expected after the fix: exit code 1 and a `✗` message saying the process
-instance key must be a number, without "Unexpected error" or a stack trace.
+exit: 1
+
+```expect contains stderr
+Invalid process instance key 'abc': it must be a number
+```
+
+```expect not-contains stderr
+Unexpected error
+```

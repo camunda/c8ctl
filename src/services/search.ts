@@ -30,11 +30,10 @@ import {
 	fetchAllPages,
 } from "../core/index.ts";
 import {
-	buildDateFilter,
+	betweenFilterEntry,
 	hasUnescapedWildcard,
 	matchesCaseInsensitive,
 	matchesCaseSensitive,
-	parseBetween,
 	toStringFilter,
 } from "../utils/index.ts";
 
@@ -49,16 +48,17 @@ const toBigIntSafe = (value: unknown): bigint => {
 	}
 };
 
-function dateRangeFilter(between: string) {
-	const parsed = parseBetween(between);
-	if (!parsed) {
-		throw new C8ctlError(
-			"invalid-input",
-			"Invalid --between value. Expected format: <from>..<to> (e.g. 2024-01-01..2024-12-31, ISO 8601 datetimes, or open-ended: ..2024-12-31 or 2024-01-01..)",
-			{ field: "between" },
-		);
-	}
-	return buildDateFilter(parsed.from, parsed.to);
+function applyBetween(
+	filter: Record<string, unknown>,
+	input: { between?: string; dateField?: string },
+	defaultField: string,
+) {
+	const entry = betweenFilterEntry({
+		between: input.between,
+		dateField: input.dateField,
+		defaultField,
+	});
+	if (entry) filter[entry.field] = entry.filter;
 }
 
 // ─── process definitions ─────────────────────────────────────────────────────
@@ -168,7 +168,7 @@ export interface SearchProcessInstancesInput {
 	parentProcessInstanceKey?: string;
 	/** Process definition ID, case-insensitive. */
 	iid?: string;
-	/** Date range `<from>..<to>`, e.g. `7d` or `2024-01-01..`. */
+	/** Date range `<from>..<to>`, e.g. `2024-01-01..2024-01-31` or `2024-01-01..`. */
 	between?: string;
 	/** Date field `between` filters on. Default: `startDate`. */
 	dateField?: string;
@@ -196,9 +196,7 @@ export function searchProcessInstancesRequest(
 	if (input.parentProcessInstanceKey) {
 		filter.parentProcessInstanceKey = input.parentProcessInstanceKey;
 	}
-	if (input.between) {
-		filter[input.dateField ?? "startDate"] = dateRangeFilter(input.between);
-	}
+	applyBetween(filter, input, "startDate");
 	return {
 		operation: "searchProcessInstances" as const,
 		body: { filter },
@@ -252,7 +250,7 @@ export interface SearchUserTasksInput {
 	elementId?: string;
 	/** Assignee, case-insensitive. */
 	iassignee?: string;
-	/** Date range `<from>..<to>`, e.g. `7d` or `2024-01-01..`. */
+	/** Date range `<from>..<to>`, e.g. `2024-01-01..2024-01-31` or `2024-01-01..`. */
 	between?: string;
 	/** Date field `between` filters on. Default: `creationDate`. */
 	dateField?: string;
@@ -274,9 +272,7 @@ export function searchUserTasksRequest(
 		filter.processDefinitionKey = input.processDefinitionKey;
 	}
 	if (input.elementId) filter.elementId = input.elementId;
-	if (input.between) {
-		filter[input.dateField ?? "creationDate"] = dateRangeFilter(input.between);
-	}
+	applyBetween(filter, input, "creationDate");
 	return { operation: "searchUserTasks" as const, body: { filter } };
 }
 
@@ -330,7 +326,7 @@ export interface SearchIncidentsInput {
 	ierrorMessage?: string;
 	/** Process definition ID, case-insensitive. */
 	iid?: string;
-	/** Creation time range `<from>..<to>`, e.g. `7d` or `2024-01-01..`. */
+	/** Creation time range `<from>..<to>`, e.g. `2024-01-01..2024-01-31` or `2024-01-01..`. */
 	between?: string;
 	/** Also the incidents of the process and decision instances that
 	 *  `processInstanceKey` called. Requires `processInstanceKey`. */
@@ -377,7 +373,7 @@ export function searchIncidentsRequest(
 	if (input.processDefinitionId) {
 		filter.processDefinitionId = toStringFilter(input.processDefinitionId);
 	}
-	if (input.between) filter.creationTime = dateRangeFilter(input.between);
+	applyBetween(filter, { between: input.between }, "creationTime");
 	if (input.includeCalled) {
 		// Camunda 8.8 accepts no filter on this endpoint, not even an empty one.
 		return {
@@ -464,7 +460,7 @@ export interface SearchJobsInput {
 	processDefinitionKey?: string;
 	/** Job type, case-insensitive. */
 	itype?: string;
-	/** Date range `<from>..<to>`, e.g. `7d` or `2024-01-01..`. */
+	/** Date range `<from>..<to>`, e.g. `2024-01-01..2024-01-31` or `2024-01-01..`. */
 	between?: string;
 	/** Date field `between` filters on. Default: `creationTime`. */
 	dateField?: string;
@@ -485,9 +481,7 @@ export function searchJobsRequest(
 	if (input.processDefinitionKey) {
 		filter.processDefinitionKey = input.processDefinitionKey;
 	}
-	if (input.between) {
-		filter[input.dateField ?? "creationTime"] = dateRangeFilter(input.between);
-	}
+	applyBetween(filter, input, "creationTime");
 	return { operation: "searchJobs" as const, body: { filter } };
 }
 
@@ -535,6 +529,13 @@ export interface SearchVariablesInput {
 	ivalue?: string;
 	/** Return full values. Default: values are truncated. */
 	fullValue?: boolean;
+	/**
+	 * Not supported: variables have no date field to filter on. Given, it
+	 * is rejected rather than ignored.
+	 */
+	between?: string;
+	/** Not supported, see `between`. */
+	dateField?: string;
 	/** Maximum number of variables. Default: all. */
 	limit?: number;
 }
@@ -543,6 +544,15 @@ export function searchVariablesRequest(
 	input: SearchVariablesInput,
 	tenantId: string | undefined,
 ) {
+	for (const field of ["between", "dateField"] as const) {
+		if (input[field] !== undefined) {
+			throw new C8ctlError(
+				"invalid-input",
+				`--${field} is not supported for variables: the API has no date field to filter variables on`,
+				{ field },
+			);
+		}
+	}
 	const filter: Record<string, unknown> = { tenantId };
 	if (input.name) filter.name = toStringFilter(input.name);
 	if (input.value) filter.value = toStringFilter(input.value);
@@ -725,6 +735,10 @@ export interface SearchMessageSubscriptionsInput {
 	correlationKey?: string;
 	/** `CREATED`, `CORRELATED`, `DELETED` or `MIGRATED`. */
 	state?: string;
+	/** Date range `<from>..<to>`, e.g. `2024-01-01..2024-01-31` or `2024-01-01..`. */
+	between?: string;
+	/** Date field `between` filters on. Default: `lastUpdatedDate`. */
+	dateField?: string;
 	/** Maximum number of message subscriptions. Default: all. */
 	limit?: number;
 }
@@ -744,6 +758,7 @@ export function searchMessageSubscriptionsRequest(
 		filter.correlationKey = toStringFilter(input.correlationKey);
 	}
 	if (input.state) filter.messageSubscriptionState = input.state;
+	applyBetween(filter, input, "lastUpdatedDate");
 	return {
 		operation: "searchMessageSubscriptions" as const,
 		body: { filter },

@@ -158,27 +158,30 @@ c8 search cluster-variables --name="C8*" --value="*eu*" --scope=TENANT --tenantI
 
 ## Date filters
 
-Cluster variables have no date field, but `list` and `search` accept
-`--between` and `--dateField` and silently send the request without a filter:
-a known bug, https://github.com/camunda/c8ctl/issues/1248. Until it is fixed
-these steps are checked by hand.
+Cluster variables have no date field, but `list` and `search` declare
+`--between` and `--dateField`, so they reject the date filter instead of
+sending the request without it (https://github.com/camunda/c8ctl/issues/1248).
 
-### manual: list cluster-variables rejects a date filter (known bug #1248)
+### list cluster-variables rejects a date filter
 
 ```sh
 c8 list cluster-variables --between=2024-01-01..2024-12-31 --dateField=creationDate
 ```
 
-The command fails with exit code 1 and says that cluster variables cannot be
-filtered by date (or at least warns that `--between` is ignored). Today it
-lists every variable: https://github.com/camunda/c8ctl/issues/1248.
+exit: 1
 
-### manual: search cluster-variables rejects a date filter (known bug #1248)
+```expect contains stderr
+--between is not supported for 'list cluster-variable': this resource has no date field to filter on
+```
+
+### search cluster-variables rejects a date filter
 
 ```sh
 c8 search cluster-variables --between=2024-01-01..2024-12-31 --dateField=creationDate
 ```
 
-The command fails with exit code 1 and says that cluster variables cannot be
-filtered by date (or at least warns that `--between` is ignored). Today it
-lists every variable: https://github.com/camunda/c8ctl/issues/1248.
+exit: 1
+
+```expect contains stderr
+--between is not supported for 'search cluster-variable': this resource has no date field to filter on
+```

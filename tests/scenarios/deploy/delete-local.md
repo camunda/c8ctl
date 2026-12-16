@@ -127,16 +127,21 @@ exit: 1
 ✗ Resource key required. Usage: c8 delete resource <key>
 ```
 
-### manual: A key that is not a number
+### A key that is not a number
 
 ```sh
 c8 delete pd abc
 ```
 
-Known bug https://github.com/camunda/c8ctl/issues/1244: today this prints
-`Unexpected error` with a stack trace. Expected: a one-line error naming the
-invalid key (`Invalid pattern for ProcessDefinitionKey: 'abc'`), no stack
-trace, exit code 1.
+exit: 1
+
+```expect contains stderr
+it must be a number
+```
+
+```expect not-contains stderr
+Unexpected error
+```
 
 ### The cluster cannot be reached
 

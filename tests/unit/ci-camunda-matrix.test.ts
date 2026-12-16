@@ -68,6 +68,15 @@ describe("CI Camunda version matrix (#566)", () => {
 			assert.ok(pin, `assets/c8/${version}/.env must pin CAMUNDA_VERSION`);
 
 			const pinned = pin[1].trim();
+			if (version === "alpha") {
+				// The alpha leg pins a camunda/camunda alpha tag.
+				assert.match(
+					pinned,
+					/^\d+\.\d+\.\d+-alpha\d+$/,
+					`assets/c8/alpha/.env pins CAMUNDA_VERSION=${pinned}, which is not an alpha tag`,
+				);
+				continue;
+			}
 			assert.ok(
 				pinned === version || pinned.startsWith(`${version}.`),
 				`assets/c8/${version}/.env pins CAMUNDA_VERSION=${pinned}, which is not on the ${version} line`,

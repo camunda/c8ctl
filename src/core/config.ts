@@ -1163,9 +1163,35 @@ export function addProfile(profile: Profile, dataDir?: string): void {
 		profiles.push({ ...profile, id });
 	}
 
-	saveProfiles(profiles, dataDir);
+	// Clear the tombstone BEFORE writing 'local': if the state write fails,
+	// nothing is saved, so add reports failure truthfully and a retry does not
+	// hit profile-exists. If the profile write then fails, put the tombstone
+	// back (best effort) so the removed profile is not reseeded.
+	let clearsTombstone = false;
+	if (profile.name === DEFAULT_PROFILE) {
+		try {
+			clearsTombstone = isDefaultProfileRemoved(dataDir);
+		} catch {
+			// Unreadable state.json suppresses seeding just like a tombstone, and
+			// setDefaultProfileRemoved replaces it below: restore a tombstone if
+			// the profile write then fails, so 'local' is not reseeded.
+			clearsTombstone = true;
+		}
+	}
 	if (profile.name === DEFAULT_PROFILE) {
 		setDefaultProfileRemoved(false, dataDir);
+	}
+	try {
+		saveProfiles(profiles, dataDir);
+	} catch (err) {
+		if (clearsTombstone) {
+			try {
+				setDefaultProfileRemoved(true, dataDir);
+			} catch {
+				/* best effort */
+			}
+		}
+		throw err;
 	}
 }
 
