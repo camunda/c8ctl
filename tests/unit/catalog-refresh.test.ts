@@ -887,6 +887,27 @@ describe("API catalog refresh", () => {
 			});
 		}
 
+		test("--spec <url> rejects a YAML 1.1 !!binary scalar before walking it", async () => {
+			clusterDocOverride = `%YAML 1.1\n---\nopenapi: 3.0.3\ninfo: {title: x, version: '1'}\nx: !!binary aGVsbG8gd29ybGQ=\npaths: {}\n`;
+			try {
+				await assert.rejects(
+					refreshApiCatalog(
+						{
+							namespace: "cluster-api",
+							spec: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+						},
+						{ dataDir },
+					),
+					(error: unknown) =>
+						error instanceof C8ctlError &&
+						error.code === "invalid-spec" &&
+						/!!binary/.test(error.message),
+				);
+			} finally {
+				clusterDocOverride = undefined;
+			}
+		});
+
 		test("--spec <url> checks a spec with a 250,000-entry enum without a RangeError", async () => {
 			const values = Array.from({ length: 250_000 }, (_, i) => i).join(",");
 			clusterDocOverride = `{"openapi":"3.0.3","info":{"title":"x","version":"1"},"paths":{},"components":{"schemas":{"E":{"type":"integer","enum":[${values}]}}}}`;

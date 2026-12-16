@@ -409,6 +409,16 @@ function selfContainedSpec(bytes: Uint8Array, url: string): Uint8Array {
 				{ details: { url } },
 			);
 		}
+		if (ArrayBuffer.isView(node) || node instanceof ArrayBuffer) {
+			// A YAML 1.1 `!!binary` scalar parses to a Uint8Array: walking it
+			// with Object.values would allocate one entry per byte. OpenAPI
+			// never needs binary scalars: refuse them before traversal.
+			throw new C8ctlError(
+				"invalid-spec",
+				`The document at ${url} uses a YAML !!binary scalar, which OpenAPI does not allow.`,
+				{ details: { url } },
+			);
+		}
 		if (Array.isArray(node)) {
 			for (const child of node) stack.push(child);
 		} else if (isRecord(node)) {
