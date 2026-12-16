@@ -215,8 +215,8 @@ export async function resolveVersion(
   { preferLocal = false, offline = false, cacheDir, persist = true, includeRecoverable = false } = {},
 ) {
   if (!isVersionAlias(versionSpec)) {
-    // start: a linked local build (#623) in a rolling minor line ("8.10")
-    // wins over the rolling download (#1166).
+    // start: a linked local build in a rolling minor line ("8.10") wins over
+    // the rolling download, so a developer's own build is what runs.
     if (preferLocal && cacheDir && !includeRecoverable && isMinorVersionPattern(versionSpec)) {
       return findLinkedAliasTarget(cacheDir, versionSpec, versionSpec) ?? versionSpec;
     }
@@ -256,7 +256,7 @@ export async function resolveVersion(
     return dynamic[versionSpec];
   }
 
-  // start, remote unavailable: a linked build in the bundled fallback's line still wins (#1166).
+  // start, remote unavailable: a linked build in the bundled fallback's line still wins.
   if (preferLocal && cacheDir && !includeRecoverable && _fallbackAliases[versionSpec]) {
     const linked = findLinkedAliasTarget(cacheDir, _fallbackAliases[versionSpec], versionSpec);
     if (linked) return linked;
@@ -299,8 +299,8 @@ function readLocalAliasMapping(cacheDir, alias, { includeRecoverable = false, pr
  * or a rolling dir that still holds an alpha build ("c8run-8.10/c8run-8.10.0-alpha1").
  */
 function findInstalledAliasTarget(cacheDir, value, alias, { includeRecoverable = false, preferLinked = false } = {}) {
-  // preferLinked (start): a linked local build (#623) matching the target wins
-  // over any downloaded install (#1166). delete/purge never set it.
+  // preferLinked (start): a linked local build matching the target wins over
+  // any downloaded install. delete/purge never set it, so they keep their targets.
   if (preferLinked && !includeRecoverable) {
     const linked = findLinkedAliasTarget(cacheDir, value, alias);
     if (linked) return linked;
@@ -338,9 +338,10 @@ function findInstalledAliasTarget(cacheDir, value, alias, { includeRecoverable =
 }
 
 /**
- * The linked local build (#623) that satisfies an alias or rolling target, or
- * null (#1166). Precedence: a link named exactly `value`, then the highest
- * linked version in the `value` minor line ("8.10.0-SNAPSHOT" for "8.10").
+ * The linked local build that satisfies an alias or rolling target, or null.
+ * Precedence: a link named exactly `value`, then the highest linked version in
+ * the `value` minor line ("8.10.0-SNAPSHOT" for "8.10"); a GA version ranks
+ * above a prerelease of the same release ("8.10.0" over "8.10.0-alpha1").
  * For `stable`, a linked prerelease build never counts. A link without a
  * c8run launcher is skipped.
  */
@@ -358,9 +359,26 @@ export function findLinkedAliasTarget(cacheDir, value, alias) {
   return (
     getInstalledVersionsList(cacheDir)
       .filter((v) => v.startsWith(`${value}.`) || v.startsWith(`${value}-`))
-      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+      .sort((a, b) => compareLinkedVersions(b, a))
       .find(accepts) ?? null
   );
+}
+
+/**
+ * Order versions like semver: release components numerically, then a GA
+ * version above any prerelease of the same release.
+ */
+function compareLinkedVersions(a, b) {
+  const split = (v) => {
+    const i = v.indexOf('-');
+    return i === -1 ? [v, null] : [v.slice(0, i), v.slice(i + 1)];
+  };
+  const [relA, preA] = split(a);
+  const [relB, preB] = split(b);
+  const byRelease = relA.localeCompare(relB, undefined, { numeric: true });
+  if (byRelease !== 0) return byRelease;
+  if (preA === null || preB === null) return preA === preB ? 0 : preA === null ? 1 : -1;
+  return preA.localeCompare(preB, undefined, { numeric: true });
 }
 
 /** Test-only export of findInstalledAliasTarget. */

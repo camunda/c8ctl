@@ -381,7 +381,7 @@ describe("Cluster Plugin – linked local builds", () => {
 		assert.strictEqual(ok.status, 0, ok.stderr);
 		assert.ok(plugin.isLinkedInstall(cacheDir, "8.10.0"));
 	});
-	test("a rolling minor start prefers a linked build in its line (#1166)", async () => {
+	test("a rolling minor start prefers a linked build in its line", async () => {
 		mkdirSync(join(cacheDir, "c8run-8.10"), { recursive: true });
 		writeFileSync(join(cacheDir, "c8run-8.10", C8RUN_BINARY), "");
 		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0-SNAPSHOT");
@@ -400,7 +400,21 @@ describe("Cluster Plugin – linked local builds", () => {
 		);
 	});
 
-	test("an alias start prefers a linked build in its target line (#1166)", async () => {
+	test("a GA link ranks above a prerelease link of the same release", async () => {
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0-alpha1");
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0");
+		assert.strictEqual(
+			plugin.findLinkedAliasTarget(cacheDir, "8.10", "alpha"),
+			"8.10.0",
+		);
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.1-alpha1");
+		assert.strictEqual(
+			plugin.findLinkedAliasTarget(cacheDir, "8.10", "alpha"),
+			"8.10.1-alpha1",
+		);
+	});
+
+	test("an alias start prefers a linked build in its target line", async () => {
 		mkdirSync(join(cacheDir, "c8run-8.10"), { recursive: true });
 		writeFileSync(join(cacheDir, "c8run-8.10", C8RUN_BINARY), "");
 		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0-SNAPSHOT");
@@ -427,7 +441,7 @@ describe("Cluster Plugin – linked local builds", () => {
 		);
 	});
 
-	test("with the Download Center down, only start prefers a linked build in the fallback line (#1166)", async () => {
+	test("with the Download Center down, only start prefers a linked build in the fallback line", async () => {
 		mkdirSync(join(cacheDir, "c8run-8.10"), { recursive: true });
 		writeFileSync(join(cacheDir, "c8run-8.10", C8RUN_BINARY), "");
 		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0-SNAPSHOT");
