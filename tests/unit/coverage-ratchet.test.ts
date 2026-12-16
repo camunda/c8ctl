@@ -26,11 +26,24 @@ describe("coverage ratchet helpers", () => {
 			{ "src/a.ts": 80, "src/b.ts": 50, "src/gone.ts": 10, "src/up.ts": 10 },
 			{ "src/a.ts": 79.6, "src/b.ts": 49, "src/new.ts": 0, "src/up.ts": 20 },
 			0.5,
+			() => false,
 		);
 		assert.deepStrictEqual(result, {
 			drops: [{ file: "src/b.ts", baseline: 50, current: 49 }],
 			added: ["src/new.ts"],
 			raised: 1,
 		});
+	});
+
+	test("compareCoverage treats an existing file missing from the report as 0%", () => {
+		const result = compareCoverage(
+			{ "src/kept.ts": 40, "src/deleted.ts": 40, "src/zero.ts": 0 },
+			{},
+			0.5,
+			(file) => file !== "src/deleted.ts",
+		);
+		assert.deepStrictEqual(result.drops, [
+			{ file: "src/kept.ts", baseline: 40, current: 0 },
+		]);
 	});
 });
