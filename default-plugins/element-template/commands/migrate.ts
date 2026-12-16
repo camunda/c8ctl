@@ -526,7 +526,11 @@ async function runMigrateInternal(
 	);
 	const lineages = (ids: (string | undefined)[]) =>
 		migrationTemplates(pool.pool(ids)).filter((t) => ids.includes(t.id));
-	const toRef = parseTemplateRef(parsed.to);
+	// Rejected HTTP URLs must reach the post-modeler redaction path below.
+	const toRef =
+		parsed.to !== undefined && /^http:\/\//.test(parsed.to)
+			? null
+			: parseTemplateRef(parsed.to);
 	let pinnedTarget: MigrationTemplate | undefined;
 	if (toRef?.kind === "id" && toRef.version !== undefined) {
 		redaction.templates = lineages([templateId, toRef.id]);
