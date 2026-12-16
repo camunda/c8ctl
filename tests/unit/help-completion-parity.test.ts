@@ -192,6 +192,38 @@ describe("help and completion parity across equivalent forms", () => {
 		}
 	});
 
+	test("a plugin namespace keeps subcommands named like built-in verbs", async () => {
+		// `cluster list` is the cluster plugin's, not `list cluster`.
+		const result = await c8(
+			"complete",
+			"--json",
+			"--line",
+			"c8ctl cluster list --",
+		);
+		assert.strictEqual(result.status, 0, result.stderr);
+		const parsed: { candidates: { value: string }[] } = JSON.parse(
+			result.stdout,
+		);
+		const offered = parsed.candidates.map((c) => c.value);
+		for (const flag of ["--all", "--limit"]) {
+			assert.ok(!offered.includes(flag), `${flag} offered for cluster list`);
+		}
+	});
+
+	test("help <plugin namespace> offers no reversed built-in verbs", async () => {
+		const result = await c8(
+			"complete",
+			"--json",
+			"--line",
+			"c8ctl help cluster ",
+		);
+		assert.strictEqual(result.status, 0, result.stderr);
+		const parsed: { candidates: { value: string; kind: string }[] } =
+			JSON.parse(result.stdout);
+		const verbs = parsed.candidates.filter((c) => c.kind === "verb");
+		assert.deepStrictEqual(verbs, []);
+	});
+
 	for (const shell of ["bash", "zsh"]) {
 		test(`${shell}: a multi-target alias gets its own branch with every target's resources`, async () => {
 			const result = await c8("completion", shell);

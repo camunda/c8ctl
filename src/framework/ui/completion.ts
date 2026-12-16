@@ -1464,6 +1464,15 @@ function scanFlagTableFor(verb: string | undefined): Record<string, FlagDef> {
 	return table;
 }
 
+/** Whether `word` names a reachable plugin or extension namespace (not a built-in verb). */
+function isPluginNamespace(word: string): boolean {
+	if (getCommandDef(word)) return false;
+	return (
+		registryEntries().some(([name]) => name === word) ||
+		getPluginCommandsInfo().some((p) => p.commandName === word)
+	);
+}
+
 function unique(values: readonly string[]): string[] {
 	return [...new Set(values)];
 }
@@ -1483,6 +1492,9 @@ function commandPair(
 	const isVerb = infos.some(
 		(v) => v.verb === first || v.aliases.includes(first),
 	);
+	// A plugin or extension namespace keeps its own subcommands, even ones
+	// named like a built-in verb (`cluster list`).
+	if (isPluginNamespace(first)) return { verb: first, resource: second };
 	const resolved = resolveCommandWords(first, second);
 	if (resolved?.resource === first && second !== undefined) {
 		// Resource first. When `first` is a verb itself (`list extension`),
@@ -1691,8 +1703,11 @@ export function completeTokens(
 			for (const value of unique(topicInfos.flatMap((v) => v.resources)))
 				candidates.push({ value, kind: "resource" });
 			const topicVerb = topicInfos[0]?.verb;
+			// A plugin/extension topic is that namespace's help, not resource help.
+			const ownedByNamespace = isPluginNamespace(topic);
 			for (const v of infos) {
 				if (
+					!ownedByNamespace &&
 					v.verb !== topicVerb &&
 					v.resources.includes(topic) &&
 					resolveCommandWords(topic, v.verb)?.verb === v.verb
