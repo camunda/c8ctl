@@ -83,17 +83,34 @@ exit: 1
 {"status":"error","message":"Failed to use profile"
 ```
 
-### manual: which output prints the mode on stdout in JSON mode
+### which output prints the mode on stdout in JSON mode
+
+The mode is the command's answer, so it is printed on stdout (as it is in
+text mode), like `c8 --version`.
 
 ```sh
 c8 which output
 ```
 
-The mode is the command's answer, so it is printed on stdout (as it is in
-text mode): `{"status":"info","message":"json"}`, like `c8 --version`. Known
-bug: in JSON mode it goes to stderr and stdout is empty, and the same holds
-for `c8 which profile`
-(https://github.com/camunda/c8ctl/issues/1254).
+```expect json
+{"status":"info","message":"json"}
+```
+
+```expect exact stderr
+```
+
+### which profile prints the profile on stdout in JSON mode
+
+```sh
+c8 which profile
+```
+
+```expect contains
+{"status":"info","message":
+```
+
+```expect exact stderr
+```
 
 ### C8CTL_OUTPUT_MODE=text overrides the saved JSON mode
 
