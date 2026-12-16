@@ -20,7 +20,7 @@ export const SKIP_SCAN_ROOTS = ["tests"];
 // passed to `test`/`it`/`describe`/`suite` (`t.test`, `test.only` too) still count, so
 // `const posixOnly = { skip: … }` cannot hide a skip.
 const SKIP_SITE =
-	/\b(?:skip|todo)\s*:|[{,]\s*(?:skip|todo)\s*(?=[,}])|\.(?:skip|todo)\s*\(/g;
+	/[{,]\s*(?:skip|todo)\s*:|[{,]\s*(?:skip|todo)\s*(?=[,}])|\.(?:skip|todo)\s*\(/g;
 const RUNNER_CALLEE =
 	/(?:^|[^\w$.]|\.)(?:test|it|describe|suite)(?:\s*\.\s*(?:only|skip|todo))?\s*$/;
 

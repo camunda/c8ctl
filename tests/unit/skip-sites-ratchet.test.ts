@@ -82,9 +82,12 @@ describe("skip-count ratchet", () => {
 					'const list = ["skip", "todo"];',
 					'test("d", () => { const mode = disabled ? "skip" : "run"; });',
 					"test('e', () => { const m = a ? b : 'todo' ; });",
+					"const label = condition ? skip : run;",
+					'test("f", { skip: win ? skip : false });',
+					'test("g", { todo: condition ? todo : false });',
 				].join("\n"),
 			),
-			3,
+			5,
 		);
 	});
 
