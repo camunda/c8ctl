@@ -65,10 +65,40 @@ describe("skip-count ratchet", () => {
 					"const d = /\\.skip\\(/;",
 					'/* test.skip("y")',
 					"   { todo: true } */",
-					`const e = \`\${x ? { skip: true } : {}}\`;`,
+					`const e = \`\${it("z", { skip: true })}\`;`,
 				].join("\n"),
 			),
 			1,
+		);
+	});
+
+	test("counts quoted option names, not quoted values", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'test("a", { "skip": true }, () => {});',
+					"it('b', { 'todo': 'later' });",
+					'test("c", { skip: false, name: "skip" });',
+					'const list = ["skip", "todo"];',
+				].join("\n"),
+			),
+			3,
+		);
+	});
+
+	test("ignores skip options passed to non-runner calls", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					"const lines = filterOutput(out, { skip: isProgressLine });",
+					"helper({ todo });",
+					't.test("x", { skip: true });',
+					'describe("y", { timeout: 5, nested: { a: 1 }, skip }, () => {});',
+					"const posixOnly = { skip: isWin };",
+					'test("z", { ...(reason && { skip: reason }) }, () => {});',
+				].join("\n"),
+			),
+			4,
 		);
 	});
 

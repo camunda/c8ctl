@@ -1,7 +1,7 @@
 /**
  * Counts skip sites in test files for the skip-count ratchet (#668):
  * `{ skip: … }` / `{ todo: … }` options (shorthand `{ skip }` included) and
- * `.skip(` / `.todo(` calls (`test.skip(…)`, `t.skip(…)`, `describe.todo(…)`).
+ * `.skip(` / `.todo(` calls; options passed straight to a non-runner call are not counted; (`test.skip(…)`, `t.skip(…)`, `describe.todo(…)`).
  * Comments, strings, template text and regex literals are not counted. The committed allow-list is `tests/unit/skip-sites.json`.
  */
 
@@ -13,8 +13,50 @@ export const SKIP_SCAN_ROOTS = ["tests"];
 // Property `skip:` / `todo:`, shorthand `{ skip }` / `, todo,`, and
 // `.skip(` / `.todo(` calls. Matched on code with strings, template text,
 // regex literals and comments blanked out (`codeOnly`).
+// An option property is not counted when its object literal is passed directly
+// to a call of something other than a test runner (`filter(out, { skip: fn })`):
+// that is an unrelated `skip` option. Objects stored in variables, spread or
+// passed to `test`/`it`/`describe`/`suite` (`t.test` too) still count, so
+// `const posixOnly = { skip: … }` cannot hide a skip.
 const SKIP_SITE =
 	/\b(?:skip|todo)\s*:|[{,]\s*(?:skip|todo)\s*(?=[,}])|\.(?:skip|todo)\s*\(/g;
+const RUNNER_CALLEE = /(?:^|[^\w$.]|\.)(?:test|it|describe|suite)\s*$/;
+
+/** Index of the `{` enclosing `at`, or -1. */
+function enclosingBrace(code: string, at: number): number {
+	let depth = 0;
+	for (let k = at - 1; k >= 0; k--) {
+		const c = code[k];
+		if (c === "}" || c === ")" || c === "]") depth++;
+		else if (c === "(" || c === "[") depth--;
+		else if (c === "{") {
+			if (depth === 0) return k;
+			depth--;
+		}
+		if (depth < 0) return -1;
+	}
+	return -1;
+}
+
+/** Whether the `{` at `brace` is a direct argument of a non-test-runner call. */
+function isOtherCallArgument(code: string, brace: number): boolean {
+	let depth = 0;
+	for (let k = brace - 1; k >= 0; k--) {
+		const c = code[k];
+		if (c === ")" || c === "]" || c === "}") depth++;
+		else if (c === "[" || c === "{") {
+			if (depth === 0) return false;
+			depth--;
+		} else if (c === "(") {
+			if (depth === 0) {
+				const before = code.slice(0, k);
+				return /[\w$]\s*$/.test(before) && !RUNNER_CALLEE.test(before);
+			}
+			depth--;
+		} else if (depth === 0 && c === ";") return false;
+	}
+	return false;
+}
 
 /**
  * Replaces the contents of comments, string and template literals (but not
@@ -71,7 +113,16 @@ export function codeOnly(source: string): string {
 			while (i < source.length && source[i] !== c && source[i] !== "\n")
 				i += source[i] === "\\" ? 2 : 1;
 			i++;
-			blank(from, Math.min(i, source.length));
+			const to = Math.min(i, source.length);
+			const body = source.slice(from + 1, to - 1);
+			// Keep a quoted `"skip"` / `"todo"` property name (`{ "skip": true }`).
+			if (
+				source[to - 1] === c &&
+				(body === "skip" || body === "todo") &&
+				/^\s*:/.test(source.slice(to))
+			) {
+				out.push(" ", body, " ");
+			} else blank(from, to);
 			last = "a";
 		} else if (c === "`") {
 			out.push("`");
@@ -117,7 +168,18 @@ export function codeOnly(source: string): string {
 }
 
 export function countSkipSites(source: string): number {
-	return codeOnly(source).match(SKIP_SITE)?.length ?? 0;
+	const code = codeOnly(source);
+	let n = 0;
+	for (const m of code.matchAll(SKIP_SITE)) {
+		if (m[0].startsWith(".")) n++;
+		else {
+			const brace = m[0].startsWith("{")
+				? m.index
+				: enclosingBrace(code, m.index);
+			if (brace < 0 || !isOtherCallArgument(code, brace)) n++;
+		}
+	}
+	return n;
 }
 
 function listTestFiles(dir: string): string[] {
