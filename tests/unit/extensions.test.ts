@@ -1775,6 +1775,8 @@ describe("extension lifecycle through the CLI", () => {
 												{ anyOf: [{ type: "boolean" }, { type: "null" }] },
 											],
 										},
+										meta: { type: "object", nullable: true },
+										opts: { type: "object" },
 									},
 								},
 							},
@@ -1798,12 +1800,16 @@ describe("extension lifecycle through the CLI", () => {
 			[["red", "--value", "7"], { name: "red", value: 7 }],
 			[["red", "--value", '"7"'], { name: "red", value: "7" }],
 			[["red", "--value", ""], { name: "red", value: "" }],
-			[["red", "--count", "null"], { name: "red", count: null }],
 			[["red", "--count", "3"], { name: "red", count: 3 }],
-			[["red", "--tag", "null"], { name: "red", tag: null }],
-			[["red", "--ref", "null"], { name: "red", ref: null }],
+			// A string field given the text "null" sends the string, never JSON null.
+			[["red", "--note", "null"], { name: "red", note: "null" }],
+			[["red", "--tag", "null"], { name: "red", tag: "null" }],
 			[["red", "--ref", "4"], { name: "red", ref: 4 }],
-			[["red", "--nested", "null"], { name: "red", nested: null }],
+			// A nullable JSON field takes JSON null.
+			[["red", "--meta", "null"], { name: "red", meta: null }],
+			[["red", "--meta", '{"a":1}'], { name: "red", meta: { a: 1 } }],
+			// JSON input carries null to a nullable scalar field.
+			[["red", "--body", '{"count":null}'], { name: "red", count: null }],
 			// The positional fills its body field, over --body.
 			[["red", "--body", '{"name":"blue","size":1}'], { name: "red", size: 1 }],
 		];
@@ -1830,6 +1836,19 @@ describe("extension lifecycle through the CLI", () => {
 		assert.strictEqual(rejected.status, 1);
 		assert.match(rejected.stderr, /--size needs a value/);
 		assert.strictEqual(requests.length, before, "nothing is sent");
+		// JSON null is refused where the schema does not allow it, and the
+		// text "null" is not JSON null for a scalar field.
+		for (const [flag, message] of [
+			["--opts", /--opts does not take null/],
+			["--value", /--value does not take null/],
+			["--count", /--count must be a integer/],
+			["--ref", /--ref must be a integer/],
+		] as const) {
+			const res = await run("widgets", "labels", "create", "red", flag, "null");
+			assert.strictEqual(res.status, 1, flag);
+			assert.match(res.stderr, message, flag);
+			assert.strictEqual(requests.length, before, `${flag}: nothing is sent`);
+		}
 		// A body flag given without a value is a usage error, never "".
 		for (const flag of ["--note", "--value", "--size", "--tag"]) {
 			const valueless = await run("widgets", "labels", "create", "red", flag);
@@ -1842,7 +1861,17 @@ describe("extension lifecycle through the CLI", () => {
 		const [entry] = JSON.parse(help.stdout).commands;
 		assert.deepStrictEqual(
 			entry.bodyFields.map((f: { flag: string }) => f.flag),
-			["note", "size", "value", "count", "tag", "ref", "nested"],
+			[
+				"note",
+				"size",
+				"value",
+				"count",
+				"tag",
+				"ref",
+				"nested",
+				"meta",
+				"opts",
+			],
 		);
 	});
 

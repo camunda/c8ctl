@@ -120,7 +120,7 @@ export interface ApiBodyFlag {
 	readonly type: string;
 	readonly required: boolean;
 	readonly description?: string;
-	/** True when the field also takes JSON `null` (`--flag null`). */
+	/** True when the field also takes JSON `null` (from JSON input only). */
 	readonly nullable?: boolean;
 	/** True when the flag takes JSON (objects, arrays, unions). */
 	readonly json: boolean;
