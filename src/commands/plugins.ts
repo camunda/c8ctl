@@ -22,6 +22,7 @@ import {
 	isRecord,
 	type Logger,
 	SilentError,
+	sortTableData,
 	upgradeCommand,
 } from "../core/index.ts";
 import {
@@ -46,6 +47,7 @@ import {
 	getPackageNameFromTarball,
 	normalizePluginSourceSpec,
 	npm,
+	parseBetween,
 } from "../utils/index.ts";
 
 export { getInstalledPluginVersion, getVersionFromSource };
@@ -1656,6 +1658,25 @@ export const listPluginsCommand = defineCommand(
 		const { logger } = ctx;
 
 		try {
+			// `--between` filters on the install date, the only date a plugin has.
+			let range: { from?: string; to?: string } | null = null;
+			if (ctx.between) {
+				if (
+					ctx.dateField &&
+					!["installedat", "installed at"].includes(ctx.dateField.toLowerCase())
+				) {
+					throw new Error(
+						`Invalid --dateField '${ctx.dateField}' for plugins. Valid: installedAt`,
+					);
+				}
+				range = parseBetween(ctx.between);
+				if (!range) {
+					throw new Error(
+						"Invalid --between value. Expected format: <from>..<to> (e.g. 2024-01-01..2024-12-31, ISO 8601 datetimes, or open-ended: ..2024-12-31 or 2024-01-01..)",
+					);
+				}
+			}
+
 			// Get plugins from registry (local source of truth)
 			const registeredPlugins = getRegisteredPlugins();
 
@@ -1677,6 +1698,8 @@ export const listPluginsCommand = defineCommand(
 				Source: string;
 				"Installed At": string;
 			}> = [];
+			// Install timestamps (ms) for filtering and chronological sorting.
+			const installedAtMs = new Map<string, number>();
 
 			// Registered packages on disk that are not c8ctl plugins:
 			// sync cannot fix them, so they get their own advice.
@@ -1700,6 +1723,7 @@ export const listPluginsCommand = defineCommand(
 					? getInstalledPluginVersion(nodeModulesPath, storeName)
 					: null;
 				const sourceVersion = getVersionFromSource(plugin.source, plugin.name);
+				installedAtMs.set(plugin.name, new Date(plugin.installedAt).getTime());
 
 				plugins.push({
 					Name: plugin.name,
@@ -1730,13 +1754,39 @@ export const listPluginsCommand = defineCommand(
 				return;
 			}
 
+			let rows = plugins;
+			if (range) {
+				const from = range.from ? new Date(range.from).getTime() : -Infinity;
+				const to = range.to ? new Date(range.to).getTime() : Infinity;
+				rows = rows.filter((p) => {
+					const at = installedAtMs.get(p.Name);
+					return at !== undefined && at >= from && at <= to;
+				});
+			}
+			const sortKey = ctx.sortBy?.toLowerCase().replace(/\s+/g, "");
+			if (sortKey === "installedat") {
+				const dir = ctx.sortOrder === "desc" ? -1 : 1;
+				rows = [...rows].sort((a, b) => {
+					const va = installedAtMs.get(a.Name);
+					const vb = installedAtMs.get(b.Name);
+					if (va === undefined) return 1;
+					if (vb === undefined) return -1;
+					return (va - vb) * dir;
+				});
+			} else {
+				rows = sortTableData(rows, ctx.sortBy, logger, ctx.sortOrder);
+			}
+			if (!ctx.all && ctx.limit !== undefined) {
+				rows = rows.slice(0, ctx.limit);
+			}
+
 			// Check if there are sync issues
 			const needsSync = plugins.some(
 				(p) =>
 					p.Status !== "✓ Installed" && p.Status !== "⚠ Not a c8ctl plugin",
 			);
 
-			logger.table(plugins);
+			logger.table(rows);
 
 			if (needsSync) {
 				logger.info("");
