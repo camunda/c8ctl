@@ -13,6 +13,7 @@ import {
 	schemaFields,
 	schemaType,
 	specParamDoc,
+	withoutFieldVersions,
 } from "../shared/openapi-schema.ts";
 import type {
 	ApiParamDoc,
@@ -65,9 +66,10 @@ function operationDocs(
 		const resolved = resolveSchema(doc, ref, []);
 		if (resolved) {
 			const fields = schemaFields(doc, ref, [], 0);
+			const bare = fields && withoutFieldVersions(fields);
 			response = {
 				type: schemaType(doc, resolved),
-				...(fields && fields.length > 0 && { fields }),
+				...(bare && bare.length > 0 && { fields: bare }),
 			};
 		}
 	}

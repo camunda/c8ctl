@@ -5,9 +5,10 @@
  * its catalogue, its help, and how a command's input is completed, previewed
  * and sent.
  *
- * Path parameters are positionals, query parameters are flags and the body
- * is `--body` (JSON, or `@file`). The command builds one client input; the
- * same value is sent, or previewed by `--dry-run`, so the two cannot drift.
+ * Parameters and body fields may be positionals; query parameters are flags
+ * and the body may also be supplied as `--body` (JSON, or `@file`). The
+ * command builds one client input; the same value is sent or previewed by
+ * `--dry-run`, so the two cannot drift.
  */
 
 import { readFileSync } from "node:fs";
@@ -23,6 +24,9 @@ import {
 	type ApiCatalog,
 	type ApiCommand,
 	isRefreshableApiCatalog,
+	isVersionNewer,
+	sanitizeTerminalText,
+	versionedInputs,
 } from "../../utils/index.ts";
 
 /** A request as `--dry-run` shows it. */
@@ -62,6 +66,12 @@ export interface ApiCommandDescriptor {
 		ctx: CommandContext,
 		flags: Readonly<Record<string, unknown>>,
 	): Promise<CommandResult>;
+	/**
+	 * The version of the target server, to warn about fields it predates.
+	 * Called only when the command uses a field that states a version;
+	 * `undefined` (or a failure) skips the warning.
+	 */
+	serverVersion?(ctx: CommandContext): Promise<string | undefined>;
 	/** Send the request; failures become `C8ctlError`s. */
 	send(
 		ctx: CommandContext,
@@ -287,7 +297,7 @@ function bodyFlagValues(
 
 /** A command's input before flattening. */
 export interface ApiInputParts {
-	/** Positional parameters (path, or query bound to a positional), by name. */
+	/** Positional parameters (path, query or body-bound), by name. */
 	readonly params: Record<string, unknown>;
 	/**
 	 * Query parameters given as flags, by name: kept apart from `params` so a
@@ -523,10 +533,39 @@ export async function runApiCommand(
 			},
 		};
 	}
+	await warnNewerFields(descriptor, ctx, command, parts);
 	return renderResponse(
 		command,
 		await descriptor.send(ctx, command, input, parts),
 	);
+}
+
+/**
+ * Warn when the command uses a field or query parameter that the spec says
+ * was added in a newer server version than the target runs.
+ */
+async function warnNewerFields(
+	descriptor: ApiCommandDescriptor,
+	ctx: CommandContext,
+	command: ApiCommand,
+	parts: ApiInputParts,
+): Promise<void> {
+	if (!descriptor.serverVersion) return;
+	const used = versionedInputs(command, parts);
+	if (used.length === 0) return;
+	let server: string | undefined;
+	try {
+		server = await descriptor.serverVersion(ctx);
+	} catch {
+		return;
+	}
+	if (!server) return;
+	const product = descriptor.catalog.versionProduct;
+	for (const u of used) {
+		if (isVersionNewer(u.addedInVersion, server) !== true) continue;
+		const warning = `${u.label} needs ${product ? `${product} ` : "version "}${u.addedInVersion} or later; the cluster runs ${server}. It may reject or ignore it.`;
+		ctx.logger.warn(sanitizeTerminalText(warning));
+	}
 }
 
 /** The handler of every generated command under one namespace verb. */

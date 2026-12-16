@@ -165,6 +165,19 @@ describe("API catalog refresh", () => {
 					return;
 				}
 				res.setHeader("content-type", "application/json");
+				if (req.url === "/v2/topology") {
+					res.end(
+						JSON.stringify({
+							brokers: [],
+							clusterSize: 1,
+							partitionsCount: 1,
+							replicationFactor: 1,
+							gatewayVersion: "8.9.0",
+							lastCompletedChangeId: "-1",
+						}),
+					);
+					return;
+				}
 				if (req.url === "/v3/api-docs/swagger-config") {
 					res.end(
 						JSON.stringify({
@@ -299,6 +312,7 @@ describe("API catalog refresh", () => {
 		const result = parseJson(refreshed);
 		assert.ok(result && typeof result === "object" && !Array.isArray(result));
 		assert.deepStrictEqual(result.addedOperations, [
+			"createWidgetTag",
 			"getWidget",
 			"searchWidgets",
 		]);
@@ -314,6 +328,88 @@ describe("API catalog refresh", () => {
 		const catalog = await ok("cluster-api", "catalog");
 		assert.match(catalog.stdout, /"source": "refreshed"/);
 		assert.match(catalog.stdout, /"inSdk": false/);
+	});
+
+	test("a refreshed catalog carries field-level addedInVersion into help", async () => {
+		await ok("cluster-api", "refresh", "--spec", FIXTURE);
+		const help = await ok("cluster-api", "widgets", "search", "--help");
+		assert.match(
+			help.stdout,
+			/--sort <json>\s+array<string>\s+\(Camunda 8\.11\+\)/,
+		);
+		const cached = readCatalogCache("cluster-api", dataDir);
+		assert.strictEqual(cached.kind, "cache");
+		const op = cached.cache.operations.find(
+			(o) => o.operationId === "searchWidgets",
+		);
+		assert.deepStrictEqual(
+			op?.requestBodyFields?.map((f) => [f.name, f.addedInVersion]),
+			[
+				["filter", undefined],
+				["sort", "8.11"],
+			],
+		);
+	});
+
+	test("version warnings sanitize escape sequences from refreshed spec metadata", async () => {
+		const terminalSpec = join(dir, "rest-api-terminal.yaml");
+		const spec = readFileSync(FIXTURE, "utf8").replace(
+			'addedInVersion: "8.11"',
+			'addedInVersion: "99.0\\u001b]52;c;clipboard\\u0007"',
+		);
+		writeFileSync(terminalSpec, spec);
+		await ok("cluster-api", "refresh", "--spec", terminalSpec);
+		const result = await ok(
+			"cluster-api",
+			"widgets",
+			"search",
+			"--body",
+			'{"sort":["name"]}',
+		);
+		assert.match(
+			result.stdout + result.stderr,
+			/body field 'sort' needs Camunda 99\.0/,
+		);
+		assert.ok(!(result.stdout + result.stderr).includes("\u001b"));
+		assert.ok(!(result.stdout + result.stderr).includes("\u0007"));
+	});
+
+	test("body-bound positionals are version-checked with request precedence", async () => {
+		await ok("cluster-api", "refresh", "--spec", FIXTURE);
+
+		const positional = await ok(
+			"cluster-api",
+			"widget-tag",
+			"create",
+			"red",
+			"code-value",
+			"7",
+		);
+		assert.match(
+			positional.stdout + positional.stderr,
+			/body field 'name' needs Camunda 8\.11 or later; the cluster runs 8\.9\.0/,
+		);
+		assert.ok(
+			requests.some((r) => r.url === "/v2/widgets/tags/7?code=code-value"),
+		);
+		assert.ok(requests.some((r) => r.body === '{"name":"red"}'));
+
+		requests.length = 0;
+		const overridden = await ok(
+			"cluster-api",
+			"widget-tag",
+			"create",
+			"blue",
+			"code-value",
+			"7",
+			"--body",
+			'{"name":"from-body"}',
+		);
+		assert.match(
+			overridden.stdout + overridden.stderr,
+			/body field 'name' needs Camunda 8\.11 or later; the cluster runs 8\.9\.0/,
+		);
+		assert.ok(requests.some((r) => r.body === '{"name":"blue"}'));
 	});
 
 	test("a refreshed operation is sent raw to the profile's REST base", async () => {

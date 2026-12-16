@@ -36,6 +36,8 @@ const NO_EVENTS_WATCH = pathToFileURL(
 
 /** Longer than the startup poll window in watch.ts (5 s). */
 const PAST_STARTUP_WINDOW_MS = 6000;
+/** Safety net for CLI startup when the unit-test suite is under load. */
+const WATCH_STARTUP_SAFETY_NET_MS = 30_000;
 
 let testDir: string;
 
@@ -80,7 +82,7 @@ async function savesAfterReplaceAreDetected(options: {
 	try {
 		const ready = await pollUntil(
 			async () => watch.getOutput().includes("Watching for changes"),
-			15000,
+			WATCH_STARTUP_SAFETY_NET_MS,
 			10,
 		);
 		assert.ok(ready, `Watcher never reached readiness:\n${watch.getOutput()}`);
@@ -145,7 +147,7 @@ describe("watch: a deleted watched file is reported once and resumed", () => {
 		try {
 			const ready = await pollUntil(
 				async () => watch.getOutput().includes("Watching for changes"),
-				15000,
+				WATCH_STARTUP_SAFETY_NET_MS,
 				10,
 			);
 			assert.ok(
@@ -202,7 +204,7 @@ describe("watch: a single-file watch that cannot be re-armed warns once per fail
 		try {
 			const ready = await pollUntil(
 				async () => watch.getOutput().includes("Watching for changes"),
-				15000,
+				WATCH_STARTUP_SAFETY_NET_MS,
 				10,
 			);
 			assert.ok(

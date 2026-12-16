@@ -25,6 +25,7 @@ import {
 	type SpecJson,
 	schemaFields,
 	schemaType,
+	withoutFieldVersions,
 } from "../utils/index.ts";
 
 const HTTP_METHODS = [
@@ -168,9 +169,10 @@ function responseShape(doc: Json, op: Json): ApiResponseShape | undefined {
 		const s = resolveSchema(doc, schema, refs);
 		if (!s) continue;
 		const fields = schemaFields(doc, schema, [], 0);
+		const bare = fields && withoutFieldVersions(fields);
 		return {
 			type: schemaType(doc, s),
-			...(fields && fields.length > 0 && { fields }),
+			...(bare && bare.length > 0 && { fields: bare }),
 		};
 	}
 	return undefined;

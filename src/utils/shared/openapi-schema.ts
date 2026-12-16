@@ -48,6 +48,40 @@ const MAX_SCHEMA_DEPTH = 8;
 interface ObjectShape {
 	properties: Map<string, unknown>;
 	required: Set<string>;
+	/** Property versions from `x-properties-added-in-version`, by name. */
+	versions: Map<string, string>;
+}
+
+/**
+ * The versions a schema's `x-properties-added-in-version` gives its
+ * properties: a list of `{ propertyName, addedInVersion }` (or
+ * `addedInVersionOverride`), as the Camunda spec writes it.
+ */
+function propertyVersions(schema: Json): [string, string][] {
+	const list = schema["x-properties-added-in-version"];
+	if (!Array.isArray(list)) return [];
+	const out: [string, string][] = [];
+	for (const e of list) {
+		if (!isRecord(e) || typeof e.propertyName !== "string") continue;
+		const v =
+			typeof e.addedInVersion === "string"
+				? e.addedInVersion
+				: typeof e.addedInVersionOverride === "string"
+					? e.addedInVersionOverride
+					: undefined;
+		if (v) out.push([e.propertyName, v]);
+	}
+	return out;
+}
+
+/** The `x-added-in-version` of a property or parameter schema, if any. */
+function ownVersion(...schemas: unknown[]): string | undefined {
+	for (const s of schemas) {
+		if (isRecord(s) && typeof s["x-added-in-version"] === "string") {
+			return s["x-added-in-version"];
+		}
+	}
+	return undefined;
 }
 
 /** A schema with its `$ref`s followed; `refs` collects the refs passed. */
@@ -87,6 +121,9 @@ function collectObject(
 		for (const [name, prop] of Object.entries(schema.properties)) {
 			if (!shape.properties.has(name)) shape.properties.set(name, prop);
 		}
+	}
+	for (const [name, version] of propertyVersions(schema)) {
+		if (!shape.versions.has(name)) shape.versions.set(name, version);
 	}
 	if (required && Array.isArray(schema.required)) {
 		for (const r of schema.required)
@@ -191,7 +228,11 @@ export function schemaFields(
 	if (type.startsWith("array<")) {
 		return schemaFields(doc, s.items, seen, depth, tree, ancestors);
 	}
-	const shape: ObjectShape = { properties: new Map(), required: new Set() };
+	const shape: ObjectShape = {
+		properties: new Map(),
+		required: new Set(),
+		versions: new Map(),
+	};
 	// The unresolved schema, so 3.1 keywords beside its `$ref` count too.
 	const done = new Map<unknown, boolean>();
 	collectObject(doc, schema, shape, true, done);
@@ -229,14 +270,31 @@ export function schemaFields(
 		const fields = resolved
 			? schemaFields(doc, prop, seen, depth + 1, tree, path)
 			: undefined;
+		const addedInVersion =
+			shape.versions.get(name) ?? ownVersion(prop, resolved);
 		return {
 			name,
 			type: resolved ? schemaType(doc, resolved) : "object",
 			required: shape.required.has(name),
 			...(description && { description: description.trim() }),
+			...(addedInVersion && { addedInVersion }),
 			...(fields && fields.length > 0 && { fields }),
 		};
 	});
+}
+
+/**
+ * A field tree without `addedInVersion`. Response trees leave the versions
+ * out: they matter for the fields a request sends, and they would make the
+ * help of large responses much longer.
+ */
+export function withoutFieldVersions(
+	fields: readonly ApiSchemaField[],
+): ApiSchemaField[] {
+	return fields.map(({ addedInVersion: _, fields: nested, ...f }) => ({
+		...f,
+		...(nested && { fields: withoutFieldVersions(nested) }),
+	}));
 }
 
 /** The documentation of a parameter object. */
@@ -250,6 +308,7 @@ export function specParamDoc(doc: Json, p: Json): ApiParamDoc {
 					.find((v) => v !== undefined)
 			: undefined) ??
 		schema?.example;
+	const addedInVersion = ownVersion(p, p.schema, schema);
 	return {
 		name: String(p.name),
 		in: p.in === "path" ? "path" : "query",
@@ -259,6 +318,7 @@ export function specParamDoc(doc: Json, p: Json): ApiParamDoc {
 			description: p.description.trim(),
 		}),
 		...(example !== undefined && { example }),
+		...(addedInVersion && { addedInVersion }),
 	};
 }
 

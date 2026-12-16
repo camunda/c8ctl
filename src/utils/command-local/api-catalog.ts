@@ -10,6 +10,8 @@
  * read the same metadata.
  */
 
+import { isRecord } from "../../core/index.ts";
+
 /**
  * Flag names a query parameter must not take: global c8ctl flags it would
  * shadow, and `__proto__`, which `node:util` `parseArgs` never returns.
@@ -79,6 +81,8 @@ export interface ApiParamDoc {
 	readonly type?: string;
 	readonly description?: string;
 	readonly example?: unknown;
+	/** The earliest server version with the parameter, when the spec states it. */
+	readonly addedInVersion?: string;
 }
 
 /**
@@ -92,6 +96,8 @@ export interface ApiSchemaField {
 	readonly type: string;
 	readonly required: boolean;
 	readonly description?: string;
+	/** The earliest server version with the field, when the spec states it. */
+	readonly addedInVersion?: string;
 	readonly fields?: readonly ApiSchemaField[];
 }
 
@@ -112,6 +118,8 @@ export interface ApiBodyFlag {
 	readonly description?: string;
 	/** True when the flag takes JSON (objects, arrays, unions). */
 	readonly json: boolean;
+	/** The earliest server version with the field, when the spec states it. */
+	readonly addedInVersion?: string;
 }
 
 /** Describes one API for the catalogue engine. */
@@ -181,6 +189,12 @@ export interface ApiCommand {
 	readonly bodyFlags: readonly ApiBodyFlag[];
 	/** The success response shape, when the source has it. */
 	readonly response?: ApiResponseShape;
+	/**
+	 * The earliest server version of each body field that states one
+	 * (including fields without a flag), by dotted path: `colour`, or
+	 * `shape.sides` for a nested field (array items share their array's path).
+	 */
+	readonly bodyFieldVersions?: Readonly<Record<string, string>>;
 	/** True when the operation takes a request body (`--body`). */
 	readonly hasBody: boolean;
 	/** True when the body is multipart (files), which `--body` JSON cannot express. */
@@ -287,6 +301,7 @@ function bodyFlagsOf(
 			required: f.required,
 			...(f.description && { description: f.description }),
 			json: !SCALAR_TYPES.has(f.type),
+			...(f.addedInVersion && { addedInVersion: f.addedInVersion }),
 		});
 	}
 	return flags;
@@ -323,6 +338,12 @@ function toCommand(
 					new Set([...queryFlags, ...fileFields.map((f) => f.flag)]),
 				).filter((f) => SAFE_FLAG.test(f.flag))
 			: [];
+	const bodyFieldVersions = op.requestBodyFields
+		? fieldVersions(
+				op.requestBodyFields,
+				typeof added === "string" ? added : undefined,
+			)
+		: undefined;
 	return {
 		operationId: op.operationId,
 		clientMethod: op.operationId.replace(/XML/g, "Xml"),
@@ -339,6 +360,7 @@ function toCommand(
 		params: op.parameterDocs ?? [],
 		bodyFlags,
 		...(op.response && { response: op.response }),
+		...(bodyFieldVersions && { bodyFieldVersions }),
 		hasBody: op.hasRequestBody,
 		multipart,
 		fileFields,
@@ -351,6 +373,38 @@ function toCommand(
 		audience: cli.audience,
 		...(typeof added === "string" && { addedInVersion: added }),
 	};
+}
+
+/**
+ * The versions of the fields that state one, by dotted path. Every top-level
+ * field that states a version is listed; a nested field only when it is newer
+ * than the operation and than its nearest ancestor that states a version,
+ * since using it on an older server already uses that ancestor (or the
+ * operation). The spec states a version on most filter operators, so this
+ * keeps help and catalogs small.
+ */
+function fieldVersions(
+	fields: readonly ApiSchemaField[],
+	operationVersion: string | undefined,
+): Record<string, string> | undefined {
+	const entries: [string, string][] = [];
+	const walk = (
+		list: readonly ApiSchemaField[],
+		prefix: string,
+		floor: string | undefined,
+	) => {
+		for (const f of list) {
+			const path = `${prefix}${f.name}`;
+			const v = f.addedInVersion;
+			const newer =
+				v !== undefined &&
+				(floor === undefined || isVersionNewer(v, floor) !== false);
+			if (v && (prefix === "" || newer)) entries.push([path, v]);
+			if (f.fields) walk(f.fields, `${path}.`, newer ? v : floor);
+		}
+	};
+	walk(fields, "", operationVersion);
+	return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
 /** A body field name usable as a flag (and in shell completions). */
@@ -479,4 +533,115 @@ export function createApiCatalog(source: ApiCatalogSource): ApiCatalog {
 				...(command.hasBody ? ["[--body <json|@file>]"] : []),
 			].join(" "),
 	};
+}
+
+function versionParts(version: string): number[] | undefined {
+	const m = /^\s*v?(\d+(?:\.\d+)*)/.exec(version);
+	return m?.[1] ? m[1].split(".").map(Number) : undefined;
+}
+
+/**
+ * Whether `required` (e.g. `8.10`) is newer than the server version
+ * `actual` (e.g. `8.9.2`, `8.10.0-SNAPSHOT`), compared on the segments
+ * `required` names. `undefined` when either cannot be read.
+ */
+export function isVersionNewer(
+	required: string,
+	actual: string,
+): boolean | undefined {
+	const need = versionParts(required);
+	const have = versionParts(actual);
+	if (!need || !have) return undefined;
+	for (let i = 0; i < need.length; i++) {
+		const a = have[i] ?? 0;
+		const n = need[i] ?? 0;
+		if (n !== a) return n > a;
+	}
+	return false;
+}
+
+/** A field or parameter a command invocation uses, with its version. */
+export interface ApiVersionedInput {
+	/** What the user gave, e.g. `--page-size` or `body field 'priority'`. */
+	readonly label: string;
+	readonly addedInVersion: string;
+}
+
+/**
+ * The fields and query parameters of `command` that an invocation uses and
+ * that state the server version that added them.
+ */
+export function versionedInputs(
+	command: ApiCommand,
+	used: {
+		readonly query: Readonly<Record<string, unknown>>;
+		/** Positional values by name (path, or a query parameter they bind). */
+		readonly params?: Readonly<Record<string, unknown>>;
+		readonly body?: Readonly<Record<string, unknown>>;
+	},
+): ApiVersionedInput[] {
+	const out: ApiVersionedInput[] = [];
+	// A query parameter bound to a positional (no path parameter of its name).
+	for (const name of command.positionals) {
+		if (used.params?.[name] === undefined) continue;
+		if (command.params.some((p) => p.name === name && p.in === "path")) {
+			continue;
+		}
+		const v = command.params.find(
+			(p) => p.name === name && p.in === "query",
+		)?.addedInVersion;
+		if (v) out.push({ label: `<${name}>`, addedInVersion: v });
+	}
+	for (const q of command.queryFlags) {
+		if (!Object.hasOwn(used.query, q.param)) continue;
+		const v = command.params.find(
+			(p) => p.name === q.param && p.in === "query",
+		)?.addedInVersion;
+		if (v) out.push({ label: `--${q.flag}`, addedInVersion: v });
+	}
+	const versions = command.bodyFieldVersions ?? {};
+	const paths = Object.keys(versions);
+	const seen = new Set<string>();
+	// Walks objects and array items, only below paths that lead to a version.
+	const walk = (value: unknown, prefix: string, depth: number): void => {
+		if (depth > 32) return;
+		if (Array.isArray(value)) {
+			for (const item of value) walk(item, prefix, depth + 1);
+			return;
+		}
+		if (!isRecord(value)) return;
+		for (const [key, child] of Object.entries(value)) {
+			const path = `${prefix}${key}`;
+			const v = Object.hasOwn(versions, path) ? versions[path] : undefined;
+			if (v && !seen.has(path)) {
+				seen.add(path);
+				out.push({ label: `body field '${path}'`, addedInVersion: v });
+			}
+			if (paths.some((p) => p.startsWith(`${path}.`))) {
+				walk(child, `${path}.`, depth + 1);
+			}
+		}
+	};
+	// A positional bound to neither a path nor a query parameter is sent as a
+	// body field and, as in the request, takes precedence over `--body`.
+	const bodyPositionals: Record<string, unknown> = {};
+	for (const name of command.positionals) {
+		if (used.params?.[name] === undefined) continue;
+		if (
+			command.params.some(
+				(p) => p.name === name && (p.in === "path" || p.in === "query"),
+			)
+		) {
+			continue;
+		}
+		bodyPositionals[name] = used.params[name];
+	}
+	walk(
+		Object.keys(bodyPositionals).length > 0
+			? { ...(isRecord(used.body) ? used.body : {}), ...bodyPositionals }
+			: used.body,
+		"",
+		0,
+	);
+	return out;
 }

@@ -67,13 +67,55 @@ paths:
             application/json:
               schema:
                 type: object
+  /widgets/tags/{tagId}:
+    post:
+      operationId: createWidgetTag
+      summary: Create a widget tag
+      tags: [Widget]
+      x-cli:
+        positional: [name, code, tagId]
+      parameters:
+        - name: tagId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: code
+          in: query
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WidgetTagRequest"
+      responses:
+        "200":
+          description: ok
 components:
   schemas:
     WidgetSearchQuery:
       type: object
+      x-properties-added-in-version:
+        - propertyName: sort
+          addedInVersion: "8.11"
       properties:
         filter:
           type: object
           properties:
             tenantId:
               type: string
+        sort:
+          type: array
+          items:
+            type: string
+    WidgetTagRequest:
+      type: object
+      properties:
+        name:
+          type: string
+      x-properties-added-in-version:
+        - propertyName: name
+          addedInVersion: "8.11"
