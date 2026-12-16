@@ -250,11 +250,11 @@ c8 list profiles --limit 1 --json
 c8 list profiles --sortBy Name --asc --limit 1 --json
 ```
 
-The first profile by name is `dev` (of `dev`, `envprofile`, `gateway`,
-`local`, `prod`, `staging`).
+The first profile by name is `credsjson` (of `credsjson`, `credsprofile`,
+`dev`, `envprofile`, `gateway`, `local`, `prod`, `staging`).
 
 ```expect json
-[{"Name": "dev"}]
+[{"Name": "credsjson"}]
 ```
 
 ```expect json-length
