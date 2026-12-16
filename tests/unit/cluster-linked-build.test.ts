@@ -381,4 +381,100 @@ describe("Cluster Plugin – linked local builds", () => {
 		assert.strictEqual(ok.status, 0, ok.stderr);
 		assert.ok(plugin.isLinkedInstall(cacheDir, "8.10.0"));
 	});
+	test("a rolling minor start prefers a linked build in its line", async () => {
+		mkdirSync(join(cacheDir, "c8run-8.10"), { recursive: true });
+		writeFileSync(join(cacheDir, "c8run-8.10", C8RUN_BINARY), "");
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0-SNAPSHOT");
+		assert.strictEqual(
+			await plugin.resolveVersion("8.10", { preferLocal: true, cacheDir }),
+			"8.10.0-SNAPSHOT",
+		);
+		// Only start prefers it; other commands keep the spec.
+		assert.strictEqual(
+			await plugin.resolveVersion("8.10", { cacheDir }),
+			"8.10",
+		);
+		assert.strictEqual(
+			await plugin.resolveVersion("8.11", { preferLocal: true, cacheDir }),
+			"8.11",
+		);
+	});
+
+	test("a GA link ranks above a prerelease link of the same release", async () => {
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0-alpha1");
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0");
+		assert.strictEqual(
+			plugin.findLinkedAliasTarget(cacheDir, "8.10", "alpha"),
+			"8.10.0",
+		);
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.1-alpha1");
+		assert.strictEqual(
+			plugin.findLinkedAliasTarget(cacheDir, "8.10", "alpha"),
+			"8.10.1-alpha1",
+		);
+	});
+
+	test("an alias start prefers a linked build in its target line", async () => {
+		mkdirSync(join(cacheDir, "c8run-8.10"), { recursive: true });
+		writeFileSync(join(cacheDir, "c8run-8.10", C8RUN_BINARY), "");
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0-SNAPSHOT");
+		plugin.storeLocalAliasMapping(cacheDir, "alpha", "8.10");
+		assert.strictEqual(
+			await plugin.resolveVersion("alpha", { preferLocal: true, cacheDir }),
+			"8.10.0-SNAPSHOT",
+		);
+		assert.strictEqual(
+			plugin.findLinkedAliasTarget(cacheDir, "8.10", "alpha"),
+			"8.10.0-SNAPSHOT",
+		);
+		// stable never picks a linked prerelease.
+		assert.strictEqual(
+			plugin.findLinkedAliasTarget(cacheDir, "8.10", "stable"),
+			null,
+		);
+		// delete/purge resolve without preferring the link.
+		assert.strictEqual(
+			plugin._findInstalledAliasTarget(cacheDir, "8.10", "alpha", {
+				includeRecoverable: true,
+			}),
+			"8.10",
+		);
+	});
+
+	test("with the Download Center down, only start prefers a linked build in the fallback line", async () => {
+		mkdirSync(join(cacheDir, "c8run-8.10"), { recursive: true });
+		writeFileSync(join(cacheDir, "c8run-8.10", C8RUN_BINARY), "");
+		plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0-SNAPSHOT");
+		plugin._resetDynamicAliasCache();
+		const originalFetch = globalThis.fetch;
+		Object.defineProperty(globalThis, "fetch", {
+			value: async () => {
+				throw new TypeError("fetch failed");
+			},
+			writable: true,
+			configurable: true,
+		});
+		try {
+			assert.strictEqual(
+				await plugin.resolveVersion("alpha", { preferLocal: true, cacheDir }),
+				"8.10.0-SNAPSHOT",
+			);
+			// delete/purge keep targeting the downloaded install, not the link.
+			assert.strictEqual(
+				await plugin.resolveVersion("alpha", {
+					preferLocal: true,
+					cacheDir,
+					includeRecoverable: true,
+				}),
+				"8.10",
+			);
+		} finally {
+			Object.defineProperty(globalThis, "fetch", {
+				value: originalFetch,
+				writable: true,
+				configurable: true,
+			});
+			plugin._resetDynamicAliasCache();
+		}
+	});
 });
