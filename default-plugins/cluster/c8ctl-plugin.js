@@ -31,7 +31,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { chmod } from 'node:fs/promises';
-import { homedir, arch as osArch, constants as osConstants, platform as osPlatform } from 'node:os';
+import { homedir, arch as osArch, constants as osConstants, platform as osPlatform, uptime as osUptime } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
@@ -2756,6 +2756,40 @@ export function platformSupportsProcessSignature({ platform = osPlatform() } = {
  */
 export const UNVERIFIED_SIGNATURE = 'unverified:no-signature-query';
 
+/** Seconds the boot time derived from uptime may drift between two reads. */
+const BOOT_TIME_TOLERANCE_S = 30;
+
+/** This host's boot time in epoch seconds, from the clock and uptime (no subprocess). */
+export function currentBootTime({ now = Date.now(), uptime = osUptime } = {}) {
+  return Math.round(now / 1000 - uptime());
+}
+
+/**
+ * The marker `cluster start` records for a live PID it could not fingerprint,
+ * bound to the boot that created it: after a reboot the number may name an
+ * unrelated process, so the marker is only accepted within the same boot.
+ */
+export function unverifiedSignature({ bootTime = currentBootTime() } = {}) {
+  return `${UNVERIFIED_SIGNATURE}:boot=${bootTime}`;
+}
+
+/** True for any deliberately-unsigned marker (bare legacy form included). */
+export function isUnverifiedSignature(signature) {
+  return typeof signature === 'string' && signature.startsWith(UNVERIFIED_SIGNATURE);
+}
+
+/**
+ * Whether a marked record may be trusted on liveness here: only on a host that
+ * cannot query signatures, and only within the boot that recorded it. A marker
+ * without a boot, or from another boot, is never accepted (fail closed).
+ */
+export function unverifiedSignatureAccepted(signature, { bootTime = currentBootTime() } = {}) {
+  if (!isUnverifiedSignature(signature) || !processSignatureQueryUnavailable()) return false;
+  const match = /^:boot=(-?\d+)$/.exec(signature.slice(UNVERIFIED_SIGNATURE.length));
+  if (!match) return false;
+  return Math.abs(Number(match[1]) - bootTime) <= BOOT_TIME_TOLERANCE_S;
+}
+
 /**
  * True when this host is on a `ps`-based fingerprinting platform (macOS/BSD)
  * but cannot start `ps` (EPERM/EACCES in a macOS sandbox, or ENOENT). The
@@ -2885,11 +2919,12 @@ function recordedPidStatus(pid, signature) {
     if (!platformSupportsProcessSignature()) return 'live';
     return processSignatureQueryUnavailable() ? 'unknown' : 'stale';
   }
-  if (signature === UNVERIFIED_SIGNATURE) {
+  if (isUnverifiedSignature(signature)) {
     // Deliberately tracked without an identity by a host that could not run
-    // `ps`. Such a host can only rely on liveness; any other host keeps it
-    // visible (never dropped, so the cluster is not stranded) but unsignalled.
-    return processSignatureQueryUnavailable() ? 'live' : 'unknown';
+    // `ps`. Such a host can only rely on liveness within the same boot; any
+    // other host or boot keeps it visible (never dropped, so the cluster is not
+    // stranded) but unsignalled.
+    return unverifiedSignatureAccepted(signature) ? 'live' : 'unknown';
   }
   const current = processStartSignature(pid);
   if (current === null) {
@@ -3086,8 +3121,8 @@ function hasUnverifiablePidfileSurvivor(cacheDir, version, signatures) {
     if (typeof recordedSignature !== 'string') {
       return true;
     }
-    if (recordedSignature === UNVERIFIED_SIGNATURE) {
-      if (processSignatureQueryUnavailable()) continue;
+    if (isUnverifiedSignature(recordedSignature)) {
+      if (unverifiedSignatureAccepted(recordedSignature)) continue;
       return true;
     }
 
@@ -3142,10 +3177,10 @@ function revalidatePidfileAttempt(cacheDir, version, pidfileAttempt, previousSig
         hasUnverifiablePidfile = true;
         continue;
       }
-      if (expectedSignature === UNVERIFIED_SIGNATURE) {
+      if (isUnverifiedSignature(expectedSignature)) {
         // Tracked without an identity (#1393): only a host that cannot query
         // signatures may accept it on liveness; elsewhere it is unverifiable.
-        if (!processSignatureQueryUnavailable()) hasUnverifiablePidfile = true;
+        if (!unverifiedSignatureAccepted(expectedSignature)) hasUnverifiablePidfile = true;
         continue;
       }
 
@@ -3768,9 +3803,12 @@ export function recordRunningClusterPids(
       // A null can also be a transient query failure/timeout on a live process;
       // captureSignature() retries those, because a PID dropped here is never
       // signalled by stop and would be left behind as an orphan.
+      // A host that cannot start `ps` (macOS sandbox, #1393) can never
+      // succeed with the default query, so skip its retries and backoff.
+      const queryUnavailable = signatureOf === processStartSignature && processSignatureQueryUnavailable();
       const sig = captureSignature(pid, {
         signatureOf,
-        attempts: signatureAttempts,
+        attempts: queryUnavailable ? 1 : signatureAttempts,
         retryDelayMs: signatureRetryDelayMs,
       });
       if (sig) {
@@ -3780,7 +3818,7 @@ export function recordRunningClusterPids(
         // This host cannot run `ps` (macOS sandbox, #1393): track the live
         // PID, marked as deliberately unsigned so it is never mistaken for a
         // verified one, rather than stranding the cluster.
-        signatures[pid] = UNVERIFIED_SIGNATURE;
+        signatures[pid] = unverifiedSignature();
         pids.push(pid);
       } else if (isPidAlive(pid)) {
         getLogger().warn(
@@ -3859,7 +3897,10 @@ async function terminatePid(pid, { signature, graceMs = 5000, pollMs = 200 } = {
   while (isPidAlive(pid) && Date.now() < deadline) {
     await sleep(pollMs);
   }
-  if (recordedPidIsLive(pid, signature)) {
+  // SIGKILL needs a verified identity: an unsigned marker only proves the
+  // number is alive, which a replacement process during the grace window
+  // would also satisfy. Such a PID stays recorded and the stop is incomplete.
+  if (!isUnverifiedSignature(signature) && recordedPidIsLive(pid, signature)) {
     try {
       process.kill(pid, 'SIGKILL');
     } catch {
@@ -3940,7 +3981,7 @@ export function hasLivePidfileProcesses(cacheDir, version, previousSignatures) {
     }
 
     const previousSignature = previousSignatures.get(pid);
-    if (!previousSignature || previousSignature === UNVERIFIED_SIGNATURE) {
+    if (!previousSignature || isUnverifiedSignature(previousSignature)) {
       return true;
     }
 
@@ -4025,7 +4066,7 @@ function findPidfileSurvivors(attempts, cacheDir) {
     const currentSignature = currentPidfileKeys.has(key) ? currentSignatures.get(key) : processStartSignature(pid);
     if (
       identity.recordedSignature &&
-      identity.recordedSignature !== UNVERIFIED_SIGNATURE &&
+      !isUnverifiedSignature(identity.recordedSignature) &&
       currentSignature &&
       currentSignature !== identity.recordedSignature
     ) {
@@ -4033,7 +4074,7 @@ function findPidfileSurvivors(attempts, cacheDir) {
     }
     if (
       identity.signature &&
-      identity.signature !== UNVERIFIED_SIGNATURE &&
+      !isUnverifiedSignature(identity.signature) &&
       currentSignature &&
       currentSignature !== identity.signature
     ) {

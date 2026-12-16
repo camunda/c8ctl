@@ -3202,7 +3202,12 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 			plugin.recordRunningClusterPids({ cacheDir: tempDir, version: "8.9" });
 
 			const record = plugin.readRunningClusterRecord(tempDir);
-			if (hostCanFingerprint()) {
+			if (plugin.processSignatureQueryUnavailable()) {
+				// #1393: a host that cannot run ps must still track the live PID,
+				// marked as deliberately unsigned and bound to this boot.
+				assert.ok(record.pids.includes(pid), "live PID must be recorded");
+				assert.ok(plugin.unverifiedSignatureAccepted(record.signatures?.[pid]));
+			} else if (hostCanFingerprint()) {
 				for (const recordedPid of record.pids) {
 					assert.ok(
 						record.signatures?.[recordedPid],

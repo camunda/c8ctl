@@ -85,7 +85,33 @@ describe("UNVERIFIED_SIGNATURE records", () => {
 		skip: plugin.processSignatureQueryUnavailable() && "host cannot run ps",
 	}, () => {
 		assert.strictEqual(
-			plugin.recordedPidIsLive(process.pid, plugin.UNVERIFIED_SIGNATURE),
+			plugin.recordedPidIsLive(process.pid, plugin.unverifiedSignature()),
+			false,
+		);
+	});
+
+	test("are only accepted within the boot that recorded them", () => {
+		const bootTime = 1_700_000_000;
+		const marker = plugin.unverifiedSignature({ bootTime });
+		assert.ok(plugin.isUnverifiedSignature(marker));
+		assert.ok(plugin.isUnverifiedSignature(plugin.UNVERIFIED_SIGNATURE));
+		const unavailable = plugin.processSignatureQueryUnavailable();
+		assert.strictEqual(
+			plugin.unverifiedSignatureAccepted(marker, { bootTime }),
+			unavailable,
+		);
+		assert.strictEqual(
+			plugin.unverifiedSignatureAccepted(marker, { bootTime: bootTime + 3600 }),
+			false,
+		);
+		assert.strictEqual(
+			plugin.unverifiedSignatureAccepted(plugin.UNVERIFIED_SIGNATURE, {
+				bootTime,
+			}),
+			false,
+		);
+		assert.strictEqual(
+			plugin.unverifiedSignatureAccepted(`${marker}x`, { bootTime }),
 			false,
 		);
 	});
@@ -98,11 +124,18 @@ describe("inside a macOS Seatbelt sandbox", () => {
 	test("ps cannot run; marked records are live, legacy unsigned ones are not", {
 		skip: !canSandbox && "needs macOS sandbox-exec",
 	}, () => {
-		const script = `const p = await import(${JSON.stringify(pluginPath)}); console.log(JSON.stringify([p.processSignatureQueryUnavailable(), p.processStartSignature(process.pid), p.recordedPidIsLive(process.pid, p.UNVERIFIED_SIGNATURE), p.recordedPidIsLive(process.pid, undefined), p.recordedPidIsLive(process.pid, "signed-elsewhere")]));`;
+		const script = `const p = await import(${JSON.stringify(pluginPath)}); console.log(JSON.stringify([p.processSignatureQueryUnavailable(), p.processStartSignature(process.pid), p.recordedPidIsLive(process.pid, p.unverifiedSignature()), p.recordedPidIsLive(process.pid, undefined), p.recordedPidIsLive(process.pid, "signed-elsewhere"), p.recordedPidIsLive(process.pid, p.UNVERIFIED_SIGNATURE), p.recordedPidIsLive(process.pid, p.unverifiedSignature({ bootTime: p.currentBootTime() - 3600 }))]));`;
 		const nodeArgs = [process.execPath, "--input-type=module", "-e", script];
 		// Seatbelt cannot nest: when this test already runs sandboxed (ps is
 		// unusable here), run the child directly — it inherits the sandbox.
-		const [command, ...args] = plugin.processSignatureQueryUnavailable()
+		// Decide by the absolute system binary the child will run, not the
+		// caller's PATH (which may lack ps on an unsandboxed runner).
+		const systemPsRuns =
+			spawnSync("/bin/ps", ["-o", "pid=", "-p", String(process.pid)], {
+				stdio: "ignore",
+				timeout: 3000,
+			}).error === undefined;
+		const [command, ...args] = !systemPsRuns
 			? nodeArgs
 			: [
 					"/usr/bin/sandbox-exec",
@@ -123,6 +156,8 @@ describe("inside a macOS Seatbelt sandbox", () => {
 			true,
 			null,
 			true,
+			false,
+			false,
 			false,
 			false,
 		]);

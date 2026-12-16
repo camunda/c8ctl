@@ -343,7 +343,7 @@ describe("CLI behavioural: cluster --dry-run resolves targets like the real comm
 					`process start signature for PID ${process.pid}`,
 				)
 			: plugin.processSignatureQueryUnavailable()
-				? plugin.UNVERIFIED_SIGNATURE
+				? plugin.unverifiedSignature()
 				: null;
 		cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-dry-run-stop-record-"));
 		try {
