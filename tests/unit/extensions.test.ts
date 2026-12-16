@@ -3773,6 +3773,40 @@ describe("redaction fails closed on ambiguous userinfo", () => {
 			assert.ok(!redactUrl(text).includes(secret), redactUrl(text));
 		});
 	}
+	for (const [label, text, secret] of [
+		["a space", "failed: https://alice:pw word@example.com/api", "pw"],
+		["a tab", "failed: https://alice:pw\tword@example.com/api", "pw"],
+		["several spaces", "x https://a:p1 p2 p3@example.com/api y", "p2"],
+		[
+			"a space before a second URL",
+			"https://a:pw x@h.example/a and https://b:qw y@h.example/b",
+			"qw",
+		],
+	] as const) {
+		test(`redactUrls hides a password with ${label}`, () => {
+			const out = redactUrls(text);
+			assert.ok(!out.includes(secret), out);
+			assert.ok(out.includes("***@"), out);
+		});
+	}
+	test("redactUrls keeps text after a URL without userinfo", () => {
+		assert.strictEqual(
+			redactUrls("GET https://example.com/a failed (see you@example.com)"),
+			"GET https://example.com/a failed (see you@example.com)",
+		);
+	});
+	for (const [label, url] of [
+		["a percent-encoded token name", "https://api.example/a?%74oken=sEcr"],
+		["an upper-case encoded name", "https://api.example/a?%54OKEN=sEcr"],
+		["an encoded key name", "https://api.example/a?x=1&api_%6bey=sEcr"],
+		["an encoded semicolon param", "https://api.example/a?x=1;%73ig=sEcr"],
+	] as const) {
+		test(`redacts ${label}`, () => {
+			assert.ok(!redactUrl(url).includes("sEcr"), redactUrl(url));
+			const out = redactUrls(`failed: ${url} (x)`);
+			assert.ok(!out.includes("sEcr"), out);
+		});
+	}
 	for (const q of ["'", '"']) {
 		test(`redactUrls hides a password with a ${q} quote`, () => {
 			const out = redactUrls(

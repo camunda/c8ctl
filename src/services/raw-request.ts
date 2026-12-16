@@ -30,12 +30,29 @@ import {
 const SECRET_PARAM =
 	/(token|secret|passw(or)?d|pwd|key|auth|sig(nature)?|credential|session|code)/i;
 
+/**
+ * `name` with its percent-escapes decoded, as a server sees it (`%74oken`
+ * is `token`). Never throws on a malformed escape, and decodes a few times
+ * so a double-encoded name does not slip through either.
+ */
+function decodeParamName(name: string): string {
+	let decoded = name;
+	for (let pass = 0; pass < 4 && decoded.includes("%"); pass++) {
+		const next = decoded.replace(/%([0-9a-f]{2})/gi, (_, hex: string) =>
+			String.fromCharCode(Number.parseInt(hex, 16)),
+		);
+		if (next === decoded) break;
+		decoded = next;
+	}
+	return decoded;
+}
+
 /** `text` with the value of every secret-looking query parameter masked. */
 function redactSecretParams(text: string): string {
 	return text.replace(
 		/([?&;]([^=?&;#\s]*)=)([^&;#\s]*)/g,
 		(match, prefix: string, name: string) =>
-			SECRET_PARAM.test(name) ? `${prefix}***` : match,
+			SECRET_PARAM.test(decodeParamName(name)) ? `${prefix}***` : match,
 	);
 }
 
@@ -64,12 +81,39 @@ function redactUserinfo(text: string): string {
 	return `${text.slice(0, start)}***${text.slice(at)}`;
 }
 
+/** A URL's scheme and `//`, bounded so a long scheme-like run scans in linear time. */
+const URL_START = /[a-z][a-z0-9+.-]{0,31}:\/\//gi;
+
+/**
+ * `text` with the userinfo of every URL masked even when the password
+ * contains whitespace, which ends a URL token: everything from the start
+ * of the authority to the last `@` before its first `/`, `?`, `#` or line
+ * break is masked.
+ */
+function redactSpacedUserinfo(text: string): string {
+	let out = "";
+	let from = 0;
+	for (const match of text.matchAll(URL_START)) {
+		const start = match.index + match[0].length;
+		if (start < from) continue;
+		let end = start;
+		while (end < text.length && !"/?#\r\n".includes(text.charAt(end))) end++;
+		const at = text.slice(start, end).lastIndexOf("@");
+		if (at === -1) continue;
+		out += `${text.slice(from, start)}***`;
+		from = start + at;
+	}
+	return out + text.slice(from);
+}
+
 /** Every URL in `text` redacted with `redactUrl`. */
 export function redactUrls(text: string): string {
-	// The scheme is bounded so a long scheme-like run scans in linear time.
 	// Quotes do not end a URL, so a quote in a password cannot hide it.
 	return redactSecretParams(
-		text.replace(/[a-z][a-z0-9+.-]{0,31}:\/\/[^\s<>]+/gi, (u) => redactUrl(u)),
+		redactSpacedUserinfo(text).replace(
+			/[a-z][a-z0-9+.-]{0,31}:\/\/[^\s<>]+/gi,
+			(u) => redactUrl(u),
+		),
 	);
 }
 
