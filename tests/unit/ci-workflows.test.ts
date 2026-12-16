@@ -210,7 +210,14 @@ describe("CI workflows (#669)", () => {
 		// runs every OS (scripts/select-unit-oses.ts, guarded by
 		// ci-merge-queue.test.ts); the merge queue always does.
 		for (const file of [
+			"src/commands/plugins/doctor.ts",
+			"src/commands/plugins/downgrade.ts",
+			"src/commands/plugins/init.ts",
+			"src/commands/plugins/list.ts",
+			"src/commands/plugins/load.ts",
 			"src/commands/plugins/sync.ts",
+			"src/commands/plugins/unload.ts",
+			"src/commands/plugins/upgrade.ts",
 			"src/commands/helpers/plugin-helpers.ts",
 			"src/utils/shared/npm-exec.ts",
 			"src/framework/plugins/plugin-loader.ts",
