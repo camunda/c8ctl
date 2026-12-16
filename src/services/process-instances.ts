@@ -27,7 +27,7 @@ import {
 	fetchAllPages,
 	sendClientCall,
 } from "../core/index.ts";
-import { buildDateFilter, parseBetween } from "../utils/index.ts";
+import { betweenFilterEntry } from "../utils/index.ts";
 
 type ProcessInstance = Awaited<ReturnType<CamundaClient["getProcessInstance"]>>;
 type Variable = Awaited<
@@ -76,20 +76,12 @@ export function listProcessInstancesRequest(
 	} else if (!input.all) {
 		filter.state = "ACTIVE";
 	}
-	if (input.between) {
-		const parsed = parseBetween(input.between);
-		if (!parsed) {
-			throw new C8ctlError(
-				"invalid-input",
-				"Invalid --between value. Expected format: <from>..<to> (e.g. 2024-01-01..2024-12-31, ISO 8601 datetimes, or open-ended: ..2024-12-31 or 2024-01-01..)",
-				{ field: "between" },
-			);
-		}
-		filter[input.dateField ?? "startDate"] = buildDateFilter(
-			parsed.from,
-			parsed.to,
-		);
-	}
+	const between = betweenFilterEntry({
+		between: input.between,
+		dateField: input.dateField,
+		defaultField: "startDate",
+	});
+	if (between) filter[between.field] = between.filter;
 	return {
 		operation: "searchProcessInstances" as const,
 		body: { filter },

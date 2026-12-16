@@ -30,11 +30,10 @@ import {
 	fetchAllPages,
 } from "../core/index.ts";
 import {
-	buildDateFilter,
+	betweenFilterEntry,
 	hasUnescapedWildcard,
 	matchesCaseInsensitive,
 	matchesCaseSensitive,
-	parseBetween,
 	toStringFilter,
 } from "../utils/index.ts";
 
@@ -49,16 +48,17 @@ const toBigIntSafe = (value: unknown): bigint => {
 	}
 };
 
-function dateRangeFilter(between: string) {
-	const parsed = parseBetween(between);
-	if (!parsed) {
-		throw new C8ctlError(
-			"invalid-input",
-			"Invalid --between value. Expected format: <from>..<to> (e.g. 2024-01-01..2024-12-31, ISO 8601 datetimes, or open-ended: ..2024-12-31 or 2024-01-01..)",
-			{ field: "between" },
-		);
-	}
-	return buildDateFilter(parsed.from, parsed.to);
+function applyBetween(
+	filter: Record<string, unknown>,
+	input: { between?: string; dateField?: string },
+	defaultField: string,
+) {
+	const entry = betweenFilterEntry({
+		between: input.between,
+		dateField: input.dateField,
+		defaultField,
+	});
+	if (entry) filter[entry.field] = entry.filter;
 }
 
 // ─── process definitions ─────────────────────────────────────────────────────
@@ -196,9 +196,7 @@ export function searchProcessInstancesRequest(
 	if (input.parentProcessInstanceKey) {
 		filter.parentProcessInstanceKey = input.parentProcessInstanceKey;
 	}
-	if (input.between !== undefined) {
-		filter[input.dateField ?? "startDate"] = dateRangeFilter(input.between);
-	}
+	applyBetween(filter, input, "startDate");
 	return {
 		operation: "searchProcessInstances" as const,
 		body: { filter },
@@ -274,9 +272,7 @@ export function searchUserTasksRequest(
 		filter.processDefinitionKey = input.processDefinitionKey;
 	}
 	if (input.elementId) filter.elementId = input.elementId;
-	if (input.between !== undefined) {
-		filter[input.dateField ?? "creationDate"] = dateRangeFilter(input.between);
-	}
+	applyBetween(filter, input, "creationDate");
 	return { operation: "searchUserTasks" as const, body: { filter } };
 }
 
@@ -377,8 +373,7 @@ export function searchIncidentsRequest(
 	if (input.processDefinitionId) {
 		filter.processDefinitionId = toStringFilter(input.processDefinitionId);
 	}
-	if (input.between !== undefined)
-		filter.creationTime = dateRangeFilter(input.between);
+	applyBetween(filter, { between: input.between }, "creationTime");
 	if (input.includeCalled) {
 		// Camunda 8.8 accepts no filter on this endpoint, not even an empty one.
 		return {
@@ -486,9 +481,7 @@ export function searchJobsRequest(
 	if (input.processDefinitionKey) {
 		filter.processDefinitionKey = input.processDefinitionKey;
 	}
-	if (input.between !== undefined) {
-		filter[input.dateField ?? "creationTime"] = dateRangeFilter(input.between);
-	}
+	applyBetween(filter, input, "creationTime");
 	return { operation: "searchJobs" as const, body: { filter } };
 }
 
@@ -765,11 +758,7 @@ export function searchMessageSubscriptionsRequest(
 		filter.correlationKey = toStringFilter(input.correlationKey);
 	}
 	if (input.state) filter.messageSubscriptionState = input.state;
-	if (input.between !== undefined) {
-		filter[input.dateField ?? "lastUpdatedDate"] = dateRangeFilter(
-			input.between,
-		);
-	}
+	applyBetween(filter, input, "lastUpdatedDate");
 	return {
 		operation: "searchMessageSubscriptions" as const,
 		body: { filter },

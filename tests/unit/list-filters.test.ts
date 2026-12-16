@@ -10,6 +10,7 @@ import { describe, test } from "node:test";
 import {
 	listIncidentsRequest,
 	listJobsRequest,
+	listProcessInstancesRequest,
 	listUserTasksRequest,
 	searchIncidentsRequest,
 	searchJobsRequest,
@@ -98,6 +99,7 @@ describe("search variable rejects empty unsupported date options (#1245)", () =>
 
 describe("an explicitly empty --between= is rejected (#1245)", () => {
 	const builders = {
+		listProcessInstancesRequest,
 		searchProcessInstancesRequest,
 		searchUserTasksRequest,
 		searchIncidentsRequest,
@@ -113,4 +115,40 @@ describe("an explicitly empty --between= is rejected (#1245)", () => {
 			);
 		});
 	}
+});
+
+describe("an explicitly empty --dateField= is rejected (#1245)", () => {
+	const builders = {
+		listProcessInstancesRequest,
+		listJobsRequest,
+		listUserTasksRequest,
+		searchProcessInstancesRequest,
+		searchUserTasksRequest,
+		searchJobsRequest,
+		searchMessageSubscriptionsRequest,
+	} as const;
+	for (const [name, build] of Object.entries(builders)) {
+		for (const dateField of ["", "  "]) {
+			for (const between of ["7d..", undefined]) {
+				test(`${name} rejects dateField=${JSON.stringify(dateField)} with between=${between}`, () => {
+					assert.throws(
+						() => build({ between, dateField }, "t"),
+						(err: { code?: string; field?: string }) =>
+							err.code === "invalid-input" && err.field === "dateField",
+					);
+				});
+			}
+		}
+	}
+
+	test("a named dateField keys the date filter", () => {
+		const { body } = searchJobsRequest(
+			{ between: "2024-01-01..", dateField: "deadline" },
+			"t",
+		);
+		assert.deepStrictEqual(body.filter, {
+			tenantId: "t",
+			deadline: { $gte: "2024-01-01T00:00:00.000Z" },
+		});
+	});
 });
