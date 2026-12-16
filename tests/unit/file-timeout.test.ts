@@ -13,6 +13,7 @@ import { pathToFileURL } from "node:url";
 import {
 	DEFAULT_FILE_TIMEOUT_MS,
 	fileTimeoutMs,
+	MAX_FILE_TIMEOUT_MS,
 } from "../utils/file-timeout.ts";
 
 // `--import` takes a URL; a bare Windows drive-letter path is rejected.
@@ -29,6 +30,16 @@ describe("per-file test timeout", () => {
 		assert.throws(() => fileTimeoutMs("1.5"), /whole number/);
 		assert.throws(() => fileTimeoutMs("-1"), /whole number/);
 		assert.throws(() => fileTimeoutMs("soon"), /whole number/);
+		assert.strictEqual(
+			fileTimeoutMs(String(MAX_FILE_TIMEOUT_MS)),
+			MAX_FILE_TIMEOUT_MS,
+		);
+		assert.throws(
+			() => fileTimeoutMs(String(MAX_FILE_TIMEOUT_MS + 1)),
+			/at most 2147483647 ms/,
+		);
+		assert.throws(() => fileTimeoutMs("Infinity"), /whole number/);
+		assert.throws(() => fileTimeoutMs("1e400"), /whole number/);
 	});
 
 	function runStuck(

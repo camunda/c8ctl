@@ -22,6 +22,9 @@ import { Worker } from "node:worker_threads";
 
 export const DEFAULT_FILE_TIMEOUT_MS = 20 * 60_000;
 
+/** The largest delay setTimeout accepts; a larger one fires at once. */
+export const MAX_FILE_TIMEOUT_MS = 2_147_483_647;
+
 export function fileTimeoutMs(value: string | undefined): number {
 	if (value === undefined || value.trim() === "")
 		return DEFAULT_FILE_TIMEOUT_MS;
@@ -29,6 +32,11 @@ export function fileTimeoutMs(value: string | undefined): number {
 	if (!Number.isInteger(ms) || ms < 0) {
 		throw new Error(
 			`C8CTL_TEST_FILE_TIMEOUT_MS must be a whole number of milliseconds (0 = off), got "${value}"`,
+		);
+	}
+	if (ms > MAX_FILE_TIMEOUT_MS) {
+		throw new Error(
+			`C8CTL_TEST_FILE_TIMEOUT_MS must be at most ${MAX_FILE_TIMEOUT_MS} ms (setTimeout's limit), got "${value}"`,
 		);
 	}
 	return ms;
