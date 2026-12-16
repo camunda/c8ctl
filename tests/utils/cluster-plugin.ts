@@ -261,7 +261,7 @@ export async function liveSelfRecord({
 				`process start signature for PID ${pid}`,
 			)
 		: unverified
-			? plugin.unverifiedSignature()
+			? plugin.UNVERIFIED_SIGNATURE
 			: null;
 	const signatures: Record<number, string> = {};
 	if (sig) signatures[pid] = sig;

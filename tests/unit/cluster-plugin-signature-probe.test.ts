@@ -81,141 +81,16 @@ describe("psSpawnFailed", () => {
 });
 
 describe("UNVERIFIED_SIGNATURE records", () => {
-	test("a revoked marker keeps its boot ID: never accepted, stale after a reboot", () => {
-		const marker = plugin.unverifiedSignature({
-			bootTime: "1700000000.123456",
-		});
-		const revoked = plugin.revokedUnverifiedSignature(marker);
-		assert.strictEqual(
-			revoked,
-			`${plugin.UNVERIFIED_SIGNATURE}:revoked:boot=1700000000.123456`,
-		);
-		assert.ok(plugin.isUnverifiedSignature(revoked));
-		assert.ok(plugin.isRevokedUnverifiedSignature(revoked));
-		assert.ok(plugin.isRevokedUnverifiedSignature(plugin.UNVERIFIED_SIGNATURE));
-		assert.ok(!plugin.isRevokedUnverifiedSignature(marker));
-		assert.strictEqual(
-			plugin.unverifiedSignatureAccepted(revoked, {
-				bootTime: "1700000000.123456",
-			}),
-			false,
-		);
-		assert.strictEqual(
-			plugin.unverifiedSignatureFromOtherBoot(revoked, {
-				bootTime: "1800000000.000001",
-			}),
-			true,
-		);
-		assert.strictEqual(
-			plugin.unverifiedSignatureFromOtherBoot(revoked, {
-				bootTime: "1700000000.123456",
-			}),
-			false,
-		);
-		assert.strictEqual(
-			plugin.revokedUnverifiedSignature(plugin.UNVERIFIED_SIGNATURE),
-			plugin.UNVERIFIED_SIGNATURE,
-		);
-	});
-
-	test("are never trusted on a host that can query signatures", {
-		skip: plugin.processSignatureQueryUnavailable() && "host cannot run ps",
-	}, () => {
-		assert.strictEqual(
-			plugin.recordedPidIsLive(process.pid, plugin.unverifiedSignature()),
-			false,
-		);
-	});
-
-	test("are only accepted within the exact boot that recorded them", () => {
-		const bootTime = "1700000000.123456";
-		const marker = plugin.unverifiedSignature({ bootTime });
-		assert.ok(plugin.isUnverifiedSignature(marker));
+	test("are recognised as unverified markers", () => {
 		assert.ok(plugin.isUnverifiedSignature(plugin.UNVERIFIED_SIGNATURE));
-		const unavailable = plugin.processSignatureQueryUnavailable();
-		assert.strictEqual(
-			plugin.unverifiedSignatureAccepted(marker, { bootTime }),
-			unavailable,
-		);
-		// Any other boot, even one second or one microsecond apart, is rejected.
-		for (const other of ["1700000001.123456", "1700000000.123457"]) {
-			assert.strictEqual(
-				plugin.unverifiedSignatureAccepted(marker, { bootTime: other }),
-				false,
-				other,
-			);
-			assert.strictEqual(
-				plugin.unverifiedSignatureFromOtherBoot(marker, { bootTime: other }),
-				true,
-				other,
-			);
-		}
-		// An unreadable boot ID fails closed, and is not proof of another boot.
-		assert.strictEqual(
-			plugin.unverifiedSignatureAccepted(marker, { bootTime: null }),
-			false,
-		);
-		assert.strictEqual(
-			plugin.unverifiedSignatureFromOtherBoot(marker, { bootTime: null }),
-			false,
-		);
-		assert.strictEqual(
-			plugin.unverifiedSignatureAccepted(plugin.UNVERIFIED_SIGNATURE, {
-				bootTime,
-			}),
-			false,
-		);
-		assert.strictEqual(
-			plugin.unverifiedSignatureAccepted(`${marker}x`, { bootTime }),
-			false,
-		);
-		// Legacy wall-clock markers (integer seconds) are never accepted.
-		assert.strictEqual(
-			plugin.unverifiedSignatureAccepted(
-				`${plugin.UNVERIFIED_SIGNATURE}:boot=1700000000`,
-				{ bootTime },
-			),
-			false,
-		);
+		assert.ok(!plugin.isUnverifiedSignature("linux:123"));
+		assert.ok(!plugin.isUnverifiedSignature(undefined));
 	});
 
-	test("without a readable boot ID the bare, never-accepted marker is recorded", () => {
+	test("are never trusted for a signal, even for a live PID", () => {
 		assert.strictEqual(
-			plugin.unverifiedSignature({ bootTime: null }),
-			plugin.UNVERIFIED_SIGNATURE,
-		);
-	});
-});
-
-describe("currentBootTime", () => {
-	test("reads the exact kernel boot timestamp on macOS/BSD", () => {
-		const read = () =>
-			"{ sec = 1700000000, usec = 42 } Tue Nov 14 22:13:20 2023\n";
-		assert.strictEqual(
-			plugin.currentBootTime({ platform: "darwin", read }),
-			"1700000000.42",
-		);
-		assert.strictEqual(
-			plugin.currentBootTime({ platform: "freebsd", read }),
-			"1700000000.42",
-		);
-	});
-
-	test("is null when unreadable or not needed", () => {
-		assert.strictEqual(
-			plugin.currentBootTime({ platform: "darwin", read: () => null }),
-			null,
-		);
-		assert.strictEqual(
-			plugin.currentBootTime({ platform: "darwin", read: () => "garbage" }),
-			null,
-		);
-		assert.strictEqual(
-			plugin.currentBootTime({
-				platform: "linux",
-				read: () => "{ sec = 1, usec = 2 }",
-			}),
-			null,
+			plugin.recordedPidIsLive(process.pid, plugin.UNVERIFIED_SIGNATURE),
+			false,
 		);
 	});
 });
@@ -224,10 +99,10 @@ describe("inside a macOS Seatbelt sandbox", () => {
 	const canSandbox =
 		platform() === "darwin" && existsSync("/usr/bin/sandbox-exec");
 
-	test("ps cannot run; marked records are live, legacy unsigned ones are not", {
+	test("ps cannot run; no unverified record is ever signalable", {
 		skip: !canSandbox && "needs macOS sandbox-exec",
 	}, () => {
-		const script = `const p = await import(${JSON.stringify(pluginPath)}); console.log(JSON.stringify([p.processSignatureQueryUnavailable(), p.processStartSignature(process.pid), p.recordedPidIsLive(process.pid, p.unverifiedSignature()), p.recordedPidIsLive(process.pid, undefined), p.recordedPidIsLive(process.pid, "signed-elsewhere"), p.recordedPidIsLive(process.pid, p.UNVERIFIED_SIGNATURE), p.recordedPidIsLive(process.pid, p.unverifiedSignature({ bootTime: "1.0" }))]));`;
+		const script = `const p = await import(${JSON.stringify(pluginPath)}); console.log(JSON.stringify([p.processSignatureQueryUnavailable(), p.processStartSignature(process.pid), p.recordedPidIsLive(process.pid, undefined), p.recordedPidIsLive(process.pid, "signed-elsewhere"), p.recordedPidIsLive(process.pid, p.UNVERIFIED_SIGNATURE)]));`;
 		const nodeArgs = [process.execPath, "--input-type=module", "-e", script];
 		// Seatbelt cannot nest: when this test already runs sandboxed (ps is
 		// unusable here), run the child directly — it inherits the sandbox.
@@ -261,8 +136,6 @@ describe("inside a macOS Seatbelt sandbox", () => {
 		assert.deepStrictEqual(JSON.parse(lastLine), [
 			true,
 			null,
-			true,
-			false,
 			false,
 			false,
 			false,

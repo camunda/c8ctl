@@ -2685,21 +2685,14 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 				assert.strictEqual(plugin.isPidAlive(child.pid), false);
 				assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
 			} else {
-				// An unverified identity is never SIGKILLed (#1393): the child
-				// survives, the record stays, and it can no longer be signalled.
+				// An unverified identity is never signalled (#1393): the child
+				// survives and the record stays for the manual stop.
 				assert.strictEqual(plugin.isPidAlive(child.pid), true);
 				const kept = plugin.readRunningClusterRecord(tempDir);
 				assert.deepStrictEqual(kept?.pids, [child.pid]);
 				assert.strictEqual(
 					kept?.signatures?.[child.pid],
-					plugin.revokedUnverifiedSignature(record.signatures[child.pid]),
-				);
-				assert.ok(
-					plugin.isRevokedUnverifiedSignature(kept?.signatures?.[child.pid]),
-				);
-				assert.strictEqual(
-					plugin.recordedPidIsLive(child.pid, kept?.signatures?.[child.pid]),
-					false,
+					plugin.UNVERIFIED_SIGNATURE,
 				);
 			}
 		} finally {
@@ -2710,6 +2703,41 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 					// already gone
 				}
 			}
+		}
+	});
+
+	test("stopC8Run never signals an unverified PID and prints how to stop it manually (#1393)", async () => {
+		const child = spawn(
+			process.execPath,
+			["-e", "setInterval(() => {}, 1e9)"],
+			{
+				stdio: "ignore",
+			},
+		);
+		try {
+			assert.ok(child.pid, "spawned child must have a PID");
+			plugin.writeRunningClusterRecord(tempDir, {
+				version: "8.9",
+				pids: [child.pid],
+				signatures: { [child.pid]: plugin.UNVERIFIED_SIGNATURE },
+			});
+			await assert.rejects(
+				plugin.stopC8Run({ cacheDir: tempDir, version: "8.9" }),
+				(error: Error) => {
+					assert.match(error.message, /identity could not be verified/);
+					assert.match(error.message, new RegExp(`\\b${child.pid}\\b`));
+					assert.match(error.message, /(ps -o|tasklist)/);
+					assert.match(error.message, /(kill|taskkill)/);
+					return true;
+				},
+			);
+			assert.strictEqual(plugin.isPidAlive(child.pid), true);
+			assert.deepStrictEqual(plugin.readRunningClusterRecord(tempDir)?.pids, [
+				child.pid,
+			]);
+		} finally {
+			if (child.pid && plugin.isPidAlive(child.pid))
+				process.kill(child.pid, "SIGKILL");
 		}
 	});
 
@@ -3232,9 +3260,12 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 			const record = plugin.readRunningClusterRecord(tempDir);
 			if (plugin.processSignatureQueryUnavailable()) {
 				// #1393: a host that cannot run ps must still track the live PID,
-				// marked as deliberately unsigned and bound to this boot.
+				// marked as deliberately unsigned (and never signalled).
 				assert.ok(record.pids.includes(pid), "live PID must be recorded");
-				assert.ok(plugin.unverifiedSignatureAccepted(record.signatures?.[pid]));
+				assert.strictEqual(
+					record.signatures?.[pid],
+					plugin.UNVERIFIED_SIGNATURE,
+				);
 			} else if (hostCanFingerprint()) {
 				for (const recordedPid of record.pids) {
 					assert.ok(

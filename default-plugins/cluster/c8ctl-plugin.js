@@ -2740,8 +2740,8 @@ export function isPidAlive(pid) {
  * A fingerprinting platform can still have a host that cannot run the query
  * right now (a macOS Seatbelt sandbox cannot exec setuid `/bin/ps`, #1393);
  * see `processSignatureQueryUnavailable()`. That never turns this false: the
- * identity checks stay enforced, and only PIDs recorded with
- * `UNVERIFIED_SIGNATURE` by such a host are accepted on liveness there.
+ * identity checks stay enforced, and PIDs recorded with `UNVERIFIED_SIGNATURE`
+ * by such a host are never signalled.
  */
 export function platformSupportsProcessSignature({ platform = osPlatform() } = {}) {
   return platform === 'linux' || platform === 'darwin' || platform.endsWith('bsd') || platform === 'win32';
@@ -2751,105 +2751,15 @@ export function platformSupportsProcessSignature({ platform = osPlatform() } = {
  * Recorded in place of a signature for a live PID that `cluster start` could
  * not fingerprint because this host cannot run `ps` (macOS sandbox, #1393). It
  * marks the PID as deliberately tracked without an identity, unlike a legacy
- * or hand-edited unsigned record. A host that cannot query signatures accepts
- * it on liveness; a host that can treats it as unknown (kept, never signalled).
+ * or hand-edited unsigned record. Its identity can never be verified, so c8ctl
+ * never signals it: it stays visible and `cluster stop` prints how to inspect
+ * and stop it manually.
  */
 export const UNVERIFIED_SIGNATURE = 'unverified:no-signature-query';
 
-const bootIdByPlatform = new Map();
-
-/**
- * Parse `sysctl -n kern.boottime` (`{ sec = 1700000000, usec = 123456 } …`)
- * into an exact boot-session ID, or null when the output is not that shape.
- */
-export function parseKernBootTime(output) {
-  const match = /\bsec\s*=\s*(\d+)\s*,\s*usec\s*=\s*(\d+)/.exec(typeof output === 'string' ? output : '');
-  return match ? `${match[1]}.${match[2]}` : null;
-}
-
-/**
- * This host's boot-session ID: the kernel's exact boot timestamp, which (unlike
- * a value derived from the wall clock and uptime) neither drifts nor moves when
- * the clock is changed. Null when it cannot be read; callers then fail closed.
- * Only the `ps`-based platforms (macOS/BSD) need it. Memoized per platform.
- */
-export function currentBootTime({ platform = osPlatform(), read = readKernBootTime } = {}) {
-  if (platform !== 'darwin' && !platform.endsWith('bsd')) return null;
-  if (read !== readKernBootTime) return parseKernBootTime(read());
-  if (!bootIdByPlatform.has(platform)) bootIdByPlatform.set(platform, parseKernBootTime(read()));
-  return bootIdByPlatform.get(platform);
-}
-
-function readKernBootTime() {
-  // sysctl is not setuid, so a Seatbelt sandbox that blocks /bin/ps can still run it.
-  const result = spawnSync('/usr/sbin/sysctl', ['-n', 'kern.boottime'], { encoding: 'utf-8', timeout: 3000 });
-  return result.error || result.status !== 0 ? null : result.stdout;
-}
-
-/**
- * The marker `cluster start` records for a live PID it could not fingerprint,
- * bound to the boot that created it: after a reboot the number may name an
- * unrelated process, so the marker is only accepted within the same boot. When
- * the boot ID cannot be read the bare marker is recorded, which is never
- * accepted (kept visible, never signalled).
- */
-export function unverifiedSignature({ bootTime = currentBootTime() } = {}) {
-  return typeof bootTime === 'string' && bootTime ? `${UNVERIFIED_SIGNATURE}:boot=${bootTime}` : UNVERIFIED_SIGNATURE;
-}
-
-/** True for any deliberately-unsigned marker (bare legacy form included). */
+/** True for the deliberately-unsigned marker recorded when `ps` cannot run. */
 export function isUnverifiedSignature(signature) {
   return typeof signature === 'string' && signature.startsWith(UNVERIFIED_SIGNATURE);
-}
-
-const UNVERIFIED_MARKER_SUFFIX = /^(:revoked)?:boot=(\d+\.\d+)$/;
-
-/** The boot ID a marker was recorded in (revoked or not), or null for a bare/malformed marker. */
-function unverifiedSignatureBoot(signature) {
-  if (!isUnverifiedSignature(signature)) return null;
-  const match = UNVERIFIED_MARKER_SUFFIX.exec(signature.slice(UNVERIFIED_SIGNATURE.length));
-  return match ? match[2] : null;
-}
-
-/**
- * True for a marker that may no longer authorise a signal: the bare form (no
- * boot ID) or one revoked after a stop claimed it.
- */
-export function isRevokedUnverifiedSignature(signature) {
-  if (!isUnverifiedSignature(signature)) return false;
-  const match = UNVERIFIED_MARKER_SUFFIX.exec(signature.slice(UNVERIFIED_SIGNATURE.length));
-  return !match || match[1] !== undefined;
-}
-
-/**
- * The revoked form of a marker. It keeps the boot ID, so after a reboot the
- * record is still recognised as stale instead of blocking a new start.
- */
-export function revokedUnverifiedSignature(signature) {
-  const boot = unverifiedSignatureBoot(signature);
-  return boot === null ? UNVERIFIED_SIGNATURE : `${UNVERIFIED_SIGNATURE}:revoked:boot=${boot}`;
-}
-
-/**
- * Whether a marked record may be trusted on liveness here: only on a host that
- * cannot query signatures, and only when the recording boot ID equals this
- * boot's exactly. A marker without a boot, or an unreadable boot ID, is never
- * accepted (fail closed).
- */
-export function unverifiedSignatureAccepted(signature, { bootTime = currentBootTime() } = {}) {
-  if (!isUnverifiedSignature(signature) || isRevokedUnverifiedSignature(signature)) return false;
-  if (!processSignatureQueryUnavailable()) return false;
-  const recorded = unverifiedSignatureBoot(signature);
-  return recorded !== null && typeof bootTime === 'string' && recorded === bootTime;
-}
-
-/**
- * True when a marker provably comes from another boot: both boot IDs are
- * readable and differ. Its PID cannot be ours, so the record is stale.
- */
-export function unverifiedSignatureFromOtherBoot(signature, { bootTime = currentBootTime() } = {}) {
-  const recorded = unverifiedSignatureBoot(signature);
-  return recorded !== null && typeof bootTime === 'string' && recorded !== bootTime;
 }
 
 /**
@@ -2982,12 +2892,10 @@ function recordedPidStatus(pid, signature) {
     return processSignatureQueryUnavailable() ? 'unknown' : 'stale';
   }
   if (isUnverifiedSignature(signature)) {
-    // Deliberately tracked without an identity by a host that could not run
-    // `ps`. Such a host can only rely on liveness within the same boot; any
-    // other host or boot keeps it visible (never dropped, so the cluster is not
-    // stranded) but unsignalled.
-    if (unverifiedSignatureFromOtherBoot(signature)) return 'stale';
-    return unverifiedSignatureAccepted(signature) ? 'live' : 'unknown';
+    // Tracked without an identity by a host that could not run `ps` (#1393).
+    // Liveness alone cannot prove the number is still ours, so it stays
+    // visible (the cluster is not stranded) but is never signalled.
+    return 'unknown';
   }
   const current = processStartSignature(pid);
   if (current === null) {
@@ -3883,7 +3791,7 @@ export function recordRunningClusterPids(
         // This host cannot run `ps` (macOS sandbox, #1393): track the live
         // PID, marked as deliberately unsigned so it is never mistaken for a
         // verified one, rather than stranding the cluster.
-        signatures[pid] = unverifiedSignature();
+        signatures[pid] = UNVERIFIED_SIGNATURE;
         pids.push(pid);
       } else if (isPidAlive(pid)) {
         getLogger().warn(
@@ -4008,10 +3916,6 @@ export async function reapClusterProcesses(cacheDir) {
 
   let reaped = 0;
   for (const [pid, signature] of targets) {
-    // An unverified marker authorises at most one SIGTERM: claim it (persist
-    // its revoked form) BEFORE signalling, so neither an interrupted stop nor
-    // an overlapping one can signal the number again after it may be reused.
-    if (isUnverifiedSignature(signature) && !claimUnverifiedMarker(cacheDir, pid, signature)) continue;
     // Carry the recorded start signature into termination so each signal is
     // gated on the ORIGINAL identity, not bare numeric liveness (#560).
     if (await terminatePid(pid, { signature })) {
@@ -4021,54 +3925,23 @@ export async function reapClusterProcesses(cacheDir) {
   return reaped;
 }
 
-/**
- * Atomically claim an unverified marker for one signal: an exclusive claim
- * file serialises concurrent stops, and the record is re-read under it so a
- * marker another stop already revoked is not claimed again. On success the
- * record holds the revoked marker (boot ID kept). Fails closed: any error, or
- * a leftover claim file, means no signal.
- */
-function claimUnverifiedMarker(cacheDir, pid, signature) {
-  const claimPath = join(cacheDir, `.marker-claim-${pid}`);
-  try {
-    writeFileSync(claimPath, String(process.pid), { flag: 'wx' });
-  } catch {
-    return false;
-  }
-  try {
-    const record = readRunningClusterRecord(cacheDir);
-    if (!record) return false;
-    const recordHolds =
-      (record.pids.includes(pid) && record.signatures?.[pid] === signature) ||
-      (record.pidfileSurvivors ?? []).some((survivor) => survivor.pid === pid && survivor.signature === signature);
-    if (!recordHolds) return false;
-    const revoked = revokedUnverifiedSignature(signature);
-    const signatures = { ...(record.signatures ?? {}) };
-    if (record.pids.includes(pid) && signatures[pid] === signature) signatures[pid] = revoked;
-    const pidfileSurvivors = (record.pidfileSurvivors ?? []).map((survivor) =>
-      survivor.pid === pid && survivor.signature === signature
-        ? { ...survivor, signature: revoked, signalable: false }
-        : survivor,
-    );
-    writeRunningClusterRecord(cacheDir, { ...record, signatures, pidfileSurvivors });
-    return true;
-  } catch {
-    return false;
-  } finally {
-    rmSync(claimPath, { force: true });
-  }
-}
-
-/** Live recorded PIDs whose marker was revoked: a retry will never signal them. */
-function revokedMarkerPids(cacheDir, pids) {
+/** Live recorded PIDs tracked without an identity: c8ctl never signals them. */
+function unverifiedMarkerPids(cacheDir, pids) {
   const record = readRunningClusterRecord(cacheDir);
   if (!record) return [];
-  const revoked = new Set(
+  const unverified = new Set(
     [...record.pids.map((pid) => ({ pid, signature: record.signatures?.[pid] })), ...(record.pidfileSurvivors ?? [])]
-      .filter(({ signature }) => isRevokedUnverifiedSignature(signature))
+      .filter(({ signature }) => isUnverifiedSignature(signature))
       .map(({ pid }) => pid),
   );
-  return pids.filter((pid) => revoked.has(pid));
+  return pids.filter((pid) => unverified.has(pid));
+}
+
+/** The platform command that shows a PID's command line and start time. */
+function manualInspectCommand(pids) {
+  return osPlatform() === 'win32'
+    ? `tasklist ${pids.map((pid) => `/FI "PID eq ${pid}"`).join(' ')} /V`
+    : `ps -o pid=,lstart=,command= -p ${pids.join(',')}`;
 }
 
 export function hasRunningClusterPidfiles(cacheDir) {
@@ -4713,14 +4586,14 @@ function throwIfStopIncomplete({
   // the CLI exits non-zero and the user retries, rather than reporting success
   // while an orphan lingers (#560).
   if (remainingPids.length > 0) {
-    const revoked = revokedMarkerPids(cacheDir, remainingPids);
-    if (revoked.length > 0) {
+    const unverified = unverifiedMarkerPids(cacheDir, remainingPids);
+    if (unverified.length > 0) {
       throw new Error(
-        `Stop incomplete: ${revoked.length} recorded cluster ${plural(revoked.length, 'process', 'processes')} ` +
-          `could not be confirmed stopped and cannot be signalled again, because ${plural(revoked.length, 'its', 'their')} ` +
-          `identity could not be verified (${pidList(revoked)}). Retrying "c8ctl cluster stop" will not signal ` +
-          `${plural(revoked.length, 'it', 'them')}: check that ${plural(revoked.length, 'the PID still belongs', 'the PIDs still belong')} ` +
-          `to Camunda and, if so, stop ${plural(revoked.length, 'it', 'them')} manually: ${manualKillCommand(revoked)}.${lastErrorMessage}${purgeHint()}`,
+        `Stop incomplete: ${unverified.length} recorded cluster ${plural(unverified.length, 'process was', 'processes were')} ` +
+          `not signalled because ${plural(unverified.length, 'its', 'their')} identity could not be verified on this host ` +
+          `(${pidList(unverified)}). c8ctl never signals a process it cannot verify as its own. Check that ` +
+          `${plural(unverified.length, 'it is', 'they are')} Camunda (${manualInspectCommand(unverified)}) and, if so, ` +
+          `stop ${plural(unverified.length, 'it', 'them')} manually: ${manualKillCommand(unverified)}.${lastErrorMessage}${purgeHint()}`,
       );
     }
     const remainingPidfilePids = [
