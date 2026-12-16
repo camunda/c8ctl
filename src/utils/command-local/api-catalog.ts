@@ -100,6 +100,8 @@ export interface ApiSchemaField {
 	readonly description?: string;
 	/** The earliest server version with the field, when the spec states it. */
 	readonly addedInVersion?: string;
+	/** True when the field also takes JSON `null`. */
+	readonly nullable?: boolean;
 	readonly fields?: readonly ApiSchemaField[];
 }
 
@@ -118,6 +120,8 @@ export interface ApiBodyFlag {
 	readonly type: string;
 	readonly required: boolean;
 	readonly description?: string;
+	/** True when the field also takes JSON `null` (`--flag null`). */
+	readonly nullable?: boolean;
 	/** True when the flag takes JSON (objects, arrays, unions). */
 	readonly json: boolean;
 	/** The earliest server version with the field, when the spec states it. */
@@ -302,6 +306,7 @@ function bodyFlagsOf(
 			type: f.type,
 			required: f.required,
 			...(f.description && { description: f.description }),
+			...(f.nullable === true && { nullable: true }),
 			json: !SCALAR_TYPES.has(f.type),
 			...(f.addedInVersion && { addedInVersion: f.addedInVersion }),
 		});
@@ -336,9 +341,17 @@ function toCommand(
 					op.requestBodyFields,
 					reserved,
 					new Set([...queryFlags, ...fileFields.map((f) => f.flag)]),
-					// A body field bound to a positional is filled by it, not a flag.
+					// A body field bound to a positional is filled by it, not a
+					// flag; a positional that fills a path or query parameter
+					// leaves a body field of the same name to its flag.
 				).filter(
-					(f) => SAFE_FLAG.test(f.flag) && !cli.positional.includes(f.field),
+					(f) =>
+						SAFE_FLAG.test(f.flag) &&
+						!(
+							cli.positional.includes(f.field) &&
+							!op.path.includes(`{${f.field}}`) &&
+							!op.queryParams.some((q) => q.name === f.field)
+						),
 				)
 			: [];
 	const bodyFieldVersions = op.requestBodyFields

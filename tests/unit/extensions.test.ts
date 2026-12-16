@@ -1744,7 +1744,7 @@ describe("extension lifecycle through the CLI", () => {
 		);
 	});
 
-	test("body field flags: empty strings, unions, body-bound positionals (#1228)", async () => {
+	test("body field flags: empty strings, unions, body-bound positionals", async () => {
 		servedSpec = widgetSpec(undefined, {
 			"/labels": {
 				post: {
@@ -1761,6 +1761,8 @@ describe("extension lifecycle through the CLI", () => {
 										note: { type: "string" },
 										size: { type: "integer" },
 										value: { oneOf: [{ type: "string" }, { type: "integer" }] },
+										count: { oneOf: [{ type: "integer" }, { type: "null" }] },
+										tag: { type: ["string", "null"] },
 									},
 								},
 							},
@@ -1783,6 +1785,10 @@ describe("extension lifecycle through the CLI", () => {
 			[["red", "--value", "abc"], { name: "red", value: "abc" }],
 			[["red", "--value", "7"], { name: "red", value: 7 }],
 			[["red", "--value", '"7"'], { name: "red", value: "7" }],
+			[["red", "--value", ""], { name: "red", value: "" }],
+			[["red", "--count", "null"], { name: "red", count: null }],
+			[["red", "--count", "3"], { name: "red", count: 3 }],
+			[["red", "--tag", "null"], { name: "red", tag: null }],
 			// The positional fills its body field, over --body.
 			[["red", "--body", '{"name":"blue","size":1}'], { name: "red", size: 1 }],
 		];
@@ -1814,7 +1820,7 @@ describe("extension lifecycle through the CLI", () => {
 		const [entry] = JSON.parse(help.stdout).commands;
 		assert.deepStrictEqual(
 			entry.bodyFields.map((f: { flag: string }) => f.flag),
-			["note", "size", "value"],
+			["note", "size", "value", "count", "tag"],
 		);
 	});
 

@@ -26,7 +26,6 @@ describe("catalogOperationRequest body type", () => {
 	for (const types of [
 		["multipart/form-data", "application/json"],
 		["multipart/form-data", "*/*"],
-		["multipart/form-data", "application/vnd.x+json"],
 	]) {
 		test(`sends JSON for ${types.join(", ")}`, () => {
 			const { body } = catalogOperationRequest(
@@ -38,7 +37,12 @@ describe("catalogOperationRequest body type", () => {
 			assert.deepStrictEqual(JSON.parse(JSON.stringify(body)), { a: "1" });
 		});
 	}
-	for (const types of [["multipart/form-data"], ["Multipart/Form-Data"]]) {
+	for (const types of [
+		["multipart/form-data"],
+		["Multipart/Form-Data"],
+		// A vendor JSON type does not accept the application/json sent.
+		["multipart/form-data", "application/vnd.x+json"],
+	]) {
 		test(`sends FormData for ${types.join(", ")}`, () => {
 			const { body } = catalogOperationRequest(
 				spec(types),

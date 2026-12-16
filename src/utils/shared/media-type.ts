@@ -7,17 +7,15 @@ function mediaBase(type: string): string {
 
 /**
  * Whether an operation's body is sent as multipart: it takes a multipart
- * type (in any case) and no type a JSON body matches (`application/json`,
- * `+json`, or a range such as `application/*` or `*\/*`).
+ * type (in any case) and no type that accepts the `application/json` the
+ * transport sends (`application/json`, or a range such as `application/*`
+ * or `*\/*`). A vendor `+json` type does not: sending JSON to it would
+ * carry an unadvertised Content-Type.
  */
 export function isMultipartBody(types: readonly string[]): boolean {
 	const bases = types.map(mediaBase);
 	const json = bases.some(
-		(t) =>
-			t === "application/json" ||
-			t.endsWith("+json") ||
-			t === "application/*" ||
-			t === "*/*",
+		(t) => t === "application/json" || t === "application/*" || t === "*/*",
 	);
 	return !json && bases.some((t) => t.startsWith("multipart/"));
 }

@@ -324,7 +324,7 @@ async function bodyFlagsOf(spec: Record<string, unknown>) {
 	return cmd;
 }
 
-describe("request-body flags of composed schemas and edge cases (#1228)", () => {
+describe("request-body flags of composed schemas and edge cases", () => {
 	const cases: {
 		name: string;
 		spec: Record<string, unknown>;
@@ -466,7 +466,8 @@ describe("request-body flags of composed schemas and edge cases (#1228)", () => 
 		[["multipart/form-data"], true],
 		[["Multipart/Form-Data; boundary=x"], true],
 		[["multipart/form-data", "application/json"], false],
-		[["multipart/form-data", "application/vnd.x+json"], false],
+		[["multipart/form-data", "application/vnd.x+json"], true],
+		[["multipart/form-data", "application/*"], false],
 		[["multipart/form-data", "*/*"], false],
 		[["application/json"], false],
 		[["*/*"], false],

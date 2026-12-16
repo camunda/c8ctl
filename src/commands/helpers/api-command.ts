@@ -254,6 +254,9 @@ function nameMap(): Record<string, unknown> {
 
 /** The value of a body field flag, parsed by the field's type. */
 function bodyFlagValue(f: ApiBodyFlag, raw: string): unknown {
+	// A nullable field sends JSON null for `null`, as a union with a null
+	// variant did before its scalar type was shown.
+	if (f.nullable === true && raw === "null") return null;
 	if (f.type === "string") return raw;
 	if (f.type === "integer" || f.type === "number") {
 		const pattern =
@@ -296,7 +299,10 @@ function bodyFlagValues(
 		const value = own(values, f.flag);
 		if (value === undefined) continue;
 		// An empty string is a value of a string field, not a missing one.
-		if (typeof value !== "string" || (value === "" && f.type !== "string")) {
+		if (
+			typeof value !== "string" ||
+			(value === "" && f.type !== "string" && f.type !== "union")
+		) {
 			throw invalid(`--${f.flag} needs a value`, f.flag);
 		}
 		fields ??= nameMap();

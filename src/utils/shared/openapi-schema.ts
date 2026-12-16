@@ -281,6 +281,7 @@ export function schemaFields(
 			name,
 			type: resolved ? schemaType(doc, resolved) : "object",
 			required: shape.required.has(name),
+			...(resolved && schemaNullable(doc, resolved) && { nullable: true }),
 			...(description && { description: description.trim() }),
 			...(addedInVersion && { addedInVersion }),
 			...(fields && fields.length > 0 && { fields }),
@@ -300,6 +301,21 @@ export function withoutFieldVersions(
 		...f,
 		...(nested && { fields: withoutFieldVersions(nested) }),
 	}));
+}
+
+/** Whether a resolved schema also takes JSON `null`. */
+export function schemaNullable(doc: Json, s: Json): boolean {
+	if (s.nullable === true) return true;
+	if (s.type === "null") return true;
+	if (Array.isArray(s.type) && s.type.includes("null")) return true;
+	const variants: unknown = Array.isArray(s.oneOf) ? s.oneOf : s.anyOf;
+	return (
+		Array.isArray(variants) &&
+		variants.some((v) => {
+			const r = resolveSchema(doc, v, []);
+			return r !== undefined && (r.type === "null" || r.nullable === true);
+		})
+	);
 }
 
 /** The documentation of a parameter object. */
