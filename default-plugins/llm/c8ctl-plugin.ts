@@ -378,7 +378,13 @@ function waitForCallback({
 			request: IncomingMessage,
 			response: ServerResponse,
 		): Promise<void> => {
-			const callbackUrl = new URL(request.url ?? "/", "http://127.0.0.1");
+			let callbackUrl: URL;
+			try {
+				callbackUrl = new URL(request.url ?? "/", "http://127.0.0.1");
+			} catch {
+				response.writeHead(400, { "Cache-Control": "no-store" }).end();
+				return;
+			}
 			if (callbackUrl.pathname !== "/callback") {
 				response.writeHead(404, { "Cache-Control": "no-store" }).end();
 				return;

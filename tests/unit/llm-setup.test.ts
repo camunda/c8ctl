@@ -13,7 +13,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { createServer, request as httpRequest, type Server } from "node:http";
 import { connect as connectSocket, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -187,6 +187,30 @@ async function requestCallback(
 		body: await response.text(),
 		contentSecurityPolicy: response.headers.get("content-security-policy"),
 	};
+}
+
+function requestCallbackTarget(loginUrl: URL, path: string): Promise<number> {
+	const redirectUri = loginUrl.searchParams.get("redirect_uri");
+	if (!redirectUri) {
+		throw new Error("The login URL did not include a callback URI.");
+	}
+	const callback = new URL(redirectUri);
+	return new Promise((resolveStatus, reject) => {
+		const request = httpRequest(
+			{
+				hostname: callback.hostname,
+				port: callback.port,
+				path,
+				method: "GET",
+			},
+			(response) => {
+				response.on("end", () => resolveStatus(response.statusCode ?? 0));
+				response.resume();
+			},
+		);
+		request.once("error", reject);
+		request.end();
+	});
 }
 
 function makeTempDir(prefix: string): string {
@@ -638,6 +662,35 @@ describe("c8ctl llm setup", () => {
 			const exchange = service.exchanges[0];
 			assert.ok(isRecord(exchange));
 			assert.strictEqual(exchange.code, "legitimate-code");
+		} finally {
+			await service.close();
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test("ignores malformed callback request targets until a valid callback arrives", async () => {
+		const service = await startFakeService();
+		const tempDir = makeTempDir("c8ctl-llm-malformed-callback-");
+		const cacheDir = join(tempDir, "c8run-cache");
+		installFakeC8Run(cacheDir);
+		let malformedStatuses: number[] = [];
+		try {
+			const result = await runLlmSetup({
+				args: ["--service-url", service.url],
+				env: {
+					C8RUN_CACHE_DIR: cacheDir,
+				},
+				onLoginUrl: async (loginUrl) => {
+					malformedStatuses = await Promise.all(
+						["//", "///"].map((path) => requestCallbackTarget(loginUrl, path)),
+					);
+					return requestCallback(loginUrl, { code: "legitimate-code" });
+				},
+			});
+
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.deepStrictEqual(malformedStatuses, [400, 400]);
+			assert.strictEqual(service.exchanges.length, 1);
 		} finally {
 			await service.close();
 			rmSync(tempDir, { recursive: true, force: true });
