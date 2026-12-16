@@ -418,6 +418,43 @@ export function buildResourceHelp(
 }
 
 /**
+ * Resolve the first two command words to a built-in verb and, when one is
+ * named, its resource — in either word order (`search pi`, `pi search`),
+ * through verb aliases (`rm plugin` → `unload`), with flags already removed.
+ * Help and shell completion both use this, so they agree on every form.
+ * Undefined when neither word names a built-in verb.
+ */
+export function resolveCommandWords(
+	first: string | undefined,
+	second?: string,
+): { verb: string; resource?: string } | undefined {
+	if (first === undefined) return undefined;
+	const resourceWord =
+		second !== undefined && !second.startsWith("-") ? second : undefined;
+	const valid = (verb: string, word: string) => {
+		const def = lookupCommandDef(verb);
+		return def !== undefined && resolveHelpResource(def, word) !== undefined;
+	};
+	const verb = resolveHelpVerb(first, resourceWord);
+	if (verb) {
+		if (resourceWord !== undefined) {
+			if (valid(verb, resourceWord)) return { verb, resource: resourceWord };
+			// `c8ctl help list extension`: `list` is also a resource-first word.
+			const swapped = resolveHelpVerb(resourceWord, first);
+			if (swapped && valid(swapped, first))
+				return { verb: swapped, resource: first };
+		}
+		return { verb };
+	}
+	// `c8ctl help pi search`: resource first, verb second.
+	if (resourceWord !== undefined) {
+		const swapped = resolveHelpVerb(resourceWord, first);
+		if (swapped) return { verb: swapped, resource: first };
+	}
+	return undefined;
+}
+
+/**
  * Resolve help words to a built-in level: `[verb]`, `[verb, resource]`, or
  * `[resource, verb]` (both word orders). Undefined when the words do not
  * name a built-in verb.
@@ -425,28 +462,8 @@ export function buildResourceHelp(
 export function buildBuiltinHelp(
 	words: readonly string[],
 ): HelpLevel | undefined {
-	const [first, second] = words;
-	if (first === undefined) return undefined;
-	const resourceWord =
-		second !== undefined && !second.startsWith("-") ? second : undefined;
-	const verb = resolveHelpVerb(first, resourceWord);
-	if (verb) {
-		if (second !== undefined && !second.startsWith("-")) {
-			const level = buildResourceHelp(verb, second);
-			if (level) return level;
-			// `c8ctl help list extension`: `list` is also a resource-first word.
-			const swapped = resolveHelpVerb(second, first);
-			if (swapped) {
-				const swappedLevel = buildResourceHelp(swapped, first);
-				if (swappedLevel) return swappedLevel;
-			}
-		}
-		return buildVerbHelp(verb);
-	}
-	// `c8ctl help pi search`: resource first, verb second.
-	if (second !== undefined) {
-		const swapped = resolveHelpVerb(second, first);
-		if (swapped) return buildResourceHelp(swapped, first);
-	}
-	return undefined;
+	const resolved = resolveCommandWords(words[0], words[1]);
+	if (!resolved) return undefined;
+	if (resolved.resource === undefined) return buildVerbHelp(resolved.verb);
+	return buildResourceHelp(resolved.verb, resolved.resource);
 }
