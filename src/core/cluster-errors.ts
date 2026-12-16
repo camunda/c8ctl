@@ -102,6 +102,10 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 	const MAX_LINKS = 64;
 	const MAX_DEPTH = 8;
 	const MAX_ERRORS = 256;
+	// One budget for every own property inspected across the whole walk, so
+	// a wide object cannot make classification scan unboundedly.
+	const MAX_PROPERTIES = 1024;
+	let properties = 0;
 	const needs = (value: unknown): boolean =>
 		typeof value === "string" && redactSecretText(value) !== value;
 	const seen = new Set<unknown>();
@@ -198,36 +202,39 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 			}
 			continue;
 		}
+		// A binary view or buffer (Buffer, Uint8Array, DataView,
+		// ArrayBuffer) may hold any bytes, including a credential, and has
+		// one property per byte: drop it without enumerating its indices.
+		if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return true;
 		if (!isRecord(value) || seen.has(value)) continue;
 		if (depth >= MAX_DEPTH || seen.size >= MAX_LINKS) return true;
 		seen.add(value);
 		const link = value;
 		// Every property read is guarded: a throwing getter fails closed.
 		try {
-			// A credential-named own property (`clientSecret`, `password`, …)
-			// or a credential header name in a plain header record
-			// (`Authorization`, `Cookie`, …) with a value would be exposed by serializing the retained cause.
-			if (
-				Object.getOwnPropertyNames(link).some(
-					(key) =>
-						(isSecretKeyName(key) || CREDENTIAL_HEADER.test(key)) &&
-						link[key] !== undefined &&
-						link[key] !== null &&
-						link[key] !== "",
-				)
-			)
-				return true;
+			const names = Object.getOwnPropertyNames(link);
+			properties += names.length;
+			if (properties > MAX_PROPERTIES) return true;
 			// Every own string property (message, stack, `input`, a `url`, a
 			// `body`, …) is checked, and every own object-valued property (a
 			// problem detail, a request `config`, `cause`, `errors`) is
 			// traversed under the same limits, so a credential anywhere in the
 			// retained cause counts.
-			for (const key of new Set([
-				...Object.getOwnPropertyNames(link),
-				"message",
-				"stack",
-			])) {
+			if (!names.includes("message")) names.push("message");
+			if (!names.includes("stack")) names.push("stack");
+			for (const key of names) {
 				const field: unknown = link[key];
+				// A credential-named own property (`clientSecret`, `password`,
+				// …) or a credential header name in a plain header record
+				// (`Authorization`, `Cookie`, …) with a value would be exposed
+				// by serializing the retained cause.
+				if (
+					(isSecretKeyName(key) || CREDENTIAL_HEADER.test(key)) &&
+					field !== undefined &&
+					field !== null &&
+					field !== ""
+				)
+					return true;
 				if (needs(field)) return true;
 				if (
 					key !== "cause" &&

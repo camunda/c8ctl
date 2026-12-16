@@ -518,6 +518,28 @@ describe("credential redaction in nested causes and quoted values", () => {
 		}
 	});
 
+	test("a binary view or buffer in a cause drops the cause without enumerating it", () => {
+		for (const bytes of [
+			Buffer.alloc(1_000_000),
+			new Uint8Array(1_000_000),
+			new DataView(new ArrayBuffer(16)),
+			new ArrayBuffer(16),
+		]) {
+			const outer = new Error("request failed", { cause: { body: bytes } });
+			assert.equal(causeChainNeedsRedaction(outer), true);
+			assert.equal(classifyClusterError(outer).cause, undefined);
+		}
+	});
+
+	test("a cause wider than the property budget drops the cause", () => {
+		const wide: Record<string, unknown> = {};
+		for (let i = 0; i < 5000; i++) wide[`k${i}`] = "x";
+		const outer = new Error("request failed", { cause: wide });
+		assert.equal(causeChainNeedsRedaction(outer), true);
+		const narrow = new Error("request failed", { cause: { a: "x" } });
+		assert.equal(causeChainNeedsRedaction(narrow), false);
+	});
+
 	test("a nested URL with userinfo drops the cause", () => {
 		const outer = new Error("request failed", {
 			cause: { requestUrl: new URL("https://user:pw@host.example/") },
