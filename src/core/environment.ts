@@ -172,37 +172,91 @@ export function redactUrlsInText(
 	return result.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]*@/gi, "$1***@");
 }
 
+/** Credential-like key names in configuration assignments. */
+const SECRET_KEY =
+	"[A-Za-z0-9_.-]*?(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|bearer[_-]?token)";
+
 /**
- * Key names whose value is a credential when a message quotes a
- * configuration assignment (`clientSecret="…"`, `CAMUNDA_CLIENT_SECRET=…`,
- * `"password": "…"`).
+ * The start of a credential-like configuration assignment
+ * (`clientSecret="…"`, `CAMUNDA_CLIENT_SECRET=…`, `"password": "…"`): the
+ * key and separator only, so every assignment start is found even when an
+ * earlier value's span overlaps it.
  */
-const SECRET_ASSIGNMENT = new RegExp(
-	"(^|[^A-Za-z0-9_])" +
-		"([A-Za-z0-9_.-]*?(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|bearer[_-]?token))" +
-		String.raw`(["']?\s*[=:]\s*)` +
-		// Double-quoted, single-quoted (backslash escapes allowed in both;
-		// an unterminated quote runs to the end of the line), or bare. A bare
-		// value runs to the next whitespace (fail closed: punctuation may be
-		// part of the credential).
-		String.raw`("(?:[^"\\\n]|\\.)*(?:"|\\?$)|'(?:[^'\\\n]|\\.)*(?:'|\\?$)|\S+)`,
-	"gim",
+const SECRET_ASSIGNMENT_START = new RegExp(
+	String.raw`(?<![A-Za-z0-9_])(${SECRET_KEY})(["']?\s*[=:]\s*)`,
+	"gi",
 );
+
+/**
+ * The value at an assignment's start. Double-quoted, single-quoted
+ * (backslash escapes allowed in both; an unterminated quote runs to the end
+ * of the line), or bare. A bare value runs to the next whitespace (fail
+ * closed: punctuation may be part of the credential).
+ */
+const SECRET_VALUE =
+	/"(?:[^"\\\n]|\\.)*(?:"|\\?$)|'(?:[^'\\\n]|\\.)*(?:'|\\?$)|\S+/my;
+
+/** A span of text to redact, with how to render it when it stands alone. */
+export interface RedactionSpan {
+	start: number;
+	end: number;
+	replacement: string;
+}
+
+/** The spans of every credential-like assignment value in `text`. */
+export function secretAssignmentSpans(text: string): RedactionSpan[] {
+	const spans: RedactionSpan[] = [];
+	for (const m of text.matchAll(SECRET_ASSIGNMENT_START)) {
+		const valueStart = (m.index ?? 0) + m[0].length;
+		SECRET_VALUE.lastIndex = valueStart;
+		const v = SECRET_VALUE.exec(text);
+		if (!v || v[0].length === 0) continue;
+		const quote = v[0][0] === '"' || v[0][0] === "'" ? v[0][0] : "";
+		spans.push({
+			start: valueStart,
+			end: valueStart + v[0].length,
+			replacement: `${quote}***${quote}`,
+		});
+	}
+	return spans;
+}
+
+/**
+ * Applies redaction spans found against the same text. Overlapping or
+ * touching spans are merged and the merged region is replaced as a whole
+ * (fail closed: no part of an overlapped credential stays visible).
+ */
+export function applyRedactionSpans(
+	text: string,
+	spans: readonly RedactionSpan[],
+): string {
+	const sorted = [...spans].sort((a, b) => a.start - b.start || b.end - a.end);
+	let out = "";
+	let pos = 0;
+	for (let i = 0; i < sorted.length; ) {
+		let { start, end, replacement } = sorted[i];
+		let j = i + 1;
+		while (j < sorted.length && sorted[j].start < end) {
+			end = Math.max(end, sorted[j].end);
+			replacement = "***";
+			j++;
+		}
+		out += text.slice(pos, start) + replacement;
+		pos = end;
+		i = j;
+	}
+	return out + text.slice(pos);
+}
 
 /**
  * Redacts the values of credential-like configuration assignments quoted in
  * free text. Single- and double-quoted values may contain backslash-escaped
  * quotes; the quote style is kept and the value becomes `***`. An
  * unterminated quoted value is redacted to the end of its line (fail closed).
+ * A value that runs into a following assignment is merged with it.
  */
 export function redactSecretAssignments(text: string): string {
-	return text.replace(
-		SECRET_ASSIGNMENT,
-		(_match, lead: string, key: string, sep: string, value: string) => {
-			const quote = value[0] === '"' || value[0] === "'" ? value[0] : "";
-			return `${lead}${key}${sep}${quote}***${quote}`;
-		},
-	);
+	return applyRedactionSpans(text, secretAssignmentSpans(text));
 }
 
 /** The `fetch` subset the reachability check uses. */

@@ -11,7 +11,12 @@ import {
 } from "./c8ctl-error.ts";
 import { invalidConnection, withAbort } from "./client.ts";
 import { type C8ctlContext, cancelledError } from "./context.ts";
-import { redactSecretAssignments, redactUrlsInText } from "./environment.ts";
+import {
+	applyRedactionSpans,
+	type RedactionSpan,
+	redactUrlsInText,
+	secretAssignmentSpans,
+} from "./environment.ts";
 import { normalizeToError } from "./errors.ts";
 import { isRecord } from "./logger.ts";
 
@@ -43,16 +48,15 @@ const CREDENTIALS_IN_URL = /URL that includes credentials/i;
 /** fetch's message for a request URL it cannot parse; it quotes the URL. */
 const UNPARSABLE_URL = /Failed to parse URL from|Invalid URL/i;
 
+const CREDENTIAL_URL = /\b[a-z][a-z0-9+.-]*:\/\/[\s\S]*@\S*/gi;
+
 /**
  * Redact every URL in free text that may carry userinfo. Fails closed: from
  * a scheme to the last `@` after it (and the rest of that token) is replaced,
  * so a raw `@` or space in a password cannot leave part of it visible.
  */
 export function redactCredentialUrls(text: string): string {
-	return text.replace(
-		/\b[a-z][a-z0-9+.-]*:\/\/[\s\S]*@\S*/gi,
-		"(redacted URL)",
-	);
+	return text.replace(CREDENTIAL_URL, "(redacted URL)");
 }
 
 /**
@@ -61,8 +65,22 @@ export function redactCredentialUrls(text: string): string {
  * query string.
  */
 export function redactSecretText(text: string): string {
-	// URLs first: assignment redaction can remove the `@` that marks userinfo.
-	return redactSecretAssignments(redactCredentialUrls(redactUrlsInText(text)));
+	// URL and assignment spans are found against the same text and merged,
+	// so neither can hide part of a credential the other covers.
+	const base = redactUrlsInText(text);
+	const urlSpans: RedactionSpan[] = [];
+	for (const m of base.matchAll(CREDENTIAL_URL)) {
+		const start = m.index ?? 0;
+		urlSpans.push({
+			start,
+			end: start + m[0].length,
+			replacement: "(redacted URL)",
+		});
+	}
+	return applyRedactionSpans(base, [
+		...urlSpans,
+		...secretAssignmentSpans(base),
+	]);
 }
 
 /**

@@ -452,6 +452,25 @@ describe("credential redaction in nested causes and quoted values", () => {
 		);
 	});
 
+	test("a bare value running into a quoted assignment hides all of it", () => {
+		for (const text of [
+			`{"password":x,"clientSecret":"${SECRET} tail"}`,
+			`pwd=x,clientSecret="${SECRET} tail"`,
+		]) {
+			const out = redactSecretAssignments(text);
+			assert.ok(!out.includes(SECRET), out);
+			assert.ok(!out.includes("tail"), out);
+		}
+	});
+
+	test("a URL running into a quoted assignment hides all of it", () => {
+		const out = redactSecretText(
+			`see http://h/a?x clientSecret="${SECRET} more" u@h`,
+		);
+		assert.ok(!out.includes(SECRET), out);
+		assert.ok(!out.includes("more"), out);
+	});
+
 	test("an unterminated quoted value is redacted to the end of the line", () => {
 		const out = redactSecretAssignments(`secret="${SECRET} rest\nnext line`);
 		assert.equal(out, 'secret="***"\nnext line');
