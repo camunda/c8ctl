@@ -364,7 +364,13 @@ describe("c8ctl llm remove", () => {
 
 		const completion = await c8("completion", "bash");
 		assert.strictEqual(completion.status, 0, `stderr: ${completion.stderr}`);
-		assert.match(completion.stdout, /llm/);
-		assert.match(completion.stdout, /remove/);
+		const llmResources = completion.stdout.match(
+			/^\s*local llm_resources="([^"]*)"/m,
+		);
+		assert.ok(llmResources, "bash completion declares llm_resources");
+		assert.deepStrictEqual(
+			llmResources[1].split(/\s+/).filter(Boolean).sort(),
+			["configure", "remove"],
+		);
 	});
 });
