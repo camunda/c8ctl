@@ -4573,11 +4573,27 @@ function throwIfStopIncomplete({
     throw lastError;
   }
 
-  const lastErrorMessage = lastError instanceof Error ? ` ${lastError.message}` : '';
+  // The per-attempt error may carry its own purge advice; the final message
+  // below gives the only purge advice, so drop it here to never name a
+  // version that the survivors do not prove.
+  const lastErrorMessage =
+    lastError instanceof Error
+      ? ` ${lastError.message.replace(/ Once they exit, run: c8ctl cluster purge \S+\.$/, '')}`
+      : '';
+  // Recommend purging a version only when every survivor belongs to one
+  // installation; with several, purging the first one found could delete the
+  // wrong installation's data, so ask the user to pick.
   const purgeHint = () => {
-    const purgeVersion =
-      livePidfileSurvivors(persistedRecord)[0]?.version || persistedRecord?.version || record?.version;
-    return purge && purgeVersion ? ` Once they exit, run: c8ctl cluster purge ${purgeVersion}.` : '';
+    if (!purge) return '';
+    const versions = new Set(livePidfileSurvivors(persistedRecord).map((survivor) => survivor.version));
+    const recordVersion = persistedRecord?.version || record?.version;
+    if (recordVersion && remainingPids.length > 0) versions.add(recordVersion);
+    if (versions.size === 0 && recordVersion) versions.add(recordVersion);
+    if (versions.size === 1) return ` Once they exit, run: c8ctl cluster purge ${[...versions][0]}.`;
+    if (versions.size > 1) {
+      return ` Processes from several installations survived (${[...versions].join(', ')}); once they exit, confirm which installation to remove and run: c8ctl cluster purge <version>.`;
+    }
+    return '';
   };
   const plural = (count, one, many) => (count === 1 ? one : many);
   const pidfileProcesses = (pids) => `${pids.length} c8run pidfile ${plural(pids.length, 'process', 'processes')}`;

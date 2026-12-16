@@ -2351,7 +2351,7 @@ describe("Cluster Plugin – stopC8Run outcomes", () => {
 							`Stop incomplete: 1 c8run pidfile process could not be safely reaped because no c8ctl start record proves cluster ownership (PID: ${pid}). ` +
 								`The version-attributed recovery record was kept; verify and stop them manually: ${process.platform === "win32" ? `taskkill /PID ${pid} /F` : `kill ${pid}`}.` +
 								` If a PID no longer belongs to Camunda, delete: ${pidfile} (PID ${pid}), ${join(tempDir, "cluster.pids")}.` +
-								` Stop command reported success, but c8run ${version} processes are still running.${purgeHint}${purgeHint}`,
+								` Stop command reported success, but c8run ${version} processes are still running.${purgeHint}`,
 						);
 						return true;
 					},
@@ -2759,9 +2759,13 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 		});
 		const originalKill = process.kill;
 		try {
-			await waitForChildStart(unverifiedChild);
-			await waitForChildStart(verifiedChild);
-			await waitForChildStart(pidfileChild);
+			// Attach every child's listeners before awaiting any of them, so an
+			// early failure of a later child is never missed.
+			await Promise.all([
+				waitForChildStart(unverifiedChild),
+				waitForChildStart(verifiedChild),
+				waitForChildStart(pidfileChild),
+			]);
 			assert.ok(unverifiedChild.pid && verifiedChild.pid && pidfileChild.pid);
 			const pidfilePid = pidfileChild.pid;
 			const versionDir = join(tempDir, "c8run-8.9", "c8run-8.9.5");
