@@ -30,28 +30,9 @@ import {
 const SECRET_PARAM =
 	/(token|secret|passw(or)?d|pwd|key|auth|sig(nature)?|credential|session|code)/i;
 
-/**
- * `url` with any userinfo (`user:pass@`) and secret-looking query
- * parameters replaced by `***`, safe to show in an error, log or verbose
- * output. Text that is not a URL has its userinfo redacted textually.
- */
-export function redactUrl(url: string): string {
-	try {
-		const parsed = new URL(url);
-		if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-			if (parsed.username || parsed.password) {
-				parsed.username = "***";
-				parsed.password = "";
-			}
-			for (const name of [...parsed.searchParams.keys()]) {
-				if (SECRET_PARAM.test(name)) parsed.searchParams.set(name, "***");
-			}
-			return parsed.toString();
-		}
-	} catch {
-		// fall through to the textual redaction
-	}
-	return redactUserinfo(url).replace(
+/** `text` with the value of every secret-looking query parameter masked. */
+function redactSecretParams(text: string): string {
+	return text.replace(
 		/([?&;]([^=?&;#\s]*)=)([^&;#\s]*)/g,
 		(match, prefix: string, name: string) =>
 			SECRET_PARAM.test(name) ? `${prefix}***` : match,
@@ -59,35 +40,37 @@ export function redactUrl(url: string): string {
 }
 
 /**
- * `text` with the userinfo (`user:pass@`) of each whitespace-separated token
+ * `url` with any userinfo (`user:pass@`) and secret-looking query
+ * parameters replaced by `***`, safe to show in an error, log or verbose
+ * output. It fails closed and does not trust URL parsing: everything from
+ * the start of the authority (after `//`, else the start) to the last `@`
+ * is masked, so a password with a `/`, space or quote cannot survive, and
+ * parameters are redacted textually, so `;` delimiters count.
+ */
+export function redactUrl(url: string): string {
+	return redactSecretParams(redactUserinfo(url));
+}
+
+/**
+ * `text` with everything from the start of its authority to its last `@`
  * masked. A linear scan, not a backtracking regex (CodeQL polynomial ReDoS).
  */
 function redactUserinfo(text: string): string {
-	return text
-		.split(/(\s+)/)
-		.map((token) => {
-			if (/^\s/.test(token)) return token;
-			const scheme = token.indexOf("//");
-			const start = scheme === -1 ? 0 : scheme + 2;
-			let end = start;
-			while (end < token.length && !"/?#".includes(token[end] ?? "")) end++;
-			const at = token.lastIndexOf("@", end - 1);
-			if (at < start || at === start) return token;
-			return `${token.slice(0, start)}***${token.slice(at)}`;
-		})
-		.join("");
+	const at = text.lastIndexOf("@");
+	if (at === -1) return text;
+	const scheme = text.indexOf("//");
+	const start = scheme !== -1 && scheme < at ? scheme + 2 : 0;
+	if (at === start) return text;
+	return `${text.slice(0, start)}***${text.slice(at)}`;
 }
 
 /** Every URL in `text` redacted with `redactUrl`. */
 export function redactUrls(text: string): string {
 	// The scheme is bounded so a long scheme-like run scans in linear time.
-	return text
-		.replace(/[a-z][a-z0-9+.-]{0,31}:\/\/[^\s"'<>]+/gi, (u) => redactUrl(u))
-		.replace(
-			/([?&;]([^=?&;#\s]*)=)([^&;#\s]*)/g,
-			(match, prefix: string, name: string) =>
-				SECRET_PARAM.test(name) ? `${prefix}***` : match,
-		);
+	// Quotes do not end a URL, so a quote in a password cannot hide it.
+	return redactSecretParams(
+		text.replace(/[a-z][a-z0-9+.-]{0,31}:\/\/[^\s<>]+/gi, (u) => redactUrl(u)),
+	);
 }
 
 /** A query parameter value; an array repeats the parameter. */

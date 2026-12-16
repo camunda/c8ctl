@@ -100,8 +100,8 @@ export const extensionAddCommand = defineCommand(
 					dryRun: true,
 					command: "extension add",
 					name: args.name,
-					spec: source,
-					...(flags["base-url"] && { baseUrl: flags["base-url"] }),
+					spec: "url" in source ? { url: redactUrl(source.url) } : source,
+					...(flags["base-url"] && { baseUrl: redactUrl(flags["base-url"]) }),
 					...(profile && { profile }),
 				},
 			};
@@ -339,7 +339,7 @@ export const extensionSetEndpointCommand = defineCommand(
 					name: args.name,
 					profile,
 					...(flags["base-url"] !== undefined && {
-						baseUrl: flags["base-url"],
+						baseUrl: redactUrl(flags["base-url"]),
 					}),
 					ownAuth: hasAuth,
 				},

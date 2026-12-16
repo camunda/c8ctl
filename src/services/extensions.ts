@@ -1074,6 +1074,28 @@ function parseEndpointAuth(raw: unknown): ProfileExtensionAuth {
  *
  * @throws {C8ctlError} `invalid-input`.
  */
+/**
+ * The `extensions` map of a stored profile: `undefined` when absent; a
+ * present map that is not an object fails closed, so a call never falls
+ * back to another endpoint with this profile's credentials.
+ *
+ * @throws {C8ctlError} `invalid-input`.
+ */
+function storedExtensionEntries(
+	stored: { extensions?: Record<string, ProfileExtensionEndpoint> },
+	profile: string,
+): Record<string, ProfileExtensionEndpoint> | undefined {
+	if (!Object.hasOwn(stored, "extensions") || stored.extensions === undefined)
+		return undefined;
+	// Entries are unvalidated: every read goes through parseStoredEndpoint.
+	if (isRecord(stored.extensions)) return stored.extensions;
+	const shown = sanitizeTerminalText(profile);
+	throw invalid(
+		`Profile '${shown}' has a malformed 'extensions' entry: it is not an object. Fix or remove it in profiles.json.`,
+		"profile",
+	);
+}
+
 function parseStoredEndpoint(
 	value: unknown,
 	profile: string,
@@ -1166,8 +1188,8 @@ export function profileExtensionEndpoint(
 		resolveTarget({ profile }, ctx);
 		return undefined;
 	}
-	const entries = stored.extensions;
-	if (!isRecord(entries) || !Object.hasOwn(entries, name)) return undefined;
+	const entries = storedExtensionEntries(stored, profile);
+	if (entries === undefined || !Object.hasOwn(entries, name)) return undefined;
 	return parseStoredEndpoint(entries[name], profile, name);
 }
 
@@ -1343,7 +1365,7 @@ export async function setExtensionEndpoint(
 	}
 	const { profiles, index } = storedProfileIndex(input.profile, ctx);
 	const current = profiles[index];
-	const entries = isRecord(current.extensions) ? current.extensions : {};
+	const entries = storedExtensionEntries(current, input.profile) ?? {};
 	profiles[index] = {
 		...current,
 		extensions: { ...entries, [input.name]: endpoint },
@@ -1366,7 +1388,7 @@ export async function unsetExtensionEndpoint(
 	validateExtensionName(input.name);
 	const { profiles, index } = storedProfileIndex(input.profile, ctx);
 	const current = profiles[index];
-	const entries = isRecord(current.extensions) ? current.extensions : {};
+	const entries = storedExtensionEntries(current, input.profile) ?? {};
 	if (!Object.hasOwn(entries, input.name)) {
 		return { ...input, removed: false };
 	}
@@ -1422,10 +1444,11 @@ function profileEndpointsOf(
 ): ProfileEndpointSummary[] {
 	const result: ProfileEndpointSummary[] = [];
 	for (const p of loadProfiles(ctx.dataDir)) {
-		if (!isRecord(p.extensions) || !Object.hasOwn(p.extensions, name)) continue;
 		let endpoint: ProfileExtensionEndpoint;
 		try {
-			endpoint = parseStoredEndpoint(p.extensions[name], p.name, name);
+			const entries = storedExtensionEntries(p, p.name);
+			if (entries === undefined || !Object.hasOwn(entries, name)) continue;
+			endpoint = parseStoredEndpoint(entries[name], p.name, name);
 		} catch (error) {
 			result.push({
 				profile: p.name,

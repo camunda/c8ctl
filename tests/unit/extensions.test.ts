@@ -37,6 +37,7 @@ import {
 	callExtensionOperationRequest,
 	getExtension,
 	listExtensions,
+	profileExtensionEndpoint,
 	removeExtension,
 	resolveExtensionCall,
 	setExtensionEndpoint,
@@ -3720,6 +3721,68 @@ describe("a stale active profile does not block an extension call", () => {
 			} finally {
 				rmSync(dataDir, { recursive: true, force: true });
 			}
+		});
+	}
+});
+
+describe("redaction fails closed on ambiguous userinfo", () => {
+	for (const [label, text, secret] of [
+		["a slash in the password", "alice:pwA/segment@example.com/api", "pwA"],
+		[
+			"a space in the password",
+			"https://alice:pwB word@exa mple.com/api",
+			"word",
+		],
+		["no slashes after the scheme", "https:pwC/segment@host", "pwC"],
+		[
+			"a space in an ftp password",
+			"ftp://alice:pwD tok@example.com/api",
+			"tok",
+		],
+		[
+			"a semicolon-delimited token",
+			"https://api.example/a?page=2;token=tkE",
+			"tkE",
+		],
+	] as const) {
+		test(`redactUrl hides ${label}`, () => {
+			assert.ok(!redactUrl(text).includes(secret), redactUrl(text));
+		});
+	}
+	for (const q of ["'", '"']) {
+		test(`redactUrls hides a password with a ${q} quote`, () => {
+			const out = redactUrls(
+				`failed: https://alice:bef${q}aft@example.com/api`,
+			);
+			assert.ok(!out.includes("bef") && !out.includes("aft"), out);
+		});
+	}
+});
+
+describe("a malformed stored extensions map fails closed", () => {
+	for (const [label, value] of [
+		["an array", []],
+		["null", null],
+		["a string", "x"],
+	] as const) {
+		test(`profileExtensionEndpoint rejects ${label}`, () => {
+			const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-map-"));
+			writeFileSync(
+				join(dataDir, "profiles.json"),
+				JSON.stringify({
+					profiles: [
+						{
+							name: "prod",
+							baseUrl: "http://localhost:2/v2",
+							extensions: value,
+						},
+					],
+				}),
+			);
+			assert.throws(
+				() => profileExtensionEndpoint("prod", "billing", { dataDir }),
+				(e: unknown) => e instanceof C8ctlError && e.code === "invalid-input",
+			);
 		});
 	}
 });
