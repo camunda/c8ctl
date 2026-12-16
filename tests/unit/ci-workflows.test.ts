@@ -142,6 +142,44 @@ describe("CI workflows (#669)", () => {
 		}
 	});
 
+	test("the gh-aw agentic workflows take Node from .nvmrc", () => {
+		const sources = [
+			...readdirSync(WORKFLOWS).filter((name) => name.endsWith(".md")),
+			...readdirSync(join(WORKFLOWS, "shared"))
+				.filter((name) => name.endsWith(".md"))
+				.map((name) => join("shared", name)),
+		];
+		const locks = readdirSync(WORKFLOWS).filter((name) =>
+			name.endsWith(".lock.yml"),
+		);
+		assert.ok(locks.length > 0, "expected compiled gh-aw lock files");
+		for (const name of [...sources, ...locks]) {
+			const lines = read(name).split("\n");
+			lines.forEach((line, index) => {
+				const version = line.match(/^\s*node-version:\s*(.+)$/)?.[1];
+				if (version === undefined) return;
+				// The gh-aw compiler adds its own "Setup Node.js" step for the
+				// agent runtime; that version belongs to gh-aw, not to c8ctl.
+				const generated =
+					name.endsWith(".lock.yml") &&
+					lines
+						.slice(Math.max(0, index - 3), index)
+						.some((l) => /^\s*- name: Setup Node\.js$/.test(l));
+				assert.ok(
+					generated,
+					`${name}: use node-version-file (.nvmrc), not node-version: ${version}`,
+				);
+			});
+		}
+		for (const name of ["shared/agentic-common.md", ...locks]) {
+			assert.match(
+				read(name),
+				/node-version-file: (\.agentic-trusted\/)?\.nvmrc/,
+				`${name}: setup-node must read .nvmrc`,
+			);
+		}
+	});
+
 	test("unit tests run on Windows with the newest Node on every PR", () => {
 		const unit = jobBlock(read("test.yml"), "unit-test");
 		const nodes = /node: \[([^\]]+)\]/.exec(unit)?.[1];

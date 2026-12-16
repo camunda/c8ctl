@@ -158,7 +158,9 @@ describe("agentic worker control boundaries", () => {
 			assert.match(lock, /^\s+path: task$/m);
 		}
 		assert.match(common, /package-manager-cache: false/);
-		assert.match(common, /node-version: "22"/);
+		assert.match(common, /node-version-file: \.nvmrc\n/);
+		assert.match(common, /node-version-file: \.agentic-trusted\/\.nvmrc/);
+		assert.doesNotMatch(common, /node-version: /);
 		assert.doesNotMatch(
 			common.split("\n---\n")[0] ?? "",
 			/threat-detection: false|npm ci|npm test/,
