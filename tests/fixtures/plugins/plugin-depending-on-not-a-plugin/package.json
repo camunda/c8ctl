@@ -1,0 +1,11 @@
+{
+  "name": "c8ctl-plugin-test-depends-on-not-a-plugin",
+  "version": "1.0.0",
+  "description": "A c8ctl plugin that depends on a package which is not a c8ctl plugin",
+  "type": "module",
+  "keywords": ["c8ctl-plugin"],
+  "dependencies": {
+    "c8ctl-test-not-a-plugin": "file:../not-a-plugin"
+  },
+  "license": "MIT"
+}
