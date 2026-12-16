@@ -96,9 +96,14 @@ describe("skip-count ratchet", () => {
 					'describe("y", { timeout: 5, nested: { a: 1 }, skip }, () => {});',
 					"const posixOnly = { skip: isWin };",
 					'test("z", { ...(reason && { skip: reason }) }, () => {});',
+					'test("w", opts({ skip: true }), () => {});',
+					'test("x", Object.assign({}, { skip: isWin }), () => {});',
+					'test("y", { ...extra({ skip: true }) });',
+					'test("callback helper option is not a runner option", () => opts({ skip: true }));',
+					'test("function callback helper option is not a runner option", function () { return opts({ skip: true }); });',
 				].join("\n"),
 			),
-			4,
+			7,
 		);
 	});
 

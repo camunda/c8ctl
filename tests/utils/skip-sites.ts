@@ -1,7 +1,9 @@
 /**
  * Counts skip sites in test files for the skip-count ratchet (#668):
  * `{ skip: … }` / `{ todo: … }` options (shorthand `{ skip }` included) and
- * `.skip(` / `.todo(` calls; options passed straight to a non-runner call are not counted; (`test.skip(…)`, `t.skip(…)`, `describe.todo(…)`).
+ * `.skip(` / `.todo(` calls (`test.skip(…)`, `t.skip(…)`, `describe.todo(…)`).
+ * Options passed to non-runner calls are excluded unless the call is nested in
+ * a test-runner argument.
  * Comments, strings, template text and regex literals are not counted. The committed allow-list is `tests/unit/skip-sites.json`.
  */
 
@@ -14,8 +16,8 @@ export const SKIP_SCAN_ROOTS = ["tests"];
 // `.skip(` / `.todo(` calls. Matched on code with strings, template text,
 // regex literals and comments blanked out (`codeOnly`).
 // An option property is not counted when its object literal is passed directly
-// to a call of something other than a test runner (`filter(out, { skip: fn })`):
-// that is an unrelated `skip` option. Objects stored in variables, spread or
+// to an unrelated call (`filter(out, { skip: fn })`), unless that call is
+// nested in a test-runner argument. Objects stored in variables, spread or
 // passed to `test`/`it`/`describe`/`suite` (`t.test` too) still count, so
 // `const posixOnly = { skip: … }` cannot hide a skip.
 const SKIP_SITE =
@@ -50,12 +52,62 @@ function isOtherCallArgument(code: string, brace: number): boolean {
 		} else if (c === "(") {
 			if (depth === 0) {
 				const before = code.slice(0, k);
-				return /[\w$]\s*$/.test(before) && !RUNNER_CALLEE.test(before);
+				if (!/[\w$]\s*$/.test(before) || RUNNER_CALLEE.test(before)) {
+					return false;
+				}
+				return !hasRunnerCallAncestor(code, brace);
 			}
 			depth--;
 		} else if (depth === 0 && c === ";") return false;
 	}
 	return false;
+}
+
+function hasRunnerCallAncestor(code: string, at: number): boolean {
+	const stack: { delimiter: string; index: number }[] = [];
+	for (let i = 0; i < at; i++) {
+		const c = code[i];
+		if ("([{".includes(c)) stack.push({ delimiter: c, index: i });
+		else if (")]}".includes(c)) stack.pop();
+	}
+
+	return stack.some(
+		({ delimiter, index }) =>
+			delimiter === "(" &&
+			RUNNER_CALLEE.test(code.slice(0, index)) &&
+			!hasCallbackInCurrentArgument(code, index, at),
+	);
+}
+
+function hasCallbackInCurrentArgument(
+	code: string,
+	open: number,
+	at: number,
+): boolean {
+	const stack: string[] = [];
+	let callbackStarted = false;
+	let functionPending = false;
+	for (let i = open + 1; i < at; i++) {
+		const c = code[i];
+		if ("([{".includes(c)) {
+			if (c === "{" && stack.length === 0 && functionPending) {
+				callbackStarted = true;
+				functionPending = false;
+			}
+			stack.push(c);
+		} else if (")]}".includes(c)) stack.pop();
+		else if (stack.length === 0 && c === ",") {
+			callbackStarted = false;
+			functionPending = false;
+		} else if (stack.length === 0 && code.startsWith("function", i)) {
+			functionPending = true;
+			i += "function".length - 1;
+		} else if (stack.length === 0 && c === "=" && code[i + 1] === ">") {
+			callbackStarted = true;
+			i++;
+		}
+	}
+	return callbackStarted;
 }
 
 /**
