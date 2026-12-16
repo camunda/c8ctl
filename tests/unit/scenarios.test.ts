@@ -921,12 +921,9 @@ describe("scenario selection for a pull request", () => {
 		);
 	});
 
-	test("api-command.ts runs the cluster-api and hub scenarios", () => {
+	test("api-command.ts runs every scenario", () => {
+		// It also runs runtime extension verbs, routed outside COMMAND_DISPATCH.
 		const withHelpers = withHelperKeys(dispatch, commandSources());
-		const clusterApi = parseScenario(
-			"tests/scenarios/api/cluster-api.md",
-			"### C\n```sh\nc8 cluster-api process-instances search --dry-run\n```\n",
-		);
 		const hub = parseScenario(
 			"tests/scenarios/api/hub.md",
 			"### H\n```sh\nc8 hub workspaces search --dry-run\n```\n",
@@ -934,33 +931,18 @@ describe("scenario selection for a pull request", () => {
 		assert.deepStrictEqual(
 			selectScenarios(
 				["src/commands/helpers/api-command.ts"],
-				[...scenarios, clusterApi, hub],
+				[...scenarios, hub],
 				withHelpers,
 			),
-			{
-				all: false,
-				files: [
-					"tests/scenarios/api/cluster-api.md",
-					"tests/scenarios/api/hub.md",
-				],
-			},
+			{ all: true },
 		);
 		assert.deepStrictEqual(
 			selectScenarios(
 				["src/commands/hub.ts"],
-				[...scenarios, clusterApi, hub],
+				[...scenarios, hub],
 				withHelpers,
 			),
 			{ all: false, files: ["tests/scenarios/api/hub.md"] },
-		);
-		// Fail open: with no scenario for its commands it runs everything.
-		assert.deepStrictEqual(
-			selectScenarios(
-				["src/commands/helpers/api-command.ts"],
-				scenarios,
-				withHelpers,
-			),
-			{ all: true },
 		);
 	});
 

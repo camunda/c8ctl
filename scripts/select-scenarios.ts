@@ -65,6 +65,8 @@ const RUN_ALL_FILES = new Set([
 	"scripts/run-integration-tests.ts",
 	// Refreshes the operation catalogue every cluster-api and hub command reads.
 	"src/commands/helpers/catalog-refresh.ts",
+	// Also runs runtime extension verbs, which are routed outside COMMAND_DISPATCH.
+	"src/commands/helpers/api-command.ts",
 ]);
 
 /** `verb:resource` dispatch keys per command file, from src/command-dispatch.ts. */
