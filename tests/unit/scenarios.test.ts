@@ -11,8 +11,10 @@ import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { scenarioRunnerArgs } from "../../scripts/run-scenarios.ts";
 import {
+	commandSources,
 	dispatchKeysByFile,
 	selectScenarios,
+	withHelperKeys,
 } from "../../scripts/select-scenarios.ts";
 import { c8WithOptions } from "../utils/cli.ts";
 import {
@@ -892,6 +894,45 @@ describe("scenario selection for a pull request", () => {
 			all: false,
 			files: ["tests/scenarios/pi/get.md", "tests/scenarios/pi/list.md"],
 		});
+	});
+
+	test("maps a helper imported only by handlers to their commands", () => {
+		const withHelpers = withHelperKeys(dispatch, commandSources());
+		const plugin = parseScenario(
+			"tests/scenarios/plugins/list.md",
+			"### P\n```sh\nc8 list plugins\n```\n",
+		);
+		assert.deepStrictEqual(
+			selectScenarios(
+				["src/commands/helpers/plugin-helpers.ts"],
+				[...scenarios, plugin],
+				withHelpers,
+			),
+			{ all: false, files: ["tests/scenarios/plugins/list.md"] },
+		);
+	});
+
+	test("a helper imported by another helper still runs everything", () => {
+		const sources = new Map([
+			["src/commands/open.ts", 'import { a } from "./helpers/a.ts";'],
+			["src/commands/helpers/b.ts", 'import { a } from "./a.ts";'],
+			["src/commands/helpers/c.ts", ""],
+		]);
+		const map = withHelperKeys(dispatch, sources);
+		assert.ok(!map.has("src/commands/helpers/a.ts"));
+		assert.deepStrictEqual(
+			selectScenarios(["src/commands/helpers/a.ts"], scenarios, map),
+			{ all: true },
+		);
+		const only = withHelperKeys(
+			dispatch,
+			new Map([
+				["src/commands/open.ts", 'import { a } from "./helpers/a.ts";'],
+			]),
+		);
+		assert.deepStrictEqual(only.get("src/commands/helpers/a.ts"), [
+			...(dispatch.get("src/commands/open.ts") ?? []),
+		]);
 	});
 
 	test("runs changed scenarios and plugin scenarios", () => {

@@ -26,12 +26,14 @@
  *   registry; every scenario that exercises one of those commands runs.
  * - A file under `default-plugins/<plugin>/` runs the scenarios whose commands
  *   start with `c8 <plugin>`.
- * - When the mapping is unclear (command helpers, core, framework, services,
+ * - A command helper imported only by dispatched command files maps to
+ *   those files' commands (`withHelperKeys`).
+ * - When the mapping is unclear (other command helpers, core, framework, services,
  *   the scenario runner, dependencies), every scenario runs.
  */
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { splitGlobals } from "../src/framework/index.ts";
 import { coverageOfCommand } from "../tests/utils/scenario-coverage.ts";
 import {
@@ -85,6 +87,40 @@ export function dispatchKeysByFile(
 		byFile.set(file, [...(byFile.get(file) ?? []), m[1]]);
 	}
 	return byFile;
+}
+
+/**
+ * Adds a dispatch entry for each command helper whose importers are all
+ * dispatched command files: a helper maps to the commands of the handlers
+ * that import it. A helper imported by anything else (another helper, a
+ * non-command file) stays unmapped, so its change still runs every scenario.
+ */
+export function withHelperKeys(
+	dispatch: Map<string, string[]>,
+	sources: ReadonlyMap<string, string>,
+): Map<string, string[]> {
+	const out = new Map(dispatch);
+	const importers = new Map<string, string[]>();
+	for (const [file, source] of sources) {
+		const dir = file.slice(0, file.lastIndexOf("/"));
+		for (const m of source.matchAll(/from\s*"(\.{1,2}\/[^"]+)"/g)) {
+			const parts = `${dir}/${m[1]}`.split("/");
+			const resolved: string[] = [];
+			for (const part of parts) {
+				if (part === "..") resolved.pop();
+				else if (part !== ".") resolved.push(part);
+			}
+			const target = resolved.join("/");
+			if (!target.startsWith("src/commands/helpers/")) continue;
+			importers.set(target, [...(importers.get(target) ?? []), file]);
+		}
+	}
+	for (const [helper, files] of importers) {
+		if (out.has(helper)) continue;
+		if (!files.every((f) => dispatch.has(f))) continue;
+		out.set(helper, [...new Set(files.flatMap((f) => dispatch.get(f) ?? []))]);
+	}
+	return out;
 }
 
 function scenarioCommands(scenario: Scenario): string[] {
@@ -242,6 +278,21 @@ if (import.meta.main && process.argv[2] === "--update-durations") {
 	process.exit(0);
 }
 
+/** Every `.ts` file under `src/` (repo-relative path → source). */
+export function commandSources(): Map<string, string> {
+	const out = new Map<string, string>();
+	for (const entry of readdirSync(join(ROOT, "src"), {
+		recursive: true,
+		withFileTypes: true,
+	})) {
+		if (!entry.isFile() || !entry.name.endsWith(".ts")) continue;
+		const abs = join(entry.parentPath, entry.name);
+		const rel = relative(ROOT, abs).replace(/\\/g, "/");
+		out.set(rel, readFileSync(abs, "utf8"));
+	}
+	return out;
+}
+
 if (import.meta.main) {
 	const all = process.argv.includes("--all");
 	const shardAt = process.argv.indexOf("--shard");
@@ -253,7 +304,10 @@ if (import.meta.main) {
 	);
 	const dispatchFile = join(ROOT, "src", "command-dispatch.ts");
 	const dispatch = existsSync(dispatchFile)
-		? dispatchKeysByFile(readFileSync(dispatchFile, "utf8"))
+		? withHelperKeys(
+				dispatchKeysByFile(readFileSync(dispatchFile, "utf8")),
+				commandSources(),
+			)
 		: new Map<string, string[]>();
 	const result = selectScenarios(input.split("\n"), scenarios, dispatch);
 	const selected =
