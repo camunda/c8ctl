@@ -1,6 +1,10 @@
 import assert from "node:assert";
 import { describe, test } from "node:test";
-import { compareCoverage, parseLcov } from "../utils/coverage-ratchet.ts";
+import {
+	compareCoverage,
+	mergeLcov,
+	parseLcov,
+} from "../utils/coverage-ratchet.ts";
 
 describe("coverage ratchet helpers", () => {
 	test("parseLcov reads LF/LH per file relative to the root", () => {
@@ -18,6 +22,40 @@ describe("coverage ratchet helpers", () => {
 		assert.deepStrictEqual(parseLcov(lcov, "/repo"), {
 			"src/a.ts": 66.66,
 			"src/empty.ts": 100,
+		});
+	});
+
+	test("mergeLcov combines line hits across coverage shards", () => {
+		const merged = mergeLcov(
+			[
+				[
+					"SF:/repo/src/a.ts",
+					"DA:1,1",
+					"DA:2,0",
+					"LF:2",
+					"LH:1",
+					"end_of_record",
+				].join("\n"),
+				[
+					"SF:/repo/src/a.ts",
+					"DA:1,0",
+					"DA:2,1",
+					"DA:3,0",
+					"LF:3",
+					"LH:1",
+					"end_of_record",
+					"SF:/repo/src/b.ts",
+					"DA:1,1",
+					"LF:1",
+					"LH:1",
+					"end_of_record",
+				].join("\n"),
+			],
+			"/repo",
+		);
+		assert.deepStrictEqual(parseLcov(merged, "/repo"), {
+			"src/a.ts": 66.66,
+			"src/b.ts": 100,
 		});
 	});
 

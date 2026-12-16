@@ -18,13 +18,14 @@
  * grows, so the floor follows it.
  */
 
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
 	appendFileSync,
 	existsSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,18 +33,60 @@ import { join, relative, resolve } from "node:path";
 import {
 	compareCoverage,
 	type LineCoverage,
+	mergeLcov,
 	parseLcov,
 } from "../tests/utils/coverage-ratchet.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const BASELINE_FILE = join(ROOT, "tests", "unit", "coverage-baseline.json");
 const TOLERANCE = 0.5;
+const COVERAGE_CONCURRENCY = 4;
+
+function runCoverageFile({
+	file,
+	report,
+}: {
+	file: string;
+	report: string;
+}): Promise<number> {
+	return new Promise((resolveStatus, reject) => {
+		const child = spawn(
+			process.execPath,
+			[
+				"--experimental-strip-types",
+				"--import",
+				"./tests/utils/isolate-user-data-dir.ts",
+				"--test",
+				"--experimental-test-coverage",
+				"--test-coverage-include=src/**",
+				"--test-coverage-include=default-plugins/**",
+				"--test-reporter=dot",
+				"--test-reporter-destination=stdout",
+				"--test-reporter=lcov",
+				`--test-reporter-destination=${report}`,
+				file,
+			],
+			{ cwd: ROOT, stdio: "inherit" },
+		);
+		child.once("error", reject);
+		child.once("close", (status) => resolveStatus(status ?? 1));
+	});
+}
+
+function* readReports(files: readonly string[]): Generator<string> {
+	for (const file of files) {
+		const report = readFileSync(file, "utf8");
+		rmSync(file, { force: true });
+		yield report;
+	}
+}
 
 const args = process.argv.slice(2);
 const update = args.includes("--update");
 const fromIndex = args.indexOf("--from");
 
 let lcovFile: string;
+let tempDir: string | undefined;
 if (fromIndex >= 0) {
 	const from = args[fromIndex + 1];
 	if (from === undefined) {
@@ -54,36 +97,34 @@ if (fromIndex >= 0) {
 } else {
 	const outIndex = args.indexOf("--lcov-out");
 	const out = outIndex >= 0 ? args[outIndex + 1] : undefined;
-	lcovFile = out
-		? resolve(out)
-		: join(mkdtempSync(join(tmpdir(), "c8ctl-coverage-")), "lcov.info");
+	const reportDir = mkdtempSync(join(tmpdir(), "c8ctl-coverage-"));
+	tempDir = reportDir;
+	lcovFile = out ? resolve(out) : join(reportDir, "lcov.info");
 	const files = readdirSync(join(ROOT, "tests", "unit"))
 		.filter((name) => name.endsWith(".test.ts"))
 		.sort()
 		.map((name) => join("tests", "unit", name));
-	const result = spawnSync(
-		process.execPath,
-		[
-			"--experimental-strip-types",
-			"--import",
-			"./tests/utils/isolate-user-data-dir.ts",
-			"--test",
-			"--experimental-test-coverage",
-			"--test-coverage-include=src/**",
-			"--test-coverage-include=default-plugins/**",
-			"--test-reporter=dot",
-			"--test-reporter-destination=stdout",
-			"--test-reporter=lcov",
-			`--test-reporter-destination=${lcovFile}`,
-			...files,
-		],
-		{ cwd: ROOT, stdio: "inherit" },
-	);
-	if (result.error) throw result.error;
-	if (result.status !== 0) {
-		console.error("Unit tests failed; coverage not checked.");
-		process.exit(result.status ?? 1);
+	const reports: string[] = [];
+	for (let start = 0; start < files.length; start += COVERAGE_CONCURRENCY) {
+		const batch = files.slice(start, start + COVERAGE_CONCURRENCY);
+		const results = await Promise.allSettled(
+			batch.map((file, offset) => {
+				const report = join(reportDir, `test-${start + offset}.lcov`);
+				reports.push(report);
+				return runCoverageFile({ file, report });
+			}),
+		);
+		const failure = results.find(
+			(result) => result.status === "rejected" || result.value !== 0,
+		);
+		if (failure) {
+			rmSync(reportDir, { recursive: true, force: true });
+			if (failure.status === "rejected") throw failure.reason;
+			console.error("Unit tests failed; coverage not checked.");
+			process.exit(1);
+		}
 	}
+	writeFileSync(lcovFile, mergeLcov(readReports(reports), ROOT));
 }
 
 const current: LineCoverage = Object.fromEntries(
@@ -91,6 +132,7 @@ const current: LineCoverage = Object.fromEntries(
 		([file]) => file.startsWith("src/") || file.startsWith("default-plugins/"),
 	),
 );
+if (tempDir) rmSync(tempDir, { recursive: true, force: true });
 
 if (update) {
 	const sorted = Object.fromEntries(
