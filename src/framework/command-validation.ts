@@ -330,8 +330,8 @@ export function detectUnknownFlags(
 /**
  * `list` / `search` resources with no date field to filter on. Their
  * handlers cannot apply `--between` / `--dateField`, so the flags would be
- * silently dropped (#1248). Resources that do have date fields but do not
- * apply them yet are tracked separately (#1245).
+ * silently dropped. Resources that do have date fields but do not
+ * apply them yet are handled separately.
  */
 const NO_DATE_FIELD_RESOURCES: ReadonlySet<string> = new Set([
 	"user",
@@ -346,7 +346,7 @@ const NO_DATE_FIELD_RESOURCES: ReadonlySet<string> = new Set([
 /**
  * Reject `--between` / `--dateField` on a `list` / `search` resource that
  * has no date field, instead of returning unfiltered results as if they
- * were filtered (#1248). Exits 1 with an error naming the flag.
+ * were filtered. Exits 1 with an error naming the flag.
  */
 export function rejectUnsupportedDateFilter(
 	verb: string,

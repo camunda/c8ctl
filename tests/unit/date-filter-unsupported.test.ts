@@ -1,6 +1,6 @@
 /**
  * `--between` / `--dateField` on a list/search resource with no date field
- * must be rejected instead of silently returning unfiltered results (#1248).
+ * must be rejected instead of silently returning unfiltered results.
  */
 
 import assert from "node:assert";
