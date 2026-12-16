@@ -281,8 +281,20 @@ export const whichProfileCommand = defineCommand(
 export const removeProfileCommand = defineCommand(
 	"remove",
 	"profile",
-	async (ctx, _flags, args) => {
+	async (ctx, flags, args) => {
 		let name = args.name;
+
+		if (flags.none) {
+			if (name) {
+				throw new Error(
+					"Cannot combine a profile name with --none. Usage: c8 remove profile --none",
+				);
+			}
+			// Clear the session's active profile, like `c8 use profile --none`
+			clearActiveProfile();
+			getLogger().success("Session profile cleared");
+			return { kind: "none" };
+		}
 
 		if (!name) {
 			// No name provided — show interactive picker (c8ctl profiles only)
