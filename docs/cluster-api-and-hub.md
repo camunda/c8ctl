@@ -175,15 +175,15 @@ The tenant resolves as described in [Tenant resolution](getting-started.md#tenan
 
 ### `hub`
 
-`hub` does not use profiles or the session. It reads the Hub SDK's environment variables. Hub's SaaS Public API needs an **organization API client**. Create one in Console under Organization management > API and paste the block Console shows:
+`hub` does not use profiles or the session. It reads the Hub SDK's environment variables. Hub's SaaS Public API needs an **organization API client**. Create one in Console under Organization management > API and export the block Console shows. Plain `NAME=value` assignments stay in the shell and are not seen by `c8ctl`: use `export` (as below) or prefix a single command (`CAMUNDA_HUB_ADDRESS=https://hub.camunda.io ... c8ctl hub ...`). When `CAMUNDA_HUB_ADDRESS` is not set, `hub` prints the address it falls back to on stderr:
 
 ```bash
-CAMUNDA_HUB_ADDRESS=https://hub.camunda.io
-CAMUNDA_CONSOLE_CLIENT_ID=<client id>
-CAMUNDA_CONSOLE_CLIENT_SECRET=<client secret>
-CAMUNDA_OAUTH_URL=https://login.cloud.camunda.io/oauth/token
-CAMUNDA_CONSOLE_BASE_URL=https://api.cloud.camunda.io   # the Console API, not Hub; ignored
-CAMUNDA_CONSOLE_OAUTH_AUDIENCE=api.cloud.camunda.io
+export CAMUNDA_HUB_ADDRESS=https://hub.camunda.io
+export CAMUNDA_CONSOLE_CLIENT_ID=<client id>
+export CAMUNDA_CONSOLE_CLIENT_SECRET=<client secret>
+export CAMUNDA_OAUTH_URL=https://login.cloud.camunda.io/oauth/token
+export CAMUNDA_CONSOLE_BASE_URL=https://api.cloud.camunda.io   # the Console API, not Hub; ignored
+export CAMUNDA_CONSOLE_OAUTH_AUDIENCE=api.cloud.camunda.io
 ```
 
 | Variable | Purpose |

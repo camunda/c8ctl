@@ -425,6 +425,39 @@ describe("hub dry run equals the request the SDK sends", () => {
 	}
 });
 
+describe("hub address", () => {
+	test("names the fallback address on stderr when CAMUNDA_HUB_ADDRESS is not set", async () => {
+		const result = await c8WithEnv(
+			{ CAMUNDA_HUB_ADDRESS: "" },
+			"hub",
+			"workspaces",
+			"search",
+			"--body",
+			"{}",
+			"--dry-run",
+		);
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.match(
+			result.stderr,
+			/CAMUNDA_HUB_ADDRESS is not set; using http:\/\/localhost:8088\/api\/v2/,
+		);
+	});
+
+	test("stays quiet about the address when CAMUNDA_HUB_ADDRESS is set", async () => {
+		const result = await c8WithEnv(
+			{ CAMUNDA_HUB_ADDRESS: "https://hub.example.com" },
+			"hub",
+			"workspaces",
+			"search",
+			"--body",
+			"{}",
+			"--dry-run",
+		);
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.doesNotMatch(result.stderr, /CAMUNDA_HUB_ADDRESS is not set/);
+	});
+});
+
 describe("hub input", () => {
 	test("search --help lists body field flags and the response tree from the SDK schemas", async () => {
 		const text = await c8WithEnv(

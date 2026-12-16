@@ -34,6 +34,12 @@ function hubClient(ctx: Pick<CommandContext, "verbose" | "logger">): HubClient {
 	client = createHubServiceClient(tokenProvider ? { tokenProvider } : {}, {
 		env: process.env,
 	});
+	if (!process.env.CAMUNDA_HUB_ADDRESS?.trim()) {
+		ctx.logger.info(
+			`CAMUNDA_HUB_ADDRESS is not set; using ${client.getConfig().restAddress}. Export it (export CAMUNDA_HUB_ADDRESS=...) for c8ctl to see it.`,
+			{ stream: "stderr" },
+		);
+	}
 	if (ctx.verbose && !tokenProvider) {
 		ctx.logger.info(`Hub credentials: ${hubCredentialSetName(client)}`, {
 			stream: "stderr",
