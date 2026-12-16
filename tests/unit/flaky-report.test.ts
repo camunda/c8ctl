@@ -11,8 +11,10 @@ import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
 import {
 	failedJobNames,
+	failedJobs,
 	issueTitle,
 	newIssueBody,
+	occurrenceBody,
 	parseFailedJobs,
 	parseFailingTests,
 	parseFailuresByJob,
@@ -124,6 +126,50 @@ describe("flaky-run report (#666)", () => {
 			["A", "C"],
 		);
 		assert.deepStrictEqual(failedJobNames({}), []);
+	});
+
+	test("timed-out jobs count as failed and keep their links", () => {
+		assert.deepStrictEqual(
+			failedJobs({
+				jobs: [
+					{ name: "A", conclusion: "timed_out", html_url: "https://j/a" },
+					{ name: "B", conclusion: "cancelled" },
+				],
+			}),
+			[{ name: "A", url: "https://j/a" }],
+		);
+		const body = occurrenceBody(
+			"A",
+			{
+				repo: "o/r",
+				runId: "1",
+				runUrl: "https://run",
+				headSha: "s",
+				headBranch: "main",
+				passedAttempt: 2,
+			},
+			[{ attempt: 1, url: "u1", jobs: ["A"], jobUrls: { A: "https://j/a" } }],
+		);
+		assert.ok(body.includes("  - A: https://j/a"));
+		assert.ok(body.includes("https://run"));
+	});
+
+	test("a name without its own jobs keeps the attempt's jobs", () => {
+		assert.deepStrictEqual(
+			relevantAttempts(
+				[{ attempt: 1, url: "u1", jobs: ["X"] }],
+				new Map([[1, new Set<string>()]]),
+			),
+			[{ attempt: 1, url: "u1", jobs: ["X"] }],
+		);
+	});
+
+	test("long names that share a prefix get distinct titles", () => {
+		const a = `${"p".repeat(300)} a`;
+		const b = `${"p".repeat(300)} b`;
+		assert.notStrictEqual(issueTitle(a), issueTitle(b));
+		assert.strictEqual(issueTitle(a), issueTitle(a));
+		assert.ok(issueTitle(a).length <= TITLE_PREFIX.length + 180);
 	});
 
 	test("aggregation-only jobs are never reported", () => {

@@ -13,6 +13,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -133,18 +134,29 @@ export function parseFailuresByJob(log: string): Map<string, Set<string>> {
 	return result;
 }
 
+/** A short, stable hash of a full test name. */
+export function nameKey(testName: string): string {
+	return createHash("sha256").update(testName).digest("hex").slice(0, 10);
+}
+
+/**
+ * The issue title for a test. Issues are matched on their exact title, so a
+ * name too long for a title is shortened and keyed with a hash of the full
+ * name: two tests that share a prefix never share an issue. Titles that fit
+ * are unchanged.
+ */
 export function issueTitle(testName: string): string {
-	const name =
-		testName.length > MAX_TITLE_NAME
-			? `${testName.slice(0, MAX_TITLE_NAME - 1)}…`
-			: testName;
-	return `${TITLE_PREFIX}${name}`;
+	if (testName.length <= MAX_TITLE_NAME) return `${TITLE_PREFIX}${testName}`;
+	const key = ` [${nameKey(testName)}]`;
+	return `${TITLE_PREFIX}${testName.slice(0, MAX_TITLE_NAME - key.length - 1)}…${key}`;
 }
 
 export interface FailedAttempt {
 	attempt: number;
 	url: string;
 	jobs: string[];
+	/** Links to the failed jobs, by job name, when known. */
+	jobUrls?: Record<string, string>;
 }
 
 export interface RunInfo {
@@ -172,7 +184,10 @@ export function occurrenceBody(
 	for (const f of failed) {
 		lines.push(
 			`- Failed attempt ${f.attempt}: ${f.url}`,
-			...f.jobs.map((job) => `  - ${job}`),
+			...f.jobs.map((job) => {
+				const url = f.jobUrls?.[job];
+				return url ? `  - ${job}: ${url}` : `  - ${job}`;
+			}),
 		);
 	}
 	return lines.join("\n");
@@ -198,10 +213,26 @@ export function newIssueBody(
 /** Labels the triage trailer of `newIssueBody` maps to. */
 export const TRIAGE_LABELS = ["found-by/ci", "affects/main", "severity/low"];
 
+/** Job conclusions that count as a failure (a timeout has no failed step). */
+const FAILED_CONCLUSIONS: ReadonlySet<string> = new Set([
+	"failure",
+	"timed_out",
+]);
+
+export interface FailedJob {
+	name: string;
+	url?: string;
+}
+
 /** Names of the failed jobs in a (slurped, paginated) attempt jobs response. */
 export function failedJobNames(pages: unknown): string[] {
+	return failedJobs(pages).map((job) => job.name);
+}
+
+/** The failed (or timed-out) jobs, with their links, in a jobs response. */
+export function failedJobs(pages: unknown): FailedJob[] {
 	const list = Array.isArray(pages) ? pages : [pages];
-	const names: string[] = [];
+	const names: FailedJob[] = [];
 	for (const page of list) {
 		const jobs =
 			page && typeof page === "object" && "jobs" in page ? page.jobs : [];
@@ -211,12 +242,17 @@ export function failedJobNames(pages: unknown): string[] {
 				job &&
 				typeof job === "object" &&
 				"conclusion" in job &&
-				job.conclusion === "failure" &&
+				typeof job.conclusion === "string" &&
+				FAILED_CONCLUSIONS.has(job.conclusion) &&
 				"name" in job &&
 				typeof job.name === "string" &&
 				!AGGREGATION_JOBS.has(job.name)
 			) {
-				names.push(job.name);
+				const url =
+					"html_url" in job && typeof job.html_url === "string"
+						? job.html_url
+						: undefined;
+				names.push(url ? { name: job.name, url } : { name: job.name });
 			}
 		}
 	}
@@ -230,7 +266,9 @@ export function relevantAttempts(
 ): FailedAttempt[] {
 	return failed.flatMap((f) => {
 		const jobs = perAttempt.get(f.attempt);
-		return jobs ? [{ ...f, jobs: [...jobs] }] : [];
+		if (!jobs) return [];
+		// "(log unavailable)" has no jobs of its own: keep the attempt's.
+		return [{ ...f, jobs: jobs.size > 0 ? [...jobs] : f.jobs }];
 	});
 }
 
@@ -275,9 +313,9 @@ function main(): void {
 		if (info.conclusion !== "failure") continue;
 		// The failed jobs come from the jobs API, so they are known even when
 		// the attempt's log cannot be read.
-		let apiJobs: string[] = [];
+		let apiJobList: FailedJob[] = [];
 		try {
-			apiJobs = failedJobNames(
+			apiJobList = failedJobs(
 				JSON.parse(
 					gh([
 						"api",
@@ -290,6 +328,9 @@ function main(): void {
 		} catch (error) {
 			console.warn(`Could not list the jobs of attempt ${n}: ${error}`);
 		}
+		const apiJobs = apiJobList.map((job) => job.name);
+		const jobUrls: Record<string, string> = {};
+		for (const job of apiJobList) if (job.url) jobUrls[job.name] = job.url;
 		let log = "";
 		try {
 			log = gh([
@@ -318,6 +359,7 @@ function main(): void {
 			attempt: n,
 			url: `https://github.com/${repo}/actions/runs/${runId}/attempts/${n}`,
 			jobs: [...new Set([...apiJobs, ...logJobs])],
+			jobUrls,
 		});
 		for (const [name, jobs] of failures) {
 			const perAttempt = reports.get(name) ?? new Map<number, Set<string>>();
