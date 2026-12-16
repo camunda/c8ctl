@@ -303,18 +303,40 @@ export function withoutFieldVersions(
 	}));
 }
 
+/** Completed nullability results per spec document, keyed by schema. */
+const nullableMemo = new WeakMap<object, WeakMap<object, boolean>>();
+
 /** Whether a resolved schema also takes JSON `null`. */
-export function schemaNullable(
-	doc: Json,
-	s: Json,
-	visiting: Set<unknown> = new Set(),
-): boolean {
+export function schemaNullable(doc: Json, s: Json): boolean {
+	let memo = nullableMemo.get(doc);
+	if (!memo) {
+		memo = new WeakMap();
+		nullableMemo.set(doc, memo);
+	}
+	return nullableWalk(doc, s, { visiting: new Set(), memo, cuts: 0 });
+}
+
+interface NullableWalk {
+	visiting: Set<unknown>;
+	memo: WeakMap<object, boolean>;
+	/** Times a schema already on the path ended the recursion. */
+	cuts: number;
+}
+
+function nullableWalk(doc: Json, s: Json, w: NullableWalk): boolean {
 	if (s.nullable === true) return true;
 	if (s.type === "null") return true;
 	if (Array.isArray(s.type)) return s.type.includes("null");
+	const known = w.memo.get(s);
+	if (known !== undefined) return known;
 	// A schema already on the path ends the recursion.
-	if (visiting.has(s)) return false;
-	visiting.add(s);
+	if (w.visiting.has(s)) {
+		w.cuts++;
+		return false;
+	}
+	w.visiting.add(s);
+	const cutsBefore = w.cuts;
+	let result = false;
 	try {
 		const member = (v: unknown): Json | undefined => resolveSchema(doc, v, []);
 		const variants: unknown = Array.isArray(s.oneOf) ? s.oneOf : s.anyOf;
@@ -322,12 +344,11 @@ export function schemaNullable(
 			Array.isArray(variants) &&
 			variants.some((v) => {
 				const r = member(v);
-				return r !== undefined && schemaNullable(doc, r, visiting);
+				return r !== undefined && nullableWalk(doc, r, w);
 			})
 		) {
-			return true;
-		}
-		if (Array.isArray(s.allOf)) {
+			result = true;
+		} else if (Array.isArray(s.allOf)) {
 			// null must satisfy every member; an annotation-only member
 			// (`{ description }`) does not restrict it.
 			const constraining = s.allOf
@@ -335,15 +356,18 @@ export function schemaNullable(
 				.filter(
 					(r): r is Json => r !== undefined && schemaType(doc, r) !== "unknown",
 				);
-			return (
+			result =
 				constraining.length > 0 &&
-				constraining.every((r) => schemaNullable(doc, r, visiting))
-			);
+				constraining.every((r) => nullableWalk(doc, r, w));
 		}
-		return false;
 	} finally {
-		visiting.delete(s);
+		w.visiting.delete(s);
 	}
+	// A result that depended on a cut recursion depends on the path, so
+	// only a result reached without one is kept. Shared branches are
+	// then evaluated once, not once per path that reaches them.
+	if (result || w.cuts === cutsBefore) w.memo.set(s, result);
+	return result;
 }
 
 /** The documentation of a parameter object. */

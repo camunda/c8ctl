@@ -525,4 +525,66 @@ describe("nullable request-body flags", () => {
 			assert.strictEqual(flag.nullable === true, nullable);
 		});
 	}
+
+	// Each schema references its predecessor twice: without memoising
+	// completed results the walk takes 2^n calls.
+	const chain = (n: number, base: unknown): Record<string, unknown> => {
+		const schemas: Record<string, unknown> = { S0: base };
+		for (let i = 1; i <= n; i++) {
+			const prev = { $ref: `#/components/schemas/S${i - 1}` };
+			schemas[`S${i}`] = { anyOf: [prev, prev] };
+		}
+		return schemas;
+	};
+	for (const [base, nullable] of [
+		[{ type: "integer" }, false],
+		[{ type: "integer", nullable: true }, true],
+	] as const) {
+		test(`shared $ref branches are walked once (nullable: ${nullable})`, async () => {
+			const started = Date.now();
+			const cmd = await bodyFlagsOf(
+				bodySpec(
+					{
+						type: "object",
+						properties: { v: { $ref: "#/components/schemas/S40" } },
+					},
+					{ schemas: chain(40, base) },
+				),
+			);
+			const flag = cmd.bodyFlags.find((f) => f.field === "v");
+			assert.ok(flag, "v is a flag");
+			assert.strictEqual(flag.nullable === true, nullable);
+			assert.ok(Date.now() - started < 5000, "finishes quickly");
+		});
+	}
+	test("a cycle reached first does not hide a later null variant", async () => {
+		// A -> anyOf [B, null]; B -> anyOf [A, integer]. B is nullable
+		// through A, even though walking A cuts B's reference back to A.
+		const cmd = await bodyFlagsOf(
+			bodySpec(
+				{
+					type: "object",
+					properties: {
+						a: { $ref: "#/components/schemas/A" },
+						b: { $ref: "#/components/schemas/B" },
+					},
+				},
+				{
+					schemas: {
+						A: {
+							anyOf: [{ $ref: "#/components/schemas/B" }, { type: "null" }],
+						},
+						B: {
+							anyOf: [{ $ref: "#/components/schemas/A" }, { type: "integer" }],
+						},
+					},
+				},
+			),
+		);
+		for (const field of ["a", "b"]) {
+			const flag = cmd.bodyFlags.find((f) => f.field === field);
+			assert.ok(flag, `${field} is a flag`);
+			assert.strictEqual(flag.nullable, true, field);
+		}
+	});
 });
