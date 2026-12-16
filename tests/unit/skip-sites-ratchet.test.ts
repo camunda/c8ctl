@@ -34,11 +34,41 @@ describe("skip-count ratchet", () => {
 					'test.skip("b", () => {});',
 					"t.todo('c'); describe(\"d\", { todo: 'x' });",
 					"// test.skip in a comment",
-					" * { skip: true } in JSDoc",
+					"/** { skip: true } in JSDoc */",
 					"const skipped = 1;",
 				].join("\n"),
 			),
 			4,
+		);
+	});
+
+	test("counts shorthand options", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'test("a", { skip }, () => {});',
+					'describe("b", { timeout: 5, todo }, () => {});',
+					'test("c", { skip, timeout: 5 }, () => {});',
+				].join("\n"),
+			),
+			3,
+		);
+	});
+
+	test("ignores strings, templates, regexes and block comments", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					"const a = 'test.skip(\"x\")';",
+					'const b = "{ skip: true }";',
+					`const c = \`t.todo( \${'{ todo }'} { skip } \`;`,
+					"const d = /\\.skip\\(/;",
+					'/* test.skip("y")',
+					"   { todo: true } */",
+					`const e = \`\${x ? { skip: true } : {}}\`;`,
+				].join("\n"),
+			),
+			1,
 		);
 	});
 

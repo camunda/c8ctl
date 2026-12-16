@@ -21,6 +21,7 @@
 import { spawnSync } from "node:child_process";
 import {
 	appendFileSync,
+	existsSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
@@ -103,7 +104,18 @@ if (update) {
 }
 
 const baseline: LineCoverage = JSON.parse(readFileSync(BASELINE_FILE, "utf8"));
-const { drops, added, raised } = compareCoverage(baseline, current, TOLERANCE);
+if (Object.keys(baseline).length === 0) {
+	console.error(
+		`${relative(ROOT, BASELINE_FILE)} is empty, so no regression could be detected. Record it with --update.`,
+	);
+	process.exit(1);
+}
+const { drops, added, raised } = compareCoverage(
+	baseline,
+	current,
+	TOLERANCE,
+	(file) => existsSync(join(ROOT, file)),
+);
 
 const lines: string[] = [];
 if (drops.length > 0) {
