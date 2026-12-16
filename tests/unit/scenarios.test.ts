@@ -686,7 +686,7 @@ describe("scenario runner", () => {
 			scope: "sc",
 		});
 		// Never the cluster's demo credentials next to the scenario's own.
-		assert.strictEqual(oauth.username, undefined);
+		assert.strictEqual(Object.hasOwn(oauth, "username"), false);
 		// A profile with its own URL gets no credentials.
 		assert.deepStrictEqual(remote, {
 			name: "r",
