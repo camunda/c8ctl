@@ -15,6 +15,9 @@ Prerequisites: a disposable cluster. The fixture `simple.bpmn` (process ID
 Suspending and resuming definitions needs Camunda 8.11+ (see the manual steps
 at the end); the requests are checked in `definitions-dry-run.md`.
 
+The integration matrix runs this file on Camunda 8.8, 8.9 and 8.10
+(https://github.com/camunda/c8ctl/issues/1290).
+
 ### Deploy the process and capture its definition key
 
 ```sh

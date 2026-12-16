@@ -95,5 +95,15 @@ to date.
 c8 modeler remove
 ```
 
-The c8ctl-managed installation is removed. A Modeler that c8ctl did not install
-is left alone, with a message.
+What is removed depends on the platform:
+
+- Linux: the installation c8ctl put under `/usr/bin` is removed and its file
+  types are unregistered. A Modeler that c8ctl did not install is refused with
+  `is not installed by c8ctl; refusing to remove it`.
+- Windows: the winget package is uninstalled. A Modeler not installed with
+  winget is refused with `is not installed with winget; refusing to remove it`.
+- macOS: a Homebrew cask is removed with `brew uninstall --cask`. Otherwise
+  the Camunda-signed app bundle is deleted, whether or not c8ctl installed
+  it; an unsigned bundle is refused.
+
+With no Modeler installed, the command reports that and changes nothing.

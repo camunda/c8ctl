@@ -17,6 +17,9 @@ Prerequisites: a disposable cluster (`C8CTL_INTEGRATION=1`,
 `invalid-process.bpmn` (rejected by the engine) and `deploy-scenario-redeploy` (a changed `scenario-order`) are copied into the working
 directory.
 
+The integration matrix runs this file on Camunda 8.8, 8.9 and 8.10
+(https://github.com/camunda/c8ctl/issues/1290).
+
 ## Phase 1: deploy
 
 ### Deploy a single BPMN file
@@ -318,7 +321,7 @@ On Camunda 8.9 or later the result depends on the resource:
 
 - Decision requirements: the output is
   `Resource <key> deleted; history cleanup batch operation <key>`, and the
-  batch operation (`c8 get batch <key>`) completes.
+  batch operation (`c8 cluster-api batch-operation get <key>`) completes.
 - Process definition: the output may be just `Resource <key> deleted`, with no
   batch key — the cluster deletes the history once the running instances have
   finished. Check that the definition's instances finish and that its history
