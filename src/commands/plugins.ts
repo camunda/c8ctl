@@ -289,7 +289,7 @@ export const loadPluginCommand = defineCommand(
 				successDetail = packageName;
 			}
 
-			// Refuse a package that is not a c8ctl plugin (#1273): registering
+			// Refuse a package that is not a c8ctl plugin: registering
 			// it would leave an entry that `list` reports and `sync` cannot fix.
 			assertIsC8ctlPlugin(pluginsDir, pluginName);
 
@@ -494,7 +494,7 @@ function specMatchesSource(
 
 /**
  * The message for a store package that is on disk but fails the is-a-plugin
- * predicate (#1273).
+ * predicate.
  */
 function notAPluginMessage(name: string): string {
 	return `${name} is not a c8ctl plugin: it needs a c8ctl-plugin.js (or .ts) and a "c8ctl" or "c8ctl-plugin" keyword in its package.json`;
@@ -1678,7 +1678,7 @@ export const listPluginsCommand = defineCommand(
 				"Installed At": string;
 			}> = [];
 
-			// Registered packages on disk that are not c8ctl plugins (#1273):
+			// Registered packages on disk that are not c8ctl plugins:
 			// sync cannot fix them, so they get their own advice.
 			const notPlugins: string[] = [];
 

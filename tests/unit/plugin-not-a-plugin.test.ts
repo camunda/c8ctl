@@ -1,5 +1,5 @@
 /**
- * A package without the c8ctl plugin keyword (#1273): `load plugin --from`
+ * A package without the c8ctl plugin keyword: `load plugin --from`
  * refuses it, `list plugins` does not tell the user to run sync, and
  * `sync plugins` does not report success for a registered one.
  */
@@ -74,7 +74,7 @@ function makePackage(root: string, keywords?: string[]): string {
 	return dir;
 }
 
-describe("packages that are not c8ctl plugins (#1273)", () => {
+describe("packages that are not c8ctl plugins", () => {
 	let root: string;
 	let dataDir: string;
 
