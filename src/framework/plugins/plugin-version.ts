@@ -1,7 +1,7 @@
 /**
- * Pure helpers extracted from `src/commands/plugins.ts` so tests can
+ * Pure helpers extracted from `src/commands/plugins/` so tests can
  * import them without violating the test→commands import boundary
- * (#291). Plugin command handlers in `src/commands/plugins.ts` re-import
+ * (#291). Plugin command handlers in `src/commands/plugins/` re-import
  * these.
  */
 
