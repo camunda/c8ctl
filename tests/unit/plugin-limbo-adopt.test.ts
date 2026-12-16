@@ -2006,7 +2006,11 @@ describe("limbo plugins are adopted (#1049)", {
 			// never invoked (a regression to it would prune the other plugin).
 			const log = join(dataDir(), "offline-npm-bin", "calls.log");
 			const calls = existsSync(log) ? readFileSync(log, "utf-8") : "";
-			assert.doesNotMatch(calls, /^\s*(uninstall|remove|rm|un|r)\b/m, calls);
+			assert.doesNotMatch(
+				calls,
+				/^\s*"?(uninstall|remove|rm|un|r)"?(\s|$)/m,
+				calls,
+			);
 		},
 	);
 
