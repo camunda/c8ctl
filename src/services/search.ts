@@ -535,6 +535,13 @@ export interface SearchVariablesInput {
 	ivalue?: string;
 	/** Return full values. Default: values are truncated. */
 	fullValue?: boolean;
+	/**
+	 * Not supported: variables have no date field to filter on. Given, it
+	 * is rejected rather than ignored.
+	 */
+	between?: string;
+	/** Not supported, see `between`. */
+	dateField?: string;
 	/** Maximum number of variables. Default: all. */
 	limit?: number;
 }
@@ -543,6 +550,15 @@ export function searchVariablesRequest(
 	input: SearchVariablesInput,
 	tenantId: string | undefined,
 ) {
+	for (const field of ["between", "dateField"] as const) {
+		if (input[field]) {
+			throw new C8ctlError(
+				"invalid-input",
+				`--${field} is not supported for variables: the API has no date field to filter variables on`,
+				{ field },
+			);
+		}
+	}
 	const filter: Record<string, unknown> = { tenantId };
 	if (input.name) filter.name = toStringFilter(input.name);
 	if (input.value) filter.value = toStringFilter(input.value);
@@ -725,6 +741,10 @@ export interface SearchMessageSubscriptionsInput {
 	correlationKey?: string;
 	/** `CREATED`, `CORRELATED`, `DELETED` or `MIGRATED`. */
 	state?: string;
+	/** Date range `<from>..<to>`, e.g. `7d` or `2024-01-01..`. */
+	between?: string;
+	/** Date field `between` filters on. Default: `lastUpdatedDate`. */
+	dateField?: string;
 	/** Maximum number of message subscriptions. Default: all. */
 	limit?: number;
 }
@@ -744,6 +764,11 @@ export function searchMessageSubscriptionsRequest(
 		filter.correlationKey = toStringFilter(input.correlationKey);
 	}
 	if (input.state) filter.messageSubscriptionState = input.state;
+	if (input.between) {
+		filter[input.dateField ?? "lastUpdatedDate"] = dateRangeFilter(
+			input.between,
+		);
+	}
 	return {
 		operation: "searchMessageSubscriptions" as const,
 		body: { filter },
