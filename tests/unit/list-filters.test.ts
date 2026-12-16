@@ -20,7 +20,7 @@ import {
 	searchVariablesRequest,
 } from "../../src/services/index.ts";
 
-describe("list filters (#1245)", () => {
+describe("list filters", () => {
 	test("list jobs sends process instance and definition keys", () => {
 		const { body } = listJobsRequest(
 			{ processInstanceKey: "1", processDefinitionKey: "2", itype: "X" },
@@ -85,7 +85,7 @@ describe("list filters (#1245)", () => {
 	});
 });
 
-describe("search variable rejects empty unsupported date options (#1245)", () => {
+describe("search variable rejects empty unsupported date options", () => {
 	for (const field of ["between", "dateField"] as const) {
 		test(`--${field}= is rejected`, () => {
 			assert.throws(
@@ -97,7 +97,7 @@ describe("search variable rejects empty unsupported date options (#1245)", () =>
 	}
 });
 
-describe("an explicitly empty --between= is rejected (#1245)", () => {
+describe("an explicitly empty --between= is rejected", () => {
 	const builders = {
 		listProcessInstancesRequest,
 		searchProcessInstancesRequest,
@@ -117,7 +117,7 @@ describe("an explicitly empty --between= is rejected (#1245)", () => {
 	}
 });
 
-describe("an explicitly empty --dateField= is rejected (#1245)", () => {
+describe("an explicitly empty --dateField= is rejected", () => {
 	const builders = {
 		listProcessInstancesRequest,
 		listJobsRequest,
