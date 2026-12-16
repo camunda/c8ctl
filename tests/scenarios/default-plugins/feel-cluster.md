@@ -11,6 +11,9 @@ Prerequisites: a disposable Camunda 8.9+ cluster. The scenario runner does not
 gate on the cluster version and CI also runs Camunda 8.8, so these steps are
 manual.
 
+The integration matrix runs this file on Camunda 8.8, 8.9 and 8.10
+(https://github.com/camunda/c8ctl/issues/1290).
+
 ### manual: The cluster evaluates an expression
 
 ```sh

@@ -21,6 +21,9 @@ The integration matrix starts at Camunda 8.8, so features of newer versions
 (Business ID, suspend and resume of instances, a single-instance `--move`) are
 manual steps here; their requests are checked in `instances-dry-run.md`.
 
+The integration matrix runs this file on Camunda 8.8, 8.9 and 8.10
+(https://github.com/camunda/c8ctl/issues/1290).
+
 ## Start instances
 
 ### Deploy the processes

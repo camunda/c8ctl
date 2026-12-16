@@ -30,6 +30,9 @@ Deployment successful
 scenario-runtime-decision
 ```
 
+The integration matrix runs this file on Camunda 8.8, 8.9 and 8.10
+(https://github.com/camunda/c8ctl/issues/1290).
+
 ## Signals
 
 ### Broadcast the signal
