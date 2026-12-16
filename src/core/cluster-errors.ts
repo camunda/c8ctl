@@ -119,6 +119,12 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 				queue.push({ value: member, depth: depth + 1 });
 			continue;
 		}
+		// A native URL keeps its data in inherited accessors, which the
+		// own-property walk below cannot see: check its serialized form.
+		if (value instanceof URL) {
+			if (needs(value.href)) return true;
+			continue;
+		}
 		if (!isRecord(value) || seen.has(value)) continue;
 		if (depth >= MAX_DEPTH || seen.size >= MAX_LINKS) return true;
 		seen.add(value);
@@ -154,7 +160,7 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 			if (needs(field)) return true;
 			if (
 				key !== "cause" &&
-				key !== "errors" &&
+				!(key === "errors" && Array.isArray(field)) &&
 				typeof field === "object" &&
 				field !== null
 			)

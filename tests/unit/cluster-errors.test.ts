@@ -505,6 +505,30 @@ describe("credential redaction in nested causes and quoted values", () => {
 		assert.ok(!(result.stack ?? "").includes(SECRET));
 	});
 
+	test("a nested URL with userinfo drops the cause", () => {
+		const outer = new Error("request failed", {
+			cause: { requestUrl: new URL("https://user:pw@host.example/") },
+		});
+		assert.equal(causeChainNeedsRedaction(outer), true);
+		const top = new Error("x", { cause: new URL("https://u:p@h.example/") });
+		assert.equal(causeChainNeedsRedaction(top), true);
+		const clean = new Error("x", {
+			cause: { requestUrl: new URL("https://host.example/") },
+		});
+		assert.equal(causeChainNeedsRedaction(clean), false);
+	});
+
+	test("object-valued errors with a credential drop the cause", () => {
+		const outer = new Error("request failed", {
+			cause: { errors: { clientSecret: "abc" } },
+		});
+		assert.equal(causeChainNeedsRedaction(outer), true);
+		const urlErr = new Error("request failed", {
+			cause: { errors: { detail: "see https://u:p@h.example/" } },
+		});
+		assert.equal(causeChainNeedsRedaction(urlErr), true);
+	});
+
 	test("a credential-named property on a cause drops the cause", () => {
 		const cause = Object.assign(new Error("token request failed"), {
 			clientSecret: SECRET,
