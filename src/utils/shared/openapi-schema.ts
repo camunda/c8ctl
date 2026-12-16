@@ -327,6 +327,18 @@ function nullableWalk(doc: Json, s: Json, w: NullableWalk): boolean {
 	if (s.nullable === true) return true;
 	if (s.type === "null") return true;
 	if (Array.isArray(s.type)) return s.type.includes("null");
+	// An OpenAPI 3.1 value constraint: null passes only when listed.
+	if ("const" in s) return s.const === null && s.type === undefined;
+	if (Array.isArray(s.enum))
+		return s.type === undefined && s.enum.includes(null);
+	if (s.type !== undefined) return false;
+	// An unconstrained schema (`{}` or annotations only) takes any value.
+	if (
+		!["oneOf", "anyOf", "allOf", "not", "properties", "items"].some(
+			(k) => k in s,
+		)
+	)
+		return true;
 	const known = w.memo.get(s);
 	if (known !== undefined) return known;
 	// A schema already on the path ends the recursion.
