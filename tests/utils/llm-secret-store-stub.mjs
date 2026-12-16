@@ -7,10 +7,10 @@ import { PassThrough } from "node:stream";
 const realSpawn = childProcess.spawn;
 
 childProcess.spawn = function (command, args, options) {
+  const secretCommandIndex = Array.isArray(args) ? args.indexOf("secrets") : -1;
   if (
-    !Array.isArray(args) ||
-    args[0] !== "secrets" ||
-    args[1] !== "set" ||
+    secretCommandIndex < 0 ||
+    args[secretCommandIndex + 1] !== "set" ||
     !args.includes("--stdin")
   ) {
     return realSpawn.call(this, command, args, options);
@@ -18,13 +18,14 @@ childProcess.spawn = function (command, args, options) {
 
   const child = new EventEmitter();
   child.stderr = new PassThrough();
-  const name = args[2];
+  child.stdin = new PassThrough();
+  const name = args[secretCommandIndex + 2];
   let value = "";
-  process.stdin.setEncoding("utf-8");
-  process.stdin.on("data", (chunk) => {
+  child.stdin.setEncoding("utf-8");
+  child.stdin.on("data", (chunk) => {
     value += chunk;
   });
-  process.stdin.once("end", () => {
+  child.stdin.once("end", () => {
     if (process.env.C8CTL_LLM_SECRET_FAIL_NAME === name) {
       child.stderr.write(
         `Secret store rejected ${Buffer.from(value).toString("base64")}`,

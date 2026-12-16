@@ -33,6 +33,13 @@ const SECRET_NAMES = [
 ] as const;
 type SecretName = (typeof SECRET_NAMES)[number];
 type SecretValues = Record<SecretName, string>;
+type ExchangeStatus = "created" | "reissued";
+interface ExchangeResult {
+	secrets: SecretValues;
+	githubLogin: string;
+	limitUsd: number;
+	status: ExchangeStatus;
+}
 
 const CALLBACK_SUCCESS_PAGE = readFileSync(
 	new URL("./assets/callback-success.html", import.meta.url),
@@ -410,14 +417,17 @@ function waitForCallback({
 				timeout = undefined;
 			}
 			try {
-				const secrets = await exchangeCode({ serviceUrl, code, verifier });
+				const exchange = await exchangeCode({ serviceUrl, code, verifier });
 				if (settled) return;
-				await setLocalSecrets(secrets);
+				await setLocalSecrets(exchange.secrets);
 				if (settled) return;
 				// Secret configuration has succeeded; losing the browser page cannot undo it.
 				if (!response.destroyed) {
 					try {
-						await sendCallbackPage(response, CALLBACK_SUCCESS_PAGE);
+						await sendCallbackPage(
+							response,
+							renderCallbackSuccessPage(exchange),
+						);
 					} catch (error) {
 						if (!response.destroyed) throw error;
 					}
@@ -503,7 +513,7 @@ async function exchangeCode({
 	serviceUrl: string;
 	code: string;
 	verifier: string;
-}): Promise<SecretValues> {
+}): Promise<ExchangeResult> {
 	let response: Response;
 	try {
 		response = await fetch(new URL("/api/exchange", serviceUrl), {
@@ -538,20 +548,97 @@ async function exchangeCode({
 		);
 	}
 
+	const githubLogin = payload.githubLogin;
+	if (
+		typeof githubLogin !== "string" ||
+		githubLogin.trim().length === 0 ||
+		githubLogin.length > 39 ||
+		hasControlCharacters(githubLogin)
+	) {
+		throw new Error(
+			"The LLM key service returned an invalid GitHub login. No local connector secrets were changed.",
+		);
+	}
+
+	const limitUsd = payload.limitUsd;
+	if (
+		typeof limitUsd !== "number" ||
+		!Number.isFinite(limitUsd) ||
+		limitUsd < 0 ||
+		!Number.isSafeInteger(Math.round(limitUsd * 100)) ||
+		Number(limitUsd.toFixed(2)) !== limitUsd
+	) {
+		throw new Error(
+			"The LLM key service returned an invalid credit amount. No local connector secrets were changed.",
+		);
+	}
+
+	const status = payload.status;
+	if (status !== "created" && status !== "reissued") {
+		throw new Error(
+			"The LLM key service returned an invalid key status. No local connector secrets were changed.",
+		);
+	}
+
 	return {
-		CAMUNDA_PROVIDED_LLM_API_KEY: readSecret(
-			payload.secrets,
-			"CAMUNDA_PROVIDED_LLM_API_KEY",
-		),
-		CAMUNDA_PROVIDED_LLM_API_ENDPOINT: readSecret(
-			payload.secrets,
-			"CAMUNDA_PROVIDED_LLM_API_ENDPOINT",
-		),
-		CAMUNDA_PROVIDED_LLM_DEFAULT_MODEL: readSecret(
-			payload.secrets,
-			"CAMUNDA_PROVIDED_LLM_DEFAULT_MODEL",
-		),
+		githubLogin,
+		limitUsd,
+		status,
+		secrets: {
+			CAMUNDA_PROVIDED_LLM_API_KEY: readSecret(
+				payload.secrets,
+				"CAMUNDA_PROVIDED_LLM_API_KEY",
+			),
+			CAMUNDA_PROVIDED_LLM_API_ENDPOINT: readSecret(
+				payload.secrets,
+				"CAMUNDA_PROVIDED_LLM_API_ENDPOINT",
+			),
+			CAMUNDA_PROVIDED_LLM_DEFAULT_MODEL: readSecret(
+				payload.secrets,
+				"CAMUNDA_PROVIDED_LLM_DEFAULT_MODEL",
+			),
+		},
 	};
+}
+
+function renderCallbackSuccessPage(exchange: ExchangeResult): string {
+	const reissueNote =
+		exchange.status === "reissued"
+			? "This key replaces your previous key. Update any other clusters using the old key."
+			: "";
+	return CALLBACK_SUCCESS_PAGE.replaceAll("{{GITHUB_LOGIN}}", () =>
+		escapeHtml(exchange.githubLogin),
+	)
+		.replaceAll("{{REMAINING_BUDGET}}", () =>
+			escapeHtml(exchange.limitUsd.toFixed(2)),
+		)
+		.replaceAll("{{REISSUE_NOTE}}", () => escapeHtml(reissueNote));
+}
+
+function escapeHtml(value: string): string {
+	return value.replace(/[&<>"']/g, (character) => {
+		switch (character) {
+			case "&":
+				return "&amp;";
+			case "<":
+				return "&lt;";
+			case ">":
+				return "&gt;";
+			case '"':
+				return "&quot;";
+			case "'":
+				return "&#39;";
+			default:
+				return character;
+		}
+	});
+}
+
+function hasControlCharacters(value: string): boolean {
+	return Array.from(value).some((character) => {
+		const code = character.charCodeAt(0);
+		return code <= 0x1f || code === 0x7f;
+	});
 }
 
 function readSecret(

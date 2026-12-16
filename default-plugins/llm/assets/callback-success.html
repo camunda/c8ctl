@@ -9,13 +9,19 @@
     main { max-width: 34rem; margin: 1.5rem; padding: 3rem; border: 1px solid #dfddd8; background: white; text-align: center; }
     h1 { font: 400 2rem/1.2 Georgia, serif; }
     p { color: #555; line-height: 1.55; }
+    .note { color: #1b1b1b; }
+    .note:empty { display: none; }
   </style>
 </head>
 <body>
   <main>
     <p>Camunda · local development</p>
     <h1>Key received.</h1>
-    <p>You can close this tab and return to the terminal.</p>
+    <p>Your key is ready, with ${{REMAINING_BUDGET}} of credit left.</p>
+    <p>c8ctl has set up the connector secrets on your local cluster automatically.</p>
+    <p class="note">{{REISSUE_NOTE}}</p>
+    <p>Next, follow the <a href="https://docs.camunda.io/docs/guides/getting-started-agentic-orchestration/" target="_blank" rel="noopener">Build your first AI agent</a> guide.</p>
+    <p>Signed in as @{{GITHUB_LOGIN}}. You can close this tab and return to the terminal.</p>
   </main>
 </body>
 </html>

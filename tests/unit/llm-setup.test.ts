@@ -119,6 +119,8 @@ async function startFakeService({
 	status = 200,
 	payload = {
 		keyName: "c8-local-test",
+		status: "created",
+		githubLogin: "test-user",
 		limitUsd: 3.25,
 		secrets: SECRET_VALUES,
 	},
@@ -432,6 +434,14 @@ describe("c8ctl llm setup", () => {
 			assert.ok(result.callbackResponse);
 			assert.strictEqual(result.callbackResponse.status, 200);
 			assert.match(result.callbackResponse.body, /Key received\./);
+			assert.match(result.callbackResponse.body, /Signed in as @test-user/);
+			assert.match(result.callbackResponse.body, /\$3\.25 of credit left/);
+			assert.match(result.callbackResponse.body, /Build your first AI agent/);
+			assert.doesNotMatch(
+				result.callbackResponse.body,
+				/c8-local-test|sk-local-test-secret|openrouter\.example|claude-sonnet-5/,
+			);
+			assert.doesNotMatch(result.callbackResponse.body, /\{\{[A-Z_]+\}\}/);
 			assert.ok(
 				result.callbackResponse.contentSecurityPolicy?.includes(
 					"frame-ancestors 'none'",
@@ -462,6 +472,10 @@ describe("c8ctl llm setup", () => {
 			assert.ok(isRecord(output));
 			assert.strictEqual(output.status, "success");
 			assert.deepStrictEqual(output.secrets, Object.keys(SECRET_VALUES));
+			assert.doesNotMatch(
+				`${result.stdout}\n${result.stderr}`,
+				/c8-local-test/,
+			);
 			for (const value of Object.values(SECRET_VALUES)) {
 				assert.ok(!`${result.stdout}\n${result.stderr}`.includes(value));
 			}
@@ -477,6 +491,121 @@ describe("c8ctl llm setup", () => {
 		} finally {
 			await service.close();
 			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test("renders escaped account and reissue details without exposing key material", async () => {
+		const service = await startFakeService({
+			payload: {
+				keyName: "c8-private-key-name",
+				status: "reissued",
+				githubLogin: "a<&>",
+				limitUsd: 2.5,
+				secrets: SECRET_VALUES,
+			},
+		});
+		const tempDir = makeTempDir("c8ctl-llm-reissued-");
+		const cacheDir = join(tempDir, "c8run-cache");
+		const captureFile = join(tempDir, "secrets.jsonl");
+		installFakeC8Run(cacheDir);
+		try {
+			const result = await runLlmSetup({
+				env: {
+					C8CTL_LLM_KEY_SERVICE_URL: service.url,
+					C8CTL_LLM_SECRET_CAPTURE_FILE: captureFile,
+					C8RUN_CACHE_DIR: cacheDir,
+				},
+				onLoginUrl: async (loginUrl) =>
+					requestCallback(loginUrl, { code: "reissued-test-code" }),
+			});
+
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.ok(result.callbackResponse);
+			assert.match(
+				result.callbackResponse.body,
+				/Signed in as @a&lt;&amp;&gt;/,
+			);
+			assert.match(result.callbackResponse.body, /\$2\.50 of credit left/);
+			assert.match(
+				result.callbackResponse.body,
+				/This key replaces your previous key/,
+			);
+			assert.doesNotMatch(
+				result.callbackResponse.body,
+				/a<&>|c8-private-key-name|sk-local-test-secret|openrouter\.example|claude-sonnet-5/,
+			);
+		} finally {
+			await service.close();
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	test("rejects malformed exchange handoff metadata before changing secrets", async () => {
+		const invalidPayloads: unknown[] = [
+			{
+				keyName: "private-name",
+				status: "created",
+				githubLogin: null,
+				limitUsd: 3.25,
+				secrets: SECRET_VALUES,
+			},
+			{
+				keyName: "private-name",
+				status: "created",
+				githubLogin: "test-user",
+				limitUsd: -1,
+				secrets: SECRET_VALUES,
+			},
+			{
+				keyName: "private-name",
+				status: "created",
+				githubLogin: "test-user",
+				limitUsd: "3.25",
+				secrets: SECRET_VALUES,
+			},
+			{
+				keyName: "private-name",
+				status: "created",
+				githubLogin: "test-user",
+				limitUsd: 3.251,
+				secrets: SECRET_VALUES,
+			},
+			{
+				keyName: "private-name",
+				status: "pending-operator",
+				githubLogin: "test-user",
+				limitUsd: 3.25,
+				secrets: SECRET_VALUES,
+			},
+		];
+
+		for (const [index, payload] of invalidPayloads.entries()) {
+			const service = await startFakeService({ payload });
+			const tempDir = makeTempDir(`c8ctl-llm-invalid-metadata-${index}-`);
+			const cacheDir = join(tempDir, "c8run-cache");
+			const captureFile = join(tempDir, "secrets.jsonl");
+			const previousState = "existing secret state";
+			installFakeC8Run(cacheDir);
+			writeFileSync(captureFile, previousState);
+			try {
+				const result = await runLlmSetup({
+					env: {
+						C8CTL_LLM_KEY_SERVICE_URL: service.url,
+						C8CTL_LLM_SECRET_CAPTURE_FILE: captureFile,
+						C8RUN_CACHE_DIR: cacheDir,
+					},
+					onLoginUrl: async (loginUrl) =>
+						requestCallback(loginUrl, { code: `invalid-metadata-${index}` }),
+				});
+
+				assert.notStrictEqual(result.status, 0);
+				assert.ok(result.callbackResponse);
+				assert.match(result.callbackResponse.body, /Key handoff failed\./);
+				assert.strictEqual(readFileSync(captureFile, "utf-8"), previousState);
+			} finally {
+				await service.close();
+				rmSync(tempDir, { recursive: true, force: true });
+			}
 		}
 	});
 
@@ -541,7 +670,6 @@ describe("c8ctl llm setup", () => {
 					C8CTL_LLM_SECRET_CAPTURE_FILE: captureFile,
 					C8RUN_CACHE_DIR: cacheDir,
 				},
-				safetyTimeoutMs: 5_000,
 				onLoginUrl: async (loginUrl, signal) => {
 					const controller = new AbortController();
 					const callbackRequest = fetch(
@@ -668,7 +796,8 @@ describe("c8ctl llm setup", () => {
 			releaseCallback = resolve;
 		});
 		let callbackResponse: CallbackResponse | undefined;
-		const callbackReleaseTimer = setTimeout(releaseCallback, 6_000);
+		// Hold beyond the helper deadline; the login-URL callback is the synchronization signal.
+		const callbackReleaseTimer = setTimeout(releaseCallback, 90_000);
 		try {
 			await assert.rejects(
 				runLlmSetup({
@@ -677,7 +806,7 @@ describe("c8ctl llm setup", () => {
 						C8CTL_LLM_SECRET_CAPTURE_FILE: captureFile,
 						C8RUN_CACHE_DIR: cacheDir,
 					},
-					safetyTimeoutMs: 4_000,
+					safetyTimeoutMs: 60_000,
 					onLoginUrl: async (loginUrl) => {
 						callbackResponse = await requestCallback(loginUrl, {
 							error: "access_denied",
@@ -711,7 +840,6 @@ describe("c8ctl llm setup", () => {
 					C8CTL_LLM_KEY_SERVICE_URL: "http://127.0.0.1:1",
 					C8RUN_CACHE_DIR: cacheDir,
 				},
-				safetyTimeoutMs: 5_000,
 				onLoginUrl: async (loginUrl) => {
 					const redirectUri = loginUrl.searchParams.get("redirect_uri");
 					const state = loginUrl.searchParams.get("state");
