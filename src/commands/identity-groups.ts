@@ -10,8 +10,6 @@ import {
 	deleteGroupRequest,
 	getGroup,
 	getGroupRequest,
-	listGroups,
-	listGroupsRequest,
 	searchGroups,
 	searchGroupsRequest,
 } from "../services/index.ts";
@@ -33,9 +31,13 @@ function row(g: {
  * List all groups
  */
 export const listGroupsCommand = defineServiceCommand("list", "group", {
-	toInput: (_flags, _args, scope) => ({ limit: scope.limit }),
-	dryRun: { command: "list groups", request: listGroupsRequest },
-	service: listGroups,
+	toInput: (flags, _args, scope) => ({
+		groupId: flags.groupId,
+		name: flags.name,
+		limit: scope.limit,
+	}),
+	dryRun: { command: "list groups", request: searchGroupsRequest },
+	service: searchGroups,
 	render: ({ items }) => ({
 		kind: "list",
 		items: items.map(row),

@@ -10,8 +10,6 @@ import {
 	deleteRoleRequest,
 	getRole,
 	getRoleRequest,
-	listRoles,
-	listRolesRequest,
 	searchRoles,
 	searchRolesRequest,
 } from "../services/index.ts";
@@ -33,9 +31,13 @@ function row(r: {
  * List all roles
  */
 export const listRolesCommand = defineServiceCommand("list", "role", {
-	toInput: (_flags, _args, scope) => ({ limit: scope.limit }),
-	dryRun: { command: "list roles", request: listRolesRequest },
-	service: listRoles,
+	toInput: (flags, _args, scope) => ({
+		roleId: flags.roleId,
+		name: flags.name,
+		limit: scope.limit,
+	}),
+	dryRun: { command: "list roles", request: searchRolesRequest },
+	service: searchRoles,
 	render: ({ items }) => ({
 		kind: "list",
 		items: items.map(row),
