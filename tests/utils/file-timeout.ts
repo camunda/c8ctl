@@ -34,11 +34,46 @@ export function fileTimeoutMs(value: string | undefined): number {
 	return ms;
 }
 
+// The watchdog kills the file's whole process tree, not only the file: a
+// subprocess the file started (a server, a hung CLI run) would otherwise
+// outlive it, because SIGKILL skips the file's cleanup hooks.
 const WATCHDOG = `
 const { workerData } = require("node:worker_threads");
 const { writeSync } = require("node:fs");
+const { execFileSync } = require("node:child_process");
+function descendants(root) {
+	const out = execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
+	const children = new Map();
+	for (const line of out.split("\\n")) {
+		const [pid, ppid] = line.trim().split(/\\s+/).map(Number);
+		if (!pid || !Number.isInteger(ppid)) continue;
+		if (!children.has(ppid)) children.set(ppid, []);
+		children.get(ppid).push(pid);
+	}
+	const found = [];
+	const queue = [root];
+	while (queue.length > 0) {
+		for (const child of children.get(queue.shift()) ?? []) {
+			if (child === root || found.includes(child)) continue;
+			found.push(child);
+			queue.push(child);
+		}
+	}
+	return found;
+}
 setTimeout(() => {
 	try { writeSync(2, workerData.message); } catch {}
+	if (process.platform === "win32") {
+		try {
+			execFileSync("taskkill", ["/T", "/F", "/PID", String(process.pid)], { stdio: "ignore" });
+		} catch {}
+	} else {
+		try {
+			for (const pid of descendants(process.pid)) {
+				try { process.kill(pid, "SIGKILL"); } catch {}
+			}
+		} catch {}
+	}
 	process.kill(process.pid, "SIGKILL");
 }, workerData.timeoutMs);
 `;

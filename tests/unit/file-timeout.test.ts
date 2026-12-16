@@ -5,7 +5,7 @@
 
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
@@ -31,7 +31,7 @@ describe("per-file test timeout", () => {
 		assert.throws(() => fileTimeoutMs("soon"), /whole number/);
 	});
 
-	function runStuck(name: string, body: string) {
+	function runStuck(name: string, body: string, after?: (dir: string) => void) {
 		const dir = mkdtempSync(join(tmpdir(), "c8ctl-file-timeout-"));
 		try {
 			const file = join(dir, name);
@@ -54,11 +54,13 @@ describe("per-file test timeout", () => {
 				},
 			);
 			assert.strictEqual(result.status, 1, result.stdout + result.stderr);
-			const escaped = name.replace(/\./g, "\\.");
-			assert.match(
-				result.stdout + result.stderr,
-				new RegExp(`Test file \\S*${escaped} did not finish within 0\\.5 s`),
+			const output = result.stdout + result.stderr;
+			assert.ok(
+				output.includes(`${name} did not finish within 0.5 s`) &&
+					output.includes("Test file "),
+				output,
 			);
+			after?.(dir);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -75,6 +77,32 @@ describe("per-file test timeout", () => {
 		runStuck(
 			"blocked.test.mjs",
 			"const end = Date.now() + 30_000;\nwhile (Date.now() < end) {}\n",
+		);
+	});
+
+	test("a timed-out file's subprocesses are stopped too", () => {
+		runStuck(
+			"child.test.mjs",
+			'import { spawn } from "node:child_process";\n' +
+				'import { writeFileSync } from "node:fs";\n' +
+				'const c = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });\n' +
+				'writeFileSync("child.pid", String(c.pid));\n' +
+				"const end = Date.now() + 30_000;\nwhile (Date.now() < end) {}\n",
+			(dir) => {
+				const pid = Number(readFileSync(join(dir, "child.pid"), "utf8"));
+				assert.ok(pid > 0);
+				let alive = true;
+				const deadline = Date.now() + 5_000;
+				while (alive && Date.now() < deadline) {
+					try {
+						process.kill(pid, 0);
+					} catch {
+						alive = false;
+					}
+				}
+				if (alive) process.kill(pid, "SIGKILL");
+				assert.strictEqual(alive, false, "child process outlived the file");
+			},
 		);
 	});
 });
