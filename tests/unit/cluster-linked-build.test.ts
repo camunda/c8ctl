@@ -211,9 +211,13 @@ describe("Cluster Plugin – linked local builds", () => {
 	});
 
 	test("stable start preview still prints when the cache link points to a regular file", () => {
+		// Link a directory with the usual (Windows-safe) link type, then swap the
+		// target for a regular file so reads through the link fail.
 		const file = join(root, "not-a-dir");
+		mkdirSync(file);
+		symlinkSync(file, join(cacheDir, "c8run-8.10.0"), linkType);
+		rmSync(file, { recursive: true });
 		writeFileSync(file, "");
-		symlinkSync(file, join(cacheDir, "c8run-8.10.0"), "file");
 		for (const requireGA of [true, false]) {
 			const { cachedVersion, note } = plugin.resolveCachedStartVersion(
 				cacheDir,
@@ -221,7 +225,7 @@ describe("Cluster Plugin – linked local builds", () => {
 				{ requireGA },
 			);
 			assert.strictEqual(cachedVersion, null);
-			assert.match(note ?? "", /A real start would refuse|not cached/);
+			assert.match(note ?? "", /^A real start would refuse: /);
 		}
 	});
 
