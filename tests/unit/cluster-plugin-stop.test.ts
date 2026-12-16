@@ -2671,7 +2671,15 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 				record.signatures[child.pid],
 			);
 
-			await plugin.stopC8Run({ cacheDir: tempDir, version: "8.9" });
+			const stopping = plugin.stopC8Run({ cacheDir: tempDir, version: "8.9" });
+			if (markerOnly) {
+				await assert.rejects(
+					stopping,
+					/Stop incomplete:.*stop (it|them) manually/s,
+				);
+			} else {
+				await stopping;
+			}
 
 			if (!markerOnly) {
 				assert.strictEqual(plugin.isPidAlive(child.pid), false);
@@ -2684,7 +2692,10 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 				assert.deepStrictEqual(kept?.pids, [child.pid]);
 				assert.strictEqual(
 					kept?.signatures?.[child.pid],
-					plugin.UNVERIFIED_SIGNATURE,
+					plugin.revokedUnverifiedSignature(record.signatures[child.pid]),
+				);
+				assert.ok(
+					plugin.isRevokedUnverifiedSignature(kept?.signatures?.[child.pid]),
 				);
 				assert.strictEqual(
 					plugin.recordedPidIsLive(child.pid, kept?.signatures?.[child.pid]),

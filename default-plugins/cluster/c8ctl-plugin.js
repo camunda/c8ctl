@@ -2802,11 +2802,32 @@ export function isUnverifiedSignature(signature) {
   return typeof signature === 'string' && signature.startsWith(UNVERIFIED_SIGNATURE);
 }
 
-/** The boot ID a marker was recorded in, or null for a bare/malformed marker. */
+const UNVERIFIED_MARKER_SUFFIX = /^(:revoked)?:boot=(\d+\.\d+)$/;
+
+/** The boot ID a marker was recorded in (revoked or not), or null for a bare/malformed marker. */
 function unverifiedSignatureBoot(signature) {
   if (!isUnverifiedSignature(signature)) return null;
-  const match = /^:boot=(\d+\.\d+)$/.exec(signature.slice(UNVERIFIED_SIGNATURE.length));
-  return match ? match[1] : null;
+  const match = UNVERIFIED_MARKER_SUFFIX.exec(signature.slice(UNVERIFIED_SIGNATURE.length));
+  return match ? match[2] : null;
+}
+
+/**
+ * True for a marker that may no longer authorise a signal: the bare form (no
+ * boot ID) or one revoked after a stop claimed it.
+ */
+export function isRevokedUnverifiedSignature(signature) {
+  if (!isUnverifiedSignature(signature)) return false;
+  const match = UNVERIFIED_MARKER_SUFFIX.exec(signature.slice(UNVERIFIED_SIGNATURE.length));
+  return !match || match[1] !== undefined;
+}
+
+/**
+ * The revoked form of a marker. It keeps the boot ID, so after a reboot the
+ * record is still recognised as stale instead of blocking a new start.
+ */
+export function revokedUnverifiedSignature(signature) {
+  const boot = unverifiedSignatureBoot(signature);
+  return boot === null ? UNVERIFIED_SIGNATURE : `${UNVERIFIED_SIGNATURE}:revoked:boot=${boot}`;
 }
 
 /**
@@ -2816,7 +2837,8 @@ function unverifiedSignatureBoot(signature) {
  * accepted (fail closed).
  */
 export function unverifiedSignatureAccepted(signature, { bootTime = currentBootTime() } = {}) {
-  if (!isUnverifiedSignature(signature) || !processSignatureQueryUnavailable()) return false;
+  if (!isUnverifiedSignature(signature) || isRevokedUnverifiedSignature(signature)) return false;
+  if (!processSignatureQueryUnavailable()) return false;
   const recorded = unverifiedSignatureBoot(signature);
   return recorded !== null && typeof bootTime === 'string' && recorded === bootTime;
 }
@@ -3985,39 +4007,68 @@ export async function reapClusterProcesses(cacheDir) {
   }
 
   let reaped = 0;
-  const unconfirmedMarkers = new Set();
   for (const [pid, signature] of targets) {
+    // An unverified marker authorises at most one SIGTERM: claim it (persist
+    // its revoked form) BEFORE signalling, so neither an interrupted stop nor
+    // an overlapping one can signal the number again after it may be reused.
+    if (isUnverifiedSignature(signature) && !claimUnverifiedMarker(cacheDir, pid, signature)) continue;
     // Carry the recorded start signature into termination so each signal is
     // gated on the ORIGINAL identity, not bare numeric liveness (#560).
     if (await terminatePid(pid, { signature })) {
       reaped += 1;
-    } else if (isUnverifiedSignature(signature)) {
-      unconfirmedMarkers.add(pid);
     }
   }
-  if (unconfirmedMarkers.size > 0) revokeUnverifiedMarkers(cacheDir, unconfirmedMarkers);
   return reaped;
 }
 
 /**
- * After a SIGTERM that did not confirm an unverified PID's exit, its number may
- * be reused by an unrelated process at any time, so the marker must not
- * authorise another signal. Keep the record visible (bare marker: 'unknown',
- * never signalled) so the user is asked to verify ownership instead.
+ * Atomically claim an unverified marker for one signal: an exclusive claim
+ * file serialises concurrent stops, and the record is re-read under it so a
+ * marker another stop already revoked is not claimed again. On success the
+ * record holds the revoked marker (boot ID kept). Fails closed: any error, or
+ * a leftover claim file, means no signal.
  */
-function revokeUnverifiedMarkers(cacheDir, pids) {
-  const record = readRunningClusterRecord(cacheDir);
-  if (!record) return;
-  const signatures = { ...(record.signatures ?? {}) };
-  for (const pid of record.pids) {
-    if (pids.has(pid) && isUnverifiedSignature(signatures[pid])) signatures[pid] = UNVERIFIED_SIGNATURE;
+function claimUnverifiedMarker(cacheDir, pid, signature) {
+  const claimPath = join(cacheDir, `.marker-claim-${pid}`);
+  try {
+    writeFileSync(claimPath, String(process.pid), { flag: 'wx' });
+  } catch {
+    return false;
   }
-  const pidfileSurvivors = (record.pidfileSurvivors ?? []).map((survivor) =>
-    pids.has(survivor.pid) && isUnverifiedSignature(survivor.signature)
-      ? { ...survivor, signature: UNVERIFIED_SIGNATURE, signalable: false }
-      : survivor,
+  try {
+    const record = readRunningClusterRecord(cacheDir);
+    if (!record) return false;
+    const recordHolds =
+      (record.pids.includes(pid) && record.signatures?.[pid] === signature) ||
+      (record.pidfileSurvivors ?? []).some((survivor) => survivor.pid === pid && survivor.signature === signature);
+    if (!recordHolds) return false;
+    const revoked = revokedUnverifiedSignature(signature);
+    const signatures = { ...(record.signatures ?? {}) };
+    if (record.pids.includes(pid) && signatures[pid] === signature) signatures[pid] = revoked;
+    const pidfileSurvivors = (record.pidfileSurvivors ?? []).map((survivor) =>
+      survivor.pid === pid && survivor.signature === signature
+        ? { ...survivor, signature: revoked, signalable: false }
+        : survivor,
+    );
+    writeRunningClusterRecord(cacheDir, { ...record, signatures, pidfileSurvivors });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(claimPath, { force: true });
+  }
+}
+
+/** Live recorded PIDs whose marker was revoked: a retry will never signal them. */
+function revokedMarkerPids(cacheDir, pids) {
+  const record = readRunningClusterRecord(cacheDir);
+  if (!record) return [];
+  const revoked = new Set(
+    [...record.pids.map((pid) => ({ pid, signature: record.signatures?.[pid] })), ...(record.pidfileSurvivors ?? [])]
+      .filter(({ signature }) => isRevokedUnverifiedSignature(signature))
+      .map(({ pid }) => pid),
   );
-  writeRunningClusterRecord(cacheDir, { ...record, signatures, pidfileSurvivors });
+  return pids.filter((pid) => revoked.has(pid));
 }
 
 export function hasRunningClusterPidfiles(cacheDir) {
@@ -4662,6 +4713,16 @@ function throwIfStopIncomplete({
   // the CLI exits non-zero and the user retries, rather than reporting success
   // while an orphan lingers (#560).
   if (remainingPids.length > 0) {
+    const revoked = revokedMarkerPids(cacheDir, remainingPids);
+    if (revoked.length > 0) {
+      throw new Error(
+        `Stop incomplete: ${revoked.length} recorded cluster ${plural(revoked.length, 'process', 'processes')} ` +
+          `could not be confirmed stopped and cannot be signalled again, because ${plural(revoked.length, 'its', 'their')} ` +
+          `identity could not be verified (${pidList(revoked)}). Retrying "c8ctl cluster stop" will not signal ` +
+          `${plural(revoked.length, 'it', 'them')}: check that ${plural(revoked.length, 'the PID still belongs', 'the PIDs still belong')} ` +
+          `to Camunda and, if so, stop ${plural(revoked.length, 'it', 'them')} manually: ${manualKillCommand(revoked)}.${lastErrorMessage}${purgeHint()}`,
+      );
+    }
     const remainingPidfilePids = [
       ...new Set(
         livePidfileSurvivors(persistedRecord)

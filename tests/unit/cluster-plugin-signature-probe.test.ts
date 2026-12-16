@@ -81,6 +81,43 @@ describe("psSpawnFailed", () => {
 });
 
 describe("UNVERIFIED_SIGNATURE records", () => {
+	test("a revoked marker keeps its boot ID: never accepted, stale after a reboot", () => {
+		const marker = plugin.unverifiedSignature({
+			bootTime: "1700000000.123456",
+		});
+		const revoked = plugin.revokedUnverifiedSignature(marker);
+		assert.strictEqual(
+			revoked,
+			`${plugin.UNVERIFIED_SIGNATURE}:revoked:boot=1700000000.123456`,
+		);
+		assert.ok(plugin.isUnverifiedSignature(revoked));
+		assert.ok(plugin.isRevokedUnverifiedSignature(revoked));
+		assert.ok(plugin.isRevokedUnverifiedSignature(plugin.UNVERIFIED_SIGNATURE));
+		assert.ok(!plugin.isRevokedUnverifiedSignature(marker));
+		assert.strictEqual(
+			plugin.unverifiedSignatureAccepted(revoked, {
+				bootTime: "1700000000.123456",
+			}),
+			false,
+		);
+		assert.strictEqual(
+			plugin.unverifiedSignatureFromOtherBoot(revoked, {
+				bootTime: "1800000000.000001",
+			}),
+			true,
+		);
+		assert.strictEqual(
+			plugin.unverifiedSignatureFromOtherBoot(revoked, {
+				bootTime: "1700000000.123456",
+			}),
+			false,
+		);
+		assert.strictEqual(
+			plugin.revokedUnverifiedSignature(plugin.UNVERIFIED_SIGNATURE),
+			plugin.UNVERIFIED_SIGNATURE,
+		);
+	});
+
 	test("are never trusted on a host that can query signatures", {
 		skip: plugin.processSignatureQueryUnavailable() && "host cannot run ps",
 	}, () => {
