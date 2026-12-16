@@ -553,6 +553,34 @@ describe("credential redaction in nested causes and quoted values", () => {
 		);
 	});
 
+	test("plain-object header records with a credential header drop the cause", () => {
+		const wrap = (cause: unknown) => new Error("request failed", { cause });
+		for (const name of [
+			"Authorization",
+			"proxy-authorization",
+			"Cookie",
+			"Set-Cookie",
+			"X-API-Key",
+		])
+			assert.equal(
+				causeChainNeedsRedaction(
+					wrap({ config: { headers: { [name]: "v" } } }),
+				),
+				true,
+				name,
+			);
+		assert.equal(
+			causeChainNeedsRedaction(
+				wrap({
+					config: {
+						headers: { Accept: "application/json", Authorization: "" },
+					},
+				}),
+			),
+			false,
+		);
+	});
+
 	test("object-valued errors with a credential drop the cause", () => {
 		const outer = new Error("request failed", {
 			cause: { errors: { clientSecret: "abc" } },

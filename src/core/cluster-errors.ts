@@ -168,11 +168,12 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 		seen.add(value);
 		const link = value;
 		// A credential-named own property (`clientSecret`, `password`, …)
-		// with a value would be exposed by serializing the retained cause.
+		// or a credential header name in a plain header record
+		// (`Authorization`, `Cookie`, …) with a value would be exposed by serializing the retained cause.
 		if (
 			Object.keys(link).some(
 				(key) =>
-					isSecretKeyName(key) &&
+					(isSecretKeyName(key) || CREDENTIAL_HEADER.test(key)) &&
 					link[key] !== undefined &&
 					link[key] !== null &&
 					link[key] !== "",
