@@ -17,7 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
-import { c8, parseJson } from "../utils/cli.ts";
+import { c8, c8WithEnv, parseJson } from "../utils/cli.ts";
 import { asRecord, getUrl, isRecord } from "../utils/guards.ts";
 import { asyncSpawn } from "../utils/spawn.ts";
 
@@ -355,8 +355,16 @@ describe("CLI behavioural: correlate message", () => {
 
 describe("CLI behavioural: non-numeric key positionals", () => {
 	test("text mode prints a concise message without a stack trace", async () => {
-		const result = await c8("cancel", "pi", "abc", "--dry-run");
+		const result = await c8WithEnv(
+			{ C8CTL_OUTPUT_MODE: "text" },
+			"cancel",
+			"pi",
+			"abc",
+			"--dry-run",
+		);
 		assert.strictEqual(result.status, 1, `stderr: ${result.stderr}`);
+		assert.ok(!result.stderr.trim().startsWith("{"), result.stderr);
+		assert.ok(!result.stderr.includes('"stack"'), result.stderr);
 		assert.ok(
 			result.stderr.includes(
 				"Invalid process instance key 'abc': it must be a number",
