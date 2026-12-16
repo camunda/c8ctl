@@ -32,6 +32,7 @@ import {
 	parseShard,
 	shardFiles,
 	splitRunnerArgs,
+	testConcurrencyArgs,
 } from "../tests/utils/shard-plan.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -130,13 +131,8 @@ if (files.length === 0) {
 
 // `node --test` runs `availableParallelism() - 1` files at once by default,
 // which is one file at a time on a 2-core host; the files mostly wait on CLI
-// subprocesses, so use every available CPU unless the caller chose (#1426).
-const concurrencyFlags = flags.some(
-	(flag) =>
-		flag === "--test-concurrency" || flag.startsWith("--test-concurrency="),
-)
-	? []
-	: [`--test-concurrency=${availableParallelism()}`];
+// subprocesses, so use every available CPU unless the caller chose.
+const concurrencyFlags = testConcurrencyArgs(flags, availableParallelism());
 
 const result = spawnSync(
 	process.execPath,

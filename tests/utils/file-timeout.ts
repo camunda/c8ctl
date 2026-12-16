@@ -1,5 +1,5 @@
 /**
- * Test preload: a per-file timeout for the unit suite (#1426).
+ * Test preload: a per-file timeout for the unit suite.
  *
  * `node --test --test-timeout` bounds each test, not a file, so a file stuck
  * between tests (an open handle, a wait in a hook, a hung subprocess) can hold
@@ -10,11 +10,15 @@
  * reports that file as failed. `0` turns it off.
  *
  * The timer is armed only in the per-file subprocesses (`NODE_TEST_CONTEXT`
- * is set there by `node --test`), never in the runner's own process, and is
- * `unref`'d, so it never keeps a finished file alive.
+ * is set there by `node --test`), never in the runner's own process. It runs
+ * in a worker thread, outside the test's event loop, so a file blocked
+ * synchronously (a `spawnSync()` that never returns, a busy loop) is stopped
+ * too: the worker writes the message straight to fd 2 and kills the process.
+ * The worker is `unref`'d, so it never keeps a finished file alive.
  */
 
 import { relative } from "node:path";
+import { Worker } from "node:worker_threads";
 
 export const DEFAULT_FILE_TIMEOUT_MS = 20 * 60_000;
 
@@ -30,16 +34,27 @@ export function fileTimeoutMs(value: string | undefined): number {
 	return ms;
 }
 
+const WATCHDOG = `
+const { workerData } = require("node:worker_threads");
+const { writeSync } = require("node:fs");
+setTimeout(() => {
+	try { writeSync(2, workerData.message); } catch {}
+	process.kill(process.pid, "SIGKILL");
+}, workerData.timeoutMs);
+`;
+
 const timeoutMs = fileTimeoutMs(process.env.C8CTL_TEST_FILE_TIMEOUT_MS);
 if (process.env.NODE_TEST_CONTEXT !== undefined && timeoutMs > 0) {
 	const path = process.argv[1];
 	const rel = path ? relative(process.cwd(), path) : "";
 	const file = !path ? "<unknown file>" : rel.startsWith("..") ? path : rel;
-	setTimeout(() => {
-		process.stderr.write(
-			`\nTest file ${file} did not finish within ${timeoutMs / 1000} s ` +
-				"(C8CTL_TEST_FILE_TIMEOUT_MS); stopping it.\n",
-		);
-		process.exit(1);
-	}, timeoutMs).unref();
+	const message =
+		`\nTest file ${file} did not finish within ${timeoutMs / 1000} s ` +
+		"(C8CTL_TEST_FILE_TIMEOUT_MS); stopping it.\n";
+	new Worker(WATCHDOG, {
+		eval: true,
+		workerData: { timeoutMs, message },
+		stdout: false,
+		stderr: false,
+	}).unref();
 }

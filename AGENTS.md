@@ -355,7 +355,7 @@ Publishing (`.github/workflows/release.yml`) is gated on camunda/sdk-infra's sec
 
 Both `test:unit` and `test:integration` preload `tests/utils/isolate-user-data-dir.ts` via `--import`, which points `C8CTL_DATA_DIR` at a throwaway temp directory (per test subprocess). Several tests create, overwrite and delete `profiles.json`, `session.json` and `plugins.json`; without this preload they would wipe the developer's saved profiles and active-profile selection. Any test code that deletes or overwrites files in `getUserDataDir()` must call `assertIsolatedUserDataDir()` from that module first. `tests/unit/user-data-dir-isolation.test.ts` fails if the preload is dropped. When running a test file directly, pass `--import ./tests/utils/isolate-user-data-dir.ts`.
 
-#### Running tests while iterating — targeted files first, the full suite once (#1426)
+#### Running tests while iterating — targeted files first, the full suite once
 
 The full unit suite is large: the per-file seconds in `tests/unit/test-durations.json` add up to about 9,300 s (~2.6 h) of file time, mostly CLI subprocesses (`c8()`). The runner runs `os.availableParallelism()` files at once, so the wall time is roughly that total divided by the cores: about 15 min on 10 free cores, over an hour on 2. On a busy host it is longer still, because the subprocesses wait on disk and CPU (a `c8 help` that takes 2 s of CPU can take 10–15 s of wall time on a loaded host). The slowest files (`element-template-update-*`, `element-template`, `extensions`, `dry-run-matches-request`, `hub`, `mcp-install`) take 4–9 min each on CI.
 
