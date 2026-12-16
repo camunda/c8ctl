@@ -445,7 +445,15 @@ async function connectTools(
 			// list them again (the next LLM request sees the new list). Retry
 			// the call once only when it was rejected before the tool ran, so
 			// a tool that did run is never executed twice.
-			await refresh(signal);
+			// A failed re-list must never hide the tool's own diagnostic: keep
+			// the original error primary and add the refresh failure as a note.
+			try {
+				await refresh(signal);
+			} catch (error) {
+				if (signal?.aborted) throw error;
+				const message = error instanceof Error ? error.message : String(error);
+				return `${first.text}\n(Note: re-listing the gateway's tools also failed: ${message})`;
+			}
 			if (first.stale === "refresh") return first.text;
 			return (await callOnce(name, args, signal)).text;
 		},

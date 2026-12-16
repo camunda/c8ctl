@@ -38,6 +38,8 @@ async function startMock(
 		unknownTool?: "rpc-error" | "is-error";
 		/** Input schema property per tools/list call; the last entry repeats. */
 		schemaProps?: string[];
+		/** tools/list calls from this index on fail with an RPC error. */
+		listFailFrom?: number;
 		/** Failure per call of a listed tool (by call index); none = success. */
 		callFailures?: (
 			| { rpc: { code: number; message: string } }
@@ -86,6 +88,20 @@ async function startMock(
 						capabilities: { tools: {} },
 						serverInfo: { name: "Cluster", version: "8.9.0" },
 					};
+				} else if (
+					body.method === "tools/list" &&
+					opts.listFailFrom !== undefined &&
+					listCalls >= opts.listFailFrom
+				) {
+					listCalls++;
+					res.end(
+						JSON.stringify({
+							jsonrpc: "2.0",
+							id: body.id,
+							error: { code: -32603, message: "tools/list unavailable" },
+						}),
+					);
+					return;
 				} else if (body.method === "tools/list") {
 					const lists = opts.toolLists ?? [["searchIncidents"]];
 					listed = lists[Math.min(listCalls, lists.length - 1)];
@@ -594,6 +610,38 @@ describe("CLI behavioural: chat plugin", () => {
 				const last = messages.at(-1);
 				assert.ok(isRecord(last) && typeof last.content === "string");
 				assert.match(last.content, /^Error: .*Output validation error/);
+			} finally {
+				await mock.close();
+			}
+		});
+	}
+
+	for (const message of [
+		"MCP error -32602: Output validation error: Invalid structured content for tool searchIncidents",
+		"Unknown tool: searchIncidents",
+	]) {
+		test(`a failed re-list keeps the tool's original diagnostic (${message})`, async () => {
+			const mock = await startMock([callSearch, { content: "done" }], {
+				callFailures: [{ rpc: { code: -32602, message } }],
+				listFailFrom: 1,
+			});
+			try {
+				const r = await runChat(["--prompt", "go"], envFor(mock.url));
+				assert.strictEqual(r.code, 0, r.stderr);
+				assert.strictEqual(mock.toolCalls.length, 1);
+				assert.strictEqual(mock.listCalls, 2);
+				const messages = mock.llmRequests[1].body.messages;
+				assert.ok(Array.isArray(messages));
+				const last = messages.at(-1);
+				assert.ok(isRecord(last) && typeof last.content === "string");
+				assert.ok(
+					last.content.startsWith(`Error: `) && last.content.includes(message),
+					last.content,
+				);
+				assert.match(
+					last.content,
+					/Note: re-listing .*tools\/list unavailable/,
+				);
 			} finally {
 				await mock.close();
 			}
