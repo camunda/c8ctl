@@ -6,6 +6,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import {
+	C8ctlError,
 	c8ctl,
 	clearActiveProfile,
 	DEFAULT_PROFILE,
@@ -20,6 +21,8 @@ import {
 	parseHeaderFlags,
 	redactUrl,
 	resolveEnvBaseUrl,
+	type SortOrder,
+	sortTableData,
 } from "../core/index.ts";
 import { confirm, defineCommand, select } from "../framework/index.ts";
 import {
@@ -41,8 +44,26 @@ function safeUrl(url: string): string {
 /**
  * List all profiles (c8ctl + Modeler)
  */
-async function listProfiles(): Promise<void> {
+interface ListProfilesOptions {
+	sortBy?: string;
+	sortOrder?: SortOrder;
+	limit?: number;
+	all?: boolean;
+	between?: string;
+	dateField?: string;
+}
+
+async function listProfiles(options: ListProfilesOptions = {}): Promise<void> {
 	const logger = getLogger();
+	// Profiles have no dates, so a date filter cannot apply: reject it rather
+	// than silently listing every profile.
+	if (options.between !== undefined || options.dateField !== undefined) {
+		throw new C8ctlError(
+			"invalid-input",
+			"list profiles does not support --between or --dateField: profiles have no date fields",
+			{ field: options.between !== undefined ? "between" : "dateField" },
+		);
+	}
 	const { items: profiles } = await listProfilesService({}, {});
 
 	if (profiles.length === 0) {
@@ -57,12 +78,12 @@ async function listProfiles(): Promise<void> {
 		return;
 	}
 
-	interface ProfileTableRow {
+	type ProfileTableRow = {
 		Name: string;
 		URL: string;
 		Tenant: string;
 		Source: string;
-	}
+	};
 
 	// Mark the profile the session resolves to, as commands do: a
 	// `modeler:<name>` session resolves to the profile that took the
@@ -72,12 +93,21 @@ async function listProfiles(): Promise<void> {
 		activeProfile == null
 			? undefined
 			: (getProfileOrModeler(activeProfile)?.name ?? activeProfile);
-	const tableData: ProfileTableRow[] = profiles.map((profile) => ({
-		Name: profile.name === activeName ? `* ${profile.name}` : profile.name,
+	const rows: ProfileTableRow[] = profiles.map((profile) => ({
+		Name: profile.name,
 		URL: profile.baseUrl ? safeUrl(profile.baseUrl) : "(not set)",
 		Tenant: profile.tenantId || "<default>",
 		Source: profile.source === "modeler" ? "Modeler" : "c8ctl",
 	}));
+	// Sort on the plain names, before the active marker is added.
+	const sorted = sortTableData(rows, options.sortBy, logger, options.sortOrder);
+	const limited =
+		options.all || options.limit === undefined
+			? sorted
+			: sorted.slice(0, options.limit);
+	const tableData = limited.map((row) =>
+		row.Name === activeName ? { ...row, Name: `* ${row.Name}` } : row,
+	);
 
 	logger.table(tableData);
 
@@ -376,7 +406,18 @@ export const addProfileCommand = defineCommand(
 	},
 );
 
-export const listProfileCommand = defineCommand("list", "profile", async () => {
-	await listProfiles();
-	return { kind: "none" };
-});
+export const listProfileCommand = defineCommand(
+	"list",
+	"profile",
+	async (ctx) => {
+		await listProfiles({
+			sortBy: ctx.sortBy,
+			sortOrder: ctx.sortOrder,
+			limit: ctx.limit,
+			all: ctx.all,
+			between: ctx.between,
+			dateField: ctx.dateField,
+		});
+		return { kind: "none" };
+	},
+);

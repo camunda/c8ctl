@@ -50,6 +50,112 @@ describe("CLI behavioural: list profiles", () => {
 		}
 	});
 
+	describe("list flags", () => {
+		async function withProfiles(
+			run: (env: Record<string, string>) => Promise<void>,
+		): Promise<void> {
+			const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-list-flags-"));
+			try {
+				const env = {
+					C8CTL_DATA_DIR: dataDir,
+					C8CTL_MODELER_DIR: join(dataDir, "no-modeler"),
+				};
+				for (const name of ["b", "a", "c"]) {
+					const added = await c8WithEnv(
+						env,
+						"add",
+						"profile",
+						name,
+						"--baseUrl",
+						`http://${name}/v2`,
+					);
+					assert.strictEqual(added.status, 0, `stderr: ${added.stderr}`);
+				}
+				await run(env);
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		}
+
+		function names(stdout: string): string[] {
+			const rows: unknown = JSON.parse(stdout);
+			assert.ok(Array.isArray(rows), stdout);
+			return rows.map((row: { Name: string }) => row.Name);
+		}
+
+		test("--limit limits the profiles listed", async () => {
+			await withProfiles(async (env) => {
+				const result = await c8WithEnv(
+					env,
+					"list",
+					"profiles",
+					"--limit",
+					"2",
+					"--json",
+				);
+				assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+				assert.strictEqual(names(result.stdout).length, 2);
+			});
+		});
+
+		test("--all takes precedence over --limit", async () => {
+			await withProfiles(async (env) => {
+				const result = await c8WithEnv(
+					env,
+					"list",
+					"profiles",
+					"--all",
+					"--limit",
+					"1",
+					"--json",
+				);
+				assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+				assert.deepStrictEqual(names(result.stdout).sort(), [
+					"a",
+					"b",
+					"c",
+					"local",
+				]);
+			});
+		});
+
+		test("--sortBy with --asc and --desc sorts the profiles", async () => {
+			await withProfiles(async (env) => {
+				const asc = await c8WithEnv(
+					env,
+					"list",
+					"profiles",
+					"--sortBy",
+					"Name",
+					"--asc",
+					"--json",
+				);
+				assert.strictEqual(asc.status, 0, `stderr: ${asc.stderr}`);
+				assert.deepStrictEqual(names(asc.stdout), ["a", "b", "c", "local"]);
+				const desc = await c8WithEnv(
+					env,
+					"list",
+					"profiles",
+					"--sortBy",
+					"Name",
+					"--desc",
+					"--json",
+				);
+				assert.strictEqual(desc.status, 0, `stderr: ${desc.stderr}`);
+				assert.deepStrictEqual(names(desc.stdout), ["local", "c", "b", "a"]);
+			});
+		});
+
+		test("--between and --dateField are rejected", async () => {
+			const between = await c8("list", "profiles", "--between", "2024-01-01..");
+			assert.strictEqual(between.status, 1);
+			assert.match(between.stderr, /profiles have no date fields/);
+			const dateField = await c8("list", "profiles", "--dateField", "x");
+			assert.strictEqual(dateField.status, 1);
+			assert.match(dateField.stderr, /profiles have no date fields/);
+		});
+	});
+
 	/**
 	 * List profiles with a `modeler:Local` session, the given Modeler
 	 * connections and c8ctl profiles; returns the names of the marked rows.
