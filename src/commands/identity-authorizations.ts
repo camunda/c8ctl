@@ -17,8 +17,6 @@ import {
 	deleteAuthorizationRequest,
 	getAuthorization,
 	getAuthorizationRequest,
-	listAuthorizations,
-	listAuthorizationsRequest,
 	OwnerTypeEnum as OwnerTypeValues,
 	PermissionTypeEnum as PermissionTypeValues,
 	ResourceTypeEnum as ResourceTypeValues,
@@ -54,12 +52,18 @@ export const listAuthorizationsCommand = defineServiceCommand(
 	"list",
 	"authorization",
 	{
-		toInput: (_flags, _args, scope) => ({ limit: scope.limit }),
+		toInput: (flags, _args, scope) => ({
+			ownerId: flags.ownerId,
+			ownerType: flags.ownerType,
+			resourceType: flags.resourceType,
+			resourceId: flags.resourceId,
+			limit: scope.limit,
+		}),
 		dryRun: {
 			command: "list authorizations",
-			request: listAuthorizationsRequest,
+			request: searchAuthorizationsRequest,
 		},
-		service: listAuthorizations,
+		service: searchAuthorizations,
 		render: ({ items }) => ({
 			kind: "list",
 			items: items.map(row),

@@ -10,8 +10,6 @@ import {
 	deleteUserRequest,
 	getUser,
 	getUserRequest,
-	listUsers,
-	listUsersRequest,
 	searchUsers,
 	searchUsersRequest,
 } from "../services/index.ts";
@@ -33,9 +31,14 @@ function row(u: {
  * List all users
  */
 export const listUsersCommand = defineServiceCommand("list", "user", {
-	toInput: (_flags, _args, scope) => ({ limit: scope.limit }),
-	dryRun: { command: "list users", request: listUsersRequest },
-	service: listUsers,
+	toInput: (flags, _args, scope) => ({
+		username: flags.username,
+		name: flags.name,
+		email: flags.email,
+		limit: scope.limit,
+	}),
+	dryRun: { command: "list users", request: searchUsersRequest },
+	service: searchUsers,
 	render: ({ items }) => ({
 		kind: "list",
 		items: items.map(row),

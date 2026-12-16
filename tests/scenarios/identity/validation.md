@@ -456,67 +456,66 @@ entry: https://github.com/camunda/c8ctl/issues/1248.
 
 ## List filters
 
-`list` accepts the filter flags of `search` for these resources, but sends the
-request without them and lists every entry: a known bug,
-https://github.com/camunda/c8ctl/issues/1250. Until it is fixed these steps
-are checked by hand.
+`list` applies the filter flags of `search` for these resources
+(https://github.com/camunda/c8ctl/issues/1250): the dry run shows them in the
+request's filter.
 
-### manual: list users applies its filters (known bug #1250)
-
-```sh
-c8 list users --username=c8ctl-scn-user --name="Scenario User" --email=scn@example.com
-```
-
-Only the users matching every filter are listed, as with `c8 search users` and
-the same flags. Today every entry is listed:
-https://github.com/camunda/c8ctl/issues/1250.
-
-### manual: list roles applies its filters (known bug #1250)
+### list users applies its filters
 
 ```sh
-c8 list roles --roleId=c8ctl-scn-role --name="Scenario Role"
+c8 list users --username=c8ctl-scn-user --name="Scenario User" --email=scn@example.com --dry-run
 ```
 
-Only the roles matching every filter are listed, as with `c8 search roles` and
-the same flags. Today every entry is listed:
-https://github.com/camunda/c8ctl/issues/1250.
+```expect json
+{"body": {"filter": {"username": "c8ctl-scn-user", "name": "Scenario User", "email": "scn@example.com"}}}
+```
 
-### manual: list groups applies its filters (known bug #1250)
+### list roles applies its filters
 
 ```sh
-c8 list groups --groupId=c8ctl-scn-group --name="Scenario Group"
+c8 list roles --roleId=c8ctl-scn-role --name="Scenario Role" --dry-run
 ```
 
-Only the groups matching every filter are listed, as with `c8 search groups` and
-the same flags. Today every entry is listed:
-https://github.com/camunda/c8ctl/issues/1250.
+```expect json
+{"body": {"filter": {"roleId": "c8ctl-scn-role", "name": "Scenario Role"}}}
+```
 
-### manual: list tenants applies its filters (known bug #1250)
+### list groups applies its filters
 
 ```sh
-c8 list tenants --tenantId=c8ctl-scn-tenant --name="Scenario Tenant"
+c8 list groups --groupId=c8ctl-scn-group --name="Scenario Group" --dry-run
 ```
 
-Only the tenants matching every filter are listed, as with `c8 search tenants` and
-the same flags. Today every entry is listed:
-https://github.com/camunda/c8ctl/issues/1250.
+```expect json
+{"body": {"filter": {"groupId": "c8ctl-scn-group", "name": "Scenario Group"}}}
+```
 
-### manual: list authorizations applies its filters (known bug #1250)
+### list tenants applies its filters
 
 ```sh
-c8 list authorizations --ownerId=c8ctl-scn-user --ownerType=USER --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process
+c8 list tenants --tenantId=c8ctl-scn-tenant --name="Scenario Tenant" --dry-run
 ```
 
-Only the authorizations matching every filter are listed, as with `c8 search authorizations` and
-the same flags. Today every entry is listed:
-https://github.com/camunda/c8ctl/issues/1250.
+```expect json
+{"body": {"filter": {"tenantId": "c8ctl-scn-tenant", "name": "Scenario Tenant"}}}
+```
 
-### manual: list mapping-rules applies its filters (known bug #1250)
+### list authorizations applies its filters
 
 ```sh
-c8 list mapping-rules --mappingRuleId=c8ctl-scn-mr --name="Scenario Rule" --claimName=email --claimValue=scn@example.com
+c8 list authorizations --ownerId=c8ctl-scn-user --ownerType=USER --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --dry-run
 ```
 
-Only the mapping-rules matching every filter are listed, as with `c8 search mapping-rules` and
-the same flags. Today every entry is listed:
-https://github.com/camunda/c8ctl/issues/1250.
+```expect json
+{"body": {"filter": {"ownerId": "c8ctl-scn-user", "ownerType": "USER", "resourceType": "PROCESS_DEFINITION", "resourceIds": ["c8ctl-scn-process"]}}}
+```
+
+### list mapping-rules applies its filters
+
+```sh
+c8 list mapping-rules --mappingRuleId=c8ctl-scn-mr --name="Scenario Rule" --claimName=email --claimValue=scn@example.com --dry-run
+```
+
+```expect json
+{"body": {"filter": {"mappingRuleId": "c8ctl-scn-mr", "name": "Scenario Rule", "claimName": "email", "claimValue": "scn@example.com"}}}
+```
