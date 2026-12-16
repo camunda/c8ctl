@@ -100,6 +100,29 @@ exit: 1
 Invalid URL format. Accepted URL formats include file://, https://, git://
 ```
 
+### load --from a source with credentials never prints the password
+
+The source URL's password is redacted from both output streams, also when the
+install fails (nothing listens on port 9, so npm cannot fetch it).
+
+```sh
+c8 load plugin --from https://user:s3cretPassw0rd@127.0.0.1:9/p.tgz
+```
+
+exit: 1
+
+```expect contains
+Loading plugin from: https://***@127.0.0.1:9/p.tgz
+```
+
+```expect not-contains stdout
+s3cretPassw0rd
+```
+
+```expect not-contains stderr
+s3cretPassw0rd
+```
+
 ### load --from a package that is not a c8ctl plugin fails
 
 A package without the `c8ctl` or `c8ctl-plugin` keyword is refused, removed
