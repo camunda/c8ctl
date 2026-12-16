@@ -15,6 +15,7 @@ import {
 	chmodSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	rmdirSync,
 	rmSync,
 	writeFileSync,
@@ -564,3 +565,121 @@ async function detect(
 		await watch.cleanup();
 	}
 }
+
+const MANUAL_CLOCK = pathToFileURL(
+	join(process.cwd(), "tests", "fixtures", "manual-clock.mjs"),
+).href;
+
+describe("watch: quiet nameless rescans", () => {
+	// Deterministic: the watcher's clock is frozen (manual-clock preload) and
+	// only moves when the test advances it, so the cooldown and the racy
+	// window expire exactly when the test says. The deploy response is held
+	// on an explicit latch the test releases. Rescans are counted by the
+	// preload's injection ticks, not by wall-clock sleeps, and completion is
+	// awaited on the watcher's own "Deployment successful" output.
+	test("skip unchanged files, yet deploy a later edit, also after an in-flight deploy", {
+		timeout: TEST_TIMEOUT_MS,
+	}, async () => {
+		const dir = join(testDir, "q");
+		mkdirSync(join(dir, "src"), { recursive: true });
+		writeFileSync(join(dir, "camunda.json"), "{}");
+		writeFileSync(join(dir, ".c8ignore"), "noise.log\n");
+		const file = join(dir, "src", "a.bpmn");
+		writeFileSync(file, "<bpmn v='1'/>");
+		const clockFile = join(testDir, "clock");
+		const tickFile = join(testDir, "ticks");
+		let offset = 0;
+		/** Move the watcher's clock past the cooldown and the racy window. */
+		const advanceClock = () => {
+			offset += 60_000;
+			writeFileSync(clockFile, String(offset));
+		};
+		const ticks = () => {
+			try {
+				return Number(readFileSync(tickFile, "utf8")) || 0;
+			} catch {
+				return 0;
+			}
+		};
+		/** Wait until the watcher has received `count` more injected rescans. */
+		const waitForRescans = async (count: number) => {
+			const target = ticks() + count;
+			assert.ok(
+				await pollUntil(async () => ticks() >= target, EVENT_DEADLINE_MS, 20),
+				`Watcher did not rescan:\n${watch.getOutput()}`,
+			);
+		};
+		const mock = await startMockCluster();
+		const watch = startWatchProcess({
+			watchDir: dir,
+			dataDir: join(testDir, ".c8ctl-data"),
+			extraArgs: ["--force", "--project"],
+			nodeArgs: ["--import", MANUAL_CLOCK, "--import", NAMELESS_WATCH],
+			env: {
+				C8CTL_WATCH_NO_RECONCILE: "1",
+				CAMUNDA_BASE_URL: mock.baseUrl,
+				C8CTL_TEST_CLOCK_FILE: clockFile,
+				C8CTL_TEST_TICK_FILE: tickFile,
+			},
+		});
+		let n = 0;
+		const noise = setInterval(() => {
+			writeFileSync(join(dir, "noise.log"), String(n++));
+		}, 50);
+		try {
+			await waitForOutput(watch, /Watching for changes/, 0);
+			const release = mock.holdNextDeployment();
+			const base = mock.deployments.length;
+			writeFileSync(file, "<bpmn v='2'/>");
+			assert.ok(
+				await pollUntil(
+					async () => mock.deployments.length > base,
+					EVENT_DEADLINE_MS,
+					20,
+				),
+				`No deployment:\n${watch.getOutput()}`,
+			);
+			const heldAt = watch.getOutput().length;
+			// In flight: the cooldown has expired (clock advanced) while the
+			// response is still held, so rescans reach the in-flight branch.
+			advanceClock();
+			await waitForRescans(10);
+			assert.strictEqual(
+				mock.deployments.length,
+				base + 1,
+				`A rescan re-deployed while the deploy was in flight:\n${watch.getOutput()}`,
+			);
+			assert.ok(
+				!watch.getOutput().slice(heldAt).includes("Deployment successful"),
+				"The held deployment completed before it was released",
+			);
+			// Complete the deploy, and wait for the watcher to finish it.
+			release();
+			await waitForOutput(watch, /Deployment successful/, heldAt);
+			// After completion: let the cooldown and racy window expire and
+			// noise rescans run. None may deploy, so the next deployment the
+			// mock sees must be the later edit itself.
+			advanceClock();
+			await waitForRescans(10);
+			const settled = mock.deployments.length;
+			assert.strictEqual(settled, base + 1, watch.getOutput());
+			writeFileSync(file, "<bpmn v='3'/>");
+			assert.ok(
+				await pollUntil(
+					async () => mock.deployments.length > settled,
+					EVENT_DEADLINE_MS,
+					20,
+				),
+				`Later edit was not deployed:\n${watch.getOutput()}`,
+			);
+			assert.ok(
+				mock.deploymentBodies[settled]?.includes("v='3'"),
+				`The first deployment after completion was not the later edit:\n${mock.deploymentBodies[settled]}`,
+			);
+		} finally {
+			clearInterval(noise);
+			await watch.cleanup();
+			await mock.close();
+		}
+	});
+});
