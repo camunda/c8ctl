@@ -432,8 +432,8 @@ function selfContainedSpec(bytes: Uint8Array, url: string): Uint8Array {
 		// expanded string exists.
 		let budget = MAX_CATALOG_SPEC_JSON_BYTES;
 		json = JSON.stringify(doc, (key: string, value: unknown) => {
-			budget -= key.length + 4;
-			if (typeof value === "string") budget -= value.length + 2;
+			budget -= jsonStringBytes(key) + 2;
+			if (typeof value === "string") budget -= jsonStringBytes(value);
 			else if (typeof value !== "object" || value === null)
 				budget -= String(value).length;
 			if (budget < 0) throw new SpecTooLargeError();
@@ -819,4 +819,34 @@ export async function refreshApiCatalog(
 	} finally {
 		rmSync(workDir, { recursive: true, force: true });
 	}
+}
+
+/** UTF-8 byte length of `s` as a JSON string literal (quotes and escapes included), without allocating it. */
+function jsonStringBytes(s: string): number {
+	let n = 2;
+	for (let i = 0; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (
+			c === 0x22 ||
+			c === 0x5c ||
+			c === 0x08 ||
+			c === 0x09 ||
+			c === 0x0a ||
+			c === 0x0c ||
+			c === 0x0d
+		)
+			n += 2;
+		else if (c < 0x20) n += 6;
+		else if (c < 0x80) n += 1;
+		else if (c < 0x800) n += 2;
+		else if (c >= 0xd800 && c <= 0xdbff) {
+			const d = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+			if (d >= 0xdc00 && d <= 0xdfff) {
+				n += 4;
+				i++;
+			} else n += 6;
+		} else if (c >= 0xdc00 && c <= 0xdfff) n += 6;
+		else n += 3;
+	}
+	return n;
 }

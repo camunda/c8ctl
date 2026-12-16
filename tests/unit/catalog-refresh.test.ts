@@ -760,6 +760,35 @@ describe("API catalog refresh", () => {
 			}
 		});
 
+		for (const [label, scalar] of [
+			["non-ASCII", `"${"\u00e9".repeat(512 * 1024)}"`],
+			["escaped", `"${"\\n".repeat(512 * 1024)}"`],
+		] as const) {
+			test(`--spec <url> counts ${label} characters as escaped UTF-8 bytes in the JSON budget`, async () => {
+				// 512 Ki chars, ~1 MiB as JSON; 45 aliases stay under 40 Mi UTF-16
+				// units but expand past 40 MiB of JSON bytes.
+				const refs = Array.from({ length: 45 }, () => "*s").join(", ");
+				clusterDocOverride = `openapi: 3.0.3\ninfo: {title: x, version: '1'}\nbig: &s ${scalar}\nx: [${refs}]\npaths: {}\n`;
+				try {
+					await assert.rejects(
+						refreshApiCatalog(
+							{
+								namespace: "cluster-api",
+								spec: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+							},
+							{ dataDir },
+						),
+						(error: unknown) =>
+							error instanceof C8ctlError &&
+							error.code === "invalid-spec" &&
+							/expands to more than/.test(error.message),
+					);
+				} finally {
+					clusterDocOverride = undefined;
+				}
+			});
+		}
+
 		test("--spec <url> rejects a self-referencing YAML alias without hanging", async () => {
 			clusterDocOverride =
 				"openapi: 3.0.3\ninfo: {title: x, version: '1'}\nloop: &x {c: {$ref: 'file:///etc/passwd'}, b: *x}\npaths: {}\n";
