@@ -29,7 +29,8 @@
  * - A command helper imported only by dispatched command files maps to
  *   those files' commands (`withHelperKeys`).
  * - When the mapping is unclear (other command helpers, core, framework, services,
- *   the scenario runner, dependencies), every scenario runs.
+ *   the scenario runner, dependencies), or a changed file selects no scenario
+ *   (fail open), every scenario runs.
  */
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -62,6 +63,8 @@ const RUN_ALL_FILES = new Set([
 	"scripts/run-scenarios.ts",
 	"scripts/select-scenarios.ts",
 	"scripts/run-integration-tests.ts",
+	// Refreshes the operation catalogue every cluster-api and hub command reads.
+	"src/commands/helpers/catalog-refresh.ts",
 ]);
 
 /** `verb:resource` dispatch keys per command file, from src/command-dispatch.ts. */
@@ -170,17 +173,22 @@ export function selectScenarios(
 		if (file.startsWith("src/commands/")) {
 			const keys = dispatch.get(file);
 			if (!keys) return { all: true };
-			for (const s of scenarios) {
-				if (keys.some((k) => exercisesKey(s, k))) selected.add(s.file);
-			}
+			const hits = scenarios.filter((s) =>
+				keys.some((k) => exercisesKey(s, k)),
+			);
+			// Fail open: a command no scenario exercises runs every scenario.
+			if (hits.length === 0) return { all: true };
+			for (const s of hits) selected.add(s.file);
 			continue;
 		}
 		if (file.startsWith("default-plugins/")) {
 			const plugin = file.split("/")[1];
 			const isDir = file.split("/").length > 2;
 			if (!isDir || plugin === "shared") return { all: true };
-			for (const s of scenarios)
-				if (usesPlugin(s, plugin)) selected.add(s.file);
+			const hits = scenarios.filter((s) => usesPlugin(s, plugin));
+			// Fail open: a plugin no scenario uses runs every scenario.
+			if (hits.length === 0) return { all: true };
+			for (const s of hits) selected.add(s.file);
 			continue;
 		}
 		if (file.startsWith("tests/fixtures/")) {

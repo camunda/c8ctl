@@ -896,6 +896,31 @@ describe("scenario selection for a pull request", () => {
 		});
 	});
 
+	test("a changed file that selects no scenario runs everything", () => {
+		const map = new Map(dispatch);
+		map.set("src/commands/unmapped.ts", ["nothing:exercised"]);
+		assert.deepStrictEqual(pick("src/commands/unmapped.ts"), { all: true });
+		assert.deepStrictEqual(
+			selectScenarios(["src/commands/unmapped.ts"], scenarios, map),
+			{ all: true },
+		);
+		assert.deepStrictEqual(pick("default-plugins/no-scenario/index.ts"), {
+			all: true,
+		});
+	});
+
+	test("catalog-refresh.ts runs every scenario", () => {
+		const withHelpers = withHelperKeys(dispatch, commandSources());
+		assert.deepStrictEqual(
+			selectScenarios(
+				["src/commands/helpers/catalog-refresh.ts"],
+				scenarios,
+				withHelpers,
+			),
+			{ all: true },
+		);
+	});
+
 	test("maps a helper imported only by handlers to their commands", () => {
 		const withHelpers = withHelperKeys(dispatch, commandSources());
 		const plugin = parseScenario(
