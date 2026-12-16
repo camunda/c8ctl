@@ -283,7 +283,7 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 		});
 	}
 
-	// #1317: import-time profile selection must agree with the final parse.
+	// Import-time profile selection must agree with the final parse.
 	for (const { args, tenant, label } of [
 		{
 			args: ["echo-tenant", "--profile", "-5"],

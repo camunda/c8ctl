@@ -274,7 +274,7 @@ function commandContext({
  * command's flag table is known. Uses the same parser and merge as stage 2
  * (pre-verb globals, overridden by post-verb values), so edge inputs agree
  * with the final parse: `--profile -5` selects the profile `-5`, and a
- * trailing valueless `--profile` leaves the profile unset (#1317).
+ * trailing valueless `--profile` leaves the profile unset.
  */
 function earlyProfileFlag(
 	globals: Record<string, unknown>,
