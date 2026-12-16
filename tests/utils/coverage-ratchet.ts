@@ -44,12 +44,14 @@ export interface CoverageDrop {
 /**
  * Files whose coverage fell more than `tolerance` points below the baseline,
  * files missing from the baseline, and how many rose more than `tolerance`.
- * A baseline file that no longer exists is not a drop.
+ * A baseline file absent from the report counts as 0% (its last in-process
+ * import went away) unless `exists(file)` says it was deleted.
  */
 export function compareCoverage(
 	baseline: LineCoverage,
 	current: LineCoverage,
 	tolerance: number,
+	exists: (file: string) => boolean,
 ): { drops: CoverageDrop[]; added: string[]; raised: number } {
 	const drops: CoverageDrop[] = [];
 	const added: string[] = [];
@@ -61,5 +63,11 @@ export function compareCoverage(
 			drops.push({ file, baseline: floor, current: pct });
 		else if (pct > floor + tolerance) raised++;
 	}
+	for (const [file, floor] of Object.entries(baseline).sort()) {
+		if (file in current || !exists(file)) continue;
+		if (0 < floor - tolerance)
+			drops.push({ file, baseline: floor, current: 0 });
+	}
+	drops.sort((a, b) => a.file.localeCompare(b.file));
 	return { drops, added, raised };
 }
