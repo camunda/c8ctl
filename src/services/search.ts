@@ -196,7 +196,7 @@ export function searchProcessInstancesRequest(
 	if (input.parentProcessInstanceKey) {
 		filter.parentProcessInstanceKey = input.parentProcessInstanceKey;
 	}
-	if (input.between) {
+	if (input.between !== undefined) {
 		filter[input.dateField ?? "startDate"] = dateRangeFilter(input.between);
 	}
 	return {
@@ -274,7 +274,7 @@ export function searchUserTasksRequest(
 		filter.processDefinitionKey = input.processDefinitionKey;
 	}
 	if (input.elementId) filter.elementId = input.elementId;
-	if (input.between) {
+	if (input.between !== undefined) {
 		filter[input.dateField ?? "creationDate"] = dateRangeFilter(input.between);
 	}
 	return { operation: "searchUserTasks" as const, body: { filter } };
@@ -377,7 +377,8 @@ export function searchIncidentsRequest(
 	if (input.processDefinitionId) {
 		filter.processDefinitionId = toStringFilter(input.processDefinitionId);
 	}
-	if (input.between) filter.creationTime = dateRangeFilter(input.between);
+	if (input.between !== undefined)
+		filter.creationTime = dateRangeFilter(input.between);
 	if (input.includeCalled) {
 		// Camunda 8.8 accepts no filter on this endpoint, not even an empty one.
 		return {
@@ -485,7 +486,7 @@ export function searchJobsRequest(
 	if (input.processDefinitionKey) {
 		filter.processDefinitionKey = input.processDefinitionKey;
 	}
-	if (input.between) {
+	if (input.between !== undefined) {
 		filter[input.dateField ?? "creationTime"] = dateRangeFilter(input.between);
 	}
 	return { operation: "searchJobs" as const, body: { filter } };
@@ -764,7 +765,7 @@ export function searchMessageSubscriptionsRequest(
 		filter.correlationKey = toStringFilter(input.correlationKey);
 	}
 	if (input.state) filter.messageSubscriptionState = input.state;
-	if (input.between) {
+	if (input.between !== undefined) {
 		filter[input.dateField ?? "lastUpdatedDate"] = dateRangeFilter(
 			input.between,
 		);

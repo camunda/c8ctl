@@ -11,7 +11,11 @@ import {
 	listIncidentsRequest,
 	listJobsRequest,
 	listUserTasksRequest,
+	searchIncidentsRequest,
+	searchJobsRequest,
 	searchMessageSubscriptionsRequest,
+	searchProcessInstancesRequest,
+	searchUserTasksRequest,
 	searchVariablesRequest,
 } from "../../src/services/index.ts";
 
@@ -87,6 +91,25 @@ describe("search variable rejects empty unsupported date options (#1245)", () =>
 				() => searchVariablesRequest({ [field]: "" }, "t"),
 				(err: { code?: string; field?: string }) =>
 					err.code === "invalid-input" && err.field === field,
+			);
+		});
+	}
+});
+
+describe("an explicitly empty --between= is rejected (#1245)", () => {
+	const builders = {
+		searchProcessInstancesRequest,
+		searchUserTasksRequest,
+		searchIncidentsRequest,
+		searchJobsRequest,
+		searchMessageSubscriptionsRequest,
+	} as const;
+	for (const [name, build] of Object.entries(builders)) {
+		test(`${name} rejects between=""`, () => {
+			assert.throws(
+				() => build({ between: "" }, "t"),
+				(err: { code?: string; field?: string }) =>
+					err.code === "invalid-input" && err.field === "between",
 			);
 		});
 	}
