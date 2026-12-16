@@ -47,6 +47,7 @@ import {
 	mapBounded,
 	readDeployResourcesState,
 	readProjectDescriptor,
+	rescanStatStamp,
 	resolveDeployResources,
 	resolveIgnoreBaseDir,
 	startStartupReconcile,
@@ -1601,8 +1602,8 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				// report) is not retried; saving again (new stat) is.
 				// The stat-only stamp serves rescans alone: a named event
 				// (an ordinary save) skips it, so a save does not stat every
-				// project file once more on top of hashing it (#1388).
-				const statStamp = rescan ? statStampOf(ledgerFiles) : undefined;
+				// project file once more on top of hashing it.
+				const statStamp = rescanStatStamp(rescan, ledgerFiles, statStampOf);
 				if (
 					statStamp !== undefined &&
 					quietRescanStats.get(debounceKey) === statStamp
