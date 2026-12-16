@@ -622,6 +622,26 @@ export function versionedInputs(
 			}
 		}
 	};
-	walk(used.body, "", 0);
+	// A positional bound to neither a path nor a query parameter is sent as a
+	// body field and, as in the request, takes precedence over `--body`.
+	const bodyPositionals: Record<string, unknown> = {};
+	for (const name of command.positionals) {
+		if (used.params?.[name] === undefined) continue;
+		if (
+			command.params.some(
+				(p) => p.name === name && (p.in === "path" || p.in === "query"),
+			)
+		) {
+			continue;
+		}
+		bodyPositionals[name] = used.params[name];
+	}
+	walk(
+		Object.keys(bodyPositionals).length > 0
+			? { ...(isRecord(used.body) ? used.body : {}), ...bodyPositionals }
+			: used.body,
+		"",
+		0,
+	);
 	return out;
 }

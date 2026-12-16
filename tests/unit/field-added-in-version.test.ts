@@ -201,6 +201,31 @@ describe("field-level addedInVersion in the catalog", () => {
 		);
 	});
 
+	test("versionedInputs checks body fields bound to positionals", () => {
+		const bound = {
+			...command,
+			positionals: ["name"],
+			bodyFieldVersions: { name: "8.12" },
+		} satisfies typeof command;
+		assert.deepStrictEqual(
+			versionedInputs(bound, { query: {}, params: { name: "x" } }),
+			[{ label: "body field 'name'", addedInVersion: "8.12" }],
+		);
+		// Listed once when --body sets it too; omitted positionals are skipped.
+		assert.deepStrictEqual(
+			versionedInputs(bound, {
+				query: {},
+				params: { name: "x" },
+				body: { name: "y" },
+			}),
+			[{ label: "body field 'name'", addedInVersion: "8.12" }],
+		);
+		assert.deepStrictEqual(
+			versionedInputs(bound, { query: {}, params: { name: undefined } }),
+			[],
+		);
+	});
+
 	test("isVersionNewer compares on the segments the field names", () => {
 		assert.strictEqual(isVersionNewer("8.10", "8.9.3"), true);
 		assert.strictEqual(isVersionNewer("8.10", "8.10.0-SNAPSHOT"), false);
