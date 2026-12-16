@@ -1277,6 +1277,10 @@ function storeDirsNeededByRegisteredPlugins(
 	for (const name of scanInstalledPlugins(nodeModulesPath)) {
 		if (name === target || !isStorePackageRegistered(name)) continue;
 		if (!storeManifestInstalls(pluginsDir, name)) continue;
+		// Fail safe: only a source positively known to install its
+		// dependencies into the store (registry or archive) keeps them.
+		const source = storeDependencySpec(pluginsDir, name);
+		if (source.kind !== "spec" || !installsDependencies(source.spec)) continue;
 		const dir = join(nodeModulesPath, ...name.split("/"));
 		// npm replaces a plugin whose installed version the store manifest no
 		// longer accepts; its current dependencies may then go.
@@ -1306,6 +1310,10 @@ function storeDirsNeededByRegisteredPlugins(
 			const resolved = resolveStoreDependency(pluginsDir, dir, dep);
 			// What is reached only through the target may go with it.
 			if (resolved === undefined || resolved === targetDir) continue;
+			// A dependency whose source cannot be positively classified as
+			// registry or archive is not known to be kept: it stays blocking.
+			const range = declaredRange(manifest, dep);
+			if (range !== undefined && !installsDependencies(range)) continue;
 			needed.add(resolved);
 			// npm replaces a copy the dependent's range rejects: the package
 			// stays, but what the current copy depends on may go.
@@ -1591,6 +1599,23 @@ function isRegistrySpec(spec: string): boolean {
 	if (/\.(tgz|tzst|tar|tar\.gz|tar\.zst)$/i.test(s)) return false;
 	// Versions, ranges, and dist-tags (URI-safe punctuation like "next!" or "canary(1)").
 	return /^[\w.^~<>=|*+!'()\s-]*$/.test(s);
+}
+
+/**
+ * Whether npm installs a package from `spec` as a copy in the store, together
+ * with its dependencies: a registry spec or an archive (a `.tgz`/`.tar`/
+ * `.tar.gz` file or URL). Anything else (a directory, Git, an unrecognised
+ * shape) is not positively classified, so the store guard treats it as
+ * unregistered (fail safe).
+ */
+function installsDependencies(spec: string): boolean {
+	if (isRegistrySpec(spec)) return true;
+	const s = spec.trim();
+	if (/^git(?:\+[a-z]+)?:|^(?:github|gitlab|bitbucket|gist):/i.test(s))
+		return false;
+	return /^(?:file:|https?:\/\/|\.{0,2}\/)[^\s#?]*\.(?:tgz|tar|tar\.gz)$/i.test(
+		s,
+	);
 }
 
 /**

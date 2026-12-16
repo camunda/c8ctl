@@ -1016,7 +1016,7 @@ describe("limbo plugins are adopted (#1049)", {
 		);
 	}
 
-	for (const [label, depVersion, deps, optional, manifest] of [
+	for (const [label, depVersion, deps, optional, manifest, listed] of [
 		[
 			"a parent registered but not listed in the store manifest",
 			"1.0.0",
@@ -1033,11 +1033,36 @@ describe("limbo plugins are adopted (#1049)", {
 			undefined,
 			true,
 		],
+		// Fail safe: only a source positively classified as registry or
+		// archive is known to be kept; anything else stays blocking.
 		[
-			"a satisfied regular spec overridden by an optional file spec",
+			"a registry source",
+			"1.0.0",
+			{ "c8ctl-plugin-hoisted-dep": "^1.0.0" },
+			undefined,
+			true,
+		],
+		[
+			"an archive source",
+			"1.0.0",
+			{ "c8ctl-plugin-hoisted-dep": "1.0.0" },
+			{ "c8ctl-plugin-hoisted-dep": "file:../dep-1.0.0.tgz" },
+			true,
+		],
+		[
+			"an ambiguous (directory) source",
 			"1.0.0",
 			{ "c8ctl-plugin-hoisted-dep": "1.0.0" },
 			{ "c8ctl-plugin-hoisted-dep": "file:../dep" },
+			false,
+			true,
+		],
+		[
+			"an ambiguous (Git) source",
+			"1.0.0",
+			{ "c8ctl-plugin-hoisted-dep": "1.0.0" },
+			{ "c8ctl-plugin-hoisted-dep": "github:org/dep" },
+			false,
 			true,
 		],
 	] as const) {
@@ -1069,7 +1094,7 @@ describe("limbo plugins are adopted (#1049)", {
 						version: depVersion,
 					}),
 				);
-				if (manifest)
+				if (manifest || listed)
 					writeStoreManifest({ [NAME]: "^1.0.0", [other]: "^1.0.0" });
 				else writeStoreManifest({ [NAME]: "^1.0.0" });
 				writeRegistry([
