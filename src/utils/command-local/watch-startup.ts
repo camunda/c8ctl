@@ -301,3 +301,17 @@ export function startStartupReconcile(options: StartupReconcileOptions): {
 		}, options.intervalMs);
 	return { stop };
 }
+
+/**
+ * The stat-only stamp of a ledger's files, computed only for a rescan (an
+ * event without a filename). The quiet-rescan cache is its sole reader, so
+ * a named event (an ordinary save) skips the extra stat pass over every
+ * project file and gets `undefined`.
+ */
+export function rescanStatStamp(
+	rescan: boolean,
+	files: readonly string[],
+	statStampOf: (files: readonly string[]) => string,
+): string | undefined {
+	return rescan ? statStampOf(files) : undefined;
+}

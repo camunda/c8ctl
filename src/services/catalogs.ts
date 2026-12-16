@@ -28,6 +28,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { specMetadata as hubSpecMetadata } from "@camunda8/hub-api/spec-metadata";
 import { specMetadata as clusterSpecMetadata } from "@camunda8/orchestration-cluster-api/spec-metadata";
+import { parse as parseYaml } from "yaml";
 import {
 	type C8ctlContext,
 	C8ctlError,
@@ -50,6 +51,7 @@ import {
 	type RefreshableNamespace,
 	readCatalogCache,
 	withConsoleCaptured,
+	withSpecMetadataDocs,
 } from "../utils/index.ts";
 import { CLUSTER_SCOPED_PREFIX, withClientFetch } from "./operations.ts";
 import { rawResponse } from "./raw-request.ts";
@@ -59,6 +61,11 @@ export const CAMUNDA_SPEC_REPO = "https://github.com/camunda/camunda.git";
 
 /** The largest spec accepted from a file, URL or cluster, in bytes. */
 export const MAX_CATALOG_SPEC_BYTES = 20 * 1024 * 1024;
+
+/** Budget for a fetched spec once re-serialized as JSON (YAML aliases expanded). */
+const MAX_CATALOG_SPEC_JSON_BYTES = 2 * MAX_CATALOG_SPEC_BYTES;
+
+class SpecTooLargeError extends Error {}
 
 /**
  * The springdoc group of the Orchestration Cluster API spec. A cluster's
@@ -357,6 +364,111 @@ export function clusterSpecBases(restAddress: string): string[] {
 }
 
 /**
+ * A fetched spec must be self-contained: the bundler follows external
+ * `$ref`s (local files, `file:` URLs), so a served document could make
+ * c8ctl read local files into the catalog or hang on `/dev/zero`. Only
+ * local `#/…` pointers are accepted.
+ *
+ * Returns the checked document re-serialized as JSON: the bundler reads
+ * these bytes, not the served ones, so it parses exactly the object that
+ * was checked and no YAML parser difference (duplicate keys, merge keys,
+ * tags) can hide a `$ref` from this check.
+ */
+function selfContainedSpec(bytes: Uint8Array, url: string): Uint8Array {
+	let doc: unknown;
+	try {
+		doc = parseYaml(new TextDecoder().decode(bytes), {
+			maxAliasCount: 10_000,
+			// Services never print: yaml would otherwise emit warnings via process.emitWarning.
+			logLevel: "error",
+			// A collection key (`? [$ref]`) stays a non-`$ref` key here, but the
+			// bundler's parser stringifies it to `$ref`: refuse non-scalar keys.
+			stringKeys: true,
+		});
+	} catch (error) {
+		throw new C8ctlError(
+			"invalid-spec",
+			`The document at ${url} cannot be parsed: ${error instanceof Error ? error.message : String(error)}`,
+			{ cause: error, details: { url } },
+		);
+	}
+	const stack: unknown[] = [doc];
+	const seen = new Set<object>();
+	while (stack.length > 0) {
+		const node = stack.pop();
+		if (typeof node === "object" && node !== null) {
+			if (seen.has(node)) continue;
+			seen.add(node);
+		}
+		if (node instanceof Map || node instanceof Set) {
+			// `!!omap`/`!!set` parse to Map/Set here, but the bundler's parser
+			// sees them as plain arrays, so their `$ref`s would slip past this
+			// walk. OpenAPI never needs them: refuse them outright.
+			throw new C8ctlError(
+				"invalid-spec",
+				`The document at ${url} uses a YAML !!omap, !!pairs or !!set collection, which OpenAPI does not allow.`,
+				{ details: { url } },
+			);
+		}
+		if (ArrayBuffer.isView(node) || node instanceof ArrayBuffer) {
+			// A YAML 1.1 `!!binary` scalar parses to a Uint8Array: walking it
+			// with Object.values would allocate one entry per byte. OpenAPI
+			// never needs binary scalars: refuse them before traversal.
+			throw new C8ctlError(
+				"invalid-spec",
+				`The document at ${url} uses a YAML !!binary scalar, which OpenAPI does not allow.`,
+				{ details: { url } },
+			);
+		}
+		if (Array.isArray(node)) {
+			for (const child of node) stack.push(child);
+		} else if (isRecord(node)) {
+			const ref = node.$ref;
+			if (
+				ref !== undefined &&
+				(typeof ref !== "string" || !ref.startsWith("#"))
+			) {
+				throw new C8ctlError(
+					"invalid-spec",
+					`The document at ${url} has an external $ref (${typeof ref === "string" ? ref : "non-string"}); only local '#/…' references are allowed.`,
+					{ details: { url } },
+				);
+			}
+			for (const child of Object.values(node)) stack.push(child);
+		}
+	}
+	let json: string | undefined;
+	try {
+		// Aliases expand on serialization, so a small document can grow far
+		// past the fetch cap (nested or repeated aliases). Measure the exact
+		// JSON that will be written, stopping at the budget, before the
+		// expanded string exists.
+		jsonSerializedBytes(doc, MAX_CATALOG_SPEC_JSON_BYTES);
+		json = JSON.stringify(doc);
+	} catch (error) {
+		if (error instanceof SpecTooLargeError) {
+			throw new C8ctlError(
+				"invalid-spec",
+				`The document at ${url} expands to more than ${MAX_CATALOG_SPEC_JSON_BYTES} bytes of JSON (YAML aliases).`,
+				{ details: { url } },
+			);
+		}
+		// A recursive alias without a `$ref` has no JSON form.
+		throw new C8ctlError(
+			"invalid-spec",
+			`The document at ${url} cannot be read as JSON: ${error instanceof Error ? error.message : String(error)}`,
+			{ cause: error, details: { url } },
+		);
+	}
+	if (json === undefined) {
+		throw new C8ctlError("invalid-spec", `The document at ${url} is empty.`, {
+			details: { url },
+		});
+	}
+	return new TextEncoder().encode(json);
+}
+
+/**
  * Refuse a cluster document that is not the Orchestration Cluster API
  * spec (e.g. springdoc's default document of every controller), so a
  * refresh never replaces the catalogue with Java method names.
@@ -430,7 +542,7 @@ async function fetchInto(
 				},
 				ctx,
 			);
-			write(res.bytes);
+			write(selfContainedSpec(res.bytes, input.spec));
 		} else {
 			write(readSpecFile(input.spec));
 		}
@@ -517,7 +629,7 @@ async function fetchInto(
 				{ cause: notFound, details: { url } },
 			);
 		}
-		write(res.bytes);
+		write(selfContainedSpec(res.bytes, url));
 		// The cluster's document has paths under its API prefix (/v2/…),
 		// whatever gateway mount the profile uses; the catalogue holds paths
 		// relative to the REST base, so the prefix is stripped.
@@ -563,7 +675,11 @@ async function bundleOperations(
 	fromCluster: boolean,
 ): Promise<{ specHash: string; operations: ApiSpecOperation[] }> {
 	const { bundle } = await bundler();
-	let metadata: { specHash: string; operations: readonly unknown[] };
+	let metadata: {
+		specHash: string;
+		operations: readonly unknown[];
+		schemas?: Readonly<Record<string, unknown>>;
+	};
 	try {
 		({ metadata } = await withConsoleCaptured(
 			(message) => emit(ctx, { type: "notice", message }),
@@ -598,7 +714,13 @@ async function bundleOperations(
 			"The bundler produced operations this c8ctl cannot read.",
 		);
 	}
-	return { specHash: metadata.specHash, operations };
+	// Parameter docs, body field flags, the response tree and each field's
+	// `addedInVersion` come from the bundled component schemas, and are
+	// cached with the operations.
+	return {
+		specHash: metadata.specHash,
+		operations: withSpecMetadataDocs(operations, metadata.schemas),
+	};
 }
 
 /** Write the cache file atomically (temp file + rename). */
@@ -713,4 +835,104 @@ export async function refreshApiCatalog(
 	} finally {
 		rmSync(workDir, { recursive: true, force: true });
 	}
+}
+
+/**
+ * UTF-8 byte length of `JSON.stringify(value)` (no indentation), computed
+ * without building it. Throws `SpecTooLargeError` as soon as the size passes
+ * `limit`, and a `TypeError` on a cycle (as `JSON.stringify` would). Shared
+ * (aliased) nodes are counted at every place they are written.
+ */
+function jsonSerializedBytes(value: unknown, limit: number): number {
+	let total = 0;
+	const ancestors = new Set<object>();
+	const add = (n: number): void => {
+		total += n;
+		if (total > limit) throw new SpecTooLargeError();
+	};
+	// Returns false when the value is omitted (undefined, function, symbol).
+	const visit = (v: unknown, inArray: boolean): boolean => {
+		if (v === null) {
+			add(4);
+			return true;
+		}
+		switch (typeof v) {
+			case "string":
+				add(jsonStringBytes(v));
+				return true;
+			case "boolean":
+				add(v ? 4 : 5);
+				return true;
+			case "number":
+				add(Number.isFinite(v) ? String(v).length : 4);
+				return true;
+			case "bigint":
+				throw new TypeError("Do not know how to serialize a BigInt");
+			case "object":
+				break;
+			default:
+				if (inArray) add(4);
+				return inArray;
+		}
+		if (v === undefined || v === null) return false;
+		const obj: object = v;
+		if ("toJSON" in obj && typeof obj.toJSON === "function") {
+			return visit(obj.toJSON(), inArray);
+		}
+		if (ancestors.has(obj)) {
+			throw new TypeError("Converting circular structure to JSON");
+		}
+		ancestors.add(obj);
+		if (Array.isArray(obj)) {
+			add(2);
+			obj.forEach((item, i) => {
+				if (i > 0) add(1);
+				visit(item, true);
+			});
+		} else {
+			add(2);
+			let first = true;
+			for (const [key, item] of Object.entries(obj)) {
+				const t = typeof item;
+				if (t === "undefined" || t === "function" || t === "symbol") continue;
+				add((first ? 0 : 1) + jsonStringBytes(key) + 1);
+				first = false;
+				visit(item, false);
+			}
+		}
+		ancestors.delete(obj);
+		return true;
+	};
+	visit(value, false);
+	return total;
+}
+
+/** UTF-8 byte length of `s` as a JSON string literal (quotes and escapes included), without allocating it. */
+function jsonStringBytes(s: string): number {
+	let n = 2;
+	for (let i = 0; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (
+			c === 0x22 ||
+			c === 0x5c ||
+			c === 0x08 ||
+			c === 0x09 ||
+			c === 0x0a ||
+			c === 0x0c ||
+			c === 0x0d
+		)
+			n += 2;
+		else if (c < 0x20) n += 6;
+		else if (c < 0x80) n += 1;
+		else if (c < 0x800) n += 2;
+		else if (c >= 0xd800 && c <= 0xdbff) {
+			const d = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+			if (d >= 0xdc00 && d <= 0xdfff) {
+				n += 4;
+				i++;
+			} else n += 6;
+		} else if (c >= 0xdc00 && c <= 0xdfff) n += 6;
+		else n += 3;
+	}
+	return n;
 }

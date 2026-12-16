@@ -27,7 +27,10 @@ import {
 	fetchAllPages,
 	sendClientCall,
 } from "../core/index.ts";
-import { buildDateFilter, parseBetween } from "../utils/index.ts";
+import { betweenFilterEntry, matchesCaseInsensitive } from "../utils/index.ts";
+
+/** Page size when c8ctl filters case-insensitively itself. */
+const CI_PAGE_SIZE = 1000;
 
 type ProcessInstance = Awaited<ReturnType<CamundaClient["getProcessInstance"]>>;
 type Variable = Awaited<
@@ -44,13 +47,19 @@ const CONSISTENCY = { consistency: { waitUpToMs: 0 } };
 export interface ListProcessInstancesInput {
 	processDefinitionId?: string;
 	businessId?: string;
+	processDefinitionKey?: string;
+	/** Process instance key. */
+	key?: string;
+	parentProcessInstanceKey?: string;
+	/** Process definition ID, case-insensitive. */
+	iid?: string;
 	/** Process definition version. */
 	version?: number;
 	/** Instance state. Default: `ACTIVE`, unless `all` is set. */
 	state?: string;
 	/** Include instances in every state (no default state filter). */
 	all?: boolean;
-	/** Date range `<from>..<to>`, e.g. `7d` or `2024-01-01..`. */
+	/** Date range `<from>..<to>`, e.g. `2024-01-01..2024-01-31` or `2024-01-01..`. */
 	between?: string;
 	/** Date field `between` filters on. Default: `startDate`. */
 	dateField?: string;
@@ -68,6 +77,13 @@ export function listProcessInstancesRequest(
 		filter.processDefinitionId = input.processDefinitionId;
 	}
 	if (input.businessId) filter.businessId = input.businessId;
+	if (input.processDefinitionKey) {
+		filter.processDefinitionKey = input.processDefinitionKey;
+	}
+	if (input.key) filter.processInstanceKey = input.key;
+	if (input.parentProcessInstanceKey) {
+		filter.parentProcessInstanceKey = input.parentProcessInstanceKey;
+	}
 	if (input.version !== undefined && !Number.isNaN(input.version)) {
 		filter.processDefinitionVersion = input.version;
 	}
@@ -76,20 +92,12 @@ export function listProcessInstancesRequest(
 	} else if (!input.all) {
 		filter.state = "ACTIVE";
 	}
-	if (input.between) {
-		const parsed = parseBetween(input.between);
-		if (!parsed) {
-			throw new C8ctlError(
-				"invalid-input",
-				"Invalid --between value. Expected format: <from>..<to> (e.g. 2024-01-01..2024-12-31, ISO 8601 datetimes, or open-ended: ..2024-12-31 or 2024-01-01..)",
-				{ field: "between" },
-			);
-		}
-		filter[input.dateField ?? "startDate"] = buildDateFilter(
-			parsed.from,
-			parsed.to,
-		);
-	}
+	const between = betweenFilterEntry({
+		between: input.between,
+		dateField: input.dateField,
+		defaultField: "startDate",
+	});
+	if (between) filter[between.field] = between.filter;
 	return {
 		operation: "searchProcessInstances" as const,
 		body: { filter },
@@ -105,18 +113,25 @@ export async function listProcessInstances(
 		input,
 		input.tenantId ?? defaultTenantId,
 	);
+	const caseInsensitive = !!input.iid;
 	const items = await callCluster(
 		(signal) =>
 			fetchAllPages(
 				(filter, options) => client.searchProcessInstances(filter, options),
 				body,
-				undefined,
-				input.limit,
+				caseInsensitive ? CI_PAGE_SIZE : undefined,
+				// If c8ctl filters the items itself, fetch all and limit the matches.
+				caseInsensitive ? undefined : input.limit,
 				signal,
 			),
 		ctx,
 	);
-	return { items };
+	if (!input.iid) return { items };
+	const iid = input.iid;
+	const matches = items.filter((pi) =>
+		matchesCaseInsensitive(pi.processDefinitionId, iid),
+	);
+	return { items: matches.slice(0, input.limit) };
 }
 
 // ─── get ─────────────────────────────────────────────────────────────────────

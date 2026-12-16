@@ -22,9 +22,17 @@ on:
   pull_request:
     branches: [ main ]
     types: [ opened, edited, synchronize, reopened, labeled, unlabeled ]
+  # "Breaking change acknowledged" is a required check, so it must also report
+  # in the merge queue or queued merges wait forever. The scan runs on the pull
+  # request, where a failure keeps the PR out of the queue; the merge-queue run
+  # only reports success.
+  merge_group:
+    types: [ checks_requested ]
 
 concurrency:
-  group: breaking-change-guard-${{ github.event.pull_request.number }}
+  # A merge-queue run has no PR number; key it by run so queue runs never
+  # cancel each other.
+  group: breaking-change-guard-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 permissions:
@@ -36,7 +44,12 @@ jobs:
     name: Breaking change acknowledged
     runs-on: ubuntu-latest
     steps:
+      - name: Merge queue (checked on the pull request)
+        if: github.event_name == 'merge_group'
+        run: echo "Breaking-change markers were checked on the pull request before it entered the merge queue."
+
       - name: Check for unacknowledged breaking-change markers
+        if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

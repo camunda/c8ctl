@@ -59,6 +59,12 @@ export interface FlagDef {
 	 * value would silently change what a mutating request does.
 	 */
 	rejectEmpty?: boolean;
+	/**
+	 * When true, an explicit empty value (`--flag ""`) reaches the handler as
+	 * `""` instead of being dropped as "not supplied" (request-body fields,
+	 * where "" is a value of a string field).
+	 */
+	keepEmpty?: boolean;
 	/** SDK enum object for automatic validation (keys are valid values). */
 	enum?: Record<string, string>;
 	/** When true, flag value is comma-separated and each item is validated against enum. */
@@ -1189,7 +1195,9 @@ function clusterApiFlags(): Record<string, FlagDef> {
 				{
 					type: "string" as const,
 					description: `Request body field of ${operations.join(", ")} (--body wins on conflict)`,
-					rejectEmpty: true,
+					// Not `rejectEmpty`: "" is a value of a string field; the
+					// handler refuses it for a field of another type.
+					keepEmpty: true,
 					...(CLUSTER_BODY_FLAG_VALIDATORS[flag] && {
 						validate: CLUSTER_BODY_FLAG_VALIDATORS[flag],
 					}),
@@ -1202,7 +1210,11 @@ function clusterApiFlags(): Record<string, FlagDef> {
 				{
 					type: "string" as const,
 					description: `Query parameter of ${operations.join(", ")}`,
-					rejectEmpty: true,
+					// A flag shared with a body field keeps "": the handler
+					// refuses it for the query parameter of the chosen command.
+					...(clusterApiCatalog.bodyFlags().has(flag)
+						? { keepEmpty: true }
+						: { rejectEmpty: true }),
 					...(flag === "tenantId" && { validate: TenantId.assumeExists }),
 				},
 			]),
@@ -1241,7 +1253,9 @@ function hubApiFlags(): Record<string, FlagDef> {
 				{
 					type: "string" as const,
 					description: `Request body field of ${operations.join(", ")} (--body wins on conflict)`,
-					rejectEmpty: true,
+					// Not `rejectEmpty`: "" is a value of a string field; the
+					// handler refuses it for a field of another type.
+					keepEmpty: true,
 				},
 			]),
 		),
@@ -1251,7 +1265,11 @@ function hubApiFlags(): Record<string, FlagDef> {
 				{
 					type: "string" as const,
 					description: `Query parameter of ${operations.join(", ")}`,
-					rejectEmpty: true,
+					// A flag shared with a body field keeps "": the handler
+					// refuses it for the query parameter of the chosen command.
+					...(hubApiCatalog.bodyFlags().has(flag)
+						? { keepEmpty: true }
+						: { rejectEmpty: true }),
 				},
 			]),
 		),
@@ -1334,7 +1352,9 @@ export function apiCatalogFlags(catalog: ApiCatalog): Record<string, FlagDef> {
 				{
 					type: "string" as const,
 					description: `Request body field of ${operations.join(", ")} (--body wins on conflict)`,
-					rejectEmpty: true,
+					// Not `rejectEmpty`: "" is a value of a string field; the
+					// handler refuses it for a field of another type.
+					keepEmpty: true,
 				},
 			]),
 		),
@@ -1344,7 +1364,11 @@ export function apiCatalogFlags(catalog: ApiCatalog): Record<string, FlagDef> {
 				{
 					type: "string" as const,
 					description: `Query parameter of ${operations.join(", ")}`,
-					rejectEmpty: true,
+					// A flag shared with a body field keeps "": the handler
+					// refuses it for the query parameter of the chosen command.
+					...(catalog.bodyFlags().has(flag)
+						? { keepEmpty: true }
+						: { rejectEmpty: true }),
 				},
 			]),
 		),

@@ -10,6 +10,7 @@ import assert from "node:assert";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
+import { selectUnitOses } from "../../scripts/select-unit-oses.ts";
 
 const WORKFLOWS = join(
 	resolve(import.meta.dirname, "..", ".."),
@@ -142,14 +143,69 @@ describe("CI workflows (#669)", () => {
 		}
 	});
 
-	test("unit tests run on Windows with the newest Node on every PR", () => {
+	test("the gh-aw agentic workflows take Node from .nvmrc", () => {
+		const sources = [
+			...readdirSync(WORKFLOWS).filter((name) => name.endsWith(".md")),
+			...readdirSync(join(WORKFLOWS, "shared"))
+				.filter((name) => name.endsWith(".md"))
+				.map((name) => join("shared", name)),
+		];
+		const locks = readdirSync(WORKFLOWS).filter((name) =>
+			name.endsWith(".lock.yml"),
+		);
+		assert.ok(locks.length > 0, "expected compiled gh-aw lock files");
+		for (const name of [...sources, ...locks]) {
+			const lines = read(name).split("\n");
+			lines.forEach((line, index) => {
+				const version = line.match(/^\s*node-version:\s*(.+)$/)?.[1];
+				if (version === undefined) return;
+				// The gh-aw compiler adds its own "Setup Node.js" step for the
+				// agent runtime; that version belongs to gh-aw, not to c8ctl.
+				const generated =
+					name.endsWith(".lock.yml") &&
+					lines
+						.slice(Math.max(0, index - 3), index)
+						.some((l) => /^\s*- name: Setup Node\.js$/.test(l));
+				assert.ok(
+					generated,
+					`${name}: use node-version-file (.nvmrc), not node-version: ${version}`,
+				);
+			});
+		}
+		for (const name of ["shared/agentic-common.md", ...locks]) {
+			assert.match(
+				read(name),
+				/node-version-file: (\.agentic-trusted\/)?\.nvmrc/,
+				`${name}: setup-node must read .nvmrc`,
+			);
+		}
+	});
+
+	test("unit tests run on Windows with the newest Node on every PR that touches plugin or npm code", () => {
 		const unit = jobBlock(read("test.yml"), "unit-test");
 		const nodes = /node: \[([^\]]+)\]/.exec(unit)?.[1];
 		assert.ok(nodes, "unit-test must set a node matrix");
 		const newest = Math.max(...nodes.split(",").map((n) => Number(n.trim())));
-		assert.match(unit, /"windows-latest"/);
-		// The PR exclude list may drop macOS legs, never a Windows one: npm
-		// store-mutation tests must see the newest Node's npm warnings there.
+		// npm store-mutation tests (plugin-limbo-adopt) must see the newest
+		// Node's npm on Windows. A PR that changes that code, or its tests,
+		// runs every OS (scripts/select-unit-oses.ts, guarded by
+		// ci-merge-queue.test.ts); the merge queue always does.
+		for (const file of [
+			"src/commands/plugins.ts",
+			"src/utils/shared/npm-exec.ts",
+			"src/framework/plugins/plugin-loader.ts",
+			"tests/unit/plugin-limbo-adopt.test.ts",
+		]) {
+			assert.ok(
+				selectUnitOses({
+					event: "pull_request",
+					changedFiles: [file],
+					labels: [],
+				}).includes("windows-latest"),
+				`${file} must run the unit tests on Windows`,
+			);
+		}
+		// The PR exclude list may drop macOS legs, never a Windows one.
 		const exclude = /exclude: (.*)/.exec(unit)?.[1] ?? "";
 		assert.doesNotMatch(exclude, /windows/);
 		assert.ok(newest >= 26, `newest unit Node is ${newest}`);

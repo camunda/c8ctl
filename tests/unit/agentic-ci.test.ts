@@ -466,18 +466,24 @@ describe("Test workflow immutable automation path", () => {
 			assert.match(job(name), /node: \[22, 24, 26\]/);
 		assert.match(
 			job("unit-test"),
-			/os: \$\{\{ fromJSON\(inputs\.os \|\| '\["ubuntu-latest","macos-latest","windows-latest"\]'\) \}\}/,
+			/os: \$\{\{ fromJSON\(inputs\.os \|\| needs\.unit-oses\.outputs\.oses\) \}\}/,
 		);
 		assert.match(job("unit-test"), /shard: \['1\/6'.*'6\/6'\]/);
 		assert.match(job("integration-test"), /shard: \['1\/3', '2\/3', '3\/3'\]/);
 		assert.match(
 			job("integration-test"),
-			/camunda: \['8\.8', '8\.9', '8\.10'\]/,
+			/camunda: \['8\.8', '8\.9', '8\.10', 'alpha'\]/,
+		);
+		// The alpha leg never runs on agentic runs, so the
+		// required Integration Test checks stay 8.8/8.9/8.10.
+		assert.match(
+			job("integration-test"),
+			/exclude: .*inputs\.agentic_task == ''.*'\[\{"camunda":"alpha"\}\]'/,
 		);
 		assert.match(job("integration-test"), /os: \[ubuntu-latest\]/);
 		assert.match(
 			job("unit-test"),
-			/needs: \[agentic-revision, lint, typecheck, build\]/,
+			/needs: \[agentic-revision, lint, typecheck, build, unit-oses\]/,
 		);
 		for (const name of ["lint", "typecheck", "architecture", "build"]) {
 			assert.match(job(name), /node-version-file: \.nvmrc/);

@@ -66,6 +66,18 @@ leaky-tok-1
 leaky-tok-1
 ```
 
+### An invalid tool cache lifetime is refused
+
+```sh
+C8CTL_CHAT_BASE_URL=http://127.0.0.1:9/v1 C8CTL_CHAT_MODEL=test C8CTL_CHAT_TOOLS_TTL_SECONDS=soon c8 chat --prompt "hi"
+```
+
+exit: 1
+
+```expect contains stderr
+C8CTL_CHAT_TOOLS_TTL_SECONDS must be a non-negative number of seconds, got 'soon'.
+```
+
 ### Credentials in the model endpoint are refused
 
 ```sh

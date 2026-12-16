@@ -55,6 +55,7 @@ import {
 	multiSelect as promptMultiSelect,
 	select as promptSelect,
 	refreshCompletionsIfStale,
+	rejectUnsupportedDateFilter,
 	showCommandHelp,
 	showHelp,
 	showVerbResources,
@@ -271,29 +272,20 @@ function commandContext({
 
 /**
  * The `--profile` value the final parser will select, read before any
- * command's flag table is known: last occurrence wins, and a value after the
- * verb overrides one given before it (`--profile x` or `--profile=x`).
+ * command's flag table is known. Uses the same parser and merge as stage 2
+ * (pre-verb globals, overridden by post-verb values), so edge inputs agree
+ * with the final parse: `--profile -5` selects the profile `-5`, and a
+ * trailing valueless `--profile` leaves the profile unset.
  */
 function earlyProfileFlag(
 	globals: Record<string, unknown>,
 	rest: readonly string[],
 ): string | undefined {
-	let profile =
-		typeof globals.profile === "string" ? globals.profile : undefined;
-	for (let i = 0; i < rest.length; i++) {
-		const token = rest[i];
-		if (token === "--") break;
-		if (token.startsWith("--profile=")) {
-			profile = token.slice("--profile=".length);
-		} else if (token === "--profile") {
-			const next = rest[i + 1];
-			if (next !== undefined && !next.startsWith("-")) {
-				profile = next;
-				i++;
-			}
-		}
-	}
-	return profile;
+	const postVerb = parseFlags({ args: rest, options: globalOptions() }).values;
+	const profile = Object.hasOwn(postVerb, "profile")
+		? postVerb.profile
+		: globals.profile;
+	return typeof profile === "string" ? profile : undefined;
 }
 
 /**
@@ -871,6 +863,7 @@ async function main() {
 		const effectiveFlags =
 			commandDef.resourceFlags?.[normalizedResource] ?? commandDef.flags;
 		validateFlags(values, effectiveFlags);
+		rejectUnsupportedDateFilter(verb, normalizedResource, values);
 	}
 
 	// Unknown flag detection — warn about flags not recognised for this verb × resource.

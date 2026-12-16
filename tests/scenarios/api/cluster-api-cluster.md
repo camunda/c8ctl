@@ -16,6 +16,9 @@ Prerequisites: a disposable cluster (`C8CTL_INTEGRATION=1`,
 so it stays ACTIVE (and is not removed by a short history TTL) until the
 scenario cancels it at the end.
 
+The integration matrix runs this file on Camunda 8.8, 8.9 and 8.10
+(https://github.com/camunda/c8ctl/issues/1290).
+
 ## Phase 1: requests
 
 ### Deploy and start an instance

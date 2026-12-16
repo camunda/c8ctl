@@ -212,9 +212,10 @@ describe("Cluster variables Integration Tests (requires Camunda 8 at localhost:8
 		assert.deepStrictEqual(got.metadata, { kind: "CREDENTIAL", rev: 2 });
 	});
 
-	// The test cluster has an unprotected API and no users (assets/c8/8.10),
-	// so there is no signed-in user whose authorizations could be searched.
-	test("search own authorizations without a signed-in user is unauthorized", {
+	// The test cluster has an unprotected API and no users, so there is no
+	// signed-in user whose authorizations could be searched. 8.10 rejects the
+	// search as unauthorized; 8.11 (alpha) answers it with no authorizations.
+	test("search own authorizations without a signed-in user", {
 		skip: camunda810Skip,
 	}, async () => {
 		const result = await cli(
@@ -223,7 +224,12 @@ describe("Cluster variables Integration Tests (requires Camunda 8 at localhost:8
 			"--own",
 			"--resourceType=CLUSTER_VARIABLE",
 		);
-		assert.strictEqual(result.status, 1, `stdout: ${result.stdout}`);
-		assert.match(result.stderr, /"code":"unauthorized"/);
+		if (camundaVersion?.startsWith("8.10") === true) {
+			assert.strictEqual(result.status, 1, `stdout: ${result.stdout}`);
+			assert.match(result.stderr, /"code":"unauthorized"/);
+		} else {
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.doesNotMatch(result.stdout, /CLUSTER_VARIABLE/);
+		}
 	});
 });

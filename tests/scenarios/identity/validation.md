@@ -329,194 +329,216 @@ is allowed` and exits with 0.
 ## Date filters
 
 Users, roles, groups, tenants, authorizations and mapping rules have no date
-field, but `list` and `search` accept `--between` and `--dateField` for them
-and silently send the request without a filter: a known bug,
-https://github.com/camunda/c8ctl/issues/1248. Until it is fixed these steps
-are checked by hand.
+field, but `list` and `search` declare `--between` and `--dateField` for them,
+so they reject the date filter instead of sending the request without it
+(https://github.com/camunda/c8ctl/issues/1248).
 
-### manual: list users rejects a date filter (known bug #1248)
+### list users rejects a date filter
 
 ```sh
 c8 list users --between=2024-01-01..2024-12-31 --dateField=creationDate
 ```
 
-The command fails with exit code 1 and says that users cannot be filtered by
-date (or at least warns that `--between` is ignored). Today it lists every
-entry: https://github.com/camunda/c8ctl/issues/1248.
+exit: 1
 
-### manual: search users rejects a date filter (known bug #1248)
+```expect contains stderr
+--between is not supported for 'list user': this resource has no date field to filter on
+```
+
+### search users rejects a date filter
 
 ```sh
 c8 search users --between=2024-01-01..2024-12-31 --dateField=creationDate
 ```
 
-The command fails with exit code 1 and says that users cannot be filtered by
-date (or at least warns that `--between` is ignored). Today it lists every
-entry: https://github.com/camunda/c8ctl/issues/1248.
+exit: 1
 
-### manual: list roles rejects a date filter (known bug #1248)
+```expect contains stderr
+--between is not supported for 'search user': this resource has no date field to filter on
+```
+
+### list roles rejects a date filter
 
 ```sh
 c8 list roles --between=2024-01-01..2024-12-31 --dateField=creationDate
 ```
 
-The command fails with exit code 1 and says that roles cannot be filtered by
-date (or at least warns that `--between` is ignored). Today it lists every
-entry: https://github.com/camunda/c8ctl/issues/1248.
+exit: 1
 
-### manual: search roles rejects a date filter (known bug #1248)
+```expect contains stderr
+--between is not supported for 'list role': this resource has no date field to filter on
+```
+
+### search roles rejects a date filter
 
 ```sh
 c8 search roles --between=2024-01-01..2024-12-31 --dateField=creationDate
 ```
 
-The command fails with exit code 1 and says that roles cannot be filtered by
-date (or at least warns that `--between` is ignored). Today it lists every
-entry: https://github.com/camunda/c8ctl/issues/1248.
+exit: 1
 
-### manual: list groups rejects a date filter (known bug #1248)
+```expect contains stderr
+--between is not supported for 'search role': this resource has no date field to filter on
+```
+
+### list groups rejects a date filter
 
 ```sh
 c8 list groups --between=2024-01-01..2024-12-31 --dateField=creationDate
 ```
 
-The command fails with exit code 1 and says that groups cannot be filtered by
-date (or at least warns that `--between` is ignored). Today it lists every
-entry: https://github.com/camunda/c8ctl/issues/1248.
+exit: 1
 
-### manual: search groups rejects a date filter (known bug #1248)
+```expect contains stderr
+--between is not supported for 'list group': this resource has no date field to filter on
+```
+
+### search groups rejects a date filter
 
 ```sh
 c8 search groups --between=2024-01-01..2024-12-31 --dateField=creationDate
 ```
 
-The command fails with exit code 1 and says that groups cannot be filtered by
-date (or at least warns that `--between` is ignored). Today it lists every
-entry: https://github.com/camunda/c8ctl/issues/1248.
+exit: 1
 
-### manual: list tenants rejects a date filter (known bug #1248)
+```expect contains stderr
+--between is not supported for 'search group': this resource has no date field to filter on
+```
+
+### list tenants rejects a date filter
 
 ```sh
 c8 list tenants --between=2024-01-01..2024-12-31 --dateField=creationDate
 ```
 
-The command fails with exit code 1 and says that tenants cannot be filtered by
-date (or at least warns that `--between` is ignored). Today it lists every
-entry: https://github.com/camunda/c8ctl/issues/1248.
+exit: 1
 
-### manual: search tenants rejects a date filter (known bug #1248)
+```expect contains stderr
+--between is not supported for 'list tenant': this resource has no date field to filter on
+```
+
+### search tenants rejects a date filter
 
 ```sh
 c8 search tenants --between=2024-01-01..2024-12-31 --dateField=creationDate
 ```
 
-The command fails with exit code 1 and says that tenants cannot be filtered by
-date (or at least warns that `--between` is ignored). Today it lists every
-entry: https://github.com/camunda/c8ctl/issues/1248.
+exit: 1
 
-### manual: list authorizations rejects a date filter (known bug #1248)
+```expect contains stderr
+--between is not supported for 'search tenant': this resource has no date field to filter on
+```
+
+### list authorizations rejects a date filter
 
 ```sh
 c8 list authorizations --between=2024-01-01..2024-12-31 --dateField=creationDate
 ```
 
-The command fails with exit code 1 and says that authorizations cannot be filtered by
-date (or at least warns that `--between` is ignored). Today it lists every
-entry: https://github.com/camunda/c8ctl/issues/1248.
+exit: 1
 
-### manual: search authorizations rejects a date filter (known bug #1248)
+```expect contains stderr
+--between is not supported for 'list authorization': this resource has no date field to filter on
+```
+
+### search authorizations rejects a date filter
 
 ```sh
 c8 search authorizations --between=2024-01-01..2024-12-31 --dateField=creationDate
 ```
 
-The command fails with exit code 1 and says that authorizations cannot be filtered by
-date (or at least warns that `--between` is ignored). Today it lists every
-entry: https://github.com/camunda/c8ctl/issues/1248.
+exit: 1
 
-### manual: list mapping-rules rejects a date filter (known bug #1248)
+```expect contains stderr
+--between is not supported for 'search authorization': this resource has no date field to filter on
+```
+
+### list mapping-rules rejects a date filter
 
 ```sh
 c8 list mapping-rules --between=2024-01-01..2024-12-31 --dateField=creationDate
 ```
 
-The command fails with exit code 1 and says that mapping-rules cannot be filtered by
-date (or at least warns that `--between` is ignored). Today it lists every
-entry: https://github.com/camunda/c8ctl/issues/1248.
+exit: 1
 
-### manual: search mapping-rules rejects a date filter (known bug #1248)
+```expect contains stderr
+--between is not supported for 'list mapping-rule': this resource has no date field to filter on
+```
+
+### search mapping-rules rejects a date filter
 
 ```sh
 c8 search mapping-rules --between=2024-01-01..2024-12-31 --dateField=creationDate
 ```
 
-The command fails with exit code 1 and says that mapping-rules cannot be filtered by
-date (or at least warns that `--between` is ignored). Today it lists every
-entry: https://github.com/camunda/c8ctl/issues/1248.
+exit: 1
+
+```expect contains stderr
+--between is not supported for 'search mapping-rule': this resource has no date field to filter on
+```
 
 ## List filters
 
-`list` accepts the filter flags of `search` for these resources, but sends the
-request without them and lists every entry: a known bug,
-https://github.com/camunda/c8ctl/issues/1250. Until it is fixed these steps
-are checked by hand.
+`list` applies the filter flags of `search` for these resources
+(https://github.com/camunda/c8ctl/issues/1250): the dry run shows them in the
+request's filter.
 
-### manual: list users applies its filters (known bug #1250)
-
-```sh
-c8 list users --username=c8ctl-scn-user --name="Scenario User" --email=scn@example.com
-```
-
-Only the users matching every filter are listed, as with `c8 search users` and
-the same flags. Today every entry is listed:
-https://github.com/camunda/c8ctl/issues/1250.
-
-### manual: list roles applies its filters (known bug #1250)
+### list users applies its filters
 
 ```sh
-c8 list roles --roleId=c8ctl-scn-role --name="Scenario Role"
+c8 list users --username=c8ctl-scn-user --name="Scenario User" --email=scn@example.com --dry-run
 ```
 
-Only the roles matching every filter are listed, as with `c8 search roles` and
-the same flags. Today every entry is listed:
-https://github.com/camunda/c8ctl/issues/1250.
+```expect json
+{"body": {"filter": {"username": "c8ctl-scn-user", "name": "Scenario User", "email": "scn@example.com"}}}
+```
 
-### manual: list groups applies its filters (known bug #1250)
+### list roles applies its filters
 
 ```sh
-c8 list groups --groupId=c8ctl-scn-group --name="Scenario Group"
+c8 list roles --roleId=c8ctl-scn-role --name="Scenario Role" --dry-run
 ```
 
-Only the groups matching every filter are listed, as with `c8 search groups` and
-the same flags. Today every entry is listed:
-https://github.com/camunda/c8ctl/issues/1250.
+```expect json
+{"body": {"filter": {"roleId": "c8ctl-scn-role", "name": "Scenario Role"}}}
+```
 
-### manual: list tenants applies its filters (known bug #1250)
+### list groups applies its filters
 
 ```sh
-c8 list tenants --tenantId=c8ctl-scn-tenant --name="Scenario Tenant"
+c8 list groups --groupId=c8ctl-scn-group --name="Scenario Group" --dry-run
 ```
 
-Only the tenants matching every filter are listed, as with `c8 search tenants` and
-the same flags. Today every entry is listed:
-https://github.com/camunda/c8ctl/issues/1250.
+```expect json
+{"body": {"filter": {"groupId": "c8ctl-scn-group", "name": "Scenario Group"}}}
+```
 
-### manual: list authorizations applies its filters (known bug #1250)
+### list tenants applies its filters
 
 ```sh
-c8 list authorizations --ownerId=c8ctl-scn-user --ownerType=USER --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process
+c8 list tenants --tenantId=c8ctl-scn-tenant --name="Scenario Tenant" --dry-run
 ```
 
-Only the authorizations matching every filter are listed, as with `c8 search authorizations` and
-the same flags. Today every entry is listed:
-https://github.com/camunda/c8ctl/issues/1250.
+```expect json
+{"body": {"filter": {"tenantId": "c8ctl-scn-tenant", "name": "Scenario Tenant"}}}
+```
 
-### manual: list mapping-rules applies its filters (known bug #1250)
+### list authorizations applies its filters
 
 ```sh
-c8 list mapping-rules --mappingRuleId=c8ctl-scn-mr --name="Scenario Rule" --claimName=email --claimValue=scn@example.com
+c8 list authorizations --ownerId=c8ctl-scn-user --ownerType=USER --resourceType=PROCESS_DEFINITION --resourceId=c8ctl-scn-process --dry-run
 ```
 
-Only the mapping-rules matching every filter are listed, as with `c8 search mapping-rules` and
-the same flags. Today every entry is listed:
-https://github.com/camunda/c8ctl/issues/1250.
+```expect json
+{"body": {"filter": {"ownerId": "c8ctl-scn-user", "ownerType": "USER", "resourceType": "PROCESS_DEFINITION", "resourceIds": ["c8ctl-scn-process"]}}}
+```
+
+### list mapping-rules applies its filters
+
+```sh
+c8 list mapping-rules --mappingRuleId=c8ctl-scn-mr --name="Scenario Rule" --claimName=email --claimValue=scn@example.com --dry-run
+```
+
+```expect json
+{"body": {"filter": {"mappingRuleId": "c8ctl-scn-mr", "name": "Scenario Rule", "claimName": "email", "claimValue": "scn@example.com"}}}
+```

@@ -61,13 +61,68 @@ export function redactCredentialUrls(text: string): string {
  * TokenRequestError → the fetch error).
  */
 function causeChain(error: unknown): Record<string, unknown>[] {
-	const chain: Record<string, unknown>[] = [];
-	let current: unknown = error;
-	for (let depth = 0; depth < 8 && isRecord(current); depth++) {
-		chain.push(current);
-		current = current.cause;
+	// Breadth-first over `cause` and an `AggregateError`'s `errors` (Node
+	// reports a failed dual-stack connect as one, possibly nested), bounded
+	// in size and guarded against cycles.
+	// Both the retained records and the work are bounded: a value is
+	// enqueued only once (seen-on-enqueue) and at most MAX_LINKS values are
+	// ever enqueued or scanned, so a duplicate-heavy or huge aggregate
+	// cannot stall classification.
+	const MAX_LINKS = 32;
+	const MAX_DEPTH = 8;
+	const seen = new Set<unknown>();
+	const queue: { value: Record<string, unknown>; depth: number }[] = [];
+	const enqueue = (value: unknown, depth: number): boolean => {
+		if (queue.length >= MAX_LINKS) return false;
+		if (!isRecord(value) || seen.has(value) || depth >= MAX_DEPTH) return true;
+		seen.add(value);
+		queue.push({ value, depth });
+		return true;
+	};
+	enqueue(error, 0);
+	for (let i = 0; i < queue.length; i++) {
+		const { value, depth } = queue[i];
+		if (!enqueue(value.cause, depth + 1)) break;
+		if (Array.isArray(value.errors)) {
+			const errors: unknown[] = value.errors;
+			const scan = Math.min(errors.length, MAX_LINKS * 4);
+			for (let j = 0; j < scan; j++) {
+				if (!enqueue(errors[j], depth + 1)) break;
+			}
+		}
 	}
+	const chain = queue.map((entry) => entry.value);
 	return chain;
+}
+
+function isAuthWrapper(link: Record<string, unknown>): boolean {
+	return link.name === "AuthSdkError" || link.name === "CamundaAuthError";
+}
+
+/**
+ * Whether a link matching `test` sits under an SDK auth wrapper (the
+ * wrapper itself or its descendants). A sibling branch of an aggregate
+ * that is not under the wrapper does not count.
+ */
+function someUnderAuthWrapper(
+	chain: Record<string, unknown>[],
+	test: (link: Record<string, unknown>) => boolean,
+): boolean {
+	return chain
+		.filter(isAuthWrapper)
+		.some((wrapper) => causeChain(wrapper).some(test));
+}
+
+/**
+ * Whether a request timed out: a `TimeoutError` (e.g. `AbortSignal.timeout`)
+ * anywhere in the chain, or an `AbortError` under the auth wrapper (the
+ * token request's deadline). A caller's own cancellation is handled before
+ * classification (`callCluster` checks its signal first).
+ */
+function isDeadlineAbort(error: unknown): boolean {
+	const chain = causeChain(error);
+	if (chain.some((link) => link.name === "TimeoutError")) return true;
+	return someUnderAuthWrapper(chain, (link) => link.name === "AbortError");
 }
 
 /**
@@ -131,11 +186,8 @@ const CREDENTIAL_ERROR_CODES = new Set([
  */
 export function isCredentialRejected(error: unknown): boolean {
 	const chain = causeChain(error);
-	const isAuth = chain.some(
-		(link) => link.name === "AuthSdkError" || link.name === "CamundaAuthError",
-	);
-	if (!isAuth) return false;
-	return chain.some(
+	return someUnderAuthWrapper(
+		chain,
 		(link) =>
 			(typeof link.status === "number" &&
 				REJECTED_TOKEN_STATUSES.has(link.status)) ||
@@ -147,6 +199,7 @@ export function isCredentialRejected(error: unknown): boolean {
 export function isClusterUnreachable(error: unknown): boolean {
 	const code = networkCodeOf(error);
 	if (code !== undefined) return true;
+	if (isDeadlineAbort(error)) return true;
 	// Other fetch failures (connect timeout, TLS) have codes of their own.
 	return causeChain(error).some((link) => link.name === "NetworkSdkError");
 }
@@ -248,7 +301,7 @@ export function classifyClusterError(error: unknown): C8ctlError {
 }
 
 /** A problem detail with credentials in its string fields redacted. */
-function redactProblem(problem: ProblemDetail): ProblemDetail {
+export function redactProblem(problem: ProblemDetail): ProblemDetail {
 	const out: ProblemDetail = {};
 	for (const [key, value] of Object.entries(problem)) {
 		out[key] =

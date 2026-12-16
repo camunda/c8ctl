@@ -193,6 +193,20 @@ export function validateFlags(
 		}
 	}
 
+	// A `keepEmpty` flag takes "" as a value, but a value-less occurrence
+	// (`--flag` with nothing after it) is still a usage error, never a
+	// silent "not supplied".
+	for (const [flagName, def] of Object.entries(flagDefs)) {
+		if (def.keepEmpty !== true) continue;
+		const raw = values[flagName];
+		if (raw === undefined || raw === false) continue;
+		const items = Array.isArray(raw) ? raw : [raw];
+		if (items.some((v) => typeof v !== "string")) {
+			logger.error(`Invalid --${flagName}: needs a value`);
+			process.exit(1);
+		}
+	}
+
 	// Required-flag enforcement (#308). Run after validators so that an
 	// explicitly-invalid value (e.g. bad enum) surfaces its specific error
 	// before the generic "is required" message.
@@ -325,4 +339,47 @@ export function detectUnknownFlags(
 		unknown.push(key);
 	}
 	return unknown;
+}
+
+/**
+ * `list` / `search` resources with no date field to filter on. Their
+ * handlers cannot apply `--between` / `--dateField`, so the flags would be
+ * silently dropped. Resources that do have date fields but do not
+ * apply them yet are handled separately.
+ */
+const NO_DATE_FIELD_RESOURCES: ReadonlySet<string> = new Set([
+	"user",
+	"role",
+	"group",
+	"tenant",
+	"authorization",
+	"mapping-rule",
+	"cluster-variable",
+]);
+
+/**
+ * Reject `--between` / `--dateField` on a `list` / `search` resource that
+ * has no date field, instead of returning unfiltered results as if they
+ * were filtered. Exits 1 with an error naming the flag.
+ */
+export function rejectUnsupportedDateFilter(
+	verb: string,
+	resource: string,
+	values: Record<string, unknown>,
+): void {
+	if (verb !== "list" && verb !== "search") return;
+	const singular = resource.replace(/s$/, "");
+	if (
+		!NO_DATE_FIELD_RESOURCES.has(resource) &&
+		!NO_DATE_FIELD_RESOURCES.has(singular)
+	)
+		return;
+	for (const flag of ["between", "dateField"]) {
+		const raw = values[flag];
+		if (raw === undefined || raw === false) continue;
+		getLogger().error(
+			`--${flag} is not supported for '${verb} ${resource}': this resource has no date field to filter on`,
+		);
+		process.exit(1);
+	}
 }

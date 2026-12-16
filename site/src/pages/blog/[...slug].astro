@@ -14,8 +14,8 @@ const { Content } = await render(post);
 
 <Base title={post.data.title} section="blog" description={post.data.summary}>
 	<article class="wrap narrow">
-		<p class="meta" style="margin-top: 2.5rem;"><a href={url("blog/")}>&larr; Blog</a></p>
-		<h1 class="page-title" style="margin-top: 0.75rem;">{post.data.title}</h1>
+		<p class="back"><a href={url("blog/")}>&larr; Blog</a></p>
+		<h1 class="page-title post-title">{post.data.title}</h1>
 		<div class="meta">
 			<time datetime={post.data.date.toISOString()}>{formatDate(post.data.date)}</time>
 			<span class="tags">

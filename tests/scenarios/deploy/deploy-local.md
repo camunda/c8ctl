@@ -1,5 +1,5 @@
 ---
-fixtures: deploy-scenario, deploy-scenario-classes, simple.bpmn
+fixtures: deploy-scenario, deploy-scenario-classes, deploy-scenario-escaped, simple.bpmn
 ---
 
 # c8 deploy: discovery and errors without a cluster
@@ -95,6 +95,32 @@ c8 deploy deploy-scenario-classes --dry-run --json
 
 ```expect not-contains
 kept-out.bpmn
+```
+
+### A .c8ignore class with an escaped -
+
+`deploy-scenario-escaped/.c8ignore` holds `[a\-z]x.bpmn`: the escaped `-` is a
+literal member, not a range. So `ax.bpmn`, `-x.bpmn` and `zx.bpmn` are ignored
+and `mx.bpmn` is deployed.
+
+```sh
+c8 deploy deploy-scenario-escaped --dry-run --json
+```
+
+```expect json
+{"body": {"resources": [{"name": "mx.bpmn"}]}}
+```
+
+```expect not-contains
+ax.bpmn
+```
+
+```expect not-contains
+-x.bpmn
+```
+
+```expect not-contains
+zx.bpmn
 ```
 
 ### Several explicit files
@@ -220,3 +246,37 @@ c8 deploy
 Run it in a subdirectory of a project with a `camunda.json` at its root: the
 whole project root is deployed (not only the subdirectory), and the table lists
 every file with its type, ID, version and key.
+
+## Credentials in the cluster URL
+
+### A deploy error does not echo base URL credentials
+
+```sh
+CAMUNDA_BASE_URL=http://demo:canary-pw-1345@127.0.0.1:9/v2 c8 deploy simple.bpmn
+```
+
+exit: 1
+
+```expect not-contains stdout
+canary-pw-1345
+```
+
+```expect not-contains stderr
+canary-pw-1345
+```
+
+### A deploy error in JSON mode does not echo base URL credentials
+
+```sh
+CAMUNDA_BASE_URL=http://demo:canary-pw-1345@127.0.0.1:9/v2 c8 deploy simple.bpmn --json
+```
+
+exit: 1
+
+```expect not-contains stdout
+canary-pw-1345
+```
+
+```expect not-contains stderr
+canary-pw-1345
+```

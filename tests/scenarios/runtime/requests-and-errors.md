@@ -323,13 +323,18 @@ exit: 1
 Invalid JSON for --variables
 ```
 
-### manual: a key that is not a number is rejected with a clear message
-
-Known failing: https://github.com/camunda/c8ctl/issues/1244 (prints
-"Unexpected error" with the SDK's raw constraint error and a stack trace).
-Check that each command prints a `✗` message naming the invalid key, with no
-stack trace, and exits with code 1.
+### a key that is not a number is rejected with a clear message
 
 ```sh
 c8 complete job abc --dry-run
+```
+
+exit: 1
+
+```expect contains stderr
+Invalid job key 'abc': it must be a number
+```
+
+```expect not-contains stderr
+Unexpected error
 ```

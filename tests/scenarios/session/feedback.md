@@ -33,5 +33,5 @@ instead and exits with code 0.
 c8 feedback --dry-run
 ```
 
-Prints the URL and opens nothing, as `c8 open operate --dry-run` does. Known
-bug: the browser opens (https://github.com/camunda/c8ctl/issues/1253).
+Prints `Opening feedback page: https://github.com/camunda/c8ctl/issues` and
+opens nothing, as `c8 open operate --dry-run` does.

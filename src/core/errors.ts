@@ -138,11 +138,12 @@ export function handleCommandError(
 	}
 	if (additionalHints) {
 		for (const hint of additionalHints) {
-			logger.info(hint, { essential: true });
+			logger.info(hint, { essential: true, stream: "stderr" });
 		}
 	}
 	logger.info("For more details on the error, run with the --verbose flag", {
 		essential: true,
+		stream: "stderr",
 	});
 	process.exit(1);
 }
@@ -181,5 +182,6 @@ export function renderCommandFailure(
 	}
 	logger.info("For more details on the error, run with the --verbose flag", {
 		essential: true,
+		stream: "stderr",
 	});
 }

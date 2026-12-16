@@ -19,6 +19,8 @@ import {
 	isC8ctlError,
 	isRecord,
 	normalizeToError,
+	redactCredentialUrls,
+	redactUrlsInText,
 	resolveClusterConfig,
 	resolveTenantId,
 	SilentError,
@@ -500,6 +502,11 @@ function toTableRow(resource: DeployedRow, basePath: string): ResourceRow {
 	};
 }
 
+/** Text safe to print: URLs with credentials are redacted. */
+function redactText(text: string): string {
+	return redactCredentialUrls(redactUrlsInText(text));
+}
+
 /**
  * Format and display deployment errors with actionable guidance
  */
@@ -513,8 +520,16 @@ function handleDeploymentError(
 	classified?: C8ctlError,
 ): void {
 	// Extract problem title early to determine whether this is a user-fixable error
-	const raw: Record<string, unknown> = isRecord(error) ? error : {};
-	const problemTitle = typeof raw.title === "string" ? raw.title : undefined;
+	// The classified problem is redacted; the original error is left out
+	// (as `cause`) when it quoted credentials, so read the problem from it.
+	const raw: Record<string, unknown> =
+		isC8ctlError(error) && error.problem
+			? error.problem
+			: isRecord(error)
+				? error
+				: {};
+	const problemTitle =
+		typeof raw.title === "string" ? redactText(raw.title) : undefined;
 	const isUserFixable = problemTitle === "INVALID_ARGUMENT";
 	const shouldContinue =
 		continueOnError || (continueOnUserError && isUserFixable);
@@ -574,14 +589,16 @@ function handleDeploymentError(
 			: undefined;
 	const messageFieldTitle =
 		typeof raw.message === "string" ? raw.message : undefined;
-	const title =
+	const title = redactText(
 		problemTitle ??
-		networkTitle ??
-		errorInstanceTitle ??
-		messageFieldTitle ??
-		"Unknown error (unexpected error format; re-run with increased logging or check network configuration).";
+			networkTitle ??
+			errorInstanceTitle ??
+			messageFieldTitle ??
+			"Unknown error (unexpected error format; re-run with increased logging or check network configuration).",
+	);
 
-	const detail = typeof raw.detail === "string" ? raw.detail : undefined;
+	const detail =
+		typeof raw.detail === "string" ? redactText(raw.detail) : undefined;
 	const status = typeof raw.status === "number" ? raw.status : undefined;
 
 	// HTTP 413 is raised by the cluster ingress (body-size limit), not the

@@ -52,6 +52,19 @@ c8 init plugin
 cd c8ctl-plugin-myplugin
 ```
 
+### A valid long package name is accepted
+
+This 202-character package name is valid. Its generated directory name exceeds
+214 characters, but the npm package-name limit applies only to the manifest name.
+
+```sh
+c8 init plugin aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+```
+
+```expect contains
+Plugin scaffolding created successfully!
+```
+
 ## Phase 2: errors
 
 ### An existing directory is not overwritten
@@ -82,16 +95,69 @@ exit: 1
 Plugin name cannot be empty.
 ```
 
-### manual: a name that is not a valid npm package name is rejected
+### A name that is not a valid npm package name is rejected
 
 ```sh
 c8 init plugin "bad name"
 ```
 
-The command fails with exit code 1 and creates no directory; so do names with
-`/`, `..` or upper-case letters (`c8 init plugin ../escaped`,
-`c8 init plugin My_Plugin`). Today all of them create a scaffold: known bug
-https://github.com/camunda/c8ctl/issues/1247.
+exit: 1
+
+```expect contains stderr
+is not a valid npm package name
+```
+
+### A name with a path is rejected
+
+```sh
+c8 init plugin ../escaped
+```
+
+exit: 1
+
+```expect contains stderr
+is not a valid npm package name
+```
+
+### An upper-case name is rejected
+
+```sh
+c8 init plugin My_Plugin
+```
+
+exit: 1
+
+```expect contains stderr
+is not a valid npm package name
+```
+
+### A name with a leading underscore is rejected
+
+The scaffold's `package.json` uses the name without the `c8ctl-plugin-`
+prefix, so it must be a valid package name on its own: no leading `.` or `_`,
+and not a reserved or Node.js built-in module name.
+
+```sh
+c8 init plugin _demo
+```
+
+exit: 1
+
+```expect contains stderr
+"_demo" is not a valid npm package name
+```
+
+### A reserved name is rejected
+
+```sh
+c8 init plugin node_modules
+```
+
+exit: 1
+
+```expect contains stderr
+"node_modules" is not a valid npm package name
+```
 
 ## Phase 3: use the scaffold
 

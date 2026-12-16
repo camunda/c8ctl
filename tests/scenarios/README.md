@@ -138,8 +138,10 @@ are skipped.
 `tests/unit/scenario-coverage.test.ts` (a unit test, no cluster) requires every
 curated `verb:resource` in `COMMAND_REGISTRY`, and each of its flags except the
 global ones, to be used by some scenario command. Entries without a scenario yet
-are listed in `coverage-allowlist.json`, which may only shrink: when a scenario
-covers an entry, remove it from the list. Generated `cluster-api` and `hub`
+are listed in `coverage-allowlist/`, one file per command (`<verb>-<resource>.json`,
+e.g. `get-form.json`, a sorted JSON array), so parallel scenario PRs edit
+different files. The list may only shrink: when a scenario
+covers an entry, remove it, and delete a file once it is empty. Generated `cluster-api` and `hub`
 operations are out of scope.
 
 ## CI

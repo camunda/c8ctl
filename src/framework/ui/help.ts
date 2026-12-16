@@ -17,6 +17,7 @@ import {
 	describeCatalogOrigin,
 	hubApiCatalog,
 	isRefreshableApiCatalog,
+	isVersionNewer,
 	sanitizeTerminalText,
 } from "../../utils/index.ts";
 import {
@@ -1560,7 +1561,17 @@ function catalogJson(origin: CatalogOrigin) {
 	};
 }
 
-export function apiEntryJson(catalog: ApiCatalog, c: ApiCommand) {
+/**
+ * One command's catalog entry. `fieldVersions` adds the versions of its body
+ * fields by dotted path (`bodyFieldsAddedInVersion`); the resource level
+ * leaves them out to stay small, and an operation's detail lists them per
+ * body field and nested ones in `nestedBodyFieldsAddedInVersion`.
+ */
+export function apiEntryJson(
+	catalog: ApiCatalog,
+	c: ApiCommand,
+	{ fieldVersions = false }: { fieldVersions?: boolean } = {},
+) {
 	return {
 		command: [catalog.namespace, ...c.command].join(" "),
 		aliases: c.aliases.map((a) => [catalog.namespace, ...a].join(" ")),
@@ -1570,11 +1581,17 @@ export function apiEntryJson(catalog: ApiCatalog, c: ApiCommand) {
 		summary: c.summary,
 		positionals: c.positionals,
 		flags: [
-			...c.queryFlags.map((q) => ({
-				name: q.flag,
-				queryParam: q.param,
-				required: q.required,
-			})),
+			...c.queryFlags.map((q) => {
+				const added = c.params.find(
+					(p) => p.name === q.param && p.in === "query",
+				)?.addedInVersion;
+				return {
+					name: q.flag,
+					queryParam: q.param,
+					required: q.required,
+					...(added && { addedInVersion: added }),
+				};
+			}),
 			...(c.hasBody
 				? [{ name: "body", required: false, multipart: c.multipart }]
 				: []),
@@ -1587,7 +1604,44 @@ export function apiEntryJson(catalog: ApiCatalog, c: ApiCommand) {
 		],
 		audience: c.audience,
 		...(c.addedInVersion && { addedInVersion: c.addedInVersion }),
+		...(fieldVersions &&
+			c.bodyFieldVersions && {
+				bodyFieldsAddedInVersion: c.bodyFieldVersions,
+			}),
 	};
+}
+
+/**
+ * The body field versions `bodyFields` cannot show: nested fields (and any
+ * top-level field without a flag), as `nestedBodyFieldsAddedInVersion`.
+ * A field no newer than its parent (or its operation) is left out.
+ */
+function nestedFieldVersions(c: ApiCommand) {
+	const versions = c.bodyFieldVersions ?? {};
+	const shown = new Set(
+		c.bodyFlags.filter((f) => f.addedInVersion).map((f) => f.field),
+	);
+	// The version a field inherits: its nearest versioned parent's, else the
+	// operation's. A field no newer than that says nothing new.
+	const inherited = (path: string): string | undefined => {
+		for (
+			let i = path.lastIndexOf(".");
+			i > 0;
+			i = path.lastIndexOf(".", i - 1)
+		) {
+			const v = versions[path.slice(0, i)];
+			if (v) return v;
+		}
+		return c.addedInVersion;
+	};
+	const rest = Object.entries(versions).filter(([path, v]) => {
+		if (shown.has(path)) return false;
+		const floor = inherited(path);
+		return !floor || isVersionNewer(v, floor) !== false;
+	});
+	return rest.length > 0
+		? { nestedBodyFieldsAddedInVersion: Object.fromEntries(rest) }
+		: {};
 }
 
 /** A positional's parameter: a path parameter, else a query parameter it binds. */
@@ -1608,7 +1662,7 @@ function queryFlagsOf(c: ApiCommand) {
 }
 
 /** The full operation detail for `--help --json` on one command. */
-function apiDetailJson(c: ApiCommand) {
+export function apiDetailJson(c: ApiCommand) {
 	return {
 		parameters: c.positionals
 			.map((name) => {
@@ -1641,7 +1695,9 @@ function apiDetailJson(c: ApiCommand) {
 			required: f.required,
 			json: f.json,
 			...(f.description && { description: f.description }),
+			...(f.addedInVersion && { addedInVersion: f.addedInVersion }),
 		})),
+		...nestedFieldVersions(c),
 		...(c.response && { response: c.response }),
 		bodyPrecedence: "--body wins over body field flags on conflict",
 		fields:
@@ -1654,6 +1710,7 @@ function docFields(doc: ApiParamDoc | undefined) {
 		...(doc?.type && { type: doc.type }),
 		...(doc?.description && { description: doc.description }),
 		...(doc?.example !== undefined && { example: doc.example }),
+		...(doc?.addedInVersion && { addedInVersion: doc.addedInVersion }),
 	};
 }
 
@@ -1663,13 +1720,32 @@ function exampleText(value: unknown): string {
 
 /** The lines of a schema field tree, indented by depth. */
 function fieldTreeLines(
+	catalog: ApiCatalog,
 	fields: readonly ApiSchemaField[],
 	indent: string,
 ): string[] {
 	return fields.flatMap((f) => [
-		`${indent}${f.name}${f.required ? "*" : ""}  ${f.type}${f.description ? `  ${firstLine(f.description)}` : ""}`,
-		...(f.fields ? fieldTreeLines(f.fields, `${indent}  `) : []),
+		`${indent}${f.name}${f.required ? "*" : ""}  ${f.type}${sinceText(catalog, f.addedInVersion)}${f.description ? `  ${firstLine(f.description)}` : ""}`,
+		...(f.fields ? fieldTreeLines(catalog, f.fields, `${indent}  `) : []),
 	]);
+}
+
+/** The versions `--help` lists under body field `field`, by dotted path. */
+function nestedVersionsOf(c: ApiCommand, field: string): [string, string][] {
+	return Object.entries(
+		nestedFieldVersions(c).nestedBodyFieldsAddedInVersion ?? {},
+	).filter(([path]) => path.startsWith(`${field}.`));
+}
+
+/** The short version note of a field or parameter, e.g. `  (Camunda 8.10+)`. */
+export function sinceText(
+	catalog: ApiCatalog,
+	version: string | undefined,
+): string {
+	if (!version) return "";
+	return catalog.versionProduct
+		? `  (${catalog.versionProduct} ${version}+)`
+		: `  (version ${version}+)`;
 }
 
 function firstLine(text: string): string {
@@ -1721,7 +1797,7 @@ function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
 		lines.push("", "  Parameters:");
 		for (const p of params) {
 			lines.push(
-				`    ${p.label}${p.required ? " (required)" : ""}${p.doc?.type ? `  ${p.doc.type}` : ""}${p.doc?.description ? `  ${firstLine(p.doc.description)}` : ""}`,
+				`    ${p.label}${p.required ? " (required)" : ""}${p.doc?.type ? `  ${p.doc.type}` : ""}${sinceText(catalog, p.doc?.addedInVersion)}${p.doc?.description ? `  ${firstLine(p.doc.description)}` : ""}`,
 			);
 			if (p.doc?.example !== undefined) {
 				lines.push(`        Example: ${exampleText(p.doc.example)}`);
@@ -1735,8 +1811,11 @@ function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
 		);
 		for (const f of c.bodyFlags) {
 			lines.push(
-				`    --${f.flag} <${f.json ? "json" : f.type}>${f.required ? " (required)" : ""}  ${f.type}${f.description ? `  ${firstLine(f.description)}` : ""}`,
+				`    --${f.flag} <${f.type === "union" ? "json|string" : f.json ? "json" : f.type}>${f.required ? " (required)" : ""}  ${f.type}${sinceText(catalog, f.addedInVersion)}${f.description ? `  ${firstLine(f.description)}` : ""}`,
 			);
+			for (const [path, version] of nestedVersionsOf(c, f.field)) {
+				lines.push(`        ${path}${sinceText(catalog, version)}`);
+			}
 		}
 	}
 	if (c.hasBody) {
@@ -1752,7 +1831,7 @@ function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
 	if (c.response) {
 		lines.push("", `  Response (${c.response.type}; * = required):`);
 		if (c.response.fields)
-			lines.push(...fieldTreeLines(c.response.fields, "    "));
+			lines.push(...fieldTreeLines(catalog, c.response.fields, "    "));
 	}
 	lines.push(
 		"",
@@ -1811,7 +1890,7 @@ export function showApiHelp(
 			...(refreshed && { catalog: catalogJson(refreshed.origin) }),
 			...(words.length > 0 && !match && { resource: words[0] }),
 			commands: commands.map((c) => ({
-				...apiEntryJson(catalog, c),
+				...apiEntryJson(catalog, c, { fieldVersions: words.length === 0 }),
 				...(match && apiDetailJson(c)),
 				...(refreshed?.notInSdk.has(c.operationId) && { inSdk: false }),
 			})),

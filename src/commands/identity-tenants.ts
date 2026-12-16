@@ -10,8 +10,6 @@ import {
 	deleteTenantRequest,
 	getTenant,
 	getTenantRequest,
-	listTenants,
-	listTenantsRequest,
 	searchTenants,
 	searchTenantsRequest,
 } from "../services/index.ts";
@@ -33,9 +31,13 @@ function row(t: {
  * List all tenants
  */
 export const listTenantsCommand = defineServiceCommand("list", "tenant", {
-	toInput: (_flags, _args, scope) => ({ limit: scope.limit }),
-	dryRun: { command: "list tenants", request: listTenantsRequest },
-	service: listTenants,
+	toInput: (flags, _args, scope) => ({
+		tenant: flags.tenantId,
+		name: flags.name,
+		limit: scope.limit,
+	}),
+	dryRun: { command: "list tenants", request: searchTenantsRequest },
+	service: searchTenants,
 	render: ({ items }) => ({
 		kind: "list",
 		items: items.map(row),

@@ -18,6 +18,10 @@ export const listUserTasksCommand = defineServiceCommand("list", "user-task", {
 	toInput: (flags, _args, scope) => ({
 		state: flags.state,
 		assignee: flags.assignee,
+		processInstanceKey: flags.processInstanceKey,
+		processDefinitionKey: flags.processDefinitionKey,
+		elementId: flags.elementId,
+		iassignee: flags.iassignee,
 		all: scope.all,
 		between: scope.between,
 		dateField: scope.dateField,

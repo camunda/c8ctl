@@ -38,6 +38,7 @@ import {
 	validateVersionFlag,
 	wildcardToRegex,
 } from "../utils/index.ts";
+import { rejectDateRangeFlags } from "./process-definitions.ts";
 
 export {
 	API_DEFAULT_PAGE_SIZE,
@@ -110,6 +111,7 @@ export const searchProcessDefinitionsCommand = defineCommand(
 	"search",
 	"process-definition",
 	async (ctx, flags, _args) => {
+		rejectDateRangeFlags(ctx);
 		const { logger } = ctx;
 		const processDefinitionId =
 			flags.id || flags.processDefinitionId || flags.bpmnProcessId;
@@ -607,6 +609,8 @@ export const searchVariablesCommand = defineCommand(
 			iname: flags.iname,
 			ivalue: flags.ivalue,
 			fullValue: flags.fullValue,
+			between: ctx.between,
+			dateField: ctx.dateField,
 			limit: ctx.limit,
 		};
 
@@ -857,12 +861,18 @@ export const searchMessageSubscriptionsCommand = defineCommand(
 		if (flags.state) {
 			criteria.push(formatCriterion("state", flags.state));
 		}
+		if (ctx.between) {
+			const field = ctx.dateField ?? "lastUpdatedDate";
+			criteria.push(`'${field}' between "${ctx.between}"`);
+		}
 
 		const input = {
 			processInstanceKey: flags.processInstanceKey,
 			messageName: flags.messageName,
 			correlationKey: flags.correlationKey,
 			state: flags.state,
+			between: ctx.between,
+			dateField: ctx.dateField,
 			limit: ctx.limit,
 		};
 

@@ -28,6 +28,7 @@ import {
 	getPluginCommandsInfo,
 	type PluginCommandInfo,
 } from "../plugins/plugin-loader.ts";
+import { resolveCommandWords } from "./help-levels.ts";
 import { HELP_TOPICS } from "./help-topics.ts";
 
 // ─── Typed helpers (same pattern as help.ts) ─────────────────────────────────
@@ -428,6 +429,16 @@ function generateBashCompletion(): string {
 	const resourceVars: string[] = [];
 	const caseBranches: string[] = [];
 
+	for (const [alias, targets] of sharedAliases(verbInfos)) {
+		const varName = `alias_${alias.replace(/-/g, "_")}_resources`;
+		resourceVars.push(
+			`  local ${varName}="${[...new Set(targets.flatMap((t) => t.resources))].join(" ")}"`,
+		);
+		caseBranches.push(
+			`        ${casePattern([alias])})\n          COMPREPLY=( $(compgen -W "\${${varName}}" -- "\${cur}") )\n          ;;`,
+		);
+	}
+
 	for (const v of verbInfos) {
 		if (v.verb === "help") {
 			// Help completes to verbs/topics, not resources
@@ -608,6 +619,17 @@ function generateZshCompletion(): string {
 
 	// Per-verb resource case branches
 	const resourceCases: string[] = [];
+	for (const [alias, targets] of sharedAliases(verbInfos)) {
+		const entries = targets.flatMap((t) =>
+			t.resources.map(
+				(r) =>
+					`            '${r}:${escZsh(capitalize(t.verb))} ${resourceDisplayName(r)}'`,
+			),
+		);
+		resourceCases.push(
+			`        ${casePattern([alias])})\n          resources=(\n${entries.join("\n")}\n          )\n          _describe 'resource' resources\n          ;;`,
+		);
+	}
 	for (const v of verbInfos) {
 		if (v.verb === "help") {
 			const entries = helpResources.map(
@@ -959,6 +981,23 @@ function generateFishCompletion(): string {
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+/**
+ * Aliases that name more than one verb (`rm` → remove and unload), with
+ * those verbs. Shell `case` takes the first matching branch, so these get a
+ * branch of their own, emitted first, offering every target's resources.
+ */
+function sharedAliases(verbInfos: VerbInfo[]): [string, VerbInfo[]][] {
+	const byAlias = new Map<string, VerbInfo[]>();
+	for (const v of verbInfos) {
+		if (completesFiles(v) || v.resources.length === 0) continue;
+		for (const a of v.aliases) byAlias.set(a, [...(byAlias.get(a) ?? []), v]);
+	}
+	return [...byAlias].filter(
+		([alias, targets]) =>
+			targets.length > 1 && !verbInfos.some((v) => v.verb === alias),
+	);
+}
 
 /** Every (verb form, resource, words) triple of the verbs' resource words. */
 function resourceWordEntries(verbInfos: VerbInfo[]) {
@@ -1425,6 +1464,86 @@ function scanFlagTableFor(verb: string | undefined): Record<string, FlagDef> {
 	return table;
 }
 
+/** Whether `word` names a reachable plugin or extension namespace (not a built-in verb). */
+function isPluginNamespace(word: string): boolean {
+	if (getCommandDef(word)) return false;
+	return (
+		registryEntries().some(([name]) => name === word) ||
+		getPluginCommandsInfo().some((p) => p.commandName === word)
+	);
+}
+
+function unique(values: readonly string[]): string[] {
+	return [...new Set(values)];
+}
+
+/**
+ * The verb and resource the first two words name, as help resolves them
+ * (`resolveCommandWords`): aliases are resource-aware and the resource may
+ * come first (`pi search`). Words that name no built-in verb (plugins,
+ * extensions, passthrough verbs) are taken as `verb resource`.
+ */
+function commandPair(
+	infos: readonly VerbInfo[],
+	first: string | undefined,
+	second: string | undefined,
+): { verb: string | undefined; resource: string | undefined } {
+	if (first === undefined) return { verb: undefined, resource: undefined };
+	const isVerb = infos.some(
+		(v) => v.verb === first || v.aliases.includes(first),
+	);
+	// A plugin or extension namespace keeps its own subcommands, even ones
+	// named like a built-in verb (`cluster list`).
+	if (isPluginNamespace(first)) return { verb: first, resource: second };
+	const resolved = resolveCommandWords(first, second);
+	if (resolved?.resource === first && second !== undefined) {
+		// Resource first. When `first` is a verb itself (`list extension`),
+		// help already validated the swap; otherwise the verb must take it
+		// (else `pi search` is not a command help would describe).
+		const info = infos.find((v) => v.verb === resolved.verb);
+		if (info !== undefined && (isVerb || info.resources.includes(first)))
+			return { verb: resolved.verb, resource: first };
+	}
+	const swapped = resolved?.resource === first && second !== undefined;
+	return {
+		verb:
+			resolved !== undefined && !swapped
+				? resolved.verb
+				: resolveVerbAlias(first, second),
+		resource: second,
+	};
+}
+
+/**
+ * Flags valid before the resource for the word at the verb position: the
+ * verb's, or every target's for a multi-target alias (`rm`). A resource in
+ * the verb position (`pi search`) has only the global flags before the
+ * verb, as dispatch and `--help` parse it.
+ */
+function scanFlagTableForWord(
+	infos: readonly VerbInfo[],
+	word: string | undefined,
+): Record<string, FlagDef> {
+	const sources =
+		word === undefined || infos.some((v) => v.verb === word)
+			? []
+			: infos.filter((v) => v.aliases.includes(word)).map((v) => v.verb);
+	if (sources.length < 2) return scanFlagTableFor(word);
+	const table: Record<string, FlagDef> = {};
+	for (const v of sources) {
+		for (const [name, flag] of Object.entries(scanFlagTableFor(v))) {
+			const prior = table[name];
+			table[name] =
+				prior?.enum && flag.enum
+					? { ...flag, enum: { ...prior.enum, ...flag.enum } }
+					: prior?.enum
+						? prior
+						: flag;
+		}
+	}
+	return table;
+}
+
 function enumValues(def: FlagDef | undefined): string[] {
 	return def?.enum ? Object.values(def.enum) : [];
 }
@@ -1455,13 +1574,11 @@ export function completeTokens(
 			const name = token.replace(/^-+/, "");
 			// Before the resource is seen, any of the verb's resource flags may
 			// appear (`search --state ACTIVE pi`), like parseVerbArgs.
+			const pair = commandPair(infos, positionals[0], positionals[1]);
 			const table =
 				positionals.length < 2
-					? scanFlagTableFor(positionals[0])
-					: flagTableFor(
-							resolveVerbAlias(positionals[0] ?? "", positionals[1]),
-							positionals[1],
-						);
+					? scanFlagTableForWord(infos, positionals[0])
+					: flagTableFor(pair.verb, pair.resource);
 			const def =
 				table[name] ??
 				Object.values(table).find(
@@ -1473,22 +1590,21 @@ export function completeTokens(
 		positionals.push(token);
 	}
 	const rawVerb = positionals[0];
-	// Resource-aware alias resolution, like dispatch: `rm plugin` → `unload`.
-	const resolvedVerb =
-		rawVerb !== undefined
-			? resolveVerbAlias(rawVerb, positionals[1])
-			: undefined;
+	// Resolve the verb and resource like help does: aliases
+	// (`rm plugin` → `unload`) and either word order (`pi search`).
+	const pair = commandPair(infos, rawVerb, positionals[1]);
 	const verbInfo =
-		rawVerb !== undefined
-			? (infos.find((v) => v.verb === resolvedVerb) ??
-				infos.find((v) => v.verb === rawVerb || v.aliases.includes(rawVerb)))
+		pair.verb !== undefined
+			? infos.find((v) => v.verb === pair.verb)
 			: undefined;
-	const verb = verbInfo?.verb ?? rawVerb;
-	const resource = positionals[1];
+	const verb = verbInfo?.verb ?? pair.verb;
+	const resource = pair.resource;
 	const table = flagTableFor(verb, resource);
 	// A flag's value may come before the resource (`search --state AC`).
 	const valueTable =
-		resource === undefined ? { ...scanFlagTableFor(verb), ...table } : table;
+		resource === undefined
+			? { ...scanFlagTableForWord(infos, rawVerb), ...table }
+			: table;
 	const result = (
 		position: CompletionQueryResult["position"],
 		candidates: CompletionCandidate[],
@@ -1546,6 +1662,19 @@ export function completeTokens(
 				})),
 			);
 		}
+		// A multi-target alias (`rm`): the resources of every verb it names.
+		const aliasTargets = infos.filter(
+			(v) => rawVerb !== undefined && v.aliases.includes(rawVerb),
+		);
+		if (!infos.some((v) => v.verb === rawVerb) && aliasTargets.length > 1) {
+			return result("resource", [
+				...unique(aliasTargets.flatMap((v) => v.resources)).map((value) => ({
+					value,
+					kind: "resource" as const,
+				})),
+				...flagsAtEmpty,
+			]);
+		}
 		// `run` takes a required file path as its first argument.
 		if (verbInfo && (completesFiles(verbInfo) || verbInfo.verb === "run")) {
 			return result("resource", flagsAtEmpty, true);
@@ -1557,6 +1686,40 @@ export function completeTokens(
 			})),
 			...flagsAtEmpty,
 		]);
+	}
+	// `help <verb> ` offers its resources, `help <resource> ` the verbs that
+	// take it — the forms `c8ctl help` resolves.
+	if (verb === "help") {
+		const topic = positionals[1] ?? "";
+		const candidates: CompletionCandidate[] = [];
+		if (positionals.length === 2) {
+			// Every verb the word names (`rm` → remove and unload).
+			const topicInfos = infos.filter(
+				(v) =>
+					v.verb === topic ||
+					v.verb === resolveCommandWords(topic)?.verb ||
+					v.aliases.includes(topic),
+			);
+			for (const value of unique(topicInfos.flatMap((v) => v.resources)))
+				candidates.push({ value, kind: "resource" });
+			const topicVerb = topicInfos[0]?.verb;
+			// A plugin/extension topic is that namespace's help, not resource help.
+			const ownedByNamespace = isPluginNamespace(topic);
+			for (const v of infos) {
+				if (
+					!ownedByNamespace &&
+					v.verb !== topicVerb &&
+					v.resources.includes(topic) &&
+					resolveCommandWords(topic, v.verb)?.verb === v.verb
+				)
+					candidates.push({
+						value: v.verb,
+						kind: "verb",
+						description: v.description,
+					});
+			}
+		}
+		return result("argument", [...candidates, ...flagsAtEmpty]);
 	}
 	const canonical =
 		resource !== undefined ? (RESOURCE_ALIASES[resource] ?? resource) : "";

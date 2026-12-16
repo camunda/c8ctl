@@ -18,7 +18,7 @@ const { tag, posts } = Astro.props;
 <Base title={`#${tag}`} section="blog">
 	<div class="wrap narrow">
 		<h1 class="page-title">Posts tagged #{tag}</h1>
-		<ul class="post-list">
+		<ul class="post-list" role="list">
 			{
 				posts.map((p) => (
 					<li>
@@ -29,6 +29,6 @@ const { tag, posts } = Astro.props;
 				))
 			}
 		</ul>
-		<p><a href={url("blog/")}>&larr; All posts</a></p>
+		<p class="back back-bottom"><a href={url("blog/")}>&larr; All posts</a></p>
 	</div>
 </Base>

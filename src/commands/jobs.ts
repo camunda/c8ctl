@@ -33,6 +33,9 @@ export const listJobsCommand = defineServiceCommand("list", "jobs", {
 	toInput: (flags, _args, scope) => ({
 		state: flags.state,
 		type: flags.type,
+		processInstanceKey: flags.processInstanceKey,
+		processDefinitionKey: flags.processDefinitionKey,
+		itype: flags.itype,
 		between: scope.between,
 		dateField: scope.dateField,
 		limit: scope.limit,

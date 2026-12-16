@@ -92,6 +92,62 @@ Profile 'envprofile' added (from environment)
 Base URL: http://from-env.example.com/v2
 ```
 
+### Credentials in a base URL are not echoed
+
+```sh
+CAMUNDA_BASE_URL=http://demo:canary-pw-1345@creds.example.com/v2 c8 add profile credsprofile --from-env
+```
+
+```expect contains
+Profile 'credsprofile' added (from environment)
+```
+
+```expect not-contains
+canary-pw-1345
+```
+
+### Credentials in a base URL are not echoed in JSON mode
+
+```sh
+CAMUNDA_BASE_URL=http://demo:canary-pw-1345@creds.example.com/v2 c8 add profile credsjson --from-env --json
+```
+
+```expect not-contains
+canary-pw-1345
+```
+
+```expect not-contains stderr
+canary-pw-1345
+```
+
+```expect contains stderr
+Base URL:
+```
+
+### Listing profiles hides base URL credentials
+
+```sh
+c8 list profiles
+```
+
+```expect contains
+credsprofile
+```
+
+```expect not-contains
+canary-pw-1345
+```
+
+### Listing profiles in JSON mode hides base URL credentials
+
+```sh
+c8 list profiles --json
+```
+
+```expect not-contains
+canary-pw-1345
+```
+
 ### A profile needs a name
 
 ```sh
@@ -178,45 +234,60 @@ c8 list profiles --all
 envprofile
 ```
 
-### manual: --limit limits the number of profiles
+### --limit limits the number of profiles
 
 ```sh
-c8 list profiles --limit 1
+c8 list profiles --limit 1 --json
 ```
 
-Exactly one profile is listed. Known bug: every profile is listed, the flag
-is ignored (https://github.com/camunda/c8ctl/issues/1251).
+```expect json-length
+1
+```
 
-### manual: --sortBy, --asc and --desc sort the profiles
+### --sortBy and --asc sort the profiles
 
 ```sh
-c8 list profiles --sortBy Name --asc
+c8 list profiles --sortBy Name --asc --limit 1 --json
 ```
 
-The profiles are listed sorted by name (`dev`, `envprofile`, `gateway`,
-`local`, `prod`, `staging`). Known bug: the flags are ignored and the profiles are
-listed in the order they were added
-(https://github.com/camunda/c8ctl/issues/1251).
+The first profile by name is `credsjson` (of `credsjson`, `credsprofile`,
+`dev`, `envprofile`, `gateway`, `local`, `prod`, `staging`).
 
-### manual: --desc sorts the profiles in reverse
+```expect json
+[{"Name": "credsjson"}]
+```
+
+```expect json-length
+1
+```
+
+### --desc sorts the profiles in reverse
 
 ```sh
-c8 list profiles --sortBy Name --desc
+c8 list profiles --sortBy Name --desc --limit 1 --json
 ```
 
-The profiles are listed sorted by name in reverse order (`staging`, `prod`,
-`local`, `gateway`, `envprofile`, `dev`). Known bug: the flags are ignored
-(https://github.com/camunda/c8ctl/issues/1251).
+```expect json
+[{"Name": "staging"}]
+```
 
-### manual: --between and --dateField are rejected for profiles
+```expect json-length
+1
+```
+
+### --between and --dateField are rejected for profiles
 
 ```sh
 c8 list profiles --between 2024-01-01..2024-12-31 --dateField created
 ```
 
-Profiles have no dates, so the command fails with an error that says the
-flags do not apply to profiles. Known bug: the flags are ignored and every
-profile is listed (https://github.com/camunda/c8ctl/issues/1251).
+Profiles have no dates, so the command fails.
+
+exit: 1
+
+```expect contains stderr
+profiles have no date fields
+```
 
 ## Phase 3: use and which
 
@@ -482,6 +553,25 @@ c8 remove profile local
 Profile 'local' removed
 ```
 
+### Remove the credential profiles
+
+```sh
+c8 remove profile credsprofile
+```
+
+```expect contains
+Profile 'credsprofile' removed
+```
+
+### Remove the JSON credential profile
+
+```sh
+c8 remove profile credsjson
+```
+
+```expect contains
+Profile 'credsjson' removed
+```
 ### With no profiles, list hints at the add profile command
 
 `C8CTL_MODELER_DIR` points at a directory without Modeler connections, so
@@ -506,9 +596,8 @@ c8 remove profile --none
 ```
 
 With `prod` active (`c8 use profile prod`), `remove profile --none` clears the active profile (its flag help says "Clear
-active profile"), like `c8 use profile --none`, and `which profile` shows
-no active profile. Known bug: the flag is ignored and the command fails with
-"Profile name required" (https://github.com/camunda/c8ctl/issues/1252).
+active profile"), like `c8 use profile --none`, printing `Session profile
+cleared`, and `which profile` shows no active profile. No profile is removed.
 
 ### manual: Remove a profile interactively
 

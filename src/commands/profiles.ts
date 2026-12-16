@@ -6,6 +6,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import {
+	C8ctlError,
 	c8ctl,
 	clearActiveProfile,
 	DEFAULT_PROFILE,
@@ -18,7 +19,10 @@ import {
 	type Profile,
 	parseEnvFile,
 	parseHeaderFlags,
+	redactUrl,
 	resolveEnvBaseUrl,
+	type SortOrder,
+	sortTableData,
 } from "../core/index.ts";
 import { confirm, defineCommand, select } from "../framework/index.ts";
 import {
@@ -30,10 +34,36 @@ import {
 } from "../services/index.ts";
 
 /**
+ * A base URL safe to print: one that may carry credentials, a query or a
+ * fragment is redacted; any other is shown as stored.
+ */
+function safeUrl(url: string): string {
+	return /[@?#]/.test(url) ? redactUrl(url) : url;
+}
+
+/**
  * List all profiles (c8ctl + Modeler)
  */
-async function listProfiles(): Promise<void> {
+interface ListProfilesOptions {
+	sortBy?: string;
+	sortOrder?: SortOrder;
+	limit?: number;
+	all?: boolean;
+	between?: string;
+	dateField?: string;
+}
+
+async function listProfiles(options: ListProfilesOptions = {}): Promise<void> {
 	const logger = getLogger();
+	// Profiles have no dates, so a date filter cannot apply: reject it rather
+	// than silently listing every profile.
+	if (options.between !== undefined || options.dateField !== undefined) {
+		throw new C8ctlError(
+			"invalid-input",
+			"list profiles does not support --between or --dateField: profiles have no date fields",
+			{ field: options.between !== undefined ? "between" : "dateField" },
+		);
+	}
 	const { items: profiles } = await listProfilesService({}, {});
 
 	if (profiles.length === 0) {
@@ -48,12 +78,12 @@ async function listProfiles(): Promise<void> {
 		return;
 	}
 
-	interface ProfileTableRow {
+	type ProfileTableRow = {
 		Name: string;
 		URL: string;
 		Tenant: string;
 		Source: string;
-	}
+	};
 
 	// Mark the profile the session resolves to, as commands do: a
 	// `modeler:<name>` session resolves to the profile that took the
@@ -63,12 +93,21 @@ async function listProfiles(): Promise<void> {
 		activeProfile == null
 			? undefined
 			: (getProfileOrModeler(activeProfile)?.name ?? activeProfile);
-	const tableData: ProfileTableRow[] = profiles.map((profile) => ({
-		Name: profile.name === activeName ? `* ${profile.name}` : profile.name,
-		URL: profile.baseUrl || "(not set)",
+	const rows: ProfileTableRow[] = profiles.map((profile) => ({
+		Name: profile.name,
+		URL: profile.baseUrl ? safeUrl(profile.baseUrl) : "(not set)",
 		Tenant: profile.tenantId || "<default>",
 		Source: profile.source === "modeler" ? "Modeler" : "c8ctl",
 	}));
+	// Sort on the plain names, before the active marker is added.
+	const sorted = sortTableData(rows, options.sortBy, logger, options.sortOrder);
+	const limited =
+		options.all || options.limit === undefined
+			? sorted
+			: sorted.slice(0, options.limit);
+	const tableData = limited.map((row) =>
+		row.Name === activeName ? { ...row, Name: `* ${row.Name}` } : row,
+	);
 
 	logger.table(tableData);
 
@@ -173,7 +212,7 @@ async function addProfile(
 		}
 		await save(profile);
 		logger.success(`Profile '${name}' added (from ${options.envFile})`);
-		logger.info(`  Base URL: ${profile.baseUrl}`);
+		logger.info(`  Base URL: ${safeUrl(profile.baseUrl)}`);
 		logger.info(`  Auth: ${describeAuth(profile)}`);
 	} else if (options.fromEnv) {
 		// --from-env: read from current process environment
@@ -191,7 +230,7 @@ async function addProfile(
 		}
 		await save(profile);
 		logger.success(`Profile '${name}' added (from environment)`);
-		logger.info(`  Base URL: ${profile.baseUrl}`);
+		logger.info(`  Base URL: ${safeUrl(profile.baseUrl)}`);
 		logger.info(`  Auth: ${describeAuth(profile)}`);
 	} else {
 		// Manual flags
@@ -249,7 +288,8 @@ async function removeProfile(name: string): Promise<void> {
 function whichProfile(): void {
 	const logger = getLogger();
 	// The profile name is the command's answer, so --quiet keeps it.
-	const say = (message: string) => logger.info(message, { essential: true });
+	const say = (message: string) =>
+		logger.info(message, { essential: true, stream: "stdout" });
 	const active = c8ctl.activeProfile;
 	if (!active) {
 		const hasBaseUrl = !!resolveEnvBaseUrl();
@@ -281,8 +321,20 @@ export const whichProfileCommand = defineCommand(
 export const removeProfileCommand = defineCommand(
 	"remove",
 	"profile",
-	async (ctx, _flags, args) => {
+	async (ctx, flags, args) => {
 		let name = args.name;
+
+		if (flags.none) {
+			if (name) {
+				throw new Error(
+					"Cannot combine a profile name with --none. Usage: c8 remove profile --none",
+				);
+			}
+			// Clear the session's active profile, like `c8 use profile --none`
+			clearActiveProfile();
+			getLogger().success("Session profile cleared");
+			return { kind: "none" };
+		}
 
 		if (!name) {
 			// No name provided — show interactive picker (c8ctl profiles only)
@@ -297,7 +349,7 @@ export const removeProfileCommand = defineCommand(
 				message: "Which profile do you want to remove?",
 				options: profiles.map((p) => ({
 					label: p.name,
-					description: p.baseUrl || "(no URL)",
+					description: p.baseUrl ? safeUrl(p.baseUrl) : "(no URL)",
 					value: p.name,
 				})),
 			});
@@ -354,7 +406,18 @@ export const addProfileCommand = defineCommand(
 	},
 );
 
-export const listProfileCommand = defineCommand("list", "profile", async () => {
-	await listProfiles();
-	return { kind: "none" };
-});
+export const listProfileCommand = defineCommand(
+	"list",
+	"profile",
+	async (ctx) => {
+		await listProfiles({
+			sortBy: ctx.sortBy,
+			sortOrder: ctx.sortOrder,
+			limit: ctx.limit,
+			all: ctx.all,
+			between: ctx.between,
+			dateField: ctx.dateField,
+		});
+		return { kind: "none" };
+	},
+);

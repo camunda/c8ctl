@@ -6,10 +6,11 @@ on:
   pull_request:
     branches: [ main ]
     # No `labeled` trigger: every label (area/*, needs-triage, ...) would cancel
-    # the in-flight run and re-run the matrix. `ci:full-macos` takes effect on the
-    # next push or reopen
+    # the in-flight run and re-run the matrix. `ci:full-macos` and
+    # `ci:full-matrix` take effect on the next push or reopen
     types: [ opened, synchronize, reopened ]
-  # A merge queue on main needs `Tests passed` (test-gate) on merge-group refs.
+  # The merge queue runs the full unit-test matrix (all OSes) on the commit
+  # that will land on main; `Tests passed` (test-gate) must report there.
   # Agentic jobs are gated on inputs.agentic_task, which is empty here, so they skip.
   merge_group:
     types: [ checks_requested ]
@@ -188,10 +189,46 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  unit-oses:
+    name: Select unit-test OSes
+    # A pull request runs Linux only unless it changes platform-sensitive
+    # code or is labelled `ci:full-matrix` (scripts/select-unit-oses.ts);
+    # the merge queue and every other event run all three OSes. A caller's
+    # `os` input (release.yml) wins over the selection.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      oses: ${{ steps.select.outputs.oses }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          # The PR merge commit and its first parent (the base) for the diff
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - id: select
+        name: Select OSes
+        env:
+          EVENT: ${{ github.event_name }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
+          else
+            : > "$RUNNER_TEMP/changed.txt"
+          fi
+          oses=$(node --experimental-strip-types scripts/select-unit-oses.ts --event "$EVENT" --labels "$LABELS" < "$RUNNER_TEMP/changed.txt")
+          echo "oses=$oses" >> "$GITHUB_OUTPUT"
+
   unit-test:
     name: Unit Test (Node ${{ matrix.node }} / ${{ matrix.os }} / shard ${{ matrix.shard }})
-    needs: [agentic-revision, lint, typecheck, build]
-    if: ${{ !cancelled() && needs.lint.result == 'success' && needs.typecheck.result == 'success' && needs.build.result == 'success' && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
+    needs: [agentic-revision, lint, typecheck, build, unit-oses]
+    if: ${{ !cancelled() && needs.unit-oses.result == 'success' && needs.lint.result == 'success' && needs.typecheck.result == 'success' && needs.build.result == 'success' && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
     runs-on: ${{ matrix.os }}
     # Safety net, not a fix: a shard normally takes a few minutes (Windows is
     # the slowest). A hung test fails the job quickly instead of running until
@@ -203,7 +240,12 @@ jobs:
       fail-fast: false
       matrix:
         node: [22, 24, 26]
-        os: ${{ fromJSON(inputs.os || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        # From the unit-oses job: a pull request runs Linux only unless it
+        # changes platform-sensitive code or is labelled `ci:full-matrix`; the
+        # merge queue, schedule, manual and automation runs use all three OSes.
+        # A caller (release.yml) may pass its own list. Every push to main is
+        # released, so macOS and Windows are tested before a change reaches main.
+        os: ${{ fromJSON(inputs.os || needs.unit-oses.outputs.oses) }}
         shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']
         # macOS runners are scarce: a pull request runs macOS on
         # Node 26 only. The merge queue, the weekly schedule, manual runs and
@@ -217,11 +259,16 @@ jobs:
           ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
           persist-credentials: false
 
-      # The scenario coverage guard compares the allow-list with the PR's base.
+      # The scenario coverage guard compares the allow-list with the base
+      # branch in every run mode (PR, merge queue, schedule, automation runs).
       - name: Fetch base branch
         shell: bash
-        if: ${{ github.event_name == 'pull_request' }}
-        run: git fetch --no-tags --depth=1 origin "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
+        env:
+          BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref || 'main' }}
+        run: |
+          base="${BASE_REF#refs/heads/}"
+          git fetch --no-tags --depth=1 origin "+refs/heads/${base}:refs/remotes/origin/${base}"
+          echo "C8CTL_COVERAGE_BASE=${base}" >> "$GITHUB_ENV"
 
       - name: Setup Node.js ${{ matrix.node }}
         uses: actions/setup-node@v7
@@ -264,7 +311,13 @@ jobs:
       fail-fast: false
       matrix:
         node: [22, 24, 26]
-        camunda: ['8.8', '8.9', '8.10']
+        camunda: ['8.8', '8.9', '8.10', 'alpha']
+        # The latest Camunda alpha (assets/c8/alpha) is less stable than a
+        # release, so it runs only on the weekly schedule and on manual runs,
+        # not on PRs, the merge queue or agentic runs. Its
+        # CAMUNDA_VERSION is `alpha`, which the tests' version gates treat
+        # as the newest.
+        exclude: ${{ fromJSON((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.agentic_task == '')) && '[]' || '[{"camunda":"alpha"}]') }}
         os: [ubuntu-latest]
         shard: ['1/3', '2/3', '3/3']
 
@@ -469,7 +522,7 @@ jobs:
   test-gate:
     name: Tests passed
     if: always()
-    needs: [lint, typecheck, architecture, build, unit-test, integration-test]
+    needs: [lint, typecheck, architecture, build, unit-oses, unit-test, integration-test]
     runs-on: ubuntu-latest
     permissions: {}
     steps:

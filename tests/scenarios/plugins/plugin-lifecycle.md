@@ -1,5 +1,5 @@
 ---
-fixtures: plugins/js-plugin, plugins/plugin-with-flags, plugins/tarballs
+fixtures: plugins/js-plugin, plugins/plugin-with-flags, plugins/not-a-plugin, plugins/plugin-depending-on-not-a-plugin, plugins/tarballs
 ---
 
 # Plugin lifecycle: load, list, upgrade, downgrade, sync, unload, doctor
@@ -100,6 +100,112 @@ exit: 1
 Invalid URL format. Accepted URL formats include file://, https://, git://
 ```
 
+### load --from a source with credentials never prints the password
+
+The source URL's password is redacted from both output streams, also when the
+install fails (nothing listens on port 9, so npm cannot fetch it).
+
+```sh
+c8 load plugin --from https://user:s3cretPassw0rd@127.0.0.1:9/p.tgz
+```
+
+exit: 1
+
+```expect contains
+Loading plugin from: https://***@127.0.0.1:9/p.tgz
+```
+
+```expect not-contains stdout
+s3cretPassw0rd
+```
+
+```expect not-contains stderr
+s3cretPassw0rd
+```
+
+### load --from a package that is not a c8ctl plugin fails
+
+A package without the `c8ctl` or `c8ctl-plugin` keyword is refused, removed
+from the store again and not registered.
+
+```sh
+c8 load plugin --from {{cwdUrl}}/plugins/not-a-plugin
+```
+
+exit: 1
+
+```expect contains stderr
+c8ctl-test-not-a-plugin is not a c8ctl plugin
+```
+
+```expect contains stderr
+It was not registered
+```
+
+### The refused package is not listed
+
+```sh
+c8 list plugin
+```
+
+```expect contains
+No c8ctl plugins installed
+```
+
+### A refused package a registered plugin depends on stays in the store
+
+When a registered plugin depends on the refused package, npm keeps the package
+in the store for that plugin. c8ctl says so instead of reporting a failed
+cleanup.
+
+```sh
+c8 load plugin --from {{cwdUrl}}/plugins/plugin-depending-on-not-a-plugin
+```
+
+```expect contains
+Plugin loaded successfully from URL [Key: {{cwdUrl}}/plugins/plugin-depending-on-not-a-plugin]
+```
+
+### Loading the refused package reports it as retained
+
+```sh
+c8 load plugin --from {{cwdUrl}}/plugins/not-a-plugin
+```
+
+exit: 1
+
+```expect contains stderr
+c8ctl-test-not-a-plugin is not a c8ctl plugin
+```
+
+```expect contains stderr
+it stays in the plugin store because a registered plugin depends on it
+```
+
+```expect not-contains stderr
+removing it from the plugin store failed
+```
+
+### Unloading the dependent plugin empties the store again
+
+```sh
+c8 unload plugin c8ctl-plugin-test-depends-on-not-a-plugin
+```
+
+```expect contains
+Plugin unloaded successfully [Key: c8ctl-plugin-test-depends-on-not-a-plugin]
+```
+
+### The store is empty after the unload
+
+```sh
+c8 list plugin
+```
+
+```expect contains
+No c8ctl plugins installed
+```
+
 ### load --from a local directory
 
 ```sh
@@ -187,25 +293,43 @@ c8 list plugin --all
 @c8ctl/sample-js-plugin
 ```
 
-### manual: list sorts, limits and filters by install date
+### list sorts in descending order and limits the rows
 
 ```sh
-c8 list plugin --sortBy Name --desc --limit 1 --between 2001-01-01..2002-01-01 --dateField installedAt
+c8 list plugin --sortBy Name --desc --limit 1 --json
 ```
 
-The output is sorted by name in descending order, shows one row, and only
-plugins installed in 2001 (none). Today the flags are accepted and ignored, and
-`--asc` gives the same order as `--desc`: known bug
-https://github.com/camunda/c8ctl/issues/1246.
+```expect json
+[{"Name": "c8ctl-plugin-test-flags"}]
+```
 
-### manual: list sorts in ascending order
+```expect json-length
+1
+```
+
+### list sorts in ascending order
 
 ```sh
-c8 list plugin --sortBy Name --asc
+c8 list plugin --sortBy Name --asc --limit 1 --json
 ```
 
-The plugins are sorted by name in ascending order, the opposite of the
-previous step. Known bug https://github.com/camunda/c8ctl/issues/1246.
+```expect json
+[{"Name": "@c8ctl/sample-js-plugin"}]
+```
+
+```expect json-length
+1
+```
+
+### list filters by install date
+
+```sh
+c8 list plugin --between 2001-01-01..2002-01-01 --dateField installedAt --json
+```
+
+```expect json-length
+0
+```
 
 ### doctor lists the loaded plugins and their flag collisions
 

@@ -25,6 +25,7 @@ import {
 	type SpecJson,
 	schemaFields,
 	schemaType,
+	withoutFieldVersions,
 } from "../utils/index.ts";
 
 const HTTP_METHODS = [
@@ -168,9 +169,10 @@ function responseShape(doc: Json, op: Json): ApiResponseShape | undefined {
 		const s = resolveSchema(doc, schema, refs);
 		if (!s) continue;
 		const fields = schemaFields(doc, schema, [], 0);
+		const bare = fields && withoutFieldVersions(fields);
 		return {
 			type: schemaType(doc, s),
-			...(fields && fields.length > 0 && { fields }),
+			...(bare && bare.length > 0 && { fields: bare }),
 		};
 	}
 	return undefined;
@@ -281,6 +283,27 @@ function everyObjectAccepted(
 				acceptsEveryObject(doc, value[0], state)
 			);
 		}
+		// Empty property maps and lists restrict nothing.
+		if (key === "properties" || key === "patternProperties") {
+			return (
+				isRecord(value) &&
+				!Array.isArray(value) &&
+				Object.values(value).every(acceptsEveryValue)
+			);
+		}
+		if (key === "required") {
+			// Read-only required properties bind responses only (OpenAPI 3.0).
+			return (
+				Array.isArray(value) &&
+				requestRequiredNames(
+					doc,
+					schema,
+					value.filter((r): r is string => typeof r === "string"),
+				).length === 0 &&
+				value.every((r) => typeof r === "string")
+			);
+		}
+		if (key === "minProperties") return value === 0;
 		if (key === "additionalProperties") {
 			// Only a schema accepting every JSON value (`true`, `{}`) leaves
 			// extra properties unrestricted: they may be of any type.
@@ -296,6 +319,29 @@ function everyObjectAccepted(
 			);
 		}
 		return false;
+	});
+}
+
+/**
+ * The `required` names a request must send. OpenAPI 3.0 applies `required`
+ * on a read-only property to responses only, so such a property need not
+ * be sent in a request.
+ */
+function requestRequiredNames(
+	doc: Json,
+	schema: Record<string, unknown>,
+	required: readonly string[],
+): string[] {
+	if (refSiblingsApply(doc)) return [...required];
+	const props =
+		isRecord(schema.properties) && !Array.isArray(schema.properties)
+			? schema.properties
+			: {};
+	return required.filter((name) => {
+		const prop = Object.hasOwn(props, name)
+			? deref(doc, props[name])
+			: undefined;
+		return !(isRecord(prop) && prop.readOnly === true);
 	});
 }
 
@@ -372,6 +418,21 @@ function objectAccepted(
 	) {
 		return false;
 	}
+	if (!objectKeywordsSatisfiable(doc, schema)) return false;
+	// `oneOf` needs exactly one branch to match: two branches that each
+	// accept every object leave no object matching only one.
+	const one = schema.oneOf;
+	if (Array.isArray(one) && one.length > 1) {
+		const state: EveryObjectState = {
+			visiting: new Set(),
+			done: new Map(),
+			acceptsVisiting: visiting,
+			acceptsDone: done,
+		};
+		if (one.filter((s) => acceptsEveryObject(doc, s, state)).length > 1) {
+			return false;
+		}
+	}
 	const all = schema.allOf;
 	if (
 		Array.isArray(all) &&
@@ -388,6 +449,53 @@ function objectAccepted(
 		) {
 			return false;
 		}
+	}
+	return true;
+}
+
+/**
+ * Whether the object keywords of one schema leave some object valid: a
+ * required property that is forbidden (`false`, or absent from
+ * `properties` with `additionalProperties: false`), or property counts
+ * no object can meet, make the schema accept no object.
+ */
+function objectKeywordsSatisfiable(
+	doc: Json,
+	schema: Record<string, unknown>,
+): boolean {
+	const props: Record<string, unknown> =
+		isRecord(schema.properties) && !Array.isArray(schema.properties)
+			? schema.properties
+			: {};
+	const closed = schema.additionalProperties === false;
+	// An empty `patternProperties` map admits no names, like an absent one.
+	const patterns =
+		isRecord(schema.patternProperties) &&
+		!Array.isArray(schema.patternProperties) &&
+		Object.keys(schema.patternProperties).length > 0;
+	const required = Array.isArray(schema.required)
+		? [...new Set(schema.required.filter((r) => typeof r === "string"))]
+		: [];
+	for (const name of required) {
+		const prop = Object.hasOwn(props, name) ? props[name] : undefined;
+		if (prop === false) return false;
+		// `patternProperties` may admit the name; assume it does (fail open
+		// toward showing the command).
+		if (prop === undefined && closed && !patterns) return false;
+	}
+	const min =
+		typeof schema.minProperties === "number" ? schema.minProperties : 0;
+	const max =
+		typeof schema.maxProperties === "number"
+			? schema.maxProperties
+			: Number.POSITIVE_INFINITY;
+	const requestRequired = requestRequiredNames(doc, schema, required);
+	if (min > max || requestRequired.length > max) return false;
+	// A closed schema without `patternProperties` allows only its listed
+	// properties (those not set to `false`).
+	if (closed && !patterns) {
+		const allowed = Object.values(props).filter((p) => p !== false).length;
+		if (min > allowed) return false;
 	}
 	return true;
 }

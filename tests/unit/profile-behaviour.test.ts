@@ -50,6 +50,178 @@ describe("CLI behavioural: list profiles", () => {
 		}
 	});
 
+	describe("list flags", () => {
+		async function withProfiles(
+			run: (env: Record<string, string>) => Promise<void>,
+		): Promise<void> {
+			const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-list-flags-"));
+			try {
+				const env = {
+					C8CTL_DATA_DIR: dataDir,
+					C8CTL_MODELER_DIR: join(dataDir, "no-modeler"),
+				};
+				for (const name of ["b", "a", "c"]) {
+					const added = await c8WithEnv(
+						env,
+						"add",
+						"profile",
+						name,
+						"--baseUrl",
+						`http://${name}/v2`,
+					);
+					assert.strictEqual(added.status, 0, `stderr: ${added.stderr}`);
+				}
+				await run(env);
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		}
+
+		function names(stdout: string): string[] {
+			const rows: unknown = JSON.parse(stdout);
+			assert.ok(Array.isArray(rows), stdout);
+			return rows.map((row: { Name: string }) => row.Name);
+		}
+
+		test("--limit limits the profiles listed", async () => {
+			await withProfiles(async (env) => {
+				const result = await c8WithEnv(
+					env,
+					"list",
+					"profiles",
+					"--limit",
+					"2",
+					"--json",
+				);
+				assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+				assert.strictEqual(names(result.stdout).length, 2);
+			});
+		});
+
+		test("--all takes precedence over --limit", async () => {
+			await withProfiles(async (env) => {
+				const result = await c8WithEnv(
+					env,
+					"list",
+					"profiles",
+					"--all",
+					"--limit",
+					"1",
+					"--json",
+				);
+				assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+				assert.deepStrictEqual(names(result.stdout).sort(), [
+					"a",
+					"b",
+					"c",
+					"local",
+				]);
+			});
+		});
+
+		test("--sortBy with --asc and --desc sorts the profiles", async () => {
+			await withProfiles(async (env) => {
+				const asc = await c8WithEnv(
+					env,
+					"list",
+					"profiles",
+					"--sortBy",
+					"Name",
+					"--asc",
+					"--json",
+				);
+				assert.strictEqual(asc.status, 0, `stderr: ${asc.stderr}`);
+				assert.deepStrictEqual(names(asc.stdout), ["a", "b", "c", "local"]);
+				const desc = await c8WithEnv(
+					env,
+					"list",
+					"profiles",
+					"--sortBy",
+					"Name",
+					"--desc",
+					"--json",
+				);
+				assert.strictEqual(desc.status, 0, `stderr: ${desc.stderr}`);
+				assert.deepStrictEqual(names(desc.stdout), ["local", "c", "b", "a"]);
+			});
+		});
+
+		test("the active marker does not change the plain-name sort order", async () => {
+			await withProfiles(async (env) => {
+				// given: "local" is active; "* local" would sort first if the
+				// marker were added before sorting
+				const used = await c8WithEnv(env, "use", "profile", "local");
+				assert.strictEqual(used.status, 0, `stderr: ${used.stderr}`);
+
+				// when
+				const asc = await c8WithEnv(
+					env,
+					"list",
+					"profiles",
+					"--sortBy",
+					"Name",
+					"--asc",
+					"--json",
+				);
+
+				// then
+				assert.strictEqual(asc.status, 0, `stderr: ${asc.stderr}`);
+				assert.deepStrictEqual(names(asc.stdout), ["a", "b", "c", "* local"]);
+			});
+		});
+
+		test("the active marker does not change which rows --limit keeps", async () => {
+			await withProfiles(async (env) => {
+				// given
+				const used = await c8WithEnv(env, "use", "profile", "local");
+				assert.strictEqual(used.status, 0, `stderr: ${used.stderr}`);
+
+				// when
+				const limited = await c8WithEnv(
+					env,
+					"list",
+					"profiles",
+					"--sortBy",
+					"Name",
+					"--asc",
+					"--limit",
+					"2",
+					"--json",
+				);
+				const limitedDesc = await c8WithEnv(
+					env,
+					"list",
+					"profiles",
+					"--sortBy",
+					"Name",
+					"--desc",
+					"--limit",
+					"2",
+					"--json",
+				);
+
+				// then
+				assert.strictEqual(limited.status, 0, `stderr: ${limited.stderr}`);
+				assert.deepStrictEqual(names(limited.stdout), ["a", "b"]);
+				assert.strictEqual(
+					limitedDesc.status,
+					0,
+					`stderr: ${limitedDesc.stderr}`,
+				);
+				assert.deepStrictEqual(names(limitedDesc.stdout), ["* local", "c"]);
+			});
+		});
+
+		test("--between and --dateField are rejected", async () => {
+			const between = await c8("list", "profiles", "--between", "2024-01-01..");
+			assert.strictEqual(between.status, 1);
+			assert.match(between.stderr, /profiles have no date fields/);
+			const dateField = await c8("list", "profiles", "--dateField", "x");
+			assert.strictEqual(dateField.status, 1);
+			assert.match(dateField.stderr, /profiles have no date fields/);
+		});
+	});
+
 	/**
 	 * List profiles with a `modeler:Local` session, the given Modeler
 	 * connections and c8ctl profiles; returns the names of the marked rows.
@@ -352,6 +524,70 @@ describe("CLI behavioural: renamed active profile", () => {
 
 			// then
 			assert.ok(!result.stderr.includes("renamed"), `stderr: ${result.stderr}`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+// ─── remove profile --none ──────────────────────────────────────────────────
+
+describe("CLI behavioural: remove profile --none", () => {
+	function dataDirWithActive(): string {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-remove-none-"));
+		writeFileSync(
+			join(dir, "profiles.json"),
+			JSON.stringify({
+				profiles: [{ name: "dev", baseUrl: "https://dev.example.com" }],
+			}),
+		);
+		writeFileSync(
+			join(dir, "session.json"),
+			JSON.stringify({ activeProfile: "dev", outputMode: "text" }),
+		);
+		return dir;
+	}
+
+	test("clears the active profile and keeps the profile", async () => {
+		const dir = dataDirWithActive();
+		try {
+			// when
+			const result = await c8WithEnv(
+				{ C8CTL_DATA_DIR: dir },
+				"remove",
+				"profile",
+				"--none",
+			);
+			const which = await c8WithEnv(
+				{ C8CTL_DATA_DIR: dir },
+				"which",
+				"profile",
+			);
+			const list = await c8WithEnv({ C8CTL_DATA_DIR: dir }, "list", "profiles");
+
+			// then
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.ok(
+				`${result.stdout}${result.stderr}`.includes("Session profile cleared"),
+			);
+			assert.ok(!which.stdout.includes("dev"), `which: ${which.stdout}`);
+			assert.ok(list.stdout.includes("dev"), `list: ${list.stdout}`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("fails when combined with a profile name", async () => {
+		const dir = dataDirWithActive();
+		try {
+			const result = await c8WithEnv(
+				{ C8CTL_DATA_DIR: dir },
+				"remove",
+				"profile",
+				"dev",
+				"--none",
+			);
+			assert.strictEqual(result.status, 1, `stdout: ${result.stdout}`);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
