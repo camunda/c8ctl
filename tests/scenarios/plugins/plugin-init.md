@@ -118,6 +118,34 @@ exit: 1
 is not a valid npm package name
 ```
 
+### A name with a leading underscore is rejected
+
+The scaffold's `package.json` uses the name without the `c8ctl-plugin-`
+prefix, so it must be a valid package name on its own: no leading `.` or `_`,
+and not a reserved or Node.js built-in module name.
+
+```sh
+c8 init plugin _demo
+```
+
+exit: 1
+
+```expect contains stderr
+"_demo" is not a valid npm package name
+```
+
+### A reserved name is rejected
+
+```sh
+c8 init plugin node_modules
+```
+
+exit: 1
+
+```expect contains stderr
+"node_modules" is not a valid npm package name
+```
+
 ## Phase 3: use the scaffold
 
 ### manual: the scaffold builds, loads and runs

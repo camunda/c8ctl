@@ -327,7 +327,17 @@ describe("round-3 framework prefix: plugins", () => {
 		);
 	});
 
-	for (const bad of ["bad name", "../escaped", "My_Plugin"]) {
+	// The last four pass a character check on the prefixed directory name but
+	// are invalid as the scaffold's package.json name (the unprefixed suffix).
+	for (const bad of [
+		"bad name",
+		"../escaped",
+		"My_Plugin",
+		".demo",
+		"_demo",
+		"node_modules",
+		"http",
+	]) {
 		test(`\`c8 init plugin ${bad}\` → 'Failed to init plugin' + 'not a valid npm package name'`, async () => {
 			const result = await c8("init", "plugin", bad);
 			assertFrameworkFailure(
