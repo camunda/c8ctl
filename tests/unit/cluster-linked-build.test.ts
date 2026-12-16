@@ -227,9 +227,13 @@ describe("Cluster Plugin – linked local builds", () => {
 			);
 			assert.strictEqual(cachedVersion, null);
 			assert.match(note ?? "", /^A real start would refuse: /);
+			// On Windows a junction to a regular file does not make the reads
+			// throw: the launcher lookup just finds nothing there.
 			assert.match(
 				note ?? "",
-				/is a malformed link .*Remove it with "c8ctl cluster delete 8\.10\.0"/,
+				process.platform === "win32"
+					? /is (a malformed link .*Remove it with "c8ctl cluster delete 8\.10\.0"|linked to a local build, but no c8run launcher was found there)/
+					: /is a malformed link .*Remove it with "c8ctl cluster delete 8\.10\.0"/,
 			);
 		}
 	});
