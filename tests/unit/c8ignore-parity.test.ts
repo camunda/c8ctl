@@ -760,6 +760,48 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		],
 	},
 	{
+		name: "a range ends in [ even before a POSIX class name ([a-[:digit:]].bpmn)",
+		patterns: ["[a-[:digit:]].bpmn"],
+		expect: [
+			["a.bpmn", false],
+			["1.bpmn", false],
+			["a].bpmn", true],
+			["g].bpmn", true],
+			["b].bpmn", false],
+		],
+	},
+	{
+		name: "a range ends in [ in a negated class ([!A-[:digit:]].bpmn)",
+		patterns: ["[!A-[:digit:]].bpmn"],
+		expect: [
+			["1.bpmn", false],
+			["Z.bpmn", false],
+			["1].bpmn", true],
+			["a].bpmn", true],
+			["Z].bpmn", false],
+			["d].bpmn", false],
+		],
+	},
+	{
+		name: "an escaped range start before [:name: ([\\A-[:digit:]].bpmn)",
+		patterns: ["[\\A-[:digit:]].bpmn"],
+		expect: [
+			["Z.bpmn", false],
+			["Z].bpmn", true],
+			["1].bpmn", false],
+		],
+	},
+	{
+		name: "a - after a range is literal before a POSIX class ([a-c-[:digit:]].bpmn)",
+		patterns: ["[a-c-[:digit:]].bpmn"],
+		expect: [
+			["b.bpmn", true],
+			["1.bpmn", true],
+			["-.bpmn", true],
+			["b].bpmn", false],
+		],
+	},
+	{
 		name: "escaped - in a negated class ([!.\\-]*/)",
 		patterns: ["[!.\\-]*/"],
 		expect: [

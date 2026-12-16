@@ -591,7 +591,8 @@ function endsWithLiteralHyphen(content: string): boolean {
 		// A `[:name:]` class cannot start a range, so a `-` after it is literal.
 		const isNamedClass = content[k] === "[" && content[k + 1] === ":";
 		if (!isNamedClass && content[next] === "-" && next + 1 < content.length) {
-			k = term(next + 1);
+			// A range ends in a single character, never a `[:name:]` class.
+			k = content[next + 1] === "\\" ? next + 3 : next + 2;
 		} else {
 			k = next;
 		}
@@ -603,20 +604,45 @@ function endsWithLiteralHyphen(content: string): boolean {
  * Index of the `]` closing the bracket expression that opens at `start`, or -1.
  * A `]` right after `[`, `[!` or `[^` is literal, a backslash escapes the next
  * character, and `[:name:]` (also `[.x.]`, `[=x=]`) is skipped as a whole.
+ * The end of a range is a single character, as in git: in `[a-[:digit:]]`
+ * the `[` ends the range `a-[` and the first `]` closes the class.
  */
 function classEnd(segment: string, start: number): number {
 	let j = start + 1;
 	if (segment[j] === "!" || segment[j] === "^") j++;
-	if (segment[j] === "]") j++;
+	// Whether the previous term was a single character, which a `-` turns
+	// into a range start.
+	let afterChar = false;
+	if (segment[j] === "]") {
+		j++;
+		afterChar = true;
+	}
 	for (; j < segment.length; j++) {
 		const c = segment[j];
-		if (c === "\\") {
+		if (
+			c === "-" &&
+			afterChar &&
+			j + 1 < segment.length &&
+			segment[j + 1] !== "]"
+		) {
 			j++;
+			if (segment[j] === "\\") j++;
+			afterChar = false;
+		} else if (c === "\\") {
+			j++;
+			afterChar = true;
 		} else if (c === "[" && /[:.=]/.test(segment[j + 1] ?? "")) {
 			const end = segment.indexOf(`${segment[j + 1]}]`, j + 2);
-			if (end !== -1) j = end + 1;
+			if (end !== -1) {
+				j = end + 1;
+				afterChar = false;
+			} else {
+				afterChar = true;
+			}
 		} else if (c === "]") {
 			return j;
+		} else {
+			afterChar = true;
 		}
 	}
 	return -1;
