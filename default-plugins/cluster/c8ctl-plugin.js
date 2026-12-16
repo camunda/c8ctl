@@ -4501,11 +4501,21 @@ function versionsInvolvedInStop(cacheDir, attempts) {
   const versions = new Set(attempts.filter(({ processes }) => processes.size > 0).map(({ version }) => version));
   const record = readRunningClusterRecord(cacheDir);
   if (record) {
-    for (const { version, pid, signature } of recordedClusterPidSignatures(record).values()) {
-      if (version && recordedPidStatus(pid, signature) !== 'stale') versions.add(version);
+    // Top-level record PIDs first, then each recovery survivor once; skip the
+    // (on Windows, slow) identity lookup for a version already involved.
+    for (const pid of record.pids) {
+      if (
+        record.version &&
+        !versions.has(record.version) &&
+        recordedPidStatus(pid, record.signatures?.[pid]) !== 'stale'
+      ) {
+        versions.add(record.version);
+      }
     }
-    for (const survivor of livePidfileSurvivors(record)) {
-      if (survivor.version) versions.add(survivor.version);
+    for (const survivor of record.pidfileSurvivors ?? []) {
+      if (survivor.version && !versions.has(survivor.version) && pidfileSurvivorIsLive(survivor)) {
+        versions.add(survivor.version);
+      }
     }
   }
   return versions;

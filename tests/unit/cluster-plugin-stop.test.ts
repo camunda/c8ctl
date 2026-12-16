@@ -1249,6 +1249,62 @@ describe("Cluster Plugin – stopC8Run", () => {
 		}
 	});
 
+	test("selects no purge version when a marker-only PID of another version exits during c8run stop", {
+		skip: process.platform === "win32",
+	}, async () => {
+		const markerOnly = spawnIdleNode();
+		const pidfileProcess = spawnIdleNode();
+
+		try {
+			await Promise.all(
+				[markerOnly, pidfileProcess].map((child) => waitForChildStart(child)),
+			);
+			assert.ok(markerOnly.pid, "marker-only process must have a PID");
+			assert.ok(pidfileProcess.pid, "pidfile process must have a PID");
+
+			// Version A is tracked only in cluster.pids.
+			plugin.writeRunningClusterRecord(
+				tempDir,
+				await liveSelfRecord({ version: "8.9", pid: markerOnly.pid }),
+			);
+			writeFileSync(join(tempDir, "cluster.active"), "running");
+
+			// Version B's c8run stop waits for A to exit before it finishes.
+			const version = "8.10.1";
+			const installDir = join(tempDir, `c8run-${version}`, `c8run-${version}`);
+			const pidfile = join(installDir, "camunda.process");
+			mkdirSync(installDir, { recursive: true });
+			writeFileSync(pidfile, String(pidfileProcess.pid));
+			writeFileSync(
+				join(installDir, C8RUN_BINARY),
+				`#!/bin/sh\nkill -9 ${markerOnly.pid} ${pidfileProcess.pid}\nwhile kill -0 ${markerOnly.pid} 2>/dev/null; do sleep 0.05; done\nrm -f "${pidfile}"\nexit 0\n`,
+				{ mode: 0o755 },
+			);
+
+			const stoppedVersion = await plugin.stopC8Run(
+				{ cacheDir: tempDir, version },
+				false,
+				{ purge: true },
+			);
+
+			assert.strictEqual(
+				stoppedVersion,
+				null,
+				"a version that exited during the stop must still block the purge target",
+			);
+		} finally {
+			for (const child of [markerOnly, pidfileProcess]) {
+				if (child.pid && plugin.isPidAlive(child.pid)) {
+					try {
+						process.kill(child.pid, "SIGKILL");
+					} catch {
+						// already gone
+					}
+				}
+			}
+		}
+	});
+
 	test("does not select a purge version when reaped survivors span versions", async () => {
 		const first = spawnIdleNode();
 		const second = spawnIdleNode();
