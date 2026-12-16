@@ -795,7 +795,10 @@ export function prepareScenario(
 	// cluster's, or the scenario's own, aliases and OAuth settings
 	// included): the CLI ignores credential env vars once a profile is
 	// selected. They are resolved from the scenario-local env only.
-	const profileAuth = profileCredentials(env);
+	// Resolved only when a profile inherits the default URL, so invalid
+	// auth settings do not block scenarios that never use them.
+	const inherits = scenario.profiles.some((p) => !p.baseUrl);
+	const profileAuth = inherits ? profileCredentials(env) : undefined;
 	if (scenario.profiles.length > 0) {
 		writeFileSync(
 			join(dataDir, "profiles.json"),
@@ -881,6 +884,8 @@ export async function retryWithin<T>(
 	let last = first;
 	while (!done(last) && now() + intervalMs < deadline) {
 		await sleep(intervalMs);
+		// A pause that resumes late must not start an attempt past the budget.
+		if (now() >= deadline) break;
 		last = await attempt();
 	}
 	return last;

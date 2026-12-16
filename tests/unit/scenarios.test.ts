@@ -694,6 +694,25 @@ describe("scenario runner", () => {
 		});
 	});
 
+	test("invalid auth settings do not block scenarios without inheriting profiles", () => {
+		for (const profileLines of [[], ["profile: r http://other:8080/v2"]]) {
+			const text = [
+				"---",
+				...profileLines,
+				"env: CAMUNDA_AUTH_STRATEGY=invalid",
+				"---",
+				"### P",
+				"```sh",
+				"c8 help",
+				"```",
+				"",
+			].join("\n");
+			assert.doesNotThrow(() =>
+				prepareScenario(parseScenario("tests/scenarios/p.md", text), undefined),
+			);
+		}
+	});
+
 	test("profile credentials come from the given env only", () => {
 		const saved = process.env.CAMUNDA_USERNAME;
 		process.env.CAMUNDA_USERNAME = "parent";
@@ -740,6 +759,29 @@ describe("scenario runner", () => {
 		// 0.7 + (1 + 0.7) × 2 = 4.1 s; a third retry would start after 5.1 s.
 		assert.strictEqual(calls, 3);
 		assert.ok(clock <= 5000, `took ${clock} ms`);
+	});
+
+	test("a pause that resumes past the deadline starts no attempt", async () => {
+		let clock = 0;
+		let calls = 0;
+		const attempt = async () => {
+			calls++;
+			return false;
+		};
+		const last = await retryWithin(
+			attempt,
+			(r) => r,
+			false,
+			5000,
+			0,
+			1000,
+			() => clock,
+			async () => {
+				clock += 10_000; // the pause resumes late
+			},
+		);
+		assert.strictEqual(last, false);
+		assert.strictEqual(calls, 0);
 	});
 
 	test("the coverage guard needs its base ref in every CI run mode", () => {
