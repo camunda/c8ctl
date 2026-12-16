@@ -18,11 +18,12 @@ export const SKIP_SCAN_ROOTS = ["tests"];
 // to a call of something other than a test runner (`filter(out, { skip: fn })`):
 // that is an unrelated `skip` option. Objects stored in variables, spread or
 // passed to `test`/`it`/`describe`/`suite` (`t.test`, `test.only` too) still count, so
-// `const posixOnly = { skip: … }` cannot hide a skip.
+// `const posixOnly = { skip: … }` cannot hide a skip. `ltest` is the local
+// test wrapper used by plugin-limbo-adopt.test.ts.
 const SKIP_SITE =
 	/\b(?:skip|todo)\s*:|[{,]\s*(?:skip|todo)\s*(?=[,}])|\.(?:skip|todo)\s*\(/g;
 const RUNNER_CALLEE =
-	/(?:^|[^\w$.]|\.)(?:test|it|describe|suite)(?:\s*\.\s*(?:only|skip|todo))?\s*$/;
+	/(?:^|[^\w$.]|\.)(?:test|it|describe|suite|ltest)(?:\s*\.\s*(?:only|skip|todo))?\s*$/;
 
 /** Index of the `{` enclosing `at`, or -1. */
 function enclosingBrace(code: string, at: number): number {
@@ -68,7 +69,8 @@ function isRunnerArgument(code: string, brace: number): boolean {
 		if (c === ")" || c === "]" || c === "}") depth++;
 		else if (c === "(") {
 			if (depth === 0 && RUNNER_CALLEE.test(code.slice(0, k))) {
-				return !code.slice(k + 1, brace).includes("=>");
+				const runnerArgs = code.slice(k + 1, brace);
+				return !runnerArgs.includes("=>") && !/\bfunction\b/.test(runnerArgs);
 			}
 			if (depth > 0) depth--;
 		} else if ((c === "[" || c === "{") && depth > 0) depth--;

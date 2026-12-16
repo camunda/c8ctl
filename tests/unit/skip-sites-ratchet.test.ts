@@ -33,12 +33,13 @@ describe("skip-count ratchet", () => {
 					'test("a", { skip: true }, () => {});',
 					'test.skip("b", () => {});',
 					"t.todo('c'); describe(\"d\", { todo: 'x' });",
+					'ltest("e", { skip: true }, () => {});',
 					"// test.skip in a comment",
 					"/** { skip: true } in JSDoc */",
 					"const skipped = 1;",
 				].join("\n"),
 			),
-			4,
+			5,
 		);
 	});
 
@@ -96,6 +97,7 @@ describe("skip-count ratchet", () => {
 					"helper({ todo });",
 					't.test("x", { skip: true });',
 					'test("callback", () => filterOutput(out, { skip: isProgressLine }));',
+					'test("function callback", function () { filterOutput(out, { skip: isProgressLine }); });',
 					'describe("y", { timeout: 5, nested: { a: 1 }, skip }, () => {});',
 					"const posixOnly = { skip: isWin };",
 					'test("z", { ...(reason && { skip: reason }) }, () => {});',
