@@ -53,15 +53,17 @@ c8 list jobs --all --between 2026-01-01..2026-02-01 --dateField creationTime --a
 {"body": {"filter": {"creationTime": {"$gte": "2026-01-01T00:00:00.000Z", "$lte": "2026-02-01T23:59:59.999Z"}}}}
 ```
 
-### manual: list jobs filters by process instance, definition and case-insensitive type
+### list jobs filters by process instance, definition and case-insensitive type
 
-Known failing: https://github.com/camunda/c8ctl/issues/1245 (the flags are
-accepted but not sent). Check that the request body's `filter` contains
-`processInstanceKey` and `processDefinitionKey`, and that `--itype` narrows the
-listed jobs, as `search jobs` does.
+`--itype` narrows the listed jobs after the request, as `search jobs` does, so
+it is not in the body.
 
 ```sh
 c8 list jobs --processInstanceKey 2251799813685250 --processDefinitionKey 2251799813685249 --itype "SCENARIO-*" --dry-run
+```
+
+```expect json
+{"command": "list jobs", "body": {"filter": {"tenantId": "<default>", "processInstanceKey": "2251799813685250", "processDefinitionKey": "2251799813685249"}}}
 ```
 
 ## User tasks
@@ -120,15 +122,17 @@ c8 list ut --state COMPLETED --dry-run
 {"body": {"filter": {"state": "COMPLETED"}}}
 ```
 
-### manual: list user-task filters by process instance, definition, element and case-insensitive assignee
+### list user-task filters by process instance, definition, element and case-insensitive assignee
 
-Known failing: https://github.com/camunda/c8ctl/issues/1245 (the flags are
-accepted but not sent). Check that the request body's `filter` contains
-`processInstanceKey`, `processDefinitionKey` and `elementId`, and that
-`--iassignee` narrows the listed tasks, as `search user-task` does.
+`--iassignee` narrows the listed tasks after the request, as `search user-task`
+does, so it is not in the body.
 
 ```sh
 c8 list ut --processInstanceKey 2251799813685250 --processDefinitionKey 2251799813685249 --elementId review --iassignee "DEM*" --dry-run
+```
+
+```expect json
+{"command": "list user-tasks", "body": {"filter": {"tenantId": "<default>", "state": "CREATED", "processInstanceKey": "2251799813685250", "processDefinitionKey": "2251799813685249", "elementId": "review"}}}
 ```
 
 ## Incidents
@@ -228,16 +232,19 @@ c8 list incident --all --between 2026-01-01..2026-02-01 --dateField creationTime
 {"body": {"filter": {"creationTime": {"$gte": "2026-01-01T00:00:00.000Z", "$lte": "2026-02-01T23:59:59.999Z"}}}}
 ```
 
-### manual: list incident filters by error and process definition
+### list incident filters by error and process definition
 
-Known failing: https://github.com/camunda/c8ctl/issues/1245 (the flags are
-accepted but not sent). Check that the request body's `filter` contains
-`errorType`, `errorMessage`, `processDefinitionKey` and `processDefinitionId`
-(from `--processDefinitionId`, `--bpmnProcessId` or `--id`), and that `--iid`
-and `--ierrorMessage` narrow the listed incidents, as `search incident` does.
+`--processDefinitionId`, `--bpmnProcessId` and `--id` all set
+`processDefinitionId`. `--iid` and `--ierrorMessage` narrow the listed
+incidents after the request, as `search incident` does, so they are not in the
+body.
 
 ```sh
 c8 list inc --errorType JOB_NO_RETRIES --errorMessage boom --processDefinitionKey 2251799813685249 --processDefinitionId scenario-runtime-job --bpmnProcessId scenario-runtime-job --id scenario-runtime-job --iid "SCENARIO-*" --ierrorMessage "*BOOM*" --dry-run
+```
+
+```expect json
+{"command": "list incidents", "body": {"filter": {"tenantId": "<default>", "errorType": "JOB_NO_RETRIES", "errorMessage": "boom", "processDefinitionKey": "2251799813685249", "processDefinitionId": "scenario-runtime-job"}}}
 ```
 
 ## Variables
@@ -265,14 +272,19 @@ c8 search variables --iname "ORDER*" --ivalue "*a-1*" --desc --dry-run
 {"command": "search variables", "body": {"filter": {"tenantId": "<default>"}}}
 ```
 
-### manual: search variable filters by a date range
+### search variable rejects a date range
 
-Known failing: https://github.com/camunda/c8ctl/issues/1245 (`--between` and
-`--dateField` are accepted but not sent). Check that the request body's
-`filter` has a date range, or that the flags are rejected as not supported.
+Variables have no date field to filter on, so `--between` is rejected rather
+than ignored.
 
 ```sh
 c8 search variable --between 2026-01-01..2026-02-01 --dateField creationTime --dry-run
+```
+
+exit: 1
+
+```expect contains stderr
+--between is not supported for variables
 ```
 
 ## Message subscriptions
@@ -287,12 +299,15 @@ c8 search message-subscription --messageName scenario-runtime-payment --correlat
 {"command": "search message-subscription", "url": "http://test-cluster/v2/message-subscriptions/search", "body": {"filter": {"tenantId": "<default>", "messageName": "scenario-runtime-payment", "correlationKey": "order-1", "processInstanceKey": "2251799813685250", "messageSubscriptionState": "CREATED"}}}
 ```
 
-### manual: search message-subscription filters by a date range
+### search message-subscription filters by a date range
 
-Known failing: https://github.com/camunda/c8ctl/issues/1245 (`--between` and
-`--dateField` are accepted but not sent). Check that the request body's
-`filter` has a date range, or that the flags are rejected as not supported.
+The date range filters on `lastUpdatedDate` unless `--dateField` names
+another field.
 
 ```sh
 c8 search message-subscription --between 2026-01-01..2026-02-01 --dateField lastUpdatedDate --desc --dry-run
+```
+
+```expect json
+{"command": "search message-subscription", "body": {"filter": {"tenantId": "<default>", "lastUpdatedDate": {"$gte": "2026-01-01T00:00:00.000Z", "$lte": "2026-02-01T23:59:59.999Z"}}}}
 ```

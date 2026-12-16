@@ -1,0 +1,16 @@
+openapi: 3.0.3
+info:
+  title: Escape ftp server
+  version: "1"
+# The server URL carries an OSC sequence (ESC ] 0 ; ... BEL) that would set
+# the terminal title if c8ctl printed it unsanitized.
+servers:
+  - url: "ftp://example.com/p\e]0;HIJACKED\a"
+paths:
+  /things:
+    get:
+      operationId: searchThings
+      summary: List things
+      responses:
+        "200":
+          description: ok

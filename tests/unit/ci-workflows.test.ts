@@ -142,6 +142,19 @@ describe("CI workflows (#669)", () => {
 		}
 	});
 
+	test("unit tests run on Windows with the newest Node on every PR", () => {
+		const unit = jobBlock(read("test.yml"), "unit-test");
+		const nodes = /node: \[([^\]]+)\]/.exec(unit)?.[1];
+		assert.ok(nodes, "unit-test must set a node matrix");
+		const newest = Math.max(...nodes.split(",").map((n) => Number(n.trim())));
+		assert.match(unit, /"windows-latest"/);
+		// The PR exclude list may drop macOS legs, never a Windows one: npm
+		// store-mutation tests must see the newest Node's npm warnings there.
+		const exclude = /exclude: (.*)/.exec(unit)?.[1] ?? "";
+		assert.doesNotMatch(exclude, /windows/);
+		assert.ok(newest >= 26, `newest unit Node is ${newest}`);
+	});
+
 	test("macOS runs Node 26 only on PRs, the full matrix elsewhere", () => {
 		const workflow = read("test.yml");
 		assert.match(workflow, /^ {2}schedule:\n {4}- cron: /m);

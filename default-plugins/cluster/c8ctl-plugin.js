@@ -214,7 +214,14 @@ export async function resolveVersion(
   versionSpec,
   { preferLocal = false, offline = false, cacheDir, persist = true, includeRecoverable = false } = {},
 ) {
-  if (!isVersionAlias(versionSpec)) return versionSpec;
+  if (!isVersionAlias(versionSpec)) {
+    // start: a linked local build in a rolling minor line ("8.10") wins over
+    // the rolling download, so a developer's own build is what runs.
+    if (preferLocal && cacheDir && !includeRecoverable && isMinorVersionPattern(versionSpec)) {
+      return findLinkedAliasTarget(cacheDir, versionSpec, versionSpec) ?? versionSpec;
+    }
+    return versionSpec;
+  }
 
   // offline: commands that act only on local installs (stop) never query the
   // Download Center. Use the persisted mapping, then the bundled fallback.
@@ -224,7 +231,7 @@ export async function resolveVersion(
 
   // start: use cached alias if the version is installed (deterministic)
   if (preferLocal && cacheDir) {
-    const local = readLocalAliasMapping(cacheDir, versionSpec, { includeRecoverable });
+    const local = readLocalAliasMapping(cacheDir, versionSpec, { includeRecoverable, preferLinked: true });
     if (local) return local;
   }
 
@@ -242,10 +249,17 @@ export async function resolveVersion(
     if (preferLocal && cacheDir) {
       const installed = findInstalledAliasTarget(cacheDir, dynamic[versionSpec], versionSpec, {
         includeRecoverable,
+        preferLinked: true,
       });
       if (installed) return installed;
     }
     return dynamic[versionSpec];
+  }
+
+  // start, remote unavailable: a linked build in the bundled fallback's line still wins.
+  if (preferLocal && cacheDir && !includeRecoverable && _fallbackAliases[versionSpec]) {
+    const linked = findLinkedAliasTarget(cacheDir, _fallbackAliases[versionSpec], versionSpec);
+    if (linked) return linked;
   }
 
   // Remote unavailable — fall back to persisted alias if the version is installed
@@ -262,13 +276,14 @@ function getAliasMappingPath(cacheDir, alias) {
   return join(cacheDir, `alias-${alias}.resolved`);
 }
 
-function readLocalAliasMapping(cacheDir, alias, { includeRecoverable = false } = {}) {
+function readLocalAliasMapping(cacheDir, alias, { includeRecoverable = false, preferLinked = false } = {}) {
   const filePath = getAliasMappingPath(cacheDir, alias);
   if (!existsSync(filePath)) return null;
   try {
     // Only use the cached mapping if the version is actually installed
     return findInstalledAliasTarget(cacheDir, readFileSync(filePath, 'utf-8').trim(), alias, {
       includeRecoverable,
+      preferLinked,
     });
   } catch {
     return null;
@@ -283,7 +298,14 @@ function readLocalAliasMapping(cacheDir, alias, { includeRecoverable = false } =
  * build is a prerelease never counts — whether pinned ("c8run-8.10.0-alpha1")
  * or a rolling dir that still holds an alpha build ("c8run-8.10/c8run-8.10.0-alpha1").
  */
-function findInstalledAliasTarget(cacheDir, value, alias, { includeRecoverable = false } = {}) {
+function findInstalledAliasTarget(cacheDir, value, alias, { includeRecoverable = false, preferLinked = false } = {}) {
+  // preferLinked (start): a linked local build matching the target wins over
+  // any downloaded install. delete/purge never set it, so they keep their targets.
+  if (preferLinked && !includeRecoverable) {
+    const linked = findLinkedAliasTarget(cacheDir, value, alias);
+    if (linked) return linked;
+  }
+
   // includeRecoverable: also count an install that exists only as a recoverable
   // `.replaced-` backup, which the next sweep restores (#927). delete/purge
   // resolve with it so the alias names what they will act on after the sweep.
@@ -313,6 +335,50 @@ function findInstalledAliasTarget(cacheDir, value, alias, { includeRecoverable =
   }
 
   return null;
+}
+
+/**
+ * The linked local build that satisfies an alias or rolling target, or null.
+ * Precedence: a link named exactly `value`, then the highest linked version in
+ * the `value` minor line ("8.10.0-SNAPSHOT" for "8.10"); a GA version ranks
+ * above a prerelease of the same release ("8.10.0" over "8.10.0-alpha1").
+ * For `stable`, a linked prerelease build never counts. A link without a
+ * c8run launcher is skipped.
+ */
+export function findLinkedAliasTarget(cacheDir, value, alias) {
+  const accepts = (version) => {
+    if (!isLinkedInstall(cacheDir, version)) return false;
+    if (!isC8RunInstalled({ cacheDir, version })) return false;
+    const build = installedBuildName(cacheDir, version);
+    if (!build) return false;
+    if (alias !== 'stable') return true;
+    return !isPrereleaseBuild(build) && !installedPrereleaseBuild(cacheDir, version);
+  };
+  if (accepts(value)) return value;
+  if (!isMinorVersionPattern(value)) return null;
+  return (
+    getInstalledVersionsList(cacheDir)
+      .filter((v) => v.startsWith(`${value}.`) || v.startsWith(`${value}-`))
+      .sort((a, b) => compareLinkedVersions(b, a))
+      .find(accepts) ?? null
+  );
+}
+
+/**
+ * Order versions like semver: release components numerically, then a GA
+ * version above any prerelease of the same release.
+ */
+function compareLinkedVersions(a, b) {
+  const split = (v) => {
+    const i = v.indexOf('-');
+    return i === -1 ? [v, null] : [v.slice(0, i), v.slice(i + 1)];
+  };
+  const [relA, preA] = split(a);
+  const [relB, preB] = split(b);
+  const byRelease = relA.localeCompare(relB, undefined, { numeric: true });
+  if (byRelease !== 0) return byRelease;
+  if (preA === null || preB === null) return preA === preB ? 0 : preA === null ? 1 : -1;
+  return preA.localeCompare(preB, undefined, { numeric: true });
 }
 
 /** Test-only export of findInstalledAliasTarget. */
@@ -454,28 +520,37 @@ function describePrereleaseOnlyStable(cacheDir, version) {
  * refuses (before any download) when that would delete cluster data.
  */
 export function resolveCachedStartVersion(cacheDir, version, { requireGA = false } = {}) {
-  if (requireGA) {
+  // A linked local build (#623) is never downloaded, replaced or purged:
+  // mirror the checks a real start runs on it (ensureC8RunInstalled), and run
+  // them before the data-at-risk check, which would recommend a purge that a
+  // linked build refuses.
+  if (isLinkedInstall(cacheDir, version)) {
+    // A broken link (e.g. to a regular file) makes these lookups throw; the
+    // preview must still print, so report it as a refusal note.
+    try {
+      if (!isC8RunInstalled({ cacheDir, version })) {
+        return {
+          cachedVersion: null,
+          note: `A real start would refuse: c8run ${version} is linked to a local build, but no c8run launcher was found there.`,
+        };
+      }
+      if (requireGA && installedPrereleaseBuild(cacheDir, version)) {
+        return {
+          cachedVersion: null,
+          note:
+            `A real start would refuse: c8run ${version} is linked to a local prerelease build; "stable" needs a GA build. ` +
+            `Start it by its version with "c8ctl cluster start ${version}", or unlink it with "c8ctl cluster delete ${version}".`,
+        };
+      }
+    } catch (error) {
+      return { cachedVersion: null, note: `A real start would refuse: ${errorMessage(error)}` };
+    }
+  } else if (requireGA) {
     // Same read-only safeguard a real `stable` start runs before downloading.
     try {
       refuseIfClusterDataAtRisk({ cacheDir, version });
     } catch (error) {
       return { cachedVersion: null, note: `A real start would refuse: ${errorMessage(error)}` };
-    }
-  }
-  // A linked local build (#623) is never downloaded: mirror the checks a real
-  // start runs on it (ensureC8RunInstalled).
-  if (isLinkedInstall(cacheDir, version)) {
-    if (!isC8RunInstalled({ cacheDir, version })) {
-      return {
-        cachedVersion: null,
-        note: `A real start would refuse: c8run ${version} is linked to a local build, but no c8run launcher was found there.`,
-      };
-    }
-    if (requireGA && installedPrereleaseBuild(cacheDir, version)) {
-      return {
-        cachedVersion: null,
-        note: `A real start would refuse: c8run ${version} is linked to a local prerelease build; "stable" needs a GA build.`,
-      };
     }
   }
   const build = installedBuildName(cacheDir, version);
@@ -1180,6 +1255,25 @@ export function linkLocalBuild(cacheDir, fromDir, version) {
   if (!findC8RunBinaryPath({ installDir: source, version })) {
     throw new Error(`No c8run launcher found in "${source}". Point --from at a built c8run directory.`);
   }
+  // Take the per-version lock (re-entrant when the caller holds it): another
+  // process installing or extracting this version must never get a link
+  // swapped in underneath it.
+  mkdirSync(cacheDir, { recursive: true });
+  const release = tryAcquireVersionLockSync(cacheDir, version, 'cluster install --from');
+  if (!release) {
+    throw new Error(
+      `c8run ${version} is in use by another c8ctl process (for example an install that is still extracting). ` +
+        'Wait for it to finish and try again.',
+    );
+  }
+  try {
+    return linkLocalBuildLocked(cacheDir, source, version);
+  } finally {
+    release();
+  }
+}
+
+function linkLocalBuildLocked(cacheDir, source, version) {
   const linkPath = join(cacheDir, `c8run-${version}`);
   /** @type {import('node:fs').Stats | null} */
   let existing = null;
@@ -1971,6 +2065,14 @@ export async function hasNewerVersionAvailable(config) {
 }
 
 export async function ensureC8RunInstalled(config) {
+  // Hold the per-version lock (a cross-process lock file) for the whole check,
+  // download and extraction, so `install --from` in another process can never
+  // link a local build under this version while the archive is extracted into
+  // it. Re-entrant: CLI callers already hold it.
+  return withVersionLock(config.cacheDir, config.version, 'cluster install', () => ensureC8RunInstalledLocked(config));
+}
+
+async function ensureC8RunInstalledLocked(config) {
   const logger = getLogger();
 
   // A linked local build (#623) is never downloaded over, updated or replaced:

@@ -164,11 +164,17 @@ describe("extension request bodies: only bodies --body can build get commands", 
 		openapi: "3.0.3",
 		info: { title: "t", version: "1" },
 		servers: [{ url: "http://example.test" }],
+		// `$defs` at the document root, reached by a `$ref` under `not`.
+		$defs: {
+			AnyObject: { type: "object" },
+			Named: { type: "object", required: ["name"] },
+		},
 		components: {
 			schemas: {
 				Item: { type: "object", properties: { name: { type: "string" } } },
 				Any: {},
 				Obj: { type: "object" },
+				ReadOnly: { type: "string", readOnly: true },
 				Cycle: { not: { $ref: "#/components/schemas/Cycle" } },
 				Items: { type: "array", items: { $ref: "#/components/schemas/Item" } },
 				// Each level references its predecessor twice: uncached, `not`
@@ -575,6 +581,249 @@ describe("extension request bodies: only bodies --body can build get commands", 
 					}),
 				},
 			},
+			"/empty-props-closed": {
+				post: {
+					operationId: "emptyPropsClosed",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {},
+								additionalProperties: false,
+							},
+						},
+					}),
+				},
+			},
+			"/empty-props-required": {
+				post: {
+					operationId: "emptyPropsRequired",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {},
+								additionalProperties: false,
+								required: ["id"],
+							},
+						},
+					}),
+				},
+			},
+			"/pattern-props-required": {
+				post: {
+					operationId: "patternPropsRequired",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								additionalProperties: false,
+								patternProperties: { "^x-": {} },
+								required: ["x-id"],
+							},
+						},
+					}),
+				},
+			},
+			"/empty-pattern-required": {
+				post: {
+					operationId: "emptyPatternRequired",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {},
+								patternProperties: {},
+								additionalProperties: false,
+								required: ["id"],
+							},
+						},
+					}),
+				},
+			},
+			"/empty-pattern-min": {
+				post: {
+					operationId: "emptyPatternMin",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {},
+								patternProperties: {},
+								additionalProperties: false,
+								minProperties: 1,
+							},
+						},
+					}),
+				},
+			},
+			"/one-of-neutral-overlap": {
+				post: {
+					operationId: "oneOfNeutralOverlap",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{ type: "object", properties: {}, required: [] },
+									{ type: "object", patternProperties: {}, minProperties: 0 },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/one-of-read-only-required-overlap": {
+				post: {
+					operationId: "oneOfReadOnlyRequiredOverlap",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{
+										type: "object",
+										properties: { id: { readOnly: true } },
+										required: ["id"],
+									},
+									{ type: "object" },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/read-only-required-max": {
+				post: {
+					operationId: "readOnlyRequiredMax",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {
+									id: { type: "string", readOnly: true },
+									name: { type: "string" },
+								},
+								required: ["id", "name"],
+								maxProperties: 1,
+							},
+						},
+					}),
+				},
+			},
+			"/read-only-required-max-ref": {
+				post: {
+					operationId: "readOnlyRequiredMaxRef",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {
+									id: { $ref: "#/components/schemas/ReadOnly" },
+									name: { type: "string" },
+								},
+								required: ["id", "name"],
+								maxProperties: 1,
+							},
+						},
+					}),
+				},
+			},
+			"/empty-props-open-required": {
+				post: {
+					operationId: "emptyPropsOpenRequired",
+					...body({
+						"application/json": {
+							schema: { type: "object", properties: {}, required: ["id"] },
+						},
+					}),
+				},
+			},
+			"/required-false": {
+				post: {
+					operationId: "requiredFalse",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: { id: false },
+								required: ["id"],
+							},
+						},
+					}),
+				},
+			},
+			"/min-over-max": {
+				post: {
+					operationId: "minOverMax",
+					...body({
+						"application/json": {
+							schema: { type: "object", minProperties: 2, maxProperties: 1 },
+						},
+					}),
+				},
+			},
+			"/min-over-closed": {
+				post: {
+					operationId: "minOverClosed",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: { a: {} },
+								additionalProperties: false,
+								minProperties: 2,
+							},
+						},
+					}),
+				},
+			},
+			"/oneof-overlap": {
+				post: {
+					operationId: "oneOfOverlap",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{ type: "object" },
+									{ $ref: "#/components/schemas/Any" },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/oneof-disjoint": {
+				post: {
+					operationId: "oneOfDisjoint",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{ type: "object", required: ["a"] },
+									{ type: "object", required: ["b"] },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/not-defs-any": {
+				post: {
+					operationId: "notDefsAny",
+					...body({
+						"application/json": {
+							schema: { not: { $ref: "#/$defs/AnyObject" } },
+						},
+					}),
+				},
+			},
+			"/not-defs-item": {
+				post: {
+					operationId: "notDefsItem",
+					...body({
+						"application/json": { schema: { not: { $ref: "#/$defs/Named" } } },
+					}),
+				},
+			},
 			"/allof-not": {
 				post: {
 					operationId: "allOfNot",
@@ -639,6 +888,23 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			anyOfObject: true,
 			oneOfScalars: false,
 			allOfNot: false,
+			emptyPropsClosed: true,
+			emptyPropsRequired: false,
+			patternPropsRequired: true,
+			emptyPatternRequired: false,
+			emptyPatternMin: false,
+			oneOfNeutralOverlap: false,
+			oneOfReadOnlyRequiredOverlap: false,
+			readOnlyRequiredMax: true,
+			readOnlyRequiredMaxRef: true,
+			emptyPropsOpenRequired: true,
+			requiredFalse: false,
+			minOverMax: false,
+			minOverClosed: false,
+			oneOfOverlap: false,
+			oneOfDisjoint: true,
+			notDefsAny: false,
+			notDefsItem: true,
 		});
 	});
 
@@ -1107,6 +1373,57 @@ describe("extension lifecycle through the CLI", () => {
 		// JSON escapes the bytes and keeps the spec's text as it is.
 		const catalogJson = (await ok("catalog", "--json")).stdout;
 		assert.match(catalogJson, /\\u001b\[31mRED/);
+	});
+
+	test("list and add errors strip escape sequences from the spec's server URL", async () => {
+		const withServer = (url: string) =>
+			JSON.stringify({ ...JSON.parse(specJson()), servers: [{ url }] });
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: the test looks for them.
+		const control = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
+		servedSpec = withServer(
+			`http://127.0.0.1:${port}/api\u001b]52;c;SGVsbG8=\u0007`,
+		);
+		await ok(
+			"extension",
+			"add",
+			"srv",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		const list = (await ok("extension", "list")).stdout;
+		assert.match(list, new RegExp(`127\\.0\\.0\\.1:${port}/api`));
+		assert.doesNotMatch(
+			list,
+			control,
+			"extension list printed a control character",
+		);
+
+		const file = join(dir, "ftp-server.json");
+		writeFileSync(file, withServer("ftp://h/p\u001b]0;ERRTITLE\u0007"));
+		const ftp = await run("extension", "add", "e2", "--spec", file);
+		assert.notStrictEqual(ftp.status, 0);
+		assert.match(ftp.stderr, /ftp:\/\/h\/p/);
+		assert.doesNotMatch(
+			ftp.stderr,
+			control,
+			"ftp error printed a control character",
+		);
+
+		servedSpec = withServer("http://other.invalid/api\u001b]0;XHOST\u0007");
+		const host = await run(
+			"extension",
+			"add",
+			"e3",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		assert.notStrictEqual(host.status, 0);
+		assert.match(host.stderr, /other\.invalid\/api/);
+		assert.doesNotMatch(
+			host.stderr,
+			control,
+			"host error printed a control character",
+		);
 	});
 
 	/** The billing spec with a path-relative server (`api`). */

@@ -16,6 +16,7 @@ import {
 } from "../../scripts/select-scenarios.ts";
 import { c8WithOptions } from "../utils/cli.ts";
 import {
+	coverageBase,
 	coverageOfCommand,
 	requiredCoverage,
 } from "../utils/scenario-coverage.ts";
@@ -27,8 +28,10 @@ import {
 	parseCommand,
 	parseScenario,
 	prepareScenario,
+	profileCredentials,
 	ROOT,
 	renderChecklist,
+	retryWithin,
 	runStep,
 	ScenarioSyntaxError,
 	selectScenarioFiles,
@@ -638,6 +641,169 @@ describe("scenario runner", () => {
 		);
 		assert.strictEqual(inherited.username, "demo");
 		assert.strictEqual(inherited.password, "demo-pw");
+	});
+
+	test("a default-URL profile of an OAuth cluster scenario carries the OAuth settings", () => {
+		const profilesOf = (text: string) => {
+			const ctx = prepareScenario(parseScenario("tests/scenarios/p.md", text), {
+				baseUrl: "http://localhost:8080/v2",
+				username: "demo",
+				password: "demo-pw",
+			});
+			return JSON.parse(
+				readFileSync(join(ctx.env.C8CTL_DATA_DIR, "profiles.json"), "utf8"),
+			).profiles;
+		};
+		const [oauth, remote] = profilesOf(
+			[
+				"---",
+				"cluster: true",
+				"profile: p",
+				"profile: r http://other:8080/v2",
+				"use-profile: p",
+				"env: CAMUNDA_AUTH_STRATEGY=OAUTH",
+				"env: CAMUNDA_CLIENT_ID=cid",
+				"env: CAMUNDA_CLIENT_SECRET=csec",
+				"env: CAMUNDA_OAUTH_URL=http://idp/token",
+				"env: CAMUNDA_TOKEN_AUDIENCE=aud",
+				"env: CAMUNDA_OAUTH_SCOPE=sc",
+				"---",
+				"### P",
+				"```sh",
+				"c8 help",
+				"```",
+				"",
+			].join("\n"),
+		);
+		assert.deepStrictEqual(oauth, {
+			name: "p",
+			baseUrl: "http://localhost:8080/v2",
+			authStrategy: "OAUTH",
+			clientId: "cid",
+			clientSecret: "csec",
+			oAuthUrl: "http://idp/token",
+			audience: "aud",
+			scope: "sc",
+		});
+		// Never the cluster's demo credentials next to the scenario's own.
+		assert.strictEqual(Object.hasOwn(oauth, "username"), false);
+		// A profile with its own URL gets no credentials.
+		assert.deepStrictEqual(remote, {
+			name: "r",
+			baseUrl: "http://other:8080/v2",
+		});
+	});
+
+	test("invalid auth settings do not block scenarios without inheriting profiles", () => {
+		for (const profileLines of [[], ["profile: r http://other:8080/v2"]]) {
+			const text = [
+				"---",
+				...profileLines,
+				"env: CAMUNDA_AUTH_STRATEGY=invalid",
+				"---",
+				"### P",
+				"```sh",
+				"c8 help",
+				"```",
+				"",
+			].join("\n");
+			assert.doesNotThrow(() =>
+				prepareScenario(parseScenario("tests/scenarios/p.md", text), undefined),
+			);
+		}
+	});
+
+	test("profile credentials come from the given env only", () => {
+		const saved = process.env.CAMUNDA_USERNAME;
+		process.env.CAMUNDA_USERNAME = "parent";
+		try {
+			assert.deepStrictEqual(
+				profileCredentials({
+					CAMUNDA_BASE_URL: "http://x/v2",
+					CAMUNDA_DEFAULT_TENANT_ID: "t",
+					CAMUNDA_BASIC_AUTH_PASSWORD: "apw",
+				}),
+				{ password: "apw" },
+			);
+			assert.deepStrictEqual(profileCredentials({}), {});
+		} finally {
+			if (saved === undefined) delete process.env.CAMUNDA_USERNAME;
+			else process.env.CAMUNDA_USERNAME = saved;
+		}
+	});
+
+	test("a retried step stays within its deadline, pauses included", async () => {
+		let clock = 0;
+		let calls = 0;
+		const attempt = async () => {
+			calls++;
+			clock += 700; // each attempt takes 700 ms
+			return false;
+		};
+		const now = () => clock;
+		const first = await attempt();
+		const sleep = async (ms: number) => {
+			clock += ms; // advance the fake clock instead of sleeping
+		};
+		const last = await retryWithin(
+			attempt,
+			(r) => r,
+			first,
+			5000,
+			0,
+			1000,
+			now,
+			sleep,
+		);
+		assert.strictEqual(last, false);
+		// 0.7 + (1 + 0.7) × 2 = 4.1 s; a third retry would start after 5.1 s.
+		assert.strictEqual(calls, 3);
+		assert.ok(clock <= 5000, `took ${clock} ms`);
+	});
+
+	test("a pause that resumes past the deadline starts no attempt", async () => {
+		let clock = 0;
+		let calls = 0;
+		const attempt = async () => {
+			calls++;
+			return false;
+		};
+		const last = await retryWithin(
+			attempt,
+			(r) => r,
+			false,
+			5000,
+			0,
+			1000,
+			() => clock,
+			async () => {
+				clock += 10_000; // the pause resumes late
+			},
+		);
+		assert.strictEqual(last, false);
+		assert.strictEqual(calls, 0);
+	});
+
+	test("the coverage guard needs its base ref in every CI run mode", () => {
+		assert.deepStrictEqual(coverageBase({}), { ref: "main", required: false });
+		assert.deepStrictEqual(coverageBase({ GITHUB_BASE_REF: "main" }), {
+			ref: "main",
+			required: true,
+		});
+		// Merge queue, schedule or automation run: no GITHUB_BASE_REF.
+		assert.deepStrictEqual(coverageBase({ GITHUB_ACTIONS: "true" }), {
+			ref: "main",
+			required: true,
+		});
+		assert.deepStrictEqual(coverageBase({ CI: "1" }).required, true);
+		assert.deepStrictEqual(coverageBase({ CI: "false" }).required, false);
+		assert.deepStrictEqual(
+			coverageBase({
+				C8CTL_COVERAGE_BASE: "refs/heads/release",
+				GITHUB_BASE_REF: "main",
+			}),
+			{ ref: "release", required: true },
+		);
 	});
 
 	test("the completion query is a resourceless coverage scope", () => {

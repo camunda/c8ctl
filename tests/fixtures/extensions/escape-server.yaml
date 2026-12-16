@@ -1,0 +1,16 @@
+openapi: 3.0.3
+info:
+  title: Escape server
+  version: "1"
+# The server URL carries an OSC sequence (ESC ] 0 ; ... BEL) that would set
+# the terminal title if c8ctl printed it unsanitized.
+servers:
+  - url: "http://127.0.0.1:47123/api\e]0;HIJACKED\a"
+paths:
+  /things:
+    get:
+      operationId: searchThings
+      summary: List things
+      responses:
+        "200":
+          description: ok
