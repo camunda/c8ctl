@@ -193,6 +193,20 @@ export function validateFlags(
 		}
 	}
 
+	// A `keepEmpty` flag takes "" as a value, but a value-less occurrence
+	// (`--flag` with nothing after it) is still a usage error, never a
+	// silent "not supplied".
+	for (const [flagName, def] of Object.entries(flagDefs)) {
+		if (def.keepEmpty !== true) continue;
+		const raw = values[flagName];
+		if (raw === undefined || raw === false) continue;
+		const items = Array.isArray(raw) ? raw : [raw];
+		if (items.some((v) => typeof v !== "string")) {
+			logger.error(`Invalid --${flagName}: needs a value`);
+			process.exit(1);
+		}
+	}
+
 	// Required-flag enforcement (#308). Run after validators so that an
 	// explicitly-invalid value (e.g. bad enum) surfaces its specific error
 	// before the generic "is required" message.

@@ -478,3 +478,51 @@ describe("request-body flags of composed schemas and edge cases", () => {
 		});
 	}
 });
+
+describe("nullable request-body flags", () => {
+	const cases: [name: string, schema: unknown, nullable: boolean][] = [
+		["nullable: true", { type: "integer", nullable: true }, true],
+		["3.1 type with null", { type: ["string", "null"] }, true],
+		[
+			"oneOf with a null variant",
+			{ oneOf: [{ type: "integer" }, { type: "null" }] },
+			true,
+		],
+		[
+			"anyOf with a nested nullable variant",
+			{
+				anyOf: [
+					{ type: "integer" },
+					{ anyOf: [{ type: "boolean" }, { type: "null" }] },
+				],
+			},
+			true,
+		],
+		[
+			"allOf with a nullable member",
+			{ allOf: [{ type: "integer", nullable: true }, { description: "d" }] },
+			true,
+		],
+		[
+			"allOf with a non-nullable member",
+			{ allOf: [{ type: "integer", nullable: true }, { type: "integer" }] },
+			false,
+		],
+		["plain scalar", { type: "integer" }, false],
+		[
+			"oneOf without null",
+			{ oneOf: [{ type: "string" }, { type: "integer" }] },
+			false,
+		],
+	];
+	for (const [name, schema, nullable] of cases) {
+		test(name, async () => {
+			const cmd = await bodyFlagsOf(
+				bodySpec({ type: "object", properties: { v: schema } }),
+			);
+			const flag = cmd.bodyFlags.find((f) => f.field === "v");
+			assert.ok(flag, "v is a flag");
+			assert.strictEqual(flag.nullable === true, nullable);
+		});
+	}
+});

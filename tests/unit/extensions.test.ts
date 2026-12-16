@@ -1763,6 +1763,18 @@ describe("extension lifecycle through the CLI", () => {
 										value: { oneOf: [{ type: "string" }, { type: "integer" }] },
 										count: { oneOf: [{ type: "integer" }, { type: "null" }] },
 										tag: { type: ["string", "null"] },
+										ref: {
+											allOf: [
+												{ type: "integer", nullable: true },
+												{ description: "A nullable member" },
+											],
+										},
+										nested: {
+											anyOf: [
+												{ type: "integer" },
+												{ anyOf: [{ type: "boolean" }, { type: "null" }] },
+											],
+										},
 									},
 								},
 							},
@@ -1789,6 +1801,9 @@ describe("extension lifecycle through the CLI", () => {
 			[["red", "--count", "null"], { name: "red", count: null }],
 			[["red", "--count", "3"], { name: "red", count: 3 }],
 			[["red", "--tag", "null"], { name: "red", tag: null }],
+			[["red", "--ref", "null"], { name: "red", ref: null }],
+			[["red", "--ref", "4"], { name: "red", ref: 4 }],
+			[["red", "--nested", "null"], { name: "red", nested: null }],
 			// The positional fills its body field, over --body.
 			[["red", "--body", '{"name":"blue","size":1}'], { name: "red", size: 1 }],
 		];
@@ -1815,12 +1830,19 @@ describe("extension lifecycle through the CLI", () => {
 		assert.strictEqual(rejected.status, 1);
 		assert.match(rejected.stderr, /--size needs a value/);
 		assert.strictEqual(requests.length, before, "nothing is sent");
+		// A body flag given without a value is a usage error, never "".
+		for (const flag of ["--note", "--value", "--size", "--tag"]) {
+			const valueless = await run("widgets", "labels", "create", "red", flag);
+			assert.strictEqual(valueless.status, 1, flag);
+			assert.match(valueless.stderr, /needs a value/, flag);
+			assert.strictEqual(requests.length, before, `${flag}: nothing is sent`);
+		}
 		// The positional's field is not offered as a flag too.
 		const help = await json("widgets", "labels", "create", "--help");
 		const [entry] = JSON.parse(help.stdout).commands;
 		assert.deepStrictEqual(
 			entry.bodyFields.map((f: { flag: string }) => f.flag),
-			["note", "size", "value", "count", "tag"],
+			["note", "size", "value", "count", "tag", "ref", "nested"],
 		);
 	});
 

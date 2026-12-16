@@ -304,18 +304,46 @@ export function withoutFieldVersions(
 }
 
 /** Whether a resolved schema also takes JSON `null`. */
-export function schemaNullable(doc: Json, s: Json): boolean {
+export function schemaNullable(
+	doc: Json,
+	s: Json,
+	visiting: Set<unknown> = new Set(),
+): boolean {
 	if (s.nullable === true) return true;
 	if (s.type === "null") return true;
-	if (Array.isArray(s.type) && s.type.includes("null")) return true;
-	const variants: unknown = Array.isArray(s.oneOf) ? s.oneOf : s.anyOf;
-	return (
-		Array.isArray(variants) &&
-		variants.some((v) => {
-			const r = resolveSchema(doc, v, []);
-			return r !== undefined && (r.type === "null" || r.nullable === true);
-		})
-	);
+	if (Array.isArray(s.type)) return s.type.includes("null");
+	// A schema already on the path ends the recursion.
+	if (visiting.has(s)) return false;
+	visiting.add(s);
+	try {
+		const member = (v: unknown): Json | undefined => resolveSchema(doc, v, []);
+		const variants: unknown = Array.isArray(s.oneOf) ? s.oneOf : s.anyOf;
+		if (
+			Array.isArray(variants) &&
+			variants.some((v) => {
+				const r = member(v);
+				return r !== undefined && schemaNullable(doc, r, visiting);
+			})
+		) {
+			return true;
+		}
+		if (Array.isArray(s.allOf)) {
+			// null must satisfy every member; an annotation-only member
+			// (`{ description }`) does not restrict it.
+			const constraining = s.allOf
+				.map(member)
+				.filter(
+					(r): r is Json => r !== undefined && schemaType(doc, r) !== "unknown",
+				);
+			return (
+				constraining.length > 0 &&
+				constraining.every((r) => schemaNullable(doc, r, visiting))
+			);
+		}
+		return false;
+	} finally {
+		visiting.delete(s);
+	}
 }
 
 /** The documentation of a parameter object. */
