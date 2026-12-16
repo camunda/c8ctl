@@ -46,6 +46,7 @@ import {
 	parseCamundaJson,
 } from "./camunda-json.ts";
 import {
+	markLiteralChars,
 	matchesGlob,
 	matchesParsedPattern,
 	type ParsedPattern,
@@ -411,7 +412,9 @@ export function compileDeployResources(
 			// In pattern order: a `!` pattern matching the folder excludes it;
 			// a later positive pattern that matches the folder or can reach
 			// below it cancels that, since it may select files inside.
-			const dirSegments = relDir.split("/").filter(Boolean);
+			// Segments use the path form the globs were written for (see
+			// `markLiteralChars`), as `matchesParsedPattern` does.
+			const dirSegments = markLiteralChars(relDir).split("/").filter(Boolean);
 			return ordered.reduce<boolean>((excluded, p) => {
 				if (p.negate) {
 					return matchesParsedPattern(`${relDir}/`, p) ? true : excluded;
@@ -431,7 +434,9 @@ export function compileDeployResources(
 				false,
 			),
 		couldSelectUnder: (relDir) => {
-			const dirSegments = relDir.split("/").filter(Boolean);
+			// Segments use the path form the globs were written for (see
+			// `markLiteralChars`), as `matchesParsedPattern` does.
+			const dirSegments = markLiteralChars(relDir).split("/").filter(Boolean);
 			return positiveAlternatives.some((glob) =>
 				globReachesBelow(dirSegments, glob),
 			);

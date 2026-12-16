@@ -306,6 +306,42 @@ describe("Spec: Resource selection and matching", () => {
 		assert.deepStrictEqual(result.names, ["gen.form", "shared.bpmn"]);
 	});
 
+	test("reachability reads braces and backslashes in folder names as the matcher does", () => {
+		const s = compileDeployResources(["resources/[{}]/*.bpmn"]);
+		assert.ok(s.selects("resources/{/a.bpmn"));
+		assert.ok(s.couldSelectUnder("resources/{"));
+		assert.ok(s.couldSelectUnder("resources/}"));
+		assert.ok(!s.couldSelectUnder("resources/x"));
+		const literal = compileDeployResources(["res/{draft}/*.bpmn"]);
+		assert.ok(literal.selects("res/{draft}/a.bpmn"));
+		assert.ok(literal.couldSelectUnder("res/{draft}"));
+		const excluded = compileDeployResources(["**/*", "!res/{draft}/"]);
+		assert.ok(excluded.excludesFolder("res/{draft}"));
+		const expansion = compileDeployResources(["{a,b}/*.bpmn"]);
+		assert.ok(expansion.couldSelectUnder("a"));
+		assert.ok(expansion.selects("b/x.bpmn"));
+		assert.ok(!expansion.selects("{a,b}/x.bpmn"));
+	});
+
+	test("a negated extglob still selects (resources/!(draft)/*.bpmn)", () => {
+		const s = compileDeployResources(["resources/!(draft)/*.bpmn"]);
+		assert.ok(s.selects("resources/keep/a.bpmn"));
+		assert.ok(!s.selects("resources/draft/a.bpmn"));
+	});
+
+	test("a folder named with braces is walked when a pattern selects inside it", async () => {
+		const root = project(
+			{ deployResources: ["resources/[{}]/*.bpmn"] },
+			{
+				"resources/{/a.bpmn": BPMN("a"),
+				"resources/x/b.bpmn": BPMN("b"),
+			},
+		);
+		const result = await deployDryRun([root]);
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.deepStrictEqual(result.names, ["a.bpmn"]);
+	});
+
 	test("the walker only skips directories that no positive pattern can reach (never because of a ! pattern)", () => {
 		const s = compileDeployResources(["**/*", "!node_modules/"]);
 		assert.ok(!s.couldSelectUnder(".git"), "wildcards never reach .git/");

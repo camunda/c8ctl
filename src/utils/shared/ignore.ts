@@ -144,27 +144,78 @@ function trimUnescapedTrailing(raw: string): string {
  */
 export function translateEscapes(pattern: string): string | null {
 	let out = "";
+	// Whether `out` ends in a `!` that is literal (escaped, or a class
+	// reduced to `!`), so that a following `(` must not start an extglob.
+	let literalBang = false;
+	// Open unescaped braces: `true` for a brace expansion (`{a,b}`,
+	// `{1..3}`), kept for the matcher; `false` for a literal brace.
+	const braces: boolean[] = [];
 	for (let i = 0; i < pattern.length; i++) {
 		const c = pattern[i];
+		let piece: string;
+		let bang = false;
 		if (c === "\\") {
 			if (i + 1 >= pattern.length) return null;
-			out += literalChar(pattern[++i]);
+			piece = literalChar(pattern[++i]);
+			bang = piece === "!";
 		} else if (c === "[") {
 			const close = classEnd(pattern, i);
 			if (close === -1) {
-				out += "[[]";
-				continue;
+				piece = "[[]";
+			} else {
+				piece = translateClass(pattern.slice(i + 1, close));
+				bang = piece === "!";
+				i = close;
 			}
-			out += translateClass(pattern.slice(i + 1, close));
-			i = close;
-		} else if (c === "(" && out.endsWith("!")) {
-			// `!(` would start an extglob after an escaped `!`.
-			out += "[(]";
+		} else if (c === "(" && literalBang) {
+			piece = "[(]";
+		} else if (c === "{") {
+			const expansion = isBraceExpansion(pattern, i);
+			braces.push(expansion);
+			piece = expansion ? "{" : LITERAL_MARKS["{"];
+		} else if (c === "}") {
+			piece = braces.pop() ? "}" : LITERAL_MARKS["}"];
 		} else {
-			out += c;
+			piece = c;
 		}
+		out += piece;
+		literalBang = bang;
 	}
 	return out;
+}
+
+/**
+ * Whether the unescaped `{` at `start` opens a brace expansion: it has a
+ * matching `}` and its body holds a top-level comma or is a `x..y`
+ * sequence. Any other brace is literal, as in gitignore.
+ */
+function isBraceExpansion(pattern: string, start: number): boolean {
+	let depth = 0;
+	let comma = false;
+	for (let j = start + 1; j < pattern.length; j++) {
+		const c = pattern[j];
+		if (c === "\\") {
+			j++;
+		} else if (c === "[") {
+			const close = classEnd(pattern, j);
+			if (close !== -1) j = close;
+		} else if (c === "{") {
+			depth++;
+		} else if (c === "}") {
+			if (depth === 0) {
+				return (
+					comma ||
+					/^(-?\d+\.\.-?\d+|[A-Za-z]\.\.[A-Za-z])(\.\.-?\d+)?$/.test(
+						pattern.slice(start + 1, j),
+					)
+				);
+			}
+			depth--;
+		} else if (c === "," && depth === 0) {
+			comma = true;
+		}
+	}
+	return false;
 }
 
 /** A single character as a glob that matches exactly that character. */
@@ -187,7 +238,7 @@ const LITERAL_MARKS: Record<string, string> = {
 	"}": "\uE003",
 };
 
-function markLiteralChars(path: string): string {
+export function markLiteralChars(path: string): string {
 	return path.replace(/[\\{}]/g, (c) => LITERAL_MARKS[c]);
 }
 
@@ -219,6 +270,23 @@ function splitRange(start: string, end: string): string[] {
 	return parts;
 }
 
+/**
+ * A `[:name:]`, `[.x.]` or `[=x=]` class member, plus the markers of the
+ * characters `markLiteralChars` rewrites that it matches: a marker is not
+ * punctuation, so `[:punct:]` alone would stop matching `{`. Adding the
+ * markers also keeps a negated class rejecting them.
+ */
+function namedClassMembers(member: string): string[] {
+	const inner = member.slice(2, -2);
+	if (member[1] !== ":") {
+		const marker = LITERAL_MARKS[inner];
+		return marker ? [marker] : [member];
+	}
+	return /^(punct|graph|print)$/.test(inner)
+		? [member, ...Object.values(LITERAL_MARKS)]
+		: [member];
+}
+
 /** Rewrites the body of a bracket class (between `[` and `]`). */
 function translateClass(body: string): string {
 	let negate = "";
@@ -243,7 +311,7 @@ function translateClass(body: string): string {
 		if (body[k] === "[" && /[:.=]/.test(body[k + 1] ?? "")) {
 			const end = body.indexOf(`${body[k + 1]}]`, k + 2);
 			if (end !== -1) {
-				items.push(body.slice(k, end + 2));
+				items.push(...namedClassMembers(body.slice(k, end + 2)));
 				k = end + 2;
 				first = false;
 				continue;

@@ -1,5 +1,5 @@
 ---
-fixtures: deploy-scenario, deploy-scenario-classes, simple.bpmn
+fixtures: deploy-scenario, deploy-scenario-classes, deploy-scenario-escapes, simple.bpmn
 ---
 
 # c8 deploy: discovery and errors without a cluster
@@ -95,6 +95,25 @@ c8 deploy deploy-scenario-classes --dry-run --json
 
 ```expect not-contains
 kept-out.bpmn
+```
+
+### Backslash escapes in .c8ignore
+
+`deploy-scenario-escapes/.c8ignore` holds `order\*.bpmn` and
+`draft[a\-c].bpmn`. The escaped `*` is a literal asterisk, so `order-x.bpmn`
+is deployed; the escaped `-` is a literal hyphen, not a range `a-c`, so
+`draft-.bpmn` is ignored and `draftb.bpmn` is deployed.
+
+```sh
+c8 deploy deploy-scenario-escapes --dry-run --json
+```
+
+```expect json
+{"body": {"resources": [{"name": "draftb.bpmn"}, {"name": "order-x.bpmn"}]}}
+```
+
+```expect not-contains
+draft-.bpmn
 ```
 
 ### Several explicit files

@@ -577,6 +577,44 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 			["1archive/a.bpmn", false],
 		],
 	},
+	{
+		name: "unescaped literal braces (process{draft}.bpmn)",
+		patterns: ["process{draft}.bpmn"],
+		expect: [
+			["process{draft}.bpmn", true],
+			["processdraft.bpmn", false],
+		],
+	},
+	{
+		name: "unbalanced braces stay literal (a{b.bpmn, c}.bpmn)",
+		patterns: ["a{b.bpmn", "c}.bpmn"],
+		expect: [
+			["a{b.bpmn", true],
+			["c}.bpmn", true],
+			["ab.bpmn", false],
+		],
+	},
+	{
+		name: "POSIX punct class matches braces and backslash ([[:punct:]]a.bpmn)",
+		patterns: ["[[:punct:]]a.bpmn"],
+		expect: [
+			["{a.bpmn", true],
+			["}a.bpmn", true],
+			["\\a.bpmn", true],
+			["-a.bpmn", true],
+			["ba.bpmn", false],
+		],
+	},
+	{
+		name: "negated POSIX punct class rejects braces ([![:punct:]]a.bpmn)",
+		patterns: ["[![:punct:]]a.bpmn"],
+		expect: [
+			["{a.bpmn", false],
+			["}a.bpmn", false],
+			["\\a.bpmn", false],
+			["ba.bpmn", true],
+		],
+	},
 	// Backslash escapes. Expected values checked with
 	// `git check-ignore --no-index`.
 	{
@@ -683,7 +721,8 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		expect: [
 			["a.bpmn", true],
 			["!.bpmn", true],
-			["z.bpmn", false],
+			// Not a letter: matching is case-insensitive on macOS and Windows.
+			["~.bpmn", false],
 		],
 	},
 	{
@@ -723,7 +762,8 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 			["A.bpmn", true],
 			["].bpmn", true],
 			["\\.bpmn", true],
-			["a.bpmn", false],
+			// Not a letter: matching is case-insensitive on macOS and Windows.
+			["^.bpmn", false],
 		],
 	},
 	{
