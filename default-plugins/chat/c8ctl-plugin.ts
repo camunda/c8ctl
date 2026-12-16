@@ -9,6 +9,9 @@
  *   C8CTL_CHAT_BASE_URL  e.g. https://api.openai.com/v1 or http://localhost:11434/v1
  *   C8CTL_CHAT_MODEL     e.g. gpt-4o-mini or llama3.1
  *   C8CTL_CHAT_API_KEY   optional (not needed for most local models)
+ *   C8CTL_CHAT_TOOLS_TTL_SECONDS  optional; how long the discovered cluster
+ *                        tools are reused before a turn lists them again
+ *                        (default 300)
  *
  * Usage:
  *   c8ctl chat                      interactive REPL
@@ -18,6 +21,7 @@
 import { createInterface } from "node:readline";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { redactUrl, redactUrlsInText } from "../../src/core/index.ts";
 import type {} from "../../src/core/runtime.ts";
 import type {
@@ -37,6 +41,11 @@ const c8ctl = globalThis.c8ctl;
 const MCP_PATH = "/mcp/cluster";
 /** Upper bound on LLM ↔ tool round trips for one user message. */
 const MAX_STEPS = 20;
+/**
+ * The MCP gateway sends no tools/list_changed notifications, so the tool list
+ * is listed again at the start of a turn once it is older than this.
+ */
+const DEFAULT_TOOLS_TTL_MS = 5 * 60 * 1000;
 
 const SYSTEM_PROMPT =
 	"You are an assistant for a Camunda 8 cluster, run from the c8ctl CLI. " +
@@ -65,7 +74,9 @@ type OpenAiTool = {
 };
 
 type ToolRunner = {
-	tools: OpenAiTool[];
+	readonly tools: OpenAiTool[];
+	/** List the tools again if the cached list is older than the TTL. */
+	refreshIfStale(signal?: AbortSignal): Promise<void>;
 	call(
 		name: string,
 		args: Record<string, unknown>,
@@ -91,6 +102,79 @@ function hasUserinfo(value: string): boolean {
 		// fall through to the textual check
 	}
 	return /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(value);
+}
+
+function readToolsTtlMs(env: NodeJS.ProcessEnv): number {
+	const raw = env.C8CTL_CHAT_TOOLS_TTL_SECONDS?.trim();
+	if (!raw) return DEFAULT_TOOLS_TTL_MS;
+	const seconds = Number(raw);
+	if (!Number.isFinite(seconds) || seconds < 0) {
+		throw new Error(
+			`C8CTL_CHAT_TOOLS_TTL_SECONDS must be a non-negative number of seconds, got '${raw}'.`,
+		);
+	}
+	return seconds * 1000;
+}
+
+/**
+ * How to react to a failed tool call that may be caused by a stale tool list.
+ *
+ * - `retry`: the gateway rejected the call before running the tool (the tool
+ *   is unknown, or the arguments fail its input schema), so re-list the tools
+ *   and call it once more.
+ * - `refresh`: the failure may come from a stale list, but the tool may have
+ *   run (e.g. its output failed the output schema): re-list the tools so the
+ *   next LLM request sees them, but never replay the call.
+ * - `none`: an ordinary failure.
+ */
+type StaleAction = "retry" | "refresh" | "none";
+
+/** Failures reported before the tool runs. */
+const PRE_EXECUTION_TEXT =
+	/unknown tool|tool\b.*\bnot found|no such tool|input validation error|invalid (arguments|input)/i;
+/** Failures that may be reported after the tool ran. */
+const POST_EXECUTION_TEXT = /output|structured content/i;
+/** Failures that may point to a changed tool definition. */
+const SCHEMA_TEXT = /schema|invalid (params|parameters)/i;
+
+function classifyStaleText(text: string): StaleAction {
+	if (POST_EXECUTION_TEXT.test(text)) {
+		return /validation|invalid/i.test(text) || SCHEMA_TEXT.test(text)
+			? "refresh"
+			: "none";
+	}
+	if (PRE_EXECUTION_TEXT.test(text)) return "retry";
+	if (SCHEMA_TEXT.test(text)) return "refresh";
+	return "none";
+}
+
+/**
+ * Gateway/SDK phrasings of a pre-execution rejection, anchored so a tool's own
+ * business error (e.g. "Tool X failed: resource not found") is never replayed.
+ */
+const ANCHORED_PRE_EXECUTION_TEXT =
+	/^(MCP error -?\d+: )*(Tool \S+ not found\.?|Unknown tool:? \S+\.?|Input validation error: Invalid arguments for tool [^\s:]+(:[\s\S]*)?)$/;
+
+/**
+ * Classify an `isError` tool result. Such a result may come from a tool that
+ * ran, so only an anchored gateway phrasing is replayed; anything else that
+ * looks stale only re-lists the tools.
+ */
+function classifyStaleResultText(text: string): StaleAction {
+	if (ANCHORED_PRE_EXECUTION_TEXT.test(text.trim())) return "retry";
+	return classifyStaleText(text) === "none" ? "none" : "refresh";
+}
+
+function classifyStaleError(error: unknown): StaleAction {
+	if (!(error instanceof McpError)) return "none";
+	if (error.code === ErrorCode.MethodNotFound) return "retry";
+	if (error.code !== ErrorCode.InvalidParams) return "none";
+	// Only an anchored gateway phrasing is replayed: a tool's own business
+	// error (e.g. "Tool X failed: ... not found") may follow side effects.
+	// Any other InvalidParams error is ambiguous: refresh, but do not replay.
+	return ANCHORED_PRE_EXECUTION_TEXT.test(error.message.trim())
+		? "retry"
+		: "refresh";
 }
 
 function readChatConfig(env: NodeJS.ProcessEnv): ChatConfig {
@@ -206,6 +290,7 @@ async function answer(
 	onToolCall: (name: string) => void,
 	signal?: AbortSignal,
 ): Promise<string> {
+	await tools.refreshIfStale(signal);
 	for (let step = 0; step < MAX_STEPS; step++) {
 		if (signal?.aborted) throw new Error("Cancelled");
 		const { content, toolCalls } = await complete(
@@ -252,7 +337,10 @@ async function answer(
 // Cluster tools (MCP gateway)
 // ---------------------------------------------------------------------------
 
-async function connectTools(profile: string | undefined): Promise<ToolRunner> {
+async function connectTools(
+	profile: string | undefined,
+	ttlMs: number,
+): Promise<ToolRunner> {
 	const logger = c8ctl.getLogger();
 	const camunda = c8ctl.createClient(profile);
 	const url = normalizeRemoteMcpUrl(camunda.getConfig().restAddress, MCP_PATH);
@@ -273,13 +361,16 @@ async function connectTools(profile: string | undefined): Promise<ToolRunner> {
 		);
 	}
 
-	const tools: OpenAiTool[] = [];
-	let cursor: string | undefined;
-	try {
+	async function listTools(signal?: AbortSignal): Promise<OpenAiTool[]> {
+		const listed: OpenAiTool[] = [];
+		let cursor: string | undefined;
 		do {
-			const page = await client.listTools(cursor ? { cursor } : undefined);
+			const page = await client.listTools(
+				cursor ? { cursor } : undefined,
+				signal ? { signal } : undefined,
+			);
 			for (const tool of page.tools) {
-				tools.push({
+				listed.push({
 					type: "function",
 					function: {
 						name: tool.name,
@@ -290,28 +381,81 @@ async function connectTools(profile: string | undefined): Promise<ToolRunner> {
 			}
 			cursor = page.nextCursor;
 		} while (cursor);
+		return listed;
+	}
+
+	let tools: OpenAiTool[];
+	let listedAt: number;
+	try {
+		tools = await listTools();
+		listedAt = Date.now();
 	} catch (error) {
 		await client.close().catch(() => {});
 		throw error;
 	}
+	const refresh = async (signal?: AbortSignal) => {
+		tools = await listTools(signal);
+		listedAt = Date.now();
+	};
 
-	return {
-		tools,
-		async call(name, args, signal) {
-			const result = await client.callTool(
+	/** Call once; a possibly stale-tool failure is returned as `{ stale }`. */
+	async function callOnce(
+		name: string,
+		args: Record<string, unknown>,
+		signal?: AbortSignal,
+	): Promise<{ text: string; stale: StaleAction }> {
+		let result: Awaited<ReturnType<typeof client.callTool>>;
+		try {
+			result = await client.callTool(
 				{ name, arguments: args },
 				undefined,
 				signal ? { signal } : undefined,
 			);
-			const parts = Array.isArray(result.content) ? result.content : [];
-			const text = parts
-				.map((part: unknown) =>
-					isRecord(part) && typeof part.text === "string"
-						? part.text
-						: JSON.stringify(part),
-				)
-				.join("\n");
-			return result.isError ? `Error: ${text}` : text;
+		} catch (error) {
+			const stale = classifyStaleError(error);
+			if (stale !== "none") {
+				const message = error instanceof Error ? error.message : String(error);
+				return { text: `Error: ${message}`, stale };
+			}
+			throw error;
+		}
+		const parts = Array.isArray(result.content) ? result.content : [];
+		const text = parts
+			.map((part: unknown) =>
+				isRecord(part) && typeof part.text === "string"
+					? part.text
+					: JSON.stringify(part),
+			)
+			.join("\n");
+		if (!result.isError) return { text, stale: "none" };
+		return { text: `Error: ${text}`, stale: classifyStaleResultText(text) };
+	}
+
+	return {
+		get tools() {
+			return tools;
+		},
+		async refreshIfStale(signal) {
+			if (Date.now() - listedAt >= ttlMs) await refresh(signal);
+		},
+		async call(name, args, signal) {
+			const first = await callOnce(name, args, signal);
+			if (first.stale === "none") return first.text;
+			// The gateway's tools may have changed since they were listed:
+			// list them again (the next LLM request sees the new list). Retry
+			// the call once only when it was rejected before the tool ran, so
+			// a tool that did run is never executed twice.
+			// A failed re-list must never hide the tool's own diagnostic: keep
+			// the original error primary and add the refresh failure as a note.
+			try {
+				await refresh(signal);
+			} catch (error) {
+				if (signal?.aborted) throw error;
+				const message = error instanceof Error ? error.message : String(error);
+				return `${first.text}\n(Note: re-listing the gateway's tools also failed: ${message})`;
+			}
+			if (first.stale === "refresh") return first.text;
+			return (await callOnce(name, args, signal)).text;
 		},
 		close: () => client.close(),
 	};
@@ -332,7 +476,7 @@ async function runChat(
 			"interactive chat is not available in JSON output mode; use --prompt",
 		);
 	}
-	const tools = await connectTools(profile);
+	const tools = await connectTools(profile, readToolsTtlMs(process.env));
 	const messages: ChatMessage[] = [{ role: "system", content: SYSTEM_PROMPT }];
 	const onToolCall = (name: string) => {
 		process.stderr.write(`  → ${name}\n`);

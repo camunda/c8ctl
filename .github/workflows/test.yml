@@ -217,11 +217,16 @@ jobs:
           ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
           persist-credentials: false
 
-      # The scenario coverage guard compares the allow-list with the PR's base.
+      # The scenario coverage guard compares the allow-list with the base
+      # branch in every run mode (PR, merge queue, schedule, automation runs).
       - name: Fetch base branch
         shell: bash
-        if: ${{ github.event_name == 'pull_request' }}
-        run: git fetch --no-tags --depth=1 origin "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
+        env:
+          BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref || 'main' }}
+        run: |
+          base="${BASE_REF#refs/heads/}"
+          git fetch --no-tags --depth=1 origin "+refs/heads/${base}:refs/remotes/origin/${base}"
+          echo "C8CTL_COVERAGE_BASE=${base}" >> "$GITHUB_ENV"
 
       - name: Setup Node.js ${{ matrix.node }}
         uses: actions/setup-node@v7
@@ -264,7 +269,13 @@ jobs:
       fail-fast: false
       matrix:
         node: [22, 24, 26]
-        camunda: ['8.8', '8.9', '8.10']
+        camunda: ['8.8', '8.9', '8.10', 'alpha']
+        # The latest Camunda alpha (assets/c8/alpha) is less stable than a
+        # release, so it runs only on the weekly schedule and on manual runs,
+        # not on PRs, the merge queue or agentic runs. Its
+        # CAMUNDA_VERSION is `alpha`, which the tests' version gates treat
+        # as the newest.
+        exclude: ${{ fromJSON((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.agentic_task == '')) && '[]' || '[{"camunda":"alpha"}]') }}
         os: [ubuntu-latest]
         shard: ['1/3', '2/3', '3/3']
 

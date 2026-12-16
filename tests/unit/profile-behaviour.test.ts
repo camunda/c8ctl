@@ -357,3 +357,67 @@ describe("CLI behavioural: renamed active profile", () => {
 		}
 	});
 });
+
+// ─── remove profile --none ──────────────────────────────────────────────────
+
+describe("CLI behavioural: remove profile --none", () => {
+	function dataDirWithActive(): string {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-remove-none-"));
+		writeFileSync(
+			join(dir, "profiles.json"),
+			JSON.stringify({
+				profiles: [{ name: "dev", baseUrl: "https://dev.example.com" }],
+			}),
+		);
+		writeFileSync(
+			join(dir, "session.json"),
+			JSON.stringify({ activeProfile: "dev", outputMode: "text" }),
+		);
+		return dir;
+	}
+
+	test("clears the active profile and keeps the profile", async () => {
+		const dir = dataDirWithActive();
+		try {
+			// when
+			const result = await c8WithEnv(
+				{ C8CTL_DATA_DIR: dir },
+				"remove",
+				"profile",
+				"--none",
+			);
+			const which = await c8WithEnv(
+				{ C8CTL_DATA_DIR: dir },
+				"which",
+				"profile",
+			);
+			const list = await c8WithEnv({ C8CTL_DATA_DIR: dir }, "list", "profiles");
+
+			// then
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.ok(
+				`${result.stdout}${result.stderr}`.includes("Session profile cleared"),
+			);
+			assert.ok(!which.stdout.includes("dev"), `which: ${which.stdout}`);
+			assert.ok(list.stdout.includes("dev"), `list: ${list.stdout}`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("fails when combined with a profile name", async () => {
+		const dir = dataDirWithActive();
+		try {
+			const result = await c8WithEnv(
+				{ C8CTL_DATA_DIR: dir },
+				"remove",
+				"profile",
+				"dev",
+				"--none",
+			);
+			assert.strictEqual(result.status, 1, `stdout: ${result.stdout}`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});

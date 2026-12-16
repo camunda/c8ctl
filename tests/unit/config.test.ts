@@ -527,6 +527,24 @@ describe("Config Module", () => {
 			assert.strictEqual(isDefaultProfileRemoved(), true);
 		});
 
+		test("adding local clears the tombstone before saving the profile", () => {
+			ensureDefaultProfile();
+			removeProfile("local");
+			// Make state.json unwritable: a directory squats its path.
+			rmSync(join(testDataDir, "state.json"));
+			mkdirSync(join(testDataDir, "state.json"));
+			assert.throws(() =>
+				addProfile({ name: "local", baseUrl: "http://custom:9090/v2" }),
+			);
+			// The failed tombstone clear left nothing saved, so a retry does not
+			// hit profile-exists.
+			assert.strictEqual(getProfile("local"), undefined);
+			rmSync(join(testDataDir, "state.json"), { recursive: true });
+			addProfile({ name: "local", baseUrl: "http://custom:9090/v2" });
+			assert.strictEqual(getProfile("local")?.baseUrl, "http://custom:9090/v2");
+			assert.strictEqual(isDefaultProfileRemoved(), false);
+		});
+
 		test("seeding does not recreate local once its tombstone is written", () => {
 			// The interleaving a concurrent remove produces: tombstone present,
 			// 'local' already gone from profiles.json.

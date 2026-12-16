@@ -51,7 +51,11 @@ export const openAppCommand = defineCommand("open", "", async (ctx) => {
 /** Open the GitHub issues page for c8ctl feedback. */
 export const feedbackCommand = defineCommand("feedback", "", async (ctx) => {
 	const url = "https://github.com/camunda/c8ctl/issues";
-	ctx.logger.info(`Opening feedback page: ${url}`);
-	openUrl(url);
+	ctx.logger.info(`Opening feedback page: ${url}`, {
+		essential: ctx.isDryRun,
+	});
+	if (!ctx.isDryRun) {
+		openUrl(url);
+	}
 	return { kind: "none" };
 });

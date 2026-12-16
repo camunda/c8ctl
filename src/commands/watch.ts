@@ -795,6 +795,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			target !== watchedRoot &&
 			hasSymlinkBelow(watchedRoot, target)
 		) {
+			quietRescanStats.delete(key);
 			ledger.forget(key);
 			return;
 		}
@@ -838,6 +839,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			// Not deployed: the next report must deploy. Deployed content
 			// other than the claim (a save landed in between) is recorded as
 			// submitted, so the recheck below skips it if still on disk.
+			quietRescanStats.delete(key);
 			if (!ok) ledger.forget(key);
 			else if (drifted && lastSubmitted)
 				ledger.recordSubmitted(key, claimed, lastSubmitted, realIdentity);
@@ -1028,6 +1030,43 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	const ledger = new DeployLedger();
 	/** Stat+content stamps of the files of a failed attempt, per key. */
 	const failedLedgerStamps = new Map<string, string>();
+	// Stat-only stamp (no content read) of a key's files as of the last
+	// nameless-event rescan that found nothing to deploy. Writes to ignored
+	// files raise nameless events that rescan the project; while no deployed
+	// file's stat changed, a rescan stops here instead of reading and
+	// hashing every project file again. Named events always hash.
+	const quietRescanStats = new Map<string, string>();
+	// A stamp is only remembered when it is trustworthy: no stat or read
+	// failed (`err:…`, which may clear without a stat change), and no file
+	// was modified within the racy window, where a same-size rewrite in the
+	// same timestamp tick would leave the stat fingerprint unchanged (as
+	// git's racily-clean index entries). Racy files are hashed again on the
+	// next rescan, so the cache only applies once files have settled.
+	const QUIET_RACY_WINDOW_MS = 2000;
+	const rememberQuiet = (
+		key: string,
+		files: readonly string[],
+		statStamp: string,
+		stamp: string,
+	): void => {
+		if (statStamp.includes("err:") || stamp.includes("err:")) return;
+		const now = Date.now();
+		for (const file of files) {
+			try {
+				const st = statSync(file);
+				if (now - Math.max(st.mtimeMs, st.ctimeMs) < QUIET_RACY_WINDOW_MS)
+					return;
+			} catch {
+				return;
+			}
+		}
+		quietRescanStats.set(key, statStamp);
+	};
+	const statStampOf = (files: readonly string[]): string =>
+		[...new Set(files)]
+			.sort()
+			.map((file) => `${file}\0${descriptorFingerprint(file)}`)
+			.join("\n");
 	const stampOf = (files: readonly string[]): string =>
 		[...new Set(files)]
 			.sort()
@@ -1560,11 +1599,20 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				}
 				// The same write as a failed attempt (a delayed duplicate
 				// report) is not retried; saving again (new stat) is.
+				const statStamp = statStampOf(ledgerFiles);
+				if (rescan && quietRescanStats.get(debounceKey) === statStamp) return;
+				quietRescanStats.delete(debounceKey);
 				const stamp = stampOf(ledgerFiles);
-				if (failedLedgerStamps.get(debounceKey) === stamp) return;
+				if (failedLedgerStamps.get(debounceKey) === stamp) {
+					if (rescan) rememberQuiet(debounceKey, ledgerFiles, statStamp, stamp);
+					return;
+				}
 				failedLedgerStamps.delete(debounceKey);
 				const claimed = ledger.claim(debounceKey, ledgerFiles);
-				if (!claimed) return;
+				if (!claimed) {
+					if (rescan) rememberQuiet(debounceKey, ledgerFiles, statStamp, stamp);
+					return;
+				}
 
 				logger.info(`\n🔄 Change detected: ${basename(file)}`);
 				recentlyDeployed.set(debounceKey, Date.now());
@@ -1621,6 +1669,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					// the claim and the deploy's read) is not what was recorded.
 					// Deployed content other than the claim is recorded as
 					// submitted, so the recheck below skips it if still on disk.
+					quietRescanStats.delete(debounceKey);
 					if (!deployed) ledger.forget(debounceKey);
 					else if (drifted && lastSubmitted)
 						ledger.recordSubmitted(

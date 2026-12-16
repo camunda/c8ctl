@@ -392,6 +392,7 @@ export function defineCommand<V extends keyof Registry, R extends string>(
 			positionalDefs,
 			verb,
 			resource,
+			ctx.verbose,
 		);
 		try {
 			const result = await handler(
@@ -515,6 +516,7 @@ export function deserializePositionals<P extends readonly PositionalDef[]>(
 	positionalDefs: P,
 	verb: string,
 	resource: string,
+	verbose = false,
 ): InferPositionals<P> {
 	const result: Record<string, unknown> = {};
 
@@ -562,11 +564,55 @@ export function deserializePositionals<P extends readonly PositionalDef[]>(
 			continue;
 		}
 
-		result[def.name] = def.validate ? def.validate(value) : value;
+		if (!def.validate) {
+			result[def.name] = value;
+			continue;
+		}
+		try {
+			result[def.name] = def.validate(value);
+		} catch (error) {
+			// Under --verbose, let the raw validator error reach the top-level
+			// handler so its full diagnostics (stack included) are shown.
+			if (verbose) throw error;
+			getLogger().error(
+				invalidPositionalMessage(def.name, resource, value, error),
+				undefined,
+				{ code: "invalid-input" },
+			);
+			process.exit(1);
+		}
 	}
 
 	// biome-ignore lint/plugin: internal assertion — result is built key-by-key from positionalDefs, matching InferPositionals<P> structurally
 	return result as InferPositionals<P>;
+}
+
+/**
+ * Build the user-facing message for a positional whose `validate` rejected
+ * its value (e.g. an SDK branded key that is not a number), instead of
+ * surfacing the SDK's raw constraint error with a stack trace.
+ */
+export function invalidPositionalMessage(
+	name: string,
+	resource: string,
+	value: string,
+	error: unknown,
+): string {
+	const expandedName = name
+		.replace(/([a-z])([A-Z])/g, "$1 $2")
+		.toLowerCase()
+		.replace(/\bid\b/gi, "ID");
+	const resourceNorm = resource.replace(/-/g, " ").replace(/s$/, "");
+	const label = expandedName.startsWith(resourceNorm.toLowerCase())
+		? expandedName
+		: `${resourceNorm} ${expandedName}`;
+	const raw = error instanceof Error ? error.message : String(error);
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: strip ANSI colour codes from SDK messages
+	const clean = raw.replace(/\x1b\[[0-9;]*m/g, "");
+	const reason = clean.includes("^-?[0-9]+$")
+		? "it must be a number"
+		: clean.split("Needs to match")[0].trim();
+	return `Invalid ${label} '${value}': ${reason}`;
 }
 
 // ─── renderResult ────────────────────────────────────────────────────────────

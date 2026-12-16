@@ -10,7 +10,7 @@ const posts = await getPosts();
 	<div class="wrap narrow">
 		<h1 class="page-title">Blog</h1>
 		<p class="section-lede">News and release digests for c8ctl. <a href={url("rss.xml")}>Subscribe via RSS</a>.</p>
-		<ul class="post-list">
+		<ul class="post-list" role="list">
 			{
 				posts.map((p) => (
 					<li>

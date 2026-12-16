@@ -292,7 +292,7 @@ export function classifyClusterError(error: unknown): C8ctlError {
 }
 
 /** A problem detail with credentials in its string fields redacted. */
-function redactProblem(problem: ProblemDetail): ProblemDetail {
+export function redactProblem(problem: ProblemDetail): ProblemDetail {
 	const out: ProblemDetail = {};
 	for (const [key, value] of Object.entries(problem)) {
 		out[key] =

@@ -4,7 +4,7 @@
 
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
-import { callCluster, connect } from "../core/index.ts";
+import { callOperation } from "./operations.ts";
 
 type Topology = Awaited<ReturnType<CamundaClient["getTopology"]>>;
 
@@ -16,6 +16,8 @@ export async function getTopology(
 	input: ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<Topology> {
-	const { client } = connect(input.target, ctx);
-	return callCluster(() => client.getTopology(), ctx);
+	return callOperation(
+		{ ...input, operation: "getTopology", input: undefined },
+		ctx,
+	);
 }

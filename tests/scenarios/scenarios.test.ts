@@ -13,6 +13,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { integrationGate } from "../../scripts/run-integration-tests.ts";
+import { resolveEnvBasicAuth } from "../../src/core/index.ts";
 import {
 	allScenarioFiles,
 	camundaVersionSkip,
@@ -33,6 +34,8 @@ for (const f of selected) {
 }
 const files = selected.length > 0 ? selected : known;
 const gate = integrationGate(process.env);
+// The test cluster's credentials, aliases resolved as the CLI does.
+const clusterAuth = resolveEnvBasicAuth(process.env);
 
 for (const file of files) {
 	const scenario = parseScenario(file, readFileSync(join(ROOT, file), "utf8"));
@@ -48,8 +51,8 @@ for (const file of files) {
 					gate.run
 						? {
 								baseUrl: gate.baseUrl,
-								username: process.env.CAMUNDA_USERNAME,
-								password: process.env.CAMUNDA_PASSWORD,
+								username: clusterAuth.username,
+								password: clusterAuth.password,
 							}
 						: undefined,
 				);

@@ -12,8 +12,17 @@ import { syncBuiltinESMExports } from "node:module";
 const realWatch = fs.watch;
 const callbacks = new Set();
 
+// Optional: count delivered injections in C8CTL_TEST_TICK_FILE, so a test
+// can wait for a number of rescans instead of a wall-clock delay.
+const tickFile = process.env.C8CTL_TEST_TICK_FILE;
+let ticks = 0;
 setInterval(() => {
 	for (const callback of callbacks) callback("change", null);
+	if (tickFile && callbacks.size > 0) {
+		try {
+			fs.writeFileSync(tickFile, String(++ticks));
+		} catch {}
+	}
 }, 100).unref();
 
 fs.watch = function watch(path, options, listener) {

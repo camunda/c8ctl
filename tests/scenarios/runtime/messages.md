@@ -16,6 +16,9 @@ Prerequisites: a disposable cluster. `runtime/runtime-message.bpmn` (process
 with the correlation key `=orderId`, then waits on a user task. Searches are
 eventually consistent, so the steps that read them retry.
 
+The integration matrix runs this file on Camunda 8.8, 8.9 and 8.10
+(https://github.com/camunda/c8ctl/issues/1290).
+
 ## Correlate to a waiting instance
 
 ### Run starts an instance that waits for the message

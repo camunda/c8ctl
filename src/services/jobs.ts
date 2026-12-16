@@ -10,13 +10,15 @@ import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
 	brandInput,
 	C8ctlError,
-	callCluster,
 	clientCall,
 	connect,
-	fetchAllPages,
 	sendClientCall,
 } from "../core/index.ts";
-import { buildDateFilter, parseBetween } from "../utils/index.ts";
+import {
+	type SearchJobsInput,
+	searchJobs,
+	searchJobsRequest,
+} from "./search.ts";
 
 type Job = Awaited<ReturnType<CamundaClient["searchJobs"]>>["items"][number];
 
@@ -26,61 +28,26 @@ function invalid(field: string, message: string): C8ctlError {
 
 // ─── list ────────────────────────────────────────────────────────────────────
 
-export interface ListJobsInput {
-	/** Job state, e.g. `CREATED`. */
-	state?: string;
-	/** Job type. */
-	type?: string;
-	/** Date range `<from>..<to>`, e.g. `7d` or `2024-01-01..`. */
-	between?: string;
-	/** Date field `between` filters on. Default: `creationTime`. */
-	dateField?: string;
-	/** Maximum number of jobs. Default: all. */
-	limit?: number;
-}
+/**
+ * `list jobs` takes the same filters as `search jobs`: state, type
+ * (wildcards), process instance and definition keys, case-insensitive
+ * type, and a date range.
+ */
+export type ListJobsInput = SearchJobsInput;
 
 /** The search request `listJobs` sends. */
 export function listJobsRequest(
 	input: ListJobsInput,
 	tenantId: string | undefined,
 ) {
-	const filter: Record<string, unknown> = { tenantId };
-	if (input.state) filter.state = input.state;
-	if (input.type) filter.type = input.type;
-	if (input.between) {
-		const parsed = parseBetween(input.between);
-		if (!parsed) {
-			throw invalid(
-				"between",
-				"Invalid --between value. Expected format: <from>..<to> (e.g. 2024-01-01..2024-12-31, ISO 8601 datetimes, or open-ended: ..2024-12-31 or 2024-01-01..)",
-			);
-		}
-		filter[input.dateField ?? "creationTime"] = buildDateFilter(
-			parsed.from,
-			parsed.to,
-		);
-	}
-	return { operation: "searchJobs" as const, body: { filter } };
+	return searchJobsRequest(input, tenantId);
 }
 
 export async function listJobs(
 	input: ListJobsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: Job[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
-	const { body } = listJobsRequest(input, input.tenantId ?? defaultTenantId);
-	const items = await callCluster(
-		(signal) =>
-			fetchAllPages(
-				(filter, options) => client.searchJobs(filter, options),
-				body,
-				undefined,
-				input.limit,
-				signal,
-			),
-		ctx,
-	);
-	return { items };
+	return searchJobs(input, ctx);
 }
 
 // ─── activate ────────────────────────────────────────────────────────────────

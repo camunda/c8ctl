@@ -164,11 +164,17 @@ describe("extension request bodies: only bodies --body can build get commands", 
 		openapi: "3.0.3",
 		info: { title: "t", version: "1" },
 		servers: [{ url: "http://example.test" }],
+		// `$defs` at the document root, reached by a `$ref` under `not`.
+		$defs: {
+			AnyObject: { type: "object" },
+			Named: { type: "object", required: ["name"] },
+		},
 		components: {
 			schemas: {
 				Item: { type: "object", properties: { name: { type: "string" } } },
 				Any: {},
 				Obj: { type: "object" },
+				ReadOnly: { type: "string", readOnly: true },
 				Cycle: { not: { $ref: "#/components/schemas/Cycle" } },
 				Items: { type: "array", items: { $ref: "#/components/schemas/Item" } },
 				// Each level references its predecessor twice: uncached, `not`
@@ -575,6 +581,249 @@ describe("extension request bodies: only bodies --body can build get commands", 
 					}),
 				},
 			},
+			"/empty-props-closed": {
+				post: {
+					operationId: "emptyPropsClosed",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {},
+								additionalProperties: false,
+							},
+						},
+					}),
+				},
+			},
+			"/empty-props-required": {
+				post: {
+					operationId: "emptyPropsRequired",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {},
+								additionalProperties: false,
+								required: ["id"],
+							},
+						},
+					}),
+				},
+			},
+			"/pattern-props-required": {
+				post: {
+					operationId: "patternPropsRequired",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								additionalProperties: false,
+								patternProperties: { "^x-": {} },
+								required: ["x-id"],
+							},
+						},
+					}),
+				},
+			},
+			"/empty-pattern-required": {
+				post: {
+					operationId: "emptyPatternRequired",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {},
+								patternProperties: {},
+								additionalProperties: false,
+								required: ["id"],
+							},
+						},
+					}),
+				},
+			},
+			"/empty-pattern-min": {
+				post: {
+					operationId: "emptyPatternMin",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {},
+								patternProperties: {},
+								additionalProperties: false,
+								minProperties: 1,
+							},
+						},
+					}),
+				},
+			},
+			"/one-of-neutral-overlap": {
+				post: {
+					operationId: "oneOfNeutralOverlap",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{ type: "object", properties: {}, required: [] },
+									{ type: "object", patternProperties: {}, minProperties: 0 },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/one-of-read-only-required-overlap": {
+				post: {
+					operationId: "oneOfReadOnlyRequiredOverlap",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{
+										type: "object",
+										properties: { id: { readOnly: true } },
+										required: ["id"],
+									},
+									{ type: "object" },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/read-only-required-max": {
+				post: {
+					operationId: "readOnlyRequiredMax",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {
+									id: { type: "string", readOnly: true },
+									name: { type: "string" },
+								},
+								required: ["id", "name"],
+								maxProperties: 1,
+							},
+						},
+					}),
+				},
+			},
+			"/read-only-required-max-ref": {
+				post: {
+					operationId: "readOnlyRequiredMaxRef",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {
+									id: { $ref: "#/components/schemas/ReadOnly" },
+									name: { type: "string" },
+								},
+								required: ["id", "name"],
+								maxProperties: 1,
+							},
+						},
+					}),
+				},
+			},
+			"/empty-props-open-required": {
+				post: {
+					operationId: "emptyPropsOpenRequired",
+					...body({
+						"application/json": {
+							schema: { type: "object", properties: {}, required: ["id"] },
+						},
+					}),
+				},
+			},
+			"/required-false": {
+				post: {
+					operationId: "requiredFalse",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: { id: false },
+								required: ["id"],
+							},
+						},
+					}),
+				},
+			},
+			"/min-over-max": {
+				post: {
+					operationId: "minOverMax",
+					...body({
+						"application/json": {
+							schema: { type: "object", minProperties: 2, maxProperties: 1 },
+						},
+					}),
+				},
+			},
+			"/min-over-closed": {
+				post: {
+					operationId: "minOverClosed",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: { a: {} },
+								additionalProperties: false,
+								minProperties: 2,
+							},
+						},
+					}),
+				},
+			},
+			"/oneof-overlap": {
+				post: {
+					operationId: "oneOfOverlap",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{ type: "object" },
+									{ $ref: "#/components/schemas/Any" },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/oneof-disjoint": {
+				post: {
+					operationId: "oneOfDisjoint",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{ type: "object", required: ["a"] },
+									{ type: "object", required: ["b"] },
+								],
+							},
+						},
+					}),
+				},
+			},
+			"/not-defs-any": {
+				post: {
+					operationId: "notDefsAny",
+					...body({
+						"application/json": {
+							schema: { not: { $ref: "#/$defs/AnyObject" } },
+						},
+					}),
+				},
+			},
+			"/not-defs-item": {
+				post: {
+					operationId: "notDefsItem",
+					...body({
+						"application/json": { schema: { not: { $ref: "#/$defs/Named" } } },
+					}),
+				},
+			},
 			"/allof-not": {
 				post: {
 					operationId: "allOfNot",
@@ -639,6 +888,23 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			anyOfObject: true,
 			oneOfScalars: false,
 			allOfNot: false,
+			emptyPropsClosed: true,
+			emptyPropsRequired: false,
+			patternPropsRequired: true,
+			emptyPatternRequired: false,
+			emptyPatternMin: false,
+			oneOfNeutralOverlap: false,
+			oneOfReadOnlyRequiredOverlap: false,
+			readOnlyRequiredMax: true,
+			readOnlyRequiredMaxRef: true,
+			emptyPropsOpenRequired: true,
+			requiredFalse: false,
+			minOverMax: false,
+			minOverClosed: false,
+			oneOfOverlap: false,
+			oneOfDisjoint: true,
+			notDefsAny: false,
+			notDefsItem: true,
 		});
 	});
 

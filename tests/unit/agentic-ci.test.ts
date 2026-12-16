@@ -472,7 +472,13 @@ describe("Test workflow immutable automation path", () => {
 		assert.match(job("integration-test"), /shard: \['1\/3', '2\/3', '3\/3'\]/);
 		assert.match(
 			job("integration-test"),
-			/camunda: \['8\.8', '8\.9', '8\.10'\]/,
+			/camunda: \['8\.8', '8\.9', '8\.10', 'alpha'\]/,
+		);
+		// The alpha leg never runs on agentic runs, so the
+		// required Integration Test checks stay 8.8/8.9/8.10.
+		assert.match(
+			job("integration-test"),
+			/exclude: .*inputs\.agentic_task == ''.*'\[\{"camunda":"alpha"\}\]'/,
 		);
 		assert.match(job("integration-test"), /os: \[ubuntu-latest\]/);
 		assert.match(
