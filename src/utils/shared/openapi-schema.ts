@@ -325,6 +325,9 @@ interface NullableWalk {
 
 function nullableWalk(doc: Json, s: Json, w: NullableWalk): boolean {
 	if (s.nullable === true) return true;
+	// An enum or const without null refuses it, even beside a null type.
+	if (Array.isArray(s.enum) && !s.enum.includes(null)) return false;
+	if ("const" in s && s.const !== null) return false;
 	if (s.type === "null") return true;
 	if (Array.isArray(s.type)) return s.type.includes("null");
 	// An OpenAPI 3.1 value constraint: null passes only when listed.
@@ -350,28 +353,19 @@ function nullableWalk(doc: Json, s: Json, w: NullableWalk): boolean {
 	const cutsBefore = w.cuts;
 	let result = false;
 	try {
-		const member = (v: unknown): Json | undefined => resolveSchema(doc, v, []);
+		const takesNull = (v: unknown): boolean => {
+			const r = resolveSchema(doc, v, []);
+			return r !== undefined && nullableWalk(doc, r, w);
+		};
+		// null must satisfy a variant and every `allOf` member; an
+		// annotation-only member (`{ description }`) takes any value. A
+		// schema with neither (`properties`, `items`, `not`) refuses it.
 		const variants: unknown = Array.isArray(s.oneOf) ? s.oneOf : s.anyOf;
-		if (
-			Array.isArray(variants) &&
-			variants.some((v) => {
-				const r = member(v);
-				return r !== undefined && nullableWalk(doc, r, w);
-			})
-		) {
-			result = true;
-		} else if (Array.isArray(s.allOf)) {
-			// null must satisfy every member; an annotation-only member
-			// (`{ description }`) does not restrict it.
-			const constraining = s.allOf
-				.map(member)
-				.filter(
-					(r): r is Json => r !== undefined && schemaType(doc, r) !== "unknown",
-				);
-			result =
-				constraining.length > 0 &&
-				constraining.every((r) => nullableWalk(doc, r, w));
-		}
+		const allOf: unknown = s.allOf;
+		result =
+			(Array.isArray(variants) || Array.isArray(allOf)) &&
+			(!Array.isArray(variants) || variants.some(takesNull)) &&
+			(!Array.isArray(allOf) || allOf.every(takesNull));
 	} finally {
 		w.visiting.delete(s);
 	}

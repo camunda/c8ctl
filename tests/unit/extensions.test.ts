@@ -1777,6 +1777,13 @@ describe("extension lifecycle through the CLI", () => {
 										},
 										meta: { type: "object", nullable: true },
 										opts: { type: "object" },
+										anything: {},
+										choice: { enum: [null, "x"] },
+										nothing: { const: null },
+										either: { oneOf: [{ type: "integer" }, { enum: [null] }] },
+										closed: { enum: ["x", "y"] },
+										fixed: { const: "x" },
+										picky: { type: ["object", "null"], enum: [{ a: 1 }] },
 									},
 								},
 							},
@@ -1808,6 +1815,11 @@ describe("extension lifecycle through the CLI", () => {
 			// A nullable JSON field takes JSON null.
 			[["red", "--meta", "null"], { name: "red", meta: null }],
 			[["red", "--meta", '{"a":1}'], { name: "red", meta: { a: 1 } }],
+			// An unconstrained schema, or an enum or const holding null, takes it.
+			[["red", "--anything", "null"], { name: "red", anything: null }],
+			[["red", "--choice", "null"], { name: "red", choice: null }],
+			[["red", "--nothing", "null"], { name: "red", nothing: null }],
+			[["red", "--either", "null"], { name: "red", either: null }],
 			// JSON input carries null to a nullable scalar field.
 			[["red", "--body", '{"count":null}'], { name: "red", count: null }],
 			// The positional fills its body field, over --body.
@@ -1843,6 +1855,9 @@ describe("extension lifecycle through the CLI", () => {
 			["--value", /--value does not take null/],
 			["--count", /--count must be a integer/],
 			["--ref", /--ref must be a integer/],
+			["--closed", /--closed does not take null/],
+			["--fixed", /--fixed does not take null/],
+			["--picky", /--picky does not take null/],
 		] as const) {
 			const res = await run("widgets", "labels", "create", "red", flag, "null");
 			assert.strictEqual(res.status, 1, flag);
@@ -1871,6 +1886,13 @@ describe("extension lifecycle through the CLI", () => {
 				"nested",
 				"meta",
 				"opts",
+				"anything",
+				"choice",
+				"nothing",
+				"either",
+				"closed",
+				"fixed",
+				"picky",
 			],
 		);
 	});

@@ -523,6 +523,35 @@ describe("nullable request-body flags", () => {
 		],
 		["object without type", { properties: { a: { type: "string" } } }, false],
 		[
+			"null type narrowed by an enum without null",
+			{ type: ["string", "null"], enum: ["a"] },
+			false,
+		],
+		[
+			"nullable type narrowed by a const",
+			{ type: ["integer", "null"], const: 1 },
+			false,
+		],
+		[
+			"allOf with an enum member listing null",
+			{ allOf: [{ type: "integer", nullable: true }, { enum: [1, null] }] },
+			true,
+		],
+		[
+			"allOf with an enum member without null",
+			{ allOf: [{ type: "integer", nullable: true }, { enum: [1] }] },
+			false,
+		],
+		["allOf of annotations only", { allOf: [{ description: "d" }] }, true],
+		[
+			"nullable oneOf under a non-nullable allOf",
+			{
+				oneOf: [{ type: "integer" }, { type: "null" }],
+				allOf: [{ type: "integer" }],
+			},
+			false,
+		],
+		[
 			"oneOf without null",
 			{ oneOf: [{ type: "string" }, { type: "integer" }] },
 			false,
