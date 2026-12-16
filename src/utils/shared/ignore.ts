@@ -236,6 +236,12 @@ function unescapeClass(cls: string): string {
 		else middle += next;
 	}
 	if (hyphen && `${middle}${tail}`.endsWith("-")) return cls;
+	// With no other member to lead, an escaped `!`/`^` would come first and
+	// negate the class: lead with the escaped `-`, or emit a lone literal.
+	if (!neg && !bracket && middle === "" && tail !== "") {
+		if (hyphen) return `[-${tail}]`;
+		return tail.length === 1 ? tail : cls;
+	}
 	return `[${neg}${bracket ? "]" : ""}${middle}${tail}${hyphen ? "-" : ""}]`;
 }
 

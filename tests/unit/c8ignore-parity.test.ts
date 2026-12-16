@@ -589,6 +589,31 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		],
 	},
 	{
+		name: "class with only an escaped ! is literal ([\\!]x.bpmn)",
+		patterns: ["[\\!]x.bpmn"],
+		expect: [
+			["!x.bpmn", true],
+			["ax.bpmn", false],
+		],
+	},
+	{
+		name: "class with only an escaped ^ is literal ([\\^]x.bpmn)",
+		patterns: ["[\\^]x.bpmn"],
+		expect: [
+			["^x.bpmn", true],
+			["ax.bpmn", false],
+		],
+	},
+	{
+		name: "class with escaped ! and - stays non-negated ([\\!\\-]x.bpmn)",
+		patterns: ["[\\!\\-]x.bpmn"],
+		expect: [
+			["!x.bpmn", true],
+			["-x.bpmn", true],
+			["ax.bpmn", false],
+		],
+	},
+	{
 		name: "range that contains the dot ([+-0]archive/)",
 		patterns: ["[+-0]archive/"],
 		expect: [
