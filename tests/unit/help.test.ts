@@ -15,6 +15,7 @@ import {
 	showVersion,
 } from "../../src/framework/ui/help.ts";
 import { buildVerbHelp } from "../../src/framework/ui/help-levels.ts";
+import { c8 } from "../utils/cli.ts";
 import { isRecord } from "../utils/guards.ts";
 
 /**
@@ -1659,5 +1660,17 @@ describe("resolvePluginSections", () => {
 		assert.deepStrictEqual(sections, [
 			{ title: "T", lines: ["(could not render: boom)"] },
 		]);
+	});
+});
+
+describe("help for an unknown topic (CLI)", () => {
+	test("help nosuch --json exits 1 and prints a valid topic document", async () => {
+		const result = await c8("help", "nosuch", "--json");
+		assert.strictEqual(result.status, 1);
+		const doc: unknown = JSON.parse(result.stdout);
+		assert.ok(isRecord(doc));
+		assert.strictEqual(doc.level, "topic");
+		assert.strictEqual(doc.command, "c8ctl nosuch");
+		assert.ok(String(doc.description).includes("nosuch"));
 	});
 });
