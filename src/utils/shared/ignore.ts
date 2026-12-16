@@ -217,7 +217,49 @@ function markDotPatternSegment(segment: string): string {
  * class without a backslash, or one escaping a backslash, is returned
  * unchanged.
  */
-const SPECIAL_CODES = ["!", "-", "\\", "]", "^"]
+const POSIX_RANGES: Record<string, Array<[number, number]>> = {
+	"[:alpha:]": [
+		[0x41, 0x5a],
+		[0x61, 0x7a],
+	],
+	"[:digit:]": [[0x30, 0x39]],
+	"[:alnum:]": [
+		[0x30, 0x39],
+		[0x41, 0x5a],
+		[0x61, 0x7a],
+	],
+	"[:upper:]": [[0x41, 0x5a]],
+	"[:lower:]": [[0x61, 0x7a]],
+	"[:xdigit:]": [
+		[0x30, 0x39],
+		[0x41, 0x46],
+		[0x61, 0x66],
+	],
+	"[:space:]": [
+		[0x09, 0x0d],
+		[0x20, 0x20],
+	],
+	"[:blank:]": [
+		[0x09, 0x09],
+		[0x20, 0x20],
+	],
+	"[:cntrl:]": [
+		[0x00, 0x1f],
+		[0x7f, 0x7f],
+	],
+	"[:punct:]": [
+		[0x21, 0x2f],
+		[0x3a, 0x40],
+		[0x5b, 0x60],
+		[0x7b, 0x7e],
+	],
+	"[:graph:]": [[0x21, 0x7e]],
+	"[:print:]": [[0x20, 0x7e]],
+};
+
+// `/` is cut out too, without becoming a member: a class never matches a
+// path separator, and a range written across it would split the pattern.
+const SPECIAL_CODES = ["!", "-", "/", "\\", "]", "^"]
 	.map((ch) => ch.codePointAt(0) ?? 0)
 	.sort((a, b) => a - b);
 
@@ -269,8 +311,14 @@ function unescapeClass(cls: string): string {
 		rs.some(([f, t]) => f <= 0x5c && t >= 0x5c && !(f <= 0x5b && t >= 0x5f));
 	if (gap(ranges)) {
 		if (neg) {
-			if (named.length > 0) return cls;
+			// Complementing needs every member as a range: expand the POSIX
+			// classes (all ASCII); an unknown one keeps the class as written.
 			const points = [...ranges];
+			for (const n of named) {
+				const rs = POSIX_RANGES[n];
+				if (rs === undefined) return cls;
+				points.push(...rs);
+			}
 			for (const ch of singles) {
 				const c = ch.codePointAt(0) ?? 0;
 				points.push([c, c]);
@@ -323,7 +371,7 @@ function build(
 			}
 			const ch = String.fromCodePoint(c);
 			emit(start, c - 1);
-			if (ch !== "\\") singles.add(ch);
+			if (ch !== "\\" && ch !== "/") singles.add(ch);
 			start = c + 1;
 		}
 		emit(start, to);
