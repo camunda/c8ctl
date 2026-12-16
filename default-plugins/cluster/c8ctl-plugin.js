@@ -4585,6 +4585,20 @@ function throwIfStopIncomplete({
   // would collide. Surface it as an error (the record was retained above) so
   // the CLI exits non-zero and the user retries, rather than reporting success
   // while an orphan lingers (#560).
+  // Every other group that survived, so the unverified-identity error below
+  // does not hide them or their own recovery step.
+  const otherSurvivors = (unverified) => {
+    const verified = remainingPids.filter((pid) => !unverified.includes(pid));
+    const pidfileOnly = unverifiedPidfilePids.filter((pid) => !unverified.includes(pid));
+    let text = '';
+    if (verified.length > 0) {
+      text += ` Also still running: ${verified.length} recorded cluster ${plural(verified.length, 'process', 'processes')} (${pidList(verified)}); retry with "c8ctl cluster stop".`;
+    }
+    if (pidfileOnly.length > 0) {
+      text += ` Also still running: ${pidfileProcesses(pidfileOnly)} with no c8ctl start record proving ownership (${pidList(pidfileOnly)}); verify and stop them manually: ${manualKillCommand(pidfileOnly)}.${stalePidfileHint(cacheDir, pidfileOnly)}`;
+    }
+    return text;
+  };
   if (remainingPids.length > 0) {
     const unverified = unverifiedMarkerPids(cacheDir, remainingPids);
     if (unverified.length > 0) {
@@ -4593,7 +4607,10 @@ function throwIfStopIncomplete({
           `not signalled because ${plural(unverified.length, 'its', 'their')} identity could not be verified on this host ` +
           `(${pidList(unverified)}). c8ctl never signals a process it cannot verify as its own. Check that ` +
           `${plural(unverified.length, 'it is', 'they are')} Camunda (${manualInspectCommand(unverified)}) and, if so, ` +
-          `stop ${plural(unverified.length, 'it', 'them')} manually: ${manualKillCommand(unverified)}.${lastErrorMessage}${purgeHint()}`,
+          `stop ${plural(unverified.length, 'it', 'them')} manually: ${manualKillCommand(unverified)}. If this shell is ` +
+          'sandboxed (ps cannot run here), run the check from a normal terminal.' +
+          otherSurvivors(unverified) +
+          `${lastErrorMessage}${purgeHint()}`,
       );
     }
     const remainingPidfilePids = [

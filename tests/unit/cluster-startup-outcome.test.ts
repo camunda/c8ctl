@@ -15,9 +15,16 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { c8SignalledWhen, c8WithEnv, parseJson } from "../utils/cli.ts";
-import { NEEDS_REAL_SIGNATURES } from "../utils/cluster-plugin.ts";
+import {
+	NEEDS_REAL_SIGNATURES,
+	useDeterministicPsWhenSandboxed,
+} from "../utils/cluster-plugin.ts";
 import { asRecord } from "../utils/guards.ts";
 import { pollUntil } from "../utils/polling.ts";
+
+// Fixtures here must be stopped successfully; inside a macOS sandbox real
+// `ps` cannot run, so give them deterministic signatures (#1393).
+useDeterministicPsWhenSandboxed();
 
 describe("cluster startup outcomes through the CLI", () => {
 	let cacheDir: string;

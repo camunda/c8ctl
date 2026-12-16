@@ -29,10 +29,15 @@ import {
 	spawnClusterLauncher,
 	spawnIdleNode,
 	spawnShellLauncher,
+	useDeterministicPsWhenSandboxed,
 	waitForChildStart,
 	withUnreachableDownloadCenter,
 } from "../utils/cluster-plugin.ts";
 import { pollUntil, pollUntilValue } from "../utils/polling.ts";
+
+// Fixtures here must be stopped successfully; inside a macOS sandbox real
+// `ps` cannot run, so give them deterministic signatures (#1393).
+useDeterministicPsWhenSandboxed();
 
 installNetworkGuard();
 
@@ -2738,6 +2743,59 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 		} finally {
 			if (child.pid && plugin.isPidAlive(child.pid))
 				process.kill(child.pid, "SIGKILL");
+		}
+	});
+
+	test("stopC8Run reports every surviving group alongside an unverified PID (#1393)", async () => {
+		const unverifiedChild = spawn(process.execPath, ["-e", READY_THEN_IDLE], {
+			stdio: STARTED_STDIO,
+		});
+		const verifiedChild = spawn(process.execPath, ["-e", READY_THEN_IDLE], {
+			stdio: STARTED_STDIO,
+		});
+		const originalKill = process.kill;
+		try {
+			await waitForChildStart(unverifiedChild);
+			await waitForChildStart(verifiedChild);
+			assert.ok(unverifiedChild.pid && verifiedChild.pid);
+			const verifiedPid = verifiedChild.pid;
+			const verified = await liveSelfRecord({
+				pid: verifiedPid,
+				unverified: false,
+			});
+			plugin.writeRunningClusterRecord(tempDir, {
+				version: "8.9",
+				pids: [unverifiedChild.pid, verifiedPid],
+				signatures: {
+					[unverifiedChild.pid]: plugin.UNVERIFIED_SIGNATURE,
+					...verified.signatures,
+				},
+			});
+			// The verified PID refuses to die, so it survives next to the marker.
+			process.kill = (pid: number, signal?: string | number) => {
+				if (Math.abs(pid) === verifiedPid && signal !== 0) return true;
+				return originalKill(pid, signal);
+			};
+			await assert.rejects(
+				plugin.stopC8Run({ cacheDir: tempDir, version: "8.9" }),
+				(error: Error) => {
+					assert.match(error.message, /identity could not be verified/);
+					assert.match(error.message, /sandboxed/);
+					assert.match(
+						error.message,
+						new RegExp(
+							`Also still running: 1 recorded cluster process \\(PID: ${verifiedPid}\\)`,
+						),
+					);
+					return true;
+				},
+			);
+		} finally {
+			process.kill = originalKill;
+			for (const child of [unverifiedChild, verifiedChild]) {
+				if (child.pid && plugin.isPidAlive(child.pid))
+					process.kill(child.pid, "SIGKILL");
+			}
 		}
 	});
 

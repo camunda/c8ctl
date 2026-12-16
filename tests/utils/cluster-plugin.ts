@@ -4,7 +4,13 @@
 
 import assert from "node:assert";
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -270,4 +276,35 @@ export async function liveSelfRecord({
 		pids: [pid],
 		signatures,
 	};
+}
+
+/**
+ * On a host that cannot run setuid `/bin/ps` (macOS Seatbelt sandbox, #1393),
+ * prepend a deterministic, non-setuid `ps` shim to PATH for the rest of this
+ * test process and its children. Suites whose fixtures must be stopped
+ * successfully call this, so their records carry real (shimmed) signatures
+ * instead of unverified markers that `cluster stop` correctly never signals.
+ * The shim answers only the two queries the plugin makes (`-o pid=` and
+ * `-o lstart=,comm=`) and reports a signature only for a live PID. It is a
+ * no-op where `ps` works. Returns true when the shim was installed.
+ */
+export function useDeterministicPsWhenSandboxed(): boolean {
+	if (!plugin.processSignatureQueryUnavailable()) return false;
+	const dir = mkdtempSync(join(os.tmpdir(), "c8ctl-fake-ps-"));
+	const script = join(dir, "ps");
+	writeFileSync(
+		script,
+		[
+			"#!/bin/sh",
+			'fmt=""; pid=""',
+			'while [ $# -gt 0 ]; do case "$1" in -o) fmt="$2"; shift 2;; -p) pid="$2"; shift 2;; *) shift;; esac; done',
+			'[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || exit 1',
+			'case "$fmt" in pid=) echo "$pid";; *) echo "Thu Jan  1 00:00:00 1970 fake-ps-$pid";; esac',
+			"",
+		].join("\n"),
+	);
+	chmodSync(script, 0o755);
+	process.env.PATH = `${dir}${delimiter}${process.env.PATH ?? ""}`;
+	after(() => rmSync(dir, { recursive: true, force: true }));
+	return true;
 }
