@@ -27,6 +27,51 @@ import {
 } from "../core/index.ts";
 
 /** A query parameter value; an array repeats the parameter. */
+/** Query parameter names whose values are treated as secrets in messages. */
+const SECRET_PARAM =
+	/(token|secret|passw(or)?d|pwd|key|auth|sig(nature)?|credential|session|code)/i;
+
+/**
+ * `url` with any userinfo (`user:pass@`) and secret-looking query
+ * parameters replaced by `***`, safe to show in an error, log or verbose
+ * output. Text that is not a URL has its userinfo redacted textually.
+ */
+export function redactUrl(url: string): string {
+	try {
+		const parsed = new URL(url);
+		if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+			if (parsed.username || parsed.password) {
+				parsed.username = "***";
+				parsed.password = "";
+			}
+			for (const name of [...parsed.searchParams.keys()]) {
+				if (SECRET_PARAM.test(name)) parsed.searchParams.set(name, "***");
+			}
+			return parsed.toString();
+		}
+	} catch {
+		// fall through to the textual redaction
+	}
+	return url
+		.replace(/(^|\/\/|\s)[^/?#@\s]+@/g, "$1***@")
+		.replace(
+			/([?&;]([^=&#\s]*)=)([^&#\s]*)/g,
+			(match, prefix: string, name: string) =>
+				SECRET_PARAM.test(name) ? `${prefix}***` : match,
+		);
+}
+
+/** Every URL in `text` redacted with `redactUrl`. */
+export function redactUrls(text: string): string {
+	return text
+		.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, (u) => redactUrl(u))
+		.replace(
+			/([?&;]([^=&#\s]*)=)([^&#\s]*)/g,
+			(match, prefix: string, name: string) =>
+				SECRET_PARAM.test(name) ? `${prefix}***` : match,
+		);
+}
+
 export type RawQueryValue = string | number | boolean | readonly string[];
 
 export interface RawRequestInput {
@@ -155,10 +200,10 @@ export function rawRequestUrl(
 	try {
 		url = new URL(input.url);
 	} catch {
-		throw invalid(`Not an absolute URL: ${input.url}`, "url");
+		throw invalid(`Not an absolute URL: ${redactUrl(input.url)}`, "url");
 	}
 	if (url.protocol !== "http:" && url.protocol !== "https:") {
-		throw invalid(`Not an http(s) URL: ${input.url}`, "url");
+		throw invalid(`Not an http(s) URL: ${redactUrl(input.url)}`, "url");
 	}
 	for (const [name, value] of Object.entries(input.query ?? {})) {
 		if (value === undefined) continue;
@@ -327,7 +372,7 @@ async function sendOnce(
 			if (!location || hops >= MAX_REDIRECTS) {
 				throw new C8ctlError(
 					"request-rejected",
-					`The server redirected the request from ${current} ${location ? `more than ${MAX_REDIRECTS} times` : "without a Location header"}.`,
+					`The server redirected the request from ${redactUrl(current)} ${location ? `more than ${MAX_REDIRECTS} times` : "without a Location header"}.`,
 					redirectField,
 				);
 			}
@@ -337,7 +382,7 @@ async function sendOnce(
 			} catch {
 				throw new C8ctlError(
 					"request-rejected",
-					`${current} redirected to an invalid URL (${location}).`,
+					`${redactUrl(current)} redirected to an invalid URL (${redactUrl(location)}).`,
 					redirectField,
 				);
 			}
@@ -347,7 +392,7 @@ async function sendOnce(
 			if (nextProtocol !== "http:" && nextProtocol !== "https:") {
 				throw new C8ctlError(
 					"request-rejected",
-					`${current} redirected to ${next}; c8ctl follows redirects only to http or https URLs.`,
+					`${redactUrl(current)} redirected to ${redactUrl(next)}; c8ctl follows redirects only to http or https URLs.`,
 					redirectField,
 				);
 			}
@@ -357,7 +402,7 @@ async function sendOnce(
 			) {
 				throw new C8ctlError(
 					"request-rejected",
-					`${current} redirected to ${next}; c8ctl does not follow a redirect from https to http.`,
+					`${redactUrl(current)} redirected to ${redactUrl(next)}; c8ctl does not follow a redirect from https to http.`,
 					redirectField,
 				);
 			}
@@ -387,7 +432,7 @@ async function sendOnce(
 	) {
 		throw new C8ctlError(
 			"request-rejected",
-			`The server redirected the request (${res.status || "redirect"}${res.headers.get("location") ? ` to ${res.headers.get("location")}` : ""}); c8ctl does not follow redirects for requests that carry credentials. Use the final URL instead.`,
+			`The server redirected the request (${res.status || "redirect"}${res.headers.get("location") ? ` to ${redactUrl(res.headers.get("location") ?? "")}` : ""}); c8ctl does not follow redirects for requests that carry credentials. Use the final URL instead.`,
 		);
 	}
 	if (!res.ok && res.status !== 304) {

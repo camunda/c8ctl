@@ -37,8 +37,10 @@ import {
 	callExtensionOperationRequest,
 	getExtension,
 	removeExtension,
+	resolveExtensionCall,
 	setExtensionEndpoint,
 } from "../../src/services/extensions.ts";
+import { redactUrl, redactUrls } from "../../src/services/raw-request.ts";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
 
@@ -3368,6 +3370,153 @@ describe("setExtensionEndpoint validates host-supplied headers", () => {
 			assert.deepStrictEqual(stored.profiles[0].extensions.ext.auth.headers, {
 				"X-Key": "2",
 			});
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("URLs in messages never carry credentials", () => {
+	for (const [label, url, secret] of [
+		["userinfo", "https://alice:s3cret@example.com/api", "s3cret"],
+		["a user without password", "https://tok3n@example.com/api", "tok3n"],
+		["a token query parameter", "https://example.com/api?token=t0k", "t0k"],
+		["an access_token", "https://example.com/a?x=1&access_token=t0k", "t0k"],
+		["an api key", "https://example.com/a?apiKey=t0k", "t0k"],
+		["a signature", "https://example.com/a?X-Amz-Signature=t0k", "t0k"],
+		[
+			"an unparsable URL",
+			"https://alice:s3cret@exa mple.com/?token=t0k",
+			"s3cret",
+		],
+		["an unparsable URL's token", "https://exa mple.com/?token=t0k", "t0k"],
+		["a non-http URL", "ftp://alice:s3cret@example.com/", "s3cret"],
+	] as const) {
+		test(`redacts ${label}`, () => {
+			const shown = redactUrl(url);
+			assert.ok(!shown.includes(secret), shown);
+			assert.ok(shown.includes("***"), shown);
+			assert.ok(!redactUrls(`failed: ${url} (x)`).includes(secret));
+		});
+	}
+
+	test("keeps harmless query parameters", () => {
+		assert.strictEqual(
+			redactUrl("https://example.com/a?page=2"),
+			"https://example.com/a?page=2",
+		);
+	});
+
+	function dataDirWithProfile(): string {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-ext-redact-"));
+		writeFileSync(
+			join(dir, "profiles.json"),
+			JSON.stringify({
+				profiles: [{ name: "p", baseUrl: "http://localhost:1/v2" }],
+			}),
+		);
+		return dir;
+	}
+
+	for (const baseUrl of [
+		"ftp://alice:s3cret@example.com/api",
+		"https://alice:s3cret@exa mple.com/api",
+		"alice:s3cret@example.com/api",
+	]) {
+		test(`a rejected --base-url ${baseUrl} does not echo the password`, async () => {
+			const dataDir = dataDirWithProfile();
+			try {
+				await assert.rejects(
+					setExtensionEndpoint(
+						{ profile: "p", name: "ext", baseUrl },
+						{ dataDir },
+					),
+					(error: unknown) =>
+						error instanceof C8ctlError &&
+						error.code === "invalid-input" &&
+						!error.message.includes("s3cret"),
+				);
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+	}
+
+	test("a rejected spec URL does not echo its credentials", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-redact-"));
+		try {
+			await assert.rejects(
+				addExtension(
+					{
+						name: "billing",
+						spec: { url: "ftp://alice:s3cret@example.com/s" },
+					},
+					{ dataDir },
+				),
+				(error: unknown) =>
+					error instanceof Error && !error.message.includes("s3cret"),
+			);
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("a stale active profile does not block an extension call", () => {
+	const spec = JSON.stringify({
+		openapi: "3.0.0",
+		info: { title: "t", version: "1" },
+		servers: [{ url: "https://api.example.com/v1" }],
+		paths: {
+			"/invoices": { get: { operationId: "listInvoices", responses: {} } },
+		},
+	});
+
+	for (const stale of ["gone", "modeler:gone"]) {
+		test(`ignores active profile '${stale}' with a warning`, async () => {
+			const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-stale-"));
+			try {
+				const specFile = join(dataDir, "spec.json");
+				writeFileSync(specFile, spec);
+				await addExtension(
+					{ name: "billing", spec: { file: specFile } },
+					{ dataDir, modelerDir: join(dataDir, "modeler") },
+				);
+				const extension = getExtension({ name: "billing" }, { dataDir });
+				const warnings: string[] = [];
+				const resolved = resolveExtensionCall(
+					{ extension, activeProfile: stale },
+					{
+						dataDir,
+						modelerDir: join(dataDir, "modeler"),
+						onProgress: (e) => {
+							if (e.type === "warning") warnings.push(e.message);
+						},
+					},
+				);
+				assert.deepStrictEqual(resolved, { profileEndpoint: false });
+				assert.strictEqual(warnings.length, 1);
+				assert.match(warnings[0], /Ignoring the active profile/);
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+	}
+
+	test("an explicit missing profile still fails", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-stale-"));
+		try {
+			const specFile = join(dataDir, "spec.json");
+			writeFileSync(specFile, spec);
+			await addExtension(
+				{ name: "billing", spec: { file: specFile } },
+				{ dataDir },
+			);
+			const extension = getExtension({ name: "billing" }, { dataDir });
+			assert.throws(
+				() => resolveExtensionCall({ extension, profile: "gone" }, { dataDir }),
+				(error: unknown) => error instanceof C8ctlError,
+			);
 		} finally {
 			rmSync(dataDir, { recursive: true, force: true });
 		}

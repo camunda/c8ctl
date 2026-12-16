@@ -38,6 +38,7 @@ import {
 	type ExtensionSummary,
 	type InstalledExtension,
 	listExtensions,
+	redactUrl,
 	removeExtension,
 	resolveExtensionCall,
 	setExtensionEndpoint,
@@ -71,7 +72,7 @@ export function specSourceOf(spec: string, cwd: string): ExtensionSpecSource {
 	}
 	throw new C8ctlError(
 		"invalid-input",
-		`--spec ${spec} is neither an http(s) URL, an existing file, nor a root-relative path (/…) on the profile's host.`,
+		`--spec ${sanitizeTerminalText(redactUrl(spec))} is neither an http(s) URL, an existing file, nor a root-relative path (/…) on the profile's host.`,
 		{ field: "spec" },
 	);
 }

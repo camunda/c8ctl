@@ -66,7 +66,14 @@ import {
 	rawRequest,
 	rawRequestPreview,
 	rawResponse,
+	redactUrl,
+	redactUrls,
 } from "./raw-request.ts";
+
+/** A URL as it may appear in a message: redacted, terminal-safe. */
+function shownUrl(url: string): string {
+	return sanitizeTerminalText(redactUrl(url));
+}
 
 /** `^[a-z][a-z0-9-]{0,31}$`. */
 export const EXTENSION_NAME_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
@@ -482,7 +489,7 @@ function profileOrigin(
 		return new URL(baseUrl).origin;
 	} catch {
 		throw invalid(
-			`Profile '${profile}' has no endpoint for extension${extension ? ` '${extension}'` : ""}: its REST address (${baseUrl}) is not a valid URL, so a relative path cannot resolve against it.`,
+			`Profile '${profile}' has no endpoint for extension${extension ? ` '${extension}'` : ""}: its REST address (${shownUrl(baseUrl)}) is not a valid URL, so a relative path cannot resolve against it.`,
 			"profile",
 		);
 	}
@@ -583,7 +590,7 @@ async function fetchSpec(
 		// named with https.
 		throw new C8ctlError(
 			"request-rejected",
-			`The spec URL ${url} redirected to ${servedFrom}; c8ctl does not follow a redirect from https to http. Use an https spec URL that does not redirect to http.`,
+			`The spec URL ${shownUrl(url)} redirected to ${shownUrl(servedFrom)}; c8ctl does not follow a redirect from https to http. Use an https spec URL that does not redirect to http.`,
 			{ field: "spec" },
 		);
 	}
@@ -631,7 +638,7 @@ function storedBaseUrl(
 	}
 	// The URL may come from a downloaded spec: strip terminal control
 	// sequences before it goes into an error message that gets printed.
-	const shown = sanitizeTerminalText(absolute);
+	const shown = shownUrl(absolute);
 	let url: URL;
 	try {
 		url = new URL(absolute);
@@ -758,14 +765,14 @@ export async function addExtension(
 				? input.spec.file
 				: input.spec.relative;
 	if (source === "url" && !/^https?:\/\//i.test(spec)) {
-		throw invalid(`Not an http(s) spec URL: ${spec}`, "spec");
+		throw invalid(`Not an http(s) spec URL: ${shownUrl(spec)}`, "spec");
 	}
 	if (
 		source === "relative" &&
 		(!spec.startsWith("/") || spec.startsWith("//"))
 	) {
 		throw invalid(
-			`A profile-relative spec is a root-relative path (/…): ${spec}`,
+			`A profile-relative spec is a root-relative path (/…): ${shownUrl(spec)}`,
 			"spec",
 		);
 	}
@@ -918,8 +925,9 @@ export async function listExtensions(
 					throw error;
 				}
 				summary.status = "error";
-				summary.checkError =
-					error instanceof Error ? error.message : String(error);
+				summary.checkError = redactUrls(
+					error instanceof Error ? error.message : String(error),
+				);
 			}
 		}
 		result.push(summary);
@@ -1152,9 +1160,26 @@ export function resolveExtensionCall(
 	ctx: C8ctlContext = {},
 ): { profile?: string; profileEndpoint: boolean } {
 	const m = input.extension.manifest;
-	const selected = input.profile ?? input.activeProfile;
+	let activeProfile = input.activeProfile;
+	if (input.profile === undefined && activeProfile !== undefined) {
+		try {
+			if (profileExtensionEndpoint(activeProfile, m.name, ctx) !== undefined) {
+				return { profile: activeProfile, profileEndpoint: true };
+			}
+		} catch (error) {
+			if (!(error instanceof C8ctlError)) throw error;
+			// A stale session profile (removed or invalid) must not block the
+			// call: ignore it, as if no profile were active.
+			emit(ctx, {
+				type: "warning",
+				message: `Ignoring the active profile '${sanitizeTerminalText(activeProfile)}': ${redactUrls(error.message)}`,
+			});
+			activeProfile = undefined;
+		}
+	}
+	const selected = input.profile ?? activeProfile;
 	if (
-		selected !== undefined &&
+		input.profile !== undefined &&
 		profileExtensionEndpoint(selected, m.name, ctx) !== undefined
 	) {
 		return { profile: selected, profileEndpoint: true };
@@ -1193,13 +1218,13 @@ function validateEndpointBaseUrl(baseUrl: string): string {
 		url = new URL(baseUrl);
 	} catch {
 		throw invalid(
-			`--base-url ${sanitizeTerminalText(baseUrl)} is neither an http(s) URL nor a root-relative path (/…) on the profile's host.`,
+			`--base-url ${shownUrl(baseUrl)} is neither an http(s) URL nor a root-relative path (/…) on the profile's host.`,
 			"baseUrl",
 		);
 	}
 	if (url.protocol !== "https:" && url.protocol !== "http:") {
 		throw invalid(
-			`--base-url must be an http(s) URL or a root-relative path: ${sanitizeTerminalText(baseUrl)}`,
+			`--base-url must be an http(s) URL or a root-relative path: ${shownUrl(baseUrl)}`,
 			"baseUrl",
 		);
 	}
@@ -1333,7 +1358,9 @@ function describeEndpoint(
 	} catch (error) {
 		return {
 			...(profile !== undefined && { effectiveProfile: profile }),
-			endpointError: error instanceof Error ? error.message : String(error),
+			endpointError: redactUrls(
+				error instanceof Error ? error.message : String(error),
+			),
 		};
 	}
 }
