@@ -383,6 +383,25 @@ export function findLocalTemplates(startDir: string, id: string): Template[] {
 	return entries.length === 0 ? [] : validateLocalTemplates(id, entries);
 }
 
+/**
+ * Whether any local template file declares `id` at `version`, before
+ * validation. Validation only drops templates, so `false` means
+ * `findLocalTemplates` cannot yield that version either, and the caller can
+ * skip loading the validator.
+ */
+export function hasLocalTemplateVersion(
+	startDir: string,
+	id: string,
+	version: number | string,
+): boolean {
+	return readLocalTemplates(localTemplateDirs(startDir)).some(
+		({ template }) =>
+			isRecord(template) &&
+			template.id === id &&
+			Number(template.version) === Number(version),
+	);
+}
+
 type TemplatePickOptions = {
 	executionPlatformVersion?: string | null;
 	/**

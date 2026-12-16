@@ -63,10 +63,12 @@ import {
 import {
 	findLocalTemplates,
 	getExecutionPlatformVersion,
+	hasLocalTemplateVersion,
 	isEngineCompatible,
 	parseTemplateRef,
 	readBpmnInput,
 	readTemplateFromPathOrUrl,
+	resolveOotbTemplate,
 	resolveTemplateId,
 } from "../template-ref.ts";
 import {
@@ -521,9 +523,10 @@ async function runMigrateInternal(
 		);
 	}
 
-	const pool = templatePool(
-		bpmnFilePath ? dirname(resolvePath(bpmnFilePath)) : process.cwd(),
-	);
+	const searchDir = bpmnFilePath
+		? dirname(resolvePath(bpmnFilePath))
+		: process.cwd();
+	const pool = templatePool(searchDir);
 	const lineages = (ids: (string | undefined)[]) =>
 		migrationTemplates(pool.pool(ids)).filter((t) => ids.includes(t.id));
 	// Rejected HTTP URLs must reach the post-modeler redaction path below.
@@ -533,6 +536,21 @@ async function runMigrateInternal(
 			: parseTemplateRef(parsed.to);
 	let pinnedTarget: MigrationTemplate | undefined;
 	if (toRef?.kind === "id" && toRef.version !== undefined) {
+		// A version no template file or cache entry declares fails before
+		// local templates are validated, which loads the vendor bundle.
+		const { version } = toRef;
+		if (
+			!hasLocalTemplateVersion(searchDir, toRef.id, version) &&
+			!pool
+				.cache()
+				.some((t) => t.id === toRef.id && Number(t.version) === Number(version))
+		) {
+			await resolveOotbTemplate(toRef, {
+				executionPlatformVersion: engineVersion,
+				requireEngineCompatibility: true,
+				loadTemplates: pool.cache,
+			});
+		}
 		redaction.templates = lineages([templateId, toRef.id]);
 		pinnedTarget = await resolveTarget({
 			templateId,

@@ -85,6 +85,49 @@ describe("element-template update resolves local templates first", () => {
 		assert.match(result.stdout, /source="https:\/\/v1" target="url"/);
 	});
 
+	for (const cache of ["warm", "cold"] as const) {
+		test(`a pin missing from local templates and the ${cache} cache fails without loading the vendor bundle`, async () => {
+			const { root, bpmn } = project();
+			writeLocal(root, [local(V1), local(V2)]);
+			const dataDir =
+				cache === "warm"
+					? workspace.dataDirWithCache([V1])
+					: mkdtempSync(join(ws.workDir, "cold-"));
+			const result = await c8WithOptions(
+				{
+					env: {
+						C8CTL_DATA_DIR: dataDir,
+						C8CTL_MODELER_DIR: mkdtempSync(join(ws.workDir, "modeler-")),
+						C8CTL_OUTPUT_MODE: "text",
+					},
+					nodeArgs: ["--require", workspace.rejectingVendorLoadPreload()],
+				},
+				"element-template",
+				"update",
+				V1.id,
+				bpmn,
+				"--to",
+				`${V1.id}@7`,
+			);
+			assert.equal(
+				result.status,
+				1,
+				`signal: ${result.signal}; timed out: ${result.timedOut}; stderr: ${result.stderr}`,
+			);
+			assert.doesNotMatch(result.stderr, /vendor bundle must not load/);
+			if (cache === "warm") assert.match(result.stderr, /has no version 7/);
+		});
+	}
+
+	test("a pin found only in local templates still resolves from them", async () => {
+		const { root, bpmn } = project();
+		writeLocal(root, [local(V1), local(V2)]);
+		const coldDataDir = mkdtempSync(join(ws.workDir, "cold-"));
+		const result = await run(coldDataDir, bpmn, "--to", `${V1.id}@2`);
+		assert.equal(result.status, 0, result.stderr);
+		assert.equal(versionOf(result.stdout, TASK), "2");
+	});
+
 	test("picks the newest compatible version over all ancestors", async () => {
 		const { root, processes, bpmn } = project();
 		// The nearer dir holds only v2; the project root holds v3.
