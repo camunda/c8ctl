@@ -12,6 +12,7 @@ import { describe, test } from "node:test";
 import {
 	failedJobNames,
 	failedJobs,
+	isFailedConclusion,
 	issueTitle,
 	newIssueBody,
 	occurrenceBody,
@@ -40,6 +41,14 @@ const LOG = [
 ].join("\n");
 
 describe("flaky-run report (#666)", () => {
+	test("an attempt that timed out counts as failed", () => {
+		assert.strictEqual(isFailedConclusion("failure"), true);
+		assert.strictEqual(isFailedConclusion("timed_out"), true);
+		assert.strictEqual(isFailedConclusion("success"), false);
+		assert.strictEqual(isFailedConclusion("cancelled"), false);
+		assert.strictEqual(isFailedConclusion(null), false);
+	});
+
 	test("parses failing tests from spec and TAP output, de-duplicated", () => {
 		assert.deepStrictEqual(parseFailingTests(LOG), [
 			"ignored file change does not trigger deploy",

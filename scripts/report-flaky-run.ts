@@ -219,6 +219,11 @@ const FAILED_CONCLUSIONS: ReadonlySet<string> = new Set([
 	"timed_out",
 ]);
 
+/** Whether a run attempt's (or job's) conclusion counts as a failure. */
+export function isFailedConclusion(conclusion: unknown): boolean {
+	return typeof conclusion === "string" && FAILED_CONCLUSIONS.has(conclusion);
+}
+
 export interface FailedJob {
 	name: string;
 	url?: string;
@@ -242,8 +247,7 @@ export function failedJobs(pages: unknown): FailedJob[] {
 				job &&
 				typeof job === "object" &&
 				"conclusion" in job &&
-				typeof job.conclusion === "string" &&
-				FAILED_CONCLUSIONS.has(job.conclusion) &&
+				isFailedConclusion(job.conclusion) &&
 				"name" in job &&
 				typeof job.name === "string" &&
 				!AGGREGATION_JOBS.has(job.name)
@@ -310,7 +314,7 @@ function main(): void {
 			headBranch: info.head_branch,
 			passedAttempt: attempt,
 		};
-		if (info.conclusion !== "failure") continue;
+		if (!isFailedConclusion(info.conclusion)) continue;
 		// The failed jobs come from the jobs API, so they are known even when
 		// the attempt's log cannot be read.
 		let apiJobList: FailedJob[] = [];
