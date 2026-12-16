@@ -4232,6 +4232,11 @@ export async function stopC8Run(config, debug = false, { timeoutMs = 60_000, pur
   // while the process kept running, so `c8run stop` cannot see it. The durable
   // cache-root PID record lets us find and terminate the process directly.
   const stopCandidates = [...pidfileStopCandidates(attempts), ...liveRecordedIdentities(cacheDir)];
+  // Versions of every process alive before shutdown, unverified ones included,
+  // so one that exits during the stop still blocks an automatic purge when
+  // several installations were involved. Attribution only: signalling still
+  // uses stopCandidates/reaping, which never touch unverified processes.
+  const involvedVersions = versionsInvolvedInStop(cacheDir, attempts);
   const reaped = await reapClusterProcesses(cacheDir);
   if (reaped > 0) {
     logger.warn(
@@ -4257,7 +4262,7 @@ export async function stopC8Run(config, debug = false, { timeoutMs = 60_000, pur
   });
 
   logger.info('Cluster stopped.');
-  return stoppedPurgeVersion(c8run.stoppedVersion, stopCandidates);
+  return stoppedPurgeVersion(c8run.stoppedVersion, stopCandidates, involvedVersions);
 }
 
 /**
@@ -4487,6 +4492,24 @@ function liveRecordedIdentities(cacheDir) {
     : [];
 }
 
+/**
+ * Every version with a process that was alive (verified or not) before the
+ * stop: pidfile processes, recorded PIDs and recovery survivors.
+ */
+function versionsInvolvedInStop(cacheDir, attempts) {
+  const versions = new Set(attempts.filter(({ processes }) => processes.size > 0).map(({ version }) => version));
+  const record = readRunningClusterRecord(cacheDir);
+  if (record) {
+    for (const { version, pid, signature } of recordedClusterPidSignatures(record).values()) {
+      if (version && recordedPidStatus(pid, signature) !== 'stale') versions.add(version);
+    }
+    for (const survivor of livePidfileSurvivors(record)) {
+      if (survivor.version) versions.add(survivor.version);
+    }
+  }
+  return versions;
+}
+
 /** Add live pidfile survivors to the record so a later stop can retry them. */
 function recordPidfileSurvivors(cacheDir, pidfileSurvivors, pidfileSignatures) {
   const latestRecord = readRunningClusterRecord(cacheDir);
@@ -4586,9 +4609,13 @@ function throwIfStopIncomplete({
   const purgeHint = () => {
     if (!purge) return '';
     const versions = new Set(livePidfileSurvivors(persistedRecord).map((survivor) => survivor.version));
-    const recordVersion = persistedRecord?.version || record?.version;
-    if (recordVersion && remainingPids.length > 0) versions.add(recordVersion);
-    if (versions.size === 0 && recordVersion) versions.add(recordVersion);
+    // The top-level version counts only while one of its own recorded PIDs
+    // survived; remainingPids also holds other versions' recovered pidfile
+    // processes, which must not attribute a second installation.
+    const ownRecord = persistedRecord ?? record;
+    if (ownRecord?.version && ownRecord.pids?.some((pid) => remainingPids.includes(pid))) {
+      versions.add(ownRecord.version);
+    }
     if (versions.size === 1) return ` Once they exit, run: c8ctl cluster purge ${[...versions][0]}.`;
     if (versions.size > 1) {
       return ` Processes from several installations survived (${[...versions].join(', ')}); once they exit, confirm which installation to remove and run: c8ctl cluster purge <version>.`;
@@ -4683,8 +4710,8 @@ function throwIfStopIncomplete({
  * pidfile survivors belong to other installs. Only return a purge target
  * when every stopped process identity points to the same version.
  */
-function stoppedPurgeVersion(stoppedVersion, stopCandidates) {
-  const stoppedVersions = new Set(stoppedVersion ? [stoppedVersion] : []);
+function stoppedPurgeVersion(stoppedVersion, stopCandidates, involvedVersions = new Set()) {
+  const stoppedVersions = new Set([...(stoppedVersion ? [stoppedVersion] : []), ...involvedVersions]);
   for (const candidate of stopCandidates) {
     if (recordedPidStatus(candidate.pid, candidate.signature) === 'stale') {
       stoppedVersions.add(candidate.version);
