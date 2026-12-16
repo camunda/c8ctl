@@ -8,7 +8,11 @@
 import assert from "node:assert";
 import { describe, test } from "node:test";
 import { C8ctlError } from "../../src/core/index.ts";
-import { rawRequest, rawResponse } from "../../src/services/raw-request.ts";
+import {
+	rawRequest,
+	rawResponse,
+	redactUrls,
+} from "../../src/services/raw-request.ts";
 
 interface Call {
 	url: string;
@@ -610,5 +614,21 @@ describe("rawRequest: refuseDowngradeRedirects", () => {
 			assert.strictEqual(h.cancelled(), 1);
 			assert.strictEqual(h.seen[0].redirect, "manual");
 		}
+	});
+});
+
+describe("redactUrls: query redaction", () => {
+	test("redacts a secret parameter and keeps the others", () => {
+		assert.strictEqual(
+			redactUrls("see ?a=1&token=abc;b=2"),
+			"see ?a=1&token=***;b=2",
+		);
+	});
+
+	test("runs in linear time on many delimiters without '='", () => {
+		const input = `&${";!".repeat(200_000)}`;
+		const started = Date.now();
+		assert.strictEqual(redactUrls(input), input);
+		assert.ok(Date.now() - started < 1000);
 	});
 });

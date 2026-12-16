@@ -52,7 +52,7 @@ export function redactUrl(url: string): string {
 		// fall through to the textual redaction
 	}
 	return redactUserinfo(url).replace(
-		/([?&;]([^=&#\s]*)=)([^&#\s]*)/g,
+		/([?&;]([^=?&;#\s]*)=)([^&;#\s]*)/g,
 		(match, prefix: string, name: string) =>
 			SECRET_PARAM.test(name) ? `${prefix}***` : match,
 	);
@@ -83,7 +83,7 @@ export function redactUrls(text: string): string {
 	return text
 		.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, (u) => redactUrl(u))
 		.replace(
-			/([?&;]([^=&#\s]*)=)([^&#\s]*)/g,
+			/([?&;]([^=?&;#\s]*)=)([^&;#\s]*)/g,
 			(match, prefix: string, name: string) =>
 				SECRET_PARAM.test(name) ? `${prefix}***` : match,
 		);
