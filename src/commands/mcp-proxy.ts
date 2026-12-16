@@ -51,13 +51,32 @@ function createRedactedError(
 }
 
 /**
+ * Whether `value` is a URL the WHATWG parser accepts with a scheme, in any
+ * spelling (`HTTP:/host`, `http:host`, leading spaces), so noncanonical
+ * addresses cannot bypass redaction of their query or userinfo.
+ */
+function looksLikeUrl(value: string): boolean {
+	const trimmed = value.trim();
+	if (!/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return false;
+	// An explicit `scheme://` value is a URL even when unparseable (e.g. a
+	// space in the host): redactUrl then prints its fallback instead.
+	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return true;
+	try {
+		new URL(trimmed);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
  * Recursively redact credential- or query-bearing URLs inside SDK transport
  * log events emitted in `--verbose` mode (e.g. `config.hydrated`).
  */
 function redactLogValue(value: unknown, knownUrls: readonly string[]): unknown {
 	if (typeof value === "string") {
-		if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value) && /[@?#]/.test(value)) {
-			return redactUrl(value);
+		if (/[@?#]/.test(value) && looksLikeUrl(value)) {
+			return redactUrl(value.trim(), "(redacted URL)");
 		}
 		return redactUrlsInText(value, knownUrls);
 	}

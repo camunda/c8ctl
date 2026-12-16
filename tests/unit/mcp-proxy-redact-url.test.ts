@@ -101,14 +101,52 @@ describe("mcp-proxy redacts cluster URL credentials and query tokens", () => {
 			},
 		);
 
-		assert.notStrictEqual(result.status, 0);
+		assert.strictEqual(result.error, undefined, String(result.error));
+		assert.strictEqual(result.status, 1, result.stderr);
 		assert.ok(!result.stdout.includes(secretTok), result.stdout);
 		assert.ok(!result.stderr.includes(secretTok), result.stderr);
 		assert.match(
 			result.stderr,
 			/Connecting to remote MCP server at: http:\/\/127\.0\.0\.1:59999\/custom\?<redacted>/,
 		);
+		assert.match(
+			result.stderr,
+			/ECONNREFUSED|connection refused|Cannot connect/i,
+		);
 	});
+
+	for (const address of [
+		"http://127.0.0.1:59999/custom?tok=SECRET",
+		"HTTP:/127.0.0.1:59999/custom?tok=SECRET",
+		"http:127.0.0.1:59999/custom?tok=SECRET",
+	]) {
+		test(`redacts query token in constructor-time config.hydrated (${address.slice(0, 7)})`, () => {
+			dataDir = makeDataDir("text");
+			const secretTok = "hydratedTok5150";
+			const result = spawnSync(
+				process.execPath,
+				["--experimental-strip-types", CLI, "mcp-proxy", "--verbose"],
+				{
+					encoding: "utf-8",
+					stdio: "pipe",
+					timeout: DEFAULT_CLI_TIMEOUT,
+					env: {
+						...process.env,
+						HOME: "/tmp/c8ctl-test-nonexistent-home",
+						C8CTL_DATA_DIR: dataDir,
+						CAMUNDA_BASE_URL: undefined,
+						CAMUNDA_REST_ADDRESS: address.replace("SECRET", secretTok),
+						CAMUNDA_AUTH_STRATEGY: "NONE",
+					},
+				},
+			);
+			assert.strictEqual(result.error, undefined, String(result.error));
+			assert.match(result.stderr, /config\.hydrated/);
+			assert.match(result.stderr, /\?<redacted>/);
+			assert.ok(!result.stdout.includes(secretTok), result.stdout);
+			assert.ok(!result.stderr.includes(secretTok), result.stderr);
+		});
+	}
 
 	test("redacts query token in startup info line when proxy connects successfully", async () => {
 		const srv = createServer((_req, res) => {
