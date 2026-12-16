@@ -19,6 +19,8 @@ import {
 	Logger,
 	type LogWriter,
 	normalizeToError,
+	redactUrl,
+	redactUrlsInText,
 } from "../core/index.ts";
 import { defineCommand, getVersion } from "../framework/index.ts";
 import {
@@ -125,13 +127,30 @@ class McpProxy {
 		);
 	}
 
+	private knownUrls(): string[] {
+		const restAddress = this.camundaClient.getConfig().restAddress;
+		return restAddress ? [this.mcpRemoteUrl, restAddress] : [this.mcpRemoteUrl];
+	}
+
+	private redactText(text: string): string {
+		return redactUrlsInText(text, this.knownUrls());
+	}
+
+	private redactError(error: unknown): Error | undefined {
+		if (!(error instanceof Error)) return undefined;
+		const redacted = new Error(this.redactText(error.message));
+		redacted.name = error.name;
+		if (error.stack) redacted.stack = this.redactText(error.stack);
+		return redacted;
+	}
+
 	/**
 	 * Start the proxy server
 	 */
 	async start(): Promise<void> {
 		this.logger.info("Starting MCP proxy...");
 		this.logger.info(
-			`Connecting to remote MCP server at: ${this.mcpRemoteUrl}`,
+			`Connecting to remote MCP server at: ${redactUrl(this.mcpRemoteUrl)}`,
 		);
 
 		try {
@@ -167,8 +186,9 @@ class McpProxy {
 			// Connect server to STDIO transport
 			await this.mcpServer.connect(this.serverTransport);
 		} catch (error) {
+			const rawMessage = error instanceof Error ? error.message : String(error);
 			this.logger.error(
-				`Failed to start MCP proxy: ${error instanceof Error ? error.message : String(error)}`,
+				`Failed to start MCP proxy: ${this.redactText(rawMessage)}`,
 			);
 
 			if (error instanceof StreamableHTTPError && error.code === 404) {
@@ -198,8 +218,9 @@ class McpProxy {
 
 			this.logger.debug("MCP proxy stopped");
 		} catch (error) {
+			const rawMessage = error instanceof Error ? error.message : String(error);
 			this.logger.error(
-				`Error during shutdown: ${error instanceof Error ? error.message : String(error)}`,
+				`Error during shutdown: ${this.redactText(rawMessage)}`,
 			);
 		}
 	}
@@ -240,7 +261,7 @@ class McpProxy {
 				} catch (error) {
 					this.logger.error(
 						"Failed to forward tools/list",
-						error instanceof Error ? error : undefined,
+						this.redactError(error),
 					);
 					throw error;
 				}
@@ -261,7 +282,7 @@ class McpProxy {
 				} catch (error) {
 					this.logger.error(
 						`Failed to forward tools/call: ${request.params?.name}`,
-						error instanceof Error ? error : undefined,
+						this.redactError(error),
 					);
 					throw error;
 				}
@@ -328,8 +349,9 @@ class McpProxy {
 			await this.mcpServer?.server.sendToolListChanged();
 			return true;
 		} catch (error) {
+			const rawMessage = error instanceof Error ? error.message : String(error);
 			this.logger.debug(
-				`tools/list poll failed: ${error instanceof Error ? error.message : String(error)}`,
+				`tools/list poll failed: ${this.redactText(rawMessage)}`,
 			);
 			return false;
 		} finally {
@@ -384,6 +406,7 @@ export const mcpProxyCommand = defineCommand(
 		const mcpServerPath = allPositionals[0] ?? "/mcp/cluster";
 
 		let proxy: McpProxy | null = null;
+		const knownUrls: string[] = [];
 		try {
 			// Client creation resolves the cluster config (and validates
 			// CAMUNDA_AUTH_STRATEGY), so it must sit inside this try: a config
@@ -396,6 +419,13 @@ export const mcpProxyCommand = defineCommand(
 					},
 				},
 			});
+			const restAddress = camundaClient.getConfig().restAddress;
+			if (restAddress) {
+				knownUrls.push(
+					restAddress,
+					normalizeRemoteMcpUrl(restAddress, mcpServerPath),
+				);
+			}
 			const pollIntervalMs = parsePollInterval(flags["poll-interval"]);
 			proxy = new McpProxy(
 				camundaClient,
@@ -421,6 +451,16 @@ export const mcpProxyCommand = defineCommand(
 			});
 		} catch (error) {
 			const normalizedError = normalizeToError(error, "MCP proxy failed");
+			normalizedError.message = redactUrlsInText(
+				normalizedError.message,
+				knownUrls,
+			);
+			if (normalizedError.stack) {
+				normalizedError.stack = redactUrlsInText(
+					normalizedError.stack,
+					knownUrls,
+				);
+			}
 
 			if (proxy) await proxy.stop().catch(() => {});
 
