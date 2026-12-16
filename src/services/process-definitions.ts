@@ -10,8 +10,8 @@ import {
 	connect,
 	fetchAllPages,
 } from "../core/index.ts";
-import { callOperation } from "./operations.ts";
 import { matchesCaseInsensitive } from "../utils/index.ts";
+import { callOperation } from "./operations.ts";
 
 /** Page size when c8ctl filters case-insensitively itself. */
 const CI_PAGE_SIZE = 1000;

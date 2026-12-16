@@ -27,10 +27,7 @@ import {
 	fetchAllPages,
 	sendClientCall,
 } from "../core/index.ts";
-import {
-	betweenFilterEntry,
-	matchesCaseInsensitive,
-} from "../utils/index.ts";
+import { betweenFilterEntry, matchesCaseInsensitive } from "../utils/index.ts";
 
 /** Page size when c8ctl filters case-insensitively itself. */
 const CI_PAGE_SIZE = 1000;
