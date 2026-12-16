@@ -591,6 +591,40 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		],
 	},
 	{
+		name: "range ending at ^ keeps the backslash ([A-^\\-]x.bpmn)",
+		patterns: ["[A-^\\-]x.bpmn"],
+		expect: [
+			["\\x.bpmn", true],
+			["^x.bpmn", true],
+			["Ax.bpmn", true],
+			["-x.bpmn", true],
+			["_x.bpmn", false],
+			["ax.bpmn", false],
+		],
+	},
+	{
+		name: "range ending at ] keeps the backslash ([A-\\]\\-]x.bpmn)",
+		patterns: ["[A-\\]\\-]x.bpmn"],
+		expect: [
+			["\\x.bpmn", true],
+			["]x.bpmn", true],
+			["-x.bpmn", true],
+			["^x.bpmn", false],
+			["_x.bpmn", false],
+		],
+	},
+	{
+		name: "negated range ending at ^ excludes the backslash ([!A-^\\-]x.bpmn)",
+		patterns: ["[!A-^\\-]x.bpmn"],
+		expect: [
+			["\\x.bpmn", false],
+			["^x.bpmn", false],
+			["-x.bpmn", false],
+			["_x.bpmn", true],
+			["ax.bpmn", true],
+		],
+	},
+	{
 		name: "negated range spanning a backslash keeps it ([!--z\\-]x.bpmn)",
 		patterns: ["[!--z\\-]x.bpmn"],
 		expect: [

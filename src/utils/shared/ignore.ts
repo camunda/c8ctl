@@ -225,7 +225,6 @@ function unescapeClass(cls: string): string {
 	if (!cls.includes("\\")) return cls;
 	const neg = cls[1] === "!" || cls[1] === "^" ? cls[1] : "";
 	const body = cls.slice(1 + neg.length, -1);
-	const special = new Set(["]", "-", "!", "^", "\\"]);
 	const named: string[] = [];
 	const ranges: Array<[number, number]> = [];
 	const singles = new Set<string>();
@@ -263,6 +262,44 @@ function unescapeClass(cls: string): string {
 		}
 		singles.add(lo);
 	}
+	// A backslash cannot be a member and `[-_` is the only range that can
+	// carry it; a range spanning it without reaching from `[` to `_` needs
+	// another form. A negated class is turned into its complement first.
+	const gap = (rs: Array<[number, number]>): boolean =>
+		rs.some(([f, t]) => f <= 0x5c && t >= 0x5c && !(f <= 0x5b && t >= 0x5f));
+	if (gap(ranges)) {
+		if (neg) {
+			if (named.length > 0) return cls;
+			const points = [...ranges];
+			for (const ch of singles) {
+				const c = ch.codePointAt(0) ?? 0;
+				points.push([c, c]);
+			}
+			points.sort((x, y) => x[0] - y[0]);
+			const comp: Array<[number, number]> = [];
+			let next = 1;
+			for (const [f, t] of points) {
+				if (f > next) comp.push([next, f - 1]);
+				next = Math.max(next, t + 1);
+			}
+			if (next <= 0x10ffff) comp.push([next, 0x10ffff]);
+			if (comp.length === 0) return cls;
+			const hasBs = comp.some(([f, t]) => f <= 0x5c && t >= 0x5c);
+			const rest = build("", comp, new Set(), []);
+			return hasBs && gap(comp) ? `@(${rest}|${BACKSLASH_ONLY})` : rest;
+		}
+		return `@(${build("", ranges, singles, named)}|${BACKSLASH_ONLY})`;
+	}
+	return build(neg, ranges, singles, named);
+}
+
+function build(
+	neg: string,
+	ranges: Array<[number, number]>,
+	singles: Set<string>,
+	named: string[],
+): string {
+	const special = new Set(["]", "-", "!", "^", "\\"]);
 	// Cut the position-sensitive characters out of every range.
 	const safe: string[] = [];
 	const emit = (from: number, to: number): void => {
@@ -305,6 +342,17 @@ function unescapeClass(cls: string): string {
 	if (!neg && !bracket && members === "" && hyphen) return "[-]";
 	return `[${neg}${bracket}${members}${marks}${hyphen}]`;
 }
+
+/** A class matching only a backslash: everything else, negated. */
+const BACKSLASH_ONLY = build(
+	"!",
+	[
+		[1, 0x5b],
+		[0x5d, 0x10ffff],
+	],
+	new Set(),
+	[],
+);
 
 /**
  * Whether a bracket class body (without `[`, `[!` and `]`) ends in a `-` that
