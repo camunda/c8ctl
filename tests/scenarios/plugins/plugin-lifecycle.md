@@ -187,25 +187,43 @@ c8 list plugin --all
 @c8ctl/sample-js-plugin
 ```
 
-### manual: list sorts, limits and filters by install date
+### list sorts in descending order and limits the rows
 
 ```sh
-c8 list plugin --sortBy Name --desc --limit 1 --between 2001-01-01..2002-01-01 --dateField installedAt
+c8 list plugin --sortBy Name --desc --limit 1 --json
 ```
 
-The output is sorted by name in descending order, shows one row, and only
-plugins installed in 2001 (none). Today the flags are accepted and ignored, and
-`--asc` gives the same order as `--desc`: known bug
-https://github.com/camunda/c8ctl/issues/1246.
+```expect json
+[{"Name": "c8ctl-plugin-test-flags"}]
+```
 
-### manual: list sorts in ascending order
+```expect json-length
+1
+```
+
+### list sorts in ascending order
 
 ```sh
-c8 list plugin --sortBy Name --asc
+c8 list plugin --sortBy Name --asc --limit 1 --json
 ```
 
-The plugins are sorted by name in ascending order, the opposite of the
-previous step. Known bug https://github.com/camunda/c8ctl/issues/1246.
+```expect json
+[{"Name": "@c8ctl/sample-js-plugin"}]
+```
+
+```expect json-length
+1
+```
+
+### list filters by install date
+
+```sh
+c8 list plugin --between 2001-01-01..2002-01-01 --dateField installedAt --json
+```
+
+```expect json-length
+0
+```
 
 ### doctor lists the loaded plugins and their flag collisions
 
