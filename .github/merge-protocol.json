@@ -1,0 +1,12 @@
+{
+	"doc": "Landing protocol for Nano Workforce (nwf) agents (https://github.com/nanobpm/nano-workforce, docs/agent-guide.md). Defaults apart from autoAcceptAfterRounds: after 3 review rounds, a residual Copilot 'needs a closer look' verdict is accepted with a follow-up issue instead of escalating to a human. Security, determinism and failing-check findings still escalate. requiredChecks mirrors the main ruleset and is what that gate verifies.",
+	"autoMerge": true,
+	"freshHeadRun": "none",
+	"waitForChecks": false,
+	"land": { "method": "gh-merge" },
+	"requiredChecks": [
+		{ "name": "Tests passed", "acceptedConclusions": ["success"] },
+		{ "name": "Breaking change acknowledged", "acceptedConclusions": ["success"] }
+	],
+	"autoAcceptAfterRounds": 3
+}
