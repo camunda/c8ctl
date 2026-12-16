@@ -947,6 +947,10 @@ const ARCHIVE_SUFFIX = /\.(?:tgz|tzst|tar|tar\.gz|tar\.zst)$/i;
  * unnamed too: its filename says nothing about the package inside.
  */
 function packageNameOfSpec(spec: string): string | null {
+	// npm versions classify archive suffixes differently (newer ones also read
+	// `.tzst`/`.tar.zst` as files): an unscoped name with one is unnamed for
+	// every npm. A scoped spec is a registry name whatever its suffix.
+	if (!spec.startsWith("@") && ARCHIVE_SUFFIX.test(spec)) return null;
 	let parsed: npa.Result;
 	try {
 		parsed = npa(spec);
@@ -1707,24 +1711,6 @@ function dropStoreManifestEntry(pluginsDir: string, name: string): void {
 }
 
 /**
- * The store directories npm keeps whichever registered plugin an unnamed
- * source replaces: those still needed when any single one of them goes.
- */
-function neededWhicheverPluginIsReplaced(pluginsDir: string): Set<string> {
-	const nodeModulesPath = join(pluginsDir, "node_modules");
-	let needed: Set<string> | undefined;
-	for (const name of scanInstalledPlugins(nodeModulesPath)) {
-		if (!isStorePackageRegistered(name)) continue;
-		const keptWithout = storeDirsNeededByRegisteredPlugins(pluginsDir, name);
-		needed =
-			needed === undefined
-				? keptWithout
-				: new Set([...needed].filter((dir) => keptWithout.has(dir)));
-	}
-	return needed ?? new Set();
-}
-
-/**
  * Refuse to modify the shared plugin store while it holds unregistered
  * (limbo) plugins: an npm install or uninstall reconciles the whole store and
  * could remove or replace them. `target` is the plugin the operation
@@ -1733,8 +1719,8 @@ function neededWhicheverPluginIsReplaced(pluginsDir: string): Set<string> {
  * plugin depends on does not block: npm keeps it. Dependencies of `target`, or
  * of `replaces` (a plugin the operation may replace), do not count. A
  * `replaces` of null means the source does not name its package, so it may
- * replace any registered plugin: a dependency stays exempt only when npm
- * keeps it whichever registered plugin is replaced (another one needs it).
+ * replace any package in the store, registered or not (an intermediate
+ * dependency too): no dependency is exempt then.
  */
 function assertNoUnknownSourcePlugins(
 	logger: Logger,
@@ -1752,7 +1738,7 @@ function assertNoUnknownSourcePlugins(
 		// A dependency of a registered plugin is one npm needs and keeps.
 		const needed =
 			replaces === null
-				? neededWhicheverPluginIsReplaced(pluginsDir)
+				? new Set<string>()
 				: storeDirsNeededByRegisteredPlugins(pluginsDir, replaces);
 		blocking = blocking.filter(
 			(name) => !needed.has(join(nodeModulesPath, ...name.split("/"))),

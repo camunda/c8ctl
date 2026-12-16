@@ -1542,7 +1542,7 @@ describe("limbo plugins are adopted (#1049)", {
 		);
 
 		ltest(
-			`store guard: ${label} keeps a dependency two registered plugins need exempt`,
+			`store guard: ${label} exempts no dependency, even one two registered plugins need (it may replace an intermediate)`,
 			async () => {
 				const dep = "c8ctl-plugin-hoisted-dep";
 				const other = "c8ctl-plugin-other";
@@ -1558,7 +1558,7 @@ describe("limbo plugins are adopted (#1049)", {
 					{ name: other, source: other },
 				]);
 				const r = await run(dataDir(), "load", "plugin", ...args);
-				assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+				assert.match(r.output, /Not modifying the plugin store/);
 			},
 		);
 	}
@@ -1827,7 +1827,7 @@ describe("limbo plugins are adopted (#1049)", {
 		["a bare .tar.zst name", "qa-a.tar.zst"],
 	] as const) {
 		ltest(
-			`store guard: ${label}, which npm resolves as a registry package, keeps a registered plugin's dependency exempt`,
+			`store guard: ${label}, a file to some npm versions, names no package and does not exempt a registered plugin's dependency`,
 			async () => {
 				const { aTgz, resolvesDependency } = await setUpLinkedDependentStore();
 				const load = await runWithEnv(
@@ -1840,7 +1840,7 @@ describe("limbo plugins are adopted (#1049)", {
 				);
 				assert.strictEqual(load.status, 0, load.output);
 				const r = await run(dataDir(), "load", "plugin", spec);
-				assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+				assert.match(r.output, /Not modifying the plugin store/);
 				assert.ok(await resolvesDependency(), "qa-a must still resolve qa-b");
 			},
 		);
