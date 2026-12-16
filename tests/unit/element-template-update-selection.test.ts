@@ -30,7 +30,7 @@ const {
 	teardown,
 	assertCleanedUp,
 	runWithPreload,
-	failingImportXmlPreload,
+	rejectingVendorLoadPreload,
 } = w;
 before(setup);
 after(teardown);
@@ -102,7 +102,7 @@ test("moves to the newest version and applies its recipe", async () => {
 test("--to <id>@<n> pins a version and refuses a missing one", async () => {
 	const missing = await runWithPreload(
 		dataDirWithCache([V1, V2]),
-		failingImportXmlPreload(),
+		rejectingVendorLoadPreload(),
 		["update", V1.id, TASK, ws.versionedBpmn, "--to", `${V1.id}@7`],
 	);
 	assert.strictEqual(
@@ -111,6 +111,7 @@ test("--to <id>@<n> pins a version and refuses a missing one", async () => {
 		`signal: ${missing.signal}; timed out: ${missing.timedOut}; stderr: ${missing.stderr}`,
 	);
 	assert.match(missing.stderr, /has no version 7/);
+	assert.doesNotMatch(missing.stderr, /vendor bundle must not load/);
 });
 
 test("needs the template in the cache", async () => {

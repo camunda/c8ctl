@@ -456,6 +456,87 @@ test("redacts a credential marked only by a cache-loaded source version in a tar
 	}
 });
 
+test("refreshes cached source redaction before parsing an explicit recipe for a pinned local target", async () => {
+	const data = join(dir, "pinned-local-target");
+	const marked = "PRIVATE-PINNED-SOURCE-4839";
+	const sourceId = "redaction.pinned";
+	const cachedSource = {
+		id: sourceId,
+		name: "Pinned source",
+		version: 1,
+		appliesTo: ["bpmn:Task"],
+		properties: [input("credential", marked, { secret: true })],
+	};
+	const localTarget = {
+		...cachedSource,
+		version: 2,
+		properties: [input("credential", "")],
+	};
+	const appliedSource = {
+		...cachedSource,
+		properties: [input("credential", "USER-SECRET-NOT-CACHED-4839")],
+	};
+	seedTemplateCache(data, [cachedSource]);
+	const localDir = join(data, ".camunda", "element-templates");
+	mkdirSync(localDir, { recursive: true });
+	writeFileSync(
+		join(localDir, "local.json"),
+		JSON.stringify([
+			{
+				$schema:
+					"https://unpkg.com/@camunda/zeebe-element-templates-json-schema/resources/schema.json",
+				...localTarget,
+			},
+		]),
+	);
+	const sourcePath = join(data, "source.json");
+	writeFileSync(sourcePath, JSON.stringify(appliedSource));
+	const seeded = await c8WithEnv(
+		{ ...env, C8CTL_DATA_DIR: data },
+		"element-template",
+		"apply",
+		sourcePath,
+		TASK,
+		"tests/fixtures/simple.bpmn",
+	);
+	assert.equal(seeded.status, 0, seeded.stderr);
+	const file = join(data, "pinned.bpmn");
+	writeFileSync(file, seeded.stdout);
+	const recipePath = join(data, "duplicate-recipe.json");
+	writeFileSync(
+		recipePath,
+		JSON.stringify({
+			schemaVersion: 1,
+			sources: [
+				{ kind: "upgrade", sourceTemplateId: sourceId, toVersion: 1 },
+				{ kind: "change", sourceTemplateId: marked, paths: [] },
+				{ kind: "change", sourceTemplateId: marked, paths: [] },
+			],
+		}),
+	);
+
+	for (const json of [false, true]) {
+		const result = await c8WithEnv(
+			{ ...env, C8CTL_DATA_DIR: data },
+			"element-template",
+			"update",
+			sourceId,
+			TASK,
+			file,
+			"--to",
+			`${sourceId}@2`,
+			"--recipe",
+			recipePath,
+			"--dry-run",
+			...(json ? ["--json"] : []),
+		);
+		assert.equal(result.status, 1, result.stdout + result.stderr);
+		assert.match(result.stderr + result.stdout, /declared twice/);
+		assert.ok(!result.stdout.includes(marked), result.stdout);
+		assert.ok(!result.stderr.includes(marked), result.stderr);
+	}
+});
+
 for (const json of [false, true]) {
 	test(`redacts a source credential in a rejected --to URL in ${json ? "JSON" : "text"}`, async () => {
 		// Only the source template's Credentials group marks this value.

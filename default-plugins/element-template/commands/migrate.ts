@@ -565,15 +565,15 @@ async function runMigrateInternal(
 	) {
 		pool.cache();
 	}
-	// Every version of the involved lineages, engine-incompatible ones too:
-	// a filtered-out source still marks secrets.
-	if (!pinnedTarget) {
-		// Register the source first: a rejected `--to` quotes the argument.
-		redaction.templates = lineages([templateId]);
-		if (toRef?.kind === "id") {
-			redaction.templates = lineages([templateId, toRef.id]);
-		}
-	}
+	// Refresh after loading the cache: a pinned local target can still have
+	// applied source versions there that mark values in recipe diagnostics.
+	redaction.templates = [
+		...lineages([
+			templateId,
+			pinnedTarget?.id ?? (toRef?.kind === "id" ? toRef.id : undefined),
+		]),
+		...(pinnedTarget ? [pinnedTarget] : []),
+	];
 
 	const recipe = parsed.recipePath
 		? loadRecipeFile(parsed.recipePath)

@@ -255,7 +255,7 @@ v.Modeler.prototype.saveXML = () => Promise.reject(new Error("saveXML must not r
 		return preload;
 	}
 
-	function failingImportXmlPreload(): string {
+	function rejectingVendorLoadPreload(): string {
 		const bundle = resolve(
 			import.meta.dirname,
 			"..",
@@ -264,11 +264,16 @@ v.Modeler.prototype.saveXML = () => Promise.reject(new Error("saveXML must not r
 			"vendor",
 			"bpmn-element-templates.cjs",
 		);
-		const preload = join(ws.workDir, "fail-import-xml.cjs");
+		const preload = join(ws.workDir, "reject-vendor-load.cjs");
 		writeFileSync(
 			preload,
-			`const v = require(${JSON.stringify(bundle)});
-v.Modeler.prototype.importXML = () => Promise.reject(new Error("importXML must not run"));
+			`const Module = require("node:module");
+const bundle = ${JSON.stringify(bundle)};
+const load = Module._load;
+Module._load = function(request, parent, isMain) {
+	if (request === bundle) throw new Error("vendor bundle must not load");
+	return load.call(this, request, parent, isMain);
+};
 `,
 		);
 		return preload;
@@ -371,7 +376,7 @@ v.Modeler.prototype.importXML = () => Promise.reject(new Error("importXML must n
 		run,
 		runWithPreload,
 		failingSaveXmlPreload,
-		failingImportXmlPreload,
+		rejectingVendorLoadPreload,
 		seedBpmn,
 		seedMulti,
 		copyOf,
