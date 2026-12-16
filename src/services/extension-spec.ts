@@ -290,7 +290,16 @@ function everyObjectAccepted(
 			);
 		}
 		if (key === "required") {
-			return Array.isArray(value) && value.length === 0;
+			// Read-only required properties bind responses only (OpenAPI 3.0).
+			return (
+				Array.isArray(value) &&
+				requestRequiredNames(
+					doc,
+					schema,
+					value.filter((r): r is string => typeof r === "string"),
+				).length === 0 &&
+				value.every((r) => typeof r === "string")
+			);
 		}
 		if (key === "minProperties") return value === 0;
 		if (key === "additionalProperties") {
@@ -308,6 +317,29 @@ function everyObjectAccepted(
 			);
 		}
 		return false;
+	});
+}
+
+/**
+ * The `required` names a request must send. OpenAPI 3.0 applies `required`
+ * on a read-only property to responses only, so such a property need not
+ * be sent in a request.
+ */
+function requestRequiredNames(
+	doc: Json,
+	schema: Record<string, unknown>,
+	required: readonly string[],
+): string[] {
+	if (refSiblingsApply(doc)) return [...required];
+	const props =
+		isRecord(schema.properties) && !Array.isArray(schema.properties)
+			? schema.properties
+			: {};
+	return required.filter((name) => {
+		const prop = Object.hasOwn(props, name)
+			? deref(doc, props[name])
+			: undefined;
+		return !(isRecord(prop) && prop.readOnly === true);
 	});
 }
 
@@ -455,15 +487,7 @@ function objectKeywordsSatisfiable(
 		typeof schema.maxProperties === "number"
 			? schema.maxProperties
 			: Number.POSITIVE_INFINITY;
-	// OpenAPI 3.0 applies `required` on a read-only property to responses
-	// only, so such a property need not be sent in a request.
-	const requestRequired = required.filter((name) => {
-		if (refSiblingsApply(doc)) return true;
-		const prop = Object.hasOwn(props, name)
-			? deref(doc, props[name])
-			: undefined;
-		return !(isRecord(prop) && prop.readOnly === true);
-	});
+	const requestRequired = requestRequiredNames(doc, schema, required);
 	if (min > max || requestRequired.length > max) return false;
 	// A closed schema without `patternProperties` allows only its listed
 	// properties (those not set to `false`).

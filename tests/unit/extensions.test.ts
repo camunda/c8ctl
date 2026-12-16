@@ -671,6 +671,25 @@ describe("extension request bodies: only bodies --body can build get commands", 
 					}),
 				},
 			},
+			"/one-of-read-only-required-overlap": {
+				post: {
+					operationId: "oneOfReadOnlyRequiredOverlap",
+					...body({
+						"application/json": {
+							schema: {
+								oneOf: [
+									{
+										type: "object",
+										properties: { id: { readOnly: true } },
+										required: ["id"],
+									},
+									{ type: "object" },
+								],
+							},
+						},
+					}),
+				},
+			},
 			"/read-only-required-max": {
 				post: {
 					operationId: "readOnlyRequiredMax",
@@ -856,6 +875,7 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			emptyPatternRequired: false,
 			emptyPatternMin: false,
 			oneOfNeutralOverlap: false,
+			oneOfReadOnlyRequiredOverlap: false,
 			readOnlyRequiredMax: true,
 			emptyPropsOpenRequired: true,
 			requiredFalse: false,
