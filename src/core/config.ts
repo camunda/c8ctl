@@ -147,6 +147,41 @@ export interface Profile {
 	 * strategy derived from whichever credentials the profile carries.
 	 */
 	authStrategy?: CamundaAuthStrategy;
+	/**
+	 * Where this profile reaches each runtime extension, keyed by extension
+	 * name (#1422). An extension with no entry keeps the endpoint it was
+	 * added with.
+	 */
+	extensions?: Record<string, ProfileExtensionEndpoint>;
+}
+
+/**
+ * The credentials an extension endpoint authenticates with, in place of
+ * its profile's (OAuth client credentials, basic auth, or none, plus
+ * custom headers).
+ */
+export interface ProfileExtensionAuth {
+	clientId?: string;
+	clientSecret?: string;
+	audience?: string;
+	oAuthUrl?: string;
+	scope?: string;
+	username?: string;
+	password?: string;
+	headers?: Record<string, string>;
+	authStrategy?: CamundaAuthStrategy;
+}
+
+/** A profile's endpoint for one runtime extension. */
+export interface ProfileExtensionEndpoint {
+	/**
+	 * The extension API's base URL: absolute (`https://host/app/api`), or a
+	 * root-relative path (`/app/api`) on this profile's host. Default: the
+	 * extension's own (its add-time base URL).
+	 */
+	baseUrl?: string;
+	/** Credentials for this endpoint. Default: the profile's own. */
+	auth?: ProfileExtensionAuth;
 }
 
 export interface SessionState {

@@ -47,6 +47,29 @@ c8ctl billing invoice create --amount 3 --lines '[{"sku":"a"}]' --dry-run
 
 The name must be lowercase letters, digits and dashes, and cannot be a `c8ctl` command (for example `list`, `deploy`, `hub`), a plugin command, or an existing extension (pass `--force` to replace it).
 
+## Per-profile endpoints
+
+An extension's API need not share the engine profile's host or credentials. A profile can carry its own endpoint, and optionally its own credentials, for each extension, so switching profiles moves the engine and every extension together:
+
+```bash
+# prod reaches nwf on its own host, as its own OAuth client
+c8ctl extension set-endpoint nwf --profile prod --base-url https://nwf.example.com/app/api \
+  --clientId nwf-cli --clientSecret … --oAuthUrl https://login.example.com/token --audience nwf
+# prod-tunnel reaches it under the engine's host
+c8ctl extension set-endpoint nwf --profile prod-tunnel --base-url /console/app-view/Workforce/app/api
+c8ctl extension unset-endpoint nwf --profile prod   # back to the extension's own endpoint
+```
+
+`--base-url` is an http(s) URL or a root-relative path on the profile's host; without it the entry keeps the extension's own endpoint and only changes credentials. Credential flags (`--clientId`, `--clientSecret`, `--audience`, `--oAuthUrl`, `--scope`, `--username`, `--password`, `--header`, or `--no-auth` for none) replace the profile's credentials for that extension; without them the entry inherits the profile's. Without `--profile`, the active profile is changed. The entries are stored in `profiles.json` under the profile's `extensions` key.
+
+A call resolves its profile and endpoint in this order:
+
+1. the selected profile (`--profile`, else the active profile), when it has an entry for the extension;
+2. otherwise, for a root-relative spec, the selected profile's host (else the profile the extension was added with), with that profile's credentials;
+3. otherwise, for a URL or file spec, the extension's own API, with the credentials of `--profile`, else of the profile it was added with.
+
+A relative endpoint on a profile without a usable REST address fails with "profile X has no endpoint for extension Y" and sends nothing. `extension list` shows the profile an extension was added with (`Added with`) and, for the selected profile, the effective profile and endpoint; `--all-profiles` also lists every profile's entry (without secrets). The spec cache stays global, keyed by name; `extension list --check` compares the cached spec with its source.
+
 ## List, check and update
 
 ```bash

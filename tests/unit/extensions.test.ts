@@ -2427,6 +2427,302 @@ describe("extension lifecycle through the CLI", () => {
 		);
 	});
 
+	describe("per-profile extension endpoints (#1422)", () => {
+		const basic = (u: string, p: string) =>
+			`Basic ${Buffer.from(`${u}:${p}`).toString("base64")}`;
+
+		async function profiles() {
+			await ok(
+				"add",
+				"profile",
+				"dev",
+				"--baseUrl",
+				`http://127.0.0.1:${port}/v2`,
+				"--username",
+				"dev",
+				"--password",
+				"d",
+			);
+			await ok(
+				"add",
+				"profile",
+				"prod",
+				"--baseUrl",
+				`http://127.0.0.1:${port}/v2`,
+				"--username",
+				"prod",
+				"--password",
+				"p",
+			);
+		}
+
+		test("a relative extension with no profile entry behaves as before", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				"/v2/openapi.json",
+				"--profile",
+				"dev",
+			);
+			await ok("use", "profile", "prod");
+			await ok("billing", "invoices", "search");
+			assert.deepStrictEqual(
+				requests.map((r) => [r.url, r.auth]),
+				[["/api/invoices", basic("prod", "p")]],
+			);
+		});
+
+		test("a relative entry moves the API on the profile's host", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				"/v2/openapi.json",
+				"--profile",
+				"dev",
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"dev",
+				"--base-url",
+				"/console/app/api",
+			);
+			await ok("billing", "invoices", "search", "--profile", "dev");
+			assert.deepStrictEqual(
+				requests.map((r) => [r.url, r.auth]),
+				[["/console/app/api/invoices", basic("dev", "d")]],
+			);
+		});
+
+		test("an absolute entry overrides a URL extension's add-time endpoint and auth", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				FIXTURE,
+				"--base-url",
+				`http://127.0.0.1:${port}/api`,
+				"--profile",
+				"dev",
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"prod",
+				"--base-url",
+				`http://127.0.0.1:${port}/nwf/`,
+			);
+			// The active profile's entry applies without --profile.
+			await ok("use", "profile", "prod");
+			await ok("billing", "invoices", "search");
+			// A profile without an entry keeps the add-time endpoint.
+			await ok("use", "profile", "dev");
+			await ok("billing", "invoices", "search");
+			assert.deepStrictEqual(
+				requests.map((r) => [r.url, r.auth]),
+				[
+					["/nwf/invoices", basic("prod", "p")],
+					["/api/invoices", basic("dev", "d")],
+				],
+			);
+		});
+
+		test("an entry's own auth replaces the profile's", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				"/v2/openapi.json",
+				"--profile",
+				"dev",
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"prod",
+				"--username",
+				"app",
+				"--password",
+				"secret",
+				"--header",
+				"X-App: 1",
+			);
+			await ok("billing", "invoices", "search", "--profile", "prod");
+			assert.deepStrictEqual(
+				requests.map((r) => [r.url, r.auth]),
+				[["/api/invoices", basic("app", "secret")]],
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"prod",
+				"--no-auth",
+			);
+			await ok("billing", "invoices", "search", "--profile", "prod");
+			assert.strictEqual(requests[1]?.auth, undefined);
+		});
+
+		test("switching profiles moves the engine and the extension together", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				"/v2/openapi.json",
+				"--profile",
+				"dev",
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"dev",
+				"--base-url",
+				"https://dev-app.example.com/api",
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"prod",
+				"--base-url",
+				"https://prod-app.example.com/api",
+			);
+			const urlOf = async (profile: string) => {
+				await ok("use", "profile", profile);
+				const billing = parseJson(
+					await ok("billing", "invoices", "search", "--dry-run"),
+				);
+				const engine = parseJson(
+					await ok("get", "topology", "--dry-run", "--json"),
+				);
+				return [billing.url, String(engine.endpoint ?? engine.url)];
+			};
+			const dev = await urlOf("dev");
+			const prod = await urlOf("prod");
+			assert.strictEqual(dev[0], "https://dev-app.example.com/api/invoices");
+			assert.strictEqual(prod[0], "https://prod-app.example.com/api/invoices");
+			assert.match(dev[1], new RegExp(`127\\.0\\.0\\.1:${port}`));
+			assert.deepStrictEqual(requests, []);
+		});
+
+		test("list shows the effective endpoint and every profile's entry; unset restores the default", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				"/v2/openapi.json",
+				"--profile",
+				"dev",
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"prod",
+				"--base-url",
+				"https://app.example.com/api",
+				"--username",
+				"a",
+				"--password",
+				"b",
+			);
+			await ok("use", "profile", "prod");
+			const [listed] = parseJson(
+				await ok("--json", "extension", "list", "--all-profiles"),
+			);
+			assert.strictEqual(listed.effectiveProfile, "prod");
+			assert.strictEqual(listed.endpoint, "https://app.example.com/api");
+			assert.strictEqual(listed.endpointFromProfile, true);
+			assert.deepStrictEqual(listed.profileEndpoints, [
+				{
+					profile: "prod",
+					baseUrl: "https://app.example.com/api",
+					hasAuth: true,
+				},
+			]);
+			assert.doesNotMatch(JSON.stringify(listed), /"b"|password/);
+			await ok("extension", "unset-endpoint", "billing");
+			const [after] = parseJson(await ok("--json", "extension", "list"));
+			assert.strictEqual(after.endpoint, `http://127.0.0.1:${port}/api`);
+			assert.strictEqual(after.endpointFromProfile, false);
+		});
+
+		test("a relative endpoint with no usable host fails clearly and sends nothing", async () => {
+			await ok("add", "profile", "broken", "--baseUrl", "not a url");
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				FIXTURE,
+				"--base-url",
+				`http://127.0.0.1:${port}/api`,
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"broken",
+				"--base-url",
+				"/app/api",
+			);
+			const result = await run(
+				"billing",
+				"invoices",
+				"search",
+				"--profile",
+				"broken",
+			);
+			assert.notStrictEqual(result.status, 0);
+			assert.match(
+				`${result.stdout}${result.stderr}`,
+				/Profile 'broken' has no endpoint for extension 'billing'/,
+			);
+			assert.deepStrictEqual(requests, []);
+		});
+
+		test("set-endpoint rejects a non-http URL", async () => {
+			await profiles();
+			const result = await run(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"dev",
+				"--base-url",
+				"ftp://x/api",
+			);
+			assert.notStrictEqual(result.status, 0);
+			assert.match(`${result.stdout}${result.stderr}`, /http\(s\) URL/);
+		});
+	});
+
 	test("a relative extension's ETag is not reused on another host", async () => {
 		await ok(
 			"add",

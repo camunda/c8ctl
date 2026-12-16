@@ -38,11 +38,18 @@ import {
 	assertNoDotSegmentPathValue,
 	type C8ctlContext,
 	C8ctlError,
+	CAMUNDA_AUTH_STRATEGIES,
 	type ClusterConfig,
 	emit,
+	getProfileOrModeler,
 	getUserDataDir,
 	isRecord,
+	loadProfiles,
+	MODELER_PREFIX,
+	type ProfileExtensionAuth,
+	type ProfileExtensionEndpoint,
 	resolveTarget,
+	saveProfiles,
 	throwIfCancelled,
 } from "../core/index.ts";
 import { type ApiSpecOperation, sanitizeTerminalText } from "../utils/index.ts";
@@ -138,6 +145,26 @@ export interface ExtensionSummary {
 	 */
 	status?: "current" | "changed" | "error";
 	checkError?: string;
+	/**
+	 * With `profile` or `activeProfile`: the profile a call uses, and where
+	 * it goes (`endpoint`, a root-relative path for the profile's host when
+	 * it cannot be resolved; `endpointError` says why).
+	 */
+	effectiveProfile?: string;
+	endpoint?: string;
+	/** Whether `endpoint` comes from the profile's own entry for the extension. */
+	endpointFromProfile?: boolean;
+	endpointError?: string;
+	/** With `allProfiles`: every profile's entry for this extension. */
+	profileEndpoints?: ProfileEndpointSummary[];
+}
+
+/** A profile's entry for an extension, without secrets. */
+export interface ProfileEndpointSummary {
+	profile: string;
+	baseUrl?: string;
+	/** Whether the entry carries its own credentials. */
+	hasAuth: boolean;
 }
 
 function invalid(message: string, field: string): C8ctlError {
@@ -438,10 +465,14 @@ function authConfig(
 }
 
 /** `scheme://host[:port]` of the profile's REST address. */
-function profileOrigin(profile: string | undefined, ctx: C8ctlContext): string {
+function profileOrigin(
+	profile: string | undefined,
+	ctx: C8ctlContext,
+	extension?: string,
+): string {
 	if (profile === undefined) {
 		throw invalid(
-			"This extension resolves against a profile, and none is selected: pass --profile <name> or run 'c8ctl use profile <name>'.",
+			`${extension ? `Extension '${extension}'` : "This extension"} resolves against a profile, and none is selected: pass --profile <name> or run 'c8ctl use profile <name>'.`,
 			"profile",
 		);
 	}
@@ -450,7 +481,7 @@ function profileOrigin(profile: string | undefined, ctx: C8ctlContext): string {
 		return new URL(baseUrl).origin;
 	} catch {
 		throw invalid(
-			`Profile '${profile}' has no valid REST address (${baseUrl}), so a relative extension cannot resolve against it.`,
+			`Profile '${profile}' has no endpoint for extension${extension ? ` '${extension}'` : ""}: its REST address (${baseUrl}) is not a valid URL, so a relative path cannot resolve against it.`,
 			"profile",
 		);
 	}
@@ -839,8 +870,16 @@ async function baseUrlMoved(
 export interface ListExtensionsInput {
 	/** Check each spec for upstream changes (network). */
 	check?: boolean;
-	/** For `check` of a relative extension: the profile to resolve against. */
+	/**
+	 * The profile named for this call (`--profile`): for `check` of a
+	 * relative extension, the profile to resolve against; with
+	 * `activeProfile`, the effective endpoint of each extension is shown.
+	 */
 	profile?: string;
+	/** The session's active profile, to show each effective endpoint. */
+	activeProfile?: string;
+	/** List every profile's entry for each extension. */
+	allProfiles?: boolean;
 }
 
 /**
@@ -855,10 +894,23 @@ export async function listExtensions(
 	const result: ExtensionSummary[] = [];
 	for (const extension of loadExtensions(ctx)) {
 		const summary = summarize(extension);
+		if (input.profile !== undefined || input.activeProfile !== undefined) {
+			Object.assign(summary, describeEndpoint(extension, input, ctx));
+		}
+		if (input.allProfiles) {
+			summary.profileEndpoints = profileEndpointsOf(
+				extension.manifest.name,
+				ctx,
+			);
+		}
 		if (input.check) {
 			throwIfCancelled(ctx);
 			try {
-				const { changed } = await checkSpec(extension, input.profile, ctx);
+				const { changed } = await checkSpec(
+					extension,
+					input.profile ?? input.activeProfile,
+					ctx,
+				);
 				summary.status = changed ? "changed" : "current";
 			} catch (error) {
 				if (error instanceof C8ctlError && error.code === "cancelled") {
@@ -954,6 +1006,277 @@ export async function removeExtension(
 	});
 }
 
+// ─── Per-profile endpoints (#1422) ───────────────────────────────────────────
+
+const AUTH_STRING_FIELDS = [
+	"clientId",
+	"clientSecret",
+	"audience",
+	"oAuthUrl",
+	"scope",
+	"username",
+	"password",
+] as const;
+
+/** A well-formed endpoint entry, or undefined (a malformed one is ignored). */
+function parseEndpoint(value: unknown): ProfileExtensionEndpoint | undefined {
+	if (!isRecord(value)) return undefined;
+	const endpoint: ProfileExtensionEndpoint = {};
+	const baseUrl = str(value.baseUrl);
+	if (baseUrl !== undefined && baseUrl !== "") endpoint.baseUrl = baseUrl;
+	if (isRecord(value.auth)) {
+		const raw = value.auth;
+		const auth: ProfileExtensionAuth = {};
+		for (const field of AUTH_STRING_FIELDS) {
+			const v = str(raw[field]);
+			if (v !== undefined) auth[field] = v;
+		}
+		if (
+			isRecord(raw.headers) &&
+			Object.values(raw.headers).every((v) => typeof v === "string")
+		) {
+			auth.headers = Object.fromEntries(
+				Object.entries(raw.headers).map(([k, v]) => [k, String(v)]),
+			);
+		}
+		const strategy = CAMUNDA_AUTH_STRATEGIES.find(
+			(s) => s === raw.authStrategy,
+		);
+		if (strategy) auth.authStrategy = strategy;
+		endpoint.auth = auth;
+	}
+	return endpoint;
+}
+
+/**
+ * The entry of `profile` for extension `name`, if it has one.
+ *
+ * @throws {C8ctlError} `profile-not-found`.
+ */
+export function profileExtensionEndpoint(
+	profile: string | undefined,
+	name: string,
+	ctx: C8ctlContext = {},
+): ProfileExtensionEndpoint | undefined {
+	if (profile === undefined) return undefined;
+	const stored = getProfileOrModeler(profile, ctx);
+	if (!stored) {
+		// Report it as the target does.
+		resolveTarget({ profile }, ctx);
+		return undefined;
+	}
+	const entries = stored.extensions;
+	if (!isRecord(entries) || !Object.hasOwn(entries, name)) return undefined;
+	return parseEndpoint(entries[name]);
+}
+
+export interface ResolveExtensionProfileInput {
+	extension: InstalledExtension;
+	/** The profile named for this call (`--profile`). */
+	profile?: string;
+	/** The session's active profile. */
+	activeProfile?: string;
+}
+
+/**
+ * The profile a call of `extension` uses: the selected profile (`profile`,
+ * else `activeProfile`) when it has an entry for the extension; otherwise,
+ * as before #1422, a relative extension follows the selected profile (else
+ * the one it was added with) and a URL or file extension uses `profile`,
+ * else the one it was added with.
+ *
+ * @throws {C8ctlError} `profile-not-found`.
+ */
+export function resolveExtensionProfile(
+	input: ResolveExtensionProfileInput,
+	ctx: C8ctlContext = {},
+): string | undefined {
+	const m = input.extension.manifest;
+	const selected = input.profile ?? input.activeProfile;
+	if (
+		selected !== undefined &&
+		profileExtensionEndpoint(selected, m.name, ctx) !== undefined
+	) {
+		return selected;
+	}
+	return m.source === "relative"
+		? (selected ?? m.profile)
+		: (input.profile ?? m.profile);
+}
+
+export interface SetExtensionEndpointInput {
+	/** The c8ctl profile to change (not a Modeler connection). */
+	profile: string;
+	/** The extension name. */
+	name: string;
+	/** Absolute http(s) URL, or a root-relative path on the profile's host. */
+	baseUrl?: string;
+	/** Credentials in place of the profile's. Default: the profile's own. */
+	auth?: ProfileExtensionAuth;
+}
+
+function validateEndpointBaseUrl(baseUrl: string): string {
+	if (baseUrl.startsWith("/") && !baseUrl.startsWith("//")) return baseUrl;
+	let url: URL;
+	try {
+		url = new URL(baseUrl);
+	} catch {
+		throw invalid(
+			`--base-url ${sanitizeTerminalText(baseUrl)} is neither an http(s) URL nor a root-relative path (/…) on the profile's host.`,
+			"baseUrl",
+		);
+	}
+	if (url.protocol !== "https:" && url.protocol !== "http:") {
+		throw invalid(
+			`--base-url must be an http(s) URL or a root-relative path: ${sanitizeTerminalText(baseUrl)}`,
+			"baseUrl",
+		);
+	}
+	if (url.username || url.password) {
+		throw invalid(
+			"--base-url must not carry credentials; set them on the endpoint's auth.",
+			"baseUrl",
+		);
+	}
+	return baseUrl;
+}
+
+function storedProfileIndex(
+	profile: string,
+	ctx: C8ctlContext,
+): { profiles: ReturnType<typeof loadProfiles>; index: number } {
+	if (profile.startsWith(MODELER_PREFIX)) {
+		throw invalid("Cannot change Modeler profiles via c8ctl", "profile");
+	}
+	const profiles = loadProfiles(ctx.dataDir);
+	const index = profiles.findIndex((p) => p.name === profile);
+	if (index < 0) {
+		throw new C8ctlError(
+			"profile-not-found",
+			`Profile '${profile}' not found.`,
+			{
+				field: "profile",
+				details: { profile },
+			},
+		);
+	}
+	return { profiles, index };
+}
+
+/**
+ * Point `profile` at its own endpoint (and, optionally, credentials) for
+ * extension `name`. Replaces an existing entry.
+ *
+ * @throws {C8ctlError} `invalid-input`; `profile-not-found`.
+ */
+export async function setExtensionEndpoint(
+	input: SetExtensionEndpointInput,
+	ctx: C8ctlContext = {},
+): Promise<{ profile: string; name: string }> {
+	throwIfCancelled(ctx);
+	validateExtensionName(input.name);
+	const endpoint: ProfileExtensionEndpoint = {};
+	if (input.baseUrl !== undefined) {
+		endpoint.baseUrl = validateEndpointBaseUrl(input.baseUrl);
+	}
+	if (input.auth !== undefined) {
+		const auth = parseEndpoint({ auth: input.auth })?.auth;
+		if (auth) endpoint.auth = auth;
+	}
+	if (endpoint.baseUrl === undefined && endpoint.auth === undefined) {
+		throw invalid(
+			"Give the endpoint a base URL, credentials, or both.",
+			"baseUrl",
+		);
+	}
+	const { profiles, index } = storedProfileIndex(input.profile, ctx);
+	const current = profiles[index];
+	const entries = isRecord(current.extensions) ? current.extensions : {};
+	profiles[index] = {
+		...current,
+		extensions: { ...entries, [input.name]: endpoint },
+	};
+	saveProfiles(profiles, ctx.dataDir);
+	return { profile: input.profile, name: input.name };
+}
+
+/**
+ * Remove the entry of `profile` for extension `name`; the extension then
+ * uses its own endpoint again.
+ *
+ * @throws {C8ctlError} `invalid-input`; `profile-not-found`.
+ */
+export async function unsetExtensionEndpoint(
+	input: { profile: string; name: string },
+	ctx: C8ctlContext = {},
+): Promise<{ profile: string; name: string; removed: boolean }> {
+	throwIfCancelled(ctx);
+	validateExtensionName(input.name);
+	const { profiles, index } = storedProfileIndex(input.profile, ctx);
+	const current = profiles[index];
+	const entries = isRecord(current.extensions) ? current.extensions : {};
+	if (!Object.hasOwn(entries, input.name)) {
+		return { ...input, removed: false };
+	}
+	const { [input.name]: _removed, ...rest } = entries;
+	const { extensions: _old, ...profile } = current;
+	profiles[index] =
+		Object.keys(rest).length > 0 ? { ...profile, extensions: rest } : profile;
+	saveProfiles(profiles, ctx.dataDir);
+	return { ...input, removed: true };
+}
+
+/** Where a call of `extension` under `profile` goes, for `listExtensions`. */
+function describeEndpoint(
+	extension: InstalledExtension,
+	input: ListExtensionsInput,
+	ctx: C8ctlContext,
+): Partial<ExtensionSummary> {
+	const m = extension.manifest;
+	let profile: string | undefined;
+	try {
+		profile = resolveExtensionProfile(
+			{
+				extension,
+				...(input.profile !== undefined && { profile: input.profile }),
+				...(input.activeProfile !== undefined && {
+					activeProfile: input.activeProfile,
+				}),
+			},
+			ctx,
+		);
+		const endpoint = profileExtensionEndpoint(profile, m.name, ctx);
+		return {
+			...(profile !== undefined && { effectiveProfile: profile }),
+			endpoint: baseUrlFor(extension, profile, endpoint, ctx),
+			endpointFromProfile: endpoint !== undefined,
+		};
+	} catch (error) {
+		return {
+			...(profile !== undefined && { effectiveProfile: profile }),
+			endpointError: error instanceof Error ? error.message : String(error),
+		};
+	}
+}
+
+function profileEndpointsOf(
+	name: string,
+	ctx: C8ctlContext,
+): ProfileEndpointSummary[] {
+	const result: ProfileEndpointSummary[] = [];
+	for (const p of loadProfiles(ctx.dataDir)) {
+		if (!isRecord(p.extensions) || !Object.hasOwn(p.extensions, name)) continue;
+		const endpoint = parseEndpoint(p.extensions[name]);
+		if (!endpoint) continue;
+		result.push({
+			profile: p.name,
+			...(endpoint.baseUrl !== undefined && { baseUrl: endpoint.baseUrl }),
+			hasAuth: endpoint.auth !== undefined,
+		});
+	}
+	return result;
+}
+
 // ─── Calling operations ──────────────────────────────────────────────────────
 
 export interface CallExtensionOperationInput {
@@ -1026,12 +1349,22 @@ function queryValue(value: unknown): string | string[] {
 function baseUrlFor(
 	extension: InstalledExtension,
 	profile: string | undefined,
+	endpoint: ProfileExtensionEndpoint | undefined,
 	ctx: C8ctlContext,
 ): string {
 	const m = extension.manifest;
+	if (endpoint?.baseUrl !== undefined) {
+		return endpoint.baseUrl.startsWith("/")
+			? `${profileOrigin(profile, ctx, m.name)}${trimSlash(endpoint.baseUrl)}`
+			: trimSlash(endpoint.baseUrl);
+	}
 	return m.source === "relative"
-		? `${profileOrigin(profile, ctx)}${m.baseUrl}`
+		? `${profileOrigin(profile, ctx, m.name)}${m.baseUrl}`
 		: m.baseUrl;
+}
+
+function trimSlash(url: string): string {
+	return url.replace(/\/+$/, "");
 }
 
 /**
@@ -1130,10 +1463,19 @@ export function extensionOperationRequest(
 		}
 		body = Object.assign(Object.create(null), body, bodyPositionals);
 	}
-	const auth = authConfig(profile, ctx);
+	const endpoint = profileExtensionEndpoint(
+		profile,
+		extension.manifest.name,
+		ctx,
+	);
+	const url = baseUrlFor(extension, profile, endpoint, ctx);
+	// An endpoint with its own credentials uses them, never the profile's.
+	const auth = endpoint?.auth
+		? { baseUrl: url, ...endpoint.auth }
+		: authConfig(profile, ctx);
 	return {
 		method: op.method.toUpperCase(),
-		url: `${baseUrlFor(extension, profile, ctx)}${path}`,
+		url: `${url}${path}`,
 		...(Object.keys(query).length > 0 && { query }),
 		...(body !== undefined && { body }),
 		...(auth && { auth }),

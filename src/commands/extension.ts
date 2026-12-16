@@ -38,7 +38,10 @@ import {
 	type InstalledExtension,
 	listExtensions,
 	removeExtension,
+	resolveExtensionProfile,
+	setExtensionEndpoint,
 	type UpdateExtensionResult,
+	unsetExtensionEndpoint,
 	updateExtension,
 } from "../services/index.ts";
 import { type ApiCommand, sanitizeTerminalText } from "../utils/index.ts";
@@ -142,7 +145,24 @@ function rawRow(s: ExtensionSummary): Record<string, unknown> {
 			s.source === "relative"
 				? `${s.baseUrl || "/"} (profile host)`
 				: s.baseUrl,
-		Profile: s.profile ?? "",
+		"Added with": s.profile ?? "",
+		...((s.effectiveProfile !== undefined ||
+			s.endpoint !== undefined ||
+			s.endpointError !== undefined) && {
+			"Effective profile": s.effectiveProfile ?? "",
+			Endpoint:
+				s.endpointError !== undefined
+					? `error: ${s.endpointError}`
+					: `${s.endpoint}${s.endpointFromProfile ? " (profile entry)" : ""}`,
+		}),
+		...(s.profileEndpoints !== undefined && {
+			"Profile endpoints": s.profileEndpoints
+				.map(
+					(e) =>
+						`${e.profile}=${e.baseUrl ?? "(default)"}${e.hasAuth ? " +auth" : ""}`,
+				)
+				.join(", "),
+		}),
 		Fetched: s.fetchedAt,
 		...(s.status !== undefined && {
 			Status: s.status === "error" ? `error: ${s.checkError}` : s.status,
@@ -164,8 +184,10 @@ export const extensionListCommand = defineCommand(
 		const summaries = await listExtensions(
 			{
 				...(flags.check && { check: true }),
-				...((ctx.profile ?? c8ctl.activeProfile) && {
-					profile: ctx.profile ?? c8ctl.activeProfile,
+				...(flags["all-profiles"] && { allProfiles: true }),
+				...(ctx.profile !== undefined && { profile: ctx.profile }),
+				...(c8ctl.activeProfile !== undefined && {
+					activeProfile: c8ctl.activeProfile,
 				}),
 			},
 			serviceContext(ctx.logger),
@@ -255,14 +277,132 @@ export const extensionRemoveCommand = defineCommand(
 	},
 );
 
+/** The profile a `set-endpoint`/`unset-endpoint` changes: `--profile`, else the active one. */
+function endpointProfile(ctx: CommandContext): string {
+	const profile = ctx.profile ?? c8ctl.activeProfile;
+	if (profile === undefined) {
+		throw new C8ctlError(
+			"invalid-input",
+			"Name the profile to change with --profile <name>, or run 'c8ctl use profile <name>'.",
+			{ field: "profile" },
+		);
+	}
+	return profile;
+}
+
+/** Parse repeatable `--header "Name: value"` flags. */
+function parseHeaders(values: readonly string[]): Record<string, string> {
+	const headers: Record<string, string> = {};
+	for (const value of values) {
+		const colon = value.indexOf(":");
+		const name = colon > 0 ? value.slice(0, colon).trim() : "";
+		if (name === "") {
+			throw new C8ctlError(
+				"invalid-input",
+				`--header must be "Name: value": ${sanitizeTerminalText(value)}`,
+				{ field: "header" },
+			);
+		}
+		headers[name] = value.slice(colon + 1).trim();
+	}
+	return headers;
+}
+
+export const extensionSetEndpointCommand = defineCommand(
+	"extension",
+	"set-endpoint",
+	async (ctx, flags, args) => {
+		const profile = endpointProfile(ctx);
+		const auth = {
+			...(flags.clientId !== undefined && { clientId: flags.clientId }),
+			...(flags.clientSecret !== undefined && {
+				clientSecret: flags.clientSecret,
+			}),
+			...(flags.audience !== undefined && { audience: flags.audience }),
+			...(flags.oAuthUrl !== undefined && { oAuthUrl: flags.oAuthUrl }),
+			...(flags.scope !== undefined && { scope: flags.scope }),
+			...(flags.username !== undefined && { username: flags.username }),
+			...(flags.password !== undefined && { password: flags.password }),
+			...(flags.header !== undefined &&
+				flags.header.length > 0 && { headers: parseHeaders(flags.header) }),
+			...(flags["no-auth"] && { authStrategy: "NONE" as const }),
+		};
+		const hasAuth = Object.keys(auth).length > 0;
+		if (ctx.isDryRun) {
+			return {
+				kind: "dryRun",
+				info: {
+					dryRun: true,
+					command: "extension set-endpoint",
+					name: args.name,
+					profile,
+					...(flags["base-url"] !== undefined && {
+						baseUrl: flags["base-url"],
+					}),
+					ownAuth: hasAuth,
+				},
+			};
+		}
+		await setExtensionEndpoint(
+			{
+				profile,
+				name: args.name,
+				...(flags["base-url"] !== undefined && {
+					baseUrl: flags["base-url"],
+				}),
+				...(hasAuth && { auth }),
+			},
+			serviceContext(ctx.logger),
+		);
+		return {
+			kind: "success",
+			message: `Profile '${profile}' now reaches extension '${args.name}' at ${flags["base-url"] ?? "its default endpoint"}${hasAuth ? " with its own credentials" : ""}`,
+		};
+	},
+);
+
+export const extensionUnsetEndpointCommand = defineCommand(
+	"extension",
+	"unset-endpoint",
+	async (ctx, _flags, args) => {
+		const profile = endpointProfile(ctx);
+		if (ctx.isDryRun) {
+			return {
+				kind: "dryRun",
+				info: {
+					dryRun: true,
+					command: "extension unset-endpoint",
+					name: args.name,
+					profile,
+				},
+			};
+		}
+		const { removed } = await unsetExtensionEndpoint(
+			{ profile, name: args.name },
+			serviceContext(ctx.logger),
+		);
+		return removed
+			? {
+					kind: "success",
+					message: `Profile '${profile}' no longer has its own endpoint for extension '${args.name}'`,
+				}
+			: {
+					kind: "info",
+					message: `Profile '${profile}' has no endpoint for extension '${args.name}'`,
+				};
+	},
+);
+
 /**
  * Run `c8ctl <extension> <resource> <verb> …`. `words` are the tokens after
  * the extension name; `flags` the parsed flags (`--body`, query flags,
  * globals).
  *
- * The profile whose auth requests carry: for a profile-relative extension
- * `--profile`, else the active profile, else the one it was added with; for
- * a URL or file extension `--profile`, else the one it was added with.
+ * The profile a call uses (`resolveExtensionProfile`): the selected profile
+ * (`--profile`, else the active one) when it has an endpoint entry for the
+ * extension; otherwise, for a profile-relative extension, the selected
+ * profile, else the one it was added with; for a URL or file extension,
+ * `--profile`, else the one it was added with.
  */
 export async function runExtensionCommand(
 	extension: InstalledExtension,
@@ -275,13 +415,23 @@ export async function runExtensionCommand(
 		showExtensionHelp(ctx.logger, extension, { words });
 		return;
 	}
-	// A relative extension follows the selected cluster (its host is the
-	// API); a URL or file extension keeps the profile it was added with.
-	const profile =
-		extension.manifest.source === "relative"
-			? (ctx.profile ?? c8ctl.activeProfile ?? extension.manifest.profile)
-			: (ctx.profile ?? extension.manifest.profile);
 	const svc = serviceContext(ctx.logger);
+	let profile: string | undefined;
+	try {
+		profile = resolveExtensionProfile(
+			{
+				extension,
+				...(ctx.profile !== undefined && { profile: ctx.profile }),
+				...(c8ctl.activeProfile !== undefined && {
+					activeProfile: c8ctl.activeProfile,
+				}),
+			},
+			svc,
+		);
+	} catch (error) {
+		handleCommandError(ctx.logger ?? getLogger(), `Failed to ${name}`, error);
+		return;
+	}
 	const call = (command: ApiCommand, parts: ApiInputParts) => ({
 		extension,
 		operation: command.operationId,
