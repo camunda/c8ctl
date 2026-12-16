@@ -2021,23 +2021,20 @@ export const initPluginCommand = defineCommand(
 
 		const dirName = `c8ctl-plugin-${pluginName}`;
 
-		// The directory is named `dirName`, and the scaffold's package.json uses
-		// `pluginName` as the package name: reject anything npm would not accept
-		// as a new package name for either (and anything that would nest
-		// directories) before creating a file.
+		// The scaffold's package.json uses `pluginName` as its npm package name.
+		// Its generated directory name is longer, but remains below filesystem
+		// component limits because this suffix is ASCII and capped at 214 chars.
 		const { builtinModules } = await import("node:module");
 		const reservedNames = new Set(["node_modules", "favicon.ico"]);
-		const invalidPackageName = [pluginName, dirName].find(
-			(name) =>
-				!/^[a-z0-9][a-z0-9._-]*$/.test(name) ||
-				name.length > 214 ||
-				reservedNames.has(name) ||
-				builtinModules.includes(name),
-		);
-		if (invalidPackageName !== undefined) {
+		const invalidPackageName =
+			!/^[a-z0-9][a-z0-9._-]*$/.test(pluginName) ||
+			pluginName.length > 214 ||
+			reservedNames.has(pluginName) ||
+			builtinModules.includes(pluginName);
+		if (invalidPackageName) {
 			logger.info("Example: c8ctl init plugin my-plugin", { essential: true });
 			throw new Error(
-				`Invalid plugin name "${rawName}": "${invalidPackageName}" is not a valid npm package name. Use only lowercase letters, digits, "-", "." and "_", start with a letter or digit, and avoid reserved names such as "node_modules" or Node.js built-in module names.`,
+				`Invalid plugin name "${rawName}": "${pluginName}" is not a valid npm package name. Use only lowercase letters, digits, "-", "." and "_", start with a letter or digit, and avoid reserved names such as "node_modules" or Node.js built-in module names.`,
 			);
 		}
 

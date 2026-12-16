@@ -21,12 +21,12 @@
  */
 
 import assert from "node:assert";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 
-import { c8 } from "../utils/cli.ts";
+import { c8, c8WithOptions } from "../utils/cli.ts";
 import { asyncSpawn, type SpawnResult } from "../utils/spawn.ts";
 
 const CLI = "src/index.ts";
@@ -348,6 +348,36 @@ describe("round-3 framework prefix: plugins", () => {
 			);
 		});
 	}
+
+	test("accepts the maximum-length npm package name", async () => {
+		const name = "a".repeat(214);
+		const cwd = mkdtempSync(join(tmpdir(), "c8ctl-plugin-name-"));
+		try {
+			const result = await c8WithOptions({ cwd }, "init", "plugin", name);
+			assert.strictEqual(
+				result.status,
+				0,
+				`expected valid package name to succeed. stderr:\n${result.stderr}`,
+			);
+			const manifest = readFileSync(
+				join(cwd, `c8ctl-plugin-${name}`, "package.json"),
+				"utf8",
+			);
+			assert.ok(manifest.includes(`"name": "${name}"`));
+		} finally {
+			rmSync(cwd, { recursive: true, force: true });
+		}
+	});
+
+	test("rejects an npm package name longer than 214 characters", async () => {
+		const result = await c8("init", "plugin", "a".repeat(215));
+		assertFrameworkFailure(
+			result,
+			"Failed to init plugin",
+			"is not a valid npm package name",
+			"init plugin (name exceeds npm maximum length)",
+		);
+	});
 });
 
 // ── profiles.ts (framework prefix: "Failed to <verb> profile") ───────────────
