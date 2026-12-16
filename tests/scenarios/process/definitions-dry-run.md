@@ -106,6 +106,38 @@ c8 list pd --bpmnProcessId order-process --name Order --key 2251799813685249 --i
 {"command": "list process-definitions", "body": {"filter": {"tenantId": "<default>", "processDefinitionId": "order-process", "name": "Order", "processDefinitionKey": "2251799813685249"}}}
 ```
 
+### list pd sends --id as the process definition ID
+
+```sh
+c8 list pd --id order-process --dry-run
+```
+
+```expect json
+{"command": "list process-definitions", "body": {"filter": {"tenantId": "<default>", "processDefinitionId": "order-process"}}}
+```
+
+### list pd sends --processDefinitionId as the process definition ID
+
+```sh
+c8 list pd --processDefinitionId order-process --dry-run
+```
+
+```expect json
+{"command": "list process-definitions", "body": {"filter": {"tenantId": "<default>", "processDefinitionId": "order-process"}}}
+```
+
+### list pd rejects --dateField
+
+```sh
+c8 list pd --dateField creationTime --dry-run
+```
+
+exit: 1
+
+```expect contains stderr
+--dateField cannot be used with process definitions
+```
+
 ### list pd rejects --between
 
 ```sh
