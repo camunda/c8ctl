@@ -43,7 +43,32 @@ function spawnAsync(
 		const child = spawn(command, args, {
 			...options,
 			stdio: ["ignore", "pipe", "pipe"],
-			timeout: DEFAULT_CLI_TIMEOUT,
+		});
+		// After the deadline, SIGTERM the child, then SIGKILL, then destroy the
+		// pipes: a hung npm grandchild that inherited them would otherwise keep
+		// `close` from firing (as `tests/utils/spawn.ts` does).
+		const GRACE_MS = 5_000;
+		const timers: NodeJS.Timeout[] = [];
+		const arm = (ms: number, fn: () => void) => {
+			const t = setTimeout(fn, ms);
+			t.unref?.();
+			timers.push(t);
+		};
+		arm(DEFAULT_CLI_TIMEOUT, () => {
+			child.kill("SIGTERM");
+			arm(GRACE_MS, () => {
+				child.kill("SIGKILL");
+				arm(GRACE_MS, () => {
+					child.stdout.destroy();
+					child.stderr.destroy();
+					for (const t of timers) clearTimeout(t);
+					resolve({
+						status: null,
+						stdout,
+						stderr: `${stderr}\n[spawnAsync] timed out: ${command} ${args.join(" ")}\n`,
+					});
+				});
+			});
 		});
 		let stdout = "";
 		let stderr = "";
@@ -54,7 +79,10 @@ function spawnAsync(
 			stderr += c;
 		});
 		child.on("error", reject);
-		child.on("close", (status) => resolve({ status, stdout, stderr }));
+		child.on("close", (status) => {
+			for (const t of timers) clearTimeout(t);
+			resolve({ status, stdout, stderr });
+		});
 	});
 }
 
@@ -94,6 +122,7 @@ function offlineNpmEnv(dataDir: string): Record<string, string> {
 			join(binDir, "npm.cmd"),
 			[
 				"@echo off",
+				'echo %*>>"%~dp0calls.log"',
 				'if /i "%~1"=="install" (',
 				"  echo npm error code ENOTCACHED: npm %* 1>&2",
 				"  exit /b 1",
@@ -108,6 +137,7 @@ function offlineNpmEnv(dataDir: string): Record<string, string> {
 			stub,
 			[
 				"#!/bin/sh",
+				'echo "$*" >> "$(dirname "$0")/calls.log"',
 				'if [ "$1" = install ]; then',
 				'  echo "npm error code ENOTCACHED: npm $*" >&2',
 				"  exit 1",
@@ -1972,6 +2002,11 @@ describe("limbo plugins are adopted (#1049)", {
 			const r2 = await run(dataDir(), "unload", "plugin", other, "--force");
 			assert.strictEqual(r2.status, 0, r2.output);
 			assert.ok(!existsSync(otherDir));
+			// The stub cannot prune like real npm, so prove npm uninstall was
+			// never invoked (a regression to it would prune the other plugin).
+			const log = join(dataDir(), "offline-npm-bin", "calls.log");
+			const calls = existsSync(log) ? readFileSync(log, "utf-8") : "";
+			assert.doesNotMatch(calls, /^\s*(uninstall|remove|rm|un|r)\b/m, calls);
 		},
 	);
 
