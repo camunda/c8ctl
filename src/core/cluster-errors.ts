@@ -135,19 +135,31 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 			)
 		)
 			return true;
-		if (
-			needs(link.message) ||
-			needs(link.stack) ||
-			needs(link.detail) ||
-			needs(link.title) ||
-			needs(link.type) ||
-			needs(link.instance) ||
-			// A native ERR_INVALID_URL keeps the rejected URL in `.input`.
-			needs(link.input) ||
-			(isRecord(link.problem) &&
-				Object.values(link.problem).some((field) => needs(field)))
-		)
-			return true;
+		// Every own string property (message, stack, `input`, a `url`, a
+		// `body`, …) is checked, and every own object-valued property (a
+		// problem detail, a request `config`, `cause`, `errors`) is
+		// traversed under the same limits, so a credential anywhere in the
+		// retained cause counts.
+		for (const key of new Set([
+			...Object.getOwnPropertyNames(link),
+			"message",
+			"stack",
+		])) {
+			let field: unknown;
+			try {
+				field = link[key];
+			} catch {
+				return true;
+			}
+			if (needs(field)) return true;
+			if (
+				key !== "cause" &&
+				key !== "errors" &&
+				typeof field === "object" &&
+				field !== null
+			)
+				queue.push({ value: field, depth: depth + 1 });
+		}
 		if (link.cause !== undefined)
 			queue.push({ value: link.cause, depth: depth + 1 });
 		if (Array.isArray(link.errors)) queue.push({ value: link.errors, depth });

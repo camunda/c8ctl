@@ -635,6 +635,30 @@ describe("credential redaction in nested causes and quoted values", () => {
 		assert.equal(causeChainNeedsRedaction(wide), true);
 	});
 
+	test("a credential in any own string property drops the cause", () => {
+		const withUrl = Object.assign(new Error("x"), {
+			url: "http://user:pw@host/",
+		});
+		assert.equal(causeChainNeedsRedaction(withUrl), true);
+		const withBody = Object.assign(new Error("x"), {
+			body: "grant_type=x&client_secret=abc123",
+		});
+		assert.equal(causeChainNeedsRedaction(withBody), true);
+	});
+
+	test("a credential in a nested plain object drops the cause", () => {
+		const nested = Object.assign(new Error("x"), {
+			config: { auth: { clientSecret: "abc123" } },
+		});
+		assert.equal(causeChainNeedsRedaction(nested), true);
+		const nestedUrl = new Error("outer", {
+			cause: Object.assign(new Error("y"), {
+				request: { href: "https://user:pw@host.example/" },
+			}),
+		});
+		assert.equal(causeChainNeedsRedaction(nestedUrl), true);
+	});
+
 	test("a clean cause chain is kept", () => {
 		const outer = new Error("fetch failed", {
 			cause: new AggregateError([new Error("connect ECONNREFUSED")], "x"),
