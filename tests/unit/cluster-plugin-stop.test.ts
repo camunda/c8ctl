@@ -2753,11 +2753,20 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 		const verifiedChild = spawn(process.execPath, ["-e", READY_THEN_IDLE], {
 			stdio: STARTED_STDIO,
 		});
+		// Tracked only by a c8run .process pidfile, with no start record.
+		const pidfileChild = spawn(process.execPath, ["-e", READY_THEN_IDLE], {
+			stdio: STARTED_STDIO,
+		});
 		const originalKill = process.kill;
 		try {
 			await waitForChildStart(unverifiedChild);
 			await waitForChildStart(verifiedChild);
-			assert.ok(unverifiedChild.pid && verifiedChild.pid);
+			await waitForChildStart(pidfileChild);
+			assert.ok(unverifiedChild.pid && verifiedChild.pid && pidfileChild.pid);
+			const pidfilePid = pidfileChild.pid;
+			const versionDir = join(tempDir, "c8run-8.9", "c8run-8.9.5");
+			mkdirSync(versionDir, { recursive: true });
+			writeFileSync(join(versionDir, "camunda.process"), String(pidfilePid));
 			const verifiedPid = verifiedChild.pid;
 			const verified = await liveSelfRecord({
 				pid: verifiedPid,
@@ -2787,12 +2796,18 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 							`Also still running: 1 recorded cluster process \\(PID: ${verifiedPid}\\)`,
 						),
 					);
+					assert.match(
+						error.message,
+						new RegExp(
+							`Also still running: 1 c8run pidfile process with no c8ctl start record proving ownership \\(PID: ${pidfilePid}\\); verify and stop them manually: [^.]*\\b${pidfilePid}\\b`,
+						),
+					);
 					return true;
 				},
 			);
 		} finally {
 			process.kill = originalKill;
-			for (const child of [unverifiedChild, verifiedChild]) {
+			for (const child of [unverifiedChild, verifiedChild, pidfileChild]) {
 				if (child.pid && plugin.isPidAlive(child.pid))
 					process.kill(child.pid, "SIGKILL");
 			}

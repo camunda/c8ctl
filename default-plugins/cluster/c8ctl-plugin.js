@@ -3926,12 +3926,15 @@ export async function reapClusterProcesses(cacheDir) {
 }
 
 /** Live recorded PIDs tracked without an identity: c8ctl never signals them. */
-function unverifiedMarkerPids(cacheDir, pids) {
+function unverifiedMarkerPids(cacheDir, pids, { includeUnsigned = false } = {}) {
   const record = readRunningClusterRecord(cacheDir);
   if (!record) return [];
+  // When ps cannot run, a legacy PID recorded without any signature is just as
+  // unverifiable as a marker-only one, so it gets the same inspect-first
+  // guidance instead of a retry that cannot succeed in this shell.
   const unverified = new Set(
     [...record.pids.map((pid) => ({ pid, signature: record.signatures?.[pid] })), ...(record.pidfileSurvivors ?? [])]
-      .filter(({ signature }) => isUnverifiedSignature(signature))
+      .filter(({ signature }) => isUnverifiedSignature(signature) || (includeUnsigned && !signature))
       .map(({ pid }) => pid),
   );
   return pids.filter((pid) => unverified.has(pid));
@@ -4579,6 +4582,13 @@ function throwIfStopIncomplete({
   const plural = (count, one, many) => (count === 1 ? one : many);
   const pidfileProcesses = (pids) => `${pids.length} c8run pidfile ${plural(pids.length, 'process', 'processes')}`;
   const pidList = (pids) => `${plural(pids.length, 'PID', 'PIDs')}: ${pids.join(', ')}`;
+  // When ps cannot run here, a retry from this same shell cannot verify the
+  // saved signatures either, so point the user at a normal terminal.
+  const psUnavailable = processSignatureQueryUnavailable();
+  const retryStop = psUnavailable
+    ? 'ps cannot run in this shell (sandboxed?), so retry from a normal terminal with "c8ctl cluster stop"'
+    : 'retry with "c8ctl cluster stop"';
+  const RetryStop = retryStop.charAt(0).toUpperCase() + retryStop.slice(1);
 
   // A partial stop is still a FAILED stop: if any recorded PID is confirmed
   // alive after reaping, the cluster may still hold its ports, so a fresh start
@@ -4592,7 +4602,7 @@ function throwIfStopIncomplete({
     const pidfileOnly = unverifiedPidfilePids.filter((pid) => !unverified.includes(pid));
     let text = '';
     if (verified.length > 0) {
-      text += ` Also still running: ${verified.length} recorded cluster ${plural(verified.length, 'process', 'processes')} (${pidList(verified)}); retry with "c8ctl cluster stop".`;
+      text += ` Also still running: ${verified.length} recorded cluster ${plural(verified.length, 'process', 'processes')} (${pidList(verified)}); ${retryStop}.`;
     }
     if (pidfileOnly.length > 0) {
       text += ` Also still running: ${pidfileProcesses(pidfileOnly)} with no c8ctl start record proving ownership (${pidList(pidfileOnly)}); verify and stop them manually: ${manualKillCommand(pidfileOnly)}.${stalePidfileHint(cacheDir, pidfileOnly)}`;
@@ -4600,7 +4610,7 @@ function throwIfStopIncomplete({
     return text;
   };
   if (remainingPids.length > 0) {
-    const unverified = unverifiedMarkerPids(cacheDir, remainingPids);
+    const unverified = unverifiedMarkerPids(cacheDir, remainingPids, { includeUnsigned: psUnavailable });
     if (unverified.length > 0) {
       throw new Error(
         `Stop incomplete: ${unverified.length} recorded cluster ${plural(unverified.length, 'process was', 'processes were')} ` +
@@ -4627,14 +4637,14 @@ function throwIfStopIncomplete({
     if (remainingPidfilePids.length === remainingPids.length) {
       throw new Error(
         `Stop incomplete: ${pidfileProcesses(remainingPidfilePids)} still running (${pidList(remainingPidfilePids)}). ` +
-          `The durable PID record was kept — retry with "c8ctl cluster stop".${lastErrorMessage}${purgeHint()}`,
+          `The durable PID record was kept — ${retryStop}.${lastErrorMessage}${purgeHint()}`,
       );
     }
     throw new Error(
       `Stop incomplete: ${remainingPids.length} recorded cluster process${
         remainingPids.length === 1 ? '' : 'es'
       } could not be confirmed stopped (PID${remainingPids.length === 1 ? '' : 's'}: ${remainingPids.join(', ')}). ` +
-        'The durable PID record was kept — retry with "c8ctl cluster stop".',
+        `The durable PID record was kept — ${retryStop}.`,
     );
   }
   if (unverifiedPidfilePids.length > 0) {
@@ -4647,7 +4657,7 @@ function throwIfStopIncomplete({
     const survivorPids = pidfileSurvivors.map(({ pid }) => pid);
     throw new Error(
       `Stop incomplete: ${pidfileProcesses(survivorPids)} still running (${pidList(survivorPids)}). ` +
-        `Retry with "c8ctl cluster stop".${lastErrorMessage}`,
+        `${RetryStop}.${lastErrorMessage}`,
     );
   }
 }
