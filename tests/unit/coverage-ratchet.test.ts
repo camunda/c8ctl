@@ -1,0 +1,36 @@
+import assert from "node:assert";
+import { describe, test } from "node:test";
+import { compareCoverage, parseLcov } from "../utils/coverage-ratchet.ts";
+
+describe("coverage ratchet helpers", () => {
+	test("parseLcov reads LF/LH per file relative to the root", () => {
+		const lcov = [
+			"TN:",
+			"SF:/repo/src/a.ts",
+			"LF:3",
+			"LH:2",
+			"end_of_record",
+			"SF:/repo/src/empty.ts",
+			"LF:0",
+			"LH:0",
+			"end_of_record",
+		].join("\n");
+		assert.deepStrictEqual(parseLcov(lcov, "/repo"), {
+			"src/a.ts": 66.66,
+			"src/empty.ts": 100,
+		});
+	});
+
+	test("compareCoverage fails drops beyond the tolerance only", () => {
+		const result = compareCoverage(
+			{ "src/a.ts": 80, "src/b.ts": 50, "src/gone.ts": 10, "src/up.ts": 10 },
+			{ "src/a.ts": 79.6, "src/b.ts": 49, "src/new.ts": 0, "src/up.ts": 20 },
+			0.5,
+		);
+		assert.deepStrictEqual(result, {
+			drops: [{ file: "src/b.ts", baseline: 50, current: 49 }],
+			added: ["src/new.ts"],
+			raised: 1,
+		});
+	});
+});

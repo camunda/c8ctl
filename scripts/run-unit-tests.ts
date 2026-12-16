@@ -12,13 +12,24 @@
  * runs the files `tests/utils/shard-plan.ts` assigns to that shard, using the
  * per-file durations in `tests/unit/test-durations.json`.
  *
+ * In GitHub Actions (`GITHUB_STEP_SUMMARY` set) it also writes the run's
+ * test, skipped and todo totals to the job summary (#668).
+ *
  * `--update-durations` rewrites that file from a JUnit report of a full run:
  *   node --experimental-strip-types --import ./tests/utils/isolate-user-data-dir.ts \
  *     --test --test-reporter=junit --test-reporter-destination=unit.xml tests/unit/*.test.ts
  */
 
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	existsSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import {
 	type Durations,
@@ -122,6 +133,22 @@ if (files.length === 0) {
 	process.exit(0);
 }
 
+// In CI, a TAP copy of the results feeds the job summary's skip totals.
+const summaryFile = process.env.GITHUB_STEP_SUMMARY;
+const ownReporter = flags.some((flag) => flag.startsWith("--test-reporter"));
+const tapFile =
+	summaryFile && !ownReporter
+		? join(mkdtempSync(join(tmpdir(), "c8ctl-unit-")), "results.tap")
+		: undefined;
+const reporterFlags = tapFile
+	? [
+			"--test-reporter=spec",
+			"--test-reporter-destination=stdout",
+			"--test-reporter=tap",
+			`--test-reporter-destination=${tapFile}`,
+		]
+	: [];
+
 const result = spawnSync(
 	process.execPath,
 	[
@@ -129,10 +156,37 @@ const result = spawnSync(
 		"--import",
 		"./tests/utils/isolate-user-data-dir.ts",
 		"--test",
+		...reporterFlags,
 		...flags,
 		...files,
 	],
 	{ cwd: ROOT, stdio: "inherit" },
 );
 if (result.error) throw result.error;
+if (summaryFile && tapFile && existsSync(tapFile)) {
+	const totals = tapTotals(readFileSync(tapFile, "utf8"));
+	const label = shardSpec ? `Unit tests (shard ${shardSpec})` : "Unit tests";
+	appendFileSync(
+		summaryFile,
+		`### ${label}\n\n| tests | pass | fail | skipped | todo |\n| --- | --- | --- | --- | --- |\n` +
+			`| ${totals.tests} | ${totals.pass} | ${totals.fail} | ${totals.skipped} | ${totals.todo} |\n\n`,
+	);
+}
 process.exit(result.status ?? 1);
+
+/** The `# tests N` … `# todo N` totals at the end of a TAP report. */
+function tapTotals(tap: string): Record<string, number> {
+	const totals: Record<string, number> = {
+		tests: 0,
+		pass: 0,
+		fail: 0,
+		skipped: 0,
+		todo: 0,
+	};
+	for (const match of tap.matchAll(
+		/^# (tests|pass|fail|skipped|todo) (\d+)$/gm,
+	)) {
+		totals[match[1]] = Number(match[2]);
+	}
+	return totals;
+}
