@@ -392,6 +392,7 @@ export function defineCommand<V extends keyof Registry, R extends string>(
 			positionalDefs,
 			verb,
 			resource,
+			ctx.verbose,
 		);
 		try {
 			const result = await handler(
@@ -515,6 +516,7 @@ export function deserializePositionals<P extends readonly PositionalDef[]>(
 	positionalDefs: P,
 	verb: string,
 	resource: string,
+	verbose = false,
 ): InferPositionals<P> {
 	const result: Record<string, unknown> = {};
 
@@ -569,8 +571,13 @@ export function deserializePositionals<P extends readonly PositionalDef[]>(
 		try {
 			result[def.name] = def.validate(value);
 		} catch (error) {
+			// Under --verbose, let the raw validator error reach the top-level
+			// handler so its full diagnostics (stack included) are shown.
+			if (verbose) throw error;
 			getLogger().error(
 				invalidPositionalMessage(def.name, resource, value, error),
+				undefined,
+				{ code: "invalid-input" },
 			);
 			process.exit(1);
 		}
@@ -583,7 +590,7 @@ export function deserializePositionals<P extends readonly PositionalDef[]>(
 /**
  * Build the user-facing message for a positional whose `validate` rejected
  * its value (e.g. an SDK branded key that is not a number), instead of
- * surfacing the SDK's raw constraint error with a stack trace (#1244).
+ * surfacing the SDK's raw constraint error with a stack trace.
  */
 export function invalidPositionalMessage(
 	name: string,

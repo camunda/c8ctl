@@ -491,7 +491,7 @@ describe("ResolvedFlags / ResolvedPositionals (compile-time)", () => {
 	});
 });
 
-describe("invalidPositionalMessage (#1244)", () => {
+describe("invalidPositionalMessage", () => {
 	test("names the key and says it must be a number for a non-numeric key", () => {
 		let error: unknown;
 		try {

@@ -350,3 +350,47 @@ describe("CLI behavioural: correlate message", () => {
 		assert.strictEqual(body.timeToLive, undefined);
 	});
 });
+
+// ─── invalid key positionals ─────────────────────────────────────────────────
+
+describe("CLI behavioural: non-numeric key positionals", () => {
+	test("text mode prints a concise message without a stack trace", async () => {
+		const result = await c8("cancel", "pi", "abc", "--dry-run");
+		assert.strictEqual(result.status, 1, `stderr: ${result.stderr}`);
+		assert.ok(
+			result.stderr.includes(
+				"Invalid process instance key 'abc': it must be a number",
+			),
+			result.stderr,
+		);
+		assert.ok(!result.stderr.includes("Unexpected error"), result.stderr);
+		assert.ok(!/\n\s+at /.test(result.stderr), result.stderr);
+	});
+
+	test("job key is named in the message", async () => {
+		const result = await c8("complete", "job", "abc", "--dry-run");
+		assert.strictEqual(result.status, 1, `stderr: ${result.stderr}`);
+		assert.ok(
+			result.stderr.includes("Invalid job key 'abc': it must be a number"),
+			result.stderr,
+		);
+	});
+
+	test("JSON mode reports the invalid-input code", async () => {
+		const result = await c8("cancel", "pi", "abc", "--dry-run", "--json");
+		assert.strictEqual(result.status, 1, `stderr: ${result.stderr}`);
+		const line = result.stderr
+			.split("\n")
+			.find((l) => l.trim().startsWith("{"));
+		assert.ok(line, result.stderr);
+		const out = JSON.parse(line);
+		assert.strictEqual(out.status, "error");
+		assert.strictEqual(out.code, "invalid-input");
+	});
+
+	test("--verbose surfaces the raw validator error", async () => {
+		const result = await c8("cancel", "pi", "abc", "--dry-run", "--verbose");
+		assert.strictEqual(result.status, 1, `stderr: ${result.stderr}`);
+		assert.ok(!result.stderr.includes("it must be a number"), result.stderr);
+	});
+});
