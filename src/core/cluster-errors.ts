@@ -13,6 +13,7 @@ import { invalidConnection, withAbort } from "./client.ts";
 import { type C8ctlContext, cancelledError } from "./context.ts";
 import {
 	applyRedactionSpans,
+	isSecretKeyName,
 	type RedactionSpan,
 	redactUrlsInText,
 	secretAssignmentSpans,
@@ -86,7 +87,8 @@ export function redactSecretText(text: string): string {
  * an `AggregateError`, nested) carries text that `redactSecretText` would
  * change: its message, stack, `input` (a native ERR_INVALID_URL's
  * rejected URL), or a string field of its problem detail; array
- * containers (an array-valued `cause`, nested arrays) are traversed. An
+ * containers (an array-valued `cause`, nested arrays) are traversed, and
+ * a credential-named own property (`clientSecret`, `password`) counts. An
  * error that does must not be kept as a cause, since hosts and `--verbose`
  * output serialize the chain.
  */
@@ -121,6 +123,18 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 		if (depth >= MAX_DEPTH || seen.size >= MAX_LINKS) return true;
 		seen.add(value);
 		const link = value;
+		// A credential-named own property (`clientSecret`, `password`, …)
+		// with a value would be exposed by serializing the retained cause.
+		if (
+			Object.keys(link).some(
+				(key) =>
+					isSecretKeyName(key) &&
+					link[key] !== undefined &&
+					link[key] !== null &&
+					link[key] !== "",
+			)
+		)
+			return true;
 		if (
 			needs(link.message) ||
 			needs(link.stack) ||

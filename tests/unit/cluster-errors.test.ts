@@ -505,6 +505,31 @@ describe("credential redaction in nested causes and quoted values", () => {
 		assert.ok(!(result.stack ?? "").includes(SECRET));
 	});
 
+	test("a credential-named property on a cause drops the cause", () => {
+		const cause = Object.assign(new Error("token request failed"), {
+			clientSecret: SECRET,
+		});
+		const outer = new Error("fetch failed", { cause });
+		assert.equal(causeChainNeedsRedaction(outer), true);
+		assert.equal(classifyClusterError(outer).cause, undefined);
+	});
+
+	test("a credential-named property on an aggregate member drops the cause", () => {
+		const member = Object.assign(new Error("connect failed"), {
+			password: SECRET,
+		});
+		const outer = new Error("fetch failed", {
+			cause: new AggregateError([new Error("ok"), member], "all failed"),
+		});
+		assert.equal(causeChainNeedsRedaction(outer), true);
+		assert.equal(classifyClusterError(outer).cause, undefined);
+	});
+
+	test("a non-credential property does not count", () => {
+		const cause = Object.assign(new Error("boom"), { clientId: "abc" });
+		assert.equal(causeChainNeedsRedaction(new Error("x", { cause })), false);
+	});
+
 	test("a credential URL in a nested AggregateError member drops the cause", () => {
 		const member = new Error(`connect failed for http://u:${SECRET}@host:1/`);
 		const outer = new Error("fetch failed", {

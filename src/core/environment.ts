@@ -176,6 +176,13 @@ export function redactUrlsInText(
 const SECRET_KEY =
 	"[A-Za-z0-9_.-]*?(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|bearer[_-]?token)";
 
+const SECRET_KEY_NAME = new RegExp(`^(?:${SECRET_KEY})$`, "i");
+
+/** Whether a property or configuration key name looks like a credential. */
+export function isSecretKeyName(key: string): boolean {
+	return SECRET_KEY_NAME.test(key);
+}
+
 /**
  * The start of a credential-like configuration assignment
  * (`clientSecret="…"`, `CAMUNDA_CLIENT_SECRET=…`, `"password": "…"`): the
