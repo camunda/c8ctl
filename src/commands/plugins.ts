@@ -293,6 +293,12 @@ export const loadPluginCommand = defineCommand(
 					pluginsDir,
 					flags.force,
 					stripVersionSuffix(packageName),
+					// A positional source that does not name its package (a path,
+					// tarball or Git shorthand) may replace any registered plugin,
+					// like an unnamed --from source: no dependency is exempt.
+					isPackageNameSpec(packageName)
+						? stripVersionSuffix(packageName)
+						: null,
 				);
 				logger.info(`Loading plugin: ${packageName}...`);
 				npm({
@@ -929,6 +935,21 @@ function addPluginIfFound(
 	}
 }
 
+/**
+ * Whether a positional `load plugin` value names its package (`foo`,
+ * `@s/foo@1`, `alias@npm:real@1`) rather than a source npm resolves to an
+ * unknown package (a path, a tarball, `github:org/repo`, `org/repo`).
+ */
+function isPackageNameSpec(spec: string): boolean {
+	const match =
+		/^((?:@[a-z0-9~][a-z0-9._~-]*\/)?[a-z0-9~][a-z0-9._~-]*)(?:@.*)?$/i.exec(
+			spec,
+		);
+	if (!match) return false;
+	const name = match[1] ?? "";
+	return !/\.(?:tgz|tar|tar\.gz)$/i.test(name);
+}
+
 /** A package found in the plugin store, at any depth. */
 interface StorePackage {
 	/** Its directory name (`foo` or `@scope/foo`). */
@@ -937,6 +958,8 @@ interface StorePackage {
 	/** Parsed manifest, or undefined when it is missing or unreadable. */
 	manifest: Record<string, unknown> | undefined;
 	unreadable: boolean;
+	/** A symlink (npm links a `file:` directory source instead of copying it). */
+	symlink: boolean;
 }
 
 /**
@@ -982,13 +1005,13 @@ function walkStorePackages(nodeModulesPath: string): StorePackage[] {
 			} catch {
 				unreadable = true;
 			}
-			found.push({ name, dir, manifest, unreadable });
 			let symlink = false;
 			try {
 				symlink = lstatSync(dir).isSymbolicLink();
 			} catch {
 				symlink = true;
 			}
+			found.push({ name, dir, manifest, unreadable, symlink });
 			if (!symlink) visit(join(dir, "node_modules"), depth + 1);
 		}
 	};
@@ -1270,7 +1293,12 @@ function storeDirsNeededByRegisteredPlugins(
 	while (queue.length > 0) {
 		const dir = queue.shift();
 		if (dir === undefined) break;
-		const manifest = byDir.get(dir)?.manifest;
+		const pkg = byDir.get(dir);
+		// npm links a directory source (`file:` dir, install-links=false) and
+		// installs none of its dependencies into the store, so it keeps none of
+		// them for it: a copy there may be pruned. Follow nothing from a link.
+		if (!pkg || pkg.symlink) continue;
+		const manifest = pkg.manifest;
 		if (!manifest) continue;
 		for (const dep of declaredDependencies(manifest, true)) {
 			const resolved = resolveStoreDependency(pluginsDir, dir, dep);

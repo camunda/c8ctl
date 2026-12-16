@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -18,6 +19,7 @@ import {
 import { availableParallelism, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { describe, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { buildNpmInvocation } from "../../src/utils/shared/npm-exec.ts";
 import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 
@@ -1594,6 +1596,151 @@ describe("limbo plugins are adopted (#1049)", {
 				`the store manifest must keep ${keepOpt}: ${JSON.stringify(manifest)}`,
 			);
 		});
+	}
+
+	/** Run the real npm offline (packing and installing `file:` sources). */
+	async function realNpm(args: string[]) {
+		const inv = buildNpmInvocation({ args });
+		const r = await spawnAsync(
+			inv.shell ? [inv.command, ...inv.args].join(" ") : inv.command,
+			inv.shell ? [] : inv.args,
+			{
+				shell: inv.shell,
+				...(inv.cwd ? { cwd: inv.cwd } : {}),
+				env: {
+					...process.env,
+					npm_config_offline: "true",
+					npm_config_update_notifier: "false",
+					npm_config_audit: "false",
+					npm_config_fund: "false",
+				},
+			},
+		);
+		assert.strictEqual(r.status, 0, `${r.stdout}${r.stderr}`);
+		return r;
+	}
+
+	/**
+	 * #1330: a registered tarball plugin `qa-a` depends on `qa-b`, which is in
+	 * the store but unregistered (limbo). A plugin loaded from a directory is a
+	 * symlink: npm installs none of its dependencies into the store, so its
+	 * listing `qa-b` must not exempt `qa-b` from the store guard.
+	 */
+	async function setUpLinkedDependentStore() {
+		const pluginsDir = join(dataDir(), "plugins");
+		rmSync(pluginsDir, { recursive: true, force: true });
+		mkdirSync(pluginsDir, { recursive: true });
+		const packDir = join(dataDir(), "packs");
+		mkdirSync(packDir, { recursive: true });
+		const srcB = join(dataDir(), "src-b");
+		writePlugin(srcB, "qa-b");
+		writeFileSync(join(srcB, "index.js"), "export const b = 'from-qa-b';\n");
+		const bManifest = JSON.parse(
+			readFileSync(join(srcB, "package.json"), "utf-8"),
+		);
+		writeFileSync(
+			join(srcB, "package.json"),
+			JSON.stringify({ ...bManifest, main: "index.js" }),
+		);
+		await realNpm(["pack", srcB, "--pack-destination", packDir]);
+		const bTgz = join(packDir, "qa-b-1.0.0.tgz");
+		const srcA = join(dataDir(), "src-a");
+		writePlugin(srcA, "qa-a", { "qa-b": `file:${bTgz}` });
+		writeFileSync(
+			join(srcA, "c8ctl-plugin.js"),
+			"import { b } from 'qa-b';\nexport const commands = {};\nexport const dep = b;\n",
+		);
+		await realNpm(["pack", srcA, "--pack-destination", packDir]);
+		const aTgz = join(packDir, "qa-a-1.0.0.tgz");
+		const srcL = join(dataDir(), "src-l");
+		writePlugin(srcL, "qa-l", { "qa-b": "^1.0.0" });
+		const qaA = join(pluginsDir, "node_modules", "qa-a", "c8ctl-plugin.js");
+		const resolvesDependency = async () => {
+			const r = await spawnAsync(
+				process.execPath,
+				[
+					"--input-type=module",
+					"-e",
+					`const m = await import(${JSON.stringify(pathToFileURL(qaA).href)}); console.log(m.dep);`,
+				],
+				{ env: process.env },
+			);
+			return r.status === 0 && r.stdout.includes("from-qa-b");
+		};
+		return { pluginsDir, aTgz, srcL, resolvesDependency };
+	}
+
+	ltest(
+		"store guard: a directory-loaded plugin's dependency on a limbo plugin does not exempt it (#1330)",
+		async () => {
+			const { pluginsDir, aTgz, srcL, resolvesDependency } =
+				await setUpLinkedDependentStore();
+			const load = await runWithEnv(
+				dataDir(),
+				{},
+				"load",
+				"plugin",
+				"--from",
+				pathToFileURL(aTgz).href,
+			);
+			assert.strictEqual(load.status, 0, load.output);
+			assert.ok(await resolvesDependency(), "qa-a must resolve qa-b");
+			// qa-b is now limbo, but qa-a (a tarball) needs it and npm keeps it:
+			// loading the directory plugin qa-l passes the guard.
+			const linked = await runWithEnv(
+				dataDir(),
+				{},
+				"load",
+				"plugin",
+				"--from",
+				pathToFileURL(srcL).href,
+			);
+			assert.strictEqual(linked.status, 0, linked.output);
+			assert.ok(
+				lstatSync(join(pluginsDir, "node_modules", "qa-l")).isSymbolicLink(),
+			);
+			assert.ok(await resolvesDependency(), "qa-a must still resolve qa-b");
+			// Unloading qa-a would leave qa-b needed only by the linked qa-l,
+			// which npm does not keep it for: the guard stays closed.
+			const unload = await runWithEnv(
+				dataDir(),
+				{},
+				"unload",
+				"plugin",
+				"qa-a",
+			);
+			assert.notStrictEqual(unload.status, 0, unload.output);
+			assert.match(unload.output, /Not modifying the plugin store/);
+			assert.match(unload.output, /unregistered plugin\(s\) qa-b/);
+			assert.ok(existsSync(join(pluginsDir, "node_modules", "qa-b")));
+			assert.ok(await resolvesDependency(), "qa-a must still resolve qa-b");
+		},
+	);
+
+	for (const [label, source] of [
+		["a directory path", (d: string) => join(d, "src-l")],
+		["a tarball path", (d: string) => join(d, "packs", "qa-a-1.0.0.tgz")],
+		["a Git shorthand", () => "github:org/repo"],
+	] as const) {
+		ltest(
+			`store guard: a positional source naming no package (${label}) exempts nothing (#1330)`,
+			async () => {
+				const { aTgz, resolvesDependency } = await setUpLinkedDependentStore();
+				const load = await runWithEnv(
+					dataDir(),
+					{},
+					"load",
+					"plugin",
+					"--from",
+					pathToFileURL(aTgz).href,
+				);
+				assert.strictEqual(load.status, 0, load.output);
+				const r = await run(dataDir(), "load", "plugin", source(dataDir()));
+				assert.match(r.output, /Not modifying the plugin store/);
+				assert.match(r.output, /unregistered plugin\(s\) qa-b/);
+				assert.ok(await resolvesDependency(), "qa-a must still resolve qa-b");
+			},
+		);
 	}
 
 	ltest("list plugins marks a limbo plugin", async () => {
