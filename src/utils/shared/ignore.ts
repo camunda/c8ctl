@@ -175,7 +175,7 @@ function markDotPatternSegment(segment: string): string {
 				out += c;
 				continue;
 			}
-			const cls = segment.slice(i, close + 1);
+			const cls = unescapeClass(segment.slice(i, close + 1));
 			// Ask the matcher itself whether the class accepts a dot (ranges
 			// such as `[+-0]`, negations, POSIX classes), then let the class
 			// or the marker match, without editing the class.
@@ -202,6 +202,41 @@ function markDotPatternSegment(segment: string): string {
 		}
 	}
 	return out;
+}
+
+/**
+ * Rewrites the escaped members of a bracket class (`[a\\-z]`) into a form
+ * `matchesGlob` reads as literals: it treats a backslash as a path separator,
+ * not an escape, so `\\-` would never match. An escaped `]` moves to the
+ * front of the class, an escaped `-` to the end, an escaped `!`/`^` after the
+ * other members, and any other escaped character stays in place without its
+ * backslash. A class without a backslash,
+ * or one escaping a backslash, is returned unchanged.
+ */
+function unescapeClass(cls: string): string {
+	if (!cls.includes("\\")) return cls;
+	const neg = cls[1] === "!" || cls[1] === "^" ? cls[1] : "";
+	const body = cls.slice(1 + neg.length, -1);
+	let middle = "";
+	let tail = "";
+	let bracket = false;
+	let hyphen = false;
+	for (let k = 0; k < body.length; k++) {
+		const c = body[k];
+		if (c !== "\\") {
+			middle += c;
+			continue;
+		}
+		const next = body[++k];
+		if (next === "\\" || next === undefined) return cls;
+		if (next === "]") bracket = true;
+		else if (next === "-") hyphen = true;
+		// An escaped `!`/`^` must not end up first, where it would negate.
+		else if (next === "!" || next === "^") tail += next;
+		else middle += next;
+	}
+	if (hyphen && `${middle}${tail}`.endsWith("-")) return cls;
+	return `[${neg}${bracket ? "]" : ""}${middle}${tail}${hyphen ? "-" : ""}]`;
 }
 
 /**

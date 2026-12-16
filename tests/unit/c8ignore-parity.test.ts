@@ -548,6 +548,47 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		],
 	},
 	{
+		name: "class with a leading hyphen is a literal - ([-a]x.bpmn)",
+		patterns: ["[-a]x.bpmn"],
+		expect: [
+			["-x.bpmn", true],
+			["ax.bpmn", true],
+			["bx.bpmn", false],
+			["sub/-x.bpmn", true],
+		],
+	},
+	{
+		name: "class with a trailing hyphen is a literal - ([a-]x.bpmn)",
+		patterns: ["[a-]x.bpmn"],
+		expect: [
+			["-x.bpmn", true],
+			["ax.bpmn", true],
+			["bx.bpmn", false],
+			["sub/ax.bpmn", true],
+		],
+	},
+	{
+		name: "class with an escaped hyphen is not a range ([a\\-z]x.bpmn)",
+		patterns: ["[a\\-z]x.bpmn"],
+		expect: [
+			["ax.bpmn", true],
+			["-x.bpmn", true],
+			["zx.bpmn", true],
+			["mx.bpmn", false],
+			["\\x.bpmn", false],
+		],
+	},
+	{
+		name: "class with escaped ! and ] stays non-negated ([\\!\\]a]x.bpmn)",
+		patterns: ["[\\!\\]a]x.bpmn"],
+		expect: [
+			["!x.bpmn", true],
+			["]x.bpmn", true],
+			["ax.bpmn", true],
+			["bx.bpmn", false],
+		],
+	},
+	{
 		name: "range that contains the dot ([+-0]archive/)",
 		patterns: ["[+-0]archive/"],
 		expect: [
