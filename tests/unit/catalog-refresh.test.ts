@@ -361,8 +361,8 @@ describe("API catalog refresh", () => {
 			result.stdout + result.stderr,
 			/body field 'sort' needs Camunda 99\.0/,
 		);
-		assert.ok(!result.stdout.includes("\u001b"));
-		assert.ok(!result.stdout.includes("\u0007"));
+		assert.ok(!(result.stdout + result.stderr).includes("\u001b"));
+		assert.ok(!(result.stdout + result.stderr).includes("\u0007"));
 	});
 
 	test("a refreshed operation is sent raw to the profile's REST base", async () => {

@@ -360,8 +360,8 @@ describe("field-level addedInVersion through the CLI", () => {
 		);
 		assert.strictEqual(result.status, 0, result.stderr);
 		assert.match(result.stdout + result.stderr, /cluster runs 8\.9\.0/);
-		assert.ok(!result.stdout.includes("\u001b"));
-		assert.ok(!result.stdout.includes("\u0007"));
+		assert.ok(!(result.stdout + result.stderr).includes("\u001b"));
+		assert.ok(!(result.stdout + result.stderr).includes("\u0007"));
 	});
 
 	test("a command that uses no versioned field does not probe the cluster", async () => {
