@@ -31,7 +31,12 @@ describe("per-file test timeout", () => {
 		assert.throws(() => fileTimeoutMs("soon"), /whole number/);
 	});
 
-	function runStuck(name: string, body: string, after?: (dir: string) => void) {
+	function runStuck(
+		name: string,
+		body: string,
+		after?: (dir: string) => void,
+		timeoutMs = 500,
+	) {
 		const dir = mkdtempSync(join(tmpdir(), "c8ctl-file-timeout-"));
 		try {
 			const file = join(dir, name);
@@ -49,15 +54,16 @@ describe("per-file test timeout", () => {
 				{
 					cwd: dir,
 					encoding: "utf8",
-					env: { ...env, C8CTL_TEST_FILE_TIMEOUT_MS: "500" },
+					env: { ...env, C8CTL_TEST_FILE_TIMEOUT_MS: String(timeoutMs) },
 					timeout: 25_000,
 				},
 			);
 			assert.strictEqual(result.status, 1, result.stdout + result.stderr);
 			const output = result.stdout + result.stderr;
 			assert.ok(
-				output.includes(`${name} did not finish within 0.5 s`) &&
-					output.includes("Test file "),
+				output.includes(
+					`${name} did not finish within ${timeoutMs / 1000} s`,
+				) && output.includes("Test file "),
 				output,
 			);
 			after?.(dir);
@@ -91,18 +97,30 @@ describe("per-file test timeout", () => {
 			(dir) => {
 				const pid = Number(readFileSync(join(dir, "child.pid"), "utf8"));
 				assert.ok(pid > 0);
-				let alive = true;
-				const deadline = Date.now() + 5_000;
-				while (alive && Date.now() < deadline) {
+				// A killed child whose parent died may linger as a zombie when
+				// no init reaps it (Linux containers): that counts as stopped.
+				const running = (): boolean => {
 					try {
 						process.kill(pid, 0);
 					} catch {
-						alive = false;
+						return false;
 					}
-				}
+					try {
+						const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+						return stat.slice(stat.lastIndexOf(")") + 2)[0] !== "Z";
+					} catch {
+						return true;
+					}
+				};
+				let alive = true;
+				const deadline = Date.now() + 5_000;
+				while (alive && Date.now() < deadline) alive = running();
 				if (alive) process.kill(pid, "SIGKILL");
 				assert.strictEqual(alive, false, "child process outlived the file");
 			},
+			// The watchdog is armed before this fixture runs: leave room for
+			// startup so the child exists before the file is stopped.
+			5_000,
 		);
 	});
 });
