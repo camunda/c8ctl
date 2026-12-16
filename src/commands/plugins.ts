@@ -209,6 +209,19 @@ export const loadPluginCommand = defineCommand(
 		// Get global plugins directory
 		const pluginsDir = ensurePluginsDir();
 
+		// The source URL may carry credentials (`https://user:pw@host/…`): every
+		// message that can name it goes through this, including errors thrown
+		// after npm succeeded and JSON-escaped spellings (Windows argument checks).
+		const redactSource = (text: string): string => {
+			if (!fromUrl) return text;
+			const known = [fromUrl, toNpmInstallSpec(fromUrl)];
+			const spellings = [
+				...known,
+				...known.map((u) => JSON.stringify(u).slice(1, -1)),
+			];
+			return redactUrlsInText(text, spellings);
+		};
+
 		try {
 			let pluginName: string;
 			let pluginSource: string;
@@ -231,11 +244,7 @@ export const loadPluginCommand = defineCommand(
 				);
 
 				// Install from URL (file://, https://, git://, etc.)
-				// The source URL may carry credentials (`https://user:pw@host/…`):
-				// never print it raw (#1285).
 				const installSpec = toNpmInstallSpec(fromUrl);
-				const redactSource = (text: string): string =>
-					redactUrlsInText(text, [fromUrl, installSpec]);
 				logger.info(`Loading plugin from: ${redactSource(fromUrl)}...`);
 				try {
 					npm({
@@ -328,6 +337,11 @@ export const loadPluginCommand = defineCommand(
 			// We don't reload in the same process to avoid module cache issues
 			logger.info("Plugin will be available on next command execution");
 		} catch (error) {
+			// Redact in place so the error keeps its type for handleCommandError.
+			if (fromUrl && error instanceof Error) {
+				error.message = redactSource(error.message);
+				if (error.stack) error.stack = redactSource(error.stack);
+			}
 			handleCommandError(logger, "Failed to load plugin", error, [
 				"Check that the plugin name/URL is correct and you have network access if loading from a remote source",
 			]);

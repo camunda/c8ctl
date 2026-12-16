@@ -1,6 +1,6 @@
 /**
- * `load plugin --from <url>` never prints the password from the source URL
- * (#1285): not in its progress line on stdout, and not in npm's error text.
+ * `load plugin --from <url>` never prints the password from the source URL:
+ * not in its progress line on stdout, and not in npm's error text.
  */
 
 import assert from "node:assert";
@@ -53,7 +53,7 @@ describe("load plugin --from redacts URL credentials", () => {
 		);
 		assert.match(
 			result.stderr,
-			/Command failed: npm install https:\/\/\*\*\*@127\.0\.0\.1:9\/p\.tgz/,
+			/Command failed: npm(?:\.cmd)? "?install"? "?https:\/\/\*\*\*@127\.0\.0\.1:9\/p\.tgz/,
 		);
 	});
 });

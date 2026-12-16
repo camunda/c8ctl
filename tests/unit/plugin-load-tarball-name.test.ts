@@ -256,6 +256,23 @@ describe("load plugin --from <remote source> selects the right registry entry", 
 			before,
 		);
 	});
+
+	test("an ambiguous credential-bearing source never prints the password", () => {
+		const secret = "s3cretPassw0rd";
+		const urlCred = urlA.replace("http://", `http://user:${secret}@`);
+		const first = runOnline(dataDir, "load", "plugin", "--from", urlCred);
+		assert.strictEqual(first.status, 0, first.output);
+		assert.ok(!first.output.includes(secret), first.output);
+		const manifestPath = join(dataDir, "plugins", "package.json");
+		const manifest = JSON.parse(readFileSync(manifestPath, "utf-8"));
+		const [spec] = Object.values(manifest.dependencies);
+		manifest.dependencies["c8ctl-plugin-qa-remote-alias"] = spec;
+		writeFileSync(manifestPath, JSON.stringify(manifest));
+		const r = runOnline(dataDir, "load", "plugin", "--from", urlCred);
+		assert.notStrictEqual(r.status, 0, r.output);
+		assert.match(r.output, /Could not determine which plugin/);
+		assert.ok(!r.output.includes(secret), r.output);
+	});
 });
 
 describe("readManifestFromTar rejects malformed entry sizes", () => {
