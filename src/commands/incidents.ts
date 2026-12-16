@@ -19,6 +19,13 @@ export const listIncidentsCommand = defineServiceCommand("list", "incident", {
 	toInput: (flags, _args, scope) => ({
 		state: flags.state,
 		processInstanceKey: flags.processInstanceKey,
+		processDefinitionKey: flags.processDefinitionKey,
+		errorType: flags.errorType,
+		errorMessage: flags.errorMessage,
+		processDefinitionId:
+			flags.id || flags.processDefinitionId || flags.bpmnProcessId,
+		ierrorMessage: flags.ierrorMessage,
+		iid: flags.iid,
 		between: scope.between,
 		limit: scope.limit,
 	}),

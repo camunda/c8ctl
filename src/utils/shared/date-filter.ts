@@ -1,3 +1,5 @@
+import { C8ctlError } from "../../core/index.ts";
+
 /**
  * Date range filter utilities for --between <from>..<to> flag.
  *
@@ -45,6 +47,43 @@ export function buildDateFilter(
 	if (from) filter.$gte = from;
 	if (to) filter.$lte = to;
 	return filter;
+}
+
+/**
+ * The search filter entry for `--between` on `--dateField` (or
+ * `defaultField`), or `undefined` when no `--between` was given. An
+ * explicitly empty or invalid `--between`, or an empty `--dateField`, is
+ * rejected as `invalid-input` rather than sent as a malformed filter.
+ */
+export function betweenFilterEntry({
+	between,
+	dateField,
+	defaultField,
+}: {
+	between: string | undefined;
+	dateField: string | undefined;
+	defaultField: string;
+}): { field: string; filter: { $gte?: string; $lte?: string } } | undefined {
+	if (dateField !== undefined && !dateField.trim()) {
+		throw new C8ctlError(
+			"invalid-input",
+			"Invalid --dateField value: it must name a date field (e.g. startDate)",
+			{ field: "dateField" },
+		);
+	}
+	if (between === undefined) return undefined;
+	const parsed = parseBetween(between);
+	if (!parsed) {
+		throw new C8ctlError(
+			"invalid-input",
+			"Invalid --between value. Expected format: <from>..<to> (e.g. 2024-01-01..2024-12-31, ISO 8601 datetimes, or open-ended: ..2024-12-31 or 2024-01-01..)",
+			{ field: "between" },
+		);
+	}
+	return {
+		field: dateField ?? defaultField,
+		filter: buildDateFilter(parsed.from, parsed.to),
+	};
 }
 
 /**

@@ -607,6 +607,8 @@ export const searchVariablesCommand = defineCommand(
 			iname: flags.iname,
 			ivalue: flags.ivalue,
 			fullValue: flags.fullValue,
+			between: ctx.between,
+			dateField: ctx.dateField,
 			limit: ctx.limit,
 		};
 
@@ -857,12 +859,18 @@ export const searchMessageSubscriptionsCommand = defineCommand(
 		if (flags.state) {
 			criteria.push(formatCriterion("state", flags.state));
 		}
+		if (ctx.between) {
+			const field = ctx.dateField ?? "lastUpdatedDate";
+			criteria.push(`'${field}' between "${ctx.between}"`);
+		}
 
 		const input = {
 			processInstanceKey: flags.processInstanceKey,
 			messageName: flags.messageName,
 			correlationKey: flags.correlationKey,
 			state: flags.state,
+			between: ctx.between,
+			dateField: ctx.dateField,
 			limit: ctx.limit,
 		};
 
