@@ -427,18 +427,11 @@ function selfContainedSpec(bytes: Uint8Array, url: string): Uint8Array {
 	let json: string | undefined;
 	try {
 		// Aliases expand on serialization, so a small document can grow far
-		// past the fetch cap (one large scalar referenced many times). Count
-		// the output as it is produced and stop at the budget, before the
+		// past the fetch cap (nested or repeated aliases). Measure the exact
+		// JSON that will be written, stopping at the budget, before the
 		// expanded string exists.
-		let budget = MAX_CATALOG_SPEC_JSON_BYTES;
-		json = JSON.stringify(doc, (key: string, value: unknown) => {
-			budget -= jsonStringBytes(key) + 2;
-			if (typeof value === "string") budget -= jsonStringBytes(value);
-			else if (typeof value !== "object" || value === null)
-				budget -= String(value).length;
-			if (budget < 0) throw new SpecTooLargeError();
-			return value;
-		});
+		jsonSerializedBytes(doc, MAX_CATALOG_SPEC_JSON_BYTES);
+		json = JSON.stringify(doc);
 	} catch (error) {
 		if (error instanceof SpecTooLargeError) {
 			throw new C8ctlError(
@@ -819,6 +812,76 @@ export async function refreshApiCatalog(
 	} finally {
 		rmSync(workDir, { recursive: true, force: true });
 	}
+}
+
+/**
+ * UTF-8 byte length of `JSON.stringify(value)` (no indentation), computed
+ * without building it. Throws `SpecTooLargeError` as soon as the size passes
+ * `limit`, and a `TypeError` on a cycle (as `JSON.stringify` would). Shared
+ * (aliased) nodes are counted at every place they are written.
+ */
+function jsonSerializedBytes(value: unknown, limit: number): number {
+	let total = 0;
+	const ancestors = new Set<object>();
+	const add = (n: number): void => {
+		total += n;
+		if (total > limit) throw new SpecTooLargeError();
+	};
+	// Returns false when the value is omitted (undefined, function, symbol).
+	const visit = (v: unknown, inArray: boolean): boolean => {
+		if (v === null) {
+			add(4);
+			return true;
+		}
+		switch (typeof v) {
+			case "string":
+				add(jsonStringBytes(v));
+				return true;
+			case "boolean":
+				add(v ? 4 : 5);
+				return true;
+			case "number":
+				add(Number.isFinite(v) ? String(v).length : 4);
+				return true;
+			case "bigint":
+				throw new TypeError("Do not know how to serialize a BigInt");
+			case "object":
+				break;
+			default:
+				if (inArray) add(4);
+				return inArray;
+		}
+		if (v === undefined || v === null) return false;
+		const obj: object = v;
+		if ("toJSON" in obj && typeof obj.toJSON === "function") {
+			return visit(obj.toJSON(), inArray);
+		}
+		if (ancestors.has(obj)) {
+			throw new TypeError("Converting circular structure to JSON");
+		}
+		ancestors.add(obj);
+		if (Array.isArray(obj)) {
+			add(2);
+			obj.forEach((item, i) => {
+				if (i > 0) add(1);
+				visit(item, true);
+			});
+		} else {
+			add(2);
+			let first = true;
+			for (const [key, item] of Object.entries(obj)) {
+				const t = typeof item;
+				if (t === "undefined" || t === "function" || t === "symbol") continue;
+				add((first ? 0 : 1) + jsonStringBytes(key) + 1);
+				first = false;
+				visit(item, false);
+			}
+		}
+		ancestors.delete(obj);
+		return true;
+	};
+	visit(value, false);
+	return total;
 }
 
 /** UTF-8 byte length of `s` as a JSON string literal (quotes and escapes included), without allocating it. */

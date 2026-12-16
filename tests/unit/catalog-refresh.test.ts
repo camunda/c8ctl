@@ -789,6 +789,50 @@ describe("API catalog refresh", () => {
 			});
 		}
 
+		test("--spec <url> rejects a small spec whose nested aliases expand past the budget", async () => {
+			// Billion laughs: each level aliases the one below ten times.
+			const lines = [
+				"l0: &l0 [lol, lol, lol, lol, lol, lol, lol, lol, lol, lol]",
+			];
+			for (let i = 1; i <= 9; i++) {
+				const refs = Array.from({ length: 10 }, () => `*l${i - 1}`).join(", ");
+				lines.push(`l${i}: &l${i} [${refs}]`);
+			}
+			const yaml = `openapi: 3.0.3\ninfo: {title: x, version: '1'}\n${lines.join("\n")}\npaths: {}\n`;
+			assert.ok(yaml.length < 4096);
+			clusterDocOverride = yaml;
+			try {
+				await assert.rejects(
+					refreshApiCatalog(
+						{
+							namespace: "cluster-api",
+							spec: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+						},
+						{ dataDir },
+					),
+					(error: unknown) =>
+						error instanceof C8ctlError && error.code === "invalid-spec",
+				);
+			} finally {
+				clusterDocOverride = undefined;
+			}
+		});
+
+		test("--spec <url> accepts a large spec within the JSON budget", async () => {
+			const doc = JSON.parse(readFileSync(SERVED_8_11, "utf8"));
+			// ~8 MiB served (however the test server indents it): under both caps.
+			doc.info["x-pad"] = "a".repeat(8 * 1024 * 1024);
+			clusterDocOverride = doc;
+			try {
+				await refreshApiCatalog(
+					{ namespace: "cluster-api", fromCluster: { target: target() } },
+					{ dataDir },
+				);
+			} finally {
+				clusterDocOverride = undefined;
+			}
+		});
+
 		test("--spec <url> rejects a self-referencing YAML alias without hanging", async () => {
 			clusterDocOverride =
 				"openapi: 3.0.3\ninfo: {title: x, version: '1'}\nloop: &x {c: {$ref: 'file:///etc/passwd'}, b: *x}\npaths: {}\n";
