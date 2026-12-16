@@ -1,6 +1,6 @@
 /**
  * A base URL with userinfo must not leak its password through deploy
- * errors, the network-error URL suffix, or `list profiles` (#1332).
+ * errors, the network-error URL suffix, or `list profiles`.
  */
 
 import assert from "node:assert/strict";
