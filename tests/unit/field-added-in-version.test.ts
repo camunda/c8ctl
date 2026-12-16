@@ -116,6 +116,7 @@ describe("field-level addedInVersion in the catalog", () => {
 		assert.deepStrictEqual(command.bodyFieldVersions, {
 			name: "8.6",
 			colour: "8.10",
+			"shape.sides": "8.9",
 		});
 	});
 
@@ -131,6 +132,24 @@ describe("field-level addedInVersion in the catalog", () => {
 			],
 		);
 		assert.deepStrictEqual(versionedInputs(command, { query: {} }), []);
+	});
+
+	test("versionedInputs checks nested fields, in objects and arrays", () => {
+		assert.deepStrictEqual(
+			versionedInputs(command, { query: {}, body: { shape: { sides: 3 } } }),
+			[{ label: "body field 'shape.sides'", addedInVersion: "8.9" }],
+		);
+		assert.deepStrictEqual(
+			versionedInputs(command, {
+				query: {},
+				body: { shape: [{ sides: 3 }, { sides: 4 }] },
+			}),
+			[{ label: "body field 'shape.sides'", addedInVersion: "8.9" }],
+		);
+		assert.deepStrictEqual(
+			versionedInputs(command, { query: {}, body: { sides: 3 } }),
+			[],
+		);
 	});
 
 	test("isVersionNewer compares on the segments the field names", () => {

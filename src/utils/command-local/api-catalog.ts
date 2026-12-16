@@ -188,8 +188,9 @@ export interface ApiCommand {
 	/** The success response shape, when the source has it. */
 	readonly response?: ApiResponseShape;
 	/**
-	 * The earliest server version of each top-level body field that states
-	 * one (including fields without a flag), by field name.
+	 * The earliest server version of each body field that states one
+	 * (including fields without a flag and nested fields), by dotted path
+	 * (`shape.sides`; array items add no segment).
 	 */
 	readonly bodyFieldVersions?: Readonly<Record<string, string>>;
 	/** True when the operation takes a request body (`--body`). */
@@ -373,9 +374,15 @@ function toCommand(
 function fieldVersions(
 	fields: readonly ApiSchemaField[],
 ): Record<string, string> | undefined {
-	const entries = fields.flatMap((f) =>
-		f.addedInVersion ? [[f.name, f.addedInVersion] as const] : [],
-	);
+	const entries: [string, string][] = [];
+	const walk = (list: readonly ApiSchemaField[], prefix: string) => {
+		for (const f of list) {
+			const path = `${prefix}${f.name}`;
+			if (f.addedInVersion) entries.push([path, f.addedInVersion]);
+			if (f.fields) walk(f.fields, `${path}.`);
+		}
+	};
+	walk(fields, "");
 	return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
@@ -559,11 +566,27 @@ export function versionedInputs(
 		if (v) out.push({ label: `--${q.flag}`, addedInVersion: v });
 	}
 	const versions = command.bodyFieldVersions ?? {};
-	for (const field of Object.keys(used.body ?? {})) {
-		if (!Object.hasOwn(versions, field)) continue;
-		const v = versions[field];
-		if (!v) continue;
-		out.push({ label: `body field '${field}'`, addedInVersion: v });
-	}
+	const seen = new Set<string>();
+	// Walk the supplied body; array items take the path of their array.
+	const walk = (value: unknown, prefix: string, depth: number) => {
+		if (depth > 32) return;
+		if (Array.isArray(value)) {
+			for (const item of value) walk(item, prefix, depth + 1);
+			return;
+		}
+		if (typeof value !== "object" || value === null) return;
+		for (const [key, child] of Object.entries(value)) {
+			const path = `${prefix}${key}`;
+			if (Object.hasOwn(versions, path) && !seen.has(path)) {
+				const v = versions[path];
+				if (v) {
+					seen.add(path);
+					out.push({ label: `body field '${path}'`, addedInVersion: v });
+				}
+			}
+			walk(child, `${path}.`, depth + 1);
+		}
+	};
+	walk(used.body ?? {}, "", 0);
 	return out;
 }
