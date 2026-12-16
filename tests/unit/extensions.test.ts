@@ -1744,6 +1744,80 @@ describe("extension lifecycle through the CLI", () => {
 		);
 	});
 
+	test("body field flags: empty strings, unions, body-bound positionals (#1228)", async () => {
+		servedSpec = widgetSpec(undefined, {
+			"/labels": {
+				post: {
+					operationId: "createLabel",
+					"x-cli": { command: ["labels", "create"], positional: ["name"] },
+					requestBody: {
+						content: {
+							"*/*": {
+								schema: {
+									type: "object",
+									required: ["name"],
+									properties: {
+										name: { type: "string" },
+										note: { type: "string" },
+										size: { type: "integer" },
+										value: { oneOf: [{ type: "string" }, { type: "integer" }] },
+									},
+								},
+							},
+						},
+					},
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		});
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		const cases: [args: string[], body: Record<string, unknown>][] = [
+			[["red"], { name: "red" }],
+			[["red", "--note", ""], { name: "red", note: "" }],
+			[["red", "--value", "abc"], { name: "red", value: "abc" }],
+			[["red", "--value", "7"], { name: "red", value: 7 }],
+			[["red", "--value", '"7"'], { name: "red", value: "7" }],
+			// The positional fills its body field, over --body.
+			[["red", "--body", '{"name":"blue","size":1}'], { name: "red", size: 1 }],
+		];
+		for (const [args, body] of cases) {
+			await ok("widgets", "labels", "create", ...args);
+			const sent = requests.at(-1);
+			assert.strictEqual(sent?.url, "/api/labels", args.join(" "));
+			assert.deepStrictEqual(
+				JSON.parse(sent?.body ?? ""),
+				body,
+				args.join(" "),
+			);
+		}
+		// An empty value is still refused where it cannot be one.
+		const before = requests.length;
+		const rejected = await run(
+			"widgets",
+			"labels",
+			"create",
+			"red",
+			"--size",
+			"",
+		);
+		assert.strictEqual(rejected.status, 1);
+		assert.match(rejected.stderr, /--size needs a value/);
+		assert.strictEqual(requests.length, before, "nothing is sent");
+		// The positional's field is not offered as a flag too.
+		const help = await json("widgets", "labels", "create", "--help");
+		const [entry] = JSON.parse(help.stdout).commands;
+		assert.deepStrictEqual(
+			entry.bodyFields.map((f: { flag: string }) => f.flag),
+			["note", "size", "value"],
+		);
+	});
+
 	test("body field flags merge into the body; --body wins (#1192)", async () => {
 		servedSpec = widgetSpec(undefined, {
 			"/gadgets": {

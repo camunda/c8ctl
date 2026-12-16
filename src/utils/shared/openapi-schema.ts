@@ -181,8 +181,11 @@ function computeSchemaType(doc: Json, s: Json, visiting: Set<unknown>): string {
 				return r ? schemaType(doc, r, visiting) : "object";
 			}),
 		);
+		// An annotation-only member (`{ description }`) does not restrict
+		// the type: `allOf: [{ $ref: Key }, { description }]` is still a Key.
+		types.delete("unknown");
 		const only = types.size === 1 ? [...types][0] : undefined;
-		return only && only !== "unknown" ? only : "object";
+		return only ?? "object";
 	}
 	const variants: unknown = Array.isArray(s.oneOf) ? s.oneOf : s.anyOf;
 	if (Array.isArray(variants)) {
@@ -192,6 +195,8 @@ function computeSchemaType(doc: Json, s: Json, visiting: Set<unknown>): string {
 				return r ? schemaType(doc, r, visiting) : "object";
 			}),
 		);
+		// A `{ type: "null" }` variant only makes the value nullable.
+		if (types.size > 1) types.delete("null");
 		return types.size === 1 ? [...types][0] : "union";
 	}
 	return "unknown";

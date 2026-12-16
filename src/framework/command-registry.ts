@@ -1189,7 +1189,8 @@ function clusterApiFlags(): Record<string, FlagDef> {
 				{
 					type: "string" as const,
 					description: `Request body field of ${operations.join(", ")} (--body wins on conflict)`,
-					rejectEmpty: true,
+					// Not `rejectEmpty`: "" is a value of a string field; the
+					// handler refuses it for a field of another type.
 					...(CLUSTER_BODY_FLAG_VALIDATORS[flag] && {
 						validate: CLUSTER_BODY_FLAG_VALIDATORS[flag],
 					}),
@@ -1241,7 +1242,8 @@ function hubApiFlags(): Record<string, FlagDef> {
 				{
 					type: "string" as const,
 					description: `Request body field of ${operations.join(", ")} (--body wins on conflict)`,
-					rejectEmpty: true,
+					// Not `rejectEmpty`: "" is a value of a string field; the
+					// handler refuses it for a field of another type.
 				},
 			]),
 		),
@@ -1334,7 +1336,8 @@ export function apiCatalogFlags(catalog: ApiCatalog): Record<string, FlagDef> {
 				{
 					type: "string" as const,
 					description: `Request body field of ${operations.join(", ")} (--body wins on conflict)`,
-					rejectEmpty: true,
+					// Not `rejectEmpty`: "" is a value of a string field; the
+					// handler refuses it for a field of another type.
 				},
 			]),
 		),

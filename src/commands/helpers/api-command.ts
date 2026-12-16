@@ -274,6 +274,15 @@ function bodyFlagValue(f: ApiBodyFlag, raw: string): unknown {
 		if (raw === "false") return false;
 		throw invalid(`--${f.flag} must be true or false`, f.flag);
 	}
+	if (f.type === "union") {
+		// A union may take a plain string: a value that is not JSON is sent
+		// as one, and the cluster validates it against the variants.
+		try {
+			JSON.parse(raw);
+		} catch {
+			return raw;
+		}
+	}
 	return parseExactJson(raw, f.flag);
 }
 
@@ -286,7 +295,8 @@ function bodyFlagValues(
 	for (const f of command.bodyFlags) {
 		const value = own(values, f.flag);
 		if (value === undefined) continue;
-		if (typeof value !== "string" || value === "") {
+		// An empty string is a value of a string field, not a missing one.
+		if (typeof value !== "string" || (value === "" && f.type !== "string")) {
 			throw invalid(`--${f.flag} needs a value`, f.flag);
 		}
 		fields ??= nameMap();

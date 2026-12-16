@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import { Logger } from "../../src/core/logger.ts";
 import { c8ctl } from "../../src/core/runtime.ts";
 import { specOperations } from "../../src/services/extension-spec.ts";
-import { createApiCatalog } from "../../src/utils/index.ts";
+import { createApiCatalog, isMultipartBody } from "../../src/utils/index.ts";
 
 const SPEC = {
 	openapi: "3.0.3",
@@ -280,4 +280,200 @@ describe("--fields dotted paths", () => {
 			body: { filter: {} },
 		});
 	});
+});
+
+/** One `POST /x` operation whose JSON body is `schema`, as an OpenAPI 3.0 document. */
+function bodySpec(
+	schema: unknown,
+	options: {
+		contentTypes?: readonly string[];
+		positional?: readonly string[];
+		schemas?: Record<string, unknown>;
+	} = {},
+) {
+	const types = options.contentTypes ?? ["application/json"];
+	return {
+		openapi: "3.0.3",
+		info: { title: "X", version: "1" },
+		paths: {
+			"/x": {
+				post: {
+					operationId: "createX",
+					"x-cli": {
+						command: ["x", "create"],
+						...(options.positional && { positional: options.positional }),
+					},
+					requestBody: {
+						content: Object.fromEntries(types.map((t) => [t, { schema }])),
+					},
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		},
+		components: { schemas: options.schemas ?? {} },
+	};
+}
+
+async function bodyFlagsOf(spec: Record<string, unknown>) {
+	const c = createApiCatalog({
+		namespace: "x",
+		operations: await specOperations(spec),
+	});
+	const cmd = c.commands().find((x) => x.operationId === "createX");
+	assert.ok(cmd, "createX is a command");
+	return cmd;
+}
+
+describe("request-body flags of composed schemas and edge cases (#1228)", () => {
+	const cases: {
+		name: string;
+		spec: Record<string, unknown>;
+		flags: [field: string, type: string, json: boolean, required: boolean][];
+		multipart?: boolean;
+	}[] = [
+		{
+			name: "allOf of objects merges fields and their required names",
+			spec: bodySpec(
+				{
+					allOf: [
+						{ $ref: "#/components/schemas/Base" },
+						{
+							type: "object",
+							required: ["size"],
+							properties: { size: { type: "integer" } },
+						},
+					],
+				},
+				{
+					schemas: {
+						Base: {
+							type: "object",
+							required: ["name"],
+							properties: { name: { type: "string" } },
+						},
+					},
+				},
+			),
+			flags: [
+				["name", "string", false, true],
+				["size", "integer", false, true],
+			],
+		},
+		{
+			name: "oneOf variants contribute fields, none required",
+			spec: bodySpec({
+				oneOf: [
+					{
+						type: "object",
+						required: ["a"],
+						properties: { a: { type: "string" } },
+					},
+					{
+						type: "object",
+						required: ["b"],
+						properties: { b: { type: "integer" } },
+					},
+				],
+			}),
+			flags: [
+				["a", "string", false, false],
+				["b", "integer", false, false],
+			],
+		},
+		{
+			name: "an allOf wrapper with an annotation keeps the wrapped scalar type",
+			spec: bodySpec(
+				{
+					type: "object",
+					properties: {
+						key: {
+							allOf: [
+								{ $ref: "#/components/schemas/Key" },
+								{ description: "The key" },
+							],
+						},
+					},
+				},
+				{ schemas: { Key: { type: "string" } } },
+			),
+			flags: [["key", "string", false, false]],
+		},
+		{
+			name: "a nullable oneOf (variant and type null) has the variant's type",
+			spec: bodySpec({
+				type: "object",
+				properties: {
+					count: { oneOf: [{ type: "integer" }, { type: "null" }] },
+				},
+			}),
+			flags: [["count", "integer", false, false]],
+		},
+		{
+			name: "a oneOf of different scalars is a union flag",
+			spec: bodySpec({
+				type: "object",
+				properties: {
+					value: { oneOf: [{ type: "string" }, { type: "integer" }] },
+				},
+			}),
+			flags: [["value", "union", true, false]],
+		},
+		{
+			name: "a body field bound to a positional gets no flag",
+			spec: bodySpec(
+				{
+					type: "object",
+					required: ["name"],
+					properties: { name: { type: "string" }, size: { type: "integer" } },
+				},
+				{ positional: ["name"] },
+			),
+			flags: [["size", "integer", false, false]],
+		},
+		{
+			name: "a wildcard media range (*/*) is a JSON body",
+			spec: bodySpec(
+				{ type: "object", properties: { name: { type: "string" } } },
+				{ contentTypes: ["*/*"] },
+			),
+			flags: [["name", "string", false, false]],
+			multipart: false,
+		},
+		{
+			name: "application/* beside multipart is sent as JSON, so it keeps flags",
+			spec: bodySpec(
+				{ type: "object", properties: { name: { type: "string" } } },
+				{ contentTypes: ["application/*", "multipart/form-data"] },
+			),
+			flags: [["name", "string", false, false]],
+			multipart: false,
+		},
+	];
+	for (const c of cases) {
+		test(c.name, async () => {
+			const cmd = await bodyFlagsOf(c.spec);
+			assert.deepStrictEqual(
+				cmd.bodyFlags.map((f) => [f.field, f.type, f.json, f.required]),
+				c.flags,
+			);
+			if (c.multipart !== undefined) {
+				assert.strictEqual(cmd.multipart, c.multipart);
+			}
+		});
+	}
+
+	const multipartCases: [types: string[], multipart: boolean][] = [
+		[["multipart/form-data"], true],
+		[["Multipart/Form-Data; boundary=x"], true],
+		[["multipart/form-data", "application/json"], false],
+		[["multipart/form-data", "application/vnd.x+json"], false],
+		[["multipart/form-data", "*/*"], false],
+		[["application/json"], false],
+		[["*/*"], false],
+	];
+	for (const [types, multipart] of multipartCases) {
+		test(`${types.join(", ")} is ${multipart ? "" : "not "}multipart`, () => {
+			assert.strictEqual(isMultipartBody(types), multipart);
+		});
+	}
 });
