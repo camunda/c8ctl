@@ -362,8 +362,13 @@ export function clusterSpecBases(restAddress: string): string[] {
  * `$ref`s (local files, `file:` URLs), so a served document could make
  * c8ctl read local files into the catalog or hang on `/dev/zero`. Only
  * local `#/…` pointers are accepted.
+ *
+ * Returns the checked document re-serialized as JSON: the bundler reads
+ * these bytes, not the served ones, so it parses exactly the object that
+ * was checked and no YAML parser difference (duplicate keys, merge keys,
+ * tags) can hide a `$ref` from this check.
  */
-function assertSelfContained(bytes: Uint8Array, url: string): void {
+function selfContainedSpec(bytes: Uint8Array, url: string): Uint8Array {
 	let doc: unknown;
 	try {
 		doc = parseYaml(new TextDecoder().decode(bytes), {
@@ -414,6 +419,23 @@ function assertSelfContained(bytes: Uint8Array, url: string): void {
 			for (const child of Object.values(node)) stack.push(child);
 		}
 	}
+	let json: string | undefined;
+	try {
+		json = JSON.stringify(doc);
+	} catch (error) {
+		// A recursive alias without a `$ref` has no JSON form.
+		throw new C8ctlError(
+			"invalid-spec",
+			`The document at ${url} cannot be read as JSON: ${error instanceof Error ? error.message : String(error)}`,
+			{ cause: error, details: { url } },
+		);
+	}
+	if (json === undefined) {
+		throw new C8ctlError("invalid-spec", `The document at ${url} is empty.`, {
+			details: { url },
+		});
+	}
+	return new TextEncoder().encode(json);
 }
 
 /**
@@ -490,8 +512,7 @@ async function fetchInto(
 				},
 				ctx,
 			);
-			assertSelfContained(res.bytes, input.spec);
-			write(res.bytes);
+			write(selfContainedSpec(res.bytes, input.spec));
 		} else {
 			write(readSpecFile(input.spec));
 		}
@@ -578,8 +599,7 @@ async function fetchInto(
 				{ cause: notFound, details: { url } },
 			);
 		}
-		assertSelfContained(res.bytes, url);
-		write(res.bytes);
+		write(selfContainedSpec(res.bytes, url));
 		// The cluster's document has paths under its API prefix (/v2/…),
 		// whatever gateway mount the profile uses; the catalogue holds paths
 		// relative to the REST base, so the prefix is stripped.

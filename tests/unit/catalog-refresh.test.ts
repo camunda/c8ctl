@@ -765,6 +765,9 @@ describe("API catalog refresh", () => {
 			["!!set", "!!set {a: null}"],
 			["sequence key", "{ ? [ $ref ] : 'file:///etc/passwd' }"],
 			["mapping key", "{ ? { $ref: 1 } : 'file:///etc/passwd' }"],
+			// Parser differentials: duplicate keys and merge keys.
+			["duplicate key", "{ c: {a: 1}, c: {$ref: 'file:///etc/passwd'} }"],
+			["merge key", "{ <<: {$ref: 'file:///etc/passwd'}, a: 1 }"],
 		]) {
 			test(`--spec <url> rejects a YAML ${tag} collection`, async () => {
 				clusterDocOverride = `openapi: 3.0.3\ninfo: {title: x, version: '1'}\nx: ${body}\npaths: {}\n`;
