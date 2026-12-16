@@ -1743,6 +1743,7 @@ Each command is generated from the SDK's spec metadata: path parameters are posi
 | `c8ctl cluster-api batch-operation suspend <batchOperationKey>` | `suspendBatchOperation` | Suspend Batch operation |
 | `c8ctl cluster-api batch-operation-items search` | `searchBatchOperationItems` | Search batch operation items |
 | `c8ctl cluster-api batch-operations search` | `searchBatchOperations` | Search batch operations |
+| `c8ctl cluster-api case get <caseKey>` | `getCase` | Get case |
 | `c8ctl cluster-api cases search` | `searchCases` | Search cases |
 | `c8ctl cluster-api client-from-group unassign <groupId> <clientId>` | `unassignClientFromGroup` | Unassign a client from a group |
 | `c8ctl cluster-api client-from-tenant unassign <tenantId> <clientId>` | `unassignClientFromTenant` | Unassign a client from a tenant |
