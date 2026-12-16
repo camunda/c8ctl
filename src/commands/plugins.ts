@@ -1840,20 +1840,6 @@ export const syncPluginsCommand = defineCommand(
 				);
 				const isInstalled = existsSync(packageDir);
 
-				// The store guard runs before sync touches the store in any way
-				// (rebuild, reinstall). A pinned or aliased registration
-				// (`foo@1`, `alias@npm:real@1`) is reinstalled from its spec, so
-				// its own dependencies are not exempt. A bare registration was
-				// already checked before the loop.
-				if (stripVersionSuffix(plugin.name) !== plugin.name) {
-					assertNoUnknownSourcePlugins(
-						logger,
-						pluginsDir,
-						flags.force,
-						stripVersionSuffix(plugin.name),
-					);
-				}
-
 				if (isInstalled) {
 					logger.info(
 						`  ✓ ${plugin.name} is already installed, attempting rebuild...`,

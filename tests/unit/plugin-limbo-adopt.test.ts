@@ -770,13 +770,24 @@ describe("limbo plugins are adopted (#1049)", () => {
 			const dep = "c8ctl-plugin-hoisted-dep";
 			writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
 			writeStoreManifest({ [NAME]: "^1.0.0" });
-			// The registration names no store directory, so sync reinstalls it.
+			// The plugin is not installed, so sync reinstalls it.
+			writeRegistry([{ name: registered, source: registered }]);
+			const r = run(dataDir, "sync", "plugins");
+			assert.match(r.output, /Not modifying the plugin store/);
+		});
+
+		test(`store guard: sync of an installed ${label.slice(label.indexOf(" ") + 1)} exempts its own dependencies (rebuild)`, () => {
+			const dep = "c8ctl-plugin-hoisted-dep";
+			writePlugin(join(dataDir, "plugins", "node_modules", dep), dep);
+			writeStoreManifest({ [NAME]: "^1.0.0" });
 			writePlugin(join(dataDir, "plugins", "node_modules", NAME), NAME, {
 				[dep]: "^1.0.0",
 			});
 			writeRegistry([{ name: registered, source: registered }]);
 			const r = run(dataDir, "sync", "plugins");
-			assert.match(r.output, /Not modifying the plugin store/);
+			// The guard does not block the rebuild (a failed rebuild in this
+			// sandbox falls through to the guarded fresh install).
+			assert.match(r.output, /attempting rebuild/);
 		});
 	}
 

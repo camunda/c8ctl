@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { buildNpmInvocation } from "../../src/utils/shared/npm-exec.ts";
 import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 
 function run(dataDir: string, ...args: string[]) {
@@ -130,11 +131,16 @@ describe("packages that are not c8ctl plugins (#1273)", () => {
 	}
 
 	function pack(dir: string): string {
-		const res = spawnSync("npm", ["pack", "--pack-destination", root], {
-			cwd: dir,
-			encoding: "utf-8",
-			shell: process.platform === "win32",
+		const inv = buildNpmInvocation({
+			args: ["pack", "--pack-destination", root],
 		});
+		// On Windows (shell: true) pass one pre-built, quoted command line, so a
+		// path with spaces stays one argument (and no DEP0190).
+		const res = spawnSync(
+			inv.shell ? [inv.command, ...inv.args].join(" ") : inv.command,
+			inv.shell ? [] : inv.args,
+			{ cwd: dir, encoding: "utf-8", shell: inv.shell },
+		);
 		assert.strictEqual(res.status, 0, res.stderr);
 		return join(root, res.stdout.trim().split("\n").pop() ?? "");
 	}
