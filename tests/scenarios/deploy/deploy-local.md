@@ -1,5 +1,5 @@
 ---
-fixtures: deploy-scenario, deploy-scenario-classes, simple.bpmn
+fixtures: deploy-scenario, deploy-scenario-classes, deploy-scenario-escaped, simple.bpmn
 ---
 
 # c8 deploy: discovery and errors without a cluster
@@ -95,6 +95,20 @@ c8 deploy deploy-scenario-classes --dry-run --json
 
 ```expect not-contains
 kept-out.bpmn
+```
+
+### A .c8ignore class with an escaped -
+
+`deploy-scenario-escaped/.c8ignore` holds `[a\-z]x.bpmn`: the escaped `-` is a
+literal member, not a range. So `ax.bpmn`, `-x.bpmn` and `zx.bpmn` are ignored
+and `mx.bpmn` is deployed.
+
+```sh
+c8 deploy deploy-scenario-escaped --dry-run --json
+```
+
+```expect json
+{"body": {"resources": [{"name": "mx.bpmn"}]}}
 ```
 
 ### Several explicit files

@@ -217,6 +217,10 @@ function markDotPatternSegment(segment: string): string {
  * class without a backslash, or one escaping a backslash, is returned
  * unchanged.
  */
+const SPECIAL_CODES = ["!", "-", "\\", "]", "^"]
+	.map((ch) => ch.codePointAt(0) ?? 0)
+	.sort((a, b) => a - b);
+
 function unescapeClass(cls: string): string {
 	if (!cls.includes("\\")) return cls;
 	const neg = cls[1] === "!" || cls[1] === "^" ? cls[1] : "";
@@ -268,9 +272,11 @@ function unescapeClass(cls: string): string {
 	};
 	for (const [from, to] of ranges) {
 		let start = from;
-		for (let c = from; c <= to; c++) {
+		// Visit only the special characters inside the range, never every
+		// code point: a wide range such as `一-龥` stays a constant-time cut.
+		for (const c of SPECIAL_CODES) {
+			if (c < from || c > to) continue;
 			const ch = String.fromCodePoint(c);
-			if (!special.has(ch)) continue;
 			emit(start, c - 1);
 			if (ch !== "\\") singles.add(ch);
 			start = c + 1;

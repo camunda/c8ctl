@@ -579,6 +579,28 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		],
 	},
 	{
+		name: "wide Unicode range with an escaped - ([一-龥\\-]x.bpmn)",
+		patterns: ["[一-龥\\-]x.bpmn"],
+		expect: [
+			["一x.bpmn", true],
+			["龥x.bpmn", true],
+			["-x.bpmn", true],
+			["ax.bpmn", false],
+		],
+	},
+	{
+		name: "range spanning specials keeps them as members ([ -~\\-]x.bpmn)",
+		patterns: ["[ -~\\-]x.bpmn"],
+		expect: [
+			["]x.bpmn", true],
+			["!x.bpmn", true],
+			["^x.bpmn", true],
+			["-x.bpmn", true],
+			["mx.bpmn", true],
+			["éx.bpmn", false],
+		],
+	},
+	{
 		name: "class with escaped ! and ] stays non-negated ([\\!\\]a]x.bpmn)",
 		patterns: ["[\\!\\]a]x.bpmn"],
 		expect: [
