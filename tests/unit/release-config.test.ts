@@ -150,7 +150,7 @@ process.exit(${publishExit});
 		const { run, calls } = fixture("4.8.0-alpha.55", "11.19.1");
 		const result = run("publish", "4.8.0-alpha.55", "alpha");
 		assert.strictEqual(result.status, 0, result.stderr);
-		assert.deepStrictEqual(calls(), ["publish --tag alpha"]);
+		assert.deepStrictEqual(calls(), ["publish --provenance --tag alpha"]);
 		// stdout is only the JSON @semantic-release/exec reads; npm's output went to stderr.
 		assert.deepStrictEqual(JSON.parse(result.stdout), {
 			name: "npm package (@alpha dist-tag)",
@@ -163,7 +163,7 @@ process.exit(${publishExit});
 		const { run, calls } = fixture("4.8.0", "11.20.0");
 		const result = run("publish", "4.8.0", "");
 		assert.strictEqual(result.status, 0, result.stderr);
-		assert.deepStrictEqual(calls(), ["publish --tag latest"]);
+		assert.deepStrictEqual(calls(), ["publish --provenance --tag latest"]);
 		assert.strictEqual(
 			JSON.parse(result.stdout).name,
 			"npm package (@latest dist-tag)",

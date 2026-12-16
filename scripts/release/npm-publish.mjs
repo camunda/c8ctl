@@ -91,7 +91,7 @@ function main([command, version, channel = ""]) {
 
 	const tag = distTag(channel);
 	process.stderr.write(`Publishing ${pkg.name}@${version} under the ${tag} dist-tag with npm ${npmVersion}\n`);
-	const publish = spawnSync("npm", ["publish", "--tag", tag], {
+	const publish = spawnSync("npm", ["publish", "--provenance", "--tag", tag], {
 		stdio: ["ignore", process.stderr, "inherit"],
 	});
 	if (publish.error) fail(`could not run npm publish: ${publish.error.message}`);
