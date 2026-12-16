@@ -128,6 +128,7 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 				(key) =>
 					!(
 						isArray &&
+						Array.isArray(link) &&
 						typeof key === "string" &&
 						(key === "length" || /^(0|[1-9]\d*)$/.test(key))
 					),
@@ -202,7 +203,11 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 		// A native URL keeps its data in inherited accessors, which the
 		// own-property walk below cannot see: check its serialized form.
 		if (value instanceof URL) {
+			if (seen.has(value)) continue;
+			if (depth >= MAX_DEPTH || seen.size >= MAX_LINKS) return true;
+			seen.add(value);
 			if (needs(value.href)) return true;
+			if (inspectOwn(value, depth, true)) return true;
 			continue;
 		}
 		// A native Request or Response keeps its URL and headers in
@@ -221,6 +226,7 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 			} catch {
 				return true;
 			}
+			if (inspectOwn(value, depth, true)) return true;
 			continue;
 		}
 		// Map, Set, Headers and URLSearchParams keep their entries in

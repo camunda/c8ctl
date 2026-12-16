@@ -531,6 +531,27 @@ describe("credential redaction in nested causes and quoted values", () => {
 		}
 	});
 
+	test("index-like or metadata keys on collections, URLs and responses drop the cause", () => {
+		const secret = ["pass", "word"].join("");
+		const causes: unknown[] = [
+			Object.assign(new Map(), { 0: { [secret]: "x" } }),
+			Object.assign(new Set(), { 0: { [secret]: "x" } }),
+			Object.assign(new URL("https://h/"), { [secret]: "x" }),
+			Object.assign(new Response(null), {
+				config: { headers: { Authorization: "Bearer abcdefghijklmnop" } },
+			}),
+		];
+		for (const cause of causes) {
+			const outer = new Error("request failed", { cause });
+			assert.equal(causeChainNeedsRedaction(outer), true);
+			assert.equal(classifyClusterError(outer).cause, undefined);
+		}
+		const plain = new Error("request failed", {
+			cause: new URL("https://h/"),
+		});
+		assert.equal(causeChainNeedsRedaction(plain), false);
+	});
+
 	test("symbol-keyed state holding a credential drops the cause", () => {
 		const cause = { [Symbol("state")]: { password: "opaque" } };
 		const outer = new Error("request failed", { cause });
