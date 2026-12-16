@@ -2623,7 +2623,7 @@ describe("extension lifecycle through the CLI", () => {
 			const prod = await urlOf("prod");
 			assert.strictEqual(dev[0], "https://dev-app.example.com/api/invoices");
 			assert.strictEqual(prod[0], "https://prod-app.example.com/api/invoices");
-			assert.match(dev[1], new RegExp(`127\\.0\\.0\\.1:${port}`));
+			assert.match(String(dev[1]), new RegExp(`127\\.0\\.0\\.1:${port}`));
 			assert.deepStrictEqual(requests, []);
 		});
 
@@ -2652,9 +2652,11 @@ describe("extension lifecycle through the CLI", () => {
 				"b",
 			);
 			await ok("use", "profile", "prod");
-			const [listed] = parseJson(
-				await ok("--json", "extension", "list", "--all-profiles"),
+			const listedAll: unknown = JSON.parse(
+				(await ok("--json", "extension", "list", "--all-profiles")).stdout,
 			);
+			assert.ok(Array.isArray(listedAll));
+			const listed = listedAll[0];
 			assert.strictEqual(listed.effectiveProfile, "prod");
 			assert.strictEqual(listed.endpoint, "https://app.example.com/api");
 			assert.strictEqual(listed.endpointFromProfile, true);
@@ -2667,7 +2669,11 @@ describe("extension lifecycle through the CLI", () => {
 			]);
 			assert.doesNotMatch(JSON.stringify(listed), /"b"|password/);
 			await ok("extension", "unset-endpoint", "billing");
-			const [after] = parseJson(await ok("--json", "extension", "list"));
+			const afterAll: unknown = JSON.parse(
+				(await ok("--json", "extension", "list")).stdout,
+			);
+			assert.ok(Array.isArray(afterAll));
+			const after = afterAll[0];
 			assert.strictEqual(after.endpoint, `http://127.0.0.1:${port}/api`);
 			assert.strictEqual(after.endpointFromProfile, false);
 		});
