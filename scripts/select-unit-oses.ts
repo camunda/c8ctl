@@ -1,5 +1,5 @@
 /**
- * Picks the operating systems the unit tests run on for one CI run (#1013).
+ * Picks the operating systems the unit tests run on for one CI run.
  *
  * Usage (in test.yml's `unit-oses` job):
  *   git diff --name-only HEAD^1 HEAD | \
@@ -18,6 +18,9 @@
  *   these), or the tests of one (`PLATFORM_SENSITIVE`); or
  * - it is labelled `ci:full-matrix`.
  *
+ * A pull request labelled `ci:full-macos` (the full macOS Node matrix, see
+ * test.yml) runs macOS as well as Linux, so the label never selects no macOS.
+ *
  * Then it runs every OS here too, so the PR finds the failure in its own
  * review rounds instead of being evicted from the merge queue later. Every
  * other event (merge queue, schedule, manual and automation runs) runs every
@@ -32,6 +35,7 @@ import { basename } from "node:path";
 export const ALL_OSES = ["ubuntu-latest", "macos-latest", "windows-latest"];
 export const LINUX_ONLY = ["ubuntu-latest"];
 export const FULL_MATRIX_LABEL = "ci:full-matrix";
+export const FULL_MACOS_LABEL = "ci:full-macos";
 
 /** Paths ending in `/` match everything under them; others match exactly. */
 export const PLATFORM_SENSITIVE: readonly string[] = [
@@ -89,6 +93,11 @@ export const PLATFORM_SENSITIVE_TEST_STEMS: readonly string[] = [
 	"modeler",
 	"element-template",
 	"skills",
+	// companion suites whose names differ from their source files
+	"mcp-install",
+	"open.test",
+	"open-",
+	"c8ignore",
 ];
 
 /** Tests that share a sensitive stem but cover core features, not the plugins. */
@@ -128,6 +137,9 @@ export function selectUnitOses(input: {
 	if (input.event !== "pull_request") return ALL_OSES;
 	if (input.labels.includes(FULL_MATRIX_LABEL)) return ALL_OSES;
 	if (input.changedFiles.some(isPlatformSensitive)) return ALL_OSES;
+	if (input.labels.includes(FULL_MACOS_LABEL)) {
+		return ["ubuntu-latest", "macos-latest"];
+	}
 	return LINUX_ONLY;
 }
 

@@ -1,5 +1,5 @@
 /**
- * Guard for the CI split between pull requests and the merge queue (#1013).
+ * Guard for the CI split between pull requests and the merge queue.
  *
  * Every push to `main` is released (`release.yml`), and the release run tests
  * on Linux only. So the unit tests must run on all three OSes before a change
@@ -21,6 +21,7 @@ import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
 import {
 	ALL_OSES,
+	FULL_MACOS_LABEL,
 	FULL_MATRIX_LABEL,
 	isPlatformSensitive,
 	LINUX_ONLY,
@@ -120,6 +121,11 @@ describe("CI: pull requests on Linux unless platform-sensitive, merge queue on e
 			"tests/utils/cli.ts",
 			"tests/unit/cluster-plugin-stop.test.ts",
 			"tests/unit/npm-exec.test.ts",
+			"tests/unit/mcp-install.test.ts",
+			"tests/unit/open.test.ts",
+			"tests/unit/open-error-paths.test.ts",
+			"tests/unit/c8ignore-parity.test.ts",
+			"tests/unit/c8ignore.test.ts",
 		]) {
 			assert.deepStrictEqual(
 				selectUnitOses({
@@ -151,6 +157,24 @@ describe("CI: pull requests on Linux unless platform-sensitive, merge queue on e
 				labels: [FULL_MATRIX_LABEL],
 			}),
 			ALL_OSES,
+		);
+	});
+
+	test(`the ${FULL_MACOS_LABEL} label adds macOS to a platform-neutral pull request`, () => {
+		assert.deepStrictEqual(
+			selectUnitOses({
+				event: "pull_request",
+				changedFiles: ["docs/getting-started.md"],
+				labels: [FULL_MACOS_LABEL],
+			}),
+			["ubuntu-latest", "macos-latest"],
+		);
+	});
+
+	test("openapi tests are not mistaken for the open command", () => {
+		assert.strictEqual(
+			isPlatformSensitive("tests/unit/openapi-schema.test.ts"),
+			false,
 		);
 	});
 
