@@ -34,8 +34,27 @@ import {
 } from "../../src/utils/command-local/api-catalog.ts";
 import { clusterApiCatalog } from "../../src/utils/command-local/cluster-api-catalog.ts";
 import { hubApiCatalog } from "../../src/utils/command-local/hub-api-catalog.ts";
-import { c8WithEnv, parseJson } from "../utils/cli.ts";
+import { c8WithOptions, parseJson } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
+
+// Every subprocess here starts from an isolated env: a fixture controls exactly
+// which Hub, Console and cluster settings exist, so variables exported in the
+// developer's shell (Console credentials, a Hub address) cannot leak in.
+const hubTestDataDir = mkdtempSync(join(tmpdir(), "c8ctl-hub-test-"));
+after(() => rmSync(hubTestDataDir, { recursive: true, force: true }));
+function c8WithEnv(extraEnv: Record<string, string>, ...args: string[]) {
+	return c8WithOptions(
+		{
+			isolatedEnv: true,
+			env: {
+				HOME: hubTestDataDir,
+				C8CTL_DATA_DIR: hubTestDataDir,
+				...extraEnv,
+			},
+		},
+		...args,
+	);
+}
 
 /** Every command and alias path of a catalog, with the operation it runs. */
 function commandPaths(catalog: ApiCatalog): [string, string][] {
