@@ -1,7 +1,7 @@
 /**
  * `list pd --iid/--iname` and `list pi --iid` filter the results c8ctl
  * fetches, case-insensitively, across every page, and apply `--limit` to the
- * matches (#1243). A local server serves three pages with mixed-case matches
+ * matches. A local server serves three pages with mixed-case matches
  * and non-matches on each page.
  */
 
@@ -79,7 +79,7 @@ function keys(items: Record<string, unknown>[], field: string): string[] {
 	return items.map((i) => String(i[field])).sort();
 }
 
-describe("list filters c8ctl applies itself (#1243)", () => {
+describe("list filters c8ctl applies itself", () => {
 	test("list pi --iid matches mixed case across pages", async () => {
 		const items = await list("pi", "--iid", "order-process");
 		assert.strictEqual(requests.length, 3);

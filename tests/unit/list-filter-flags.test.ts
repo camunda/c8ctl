@@ -1,6 +1,6 @@
 /**
  * `list pd`, `list pi` and `search pd` must apply the filter flags they
- * accept, or reject them (#1243).
+ * accept, or reject them.
  */
 
 import assert from "node:assert";
@@ -13,7 +13,7 @@ async function dryRunFilter(...args: string[]) {
 	return JSON.parse(result.stdout).body.filter;
 }
 
-describe("filter flags of list pd, list pi and search pd (#1243)", () => {
+describe("filter flags of list pd, list pi and search pd", () => {
 	test("list pd sends --processDefinitionId, --name and --key", async () => {
 		const filter = await dryRunFilter(
 			"list",
