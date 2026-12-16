@@ -618,6 +618,91 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 	// Backslash escapes. Expected values checked with
 	// `git check-ignore --no-index`.
 	{
+		name: "literal commas outside a brace group (a,b.bpmn, [,x]y)",
+		patterns: ["a,b.bpmn", "[,x]y"],
+		expect: [
+			["a,b.bpmn", true],
+			["a.bpmn", false],
+			[",y", true],
+			["xy", true],
+			["ay", false],
+		],
+	},
+	{
+		name: "a range with a comma as an endpoint (x[,-0].bpmn, x[:,-0].bpmn)",
+		patterns: ["x[,-0].bpmn", "y[:,-0].bpmn"],
+		expect: [
+			["x,.bpmn", true],
+			["x-.bpmn", true],
+			["x..bpmn", true],
+			["x0.bpmn", true],
+			["xa.bpmn", false],
+			["y-.bpmn", true],
+			["y:.bpmn", true],
+			["ya.bpmn", false],
+		],
+	},
+	{
+		name: "a range ending in a comma (x[+-,].bpmn)",
+		patterns: ["x[+-,].bpmn"],
+		expect: [
+			["x+.bpmn", true],
+			["x,.bpmn", true],
+			["x-.bpmn", false],
+		],
+	},
+	{
+		name: "an inverted range matches its start only (x[b-:].bpmn)",
+		patterns: ["x[b-:].bpmn", "y[!b-:].bpmn"],
+		expect: [
+			["xb.bpmn", true],
+			["x:.bpmn", false],
+			["xc.bpmn", false],
+			["yb.bpmn", false],
+			["yc.bpmn", true],
+			["y:.bpmn", true],
+		],
+	},
+	{
+		name: "a leading - as a range start (x[--0].bpmn)",
+		patterns: ["x[--0].bpmn"],
+		expect: [
+			["x..bpmn", true],
+			["x-.bpmn", true],
+			["x0.bpmn", true],
+			["xa.bpmn", false],
+		],
+	},
+	{
+		name: "a leading - as a range start in a negated class (x[!--0].bpmn)",
+		patterns: ["x[!--0].bpmn"],
+		expect: [
+			["x..bpmn", false],
+			["x-.bpmn", false],
+			["xa.bpmn", true],
+		],
+	},
+	{
+		name: "escaped [ before a colon is not a POSIX class ([\\[:digit:]].bpmn)",
+		patterns: ["[\\[:digit:]].bpmn"],
+		expect: [
+			["1.bpmn", false],
+			["d].bpmn", true],
+			["[].bpmn", true],
+			[":].bpmn", true],
+		],
+	},
+	{
+		name: "a range ending in [ before a colon ([Z-\\[:]x.bpmn)",
+		patterns: ["[Z-\\[:]x.bpmn"],
+		expect: [
+			["Zx.bpmn", true],
+			["[x.bpmn", true],
+			[":x.bpmn", true],
+			["ax.bpmn", false],
+		],
+	},
+	{
 		name: "escaped - in a negated class ([!.\\-]*/)",
 		patterns: ["[!.\\-]*/"],
 		expect: [

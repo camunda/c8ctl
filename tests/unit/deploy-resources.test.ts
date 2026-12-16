@@ -323,6 +323,41 @@ describe("Spec: Resource selection and matching", () => {
 		assert.ok(!expansion.selects("{a,b}/x.bpmn"));
 	});
 
+	test("an escaped comma stays inside its brace alternative ({a\\,b,c})", () => {
+		const s = compileDeployResources(["res/{a\\,b,c}/*.bpmn"]);
+		assert.ok(s.selects("res/a,b/x.bpmn"));
+		assert.ok(s.selects("res/c/x.bpmn"));
+		assert.ok(!s.selects("res/a[/x.bpmn"));
+		assert.ok(!s.selects("res/]b/x.bpmn"));
+		assert.ok(!s.selects("res/a/x.bpmn"));
+		assert.ok(s.couldSelectUnder("res/a,b"));
+		assert.ok(!s.couldSelectUnder("res/a"));
+		assert.ok(!s.couldSelectUnder("res/a["));
+		const inClass = compileDeployResources(["res/{[,x]y,z}/*.bpmn"]);
+		assert.ok(inClass.selects("res/,y/x.bpmn"));
+		assert.ok(inClass.selects("res/xy/x.bpmn"));
+		assert.ok(inClass.selects("res/z/x.bpmn"));
+		assert.ok(inClass.couldSelectUnder("res/,y"));
+		const excluded = compileDeployResources(["**/*", "!res/{a\\,b,c}/"]);
+		assert.ok(excluded.excludesFolder("res/a,b"));
+		assert.ok(!excluded.excludesFolder("res/a"));
+	});
+
+	test("a folder named with a comma is walked when an escaped comma selects it", async () => {
+		const root = project(
+			{ deployResources: ["res/{a\\,b,c}/*.bpmn"] },
+			{
+				"res/a,b/ab.bpmn": BPMN("ab"),
+				"res/c/c.bpmn": BPMN("c"),
+				"res/a/a.bpmn": BPMN("a"),
+				"res/b/b.bpmn": BPMN("b"),
+			},
+		);
+		const result = await deployDryRun([root]);
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.deepStrictEqual(result.names, ["ab.bpmn", "c.bpmn"]);
+	});
+
 	test("a negated extglob still selects (resources/!(draft)/*.bpmn)", () => {
 		const s = compileDeployResources(["resources/!(draft)/*.bpmn"]);
 		assert.ok(s.selects("resources/keep/a.bpmn"));

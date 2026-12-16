@@ -175,6 +175,10 @@ export function translateEscapes(pattern: string): string | null {
 			piece = expansion ? "{" : LITERAL_MARKS["{"];
 		} else if (c === "}") {
 			piece = braces.pop() ? "}" : LITERAL_MARKS["}"];
+		} else if (c === ",") {
+			// Only a comma directly inside a brace expansion separates
+			// alternatives; any other comma is literal.
+			piece = braces.at(-1) ? "," : LITERAL_MARKS[","];
 		} else {
 			piece = c;
 		}
@@ -228,29 +232,33 @@ function literalChar(c: string): string {
 
 /**
  * Characters `path.matchesGlob` cannot match literally: a backslash is a
- * separator, and braces trigger brace expansion even inside a class. The
- * pattern spells them as private-use markers, and the path is rewritten with
- * the same markers before matching (see `markLiteralChars`).
+ * separator, braces trigger brace expansion even inside a class, and a comma
+ * inside a brace group splits it even inside a class. The pattern spells them
+ * as private-use markers, and the path is rewritten with the same markers
+ * before matching (see `markLiteralChars`).
  */
 const LITERAL_MARKS: Record<string, string> = {
 	"\\": "\uE001",
 	"{": "\uE002",
 	"}": "\uE003",
+	",": "\uE004",
 };
 
 export function markLiteralChars(path: string): string {
-	return path.replace(/[\\{}]/g, (c) => LITERAL_MARKS[c]);
+	return path.replace(/[\\{},]/g, (c) => LITERAL_MARKS[c]);
 }
 
 /**
  * Splits the range `start-end` into members safe inside a class: subranges
- * without `]`, `\\`, `{` or `}`, plus those characters on their own (as
- * `]` or markers). An inverted range matches nothing, as in git.
+ * without `,`, `-`, `[`, `\\`, `]`, `{` or `}`, plus those characters on
+ * their own (as `-`, `[`, `]` or markers). No subrange starts or ends with
+ * `-`, which next to another member would read as a different range. An
+ * inverted range matches only its start, as in git.
  */
 function splitRange(start: string, end: string): string[] {
 	const from = start.codePointAt(0) ?? 0;
 	const to = end.codePointAt(0) ?? 0;
-	if (from > to) return [];
+	if (from > to) return [LITERAL_MARKS[start] ?? start];
 	const parts: string[] = [];
 	let runStart = from;
 	const flush = (upTo: number) => {
@@ -259,7 +267,7 @@ function splitRange(start: string, end: string): string[] {
 		const b = String.fromCodePoint(upTo);
 		parts.push(upTo === runStart ? a : `${a}-${b}`);
 	};
-	for (const special of ["\\", "]", "{", "}"]) {
+	for (const special of [",", "-", "[", "\\", "]", "{", "}"]) {
 		const code = special.codePointAt(0) ?? 0;
 		if (code < from || code > to) continue;
 		flush(code - 1);
@@ -297,48 +305,50 @@ function translateClass(body: string): string {
 	}
 	const items: string[] = [];
 	let closeBracket = false;
+	let openBracket = false;
 	let hyphen = false;
-	const readChar = (): { ch: string; escaped: boolean } => {
+	const readChar = (): string => {
 		if (body[k] === "\\" && k + 1 < body.length) {
-			const ch = body[k + 1];
 			k += 2;
-			return { ch, escaped: true };
+			return body[k - 1];
 		}
-		return { ch: body[k++], escaped: false };
+		return body[k++];
 	};
-	let first = true;
 	while (k < body.length) {
 		if (body[k] === "[" && /[:.=]/.test(body[k + 1] ?? "")) {
 			const end = body.indexOf(`${body[k + 1]}]`, k + 2);
 			if (end !== -1) {
 				items.push(...namedClassMembers(body.slice(k, end + 2)));
 				k = end + 2;
-				first = false;
 				continue;
 			}
 		}
 		const start = readChar();
-		const isRange =
-			body[k] === "-" &&
-			k + 1 < body.length &&
-			!(start.ch === "-" && !start.escaped && first);
-		first = false;
+		// Any member, a leading `-` included, starts a range when a `-` and
+		// another member follow, as in git: `[--0]` is the range `-` to `0`.
+		const isRange = body[k] === "-" && k + 1 < body.length;
 		if (isRange) {
 			k++;
 			const end = readChar();
-			for (const part of splitRange(start.ch, end.ch)) {
+			for (const part of splitRange(start, end)) {
 				if (part === "]") closeBracket = true;
+				else if (part === "[") openBracket = true;
 				else if (part === "-") hyphen = true;
 				else items.push(part);
 			}
-		} else if (start.ch === "]") {
+		} else if (start === "]") {
 			closeBracket = true;
-		} else if (start.ch === "-") {
+		} else if (start === "[") {
+			openBracket = true;
+		} else if (start === "-") {
 			hyphen = true;
 		} else {
-			items.push(LITERAL_MARKS[start.ch] ?? start.ch);
+			items.push(LITERAL_MARKS[start] ?? start);
 		}
 	}
+	// A literal `[` goes last, where it cannot open a `[:name:]` class with
+	// the member after it.
+	if (openBracket) items.push("[");
 	// A leading `!` or `^` (alone or as a range start) would negate the
 	// class; move it after another member.
 	if (!negate && !closeBracket && /^[!^]/.test(items[0] ?? "")) {
