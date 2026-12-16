@@ -168,7 +168,7 @@ export interface SearchProcessInstancesInput {
 	parentProcessInstanceKey?: string;
 	/** Process definition ID, case-insensitive. */
 	iid?: string;
-	/** Date range `<from>..<to>`, e.g. `7d` or `2024-01-01..`. */
+	/** Date range `<from>..<to>`, e.g. `2024-01-01..2024-01-31` or `2024-01-01..`. */
 	between?: string;
 	/** Date field `between` filters on. Default: `startDate`. */
 	dateField?: string;
@@ -252,7 +252,7 @@ export interface SearchUserTasksInput {
 	elementId?: string;
 	/** Assignee, case-insensitive. */
 	iassignee?: string;
-	/** Date range `<from>..<to>`, e.g. `7d` or `2024-01-01..`. */
+	/** Date range `<from>..<to>`, e.g. `2024-01-01..2024-01-31` or `2024-01-01..`. */
 	between?: string;
 	/** Date field `between` filters on. Default: `creationDate`. */
 	dateField?: string;
@@ -330,7 +330,7 @@ export interface SearchIncidentsInput {
 	ierrorMessage?: string;
 	/** Process definition ID, case-insensitive. */
 	iid?: string;
-	/** Creation time range `<from>..<to>`, e.g. `7d` or `2024-01-01..`. */
+	/** Creation time range `<from>..<to>`, e.g. `2024-01-01..2024-01-31` or `2024-01-01..`. */
 	between?: string;
 	/** Also the incidents of the process and decision instances that
 	 *  `processInstanceKey` called. Requires `processInstanceKey`. */
@@ -465,7 +465,7 @@ export interface SearchJobsInput {
 	processDefinitionKey?: string;
 	/** Job type, case-insensitive. */
 	itype?: string;
-	/** Date range `<from>..<to>`, e.g. `7d` or `2024-01-01..`. */
+	/** Date range `<from>..<to>`, e.g. `2024-01-01..2024-01-31` or `2024-01-01..`. */
 	between?: string;
 	/** Date field `between` filters on. Default: `creationTime`. */
 	dateField?: string;
@@ -742,7 +742,7 @@ export interface SearchMessageSubscriptionsInput {
 	correlationKey?: string;
 	/** `CREATED`, `CORRELATED`, `DELETED` or `MIGRATED`. */
 	state?: string;
-	/** Date range `<from>..<to>`, e.g. `7d` or `2024-01-01..`. */
+	/** Date range `<from>..<to>`, e.g. `2024-01-01..2024-01-31` or `2024-01-01..`. */
 	between?: string;
 	/** Date field `between` filters on. Default: `lastUpdatedDate`. */
 	dateField?: string;

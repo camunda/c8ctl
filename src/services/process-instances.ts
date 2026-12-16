@@ -50,7 +50,7 @@ export interface ListProcessInstancesInput {
 	state?: string;
 	/** Include instances in every state (no default state filter). */
 	all?: boolean;
-	/** Date range `<from>..<to>`, e.g. `7d` or `2024-01-01..`. */
+	/** Date range `<from>..<to>`, e.g. `2024-01-01..2024-01-31` or `2024-01-01..`. */
 	between?: string;
 	/** Date field `between` filters on. Default: `startDate`. */
 	dateField?: string;
