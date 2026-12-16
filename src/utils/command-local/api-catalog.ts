@@ -1,3 +1,5 @@
+import { isMultipartBody } from "../shared/media-type.ts";
+
 /**
  * A generated command catalogue: one command per API operation, read from an
  * SDK's spec metadata.
@@ -406,28 +408,6 @@ function fieldVersions(
 	};
 	walk(fields, "", operationVersion);
 	return entries.length > 0 ? Object.fromEntries(entries) : undefined;
-}
-
-/** The base of a media type, lowercased: `Multipart/Form-Data; x=1` → `multipart/form-data`. */
-function mediaBase(type: string): string {
-	return (type.split(";")[0] ?? "").trim().toLowerCase();
-}
-
-/**
- * Whether an operation's body is sent as multipart: it takes a multipart
- * type (in any case) and no type a JSON body matches (`application/json`,
- * `+json`, or a range such as `application/*` or `*\/*`).
- */
-export function isMultipartBody(types: readonly string[]): boolean {
-	const bases = types.map(mediaBase);
-	const json = bases.some(
-		(t) =>
-			t === "application/json" ||
-			t.endsWith("+json") ||
-			t === "application/*" ||
-			t === "*/*",
-	);
-	return !json && bases.some((t) => t.startsWith("multipart/"));
 }
 
 /** A body field name usable as a flag (and in shell completions). */

@@ -39,6 +39,7 @@ import {
 } from "../core/index.ts";
 import {
 	type ApiSpecOperation,
+	isMultipartBody,
 	type RefreshableNamespace,
 	readCatalogCache,
 } from "../utils/index.ts";
@@ -648,7 +649,7 @@ export function catalogOperationRequest(
 	if (takesBody) {
 		if (
 			options.form !== false &&
-			spec.requestBodyContentTypes.some((t) => t.startsWith("multipart/"))
+			isMultipartBody(spec.requestBodyContentTypes)
 		) {
 			const form = new FormData();
 			for (const [name, value] of Object.entries(rest)) {
