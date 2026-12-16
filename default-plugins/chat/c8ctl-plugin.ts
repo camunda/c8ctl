@@ -148,6 +148,23 @@ function classifyStaleText(text: string): StaleAction {
 	return "none";
 }
 
+/**
+ * Gateway/SDK phrasings of a pre-execution rejection, anchored so a tool's own
+ * business error (e.g. "Tool X failed: resource not found") is never replayed.
+ */
+const ANCHORED_PRE_EXECUTION_TEXT =
+	/^(MCP error -32602: )?(Tool \S+ not found|Unknown tool:? \S+|Input validation error: Invalid arguments for tool \S+)\.?$/;
+
+/**
+ * Classify an `isError` tool result. Such a result may come from a tool that
+ * ran, so only an anchored gateway phrasing is replayed; anything else that
+ * looks stale only re-lists the tools.
+ */
+function classifyStaleResultText(text: string): StaleAction {
+	if (ANCHORED_PRE_EXECUTION_TEXT.test(text.trim())) return "retry";
+	return classifyStaleText(text) === "none" ? "none" : "refresh";
+}
+
 function classifyStaleError(error: unknown): StaleAction {
 	if (!(error instanceof McpError)) return "none";
 	if (error.code === ErrorCode.MethodNotFound) return "retry";
@@ -409,7 +426,7 @@ async function connectTools(
 			)
 			.join("\n");
 		if (!result.isError) return { text, stale: "none" };
-		return { text: `Error: ${text}`, stale: classifyStaleText(text) };
+		return { text: `Error: ${text}`, stale: classifyStaleResultText(text) };
 	}
 
 	return {

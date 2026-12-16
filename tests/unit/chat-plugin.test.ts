@@ -573,6 +573,24 @@ describe("CLI behavioural: chat plugin", () => {
 		}
 	});
 
+	for (const text of [
+		"Tool createProcessInstance failed: process definition not found",
+		"Invalid input: variable x",
+	]) {
+		test(`a tool's own error result (${text}) never runs the tool twice`, async () => {
+			const mock = await startMock([callSearch, { content: "done" }], {
+				callFailures: [{ isError: text }],
+			});
+			try {
+				const r = await runChat(["--prompt", "go"], envFor(mock.url));
+				assert.strictEqual(r.code, 0, r.stderr);
+				assert.strictEqual(mock.toolCalls.length, 1);
+			} finally {
+				await mock.close();
+			}
+		});
+	}
+
 	test("an ordinary tool error neither re-lists the tools nor retries", async () => {
 		const mock = await startMock([callSearch, { content: "done" }], {
 			callFailures: [{ isError: "Process instance 123 was not found" }],
