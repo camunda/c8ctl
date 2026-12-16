@@ -112,6 +112,64 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 	const queue: { value: unknown; depth: number }[] = [
 		{ value: error, depth: 0 },
 	];
+	// Every own property (string- or symbol-keyed, enumerable or not) of
+	// any inspected container is checked under one shared budget: a
+	// credential-named string key with a value counts, every string value
+	// is checked and every object value is traversed. Array indices are
+	// skipped (the members are traversed already). Fails closed on a
+	// throwing getter or an exhausted budget.
+	const inspectOwn = (
+		link: object,
+		depth: number,
+		isArray: boolean,
+	): boolean => {
+		try {
+			const keys: PropertyKey[] = Reflect.ownKeys(link).filter(
+				(key) =>
+					!(
+						isArray &&
+						typeof key === "string" &&
+						(key === "length" || /^(0|[1-9]\d*)$/.test(key))
+					),
+			);
+			properties += keys.length;
+			if (properties > MAX_PROPERTIES) return true;
+			// `message` and `stack` may be inherited: check them too.
+			if (!isArray) {
+				if (!keys.includes("message")) keys.push("message");
+				if (!keys.includes("stack")) keys.push("stack");
+			}
+			for (const key of keys) {
+				const field: unknown = Reflect.get(link, key);
+				// A credential-named property (`clientSecret`, `password`,
+				// …) or a credential header name (`Authorization`, …) with a
+				// value would be exposed by serializing the retained cause.
+				if (
+					typeof key === "string" &&
+					(isSecretKeyName(key) || CREDENTIAL_HEADER.test(key)) &&
+					field !== undefined &&
+					field !== null &&
+					field !== ""
+				)
+					return true;
+				if (needs(field)) return true;
+				if (
+					key !== "cause" &&
+					!(key === "errors" && Array.isArray(field)) &&
+					typeof field === "object" &&
+					field !== null
+				)
+					queue.push({ value: field, depth: depth + 1 });
+			}
+			const cause: unknown = Reflect.get(link, "cause");
+			if (cause !== undefined) queue.push({ value: cause, depth: depth + 1 });
+			const errors: unknown = Reflect.get(link, "errors");
+			if (Array.isArray(errors)) queue.push({ value: errors, depth });
+		} catch {
+			return true;
+		}
+		return false;
+	};
 	for (let i = 0; i < queue.length; i++) {
 		const { value, depth } = queue[i];
 		if (needs(value)) return true;
@@ -138,6 +196,7 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 				return true;
 			for (const member of members)
 				queue.push({ value: member, depth: depth + 1 });
+			if (inspectOwn(value, depth, true)) return true;
 			continue;
 		}
 		// A native URL keeps its data in inherited accessors, which the
@@ -200,6 +259,7 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 			} catch {
 				return true;
 			}
+			if (inspectOwn(value, depth, true)) return true;
 			continue;
 		}
 		// A binary view or buffer (Buffer, Uint8Array, DataView,
@@ -209,47 +269,7 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 		if (!isRecord(value) || seen.has(value)) continue;
 		if (depth >= MAX_DEPTH || seen.size >= MAX_LINKS) return true;
 		seen.add(value);
-		const link = value;
-		// Every property read is guarded: a throwing getter fails closed.
-		try {
-			const names = Object.getOwnPropertyNames(link);
-			properties += names.length;
-			if (properties > MAX_PROPERTIES) return true;
-			// Every own string property (message, stack, `input`, a `url`, a
-			// `body`, …) is checked, and every own object-valued property (a
-			// problem detail, a request `config`, `cause`, `errors`) is
-			// traversed under the same limits, so a credential anywhere in the
-			// retained cause counts.
-			if (!names.includes("message")) names.push("message");
-			if (!names.includes("stack")) names.push("stack");
-			for (const key of names) {
-				const field: unknown = link[key];
-				// A credential-named own property (`clientSecret`, `password`,
-				// …) or a credential header name in a plain header record
-				// (`Authorization`, `Cookie`, …) with a value would be exposed
-				// by serializing the retained cause.
-				if (
-					(isSecretKeyName(key) || CREDENTIAL_HEADER.test(key)) &&
-					field !== undefined &&
-					field !== null &&
-					field !== ""
-				)
-					return true;
-				if (needs(field)) return true;
-				if (
-					key !== "cause" &&
-					!(key === "errors" && Array.isArray(field)) &&
-					typeof field === "object" &&
-					field !== null
-				)
-					queue.push({ value: field, depth: depth + 1 });
-			}
-			if (link.cause !== undefined)
-				queue.push({ value: link.cause, depth: depth + 1 });
-			if (Array.isArray(link.errors)) queue.push({ value: link.errors, depth });
-		} catch {
-			return true;
-		}
+		if (inspectOwn(value, depth, false)) return true;
 	}
 	return false;
 }

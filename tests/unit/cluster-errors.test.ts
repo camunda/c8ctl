@@ -518,6 +518,30 @@ describe("credential redaction in nested causes and quoted values", () => {
 		}
 	});
 
+	test("credential-named metadata on an array or collection drops the cause", () => {
+		const causes: unknown[] = [
+			Object.assign([], { password: "opaque" }),
+			Object.assign(new Map(), { password: "opaque" }),
+			Object.assign(new Set(), { clientSecret: "opaque" }),
+		];
+		for (const cause of causes) {
+			const outer = new Error("request failed", { cause });
+			assert.equal(causeChainNeedsRedaction(outer), true);
+			assert.equal(classifyClusterError(outer).cause, undefined);
+		}
+	});
+
+	test("symbol-keyed state holding a credential drops the cause", () => {
+		const cause = { [Symbol("state")]: { password: "opaque" } };
+		const outer = new Error("request failed", { cause });
+		assert.equal(causeChainNeedsRedaction(outer), true);
+		assert.equal(classifyClusterError(outer).cause, undefined);
+		const plain = new Error("request failed", {
+			cause: { [Symbol("state")]: { retries: 2 } },
+		});
+		assert.equal(causeChainNeedsRedaction(plain), false);
+	});
+
 	test("a binary view or buffer in a cause drops the cause without enumerating it", () => {
 		for (const bytes of [
 			Buffer.alloc(1_000_000),
