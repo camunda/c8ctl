@@ -153,7 +153,7 @@ function classifyStaleText(text: string): StaleAction {
  * business error (e.g. "Tool X failed: resource not found") is never replayed.
  */
 const ANCHORED_PRE_EXECUTION_TEXT =
-	/^(MCP error -32602: )?(Tool \S+ not found|Unknown tool:? \S+|Input validation error: Invalid arguments for tool \S+)\.?$/;
+	/^(MCP error -?\d+: )*(Tool \S+ not found\.?|Unknown tool:? \S+\.?|Input validation error: Invalid arguments for tool [^\s:]+(:[\s\S]*)?)$/;
 
 /**
  * Classify an `isError` tool result. Such a result may come from a tool that
@@ -169,10 +169,12 @@ function classifyStaleError(error: unknown): StaleAction {
 	if (!(error instanceof McpError)) return "none";
 	if (error.code === ErrorCode.MethodNotFound) return "retry";
 	if (error.code !== ErrorCode.InvalidParams) return "none";
-	const action = classifyStaleText(error.message);
-	// An InvalidParams error that names no known pre-execution cause is
-	// ambiguous: refresh, but do not replay.
-	return action === "retry" ? "retry" : "refresh";
+	// Only an anchored gateway phrasing is replayed: a tool's own business
+	// error (e.g. "Tool X failed: ... not found") may follow side effects.
+	// Any other InvalidParams error is ambiguous: refresh, but do not replay.
+	return ANCHORED_PRE_EXECUTION_TEXT.test(error.message.trim())
+		? "retry"
+		: "refresh";
 }
 
 function readChatConfig(env: NodeJS.ProcessEnv): ChatConfig {

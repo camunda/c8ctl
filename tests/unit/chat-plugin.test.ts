@@ -533,6 +533,47 @@ describe("CLI behavioural: chat plugin", () => {
 	}
 
 	for (const kind of ["rpc-error", "is-error"] as const) {
+		test(`an input validation error with diagnostics (${kind}) re-lists the tools and retries`, async () => {
+			const message =
+				'MCP error -32602: Input validation error: Invalid arguments for tool searchIncidents: [\n  {\n    "path": ["state"],\n    "message": "expected string"\n  }\n]';
+			const mock = await startMock([callSearch, { content: "done" }], {
+				callFailures: [
+					kind === "rpc-error"
+						? { rpc: { code: -32602, message } }
+						: { isError: message },
+				],
+			});
+			try {
+				const r = await runChat(["--prompt", "go"], envFor(mock.url));
+				assert.strictEqual(r.code, 0, r.stderr);
+				assert.strictEqual(mock.listCalls, 2);
+				assert.strictEqual(mock.toolCalls.length, 2);
+			} finally {
+				await mock.close();
+			}
+		});
+
+		test(`a business error mentioning "not found" (${kind}) is never replayed`, async () => {
+			const message =
+				"MCP error -32602: Tool searchIncidents failed: process definition not found";
+			const mock = await startMock([callSearch, { content: "done" }], {
+				callFailures: [
+					kind === "rpc-error"
+						? { rpc: { code: -32602, message } }
+						: { isError: message },
+				],
+			});
+			try {
+				const r = await runChat(["--prompt", "go"], envFor(mock.url));
+				assert.strictEqual(r.code, 0, r.stderr);
+				assert.strictEqual(mock.toolCalls.length, 1);
+			} finally {
+				await mock.close();
+			}
+		});
+	}
+
+	for (const kind of ["rpc-error", "is-error"] as const) {
 		test(`an output validation failure (${kind}) re-lists the tools but never runs the tool twice`, async () => {
 			const message =
 				"MCP error -32602: Output validation error: Invalid structured content for tool searchIncidents";
