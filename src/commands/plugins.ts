@@ -2020,6 +2020,17 @@ export const initPluginCommand = defineCommand(
 		}
 
 		const dirName = `c8ctl-plugin-${pluginName}`;
+
+		// The directory name is also the npm package name: reject anything npm
+		// would not accept as a new package name (and anything that would nest
+		// directories) before creating a file.
+		if (!/^[a-z0-9._-]+$/.test(pluginName) || dirName.length > 214) {
+			logger.info("Example: c8ctl init plugin my-plugin", { essential: true });
+			throw new Error(
+				`Invalid plugin name "${rawName}": "${dirName}" is not a valid npm package name. Use only lowercase letters, digits, "-", "." and "_" (no spaces, slashes or upper case).`,
+			);
+		}
+
 		const pluginDir = resolve(process.cwd(), dirName);
 
 		// Check if directory already exists

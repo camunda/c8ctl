@@ -82,16 +82,41 @@ exit: 1
 Plugin name cannot be empty.
 ```
 
-### manual: a name that is not a valid npm package name is rejected
+### A name that is not a valid npm package name is rejected
 
 ```sh
 c8 init plugin "bad name"
 ```
 
-The command fails with exit code 1 and creates no directory; so do names with
-`/`, `..` or upper-case letters (`c8 init plugin ../escaped`,
-`c8 init plugin My_Plugin`). Today all of them create a scaffold: known bug
-https://github.com/camunda/c8ctl/issues/1247.
+exit: 1
+
+```expect contains stderr
+is not a valid npm package name
+```
+
+### A name with a path is rejected
+
+```sh
+c8 init plugin ../escaped
+```
+
+exit: 1
+
+```expect contains stderr
+is not a valid npm package name
+```
+
+### An upper-case name is rejected
+
+```sh
+c8 init plugin My_Plugin
+```
+
+exit: 1
+
+```expect contains stderr
+is not a valid npm package name
+```
 
 ## Phase 3: use the scaffold
 

@@ -326,6 +326,18 @@ describe("round-3 framework prefix: plugins", () => {
 			"init plugin (empty name)",
 		);
 	});
+
+	for (const bad of ["bad name", "../escaped", "My_Plugin"]) {
+		test(`\`c8 init plugin ${bad}\` → 'Failed to init plugin' + 'not a valid npm package name'`, async () => {
+			const result = await c8("init", "plugin", bad);
+			assertFrameworkFailure(
+				result,
+				"Failed to init plugin",
+				"is not a valid npm package name",
+				`init plugin (invalid name ${bad})`,
+			);
+		});
+	}
 });
 
 // ── profiles.ts (framework prefix: "Failed to <verb> profile") ───────────────
