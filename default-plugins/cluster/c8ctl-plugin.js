@@ -1246,6 +1246,25 @@ export function linkLocalBuild(cacheDir, fromDir, version) {
   if (!findC8RunBinaryPath({ installDir: source, version })) {
     throw new Error(`No c8run launcher found in "${source}". Point --from at a built c8run directory.`);
   }
+  // Take the per-version lock (re-entrant when the caller holds it): another
+  // process installing or extracting this version must never get a link
+  // swapped in underneath it.
+  mkdirSync(cacheDir, { recursive: true });
+  const release = tryAcquireVersionLockSync(cacheDir, version, 'cluster install --from');
+  if (!release) {
+    throw new Error(
+      `c8run ${version} is in use by another c8ctl process (for example an install that is still extracting). ` +
+        'Wait for it to finish and try again.',
+    );
+  }
+  try {
+    return linkLocalBuildLocked(cacheDir, source, version);
+  } finally {
+    release();
+  }
+}
+
+function linkLocalBuildLocked(cacheDir, source, version) {
   const linkPath = join(cacheDir, `c8run-${version}`);
   /** @type {import('node:fs').Stats | null} */
   let existing = null;
@@ -2037,6 +2056,14 @@ export async function hasNewerVersionAvailable(config) {
 }
 
 export async function ensureC8RunInstalled(config) {
+  // Hold the per-version lock (a cross-process lock file) for the whole check,
+  // download and extraction, so `install --from` in another process can never
+  // link a local build under this version while the archive is extracted into
+  // it. Re-entrant: CLI callers already hold it.
+  return withVersionLock(config.cacheDir, config.version, 'cluster install', () => ensureC8RunInstalledLocked(config));
+}
+
+async function ensureC8RunInstalledLocked(config) {
   const logger = getLogger();
 
   // A linked local build (#623) is never downloaded over, updated or replaced:

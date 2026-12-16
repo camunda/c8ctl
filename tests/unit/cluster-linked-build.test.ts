@@ -17,9 +17,10 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { c8WithEnv } from "../utils/cli.ts";
+import { pollUntil } from "../utils/polling.ts";
 
 // @ts-expect-error — JS plugin has no declaration file
 const plugin = await import("../../default-plugins/cluster/c8ctl-plugin.js");
@@ -309,13 +310,17 @@ describe("Cluster Plugin – linked local builds", () => {
 		assert.throws(() => lstatSync(join(cacheDir, "c8run-8.10.0")));
 	});
 
-	test("ensureC8RunInstalled refuses to extract over a link made during download", async () => {
+	/** Serve `body` as the c8run archive and load a plugin instance that downloads from it. */
+	async function withArchiveServer(
+		onRequest: () => void,
+		fn: (fresh: typeof plugin) => Promise<void>,
+		{ body = "abc", tag = "link-race" } = {},
+	) {
 		const { createServer } = await import("node:http");
 		const server = createServer((_req, res) => {
-			// Link the build while the "download" is in flight.
-			plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0");
-			res.writeHead(200, { "content-length": "3" });
-			res.end("abc");
+			onRequest();
+			res.writeHead(200, { "content-length": String(body.length) });
+			res.end(body);
 		});
 		await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
 		const address = server.address();
@@ -323,22 +328,102 @@ describe("Cluster Plugin – linked local builds", () => {
 		const prev = process.env.C8CTL_C8RUN_DOWNLOAD_URL;
 		process.env.C8CTL_C8RUN_DOWNLOAD_URL = `http://127.0.0.1:${port}/`;
 		try {
-			// DOWNLOAD_BASE_URL is read at load time: load a fresh module instance.
+			// DOWNLOAD_BASE_URL is read at load time: load a fresh module
+			// instance. It keeps its own held-lock table, so towards `plugin`
+			// it behaves like another c8ctl process sharing the lock files.
 			const fresh = await import(
-				// @ts-expect-error — JS plugin has no declaration file
-				"../../default-plugins/cluster/c8ctl-plugin.js?link-race"
+				`../../default-plugins/cluster/c8ctl-plugin.js?${tag}`
 			);
-			await assert.rejects(
-				fresh.ensureC8RunInstalled({ cacheDir, version: "8.10.0" }),
-				/linked local build/,
-			);
+			await fn(fresh);
 		} finally {
 			if (prev === undefined) delete process.env.C8CTL_C8RUN_DOWNLOAD_URL;
 			else process.env.C8CTL_C8RUN_DOWNLOAD_URL = prev;
 			server.close();
 		}
+	}
+
+	test("install --from cannot link a version while another process downloads it", async () => {
+		let linkError: unknown = null;
+		await withArchiveServer(
+			() => {
+				try {
+					plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0");
+				} catch (error) {
+					linkError = error;
+				}
+			},
+			async (fresh) => {
+				// "abc" is no archive: the extraction itself fails.
+				await assert.rejects(
+					fresh.ensureC8RunInstalled({ cacheDir, version: "8.10.0" }),
+				);
+			},
+		);
+		assert.match(String(linkError), /in use by another c8ctl process/);
+		assert.ok(!plugin.isLinkedInstall(cacheDir, "8.10.0"));
 		assert.ok(existsSync(join(buildDir, C8RUN_BINARY)));
-		assert.ok(plugin.isLinkedInstall(cacheDir, "8.10.0"));
+		assert.ok(existsSync(join(buildDir, "camunda-zeebe-8.10.0", "data")));
+	});
+
+	test("install --from cannot link a version while another process extracts it", {
+		skip: process.platform === "win32",
+	}, async () => {
+		// Fake extractors that hold the extraction open until released.
+		const bin = join(root, "bin");
+		const started = join(root, "extract-started");
+		const proceed = join(root, "extract-proceed");
+		mkdirSync(bin);
+		const script = [
+			"#!/bin/sh",
+			"for target; do :; done",
+			`touch "${started}"`,
+			`while [ ! -e "${proceed}" ]; do sleep 0.05; done`,
+			'mkdir -p "$target"',
+			`printf '' > "$target/${C8RUN_BINARY}"`,
+		].join("\n");
+		for (const name of ["unzip", "tar"]) {
+			writeFileSync(join(bin, name), `${script}\n`, { mode: 0o755 });
+		}
+		const prevPath = process.env.PATH;
+		process.env.PATH = `${bin}${delimiter}${prevPath ?? ""}`;
+		let linkError: unknown = null;
+		try {
+			await withArchiveServer(
+				() => {},
+				async (fresh) => {
+					const install = fresh.ensureC8RunInstalled({
+						cacheDir,
+						version: "8.10.0",
+					});
+					try {
+						assert.ok(
+							await pollUntil(async () => existsSync(started), 10_000, 20),
+							"extraction did not start",
+						);
+						try {
+							plugin.linkLocalBuild(cacheDir, buildDir, "8.10.0");
+						} catch (error) {
+							linkError = error;
+						}
+					} finally {
+						writeFileSync(proceed, "");
+						await install;
+					}
+				},
+				{ tag: "extract-race" },
+			);
+		} finally {
+			process.env.PATH = prevPath;
+		}
+		assert.match(String(linkError), /in use by another c8ctl process/);
+		const installDir = join(cacheDir, "c8run-8.10.0");
+		assert.ok(!lstatSync(installDir).isSymbolicLink());
+		assert.ok(existsSync(join(installDir, C8RUN_BINARY)));
+		// The external tree is untouched.
+		assert.ok(existsSync(join(buildDir, "camunda-zeebe-8.10.0", "data")));
+		assert.ok(!existsSync(join(buildDir, "c8run-8.10.0")));
+		// The lock is released once the install is done.
+		assert.ok(!existsSync(plugin.getVersionLockPath(cacheDir, "8.10.0")));
 	});
 
 	test("CLI install --from links, validates and dry-runs", async () => {
