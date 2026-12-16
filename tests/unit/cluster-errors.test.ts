@@ -542,6 +542,46 @@ describe("credential redaction in nested causes and quoted values", () => {
 		}
 	});
 
+	test("array-valued causes and nested arrays in errors are traversed", () => {
+		const leaf = new Error(`password=${SECRET}`);
+		assert.equal(
+			causeChainNeedsRedaction(new Error("outer", { cause: [leaf] })),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(
+				new Error("outer", { cause: [[`password=${SECRET}`]] }),
+			),
+			true,
+		);
+		const agg = Object.assign(new Error("agg"), { errors: [[leaf]] });
+		assert.equal(
+			causeChainNeedsRedaction(new Error("outer", { cause: agg })),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(
+				new Error("outer", { cause: [new Error("fine")] }),
+			),
+			false,
+		);
+	});
+
+	test("a native ERR_INVALID_URL keeps its rejected URL in input", () => {
+		let inner: unknown;
+		try {
+			new URL(`http://u:${SECRET}@[bad`);
+		} catch (e) {
+			inner = e;
+		}
+		assert.ok(inner instanceof Error);
+		assert.ok(!inner.message.includes(SECRET));
+		assert.equal(
+			causeChainNeedsRedaction(new Error("Request failed", { cause: inner })),
+			true,
+		);
+	});
+
 	test("a string cause and a string aggregate member are checked", () => {
 		assert.equal(
 			causeChainNeedsRedaction(

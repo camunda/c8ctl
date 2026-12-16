@@ -84,7 +84,9 @@ export function redactSecretText(text: string): string {
 /**
  * Whether any link of the error's `cause` chain (including the members of
  * an `AggregateError`, nested) carries text that `redactSecretText` would
- * change: its message, stack, or a string field of its problem detail. An
+ * change: its message, stack, `input` (a native ERR_INVALID_URL's
+ * rejected URL), or a string field of its problem detail; array
+ * containers (an array-valued `cause`, nested arrays) are traversed. An
  * error that does must not be kept as a cause, since hosts and `--verbose`
  * output serialize the chain.
  */
@@ -103,6 +105,18 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 	for (let i = 0; i < queue.length; i++) {
 		const { value, depth } = queue[i];
 		if (needs(value)) return true;
+		if (Array.isArray(value)) {
+			// An array container (an array-valued `cause`, or arrays nested
+			// in `errors`): traverse its members under the same limits.
+			if (seen.has(value)) continue;
+			if (depth >= MAX_DEPTH || seen.size >= MAX_LINKS) return true;
+			seen.add(value);
+			const members: unknown[] = value;
+			if (members.length > MAX_ERRORS) return true;
+			for (const member of members)
+				queue.push({ value: member, depth: depth + 1 });
+			continue;
+		}
 		if (!isRecord(value) || seen.has(value)) continue;
 		if (depth >= MAX_DEPTH || seen.size >= MAX_LINKS) return true;
 		seen.add(value);
@@ -114,18 +128,15 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 			needs(link.title) ||
 			needs(link.type) ||
 			needs(link.instance) ||
+			// A native ERR_INVALID_URL keeps the rejected URL in `.input`.
+			needs(link.input) ||
 			(isRecord(link.problem) &&
 				Object.values(link.problem).some((field) => needs(field)))
 		)
 			return true;
 		if (link.cause !== undefined)
 			queue.push({ value: link.cause, depth: depth + 1 });
-		if (Array.isArray(link.errors)) {
-			const errors: unknown[] = link.errors;
-			if (errors.length > MAX_ERRORS) return true;
-			for (const member of errors)
-				queue.push({ value: member, depth: depth + 1 });
-		}
+		if (Array.isArray(link.errors)) queue.push({ value: link.errors, depth });
 	}
 	return false;
 }
