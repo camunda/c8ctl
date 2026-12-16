@@ -208,7 +208,7 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 			// or a credential header name in a plain header record
 			// (`Authorization`, `Cookie`, …) with a value would be exposed by serializing the retained cause.
 			if (
-				Object.keys(link).some(
+				Object.getOwnPropertyNames(link).some(
 					(key) =>
 						(isSecretKeyName(key) || CREDENTIAL_HEADER.test(key)) &&
 						link[key] !== undefined &&

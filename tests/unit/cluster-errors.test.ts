@@ -505,6 +505,19 @@ describe("credential redaction in nested causes and quoted values", () => {
 		assert.ok(!(result.stack ?? "").includes(SECRET));
 	});
 
+	test("a non-enumerable credential-named property drops the cause", () => {
+		for (const name of ["clientSecret", "Authorization"]) {
+			const cause: Record<string, unknown> = {};
+			Object.defineProperty(cause, name, {
+				value: "opaque",
+				enumerable: false,
+			});
+			const outer = new Error("request failed", { cause });
+			assert.equal(causeChainNeedsRedaction(outer), true, name);
+			assert.equal(classifyClusterError(outer).cause, undefined, name);
+		}
+	});
+
 	test("a nested URL with userinfo drops the cause", () => {
 		const outer = new Error("request failed", {
 			cause: { requestUrl: new URL("https://user:pw@host.example/") },
