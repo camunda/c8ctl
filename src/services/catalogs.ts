@@ -61,6 +61,11 @@ export const CAMUNDA_SPEC_REPO = "https://github.com/camunda/camunda.git";
 /** The largest spec accepted from a file, URL or cluster, in bytes. */
 export const MAX_CATALOG_SPEC_BYTES = 20 * 1024 * 1024;
 
+/** Budget for a fetched spec once re-serialized as JSON (YAML aliases expanded). */
+const MAX_CATALOG_SPEC_JSON_BYTES = 2 * MAX_CATALOG_SPEC_BYTES;
+
+class SpecTooLargeError extends Error {}
+
 /**
  * The springdoc group of the Orchestration Cluster API spec. A cluster's
  * default document (`/v3/api-docs`) has every controller with Java method
@@ -421,8 +426,27 @@ function selfContainedSpec(bytes: Uint8Array, url: string): Uint8Array {
 	}
 	let json: string | undefined;
 	try {
-		json = JSON.stringify(doc);
+		// Aliases expand on serialization, so a small document can grow far
+		// past the fetch cap (one large scalar referenced many times). Count
+		// the output as it is produced and stop at the budget, before the
+		// expanded string exists.
+		let budget = MAX_CATALOG_SPEC_JSON_BYTES;
+		json = JSON.stringify(doc, (key: string, value: unknown) => {
+			budget -= key.length + 4;
+			if (typeof value === "string") budget -= value.length + 2;
+			else if (typeof value !== "object" || value === null)
+				budget -= String(value).length;
+			if (budget < 0) throw new SpecTooLargeError();
+			return value;
+		});
 	} catch (error) {
+		if (error instanceof SpecTooLargeError) {
+			throw new C8ctlError(
+				"invalid-spec",
+				`The document at ${url} expands to more than ${MAX_CATALOG_SPEC_JSON_BYTES} bytes of JSON (YAML aliases).`,
+				{ details: { url } },
+			);
+		}
 		// A recursive alias without a `$ref` has no JSON form.
 		throw new C8ctlError(
 			"invalid-spec",

@@ -737,6 +737,29 @@ describe("API catalog refresh", () => {
 			});
 		}
 
+		test("--spec <url> rejects YAML alias amplification past the JSON budget", async () => {
+			const big = "a".repeat(1024 * 1024);
+			const refs = Array.from({ length: 60 }, () => "*s").join(", ");
+			clusterDocOverride = `openapi: 3.0.3\ninfo: {title: x, version: '1'}\nbig: &s ${big}\nx: [${refs}]\npaths: {}\n`;
+			try {
+				await assert.rejects(
+					refreshApiCatalog(
+						{
+							namespace: "cluster-api",
+							spec: `http://127.0.0.1:${port}${DEFAULT_GROUP_PATH}`,
+						},
+						{ dataDir },
+					),
+					(error: unknown) =>
+						error instanceof C8ctlError &&
+						error.code === "invalid-spec" &&
+						/expands to more than/.test(error.message),
+				);
+			} finally {
+				clusterDocOverride = undefined;
+			}
+		});
+
 		test("--spec <url> rejects a self-referencing YAML alias without hanging", async () => {
 			clusterDocOverride =
 				"openapi: 3.0.3\ninfo: {title: x, version: '1'}\nloop: &x {c: {$ref: 'file:///etc/passwd'}, b: *x}\npaths: {}\n";
