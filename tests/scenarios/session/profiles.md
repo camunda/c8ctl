@@ -581,9 +581,8 @@ c8 remove profile --none
 ```
 
 With `prod` active (`c8 use profile prod`), `remove profile --none` clears the active profile (its flag help says "Clear
-active profile"), like `c8 use profile --none`, and `which profile` shows
-no active profile. Known bug: the flag is ignored and the command fails with
-"Profile name required" (https://github.com/camunda/c8ctl/issues/1252).
+active profile"), like `c8 use profile --none`, printing `Session profile
+cleared`, and `which profile` shows no active profile. No profile is removed.
 
 ### manual: Remove a profile interactively
 
