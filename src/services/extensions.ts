@@ -1336,9 +1336,9 @@ export interface CallExtensionOperationInput {
 	profile?: string;
 	/**
 	 * Whether `profile`'s own entry for the extension (endpoint and
-	 * credentials) applies, as `resolveExtensionCall` says. Default: true.
-	 * Pass false when `profile` is only a fallback, e.g. the profile the
-	 * extension was added with.
+	 * credentials) applies, as `resolveExtensionCall` says. Default: true
+	 * when `profile` is given. Without `profile`, the extension's stored
+	 * profile is only a fallback and its entry never applies.
 	 */
 	profileEndpoint?: boolean;
 }
@@ -1495,7 +1495,7 @@ export function extensionOperationRequest(
 		body = Object.assign(Object.create(null), body, bodyPositionals);
 	}
 	const endpoint =
-		input.profileEndpoint === false
+		input.profile === undefined || input.profileEndpoint === false
 			? undefined
 			: profileExtensionEndpoint(profile, extension.manifest.name, ctx);
 	const url = baseUrlFor(extension, profile, endpoint, ctx);

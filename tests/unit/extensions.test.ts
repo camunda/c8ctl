@@ -34,6 +34,8 @@ import {
 } from "../../src/services/extension-spec.ts";
 import {
 	addExtension,
+	callExtensionOperationRequest,
+	getExtension,
 	removeExtension,
 } from "../../src/services/extensions.ts";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
@@ -2472,6 +2474,46 @@ describe("extension lifecycle through the CLI", () => {
 			assert.deepStrictEqual(
 				requests.map((r) => [r.url, r.auth]),
 				[["/api/invoices", basic("prod", "p")]],
+			);
+		});
+
+		test("a host call without a profile ignores the add-time profile's entry", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				"/v2/openapi.json",
+				"--profile",
+				"dev",
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"dev",
+				"--base-url",
+				"https://dev-app.example.com/api",
+			);
+			const extension = getExtension({ name: "billing" }, { dataDir });
+			const op = extension.operations.find((o) => o.path.endsWith("invoices"));
+			assert.ok(op);
+			const call = (profile?: string) =>
+				callExtensionOperationRequest(
+					{
+						extension,
+						operation: op.operationId,
+						input: {},
+						...(profile !== undefined && { profile }),
+					},
+					{ dataDir },
+				);
+			assert.strictEqual(call().url, `http://127.0.0.1:${port}/api/invoices`);
+			assert.strictEqual(
+				call("dev").url,
+				"https://dev-app.example.com/api/invoices",
 			);
 		});
 
