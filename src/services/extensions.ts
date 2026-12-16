@@ -1137,6 +1137,12 @@ export interface SetExtensionEndpointInput {
 }
 
 function validateEndpointBaseUrl(baseUrl: string): string {
+	if (baseUrl.includes("?") || baseUrl.includes("#")) {
+		throw invalid(
+			"--base-url must not carry a query string or fragment; operation paths are appended to it.",
+			"baseUrl",
+		);
+	}
 	if (baseUrl.startsWith("/") && !baseUrl.startsWith("//")) return baseUrl;
 	let url: URL;
 	try {

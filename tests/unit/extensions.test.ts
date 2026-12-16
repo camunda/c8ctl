@@ -1063,6 +1063,7 @@ describe("extension lifecycle through the CLI", () => {
 		url?: string;
 		body: string;
 		auth?: string;
+		tenant?: string | string[] | undefined;
 	}[] = [];
 	/** The JSON spec the server serves at /spec.json and /openapi.json. */
 	let servedSpec = "";
@@ -1150,6 +1151,7 @@ describe("extension lifecycle through the CLI", () => {
 					url: req.url,
 					body,
 					auth: req.headers.authorization,
+					tenant: req.headers["x-tenant"],
 				});
 				res.setHeader("content-type", "application/json");
 				res.end(JSON.stringify({ method: req.method, url: req.url, body }));
@@ -2809,6 +2811,74 @@ describe("extension lifecycle through the CLI", () => {
 			);
 			assert.notStrictEqual(result.status, 0);
 			assert.match(`${result.stdout}${result.stderr}`, /http\(s\) URL/);
+		});
+
+		test("set-endpoint rejects a base URL with a query or fragment", async () => {
+			await profiles();
+			for (const url of [
+				"https://app.example/api#section",
+				"https://app.example/api?x=1",
+				"/api?x=1",
+				"/api#s",
+			]) {
+				const result = await run(
+					"extension",
+					"set-endpoint",
+					"billing",
+					"--profile",
+					"dev",
+					"--base-url",
+					url,
+				);
+				assert.notStrictEqual(result.status, 0, url);
+				assert.match(
+					`${result.stdout}${result.stderr}`,
+					/query string or fragment/,
+				);
+			}
+		});
+
+		test("set-endpoint does not echo a malformed header value", async () => {
+			await profiles();
+			const result = await run(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"dev",
+				"--header",
+				"Bearer supersecret-token",
+			);
+			assert.notStrictEqual(result.status, 0);
+			assert.doesNotMatch(`${result.stdout}${result.stderr}`, /supersecret/);
+		});
+
+		test("set-endpoint headers replace case-insensitively, last wins", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				"/v2/openapi.json",
+				"--profile",
+				"dev",
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"dev",
+				"--header",
+				"X-Tenant: one",
+				"--header",
+				"x-tenant: two",
+				"--header",
+				"X-Tenant: three",
+			);
+			await ok("billing", "invoices", "search", "--profile", "dev");
+			assert.strictEqual(requests.at(-1)?.tenant, "three");
 		});
 	});
 

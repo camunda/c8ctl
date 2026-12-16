@@ -17,6 +17,7 @@ import {
 	getLogger,
 	handleCommandError,
 	type Logger,
+	parseHeaderFlags,
 } from "../core/index.ts";
 import {
 	type CommandContext,
@@ -290,22 +291,21 @@ function endpointProfile(ctx: CommandContext): string {
 	return profile;
 }
 
-/** Parse repeatable `--header "Name: value"` flags. */
+/**
+ * Parse repeatable `--header "Name: value"` flags with the shared profile
+ * parser: names match case-insensitively (last wins), and errors never echo
+ * the raw value, which may be a secret.
+ */
 function parseHeaders(values: readonly string[]): Record<string, string> {
-	const headers: Record<string, string> = {};
-	for (const value of values) {
-		const colon = value.indexOf(":");
-		const name = colon > 0 ? value.slice(0, colon).trim() : "";
-		if (name === "") {
-			throw new C8ctlError(
-				"invalid-input",
-				`--header must be "Name: value": ${sanitizeTerminalText(value)}`,
-				{ field: "header" },
-			);
-		}
-		headers[name] = value.slice(colon + 1).trim();
+	try {
+		return parseHeaderFlags([...values]);
+	} catch (error) {
+		throw new C8ctlError(
+			"invalid-input",
+			error instanceof Error ? error.message : String(error),
+			{ field: "header" },
+		);
 	}
-	return headers;
 }
 
 export const extensionSetEndpointCommand = defineCommand(
