@@ -1172,7 +1172,10 @@ export function addProfile(profile: Profile, dataDir?: string): void {
 		try {
 			clearsTombstone = isDefaultProfileRemoved(dataDir);
 		} catch {
-			// Unreadable state.json: setDefaultProfileRemoved replaces it below.
+			// Unreadable state.json suppresses seeding just like a tombstone, and
+			// setDefaultProfileRemoved replaces it below: restore a tombstone if
+			// the profile write then fails, so 'local' is not reseeded.
+			clearsTombstone = true;
 		}
 	}
 	if (profile.name === DEFAULT_PROFILE) {
