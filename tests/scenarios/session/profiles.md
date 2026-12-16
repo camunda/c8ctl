@@ -116,6 +116,14 @@ CAMUNDA_BASE_URL=http://demo:canary-pw-1345@creds.example.com/v2 c8 add profile 
 canary-pw-1345
 ```
 
+```expect not-contains stderr
+canary-pw-1345
+```
+
+```expect contains stderr
+Base URL:
+```
+
 ### Listing profiles hides base URL credentials
 
 ```sh
