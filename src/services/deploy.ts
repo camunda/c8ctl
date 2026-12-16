@@ -16,15 +16,15 @@ import {
 	type C8ctlContext,
 	C8ctlError,
 	cancelledError,
+	causeChainNeedsRedaction,
 	classifyClusterError,
 	clusterErrorCode,
 	connect,
 	emit,
 	isRecord,
 	problemOf,
-	redactCredentialUrls,
 	redactProblem,
-	redactUrlsInText,
+	redactSecretText,
 	type Target,
 	throwIfCancelled,
 	tokenFetchFailureOf,
@@ -554,7 +554,7 @@ function classifyDeploymentError(
 				(error instanceof Error && error.message ? error.message : undefined) ??
 				(typeof raw.message === "string" ? raw.message : undefined) ??
 				"Deployment request failed");
-	const message = redactCredentialUrls(redactUrlsInText(rawMessage));
+	const message = redactSecretText(rawMessage);
 	// Keep the original error as the cause only when nothing was redacted:
 	// its message and stack would carry the credentials.
 	const originalMessage =
@@ -566,8 +566,8 @@ function classifyDeploymentError(
 	const changed =
 		message !== rawMessage ||
 		(originalMessage !== undefined &&
-			redactCredentialUrls(redactUrlsInText(originalMessage)) !==
-				originalMessage) ||
+			redactSecretText(originalMessage) !== originalMessage) ||
+		causeChainNeedsRedaction(error) ||
 		(rawProblem !== undefined &&
 			JSON.stringify(problem) !== JSON.stringify(rawProblem));
 

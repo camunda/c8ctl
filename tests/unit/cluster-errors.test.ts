@@ -4,10 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
+	causeChainNeedsRedaction,
 	classifyClusterError,
 	clusterErrorCode,
 	displayUrl,
 	isCredentialRejected,
+	redactSecretAssignments,
+	redactSecretText,
 	redactUrlsInText,
 } from "../../src/core/index.ts";
 import { c8WithOptions } from "../utils/cli.ts";
@@ -399,5 +402,75 @@ describe("CLI: incomplete OAuth configuration", () => {
 		} finally {
 			rmSync(dataDir, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("credential redaction in nested causes and quoted values", () => {
+	const SECRET = "s3cr3t-value";
+
+	test("double-quoted values with escaped quotes are redacted", () => {
+		const text = `config: clientSecret="a \\"${SECRET}\\" b" next`;
+		const out = redactSecretAssignments(text);
+		assert.equal(out, 'config: clientSecret="***" next');
+	});
+
+	test("single-quoted values with escaped quotes are redacted", () => {
+		const out = redactSecretAssignments(`password='it\\'s ${SECRET}' tail`);
+		assert.equal(out, "password='***' tail");
+	});
+
+	test("bare, JSON and environment-style values are redacted", () => {
+		assert.equal(
+			redactSecretAssignments(`CAMUNDA_CLIENT_SECRET=${SECRET} more`),
+			"CAMUNDA_CLIENT_SECRET=*** more",
+		);
+		assert.equal(
+			redactSecretAssignments(`{"clientSecret": "${SECRET}", "id": "x"}`),
+			'{"clientSecret": "***", "id": "x"}',
+		);
+	});
+
+	test("an unterminated quoted value is redacted to the end of the line", () => {
+		const out = redactSecretAssignments(`secret="${SECRET} rest\nnext line`);
+		assert.equal(out, 'secret="***"\nnext line');
+	});
+
+	test("text without secret assignments is unchanged", () => {
+		const text = "Failed to fetch token: connect ECONNREFUSED 127.0.0.1:1";
+		assert.equal(redactSecretText(text), text);
+	});
+
+	test("a secret in an Error.cause chain drops the cause", () => {
+		const inner = new Error(`token request failed: client_secret="${SECRET}"`);
+		const outer = new Error("Request failed", {
+			cause: new Error("middle", { cause: inner }),
+		});
+		assert.equal(causeChainNeedsRedaction(outer), true);
+		const result = classifyClusterError(outer);
+		assert.equal(result.cause, undefined);
+		assert.ok(!JSON.stringify(result.toJSON()).includes(SECRET));
+		assert.ok(!(result.stack ?? "").includes(SECRET));
+	});
+
+	test("a credential URL in a nested AggregateError member drops the cause", () => {
+		const member = new Error(`connect failed for http://u:${SECRET}@host:1/`);
+		const outer = new Error("fetch failed", {
+			cause: new AggregateError(
+				[new Error("ok"), new AggregateError([member])],
+				"all failed",
+			),
+		});
+		assert.equal(causeChainNeedsRedaction(outer), true);
+		const result = classifyClusterError(outer);
+		assert.equal(result.cause, undefined);
+		assert.ok(!JSON.stringify(result.toJSON()).includes(SECRET));
+	});
+
+	test("a clean cause chain is kept", () => {
+		const outer = new Error("fetch failed", {
+			cause: new AggregateError([new Error("connect ECONNREFUSED")], "x"),
+		});
+		assert.equal(causeChainNeedsRedaction(outer), false);
+		assert.equal(classifyClusterError(outer).cause, outer);
 	});
 });

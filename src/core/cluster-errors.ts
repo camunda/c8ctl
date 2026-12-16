@@ -11,7 +11,7 @@ import {
 } from "./c8ctl-error.ts";
 import { invalidConnection, withAbort } from "./client.ts";
 import { type C8ctlContext, cancelledError } from "./context.ts";
-import { redactUrlsInText } from "./environment.ts";
+import { redactSecretAssignments, redactUrlsInText } from "./environment.ts";
 import { normalizeToError } from "./errors.ts";
 import { isRecord } from "./logger.ts";
 
@@ -52,6 +52,36 @@ export function redactCredentialUrls(text: string): string {
 	return text.replace(
 		/\b[a-z][a-z0-9+.-]*:\/\/[\s\S]*@\S*/gi,
 		"(redacted URL)",
+	);
+}
+
+/**
+ * Free text with every credential it may carry redacted: quoted secret
+ * configuration values (`clientSecret="…"`) and URLs with userinfo or a
+ * query string.
+ */
+export function redactSecretText(text: string): string {
+	return redactCredentialUrls(redactUrlsInText(redactSecretAssignments(text)));
+}
+
+/**
+ * Whether any link of the error's `cause` chain (including the members of
+ * an `AggregateError`, nested) carries text that `redactSecretText` would
+ * change: its message, stack, or a string field of its problem detail. An
+ * error that does must not be kept as a cause, since hosts and `--verbose`
+ * output serialize the chain.
+ */
+export function causeChainNeedsRedaction(error: unknown): boolean {
+	const needs = (value: unknown): boolean =>
+		typeof value === "string" && redactSecretText(value) !== value;
+	return causeChain(error).some(
+		(link) =>
+			needs(link.message) ||
+			needs(link.stack) ||
+			needs(link.detail) ||
+			needs(link.title) ||
+			(isRecord(link.problem) &&
+				Object.values(link.problem).some((value) => needs(value))),
 	);
 }
 
@@ -289,9 +319,10 @@ export function classifyClusterError(error: unknown): C8ctlError {
 		);
 	}
 	const problem = rawProblem ? redactProblem(rawProblem) : undefined;
-	const redacted = redactCredentialUrls(redactUrlsInText(message));
+	const redacted = redactSecretText(message);
 	const changed =
 		redacted !== message ||
+		causeChainNeedsRedaction(error) ||
 		(rawProblem !== undefined &&
 			JSON.stringify(problem) !== JSON.stringify(rawProblem));
 	return new C8ctlError(clusterErrorCode(error), redacted, {
@@ -304,10 +335,7 @@ export function classifyClusterError(error: unknown): C8ctlError {
 export function redactProblem(problem: ProblemDetail): ProblemDetail {
 	const out: ProblemDetail = {};
 	for (const [key, value] of Object.entries(problem)) {
-		out[key] =
-			typeof value === "string"
-				? redactCredentialUrls(redactUrlsInText(value))
-				: value;
+		out[key] = typeof value === "string" ? redactSecretText(value) : value;
 	}
 	return out;
 }

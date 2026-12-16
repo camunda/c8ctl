@@ -172,6 +172,37 @@ export function redactUrlsInText(
 	return result.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]*@/gi, "$1***@");
 }
 
+/**
+ * Key names whose value is a credential when a message quotes a
+ * configuration assignment (`clientSecret="…"`, `CAMUNDA_CLIENT_SECRET=…`,
+ * `"password": "…"`).
+ */
+const SECRET_ASSIGNMENT = new RegExp(
+	"(^|[^A-Za-z0-9_])" +
+		"([A-Za-z0-9_.-]*?(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|bearer[_-]?token))" +
+		String.raw`(["']?\s*[=:]\s*)` +
+		// Double-quoted, single-quoted (backslash escapes allowed in both;
+		// an unterminated quote runs to the end of the line), or bare.
+		String.raw`("(?:[^"\\\n]|\\.)*(?:"|$)|'(?:[^'\\\n]|\\.)*(?:'|$)|[^\s"',;&)}\]]+)`,
+	"gim",
+);
+
+/**
+ * Redacts the values of credential-like configuration assignments quoted in
+ * free text. Single- and double-quoted values may contain backslash-escaped
+ * quotes; the quote style is kept and the value becomes `***`. An
+ * unterminated quoted value is redacted to the end of its line (fail closed).
+ */
+export function redactSecretAssignments(text: string): string {
+	return text.replace(
+		SECRET_ASSIGNMENT,
+		(_match, lead: string, key: string, sep: string, value: string) => {
+			const quote = value[0] === '"' || value[0] === "'" ? value[0] : "";
+			return `${lead}${key}${sep}${quote}***${quote}`;
+		},
+	);
+}
+
 /** The `fetch` subset the reachability check uses. */
 export type HeadFetch = (
 	url: string,
