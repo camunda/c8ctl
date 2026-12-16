@@ -90,8 +90,8 @@ describe("UNVERIFIED_SIGNATURE records", () => {
 		);
 	});
 
-	test("are only accepted within the boot that recorded them", () => {
-		const bootTime = 1_700_000_000;
+	test("are only accepted within the exact boot that recorded them", () => {
+		const bootTime = "1700000000.123456";
 		const marker = plugin.unverifiedSignature({ bootTime });
 		assert.ok(plugin.isUnverifiedSignature(marker));
 		assert.ok(plugin.isUnverifiedSignature(plugin.UNVERIFIED_SIGNATURE));
@@ -100,8 +100,26 @@ describe("UNVERIFIED_SIGNATURE records", () => {
 			plugin.unverifiedSignatureAccepted(marker, { bootTime }),
 			unavailable,
 		);
+		// Any other boot, even one second or one microsecond apart, is rejected.
+		for (const other of ["1700000001.123456", "1700000000.123457"]) {
+			assert.strictEqual(
+				plugin.unverifiedSignatureAccepted(marker, { bootTime: other }),
+				false,
+				other,
+			);
+			assert.strictEqual(
+				plugin.unverifiedSignatureFromOtherBoot(marker, { bootTime: other }),
+				true,
+				other,
+			);
+		}
+		// An unreadable boot ID fails closed, and is not proof of another boot.
 		assert.strictEqual(
-			plugin.unverifiedSignatureAccepted(marker, { bootTime: bootTime + 3600 }),
+			plugin.unverifiedSignatureAccepted(marker, { bootTime: null }),
+			false,
+		);
+		assert.strictEqual(
+			plugin.unverifiedSignatureFromOtherBoot(marker, { bootTime: null }),
 			false,
 		);
 		assert.strictEqual(
@@ -114,6 +132,54 @@ describe("UNVERIFIED_SIGNATURE records", () => {
 			plugin.unverifiedSignatureAccepted(`${marker}x`, { bootTime }),
 			false,
 		);
+		// Legacy wall-clock markers (integer seconds) are never accepted.
+		assert.strictEqual(
+			plugin.unverifiedSignatureAccepted(
+				`${plugin.UNVERIFIED_SIGNATURE}:boot=1700000000`,
+				{ bootTime },
+			),
+			false,
+		);
+	});
+
+	test("without a readable boot ID the bare, never-accepted marker is recorded", () => {
+		assert.strictEqual(
+			plugin.unverifiedSignature({ bootTime: null }),
+			plugin.UNVERIFIED_SIGNATURE,
+		);
+	});
+});
+
+describe("currentBootTime", () => {
+	test("reads the exact kernel boot timestamp on macOS/BSD", () => {
+		const read = () =>
+			"{ sec = 1700000000, usec = 42 } Tue Nov 14 22:13:20 2023\n";
+		assert.strictEqual(
+			plugin.currentBootTime({ platform: "darwin", read }),
+			"1700000000.42",
+		);
+		assert.strictEqual(
+			plugin.currentBootTime({ platform: "freebsd", read }),
+			"1700000000.42",
+		);
+	});
+
+	test("is null when unreadable or not needed", () => {
+		assert.strictEqual(
+			plugin.currentBootTime({ platform: "darwin", read: () => null }),
+			null,
+		);
+		assert.strictEqual(
+			plugin.currentBootTime({ platform: "darwin", read: () => "garbage" }),
+			null,
+		);
+		assert.strictEqual(
+			plugin.currentBootTime({
+				platform: "linux",
+				read: () => "{ sec = 1, usec = 2 }",
+			}),
+			null,
+		);
 	});
 });
 
@@ -124,17 +190,20 @@ describe("inside a macOS Seatbelt sandbox", () => {
 	test("ps cannot run; marked records are live, legacy unsigned ones are not", {
 		skip: !canSandbox && "needs macOS sandbox-exec",
 	}, () => {
-		const script = `const p = await import(${JSON.stringify(pluginPath)}); console.log(JSON.stringify([p.processSignatureQueryUnavailable(), p.processStartSignature(process.pid), p.recordedPidIsLive(process.pid, p.unverifiedSignature()), p.recordedPidIsLive(process.pid, undefined), p.recordedPidIsLive(process.pid, "signed-elsewhere"), p.recordedPidIsLive(process.pid, p.UNVERIFIED_SIGNATURE), p.recordedPidIsLive(process.pid, p.unverifiedSignature({ bootTime: p.currentBootTime() - 3600 }))]));`;
+		const script = `const p = await import(${JSON.stringify(pluginPath)}); console.log(JSON.stringify([p.processSignatureQueryUnavailable(), p.processStartSignature(process.pid), p.recordedPidIsLive(process.pid, p.unverifiedSignature()), p.recordedPidIsLive(process.pid, undefined), p.recordedPidIsLive(process.pid, "signed-elsewhere"), p.recordedPidIsLive(process.pid, p.UNVERIFIED_SIGNATURE), p.recordedPidIsLive(process.pid, p.unverifiedSignature({ bootTime: "1.0" }))]));`;
 		const nodeArgs = [process.execPath, "--input-type=module", "-e", script];
 		// Seatbelt cannot nest: when this test already runs sandboxed (ps is
 		// unusable here), run the child directly — it inherits the sandbox.
 		// Decide by the absolute system binary the child will run, not the
 		// caller's PATH (which may lack ps on an unsandboxed runner).
-		const systemPsRuns =
+		// Classify like the production probe: only a failure to START ps means
+		// we are already sandboxed; a timeout or non-zero run does not.
+		const systemPsRuns = !plugin.psSpawnFailed(
 			spawnSync("/bin/ps", ["-o", "pid=", "-p", String(process.pid)], {
 				stdio: "ignore",
 				timeout: 3000,
-			}).error === undefined;
+			}).error,
+		);
 		const [command, ...args] = !systemPsRuns
 			? nodeArgs
 			: [

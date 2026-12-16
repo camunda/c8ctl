@@ -31,7 +31,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { chmod } from 'node:fs/promises';
-import { homedir, arch as osArch, constants as osConstants, platform as osPlatform, uptime as osUptime } from 'node:os';
+import { homedir, arch as osArch, constants as osConstants, platform as osPlatform } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
@@ -2756,21 +2756,45 @@ export function platformSupportsProcessSignature({ platform = osPlatform() } = {
  */
 export const UNVERIFIED_SIGNATURE = 'unverified:no-signature-query';
 
-/** Seconds the boot time derived from uptime may drift between two reads. */
-const BOOT_TIME_TOLERANCE_S = 30;
+const bootIdByPlatform = new Map();
 
-/** This host's boot time in epoch seconds, from the clock and uptime (no subprocess). */
-export function currentBootTime({ now = Date.now(), uptime = osUptime } = {}) {
-  return Math.round(now / 1000 - uptime());
+/**
+ * Parse `sysctl -n kern.boottime` (`{ sec = 1700000000, usec = 123456 } …`)
+ * into an exact boot-session ID, or null when the output is not that shape.
+ */
+export function parseKernBootTime(output) {
+  const match = /\bsec\s*=\s*(\d+)\s*,\s*usec\s*=\s*(\d+)/.exec(typeof output === 'string' ? output : '');
+  return match ? `${match[1]}.${match[2]}` : null;
+}
+
+/**
+ * This host's boot-session ID: the kernel's exact boot timestamp, which (unlike
+ * a value derived from the wall clock and uptime) neither drifts nor moves when
+ * the clock is changed. Null when it cannot be read; callers then fail closed.
+ * Only the `ps`-based platforms (macOS/BSD) need it. Memoized per platform.
+ */
+export function currentBootTime({ platform = osPlatform(), read = readKernBootTime } = {}) {
+  if (platform !== 'darwin' && !platform.endsWith('bsd')) return null;
+  if (read !== readKernBootTime) return parseKernBootTime(read());
+  if (!bootIdByPlatform.has(platform)) bootIdByPlatform.set(platform, parseKernBootTime(read()));
+  return bootIdByPlatform.get(platform);
+}
+
+function readKernBootTime() {
+  // sysctl is not setuid, so a Seatbelt sandbox that blocks /bin/ps can still run it.
+  const result = spawnSync('/usr/sbin/sysctl', ['-n', 'kern.boottime'], { encoding: 'utf-8', timeout: 3000 });
+  return result.error || result.status !== 0 ? null : result.stdout;
 }
 
 /**
  * The marker `cluster start` records for a live PID it could not fingerprint,
  * bound to the boot that created it: after a reboot the number may name an
- * unrelated process, so the marker is only accepted within the same boot.
+ * unrelated process, so the marker is only accepted within the same boot. When
+ * the boot ID cannot be read the bare marker is recorded, which is never
+ * accepted (kept visible, never signalled).
  */
 export function unverifiedSignature({ bootTime = currentBootTime() } = {}) {
-  return `${UNVERIFIED_SIGNATURE}:boot=${bootTime}`;
+  return typeof bootTime === 'string' && bootTime ? `${UNVERIFIED_SIGNATURE}:boot=${bootTime}` : UNVERIFIED_SIGNATURE;
 }
 
 /** True for any deliberately-unsigned marker (bare legacy form included). */
@@ -2778,16 +2802,32 @@ export function isUnverifiedSignature(signature) {
   return typeof signature === 'string' && signature.startsWith(UNVERIFIED_SIGNATURE);
 }
 
+/** The boot ID a marker was recorded in, or null for a bare/malformed marker. */
+function unverifiedSignatureBoot(signature) {
+  if (!isUnverifiedSignature(signature)) return null;
+  const match = /^:boot=(\d+\.\d+)$/.exec(signature.slice(UNVERIFIED_SIGNATURE.length));
+  return match ? match[1] : null;
+}
+
 /**
  * Whether a marked record may be trusted on liveness here: only on a host that
- * cannot query signatures, and only within the boot that recorded it. A marker
- * without a boot, or from another boot, is never accepted (fail closed).
+ * cannot query signatures, and only when the recording boot ID equals this
+ * boot's exactly. A marker without a boot, or an unreadable boot ID, is never
+ * accepted (fail closed).
  */
 export function unverifiedSignatureAccepted(signature, { bootTime = currentBootTime() } = {}) {
   if (!isUnverifiedSignature(signature) || !processSignatureQueryUnavailable()) return false;
-  const match = /^:boot=(-?\d+)$/.exec(signature.slice(UNVERIFIED_SIGNATURE.length));
-  if (!match) return false;
-  return Math.abs(Number(match[1]) - bootTime) <= BOOT_TIME_TOLERANCE_S;
+  const recorded = unverifiedSignatureBoot(signature);
+  return recorded !== null && typeof bootTime === 'string' && recorded === bootTime;
+}
+
+/**
+ * True when a marker provably comes from another boot: both boot IDs are
+ * readable and differ. Its PID cannot be ours, so the record is stale.
+ */
+export function unverifiedSignatureFromOtherBoot(signature, { bootTime = currentBootTime() } = {}) {
+  const recorded = unverifiedSignatureBoot(signature);
+  return recorded !== null && typeof bootTime === 'string' && recorded !== bootTime;
 }
 
 /**
@@ -2924,6 +2964,7 @@ function recordedPidStatus(pid, signature) {
     // `ps`. Such a host can only rely on liveness within the same boot; any
     // other host or boot keeps it visible (never dropped, so the cluster is not
     // stranded) but unsignalled.
+    if (unverifiedSignatureFromOtherBoot(signature)) return 'stale';
     return unverifiedSignatureAccepted(signature) ? 'live' : 'unknown';
   }
   const current = processStartSignature(pid);
@@ -3122,7 +3163,8 @@ function hasUnverifiablePidfileSurvivor(cacheDir, version, signatures) {
       return true;
     }
     if (isUnverifiedSignature(recordedSignature)) {
-      if (unverifiedSignatureAccepted(recordedSignature)) continue;
+      // c8run stop SIGKILLs pidfile PIDs; an unverified identity must only
+      // ever get the direct stop's SIGTERM.
       return true;
     }
 
@@ -3178,9 +3220,10 @@ function revalidatePidfileAttempt(cacheDir, version, pidfileAttempt, previousSig
         continue;
       }
       if (isUnverifiedSignature(expectedSignature)) {
-        // Tracked without an identity (#1393): only a host that cannot query
-        // signatures may accept it on liveness; elsewhere it is unverifiable.
-        if (!unverifiedSignatureAccepted(expectedSignature)) hasUnverifiablePidfile = true;
+        // Tracked without an identity (#1393). `c8run stop` SIGKILLs every
+        // pidfile PID it is handed, so never delegate a live marker-only PID:
+        // the direct stop path signals it with SIGTERM only.
+        hasUnverifiablePidfile = true;
         continue;
       }
 
@@ -3942,14 +3985,39 @@ export async function reapClusterProcesses(cacheDir) {
   }
 
   let reaped = 0;
+  const unconfirmedMarkers = new Set();
   for (const [pid, signature] of targets) {
     // Carry the recorded start signature into termination so each signal is
     // gated on the ORIGINAL identity, not bare numeric liveness (#560).
     if (await terminatePid(pid, { signature })) {
       reaped += 1;
+    } else if (isUnverifiedSignature(signature)) {
+      unconfirmedMarkers.add(pid);
     }
   }
+  if (unconfirmedMarkers.size > 0) revokeUnverifiedMarkers(cacheDir, unconfirmedMarkers);
   return reaped;
+}
+
+/**
+ * After a SIGTERM that did not confirm an unverified PID's exit, its number may
+ * be reused by an unrelated process at any time, so the marker must not
+ * authorise another signal. Keep the record visible (bare marker: 'unknown',
+ * never signalled) so the user is asked to verify ownership instead.
+ */
+function revokeUnverifiedMarkers(cacheDir, pids) {
+  const record = readRunningClusterRecord(cacheDir);
+  if (!record) return;
+  const signatures = { ...(record.signatures ?? {}) };
+  for (const pid of record.pids) {
+    if (pids.has(pid) && isUnverifiedSignature(signatures[pid])) signatures[pid] = UNVERIFIED_SIGNATURE;
+  }
+  const pidfileSurvivors = (record.pidfileSurvivors ?? []).map((survivor) =>
+    pids.has(survivor.pid) && isUnverifiedSignature(survivor.signature)
+      ? { ...survivor, signature: UNVERIFIED_SIGNATURE, signalable: false }
+      : survivor,
+  );
+  writeRunningClusterRecord(cacheDir, { ...record, signatures, pidfileSurvivors });
 }
 
 export function hasRunningClusterPidfiles(cacheDir) {

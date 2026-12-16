@@ -2665,15 +2665,32 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 
 		try {
 			assert.ok(child.pid, "spawned child must have a PID");
-			plugin.writeRunningClusterRecord(
-				tempDir,
-				await liveSelfRecord({ pid: child.pid }),
+			const record = await liveSelfRecord({ pid: child.pid });
+			plugin.writeRunningClusterRecord(tempDir, record);
+			const markerOnly = plugin.isUnverifiedSignature(
+				record.signatures[child.pid],
 			);
 
 			await plugin.stopC8Run({ cacheDir: tempDir, version: "8.9" });
 
-			assert.strictEqual(plugin.isPidAlive(child.pid), false);
-			assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
+			if (!markerOnly) {
+				assert.strictEqual(plugin.isPidAlive(child.pid), false);
+				assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
+			} else {
+				// An unverified identity is never SIGKILLed (#1393): the child
+				// survives, the record stays, and it can no longer be signalled.
+				assert.strictEqual(plugin.isPidAlive(child.pid), true);
+				const kept = plugin.readRunningClusterRecord(tempDir);
+				assert.deepStrictEqual(kept?.pids, [child.pid]);
+				assert.strictEqual(
+					kept?.signatures?.[child.pid],
+					plugin.UNVERIFIED_SIGNATURE,
+				);
+				assert.strictEqual(
+					plugin.recordedPidIsLive(child.pid, kept?.signatures?.[child.pid]),
+					false,
+				);
+			}
 		} finally {
 			if (child.pid && plugin.isPidAlive(child.pid)) {
 				try {
