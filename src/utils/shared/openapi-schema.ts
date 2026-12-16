@@ -181,8 +181,11 @@ function computeSchemaType(doc: Json, s: Json, visiting: Set<unknown>): string {
 				return r ? schemaType(doc, r, visiting) : "object";
 			}),
 		);
+		// An annotation-only member (`{ description }`) does not restrict
+		// the type: `allOf: [{ $ref: Key }, { description }]` is still a Key.
+		types.delete("unknown");
 		const only = types.size === 1 ? [...types][0] : undefined;
-		return only && only !== "unknown" ? only : "object";
+		return only ?? "object";
 	}
 	const variants: unknown = Array.isArray(s.oneOf) ? s.oneOf : s.anyOf;
 	if (Array.isArray(variants)) {
@@ -192,6 +195,8 @@ function computeSchemaType(doc: Json, s: Json, visiting: Set<unknown>): string {
 				return r ? schemaType(doc, r, visiting) : "object";
 			}),
 		);
+		// A `{ type: "null" }` variant only makes the value nullable.
+		if (types.size > 1) types.delete("null");
 		return types.size === 1 ? [...types][0] : "union";
 	}
 	return "unknown";
@@ -276,6 +281,9 @@ export function schemaFields(
 			name,
 			type: resolved ? schemaType(doc, resolved) : "object",
 			required: shape.required.has(name),
+			// Always stated, so a field tree from before nullability was
+			// recorded (no `nullable`) can be told from a non-nullable field.
+			nullable: resolved ? schemaNullable(doc, resolved) : prop !== false,
 			...(description && { description: description.trim() }),
 			...(addedInVersion && { addedInVersion }),
 			...(fields && fields.length > 0 && { fields }),
@@ -291,10 +299,100 @@ export function schemaFields(
 export function withoutFieldVersions(
 	fields: readonly ApiSchemaField[],
 ): ApiSchemaField[] {
-	return fields.map(({ addedInVersion: _, fields: nested, ...f }) => ({
-		...f,
-		...(nested && { fields: withoutFieldVersions(nested) }),
-	}));
+	// A response tree states only `nullable: true`, as before.
+	return fields.map(
+		({ addedInVersion: _, fields: nested, nullable, ...f }) => ({
+			...f,
+			...(nullable === true && { nullable }),
+			...(nested && { fields: withoutFieldVersions(nested) }),
+		}),
+	);
+}
+
+/** Completed nullability results per spec document, keyed by schema. */
+const nullableMemo = new WeakMap<object, WeakMap<object, boolean>>();
+
+/** Whether a resolved schema also takes JSON `null`. */
+export function schemaNullable(doc: Json, s: Json): boolean {
+	let memo = nullableMemo.get(doc);
+	if (!memo) {
+		memo = new WeakMap();
+		nullableMemo.set(doc, memo);
+	}
+	return nullableWalk(doc, s, { visiting: new Set(), memo, cuts: 0 });
+}
+
+interface NullableWalk {
+	visiting: Set<unknown>;
+	memo: WeakMap<object, boolean>;
+	/** Times a schema already on the path ended the recursion. */
+	cuts: number;
+}
+
+function nullableWalk(doc: Json, s: Json, w: NullableWalk): boolean {
+	// An enum or const without null refuses it, even beside a null type
+	// or `nullable: true`, which only adds null to `type`.
+	if (Array.isArray(s.enum) && !s.enum.includes(null)) return false;
+	if ("const" in s && s.const !== null) return false;
+	if (s.nullable === true) return true;
+	if (s.type === "null") return true;
+	if (Array.isArray(s.type)) return s.type.includes("null");
+	// An OpenAPI 3.1 value constraint: null passes only when listed.
+	if ("const" in s) return s.const === null && s.type === undefined;
+	if (Array.isArray(s.enum))
+		return s.type === undefined && s.enum.includes(null);
+	if (s.type !== undefined) return false;
+	// An unconstrained schema (`{}` or annotations only) takes any value.
+	if (
+		!["oneOf", "anyOf", "allOf", "not", "properties", "items"].some(
+			(k) => k in s,
+		)
+	)
+		return true;
+	const known = w.memo.get(s);
+	if (known !== undefined) return known;
+	// A schema already on the path ends the recursion.
+	if (w.visiting.has(s)) {
+		w.cuts++;
+		return false;
+	}
+	w.visiting.add(s);
+	const cutsBefore = w.cuts;
+	let result = false;
+	try {
+		const takesNull = (v: unknown): boolean => {
+			// Boolean schemas: `true` takes any value, `false` none.
+			if (typeof v === "boolean") return v;
+			const r = resolveSchema(doc, v, []);
+			return r !== undefined && nullableWalk(doc, r, w);
+		};
+		// null must satisfy a variant and every `allOf` member; an
+		// annotation-only member (`{ description }`) takes any value. A
+		// schema with neither (`properties`, `items`, `not`) refuses it.
+		const variants: unknown = Array.isArray(s.oneOf) ? s.oneOf : s.anyOf;
+		const allOf: unknown = s.allOf;
+		// `not` takes null when its schema refuses it.
+		const hasNot = "not" in s;
+		const notOk = !hasNot || !takesNull(s.not);
+		// `not` alone does not open a schema that `properties` or
+		// `items` already close to null.
+		const shaped = "properties" in s || "items" in s;
+		result =
+			(Array.isArray(variants) ||
+				Array.isArray(allOf) ||
+				(hasNot && !shaped)) &&
+			notOk &&
+			(!Array.isArray(variants) || variants.some(takesNull)) &&
+			(!Array.isArray(allOf) || allOf.every(takesNull));
+	} finally {
+		w.visiting.delete(s);
+	}
+	// A result that depended on a cut recursion depends on the path, so
+	// only a result reached without one is kept (under `not` a cut can
+	// turn into true, so neither value is safe to keep). Shared branches are
+	// then evaluated once, not once per path that reaches them.
+	if (w.cuts === cutsBefore) w.memo.set(s, result);
+	return result;
 }
 
 /** The documentation of a parameter object. */
