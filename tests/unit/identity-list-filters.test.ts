@@ -1,5 +1,5 @@
 /**
- * Regression for #1250: `list <identity resource>` applies its filter flags
+ * Regression: `list <identity resource>` applies its filter flags
  * the same way `search` does, instead of dropping them.
  */
 
