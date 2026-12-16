@@ -135,6 +135,10 @@ function scenarioCommands(scenario: Scenario): string[] {
 /** Whether a scenario exercises the command a dispatch key names. */
 function exercisesKey(scenario: Scenario, key: string): boolean {
 	const [verb, resource] = key.split(":");
+	// A verb-wide key (`cluster-api:`, `hub:`) dispatches every command with
+	// that verb; the coverage map does not list these generated commands, so
+	// match the verb the command line names directly.
+	if (resource === "" && usesPlugin(scenario, verb)) return true;
 	return scenarioCommands(scenario).some((cmd) =>
 		coverageOfCommand(cmd).some((entry) => {
 			const command = entry.split(" ")[0];
