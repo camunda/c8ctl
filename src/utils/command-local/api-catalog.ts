@@ -583,7 +583,7 @@ export function versionedInputs(
 	const out: ApiVersionedInput[] = [];
 	// A query parameter bound to a positional (no path parameter of its name).
 	for (const name of command.positionals) {
-		if (!used.params || !Object.hasOwn(used.params, name)) continue;
+		if (used.params?.[name] === undefined) continue;
 		if (command.params.some((p) => p.name === name && p.in === "path")) {
 			continue;
 		}

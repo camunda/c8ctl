@@ -191,6 +191,13 @@ describe("field-level addedInVersion in the catalog", () => {
 		assert.deepStrictEqual(
 			versionedInputs(bound, { query: {}, params: { code: "x", id: "1" } }),
 			[{ label: "<code>", addedInVersion: "8.12" }],
+		); // An omitted positional is an own key with the value undefined.
+		assert.deepStrictEqual(
+			versionedInputs(bound, {
+				query: {},
+				params: { code: undefined, id: "1" },
+			}),
+			[],
 		);
 	});
 
