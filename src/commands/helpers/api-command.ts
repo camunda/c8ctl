@@ -24,6 +24,7 @@ import {
 	type ApiCommand,
 	isRefreshableApiCatalog,
 	isVersionNewer,
+	sanitizeTerminalText,
 	versionedInputs,
 } from "../../utils/index.ts";
 
@@ -561,9 +562,8 @@ async function warnNewerFields(
 	const product = descriptor.catalog.versionProduct;
 	for (const u of used) {
 		if (isVersionNewer(u.addedInVersion, server) !== true) continue;
-		ctx.logger.warn(
-			`${u.label} needs ${product ? `${product} ` : "version "}${u.addedInVersion} or later; the cluster runs ${server}. It may reject or ignore it.`,
-		);
+		const warning = `${u.label} needs ${product ? `${product} ` : "version "}${u.addedInVersion} or later; the cluster runs ${server}. It may reject or ignore it.`;
+		ctx.logger.warn(sanitizeTerminalText(warning));
 	}
 }
 

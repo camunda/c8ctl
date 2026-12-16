@@ -164,6 +164,19 @@ describe("API catalog refresh", () => {
 					return;
 				}
 				res.setHeader("content-type", "application/json");
+				if (req.url === "/v2/topology") {
+					res.end(
+						JSON.stringify({
+							brokers: [],
+							clusterSize: 1,
+							partitionsCount: 1,
+							replicationFactor: 1,
+							gatewayVersion: "8.9.0",
+							lastCompletedChangeId: "-1",
+						}),
+					);
+					return;
+				}
 				if (req.url === "/v3/api-docs/swagger-config") {
 					res.end(
 						JSON.stringify({
@@ -327,6 +340,29 @@ describe("API catalog refresh", () => {
 				["sort", "8.11"],
 			],
 		);
+	});
+
+	test("version warnings sanitize escape sequences from refreshed spec metadata", async () => {
+		const terminalSpec = join(dir, "rest-api-terminal.yaml");
+		const spec = readFileSync(FIXTURE, "utf8").replace(
+			'addedInVersion: "8.11"',
+			'addedInVersion: "99.0\\u001b]52;c;clipboard\\u0007"',
+		);
+		writeFileSync(terminalSpec, spec);
+		await ok("cluster-api", "refresh", "--spec", terminalSpec);
+		const result = await ok(
+			"cluster-api",
+			"widgets",
+			"search",
+			"--body",
+			'{"sort":["name"]}',
+		);
+		assert.match(
+			result.stdout + result.stderr,
+			/body field 'sort' needs Camunda 99\.0/,
+		);
+		assert.ok(!result.stdout.includes("\u001b"));
+		assert.ok(!result.stdout.includes("\u0007"));
 	});
 
 	test("a refreshed operation is sent raw to the profile's REST base", async () => {

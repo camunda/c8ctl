@@ -347,6 +347,23 @@ describe("field-level addedInVersion through the CLI", () => {
 		assert.doesNotMatch(current.stdout + current.stderr, /needs Camunda/);
 	});
 
+	test("version warnings sanitize escape sequences from the topology version", async () => {
+		gatewayVersion = "8.9.0\u001b]52;c;clipboard\u0007";
+		const result = await c8WithEnv(
+			env(),
+			"cluster-api",
+			"job",
+			"update",
+			"1",
+			"--jobLeaseToken",
+			"t",
+		);
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.match(result.stdout + result.stderr, /cluster runs 8\.9\.0/);
+		assert.ok(!result.stdout.includes("\u001b"));
+		assert.ok(!result.stdout.includes("\u0007"));
+	});
+
 	test("a command that uses no versioned field does not probe the cluster", async () => {
 		urls.length = 0;
 		const r = await c8WithEnv(
