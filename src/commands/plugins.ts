@@ -936,14 +936,14 @@ function addPluginIfFound(
 	}
 }
 
+/** Archive file suffixes npm installs as a packed package. */
+const ARCHIVE_SUFFIX = /\.(?:tgz|tzst|tar|tar\.gz|tar\.zst)$/i;
+
 /**
  * Whether a positional `load plugin` value names its package (`foo`,
  * `@s/foo@1`, `alias@npm:real@1`) rather than a source npm resolves to an
  * unknown package (a path, a tarball, `github:org/repo`, `org/repo`).
  */
-/** Archive file suffixes npm installs as a packed package. */
-const ARCHIVE_SUFFIX = /\.(?:tgz|tzst|tar|tar\.gz|tar\.zst)$/i;
-
 function isPackageNameSpec(spec: string): boolean {
 	if (parseNpmAliasSource(spec)) return true;
 	const name = stripVersionSuffix(spec);
