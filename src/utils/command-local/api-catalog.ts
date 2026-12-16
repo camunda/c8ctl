@@ -554,10 +554,23 @@ export function versionedInputs(
 	command: ApiCommand,
 	used: {
 		readonly query: Readonly<Record<string, unknown>>;
+		/** Positional values by name (path, or a query parameter they bind). */
+		readonly params?: Readonly<Record<string, unknown>>;
 		readonly body?: Readonly<Record<string, unknown>>;
 	},
 ): ApiVersionedInput[] {
 	const out: ApiVersionedInput[] = [];
+	// A query parameter bound to a positional (no path parameter of its name).
+	for (const name of command.positionals) {
+		if (!used.params || !Object.hasOwn(used.params, name)) continue;
+		if (command.params.some((p) => p.name === name && p.in === "path")) {
+			continue;
+		}
+		const v = command.params.find(
+			(p) => p.name === name && p.in === "query",
+		)?.addedInVersion;
+		if (v) out.push({ label: `<${name}>`, addedInVersion: v });
+	}
 	for (const q of command.queryFlags) {
 		if (!Object.hasOwn(used.query, q.param)) continue;
 		const v = command.params.find(

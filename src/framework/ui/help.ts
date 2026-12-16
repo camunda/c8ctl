@@ -17,6 +17,7 @@ import {
 	describeCatalogOrigin,
 	hubApiCatalog,
 	isRefreshableApiCatalog,
+	isVersionNewer,
 	sanitizeTerminalText,
 } from "../../utils/index.ts";
 import {
@@ -1609,6 +1610,39 @@ export function apiEntryJson(
 	};
 }
 
+/**
+ * The body field versions `bodyFields` cannot show: nested fields (and any
+ * top-level field without a flag), as `nestedBodyFieldsAddedInVersion`.
+ * A field no newer than its parent (or its operation) is left out.
+ */
+function nestedFieldVersions(c: ApiCommand) {
+	const versions = c.bodyFieldVersions ?? {};
+	const shown = new Set(
+		c.bodyFlags.filter((f) => f.addedInVersion).map((f) => f.field),
+	);
+	// The version a field inherits: its nearest versioned parent's, else the
+	// operation's. A field no newer than that says nothing new.
+	const inherited = (path: string): string | undefined => {
+		for (
+			let i = path.lastIndexOf(".");
+			i > 0;
+			i = path.lastIndexOf(".", i - 1)
+		) {
+			const v = versions[path.slice(0, i)];
+			if (v) return v;
+		}
+		return c.addedInVersion;
+	};
+	const rest = Object.entries(versions).filter(([path, v]) => {
+		if (shown.has(path)) return false;
+		const floor = inherited(path);
+		return !floor || isVersionNewer(v, floor) !== false;
+	});
+	return rest.length > 0
+		? { nestedBodyFieldsAddedInVersion: Object.fromEntries(rest) }
+		: {};
+}
+
 /** A positional's parameter: a path parameter, else a query parameter it binds. */
 function positionalDoc(c: ApiCommand, name: string) {
 	return (
@@ -1627,7 +1661,7 @@ function queryFlagsOf(c: ApiCommand) {
 }
 
 /** The full operation detail for `--help --json` on one command. */
-function apiDetailJson(c: ApiCommand) {
+export function apiDetailJson(c: ApiCommand) {
 	return {
 		parameters: c.positionals
 			.map((name) => {
@@ -1662,6 +1696,7 @@ function apiDetailJson(c: ApiCommand) {
 			...(f.description && { description: f.description }),
 			...(f.addedInVersion && { addedInVersion: f.addedInVersion }),
 		})),
+		...nestedFieldVersions(c),
 		...(c.response && { response: c.response }),
 		bodyPrecedence: "--body wins over body field flags on conflict",
 		fields:

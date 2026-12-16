@@ -11,6 +11,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
+import { apiDetailJson } from "../../src/framework/index.ts";
 import {
 	type ApiSpecOperation,
 	createApiCatalog,
@@ -120,6 +121,13 @@ describe("field-level addedInVersion in the catalog", () => {
 		});
 	});
 
+	test("operation JSON help keeps nested field versions", () => {
+		assert.deepStrictEqual(
+			apiDetailJson(command).nestedBodyFieldsAddedInVersion,
+			{ "shape.sides": "8.9" },
+		);
+	});
+
 	test("versionedInputs lists only the used fields that state a version", () => {
 		assert.deepStrictEqual(
 			versionedInputs(command, {
@@ -149,6 +157,23 @@ describe("field-level addedInVersion in the catalog", () => {
 		assert.deepStrictEqual(
 			versionedInputs(command, { query: {}, body: { sides: 3 } }),
 			[],
+		);
+	});
+
+	test("versionedInputs checks query parameters bound to positionals", () => {
+		const bound = {
+			...command,
+			positionals: ["code", "id"],
+			params: [
+				...command.params,
+				{ name: "code", in: "query", addedInVersion: "8.12" },
+				{ name: "id", in: "path", addedInVersion: "8.12" },
+				{ name: "id", in: "query", addedInVersion: "8.12" },
+			],
+		} satisfies typeof command;
+		assert.deepStrictEqual(
+			versionedInputs(bound, { query: {}, params: { code: "x", id: "1" } }),
+			[{ label: "<code>", addedInVersion: "8.12" }],
 		);
 	});
 
@@ -232,6 +257,7 @@ describe("field-level addedInVersion through the CLI", () => {
 			help.stdout,
 			/"name":\s?"jobLeaseToken",[^}]*"addedInVersion":\s?"8\.10"/,
 		);
+		assert.match(help.stdout, /"name":\s?"jobLeaseToken"/);
 		const catalog = await c8WithEnv(env(), "cluster-api", "catalog");
 		assert.strictEqual(catalog.status, 0, catalog.stderr);
 		const entries = parseJson(catalog);
