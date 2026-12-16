@@ -7,6 +7,7 @@ import {
 	classifyClusterError,
 	clusterErrorCode,
 	displayUrl,
+	isCredentialRejected,
 	redactUrlsInText,
 } from "../../src/core/index.ts";
 import { c8WithOptions } from "../utils/cli.ts";
@@ -127,6 +128,30 @@ describe("clusterErrorCode for SDK auth failures", () => {
 			clusterErrorCode(new DOMException("aborted", "AbortError")),
 			"unknown",
 		);
+	});
+
+	test("an AbortError beside (not under) an auth wrapper stays unknown", () => {
+		const authOnly = Object.assign(new Error("auth"), {
+			name: "AuthSdkError",
+			code: "SOME_AUTH_FAILURE",
+		});
+		const sibling = new AggregateError([
+			authOnly,
+			new DOMException("aborted", "AbortError"),
+		]);
+		assert.equal(clusterErrorCode(sibling), "unknown");
+	});
+
+	test("a 401 beside (not under) an auth wrapper is not credential-rejected", () => {
+		const authOnly = Object.assign(new Error("auth"), {
+			name: "AuthSdkError",
+			code: "SOME_AUTH_FAILURE",
+		});
+		const sibling = new AggregateError([
+			authOnly,
+			Object.assign(new Error("http"), { status: 401 }),
+		]);
+		assert.equal(isCredentialRejected(sibling), false);
 	});
 
 	test("nested AggregateError with network codes is connection-failed", () => {

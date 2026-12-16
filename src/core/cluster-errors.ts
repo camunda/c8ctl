@@ -95,11 +95,22 @@ function causeChain(error: unknown): Record<string, unknown>[] {
 	return chain;
 }
 
-/** Whether the chain has an SDK auth wrapper. */
-function isAuthWrapped(chain: Record<string, unknown>[]): boolean {
-	return chain.some(
-		(link) => link.name === "AuthSdkError" || link.name === "CamundaAuthError",
-	);
+function isAuthWrapper(link: Record<string, unknown>): boolean {
+	return link.name === "AuthSdkError" || link.name === "CamundaAuthError";
+}
+
+/**
+ * Whether a link matching `test` sits under an SDK auth wrapper (the
+ * wrapper itself or its descendants). A sibling branch of an aggregate
+ * that is not under the wrapper does not count.
+ */
+function someUnderAuthWrapper(
+	chain: Record<string, unknown>[],
+	test: (link: Record<string, unknown>) => boolean,
+): boolean {
+	return chain
+		.filter(isAuthWrapper)
+		.some((wrapper) => causeChain(wrapper).some(test));
 }
 
 /**
@@ -111,9 +122,7 @@ function isAuthWrapped(chain: Record<string, unknown>[]): boolean {
 function isDeadlineAbort(error: unknown): boolean {
 	const chain = causeChain(error);
 	if (chain.some((link) => link.name === "TimeoutError")) return true;
-	return (
-		isAuthWrapped(chain) && chain.some((link) => link.name === "AbortError")
-	);
+	return someUnderAuthWrapper(chain, (link) => link.name === "AbortError");
 }
 
 /**
@@ -177,8 +186,8 @@ const CREDENTIAL_ERROR_CODES = new Set([
  */
 export function isCredentialRejected(error: unknown): boolean {
 	const chain = causeChain(error);
-	if (!isAuthWrapped(chain)) return false;
-	return chain.some(
+	return someUnderAuthWrapper(
+		chain,
 		(link) =>
 			(typeof link.status === "number" &&
 				REJECTED_TOKEN_STATUSES.has(link.status)) ||
