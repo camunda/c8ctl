@@ -1784,6 +1784,10 @@ describe("extension lifecycle through the CLI", () => {
 										closed: { enum: ["x", "y"] },
 										fixed: { const: "x" },
 										picky: { type: ["object", "null"], enum: [{ a: 1 }] },
+										negated: { not: { type: "string" } },
+										notnull: { not: { type: ["string", "null"] } },
+										truthy: true,
+										allyes: { allOf: [true, {}] },
 									},
 								},
 							},
@@ -1820,6 +1824,10 @@ describe("extension lifecycle through the CLI", () => {
 			[["red", "--choice", "null"], { name: "red", choice: null }],
 			[["red", "--nothing", "null"], { name: "red", nothing: null }],
 			[["red", "--either", "null"], { name: "red", either: null }],
+			// A negation that refuses null, and boolean `true` schemas, take it.
+			[["red", "--negated", "null"], { name: "red", negated: null }],
+			[["red", "--truthy", "null"], { name: "red", truthy: null }],
+			[["red", "--allyes", "null"], { name: "red", allyes: null }],
 			// JSON input carries null to a nullable scalar field.
 			[["red", "--body", '{"count":null}'], { name: "red", count: null }],
 			// The positional fills its body field, over --body.
@@ -1858,6 +1866,7 @@ describe("extension lifecycle through the CLI", () => {
 			["--closed", /--closed does not take null/],
 			["--fixed", /--fixed does not take null/],
 			["--picky", /--picky does not take null/],
+			["--notnull", /--notnull does not take null/],
 		] as const) {
 			const res = await run("widgets", "labels", "create", "red", flag, "null");
 			assert.strictEqual(res.status, 1, flag);
@@ -1893,6 +1902,10 @@ describe("extension lifecycle through the CLI", () => {
 				"closed",
 				"fixed",
 				"picky",
+				"negated",
+				"notnull",
+				"truthy",
+				"allyes",
 			],
 		);
 	});

@@ -286,8 +286,10 @@ function bodyFlagValue(f: ApiBodyFlag, raw: string): unknown {
 		}
 	}
 	const parsed = parseExactJson(raw, f.flag);
-	// JSON null is accepted only where the schema allows it.
-	if (parsed === null && f.nullable !== true) {
+	// JSON null is refused only where the schema is known to refuse it; a
+	// flag from a field tree cached before nullability was recorded keeps
+	// accepting it.
+	if (parsed === null && f.nullable === false) {
 		throw invalid(`--${f.flag} does not take null`, f.flag);
 	}
 	return parsed;

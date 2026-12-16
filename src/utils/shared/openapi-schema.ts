@@ -281,7 +281,9 @@ export function schemaFields(
 			name,
 			type: resolved ? schemaType(doc, resolved) : "object",
 			required: shape.required.has(name),
-			...(resolved && schemaNullable(doc, resolved) && { nullable: true }),
+			// Always stated, so a field tree from before nullability was
+			// recorded (no `nullable`) can be told from a non-nullable field.
+			nullable: resolved ? schemaNullable(doc, resolved) : prop !== false,
 			...(description && { description: description.trim() }),
 			...(addedInVersion && { addedInVersion }),
 			...(fields && fields.length > 0 && { fields }),
@@ -297,10 +299,14 @@ export function schemaFields(
 export function withoutFieldVersions(
 	fields: readonly ApiSchemaField[],
 ): ApiSchemaField[] {
-	return fields.map(({ addedInVersion: _, fields: nested, ...f }) => ({
-		...f,
-		...(nested && { fields: withoutFieldVersions(nested) }),
-	}));
+	// A response tree states only `nullable: true`, as before.
+	return fields.map(
+		({ addedInVersion: _, fields: nested, nullable, ...f }) => ({
+			...f,
+			...(nullable === true && { nullable }),
+			...(nested && { fields: withoutFieldVersions(nested) }),
+		}),
+	);
 }
 
 /** Completed nullability results per spec document, keyed by schema. */
@@ -355,6 +361,8 @@ function nullableWalk(doc: Json, s: Json, w: NullableWalk): boolean {
 	let result = false;
 	try {
 		const takesNull = (v: unknown): boolean => {
+			// Boolean schemas: `true` takes any value, `false` none.
+			if (typeof v === "boolean") return v;
 			const r = resolveSchema(doc, v, []);
 			return r !== undefined && nullableWalk(doc, r, w);
 		};
@@ -363,8 +371,12 @@ function nullableWalk(doc: Json, s: Json, w: NullableWalk): boolean {
 		// schema with neither (`properties`, `items`, `not`) refuses it.
 		const variants: unknown = Array.isArray(s.oneOf) ? s.oneOf : s.anyOf;
 		const allOf: unknown = s.allOf;
+		// `not` takes null when its schema refuses it.
+		const hasNot = "not" in s;
+		const notOk = !hasNot || !takesNull(s.not);
 		result =
-			(Array.isArray(variants) || Array.isArray(allOf)) &&
+			(Array.isArray(variants) || Array.isArray(allOf) || hasNot) &&
+			notOk &&
 			(!Array.isArray(variants) || variants.some(takesNull)) &&
 			(!Array.isArray(allOf) || allOf.every(takesNull));
 	} finally {

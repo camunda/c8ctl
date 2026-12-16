@@ -120,7 +120,10 @@ export interface ApiBodyFlag {
 	readonly type: string;
 	readonly required: boolean;
 	readonly description?: string;
-	/** True when the field also takes JSON `null` (from JSON input only). */
+	/**
+	 * Whether the field also takes JSON `null`; undefined when unknown (a
+	 * field tree cached before it was recorded), which accepts null.
+	 */
 	readonly nullable?: boolean;
 	/** True when the flag takes JSON (objects, arrays, unions). */
 	readonly json: boolean;
@@ -306,7 +309,9 @@ function bodyFlagsOf(
 			type: f.type,
 			required: f.required,
 			...(f.description && { description: f.description }),
-			...(f.nullable === true && { nullable: true }),
+			// Unknown (undefined) for a field tree cached before nullability
+			// was recorded: such a flag keeps accepting null, as before.
+			...(f.nullable !== undefined && { nullable: f.nullable }),
 			json: !SCALAR_TYPES.has(f.type),
 			...(f.addedInVersion && { addedInVersion: f.addedInVersion }),
 		});
