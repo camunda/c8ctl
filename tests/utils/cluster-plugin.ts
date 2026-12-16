@@ -202,6 +202,19 @@ export function mockProcessExecutablePaths(
 export const SIGNATURE_DEADLINE_MS = 120_000;
 
 /**
+ * Whether this host can read process start signatures. False inside a macOS
+ * Seatbelt sandbox, where setuid `/bin/ps` cannot run (#1393). Tests of the
+ * fingerprinting-platform branches (which fake `os.platform` and `ps`) skip
+ * when it is false, because the plugin then takes the liveness-only path.
+ */
+export const HOST_CAN_FINGERPRINT = plugin.platformSupportsProcessSignature();
+
+/** Skip reason for tests that need {@link HOST_CAN_FINGERPRINT}. */
+export const NO_FINGERPRINT_SKIP =
+	!HOST_CAN_FINGERPRINT &&
+	"this host cannot read process start signatures (e.g. a macOS sandbox, #1393)";
+
+/**
  * Build a durable running-cluster record for a live PID that `recordedPidIsLive`
  * accepts on BOTH fingerprinting and non-fingerprinting platforms. Since #568 a
  * record entry on a fingerprinting platform MUST carry a start signature to be

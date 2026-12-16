@@ -9,7 +9,7 @@
  *   c8ctl cluster stop  [<version>]
  */
 
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -2732,23 +2732,58 @@ export function isPidAlive(pid) {
 }
 
 /**
+ * True on platforms where `processStartSignature()` can produce a real
+ * fingerprint (Linux, macOS/BSD, Windows) AND this host can actually run the
+ * query. On any other platform no PID can be fingerprinted, so callers must
+ * degrade to a liveness-only reuse guard rather than dropping
+ * otherwise-trackable PIDs (#560).
+ *
+ * macOS/BSD fingerprint with `ps`, which is setuid root on macOS. A process in
+ * a macOS Seatbelt sandbox (`sandbox-exec`, as coding agents run commands)
+ * cannot exec a setuid binary under any profile, so there `ps` never starts
+ * and every signature would be null. Treating such a host as fingerprinting
+ * made live records 'unknown' (never signalled) or 'stale', stranding clusters
+ * started there (#1393). So probe once whether `ps` can be spawned at all.
+ *
+ * `platform` and `probe` are injectable for tests; the default probe is
+ * memoized for the life of the process.
+ */
+export function platformSupportsProcessSignature({ platform = osPlatform(), probe = psCanSpawn } = {}) {
+  if (platform === 'linux' || platform === 'win32') return true;
+  if (platform === 'darwin' || platform.endsWith('bsd')) return probe();
+  return false;
+}
+
+let psSpawnable;
+
+/**
+ * Whether `ps` can be spawned on this host, memoized. Only a failure to start
+ * the program (EPERM/EACCES: sandboxed setuid exec; ENOENT: no `ps`) counts as
+ * unavailable; a slow or non-zero run still means signatures can be read.
+ */
+function psCanSpawn() {
+  if (psSpawnable === undefined) {
+    const result = spawnSync('ps', ['-o', 'pid=', '-p', String(process.pid)], { stdio: 'ignore', timeout: 3000 });
+    psSpawnable = !psSpawnFailed(result.error);
+  }
+  return psSpawnable;
+}
+
+/** True when `error` (from spawnSync) means the program could not be started. */
+export function psSpawnFailed(error) {
+  return (
+    error !== undefined &&
+    (hasErrorCode(error, 'EPERM') || hasErrorCode(error, 'EACCES') || hasErrorCode(error, 'ENOENT'))
+  );
+}
+
+/**
  * A best-effort, platform-native "start signature" for a PID — enough to tell
  * the ORIGINAL process apart from an unrelated one that reused the same numeric
  * PID after the original exited. Returns a stable string, or null when the
  * platform/environment gives us nothing to fingerprint with (in which case
  * callers fall back to a liveness-only check). Never throws.
  */
-/**
- * True on platforms where `processStartSignature()` can produce a real
- * fingerprint (Linux, macOS/BSD, Windows). On any other platform no PID can be
- * fingerprinted, so callers must degrade to a liveness-only reuse guard rather
- * than dropping otherwise-trackable PIDs (#560).
- */
-export function platformSupportsProcessSignature() {
-  const platform = osPlatform();
-  return platform === 'linux' || platform === 'darwin' || platform.endsWith('bsd') || platform === 'win32';
-}
-
 export function processStartSignature(pid) {
   if (!Number.isInteger(pid) || pid <= 0) {
     return null;
@@ -2835,7 +2870,11 @@ function recordedPidStatus(pid, signature) {
   const current = processStartSignature(pid);
   if (current === null) {
     // Unknown identity stays visible to status/stop, but is never signalable.
-    return platformSupportsProcessSignature() ? 'unknown' : 'live';
+    // A recorded signature is only ever written where fingerprinting works, so
+    // it stays unknown even on a host that cannot read signatures now (a
+    // record signed outside a macOS sandbox, checked inside one, #1393):
+    // liveness alone cannot rule out a reused PID there.
+    return 'unknown';
   }
   return current === signature ? 'live' : 'stale';
 }

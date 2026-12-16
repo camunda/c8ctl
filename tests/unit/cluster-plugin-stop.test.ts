@@ -20,6 +20,7 @@ import {
 	installNetworkGuard,
 	liveSelfRecord,
 	mockProcessExecutablePaths,
+	NO_FINGERPRINT_SKIP,
 	plugin,
 	READY_THEN_IDLE,
 	SIGNATURE_DEADLINE_MS,
@@ -630,7 +631,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 	});
 
 	test("does not pass an unverified survivor pidfile to c8run when its signature is unavailable", {
-		skip: process.platform === "win32",
+		skip: process.platform === "win32" || NO_FINGERPRINT_SKIP,
 	}, async () => {
 		const replacement = spawnIdleNode();
 		const originalPlatform = os.platform;
@@ -946,7 +947,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 	});
 
 	test("blocks retrying an unsigned pidfile survivor while its launcher remains available", {
-		skip: process.platform === "win32",
+		skip: process.platform === "win32" || NO_FINGERPRINT_SKIP,
 	}, async () => {
 		const survivor = spawnIdleNode();
 		const originalPlatform = os.platform;
@@ -1052,7 +1053,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 	});
 
 	test("revalidates later-version pidfiles against the captured identity before launch", {
-		skip: process.platform === "win32",
+		skip: process.platform === "win32" || NO_FINGERPRINT_SKIP,
 	}, async () => {
 		const first = spawnIdleNode();
 		const second = spawnIdleNode();
@@ -1913,7 +1914,7 @@ describe("Cluster Plugin – stopC8Run", () => {
 	}
 
 	test("continues after a reused PID makes c8run stop a no-op", {
-		skip: process.platform === "win32",
+		skip: process.platform === "win32" || NO_FINGERPRINT_SKIP,
 	}, async () => {
 		const runningBinaryDir = join(tempDir, "c8run-8.10.5", "c8run-8.10.5");
 		const unrelatedChild = spawnIdleNode();
@@ -2768,11 +2769,19 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 				false,
 			);
 		} else {
-			// Platform cannot fingerprint (e.g. unsupported OS): degrade to a
-			// liveness-only check so a real orphan is never stranded.
+			// Host cannot fingerprint (unsupported OS, or a macOS sandbox where
+			// `ps` cannot run, #1393): an unsigned record degrades to a
+			// liveness-only check so a real orphan is never stranded…
+			assert.strictEqual(
+				plugin.recordedPidIsLive(process.pid, undefined),
+				true,
+			);
+			// …but a recorded signature that cannot be verified is never trusted:
+			// it was written where fingerprinting worked, and liveness alone
+			// cannot rule out a reused PID.
 			assert.strictEqual(
 				plugin.recordedPidIsLive(process.pid, "unverifiable"),
-				true,
+				false,
 			);
 		}
 		// A dead PID is never live, regardless of any recorded signature.
@@ -2881,7 +2890,7 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 	});
 
 	test("does not reap a recorded PID when its current signature cannot be read", {
-		skip: process.platform === "win32",
+		skip: process.platform === "win32" || NO_FINGERPRINT_SKIP,
 	}, async () => {
 		const child = spawnIdleNode();
 		const originalPlatform = os.platform;
@@ -3224,7 +3233,13 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 	// CI-supported platform (Linux, macOS, Windows), so the record-building path
 	// omits un-fingerprintable PIDs rather than degrading to liveness-only.
 	test("platformSupportsProcessSignature is true on supported platforms", () => {
-		assert.strictEqual(plugin.platformSupportsProcessSignature(), true);
+		// Every supported platform fingerprints once its signature query can run;
+		// a host where `ps` cannot be started (macOS sandbox, #1393) is covered in
+		// cluster-plugin-signature-probe.test.ts.
+		assert.strictEqual(
+			plugin.platformSupportsProcessSignature({ probe: () => true }),
+			true,
+		);
 	});
 
 	// #560 — deterministic coverage for the null-signature branch: a PID that is
