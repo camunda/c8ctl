@@ -474,7 +474,7 @@ describe("Test workflow immutable automation path", () => {
 			job("integration-test"),
 			/camunda: \['8\.8', '8\.9', '8\.10', 'alpha'\]/,
 		);
-		// The alpha leg never runs on agentic runs (#1189), so the
+		// The alpha leg never runs on agentic runs, so the
 		// required Integration Test checks stay 8.8/8.9/8.10.
 		assert.match(
 			job("integration-test"),

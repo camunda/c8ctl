@@ -69,7 +69,7 @@ describe("CI Camunda version matrix (#566)", () => {
 
 			const pinned = pin[1].trim();
 			if (version === "alpha") {
-				// The alpha leg (#1189) pins a camunda/camunda alpha tag.
+				// The alpha leg pins a camunda/camunda alpha tag.
 				assert.match(
 					pinned,
 					/^\d+\.\d+\.\d+-alpha\d+$/,

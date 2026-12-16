@@ -267,7 +267,7 @@ jobs:
         camunda: ['8.8', '8.9', '8.10', 'alpha']
         # The latest Camunda alpha (assets/c8/alpha) is less stable than a
         # release, so it runs only on the weekly schedule and on manual runs,
-        # not on PRs, the merge queue or agentic runs (#1189). Its
+        # not on PRs, the merge queue or agentic runs. Its
         # CAMUNDA_VERSION is `alpha`, which the tests' version gates treat
         # as the newest.
         exclude: ${{ fromJSON((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.agentic_task == '')) && '[]' || '[{"camunda":"alpha"}]') }}
