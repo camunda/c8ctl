@@ -18,9 +18,8 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolveEnvBasicAuth } from "../../src/core/index.ts";
-import { c8WithOptions } from "./cli.ts";
-import { pollUntil } from "./polling.ts";
+import { envVarsToProfile, type Profile } from "../../src/core/index.ts";
+import { c8WithOptions, DEFAULT_CLI_TIMEOUT } from "./cli.ts";
 
 export const ROOT = resolve(import.meta.dirname, "../..");
 export const SCENARIOS_DIR = join(ROOT, "tests", "scenarios");
@@ -721,6 +720,25 @@ export interface RunContext {
 export const CREDENTIAL_ENV =
 	/^(?:CAMUNDA_(?:USERNAME|PASSWORD|BASIC_AUTH_USERNAME|BASIC_AUTH_PASSWORD|CLIENT_ID|CLIENT_SECRET|AUTH_STRATEGY|OAUTH_URL|TOKEN_AUDIENCE|TOKEN_SCOPE|OAUTH_SCOPE|CONSOLE_CLIENT_ID|CONSOLE_CLIENT_SECRET)|ZEEBE_CLIENT_ID|ZEEBE_CLIENT_SECRET)$/i;
 
+/**
+ * The profile fields (Basic auth, OAuth, auth strategy) that the credential
+ * variables of a scenario's env select, aliases resolved the way the CLI
+ * resolves them. Only the given env is read, never the parent process.
+ */
+export function profileCredentials(
+	env: Readonly<Record<string, string>>,
+): Partial<Profile> {
+	const vars = Object.fromEntries(
+		Object.entries(env).filter(([k]) => CREDENTIAL_ENV.test(k)),
+	);
+	const {
+		name: _name,
+		baseUrl: _baseUrl,
+		...auth
+	} = envVarsToProfile("", vars);
+	return auth;
+}
+
 export interface ClusterSettings {
 	baseUrl: string;
 	/** Basic-auth credentials of the disposable test cluster, if any. */
@@ -773,10 +791,11 @@ export function prepareScenario(
 		...scenario.env,
 	};
 	const baseUrl = env.CAMUNDA_BASE_URL;
-	// A profile on the default URL carries the final merged credentials
-	// (the cluster's, or the scenario's own, aliases included): the CLI
-	// ignores credential env vars once a profile is selected.
-	const profileAuth = resolveEnvBasicAuth(env);
+	// A profile on the default URL carries the final credentials (the
+	// cluster's, or the scenario's own, aliases and OAuth settings
+	// included): the CLI ignores credential env vars once a profile is
+	// selected. They are resolved from the scenario-local env only.
+	const profileAuth = profileCredentials(env);
 	if (scenario.profiles.length > 0) {
 		writeFileSync(
 			join(dataDir, "profiles.json"),
@@ -784,10 +803,7 @@ export function prepareScenario(
 				profiles: scenario.profiles.map((p) => ({
 					name: p.name,
 					baseUrl: p.baseUrl ?? baseUrl,
-					...(!p.baseUrl &&
-						profileAuth.username && { username: profileAuth.username }),
-					...(!p.baseUrl &&
-						profileAuth.password && { password: profileAuth.password }),
+					...(!p.baseUrl && profileAuth),
 				})),
 			}),
 		);
@@ -841,6 +857,35 @@ export function stepEnv(
 	return { ...kept, ...inline };
 }
 
+/** Pause between attempts of a retried step. */
+export const RETRY_INTERVAL_MS = 1000;
+
+/**
+ * Retry `attempt` until `done` or until `budgetMs` after `startedAt`. The
+ * budget bounds the total, the attempts and the pauses between them
+ * included: no attempt starts once the remaining time cannot cover the
+ * pause before it. Returns the last attempt's result.
+ */
+export async function retryWithin<T>(
+	attempt: () => Promise<T>,
+	done: (result: T) => boolean,
+	first: T,
+	budgetMs: number,
+	startedAt: number,
+	intervalMs = RETRY_INTERVAL_MS,
+	now: () => number = Date.now,
+	sleep: (ms: number) => Promise<void> = (ms) =>
+		new Promise((r) => setTimeout(r, ms)),
+): Promise<T> {
+	const deadline = startedAt + budgetMs;
+	let last = first;
+	while (!done(last) && now() + intervalMs < deadline) {
+		await sleep(intervalMs);
+		last = await attempt();
+	}
+	return last;
+}
+
 /**
  * Run one automated step. Captured values are added to `ctx.vars`. On a
  * mismatch the outcome carries a report with the command, the expected and
@@ -854,9 +899,23 @@ export async function runStep(
 	const where = `${file}:${step.commandLine ?? step.line}`;
 	const commandText = substitute(step.command ?? "", ctx.vars, where);
 	const { env, args } = parseCommand(commandText);
+	const startedAt = Date.now();
+	const deadline =
+		step.retrySeconds > 0 ? startedAt + step.retrySeconds * 1000 : 0;
 	const attempt = async () => {
 		const result = await c8WithOptions(
-			{ env: stepEnv(ctx.env, env), cwd: ctx.cwd, isolatedEnv: true },
+			{
+				env: stepEnv(ctx.env, env),
+				cwd: ctx.cwd,
+				isolatedEnv: true,
+				// A retried step never runs past its deadline.
+				...(deadline > 0 && {
+					timeout: Math.max(
+						1,
+						Math.min(DEFAULT_CLI_TIMEOUT, deadline - Date.now()),
+					),
+				}),
+			},
 			...args,
 		);
 		const problems: string[] = [];
@@ -909,13 +968,12 @@ export async function runStep(
 
 	let last = await attempt();
 	if (last.problems.length > 0 && step.retrySeconds > 0) {
-		await pollUntil(
-			async () => {
-				last = await attempt();
-				return last.problems.length === 0;
-			},
+		last = await retryWithin(
+			attempt,
+			(a) => a.problems.length === 0,
+			last,
 			step.retrySeconds * 1000,
-			1000,
+			startedAt,
 		);
 	}
 	if (last.problems.length === 0) {

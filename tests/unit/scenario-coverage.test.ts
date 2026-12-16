@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
+	coverageBase,
 	requiredCoverage,
 	scenarioCoverage,
 } from "../utils/scenario-coverage.ts";
@@ -37,14 +38,12 @@ function loadAllowList(): string[] {
 
 /**
  * The allow-list on the base branch, or `undefined` when the base has no
- * allow-list yet (or, outside PR CI, no base ref is available). The base is
- * `GITHUB_BASE_REF` in a pull request, else `main`. In PR CI
- * (`GITHUB_BASE_REF` set) a missing base ref is an error, so a shallow
- * checkout cannot silently skip the guard.
+ * allow-list yet (or, outside CI, no base ref is available). See
+ * `coverageBase`: in every CI run mode a missing base ref is an error, so a
+ * shallow checkout cannot silently skip the guard.
  */
 function baseAllowList(): string[] | undefined {
-	const prBase = process.env.GITHUB_BASE_REF;
-	const base = prBase || "main";
+	const { ref: base, required } = coverageBase(process.env);
 	const git = (args: string[]) =>
 		execFileSync("git", args, {
 			cwd: ROOT,
@@ -68,8 +67,8 @@ function baseAllowList(): string[] | undefined {
 		return parsed.map(String);
 	}
 	assert.ok(
-		!prBase,
-		`base ref origin/${prBase} is not available; fetch it before running the unit tests`,
+		!required,
+		`base ref origin/${base} is not available; fetch it before running the unit tests`,
 	);
 	return undefined;
 }

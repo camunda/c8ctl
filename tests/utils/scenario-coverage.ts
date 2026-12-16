@@ -132,3 +132,26 @@ export function scenarioCoverage(scenarios: readonly Scenario[]): Set<string> {
 	}
 	return covered;
 }
+
+/**
+ * Which branch the coverage allow-list is compared with, and whether that
+ * comparison is required. `C8CTL_COVERAGE_BASE` (set by CI for every event:
+ * pull requests, the merge queue, schedules and automation runs) wins, then
+ * a pull request's `GITHUB_BASE_REF`, else `main`. In any CI run (`CI` or
+ * `GITHUB_ACTIONS`) a missing base ref fails the guard instead of skipping
+ * it, so no run mode bypasses the allow-list check.
+ */
+export function coverageBase(
+	env: Readonly<Record<string, string | undefined>>,
+): {
+	ref: string;
+	required: boolean;
+} {
+	const explicit =
+		env.C8CTL_COVERAGE_BASE?.trim() || env.GITHUB_BASE_REF?.trim();
+	const ref = (explicit || "main").replace(/^refs\/heads\//, "");
+	const ci = [env.CI, env.GITHUB_ACTIONS].some(
+		(v) => v !== undefined && v !== "" && v.toLowerCase() !== "false",
+	);
+	return { ref, required: Boolean(explicit) || ci };
+}
