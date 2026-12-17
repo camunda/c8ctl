@@ -269,6 +269,22 @@ describe("skip-count ratchet", () => {
 		);
 	});
 
+	test("counts named imports and re-exports of skip and todo", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'import { skip, todo as later } from "node:test";',
+					'import test, { "skip" as s } from "node:test";',
+					'export { todo } from "node:test";',
+					'import { type skip as SkipType } from "./types.ts";',
+					'import type { todo as TodoType } from "./types.ts";',
+					'skip("a", fn); later("b"); s("c", fn);',
+				].join("\n"),
+			),
+			4,
+		);
+	});
+
 	test("counts a skip option whose value reads a skip member once", () => {
 		assert.strictEqual(
 			countSkipSites(

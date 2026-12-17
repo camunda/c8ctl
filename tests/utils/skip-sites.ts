@@ -3,7 +3,8 @@
  * `{ skip: … }` / `{ todo: … }` options (shorthand and quoted names included)
  * and `.skip` / `.todo` member reads (`test.skip(…)`, `t["skip"](…)`,
  * `(describe.todo)(…)`, `test.skip.call(…)`, `const s = test.skip`,
- * `const { skip } = test`).
+ * `const { skip } = test`), plus named imports and re-exports of `skip` /
+ * `todo` (`import { skip } from "node:test"`).
  *
  * The count fails closed: every such option counts, wherever its object goes,
  * except an object passed straight to a production helper listed in
@@ -322,6 +323,27 @@ function isOptionValue(
 }
 
 /**
+ * A value binding brought in from another module: a named import, or a named
+ * re-export (`export { x } from "…"`). Type-only ones bind no runtime value.
+ */
+function isValueImportOrReExport(
+	node: ts.Node,
+): node is ts.ImportSpecifier | ts.ExportSpecifier {
+	if (ts.isImportSpecifier(node)) {
+		return !node.isTypeOnly && !node.parent.parent.isTypeOnly;
+	}
+	if (ts.isExportSpecifier(node)) {
+		const declaration = node.parent.parent;
+		return (
+			!node.isTypeOnly &&
+			!declaration.isTypeOnly &&
+			declaration.moduleSpecifier !== undefined
+		);
+	}
+	return false;
+}
+
+/**
  * Skip sites in one test file. `file` is its repository-relative path, used to
  * resolve imports of listed helpers.
  */
@@ -368,6 +390,10 @@ export function countSkipSites(
 				: ts.isPropertyName(key)
 					? optionPropertyName(key)
 					: undefined;
+			if (name === "skip" || name === "todo") n++;
+		} else if (isValueImportOrReExport(node)) {
+			// `node:test` exports `skip` and `todo` as bare functions too.
+			const name = (node.propertyName ?? node.name).text;
 			if (name === "skip" || name === "todo") n++;
 		} else if (
 			ts.isObjectLiteralExpression(node) &&
