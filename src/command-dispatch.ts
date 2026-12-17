@@ -24,6 +24,8 @@ import {
 	extensionAddCommand,
 	extensionListCommand,
 	extensionRemoveCommand,
+	extensionSetEndpointCommand,
+	extensionUnsetEndpointCommand,
 	extensionUpdateCommand,
 } from "./commands/extension.ts";
 import { getFormCommand } from "./commands/forms.ts";
@@ -329,4 +331,6 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	["extension:list", extensionListCommand],
 	["extension:update", extensionUpdateCommand],
 	["extension:remove", extensionRemoveCommand],
+	["extension:set-endpoint", extensionSetEndpointCommand],
+	["extension:unset-endpoint", extensionUnsetEndpointCommand],
 ]);

@@ -17,6 +17,7 @@ import {
 	getLogger,
 	handleCommandError,
 	type Logger,
+	parseHeaderFlags,
 } from "../core/index.ts";
 import {
 	type CommandContext,
@@ -37,8 +38,13 @@ import {
 	type ExtensionSummary,
 	type InstalledExtension,
 	listExtensions,
+	redactUrl,
+	redactUrls,
 	removeExtension,
+	resolveExtensionCall,
+	setExtensionEndpoint,
 	type UpdateExtensionResult,
+	unsetExtensionEndpoint,
 	updateExtension,
 } from "../services/index.ts";
 import { type ApiCommand, sanitizeTerminalText } from "../utils/index.ts";
@@ -67,7 +73,7 @@ export function specSourceOf(spec: string, cwd: string): ExtensionSpecSource {
 	}
 	throw new C8ctlError(
 		"invalid-input",
-		`--spec ${spec} is neither an http(s) URL, an existing file, nor a root-relative path (/…) on the profile's host.`,
+		`--spec ${redactUrl(sanitizeTerminalText(spec))} is neither an http(s) URL, an existing file, nor a root-relative path (/…) on the profile's host.`,
 		{ field: "spec" },
 	);
 }
@@ -95,8 +101,8 @@ export const extensionAddCommand = defineCommand(
 					dryRun: true,
 					command: "extension add",
 					name: args.name,
-					spec: source,
-					...(flags["base-url"] && { baseUrl: flags["base-url"] }),
+					spec: "url" in source ? { url: redactUrl(source.url) } : source,
+					...(flags["base-url"] && { baseUrl: redactUrl(flags["base-url"]) }),
 					...(profile && { profile }),
 				},
 			};
@@ -123,13 +129,46 @@ export const extensionAddCommand = defineCommand(
 	},
 );
 
-function row(s: ExtensionSummary): Record<string, unknown> {
+/** Fields that hold a single URL: redacted as one value, not as free text. */
+const URL_FIELDS = new Set(["spec", "baseUrl", "endpoint"]);
+
+/**
+ * `summary` with every credential masked: a URL field as a single value
+ * (`redactUrl`, which fails closed on whitespace in the userinfo), every
+ * other string as free text (`redactUrls`).
+ */
+function redactSummary(summary: ExtensionSummary): ExtensionSummary {
+	return JSON.parse(
+		JSON.stringify(summary, (k, v: unknown) =>
+			typeof v !== "string"
+				? v
+				: URL_FIELDS.has(k) && /^[a-z][a-z0-9+.-]*:\/\//i.test(v)
+					? redactUrl(v)
+					: redactUrls(v),
+		),
+	);
+}
+
+function row(summary: ExtensionSummary): Record<string, unknown> {
 	// Spec-derived values (the server URL, a check error) are untrusted:
-	// strip terminal control sequences before they reach the table.
+	// strip terminal control sequences BEFORE redacting. Redaction parses URLs
+	// with the WHATWG parser, which percent-encodes ESC (`%1B`), so a sequence
+	// that survives into it can no longer be recognised and its payload would
+	// reach the table.
+	const s = redactSummary(sanitizeSummary(summary));
 	const clean = (v: unknown) =>
-		typeof v === "string" ? sanitizeTerminalText(v) : v;
+		typeof v === "string" ? redactUrls(sanitizeTerminalText(v)) : v;
 	return Object.fromEntries(
 		Object.entries(rawRow(s)).map(([k, v]) => [k, clean(v)]),
+	);
+}
+
+/** `summary` with terminal control sequences stripped from every string. */
+function sanitizeSummary(summary: ExtensionSummary): ExtensionSummary {
+	return JSON.parse(
+		JSON.stringify(summary, (_k, v: unknown) =>
+			typeof v === "string" ? sanitizeTerminalText(v) : v,
+		),
 	);
 }
 
@@ -142,7 +181,25 @@ function rawRow(s: ExtensionSummary): Record<string, unknown> {
 			s.source === "relative"
 				? `${s.baseUrl || "/"} (profile host)`
 				: s.baseUrl,
-		Profile: s.profile ?? "",
+		"Added with": s.profile ?? "",
+		...((s.effectiveProfile !== undefined ||
+			s.endpoint !== undefined ||
+			s.endpointError !== undefined) && {
+			"Effective profile": s.effectiveProfile ?? "",
+			Endpoint:
+				s.endpointError !== undefined
+					? `error: ${s.endpointError}`
+					: `${s.endpoint}${s.endpointFromProfile ? " (profile entry)" : ""}`,
+		}),
+		...(s.profileEndpoints !== undefined && {
+			"Profile endpoints": s.profileEndpoints
+				.map((e) =>
+					e.error !== undefined
+						? `${e.profile}=(malformed)`
+						: `${e.profile}=${e.baseUrl ?? "(default)"}${e.hasAuth ? " +auth" : ""}`,
+				)
+				.join(", "),
+		}),
 		Fetched: s.fetchedAt,
 		...(s.status !== undefined && {
 			Status: s.status === "error" ? `error: ${s.checkError}` : s.status,
@@ -164,14 +221,20 @@ export const extensionListCommand = defineCommand(
 		const summaries = await listExtensions(
 			{
 				...(flags.check && { check: true }),
-				...((ctx.profile ?? c8ctl.activeProfile) && {
-					profile: ctx.profile ?? c8ctl.activeProfile,
+				...(flags["all-profiles"] && { allProfiles: true }),
+				...(ctx.profile !== undefined && { profile: ctx.profile }),
+				...(c8ctl.activeProfile !== undefined && {
+					activeProfile: c8ctl.activeProfile,
 				}),
 			},
 			serviceContext(ctx.logger),
 		);
 		if (ctx.logger.mode === "json") {
-			return { kind: "get", data: summaries };
+			// Every string goes through the same redaction as the table.
+			return {
+				kind: "get",
+				data: summaries.map(redactSummary),
+			};
 		}
 		return {
 			kind: "list",
@@ -255,14 +318,135 @@ export const extensionRemoveCommand = defineCommand(
 	},
 );
 
+/** The profile a `set-endpoint`/`unset-endpoint` changes: `--profile`, else the active one. */
+function endpointProfile(ctx: CommandContext): string {
+	const profile = ctx.profile ?? c8ctl.activeProfile;
+	if (profile === undefined) {
+		throw new C8ctlError(
+			"invalid-input",
+			"Name the profile to change with --profile <name>, or run 'c8ctl use profile <name>'.",
+			{ field: "profile" },
+		);
+	}
+	return profile;
+}
+
+/**
+ * Parse repeatable `--header "Name: value"` flags with the shared profile
+ * parser: names match case-insensitively (last wins), and errors never echo
+ * the raw value, which may be a secret.
+ */
+function parseHeaders(values: readonly string[]): Record<string, string> {
+	try {
+		return parseHeaderFlags([...values]);
+	} catch (error) {
+		throw new C8ctlError(
+			"invalid-input",
+			error instanceof Error ? error.message : String(error),
+			{ field: "header" },
+		);
+	}
+}
+
+export const extensionSetEndpointCommand = defineCommand(
+	"extension",
+	"set-endpoint",
+	async (ctx, flags, args) => {
+		const profile = endpointProfile(ctx);
+		const auth = {
+			...(flags.clientId !== undefined && { clientId: flags.clientId }),
+			...(flags.clientSecret !== undefined && {
+				clientSecret: flags.clientSecret,
+			}),
+			...(flags.audience !== undefined && { audience: flags.audience }),
+			...(flags.oAuthUrl !== undefined && { oAuthUrl: flags.oAuthUrl }),
+			...(flags.scope !== undefined && { scope: flags.scope }),
+			...(flags.username !== undefined && { username: flags.username }),
+			...(flags.password !== undefined && { password: flags.password }),
+			...(flags.header !== undefined &&
+				flags.header.length > 0 && { headers: parseHeaders(flags.header) }),
+			...(flags["no-auth"] && { authStrategy: "NONE" as const }),
+		};
+		const hasAuth = Object.keys(auth).length > 0;
+		if (ctx.isDryRun) {
+			return {
+				kind: "dryRun",
+				info: {
+					dryRun: true,
+					command: "extension set-endpoint",
+					name: args.name,
+					profile,
+					...(flags["base-url"] !== undefined && {
+						baseUrl: redactUrl(flags["base-url"]),
+					}),
+					ownAuth: hasAuth,
+				},
+			};
+		}
+		await setExtensionEndpoint(
+			{
+				profile,
+				name: args.name,
+				...(flags["base-url"] !== undefined && {
+					baseUrl: flags["base-url"],
+				}),
+				...(hasAuth && { auth }),
+			},
+			serviceContext(ctx.logger),
+		);
+		const shownBaseUrl =
+			flags["base-url"] === undefined
+				? "its default endpoint"
+				: redactUrl(sanitizeTerminalText(flags["base-url"]));
+		return {
+			kind: "success",
+			message: `Profile '${profile}' now reaches extension '${args.name}' at ${shownBaseUrl}${hasAuth ? " with its own credentials" : ""}`,
+		};
+	},
+);
+
+export const extensionUnsetEndpointCommand = defineCommand(
+	"extension",
+	"unset-endpoint",
+	async (ctx, _flags, args) => {
+		const profile = endpointProfile(ctx);
+		if (ctx.isDryRun) {
+			return {
+				kind: "dryRun",
+				info: {
+					dryRun: true,
+					command: "extension unset-endpoint",
+					name: args.name,
+					profile,
+				},
+			};
+		}
+		const { removed } = await unsetExtensionEndpoint(
+			{ profile, name: args.name },
+			serviceContext(ctx.logger),
+		);
+		return removed
+			? {
+					kind: "success",
+					message: `Profile '${profile}' no longer has its own endpoint for extension '${args.name}'`,
+				}
+			: {
+					kind: "info",
+					message: `Profile '${profile}' has no endpoint for extension '${args.name}'`,
+				};
+	},
+);
+
 /**
  * Run `c8ctl <extension> <resource> <verb> …`. `words` are the tokens after
  * the extension name; `flags` the parsed flags (`--body`, query flags,
  * globals).
  *
- * The profile whose auth requests carry: for a profile-relative extension
- * `--profile`, else the active profile, else the one it was added with; for
- * a URL or file extension `--profile`, else the one it was added with.
+ * The profile a call uses (`resolveExtensionCall`): the selected profile
+ * (`--profile`, else the active one) when it has an endpoint entry for the
+ * extension; otherwise, for a profile-relative extension, the selected
+ * profile, else the one it was added with; for a URL or file extension,
+ * `--profile`, else the one it was added with.
  */
 export async function runExtensionCommand(
 	extension: InstalledExtension,
@@ -275,13 +459,24 @@ export async function runExtensionCommand(
 		showExtensionHelp(ctx.logger, extension, { words });
 		return;
 	}
-	// A relative extension follows the selected cluster (its host is the
-	// API); a URL or file extension keeps the profile it was added with.
-	const profile =
-		extension.manifest.source === "relative"
-			? (ctx.profile ?? c8ctl.activeProfile ?? extension.manifest.profile)
-			: (ctx.profile ?? extension.manifest.profile);
 	const svc = serviceContext(ctx.logger);
+	let profile: string | undefined;
+	let profileEndpoint = false;
+	try {
+		({ profile, profileEndpoint } = resolveExtensionCall(
+			{
+				extension,
+				...(ctx.profile !== undefined && { profile: ctx.profile }),
+				...(c8ctl.activeProfile !== undefined && {
+					activeProfile: c8ctl.activeProfile,
+				}),
+			},
+			svc,
+		));
+	} catch (error) {
+		handleCommandError(ctx.logger ?? getLogger(), `Failed to ${name}`, error);
+		return;
+	}
 	const call = (command: ApiCommand, parts: ApiInputParts) => ({
 		extension,
 		operation: command.operationId,
@@ -291,6 +486,7 @@ export async function runExtensionCommand(
 		query: parts.query,
 		...(parts.body !== undefined && { body: parts.body }),
 		...(profile !== undefined && { profile }),
+		profileEndpoint,
 	});
 	try {
 		const result: CommandResult | undefined = await runApiCommand(
@@ -299,8 +495,11 @@ export async function runExtensionCommand(
 				catalog: extensionCatalog(extension),
 				showHelp: (logger, options) =>
 					showExtensionHelp(logger, extension, options),
-				preview: (_ctx, command, _input, parts) =>
-					callExtensionOperationRequest(call(command, parts), svc),
+				// The preview is shown, not sent: mask secrets in its URL.
+				preview: (_ctx, command, _input, parts) => {
+					const req = callExtensionOperationRequest(call(command, parts), svc);
+					return { ...req, url: redactUrl(req.url) };
+				},
 				send: (_ctx, command, _input, parts) =>
 					callExtensionOperation(call(command, parts), svc),
 			},

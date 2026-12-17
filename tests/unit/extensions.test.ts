@@ -34,8 +34,15 @@ import {
 } from "../../src/services/extension-spec.ts";
 import {
 	addExtension,
+	callExtensionOperationRequest,
+	getExtension,
+	listExtensions,
+	profileExtensionEndpoint,
 	removeExtension,
+	resolveExtensionCall,
+	setExtensionEndpoint,
 } from "../../src/services/extensions.ts";
+import { redactUrl, redactUrls } from "../../src/services/raw-request.ts";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
 
@@ -1098,6 +1105,7 @@ describe("extension lifecycle through the CLI", () => {
 		url?: string;
 		body: string;
 		auth?: string;
+		tenant?: string | string[] | undefined;
 	}[] = [];
 	/** The JSON spec the server serves at /spec.json and /openapi.json. */
 	let servedSpec = "";
@@ -1185,6 +1193,7 @@ describe("extension lifecycle through the CLI", () => {
 					url: req.url,
 					body,
 					auth: req.headers.authorization,
+					tenant: req.headers["x-tenant"],
 				});
 				res.setHeader("content-type", "application/json");
 				res.end(JSON.stringify({ method: req.method, url: req.url, body }));
@@ -1412,6 +1421,32 @@ describe("extension lifecycle through the CLI", () => {
 		assert.match(catalogJson, /\\u001b\[31mRED/);
 	});
 
+	test("list masks credentials in base URLs with whitespace in the userinfo", async () => {
+		const cases = [
+			["e1", "https://alice:123 456@host.example/api", "123 456"],
+			["e2", "https://al ice:pw9@host.example/api", "al ice"],
+		] as const;
+		for (const [name, baseUrl] of cases) {
+			await ok(
+				"extension",
+				"add",
+				name,
+				"--spec",
+				`http://127.0.0.1:${port}/spec.json`,
+				"--base-url",
+				baseUrl,
+			);
+		}
+		const text = (await ok("extension", "list")).stdout;
+		const asJson = (await json("extension", "list")).stdout;
+		for (const [, , secret] of cases) {
+			assert.ok(!text.includes(secret), text);
+			assert.ok(!asJson.includes(secret), asJson);
+			assert.ok(!text.includes("pw9") && !asJson.includes("pw9"));
+		}
+		assert.match(text, /https:\/\/\*\*\*@host\.example\/api/);
+	});
+
 	test("list and add errors strip escape sequences from the spec's server URL", async () => {
 		const withServer = (url: string) =>
 			JSON.stringify({ ...JSON.parse(specJson()), servers: [{ url }] });
@@ -1434,6 +1469,10 @@ describe("extension lifecycle through the CLI", () => {
 			control,
 			"extension list printed a control character",
 		);
+		// The whole sequence goes, payload included, not just its ESC byte:
+		// redaction must not see it first and percent-encode ESC into `%1B`.
+		assert.ok(!list.includes("SGVsbG8"), list);
+		assert.ok(!/%1B/i.test(list), list);
 
 		const file = join(dir, "ftp-server.json");
 		writeFileSync(file, withServer("ftp://h/p\u001b]0;ERRTITLE\u0007"));
@@ -1445,6 +1484,7 @@ describe("extension lifecycle through the CLI", () => {
 			control,
 			"ftp error printed a control character",
 		);
+		assert.ok(!ftp.stderr.includes("ERRTITLE"), ftp.stderr);
 
 		servedSpec = withServer("http://other.invalid/api\u001b]0;XHOST\u0007");
 		const host = await run(
@@ -2656,6 +2696,481 @@ describe("extension lifecycle through the CLI", () => {
 		);
 	});
 
+	describe("per-profile extension endpoints (#1422)", () => {
+		const basic = (u: string, p: string) =>
+			`Basic ${Buffer.from(`${u}:${p}`).toString("base64")}`;
+
+		async function profiles() {
+			await ok(
+				"add",
+				"profile",
+				"dev",
+				"--baseUrl",
+				`http://127.0.0.1:${port}/v2`,
+				"--username",
+				"dev",
+				"--password",
+				"d",
+			);
+			await ok(
+				"add",
+				"profile",
+				"prod",
+				"--baseUrl",
+				`http://127.0.0.1:${port}/v2`,
+				"--username",
+				"prod",
+				"--password",
+				"p",
+			);
+		}
+
+		test("set-endpoint success redacts semicolon-delimited secrets", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				"/v2/openapi.json",
+				"--profile",
+				"dev",
+			);
+			const result = await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"dev",
+				"--base-url",
+				"/api;token=sensitive",
+			);
+			assert.doesNotMatch(result.stdout, /sensitive/);
+			assert.match(result.stdout, /\/api;token=\*\*\*/);
+		});
+
+		test("a relative extension with no profile entry behaves as before", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				"/v2/openapi.json",
+				"--profile",
+				"dev",
+			);
+			await ok("use", "profile", "prod");
+			await ok("billing", "invoices", "search");
+			assert.deepStrictEqual(
+				requests.map((r) => [r.url, r.auth]),
+				[["/api/invoices", basic("prod", "p")]],
+			);
+		});
+
+		test("a host call without a profile ignores the add-time profile's entry", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				"/v2/openapi.json",
+				"--profile",
+				"dev",
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"dev",
+				"--base-url",
+				"https://dev-app.example.com/api",
+			);
+			const extension = getExtension({ name: "billing" }, { dataDir });
+			const op = extension.operations.find((o) => o.path.endsWith("invoices"));
+			assert.ok(op);
+			const call = (profile?: string) =>
+				callExtensionOperationRequest(
+					{
+						extension,
+						operation: op.operationId,
+						input: {},
+						...(profile !== undefined && { profile }),
+					},
+					{ dataDir },
+				);
+			assert.strictEqual(call().url, `http://127.0.0.1:${port}/api/invoices`);
+			assert.strictEqual(
+				call("dev").url,
+				"https://dev-app.example.com/api/invoices",
+			);
+		});
+
+		test("a relative entry moves the API on the profile's host", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				"/v2/openapi.json",
+				"--profile",
+				"dev",
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"dev",
+				"--base-url",
+				"/console/app/api",
+			);
+			await ok("billing", "invoices", "search", "--profile", "dev");
+			assert.deepStrictEqual(
+				requests.map((r) => [r.url, r.auth]),
+				[["/console/app/api/invoices", basic("dev", "d")]],
+			);
+		});
+
+		test("an absolute entry overrides a URL extension's add-time endpoint and auth", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				FIXTURE,
+				"--base-url",
+				`http://127.0.0.1:${port}/api`,
+				"--profile",
+				"dev",
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"prod",
+				"--base-url",
+				`http://127.0.0.1:${port}/nwf/`,
+			);
+			// The active profile's entry applies without --profile.
+			await ok("use", "profile", "prod");
+			await ok("billing", "invoices", "search");
+			// A profile without an entry keeps the add-time endpoint.
+			await ok("use", "profile", "dev");
+			await ok("billing", "invoices", "search");
+			assert.deepStrictEqual(
+				requests.map((r) => [r.url, r.auth]),
+				[
+					["/nwf/invoices", basic("prod", "p")],
+					["/api/invoices", basic("dev", "d")],
+				],
+			);
+		});
+
+		test("a fallback to the add-time profile ignores that profile's entry", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				FIXTURE,
+				"--base-url",
+				`http://127.0.0.1:${port}/api`,
+				"--profile",
+				"dev",
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"dev",
+				"--base-url",
+				`http://127.0.0.1:${port}/dev-only`,
+				"--username",
+				"devapp",
+				"--password",
+				"x",
+			);
+			// prod has no entry: the call falls back to the add-time profile's
+			// credentials and the extension's own API, not dev's entry.
+			await ok("use", "profile", "prod");
+			await ok("billing", "invoices", "search");
+			const listed: Array<Record<string, unknown>> = JSON.parse(
+				(await ok("extension", "list", "--json")).stdout,
+			);
+			assert.deepStrictEqual(
+				requests.map((r) => [r.url, r.auth]),
+				[["/api/invoices", basic("dev", "d")]],
+			);
+			assert.strictEqual(listed[0]?.endpoint, `http://127.0.0.1:${port}/api`);
+			assert.strictEqual(listed[0]?.endpointFromProfile, false);
+		});
+
+		test("an entry's own auth replaces the profile's", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				"/v2/openapi.json",
+				"--profile",
+				"dev",
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"prod",
+				"--username",
+				"app",
+				"--password",
+				"secret",
+				"--header",
+				"X-App: 1",
+			);
+			await ok("billing", "invoices", "search", "--profile", "prod");
+			assert.deepStrictEqual(
+				requests.map((r) => [r.url, r.auth]),
+				[["/api/invoices", basic("app", "secret")]],
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"prod",
+				"--no-auth",
+			);
+			await ok("billing", "invoices", "search", "--profile", "prod");
+			assert.strictEqual(requests[1]?.auth, undefined);
+		});
+
+		test("switching profiles moves the engine and the extension together", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				"/v2/openapi.json",
+				"--profile",
+				"dev",
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"dev",
+				"--base-url",
+				"https://dev-app.example.com/api",
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"prod",
+				"--base-url",
+				"https://prod-app.example.com/api",
+			);
+			const urlOf = async (profile: string) => {
+				await ok("use", "profile", profile);
+				const billing = parseJson(
+					await ok("billing", "invoices", "search", "--dry-run"),
+				);
+				const engine = parseJson(
+					await ok("get", "topology", "--dry-run", "--json"),
+				);
+				return [billing.url, String(engine.endpoint ?? engine.url)];
+			};
+			const dev = await urlOf("dev");
+			const prod = await urlOf("prod");
+			assert.strictEqual(dev[0], "https://dev-app.example.com/api/invoices");
+			assert.strictEqual(prod[0], "https://prod-app.example.com/api/invoices");
+			assert.match(String(dev[1]), new RegExp(`127\\.0\\.0\\.1:${port}`));
+			assert.deepStrictEqual(requests, []);
+		});
+
+		test("list shows the effective endpoint and every profile's entry; unset restores the default", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				"/v2/openapi.json",
+				"--profile",
+				"dev",
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"prod",
+				"--base-url",
+				"https://app.example.com/api",
+				"--username",
+				"a",
+				"--password",
+				"b",
+			);
+			await ok("use", "profile", "prod");
+			const listedAll: unknown = JSON.parse(
+				(await ok("--json", "extension", "list", "--all-profiles")).stdout,
+			);
+			assert.ok(Array.isArray(listedAll));
+			const listed = listedAll[0];
+			assert.strictEqual(listed.effectiveProfile, "prod");
+			assert.strictEqual(listed.endpoint, "https://app.example.com/api");
+			assert.strictEqual(listed.endpointFromProfile, true);
+			assert.deepStrictEqual(listed.profileEndpoints, [
+				{
+					profile: "prod",
+					baseUrl: "https://app.example.com/api",
+					hasAuth: true,
+				},
+			]);
+			assert.doesNotMatch(JSON.stringify(listed), /"b"|password/);
+			await ok("extension", "unset-endpoint", "billing");
+			const afterAll: unknown = JSON.parse(
+				(await ok("--json", "extension", "list")).stdout,
+			);
+			assert.ok(Array.isArray(afterAll));
+			const after = afterAll[0];
+			assert.strictEqual(after.endpoint, `http://127.0.0.1:${port}/api`);
+			assert.strictEqual(after.endpointFromProfile, false);
+		});
+
+		test("a relative endpoint with no usable host fails clearly and sends nothing", async () => {
+			await ok("add", "profile", "broken", "--baseUrl", "not a url");
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				FIXTURE,
+				"--base-url",
+				`http://127.0.0.1:${port}/api`,
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"broken",
+				"--base-url",
+				"/app/api",
+			);
+			const result = await run(
+				"billing",
+				"invoices",
+				"search",
+				"--profile",
+				"broken",
+			);
+			assert.notStrictEqual(result.status, 0);
+			assert.match(
+				`${result.stdout}${result.stderr}`,
+				/Profile 'broken' has no endpoint for extension 'billing'/,
+			);
+			assert.deepStrictEqual(requests, []);
+		});
+
+		test("set-endpoint rejects a non-http URL", async () => {
+			await profiles();
+			const result = await run(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"dev",
+				"--base-url",
+				"ftp://x/api",
+			);
+			assert.notStrictEqual(result.status, 0);
+			assert.match(`${result.stdout}${result.stderr}`, /http\(s\) URL/);
+		});
+
+		test("set-endpoint rejects a base URL with a query or fragment", async () => {
+			await profiles();
+			for (const url of [
+				"https://app.example/api#section",
+				"https://app.example/api?x=1",
+				"/api?x=1",
+				"/api#s",
+			]) {
+				const result = await run(
+					"extension",
+					"set-endpoint",
+					"billing",
+					"--profile",
+					"dev",
+					"--base-url",
+					url,
+				);
+				assert.notStrictEqual(result.status, 0, url);
+				assert.match(
+					`${result.stdout}${result.stderr}`,
+					/query string or fragment/,
+				);
+			}
+		});
+
+		test("set-endpoint does not echo a malformed header value", async () => {
+			await profiles();
+			const result = await run(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"dev",
+				"--header",
+				"Bearer supersecret-token",
+			);
+			assert.notStrictEqual(result.status, 0);
+			assert.doesNotMatch(`${result.stdout}${result.stderr}`, /supersecret/);
+		});
+
+		test("set-endpoint headers replace case-insensitively, last wins", async () => {
+			await profiles();
+			await ok(
+				"extension",
+				"add",
+				"billing",
+				"--spec",
+				"/v2/openapi.json",
+				"--profile",
+				"dev",
+			);
+			await ok(
+				"extension",
+				"set-endpoint",
+				"billing",
+				"--profile",
+				"dev",
+				"--header",
+				"X-Tenant: one",
+				"--header",
+				"x-tenant: two",
+				"--header",
+				"X-Tenant: three",
+			);
+			await ok("billing", "invoices", "search", "--profile", "dev");
+			assert.strictEqual(requests.at(-1)?.tenant, "three");
+		});
+	});
+
 	test("a relative extension's ETag is not reused on another host", async () => {
 		await ok(
 			"add",
@@ -3079,4 +3594,527 @@ describe("extension field trees stay bounded and media choice is order-independe
 			assert.strictEqual(ops[0]?.cli, null);
 		}
 	});
+});
+
+describe("setExtensionEndpoint validates host-supplied headers", () => {
+	function dataDirWithProfile(): string {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-ext-headers-"));
+		writeFileSync(
+			join(dir, "profiles.json"),
+			JSON.stringify({
+				profiles: [{ name: "p", baseUrl: "http://localhost:1/v2" }],
+			}),
+		);
+		return dir;
+	}
+
+	for (const [label, headers] of [
+		["a name that is not an HTTP token", { "X Bad": "a" }],
+		["a name with a colon", { "X:Bad": "a" }],
+		["a value with a line break", { "X-Ok": "a\r\nInjected: b" }],
+		["a non-string value", { "X-Ok": 1 }],
+	] as const) {
+		test(`rejects ${label} with invalid-input`, async () => {
+			const dataDir = dataDirWithProfile();
+			try {
+				await assert.rejects(
+					setExtensionEndpoint(
+						{
+							profile: "p",
+							name: "ext",
+							// Malformed host input, untyped as a host's JSON would be.
+							auth: JSON.parse(JSON.stringify({ headers })),
+						},
+						{ dataDir },
+					),
+					(error: unknown) =>
+						error instanceof C8ctlError &&
+						error.code === "invalid-input" &&
+						error.field === "header" &&
+						!error.message.includes("Injected"),
+				);
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+	}
+
+	test("keeps only the last of names that differ in case", async () => {
+		const dataDir = dataDirWithProfile();
+		try {
+			await setExtensionEndpoint(
+				{
+					profile: "p",
+					name: "ext",
+					auth: { headers: { "x-key": "1", "X-Key": "2" } },
+				},
+				{ dataDir },
+			);
+			const stored = JSON.parse(
+				readFileSync(join(dataDir, "profiles.json"), "utf8"),
+			);
+			assert.deepStrictEqual(stored.profiles[0].extensions.ext.auth.headers, {
+				"X-Key": "2",
+			});
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("a malformed stored endpoint entry fails closed", () => {
+	const spec = JSON.stringify({
+		openapi: "3.0.0",
+		info: { title: "t", version: "1" },
+		servers: [{ url: "https://dev-api.example.com/v1" }],
+		paths: {
+			"/invoices": { get: { operationId: "listInvoices", responses: {} } },
+		},
+	});
+
+	async function setup(entry: unknown): Promise<string> {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-malformed-"));
+		const specFile = join(dataDir, "spec.json");
+		writeFileSync(specFile, spec);
+		writeFileSync(
+			join(dataDir, "profiles.json"),
+			JSON.stringify({
+				profiles: [
+					{ name: "dev", baseUrl: "http://localhost:1/v2" },
+					{ name: "prod", baseUrl: "http://localhost:2/v2" },
+				],
+			}),
+		);
+		await addExtension(
+			{ name: "billing", spec: { file: specFile }, profile: "dev" },
+			{ dataDir },
+		);
+		const file = join(dataDir, "profiles.json");
+		const stored = JSON.parse(readFileSync(file, "utf8"));
+		stored.profiles[1].extensions = { billing: entry };
+		writeFileSync(file, JSON.stringify(stored));
+		return dataDir;
+	}
+
+	const rejectsProd = (error: unknown) =>
+		error instanceof C8ctlError &&
+		error.code === "invalid-input" &&
+		error.message.includes("'prod'") &&
+		error.message.includes("'billing'");
+
+	for (const [label, entry] of [
+		["a non-string baseUrl", { baseUrl: 123 }],
+		["an empty baseUrl", { baseUrl: "" }],
+		["a baseUrl with a query string", { baseUrl: "https://x.example/api?a" }],
+		["a non-http baseUrl", { baseUrl: "ftp://x.example/api" }],
+		[
+			"a baseUrl with embedded credentials",
+			{ baseUrl: "https://u:pw@x.example/api" },
+		],
+		["an entry that is not an object", "https://x.example/api"],
+		["a null entry", null],
+		["auth that is not an object", { auth: "secret" }],
+		["a non-string auth field", { auth: { clientId: 1 } }],
+		["an unknown auth strategy", { auth: { authStrategy: "BOGUS" } }],
+		["a non-string header value", { auth: { headers: { "X-Key": 1 } } }],
+		["headers that are not an object", { auth: { headers: "X-Key: 1" } }],
+	] as const) {
+		test(`${label} is an error, not a fallback to another endpoint`, async () => {
+			const dataDir = await setup(entry);
+			try {
+				const extension = getExtension({ name: "billing" }, { dataDir });
+				assert.throws(
+					() =>
+						callExtensionOperationRequest(
+							{
+								extension,
+								operation: "listInvoices",
+								input: {},
+								profile: "prod",
+							},
+							{ dataDir },
+						),
+					rejectsProd,
+				);
+				assert.throws(
+					() =>
+						resolveExtensionCall(
+							{ extension, activeProfile: "prod" },
+							{ dataDir },
+						),
+					rejectsProd,
+				);
+				const [listed] = await listExtensions(
+					{ allProfiles: true },
+					{ dataDir },
+				);
+				assert.strictEqual(listed.profileEndpoints?.length, 1);
+				assert.strictEqual(listed.profileEndpoints?.[0].profile, "prod");
+				assert.ok(listed.profileEndpoints?.[0].error);
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+	}
+
+	for (const [label, auth] of [
+		["a non-string auth field", { clientId: 1 }],
+		["an unknown auth strategy", { authStrategy: "BOGUS" }],
+	] as const) {
+		test(`setExtensionEndpoint rejects ${label} instead of dropping it`, async () => {
+			const dataDir = await setup({});
+			try {
+				await assert.rejects(
+					setExtensionEndpoint(
+						{
+							profile: "prod",
+							name: "billing",
+							// Malformed host input, untyped as a host's JSON would be.
+							auth: JSON.parse(JSON.stringify(auth)),
+						},
+						{ dataDir },
+					),
+					(error: unknown) =>
+						error instanceof C8ctlError &&
+						error.code === "invalid-input" &&
+						error.field === "auth",
+				);
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+	}
+});
+
+describe("URLs in messages never carry credentials", () => {
+	test("redactUrls stays linear on long scheme-like runs", () => {
+		const text = `${"a".repeat(200_000)} ${"a1+.-".repeat(40_000)} ${";?".repeat(100_000)}`;
+		const started = performance.now();
+		assert.strictEqual(redactUrls(text), text);
+		assert.strictEqual(
+			redactUrl(`x ${";?".repeat(100_000)}`),
+			`x ${";?".repeat(100_000)}`,
+		);
+		// A safety net, not a benchmark: a quadratic scan takes minutes here.
+		assert.ok(performance.now() - started < 2_000);
+		assert.strictEqual(
+			redactUrls(`see ${"a".repeat(64)}://u:pw@host/x`),
+			`see ${"a".repeat(64)}://***@host/x`,
+		);
+	});
+	for (const [label, url, secret] of [
+		["userinfo", "https://alice:s3cret@example.com/api", "s3cret"],
+		["a user without password", "https://tok3n@example.com/api", "tok3n"],
+		["a token query parameter", "https://example.com/api?token=t0k", "t0k"],
+		["an access_token", "https://example.com/a?x=1&access_token=t0k", "t0k"],
+		["an api key", "https://example.com/a?apiKey=t0k", "t0k"],
+		["a signature", "https://example.com/a?X-Amz-Signature=t0k", "t0k"],
+		[
+			"an unparsable URL",
+			"https://alice:s3cret@exa mple.com/?token=t0k",
+			"s3cret",
+		],
+		["an unparsable URL's token", "https://exa mple.com/?token=t0k", "t0k"],
+		["a non-http URL", "ftp://alice:s3cret@example.com/", "s3cret"],
+	] as const) {
+		test(`redacts ${label}`, () => {
+			const shown = redactUrl(url);
+			assert.ok(!shown.includes(secret), shown);
+			assert.ok(shown.includes("***"), shown);
+			assert.ok(!redactUrls(`failed: ${url} (x)`).includes(secret));
+		});
+	}
+
+	test("keeps harmless query parameters", () => {
+		assert.strictEqual(
+			redactUrl("https://example.com/a?page=2"),
+			"https://example.com/a?page=2",
+		);
+	});
+
+	function dataDirWithProfile(): string {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-ext-redact-"));
+		writeFileSync(
+			join(dir, "profiles.json"),
+			JSON.stringify({
+				profiles: [{ name: "p", baseUrl: "http://localhost:1/v2" }],
+			}),
+		);
+		return dir;
+	}
+
+	for (const baseUrl of [
+		"ftp://alice:s3cret@example.com/api",
+		"https://alice:s3cret@exa mple.com/api",
+		"alice:s3cret@example.com/api",
+	]) {
+		test(`a rejected --base-url ${baseUrl} does not echo the password`, async () => {
+			const dataDir = dataDirWithProfile();
+			try {
+				await assert.rejects(
+					setExtensionEndpoint(
+						{ profile: "p", name: "ext", baseUrl },
+						{ dataDir },
+					),
+					(error: unknown) =>
+						error instanceof C8ctlError &&
+						error.code === "invalid-input" &&
+						!error.message.includes("s3cret"),
+				);
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+	}
+
+	test("a rejected spec URL does not echo its credentials", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-redact-"));
+		try {
+			await assert.rejects(
+				addExtension(
+					{
+						name: "billing",
+						spec: { url: "ftp://alice:s3cret@example.com/s" },
+					},
+					{ dataDir },
+				),
+				(error: unknown) =>
+					error instanceof Error && !error.message.includes("s3cret"),
+			);
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("a stale active profile does not block an extension call", () => {
+	const spec = JSON.stringify({
+		openapi: "3.0.0",
+		info: { title: "t", version: "1" },
+		servers: [{ url: "https://api.example.com/v1" }],
+		paths: {
+			"/invoices": { get: { operationId: "listInvoices", responses: {} } },
+		},
+	});
+
+	for (const stale of ["gone", "modeler:gone"]) {
+		test(`ignores active profile '${stale}' with a warning`, async () => {
+			const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-stale-"));
+			try {
+				const specFile = join(dataDir, "spec.json");
+				writeFileSync(specFile, spec);
+				await addExtension(
+					{ name: "billing", spec: { file: specFile } },
+					{ dataDir, modelerDir: join(dataDir, "modeler") },
+				);
+				const extension = getExtension({ name: "billing" }, { dataDir });
+				const warnings: string[] = [];
+				const resolved = resolveExtensionCall(
+					{ extension, activeProfile: stale },
+					{
+						dataDir,
+						modelerDir: join(dataDir, "modeler"),
+						onProgress: (e) => {
+							if (e.type === "warning") warnings.push(e.message);
+						},
+					},
+				);
+				assert.deepStrictEqual(resolved, { profileEndpoint: false });
+				assert.strictEqual(warnings.length, 1);
+				assert.match(warnings[0], /Ignoring the active profile/);
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+	}
+
+	test("an unreadable profile store fails instead of ignoring the active profile", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-stale-"));
+		try {
+			const specFile = join(dataDir, "spec.json");
+			writeFileSync(specFile, spec);
+			await addExtension(
+				{ name: "billing", spec: { file: specFile } },
+				{ dataDir },
+			);
+			const profilesFile = join(dataDir, "profiles.json");
+			writeFileSync(profilesFile, "{ not json");
+			const extension = getExtension({ name: "billing" }, { dataDir });
+			assert.throws(
+				() =>
+					resolveExtensionCall({ extension, activeProfile: "p" }, { dataDir }),
+				/corrupt/,
+			);
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	test("an explicit missing profile still fails", async () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-stale-"));
+		try {
+			const specFile = join(dataDir, "spec.json");
+			writeFileSync(specFile, spec);
+			await addExtension(
+				{ name: "billing", spec: { file: specFile } },
+				{ dataDir },
+			);
+			const extension = getExtension({ name: "billing" }, { dataDir });
+			assert.throws(
+				() => resolveExtensionCall({ extension, profile: "gone" }, { dataDir }),
+				(error: unknown) => error instanceof C8ctlError,
+			);
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+	for (const [label, entry] of [
+		["a non-string baseUrl", { baseUrl: 123, auth: { username: "u" } }],
+		["an empty baseUrl", { baseUrl: "" }],
+		["a non-object auth", { baseUrl: "http://prod.invalid", auth: "x" }],
+		["a non-object entry", "http://prod.invalid"],
+	] as const) {
+		test(`a profile entry with ${label} fails instead of using the default endpoint`, async () => {
+			const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-bad-"));
+			try {
+				const specFile = join(dataDir, "spec.json");
+				writeFileSync(specFile, spec);
+				await addExtension(
+					{ name: "billing", spec: { file: specFile } },
+					{ dataDir },
+				);
+				writeFileSync(
+					join(dataDir, "profiles.json"),
+					JSON.stringify({
+						profiles: [
+							{
+								name: "prod",
+								baseUrl: "http://localhost:1",
+								extensions: { billing: entry },
+							},
+						],
+					}),
+				);
+				const extension = getExtension({ name: "billing" }, { dataDir });
+				assert.throws(
+					() =>
+						resolveExtensionCall({ extension, profile: "prod" }, { dataDir }),
+					(error: unknown) =>
+						error instanceof C8ctlError && error.code === "invalid-input",
+				);
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+	}
+});
+
+describe("redaction fails closed on ambiguous userinfo", () => {
+	for (const [label, text, secret] of [
+		["a slash in the password", "alice:pwA/segment@example.com/api", "pwA"],
+		[
+			"a space in the password",
+			"https://alice:pwB word@exa mple.com/api",
+			"word",
+		],
+		["no slashes after the scheme", "https:pwC/segment@host", "pwC"],
+		[
+			"a space in an ftp password",
+			"ftp://alice:pwD tok@example.com/api",
+			"tok",
+		],
+		[
+			"a semicolon-delimited token",
+			"https://api.example/a?page=2;token=tkE",
+			"tkE",
+		],
+	] as const) {
+		test(`redactUrl hides ${label}`, () => {
+			assert.ok(!redactUrl(text).includes(secret), redactUrl(text));
+		});
+	}
+	for (const [label, text, secret] of [
+		["a space", "failed: https://alice:pw word@example.com/api", "pw"],
+		["a tab", "failed: https://alice:pw\tword@example.com/api", "pw"],
+		["several spaces", "x https://a:p1 p2 p3@example.com/api y", "p2"],
+		[
+			"a space before a second URL",
+			"https://a:pw x@h.example/a and https://b:qw y@h.example/b",
+			"qw",
+		],
+	] as const) {
+		test(`redactUrls hides a password with ${label}`, () => {
+			const out = redactUrls(text);
+			assert.ok(!out.includes(secret), out);
+			assert.ok(out.includes("***@"), out);
+		});
+	}
+	test("redactUrls keeps text after a URL without userinfo", () => {
+		assert.strictEqual(
+			redactUrls("GET https://example.com/a failed (see you@example.com)"),
+			"GET https://example.com/a failed (see you@example.com)",
+		);
+	});
+	for (const [label, url] of [
+		["a percent-encoded token name", "https://api.example/a?%74oken=sEcr"],
+		["an upper-case encoded name", "https://api.example/a?%54OKEN=sEcr"],
+		["an encoded key name", "https://api.example/a?x=1&api_%6bey=sEcr"],
+		["an encoded semicolon param", "https://api.example/a?x=1;%73ig=sEcr"],
+	] as const) {
+		test(`redacts ${label}`, () => {
+			assert.ok(!redactUrl(url).includes("sEcr"), redactUrl(url));
+			const out = redactUrls(`failed: ${url} (x)`);
+			assert.ok(!out.includes("sEcr"), out);
+		});
+	}
+	for (const [label, url] of [
+		[
+			"a // inside a schemeless password",
+			"alice:sEcr//segment@example.com/api",
+		],
+		[
+			"an @ inside a secret query value",
+			"https://api.example/x?token=prefix@sEcr",
+		],
+	] as const) {
+		test(`redactUrl hides ${label}`, () => {
+			assert.ok(!redactUrl(url).includes("sEcr"), redactUrl(url));
+		});
+	}
+	for (const q of ["'", '"']) {
+		test(`redactUrls hides a password with a ${q} quote`, () => {
+			const out = redactUrls(
+				`failed: https://alice:bef${q}aft@example.com/api`,
+			);
+			assert.ok(!out.includes("bef") && !out.includes("aft"), out);
+		});
+	}
+});
+
+describe("a malformed stored extensions map fails closed", () => {
+	for (const [label, value] of [
+		["an array", []],
+		["null", null],
+		["a string", "x"],
+	] as const) {
+		test(`profileExtensionEndpoint rejects ${label}`, () => {
+			const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-ext-map-"));
+			writeFileSync(
+				join(dataDir, "profiles.json"),
+				JSON.stringify({
+					profiles: [
+						{
+							name: "prod",
+							baseUrl: "http://localhost:2/v2",
+							extensions: value,
+						},
+					],
+				}),
+			);
+			assert.throws(
+				() => profileExtensionEndpoint("prod", "billing", { dataDir }),
+				(e: unknown) => e instanceof C8ctlError && e.code === "invalid-input",
+			);
+		});
+	}
 });

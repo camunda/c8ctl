@@ -2863,7 +2863,7 @@ export const COMMAND_REGISTRY = {
 
 	extension: {
 		description: "Add, list, update or remove runtime OpenAPI extensions",
-		helpResource: "add|list|update|remove",
+		helpResource: "add|list|update|remove|set-endpoint|unset-endpoint",
 		helpDescription:
 			"Manage runtime extensions: point c8ctl at an OpenAPI spec (URL, file, or a path on the profile's host) to get a command namespace for its API",
 		mutating: true,
@@ -2878,8 +2878,20 @@ export const COMMAND_REGISTRY = {
 				command: "c8ctl billing invoices list",
 				description: "Run a command of an extension",
 			},
+			{
+				command:
+					"c8ctl extension set-endpoint billing --profile prod --base-url https://billing.example.com/api",
+				description: "Point one profile at its own endpoint for an extension",
+			},
 		],
-		resources: ["add", "list", "update", "remove"],
+		resources: [
+			"add",
+			"list",
+			"update",
+			"remove",
+			"set-endpoint",
+			"unset-endpoint",
+		],
 		flags: {},
 		resourceFlags: {
 			add: {
@@ -2910,6 +2922,10 @@ export const COMMAND_REGISTRY = {
 					type: "boolean" as const,
 					description: "Check each spec for upstream changes",
 				},
+				"all-profiles": {
+					type: "boolean" as const,
+					description: "Show every profile's endpoint for each extension",
+				},
 			},
 			update: {
 				all: {
@@ -2918,8 +2934,52 @@ export const COMMAND_REGISTRY = {
 				},
 			},
 			remove: {},
+			"set-endpoint": {
+				"base-url": {
+					type: "string" as const,
+					description:
+						"The extension API for this profile: an http(s) URL, or a root-relative path (/…) on the profile's host",
+					rejectEmpty: true,
+				},
+				clientId: { type: "string" as const, description: "OAuth client ID" },
+				clientSecret: {
+					type: "string" as const,
+					description: "OAuth client secret",
+				},
+				audience: { type: "string" as const, description: "OAuth audience" },
+				oAuthUrl: { type: "string" as const, description: "OAuth token URL" },
+				scope: {
+					type: "string" as const,
+					description: "OAuth scope (space-separated)",
+				},
+				username: {
+					type: "string" as const,
+					description: "Basic authentication username",
+				},
+				password: {
+					type: "string" as const,
+					description: "Basic authentication password",
+				},
+				header: {
+					type: "string" as const,
+					multiple: true,
+					description:
+						'Custom HTTP header for this endpoint (format: "Name: value", repeatable)',
+				},
+				"no-auth": {
+					type: "boolean" as const,
+					description: "Send no credentials to this endpoint",
+				},
+			},
+			"unset-endpoint": {},
 		},
 		resourcePositionals: {
+			"set-endpoint": [
+				{ name: "name", required: true },
+			] as const satisfies readonly PositionalDef[],
+			"unset-endpoint": [
+				{ name: "name", required: true },
+			] as const satisfies readonly PositionalDef[],
 			add: [
 				{ name: "name", required: true },
 			] as const satisfies readonly PositionalDef[],
@@ -2932,9 +2992,19 @@ export const COMMAND_REGISTRY = {
 		},
 		helpNotes: [
 			"An extension's commands run as 'c8ctl <name> <resource> <verb>'; run",
-			"'c8ctl <name> --help' for the list. Requests carry the auth of --profile",
-			"(given at add time, or per call); a profile-relative spec (/…) follows",
-			"the selected profile's host on each call.",
+			"'c8ctl <name> --help' for the list.",
+			"",
+			"Which profile and endpoint a call uses:",
+			"  1. The selected profile (--profile, else the active profile), when it",
+			"     has its own endpoint for the extension ('extension set-endpoint');",
+			"     its credentials are the entry's own, else the profile's.",
+			"  2. Otherwise a profile-relative spec (/…) goes to the selected",
+			"     profile's host (else the profile it was added with), with that",
+			"     profile's auth.",
+			"  3. Otherwise a URL or file spec goes to its own API, with the auth of",
+			"     --profile, else of the profile it was added with (not the active one).",
+			"'extension list' shows the profile it was added with ('Added with') and,",
+			"for the selected profile, the effective profile and endpoint.",
 		],
 	},
 

@@ -1522,12 +1522,14 @@ c8ctl completion install --shell zsh                        # Install completion
 
 Manage runtime extensions: point c8ctl at an OpenAPI spec (URL, file, or a path on the profile's host) to get a command namespace for its API
 
-**Usage:** `c8ctl extension add|list|update|remove`
+**Usage:** `c8ctl extension add|list|update|remove|set-endpoint|unset-endpoint`
 
-**Resources:** add, list, update, remove
+**Resources:** add, list, update, remove, set-endpoint, unset-endpoint
 
 **Positional arguments:**
 
+- **set-endpoint:** `<name>` (required)
+- **unset-endpoint:** `<name>` (required)
 - **add:** `<name>` (required)
 - **update:** `<name>` (optional)
 - **remove:** `<name>` (required)
@@ -1552,6 +1554,7 @@ Manage runtime extensions: point c8ctl at an OpenAPI spec (URL, file, or a path 
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
 | `--check` | boolean |  | Check each spec for upstream changes |
+| `--all-profiles` | boolean |  | Show every profile's endpoint for each extension |
 
 </details>
 
@@ -1564,11 +1567,30 @@ Manage runtime extensions: point c8ctl at an OpenAPI spec (URL, file, or a path 
 
 </details>
 
+<details>
+<summary><code>set-endpoint</code></summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--base-url` | string |  | The extension API for this profile: an http(s) URL, or a root-relative path (/…) on the profile's host |
+| `--clientId` | string |  | OAuth client ID |
+| `--clientSecret` | string |  | OAuth client secret |
+| `--audience` | string |  | OAuth audience |
+| `--oAuthUrl` | string |  | OAuth token URL |
+| `--scope` | string |  | OAuth scope (space-separated) |
+| `--username` | string |  | Basic authentication username |
+| `--password` | string |  | Basic authentication password |
+| `--header` | string |  | Custom HTTP header for this endpoint (format: "Name: value", repeatable) |
+| `--no-auth` | boolean |  | Send no credentials to this endpoint |
+
+</details>
+
 **Examples:**
 
 ```bash
 c8ctl extension add billing --spec https://billing.example.com/openapi.json  # Add an extension from an OpenAPI spec URL
 c8ctl billing invoices list                                 # Run a command of an extension
+c8ctl extension set-endpoint billing --profile prod --base-url https://billing.example.com/api  # Point one profile at its own endpoint for an extension
 ```
 
 ---

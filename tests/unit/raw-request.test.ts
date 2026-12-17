@@ -8,7 +8,12 @@
 import assert from "node:assert";
 import { describe, test } from "node:test";
 import { C8ctlError } from "../../src/core/index.ts";
-import { rawRequest, rawResponse } from "../../src/services/raw-request.ts";
+import {
+	rawRequest,
+	rawResponse,
+	redactUrl,
+	redactUrls,
+} from "../../src/services/raw-request.ts";
 
 interface Call {
 	url: string;
@@ -611,4 +616,130 @@ describe("rawRequest: refuseDowngradeRedirects", () => {
 			assert.strictEqual(h.seen[0].redirect, "manual");
 		}
 	});
+});
+
+describe("redactUrls: query redaction", () => {
+	test("redacts a secret parameter and keeps the others", () => {
+		assert.strictEqual(
+			redactUrls("see ?a=1&token=abc;b=2"),
+			"see ?a=1&token=***;b=2",
+		);
+	});
+
+	test("runs in linear time on many delimiters without '='", () => {
+		const input = `&${";!".repeat(200_000)}`;
+		const started = Date.now();
+		assert.strictEqual(redactUrls(input), input);
+		assert.ok(Date.now() - started < 1000);
+	});
+});
+
+describe("redactUrl / redactUrls: robust userinfo redaction", () => {
+	test("a parseable URL has its userinfo stripped via the URL API", () => {
+		assert.strictEqual(
+			redactUrl("https://user:pass@host.example/a?b=1"),
+			"https://***@host.example/a?b=1",
+		);
+	});
+
+	test("a password with a slash is redacted textually, host kept", () => {
+		const out = redactUrl("https://u:p/w@host.example/x");
+		assert.ok(!out.includes("p/w"), out);
+		assert.ok(out.includes("@host.example"), out);
+	});
+
+	test("a semicolon-separated list keeps hosts and masks every userinfo", () => {
+		const out = redactUrls(
+			"https://a:s1@h1.example;https://c:s2;x@h2.example/p;https://h3.example",
+		);
+		assert.ok(!/s1|s2/.test(out), out);
+		assert.ok(out.includes("h1.example"), out);
+		assert.ok(out.includes("h2.example"), out);
+		assert.ok(out.includes("https://h3.example"), out);
+	});
+
+	test("whitespace and quotes around and inside the URL", () => {
+		const out = redactUrls(
+			`failed: "https://user:pa ss'q@host.example/x" then 'other text'`,
+		);
+		assert.ok(!/pa ss|q@|user/.test(out.replace("@host", "")), out);
+		assert.ok(out.startsWith('failed: "https://***@host.example/x"'), out);
+		assert.ok(out.endsWith("then 'other text'"), out);
+	});
+
+	test("an @ after the authority does not swallow surrounding text", () => {
+		const out = redactUrls(
+			"GET https://host.example/a fails; mail me@x.example",
+		);
+		assert.strictEqual(
+			out,
+			"GET https://host.example/a fails; mail me@x.example",
+		);
+	});
+
+	test("a URL followed by prose with an email keeps host and prose", () => {
+		for (const input of [
+			"GET https://host:8080 failed; contact ops@corp.com",
+			"GET https://host failed; contact ops@corp.com",
+		]) {
+			assert.strictEqual(redactUrls(input), input);
+		}
+	});
+
+	test("free text without a scheme containing an email is left as is", () => {
+		for (const input of ["Maintained by team@camunda.com", "user:pw@host"]) {
+			assert.strictEqual(redactUrls(input), input);
+		}
+	});
+
+	test("a single value without a scheme is still redacted by redactUrl", () => {
+		assert.strictEqual(redactUrl("user:pw@host.example"), "***@host.example");
+	});
+
+	test("a secret parameter of a single URL is masked past whitespace", () => {
+		for (const [input, leaked] of [
+			["https://api.example/spec?auth=Bearer secret-suffix", "secret-suffix"],
+			["/api;token=alpha beta", "beta"],
+			["/api?x=1&key=a b c#frag", "b c"],
+		] as const) {
+			const out = redactUrl(input);
+			assert.ok(!out.includes(leaked), `${input} -> ${out}`);
+			assert.ok(out.includes("=***"), `${input} -> ${out}`);
+		}
+	});
+
+	test("token-like query parameters are masked in text", () => {
+		assert.strictEqual(
+			redactUrls("see https://h.example/p?access_token=abc;x=1"),
+			"see https://h.example/p?access_token=***;x=1",
+		);
+	});
+});
+
+describe("redirect errors redact credentials in Location", () => {
+	for (const location of [
+		"http://user:s3cret@evil.example/x",
+		"http://[bad:s3cret@host/x",
+		"http://u:s3 cr;et@evil.example/x",
+	]) {
+		test(`Location ${JSON.stringify(location)} never leaks its password`, async () => {
+			const fetch: typeof globalThis.fetch = async () =>
+				new Response("", { status: 302, headers: { location } });
+			await assert.rejects(
+				rawRequest(
+					{
+						method: "GET",
+						url: "https://example.com/a",
+						refuseDowngradeRedirects: true,
+					},
+					{ fetch },
+				),
+				(error: unknown) =>
+					error instanceof C8ctlError &&
+					error.code === "request-rejected" &&
+					!error.message.includes("s3") &&
+					!error.message.includes("cr;et"),
+			);
+		});
+	}
 });
