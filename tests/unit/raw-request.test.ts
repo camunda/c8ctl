@@ -696,6 +696,18 @@ describe("redactUrl / redactUrls: robust userinfo redaction", () => {
 		assert.strictEqual(redactUrl("user:pw@host.example"), "***@host.example");
 	});
 
+	test("a secret parameter of a single URL is masked past whitespace", () => {
+		for (const [input, leaked] of [
+			["https://api.example/spec?auth=Bearer secret-suffix", "secret-suffix"],
+			["/api;token=alpha beta", "beta"],
+			["/api?x=1&key=a b c#frag", "b c"],
+		] as const) {
+			const out = redactUrl(input);
+			assert.ok(!out.includes(leaked), `${input} -> ${out}`);
+			assert.ok(out.includes("=***"), `${input} -> ${out}`);
+		}
+	});
+
 	test("token-like query parameters are masked in text", () => {
 		assert.strictEqual(
 			redactUrls("see https://h.example/p?access_token=abc;x=1"),

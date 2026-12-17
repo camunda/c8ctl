@@ -47,10 +47,17 @@ function decodeParamName(name: string): string {
 	return decoded;
 }
 
-/** `text` with the value of every secret-looking query parameter masked. */
-function redactSecretParams(text: string): string {
+/**
+ * `text` with the value of every secret-looking query parameter masked. In
+ * free text a value ends at whitespace (prose follows a URL); in a single URL
+ * value (`singleUrl`) whitespace is part of the value, so `auth=Bearer x`
+ * masks `Bearer x` whole.
+ */
+function redactSecretParams(text: string, singleUrl = false): string {
 	return text.replace(
-		/([?&;]([^=?&;#\s]*)=)([^&;#\s]*)/g,
+		singleUrl
+			? /([?&;]([^=?&;#]*)=)([^&;#]*)/g
+			: /([?&;]([^=?&;#\s]*)=)([^&;#\s]*)/g,
 		(match, prefix: string, name: string) =>
 			SECRET_PARAM.test(decodeParamName(name)) ? `${prefix}***` : match,
 	);
@@ -89,7 +96,7 @@ export function redactUrl(url: string): string {
 	// `/`, `?`, `#`, whitespace or quotes cannot survive; the host is kept.
 	// Secret parameters are masked first, on the original value, so an `@`
 	// inside a secret's value cannot hide its `token=` name from detection.
-	const masked = redactSecretParams(url);
+	const masked = redactSecretParams(url, true);
 	const at = masked.lastIndexOf("@");
 	if (at === -1) return redactUrls(masked);
 	// Only an anchored `scheme://` starts the authority: a `//` inside a
