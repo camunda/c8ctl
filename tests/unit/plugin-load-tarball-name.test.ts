@@ -159,7 +159,9 @@ function serve(dir: string): { url: string; stop: () => void } {
 	const script =
 		"const h=require('node:http'),f=require('node:fs'),p=require('node:path');" +
 		"const d=process.argv[1];" +
-		"const s=h.createServer((q,r)=>{const t=p.join(d,p.basename(decodeURIComponent(q.url)));" +
+		"const s=h.createServer((q,r)=>{const u=decodeURIComponent(q.url);" +
+		// `/x.tgz/` serves `x.tgz.slash`, so `/a` and `/a/` are distinct sources.
+		"const t=p.join(d,p.basename(u)+(u.endsWith('/')?'.slash':''));" +
 		"if(!f.existsSync(t)){r.statusCode=404;return r.end();}" +
 		"r.setHeader('content-type','application/octet-stream');f.createReadStream(t).pipe(r);});" +
 		"s.listen(0,'127.0.0.1',()=>{f.writeFileSync(p.join(d,'.port'),String(s.address().port));});";
@@ -216,6 +218,25 @@ describe("load plugin --from <remote source> selects the right registry entry", 
 			"@qa/plugin-x": urlTgz,
 			"c8ctl-plugin-qa-remote-a": urlA,
 			"c8ctl-plugin-qa-remote-b": urlB,
+		});
+	});
+
+	test("/a and /a/ stay distinct plugins across a reload (#1326)", () => {
+		const served = join(root, "served");
+		const fileA = urlA.split("/").pop() ?? "";
+		const fileB = urlB.split("/").pop() ?? "";
+		writeFileSync(
+			join(served, `${fileA}.slash`),
+			readFileSync(join(served, fileB)),
+		);
+		const slashed = `${urlA}/`;
+		for (const url of [urlA, slashed, urlA, slashed]) {
+			const r = runOnline(dataDir, "load", "plugin", "--from", url);
+			assert.strictEqual(r.status, 0, r.output);
+		}
+		assert.deepStrictEqual(registry(dataDir), {
+			"c8ctl-plugin-qa-remote-a": urlA,
+			"c8ctl-plugin-qa-remote-b": slashed,
 		});
 	});
 

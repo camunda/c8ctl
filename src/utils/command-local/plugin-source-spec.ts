@@ -32,8 +32,10 @@ function canonical(
 /**
  * Normalize a non-file plugin source spec for comparison. Hosted git sources
  * (URL, scp-like or shortcut form; with or without `git+`, `.git` and a
- * trailing `/`) become `<host>:<owner>/<repo>[#ref]`; other specs only lose
- * the `git+` prefix and trailing slashes.
+ * trailing `/`) become `<host>:<owner>/<repo>[#ref]`. Other specs only lose
+ * the `git+` prefix; a URL also gets a lowercase scheme and host and drops
+ * the `/` of a bare root path. A trailing `/` on any other path is kept:
+ * `https://h/a` and `https://h/a/` may serve different plugins.
  */
 export function normalizePluginSourceSpec(spec: string): string {
 	let s = spec.trim();
@@ -43,7 +45,8 @@ export function normalizePluginSourceSpec(spec: string): string {
 		ref = s.slice(hash);
 		s = s.slice(0, hash);
 	}
-	s = s.replace(/^git\+/i, "").replace(/\/+$/, "");
+	const raw = s.replace(/^git\+/i, "");
+	s = raw.replace(/\/+$/, "");
 
 	const shortcut =
 		/^(github|gitlab|bitbucket):((?:[^/]+\/)+)([^/]+?)(?:\.git)?$/i.exec(s);
@@ -71,8 +74,18 @@ export function normalizePluginSourceSpec(spec: string): string {
 			const hosted = m && canonical(host, m[1], m[2], ref);
 			if (hosted) return hosted;
 		}
+		const parts = /^([a-z][a-z0-9+.-]*:\/\/)([^/?]*)(.*)$/i.exec(raw);
+		if (parts) {
+			// Lowercase scheme and host (not userinfo); a bare root `/` (or
+			// `//…` run of them) is the same resource as no path.
+			const at = parts[2].lastIndexOf("@");
+			const authority =
+				parts[2].slice(0, at + 1) + parts[2].slice(at + 1).toLowerCase();
+			const rest = /^\/+$/.test(parts[3]) ? "" : parts[3];
+			return `${parts[1].toLowerCase()}${authority}${rest}${ref}`;
+		}
 	} catch {
 		// not a URL: compare as text
 	}
-	return `${s}${ref}`;
+	return `${raw}${ref}`;
 }

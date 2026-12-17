@@ -80,7 +80,7 @@ describe("normalizePluginSourceSpec", () => {
 			normalizePluginSourceSpec("github:o/b"),
 		);
 		assert.strictEqual(
-			normalizePluginSourceSpec("git+https://example.com/o/repo.git/"),
+			normalizePluginSourceSpec("git+https://example.com/o/repo.git"),
 			"https://example.com/o/repo.git",
 		);
 	});
@@ -101,5 +101,27 @@ describe("normalizePluginSourceSpec", () => {
 		);
 		const route = "https://gitlab.com/g/r/-/archive/main/r-main.tgz";
 		assert.strictEqual(normalizePluginSourceSpec(route), route);
+	});
+
+	test("keeps /a and /a/ distinct for plain HTTP URLs", () => {
+		assert.notStrictEqual(
+			normalizePluginSourceSpec("https://plugins.example.com/a"),
+			normalizePluginSourceSpec("https://plugins.example.com/a/"),
+		);
+		assert.strictEqual(
+			normalizePluginSourceSpec("https://plugins.example.com/a/"),
+			"https://plugins.example.com/a/",
+		);
+	});
+
+	test("normalizes only the host and a bare root path", () => {
+		assert.strictEqual(
+			normalizePluginSourceSpec("HTTPS://Plugins.Example.com/"),
+			normalizePluginSourceSpec("https://plugins.example.com"),
+		);
+		assert.strictEqual(
+			normalizePluginSourceSpec("https://plugins.example.com/A/x.tgz"),
+			"https://plugins.example.com/A/x.tgz",
+		);
 	});
 });
