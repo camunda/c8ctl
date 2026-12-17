@@ -1045,6 +1045,19 @@ function registeredDotScopedRoots(
 			locked.version !== manifest.version
 		)
 			continue;
+		// npm keeps this copy only if it still answers the store's request:
+		// a semver range the installed version satisfies, or, for any other
+		// spec (tarball, file, git, URL), a lock entry resolved from exactly
+		// that spec. Otherwise npm fetches the new source, replaces the copy
+		// and may prune what it depended on.
+		const storeRange = storeManifestRange(pluginsDir, name);
+		if (storeRange !== undefined) {
+			const registrySpec =
+				storeRange.startsWith("npm:") || semver.validRange(storeRange) !== null;
+			if (registrySpec) {
+				if (!installedSatisfies(manifest, storeRange)) continue;
+			} else if (locked.resolved !== storeRange) continue;
+		}
 		// An npm alias (`@scope/.plugin@npm:real@1`) installs a manifest named
 		// after the real package. Accept a differing name only when the store
 		// spec is such an alias and the lock entry names the same package; a
@@ -1110,18 +1123,36 @@ function lockMatchesDisk(
 		if (item === undefined) break;
 		if (visited.has(item.dir)) continue;
 		visited.add(item.dir);
-		const lockedDeps = new Set(
-			[
-				item.locked.dependencies,
-				item.locked.optionalDependencies,
-				item.locked.peerDependencies,
-			].flatMap((d) => (isRecord(d) ? Object.keys(d) : [])),
-		);
+		const lockedDeps = new Map<string, unknown>();
+		for (const d of [
+			item.locked.peerDependencies,
+			item.locked.dependencies,
+			item.locked.optionalDependencies,
+		])
+			if (isRecord(d))
+				for (const [k, v] of Object.entries(d)) lockedDeps.set(k, v);
+		const optionalDeps = item.manifest.optionalDependencies;
 		for (const dep of declaredDependencies(item.manifest, true)) {
 			if (!lockedDeps.has(dep)) return false;
+			const request = lockedDeps.get(dep);
 			const onDisk = resolveStoreDependency(pluginsDir, item.dir, dep);
-			if (onDisk === undefined) return false;
 			const key = lockResolve(lockKey(item.dir), dep);
+			if (onDisk === undefined) {
+				// npm leaves an optional dependency off disk when it does not
+				// fit this platform (e.g. `fsevents` on Linux): nothing to keep
+				// on that branch, so skip it and check the rest.
+				const lockedOptional =
+					key === undefined ||
+					(isRecord(lockPackages[key]) &&
+						Reflect.get(lockPackages[key], "optional") === true);
+				if (
+					isRecord(optionalDeps) &&
+					Object.hasOwn(optionalDeps, dep) &&
+					lockedOptional
+				)
+					continue;
+				return false;
+			}
 			if (key === undefined || key !== lockKey(onDisk)) return false;
 			const locked = lockPackages[key];
 			if (!isRecord(locked) || locked.link === true) return false;
@@ -1139,7 +1170,10 @@ function lockMatchesDisk(
 			if (
 				!isRecord(manifest) ||
 				typeof manifest.version !== "string" ||
-				locked.version !== manifest.version
+				locked.version !== manifest.version ||
+				// npm re-resolves a copy that misses the request the lock
+				// records, and may prune what that copy depended on.
+				(typeof request === "string" && !installedSatisfies(manifest, request))
 			)
 				return false;
 			queue.push({ dir: onDisk, manifest, locked });

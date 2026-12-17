@@ -731,6 +731,9 @@ describe("limbo plugins are adopted (#1049)", {
 		shrinkwrap?: boolean;
 		depLockPath?: string;
 		depLockVersion?: string;
+		lockResolved?: string;
+		lockDepRange?: string;
+		optionalMissing?: "unlocked" | "optional" | "required";
 	};
 	const dotCases: DotCase[] = [
 		{
@@ -793,6 +796,52 @@ describe("limbo plugins are adopted (#1049)", {
 			depLockVersion: "1.0.1",
 			blocks: true,
 		},
+		{
+			label:
+				"still blocks when the store requests a tarball the lock did not resolve",
+			lockfile: true,
+			storeSpec: "file:../dot-plugin-2.0.0.tgz",
+			lockResolved: "file:../dot-plugin-1.0.0.tgz",
+			blocks: true,
+		},
+		{
+			label: "is kept when the lock resolved the requested tarball",
+			lockfile: true,
+			storeSpec: "file:../dot-plugin-1.0.0.tgz",
+			lockResolved: "file:../dot-plugin-1.0.0.tgz",
+			blocks: false,
+		},
+		{
+			label: "still blocks when the store range excludes the installed copy",
+			lockfile: true,
+			storeSpec: "^2.0.0",
+			blocks: true,
+		},
+		{
+			label: "still blocks when the copy misses the request the lock records",
+			lockfile: true,
+			lockDepRange: "^2.0.0",
+			blocks: true,
+		},
+		{
+			label: "is kept when an unlocked optional dependency is off disk",
+			lockfile: true,
+			optionalMissing: "unlocked",
+			blocks: false,
+		},
+		{
+			label: "is kept when a lock-optional dependency is off disk",
+			lockfile: true,
+			optionalMissing: "optional",
+			blocks: false,
+		},
+		{
+			label:
+				"still blocks when a required-locked optional dependency is off disk",
+			lockfile: true,
+			optionalMissing: "required",
+			blocks: true,
+		},
 	];
 	for (const {
 		label,
@@ -805,6 +854,9 @@ describe("limbo plugins are adopted (#1049)", {
 		shrinkwrap = false,
 		depLockPath,
 		depLockVersion = "1.0.0",
+		lockResolved,
+		lockDepRange = "^1.0.0",
+		optionalMissing,
 	} of dotCases) {
 		ltest(
 			`store guard: a registered scoped dot-prefixed plugin's hoisted dependency ${label}`,
@@ -823,6 +875,20 @@ describe("limbo plugins are adopted (#1049)", {
 					manifestName ?? other,
 					{ [dep]: "^1.0.0" },
 				);
+				const optDep = "fsevents-like";
+				if (optionalMissing !== undefined) {
+					const mf = join(
+						dataDir(),
+						"plugins",
+						"node_modules",
+						"@c8ctl-test",
+						".dot-plugin",
+						"package.json",
+					);
+					const m = JSON.parse(readFileSync(mf, "utf-8"));
+					m.optionalDependencies = { [optDep]: "^1.0.0" };
+					writeFileSync(mf, JSON.stringify(m));
+				}
 				writePlugin(join(dataDir(), "plugins", "node_modules", dep), dep);
 				writeStoreManifest({
 					[NAME]: "^1.0.0",
@@ -839,8 +905,27 @@ describe("limbo plugins are adopted (#1049)", {
 								[`node_modules/${other}`]: {
 									version: "1.0.0",
 									...(lockName === undefined ? {} : { name: lockName }),
-									...(lockDeps ? { dependencies: { [dep]: "^1.0.0" } } : {}),
+									...(lockResolved === undefined
+										? {}
+										: { resolved: lockResolved }),
+									...(lockDeps
+										? { dependencies: { [dep]: lockDepRange } }
+										: {}),
+									...(optionalMissing === undefined
+										? {}
+										: { optionalDependencies: { [optDep]: "^1.0.0" } }),
 								},
+								...(optionalMissing === "optional" ||
+								optionalMissing === "required"
+									? {
+											[`node_modules/${optDep}`]: {
+												version: "1.0.0",
+												...(optionalMissing === "optional"
+													? { optional: true }
+													: {}),
+											},
+										}
+									: {}),
 								[depLockPath ?? `node_modules/${dep}`]: {
 									version: depLockVersion,
 								},
