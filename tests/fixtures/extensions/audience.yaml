@@ -1,0 +1,54 @@
+openapi: 3.0.3
+info:
+  title: Audience
+  version: "1"
+servers:
+  - url: http://127.0.0.1:47123/api
+paths:
+  /runs:
+    get:
+      operationId: searchRuns
+      summary: List runs
+      parameters:
+        - name: operator
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ok
+  /runs/{runId}/cancel:
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: cancelRun
+      summary: Cancel a run
+      x-cli:
+        audience: operator
+      parameters:
+        - name: force
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "204":
+          description: cancelled
+  /runs/{runId}/purge:
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: purgeRun
+      summary: Purge a run
+      x-mcp:
+        exclude: true
+      responses:
+        "204":
+          description: purged

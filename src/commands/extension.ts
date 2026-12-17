@@ -455,8 +455,9 @@ export async function runExtensionCommand(
 	flags: Readonly<Record<string, unknown>>,
 ): Promise<void> {
 	const name = extension.manifest.name;
+	const operator = flags.operator === true;
 	if (flags.help === true) {
-		showExtensionHelp(ctx.logger, extension, { words });
+		showExtensionHelp(ctx.logger, extension, { words, operator });
 		return;
 	}
 	const svc = serviceContext(ctx.logger);
@@ -489,12 +490,25 @@ export async function runExtensionCommand(
 		profileEndpoint,
 	});
 	try {
+		if (!operator) {
+			// An operator-audience operation needs the deliberate opt-in its
+			// spec asks for, as in d8ctl. Not authorization: the server still
+			// decides.
+			const match = extensionCatalog(extension, { operator: true }).find(words);
+			if (match?.command.audience === "operator") {
+				throw new C8ctlError(
+					"invalid-input",
+					`'c8ctl ${name} ${match.command.command.join(" ")}' is an operator command; pass --operator to run it.`,
+					{ field: "operator" },
+				);
+			}
+		}
 		const result: CommandResult | undefined = await runApiCommand(
 			name,
 			{
-				catalog: extensionCatalog(extension),
+				catalog: extensionCatalog(extension, { operator: true }),
 				showHelp: (logger, options) =>
-					showExtensionHelp(logger, extension, options),
+					showExtensionHelp(logger, extension, { ...options, operator }),
 				// The preview is shown, not sent: mask secrets in its URL.
 				preview: (_ctx, command, _input, parts) => {
 					const req = callExtensionOperationRequest(call(command, parts), svc);

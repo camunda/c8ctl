@@ -1294,13 +1294,187 @@ describe("extension lifecycle through the CLI", () => {
 		assert.deepStrictEqual(requests, []);
 	});
 
-	test("operator operations are hidden unless added with --operator", async () => {
+	test("operator operations are hidden and refused without --operator", async () => {
 		await ok("extension", "add", "billing", "--spec", FIXTURE);
 		const help = await ok("billing", "--help");
 		assert.doesNotMatch(help.stdout, /invoice delete/);
-		await ok("extension", "add", "ops", "--spec", FIXTURE, "--operator");
-		const opsHelp = await ok("ops", "--help");
-		assert.match(opsHelp.stdout, /invoice delete/);
+		assert.match(help.stdout, /pass --operator/);
+		const opsHelp = await ok("billing", "--help", "--operator");
+		assert.match(opsHelp.stdout, /invoice delete.*\[operator\]/);
+	});
+
+	/**
+	 * The audience rule of d8ctl (`d8ctl help extensions`): an operation with
+	 * `x-cli.audience: operator`, or one excluded from MCP (`x-mcp.exclude`)
+	 * without an `x-cli` block, is hidden from help, completion and catalog
+	 * and refused unless `--operator` is passed; a public one always runs.
+	 */
+	describe("audience gate (d8ctl parity)", () => {
+		const AUDIENCE = resolve(dirname(FIXTURE), "audience.yaml");
+		const gated = [
+			["run", "cancel"],
+			["run", "purge"],
+		];
+
+		test("help, completion and catalog hide operator operations", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const help = (await ok("ops", "--help")).stdout;
+			assert.match(help, /runs search/);
+			assert.doesNotMatch(help, /run cancel|run purge/);
+			const completion = (await ok("completion", "bash")).stdout;
+			assert.match(completion, /local ops_resources="runs"\n/);
+			// Operator-only flags and their operation ids stay out of completions.
+			for (const shell of ["bash", "zsh", "fish"]) {
+				const out = (await ok("completion", shell)).stdout;
+				assert.doesNotMatch(out, /cancelRun|purgeRun/, shell);
+			}
+			const catalog: {
+				namespaces: { name: string; commands: { command: string }[] }[];
+			} = JSON.parse((await json("catalog", "--namespace", "ops")).stdout);
+			assert.deepStrictEqual(
+				catalog.namespaces[0]?.commands.map((c) => c.command),
+				["ops runs search"],
+			);
+		});
+
+		test("operator operations are refused without --operator", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			for (const words of gated) {
+				const result = await run("ops", ...words, "r1", "--dry-run");
+				assert.strictEqual(result.status, 1, words.join(" "));
+				assert.match(
+					`${result.stdout}${result.stderr}`,
+					/operator command; pass --operator/,
+				);
+			}
+			assert.deepStrictEqual(requests, []);
+			await ok("ops", "runs", "search", "--dry-run");
+		});
+
+		test("--operator lists and runs them", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const help = (await ok("ops", "--help", "--operator")).stdout;
+			assert.match(help, /run cancel.*\[operator\]/);
+			assert.match(help, /run purge.*\[operator\]/);
+			for (const words of gated) {
+				const result = await ok(
+					"ops",
+					...words,
+					"r1",
+					"--operator",
+					"--dry-run",
+				);
+				assert.match(result.stdout, /"dryRun": true/);
+			}
+			const catalog: {
+				namespaces: {
+					commands: { command: string; audience: string }[];
+				}[];
+			} = JSON.parse(
+				(await json("catalog", "--namespace", "ops", "--operator")).stdout,
+			);
+			assert.deepStrictEqual(
+				catalog.namespaces[0]?.commands.map((c) => [c.command, c.audience]),
+				[
+					["ops run cancel", "operator"],
+					["ops run purge", "operator"],
+					["ops runs search", "public"],
+				],
+			);
+			const text = (await ok("catalog", "--namespace", "ops", "--operator"))
+				.stdout;
+			assert.match(text, /ops run cancel.*\[operator\]/);
+		});
+
+		test("--operator JSON help links keep --operator", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const root: { next: string[] } = JSON.parse(
+				(await ok("ops", "--help", "--json", "--operator")).stdout,
+			);
+			assert.ok(root.next.includes("c8ctl ops run --help --json --operator"));
+			const resource: { next: string[]; commands: unknown[] } = JSON.parse(
+				(await ok("ops", "run", "--help", "--json", "--operator")).stdout,
+			);
+			assert.strictEqual(resource.commands.length, 2);
+			assert.ok(
+				resource.next.includes("c8ctl ops run cancel --help --json --operator"),
+			);
+			const plain: { next: string[] } = JSON.parse(
+				(await ok("ops", "--help", "--json")).stdout,
+			);
+			assert.ok(plain.next.every((n) => !n.includes("--operator")));
+			const notes: { notes?: string[] } = JSON.parse(
+				(await ok("ops", "--help", "--json")).stdout,
+			);
+			assert.ok(
+				notes.notes?.some((n) => /2 hidden; pass --operator/.test(n)),
+				JSON.stringify(notes.notes),
+			);
+		});
+
+		test("a public operation rejects a flag only an operator operation has", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const result = await run(
+				"ops",
+				"runs",
+				"search",
+				"--force",
+				"true",
+				"--dry-run",
+			);
+			assert.match(`${result.stdout}${result.stderr}`, /force/);
+			assert.strictEqual(result.status, 1);
+			assert.deepStrictEqual(requests, []);
+		});
+
+		test("a parameter named operator gets --query-operator, not the switch", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const result = await ok(
+				"ops",
+				"runs",
+				"search",
+				"--query-operator",
+				"alice",
+				"--operator",
+				"--dry-run",
+			);
+			assert.match(result.stdout, /operator=alice/);
+		});
+
+		test("update rebuilds a legacy cache without operator commands from the cached spec", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const extDir = join(dataDir, "extensions", "ops");
+			const gen = join(
+				extDir,
+				readFileSync(join(extDir, "current"), "utf8").trim(),
+			);
+			const opsPath = join(gen, "operations.json");
+			const legacy = JSON.parse(readFileSync(opsPath, "utf8")).map(
+				(op: { cli?: { audience?: string } | null }) =>
+					op.cli?.audience === "operator" ? { ...op, cli: null } : op,
+			);
+			writeFileSync(opsPath, JSON.stringify(legacy));
+			const before = await run(
+				"ops",
+				"run",
+				"cancel",
+				"r1",
+				"--operator",
+				"--dry-run",
+			);
+			assert.strictEqual(before.status, 1);
+
+			await ok("extension", "update", "ops");
+			const after = await ok(
+				"ops",
+				"run",
+				"cancel",
+				"r1",
+				"--operator",
+				"--dry-run",
+			);
+			assert.match(after.stdout, /"dryRun": true/);
+		});
 	});
 
 	test("a URL spec resolves a relative server against the spec URL", async () => {
@@ -3219,22 +3393,6 @@ describe("extension lifecycle through the CLI", () => {
 			const result = await run("extension", "add", name, "--spec", FIXTURE);
 			assert.notStrictEqual(result.status, 0, name);
 		}
-	});
-
-	test("re-adding with --operator refreshes the completion stamp", async () => {
-		await ok("extension", "add", "billing", "--spec", FIXTURE);
-		const before = (await ok("completion", "bash")).stdout.split("\n")[0];
-		await ok(
-			"extension",
-			"add",
-			"billing",
-			"--spec",
-			FIXTURE,
-			"--force",
-			"--operator",
-		);
-		const after = (await ok("completion", "bash")).stdout.split("\n")[0];
-		assert.notStrictEqual(before, after);
 	});
 });
 

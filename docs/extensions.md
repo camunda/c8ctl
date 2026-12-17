@@ -22,7 +22,7 @@ c8ctl billing invoice create --body '{"amount": 3}' --dry-run
 ## Add an extension
 
 ```bash
-c8ctl extension add <name> --spec <url|file|/root-relative> [--base-url URL] [--profile NAME] [--operator] [--force]
+c8ctl extension add <name> --spec <url|file|/root-relative> [--base-url URL] [--profile NAME] [--force]
 ```
 
 `--spec` is one of:
@@ -35,7 +35,7 @@ c8ctl extension add <name> --spec <url|file|/root-relative> [--base-url URL] [--
 
 Operations whose command words, positionals or query parameter names are not plain words (letters, digits, `.`, `_`, `-`) get no command, so a spec cannot inject shell code into the completion scripts.
 
-Operations whose `x-cli` block marks them `audience: operator` are hidden unless you add the extension with `--operator`. `x-cli: { exclude: true }` removes an operation.
+Operator operations follow d8ctl's rule: an operation whose `x-cli` block marks it `audience: operator`, or one excluded from MCP (`x-mcp: { exclude: true }`) without an `x-cli` block, is hidden from help, completion and `c8ctl catalog`, and refused unless you pass `--operator`. `--operator` is a boolean switch on every extension command: with it, `c8ctl <name> --help --operator` and `c8ctl catalog --operator` list these operations marked `[operator]`, and `c8ctl <name> <resource> <verb> --operator` runs one. It is a deliberate-intent gate, not authorization: the server still authorizes the call. (`extension add --operator` is no longer needed and has no effect.) `x-cli: { exclude: true }` removes an operation.
 
 An extension command sends its request body as a JSON object (`--body`, sent as `application/json`). Operations whose request body it cannot build get no command: a body offered only as another media type (multipart, form, XML, binary, text, or a vendor JSON type such as `application/merge-patch+json`), or a JSON body whose schema accepts no object (such as an array, a string, an `enum`/`const` without an object value, a `not` that excludes every object, or an `allOf`/`anyOf`/`oneOf` no branch of which allows an object, a `oneOf` with two branches that each accept every object, a required property that is forbidden — set to `false`, or missing from `properties` when `additionalProperties` is `false` — or `minProperties`/`maxProperties` no object can meet). An operation that also accepts a JSON object body, including through a media range such as `application/*` or `*/*`, keeps its command. When the content map has several matching keys, an exact `application/json` key decides, then `application/json` with parameters, then `application/*`, then `*/*`; the order of the keys does not matter.
 

@@ -19,7 +19,7 @@ import {
 } from "../command-registry.ts";
 import {
 	extensionCatalog,
-	extensionFlags,
+	extensionCompletionFlags,
 	extensionsStamp,
 	installedExtensions,
 	reservedExtensionNames,
@@ -51,7 +51,7 @@ function registryEntries(): [string, CommandDef][] {
 					requiresResource: false,
 					resources: catalog.resources(),
 					resourceWords: catalog.operationWords(),
-					flags: extensionFlags(e),
+					flags: extensionCompletionFlags(e),
 				},
 			];
 		});

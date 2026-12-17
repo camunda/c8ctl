@@ -1854,9 +1854,17 @@ export function showApiHelp(
 	{
 		words = [],
 		json = false,
-	}: { words?: readonly string[]; json?: boolean } = {},
+		linkFlags = [],
+	}: {
+		words?: readonly string[];
+		json?: boolean;
+		/** Flags the `next` links keep (e.g. `--operator`), so following them sees the same catalog. */
+		linkFlags?: readonly string[];
+	} = {},
 ): void {
 	const ns = catalog.namespace;
+	const link = (w: readonly string[]) =>
+		[jsonHelpCommand(w), ...linkFlags].join(" ");
 	const refreshed = refreshInfo(catalog);
 	const match = words.length > 0 ? catalog.find(words) : undefined;
 	const commands = match
@@ -1870,9 +1878,9 @@ export function showApiHelp(
 		const next = match
 			? []
 			: words.length > 0
-				? commands.map((c) => jsonHelpCommand([ns, ...c.command]))
+				? commands.map((c) => link([ns, ...c.command]))
 				: [...new Set(commands.map((c) => c.command[0]))].map((resource) =>
-						jsonHelpCommand([ns, resource]),
+						link([ns, resource]),
 					);
 		logger.json({
 			level: match ? "operation" : words.length > 0 ? "resource" : "verb",
@@ -1899,6 +1907,7 @@ export function showApiHelp(
 			...(words.length === 0 && {
 				excluded: catalog.exclusions().map((e) => e.operationId),
 			}),
+			...(words.length === 0 && text.notes && { notes: text.notes }),
 		});
 		return;
 	}
@@ -1930,7 +1939,7 @@ export function showApiHelp(
 			`c8ctl ${ns} ${words[0]} - ${commands.length} command${commands.length === 1 ? "" : "s"}`,
 			"",
 			...commands.flatMap((c) => [
-				`  ${c.command.join(" ").padEnd(width)}${c.summary}${c.audience === "operator" ? " (operator)" : ""}${refreshed?.notInSdk.has(c.operationId) ? " (new)" : ""}`,
+				`  ${c.command.join(" ").padEnd(width)}${c.summary}${c.audience === "operator" ? " [operator]" : ""}${refreshed?.notInSdk.has(c.operationId) ? " (new)" : ""}`,
 				`  ${"".padEnd(width)}${c.method} ${c.path}${c.addedInVersion ? `  (${addedInLine(catalog, c.addedInVersion)})` : ""}`,
 			]),
 			"",
@@ -1961,7 +1970,7 @@ export function showApiHelp(
 		"Commands:",
 		...commands.map(
 			(c) =>
-				`  ${c.command.join(" ").padEnd(width)}${c.summary}${c.audience === "operator" ? " (operator)" : ""}${refreshed?.notInSdk.has(c.operationId) ? " (new)" : ""}`,
+				`  ${c.command.join(" ").padEnd(width)}${c.summary}${c.audience === "operator" ? " [operator]" : ""}${refreshed?.notInSdk.has(c.operationId) ? " (new)" : ""}`,
 		),
 		"",
 		`Details: c8ctl ${ns} <resource> <verb> --help`,
@@ -2026,12 +2035,22 @@ function extensionDescription(extension: InstalledExtension): string {
 export function showExtensionHelp(
 	logger: Logger,
 	extension: InstalledExtension,
-	options: { words?: readonly string[]; json?: boolean } = {},
+	options: {
+		words?: readonly string[];
+		json?: boolean;
+		/** List operator-audience operations too (`--operator`). */
+		operator?: boolean;
+	} = {},
 ): void {
 	const m = extension.manifest;
+	const { operator, ...rest } = options;
+	const hiddenOperator = operator
+		? 0
+		: extension.operations.filter((op) => op.cli?.audience === "operator")
+				.length;
 	showApiHelp(
 		logger,
-		extensionCatalog(extension),
+		extensionCatalog(extension, { operator }),
 		{
 			title: `Extension from ${m.spec}`,
 			generatedFrom: "the extension's OpenAPI spec",
@@ -2043,8 +2062,13 @@ export function showExtensionHelp(
 					? `Auth: profile '${m.profile}' (override with --profile).`
 					: "Auth: none (pass --profile <name> to use a profile's credentials).",
 				`Refresh: c8ctl extension update ${m.name}`,
+				...(hiddenOperator > 0
+					? [
+							`Operator commands: ${hiddenOperator} hidden; pass --operator to list and run them.`,
+						]
+					: []),
 			],
 		},
-		options,
+		{ ...rest, ...(operator && { linkFlags: ["--operator"] }) },
 	);
 }
