@@ -11,7 +11,7 @@ import {
 	realpathSync,
 	writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import npa from "npm-package-arg";
 import semver from "semver";
@@ -917,7 +917,11 @@ export function storeDirsNeededByRegisteredPlugins(
 		target === undefined
 			? undefined
 			: join(nodeModulesPath, ...target.split("/"));
-	for (const name of scanInstalledPlugins(nodeModulesPath)) {
+	const roots = [
+		...scanInstalledPlugins(nodeModulesPath),
+		...registeredDotScopedRoots(pluginsDir, nodeModulesPath),
+	];
+	for (const name of roots) {
 		if (name === target || !isStorePackageRegistered(name)) continue;
 		if (!storeManifestInstalls(pluginsDir, name)) continue;
 		// Fail safe: only a source positively known to install its
@@ -973,6 +977,222 @@ export function storeDirsNeededByRegisteredPlugins(
 		}
 	}
 	return needed;
+}
+
+/**
+ * Registered plugins with a scoped, dot-prefixed name (`@scope/.plugin`, a
+ * valid npm name). The general scan skips dot entries: npm also uses them for
+ * retired copies (`@scope/.plugin-<hash>`), and the loader does not load them.
+ * They count here only as roots whose dependencies npm keeps, and only when
+ * npm will keep them too: the store manifest lists the name, the installed
+ * manifest has that name, and the store lockfile records that copy. Without
+ * the lockfile, npm's disk scan skips dot entries and may resolve the
+ * dependencies again, so they stay blocking. Every store command passes
+ * `--package-lock=true` (`STORE_NPM_FLAGS`), so a user's `package-lock=false`
+ * cannot make npm ignore that lockfile. npm 10 and 11 prefer
+ * `npm-shrinkwrap.json` over it, so a shrinkwrap keeps every root blocking.
+ */
+function registeredDotScopedRoots(
+	pluginsDir: string,
+	nodeModulesPath: string,
+): string[] {
+	let lockPackages: Record<string, unknown>;
+	let storeDeps: string[];
+	// npm 10 and 11 build from `npm-shrinkwrap.json` when present, whatever
+	// `package-lock.json` records: fail closed rather than guess.
+	if (existsSync(join(pluginsDir, "npm-shrinkwrap.json"))) return [];
+	try {
+		const lock: unknown = JSON.parse(
+			readFileSync(join(pluginsDir, "package-lock.json"), "utf-8").replace(
+				/^\uFEFF/,
+				"",
+			),
+		);
+		if (!isRecord(lock) || !isRecord(lock.packages)) return [];
+		lockPackages = lock.packages;
+		const pkg: unknown = JSON.parse(
+			readFileSync(join(pluginsDir, "package.json"), "utf-8").replace(
+				/^\uFEFF/,
+				"",
+			),
+		);
+		if (!isRecord(pkg)) return [];
+		storeDeps = [pkg.dependencies, pkg.optionalDependencies].flatMap((d) =>
+			isRecord(d) ? Object.keys(d) : [],
+		);
+	} catch {
+		return [];
+	}
+	const roots: string[] = [];
+	for (const name of storeDeps) {
+		if (!/^@[^/]+\/\./.test(name)) continue;
+		const dir = join(nodeModulesPath, ...name.split("/"));
+		if (!isC8ctlPluginPackage(dir)) continue;
+		let manifest: unknown;
+		try {
+			manifest = JSON.parse(
+				readFileSync(join(dir, "package.json"), "utf-8").replace(/^\uFEFF/, ""),
+			);
+		} catch {
+			continue;
+		}
+		if (!isRecord(manifest)) continue;
+		const locked = lockPackages[`node_modules/${name}`];
+		if (
+			!isRecord(locked) ||
+			locked.link === true ||
+			typeof manifest.version !== "string" ||
+			locked.version !== manifest.version
+		)
+			continue;
+		// npm keeps this copy only if it still answers the store's request:
+		// a semver range the installed version satisfies, or, for any other
+		// spec (tarball, file, git, URL), a lock entry resolved from exactly
+		// that spec. Otherwise npm fetches the new source, replaces the copy
+		// and may prune what it depended on.
+		const storeRange = storeManifestRange(pluginsDir, name);
+		if (storeRange !== undefined) {
+			// A registry spec (range, version, dist-tag such as `next`, or
+			// `npm:` alias): npm accepts the registry copy it locked, so a tag
+			// is not compared with the locked tarball URL.
+			if (isRegistrySpec(storeRange)) {
+				if (!installedSatisfies(manifest, storeRange)) continue;
+				if (!tagLockedRemotely(storeRange, locked)) continue;
+			} else if (locked.resolved !== storeRange) continue;
+		}
+		// An npm alias (`@scope/.plugin@npm:real@1`) installs a manifest named
+		// after the real package. Accept a differing name only when the store
+		// spec is such an alias and the lock entry names the same package; a
+		// retired copy whose name merely differs stays out.
+		if (manifest.name !== name) {
+			const range = storeManifestRange(pluginsDir, name);
+			const aliased =
+				range?.startsWith("npm:") === true &&
+				installedSatisfies(manifest, range) &&
+				typeof manifest.name === "string" &&
+				locked.name === manifest.name;
+			if (!aliased) continue;
+		}
+		// npm rebuilds this copy from its lock entry, so it keeps only the
+		// dependencies the entry records: every one the installed manifest
+		// declares must be there, or the guard would exempt a package npm
+		// may prune.
+		if (!lockMatchesDisk(pluginsDir, lockPackages, dir, manifest, locked))
+			continue;
+		roots.push(name);
+	}
+	return roots;
+}
+
+/**
+ * Whether npm, rebuilding the tree from its lockfile, keeps every package the
+ * disk walk follows from `rootDir`: at each hop, every dependency the
+ * installed manifest declares must be recorded by the lock entry, resolve in
+ * the lockfile to the same location it resolves to on disk, and be locked at
+ * the installed version. Anything else (a nested lock location missing on
+ * disk, a transitive dependency the lock omits) fails closed.
+ */
+function lockMatchesDisk(
+	pluginsDir: string,
+	lockPackages: Record<string, unknown>,
+	rootDir: string,
+	rootManifest: Record<string, unknown>,
+	rootLocked: Record<string, unknown>,
+): boolean {
+	const lockKey = (dir: string): string =>
+		relative(pluginsDir, dir).split(sep).join("/");
+	const lockResolve = (from: string, dep: string): string | undefined => {
+		let current = from;
+		for (;;) {
+			const candidate = `${current}/node_modules/${dep}`;
+			if (isRecord(lockPackages[candidate])) return candidate;
+			const at = current.lastIndexOf("/node_modules/");
+			if (at < 0) {
+				const top = `node_modules/${dep}`;
+				return isRecord(lockPackages[top]) ? top : undefined;
+			}
+			current = current.slice(0, at);
+		}
+	};
+	const visited = new Set<string>();
+	const queue: Array<{
+		dir: string;
+		manifest: Record<string, unknown>;
+		locked: Record<string, unknown>;
+	}> = [{ dir: rootDir, manifest: rootManifest, locked: rootLocked }];
+	while (queue.length > 0) {
+		const item = queue.shift();
+		if (item === undefined) break;
+		if (visited.has(item.dir)) continue;
+		visited.add(item.dir);
+		const lockedDeps = new Map<string, unknown>();
+		for (const d of [
+			item.locked.peerDependencies,
+			item.locked.dependencies,
+			item.locked.optionalDependencies,
+		])
+			if (isRecord(d))
+				for (const [k, v] of Object.entries(d)) lockedDeps.set(k, v);
+		const optionalDeps = item.manifest.optionalDependencies;
+		for (const dep of declaredDependencies(item.manifest, true)) {
+			if (!lockedDeps.has(dep)) return false;
+			const request = lockedDeps.get(dep);
+			const onDisk = resolveStoreDependency(pluginsDir, item.dir, dep);
+			const key = lockResolve(lockKey(item.dir), dep);
+			if (onDisk === undefined) {
+				// npm leaves an optional dependency off disk when it does not
+				// fit this platform (e.g. `fsevents` on Linux): nothing to keep
+				// on that branch, so skip it and check the rest.
+				const lockedOptional =
+					key === undefined ||
+					(isRecord(lockPackages[key]) &&
+						Reflect.get(lockPackages[key], "optional") === true);
+				if (
+					isRecord(optionalDeps) &&
+					Object.hasOwn(optionalDeps, dep) &&
+					lockedOptional
+				)
+					continue;
+				return false;
+			}
+			if (key === undefined || key !== lockKey(onDisk)) return false;
+			const locked = lockPackages[key];
+			if (!isRecord(locked) || locked.link === true) return false;
+			let manifest: unknown;
+			try {
+				manifest = JSON.parse(
+					readFileSync(join(onDisk, "package.json"), "utf-8").replace(
+						/^\uFEFF/,
+						"",
+					),
+				);
+			} catch {
+				return false;
+			}
+			if (
+				!isRecord(manifest) ||
+				typeof manifest.version !== "string" ||
+				locked.version !== manifest.version ||
+				// npm re-resolves a copy that misses the request the lock
+				// records, and may prune what that copy depended on.
+				(typeof request === "string" &&
+					(!installedSatisfies(manifest, request) ||
+						!tagLockedRemotely(request, locked)))
+			)
+				return false;
+			// npm also checks an archive, URL, Git or path request against the
+			// source the copy was locked from, and replaces a copy from another
+			// source. Accept only a remote request locked from exactly that
+			// source; a local path resolves relative to the requesting package
+			// and the lockfile differently, so it fails closed.
+			if (typeof request === "string" && !isRegistrySpec(request)) {
+				const remote = /^[a-z][a-z0-9+.-]*:\/\//i.test(request.trim());
+				if (!remote || locked.resolved !== request.trim()) return false;
+			}
+			queue.push({ dir: onDisk, manifest, locked });
+		}
+	}
+	return true;
 }
 
 /**
@@ -1086,6 +1306,8 @@ export function isLocalSource(source: string): boolean {
  * takes precedence over `--omit`. `--legacy-peer-deps=false` overrides a
  * user's `legacy-peer-deps=true`, under which npm ignores peerDependencies
  * entirely and could prune plugins kept only as required peers.
+ * `--package-lock=true` overrides a user's `package-lock=false`, under which
+ * npm ignores the store lockfile the store guard relies on.
  */
 export const STORE_NPM_FLAGS = [
 	"--include=prod",
@@ -1093,6 +1315,7 @@ export const STORE_NPM_FLAGS = [
 	"--include=optional",
 	"--include=peer",
 	"--legacy-peer-deps=false",
+	"--package-lock=true",
 ];
 
 /**
@@ -1229,6 +1452,26 @@ export function storeDependencySpec(
 	return first === undefined
 		? { kind: "unknown" }
 		: { kind: "spec", spec: first };
+}
+
+/**
+ * npm keeps a copy for a dist-tag request (`next`) only when its lock entry
+ * was resolved from a remote source; it does not compare that URL with the
+ * tag. A tag whose entry has no `resolved` value or a local archive is
+ * re-fetched, so it fails closed. Ranges and versions pass through.
+ */
+function tagLockedRemotely(
+	spec: string,
+	locked: Record<string, unknown>,
+): boolean {
+	const s = spec.trim();
+	if (/^npm:/i.test(s) || s === "" || semver.validRange(s) !== null)
+		return true;
+	return (
+		typeof locked.resolved === "string" &&
+		/^[a-z][a-z0-9+.-]*:\/\//i.test(locked.resolved) &&
+		!/^file:/i.test(locked.resolved)
+	);
 }
 
 /**

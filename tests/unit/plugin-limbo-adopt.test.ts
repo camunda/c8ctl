@@ -713,6 +713,324 @@ describe("limbo plugins are adopted (#1049)", {
 		});
 	}
 
+	// A scoped, dot-prefixed plugin (`@scope/.plugin`) is a valid npm name:
+	// its hoisted dependencies are needed too, but only while npm's lockfile
+	// records it (npm's disk scan skips dot entries) and the copy carries that
+	// name (npm retires a replaced copy to `@scope/.name-<hash>`).
+	// npm keeps an alias copy (`npm:real@1`) under the alias name with the
+	// real package's manifest, and rebuilds it from its lock entry, keeping
+	// only the dependencies that entry records.
+	type DotCase = {
+		label: string;
+		lockfile: boolean;
+		blocks: boolean;
+		manifestName?: string;
+		storeSpec?: string;
+		lockName?: string;
+		lockDeps?: boolean;
+		shrinkwrap?: boolean;
+		depLockPath?: string;
+		depLockVersion?: string;
+		lockResolved?: string;
+		lockDepRange?: string;
+		optionalMissing?: "unlocked" | "optional" | "required";
+		depResolved?: string;
+	};
+	const dotCases: DotCase[] = [
+		{
+			label: "is kept when the lockfile records it",
+			lockfile: true,
+			blocks: false,
+		},
+		{ label: "still blocks without a lockfile", lockfile: false, blocks: true },
+		{
+			label: "still blocks when the lock entry omits it",
+			lockfile: true,
+			lockDeps: false,
+			blocks: true,
+		},
+		{
+			label: "still blocks when the copy is a retired one of another name",
+			lockfile: true,
+			manifestName: "@c8ctl-test/dot-plugin",
+			blocks: true,
+		},
+		{
+			label: "is kept for an npm alias the lock entry confirms",
+			lockfile: true,
+			manifestName: "c8ctl-plugin-real",
+			storeSpec: "npm:c8ctl-plugin-real@^1.0.0",
+			lockName: "c8ctl-plugin-real",
+			blocks: false,
+		},
+		{
+			label: "still blocks for an npm alias the lock entry does not confirm",
+			lockfile: true,
+			manifestName: "c8ctl-plugin-real",
+			storeSpec: "npm:c8ctl-plugin-real@^1.0.0",
+			lockName: "c8ctl-plugin-other",
+			blocks: true,
+		},
+		{
+			label: "still blocks for a renamed copy without an alias spec",
+			lockfile: true,
+			manifestName: "c8ctl-plugin-real",
+			lockName: "c8ctl-plugin-real",
+			blocks: true,
+		},
+		{
+			label: "still blocks when an npm-shrinkwrap.json is present",
+			lockfile: true,
+			shrinkwrap: true,
+			blocks: true,
+		},
+		{
+			label: "still blocks when the lock places the dependency elsewhere",
+			lockfile: true,
+			depLockPath:
+				"node_modules/@c8ctl-test/.dot-plugin/node_modules/c8ctl-plugin-hoisted-dep",
+			blocks: true,
+		},
+		{
+			label: "still blocks when the lock records another version",
+			lockfile: true,
+			depLockVersion: "1.0.1",
+			blocks: true,
+		},
+		{
+			label:
+				"still blocks when the store requests a tarball the lock did not resolve",
+			lockfile: true,
+			storeSpec: "file:../dot-plugin-2.0.0.tgz",
+			lockResolved: "file:../dot-plugin-1.0.0.tgz",
+			blocks: true,
+		},
+		{
+			label: "is kept when the lock resolved the requested tarball",
+			lockfile: true,
+			storeSpec: "file:../dot-plugin-1.0.0.tgz",
+			lockResolved: "file:../dot-plugin-1.0.0.tgz",
+			blocks: false,
+		},
+		{
+			label: "still blocks when the store range excludes the installed copy",
+			lockfile: true,
+			storeSpec: "^2.0.0",
+			blocks: true,
+		},
+		{
+			label: "still blocks when the copy misses the request the lock records",
+			lockfile: true,
+			lockDepRange: "^2.0.0",
+			blocks: true,
+		},
+		{
+			label: "is kept when an unlocked optional dependency is off disk",
+			lockfile: true,
+			optionalMissing: "unlocked",
+			blocks: false,
+		},
+		{
+			label: "is kept when a lock-optional dependency is off disk",
+			lockfile: true,
+			optionalMissing: "optional",
+			blocks: false,
+		},
+		{
+			label:
+				"still blocks when a required-locked optional dependency is off disk",
+			lockfile: true,
+			optionalMissing: "required",
+			blocks: true,
+		},
+		{
+			label: "is kept when the store pins the root to a dist-tag",
+			lockfile: true,
+			storeSpec: "next",
+			lockResolved:
+				"https://registry.example.com/@c8ctl-test/.dot-plugin/-/.dot-plugin-1.0.0.tgz",
+			blocks: false,
+		},
+		{
+			label: "still blocks when a dist-tag root has no locked source",
+			lockfile: true,
+			storeSpec: "next",
+			blocks: true,
+		},
+		{
+			label:
+				"still blocks when a dist-tag root was locked from a local archive",
+			lockfile: true,
+			storeSpec: "next",
+			lockResolved: "file:../dot-plugin-1.0.0.tgz",
+			blocks: true,
+		},
+		{
+			label:
+				"still blocks when the parent requests a dist-tag locked from no source",
+			lockfile: true,
+			lockDepRange: "latest",
+			blocks: true,
+		},
+		{
+			label:
+				"still blocks when the parent requests a dist-tag locked from a local archive",
+			lockfile: true,
+			lockDepRange: "latest",
+			depResolved: "file:../hoisted-dep-1.0.0.tgz",
+			blocks: true,
+		},
+		{
+			label:
+				"is kept when the parent requests a dist-tag locked from the registry",
+			lockfile: true,
+			lockDepRange: "latest",
+			depResolved:
+				"https://registry.example.com/hoisted-dep/-/hoisted-dep-1.0.0.tgz",
+			blocks: false,
+		},
+		{
+			label:
+				"still blocks when the parent requests a tarball the dependency was not locked from",
+			lockfile: true,
+			lockDepRange: "https://example.com/hoisted-dep-2.0.0.tgz",
+			depResolved: "https://example.com/hoisted-dep-1.0.0.tgz",
+			blocks: true,
+		},
+		{
+			label:
+				"is kept when the dependency was locked from the requested tarball",
+			lockfile: true,
+			lockDepRange: "https://example.com/hoisted-dep-1.0.0.tgz",
+			depResolved: "https://example.com/hoisted-dep-1.0.0.tgz",
+			blocks: false,
+		},
+		{
+			label: "still blocks when the parent requests a local path dependency",
+			lockfile: true,
+			lockDepRange: "file:../hoisted-dep",
+			depResolved: "file:../hoisted-dep",
+			blocks: true,
+		},
+	];
+	for (const {
+		label,
+		lockfile,
+		blocks,
+		manifestName,
+		storeSpec,
+		lockName,
+		lockDeps = true,
+		shrinkwrap = false,
+		depLockPath,
+		depLockVersion = "1.0.0",
+		lockResolved,
+		lockDepRange = "^1.0.0",
+		optionalMissing,
+		depResolved,
+	} of dotCases) {
+		ltest(
+			`store guard: a registered scoped dot-prefixed plugin's hoisted dependency ${label}`,
+			async () => {
+				const dep = "c8ctl-plugin-hoisted-dep";
+				const other = "@c8ctl-test/.dot-plugin";
+				writePlugin(join(dataDir(), "plugins", "node_modules", NAME), NAME);
+				writePlugin(
+					join(
+						dataDir(),
+						"plugins",
+						"node_modules",
+						"@c8ctl-test",
+						".dot-plugin",
+					),
+					manifestName ?? other,
+					{ [dep]: "^1.0.0" },
+				);
+				const optDep = "fsevents-like";
+				if (optionalMissing !== undefined) {
+					const mf = join(
+						dataDir(),
+						"plugins",
+						"node_modules",
+						"@c8ctl-test",
+						".dot-plugin",
+						"package.json",
+					);
+					const m = JSON.parse(readFileSync(mf, "utf-8"));
+					m.optionalDependencies = { [optDep]: "^1.0.0" };
+					writeFileSync(mf, JSON.stringify(m));
+				}
+				writePlugin(join(dataDir(), "plugins", "node_modules", dep), dep);
+				writeStoreManifest({
+					[NAME]: "^1.0.0",
+					[other]: storeSpec ?? "^1.0.0",
+				});
+				if (lockfile)
+					writeFileSync(
+						join(dataDir(), "plugins", "package-lock.json"),
+						JSON.stringify({
+							lockfileVersion: 3,
+							packages: {
+								"": {},
+								[`node_modules/${NAME}`]: { version: "1.0.0" },
+								[`node_modules/${other}`]: {
+									version: "1.0.0",
+									...(lockName === undefined ? {} : { name: lockName }),
+									...(lockResolved === undefined
+										? {}
+										: { resolved: lockResolved }),
+									...(lockDeps
+										? { dependencies: { [dep]: lockDepRange } }
+										: {}),
+									...(optionalMissing === undefined
+										? {}
+										: { optionalDependencies: { [optDep]: "^1.0.0" } }),
+								},
+								...(optionalMissing === "optional" ||
+								optionalMissing === "required"
+									? {
+											[`node_modules/${optDep}`]: {
+												version: "1.0.0",
+												...(optionalMissing === "optional"
+													? { optional: true }
+													: {}),
+											},
+										}
+									: {}),
+								[depLockPath ?? `node_modules/${dep}`]: {
+									version: depLockVersion,
+									...(depResolved === undefined
+										? {}
+										: { resolved: depResolved }),
+								},
+							},
+						}),
+					);
+				if (shrinkwrap)
+					writeFileSync(
+						join(dataDir(), "plugins", "npm-shrinkwrap.json"),
+						JSON.stringify({ lockfileVersion: 3, packages: { "": {} } }),
+					);
+				writeRegistry([
+					{ name: NAME, source: NAME },
+					{ name: other, source: other },
+				]);
+				const r = await run(dataDir(), "upgrade", "plugin", NAME);
+				const log = join(dataDir(), "offline-npm-bin", "calls.log");
+				const calls = existsSync(log) ? readFileSync(log, "utf-8") : "";
+				if (blocks) {
+					assert.match(r.output, /Not modifying the plugin store/);
+					assert.strictEqual(calls, "", calls);
+				} else {
+					assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+					// The command got past the guard and reached npm.
+					assert.match(calls, /\S/, r.output);
+				}
+				assert.ok(existsSync(join(dataDir(), "plugins", "node_modules", dep)));
+			},
+		);
+	}
+
 	ltest(
 		"store guard: any unregistered plugin blocks, even one the store manifest lists at a matching version",
 		async () => {
