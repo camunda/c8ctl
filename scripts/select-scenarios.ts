@@ -29,12 +29,14 @@
  * - A command helper imported only by dispatched command files maps to
  *   those files' commands (`withHelperKeys`).
  * - When the mapping is unclear (other command helpers, core, framework, services,
- *   the scenario runner, dependencies), or a changed file selects no scenario
- *   (fail open), every scenario runs.
+ *   the scenario runner, the plugin build, dependencies), or a changed file
+ *   selects no scenario (fail open), every scenario runs.
+ * - Other files (docs, for example), and an empty change list, select nothing.
  */
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import ts from "typescript-compiler-api";
 import { splitGlobals } from "../src/framework/index.ts";
 import { coverageOfCommand } from "../tests/utils/scenario-coverage.ts";
 import {
@@ -63,6 +65,8 @@ const RUN_ALL_FILES = new Set([
 	"scripts/run-scenarios.ts",
 	"scripts/select-scenarios.ts",
 	"scripts/run-integration-tests.ts",
+	// Builds the plugin bundles the scenarios run against.
+	"scripts/build-plugins.mjs",
 	// Refreshes the operation catalogue every cluster-api and hub command reads.
 	"src/commands/helpers/catalog-refresh.ts",
 	// Also runs runtime extension verbs, which are routed outside COMMAND_DISPATCH.
@@ -95,6 +99,40 @@ export function dispatchKeysByFile(
 }
 
 /**
+ * Every module a source file references: `import … from`, side-effect
+ * `import "…"`, `export … from`, literal `import("…")` and `require("…")`.
+ */
+export function moduleSpecifiers(file: string, source: string): string[] {
+	const sf = ts.createSourceFile(
+		file,
+		source,
+		ts.ScriptTarget.Latest,
+		true,
+		ts.ScriptKind.TS,
+	);
+	const out: string[] = [];
+	const visit = (node: ts.Node): void => {
+		if (
+			(ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+			node.moduleSpecifier &&
+			ts.isStringLiteral(node.moduleSpecifier)
+		) {
+			out.push(node.moduleSpecifier.text);
+		} else if (ts.isCallExpression(node)) {
+			const arg0 = node.arguments[0];
+			const isImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+			const isRequire =
+				ts.isIdentifier(node.expression) && node.expression.text === "require";
+			if (arg0 && ts.isStringLiteralLike(arg0) && (isImport || isRequire))
+				out.push(arg0.text);
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(sf);
+	return out;
+}
+
+/**
  * Adds a dispatch entry for each command helper whose importers are all
  * dispatched command files: a helper maps to the commands of the handlers
  * that import it. A helper imported by anything else (another helper, a
@@ -108,8 +146,9 @@ export function withHelperKeys(
 	const importers = new Map<string, string[]>();
 	for (const [file, source] of sources) {
 		const dir = file.slice(0, file.lastIndexOf("/"));
-		for (const m of source.matchAll(/from\s*"(\.{1,2}\/[^"]+)"/g)) {
-			const parts = `${dir}/${m[1]}`.split("/");
+		for (const spec of moduleSpecifiers(file, source)) {
+			if (!spec.startsWith("./") && !spec.startsWith("../")) continue;
+			const parts = `${dir}/${spec}`.split("/");
 			const resolved: string[] = [];
 			for (const part of parts) {
 				if (part === "..") resolved.pop();

@@ -911,14 +911,23 @@ describe("scenario selection for a pull request", () => {
 
 	test("catalog-refresh.ts runs every scenario", () => {
 		const withHelpers = withHelperKeys(dispatch, commandSources());
+		// A refresh scenario matches, so only the explicit rule runs everything.
+		const refresh = parseScenario(
+			"tests/scenarios/api/refresh.md",
+			"### R\n```sh\nc8 cluster-api refresh\n```\n",
+		);
 		assert.deepStrictEqual(
 			selectScenarios(
 				["src/commands/helpers/catalog-refresh.ts"],
-				scenarios,
+				[...scenarios, refresh],
 				withHelpers,
 			),
 			{ all: true },
 		);
+	});
+
+	test("build-plugins.mjs runs every scenario", () => {
+		assert.deepStrictEqual(pick("scripts/build-plugins.mjs"), { all: true });
 	});
 
 	test("api-command.ts runs every scenario", () => {
@@ -974,6 +983,20 @@ describe("scenario selection for a pull request", () => {
 			selectScenarios(["src/commands/helpers/a.ts"], scenarios, map),
 			{ all: true },
 		);
+		for (const other of [
+			'import "./a.ts";',
+			'const m = await import("./a.ts");',
+			'export { a } from "./a.ts";',
+		]) {
+			const viaOther = withHelperKeys(
+				dispatch,
+				new Map([
+					["src/commands/open.ts", 'import { a } from "./helpers/a.ts";'],
+					["src/commands/helpers/b.ts", other],
+				]),
+			);
+			assert.ok(!viaOther.has("src/commands/helpers/a.ts"), other);
+		}
 		const only = withHelperKeys(
 			dispatch,
 			new Map([
