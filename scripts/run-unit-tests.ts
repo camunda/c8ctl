@@ -31,10 +31,11 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import {
 	type Durations,
 	durationsFromJunit,
@@ -184,6 +185,7 @@ if (summaryFile && tapFile && existsSync(tapFile)) {
 			`| ${totals.tests} | ${totals.pass} | ${totals.fail} | ${totals.skipped} | ${totals.todo} |\n\n`,
 	);
 }
+if (tapFile) rmSync(dirname(tapFile), { recursive: true, force: true });
 process.exit(result.status ?? 1);
 
 /** The `# tests N` … `# todo N` totals at the end of a TAP report. */

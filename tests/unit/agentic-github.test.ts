@@ -272,6 +272,7 @@ const jobNames = [
 	"Lint",
 	"Typecheck",
 	"Build",
+	"Coverage ratchet",
 	...[22, 24, 26].flatMap((node) =>
 		["ubuntu-latest", "macos-latest", "windows-latest"].flatMap((os) =>
 			[1, 2, 3, 4, 5, 6].map(
@@ -430,7 +431,8 @@ test("CI requires an App-reserved immutable receipt and every original matrix jo
 	receipt.jobs.lint = "failure";
 	assert.equal((await inspectCI(options)).status, "failure");
 	for (const job of jobs)
-		if (job.name.startsWith("Unit Test")) job.conclusion = "skipped";
+		if (job.name.startsWith("Unit Test") || job.name === "Coverage ratchet")
+			job.conclusion = "skipped";
 	receipt.jobs.unit = "skipped";
 	assert.equal((await inspectCI(options)).status, "failure");
 	jobs = jobs.filter((job) => !job.name.startsWith("Unit Test"));
@@ -447,6 +449,22 @@ test("CI requires an App-reserved immutable receipt and every original matrix jo
 	for (const job of jobs) if (job.name === "Lint") job.conclusion = "success";
 	run.conclusion = "success";
 	receipt.jobs.lint = "success";
+	assert.equal((await inspectCI(options)).status, "blocked");
+	receipt.jobs.unit = "success";
+	jobs = names.map((name) => ({
+		name,
+		status: "completed",
+		conclusion: name === "Coverage ratchet" ? "failure" : "success",
+	}));
+	run.conclusion = "failure";
+	const coverageOnly = await inspectCI(options);
+	assert.equal(coverageOnly.status, "failure");
+	assert.match(coverageOnly.evidence, /Coverage ratchet/);
+	for (const job of jobs)
+		if (job.name === "Coverage ratchet") job.conclusion = "skipped";
+	run.conclusion = "success";
+	assert.equal((await inspectCI(options)).status, "blocked");
+	jobs = jobs.filter((job) => job.name !== "Coverage ratchet");
 	assert.equal((await inspectCI(options)).status, "blocked");
 });
 

@@ -101,7 +101,23 @@ describe("skip-count ratchet", () => {
 		);
 	});
 
-	test("ignores skip options passed to non-runner calls", () => {
+	test("ignores skip options passed straight to production imports", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'import { filterOutput } from "../../src/utils/index.ts";',
+					'import * as plugin from "../../default-plugins/x/index.ts";',
+					'import { format } from "node:util";',
+					"const lines = filterOutput(out, { skip: isProgressLine });",
+					"plugin.helpers.run({ todo: 1 });",
+					"format((({ skip: 1 })));",
+				].join("\n"),
+			),
+			0,
+		);
+	});
+
+	test("counts every other skip option, wherever it goes", () => {
 		assert.strictEqual(
 			countSkipSites(
 				[
@@ -111,47 +127,55 @@ describe("skip-count ratchet", () => {
 					'describe("y", { timeout: 5, nested: { a: 1 }, skip }, () => {});',
 					"const posixOnly = { skip: isWin };",
 					'test("z", { ...(reason && { skip: reason }) }, () => {});',
+					'test("a", Object.assign({}, { skip: true }), () => {});',
+					'it("b", merge(base, wrap({ todo: true })), () => {});',
+					"function opts() { return { skip: isWin }; }",
 				].join("\n"),
 			),
-			4,
+			9,
 		);
 	});
 
-	test("counts options passed through test wrapper functions", () => {
+	test("counts options for runner imports, aliases and wrappers", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'import nodeTest from "node:test";',
+					'import * as runner from "node:test";',
+					'import { test as t2 } from "test";',
+					'import { wrap } from "../utils/wrap.ts";',
+					'import { vi } from "some-runner";',
+					'nodeTest("a", { skip: true }, () => {});',
+					'runner.test("b", { todo: true }, () => {});',
+					't2("c", { skip: 1 }, () => {});',
+					'wrap("d", { skip: 1 }, () => {});',
+					'vi("e", { skip: 1 }, () => {});',
+					"const run = nodeTest;",
+					'run("f", { skip: true }, () => {});',
+					"function ltest(name, options, fn) { nodeTest(name, options, fn); }",
+					'ltest("g", { todo: true }, () => {});',
+				].join("\n"),
+			),
+			7,
+		);
+	});
+
+	test("does not trust production imports that are reassigned or shadowed", () => {
 		assert.strictEqual(
 			countSkipSites(
 				[
 					'import { test as nodeTest } from "node:test";',
-					"function ltest(name, options, fn) { nodeTest(name, options, fn); }",
-					"const wrapped = (name, options, fn) => ltest(name, options, fn);",
-					'ltest("a", { skip: true }, () => {});',
-					'wrapped("b", { todo: true }, () => {});',
+					'import { helper, other } from "../../src/index.ts";',
+					"let a = helper;",
+					"a = nodeTest;",
+					'a("x", { skip: true });',
+					"helper = nodeTest;",
+					'helper("y", { skip: true });',
+					"function f(other) { other({ todo: true }); }",
+					"{ const other = nodeTest; other({ skip: 1 }); }",
 				].join("\n"),
 			),
-			2,
-		);
-	});
-
-	test("counts skip options composed into runner options by other calls", () => {
-		assert.strictEqual(
-			countSkipSites(
-				[
-					'test("a", Object.assign({}, { skip: true }), () => {});',
-					'it("b", merge(base, wrap({ todo: true })), () => {});',
-					"const opts = Object.assign({}, { skip: isWin });",
-					'test("c", opts, () => {});',
-					"const inner = merge({ todo });",
-					"const outer = { ...inner, timeout: 5 };",
-					'describe("d", outer, () => {});',
-					"let later;",
-					"later = Object.assign({}, { skip: 1 });",
-					'test("e", later, () => {});',
-					'test("f", cond ? merge({ skip: true }) : {}, () => {});',
-					"const lines = filterOutput(out, { skip: isProgressLine });",
-					'test("g", () => { assert.ok(lines); helper({ skip: x }); });',
-				].join("\n"),
-			),
-			6,
+			4,
 		);
 	});
 

@@ -6,6 +6,7 @@
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
 import {
+	existsSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
@@ -297,6 +298,78 @@ describe("unit test shard plan", () => {
 				readFileSync(join(UNIT_DIR, "test-durations.json"), "utf8"),
 				before,
 			);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("the runner appends each run's totals to the CI job summary", () => {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-summary-"));
+		try {
+			const summary = join(dir, "summary.md");
+			const run = (shard: string | undefined) => {
+				// Inside a test, NODE_TEST_CONTEXT would make the runner's own
+				// `node --test` report to this process instead of its reporters.
+				const env: NodeJS.ProcessEnv = {
+					...process.env,
+					NODE_TEST_CONTEXT: undefined,
+					C8CTL_TEST_SHARD: undefined,
+					GITHUB_STEP_SUMMARY: summary,
+				};
+				const result = spawnSync(
+					process.execPath,
+					[
+						"--experimental-strip-types",
+						join(UNIT_DIR, "..", "..", "scripts", "run-unit-tests.ts"),
+						"tests/unit/shard-plan.test.ts",
+						"--test-name-pattern",
+						"^parses i/n and rejects anything else$",
+					],
+					{
+						encoding: "utf8",
+						env: shard ? { ...env, C8CTL_TEST_SHARD: shard } : env,
+					},
+				);
+				assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+			};
+			run(undefined);
+			run("2/6");
+			const row =
+				"| tests | pass | fail | skipped | todo |\n| --- | --- | --- | --- | --- |\n| 1 | 1 | 0 | 0 | 0 |\n\n";
+			assert.strictEqual(
+				readFileSync(summary, "utf8"),
+				`### Unit tests\n\n${row}### Unit tests (shard 2/6)\n\n${row}`,
+			);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("the runner leaves the job summary alone under a custom reporter", () => {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-summary-"));
+		try {
+			const summary = join(dir, "summary.md");
+			const result = spawnSync(
+				process.execPath,
+				[
+					"--experimental-strip-types",
+					join(UNIT_DIR, "..", "..", "scripts", "run-unit-tests.ts"),
+					"tests/unit/shard-plan.test.ts",
+					"--test-name-pattern",
+					"^parses i/n and rejects anything else$",
+					"--test-reporter=dot",
+				],
+				{
+					encoding: "utf8",
+					env: {
+						...process.env,
+						NODE_TEST_CONTEXT: undefined,
+						GITHUB_STEP_SUMMARY: summary,
+					},
+				},
+			);
+			assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+			assert.strictEqual(existsSync(summary), false);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

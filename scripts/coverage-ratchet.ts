@@ -67,6 +67,8 @@ if (fromIndex >= 0) {
 			"--experimental-strip-types",
 			"--import",
 			"./tests/utils/isolate-user-data-dir.ts",
+			"--import",
+			"./tests/utils/in-process-coverage.ts",
 			"--test",
 			"--experimental-test-coverage",
 			"--test-coverage-include=src/**",

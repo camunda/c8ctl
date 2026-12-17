@@ -1,10 +1,17 @@
 /**
  * Counts skip sites in test files for the skip-count ratchet (#668):
- * `{ skip: … }` / `{ todo: … }` options (shorthand `{ skip }` included) and
- * `.skip(` / `.todo(` calls (`test.skip(…)`, `t.skip(…)`, `describe.todo(…)`).
- * Options passed straight to a non-runner call are not counted, unless that
- * call's result is composed into a runner's arguments (inline or through a variable).
- * Comments, strings, template text and regex literals are not counted. The committed allow-list is `tests/unit/skip-sites.json`.
+ * `{ skip: … }` / `{ todo: … }` options (shorthand and quoted names included)
+ * and `.skip(` / `.todo(` calls (`test.skip(…)`, `t.skip(…)`, `describe.todo(…)`).
+ *
+ * The count fails closed: every such option counts, wherever its object goes,
+ * except an object passed straight to a function imported from production
+ * code (`src/`, `default-plugins/`) or a Node built-in other than `node:test`.
+ * Those never run tests, so their `skip` options (e.g. an output filter's) are
+ * not skipped tests. Local helpers, aliases, reassigned or shadowed bindings,
+ * test-runner imports and other packages are not trusted, since any of them
+ * may run a test or hand the options on to one.
+ * Comments, strings, template text and regex literals are not counted. The
+ * committed allow-list is `tests/unit/skip-sites.json`.
  */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -13,124 +20,60 @@ import ts from "typescript-compiler-api";
 
 export const SKIP_SCAN_ROOTS = ["tests"];
 
-const TEST_RUNNER_NAMES = new Set(["test", "it", "describe", "suite"]);
-const TEST_RUNNER_MODIFIERS = new Set(["only", "skip", "todo"]);
+const TEST_RUNNER_MODULES = new Set(["node:test", "test"]);
+const PRODUCTION_ROOTS = new Set(["src", "default-plugins"]);
 
-function isCallable(node: ts.Node): node is ts.FunctionLikeDeclaration {
-	return (
-		ts.isFunctionDeclaration(node) ||
-		ts.isFunctionExpression(node) ||
-		ts.isArrowFunction(node)
-	);
+/** Whether an import specifier names code that cannot run tests. */
+function isNonRunnerModule(specifier: string): boolean {
+	if (TEST_RUNNER_MODULES.has(specifier)) return false;
+	if (specifier.startsWith("node:")) return true;
+	if (!specifier.startsWith(".")) return false;
+	const first = specifier
+		.split(/[\\/]/)
+		.find((segment) => segment !== ".." && segment !== ".");
+	return first !== undefined && PRODUCTION_ROOTS.has(first);
 }
 
-function callableName(node: ts.FunctionLikeDeclaration): string | undefined {
-	if (
-		(ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) &&
-		node.name
-	) {
-		return node.name.text;
-	}
-	if (
-		node.parent &&
-		ts.isVariableDeclaration(node.parent) &&
-		ts.isIdentifier(node.parent.name)
-	) {
-		return node.parent.name.text;
-	}
-	return undefined;
-}
-
-function isRunnerCall(
-	call: ts.CallExpression,
-	runnerNames: ReadonlySet<string>,
-): boolean {
-	const expression = call.expression;
-	if (ts.isIdentifier(expression)) return runnerNames.has(expression.text);
-	if (!ts.isPropertyAccessExpression(expression)) return false;
-	const member = expression.name.text;
-	if (TEST_RUNNER_NAMES.has(member)) {
-		return ts.isIdentifier(expression.expression);
-	}
-	return (
-		TEST_RUNNER_MODIFIERS.has(member) &&
-		ts.isIdentifier(expression.expression) &&
-		runnerNames.has(expression.expression.text)
-	);
-}
-
-function referencedRunner(call: ts.CallExpression): string | undefined {
-	const expression = call.expression;
-	if (ts.isIdentifier(expression)) return expression.text;
-	if (!ts.isPropertyAccessExpression(expression)) return undefined;
-	const member = expression.name.text;
-	if (
-		(TEST_RUNNER_NAMES.has(member) || TEST_RUNNER_MODIFIERS.has(member)) &&
-		ts.isIdentifier(expression.expression)
-	) {
-		return TEST_RUNNER_MODIFIERS.has(member)
-			? expression.expression.text
-			: member;
-	}
-	return undefined;
-}
-
-function runnerNamesIn(source: ts.SourceFile): Set<string> {
-	const runnerNames = new Set(TEST_RUNNER_NAMES);
+/** Local names bound by imports from modules that cannot run tests. */
+function nonRunnerImports(source: ts.SourceFile): Set<string> {
+	const names = new Set<string>();
 	for (const statement of source.statements) {
 		if (
 			!ts.isImportDeclaration(statement) ||
 			!ts.isStringLiteral(statement.moduleSpecifier) ||
-			statement.moduleSpecifier.text !== "node:test" ||
-			!statement.importClause?.namedBindings ||
-			!ts.isNamedImports(statement.importClause.namedBindings)
+			!statement.importClause ||
+			!isNonRunnerModule(statement.moduleSpecifier.text)
 		) {
 			continue;
 		}
-		for (const element of statement.importClause.namedBindings.elements) {
-			const imported = element.propertyName?.text ?? element.name.text;
-			if (TEST_RUNNER_NAMES.has(imported)) runnerNames.add(element.name.text);
+		const clause = statement.importClause;
+		if (clause.name) names.add(clause.name.text);
+		const bindings = clause.namedBindings;
+		if (bindings && ts.isNamespaceImport(bindings)) {
+			names.add(bindings.name.text);
+		} else if (bindings) {
+			for (const element of bindings.elements) names.add(element.name.text);
 		}
 	}
+	return names;
+}
 
-	const wrappers = new Set<string>();
-	const callsByWrapper = new Map<string, Set<string>>();
-	const collect = (node: ts.Node): void => {
-		if (isCallable(node)) {
-			const name = callableName(node);
-			if (name) wrappers.add(name);
+/** Bindings assigned anywhere in the file, which may no longer hold their import. */
+function reassignedNames(source: ts.SourceFile): Set<string> {
+	const names = new Set<string>();
+	const visit = (node: ts.Node): void => {
+		if (
+			ts.isBinaryExpression(node) &&
+			node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+			node.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
+			ts.isIdentifier(node.left)
+		) {
+			names.add(node.left.text);
 		}
-		if (ts.isCallExpression(node)) {
-			let owner = node.parent;
-			while (owner && !isCallable(owner)) owner = owner.parent;
-			const name = owner ? callableName(owner) : undefined;
-			const target = referencedRunner(node);
-			if (name && target) {
-				const calls = callsByWrapper.get(name) ?? new Set<string>();
-				calls.add(target);
-				callsByWrapper.set(name, calls);
-			}
-		}
-		ts.forEachChild(node, collect);
+		ts.forEachChild(node, visit);
 	};
-	collect(source);
-
-	let changed = true;
-	while (changed) {
-		changed = false;
-		for (const name of wrappers) {
-			if (runnerNames.has(name)) continue;
-			if (
-				[...(callsByWrapper.get(name) ?? [])].some((target) =>
-					runnerNames.has(target),
-				)
-			) {
-				runnerNames.add(name);
-				changed = true;
-			}
-		}
-	}
-	return runnerNames;
+	visit(source);
+	return names;
 }
 
 function unwrappedExpression(expression: ts.Expression): ts.Expression {
@@ -146,123 +89,78 @@ function unwrappedExpression(expression: ts.Expression): ts.Expression {
 	return expression;
 }
 
-function directCallArgument(
-	node: ts.ObjectLiteralExpression,
-): ts.CallExpression | undefined {
-	const expression = unwrappedExpression(node);
-	const parent = expression.parent;
+/** The identifier a callee is read from: `fn`, `ns.fn`, `ns["fn"]`. */
+function calleeRoot(expression: ts.Expression): ts.Identifier | undefined {
+	const callee = unwrappedExpression(expression);
+	if (ts.isIdentifier(callee)) return callee;
 	if (
-		ts.isCallExpression(parent) &&
-		parent.arguments.some(
-			(argument) => unwrappedExpression(argument) === expression,
-		)
+		ts.isPropertyAccessExpression(callee) ||
+		ts.isElementAccessExpression(callee)
 	) {
-		return parent;
+		return calleeRoot(callee.expression);
 	}
 	return undefined;
 }
 
-function identifiersOutsideCallables(node: ts.Node, out: Set<string>): void {
-	if (isCallable(node)) return;
-	if (ts.isIdentifier(node)) out.add(node.text);
-	ts.forEachChild(node, (child) => identifiersOutsideCallables(child, out));
-}
-
-/** Variable names whose value reaches a runner call's arguments, directly or via other variables. */
-function namesFlowingToRunners(
-	source: ts.SourceFile,
-	runnerNames: ReadonlySet<string>,
-): Set<string> {
-	const names = new Set<string>();
-	const declarations: ts.VariableDeclaration[] = [];
-	const collect = (node: ts.Node): void => {
-		if (ts.isCallExpression(node) && isRunnerCall(node, runnerNames)) {
-			for (const argument of node.arguments) {
-				identifiersOutsideCallables(argument, names);
-			}
-		}
-		if (
-			ts.isVariableDeclaration(node) &&
-			ts.isIdentifier(node.name) &&
-			node.initializer
-		) {
-			declarations.push(node);
-		}
-		ts.forEachChild(node, collect);
-	};
-	collect(source);
-
-	let changed = true;
-	while (changed) {
-		changed = false;
-		for (const declaration of declarations) {
+/** Whether a local declaration in scope of `node` shadows the import `name`. */
+function isShadowed(node: ts.Node, name: string): boolean {
+	let found = false;
+	const visitScope = (scope: ts.Node): void => {
+		const check = (child: ts.Node): void => {
+			if (found) return;
 			if (
-				!ts.isIdentifier(declaration.name) ||
-				!declaration.initializer ||
-				!names.has(declaration.name.text)
+				(ts.isVariableDeclaration(child) ||
+					ts.isParameter(child) ||
+					ts.isFunctionDeclaration(child) ||
+					ts.isClassDeclaration(child) ||
+					ts.isBindingElement(child)) &&
+				child.name &&
+				ts.isIdentifier(child.name) &&
+				child.name.text === name
 			) {
-				continue;
+				found = true;
+				return;
 			}
-			const before = names.size;
-			identifiersOutsideCallables(declaration.initializer, names);
-			if (names.size !== before) changed = true;
-		}
+			ts.forEachChild(child, check);
+		};
+		ts.forEachChild(scope, check);
+	};
+	for (let scope = node.parent; scope; scope = scope.parent) {
+		if (ts.isSourceFile(scope)) break;
+		if (ts.isFunctionLike(scope) || ts.isBlock(scope)) visitScope(scope);
+		if (found) return true;
 	}
-	return names;
+	return false;
 }
 
 /**
- * Whether the value of `node` (e.g. `Object.assign({}, { skip: true })`) is
- * composed into a runner call's arguments, inline or through a variable.
+ * Whether `node` is passed straight to a function imported from code that
+ * cannot run tests, so its options are not a test's options.
  */
-function flowsToRunner(
-	node: ts.Expression,
-	runnerNames: ReadonlySet<string>,
-	flowingNames: ReadonlySet<string>,
+function isNonRunnerArgument(
+	node: ts.ObjectLiteralExpression,
+	trusted: ReadonlySet<string>,
 ): boolean {
 	let current: ts.Node = node;
-	while (current.parent) {
-		const parent: ts.Node = current.parent;
-		if (ts.isCallExpression(parent)) {
-			if (!parent.arguments.some((argument) => argument === current)) {
-				return false;
-			}
-			if (isRunnerCall(parent, runnerNames)) return true;
-		} else if (ts.isVariableDeclaration(parent)) {
-			return (
-				parent.initializer === current &&
-				ts.isIdentifier(parent.name) &&
-				flowingNames.has(parent.name.text)
-			);
-		} else if (ts.isConditionalExpression(parent)) {
-			if (parent.condition === current) return false;
-		} else if (
-			ts.isBinaryExpression(parent) &&
-			parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
-		) {
-			return (
-				parent.right === current &&
-				ts.isIdentifier(parent.left) &&
-				flowingNames.has(parent.left.text)
-			);
-		} else if (
-			!ts.isParenthesizedExpression(parent) &&
-			!ts.isAsExpression(parent) &&
-			!ts.isTypeAssertionExpression(parent) &&
-			!ts.isNonNullExpression(parent) &&
-			!ts.isSatisfiesExpression(parent) &&
-			!ts.isObjectLiteralExpression(parent) &&
-			!ts.isPropertyAssignment(parent) &&
-			!ts.isSpreadAssignment(parent) &&
-			!ts.isSpreadElement(parent) &&
-			!ts.isArrayLiteralExpression(parent) &&
-			!ts.isBinaryExpression(parent)
-		) {
-			return false;
-		}
-		current = parent;
+	while (
+		current.parent &&
+		ts.isExpression(current.parent) &&
+		unwrappedExpression(current.parent) !== current.parent
+	) {
+		current = current.parent;
 	}
-	return false;
+	const call = current.parent;
+	if (
+		!call ||
+		!ts.isCallExpression(call) ||
+		!call.arguments.some((argument) => argument === current)
+	) {
+		return false;
+	}
+	const root = calleeRoot(call.expression);
+	return (
+		root !== undefined && trusted.has(root.text) && !isShadowed(call, root.text)
+	);
 }
 
 function optionPropertyName(name: ts.PropertyName): string | undefined {
@@ -284,8 +182,10 @@ export function countSkipSites(source: string): number {
 		true,
 		ts.ScriptKind.TS,
 	);
-	const runnerNames = runnerNamesIn(sourceFile);
-	const flowingNames = namesFlowingToRunners(sourceFile, runnerNames);
+	const reassigned = reassignedNames(sourceFile);
+	const trusted = new Set(
+		[...nonRunnerImports(sourceFile)].filter((name) => !reassigned.has(name)),
+	);
 	let n = 0;
 	const visit = (node: ts.Node): void => {
 		if (
@@ -295,22 +195,18 @@ export function countSkipSites(source: string): number {
 				node.expression.name.text === "todo")
 		) {
 			n++;
-		} else if (ts.isObjectLiteralExpression(node)) {
-			const call = directCallArgument(node);
-			const isOtherCall =
-				call !== undefined &&
-				!isRunnerCall(call, runnerNames) &&
-				!flowsToRunner(call, runnerNames, flowingNames);
-			if (!isOtherCall) {
-				for (const member of node.properties) {
-					if (
-						(ts.isPropertyAssignment(member) ||
-							ts.isShorthandPropertyAssignment(member)) &&
-						(optionPropertyName(member.name) === "skip" ||
-							optionPropertyName(member.name) === "todo")
-					) {
-						n++;
-					}
+		} else if (
+			ts.isObjectLiteralExpression(node) &&
+			!isNonRunnerArgument(node, trusted)
+		) {
+			for (const member of node.properties) {
+				if (
+					(ts.isPropertyAssignment(member) ||
+						ts.isShorthandPropertyAssignment(member)) &&
+					(optionPropertyName(member.name) === "skip" ||
+						optionPropertyName(member.name) === "todo")
+				) {
+					n++;
 				}
 			}
 		}
