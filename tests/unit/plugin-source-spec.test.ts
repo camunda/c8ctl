@@ -146,8 +146,16 @@ describe("normalizePluginSourceSpec", () => {
 			normalizePluginSourceSpec("HTTPS://Plugins.Example.com/a"),
 			"https://plugins.example.com/a",
 		);
-		assert.notStrictEqual(
+		assert.strictEqual(
 			normalizePluginSourceSpec("https://plugins.example.com/"),
+			normalizePluginSourceSpec("https://plugins.example.com"),
+		);
+		assert.strictEqual(
+			normalizePluginSourceSpec("http://plugins.example.com/#v1"),
+			"http://plugins.example.com#v1",
+		);
+		assert.notStrictEqual(
+			normalizePluginSourceSpec("https://plugins.example.com//"),
 			normalizePluginSourceSpec("https://plugins.example.com"),
 		);
 		assert.strictEqual(

@@ -82,7 +82,10 @@ export function normalizePluginSourceSpec(spec: string): string {
 			const at = parts[2].lastIndexOf("@");
 			const authority =
 				parts[2].slice(0, at + 1) + parts[2].slice(at + 1).toLowerCase();
-			return `${parts[1].toLowerCase()}${authority}${parts[3]}${ref}`;
+			// A bare `/` path is the same request as no path (http/https).
+			const rest =
+				parts[3] === "/" && /^https?:\/\/$/i.test(parts[1]) ? "" : parts[3];
+			return `${parts[1].toLowerCase()}${authority}${rest}${ref}`;
 		}
 	} catch {
 		// not a URL: compare as text
