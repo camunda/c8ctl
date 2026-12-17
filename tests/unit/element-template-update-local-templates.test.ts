@@ -193,6 +193,38 @@ describe("element-template update resolves local templates first", () => {
 		assert.match(result.stdout, /source="https:\/\/v1" target="url"/);
 	});
 
+	test("a corrupt cache does not stop an updatePaths run to a target file of another id", async () => {
+		const { root, bpmn } = project();
+		writeLocal(root, [local(V1)]);
+		const target = join(root, "other.json");
+		writeFileSync(
+			target,
+			JSON.stringify(
+				local({
+					...V2,
+					id: "io.example.other",
+					version: 1,
+					metadata: undefined,
+					updatePaths: [
+						{
+							templateId: V1.id,
+							hints: [
+								{
+									from: { type: "zeebe:input", name: "endpoint" },
+									to: { type: "zeebe:input", name: "url" },
+								},
+							],
+						},
+					],
+				}),
+			),
+		);
+		const result = await run(corruptCache(), bpmn, "--to", target);
+		assert.equal(result.status, 0, result.stderr);
+		assert.match(result.stdout, /modelerTemplate="io.example.other"/);
+		assert.match(result.stdout, /source="https:\/\/v1" target="url"/);
+	});
+
 	test("a recipe climbs through a version only the cache holds", async () => {
 		const { root, bpmn } = project();
 		const climbing = {

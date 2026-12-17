@@ -277,6 +277,12 @@ function createModeler(): ModelerInstance {
 	});
 }
 
+/** A recipe owns the migration: the library must not apply updatePaths too. */
+const withoutUpdatePaths = <T extends { updatePaths?: unknown }>({
+	updatePaths: _,
+	...template
+}: T): Omit<T, "updatePaths"> => template;
+
 interface TemplatePool {
 	/** `findLocalTemplates` for `id`, read once per run. */
 	localOf(id: string): Template[];
@@ -598,8 +604,6 @@ async function runMigrateInternal(
 	if (!recipe && targetRecipe) {
 		deprecate(`metadata.migratesFrom in ${target.id}`);
 	}
-	// The library reads the latest source version for a cross-template path.
-	if (usesUpdatePaths && target.id !== templateId) pool.cache();
 	// A hop that needs a newer source version than any local one climbs through the cache.
 	const changes = (targetRecipe?.sources ?? []).filter(
 		(s) => s.kind === "change" && s.sourceTemplateId === templateId,
@@ -806,8 +810,8 @@ async function runMigrateInternal(
 						element,
 						fromTemplate,
 						sourceKnown: source !== undefined,
-						target,
-						templates,
+						target: withoutUpdatePaths(target),
+						templates: templates.map(withoutUpdatePaths),
 						recipe,
 						engineVersion,
 						isCompatible: (template) =>

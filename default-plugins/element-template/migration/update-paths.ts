@@ -114,7 +114,7 @@ function movesOf(
 	);
 	const populated = (place: FieldKey) =>
 		after.find((v) => sameKey(v, place) && v.value !== "");
-	return before.flatMap((value) => {
+	const moves = before.flatMap((value) => {
 		if (value.value === "") return [];
 		const origin: FieldKey = { key: value.key, bindingType: value.bindingType };
 		const reached = [{ place: origin, transformed: false }];
@@ -123,20 +123,40 @@ function movesOf(
 			const sources = [...reached];
 			for (const hint of hints) {
 				const source = sources.find((r) => sameKey(r.place, hint.from));
-				if (!source || reached.some((r) => sameKey(r.place, hint.to))) continue;
+				if (!source) continue;
+				// A hint that maps values in place transforms the value it reads.
+				if (sameKey(hint.from, hint.to)) {
+					source.transformed ||= hint.mapped;
+					continue;
+				}
+				if (reached.some((r) => sameKey(r.place, hint.to))) continue;
 				reached.push({
 					place: hint.to,
 					transformed: source.transformed || hint.mapped,
 				});
 			}
 		}
-		return reached.slice(1).flatMap(({ place, transformed }) => {
+		return reached.flatMap(({ place, transformed }) => {
 			const result = populated(place);
-			if (!result || (sameKey(place, origin) && result.value === value.value))
+			const inPlace = sameKey(place, origin);
+			if (
+				!result ||
+				(inPlace && (!transformed || result.value === value.value))
+			)
 				return [];
 			return [{ from: origin, to: place, transformed, updatePath: true }];
 		});
 	});
+	// The library writes the last hint that reaches a field: the others are lost.
+	const collision = moves.find((a) =>
+		moves.some((b) => sameKey(a.to, b.to) && !sameKey(a.from, b.from)),
+	);
+	if (collision) {
+		throw unknownOutcome(
+			`several source values move to ${collision.to.bindingType} ${collision.to.key}`,
+		);
+	}
+	return moves;
 }
 
 function valuesOf(element: BpmnElement): ElementValue[] {

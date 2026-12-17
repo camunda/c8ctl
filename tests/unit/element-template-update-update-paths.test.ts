@@ -321,8 +321,87 @@ test("an explicit --recipe overrides updatePaths, with a deprecation warning", a
 	);
 	assert.strictEqual(result.status, 0, result.stderr);
 	assert.match(result.stdout, /source="from-recipe" target="backend.type"/);
+	assert.doesNotMatch(result.stdout, /source="2000"/);
 	assert.match(result.stderr, /--recipe is deprecated/);
 	assert.match(result.stderr, /recipe: /);
+});
+
+test("two source values moved to one field are an unknown outcome", async () => {
+	const { copy, content } = copyOf(ws.oldBpmn, "colliding.bpmn");
+	const colliding = {
+		...FOUNDRY,
+		id: "io.example.colliding",
+		updatePaths: [
+			{
+				templateId: OLD.id,
+				hints: [
+					{ from: zeebeInput("endpoint"), to: zeebeInput("backend.endpoint") },
+					{ from: zeebeInput("maxTokens"), to: zeebeInput("backend.endpoint") },
+				],
+			},
+		],
+	};
+	const result = await run(
+		dataDirWithCache([OLD]),
+		"update",
+		OLD.id,
+		TASK,
+		copy,
+		"--to",
+		templateFile(colliding, "colliding"),
+		"--in-place",
+		"--allow-lossy",
+	);
+	assert.strictEqual(result.status, 1);
+	assert.match(result.stderr, /cannot establish the outcome/);
+	assert.match(result.stderr, /backend\.endpoint/);
+	assert.strictEqual(readFileSync(copy, "utf-8"), content);
+});
+
+test("a value mapped in place is a transformation, not a loss", async () => {
+	const { copy } = copyOf(ws.oldBpmn, "in-place-map.bpmn");
+	const inPlace = {
+		...FOUNDRY,
+		id: "io.example.in-place",
+		updatePaths: [
+			{
+				templateId: OLD.id,
+				hints: [
+					{
+						from: zeebeInput("provider"),
+						to: zeebeInput("provider"),
+						values: { azure: "foundry" },
+					},
+					{ from: zeebeInput("endpoint"), to: zeebeInput("backend.endpoint") },
+					{ from: zeebeInput("maxTokens"), to: zeebeInput("model.maxTokens") },
+				],
+			},
+		],
+		properties: [
+			...FOUNDRY.properties.filter(
+				(p) =>
+					!("binding" in p) ||
+					!("name" in p.binding) ||
+					p.binding.name !== "backend.type",
+			),
+			input("provider", "", { label: "Provider", group: "model" }),
+		],
+	};
+	const result = await run(
+		dataDirWithCache([OLD]),
+		"update",
+		OLD.id,
+		TASK,
+		copy,
+		"--to",
+		templateFile(inPlace, "in-place"),
+		"--in-place",
+	);
+	assert.strictEqual(result.status, 0, result.stderr);
+	assert.match(
+		readFileSync(copy, "utf-8"),
+		/source="foundry" target="provider"/,
+	);
 });
 
 test("an embedded metadata.migratesFrom still works, with a deprecation warning", async () => {
