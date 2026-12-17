@@ -8,7 +8,7 @@
  * preference to `CAMUNDA_CLIENT_ID` / `CAMUNDA_CLIENT_SECRET`, and
  * `CAMUNDA_OAUTH_URL`, `CAMUNDA_HUB_TOKEN_AUDIENCE` and the other `CAMUNDA_*`
  * variables it reads. The SDK chooses the credential set; c8ctl does not.
- * Today Hub accepts API client tokens (OAuth client credentials). A signed-in
+ * Hub accepts API client tokens (OAuth client credentials). A signed-in
  * user's token plugs in through one seam: a `HubTokenProvider`.
  */
 
@@ -21,6 +21,7 @@ import {
 } from "./client.ts";
 import { classifyClusterError, problemOf } from "./cluster-errors.ts";
 import { type C8ctlContext, cancelledError } from "./context.ts";
+import { saasHubTokenProvider } from "./saas-login.ts";
 
 export type { HubClient };
 
@@ -44,12 +45,16 @@ export interface HubClientOptions {
 }
 
 /**
- * The bearer-token provider of the signed-in user, if any. There is no user
- * login yet, so Hub requests authenticate with the API client credentials
- * from the environment.
+ * The bearer-token provider of the signed-in user, if any: the Hub token of
+ * the SaaS user login (`c8ctl saas login`) for the stage of
+ * `CAMUNDA_HUB_ADDRESS`, never a cluster token. Without a login, Hub
+ * requests authenticate with the API client credentials from the
+ * environment.
  */
-export function hubTokenProvider(): HubTokenProvider | undefined {
-	return undefined;
+export function hubTokenProvider(
+	env: Readonly<Record<string, string | undefined>> = process.env,
+): HubTokenProvider | undefined {
+	return saasHubTokenProvider(env);
 }
 
 /** Wrap `fetch` so every request carries the provider's bearer token. */

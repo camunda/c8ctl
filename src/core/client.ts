@@ -19,6 +19,7 @@ import { normalizeToError } from "./errors.ts";
 import { restBase, trimTrailingSlashes } from "./gateway-base.ts";
 import { getLogger, isRecord } from "./logger.ts";
 import { c8ctl } from "./runtime.ts";
+import { saasClusterTokenProvider } from "./saas-login.ts";
 
 type SdkLogTransport = NonNullable<
 	NonNullable<CamundaOptions["log"]>["transport"]
@@ -191,8 +192,10 @@ export function createClient(
 	// would fill every key c8ctl leaves unset (OAuth URL, audience, tenant,
 	// mTLS, …) from process.env.
 	try {
+		const tokenProvider = saasClusterTokenProvider(config);
 		return createClientFromConfig(config, {
 			logLevel: cliSdkLogLevel(),
+			...(tokenProvider && { tokenProvider }),
 			...(connectionFromEnv(profileFlag)
 				? {}
 				: { env: profileSdkEnv(process.env) }),
@@ -297,11 +300,17 @@ export function createClientFromConfig(
 		logLevel,
 		env,
 		fetch: hostFetch,
+		tokenProvider,
 		additionalSdkConfig = {},
 	}: {
 		logLevel?: SdkLogLevel;
 		env?: Record<string, string | undefined>;
 		fetch?: FetchFn;
+		/**
+		 * A bearer token source that replaces the configured authentication,
+		 * e.g. the cluster token of a SaaS user login.
+		 */
+		tokenProvider?: () => Promise<string>;
 		additionalSdkConfig?: Partial<CamundaOptions>;
 	} = {},
 ): CamundaClient {
@@ -343,13 +352,18 @@ export function createClientFromConfig(
 		sdkConfig.CAMUNDA_BASIC_AUTH_PASSWORD = config.password;
 	}
 
-	sdkConfig.CAMUNDA_AUTH_STRATEGY = effectiveAuthStrategy(config);
+	sdkConfig.CAMUNDA_AUTH_STRATEGY = tokenProvider
+		? "NONE"
+		: effectiveAuthStrategy(config);
 
 	if (logLevel) {
 		sdkConfig.CAMUNDA_SDK_LOG_LEVEL = logLevel;
 	}
 
-	const delegate = additionalSdkConfig.fetch ?? hostFetch;
+	const baseDelegate = additionalSdkConfig.fetch ?? hostFetch;
+	const delegate = tokenProvider
+		? withBearerToken(tokenProvider, baseDelegate)
+		: baseDelegate;
 	const options: Partial<CamundaOptions> = {
 		config: sdkConfig,
 		...(env === undefined ? {} : { env }),
@@ -370,12 +384,32 @@ export function createClientFromConfig(
 			exactBaseUrl: config.exactBaseUrl,
 			delegate,
 		});
+	} else if (delegate !== baseDelegate) {
+		options.fetch = delegate;
 	}
 
 	const client = createCamundaClient(options);
 	if (options.fetch) gatewayFetches.set(client, options.fetch);
 	if (config.exactBaseUrl) exactBaseClients.add(client);
 	return client;
+}
+
+/**
+ * Wrap `fetch` so every request carries the provider's bearer token. The
+ * token is fetched per request, so a `--dry-run` never asks for one.
+ */
+function withBearerToken(
+	tokenProvider: () => Promise<string>,
+	base: FetchFn | undefined,
+): FetchFn {
+	const delegate: FetchFn = base ?? ((input, init) => fetch(input, init));
+	return async (input, init) => {
+		const request = new Request(input, init);
+		request.headers.set("authorization", `Bearer ${await tokenProvider()}`);
+		return init?.signal
+			? delegate(request, { signal: init.signal })
+			: delegate(request);
+	};
 }
 
 /** The fetch each client created here sends its requests with. */
@@ -572,7 +606,11 @@ export async function withAbort<T>(
 export async function resolveAuthHeaders(
 	profile?: string,
 ): Promise<Record<string, string>> {
-	return authHeadersForConfig(resolveClusterConfig(profile));
+	const config = resolveClusterConfig(profile);
+	const headers = await authHeadersForConfig(config);
+	const tokenProvider = saasClusterTokenProvider(config);
+	if (tokenProvider) headers.Authorization = `Bearer ${await tokenProvider()}`;
+	return headers;
 }
 
 /**

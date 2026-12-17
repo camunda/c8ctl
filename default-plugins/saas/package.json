@@ -1,0 +1,8 @@
+{
+  "name": "c8ctl-plugin-saas",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "c8ctl default plugin to log in to Camunda SaaS as a user",
+  "keywords": ["c8ctl", "c8ctl-plugin", "saas", "login"],
+  "main": "c8ctl-plugin.js"
+}
