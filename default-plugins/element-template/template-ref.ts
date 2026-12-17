@@ -29,6 +29,7 @@ import {
 	parseTemplateJson,
 	readFileOrUrl,
 	type Template,
+	type TemplateGroup,
 	type TemplateProperty,
 } from "./helpers.ts";
 import { resolveVendorBundle, type VendorBundle } from "./vendor.ts";
@@ -399,6 +400,43 @@ export function hasLocalTemplateVersion(
 			isRecord(template) &&
 			template.id === id &&
 			Number(template.version) === Number(version),
+	);
+}
+
+/**
+ * Local templates declaring one of `ids`, before validation, so a diagnostic
+ * raised before the validator loads can still redact their credentials.
+ * Malformed properties and groups are dropped rather than trusted.
+ */
+export function unvalidatedLocalTemplates(
+	startDir: string,
+	ids: string[],
+): Template[] {
+	const isProperty = (value: unknown): value is TemplateProperty =>
+		isRecord(value) &&
+		(value.binding === undefined ||
+			(isRecord(value.binding) &&
+				Object.values(value.binding).every((v) => typeof v === "string")));
+	const isGroup = (value: unknown): value is TemplateGroup =>
+		isRecord(value) &&
+		typeof value.id === "string" &&
+		typeof value.label === "string";
+	return readLocalTemplates(localTemplateDirs(startDir)).flatMap(
+		({ template }) =>
+			isRecord(template) &&
+			typeof template.id === "string" &&
+			ids.includes(template.id) &&
+			Array.isArray(template.properties)
+				? [
+						{
+							id: template.id,
+							properties: template.properties.filter(isProperty),
+							groups: Array.isArray(template.groups)
+								? template.groups.filter(isGroup)
+								: undefined,
+						},
+					]
+				: [],
 	);
 }
 

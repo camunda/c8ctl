@@ -70,6 +70,7 @@ import {
 	readTemplateFromPathOrUrl,
 	resolveOotbTemplate,
 	resolveTemplateId,
+	unvalidatedLocalTemplates,
 } from "../template-ref.ts";
 import {
 	type BpmnElement,
@@ -545,6 +546,13 @@ async function runMigrateInternal(
 				.cache()
 				.some((t) => t.id === toRef.id && Number(t.version) === Number(version))
 		) {
+			// The diagnostic can echo --to, so redact with the templates known
+			// so far; the BPMN is not imported yet.
+			const ids = [templateId, toRef.id];
+			redaction.templates = migrationTemplates([
+				...unvalidatedLocalTemplates(searchDir, ids),
+				...pool.cache(),
+			]).filter((t) => ids.includes(t.id));
 			await resolveOotbTemplate(toRef, {
 				executionPlatformVersion: engineVersion,
 				requireEngineCompatibility: true,

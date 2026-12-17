@@ -538,6 +538,61 @@ test("refreshes cached source redaction before parsing an explicit recipe for a 
 });
 
 for (const json of [false, true]) {
+	test(`redacts a cached source credential in a missing --to pin in ${json ? "JSON" : "text"}`, async () => {
+		// The pin fails before the BPMN is imported, so only templates mark it.
+		const result = await c8WithEnv(
+			env,
+			"element-template",
+			"update",
+			source.id,
+			TASK,
+			bpmn,
+			"--to",
+			`${secrets[4]}@7`,
+			"--dry-run",
+			...(json ? ["--json"] : []),
+		);
+		assert.equal(result.status, 1, result.stdout);
+		assert.match(result.stderr + result.stdout, /REDACTED/);
+		assertPrivateAbsent(result.stdout);
+		assertPrivateAbsent(result.stderr);
+	});
+
+	test(`redacts a local source credential in a missing --to pin in ${json ? "JSON" : "text"}`, async () => {
+		const data = join(dir, `missing-pin-local-${json ? "json" : "text"}`);
+		const localDir = join(data, ".camunda", "element-templates");
+		mkdirSync(localDir, { recursive: true });
+		writeFileSync(
+			join(localDir, "source.json"),
+			JSON.stringify({
+				$schema:
+					"https://unpkg.com/@camunda/zeebe-element-templates-json-schema/resources/schema.json",
+				...source,
+			}),
+		);
+		const file = join(data, "input.bpmn");
+		writeFileSync(file, readFileSync(bpmn, "utf8"));
+		// Only the local file marks the credential; the cache lacks the source.
+		const cacheDir = join(data, "cache");
+		seedTemplateCache(cacheDir, [{ ...target, id: "redaction.other" }]);
+		const result = await c8WithEnv(
+			{ ...env, C8CTL_DATA_DIR: cacheDir },
+			"element-template",
+			"update",
+			source.id,
+			TASK,
+			file,
+			"--to",
+			`${secrets[4]}@7`,
+			"--dry-run",
+			...(json ? ["--json"] : []),
+		);
+		assert.equal(result.status, 1, result.stdout);
+		assert.match(result.stderr + result.stdout, /REDACTED/);
+		assertPrivateAbsent(result.stdout);
+		assertPrivateAbsent(result.stderr);
+	});
+
 	test(`redacts a source credential in a rejected --to URL in ${json ? "JSON" : "text"}`, async () => {
 		// Only the source template's Credentials group marks this value.
 		const result = await c8WithEnv(
