@@ -271,6 +271,7 @@ At runtime, c8ctl injects a global `c8ctl` object for plugins via `globalThis.c8
 
 - Environment/session fields: `version`, `nodeVersion`, `platform`, `arch`, `cwd`, `outputMode`, `activeProfile`, `activeTenant`
 - SDK client factory: `createClient(profile?, sdkConfig?)`
+  - Job workers can use Falcon (Nano push transport): set `CAMUNDA_WORKER_TRANSPORT=auto|falcon` (and optionally `CAMUNDA_FALCON_CONNECT_TIMEOUT_MS`), which profile clients pass through; see docs/plugins.md.
 - Tenant resolver: `resolveTenantId(profile?)`
 - Logger accessor: `getLogger()`
 - User data directory: `getUserDataDir()`
