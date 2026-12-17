@@ -342,7 +342,10 @@ function isFile(path: string): boolean {
  * an array. As in the Modeler, a missing or unreadable directory is skipped
  * but a malformed file is an error.
  */
-function readLocalTemplates(dirs: string[]): LocalTemplateEntry[] {
+function readLocalTemplates(
+	dirs: string[],
+	{ skipMalformed = false }: { skipMalformed?: boolean } = {},
+): LocalTemplateEntry[] {
 	const result: LocalTemplateEntry[] = [];
 	for (const dir of dirs) {
 		let files: string[];
@@ -360,6 +363,7 @@ function readLocalTemplates(dirs: string[]): LocalTemplateEntry[] {
 			try {
 				parsed = JSON.parse(readFileSync(file, "utf-8"));
 			} catch (error) {
+				if (skipMalformed) continue;
 				const message = error instanceof Error ? error.message : String(error);
 				throw new Error(`template ${file} parse error: ${message}`);
 			}
@@ -479,22 +483,25 @@ export function unvalidatedLocalTemplates(
 		isRecord(value) &&
 		typeof value.id === "string" &&
 		typeof value.label === "string";
-	return readLocalTemplates(localTemplateDirs(startDir)).flatMap(
-		({ template }) =>
-			isRecord(template) &&
-			typeof template.id === "string" &&
-			ids.includes(template.id) &&
-			Array.isArray(template.properties)
-				? [
-						{
-							id: template.id,
-							properties: template.properties.filter(isProperty),
-							groups: Array.isArray(template.groups)
-								? template.groups.filter(isGroup)
-								: undefined,
-						},
-					]
-				: [],
+	// Malformed files are skipped: their errors are raised by validation,
+	// which then needs these templates to redact them.
+	return readLocalTemplates(localTemplateDirs(startDir), {
+		skipMalformed: true,
+	}).flatMap(({ template }) =>
+		isRecord(template) &&
+		typeof template.id === "string" &&
+		ids.includes(template.id) &&
+		Array.isArray(template.properties)
+			? [
+					{
+						id: template.id,
+						properties: template.properties.filter(isProperty),
+						groups: Array.isArray(template.groups)
+							? template.groups.filter(isGroup)
+							: undefined,
+					},
+				]
+			: [],
 	);
 }
 

@@ -617,37 +617,57 @@ for (const json of [false, true]) {
 		assert.ok(!result.stderr.includes(actualSecret), result.stderr);
 	});
 
-	test(`does not expose a BPMN credential in a malformed local template's name before a --to pin in ${json ? "JSON" : "text"}`, async () => {
-		const actualSecret = "PRIVATE-BPMN-FILENAME-4839";
-		const data = join(dir, `malformed-local-${json ? "json" : "text"}`);
-		const localDir = join(data, ".camunda", "element-templates");
-		mkdirSync(localDir, { recursive: true });
-		writeFileSync(join(localDir, `${actualSecret}.json`), "{ not json");
-		const file = join(data, "input.bpmn");
-		// The binding name marks the override as a credential on its own.
-		const xml = readFileSync(bpmn, "utf8")
-			.replace('target="unchanged"', 'target="apiKey"')
-			.replace(PRIVATE, actualSecret);
-		assert.ok(xml.includes('target="apiKey"'));
-		writeFileSync(file, xml);
-		seedTemplateCache(data, [source, target]);
-		const result = await c8WithEnv(
-			{ ...env, C8CTL_DATA_DIR: data },
-			"element-template",
-			"update",
-			source.id,
-			TASK,
-			file,
-			"--to",
-			`${target.id}@1`,
-			"--dry-run",
-			...(json ? ["--json"] : []),
-		);
-		assert.equal(result.status, 1, result.stdout);
-		assert.match(result.stderr + result.stdout, /parse error/);
-		assert.ok(!result.stdout.includes(actualSecret), result.stdout);
-		assert.ok(!result.stderr.includes(actualSecret), result.stderr);
-	});
+	for (const [marker, pinned] of [
+		["binding name", true],
+		["cached source", true],
+		["local source", true],
+		["cached source", false],
+	] as const) {
+		test(`does not expose a BPMN credential marked by its ${marker} in a malformed local template's name ${pinned ? "before a --to pin" : "without --to"} in ${json ? "JSON" : "text"}`, async () => {
+			const actualSecret = "PRIVATE-BPMN-FILENAME-4839";
+			const data = join(
+				dir,
+				`malformed-local-${marker.replace(" ", "-")}-${pinned}-${json ? "json" : "text"}`,
+			);
+			const localDir = join(data, ".camunda", "element-templates");
+			mkdirSync(localDir, { recursive: true });
+			writeFileSync(join(localDir, `${actualSecret}.json`), "{ not json");
+			const file = join(data, "input.bpmn");
+			// "connKey2" is not a credential by name; only a template can mark it.
+			const binding = marker === "binding name" ? "apiKey" : "connKey2";
+			const xml = readFileSync(bpmn, "utf8")
+				.replace('target="unchanged"', `target="${binding}"`)
+				.replace(PRIVATE, actualSecret);
+			assert.ok(xml.includes(`target="${binding}"`));
+			writeFileSync(file, xml);
+			const marked = {
+				...source,
+				properties: [input("connKey2", "", { secret: true })],
+			};
+			if (marker === "local source") {
+				writeFileSync(join(localDir, "source.json"), JSON.stringify(marked));
+			}
+			seedTemplateCache(data, [
+				marker === "cached source" ? marked : source,
+				target,
+			]);
+			const result = await c8WithEnv(
+				{ ...env, C8CTL_DATA_DIR: data },
+				"element-template",
+				"update",
+				source.id,
+				TASK,
+				file,
+				...(pinned ? ["--to", `${target.id}@1`] : []),
+				"--dry-run",
+				...(json ? ["--json"] : []),
+			);
+			assert.equal(result.status, 1, result.stdout);
+			assert.match(result.stderr + result.stdout, /parse error/);
+			assert.ok(!result.stdout.includes(actualSecret), result.stdout);
+			assert.ok(!result.stderr.includes(actualSecret), result.stderr);
+		});
+	}
 
 	test(`redacts a local source credential in a missing --to pin in ${json ? "JSON" : "text"}`, async () => {
 		const data = join(dir, `missing-pin-local-${json ? "json" : "text"}`);

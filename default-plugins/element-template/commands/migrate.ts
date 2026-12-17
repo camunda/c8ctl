@@ -283,6 +283,8 @@ interface TemplatePool {
 	localOf(id: string): Template[];
 	/** The cache, read on first use, once per run. */
 	cache(): Template[];
+	/** The cache's templates, without making the cache take part in `pool`. */
+	peekCache(): Template[];
 	/** Marks `id` as defined outside the cache, by a template file or URL. */
 	resolvedWithoutCache(id: string): void;
 	/**
@@ -301,15 +303,21 @@ function templatePool(searchDir: string): TemplatePool {
 		return templates;
 	};
 	const withoutCache = new Set<string>();
+	let read: Template[] | undefined;
+	const peekCache = () => {
+		read ??= loadCache() ?? [];
+		return read;
+	};
 	let cached: Template[] | undefined;
 	const cache = () => {
-		cached ??= loadCache() ?? [];
+		cached ??= peekCache();
 		return cached;
 	};
 	const identity = (t: Template) => JSON.stringify([t.id, t.version ?? 0]);
 	return {
 		localOf,
 		cache,
+		peekCache,
 		resolvedWithoutCache: (id) => withoutCache.add(id),
 		pool(ids) {
 			const known = [...new Set(ids)].filter((id) => id !== undefined);
@@ -488,6 +496,28 @@ function describeDropped(report: MigrationReport): string {
 				: "values not migrated";
 }
 
+/**
+ * Templates of `ids` read without validation: reading or validating local
+ * templates can fail with a file name equal to a BPMN value, so these mark
+ * its secrets first.
+ */
+function unvalidatedTemplates(
+	searchDir: string,
+	pool: TemplatePool,
+	ids: string[],
+): MigrationTemplate[] {
+	let cached: Template[] = [];
+	try {
+		cached = pool.peekCache();
+	} catch {
+		// The step that needs the cache reports it as corrupt.
+	}
+	return migrationTemplates([
+		...unvalidatedLocalTemplates(searchDir, ids),
+		...cached,
+	]).filter((t) => ids.includes(t.id));
+}
+
 /** Resolves a pinned `--to <id>@<version>` before the BPMN is imported. */
 async function resolvePinnedTarget({
 	templateId,
@@ -509,6 +539,8 @@ async function resolvePinnedTarget({
 	const lineages = (ids: string[]) =>
 		migrationTemplates(pool.pool(ids)).filter((t) => ids.includes(t.id));
 	const { version } = toRef;
+	const ids = [templateId, toRef.id];
+	redaction.templates = unvalidatedTemplates(searchDir, pool, ids);
 	// A version no template file or cache entry declares fails before
 	// local templates are validated, which loads the vendor bundle.
 	if (
@@ -517,11 +549,6 @@ async function resolvePinnedTarget({
 			.cache()
 			.some((t) => t.id === toRef.id && Number(t.version) === Number(version))
 	) {
-		const ids = [templateId, toRef.id];
-		redaction.templates = migrationTemplates([
-			...unvalidatedLocalTemplates(searchDir, ids),
-			...pool.cache(),
-		]).filter((t) => ids.includes(t.id));
 		try {
 			await resolveOotbTemplate(toRef, {
 				executionPlatformVersion: engineVersion,
@@ -536,7 +563,7 @@ async function resolvePinnedTarget({
 			);
 		}
 	}
-	redaction.templates = lineages([templateId, toRef.id]);
+	redaction.templates = lineages(ids);
 	return resolveTarget({
 		templateId,
 		to,
@@ -636,6 +663,14 @@ async function runMigrateInternal(
 	const valuesOf = (element: BpmnElement): ElementValue[] =>
 		enumerateElementValues(getExtensionElements(element.businessObject));
 	redaction.values = selected.flatMap(({ element }) => valuesOf(element));
+	// A pinned target already read every local template file.
+	if (!pinnedTarget) {
+		redaction.templates = unvalidatedTemplates(
+			searchDir,
+			pool,
+			toRef?.kind === "id" ? [templateId, toRef.id] : [templateId],
+		);
+	}
 
 	// An applied version without a local template can only come from the cache.
 	const localVersions = pool.localOf(templateId).map((t) => t.version ?? 0);
