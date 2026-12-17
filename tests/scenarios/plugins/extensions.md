@@ -572,7 +572,7 @@ c8 extension add billing --spec ./extensions/billing.yaml --profile ext-dev --ba
 ```
 
 ```expect contains
-Extension 'billing' added (3 commands).
+Extension 'billing' added (4 commands).
 ```
 
 ### set-endpoint with an absolute URL and OAuth credentials
