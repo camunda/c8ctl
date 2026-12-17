@@ -734,6 +734,7 @@ describe("limbo plugins are adopted (#1049)", {
 		lockResolved?: string;
 		lockDepRange?: string;
 		optionalMissing?: "unlocked" | "optional" | "required";
+		depResolved?: string;
 	};
 	const dotCases: DotCase[] = [
 		{
@@ -842,6 +843,37 @@ describe("limbo plugins are adopted (#1049)", {
 			optionalMissing: "required",
 			blocks: true,
 		},
+		{
+			label: "is kept when the store pins the root to a dist-tag",
+			lockfile: true,
+			storeSpec: "next",
+			lockResolved:
+				"https://registry.example.com/@c8ctl-test/.dot-plugin/-/.dot-plugin-1.0.0.tgz",
+			blocks: false,
+		},
+		{
+			label:
+				"still blocks when the parent requests a tarball the dependency was not locked from",
+			lockfile: true,
+			lockDepRange: "https://example.com/hoisted-dep-2.0.0.tgz",
+			depResolved: "https://example.com/hoisted-dep-1.0.0.tgz",
+			blocks: true,
+		},
+		{
+			label:
+				"is kept when the dependency was locked from the requested tarball",
+			lockfile: true,
+			lockDepRange: "https://example.com/hoisted-dep-1.0.0.tgz",
+			depResolved: "https://example.com/hoisted-dep-1.0.0.tgz",
+			blocks: false,
+		},
+		{
+			label: "still blocks when the parent requests a local path dependency",
+			lockfile: true,
+			lockDepRange: "file:../hoisted-dep",
+			depResolved: "file:../hoisted-dep",
+			blocks: true,
+		},
 	];
 	for (const {
 		label,
@@ -857,6 +889,7 @@ describe("limbo plugins are adopted (#1049)", {
 		lockResolved,
 		lockDepRange = "^1.0.0",
 		optionalMissing,
+		depResolved,
 	} of dotCases) {
 		ltest(
 			`store guard: a registered scoped dot-prefixed plugin's hoisted dependency ${label}`,
@@ -928,6 +961,9 @@ describe("limbo plugins are adopted (#1049)", {
 									: {}),
 								[depLockPath ?? `node_modules/${dep}`]: {
 									version: depLockVersion,
+									...(depResolved === undefined
+										? {}
+										: { resolved: depResolved }),
 								},
 							},
 						}),

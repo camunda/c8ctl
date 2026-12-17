@@ -1052,9 +1052,10 @@ function registeredDotScopedRoots(
 		// and may prune what it depended on.
 		const storeRange = storeManifestRange(pluginsDir, name);
 		if (storeRange !== undefined) {
-			const registrySpec =
-				storeRange.startsWith("npm:") || semver.validRange(storeRange) !== null;
-			if (registrySpec) {
+			// A registry spec (range, version, dist-tag such as `next`, or
+			// `npm:` alias): npm accepts the registry copy it locked, so a tag
+			// is not compared with the locked tarball URL.
+			if (isRegistrySpec(storeRange)) {
 				if (!installedSatisfies(manifest, storeRange)) continue;
 			} else if (locked.resolved !== storeRange) continue;
 		}
@@ -1176,6 +1177,15 @@ function lockMatchesDisk(
 				(typeof request === "string" && !installedSatisfies(manifest, request))
 			)
 				return false;
+			// npm also checks an archive, URL, Git or path request against the
+			// source the copy was locked from, and replaces a copy from another
+			// source. Accept only a remote request locked from exactly that
+			// source; a local path resolves relative to the requesting package
+			// and the lockfile differently, so it fails closed.
+			if (typeof request === "string" && !isRegistrySpec(request)) {
+				const remote = /^[a-z][a-z0-9+.-]*:\/\//i.test(request.trim());
+				if (!remote || locked.resolved !== request.trim()) return false;
+			}
 			queue.push({ dir: onDisk, manifest, locked });
 		}
 	}
