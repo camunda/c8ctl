@@ -24,18 +24,21 @@
  */
 
 import assert from "node:assert";
-import { readdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { readdirSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { describe, test } from "node:test";
 import { findProcessExitCalls } from "../utils/no-process-exit.ts";
 
 const PROJECT_ROOT = resolve(import.meta.dirname, "..", "..");
 const COMMANDS_DIR = join(PROJECT_ROOT, "src", "commands");
 
+/** Every `.ts` file under src/commands, sub-directories included
+ * (`plugins/`, `helpers/`, and any added later). */
 function listCommandFiles(): string[] {
-	return readdirSync(COMMANDS_DIR)
+	return readdirSync(COMMANDS_DIR, { recursive: true, encoding: "utf8" })
 		.filter((name) => name.endsWith(".ts"))
-		.map((name) => join(COMMANDS_DIR, name));
+		.map((name) => join(COMMANDS_DIR, name))
+		.sort();
 }
 
 /** Convert an absolute path under PROJECT_ROOT to a workspace-relative
@@ -47,6 +50,24 @@ function toRelative(absPath: string): string {
 
 describe("architectural guard: command handlers must throw, not process.exit (#288)", () => {
 	const files = listCommandFiles();
+
+	test("scans every directory under src/commands that holds a handler", () => {
+		const scanned = new Set(files.map((f) => dirname(f)));
+		const dirs = [
+			COMMANDS_DIR,
+			...readdirSync(COMMANDS_DIR, { recursive: true, encoding: "utf8" })
+				.map((name) => join(COMMANDS_DIR, name))
+				.filter((p) => statSync(p).isDirectory()),
+		].filter((d) => readdirSync(d).some((n) => n.endsWith(".ts")));
+		const missing = dirs.filter((d) => !scanned.has(d)).map(toRelative);
+		assert.deepStrictEqual(missing, []);
+		for (const rel of ["src/commands/plugins", "src/commands/helpers"]) {
+			assert.ok(
+				scanned.has(join(PROJECT_ROOT, ...rel.split("/"))),
+				`${rel} is not scanned`,
+			);
+		}
+	});
 
 	test("no command handler contains `process.exit(...)`", () => {
 		const violations: { file: string; line: number; text: string }[] = [];

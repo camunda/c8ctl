@@ -11,8 +11,10 @@ import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { scenarioRunnerArgs } from "../../scripts/run-scenarios.ts";
 import {
+	commandSources,
 	dispatchKeysByFile,
 	selectScenarios,
+	withHelperKeys,
 } from "../../scripts/select-scenarios.ts";
 import { c8WithOptions } from "../utils/cli.ts";
 import {
@@ -892,6 +894,118 @@ describe("scenario selection for a pull request", () => {
 			all: false,
 			files: ["tests/scenarios/pi/get.md", "tests/scenarios/pi/list.md"],
 		});
+	});
+
+	test("a changed file that selects no scenario runs everything", () => {
+		const map = new Map(dispatch);
+		map.set("src/commands/unmapped.ts", ["nothing:exercised"]);
+		assert.deepStrictEqual(pick("src/commands/unmapped.ts"), { all: true });
+		assert.deepStrictEqual(
+			selectScenarios(["src/commands/unmapped.ts"], scenarios, map),
+			{ all: true },
+		);
+		assert.deepStrictEqual(pick("default-plugins/no-scenario/index.ts"), {
+			all: true,
+		});
+	});
+
+	test("catalog-refresh.ts runs every scenario", () => {
+		const withHelpers = withHelperKeys(dispatch, commandSources());
+		// A refresh scenario matches, so only the explicit rule runs everything.
+		const refresh = parseScenario(
+			"tests/scenarios/api/refresh.md",
+			"### R\n```sh\nc8 cluster-api refresh\n```\n",
+		);
+		assert.deepStrictEqual(
+			selectScenarios(
+				["src/commands/helpers/catalog-refresh.ts"],
+				[...scenarios, refresh],
+				withHelpers,
+			),
+			{ all: true },
+		);
+	});
+
+	test("build-plugins.mjs runs every scenario", () => {
+		assert.deepStrictEqual(pick("scripts/build-plugins.mjs"), { all: true });
+	});
+
+	test("api-command.ts runs every scenario", () => {
+		// It also runs runtime extension verbs, routed outside COMMAND_DISPATCH.
+		const withHelpers = withHelperKeys(dispatch, commandSources());
+		const hub = parseScenario(
+			"tests/scenarios/api/hub.md",
+			"### H\n```sh\nc8 hub workspaces search --dry-run\n```\n",
+		);
+		assert.deepStrictEqual(
+			selectScenarios(
+				["src/commands/helpers/api-command.ts"],
+				[...scenarios, hub],
+				withHelpers,
+			),
+			{ all: true },
+		);
+		assert.deepStrictEqual(
+			selectScenarios(
+				["src/commands/hub.ts"],
+				[...scenarios, hub],
+				withHelpers,
+			),
+			{ all: false, files: ["tests/scenarios/api/hub.md"] },
+		);
+	});
+
+	test("maps a helper imported only by handlers to their commands", () => {
+		const withHelpers = withHelperKeys(dispatch, commandSources());
+		const plugin = parseScenario(
+			"tests/scenarios/plugins/list.md",
+			"### P\n```sh\nc8 list plugins\n```\n",
+		);
+		assert.deepStrictEqual(
+			selectScenarios(
+				["src/commands/helpers/plugin-helpers.ts"],
+				[...scenarios, plugin],
+				withHelpers,
+			),
+			{ all: false, files: ["tests/scenarios/plugins/list.md"] },
+		);
+	});
+
+	test("a helper imported by another helper still runs everything", () => {
+		const sources = new Map([
+			["src/commands/open.ts", 'import { a } from "./helpers/a.ts";'],
+			["src/commands/helpers/b.ts", 'import { a } from "./a.ts";'],
+			["src/commands/helpers/c.ts", ""],
+		]);
+		const map = withHelperKeys(dispatch, sources);
+		assert.ok(!map.has("src/commands/helpers/a.ts"));
+		assert.deepStrictEqual(
+			selectScenarios(["src/commands/helpers/a.ts"], scenarios, map),
+			{ all: true },
+		);
+		for (const other of [
+			'import "./a.ts";',
+			'const m = await import("./a.ts");',
+			'export { a } from "./a.ts";',
+		]) {
+			const viaOther = withHelperKeys(
+				dispatch,
+				new Map([
+					["src/commands/open.ts", 'import { a } from "./helpers/a.ts";'],
+					["src/commands/helpers/b.ts", other],
+				]),
+			);
+			assert.ok(!viaOther.has("src/commands/helpers/a.ts"), other);
+		}
+		const only = withHelperKeys(
+			dispatch,
+			new Map([
+				["src/commands/open.ts", 'import { a } from "./helpers/a.ts";'],
+			]),
+		);
+		assert.deepStrictEqual(only.get("src/commands/helpers/a.ts"), [
+			...(dispatch.get("src/commands/open.ts") ?? []),
+		]);
 	});
 
 	test("runs changed scenarios and plugin scenarios", () => {
