@@ -1,8 +1,8 @@
 /**
- * Pure helpers extracted from `src/commands/plugins.ts` so tests can
- * import them without violating the test→commands import boundary
- * (#291). Plugin command handlers in `src/commands/plugins.ts` re-import
- * these.
+ * Version helpers shared by `list plugin` (in `src/commands/plugins/`)
+ * and the unit tests. They live here so tests can use them without
+ * importing a command handler, which the test→commands import
+ * boundary forbids.
  */
 
 import { existsSync, readFileSync } from "node:fs";

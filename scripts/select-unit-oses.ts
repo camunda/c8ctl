@@ -58,7 +58,8 @@ export const PLATFORM_SENSITIVE: readonly string[] = [
 	"src/core/runtime.ts",
 	"src/core/update-check.ts",
 	// plugin install and loading (npm, file paths, symlinks)
-	"src/commands/plugins.ts",
+	"src/commands/plugins/",
+	"src/commands/helpers/plugin-helpers.ts",
 	"src/framework/plugins/",
 	"src/utils/shared/npm-exec.ts",
 	// file watching, deploy path resolution, ignore files

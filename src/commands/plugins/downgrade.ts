@@ -1,0 +1,127 @@
+/**
+ * `downgrade plugin` command
+ */
+
+import { ensurePluginsDir, handleCommandError } from "../../core/index.ts";
+import {
+	addPluginToRegistry,
+	clearLoadedPlugins,
+	defineCommand,
+	getPluginEntry,
+	isPluginRegistered,
+} from "../../framework/index.ts";
+import { npm } from "../../utils/index.ts";
+import {
+	adoptLimboPlugin,
+	assertHostCompatible,
+	assertNoUnknownSourcePlugins,
+	resolveInstallTarget,
+	STORE_NPM_FLAGS,
+	stripVersionSuffix,
+	toNpmInstallSpec,
+} from "../helpers/plugin-helpers.ts";
+
+/**
+ * Downgrade a plugin to a specific version
+ */
+export const downgradePluginCommand = defineCommand(
+	"downgrade",
+	"plugin",
+	async (ctx, flags, args) => {
+		const { logger } = ctx;
+		const packageName = args.package;
+		const version = args.version;
+
+		if (!packageName || !version) {
+			throw new Error(
+				"Package name and version required. Usage: c8ctl downgrade plugin <package-name> <version>",
+			);
+		}
+
+		const pluginsDir = ensurePluginsDir();
+
+		// A limbo plugin (in the store, not in the registry) is adopted (#1049)
+		adoptLimboPlugin(logger, pluginsDir, packageName);
+
+		// Check if plugin is registered
+		if (!isPluginRegistered(packageName)) {
+			logger.info('Run "c8ctl list plugins" to see installed plugins', {
+				essential: true,
+			});
+			throw new Error(`Plugin "${packageName}" is not registered.`);
+		}
+		assertNoUnknownSourcePlugins(
+			logger,
+			pluginsDir,
+			flags.force,
+			stripVersionSuffix(packageName),
+		);
+
+		const pluginEntry = getPluginEntry(packageName);
+
+		const source = pluginEntry?.source ?? packageName;
+
+		// Downgrade needs to respect the plugin source
+		// File-based plugins do not have a version selector in npm install syntax
+		if (/^file:/i.test(source)) {
+			logger.info(`Plugin source is: ${source}`, { essential: true });
+			logger.info(
+				'Use "c8ctl load plugin --from <file-url>" after checking out the desired plugin version in your local source directory',
+				{ essential: true },
+			);
+			throw new Error(
+				`Cannot downgrade file-based plugin "${packageName}" by version.`,
+			);
+		}
+
+		const installTarget = resolveInstallTarget(source, packageName, version);
+
+		try {
+			logger.info(
+				`Downgrading plugin: ${packageName} to version ${version}...`,
+			);
+
+			// Uninstall current version
+			npm({
+				args: [
+					"uninstall",
+					packageName,
+					"--prefix",
+					pluginsDir,
+					...STORE_NPM_FLAGS,
+				],
+				stdio: "pipe",
+			});
+
+			// Install specific version while respecting source type
+			npm({
+				args: [
+					"install",
+					toNpmInstallSpec(installTarget),
+					"--prefix",
+					pluginsDir,
+					...STORE_NPM_FLAGS,
+				],
+				stdio: "inherit",
+			});
+
+			// Update registry with new source
+			addPluginToRegistry(packageName, installTarget);
+
+			// Clear plugin cache
+			clearLoadedPlugins();
+
+			// Deliberately pinning an older release is the likeliest way to land on
+			// one built for an older c8ctl, so this is the highest-yield place for
+			// the check — same contract as `load` and `upgrade`.
+			assertHostCompatible({ logger, pluginsDir, pluginName: packageName });
+
+			logger.success("Plugin downgraded successfully", packageName);
+			logger.info("Plugin will be available on next command execution");
+		} catch (error) {
+			handleCommandError(logger, "Failed to downgrade plugin", error, [
+				"Check network connectivity and verify the version exists",
+			]);
+		}
+	},
+);

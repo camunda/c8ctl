@@ -26,12 +26,17 @@
  *   registry; every scenario that exercises one of those commands runs.
  * - A file under `default-plugins/<plugin>/` runs the scenarios whose commands
  *   start with `c8 <plugin>`.
- * - When the mapping is unclear (command helpers, core, framework, services,
- *   the scenario runner, dependencies), every scenario runs.
+ * - A command helper imported only by dispatched command files maps to
+ *   those files' commands (`withHelperKeys`).
+ * - When the mapping is unclear (other command helpers, core, framework, services,
+ *   the scenario runner, the plugin build, dependencies), or a changed file
+ *   selects no scenario (fail open), every scenario runs.
+ * - Other files (docs, for example), and an empty change list, select nothing.
  */
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import ts from "typescript-compiler-api";
 import { splitGlobals } from "../src/framework/index.ts";
 import { coverageOfCommand } from "../tests/utils/scenario-coverage.ts";
 import {
@@ -60,6 +65,12 @@ const RUN_ALL_FILES = new Set([
 	"scripts/run-scenarios.ts",
 	"scripts/select-scenarios.ts",
 	"scripts/run-integration-tests.ts",
+	// Builds the plugin bundles the scenarios run against.
+	"scripts/build-plugins.mjs",
+	// Refreshes the operation catalogue every cluster-api and hub command reads.
+	"src/commands/helpers/catalog-refresh.ts",
+	// Also runs runtime extension verbs, which are routed outside COMMAND_DISPATCH.
+	"src/commands/helpers/api-command.ts",
 ]);
 
 /** `verb:resource` dispatch keys per command file, from src/command-dispatch.ts. */
@@ -87,6 +98,75 @@ export function dispatchKeysByFile(
 	return byFile;
 }
 
+/**
+ * Every module a source file references: `import … from`, side-effect
+ * `import "…"`, `export … from`, literal `import("…")` and `require("…")`.
+ */
+export function moduleSpecifiers(file: string, source: string): string[] {
+	const sf = ts.createSourceFile(
+		file,
+		source,
+		ts.ScriptTarget.Latest,
+		true,
+		ts.ScriptKind.TS,
+	);
+	const out: string[] = [];
+	const visit = (node: ts.Node): void => {
+		if (
+			(ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+			node.moduleSpecifier &&
+			ts.isStringLiteral(node.moduleSpecifier)
+		) {
+			out.push(node.moduleSpecifier.text);
+		} else if (ts.isCallExpression(node)) {
+			const arg0 = node.arguments[0];
+			const isImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+			const isRequire =
+				ts.isIdentifier(node.expression) && node.expression.text === "require";
+			if (arg0 && ts.isStringLiteralLike(arg0) && (isImport || isRequire))
+				out.push(arg0.text);
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(sf);
+	return out;
+}
+
+/**
+ * Adds a dispatch entry for each command helper whose importers are all
+ * dispatched command files: a helper maps to the commands of the handlers
+ * that import it. A helper imported by anything else (another helper, a
+ * non-command file) stays unmapped, so its change still runs every scenario.
+ */
+export function withHelperKeys(
+	dispatch: Map<string, string[]>,
+	sources: ReadonlyMap<string, string>,
+): Map<string, string[]> {
+	const out = new Map(dispatch);
+	const importers = new Map<string, string[]>();
+	for (const [file, source] of sources) {
+		const dir = file.slice(0, file.lastIndexOf("/"));
+		for (const spec of moduleSpecifiers(file, source)) {
+			if (!spec.startsWith("./") && !spec.startsWith("../")) continue;
+			const parts = `${dir}/${spec}`.split("/");
+			const resolved: string[] = [];
+			for (const part of parts) {
+				if (part === "..") resolved.pop();
+				else if (part !== ".") resolved.push(part);
+			}
+			const target = resolved.join("/");
+			if (!target.startsWith("src/commands/helpers/")) continue;
+			importers.set(target, [...(importers.get(target) ?? []), file]);
+		}
+	}
+	for (const [helper, files] of importers) {
+		if (out.has(helper)) continue;
+		if (!files.every((f) => dispatch.has(f))) continue;
+		out.set(helper, [...new Set(files.flatMap((f) => dispatch.get(f) ?? []))]);
+	}
+	return out;
+}
+
 function scenarioCommands(scenario: Scenario): string[] {
 	return scenario.steps.flatMap((s) =>
 		s.command === undefined ? [] : [s.command],
@@ -96,6 +176,10 @@ function scenarioCommands(scenario: Scenario): string[] {
 /** Whether a scenario exercises the command a dispatch key names. */
 function exercisesKey(scenario: Scenario, key: string): boolean {
 	const [verb, resource] = key.split(":");
+	// A verb-wide key (`cluster-api:`, `hub:`) dispatches every command with
+	// that verb; the coverage map does not list these generated commands, so
+	// match the verb the command line names directly.
+	if (resource === "" && usesPlugin(scenario, verb)) return true;
 	return scenarioCommands(scenario).some((cmd) =>
 		coverageOfCommand(cmd).some((entry) => {
 			const command = entry.split(" ")[0];
@@ -134,17 +218,22 @@ export function selectScenarios(
 		if (file.startsWith("src/commands/")) {
 			const keys = dispatch.get(file);
 			if (!keys) return { all: true };
-			for (const s of scenarios) {
-				if (keys.some((k) => exercisesKey(s, k))) selected.add(s.file);
-			}
+			const hits = scenarios.filter((s) =>
+				keys.some((k) => exercisesKey(s, k)),
+			);
+			// Fail open: a command no scenario exercises runs every scenario.
+			if (hits.length === 0) return { all: true };
+			for (const s of hits) selected.add(s.file);
 			continue;
 		}
 		if (file.startsWith("default-plugins/")) {
 			const plugin = file.split("/")[1];
 			const isDir = file.split("/").length > 2;
 			if (!isDir || plugin === "shared") return { all: true };
-			for (const s of scenarios)
-				if (usesPlugin(s, plugin)) selected.add(s.file);
+			const hits = scenarios.filter((s) => usesPlugin(s, plugin));
+			// Fail open: a plugin no scenario uses runs every scenario.
+			if (hits.length === 0) return { all: true };
+			for (const s of hits) selected.add(s.file);
 			continue;
 		}
 		if (file.startsWith("tests/fixtures/")) {
@@ -242,6 +331,21 @@ if (import.meta.main && process.argv[2] === "--update-durations") {
 	process.exit(0);
 }
 
+/** Every `.ts` file under `src/` (repo-relative path → source). */
+export function commandSources(): Map<string, string> {
+	const out = new Map<string, string>();
+	for (const entry of readdirSync(join(ROOT, "src"), {
+		recursive: true,
+		withFileTypes: true,
+	})) {
+		if (!entry.isFile() || !entry.name.endsWith(".ts")) continue;
+		const abs = join(entry.parentPath, entry.name);
+		const rel = relative(ROOT, abs).replace(/\\/g, "/");
+		out.set(rel, readFileSync(abs, "utf8"));
+	}
+	return out;
+}
+
 if (import.meta.main) {
 	const all = process.argv.includes("--all");
 	const shardAt = process.argv.indexOf("--shard");
@@ -253,7 +357,10 @@ if (import.meta.main) {
 	);
 	const dispatchFile = join(ROOT, "src", "command-dispatch.ts");
 	const dispatch = existsSync(dispatchFile)
-		? dispatchKeysByFile(readFileSync(dispatchFile, "utf8"))
+		? withHelperKeys(
+				dispatchKeysByFile(readFileSync(dispatchFile, "utf8")),
+				commandSources(),
+			)
 		: new Map<string, string[]>();
 	const result = selectScenarios(input.split("\n"), scenarios, dispatch);
 	const selected =

@@ -90,16 +90,14 @@ import {
 	publishMessageCommand,
 } from "./commands/messages.ts";
 import { feedbackCommand, openAppCommand } from "./commands/open.ts";
-import {
-	doctorPluginCommand,
-	downgradePluginCommand,
-	initPluginCommand,
-	listPluginsCommand,
-	loadPluginCommand,
-	syncPluginsCommand,
-	unloadPluginCommand,
-	upgradePluginCommand,
-} from "./commands/plugins.ts";
+import { doctorPluginCommand } from "./commands/plugins/doctor.ts";
+import { downgradePluginCommand } from "./commands/plugins/downgrade.ts";
+import { initPluginCommand } from "./commands/plugins/init.ts";
+import { listPluginsCommand } from "./commands/plugins/list.ts";
+import { loadPluginCommand } from "./commands/plugins/load.ts";
+import { syncPluginsCommand } from "./commands/plugins/sync.ts";
+import { unloadPluginCommand } from "./commands/plugins/unload.ts";
+import { upgradePluginCommand } from "./commands/plugins/upgrade.ts";
 import {
 	deleteProcessDefinitionCommand,
 	deleteResourceCommand,

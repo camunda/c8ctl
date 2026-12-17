@@ -1,0 +1,128 @@
+import { ensurePluginsDir, handleCommandError } from "../../core/index.ts";
+import {
+	addPluginToRegistry,
+	clearLoadedPlugins,
+	defineCommand,
+	getPluginEntry,
+	isPluginRegistered,
+} from "../../framework/index.ts";
+import { npm } from "../../utils/index.ts";
+import {
+	adoptLimboPlugin,
+	assertHostCompatible,
+	assertNoUnknownSourcePlugins,
+	resolveInstallTarget,
+	STORE_NPM_FLAGS,
+	stripVersionSuffix,
+	toNpmInstallSpec,
+	unpinnedSource,
+} from "../helpers/plugin-helpers.ts";
+
+/**
+ * Upgrade a plugin to the latest version or a specific version
+ */
+export const upgradePluginCommand = defineCommand(
+	"upgrade",
+	"plugin",
+	async (ctx, flags, args) => {
+		const { logger } = ctx;
+		const packageName = args.package;
+		const version = args.version;
+
+		if (!packageName) {
+			throw new Error(
+				"Package name required. Usage: c8ctl upgrade plugin <package-name> [version]",
+			);
+		}
+
+		const pluginsDir = ensurePluginsDir();
+
+		// A limbo plugin (in the store, not in the registry) is adopted (#1049)
+		adoptLimboPlugin(logger, pluginsDir, packageName);
+
+		// Check if plugin is registered
+		if (!isPluginRegistered(packageName)) {
+			logger.info('Run "c8ctl list plugins" to see installed plugins', {
+				essential: true,
+			});
+			throw new Error(`Plugin "${packageName}" is not registered.`);
+		}
+		assertNoUnknownSourcePlugins(
+			logger,
+			pluginsDir,
+			flags.force,
+			stripVersionSuffix(packageName),
+		);
+
+		const pluginEntry = getPluginEntry(packageName);
+
+		const source = pluginEntry?.source ?? packageName;
+
+		// Versioned upgrade needs to respect source type
+		// File-based plugins do not have a version selector in npm install syntax
+		if (version && /^file:/i.test(source)) {
+			logger.info(`Plugin source is: ${source}`, { essential: true });
+			logger.info(
+				'Use "c8ctl load plugin --from <file-url>" after checking out the desired plugin version in your local source directory',
+				{ essential: true },
+			);
+			throw new Error(
+				`Cannot upgrade file-based plugin "${packageName}" to a specific version.`,
+			);
+		}
+
+		const installTarget = resolveInstallTarget(source, packageName, version);
+
+		try {
+			logger.info(
+				`Upgrading plugin: ${packageName} to ${version || "latest"}...`,
+			);
+
+			// Uninstall current version
+			npm({
+				args: [
+					"uninstall",
+					packageName,
+					"--prefix",
+					pluginsDir,
+					...STORE_NPM_FLAGS,
+				],
+				stdio: "pipe",
+			});
+
+			// Install new version while respecting source type
+			npm({
+				args: [
+					"install",
+					toNpmInstallSpec(installTarget),
+					"--prefix",
+					pluginsDir,
+					...STORE_NPM_FLAGS,
+				],
+				stdio: "inherit",
+			});
+
+			// Record the source: the pinned target for a versioned upgrade,
+			// the unpinned base otherwise, so an earlier pin is dropped.
+			addPluginToRegistry(
+				packageName,
+				version ? installTarget : unpinnedSource(source),
+			);
+
+			// Clear plugin cache
+			clearLoadedPlugins();
+
+			// An upgrade can land on a release that raised its host floor — the
+			// same check as in `load plugin`, reported before success for the same
+			// reason.
+			assertHostCompatible({ logger, pluginsDir, pluginName: packageName });
+
+			logger.success("Plugin upgraded successfully", packageName);
+			logger.info("Plugin will be available on next command execution");
+		} catch (error) {
+			handleCommandError(logger, "Failed to upgrade plugin", error, [
+				"Check network connectivity and verify the package/version exists",
+			]);
+		}
+	},
+);
