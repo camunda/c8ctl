@@ -5,11 +5,11 @@
  * `git@github.com:o/repo.git` are all recorded as `github:o/repo`.
  */
 
-const HOSTS: Record<string, string> = {
-	"github.com": "github",
-	"gitlab.com": "gitlab",
-	"bitbucket.org": "bitbucket",
-};
+const HOSTS: ReadonlyMap<string, string> = new Map([
+	["github.com", "github"],
+	["gitlab.com", "gitlab"],
+	["bitbucket.org", "bitbucket"],
+]);
 
 /**
  * `<host>:<namespace>/<repo>[#ref]`, or null when the namespace has more
@@ -32,8 +32,9 @@ function canonical(
 /**
  * Normalize a non-file plugin source spec for comparison. Hosted git sources
  * (URL, scp-like or shortcut form; with or without `git+`, `.git` and a
- * trailing `/`) become `<host>:<owner>/<repo>[#ref]`; other specs only lose
- * the `git+` prefix and trailing slashes.
+ * trailing `/`) become `<host>:<owner>/<repo>[#ref]`. Other specs only lose
+ * the `git+` prefix; a URL also gets a lowercase scheme and host. Path and
+ * query are kept verbatim: any difference may select a different plugin.
  */
 export function normalizePluginSourceSpec(spec: string): string {
 	let s = spec.trim();
@@ -43,7 +44,8 @@ export function normalizePluginSourceSpec(spec: string): string {
 		ref = s.slice(hash);
 		s = s.slice(0, hash);
 	}
-	s = s.replace(/^git\+/i, "").replace(/\/+$/, "");
+	const raw = s.replace(/^git\+/i, "");
+	s = raw.replace(/\/+$/, "");
 
 	const shortcut =
 		/^(github|gitlab|bitbucket):((?:[^/]+\/)+)([^/]+?)(?:\.git)?$/i.exec(s);
@@ -56,23 +58,37 @@ export function normalizePluginSourceSpec(spec: string): string {
 	const scp =
 		/^(?:[^@/:]+@)?([^:/]+\.[^:/]+):((?:[^/]+\/)+)([^/]+?)(?:\.git)?$/.exec(s);
 	if (scp) {
-		const host = HOSTS[scp[1].toLowerCase()];
+		const host = HOSTS.get(scp[1].toLowerCase());
 		const hosted = host && canonical(host, scp[2], scp[3], ref);
 		if (hosted) return hosted;
 	}
 
 	try {
 		const u = new URL(s);
-		const host = HOSTS[u.hostname.toLowerCase()];
+		const host = HOSTS.get(u.hostname.toLowerCase());
 		// A query string selects content (e.g. `?job=` on GitLab artifact
-		// downloads), so such a URL is never a plain repo reference.
-		if (host && !u.search && /^(https?|git|ssh):$/i.test(u.protocol)) {
+		// downloads), so such a URL is never a plain repo reference. Check the
+		// raw text: `URL` reports an empty or `?/` query as no query.
+		if (host && !raw.includes("?") && /^(https?|git|ssh):$/i.test(u.protocol)) {
 			const m = /^\/((?:[^/]+\/)+)([^/]+?)(?:\.git)?$/.exec(u.pathname);
 			const hosted = m && canonical(host, m[1], m[2], ref);
 			if (hosted) return hosted;
 		}
+		const parts = /^([a-z][a-z0-9+.-]*:\/\/)([^/?\\]*)(.*)$/i.exec(raw);
+		if (parts) {
+			// Lowercase scheme and host (not userinfo); the authority ends at
+			// `/`, `?` or `\` (Node's URL parser treats `\` as a path separator
+			// for http(s)). Path, query and ref are kept verbatim.
+			const at = parts[2].lastIndexOf("@");
+			const authority =
+				parts[2].slice(0, at + 1) + parts[2].slice(at + 1).toLowerCase();
+			// A bare `/` path is the same request as no path (http/https).
+			const rest =
+				parts[3] === "/" && /^https?:\/\/$/i.test(parts[1]) ? "" : parts[3];
+			return `${parts[1].toLowerCase()}${authority}${rest}${ref}`;
+		}
 	} catch {
 		// not a URL: compare as text
 	}
-	return `${s}${ref}`;
+	return `${raw}${ref}`;
 }
