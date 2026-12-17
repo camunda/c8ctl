@@ -546,18 +546,25 @@ async function runMigrateInternal(
 				.cache()
 				.some((t) => t.id === toRef.id && Number(t.version) === Number(version))
 		) {
-			// The diagnostic can echo --to, so redact with the templates known
-			// so far; the BPMN is not imported yet.
+			// The BPMN override is not available yet, so redact the target ID
+			// itself from diagnostics until after modeler import.
 			const ids = [templateId, toRef.id];
 			redaction.templates = migrationTemplates([
 				...unvalidatedLocalTemplates(searchDir, ids),
 				...pool.cache(),
 			]).filter((t) => ids.includes(t.id));
-			await resolveOotbTemplate(toRef, {
-				executionPlatformVersion: engineVersion,
-				requireEngineCompatibility: true,
-				loadTemplates: pool.cache,
-			});
+			try {
+				await resolveOotbTemplate(toRef, {
+					executionPlatformVersion: engineVersion,
+					requireEngineCompatibility: true,
+					loadTemplates: pool.cache,
+				});
+			} catch (error) {
+				if (!(error instanceof Error)) throw error;
+				throw new Error(
+					error.message.replaceAll(`'${toRef.id}'`, "'[REDACTED]'"),
+				);
+			}
 		}
 		redaction.templates = lineages([templateId, toRef.id]);
 		pinnedTarget = await resolveTarget({

@@ -558,6 +558,33 @@ for (const json of [false, true]) {
 		assertPrivateAbsent(result.stderr);
 	});
 
+	test(`does not expose a BPMN secret override in a missing --to pin in ${json ? "JSON" : "text"}`, async () => {
+		const actualSecret = "PRIVATE-BPMN-OVERRIDE-4839";
+		const file = join(
+			dir,
+			`missing-pin-override-${json ? "json" : "text"}.bpmn`,
+		);
+		// The secret-marked apiKey override differs from its template default.
+		const xml = readFileSync(bpmn, "utf8").replace(PRIVATE, actualSecret);
+		assert.ok(xml.includes(actualSecret));
+		writeFileSync(file, xml);
+		const result = await c8WithEnv(
+			env,
+			"element-template",
+			"update",
+			source.id,
+			TASK,
+			file,
+			"--to",
+			`${actualSecret}@7`,
+			"--dry-run",
+			...(json ? ["--json"] : []),
+		);
+		assert.equal(result.status, 1, result.stdout);
+		assert.ok(!result.stdout.includes(actualSecret), result.stdout);
+		assert.ok(!result.stderr.includes(actualSecret), result.stderr);
+	});
+
 	test(`redacts a local source credential in a missing --to pin in ${json ? "JSON" : "text"}`, async () => {
 		const data = join(dir, `missing-pin-local-${json ? "json" : "text"}`);
 		const localDir = join(data, ".camunda", "element-templates");
