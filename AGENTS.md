@@ -54,7 +54,7 @@ COMMAND_DISPATCH   →  wiring (maps "verb:resource" to handler)
 
 Key components:
 
-- `src/framework/command-registry.ts` — single source of truth: all commands are declared here with flags, resources, help text, validation, and shell completions
+- `src/framework/command-registry.ts` — single source of truth: assembles `COMMAND_REGISTRY` (flags, resources, help text, validation, and shell completions) from the group modules in `src/framework/registry/` and keeps the registry's public exports. **A new command's declaration goes in its group's module** (`read`, `mutating`, `assignment`, `operational`, `profiles-plugins`, `session`, `utility`); shared types, global and search flags live in `registry/common.ts`, reusable per-resource flag sets and positionals in `registry/flags.ts`, and the generated API namespaces' flags in `registry/api-catalog.ts`. Module order in `COMMAND_REGISTRY_MODULES` fixes help, completion and docs order
 - `src/command-dispatch.ts` — maps `"verb:resource"` keys to handler functions (composition root, top-level)
 - `src/framework/command-framework.ts` — provides `defineCommand()`, the `CommandContext` type, and the `createDryRun()` factory behind `ctx.dryRun()`
 - `src/index.ts` — CLI entry point; parses arguments, resolves profiles, routes to handlers (composition root, top-level)
