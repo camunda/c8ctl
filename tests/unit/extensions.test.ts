@@ -1432,6 +1432,10 @@ describe("extension lifecycle through the CLI", () => {
 			control,
 			"extension list printed a control character",
 		);
+		// The whole sequence goes, payload included, not just its ESC byte:
+		// redaction must not see it first and percent-encode ESC into `%1B`.
+		assert.ok(!list.includes("SGVsbG8"), list);
+		assert.ok(!/%1B/i.test(list), list);
 
 		const file = join(dir, "ftp-server.json");
 		writeFileSync(file, withServer("ftp://h/p\u001b]0;ERRTITLE\u0007"));
@@ -1443,6 +1447,7 @@ describe("extension lifecycle through the CLI", () => {
 			control,
 			"ftp error printed a control character",
 		);
+		assert.ok(!ftp.stderr.includes("ERRTITLE"), ftp.stderr);
 
 		servedSpec = withServer("http://other.invalid/api\u001b]0;XHOST\u0007");
 		const host = await run(

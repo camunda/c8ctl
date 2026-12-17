@@ -70,9 +70,14 @@ import {
 	redactUrls,
 } from "./raw-request.ts";
 
-/** A URL as it may appear in a message: redacted, terminal-safe. */
+/**
+ * A URL as it may appear in a message: terminal-safe, then redacted. Strip
+ * control sequences first: `redactUrl` parses with the WHATWG parser, which
+ * percent-encodes ESC (`%1B`), after which a sequence's payload can no longer
+ * be recognised and removed.
+ */
 function shownUrl(url: string): string {
-	return sanitizeTerminalText(redactUrl(url));
+	return redactUrl(sanitizeTerminalText(url));
 }
 
 /** `^[a-z][a-z0-9-]{0,31}$`. */

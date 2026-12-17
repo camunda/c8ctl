@@ -73,7 +73,7 @@ export function specSourceOf(spec: string, cwd: string): ExtensionSpecSource {
 	}
 	throw new C8ctlError(
 		"invalid-input",
-		`--spec ${sanitizeTerminalText(redactUrl(spec))} is neither an http(s) URL, an existing file, nor a root-relative path (/…) on the profile's host.`,
+		`--spec ${redactUrl(sanitizeTerminalText(spec))} is neither an http(s) URL, an existing file, nor a root-relative path (/…) on the profile's host.`,
 		{ field: "spec" },
 	);
 }
@@ -150,13 +150,25 @@ function redactSummary(summary: ExtensionSummary): ExtensionSummary {
 }
 
 function row(summary: ExtensionSummary): Record<string, unknown> {
-	const s = redactSummary(summary);
 	// Spec-derived values (the server URL, a check error) are untrusted:
-	// strip terminal control sequences before they reach the table.
+	// strip terminal control sequences BEFORE redacting. Redaction parses URLs
+	// with the WHATWG parser, which percent-encodes ESC (`%1B`), so a sequence
+	// that survives into it can no longer be recognised and its payload would
+	// reach the table.
+	const s = redactSummary(sanitizeSummary(summary));
 	const clean = (v: unknown) =>
-		typeof v === "string" ? sanitizeTerminalText(redactUrls(v)) : v;
+		typeof v === "string" ? redactUrls(sanitizeTerminalText(v)) : v;
 	return Object.fromEntries(
 		Object.entries(rawRow(s)).map(([k, v]) => [k, clean(v)]),
+	);
+}
+
+/** `summary` with terminal control sequences stripped from every string. */
+function sanitizeSummary(summary: ExtensionSummary): ExtensionSummary {
+	return JSON.parse(
+		JSON.stringify(summary, (_k, v: unknown) =>
+			typeof v === "string" ? sanitizeTerminalText(v) : v,
+		),
 	);
 }
 
@@ -385,7 +397,7 @@ export const extensionSetEndpointCommand = defineCommand(
 		const shownBaseUrl =
 			flags["base-url"] === undefined
 				? "its default endpoint"
-				: sanitizeTerminalText(redactUrl(flags["base-url"]));
+				: redactUrl(sanitizeTerminalText(flags["base-url"]));
 		return {
 			kind: "success",
 			message: `Profile '${profile}' now reaches extension '${args.name}' at ${shownBaseUrl}${hasAuth ? " with its own credentials" : ""}`,
