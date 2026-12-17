@@ -585,6 +585,70 @@ for (const json of [false, true]) {
 		assert.ok(!result.stderr.includes(actualSecret), result.stderr);
 	});
 
+	test(`does not expose a BPMN secret override in a conflicting --to pin in ${json ? "JSON" : "text"}`, async () => {
+		const actualSecret = "PRIVATE-BPMN-CONFLICT-4839";
+		const data = join(dir, `conflicting-pin-${json ? "json" : "text"}`);
+		const pinned = { ...target, id: actualSecret, metadata: undefined };
+		seedTemplateCache(data, [
+			source,
+			pinned,
+			{ ...pinned, name: "Conflicting" },
+		]);
+		const file = join(data, "input.bpmn");
+		writeFileSync(
+			file,
+			readFileSync(bpmn, "utf8").replace(PRIVATE, actualSecret),
+		);
+		const result = await c8WithEnv(
+			{ ...env, C8CTL_DATA_DIR: data },
+			"element-template",
+			"update",
+			source.id,
+			TASK,
+			file,
+			"--to",
+			`${actualSecret}@1`,
+			"--dry-run",
+			...(json ? ["--json"] : []),
+		);
+		assert.equal(result.status, 1, result.stdout);
+		assert.match(result.stderr + result.stdout, /Conflicting definitions/);
+		assert.ok(!result.stdout.includes(actualSecret), result.stdout);
+		assert.ok(!result.stderr.includes(actualSecret), result.stderr);
+	});
+
+	test(`does not expose a BPMN credential in a malformed local template's name before a --to pin in ${json ? "JSON" : "text"}`, async () => {
+		const actualSecret = "PRIVATE-BPMN-FILENAME-4839";
+		const data = join(dir, `malformed-local-${json ? "json" : "text"}`);
+		const localDir = join(data, ".camunda", "element-templates");
+		mkdirSync(localDir, { recursive: true });
+		writeFileSync(join(localDir, `${actualSecret}.json`), "{ not json");
+		const file = join(data, "input.bpmn");
+		// The binding name marks the override as a credential on its own.
+		const xml = readFileSync(bpmn, "utf8")
+			.replace('target="unchanged"', 'target="apiKey"')
+			.replace(PRIVATE, actualSecret);
+		assert.ok(xml.includes('target="apiKey"'));
+		writeFileSync(file, xml);
+		seedTemplateCache(data, [source, target]);
+		const result = await c8WithEnv(
+			{ ...env, C8CTL_DATA_DIR: data },
+			"element-template",
+			"update",
+			source.id,
+			TASK,
+			file,
+			"--to",
+			`${target.id}@1`,
+			"--dry-run",
+			...(json ? ["--json"] : []),
+		);
+		assert.equal(result.status, 1, result.stdout);
+		assert.match(result.stderr + result.stdout, /parse error/);
+		assert.ok(!result.stdout.includes(actualSecret), result.stdout);
+		assert.ok(!result.stderr.includes(actualSecret), result.stderr);
+	});
+
 	test(`redacts a local source credential in a missing --to pin in ${json ? "JSON" : "text"}`, async () => {
 		const data = join(dir, `missing-pin-local-${json ? "json" : "text"}`);
 		const localDir = join(data, ".camunda", "element-templates");

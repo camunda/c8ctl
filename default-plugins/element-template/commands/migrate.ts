@@ -66,10 +66,12 @@ import {
 	hasLocalTemplateVersion,
 	isEngineCompatible,
 	parseTemplateRef,
+	rawExtensionValues,
 	readBpmnInput,
 	readTemplateFromPathOrUrl,
 	resolveOotbTemplate,
 	resolveTemplateId,
+	type TemplateRefId,
 	unvalidatedLocalTemplates,
 } from "../template-ref.ts";
 import {
@@ -486,6 +488,63 @@ function describeDropped(report: MigrationReport): string {
 				: "values not migrated";
 }
 
+/** Resolves a pinned `--to <id>@<version>` before the BPMN is imported. */
+async function resolvePinnedTarget({
+	templateId,
+	toRef,
+	to,
+	engineVersion,
+	searchDir,
+	pool,
+	redaction,
+}: {
+	templateId: string;
+	toRef: TemplateRefId & { version: number };
+	to: string | undefined;
+	engineVersion: string;
+	searchDir: string;
+	pool: TemplatePool;
+	redaction: MigrationRedactionContext;
+}): Promise<MigrationTemplate> {
+	const lineages = (ids: string[]) =>
+		migrationTemplates(pool.pool(ids)).filter((t) => ids.includes(t.id));
+	const { version } = toRef;
+	// A version no template file or cache entry declares fails before
+	// local templates are validated, which loads the vendor bundle.
+	if (
+		!hasLocalTemplateVersion(searchDir, toRef.id, version) &&
+		!pool
+			.cache()
+			.some((t) => t.id === toRef.id && Number(t.version) === Number(version))
+	) {
+		const ids = [templateId, toRef.id];
+		redaction.templates = migrationTemplates([
+			...unvalidatedLocalTemplates(searchDir, ids),
+			...pool.cache(),
+		]).filter((t) => ids.includes(t.id));
+		try {
+			await resolveOotbTemplate(toRef, {
+				executionPlatformVersion: engineVersion,
+				requireEngineCompatibility: true,
+				loadTemplates: pool.cache,
+			});
+		} catch (error) {
+			// No template marks the BPMN overrides yet, so redact the ID itself.
+			if (!(error instanceof Error)) throw error;
+			throw new Error(
+				error.message.replaceAll(`'${toRef.id}'`, "'[REDACTED]'"),
+			);
+		}
+	}
+	redaction.templates = lineages([templateId, toRef.id]);
+	return resolveTarget({
+		templateId,
+		to,
+		executionPlatformVersion: engineVersion,
+		templatePool: pool,
+	});
+}
+
 async function runMigrateInternal(
 	{ parsed, templateId, elementId, bpmnFilePath }: ResolvedMigrateArgs,
 	redaction: MigrationRedactionContext,
@@ -537,42 +596,34 @@ async function runMigrateInternal(
 			: parseTemplateRef(parsed.to);
 	let pinnedTarget: MigrationTemplate | undefined;
 	if (toRef?.kind === "id" && toRef.version !== undefined) {
-		// A version no template file or cache entry declares fails before
-		// local templates are validated, which loads the vendor bundle.
-		const { version } = toRef;
-		if (
-			!hasLocalTemplateVersion(searchDir, toRef.id, version) &&
-			!pool
-				.cache()
-				.some((t) => t.id === toRef.id && Number(t.version) === Number(version))
-		) {
-			// The BPMN override is not available yet, so redact the target ID
-			// itself from diagnostics until after modeler import.
-			const ids = [templateId, toRef.id];
-			redaction.templates = migrationTemplates([
-				...unvalidatedLocalTemplates(searchDir, ids),
-				...pool.cache(),
-			]).filter((t) => ids.includes(t.id));
-			try {
-				await resolveOotbTemplate(toRef, {
-					executionPlatformVersion: engineVersion,
-					requireEngineCompatibility: true,
-					loadTemplates: pool.cache,
-				});
-			} catch (error) {
-				if (!(error instanceof Error)) throw error;
-				throw new Error(
-					error.message.replaceAll(`'${toRef.id}'`, "'[REDACTED]'"),
-				);
-			}
+		// The pin is checked before modeler import, so its diagnostics redact
+		// against values read without the modeler.
+		const bpmnValues = await rawExtensionValues(input.xml);
+		redaction.values = bpmnValues;
+		try {
+			pinnedTarget = await resolvePinnedTarget({
+				templateId,
+				toRef: { ...toRef, version: toRef.version },
+				to: parsed.to,
+				engineVersion,
+				searchDir,
+				pool,
+				redaction,
+			});
+		} catch (error) {
+			// Which template marks an override as a credential is only known after
+			// import, so a target ID equal to a BPMN value is redacted outright.
+			if (
+				!(error instanceof Error) ||
+				!bpmnValues.some((v) => v.value === toRef.id)
+			)
+				throw error;
+			throw new Error(
+				error.message
+					.replaceAll(`'${toRef.id}'`, "'[REDACTED]'")
+					.replaceAll(`"${toRef.id}"`, '"[REDACTED]"'),
+			);
 		}
-		redaction.templates = lineages([templateId, toRef.id]);
-		pinnedTarget = await resolveTarget({
-			templateId,
-			to: parsed.to,
-			executionPlatformVersion: engineVersion,
-			templatePool: pool,
-		});
 		redaction.templates = [
 			...lineages([templateId, pinnedTarget.id]),
 			pinnedTarget,

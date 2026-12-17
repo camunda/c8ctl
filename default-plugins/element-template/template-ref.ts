@@ -32,6 +32,7 @@ import {
 	type TemplateGroup,
 	type TemplateProperty,
 } from "./helpers.ts";
+import type { ElementValue } from "./migration/element-values.ts";
 import { resolveVendorBundle, type VendorBundle } from "./vendor.ts";
 
 if (!globalThis.c8ctl) throw new Error("c8ctl runtime not initialised");
@@ -181,6 +182,63 @@ export async function getExecutionPlatformVersion(
 	} catch {
 		return null;
 	}
+}
+
+/** Zeebe extension elements (by local name) and the attributes holding a binding key and its value. */
+const RAW_EXTENSION_VALUES: Record<
+	string,
+	{ bindingType: string; pairs: [key: string, value: string][] }
+> = {
+	input: { bindingType: "zeebe:input", pairs: [["target", "source"]] },
+	output: { bindingType: "zeebe:output", pairs: [["source", "target"]] },
+	header: { bindingType: "zeebe:taskHeader", pairs: [["key", "value"]] },
+	property: { bindingType: "zeebe:property", pairs: [["name", "value"]] },
+};
+
+/**
+ * Values of every element's zeebe extension elements, read with plain
+ * bpmn-moddle (without the Zeebe descriptors) so diagnostics raised before
+ * the BPMN is imported into the headless modeler, which loads the vendor
+ * bundle, can still redact credential overrides. It covers all elements, not
+ * only the selected ones, so it errs towards redacting more.
+ */
+export async function rawExtensionValues(xml: string): Promise<ElementValue[]> {
+	const { BpmnModdle } = await import("bpmn-moddle");
+	// XML that does not parse yields no values; the modeler import reports it.
+	const rootElement = await new BpmnModdle()
+		.fromXML(xml)
+		.then((r) => r.rootElement)
+		.catch(() => undefined);
+	const values: ElementValue[] = [];
+	const seen = new Set<object>();
+	const visit = (node: unknown): void => {
+		if (Array.isArray(node)) {
+			for (const child of node) visit(child);
+			return;
+		}
+		if (!isRecord(node) || seen.has(node)) return;
+		seen.add(node);
+		const type = typeof node.$type === "string" ? node.$type : "";
+		// Typed BPMN elements are capitalised (bpmn:Property); generic extension
+		// elements keep the lower-case local name of the XML.
+		const extension = RAW_EXTENSION_VALUES[type.slice(type.indexOf(":") + 1)];
+		for (const [key, value] of extension?.pairs ?? []) {
+			const k = node[key];
+			const v = node[value];
+			if (typeof k === "string" && typeof v === "string")
+				values.push({
+					bindingType: extension.bindingType,
+					key: k,
+					value: v,
+					isFeel: v.startsWith("="),
+				});
+		}
+		for (const [key, child] of Object.entries(node)) {
+			if (key === "$children" || !key.startsWith("$")) visit(child);
+		}
+	};
+	visit(rootElement);
+	return values;
 }
 
 /** Missing constraints retain legacy eligibility; malformed declarations do not. */
