@@ -33,9 +33,8 @@ function canonical(
  * Normalize a non-file plugin source spec for comparison. Hosted git sources
  * (URL, scp-like or shortcut form; with or without `git+`, `.git` and a
  * trailing `/`) become `<host>:<owner>/<repo>[#ref]`. Other specs only lose
- * the `git+` prefix; a URL also gets a lowercase scheme and host and drops
- * the `/` of a bare root path. A trailing `/` on any other path is kept:
- * `https://h/a` and `https://h/a/` may serve different plugins.
+ * the `git+` prefix; a URL also gets a lowercase scheme and host. Path and
+ * query are kept verbatim: any difference may select a different plugin.
  */
 export function normalizePluginSourceSpec(spec: string): string {
 	let s = spec.trim();
@@ -68,8 +67,9 @@ export function normalizePluginSourceSpec(spec: string): string {
 		const u = new URL(s);
 		const host = HOSTS.get(u.hostname.toLowerCase());
 		// A query string selects content (e.g. `?job=` on GitLab artifact
-		// downloads), so such a URL is never a plain repo reference.
-		if (host && !u.search && /^(https?|git|ssh):$/i.test(u.protocol)) {
+		// downloads), so such a URL is never a plain repo reference. Check the
+		// raw text: `URL` reports an empty or `?/` query as no query.
+		if (host && !raw.includes("?") && /^(https?|git|ssh):$/i.test(u.protocol)) {
 			const m = /^\/((?:[^/]+\/)+)([^/]+?)(?:\.git)?$/.exec(u.pathname);
 			const hosted = m && canonical(host, m[1], m[2], ref);
 			if (hosted) return hosted;
@@ -78,13 +78,11 @@ export function normalizePluginSourceSpec(spec: string): string {
 		if (parts) {
 			// Lowercase scheme and host (not userinfo); the authority ends at
 			// `/`, `?` or `\` (Node's URL parser treats `\` as a path separator
-			// for http(s)). A single root `/` is the same resource as no path;
-			// `//` is a distinct path and is kept.
+			// for http(s)). Path, query and ref are kept verbatim.
 			const at = parts[2].lastIndexOf("@");
 			const authority =
 				parts[2].slice(0, at + 1) + parts[2].slice(at + 1).toLowerCase();
-			const rest = parts[3] === "/" ? "" : parts[3];
-			return `${parts[1].toLowerCase()}${authority}${rest}${ref}`;
+			return `${parts[1].toLowerCase()}${authority}${parts[3]}${ref}`;
 		}
 	} catch {
 		// not a URL: compare as text

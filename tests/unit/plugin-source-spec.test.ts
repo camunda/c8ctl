@@ -141,14 +141,38 @@ describe("normalizePluginSourceSpec", () => {
 		);
 	});
 
-	test("normalizes only the host and a bare root path", () => {
+	test("normalizes only the scheme and host case", () => {
 		assert.strictEqual(
-			normalizePluginSourceSpec("HTTPS://Plugins.Example.com/"),
+			normalizePluginSourceSpec("HTTPS://Plugins.Example.com/a"),
+			"https://plugins.example.com/a",
+		);
+		assert.notStrictEqual(
+			normalizePluginSourceSpec("https://plugins.example.com/"),
 			normalizePluginSourceSpec("https://plugins.example.com"),
 		);
 		assert.strictEqual(
 			normalizePluginSourceSpec("https://plugins.example.com/A/x.tgz"),
 			"https://plugins.example.com/A/x.tgz",
 		);
+	});
+
+	test("gives distinct GitLab archive URLs distinct keys", () => {
+		const a = "https://gitlab.com/g/r/-/archive/main/r-main.tgz";
+		const b = "https://gitlab.com/g/r/-/archive/v2/r-v2.tgz";
+		assert.notStrictEqual(
+			normalizePluginSourceSpec(a),
+			normalizePluginSourceSpec(b),
+		);
+	});
+
+	test("keeps a query string verbatim, even ?/ or a bare ?", () => {
+		for (const q of ["?/", "?", "?job=build"]) {
+			const url = `https://gitlab.com/g/r${q}`;
+			assert.notStrictEqual(
+				normalizePluginSourceSpec(url),
+				normalizePluginSourceSpec("https://gitlab.com/g/r"),
+			);
+			assert.strictEqual(normalizePluginSourceSpec(url), url);
+		}
 	});
 });
