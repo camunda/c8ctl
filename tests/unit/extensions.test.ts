@@ -1323,6 +1323,11 @@ describe("extension lifecycle through the CLI", () => {
 			assert.doesNotMatch(help, /run cancel|run purge/);
 			const completion = (await ok("completion", "bash")).stdout;
 			assert.match(completion, /local ops_resources="runs"\n/);
+			// Operator-only flags and their operation ids stay out of completions.
+			for (const shell of ["bash", "zsh", "fish"]) {
+				const out = (await ok("completion", shell)).stdout;
+				assert.doesNotMatch(out, /cancelRun|purgeRun/, shell);
+			}
 			const catalog: {
 				namespaces: { name: string; commands: { command: string }[] }[];
 			} = JSON.parse((await json("catalog", "--namespace", "ops")).stdout);
@@ -1398,6 +1403,13 @@ describe("extension lifecycle through the CLI", () => {
 				(await ok("ops", "--help", "--json")).stdout,
 			);
 			assert.ok(plain.next.every((n) => !n.includes("--operator")));
+			const notes: { notes?: string[] } = JSON.parse(
+				(await ok("ops", "--help", "--json")).stdout,
+			);
+			assert.ok(
+				notes.notes?.some((n) => /2 hidden; pass --operator/.test(n)),
+				JSON.stringify(notes.notes),
+			);
 		});
 
 		test("a public operation rejects a flag only an operator operation has", async () => {

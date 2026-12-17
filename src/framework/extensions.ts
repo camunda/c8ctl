@@ -119,6 +119,20 @@ export function extensionFlags(
 }
 
 /**
+ * The flags shell completions offer for an extension: those of its public
+ * operations only (operator-only query parameters stay hidden, as do their
+ * operation ids in descriptions), plus `--operator`.
+ */
+export function extensionCompletionFlags(
+	extension: InstalledExtension,
+): Record<string, FlagDef> {
+	return {
+		...apiCatalogFlags(extensionCatalog(extension)),
+		operator: EXTENSION_OPERATOR_FLAG,
+	};
+}
+
+/**
  * A stamp of the installed extensions' commands, so installed shell
  * completions are refreshed when an extension is added, updated or removed.
  */

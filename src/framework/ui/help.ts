@@ -1907,6 +1907,7 @@ export function showApiHelp(
 			...(words.length === 0 && {
 				excluded: catalog.exclusions().map((e) => e.operationId),
 			}),
+			...(words.length === 0 && text.notes && { notes: text.notes }),
 		});
 		return;
 	}
