@@ -852,6 +852,44 @@ describe("limbo plugins are adopted (#1049)", {
 			blocks: false,
 		},
 		{
+			label: "still blocks when a dist-tag root has no locked source",
+			lockfile: true,
+			storeSpec: "next",
+			blocks: true,
+		},
+		{
+			label:
+				"still blocks when a dist-tag root was locked from a local archive",
+			lockfile: true,
+			storeSpec: "next",
+			lockResolved: "file:../dot-plugin-1.0.0.tgz",
+			blocks: true,
+		},
+		{
+			label:
+				"still blocks when the parent requests a dist-tag locked from no source",
+			lockfile: true,
+			lockDepRange: "latest",
+			blocks: true,
+		},
+		{
+			label:
+				"still blocks when the parent requests a dist-tag locked from a local archive",
+			lockfile: true,
+			lockDepRange: "latest",
+			depResolved: "file:../hoisted-dep-1.0.0.tgz",
+			blocks: true,
+		},
+		{
+			label:
+				"is kept when the parent requests a dist-tag locked from the registry",
+			lockfile: true,
+			lockDepRange: "latest",
+			depResolved:
+				"https://registry.example.com/hoisted-dep/-/hoisted-dep-1.0.0.tgz",
+			blocks: false,
+		},
+		{
 			label:
 				"still blocks when the parent requests a tarball the dependency was not locked from",
 			lockfile: true,

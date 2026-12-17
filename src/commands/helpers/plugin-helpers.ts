@@ -1057,6 +1057,7 @@ function registeredDotScopedRoots(
 			// is not compared with the locked tarball URL.
 			if (isRegistrySpec(storeRange)) {
 				if (!installedSatisfies(manifest, storeRange)) continue;
+				if (!tagLockedRemotely(storeRange, locked)) continue;
 			} else if (locked.resolved !== storeRange) continue;
 		}
 		// An npm alias (`@scope/.plugin@npm:real@1`) installs a manifest named
@@ -1174,7 +1175,9 @@ function lockMatchesDisk(
 				locked.version !== manifest.version ||
 				// npm re-resolves a copy that misses the request the lock
 				// records, and may prune what that copy depended on.
-				(typeof request === "string" && !installedSatisfies(manifest, request))
+				(typeof request === "string" &&
+					(!installedSatisfies(manifest, request) ||
+						!tagLockedRemotely(request, locked)))
 			)
 				return false;
 			// npm also checks an archive, URL, Git or path request against the
@@ -1449,6 +1452,26 @@ export function storeDependencySpec(
 	return first === undefined
 		? { kind: "unknown" }
 		: { kind: "spec", spec: first };
+}
+
+/**
+ * npm keeps a copy for a dist-tag request (`next`) only when its lock entry
+ * was resolved from a remote source; it does not compare that URL with the
+ * tag. A tag whose entry has no `resolved` value or a local archive is
+ * re-fetched, so it fails closed. Ranges and versions pass through.
+ */
+function tagLockedRemotely(
+	spec: string,
+	locked: Record<string, unknown>,
+): boolean {
+	const s = spec.trim();
+	if (/^npm:/i.test(s) || s === "" || semver.validRange(s) !== null)
+		return true;
+	return (
+		typeof locked.resolved === "string" &&
+		/^[a-z][a-z0-9+.-]*:\/\//i.test(locked.resolved) &&
+		!/^file:/i.test(locked.resolved)
+	);
 }
 
 /**
