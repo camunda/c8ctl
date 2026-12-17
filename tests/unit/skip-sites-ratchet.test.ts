@@ -250,6 +250,40 @@ describe("skip-count ratchet", () => {
 		);
 	});
 
+	test("counts skip and todo members called through wrappers or aliases", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'(test.skip)("a", fn);',
+					'test.skip!("b", fn);',
+					'(test.todo as typeof test)("c", fn);',
+					'test.skip.call(null, "d", fn);',
+					'test["todo"].apply(null, ["e", fn]);',
+					"const s = test.skip;",
+					's("f", fn);',
+					"const { skip: s2 } = test;",
+					'const { ["todo"]: t2 } = describe;',
+				].join("\n"),
+			),
+			8,
+		);
+	});
+
+	test("counts a skip option whose value reads a skip member once", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'import { createLineForwarder } from "../../default-plugins/setup/helpers.ts";',
+					'test("a", { skip: scenario.skip }, fn);',
+					'test("b", { todo: (scenario["todo"]) }, fn);',
+					"createLineForwarder({ skip: test.skip });",
+				].join("\n"),
+				"tests/unit/x.test.ts",
+			),
+			3,
+		);
+	});
+
 	test("counts trusted helper options when its result flows into another call", () => {
 		assert.strictEqual(
 			countSkipSites(

@@ -1,7 +1,9 @@
 /**
  * Counts skip sites in test files for the skip-count ratchet (#668):
  * `{ skip: … }` / `{ todo: … }` options (shorthand and quoted names included)
- * and `.skip(` / `.todo(` calls (`test.skip(…)`, `t.skip(…)`, `describe.todo(…)`).
+ * and `.skip` / `.todo` member reads (`test.skip(…)`, `t["skip"](…)`,
+ * `(describe.todo)(…)`, `test.skip.call(…)`, `const s = test.skip`,
+ * `const { skip } = test`).
  *
  * The count fails closed: every such option counts, wherever its object goes,
  * except an object passed straight to a production helper listed in
@@ -289,6 +291,37 @@ function optionPropertyName(name: ts.PropertyName): string | undefined {
 }
 
 /**
+ * Whether a member read is the value of a counted `skip`/`todo` option
+ * (`{ skip: scenario.skip }`), so the site is not counted twice.
+ */
+function isOptionValue(
+	node: ts.Expression,
+	trusted: ReadonlySet<string>,
+): boolean {
+	let current: ts.Node = node;
+	while (
+		current.parent &&
+		ts.isExpression(current.parent) &&
+		unwrappedExpression(current.parent) !== current.parent
+	) {
+		current = current.parent;
+	}
+	const property = current.parent;
+	if (
+		!property ||
+		!ts.isPropertyAssignment(property) ||
+		property.initializer !== current
+	) {
+		return false;
+	}
+	const name = optionPropertyName(property.name);
+	return (
+		(name === "skip" || name === "todo") &&
+		!isNonRunnerArgument(property.parent, trusted)
+	);
+}
+
+/**
  * Skip sites in one test file. `file` is its repository-relative path, used to
  * resolve imports of listed helpers.
  */
@@ -311,14 +344,29 @@ export function countSkipSites(
 	);
 	let n = 0;
 	const visit = (node: ts.Node): void => {
-		if (ts.isCallExpression(node)) {
-			const expression = node.expression;
-			const name = ts.isPropertyAccessExpression(expression)
-				? expression.name.text
-				: ts.isElementAccessExpression(expression) &&
-						expression.argumentExpression &&
-						ts.isStringLiteralLike(expression.argumentExpression)
-					? expression.argumentExpression.text
+		// Every read of a `skip`/`todo` member counts, not only direct calls,
+		// so wrapped callees, `.call`/`.apply`, aliases and destructuring are
+		// counted too.
+		if (
+			ts.isPropertyAccessExpression(node) ||
+			ts.isElementAccessExpression(node)
+		) {
+			const name = ts.isPropertyAccessExpression(node)
+				? node.name.text
+				: ts.isStringLiteralLike(node.argumentExpression)
+					? node.argumentExpression.text
+					: undefined;
+			if ((name === "skip" || name === "todo") && !isOptionValue(node, trusted))
+				n++;
+		} else if (
+			ts.isBindingElement(node) &&
+			ts.isObjectBindingPattern(node.parent)
+		) {
+			const key = node.propertyName ?? node.name;
+			const name = ts.isIdentifier(key)
+				? key.text
+				: ts.isPropertyName(key)
+					? optionPropertyName(key)
 					: undefined;
 			if (name === "skip" || name === "todo") n++;
 		} else if (
