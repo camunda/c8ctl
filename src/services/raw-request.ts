@@ -87,13 +87,19 @@ export function redactUrl(url: string): string {
 	// A single value, not free text: fail closed and mask everything from
 	// the start of the authority to its last `@`, so a password containing
 	// `/`, `?`, `#`, whitespace or quotes cannot survive; the host is kept.
-	const at = url.lastIndexOf("@");
-	if (at === -1) return redactUrls(url);
-	const scheme = url.indexOf("//");
-	const start = scheme !== -1 && scheme < at ? scheme + 2 : 0;
-	return redactSecretParams(
-		at === start ? url : `${url.slice(0, start)}***${url.slice(at)}`,
-	);
+	// Secret parameters are masked first, on the original value, so an `@`
+	// inside a secret's value cannot hide its `token=` name from detection.
+	const masked = redactSecretParams(url);
+	const at = masked.lastIndexOf("@");
+	if (at === -1) return redactUrls(masked);
+	// Only an anchored `scheme://` starts the authority: a `//` inside a
+	// password is not a delimiter, so otherwise mask from the start.
+	const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.exec(masked);
+	const start =
+		scheme !== null && scheme[0].length <= at ? scheme[0].length : 0;
+	return at === start
+		? masked
+		: `${masked.slice(0, start)}***${masked.slice(at)}`;
 }
 
 /** A URL's scheme and `//`, bounded so a long scheme-like run scans in linear time. */

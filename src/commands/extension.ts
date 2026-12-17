@@ -483,8 +483,11 @@ export async function runExtensionCommand(
 				catalog: extensionCatalog(extension),
 				showHelp: (logger, options) =>
 					showExtensionHelp(logger, extension, options),
-				preview: (_ctx, command, _input, parts) =>
-					callExtensionOperationRequest(call(command, parts), svc),
+				// The preview is shown, not sent: mask secrets in its URL.
+				preview: (_ctx, command, _input, parts) => {
+					const req = callExtensionOperationRequest(call(command, parts), svc);
+					return { ...req, url: redactUrl(req.url) };
+				},
 				send: (_ctx, command, _input, parts) =>
 					callExtensionOperation(call(command, parts), svc),
 			},

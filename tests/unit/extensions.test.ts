@@ -3833,6 +3833,20 @@ describe("redaction fails closed on ambiguous userinfo", () => {
 			assert.ok(!out.includes("sEcr"), out);
 		});
 	}
+	for (const [label, url] of [
+		[
+			"a // inside a schemeless password",
+			"alice:sEcr//segment@example.com/api",
+		],
+		[
+			"an @ inside a secret query value",
+			"https://api.example/x?token=prefix@sEcr",
+		],
+	] as const) {
+		test(`redactUrl hides ${label}`, () => {
+			assert.ok(!redactUrl(url).includes("sEcr"), redactUrl(url));
+		});
+	}
 	for (const q of ["'", '"']) {
 		test(`redactUrls hides a password with a ${q} quote`, () => {
 			const out = redactUrls(
