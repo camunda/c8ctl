@@ -114,6 +114,20 @@ describe("normalizePluginSourceSpec", () => {
 		);
 	});
 
+	test("keeps a double-slash root distinct from a single root", () => {
+		assert.notStrictEqual(
+			normalizePluginSourceSpec("https://h.example.com/"),
+			normalizePluginSourceSpec("https://h.example.com//"),
+		);
+	});
+
+	test("ends the authority at a backslash so the path keeps its case", () => {
+		assert.notStrictEqual(
+			normalizePluginSourceSpec("https://plugins.example.com\\A/plugin.tgz"),
+			normalizePluginSourceSpec("https://plugins.example.com\\a/plugin.tgz"),
+		);
+	});
+
 	test("normalizes only the host and a bare root path", () => {
 		assert.strictEqual(
 			normalizePluginSourceSpec("HTTPS://Plugins.Example.com/"),

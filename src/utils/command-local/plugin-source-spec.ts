@@ -74,14 +74,16 @@ export function normalizePluginSourceSpec(spec: string): string {
 			const hosted = m && canonical(host, m[1], m[2], ref);
 			if (hosted) return hosted;
 		}
-		const parts = /^([a-z][a-z0-9+.-]*:\/\/)([^/?]*)(.*)$/i.exec(raw);
+		const parts = /^([a-z][a-z0-9+.-]*:\/\/)([^/?\\]*)(.*)$/i.exec(raw);
 		if (parts) {
-			// Lowercase scheme and host (not userinfo); a bare root `/` (or
-			// `//…` run of them) is the same resource as no path.
+			// Lowercase scheme and host (not userinfo); the authority ends at
+			// `/`, `?` or `\` (Node's URL parser treats `\` as a path separator
+			// for http(s)). A single root `/` is the same resource as no path;
+			// `//` is a distinct path and is kept.
 			const at = parts[2].lastIndexOf("@");
 			const authority =
 				parts[2].slice(0, at + 1) + parts[2].slice(at + 1).toLowerCase();
-			const rest = /^\/+$/.test(parts[3]) ? "" : parts[3];
+			const rest = parts[3] === "/" ? "" : parts[3];
 			return `${parts[1].toLowerCase()}${authority}${rest}${ref}`;
 		}
 	} catch {

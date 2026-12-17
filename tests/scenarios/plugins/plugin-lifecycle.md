@@ -478,6 +478,21 @@ version (the Version column changes), and
 `c8 load plugin c8ctl-plugin-does-not-exist-xyz` fails with exit code 1 and
 "Check that the plugin name/URL is correct and you have network access".
 
+### manual: two HTTP sources that differ only by a trailing slash
+
+Needs an HTTP server that serves a different plugin tarball at
+`http://localhost:<port>/a` and at `http://localhost:<port>/a/`.
+
+```sh
+c8 load plugin --from http://localhost:<port>/a
+c8 load plugin --from http://localhost:<port>/a/ --force
+c8 load plugin --from http://localhost:<port>/a
+c8 load plugin --from http://localhost:<port>/a/
+```
+
+Check that every load succeeds and `c8 list plugin --json` shows each plugin
+with its own source: one with `/a` and one with `/a/`.
+
 ## Phase 5: sync
 
 ### sync rebuilds the registered plugins

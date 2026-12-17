@@ -221,7 +221,7 @@ describe("load plugin --from <remote source> selects the right registry entry", 
 		});
 	});
 
-	test("/a and /a/ stay distinct plugins across a reload (#1326)", () => {
+	test("/a and /a/ stay distinct plugins across a reload", () => {
 		const served = join(root, "served");
 		const fileA = urlA.split("/").pop() ?? "";
 		const fileB = urlB.split("/").pop() ?? "";
