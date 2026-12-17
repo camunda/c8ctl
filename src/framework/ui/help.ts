@@ -1930,7 +1930,7 @@ export function showApiHelp(
 			`c8ctl ${ns} ${words[0]} - ${commands.length} command${commands.length === 1 ? "" : "s"}`,
 			"",
 			...commands.flatMap((c) => [
-				`  ${c.command.join(" ").padEnd(width)}${c.summary}${c.audience === "operator" ? " (operator)" : ""}${refreshed?.notInSdk.has(c.operationId) ? " (new)" : ""}`,
+				`  ${c.command.join(" ").padEnd(width)}${c.summary}${c.audience === "operator" ? " [operator]" : ""}${refreshed?.notInSdk.has(c.operationId) ? " (new)" : ""}`,
 				`  ${"".padEnd(width)}${c.method} ${c.path}${c.addedInVersion ? `  (${addedInLine(catalog, c.addedInVersion)})` : ""}`,
 			]),
 			"",
@@ -1961,7 +1961,7 @@ export function showApiHelp(
 		"Commands:",
 		...commands.map(
 			(c) =>
-				`  ${c.command.join(" ").padEnd(width)}${c.summary}${c.audience === "operator" ? " (operator)" : ""}${refreshed?.notInSdk.has(c.operationId) ? " (new)" : ""}`,
+				`  ${c.command.join(" ").padEnd(width)}${c.summary}${c.audience === "operator" ? " [operator]" : ""}${refreshed?.notInSdk.has(c.operationId) ? " (new)" : ""}`,
 		),
 		"",
 		`Details: c8ctl ${ns} <resource> <verb> --help`,
@@ -2026,12 +2026,22 @@ function extensionDescription(extension: InstalledExtension): string {
 export function showExtensionHelp(
 	logger: Logger,
 	extension: InstalledExtension,
-	options: { words?: readonly string[]; json?: boolean } = {},
+	options: {
+		words?: readonly string[];
+		json?: boolean;
+		/** List operator-audience operations too (`--operator`). */
+		operator?: boolean;
+	} = {},
 ): void {
 	const m = extension.manifest;
+	const { operator, ...rest } = options;
+	const hiddenOperator = operator
+		? 0
+		: extension.operations.filter((op) => op.cli?.audience === "operator")
+				.length;
 	showApiHelp(
 		logger,
-		extensionCatalog(extension),
+		extensionCatalog(extension, { operator }),
 		{
 			title: `Extension from ${m.spec}`,
 			generatedFrom: "the extension's OpenAPI spec",
@@ -2043,8 +2053,13 @@ export function showExtensionHelp(
 					? `Auth: profile '${m.profile}' (override with --profile).`
 					: "Auth: none (pass --profile <name> to use a profile's credentials).",
 				`Refresh: c8ctl extension update ${m.name}`,
+				...(hiddenOperator > 0
+					? [
+							`Operator commands: ${hiddenOperator} hidden; pass --operator to list and run them.`,
+						]
+					: []),
 			],
 		},
-		options,
+		rest,
 	);
 }

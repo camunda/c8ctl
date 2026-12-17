@@ -697,9 +697,9 @@ async function build(
 	fetched: Fetched & { bytes: Uint8Array },
 ): Promise<{ extension: InstalledExtension; specJson: string }> {
 	const doc = await parseSpecDocument(new TextDecoder().decode(fetched.bytes));
-	const operations = await specOperations(doc, {
-		...(base.operator && { operator: true }),
-	});
+	// Operator-audience operations are always cached: the command layer
+	// hides and refuses them unless an invocation passes `--operator`.
+	const operations = await specOperations(doc, { operator: true });
 	const info = isRecord(doc.info) ? doc.info : undefined;
 	const title = typeof info?.title === "string" ? info.title.trim() : undefined;
 	const apiTitle = title || undefined;
@@ -742,7 +742,10 @@ export interface AddExtensionInput {
 	 * none (no auth).
 	 */
 	profile?: string;
-	/** Include operator-audience operations. */
+	/**
+	 * Deprecated, no effect: operator-audience operations are always cached
+	 * and each invocation opts in with `--operator`. Kept in the manifest.
+	 */
 	operator?: boolean;
 	/** Replace an installed extension of the same name. */
 	replace?: boolean;

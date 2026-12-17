@@ -2910,7 +2910,8 @@ export const COMMAND_REGISTRY = {
 				},
 				operator: {
 					type: "boolean" as const,
-					description: "Include operator-audience operations",
+					description:
+						"Deprecated, no effect: operator operations are always cached; pass --operator when you run one",
 				},
 				force: {
 					type: "boolean" as const,
@@ -3140,6 +3141,11 @@ export const COMMAND_REGISTRY = {
 			resource: {
 				type: "string",
 				description: "Only commands on this resource (any alias)",
+			},
+			operator: {
+				type: "boolean",
+				description:
+					"Include extension operations marked operator-audience (hidden by default)",
 			},
 		},
 		helpExamples: [

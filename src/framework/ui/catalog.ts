@@ -51,6 +51,8 @@ export interface CatalogFilter {
 	namespace?: string;
 	/** Keep only commands on this resource (any alias). */
 	resource?: string;
+	/** Include extensions' operator-audience operations (`--operator`). */
+	operator?: boolean;
 }
 
 /** Namespaces that live in the registry but are listed on their own. */
@@ -127,7 +129,7 @@ function apiCommands(catalog: ApiCatalog, resource: string | undefined) {
 
 /** Build the full catalog, optionally narrowed to one namespace or resource. */
 export function buildCatalog(filter: CatalogFilter = {}): CatalogJson {
-	const { namespace, resource } = filter;
+	const { namespace, resource, operator } = filter;
 	const namespaces: CatalogNamespace[] = [];
 	const wants = (name: string) => namespace === undefined || namespace === name;
 	if (wants("built-in")) {
@@ -164,7 +166,10 @@ export function buildCatalog(filter: CatalogFilter = {}): CatalogJson {
 		namespaces.push({
 			name,
 			kind: "extension",
-			commands: apiCommands(extensionCatalog(extension), resource),
+			commands: apiCommands(
+				extensionCatalog(extension, { operator }),
+				resource,
+			),
 		});
 	}
 	return { version: getVersion(), namespaces };
@@ -187,9 +192,9 @@ export function catalogText(catalog: CatalogJson): string {
 	for (const ns of catalog.namespaces) {
 		lines.push(`${ns.name} (${ns.commands.length})`);
 		for (const entry of ns.commands) {
-			const { command, description, summary } = describeEntry(entry);
+			const { command, description, summary, operator } = describeEntry(entry);
 			lines.push(
-				`  ${command}${description || summary ? `  ${description || summary}` : ""}`,
+				`  ${command}${description || summary ? `  ${description || summary}` : ""}${operator ? " [operator]" : ""}`,
 			);
 		}
 		lines.push("");
@@ -203,6 +208,7 @@ function describeEntry(entry: unknown): {
 	command: string;
 	description: string;
 	summary: string;
+	operator: boolean;
 } {
 	const text = (key: string): string => {
 		const value = isRecord(entry) ? entry[key] : undefined;
@@ -213,5 +219,6 @@ function describeEntry(entry: unknown): {
 		command: command.startsWith("c8ctl ") ? command : `c8ctl ${command}`,
 		description: text("description"),
 		summary: text("summary"),
+		operator: text("audience") === "operator",
 	};
 }

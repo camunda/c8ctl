@@ -1543,7 +1543,7 @@ Manage runtime extensions: point c8ctl at an OpenAPI spec (URL, file, or a path 
 |------|------|----------|-------------|
 | `--spec` | string | Yes | OpenAPI spec (JSON or YAML): an http(s) URL, a file, or a root-relative path (/…) on the profile's host |
 | `--base-url` | string |  | Where the API is (default: the spec's servers[0].url); a root-relative path for a profile-relative spec |
-| `--operator` | boolean |  | Include operator-audience operations |
+| `--operator` | boolean |  | Deprecated, no effect: operator operations are always cached; pass --operator when you run one |
 | `--force` | boolean |  | Replace an installed extension of the same name |
 
 </details>
@@ -2163,6 +2163,7 @@ Show every command (built-ins, plugins, cluster-api, hub, extensions) as one cat
 |------|------|----------|-------------|
 | `--namespace` | string |  | Only this namespace: built-in, plugins, cluster-api, hub, or an extension name |
 | `--resource` | string |  | Only commands on this resource (any alias) |
+| `--operator` | boolean |  | Include extension operations marked operator-audience (hidden by default) |
 
 **Examples:**
 
