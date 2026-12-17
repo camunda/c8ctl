@@ -269,7 +269,7 @@ export const commands = {
 
 ### Receive jobs over Falcon (Nano push transport)
 
-The client from `createClient()` can stream jobs over Falcon, the WebSocket push transport of [Nano](https://github.com/jwulf/nano-sdk-js) servers, with any profile, including Basic auth. Falcon is off unless you select it:
+The client from `createClient()` can stream jobs over Falcon, the WebSocket push transport of [Nano](https://github.com/jwulf/nano-sdk-js) servers, with any profile, including Basic auth and profiles with custom headers (they are sent on the Falcon connection as on REST requests). Falcon is off unless you select it:
 
 | Variable | Meaning |
 | --- | --- |

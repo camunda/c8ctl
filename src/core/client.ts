@@ -386,9 +386,38 @@ export function createClientFromConfig(
 	}
 
 	const client = createCamundaClient(options);
+	if (hasHeaders && config.headers) {
+		forwardCustomHeadersToAuth(client, config.headers);
+	}
 	if (options.fetch) gatewayFetches.set(client, options.fetch);
 	if (config.exactBaseUrl) exactBaseClients.add(client);
 	return client;
+}
+
+/**
+ * Make the client's `getAuthHeaders()` include the profile's custom headers.
+ * REST requests get them from the gateway fetch, but the Falcon job-stream
+ * socket authenticates with `getAuthHeaders()` alone, so without this a
+ * gateway-fronted profile would authenticate over REST and not over Falcon.
+ * Custom headers apply last, as in the gateway fetch, so they may replace
+ * `Authorization`.
+ */
+function forwardCustomHeadersToAuth(
+	client: CamundaClient,
+	custom: Record<string, string>,
+): void {
+	const base = client.getAuthHeaders.bind(client);
+	Object.defineProperty(client, "getAuthHeaders", {
+		configurable: true,
+		writable: true,
+		value: async () => {
+			const headers = { ...(await base()) };
+			for (const [name, value] of Object.entries(custom)) {
+				setHeaderCaseInsensitive(headers, name, value);
+			}
+			return headers;
+		},
+	});
 }
 
 /** The fetch each client created here sends its requests with. */
