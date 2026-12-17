@@ -567,3 +567,91 @@ test("the source lineage's version paths chain into the cross-template path in o
 	assert.match(task, /source="https:\/\/v1" target="backend.endpoint"/);
 	assert.doesNotMatch(task, /target="url"/);
 });
+
+/** Paths that move provider through tmp to backend.type in two steps. */
+const throughTmp = ({
+	id,
+	tmpValues,
+	properties,
+}: {
+	id: string;
+	tmpValues?: Record<string, string>;
+	properties: object[];
+}) => ({
+	...FOUNDRY,
+	id,
+	updatePaths: [
+		{
+			templateId: OLD.id,
+			hints: [
+				{
+					from: zeebeInput("provider"),
+					to: zeebeInput("tmp"),
+					values: tmpValues,
+				},
+				...FOUNDRY.updatePaths[0].hints.slice(1),
+			],
+		},
+		{
+			beforeVersion: 1,
+			hints: [{ from: zeebeInput("tmp"), to: zeebeInput("backend.type") }],
+		},
+	],
+	properties,
+});
+
+test("a value moved through a Hidden property reaches the next path's destination", async () => {
+	const template = throughTmp({
+		id: "io.example.hidden-tmp",
+		tmpValues: { azure: "foundry" },
+		properties: [
+			...FOUNDRY.properties,
+			{ type: "Hidden", value: "x", binding: zeebeInput("tmp") },
+		],
+	});
+	const { copy } = copyOf(ws.oldBpmn, "hidden-tmp.bpmn");
+	const result = await run(
+		dataDirWithCache([OLD]),
+		"update",
+		OLD.id,
+		TASK,
+		copy,
+		"--to",
+		templateFile(template, "hidden-tmp"),
+		"--in-place",
+	);
+	assert.strictEqual(result.status, 0, result.stderr);
+	assert.match(
+		readFileSync(copy, "utf-8"),
+		/source="foundry" target="backend.type"/,
+	);
+});
+
+test("a value mapped to empty before a later path reads it is an unknown outcome", async () => {
+	// The library skips a hint whose input is empty, so the default of the
+	// final field remains and does not prove that the value moved.
+	const template = throughTmp({
+		id: "io.example.empty-tmp",
+		tmpValues: { azure: "" },
+		properties: FOUNDRY.properties.map((p) =>
+			"binding" in p && "name" in p.binding && p.binding.name === "backend.type"
+				? { ...p, value: "openai" }
+				: p,
+		),
+	});
+	const { copy, content } = copyOf(ws.oldBpmn, "empty-tmp.bpmn");
+	const result = await run(
+		dataDirWithCache([OLD]),
+		"update",
+		OLD.id,
+		TASK,
+		copy,
+		"--to",
+		templateFile(template, "empty-tmp"),
+		"--in-place",
+		"--allow-lossy",
+	);
+	assert.strictEqual(result.status, 1);
+	assert.match(result.stderr, /cannot establish the outcome/);
+	assert.strictEqual(readFileSync(copy, "utf-8"), content);
+});

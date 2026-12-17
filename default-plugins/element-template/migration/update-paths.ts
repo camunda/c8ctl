@@ -93,8 +93,8 @@ function appliedPaths(
 /**
  * Checks the outcome against the hints of the paths that applied: a source
  * value moved to a field when the hints of consecutive paths connect the two
- * and the field is populated after the library ran. The library moves no
- * value into a Hidden property of the target.
+ * and the field is populated after the library ran. Later paths read through
+ * Hidden properties, but the library writes no moved value into one.
  */
 function movesOf(
 	paths: UpdatePath[],
@@ -116,7 +116,9 @@ function movesOf(
 					`c8ctl cannot read the hint binding ${JSON.stringify(from ? hint.to : hint.from)}`,
 				);
 			}
-			return { from, to, mapped: hint.values !== undefined };
+			const values =
+				hint.values === undefined ? [] : Object.values(hint.values);
+			return { from, to, mapped: !!hint.values, empties: values.includes("") };
 		}),
 	);
 	const populated = (place: FieldKey) =>
@@ -124,26 +126,37 @@ function movesOf(
 	const moves = before.flatMap((value) => {
 		if (value.value === "") return [];
 		const origin: FieldKey = { key: value.key, bindingType: value.bindingType };
-		const reached = [{ place: origin, transformed: false }];
+		const reached = [{ place: origin, transformed: false, empty: false }];
 		// Hints of a step read the values before that step.
 		for (const hints of steps) {
 			const sources = [...reached];
 			for (const hint of hints) {
 				const source = sources.find((r) => sameKey(r.place, hint.from));
-				if (!source || hidden.some((h) => sameKey(h, hint.to))) continue;
+				if (!source) continue;
+				// The library skips a hint whose input it mapped to empty.
+				if (source.empty) {
+					throw unknownOutcome(
+						`a value mapped to empty may feed ${hint.to.bindingType} ${hint.to.key}`,
+					);
+				}
 				// A hint that maps values in place transforms the value it reads.
 				if (sameKey(hint.from, hint.to)) {
 					source.transformed ||= hint.mapped;
+					source.empty ||= hint.empties;
 					continue;
 				}
 				const transformed = source.transformed || hint.mapped;
 				// A later hint overwrites a field reached before.
 				const existing = reached.find((r) => sameKey(r.place, hint.to));
-				if (existing) existing.transformed = transformed;
-				else reached.push({ place: hint.to, transformed });
+				if (existing) {
+					existing.transformed = transformed;
+					existing.empty = hint.empties;
+				} else
+					reached.push({ place: hint.to, transformed, empty: hint.empties });
 			}
 		}
 		return reached.flatMap(({ place, transformed }) => {
+			if (hidden.some((h) => sameKey(h, place))) return [];
 			const result = populated(place);
 			const inPlace = sameKey(place, origin);
 			if (
