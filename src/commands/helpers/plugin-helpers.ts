@@ -537,15 +537,15 @@ export function addPluginIfFound(
 		// Scoped package - scan subdirectories
 		const scopePath = join(nodeModulesPath, entry);
 		try {
-			// A scoped name may start with "." (`@scope/.plugin` is a valid npm
-			// name), so scoped entries are not filtered by a leading dot (#1323).
-			readdirSync(scopePath).forEach((scopedPkg) => {
-				const packageNameWithScope = `${entry}/${scopedPkg}`;
-				const packagePath = join(nodeModulesPath, entry, scopedPkg);
-				if (isC8ctlPluginPackage(packagePath)) {
-					installedPlugins.add(packageNameWithScope);
-				}
-			});
+			readdirSync(scopePath)
+				.filter((pkg) => !pkg.startsWith("."))
+				.forEach((scopedPkg) => {
+					const packageNameWithScope = `${entry}/${scopedPkg}`;
+					const packagePath = join(nodeModulesPath, entry, scopedPkg);
+					if (isC8ctlPluginPackage(packagePath)) {
+						installedPlugins.add(packageNameWithScope);
+					}
+				});
 		} catch {
 			// Skip packages that can't be read
 		}
@@ -917,7 +917,11 @@ export function storeDirsNeededByRegisteredPlugins(
 		target === undefined
 			? undefined
 			: join(nodeModulesPath, ...target.split("/"));
-	for (const name of scanInstalledPlugins(nodeModulesPath)) {
+	const roots = [
+		...scanInstalledPlugins(nodeModulesPath),
+		...registeredDotScopedRoots(pluginsDir, nodeModulesPath),
+	];
+	for (const name of roots) {
 		if (name === target || !isStorePackageRegistered(name)) continue;
 		if (!storeManifestInstalls(pluginsDir, name)) continue;
 		// Fail safe: only a source positively known to install its
@@ -973,6 +977,71 @@ export function storeDirsNeededByRegisteredPlugins(
 		}
 	}
 	return needed;
+}
+
+/**
+ * Registered plugins with a scoped, dot-prefixed name (`@scope/.plugin`, a
+ * valid npm name). The general scan skips dot entries: npm also uses them for
+ * retired copies (`@scope/.plugin-<hash>`), and the loader does not load them.
+ * They count here only as roots whose dependencies npm keeps, and only when
+ * npm will keep them too: the store manifest lists the name, the installed
+ * manifest has that name, and the store lockfile records that copy. Without
+ * the lockfile, npm's disk scan skips dot entries and may resolve the
+ * dependencies again, so they stay blocking.
+ */
+function registeredDotScopedRoots(
+	pluginsDir: string,
+	nodeModulesPath: string,
+): string[] {
+	let lockPackages: Record<string, unknown>;
+	let storeDeps: string[];
+	try {
+		const lock: unknown = JSON.parse(
+			readFileSync(join(pluginsDir, "package-lock.json"), "utf-8").replace(
+				/^\uFEFF/,
+				"",
+			),
+		);
+		if (!isRecord(lock) || !isRecord(lock.packages)) return [];
+		lockPackages = lock.packages;
+		const pkg: unknown = JSON.parse(
+			readFileSync(join(pluginsDir, "package.json"), "utf-8").replace(
+				/^\uFEFF/,
+				"",
+			),
+		);
+		if (!isRecord(pkg)) return [];
+		storeDeps = [pkg.dependencies, pkg.optionalDependencies].flatMap((d) =>
+			isRecord(d) ? Object.keys(d) : [],
+		);
+	} catch {
+		return [];
+	}
+	const roots: string[] = [];
+	for (const name of storeDeps) {
+		if (!/^@[^/]+\/\./.test(name)) continue;
+		const dir = join(nodeModulesPath, ...name.split("/"));
+		if (!isC8ctlPluginPackage(dir)) continue;
+		let manifest: unknown;
+		try {
+			manifest = JSON.parse(
+				readFileSync(join(dir, "package.json"), "utf-8").replace(/^\uFEFF/, ""),
+			);
+		} catch {
+			continue;
+		}
+		if (!isRecord(manifest) || manifest.name !== name) continue;
+		const locked = lockPackages[`node_modules/${name}`];
+		if (
+			!isRecord(locked) ||
+			locked.link === true ||
+			typeof manifest.version !== "string" ||
+			locked.version !== manifest.version
+		)
+			continue;
+		roots.push(name);
+	}
+	return roots;
 }
 
 /**

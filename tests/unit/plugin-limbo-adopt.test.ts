@@ -714,35 +714,70 @@ describe("limbo plugins are adopted (#1049)", {
 	}
 
 	// A scoped, dot-prefixed plugin (`@scope/.plugin`) is a valid npm name:
-	// its hoisted dependencies are needed too, so they do not block (#1323).
-	ltest(
-		"store guard: a registered scoped dot-prefixed plugin's hoisted dependency does not block",
-		async () => {
-			const dep = "c8ctl-plugin-hoisted-dep";
-			const other = "@c8ctl-test/.dot-plugin";
-			writePlugin(join(dataDir(), "plugins", "node_modules", NAME), NAME);
-			writePlugin(
-				join(
-					dataDir(),
-					"plugins",
-					"node_modules",
-					"@c8ctl-test",
-					".dot-plugin",
-				),
-				other,
-				{ [dep]: "^1.0.0" },
-			);
-			writePlugin(join(dataDir(), "plugins", "node_modules", dep), dep);
-			writeStoreManifest({ [NAME]: "^1.0.0", [other]: "^1.0.0" });
-			writeRegistry([
-				{ name: NAME, source: NAME },
-				{ name: other, source: other },
-			]);
-			const r = await run(dataDir(), "upgrade", "plugin", NAME);
-			assert.doesNotMatch(r.output, /Not modifying the plugin store/);
-			assert.ok(existsSync(join(dataDir(), "plugins", "node_modules", dep)));
-		},
-	);
+	// its hoisted dependencies are needed too, but only while npm's lockfile
+	// records it (npm's disk scan skips dot entries) and the copy carries that
+	// name (npm retires a replaced copy to `@scope/.name-<hash>`).
+	for (const [label, lockfile, manifestName, blocks] of [
+		["is kept when the lockfile records it", true, undefined, false],
+		["still blocks without a lockfile", false, undefined, true],
+		[
+			"still blocks when the copy is a retired one of another name",
+			true,
+			"@c8ctl-test/dot-plugin",
+			true,
+		],
+	] as const) {
+		ltest(
+			`store guard: a registered scoped dot-prefixed plugin's hoisted dependency ${label}`,
+			async () => {
+				const dep = "c8ctl-plugin-hoisted-dep";
+				const other = "@c8ctl-test/.dot-plugin";
+				writePlugin(join(dataDir(), "plugins", "node_modules", NAME), NAME);
+				writePlugin(
+					join(
+						dataDir(),
+						"plugins",
+						"node_modules",
+						"@c8ctl-test",
+						".dot-plugin",
+					),
+					manifestName ?? other,
+					{ [dep]: "^1.0.0" },
+				);
+				writePlugin(join(dataDir(), "plugins", "node_modules", dep), dep);
+				writeStoreManifest({ [NAME]: "^1.0.0", [other]: "^1.0.0" });
+				if (lockfile)
+					writeFileSync(
+						join(dataDir(), "plugins", "package-lock.json"),
+						JSON.stringify({
+							lockfileVersion: 3,
+							packages: {
+								"": {},
+								[`node_modules/${NAME}`]: { version: "1.0.0" },
+								[`node_modules/${other}`]: { version: "1.0.0" },
+								[`node_modules/${dep}`]: { version: "1.0.0" },
+							},
+						}),
+					);
+				writeRegistry([
+					{ name: NAME, source: NAME },
+					{ name: other, source: other },
+				]);
+				const r = await run(dataDir(), "upgrade", "plugin", NAME);
+				const log = join(dataDir(), "offline-npm-bin", "calls.log");
+				const calls = existsSync(log) ? readFileSync(log, "utf-8") : "";
+				if (blocks) {
+					assert.match(r.output, /Not modifying the plugin store/);
+					assert.strictEqual(calls, "", calls);
+				} else {
+					assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+					// The command got past the guard and reached npm.
+					assert.match(calls, /\S/, r.output);
+				}
+				assert.ok(existsSync(join(dataDir(), "plugins", "node_modules", dep)));
+			},
+		);
+	}
 
 	ltest(
 		"store guard: any unregistered plugin blocks, even one the store manifest lists at a matching version",
