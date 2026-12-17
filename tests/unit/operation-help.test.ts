@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import { Logger } from "../../src/core/logger.ts";
 import { c8ctl } from "../../src/core/runtime.ts";
 import { specOperations } from "../../src/services/extension-spec.ts";
-import { createApiCatalog } from "../../src/utils/index.ts";
+import { createApiCatalog, isMultipartBody } from "../../src/utils/index.ts";
 
 const SPEC = {
 	openapi: "3.0.3",
@@ -279,5 +279,369 @@ describe("--fields dotted paths", () => {
 			method: "POST",
 			body: { filter: {} },
 		});
+	});
+});
+
+/** One `POST /x` operation whose JSON body is `schema`, as an OpenAPI 3.0 document. */
+function bodySpec(
+	schema: unknown,
+	options: {
+		contentTypes?: readonly string[];
+		positional?: readonly string[];
+		schemas?: Record<string, unknown>;
+	} = {},
+) {
+	const types = options.contentTypes ?? ["application/json"];
+	return {
+		openapi: "3.0.3",
+		info: { title: "X", version: "1" },
+		paths: {
+			"/x": {
+				post: {
+					operationId: "createX",
+					"x-cli": {
+						command: ["x", "create"],
+						...(options.positional && { positional: options.positional }),
+					},
+					requestBody: {
+						content: Object.fromEntries(types.map((t) => [t, { schema }])),
+					},
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		},
+		components: { schemas: options.schemas ?? {} },
+	};
+}
+
+async function bodyFlagsOf(spec: Record<string, unknown>) {
+	const c = createApiCatalog({
+		namespace: "x",
+		operations: await specOperations(spec),
+	});
+	const cmd = c.commands().find((x) => x.operationId === "createX");
+	assert.ok(cmd, "createX is a command");
+	return cmd;
+}
+
+describe("request-body flags of composed schemas and edge cases", () => {
+	const cases: {
+		name: string;
+		spec: Record<string, unknown>;
+		flags: [field: string, type: string, json: boolean, required: boolean][];
+		multipart?: boolean;
+	}[] = [
+		{
+			name: "allOf of objects merges fields and their required names",
+			spec: bodySpec(
+				{
+					allOf: [
+						{ $ref: "#/components/schemas/Base" },
+						{
+							type: "object",
+							required: ["size"],
+							properties: { size: { type: "integer" } },
+						},
+					],
+				},
+				{
+					schemas: {
+						Base: {
+							type: "object",
+							required: ["name"],
+							properties: { name: { type: "string" } },
+						},
+					},
+				},
+			),
+			flags: [
+				["name", "string", false, true],
+				["size", "integer", false, true],
+			],
+		},
+		{
+			name: "oneOf variants contribute fields, none required",
+			spec: bodySpec({
+				oneOf: [
+					{
+						type: "object",
+						required: ["a"],
+						properties: { a: { type: "string" } },
+					},
+					{
+						type: "object",
+						required: ["b"],
+						properties: { b: { type: "integer" } },
+					},
+				],
+			}),
+			flags: [
+				["a", "string", false, false],
+				["b", "integer", false, false],
+			],
+		},
+		{
+			name: "an allOf wrapper with an annotation keeps the wrapped scalar type",
+			spec: bodySpec(
+				{
+					type: "object",
+					properties: {
+						key: {
+							allOf: [
+								{ $ref: "#/components/schemas/Key" },
+								{ description: "The key" },
+							],
+						},
+					},
+				},
+				{ schemas: { Key: { type: "string" } } },
+			),
+			flags: [["key", "string", false, false]],
+		},
+		{
+			name: "a nullable oneOf (variant and type null) has the variant's type",
+			spec: bodySpec({
+				type: "object",
+				properties: {
+					count: { oneOf: [{ type: "integer" }, { type: "null" }] },
+				},
+			}),
+			flags: [["count", "integer", false, false]],
+		},
+		{
+			name: "a oneOf of different scalars is a union flag",
+			spec: bodySpec({
+				type: "object",
+				properties: {
+					value: { oneOf: [{ type: "string" }, { type: "integer" }] },
+				},
+			}),
+			flags: [["value", "union", true, false]],
+		},
+		{
+			name: "a body field bound to a positional gets no flag",
+			spec: bodySpec(
+				{
+					type: "object",
+					required: ["name"],
+					properties: { name: { type: "string" }, size: { type: "integer" } },
+				},
+				{ positional: ["name"] },
+			),
+			flags: [["size", "integer", false, false]],
+		},
+		{
+			name: "a wildcard media range (*/*) is a JSON body",
+			spec: bodySpec(
+				{ type: "object", properties: { name: { type: "string" } } },
+				{ contentTypes: ["*/*"] },
+			),
+			flags: [["name", "string", false, false]],
+			multipart: false,
+		},
+		{
+			name: "application/* beside multipart is sent as JSON, so it keeps flags",
+			spec: bodySpec(
+				{ type: "object", properties: { name: { type: "string" } } },
+				{ contentTypes: ["application/*", "multipart/form-data"] },
+			),
+			flags: [["name", "string", false, false]],
+			multipart: false,
+		},
+	];
+	for (const c of cases) {
+		test(c.name, async () => {
+			const cmd = await bodyFlagsOf(c.spec);
+			assert.deepStrictEqual(
+				cmd.bodyFlags.map((f) => [f.field, f.type, f.json, f.required]),
+				c.flags,
+			);
+			if (c.multipart !== undefined) {
+				assert.strictEqual(cmd.multipart, c.multipart);
+			}
+		});
+	}
+
+	const multipartCases: [types: string[], multipart: boolean][] = [
+		[["multipart/form-data"], true],
+		[["Multipart/Form-Data; boundary=x"], true],
+		[["multipart/form-data", "application/json"], false],
+		[["multipart/form-data", "application/vnd.x+json"], true],
+		[["multipart/form-data", "application/*"], false],
+		[["multipart/form-data", "*/*"], false],
+		[["application/json"], false],
+		[["*/*"], false],
+	];
+	for (const [types, multipart] of multipartCases) {
+		test(`${types.join(", ")} is ${multipart ? "" : "not "}multipart`, () => {
+			assert.strictEqual(isMultipartBody(types), multipart);
+		});
+	}
+});
+
+describe("nullable request-body flags", () => {
+	const cases: [name: string, schema: unknown, nullable: boolean][] = [
+		["nullable: true", { type: "integer", nullable: true }, true],
+		["3.1 type with null", { type: ["string", "null"] }, true],
+		[
+			"oneOf with a null variant",
+			{ oneOf: [{ type: "integer" }, { type: "null" }] },
+			true,
+		],
+		[
+			"anyOf with a nested nullable variant",
+			{
+				anyOf: [
+					{ type: "integer" },
+					{ anyOf: [{ type: "boolean" }, { type: "null" }] },
+				],
+			},
+			true,
+		],
+		[
+			"allOf with a nullable member",
+			{ allOf: [{ type: "integer", nullable: true }, { description: "d" }] },
+			true,
+		],
+		[
+			"allOf with a non-nullable member",
+			{ allOf: [{ type: "integer", nullable: true }, { type: "integer" }] },
+			false,
+		],
+		["plain scalar", { type: "integer" }, false],
+		["unconstrained schema", {}, true],
+		["annotation-only schema", { description: "anything" }, true],
+		["3.1 enum listing null", { enum: [null, "x"] }, true],
+		["enum without null", { enum: ["x", "y"] }, false],
+		["typed enum listing null", { type: "string", enum: [null, "x"] }, false],
+		["3.1 const null", { const: null }, true],
+		["const non-null", { const: "x" }, false],
+		[
+			"oneOf with a const null variant",
+			{ oneOf: [{ type: "integer" }, { const: null }] },
+			true,
+		],
+		["object without type", { properties: { a: { type: "string" } } }, false],
+		[
+			"null type narrowed by an enum without null",
+			{ type: ["string", "null"], enum: ["a"] },
+			false,
+		],
+		[
+			"nullable type narrowed by an enum without null",
+			{ type: "string", nullable: true, enum: ["a"] },
+			false,
+		],
+		[
+			"nullable type narrowed by a non-null const",
+			{ type: "integer", nullable: true, const: 1 },
+			false,
+		],
+		[
+			"nullable type with an enum listing null",
+			{ type: "string", nullable: true, enum: ["a", null] },
+			true,
+		],
+		[
+			"nullable type narrowed by a const",
+			{ type: ["integer", "null"], const: 1 },
+			false,
+		],
+		[
+			"allOf with an enum member listing null",
+			{ allOf: [{ type: "integer", nullable: true }, { enum: [1, null] }] },
+			true,
+		],
+		[
+			"allOf with an enum member without null",
+			{ allOf: [{ type: "integer", nullable: true }, { enum: [1] }] },
+			false,
+		],
+		["allOf of annotations only", { allOf: [{ description: "d" }] }, true],
+		[
+			"nullable oneOf under a non-nullable allOf",
+			{
+				oneOf: [{ type: "integer" }, { type: "null" }],
+				allOf: [{ type: "integer" }],
+			},
+			false,
+		],
+		[
+			"oneOf without null",
+			{ oneOf: [{ type: "string" }, { type: "integer" }] },
+			false,
+		],
+	];
+	for (const [name, schema, nullable] of cases) {
+		test(name, async () => {
+			const cmd = await bodyFlagsOf(
+				bodySpec({ type: "object", properties: { v: schema } }),
+			);
+			const flag = cmd.bodyFlags.find((f) => f.field === "v");
+			assert.ok(flag, "v is a flag");
+			assert.strictEqual(flag.nullable === true, nullable);
+		});
+	}
+
+	// Each schema references its predecessor twice: without memoising
+	// completed results the walk takes 2^n calls.
+	const chain = (n: number, base: unknown): Record<string, unknown> => {
+		const schemas: Record<string, unknown> = { S0: base };
+		for (let i = 1; i <= n; i++) {
+			const prev = { $ref: `#/components/schemas/S${i - 1}` };
+			schemas[`S${i}`] = { anyOf: [prev, prev] };
+		}
+		return schemas;
+	};
+	for (const [base, nullable] of [
+		[{ type: "integer" }, false],
+		[{ type: "integer", nullable: true }, true],
+	] as const) {
+		test(`shared $ref branches are walked once (nullable: ${nullable})`, async () => {
+			const started = Date.now();
+			const cmd = await bodyFlagsOf(
+				bodySpec(
+					{
+						type: "object",
+						properties: { v: { $ref: "#/components/schemas/S40" } },
+					},
+					{ schemas: chain(40, base) },
+				),
+			);
+			const flag = cmd.bodyFlags.find((f) => f.field === "v");
+			assert.ok(flag, "v is a flag");
+			assert.strictEqual(flag.nullable === true, nullable);
+			assert.ok(Date.now() - started < 5000, "finishes quickly");
+		});
+	}
+	test("a cycle reached first does not hide a later null variant", async () => {
+		// A -> anyOf [B, null]; B -> anyOf [A, integer]. B is nullable
+		// through A, even though walking A cuts B's reference back to A.
+		const cmd = await bodyFlagsOf(
+			bodySpec(
+				{
+					type: "object",
+					properties: {
+						a: { $ref: "#/components/schemas/A" },
+						b: { $ref: "#/components/schemas/B" },
+					},
+				},
+				{
+					schemas: {
+						A: {
+							anyOf: [{ $ref: "#/components/schemas/B" }, { type: "null" }],
+						},
+						B: {
+							anyOf: [{ $ref: "#/components/schemas/A" }, { type: "integer" }],
+						},
+					},
+				},
+			),
+		);
+		for (const field of ["a", "b"]) {
+			const flag = cmd.bodyFlags.find((f) => f.field === field);
+			assert.ok(flag, `${field} is a flag`);
+			assert.strictEqual(flag.nullable, true, field);
+		}
 	});
 });

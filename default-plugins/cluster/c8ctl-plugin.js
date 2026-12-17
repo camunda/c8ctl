@@ -9,7 +9,7 @@
  *   c8ctl cluster stop  [<version>]
  */
 
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -309,13 +309,20 @@ function findInstalledAliasTarget(cacheDir, value, alias, { includeRecoverable =
   // includeRecoverable: also count an install that exists only as a recoverable
   // `.replaced-` backup, which the next sweep restores (#927). delete/purge
   // resolve with it so the alias names what they will act on after the sweep.
+  // A malformed cache entry (e.g. a link to a regular file) makes these
+  // lookups throw: treat it as not installed, so resolution goes on and the
+  // start (or its dry-run preview) reports the bad entry itself.
   const accepts = (version) => {
-    const build = installedBuildName(cacheDir, version, { includeRecoverable });
-    if (!build) return false;
-    if (alias !== 'stable') return true;
-    if (isPrereleaseBuild(build)) return false;
-    // A linked local build (#623) is named by its target, not its cache entry.
-    return !(isLinkedInstall(cacheDir, version) && installedPrereleaseBuild(cacheDir, version));
+    try {
+      const build = installedBuildName(cacheDir, version, { includeRecoverable });
+      if (!build) return false;
+      if (alias !== 'stable') return true;
+      if (isPrereleaseBuild(build)) return false;
+      // A linked local build (#623) is named by its target, not its cache entry.
+      return !(isLinkedInstall(cacheDir, version) && installedPrereleaseBuild(cacheDir, version));
+    } catch {
+      return false;
+    }
   };
 
   if (accepts(value)) return value;
@@ -348,11 +355,17 @@ function findInstalledAliasTarget(cacheDir, value, alias, { includeRecoverable =
 export function findLinkedAliasTarget(cacheDir, value, alias) {
   const accepts = (version) => {
     if (!isLinkedInstall(cacheDir, version)) return false;
-    if (!isC8RunInstalled({ cacheDir, version })) return false;
-    const build = installedBuildName(cacheDir, version);
-    if (!build) return false;
-    if (alias !== 'stable') return true;
-    return !isPrereleaseBuild(build) && !installedPrereleaseBuild(cacheDir, version);
+    // A malformed link (e.g. to a regular file) makes these lookups throw:
+    // skip it like a link without a launcher.
+    try {
+      if (!isC8RunInstalled({ cacheDir, version })) return false;
+      const build = installedBuildName(cacheDir, version);
+      if (!build) return false;
+      if (alias !== 'stable') return true;
+      return !isPrereleaseBuild(build) && !installedPrereleaseBuild(cacheDir, version);
+    } catch {
+      return false;
+    }
   };
   if (accepts(value)) return value;
   if (!isMinorVersionPattern(value)) return null;
@@ -543,7 +556,12 @@ export function resolveCachedStartVersion(cacheDir, version, { requireGA = false
         };
       }
     } catch (error) {
-      return { cachedVersion: null, note: `A real start would refuse: ${errorMessage(error)}` };
+      return {
+        cachedVersion: null,
+        note:
+          `A real start would refuse: c8run ${version} is a malformed link (${errorMessage(error)}). ` +
+          `Remove it with "c8ctl cluster delete ${version}", then install the version again.`,
+      };
     }
   } else if (requireGA) {
     // Same read-only safeguard a real `stable` start runs before downloading.
@@ -2732,23 +2750,78 @@ export function isPidAlive(pid) {
 }
 
 /**
+ * True on platforms where `processStartSignature()` can produce a real
+ * fingerprint (Linux, macOS/BSD, Windows). On any other platform no PID can be
+ * fingerprinted, so callers must degrade to a liveness-only reuse guard rather
+ * than dropping otherwise-trackable PIDs (#560).
+ *
+ * A fingerprinting platform can still have a host that cannot run the query
+ * right now (a macOS Seatbelt sandbox cannot exec setuid `/bin/ps`, #1393);
+ * see `processSignatureQueryUnavailable()`. That never turns this false: the
+ * identity checks stay enforced, and PIDs recorded with `UNVERIFIED_SIGNATURE`
+ * by such a host are never signalled.
+ */
+export function platformSupportsProcessSignature({ platform = osPlatform() } = {}) {
+  return platform === 'linux' || platform === 'darwin' || platform.endsWith('bsd') || platform === 'win32';
+}
+
+/**
+ * Recorded in place of a signature for a live PID that `cluster start` could
+ * not fingerprint because this host cannot run `ps` (macOS sandbox, #1393). It
+ * marks the PID as deliberately tracked without an identity, unlike a legacy
+ * or hand-edited unsigned record. Its identity can never be verified, so c8ctl
+ * never signals it: it stays visible and `cluster stop` prints how to inspect
+ * and stop it manually.
+ */
+export const UNVERIFIED_SIGNATURE = 'unverified:no-signature-query';
+
+/** True for the deliberately-unsigned marker recorded when `ps` cannot run. */
+export function isUnverifiedSignature(signature) {
+  return typeof signature === 'string' && signature.startsWith(UNVERIFIED_SIGNATURE);
+}
+
+/**
+ * True when this host is on a `ps`-based fingerprinting platform (macOS/BSD)
+ * but cannot start `ps` (EPERM/EACCES in a macOS sandbox, or ENOENT). The
+ * probe is memoized per PATH, so a test (or a caller) that changes PATH gets a
+ * fresh answer. `platform` and `probe` are injectable for tests.
+ */
+export function processSignatureQueryUnavailable({ platform = osPlatform(), probe = psCanSpawn } = {}) {
+  if (platform !== 'darwin' && !platform.endsWith('bsd')) return false;
+  return !probe();
+}
+
+const psSpawnableByPath = new Map();
+
+/**
+ * Whether `ps` can be spawned on this host, memoized per PATH. Only a failure
+ * to start the program counts as unavailable; a slow or non-zero run still
+ * means signatures can be read.
+ */
+function psCanSpawn() {
+  const key = process.env.PATH ?? '';
+  if (!psSpawnableByPath.has(key)) {
+    const result = spawnSync('ps', ['-o', 'pid=', '-p', String(process.pid)], { stdio: 'ignore', timeout: 3000 });
+    psSpawnableByPath.set(key, !psSpawnFailed(result.error));
+  }
+  return psSpawnableByPath.get(key);
+}
+
+/** True when `error` (from spawnSync) means the program could not be started. */
+export function psSpawnFailed(error) {
+  return (
+    error !== undefined &&
+    (hasErrorCode(error, 'EPERM') || hasErrorCode(error, 'EACCES') || hasErrorCode(error, 'ENOENT'))
+  );
+}
+
+/**
  * A best-effort, platform-native "start signature" for a PID — enough to tell
  * the ORIGINAL process apart from an unrelated one that reused the same numeric
  * PID after the original exited. Returns a stable string, or null when the
  * platform/environment gives us nothing to fingerprint with (in which case
  * callers fall back to a liveness-only check). Never throws.
  */
-/**
- * True on platforms where `processStartSignature()` can produce a real
- * fingerprint (Linux, macOS/BSD, Windows). On any other platform no PID can be
- * fingerprinted, so callers must degrade to a liveness-only reuse guard rather
- * than dropping otherwise-trackable PIDs (#560).
- */
-export function platformSupportsProcessSignature() {
-  const platform = osPlatform();
-  return platform === 'linux' || platform === 'darwin' || platform.endsWith('bsd') || platform === 'win32';
-}
-
 export function processStartSignature(pid) {
   if (!Number.isInteger(pid) || pid <= 0) {
     return null;
@@ -2830,12 +2903,22 @@ function recordedPidStatus(pid, signature) {
     // — refuse it. Only non-fingerprinting platforms keep the liveness-only
     // degrade, since there no recorded PID can ever carry a signature and
     // rejecting would strand every real orphan (#560/#568).
-    return platformSupportsProcessSignature() ? 'stale' : 'live';
+    // A host that cannot query signatures right now (macOS sandbox, #1393)
+    // cannot tell a legacy record from a stale one, so keep it visible but
+    // never signalable rather than trusting liveness.
+    if (!platformSupportsProcessSignature()) return 'live';
+    return processSignatureQueryUnavailable() ? 'unknown' : 'stale';
+  }
+  if (isUnverifiedSignature(signature)) {
+    // Tracked without an identity by a host that could not run `ps` (#1393).
+    // Liveness alone cannot prove the number is still ours, so it stays
+    // visible (the cluster is not stranded) but is never signalled.
+    return 'unknown';
   }
   const current = processStartSignature(pid);
   if (current === null) {
     // Unknown identity stays visible to status/stop, but is never signalable.
-    return platformSupportsProcessSignature() ? 'unknown' : 'live';
+    return 'unknown';
   }
   return current === signature ? 'live' : 'stale';
 }
@@ -3027,6 +3110,11 @@ function hasUnverifiablePidfileSurvivor(cacheDir, version, signatures) {
     if (typeof recordedSignature !== 'string') {
       return true;
     }
+    if (isUnverifiedSignature(recordedSignature)) {
+      // c8run stop SIGKILLs pidfile PIDs; an unverified identity must only
+      // ever get the direct stop's SIGTERM.
+      return true;
+    }
 
     const currentSignature = processStartSignature(entry.pid);
     if (currentSignature === null) {
@@ -3076,6 +3164,13 @@ function revalidatePidfileAttempt(cacheDir, version, pidfileAttempt, previousSig
       const expectedSignature =
         identity.recordedSignature ?? identity.signature ?? pidfileRecordIdentity(record, version, pid).signature;
       if (typeof expectedSignature !== 'string') {
+        hasUnverifiablePidfile = true;
+        continue;
+      }
+      if (isUnverifiedSignature(expectedSignature)) {
+        // Tracked without an identity (#1393). `c8run stop` SIGKILLs every
+        // pidfile PID it is handed, so never delegate a live marker-only PID:
+        // the direct stop path signals it with SIGTERM only.
         hasUnverifiablePidfile = true;
         continue;
       }
@@ -3699,13 +3794,22 @@ export function recordRunningClusterPids(
       // A null can also be a transient query failure/timeout on a live process;
       // captureSignature() retries those, because a PID dropped here is never
       // signalled by stop and would be left behind as an orphan.
+      // A host that cannot start `ps` (macOS sandbox, #1393) can never
+      // succeed with the default query, so skip its retries and backoff.
+      const queryUnavailable = signatureOf === processStartSignature && processSignatureQueryUnavailable();
       const sig = captureSignature(pid, {
         signatureOf,
-        attempts: signatureAttempts,
+        attempts: queryUnavailable ? 1 : signatureAttempts,
         retryDelayMs: signatureRetryDelayMs,
       });
       if (sig) {
         signatures[pid] = sig;
+        pids.push(pid);
+      } else if (processSignatureQueryUnavailable() && isPidAlive(pid)) {
+        // This host cannot run `ps` (macOS sandbox, #1393): track the live
+        // PID, marked as deliberately unsigned so it is never mistaken for a
+        // verified one, rather than stranding the cluster.
+        signatures[pid] = UNVERIFIED_SIGNATURE;
         pids.push(pid);
       } else if (isPidAlive(pid)) {
         getLogger().warn(
@@ -3784,7 +3888,10 @@ async function terminatePid(pid, { signature, graceMs = 5000, pollMs = 200 } = {
   while (isPidAlive(pid) && Date.now() < deadline) {
     await sleep(pollMs);
   }
-  if (recordedPidIsLive(pid, signature)) {
+  // SIGKILL needs a verified identity: an unsigned marker only proves the
+  // number is alive, which a replacement process during the grace window
+  // would also satisfy. Such a PID stays recorded and the stop is incomplete.
+  if (!isUnverifiedSignature(signature) && recordedPidIsLive(pid, signature)) {
     try {
       process.kill(pid, 'SIGKILL');
     } catch {
@@ -3836,6 +3943,28 @@ export async function reapClusterProcesses(cacheDir) {
   return reaped;
 }
 
+/** Live recorded PIDs tracked without an identity: c8ctl never signals them. */
+function unverifiedMarkerPids(cacheDir, pids, { includeUnsigned = false } = {}) {
+  const record = readRunningClusterRecord(cacheDir);
+  if (!record) return [];
+  // When ps cannot run, a legacy PID recorded without any signature is just as
+  // unverifiable as a marker-only one, so it gets the same inspect-first
+  // guidance instead of a retry that cannot succeed in this shell.
+  const unverified = new Set(
+    [...record.pids.map((pid) => ({ pid, signature: record.signatures?.[pid] })), ...(record.pidfileSurvivors ?? [])]
+      .filter(({ signature }) => isUnverifiedSignature(signature) || (includeUnsigned && !signature))
+      .map(({ pid }) => pid),
+  );
+  return pids.filter((pid) => unverified.has(pid));
+}
+
+/** The platform command that shows a PID's command line and start time. */
+function manualInspectCommand(pids) {
+  return osPlatform() === 'win32'
+    ? `tasklist ${pids.map((pid) => `/FI "PID eq ${pid}"`).join(' ')} /V`
+    : `ps -o pid=,lstart=,command= -p ${pids.join(',')}`;
+}
+
 export function hasRunningClusterPidfiles(cacheDir) {
   if (!existsSync(cacheDir)) {
     return false;
@@ -3865,7 +3994,7 @@ export function hasLivePidfileProcesses(cacheDir, version, previousSignatures) {
     }
 
     const previousSignature = previousSignatures.get(pid);
-    if (!previousSignature) {
+    if (!previousSignature || isUnverifiedSignature(previousSignature)) {
       return true;
     }
 
@@ -3948,10 +4077,20 @@ function findPidfileSurvivors(attempts, cacheDir) {
 
     const key = pidfileIdentityKey(version, pid);
     const currentSignature = currentPidfileKeys.has(key) ? currentSignatures.get(key) : processStartSignature(pid);
-    if (identity.recordedSignature && currentSignature && currentSignature !== identity.recordedSignature) {
+    if (
+      identity.recordedSignature &&
+      !isUnverifiedSignature(identity.recordedSignature) &&
+      currentSignature &&
+      currentSignature !== identity.recordedSignature
+    ) {
       continue;
     }
-    if (identity.signature && currentSignature && currentSignature !== identity.signature) {
+    if (
+      identity.signature &&
+      !isUnverifiedSignature(identity.signature) &&
+      currentSignature &&
+      currentSignature !== identity.signature
+    ) {
       continue;
     }
 
@@ -4096,6 +4235,12 @@ export async function stopC8Run(config, debug = false, { timeoutMs = 60_000, pur
   const { versionsToTry, attempts } = ownedProcesses(cacheDir, record, pidfileSignatures, config.version);
   logger.info('Stopping Camunda 8 local cluster...');
 
+  // Versions of every process alive before shutdown (snapshot taken before c8run stops anything), unverified ones included,
+  // so one that exits during the stop still blocks an automatic purge when
+  // several installations were involved. Attribution only: signalling still
+  // uses stopCandidates/reaping, which never touch unverified processes.
+  const involvedVersions = versionsInvolvedInStop(cacheDir, attempts);
+
   const c8run = await runC8RunStops(versionsToTry, attempts, {
     cacheDir,
     record,
@@ -4133,10 +4278,11 @@ export async function stopC8Run(config, debug = false, { timeoutMs = 60_000, pur
     remainingPids,
     unverifiedPidfilePids,
     pidfileSurvivors,
+    involvedVersions,
   });
 
   logger.info('Cluster stopped.');
-  return stoppedPurgeVersion(c8run.stoppedVersion, stopCandidates);
+  return stoppedPurgeVersion(c8run.stoppedVersion, stopCandidates, involvedVersions);
 }
 
 /**
@@ -4366,6 +4512,34 @@ function liveRecordedIdentities(cacheDir) {
     : [];
 }
 
+/**
+ * Every version with a process that was alive (verified or not) before the
+ * stop: pidfile processes, recorded PIDs and recovery survivors.
+ */
+function versionsInvolvedInStop(cacheDir, attempts) {
+  const versions = new Set(attempts.filter(({ processes }) => processes.size > 0).map(({ version }) => version));
+  const record = readRunningClusterRecord(cacheDir);
+  if (record) {
+    // Top-level record PIDs first, then each recovery survivor once; skip the
+    // (on Windows, slow) identity lookup for a version already involved.
+    for (const pid of record.pids) {
+      if (
+        record.version &&
+        !versions.has(record.version) &&
+        recordedPidStatus(pid, record.signatures?.[pid]) !== 'stale'
+      ) {
+        versions.add(record.version);
+      }
+    }
+    for (const survivor of record.pidfileSurvivors ?? []) {
+      if (survivor.version && !versions.has(survivor.version) && pidfileSurvivorIsLive(survivor)) {
+        versions.add(survivor.version);
+      }
+    }
+  }
+  return versions;
+}
+
 /** Add live pidfile survivors to the record so a later stop can retry them. */
 function recordPidfileSurvivors(cacheDir, pidfileSurvivors, pidfileSignatures) {
   const latestRecord = readRunningClusterRecord(cacheDir);
@@ -4427,6 +4601,11 @@ function clearRecord(cacheDir, pidfileSurvivors) {
   return { remainingPids, unverifiedPidfilePids };
 }
 
+/** Remove the per-attempt "Once they exit, run: c8ctl cluster purge <v>." advice. */
+function stripPurgeAdvice(message) {
+  return message.replace(/ Once they exit, run: c8ctl cluster purge \S+\.$/, '');
+}
+
 function throwIfStopIncomplete({
   cacheDir,
   record,
@@ -4438,6 +4617,7 @@ function throwIfStopIncomplete({
   remainingPids,
   unverifiedPidfilePids,
   pidfileSurvivors,
+  involvedVersions = new Set(),
 }) {
   const nothingLeft = remainingPids.length === 0 && unverifiedPidfilePids.length === 0;
   if (attempted === 0 && !stopped) {
@@ -4449,25 +4629,89 @@ function throwIfStopIncomplete({
       throw new Error('Could not find an installed c8run binary to execute stop.');
     }
   } else if (!stopped && lastError && nothingLeft) {
+    // Drop per-attempt purge advice: it names the saved record's version, which
+    // may not be the installation c8run actually stopped.
+    if (lastError instanceof Error) lastError.message = stripPurgeAdvice(lastError.message);
     throw lastError;
   }
 
-  const lastErrorMessage = lastError instanceof Error ? ` ${lastError.message}` : '';
+  // The per-attempt error may carry its own purge advice; the final message
+  // below gives the only purge advice, so drop it here to never name a
+  // version that the survivors do not prove.
+  const lastErrorMessage = lastError instanceof Error ? ` ${stripPurgeAdvice(lastError.message)}` : '';
+  // Recommend purging a version only when every survivor belongs to one
+  // installation; with several, purging the first one found could delete the
+  // wrong installation's data, so ask the user to pick.
   const purgeHint = () => {
-    const purgeVersion =
-      livePidfileSurvivors(persistedRecord)[0]?.version || persistedRecord?.version || record?.version;
-    return purge && purgeVersion ? ` Once they exit, run: c8ctl cluster purge ${purgeVersion}.` : '';
+    if (!purge) return '';
+    // Every version involved in the stop counts, not only the survivors': a
+    // stop that touched several installations has no unique purge target.
+    const versions = new Set([
+      ...involvedVersions,
+      ...livePidfileSurvivors(persistedRecord).map((survivor) => survivor.version),
+    ]);
+    // The top-level version counts only while one of its own recorded PIDs
+    // survived AND still matches that record's identity; a surviving PID
+    // number alone may be another version's process reusing it.
+    const ownRecord = persistedRecord ?? record;
+    if (
+      ownRecord?.version &&
+      ownRecord.pids?.some(
+        (pid) => remainingPids.includes(pid) && recordedPidStatus(pid, ownRecord.signatures?.[pid]) !== 'stale',
+      )
+    ) {
+      versions.add(ownRecord.version);
+    }
+    if (versions.size === 1) return ` Once they exit, run: c8ctl cluster purge ${[...versions][0]}.`;
+    if (versions.size > 1) {
+      return ` Processes from several installations survived (${[...versions].join(', ')}); once they exit, confirm which installation to remove and run: c8ctl cluster purge <version>.`;
+    }
+    return '';
   };
   const plural = (count, one, many) => (count === 1 ? one : many);
   const pidfileProcesses = (pids) => `${pids.length} c8run pidfile ${plural(pids.length, 'process', 'processes')}`;
   const pidList = (pids) => `${plural(pids.length, 'PID', 'PIDs')}: ${pids.join(', ')}`;
+  // When ps cannot run here, a retry from this same shell cannot verify the
+  // saved signatures either, so point the user at a normal terminal.
+  const psUnavailable = processSignatureQueryUnavailable();
+  const retryStop = psUnavailable
+    ? 'ps cannot run in this shell (sandboxed?), so retry from a normal terminal with "c8ctl cluster stop"'
+    : 'retry with "c8ctl cluster stop"';
+  const RetryStop = retryStop.charAt(0).toUpperCase() + retryStop.slice(1);
 
   // A partial stop is still a FAILED stop: if any recorded PID is confirmed
   // alive after reaping, the cluster may still hold its ports, so a fresh start
   // would collide. Surface it as an error (the record was retained above) so
   // the CLI exits non-zero and the user retries, rather than reporting success
   // while an orphan lingers (#560).
+  // Every other group that survived, so the unverified-identity error below
+  // does not hide them or their own recovery step.
+  const otherSurvivors = (unverified) => {
+    const verified = remainingPids.filter((pid) => !unverified.includes(pid));
+    const pidfileOnly = unverifiedPidfilePids.filter((pid) => !unverified.includes(pid));
+    let text = '';
+    if (verified.length > 0) {
+      text += ` Also still running: ${verified.length} recorded cluster ${plural(verified.length, 'process', 'processes')} (${pidList(verified)}); ${retryStop}.`;
+    }
+    if (pidfileOnly.length > 0) {
+      text += ` Also still running: ${pidfileProcesses(pidfileOnly)} with no c8ctl start record proving ownership (${pidList(pidfileOnly)}); verify and stop them manually: ${manualKillCommand(pidfileOnly)}.${stalePidfileHint(cacheDir, pidfileOnly)}`;
+    }
+    return text;
+  };
   if (remainingPids.length > 0) {
+    const unverified = unverifiedMarkerPids(cacheDir, remainingPids, { includeUnsigned: psUnavailable });
+    if (unverified.length > 0) {
+      throw new Error(
+        `Stop incomplete: ${unverified.length} recorded cluster ${plural(unverified.length, 'process was', 'processes were')} ` +
+          `not signalled because ${plural(unverified.length, 'its', 'their')} identity could not be verified on this host ` +
+          `(${pidList(unverified)}). c8ctl never signals a process it cannot verify as its own. Check that ` +
+          `${plural(unverified.length, 'it is', 'they are')} Camunda (${manualInspectCommand(unverified)}) and, if so, ` +
+          `stop ${plural(unverified.length, 'it', 'them')} manually: ${manualKillCommand(unverified)}. If this shell is ` +
+          'sandboxed (ps cannot run here), run the check from a normal terminal.' +
+          otherSurvivors(unverified) +
+          `${lastErrorMessage}${purgeHint()}`,
+      );
+    }
     const remainingPidfilePids = [
       ...new Set(
         livePidfileSurvivors(persistedRecord)
@@ -4482,14 +4726,14 @@ function throwIfStopIncomplete({
     if (remainingPidfilePids.length === remainingPids.length) {
       throw new Error(
         `Stop incomplete: ${pidfileProcesses(remainingPidfilePids)} still running (${pidList(remainingPidfilePids)}). ` +
-          `The durable PID record was kept — retry with "c8ctl cluster stop".${lastErrorMessage}${purgeHint()}`,
+          `The durable PID record was kept — ${retryStop}.${lastErrorMessage}${purgeHint()}`,
       );
     }
     throw new Error(
       `Stop incomplete: ${remainingPids.length} recorded cluster process${
         remainingPids.length === 1 ? '' : 'es'
       } could not be confirmed stopped (PID${remainingPids.length === 1 ? '' : 's'}: ${remainingPids.join(', ')}). ` +
-        'The durable PID record was kept — retry with "c8ctl cluster stop".',
+        `The durable PID record was kept — ${retryStop}.`,
     );
   }
   if (unverifiedPidfilePids.length > 0) {
@@ -4502,7 +4746,7 @@ function throwIfStopIncomplete({
     const survivorPids = pidfileSurvivors.map(({ pid }) => pid);
     throw new Error(
       `Stop incomplete: ${pidfileProcesses(survivorPids)} still running (${pidList(survivorPids)}). ` +
-        `Retry with "c8ctl cluster stop".${lastErrorMessage}`,
+        `${RetryStop}.${lastErrorMessage}`,
     );
   }
 }
@@ -4512,8 +4756,8 @@ function throwIfStopIncomplete({
  * pidfile survivors belong to other installs. Only return a purge target
  * when every stopped process identity points to the same version.
  */
-function stoppedPurgeVersion(stoppedVersion, stopCandidates) {
-  const stoppedVersions = new Set(stoppedVersion ? [stoppedVersion] : []);
+function stoppedPurgeVersion(stoppedVersion, stopCandidates, involvedVersions = new Set()) {
+  const stoppedVersions = new Set([...(stoppedVersion ? [stoppedVersion] : []), ...involvedVersions]);
   for (const candidate of stopCandidates) {
     if (recordedPidStatus(candidate.pid, candidate.signature) === 'stale') {
       stoppedVersions.add(candidate.version);

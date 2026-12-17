@@ -12,6 +12,11 @@
  * runs the files `tests/utils/shard-plan.ts` assigns to that shard, using the
  * per-file durations in `tests/unit/test-durations.json`.
  *
+ * It runs `os.availableParallelism()` files at once unless `--test-concurrency`
+ * is passed, and stops a file that runs longer than
+ * `C8CTL_TEST_FILE_TIMEOUT_MS` (default 20 min, `0` = off) with its name
+ * (`tests/utils/file-timeout.ts`).
+ *
  * `--update-durations` rewrites that file from a JUnit report of a full run:
  *   node --experimental-strip-types --import ./tests/utils/isolate-user-data-dir.ts \
  *     --test --test-reporter=junit --test-reporter-destination=unit.xml tests/unit/*.test.ts
@@ -19,6 +24,7 @@
 
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join, relative, resolve } from "node:path";
 import {
 	type Durations,
@@ -26,6 +32,7 @@ import {
 	parseShard,
 	shardFiles,
 	splitRunnerArgs,
+	testConcurrencyArgs,
 } from "../tests/utils/shard-plan.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -122,13 +129,21 @@ if (files.length === 0) {
 	process.exit(0);
 }
 
+// `node --test` runs `availableParallelism() - 1` files at once by default,
+// which is one file at a time on a 2-core host; the files mostly wait on CLI
+// subprocesses, so use every available CPU unless the caller chose.
+const concurrencyFlags = testConcurrencyArgs(flags, availableParallelism());
+
 const result = spawnSync(
 	process.execPath,
 	[
 		"--experimental-strip-types",
 		"--import",
 		"./tests/utils/isolate-user-data-dir.ts",
+		"--import",
+		"./tests/utils/file-timeout.ts",
 		"--test",
+		...concurrencyFlags,
 		...flags,
 		...files,
 	],

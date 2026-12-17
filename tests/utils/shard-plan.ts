@@ -175,3 +175,15 @@ export function splitRunnerArgs(
 	}
 	return { namedFiles, flags, unknown, missingValues };
 }
+
+/**
+ * The `--test-concurrency` argument the runner adds: every available CPU,
+ * unless the caller already passed `--test-concurrency` (either form).
+ */
+export function testConcurrencyArgs(flags: string[], cpus: number): string[] {
+	const chosen = flags.some(
+		(flag) =>
+			flag === "--test-concurrency" || flag.startsWith("--test-concurrency="),
+	);
+	return chosen ? [] : [`--test-concurrency=${Math.max(1, cpus)}`];
+}

@@ -440,3 +440,32 @@ describe("field-level addedInVersion through the CLI", () => {
 		assert.ok(!urls.some((u) => u.endsWith("/topology")), urls.join(", "));
 	});
 });
+
+describe("body-flag nullability of cached field trees", () => {
+	test("a field tree states nullable; one cached without it stays unknown", () => {
+		const [op] = withSpecMetadataDocs([OPERATION], SCHEMAS);
+		assert.ok(
+			op.requestBodyFields?.every((f) => typeof f.nullable === "boolean"),
+		);
+		const legacy = {
+			...op,
+			requestBodyFields: op.requestBodyFields?.map(
+				({ nullable: _, ...f }) => f,
+			),
+		};
+		const [fresh] = createApiCatalog({
+			namespace: "test-api",
+			operations: [op],
+		}).commands();
+		const [cached] = createApiCatalog({
+			namespace: "test-api",
+			operations: [legacy],
+		}).commands();
+		assert.strictEqual(
+			fresh.bodyFlags.find((f) => f.flag === "colour")?.nullable,
+			false,
+		);
+		// Unknown nullability: the flag keeps accepting null, as before.
+		assert.ok(cached.bodyFlags.every((f) => f.nullable === undefined));
+	});
+});

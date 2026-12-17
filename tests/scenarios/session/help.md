@@ -110,15 +110,17 @@ c8 help completion --output text
 c8ctl completion - Generate shell completion script
 ```
 
-### manual: Help for an unknown topic fails
+### Help for an unknown topic fails
 
 ```sh
 c8 help nosuch
 ```
 
-The command prints `No detailed help available for: nosuch` and exits with
-code 1, as other unknown commands do. Known bug: it exits with code 0
-(https://github.com/camunda/c8ctl/issues/1255).
+exit: 1
+
+```expect contains stderr
+No detailed help available for: nosuch
+```
 
 ## JSON
 
@@ -190,7 +192,9 @@ Invalid --output value: yaml. Use "json" or "text".
 c8 help constructor
 ```
 
-```expect contains
+exit: 1
+
+```expect contains stderr
 No detailed help available for: constructor
 ```
 

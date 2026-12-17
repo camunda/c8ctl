@@ -141,7 +141,12 @@ c8ctl cluster-api deployment create --file order.bpmn --file order.dmn
 Call Camunda Hub:
 
 ```bash
-export CAMUNDA_HUB_ADDRESS=https://hub.example.com
+export CAMUNDA_HUB_ADDRESS=https://hub.camunda.io
+# The organization API client block from Console (Organization management > API):
+export CAMUNDA_CONSOLE_CLIENT_ID=<client id>
+export CAMUNDA_CONSOLE_CLIENT_SECRET=<client secret>
+export CAMUNDA_OAUTH_URL=https://login.cloud.camunda.io/oauth/token
+export CAMUNDA_CONSOLE_OAUTH_AUDIENCE=api.cloud.camunda.io
 c8ctl hub workspaces search --body '{}'
 c8ctl hub workspace get <workspaceKey>
 ```
@@ -172,17 +177,32 @@ The tenant resolves as described in [Tenant resolution](getting-started.md#tenan
 
 ### `hub`
 
-`hub` does not use profiles or the session. It reads the Hub SDK's environment variables:
+`hub` does not use profiles or the session. It reads the Hub SDK's environment variables. Hub's SaaS Public API needs an **organization API client**. Create one in Console under Organization management > API and export the block Console shows. Plain `NAME=value` assignments stay in the shell and are not seen by `c8ctl`: use `export` (as below) or prefix a single command (`CAMUNDA_HUB_ADDRESS=https://hub.camunda.io ... c8ctl hub ...`). When `CAMUNDA_HUB_ADDRESS` is not set, `hub` prints the address it falls back to on stderr:
+
+```bash
+export CAMUNDA_HUB_ADDRESS=https://hub.camunda.io
+export CAMUNDA_CONSOLE_CLIENT_ID=<client id>
+export CAMUNDA_CONSOLE_CLIENT_SECRET=<client secret>
+export CAMUNDA_OAUTH_URL=https://login.cloud.camunda.io/oauth/token
+export CAMUNDA_CONSOLE_BASE_URL=https://api.cloud.camunda.io   # the Console API, not Hub; ignored
+export CAMUNDA_CONSOLE_OAUTH_AUDIENCE=api.cloud.camunda.io
+```
 
 | Variable | Purpose |
 | --- | --- |
-| `CAMUNDA_HUB_ADDRESS` | Hub address; `/api/v2` is appended. Defaults to `http://localhost:8088`. |
+| `CAMUNDA_HUB_ADDRESS` | Hub address; `/api/v2` is appended. Defaults to `http://localhost:8088`. SaaS Hub is `https://hub.camunda.io`. |
 | `CAMUNDA_HUB_ADDRESS_EXACT` | Set to `true` to use the address as given, without appending `/api/v2`. |
-| `CAMUNDA_CLIENT_ID`, `CAMUNDA_CLIENT_SECRET` | API client credentials (OAuth client credentials grant). |
+| `CAMUNDA_CONSOLE_CLIENT_ID`, `CAMUNDA_CONSOLE_CLIENT_SECRET` | Organization API client from Console. Used in preference to `CAMUNDA_CLIENT_*`. |
+| `CAMUNDA_CONSOLE_OAUTH_AUDIENCE` | Token audience for the Console client (an explicit `CAMUNDA_HUB_TOKEN_AUDIENCE` wins). |
+| `CAMUNDA_CLIENT_ID`, `CAMUNDA_CLIENT_SECRET` | Fallback API client credentials, used when no Console client is set (for example on Self-Managed). |
 | `CAMUNDA_OAUTH_URL` | Token endpoint. |
 | `CAMUNDA_HUB_TOKEN_AUDIENCE` | Token audience. |
 
-A `401` response means Hub did not accept the credentials. A `403` means the API client lacks access.
+The Hub SDK chooses the credential set as a whole: with both `CAMUNDA_CONSOLE_CLIENT_ID` and `CAMUNDA_CONSOLE_CLIENT_SECRET` set it uses the Console client; with neither it uses `CAMUNDA_CLIENT_*` as before. Setting only one of the Console pair is a configuration error. Cluster commands read only `CAMUNDA_CLIENT_*` and ignore the Console set, so one shell can hold a cluster client and an organization client at the same time. `--verbose` names the set `hub` used, never its values.
+
+`CAMUNDA_CONSOLE_BASE_URL` is the Console API and is never used as the Hub address: when it is set and `CAMUNDA_HUB_ADDRESS` is not, `hub` fails and says so.
+
+A `401` response means Hub did not accept the credentials; on SaaS, a cluster API client does not work for Hub. A `403` means the API client lacks access.
 
 ## Errors
 

@@ -21,6 +21,7 @@ import {
 	planShards,
 	shardFiles,
 	splitRunnerArgs,
+	testConcurrencyArgs,
 } from "../utils/shard-plan.ts";
 
 const UNIT_DIR = join(import.meta.dirname);
@@ -315,5 +316,30 @@ describe("unit test shard plan", () => {
 		);
 		assert.strictEqual(result.status, 2, result.stdout + result.stderr);
 		assert.match(result.stderr, /Not a unit test file.*never-run/);
+	});
+});
+
+describe("runner test concurrency", () => {
+	test("defaults to every available CPU", () => {
+		assert.deepStrictEqual(testConcurrencyArgs([], 8), [
+			"--test-concurrency=8",
+		]);
+		assert.deepStrictEqual(testConcurrencyArgs(["--test-only"], 2), [
+			"--test-concurrency=2",
+		]);
+		assert.deepStrictEqual(testConcurrencyArgs([], 0), [
+			"--test-concurrency=1",
+		]);
+	});
+
+	test("keeps an explicit --test-concurrency in either form", () => {
+		assert.deepStrictEqual(
+			testConcurrencyArgs(["--test-concurrency=3"], 8),
+			[],
+		);
+		assert.deepStrictEqual(
+			testConcurrencyArgs(["--test-concurrency", "3"], 8),
+			[],
+		);
 	});
 });

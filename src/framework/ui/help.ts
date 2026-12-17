@@ -1033,8 +1033,8 @@ export function showVerbResources(verb: string): void {
 
 /** The text answer for a help topic that names no command. */
 function showGenericVerbHelp(verb: string): void {
-	console.log(`\nNo detailed help available for: ${verb}`);
-	console.log('Run "c8ctl help" for general usage information.');
+	console.error(`\nNo detailed help available for: ${verb}`);
+	console.error('Run "c8ctl help" for general usage information.');
 }
 
 /**
@@ -1498,9 +1498,11 @@ export async function showCommandHelp(
 			description: `No detailed help available for: ${command}`,
 			next: [jsonHelpCommand([])],
 		} satisfies HelpLevelJson);
+		process.exitCode = 1;
 		return;
 	}
 	showGenericVerbHelp(command);
+	process.exitCode = 1;
 }
 
 // ─── Generated API commands (cluster-api, hub) ───────────────────────────────
@@ -1811,7 +1813,7 @@ function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
 		);
 		for (const f of c.bodyFlags) {
 			lines.push(
-				`    --${f.flag} <${f.json ? "json" : f.type}>${f.required ? " (required)" : ""}  ${f.type}${sinceText(catalog, f.addedInVersion)}${f.description ? `  ${firstLine(f.description)}` : ""}`,
+				`    --${f.flag} <${f.type === "union" ? "json|string" : f.json ? "json" : f.type}>${f.required ? " (required)" : ""}  ${f.type}${sinceText(catalog, f.addedInVersion)}${f.description ? `  ${firstLine(f.description)}` : ""}`,
 			);
 			for (const [path, version] of nestedVersionsOf(c, f.field)) {
 				lines.push(`        ${path}${sinceText(catalog, version)}`);
@@ -1992,9 +1994,14 @@ export function showHubHelp(
 		{
 			title: "Call any Camunda Hub Public API operation",
 			notes: [
-				"Hub is configured by environment variables: CAMUNDA_HUB_ADDRESS, and",
-				"API client credentials (CAMUNDA_CLIENT_ID, CAMUNDA_CLIENT_SECRET,",
-				"CAMUNDA_OAUTH_URL, CAMUNDA_HUB_TOKEN_AUDIENCE).",
+				"Hub is configured by environment variables: CAMUNDA_HUB_ADDRESS",
+				"(SaaS: https://hub.camunda.io) and an organization API client. Paste",
+				"the block from Console's Organization > API page:",
+				"CAMUNDA_CONSOLE_CLIENT_ID, CAMUNDA_CONSOLE_CLIENT_SECRET,",
+				"CAMUNDA_OAUTH_URL, CAMUNDA_CONSOLE_OAUTH_AUDIENCE. It is used in",
+				"preference to CAMUNDA_CLIENT_ID/SECRET (with CAMUNDA_HUB_TOKEN_AUDIENCE),",
+				"which cluster commands keep using. CAMUNDA_CONSOLE_BASE_URL is the",
+				"Console API, not Hub. --verbose names the credential set used.",
 			],
 		},
 		options,

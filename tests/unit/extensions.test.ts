@@ -175,6 +175,8 @@ describe("extension request bodies: only bodies --body can build get commands", 
 				Any: {},
 				Obj: { type: "object" },
 				ReadOnly: { type: "string", readOnly: true },
+				Never: false,
+				NeverRef: { $ref: "#/components/schemas/Never" },
 				Cycle: { not: { $ref: "#/components/schemas/Cycle" } },
 				Items: { type: "array", items: { $ref: "#/components/schemas/Item" } },
 				// Each level references its predecessor twice: uncached, `not`
@@ -751,6 +753,38 @@ describe("extension request bodies: only bodies --body can build get commands", 
 					}),
 				},
 			},
+			"/required-false-ref": {
+				post: {
+					operationId: "requiredFalseRef",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: { id: { $ref: "#/components/schemas/NeverRef" } },
+								required: ["id"],
+							},
+						},
+					}),
+				},
+			},
+			"/min-over-closed-false-ref": {
+				post: {
+					operationId: "minOverClosedFalseRef",
+					...body({
+						"application/json": {
+							schema: {
+								type: "object",
+								properties: {
+									a: {},
+									b: { $ref: "#/components/schemas/Never" },
+								},
+								additionalProperties: false,
+								minProperties: 2,
+							},
+						},
+					}),
+				},
+			},
 			"/min-over-max": {
 				post: {
 					operationId: "minOverMax",
@@ -899,6 +933,8 @@ describe("extension request bodies: only bodies --body can build get commands", 
 			readOnlyRequiredMaxRef: true,
 			emptyPropsOpenRequired: true,
 			requiredFalse: false,
+			requiredFalseRef: false,
+			minOverClosedFalseRef: false,
 			minOverMax: false,
 			minOverClosed: false,
 			oneOfOverlap: false,
@@ -915,6 +951,7 @@ describe("extension request bodies: only bodies --body can build get commands", 
 		);
 		assert.strictEqual(visible.refSibling30, false);
 		assert.strictEqual(visible.jsonObject, true);
+		assert.strictEqual(visible.requiredFalseRef, false);
 	});
 
 	test("shared references are evaluated once, not exponentially", async () => {
@@ -1744,6 +1781,178 @@ describe("extension lifecycle through the CLI", () => {
 		);
 	});
 
+	test("body field flags: empty strings, unions, body-bound positionals", async () => {
+		servedSpec = widgetSpec(undefined, {
+			"/labels": {
+				post: {
+					operationId: "createLabel",
+					"x-cli": { command: ["labels", "create"], positional: ["name"] },
+					requestBody: {
+						content: {
+							"*/*": {
+								schema: {
+									type: "object",
+									required: ["name"],
+									properties: {
+										name: { type: "string" },
+										note: { type: "string" },
+										size: { type: "integer" },
+										value: { oneOf: [{ type: "string" }, { type: "integer" }] },
+										count: { oneOf: [{ type: "integer" }, { type: "null" }] },
+										tag: { type: ["string", "null"] },
+										ref: {
+											allOf: [
+												{ type: "integer", nullable: true },
+												{ description: "A nullable member" },
+											],
+										},
+										nested: {
+											anyOf: [
+												{ type: "integer" },
+												{ anyOf: [{ type: "boolean" }, { type: "null" }] },
+											],
+										},
+										meta: { type: "object", nullable: true },
+										opts: { type: "object" },
+										anything: {},
+										choice: { enum: [null, "x"] },
+										nothing: { const: null },
+										either: { oneOf: [{ type: "integer" }, { enum: [null] }] },
+										closed: { enum: ["x", "y"] },
+										fixed: { const: "x" },
+										picky: { type: ["object", "null"], enum: [{ a: 1 }] },
+										negated: { not: { type: "string" } },
+										notnull: { not: { type: ["string", "null"] } },
+										shapednot: {
+											properties: { a: {} },
+											not: { type: "string" },
+										},
+										truthy: true,
+										allyes: { allOf: [true, {}] },
+									},
+								},
+							},
+						},
+					},
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		});
+		await ok(
+			"extension",
+			"add",
+			"widgets",
+			"--spec",
+			`http://127.0.0.1:${port}/spec.json`,
+		);
+		const cases: [args: string[], body: Record<string, unknown>][] = [
+			[["red"], { name: "red" }],
+			[["red", "--note", ""], { name: "red", note: "" }],
+			[["red", "--value", "abc"], { name: "red", value: "abc" }],
+			[["red", "--value", "7"], { name: "red", value: 7 }],
+			[["red", "--value", '"7"'], { name: "red", value: "7" }],
+			[["red", "--value", ""], { name: "red", value: "" }],
+			[["red", "--count", "3"], { name: "red", count: 3 }],
+			// A string field given the text "null" sends the string, never JSON null.
+			[["red", "--note", "null"], { name: "red", note: "null" }],
+			[["red", "--tag", "null"], { name: "red", tag: "null" }],
+			[["red", "--ref", "4"], { name: "red", ref: 4 }],
+			// A nullable JSON field takes JSON null.
+			[["red", "--meta", "null"], { name: "red", meta: null }],
+			[["red", "--meta", '{"a":1}'], { name: "red", meta: { a: 1 } }],
+			// An unconstrained schema, or an enum or const holding null, takes it.
+			[["red", "--anything", "null"], { name: "red", anything: null }],
+			[["red", "--choice", "null"], { name: "red", choice: null }],
+			[["red", "--nothing", "null"], { name: "red", nothing: null }],
+			[["red", "--either", "null"], { name: "red", either: null }],
+			// A negation that refuses null, and boolean `true` schemas, take it.
+			[["red", "--negated", "null"], { name: "red", negated: null }],
+			[["red", "--truthy", "null"], { name: "red", truthy: null }],
+			[["red", "--allyes", "null"], { name: "red", allyes: null }],
+			// JSON input carries null to a nullable scalar field.
+			[["red", "--body", '{"count":null}'], { name: "red", count: null }],
+			// The positional fills its body field, over --body.
+			[["red", "--body", '{"name":"blue","size":1}'], { name: "red", size: 1 }],
+		];
+		for (const [args, body] of cases) {
+			await ok("widgets", "labels", "create", ...args);
+			const sent = requests.at(-1);
+			assert.strictEqual(sent?.url, "/api/labels", args.join(" "));
+			assert.deepStrictEqual(
+				JSON.parse(sent?.body ?? ""),
+				body,
+				args.join(" "),
+			);
+		}
+		// An empty value is still refused where it cannot be one.
+		const before = requests.length;
+		const rejected = await run(
+			"widgets",
+			"labels",
+			"create",
+			"red",
+			"--size",
+			"",
+		);
+		assert.strictEqual(rejected.status, 1);
+		assert.match(rejected.stderr, /--size needs a value/);
+		assert.strictEqual(requests.length, before, "nothing is sent");
+		// JSON null is refused where the schema does not allow it, and the
+		// text "null" is not JSON null for a scalar field.
+		for (const [flag, message] of [
+			["--opts", /--opts does not take null/],
+			["--value", /--value does not take null/],
+			["--count", /--count must be a integer/],
+			["--ref", /--ref must be a integer/],
+			["--closed", /--closed does not take null/],
+			["--fixed", /--fixed does not take null/],
+			["--picky", /--picky does not take null/],
+			["--notnull", /--notnull does not take null/],
+			["--shapednot", /--shapednot does not take null/],
+		] as const) {
+			const res = await run("widgets", "labels", "create", "red", flag, "null");
+			assert.strictEqual(res.status, 1, flag);
+			assert.match(res.stderr, message, flag);
+			assert.strictEqual(requests.length, before, `${flag}: nothing is sent`);
+		}
+		// A body flag given without a value is a usage error, never "".
+		for (const flag of ["--note", "--value", "--size", "--tag"]) {
+			const valueless = await run("widgets", "labels", "create", "red", flag);
+			assert.strictEqual(valueless.status, 1, flag);
+			assert.match(valueless.stderr, /needs a value/, flag);
+			assert.strictEqual(requests.length, before, `${flag}: nothing is sent`);
+		}
+		// The positional's field is not offered as a flag too.
+		const help = await json("widgets", "labels", "create", "--help");
+		const [entry] = JSON.parse(help.stdout).commands;
+		assert.deepStrictEqual(
+			entry.bodyFields.map((f: { flag: string }) => f.flag),
+			[
+				"note",
+				"size",
+				"value",
+				"count",
+				"tag",
+				"ref",
+				"nested",
+				"meta",
+				"opts",
+				"anything",
+				"choice",
+				"nothing",
+				"either",
+				"closed",
+				"fixed",
+				"picky",
+				"negated",
+				"notnull",
+				"shapednot",
+				"truthy",
+				"allyes",
+			],
+		);
+	});
+
 	test("body field flags merge into the body; --body wins (#1192)", async () => {
 		servedSpec = widgetSpec(undefined, {
 			"/gadgets": {
@@ -1827,6 +2036,9 @@ describe("extension lifecycle through the CLI", () => {
 			["--size", "9007199254740993"],
 			["--size", "99999999999999999999999"],
 			["--size", "-9007199254740993"],
+			// Boundary: one past ±Number.MAX_SAFE_INTEGER.
+			["--size", "9007199254740992"],
+			["--size", "-9007199254740992"],
 			["--body", '{"name":"b","size":2251799813686031123}'],
 			["--tags", "[9007199254740993]"],
 			["--body", '{"name":"b","size":9007199254740993.0}'],
@@ -1849,7 +2061,24 @@ describe("extension lifecycle through the CLI", () => {
 			);
 			assert.strictEqual(rejected.status, 1, args.join(" "));
 			assert.match(rejected.stderr, /outside the range c8ctl can send exactly/);
+			assert.match(
+				rejected.stderr,
+				/beyond ±9007199254740991 only with at most 15 significant digits/,
+			);
 			assert.strictEqual(requests.length, before, "nothing is sent");
+		}
+		// Boundary: ±Number.MAX_SAFE_INTEGER and one inside are sent exactly.
+		for (const edge of [
+			"-9007199254740991",
+			"9007199254740990",
+			"-9007199254740990",
+		]) {
+			await ok("widgets", "gadgets", "create", "--name", "a", "--size", edge);
+			assert.strictEqual(
+				JSON.parse(requests.at(-1)?.body ?? "").size,
+				Number(edge),
+				edge,
+			);
 		}
 		await ok(
 			"widgets",

@@ -1,3 +1,5 @@
+import { isMultipartBody } from "../shared/media-type.ts";
+
 /**
  * A generated command catalogue: one command per API operation, read from an
  * SDK's spec metadata.
@@ -98,6 +100,8 @@ export interface ApiSchemaField {
 	readonly description?: string;
 	/** The earliest server version with the field, when the spec states it. */
 	readonly addedInVersion?: string;
+	/** True when the field also takes JSON `null`. */
+	readonly nullable?: boolean;
 	readonly fields?: readonly ApiSchemaField[];
 }
 
@@ -116,6 +120,11 @@ export interface ApiBodyFlag {
 	readonly type: string;
 	readonly required: boolean;
 	readonly description?: string;
+	/**
+	 * Whether the field also takes JSON `null`; undefined when unknown (a
+	 * field tree cached before it was recorded), which accepts null.
+	 */
+	readonly nullable?: boolean;
 	/** True when the flag takes JSON (objects, arrays, unions). */
 	readonly json: boolean;
 	/** The earliest server version with the field, when the spec states it. */
@@ -300,6 +309,9 @@ function bodyFlagsOf(
 			type: f.type,
 			required: f.required,
 			...(f.description && { description: f.description }),
+			// Unknown (undefined) for a field tree cached before nullability
+			// was recorded: such a flag keeps accepting null, as before.
+			...(f.nullable !== undefined && { nullable: f.nullable }),
 			json: !SCALAR_TYPES.has(f.type),
 			...(f.addedInVersion && { addedInVersion: f.addedInVersion }),
 		});
@@ -327,16 +339,25 @@ function toCommand(
 		op.queryParams.map((q) => q.name),
 		reserved,
 	);
-	const multipart = op.requestBodyContentTypes.some((t) =>
-		t.startsWith("multipart/"),
-	);
+	const multipart = isMultipartBody(op.requestBodyContentTypes);
 	const bodyFlags =
 		op.hasRequestBody && !multipart && op.requestBodyFields
 			? bodyFlagsOf(
 					op.requestBodyFields,
 					reserved,
 					new Set([...queryFlags, ...fileFields.map((f) => f.flag)]),
-				).filter((f) => SAFE_FLAG.test(f.flag))
+					// A body field bound to a positional is filled by it, not a
+					// flag; a positional that fills a path or query parameter
+					// leaves a body field of the same name to its flag.
+				).filter(
+					(f) =>
+						SAFE_FLAG.test(f.flag) &&
+						!(
+							cli.positional.includes(f.field) &&
+							!op.path.includes(`{${f.field}}`) &&
+							!op.queryParams.some((q) => q.name === f.field)
+						),
+				)
 			: [];
 	const bodyFieldVersions = op.requestBodyFields
 		? fieldVersions(

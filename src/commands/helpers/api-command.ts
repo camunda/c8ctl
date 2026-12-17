@@ -98,8 +98,10 @@ function readUserFile(path: string, field: string): Buffer {
 }
 
 /**
- * `JSON.parse` that refuses an integer literal JavaScript cannot represent
- * exactly (beyond Number.MAX_SAFE_INTEGER), instead of rounding it.
+ * `JSON.parse` that refuses an integer literal c8ctl cannot send exactly,
+ * instead of rounding it: one beyond ±Number.MAX_SAFE_INTEGER written with
+ * more than 15 significant digits, or one that overflows (see
+ * `losesIntegerPrecision`). The bound is Number.MAX_SAFE_INTEGER, not int64.
  */
 function parseExactJson(text: string, field: string): unknown {
 	const reviver = (
@@ -168,7 +170,7 @@ class UnsafeIntegerError extends Error {
 }
 
 function unsafeIntegerMessage(where: string, digits: string): string {
-	return `${where}: ${digits} is not finite or is outside the range c8ctl can send exactly (±${Number.MAX_SAFE_INTEGER})`;
+	return `${where}: ${digits} is not finite or is outside the range c8ctl can send exactly (beyond ±${Number.MAX_SAFE_INTEGER} only with at most 15 significant digits)`;
 }
 
 /** Parse `--body`: inline JSON, or `@<path>` to read JSON from a file. */
@@ -254,6 +256,8 @@ function nameMap(): Record<string, unknown> {
 
 /** The value of a body field flag, parsed by the field's type. */
 function bodyFlagValue(f: ApiBodyFlag, raw: string): unknown {
+	// A scalar flag never turns the text `null` into JSON null: a string
+	// field gets the string "null". JSON null comes only from JSON input.
 	if (f.type === "string") return raw;
 	if (f.type === "integer" || f.type === "number") {
 		const pattern =
@@ -274,7 +278,23 @@ function bodyFlagValue(f: ApiBodyFlag, raw: string): unknown {
 		if (raw === "false") return false;
 		throw invalid(`--${f.flag} must be true or false`, f.flag);
 	}
-	return parseExactJson(raw, f.flag);
+	if (f.type === "union") {
+		// A union may take a plain string: a value that is not JSON is sent
+		// as one, and the cluster validates it against the variants.
+		try {
+			JSON.parse(raw);
+		} catch {
+			return raw;
+		}
+	}
+	const parsed = parseExactJson(raw, f.flag);
+	// JSON null is refused only where the schema is known to refuse it; a
+	// flag from a field tree cached before nullability was recorded keeps
+	// accepting it.
+	if (parsed === null && f.nullable === false) {
+		throw invalid(`--${f.flag} does not take null`, f.flag);
+	}
+	return parsed;
 }
 
 /** The body fields given as flags, or undefined when none is. */
@@ -286,7 +306,11 @@ function bodyFlagValues(
 	for (const f of command.bodyFlags) {
 		const value = own(values, f.flag);
 		if (value === undefined) continue;
-		if (typeof value !== "string" || value === "") {
+		// An empty string is a value of a string field, not a missing one.
+		if (
+			typeof value !== "string" ||
+			(value === "" && f.type !== "string" && f.type !== "union")
+		) {
 			throw invalid(`--${f.flag} needs a value`, f.flag);
 		}
 		fields ??= nameMap();
