@@ -29,6 +29,11 @@ paths:
       summary: Cancel a run
       x-cli:
         audience: operator
+      parameters:
+        - name: force
+          in: query
+          schema:
+            type: boolean
       responses:
         "204":
           description: cancelled

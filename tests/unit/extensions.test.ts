@@ -1381,6 +1381,40 @@ describe("extension lifecycle through the CLI", () => {
 			assert.match(text, /ops run cancel.*\[operator\]/);
 		});
 
+		test("--operator JSON help links keep --operator", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const root: { next: string[] } = JSON.parse(
+				(await ok("ops", "--help", "--json", "--operator")).stdout,
+			);
+			assert.ok(root.next.includes("c8ctl ops run --help --json --operator"));
+			const resource: { next: string[]; commands: unknown[] } = JSON.parse(
+				(await ok("ops", "run", "--help", "--json", "--operator")).stdout,
+			);
+			assert.strictEqual(resource.commands.length, 2);
+			assert.ok(
+				resource.next.includes("c8ctl ops run cancel --help --json --operator"),
+			);
+			const plain: { next: string[] } = JSON.parse(
+				(await ok("ops", "--help", "--json")).stdout,
+			);
+			assert.ok(plain.next.every((n) => !n.includes("--operator")));
+		});
+
+		test("a public operation rejects a flag only an operator operation has", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const result = await run(
+				"ops",
+				"runs",
+				"search",
+				"--force",
+				"true",
+				"--dry-run",
+			);
+			assert.match(`${result.stdout}${result.stderr}`, /force/);
+			assert.strictEqual(result.status, 1);
+			assert.deepStrictEqual(requests, []);
+		});
+
 		test("a parameter named operator gets --query-operator, not the switch", async () => {
 			await ok("extension", "add", "ops", "--spec", AUDIENCE);
 			const result = await ok(

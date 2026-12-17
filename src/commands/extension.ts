@@ -506,7 +506,7 @@ export async function runExtensionCommand(
 		const result: CommandResult | undefined = await runApiCommand(
 			name,
 			{
-				catalog: extensionCatalog(extension, { operator }),
+				catalog: extensionCatalog(extension, { operator: true }),
 				showHelp: (logger, options) =>
 					showExtensionHelp(logger, extension, { ...options, operator }),
 				// The preview is shown, not sent: mask secrets in its URL.

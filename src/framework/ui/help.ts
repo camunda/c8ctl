@@ -1854,9 +1854,17 @@ export function showApiHelp(
 	{
 		words = [],
 		json = false,
-	}: { words?: readonly string[]; json?: boolean } = {},
+		linkFlags = [],
+	}: {
+		words?: readonly string[];
+		json?: boolean;
+		/** Flags the `next` links keep (e.g. `--operator`), so following them sees the same catalog. */
+		linkFlags?: readonly string[];
+	} = {},
 ): void {
 	const ns = catalog.namespace;
+	const link = (w: readonly string[]) =>
+		[jsonHelpCommand(w), ...linkFlags].join(" ");
 	const refreshed = refreshInfo(catalog);
 	const match = words.length > 0 ? catalog.find(words) : undefined;
 	const commands = match
@@ -1870,9 +1878,9 @@ export function showApiHelp(
 		const next = match
 			? []
 			: words.length > 0
-				? commands.map((c) => jsonHelpCommand([ns, ...c.command]))
+				? commands.map((c) => link([ns, ...c.command]))
 				: [...new Set(commands.map((c) => c.command[0]))].map((resource) =>
-						jsonHelpCommand([ns, resource]),
+						link([ns, resource]),
 					);
 		logger.json({
 			level: match ? "operation" : words.length > 0 ? "resource" : "verb",
@@ -2060,6 +2068,6 @@ export function showExtensionHelp(
 					: []),
 			],
 		},
-		rest,
+		{ ...rest, ...(operator && { linkFlags: ["--operator"] }) },
 	);
 }
