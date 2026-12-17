@@ -329,6 +329,37 @@ function readSnapshot(root: string, name: string): InstalledExtension {
 	return { manifest, operations: ops.map(withSafeCli) };
 }
 
+/**
+ * An extension whose cached operations differ from those its cached
+ * `spec.json` gives now (e.g. a cache from before operator-audience
+ * operations were always kept), with the operations rebuilt; undefined when
+ * they match or the spec cannot be read.
+ */
+async function withAllOperations(
+	root: string,
+	extension: InstalledExtension,
+): Promise<{ extension: InstalledExtension; specJson: string } | undefined> {
+	const gen = generationDir(root, extension.manifest.name);
+	let specJson: string;
+	let cached: unknown;
+	try {
+		specJson = readFileSync(join(gen, "spec.json"), "utf8");
+		cached = readJson(join(gen, "operations.json"));
+	} catch {
+		return undefined;
+	}
+	let operations: ApiSpecOperation[];
+	try {
+		operations = await specOperations(await parseSpecDocument(specJson), {
+			operator: true,
+		});
+	} catch {
+		return undefined;
+	}
+	if (JSON.stringify(operations) === JSON.stringify(cached)) return undefined;
+	return { extension: { manifest: extension.manifest, operations }, specJson };
+}
+
 function isMissingFile(error: unknown): boolean {
 	return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
@@ -973,6 +1004,14 @@ export async function updateExtension(
 		const m = extension.manifest;
 		const { changed, fetched } = await checkSpec(extension, input.profile, ctx);
 		if (!changed || !fetched.bytes) {
+			// A cache built before operator operations were always cached
+			// lacks their commands; rebuild them from the cached spec.
+			const migrated = await withAllOperations(root, extension);
+			if (migrated) {
+				throwIfCancelled(ctx);
+				commit(root, migrated.extension, migrated.specJson);
+				return { ...summarize(migrated.extension), updated: true };
+			}
 			return { ...summarize(extension), updated: false };
 		}
 		const { extension: next, specJson } = await build(

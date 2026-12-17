@@ -81,6 +81,9 @@ export function extensionCatalog(
 			operations: options.operator
 				? extension.operations
 				: extension.operations.filter((op) => !isOperatorOperation(op)),
+			// `--operator` is the opt-in switch: a parameter or body field of
+			// that name becomes `--query-operator` / `--body-operator`.
+			reservedFlags: ["operator"],
 			// The spec's own API versions, never Camunda's.
 			...(extension.manifest.apiTitle && {
 				versionProduct: extension.manifest.apiTitle,

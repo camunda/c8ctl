@@ -102,7 +102,7 @@ c8 extension add billing --spec ./extensions/billing.yaml
 ```
 
 ```expect contains
-Extension 'billing' added (3 commands). Run 'c8ctl billing --help' for the list
+Extension 'billing' added (4 commands). Run 'c8ctl billing --help' for the list
 ```
 
 ### The extension's commands are listed
@@ -135,10 +135,10 @@ exit: 1
 Extension 'billing' is already installed. Run 'c8ctl extension update billing' to refresh it, or remove it first.
 ```
 
-### add --force replaces it, with --operator and --base-url
+### add --force replaces it, with --base-url
 
-`--operator` adds the operations the spec marks `audience: operator`;
-`--base-url` overrides where requests go.
+`--base-url` overrides where requests go. (`--operator` is deprecated and
+has no effect: operator operations are always cached.)
 
 ```sh
 c8 extension add billing --spec ./extensions/billing.yaml --force --operator --base-url http://billing.example.com/api
@@ -194,14 +194,50 @@ c8 billing invoice create --amount 9007199254740991 --dry-run
 9007199254740991
 ```
 
-### The operator command is listed
+### The operator command is hidden without --operator
 
 ```sh
 c8 billing --help
 ```
 
+```expect not-contains
+Delete an invoice
+```
+
+```expect contains
+pass --operator to list and run them
+```
+
+### --operator lists the operator command
+
+```sh
+c8 billing --help --operator
+```
+
 ```expect contains
 Delete an invoice
+```
+
+### catalog --operator lists it too, marked
+
+```sh
+c8 catalog --namespace billing --resource invoice --operator
+```
+
+```expect contains
+[operator]
+```
+
+### The operator command is refused without --operator
+
+```sh
+c8 billing invoice delete 42 --dry-run
+```
+
+exit: 1
+
+```expect contains stderr
+pass --operator to run it
 ```
 
 ## Phase 3: list and update

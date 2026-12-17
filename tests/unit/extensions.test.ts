@@ -1380,6 +1380,55 @@ describe("extension lifecycle through the CLI", () => {
 				.stdout;
 			assert.match(text, /ops run cancel.*\[operator\]/);
 		});
+
+		test("a parameter named operator gets --query-operator, not the switch", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const result = await ok(
+				"ops",
+				"runs",
+				"search",
+				"--query-operator",
+				"alice",
+				"--operator",
+				"--dry-run",
+			);
+			assert.match(result.stdout, /operator=alice/);
+		});
+
+		test("update rebuilds a legacy cache without operator commands from the cached spec", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const extDir = join(dataDir, "extensions", "ops");
+			const gen = join(
+				extDir,
+				readFileSync(join(extDir, "current"), "utf8").trim(),
+			);
+			const opsPath = join(gen, "operations.json");
+			const legacy = JSON.parse(readFileSync(opsPath, "utf8")).map(
+				(op: { cli?: { audience?: string } | null }) =>
+					op.cli?.audience === "operator" ? { ...op, cli: null } : op,
+			);
+			writeFileSync(opsPath, JSON.stringify(legacy));
+			const before = await run(
+				"ops",
+				"run",
+				"cancel",
+				"r1",
+				"--operator",
+				"--dry-run",
+			);
+			assert.strictEqual(before.status, 1);
+
+			await ok("extension", "update", "ops");
+			const after = await ok(
+				"ops",
+				"run",
+				"cancel",
+				"r1",
+				"--operator",
+				"--dry-run",
+			);
+			assert.match(after.stdout, /"dryRun": true/);
+		});
 	});
 
 	test("a URL spec resolves a relative server against the spec URL", async () => {

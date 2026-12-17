@@ -9,6 +9,11 @@ paths:
     get:
       operationId: searchRuns
       summary: List runs
+      parameters:
+        - name: operator
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: ok
