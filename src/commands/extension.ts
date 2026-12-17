@@ -129,7 +129,28 @@ export const extensionAddCommand = defineCommand(
 	},
 );
 
-function row(s: ExtensionSummary): Record<string, unknown> {
+/** Fields that hold a single URL: redacted as one value, not as free text. */
+const URL_FIELDS = new Set(["spec", "baseUrl", "endpoint"]);
+
+/**
+ * `summary` with every credential masked: a URL field as a single value
+ * (`redactUrl`, which fails closed on whitespace in the userinfo), every
+ * other string as free text (`redactUrls`).
+ */
+function redactSummary(summary: ExtensionSummary): ExtensionSummary {
+	return JSON.parse(
+		JSON.stringify(summary, (k, v: unknown) =>
+			typeof v !== "string"
+				? v
+				: URL_FIELDS.has(k) && /^[a-z][a-z0-9+.-]*:\/\//i.test(v)
+					? redactUrl(v)
+					: redactUrls(v),
+		),
+	);
+}
+
+function row(summary: ExtensionSummary): Record<string, unknown> {
+	const s = redactSummary(summary);
 	// Spec-derived values (the server URL, a check error) are untrusted:
 	// strip terminal control sequences before they reach the table.
 	const clean = (v: unknown) =>
@@ -200,11 +221,7 @@ export const extensionListCommand = defineCommand(
 			// Every string goes through the same redaction as the table.
 			return {
 				kind: "get",
-				data: JSON.parse(
-					JSON.stringify(summaries, (_k, v: unknown) =>
-						typeof v === "string" ? redactUrls(v) : v,
-					),
-				),
+				data: summaries.map(redactSummary),
 			};
 		}
 		return {

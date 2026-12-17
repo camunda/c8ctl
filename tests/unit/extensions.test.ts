@@ -1384,6 +1384,32 @@ describe("extension lifecycle through the CLI", () => {
 		assert.match(catalogJson, /\\u001b\[31mRED/);
 	});
 
+	test("list masks credentials in base URLs with whitespace in the userinfo", async () => {
+		const cases = [
+			["e1", "https://alice:123 456@host.example/api", "123 456"],
+			["e2", "https://al ice:pw9@host.example/api", "al ice"],
+		] as const;
+		for (const [name, baseUrl] of cases) {
+			await ok(
+				"extension",
+				"add",
+				name,
+				"--spec",
+				`http://127.0.0.1:${port}/spec.json`,
+				"--base-url",
+				baseUrl,
+			);
+		}
+		const text = (await ok("extension", "list")).stdout;
+		const asJson = (await json("extension", "list")).stdout;
+		for (const [, , secret] of cases) {
+			assert.ok(!text.includes(secret), text);
+			assert.ok(!asJson.includes(secret), asJson);
+			assert.ok(!text.includes("pw9") && !asJson.includes("pw9"));
+		}
+		assert.match(text, /https:\/\/\*\*\*@host\.example\/api/);
+	});
+
 	test("list and add errors strip escape sequences from the spec's server URL", async () => {
 		const withServer = (url: string) =>
 			JSON.stringify({ ...JSON.parse(specJson()), servers: [{ url }] });
