@@ -5,7 +5,12 @@
  */
 
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
-import { clientFetchOf, isRecord, type Logger } from "../../core/index.ts";
+import {
+	clientFetchOf,
+	isRecord,
+	type Logger,
+	redactUrl,
+} from "../../core/index.ts";
 
 /**
  * Creates a custom fetch function that injects Camunda authentication headers
@@ -103,7 +108,13 @@ export function createCamundaFetch(
 			let cause: unknown = error instanceof Error ? error.cause : undefined;
 			while (cause != null) {
 				if (isRecord(cause) && cause.code === "ECONNREFUSED") {
-					const url = typeof input === "string" ? input : input.toString();
+					const rawUrl =
+						typeof input === "string"
+							? input
+							: input instanceof Request
+								? input.url
+								: input.toString();
+					const url = redactUrl(rawUrl);
 					throw new Error(
 						`Connection refused: Unable to connect to ${url}. Please verify the server is running and accessible.`,
 					);

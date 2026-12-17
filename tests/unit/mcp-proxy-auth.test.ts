@@ -201,6 +201,41 @@ describe("createCamundaFetch", () => {
 		);
 	});
 
+	test("redacts credentials and query token in ECONNREFUSED error message", async () => {
+		const mockCamundaClient = makeMockClient({
+			getAuthHeaders: async () => ({}),
+			getConfig: () => ({ restAddress: "http://localhost:8080" }),
+		});
+
+		global.fetch = async (
+			_input: string | URL | Request,
+			_init?: RequestInit,
+		) => {
+			throw new Error("fetch failed", {
+				cause: { code: "ECONNREFUSED" },
+			});
+		};
+
+		const customFetch = createCamundaFetch(mockCamundaClient, mockLogger);
+
+		await assert.rejects(
+			async () =>
+				await customFetch(
+					"http://u:s3cretPw@unreachable:9999/custom?tok=qTok123",
+					{},
+				),
+			(error: Error) => {
+				assert.ok(!error.message.includes("s3cretPw"), error.message);
+				assert.ok(!error.message.includes("qTok123"), error.message);
+				assert.match(
+					error.message,
+					/http:\/\/\*\*\*@unreachable:9999\/custom\?<redacted>/,
+				);
+				return true;
+			},
+		);
+	});
+
 	test("preserves other errors unchanged", async () => {
 		const mockCamundaClient = makeMockClient({
 			getAuthHeaders: async () => ({}),

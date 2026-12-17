@@ -19,6 +19,8 @@ import {
 	Logger,
 	type LogWriter,
 	normalizeToError,
+	redactUrl,
+	redactUrlsInText,
 } from "../core/index.ts";
 import { defineCommand, getVersion } from "../framework/index.ts";
 import {
@@ -30,6 +32,64 @@ import {
 
 /** Pending paginated listings tracked at once (oldest are dropped). */
 const MAX_PAGED_LISTINGS = 32;
+
+/**
+ * Create a clean Error containing only redacted name, message, and stack so
+ * unredacted causes or extra properties (such as `ERR_INVALID_URL`'s `input`)
+ * are never printed alongside the stack in `--verbose` mode.
+ */
+function createRedactedError(
+	error: Error,
+	knownUrls: readonly string[],
+): Error {
+	const redacted = new Error(redactUrlsInText(error.message, knownUrls));
+	redacted.name = error.name;
+	if (error.stack) {
+		redacted.stack = redactUrlsInText(error.stack, knownUrls);
+	}
+	return redacted;
+}
+
+/**
+ * Whether `value` is a URL the WHATWG parser accepts with a scheme, in any
+ * spelling (`HTTP:/host`, `http:host`, leading spaces), so noncanonical
+ * addresses cannot bypass redaction of their query or userinfo.
+ */
+function looksLikeUrl(value: string): boolean {
+	const trimmed = value.trim();
+	if (!/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return false;
+	// An HTTP(S)-scheme value, or any `scheme:/` value, is a URL even when
+	// unparseable (e.g. `http:/bad host`): redactUrl then prints its fallback.
+	if (/^(?:https?:|[a-z][a-z0-9+.-]*:\/)/i.test(trimmed)) return true;
+	try {
+		new URL(trimmed);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Recursively redact credential- or query-bearing URLs inside SDK transport
+ * log events emitted in `--verbose` mode (e.g. `config.hydrated`).
+ */
+function redactLogValue(value: unknown, knownUrls: readonly string[]): unknown {
+	if (typeof value === "string") {
+		if (/[@?#]/.test(value) && looksLikeUrl(value)) {
+			return redactUrl(value.trim(), "(redacted URL)");
+		}
+		return redactUrlsInText(value, knownUrls);
+	}
+	if (Array.isArray(value)) {
+		return value.map((item) => redactLogValue(item, knownUrls));
+	}
+	if (value !== null && typeof value === "object") {
+		return Object.fromEntries(
+			Object.entries(value).map(([k, v]) => [k, redactLogValue(v, knownUrls)]),
+		);
+	}
+	return value;
+}
 
 /**
  * MCP Proxy that bridges STDIO (local) to HTTP (remote) with Camunda authentication.
@@ -125,13 +185,27 @@ class McpProxy {
 		);
 	}
 
+	private knownUrls(): string[] {
+		const restAddress = this.camundaClient.getConfig().restAddress;
+		return restAddress ? [this.mcpRemoteUrl, restAddress] : [this.mcpRemoteUrl];
+	}
+
+	private redactText(text: string): string {
+		return redactUrlsInText(text, this.knownUrls());
+	}
+
+	private redactError(error: unknown): Error | undefined {
+		if (!(error instanceof Error)) return undefined;
+		return createRedactedError(error, this.knownUrls());
+	}
+
 	/**
 	 * Start the proxy server
 	 */
 	async start(): Promise<void> {
 		this.logger.info("Starting MCP proxy...");
 		this.logger.info(
-			`Connecting to remote MCP server at: ${this.mcpRemoteUrl}`,
+			`Connecting to remote MCP server at: ${redactUrl(this.mcpRemoteUrl)}`,
 		);
 
 		try {
@@ -167,8 +241,9 @@ class McpProxy {
 			// Connect server to STDIO transport
 			await this.mcpServer.connect(this.serverTransport);
 		} catch (error) {
+			const rawMessage = error instanceof Error ? error.message : String(error);
 			this.logger.error(
-				`Failed to start MCP proxy: ${error instanceof Error ? error.message : String(error)}`,
+				`Failed to start MCP proxy: ${this.redactText(rawMessage)}`,
 			);
 
 			if (error instanceof StreamableHTTPError && error.code === 404) {
@@ -198,8 +273,9 @@ class McpProxy {
 
 			this.logger.debug("MCP proxy stopped");
 		} catch (error) {
+			const rawMessage = error instanceof Error ? error.message : String(error);
 			this.logger.error(
-				`Error during shutdown: ${error instanceof Error ? error.message : String(error)}`,
+				`Error during shutdown: ${this.redactText(rawMessage)}`,
 			);
 		}
 	}
@@ -240,7 +316,7 @@ class McpProxy {
 				} catch (error) {
 					this.logger.error(
 						"Failed to forward tools/list",
-						error instanceof Error ? error : undefined,
+						this.redactError(error),
 					);
 					throw error;
 				}
@@ -261,7 +337,7 @@ class McpProxy {
 				} catch (error) {
 					this.logger.error(
 						`Failed to forward tools/call: ${request.params?.name}`,
-						error instanceof Error ? error : undefined,
+						this.redactError(error),
 					);
 					throw error;
 				}
@@ -328,8 +404,9 @@ class McpProxy {
 			await this.mcpServer?.server.sendToolListChanged();
 			return true;
 		} catch (error) {
+			const rawMessage = error instanceof Error ? error.message : String(error);
 			this.logger.debug(
-				`tools/list poll failed: ${error instanceof Error ? error.message : String(error)}`,
+				`tools/list poll failed: ${this.redactText(rawMessage)}`,
 			);
 			return false;
 		} finally {
@@ -384,6 +461,7 @@ export const mcpProxyCommand = defineCommand(
 		const mcpServerPath = allPositionals[0] ?? "/mcp/cluster";
 
 		let proxy: McpProxy | null = null;
+		const knownUrls: string[] = [];
 		try {
 			// Client creation resolves the cluster config (and validates
 			// CAMUNDA_AUTH_STRATEGY), so it must sit inside this try: a config
@@ -392,10 +470,17 @@ export const mcpProxyCommand = defineCommand(
 			const camundaClient = createClient(ctx.profile, {
 				log: {
 					transport: (evt) => {
-						logger.json(evt);
+						logger.json(redactLogValue(evt, knownUrls));
 					},
 				},
 			});
+			const restAddress = camundaClient.getConfig().restAddress;
+			if (restAddress) {
+				knownUrls.push(
+					restAddress,
+					normalizeRemoteMcpUrl(restAddress, mcpServerPath),
+				);
+			}
 			const pollIntervalMs = parsePollInterval(flags["poll-interval"]);
 			proxy = new McpProxy(
 				camundaClient,
@@ -420,7 +505,10 @@ export const mcpProxyCommand = defineCommand(
 				logger.info("MCP proxy started successfully");
 			});
 		} catch (error) {
-			const normalizedError = normalizeToError(error, "MCP proxy failed");
+			const normalizedError = createRedactedError(
+				normalizeToError(error, "MCP proxy failed"),
+				knownUrls,
+			);
 
 			if (proxy) await proxy.stop().catch(() => {});
 
