@@ -64,6 +64,25 @@ describe("CI workflows (#669)", () => {
 				`${file}: the pull retries 3 times`,
 			);
 			assert.match(pullStep, /sleep/, `${file}: the pull backs off`);
+			const mirrorStep = /"https:\/\/mirror\.gcr\.io"/.test(workflow)
+				? workflow.indexOf("name: Use mirror.gcr.io")
+				: -1;
+			assert.ok(
+				mirrorStep >= 0 && mirrorStep < pull,
+				`${file} must configure mirror.gcr.io before 'docker compose pull'`,
+			);
+			const setup = workflow.slice(mirrorStep, pull);
+			for (const [re, what] of [
+				[/registry-mirrors/, "writes registry-mirrors"],
+				[/sudo mv \S+ \/etc\/docker\/daemon\.json/, "installs daemon.json"],
+				[/sudo systemctl restart docker/, "restarts Docker"],
+			] as const) {
+				assert.match(
+					setup,
+					re,
+					`${file}: mirror setup ${what} before the pull`,
+				);
+			}
 		}
 		assert.ok(starters >= 2, "test.yml and scenarios-nightly.yml start Docker");
 	});
