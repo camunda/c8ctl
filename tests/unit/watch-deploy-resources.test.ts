@@ -38,6 +38,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { isRecord } from "../../src/core/index.ts";
 import { usesTreeWatch } from "../../src/utils/index.ts";
 import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
@@ -55,12 +56,10 @@ import {
 	type WatchProcess,
 } from "../utils/watch-process.ts";
 
-const EDIT_ON_CHANGE_DETECTED = join(
-	import.meta.dirname,
-	"..",
-	"fixtures",
-	"edit-on-change-detected.mjs",
-);
+// `--import` takes a URL: a bare Windows drive-letter path is rejected.
+const EDIT_ON_CHANGE_DETECTED = pathToFileURL(
+	join(import.meta.dirname, "..", "fixtures", "edit-on-change-detected.mjs"),
+).href;
 const CLI_ENTRY = join(import.meta.dirname, "..", "..", "src", "index.ts");
 const SAFETY_NET_MS = DEFAULT_CLI_TIMEOUT;
 const POLL_MS = 50;
