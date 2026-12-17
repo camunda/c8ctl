@@ -4,55 +4,66 @@
  * and `.skip(` / `.todo(` calls (`test.skip(…)`, `t.skip(…)`, `describe.todo(…)`).
  *
  * The count fails closed: every such option counts, wherever its object goes,
- * except an object passed straight to a function imported from production
- * code (`src/`, `default-plugins/`) or a Node built-in other than `node:test`.
- * Those never run tests, so their `skip` options (e.g. an output filter's) are
- * not skipped tests. Local helpers, aliases, reassigned or shadowed bindings,
- * test-runner imports and other packages are not trusted, since any of them
- * may run a test or hand the options on to one.
+ * except an object passed straight to a production helper listed in
+ * `NON_RUNNER_HELPERS`. Each listed helper consumes its `skip` option itself
+ * (e.g. as a line filter) and never returns or forwards it, so the option
+ * cannot reach a test runner. Any other function is not trusted, since it may
+ * run a test or hand its argument on to one (a production function that
+ * returns or merges its input, `Object.assign`, `util._extend`, local helpers,
+ * aliases, reassigned or shadowed bindings, runner imports, other packages).
  * Comments, strings, template text and regex literals are not counted. The
  * committed allow-list is `tests/unit/skip-sites.json`.
  */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, posix, relative } from "node:path";
 import ts from "typescript-compiler-api";
 
 export const SKIP_SCAN_ROOTS = ["tests"];
 
-const TEST_RUNNER_MODULES = new Set(["node:test", "test"]);
-const PRODUCTION_ROOTS = new Set(["src", "default-plugins"]);
+/**
+ * Production helpers whose `skip` option is not a test's, keyed by module
+ * path (relative to the repository root). Add a helper only when it consumes
+ * the option and never returns or forwards it.
+ */
+const NON_RUNNER_HELPERS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+	// Takes `skip` as a predicate for lines it drops; returns `{ push, flush }`.
+	["default-plugins/setup/helpers.ts", new Set(["createLineForwarder"])],
+]);
 
-/** Whether an import specifier names code that cannot run tests. */
-function isNonRunnerModule(specifier: string): boolean {
-	if (TEST_RUNNER_MODULES.has(specifier)) return false;
-	if (specifier.startsWith("node:")) return true;
-	if (!specifier.startsWith(".")) return false;
-	const first = specifier
-		.split(/[\\/]/)
-		.find((segment) => segment !== ".." && segment !== ".");
-	return first !== undefined && PRODUCTION_ROOTS.has(first);
+/**
+ * The helpers listed for the module an import names, resolved against the
+ * importing file (repository-relative, `/`-separated).
+ */
+function listedModule(
+	specifier: string,
+	file: string,
+): ReadonlySet<string> | undefined {
+	if (!specifier.startsWith(".")) return undefined;
+	const path = posix.normalize(
+		posix.join(posix.dirname(file), specifier.split("\\").join("/")),
+	);
+	return NON_RUNNER_HELPERS.get(path);
 }
 
-/** Local names bound by imports from modules that cannot run tests. */
-function nonRunnerImports(source: ts.SourceFile): Set<string> {
+/** Local names bound by named imports of listed non-runner helpers. */
+function nonRunnerImports(source: ts.SourceFile, file: string): Set<string> {
 	const names = new Set<string>();
 	for (const statement of source.statements) {
 		if (
 			!ts.isImportDeclaration(statement) ||
-			!ts.isStringLiteral(statement.moduleSpecifier) ||
-			!statement.importClause ||
-			!isNonRunnerModule(statement.moduleSpecifier.text)
+			!ts.isStringLiteral(statement.moduleSpecifier)
 		) {
 			continue;
 		}
-		const clause = statement.importClause;
-		if (clause.name) names.add(clause.name.text);
-		const bindings = clause.namedBindings;
-		if (bindings && ts.isNamespaceImport(bindings)) {
-			names.add(bindings.name.text);
-		} else if (bindings) {
-			for (const element of bindings.elements) names.add(element.name.text);
+		const helpers = listedModule(statement.moduleSpecifier.text, file);
+		const bindings = statement.importClause?.namedBindings;
+		if (!helpers || !bindings || !ts.isNamedImports(bindings)) continue;
+		for (const element of bindings.elements) {
+			const imported = (element.propertyName ?? element.name).text;
+			if (!element.isTypeOnly && helpers.has(imported)) {
+				names.add(element.name.text);
+			}
 		}
 	}
 	return names;
@@ -89,17 +100,12 @@ function unwrappedExpression(expression: ts.Expression): ts.Expression {
 	return expression;
 }
 
-/** The identifier a callee is read from: `fn`, `ns.fn`, `ns["fn"]`. */
-function calleeRoot(expression: ts.Expression): ts.Identifier | undefined {
+/** The identifier a callee names, if it is called directly: `fn(…)`. */
+function calleeIdentifier(
+	expression: ts.Expression,
+): ts.Identifier | undefined {
 	const callee = unwrappedExpression(expression);
-	if (ts.isIdentifier(callee)) return callee;
-	if (
-		ts.isPropertyAccessExpression(callee) ||
-		ts.isElementAccessExpression(callee)
-	) {
-		return calleeRoot(callee.expression);
-	}
-	return undefined;
+	return ts.isIdentifier(callee) ? callee : undefined;
 }
 
 /** Whether a local declaration in scope of `node` shadows the import `name`. */
@@ -134,8 +140,8 @@ function isShadowed(node: ts.Node, name: string): boolean {
 }
 
 /**
- * Whether `node` is passed straight to a function imported from code that
- * cannot run tests, so its options are not a test's options.
+ * Whether `node` is passed straight to a listed non-runner helper, so its
+ * options are not a test's options.
  */
 function isNonRunnerArgument(
 	node: ts.ObjectLiteralExpression,
@@ -157,7 +163,7 @@ function isNonRunnerArgument(
 	) {
 		return false;
 	}
-	const root = calleeRoot(call.expression);
+	const root = calleeIdentifier(call.expression);
 	return (
 		root !== undefined && trusted.has(root.text) && !isShadowed(call, root.text)
 	);
@@ -174,7 +180,14 @@ function optionPropertyName(name: ts.PropertyName): string | undefined {
 	return undefined;
 }
 
-export function countSkipSites(source: string): number {
+/**
+ * Skip sites in one test file. `file` is its repository-relative path, used to
+ * resolve imports of listed helpers.
+ */
+export function countSkipSites(
+	source: string,
+	file = "tests/unit/skip-sites.test.ts",
+): number {
 	const sourceFile = ts.createSourceFile(
 		"skip-sites.test.ts",
 		source,
@@ -184,7 +197,9 @@ export function countSkipSites(source: string): number {
 	);
 	const reassigned = reassignedNames(sourceFile);
 	const trusted = new Set(
-		[...nonRunnerImports(sourceFile)].filter((name) => !reassigned.has(name)),
+		[...nonRunnerImports(sourceFile, file)].filter(
+			(name) => !reassigned.has(name),
+		),
 	);
 	let n = 0;
 	const visit = (node: ts.Node): void => {
@@ -231,8 +246,9 @@ export function scanSkipSites(root: string): Record<string, number> {
 	const counts: Record<string, number> = {};
 	for (const scanRoot of SKIP_SCAN_ROOTS) {
 		for (const abs of listTestFiles(join(root, scanRoot)).sort()) {
-			const n = countSkipSites(readFileSync(abs, "utf8"));
-			if (n > 0) counts[relative(root, abs).split(/[\\/]/).join("/")] = n;
+			const file = relative(root, abs).split(/[\\/]/).join("/");
+			const n = countSkipSites(readFileSync(abs, "utf8"), file);
+			if (n > 0) counts[file] = n;
 		}
 	}
 	return counts;

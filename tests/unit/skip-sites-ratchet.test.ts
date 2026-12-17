@@ -101,17 +101,60 @@ describe("skip-count ratchet", () => {
 		);
 	});
 
-	test("ignores skip options passed straight to production imports", () => {
+	test("ignores skip options passed straight to listed production helpers", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'import { createLineForwarder } from "../../default-plugins/setup/helpers.ts";',
+					'import { createLineForwarder as forward } from "./../../default-plugins/setup/helpers.ts";',
+					"const a = createLineForwarder({ write, skip: isProgressLine });",
+					"forward((({ write, skip })));",
+				].join("\n"),
+			),
+			0,
+		);
+	});
+
+	test("counts skip options passed to unlisted production and built-in imports", () => {
 		assert.strictEqual(
 			countSkipSites(
 				[
 					'import { filterOutput } from "../../src/utils/index.ts";',
-					'import * as plugin from "../../default-plugins/x/index.ts";',
-					'import { format } from "node:util";',
+					'import { withTenantDefault } from "../../src/services/operations.ts";',
+					'import * as setup from "../../default-plugins/setup/helpers.ts";',
+					'import util, { format } from "node:util";',
+					'import { deserialize, serialize } from "node:v8";',
+					'import { test } from "node:test";',
 					"const lines = filterOutput(out, { skip: isProgressLine });",
-					"plugin.helpers.run({ todo: 1 });",
-					"format((({ skip: 1 })));",
+					'test("a", withTenantDefault("op", { skip: true }, undefined), fn);',
+					'test("b", util._extend({}, { skip: true }), fn);',
+					'test("c", deserialize(serialize({ skip: true })), fn);',
+					"setup.createLineForwarder({ write, skip });",
+					"format({ todo: 1 });",
 				].join("\n"),
+			),
+			6,
+		);
+	});
+
+	test("trusts a listed helper only from its own module", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'import { createLineForwarder } from "../default-plugins/setup/helpers.ts";',
+					"createLineForwarder({ write, skip });",
+				].join("\n"),
+				"tests/unit/x.test.ts",
+			),
+			1,
+		);
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'import { createLineForwarder } from "../default-plugins/setup/helpers.ts";',
+					"createLineForwarder({ write, skip });",
+				].join("\n"),
+				"tests/x.test.ts",
 			),
 			0,
 		);
@@ -165,7 +208,7 @@ describe("skip-count ratchet", () => {
 			countSkipSites(
 				[
 					'import { test as nodeTest } from "node:test";',
-					'import { helper, other } from "../../src/index.ts";',
+					'import { createLineForwarder as helper, createLineForwarder as other } from "../../default-plugins/setup/helpers.ts";',
 					"let a = helper;",
 					"a = nodeTest;",
 					'a("x", { skip: true });',
