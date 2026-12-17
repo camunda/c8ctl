@@ -455,3 +455,115 @@ test("a version bump follows the target's updatePaths", async () => {
 	assert.match(task, /source="https:\/\/v1" target="url"/);
 	assert.match(result.stderr, /migration: updatePaths in io.example.versioned/);
 });
+
+test("a hint to a Hidden property moves nothing, so the source value is a loss", async () => {
+	// The library does not move values into Hidden properties: the target's
+	// own Hidden value populates the field instead.
+	const hidden = {
+		...FOUNDRY,
+		id: "io.example.hidden",
+		properties: FOUNDRY.properties.map((p) =>
+			"binding" in p && "name" in p.binding && p.binding.name === "backend.type"
+				? { ...p, type: "Hidden", value: "foundry" }
+				: p,
+		),
+	};
+	const { copy, content } = copyOf(ws.oldBpmn, "hidden.bpmn");
+	const result = await run(
+		dataDirWithCache([OLD]),
+		"update",
+		OLD.id,
+		TASK,
+		copy,
+		"--to",
+		templateFile(hidden, "hidden"),
+		"--in-place",
+	);
+	assert.strictEqual(result.status, 1);
+	assert.match(result.stderr, /--allow-lossy/);
+	assert.match(result.stderr, /dropped \(provider\)/);
+	assert.strictEqual(readFileSync(copy, "utf-8"), content);
+});
+
+test("a value moved away and back by later paths is a transformation, not a loss", async () => {
+	const roundTrip = {
+		...FOUNDRY,
+		id: "io.example.round-trip",
+		updatePaths: [
+			{
+				templateId: OLD.id,
+				hints: [
+					{
+						from: zeebeInput("provider"),
+						to: zeebeInput("tmp"),
+						values: { azure: "foundry" },
+					},
+					...FOUNDRY.updatePaths[0].hints.slice(1),
+				],
+			},
+			{
+				beforeVersion: 1,
+				hints: [{ from: zeebeInput("tmp"), to: zeebeInput("provider") }],
+			},
+		],
+		properties: [
+			...FOUNDRY.properties.filter(
+				(p) =>
+					!("binding" in p) ||
+					!("name" in p.binding) ||
+					p.binding.name !== "backend.type",
+			),
+			input("provider", "", { label: "Provider", group: "model" }),
+		],
+	};
+	const { copy } = copyOf(ws.oldBpmn, "round-trip.bpmn");
+	const result = await run(
+		dataDirWithCache([OLD]),
+		"update",
+		OLD.id,
+		TASK,
+		copy,
+		"--to",
+		templateFile(roundTrip, "round-trip"),
+		"--in-place",
+	);
+	assert.strictEqual(result.status, 0, result.stderr);
+	assert.match(
+		readFileSync(copy, "utf-8"),
+		/source="foundry" target="provider"/,
+	);
+});
+
+test("the source lineage's version paths chain into the cross-template path in one operation", async () => {
+	// Like the AI Agent journey: the source is an older version, whose own
+	// update path moves endpoint to url before the target's migration path
+	// moves url on.
+	const chained = {
+		...FOUNDRY,
+		id: "io.example.chained",
+		updatePaths: [
+			{
+				templateId: V1.id,
+				hints: [
+					FOUNDRY.updatePaths[0].hints[0],
+					{ from: zeebeInput("url"), to: zeebeInput("backend.endpoint") },
+				],
+			},
+		],
+	};
+	const result = await run(
+		dataDirWithCache([V1, V2_PATHS]),
+		"update",
+		V1.id,
+		TASK,
+		ws.versionedBpmn,
+		"--to",
+		templateFile(chained, "chained"),
+	);
+	assert.strictEqual(result.status, 0, result.stderr);
+	const task = taskXml(result.stdout, TASK);
+	assert.match(task, /modelerTemplate="io.example.chained"/);
+	assert.match(task, /source="foundry" target="backend.type"/);
+	assert.match(task, /source="https:\/\/v1" target="backend.endpoint"/);
+	assert.doesNotMatch(task, /target="url"/);
+});

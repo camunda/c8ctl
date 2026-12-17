@@ -93,13 +93,20 @@ function appliedPaths(
 /**
  * Checks the outcome against the hints of the paths that applied: a source
  * value moved to a field when the hints of consecutive paths connect the two
- * and the field is populated after the library ran.
+ * and the field is populated after the library ran. The library moves no
+ * value into a Hidden property of the target.
  */
 function movesOf(
 	paths: UpdatePath[],
+	target: MigrationTemplate,
 	before: ElementValue[],
 	after: ElementValue[],
 ): ReportFacts["moved"] {
+	const hidden = target.properties.flatMap((p) => {
+		const key =
+			p.type === "Hidden" && p.binding ? fieldKeyOf(p.binding) : undefined;
+		return key ? [key] : [];
+	});
 	const steps = paths.map((path) =>
 		(path.hints ?? []).map((hint) => {
 			const from = fieldKeyOf(hint.from);
@@ -123,17 +130,17 @@ function movesOf(
 			const sources = [...reached];
 			for (const hint of hints) {
 				const source = sources.find((r) => sameKey(r.place, hint.from));
-				if (!source) continue;
+				if (!source || hidden.some((h) => sameKey(h, hint.to))) continue;
 				// A hint that maps values in place transforms the value it reads.
 				if (sameKey(hint.from, hint.to)) {
 					source.transformed ||= hint.mapped;
 					continue;
 				}
-				if (reached.some((r) => sameKey(r.place, hint.to))) continue;
-				reached.push({
-					place: hint.to,
-					transformed: source.transformed || hint.mapped,
-				});
+				const transformed = source.transformed || hint.mapped;
+				// A later hint overwrites a field reached before.
+				const existing = reached.find((r) => sameKey(r.place, hint.to));
+				if (existing) existing.transformed = transformed;
+				else reached.push({ place: hint.to, transformed });
 			}
 		}
 		return reached.flatMap(({ place, transformed }) => {
@@ -214,6 +221,7 @@ export function migrateWithUpdatePaths({
 	const after = valuesOf(current);
 	const moved = movesOf(
 		appliedPaths(catalog, fromTemplate, target),
+		target,
 		before,
 		after,
 	);
