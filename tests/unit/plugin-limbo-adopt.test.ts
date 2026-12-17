@@ -713,6 +713,37 @@ describe("limbo plugins are adopted (#1049)", {
 		});
 	}
 
+	// A scoped, dot-prefixed plugin (`@scope/.plugin`) is a valid npm name:
+	// its hoisted dependencies are needed too, so they do not block (#1323).
+	ltest(
+		"store guard: a registered scoped dot-prefixed plugin's hoisted dependency does not block",
+		async () => {
+			const dep = "c8ctl-plugin-hoisted-dep";
+			const other = "@c8ctl-test/.dot-plugin";
+			writePlugin(join(dataDir(), "plugins", "node_modules", NAME), NAME);
+			writePlugin(
+				join(
+					dataDir(),
+					"plugins",
+					"node_modules",
+					"@c8ctl-test",
+					".dot-plugin",
+				),
+				other,
+				{ [dep]: "^1.0.0" },
+			);
+			writePlugin(join(dataDir(), "plugins", "node_modules", dep), dep);
+			writeStoreManifest({ [NAME]: "^1.0.0", [other]: "^1.0.0" });
+			writeRegistry([
+				{ name: NAME, source: NAME },
+				{ name: other, source: other },
+			]);
+			const r = await run(dataDir(), "upgrade", "plugin", NAME);
+			assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+			assert.ok(existsSync(join(dataDir(), "plugins", "node_modules", dep)));
+		},
+	);
+
 	ltest(
 		"store guard: any unregistered plugin blocks, even one the store manifest lists at a matching version",
 		async () => {

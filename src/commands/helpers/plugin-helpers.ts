@@ -537,15 +537,15 @@ export function addPluginIfFound(
 		// Scoped package - scan subdirectories
 		const scopePath = join(nodeModulesPath, entry);
 		try {
-			readdirSync(scopePath)
-				.filter((pkg) => !pkg.startsWith("."))
-				.forEach((scopedPkg) => {
-					const packageNameWithScope = `${entry}/${scopedPkg}`;
-					const packagePath = join(nodeModulesPath, entry, scopedPkg);
-					if (isC8ctlPluginPackage(packagePath)) {
-						installedPlugins.add(packageNameWithScope);
-					}
-				});
+			// A scoped name may start with "." (`@scope/.plugin` is a valid npm
+			// name), so scoped entries are not filtered by a leading dot (#1323).
+			readdirSync(scopePath).forEach((scopedPkg) => {
+				const packageNameWithScope = `${entry}/${scopedPkg}`;
+				const packagePath = join(nodeModulesPath, entry, scopedPkg);
+				if (isC8ctlPluginPackage(packagePath)) {
+					installedPlugins.add(packageNameWithScope);
+				}
+			});
 		} catch {
 			// Skip packages that can't be read
 		}
