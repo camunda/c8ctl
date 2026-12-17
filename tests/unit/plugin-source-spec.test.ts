@@ -114,6 +114,19 @@ describe("normalizePluginSourceSpec", () => {
 		);
 	});
 
+	test("does not treat Object.prototype names as hosted git hosts", () => {
+		for (const host of ["constructor", "toString", "__proto__"]) {
+			assert.notStrictEqual(
+				normalizePluginSourceSpec(`http://${host}/a/b`),
+				normalizePluginSourceSpec(`http://${host}/a/b/`),
+			);
+			assert.strictEqual(
+				normalizePluginSourceSpec(`${host}.x:a/b`),
+				`${host}.x:a/b`,
+			);
+		}
+	});
+
 	test("keeps a double-slash root distinct from a single root", () => {
 		assert.notStrictEqual(
 			normalizePluginSourceSpec("https://h.example.com/"),

@@ -481,17 +481,14 @@ version (the Version column changes), and
 ### manual: two HTTP sources that differ only by a trailing slash
 
 Needs an HTTP server that serves a different plugin tarball at
-`http://localhost:<port>/a` and at `http://localhost:<port>/a/`.
+`"http://localhost:$PORT/a"` and at `"http://localhost:$PORT/a/"`. Run the
+check in a fresh data directory (`export C8CTL_DATA_DIR="$(mktemp -d)"`) so it
+cannot alter an existing plugin store.
 
-```sh
-c8 load plugin --from http://localhost:<port>/a
-c8 load plugin --from http://localhost:<port>/a/ --force
-c8 load plugin --from http://localhost:<port>/a
-c8 load plugin --from http://localhost:<port>/a/
-```
-
-Check that every load succeeds and `c8 list plugin --json` shows each plugin
-with its own source: one with `/a` and one with `/a/`.
+Run `c8 load plugin --from "http://localhost:$PORT/a"`, then
+`c8 load plugin --from "http://localhost:$PORT/a/"`, then each of the two
+commands once more. Check that every load succeeds and `c8 list plugin --json`
+shows each plugin with its own source: one with `/a` and one with `/a/`.
 
 ## Phase 5: sync
 

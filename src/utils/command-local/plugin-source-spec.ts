@@ -5,11 +5,11 @@
  * `git@github.com:o/repo.git` are all recorded as `github:o/repo`.
  */
 
-const HOSTS: Record<string, string> = {
-	"github.com": "github",
-	"gitlab.com": "gitlab",
-	"bitbucket.org": "bitbucket",
-};
+const HOSTS: ReadonlyMap<string, string> = new Map([
+	["github.com", "github"],
+	["gitlab.com", "gitlab"],
+	["bitbucket.org", "bitbucket"],
+]);
 
 /**
  * `<host>:<namespace>/<repo>[#ref]`, or null when the namespace has more
@@ -59,14 +59,14 @@ export function normalizePluginSourceSpec(spec: string): string {
 	const scp =
 		/^(?:[^@/:]+@)?([^:/]+\.[^:/]+):((?:[^/]+\/)+)([^/]+?)(?:\.git)?$/.exec(s);
 	if (scp) {
-		const host = HOSTS[scp[1].toLowerCase()];
+		const host = HOSTS.get(scp[1].toLowerCase());
 		const hosted = host && canonical(host, scp[2], scp[3], ref);
 		if (hosted) return hosted;
 	}
 
 	try {
 		const u = new URL(s);
-		const host = HOSTS[u.hostname.toLowerCase()];
+		const host = HOSTS.get(u.hostname.toLowerCase());
 		// A query string selects content (e.g. `?job=` on GitLab artifact
 		// downloads), so such a URL is never a plain repo reference.
 		if (host && !u.search && /^(https?|git|ssh):$/i.test(u.protocol)) {
