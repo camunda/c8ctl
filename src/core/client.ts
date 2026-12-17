@@ -253,16 +253,29 @@ export function cliSdkEnv(
 }
 
 /**
+ * `CAMUNDA_*` variables that are user settings rather than connection
+ * settings, so a profile's client still reads them: the SDK log level and
+ * the job-worker transport (Falcon) settings plugins rely on.
+ */
+export const PROFILE_SAFE_SDK_ENV_KEYS: ReadonlySet<string> = new Set([
+	"CAMUNDA_SDK_LOG_LEVEL",
+	"CAMUNDA_WORKER_TRANSPORT",
+	"CAMUNDA_FALCON_CONNECT_TIMEOUT_MS",
+]);
+
+/**
  * The environment the SDK may read for a client built from a profile: every
  * `CAMUNDA_*` variable is removed so none can mix into the profile's
- * connection, except `CAMUNDA_SDK_LOG_LEVEL`, which stays a user setting.
+ * connection, except the user settings in `PROFILE_SAFE_SDK_ENV_KEYS`.
  */
 export function profileSdkEnv(
 	env: Record<string, string | undefined>,
 ): Record<string, string | undefined> {
 	const result: Record<string, string | undefined> = {};
 	for (const [key, value] of Object.entries(env)) {
-		if (key.startsWith("CAMUNDA_") && key !== "CAMUNDA_SDK_LOG_LEVEL") continue;
+		if (key.startsWith("CAMUNDA_") && !PROFILE_SAFE_SDK_ENV_KEYS.has(key)) {
+			continue;
+		}
 		result[key] = value;
 	}
 	return result;

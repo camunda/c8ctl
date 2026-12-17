@@ -267,6 +267,36 @@ export const commands = {
 };
 ```
 
+### Receive jobs over Falcon (Nano push transport)
+
+The client from `createClient()` can stream jobs over Falcon, the WebSocket push transport of [Nano](https://github.com/jwulf/nano-sdk-js) servers, with any profile, including Basic auth. Falcon is off unless you select it:
+
+| Variable | Meaning |
+| --- | --- |
+| `CAMUNDA_WORKER_TRANSPORT` | `rest` (default), `auto` (Falcon when the server advertises it, else REST) or `falcon` (always Falcon) |
+| `CAMUNDA_FALCON_CONNECT_TIMEOUT_MS` | Bound on one connect + handshake attempt (default `30000`) |
+
+Set them in the environment, or per client:
+
+```typescript
+const client = c8ctl.createClient(undefined, {
+  config: { CAMUNDA_WORKER_TRANSPORT: "auto" },
+});
+const worker = client.createJobWorker({ jobType: "my-job", /* … */ });
+// worker.transport: 'pending', then 'rest' or 'falcon'
+
+// Or schedule capacity across job types yourself:
+const stream = await client.openJobStream();
+if (stream.transport === "unavailable") {
+  // no Falcon: fall back to your own activateJobs loop
+}
+```
+
+A profile's client ignores every `CAMUNDA_*` variable of the shell except `CAMUNDA_SDK_LOG_LEVEL`, `CAMUNDA_WORKER_TRANSPORT` and `CAMUNDA_FALCON_CONNECT_TIMEOUT_MS`. Two SDK settings make the SDK skip Falcon:
+
+- **Response validation.** c8ctl leaves `CAMUNDA_SDK_VALIDATION` at the SDK default (`none`), and a profile's client never reads it from the shell. Don't pass a `res:` mode other than `none` in `sdkConfig` for a client that streams jobs.
+- **Custom TLS without `ws`.** c8ctl does not ship the optional `ws` package. Under a connection from `CAMUNDA_*` env vars with mTLS or a custom CA, Falcon needs `ws` installed (`npm install ws` next to c8ctl); otherwise workers use REST (`auto`) or fail to start (`falcon`).
+
 ## Help integration
 
 When plugins export a `metadata.commands` object with descriptions, those commands appear in the `c8 help` output under a **Plugin Commands** section:
