@@ -4,10 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
+	causeChainNeedsRedaction,
 	classifyClusterError,
 	clusterErrorCode,
 	displayUrl,
 	isCredentialRejected,
+	redactSecretAssignments,
+	redactSecretText,
 	redactUrlsInText,
 } from "../../src/core/index.ts";
 import { c8WithOptions } from "../utils/cli.ts";
@@ -399,5 +402,537 @@ describe("CLI: incomplete OAuth configuration", () => {
 		} finally {
 			rmSync(dataDir, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("credential redaction in nested causes and quoted values", () => {
+	test("URL credentials are redacted before assignments can strip the @", () => {
+		const out = redactSecretText(`GET http://user:p${SECRET}secret=x@host/x`);
+		assert.ok(!out.includes(SECRET), out);
+		assert.ok(!out.includes("user:p"), out);
+	});
+
+	test("bare values with punctuation inside or leading are fully redacted", () => {
+		for (const value of [
+			`ab,${SECRET}`,
+			`ab)${SECRET}`,
+			`;${SECRET}`,
+			`&${SECRET}`,
+			`]}${SECRET}`,
+		]) {
+			const out = redactSecretAssignments(
+				`CAMUNDA_CLIENT_SECRET=${value} tail`,
+			);
+			assert.ok(!out.includes(SECRET), out);
+			assert.match(out, /=\*\*\* tail$/);
+		}
+	});
+
+	const SECRET = "s3cr3t-value";
+
+	test("double-quoted values with escaped quotes are redacted", () => {
+		const text = `config: clientSecret="a \\"${SECRET}\\" b" next`;
+		const out = redactSecretAssignments(text);
+		assert.equal(out, 'config: clientSecret="***" next');
+	});
+
+	test("single-quoted values with escaped quotes are redacted", () => {
+		const out = redactSecretAssignments(`password='it\\'s ${SECRET}' tail`);
+		assert.equal(out, "password='***' tail");
+	});
+
+	test("bare, JSON and environment-style values are redacted", () => {
+		assert.equal(
+			redactSecretAssignments(`CAMUNDA_CLIENT_SECRET=${SECRET} more`),
+			"CAMUNDA_CLIENT_SECRET=*** more",
+		);
+		assert.equal(
+			redactSecretAssignments(`{"clientSecret": "${SECRET}", "id": "x"}`),
+			'{"clientSecret": "***", "id": "x"}',
+		);
+	});
+
+	test("a bare value running into a quoted assignment hides all of it", () => {
+		for (const text of [
+			`{"password":x,"clientSecret":"${SECRET} tail"}`,
+			`pwd=x,clientSecret="${SECRET} tail"`,
+		]) {
+			const out = redactSecretAssignments(text);
+			assert.ok(!out.includes(SECRET), out);
+			assert.ok(!out.includes("tail"), out);
+		}
+	});
+
+	test("a URL running into a quoted assignment hides all of it", () => {
+		const out = redactSecretText(
+			`see http://h/a?x clientSecret="${SECRET} more" u@h`,
+		);
+		assert.ok(!out.includes(SECRET), out);
+		assert.ok(!out.includes("more"), out);
+	});
+
+	test("compact JSON with a URL before a password with @ and spaces hides it", () => {
+		for (const text of [
+			`{"url":"http://h/a?q=1","password":"p@ss ${SECRET} tail"}`,
+			`{"url":"https://h","password":"x@y ${SECRET} tail"}`,
+			`{"a":"http://h/x","clientSecret":"a b@${SECRET} tail"}`,
+		]) {
+			const out = redactSecretText(text);
+			assert.ok(!out.includes(SECRET), out);
+			assert.ok(!out.includes("tail"), out);
+		}
+	});
+
+	test("an unterminated quoted value is redacted to the end of the line", () => {
+		const out = redactSecretAssignments(`secret="${SECRET} rest\nnext line`);
+		assert.equal(out, 'secret="***"\nnext line');
+	});
+
+	test("text without secret assignments is unchanged", () => {
+		const text = "Failed to fetch token: connect ECONNREFUSED 127.0.0.1:1";
+		assert.equal(redactSecretText(text), text);
+	});
+
+	test("a secret in an Error.cause chain drops the cause", () => {
+		const inner = new Error(`token request failed: client_secret="${SECRET}"`);
+		const outer = new Error("Request failed", {
+			cause: new Error("middle", { cause: inner }),
+		});
+		assert.equal(causeChainNeedsRedaction(outer), true);
+		const result = classifyClusterError(outer);
+		assert.equal(result.cause, undefined);
+		assert.ok(!JSON.stringify(result.toJSON()).includes(SECRET));
+		assert.ok(!(result.stack ?? "").includes(SECRET));
+	});
+
+	test("callable, numeric-keyed and iterator-overridden causes are inspected", () => {
+		const pw = ["pass", "word"].join("");
+		const fn = Object.assign(() => undefined, { [pw]: "opaque" });
+		const nested = { callback: Object.assign(() => undefined, { [pw]: "x" }) };
+		const numeric: unknown[] = [];
+		Reflect.set(numeric, "4294967295", { [pw]: "opaque" });
+		const silent: unknown[] = [new Error(`${pw}=CANARY`)];
+		Object.defineProperty(silent, Symbol.iterator, {
+			value: function* () {},
+		});
+		for (const [label, cause] of [
+			["function", fn],
+			["nested function", nested],
+			["numeric non-index key", numeric],
+			["overridden iterator", silent],
+		] as const) {
+			const outer = new Error("request failed", { cause });
+			assert.equal(causeChainNeedsRedaction(outer), true, label);
+			assert.equal(classifyClusterError(outer).cause, undefined, label);
+		}
+	});
+
+	test("a non-enumerable credential-named property drops the cause", () => {
+		for (const name of ["clientSecret", "Authorization"]) {
+			const cause: Record<string, unknown> = {};
+			Object.defineProperty(cause, name, {
+				value: "opaque",
+				enumerable: false,
+			});
+			const outer = new Error("request failed", { cause });
+			assert.equal(causeChainNeedsRedaction(outer), true, name);
+			assert.equal(classifyClusterError(outer).cause, undefined, name);
+		}
+	});
+
+	test("credential-named metadata on an array or collection drops the cause", () => {
+		const causes: unknown[] = [
+			Object.assign([], { password: "opaque" }),
+			Object.assign(new Map(), { password: "opaque" }),
+			Object.assign(new Set(), { clientSecret: "opaque" }),
+		];
+		for (const cause of causes) {
+			const outer = new Error("request failed", { cause });
+			assert.equal(causeChainNeedsRedaction(outer), true);
+			assert.equal(classifyClusterError(outer).cause, undefined);
+		}
+	});
+
+	test("index-like or metadata keys on collections, URLs and responses drop the cause", () => {
+		const secret = ["pass", "word"].join("");
+		const causes: unknown[] = [
+			Object.assign(new Map(), { 0: { [secret]: "x" } }),
+			Object.assign(new Set(), { 0: { [secret]: "x" } }),
+			Object.assign(new URL("https://h/"), { [secret]: "x" }),
+			Object.assign(new Response(null), {
+				config: { headers: { Authorization: "Bearer abcdefghijklmnop" } },
+			}),
+		];
+		for (const cause of causes) {
+			const outer = new Error("request failed", { cause });
+			assert.equal(causeChainNeedsRedaction(outer), true);
+			assert.equal(classifyClusterError(outer).cause, undefined);
+		}
+		const plain = new Error("request failed", {
+			cause: new URL("https://h/"),
+		});
+		assert.equal(causeChainNeedsRedaction(plain), false);
+	});
+
+	test("symbol-keyed state holding a credential drops the cause", () => {
+		const cause = { [Symbol("state")]: { password: "opaque" } };
+		const outer = new Error("request failed", { cause });
+		assert.equal(causeChainNeedsRedaction(outer), true);
+		assert.equal(classifyClusterError(outer).cause, undefined);
+		const plain = new Error("request failed", {
+			cause: { [Symbol("state")]: { retries: 2 } },
+		});
+		assert.equal(causeChainNeedsRedaction(plain), false);
+	});
+
+	test("a binary view or buffer in a cause drops the cause without enumerating it", () => {
+		for (const bytes of [
+			Buffer.alloc(1_000_000),
+			new Uint8Array(1_000_000),
+			new DataView(new ArrayBuffer(16)),
+			new ArrayBuffer(16),
+		]) {
+			const outer = new Error("request failed", { cause: { body: bytes } });
+			assert.equal(causeChainNeedsRedaction(outer), true);
+			assert.equal(classifyClusterError(outer).cause, undefined);
+		}
+	});
+
+	test("a cause wider than the property budget drops the cause", () => {
+		const wide: Record<string, unknown> = {};
+		for (let i = 0; i < 5000; i++) wide[`k${i}`] = "x";
+		const outer = new Error("request failed", { cause: wide });
+		assert.equal(causeChainNeedsRedaction(outer), true);
+		const narrow = new Error("request failed", { cause: { a: "x" } });
+		assert.equal(causeChainNeedsRedaction(narrow), false);
+	});
+
+	test("a nested URL with userinfo drops the cause", () => {
+		const outer = new Error("request failed", {
+			cause: { requestUrl: new URL("https://user:pw@host.example/") },
+		});
+		assert.equal(causeChainNeedsRedaction(outer), true);
+		const top = new Error("x", { cause: new URL("https://u:p@h.example/") });
+		assert.equal(causeChainNeedsRedaction(top), true);
+		const clean = new Error("x", {
+			cause: { requestUrl: new URL("https://host.example/") },
+		});
+		assert.equal(causeChainNeedsRedaction(clean), false);
+	});
+
+	test("Headers, URLSearchParams, Map and Set entries are checked", () => {
+		const wrap = (cause: unknown) => new Error("request failed", { cause });
+		assert.equal(
+			causeChainNeedsRedaction(
+				wrap({ headers: new Headers({ authorization: "Bearer s3cr3t" }) }),
+			),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(
+				wrap({ params: new URLSearchParams("client_secret=abc") }),
+			),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(wrap({ m: new Map([["password", "pw"]]) })),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(
+				wrap({ s: new Set(["https://u:p@h.example/"]) }),
+			),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(
+				wrap({
+					headers: new Headers({ accept: "application/json" }),
+					params: new URLSearchParams("page=1"),
+				}),
+			),
+			false,
+		);
+	});
+
+	test("object-valued Map keys are traversed", () => {
+		const wrap = (cause: unknown) => new Error("request failed", { cause });
+		assert.equal(
+			causeChainNeedsRedaction(
+				wrap({ m: new Map([[new URL("https://u:p@h.example/"), 1]]) }),
+			),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(wrap({ m: new Map([[{ password: "pw" }, 1]]) })),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(wrap({ m: new Map([[{ id: 1 }, 1]]) })),
+			false,
+		);
+	});
+
+	test("header tuples and native Request/Response causes are checked", () => {
+		const wrap = (cause: unknown) => new Error("request failed", { cause });
+		const token = ["Bearer", "CANARY"].join(" ");
+		assert.equal(
+			causeChainNeedsRedaction(wrap({ headers: [["Authorization", token]] })),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(wrap({ headers: [["Cookie", "a=b"]] })),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(wrap({ headers: [["accept", "json"]] })),
+			false,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(
+				wrap(
+					new Request("http://localhost/", {
+						headers: { Authorization: token },
+					}),
+				),
+			),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(
+				new Error("x", {
+					cause: new Request("http://localhost/?access_token=abc"),
+				}),
+			),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(
+				wrap(new Response(null, { headers: { "Set-Cookie": "s=1" } })),
+			),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(wrap(new Request("http://localhost/"))),
+			false,
+		);
+	});
+
+	test("throwing getters on credential-named properties fail closed", () => {
+		for (const name of ["password", "Authorization", "cause", "errors"]) {
+			const cause = {};
+			Object.defineProperty(cause, name, {
+				enumerable: true,
+				get() {
+					throw new Error("boom");
+				},
+			});
+			assert.equal(
+				causeChainNeedsRedaction(new Error("x", { cause })),
+				true,
+				name,
+			);
+		}
+	});
+
+	test("plain-object header records with a credential header drop the cause", () => {
+		const wrap = (cause: unknown) => new Error("request failed", { cause });
+		for (const name of [
+			"Authorization",
+			"proxy-authorization",
+			"Cookie",
+			"Set-Cookie",
+			"X-API-Key",
+		])
+			assert.equal(
+				causeChainNeedsRedaction(
+					wrap({ config: { headers: { [name]: "v" } } }),
+				),
+				true,
+				name,
+			);
+		assert.equal(
+			causeChainNeedsRedaction(
+				wrap({
+					config: {
+						headers: { Accept: "application/json", Authorization: "" },
+					},
+				}),
+			),
+			false,
+		);
+	});
+
+	test("object-valued errors with a credential drop the cause", () => {
+		const outer = new Error("request failed", {
+			cause: { errors: { clientSecret: "abc" } },
+		});
+		assert.equal(causeChainNeedsRedaction(outer), true);
+		const urlErr = new Error("request failed", {
+			cause: { errors: { detail: "see https://u:p@h.example/" } },
+		});
+		assert.equal(causeChainNeedsRedaction(urlErr), true);
+	});
+
+	test("a credential-named property on a cause drops the cause", () => {
+		const cause = Object.assign(new Error("token request failed"), {
+			clientSecret: SECRET,
+		});
+		const outer = new Error("fetch failed", { cause });
+		assert.equal(causeChainNeedsRedaction(outer), true);
+		assert.equal(classifyClusterError(outer).cause, undefined);
+	});
+
+	test("a credential-named property on an aggregate member drops the cause", () => {
+		const member = Object.assign(new Error("connect failed"), {
+			password: SECRET,
+		});
+		const outer = new Error("fetch failed", {
+			cause: new AggregateError([new Error("ok"), member], "all failed"),
+		});
+		assert.equal(causeChainNeedsRedaction(outer), true);
+		assert.equal(classifyClusterError(outer).cause, undefined);
+	});
+
+	test("a non-credential property does not count", () => {
+		const cause = Object.assign(new Error("boom"), { clientId: "abc" });
+		assert.equal(causeChainNeedsRedaction(new Error("x", { cause })), false);
+	});
+
+	test("a credential URL in a nested AggregateError member drops the cause", () => {
+		const member = new Error(`connect failed for http://u:${SECRET}@host:1/`);
+		const outer = new Error("fetch failed", {
+			cause: new AggregateError(
+				[new Error("ok"), new AggregateError([member])],
+				"all failed",
+			),
+		});
+		assert.equal(causeChainNeedsRedaction(outer), true);
+		const result = classifyClusterError(outer);
+		assert.equal(result.cause, undefined);
+		assert.ok(!JSON.stringify(result.toJSON()).includes(SECRET));
+	});
+
+	test("an unterminated quoted value ending in a backslash is redacted", () => {
+		assert.equal(
+			redactSecretAssignments(`secret="${SECRET}\\`),
+			'secret="***"',
+		);
+		assert.equal(
+			redactSecretAssignments(`secret='${SECRET}\\\nnext`),
+			"secret='***'\nnext",
+		);
+	});
+
+	test("direct type and instance fields of a cause are checked", () => {
+		for (const field of ["type", "instance"]) {
+			const inner = Object.assign(new Error("problem"), {
+				[field]: `http://u:${SECRET}@host/x`,
+			});
+			assert.equal(
+				causeChainNeedsRedaction(new Error("outer", { cause: inner })),
+				true,
+			);
+		}
+	});
+
+	test("array-valued causes and nested arrays in errors are traversed", () => {
+		const leaf = new Error(`password=${SECRET}`);
+		assert.equal(
+			causeChainNeedsRedaction(new Error("outer", { cause: [leaf] })),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(
+				new Error("outer", { cause: [[`password=${SECRET}`]] }),
+			),
+			true,
+		);
+		const agg = Object.assign(new Error("agg"), { errors: [[leaf]] });
+		assert.equal(
+			causeChainNeedsRedaction(new Error("outer", { cause: agg })),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(
+				new Error("outer", { cause: [new Error("fine")] }),
+			),
+			false,
+		);
+	});
+
+	test("a native ERR_INVALID_URL keeps its rejected URL in input", () => {
+		let inner: unknown;
+		try {
+			new URL(`http://u:${SECRET}@[bad`);
+		} catch (e) {
+			inner = e;
+		}
+		assert.ok(inner instanceof Error);
+		assert.ok(!inner.message.includes(SECRET));
+		assert.equal(
+			causeChainNeedsRedaction(new Error("Request failed", { cause: inner })),
+			true,
+		);
+	});
+
+	test("a string cause and a string aggregate member are checked", () => {
+		assert.equal(
+			causeChainNeedsRedaction(
+				new Error("outer", { cause: `password=${SECRET}` }),
+			),
+			true,
+		);
+		assert.equal(
+			causeChainNeedsRedaction(
+				new Error("outer", {
+					cause: new AggregateError([`password=${SECRET}`], "x"),
+				}),
+			),
+			true,
+		);
+	});
+
+	test("a cause chain too large to inspect is dropped", () => {
+		let deep: Error = new Error("leaf");
+		for (let i = 0; i < 20; i++) deep = new Error(`l${i}`, { cause: deep });
+		assert.equal(causeChainNeedsRedaction(deep), true);
+		const wide = new AggregateError(
+			Array.from({ length: 1000 }, () => new Error("x")),
+			"x",
+		);
+		assert.equal(causeChainNeedsRedaction(wide), true);
+	});
+
+	test("a credential in any own string property drops the cause", () => {
+		const withUrl = Object.assign(new Error("x"), {
+			url: "http://user:pw@host/",
+		});
+		assert.equal(causeChainNeedsRedaction(withUrl), true);
+		const withBody = Object.assign(new Error("x"), {
+			body: "grant_type=x&client_secret=abc123",
+		});
+		assert.equal(causeChainNeedsRedaction(withBody), true);
+	});
+
+	test("a credential in a nested plain object drops the cause", () => {
+		const nested = Object.assign(new Error("x"), {
+			config: { auth: { clientSecret: "abc123" } },
+		});
+		assert.equal(causeChainNeedsRedaction(nested), true);
+		const nestedUrl = new Error("outer", {
+			cause: Object.assign(new Error("y"), {
+				request: { href: "https://user:pw@host.example/" },
+			}),
+		});
+		assert.equal(causeChainNeedsRedaction(nestedUrl), true);
+	});
+
+	test("a clean cause chain is kept", () => {
+		const outer = new Error("fetch failed", {
+			cause: new AggregateError([new Error("connect ECONNREFUSED")], "x"),
+		});
+		assert.equal(causeChainNeedsRedaction(outer), false);
+		assert.equal(classifyClusterError(outer).cause, outer);
 	});
 });

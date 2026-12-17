@@ -19,8 +19,7 @@ import {
 	isC8ctlError,
 	isRecord,
 	normalizeToError,
-	redactCredentialUrls,
-	redactUrlsInText,
+	redactSecretText,
 	resolveClusterConfig,
 	resolveTenantId,
 	SilentError,
@@ -504,7 +503,7 @@ function toTableRow(resource: DeployedRow, basePath: string): ResourceRow {
 
 /** Text safe to print: URLs with credentials are redacted. */
 function redactText(text: string): string {
-	return redactCredentialUrls(redactUrlsInText(text));
+	return redactSecretText(text);
 }
 
 /**
