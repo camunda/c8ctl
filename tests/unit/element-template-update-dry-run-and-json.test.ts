@@ -407,6 +407,12 @@ test("reports an embedded recipe when only the source lineage's recipe ran", asy
 		text.stdout + text.stderr,
 		new RegExp(`recipe: embedded in ${V1.id.replaceAll(".", "\\.")}\\n`),
 	);
+	assert.match(
+		text.stderr,
+		new RegExp(
+			`metadata\\.migratesFrom in ${V1.id.replaceAll(".", "\\.")} is deprecated`,
+		),
+	);
 });
 
 test("removes every temp dir it created", assertCleanedUp);

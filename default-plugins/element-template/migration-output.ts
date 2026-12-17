@@ -325,6 +325,8 @@ function sourceText(source: ValueSource): string {
 			return "set by recipe";
 		case "map":
 			return "--map";
+		case "updatePaths":
+			return "set by updatePaths";
 		case "default":
 			return "template default";
 		case "fixed":
@@ -520,6 +522,10 @@ export function renderReportText(
 		);
 	} else if (recipe === "embedded") {
 		lines.push(s.dim(`  recipe: embedded in ${recipeOwner ?? report.to.id}`));
+	} else if (recipe === "updatePaths") {
+		lines.push(
+			s.dim(`  migration: updatePaths in ${recipeOwner ?? report.to.id}`),
+		);
 	} else {
 		lines.push(s.dim("  no recipe: values carried over by key"));
 	}
@@ -685,7 +691,7 @@ export function renderLegend(color: boolean): string {
 	].join("  ");
 }
 
-export type RecipeOrigin = "file" | "embedded" | "none";
+export type RecipeOrigin = "file" | "embedded" | "updatePaths" | "none";
 
 /** The report as plain data for `--json`. */
 export function reportToJson(
@@ -725,7 +731,9 @@ export function reportToJson(
 		recipe: {
 			source: recipe,
 			...(recipe === "file" && recipePath ? { path: text(recipePath) } : {}),
-			...(recipe === "embedded" ? { owner: recipeOwner ?? report.to.id } : {}),
+			...(recipe === "embedded" || recipe === "updatePaths"
+				? { owner: recipeOwner ?? report.to.id }
+				: {}),
 			used: report.usedRecipe,
 			refusal: report.refusal,
 		},
