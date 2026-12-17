@@ -64,10 +64,9 @@ describe("CI workflows (#669)", () => {
 				`${file}: the pull retries 3 times`,
 			);
 			assert.match(pullStep, /sleep/, `${file}: the pull backs off`);
-			const mirrorStep =
-				workflow.indexOf("https://mirror.gcr.io") >= 0
-					? workflow.indexOf("name: Use mirror.gcr.io")
-					: -1;
+			const mirrorStep = /"https:\/\/mirror\.gcr\.io"/.test(workflow)
+				? workflow.indexOf("name: Use mirror.gcr.io")
+				: -1;
 			assert.ok(
 				mirrorStep >= 0 && mirrorStep < pull,
 				`${file} must configure mirror.gcr.io before 'docker compose pull'`,
