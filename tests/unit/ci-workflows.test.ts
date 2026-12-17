@@ -64,6 +64,11 @@ describe("CI workflows (#669)", () => {
 				`${file}: the pull retries 3 times`,
 			);
 			assert.match(pullStep, /sleep/, `${file}: the pull backs off`);
+			const mirror = workflow.indexOf("https://mirror.gcr.io");
+			assert.ok(
+				mirror >= 0 && mirror < pull,
+				`${file} must configure mirror.gcr.io before 'docker compose pull' (#1460)`,
+			);
 		}
 		assert.ok(starters >= 2, "test.yml and scenarios-nightly.yml start Docker");
 	});
