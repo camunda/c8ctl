@@ -717,16 +717,70 @@ describe("limbo plugins are adopted (#1049)", {
 	// its hoisted dependencies are needed too, but only while npm's lockfile
 	// records it (npm's disk scan skips dot entries) and the copy carries that
 	// name (npm retires a replaced copy to `@scope/.name-<hash>`).
-	for (const [label, lockfile, manifestName, blocks] of [
-		["is kept when the lockfile records it", true, undefined, false],
-		["still blocks without a lockfile", false, undefined, true],
-		[
-			"still blocks when the copy is a retired one of another name",
-			true,
-			"@c8ctl-test/dot-plugin",
-			true,
-		],
-	] as const) {
+	// npm keeps an alias copy (`npm:real@1`) under the alias name with the
+	// real package's manifest, and rebuilds it from its lock entry, keeping
+	// only the dependencies that entry records.
+	type DotCase = {
+		label: string;
+		lockfile: boolean;
+		blocks: boolean;
+		manifestName?: string;
+		storeSpec?: string;
+		lockName?: string;
+		lockDeps?: boolean;
+	};
+	const dotCases: DotCase[] = [
+		{
+			label: "is kept when the lockfile records it",
+			lockfile: true,
+			blocks: false,
+		},
+		{ label: "still blocks without a lockfile", lockfile: false, blocks: true },
+		{
+			label: "still blocks when the lock entry omits it",
+			lockfile: true,
+			lockDeps: false,
+			blocks: true,
+		},
+		{
+			label: "still blocks when the copy is a retired one of another name",
+			lockfile: true,
+			manifestName: "@c8ctl-test/dot-plugin",
+			blocks: true,
+		},
+		{
+			label: "is kept for an npm alias the lock entry confirms",
+			lockfile: true,
+			manifestName: "c8ctl-plugin-real",
+			storeSpec: "npm:c8ctl-plugin-real@^1.0.0",
+			lockName: "c8ctl-plugin-real",
+			blocks: false,
+		},
+		{
+			label: "still blocks for an npm alias the lock entry does not confirm",
+			lockfile: true,
+			manifestName: "c8ctl-plugin-real",
+			storeSpec: "npm:c8ctl-plugin-real@^1.0.0",
+			lockName: "c8ctl-plugin-other",
+			blocks: true,
+		},
+		{
+			label: "still blocks for a renamed copy without an alias spec",
+			lockfile: true,
+			manifestName: "c8ctl-plugin-real",
+			lockName: "c8ctl-plugin-real",
+			blocks: true,
+		},
+	];
+	for (const {
+		label,
+		lockfile,
+		blocks,
+		manifestName,
+		storeSpec,
+		lockName,
+		lockDeps = true,
+	} of dotCases) {
 		ltest(
 			`store guard: a registered scoped dot-prefixed plugin's hoisted dependency ${label}`,
 			async () => {
@@ -745,7 +799,10 @@ describe("limbo plugins are adopted (#1049)", {
 					{ [dep]: "^1.0.0" },
 				);
 				writePlugin(join(dataDir(), "plugins", "node_modules", dep), dep);
-				writeStoreManifest({ [NAME]: "^1.0.0", [other]: "^1.0.0" });
+				writeStoreManifest({
+					[NAME]: "^1.0.0",
+					[other]: storeSpec ?? "^1.0.0",
+				});
 				if (lockfile)
 					writeFileSync(
 						join(dataDir(), "plugins", "package-lock.json"),
@@ -754,7 +811,11 @@ describe("limbo plugins are adopted (#1049)", {
 							packages: {
 								"": {},
 								[`node_modules/${NAME}`]: { version: "1.0.0" },
-								[`node_modules/${other}`]: { version: "1.0.0" },
+								[`node_modules/${other}`]: {
+									version: "1.0.0",
+									...(lockName === undefined ? {} : { name: lockName }),
+									...(lockDeps ? { dependencies: { [dep]: "^1.0.0" } } : {}),
+								},
 								[`node_modules/${dep}`]: { version: "1.0.0" },
 							},
 						}),

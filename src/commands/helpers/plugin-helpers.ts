@@ -987,7 +987,9 @@ export function storeDirsNeededByRegisteredPlugins(
  * npm will keep them too: the store manifest lists the name, the installed
  * manifest has that name, and the store lockfile records that copy. Without
  * the lockfile, npm's disk scan skips dot entries and may resolve the
- * dependencies again, so they stay blocking.
+ * dependencies again, so they stay blocking. Every store command passes
+ * `--package-lock=true` (`STORE_NPM_FLAGS`), so a user's `package-lock=false`
+ * cannot make npm ignore that lockfile.
  */
 function registeredDotScopedRoots(
 	pluginsDir: string,
@@ -1030,7 +1032,7 @@ function registeredDotScopedRoots(
 		} catch {
 			continue;
 		}
-		if (!isRecord(manifest) || manifest.name !== name) continue;
+		if (!isRecord(manifest)) continue;
 		const locked = lockPackages[`node_modules/${name}`];
 		if (
 			!isRecord(locked) ||
@@ -1038,6 +1040,32 @@ function registeredDotScopedRoots(
 			typeof manifest.version !== "string" ||
 			locked.version !== manifest.version
 		)
+			continue;
+		// An npm alias (`@scope/.plugin@npm:real@1`) installs a manifest named
+		// after the real package. Accept a differing name only when the store
+		// spec is such an alias and the lock entry names the same package; a
+		// retired copy whose name merely differs stays out.
+		if (manifest.name !== name) {
+			const range = storeManifestRange(pluginsDir, name);
+			const aliased =
+				range?.startsWith("npm:") === true &&
+				installedSatisfies(manifest, range) &&
+				typeof manifest.name === "string" &&
+				locked.name === manifest.name;
+			if (!aliased) continue;
+		}
+		// npm rebuilds this copy from its lock entry, so it keeps only the
+		// dependencies the entry records: every one the installed manifest
+		// declares must be there, or the guard would exempt a package npm
+		// may prune.
+		const lockedDeps = new Set(
+			[
+				locked.dependencies,
+				locked.optionalDependencies,
+				locked.peerDependencies,
+			].flatMap((d) => (isRecord(d) ? Object.keys(d) : [])),
+		);
+		if (!declaredDependencies(manifest, true).every((d) => lockedDeps.has(d)))
 			continue;
 		roots.push(name);
 	}
@@ -1155,6 +1183,8 @@ export function isLocalSource(source: string): boolean {
  * takes precedence over `--omit`. `--legacy-peer-deps=false` overrides a
  * user's `legacy-peer-deps=true`, under which npm ignores peerDependencies
  * entirely and could prune plugins kept only as required peers.
+ * `--package-lock=true` overrides a user's `package-lock=false`, under which
+ * npm ignores the store lockfile the store guard relies on.
  */
 export const STORE_NPM_FLAGS = [
 	"--include=prod",
@@ -1162,6 +1192,7 @@ export const STORE_NPM_FLAGS = [
 	"--include=optional",
 	"--include=peer",
 	"--legacy-peer-deps=false",
+	"--package-lock=true",
 ];
 
 /**
