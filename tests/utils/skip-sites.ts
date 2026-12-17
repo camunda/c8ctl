@@ -165,8 +165,116 @@ function isNonRunnerArgument(
 	}
 	const root = calleeIdentifier(call.expression);
 	return (
-		root !== undefined && trusted.has(root.text) && !isShadowed(call, root.text)
+		root !== undefined &&
+		trusted.has(root.text) &&
+		!isShadowed(call, root.text) &&
+		!callResultFlowsToCall(call)
 	);
+}
+
+/** Whether a helper's result escapes to another call or return. */
+function callResultFlowsToCall(call: ts.CallExpression): boolean {
+	let expression: ts.Expression = call;
+	let parent = call.parent;
+	while (
+		parent &&
+		ts.isExpression(parent) &&
+		unwrappedExpression(parent) !== parent
+	) {
+		expression = parent;
+		parent = parent.parent;
+	}
+	if (
+		parent &&
+		ts.isCallExpression(parent) &&
+		parent.arguments.includes(expression)
+	) {
+		return true;
+	}
+	if (
+		parent &&
+		ts.isExpressionStatement(parent) &&
+		parent.expression === expression
+	) {
+		return false;
+	}
+
+	if (
+		!parent ||
+		!ts.isVariableDeclaration(parent) ||
+		!ts.isIdentifier(parent.name)
+	) {
+		return true;
+	}
+
+	const names = new Set([parent.name.text]);
+	const source = call.getSourceFile();
+	let changed = true;
+	while (changed) {
+		changed = false;
+		const visitAliases = (node: ts.Node): void => {
+			if (
+				ts.isVariableDeclaration(node) &&
+				ts.isIdentifier(node.name) &&
+				node.initializer
+			) {
+				const initializer = unwrappedExpression(node.initializer);
+				if (
+					ts.isIdentifier(initializer) &&
+					names.has(initializer.text) &&
+					!names.has(node.name.text)
+				) {
+					names.add(node.name.text);
+					changed = true;
+				}
+			}
+			if (
+				ts.isBinaryExpression(node) &&
+				node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+				node.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
+				ts.isIdentifier(node.left)
+			) {
+				const right = unwrappedExpression(node.right);
+				if (
+					ts.isIdentifier(right) &&
+					names.has(right.text) &&
+					!names.has(node.left.text)
+				) {
+					names.add(node.left.text);
+					changed = true;
+				}
+			}
+			ts.forEachChild(node, visitAliases);
+		};
+		visitAliases(source);
+	}
+
+	const containsAlias = (node: ts.Node): boolean => {
+		if (ts.isFunctionLike(node)) return false;
+		if (ts.isIdentifier(node) && names.has(node.text)) return true;
+		let found = false;
+		const visit = (child: ts.Node): void => {
+			if (!found && containsAlias(child)) found = true;
+		};
+		ts.forEachChild(node, visit);
+		return found;
+	};
+	let flows = false;
+	const visitCalls = (node: ts.Node): void => {
+		if (flows) return;
+		if (ts.isCallExpression(node)) {
+			flows = node.arguments.some(containsAlias);
+		} else if (
+			ts.isReturnStatement(node) &&
+			node.expression &&
+			containsAlias(node.expression)
+		) {
+			flows = true;
+		}
+		ts.forEachChild(node, visitCalls);
+	};
+	visitCalls(source);
+	return flows;
 }
 
 function optionPropertyName(name: ts.PropertyName): string | undefined {
@@ -203,13 +311,16 @@ export function countSkipSites(
 	);
 	let n = 0;
 	const visit = (node: ts.Node): void => {
-		if (
-			ts.isCallExpression(node) &&
-			ts.isPropertyAccessExpression(node.expression) &&
-			(node.expression.name.text === "skip" ||
-				node.expression.name.text === "todo")
-		) {
-			n++;
+		if (ts.isCallExpression(node)) {
+			const expression = node.expression;
+			const name = ts.isPropertyAccessExpression(expression)
+				? expression.name.text
+				: ts.isElementAccessExpression(expression) &&
+						expression.argumentExpression &&
+						ts.isStringLiteralLike(expression.argumentExpression)
+					? expression.argumentExpression.text
+					: undefined;
+			if (name === "skip" || name === "todo") n++;
 		} else if (
 			ts.isObjectLiteralExpression(node) &&
 			!isNonRunnerArgument(node, trusted)

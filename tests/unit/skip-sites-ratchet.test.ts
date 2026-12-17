@@ -236,6 +236,40 @@ describe("skip-count ratchet", () => {
 		);
 	});
 
+	test("counts skip and todo calls using literal element access", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'test["skip"]("a", () => {});',
+					"t['todo']('b');",
+					'test[`skip`]("c", () => {});',
+					'test["only"]("d", { skip: true }, () => {});',
+				].join("\n"),
+			),
+			4,
+		);
+	});
+
+	test("counts trusted helper options when its result flows into another call", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'import { createLineForwarder } from "../../default-plugins/setup/helpers.ts";',
+					'test("direct", createLineForwarder({ skip: isProgressLine }), fn);',
+					'test("wrapped", (((createLineForwarder({ skip: isProgressLine })))), fn);',
+					"const options = createLineForwarder({ skip: isProgressLine });",
+					'test("aliased", options, fn);',
+					"let assigned;",
+					"assigned = createLineForwarder({ skip: isProgressLine });",
+					'test("assigned", assigned, fn);',
+					"function getOptions() { return createLineForwarder({ skip: isProgressLine }); }",
+					'test("returned", getOptions(), fn);',
+				].join("\n"),
+			),
+			5,
+		);
+	});
+
 	test("no skip sites outside the allow-list", () => {
 		const offenders = Object.keys(counts)
 			.filter((file) => !(file in ALLOWED))
