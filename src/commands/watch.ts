@@ -472,6 +472,18 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				...[...previous].filter((rel) => !current.has(rel)),
 			]),
 		];
+		// Stamped before the change is reported and before the deploy reads,
+		// so a save landing during the attempt never matches and is retried.
+		// A save made in reaction to the "Change detected" line (as soon as
+		// it is printed) is newer than these stamps: were they taken after
+		// the line, a failed deploy would record that save as attempted and
+		// every later report of it would be dropped as a duplicate.
+		const attemptStamps = new Map(
+			[...currentIdentities].map((identity) => [
+				identity,
+				watchedFileFingerprint(identity),
+			]),
+		);
 		logger.info(
 			`\n🔄 Change detected: ${reported.join(", ")} — deploying ${next.length} selected resource(s)`,
 		);
@@ -482,14 +494,6 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		// separate read), so a save landing between a read here and the
 		// deploy's own read can never be recorded as deployed.
 		deployedFingerprints.clear();
-		// Stamped before the deploy reads, so a save landing during the
-		// attempt never matches and is retried.
-		const attemptStamps = new Map(
-			[...currentIdentities].map((identity) => [
-				identity,
-				watchedFileFingerprint(identity),
-			]),
-		);
 		const recordFailure = () => {
 			failedStamps.clear();
 			for (const [identity, stamp] of attemptStamps) {
