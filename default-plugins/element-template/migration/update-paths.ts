@@ -26,8 +26,20 @@ import { resolveCatalog } from "./steps.ts";
 import type {
 	MigrationTemplate,
 	TemplateBinding,
+	TemplateProperty,
 	UpdatePath,
 } from "./types.ts";
+
+/** The library reads only the source template's active properties. */
+type UpdatePathsModeler = MigrationModeler & {
+	elementTemplates: {
+		isConditionMet(
+			element: BpmnElement,
+			properties: TemplateProperty[],
+			property: TemplateProperty,
+		): boolean;
+	};
+};
 
 /** A migration whose outcome the report cannot establish; never written. */
 const unknownOutcome = (reason: string) =>
@@ -99,6 +111,7 @@ function appliedPaths(
 function movesOf(
 	paths: UpdatePath[],
 	target: MigrationTemplate,
+	readable: FieldKey[],
 	before: ElementValue[],
 	after: ElementValue[],
 ): ReportFacts["moved"] {
@@ -126,10 +139,11 @@ function movesOf(
 	const moves = before.flatMap((value) => {
 		if (value.value === "") return [];
 		const origin: FieldKey = { key: value.key, bindingType: value.bindingType };
+		if (!readable.some((r) => sameKey(r, origin))) return [];
 		const reached = [{ place: origin, transformed: false, empty: false }];
 		// Hints of a step read the values before that step.
 		for (const hints of steps) {
-			const sources = [...reached];
+			const sources = reached.map((r) => ({ ...r }));
 			for (const hint of hints) {
 				const source = sources.find((r) => sameKey(r.place, hint.from));
 				if (!source) continue;
@@ -141,8 +155,11 @@ function movesOf(
 				}
 				// A hint that maps values in place transforms the value it reads.
 				if (sameKey(hint.from, hint.to)) {
-					source.transformed ||= hint.mapped;
-					source.empty ||= hint.empties;
+					const self = reached.find((r) => sameKey(r.place, hint.to));
+					if (self) {
+						self.transformed ||= hint.mapped;
+						self.empty ||= hint.empties;
+					}
 					continue;
 				}
 				const transformed = source.transformed || hint.mapped;
@@ -198,7 +215,7 @@ export function migrateWithUpdatePaths({
 	target,
 	templates,
 }: {
-	modeler: MigrationModeler;
+	modeler: UpdatePathsModeler;
 	element: BpmnElement;
 	fromTemplate: MigrationTemplate;
 	sourceKnown: boolean;
@@ -222,6 +239,18 @@ export function migrateWithUpdatePaths({
 	}
 	const catalog = resolveCatalog(templates, [fromTemplate, target]);
 	const before = valuesOf(element);
+	const readable = fromTemplate.properties.flatMap((p) => {
+		const key =
+			p.binding &&
+			modeler.elementTemplates.isConditionMet(
+				element,
+				fromTemplate.properties,
+				p,
+			)
+				? fieldKeyOf(p.binding)
+				: undefined;
+		return key ? [key] : [];
+	});
 
 	modeler.elementTemplates.set(catalog);
 	const current =
@@ -235,6 +264,7 @@ export function migrateWithUpdatePaths({
 	const moved = movesOf(
 		appliedPaths(catalog, fromTemplate, target),
 		target,
+		readable,
 		before,
 		after,
 	);

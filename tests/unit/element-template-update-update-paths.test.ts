@@ -655,3 +655,81 @@ test("a value mapped to empty before a later path reads it is an unknown outcome
 	assert.match(result.stderr, /cannot establish the outcome/);
 	assert.strictEqual(readFileSync(copy, "utf-8"), content);
 });
+
+test("a path that maps a value in place does not change what a later path in the same step reads", async () => {
+	// The library reads every hint of a step from the values before the step.
+	const template = {
+		...FOUNDRY,
+		id: "io.example.in-place",
+		updatePaths: [
+			{
+				templateId: OLD.id,
+				hints: [
+					{
+						from: zeebeInput("provider"),
+						to: zeebeInput("provider"),
+						values: { azure: "" },
+					},
+					{ from: zeebeInput("provider"), to: zeebeInput("backend.type") },
+					...FOUNDRY.updatePaths[0].hints.slice(1),
+				],
+			},
+		],
+	};
+	const { copy } = copyOf(ws.oldBpmn, "in-place.bpmn");
+	const result = await run(
+		dataDirWithCache([OLD]),
+		"update",
+		OLD.id,
+		TASK,
+		copy,
+		"--to",
+		templateFile(template, "in-place"),
+		"--in-place",
+	);
+	assert.strictEqual(result.status, 0, result.stderr);
+	assert.match(
+		readFileSync(copy, "utf-8"),
+		/source="azure" target="backend.type"/,
+	);
+});
+
+test("a value of an inactive source property is not reported as moved", async () => {
+	// The library reads only the source template's active properties, so a
+	// target default that equals the stale value does not prove a move.
+	const conditional = {
+		...OLD,
+		properties: OLD.properties.map((p) => {
+			if (!("binding" in p) || !("name" in p.binding)) return p;
+			if (p.binding.name === "provider") return { ...p, id: "provider" };
+			if (p.binding.name === "endpoint")
+				return { ...p, condition: { property: "provider", equals: "openai" } };
+			return p;
+		}),
+	};
+	const template = {
+		...FOUNDRY,
+		id: "io.example.inactive",
+		properties: FOUNDRY.properties.map((p) =>
+			"binding" in p &&
+			"name" in p.binding &&
+			p.binding.name === "backend.endpoint"
+				? { ...p, value: "https://x" }
+				: p,
+		),
+	};
+	const { copy, content } = copyOf(ws.oldBpmn, "inactive.bpmn");
+	const result = await run(
+		dataDirWithCache([conditional]),
+		"update",
+		OLD.id,
+		TASK,
+		copy,
+		"--to",
+		templateFile(template, "inactive"),
+		"--in-place",
+	);
+	assert.notStrictEqual(result.status, 0);
+	assert.match(result.stderr, /endpoint/i);
+	assert.strictEqual(readFileSync(copy, "utf-8"), content);
+});

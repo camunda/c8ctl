@@ -760,10 +760,10 @@ async function runMigrateInternal(
 		sourceLineageRecipe(report) ? templateId : target.id;
 
 	const service = modeler.get("elementTemplates");
-	const migrationModeler: MigrationModeler = {
+	const migrationModeler = {
 		elementTemplates: service,
 		modeling: modeler.get("modeling"),
-	};
+	} satisfies MigrationModeler;
 
 	const outcomes: Outcome[] = [];
 	for (const { element, id, name } of selected) {
