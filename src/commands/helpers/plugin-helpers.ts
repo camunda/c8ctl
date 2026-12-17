@@ -11,7 +11,7 @@ import {
 	realpathSync,
 	writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import npa from "npm-package-arg";
 import semver from "semver";
@@ -989,7 +989,8 @@ export function storeDirsNeededByRegisteredPlugins(
  * the lockfile, npm's disk scan skips dot entries and may resolve the
  * dependencies again, so they stay blocking. Every store command passes
  * `--package-lock=true` (`STORE_NPM_FLAGS`), so a user's `package-lock=false`
- * cannot make npm ignore that lockfile.
+ * cannot make npm ignore that lockfile. npm 10 and 11 prefer
+ * `npm-shrinkwrap.json` over it, so a shrinkwrap keeps every root blocking.
  */
 function registeredDotScopedRoots(
 	pluginsDir: string,
@@ -997,6 +998,9 @@ function registeredDotScopedRoots(
 ): string[] {
 	let lockPackages: Record<string, unknown>;
 	let storeDeps: string[];
+	// npm 10 and 11 build from `npm-shrinkwrap.json` when present, whatever
+	// `package-lock.json` records: fail closed rather than guess.
+	if (existsSync(join(pluginsDir, "npm-shrinkwrap.json"))) return [];
 	try {
 		const lock: unknown = JSON.parse(
 			readFileSync(join(pluginsDir, "package-lock.json"), "utf-8").replace(
@@ -1058,18 +1062,90 @@ function registeredDotScopedRoots(
 		// dependencies the entry records: every one the installed manifest
 		// declares must be there, or the guard would exempt a package npm
 		// may prune.
-		const lockedDeps = new Set(
-			[
-				locked.dependencies,
-				locked.optionalDependencies,
-				locked.peerDependencies,
-			].flatMap((d) => (isRecord(d) ? Object.keys(d) : [])),
-		);
-		if (!declaredDependencies(manifest, true).every((d) => lockedDeps.has(d)))
+		if (!lockMatchesDisk(pluginsDir, lockPackages, dir, manifest, locked))
 			continue;
 		roots.push(name);
 	}
 	return roots;
+}
+
+/**
+ * Whether npm, rebuilding the tree from its lockfile, keeps every package the
+ * disk walk follows from `rootDir`: at each hop, every dependency the
+ * installed manifest declares must be recorded by the lock entry, resolve in
+ * the lockfile to the same location it resolves to on disk, and be locked at
+ * the installed version. Anything else (a nested lock location missing on
+ * disk, a transitive dependency the lock omits) fails closed.
+ */
+function lockMatchesDisk(
+	pluginsDir: string,
+	lockPackages: Record<string, unknown>,
+	rootDir: string,
+	rootManifest: Record<string, unknown>,
+	rootLocked: Record<string, unknown>,
+): boolean {
+	const lockKey = (dir: string): string =>
+		relative(pluginsDir, dir).split(sep).join("/");
+	const lockResolve = (from: string, dep: string): string | undefined => {
+		let current = from;
+		for (;;) {
+			const candidate = `${current}/node_modules/${dep}`;
+			if (isRecord(lockPackages[candidate])) return candidate;
+			const at = current.lastIndexOf("/node_modules/");
+			if (at < 0) {
+				const top = `node_modules/${dep}`;
+				return isRecord(lockPackages[top]) ? top : undefined;
+			}
+			current = current.slice(0, at);
+		}
+	};
+	const visited = new Set<string>();
+	const queue: Array<{
+		dir: string;
+		manifest: Record<string, unknown>;
+		locked: Record<string, unknown>;
+	}> = [{ dir: rootDir, manifest: rootManifest, locked: rootLocked }];
+	while (queue.length > 0) {
+		const item = queue.shift();
+		if (item === undefined) break;
+		if (visited.has(item.dir)) continue;
+		visited.add(item.dir);
+		const lockedDeps = new Set(
+			[
+				item.locked.dependencies,
+				item.locked.optionalDependencies,
+				item.locked.peerDependencies,
+			].flatMap((d) => (isRecord(d) ? Object.keys(d) : [])),
+		);
+		for (const dep of declaredDependencies(item.manifest, true)) {
+			if (!lockedDeps.has(dep)) return false;
+			const onDisk = resolveStoreDependency(pluginsDir, item.dir, dep);
+			if (onDisk === undefined) return false;
+			const key = lockResolve(lockKey(item.dir), dep);
+			if (key === undefined || key !== lockKey(onDisk)) return false;
+			const locked = lockPackages[key];
+			if (!isRecord(locked) || locked.link === true) return false;
+			let manifest: unknown;
+			try {
+				manifest = JSON.parse(
+					readFileSync(join(onDisk, "package.json"), "utf-8").replace(
+						/^\uFEFF/,
+						"",
+					),
+				);
+			} catch {
+				return false;
+			}
+			if (
+				!isRecord(manifest) ||
+				typeof manifest.version !== "string" ||
+				locked.version !== manifest.version
+			)
+				return false;
+			queue.push({ dir: onDisk, manifest, locked });
+		}
+	}
+	return true;
 }
 
 /**

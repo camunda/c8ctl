@@ -728,6 +728,9 @@ describe("limbo plugins are adopted (#1049)", {
 		storeSpec?: string;
 		lockName?: string;
 		lockDeps?: boolean;
+		shrinkwrap?: boolean;
+		depLockPath?: string;
+		depLockVersion?: string;
 	};
 	const dotCases: DotCase[] = [
 		{
@@ -771,6 +774,25 @@ describe("limbo plugins are adopted (#1049)", {
 			lockName: "c8ctl-plugin-real",
 			blocks: true,
 		},
+		{
+			label: "still blocks when an npm-shrinkwrap.json is present",
+			lockfile: true,
+			shrinkwrap: true,
+			blocks: true,
+		},
+		{
+			label: "still blocks when the lock places the dependency elsewhere",
+			lockfile: true,
+			depLockPath:
+				"node_modules/@c8ctl-test/.dot-plugin/node_modules/c8ctl-plugin-hoisted-dep",
+			blocks: true,
+		},
+		{
+			label: "still blocks when the lock records another version",
+			lockfile: true,
+			depLockVersion: "1.0.1",
+			blocks: true,
+		},
 	];
 	for (const {
 		label,
@@ -780,6 +802,9 @@ describe("limbo plugins are adopted (#1049)", {
 		storeSpec,
 		lockName,
 		lockDeps = true,
+		shrinkwrap = false,
+		depLockPath,
+		depLockVersion = "1.0.0",
 	} of dotCases) {
 		ltest(
 			`store guard: a registered scoped dot-prefixed plugin's hoisted dependency ${label}`,
@@ -816,9 +841,16 @@ describe("limbo plugins are adopted (#1049)", {
 									...(lockName === undefined ? {} : { name: lockName }),
 									...(lockDeps ? { dependencies: { [dep]: "^1.0.0" } } : {}),
 								},
-								[`node_modules/${dep}`]: { version: "1.0.0" },
+								[depLockPath ?? `node_modules/${dep}`]: {
+									version: depLockVersion,
+								},
 							},
 						}),
+					);
+				if (shrinkwrap)
+					writeFileSync(
+						join(dataDir(), "plugins", "npm-shrinkwrap.json"),
+						JSON.stringify({ lockfileVersion: 3, packages: { "": {} } }),
 					);
 				writeRegistry([
 					{ name: NAME, source: NAME },
