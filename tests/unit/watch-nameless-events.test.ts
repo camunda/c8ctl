@@ -304,6 +304,7 @@ describe("watch: events without a filename", () => {
 			const marker = join(testDir, "nameless-on");
 			await withMixedWatcher(dir, marker, async (watch) => {
 				writeFileSync(join(dir, "b.bpmn"), "<bpmn/>");
+				emitNamed(marker, "b.bpmn");
 				const createdAt = await waitForOutput(
 					watch,
 					/Change detected: b\.bpmn/,
@@ -328,6 +329,7 @@ describe("watch: events without a filename", () => {
 			const marker = join(testDir, "nameless-on-m");
 			await withMixedWatcher(dir, marker, async (watch) => {
 				writeFileSync(join(dir, "b.bpmn"), "<bpmn/>");
+				emitNamed(marker, "b.bpmn");
 				const createdAt = await waitForOutput(
 					watch,
 					/Change detected: b\.bpmn/,
@@ -455,6 +457,16 @@ describe("watch: events without a filename", () => {
 		});
 	}
 });
+
+/**
+ * Deliver `name` once as a named event through the preload's injector, so
+ * a test does not depend on the native watcher (macOS FSEvents may start
+ * late) reporting a write made right after arming. A native report of the
+ * same write is deduplicated by the watcher's content ledger.
+ */
+function emitNamed(marker: string, name: string): void {
+	writeFileSync(`${marker}.emit`, name);
+}
 
 /** Run `body` against a watcher whose events are nameless while `marker` exists. */
 async function withMixedWatcher(
