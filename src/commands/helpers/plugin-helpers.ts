@@ -20,7 +20,6 @@ import {
 	getLogger,
 	isRecord,
 	type Logger,
-	redactUrlsInText,
 	SilentError,
 } from "../../core/index.ts";
 import {
