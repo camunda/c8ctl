@@ -45,7 +45,7 @@ jobs:
       - name: Use mirror.gcr.io as a Docker Hub registry mirror
         if: runner.os == 'Linux'
         shell: bash
-        # Docker Hub rate-limits anonymous pulls from shared runners (#1460).
+        # Docker Hub rate-limits anonymous pulls from shared runners.
         # Docker falls back to Docker Hub when the mirror misses.
         run: |
           sudo mkdir -p /etc/docker
