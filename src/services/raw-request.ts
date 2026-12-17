@@ -59,62 +59,93 @@ function redactSecretParams(text: string): string {
 /**
  * `url` with any userinfo (`user:pass@`) and secret-looking query
  * parameters replaced by `***`, safe to show in an error, log or verbose
- * output. It fails closed and does not trust URL parsing: everything from
- * the start of the authority (after `//`, else the start) to the last `@`
- * is masked, so a password with a `/`, space or quote cannot survive, and
- * parameters are redacted textually, so `;` delimiters count.
+ * output. A well-formed URL is parsed with the WHATWG URL API and its
+ * userinfo stripped before it is formatted. A value that does not parse,
+ * or whose `@` sits outside the parsed authority (a password containing
+ * `/`, `?` or `#`, which the parser would read as a path), is redacted
+ * textually by `redactUrls` instead, so it fails closed.
  */
 export function redactUrl(url: string): string {
-	return redactSecretParams(redactUserinfo(url));
-}
-
-/**
- * `text` with everything from the start of its authority to its last `@`
- * masked. A linear scan, not a backtracking regex (CodeQL polynomial ReDoS).
- */
-function redactUserinfo(text: string): string {
-	const at = text.lastIndexOf("@");
-	if (at === -1) return text;
-	const scheme = text.indexOf("//");
+	try {
+		const parsed = new URL(url);
+		const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#\\]*)/i.exec(url);
+		const at = url.lastIndexOf("@");
+		if (
+			authority !== null &&
+			!/\s/.test(url) &&
+			(at === -1 || at < authority[0].length)
+		) {
+			if (parsed.username || parsed.password) {
+				parsed.username = "***";
+				parsed.password = "";
+			}
+			return redactSecretParams(parsed.toString());
+		}
+	} catch {
+		// Not a URL: redact it as text below.
+	}
+	// A single value, not free text: fail closed and mask everything from
+	// the start of the authority to its last `@`, so a password containing
+	// `/`, `?`, `#`, whitespace or quotes cannot survive; the host is kept.
+	const at = url.lastIndexOf("@");
+	if (at === -1) return redactUrls(url);
+	const scheme = url.indexOf("//");
 	const start = scheme !== -1 && scheme < at ? scheme + 2 : 0;
-	if (at === start) return text;
-	return `${text.slice(0, start)}***${text.slice(at)}`;
+	return redactSecretParams(
+		at === start ? url : `${url.slice(0, start)}***${url.slice(at)}`,
+	);
 }
 
 /** A URL's scheme and `//`, bounded so a long scheme-like run scans in linear time. */
 const URL_START = /[a-z][a-z0-9+.-]{0,31}:\/\//gi;
 
 /**
- * `text` with the userinfo of every URL masked even when the password
- * contains whitespace, which ends a URL token: everything from the start
- * of the authority to the last `@` before its first `/`, `?`, `#` or line
- * break is masked.
+ * `text` with the userinfo of every URL masked, also when the URL is
+ * wrapped in or contains quotes, semicolons or whitespace: everything from
+ * the start of each authority to the last `@` before the authority ends (its
+ * first `/`, `?`, `#`, line break or next `scheme://`) is masked. The host
+ * and the text around the URL are kept. Text with no `scheme://` but an
+ * `@` before its first `/`, `?` or `#` (`user:pw@host`) is masked from the
+ * start the same way. A linear scan, not a backtracking regex.
  */
-function redactSpacedUserinfo(text: string): string {
+function redactUserinfoInText(text: string): string {
+	const starts = [...text.matchAll(URL_START)].map((m) => ({
+		start: m.index + m[0].length,
+		matchAt: m.index,
+	}));
+	if (starts.length === 0) {
+		const end = authorityEnd(text, 0, text.length);
+		const at = text.slice(0, end).lastIndexOf("@");
+		return at > 0 ? `***${text.slice(at)}` : text;
+	}
 	let out = "";
 	let from = 0;
-	for (const match of text.matchAll(URL_START)) {
-		const start = match.index + match[0].length;
+	for (let i = 0; i < starts.length; i++) {
+		const { start } = starts[i];
 		if (start < from) continue;
-		let end = start;
-		while (end < text.length && !"/?#\r\n".includes(text.charAt(end))) end++;
+		const limit = i + 1 < starts.length ? starts[i + 1].matchAt : text.length;
+		const end = authorityEnd(text, start, limit);
 		const at = text.slice(start, end).lastIndexOf("@");
-		if (at === -1) continue;
+		if (at <= 0) continue;
 		out += `${text.slice(from, start)}***`;
 		from = start + at;
 	}
 	return out + text.slice(from);
 }
 
-/** Every URL in `text` redacted with `redactUrl`. */
+/** The index where the authority starting at `start` ends, at most `limit`. */
+function authorityEnd(text: string, start: number, limit: number): number {
+	let end = start;
+	while (end < limit && !"/?#\r\n".includes(text.charAt(end))) end++;
+	return end;
+}
+
+/**
+ * Every URL in `text` (an error message, a list of endpoints, a redirect
+ * `Location`) with its userinfo and secret-looking query parameters masked.
+ */
 export function redactUrls(text: string): string {
-	// Quotes do not end a URL, so a quote in a password cannot hide it.
-	return redactSecretParams(
-		redactSpacedUserinfo(text).replace(
-			/[a-z][a-z0-9+.-]{0,31}:\/\/[^\s<>]+/gi,
-			(u) => redactUrl(u),
-		),
-	);
+	return redactSecretParams(redactUserinfoInText(text));
 }
 
 /** A query parameter value; an array repeats the parameter. */

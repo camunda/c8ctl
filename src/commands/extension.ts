@@ -39,6 +39,7 @@ import {
 	type InstalledExtension,
 	listExtensions,
 	redactUrl,
+	redactUrls,
 	removeExtension,
 	resolveExtensionCall,
 	setExtensionEndpoint,
@@ -132,7 +133,7 @@ function row(s: ExtensionSummary): Record<string, unknown> {
 	// Spec-derived values (the server URL, a check error) are untrusted:
 	// strip terminal control sequences before they reach the table.
 	const clean = (v: unknown) =>
-		typeof v === "string" ? sanitizeTerminalText(v) : v;
+		typeof v === "string" ? sanitizeTerminalText(redactUrls(v)) : v;
 	return Object.fromEntries(
 		Object.entries(rawRow(s)).map(([k, v]) => [k, clean(v)]),
 	);
@@ -196,7 +197,15 @@ export const extensionListCommand = defineCommand(
 			serviceContext(ctx.logger),
 		);
 		if (ctx.logger.mode === "json") {
-			return { kind: "get", data: summaries };
+			// Every string goes through the same redaction as the table.
+			return {
+				kind: "get",
+				data: JSON.parse(
+					JSON.stringify(summaries, (_k, v: unknown) =>
+						typeof v === "string" ? redactUrls(v) : v,
+					),
+				),
+			};
 		}
 		return {
 			kind: "list",
