@@ -55,6 +55,12 @@ import {
 	type WatchProcess,
 } from "../utils/watch-process.ts";
 
+const EDIT_ON_CHANGE_DETECTED = join(
+	import.meta.dirname,
+	"..",
+	"fixtures",
+	"edit-on-change-detected.mjs",
+);
 const CLI_ENTRY = join(import.meta.dirname, "..", "..", "src", "index.ts");
 const SAFETY_NET_MS = DEFAULT_CLI_TIMEOUT;
 const POLL_MS = 50;
@@ -677,6 +683,38 @@ describe('Spec: Watch and live updates — "Invalid configuration or an empty se
 		// Same content again: the previous deploy failed, so it must retry.
 		writeFileSync(join(root, "main.bpmn"), BPMN("edited"));
 		await waitUntil(() => mock.deployments.length > afterFirst, w);
+	});
+
+	test("in descriptor mode, a save made as the change is reported is retried after the deploy fails", async () => {
+		await mock.close();
+		mock = await startMockCluster({
+			gatewayVersion: "8.8.0",
+			rejectDeployments: true,
+		});
+		const root = makeProject();
+		const prompt = join(root, "resources", "prompt.md");
+		// The preload edits prompt.md synchronously when "Change detected" is
+		// written: a deterministic replay of a save racing the report. Were
+		// the attempt stamped after the line, the failed deploy would record
+		// this save as attempted and its own event would be dropped.
+		watcher = startWatchProcess({
+			watchDir: root,
+			dataDir,
+			extraArgs: ["--project"],
+			env: {
+				CAMUNDA_BASE_URL: mock.baseUrl,
+				C8CTL_TEST_EDIT_ON_DETECT: prompt,
+				C8CTL_TEST_EDIT_CONTENT: "# saved as the change was reported",
+			},
+			nodeArgs: ["--import", EDIT_ON_CHANGE_DETECTED],
+		});
+		const w = watcher;
+		await waitForOutput(/Press Ctrl\+C to stop watching/, w);
+		const baseline = mock.deployments.length;
+		writeFileSync(join(root, "resources", "main.bpmn"), BPMN("edited"));
+		await waitUntil(() => mock.deployments.length > baseline, w);
+		// No further edit: the save's own event must trigger a retry.
+		await waitUntil(() => mock.deployments.length > baseline + 1, w);
 	});
 
 	test("in extension mode, a file edited while a bad entry blocks watching is deployed once watching resumes", {
