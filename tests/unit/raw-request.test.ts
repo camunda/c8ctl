@@ -677,6 +677,25 @@ describe("redactUrl / redactUrls: robust userinfo redaction", () => {
 		);
 	});
 
+	test("a URL followed by prose with an email keeps host and prose", () => {
+		for (const input of [
+			"GET https://host:8080 failed; contact ops@corp.com",
+			"GET https://host failed; contact ops@corp.com",
+		]) {
+			assert.strictEqual(redactUrls(input), input);
+		}
+	});
+
+	test("free text without a scheme containing an email is left as is", () => {
+		for (const input of ["Maintained by team@camunda.com", "user:pw@host"]) {
+			assert.strictEqual(redactUrls(input), input);
+		}
+	});
+
+	test("a single value without a scheme is still redacted by redactUrl", () => {
+		assert.strictEqual(redactUrl("user:pw@host.example"), "***@host.example");
+	});
+
 	test("token-like query parameters are masked in text", () => {
 		assert.strictEqual(
 			redactUrls("see https://h.example/p?access_token=abc;x=1"),

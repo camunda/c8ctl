@@ -104,20 +104,17 @@ const URL_START = /[a-z][a-z0-9+.-]{0,31}:\/\//gi;
  * wrapped in or contains quotes, semicolons or whitespace: everything from
  * the start of each authority to the last `@` before the authority ends (its
  * first `/`, `?`, `#`, line break or next `scheme://`) is masked. The host
- * and the text around the URL are kept. Text with no `scheme://` but an
- * `@` before its first `/`, `?` or `#` (`user:pw@host`) is masked from the
- * start the same way. A linear scan, not a backtracking regex.
+ * and the text around the URL are kept. Whitespace ends the authority unless
+ * a `:` userinfo separator not followed by a port came before it, so prose
+ * after a URL (`https://host:8080 failed; ops@corp.com`) is kept. Text with
+ * no `scheme://` is left alone: an email in free text is not a URL. A
+ * linear scan, not a backtracking regex.
  */
 function redactUserinfoInText(text: string): string {
 	const starts = [...text.matchAll(URL_START)].map((m) => ({
 		start: m.index + m[0].length,
 		matchAt: m.index,
 	}));
-	if (starts.length === 0) {
-		const end = authorityEnd(text, 0, text.length);
-		const at = text.slice(0, end).lastIndexOf("@");
-		return at > 0 ? `***${text.slice(at)}` : text;
-	}
 	let out = "";
 	let from = 0;
 	for (let i = 0; i < starts.length; i++) {
@@ -136,7 +133,20 @@ function redactUserinfoInText(text: string): string {
 /** The index where the authority starting at `start` ends, at most `limit`. */
 function authorityEnd(text: string, start: number, limit: number): number {
 	let end = start;
-	while (end < limit && !"/?#\r\n".includes(text.charAt(end))) end++;
+	let userinfo = false;
+	while (end < limit) {
+		const c = text.charAt(end);
+		if ("/?#\r\n".includes(c)) break;
+		if (/\s/.test(c) && !userinfo) break;
+		if (c === ":") {
+			let j = end + 1;
+			while (j < limit && /[0-9]/.test(text.charAt(j))) j++;
+			const next = text.charAt(j);
+			// `:` then a port and a boundary is a port, not a password.
+			userinfo = !(j > end + 1 && (j >= limit || /[\s/?#;,'")\]]/.test(next)));
+		}
+		end++;
+	}
 	return end;
 }
 
