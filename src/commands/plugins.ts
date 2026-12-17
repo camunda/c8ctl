@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import npa from "npm-package-arg";
 import semver from "semver";
 import {
 	c8ctl,
@@ -238,8 +239,8 @@ export const loadPluginCommand = defineCommand(
 					pluginsDir,
 					flags.force,
 					undefined,
-					// null: the source does not name its package, so any registered
-					// plugin may be the one replaced and no exemption is safe.
+					// null when the source does not name its package: it may
+					// replace any registered plugin (see the guard).
 					getPackageNameFromSourceUrl(fromUrl),
 				);
 
@@ -288,11 +289,16 @@ export const loadPluginCommand = defineCommand(
 
 				// The installed directory is the spec without a version or alias
 				// target: `foo@1`, `@s/foo@1` and `alias@npm:real@1` -> `alias`.
+				// A positional source that does not name its package (a path, an
+				// archive or Git shorthand) may replace any registered plugin,
+				// like an unnamed --from source.
+				const named = packageNameOfSpec(packageName);
 				assertNoUnknownSourcePlugins(
 					logger,
 					pluginsDir,
 					flags.force,
-					stripVersionSuffix(packageName),
+					named ?? undefined,
+					named,
 				);
 				logger.info(`Loading plugin: ${packageName}...`);
 				npm({
@@ -929,6 +935,40 @@ function addPluginIfFound(
 	}
 }
 
+/** Archive file suffixes npm installs as a packed package. */
+const ARCHIVE_SUFFIX = /\.(?:tgz|tzst|tar|tar\.gz|tar\.zst)$/i;
+
+/**
+ * The package a positional `load plugin` value names (`foo`, `@s/foo@1`,
+ * `@s/pkg-1.2.3.tgz`, `alias@npm:real@1` -> `alias`), parsed with npm's own
+ * spec parser (npm-package-arg), or null for a source npm resolves to a
+ * package not known in advance (a path, `github:org/repo`, `org/repo`).
+ * A bare archive filename (`pkg-1.2.3.tgz`) is a file to npm, so it is
+ * unnamed too: its filename says nothing about the package inside.
+ */
+function packageNameOfSpec(spec: string): string | null {
+	// npm versions classify archive suffixes differently (newer ones also read
+	// `.tzst`/`.tar.zst` as files): an unscoped name with one is unnamed for
+	// every npm. A scoped spec is a registry name whatever its suffix.
+	if (!spec.startsWith("@") && ARCHIVE_SUFFIX.test(spec)) return null;
+	let parsed: npa.Result;
+	try {
+		parsed = npa(spec);
+	} catch {
+		return null;
+	}
+	if (
+		parsed.name &&
+		(parsed.type === "alias" ||
+			parsed.type === "range" ||
+			parsed.type === "version" ||
+			parsed.type === "tag")
+	) {
+		return parsed.name;
+	}
+	return null;
+}
+
 /** A package found in the plugin store, at any depth. */
 interface StorePackage {
 	/** Its directory name (`foo` or `@scope/foo`). */
@@ -937,6 +977,8 @@ interface StorePackage {
 	/** Parsed manifest, or undefined when it is missing or unreadable. */
 	manifest: Record<string, unknown> | undefined;
 	unreadable: boolean;
+	/** A symlink (npm links a `file:` directory source instead of copying it). */
+	symlink: boolean;
 }
 
 /**
@@ -982,13 +1024,13 @@ function walkStorePackages(nodeModulesPath: string): StorePackage[] {
 			} catch {
 				unreadable = true;
 			}
-			found.push({ name, dir, manifest, unreadable });
 			let symlink = false;
 			try {
 				symlink = lstatSync(dir).isSymbolicLink();
 			} catch {
 				symlink = true;
 			}
+			found.push({ name, dir, manifest, unreadable, symlink });
 			if (!symlink) visit(join(dir, "node_modules"), depth + 1);
 		}
 	};
@@ -1252,6 +1294,10 @@ function storeDirsNeededByRegisteredPlugins(
 	for (const name of scanInstalledPlugins(nodeModulesPath)) {
 		if (name === target || !isStorePackageRegistered(name)) continue;
 		if (!storeManifestInstalls(pluginsDir, name)) continue;
+		// Fail safe: only a source positively known to install its
+		// dependencies into the store (registry or archive) keeps them.
+		const source = storeDependencySpec(pluginsDir, name);
+		if (source.kind !== "spec" || !installsDependencies(source.spec)) continue;
 		const dir = join(nodeModulesPath, ...name.split("/"));
 		// npm replaces a plugin whose installed version the store manifest no
 		// longer accepts; its current dependencies may then go.
@@ -1270,12 +1316,21 @@ function storeDirsNeededByRegisteredPlugins(
 	while (queue.length > 0) {
 		const dir = queue.shift();
 		if (dir === undefined) break;
-		const manifest = byDir.get(dir)?.manifest;
+		const pkg = byDir.get(dir);
+		// npm links a directory source (`file:` dir, install-links=false) and
+		// installs none of its dependencies into the store, so it keeps none of
+		// them for it: a copy there may be pruned. Follow nothing from a link.
+		if (!pkg || pkg.symlink) continue;
+		const manifest = pkg.manifest;
 		if (!manifest) continue;
 		for (const dep of declaredDependencies(manifest, true)) {
 			const resolved = resolveStoreDependency(pluginsDir, dir, dep);
 			// What is reached only through the target may go with it.
 			if (resolved === undefined || resolved === targetDir) continue;
+			// A dependency whose source cannot be positively classified as
+			// registry or archive is not known to be kept: it stays blocking.
+			const range = declaredRange(manifest, dep);
+			if (range !== undefined && !installsDependencies(range)) continue;
 			needed.add(resolved);
 			// npm replaces a copy the dependent's range rejects: the package
 			// stays, but what the current copy depends on may go.
@@ -1393,7 +1448,7 @@ function isLocalSource(source: string): boolean {
 		source.startsWith("file:") ||
 		/^(\.{1,2}|~)?[\\/]/.test(source) ||
 		/^[a-z]:[\\/]/i.test(source) ||
-		/\.(tgz|tar|tar\.gz)$/i.test(source)
+		ARCHIVE_SUFFIX.test(source)
 	);
 }
 
@@ -1558,9 +1613,28 @@ function isRegistrySpec(spec: string): boolean {
 	if (s.includes(":") || s.includes("/") || s.includes("\\")) return false;
 	// npm treats a spec starting with "." (".", "..", ".local-plugin") as a path.
 	if (s.startsWith(".")) return false;
-	if (/\.(tgz|tzst|tar|tar\.gz|tar\.zst)$/i.test(s)) return false;
+	if (ARCHIVE_SUFFIX.test(s)) return false;
 	// Versions, ranges, and dist-tags (URI-safe punctuation like "next!" or "canary(1)").
 	return /^[\w.^~<>=|*+!'()\s-]*$/.test(s);
+}
+
+/**
+ * Whether npm installs a package from `spec` as a copy in the store, together
+ * with its dependencies: a registry spec or an archive (a `.tgz`/`.tzst`/
+ * `.tar`/`.tar.gz`/`.tar.zst` file or URL). Anything else (a directory, Git, an unrecognised
+ * shape) is not positively classified, so the store guard treats it as
+ * unregistered (fail safe).
+ */
+function installsDependencies(spec: string): boolean {
+	if (isRegistrySpec(spec)) return true;
+	const s = spec.trim();
+	if (/^git(?:\+[a-z]+)?:|^(?:github|gitlab|bitbucket|gist):/i.test(s))
+		return false;
+	if (!ARCHIVE_SUFFIX.test(s)) return false;
+	// A URL has no whitespace and its path ends before `?`/`#`; a filesystem
+	// path may contain spaces (`file:../plugin builds/qa-a.tgz`).
+	if (/^https?:\/\//i.test(s)) return /^https?:\/\/[^\s#?]+$/i.test(s);
+	return /^(?:file:|\.{0,2}\/)[^#?]+$/i.test(s);
 }
 
 /**
@@ -1644,8 +1718,9 @@ function dropStoreManifestEntry(pluginsDir: string, name: string): void {
  * the operation goes ahead after a warning. A plugin that a registered
  * plugin depends on does not block: npm keeps it. Dependencies of `target`, or
  * of `replaces` (a plugin the operation may replace), do not count. A
- * `replaces` of null means the replaced plugin is unknown: then no
- * dependency is exempt.
+ * `replaces` of null means the source does not name its package, so it may
+ * replace any package in the store, registered or not (an intermediate
+ * dependency too): no dependency is exempt then.
  */
 function assertNoUnknownSourcePlugins(
 	logger: Logger,
@@ -1659,9 +1734,12 @@ function assertNoUnknownSourcePlugins(
 	let blocking = [...installed].filter(
 		(name) => name !== target && !isStorePackageRegistered(name),
 	);
-	if (blocking.length > 0 && replaces !== null) {
+	if (blocking.length > 0) {
 		// A dependency of a registered plugin is one npm needs and keeps.
-		const needed = storeDirsNeededByRegisteredPlugins(pluginsDir, replaces);
+		const needed =
+			replaces === null
+				? new Set<string>()
+				: storeDirsNeededByRegisteredPlugins(pluginsDir, replaces);
 		blocking = blocking.filter(
 			(name) => !needed.has(join(nodeModulesPath, ...name.split("/"))),
 		);
