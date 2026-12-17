@@ -116,7 +116,7 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 	// any inspected container is checked under one shared budget: a
 	// credential-named string key with a value counts, every string value
 	// is checked and every object value is traversed. Array indices are
-	// skipped (the members are traversed already). Fails closed on a
+	// members are inspected as own index keys. Fails closed on a
 	// throwing getter or an exhausted budget.
 	const inspectOwn = (
 		link: object,
@@ -124,14 +124,11 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 		isArray: boolean,
 	): boolean => {
 		try {
+			// Array members are read here as own index keys (not through
+			// a possibly overridden iterator), so every member and every
+			// numeric-looking non-index key is inspected.
 			const keys: PropertyKey[] = Reflect.ownKeys(link).filter(
-				(key) =>
-					!(
-						isArray &&
-						Array.isArray(link) &&
-						typeof key === "string" &&
-						(key === "length" || /^(0|[1-9]\d*)$/.test(key))
-					),
+				(key) => !(Array.isArray(link) && key === "length"),
 			);
 			properties += keys.length;
 			if (properties > MAX_PROPERTIES) return true;
@@ -157,8 +154,8 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 				if (
 					key !== "cause" &&
 					!(key === "errors" && Array.isArray(field)) &&
-					typeof field === "object" &&
-					field !== null
+					((typeof field === "object" && field !== null) ||
+						typeof field === "function")
 				)
 					queue.push({ value: field, depth: depth + 1 });
 			}
@@ -185,7 +182,8 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 			// A name/value tuple (`[["Authorization", "Bearer …"]]`, the
 			// array form of headers): a credential name with a value counts,
 			// since traversing its members alone would separate the two.
-			const [name, item] = members;
+			const name: unknown = members[0];
+			const item: unknown = members[1];
 			if (
 				members.length === 2 &&
 				typeof name === "string" &&
@@ -195,8 +193,6 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 				item !== ""
 			)
 				return true;
-			for (const member of members)
-				queue.push({ value: member, depth: depth + 1 });
 			if (inspectOwn(value, depth, true)) return true;
 			continue;
 		}
@@ -272,6 +268,15 @@ export function causeChainNeedsRedaction(error: unknown): boolean {
 		// ArrayBuffer) may hold any bytes, including a credential, and has
 		// one property per byte: drop it without enumerating its indices.
 		if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return true;
+		// A function may carry own metadata (`fn.password = …`): inspect
+		// its own properties like a record's.
+		if (typeof value === "function") {
+			if (seen.has(value)) continue;
+			if (depth >= MAX_DEPTH || seen.size >= MAX_LINKS) return true;
+			seen.add(value);
+			if (inspectOwn(value, depth, false)) return true;
+			continue;
+		}
 		if (!isRecord(value) || seen.has(value)) continue;
 		if (depth >= MAX_DEPTH || seen.size >= MAX_LINKS) return true;
 		seen.add(value);

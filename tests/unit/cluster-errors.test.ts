@@ -505,6 +505,28 @@ describe("credential redaction in nested causes and quoted values", () => {
 		assert.ok(!(result.stack ?? "").includes(SECRET));
 	});
 
+	test("callable, numeric-keyed and iterator-overridden causes are inspected", () => {
+		const pw = ["pass", "word"].join("");
+		const fn = Object.assign(() => undefined, { [pw]: "opaque" });
+		const nested = { callback: Object.assign(() => undefined, { [pw]: "x" }) };
+		const numeric: unknown[] = [];
+		Reflect.set(numeric, "4294967295", { [pw]: "opaque" });
+		const silent: unknown[] = [new Error(`${pw}=CANARY`)];
+		Object.defineProperty(silent, Symbol.iterator, {
+			value: function* () {},
+		});
+		for (const [label, cause] of [
+			["function", fn],
+			["nested function", nested],
+			["numeric non-index key", numeric],
+			["overridden iterator", silent],
+		] as const) {
+			const outer = new Error("request failed", { cause });
+			assert.equal(causeChainNeedsRedaction(outer), true, label);
+			assert.equal(classifyClusterError(outer).cause, undefined, label);
+		}
+	});
+
 	test("a non-enumerable credential-named property drops the cause", () => {
 		for (const name of ["clientSecret", "Authorization"]) {
 			const cause: Record<string, unknown> = {};
