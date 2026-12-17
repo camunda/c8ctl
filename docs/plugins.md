@@ -276,12 +276,11 @@ The client from `createClient()` can stream jobs over Falcon, the WebSocket push
 | `CAMUNDA_WORKER_TRANSPORT` | `rest` (default), `auto` (Falcon when the server advertises it, else REST) or `falcon` (always Falcon) |
 | `CAMUNDA_FALCON_CONNECT_TIMEOUT_MS` | Bound on one connect + handshake attempt (default `30000`) |
 
-Set them in the environment, or per client:
+Set them in the environment before the client is created (don't pass `config` in `sdkConfig`: it replaces the profile's connection settings instead of extending them):
 
 ```typescript
-const client = c8ctl.createClient(undefined, {
-  config: { CAMUNDA_WORKER_TRANSPORT: "auto" },
-});
+process.env.CAMUNDA_WORKER_TRANSPORT ??= "auto";
+const client = c8ctl.createClient();
 const worker = client.createJobWorker({ jobType: "my-job", /* … */ });
 // worker.transport: 'pending', then 'rest' or 'falcon'
 
