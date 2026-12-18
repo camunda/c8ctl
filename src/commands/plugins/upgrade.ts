@@ -47,12 +47,6 @@ export const upgradePluginCommand = defineCommand(
 			});
 			throw new Error(`Plugin "${packageName}" is not registered.`);
 		}
-		assertNoUnknownSourcePlugins(
-			logger,
-			pluginsDir,
-			flags.force,
-			stripVersionSuffix(packageName),
-		);
 
 		const pluginEntry = getPluginEntry(packageName);
 
@@ -72,6 +66,16 @@ export const upgradePluginCommand = defineCommand(
 		}
 
 		const installTarget = resolveInstallTarget(source, packageName, version);
+
+		// npm's dry run of the install decides which store copies it keeps.
+		assertNoUnknownSourcePlugins(
+			logger,
+			pluginsDir,
+			flags.force,
+			stripVersionSuffix(packageName),
+			undefined,
+			["install", toNpmInstallSpec(installTarget)],
+		);
 
 		try {
 			logger.info(

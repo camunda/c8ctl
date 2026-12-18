@@ -103,7 +103,14 @@ export const unloadPluginCommand = defineCommand(
 			}
 		}
 		if (!directRemoval)
-			assertNoUnknownSourcePlugins(logger, pluginsDir, force, packageName);
+			assertNoUnknownSourcePlugins(
+				logger,
+				pluginsDir,
+				force,
+				packageName,
+				undefined,
+				["uninstall", packageName],
+			);
 		logger.info(`${action} plugin: ${packageName}...`);
 
 		try {

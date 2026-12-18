@@ -713,6 +713,175 @@ describe("limbo plugins are adopted (#1049)", {
 		});
 	}
 
+	// npm's own resolution has the last word (#1501): the store model may
+	// predict that npm keeps a hoisted dependency, but when npm's dry run of
+	// the operation removes or replaces it (a hoisting conflict), it blocks.
+	for (const [label, plan, blocks] of [
+		["npm's dry run removes the hoisted dependency", "remove", true],
+		["npm's dry run replaces the hoisted dependency", "change", true],
+		["npm's dry run keeps the hoisted dependency", "keep", false],
+	] as const) {
+		ltest(`store guard: ${label}`, posixOnly, async () => {
+			const dep = "c8ctl-plugin-hoisted-dep";
+			const other = "c8ctl-plugin-other";
+			const nm = join(dataDir(), "plugins", "node_modules");
+			writePlugin(join(nm, NAME), NAME);
+			writePlugin(join(nm, other), other, { [dep]: "^1.0.0" });
+			writePlugin(join(nm, dep), dep);
+			writeStoreManifest({ [NAME]: "^1.0.0", [other]: "^1.0.0" });
+			writeRegistry([
+				{ name: NAME, source: NAME },
+				{ name: other, source: other },
+			]);
+			const depPath = join(nm, dep);
+			const report =
+				plan === "remove"
+					? { remove: [{ name: dep, version: "1.0.0", path: depPath }] }
+					: plan === "change"
+						? {
+								change: [
+									{
+										from: { name: dep, version: "1.0.0", path: depPath },
+										to: { name: dep, version: "2.0.0", path: depPath },
+									},
+								],
+							}
+						: { add: [], remove: [], change: [] };
+			const binDir = join(dataDir(), "dry-run-npm-bin");
+			mkdirSync(binDir, { recursive: true });
+			const reportFile = join(dataDir(), "dry-run.json");
+			writeFileSync(reportFile, JSON.stringify(report));
+			const log = join(dataDir(), "npm-args.log");
+			const stub = join(binDir, "npm");
+			writeFileSync(
+				stub,
+				[
+					"#!/bin/sh",
+					`printf '%s\\n' "$*" >> '${log}'`,
+					'case " $* " in',
+					`  *" --dry-run "*) cat '${reportFile}'; exit 0 ;;`,
+					"esac",
+					'echo "npm error code ENOTCACHED: npm $*" >&2',
+					"exit 1",
+					"",
+				].join("\n"),
+			);
+			chmodSync(stub, 0o755);
+			const r = await runWithEnv(
+				dataDir(),
+				{ PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}` },
+				"upgrade",
+				"plugin",
+				NAME,
+			);
+			const calls = readFileSync(log, "utf-8");
+			assert.match(calls, /^install .*--dry-run/m, r.output);
+			if (blocks) {
+				assert.match(r.output, /Not modifying the plugin store/);
+				assert.match(r.output, new RegExp(dep));
+				assert.doesNotMatch(calls, /^uninstall /m);
+			} else assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+			assert.ok(existsSync(depPath));
+		});
+	}
+
+	// Three more cases from the #1496 review (#1501).
+	for (const c of [
+		{
+			label:
+				"an optional dependency that does not fit this platform still blocks (npm prunes it after the store moves OS)",
+			optional: true,
+			os: [`!${process.platform}`],
+			blocks: true,
+		},
+		{
+			label: "an optional dependency that fits this platform does not block",
+			optional: true,
+			os: [process.platform],
+			blocks: false,
+		},
+		{
+			label:
+				"a dist-tag request for a dependency locked from Git still blocks (npm re-fetches it)",
+			range: "next",
+			resolved: "git+https://example.com/org/dep.git#0123456789abcdef",
+			blocks: true,
+		},
+		{
+			label:
+				"a dist-tag request for a dependency locked from the registry does not block",
+			range: "next",
+			resolved:
+				"https://registry.npmjs.org/c8ctl-plugin-hoisted-dep/-/c8ctl-plugin-hoisted-dep-1.0.0.tgz",
+			blocks: false,
+		},
+		{
+			label:
+				"a registered plugin installed as an alias to a dist-tag keeps its dependency",
+			alias: true,
+			blocks: false,
+		},
+	] as const) {
+		ltest(`store guard: ${c.label}`, async () => {
+			const dep = "c8ctl-plugin-hoisted-dep";
+			const other = "c8ctl-plugin-other";
+			const real = "c8ctl-plugin-real";
+			const nm = join(dataDir(), "plugins", "node_modules");
+			const range = "range" in c ? c.range : "^1.0.0";
+			writePlugin(join(nm, NAME), NAME);
+			mkdirSync(join(nm, other), { recursive: true });
+			writeFileSync(
+				join(nm, other, "c8ctl-plugin.js"),
+				"export const commands = {};\n",
+			);
+			writeFileSync(
+				join(nm, other, "package.json"),
+				JSON.stringify({
+					name: "alias" in c ? real : other,
+					version: "1.0.0",
+					type: "module",
+					keywords: ["c8ctl"],
+					...("optional" in c
+						? { optionalDependencies: { [dep]: range } }
+						: { dependencies: { [dep]: range } }),
+				}),
+			);
+			writePlugin(join(nm, dep), dep);
+			if ("os" in c) {
+				const pkgPath = join(nm, dep, "package.json");
+				const pkg = JSON.parse(readFileSync(pkgPath, "utf-8"));
+				writeFileSync(pkgPath, JSON.stringify({ ...pkg, os: c.os }));
+			}
+			const otherSpec = "alias" in c ? `npm:${real}@next` : "^1.0.0";
+			writeStoreManifest({ [NAME]: "^1.0.0", [other]: otherSpec });
+			writeRegistry([
+				{ name: NAME, source: NAME },
+				{
+					name: other,
+					source: "alias" in c ? `${other}@npm:${real}@next` : other,
+				},
+			]);
+			if ("resolved" in c)
+				writeFileSync(
+					join(dataDir(), "plugins", "package-lock.json"),
+					JSON.stringify({
+						lockfileVersion: 3,
+						packages: {
+							"": { dependencies: { [NAME]: "^1.0.0", [other]: otherSpec } },
+							[`node_modules/${dep}`]: {
+								version: "1.0.0",
+								resolved: c.resolved,
+							},
+						},
+					}),
+				);
+			const r = await run(dataDir(), "upgrade", "plugin", NAME);
+			if (c.blocks) assert.match(r.output, /Not modifying the plugin store/);
+			else assert.doesNotMatch(r.output, /Not modifying the plugin store/);
+			assert.ok(existsSync(join(nm, dep)));
+		});
+	}
+
 	// A scoped, dot-prefixed plugin (`@scope/.plugin`) is a valid npm name:
 	// its hoisted dependencies are needed too, but only while npm's lockfile
 	// records it (npm's disk scan skips dot entries) and the copy carries that

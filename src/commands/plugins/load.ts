@@ -91,6 +91,7 @@ export const loadPluginCommand = defineCommand(
 					// null when the source does not name its package: it may
 					// replace any registered plugin (see the guard).
 					getPackageNameFromSourceUrl(fromUrl),
+					["install", toNpmInstallSpec(fromUrl)],
 				);
 
 				// Install from URL (file://, https://, git://, etc.)
@@ -148,6 +149,7 @@ export const loadPluginCommand = defineCommand(
 					flags.force,
 					named ?? undefined,
 					named,
+					["install", packageName],
 				);
 				logger.info(`Loading plugin: ${packageName}...`);
 				npm({
