@@ -22,7 +22,6 @@ import {
 	connect,
 	emit,
 	isRecord,
-	outcomeUnknownOf,
 	problemOf,
 	redactProblem,
 	redactSecretText,
@@ -536,8 +535,7 @@ function classifyDeploymentError(
 	resolvedPaths: string[],
 ): C8ctlError {
 	// The deployment never reached the cluster: report the token error as is.
-	if (!outcomeUnknownOf(error) && tokenFetchFailureOf(error))
-		return classifyClusterError(error);
+	if (tokenFetchFailureOf(error)) return classifyClusterError(error);
 	// A base URL with userinfo or one fetch cannot parse: the cluster error
 	// mapping reports it without the URL (it carries the password).
 	const generic = classifyClusterError(error);
@@ -583,7 +581,6 @@ function classifyDeploymentError(
 				bytes: r.content.byteLength,
 			})),
 			resolvedPaths,
-			...outcomeUnknownOf(error),
 		},
 	});
 }

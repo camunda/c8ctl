@@ -31,7 +31,6 @@ import {
 	assertNoDotSegmentOperationParams,
 	getLogger,
 	handleCommandError,
-	isC8ctlError,
 	type Logger,
 	restAddressExactForProfile,
 	restBaseUrlForProfile,
@@ -365,28 +364,6 @@ export type AnyCommandHandler = CommandHandler<keyof Registry, string>;
  * );
  * ```
  */
-/** Options of `defineCommand`. */
-export interface CommandOptions {
-	/**
-	 * Hints printed after the error message of a failed command, e.g. how
-	 * to check whether a create whose outcome is unknown was applied.
-	 * Returns `undefined` for the framework's default hints.
-	 */
-	errorHints?(error: unknown): string[] | undefined;
-}
-
-/**
- * The default hints for an `outcome-unknown` error: the request was sent
- * but its answer was lost, so it may have been applied.
- */
-function outcomeUnknownHints(error: unknown): string[] | undefined {
-	if (!isC8ctlError(error) || error.code !== "outcome-unknown")
-		return undefined;
-	return [
-		"The request may have been applied: the cluster's answer was lost. Check the cluster before you retry it.",
-	];
-}
-
 export function defineCommand<V extends keyof Registry, R extends string>(
 	verb: V,
 	resource: R,
@@ -395,7 +372,6 @@ export function defineCommand<V extends keyof Registry, R extends string>(
 		flags: InferFlags<ResolvedFlags<V, R>>,
 		args: InferPositionals<ResolvedPositionals<V, R>>,
 	) => Promise<CommandResult | undefined>,
-	options: CommandOptions = {},
 ): CommandHandler<V, R> {
 	// Widen to CommandDef so optional properties are accessible regardless of which verb V is
 	const entry: CommandDef = COMMAND_REGISTRY[verb];
@@ -451,12 +427,7 @@ export function defineCommand<V extends keyof Registry, R extends string>(
 			const errorPrefix = errorResource
 				? `Failed to ${verb} ${errorResource}`
 				: `Failed to ${verb}`;
-			handleCommandError(
-				ctx.logger,
-				errorPrefix,
-				error,
-				options.errorHints?.(error) ?? outcomeUnknownHints(error),
-			);
+			handleCommandError(ctx.logger, errorPrefix, error);
 		}
 	};
 	const handler_ = { verb, resource, execute };
@@ -879,8 +850,6 @@ export interface ServiceBinding<
 	): Promise<Output>;
 	/** Render the result for the terminal (table, JSON, message). */
 	render(output: Output, input: Input, scope: CommandScope): CommandResult;
-	/** Hints printed after the error message (see `CommandOptions`). */
-	errorHints?(error: unknown): string[] | undefined;
 }
 
 /**
@@ -906,25 +875,20 @@ export function defineServiceCommand<
 	resource: R,
 	binding: ServiceBinding<V, R, Input, Output>,
 ): CommandHandler<V, R> {
-	return defineCommand(
-		verb,
-		resource,
-		async (ctx, flags, args) => {
-			const input = binding.toInput(flags, args, ctx);
-			if (binding.dryRun) {
-				const dr = ctx.dryRun({
-					command: binding.dryRun.command,
-					profile: ctx.profile,
-					...binding.dryRun.request(input, ctx.tenantId),
-				});
-				if (dr) return dr;
-			}
-			const output = await binding.service(
-				{ ...input, ...clusterInputOf(ctx) },
-				{},
-			);
-			return binding.render(output, input, ctx);
-		},
-		binding.errorHints ? { errorHints: binding.errorHints } : {},
-	);
+	return defineCommand(verb, resource, async (ctx, flags, args) => {
+		const input = binding.toInput(flags, args, ctx);
+		if (binding.dryRun) {
+			const dr = ctx.dryRun({
+				command: binding.dryRun.command,
+				profile: ctx.profile,
+				...binding.dryRun.request(input, ctx.tenantId),
+			});
+			if (dr) return dr;
+		}
+		const output = await binding.service(
+			{ ...input, ...clusterInputOf(ctx) },
+			{},
+		);
+		return binding.render(output, input, ctx);
+	});
 }

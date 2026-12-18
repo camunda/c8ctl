@@ -45,7 +45,6 @@ import {
 	startMockCluster,
 	writeProjectFile,
 } from "../utils/deploy-resources.ts";
-import { closedPortUrl } from "../utils/http-server.ts";
 
 const BPMN = (id: string) => `<?xml version="1.0" encoding="UTF-8"?>
 <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
@@ -1540,7 +1539,7 @@ describe("deploy --json failure carries the stable code", () => {
 		const root = project({}, { "main.bpmn": BPMN("main") });
 		const result = await c8WithEnv(
 			{
-				CAMUNDA_BASE_URL: await closedPortUrl(),
+				CAMUNDA_BASE_URL: "http://127.0.0.1:9/v2",
 				CAMUNDA_OAUTH_URL: `${mock.baseUrl}/oauth-unavailable`,
 				CAMUNDA_CLIENT_ID: "client",
 				CAMUNDA_CLIENT_SECRET: "secret",
@@ -1560,7 +1559,7 @@ describe("deploy --json failure carries the stable code", () => {
 	test("an unreachable cluster prints code connection-failed", async () => {
 		const root = project({}, { "main.bpmn": BPMN("main") });
 		const result = await c8WithEnv(
-			{ CAMUNDA_BASE_URL: await closedPortUrl() },
+			{ CAMUNDA_BASE_URL: "http://127.0.0.1:9/v2" },
 			"deploy",
 			root,
 			"--json",

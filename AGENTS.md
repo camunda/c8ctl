@@ -54,7 +54,7 @@ COMMAND_DISPATCH   →  wiring (maps "verb:resource" to handler)
 
 Key components:
 
-- `src/framework/command-registry.ts` — single source of truth: all commands are declared here with flags, resources, help text, validation, and shell completions
+- `src/framework/command-registry.ts` — single source of truth: assembles `COMMAND_REGISTRY` (flags, resources, help text, validation, and shell completions) from the group modules in `src/framework/registry/` and keeps the registry's public exports. **A new command's declaration goes in its group's module** (`read`, `mutating`, `assignment`, `operational`, `profiles-plugins`, `session`, `utility`); shared types, global and search flags live in `registry/common.ts`, reusable per-resource flag sets and positionals in `registry/flags.ts`, and the generated API namespaces' flags in `registry/api-catalog.ts`. Module order in `COMMAND_REGISTRY_MODULES` fixes help, completion and docs order
 - `src/command-dispatch.ts` — maps `"verb:resource"` keys to handler functions (composition root, top-level)
 - `src/framework/command-framework.ts` — provides `defineCommand()`, the `CommandContext` type, and the `createDryRun()` factory behind `ctx.dryRun()`
 - `src/index.ts` — CLI entry point; parses arguments, resolves profiles, routes to handlers (composition root, top-level)
@@ -133,7 +133,7 @@ Per-invocation request state — whether `--dry-run` / `--verbose` were passed �
 - **When you write a hand-written cluster service** (one module per resource, e.g. `src/services/incidents.ts`), follow these rules:
   - Name it after the command: `listIncidents`, `getIncident`, `resolveIncident`.
   - Input = the command's parameters (plain, serializable) plus `ClusterInput` (`target`, optional `tenantId`). Connect with `connect(input.target, ctx)`; the tenant is `input.tenantId ?? defaultTenantId`.
-  - Go through `callCluster(() => …, ctx)` for every request, so failures become `C8ctlError`s (`connection-failed`, `unauthorized`, `forbidden`, `not-found`, `request-rejected`, `outcome-unknown` for a create whose answer was lost, …) and `ctx.signal` cancels the request (`cancelled`; nothing is sent after an abort). A paged request passes the signal it receives on: `callCluster((signal) => fetchAllPages(…, signal), ctx)`. Cancelling a mutation that was already sent does not undo it.
+  - Go through `callCluster(() => …, ctx)` for every request, so failures become `C8ctlError`s (`connection-failed`, `unauthorized`, `forbidden`, `not-found`, `request-rejected`, …) and `ctx.signal` cancels the request (`cancelled`; nothing is sent after an abort). A paged request passes the signal it receives on: `callCluster((signal) => fetchAllPages(…, signal), ctx)`. Cancelling a mutation that was already sent does not undo it.
   - Return the SDK's objects: `{ items }` for lists, the object for gets, a small result (e.g. the key) for mutations. Keep today's `limit` behavior (`fetchAllPages`).
   - Invalid input throws `C8ctlError("invalid-input", <the CLI's message>, { field })`. For an SDK branded type (`ProcessDefinitionKey`, `BusinessId`, …) use `brandInput(field, value, Brand.assumeExists)` (`src/core/input.ts`): a value the SDK rejects becomes `invalid-input` for `field`.
   - `--dry-run` previews come from the operation catalogue, as `callOperationRequest` builds them (`{ method, url, body }` for an operation and its input). A hand-written service that needs a preview exposes the operation and input it sends, so the preview and the real request cannot drift; do not hand-assemble `{ method, endpoint, body }`.
