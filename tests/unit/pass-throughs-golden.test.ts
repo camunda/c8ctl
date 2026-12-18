@@ -1,6 +1,6 @@
 /**
  * Golden output of the curated commands that are generated operations
- * declared in the registry (`resourceOperations`, #1406).
+ * declared in the registry (`resourceOperations`).
  *
  * For each command: the text, `--json` and `--dry-run` output (text and
  * json mode) and the requests it sends must stay byte-identical to the
