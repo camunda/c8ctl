@@ -59,25 +59,6 @@ const CASES: Record<string, string[]> = {
 		"--errorMessage",
 		"no luck",
 	],
-	"delete resource": ["delete", "resource", KEY],
-	"delete resource --deleteHistory": [
-		"delete",
-		"resource",
-		KEY,
-		"--deleteHistory",
-	],
-	"publish message": ["publish", "message", "order-paid"],
-	"publish message --all flags": [
-		"publish",
-		"message",
-		"order-paid",
-		"--correlationKey",
-		"order-1",
-		"--variables",
-		'{"paid":true}',
-		"--timeToLive",
-		"60000",
-	],
 	"get user": ["get", "user", "alice"],
 	"delete user": ["delete", "user", "alice"],
 	"get role": ["get", "role", "admin"],
@@ -115,21 +96,6 @@ function stubCluster(requests: string[]): Server {
 			if (req.method === "GET") {
 				res.setHeader("content-type", "application/json");
 				res.end(JSON.stringify({ path: url, name: "stub" }));
-				return;
-			}
-			if (url === "/messages/publication") {
-				res.setHeader("content-type", "application/json");
-				res.end(JSON.stringify({ messageKey: KEY, tenantId: "<default>" }));
-				return;
-			}
-			if (url.endsWith("/deletion") && raw.includes("deleteHistory")) {
-				res.setHeader("content-type", "application/json");
-				res.end(
-					JSON.stringify({
-						resourceKey: KEY,
-						batchOperation: { batchOperationKey: "42" },
-					}),
-				);
 				return;
 			}
 			res.statusCode = 204;

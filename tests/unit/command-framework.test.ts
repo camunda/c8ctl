@@ -567,4 +567,36 @@ describe("operationInputOf (registry operation commands)", () => {
 		);
 		assert.deepStrictEqual(preview.body, { operationReference: 7 });
 	});
+
+	const failDef = {
+		operation: "failJob",
+		positionals: { key: "jobKey" },
+		flags: {
+			retries: { field: "retries", parse: (v: unknown) => Number(v) },
+			errorMessage: {
+				field: "errorMessage",
+				parse: (v: unknown) => (v ? v : undefined),
+			},
+		},
+		defaults: { retries: 0, errorMessage: "default" },
+	} satisfies OperationCommandDef;
+
+	test("applies defaults when no flag sets the field", () => {
+		assert.deepStrictEqual(operationInputOf(failDef, {}, { key: "1" }), {
+			retries: 0,
+			errorMessage: "default",
+			jobKey: "1",
+		});
+	});
+
+	test("a parsed flag overrides its default; undefined keeps it", () => {
+		assert.deepStrictEqual(
+			operationInputOf(
+				failDef,
+				{ retries: "3", errorMessage: "" },
+				{ key: "1" },
+			),
+			{ retries: 3, errorMessage: "default", jobKey: "1" },
+		);
+	});
 });

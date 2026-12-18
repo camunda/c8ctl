@@ -10,16 +10,11 @@ import {
 import {
 	activateJobs,
 	activateJobsRequest,
-	completeJob,
-	completeJobRequest,
-	failJob,
-	failJobRequest,
 	listJobs,
 	listJobsRequest,
 	updateJob,
 	updateJobRequest,
 } from "../services/index.ts";
-import { parseVariablesFlag } from "../utils/index.ts";
 
 /** Parse an optional integer flag; an absent or empty flag is `undefined`. */
 function intFlag(value: string | undefined): number | undefined {
@@ -111,41 +106,6 @@ export const activateJobsCommand = defineCommand(
 		};
 	},
 );
-
-/**
- * Complete job
- */
-export const completeJobCommand = defineServiceCommand("complete", "job", {
-	toInput: (flags, args) => ({
-		jobKey: args.key,
-		variables: flags.variables
-			? parseVariablesFlag({ raw: flags.variables })
-			: undefined,
-	}),
-	dryRun: { command: "complete job", request: completeJobRequest },
-	service: completeJob,
-	render: ({ jobKey }) => ({
-		kind: "success",
-		message: `Job ${jobKey} completed`,
-	}),
-});
-
-/**
- * Fail job
- */
-export const failJobCommand = defineServiceCommand("fail", "job", {
-	toInput: (flags, args) => ({
-		jobKey: args.key,
-		retries: intFlag(flags.retries),
-		errorMessage: flags.errorMessage,
-	}),
-	dryRun: { command: "fail job", request: failJobRequest },
-	service: failJob,
-	render: ({ jobKey }) => ({
-		kind: "success",
-		message: `Job ${jobKey} failed`,
-	}),
-});
 
 /**
  * Update job

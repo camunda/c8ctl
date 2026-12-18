@@ -3,13 +3,7 @@
  */
 
 import { defineServiceCommand } from "../framework/index.ts";
-import {
-	completeUserTask,
-	completeUserTaskRequest,
-	listUserTasks,
-	listUserTasksRequest,
-} from "../services/index.ts";
-import { parseVariablesFlag } from "../utils/index.ts";
+import { listUserTasks, listUserTasksRequest } from "../services/index.ts";
 
 /**
  * List user tasks
@@ -43,25 +37,3 @@ export const listUserTasksCommand = defineServiceCommand("list", "user-task", {
 		emptyMessage: "No user tasks found",
 	}),
 });
-
-/**
- * Complete user task
- */
-export const completeUserTaskCommand = defineServiceCommand(
-	"complete",
-	"user-task",
-	{
-		toInput: (flags, args) => ({
-			userTaskKey: args.key,
-			variables: flags.variables
-				? parseVariablesFlag({ raw: flags.variables })
-				: undefined,
-		}),
-		dryRun: { command: "complete user-task", request: completeUserTaskRequest },
-		service: completeUserTask,
-		render: ({ userTaskKey }) => ({
-			kind: "success",
-			message: `User task ${userTaskKey} completed`,
-		}),
-	},
-);

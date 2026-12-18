@@ -28,6 +28,7 @@ import {
 	sendClientCall,
 } from "../core/index.ts";
 import { betweenFilterEntry, matchesCaseInsensitive } from "../utils/index.ts";
+import { callOperation } from "./operations.ts";
 
 /** Page size when c8ctl filters case-insensitively itself. */
 const CI_PAGE_SIZE = 1000;
@@ -308,48 +309,57 @@ export async function awaitProcessInstance(
 
 // ─── cancel / suspend / resume ───────────────────────────────────────────────
 
-export function cancelProcessInstanceRequest(input: ProcessInstanceKeyInput) {
-	return clientCall("cancelProcessInstance", {
-		processInstanceKey: input.processInstanceKey,
-	});
-}
-
+/** Alias of the generated `cancelProcessInstance` operation (`callOperation`). */
 export async function cancelProcessInstance(
 	input: ProcessInstanceKeyInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ processInstanceKey: string }> {
-	const { client } = connect(input.target, ctx);
-	await sendClientCall(client, cancelProcessInstanceRequest(input), ctx);
+	await callOperation(
+		{
+			...input,
+			operation: "cancelProcessInstance",
+			input: {
+				processInstanceKey: input.processInstanceKey,
+			},
+		},
+		ctx,
+	);
 	return { processInstanceKey: input.processInstanceKey };
 }
 
-export function suspendProcessInstanceRequest(input: ProcessInstanceKeyInput) {
-	return clientCall("suspendProcessInstance", {
-		processInstanceKey: input.processInstanceKey,
-	});
-}
-
+/** Alias of the generated `suspendProcessInstance` operation (`callOperation`). */
 export async function suspendProcessInstance(
 	input: ProcessInstanceKeyInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ processInstanceKey: string }> {
-	const { client } = connect(input.target, ctx);
-	await sendClientCall(client, suspendProcessInstanceRequest(input), ctx);
+	await callOperation(
+		{
+			...input,
+			operation: "suspendProcessInstance",
+			input: {
+				processInstanceKey: input.processInstanceKey,
+			},
+		},
+		ctx,
+	);
 	return { processInstanceKey: input.processInstanceKey };
 }
 
-export function resumeProcessInstanceRequest(input: ProcessInstanceKeyInput) {
-	return clientCall("resumeProcessInstance", {
-		processInstanceKey: input.processInstanceKey,
-	});
-}
-
+/** Alias of the generated `resumeProcessInstance` operation (`callOperation`). */
 export async function resumeProcessInstance(
 	input: ProcessInstanceKeyInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ processInstanceKey: string }> {
-	const { client } = connect(input.target, ctx);
-	await sendClientCall(client, resumeProcessInstanceRequest(input), ctx);
+	await callOperation(
+		{
+			...input,
+			operation: "resumeProcessInstance",
+			input: {
+				processInstanceKey: input.processInstanceKey,
+			},
+		},
+		ctx,
+	);
 	return { processInstanceKey: input.processInstanceKey };
 }
 
