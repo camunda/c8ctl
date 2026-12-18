@@ -175,3 +175,34 @@ describe("deployResources: escaped classes in directory segments", () => {
 		});
 	}
 });
+
+describe("deployResources: brace groups with classes still prune", () => {
+	test("an ambiguous group only widens the segments it spans", () => {
+		const selector = compileDeployResources(["resources/{x,[a,b]}/main.bpmn"]);
+		assert.ok(selector.couldSelectUnder("resources/b]"));
+		assert.ok(selector.couldSelectUnder("resources/.hidden"));
+		assert.ok(!selector.couldSelectUnder(".git"));
+		assert.ok(!selector.couldSelectUnder("vendor"));
+		assert.ok(
+			compileDeployResources([
+				"**/*.bpmn",
+				"!.git/",
+				"resources/{x,[a,b]}/main.bpmn",
+			]).excludesFolder(".git"),
+		);
+	});
+
+	test("a plain class in a brace group prunes precisely", () => {
+		const selector = compileDeployResources(["{a,[bc]}/**"]);
+		assert.ok(selector.couldSelectUnder("a"));
+		assert.ok(selector.couldSelectUnder("c"));
+		assert.ok(!selector.couldSelectUnder("vendor"));
+		assert.ok(
+			compileDeployResources([
+				"**/*.bpmn",
+				"!vendor/",
+				"{a,[bc]}/**",
+			]).excludesFolder("vendor"),
+		);
+	});
+});
