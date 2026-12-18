@@ -121,12 +121,15 @@ describe("mcp-proxy redacts cluster URL credentials and query tokens", () => {
 		"http:127.0.0.1:59999/custom?tok=SECRET",
 		"http:/bad host:59999/custom?tok=SECRET",
 		"HTTPS:bad host:59999/custom?tok=SECRET",
-		// Scheme-less addresses (#1516)
+		// Scheme-less addresses
 		"127.0.0.1:59999/x?tok=SECRET",
 		"host.example.com/x?tok=SECRET",
 		"[::1]:59999/x?tok=SECRET",
 		"127.0.0.1:59999/x#tok=SECRET",
 		"//u:SECRETPW@127.0.0.1:59999/x?tok=SECRET",
+		"127.0.0.1:59999/x?tok=@SECRET",
+		"127.0.0.1:59999/x#tok=@SECRET",
+		"//u:pw SECRETPW@127.0.0.1:59999/x?tok=SECRET",
 	]) {
 		test(`redacts query token in constructor-time config.hydrated (${address.slice(0, 22)})`, () => {
 			dataDir = makeDataDir("text");

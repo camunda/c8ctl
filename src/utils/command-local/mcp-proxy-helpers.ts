@@ -214,28 +214,29 @@ export function toolsSignature(tools: readonly unknown[]): string {
 /**
  * Redacts a single address-like value that has no scheme (`host/x?tok=…`,
  * `[::1]:80/x#tok=…`, `//u:pw@host/x`), which the WHATWG parser rejects
- * and the scheme-keyed redactors miss (#1516). Fails closed: everything
- * before the last `@` is masked, and everything from the first `?` or `#`
- * after it. Linear time.
+ * and the scheme-keyed redactors miss. Fails closed: everything from the
+ * first `?` or `#` is masked, and everything before the last `@` that
+ * precedes it (an `@` inside the query or fragment is not userinfo).
+ * Whitespace inside the value does not stop either mask. Linear time.
  */
 export function redactSchemelessAddress(value: string): string {
-	let rest = value.trim();
+	const trimmed = value.trim();
+	const q = trimmed.search(/[?#]/);
+	let rest = q === -1 ? trimmed : trimmed.slice(0, q);
 	let prefix = "";
 	const at = rest.lastIndexOf("@");
 	if (at !== -1) {
 		prefix = rest.startsWith("//") ? "//***@" : "***@";
 		rest = rest.slice(at + 1);
 	}
-	const q = rest.search(/[?#]/);
-	if (q !== -1) rest = `${rest.slice(0, q)}?<redacted>`;
-	return `${prefix}${rest}`;
+	return `${prefix}${rest}${q === -1 ? "" : "?<redacted>"}`;
 }
 
 /**
  * Masks the query and fragment of every `scheme://` URL in free text (up to
  * the next whitespace), so a URL c8ctl did not know about in advance (e.g.
- * an OAuth token URL quoted by an SDK error) cannot print its query values
- * (#1516). A single forward scan: linear time.
+ * an OAuth token URL quoted by an SDK error) cannot print its query values.
+ * A single forward scan: linear time.
  */
 export function redactUrlQueriesInText(text: string): string {
 	let out = "";

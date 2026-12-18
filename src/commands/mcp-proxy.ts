@@ -87,18 +87,31 @@ function looksLikeUrl(value: string): boolean {
 	}
 }
 
+/** Whether a log field name denotes an address (`restAddress`, `oauthUrl`, …). */
+function isAddressKey(key: string | undefined): boolean {
+	return key !== undefined && /address|url|uri|endpoint|host/i.test(key);
+}
+
 /**
  * Recursively redact credential- or query-bearing URLs inside SDK transport
  * log events emitted in `--verbose` mode (e.g. `config.hydrated`).
  */
-function redactLogValue(value: unknown, knownUrls: readonly string[]): unknown {
+function redactLogValue(
+	value: unknown,
+	knownUrls: readonly string[],
+	key?: string,
+): unknown {
 	if (typeof value === "string") {
 		if (/[@?#]/.test(value) && looksLikeUrl(value)) {
 			return redactUrl(value.trim(), "(redacted URL)");
 		}
-		// A scheme-less address (`host/x?tok=…`, `//u:pw@host`) is one token
-		// the URL parser rejects: redact it as an address (#1516).
-		if (/[@?#]/.test(value) && !/\s/.test(value.trim())) {
+		// A scheme-less address (`host/x?tok=…`, `//u:pw@host`) the URL parser
+		// rejects: redact it as an address. A value under an address-like key
+		// is an address even when it contains whitespace.
+		if (
+			/[@?#]/.test(value) &&
+			(!/\s/.test(value.trim()) || isAddressKey(key))
+		) {
 			return redactSchemelessAddress(value);
 		}
 		return redactText(value, knownUrls);
@@ -108,7 +121,10 @@ function redactLogValue(value: unknown, knownUrls: readonly string[]): unknown {
 	}
 	if (value !== null && typeof value === "object") {
 		return Object.fromEntries(
-			Object.entries(value).map(([k, v]) => [k, redactLogValue(v, knownUrls)]),
+			Object.entries(value).map(([k, v]) => [
+				k,
+				redactLogValue(v, knownUrls, k),
+			]),
 		);
 	}
 	return value;

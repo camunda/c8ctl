@@ -1,5 +1,5 @@
 /**
- * Pure redactors behind `mcp-proxy` output (#1516): scheme-less addresses
+ * Pure redactors behind `mcp-proxy` output: scheme-less addresses
  * and query values of URLs not known in advance, in linear time.
  */
 
@@ -22,6 +22,13 @@ describe("redactSchemelessAddress", () => {
 		],
 		["u:SE@CRET@host/x", "***@host/x"],
 		["  host/x?tok=SECRET  ", "host/x?<redacted>"],
+		["127.0.0.1:59999/x?tok=@SECRET", "127.0.0.1:59999/x?<redacted>"],
+		["127.0.0.1:59999/x#tok=@SECRET", "127.0.0.1:59999/x?<redacted>"],
+		["u:pw@host/x?a=@SECRET#b@SECRET", "***@host/x?<redacted>"],
+		[
+			"//u:SECRET pw@127.0.0.1:59999/x?tok=SECRET",
+			"//***@127.0.0.1:59999/x?<redacted>",
+		],
 	]) {
 		test(input, () => {
 			assert.strictEqual(redactSchemelessAddress(input), expected);
