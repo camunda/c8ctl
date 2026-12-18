@@ -1386,7 +1386,7 @@ describe("extension lifecycle through the CLI", () => {
 			assert.match(text, /ops run cancel.*\[operator\]/);
 		});
 
-		test("'help <extension>' honours --operator like '<extension> --help' (#1504)", async () => {
+		test("'help <extension>' honours --operator like '<extension> --help'", async () => {
 			await ok("extension", "add", "ops", "--spec", AUDIENCE);
 			for (const words of [[], ["run"], ["run", "cancel"]]) {
 				const viaFlag = (await ok("ops", ...words, "--help", "--operator"))
@@ -1408,6 +1408,17 @@ describe("extension lifecycle through the CLI", () => {
 			const plainHelp = (await ok("help", "ops")).stdout;
 			assert.strictEqual(plainHelp, plainFlag);
 			assert.doesNotMatch(plainHelp, /run cancel|run purge/);
+		});
+
+		test("'help <extension> --json --fields --operator' matches '<extension> --help'", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const viaFlag = (
+				await ok("ops", "--help", "--json", "--fields", "--operator")
+			).stdout;
+			const viaHelp = (
+				await ok("help", "ops", "--json", "--fields", "--operator")
+			).stdout;
+			assert.strictEqual(viaHelp, viaFlag);
 		});
 
 		test("--operator JSON help links keep --operator", async () => {

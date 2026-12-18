@@ -503,7 +503,7 @@ async function main() {
 		let helpParsed = parseFlags({ args: stage1.rest, options: helpOptions });
 		// `c8ctl help <extension> …` parses like `c8ctl <extension> … --help`:
 		// with the extension's own options, so `--operator` (and its value
-		// flags) mean the same in both help forms (#1504).
+		// flags) mean the same in both help forms.
 		const helpExtension =
 			helpParsed.positionals[0] !== undefined
 				? findInstalledExtension(helpParsed.positionals[0])
@@ -516,6 +516,13 @@ async function main() {
 					...helpOptions,
 				},
 			});
+			// Re-apply the post-verb globals from the extension-aware parse:
+			// the generic parse can take an extension switch as a string
+			// global's value (`--fields --operator`).
+			c8ctl.fields = undefined;
+			applyGlobalFlags(
+				Object.assign(Object.create(null), stage1.globals, helpParsed.values),
+			);
 		}
 		const rawOutput = helpParsed.values.output;
 		const outputs = Array.isArray(rawOutput) ? rawOutput : [];
