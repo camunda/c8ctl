@@ -1,6 +1,6 @@
 /**
  * `deployResources` reads escaped bracket-class members (`[a\-z]`) as
- * `.c8ignore` and git do (https://github.com/camunda/c8ctl/issues/1452).
+ * `.c8ignore` and git do, so a pattern selects the same files whichever reads it.
  * Every selection is checked against `git check-ignore` on the same pattern.
  */
 
