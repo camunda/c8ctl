@@ -125,6 +125,10 @@ function offlineNpmEnv(dataDir: string): Record<string, string> {
 			[
 				"@echo off",
 				'echo %*>>"%~dp0calls.log"',
+				'echo %* | findstr /c:"--dry-run" >nul && (',
+				'  echo {"add":[],"remove":[],"change":[]}',
+				"  exit /b 0",
+				")",
 				'if /i "%~1"=="install" (',
 				"  echo npm error code ENOTCACHED: npm %* 1>&2",
 				"  exit /b 1",
@@ -140,6 +144,9 @@ function offlineNpmEnv(dataDir: string): Record<string, string> {
 			[
 				"#!/bin/sh",
 				'echo "$*" >> "$(dirname "$0")/calls.log"',
+				'case " $* " in',
+				'  *" --dry-run "*) echo \'{"add":[],"remove":[],"change":[]}\'; exit 0 ;;',
+				"esac",
 				'if [ "$1" = install ]; then',
 				'  echo "npm error code ENOTCACHED: npm $*" >&2',
 				"  exit 1",
@@ -734,6 +741,7 @@ describe("limbo plugins are adopted (#1049)", {
 		["npm's dry run succeeds with no report (loglevel=silent)", "empty", true],
 		["npm's dry run succeeds with an unreadable report", "garbage", true],
 		["npm's dry run report exceeds 1 MiB and removes it", "large-remove", true],
+		["npm's dry run fails (a transient error may clear)", "fail", true],
 	] as const) {
 		ltest(`store guard: ${label}`, posixOnly, async () => {
 			const dep = "c8ctl-plugin-hoisted-dep";
@@ -795,7 +803,9 @@ describe("limbo plugins are adopted (#1049)", {
 					"#!/bin/sh",
 					`printf '%s\\n' "$*" >> '${log}'`,
 					'case " $* " in',
-					`  *" --dry-run "*) cat '${reportFile}'; exit 0 ;;`,
+					plan === "fail"
+						? `  *" --dry-run "*) echo 'npm error code ECONNRESET' >&2; exit 1 ;;`
+						: `  *" --dry-run "*) cat '${reportFile}'; exit 0 ;;`,
 					"esac",
 					'echo "npm error code ENOTCACHED: npm $*" >&2',
 					"exit 1",

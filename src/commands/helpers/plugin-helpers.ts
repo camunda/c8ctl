@@ -1206,15 +1206,16 @@ export function fitsPlatform(
  * The store directories npm itself would remove or replace when it runs
  * `planned` (e.g. `["install", "foo@2"]`) on the store: its `--dry-run`,
  * which resolves the tree (hoisting included) without touching the disk.
- * Undefined when npm cannot plan the operation (offline, an unreachable
- * source): the real operation then fails the same way before it reifies.
- * `"unknown"` when npm plans removals or replacements without saying which
- * (npm 10's count-only report): the caller must assume any copy may go.
+ * `"unknown"` when npm cannot plan the operation (offline, an unreachable
+ * source, a transient network error that may clear before the real
+ * operation runs), when the report cannot be captured or read, or when npm
+ * plans removals or replacements without saying which (npm 10's count-only
+ * report): the caller must assume any copy may go.
  */
 export function npmPlannedRemovals(
 	pluginsDir: string,
 	planned: readonly string[],
-): Set<string> | "unknown" | undefined {
+): Set<string> | "unknown" {
 	let stdout: string;
 	try {
 		stdout = npm({
@@ -1229,11 +1230,12 @@ export function npmPlannedRemovals(
 			],
 			stdout: true,
 		}).stdout;
-	} catch (error) {
-		// A capture failure (the report outgrew the buffer) says nothing about
-		// the real operation, which runs with inherited stdio.
-		if (isRecord(error) && error.code === "ENOBUFS") return "unknown";
-		return undefined;
+	} catch {
+		// A failed plan says nothing reliable about the real operation: a
+		// transient error (ECONNRESET) can clear before it runs, and a capture
+		// failure (the report outgrew the buffer) does not affect inherited
+		// stdio. Fail closed.
+		return "unknown";
 	}
 	// npm succeeded, so the real operation can too: a report that is missing
 	// (`loglevel=silent` suppresses it) or unreadable cannot confirm any copy
@@ -1833,11 +1835,7 @@ export function assertNoUnknownSourcePlugins(
 		// still blocks.
 		if (exempt.length > 0 && planned !== undefined) {
 			const removed = npmPlannedRemovals(pluginsDir, planned);
-			if (removed === undefined)
-				getLogger().debug(
-					"npm could not plan the store operation; relying on the store model",
-				);
-			else if (removed === "unknown") blocking.push(...exempt);
+			if (removed === "unknown") blocking.push(...exempt);
 			else
 				blocking.push(
 					...exempt.filter((name) =>
