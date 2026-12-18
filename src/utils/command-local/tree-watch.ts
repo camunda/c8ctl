@@ -445,13 +445,8 @@ export function watchTree(
 	};
 
 	/**
-	 * Inspect one entry: watch it if it is a folder (also through a symlink),
-	 * and report it if it cannot be resolved or watched. `announce` emits an
-	 * event for every file found, for folders that appeared while watching.
-	 */
-	/**
 	 * A folder or entry that vanished (or is a dangling symlink) is removed,
-	 * not broken: nothing to watch, no warning and no recovery (#1446).
+	 * not broken: nothing to watch, no warning and no recovery.
 	 * Returns false for any other error.
 	 */
 	const gone = (path: string, error: unknown): boolean => {
@@ -463,6 +458,11 @@ export function watchTree(
 		return true;
 	};
 
+	/**
+	 * Inspect one entry: watch it if it is a folder (also through a symlink),
+	 * and report it if it cannot be resolved or watched. `announce` emits an
+	 * event for every file found, for folders that appeared while watching.
+	 */
 	const addEntry = (path: string, announce: boolean): void => {
 		if (closed) return;
 		let isDir: boolean;

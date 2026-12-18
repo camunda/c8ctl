@@ -328,7 +328,7 @@ describe("watchTree races during setup (fake clock)", { skip }, () => {
 	});
 });
 
-describe("watchTree: a folder removed while it is armed (#1446)", {
+describe("watchTree: a folder removed while it is armed", {
 	skip,
 }, () => {
 	let dir: string;
