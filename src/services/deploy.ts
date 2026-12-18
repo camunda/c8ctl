@@ -16,15 +16,15 @@ import {
 	type C8ctlContext,
 	C8ctlError,
 	cancelledError,
-	causeChainNeedsRedaction,
 	classifyClusterError,
 	clusterErrorCode,
 	connect,
 	emit,
 	isRecord,
 	problemOf,
+	redactError,
 	redactProblem,
-	redactSecretText,
+	redactText,
 	type Target,
 	throwIfCancelled,
 	tokenFetchFailureOf,
@@ -554,25 +554,11 @@ function classifyDeploymentError(
 				(error instanceof Error && error.message ? error.message : undefined) ??
 				(typeof raw.message === "string" ? raw.message : undefined) ??
 				"Deployment request failed");
-	const message = redactSecretText(rawMessage);
-	// Keep the original error as the cause only when nothing was redacted:
-	// its message and stack would carry the credentials.
-	const originalMessage =
-		error instanceof Error
-			? error.message
-			: typeof raw.message === "string"
-				? raw.message
-				: undefined;
-	const changed =
-		message !== rawMessage ||
-		(originalMessage !== undefined &&
-			redactSecretText(originalMessage) !== originalMessage) ||
-		causeChainNeedsRedaction(error) ||
-		(rawProblem !== undefined &&
-			JSON.stringify(problem) !== JSON.stringify(rawProblem));
+	const message = redactText(rawMessage);
 
 	return new C8ctlError(code, message, {
-		...(changed ? {} : { cause: error }),
+		// An allow-listed, redacted copy: never the original error.
+		cause: redactError(error),
 		...(problem ? { problem } : {}),
 		details: {
 			attempted: resources.map((r) => ({

@@ -1,0 +1,824 @@
+// biome-ignore-all lint/suspicious/noControlCharactersInRegex: matching control characters is part of making text safe to print.
+/**
+ * Credential redaction: the one module that decides what of a URL, a
+ * message or an error may be printed, logged or handed to a host.
+ *
+ * Every caller in c8ctl goes through it (guarded by
+ * `tests/unit/redact-boundary.test.ts`), and every input kind has exactly
+ * one rule:
+ *
+ * 1. **A known URL value** (a profile or extension base URL, an OAuth URL,
+ *    a request URL, a redirect `Location`): parsed with the WHATWG `URL`
+ *    API, its userinfo dropped and its query masked (`redactUrl`,
+ *    `redactRequestUrl`). A value the parser would misread (a password with
+ *    `/`, `@` or whitespace, a scheme-less `user:pw@host`) fails closed.
+ * 2. **Free text** (messages, stack traces, rendered problems, log lines):
+ *    one linear tokenizer (`redactText`). It is conservative by design:
+ *    everything that *could* be userinfo is masked, i.e. from a URL's
+ *    authority start to the last `@` before the authority ends. Before a
+ *    `/`, `?`, `#` or `\` the authority does not end at whitespace (a
+ *    password may contain a space: `https://alice:123 456@host`); it ends at
+ *    a line break or the next `scheme://`. So prose such as
+ *    `https://host failed, mail ops@example.com` loses the text between
+ *    the host and the `@`: we prefer over-masking to leaking. A scheme-less
+ *    `user:pw@host` in free text is left alone (it reads as an e-mail
+ *    address); a single value is redacted by rule 1 instead.
+ * 3. **Errors and their causes** (`redactError`): never walked as arbitrary
+ *    objects. An error is copied through an allow-list (`name`, `message`,
+ *    `stack`, `code`, `status`, the RFC 9457 problem fields, `cause` and an
+ *    aggregate's `errors`, recursively, with depth and size caps), every
+ *    string through rule 2. Everything else is dropped.
+ *
+ * Terminal control sequences are stripped BEFORE any rule runs: the WHATWG
+ * parser percent-encodes ESC (`%1B`), after which a sequence can no longer
+ * be recognised and its payload would reach the terminal; an escape inside
+ * userinfo could also split it so a pattern misses it.
+ *
+ * Every function runs in linear time in the length of its input (#1513):
+ * no backtracking regex rescans a run of `.`, `-` or `password=`.
+ */
+
+import type { ProblemDetail } from "./c8ctl-error.ts";
+
+// ─── Terminal text ──────────────────────────────────────────────────────────
+
+/**
+ * Make untrusted text (an extension's OpenAPI spec, a plugin's help, an
+ * error message) safe to print to a terminal.
+ *
+ * Removes ANSI/VT escape sequences (CSI such as colours and cursor moves, OSC
+ * such as window title or clipboard writes, DCS/SOS/PM/APC strings, and
+ * two-byte ESC sequences), then every remaining C0 control character except
+ * tab and newline, DEL, and C1 control characters (U+0080–U+009F). A carriage
+ * return is dropped too, since it can overwrite the start of a line.
+ */
+export function sanitizeTerminalText(text: string): string {
+	return (
+		text
+			// OSC, DCS, SOS, PM, APC strings: ESC ] / P / X / ^ / _ (or their C1
+			// forms) up to BEL or ST (ESC \ or U+009C) on the same line. An
+			// unterminated string loses only its introducer (removed below), so
+			// one hostile value cannot swallow the text that follows it.
+			.replace(
+				/(?:\u001b[\]PX^_]|[\u0090\u0098\u009d\u009e\u009f])[^\n\u0007\u001b\u0090\u0098\u009c-\u009f]*(?:\u0007|\u001b\\|\u009c)/g,
+				"",
+			)
+			// CSI: ESC [ (or U+009B), parameters, intermediates, final byte.
+			.replace(
+				/(?:\u001b\[|\u009b)[\u0030-\u003f]*[\u0020-\u002f]*[\u0040-\u007e]?/g,
+				"",
+			)
+			// Other ESC sequences: ESC, intermediates, final byte.
+			.replace(/\u001b[\u0020-\u002f]*[\u0030-\u007e]?/g, "")
+			// Remaining C0 (except tab and newline), DEL and C1.
+			.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "")
+	);
+}
+
+// ─── Shared lists ───────────────────────────────────────────────────────────
+
+/** Query parameter names whose values are secrets. */
+const SECRET_PARAM =
+	/(token|secret|passw(or)?d|pwd|key|auth|sig(nature)?|credential|session|code)/i;
+
+/**
+ * `name` with its percent-escapes decoded, as a server sees it (`%74oken`
+ * is `token`). Never throws on a malformed escape, and decodes a few times
+ * so a double-encoded name does not slip through either.
+ */
+function decodeParamName(name: string): string {
+	let decoded = name;
+	for (let pass = 0; pass < 4 && decoded.includes("%"); pass++) {
+		const next = decoded.replace(/%([0-9a-f]{2})/gi, (_, hex: string) =>
+			String.fromCharCode(Number.parseInt(hex, 16)),
+		);
+		if (next === decoded) break;
+		decoded = next;
+	}
+	return decoded;
+}
+
+/** Whether a query parameter name (possibly percent-encoded) is a secret. */
+export function isSecretParamName(name: string): boolean {
+	return SECRET_PARAM.test(decodeParamName(name));
+}
+
+/** Credential-like key names in configuration assignments. */
+const SECRET_KEY_WORD =
+	"password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|bearer[_-]?token";
+const SECRET_KEY = `[A-Za-z0-9_.-]*?(?:${SECRET_KEY_WORD})`;
+
+const SECRET_KEY_NAME = new RegExp(`^(?:${SECRET_KEY})$`, "i");
+
+/** Whether a property or configuration key name looks like a credential. */
+export function isSecretKeyName(key: string): boolean {
+	return SECRET_KEY_NAME.test(key);
+}
+
+// ─── Rule 1: a known URL value ──────────────────────────────────────────────
+
+/**
+ * True when a value contains an `@` that is not inside an http(s) authority.
+ * A scheme-less value such as `https:pw/segment@host` (username `https`) or
+ * `user:pw@host` parses with the password as host/path, so redaction that
+ * trusts `new URL()` would pass it through verbatim: fail closed instead.
+ */
+export function hasAtOutsideHttpAuthority(value: string): boolean {
+	if (!value.includes("@")) return false;
+	const authority = /^https?:\/\/([^/\\?#]*)/i.exec(value);
+	return !authority || value.lastIndexOf("@") >= authority[0].length;
+}
+
+/**
+ * A URL safe to print: credentials become `***`, and a query string or
+ * fragment `?<redacted>`. A value that cannot be parsed safely (invalid, or
+ * a scheme-less `user:pw@host`) becomes `fallback`.
+ */
+export function redactUrl(value: string, fallback = "(invalid URL)"): string {
+	const clean = sanitizeTerminalText(value);
+	if (hasAtOutsideHttpAuthority(clean)) return fallback;
+	try {
+		const url = new URL(clean);
+		if (url.username || url.password) {
+			url.username = "***";
+			url.password = "";
+		}
+		const query = url.search || url.hash ? "?<redacted>" : "";
+		url.search = "";
+		url.hash = "";
+		return `${url.toString()}${query}`;
+	} catch {
+		return fallback;
+	}
+}
+
+/** A URL safe to print (see `redactUrl`). */
+export function displayUrl(url: string): string {
+	return redactUrl(url);
+}
+
+/**
+ * `text` with the value of every secret-looking query parameter masked. In
+ * free text a value ends at whitespace (prose follows a URL); in a single URL
+ * value (`singleUrl`) whitespace is part of the value, so `auth=Bearer x`
+ * masks `Bearer x` whole. Character classes only: linear time.
+ */
+function maskSecretParams(text: string, singleUrl: boolean): string {
+	return text.replace(
+		singleUrl
+			? /([?&;]([^=?&;#]*)=)([^&;#]*)/g
+			: /([?&;]([^=?&;#\s]*)=)([^&;#\s]*)/g,
+		(match, prefix: string, name: string) =>
+			isSecretParamName(name) ? `${prefix}***` : match,
+	);
+}
+
+/**
+ * A request URL safe to print, keeping what helps to debug it: the userinfo
+ * becomes `***` and only secret-looking query parameters are masked (a
+ * paging parameter stays readable). A well-formed URL is parsed with the
+ * WHATWG URL API. A value that does not parse, or whose `@` sits outside the
+ * parsed authority (a password containing `/`, `?`, `#` or whitespace, which
+ * the parser would read as a path), is masked textually from the start of
+ * its authority to its last `@`, so it fails closed; the host is kept.
+ */
+export function redactRequestUrl(url: string): string {
+	const clean = sanitizeTerminalText(url);
+	try {
+		const parsed = new URL(clean);
+		const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#\\]*)/i.exec(clean);
+		const at = clean.lastIndexOf("@");
+		if (
+			authority !== null &&
+			!/\s/.test(clean) &&
+			(at === -1 || at < authority[0].length)
+		) {
+			if (parsed.username || parsed.password) {
+				parsed.username = "***";
+				parsed.password = "";
+			}
+			return maskSecretParams(parsed.toString(), false);
+		}
+	} catch {
+		// Not a URL: redact it textually below.
+	}
+	// Secret parameters are masked first, on the original value, so an `@`
+	// inside a secret's value cannot hide its `token=` name from detection.
+	const masked = maskSecretParams(clean, true);
+	const at = masked.lastIndexOf("@");
+	if (at === -1) return redactText(masked);
+	// Only an anchored `scheme://` starts the authority: a `//` inside a
+	// password is not a delimiter, so otherwise mask from the start.
+	const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.exec(masked);
+	const start =
+		scheme !== null && scheme[0].length <= at ? scheme[0].length : 0;
+	return at === start
+		? masked
+		: `${masked.slice(0, start)}***${masked.slice(at)}`;
+}
+
+/**
+ * Redacts a single address-like value that has no scheme (`host/x?tok=…`,
+ * `[::1]:80/x#tok=…`, `//u:pw@host/x`), which the WHATWG parser rejects.
+ * Fails closed: everything from the first `?` or `#` is masked, and
+ * everything before the last `@` that precedes it. When an `@` follows the
+ * first `?` or `#`, the userinfo and query boundary is ambiguous
+ * (`//u:pw?x@host` may hide a password before the `?`), so the whole value
+ * is masked. Whitespace inside the value does not stop either mask.
+ */
+export function redactSchemelessAddress(value: string): string {
+	const trimmed = sanitizeTerminalText(value).trim();
+	const q = trimmed.search(/[?#]/);
+	if (q !== -1 && trimmed.indexOf("@", q) !== -1) return "<redacted>";
+	let rest = q === -1 ? trimmed : trimmed.slice(0, q);
+	let prefix = "";
+	const at = rest.lastIndexOf("@");
+	if (at !== -1) {
+		prefix = rest.startsWith("//") ? "//***@" : "***@";
+		rest = rest.slice(at + 1);
+	}
+	return `${prefix}${rest}${q === -1 ? "" : "?<redacted>"}`;
+}
+
+/**
+ * Whether `value` is a URL the WHATWG parser accepts with a scheme, in any
+ * spelling (`HTTP:/host`, `http:host`, leading spaces), so noncanonical
+ * addresses cannot bypass redaction of their query or userinfo.
+ */
+function looksLikeUrl(value: string): boolean {
+	const trimmed = value.trim();
+	if (!/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return false;
+	// An HTTP(S)-scheme value, or any `scheme:/` value, is a URL even when
+	// unparseable (e.g. `http:/bad host`): redactUrl then prints its fallback.
+	if (/^(?:https?:|[a-z][a-z0-9+.-]*:\/)/i.test(trimmed)) return true;
+	try {
+		new URL(trimmed);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** Whether a field name denotes an address (`restAddress`, `oauthUrl`, …). */
+function isAddressKey(key: string | undefined): boolean {
+	return key !== undefined && /address|url|uri|endpoint|host/i.test(key);
+}
+
+// ─── Rule 2: free text ──────────────────────────────────────────────────────
+
+/** How free text treats URL query strings. */
+export interface RedactTextOptions {
+	/**
+	 * URLs the caller used (a configured base URL, a plugin source): each is
+	 * replaced verbatim, and in its WHATWG-canonical spelling, by its
+	 * `redactUrl` form before the tokenizer runs.
+	 */
+	readonly knownUrls?: readonly string[];
+	/**
+	 * `secret` (default): mask the values of secret-looking query
+	 * parameters. `all`: mask the whole query and fragment of every URL as
+	 * `?<redacted>` (for output that must never print a query value).
+	 */
+	readonly query?: "secret" | "all";
+}
+
+/** A character a URL scheme may contain after its first letter. */
+function isSchemeChar(c: number): boolean {
+	return (
+		(c >= 97 && c <= 122) || // a-z
+		(c >= 65 && c <= 90) || // A-Z
+		(c >= 48 && c <= 57) || // 0-9
+		c === 43 || // +
+		c === 45 || // -
+		c === 46 // .
+	);
+}
+
+function isAsciiLetter(c: number): boolean {
+	return (c >= 97 && c <= 122) || (c >= 65 && c <= 90);
+}
+
+/** A regex word character (`[A-Za-z0-9_]`). */
+function isWordChar(c: number): boolean {
+	return isAsciiLetter(c) || (c >= 48 && c <= 57) || c === 95;
+}
+
+const WHITESPACE = /\s/;
+
+function isSpace(c: number): boolean {
+	return (
+		c === 32 ||
+		(c >= 9 && c <= 13) ||
+		(c > 127 && WHITESPACE.test(String.fromCharCode(c)))
+	);
+}
+
+/**
+ * The start of the URL scheme that ends at the `:` at `sep`, as
+ * `\b[a-z][a-z0-9+.-]*` (case-insensitive) would find it leftmost, or -1.
+ * Linear in the scheme's length: the run of scheme characters before a `:`
+ * belongs to that `:` only, so every character is walked back once.
+ */
+function urlSchemeStart(text: string, sep: number): number {
+	let runStart = sep;
+	while (runStart > 0 && isSchemeChar(text.charCodeAt(runStart - 1))) {
+		runStart--;
+	}
+	for (let s = runStart; s < sep; s++) {
+		if (
+			isAsciiLetter(text.charCodeAt(s)) &&
+			(s === 0 || !isWordChar(text.charCodeAt(s - 1)))
+		) {
+			return s;
+		}
+	}
+	return -1;
+}
+
+/** Schemes the WHATWG parser reads with any number of `/` or `\`. */
+const SPECIAL_SCHEME = /^(?:https?|wss?|ftp)$/i;
+
+/** Characters that may come right before a scheme-relative `//`. */
+const RELATIVE_BOUNDARY = new Set([..."\"'(<[{=,;"]);
+
+interface UrlToken {
+	/** Where the authority (and any userinfo) starts. */
+	start: number;
+	/** The last `@` that ends a possible userinfo, or -1. */
+	at: number;
+	/** The first `?` or `#`, or -1. */
+	query: number;
+	/** Where the URL token ends. */
+	end: number;
+}
+
+/**
+ * The authority start of a URL whose scheme ends at the `:` at `colon`, or
+ * -1. `scheme://` in any scheme; for the special schemes (`http`, `https`,
+ * `ws`, `wss`, `ftp`) also the noncanonical spellings the WHATWG parser
+ * accepts: `http:/host`, `http:\\host`, `http:host`.
+ */
+function authorityAfterColon(
+	text: string,
+	colon: number,
+): { start: number; bare: boolean } | undefined {
+	const schemeStart = urlSchemeStart(text, colon);
+	if (schemeStart < 0) return undefined;
+	if (text.startsWith("//", colon + 1)) {
+		let start = colon + 3;
+		if (SPECIAL_SCHEME.test(text.slice(schemeStart, colon))) {
+			while (start < text.length && "/\\".includes(text[start])) start++;
+		}
+		return { start, bare: false };
+	}
+	if (!SPECIAL_SCHEME.test(text.slice(schemeStart, colon))) return undefined;
+	let start = colon + 1;
+	while (start < text.length && "/\\".includes(text[start])) start++;
+	if (start >= text.length || isSpace(text.charCodeAt(start))) return undefined;
+	// `http:host` without slashes reads as prose as often as a URL: it is a
+	// URL token only up to the next whitespace.
+	return { start, bare: start === colon + 1 };
+}
+
+/** How far after the authority start an `@` may follow whitespace. */
+const MAX_SPACED_USERINFO = 256;
+
+/**
+ * Scan the URL whose authority starts at `start`. Before the first `/`,
+ * `?`, `#` or `\`, the token ends only at a line break or the next
+ * `scheme://` (a password may contain whitespace); after it, or for a
+ * `bare` token, also at whitespace. Every `@` in the token may end its
+ * userinfo (a password may contain `/`, `?` or `#`), so the last one counts.
+ */
+function scanUrl(text: string, start: number, bare: boolean): UrlToken {
+	let at = -1;
+	let query = -1;
+	let path = bare;
+	let space = -1;
+	let i = start;
+	for (; i < text.length; i++) {
+		const c = text.charCodeAt(i);
+		if (c === 10 || c === 13) break;
+		if (isSpace(c)) {
+			if (path) break;
+			if (space < 0) space = i;
+		}
+		// After the path, a `"` closing a JSON string ends the URL: the
+		// structure that follows is not part of it.
+		if (c === 34 /* " */ && path && closesJsonString(text, i)) break;
+		if (c === 58 /* : */ && i > start && text.startsWith("//", i + 1)) {
+			if (urlSchemeStart(text, i) >= 0) break;
+		}
+		if (c === 64 /* @ */) at = i;
+		else if (c === 47 || c === 92) path = true;
+		else if (c === 63 || c === 35) {
+			path = true;
+			if (query < 0) query = i;
+		}
+	}
+	// Whitespace before the first `/` belongs to the token only when an `@`
+	// follows it within `MAX_SPACED_USERINFO` characters: otherwise the URL
+	// ended at the whitespace (a long line of prose is not a password).
+	if (space >= 0 && at > space && at - start > MAX_SPACED_USERINFO) {
+		at = text.lastIndexOf("@", space);
+		if (at < start) at = -1;
+		return { start, at, query: -1, end: space };
+	}
+	if (!path && at < 0 && space >= 0) i = space;
+	return { start, at, query, end: i };
+}
+
+/** Whether the `"` at `i` is followed by JSON structure or the end. */
+function closesJsonString(text: string, i: number): boolean {
+	if (i + 1 >= text.length) return true;
+	const next = text.charCodeAt(i + 1);
+	// , } ] : or whitespace
+	return (
+		next === 44 || next === 125 || next === 93 || next === 58 || isSpace(next)
+	);
+}
+
+/** Every URL token in `text`, in order, in linear time. */
+function urlTokens(text: string): UrlToken[] {
+	const tokens: UrlToken[] = [];
+	let i = 0;
+	while (i < text.length) {
+		const c = text.charCodeAt(i);
+		let found: { start: number; bare: boolean } | undefined;
+		if (c === 58 /* : */) {
+			found = authorityAfterColon(text, i);
+		} else if (
+			c === 47 &&
+			text.charCodeAt(i + 1) === 47 &&
+			(i === 0 ||
+				isSpace(text.charCodeAt(i - 1)) ||
+				RELATIVE_BOUNDARY.has(text[i - 1])) &&
+			i + 2 < text.length &&
+			!isSpace(text.charCodeAt(i + 2)) &&
+			text.charCodeAt(i + 2) !== 47
+		) {
+			// A scheme-relative `//userinfo@host`: a token up to whitespace.
+			found = { start: i + 2, bare: true };
+		}
+		if (!found) {
+			i++;
+			continue;
+		}
+		const token = scanUrl(text, found.start, found.bare);
+		tokens.push(token);
+		i = Math.max(token.end, i + 1);
+	}
+	return tokens;
+}
+
+/**
+ * The start of a credential-like configuration assignment
+ * (`clientSecret="…"`, `CAMUNDA_CLIENT_SECRET=…`, `"password": "…"`): the
+ * key and separator only, so every assignment start is found even when an
+ * earlier value's span overlaps it.
+ */
+const SECRET_ASSIGNMENT_START = new RegExp(
+	String.raw`(?:${SECRET_KEY_WORD})(["']?\s*[=:]\s*)`,
+	"gi",
+);
+
+/**
+ * The value at an assignment's start. Double-quoted, single-quoted
+ * (backslash escapes allowed in both; an unterminated quote runs to the end
+ * of the line), or bare. A bare value runs to the next whitespace (fail
+ * closed: punctuation may be part of the credential).
+ */
+const SECRET_VALUE =
+	/"(?:[^"\\\n]|\\.)*(?:"|\\?$)|'(?:[^'\\\n]|\\.)*(?:'|\\?$)|\S+/my;
+
+/** A span of text to redact, with how to render it when it stands alone. */
+export interface RedactionSpan {
+	start: number;
+	end: number;
+	replacement: string;
+}
+
+/** The spans of every credential-like assignment value in `text`. */
+function secretAssignmentSpans(text: string): RedactionSpan[] {
+	const spans: RedactionSpan[] = [];
+	// The key's prefix (`client` in `clientSecret=`) is not part of the
+	// pattern: a lazy `[A-Za-z0-9_.-]*?` prefix rescans a long run of `.` or
+	// `-` from every position, which is quadratic (#1513). Only the keyword
+	// and separator are matched; the prefix cannot change where a value
+	// starts, and the run of key characters before a keyword always begins
+	// after a non-word character, so every keyword match is an assignment.
+	// A bare value runs to the next whitespace, so one found inside an
+	// earlier bare value ends where that one does: reuse its end instead of
+	// rescanning (`password=password=…` would otherwise be quadratic).
+	let bareStart = -1;
+	let bareEnd = -1;
+	for (const m of text.matchAll(SECRET_ASSIGNMENT_START)) {
+		const at = (m.index ?? 0) + m[0].length;
+		const first = text[at];
+		let end: number;
+		if (at > bareStart && at < bareEnd && first !== '"' && first !== "'") {
+			end = bareEnd;
+		} else {
+			SECRET_VALUE.lastIndex = at;
+			const v = SECRET_VALUE.exec(text);
+			if (!v || v[0].length === 0) continue;
+			end = at + v[0].length;
+			if (first !== '"' && first !== "'") {
+				bareStart = at;
+				bareEnd = end;
+			}
+		}
+		const quote = first === '"' || first === "'" ? first : "";
+		spans.push({ start: at, end, replacement: `${quote}***${quote}` });
+	}
+	return spans;
+}
+
+/**
+ * Applies redaction spans found against the same text. Overlapping spans
+ * are merged and the merged region is replaced as a whole (fail closed: no
+ * part of an overlapped credential stays visible).
+ */
+export function applyRedactionSpans(
+	text: string,
+	spans: readonly RedactionSpan[],
+): string {
+	const sorted = [...spans].sort((a, b) => a.start - b.start || b.end - a.end);
+	let out = "";
+	let pos = 0;
+	for (let i = 0; i < sorted.length; ) {
+		let { start, end, replacement } = sorted[i];
+		let j = i + 1;
+		while (j < sorted.length && sorted[j].start < end) {
+			end = Math.max(end, sorted[j].end);
+			replacement = "***";
+			j++;
+		}
+		out += text.slice(pos, start) + replacement;
+		pos = end;
+		i = j;
+	}
+	return out + text.slice(pos);
+}
+
+/**
+ * Redacts the values of credential-like configuration assignments quoted in
+ * free text. Single- and double-quoted values may contain backslash-escaped
+ * quotes; the quote style is kept and the value becomes `***`. An
+ * unterminated quoted value is redacted to the end of its line (fail closed).
+ * A value that runs into a following assignment is merged with it.
+ */
+export function redactSecretAssignments(text: string): string {
+	return applyRedactionSpans(text, secretAssignmentSpans(text));
+}
+
+/** Replace every spelling of each known URL with its redacted form. */
+function replaceKnownUrls(text: string, knownUrls: readonly string[]): string {
+	let result = text;
+	for (const raw of knownUrls) {
+		const known = sanitizeTerminalText(raw);
+		if (!known || !/[@?#]/.test(known)) continue;
+		const replacement = redactUrl(known, "(redacted URL)");
+		// undici quotes the WHATWG-serialized href (lower-case scheme and host,
+		// default port and dot segments removed, characters percent-encoded),
+		// so replace that spelling too, longest first.
+		const spellings = new Set([known]);
+		try {
+			spellings.add(new URL(known).href);
+		} catch {
+			// Not parseable: only the verbatim spelling can be matched.
+		}
+		for (const spelling of [...spellings].sort((a, b) => b.length - a.length)) {
+			result = result.split(spelling).join(replacement);
+		}
+	}
+	return result;
+}
+
+/**
+ * Free text with every credential it may carry redacted (rule 2): terminal
+ * control sequences stripped first, then known URLs, the userinfo of every
+ * URL (`scheme://***@host`), credential-like assignments
+ * (`clientSecret="***"`), and query values (secret-looking parameters, or
+ * every query with `query: "all"`). Linear time.
+ */
+export function redactText(
+	text: string,
+	options: RedactTextOptions = {},
+): string {
+	const clean = replaceKnownUrls(
+		sanitizeTerminalText(text),
+		options.knownUrls ?? [],
+	);
+	const spans: RedactionSpan[] = [];
+	const queries: Array<{ start: number; end: number }> = [];
+	for (const token of urlTokens(clean)) {
+		if (token.query >= 0) queries.push({ start: token.query, end: token.end });
+		if (token.at >= token.start) {
+			spans.push({ start: token.start, end: token.at, replacement: "***" });
+		}
+		if (options.query === "all" && token.query >= 0) {
+			spans.push({
+				start: token.query,
+				end: token.end,
+				replacement: "?<redacted>",
+			});
+		}
+	}
+	// A `name=value` inside a URL query is a parameter: the parameter rule
+	// masks its value up to the next `&` or `;`, so later parameters stay
+	// readable. Both lists are sorted by start: one linear pass.
+	// A quote between the `?` and the value means the value is not part of
+	// the query (compact JSON after a URL), so the assignment rule applies.
+	let q = 0;
+	let quote = -1;
+	let scanned = 0;
+	for (const span of secretAssignmentSpans(clean)) {
+		for (; scanned < span.start; scanned++) {
+			const c = clean.charCodeAt(scanned);
+			if (c === 34 || c === 39) quote = scanned;
+		}
+		while (q < queries.length && queries[q].end <= span.start) q++;
+		if (
+			q < queries.length &&
+			queries[q].start <= span.start &&
+			quote < queries[q].start
+		) {
+			continue;
+		}
+		spans.push(span);
+	}
+	return maskSecretParams(applyRedactionSpans(clean, spans), false);
+}
+
+// ─── Structured values ─────────────────────────────────────────────────────
+
+/** Bounds of a structured walk (an error chain, a log event). */
+const MAX_DEPTH = 8;
+const MAX_NODES = 256;
+
+/**
+ * A string field of structured data (a log event, a config dump), redacted
+ * by its shape: a URL as a single value (rule 1), a scheme-less address
+ * (under an address-like `key`, or a value without whitespace) as an
+ * address, anything else as free text (rule 2).
+ */
+export function redactField(
+	value: string,
+	key?: string,
+	options: RedactTextOptions = {},
+): string {
+	const clean = sanitizeTerminalText(value);
+	if (/[@?#]/.test(clean) && looksLikeUrl(clean)) {
+		return redactUrl(clean.trim(), "(redacted URL)");
+	}
+	if (/[@?#]/.test(clean) && (!/\s/.test(clean.trim()) || isAddressKey(key))) {
+		return redactSchemelessAddress(clean);
+	}
+	return redactText(clean, options);
+}
+
+/**
+ * JSON-like data (a log event) with every string redacted by `redactField`.
+ * Plain objects and arrays are copied, other values pass through; past the
+ * depth or size caps a branch becomes `"[truncated]"`.
+ */
+export function redactJson(
+	value: unknown,
+	options: RedactTextOptions = {},
+): unknown {
+	let nodes = 0;
+	const walk = (v: unknown, depth: number, key?: string): unknown => {
+		if (typeof v === "string") return redactField(v, key, options);
+		if (v === null || typeof v !== "object") return v;
+		if (depth >= MAX_DEPTH || ++nodes > MAX_NODES) return "[truncated]";
+		if (Array.isArray(v)) return v.map((item) => walk(item, depth + 1));
+		return Object.fromEntries(
+			Object.entries(v).map(([k, item]) => [k, walk(item, depth + 1, k)]),
+		);
+	};
+	return walk(value, 0);
+}
+
+// ─── Rule 3: errors ─────────────────────────────────────────────────────────
+
+/** RFC 9457 problem detail fields. */
+const PROBLEM_FIELDS = ["type", "title", "status", "detail", "instance"];
+
+/** Fields an error copy keeps, besides `name`, `message` and `stack`. */
+const ERROR_FIELDS = ["code", "status", ...PROBLEM_FIELDS];
+
+/** A problem detail with credentials in its string fields redacted. */
+export function redactProblem(
+	problem: ProblemDetail,
+	options: RedactTextOptions = {},
+): ProblemDetail {
+	const out: ProblemDetail = {};
+	for (const [key, value] of Object.entries(problem)) {
+		out[key] =
+			typeof value === "string"
+				? redactText(value, options)
+				: redactJson(value, options);
+	}
+	return out;
+}
+
+function safeGet(value: object, key: string): unknown {
+	try {
+		return Reflect.get(value, key);
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * A copy of `error` that is safe to keep as a cause, log or serialize
+ * (rule 3). An `Error` becomes a new `Error` with only its `name`,
+ * `message`, `stack`, `code`, `status` and RFC 9457 problem fields, its
+ * `cause` and an aggregate's `errors` copied the same way (at most 8 levels
+ * and 256 errors); a plain object becomes a plain object with the same
+ * fields; a string is redacted as free text. Every string goes through
+ * `redactText`. Anything else (functions, buffers, URLs, headers, other
+ * own properties) is dropped. Never throws.
+ */
+export function redactError(
+	error: unknown,
+	options: RedactTextOptions = {},
+): unknown {
+	let nodes = 0;
+	const field = (v: unknown): unknown =>
+		typeof v === "string"
+			? redactText(v, options)
+			: typeof v === "number" || typeof v === "boolean"
+				? v
+				: undefined;
+	const copy = (value: unknown, depth: number): unknown => {
+		if (typeof value === "string") return redactText(value, options);
+		if (typeof value === "number" || typeof value === "boolean") return value;
+		if (value === null || typeof value !== "object") return undefined;
+		if (Array.isArray(value)) return undefined;
+		if (depth >= MAX_DEPTH || ++nodes > MAX_NODES) return undefined;
+		const isError = value instanceof Error;
+		const fields: Record<string, unknown> = {};
+		for (const key of ERROR_FIELDS) {
+			const v = field(safeGet(value, key));
+			if (v !== undefined) fields[key] = v;
+		}
+		const name = field(safeGet(value, "name"));
+		const message = field(safeGet(value, "message"));
+		const cause = copy(safeGet(value, "cause"), depth + 1);
+		const rawErrors = safeGet(value, "errors");
+		const errors: unknown[] = [];
+		if (Array.isArray(rawErrors)) {
+			const list: unknown[] = rawErrors;
+			for (let i = 0; i < list.length && nodes < MAX_NODES; i++) {
+				const item = copy(list[i], depth + 1);
+				if (item !== undefined) errors.push(item);
+			}
+		}
+		if (!isError) {
+			return {
+				...(typeof name === "string" ? { name } : {}),
+				...(typeof message === "string" ? { message } : {}),
+				...fields,
+				...(errors.length > 0 ? { errors } : {}),
+				...(cause === undefined ? {} : { cause }),
+			};
+		}
+		const text = typeof message === "string" ? message : "";
+		// Keep an aggregate an aggregate, so `inspect` and callers that check
+		// `instanceof AggregateError` see the same shape as before.
+		const out =
+			value instanceof AggregateError
+				? new AggregateError([], text)
+				: new Error(text);
+		Object.defineProperty(out, "name", {
+			value: typeof name === "string" ? name : "Error",
+			writable: true,
+			configurable: true,
+		});
+		const stack = field(safeGet(value, "stack"));
+		Object.defineProperty(out, "stack", {
+			value: typeof stack === "string" ? stack : `${out.name}: ${out.message}`,
+			writable: true,
+			configurable: true,
+		});
+		Object.assign(out, fields);
+		if (errors.length > 0) {
+			Object.defineProperty(out, "errors", {
+				value: errors,
+				writable: true,
+				configurable: true,
+			});
+		}
+		if (cause !== undefined) {
+			Object.defineProperty(out, "cause", {
+				value: cause,
+				writable: true,
+				configurable: true,
+			});
+		}
+		return out;
+	};
+	return copy(error, 0);
+}

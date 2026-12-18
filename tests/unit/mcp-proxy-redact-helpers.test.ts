@@ -5,10 +5,11 @@
 
 import assert from "node:assert";
 import { describe, test } from "node:test";
-import {
-	redactSchemelessAddress,
-	redactUrlQueriesInText,
-} from "../../src/utils/index.ts";
+import { redactSchemelessAddress, redactText } from "../../src/core/index.ts";
+
+/** Every URL query and fragment masked, as mcp-proxy prints free text. */
+const redactUrlQueriesInText = (text: string): string =>
+	redactText(text, { query: "all" });
 
 describe("redactSchemelessAddress", () => {
 	for (const [input, expected] of [

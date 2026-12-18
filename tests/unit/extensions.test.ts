@@ -27,7 +27,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { C8ctlError } from "../../src/core/index.ts";
+import {
+	C8ctlError,
+	redactRequestUrl as redactUrl,
+	redactText as redactUrls,
+} from "../../src/core/index.ts";
 import {
 	specOperations,
 	specServerUrl,
@@ -42,7 +46,6 @@ import {
 	resolveExtensionCall,
 	setExtensionEndpoint,
 } from "../../src/services/extensions.ts";
-import { redactUrl, redactUrls } from "../../src/services/raw-request.ts";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
 

@@ -20,6 +20,7 @@ export * from "./install-method.ts";
 export * from "./logger.ts";
 export * from "./node-version.ts";
 export * from "./path-params.ts";
+export * from "./redact.ts";
 export * from "./runtime.ts";
 export * from "./target.ts";
 export * from "./update-check.ts";

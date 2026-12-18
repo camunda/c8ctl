@@ -7,13 +7,12 @@
 
 import assert from "node:assert";
 import { describe, test } from "node:test";
-import { C8ctlError } from "../../src/core/index.ts";
 import {
-	rawRequest,
-	rawResponse,
-	redactUrl,
-	redactUrls,
-} from "../../src/services/raw-request.ts";
+	C8ctlError,
+	redactRequestUrl as redactUrl,
+	redactText as redactUrls,
+} from "../../src/core/index.ts";
+import { rawRequest, rawResponse } from "../../src/services/raw-request.ts";
 
 interface Call {
 	url: string;
@@ -677,13 +676,20 @@ describe("redactUrl / redactUrls: robust userinfo redaction", () => {
 		);
 	});
 
-	test("a URL followed by prose with an email keeps host and prose", () => {
+	test("an '@' after whitespace in the authority fails closed (#1493)", () => {
+		// The free-text rule cannot tell a password with a space from a URL
+		// followed by prose with an email, so it masks: over-redacting prose
+		// is safe, leaking `alice:123 456` is not. A path ends the URL first.
 		for (const input of [
 			"GET https://host:8080 failed; contact ops@corp.com",
 			"GET https://host failed; contact ops@corp.com",
 		]) {
-			assert.strictEqual(redactUrls(input), input);
+			assert.strictEqual(redactUrls(input), "GET https://***@corp.com");
 		}
+		assert.strictEqual(
+			redactUrls("GET https://host/x failed; contact ops@corp.com"),
+			"GET https://host/x failed; contact ops@corp.com",
+		);
 	});
 
 	test("free text without a scheme containing an email is left as is", () => {

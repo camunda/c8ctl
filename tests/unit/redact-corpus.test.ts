@@ -1,0 +1,364 @@
+/**
+ * The shared adversarial corpus for `src/core/redact.ts`
+ * (https://github.com/camunda/c8ctl/issues/1493).
+ *
+ * One table per rule: input, expected output, and where the case came from.
+ * A new finding becomes a row here, not a new code path (the guard in
+ * `redact-boundary.test.ts` rejects redactors outside the module).
+ *
+ * - Rule 1, known URL values: `redactUrl` (whole userinfo becomes `***`,
+ *   query kept) and `redactRequestUrl` (userinfo and secret-looking
+ *   parameters masked).
+ * - Rule 2, free text: `redactText`, a linear tokenizer that over-masks
+ *   rather than leaks.
+ * - Rule 3, errors and causes: `redactError`, an allow-list copy.
+ *
+ * Terminal control sequences are stripped before any rule runs
+ * (https://github.com/camunda/c8ctl/pull/1429): the WHATWG parser
+ * percent-encodes ESC, after which a sequence can no longer be removed.
+ */
+
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { inspect } from "node:util";
+import {
+	redactError,
+	redactJson,
+	redactRequestUrl,
+	redactSchemelessAddress,
+	redactText,
+	redactUrl,
+} from "../../src/core/index.ts";
+
+interface Row {
+	readonly input: string;
+	readonly expected: string;
+	readonly source: string;
+}
+
+const ESC = "\u001b";
+
+/** Rule 2: free text (`redactText`). */
+const FREE_TEXT: readonly Row[] = [
+	// #1493 (issue comment): whitespace inside the userinfo.
+	{
+		input: "see https://alice:123 456@host.example/api now",
+		expected: "see https://***@host.example/api now",
+		source: "#1493: password '123 456' reads as a port",
+	},
+	{
+		input: "https://al ice:pw9@host.example/api",
+		expected: "https://***@host.example/api",
+		source: "#1493: whitespace in the username",
+	},
+	{
+		input: "GET https://host:8080 failed; contact ops@corp.com",
+		expected: "GET https://***@corp.com",
+		source: "#1493: fail closed, prose after a URL may be over-masked",
+	},
+	{
+		input: "GET https://host.example/a fails; mail me@x.example",
+		expected: "GET https://host.example/a fails; mail me@x.example",
+		source: "#1493: a path ends the URL, prose is kept",
+	},
+	// #1429: userinfo before `?`/`#`, quotes and semicolons.
+	{
+		input: "https://u:pw@host.example/x?y=1#z",
+		expected: "https://***@host.example/x?y=1#z",
+		source: "#1429: canonical userinfo",
+	},
+	{
+		input: "http://u:p/w@host.example/x tail",
+		expected: "http://***@host.example/x tail",
+		source: "#1429: '/' in the password",
+	},
+	{
+		input: "http://u:p?w@host.example/x",
+		expected: "http://***@host.example/x",
+		source: "#1429: '?' in the password",
+	},
+	{
+		input: "http://u:p#w@host.example/x",
+		expected: "http://***@host.example/x",
+		source: "#1429: '#' in the password",
+	},
+	{
+		input: "http://a@b@c.example x",
+		expected: "http://***@c.example x",
+		source: "#1429: raw '@' in the password, last '@' wins",
+	},
+	{
+		input: `"https://user:pa ss'q@host.example/x" then 'other text'`,
+		expected: `"https://***@host.example/x" then 'other text'`,
+		source: "#1429: quotes and whitespace in the password",
+	},
+	{
+		input:
+			"https://a:s1@h1.example;https://c:s2;x@h2.example/p;https://h3.example",
+		expected:
+			"https://***@h1.example;https://***@h2.example/p;https://h3.example",
+		source: "#1429: semicolon-separated URLs",
+	},
+	{
+		input: "a://b://u:p@host.example",
+		expected: "a://b://***@host.example",
+		source: "#1429: nested scheme",
+	},
+	{
+		input: "see https://h.example/p?access_token=abc;x=1",
+		expected: "see https://h.example/p?access_token=***;x=1",
+		source: "#1429: ';' separates query parameters",
+	},
+	{
+		input: "https://h.example/a?page=2&sig=abc",
+		expected: "https://h.example/a?page=2&sig=***",
+		source: "#1429: only secret-looking parameters are masked",
+	},
+	// Noncanonical and scheme-less URLs.
+	{
+		input: "HTTPS://User:Pw@Host.Example:8080/x",
+		expected: "HTTPS://***@Host.Example:8080/x",
+		source: "noncanonical: upper-case scheme",
+	},
+	{
+		input: "HTTP:/u:pw@host.example/x",
+		expected: "HTTP:/***@host.example/x",
+		source: "noncanonical: one slash",
+	},
+	{
+		input: "https:u:pw@host.example",
+		expected: "https:***@host.example",
+		source: "noncanonical: no slash",
+	},
+	{
+		input: "http:\\\\u:pw@host.example/x",
+		expected: "http:\\\\***@host.example/x",
+		source: "noncanonical: backslashes",
+	},
+	{
+		input: "x //u:pw@host.example/x y",
+		expected: "x //***@host.example/x y",
+		source: "scheme-relative URL",
+	},
+	{
+		input: "git+ssh://git:tok@example.com/repo.git",
+		expected: "git+ssh://***@example.com/repo.git",
+		source: "custom scheme",
+	},
+	{
+		input: "Maintained by team@camunda.com",
+		expected: "Maintained by team@camunda.com",
+		source: "an email without a scheme is not a URL",
+	},
+	// Terminal sequences are stripped before redaction (#1429).
+	{
+		input: `http://u:p${ESC}[31mw@host.example/x`,
+		expected: "http://***@host.example/x",
+		source: "#1429: CSI inside the password",
+	},
+	{
+		input: `x ${ESC}]8;;http://u:pw@h.example/\u0007link${ESC}]8;;\u0007 y`,
+		expected: "x link y",
+		source: "#1429: OSC 8 hyperlink with credentials",
+	},
+	// Secret assignments (#1427 seeds).
+	{
+		input: 'token request failed: clientSecret="abc def" and more',
+		expected: 'token request failed: clientSecret="***" and more',
+		source: "#1427: quoted assignment",
+	},
+	{
+		input: '{"url":"http://h/a?q=1","password":"p@ss s3cr3t tail"}',
+		expected: '{"url":"http://h/a?q=1","password":"***"}',
+		source: "#1427: compact JSON after a URL with a query",
+	},
+	{
+		input: "CAMUNDA_CLIENT_SECRET=abc next",
+		expected: "CAMUNDA_CLIENT_SECRET=*** next",
+		source: "#1427: environment-style assignment",
+	},
+];
+
+/** Rule 1: a single known URL value. */
+const URL_VALUES: readonly (Row & { fn: (url: string) => string })[] = [
+	{
+		fn: redactUrl,
+		input: "https://user:pw@host.example/a?b=1",
+		expected: "https://***@host.example/a?<redacted>",
+		source: "rule 1: canonical, a displayed URL hides its whole query",
+	},
+	{
+		fn: redactUrl,
+		input: "https://u:p/w@host.example/x",
+		expected: "(invalid URL)",
+		source: "#1429: '@' outside the parsed authority fails closed",
+	},
+	{
+		fn: redactUrl,
+		input: "user:pw@host.example",
+		expected: "(invalid URL)",
+		source: "scheme-less value fails closed",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "user:pw@host.example",
+		expected: "***@host.example",
+		source: "scheme-less request URL keeps its host",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "https://u:p/w@host.example/x",
+		expected: "https://***@host.example/x",
+		source: "#1429: '/' in the password of a request URL",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "https://user:pass@host.example/a?b=1&token=x",
+		expected: "https://***@host.example/a?b=1&token=***",
+		source: "rule 1: userinfo and secret parameters",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "https://see.example/x?auth=Bearer abc def",
+		expected: "https://see.example/x?auth=***",
+		source: "#1429: a secret parameter of a single URL spans whitespace",
+	},
+	{
+		fn: redactRequestUrl,
+		input: `https://u:p${ESC}[31mw@host.example/x`,
+		expected: "https://***@host.example/x",
+		source: "#1429: ESC stripped before parsing",
+	},
+	{
+		fn: redactSchemelessAddress,
+		input: "//u:pw@127.0.0.1:59999/x?tok=s",
+		expected: "//***@127.0.0.1:59999/x?<redacted>",
+		source: "#1516: scheme-less address",
+	},
+];
+
+describe("redaction corpus: free text (rule 2)", () => {
+	for (const row of FREE_TEXT) {
+		test(`${row.source}: ${JSON.stringify(row.input)}`, () => {
+			assert.equal(redactText(row.input), row.expected);
+		});
+	}
+
+	test("a known URL is replaced in every spelling", () => {
+		const known = "https://u:pw@Host.Example/x";
+		const out = redactText(`a ${known} b https://u:pw@host.example/x c`, {
+			knownUrls: [known],
+		});
+		assert.ok(!out.includes("pw"), out);
+	});
+
+	test("query: all masks every query and fragment (#1516)", () => {
+		assert.equal(
+			redactText("https://h.example/a?x=1#f and http://u:p@x.example/y?q", {
+				query: "all",
+			}),
+			"https://h.example/a?<redacted> and http://***@x.example/y?<redacted>",
+		);
+	});
+});
+
+describe("redaction corpus: known URL values (rule 1)", () => {
+	for (const row of URL_VALUES) {
+		test(`${row.source}: ${JSON.stringify(row.input)}`, () => {
+			assert.equal(row.fn(row.input), row.expected);
+		});
+	}
+});
+
+describe("redaction corpus: errors and causes (rule 3)", () => {
+	const SECRET = "s3cr3t-value";
+	const pw = ["pass", "word"].join("");
+	const binary = new Uint8Array(Buffer.from(SECRET));
+	const throwing = {};
+	Object.defineProperty(throwing, pw, {
+		enumerable: true,
+		get() {
+			throw new Error("boom");
+		},
+	});
+	const rows: readonly { cause: unknown; source: string }[] = [
+		{ cause: { [pw]: SECRET }, source: "#1427: credential-named property" },
+		{
+			cause: Object.assign(() => undefined, { [pw]: SECRET }),
+			source: "#1427: callable cause",
+		},
+		{ cause: { data: binary }, source: "#1427: binary view" },
+		{
+			cause: Object.assign([], { 4294967295: { [pw]: SECRET } }),
+			source: "#1427: index-like own key on an array",
+		},
+		{
+			cause: new Map([[pw, SECRET]]),
+			source: "#1427: iterator-based collection",
+		},
+		{
+			cause: { headers: new Headers({ authorization: `Bearer ${SECRET}` }) },
+			source: "#1427: Headers",
+		},
+		{
+			cause: new Request(`http://localhost/?token=${SECRET}`),
+			source: "#1427: native Request",
+		},
+		{ cause: throwing, source: "#1427: throwing getter" },
+		{
+			cause: Object.fromEntries(
+				Array.from({ length: 5000 }, (_, i) => [`k${i}`, SECRET]),
+			),
+			source: "#1427: unbounded own properties",
+		},
+		{
+			cause: Object.assign(new Error("x"), { url: `http://u:${SECRET}@h/` }),
+			source: "#1427: credential URL in an extra property",
+		},
+		{
+			cause: new Error(`token failed: client_secret=${SECRET}`),
+			source: "#1427: secret in a nested message",
+		},
+		{
+			cause: new AggregateError([new Error(`http://u:${SECRET}@h/x`)], "x"),
+			source: "#1427: aggregate member",
+		},
+	];
+
+	for (const row of rows) {
+		test(row.source, () => {
+			const copy = redactError(
+				new Error("request failed", { cause: row.cause }),
+			);
+			assert.ok(copy instanceof Error);
+			assert.equal(copy.message, "request failed");
+			const shown = inspect(copy, { depth: null, showHidden: true });
+			assert.ok(!shown.includes(SECRET), shown);
+			assert.ok(!JSON.stringify(redactJson(copy)).includes(SECRET));
+		});
+	}
+
+	test("a deep chain is cut at the depth cap", () => {
+		let deep: Error = new Error(`leaf ${SECRET}`);
+		for (let i = 0; i < 50; i++) deep = new Error(`l${i}`, { cause: deep });
+		const shown = inspect(redactError(deep), { depth: null });
+		assert.ok(!shown.includes(SECRET));
+	});
+
+	test("code, status and problem fields survive", () => {
+		const error = Object.assign(new Error("bad request"), {
+			code: "E_BAD",
+			status: 400,
+			title: "Bad Request",
+			detail: `see http://u:${SECRET}@h/x`,
+			config: { headers: { authorization: SECRET } },
+		});
+		const copy = redactError(error);
+		assert.ok(copy instanceof Error);
+		assert.equal(Reflect.get(copy, "code"), "E_BAD");
+		assert.equal(Reflect.get(copy, "status"), 400);
+		assert.equal(Reflect.get(copy, "title"), "Bad Request");
+		assert.equal(Reflect.get(copy, "detail"), "see http://***@h/x");
+		assert.equal(Reflect.get(copy, "config"), undefined);
+	});
+});

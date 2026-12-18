@@ -21,6 +21,7 @@ import {
 } from "./client.ts";
 import { classifyClusterError, problemOf } from "./cluster-errors.ts";
 import { type C8ctlContext, cancelledError } from "./context.ts";
+import { redactProblem } from "./redact.ts";
 
 export type { HubClient };
 
@@ -164,7 +165,7 @@ function hubAuthError(code: "unauthorized" | "forbidden"): C8ctlError {
  * `rawRequest`): a 401/403 becomes the Hub error, without the response
  * detail, problem or cause that may echo the bearer token.
  */
-export function redactHubError(error: unknown): unknown {
+export function toHubAuthError(error: unknown): unknown {
 	if (
 		isC8ctlError(error) &&
 		(error.code === "unauthorized" || error.code === "forbidden")
@@ -202,7 +203,11 @@ export function classifyHubError(error: unknown): C8ctlError {
 			return new C8ctlError(
 				"connection-failed",
 				`Cannot reach Hub: ${classified.message}. Check CAMUNDA_HUB_ADDRESS.`,
-				{ cause: error, ...(problem ? { problem } : {}) },
+				// The classified error's cause is already a redacted copy.
+				{
+					cause: classified.cause,
+					...(problem ? { problem: redactProblem(problem) } : {}),
+				},
 			);
 		}
 		default:

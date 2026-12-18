@@ -3,17 +3,90 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { inspect } from "node:util";
 import {
-	causeChainNeedsRedaction,
 	classifyClusterError,
 	clusterErrorCode,
 	displayUrl,
 	isCredentialRejected,
+	redactError,
 	redactSecretAssignments,
-	redactSecretText,
-	redactUrlsInText,
+	redactText,
 } from "../../src/core/index.ts";
 import { c8WithOptions } from "../utils/cli.ts";
+
+const SECRET = "s3cr3t-value";
+
+/**
+ * Rule 3 of src/core/redact.ts: a cause is kept only as an allow-listed,
+ * redacted copy. Every error in the copy carries only the fields below,
+ * and nothing the free-text rules would still mask, so no credential, header,
+ * request or response object can reach `--verbose` or `--json` output.
+ */
+const COPY_FIELDS = new Set([
+	"name",
+	"message",
+	"stack",
+	"code",
+	"status",
+	"type",
+	"title",
+	"detail",
+	"instance",
+	"cause",
+	"errors",
+]);
+
+function assertSafeCause(cause: unknown, label?: string): void {
+	if (cause === undefined) return;
+	const seen = new Set<unknown>();
+	const walk = (value: unknown): void => {
+		if (typeof value === "string") {
+			assert.equal(redactSecretAssignments(value), value, label);
+			assert.doesNotMatch(value, /[a-z][a-z0-9+.-]*:\/\/[^\s/@*]+@/i, label);
+			for (const canary of ["opaque", "CANARY"])
+				assert.ok(!value.includes(canary), label);
+			return;
+		}
+		if (value === null || typeof value !== "object" || seen.has(value)) return;
+		seen.add(value);
+		if (Array.isArray(value)) {
+			for (const item of value) walk(item);
+			return;
+		}
+		assert.ok(
+			value instanceof Error ||
+				Object.getPrototypeOf(value) === Object.prototype,
+			label,
+		);
+		for (const key of Reflect.ownKeys(value)) {
+			assert.ok(
+				typeof key === "string" && COPY_FIELDS.has(key),
+				`${label ?? ""} ${String(key)}`,
+			);
+			walk(Reflect.get(value, key));
+		}
+		if (value instanceof AggregateError) for (const e of value.errors) walk(e);
+	};
+	walk(cause);
+	const shown = inspect(cause, { depth: null, showHidden: true });
+	assert.ok(!shown.includes(SECRET), label);
+}
+
+/** `value` would print safely: its redacted copy passes `assertSafeCause`. */
+function assertSafeCopy(value: unknown, label?: string): void {
+	assertSafeCause(redactError(value), label);
+}
+
+/** A clean value keeps its message through the copy. */
+function assertKeptCopy(value: unknown, label?: string): void {
+	const copy = redactError(value);
+	assertSafeCause(copy, label);
+	if (value instanceof Error) {
+		assert.ok(copy instanceof Error, label);
+		assert.equal(copy.message, value.message, label);
+	}
+}
 
 /** The SDK's shape for an auth failure: AuthSdkError → CamundaAuthError → cause. */
 function authSdkError(cause: unknown, code = "TOKEN_FETCH_FAILED"): Error {
@@ -271,7 +344,7 @@ describe("classifyClusterError: connection and configuration failures", () => {
 		assert.equal(result.field, "baseUrl");
 		assert.ok(!JSON.stringify(result.toJSON()).includes("s3cret"));
 		assert.ok(!(result.stack ?? "").includes("s3cret"));
-		assert.equal(result.cause, undefined);
+		assertSafeCause(result.cause);
 	});
 
 	test("a real Request error for a password with a raw @ or space leaks nothing", () => {
@@ -304,7 +377,7 @@ describe("classifyClusterError: connection and configuration failures", () => {
 		const result = classifyClusterError(error);
 		assert.equal(result.code, "request-rejected");
 		assert.ok(!JSON.stringify(result.toJSON()).includes("s3cret"));
-		assert.equal(result.cause, undefined);
+		assertSafeCause(result.cause);
 	});
 
 	test("an unparsable URL with credentials is invalid-connection and leaks nothing", () => {
@@ -321,7 +394,7 @@ describe("classifyClusterError: connection and configuration failures", () => {
 			assert.ok(caught, "Request must reject the URL");
 			const result = classifyClusterError(caught);
 			assert.equal(result.code, "invalid-connection");
-			assert.equal(result.cause, undefined);
+			assertSafeCause(result.cause);
 			assert.ok(!result.message.includes(secret));
 			assert.ok(!(result.stack ?? "").includes(secret));
 			assert.ok(!JSON.stringify(result.toJSON()).includes(secret));
@@ -350,7 +423,7 @@ describe("classifyClusterError: connection and configuration failures", () => {
 			new Error("boom at https://u:s3cret@host/path"),
 		);
 		assert.ok(!result.message.includes("s3cret"));
-		assert.equal(result.cause, undefined);
+		assertSafeCause(result.cause);
 	});
 });
 
@@ -363,17 +436,17 @@ describe("URL redaction", () => {
 		assert.equal(displayUrl("user:pw@host"), "(invalid URL)");
 	});
 
-	test("redactUrlsInText redacts URLs inside free text", () => {
+	test("redactText redacts URLs inside free text", () => {
 		assert.equal(
-			redactUrlsInText("failed: http://u:pw@h/x and more"),
+			redactText("failed: http://u:pw@h/x and more"),
 			"failed: http://***@h/x and more",
 		);
 	});
 
-	test("redactUrlsInText redacts the canonical spelling of a known URL", () => {
+	test("redactText redacts the canonical spelling of a known URL", () => {
 		const known = "HTTP://u:pw@LOCALHOST:80/a/../b?tok=secret";
 		const text = `bad: http://u:pw@localhost/b?tok=secret/v2 end`;
-		const result = redactUrlsInText(text, [known]);
+		const result = redactText(text, { knownUrls: [known] });
 		assert.doesNotMatch(result, /secret|pw/);
 		assert.equal(result, "bad: http://***@localhost/b?<redacted>/v2 end");
 	});
@@ -407,7 +480,7 @@ describe("CLI: incomplete OAuth configuration", () => {
 
 describe("credential redaction in nested causes and quoted values", () => {
 	test("URL credentials are redacted before assignments can strip the @", () => {
-		const out = redactSecretText(`GET http://user:p${SECRET}secret=x@host/x`);
+		const out = redactText(`GET http://user:p${SECRET}secret=x@host/x`);
 		assert.ok(!out.includes(SECRET), out);
 		assert.ok(!out.includes("user:p"), out);
 	});
@@ -427,8 +500,6 @@ describe("credential redaction in nested causes and quoted values", () => {
 			assert.match(out, /=\*\*\* tail$/);
 		}
 	});
-
-	const SECRET = "s3cr3t-value";
 
 	test("double-quoted values with escaped quotes are redacted", () => {
 		const text = `config: clientSecret="a \\"${SECRET}\\" b" next`;
@@ -464,7 +535,7 @@ describe("credential redaction in nested causes and quoted values", () => {
 	});
 
 	test("a URL running into a quoted assignment hides all of it", () => {
-		const out = redactSecretText(
+		const out = redactText(
 			`see http://h/a?x clientSecret="${SECRET} more" u@h`,
 		);
 		assert.ok(!out.includes(SECRET), out);
@@ -477,7 +548,7 @@ describe("credential redaction in nested causes and quoted values", () => {
 			`{"url":"https://h","password":"x@y ${SECRET} tail"}`,
 			`{"a":"http://h/x","clientSecret":"a b@${SECRET} tail"}`,
 		]) {
-			const out = redactSecretText(text);
+			const out = redactText(text);
 			assert.ok(!out.includes(SECRET), out);
 			assert.ok(!out.includes("tail"), out);
 		}
@@ -490,7 +561,7 @@ describe("credential redaction in nested causes and quoted values", () => {
 
 	test("text without secret assignments is unchanged", () => {
 		const text = "Failed to fetch token: connect ECONNREFUSED 127.0.0.1:1";
-		assert.equal(redactSecretText(text), text);
+		assert.equal(redactText(text), text);
 	});
 
 	test("a secret in an Error.cause chain drops the cause", () => {
@@ -498,9 +569,9 @@ describe("credential redaction in nested causes and quoted values", () => {
 		const outer = new Error("Request failed", {
 			cause: new Error("middle", { cause: inner }),
 		});
-		assert.equal(causeChainNeedsRedaction(outer), true);
+		assertSafeCopy(outer);
 		const result = classifyClusterError(outer);
-		assert.equal(result.cause, undefined);
+		assertSafeCause(result.cause);
 		assert.ok(!JSON.stringify(result.toJSON()).includes(SECRET));
 		assert.ok(!(result.stack ?? "").includes(SECRET));
 	});
@@ -522,8 +593,8 @@ describe("credential redaction in nested causes and quoted values", () => {
 			["overridden iterator", silent],
 		] as const) {
 			const outer = new Error("request failed", { cause });
-			assert.equal(causeChainNeedsRedaction(outer), true, label);
-			assert.equal(classifyClusterError(outer).cause, undefined, label);
+			assertSafeCopy(outer, label);
+			assertSafeCause(classifyClusterError(outer).cause, label);
 		}
 	});
 
@@ -535,8 +606,8 @@ describe("credential redaction in nested causes and quoted values", () => {
 				enumerable: false,
 			});
 			const outer = new Error("request failed", { cause });
-			assert.equal(causeChainNeedsRedaction(outer), true, name);
-			assert.equal(classifyClusterError(outer).cause, undefined, name);
+			assertSafeCopy(outer, name);
+			assertSafeCause(classifyClusterError(outer).cause, name);
 		}
 	});
 
@@ -548,8 +619,8 @@ describe("credential redaction in nested causes and quoted values", () => {
 		];
 		for (const cause of causes) {
 			const outer = new Error("request failed", { cause });
-			assert.equal(causeChainNeedsRedaction(outer), true);
-			assert.equal(classifyClusterError(outer).cause, undefined);
+			assertSafeCopy(outer);
+			assertSafeCause(classifyClusterError(outer).cause);
 		}
 	});
 
@@ -565,24 +636,24 @@ describe("credential redaction in nested causes and quoted values", () => {
 		];
 		for (const cause of causes) {
 			const outer = new Error("request failed", { cause });
-			assert.equal(causeChainNeedsRedaction(outer), true);
-			assert.equal(classifyClusterError(outer).cause, undefined);
+			assertSafeCopy(outer);
+			assertSafeCause(classifyClusterError(outer).cause);
 		}
 		const plain = new Error("request failed", {
 			cause: new URL("https://h/"),
 		});
-		assert.equal(causeChainNeedsRedaction(plain), false);
+		assertKeptCopy(plain);
 	});
 
 	test("symbol-keyed state holding a credential drops the cause", () => {
 		const cause = { [Symbol("state")]: { password: "opaque" } };
 		const outer = new Error("request failed", { cause });
-		assert.equal(causeChainNeedsRedaction(outer), true);
-		assert.equal(classifyClusterError(outer).cause, undefined);
+		assertSafeCopy(outer);
+		assertSafeCause(classifyClusterError(outer).cause);
 		const plain = new Error("request failed", {
 			cause: { [Symbol("state")]: { retries: 2 } },
 		});
-		assert.equal(causeChainNeedsRedaction(plain), false);
+		assertKeptCopy(plain);
 	});
 
 	test("a binary view or buffer in a cause drops the cause without enumerating it", () => {
@@ -593,8 +664,8 @@ describe("credential redaction in nested causes and quoted values", () => {
 			new ArrayBuffer(16),
 		]) {
 			const outer = new Error("request failed", { cause: { body: bytes } });
-			assert.equal(causeChainNeedsRedaction(outer), true);
-			assert.equal(classifyClusterError(outer).cause, undefined);
+			assertSafeCopy(outer);
+			assertSafeCause(classifyClusterError(outer).cause);
 		}
 	});
 
@@ -602,120 +673,71 @@ describe("credential redaction in nested causes and quoted values", () => {
 		const wide: Record<string, unknown> = {};
 		for (let i = 0; i < 5000; i++) wide[`k${i}`] = "x";
 		const outer = new Error("request failed", { cause: wide });
-		assert.equal(causeChainNeedsRedaction(outer), true);
+		assertSafeCopy(outer);
 		const narrow = new Error("request failed", { cause: { a: "x" } });
-		assert.equal(causeChainNeedsRedaction(narrow), false);
+		assertKeptCopy(narrow);
 	});
 
 	test("a nested URL with userinfo drops the cause", () => {
 		const outer = new Error("request failed", {
 			cause: { requestUrl: new URL("https://user:pw@host.example/") },
 		});
-		assert.equal(causeChainNeedsRedaction(outer), true);
+		assertSafeCopy(outer);
 		const top = new Error("x", { cause: new URL("https://u:p@h.example/") });
-		assert.equal(causeChainNeedsRedaction(top), true);
+		assertSafeCopy(top);
 		const clean = new Error("x", {
 			cause: { requestUrl: new URL("https://host.example/") },
 		});
-		assert.equal(causeChainNeedsRedaction(clean), false);
+		assertKeptCopy(clean);
 	});
 
 	test("Headers, URLSearchParams, Map and Set entries are checked", () => {
 		const wrap = (cause: unknown) => new Error("request failed", { cause });
-		assert.equal(
-			causeChainNeedsRedaction(
-				wrap({ headers: new Headers({ authorization: "Bearer s3cr3t" }) }),
-			),
-			true,
+		assertSafeCopy(
+			wrap({ headers: new Headers({ authorization: "Bearer s3cr3t" }) }),
 		);
-		assert.equal(
-			causeChainNeedsRedaction(
-				wrap({ params: new URLSearchParams("client_secret=abc") }),
-			),
-			true,
-		);
-		assert.equal(
-			causeChainNeedsRedaction(wrap({ m: new Map([["password", "pw"]]) })),
-			true,
-		);
-		assert.equal(
-			causeChainNeedsRedaction(
-				wrap({ s: new Set(["https://u:p@h.example/"]) }),
-			),
-			true,
-		);
-		assert.equal(
-			causeChainNeedsRedaction(
-				wrap({
-					headers: new Headers({ accept: "application/json" }),
-					params: new URLSearchParams("page=1"),
-				}),
-			),
-			false,
+		assertSafeCopy(wrap({ params: new URLSearchParams("client_secret=abc") }));
+		assertSafeCopy(wrap({ m: new Map([["password", "pw"]]) }));
+		assertSafeCopy(wrap({ s: new Set(["https://u:p@h.example/"]) }));
+		assertKeptCopy(
+			wrap({
+				headers: new Headers({ accept: "application/json" }),
+				params: new URLSearchParams("page=1"),
+			}),
 		);
 	});
 
 	test("object-valued Map keys are traversed", () => {
 		const wrap = (cause: unknown) => new Error("request failed", { cause });
-		assert.equal(
-			causeChainNeedsRedaction(
-				wrap({ m: new Map([[new URL("https://u:p@h.example/"), 1]]) }),
-			),
-			true,
+		assertSafeCopy(
+			wrap({ m: new Map([[new URL("https://u:p@h.example/"), 1]]) }),
 		);
-		assert.equal(
-			causeChainNeedsRedaction(wrap({ m: new Map([[{ password: "pw" }, 1]]) })),
-			true,
-		);
-		assert.equal(
-			causeChainNeedsRedaction(wrap({ m: new Map([[{ id: 1 }, 1]]) })),
-			false,
-		);
+		assertSafeCopy(wrap({ m: new Map([[{ password: "pw" }, 1]]) }));
+		assertKeptCopy(wrap({ m: new Map([[{ id: 1 }, 1]]) }));
 	});
 
 	test("header tuples and native Request/Response causes are checked", () => {
 		const wrap = (cause: unknown) => new Error("request failed", { cause });
 		const token = ["Bearer", "CANARY"].join(" ");
-		assert.equal(
-			causeChainNeedsRedaction(wrap({ headers: [["Authorization", token]] })),
-			true,
-		);
-		assert.equal(
-			causeChainNeedsRedaction(wrap({ headers: [["Cookie", "a=b"]] })),
-			true,
-		);
-		assert.equal(
-			causeChainNeedsRedaction(wrap({ headers: [["accept", "json"]] })),
-			false,
-		);
-		assert.equal(
-			causeChainNeedsRedaction(
-				wrap(
-					new Request("http://localhost/", {
-						headers: { Authorization: token },
-					}),
-				),
-			),
-			true,
-		);
-		assert.equal(
-			causeChainNeedsRedaction(
-				new Error("x", {
-					cause: new Request("http://localhost/?access_token=abc"),
+		assertSafeCopy(wrap({ headers: [["Authorization", token]] }));
+		assertSafeCopy(wrap({ headers: [["Cookie", "a=b"]] }));
+		assertKeptCopy(wrap({ headers: [["accept", "json"]] }));
+		assertSafeCopy(
+			wrap(
+				new Request("http://localhost/", {
+					headers: { Authorization: token },
 				}),
 			),
-			true,
 		);
-		assert.equal(
-			causeChainNeedsRedaction(
-				wrap(new Response(null, { headers: { "Set-Cookie": "s=1" } })),
-			),
-			true,
+		assertSafeCopy(
+			new Error("x", {
+				cause: new Request("http://localhost/?access_token=abc"),
+			}),
 		);
-		assert.equal(
-			causeChainNeedsRedaction(wrap(new Request("http://localhost/"))),
-			false,
+		assertSafeCopy(
+			wrap(new Response(null, { headers: { "Set-Cookie": "s=1" } })),
 		);
+		assertKeptCopy(wrap(new Request("http://localhost/")));
 	});
 
 	test("throwing getters on credential-named properties fail closed", () => {
@@ -727,11 +749,7 @@ describe("credential redaction in nested causes and quoted values", () => {
 					throw new Error("boom");
 				},
 			});
-			assert.equal(
-				causeChainNeedsRedaction(new Error("x", { cause })),
-				true,
-				name,
-			);
+			assertSafeCopy(new Error("x", { cause }), name);
 		}
 	});
 
@@ -744,22 +762,13 @@ describe("credential redaction in nested causes and quoted values", () => {
 			"Set-Cookie",
 			"X-API-Key",
 		])
-			assert.equal(
-				causeChainNeedsRedaction(
-					wrap({ config: { headers: { [name]: "v" } } }),
-				),
-				true,
-				name,
-			);
-		assert.equal(
-			causeChainNeedsRedaction(
-				wrap({
-					config: {
-						headers: { Accept: "application/json", Authorization: "" },
-					},
-				}),
-			),
-			false,
+			assertSafeCopy(wrap({ config: { headers: { [name]: "v" } } }), name);
+		assertKeptCopy(
+			wrap({
+				config: {
+					headers: { Accept: "application/json", Authorization: "" },
+				},
+			}),
 		);
 	});
 
@@ -767,11 +776,11 @@ describe("credential redaction in nested causes and quoted values", () => {
 		const outer = new Error("request failed", {
 			cause: { errors: { clientSecret: "abc" } },
 		});
-		assert.equal(causeChainNeedsRedaction(outer), true);
+		assertSafeCopy(outer);
 		const urlErr = new Error("request failed", {
 			cause: { errors: { detail: "see https://u:p@h.example/" } },
 		});
-		assert.equal(causeChainNeedsRedaction(urlErr), true);
+		assertSafeCopy(urlErr);
 	});
 
 	test("a credential-named property on a cause drops the cause", () => {
@@ -779,8 +788,8 @@ describe("credential redaction in nested causes and quoted values", () => {
 			clientSecret: SECRET,
 		});
 		const outer = new Error("fetch failed", { cause });
-		assert.equal(causeChainNeedsRedaction(outer), true);
-		assert.equal(classifyClusterError(outer).cause, undefined);
+		assertSafeCopy(outer);
+		assertSafeCause(classifyClusterError(outer).cause);
 	});
 
 	test("a credential-named property on an aggregate member drops the cause", () => {
@@ -790,13 +799,13 @@ describe("credential redaction in nested causes and quoted values", () => {
 		const outer = new Error("fetch failed", {
 			cause: new AggregateError([new Error("ok"), member], "all failed"),
 		});
-		assert.equal(causeChainNeedsRedaction(outer), true);
-		assert.equal(classifyClusterError(outer).cause, undefined);
+		assertSafeCopy(outer);
+		assertSafeCause(classifyClusterError(outer).cause);
 	});
 
 	test("a non-credential property does not count", () => {
 		const cause = Object.assign(new Error("boom"), { clientId: "abc" });
-		assert.equal(causeChainNeedsRedaction(new Error("x", { cause })), false);
+		assertKeptCopy(new Error("x", { cause }));
 	});
 
 	test("a credential URL in a nested AggregateError member drops the cause", () => {
@@ -807,9 +816,9 @@ describe("credential redaction in nested causes and quoted values", () => {
 				"all failed",
 			),
 		});
-		assert.equal(causeChainNeedsRedaction(outer), true);
+		assertSafeCopy(outer);
 		const result = classifyClusterError(outer);
-		assert.equal(result.cause, undefined);
+		assertSafeCause(result.cause);
 		assert.ok(!JSON.stringify(result.toJSON()).includes(SECRET));
 	});
 
@@ -829,36 +838,17 @@ describe("credential redaction in nested causes and quoted values", () => {
 			const inner = Object.assign(new Error("problem"), {
 				[field]: `http://u:${SECRET}@host/x`,
 			});
-			assert.equal(
-				causeChainNeedsRedaction(new Error("outer", { cause: inner })),
-				true,
-			);
+			assertSafeCopy(new Error("outer", { cause: inner }));
 		}
 	});
 
 	test("array-valued causes and nested arrays in errors are traversed", () => {
 		const leaf = new Error(`password=${SECRET}`);
-		assert.equal(
-			causeChainNeedsRedaction(new Error("outer", { cause: [leaf] })),
-			true,
-		);
-		assert.equal(
-			causeChainNeedsRedaction(
-				new Error("outer", { cause: [[`password=${SECRET}`]] }),
-			),
-			true,
-		);
+		assertSafeCopy(new Error("outer", { cause: [leaf] }));
+		assertSafeCopy(new Error("outer", { cause: [[`password=${SECRET}`]] }));
 		const agg = Object.assign(new Error("agg"), { errors: [[leaf]] });
-		assert.equal(
-			causeChainNeedsRedaction(new Error("outer", { cause: agg })),
-			true,
-		);
-		assert.equal(
-			causeChainNeedsRedaction(
-				new Error("outer", { cause: [new Error("fine")] }),
-			),
-			false,
-		);
+		assertSafeCopy(new Error("outer", { cause: agg }));
+		assertKeptCopy(new Error("outer", { cause: [new Error("fine")] }));
 	});
 
 	test("a native ERR_INVALID_URL keeps its rejected URL in input", () => {
@@ -870,69 +860,61 @@ describe("credential redaction in nested causes and quoted values", () => {
 		}
 		assert.ok(inner instanceof Error);
 		assert.ok(!inner.message.includes(SECRET));
-		assert.equal(
-			causeChainNeedsRedaction(new Error("Request failed", { cause: inner })),
-			true,
-		);
+		assertSafeCopy(new Error("Request failed", { cause: inner }));
 	});
 
 	test("a string cause and a string aggregate member are checked", () => {
-		assert.equal(
-			causeChainNeedsRedaction(
-				new Error("outer", { cause: `password=${SECRET}` }),
-			),
-			true,
-		);
-		assert.equal(
-			causeChainNeedsRedaction(
-				new Error("outer", {
-					cause: new AggregateError([`password=${SECRET}`], "x"),
-				}),
-			),
-			true,
+		assertSafeCopy(new Error("outer", { cause: `password=${SECRET}` }));
+		assertSafeCopy(
+			new Error("outer", {
+				cause: new AggregateError([`password=${SECRET}`], "x"),
+			}),
 		);
 	});
 
 	test("a cause chain too large to inspect is dropped", () => {
 		let deep: Error = new Error("leaf");
 		for (let i = 0; i < 20; i++) deep = new Error(`l${i}`, { cause: deep });
-		assert.equal(causeChainNeedsRedaction(deep), true);
+		assertSafeCopy(deep);
 		const wide = new AggregateError(
 			Array.from({ length: 1000 }, () => new Error("x")),
 			"x",
 		);
-		assert.equal(causeChainNeedsRedaction(wide), true);
+		assertSafeCopy(wide);
 	});
 
 	test("a credential in any own string property drops the cause", () => {
 		const withUrl = Object.assign(new Error("x"), {
 			url: "http://user:pw@host/",
 		});
-		assert.equal(causeChainNeedsRedaction(withUrl), true);
+		assertSafeCopy(withUrl);
 		const withBody = Object.assign(new Error("x"), {
 			body: "grant_type=x&client_secret=abc123",
 		});
-		assert.equal(causeChainNeedsRedaction(withBody), true);
+		assertSafeCopy(withBody);
 	});
 
 	test("a credential in a nested plain object drops the cause", () => {
 		const nested = Object.assign(new Error("x"), {
 			config: { auth: { clientSecret: "abc123" } },
 		});
-		assert.equal(causeChainNeedsRedaction(nested), true);
+		assertSafeCopy(nested);
 		const nestedUrl = new Error("outer", {
 			cause: Object.assign(new Error("y"), {
 				request: { href: "https://user:pw@host.example/" },
 			}),
 		});
-		assert.equal(causeChainNeedsRedaction(nestedUrl), true);
+		assertSafeCopy(nestedUrl);
 	});
 
 	test("a clean cause chain is kept", () => {
 		const outer = new Error("fetch failed", {
 			cause: new AggregateError([new Error("connect ECONNREFUSED")], "x"),
 		});
-		assert.equal(causeChainNeedsRedaction(outer), false);
-		assert.equal(classifyClusterError(outer).cause, outer);
+		assertKeptCopy(outer);
+		const kept = classifyClusterError(outer).cause;
+		assert.ok(kept instanceof Error);
+		assert.equal(kept.message, outer.message);
+		assert.ok(kept.cause instanceof AggregateError);
 	});
 });

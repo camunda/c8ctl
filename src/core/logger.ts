@@ -5,7 +5,7 @@
 
 import { isC8ctlError } from "./c8ctl-error.ts";
 import { resolveEnvBaseUrl } from "./env-address.ts";
-import { redactUrl } from "./environment.ts";
+import { redactUrl } from "./redact.ts";
 import { c8ctl } from "./runtime.ts";
 
 export type OutputMode = "text" | "json";
