@@ -16,6 +16,7 @@ import {
 	c8ctl,
 	getLogger,
 	handleCommandError,
+	isRecord,
 	type Logger,
 	parseHeaderFlags,
 	redactRequestUrl,
@@ -152,6 +153,41 @@ function safeSummary(summary: ExtensionSummary): ExtensionSummary {
 	);
 }
 
+/**
+ * `summary` for `--json`: a string with nothing to mask keeps its stored
+ * value (JSON escapes control characters, so they cannot reach the
+ * terminal); a string with a credential is redacted, which strips
+ * terminal sequences first like every redaction.
+ */
+function jsonSummary(summary: ExtensionSummary): ExtensionSummary {
+	const keep = (
+		raw: unknown,
+		redacted: unknown,
+		stripped: unknown,
+	): unknown => {
+		if (typeof raw === "string") return redacted === stripped ? raw : redacted;
+		if (
+			Array.isArray(raw) &&
+			Array.isArray(redacted) &&
+			Array.isArray(stripped)
+		)
+			return raw.map((v, i) => keep(v, redacted[i], stripped[i]));
+		if (isRecord(raw) && isRecord(redacted) && isRecord(stripped))
+			return Object.fromEntries(
+				Object.keys(redacted).map((k) => [
+					k,
+					keep(raw[k], redacted[k], stripped[k]),
+				]),
+			);
+		return redacted;
+	};
+	const raw: unknown = JSON.parse(JSON.stringify(summary));
+	// JSON.parse keeps the summary's type, as in `safeSummary`.
+	return JSON.parse(
+		JSON.stringify(keep(raw, safeSummary(summary), sanitizeSummary(summary))),
+	);
+}
+
 function row(summary: ExtensionSummary): Record<string, unknown> {
 	// Spec-derived values (the server URL, a check error) are untrusted:
 	// strip terminal control sequences BEFORE redacting. Redaction parses URLs
@@ -235,7 +271,7 @@ export const extensionListCommand = defineCommand(
 			// Every string goes through the same redaction as the table.
 			return {
 				kind: "get",
-				data: summaries.map(safeSummary),
+				data: summaries.map(jsonSummary),
 			};
 		}
 		return {
