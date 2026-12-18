@@ -1421,6 +1421,34 @@ describe("extension lifecycle through the CLI", () => {
 			assert.strictEqual(viaHelp, viaFlag);
 		});
 
+		test("'help <extension>' keeps a --fields filter given before the verb", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const viaFlag = (
+				await ok(
+					"--json",
+					"--fields",
+					"next",
+					"ops",
+					"--help",
+					"--fields",
+					"--operator",
+				)
+			).stdout;
+			const viaHelp = (
+				await ok(
+					"--json",
+					"--fields",
+					"next",
+					"help",
+					"ops",
+					"--fields",
+					"--operator",
+				)
+			).stdout;
+			assert.strictEqual(viaHelp, viaFlag);
+			assert.deepStrictEqual(Object.keys(JSON.parse(viaHelp)), ["next"]);
+		});
+
 		test("--operator JSON help links keep --operator", async () => {
 			await ok("extension", "add", "ops", "--spec", AUDIENCE);
 			const root: { next: string[] } = JSON.parse(

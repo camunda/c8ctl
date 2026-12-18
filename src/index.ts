@@ -519,7 +519,11 @@ async function main() {
 			// Re-apply the post-verb globals from the extension-aware parse:
 			// the generic parse can take an extension switch as a string
 			// global's value (`--fields --operator`).
+			// Restore the pre-verb globals first, so a valid `--fields` given
+			// before `help` survives a valueless post-verb `--fields`, as in
+			// `<extension> --help`.
 			c8ctl.fields = undefined;
+			applyGlobalFlags(Object.assign(Object.create(null), stage1.globals));
 			applyGlobalFlags(
 				Object.assign(Object.create(null), stage1.globals, helpParsed.values),
 			);
