@@ -362,3 +362,63 @@ describe("redaction corpus: errors and causes (rule 3)", () => {
 		assert.equal(Reflect.get(copy, "config"), undefined);
 	});
 });
+
+describe("redaction corpus: review findings on https://github.com/camunda/c8ctl/pull/1543", () => {
+	const leaks = [
+		"https://u:CANARY/with space@host/x",
+		"//u:CANARY suffix@host/x",
+		"http:u:CANARY suffix@host/x",
+		`see https://u:CANARY ${"x".repeat(260)}@host/x`,
+		`see https://u:CANARY ${"x".repeat(300)}`,
+		'see https://host/x?clientSecret="prefix CANARY"',
+		"see https://api.example/x?token=prefix@CANARY",
+		"see https://api.example/x?token=pre@fix&a=CANARY@host",
+	];
+	for (const input of leaks) {
+		test(`no CANARY survives: ${input.slice(0, 60)}`, () => {
+			assert.ok(!redactText(input).includes("CANARY"), redactText(input));
+			const err = redactError(new Error(input));
+			assert.ok(err instanceof Error);
+			assert.ok(!err.message.includes("CANARY"), err.message);
+		});
+	}
+
+	test("prose after a URL path and a port stays readable", () => {
+		assert.equal(
+			redactText("see https://host:8080/x then mail bob@example.com"),
+			"see https://host:8080/x then mail bob@example.com",
+		);
+		assert.equal(
+			redactText("https://u:pw@host/x and more"),
+			"https://***@host/x and more",
+		);
+	});
+
+	test("every aggregate member counts against the error budget", () => {
+		const errors = Array.from({ length: 10_000 }, (_, i) => `e${i}`);
+		const out = redactError(new AggregateError(errors, "many"));
+		assert.ok(out instanceof AggregateError);
+		assert.ok(out.errors.length < 300);
+		const sparse: unknown[] = [];
+		sparse.length = 10_000_000;
+		const holder = Object.assign(new Error("sparse"), { errors: sparse });
+		const start = performance.now();
+		redactError(holder);
+		assert.ok(performance.now() - start < 500);
+	});
+
+	test("a throwing errors element is dropped, not thrown", () => {
+		const errors: unknown[] = [new Error("a")];
+		Object.defineProperty(errors, 1, {
+			get() {
+				throw new Error("boom");
+			},
+		});
+		const holder = Object.assign(new Error("x"), { errors });
+		const out = redactError(holder);
+		assert.ok(out instanceof Error);
+		const kept = Reflect.get(out, "errors");
+		assert.ok(Array.isArray(kept));
+		assert.equal(kept.length, 1);
+	});
+});

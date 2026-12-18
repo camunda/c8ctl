@@ -173,6 +173,17 @@ function maskSecretParams(text: string, singleUrl: boolean): string {
 	);
 }
 
+/** The value spans of every secret-looking `?name=value` in free text. */
+function secretParamSpans(text: string): RedactionSpan[] {
+	const spans: RedactionSpan[] = [];
+	for (const m of text.matchAll(/([?&;]([^=?&;#\s]*)=)([^&;#\s]*)/g)) {
+		if (!isSecretParamName(m[2])) continue;
+		const start = (m.index ?? 0) + m[1].length;
+		spans.push({ start, end: start + m[3].length, replacement: "***" });
+	}
+	return spans;
+}
+
 /**
  * A request URL safe to print, keeping what helps to debug it: the userinfo
  * becomes `***` and only secret-looking query parameters are masked (a
@@ -391,6 +402,11 @@ const MAX_SPACED_USERINFO = 256;
  * userinfo (a password may contain `/`, `?` or `#`), so the last one counts.
  */
 function scanUrl(text: string, start: number, bare: boolean): UrlToken {
+	// A first segment shaped like `user:password` (a `:` not followed by a
+	// port) is userinfo: its password may contain `/`, `?`, `#` or
+	// whitespace, so neither a path nor whitespace ends the token before
+	// its `@` (fail closed).
+	const cred = looksLikeUserinfo(text, start);
 	let at = -1;
 	let query = -1;
 	let path = bare;
@@ -400,8 +416,14 @@ function scanUrl(text: string, start: number, bare: boolean): UrlToken {
 		const c = text.charCodeAt(i);
 		if (c === 10 || c === 13) break;
 		if (isSpace(c)) {
-			if (path) break;
+			// Past an `@` that followed whitespace, the next whitespace ends it.
+			if (space >= 0 && at > space) break;
+			if (path && !cred) break;
 			if (space < 0) space = i;
+			if (cred && i - space > MAX_SPACED_USERINFO) break;
+		}
+		if (cred && space >= 0 && at < space && i - space > MAX_SPACED_USERINFO) {
+			break;
 		}
 		// After the path, a `"` closing a JSON string ends the URL: the
 		// structure that follows is not part of it.
@@ -416,16 +438,72 @@ function scanUrl(text: string, start: number, bare: boolean): UrlToken {
 			if (query < 0) query = i;
 		}
 	}
+	if (cred && space >= 0 && at < space) {
+		// No `@` followed the whitespace within reach: the token ends at the
+		// whitespace, and a userinfo-shaped first segment without an `@` is
+		// masked as a whole (fail closed: it may be a password).
+		if (at < start) at = firstSegmentEnd(text, start, space);
+		return {
+			start,
+			at,
+			query: query >= 0 && query < space ? query : -1,
+			end: space,
+		};
+	}
 	// Whitespace before the first `/` belongs to the token only when an `@`
 	// follows it within `MAX_SPACED_USERINFO` characters: otherwise the URL
 	// ended at the whitespace (a long line of prose is not a password).
-	if (space >= 0 && at > space && at - start > MAX_SPACED_USERINFO) {
+	if (!cred && space >= 0 && at > space && at - start > MAX_SPACED_USERINFO) {
 		at = text.lastIndexOf("@", space);
 		if (at < start) at = -1;
 		return { start, at, query: -1, end: space };
 	}
 	if (!path && at < 0 && space >= 0) i = space;
 	return { start, at, query, end: i };
+}
+
+/** Where the first segment (`user:password`) at `start` ends. */
+function firstSegmentEnd(text: string, start: number, limit: number): number {
+	let i = start;
+	while (i < limit && !"/\\?#@".includes(text[i])) i++;
+	return i;
+}
+
+/**
+ * Whether the authority at `start` begins `user:password`: a `:` before the
+ * first `/`, `\\`, `?`, `#`, `@` or whitespace, not followed by a port.
+ */
+function looksLikeUserinfo(text: string, start: number): boolean {
+	for (let i = start; i < text.length; i++) {
+		const c = text.charCodeAt(i);
+		if (
+			isSpace(c) ||
+			c === 47 ||
+			c === 92 ||
+			c === 63 ||
+			c === 35 ||
+			c === 64
+		) {
+			return false;
+		}
+		if (c === 58 /* : */) {
+			let j = i + 1;
+			while (
+				j < text.length &&
+				text.charCodeAt(j) >= 48 &&
+				text.charCodeAt(j) <= 57
+			)
+				j++;
+			if (j === text.length) return false;
+			const n = text.charCodeAt(j);
+			// `host:8080/…` or `host:8080` then whitespace is a port.
+			return !(
+				j > i + 1 &&
+				(isSpace(n) || n === 47 || n === 92 || n === 63 || n === 35)
+			);
+		}
+	}
+	return false;
 }
 
 /** Whether the `"` at `i` is followed by JSON structure or the end. */
@@ -639,7 +717,12 @@ export function redactText(
 			if (c === 34 || c === 39) quote = scanned;
 		}
 		while (q < queries.length && queries[q].end <= span.start) q++;
+		// Only a bare value is left to the parameter rule: a quoted value may
+		// contain whitespace the parameter rule would stop at.
+		const first = clean[span.start];
 		if (
+			first !== '"' &&
+			first !== "'" &&
 			q < queries.length &&
 			queries[q].start <= span.start &&
 			quote < queries[q].start
@@ -648,6 +731,10 @@ export function redactText(
 		}
 		spans.push(span);
 	}
+	// Secret query values are found on the original text too, so an `@` in
+	// a value cannot hide its `token=` name behind a userinfo span: the two
+	// spans overlap and are masked together.
+	spans.push(...secretParamSpans(clean));
 	return maskSecretParams(applyRedactionSpans(clean, spans), false);
 }
 
@@ -753,11 +840,14 @@ export function redactError(
 				? v
 				: undefined;
 	const copy = (value: unknown, depth: number): unknown => {
+		// Every visit counts against the budget, so an aggregate of strings
+		// or a huge sparse `errors` array stays bounded.
+		if (++nodes > MAX_NODES) return undefined;
 		if (typeof value === "string") return redactText(value, options);
 		if (typeof value === "number" || typeof value === "boolean") return value;
 		if (value === null || typeof value !== "object") return undefined;
 		if (Array.isArray(value)) return undefined;
-		if (depth >= MAX_DEPTH || ++nodes > MAX_NODES) return undefined;
+		if (depth >= MAX_DEPTH) return undefined;
 		const isError = value instanceof Error;
 		const fields: Record<string, unknown> = {};
 		for (const key of ERROR_FIELDS) {
@@ -770,9 +860,11 @@ export function redactError(
 		const rawErrors = safeGet(value, "errors");
 		const errors: unknown[] = [];
 		if (Array.isArray(rawErrors)) {
-			const list: unknown[] = rawErrors;
-			for (let i = 0; i < list.length && nodes < MAX_NODES; i++) {
-				const item = copy(list[i], depth + 1);
+			const raw = safeGet(rawErrors, "length");
+			const length = typeof raw === "number" ? raw : 0;
+			for (let i = 0; i < length && nodes < MAX_NODES; i++) {
+				// A throwing element getter drops that slot instead of throwing.
+				const item = copy(safeGet(rawErrors, String(i)), depth + 1);
 				if (item !== undefined) errors.push(item);
 			}
 		}
