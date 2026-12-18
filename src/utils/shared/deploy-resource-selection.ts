@@ -376,6 +376,23 @@ function hasSplitGroup(glob: string): boolean {
 	});
 }
 
+/** Whether some bracket class in the glob contains a `{` or `}`. */
+function hasBraceInClass(glob: string): boolean {
+	for (const segment of glob.split("/")) {
+		for (let i = 0; i < segment.length; i++) {
+			if (segment[i] === "\\") {
+				i++;
+			} else if (segment[i] === "[") {
+				const close = classEnd(segment, i);
+				if (close === -1) continue;
+				if (/[{}]/.test(segment.slice(i, close))) return true;
+				i = close;
+			}
+		}
+	}
+	return false;
+}
+
 /**
  * Whether a brace-expanded glob could match a path strictly below the
  * folder `dirSegments`.
@@ -388,6 +405,11 @@ function globReachesBelow(
 		// A group that still spans a `/` (an extglob such as `@(a/b|c)`)
 		// can't be checked segment by segment: assume it can reach.
 		hasSplitGroup(glob) ||
+		// A brace inside a bracket class (`[{a,b}-~]`) left over after
+		// expansion: the native matcher reads such a class differently once
+		// it normalizes the class, so pruning can't mirror it. Assume it can
+		// reach rather than skip a folder holding a selected file.
+		hasBraceInClass(glob) ||
 		// Empty (`a//b`) and `.` (`a/./b`) segments are dropped, as the
 		// native matcher collapses them. Dropping more than the matcher
 		// does only makes the answer more conservative.

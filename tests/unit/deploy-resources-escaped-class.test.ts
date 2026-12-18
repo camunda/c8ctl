@@ -10,7 +10,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import { resolveDeployResources } from "../../src/utils/index.ts";
+import {
+	compileDeployResources,
+	resolveDeployResources,
+} from "../../src/utils/index.ts";
 
 const FILES = ["ax.bpmn", "-x.bpmn", "zx.bpmn", "mx.bpmn"];
 let workDir: string;
@@ -111,5 +114,28 @@ describe("deployResources: escaped classes in directory segments", () => {
 		).sort();
 		assert.ok(got.includes(",/main.bpmn"), `got ${got.join(" ")}`);
 		assert.deepStrictEqual(got, gitMatches("[{a,b}-\\~]/main.bpmn", files));
+	});
+
+	test("a class inside a brace alternative does not prune a selected folder", async () => {
+		const pattern = "{other,[{a,b}-\\~]}/main.bpmn";
+		const files = [
+			"-/main.bpmn",
+			",/main.bpmn",
+			"a/main.bpmn",
+			"other/main.bpmn",
+		];
+		const selector = compileDeployResources([pattern]);
+		const expected = files.filter((f) => selector.selects(f)).sort();
+		assert.ok(
+			expected.includes("-/main.bpmn"),
+			`expected ${expected.join(" ")}`,
+		);
+		for (const f of expected) {
+			assert.ok(selector.couldSelectUnder(dirname(f)), `prunes ${f}`);
+		}
+		const got = (
+			await resolveDeployResources(project(files), [pattern])
+		).sort();
+		assert.deepStrictEqual(got, expected);
 	});
 });
