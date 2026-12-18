@@ -381,6 +381,10 @@ describe("redaction corpus: review findings on https://github.com/camunda/c8ctl/
 		`https://u:prefix/CANARY ${"x".repeat(300)}`,
 		"https://u:123/CANARY suffix@host/x",
 		"https://u:123/x CANARY@host/x",
+		"https://u:pw@part CANARY@host/x",
+		"see https://al ice:CANARY/with space@host/x",
+		"see ///u:CANARY@host/x",
+		"see ////u:CANARY@host/x",
 	];
 	for (const input of leaks) {
 		test(`no CANARY survives: ${input.slice(0, 60)}`, () => {

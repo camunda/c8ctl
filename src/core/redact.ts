@@ -401,7 +401,12 @@ const MAX_SPACED_USERINFO = 256;
  * `bare` token, also at whitespace. Every `@` in the token may end its
  * userinfo (a password may contain `/`, `?` or `#`), so the last one counts.
  */
-function scanUrl(text: string, start: number, bare: boolean): UrlToken {
+function scanUrl(
+	text: string,
+	start: number,
+	bare: boolean,
+	nextAt: Int32Array,
+): UrlToken {
 	// A first segment shaped like `user:password` (a `:` not followed by a
 	// port) is userinfo: its password may contain `/`, `?`, `#`, `"`,
 	// `scheme://` or whitespace, so none of them ends the token before its
@@ -417,6 +422,9 @@ function scanUrl(text: string, start: number, bare: boolean): UrlToken {
 	let query = -1;
 	let path = bare;
 	let space = -1;
+	// Userinfo resolved by an `@` before whitespace may still continue to a
+	// later `@` (a password may contain `@` and whitespace): fail closed.
+	let extended = false;
 	let i = start;
 	for (; i < text.length; i++) {
 		const c = text.charCodeAt(i);
@@ -425,12 +433,19 @@ function scanUrl(text: string, start: number, bare: boolean): UrlToken {
 			// Past an `@` that followed whitespace, the next whitespace ends it.
 			if (space >= 0 && at > space) break;
 			// Userinfo resolved before any whitespace: the URL ends here.
-			if (maybe && space < 0 && at >= start) break;
+			if (maybe && space < 0 && at >= start) {
+				const next = nextAt[i];
+				if (!cred || next < 0 || next - i > MAX_SPACED_USERINFO) break;
+				extended = true;
+			}
 			if (path && !maybe) break;
 			if (space < 0) space = i;
+			// No `@` left on the line: the token ends at the first whitespace
+			// whatever follows, so stop scanning (keeps the tokenizer linear).
+			if (maybe && at < start && nextAt[i] < 0) break;
 		}
 		if (
-			!cred &&
+			(!cred || extended) &&
 			maybe &&
 			space >= 0 &&
 			at < space &&
@@ -494,19 +509,23 @@ function userinfoShape(
 	text: string,
 	start: number,
 ): "userinfo" | "port" | undefined {
+	let spaced = false;
 	for (let i = start; i < text.length; i++) {
 		const c = text.charCodeAt(i);
-		if (
-			isSpace(c) ||
-			c === 47 ||
-			c === 92 ||
-			c === 63 ||
-			c === 35 ||
-			c === 64
-		) {
+		if (c === 10 || c === 13 || i - start > MAX_SPACED_USERINFO) {
+			return undefined;
+		}
+		if (isSpace(c)) {
+			// A username may contain whitespace: keep looking for its `:`,
+			// but treat the result as ambiguous (an `@` must follow).
+			spaced = true;
+			continue;
+		}
+		if (c === 47 || c === 92 || c === 63 || c === 35 || c === 64) {
 			return undefined;
 		}
 		if (c === 58 /* : */) {
+			if (spaced) return "port";
 			let j = i + 1;
 			while (
 				j < text.length &&
@@ -539,6 +558,12 @@ function closesJsonString(text: string, i: number): boolean {
 /** Every URL token in `text`, in order, in linear time. */
 function urlTokens(text: string): UrlToken[] {
 	const tokens: UrlToken[] = [];
+	// The first `@` at or after each index on the same line, or -1.
+	const nextAt = new Int32Array(text.length + 1).fill(-1);
+	for (let k = text.length - 1; k >= 0; k--) {
+		const c = text.charCodeAt(k);
+		nextAt[k] = c === 64 ? k : c === 10 || c === 13 ? -1 : nextAt[k + 1];
+	}
 	let i = 0;
 	while (i < text.length) {
 		const c = text.charCodeAt(i);
@@ -551,18 +576,21 @@ function urlTokens(text: string): UrlToken[] {
 			(i === 0 ||
 				isSpace(text.charCodeAt(i - 1)) ||
 				RELATIVE_BOUNDARY.has(text[i - 1])) &&
-			i + 2 < text.length &&
-			!isSpace(text.charCodeAt(i + 2)) &&
-			text.charCodeAt(i + 2) !== 47
+			i + 2 < text.length
 		) {
-			// A scheme-relative `//userinfo@host`: a token up to whitespace.
-			found = { start: i + 2, bare: true };
+			// A scheme-relative `//userinfo@host` (any run of slashes, as in
+			// `///u:pw@host`): a token up to whitespace.
+			let s = i + 2;
+			while (s < text.length && "/\\".includes(text[s])) s++;
+			if (s < text.length && !isSpace(text.charCodeAt(s))) {
+				found = { start: s, bare: true };
+			}
 		}
 		if (!found) {
 			i++;
 			continue;
 		}
-		const token = scanUrl(text, found.start, found.bare);
+		const token = scanUrl(text, found.start, found.bare, nextAt);
 		tokens.push(token);
 		i = Math.max(token.end, i + 1);
 	}
