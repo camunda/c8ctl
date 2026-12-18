@@ -169,12 +169,120 @@ export function redactUrlsInText(
 			result = result.split(spelling).join(replacement);
 		}
 	}
-	return result.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]*@/gi, "$1***@");
+	return redactUrlUserinfo(result);
+}
+
+/** A character a URL scheme may contain after its first letter. */
+function isSchemeChar(c: number): boolean {
+	return (
+		(c >= 97 && c <= 122) || // a-z
+		(c >= 65 && c <= 90) || // A-Z
+		(c >= 48 && c <= 57) || // 0-9
+		c === 43 || // +
+		c === 45 || // -
+		c === 46 // .
+	);
+}
+
+function isAsciiLetter(c: number): boolean {
+	return (c >= 97 && c <= 122) || (c >= 65 && c <= 90);
+}
+
+/** A regex word character (`[A-Za-z0-9_]`). */
+function isWordChar(c: number): boolean {
+	return isAsciiLetter(c) || (c >= 48 && c <= 57) || c === 95;
+}
+
+/**
+ * The start of the URL scheme that ends at the `://` at `sep`, as
+ * `\b[a-z][a-z0-9+.-]*` (case-insensitive) would find it leftmost, or -1.
+ * Looks no further back than `floor`. Linear in the scheme's length: the
+ * regex form rescans a long run of `.` or `-` from every position (#1513).
+ */
+export function urlSchemeStart(text: string, sep: number, floor = 0): number {
+	let runStart = sep;
+	while (runStart > floor && isSchemeChar(text.charCodeAt(runStart - 1))) {
+		runStart--;
+	}
+	for (let s = runStart; s < sep; s++) {
+		if (
+			isAsciiLetter(text.charCodeAt(s)) &&
+			(s === 0 || !isWordChar(text.charCodeAt(s - 1)))
+		) {
+			return s;
+		}
+	}
+	return -1;
+}
+
+/** Whether `c` may appear in a URL authority before its userinfo `@`. */
+function isAuthorityChar(c: number): boolean {
+	// [^\s/?#@]: \s covers the ASCII and Unicode whitespace JavaScript knows.
+	return (
+		c !== 47 &&
+		c !== 63 &&
+		c !== 35 &&
+		c !== 64 &&
+		!/\s/.test(String.fromCharCode(c))
+	);
+}
+
+/**
+ * Replaces the userinfo of every `scheme://userinfo@` in free text with
+ * `***`, in linear time.
+ */
+function redactUrlUserinfo(text: string): string {
+	let out = "";
+	let pos = 0; // end of the text already copied to `out`
+	let searchFrom = 0;
+	for (;;) {
+		const sep = text.indexOf("://", searchFrom);
+		if (sep < 0) break;
+		const start = urlSchemeStart(text, sep, pos);
+		let i = sep + 3;
+		while (i < text.length && isAuthorityChar(text.charCodeAt(i))) i++;
+		if (start >= 0 && text.charCodeAt(i) === 64 /* @ */) {
+			out += `${text.slice(pos, sep + 3)}***@`;
+			pos = i + 1;
+			searchFrom = pos;
+		} else {
+			// A `://` right after this authority (its `:` ends the scan only at
+			// the following `/`) starts no earlier than `sep + 1`.
+			searchFrom = sep + 1;
+		}
+	}
+	return out + text.slice(pos);
+}
+
+/**
+ * The span of a credential-bearing URL in free text, as
+ * `\b[a-z][a-z0-9+.-]*:\/\/[\s\S]*@\S*` (case-insensitive) would match it:
+ * from the first URL scheme that has an `@` anywhere after it to the last
+ * `@` in the text and the rest of that token (fail closed). Linear time.
+ */
+export function credentialUrlSpan(
+	text: string,
+): { start: number; end: number } | undefined {
+	const lastAt = text.lastIndexOf("@");
+	if (lastAt < 0) return undefined;
+	let floor = 0;
+	for (;;) {
+		const sep = text.indexOf("://", floor);
+		if (sep < 0 || sep + 3 > lastAt) return undefined;
+		const start = urlSchemeStart(text, sep, floor);
+		if (start >= 0) {
+			let end = lastAt + 1;
+			while (end < text.length && !/\s/.test(text[end])) end++;
+			return { start, end };
+		}
+		floor = sep + 1;
+	}
 }
 
 /** Credential-like key names in configuration assignments. */
-const SECRET_KEY =
-	"[A-Za-z0-9_.-]*?(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|bearer[_-]?token)";
+const SECRET_KEY_WORD =
+	"password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|bearer[_-]?token";
+const SECRET_KEY = `[A-Za-z0-9_.-]*?(?:${SECRET_KEY_WORD})`;
 
 const SECRET_KEY_NAME = new RegExp(`^(?:${SECRET_KEY})$`, "i");
 
@@ -190,7 +298,7 @@ export function isSecretKeyName(key: string): boolean {
  * earlier value's span overlaps it.
  */
 const SECRET_ASSIGNMENT_START = new RegExp(
-	String.raw`(?<![A-Za-z0-9_])(${SECRET_KEY})(["']?\s*[=:]\s*)`,
+	String.raw`(?:${SECRET_KEY_WORD})(["']?\s*[=:]\s*)`,
 	"gi",
 );
 
@@ -213,17 +321,35 @@ export interface RedactionSpan {
 /** The spans of every credential-like assignment value in `text`. */
 export function secretAssignmentSpans(text: string): RedactionSpan[] {
 	const spans: RedactionSpan[] = [];
+	// The key's prefix (`client` in `clientSecret=`) is not part of the
+	// pattern: a lazy `[A-Za-z0-9_.-]*?` prefix rescans a long run of `.` or
+	// `-` from every position, which is quadratic (#1513). Only the keyword
+	// and separator are matched; the prefix cannot change where a value
+	// starts, and the run of key characters before a keyword always begins
+	// after a non-word character, so every keyword match is an assignment.
+	// A bare value runs to the next whitespace, so one found inside an
+	// earlier bare value ends where that one does: reuse its end instead of
+	// rescanning (`password=password=…` would otherwise be quadratic).
+	let bareStart = -1;
+	let bareEnd = -1;
 	for (const m of text.matchAll(SECRET_ASSIGNMENT_START)) {
-		const valueStart = (m.index ?? 0) + m[0].length;
-		SECRET_VALUE.lastIndex = valueStart;
-		const v = SECRET_VALUE.exec(text);
-		if (!v || v[0].length === 0) continue;
-		const quote = v[0][0] === '"' || v[0][0] === "'" ? v[0][0] : "";
-		spans.push({
-			start: valueStart,
-			end: valueStart + v[0].length,
-			replacement: `${quote}***${quote}`,
-		});
+		const at = (m.index ?? 0) + m[0].length;
+		const first = text[at];
+		let end: number;
+		if (at > bareStart && at < bareEnd && first !== '"' && first !== "'") {
+			end = bareEnd;
+		} else {
+			SECRET_VALUE.lastIndex = at;
+			const v = SECRET_VALUE.exec(text);
+			if (!v || v[0].length === 0) continue;
+			end = at + v[0].length;
+			if (first !== '"' && first !== "'") {
+				bareStart = at;
+				bareEnd = end;
+			}
+		}
+		const quote = first === '"' || first === "'" ? first : "";
+		spans.push({ start: at, end, replacement: `${quote}***${quote}` });
 	}
 	return spans;
 }
