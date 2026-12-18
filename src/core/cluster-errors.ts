@@ -512,7 +512,11 @@ export function classifyClusterError(error: unknown): C8ctlError {
 	if (isC8ctlError(error)) return error;
 	const configError = invalidConnection(error);
 	if (isC8ctlError(configError)) return configError;
-	const token = tokenFetchFailureOf(error);
+	// A create whose answer was lost stays outcome-unknown even when a later
+	// retry failed to get a token: the first attempt may have been applied.
+	const token = outcomeUnknownOf(error)
+		? undefined
+		: tokenFetchFailureOf(error);
 	if (token) return tokenError(token.status);
 	const message = normalizeToError(
 		error,

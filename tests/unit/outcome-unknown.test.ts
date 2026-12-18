@@ -12,7 +12,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
-import { classifyClusterError } from "../../src/core/index.ts";
+import { classifyClusterError, isRecord } from "../../src/core/index.ts";
 import { C8CTL_ERROR_CODES } from "../../src/internal/index.ts";
 import { c8WithEnv } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
@@ -159,6 +159,27 @@ describe("outcome-unknown", () => {
 		});
 	});
 
+	test("stays outcome-unknown when a later retry failed to get a token", () => {
+		const sdkError = Object.assign(new Error("may have been applied"), {
+			name: "OutcomeUnknownSdkError",
+			operationId: "createDeployment",
+			attempts: 2,
+			cause: Object.assign(new Error("auth"), {
+				name: "AuthSdkError",
+				cause: Object.assign(new Error("token"), {
+					code: "TOKEN_FETCH_FAILED",
+					cause: { status: 401 },
+				}),
+			}),
+		});
+		const error = classifyClusterError(sdkError);
+		assert.strictEqual(error.code, "outcome-unknown");
+		assert.deepStrictEqual(error.details, {
+			operationId: "createDeployment",
+			attempts: 2,
+		});
+	});
+
 	for (const failure of ["drop", "504"] as const) {
 		test(`deploy: ${failure} after sending gives outcome-unknown (--json)`, async () => {
 			const stub = await startStub(["/deployments"], failure);
@@ -172,6 +193,9 @@ describe("outcome-unknown", () => {
 			assert.strictEqual(result.status, 1, result.stderr);
 			const out = errorLine(result.stderr);
 			assert.strictEqual(out.code, "outcome-unknown", result.stderr);
+			assert.ok(isRecord(out.details), result.stderr);
+			assert.strictEqual(typeof out.details.operationId, "string");
+			assert.strictEqual(typeof out.details.attempts, "number");
 			assert.match(result.stderr, /may have been applied/);
 			assert.ok(
 				stub.hits.some(
@@ -192,6 +216,9 @@ describe("outcome-unknown", () => {
 			assert.strictEqual(result.status, 1, result.stderr);
 			const out = errorLine(result.stderr);
 			assert.strictEqual(out.code, "outcome-unknown", result.stderr);
+			assert.ok(isRecord(out.details), result.stderr);
+			assert.strictEqual(typeof out.details.operationId, "string");
+			assert.strictEqual(typeof out.details.attempts, "number");
 			assert.match(result.stderr, /may have been applied/);
 			assert.match(result.stderr, /search pi/);
 		});
