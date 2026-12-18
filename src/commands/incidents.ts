@@ -23,6 +23,7 @@ export const listIncidentsCommand = defineServiceCommand("list", "incident", {
 		ierrorMessage: flags.ierrorMessage,
 		iid: flags.iid,
 		between: scope.between,
+		dateField: scope.dateField,
 		limit: scope.limit,
 	}),
 	dryRun: { command: "list incidents", request: listIncidentsRequest },
