@@ -27,11 +27,29 @@ import {
 	createCamundaFetch,
 	normalizeRemoteMcpUrl,
 	parsePollInterval,
+	redactSchemelessAddress,
+	redactUrlQueriesInText,
 	toolsSignature,
 } from "../utils/index.ts";
 
 /** Pending paginated listings tracked at once (oldest are dropped). */
 const MAX_PAGED_LISTINGS = 32;
+
+/**
+ * Redacts free text: known URLs in any spelling, userinfo, and the query and
+ * fragment of every `scheme://` URL, including ones not known in advance.
+ */
+function redactText(text: string, knownUrls: readonly string[]): string {
+	return redactUrlQueriesInText(redactUrlsInText(text, knownUrls));
+}
+
+/** The configured URLs whose credentials or query must never be printed. */
+function configuredUrls(camundaClient: CamundaClient): string[] {
+	const config = camundaClient.getConfig();
+	return [config.restAddress, config.oauth?.oauthUrl].filter(
+		(url): url is string => typeof url === "string" && url.length > 0,
+	);
+}
 
 /**
  * Create a clean Error containing only redacted name, message, and stack so
@@ -42,10 +60,10 @@ function createRedactedError(
 	error: Error,
 	knownUrls: readonly string[],
 ): Error {
-	const redacted = new Error(redactUrlsInText(error.message, knownUrls));
+	const redacted = new Error(redactText(error.message, knownUrls));
 	redacted.name = error.name;
 	if (error.stack) {
-		redacted.stack = redactUrlsInText(error.stack, knownUrls);
+		redacted.stack = redactText(error.stack, knownUrls);
 	}
 	return redacted;
 }
@@ -78,7 +96,12 @@ function redactLogValue(value: unknown, knownUrls: readonly string[]): unknown {
 		if (/[@?#]/.test(value) && looksLikeUrl(value)) {
 			return redactUrl(value.trim(), "(redacted URL)");
 		}
-		return redactUrlsInText(value, knownUrls);
+		// A scheme-less address (`host/x?tok=…`, `//u:pw@host`) is one token
+		// the URL parser rejects: redact it as an address (#1516).
+		if (/[@?#]/.test(value) && !/\s/.test(value.trim())) {
+			return redactSchemelessAddress(value);
+		}
+		return redactText(value, knownUrls);
 	}
 	if (Array.isArray(value)) {
 		return value.map((item) => redactLogValue(item, knownUrls));
@@ -186,12 +209,11 @@ class McpProxy {
 	}
 
 	private knownUrls(): string[] {
-		const restAddress = this.camundaClient.getConfig().restAddress;
-		return restAddress ? [this.mcpRemoteUrl, restAddress] : [this.mcpRemoteUrl];
+		return [this.mcpRemoteUrl, ...configuredUrls(this.camundaClient)];
 	}
 
 	private redactText(text: string): string {
-		return redactUrlsInText(text, this.knownUrls());
+		return redactText(text, this.knownUrls());
 	}
 
 	private redactError(error: unknown): Error | undefined {
@@ -474,12 +496,10 @@ export const mcpProxyCommand = defineCommand(
 					},
 				},
 			});
+			knownUrls.push(...configuredUrls(camundaClient));
 			const restAddress = camundaClient.getConfig().restAddress;
 			if (restAddress) {
-				knownUrls.push(
-					restAddress,
-					normalizeRemoteMcpUrl(restAddress, mcpServerPath),
-				);
+				knownUrls.push(normalizeRemoteMcpUrl(restAddress, mcpServerPath));
 			}
 			const pollIntervalMs = parsePollInterval(flags["poll-interval"]);
 			proxy = new McpProxy(

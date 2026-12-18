@@ -210,3 +210,52 @@ export function toolsSignature(tools: readonly unknown[]): string {
 	entries.sort();
 	return JSON.stringify(entries);
 }
+
+/**
+ * Redacts a single address-like value that has no scheme (`host/x?tok=…`,
+ * `[::1]:80/x#tok=…`, `//u:pw@host/x`), which the WHATWG parser rejects
+ * and the scheme-keyed redactors miss (#1516). Fails closed: everything
+ * before the last `@` is masked, and everything from the first `?` or `#`
+ * after it. Linear time.
+ */
+export function redactSchemelessAddress(value: string): string {
+	let rest = value.trim();
+	let prefix = "";
+	const at = rest.lastIndexOf("@");
+	if (at !== -1) {
+		prefix = rest.startsWith("//") ? "//***@" : "***@";
+		rest = rest.slice(at + 1);
+	}
+	const q = rest.search(/[?#]/);
+	if (q !== -1) rest = `${rest.slice(0, q)}?<redacted>`;
+	return `${prefix}${rest}`;
+}
+
+/**
+ * Masks the query and fragment of every `scheme://` URL in free text (up to
+ * the next whitespace), so a URL c8ctl did not know about in advance (e.g.
+ * an OAuth token URL quoted by an SDK error) cannot print its query values
+ * (#1516). A single forward scan: linear time.
+ */
+export function redactUrlQueriesInText(text: string): string {
+	let out = "";
+	let copied = 0;
+	let from = 0;
+	for (;;) {
+		const sep = text.indexOf("://", from);
+		if (sep === -1) break;
+		let end = sep + 3;
+		let query = -1;
+		while (end < text.length && !/\s/.test(text.charAt(end))) {
+			const c = text.charAt(end);
+			if (query === -1 && (c === "?" || c === "#")) query = end;
+			end++;
+		}
+		if (query !== -1) {
+			out += `${text.slice(copied, query)}?<redacted>`;
+			copied = end;
+		}
+		from = end;
+	}
+	return out + text.slice(copied);
+}
