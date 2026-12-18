@@ -202,6 +202,15 @@ that moved.
   such as `zeebe:calledElement`, are taken from the element and count as
   unchecked unless the target binds them identically, so a write still needs
   `--allow-lossy`.
+- **Update paths first.** When the target declares `updatePaths`, the
+  migration is one `applyTemplate` call in the template engine, which owns
+  their semantics; c8ctl does not interpret them. It diffs the element before
+  and after for the report and the loss gate, counting a value as moved when
+  the paths' hints connect its old field to a populated new one, and fails the element when it
+  cannot establish the outcome (unavailable source, unread values, a different
+  resulting template), regardless of `--allow-lossy`. One rule set is used:
+  `--recipe`, else `updatePaths`, else `metadata.migratesFrom`; they are never
+  merged. The legacy recipe inputs and `--map` are deprecated.
 - **Recipe location.** A recipe is carried by the template it migrates *to*, in
   `metadata.migratesFrom`, so it travels with the template through the
   marketplace and the cache. `metadata` is the schema's free-form area; it

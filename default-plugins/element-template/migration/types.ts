@@ -39,4 +39,17 @@ export interface MigrationTemplate {
 	groups?: { id: string; label: string }[];
 	properties: TemplateProperty[];
 	metadata?: unknown;
+	/** Migration paths the element templates library applies on update. */
+	updatePaths?: UpdatePath[];
+}
+
+/** One entry of a template's `updatePaths`, as the element templates library reads it. */
+export interface UpdatePath {
+	templateId?: string;
+	beforeVersion?: number;
+	hints?: {
+		from: TemplateBinding;
+		to: TemplateBinding;
+		values?: Record<string, string>;
+	}[];
 }
