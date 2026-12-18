@@ -46,6 +46,7 @@ import {
 	parseCamundaJson,
 } from "./camunda-json.ts";
 import {
+	classEnd,
 	matchesGlob,
 	matchesParsedPattern,
 	type ParsedPattern,
@@ -300,8 +301,8 @@ function globCouldMatchBelow(
 
 /**
  * Expand comma brace groups (`{a,b}`, nesting allowed) into alternative
- * globs. Braces without a top-level comma (`{1..3}`, a literal `{x}`) are
- * left to the matcher.
+ * globs. Braces without a top-level comma (`{1..3}`, a literal `{x}`) and braces
+ * inside a bracket class (`[{a,b}]`) are left to the matcher.
  */
 function expandBraces(glob: string): string[] {
 	let depth = 0;
@@ -310,6 +311,14 @@ function expandBraces(glob: string): string[] {
 		const ch = glob[i];
 		if (ch === "\\") {
 			i++;
+		} else if (ch === "[") {
+			// A bracket class is one character to the matcher: braces inside
+			// it (`[{a,b}]`) are members, not alternatives. Classes never span
+			// a `/`, so look for the end within this segment only.
+			const segEnd = glob.indexOf("/", i);
+			const segment = glob.slice(i, segEnd === -1 ? glob.length : segEnd);
+			const close = classEnd(segment, 0);
+			if (close !== -1) i += close;
 		} else if (ch === "{") {
 			if (depth === 0) start = i;
 			depth++;

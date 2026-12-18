@@ -81,3 +81,35 @@ describe("deployResources: escaped bracket-class members match like git", () => 
 		assert.deepStrictEqual(got, ["mx.bpmn"]);
 	});
 });
+
+describe("deployResources: escaped classes in directory segments", () => {
+	const DIR_FILES = ["ax/m.bpmn", "-x/m.bpmn", "zx/m.bpmn", "mx/m.bpmn"];
+
+	test("selects through a directory class like git", async () => {
+		const root = project(DIR_FILES);
+		const expected = gitMatches("[a\\-z]x/*.bpmn", DIR_FILES);
+		assert.deepStrictEqual(expected, ["-x/m.bpmn", "ax/m.bpmn", "zx/m.bpmn"]);
+		const got = (
+			await resolveDeployResources(root, ["[a\\-z]x/*.bpmn"])
+		).sort();
+		assert.deepStrictEqual(got, expected);
+	});
+
+	test("deselects through a directory class", async () => {
+		const root = project(DIR_FILES);
+		const got = (
+			await resolveDeployResources(root, ["**/*.bpmn", "![a\\-z]x/"])
+		).sort();
+		assert.deepStrictEqual(got, ["mx/m.bpmn"]);
+	});
+
+	test("braces inside a directory class are members, not alternatives", async () => {
+		const files = [",/main.bpmn", "a/main.bpmn", "~/main.bpmn"];
+		const root = project(files);
+		const got = (
+			await resolveDeployResources(root, ["[{a,b}-\\~]/main.bpmn"])
+		).sort();
+		assert.ok(got.includes(",/main.bpmn"), `got ${got.join(" ")}`);
+		assert.deepStrictEqual(got, gitMatches("[{a,b}-\\~]/main.bpmn", files));
+	});
+});

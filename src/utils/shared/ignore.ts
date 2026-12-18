@@ -472,7 +472,7 @@ function endsWithLiteralHyphen(content: string): boolean {
  * A `]` right after `[`, `[!` or `[^` is literal, a backslash escapes the next
  * character, and `[:name:]` (also `[.x.]`, `[=x=]`) is skipped as a whole.
  */
-function classEnd(segment: string, start: number): number {
+export function classEnd(segment: string, start: number): number {
 	let j = start + 1;
 	if (segment[j] === "!" || segment[j] === "^") j++;
 	if (segment[j] === "]") j++;
