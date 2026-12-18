@@ -4688,7 +4688,7 @@ function throwIfStopIncomplete({
   // does not hide them or their own recovery step.
   // Pidfile-only survivors (no start record proves ownership) are never
   // signalled by a retry, so every incomplete-stop message names their PIDs
-  // and the manual recovery step (#1457).
+  // and the manual recovery step.
   const pidfileOnlySurvivors = (exclude) => {
     const pidfileOnly = unverifiedPidfilePids.filter((pid) => !exclude.includes(pid));
     if (pidfileOnly.length === 0) return '';

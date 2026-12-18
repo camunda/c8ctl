@@ -2882,7 +2882,7 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 		}
 	});
 
-	test("stopC8Run retry message keeps manual recovery for a pidfile-only survivor (#1457)", async () => {
+	test("stopC8Run retry message keeps manual recovery for a pidfile-only survivor", async () => {
 		const verifiedChild = spawn(process.execPath, ["-e", READY_THEN_IDLE], {
 			stdio: STARTED_STDIO,
 		});
