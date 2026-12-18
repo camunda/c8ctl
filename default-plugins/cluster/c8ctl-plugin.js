@@ -5992,6 +5992,10 @@ export const commands = {
       let parsedLocal;
       try {
         parsedLocal = parseSecretsArgs(withForwardedYes(args.slice(1), ctx, command), command);
+        // Reject an invalid --c8-version up front, so the real run and the
+        // dry run fail alike with a clean error instead of a stack trace or
+        // a successful preview.
+        if (parsedLocal.version) validateVersionSpec(parsedLocal.version);
       } catch (error) {
         logger.error(errorMessage(error));
         process.exit(1);
