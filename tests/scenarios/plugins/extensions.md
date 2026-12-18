@@ -218,6 +218,16 @@ c8 billing --help --operator
 Delete an invoice
 ```
 
+### help <extension> --operator lists it too
+
+```sh
+c8 help billing --operator
+```
+
+```expect contains
+Delete an invoice
+```
+
 ### catalog --operator lists it too, marked
 
 ```sh
