@@ -110,6 +110,8 @@ ScenarioTok1
 CAMUNDA_BASE_URL= CAMUNDA_AUTH_STRATEGY=OAUTH CAMUNDA_CLIENT_ID=cid CAMUNDA_CLIENT_SECRET=csecret CAMUNDA_OAUTH_URL=http://u:ScenarioPw2@127.0.0.1:59997/token?k=ScenarioTok2 CAMUNDA_REST_ADDRESS=http://127.0.0.1:59998 c8 mcp-proxy --verbose --poll-interval 0
 ```
 
+exit: 1
+
 ```expect not-contains stderr
 ScenarioPw2
 ```

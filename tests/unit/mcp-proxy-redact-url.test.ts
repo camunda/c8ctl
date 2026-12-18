@@ -130,6 +130,8 @@ describe("mcp-proxy redacts cluster URL credentials and query tokens", () => {
 		"127.0.0.1:59999/x?tok=@SECRET",
 		"127.0.0.1:59999/x#tok=@SECRET",
 		"//u:pw SECRETPW@127.0.0.1:59999/x?tok=SECRET",
+		"//u:SECRETPW?suffix@127.0.0.1:59999/x",
+		"//u:SECRETPW#suffix@127.0.0.1:59999/x",
 	]) {
 		test(`redacts query token in constructor-time config.hydrated (${address.slice(0, 22)})`, () => {
 			dataDir = makeDataDir("text");
@@ -155,8 +157,8 @@ describe("mcp-proxy redacts cluster URL credentials and query tokens", () => {
 			);
 			assert.strictEqual(result.error, undefined, String(result.error));
 			assert.match(result.stderr, /config\.hydrated/);
-			// Unparseable addresses are replaced whole by the fallback.
-			assert.match(result.stderr, /\?<redacted>|\(redacted URL\)/);
+			// Unparseable or ambiguous addresses are replaced whole.
+			assert.match(result.stderr, /\?<redacted>|\(redacted URL\)|"<redacted>"/);
 			assert.ok(!result.stdout.includes(secretTok), result.stdout);
 			assert.ok(!result.stderr.includes(secretTok), result.stderr);
 			assert.ok(!result.stderr.includes("hydratedPw4242"), result.stderr);

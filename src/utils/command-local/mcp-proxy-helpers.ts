@@ -216,12 +216,15 @@ export function toolsSignature(tools: readonly unknown[]): string {
  * `[::1]:80/x#tok=…`, `//u:pw@host/x`), which the WHATWG parser rejects
  * and the scheme-keyed redactors miss. Fails closed: everything from the
  * first `?` or `#` is masked, and everything before the last `@` that
- * precedes it (an `@` inside the query or fragment is not userinfo).
- * Whitespace inside the value does not stop either mask. Linear time.
+ * precedes it. When an `@` follows the first `?` or `#`, the userinfo and
+ * query boundary is ambiguous (`//u:pw?x@host` may hide a password before
+ * the `?`), so the whole value is masked. Whitespace inside the value does
+ * not stop either mask. Linear time.
  */
 export function redactSchemelessAddress(value: string): string {
 	const trimmed = value.trim();
 	const q = trimmed.search(/[?#]/);
+	if (q !== -1 && trimmed.indexOf("@", q) !== -1) return "<redacted>";
 	let rest = q === -1 ? trimmed : trimmed.slice(0, q);
 	let prefix = "";
 	const at = rest.lastIndexOf("@");
