@@ -174,6 +174,24 @@ function protectFlagLikeValues({
 			token[1] !== "-"
 		) {
 			name = nameForShort(token[1]);
+		} else if (token.length > 2 && token.startsWith("-") && token[1] !== "-") {
+			// A short-flag cluster (`-abv`): `parseArgs` splits it into
+			// single flags, and a string flag inside it takes the rest of the
+			// cluster as its value. Only a string flag in the LAST position
+			// takes the next token, so protect that case by appending
+			// NO_VALUE as the inline value. Token positions are preserved.
+			for (let c = 1; c < token.length; c++) {
+				const short = nameForShort(token[c]);
+				if (short === undefined || options[short]?.type !== "string") continue;
+				if (
+					c === token.length - 1 &&
+					isKnownFlagToken({ token: out[i + 1], options })
+				) {
+					out[i] = `${token}${NO_VALUE}`;
+				}
+				break;
+			}
+			continue;
 		}
 		if (name === undefined || options[name]?.type !== "string") continue;
 		if (isKnownFlagToken({ token: out[i + 1], options })) {

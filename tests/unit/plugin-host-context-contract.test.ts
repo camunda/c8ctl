@@ -295,6 +295,23 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 			tenant: "env-tenant",
 			label: "a trailing valueless --profile",
 		},
+		// #1443: a combined short plugin flag whose value contains `v` must
+		// not let the global -v swallow the following --profile.
+		{
+			args: ["echo-tenant", "-ldev", "--profile", "p0"],
+			tenant: "p0-tenant",
+			label: "-ldev before --profile",
+		},
+		{
+			args: ["echo-tenant", "-lv", "--profile=p0"],
+			tenant: "p0-tenant",
+			label: "-lv before --profile=p0",
+		},
+		{
+			args: ["echo-tenant", "-lx", "--profile", "p0"],
+			tenant: "p0-tenant",
+			label: "-lx before --profile",
+		},
 	]) {
 		test(`import-time profile matches the final parse for ${label}`, async () => {
 			writeFileSync(
