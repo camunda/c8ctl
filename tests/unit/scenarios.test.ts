@@ -5,6 +5,7 @@
  */
 
 import assert from "node:assert";
+import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -23,6 +24,7 @@ import {
 	requiredCoverage,
 } from "../utils/scenario-coverage.ts";
 import {
+	allScenarioFiles,
 	CREDENTIAL_ENV,
 	camundaVersionSkip,
 	globToRegExp,
@@ -1029,6 +1031,34 @@ describe("scenario selection for a pull request", () => {
 		});
 		assert.deepStrictEqual(pick("src/core/config.ts"), { all: true });
 		assert.deepStrictEqual(pick("tests/utils/scenarios.ts"), { all: true });
+	});
+});
+
+describe("select-scenarios.ts end to end", () => {
+	// Runs the selector as CI does (changed paths on stdin, real dispatch map,
+	// real scenarios), so a mapping regression cannot hide behind the unit
+	// tests of its helpers (#1499).
+	const select = (stdin: string, ...args: string[]) =>
+		execFileSync(
+			process.execPath,
+			[
+				"--experimental-strip-types",
+				join(ROOT, "scripts", "select-scenarios.ts"),
+				...args,
+			],
+			{ cwd: ROOT, input: stdin, encoding: "utf8" },
+		)
+			.split("\n")
+			.filter((l) => l !== "");
+
+	test("a change to the plugin init command selects plugin-init.md, not the full suite", () => {
+		const all = allScenarioFiles();
+		const picked = select("src/commands/plugins/init.ts\n");
+		assert.ok(picked.includes("tests/scenarios/plugins/plugin-init.md"));
+		assert.ok(
+			picked.length < all.length,
+			`selected the full suite (${picked.length} of ${all.length})`,
+		);
 	});
 });
 
