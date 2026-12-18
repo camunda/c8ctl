@@ -713,13 +713,24 @@ describe("limbo plugins are adopted (#1049)", {
 		});
 	}
 
-	// npm's own resolution has the last word (#1501): the store model may
+	// npm's own resolution has the last word: the store model may
 	// predict that npm keeps a hoisted dependency, but when npm's dry run of
 	// the operation removes or replaces it (a hoisting conflict), it blocks.
 	for (const [label, plan, blocks] of [
 		["npm's dry run removes the hoisted dependency", "remove", true],
 		["npm's dry run replaces the hoisted dependency", "change", true],
 		["npm's dry run keeps the hoisted dependency", "keep", false],
+		[
+			"npm's count-only report (npm 10) removes something",
+			"count-remove",
+			true,
+		],
+		[
+			"npm's count-only report (npm 10) changes something",
+			"count-change",
+			true,
+		],
+		["npm's count-only report (npm 10) removes nothing", "count-none", false],
 	] as const) {
 		ltest(`store guard: ${label}`, posixOnly, async () => {
 			const dep = "c8ctl-plugin-hoisted-dep";
@@ -746,7 +757,13 @@ describe("limbo plugins are adopted (#1049)", {
 									},
 								],
 							}
-						: { add: [], remove: [], change: [] };
+						: plan === "count-remove"
+							? { added: 0, removed: 1, changed: 0 }
+							: plan === "count-change"
+								? { added: 0, removed: 0, changed: 1 }
+								: plan === "count-none"
+									? { added: 1, removed: 0, changed: 0 }
+									: { add: [], remove: [], change: [] };
 			const binDir = join(dataDir(), "dry-run-npm-bin");
 			mkdirSync(binDir, { recursive: true });
 			const reportFile = join(dataDir(), "dry-run.json");
@@ -785,7 +802,7 @@ describe("limbo plugins are adopted (#1049)", {
 		});
 	}
 
-	// Three more cases from the #1496 review (#1501).
+	// Platform pruning, dist-tag source changes, and alias dist-tag requests.
 	for (const c of [
 		{
 			label:
@@ -820,6 +837,13 @@ describe("limbo plugins are adopted (#1049)", {
 				"a registered plugin installed as an alias to a dist-tag keeps its dependency",
 			alias: true,
 			blocks: false,
+		},
+		{
+			label:
+				"a registered plugin installed as an alias to a dist-tag but locked from Git still blocks its dependency",
+			alias: true,
+			aliasResolved: "git+https://example.com/org/real.git#0123456789abcdef",
+			blocks: true,
 		},
 	] as const) {
 		ltest(`store guard: ${c.label}`, async () => {
@@ -861,7 +885,7 @@ describe("limbo plugins are adopted (#1049)", {
 					source: "alias" in c ? `${other}@npm:${real}@next` : other,
 				},
 			]);
-			if ("resolved" in c)
+			if ("resolved" in c || "aliasResolved" in c)
 				writeFileSync(
 					join(dataDir(), "plugins", "package-lock.json"),
 					JSON.stringify({
@@ -870,8 +894,20 @@ describe("limbo plugins are adopted (#1049)", {
 							"": { dependencies: { [NAME]: "^1.0.0", [other]: otherSpec } },
 							[`node_modules/${dep}`]: {
 								version: "1.0.0",
-								resolved: c.resolved,
+								resolved:
+									"resolved" in c
+										? c.resolved
+										: `https://registry.npmjs.org/${dep}/-/${dep}-1.0.0.tgz`,
 							},
+							...("aliasResolved" in c
+								? {
+										[`node_modules/${other}`]: {
+											name: real,
+											version: "1.0.0",
+											resolved: c.aliasResolved,
+										},
+									}
+								: {}),
 						},
 					}),
 				);

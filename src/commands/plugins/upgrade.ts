@@ -82,18 +82,9 @@ export const upgradePluginCommand = defineCommand(
 				`Upgrading plugin: ${packageName} to ${version || "latest"}...`,
 			);
 
-			// Uninstall current version
-			npm({
-				args: [
-					"uninstall",
-					packageName,
-					"--prefix",
-					pluginsDir,
-					...STORE_NPM_FLAGS,
-				],
-				stdio: "pipe",
-			});
-
+			// One in-place install, the operation the guard's dry run planned:
+			// a separate uninstall first could prune or re-hoist copies that
+			// plan keeps.
 			// Install new version while respecting source type
 			npm({
 				args: [

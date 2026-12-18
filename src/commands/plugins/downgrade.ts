@@ -85,18 +85,9 @@ export const downgradePluginCommand = defineCommand(
 				`Downgrading plugin: ${packageName} to version ${version}...`,
 			);
 
-			// Uninstall current version
-			npm({
-				args: [
-					"uninstall",
-					packageName,
-					"--prefix",
-					pluginsDir,
-					...STORE_NPM_FLAGS,
-				],
-				stdio: "pipe",
-			});
-
+			// One in-place install, the operation the guard's dry run planned:
+			// a separate uninstall first could prune or re-hoist copies that
+			// plan keeps.
 			// Install specific version while respecting source type
 			npm({
 				args: [

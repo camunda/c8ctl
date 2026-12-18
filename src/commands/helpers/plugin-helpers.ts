@@ -942,8 +942,10 @@ export function storeDirsNeededByRegisteredPlugins(
 		} else {
 			if (!isRegistrySpec(r) || semver.validRange(r) !== null) return true;
 		}
+		// A dist-tag request, plain or behind an alias: only a copy locked
+		// from a registry tarball answers it.
 		const locked = lockPackages[relative(pluginsDir, dir).split(sep).join("/")];
-		return isRecord(locked) && tagLockedRemotely(r, locked);
+		return isRecord(locked) && lockedFromRegistryTarball(locked);
 	};
 	const queue: string[] = [];
 	const targetDir =
@@ -1206,11 +1208,13 @@ export function fitsPlatform(
  * which resolves the tree (hoisting included) without touching the disk.
  * Undefined when npm cannot plan the operation (offline, an unreachable
  * source): the real operation then fails the same way before it reifies.
+ * `"unknown"` when npm plans removals or replacements without saying which
+ * (npm 10's count-only report): the caller must assume any copy may go.
  */
 export function npmPlannedRemovals(
 	pluginsDir: string,
 	planned: readonly string[],
-): Set<string> | undefined {
+): Set<string> | "unknown" | undefined {
 	let stdout: string;
 	try {
 		stdout = npm({
@@ -1236,6 +1240,17 @@ export function npmPlannedRemovals(
 		return undefined;
 	}
 	if (!isRecord(report)) return undefined;
+	// npm 10 reports only counts (`removed: 1`, `changed: 1`), not which
+	// packages: a count with no path list cannot confirm any copy survives.
+	for (const [list, count] of [
+		["remove", "removed"],
+		["change", "changed"],
+	] as const) {
+		if (Array.isArray(report[list])) continue;
+		const n = report[count];
+		if (n === undefined || n === 0) continue;
+		return "unknown";
+	}
 	const removed = new Set<string>();
 	const addPath = (entry: unknown): void => {
 		if (isRecord(entry) && typeof entry.path === "string")
@@ -1813,6 +1828,7 @@ export function assertNoUnknownSourcePlugins(
 				getLogger().debug(
 					"npm could not plan the store operation; relying on the store model",
 				);
+			else if (removed === "unknown") blocking.push(...exempt);
 			else
 				blocking.push(
 					...exempt.filter((name) =>
