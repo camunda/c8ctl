@@ -295,6 +295,39 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 			tenant: "env-tenant",
 			label: "a trailing valueless --profile",
 		},
+		// A combined short plugin flag whose value contains `v` must
+		// not let the global -v swallow the following --profile.
+		{
+			args: ["echo-tenant", "-ldev", "--profile", "p0"],
+			tenant: "p0-tenant",
+			label: "-ldev before --profile",
+		},
+		{
+			args: ["echo-tenant", "-lv", "--profile=p0"],
+			tenant: "p0-tenant",
+			label: "-lv before --profile=p0",
+		},
+		{
+			args: ["echo-tenant", "-lx", "--profile", "p0"],
+			tenant: "p0-tenant",
+			label: "-lx before --profile",
+		},
+		// A dash-prefixed value consumed by a string flag is not rescanned.
+		{
+			args: ["echo-tenant", "--profile", "-5v"],
+			tenant: "negv-tenant",
+			label: "a profile named -5v",
+		},
+		{
+			args: ["echo-tenant", "--label", "-dev", "--profile", "p0"],
+			tenant: "p0-tenant",
+			label: "--label -dev before --profile",
+		},
+		{
+			args: ["echo-tenant", "-l", "-dev", "--profile", "p0"],
+			tenant: "p0-tenant",
+			label: "-l -dev before --profile",
+		},
 	]) {
 		test(`import-time profile matches the final parse for ${label}`, async () => {
 			writeFileSync(
@@ -310,6 +343,11 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 							name: "-5",
 							baseUrl: "http://neg-cluster/v2",
 							defaultTenantId: "neg-tenant",
+						},
+						{
+							name: "-5v",
+							baseUrl: "http://negv-cluster/v2",
+							defaultTenantId: "negv-tenant",
 						},
 					],
 				}),
