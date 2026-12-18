@@ -1037,7 +1037,7 @@ describe("scenario selection for a pull request", () => {
 describe("select-scenarios.ts end to end", () => {
 	// Runs the selector as CI does (changed paths on stdin, real dispatch map,
 	// real scenarios), so a mapping regression cannot hide behind the unit
-	// tests of its helpers (#1499).
+	// tests of its helpers.
 	const select = (stdin: string, ...args: string[]) =>
 		execFileSync(
 			process.execPath,
