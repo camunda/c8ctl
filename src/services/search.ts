@@ -328,6 +328,8 @@ export interface SearchIncidentsInput {
 	iid?: string;
 	/** Creation time range `<from>..<to>`, e.g. `2024-01-01..2024-01-31` or `2024-01-01..`. */
 	between?: string;
+	/** Date field `between` filters on. Incidents support only `creationTime`. */
+	dateField?: string;
 	/** Also the incidents of the process and decision instances that
 	 *  `processInstanceKey` called. Requires `processInstanceKey`. */
 	includeCalled?: boolean;
@@ -373,7 +375,14 @@ export function searchIncidentsRequest(
 	if (input.processDefinitionId) {
 		filter.processDefinitionId = toStringFilter(input.processDefinitionId);
 	}
-	applyBetween(filter, { between: input.between }, "creationTime");
+	if (input.dateField?.trim() && input.dateField !== "creationTime") {
+		throw new C8ctlError(
+			"invalid-input",
+			`Invalid --dateField value "${input.dateField}" for incidents: the only supported date field is creationTime`,
+			{ field: "dateField" },
+		);
+	}
+	applyBetween(filter, input, "creationTime");
 	if (input.includeCalled) {
 		// Camunda 8.8 accepts no filter on this endpoint, not even an empty one.
 		return {
