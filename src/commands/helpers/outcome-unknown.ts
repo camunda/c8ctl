@@ -33,4 +33,4 @@ export const CREATE_INSTANCE_OUTCOME_CHECK =
 	"Before you create it again, search for the process instance, e.g. `c8ctl search pi --bpmnProcessId=<process id>`.";
 
 export const PUBLISH_MESSAGE_OUTCOME_CHECK =
-	"Publishing again may deliver the message twice. To retry safely, publish it with a message ID (`messageId`, e.g. through `c8ctl cluster-api`): the cluster drops a message whose ID it has already seen.";
+	"Publishing again may deliver the message twice: this publication carried no message ID, so the cluster cannot recognise a retry. Before you publish again, check whether the message was correlated (e.g. `c8ctl search pi --bpmnProcessId=<process id>`). To make future publications safe to retry, give them a message ID (`messageId`, e.g. through `c8ctl cluster-api`) from the first attempt, and retry within their `timeToLive`.";

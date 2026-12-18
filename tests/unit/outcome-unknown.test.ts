@@ -200,7 +200,13 @@ describe("outcome-unknown", () => {
 	test("deploy: text output tells the user to check before retrying", async () => {
 		const stub = await startStub(["/deployments"], "drop");
 		server = stub.server;
-		const result = await c8WithEnv(envFor(stub.baseUrl), "deploy", bpmnFile());
+		// The shared test session is in JSON mode; force text for this call.
+		const result = await c8WithEnv(
+			{ ...envFor(stub.baseUrl), C8CTL_OUTPUT_MODE: "text" },
+			"deploy",
+			bpmnFile(),
+		);
+		assert.doesNotMatch(result.stderr, /"code"\s*:/);
 		assert.strictEqual(result.status, 1, result.stderr);
 		assert.match(result.stderr, /may have been applied/);
 		assert.match(result.stderr, /Before you deploy again/);
