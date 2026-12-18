@@ -600,6 +600,16 @@ export const MUTATING_COMMANDS = {
 		resourcePositionals: {
 			incident: GET_INCIDENT_POSITIONALS,
 		},
+		resourceOperations: {
+			incident: {
+				operation: "resolveIncident",
+				positionals: { key: "incidentKey" },
+				render: (_result, input) => ({
+					kind: "success",
+					message: `Incident ${String(input.incidentKey)} resolved`,
+				}),
+			},
+		},
 	},
 
 	publish: {

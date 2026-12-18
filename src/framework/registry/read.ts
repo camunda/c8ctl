@@ -325,5 +325,11 @@ export const READ_COMMANDS = {
 			form: GET_FORM_POSITIONALS,
 			"cluster-variable": CLUSTER_VARIABLE_POSITIONALS,
 		},
+		resourceOperations: {
+			incident: {
+				operation: "getIncident",
+				positionals: { key: "incidentKey" },
+			},
+		},
 	},
 } satisfies Record<string, CommandDef>;

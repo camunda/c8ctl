@@ -3,6 +3,9 @@
  * the global and search flags used by every command module.
  */
 
+import type { ClusterOperation } from "../../services/index.ts";
+import type { CommandResult } from "../command-framework.ts";
+
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 export interface FlagDef {
@@ -64,6 +67,33 @@ export interface PositionalDef {
 	validate?: (value: string) => any;
 }
 
+/**
+ * A curated command backed by a generated operation (#1405): the command
+ * has no hand-written handler or service. The framework builds the
+ * operation's input from the positionals and flags, previews it with
+ * `callOperationRequest` for `--dry-run` and sends it with the generated
+ * cluster service (`callOperationByName`, i.e. `callOperation` for an
+ * operation named in the registry), with the CLI's client and tenant.
+ */
+export interface OperationCommandDef {
+	/** The SDK operation, e.g. `resolveIncident`. */
+	operation: ClusterOperation;
+	/** Positional name → operation input field (path parameters). */
+	positionals?: Readonly<Record<string, string>>;
+	/** Flag name → operation input field. */
+	flags?: Readonly<Record<string, string>>;
+	/** The `command` of the `--dry-run` preview. Default: `<verb> <resource>`. */
+	dryRunCommand?: string;
+	/**
+	 * Turn the operation's result into the command's output. Default: the
+	 * result as is (`{ kind: "get", data: result }`), which `--json` prints.
+	 */
+	render?: (
+		result: unknown,
+		input: Readonly<Record<string, unknown>>,
+	) => CommandResult;
+}
+
 export interface CommandDef {
 	description: string;
 	mutating: boolean;
@@ -115,6 +145,12 @@ export interface CommandDef {
 	resourceFlags?: Record<string, Record<string, FlagDef>>;
 	/** Per-resource positional argument schemas. Keys are canonical resource names. */
 	resourcePositionals?: Record<string, readonly PositionalDef[]>;
+	/**
+	 * Resources whose command is a generated operation (see
+	 * `OperationCommandDef`). Keys are canonical resource names; the
+	 * dispatch map gets their handlers from `operationCommandEntries()`.
+	 */
+	resourceOperations?: Record<string, OperationCommandDef>;
 	/** Verb aliases that dispatch to this command (e.g. "rm" → remove, "w" → watch). */
 	aliases?: string[];
 	/**
