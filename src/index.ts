@@ -493,16 +493,30 @@ async function main() {
 		// of treating its value as the command to describe. Reparse with the
 		// global options so values of global string flags (`--profile demo`)
 		// stay attached to their flag and never become the help topic.
-		const helpParsed = parseFlags({
-			args: stage1.rest,
-			options: {
-				...globalOptions(),
-				output: {
-					type: COMMAND_REGISTRY.help.flags.output.type,
-					multiple: true,
-				},
+		const helpOptions = {
+			...globalOptions(),
+			output: {
+				type: COMMAND_REGISTRY.help.flags.output.type,
+				multiple: true,
 			},
-		});
+		};
+		let helpParsed = parseFlags({ args: stage1.rest, options: helpOptions });
+		// `c8ctl help <extension> …` parses like `c8ctl <extension> … --help`:
+		// with the extension's own options, so `--operator` (and its value
+		// flags) mean the same in both help forms (#1504).
+		const helpExtension =
+			helpParsed.positionals[0] !== undefined
+				? findInstalledExtension(helpParsed.positionals[0])
+				: undefined;
+		if (helpExtension) {
+			helpParsed = parseFlags({
+				args: stage1.rest,
+				options: {
+					...analyzePluginFlags(extensionFlags(helpExtension)).options,
+					...helpOptions,
+				},
+			});
+		}
 		const rawOutput = helpParsed.values.output;
 		const outputs = Array.isArray(rawOutput) ? rawOutput : [];
 		if (outputs.length > 1) {
@@ -523,7 +537,11 @@ async function main() {
 		// Check if user wants help for a specific command (and resource:
 		// `c8ctl help search pi`, or `c8ctl help pi search`)
 		if (helpResource) {
-			await showCommandHelp(helpResource, helpWords, { topic: true });
+			await showCommandHelp(helpResource, helpWords, {
+				topic: true,
+				...(helpExtension &&
+					helpParsed.values.operator === true && { operator: true }),
+			});
 		} else {
 			showHelp();
 		}

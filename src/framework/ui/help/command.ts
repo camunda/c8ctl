@@ -377,7 +377,11 @@ export function showTopicPage(
 export async function showCommandHelp(
 	command: string,
 	words: readonly string[] = [],
-	options: { topic?: boolean } = {},
+	options: {
+		topic?: boolean;
+		/** List operator-audience extension operations too (`--operator`). */
+		operator?: boolean;
+	} = {},
 ): Promise<void> {
 	const logger = getLogger();
 	if (command === "cluster-api") {
@@ -396,7 +400,10 @@ export async function showCommandHelp(
 	}
 	const extension = findInstalledExtension(command);
 	if (extension) {
-		showExtensionHelp(logger, extension, { words });
+		showExtensionHelp(logger, extension, {
+			words,
+			...(options.operator && { operator: true }),
+		});
 		return;
 	}
 
