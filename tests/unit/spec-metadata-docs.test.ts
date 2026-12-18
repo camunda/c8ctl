@@ -46,4 +46,20 @@ describe("inlineRequestBodySchemas", () => {
 		);
 		assert.strictEqual(bodies.get("op"), vendor);
 	});
+
+	test("keys an operation without an operationId as the bundler does", () => {
+		const json = { type: "object" };
+		const bodies = inlineRequestBodySchemas({
+			paths: {
+				"/y/{id}": {
+					parameters: [],
+					put: {
+						requestBody: { content: { "application/json": { schema: json } } },
+					},
+				},
+			},
+		});
+		assert.strictEqual(bodies.get("put_/y/{id}"), json);
+		assert.strictEqual(bodies.size, 1);
+	});
 });

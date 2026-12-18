@@ -35,6 +35,17 @@ const schemaRef = (name: string): SpecJson => ({
 	$ref: `#/components/schemas/${name}`,
 });
 
+const HTTP_METHODS = new Set([
+	"get",
+	"put",
+	"post",
+	"delete",
+	"options",
+	"head",
+	"patch",
+	"trace",
+]);
+
 /**
  * The inline JSON request body schema of an operation in a raw spec
  * document, keyed by operation id. The bundler's metadata names only a
@@ -45,11 +56,16 @@ const schemaRef = (name: string): SpecJson => ({
 export function inlineRequestBodySchemas(spec: unknown): Map<string, SpecJson> {
 	const bodies = new Map<string, SpecJson>();
 	if (!isRecord(spec) || !isRecord(spec.paths)) return bodies;
-	for (const item of Object.values(spec.paths)) {
+	for (const [path, item] of Object.entries(spec.paths)) {
 		if (!isRecord(item)) continue;
-		for (const operation of Object.values(item)) {
-			if (!isRecord(operation) || typeof operation.operationId !== "string")
-				continue;
+		for (const [method, operation] of Object.entries(item)) {
+			if (!HTTP_METHODS.has(method) || !isRecord(operation)) continue;
+			// The bundler names an operation without an `operationId`
+			// `${method}_${path}`; key it the same way.
+			const operationId =
+				typeof operation.operationId === "string"
+					? operation.operationId
+					: `${method}_${path}`;
 			try {
 				let body: unknown = operation.requestBody;
 				for (
@@ -68,7 +84,7 @@ export function inlineRequestBodySchemas(spec: unknown): Map<string, SpecJson> {
 					types.find((m) => /^application\/(?:[\w.+-]+\+)?json\b/i.test(m));
 				const entry = media === undefined ? undefined : body.content[media];
 				if (isRecord(entry) && isRecord(entry.schema)) {
-					bodies.set(operation.operationId, entry.schema);
+					bodies.set(operationId, entry.schema);
 				}
 			} catch {
 				// An unresolvable body keeps the operation's plain metadata.
