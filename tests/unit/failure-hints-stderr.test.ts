@@ -1,32 +1,25 @@
 /**
- * #1450: in text mode, the hint printed with a failed command's error goes to
- * stderr like the error itself, so stdout stays empty (#1254).
+ * In text mode, the hint printed with a failed command's error goes to stderr
+ * like the error itself, so stdout stays empty for scripts and pipelines.
  */
 
 import assert from "node:assert";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, test } from "node:test";
 import { c8WithOptions } from "../utils/cli.ts";
 
-const DATA_DIR = (() => {
-	const dir = mkdtempSync(join(tmpdir(), "c8ctl-hints-stderr-"));
-	writeFileSync(
-		join(dir, "session.json"),
-		JSON.stringify({ outputMode: "text" }),
-	);
-	return dir;
-})();
-
+// Force text mode explicitly: an inherited C8CTL_OUTPUT_MODE would win over
+// the session file and switch the suite to JSON output.
 const textMode = (...args: string[]) =>
-	c8WithOptions({ env: { C8CTL_DATA_DIR: DATA_DIR } }, ...args);
+	c8WithOptions({ env: { C8CTL_OUTPUT_MODE: "text" } }, ...args);
 
-describe("failure hints go to stderr in text mode (#1450)", () => {
+describe("failure hints go to stderr in text mode", () => {
 	const cases: Array<{ args: string[]; hint: string }> = [
 		{ args: ["frobnicate"], hint: 'Run "c8 help" for usage information' },
 		{ args: ["which", "tenant"], hint: 'Run "c8 help" for usage information' },
-		{ args: ["open", "nosuchapp"], hint: "" },
+		{
+			args: ["open", "nosuchapp"],
+			hint: "Usage: c8 open <app> [--profile <name>]",
+		},
 		{
 			args: ["unload", "plugin", "no-such-plugin"],
 			hint: 'Run "c8ctl list plugins" to see installed plugins',
@@ -46,7 +39,7 @@ describe("failure hints go to stderr in text mode (#1450)", () => {
 			const result = await textMode(...args);
 			assert.strictEqual(result.status, 1, result.stderr);
 			assert.strictEqual(result.stdout, "");
-			if (hint) assert.ok(result.stderr.includes(hint), result.stderr);
+			assert.ok(result.stderr.includes(hint), result.stderr);
 		});
 	}
 });
