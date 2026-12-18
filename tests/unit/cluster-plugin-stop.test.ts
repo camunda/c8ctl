@@ -2882,6 +2882,63 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 		}
 	});
 
+	test("stopC8Run retry message keeps manual recovery for a pidfile-only survivor (#1457)", async () => {
+		const verifiedChild = spawn(process.execPath, ["-e", READY_THEN_IDLE], {
+			stdio: STARTED_STDIO,
+		});
+		// Tracked only by a c8run .process pidfile, with no start record.
+		const pidfileChild = spawn(process.execPath, ["-e", READY_THEN_IDLE], {
+			stdio: STARTED_STDIO,
+		});
+		const originalKill = process.kill;
+		try {
+			await Promise.all([
+				waitForChildStart(verifiedChild),
+				waitForChildStart(pidfileChild),
+			]);
+			assert.ok(verifiedChild.pid && pidfileChild.pid);
+			const pidfilePid = pidfileChild.pid;
+			const verifiedPid = verifiedChild.pid;
+			const versionDir = join(tempDir, "c8run-8.9", "c8run-8.9.5");
+			mkdirSync(versionDir, { recursive: true });
+			writeFileSync(join(versionDir, "camunda.process"), String(pidfilePid));
+			const verified = await liveSelfRecord({
+				pid: verifiedPid,
+				unverified: false,
+			});
+			plugin.writeRunningClusterRecord(tempDir, {
+				version: "8.9",
+				pids: [verifiedPid],
+				signatures: verified.signatures,
+			});
+			// The recorded PID refuses to die, so stop ends on a retry message.
+			process.kill = (pid: number, signal?: string | number) => {
+				if (Math.abs(pid) === verifiedPid && signal !== 0) return true;
+				return originalKill(pid, signal);
+			};
+			await assert.rejects(
+				plugin.stopC8Run({ cacheDir: tempDir, version: "8.9" }),
+				(error: Error) => {
+					assert.match(error.message, /Stop incomplete/);
+					assert.match(error.message, /c8ctl cluster stop/);
+					assert.match(
+						error.message,
+						new RegExp(
+							`Also still running: 1 c8run pidfile process with no c8ctl start record proving ownership \\(PID: ${pidfilePid}\\); verify and stop them manually: [^.]*\\b${pidfilePid}\\b`,
+						),
+					);
+					return true;
+				},
+			);
+		} finally {
+			process.kill = originalKill;
+			for (const child of [verifiedChild, pidfileChild]) {
+				if (child.pid && plugin.isPidAlive(child.pid))
+					process.kill(child.pid, "SIGKILL");
+			}
+		}
+	});
+
 	// #560 — a rolling `install` must refuse to replace a version's install dir
 	// while an instance started from it is still running (only the durable PID
 	// record, not a pidfile, may witness it). Otherwise the in-place upgrade
