@@ -1913,6 +1913,22 @@ describe("extension lifecycle through the CLI", () => {
 		assert.strictEqual(requests[0]?.url, "/api/invoices");
 	});
 
+	test("list --json never restores a credential in a dropped terminal sequence", async () => {
+		const link = `\u001b]8;;https://u:CANARY@other.example/\u0007x\u001b]8;;\u0007`;
+		const added = await run(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			FIXTURE,
+			"--base-url",
+			`http://127.0.0.1:${port}/api${link}`,
+		);
+		if (added.status !== 0) return; // rejected at add time: nothing stored
+		const listed = await ok("extension", "list", "--json");
+		assert.ok(!listed.stdout.includes("CANARY"), listed.stdout);
+	});
+
 	test("remove deletes the cache and the commands", async () => {
 		await ok("extension", "add", "billing", "--spec", FIXTURE);
 		const completion = await ok("completion", "bash");

@@ -154,10 +154,10 @@ function safeSummary(summary: ExtensionSummary): ExtensionSummary {
 }
 
 /**
- * `summary` for `--json`: a string with nothing to mask keeps its stored
- * value (JSON escapes control characters, so they cannot reach the
- * terminal); a string with a credential is redacted, which strips
- * terminal sequences first like every redaction.
+ * `summary` for `--json`: a string that is unchanged by sanitizing and
+ * redaction keeps its stored value; any other string is shown sanitized and
+ * redacted, never restored, since a terminal sequence the sanitizer dropped
+ * may itself carry a credential (an OSC 8 hyperlink target).
  */
 function jsonSummary(summary: ExtensionSummary): ExtensionSummary {
 	const keep = (
@@ -165,7 +165,8 @@ function jsonSummary(summary: ExtensionSummary): ExtensionSummary {
 		redacted: unknown,
 		stripped: unknown,
 	): unknown => {
-		if (typeof raw === "string") return redacted === stripped ? raw : redacted;
+		if (typeof raw === "string")
+			return redacted === stripped && stripped === raw ? raw : redacted;
 		if (
 			Array.isArray(raw) &&
 			Array.isArray(redacted) &&

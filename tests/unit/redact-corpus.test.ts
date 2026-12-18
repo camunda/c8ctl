@@ -373,6 +373,14 @@ describe("redaction corpus: review findings on https://github.com/camunda/c8ctl/
 		'see https://host/x?clientSecret="prefix CANARY"',
 		"see https://api.example/x?token=prefix@CANARY",
 		"see https://api.example/x?token=pre@fix&a=CANARY@host",
+		'https://u:prefix/" CANARY@host/x',
+		'{"url":"https://u:prefix/" CANARY@host/x"}',
+		"see https://u:CANARY://suffix@host/x",
+		`https://u:prefix/CANARY ${"x".repeat(260)}@host/x`,
+		`https://u:prefix/ ${"x".repeat(260)}CANARY@host/x`,
+		`https://u:prefix/CANARY ${"x".repeat(300)}`,
+		"https://u:123/CANARY suffix@host/x",
+		"https://u:123/x CANARY@host/x",
 	];
 	for (const input of leaks) {
 		test(`no CANARY survives: ${input.slice(0, 60)}`, () => {
@@ -385,8 +393,16 @@ describe("redaction corpus: review findings on https://github.com/camunda/c8ctl/
 
 	test("prose after a URL path and a port stays readable", () => {
 		assert.equal(
-			redactText("see https://host:8080/x then mail bob@example.com"),
-			"see https://host:8080/x then mail bob@example.com",
+			redactText("see https://host/x then mail bob@example.com"),
+			"see https://host/x then mail bob@example.com",
+		);
+		assert.equal(
+			redactText("see https://host:8080/x then more"),
+			"see https://host:8080/x then more",
+		);
+		assert.equal(
+			redactText(`see https://host:8080/x ${"y".repeat(300)} bob@example.com`),
+			`see https://host:8080/x ${"y".repeat(300)} bob@example.com`,
 		);
 		assert.equal(
 			redactText("https://u:pw@host/x and more"),

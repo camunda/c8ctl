@@ -403,10 +403,16 @@ const MAX_SPACED_USERINFO = 256;
  */
 function scanUrl(text: string, start: number, bare: boolean): UrlToken {
 	// A first segment shaped like `user:password` (a `:` not followed by a
-	// port) is userinfo: its password may contain `/`, `?`, `#` or
-	// whitespace, so neither a path nor whitespace ends the token before
-	// its `@` (fail closed).
-	const cred = looksLikeUserinfo(text, start);
+	// port) is userinfo: its password may contain `/`, `?`, `#`, `"`,
+	// `scheme://` or whitespace, so none of them ends the token before its
+	// `@` (fail closed), however far it is on the line. A first segment
+	// shaped like `host:port/` is ambiguous (`u:123/password`): it is
+	// userinfo when an `@` follows within `MAX_SPACED_USERINFO` characters.
+	const shape = userinfoShape(text, start);
+	const cred = shape === "userinfo";
+	const maybe = cred || shape === "port";
+	// The `:` that splits the userinfo (only searched when there is one).
+	const split = maybe ? text.indexOf(":", start) : -1;
 	let at = -1;
 	let query = -1;
 	let path = bare;
@@ -418,17 +424,32 @@ function scanUrl(text: string, start: number, bare: boolean): UrlToken {
 		if (isSpace(c)) {
 			// Past an `@` that followed whitespace, the next whitespace ends it.
 			if (space >= 0 && at > space) break;
-			if (path && !cred) break;
+			// Userinfo resolved before any whitespace: the URL ends here.
+			if (maybe && space < 0 && at >= start) break;
+			if (path && !maybe) break;
 			if (space < 0) space = i;
-			if (cred && i - space > MAX_SPACED_USERINFO) break;
 		}
-		if (cred && space >= 0 && at < space && i - space > MAX_SPACED_USERINFO) {
+		if (
+			!cred &&
+			maybe &&
+			space >= 0 &&
+			at < space &&
+			i - space > MAX_SPACED_USERINFO
+		) {
 			break;
 		}
+		// Inside unresolved userinfo, past its `:`, nothing but an `@`, a line
+		// break or the lookahead ends it.
+		const open = maybe && at < start && i > split;
 		// After the path, a `"` closing a JSON string ends the URL: the
 		// structure that follows is not part of it.
-		if (c === 34 /* " */ && path && closesJsonString(text, i)) break;
-		if (c === 58 /* : */ && i > start && text.startsWith("//", i + 1)) {
+		if (c === 34 /* " */ && path && !open && closesJsonString(text, i)) break;
+		if (
+			c === 58 /* : */ &&
+			i > start &&
+			!open &&
+			text.startsWith("//", i + 1)
+		) {
 			if (urlSchemeStart(text, i) >= 0) break;
 		}
 		if (c === 64 /* @ */) at = i;
@@ -438,11 +459,11 @@ function scanUrl(text: string, start: number, bare: boolean): UrlToken {
 			if (query < 0) query = i;
 		}
 	}
-	if (cred && space >= 0 && at < space) {
-		// No `@` followed the whitespace within reach: the token ends at the
-		// whitespace, and a userinfo-shaped first segment without an `@` is
-		// masked as a whole (fail closed: it may be a password).
-		if (at < start) at = firstSegmentEnd(text, start, space);
+	if (maybe && space >= 0 && at < space) {
+		// No `@` followed the whitespace: the token ends at the whitespace.
+		// Userinfo without an `@` is masked up to it as a whole (fail
+		// closed: it may be a password); a `host:port` stays readable.
+		if (at < start) at = cred ? space : -1;
 		return {
 			start,
 			at,
@@ -453,7 +474,7 @@ function scanUrl(text: string, start: number, bare: boolean): UrlToken {
 	// Whitespace before the first `/` belongs to the token only when an `@`
 	// follows it within `MAX_SPACED_USERINFO` characters: otherwise the URL
 	// ended at the whitespace (a long line of prose is not a password).
-	if (!cred && space >= 0 && at > space && at - start > MAX_SPACED_USERINFO) {
+	if (!maybe && space >= 0 && at > space && at - start > MAX_SPACED_USERINFO) {
 		at = text.lastIndexOf("@", space);
 		if (at < start) at = -1;
 		return { start, at, query: -1, end: space };
@@ -462,18 +483,17 @@ function scanUrl(text: string, start: number, bare: boolean): UrlToken {
 	return { start, at, query, end: i };
 }
 
-/** Where the first segment (`user:password`) at `start` ends. */
-function firstSegmentEnd(text: string, start: number, limit: number): number {
-	let i = start;
-	while (i < limit && !"/\\?#@".includes(text[i])) i++;
-	return i;
-}
-
 /**
- * Whether the authority at `start` begins `user:password`: a `:` before the
- * first `/`, `\\`, `?`, `#`, `@` or whitespace, not followed by a port.
+ * The shape of the authority at `start`: `userinfo` when it begins
+ * `user:password` (a `:` before the first `/`, `\\`, `?`, `#`, `@` or
+ * whitespace, not followed by a port), `port` when the `:` is followed by
+ * digits and a `/`, `\\`, `?` or `#` (`host:8080/…`, or `u:123/password`),
+ * else none.
  */
-function looksLikeUserinfo(text: string, start: number): boolean {
+function userinfoShape(
+	text: string,
+	start: number,
+): "userinfo" | "port" | undefined {
 	for (let i = start; i < text.length; i++) {
 		const c = text.charCodeAt(i);
 		if (
@@ -484,7 +504,7 @@ function looksLikeUserinfo(text: string, start: number): boolean {
 			c === 35 ||
 			c === 64
 		) {
-			return false;
+			return undefined;
 		}
 		if (c === 58 /* : */) {
 			let j = i + 1;
@@ -494,16 +514,16 @@ function looksLikeUserinfo(text: string, start: number): boolean {
 				text.charCodeAt(j) <= 57
 			)
 				j++;
-			if (j === text.length) return false;
+			if (j === text.length) return undefined;
 			const n = text.charCodeAt(j);
-			// `host:8080/…` or `host:8080` then whitespace is a port.
-			return !(
-				j > i + 1 &&
-				(isSpace(n) || n === 47 || n === 92 || n === 63 || n === 35)
-			);
+			if (j > i + 1 && isSpace(n)) return undefined;
+			// `host:8080/…` is a port, or a password starting with digits.
+			if (j > i + 1 && (n === 47 || n === 92 || n === 63 || n === 35))
+				return "port";
+			return "userinfo";
 		}
 	}
-	return false;
+	return undefined;
 }
 
 /** Whether the `"` at `i` is followed by JSON structure or the end. */
