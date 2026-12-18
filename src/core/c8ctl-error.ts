@@ -46,6 +46,8 @@ export const C8CTL_ERROR_CODES = {
 	forbidden: "The credentials lack the permission (HTTP 403).",
 	"payload-too-large": "The request exceeds the cluster's size limit (413).",
 	"not-found": "The requested resource does not exist (HTTP 404).",
+	"outcome-unknown":
+		"A create (deployment, process instance, message, signal) was sent but its answer was lost (HTTP 502/504 or a dropped connection): it may have been applied. Check before retrying (see details.operationId, details.attempts).",
 	"request-rejected": "The cluster rejected the request (see problem).",
 	"deployment-rejected": "The cluster rejected the deployment (see problem).",
 	"incomplete-deployment":
