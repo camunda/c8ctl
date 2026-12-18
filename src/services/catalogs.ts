@@ -665,21 +665,6 @@ async function fetchInto(
 }
 
 /**
- * The spec document in `specDir`, for the request bodies the bundler's
- * metadata leaves out (inline schemas). Unreadable: none.
- */
-function readBundledSpec(specDir: string): unknown {
-	try {
-		return parseYaml(readFileSync(join(specDir, "rest-api.yaml"), "utf8"), {
-			maxAliasCount: 10_000,
-			logLevel: "error",
-		});
-	} catch {
-		return undefined;
-	}
-}
-
-/**
  * Bundle the spec in `specDir` into catalogue operations. The bundler
  * reports progress on the console and has no logger option: its lines are
  * captured and passed to the host as `notice` events, never printed.
@@ -690,13 +675,14 @@ async function bundleOperations(
 	fromCluster: boolean,
 ): Promise<{ specHash: string; operations: ApiSpecOperation[] }> {
 	const { bundle } = await bundler();
+	let spec: unknown;
 	let metadata: {
 		specHash: string;
 		operations: readonly unknown[];
 		schemas?: Readonly<Record<string, unknown>>;
 	};
 	try {
-		({ metadata } = await withConsoleCaptured(
+		({ metadata, spec } = await withConsoleCaptured(
 			(message) => emit(ctx, { type: "notice", message }),
 			// A cluster's spec is springdoc's rendering, whose inline schemas
 			// can match several components. The catalogue uses operation
@@ -737,7 +723,9 @@ async function bundleOperations(
 		operations: withSpecMetadataDocs(
 			operations,
 			metadata.schemas,
-			readBundledSpec(specDir),
+			// The bundled spec, not the entry file: a split spec's path items
+			// are `$ref`s into other files, which only the bundle resolves.
+			spec,
 		),
 	};
 }

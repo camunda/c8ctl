@@ -1,0 +1,49 @@
+/**
+ * Inline request bodies: the schema read for body field flags is the one
+ * requests are sent with.
+ */
+
+import assert from "node:assert";
+import { describe, test } from "node:test";
+import { inlineRequestBodySchemas } from "../../src/utils/command-local/spec-metadata-docs.ts";
+
+function specWith(content: Record<string, unknown>): unknown {
+	return {
+		paths: { "/x": { post: { operationId: "op", requestBody: { content } } } },
+	};
+}
+
+describe("inlineRequestBodySchemas", () => {
+	test("prefers application/json over a vendor JSON type listed first", () => {
+		const json = { type: "object", properties: { real: {} } };
+		const bodies = inlineRequestBodySchemas(
+			specWith({
+				"application/vnd.widgets+json": { schema: { type: "object" } },
+				"application/json": { schema: json },
+			}),
+		);
+		assert.strictEqual(bodies.get("op"), json);
+	});
+
+	test("matches application/json with parameters", () => {
+		const json = { type: "object" };
+		const bodies = inlineRequestBodySchemas(
+			specWith({
+				"application/problem+json": { schema: { type: "string" } },
+				"application/json; charset=utf-8": { schema: json },
+			}),
+		);
+		assert.strictEqual(bodies.get("op"), json);
+	});
+
+	test("falls back to a vendor JSON type when there is no application/json", () => {
+		const vendor = { type: "object" };
+		const bodies = inlineRequestBodySchemas(
+			specWith({
+				"text/plain": { schema: { type: "string" } },
+				"application/vnd.widgets+json": { schema: vendor },
+			}),
+		);
+		assert.strictEqual(bodies.get("op"), vendor);
+	});
+});

@@ -351,7 +351,7 @@ describe("API catalog refresh", () => {
 		);
 	});
 
-	test("an inline request body gets body field flags and field versions (#1442)", async () => {
+	test("an inline request body gets body field flags and field versions", async () => {
 		const inlineSpec = join(dir, "rest-api-inline.yaml");
 		const spec = readFileSync(FIXTURE, "utf8")
 			.replace(
@@ -1223,7 +1223,7 @@ describe("API catalog refresh", () => {
 					);
 				}
 			}
-			// The served spec inlines every request body (#1442): the body
+			// The served spec inlines every request body: the body
 			// fields still become flags, with their minimum versions.
 			const jobs = operations.find((o) => o.operationId === "searchJobs");
 			const names = jobs?.requestBodyFields?.map((f) => f.name) ?? [];

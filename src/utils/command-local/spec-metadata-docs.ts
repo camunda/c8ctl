@@ -60,9 +60,12 @@ export function inlineRequestBodySchemas(spec: unknown): Map<string, SpecJson> {
 					body = specPointer(spec, body.$ref);
 				}
 				if (!isRecord(body) || !isRecord(body.content)) continue;
-				const media = Object.keys(body.content).find((m) =>
-					/^application\/(?:[\w.+-]+\+)?json\b/i.test(m),
-				);
+				// Requests send `application/json`: prefer its schema over a
+				// vendor JSON media type listed before it.
+				const types = Object.keys(body.content);
+				const media =
+					types.find((m) => /^application\/json\s*(?:;|$)/i.test(m)) ??
+					types.find((m) => /^application\/(?:[\w.+-]+\+)?json\b/i.test(m));
 				const entry = media === undefined ? undefined : body.content[media];
 				if (isRecord(entry) && isRecord(entry.schema)) {
 					bodies.set(operation.operationId, entry.schema);
