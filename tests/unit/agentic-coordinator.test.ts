@@ -1216,6 +1216,7 @@ function fixture(subject: "issue" | "pr" = "issue") {
 					"Lint",
 					"Typecheck",
 					"Build",
+					"Coverage ratchet",
 					...[22, 24, 26].flatMap((node) =>
 						["ubuntu-latest", "macos-latest", "windows-latest"].flatMap((os) =>
 							[1, 2, 3, 4, 5, 6].map(
