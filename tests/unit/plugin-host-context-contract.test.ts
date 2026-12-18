@@ -295,7 +295,7 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 			tenant: "env-tenant",
 			label: "a trailing valueless --profile",
 		},
-		// #1443: a combined short plugin flag whose value contains `v` must
+		// A combined short plugin flag whose value contains `v` must
 		// not let the global -v swallow the following --profile.
 		{
 			args: ["echo-tenant", "-ldev", "--profile", "p0"],
