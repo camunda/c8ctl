@@ -177,6 +177,37 @@ const FREE_TEXT: readonly Row[] = [
 		expected: "CAMUNDA_CLIENT_SECRET=*** next",
 		source: "#1427: environment-style assignment",
 	},
+	// Review round 5 (https://github.com/camunda/c8ctl/pull/1543).
+	{
+		input: "https://u:pa\nss@host.example/x",
+		expected: "https://***@host.example/x",
+		source: "#1543: line break inside URL userinfo (WHATWG drops it)",
+	},
+	{
+		input: "https://u:pa\nss more",
+		expected: "https://***\nss more",
+		source: "#1543: unresolved userinfo masked up to a line break",
+	},
+	{
+		input: "https://u:prefix first@mid CANARY@host.example/x",
+		expected: "https://***@host.example/x",
+		source: "#1543: earlier @ after whitespace does not end the userinfo",
+	},
+	{
+		input: "see https://host.example/x?password:CANARY",
+		expected: "see https://host.example/x?password:***",
+		source: "#1543: colon assignment inside a query",
+	},
+	{
+		input: "see https://host.example/x?q=clientSecret=CANARY",
+		expected: "see https://host.example/x?q=clientSecret=***",
+		source: "#1543: secret assignment nested in a query value",
+	},
+	{
+		input: "https://host.example/x?password=abc&page=2",
+		expected: "https://host.example/x?password=***&page=2",
+		source: "#1543: a secret parameter keeps later parameters readable",
+	},
 ];
 
 /** Rule 1: a single known URL value. */

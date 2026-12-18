@@ -428,10 +428,30 @@ function scanUrl(
 	let i = start;
 	for (; i < text.length; i++) {
 		const c = text.charCodeAt(i);
-		if (c === 10 || c === 13) break;
+		if (c === 10 || c === 13) {
+			// The WHATWG parser drops line breaks inside a URL, so unresolved
+			// userinfo may continue on the next line: when an `@` follows
+			// within `MAX_SPACED_USERINFO` characters, keep scanning (as for
+			// whitespace); otherwise mask it up to the break (fail closed).
+			if (!cred || at >= start) break;
+			const limit = Math.min(text.length, i + 1 + MAX_SPACED_USERINFO);
+			const next = text.indexOf("@", i + 1);
+			if (next < 0 || next >= limit) {
+				at = i;
+				break;
+			}
+			if (space < 0) space = i;
+			extended = true;
+			continue;
+		}
 		if (isSpace(c)) {
-			// Past an `@` that followed whitespace, the next whitespace ends it.
-			if (space >= 0 && at > space) break;
+			// Past an `@` that followed whitespace, the next whitespace ends
+			// it, unless another `@` follows within the lookahead budget (a
+			// password may contain several `@` and whitespace: fail closed).
+			if (space >= 0 && at > space) {
+				const next = nextAt[i];
+				if (!cred || next < 0 || next - start > MAX_SPACED_USERINFO) break;
+			}
 			// Userinfo resolved before any whitespace: the URL ends here.
 			if (maybe && space < 0 && at >= start) {
 				const next = nextAt[i];
@@ -756,6 +776,11 @@ export function redactText(
 	// readable. Both lists are sorted by start: one linear pass.
 	// A quote between the `?` and the value means the value is not part of
 	// the query (compact JSON after a URL), so the assignment rule applies.
+	// Only an assignment whose value is a secret parameter's value is left
+	// to the parameter rule (`?password=…`); any other assignment in a query
+	// (`?password:…`, `?q=clientSecret=…`) keeps its own span.
+	const paramSpans = secretParamSpans(clean);
+	const paramStarts = new Set(paramSpans.map((p) => p.start));
 	let q = 0;
 	let quote = -1;
 	let scanned = 0;
@@ -771,6 +796,7 @@ export function redactText(
 		if (
 			first !== '"' &&
 			first !== "'" &&
+			paramStarts.has(span.start) &&
 			q < queries.length &&
 			queries[q].start <= span.start &&
 			quote < queries[q].start
@@ -782,7 +808,7 @@ export function redactText(
 	// Secret query values are found on the original text too, so an `@` in
 	// a value cannot hide its `token=` name behind a userinfo span: the two
 	// spans overlap and are masked together.
-	spans.push(...secretParamSpans(clean));
+	spans.push(...paramSpans);
 	return maskSecretParams(applyRedactionSpans(clean, spans), false);
 }
 
