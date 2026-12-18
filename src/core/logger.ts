@@ -536,7 +536,7 @@ export function sortTableData<T extends Record<string, unknown>>(
 
 	const direction = sortOrder === "desc" ? -1 : 1;
 
-	// Total order (#1444): null/undefined always last; otherwise numeric
+	// Total order: null/undefined always last; otherwise numeric
 	// values (finite, non-blank) before non-numeric ones, numbers by value,
 	// text by code unit. Ties keep input order (Array.prototype.sort is stable).
 	const rank = (v: unknown): { n: number } | { s: string } => {

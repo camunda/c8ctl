@@ -943,7 +943,7 @@ describe("sortTableData", () => {
 	});
 });
 
-describe("sortTableData total order (#1444)", () => {
+describe("sortTableData total order", () => {
 	const logger = new Logger();
 	const perms = [
 		["10", "9", "8-rc"],
