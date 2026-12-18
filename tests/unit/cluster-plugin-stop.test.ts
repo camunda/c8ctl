@@ -859,8 +859,14 @@ describe("Cluster Plugin – stopC8Run", () => {
 				);
 
 				assert.strictEqual(existsSync(stopStarted), true);
+				// The test spawned these processes, so after c8run's stop signals them
+				// they stay zombies until this process reaps them, and a zombie still
+				// answers `kill(pid, 0)`. Wait for the reap instead of asserting at once.
 				for (const pid of pids) {
-					assert.strictEqual(plugin.isPidAlive(pid), false);
+					assert.ok(
+						await pollUntil(async () => !plugin.isPidAlive(pid), 5000, 25),
+						`process ${pid} must be stopped`,
+					);
 				}
 				assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
 			} finally {
