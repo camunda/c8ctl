@@ -42,6 +42,25 @@ describe("skip-count ratchet", () => {
 		);
 	});
 
+	test("counts getter and method options", () => {
+		assert.strictEqual(
+			countSkipSites('test("x", { get skip() { return true } }, () => {});'),
+			1,
+		);
+		assert.strictEqual(
+			countSkipSites('test("x", { get todo() { return true } }, () => {});'),
+			1,
+		);
+		assert.strictEqual(
+			countSkipSites('test("x", { skip() { return true } }, () => {});'),
+			1,
+		);
+		assert.strictEqual(
+			countSkipSites('test("x", { "todo"() { return true } }, () => {});'),
+			1,
+		);
+	});
+
 	test("counts shorthand options", () => {
 		assert.strictEqual(
 			countSkipSites(

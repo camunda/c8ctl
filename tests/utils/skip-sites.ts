@@ -402,7 +402,9 @@ export function countSkipSites(
 			for (const member of node.properties) {
 				if (
 					(ts.isPropertyAssignment(member) ||
-						ts.isShorthandPropertyAssignment(member)) &&
+						ts.isShorthandPropertyAssignment(member) ||
+						ts.isGetAccessorDeclaration(member) ||
+						ts.isMethodDeclaration(member)) &&
 					(optionPropertyName(member.name) === "skip" ||
 						optionPropertyName(member.name) === "todo")
 				) {
