@@ -153,7 +153,7 @@ describe("an explicitly empty --dateField= is rejected", () => {
 	});
 });
 
-describe("incidents honour --dateField (https://github.com/camunda/c8ctl/issues/1449)", () => {
+describe("incident request builders validate dateField", () => {
 	const builders = { listIncidentsRequest, searchIncidentsRequest } as const;
 	for (const [name, build] of Object.entries(builders)) {
 		for (const dateField of ["", " "]) {
