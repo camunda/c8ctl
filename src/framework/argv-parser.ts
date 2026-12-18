@@ -160,8 +160,12 @@ function protectFlagLikeValues({
 	options: ParseOptions;
 }): string[] {
 	const out = [...args];
+	// Mirrors Node's `parseArgs`: an explicit `short` alias wins, otherwise a
+	// single-character option name (`x: { type: "string" }`) is its own short
+	// form (`-xdev` is `x = "dev"`).
 	const nameForShort = (char: string): string | undefined =>
-		Object.entries(options).find(([, o]) => o.short === char)?.[0];
+		Object.entries(options).find(([, o]) => o.short === char)?.[0] ??
+		(Object.hasOwn(options, char) ? char : undefined);
 	for (let i = 0; i < out.length - 1; i++) {
 		const token = out[i];
 		if (token === "--") break;
