@@ -1,5 +1,5 @@
 /**
- * Golden output of `get incident` and `resolve incident` (#1405).
+ * Golden output of `get incident` and `resolve incident`.
  *
  * Both commands are generated operations declared in the registry
  * (`resourceOperations`). Their text, `--json` and `--dry-run` output, and
@@ -94,6 +94,9 @@ function run(mode: "text" | "json", ...args: string[]) {
 				CAMUNDA_BASE_URL: baseUrl,
 				CAMUNDA_AUTH_STRATEGY: "NONE",
 				C8CTL_DATA_DIR: mode === "text" ? TEXT_DIR : JSON_DIR,
+				// The env var overrides the session's output mode; clear it so
+				// these cases exercise the saved session mode.
+				C8CTL_OUTPUT_MODE: undefined,
 			},
 		},
 		...args,

@@ -68,7 +68,7 @@ export interface PositionalDef {
 }
 
 /**
- * A curated command backed by a generated operation (#1405): the command
+ * A curated command backed by a generated operation: the command
  * has no hand-written handler or service. The framework builds the
  * operation's input from the positionals and flags, previews it with
  * `callOperationRequest` for `--dry-run` and sends it with the generated

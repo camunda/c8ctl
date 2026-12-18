@@ -905,7 +905,7 @@ export function defineServiceCommand<
  * The input of an operation command: each declared positional and flag
  * that was given, under its operation input field.
  */
-function operationInputOf(
+export function operationInputOf(
 	def: OperationCommandDef,
 	flags: Readonly<Record<string, unknown>>,
 	args: Readonly<Record<string, unknown>>,
