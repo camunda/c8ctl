@@ -125,7 +125,40 @@ export function matchesParsedPattern(
 	path: string,
 	{ globs }: ParsedPattern,
 ): boolean {
-	return globs.some((g) => matchesGlob(path, g));
+	return globs.some((g) => matchesGlob(path, unescapePatternClasses(g)));
+}
+
+/**
+ * Rewrites every bracket class with escaped members (`[a\\-z]`) in a glob
+ * into the form `matchesGlob` reads as intended (see `unescapeClass`), so
+ * `deployResources` reads classes as `.c8ignore` and git do. Escapes outside
+ * a class are kept as written.
+ */
+export function unescapePatternClasses(pattern: string): string {
+	if (!pattern.includes("\\")) return pattern;
+	return pattern
+		.split("/")
+		.map((segment) => {
+			let out = "";
+			for (let i = 0; i < segment.length; i++) {
+				const c = segment[i];
+				if (c === "\\" && i + 1 < segment.length) {
+					out += c + segment[++i];
+				} else if (c === "[") {
+					const close = classEnd(segment, i);
+					if (close === -1) {
+						out += c;
+						continue;
+					}
+					out += unescapeClass(segment.slice(i, close + 1));
+					i = close;
+				} else {
+					out += c;
+				}
+			}
+			return out;
+		})
+		.join("/");
 }
 
 function matchesPatternEntry(

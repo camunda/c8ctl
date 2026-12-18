@@ -50,6 +50,7 @@ import {
 	matchesParsedPattern,
 	type ParsedPattern,
 	parsePattern,
+	unescapePatternClasses,
 } from "./ignore.ts";
 
 /** Name of the descriptor field. */
@@ -289,7 +290,10 @@ function globCouldMatchBelow(
 				step(d, g + 1) || (!dirSegments[d].startsWith(".") && step(d + 1, g))
 			);
 		}
-		return matchesGlob(dirSegments[d], seg) && step(d + 1, g + 1);
+		return (
+			matchesGlob(dirSegments[d], unescapePatternClasses(seg)) &&
+			step(d + 1, g + 1)
+		);
 	};
 	return step(0, 0);
 }
