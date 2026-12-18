@@ -1229,17 +1229,23 @@ export function npmPlannedRemovals(
 			],
 			stdout: true,
 		}).stdout;
-	} catch {
+	} catch (error) {
+		// A capture failure (the report outgrew the buffer) says nothing about
+		// the real operation, which runs with inherited stdio.
+		if (isRecord(error) && error.code === "ENOBUFS") return "unknown";
 		return undefined;
 	}
+	// npm succeeded, so the real operation can too: a report that is missing
+	// (`loglevel=silent` suppresses it) or unreadable cannot confirm any copy
+	// survives.
 	let report: unknown;
 	try {
 		const start = stdout.indexOf("{");
 		report = JSON.parse(start < 0 ? stdout : stdout.slice(start));
 	} catch {
-		return undefined;
+		return "unknown";
 	}
-	if (!isRecord(report)) return undefined;
+	if (!isRecord(report)) return "unknown";
 	// npm 10 reports only counts (`removed: 1`, `changed: 1`), not which
 	// packages: a count with no path list cannot confirm any copy survives.
 	for (const [list, count] of [
@@ -1361,7 +1367,10 @@ function lockMatchesDisk(
 				// records, and may prune what that copy depended on.
 				(typeof request === "string" &&
 					(!installedSatisfies(manifest, request) ||
-						!tagLockedRemotely(request, locked)))
+						// Only a registry request is answered by a registry
+						// tarball; a literal remote request is checked against
+						// its exact source below.
+						(isRegistrySpec(request) && !tagLockedRemotely(request, locked))))
 			)
 				return false;
 			// npm also checks an archive, URL, Git or path request against the

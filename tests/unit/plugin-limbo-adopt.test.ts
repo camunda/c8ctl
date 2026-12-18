@@ -731,6 +731,9 @@ describe("limbo plugins are adopted (#1049)", {
 			true,
 		],
 		["npm's count-only report (npm 10) removes nothing", "count-none", false],
+		["npm's dry run succeeds with no report (loglevel=silent)", "empty", true],
+		["npm's dry run succeeds with an unreadable report", "garbage", true],
+		["npm's dry run report exceeds 1 MiB and removes it", "large-remove", true],
 	] as const) {
 		ltest(`store guard: ${label}`, posixOnly, async () => {
 			const dep = "c8ctl-plugin-hoisted-dep";
@@ -767,7 +770,23 @@ describe("limbo plugins are adopted (#1049)", {
 			const binDir = join(dataDir(), "dry-run-npm-bin");
 			mkdirSync(binDir, { recursive: true });
 			const reportFile = join(dataDir(), "dry-run.json");
-			writeFileSync(reportFile, JSON.stringify(report));
+			writeFileSync(
+				reportFile,
+				plan === "empty"
+					? ""
+					: plan === "garbage"
+						? "not json"
+						: plan === "large-remove"
+							? JSON.stringify({
+									add: Array.from({ length: 20000 }, (_, i) => ({
+										name: `pad-${i}`,
+										version: "1.0.0",
+										path: `${"x".repeat(60)}-${i}`,
+									})),
+									remove: [{ name: dep, version: "1.0.0", path: depPath }],
+								})
+							: JSON.stringify(report),
+			);
 			const log = join(dataDir(), "npm-args.log");
 			const stub = join(binDir, "npm");
 			writeFileSync(
@@ -1115,6 +1134,22 @@ describe("limbo plugins are adopted (#1049)", {
 			lockfile: true,
 			lockDepRange: "file:../hoisted-dep",
 			depResolved: "file:../hoisted-dep",
+			blocks: true,
+		},
+		{
+			label:
+				"is kept when the dependency was locked from the requested SHA-pinned Git source",
+			lockfile: true,
+			lockDepRange: "git+https://example.com/org/dep.git#0123456789abcdef",
+			depResolved: "git+https://example.com/org/dep.git#0123456789abcdef",
+			blocks: false,
+		},
+		{
+			label:
+				"still blocks when the dependency was locked from another Git commit",
+			lockfile: true,
+			lockDepRange: "git+https://example.com/org/dep.git#0123456789abcdef",
+			depResolved: "git+https://example.com/org/dep.git#fedcba9876543210",
 			blocks: true,
 		},
 	];
