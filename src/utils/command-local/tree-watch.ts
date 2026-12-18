@@ -449,20 +449,27 @@ export function watchTree(
 	 * and report it if it cannot be resolved or watched. `announce` emits an
 	 * event for every file found, for folders that appeared while watching.
 	 */
+	/**
+	 * A folder or entry that vanished (or is a dangling symlink) is removed,
+	 * not broken: nothing to watch, no warning and no recovery (#1446).
+	 * Returns false for any other error.
+	 */
+	const gone = (path: string, error: unknown): boolean => {
+		const code = errorCode(error);
+		if (code !== "ENOENT" && code !== "ENOTDIR") return false;
+		clearBad(path);
+		unwatchLink(path);
+		watchDanglingLink(path);
+		return true;
+	};
+
 	const addEntry = (path: string, announce: boolean): void => {
 		if (closed) return;
 		let isDir: boolean;
 		try {
 			isDir = statSync(path).isDirectory();
 		} catch (error) {
-			const code = errorCode(error);
-			// Gone, or a dangling symlink: nothing to watch.
-			if (code === "ENOENT" || code === "ENOTDIR") {
-				clearBad(path);
-				unwatchLink(path);
-				watchDanglingLink(path);
-				return;
-			}
+			if (gone(path, error)) return;
 			markBad(path, error);
 			return;
 		}
@@ -483,7 +490,7 @@ export function watchTree(
 			real = realpathSync(dir);
 		} catch (error) {
 			if (dir === root) throw error;
-			markBad(dir, error);
+			if (!gone(dir, error)) markBad(dir, error);
 			return;
 		}
 		// A symlink to one of its own ancestors is a cycle: do not follow it.
@@ -502,7 +509,7 @@ export function watchTree(
 			);
 		} catch (error) {
 			if (dir === root) throw error;
-			markBad(dir, error);
+			if (!gone(dir, error)) markBad(dir, error);
 			return;
 		}
 		watcher.on("error", (error) => {
@@ -544,7 +551,7 @@ export function watchTree(
 			watchers.delete(dir);
 			realDirs.delete(dir);
 			dirInodes.delete(dir);
-			markBad(dir, error);
+			if (!gone(dir, error)) markBad(dir, error);
 			return;
 		}
 		for (const name of entries) addEntry(join(dir, name), announce);
