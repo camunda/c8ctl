@@ -188,6 +188,9 @@ function protectFlagLikeValues({
 					isKnownFlagToken({ token: out[i + 1], options })
 				) {
 					out[i] = `${token}${NO_VALUE}`;
+				} else if (c === token.length - 1) {
+					// The next token is this flag's value: never rewrite it.
+					i++;
 				}
 				break;
 			}
@@ -196,6 +199,10 @@ function protectFlagLikeValues({
 		if (name === undefined || options[name]?.type !== "string") continue;
 		if (isKnownFlagToken({ token: out[i + 1], options })) {
 			out[i] = `--${name}=${NO_VALUE}`;
+		} else {
+			// The next token is consumed as this flag's value (`--profile -5v`):
+			// skip it so it is not itself scanned and rewritten as a flag.
+			i++;
 		}
 	}
 	return out;

@@ -312,6 +312,22 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 			tenant: "p0-tenant",
 			label: "-lx before --profile",
 		},
+		// A dash-prefixed value consumed by a string flag is not rescanned.
+		{
+			args: ["echo-tenant", "--profile", "-5v"],
+			tenant: "negv-tenant",
+			label: "a profile named -5v",
+		},
+		{
+			args: ["echo-tenant", "--label", "-dev", "--profile", "p0"],
+			tenant: "p0-tenant",
+			label: "--label -dev before --profile",
+		},
+		{
+			args: ["echo-tenant", "-l", "-dev", "--profile", "p0"],
+			tenant: "p0-tenant",
+			label: "-l -dev before --profile",
+		},
 	]) {
 		test(`import-time profile matches the final parse for ${label}`, async () => {
 			writeFileSync(
@@ -327,6 +343,11 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 							name: "-5",
 							baseUrl: "http://neg-cluster/v2",
 							defaultTenantId: "neg-tenant",
+						},
+						{
+							name: "-5v",
+							baseUrl: "http://negv-cluster/v2",
+							defaultTenantId: "negv-tenant",
 						},
 					],
 				}),
