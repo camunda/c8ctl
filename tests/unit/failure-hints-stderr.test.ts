@@ -32,6 +32,11 @@ describe("failure hints go to stderr in text mode", () => {
 			args: ["downgrade", "plugin", "no-such-plugin", "1.0.0"],
 			hint: 'Run "c8ctl list plugins" to see installed plugins',
 		},
+		// Handled by the bundled Modeler plugin before the core fallback. The
+		// no-action case prints the plugin's own usage, which the core never
+		// prints, so it also proves the plugin is loaded for the `frob` case.
+		{ args: ["modeler"], hint: "Available commands:\n  install" },
+		{ args: ["modeler", "frob"], hint: 'Run "c8 help" for usage information' },
 	];
 
 	for (const { args, hint } of cases) {
