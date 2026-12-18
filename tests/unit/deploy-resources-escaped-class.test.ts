@@ -138,4 +138,40 @@ describe("deployResources: escaped classes in directory segments", () => {
 		).sort();
 		assert.deepStrictEqual(got, expected);
 	});
+
+	for (const [pattern, files] of [
+		[
+			"{other,[a,b\\-]}/main.bpmn",
+			["b-]/main.bpmn", "-/main.bpmn", "other/main.bpmn"],
+		],
+		[
+			"{other,[a\\,b]}/main.bpmn",
+			[
+				"[a/main.bpmn",
+				"b]/main.bpmn",
+				",/main.bpmn",
+				"a/main.bpmn",
+				"other/main.bpmn",
+			],
+		],
+	] as const) {
+		test(`pruning keeps every folder ${pattern} selects`, async () => {
+			const selector = compileDeployResources([pattern]);
+			const expected = files.filter((f) => selector.selects(f)).sort();
+			assert.ok(expected.length > 1, `expected ${expected.join(" ")}`);
+			for (const f of expected) {
+				assert.ok(selector.couldSelectUnder(dirname(f)), `prunes ${f}`);
+				assert.ok(
+					!compileDeployResources(["**/*.bpmn", "!*/", pattern]).excludesFolder(
+						dirname(f),
+					),
+					`excludes ${f}`,
+				);
+			}
+			const got = (
+				await resolveDeployResources(project([...files]), [pattern])
+			).sort();
+			assert.deepStrictEqual(got, expected);
+		});
+	}
 });

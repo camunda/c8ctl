@@ -339,6 +339,29 @@ function expandBraces(glob: string): string[] {
 	return [glob];
 }
 
+/**
+ * Brace-expand a glob for reachability checks. A glob with a bracket class
+ * inside a brace group is returned unexpanded: the native matcher splits
+ * such a group on commas inside the class (`{x,[a,b\\-]}` selects `b-]`), so
+ * pruning can't mirror it and {@link globReachesBelow} assumes it reaches.
+ */
+function expandForReach(glob: string): string[] {
+	return hasClassInBraceGroup(glob) ? [glob] : expandBraces(glob);
+}
+
+/** Whether a `[` appears inside a `{…}` group of the glob. */
+function hasClassInBraceGroup(glob: string): boolean {
+	let depth = 0;
+	for (let i = 0; i < glob.length; i++) {
+		const ch = glob[i];
+		if (ch === "\\") i++;
+		else if (ch === "{") depth++;
+		else if (ch === "}" && depth > 0) depth--;
+		else if (ch === "[" && depth > 0) return true;
+	}
+	return false;
+}
+
 /** Split a brace body on its top-level commas. */
 function splitTopLevel(body: string): string[] {
 	const parts: string[] = [];
@@ -410,6 +433,8 @@ function globReachesBelow(
 		// it normalizes the class, so pruning can't mirror it. Assume it can
 		// reach rather than skip a folder holding a selected file.
 		hasBraceInClass(glob) ||
+		// A class inside a brace group (left unexpanded by expandForReach).
+		hasClassInBraceGroup(glob) ||
 		// Empty (`a//b`) and `.` (`a/./b`) segments are dropped, as the
 		// native matcher collapses them. Dropping more than the matcher
 		// does only makes the answer more conservative.
@@ -438,7 +463,7 @@ export function compileDeployResources(
 	const positiveAlternatives = user
 		.filter((p) => !p.negate)
 		.flatMap((p) => p.globs)
-		.flatMap(expandBraces);
+		.flatMap(expandForReach);
 
 	return {
 		patterns: [...patterns],
@@ -454,7 +479,7 @@ export function compileDeployResources(
 				const reaches =
 					matchesParsedPattern(`${relDir}/`, p) ||
 					p.globs
-						.flatMap(expandBraces)
+						.flatMap(expandForReach)
 						.some((glob) => globReachesBelow(dirSegments, glob));
 				return reaches ? false : excluded;
 			}, false);
