@@ -53,7 +53,7 @@ describe("CLI behavioural: --between/--dateField on resources without dates", ()
 
 /**
  * A bare `--between` / `--dateField` (last token, or followed by another
- * flag) is an invalid-input error, never a silently dropped filter (#1445).
+ * flag) is an invalid-input error, never a silently dropped filter.
  */
 const BARE: string[][] = [
 	["list", "profiles"],
