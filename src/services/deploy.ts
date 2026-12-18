@@ -22,6 +22,7 @@ import {
 	connect,
 	emit,
 	isRecord,
+	outcomeUnknownOf,
 	problemOf,
 	redactProblem,
 	redactSecretText,
@@ -581,6 +582,7 @@ function classifyDeploymentError(
 				bytes: r.content.byteLength,
 			})),
 			resolvedPaths,
+			...outcomeUnknownOf(error),
 		},
 	});
 }

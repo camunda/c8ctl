@@ -40,3 +40,17 @@ export function sendHalfThenDrop(
 		setTimeout(() => res.socket?.destroy(), 20);
 	});
 }
+
+/**
+ * A loopback URL with nothing listening on it: bind an ephemeral port, then
+ * release it. A request there is refused at once (ECONNREFUSED). Unlike
+ * port 9, it is not on fetch's blocked-port list, so it tests a real
+ * refused connection.
+ */
+export async function closedPortUrl(path = "/v2"): Promise<string> {
+	const { createServer } = await import("node:http");
+	const server = createServer();
+	const port = await listenOnLoopback(server);
+	await new Promise<void>((resolve) => server.close(() => resolve()));
+	return `http://127.0.0.1:${port}${path}`;
+}
