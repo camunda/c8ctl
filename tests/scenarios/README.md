@@ -71,6 +71,7 @@ The instance is listed in Operate.
 | --- | --- |
 | `cluster: true` | The scenario needs a cluster. Its commands get `CAMUNDA_BASE_URL` (and `CAMUNDA_USERNAME`/`CAMUNDA_PASSWORD`) from the runner. Without it, commands see `CAMUNDA_BASE_URL=http://test-cluster/v2` and must not reach a cluster. |
 | `fixtures: a.bpmn, dir` | Files or directories from `tests/fixtures/`, copied into the scenario's working directory, where every command runs. |
+| `git-repo: name branch source:path` | A git repository `name` in the working directory, with one commit on `branch` holding `source` (a file or directory, relative to the repository root) at `path` (repeat for more). Steps reach it at `{{cwdUrl}}/name`, e.g. to fetch from a local copy instead of the network. |
 | `env: NAME=value` | An environment variable for every command (repeat the line for more). |
 | `profile: name [baseUrl]` | A profile in the scenario's data dir (repeat for more). Without a base URL it uses the scenario's cluster and credentials. |
 | `use-profile: name` | Makes that profile active, as `c8 use profile` would. |
