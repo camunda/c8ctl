@@ -577,3 +577,24 @@ describe("redaction corpus: review findings on https://github.com/camunda/c8ctl/
 		assert.equal(kept.length, 1);
 	});
 });
+
+describe("review round 20 fail-open variants", () => {
+	test("exhausted budget with a spaced username masks the password", () => {
+		const url = `https://al ${"a".repeat(257)}:CANARY@host.example/x`;
+		assert.ok(!redactText(url).includes("CANARY"));
+		assert.ok(!redactError(new Error(url)).message.includes("CANARY"));
+	});
+
+	for (const [name, sep] of [
+		["CR", "\r"],
+		["NUL", "\u0000"],
+		["ANSI reset", `${ESC}[0m`],
+	] as const) {
+		test(`query-only scheme-relative URL glued after ${name} is masked`, () => {
+			const out = redactText(`failed 401${sep}//host.example/x?q=CANARY`, {
+				query: "all",
+			});
+			assert.ok(!out.includes("CANARY"), out);
+		});
+	}
+});

@@ -634,7 +634,7 @@ function userinfoShape(
 		const c = text.charCodeAt(i);
 		// Budget exhausted on a run without whitespace: a long username may
 		// still precede a password (fail closed).
-		if (i - start > MAX_SPACED_USERINFO) return spaced ? undefined : "userinfo";
+		if (i - start > MAX_SPACED_USERINFO) return "userinfo";
 		// The WHATWG parser drops line breaks and tabs inside a URL: a
 		// username may continue on the next line (fail closed).
 		if (c === 10 || c === 13 || c === 9) continue;
@@ -752,9 +752,10 @@ function gluedAuthority(text: string, from: number): boolean {
 	while (s < text.length && (text[s] === "/" || text[s] === "\\")) s++;
 	for (let k = s; k < text.length && k - s <= MAX_SPACED_USERINFO; k++) {
 		const c = text.charCodeAt(k);
-		if (c === 64) return k > s;
-		if (isSpace(c) || c === 47 || c === 92 || c === 63 || c === 35)
-			return false;
+		// `@` starts userinfo; `?` or `#` a query or fragment that
+		// `query: "all"` must still mask (fail closed).
+		if (c === 64 || c === 63 || c === 35) return k > s;
+		if (isSpace(c)) return false;
 	}
 	return false;
 }
@@ -918,7 +919,7 @@ function replaceKnownUrls(text: string, knownUrls: readonly string[]): string {
 	let result = text;
 	for (const raw of knownUrls) {
 		const known = sanitizeTerminalText(raw);
-		if (!known || !/[@?#]/.test(known)) continue;
+		if (!known || (!/[@?#]/.test(known) && !/[@?#]/.test(raw))) continue;
 		const replacement = redactUrl(known, "(redacted URL)");
 		// undici quotes the WHATWG-serialized href (lower-case scheme and host,
 		// default port and dot segments removed, characters percent-encoded),
