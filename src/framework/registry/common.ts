@@ -80,8 +80,19 @@ export interface OperationCommandDef {
 	operation: ClusterOperation;
 	/** Positional name → operation input field (path parameters). */
 	positionals?: Readonly<Record<string, string>>;
-	/** Flag name → operation input field. */
-	flags?: Readonly<Record<string, string>>;
+	/**
+	 * Flag name → operation input field, or `{ field, parse }` to turn the
+	 * flag's value into the field's (e.g. parse `--variables` JSON, or an
+	 * integer). `parse` may throw `C8ctlError("invalid-input", …)`; a value
+	 * it returns as `undefined` leaves the field out.
+	 */
+	flags?: Readonly<Record<string, string | OperationFlagDef>>;
+	/**
+	 * Operation input field → value when no positional or flag sets it
+	 * (e.g. `fail job` sends `retries: 0`). Fields keep this order in the
+	 * request body.
+	 */
+	defaults?: Readonly<Record<string, unknown>>;
 	/** The `command` of the `--dry-run` preview. Default: `<verb> <resource>`. */
 	dryRunCommand?: string;
 	/**
@@ -92,6 +103,14 @@ export interface OperationCommandDef {
 		result: unknown,
 		input: Readonly<Record<string, unknown>>,
 	) => CommandResult;
+}
+
+/** A flag of an operation command that maps to an input field by a parser. */
+export interface OperationFlagDef {
+	/** The operation input field. */
+	field: string;
+	/** The field's value from the flag's (given) value. */
+	parse: (value: unknown) => unknown;
 }
 
 export interface CommandDef {

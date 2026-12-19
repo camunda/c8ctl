@@ -1,0 +1,662 @@
+{
+	"cancel process-instance": {
+		"text": {
+			"status": 0,
+			"stdout": "✓ Process instance 2251799813685001 cancelled\n",
+			"stderr": "",
+			"requests": [
+				"POST /process-instances/2251799813685001/cancellation "
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "",
+			"stderr": "{\"status\":\"success\",\"message\":\"Process instance 2251799813685001 cancelled\"}\n",
+			"requests": [
+				"POST /process-instances/2251799813685001/cancellation "
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"cancel process-instance\",\n  \"method\": \"POST\",\n  \"url\": \"http://stub/v2/process-instances/2251799813685001/cancellation\",\n  \"body\": {}\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"cancel process-instance\",\"method\":\"POST\",\"url\":\"http://stub/v2/process-instances/2251799813685001/cancellation\",\"body\":{}}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"suspend process-instance": {
+		"text": {
+			"status": 0,
+			"stdout": "✓ Process instance 2251799813685001 suspended\n",
+			"stderr": "",
+			"requests": [
+				"POST /process-instances/2251799813685001/suspension "
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "",
+			"stderr": "{\"status\":\"success\",\"message\":\"Process instance 2251799813685001 suspended\"}\n",
+			"requests": [
+				"POST /process-instances/2251799813685001/suspension "
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"suspend process-instance\",\n  \"method\": \"POST\",\n  \"url\": \"http://stub/v2/process-instances/2251799813685001/suspension\",\n  \"body\": {}\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"suspend process-instance\",\"method\":\"POST\",\"url\":\"http://stub/v2/process-instances/2251799813685001/suspension\",\"body\":{}}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"resume process-instance": {
+		"text": {
+			"status": 0,
+			"stdout": "✓ Process instance 2251799813685001 resumed\n",
+			"stderr": "",
+			"requests": [
+				"POST /process-instances/2251799813685001/resumption "
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "",
+			"stderr": "{\"status\":\"success\",\"message\":\"Process instance 2251799813685001 resumed\"}\n",
+			"requests": [
+				"POST /process-instances/2251799813685001/resumption "
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"resume process-instance\",\n  \"method\": \"POST\",\n  \"url\": \"http://stub/v2/process-instances/2251799813685001/resumption\",\n  \"body\": {}\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"resume process-instance\",\"method\":\"POST\",\"url\":\"http://stub/v2/process-instances/2251799813685001/resumption\",\"body\":{}}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"get topology": {
+		"text": {
+			"status": 0,
+			"stdout": "{\n  \"path\": \"/topology\",\n  \"name\": \"stub\"\n}\n",
+			"stderr": "",
+			"requests": [
+				"GET /topology "
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "{\"path\":\"/topology\",\"name\":\"stub\"}\n",
+			"stderr": "",
+			"requests": [
+				"GET /topology "
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"get topology\",\n  \"method\": \"GET\",\n  \"url\": \"http://stub/v2/topology\"\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"get topology\",\"method\":\"GET\",\"url\":\"http://stub/v2/topology\"}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"complete user-task": {
+		"text": {
+			"status": 0,
+			"stdout": "✓ User task 2251799813685001 completed\n",
+			"stderr": "",
+			"requests": [
+				"POST /user-tasks/2251799813685001/completion "
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "",
+			"stderr": "{\"status\":\"success\",\"message\":\"User task 2251799813685001 completed\"}\n",
+			"requests": [
+				"POST /user-tasks/2251799813685001/completion "
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"complete user-task\",\n  \"method\": \"POST\",\n  \"url\": \"http://stub/v2/user-tasks/2251799813685001/completion\",\n  \"body\": {}\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"complete user-task\",\"method\":\"POST\",\"url\":\"http://stub/v2/user-tasks/2251799813685001/completion\",\"body\":{}}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"complete user-task --variables": {
+		"text": {
+			"status": 0,
+			"stdout": "✓ User task 2251799813685001 completed\n",
+			"stderr": "",
+			"requests": [
+				"POST /user-tasks/2251799813685001/completion {\"variables\":{\"a\":1,\"b\":\"x\"}}"
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "",
+			"stderr": "{\"status\":\"success\",\"message\":\"User task 2251799813685001 completed\"}\n",
+			"requests": [
+				"POST /user-tasks/2251799813685001/completion {\"variables\":{\"a\":1,\"b\":\"x\"}}"
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"complete user-task\",\n  \"method\": \"POST\",\n  \"url\": \"http://stub/v2/user-tasks/2251799813685001/completion\",\n  \"body\": {\n    \"variables\": {\n      \"a\": 1,\n      \"b\": \"x\"\n    }\n  }\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"complete user-task\",\"method\":\"POST\",\"url\":\"http://stub/v2/user-tasks/2251799813685001/completion\",\"body\":{\"variables\":{\"a\":1,\"b\":\"x\"}}}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"complete job": {
+		"text": {
+			"status": 0,
+			"stdout": "✓ Job 2251799813685001 completed\n",
+			"stderr": "",
+			"requests": [
+				"POST /jobs/2251799813685001/completion "
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "",
+			"stderr": "{\"status\":\"success\",\"message\":\"Job 2251799813685001 completed\"}\n",
+			"requests": [
+				"POST /jobs/2251799813685001/completion "
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"complete job\",\n  \"method\": \"POST\",\n  \"url\": \"http://stub/v2/jobs/2251799813685001/completion\",\n  \"body\": {}\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"complete job\",\"method\":\"POST\",\"url\":\"http://stub/v2/jobs/2251799813685001/completion\",\"body\":{}}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"complete job --variables": {
+		"text": {
+			"status": 0,
+			"stdout": "✓ Job 2251799813685001 completed\n",
+			"stderr": "",
+			"requests": [
+				"POST /jobs/2251799813685001/completion {\"variables\":{\"a\":1}}"
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "",
+			"stderr": "{\"status\":\"success\",\"message\":\"Job 2251799813685001 completed\"}\n",
+			"requests": [
+				"POST /jobs/2251799813685001/completion {\"variables\":{\"a\":1}}"
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"complete job\",\n  \"method\": \"POST\",\n  \"url\": \"http://stub/v2/jobs/2251799813685001/completion\",\n  \"body\": {\n    \"variables\": {\n      \"a\": 1\n    }\n  }\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"complete job\",\"method\":\"POST\",\"url\":\"http://stub/v2/jobs/2251799813685001/completion\",\"body\":{\"variables\":{\"a\":1}}}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"fail job": {
+		"text": {
+			"status": 0,
+			"stdout": "✓ Job 2251799813685001 failed\n",
+			"stderr": "",
+			"requests": [
+				"POST /jobs/2251799813685001/failure {\"retries\":0,\"errorMessage\":\"Job failed via c8ctl\"}"
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "",
+			"stderr": "{\"status\":\"success\",\"message\":\"Job 2251799813685001 failed\"}\n",
+			"requests": [
+				"POST /jobs/2251799813685001/failure {\"retries\":0,\"errorMessage\":\"Job failed via c8ctl\"}"
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"fail job\",\n  \"method\": \"POST\",\n  \"url\": \"http://stub/v2/jobs/2251799813685001/failure\",\n  \"body\": {\n    \"retries\": 0,\n    \"errorMessage\": \"Job failed via c8ctl\"\n  }\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"fail job\",\"method\":\"POST\",\"url\":\"http://stub/v2/jobs/2251799813685001/failure\",\"body\":{\"retries\":0,\"errorMessage\":\"Job failed via c8ctl\"}}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"fail job --retries --errorMessage": {
+		"text": {
+			"status": 0,
+			"stdout": "✓ Job 2251799813685001 failed\n",
+			"stderr": "",
+			"requests": [
+				"POST /jobs/2251799813685001/failure {\"retries\":2,\"errorMessage\":\"no luck\"}"
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "",
+			"stderr": "{\"status\":\"success\",\"message\":\"Job 2251799813685001 failed\"}\n",
+			"requests": [
+				"POST /jobs/2251799813685001/failure {\"retries\":2,\"errorMessage\":\"no luck\"}"
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"fail job\",\n  \"method\": \"POST\",\n  \"url\": \"http://stub/v2/jobs/2251799813685001/failure\",\n  \"body\": {\n    \"retries\": 2,\n    \"errorMessage\": \"no luck\"\n  }\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"fail job\",\"method\":\"POST\",\"url\":\"http://stub/v2/jobs/2251799813685001/failure\",\"body\":{\"retries\":2,\"errorMessage\":\"no luck\"}}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"get user": {
+		"text": {
+			"status": 0,
+			"stdout": "{\n  \"path\": \"/users/alice\",\n  \"name\": \"stub\"\n}\n",
+			"stderr": "",
+			"requests": [
+				"GET /users/alice "
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "{\"path\":\"/users/alice\",\"name\":\"stub\"}\n",
+			"stderr": "",
+			"requests": [
+				"GET /users/alice "
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"get user\",\n  \"method\": \"GET\",\n  \"url\": \"http://stub/v2/users/alice\"\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"get user\",\"method\":\"GET\",\"url\":\"http://stub/v2/users/alice\"}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"delete user": {
+		"text": {
+			"status": 0,
+			"stdout": "✓ User 'alice' deleted\n",
+			"stderr": "",
+			"requests": [
+				"DELETE /users/alice "
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "",
+			"stderr": "{\"status\":\"success\",\"message\":\"User 'alice' deleted\"}\n",
+			"requests": [
+				"DELETE /users/alice "
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"delete user\",\n  \"method\": \"DELETE\",\n  \"url\": \"http://stub/v2/users/alice\"\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"delete user\",\"method\":\"DELETE\",\"url\":\"http://stub/v2/users/alice\"}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"get role": {
+		"text": {
+			"status": 0,
+			"stdout": "{\n  \"path\": \"/roles/admin\",\n  \"name\": \"stub\"\n}\n",
+			"stderr": "",
+			"requests": [
+				"GET /roles/admin "
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "{\"path\":\"/roles/admin\",\"name\":\"stub\"}\n",
+			"stderr": "",
+			"requests": [
+				"GET /roles/admin "
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"get role\",\n  \"method\": \"GET\",\n  \"url\": \"http://stub/v2/roles/admin\"\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"get role\",\"method\":\"GET\",\"url\":\"http://stub/v2/roles/admin\"}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"delete role": {
+		"text": {
+			"status": 0,
+			"stdout": "✓ Role 'admin' deleted\n",
+			"stderr": "",
+			"requests": [
+				"DELETE /roles/admin "
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "",
+			"stderr": "{\"status\":\"success\",\"message\":\"Role 'admin' deleted\"}\n",
+			"requests": [
+				"DELETE /roles/admin "
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"delete role\",\n  \"method\": \"DELETE\",\n  \"url\": \"http://stub/v2/roles/admin\"\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"delete role\",\"method\":\"DELETE\",\"url\":\"http://stub/v2/roles/admin\"}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"get group": {
+		"text": {
+			"status": 0,
+			"stdout": "{\n  \"path\": \"/groups/team\",\n  \"name\": \"stub\"\n}\n",
+			"stderr": "",
+			"requests": [
+				"GET /groups/team "
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "{\"path\":\"/groups/team\",\"name\":\"stub\"}\n",
+			"stderr": "",
+			"requests": [
+				"GET /groups/team "
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"get group\",\n  \"method\": \"GET\",\n  \"url\": \"http://stub/v2/groups/team\"\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"get group\",\"method\":\"GET\",\"url\":\"http://stub/v2/groups/team\"}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"delete group": {
+		"text": {
+			"status": 0,
+			"stdout": "✓ Group 'team' deleted\n",
+			"stderr": "",
+			"requests": [
+				"DELETE /groups/team "
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "",
+			"stderr": "{\"status\":\"success\",\"message\":\"Group 'team' deleted\"}\n",
+			"requests": [
+				"DELETE /groups/team "
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"delete group\",\n  \"method\": \"DELETE\",\n  \"url\": \"http://stub/v2/groups/team\"\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"delete group\",\"method\":\"DELETE\",\"url\":\"http://stub/v2/groups/team\"}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"get tenant": {
+		"text": {
+			"status": 0,
+			"stdout": "{\n  \"path\": \"/tenants/acme\",\n  \"name\": \"stub\"\n}\n",
+			"stderr": "",
+			"requests": [
+				"GET /tenants/acme "
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "{\"path\":\"/tenants/acme\",\"name\":\"stub\"}\n",
+			"stderr": "",
+			"requests": [
+				"GET /tenants/acme "
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"get tenant\",\n  \"method\": \"GET\",\n  \"url\": \"http://stub/v2/tenants/acme\"\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"get tenant\",\"method\":\"GET\",\"url\":\"http://stub/v2/tenants/acme\"}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"delete tenant": {
+		"text": {
+			"status": 0,
+			"stdout": "✓ Tenant 'acme' deleted\n",
+			"stderr": "",
+			"requests": [
+				"DELETE /tenants/acme "
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "",
+			"stderr": "{\"status\":\"success\",\"message\":\"Tenant 'acme' deleted\"}\n",
+			"requests": [
+				"DELETE /tenants/acme "
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"delete tenant\",\n  \"method\": \"DELETE\",\n  \"url\": \"http://stub/v2/tenants/acme\"\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"delete tenant\",\"method\":\"DELETE\",\"url\":\"http://stub/v2/tenants/acme\"}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"get mapping-rule": {
+		"text": {
+			"status": 0,
+			"stdout": "{\n  \"path\": \"/mapping-rules/rule-1\",\n  \"name\": \"stub\"\n}\n",
+			"stderr": "",
+			"requests": [
+				"GET /mapping-rules/rule-1 "
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "{\"path\":\"/mapping-rules/rule-1\",\"name\":\"stub\"}\n",
+			"stderr": "",
+			"requests": [
+				"GET /mapping-rules/rule-1 "
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"get mapping-rule\",\n  \"method\": \"GET\",\n  \"url\": \"http://stub/v2/mapping-rules/rule-1\"\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"get mapping-rule\",\"method\":\"GET\",\"url\":\"http://stub/v2/mapping-rules/rule-1\"}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"delete mapping-rule": {
+		"text": {
+			"status": 0,
+			"stdout": "✓ Mapping rule 'rule-1' deleted\n",
+			"stderr": "",
+			"requests": [
+				"DELETE /mapping-rules/rule-1 "
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "",
+			"stderr": "{\"status\":\"success\",\"message\":\"Mapping rule 'rule-1' deleted\"}\n",
+			"requests": [
+				"DELETE /mapping-rules/rule-1 "
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"delete mapping-rule\",\n  \"method\": \"DELETE\",\n  \"url\": \"http://stub/v2/mapping-rules/rule-1\"\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"delete mapping-rule\",\"method\":\"DELETE\",\"url\":\"http://stub/v2/mapping-rules/rule-1\"}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"get authorization": {
+		"text": {
+			"status": 0,
+			"stdout": "{\n  \"path\": \"/authorizations/2251799813685001\",\n  \"name\": \"stub\"\n}\n",
+			"stderr": "",
+			"requests": [
+				"GET /authorizations/2251799813685001 "
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "{\"path\":\"/authorizations/2251799813685001\",\"name\":\"stub\"}\n",
+			"stderr": "",
+			"requests": [
+				"GET /authorizations/2251799813685001 "
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"get authorization\",\n  \"method\": \"GET\",\n  \"url\": \"http://stub/v2/authorizations/2251799813685001\"\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"get authorization\",\"method\":\"GET\",\"url\":\"http://stub/v2/authorizations/2251799813685001\"}\n",
+			"stderr": "",
+			"requests": []
+		}
+	},
+	"delete authorization": {
+		"text": {
+			"status": 0,
+			"stdout": "✓ Authorization '2251799813685001' deleted\n",
+			"stderr": "",
+			"requests": [
+				"DELETE /authorizations/2251799813685001 "
+			]
+		},
+		"--json": {
+			"status": 0,
+			"stdout": "",
+			"stderr": "{\"status\":\"success\",\"message\":\"Authorization '2251799813685001' deleted\"}\n",
+			"requests": [
+				"DELETE /authorizations/2251799813685001 "
+			]
+		},
+		"--dry-run": {
+			"status": 0,
+			"stdout": "{\n  \"dryRun\": true,\n  \"command\": \"delete authorization\",\n  \"method\": \"DELETE\",\n  \"url\": \"http://stub/v2/authorizations/2251799813685001\"\n}\n",
+			"stderr": "",
+			"requests": []
+		},
+		"--dry-run (json mode)": {
+			"status": 0,
+			"stdout": "{\"dryRun\":true,\"command\":\"delete authorization\",\"method\":\"DELETE\",\"url\":\"http://stub/v2/authorizations/2251799813685001\"}\n",
+			"stderr": "",
+			"requests": []
+		}
+	}
+}

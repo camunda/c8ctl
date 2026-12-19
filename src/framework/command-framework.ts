@@ -902,20 +902,27 @@ export function defineServiceCommand<
 // ─── Operation commands (registry-declared) ────────────────────────────────
 
 /**
- * The input of an operation command: each declared positional and flag
- * that was given, under its operation input field.
+ * The input of an operation command: its defaults, then each declared
+ * positional and flag that was given, under its operation input field
+ * (a flag with a parser gives the parsed value).
  */
 export function operationInputOf(
 	def: OperationCommandDef,
 	flags: Readonly<Record<string, unknown>>,
 	args: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> {
-	const input: Record<string, unknown> = {};
+	const input: Record<string, unknown> = { ...def.defaults };
 	for (const [name, field] of Object.entries(def.positionals ?? {})) {
 		if (args[name] !== undefined) input[field] = args[name];
 	}
-	for (const [name, field] of Object.entries(def.flags ?? {})) {
-		if (flags[name] !== undefined) input[field] = flags[name];
+	for (const [name, mapping] of Object.entries(def.flags ?? {})) {
+		if (flags[name] === undefined) continue;
+		if (typeof mapping === "string") {
+			input[mapping] = flags[name];
+			continue;
+		}
+		const value = mapping.parse(flags[name]);
+		if (value !== undefined) input[mapping.field] = value;
 	}
 	return input;
 }
