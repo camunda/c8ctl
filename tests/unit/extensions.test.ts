@@ -2933,6 +2933,44 @@ describe("extension lifecycle through the CLI", () => {
 		);
 	});
 
+	test("a flag-shaped --profile value is a missing value, as at import time", async () => {
+		await ok(
+			"add",
+			"profile",
+			"dev",
+			"--baseUrl",
+			`http://127.0.0.1:${port}/v2`,
+		);
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			"/v2/openapi.json",
+			"--profile",
+			"dev",
+		);
+		const file = join(dataDir, "profiles.json");
+		const stored = JSON.parse(readFileSync(file, "utf8"));
+		stored.profiles.push({
+			name: "-x",
+			baseUrl: `http://127.0.0.1:${port}/v2`,
+			username: "u",
+			password: "p",
+		});
+		writeFileSync(file, JSON.stringify(stored));
+		await ok("use", "profile", "dev");
+		// `--profile -x`: -x is flag-shaped, so the active profile is used.
+		await ok("billing", "invoices", "search", "--profile", "-x");
+		assert.strictEqual(requests[0]?.auth, undefined);
+		// `--profile=-x` still selects the profile named -x.
+		await ok("billing", "invoices", "search", "--profile=-x");
+		assert.strictEqual(
+			requests[1]?.auth,
+			`Basic ${Buffer.from("u:p").toString("base64")}`,
+		);
+	});
+
 	describe("per-profile extension endpoints (#1422)", () => {
 		const basic = (u: string, p: string) =>
 			`Basic ${Buffer.from(`${u}:${p}`).toString("base64")}`;

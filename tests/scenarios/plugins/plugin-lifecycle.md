@@ -669,3 +669,27 @@ Check that:
   plugin>` succeeds without `--force`, because npm keeps B for A.
 - With a source that does not name its package (an `https://…/x.tgz` tarball),
   B blocks again: the replaced plugin is unknown, so no dependency is exempt.
+
+### manual: npm's own plan overrides the dependency exemption
+
+Prepare the store from the previous scenario: a registered plugin A whose
+`package.json` lists the unregistered plugin B in `dependencies`, with B
+hoisted at `<dataDir>/plugins/node_modules/B`. The guard asks npm for a dry run
+of the operation; npm's plan, not the dependency model, decides whether B is
+safe.
+
+Check that:
+
+- A plan that keeps the hoisted B does not block: loading a plugin C whose
+  dependencies do not touch B (`c8 load plugin --from file://<C>`) succeeds
+  without `--force`, and B stays in `node_modules/B`.
+- A plan that removes or replaces the hoisted B blocks: load a plugin D that
+  depends on a different version of B than A's range allows, or on a
+  different package named B, so npm moves or replaces the hoisted copy.
+  `c8 load plugin --from file://<D>` fails with exit code 1 and
+  "Not modifying the plugin store: it holds unregistered plugin(s) B", and B
+  is unchanged. The same holds for `c8 upgrade plugin D` and
+  `c8 downgrade plugin D <version>` when the new version brings the conflict.
+- `--force` overrides it: `c8 load plugin --from file://<D> --force` warns
+  "Modifying the plugin store although it holds unregistered plugin(s) B
+  (--force)" and loads D.

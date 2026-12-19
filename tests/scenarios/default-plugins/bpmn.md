@@ -130,8 +130,11 @@ c8 bpmn
 
 exit: 1
 
-```expect contains
+```expect contains stderr
 c8ctl bpmn requires a subcommand. Available: format, lint
+```
+
+```expect exact
 ```
 
 ### An unknown subcommand
@@ -142,6 +145,9 @@ c8 bpmn bogus
 
 exit: 1
 
-```expect contains
+```expect contains stderr
 Unknown subcommand 'bogus'. Available: format, lint
+```
+
+```expect exact
 ```

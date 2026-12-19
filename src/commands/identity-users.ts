@@ -6,10 +6,6 @@ import { defineServiceCommand } from "../framework/index.ts";
 import {
 	createUser,
 	createUserRequest,
-	deleteUser,
-	deleteUserRequest,
-	getUser,
-	getUserRequest,
 	searchUsers,
 	searchUsersRequest,
 } from "../services/index.ts";
@@ -70,16 +66,6 @@ export const searchIdentityUsersCommand = defineServiceCommand(
 );
 
 /**
- * Get a single user by username
- */
-export const getIdentityUserCommand = defineServiceCommand("get", "user", {
-	toInput: (_flags, args) => ({ username: args.username }),
-	dryRun: { command: "get user", request: getUserRequest },
-	service: getUser,
-	render: (user) => ({ kind: "get", data: user }),
-});
-
-/**
  * Create a new user
  */
 export const createIdentityUserCommand = defineServiceCommand(
@@ -97,23 +83,6 @@ export const createIdentityUserCommand = defineServiceCommand(
 		render: ({ username }) => ({
 			kind: "success",
 			message: `User '${username}' created`,
-		}),
-	},
-);
-
-/**
- * Delete a user by username
- */
-export const deleteIdentityUserCommand = defineServiceCommand(
-	"delete",
-	"user",
-	{
-		toInput: (_flags, args) => ({ username: args.username }),
-		dryRun: { command: "delete user", request: deleteUserRequest },
-		service: deleteUser,
-		render: ({ username }) => ({
-			kind: "success",
-			message: `User '${username}' deleted`,
 		}),
 	},
 );

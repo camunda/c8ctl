@@ -39,3 +39,25 @@ test("-x before a known flag reads as given without a value", () => {
 	assert.strictEqual(values.x, true);
 	assert.strictEqual(values.profile, "p0");
 });
+
+test("--profile -5 selects profile -5 even when a plugin declares short 5", () => {
+	// The import-time pass cannot see plugin flags, so the plugin-aware parse
+	// must read a dash-digit after --profile as its value, like that pass does.
+	for (const args of [
+		["--profile", "-5"],
+		["--profile", "-5", "--label"],
+	]) {
+		const { values } = parseFlags({
+			args,
+			options: {
+				...globalOptions(),
+				label: { type: "boolean" as const, short: "5" },
+			},
+		});
+		assert.strictEqual(values.profile, "-5");
+		assert.strictEqual(
+			values.label,
+			args.includes("--label") ? true : undefined,
+		);
+	}
+});

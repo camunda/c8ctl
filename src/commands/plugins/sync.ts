@@ -114,6 +114,8 @@ export const syncPluginsCommand = defineCommand(
 						pluginsDir,
 						flags.force,
 						stripVersionSuffix(plugin.name),
+						undefined,
+						["install", toNpmInstallSpec(plugin.source)],
 					);
 					npm({
 						args: [

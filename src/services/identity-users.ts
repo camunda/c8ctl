@@ -17,6 +17,7 @@ import {
 } from "../core/index.ts";
 import { toStringFilter } from "../utils/index.ts";
 import { requireInput, searchBodyOf } from "./identity-common.ts";
+import { callOperation } from "./operations.ts";
 
 type User = Awaited<ReturnType<CamundaClient["searchUsers"]>>["items"][number];
 
@@ -94,20 +95,21 @@ export interface UsernameInput {
 	username: string;
 }
 
-export function getUserRequest(input: UsernameInput) {
-	return clientCall(
-		"getUser",
-		{ username: brandInput("username", input.username, Username.assumeExists) },
-		{ waitUpToMs: 0 },
-	);
-}
-
+/** Alias of the generated `getUser` operation (`callOperation`). */
 export async function getUser(
 	input: UsernameInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ) {
-	const { client } = connect(input.target, ctx);
-	return sendClientCall(client, getUserRequest(input), ctx);
+	return callOperation(
+		{
+			...input,
+			operation: "getUser",
+			input: {
+				username: brandInput("username", input.username, Username.assumeExists),
+			},
+		},
+		ctx,
+	);
 }
 
 export interface CreateUserInput {
@@ -137,17 +139,20 @@ export async function createUser(
 	return { username: input.username };
 }
 
-export function deleteUserRequest(input: UsernameInput) {
-	return clientCall("deleteUser", {
-		username: brandInput("username", input.username, Username.assumeExists),
-	});
-}
-
+/** Alias of the generated `deleteUser` operation (`callOperation`). */
 export async function deleteUser(
 	input: UsernameInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ username: string }> {
-	const { client } = connect(input.target, ctx);
-	await sendClientCall(client, deleteUserRequest(input), ctx);
+	await callOperation(
+		{
+			...input,
+			operation: "deleteUser",
+			input: {
+				username: brandInput("username", input.username, Username.assumeExists),
+			},
+		},
+		ctx,
+	);
 	return { username: input.username };
 }
