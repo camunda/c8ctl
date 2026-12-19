@@ -653,6 +653,21 @@ Check that:
   node_modules but not in the registry (limbo state)"; with `--force` it
   removes the plugin's directory and nothing else.
 
+### manual: a conflicting dependency spec keeps an unregistered plugin blocking
+
+Prepare an unregistered plugin B in `<dataDir>/plugins/node_modules/B` and two
+registered plugins that both depend on it: A1 with a tarball spec
+(`"B": "file:./B.tgz"`, which npm keeps B for) and A2 with a directory spec
+(`"B": "file:../B"`, which npm does not). Repeat with the two specs swapped
+between A1 and A2, so the store walk meets them in the other order.
+
+Check that, in both orders:
+
+- `c8 load plugin --from file://<other plugin>` fails with exit code 1 and
+  "Not modifying the plugin store: it holds unregistered plugin(s) B", and
+  `<dataDir>/plugins/node_modules` is unchanged (B, A1 and A2 still there).
+- Only then, with `--force`, it warns and loads.
+
 ### manual: forced removal keeps what other store packages need
 
 Prepare a registered plugin A whose `package.json` lists an unregistered plugin
