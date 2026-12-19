@@ -462,20 +462,29 @@ function hasSplitGroup(glob: string): boolean {
 	// Only a real group can span a `/`: an extglob `@(`/`!(`/`?(`/`*(`/`+(`,
 	// or a brace that still expands (a comma list or a `..` range), outside
 	// a `[...]` class and not escaped, that has a matching closer. A lone or
-	// literal `(` or `{x}` is an ordinary character.
+	// literal `(` or `{x}` is an ordinary character. An escaped extglob
+	// operator (`\\@(`) is literal too. A brace range (`{1..3}`) can't
+	// contain `/`, so only a comma list can span one.
 	const stack: { close: string; start: number; spansSlash: boolean }[] = [];
+	// Index of the last unescaped character, so `\\@(` isn't an extglob.
+	let lastOperator = -1;
 	for (let i = 0; i < glob.length; i++) {
 		const ch = glob[i];
 		if (ch === "\\") {
 			i++;
 			continue;
 		}
+		const operatorBefore = lastOperator === i - 1;
+		lastOperator = i;
 		if (ch === "[") {
 			const end = classEnd(glob, i);
 			if (end !== -1) i = end;
 			continue;
 		}
-		if (ch === "{" || (ch === "(" && i > 0 && "@!?*+".includes(glob[i - 1]))) {
+		if (
+			ch === "{" ||
+			(ch === "(" && i > 0 && operatorBefore && "@!?*+".includes(glob[i - 1]))
+		) {
 			stack.push({
 				close: ch === "{" ? "}" : ")",
 				start: i,
@@ -486,7 +495,7 @@ function hasSplitGroup(glob: string): boolean {
 			if (!group?.spansSlash) continue;
 			if (ch === ")") return true;
 			const body = glob.slice(group.start + 1, i);
-			if (body.includes("..") || splitTopLevel(body).length > 1) return true;
+			if (splitTopLevel(body).length > 1) return true;
 		} else if (ch === "/") {
 			for (const group of stack) group.spansSlash = true;
 		}
