@@ -179,7 +179,16 @@ function secretParamSpans(text: string): RedactionSpan[] {
 	for (const m of text.matchAll(/([?&;]([^=?&;#\s]*)=)([^&;#\s]*)/g)) {
 		if (!isSecretParamName(m[2])) continue;
 		const start = (m.index ?? 0) + m[1].length;
-		spans.push({ start, end: start + m[3].length, replacement: "***" });
+		let end = start + m[3].length;
+		// A quoted value may contain whitespace: mask it to its closing quote
+		// (or the end of the line), whatever spelling its name had.
+		const first = text[start];
+		if (first === '"' || first === "'") {
+			SECRET_VALUE.lastIndex = start;
+			const v = SECRET_VALUE.exec(text);
+			if (v) end = Math.max(end, start + v[0].length);
+		}
+		spans.push({ start, end, replacement: "***" });
 	}
 	return spans;
 }
@@ -519,7 +528,17 @@ function scanUrl(
 			!open &&
 			text.startsWith("//", i + 1)
 		) {
-			if (urlSchemeStart(text, i, brk) >= 0) break;
+			const scheme = urlSchemeStart(text, i, brk);
+			// A password may contain `@` and `scheme://`: while a later `@`
+			// may still end the userinfo, a scheme glued to an `@`
+			// (`u:pre@x://suffix@host`) does not restart (fail closed).
+			const pending =
+				cred &&
+				scheme === at + 1 &&
+				!brk?.slice(scheme, i + 1).includes(1) &&
+				nextAt[i] >= 0 &&
+				nextAt[i] - start <= MAX_SPACED_USERINFO;
+			if (scheme >= 0 && !pending) break;
 		}
 		if (c === 64 /* @ */) at = i;
 		else if (c === 47 || c === 92) path = true;
@@ -566,7 +585,9 @@ function userinfoShape(
 	let spaced = false;
 	for (let i = start; i < text.length; i++) {
 		const c = text.charCodeAt(i);
-		if (i - start > MAX_SPACED_USERINFO) return undefined;
+		// Budget exhausted on a run without whitespace: a long username may
+		// still precede a password (fail closed).
+		if (i - start > MAX_SPACED_USERINFO) return spaced ? undefined : "userinfo";
 		// The WHATWG parser drops line breaks and tabs inside a URL: a
 		// username may continue on the next line (fail closed).
 		if (c === 10 || c === 13 || c === 9) continue;
@@ -580,7 +601,9 @@ function userinfoShape(
 			return undefined;
 		}
 		if (c === 58 /* : */) {
-			if (spaced) return "port";
+			// A spaced username with a `:` is still a credential candidate:
+			// its password may contain `@` (fail closed).
+			if (spaced) return "userinfo";
 			let j = i + 1;
 			while (
 				j < text.length &&
