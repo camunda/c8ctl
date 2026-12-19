@@ -13,6 +13,7 @@ import {
 	schemaFields,
 	schemaType,
 	specParamDoc,
+	specPointer,
 	withoutFieldVersions,
 } from "../shared/openapi-schema.ts";
 import type {
@@ -34,10 +35,74 @@ const schemaRef = (name: string): SpecJson => ({
 	$ref: `#/components/schemas/${name}`,
 });
 
+const HTTP_METHODS = new Set([
+	"get",
+	"put",
+	"post",
+	"delete",
+	"options",
+	"head",
+	"patch",
+	"trace",
+]);
+
+/**
+ * The inline JSON request body schema of an operation in a raw spec
+ * document, keyed by operation id. The bundler's metadata names only a
+ * component `$ref` body (`requestBodySchemaRef`); a spec served by a
+ * cluster (springdoc) inlines every request body, so those fields are read
+ * from the spec itself, against its own components.
+ */
+export function inlineRequestBodySchemas(spec: unknown): Map<string, SpecJson> {
+	const bodies = new Map<string, SpecJson>();
+	if (!isRecord(spec) || !isRecord(spec.paths)) return bodies;
+	for (const [path, item] of Object.entries(spec.paths)) {
+		if (!isRecord(item)) continue;
+		for (const [method, operation] of Object.entries(item)) {
+			if (!HTTP_METHODS.has(method) || !isRecord(operation)) continue;
+			// The bundler names an operation without an `operationId`
+			// `${method}_${path}`; key it the same way.
+			const operationId =
+				typeof operation.operationId === "string"
+					? operation.operationId
+					: `${method}_${path}`;
+			try {
+				let body: unknown = operation.requestBody;
+				for (
+					let i = 0;
+					i < 8 && isRecord(body) && typeof body.$ref === "string";
+					i++
+				) {
+					body = specPointer(spec, body.$ref);
+				}
+				if (!isRecord(body) || !isRecord(body.content)) continue;
+				// Requests send bare `application/json`: prefer it exactly, then a
+				// parameterized variant, then a wildcard range that matches it
+				// (`application/*`, `*/*`), then a vendor JSON media type.
+				const types = Object.keys(body.content);
+				const media =
+					types.find((m) => m.trim().toLowerCase() === "application/json") ??
+					types.find((m) => /^application\/json\s*(?:;|$)/i.test(m)) ??
+					types.find((m) => /^application\/\*\s*(?:;|$)/i.test(m.trim())) ??
+					types.find((m) => /^\*\/\*\s*(?:;|$)/i.test(m.trim())) ??
+					types.find((m) => /^application\/(?:[\w.+-]+\+)?json\b/i.test(m));
+				const entry = media === undefined ? undefined : body.content[media];
+				if (isRecord(entry) && isRecord(entry.schema)) {
+					bodies.set(operationId, entry.schema);
+				}
+			} catch {
+				// An unresolvable body keeps the operation's plain metadata.
+			}
+		}
+	}
+	return bodies;
+}
+
 /** The help data of one operation, read against the component schemas. */
 function operationDocs(
 	doc: SpecJson,
 	op: SpecMetadataDocsOperation,
+	inline?: { spec: SpecJson; bodies: ReadonlyMap<string, SpecJson> },
 ): {
 	parameterDocs?: ApiParamDoc[];
 	requestBodyFields?: ApiSchemaField[];
@@ -57,9 +122,13 @@ function operationDocs(
 		: unionRefs.length > 0
 			? { oneOf: unionRefs.map(schemaRef) }
 			: undefined;
+	const inlineBody =
+		bodySchema === undefined ? inline?.bodies.get(op.operationId) : undefined;
 	const requestBodyFields = bodySchema
 		? schemaFields(doc, bodySchema, [], 0)
-		: undefined;
+		: inline && inlineBody
+			? schemaFields(inline.spec, inlineBody, [], 0)
+			: undefined;
 	let response: ApiResponseShape | undefined;
 	if (op.successResponseSchemaRef) {
 		const ref = schemaRef(op.successResponseSchemaRef);
@@ -89,14 +158,22 @@ function operationDocs(
 export function withSpecMetadataDocs(
 	operations: readonly SpecMetadataDocsOperation[],
 	schemas: Readonly<Record<string, unknown>> | undefined,
+	/**
+	 * The raw spec the metadata was bundled from: an operation whose request
+	 * body is inline (no component `$ref`) takes its body fields from it.
+	 */
+	spec?: unknown,
 ): ApiSpecOperation[] {
+	const inline = isRecord(spec)
+		? { spec, bodies: inlineRequestBodySchemas(spec) }
+		: undefined;
 	const doc: SpecJson = {
 		openapi: "3.0.3",
 		components: { schemas: schemas ?? {} },
 	};
 	return operations.map((op) => {
 		try {
-			return { ...op, ...operationDocs(doc, op) };
+			return { ...op, ...operationDocs(doc, op, inline) };
 		} catch {
 			return op;
 		}

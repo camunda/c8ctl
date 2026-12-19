@@ -351,6 +351,71 @@ describe("API catalog refresh", () => {
 		);
 	});
 
+	test("an inline request body gets body field flags and field versions", async () => {
+		const inlineSpec = join(dir, "rest-api-inline.yaml");
+		const spec = readFileSync(FIXTURE, "utf8")
+			.replace(
+				'              $ref: "#/components/schemas/WidgetSearchQuery"\n',
+				[
+					"              type: object",
+					"              x-properties-added-in-version:",
+					"                - propertyName: zoom",
+					'                  addedInVersion: "8.12"',
+					"              properties:",
+					"                zoom:",
+					"                  type: integer",
+					"                filter:",
+					'                  $ref: "#/components/schemas/WidgetFilter"',
+					"",
+				].join("\n"),
+			)
+			.replace(
+				"    WidgetSearchQuery:\n",
+				[
+					"    WidgetFilter:",
+					"      type: object",
+					"      properties:",
+					"        tenantId:",
+					"          type: string",
+					"    WidgetSearchQuery:",
+					"",
+				].join("\n"),
+			);
+		assert.ok(spec.includes("propertyName: zoom"));
+		writeFileSync(inlineSpec, spec);
+		await ok("cluster-api", "refresh", "--spec", inlineSpec);
+		const cached = readCatalogCache("cluster-api", dataDir);
+		assert.strictEqual(cached.kind, "cache");
+		const op = cached.cache.operations.find(
+			(o) => o.operationId === "searchWidgets",
+		);
+		assert.deepStrictEqual(
+			op?.requestBodyFields?.map((f) => [f.name, f.addedInVersion]),
+			[
+				["zoom", "8.12"],
+				["filter", undefined],
+			],
+		);
+		assert.deepStrictEqual(
+			op?.requestBodyFields?.[1]?.fields?.map((f) => f.name),
+			["tenantId"],
+		);
+		const help = await ok("cluster-api", "widgets", "search", "--help");
+		assert.match(help.stdout, /--zoom <\w+>\s+integer\s+\(Camunda 8\.12\+\)/);
+		assert.match(help.stdout, /--filter <json>/);
+		const result = await ok(
+			"cluster-api",
+			"widgets",
+			"search",
+			"--body",
+			'{"zoom":1}',
+		);
+		assert.match(
+			result.stdout + result.stderr,
+			/body field 'zoom' needs Camunda 8\.12 or later/,
+		);
+	});
+
 	test("version warnings sanitize escape sequences from refreshed spec metadata", async () => {
 		const terminalSpec = join(dir, "rest-api-terminal.yaml");
 		const spec = readFileSync(FIXTURE, "utf8").replace(
@@ -1158,6 +1223,17 @@ describe("API catalog refresh", () => {
 					);
 				}
 			}
+			// The served spec inlines every request body: the body
+			// fields still become flags, with their minimum versions.
+			const jobs = operations.find((o) => o.operationId === "searchJobs");
+			const names = jobs?.requestBodyFields?.map((f) => f.name) ?? [];
+			for (const field of ["filter", "sort", "page"]) {
+				assert.ok(names.includes(field), `searchJobs has --${field}`);
+			}
+			const versioned = operations.filter((o) =>
+				o.requestBodyFields?.some((f) => f.addedInVersion !== undefined),
+			);
+			assert.ok(versioned.length > 16, `${versioned.length} versioned bodies`);
 		});
 
 		test("callOperationByName sends a refreshed operation raw; preview matches", async () => {
