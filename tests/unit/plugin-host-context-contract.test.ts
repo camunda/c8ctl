@@ -295,13 +295,18 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 			tenant: "env-tenant",
 			label: "a trailing valueless --profile",
 		},
-		// A valueless --profile followed by a plugin flag (#1550): the
+		// A valueless --profile followed by a plugin flag: the
 		// final parse knows the plugin's flag, so import time must not
 		// take the flag as the profile name.
 		{
 			args: ["echo-tenant", "--profile", "--label", "p1"],
 			tenant: "env-tenant",
 			label: "--profile followed by the plugin's --label",
+		},
+		{
+			args: ["echo-tenant", "--profile", "-dev"],
+			tenant: "dev-tenant",
+			label: "a profile named -dev",
 		},
 		{
 			args: ["echo-tenant", "--profile", "-l", "dev"],
@@ -366,6 +371,11 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 							name: "-5v",
 							baseUrl: "http://negv-cluster/v2",
 							defaultTenantId: "negv-tenant",
+						},
+						{
+							name: "-dev",
+							baseUrl: "http://dev-cluster/v2",
+							defaultTenantId: "dev-tenant",
 						},
 					],
 				}),

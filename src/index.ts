@@ -280,10 +280,11 @@ function commandContext({
  * A built-in verb's flag table is known here, so its tail is parsed exactly
  * as stage 2 parses it. A plugin verb's flags are not known until the plugin
  * is loaded, and the final parse gives `--profile --label p1` the value
- * `true` once it knows the plugin's `--label` (#1550). So for a verb that is
- * not built in, a `--profile` whose value is the next token and looks like a
- * flag (`--label`, `-l`; dash-digit values such as `-5` stay values) counts
- * as given without a value. A flag the plugin does not declare there is
+ * `true` once it knows the plugin's `--label`. So for a verb that is not
+ * built in, a `--profile` whose value is the next token and has the shape the
+ * final parse treats as a flag (`--label`, or a lone short `-l`) counts as
+ * given without a value. Other dash-prefixed values (`-5`, `-dev`) stay
+ * values, as they do in the final parse. A flag the plugin does not declare there is
  * reported by the final parse anyway.
  */
 function earlyProfileFlag(
@@ -305,7 +306,7 @@ function earlyProfileFlag(
 			!last.inlineValue &&
 			typeof last.value === "string" &&
 			last.value === rest[last.index + 1] &&
-			/^--?[a-zA-Z]/.test(last.value)
+			/^(?:--[a-zA-Z]|-[a-zA-Z]$)/.test(last.value)
 		) {
 			postVerb = { ...postVerb, profile: true };
 		}
