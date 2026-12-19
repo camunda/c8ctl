@@ -76,6 +76,9 @@ describe("deployResources: unreadable folders", { skip }, () => {
 		"[]l@(]ocked/x.bpm)n",
 		"[!]x@(]ocked/x.bpm)n",
 		"locked/{x/y}.bpmn",
+		"locked/{x../y}.bpmn",
+		"locked/\\@(a/b)/x.bpmn",
+		"locked/\\!(a/b)/x.bpmn",
 	]) {
 		test(`a literal brace or class member is not a group: ${pattern} still fails`, async () => {
 			await assert.rejects(
