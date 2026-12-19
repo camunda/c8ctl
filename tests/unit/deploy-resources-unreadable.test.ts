@@ -102,4 +102,34 @@ describe("deployResources: unreadable folders", { skip }, () => {
 			);
 		});
 	}
+
+	// The matcher may read a group it can't parse literally, so a folder
+	// whose names spell the pattern's segments is reached, also inside or
+	// before the split group.
+	for (const [dir, pattern] of [
+		["{locked", "{locked/@(a/b)}/x.bpmn"],
+		["locked{", "locked{/@(a/b)/x.bpmn"],
+		["locked/@(a", "locked/@(a/b)/x.bpmn"],
+	]) {
+		test(`a folder the pattern spells literally still fails: ${dir} for ${pattern}`, async () => {
+			const target = join(root, dir);
+			chmodSync(join(root, "locked"), 0o755);
+			rmSync(join(root, "locked"), { recursive: true });
+			mkdirSync(target, { recursive: true });
+			mkdirSync(join(root, "locked"), { recursive: true });
+			chmodSync(target, 0o000);
+			try {
+				await assert.rejects(
+					resolveDeployResources(root, ["c/x.bpmn", pattern], {
+						onWarning: () => {},
+					}),
+					(error: unknown) =>
+						error instanceof DeployResourcesError &&
+						error.message.includes(dir.split("/").at(-1) ?? dir),
+				);
+			} finally {
+				chmodSync(target, 0o755);
+			}
+		});
+	}
 });
