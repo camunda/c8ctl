@@ -397,6 +397,12 @@ describe("redaction corpus: errors and causes (rule 3)", () => {
 
 describe("redaction corpus: review findings on https://github.com/camunda/c8ctl/pull/1543", () => {
 	const leaks = [
+		// Review round 12: lookahead measured from the whitespace, username-only
+		// spaced userinfo, numeric password prefix followed by whitespace.
+		`https://u:${"a".repeat(260)} first@mid CANARY@host.example/x`,
+		"http:CANARY suffix@host.example/x",
+		"//CANARY suffix@host.example/x",
+		"https://u:123 CANARY/with space@host.example/x",
 		"https://u:CANARY/with space@host/x",
 		"https:/\n/u:CANARY@host.example/x",
 		"https:\nu:CANARY@host.example/x",

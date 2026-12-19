@@ -484,7 +484,7 @@ function scanUrl(
 			// password may contain several `@` and whitespace: fail closed).
 			if (space >= 0 && at > space) {
 				const next = nextAt[i];
-				if (!cred || next < 0 || next - start > MAX_SPACED_USERINFO) break;
+				if (!cred || next < 0 || next - i > MAX_SPACED_USERINFO) break;
 			}
 			// Userinfo resolved before any whitespace: the URL ends here.
 			if (maybe && space < 0 && at >= start) {
@@ -597,7 +597,10 @@ function userinfoShape(
 			spaced = true;
 			continue;
 		}
-		if (c === 47 || c === 92 || c === 63 || c === 35 || c === 64) {
+		// A spaced username ended by `@` (`CANARY suffix@host`) is
+		// username-only userinfo (fail closed).
+		if (c === 64) return spaced ? "userinfo" : undefined;
+		if (c === 47 || c === 92 || c === 63 || c === 35) {
 			return undefined;
 		}
 		if (c === 58 /* : */) {
@@ -613,9 +616,12 @@ function userinfoShape(
 				j++;
 			if (j === text.length) return undefined;
 			const n = text.charCodeAt(j);
-			if (j > i + 1 && isSpace(n)) return undefined;
-			// `host:8080/…` is a port, or a password starting with digits.
-			if (j > i + 1 && (n === 47 || n === 92 || n === 63 || n === 35))
+			// `host:8080/…` or `host:8080 …` is a port, or a password
+			// starting with digits (`u:123 pass@host`): ambiguous.
+			if (
+				j > i + 1 &&
+				(n === 47 || n === 92 || n === 63 || n === 35 || isSpace(n))
+			)
 				return "port";
 			return "userinfo";
 		}
