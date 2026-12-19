@@ -829,7 +829,7 @@ describe("cluster-api completion", () => {
 		// Positions come from the verb index, so leading flags do not shift them.
 		assert.match(
 			zsh.stdout,
-			/CURRENT == verb_index \+ 2 [^\n]*\n\s*case "\$\{words\[verb_index\]\}:\$\{words\[verb_index\+1\]\}"/,
+			/local i=\$\(\( verb_index \+ 1 \)\)[\s\S]*case "\$\{words\[verb_index\]\}:\$\{positionals\[1\]\}"/,
 		);
 		const fish = await c8("completion", "fish");
 		assert.match(
