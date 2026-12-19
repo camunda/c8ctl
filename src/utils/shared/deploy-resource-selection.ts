@@ -444,14 +444,35 @@ function splitTopLevel(body: string): string[] {
 
 /** Whether some `/`-separated segment has an unbalanced group. */
 function hasSplitGroup(glob: string): boolean {
-	return glob.split("/").some((segment) => {
-		let depth = 0;
-		for (const ch of segment) {
-			if (ch === "(" || ch === "{") depth++;
-			else if (ch === ")" || ch === "}") depth--;
+	// Only a real group can span a `/`: an extglob `@(`/`!(`/`?(`/`*(`/`+(`
+	// or a `{` brace, outside a `[...]` class and not escaped, that has a
+	// matching closer. A lone or literal `(` is an ordinary character.
+	const stack: { close: string; spansSlash: boolean }[] = [];
+	let inClass = false;
+	for (let i = 0; i < glob.length; i++) {
+		const ch = glob[i];
+		if (ch === "\\") {
+			i++;
+			continue;
 		}
-		return depth !== 0;
-	});
+		if (inClass) {
+			if (ch === "]") inClass = false;
+			continue;
+		}
+		if (ch === "[") {
+			inClass = glob.indexOf("]", i + 2) !== -1;
+			continue;
+		}
+		if (ch === "{" || (ch === "(" && i > 0 && "@!?*+".includes(glob[i - 1]))) {
+			stack.push({ close: ch === "{" ? "}" : ")", spansSlash: false });
+		} else if (stack.length > 0 && ch === stack[stack.length - 1].close) {
+			const group = stack.pop();
+			if (group?.spansSlash) return true;
+		} else if (ch === "/") {
+			for (const group of stack) group.spansSlash = true;
+		}
+	}
+	return false;
 }
 
 /** Whether some bracket class in the glob contains a `{` or `}`. */

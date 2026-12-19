@@ -268,6 +268,22 @@ Run it in a subdirectory of a project with a `camunda.json` at its root: the
 whole project root is deployed (not only the subdirectory), and the table lists
 every file with its type, ID, version and key.
 
+### manual: An unreadable folder no deployResources pattern provably reaches is skipped
+
+In a project whose `camunda.json` has
+`"deployResources": ["a/**", "@(a/x|b)/**"]`, with `a/x/main.bpmn` and an
+unreadable folder `c/` (`chmod 000 c`, POSIX, not as root):
+
+```sh
+c8 deploy --dry-run
+```
+
+The command succeeds, previews only `a/x/main.bpmn`, and warns
+`Skipping …/c: it cannot be read …`. With `"deployResources": ["**/*.bpmn"]`
+instead, which provably reaches `c/`, the command fails with
+`Cannot read …/c`. (Not automated: needs POSIX permissions and a non-root user;
+covered by `tests/unit/deploy-resources-unreadable.test.ts`.)
+
 ## Credentials in the cluster URL
 
 ### A deploy error does not echo base URL credentials

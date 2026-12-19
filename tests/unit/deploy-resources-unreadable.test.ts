@@ -1,5 +1,5 @@
 /**
- * Unreadable folders under a widened `deployResources` walk (#1562).
+ * Unreadable folders under a widened `deployResources` walk.
  *
  * When a pattern's reach can't be checked segment by segment, pruning
  * walks into folders that may hold nothing selected. An unreadable one
@@ -68,4 +68,20 @@ describe("deployResources: unreadable folders", { skip }, () => {
 				error instanceof DeployResourcesError && /locked/.test(error.message),
 		);
 	});
+
+	for (const pattern of [
+		"locked/x(.bpmn",
+		"?(l)ocked/x.bpmn",
+		"[l(]ocked/x.bpmn",
+	]) {
+		test(`a literal or class parenthesis is not a group: ${pattern} still fails`, async () => {
+			await assert.rejects(
+				resolveDeployResources(root, ["c/x.bpmn", pattern], {
+					onWarning: () => {},
+				}),
+				(error: unknown) =>
+					error instanceof DeployResourcesError && /locked/.test(error.message),
+			);
+		});
+	}
 });

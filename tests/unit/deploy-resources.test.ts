@@ -1110,7 +1110,7 @@ describe('"no surprise": a path that a deployResources pattern can select but th
 	}
 
 	test(
-		"grouped patterns: an extglob spanning a / is checked conservatively; the error names the folder and an explicit !folder/ skips it",
+		"grouped patterns: an extglob spanning a / walks conservatively; an unreadable folder it only might reach is skipped with a warning, and an explicit !folder/ skips it silently",
 		posixOnly,
 		async () => {
 			const files = {
@@ -1124,8 +1124,8 @@ describe('"no surprise": a path that a deployResources pattern can select but th
 			chmodSync(join(conservative, "c"), 0o000);
 			try {
 				const result = await deployDryRun([conservative]);
-				assertFailsWith(result, /Cannot read [^\n]*\/c\b/);
-				assert.match(result.stderr, /!c\//);
+				assert.strictEqual(result.status, 0, result.stderr);
+				assert.match(result.stdout + result.stderr, /Skipping [^\n]*\/c\b/);
 			} finally {
 				chmodSync(join(conservative, "c"), 0o755);
 			}
