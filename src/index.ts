@@ -457,10 +457,14 @@ async function main() {
 	// Its flags are `--body` and its query parameters, beside the globals.
 	const extension = findInstalledExtension(rawVerb);
 	if (extension) {
-		const { values: extValues, positionals } = parseFlags({
+		// Same flag-shaped --profile rule as the import-time pass, so both
+		// select the same profile.
+		const extParsed = parseFlags({
 			args: stage1.rest,
 			options: analyzePluginFlags(extensionFlags(extension)).options,
 		});
+		const { positionals } = extParsed;
+		const extValues = withFlagShapedProfileAsMissing(extParsed, stage1.rest);
 		// Null-prototype, so a flag named like an inherited property
 		// (`toString`, `constructor`) is read only when given.
 		const values: ParsedValues = Object.assign(
