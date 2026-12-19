@@ -123,14 +123,33 @@ export function parsePattern(raw: string): ParsedPattern | null {
 /** Whether a project-relative, `/`-separated path matches a parsed pattern. */
 export function matchesParsedPattern(
 	path: string,
-	{ globs }: ParsedPattern,
+	parsed: ParsedPattern,
 ): boolean {
 	// Brace groups are expanded before classes are rewritten: a rewritten
 	// class can hold a `,` (`[:punct:]`), which the matcher would otherwise
 	// read as a brace separator.
-	return globs.some((g) =>
-		expandBraces(g).some((alt) => matchesUnescaped(path, alt)),
-	);
+	return matchersOf(parsed).some((alt) => matchesGlob(path, alt));
+}
+
+/**
+ * The rewritten brace alternatives of a pattern's globs, built once per
+ * pattern and reused for every path checked against it. Alternatives git
+ * never matches (an unknown `[:name:]` class) are dropped.
+ */
+const MATCHERS = new WeakMap<ParsedPattern, string[]>();
+
+function matchersOf(parsed: ParsedPattern): string[] {
+	let matchers = MATCHERS.get(parsed);
+	if (matchers === undefined) {
+		matchers = parsed.globs.flatMap((g) =>
+			expandBraces(g).flatMap((alt) => {
+				const rewritten = unescapePatternClasses(alt);
+				return rewritten === null ? [] : [rewritten];
+			}),
+		);
+		MATCHERS.set(parsed, matchers);
+	}
+	return matchers;
 }
 
 /**
@@ -164,7 +183,17 @@ export function expandBraces(glob: string): string[] {
 			const close = classEnd(segment, 0);
 			if (close !== -1) i += close;
 		} else if (ch === "{") {
-			if (depth === 0) start = i;
+			if (depth === 0) {
+				// A `${...}` group is literal to the native matcher: skip it.
+				if (glob[i - 1] === "$") {
+					const close = groupEnd(glob, i);
+					if (close !== -1) {
+						i = close;
+						continue;
+					}
+				}
+				start = i;
+			}
 			depth++;
 		} else if (ch === "}" && depth > 0) {
 			depth--;
@@ -181,6 +210,18 @@ export function expandBraces(glob: string): string[] {
 		}
 	}
 	return [glob];
+}
+
+/** Index of the `}` closing the brace group that opens at `open`, or -1. */
+function groupEnd(glob: string, open: number): number {
+	let depth = 0;
+	for (let i = open; i < glob.length; i++) {
+		const ch = glob[i];
+		if (ch === "\\") i++;
+		else if (ch === "{") depth++;
+		else if (ch === "}" && --depth === 0) return i;
+	}
+	return -1;
 }
 
 /** Split a brace body on its top-level commas. */
@@ -418,24 +459,40 @@ function hasUnknownPosixClass(cls: string): boolean {
 	return false;
 }
 
+/** Whether a plain bracket class (no escapes) holds a reversed range. */
+function hasReversedRange(cls: string): boolean {
+	let k = cls[1] === "!" || cls[1] === "^" ? 2 : 1;
+	if (cls[k] === "]") k++;
+	for (; k < cls.length - 1; k++) {
+		if (cls[k + 1] === "-" && k + 2 < cls.length - 1) {
+			if (cls[k] > cls[k + 2]) return true;
+			k += 2;
+		}
+	}
+	return false;
+}
+
 function unescapeClass(cls: string): string {
 	// `matchesGlob` reads `[.x.]` and `[=x=]` as collating elements, git as
 	// plain members, and `[:name:]` by its own definition: rebuild such a
 	// class from git's members as well.
-	if (!cls.includes("\\") && !/\[[.=:]/.test(cls)) return cls;
+	// A reversed range (`[z-a]`) matches nothing natively, but git keeps its
+	// first endpoint: rebuild those too.
+	if (!cls.includes("\\") && !/\[[.=:]/.test(cls) && !hasReversedRange(cls))
+		return cls;
 	const neg = cls[1] === "!" || cls[1] === "^" ? cls[1] : "";
 	const body = cls.slice(1 + neg.length, -1);
 	const named: string[] = [];
 	const ranges: Array<[number, number]> = [];
 	const singles = new Set<string>();
 	let k = 0;
-	// Reads one character (escaped or not) at k; undefined for an escaped
-	// backslash or a trailing backslash, which this rewrite cannot represent.
+	// Reads one character (escaped or not) at k; undefined for a trailing
+	// backslash, which this rewrite cannot represent.
 	const readChar = (): string | undefined => {
 		if (body[k] === "\\") {
 			const next = body[k + 1];
 			k += 2;
-			return next === "\\" ? undefined : next;
+			return next;
 		}
 		return body[k++];
 	};
@@ -459,7 +516,10 @@ function unescapeClass(cls: string): string {
 			if (hi === undefined) return cls;
 			const from = lo.codePointAt(0) ?? 0;
 			const to = hi.codePointAt(0) ?? 0;
+			// git matches the start as a member before reading the range,
+			// so a reversed range (`z-a`) still accepts its first endpoint.
 			if (from <= to) ranges.push([from, to]);
+			else singles.add(lo);
 			continue;
 		}
 		singles.add(lo);
@@ -469,7 +529,12 @@ function unescapeClass(cls: string): string {
 	// another form. A negated class is turned into its complement first.
 	const gap = (rs: Array<[number, number]>): boolean =>
 		rs.some(([f, t]) => f <= 0x5c && t >= 0x5c && !(f <= 0x5b && t >= 0x5f));
-	if (gap(ranges)) {
+	// An escaped backslash member (`[\\\\a]`) is matched separately too.
+	const hasBackslash = singles.delete("\\");
+	if (hasBackslash && neg) {
+		ranges.push([0x5c, 0x5c]);
+	}
+	if (gap(ranges) || hasBackslash) {
 		if (neg) {
 			// Complementing needs every member as a range: expand the POSIX
 			// classes (all ASCII); an unknown one keeps the class as written.
@@ -495,6 +560,9 @@ function unescapeClass(cls: string): string {
 			const hasBs = comp.some(([f, t]) => f <= 0x5c && t >= 0x5c);
 			const rest = build("", comp, new Set(), []);
 			return hasBs && gap(comp) ? `@(${rest}|${BACKSLASH_ONLY})` : rest;
+		}
+		if (ranges.length === 0 && singles.size === 0 && named.length === 0) {
+			return BACKSLASH_ONLY;
 		}
 		return `@(${build("", ranges, singles, named)}|${BACKSLASH_ONLY})`;
 	}

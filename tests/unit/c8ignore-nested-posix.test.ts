@@ -9,7 +9,13 @@
 
 import assert from "node:assert";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -94,6 +100,11 @@ const PATTERNS = [
 	"[A-[:bogus:]]a.bpmn",
 	"[A-[:alpha:]]a.bpmn",
 	"[!A-[:bogus:]]a.bpmn",
+	// An escaped backslash beside a class; a reversed range keeps its start.
+	"[[:punct:]\\\\]a.bpmn",
+	"[!a[:punct:]\\\\]a.bpmn",
+	"[z-a[:digit:]]a.bpmn",
+	"[x-a]a.bpmn",
 ];
 
 function project(pattern: string): string {
@@ -210,6 +221,44 @@ describe("deployResources: POSIX classes inside brace groups and unknown classes
 			const got = await select(files, pattern);
 			const expected = pattern.startsWith("{") ? ["a/x.bpmn"] : [];
 			assert.deepStrictEqual(got, expected, pattern);
+		}
+	});
+
+	test("a dollar-prefixed brace group is literal", async () => {
+		if (win) return;
+		const got = await select(
+			["$a.bpmn", "$b.bpmn", `\${a,b}.bpmn`],
+			`\${a,b}.bpmn`,
+		);
+		assert.deepStrictEqual(got, [`\${a,b}.bpmn`]);
+	});
+
+	test("pruning skips folders no alternative can select", async () => {
+		// An unreadable folder is only read when a pattern can reach it.
+		if (win || process.getuid?.() === 0) return;
+		for (const pattern of [
+			"**/[[:bogus:]]/x.bpmn",
+			"{models,[[:punct:]]}/main.bpmn",
+		]) {
+			const root = join(workDir, `p${n++}`);
+			mkdirSync(join(root, "vendor"), { recursive: true });
+			mkdirSync(join(root, "models"), { recursive: true });
+			writeFileSync(join(root, "models", "main.bpmn"), "<definitions/>");
+			chmodSync(join(root, "vendor"), 0o000);
+			try {
+				let got: string[];
+				try {
+					got = await resolveDeployResources(root, [pattern]);
+				} catch (error) {
+					if (!(error instanceof DeployResourcesError)) throw error;
+					if (error.code !== "empty-selection") throw error;
+					got = [];
+				}
+				const expected = pattern.startsWith("{") ? ["models/main.bpmn"] : [];
+				assert.deepStrictEqual(got, expected, pattern);
+			} finally {
+				chmodSync(join(root, "vendor"), 0o755);
+			}
 		}
 	});
 });

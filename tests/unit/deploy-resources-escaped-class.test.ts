@@ -191,10 +191,14 @@ describe("deployResources: escaped classes in directory segments", () => {
 });
 
 describe("deployResources: brace groups with classes still prune", () => {
-	test("an ambiguous group only widens the segments it spans", () => {
+	test("a class with a comma in a brace group prunes like selection", () => {
+		// Brace groups are expanded before matching, so the class keeps its
+		// `,` and the group reaches only the folders it can select.
 		const selector = compileDeployResources(["resources/{x,[a,b]}/main.bpmn"]);
-		assert.ok(selector.couldSelectUnder("resources/b]"));
-		assert.ok(selector.couldSelectUnder("resources/.hidden"));
+		assert.ok(selector.couldSelectUnder("resources/b"));
+		assert.ok(selector.couldSelectUnder("resources/,"));
+		assert.ok(!selector.couldSelectUnder("resources/b]"));
+		assert.ok(!selector.couldSelectUnder("resources/.hidden"));
 		assert.ok(!selector.couldSelectUnder(".git"));
 		assert.ok(!selector.couldSelectUnder("vendor"));
 		assert.ok(

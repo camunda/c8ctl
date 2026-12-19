@@ -309,8 +309,13 @@ function globCouldMatchBelow(
  * (`{a,[bc]}`) are expanded and pruned precisely.
  */
 function expandForReach(glob: string): string[] {
-	const widened = widenAmbiguousBraceGroups(glob);
-	return widened === null ? expandBraces(glob) : [widened];
+	// The same alternatives selection matches (see `matchesParsedPattern`):
+	// one git never matches (an unknown `[:name:]` class) reaches nothing,
+	// and only a group the native matcher still expands is widened.
+	return expandBraces(glob).flatMap((alt) => {
+		if (unescapePatternClasses(alt) === null) return [];
+		return [widenAmbiguousBraceGroups(alt) ?? alt];
+	});
 }
 
 /** A glob segment standing for any number of folders, hidden ones too. */
