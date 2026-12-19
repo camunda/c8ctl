@@ -132,10 +132,13 @@ describe("deployResources: escaped classes in directory segments", () => {
 		];
 		const selector = compileDeployResources([pattern]);
 		const expected = files.filter((f) => selector.selects(f)).sort();
-		assert.ok(
-			expected.includes("-/main.bpmn"),
-			`expected ${expected.join(" ")}`,
-		);
+		// The class is one alternative, read as git reads it: `,` and `a`
+		// are members, `-` is not (it is outside the range `}-~`).
+		assert.deepStrictEqual(expected, [
+			",/main.bpmn",
+			"a/main.bpmn",
+			"other/main.bpmn",
+		]);
 		for (const f of expected) {
 			assert.ok(selector.couldSelectUnder(dirname(f)), `prunes ${f}`);
 		}
@@ -188,10 +191,14 @@ describe("deployResources: escaped classes in directory segments", () => {
 });
 
 describe("deployResources: brace groups with classes still prune", () => {
-	test("an ambiguous group only widens the segments it spans", () => {
+	test("a class with a comma in a brace group prunes like selection", () => {
+		// Brace groups are expanded before matching, so the class keeps its
+		// `,` and the group reaches only the folders it can select.
 		const selector = compileDeployResources(["resources/{x,[a,b]}/main.bpmn"]);
-		assert.ok(selector.couldSelectUnder("resources/b]"));
-		assert.ok(selector.couldSelectUnder("resources/.hidden"));
+		assert.ok(selector.couldSelectUnder("resources/b"));
+		assert.ok(selector.couldSelectUnder("resources/,"));
+		assert.ok(!selector.couldSelectUnder("resources/b]"));
+		assert.ok(!selector.couldSelectUnder("resources/.hidden"));
 		assert.ok(!selector.couldSelectUnder(".git"));
 		assert.ok(!selector.couldSelectUnder("vendor"));
 		assert.ok(
