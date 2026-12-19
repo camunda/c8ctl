@@ -104,7 +104,7 @@ async function modelerHandler(
 	if (action === undefined) {
 		logger.info(
 			"\nUsage: c8ctl modeler <install|update|uninstall>\n\nAvailable commands:\n  install\n  update\n  uninstall",
-			{ essential: true },
+			{ essential: true, stream: "stderr" },
 		);
 		process.exitCode = 1;
 		return;
@@ -118,7 +118,10 @@ async function modelerHandler(
 		canonicalAction !== "uninstall"
 	) {
 		logger.error(`Unknown command: modeler ${args.join(" ")}`);
-		logger.info('Run "c8 help" for usage information', { essential: true });
+		logger.info('Run "c8 help" for usage information', {
+			essential: true,
+			stream: "stderr",
+		});
 		process.exitCode = 1;
 		return;
 	}

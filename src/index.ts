@@ -935,7 +935,10 @@ async function main() {
 
 	// Unknown command (plugin check was already done above)
 	logger.error(`Unknown command: ${verb}${resource ? ` ${resource}` : ""}`);
-	logger.info('Run "c8 help" for usage information', { essential: true });
+	logger.info('Run "c8 help" for usage information', {
+		essential: true,
+		stream: "stderr",
+	});
 	process.exit(1);
 }
 
