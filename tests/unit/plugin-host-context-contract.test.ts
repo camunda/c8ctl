@@ -295,6 +295,24 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 			tenant: "env-tenant",
 			label: "a trailing valueless --profile",
 		},
+		// A valueless --profile followed by a plugin flag (#1550): the
+		// final parse knows the plugin's flag, so import time must not
+		// take the flag as the profile name.
+		{
+			args: ["echo-tenant", "--profile", "--label", "p1"],
+			tenant: "env-tenant",
+			label: "--profile followed by the plugin's --label",
+		},
+		{
+			args: ["echo-tenant", "--profile", "-l", "dev"],
+			tenant: "env-tenant",
+			label: "--profile followed by the plugin's -l",
+		},
+		{
+			args: ["--profile", "p0", "echo-tenant", "--profile", "--label", "x"],
+			tenant: "env-tenant",
+			label: "a pre-verb profile and a valueless post-verb --profile",
+		},
 		// A combined short plugin flag whose value contains `v` must
 		// not let the global -v swallow the following --profile.
 		{

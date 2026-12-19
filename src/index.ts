@@ -272,16 +272,44 @@ function commandContext({
 
 /**
  * The `--profile` value the final parser will select, read before any
- * command's flag table is known. Uses the same parser and merge as stage 2
- * (pre-verb globals, overridden by post-verb values), so edge inputs agree
- * with the final parse: `--profile -5` selects the profile `-5`, and a
- * trailing valueless `--profile` leaves the profile unset.
+ * plugin is loaded. Uses the same parser and merge as stage 2 (pre-verb
+ * globals, overridden by post-verb values), so edge inputs agree with the
+ * final parse: `--profile -5` selects the profile `-5`, and a valueless
+ * `--profile` (trailing, or followed by a flag) leaves the profile unset.
+ *
+ * A built-in verb's flag table is known here, so its tail is parsed exactly
+ * as stage 2 parses it. A plugin verb's flags are not known until the plugin
+ * is loaded, and the final parse gives `--profile --label p1` the value
+ * `true` once it knows the plugin's `--label` (#1550). So for a verb that is
+ * not built in, a `--profile` whose value is the next token and looks like a
+ * flag (`--label`, `-l`; dash-digit values such as `-5` stay values) counts
+ * as given without a value. A flag the plugin does not declare there is
+ * reported by the final parse anyway.
  */
 function earlyProfileFlag(
 	globals: Record<string, unknown>,
+	verb: string | undefined,
 	rest: readonly string[],
 ): string | undefined {
-	const postVerb = parseFlags({ args: rest, options: globalOptions() }).values;
+	let postVerb: ParsedValues;
+	if (verb !== undefined && getCommandDef(verb)) {
+		postVerb = parseVerbArgs({ rawVerb: verb, rest }).values;
+	} else {
+		const parsed = parseFlags({ args: rest, options: globalOptions() });
+		postVerb = parsed.values;
+		const last = parsed.tokens.findLast(
+			(t) => t.kind === "option" && t.name === "profile",
+		);
+		if (
+			last?.kind === "option" &&
+			!last.inlineValue &&
+			typeof last.value === "string" &&
+			last.value === rest[last.index + 1] &&
+			/^--?[a-zA-Z]/.test(last.value)
+		) {
+			postVerb = { ...postVerb, profile: true };
+		}
+	}
 	const profile = Object.hasOwn(postVerb, "profile")
 		? postVerb.profile
 		: globals.profile;
@@ -355,7 +383,11 @@ async function main() {
 	// Bind this invocation's --profile before plugin modules are evaluated,
 	// so runtime createClient()/resolveTenantId() calls made at import time
 	// already follow it. Re-bound below from the command's parsed flags.
-	c8ctl.invocationProfile = earlyProfileFlag(stage1.globals, stage1.rest);
+	c8ctl.invocationProfile = earlyProfileFlag(
+		stage1.globals,
+		stage1.verb,
+		stage1.rest,
+	);
 
 	// Load installed plugins, then the runtime extensions (from their cache;
 	// a built-in or plugin command always wins over an extension name).
