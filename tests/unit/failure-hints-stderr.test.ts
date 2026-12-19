@@ -40,7 +40,7 @@ describe("failure hints go to stderr in text mode", () => {
 		// prints, so it also proves the plugin is loaded for the `frob` case.
 		{ args: ["modeler"], hint: "Available commands:\n  install" },
 		{ args: ["modeler", "frob"], hint: 'Run "c8 help" for usage information' },
-		// #1549: bundled plugins and plugin-management failure paths
+		// Bundled plugins and plugin-management failure paths also print hints
 		{ args: ["feel"], hint: "Run 'c8ctl feel --help' for full usage." },
 		{ args: ["feel", "frob"], hint: "Unknown subcommand 'frob'." },
 		{ args: ["bpmn"], hint: "Run 'c8ctl bpmn --help' for full usage." },
@@ -63,7 +63,7 @@ describe("failure hints go to stderr in text mode", () => {
 	}
 });
 
-describe("file-based plugin version hints go to stderr in text mode (#1549)", () => {
+describe("file-based plugin version hints go to stderr in text mode", () => {
 	const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-hints-"));
 	writeFileSync(
 		join(dataDir, "plugins.json"),
