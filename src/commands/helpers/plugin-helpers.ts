@@ -919,6 +919,11 @@ export function storeDirsNeededByRegisteredPlugins(
 ): Set<string> {
 	const nodeModulesPath = join(pluginsDir, "node_modules");
 	const needed = new Set<string>();
+	// Copies some dependent declares with a spec npm may not keep them for
+	// (a directory, Git, a dist-tag it re-fetches, an unfitting optional).
+	// Each spec is classified on its own and the strictest wins: one such
+	// edge keeps the copy blocking, whatever other dependents declare (#1488).
+	const vetoed = new Set<string>();
 	let packages: StorePackage[];
 	try {
 		packages = walkStorePackages(nodeModulesPath);
@@ -994,18 +999,26 @@ export function storeDirsNeededByRegisteredPlugins(
 			// A dependency whose source cannot be positively classified as
 			// registry or archive is not known to be kept: it stays blocking.
 			const range = declaredRange(manifest, dep);
-			if (range !== undefined && !installsDependencies(range)) continue;
+			if (range !== undefined && !installsDependencies(range)) {
+				vetoed.add(resolved);
+				continue;
+			}
 			// npm prunes an optional dependency that does not fit this
 			// platform (a store moved from another OS or CPU): nothing keeps it.
 			if (
 				isOptionalDependency(manifest, dep) &&
 				!fitsPlatform(byDir.get(resolved)?.manifest)
-			)
+			) {
+				vetoed.add(resolved);
 				continue;
+			}
 			// A dist-tag request finding a copy locked from Git or a local
 			// archive makes npm fetch the registry copy in its place: the
 			// installed copy is replaced, so nothing keeps it.
-			if (!keptForRequest(resolved, range)) continue;
+			if (!keptForRequest(resolved, range)) {
+				vetoed.add(resolved);
+				continue;
+			}
 			needed.add(resolved);
 			// npm replaces a copy the dependent's range rejects: the package
 			// stays, but what the current copy depends on may go.
@@ -1021,6 +1034,7 @@ export function storeDirsNeededByRegisteredPlugins(
 			}
 		}
 	}
+	for (const dir of vetoed) needed.delete(dir);
 	return needed;
 }
 
