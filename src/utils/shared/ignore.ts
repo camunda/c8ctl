@@ -135,7 +135,7 @@ export function matchesParsedPattern(
  * a class are kept as written.
  */
 export function unescapePatternClasses(pattern: string): string {
-	if (!pattern.includes("\\")) return pattern;
+	if (!pattern.includes("\\") && !pattern.includes("[")) return pattern;
 	return pattern
 		.split("/")
 		.map((segment) => {
@@ -150,7 +150,10 @@ export function unescapePatternClasses(pattern: string): string {
 						out += c;
 						continue;
 					}
-					out += unescapeClass(segment.slice(i, close + 1));
+					const cls = segment.slice(i, close + 1);
+					// git never matches a pattern naming an unknown class.
+					if (hasUnknownPosixClass(cls)) return NEVER;
+					out += unescapeClass(cls);
 					i = close;
 				} else {
 					out += c;
@@ -284,8 +287,26 @@ const SPECIAL_CODES = ["!", "-", "/", "\\", "]", "^"]
 	.map((ch) => ch.codePointAt(0) ?? 0)
 	.sort((a, b) => a - b);
 
+/** Whether a bracket class names a `[:name:]` class git does not know. */
+function hasUnknownPosixClass(cls: string): boolean {
+	for (let k = 1; k < cls.length - 1; k++) {
+		if (cls[k] === "\\") {
+			k++;
+			continue;
+		}
+		const posix = posixClassAt(cls, k);
+		if (posix === null) continue;
+		if (!isKnownPosixClass(posix.name)) return true;
+		k = posix.end;
+	}
+	return false;
+}
+
 function unescapeClass(cls: string): string {
-	if (!cls.includes("\\")) return cls;
+	// `matchesGlob` reads `[.x.]` and `[=x=]` as collating elements, git as
+	// plain members, and `[:name:]` by its own definition: rebuild such a
+	// class from git's members as well.
+	if (!cls.includes("\\") && !/\[[.=:]/.test(cls)) return cls;
 	const neg = cls[1] === "!" || cls[1] === "^" ? cls[1] : "";
 	const body = cls.slice(1 + neg.length, -1);
 	const named: string[] = [];
@@ -303,13 +324,15 @@ function unescapeClass(cls: string): string {
 		return body[k++];
 	};
 	while (k < body.length) {
-		if (body[k] === "[" && /[:.=]/.test(body[k + 1] ?? "")) {
-			const end = body.indexOf(`${body[k + 1]}]`, k + 2);
-			if (end !== -1) {
-				named.push(body.slice(k, end + 2));
-				k = end + 2;
-				continue;
-			}
+		const posix = posixClassAt(body, k);
+		if (posix !== null) {
+			// Expanded to git's (ASCII) ranges: `matchesGlob` reads some
+			// classes by Unicode category (`[:punct:]` misses `=`, `+`, ...).
+			const rs = POSIX_RANGES[`[:${posix.name}:]`];
+			if (rs === undefined) named.push(body.slice(k, posix.end + 1));
+			else for (const [f, t] of rs) ranges.push([Math.max(f, 1), t]);
+			k = posix.end + 1;
+			continue;
 		}
 		const lo = readChar();
 		if (lo === undefined) return cls;
@@ -439,14 +462,37 @@ export function classEnd(segment: string, start: number): number {
 		const c = segment[j];
 		if (c === "\\") {
 			j++;
-		} else if (c === "[" && /[:.=]/.test(segment[j + 1] ?? "")) {
-			const end = segment.indexOf(`${segment[j + 1]}]`, j + 2);
-			if (end !== -1) j = end + 1;
+		} else if (c === "[") {
+			const named = posixClassAt(segment, j);
+			if (named !== null) j = named.end;
 		} else if (c === "]") {
 			return j;
 		}
 	}
 	return -1;
+}
+
+/**
+ * The `[:name:]` class opening at `i` of a bracket expression, read as git's
+ * `wildmatch` does: from `[:` up to the first `]`, a class only when a `:`
+ * stands right before that `]` (`[:alpha:]`). Otherwise (`[:alpha]`, `[:]`)
+ * the `[` is an ordinary member, and null is returned. git has no collating
+ * symbols or equivalence classes: `[.x.]` and `[=x=]` are plain members.
+ * `name` is the class name, `end` the index of its closing `]`.
+ */
+function posixClassAt(
+	p: string,
+	i: number,
+): { name: string; end: number } | null {
+	if (p[i] !== "[" || p[i + 1] !== ":") return null;
+	const close = p.indexOf("]", i + 2);
+	if (close === -1 || close - (i + 2) < 1 || p[close - 1] !== ":") return null;
+	return { name: p.slice(i + 2, close - 1), end: close };
+}
+
+/** Whether `[:name:]` is one of git's character classes. */
+function isKnownPosixClass(name: string): boolean {
+	return Object.hasOwn(POSIX_RANGES, `[:${name}:]`);
 }
 
 function markDotPatternSegments(pattern: string): string {
