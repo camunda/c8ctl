@@ -41,6 +41,21 @@ c8 list profiles --json
 [{"Name": "local", "URL": "http://localhost:8080/v2"}]
 ```
 
+### --json reports a missing resource as a JSON error
+
+```sh
+c8 list --json
+```
+
+exit: 1
+
+```expect exact
+```
+
+```expect contains stderr
+"code":"invalid-input"
+```
+
 ### --json does not change the saved mode
 
 ```sh
@@ -81,6 +96,21 @@ exit: 1
 
 ```expect contains stderr
 {"status":"error","message":"Failed to use profile"
+```
+
+### A verb without its resource is a JSON error in saved JSON mode
+
+```sh
+c8 list
+```
+
+exit: 1
+
+```expect exact
+```
+
+```expect contains stderr
+"code":"invalid-input"
 ```
 
 ### which output prints the mode on stdout in JSON mode

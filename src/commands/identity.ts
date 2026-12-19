@@ -35,43 +35,31 @@ import {
 
 export {
 	createIdentityAuthorizationCommand,
-	deleteIdentityAuthorizationCommand,
-	getIdentityAuthorizationCommand,
 	listAuthorizationsCommand,
 	searchIdentityAuthorizationsCommand,
 } from "./identity-authorizations.ts";
 export {
 	createIdentityGroupCommand,
-	deleteIdentityGroupCommand,
-	getIdentityGroupCommand,
 	listGroupsCommand,
 	searchIdentityGroupsCommand,
 } from "./identity-groups.ts";
 export {
 	createIdentityMappingRuleCommand,
-	deleteIdentityMappingRuleCommand,
-	getIdentityMappingRuleCommand,
 	listMappingRulesCommand,
 	searchIdentityMappingRulesCommand,
 } from "./identity-mapping-rules.ts";
 export {
 	createIdentityRoleCommand,
-	deleteIdentityRoleCommand,
-	getIdentityRoleCommand,
 	listRolesCommand,
 	searchIdentityRolesCommand,
 } from "./identity-roles.ts";
 export {
 	createIdentityTenantCommand,
-	deleteIdentityTenantCommand,
-	getIdentityTenantCommand,
 	listTenantsCommand,
 	searchIdentityTenantsCommand,
 } from "./identity-tenants.ts";
 export {
 	createIdentityUserCommand,
-	deleteIdentityUserCommand,
-	getIdentityUserCommand,
 	listUsersCommand,
 	searchIdentityUsersCommand,
 } from "./identity-users.ts";

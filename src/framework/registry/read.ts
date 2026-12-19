@@ -330,6 +330,19 @@ export const READ_COMMANDS = {
 				operation: "getIncident",
 				positionals: { key: "incidentKey" },
 			},
+			topology: { operation: "getTopology" },
+			user: { operation: "getUser", positionals: { username: "username" } },
+			role: { operation: "getRole", positionals: { roleId: "roleId" } },
+			group: { operation: "getGroup", positionals: { groupId: "groupId" } },
+			tenant: { operation: "getTenant", positionals: { tenantId: "tenantId" } },
+			authorization: {
+				operation: "getAuthorization",
+				positionals: { authorizationKey: "authorizationKey" },
+			},
+			"mapping-rule": {
+				operation: "getMappingRule",
+				positionals: { mappingRuleId: "mappingRuleId" },
+			},
 		},
 	},
 } satisfies Record<string, CommandDef>;

@@ -503,7 +503,10 @@ async function skillsHandler(
 			);
 		} else {
 			logger.error(`Unknown command: skills ${args.join(" ")}`);
-			logger.info('Run "c8 help" for usage information', { essential: true });
+			logger.info('Run "c8 help" for usage information', {
+				essential: true,
+				stream: "stderr",
+			});
 		}
 		process.exitCode = 1;
 		return;

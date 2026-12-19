@@ -4,6 +4,9 @@
  */
 
 import assert from "node:assert";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, test } from "node:test";
 import { c8WithOptions } from "../utils/cli.ts";
 
@@ -37,6 +40,17 @@ describe("failure hints go to stderr in text mode", () => {
 		// prints, so it also proves the plugin is loaded for the `frob` case.
 		{ args: ["modeler"], hint: "Available commands:\n  install" },
 		{ args: ["modeler", "frob"], hint: 'Run "c8 help" for usage information' },
+		// Bundled plugins and plugin-management failure paths also print hints
+		{ args: ["feel"], hint: "Run 'c8ctl feel --help' for full usage." },
+		{ args: ["feel", "frob"], hint: "Unknown subcommand 'frob'." },
+		{ args: ["bpmn"], hint: "Run 'c8ctl bpmn --help' for full usage." },
+		{ args: ["bpmn", "frob"], hint: "Unknown subcommand 'frob'." },
+		{ args: ["skills", "frob"], hint: 'Run "c8 help" for usage information' },
+		{ args: ["mcp", "frob"], hint: 'Run "c8 help" for usage information' },
+		{
+			args: ["init", "plugin", "c8ctl-plugin-"],
+			hint: "Example: c8ctl init plugin myplugin",
+		},
 	];
 
 	for (const { args, hint } of cases) {
@@ -45,6 +59,37 @@ describe("failure hints go to stderr in text mode", () => {
 			assert.strictEqual(result.status, 1, result.stderr);
 			assert.strictEqual(result.stdout, "");
 			assert.ok(result.stderr.includes(hint), result.stderr);
+		});
+	}
+});
+
+describe("file-based plugin version hints go to stderr in text mode", () => {
+	const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-hints-"));
+	writeFileSync(
+		join(dataDir, "plugins.json"),
+		JSON.stringify({
+			plugins: [{ name: "fp", source: "file:///nonexistent/fp" }],
+		}),
+	);
+	for (const verb of ["upgrade", "downgrade"]) {
+		test(`c8 ${verb} plugin fp 2.0.0: stdout is empty`, async () => {
+			const result = await c8WithOptions(
+				{ env: { C8CTL_OUTPUT_MODE: "text", C8CTL_DATA_DIR: dataDir } },
+				verb,
+				"plugin",
+				"fp",
+				"2.0.0",
+			);
+			assert.strictEqual(result.status, 1, result.stderr);
+			assert.strictEqual(result.stdout, "");
+			assert.ok(
+				result.stderr.includes("Plugin source is: file:///nonexistent/fp"),
+				result.stderr,
+			);
+			assert.ok(
+				result.stderr.includes("c8ctl load plugin --from <file-url>"),
+				result.stderr,
+			);
 		});
 	}
 });

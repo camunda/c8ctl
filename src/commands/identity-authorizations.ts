@@ -13,10 +13,6 @@ import {
 	type CreateAuthorizationInput,
 	createAuthorization,
 	createAuthorizationRequest,
-	deleteAuthorization,
-	deleteAuthorizationRequest,
-	getAuthorization,
-	getAuthorizationRequest,
 	OwnerTypeEnum as OwnerTypeValues,
 	PermissionTypeEnum as PermissionTypeValues,
 	ResourceTypeEnum as ResourceTypeValues,
@@ -104,23 +100,6 @@ export const searchIdentityAuthorizationsCommand = defineServiceCommand(
 );
 
 /**
- * Get a single authorization by key
- */
-export const getIdentityAuthorizationCommand = defineServiceCommand(
-	"get",
-	"authorization",
-	{
-		toInput: (_flags, args) => ({ authorizationKey: args.authorizationKey }),
-		dryRun: {
-			command: "get authorization",
-			request: getAuthorizationRequest,
-		},
-		service: getAuthorization,
-		render: (authorization) => ({ kind: "get", data: authorization }),
-	},
-);
-
-/**
  * Validate raw CLI options for the create authorization command.
  * Returns a fully validated and type-narrowed input object.
  * Exits with code 1 on invalid input.
@@ -174,25 +153,5 @@ export const createIdentityAuthorizationCommand = defineServiceCommand(
 		},
 		service: createAuthorization,
 		render: () => ({ kind: "success", message: "Authorization created" }),
-	},
-);
-
-/**
- * Delete an authorization by key
- */
-export const deleteIdentityAuthorizationCommand = defineServiceCommand(
-	"delete",
-	"authorization",
-	{
-		toInput: (_flags, args) => ({ authorizationKey: args.authorizationKey }),
-		dryRun: {
-			command: "delete authorization",
-			request: deleteAuthorizationRequest,
-		},
-		service: deleteAuthorization,
-		render: ({ authorizationKey }) => ({
-			kind: "success",
-			message: `Authorization '${authorizationKey}' deleted`,
-		}),
 	},
 );
