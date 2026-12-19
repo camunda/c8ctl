@@ -854,9 +854,13 @@ function scanGitClass(
  */
 function negatedByteSetClass(set: Set<number>): string | null {
 	if (!set.has(0x5c)) return null;
+	// Under case folding the complement must not list the other case of a
+	// rejected letter (`[!a\\]` would otherwise accept `A`).
+	const folds = matcherFoldsCase();
 	const ranges: Array<[number, number]> = [];
 	for (let x = 1; x <= 0xff; x++) {
 		if (x === 0x2f || set.has(x)) continue;
+		if (folds && set.has(otherCase(x))) continue;
 		const code = byteCode(x);
 		const last = ranges.at(-1);
 		if (last && last[1] === code - 1) last[1] = code;
