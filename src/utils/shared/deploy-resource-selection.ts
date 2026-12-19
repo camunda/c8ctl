@@ -563,6 +563,25 @@ function globReachesBelow(
 }
 
 /**
+ * Like {@link globReachesBelow}, but a glob with a group spanning a `/`
+ * counts only for folders its segments before that group reach: for
+ * `locked/@(a/b)/x.bpmn`, `locked` is reached (the group may be a literal
+ * path), while `locked/other` is only possibly reached.
+ */
+function provablyReachesBelow(
+	dirSegments: readonly string[],
+	glob: string,
+): boolean {
+	if (!hasSplitGroup(glob)) return globReachesBelow(dirSegments, glob);
+	const segments = glob.split("/").filter((seg) => seg !== "" && seg !== ".");
+	const groupAt = segments.findIndex((seg) => /[({]/.test(seg));
+	const prefix = segments.slice(0, groupAt === -1 ? 0 : groupAt);
+	// The empty sentinel segment stands for the group: it matches no name,
+	// so only folders within the prefix count as reached.
+	return globCouldMatchBelow(dirSegments, [...prefix, ""]);
+}
+
+/**
  * Compile validated `deployResources` patterns into a selector.
  * Call {@link parseDeployResources} first to validate raw input.
  */
@@ -609,8 +628,8 @@ export function compileDeployResources(
 			),
 		provablySelectsUnder: (relDir) => {
 			const dirSegments = relDir.split("/").filter(Boolean);
-			return positiveAlternatives.some(
-				(glob) => !hasSplitGroup(glob) && globReachesBelow(dirSegments, glob),
+			return positiveAlternatives.some((glob) =>
+				provablyReachesBelow(dirSegments, glob),
 			);
 		},
 		couldSelectUnder: (relDir) => {

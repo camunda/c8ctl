@@ -79,6 +79,12 @@ describe("deployResources: unreadable folders", { skip }, () => {
 		"locked/{x../y}.bpmn",
 		"locked/\\@(a/b)/x.bpmn",
 		"locked/\\!(a/b)/x.bpmn",
+		// A real split group below a literal prefix: the matcher may take the
+		// group literally, so `locked` is reached.
+		"locked/@(a/b)/x.bpmn",
+		"locked/+(a/b|c)/x.bpmn",
+		"l*/@(a/b)/x.bpmn",
+		"**/@(a/b)/x.bpmn",
 	]) {
 		test(`a literal brace or class member is not a group: ${pattern} still fails`, async () => {
 			await assert.rejects(
