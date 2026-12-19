@@ -1,6 +1,6 @@
 /**
  * A folder removed while the deploy scan walks the project is removed,
- * not unreadable: the rest of the project still deploys (#1552).
+ * not unreadable: the rest of the project still deploys.
  *
  * The race is made deterministic by deleting the folder from inside a
  * patched `fs/promises` call, just before the scan reaches it.
