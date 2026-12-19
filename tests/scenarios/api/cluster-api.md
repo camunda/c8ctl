@@ -228,13 +228,13 @@ Invalid --ref: value must not be empty
 ### An unknown ref fails
 
 ```sh
-c8 cluster-api refresh --ref no-such-ref-c8ctl-scenario
+c8 cluster-api refresh --ref no-such-ref-c8ctl-scenario --repo {{cwdUrl}}/spec-repo
 ```
 
 exit: 1
 
 ```expect contains stderr
-Cannot fetch the spec of https://github.com/camunda/camunda.git at 'no-such-ref-c8ctl-scenario'
+Cannot fetch the spec of {{cwdUrl}}/spec-repo at 'no-such-ref-c8ctl-scenario'
 ```
 
 ### --from-cluster needs a reachable cluster
