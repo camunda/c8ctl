@@ -872,6 +872,24 @@ async function main() {
 			showVerbResources(verb);
 			return;
 		}
+		// JSON mode (#1548): stdout carries only JSON, so the failure is a
+		// `{"status":"error",…}` line on stderr instead of the text usage.
+		if (logger.mode === "json") {
+			const def =
+				getCommandDef(verb) ??
+				commandRegistryEntries().find(([, d]) =>
+					d.aliases?.includes(verb),
+				)?.[1];
+			const available = (def?.resources ?? []).join(", ");
+			logger.error(
+				available
+					? `Missing resource for '${verb}'. Available resources: ${available}`
+					: `Missing argument for '${verb}'. Run 'c8ctl help ${verb}' for usage.`,
+				undefined,
+				{ code: "invalid-input" },
+			);
+			process.exit(1);
+		}
 		showVerbResources(verb);
 		process.exit(1);
 	}
