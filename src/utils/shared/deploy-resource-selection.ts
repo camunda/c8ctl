@@ -377,6 +377,14 @@ function classEnd(glob: string, open: number): number {
 
 /** Whether some `/`-separated segment has an unbalanced group. */
 function hasSplitGroup(glob: string): boolean {
+	return splitGroupStart(glob) !== -1;
+}
+
+/**
+ * Index where the first group spanning a `/` opens (its outermost
+ * enclosing group, which spans that `/` too), or -1 when there is none.
+ */
+function splitGroupStart(glob: string): number {
 	// Only a real group can span a `/`: an extglob `@(`/`!(`/`?(`/`*(`/`+(`,
 	// or a brace that still expands (a comma list or a `..` range), outside
 	// a `[...]` class and not escaped, that has a matching closer. A lone or
@@ -411,14 +419,15 @@ function hasSplitGroup(glob: string): boolean {
 		} else if (stack.length > 0 && ch === stack[stack.length - 1].close) {
 			const group = stack.pop();
 			if (!group?.spansSlash) continue;
-			if (ch === ")") return true;
+			const start = stack.length > 0 ? stack[0].start : group.start;
+			if (ch === ")") return start;
 			const body = glob.slice(group.start + 1, i);
-			if (splitTopLevel(body).length > 1) return true;
+			if (splitTopLevel(body).length > 1) return start;
 		} else if (ch === "/") {
 			for (const group of stack) group.spansSlash = true;
 		}
 	}
-	return false;
+	return -1;
 }
 
 /**
@@ -453,10 +462,15 @@ function provablyReachesBelow(
 	dirSegments: readonly string[],
 	glob: string,
 ): boolean {
-	if (!hasSplitGroup(glob)) return globReachesBelow(dirSegments, glob);
-	const segments = glob.split("/").filter((seg) => seg !== "" && seg !== ".");
-	const groupAt = segments.findIndex((seg) => /[({]/.test(seg));
-	const prefix = segments.slice(0, groupAt === -1 ? 0 : groupAt);
+	const start = splitGroupStart(glob);
+	if (start === -1) return globReachesBelow(dirSegments, glob);
+	// The segments before the one the group opens in, found by the same
+	// escape- and class-aware scan, so a `(` or `{` in a class (`[l(]`) or
+	// a literal one (`?(l)` without a `/`) doesn't end the prefix early.
+	const prefix = glob
+		.slice(0, Math.max(0, glob.lastIndexOf("/", start)))
+		.split("/")
+		.filter((seg) => seg !== "" && seg !== ".");
 	// The empty sentinel segment stands for the group: it matches no name,
 	// so only folders within the prefix count as reached.
 	return globCouldMatchBelow(dirSegments, [...prefix, ""]);

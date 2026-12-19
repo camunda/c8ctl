@@ -85,6 +85,12 @@ describe("deployResources: unreadable folders", { skip }, () => {
 		"locked/+(a/b|c)/x.bpmn",
 		"l*/@(a/b)/x.bpmn",
 		"**/@(a/b)/x.bpmn",
+		// A `(` or `{` in a class or a slash-free extglob before the split
+		// group does not end the checked prefix early.
+		"[l(]ocked/@(a/b)/x.bpmn",
+		"?(l)ocked/@(a/b)/x.bpmn",
+		"{locked,other}/@(a/b)/x.bpmn",
+		"[l{]ocked/{a/b,c}/x.bpmn",
 	]) {
 		test(`a literal brace or class member is not a group: ${pattern} still fails`, async () => {
 			await assert.rejects(
