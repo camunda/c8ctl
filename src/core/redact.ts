@@ -185,6 +185,27 @@ function secretParamSpans(text: string): RedactionSpan[] {
 }
 
 /**
+ * Secret query values found both on `text` and on its WHATWG view (tabs and
+ * line breaks removed: `?to\tken=x` and `?token=a\nb` are the parameter
+ * `token`), the view's spans mapped back to `text` (fail closed: a span
+ * crossing a removed character masks it too).
+ */
+function secretParamSpansWithView(text: string): RedactionSpan[] {
+	const spans = secretParamSpans(text);
+	if (!/[\t\n\r]/.test(text)) return spans;
+	const { view, startOf, endOf } = urlView(text);
+	for (const s of secretParamSpans(view)) {
+		if (s.end === s.start) continue;
+		spans.push({
+			start: startOf(s.start),
+			end: endOf(s.end),
+			replacement: "***",
+		});
+	}
+	return spans;
+}
+
+/**
  * A request URL safe to print, keeping what helps to debug it: the userinfo
  * becomes `***` and only secret-looking query parameters are masked (a
  * paging parameter stays readable). A well-formed URL is parsed with the
@@ -194,7 +215,9 @@ function secretParamSpans(text: string): RedactionSpan[] {
  * its authority to its last `@`, so it fails closed; the host is kept.
  */
 export function redactRequestUrl(url: string): string {
-	const clean = sanitizeTerminalText(url);
+	// The WHATWG parser removes tabs and line breaks anywhere in a URL
+	// (`?to\nken=…` is `token`): remove them from this single value first.
+	const clean = sanitizeTerminalText(url).replace(/[\t\n\r]/g, "");
 	try {
 		const parsed = new URL(clean);
 		const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#\\]*)/i.exec(clean);
@@ -330,7 +353,12 @@ function isSpace(c: number): boolean {
  * Linear in the scheme's length: the run of scheme characters before a `:`
  * belongs to that `:` only, so every character is walked back once.
  */
-function urlSchemeStart(text: string, sep: number): number {
+function urlSchemeStart(
+	text: string,
+	sep: number,
+	brk?: Uint8Array,
+	special = false,
+): number {
 	let runStart = sep;
 	while (runStart > 0 && isSchemeChar(text.charCodeAt(runStart - 1))) {
 		runStart--;
@@ -338,7 +366,8 @@ function urlSchemeStart(text: string, sep: number): number {
 	for (let s = runStart; s < sep; s++) {
 		if (
 			isAsciiLetter(text.charCodeAt(s)) &&
-			(s === 0 || !isWordChar(text.charCodeAt(s - 1)))
+			(s === 0 || brk?.[s] === 1 || !isWordChar(text.charCodeAt(s - 1))) &&
+			(!special || SPECIAL_SCHEME.test(text.slice(s, sep)))
 		) {
 			return s;
 		}
@@ -372,8 +401,12 @@ interface UrlToken {
 function authorityAfterColon(
 	text: string,
 	colon: number,
+	brk?: Uint8Array,
 ): { start: number; bare: boolean } | undefined {
-	const schemeStart = urlSchemeStart(text, colon);
+	// A removed line break before a scheme (`failed\nhttps:u:pw@host`) is a
+	// token boundary: prefer a special scheme starting at any boundary.
+	const special = urlSchemeStart(text, colon, brk, true);
+	const schemeStart = special >= 0 ? special : urlSchemeStart(text, colon, brk);
 	if (schemeStart < 0) return undefined;
 	if (text.startsWith("//", colon + 1)) {
 		let start = colon + 3;
@@ -413,6 +446,7 @@ function scanUrl(
 	start: number,
 	bare: boolean,
 	nextAt: Int32Array,
+	brk?: Uint8Array,
 ): UrlToken {
 	// A first segment shaped like `user:password` (a `:` not followed by a
 	// port) is userinfo: its password may contain `/`, `?`, `#`, `"`,
@@ -485,7 +519,7 @@ function scanUrl(
 			!open &&
 			text.startsWith("//", i + 1)
 		) {
-			if (urlSchemeStart(text, i) >= 0) break;
+			if (urlSchemeStart(text, i, brk) >= 0) break;
 		}
 		if (c === 64 /* @ */) at = i;
 		else if (c === 47 || c === 92) path = true;
@@ -584,19 +618,47 @@ function closesJsonString(text: string, i: number): boolean {
  * a removed character masks it too (fail closed), and a span never ends
  * after a trailing line break.
  */
-function urlTokens(text: string): UrlToken[] {
+interface UrlView {
+	/** `text` without tabs and line breaks. */
+	view: string;
+	/** 1 where a removed character sat right before the view index. */
+	brk: Uint8Array;
+	startOf: (v: number) => number;
+	endOf: (v: number) => number;
+}
+
+/**
+ * The WHATWG view of `text` (tabs, CR and LF removed), with where removed
+ * characters sat (they still separate tokens in the original text) and the
+ * mapping of view offsets back to `text`.
+ */
+function urlView(text: string): UrlView {
 	const map: number[] = [];
-	let view = "";
+	const parts: string[] = [];
+	const brk = new Uint8Array(text.length + 1);
+	let removed = false;
 	for (let k = 0; k < text.length; k++) {
 		const c = text.charCodeAt(k);
-		if (c === 9 || c === 10 || c === 13) continue;
+		if (c === 9 || c === 10 || c === 13) {
+			removed = true;
+			continue;
+		}
+		if (removed) brk[map.length] = 1;
+		removed = false;
 		map.push(k);
-		view += text[k];
+		parts.push(text[k]);
 	}
-	const startOf = (v: number): number =>
-		v < map.length ? map[v] : text.length;
-	const endOf = (v: number): number => (v > 0 ? map[v - 1] + 1 : 0);
-	return viewUrlTokens(view).map((t) => ({
+	return {
+		view: parts.join(""),
+		brk,
+		startOf: (v) => (v < map.length ? map[v] : text.length),
+		endOf: (v) => (v > 0 ? map[v - 1] + 1 : 0),
+	};
+}
+
+function urlTokens(text: string): UrlToken[] {
+	const { view, brk, startOf, endOf } = urlView(text);
+	return viewUrlTokens(view, brk).map((t) => ({
 		start: startOf(t.start),
 		at: t.at < 0 ? -1 : t.at < t.start ? -1 : startOf(t.at),
 		query: t.query < 0 ? -1 : startOf(t.query),
@@ -605,7 +667,7 @@ function urlTokens(text: string): UrlToken[] {
 }
 
 /** Every URL token in a text without tabs or line breaks. */
-function viewUrlTokens(text: string): UrlToken[] {
+function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 	const tokens: UrlToken[] = [];
 	// The first `@` at or after each index, or -1.
 	const nextAt = new Int32Array(text.length + 1).fill(-1);
@@ -617,11 +679,12 @@ function viewUrlTokens(text: string): UrlToken[] {
 		const c = text.charCodeAt(i);
 		let found: { start: number; bare: boolean } | undefined;
 		if (c === 58 /* : */) {
-			found = authorityAfterColon(text, i);
+			found = authorityAfterColon(text, i, brk);
 		} else if (
 			c === 47 &&
 			text.charCodeAt(i + 1) === 47 &&
 			(i === 0 ||
+				brk?.[i] === 1 ||
 				isSpace(text.charCodeAt(i - 1)) ||
 				RELATIVE_BOUNDARY.has(text[i - 1])) &&
 			i + 2 < text.length
@@ -638,7 +701,7 @@ function viewUrlTokens(text: string): UrlToken[] {
 			i++;
 			continue;
 		}
-		const token = scanUrl(text, found.start, found.bare, nextAt);
+		const token = scanUrl(text, found.start, found.bare, nextAt, brk);
 		tokens.push(token);
 		i = Math.max(token.end, i + 1);
 	}
@@ -807,7 +870,7 @@ export function redactText(
 	// Only an assignment whose value is a secret parameter's value is left
 	// to the parameter rule (`?password=…`); any other assignment in a query
 	// (`?password:…`, `?q=clientSecret=…`) keeps its own span.
-	const paramSpans = secretParamSpans(clean);
+	const paramSpans = secretParamSpansWithView(clean);
 	const paramStarts = new Set(paramSpans.map((p) => p.start));
 	let q = 0;
 	let quote = -1;

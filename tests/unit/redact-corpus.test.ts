@@ -434,7 +434,24 @@ describe("redaction corpus: review findings on https://github.com/camunda/c8ctl/
 		"https://al ice:CANARY\n@host.example/x",
 		"https://CANARY\n@host.example/x",
 		'https://u:pre@fix/" CANARY@host.example/x',
+		// Split query names and values, and line breaks before a URL.
+		"see https://host/x?to\tken=CANARY",
+		"see https://host/x?to\nken=CANARY",
+		"see https://host/x?token=prefix\nCANARY",
+		"failed 401\nhttps://u:CANARY@host/x",
+		"failed\n//u:CANARY@host/x",
+		"failed\nhttps:u:CANARY@host/x",
+		"failed\thttps:u:CANARY@host/x",
 	];
+	test("a request URL with a split query name is masked", () => {
+		for (const input of [
+			"https://host/x?to\nken=CANARY",
+			"https://host/x?to\tken=CANARY&a=1",
+			"https://host/x?token=pre\nCANARY",
+		]) {
+			assert.ok(!redactRequestUrl(input).includes("CANARY"), input);
+		}
+	});
 	test("query: all masks a query behind a tab or line break in the scheme", () => {
 		for (const input of [
 			"see htt\nps:host.example/x?tok=CANARY",
