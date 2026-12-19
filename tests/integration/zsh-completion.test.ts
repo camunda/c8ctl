@@ -316,3 +316,61 @@ echo "SUCCESS"
 		);
 	});
 });
+
+// ─── help-context completion in the generated script (#1404) ─────────────────
+
+describe("Zsh completion: help context (#1404)", () => {
+	test("sourced script completes `help <topic> ` like the completion query", {
+		skip: !isZshAvailable() ? "zsh not available" : false,
+	}, async () => {
+		const script = await asyncSpawn(
+			"node",
+			["--experimental-strip-types", "src/index.ts", "completion", "zsh"],
+			{ cwd: process.cwd() },
+		);
+		for (const words of [
+			["help", "list"],
+			["help", "pi"],
+			["help", "cluster"],
+		]) {
+			const query = await asyncSpawn(
+				"node",
+				[
+					"--experimental-strip-types",
+					"src/index.ts",
+					"complete",
+					"--json",
+					"--line",
+					`c8ctl ${words.join(" ")} `,
+				],
+				{ cwd: process.cwd() },
+			);
+			const parsed: { candidates: { value: string; kind: string }[] } =
+				JSON.parse(query.stdout);
+			const expected = parsed.candidates
+				.filter((c) => c.kind !== "flag")
+				.map((c) => c.value)
+				.sort();
+			// Stub the completion builtins so the function runs outside the
+			// completion system and prints what it would offer.
+			const result = await asyncSpawn("zsh", [
+				"-f",
+				"-c",
+				`${script.stdout}
+compadd() { while [[ $1 == -* ]]; do shift; [[ $1 == -- ]] && { shift; break }; done; print -l -- "$@"; }
+_describe() { :; }
+_arguments() { :; }
+_files() { :; }
+words=(c8ctl ${words.map((w) => `'${w}'`).join(" ")} '')
+CURRENT=${words.length + 2}
+_c8ctl`,
+			]);
+			assert.strictEqual(result.status, 0, result.stderr);
+			assert.deepStrictEqual(
+				result.stdout.split("\n").filter(Boolean).sort(),
+				expected,
+				`c8ctl ${words.join(" ")} <TAB>`,
+			);
+		}
+	});
+});

@@ -5,6 +5,9 @@
 
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, test } from "node:test";
 import { asyncSpawn } from "../utils/spawn.ts";
 
@@ -371,5 +374,67 @@ echo "SUCCESS"
 			completeCount > 100,
 			`Should have many complete statements (found ${completeCount})`,
 		);
+	});
+});
+
+// ─── help-context completion in the generated script (#1404) ─────────────────
+
+describe("Fish completion: help context (#1404)", () => {
+	test("sourced script completes `help <topic> ` like the completion query", {
+		skip: !isFishAvailable() ? "fish not available" : false,
+	}, async () => {
+		const script = await asyncSpawn(
+			"node",
+			["--experimental-strip-types", "src/index.ts", "completion", "fish"],
+			{ cwd: process.cwd() },
+		);
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-fish-"));
+		const file = join(dir, "c8ctl.fish");
+		writeFileSync(file, script.stdout);
+		try {
+			for (const words of [
+				["help", "list"],
+				["help", "pi"],
+				["help", "cluster"],
+			]) {
+				const line = `c8ctl ${words.join(" ")} `;
+				const query = await asyncSpawn(
+					"node",
+					[
+						"--experimental-strip-types",
+						"src/index.ts",
+						"complete",
+						"--json",
+						"--line",
+						line,
+					],
+					{ cwd: process.cwd() },
+				);
+				const parsed: { candidates: { value: string; kind: string }[] } =
+					JSON.parse(query.stdout);
+				const expected = parsed.candidates
+					.filter((c) => c.kind !== "flag")
+					.map((c) => c.value)
+					.sort();
+				const result = await asyncSpawn("fish", [
+					"--no-config",
+					"--private",
+					"-c",
+					`source ${file}; complete -C '${line}'`,
+				]);
+				assert.strictEqual(result.status, 0, result.stderr);
+				const offered = result.stdout
+					.split("\n")
+					.filter(Boolean)
+					.map((l) => l.split("\t")[0])
+					.sort();
+				// Fish may add its own candidates (files); every query candidate
+				// must be offered.
+				for (const value of expected)
+					assert.ok(offered.includes(value), `${line}<TAB> offers ${value}`);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

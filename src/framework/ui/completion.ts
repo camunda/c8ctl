@@ -886,10 +886,10 @@ function generateFishCompletion(): string {
 			for (const r of helpResources) {
 				const desc = escFish(r.description);
 				lines.push(
-					`complete -c c8ctl -n '__fish_seen_subcommand_from help' -a '${r.name}' -d '${desc}'`,
+					`complete -c c8ctl -n '__fish_seen_subcommand_from help; and test (count (__c8ctl_positionals)) -eq 1' -a '${r.name}' -d '${desc}'`,
 				);
 				lines.push(
-					`complete -c c8 -n '__fish_seen_subcommand_from help' -a '${r.name}' -d '${desc}'`,
+					`complete -c c8 -n '__fish_seen_subcommand_from help; and test (count (__c8ctl_positionals)) -eq 1' -a '${r.name}' -d '${desc}'`,
 				);
 			}
 			lines.push("");
@@ -1001,15 +1001,42 @@ function sharedAliases(verbInfos: VerbInfo[]): [string, VerbInfo[]][] {
 
 /** Every (verb form, resource, words) triple of the verbs' resource words. */
 function resourceWordEntries(verbInfos: VerbInfo[]) {
-	return verbInfos.flatMap((v) =>
-		Object.entries(v.resourceWords)
-			.filter(([, words]) => words.length > 0)
-			.map(([resource, words]) => ({
-				verbs: [v.verb, ...v.aliases],
-				resource,
-				words,
-			})),
-	);
+	return [
+		...verbInfos.flatMap((v) =>
+			Object.entries(v.resourceWords)
+				.filter(([, words]) => words.length > 0)
+				.map(([resource, words]) => ({
+					verbs: [v.verb, ...v.aliases],
+					resource,
+					words,
+				})),
+		),
+		...helpTopicWordEntries(verbInfos),
+	];
+}
+
+/**
+ * `help <topic> ` words for the generated scripts (#1404): what
+ * `c8ctl complete --line "c8ctl help <topic> "` offers — a verb's
+ * resources, or the verbs that take a resource — so the shells complete
+ * the help context the same way the completion query does.
+ */
+function helpTopicWordEntries(verbInfos: VerbInfo[]) {
+	const helpInfo = verbInfos.find((v) => v.verb === "help");
+	if (!helpInfo) return [];
+	const topics = unique([
+		...verbInfos.flatMap((v) => [v.verb, ...v.aliases]),
+		...deriveHelpResources().map((r) => r.name),
+		...verbInfos.flatMap((v) => v.resources),
+	]);
+	return topics.flatMap((topic) => {
+		const words = completeTokens(["help", topic], "")
+			.candidates.filter((c) => c.kind !== "flag")
+			.map((c) => c.value);
+		return words.length > 0
+			? [{ verbs: ["help", ...helpInfo.aliases], resource: topic, words }]
+			: [];
+	});
 }
 
 function capitalize(s: string): string {

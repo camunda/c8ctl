@@ -308,3 +308,79 @@ echo "\${COMPREPLY[@]}"
 		);
 	});
 });
+
+// ─── help-context completion in the generated script (#1404) ─────────────────
+
+describe("Bash completion: help context (#1404)", () => {
+	/** What the sourced script offers for `c8ctl <words> <TAB>`. */
+	async function bashComplete(words: string[]): Promise<string[]> {
+		const script = await asyncSpawn(
+			"node",
+			["--experimental-strip-types", "src/index.ts", "completion", "bash"],
+			{ cwd: process.cwd() },
+		);
+		const quoted = words.map((w) => `'${w}'`).join(" ");
+		const result = await asyncSpawn("bash", [
+			"--norc",
+			"--noprofile",
+			"-c",
+			`${script.stdout}
+COMP_WORDS=(c8ctl ${quoted} '')
+COMP_CWORD=${words.length + 1}
+_c8ctl_completions
+printf '%s\\n' "\${COMPREPLY[@]}"`,
+		]);
+		assert.strictEqual(result.status, 0, result.stderr);
+		return result.stdout.split("\n").filter(Boolean).sort();
+	}
+
+	/** What `c8ctl complete --line` offers, without flags. */
+	async function queryComplete(line: string): Promise<string[]> {
+		const result = await asyncSpawn(
+			"node",
+			[
+				"--experimental-strip-types",
+				"src/index.ts",
+				"complete",
+				"--json",
+				"--line",
+				line,
+			],
+			{ cwd: process.cwd() },
+		);
+		assert.strictEqual(result.status, 0, result.stderr);
+		const parsed: { candidates: { value: string; kind: string }[] } =
+			JSON.parse(result.stdout);
+		return parsed.candidates
+			.filter((c) => c.kind !== "flag")
+			.map((c) => c.value)
+			.sort();
+	}
+
+	for (const words of [
+		["help", "list"],
+		["help", "pi"],
+		["help", "process-instance"],
+		["help", "rm"],
+		["help", "cluster"],
+		["--profile", "demo", "help", "list"],
+	]) {
+		test(`c8ctl ${words.join(" ")} <TAB> matches the completion query`, async () => {
+			const expected = await queryComplete(`c8ctl ${words.join(" ")} `);
+			assert.ok(expected.length > 0, "the query offers candidates");
+			assert.deepStrictEqual(await bashComplete(words), expected);
+		});
+	}
+
+	test("c8ctl help list <TAB> offers list's resources", async () => {
+		const offered = await bashComplete(["help", "list"]);
+		assert.ok(offered.includes("process-instance"));
+		assert.ok(offered.includes("pi"));
+	});
+
+	test("c8ctl help pi <TAB> offers the verbs that take it", async () => {
+		const offered = await bashComplete(["help", "pi"]);
+		assert.ok(offered.includes("search"));
+		assert.ok(offered.includes("cancel"));
+	});
+});
