@@ -47,4 +47,16 @@ describe("bounded brace expansion", () => {
 			(err: { code?: string }) => err.code === "invalid-config",
 		);
 	});
+
+	test("a long chain of groups throws invalid-config, not a RangeError", () => {
+		assert.throws(
+			() => expandBraces(`${"{a,b}".repeat(50000)}.bpmn`),
+			(err: { code?: string }) => err.code === "invalid-config",
+		);
+	});
+
+	test("a long chain of single-option groups does not overflow the stack", () => {
+		const glob = `${"{a}".repeat(50000)}.bpmn`;
+		assert.deepStrictEqual(expandBraces(glob), [glob]);
+	});
 });

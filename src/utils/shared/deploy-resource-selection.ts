@@ -48,6 +48,7 @@ import {
 import {
 	classEnd,
 	expandBraces,
+	groupEnd,
 	matchesParsedPattern,
 	matchesUnescaped,
 	type ParsedPattern,
@@ -354,6 +355,15 @@ function widenAmbiguousBraceGroups(original: string): string | null {
 			}
 		} else if (ch === "{") {
 			if (depth === 0) {
+				// A `${...}` group is literal to the native matcher (as in
+				// `expandBraces`): it is never split, so never widen it.
+				if (glob[i - 1] === "$") {
+					const close = groupEnd(glob, i);
+					if (close !== -1) {
+						i = close;
+						continue;
+					}
+				}
 				start = i;
 				ambiguous = false;
 			}

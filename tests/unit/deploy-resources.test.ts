@@ -1054,6 +1054,27 @@ describe('"no surprise": a path that a deployResources pattern can select but th
 		},
 	);
 
+	test(
+		"a literal dollar-brace group with an ambiguous class does not widen pruning",
+		posixOnly,
+		async () => {
+			const root = project(
+				{ deployResources: ["$" + "{models,[[:punct:]]}/main.bpmn"] },
+				{
+					"other.bpmn": BPMN("other"),
+					"vendor/locked/a.bpmn": BPMN("a"),
+				},
+			);
+			chmodSync(join(root, "vendor"), 0o000);
+			try {
+				const result = await deployDryRun([root]);
+				assert.doesNotMatch(result.stderr, /Cannot read/);
+			} finally {
+				chmodSync(join(root, "vendor"), 0o755);
+			}
+		},
+	);
+
 	for (const [label, pattern] of [
 		["a brace group", "{a,b}/**"],
 		["a brace group containing a /", "{a/x,b}/**"],

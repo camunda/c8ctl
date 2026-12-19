@@ -171,12 +171,38 @@ export function matchesUnescaped(path: string, glob: string): boolean {
 export const MAX_BRACE_ALTERNATIVES = 1024;
 
 export function expandBraces(glob: string): string[] {
+	// A worklist, not recursion: a long chain of groups must not exhaust the
+	// call stack, and the limit is checked before every split.
+	const tooMany = () =>
+		new C8ctlError(
+			"invalid-config",
+			`Pattern "${glob}" expands to more than ${MAX_BRACE_ALTERNATIVES} brace alternatives; split it into several patterns.`,
+			{ field: "deployResources" },
+		);
 	const out: string[] = [];
-	expandInto(glob, glob, out);
+	const pending: string[] = [glob];
+	for (
+		let current = pending.pop();
+		current !== undefined;
+		current = pending.pop()
+	) {
+		const split = splitFirstGroup(current);
+		if (split === null) {
+			if (out.length >= MAX_BRACE_ALTERNATIVES) throw tooMany();
+			out.push(current);
+			continue;
+		}
+		if (out.length + pending.length + split.length > MAX_BRACE_ALTERNATIVES) {
+			throw tooMany();
+		}
+		// Push in reverse so alternatives come out in source order.
+		for (let k = split.length - 1; k >= 0; k--) pending.push(split[k]);
+	}
 	return out;
 }
 
-function expandInto(original: string, glob: string, out: string[]): void {
+/** The globs the first expandable brace group yields, or null if none. */
+function splitFirstGroup(glob: string): string[] | null {
 	let depth = 0;
 	let start = -1;
 	for (let i = 0; i < glob.length; i++) {
@@ -211,31 +237,27 @@ function expandInto(original: string, glob: string, out: string[]): void {
 				if (options.length > 1) {
 					const prefix = glob.slice(0, start);
 					const suffix = glob.slice(i + 1);
-					for (const option of options) {
-						expandInto(original, `${prefix}${option}${suffix}`, out);
-					}
-					return;
+					return options.map((o) => `${prefix}${o}${suffix}`);
 				}
 			}
 		}
 	}
-	if (out.length >= MAX_BRACE_ALTERNATIVES) {
-		throw new C8ctlError(
-			"invalid-config",
-			`Pattern "${original}" expands to more than ${MAX_BRACE_ALTERNATIVES} brace alternatives; split it into several patterns.`,
-			{ field: "deployResources" },
-		);
-	}
-	out.push(glob);
+	return null;
 }
 
 /** Index of the `}` closing the brace group that opens at `open`, or -1. */
-function groupEnd(glob: string, open: number): number {
+export function groupEnd(glob: string, open: number): number {
 	let depth = 0;
 	for (let i = open; i < glob.length; i++) {
 		const ch = glob[i];
 		if (ch === "\\") i++;
-		else if (ch === "{") depth++;
+		else if (ch === "[") {
+			// A class is one character: its braces (`[{}]`) are members.
+			const segEnd = glob.indexOf("/", i);
+			const segment = glob.slice(i, segEnd === -1 ? glob.length : segEnd);
+			const close = classEnd(segment, 0);
+			if (close !== -1) i += close;
+		} else if (ch === "{") depth++;
 		else if (ch === "}" && --depth === 0) return i;
 	}
 	return -1;
