@@ -464,6 +464,16 @@ describe("redaction corpus: review findings on https://github.com/camunda/c8ctl/
 		"failed\n//u:CANARY@host/x",
 		"failed\nhttps:u:CANARY@host/x",
 		"failed\thttps:u:CANARY@host/x",
+		// Numeric-prefix passwords continuing through whitespace.
+		"https://u:123/prefix@part CANARY@host.example/x",
+		"https://u:123 prefix@part CANARY@host.example/x",
+		// Quote and scheme boundaries measured from the delimiter.
+		`https://u:${"a".repeat(260)}@fix/" CANARY@host.example/x`,
+		`https://u:${"a".repeat(260)}@CANARY://suffix@host.example/x`,
+		// Scheme-relative URLs with backslashes.
+		"see \\\\u:CANARY@host.example/x",
+		"see /\\u:CANARY@host.example/x",
+		"see \\/u:CANARY@host.example/x",
 	];
 	test("a request URL with a split query name is masked", () => {
 		for (const input of [

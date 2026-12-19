@@ -507,12 +507,14 @@ function scanUrl(
 			// password may contain several `@` and whitespace: fail closed).
 			if (space >= 0 && at > space) {
 				const next = nextAt[i];
-				if (!cred || next < 0 || next - i > MAX_SPACED_USERINFO) break;
+				if (!maybe || next < 0 || next - i > MAX_SPACED_USERINFO) break;
 			}
 			// Userinfo resolved before any whitespace: the URL ends here.
 			if (maybe && space < 0 && at >= start) {
 				const next = nextAt[i];
-				if (!cred || next < 0 || next - i > MAX_SPACED_USERINFO) break;
+				// A `port` candidate (`u:123/pre@x y@host`) may be a password
+				// with a numeric prefix: it continues too (fail closed).
+				if (!maybe || next < 0 || next - i > MAX_SPACED_USERINFO) break;
 				extended = true;
 			}
 			// Userinfo already ended by an `@` may still continue through
@@ -547,7 +549,11 @@ function scanUrl(
 			path &&
 			!open &&
 			closesJsonString(text, i) &&
-			!(maybe && nextAt[i] >= 0 && nextAt[i] - start <= MAX_SPACED_USERINFO)
+			!(
+				(maybe || at >= start) &&
+				nextAt[i] >= 0 &&
+				nextAt[i] - i <= MAX_SPACED_USERINFO
+			)
 		)
 			break;
 		if (
@@ -565,7 +571,7 @@ function scanUrl(
 				scheme === at + 1 &&
 				!brk?.slice(scheme, i + 1).includes(1) &&
 				nextAt[i] >= 0 &&
-				nextAt[i] - start <= MAX_SPACED_USERINFO;
+				nextAt[i] - i <= MAX_SPACED_USERINFO;
 			if (scheme >= 0 && !pending) break;
 		}
 		if (c === 64 /* @ */) at = i;
@@ -751,8 +757,8 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 		if (c === 58 /* : */) {
 			found = authorityAfterColon(text, i, brk);
 		} else if (
-			c === 47 &&
-			text.charCodeAt(i + 1) === 47 &&
+			(c === 47 || c === 92) &&
+			(text.charCodeAt(i + 1) === 47 || text.charCodeAt(i + 1) === 92) &&
 			(i === 0 ||
 				brk?.[i] === 1 ||
 				isSpace(text.charCodeAt(i - 1)) ||
