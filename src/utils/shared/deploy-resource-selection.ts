@@ -290,8 +290,7 @@ export interface ResourceSelector {
 function globCouldMatchBelow(
 	dirSegments: readonly string[],
 	globSegments: readonly string[],
-	matchSegment: (name: string, seg: string) => boolean = (name, seg) =>
-		matchesGlob(name, unescapePatternClasses(seg)),
+	matchSegment: (name: string, seg: string) => boolean = segmentMatches,
 ): boolean {
 	const step = (d: number, g: number): boolean => {
 		if (d === dirSegments.length) return g < globSegments.length;
@@ -306,6 +305,30 @@ function globCouldMatchBelow(
 		return matchSegment(dirSegments[d], seg) && step(d + 1, g + 1);
 	};
 	return step(0, 0);
+}
+
+/**
+ * Whether a folder name matches one glob segment: as a glob, or literally
+ * once escapes are removed. Split out of its pattern, an escaped segment
+ * (`\@(a` from `\@(a/b)`) no longer matches the name the whole pattern
+ * selects, so the literal reading keeps reachability as wide as the
+ * native matcher.
+ */
+function segmentMatches(name: string, seg: string): boolean {
+	return (
+		name === seg.replace(/\\(.)/gs, "$1") ||
+		matchesGlob(name, unescapePatternClasses(seg))
+	);
+}
+
+/**
+ * Rewrite a glob as the native matcher reads its separators: an escaped
+ * `/` (`a\/b`) is a separator, so reachability splits there too.
+ */
+function normalizeSeparators(glob: string): string {
+	return glob.replace(/\\(.)/gs, (escaped, ch: string) =>
+		ch === "/" ? "/" : escaped,
+	);
 }
 
 /**
@@ -611,13 +634,7 @@ function literallyReachesBelow(
 	glob: string,
 ): boolean {
 	const segments = glob.split("/").filter((seg) => seg !== "" && seg !== ".");
-	return globCouldMatchBelow(
-		dirSegments,
-		segments,
-		(name, seg) =>
-			name === seg.replace(/\\(.)/g, "$1") ||
-			matchesGlob(name, unescapePatternClasses(seg)),
-	);
+	return globCouldMatchBelow(dirSegments, segments, segmentMatches);
 }
 
 /**
@@ -638,7 +655,8 @@ export function compileDeployResources(
 	const positiveAlternatives = user
 		.filter((p) => !p.negate)
 		.flatMap((p) => p.globs)
-		.flatMap(expandForReach);
+		.flatMap(expandForReach)
+		.map(normalizeSeparators);
 
 	return {
 		patterns: [...patterns],
@@ -654,7 +672,8 @@ export function compileDeployResources(
 				const reaches =
 					matchesParsedPattern(`${relDir}/`, p) ||
 					p.globs
-						.flatMap(expandForReach)
+		.flatMap(expandForReach)
+		.map(normalizeSeparators);
 						.some((glob) => globReachesBelow(dirSegments, glob));
 				return reaches ? false : excluded;
 			}, false);
