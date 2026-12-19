@@ -213,6 +213,20 @@ describe("Passthrough plugin contract (#366)", () => {
 			]);
 		});
 
+		test("a valueless --profile before a wrapped flag keeps that flag", async () => {
+			for (const next of ["--from", "-f"]) {
+				const result = await c8("pass-through-cmd", "--profile", next, "URL");
+				assert.strictEqual(result.status, 0, result.stderr);
+				assert.deepStrictEqual(JSON.parse(result.stdout).args, [next, "URL"]);
+			}
+		});
+
+		test("--profile still consumes a digit-shaped short value", async () => {
+			const result = await c8("pass-through-cmd", "--profile", "-5", "URL");
+			assert.strictEqual(result.status, 0, result.stderr);
+			assert.deepStrictEqual(JSON.parse(result.stdout).args, ["URL"]);
+		});
+
 		test("strips GLOBAL_FLAGS in `--flag=value` form", async () => {
 			// stripGlobalFlags() and sliceArgvAfterVerb() both branch on the
 			// `=` syntax. Without this case, a regression in either path

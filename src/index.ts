@@ -42,6 +42,7 @@ import {
 	getPluginCommands,
 	getPluginVersionForCommand,
 	globalOptions,
+	isFlagShapedProfileValue,
 	isHostIncompatiblePluginCommand,
 	isPassthroughPluginCommand,
 	loadInstalledExtensions,
@@ -292,7 +293,7 @@ function withFlagShapedProfileAsMissing(
 		!last.inlineValue &&
 		typeof last.value === "string" &&
 		last.value === rest[last.index + 1] &&
-		/^(?:--.|-[^\d-]$)/.test(last.value)
+		isFlagShapedProfileValue(last.value)
 	) {
 		return { ...parsed.values, profile: true };
 	}

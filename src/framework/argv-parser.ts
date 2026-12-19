@@ -441,6 +441,17 @@ export function parseVerbArgs({
 // ─── Raw-argv helpers for plugin commands ────────────────────────────────────
 
 /**
+ * For a plugin verb, a `--profile` followed by a token of this shape (`--x`,
+ * or a lone non-digit short `-x`) counts as given without a value: the
+ * token is the next flag, not the profile name. Shared by the profile
+ * selection in `main()` and by `stripGlobalFlags`, so the forwarded argv
+ * agrees with the profile that was selected.
+ */
+export function isFlagShapedProfileValue(value: string): boolean {
+	return /^(?:--.|-[^\d-]$)/.test(value);
+}
+
+/**
  * Strip GLOBAL_FLAGS (and the value of any string-typed global flag) from
  * the argv tail forwarded to a passthrough plugin handler.
  * GLOBAL_FLAGS already affect the c8ctl runtime via their regular handling in
@@ -486,7 +497,14 @@ export function stripGlobalFlags(argv: readonly string[]): string[] {
 			const eq = tok.indexOf("=");
 			const name = eq >= 0 ? tok.slice(2, eq) : tok.slice(2);
 			if (booleanFlags.has(name) || stringFlags.has(name)) {
-				if (eq < 0 && stringFlags.has(name) && argv[i + 1] !== "--") i++; // consume value, never the terminator
+				if (
+					eq < 0 &&
+					stringFlags.has(name) &&
+					i + 1 < argv.length &&
+					argv[i + 1] !== "--" &&
+					!(name === "profile" && isFlagShapedProfileValue(argv[i + 1]))
+				)
+					i++; // consume value, never the terminator nor a flag-shaped next token after --profile
 				i++;
 				continue;
 			}
