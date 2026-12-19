@@ -2475,7 +2475,9 @@ describe("limbo plugins are adopted (#1049)", {
 			if (existsSync(log)) {
 				const calls = readFileSync(log, "utf-8")
 					.split(/\r?\n/)
-					.filter((l) => l.trim() !== "");
+					.filter((l) => l.trim() !== "")
+					// On Windows the npm invocation quotes every argument.
+					.map((l) => l.replace(/"/g, "").trim());
 				for (const call of calls)
 					if (/^(install|uninstall|i|rm|link)\b/.test(call))
 						assert.match(call, /--dry-run/, call);
