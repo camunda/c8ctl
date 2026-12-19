@@ -2472,16 +2472,21 @@ describe("limbo plugins are adopted (#1049)", {
 			assert.ok(existsSync(join(pluginsDir, "node_modules", "qa-b")));
 			// A refused plan runs no real install or uninstall after the dry run
 			// (read-only calls such as `npm list` may still happen).
-			if (existsSync(log)) {
-				const calls = readFileSync(log, "utf-8")
-					.split(/\r?\n/)
-					.filter((l) => l.trim() !== "")
-					// On Windows the npm invocation quotes every argument.
-					.map((l) => l.replace(/"/g, "").trim());
-				for (const call of calls)
-					if (/^(install|uninstall|i|rm|link)\b/.test(call))
-						assert.match(call, /--dry-run/, call);
-			}
+			// The stub must have been asked for the removal plan, else the refusal
+			// could come from an unknown plan rather than the stubbed removal.
+			assert.ok(existsSync(log), "the stub npm was never invoked");
+			const calls = readFileSync(log, "utf-8")
+				.split(/\r?\n/)
+				.filter((l) => l.trim() !== "")
+				// On Windows the npm invocation quotes every argument.
+				.map((l) => l.replace(/"/g, "").trim());
+			assert.ok(
+				calls.some((c) => /^(install|i)\b/.test(c) && /--dry-run/.test(c)),
+				`no install --dry-run call: ${calls.join(" | ")}`,
+			);
+			for (const call of calls)
+				if (/^(install|uninstall|i|rm|link)\b/.test(call))
+					assert.match(call, /--dry-run/, call);
 			assert.ok(await resolvesDependency(), "qa-a must still resolve qa-b");
 			const linked = await runWithEnv(
 				dataDir(),
