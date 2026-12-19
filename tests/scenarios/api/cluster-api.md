@@ -17,9 +17,9 @@ connect to `http://test-cluster`). The `refresh --ref` steps need `git`. The
 catalog is built from `spec-repo`, a local git repository with the bundled
 spec at camunda/camunda's spec path on a `stable/8.9` branch, so the result
 does not depend on fetching camunda/camunda, a very large repository, over the
-network. One step still fetches from https://github.com/camunda/camunda.git;
-it retries, so a slow or failed fetch is tried again rather than failing the
-run. The fixture `api-body.json` is copied into the working directory.
+network. One `manual:` step fetches from https://github.com/camunda/camunda.git;
+the runner neither executes nor retries it, so run it once by hand when
+checking the live fetch. The fixture `api-body.json` is copied into the working directory.
 
 ## Phase 1: progressive help
 
