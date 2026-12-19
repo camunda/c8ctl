@@ -528,21 +528,6 @@ function splitTopLevel(body: string): string[] {
 	return parts;
 }
 
-/**
- * Index of the `]` closing the class opened at `open`, or -1 when the `[`
- * is a literal. A `]` right after `[`, `[!` or `[^` is a class member.
- */
-function classEnd(glob: string, open: number): number {
-	let j = open + 1;
-	if (glob[j] === "!" || glob[j] === "^") j++;
-	if (glob[j] === "]") j++;
-	for (; j < glob.length; j++) {
-		if (glob[j] === "\\") j++;
-		else if (glob[j] === "]") return j;
-	}
-	return -1;
-}
-
 /** Whether some `/`-separated segment has an unbalanced group. */
 function hasSplitGroup(glob: string): boolean {
 	return splitGroupStart(glob) !== -1;
@@ -736,8 +721,8 @@ export function compileDeployResources(
 				const reaches =
 					matchesParsedPattern(`${relDir}/`, p) ||
 					p.globs
-		.flatMap(expandForReach)
-		.map(normalizeSeparators);
+						.flatMap(expandForReach)
+						.map(normalizeSeparators)
 						.some((glob) => globReachesBelow(dirSegments, glob));
 				return reaches ? false : excluded;
 			}, false);
