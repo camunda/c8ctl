@@ -5,6 +5,9 @@
 
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, test } from "node:test";
 import { asyncSpawn } from "../utils/spawn.ts";
 
@@ -371,5 +374,71 @@ echo "SUCCESS"
 			completeCount > 100,
 			`Should have many complete statements (found ${completeCount})`,
 		);
+	});
+});
+
+// ─── help-context completion in the generated script ─────────────────
+
+describe("Fish completion: help context", () => {
+	test("sourced script completes `help <topic> ` like the completion query", {
+		skip: !isFishAvailable() ? "fish not available" : false,
+	}, async () => {
+		const script = await asyncSpawn(
+			"node",
+			["--experimental-strip-types", "src/index.ts", "completion", "fish"],
+			{ cwd: process.cwd() },
+		);
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-fish-"));
+		const file = join(dir, "c8ctl.fish");
+		writeFileSync(file, script.stdout);
+		try {
+			for (const words of [
+				["help", "list"],
+				["help", "pi"],
+				["help", "cluster"],
+				["help", "--json", "list"],
+				["help", "list", "--json"],
+				["help", "--output", "text", "list"],
+				["help", "--version", "3", "list"],
+				["help", "-v", "3", "list"],
+			]) {
+				const line = `c8ctl ${words.join(" ")} `;
+				const query = await asyncSpawn(
+					"node",
+					[
+						"--experimental-strip-types",
+						"src/index.ts",
+						"complete",
+						"--json",
+						"--line",
+						line,
+					],
+					{ cwd: process.cwd() },
+				);
+				const parsed: { candidates: { value: string; kind: string }[] } =
+					JSON.parse(query.stdout);
+				const expected = parsed.candidates
+					.filter((c) => c.kind !== "flag")
+					.map((c) => c.value)
+					.sort();
+				const result = await asyncSpawn("fish", [
+					"--no-config",
+					"--private",
+					"-c",
+					`source ${file}; complete -c c8ctl -f; complete -C '${line}'`,
+				]);
+				assert.strictEqual(result.status, 0, result.stderr);
+				const offered = result.stdout
+					.split("\n")
+					.filter(Boolean)
+					.map((l) => l.split("\t")[0])
+					.sort();
+				// File completion is off, so the offer must be exactly the
+				// query's: no help topic may reappear after the topic.
+				assert.deepStrictEqual(offered, expected, `${line}<TAB>`);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
