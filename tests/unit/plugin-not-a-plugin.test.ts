@@ -107,6 +107,60 @@ describe("packages that are not c8ctl plugins", () => {
 		assert.doesNotMatch(list.output, /c8ctl-plugin-qa-nokw/);
 	});
 
+	/** A plugin whose only manifest is `c8ctl-plugin.ts`. */
+	function makeTsOnlyPackage(): string {
+		const dir = join(root, "tsonly");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			join(dir, "package.json"),
+			JSON.stringify({
+				name: "c8ctl-plugin-qa-tsonly",
+				version: "1.0.0",
+				type: "module",
+				keywords: ["c8ctl-plugin"],
+			}),
+		);
+		writeFileSync(
+			join(dir, "c8ctl-plugin.ts"),
+			'export const commands = { qatsonly: async (): Promise<void> => { console.log("tsonly ok"); } };\n',
+		);
+		return dir;
+	}
+
+	test("load --from refuses a tarball with only c8ctl-plugin.ts", () => {
+		const tgz = pack(makeTsOnlyPackage());
+		const res = run(
+			dataDir,
+			"load",
+			"plugin",
+			"--from",
+			pathToFileURL(tgz).href,
+		);
+		assert.notStrictEqual(res.status, 0, res.output);
+		assert.match(res.output, /is not a c8ctl plugin/);
+		assert.match(res.output, /node_modules/);
+		assert.doesNotMatch(res.output, /loaded successfully/);
+		const list = run(dataDir, "list", "plugins");
+		assert.doesNotMatch(list.output, /c8ctl-plugin-qa-tsonly/);
+	});
+
+	test("a directory plugin with only c8ctl-plugin.ts loads and runs", () => {
+		const dir = makeTsOnlyPackage();
+		const res = run(
+			dataDir,
+			"load",
+			"plugin",
+			"--from",
+			pathToFileURL(dir).href,
+		);
+		assert.strictEqual(res.status, 0, res.output);
+		const list = run(dataDir, "list", "plugins");
+		assert.match(list.output, /c8ctl-plugin-qa-tsonly.*Installed/);
+		const cmd = run(dataDir, "qatsonly");
+		assert.strictEqual(cmd.status, 0, cmd.output);
+		assert.match(cmd.output, /tsonly ok/);
+	});
+
 	/**
 	 * A tarball of a package without the keyword that depends on a store-only
 	 * package (also a tarball, so npm installs both into the store).

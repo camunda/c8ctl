@@ -2,7 +2,7 @@
  * Plugin loader for dynamic command loading
  */
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import {
@@ -32,6 +32,25 @@ import { checkHostCompat, readHostRequirement } from "./plugin-compat.ts";
 import { analyzePluginFlags } from "./plugin-flags.ts";
 
 /**
+ * A `c8ctl-plugin.ts` manifest only loads when its real path is outside
+ * `node_modules`: Node.js refuses to strip types there
+ * (`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`). A plugin loaded from a
+ * directory is a symlink into the store, so its real path is the directory
+ * itself; a plugin installed from a tarball or the registry is copied into
+ * `node_modules` and needs a `c8ctl-plugin.js`.
+ */
+export function isLoadableTsManifest(manifestPath: string): boolean {
+	if (!existsSync(manifestPath)) return false;
+	let real: string;
+	try {
+		real = realpathSync(manifestPath);
+	} catch {
+		return false;
+	}
+	return !real.split(/[\\/]/).includes("node_modules");
+}
+
+/**
  * The one is-a-plugin predicate: a package in the plugin store is a
  * c8ctl plugin when it has a `c8ctl-plugin.js`/`.ts` manifest and its
  * package.json lists the `c8ctl` or `c8ctl-plugin` keyword. Startup loading
@@ -41,7 +60,7 @@ import { analyzePluginFlags } from "./plugin-flags.ts";
 export function isC8ctlPluginPackage(packagePath: string): boolean {
 	if (
 		!existsSync(join(packagePath, "c8ctl-plugin.js")) &&
-		!existsSync(join(packagePath, "c8ctl-plugin.ts"))
+		!isLoadableTsManifest(join(packagePath, "c8ctl-plugin.ts"))
 	) {
 		return false;
 	}
@@ -844,7 +863,7 @@ export async function loadInstalledPlugins({
 			try {
 				if (!isC8ctlPluginPackage(packagePath)) {
 					logger.debug(
-						`Package ${packageName} is not a c8ctl plugin (needs a c8ctl-plugin.js/ts manifest and the c8ctl or c8ctl-plugin keyword)`,
+						`Package ${packageName} is not a c8ctl plugin (needs a c8ctl-plugin.js manifest, or a c8ctl-plugin.ts outside node_modules, and the c8ctl or c8ctl-plugin keyword)`,
 					);
 					continue;
 				}
