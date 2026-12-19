@@ -448,6 +448,47 @@ describe("scenario runner", () => {
 		assert.match(outcome.report, /actual stdout:\n[\s\S]*c8ctl open/);
 	});
 
+	test("git-repo builds a local repository with one commit on the branch", () => {
+		const scenario = parseScenario(
+			"tests/scenarios/g.md",
+			"---\ngit-repo: spec-repo stable/8.9 tests/fixtures/api-body.json:a/b/body.json\n---\n### G\n```sh\nc8 help\n```\n",
+		);
+		assert.deepStrictEqual(scenario.gitRepos, [
+			{
+				name: "spec-repo",
+				branch: "stable/8.9",
+				source: "tests/fixtures/api-body.json",
+				path: "a/b/body.json",
+			},
+		]);
+		const ctx = prepareScenario(scenario, undefined);
+		const repo = join(ctx.cwd, "spec-repo");
+		const git = (...args: string[]) =>
+			execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+		assert.strictEqual(git("rev-parse", "--abbrev-ref", "HEAD"), "stable/8.9");
+		assert.strictEqual(git("ls-files"), "a/b/body.json");
+		assert.strictEqual(git("status", "--porcelain"), "");
+	});
+
+	test("git-repo rejects a malformed entry or a path outside the repository", () => {
+		for (const entry of [
+			"spec-repo main",
+			"spec-repo main ../etc:x",
+			"spec-repo main assets:../x",
+			"a/b main assets:x",
+		]) {
+			assert.throws(
+				() =>
+					parseScenario(
+						"tests/scenarios/g.md",
+						`---\ngit-repo: ${entry}\n---\n### G\n\`\`\`sh\nc8 help\n\`\`\`\n`,
+					),
+				/git-repo entry must be/,
+				entry,
+			);
+		}
+	});
+
 	test("scenarios are isolated from the developer environment", () => {
 		const saved = { ...process.env };
 		Object.assign(process.env, {
@@ -884,6 +925,21 @@ describe("scenario selection for a pull request", () => {
 				dispatch,
 			),
 			{ all: false, files: ["tests/scenarios/pi/deploy.md"] },
+		);
+	});
+
+	test("a change to a git-repo source runs the scenarios that build it", () => {
+		const withRepo = parseScenario(
+			"tests/scenarios/api/refresh.md",
+			"---\ngit-repo: spec-repo main assets/c8/rest-api:spec\n---\n### R\n```sh\nc8 help\n```\n",
+		);
+		assert.deepStrictEqual(
+			selectScenarios(
+				["assets/c8/rest-api/jobs.yaml"],
+				[...scenarios, withRepo],
+				dispatch,
+			),
+			{ all: false, files: ["tests/scenarios/api/refresh.md"] },
 		);
 	});
 

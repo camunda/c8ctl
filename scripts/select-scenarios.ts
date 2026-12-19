@@ -236,6 +236,15 @@ export function selectScenarios(
 			for (const s of hits) selected.add(s.file);
 			continue;
 		}
+		// A change to a git-repo fixture's source selects its scenarios.
+		for (const s of scenarios) {
+			if (
+				s.gitRepos.some(
+					(r) => file === r.source || file.startsWith(`${r.source}/`),
+				)
+			)
+				selected.add(s.file);
+		}
 		if (file.startsWith("tests/fixtures/")) {
 			const rel = file.slice("tests/fixtures/".length);
 			for (const s of scenarios) {
