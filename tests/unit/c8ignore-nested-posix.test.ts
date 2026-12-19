@@ -211,7 +211,11 @@ describe("deployResources: POSIX classes inside brace groups and unknown classes
 	}
 
 	test("an unknown class selects nothing, whatever the folder name", async () => {
-		const files = win ? ["a/x.bpmn"] : ["\uFFFF/x.bpmn", "a/x.bpmn"];
+		// Only Linux filesystems take a U+FFFF name; APFS and NTFS reject it.
+		const files =
+			process.platform === "linux"
+				? ["\uFFFF/x.bpmn", "a/x.bpmn"]
+				: ["a/x.bpmn"];
 		for (const pattern of [
 			"[[:bogus:]]/x.bpmn",
 			"**/[[:bogus:]]/x.bpmn",
