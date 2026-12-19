@@ -336,6 +336,9 @@ describe("Zsh completion: help context", () => {
 			["help", "list", "--json"],
 			["help", "--output", "text", "list"],
 			["help", "--output", "text"],
+			// An unfinished option value: no topic or resource.
+			["help", "--output"],
+			["help", "list", "--profile"],
 		]) {
 			const query = await asyncSpawn(
 				"node",

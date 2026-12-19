@@ -376,6 +376,21 @@ printf '%s\\n' "\${COMPREPLY[@]}"`,
 		});
 	}
 
+	for (const words of [
+		["help", "--output"],
+		["help", "list", "--profile"],
+	]) {
+		test(`c8ctl ${words.join(" ")} <TAB> offers no topic or resource for the unfinished value`, async () => {
+			assert.deepStrictEqual(
+				await queryComplete(`c8ctl ${words.join(" ")} `),
+				[],
+			);
+			const offered = await bashComplete(words);
+			for (const word of ["list", "process-instance", "pi"])
+				assert.ok(!offered.includes(word), `offers ${word}`);
+		});
+	}
+
 	test("c8ctl help list <TAB> offers list's resources", async () => {
 		const offered = await bashComplete(["help", "list"]);
 		assert.ok(offered.includes("process-instance"));

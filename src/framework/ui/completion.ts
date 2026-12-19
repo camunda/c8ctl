@@ -558,19 +558,22 @@ ${caseBranches.join("\n")}
       # values, so \`help --json list <TAB>\` and \`help list --json <TAB>\`
       # find the resource as the completion query does.
       local -a positionals=()
+      local in_value=0
       local i=$(( verb_index + 1 ))
       while (( i < cword )); do
         case "\${words[i]}" in
           ${positionalValueOptions().join("|")})
             case "\${words[i+1]%%=*}" in
               ${globalFlagTokens().join("|")}) (( i += 1 )) ;;
-              *) (( i += 2 )) ;;
+              *) (( i + 1 == cword )) && in_value=1; (( i += 2 )) ;;
             esac ;;
           -*) (( i += 1 )) ;;
           *) positionals+=("\${words[i]}"); (( i += 1 )) ;;
         esac
       done
-      if (( verb_index < cword )) && [[ \${cur} != -* ]]; then
+      # The current word is an unfinished option value: offer no
+      # topics or resources, as the completion query does.
+      if (( verb_index < cword )) && (( ! in_value )) && [[ \${cur} != -* ]]; then
         if (( \${#positionals[@]} == 0 )); then
           case "\${words[verb_index]}" in
             ${casePattern(["help", ...(verbInfos.find((v) => v.verb === "help")?.aliases ?? [])])})
@@ -757,19 +760,22 @@ ${resourceCases.join("\n")}
       # find the resource as the completion query does.
       local -a positionals
       positionals=()
+      local in_value=0
       local i=$(( verb_index + 1 ))
       while (( i < CURRENT )); do
         case "\${words[i]}" in
           ${positionalValueOptions().join("|")})
             case "\${words[i+1]%%=*}" in
               ${globalFlagTokens().join("|")}) (( i += 1 )) ;;
-              *) (( i += 2 )) ;;
+              *) (( i + 1 == CURRENT )) && in_value=1; (( i += 2 )) ;;
             esac ;;
           -*) (( i += 1 )) ;;
           *) positionals+=("\${words[i]}"); (( i += 1 )) ;;
         esac
       done
-      if (( verb_index < CURRENT )) && [[ \${words[CURRENT]} != -* ]]; then
+      # The current word is an unfinished option value: offer no
+      # topics or resources, as the completion query does.
+      if (( verb_index < CURRENT )) && (( ! in_value )) && [[ \${words[CURRENT]} != -* ]]; then
         if (( \${#positionals} == 0 )); then
           case "\${words[verb_index]}" in
             ${casePattern(["help", ...(verbInfos.find((v) => v.verb === "help")?.aliases ?? [])])}) compadd -- ${helpResources.map((r) => r.name).join(" ")}; return ;;
