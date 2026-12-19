@@ -29,6 +29,12 @@ describe("negated classes under case folding", () => {
 		["[!a]x.bpmn", ".x.bpmn", true],
 		["[!.]x", ".x", false],
 		["[!b-y]x", "ax", true],
+		["[é]??x", "あx", false],
+		["[!é]??x", "あx", true],
+		["[é]?x", "éx", true],
+		["[!é]?x", "éx", false],
+		["é?x", "あ?x", false],
+		["?é", "xé", true],
 	];
 	for (const [pattern, path, expected] of cases) {
 		test(`${pattern} ${expected ? "matches" : "does not match"} ${path}`, () => {

@@ -199,7 +199,7 @@ function markDotPatternSegment(segment: string): string {
 		const c = segment[i];
 		if (c === "\\" && i + 1 < segment.length) {
 			const next = segment[++i];
-			out += next === "." ? `[.${DOT_MARK}]` : `\\${next}`;
+			out += next === "." ? `[.${DOT_MARK}]` : `\\${caseNeutral(next)}`;
 		} else if (c === ".") {
 			out += `[.${DOT_MARK}]`;
 		} else if (c === "[") {
@@ -217,7 +217,7 @@ function markDotPatternSegment(segment: string): string {
 			}
 			i = scan.end;
 		} else {
-			out += c;
+			out += caseNeutral(c);
 		}
 	}
 	return out;
@@ -542,9 +542,10 @@ function negatedByteSetClass(set: Set<number>): string | null {
 	const ranges: Array<[number, number]> = [];
 	for (let x = 1; x <= 0xff; x++) {
 		if (x === 0x2f || set.has(x)) continue;
+		const code = byteCode(x);
 		const last = ranges.at(-1);
-		if (last && last[1] === x - 1) last[1] = x;
-		else ranges.push([x, x]);
+		if (last && last[1] === code - 1) last[1] = code;
+		else ranges.push([code, code]);
 	}
 	if (!set.has(0x2e)) ranges.push([0xe000, 0xe000]);
 	if (ranges.length === 0) return null;
@@ -556,9 +557,10 @@ function byteSetClass(set: Set<number>): string {
 	const ranges: Array<[number, number]> = [];
 	for (let x = 1; x <= 0xff; x++) {
 		if (x === 0x5c || !set.has(x)) continue;
+		const code = byteCode(x);
 		const last = ranges.at(-1);
-		if (last && last[1] === x - 1) last[1] = x;
-		else ranges.push([x, x]);
+		if (last && last[1] === code - 1) last[1] = code;
+		else ranges.push([code, code]);
 	}
 	const rest = ranges.length > 0 ? build("", ranges, new Set(), []) : null;
 	if (!set.has(0x5c)) return rest ?? NEVER;
@@ -599,6 +601,22 @@ function toBytes(s: string): string {
 	return Buffer.from(s, "utf8").toString("latin1");
 }
 
+/**
+ * The character `matchesGlob` sees for byte `x`. Bytes from 0x80 are moved
+ * to U+E080–U+E0FF (private use, which has no case): as Latin-1 letters,
+ * case folding on Windows and macOS would turn the lead byte of `é` (0xC3)
+ * into that of `あ` (0xE3), so `[é]??x` would match `あx`.
+ */
+function byteCode(x: number): number {
+	return x >= 0x80 ? 0xe000 + x : x;
+}
+
+function caseNeutral(s: string): string {
+	let out = "";
+	for (const ch of s) out += String.fromCharCode(byteCode(ch.charCodeAt(0)));
+	return out;
+}
+
 const dotPatternCache = new Map<string, string>();
 
 /**
@@ -612,7 +630,7 @@ export function matchesGlobDot(path: string, pattern: string): boolean {
 		glob = markDotPatternSegments(toBytes(pattern));
 		dotPatternCache.set(pattern, glob);
 	}
-	return matchesGlob(markDotSegments(toBytes(path)), glob);
+	return matchesGlob(markDotSegments(caseNeutral(toBytes(path))), glob);
 }
 
 /**
