@@ -115,6 +115,8 @@ describe("deployResources: unreadable folders", { skip }, () => {
 		["locked/@(a", "[l]ocked/@(a/b)/x.bpmn"],
 		["locked/@(ax", "locked/@(a*/b)/x.bpmn"],
 		["locked/@(a", "**/@(a/b)/x.bpmn"],
+		// An escaped opener keeps the wildcard after it.
+		["locked/@(ax", "locked/\\@(a*/b)/x.bpmn"],
 	]) {
 		test(`a folder the pattern spells literally still fails: ${dir} for ${pattern}`, async () => {
 			const target = join(root, dir);
@@ -137,4 +139,22 @@ describe("deployResources: unreadable folders", { skip }, () => {
 			}
 		});
 	}
+
+	// Valid glob syntax outside a split group isn't read literally: `[a]`
+	// is a class, so a folder named `[a]` is not reached.
+	test("a folder spelling a class literally is not reached", async () => {
+		const target = join(root, "[a]");
+		mkdirSync(target, { recursive: true });
+		chmodSync(target, 0o000);
+		try {
+			const files = await resolveDeployResources(
+				root,
+				["c/x.bpmn", "[a]/x.bpmn"],
+				{ onWarning: () => {} },
+			);
+			assert.ok(files.length > 0);
+		} finally {
+			chmodSync(target, 0o755);
+		}
+	});
 });

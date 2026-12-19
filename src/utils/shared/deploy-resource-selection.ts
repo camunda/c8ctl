@@ -288,7 +288,7 @@ export interface ResourceSelector {
 function globCouldMatchBelow(
 	dirSegments: readonly string[],
 	globSegments: readonly string[],
-	matchSegment: (name: string, seg: string) => boolean = segmentMatches,
+	matchSegment: (name: string, seg: string) => boolean = globSegmentMatches,
 ): boolean {
 	const step = (d: number, g: number): boolean => {
 		if (d === dirSegments.length) return g < globSegments.length;
@@ -312,7 +312,52 @@ function globCouldMatchBelow(
  * native matcher.
  */
 function segmentMatches(name: string, seg: string): boolean {
-	return name === seg.replace(/\\(.)/gs, "$1") || matchesGlob(name, seg);
+	return (
+		name === seg.replace(/\\(.)/gs, "$1") ||
+		globSegmentMatches(name, seg) ||
+		matchesGlob(name, literalGroupGlob(seg))
+	);
+}
+
+/**
+ * Whether a folder name matches one glob segment as the native matcher
+ * reads it within its pattern. A segment with an escape or an unbalanced
+ * group (`\@(a*`, cut from a group that spans a `/`) is also read with its group
+ * characters literal, since the whole pattern matches them literally.
+ */
+function globSegmentMatches(name: string, seg: string): boolean {
+	if (matchesGlob(name, seg)) return true;
+	const count = (re: RegExp) => (seg.match(re) ?? []).length;
+	const partial =
+		seg.includes("\\") ||
+		count(/\(/g) !== count(/\)/g) ||
+		count(/\{/g) !== count(/\}/g);
+	return partial && matchesGlob(name, literalGroupGlob(seg));
+}
+
+/**
+ * Rewrite a segment cut out of a split group so its escaped characters and
+ * group delimiters are literal while its wildcards and classes stay glob
+ * syntax: `\@(a*` becomes `[@][(]a*`, which matches `@(ax`. A character
+ * that can't sit alone in a class (`]`, `!`, `^`, `\`) is left escaped.
+ */
+function literalGroupGlob(seg: string): string {
+	const single = (ch: string) => (/[\]\\!^]/.test(ch) ? `\\${ch}` : `[${ch}]`);
+	let out = "";
+	for (let i = 0; i < seg.length; i++) {
+		const ch = seg[i];
+		if (ch === "\\" && i + 1 < seg.length) out += single(seg[++i]);
+		else if ("(){}|".includes(ch)) out += single(ch);
+		else if (ch === "[") {
+			const end = classEnd(seg, i);
+			if (end === -1) out += "[[]";
+			else {
+				out += seg.slice(i, end + 1);
+				i = end;
+			}
+		} else out += ch;
+	}
+	return out;
 }
 
 /**
