@@ -418,6 +418,12 @@ describe("redaction corpus: errors and causes (rule 3)", () => {
 
 describe("redaction corpus: review findings on https://github.com/camunda/c8ctl/pull/1543", () => {
 	const leaks = [
+		// Review round 21: every later `@` on the line may end the userinfo.
+		"https://pre@part/with one@mid CANARY@host/x",
+		`https://u:pre@fix CANARY ${"a ".repeat(140)}suffix@host/x`,
+		"https://u:pre@fix:CANARY://suffix@host.example/x",
+		"https://u:pre@fix?CANARY://suffix@host.example/x",
+		"https://u:pre@fix#CANARY://suffix@host.example/x",
 		// Review round 12: lookahead measured from the whitespace, username-only
 		// spaced userinfo, numeric password prefix followed by whitespace.
 		`https://u:${"a".repeat(260)} first@mid CANARY@host.example/x`,

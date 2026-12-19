@@ -800,6 +800,81 @@ function gluedAuthority(text: string, from: number): boolean {
 	return text.length - s > MAX_SPACED_USERINFO;
 }
 
+/**
+ * A password may contain `@`, `:`, `?`, `#`, `/`, `scheme://` and
+ * whitespace, so no heuristic boundary can tell where it ends before the
+ * last `@`. Once a token holds userinfo (an `@`) or starts with a
+ * `user:password`-like shape, every later `@` on the same line may still
+ * end it: mask through the last one (fail closed; at worst some prose after
+ * a credential URL is masked too).
+ */
+function extendUserinfo(
+	text: string,
+	token: UrlToken,
+	nextAt: Int32Array,
+	nextSpace: Int32Array,
+	nextBrk: Int32Array,
+): void {
+	const shape = userinfoShape(text, token.start);
+	// Without an `@` yet, only a `user:password` shape is extended: a
+	// `host:port/` prefix followed by prose stays readable, and a token cut
+	// at a nested `scheme://` leaves the `@` to the URL that follows.
+	if (
+		token.at < token.start &&
+		(shape !== "userinfo" ||
+			(text.charCodeAt(token.end) === 58 &&
+				text.startsWith("//", token.end + 1)))
+	)
+		return;
+	// The line ends at the next removed line break (or tab), if any.
+	const lineEnd = nextBrk[Math.max(token.at, token.start) + 1] ?? -1;
+	const limit = lineEnd < 0 ? text.length : lineEnd;
+	let last = token.at;
+	let next = nextAt[Math.max(token.at, token.start) + 1] ?? -1;
+	// A new URL that starts after a boundary (`… and ftp://…`, `…;https://…`)
+	// ends the scan: its `@` belongs to it, not to this token's password.
+	let j = Math.max(token.at, token.start) + 1;
+	while (next >= 0 && next < limit) {
+		for (; j < next; j++) {
+			if (
+				text.charCodeAt(j) === 58 /* : */ &&
+				text.startsWith("//", j + 1) &&
+				urlSchemeStart(text, j, undefined) >= 0 &&
+				startsAfterBoundary(text, j)
+			)
+				break;
+		}
+		if (j < next) break;
+		last = next;
+		next = nextAt[next + 1] ?? -1;
+	}
+	if (last <= token.at) return;
+	token.at = last;
+	if (token.query >= 0 && token.query < last) token.query = -1;
+	const ws = nextSpace[last + 1] ?? -1;
+	let end = ws < 0 ? text.length : ws;
+	if (end > limit) end = limit;
+	if (end > token.end) token.end = end;
+	if (token.query < 0) {
+		for (let j = last + 1; j < token.end; j++) {
+			const c = text.charCodeAt(j);
+			if (c === 63 || c === 35) {
+				token.query = j;
+				break;
+			}
+		}
+	}
+}
+
+/** Whether the scheme ending at the `:` at `colon` follows whitespace or `;`/`,`. */
+function startsAfterBoundary(text: string, colon: number): boolean {
+	let k = colon - 1;
+	while (k >= 0 && /[A-Za-z0-9+.-]/.test(text[k])) k--;
+	if (k < 0) return true;
+	const c = text.charCodeAt(k);
+	return isSpace(c) || c === 59 || c === 44 || c === 40 || c === 34 || c === 39;
+}
+
 /** Every URL token in a text without tabs or line breaks. */
 function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 	const tokens: UrlToken[] = [];
@@ -817,6 +892,11 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 	const nextSpace = new Int32Array(text.length + 1).fill(-1);
 	for (let k = text.length - 1; k >= 0; k--) {
 		nextSpace[k] = isSpace(text.charCodeAt(k)) ? k : nextSpace[k + 1];
+	}
+	// The first removed line break (or tab) at or after each index, or -1.
+	const nextBrk = new Int32Array(text.length + 1).fill(-1);
+	for (let k = text.length; k >= 0; k--) {
+		nextBrk[k] = brk?.[k] === 1 ? k : k < text.length ? nextBrk[k + 1] : -1;
 	}
 	let i = 0;
 	while (i < text.length) {
@@ -865,6 +945,7 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 			nextColon,
 			nextSpace,
 		);
+		extendUserinfo(text, token, nextAt, nextSpace, nextBrk);
 		tokens.push(token);
 		i = Math.max(token.end, i + 1);
 	}
