@@ -652,7 +652,10 @@ function build(
  * case-insensitively on Windows and macOS). Asked of the matcher itself.
  */
 export function matcherFoldsCase(): boolean {
-	return matchesGlob("A", "a");
+	// A pattern without magic is compared literally, without folding, so the
+	// probe needs a wildcard (`matchesGlob("A", "a")` is false even where
+	// `matchesGlob("A", "a*")` is true).
+	return matchesGlob("A", "a*");
 }
 
 /** The other case of an ASCII letter code, or the code itself. */
@@ -854,13 +857,9 @@ function scanGitClass(
  */
 function negatedByteSetClass(set: Set<number>): string | null {
 	if (!set.has(0x5c)) return null;
-	// Under case folding the complement must not list the other case of a
-	// rejected letter (`[!a\\]` would otherwise accept `A`).
-	const folds = matcherFoldsCase();
 	const ranges: Array<[number, number]> = [];
 	for (let x = 1; x <= 0xff; x++) {
 		if (x === 0x2f || set.has(x)) continue;
-		if (folds && set.has(otherCase(x))) continue;
 		const code = byteCode(x);
 		const last = ranges.at(-1);
 		if (last && last[1] === code - 1) last[1] = code;
