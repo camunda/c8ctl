@@ -77,11 +77,14 @@ export function inlineRequestBodySchemas(spec: unknown): Map<string, SpecJson> {
 				}
 				if (!isRecord(body) || !isRecord(body.content)) continue;
 				// Requests send bare `application/json`: prefer it exactly, then a
-				// parameterized variant, then a vendor JSON media type.
+				// parameterized variant, then a wildcard range that matches it
+				// (`application/*`, `*/*`), then a vendor JSON media type.
 				const types = Object.keys(body.content);
 				const media =
 					types.find((m) => m.trim().toLowerCase() === "application/json") ??
 					types.find((m) => /^application\/json\s*(?:;|$)/i.test(m)) ??
+					types.find((m) => /^application\/\*\s*(?:;|$)/i.test(m.trim())) ??
+					types.find((m) => /^\*\/\*\s*(?:;|$)/i.test(m.trim())) ??
 					types.find((m) => /^application\/(?:[\w.+-]+\+)?json\b/i.test(m));
 				const entry = media === undefined ? undefined : body.content[media];
 				if (isRecord(entry) && isRecord(entry.schema)) {

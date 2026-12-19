@@ -58,6 +58,36 @@ describe("inlineRequestBodySchemas", () => {
 		assert.strictEqual(bodies.get("op"), vendor);
 	});
 
+	test("prefers application/* over a vendor JSON type listed first", () => {
+		const wildcard = { type: "object", properties: { real: {} } };
+		const bodies = inlineRequestBodySchemas(
+			specWith({
+				"application/vnd.widgets+json": { schema: { type: "object" } },
+				"application/*": { schema: wildcard },
+			}),
+		);
+		assert.strictEqual(bodies.get("op"), wildcard);
+	});
+
+	test("reads a */*-only body", () => {
+		const wildcard = { type: "object" };
+		const bodies = inlineRequestBodySchemas(
+			specWith({ "*/*": { schema: wildcard } }),
+		);
+		assert.strictEqual(bodies.get("op"), wildcard);
+	});
+
+	test("prefers application/* over */*", () => {
+		const app = { type: "object" };
+		const bodies = inlineRequestBodySchemas(
+			specWith({
+				"*/*": { schema: { type: "string" } },
+				"application/*": { schema: app },
+			}),
+		);
+		assert.strictEqual(bodies.get("op"), app);
+	});
+
 	test("keys an operation without an operationId as the bundler does", () => {
 		const json = { type: "object" };
 		const bodies = inlineRequestBodySchemas({
