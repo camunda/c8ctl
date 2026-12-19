@@ -567,7 +567,7 @@ function scanUrl(
 			// may still end the userinfo, a scheme glued to an `@`
 			// (`u:pre@x://suffix@host`) does not restart (fail closed).
 			const pending =
-				cred &&
+				at >= 0 &&
 				scheme === at + 1 &&
 				!brk?.slice(scheme, i + 1).includes(1) &&
 				nextAt[i] >= 0 &&
@@ -742,6 +742,23 @@ function urlTokens(text: string): UrlToken[] {
 	}));
 }
 
+/**
+ * Whether a slash pair glued to preceding text (`401//u:pw@host`, as left
+ * when stripped control characters joined them) starts userinfo: an `@`
+ * before the authority ends (fail closed).
+ */
+function gluedAuthority(text: string, from: number): boolean {
+	let s = from;
+	while (s < text.length && (text[s] === "/" || text[s] === "\\")) s++;
+	for (let k = s; k < text.length && k - s <= MAX_SPACED_USERINFO; k++) {
+		const c = text.charCodeAt(k);
+		if (c === 64) return k > s;
+		if (isSpace(c) || c === 47 || c === 92 || c === 63 || c === 35)
+			return false;
+	}
+	return false;
+}
+
 /** Every URL token in a text without tabs or line breaks. */
 function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 	const tokens: UrlToken[] = [];
@@ -762,7 +779,8 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 			(i === 0 ||
 				brk?.[i] === 1 ||
 				isSpace(text.charCodeAt(i - 1)) ||
-				RELATIVE_BOUNDARY.has(text[i - 1])) &&
+				RELATIVE_BOUNDARY.has(text[i - 1]) ||
+				(!":/\\".includes(text[i - 1]) && gluedAuthority(text, i + 2))) &&
 			i + 2 < text.length
 		) {
 			// A scheme-relative `//userinfo@host` (any run of slashes, as in
@@ -906,10 +924,14 @@ function replaceKnownUrls(text: string, knownUrls: readonly string[]): string {
 		// default port and dot segments removed, characters percent-encoded),
 		// so replace that spelling too, longest first.
 		const spellings = new Set([known]);
-		try {
-			spellings.add(new URL(known).href);
-		} catch {
-			// Not parseable: only the verbatim spelling can be matched.
+		// A diagnostic may serialize the raw URL before sanitization, so
+		// match the href of both the raw and the sanitized spelling.
+		for (const source of [known, raw]) {
+			try {
+				spellings.add(sanitizeTerminalText(new URL(source).href));
+			} catch {
+				// Not parseable: only the verbatim spelling can be matched.
+			}
 		}
 		for (const spelling of [...spellings].sort((a, b) => b.length - a.length)) {
 			result = result.split(spelling).join(replacement);

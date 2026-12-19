@@ -284,6 +284,27 @@ describe("redaction corpus: free text (rule 2)", () => {
 		assert.ok(!out.includes("pw"), out);
 	});
 
+	for (const input of [
+		"https://pre@CANARY://suffix@host.example/x",
+		"https://u:123/@CANARY://suffix@host.example/x",
+		"failed 401\r//u:CANARY@host.example/x?tok=QUERY_CANARY",
+		"failed 401\u0000//u:CANARY@host.example/x?tok=QUERY_CANARY",
+		"failed 401\u001b[0m//u:CANARY@host.example/x?tok=QUERY_CANARY",
+	]) {
+		test(`#1543: no leak from ${JSON.stringify(input)}`, () => {
+			const out = redactText(input, { query: "all" });
+			assert.ok(!out.includes("CANARY"), out);
+		});
+	}
+
+	test("#1543: a known URL is replaced in its raw serialized spelling", () => {
+		const raw = "https://host.example/x\u001b[31m?tok=CANARY";
+		const out = redactText(`failed ${new URL(raw).href} end`, {
+			knownUrls: [raw],
+		});
+		assert.ok(!out.includes("CANARY"), out);
+	});
+
 	test("query: all masks every query and fragment (#1516)", () => {
 		assert.equal(
 			redactText("https://h.example/a?x=1#f and http://u:p@x.example/y?q", {
