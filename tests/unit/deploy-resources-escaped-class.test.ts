@@ -6,7 +6,13 @@
 
 import assert from "node:assert";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -209,5 +215,35 @@ describe("deployResources: brace groups with classes still prune", () => {
 				"{a,[bc]}/**",
 			]).excludesFolder("vendor"),
 		);
+	});
+
+	test("a brace inside a class keeps the fixed prefix", () => {
+		const selector = compileDeployResources(["resources/[{}]/main.bpmn"]);
+		assert.ok(selector.couldSelectUnder("resources/{"));
+		assert.ok(selector.couldSelectUnder("resources/x"));
+		assert.ok(!selector.couldSelectUnder("vendor"));
+		assert.ok(!selector.couldSelectUnder(".git"));
+		assert.ok(
+			compileDeployResources([
+				"**/*.bpmn",
+				"!vendor/",
+				"resources/[{}]/main.bpmn",
+			]).excludesFolder("vendor"),
+		);
+	});
+
+	test("an unreadable folder outside the fixed prefix is not walked", {
+		skip: process.platform === "win32" || process.getuid?.() === 0,
+	}, async () => {
+		const root = project(["resources/{/main.bpmn", "vendor/a.bpmn"]);
+		chmodSync(join(root, "vendor"), 0o000);
+		try {
+			const got = await resolveDeployResources(root, [
+				"resources/[{}]/main.bpmn",
+			]);
+			assert.deepStrictEqual(got, ["resources/{/main.bpmn"]);
+		} finally {
+			chmodSync(join(root, "vendor"), 0o755);
+		}
 	});
 });

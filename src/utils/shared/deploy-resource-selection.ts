@@ -462,6 +462,13 @@ function hasBraceInClass(glob: string): boolean {
 	return false;
 }
 
+/** The `/`-separated segments before the first one holding a brace. */
+function fixedPrefixBeforeBrace(glob: string): string[] {
+	const segments = glob.split("/").filter((seg) => seg !== "" && seg !== ".");
+	const first = segments.findIndex((seg) => /[{}]/.test(seg));
+	return first === -1 ? segments : segments.slice(0, first);
+}
+
 /**
  * Whether a brace-expanded glob could match a path strictly below the
  * folder `dirSegments`.
@@ -478,7 +485,15 @@ function globReachesBelow(
 		// expansion: the native matcher reads such a class differently once
 		// it normalizes the class, so pruning can't mirror it. Assume it can
 		// reach rather than skip a folder holding a selected file.
-		hasBraceInClass(glob) ||
+		// Only the segments from the first brace on are uncertain: the
+		// fixed prefix before them still prunes (`resources/[{}]/x` never
+		// reaches `vendor/`).
+		(hasBraceInClass(glob)
+			? globCouldMatchBelow(dirSegments, [
+					...fixedPrefixBeforeBrace(glob),
+					ANY_SEGMENTS,
+				])
+			: false) ||
 		// Empty (`a//b`) and `.` (`a/./b`) segments are dropped, as the
 		// native matcher collapses them. Dropping more than the matcher
 		// does only makes the answer more conservative.
