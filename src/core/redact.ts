@@ -480,6 +480,7 @@ function scanUrl(
 	nextAt: Int32Array,
 	brk?: Uint8Array,
 	nextColon?: Int32Array,
+	nextSpace?: Int32Array,
 ): UrlToken {
 	// A first segment shaped like `user:password` (a `:` not followed by a
 	// port) is userinfo: its password may contain `/`, `?`, `#`, `"`,
@@ -508,6 +509,24 @@ function scanUrl(
 	let lastSpace = -1;
 	// The last `/` or `\` seen in the token, or -1.
 	let lastSlash = -1;
+	// Whether an `@` follows `k` on the same word (no whitespace before it):
+	// that word continues the userinfo however long it is, so the lookahead
+	// budget never cuts a password short of its `@` (fail closed).
+	const wordAt = (k: number): boolean => {
+		const next = nextAt[k];
+		if (next < 0) return false;
+		const ws = nextSpace ? nextSpace[k] : -1;
+		if (nextSpace) return ws < 0 || ws > next;
+		for (let j = k; j < next; j++)
+			if (isSpace(text.charCodeAt(j))) return false;
+		return true;
+	};
+	// Whether an `@` follows the whitespace at `k` within the budget, or on
+	// the word right after it.
+	const atAhead = (k: number): boolean => {
+		const next = nextAt[k];
+		return next >= 0 && (next - k <= MAX_SPACED_USERINFO || wordAt(k + 1));
+	};
 	let i = start;
 	for (; i < text.length; i++) {
 		const c = text.charCodeAt(i);
@@ -517,15 +536,13 @@ function scanUrl(
 			// it, unless another `@` follows within the lookahead budget (a
 			// password may contain several `@` and whitespace: fail closed).
 			if (space >= 0 && at > space) {
-				const next = nextAt[i];
-				if (!maybe || next < 0 || next - i > MAX_SPACED_USERINFO) break;
+				if (!maybe || !atAhead(i)) break;
 			}
 			// Userinfo resolved before any whitespace: the URL ends here.
 			if (maybe && space < 0 && at >= start) {
-				const next = nextAt[i];
 				// A `port` candidate (`u:123/pre@x y@host`) may be a password
 				// with a numeric prefix: it continues too (fail closed).
-				if (!maybe || next < 0 || next - i > MAX_SPACED_USERINFO) break;
+				if (!atAhead(i)) break;
 				extended = true;
 			}
 			// Userinfo already ended by an `@` may still continue through
@@ -543,7 +560,8 @@ function scanUrl(
 			maybe &&
 			space >= 0 &&
 			at < space &&
-			i - space > MAX_SPACED_USERINFO
+			i - space > MAX_SPACED_USERINFO &&
+			!wordAt(i)
 		) {
 			break;
 		}
@@ -612,7 +630,9 @@ function scanUrl(
 	// Whitespace before the first `/` belongs to the token only when an `@`
 	// follows it within `MAX_SPACED_USERINFO` characters: otherwise the URL
 	// ended at the whitespace (a long line of prose is not a password).
-	if (!maybe && space >= 0 && at > space && at - start > MAX_SPACED_USERINFO) {
+	// Measured from the whitespace, not the start: a long username before it
+	// does not roll a close `@` back to an earlier one (fail closed).
+	if (!maybe && space >= 0 && at > space && at - space > MAX_SPACED_USERINFO) {
 		at = text.lastIndexOf("@", space);
 		if (at < start) at = -1;
 		return { start, at, query: -1, end: space };
@@ -763,6 +783,11 @@ function urlTokens(text: string): UrlToken[] {
 function gluedAuthority(text: string, from: number): boolean {
 	let s = from;
 	while (s < text.length && (text[s] === "/" || text[s] === "\\")) s++;
+	// Leading whitespace (`401// u:pw@host`): a WHATWG parser still reads
+	// spaced userinfo there (fail closed), as for an unglued authority.
+	if (s < text.length && isSpace(text.charCodeAt(s))) {
+		return userinfoShape(text, s) === "userinfo";
+	}
 	for (let k = s; k < text.length && k - s <= MAX_SPACED_USERINFO; k++) {
 		const c = text.charCodeAt(k);
 		// `@` starts userinfo; `?` or `#` a query or fragment that
@@ -787,6 +812,11 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 	const nextColon = new Int32Array(text.length + 1).fill(-1);
 	for (let k = text.length - 1; k >= 0; k--) {
 		nextColon[k] = text.charCodeAt(k) === 58 ? k : nextColon[k + 1];
+	}
+	// The first whitespace at or after each index, or -1.
+	const nextSpace = new Int32Array(text.length + 1).fill(-1);
+	for (let k = text.length - 1; k >= 0; k--) {
+		nextSpace[k] = isSpace(text.charCodeAt(k)) ? k : nextSpace[k + 1];
 	}
 	let i = 0;
 	while (i < text.length) {
@@ -833,6 +863,7 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 			nextAt,
 			brk,
 			nextColon,
+			nextSpace,
 		);
 		tokens.push(token);
 		i = Math.max(token.end, i + 1);
