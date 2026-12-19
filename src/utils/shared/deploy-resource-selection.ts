@@ -429,8 +429,8 @@ function splitTopLevel(body: string): string[] {
 			i++;
 			continue;
 		}
-		if (ch === "{" || ch === "(") depth++;
-		if ((ch === "}" || ch === ")") && depth > 0) depth--;
+		if (ch === "{") depth++;
+		if (ch === "}" && depth > 0) depth--;
 		if (ch === "," && depth === 0) {
 			parts.push(current);
 			current = "";
