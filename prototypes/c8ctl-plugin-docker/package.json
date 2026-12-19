@@ -1,0 +1,14 @@
+{
+  "name": "c8ctl-plugin-docker",
+  "version": "0.0.0-prototype",
+  "private": true,
+  "type": "module",
+  "description": "PROTOTYPE, not wired: run Camunda 8 locally with the released camunda-distributions Docker Compose file",
+  "keywords": ["c8ctl", "c8ctl-plugin", "docker", "camunda", "prototype"],
+  "main": "c8ctl-plugin.js",
+  "c8ctl": {
+    "defaultVersion": "8.10",
+    "composeFile": "docker-compose-profiles.yaml",
+    "releaseUrl": "https://github.com/camunda/camunda-distributions/releases/download/docker-compose-{version}/docker-compose-{version}.zip"
+  }
+}
