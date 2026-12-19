@@ -1,0 +1,71 @@
+/**
+ * Unreadable folders under a widened `deployResources` walk (#1562).
+ *
+ * When a pattern's reach can't be checked segment by segment, pruning
+ * walks into folders that may hold nothing selected. An unreadable one
+ * of those is skipped with a warning instead of failing the selection; a
+ * folder a pattern provably reaches still fails it.
+ */
+
+import assert from "node:assert";
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, test } from "node:test";
+import {
+	DeployResourcesError,
+	resolveDeployResources,
+} from "../../src/utils/index.ts";
+
+// chmod does not deny root, and Windows ignores POSIX modes.
+const skip =
+	process.platform === "win32" || process.getuid?.() === 0
+		? "needs POSIX permissions as a non-root user"
+		: false;
+
+let root: string;
+
+beforeEach(() => {
+	root = mkdtempSync(join(tmpdir(), "c8ctl-deploy-unreadable-"));
+	for (const dir of ["a/b", "c", "locked"]) {
+		mkdirSync(join(root, dir), { recursive: true });
+	}
+	writeFileSync(join(root, "a/b/x.bpmn"), "<a/>");
+	writeFileSync(join(root, "c/x.bpmn"), "<c/>");
+	chmodSync(join(root, "locked"), 0o000);
+});
+
+afterEach(() => {
+	chmodSync(join(root, "locked"), 0o755);
+	rmSync(root, { recursive: true, force: true });
+});
+
+describe("deployResources: unreadable folders", { skip }, () => {
+	test("a folder walked only because pruning was widened is skipped with a warning", async () => {
+		const warnings: string[] = [];
+		const files = await resolveDeployResources(
+			root,
+			["c/x.bpmn", "@(a/b|c)/x.bpmn"],
+			{
+				onWarning: (message) => warnings.push(message),
+			},
+		);
+		assert.deepStrictEqual(files, ["c/x.bpmn"]);
+		assert.strictEqual(warnings.length, 1);
+		assert.match(warnings[0], /Skipping .*locked.*cannot be read/);
+	});
+
+	test("a folder a pattern provably reaches still fails the selection", async () => {
+		await assert.rejects(
+			resolveDeployResources(root, ["**/x.bpmn"], { onWarning: () => {} }),
+			(error: unknown) =>
+				error instanceof DeployResourcesError && /locked/.test(error.message),
+		);
+	});
+});

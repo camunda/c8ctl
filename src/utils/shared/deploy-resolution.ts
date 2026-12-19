@@ -812,6 +812,7 @@ export async function selectResourcesForPaths(
 				entry.patterns,
 				{
 					signal,
+					onWarning: (message) => notify(`⚠️  ${message}`),
 				},
 			);
 			for (const rel of selected) {
