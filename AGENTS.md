@@ -380,6 +380,11 @@ node --experimental-strip-types scripts/run-unit-tests.ts --update-durations uni
 
 Keep slow tests fast without making them weaker: wait for a real signal (an output line, a pidfile) and stop the process there instead of waiting out a timeout, and shrink retry backoffs through their settings (`CAMUNDA_OAUTH_RETRY_BASE_DELAY_MS`, `C8CTL_C8RUN_DOWNLOAD_RETRY_DELAY_MS`). `c8()` subprocesses share a Node compile cache (`NODE_COMPILE_CACHE`, set in `tests/utils/cli.ts`), and `mapConcurrent` (`tests/utils/concurrency.ts`) runs a per-item subprocess check a few at a time.
 
+#### Coverage and skip-count ratchets (#668)
+
+- **Coverage.** The `Coverage ratchet` job in `test.yml` runs every unit test once with Node's coverage (`scripts/coverage-ratchet.ts`) and fails if a file under `src/` or `default-plugins/` falls more than 0.5 points of line coverage below `tests/unit/coverage-baseline.json`. Only in-process coverage counts (tests that spawn the CLI add nothing), so the baseline is a floor, not a target. When coverage rises, or a drop is intended and explained in the PR, refresh it: `node --experimental-strip-types scripts/coverage-ratchet.ts --update`, or from the job's `coverage-lcov` artifact with `--from lcov.info --update`.
+- **Skips.** Every `{ skip }` / `{ todo }` option and `.skip(` / `.todo(` call in a test file must be on `tests/unit/skip-sites.json` with its exact count (`tests/unit/skip-sites-ratchet.test.ts`). The list only shrinks: make a test run instead of skipping it, lower the count when you remove a skip, and add an entry only for a skip review agrees on (e.g. behaviour that does not exist on a platform). In CI each unit shard writes its tests/skipped/todo totals to the job summary.
+
 #### Test process isolation — `--experimental-test-isolation=none` for integration tests
 
 `tests/unit/*.test.ts` runs with the default per-file process isolation of `node:test`. `tests/integration/*.test.ts` runs with `--experimental-test-isolation=none` (single process for all integration files).

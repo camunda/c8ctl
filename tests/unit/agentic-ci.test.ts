@@ -502,7 +502,7 @@ describe("Test workflow immutable automation path", () => {
 		]) {
 			assert.ok(workflow().includes(`run: ${command}`));
 		}
-		assert.equal((workflow().match(/run: npm ci/g) ?? []).length, 6);
+		assert.equal((workflow().match(/run: npm ci/g) ?? []).length, 7);
 	});
 
 	it("runs ordinary CI despite a skipped revision job and validates all automated checkouts", () => {
