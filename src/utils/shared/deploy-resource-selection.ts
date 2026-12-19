@@ -46,10 +46,12 @@ import {
 	parseCamundaJson,
 } from "./camunda-json.ts";
 import {
+	classEnd,
 	matchesGlob,
 	matchesParsedPattern,
 	type ParsedPattern,
 	parsePattern,
+	unescapePatternClasses,
 } from "./ignore.ts";
 
 /** Name of the descriptor field. */
@@ -282,6 +284,7 @@ function globCouldMatchBelow(
 ): boolean {
 	const step = (d: number, g: number): boolean => {
 		if (d === dirSegments.length) return g < globSegments.length;
+		if (globSegments[g] === ANY_SEGMENTS) return true;
 		if (g === globSegments.length) return false;
 		const seg = globSegments[g];
 		if (seg === "**") {
@@ -289,15 +292,18 @@ function globCouldMatchBelow(
 				step(d, g + 1) || (!dirSegments[d].startsWith(".") && step(d + 1, g))
 			);
 		}
-		return matchesGlob(dirSegments[d], seg) && step(d + 1, g + 1);
+		return (
+			matchesGlob(dirSegments[d], unescapePatternClasses(seg)) &&
+			step(d + 1, g + 1)
+		);
 	};
 	return step(0, 0);
 }
 
 /**
  * Expand comma brace groups (`{a,b}`, nesting allowed) into alternative
- * globs. Braces without a top-level comma (`{1..3}`, a literal `{x}`) are
- * left to the matcher.
+ * globs. Braces without a top-level comma (`{1..3}`, a literal `{x}`) and braces
+ * inside a bracket class (`[{a,b}]`) are left to the matcher.
  */
 function expandBraces(glob: string): string[] {
 	let depth = 0;
@@ -306,6 +312,14 @@ function expandBraces(glob: string): string[] {
 		const ch = glob[i];
 		if (ch === "\\") {
 			i++;
+		} else if (ch === "[") {
+			// A bracket class is one character to the matcher: braces inside
+			// it (`[{a,b}]`) are members, not alternatives. Classes never span
+			// a `/`, so look for the end within this segment only.
+			const segEnd = glob.indexOf("/", i);
+			const segment = glob.slice(i, segEnd === -1 ? glob.length : segEnd);
+			const close = classEnd(segment, 0);
+			if (close !== -1) i += close;
 		} else if (ch === "{") {
 			if (depth === 0) start = i;
 			depth++;
@@ -324,6 +338,74 @@ function expandBraces(glob: string): string[] {
 		}
 	}
 	return [glob];
+}
+
+/**
+ * Brace-expand a glob for reachability checks. A brace group holding a
+ * bracket class with a `,`, `{` or `}` in it is ambiguous: the native matcher
+ * splits such a group on commas inside the class (`{x,[a,b\\-]}` selects
+ * `b-]`), so pruning can't mirror it. The segments such a group spans are
+ * widened to {@link ANY_SEGMENTS} (any folders, hidden ones included) and the
+ * rest of the glob still prunes, so `resources/{x,[a,b]}/main.bpmn` reaches
+ * any folder under `resources/` but no other. Groups holding plain classes
+ * (`{a,[bc]}`) are expanded and pruned precisely.
+ */
+function expandForReach(glob: string): string[] {
+	const widened = widenAmbiguousBraceGroups(glob);
+	return widened === null ? expandBraces(glob) : [widened];
+}
+
+/** A glob segment standing for any number of folders, hidden ones too. */
+const ANY_SEGMENTS = "\0**";
+
+/**
+ * Replace every `/`-separated segment an ambiguous brace group spans (see
+ * {@link expandForReach}) with {@link ANY_SEGMENTS}, or `null` when the glob
+ * has no ambiguous group. An unclosed ambiguous group widens to the end.
+ */
+function widenAmbiguousBraceGroups(original: string): string | null {
+	// Look for ambiguous groups in the glob the matcher actually sees: class
+	// normalization can put a `,` into a class (`[\\+-0]` becomes
+	// `[+-,.0-]`). It never adds or removes a `/`, so segment numbers carry
+	// over to the original glob.
+	const glob = unescapePatternClasses(original);
+	const segmentOf = (i: number) => glob.slice(0, i).split("/").length - 1;
+	const widen = new Set<number>();
+	let depth = 0;
+	let start = -1;
+	let ambiguous = false;
+	const mark = (from: number, to: number) => {
+		for (let s = segmentOf(from); s <= segmentOf(to); s++) widen.add(s);
+	};
+	for (let i = 0; i < glob.length; i++) {
+		const ch = glob[i];
+		if (ch === "\\") {
+			i++;
+		} else if (ch === "[" && depth > 0) {
+			const segEnd = glob.indexOf("/", i);
+			const segment = glob.slice(i, segEnd === -1 ? glob.length : segEnd);
+			const close = classEnd(segment, 0);
+			if (close !== -1 && /[,{}]/.test(segment.slice(1, close))) {
+				ambiguous = true;
+			}
+		} else if (ch === "{") {
+			if (depth === 0) {
+				start = i;
+				ambiguous = false;
+			}
+			depth++;
+		} else if (ch === "}" && depth > 0) {
+			depth--;
+			if (depth === 0 && ambiguous) mark(start, i);
+		}
+	}
+	if (depth > 0 && ambiguous) mark(start, glob.length);
+	if (widen.size === 0) return null;
+	return original
+		.split("/")
+		.map((seg, s) => (widen.has(s) ? ANY_SEGMENTS : seg))
+		.filter((seg, s, all) => seg !== ANY_SEGMENTS || all[s - 1] !== seg)
+		.join("/");
 }
 
 /** Split a brace body on its top-level commas. */
@@ -363,6 +445,30 @@ function hasSplitGroup(glob: string): boolean {
 	});
 }
 
+/** Whether some bracket class in the glob contains a `{` or `}`. */
+function hasBraceInClass(glob: string): boolean {
+	for (const segment of glob.split("/")) {
+		for (let i = 0; i < segment.length; i++) {
+			if (segment[i] === "\\") {
+				i++;
+			} else if (segment[i] === "[") {
+				const close = classEnd(segment, i);
+				if (close === -1) continue;
+				if (/[{}]/.test(segment.slice(i, close))) return true;
+				i = close;
+			}
+		}
+	}
+	return false;
+}
+
+/** The `/`-separated segments before the first one holding a brace. */
+function fixedPrefixBeforeBrace(glob: string): string[] {
+	const segments = glob.split("/").filter((seg) => seg !== "" && seg !== ".");
+	const first = segments.findIndex((seg) => /[{}]/.test(seg));
+	return first === -1 ? segments : segments.slice(0, first);
+}
+
 /**
  * Whether a brace-expanded glob could match a path strictly below the
  * folder `dirSegments`.
@@ -375,6 +481,19 @@ function globReachesBelow(
 		// A group that still spans a `/` (an extglob such as `@(a/b|c)`)
 		// can't be checked segment by segment: assume it can reach.
 		hasSplitGroup(glob) ||
+		// A brace inside a bracket class (`[{a,b}-~]`) left over after
+		// expansion: the native matcher reads such a class differently once
+		// it normalizes the class, so pruning can't mirror it. Assume it can
+		// reach rather than skip a folder holding a selected file.
+		// Only the segments from the first brace on are uncertain: the
+		// fixed prefix before them still prunes (`resources/[{}]/x` never
+		// reaches `vendor/`).
+		(hasBraceInClass(glob)
+			? globCouldMatchBelow(dirSegments, [
+					...fixedPrefixBeforeBrace(glob),
+					ANY_SEGMENTS,
+				])
+			: false) ||
 		// Empty (`a//b`) and `.` (`a/./b`) segments are dropped, as the
 		// native matcher collapses them. Dropping more than the matcher
 		// does only makes the answer more conservative.
@@ -403,7 +522,7 @@ export function compileDeployResources(
 	const positiveAlternatives = user
 		.filter((p) => !p.negate)
 		.flatMap((p) => p.globs)
-		.flatMap(expandBraces);
+		.flatMap(expandForReach);
 
 	return {
 		patterns: [...patterns],
@@ -419,7 +538,7 @@ export function compileDeployResources(
 				const reaches =
 					matchesParsedPattern(`${relDir}/`, p) ||
 					p.globs
-						.flatMap(expandBraces)
+						.flatMap(expandForReach)
 						.some((glob) => globReachesBelow(dirSegments, glob));
 				return reaches ? false : excluded;
 			}, false);
