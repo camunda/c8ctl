@@ -141,6 +141,10 @@ describe("linear scanners redact at least what the regexes did (#1513)", () => {
 		"http://u:p/w@host": "http://***@host",
 		"http://a@b@c x": "http://***@c x",
 		"//u:pw@host/x": "//***@host/x",
+		// Text glued to a scheme no longer hides the URL (fail closed).
+		"ab_c://u:p@host": "ab_c://***@host",
+		"_x://u:p@host": "_x://***@host",
+		"1http://u:p@host": "1http://***@host",
 	};
 
 	for (const sample of samples) {

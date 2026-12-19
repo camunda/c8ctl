@@ -367,6 +367,7 @@ function urlSchemeStart(
 	sep: number,
 	brk?: Uint8Array,
 	special = false,
+	loose = false,
 ): number {
 	let runStart = sep;
 	while (runStart > 0 && isSchemeChar(text.charCodeAt(runStart - 1))) {
@@ -375,7 +376,10 @@ function urlSchemeStart(
 	for (let s = runStart; s < sep; s++) {
 		if (
 			isAsciiLetter(text.charCodeAt(s)) &&
-			(s === 0 || brk?.[s] === 1 || !isWordChar(text.charCodeAt(s - 1))) &&
+			(loose ||
+				s === 0 ||
+				brk?.[s] === 1 ||
+				!isWordChar(text.charCodeAt(s - 1))) &&
 			(!special || SPECIAL_SCHEME.test(text.slice(s, sep)))
 		) {
 			return s;
@@ -415,7 +419,17 @@ function authorityAfterColon(
 	// A removed line break before a scheme (`failed\nhttps:u:pw@host`) is a
 	// token boundary: prefer a special scheme starting at any boundary.
 	const special = urlSchemeStart(text, colon, brk, true);
-	const schemeStart = special >= 0 ? special : urlSchemeStart(text, colon, brk);
+	let schemeStart = special >= 0 ? special : urlSchemeStart(text, colon, brk);
+	// Text glued to a scheme (`401https://`, where a stripped control
+	// character was the boundary) does not hide the URL: take the latest
+	// special scheme, or for `://` any scheme, without a boundary (fail
+	// closed).
+	if (schemeStart < 0) {
+		schemeStart = urlSchemeStart(text, colon, brk, true, true);
+	}
+	if (schemeStart < 0 && text.startsWith("//", colon + 1)) {
+		schemeStart = urlSchemeStart(text, colon, brk, false, true);
+	}
 	if (schemeStart < 0) return undefined;
 	if (text.startsWith("//", colon + 1)) {
 		let start = colon + 3;
@@ -492,7 +506,12 @@ function scanUrl(
 				if (!cred || next < 0 || next - i > MAX_SPACED_USERINFO) break;
 				extended = true;
 			}
-			if (path && !maybe) break;
+			// Userinfo already ended by an `@` may still continue through
+			// whitespace to a later `@` on the same word (`pre@x/with
+			// space@host`): a password may contain `@`, `/` and whitespace
+			// (fail closed).
+			if (path && !maybe && !(at >= start && spacedAtFollows(text, i, nextAt)))
+				break;
 			if (space < 0) space = i;
 			// No `@` left on the line: the token ends at the first whitespace
 			// whatever follows, so stop scanning (keeps the tokenizer linear).
@@ -569,6 +588,19 @@ function scanUrl(
 	}
 	if (!path && at < 0 && space >= 0) i = space;
 	return { start, at, query, end: i };
+}
+
+/**
+ * Whether an `@` follows the whitespace at `i` within
+ * `MAX_SPACED_USERINFO` characters, with no further whitespace before it.
+ */
+function spacedAtFollows(text: string, i: number, nextAt: Int32Array): boolean {
+	const next = nextAt[i];
+	if (next < 0 || next - i > MAX_SPACED_USERINFO) return false;
+	for (let k = i + 1; k < next; k++) {
+		if (isSpace(text.charCodeAt(k))) return false;
+	}
+	return true;
 }
 
 /**
@@ -724,6 +756,14 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 			while (s < text.length && "/\\".includes(text[s])) s++;
 			if (s < text.length && !isSpace(text.charCodeAt(s))) {
 				found = { start: s, bare: true };
+			} else {
+				// Leading whitespace before the authority (`// u:pw@host`):
+				// a WHATWG parser still reads userinfo there (fail closed).
+				let w = s;
+				while (w < text.length && isSpace(text.charCodeAt(w))) w++;
+				if (w < text.length && userinfoShape(text, w) === "userinfo") {
+					found = { start: w, bare: true };
+				}
 			}
 		}
 		if (!found) {

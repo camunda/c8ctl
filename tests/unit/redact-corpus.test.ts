@@ -432,6 +432,12 @@ describe("redaction corpus: review findings on https://github.com/camunda/c8ctl/
 		"see https://al ice:CANARY/with space@host/x",
 		"see ///u:CANARY@host/x",
 		"see ////u:CANARY@host/x",
+		"https://pre@CANARY/with space@host.example/x",
+		"request failed: // u:CANARY@host.example/x",
+		"/// u:CANARY@host.example/x",
+		"failed 401\rhttps://u:CANARY@host/x",
+		"failed 401\u0000https://u:CANARY@host/x",
+		"failed 401\u001b[0mhttps://u:CANARY@host/x",
 		// Tabs, CR and LF the WHATWG parser removes, in scheme and host.
 		"https\t://u:CANARY@host.example/x",
 		"ht\ntps:u:CANARY@host.example/x",
