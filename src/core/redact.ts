@@ -383,12 +383,26 @@ function authorityAfterColon(
 		return { start, bare: false };
 	}
 	if (!SPECIAL_SCHEME.test(text.slice(schemeStart, colon))) return undefined;
+	// The WHATWG parser drops tabs and line breaks anywhere in a URL, so
+	// `https:/\n/host` and `https:\nhost` are URLs too: skip them with the
+	// slashes (fail closed).
 	let start = colon + 1;
-	while (start < text.length && "/\\".includes(text[start])) start++;
+	let slashes = 0;
+	while (start < text.length && "/\\\t\n\r".includes(text[start])) {
+		if ("/\\".includes(text[start])) slashes++;
+		start++;
+	}
 	if (start >= text.length || isSpace(text.charCodeAt(start))) return undefined;
 	// `http:host` without slashes reads as prose as often as a URL: it is a
 	// URL token only up to the next whitespace.
-	return { start, bare: start === colon + 1 };
+	return { start, bare: slashes === 0 };
+}
+
+/** The first `@` in `text[from, limit)`, or -1 (bounded: keeps scans linear). */
+function atWithin(text: string, from: number, limit: number): number {
+	const end = Math.min(text.length, limit);
+	for (let k = from; k < end; k++) if (text.charCodeAt(k) === 64) return k;
+	return -1;
 }
 
 /** How far after the authority start an `@` may follow whitespace. */
@@ -433,10 +447,13 @@ function scanUrl(
 			// userinfo may continue on the next line: when an `@` follows
 			// within `MAX_SPACED_USERINFO` characters, keep scanning (as for
 			// whitespace); otherwise mask it up to the break (fail closed).
-			if (!cred || at >= start) break;
-			const limit = Math.min(text.length, i + 1 + MAX_SPACED_USERINFO);
-			const next = text.indexOf("@", i + 1);
-			if (next < 0 || next >= limit) {
+			// An `@` already seen may be part of the password too (`u:pre@fix
+			// \nsecret@host`): continue when another `@` follows.
+			if (!cred) break;
+			const next = atWithin(text, i + 1, i + 1 + MAX_SPACED_USERINFO);
+			if (at >= start) {
+				if (next < 0) break;
+			} else if (next < 0) {
 				at = i;
 				break;
 			}
@@ -532,9 +549,10 @@ function userinfoShape(
 	let spaced = false;
 	for (let i = start; i < text.length; i++) {
 		const c = text.charCodeAt(i);
-		if (c === 10 || c === 13 || i - start > MAX_SPACED_USERINFO) {
-			return undefined;
-		}
+		if (i - start > MAX_SPACED_USERINFO) return undefined;
+		// The WHATWG parser drops line breaks and tabs inside a URL: a
+		// username may continue on the next line (fail closed).
+		if (c === 10 || c === 13 || c === 9) continue;
 		if (isSpace(c)) {
 			// A username may contain whitespace: keep looking for its `:`,
 			// but treat the result as ambiguous (an `@` must follow).

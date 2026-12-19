@@ -397,6 +397,10 @@ describe("redaction corpus: errors and causes (rule 3)", () => {
 describe("redaction corpus: review findings on https://github.com/camunda/c8ctl/pull/1543", () => {
 	const leaks = [
 		"https://u:CANARY/with space@host/x",
+		"https:/\n/u:CANARY@host.example/x",
+		"https:\nu:CANARY@host.example/x",
+		"https://al\nice:CANARY@host.example/x",
+		"https://u:pre@fix\nCANARY@host.example/x",
 		"//u:CANARY suffix@host/x",
 		"http:u:CANARY suffix@host/x",
 		`see https://u:CANARY ${"x".repeat(260)}@host/x`,

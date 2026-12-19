@@ -53,6 +53,7 @@ const PATHOLOGICAL: Record<string, string> = {
 	"many ' //x'": " //x".repeat(SIZE / 4),
 	"spaced userinfo without '@'": `https://${"a ".repeat(SIZE / 2)}`,
 	"spaced userinfo then '@'": `https://${"a ".repeat(SIZE / 2)}@host`,
+	"repeated multiline unresolved userinfo": "https://u:pw\n".repeat(SIZE / 13),
 	"repeated unresolved userinfo": "https://u:pw ".repeat(SIZE / 13),
 	"repeated spaced usernames": "https://a b:c ".repeat(SIZE / 14),
 	"many '@' in one authority": `https://${"@".repeat(SIZE)}`,
