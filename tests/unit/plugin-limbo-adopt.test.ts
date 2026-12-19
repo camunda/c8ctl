@@ -2397,6 +2397,19 @@ describe("limbo plugins are adopted (#1049)", {
 			assert.ok(await resolvesDependency(), "qa-a must resolve qa-b");
 			// qa-b is now limbo and only qa-a needs it: a directory source names
 			// no package and may replace qa-a, so loading qa-l needs --force.
+			const refused = await runWithEnv(
+				dataDir(),
+				{},
+				"load",
+				"plugin",
+				"--from",
+				pathToFileURL(srcL).href,
+			);
+			assert.notStrictEqual(refused.status, 0, refused.output);
+			assert.match(refused.output, /Not modifying the plugin store/);
+			assert.ok(!existsSync(join(pluginsDir, "node_modules", "qa-l")));
+			assert.ok(existsSync(join(pluginsDir, "node_modules", "qa-b")));
+			assert.ok(await resolvesDependency(), "qa-a must still resolve qa-b");
 			const linked = await runWithEnv(
 				dataDir(),
 				{},
