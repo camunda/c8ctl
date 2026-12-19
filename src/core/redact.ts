@@ -448,7 +448,16 @@ function authorityAfterColon(
 		if ("/\\".includes(text[start])) slashes++;
 		start++;
 	}
-	if (start >= text.length || isSpace(text.charCodeAt(start))) return undefined;
+	if (start >= text.length) return undefined;
+	if (isSpace(text.charCodeAt(start))) {
+		// Leading whitespace before the authority (`http: u:pw@host`): a
+		// WHATWG parser still reads userinfo there (fail closed). Classify
+		// from the whitespace so a spaced username-only shape counts.
+		if (userinfoShape(text, start) !== "userinfo") return undefined;
+		while (start < text.length && isSpace(text.charCodeAt(start))) start++;
+		if (start >= text.length) return undefined;
+		return { start, bare: true };
+	}
 	// `http:host` without slashes reads as prose as often as a URL: it is a
 	// URL token only up to the next whitespace.
 	return { start, bare: slashes === 0 };
@@ -761,7 +770,9 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 				// a WHATWG parser still reads userinfo there (fail closed).
 				let w = s;
 				while (w < text.length && isSpace(text.charCodeAt(w))) w++;
-				if (w < text.length && userinfoShape(text, w) === "userinfo") {
+				// Classify from `s` so the whitespace marks a spaced shape and
+				// username-only userinfo (`// CANARY@host`) counts.
+				if (w < text.length && userinfoShape(text, s) === "userinfo") {
 					found = { start: w, bare: true };
 				}
 			}
