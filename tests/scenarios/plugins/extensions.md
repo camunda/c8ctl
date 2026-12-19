@@ -1,5 +1,6 @@
 ---
 fixtures: extensions
+profile: -x http://flag.example.com:8080/v2
 ---
 
 # Runtime extensions: add, list, update, remove
@@ -378,6 +379,39 @@ exit: 1
 
 ```expect contains stderr
 Extension 'payroll' is not installed.
+```
+
+### A flag-shaped profile gets its own endpoint with the inline form
+
+```sh
+c8 extension set-endpoint billing --profile=-x --base-url /flag
+```
+
+```expect contains
+Profile '-x' now reaches extension 'billing' at /flag
+```
+
+### --profile followed by a flag-shaped value is a missing value
+
+`-x` looks like a flag, so `--profile -x` names no profile: the request uses
+the default profile and the extension's own API, as at plugin import time.
+
+```sh
+c8 billing invoice get 42 --dry-run --profile -x
+```
+
+```expect json
+{"dryRun": true, "command": "billing invoice get", "method": "GET", "url": "http://billing.example.com/api/invoices/42"}
+```
+
+### --profile=-x selects the flag-shaped profile
+
+```sh
+c8 billing invoice get 42 --dry-run --profile=-x
+```
+
+```expect json
+{"dryRun": true, "command": "billing invoice get", "method": "GET", "url": "http://flag.example.com:8080/flag/invoices/42"}
 ```
 
 ### remove the extension
