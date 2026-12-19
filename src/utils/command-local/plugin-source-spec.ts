@@ -56,10 +56,14 @@ export function normalizePluginSourceSpec(spec: string): string {
 	}
 
 	const scp =
-		/^(?:[^@/:]+@)?([^:/]+\.[^:/]+):((?:[^/]+\/)+)([^/]+?)(?:\.git)?$/.exec(s);
-	if (scp) {
-		const host = HOSTS.get(scp[1].toLowerCase());
-		const hosted = host && canonical(host, scp[2], scp[3], ref);
+		/^(?:([^@/:]+)@)?([^:/]+\.[^:/]+):((?:[^/]+\/)+)([^/]+?)(?:\.git)?$/.exec(
+			s,
+		);
+	// The SSH user is significant: only the hosts' own `git` user (or none)
+	// is the plain repo npm records as `<host>:<owner>/<repo>`.
+	if (scp && (scp[1] === undefined || scp[1] === "git")) {
+		const host = HOSTS.get(scp[2].toLowerCase());
+		const hosted = host && canonical(host, scp[3], scp[4], ref);
 		if (hosted) return hosted;
 	}
 
@@ -69,7 +73,16 @@ export function normalizePluginSourceSpec(spec: string): string {
 		// A query string selects content (e.g. `?job=` on GitLab artifact
 		// downloads), so such a URL is never a plain repo reference. Check the
 		// raw text: `URL` reports an empty or `?/` query as no query.
-		if (host && !raw.includes("?") && /^(https?|git|ssh):$/i.test(u.protocol)) {
+		// Credentials are significant too: a URL with a user other than the
+		// hosts' `git` user, or with a password, is not the plain repo.
+		const plainUser =
+			u.password === "" && (u.username === "" || u.username === "git");
+		if (
+			host &&
+			plainUser &&
+			!raw.includes("?") &&
+			/^(https?|git|ssh):$/i.test(u.protocol)
+		) {
 			const m = /^\/((?:[^/]+\/)+)([^/]+?)(?:\.git)?$/.exec(u.pathname);
 			const hosted = m && canonical(host, m[1], m[2], ref);
 			if (hosted) return hosted;
