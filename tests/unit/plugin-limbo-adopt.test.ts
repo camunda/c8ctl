@@ -1695,6 +1695,40 @@ describe("limbo plugins are adopted (#1049)", {
 		);
 	}
 
+	// Each dependent's spec is classified on its own; the strictest
+	// wins, whichever plugin the walk reaches first.
+	for (const [label, first, second] of [
+		["a tarball then a directory", "file:../dep-1.0.0.tgz", "file:../dep"],
+		["a directory then a tarball", "file:../dep", "file:../dep-1.0.0.tgz"],
+		["a registry range then a Git source", "^1.0.0", "github:org/dep"],
+	] as const) {
+		ltest(
+			`store guard: a dependency declared as ${label} by different plugins does not exempt it`,
+			async () => {
+				const dep = "c8ctl-plugin-hoisted-dep";
+				const a = "c8ctl-plugin-a";
+				const b = "c8ctl-plugin-b";
+				const nm = join(dataDir(), "plugins", "node_modules");
+				writePlugin(join(nm, NAME), NAME);
+				writePlugin(join(nm, a), a, { [dep]: first });
+				writePlugin(join(nm, b), b, { [dep]: second });
+				writePlugin(join(nm, dep), dep);
+				writeStoreManifest({ [NAME]: "^1.0.0", [a]: "^1.0.0", [b]: "^1.0.0" });
+				writeRegistry([
+					{ name: NAME, source: NAME },
+					{ name: a, source: a },
+					{ name: b, source: b },
+				]);
+				const r = await run(dataDir(), "upgrade", "plugin", NAME);
+				assert.match(r.output, /Not modifying the plugin store/);
+				assert.match(
+					r.output,
+					new RegExp(`unregistered plugin\\(s\\)[^\\n]*${dep}`),
+				);
+			},
+		);
+	}
+
 	for (const [label, range] of [
 		["a version that does not satisfy the requested range", "^2.0.0"],
 		["a non-semver (local) spec", "file:../dep"],
@@ -2361,8 +2395,9 @@ describe("limbo plugins are adopted (#1049)", {
 			);
 			assert.strictEqual(load.status, 0, load.output);
 			assert.ok(await resolvesDependency(), "qa-a must resolve qa-b");
-			// qa-b is now limbo and only qa-a needs it: a directory source names
-			// no package and may replace qa-a, so loading qa-l needs --force.
+			// qa-b is now limbo and only qa-a needs it. Whether a no-force load of
+			// qa-l is refused depends on npm's dry run, so only the forced load is
+			// asserted here; refusal is covered by the conflicting-specs tests.
 			const linked = await runWithEnv(
 				dataDir(),
 				{},
