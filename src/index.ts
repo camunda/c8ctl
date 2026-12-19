@@ -273,7 +273,9 @@ function commandContext({
 /**
  * For a plugin verb, a `--profile` whose value is the next token and has a
  * flag's shape (`--x`, or a lone short `-x`) counts as given without a
- * value, whether or not the plugin declares that flag. Both the import-time
+ * value, whether or not the plugin declares that flag. Any long-option
+ * name counts (`--_label`, `--1x`), as does a lone non-digit short (`-_`);
+ * only `-<digit>` stays a value. Both the import-time
  * pass (which cannot know the plugin's flags) and the final parse apply this
  * one rule, so they always select the same profile. A profile with such a
  * name is still selectable as `--profile=<name>`.
@@ -290,7 +292,7 @@ function withFlagShapedProfileAsMissing(
 		!last.inlineValue &&
 		typeof last.value === "string" &&
 		last.value === rest[last.index + 1] &&
-		/^(?:--[a-zA-Z]|-[a-zA-Z]$)/.test(last.value)
+		/^(?:--.|-[^\d-]$)/.test(last.value)
 	) {
 		return { ...parsed.values, profile: true };
 	}

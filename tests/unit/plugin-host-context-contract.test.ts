@@ -321,6 +321,16 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 			label: "an undeclared long --dev after --profile",
 		},
 		{
+			args: ["echo-tenant", "--profile", "--_x"],
+			tenant: "env-tenant",
+			label: "a long flag with a nonalphabetic name after --profile",
+		},
+		{
+			args: ["echo-tenant", "--profile", "-_"],
+			tenant: "env-tenant",
+			label: "a lone nonalphabetic short flag after --profile",
+		},
+		{
 			args: ["echo-tenant", "--profile=--dev"],
 			tenant: "ddev-tenant",
 			label: "a profile named --dev given inline",
@@ -393,6 +403,16 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 							name: "-x",
 							baseUrl: "http://x-cluster/v2",
 							defaultTenantId: "x-tenant",
+						},
+						{
+							name: "--_x",
+							baseUrl: "http://ux-cluster/v2",
+							defaultTenantId: "ux-tenant",
+						},
+						{
+							name: "-_",
+							baseUrl: "http://us-cluster/v2",
+							defaultTenantId: "us-tenant",
 						},
 						{
 							name: "--dev",
