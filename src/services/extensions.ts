@@ -49,6 +49,8 @@ import {
 	type ProfileExtensionAuth,
 	type ProfileExtensionEndpoint,
 	parseHeaderFlags,
+	redactRequestUrl,
+	redactText,
 	resolveTarget,
 	saveProfiles,
 	throwIfCancelled,
@@ -66,18 +68,14 @@ import {
 	rawRequest,
 	rawRequestPreview,
 	rawResponse,
-	redactUrl,
-	redactUrls,
 } from "./raw-request.ts";
 
 /**
- * A URL as it may appear in a message: terminal-safe, then redacted. Strip
- * control sequences first: `redactUrl` parses with the WHATWG parser, which
- * percent-encodes ESC (`%1B`), after which a sequence's payload can no longer
- * be recognised and removed.
+ * A URL as it may appear in a message: terminal control sequences stripped,
+ * then redacted (`redactRequestUrl` strips them before it parses).
  */
 function shownUrl(url: string): string {
-	return redactUrl(sanitizeTerminalText(url));
+	return redactRequestUrl(url);
 }
 
 /** `^[a-z][a-z0-9-]{0,31}$`. */
@@ -966,7 +964,7 @@ export async function listExtensions(
 					throw error;
 				}
 				summary.status = "error";
-				summary.checkError = redactUrls(
+				summary.checkError = redactText(
 					error instanceof Error ? error.message : String(error),
 				);
 			}
@@ -1478,7 +1476,7 @@ function describeEndpoint(
 	} catch (error) {
 		return {
 			...(profile !== undefined && { effectiveProfile: profile }),
-			endpointError: redactUrls(
+			endpointError: redactText(
 				error instanceof Error ? error.message : String(error),
 			),
 		};

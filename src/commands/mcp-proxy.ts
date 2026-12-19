@@ -19,29 +19,21 @@ import {
 	Logger,
 	type LogWriter,
 	normalizeToError,
+	redactError,
+	redactJson,
+	redactText,
 	redactUrl,
-	redactUrlsInText,
 } from "../core/index.ts";
 import { defineCommand, getVersion } from "../framework/index.ts";
 import {
 	createCamundaFetch,
 	normalizeRemoteMcpUrl,
 	parsePollInterval,
-	redactSchemelessAddress,
-	redactUrlQueriesInText,
 	toolsSignature,
 } from "../utils/index.ts";
 
 /** Pending paginated listings tracked at once (oldest are dropped). */
 const MAX_PAGED_LISTINGS = 32;
-
-/**
- * Redacts free text: known URLs in any spelling, userinfo, and the query and
- * fragment of every `scheme://` URL, including ones not known in advance.
- */
-function redactText(text: string, knownUrls: readonly string[]): string {
-	return redactUrlQueriesInText(redactUrlsInText(text, knownUrls));
-}
 
 /** The configured URLs whose credentials or query must never be printed. */
 function configuredUrls(camundaClient: CamundaClient): string[] {
@@ -49,85 +41,6 @@ function configuredUrls(camundaClient: CamundaClient): string[] {
 	return [config.restAddress, config.oauth?.oauthUrl].filter(
 		(url): url is string => typeof url === "string" && url.length > 0,
 	);
-}
-
-/**
- * Create a clean Error containing only redacted name, message, and stack so
- * unredacted causes or extra properties (such as `ERR_INVALID_URL`'s `input`)
- * are never printed alongside the stack in `--verbose` mode.
- */
-function createRedactedError(
-	error: Error,
-	knownUrls: readonly string[],
-): Error {
-	const redacted = new Error(redactText(error.message, knownUrls));
-	redacted.name = error.name;
-	if (error.stack) {
-		redacted.stack = redactText(error.stack, knownUrls);
-	}
-	return redacted;
-}
-
-/**
- * Whether `value` is a URL the WHATWG parser accepts with a scheme, in any
- * spelling (`HTTP:/host`, `http:host`, leading spaces), so noncanonical
- * addresses cannot bypass redaction of their query or userinfo.
- */
-function looksLikeUrl(value: string): boolean {
-	const trimmed = value.trim();
-	if (!/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return false;
-	// An HTTP(S)-scheme value, or any `scheme:/` value, is a URL even when
-	// unparseable (e.g. `http:/bad host`): redactUrl then prints its fallback.
-	if (/^(?:https?:|[a-z][a-z0-9+.-]*:\/)/i.test(trimmed)) return true;
-	try {
-		new URL(trimmed);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
-/** Whether a log field name denotes an address (`restAddress`, `oauthUrl`, …). */
-function isAddressKey(key: string | undefined): boolean {
-	return key !== undefined && /address|url|uri|endpoint|host/i.test(key);
-}
-
-/**
- * Recursively redact credential- or query-bearing URLs inside SDK transport
- * log events emitted in `--verbose` mode (e.g. `config.hydrated`).
- */
-function redactLogValue(
-	value: unknown,
-	knownUrls: readonly string[],
-	key?: string,
-): unknown {
-	if (typeof value === "string") {
-		if (/[@?#]/.test(value) && looksLikeUrl(value)) {
-			return redactUrl(value.trim(), "(redacted URL)");
-		}
-		// A scheme-less address (`host/x?tok=…`, `//u:pw@host`) the URL parser
-		// rejects: redact it as an address. A value under an address-like key
-		// is an address even when it contains whitespace.
-		if (
-			/[@?#]/.test(value) &&
-			(!/\s/.test(value.trim()) || isAddressKey(key))
-		) {
-			return redactSchemelessAddress(value);
-		}
-		return redactText(value, knownUrls);
-	}
-	if (Array.isArray(value)) {
-		return value.map((item) => redactLogValue(item, knownUrls));
-	}
-	if (value !== null && typeof value === "object") {
-		return Object.fromEntries(
-			Object.entries(value).map(([k, v]) => [
-				k,
-				redactLogValue(v, knownUrls, k),
-			]),
-		);
-	}
-	return value;
 }
 
 /**
@@ -228,13 +141,26 @@ class McpProxy {
 		return [this.mcpRemoteUrl, ...configuredUrls(this.camundaClient)];
 	}
 
-	private redactText(text: string): string {
-		return redactText(text, this.knownUrls());
+	/**
+	 * Free text safe to print: known URLs in any spelling, userinfo, and the
+	 * query and fragment of every URL, including ones not known in advance.
+	 */
+	private safeText(text: string): string {
+		return redactText(text, { knownUrls: this.knownUrls(), query: "all" });
 	}
 
-	private redactError(error: unknown): Error | undefined {
+	/**
+	 * An allow-listed, redacted copy of `error`, so unredacted causes or extra
+	 * properties (such as `ERR_INVALID_URL`'s `input`) are never printed
+	 * alongside the stack in `--verbose` mode.
+	 */
+	private safeError(error: unknown): Error | undefined {
 		if (!(error instanceof Error)) return undefined;
-		return createRedactedError(error, this.knownUrls());
+		const copy = redactError(error, {
+			knownUrls: this.knownUrls(),
+			query: "all",
+		});
+		return copy instanceof Error ? copy : undefined;
 	}
 
 	/**
@@ -281,7 +207,7 @@ class McpProxy {
 		} catch (error) {
 			const rawMessage = error instanceof Error ? error.message : String(error);
 			this.logger.error(
-				`Failed to start MCP proxy: ${this.redactText(rawMessage)}`,
+				`Failed to start MCP proxy: ${this.safeText(rawMessage)}`,
 			);
 
 			if (error instanceof StreamableHTTPError && error.code === 404) {
@@ -312,9 +238,7 @@ class McpProxy {
 			this.logger.debug("MCP proxy stopped");
 		} catch (error) {
 			const rawMessage = error instanceof Error ? error.message : String(error);
-			this.logger.error(
-				`Error during shutdown: ${this.redactText(rawMessage)}`,
-			);
+			this.logger.error(`Error during shutdown: ${this.safeText(rawMessage)}`);
 		}
 	}
 
@@ -354,7 +278,7 @@ class McpProxy {
 				} catch (error) {
 					this.logger.error(
 						"Failed to forward tools/list",
-						this.redactError(error),
+						this.safeError(error),
 					);
 					throw error;
 				}
@@ -375,7 +299,7 @@ class McpProxy {
 				} catch (error) {
 					this.logger.error(
 						`Failed to forward tools/call: ${request.params?.name}`,
-						this.redactError(error),
+						this.safeError(error),
 					);
 					throw error;
 				}
@@ -443,9 +367,7 @@ class McpProxy {
 			return true;
 		} catch (error) {
 			const rawMessage = error instanceof Error ? error.message : String(error);
-			this.logger.debug(
-				`tools/list poll failed: ${this.redactText(rawMessage)}`,
-			);
+			this.logger.debug(`tools/list poll failed: ${this.safeText(rawMessage)}`);
 			return false;
 		} finally {
 			this.polling = false;
@@ -508,7 +430,7 @@ export const mcpProxyCommand = defineCommand(
 			const camundaClient = createClient(ctx.profile, {
 				log: {
 					transport: (evt) => {
-						logger.json(redactLogValue(evt, knownUrls));
+						logger.json(redactJson(evt, { knownUrls, query: "all" }));
 					},
 				},
 			});
@@ -541,10 +463,12 @@ export const mcpProxyCommand = defineCommand(
 				logger.info("MCP proxy started successfully");
 			});
 		} catch (error) {
-			const normalizedError = createRedactedError(
-				normalizeToError(error, "MCP proxy failed"),
+			const copy = redactError(normalizeToError(error, "MCP proxy failed"), {
 				knownUrls,
-			);
+				query: "all",
+			});
+			const normalizedError =
+				copy instanceof Error ? copy : new Error("MCP proxy failed");
 
 			if (proxy) await proxy.stop().catch(() => {});
 

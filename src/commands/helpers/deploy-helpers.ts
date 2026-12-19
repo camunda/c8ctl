@@ -19,7 +19,7 @@ import {
 	isC8ctlError,
 	isRecord,
 	normalizeToError,
-	redactSecretText,
+	redactText,
 	resolveClusterConfig,
 	resolveTenantId,
 	SilentError,
@@ -499,11 +499,6 @@ function toTableRow(resource: DeployedRow, basePath: string): ResourceRow {
 		Key: resource.key?.toString() || "-",
 		sortKey,
 	};
-}
-
-/** Text safe to print: URLs with credentials are redacted. */
-function redactText(text: string): string {
-	return redactSecretText(text);
 }
 
 /**

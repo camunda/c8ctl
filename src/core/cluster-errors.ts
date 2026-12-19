@@ -11,16 +11,9 @@ import {
 } from "./c8ctl-error.ts";
 import { invalidConnection, withAbort } from "./client.ts";
 import { type C8ctlContext, cancelledError } from "./context.ts";
-import {
-	applyRedactionSpans,
-	credentialUrlSpan,
-	isSecretKeyName,
-	type RedactionSpan,
-	redactUrlsInText,
-	secretAssignmentSpans,
-} from "./environment.ts";
 import { normalizeToError } from "./errors.ts";
 import { isRecord } from "./logger.ts";
+import { redactError, redactProblem, redactText } from "./redact.ts";
 
 const NETWORK_ERROR_CODES = new Set([
 	"ECONNREFUSED",
@@ -49,237 +42,6 @@ const CREDENTIALS_IN_URL = /URL that includes credentials/i;
 
 /** fetch's message for a request URL it cannot parse; it quotes the URL. */
 const UNPARSABLE_URL = /Failed to parse URL from|Invalid URL/i;
-
-/**
- * Redact every URL in free text that may carry userinfo. Fails closed: from
- * a scheme to the last `@` after it (and the rest of that token) is replaced,
- * so a raw `@` or space in a password cannot leave part of it visible.
- */
-export function redactCredentialUrls(text: string): string {
-	const span = credentialUrlSpan(text);
-	return span
-		? `${text.slice(0, span.start)}(redacted URL)${text.slice(span.end)}`
-		: text;
-}
-
-/**
- * Free text with every credential it may carry redacted: quoted secret
- * configuration values (`clientSecret="…"`) and URLs with userinfo or a
- * query string.
- */
-export function redactSecretText(text: string): string {
-	// Credential-URL and assignment spans are collected from the original
-	// text and merged before any URL normalization, so rewriting a URL can
-	// never erase an assignment key (or vice versa) before its span is found.
-	const spans: RedactionSpan[] = [];
-	const url = credentialUrlSpan(text);
-	if (url) spans.push({ ...url, replacement: "(redacted URL)" });
-	spans.push(...secretAssignmentSpans(text));
-	return redactUrlsInText(applyRedactionSpans(text, spans));
-}
-
-/** Header names whose value is a credential (`Authorization`, `Cookie`, …). */
-const CREDENTIAL_HEADER =
-	/^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)$/i;
-
-/**
- * Whether any link of the error's `cause` chain (including the members of
- * an `AggregateError`, nested) carries text that `redactSecretText` would
- * change: its message, stack, `input` (a native ERR_INVALID_URL's
- * rejected URL), or a string field of its problem detail; array
- * containers (an array-valued `cause`, nested arrays) are traversed, and
- * a credential-named own property (`clientSecret`, `password`) counts. An
- * error that does must not be kept as a cause, since hosts and `--verbose`
- * output serialize the chain.
- */
-export function causeChainNeedsRedaction(error: unknown): boolean {
-	// Fails closed: a string leaf that needs redaction, or a chain too big
-	// to inspect completely (depth, link or aggregate-size limits), counts.
-	const MAX_LINKS = 64;
-	const MAX_DEPTH = 8;
-	const MAX_ERRORS = 256;
-	// One budget for every own property inspected across the whole walk, so
-	// a wide object cannot make classification scan unboundedly.
-	const MAX_PROPERTIES = 1024;
-	let properties = 0;
-	const needs = (value: unknown): boolean =>
-		typeof value === "string" && redactSecretText(value) !== value;
-	const seen = new Set<unknown>();
-	const queue: { value: unknown; depth: number }[] = [
-		{ value: error, depth: 0 },
-	];
-	// Every own property (string- or symbol-keyed, enumerable or not) of
-	// any inspected container is checked under one shared budget: a
-	// credential-named string key with a value counts, every string value
-	// is checked and every object value is traversed. Array indices are
-	// members are inspected as own index keys. Fails closed on a
-	// throwing getter or an exhausted budget.
-	const inspectOwn = (
-		link: object,
-		depth: number,
-		isArray: boolean,
-	): boolean => {
-		try {
-			// Array members are read here as own index keys (not through
-			// a possibly overridden iterator), so every member and every
-			// numeric-looking non-index key is inspected.
-			const keys: PropertyKey[] = Reflect.ownKeys(link).filter(
-				(key) => !(Array.isArray(link) && key === "length"),
-			);
-			properties += keys.length;
-			if (properties > MAX_PROPERTIES) return true;
-			// `message` and `stack` may be inherited: check them too.
-			if (!isArray) {
-				if (!keys.includes("message")) keys.push("message");
-				if (!keys.includes("stack")) keys.push("stack");
-			}
-			for (const key of keys) {
-				const field: unknown = Reflect.get(link, key);
-				// A credential-named property (`clientSecret`, `password`,
-				// …) or a credential header name (`Authorization`, …) with a
-				// value would be exposed by serializing the retained cause.
-				if (
-					typeof key === "string" &&
-					(isSecretKeyName(key) || CREDENTIAL_HEADER.test(key)) &&
-					field !== undefined &&
-					field !== null &&
-					field !== ""
-				)
-					return true;
-				if (needs(field)) return true;
-				if (
-					key !== "cause" &&
-					!(key === "errors" && Array.isArray(field)) &&
-					((typeof field === "object" && field !== null) ||
-						typeof field === "function")
-				)
-					queue.push({ value: field, depth: depth + 1 });
-			}
-			const cause: unknown = Reflect.get(link, "cause");
-			if (cause !== undefined) queue.push({ value: cause, depth: depth + 1 });
-			const errors: unknown = Reflect.get(link, "errors");
-			if (Array.isArray(errors)) queue.push({ value: errors, depth });
-		} catch {
-			return true;
-		}
-		return false;
-	};
-	for (let i = 0; i < queue.length; i++) {
-		const { value, depth } = queue[i];
-		if (needs(value)) return true;
-		if (Array.isArray(value)) {
-			// An array container (an array-valued `cause`, or arrays nested
-			// in `errors`): traverse its members under the same limits.
-			if (seen.has(value)) continue;
-			if (depth >= MAX_DEPTH || seen.size >= MAX_LINKS) return true;
-			seen.add(value);
-			const members: unknown[] = value;
-			if (members.length > MAX_ERRORS) return true;
-			// A name/value tuple (`[["Authorization", "Bearer …"]]`, the
-			// array form of headers): a credential name with a value counts,
-			// since traversing its members alone would separate the two.
-			const name: unknown = members[0];
-			const item: unknown = members[1];
-			if (
-				members.length === 2 &&
-				typeof name === "string" &&
-				(isSecretKeyName(name) || CREDENTIAL_HEADER.test(name)) &&
-				item !== undefined &&
-				item !== null &&
-				item !== ""
-			)
-				return true;
-			if (inspectOwn(value, depth, true)) return true;
-			continue;
-		}
-		// A native URL keeps its data in inherited accessors, which the
-		// own-property walk below cannot see: check its serialized form.
-		if (value instanceof URL) {
-			if (seen.has(value)) continue;
-			if (depth >= MAX_DEPTH || seen.size >= MAX_LINKS) return true;
-			seen.add(value);
-			if (needs(value.href)) return true;
-			if (inspectOwn(value, depth, true)) return true;
-			continue;
-		}
-		// A native Request or Response keeps its URL and headers in
-		// inherited accessors over internal state: check the URL and
-		// traverse the headers.
-		if (
-			(typeof Request !== "undefined" && value instanceof Request) ||
-			(typeof Response !== "undefined" && value instanceof Response)
-		) {
-			if (seen.has(value)) continue;
-			if (depth >= MAX_DEPTH || seen.size >= MAX_LINKS) return true;
-			seen.add(value);
-			try {
-				if (needs(value.url)) return true;
-				queue.push({ value: value.headers, depth: depth + 1 });
-			} catch {
-				return true;
-			}
-			if (inspectOwn(value, depth, true)) return true;
-			continue;
-		}
-		// Map, Set, Headers and URLSearchParams keep their entries in
-		// internal slots too: check each key (a credential name, or text
-		// that needs redaction) and traverse each value under the limits.
-		if (
-			value instanceof Map ||
-			value instanceof Set ||
-			value instanceof URLSearchParams ||
-			(typeof Headers !== "undefined" && value instanceof Headers)
-		) {
-			if (seen.has(value)) continue;
-			if (depth >= MAX_DEPTH || seen.size >= MAX_LINKS) return true;
-			seen.add(value);
-			let count = 0;
-			try {
-				for (const entry of value) {
-					if (++count > MAX_ERRORS) return true;
-					const [key, item]: unknown[] =
-						value instanceof Set ? [undefined, entry] : entry;
-					if (
-						typeof key === "string" &&
-						(isSecretKeyName(key) || CREDENTIAL_HEADER.test(key)) &&
-						item !== undefined &&
-						item !== null &&
-						item !== ""
-					)
-						return true;
-					if (needs(key)) return true;
-					// An object-valued key (a URL, a record) is traversed
-					// like a value: it is retained and inspectable too.
-					if (typeof key === "object" && key !== null)
-						queue.push({ value: key, depth: depth + 1 });
-					queue.push({ value: item, depth: depth + 1 });
-				}
-			} catch {
-				return true;
-			}
-			if (inspectOwn(value, depth, true)) return true;
-			continue;
-		}
-		// A binary view or buffer (Buffer, Uint8Array, DataView,
-		// ArrayBuffer) may hold any bytes, including a credential, and has
-		// one property per byte: drop it without enumerating its indices.
-		if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return true;
-		// A function may carry own metadata (`fn.password = …`): inspect
-		// its own properties like a record's.
-		if (typeof value === "function") {
-			if (seen.has(value)) continue;
-			if (depth >= MAX_DEPTH || seen.size >= MAX_LINKS) return true;
-			seen.add(value);
-			if (inspectOwn(value, depth, false)) return true;
-			continue;
-		}
-		if (!isRecord(value) || seen.has(value)) continue;
-		if (depth >= MAX_DEPTH || seen.size >= MAX_LINKS) return true;
-		seen.add(value);
-		if (inspectOwn(value, depth, false)) return true;
-	}
-	return false;
-}
 
 /**
  * The error and its `cause` chain, outermost first (bounded: the SDK
@@ -515,25 +277,12 @@ export function classifyClusterError(error: unknown): C8ctlError {
 		);
 	}
 	const problem = rawProblem ? redactProblem(rawProblem) : undefined;
-	const redacted = redactSecretText(message);
-	const changed =
-		redacted !== message ||
-		causeChainNeedsRedaction(error) ||
-		(rawProblem !== undefined &&
-			JSON.stringify(problem) !== JSON.stringify(rawProblem));
-	return new C8ctlError(clusterErrorCode(error), redacted, {
-		...(changed ? {} : { cause: error }),
+	// The cause is an allow-listed, redacted copy of the original error:
+	// hosts and `--verbose` output serialize it.
+	return new C8ctlError(clusterErrorCode(error), redactText(message), {
+		cause: redactError(error),
 		...(problem ? { problem } : {}),
 	});
-}
-
-/** A problem detail with credentials in its string fields redacted. */
-export function redactProblem(problem: ProblemDetail): ProblemDetail {
-	const out: ProblemDetail = {};
-	for (const [key, value] of Object.entries(problem)) {
-		out[key] = typeof value === "string" ? redactSecretText(value) : value;
-	}
-	return out;
 }
 
 /**

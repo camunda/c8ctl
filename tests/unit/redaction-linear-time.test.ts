@@ -1,12 +1,13 @@
 /**
  * Credential redaction runs in linear time (https://github.com/camunda/c8ctl/issues/1513).
  *
- * Cluster error details pass through `redactSecretText` before they are
- * printed. Its earlier regexes rescanned a long run of `-` or `.` (and a
+ * Cluster error details pass through `redactText` (src/core/redact.ts)
+ * before they are printed. Its earlier regexes rescanned a long run of `-` or `.` (and a
  * few other shapes) from every position, so a 100 KB error detail from a
  * broken or hostile endpoint stalled the CLI for seconds to minutes. These
- * tests bound the time on those inputs and check the linear scanners
- * redact exactly what the regexes did.
+ * tests bound the time on those inputs, for every entry point of the
+ * redaction module, and check the linear scanners redact at least what the
+ * regexes did (#1493 made the free-text rule stricter, never looser).
  */
 
 import assert from "node:assert";
@@ -17,15 +18,17 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import {
-	redactCredentialUrls,
-	redactSecretText,
-} from "../../src/core/cluster-errors.ts";
-import {
 	applyRedactionSpans,
 	type RedactionSpan,
+	redactError,
+	redactJson,
+	redactRequestUrl,
+	redactSchemelessAddress,
 	redactSecretAssignments,
-	redactUrlsInText,
-} from "../../src/core/environment.ts";
+	redactText,
+	redactUrl,
+	sanitizeTerminalText,
+} from "../../src/core/index.ts";
 
 const SIZE = 100_000;
 
@@ -42,6 +45,21 @@ const PATHOLOGICAL: Record<string, string> = {
 	"repeated 'password-'": "password-".repeat(SIZE / 9),
 	"repeated 'password=\"'": 'password="'.repeat(SIZE / 10),
 	"'-' run then an assignment": `${"-".repeat(SIZE)}clientSecret=abc`,
+	// Shapes of the #1493 tokenizer: noncanonical schemes, scheme-relative
+	// URLs, spaced userinfo and unterminated terminal strings.
+	"many 'http:' without slashes": "http:".repeat(SIZE / 5),
+	"many 'http:/' with one slash": "http:/".repeat(SIZE / 6),
+	"many '//'": "//".repeat(SIZE / 2),
+	"many ' //x'": " //x".repeat(SIZE / 4),
+	"spaced userinfo without '@'": `https://${"a ".repeat(SIZE / 2)}`,
+	"spaced userinfo then '@'": `https://${"a ".repeat(SIZE / 2)}@host`,
+	"repeated multiline unresolved userinfo": "https://u:pw\n".repeat(SIZE / 13),
+	"repeated unresolved userinfo": "https://u:pw ".repeat(SIZE / 13),
+	"repeated spaced usernames": "https://a b:c ".repeat(SIZE / 14),
+	"many '@' in one authority": `https://${"@".repeat(SIZE)}`,
+	"many '?' in one URL": `https://h/${"?".repeat(SIZE)}`,
+	"many OSC introducers": "\u001b]".repeat(SIZE / 2),
+	"many CSI introducers": "\u001b[".repeat(SIZE / 2),
 };
 
 /** Quadratic behaviour took seconds on these; linear takes a few ms. */
@@ -54,34 +72,40 @@ function timed(fn: () => unknown): number {
 }
 
 describe("redaction runs in linear time (#1513)", () => {
+	const ENTRY_POINTS: Record<string, (input: string) => unknown> = {
+		redactText: (input) => redactText(input),
+		"redactText (query: all)": (input) => redactText(input, { query: "all" }),
+		"redactText (known URL)": (input) =>
+			redactText(input, { knownUrls: ["https://u:pw@host.example/x"] }),
+		redactUrl: (input) => redactUrl(input),
+		redactRequestUrl: (input) => redactRequestUrl(input),
+		redactSchemelessAddress: (input) => redactSchemelessAddress(input),
+		redactJson: (input) => redactJson({ address: input, nested: [input] }),
+		redactError: (input) =>
+			redactError(new Error(input, { cause: new Error(input) })),
+		sanitizeTerminalText: (input) => sanitizeTerminalText(input),
+	};
 	for (const [name, input] of Object.entries(PATHOLOGICAL)) {
-		test(`redactSecretText: ${name}`, () => {
-			const ms = timed(() => redactSecretText(input));
-			assert.ok(ms < BUDGET_MS, `took ${Math.round(ms)} ms`);
-		});
-		test(`redactUrlsInText: ${name}`, () => {
-			const ms = timed(() => redactUrlsInText(input));
-			assert.ok(ms < BUDGET_MS, `took ${Math.round(ms)} ms`);
-		});
-		test(`redactCredentialUrls: ${name}`, () => {
-			const ms = timed(() => redactCredentialUrls(input));
-			assert.ok(ms < BUDGET_MS, `took ${Math.round(ms)} ms`);
-		});
+		for (const [fn, redact] of Object.entries(ENTRY_POINTS)) {
+			test(`${fn}: ${name}`, () => {
+				const ms = timed(() => redact(input));
+				assert.ok(ms < BUDGET_MS, `took ${Math.round(ms)} ms`);
+			});
+		}
 	}
 
 	test("the detail survives redaction unchanged", () => {
 		const detail = `x ${"-".repeat(SIZE)}`;
-		assert.strictEqual(redactSecretText(detail), detail);
+		assert.strictEqual(redactText(detail), detail);
 		const dots = `x ${".".repeat(SIZE)}`;
-		assert.strictEqual(redactSecretText(dots), dots);
+		assert.strictEqual(redactText(dots), dots);
 	});
 });
 
-// The regexes the linear scanners replace, as reference implementations.
-const OLD_CREDENTIAL_URL = /\b[a-z][a-z0-9+.-]*:\/\/[\s\S]*@\S*/gi;
+// The regex the linear scanner replaces, as a reference implementation.
 const OLD_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]*@/gi;
 
-describe("linear scanners redact what the regexes did (#1513)", () => {
+describe("linear scanners redact at least what the regexes did (#1513)", () => {
 	const samples = [
 		"",
 		"plain text",
@@ -109,17 +133,25 @@ describe("linear scanners redact what the regexes did (#1513)", () => {
 		"//u:pw@host/x",
 	];
 
+	// Where the #1493 free-text rule masks more than the old regex: a
+	// password with whitespace or `/`, a raw `@` in the password, and a
+	// scheme-relative URL. Every other sample is redacted exactly as before.
+	const STRICTER: Record<string, string> = {
+		"http://u:p w@host": "http://***@host",
+		"http://u:p/w@host": "http://***@host",
+		"http://a@b@c x": "http://***@c x",
+		"//u:pw@host/x": "//***@host/x",
+		// Text glued to a scheme no longer hides the URL (fail closed).
+		"ab_c://u:p@host": "ab_c://***@host",
+		"_x://u:p@host": "_x://***@host",
+		"1http://u:p@host": "1http://***@host",
+	};
+
 	for (const sample of samples) {
-		test(`redactCredentialUrls: ${JSON.stringify(sample)}`, () => {
+		test(`redactText: ${JSON.stringify(sample)}`, () => {
 			assert.strictEqual(
-				redactCredentialUrls(sample),
-				sample.replace(OLD_CREDENTIAL_URL, "(redacted URL)"),
-			);
-		});
-		test(`redactUrlsInText: ${JSON.stringify(sample)}`, () => {
-			assert.strictEqual(
-				redactUrlsInText(sample),
-				sample.replace(OLD_USERINFO, "$1***@"),
+				redactText(sample),
+				STRICTER[sample] ?? sample.replace(OLD_USERINFO, "$1***@"),
 			);
 		});
 	}
@@ -177,12 +209,12 @@ describe("linear scanners redact what the regexes did (#1513)", () => {
 	}
 
 	test("redacts credentials in scheme-less and noncanonical URLs", () => {
-		const out = redactSecretText(
+		const out = redactText(
 			'HTTPS://User:Pw1@Host.Example.COM:443/./x?tok=1 and clientSecret="s3"',
 		);
 		assert.ok(!out.includes("Pw1"), out);
 		assert.ok(!out.includes("s3"), out);
-		const schemeless = redactSecretText("connect user:pw2@host password=pw3");
+		const schemeless = redactText("connect user:pw2@host password=pw3");
 		assert.ok(!schemeless.includes("pw3"), schemeless);
 	});
 });
