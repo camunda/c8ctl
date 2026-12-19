@@ -145,6 +145,11 @@ describe("deployResources: escaped classes in directory segments", () => {
 			["b-]/main.bpmn", "-/main.bpmn", "other/main.bpmn"],
 		],
 		[
+			// Normalization turns `[\\+-0]` into a class holding a `,`.
+			"{other,[\\+-0]}/main.bpmn",
+			[".0-]/main.bpmn", "+/main.bpmn", "other/main.bpmn"],
+		],
+		[
 			"{other,[a\\,b]}/main.bpmn",
 			[
 				"[a/main.bpmn",

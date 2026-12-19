@@ -363,7 +363,12 @@ const ANY_SEGMENTS = "\0**";
  * {@link expandForReach}) with {@link ANY_SEGMENTS}, or `null` when the glob
  * has no ambiguous group. An unclosed ambiguous group widens to the end.
  */
-function widenAmbiguousBraceGroups(glob: string): string | null {
+function widenAmbiguousBraceGroups(original: string): string | null {
+	// Look for ambiguous groups in the glob the matcher actually sees: class
+	// normalization can put a `,` into a class (`[\\+-0]` becomes
+	// `[+-,.0-]`). It never adds or removes a `/`, so segment numbers carry
+	// over to the original glob.
+	const glob = unescapePatternClasses(original);
 	const segmentOf = (i: number) => glob.slice(0, i).split("/").length - 1;
 	const widen = new Set<number>();
 	let depth = 0;
@@ -396,7 +401,7 @@ function widenAmbiguousBraceGroups(glob: string): string | null {
 	}
 	if (depth > 0 && ambiguous) mark(start, glob.length);
 	if (widen.size === 0) return null;
-	return glob
+	return original
 		.split("/")
 		.map((seg, s) => (widen.has(s) ? ANY_SEGMENTS : seg))
 		.filter((seg, s, all) => seg !== ANY_SEGMENTS || all[s - 1] !== seg)
