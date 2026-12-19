@@ -498,6 +498,41 @@ describe("Spec: Resource selection and matching", () => {
 		assert.deepStrictEqual(result.names, ["main.bpmn", "x.bpmn"]);
 	});
 
+	test('"same pattern engine" — an escaped extglob operator reaches the folder it spells', async () => {
+		const pattern = "locked/\\@(a/b)/x.bpmn";
+		const s = compileDeployResources([pattern, "main.bpmn"]);
+		assert.ok(s.selects("locked/@(a/b)/x.bpmn"));
+		assert.ok(s.couldSelectUnder("locked/@(a"));
+		assert.ok(s.couldSelectUnder("locked/@(a/b)"));
+		assert.ok(s.provablySelectsUnder("locked/@(a"));
+		assert.ok(
+			!compileDeployResources([pattern]).couldSelectUnder("locked/other"),
+		);
+		const root = project(
+			{ deployResources: [pattern, "main.bpmn"] },
+			{
+				"main.bpmn": BPMN("main"),
+				"locked/@(a/b)/x.bpmn": BPMN("x"),
+			},
+		);
+		const result = await deployDryRun([root]);
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.deepStrictEqual(result.names, ["main.bpmn", "x.bpmn"]);
+	});
+
+	test('"same pattern engine" — an escaped separator splits like a separator when checking reach', () => {
+		const pattern = "locked\\/@(a/b)/x.bpmn";
+		const s = compileDeployResources([pattern]);
+		assert.ok(s.selects("locked/@(a/b)/x.bpmn"));
+		assert.ok(s.provablySelectsUnder("locked"));
+		assert.ok(s.couldSelectUnder("locked"));
+		const plain = compileDeployResources(["locked\\/sub/*.bpmn"]);
+		assert.ok(plain.selects("locked/sub/x.bpmn"));
+		assert.ok(plain.couldSelectUnder("locked/sub"));
+		assert.ok(plain.provablySelectsUnder("locked/sub"));
+		assert.ok(!plain.couldSelectUnder("other"));
+	});
+
 	test('"same pattern engine" — directory pruning agrees with the matcher for repeated separators', async () => {
 		const s = compileDeployResources(["resources//sub/*.bpmn"]);
 		assert.ok(s.selects("resources/sub/main.bpmn"));
