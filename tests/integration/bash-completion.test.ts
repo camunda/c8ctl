@@ -367,6 +367,8 @@ printf '%s\\n' "\${COMPREPLY[@]}"`,
 		["help", "--json", "list"],
 		["help", "list", "--json"],
 		["help", "--output", "text", "list"],
+		["help", "--version", "3", "list"],
+		["help", "-v", "3", "list"],
 		["help", "--output", "text"],
 	]) {
 		test(`c8ctl ${words.join(" ")} <TAB> matches the completion query`, async () => {
@@ -390,6 +392,21 @@ printf '%s\\n' "\${COMPREPLY[@]}"`,
 				assert.ok(!offered.includes(word), `offers ${word}`);
 		});
 	}
+
+	test("c8ctl help --output=text list <TAB> handles bash's split assignment", async () => {
+		const expected = await queryComplete("c8ctl help --output=text list ");
+		assert.ok(expected.length > 0, "the query offers candidates");
+		assert.deepStrictEqual(
+			await bashComplete(["help", "--output", "=", "text", "list"]),
+			expected,
+		);
+	});
+
+	test("c8ctl help list --profile=<TAB> offers no resource for the unfinished value", async () => {
+		const offered = await bashComplete(["help", "list", "--profile", "="]);
+		for (const word of ["process-instance", "pi"])
+			assert.ok(!offered.includes(word), `offers ${word}`);
+	});
 
 	test("c8ctl help list <TAB> offers list's resources", async () => {
 		const offered = await bashComplete(["help", "list"]);

@@ -335,6 +335,8 @@ describe("Zsh completion: help context", () => {
 			["help", "--json", "list"],
 			["help", "list", "--json"],
 			["help", "--output", "text", "list"],
+			["help", "--version", "3", "list"],
+			["help", "-v", "3", "list"],
 			["help", "--output", "text"],
 			// An unfinished option value: no topic or resource.
 			["help", "--output"],

@@ -272,7 +272,9 @@ function positionalValueOptions(): string[] {
 	const helpFlags = Object.entries(COMMAND_REGISTRY.help?.flags ?? {})
 		.filter(([, f]) => f.type === "string")
 		.map(([name]) => `--${name}`);
-	return unique([...globalValueOptions(), ...helpFlags]);
+	// After the verb `--version` / `-v` takes a value (the definition-version
+	// filter), unlike before it; the bash/zsh scans start after the verb.
+	return unique([...globalValueOptions(), "--version", "-v", ...helpFlags]);
 }
 
 /** Words that end a value-taking global without a value: `--` and global flags. */
@@ -563,6 +565,12 @@ ${caseBranches.join("\n")}
       while (( i < cword )); do
         case "\${words[i]}" in
           ${positionalValueOptions().join("|")})
+            if [[ "\${words[i+1]}" == "=" ]]; then
+              # Bash splits \`--output=text\` into \`--output\`, \`=\`, \`text\`.
+              (( i + 1 == cword || i + 2 == cword )) && in_value=1
+              (( i += 3 ))
+              continue
+            fi
             case "\${words[i+1]%%=*}" in
               ${globalFlagTokens().join("|")}) (( i += 1 )) ;;
               *) (( i + 1 == cword )) && in_value=1; (( i += 2 )) ;;
@@ -1011,6 +1019,7 @@ function generateFishCompletion(): string {
 			"  set -l toks (commandline -opc)",
 			"  set -e toks[1]",
 			"  set -l skip 0",
+			"  set -l seen 0",
 			"  for t in $toks",
 			"    if test $skip -eq 1",
 			"      set skip 0",
@@ -1020,10 +1029,18 @@ function generateFishCompletion(): string {
 			"      end",
 			"    end",
 			"    switch $t",
-			`      case ${positionalValueOptions().join(" ")}`,
+			// Before the verb `--version` / `-v` is boolean.
+			"      case --version -v",
+			"        if test $seen -eq 1",
+			"          set skip 1",
+			"        end",
+			`      case ${positionalValueOptions()
+				.filter((o) => o !== "--version" && o !== "-v")
+				.join(" ")}`,
 			"        set skip 1",
 			"      case '-*'",
 			"      case '*'",
+			"        set seen 1",
 			"        echo $t",
 			"    end",
 			"  end",

@@ -399,6 +399,8 @@ describe("Fish completion: help context", () => {
 				["help", "--json", "list"],
 				["help", "list", "--json"],
 				["help", "--output", "text", "list"],
+				["help", "--version", "3", "list"],
+				["help", "-v", "3", "list"],
 			]) {
 				const line = `c8ctl ${words.join(" ")} `;
 				const query = await asyncSpawn(
