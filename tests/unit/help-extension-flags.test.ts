@@ -1,7 +1,7 @@
 /**
  * `help <extension>` and `<extension> --help` must agree on the help topic
  * and the output format whatever order the flags come in, and `--json` must
- * win over `--output=text` (https://github.com/camunda/c8ctl/issues/1531).
+ * win over `--output=text`.
  *
  * Kept apart from extensions.test.ts so that file stays within the per-file
  * test timeout.
