@@ -315,11 +315,38 @@ function globCouldMatchBelow(
  * native matcher.
  */
 function segmentMatches(name: string, seg: string): boolean {
+	if (globSegmentMatches(name, seg)) return true;
+	// Only a segment cut out of a split group (an escape or an unbalanced
+	// group) is read literally: an intact class (`[a]`) or extglob keeps its
+	// native meaning, so `[a]` never reaches a folder named `[a]`.
+	if (!isPartialSegment(seg)) return false;
 	return (
 		name === seg.replace(/\\(.)/gs, "$1") ||
-		globSegmentMatches(name, seg) ||
 		matchesGlob(name, literalGroupGlob(seg))
 	);
+}
+
+/**
+ * Whether a segment has an escape or an unbalanced `(`/`{` group, counted
+ * outside `[...]` classes and escapes (`@(a|b)[(]` is balanced).
+ */
+function isPartialSegment(seg: string): boolean {
+	let parens = 0;
+	let braces = 0;
+	for (let i = 0; i < seg.length; i++) {
+		const ch = seg[i];
+		if (ch === "\\") return true;
+		if (ch === "[") {
+			const end = classEnd(seg, i);
+			if (end !== -1) i = end;
+			continue;
+		}
+		if (ch === "(") parens++;
+		else if (ch === ")") parens--;
+		else if (ch === "{") braces++;
+		else if (ch === "}") braces--;
+	}
+	return parens !== 0 || braces !== 0;
 }
 
 /**
@@ -330,12 +357,7 @@ function segmentMatches(name: string, seg: string): boolean {
  */
 function globSegmentMatches(name: string, seg: string): boolean {
 	if (matchesGlob(name, unescapePatternClasses(seg))) return true;
-	const count = (re: RegExp) => (seg.match(re) ?? []).length;
-	const partial =
-		seg.includes("\\") ||
-		count(/\(/g) !== count(/\)/g) ||
-		count(/\{/g) !== count(/\}/g);
-	return partial && matchesGlob(name, literalGroupGlob(seg));
+	return isPartialSegment(seg) && matchesGlob(name, literalGroupGlob(seg));
 }
 
 /**

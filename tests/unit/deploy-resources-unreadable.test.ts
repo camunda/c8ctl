@@ -141,20 +141,28 @@ describe("deployResources: unreadable folders", { skip }, () => {
 	}
 
 	// Valid glob syntax outside a split group isn't read literally: `[a]`
-	// is a class, so a folder named `[a]` is not reached.
-	test("a folder spelling a class literally is not reached", async () => {
-		const target = join(root, "[a]");
-		mkdirSync(target, { recursive: true });
-		chmodSync(target, 0o000);
-		try {
-			const files = await resolveDeployResources(
-				root,
-				["c/x.bpmn", "[a]/x.bpmn"],
-				{ onWarning: () => {} },
-			);
-			assert.ok(files.length > 0);
-		} finally {
-			chmodSync(target, 0o755);
-		}
-	});
+	// is a class, so a folder named `[a]` is not reached, even when a split
+	// group follows; a `(` inside a class doesn't unbalance an extglob.
+	for (const [dir, pattern] of [
+		["[a]", "[a]/x.bpmn"],
+		["[a]", "[a]/@(x/y)/x.bpmn"],
+		["@(a|b)(", "@(a|b)[(]/x.bpmn"],
+	]) {
+		test(`a folder spelling valid glob syntax literally is not reached: ${dir} for ${pattern}`, async () => {
+			const target = join(root, dir);
+			mkdirSync(target, { recursive: true });
+			chmodSync(target, 0o000);
+			try {
+				const files = await resolveDeployResources(
+					root,
+					["c/x.bpmn", pattern],
+					{ onWarning: () => {} },
+				);
+				assert.ok(files.length > 0);
+			} finally {
+				chmodSync(target, 0o755);
+				rmSync(target, { recursive: true });
+			}
+		});
+	}
 });
