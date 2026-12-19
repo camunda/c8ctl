@@ -47,6 +47,7 @@ export const downgradePluginCommand = defineCommand(
 		if (!isPluginRegistered(packageName)) {
 			logger.info('Run "c8ctl list plugins" to see installed plugins', {
 				essential: true,
+				stream: "stderr",
 			});
 			throw new Error(`Plugin "${packageName}" is not registered.`);
 		}

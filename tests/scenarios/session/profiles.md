@@ -275,6 +275,63 @@ c8 list profiles --sortBy Name --desc --limit 1 --json
 1
 ```
 
+### Add a profile with a numeric name
+
+```sh
+c8 add profile 9 --baseUrl http://localhost:8080/v2
+```
+
+### Add a second, larger numeric name
+
+```sh
+c8 add profile 10 --baseUrl http://localhost:8080/v2
+```
+
+### Mixed numeric and text names sort in one order
+
+```sh
+c8 list profiles --sortBy Name --asc --limit 1 --json
+```
+
+Numeric names come before text names and sort by value, whatever order
+they were added in.
+
+```expect json
+[{"Name": "9"}]
+```
+
+```expect json-length
+1
+```
+
+### Mixed names sort in reverse with --desc
+
+```sh
+c8 list profiles --sortBy Name --desc --limit 1 --json
+```
+
+Text names come first in reverse, so the numeric names never lead.
+
+```expect json
+[{"Name": "staging"}]
+```
+
+```expect json-length
+1
+```
+
+### Remove the first numeric profile
+
+```sh
+c8 remove profile 9
+```
+
+### Remove the second numeric profile
+
+```sh
+c8 remove profile 10
+```
+
 ### --between and --dateField are rejected for profiles
 
 ```sh

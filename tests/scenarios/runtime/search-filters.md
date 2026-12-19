@@ -287,6 +287,32 @@ exit: 1
 --between is not supported for variables
 ```
 
+### search incident rejects a bare --between
+
+A `--between` with no value must fail rather than run unfiltered.
+
+```sh
+c8 search incident --between --dry-run
+```
+
+exit: 1
+
+```expect contains stderr
+Invalid --between: needs a value
+```
+
+### list jobs rejects a bare --dateField at the end
+
+```sh
+c8 list jobs --dry-run --dateField
+```
+
+exit: 1
+
+```expect contains stderr
+Invalid --dateField: needs a value
+```
+
 ## Message subscriptions
 
 ### search message-subscription sends every server-side filter

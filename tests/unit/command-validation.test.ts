@@ -188,7 +188,7 @@ describe("requirePositional", () => {
 		assert.ok(errorSpy.some((l) => l.includes("Application is required")));
 	});
 
-	test("prints hint when provided", () => {
+	test("prints hint to stderr when provided", () => {
 		const logSpy: string[] = [];
 		const origLog = console.log;
 		console.log = (...args: unknown[]) => {
@@ -200,7 +200,8 @@ describe("requirePositional", () => {
 			/* expected */
 		}
 		console.log = origLog;
-		assert.ok(logSpy.some((l) => l.includes("Usage: c8 open <app>")));
+		assert.ok(errorSpy.some((l) => l.includes("Usage: c8 open <app>")));
+		assert.ok(!logSpy.some((l) => l.includes("Usage: c8 open <app>")));
 	});
 });
 
@@ -236,7 +237,7 @@ describe("requireOneOf", () => {
 		);
 	});
 
-	test("prints hint when provided", () => {
+	test("prints hint to stderr when provided", () => {
 		const logSpy: string[] = [];
 		const origLog = console.log;
 		console.log = (...args: unknown[]) => {
@@ -248,7 +249,8 @@ describe("requireOneOf", () => {
 			/* expected */
 		}
 		console.log = origLog;
-		assert.ok(logSpy.some((l) => l.includes("Usage: pick a fruit")));
+		assert.ok(errorSpy.some((l) => l.includes("Usage: pick a fruit")));
+		assert.ok(!logSpy.some((l) => l.includes("Usage: pick a fruit")));
 	});
 });
 
