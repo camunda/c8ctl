@@ -398,13 +398,6 @@ function authorityAfterColon(
 	return { start, bare: slashes === 0 };
 }
 
-/** The first `@` in `text[from, limit)`, or -1 (bounded: keeps scans linear). */
-function atWithin(text: string, from: number, limit: number): number {
-	const end = Math.min(text.length, limit);
-	for (let k = from; k < end; k++) if (text.charCodeAt(k) === 64) return k;
-	return -1;
-}
-
 /** How far after the authority start an `@` may follow whitespace. */
 const MAX_SPACED_USERINFO = 256;
 
@@ -442,25 +435,6 @@ function scanUrl(
 	let i = start;
 	for (; i < text.length; i++) {
 		const c = text.charCodeAt(i);
-		if (c === 10 || c === 13) {
-			// The WHATWG parser drops line breaks inside a URL, so unresolved
-			// userinfo may continue on the next line: when an `@` follows
-			// within `MAX_SPACED_USERINFO` characters, keep scanning (as for
-			// whitespace); otherwise mask it up to the break (fail closed).
-			// An `@` already seen may be part of the password too (`u:pre@fix
-			// \nsecret@host`): continue when another `@` follows.
-			if (!cred) break;
-			const next = atWithin(text, i + 1, i + 1 + MAX_SPACED_USERINFO);
-			if (at >= start) {
-				if (next < 0) break;
-			} else if (next < 0) {
-				at = i;
-				break;
-			}
-			if (space < 0) space = i;
-			extended = true;
-			continue;
-		}
 		if (isSpace(c)) {
 			// Past an `@` that followed whitespace, the next whitespace ends
 			// it, unless another `@` follows within the lookahead budget (a
@@ -495,7 +469,16 @@ function scanUrl(
 		const open = maybe && at < start && i > split;
 		// After the path, a `"` closing a JSON string ends the URL: the
 		// structure that follows is not part of it.
-		if (c === 34 /* " */ && path && !open && closesJsonString(text, i)) break;
+		// While a later `@` may still end the userinfo (a password may contain
+		// `"`), the quote is not a boundary (fail closed).
+		if (
+			c === 34 /* " */ &&
+			path &&
+			!open &&
+			closesJsonString(text, i) &&
+			!(maybe && nextAt[i] >= 0 && nextAt[i] - start <= MAX_SPACED_USERINFO)
+		)
+			break;
 		if (
 			c === 58 /* : */ &&
 			i > start &&
@@ -593,14 +576,41 @@ function closesJsonString(text: string, i: number): boolean {
 	);
 }
 
-/** Every URL token in `text`, in order, in linear time. */
+/**
+ * Every URL token in `text`, in order, in linear time, with offsets into
+ * `text`. The WHATWG parser removes every tab, CR and LF anywhere in a URL
+ * (`ht\ntps:\t//u:pw\n@host`), so tokens are found on a view of the text
+ * without them and mapped back to the original offsets: a span that crosses
+ * a removed character masks it too (fail closed), and a span never ends
+ * after a trailing line break.
+ */
 function urlTokens(text: string): UrlToken[] {
+	const map: number[] = [];
+	let view = "";
+	for (let k = 0; k < text.length; k++) {
+		const c = text.charCodeAt(k);
+		if (c === 9 || c === 10 || c === 13) continue;
+		map.push(k);
+		view += text[k];
+	}
+	const startOf = (v: number): number =>
+		v < map.length ? map[v] : text.length;
+	const endOf = (v: number): number => (v > 0 ? map[v - 1] + 1 : 0);
+	return viewUrlTokens(view).map((t) => ({
+		start: startOf(t.start),
+		at: t.at < 0 ? -1 : t.at < t.start ? -1 : startOf(t.at),
+		query: t.query < 0 ? -1 : startOf(t.query),
+		end: Math.max(endOf(t.end), startOf(t.start)),
+	}));
+}
+
+/** Every URL token in a text without tabs or line breaks. */
+function viewUrlTokens(text: string): UrlToken[] {
 	const tokens: UrlToken[] = [];
-	// The first `@` at or after each index on the same line, or -1.
+	// The first `@` at or after each index, or -1.
 	const nextAt = new Int32Array(text.length + 1).fill(-1);
 	for (let k = text.length - 1; k >= 0; k--) {
-		const c = text.charCodeAt(k);
-		nextAt[k] = c === 64 ? k : c === 10 || c === 13 ? -1 : nextAt[k + 1];
+		nextAt[k] = text.charCodeAt(k) === 64 ? k : nextAt[k + 1];
 	}
 	let i = 0;
 	while (i < text.length) {

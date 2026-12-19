@@ -185,8 +185,9 @@ const FREE_TEXT: readonly Row[] = [
 	},
 	{
 		input: "https://u:pa\nss more",
-		expected: "https://***\nss more",
-		source: "#1543: unresolved userinfo masked up to a line break",
+		expected: "https://*** more",
+		source:
+			"#1543: unresolved userinfo masked across a line break (WHATWG drops it)",
 	},
 	{
 		input: "https://u:prefix first@mid CANARY@host.example/x",
@@ -420,7 +421,36 @@ describe("redaction corpus: review findings on https://github.com/camunda/c8ctl/
 		"see https://al ice:CANARY/with space@host/x",
 		"see ///u:CANARY@host/x",
 		"see ////u:CANARY@host/x",
+		// Tabs, CR and LF the WHATWG parser removes, in scheme and host.
+		"https\t://u:CANARY@host.example/x",
+		"ht\ntps:u:CANARY@host.example/x",
+		"ht\r\ntps://u:CANARY@host.example/x",
+		"https://\n/u:CANARY@host.example/x",
+		"https://\t/u:CANARY@host.example/x",
+		"https://u:CANARY@ho\tst.example/x",
+		"https://u:CANARY@ho\nst.example/x",
+		"https://u:CANARY@ho\rst.example/x",
+		"https://u:CANA\r\nRY@host.example/x",
+		"https://al ice:CANARY\n@host.example/x",
+		"https://CANARY\n@host.example/x",
+		'https://u:pre@fix/" CANARY@host.example/x',
 	];
+	test("query: all masks a query behind a tab or line break in the scheme", () => {
+		for (const input of [
+			"see htt\nps:host.example/x?tok=CANARY",
+			"see htt\tps://host.example/x?q=CANARY",
+			"see https:/\r/host.example/x?q=CANARY",
+		]) {
+			const out = redactText(input, { query: "all" });
+			assert.ok(!out.includes("CANARY"), out);
+		}
+	});
+	test("a masked span never swallows a trailing line break", () => {
+		assert.equal(
+			redactText("see https://host.example/x?q=1\n next", { query: "all" }),
+			"see https://host.example/x?<redacted>\n next",
+		);
+	});
 	for (const input of leaks) {
 		test(`no CANARY survives: ${input.slice(0, 60)}`, () => {
 			assert.ok(!redactText(input).includes("CANARY"), redactText(input));
