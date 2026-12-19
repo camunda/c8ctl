@@ -308,6 +308,23 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 			tenant: "dev-tenant",
 			label: "a profile named -dev",
 		},
+		// Flag-shaped names the plugin does not declare: both passes
+		// treat them as a missing value; `=` still selects them.
+		{
+			args: ["echo-tenant", "--profile", "-x"],
+			tenant: "env-tenant",
+			label: "an undeclared lone short -x after --profile",
+		},
+		{
+			args: ["echo-tenant", "--profile", "--dev"],
+			tenant: "env-tenant",
+			label: "an undeclared long --dev after --profile",
+		},
+		{
+			args: ["echo-tenant", "--profile=--dev"],
+			tenant: "ddev-tenant",
+			label: "a profile named --dev given inline",
+		},
 		{
 			args: ["echo-tenant", "--profile", "-l", "dev"],
 			tenant: "env-tenant",
@@ -371,6 +388,16 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 							name: "-5v",
 							baseUrl: "http://negv-cluster/v2",
 							defaultTenantId: "negv-tenant",
+						},
+						{
+							name: "-x",
+							baseUrl: "http://x-cluster/v2",
+							defaultTenantId: "x-tenant",
+						},
+						{
+							name: "--dev",
+							baseUrl: "http://ddev-cluster/v2",
+							defaultTenantId: "ddev-tenant",
 						},
 						{
 							name: "-dev",

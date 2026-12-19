@@ -271,6 +271,33 @@ function commandContext({
 }
 
 /**
+ * For a plugin verb, a `--profile` whose value is the next token and has a
+ * flag's shape (`--x`, or a lone short `-x`) counts as given without a
+ * value, whether or not the plugin declares that flag. Both the import-time
+ * pass (which cannot know the plugin's flags) and the final parse apply this
+ * one rule, so they always select the same profile. A profile with such a
+ * name is still selectable as `--profile=<name>`.
+ */
+function withFlagShapedProfileAsMissing(
+	parsed: ReturnType<typeof parseFlags>,
+	rest: readonly string[],
+): ParsedValues {
+	const last = parsed.tokens.findLast(
+		(t) => t.kind === "option" && t.name === "profile",
+	);
+	if (
+		last?.kind === "option" &&
+		!last.inlineValue &&
+		typeof last.value === "string" &&
+		last.value === rest[last.index + 1] &&
+		/^(?:--[a-zA-Z]|-[a-zA-Z]$)/.test(last.value)
+	) {
+		return { ...parsed.values, profile: true };
+	}
+	return parsed.values;
+}
+
+/**
  * The `--profile` value the final parser will select, read before any
  * plugin is loaded. Uses the same parser and merge as stage 2 (pre-verb
  * globals, overridden by post-verb values), so edge inputs agree with the
@@ -283,9 +310,9 @@ function commandContext({
  * `true` once it knows the plugin's `--label`. So for a verb that is not
  * built in, a `--profile` whose value is the next token and has the shape the
  * final parse treats as a flag (`--label`, or a lone short `-l`) counts as
- * given without a value. Other dash-prefixed values (`-5`, `-dev`) stay
- * values, as they do in the final parse. A flag the plugin does not declare there is
- * reported by the final parse anyway.
+ * given without a value, declared or not; the final parse applies the same
+ * rule (`withFlagShapedProfileAsMissing`). Other dash-prefixed values (`-5`,
+ * `-dev`) stay values in both passes.
  */
 function earlyProfileFlag(
 	globals: Record<string, unknown>,
@@ -296,20 +323,10 @@ function earlyProfileFlag(
 	if (verb !== undefined && getCommandDef(verb)) {
 		postVerb = parseVerbArgs({ rawVerb: verb, rest }).values;
 	} else {
-		const parsed = parseFlags({ args: rest, options: globalOptions() });
-		postVerb = parsed.values;
-		const last = parsed.tokens.findLast(
-			(t) => t.kind === "option" && t.name === "profile",
+		postVerb = withFlagShapedProfileAsMissing(
+			parseFlags({ args: rest, options: globalOptions() }),
+			rest,
 		);
-		if (
-			last?.kind === "option" &&
-			!last.inlineValue &&
-			typeof last.value === "string" &&
-			last.value === rest[last.index + 1] &&
-			/^(?:--[a-zA-Z]|-[a-zA-Z]$)/.test(last.value)
-		) {
-			postVerb = { ...postVerb, profile: true };
-		}
 	}
 	const profile = Object.hasOwn(postVerb, "profile")
 		? postVerb.profile
@@ -493,10 +510,18 @@ async function main() {
 		typeof declaringPlugin !== "function" &&
 		!isPassthroughPluginCommand(parsed.verb)
 	) {
-		postVerbValues = parseFlags({
-			args: stage1.rest,
-			options: analyzePluginFlags(declaringPlugin.flags).options,
-		}).values;
+		postVerbValues = withFlagShapedProfileAsMissing(
+			parseFlags({
+				args: stage1.rest,
+				options: analyzePluginFlags(declaringPlugin.flags).options,
+			}),
+			stage1.rest,
+		);
+	} else if (!getCommandDef(parsed.verb)) {
+		postVerbValues = withFlagShapedProfileAsMissing(
+			parseFlags({ args: stage1.rest, options: globalOptions() }),
+			stage1.rest,
+		);
 	}
 	const values: ParsedValues = Object.assign(
 		Object.create(null),
