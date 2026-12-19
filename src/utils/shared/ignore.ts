@@ -23,6 +23,7 @@ import nodePath, {
 	resolve,
 	sep,
 } from "node:path";
+import { C8ctlError } from "../../core/index.ts";
 
 const DEFAULT_PATTERNS = ["node_modules/", "target/", ".git/"];
 
@@ -167,7 +168,15 @@ export function matchesUnescaped(path: string, glob: string): boolean {
  * globs. Braces without a top-level comma (`{1..3}`, a literal `{x}`) and braces
  * inside a bracket class (`[{a,b}]`) are left to the matcher.
  */
+export const MAX_BRACE_ALTERNATIVES = 1024;
+
 export function expandBraces(glob: string): string[] {
+	const out: string[] = [];
+	expandInto(glob, glob, out);
+	return out;
+}
+
+function expandInto(original: string, glob: string, out: string[]): void {
 	let depth = 0;
 	let start = -1;
 	for (let i = 0; i < glob.length; i++) {
@@ -202,14 +211,22 @@ export function expandBraces(glob: string): string[] {
 				if (options.length > 1) {
 					const prefix = glob.slice(0, start);
 					const suffix = glob.slice(i + 1);
-					return options.flatMap((option) =>
-						expandBraces(`${prefix}${option}${suffix}`),
-					);
+					for (const option of options) {
+						expandInto(original, `${prefix}${option}${suffix}`, out);
+					}
+					return;
 				}
 			}
 		}
 	}
-	return [glob];
+	if (out.length >= MAX_BRACE_ALTERNATIVES) {
+		throw new C8ctlError(
+			"invalid-config",
+			`Pattern "${original}" expands to more than ${MAX_BRACE_ALTERNATIVES} brace alternatives; split it into several patterns.`,
+			{ field: "deployResources" },
+		);
+	}
+	out.push(glob);
 }
 
 /** Index of the `}` closing the brace group that opens at `open`, or -1. */
@@ -353,6 +370,14 @@ function markDotPatternSegment(segment: string): string {
 			if (negatedCls !== null) {
 				out += negatedCls;
 			} else {
+				// A negated class rebuilt as its positive set: under case
+				// folding, keep a letter only when both its cases are accepted.
+				if (scan.negated && matcherFoldsCase()) {
+					for (const x of [...scan.set]) {
+						const other = otherCase(x);
+						if (other !== x && !scan.set.has(other)) scan.set.delete(x);
+					}
+				}
 				const cls = byteSetClass(scan.set);
 				out += scan.set.has(0x2e) ? `@(${cls}|${DOT_MARK})` : cls;
 			}
@@ -548,6 +573,9 @@ function unescapeClass(cls: string): string {
 				const c = ch.codePointAt(0) ?? 0;
 				points.push([c, c]);
 			}
+			// Under case folding the complement must not list the other case
+			// of a rejected letter (`[!a\\\\]` would otherwise accept `A`).
+			if (matcherFoldsCase()) points.push(...otherCaseRanges(points));
 			points.sort((x, y) => x[0] - y[0]);
 			const comp: Array<[number, number]> = [];
 			let next = 1;
@@ -617,6 +645,39 @@ function build(
 	}
 	if (!neg && !bracket && members === "" && hyphen) return "[-]";
 	return `[${neg}${bracket}${members}${marks}${hyphen}]`;
+}
+
+/**
+ * Whether `matchesGlob` folds case on this host (Node.js matches globs
+ * case-insensitively on Windows and macOS). Asked of the matcher itself.
+ */
+export function matcherFoldsCase(): boolean {
+	return matchesGlob("A", "a");
+}
+
+/** The other case of an ASCII letter code, or the code itself. */
+function otherCase(x: number): number {
+	if (x >= 0x41 && x <= 0x5a) return x + 0x20;
+	if (x >= 0x61 && x <= 0x7a) return x - 0x20;
+	return x;
+}
+
+/** The other-case counterparts of the ASCII letters in `ranges`. */
+function otherCaseRanges(
+	ranges: Array<[number, number]>,
+): Array<[number, number]> {
+	const out: Array<[number, number]> = [];
+	for (const [f, t] of ranges) {
+		for (const [lo, hi, shift] of [
+			[0x41, 0x5a, 0x20],
+			[0x61, 0x7a, -0x20],
+		]) {
+			const a = Math.max(f, lo);
+			const b = Math.min(t, hi);
+			if (a <= b) out.push([a + shift, b + shift]);
+		}
+	}
+	return out;
 }
 
 /** A class matching only a backslash: everything else, negated. */
