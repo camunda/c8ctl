@@ -335,7 +335,7 @@ export function specMatchesSource(
  * predicate.
  */
 export function notAPluginMessage(name: string): string {
-	return `${name} is not a c8ctl plugin: it needs a c8ctl-plugin.js (or .ts) and a "c8ctl" or "c8ctl-plugin" keyword in its package.json`;
+	return `${name} is not a c8ctl plugin: it needs a c8ctl-plugin.js and a "c8ctl" or "c8ctl-plugin" keyword in its package.json (a c8ctl-plugin.ts only loads from a plugin directory: Node.js does not strip types in node_modules)`;
 }
 
 /** Sync: a registered package that is on disk but is not a c8ctl plugin. */

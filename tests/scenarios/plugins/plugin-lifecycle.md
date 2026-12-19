@@ -708,3 +708,18 @@ Check that:
 - `--force` overrides it: `c8 load plugin --from file://<D> --force` warns
   "Modifying the plugin store although it holds unregistered plugin(s) B
   (--force)" and loads D.
+
+### manual: a TypeScript-only plugin loads from a directory but not from a tarball
+
+Prepare a plugin whose only manifest is `c8ctl-plugin.ts` (no
+`c8ctl-plugin.js`), with a command `hello`. Node.js cannot strip types from a
+file inside `node_modules`, so only a directory plugin may ship TypeScript.
+
+Check that:
+
+- `npm pack` the plugin and run `c8 load plugin --from file://<tarball>`: it
+  fails with exit code 1 and "<name> is not a c8ctl plugin: it needs a
+  c8ctl-plugin.js …" (a c8ctl-plugin.ts only loads from a plugin directory), and
+  `c8 list plugins` does not show it as installed.
+- `c8 load plugin --from file://<plugin directory>` succeeds, `c8 list plugins`
+  shows it, and `c8 hello` runs the plugin's command.
