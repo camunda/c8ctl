@@ -1695,7 +1695,7 @@ describe("limbo plugins are adopted (#1049)", {
 		);
 	}
 
-	// #1488: each dependent's spec is classified on its own; the strictest
+	// Each dependent's spec is classified on its own; the strictest
 	// wins, whichever plugin the walk reaches first.
 	for (const [label, first, second] of [
 		["a tarball then a directory", "file:../dep-1.0.0.tgz", "file:../dep"],

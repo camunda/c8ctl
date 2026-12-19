@@ -922,7 +922,7 @@ export function storeDirsNeededByRegisteredPlugins(
 	// Copies some dependent declares with a spec npm may not keep them for
 	// (a directory, Git, a dist-tag it re-fetches, an unfitting optional).
 	// Each spec is classified on its own and the strictest wins: one such
-	// edge keeps the copy blocking, whatever other dependents declare (#1488).
+	// edge keeps the copy blocking, whatever other dependents declare.
 	const vetoed = new Set<string>();
 	let packages: StorePackage[];
 	try {
