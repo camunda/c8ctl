@@ -942,3 +942,40 @@ describe("sortTableData", () => {
 		assert.ok(parsed.message.includes("Unknown"));
 	});
 });
+
+describe("sortTableData total order", () => {
+	const logger = new Logger();
+	const perms = [
+		["10", "9", "8-rc"],
+		["9", "8-rc", "10"],
+		["8-rc", "10", "9"],
+		["8-rc", "9", "10"],
+	];
+	for (const order of ["asc", "desc"] as const) {
+		test(`mixed numeric/text column sorts the same for every input order (${order})`, () => {
+			const results = perms.map((p) =>
+				sortTableData(
+					p.map((Name) => ({ Name })),
+					"Name",
+					logger,
+					order,
+				).map((r) => r.Name),
+			);
+			const expected =
+				order === "asc" ? ["9", "10", "8-rc"] : ["8-rc", "10", "9"];
+			for (const r of results) assert.deepStrictEqual(r, expected);
+		});
+	}
+
+	test("null/undefined sort last and are consistent; blank is text, not 0", () => {
+		const inputs = [
+			[{ V: null }, { V: "1" }, { V: undefined }, { V: "" }, { V: "-1" }],
+			[{ V: "" }, { V: undefined }, { V: "-1" }, { V: null }, { V: "1" }],
+		];
+		for (const input of inputs) {
+			const out = sortTableData(input, "V", logger).map((r) => r.V);
+			assert.deepStrictEqual(out.slice(0, 3), ["-1", "1", ""]);
+			assert.ok(out.slice(3).every((v) => v === null || v === undefined));
+		}
+	});
+});

@@ -327,3 +327,66 @@ describe("watchTree races during setup (fake clock)", { skip }, () => {
 		}
 	});
 });
+
+describe("watchTree: a folder removed while it is armed", {
+	skip,
+}, () => {
+	let dir: string;
+	let handle: { close: () => void } | undefined;
+	beforeEach(() => {
+		dir = realpathSync(mkdtempSync(join(tmpdir(), "tree-watch-gone-")));
+		mkdirSync(join(dir, "logs", "a", "b"), { recursive: true });
+	});
+	afterEach(() => {
+		handle?.close();
+		handle = undefined;
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	const run = (
+		watchFn: (path: string, l: Parameters<typeof watch>[1]) => FSWatcher,
+	) => {
+		const bad: string[] = [];
+		let healthy = 0;
+		handle = watchTree(
+			dir,
+			() => {},
+			{
+				onBadEntry: (p) => bad.push(p),
+				onHealthy: () => healthy++,
+			},
+			{
+				retryMs: 60_000,
+				pollMs: 60_000,
+				watchFn: (path, l): FSWatcher => watchFn(path, l),
+			},
+		);
+		return { bad, healthy: () => healthy };
+	};
+
+	test("removed after the watcher is armed (readdir fails): not reported", () => {
+		const r = run((path, l) => {
+			const w = watch(path, l);
+			if (path.endsWith(join("logs", "a")))
+				rmSync(path, { recursive: true, force: true });
+			return w;
+		});
+		assert.deepStrictEqual(r.bad, []);
+		assert.strictEqual(r.healthy(), 0);
+	});
+
+	test("removed before the watcher is armed (watch fails): not reported", () => {
+		const r = run((path, l) => {
+			if (path.endsWith(join("logs", "a"))) {
+				rmSync(path, { recursive: true, force: true });
+				const e = Object.assign(new Error(`ENOENT: ${path}`), {
+					code: "ENOENT",
+				});
+				throw e;
+			}
+			return watch(path, l);
+		});
+		assert.deepStrictEqual(r.bad, []);
+		assert.strictEqual(r.healthy(), 0);
+	});
+});

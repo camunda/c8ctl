@@ -160,8 +160,12 @@ function protectFlagLikeValues({
 	options: ParseOptions;
 }): string[] {
 	const out = [...args];
+	// Mirrors Node's `parseArgs`: an explicit `short` alias wins, otherwise a
+	// single-character option name (`x: { type: "string" }`) is its own short
+	// form (`-xdev` is `x = "dev"`).
 	const nameForShort = (char: string): string | undefined =>
-		Object.entries(options).find(([, o]) => o.short === char)?.[0];
+		Object.entries(options).find(([, o]) => o.short === char)?.[0] ??
+		(Object.hasOwn(options, char) ? char : undefined);
 	for (let i = 0; i < out.length - 1; i++) {
 		const token = out[i];
 		if (token === "--") break;
@@ -174,10 +178,35 @@ function protectFlagLikeValues({
 			token[1] !== "-"
 		) {
 			name = nameForShort(token[1]);
+		} else if (token.length > 2 && token.startsWith("-") && token[1] !== "-") {
+			// A short-flag cluster (`-abv`): `parseArgs` splits it into
+			// single flags, and a string flag inside it takes the rest of the
+			// cluster as its value. Only a string flag in the LAST position
+			// takes the next token, so protect that case by appending
+			// NO_VALUE as the inline value. Token positions are preserved.
+			for (let c = 1; c < token.length; c++) {
+				const short = nameForShort(token[c]);
+				if (short === undefined || options[short]?.type !== "string") continue;
+				if (
+					c === token.length - 1 &&
+					isKnownFlagToken({ token: out[i + 1], options })
+				) {
+					out[i] = `${token}${NO_VALUE}`;
+				} else if (c === token.length - 1) {
+					// The next token is this flag's value: never rewrite it.
+					i++;
+				}
+				break;
+			}
+			continue;
 		}
 		if (name === undefined || options[name]?.type !== "string") continue;
 		if (isKnownFlagToken({ token: out[i + 1], options })) {
 			out[i] = `--${name}=${NO_VALUE}`;
+		} else {
+			// The next token is consumed as this flag's value (`--profile -5v`):
+			// skip it so it is not itself scanned and rewritten as a flag.
+			i++;
 		}
 	}
 	return out;
