@@ -377,9 +377,9 @@ echo "SUCCESS"
 	});
 });
 
-// ─── help-context completion in the generated script (#1404) ─────────────────
+// ─── help-context completion in the generated script ─────────────────
 
-describe("Fish completion: help context (#1404)", () => {
+describe("Fish completion: help context", () => {
 	test("sourced script completes `help <topic> ` like the completion query", {
 		skip: !isFishAvailable() ? "fish not available" : false,
 	}, async () => {
@@ -396,6 +396,9 @@ describe("Fish completion: help context (#1404)", () => {
 				["help", "list"],
 				["help", "pi"],
 				["help", "cluster"],
+				["help", "--json", "list"],
+				["help", "list", "--json"],
+				["help", "--output", "text", "list"],
 			]) {
 				const line = `c8ctl ${words.join(" ")} `;
 				const query = await asyncSpawn(
@@ -420,7 +423,7 @@ describe("Fish completion: help context (#1404)", () => {
 					"--no-config",
 					"--private",
 					"-c",
-					`source ${file}; complete -C '${line}'`,
+					`source ${file}; complete -c c8ctl -f; complete -C '${line}'`,
 				]);
 				assert.strictEqual(result.status, 0, result.stderr);
 				const offered = result.stdout
@@ -428,10 +431,9 @@ describe("Fish completion: help context (#1404)", () => {
 					.filter(Boolean)
 					.map((l) => l.split("\t")[0])
 					.sort();
-				// Fish may add its own candidates (files); every query candidate
-				// must be offered.
-				for (const value of expected)
-					assert.ok(offered.includes(value), `${line}<TAB> offers ${value}`);
+				// File completion is off, so the offer must be exactly the
+				// query's: no help topic may reappear after the topic.
+				assert.deepStrictEqual(offered, expected, `${line}<TAB>`);
 			}
 		} finally {
 			rmSync(dir, { recursive: true, force: true });

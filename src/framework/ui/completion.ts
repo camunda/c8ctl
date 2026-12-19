@@ -263,6 +263,18 @@ function globalValueOptions(): string[] {
 		.flatMap((f) => [`--${f.name}`, ...(f.short ? [`-${f.short}`] : [])]);
 }
 
+/**
+ * Value-taking options whose value is not a positional word when the
+ * scripts look for a verb's resource: the global ones and `help`'s own
+ * string flags (`help --output text` names no help topic).
+ */
+function positionalValueOptions(): string[] {
+	const helpFlags = Object.entries(COMMAND_REGISTRY.help?.flags ?? {})
+		.filter(([, f]) => f.type === "string")
+		.map(([name]) => `--${name}`);
+	return unique([...globalValueOptions(), ...helpFlags]);
+}
+
 /** Words that end a value-taking global without a value: `--` and global flags. */
 function globalFlagTokens(): string[] {
 	return [
@@ -542,10 +554,34 @@ ${caseBranches.join("\n")}
     *)
       # Complete flags or files
       local verb="\${words[1]}"
-      if (( cword == verb_index + 2 )) && [[ \${cur} != -* ]]; then
-        case "\${words[verb_index]}:\${words[verb_index+1]}" in
-${bashResourceWordCases}
+      # Positional words after the verb, skipping flags and option
+      # values, so \`help --json list <TAB>\` and \`help list --json <TAB>\`
+      # find the resource as the completion query does.
+      local -a positionals=()
+      local i=$(( verb_index + 1 ))
+      while (( i < cword )); do
+        case "\${words[i]}" in
+          ${positionalValueOptions().join("|")})
+            case "\${words[i+1]%%=*}" in
+              ${globalFlagTokens().join("|")}) (( i += 1 )) ;;
+              *) (( i += 2 )) ;;
+            esac ;;
+          -*) (( i += 1 )) ;;
+          *) positionals+=("\${words[i]}"); (( i += 1 )) ;;
         esac
+      done
+      if (( verb_index < cword )) && [[ \${cur} != -* ]]; then
+        if (( \${#positionals[@]} == 0 )); then
+          case "\${words[verb_index]}" in
+            ${casePattern(["help", ...(verbInfos.find((v) => v.verb === "help")?.aliases ?? [])])})
+              COMPREPLY=( $(compgen -W "\${help_resources}" -- "\${cur}") )
+              return ;;
+          esac
+        elif (( \${#positionals[@]} == 1 )); then
+          case "\${words[verb_index]}:\${positionals[0]}" in
+${bashResourceWordCases}
+          esac
+        fi
       fi
       local flag_set="\${flags}"
       # If the current verb is a passthrough plugin command, restrict
@@ -716,10 +752,33 @@ ${resourceCases.join("\n")}
       esac
       ;;
     *)
-      if (( CURRENT == verb_index + 2 )) && [[ \${words[CURRENT]} != -* ]]; then
-        case "\${words[verb_index]}:\${words[verb_index+1]}" in
-${zshResourceWordCases}
+      # Positional words after the verb, skipping flags and option
+      # values, so \`help --json list <TAB>\` and \`help list --json <TAB>\`
+      # find the resource as the completion query does.
+      local -a positionals
+      positionals=()
+      local i=$(( verb_index + 1 ))
+      while (( i < CURRENT )); do
+        case "\${words[i]}" in
+          ${positionalValueOptions().join("|")})
+            case "\${words[i+1]%%=*}" in
+              ${globalFlagTokens().join("|")}) (( i += 1 )) ;;
+              *) (( i += 2 )) ;;
+            esac ;;
+          -*) (( i += 1 )) ;;
+          *) positionals+=("\${words[i]}"); (( i += 1 )) ;;
         esac
+      done
+      if (( verb_index < CURRENT )) && [[ \${words[CURRENT]} != -* ]]; then
+        if (( \${#positionals} == 0 )); then
+          case "\${words[verb_index]}" in
+            ${casePattern(["help", ...(verbInfos.find((v) => v.verb === "help")?.aliases ?? [])])}) compadd -- ${helpResources.map((r) => r.name).join(" ")}; return ;;
+          esac
+        elif (( \${#positionals} == 1 )); then
+          case "\${words[verb_index]}:\${positionals[1]}" in
+${zshResourceWordCases}
+          esac
+        fi
       fi
       # Passthrough verbs (#366): only c8ctl globals are meaningful;
       # everything else is forwarded verbatim to the wrapped tool.
@@ -955,7 +1014,7 @@ function generateFishCompletion(): string {
 			"      end",
 			"    end",
 			"    switch $t",
-			`      case ${globalValueOptions().join(" ")}`,
+			`      case ${positionalValueOptions().join(" ")}`,
 			"        set skip 1",
 			"      case '-*'",
 			"      case '*'",
@@ -1016,7 +1075,7 @@ function resourceWordEntries(verbInfos: VerbInfo[]) {
 }
 
 /**
- * `help <topic> ` words for the generated scripts (#1404): what
+ * `help <topic> ` words for the generated scripts: what
  * `c8ctl complete --line "c8ctl help <topic> "` offers — a verb's
  * resources, or the verbs that take a resource — so the shells complete
  * the help context the same way the completion query does.

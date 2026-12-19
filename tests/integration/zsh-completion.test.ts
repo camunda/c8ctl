@@ -317,9 +317,9 @@ echo "SUCCESS"
 	});
 });
 
-// ─── help-context completion in the generated script (#1404) ─────────────────
+// ─── help-context completion in the generated script ─────────────────
 
-describe("Zsh completion: help context (#1404)", () => {
+describe("Zsh completion: help context", () => {
 	test("sourced script completes `help <topic> ` like the completion query", {
 		skip: !isZshAvailable() ? "zsh not available" : false,
 	}, async () => {
@@ -332,6 +332,10 @@ describe("Zsh completion: help context (#1404)", () => {
 			["help", "list"],
 			["help", "pi"],
 			["help", "cluster"],
+			["help", "--json", "list"],
+			["help", "list", "--json"],
+			["help", "--output", "text", "list"],
+			["help", "--output", "text"],
 		]) {
 			const query = await asyncSpawn(
 				"node",

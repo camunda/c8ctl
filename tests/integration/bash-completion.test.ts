@@ -309,9 +309,9 @@ echo "\${COMPREPLY[@]}"
 	});
 });
 
-// ─── help-context completion in the generated script (#1404) ─────────────────
+// ─── help-context completion in the generated script ─────────────────
 
-describe("Bash completion: help context (#1404)", () => {
+describe("Bash completion: help context", () => {
 	/** What the sourced script offers for `c8ctl <words> <TAB>`. */
 	async function bashComplete(words: string[]): Promise<string[]> {
 		const script = await asyncSpawn(
@@ -364,6 +364,10 @@ printf '%s\\n' "\${COMPREPLY[@]}"`,
 		["help", "rm"],
 		["help", "cluster"],
 		["--profile", "demo", "help", "list"],
+		["help", "--json", "list"],
+		["help", "list", "--json"],
+		["help", "--output", "text", "list"],
+		["help", "--output", "text"],
 	]) {
 		test(`c8ctl ${words.join(" ")} <TAB> matches the completion query`, async () => {
 			const expected = await queryComplete(`c8ctl ${words.join(" ")} `);

@@ -323,9 +323,9 @@ describe("CLI behavioural: feel completions", () => {
 	});
 });
 
-// ─── help-context completion in the generated scripts (#1404) ────────────────
+// ─── help-context completion in the generated scripts ────────────────
 
-describe("CLI behavioural: help-context completion in scripts (#1404)", () => {
+describe("CLI behavioural: help-context completion in scripts", () => {
 	test("bash script completes help <verb> and help <resource>", async () => {
 		const { stdout } = await c8("completion", "bash");
 		assert.match(
