@@ -1,5 +1,5 @@
 /**
- * The plugin store guard against a real npm (#1554).
+ * The plugin store guard against a real npm.
  *
  * The other store-guard tests stub npm's dry run with canned reports. These
  * run the real npm on local `file:` tarballs (no registry access): two
@@ -18,6 +18,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	readlinkSync,
 	realpathSync,
 	rmSync,
 	writeFileSync,
@@ -120,7 +121,9 @@ function snapshot(root: string): Map<string, string> {
 					relative(root, path),
 					entry.isFile()
 						? readFileSync(path).toString("base64")
-						: `<${entry.isSymbolicLink() ? "symlink" : "other"}>`,
+						: entry.isSymbolicLink()
+							? `<symlink:${readlinkSync(path)}>`
+							: "<other>",
 				);
 		}
 	};
@@ -128,7 +131,7 @@ function snapshot(root: string): Map<string, string> {
 	return files;
 }
 
-describe("plugin store guard with a real npm (#1554)", {
+describe("plugin store guard with a real npm", {
 	concurrency: true,
 }, () => {
 	let fixtures: string;
@@ -155,7 +158,7 @@ describe("plugin store guard with a real npm (#1554)", {
 		);
 		writePlugin(join(src, "bystander"), BYSTANDER, "1.0.0");
 		// Depends on the same SHARED@1, but as a directory: npm links it and
-		// keeps no copy for it (#1488).
+		// keeps no copy for it.
 		writePlugin(join(src, "linker"), LINKER, "1.0.0", {
 			[SHARED]: `file:${join(src, "shared-1")}`,
 		});
@@ -352,7 +355,7 @@ describe("plugin store guard with a real npm (#1554)", {
 		assert.match(forced.output, forcedWarning);
 	}
 
-	// #1488: one registered plugin declares SHARED as a tarball (npm keeps a
+	// One registered plugin declares SHARED as a tarball (npm keeps a
 	// copy for it), another as a directory (npm links it and keeps none).
 	// npm never shares one copy between the two specs; which one it hoists
 	// depends on the load order, and the guard follows it. No step passes
