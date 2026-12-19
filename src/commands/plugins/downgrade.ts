@@ -51,12 +51,6 @@ export const downgradePluginCommand = defineCommand(
 			});
 			throw new Error(`Plugin "${packageName}" is not registered.`);
 		}
-		assertNoUnknownSourcePlugins(
-			logger,
-			pluginsDir,
-			flags.force,
-			stripVersionSuffix(packageName),
-		);
 
 		const pluginEntry = getPluginEntry(packageName);
 
@@ -80,23 +74,24 @@ export const downgradePluginCommand = defineCommand(
 
 		const installTarget = resolveInstallTarget(source, packageName, version);
 
+		// npm's dry run of the install decides which store copies it keeps.
+		assertNoUnknownSourcePlugins(
+			logger,
+			pluginsDir,
+			flags.force,
+			stripVersionSuffix(packageName),
+			undefined,
+			["install", toNpmInstallSpec(installTarget)],
+		);
+
 		try {
 			logger.info(
 				`Downgrading plugin: ${packageName} to version ${version}...`,
 			);
 
-			// Uninstall current version
-			npm({
-				args: [
-					"uninstall",
-					packageName,
-					"--prefix",
-					pluginsDir,
-					...STORE_NPM_FLAGS,
-				],
-				stdio: "pipe",
-			});
-
+			// One in-place install, the operation the guard's dry run planned:
+			// a separate uninstall first could prune or re-hoist copies that
+			// plan keeps.
 			// Install specific version while respecting source type
 			npm({
 				args: [
