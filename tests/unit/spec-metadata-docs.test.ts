@@ -36,6 +36,17 @@ describe("inlineRequestBodySchemas", () => {
 		assert.strictEqual(bodies.get("op"), json);
 	});
 
+	test("prefers exact application/json over a parameterized variant listed first", () => {
+		const json = { type: "object", properties: { real: {} } };
+		const bodies = inlineRequestBodySchemas(
+			specWith({
+				"application/json; charset=utf-8": { schema: { type: "object" } },
+				"application/json": { schema: json },
+			}),
+		);
+		assert.strictEqual(bodies.get("op"), json);
+	});
+
 	test("falls back to a vendor JSON type when there is no application/json", () => {
 		const vendor = { type: "object" };
 		const bodies = inlineRequestBodySchemas(
