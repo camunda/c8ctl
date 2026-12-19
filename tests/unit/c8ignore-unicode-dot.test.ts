@@ -1,6 +1,6 @@
 /**
  * `.c8ignore` matches escaped classes around Unicode range boundaries and
- * dot-prefixed names like git does (https://github.com/camunda/c8ctl/issues/1434).
+ * dot-prefixed names like git does.
  * Every verdict is checked against `git check-ignore` on the same pattern.
  */
 
@@ -27,7 +27,8 @@ const FILES = [
 	"x",
 	"ax",
 	"-x",
-	"\\x",
+	// On Windows `\x` is a root-relative path outside the repository.
+	...(process.platform === "win32" ? [] : ["\\x"]),
 	"éx",
 	"ex",
 	"zx",
