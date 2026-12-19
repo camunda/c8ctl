@@ -271,6 +271,15 @@ export interface ResourceSelector {
 	 * read only when nothing inside it can be selected.
 	 */
 	excludesFolder(relDir: string): boolean;
+	/**
+	 * Whether a positive pattern provably could select a file below the
+	 * folder. Unlike {@link couldSelectUnder}, a pattern whose reach can't
+	 * be checked segment by segment (a group spanning a `/`, such as
+	 * `@(a/b|c)`) does not count: pruning only assumed it could reach.
+	 * Used to skip, with a warning, a folder that can't be read when
+	 * pruning could not rule it out but no pattern provably reaches it.
+	 */
+	provablySelectsUnder(relDir: string): boolean;
 }
 
 /**
@@ -549,6 +558,12 @@ export function compileDeployResources(
 					matchesParsedPattern(relPath, p) ? !p.negate : selected,
 				false,
 			),
+		provablySelectsUnder: (relDir) => {
+			const dirSegments = relDir.split("/").filter(Boolean);
+			return positiveAlternatives.some(
+				(glob) => !hasSplitGroup(glob) && globReachesBelow(dirSegments, glob),
+			);
+		},
 		couldSelectUnder: (relDir) => {
 			const dirSegments = relDir.split("/").filter(Boolean);
 			return positiveAlternatives.some((glob) =>
@@ -575,7 +590,10 @@ export function compileDeployResources(
 export async function selectProjectFiles(
 	projectRoot: string,
 	selector: ResourceSelector,
-	{ signal }: { signal?: AbortSignal } = {},
+	{
+		signal,
+		onWarning,
+	}: { signal?: AbortSignal; onWarning?: (message: string) => void } = {},
 ): Promise<string[]> {
 	const selected: string[] = [];
 
@@ -588,6 +606,16 @@ export async function selectProjectFiles(
 			// A folder the user excluded explicitly (`!folder/`) is skipped
 			// even if a broad pattern could reach into it.
 			if (relDir !== "" && selector.excludesFolder(relDir)) return;
+			// Pruning walked in only because a pattern's reach couldn't be
+			// checked precisely; no pattern provably selects anything here,
+			// so skip the folder rather than fail the whole selection.
+			if (relDir !== "" && !selector.provablySelectsUnder(relDir)) {
+				onWarning?.(
+					`Skipping ${dirAbs}: it cannot be read (${normalizeToError(error).message}), ` +
+						`and no "${DEPLOY_RESOURCES_FIELD}" pattern is known to select a file inside it.`,
+				);
+				return;
+			}
 			throw unreadablePath(dirAbs, error, relDir);
 		}
 
@@ -653,7 +681,11 @@ export function unreadablePath(
 export async function resolveDeployResources(
 	projectRoot: string,
 	patterns: readonly string[],
-	options: { signal?: AbortSignal } = {},
+	options: {
+		signal?: AbortSignal;
+		/** Told about unreadable folders skipped during the walk. */
+		onWarning?: (message: string) => void;
+	} = {},
 ): Promise<string[]> {
 	const files = await selectProjectFiles(
 		projectRoot,
