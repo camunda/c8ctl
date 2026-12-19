@@ -176,6 +176,18 @@ const KNOWN_SETUP = new Set([
 ]);
 
 /** Parse one scenario file's text. `file` is used in messages only. */
+/**
+ * A git-repo path as a repository-relative, `/`-separated path without `.`
+ * segments or a trailing separator, or `undefined` when it is absolute or
+ * leaves its root (a `..` segment with either separator, a drive letter).
+ */
+export function normalizeRepoPath(path: string): string | undefined {
+	if (/^[a-zA-Z]:/.test(path) || /^[/\\]/.test(path)) return undefined;
+	const parts = path.split(/[/\\]+/).filter((p) => p !== "" && p !== ".");
+	if (parts.length === 0 || parts.includes("..")) return undefined;
+	return parts.join("/");
+}
+
 export function parseScenario(file: string, source: string): Scenario {
 	const lines = source.replace(/\r\n/g, "\n").split("\n");
 	const { meta, end } = parseFrontMatter(file, lines);
@@ -227,12 +239,14 @@ export function parseScenario(file: string, source: string): Scenario {
 	for (const entry of (gitRepo?.value ?? "").split("\n")) {
 		if (entry.trim() === "") continue;
 		const m = /^(\S+)\s+(\S+)\s+([^\s:]+):(\S+)$/.exec(entry.trim());
+		const source = m ? normalizeRepoPath(m[3]) : undefined;
+		const dest = m ? normalizeRepoPath(m[4]) : undefined;
 		if (
 			!m ||
-			m[1].includes("/") ||
+			/[/\\]/.test(m[1]) ||
 			m[1].startsWith(".") ||
-			m[3].split("/").includes("..") ||
-			m[4].split("/").includes("..")
+			source === undefined ||
+			dest === undefined
 		) {
 			throw new ScenarioSyntaxError(
 				file,
@@ -240,7 +254,7 @@ export function parseScenario(file: string, source: string): Scenario {
 				`git-repo entry must be <name> <branch> <source>:<path>: ${entry}`,
 			);
 		}
-		gitRepos.push({ name: m[1], branch: m[2], source: m[3], path: m[4] });
+		gitRepos.push({ name: m[1], branch: m[2], source, path: dest });
 	}
 
 	const scenario: Scenario = {

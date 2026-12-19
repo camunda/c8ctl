@@ -476,6 +476,14 @@ describe("scenario runner", () => {
 			"spec-repo main ../etc:x",
 			"spec-repo main assets:../x",
 			"a/b main assets:x",
+			"a\\b main assets:x",
+			"spec-repo main ..\\etc:x",
+			"spec-repo main assets:..\\..\\x",
+			"spec-repo main assets:a\\..\\..\\x",
+			"spec-repo main /etc:x",
+			"spec-repo main assets:C:\\x",
+			"spec-repo main assets:\\x",
+			"spec-repo main .:x",
 		]) {
 			assert.throws(
 				() =>
@@ -941,6 +949,60 @@ describe("scenario selection for a pull request", () => {
 			),
 			{ all: false, files: ["tests/scenarios/api/refresh.md"] },
 		);
+	});
+
+	test("a git-repo source is matched in its normalized form", () => {
+		for (const source of [
+			"./assets/c8/rest-api",
+			"assets/c8/rest-api/",
+			"assets\\c8\\rest-api",
+		]) {
+			const withRepo = parseScenario(
+				"tests/scenarios/api/refresh.md",
+				`---\ngit-repo: spec-repo main ${source}:./spec/\n---\n### R\n\`\`\`sh\nc8 help\n\`\`\`\n`,
+			);
+			assert.deepStrictEqual(withRepo.gitRepos[0], {
+				name: "spec-repo",
+				branch: "main",
+				source: "assets/c8/rest-api",
+				path: "spec",
+			});
+			assert.deepStrictEqual(
+				selectScenarios(["assets/c8/rest-api/jobs.yaml"], [withRepo], dispatch),
+				{ all: false, files: ["tests/scenarios/api/refresh.md"] },
+				source,
+			);
+		}
+	});
+
+	test("a git-repo source under a prefix-specific path still selects its consumers", () => {
+		for (const source of [
+			"tests/scenarios/api/cluster-api.md",
+			"src/commands/open.ts",
+			"default-plugins/feel",
+		]) {
+			const withRepo = parseScenario(
+				"tests/scenarios/api/consumer.md",
+				`---\ngit-repo: repo main ${source}:x\n---\n### R\n\`\`\`sh\nc8 help\n\`\`\`\n`,
+			);
+			const changed = source.startsWith("default-plugins/")
+				? `${source}/index.ts`
+				: source;
+			const result = selectScenarios(
+				[changed],
+				[...scenarios, withRepo],
+				dispatch,
+			);
+			assert.ok(
+				result.all || result.files.includes("tests/scenarios/api/consumer.md"),
+				source,
+			);
+			if (!source.startsWith("tests/")) continue;
+			assert.deepStrictEqual(result, {
+				all: false,
+				files: ["tests/scenarios/api/consumer.md"],
+			});
+		}
 	});
 
 	test("maps a command file to the scenarios of its commands", () => {

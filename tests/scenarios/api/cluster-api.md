@@ -269,20 +269,17 @@ c8 cluster-api --help
 Catalog: refreshed from {{cwdUrl}}/spec-repo@stable/8.9
 ```
 
-### --ref fetches a release branch of camunda/camunda
+### manual: --ref fetches a release branch of camunda/camunda
 
-The one step that fetches over the network; it is retried, so a slow or
-failed fetch of camunda/camunda is tried again.
+The one check that fetches over the network. Automated coverage of `--ref`
+uses the local spec repository above, so a slow fetch of camunda/camunda
+cannot fail the run; a person runs this once against the real repository.
 
 ```sh
 c8 cluster-api refresh --ref stable/8.9
 ```
 
-retry: 420s
-
-```expect contains
-cluster-api catalog refreshed from https://github.com/camunda/camunda.git@stable/8.9
-```
+It prints `cluster-api catalog refreshed from https://github.com/camunda/camunda.git@stable/8.9`.
 
 ### --reset restores the SDK catalog
 
