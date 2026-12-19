@@ -480,6 +480,24 @@ describe("Spec: Resource selection and matching", () => {
 		assert.deepStrictEqual(result.names, ["main.bpmn"]);
 	});
 
+	test('"same pattern engine" — parentheses inside a brace list do not hide its commas', async () => {
+		const pattern = "{a(b,c)/d}/x.bpmn";
+		const s = compileDeployResources([pattern, "main.bpmn"]);
+		assert.ok(s.selects("a(b/x.bpmn"));
+		assert.ok(s.couldSelectUnder("a(b"));
+		assert.ok(s.couldSelectUnder("c)/d"));
+		const root = project(
+			{ deployResources: [pattern, "main.bpmn"] },
+			{
+				"main.bpmn": BPMN("main"),
+				"a(b/x.bpmn": BPMN("x"),
+			},
+		);
+		const result = await deployDryRun([root]);
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.deepStrictEqual(result.names, ["main.bpmn", "x.bpmn"]);
+	});
+
 	test('"same pattern engine" — directory pruning agrees with the matcher for repeated separators', async () => {
 		const s = compileDeployResources(["resources//sub/*.bpmn"]);
 		assert.ok(s.selects("resources/sub/main.bpmn"));
