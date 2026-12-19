@@ -201,6 +201,13 @@ function protectFlagLikeValues({
 			continue;
 		}
 		if (name === undefined || options[name]?.type !== "string") continue;
+		// `--profile -5` always selects the profile `-5`, even when a plugin
+		// declares `5` as a short alias: the import-time pass cannot see the
+		// plugin's flags, so both passes must read a dash-digit as the value.
+		if (name === "profile" && /^-\d/.test(out[i + 1])) {
+			i++;
+			continue;
+		}
 		if (isKnownFlagToken({ token: out[i + 1], options })) {
 			out[i] = `--${name}=${NO_VALUE}`;
 		} else {
