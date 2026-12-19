@@ -583,6 +583,12 @@ function provablyReachesBelow(
 ): boolean {
 	const start = splitGroupStart(glob);
 	if (start === -1) return globReachesBelow(dirSegments, glob);
+	// The native matcher also takes a group it can't parse (a literal or
+	// unclosed brace, `@(a` split by a `/`) as literal text, so a folder
+	// whose names spell the glob's segments literally is reached too:
+	// `{locked/@(a/b)}/x.bpmn` reaches `{locked`, `locked/@(a/b)/x.bpmn`
+	// reaches `locked/@(a`.
+	if (literallyReachesBelow(dirSegments, glob)) return true;
 	// The segments before the one the group opens in, found by the same
 	// escape- and class-aware scan, so a `(` or `{` in a class (`[l(]`) or
 	// a literal one (`?(l)` without a `/`) doesn't end the prefix early.
@@ -593,6 +599,25 @@ function provablyReachesBelow(
 	// The empty sentinel segment stands for the group: it matches no name,
 	// so only folders within the prefix count as reached.
 	return globCouldMatchBelow(dirSegments, [...prefix, ""]);
+}
+
+/**
+ * Whether `dirSegments` spell, name for name, the leading `/`-separated
+ * segments of `glob` read as literal text (escapes removed), with at
+ * least one glob segment left below them.
+ */
+function literallyReachesBelow(
+	dirSegments: readonly string[],
+	glob: string,
+): boolean {
+	const segments = glob
+		.split("/")
+		.filter((seg) => seg !== "" && seg !== ".")
+		.map((seg) => seg.replace(/\\(.)/g, "$1"));
+	return (
+		dirSegments.length < segments.length &&
+		dirSegments.every((name, i) => name === segments[i])
+	);
 }
 
 /**
