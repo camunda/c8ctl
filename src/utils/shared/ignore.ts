@@ -208,8 +208,13 @@ function markDotPatternSegment(segment: string): string {
 			// only where the class accepts a dot.
 			const scan = scanGitClass(segment, i);
 			if (scan === "abort") return NEVER;
-			const cls = byteSetClass(scan.set);
-			out += scan.set.has(0x2e) ? `@(${cls}|${DOT_MARK})` : cls;
+			const negatedCls = scan.negated ? negatedByteSetClass(scan.set) : null;
+			if (negatedCls !== null) {
+				out += negatedCls;
+			} else {
+				const cls = byteSetClass(scan.set);
+				out += scan.set.has(0x2e) ? `@(${cls}|${DOT_MARK})` : cls;
+			}
 			i = scan.end;
 		} else {
 			out += c;
@@ -468,7 +473,7 @@ const NEVER = "[\uFFFF]";
 function scanGitClass(
 	p: string,
 	start: number,
-): { end: number; set: Set<number> } | "abort" {
+): { end: number; set: Set<number>; negated: boolean } | "abort" {
 	let i = start + 1;
 	const negated = p[i] === "!" || p[i] === "^";
 	if (negated) i++;
@@ -519,7 +524,31 @@ function scanGitClass(
 	for (let x = 1; x <= 0xff; x++) {
 		if (x !== 0x2f && set.has(x) !== negated) accepted.add(x);
 	}
-	return { end: i, set: accepted };
+	return { end: i, set: accepted, negated };
+}
+
+/**
+ * A negated glob class for a negated git class: `[!` + the bytes `set`
+ * rejects + `]`. Rebuilding a negated class as its positive complement
+ * would list letters the pattern never named (`[!a-z]` would hold `A-Z`),
+ * and `matchesGlob` folds case on Windows and macOS, so `[A-Z]` would
+ * then match `a` too. Kept negated, the class excludes exactly what was
+ * written, under folding as well. The dot marker is rejected with the dot.
+ * Returns null when the class rejects a backslash, which a glob class
+ * cannot list; the caller then uses the positive set.
+ */
+function negatedByteSetClass(set: Set<number>): string | null {
+	if (!set.has(0x5c)) return null;
+	const ranges: Array<[number, number]> = [];
+	for (let x = 1; x <= 0xff; x++) {
+		if (x === 0x2f || set.has(x)) continue;
+		const last = ranges.at(-1);
+		if (last && last[1] === x - 1) last[1] = x;
+		else ranges.push([x, x]);
+	}
+	if (!set.has(0x2e)) ranges.push([0xe000, 0xe000]);
+	if (ranges.length === 0) return null;
+	return build("!", ranges, new Set(), []);
 }
 
 /** A glob matching one byte (see `toBytes`) of `set`. */
