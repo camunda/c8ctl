@@ -480,6 +480,24 @@ describe("Spec: Resource selection and matching", () => {
 		assert.deepStrictEqual(result.names, ["main.bpmn"]);
 	});
 
+	test('"same pattern engine" — parentheses inside a brace list do not hide its commas', async () => {
+		const pattern = "{a(b,c)/d}/x.bpmn";
+		const s = compileDeployResources([pattern, "main.bpmn"]);
+		assert.ok(s.selects("a(b/x.bpmn"));
+		assert.ok(s.couldSelectUnder("a(b"));
+		assert.ok(s.couldSelectUnder("c)/d"));
+		const root = project(
+			{ deployResources: [pattern, "main.bpmn"] },
+			{
+				"main.bpmn": BPMN("main"),
+				"a(b/x.bpmn": BPMN("x"),
+			},
+		);
+		const result = await deployDryRun([root]);
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.deepStrictEqual(result.names, ["main.bpmn", "x.bpmn"]);
+	});
+
 	test('"same pattern engine" — directory pruning agrees with the matcher for repeated separators', async () => {
 		const s = compileDeployResources(["resources//sub/*.bpmn"]);
 		assert.ok(s.selects("resources/sub/main.bpmn"));
@@ -1110,7 +1128,7 @@ describe('"no surprise": a path that a deployResources pattern can select but th
 	}
 
 	test(
-		"grouped patterns: an extglob spanning a / is checked conservatively; the error names the folder and an explicit !folder/ skips it",
+		"grouped patterns: an extglob spanning a / walks conservatively; an unreadable folder it only might reach is skipped with a warning, and an explicit !folder/ skips it silently",
 		posixOnly,
 		async () => {
 			const files = {
@@ -1124,8 +1142,8 @@ describe('"no surprise": a path that a deployResources pattern can select but th
 			chmodSync(join(conservative, "c"), 0o000);
 			try {
 				const result = await deployDryRun([conservative]);
-				assertFailsWith(result, /Cannot read [^\n]*\/c\b/);
-				assert.match(result.stderr, /!c\//);
+				assert.strictEqual(result.status, 0, result.stderr);
+				assert.match(result.stdout + result.stderr, /Skipping [^\n]*\/c\b/);
 			} finally {
 				chmodSync(join(conservative, "c"), 0o755);
 			}
