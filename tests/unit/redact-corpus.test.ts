@@ -582,7 +582,38 @@ describe("review round 20 fail-open variants", () => {
 	test("exhausted budget with a spaced username masks the password", () => {
 		const url = `https://al ${"a".repeat(257)}:CANARY@host.example/x`;
 		assert.ok(!redactText(url).includes("CANARY"));
-		assert.ok(!redactError(new Error(url)).message.includes("CANARY"));
+		const out = redactError(new Error(url));
+		assert.ok(out instanceof Error);
+		assert.ok(!out.message.includes("CANARY"));
+	});
+
+	for (const url of [
+		"https://pre@CANARY/with more spaces@host.example/x",
+		"https://pre@CANARY/with  space@host.example/x",
+		"https://u:pre@fix/CANARY://suffix@host.example/x",
+	]) {
+		test(`credential suffix is masked: ${url}`, () => {
+			assert.ok(!redactText(url).includes("CANARY"), redactText(url));
+			const out = redactError(new Error(url));
+			assert.ok(out instanceof Error);
+			assert.ok(!out.message.includes("CANARY"), out.message);
+		});
+	}
+
+	test("long-path glued query is masked", () => {
+		const text = `failed 401\r//host.example/${"x".repeat(260)}?q=CANARY`;
+		const out = redactText(text, { query: "all" });
+		assert.ok(!out.includes("CANARY"), out);
+		const err = redactError(new Error(text), { query: "all" });
+		assert.ok(err instanceof Error);
+		assert.ok(!err.message.includes("CANARY"));
+	});
+
+	test("repeated long colon-free words stay linear", () => {
+		const text = `//${"a".repeat(300)} `.repeat(4000);
+		const start = performance.now();
+		redactText(text);
+		assert.ok(performance.now() - start < 1000);
 	});
 
 	for (const [name, sep] of [

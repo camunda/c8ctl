@@ -479,6 +479,7 @@ function scanUrl(
 	bare: boolean,
 	nextAt: Int32Array,
 	brk?: Uint8Array,
+	nextColon?: Int32Array,
 ): UrlToken {
 	// A first segment shaped like `user:password` (a `:` not followed by a
 	// port) is userinfo: its password may contain `/`, `?`, `#`, `"`,
@@ -490,7 +491,12 @@ function scanUrl(
 	const cred = shape === "userinfo";
 	const maybe = cred || shape === "port";
 	// The `:` that splits the userinfo (only searched when there is one).
-	const split = maybe ? text.indexOf(":", start) : -1;
+	// Precomputed offsets keep this O(1) per token (no rescan per word).
+	const split = maybe
+		? nextColon
+			? nextColon[start]
+			: text.indexOf(":", start)
+		: -1;
 	let at = -1;
 	let query = -1;
 	let path = bare;
@@ -498,10 +504,15 @@ function scanUrl(
 	// Userinfo resolved by an `@` before whitespace may still continue to a
 	// later `@` (a password may contain `@` and whitespace): fail closed.
 	let extended = false;
+	// The last whitespace seen in the token, or -1.
+	let lastSpace = -1;
+	// The last `/` or `\` seen in the token, or -1.
+	let lastSlash = -1;
 	let i = start;
 	for (; i < text.length; i++) {
 		const c = text.charCodeAt(i);
 		if (isSpace(c)) {
+			lastSpace = i;
 			// Past an `@` that followed whitespace, the next whitespace ends
 			// it, unless another `@` follows within the lookahead budget (a
 			// password may contain several `@` and whitespace: fail closed).
@@ -521,8 +532,7 @@ function scanUrl(
 			// whitespace to a later `@` on the same word (`pre@x/with
 			// space@host`): a password may contain `@`, `/` and whitespace
 			// (fail closed).
-			if (path && !maybe && !(at >= start && spacedAtFollows(text, i, nextAt)))
-				break;
+			if (path && !maybe && !(at >= start && spacedAtFollows(nextAt, i))) break;
 			if (space < 0) space = i;
 			// No `@` left on the line: the token ends at the first whitespace
 			// whatever follows, so stop scanning (keeps the tokenizer linear).
@@ -566,17 +576,23 @@ function scanUrl(
 			// A password may contain `@` and `scheme://`: while a later `@`
 			// may still end the userinfo, a scheme glued to an `@`
 			// (`u:pre@x://suffix@host`) does not restart (fail closed).
+			// Any `@` already in this token keeps the userinfo pending, also
+			// when one word sits between it and the scheme (`u:pre@fix/x://…`).
 			const pending =
-				at >= 0 &&
-				scheme === at + 1 &&
-				!brk?.slice(scheme, i + 1).includes(1) &&
+				at >= start &&
+				scheme > at &&
+				lastSpace < at &&
+				(scheme === at + 1 || lastSlash > at) &&
+				!brk?.slice(at + 1, i + 1).includes(1) &&
 				nextAt[i] >= 0 &&
 				nextAt[i] - i <= MAX_SPACED_USERINFO;
 			if (scheme >= 0 && !pending) break;
 		}
 		if (c === 64 /* @ */) at = i;
-		else if (c === 47 || c === 92) path = true;
-		else if (c === 63 || c === 35) {
+		else if (c === 47 || c === 92) {
+			path = true;
+			lastSlash = i;
+		} else if (c === 63 || c === 35) {
 			path = true;
 			if (query < 0) query = i;
 		}
@@ -607,15 +623,12 @@ function scanUrl(
 
 /**
  * Whether an `@` follows the whitespace at `i` within
- * `MAX_SPACED_USERINFO` characters, with no further whitespace before it.
+ * `MAX_SPACED_USERINFO` characters on the same line (a password may contain
+ * several runs of whitespace: fail closed).
  */
-function spacedAtFollows(text: string, i: number, nextAt: Int32Array): boolean {
+function spacedAtFollows(nextAt: Int32Array, i: number): boolean {
 	const next = nextAt[i];
-	if (next < 0 || next - i > MAX_SPACED_USERINFO) return false;
-	for (let k = i + 1; k < next; k++) {
-		if (isSpace(text.charCodeAt(k))) return false;
-	}
-	return true;
+	return next >= 0 && next - i <= MAX_SPACED_USERINFO;
 }
 
 /**
@@ -757,7 +770,9 @@ function gluedAuthority(text: string, from: number): boolean {
 		if (c === 64 || c === 63 || c === 35) return k > s;
 		if (isSpace(c)) return false;
 	}
-	return false;
+	// Budget exhausted on one word: a long path may still hide a query or
+	// userinfo further on (fail closed).
+	return text.length - s > MAX_SPACED_USERINFO;
 }
 
 /** Every URL token in a text without tabs or line breaks. */
@@ -767,6 +782,11 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 	const nextAt = new Int32Array(text.length + 1).fill(-1);
 	for (let k = text.length - 1; k >= 0; k--) {
 		nextAt[k] = text.charCodeAt(k) === 64 ? k : nextAt[k + 1];
+	}
+	// The first `:` at or after each index, or -1.
+	const nextColon = new Int32Array(text.length + 1).fill(-1);
+	for (let k = text.length - 1; k >= 0; k--) {
+		nextColon[k] = text.charCodeAt(k) === 58 ? k : nextColon[k + 1];
 	}
 	let i = 0;
 	while (i < text.length) {
@@ -806,7 +826,14 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 			i++;
 			continue;
 		}
-		const token = scanUrl(text, found.start, found.bare, nextAt, brk);
+		const token = scanUrl(
+			text,
+			found.start,
+			found.bare,
+			nextAt,
+			brk,
+			nextColon,
+		);
 		tokens.push(token);
 		i = Math.max(token.end, i + 1);
 	}
