@@ -825,7 +825,11 @@ describe("limbo plugins are adopted (#1049)", {
 			if (blocks) {
 				assert.match(r.output, /Not modifying the plugin store/);
 				assert.match(r.output, new RegExp(dep));
-				assert.doesNotMatch(calls, /^uninstall /m);
+				// The dry run must be the only npm invocation: no real install
+				// or uninstall may follow a blocked plan.
+				const lines = calls.split("\n").filter((l) => l.trim() !== "");
+				assert.equal(lines.length, 1, calls);
+				assert.match(lines[0], /--dry-run/);
 			} else assert.doesNotMatch(r.output, /Not modifying the plugin store/);
 			assert.ok(existsSync(depPath));
 		});
