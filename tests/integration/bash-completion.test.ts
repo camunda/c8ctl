@@ -402,6 +402,15 @@ printf '%s\\n' "\${COMPREPLY[@]}"`,
 		);
 	});
 
+	test("c8ctl --profile=demo help list <TAB> handles a leading split assignment", async () => {
+		const expected = await queryComplete("c8ctl --profile=demo help list ");
+		assert.ok(expected.length > 0, "the query offers candidates");
+		assert.deepStrictEqual(
+			await bashComplete(["--profile", "=", "demo", "help", "list"]),
+			expected,
+		);
+	});
+
 	test("c8ctl help list --profile=<TAB> offers no resource for the unfinished value", async () => {
 		const offered = await bashComplete(["help", "list", "--profile", "="]);
 		for (const word of ["process-instance", "pi"])

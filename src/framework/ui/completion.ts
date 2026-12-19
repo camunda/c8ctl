@@ -521,6 +521,11 @@ ${resourceVars.join("\n")}
   while (( verb_index < cword )); do
     case "\${words[verb_index]}" in
       ${globalValueOptions().join("|")})
+        if [[ "\${words[verb_index+1]}" == "=" ]]; then
+          # Bash splits \`--profile=demo\` into \`--profile\`, \`=\`, \`demo\`.
+          (( verb_index += 3 ))
+          continue
+        fi
         case "\${words[verb_index+1]%%=*}" in
           ${globalFlagTokens().join("|")}) (( verb_index += 1 )) ;;
           *) (( verb_index += 2 )) ;;
