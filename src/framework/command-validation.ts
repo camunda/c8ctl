@@ -367,6 +367,20 @@ export function rejectUnsupportedDateFilter(
 	resource: string,
 	values: Record<string, unknown>,
 ): void {
+	// A bare `--between` / `--dateField` (last token, or followed by another
+	// flag) parses as `true`; downstream it reads as "not supplied", so the
+	// command would run unfiltered or skip its own rejection.
+	for (const flag of ["between", "dateField"]) {
+		const raw = values[flag];
+		if (raw === undefined || raw === false) continue;
+		const items = Array.isArray(raw) ? raw : [raw];
+		if (items.some((v) => typeof v !== "string")) {
+			getLogger().error(`Invalid --${flag}: needs a value`, undefined, {
+				code: "invalid-input",
+			});
+			process.exit(1);
+		}
+	}
 	if (verb !== "list" && verb !== "search") return;
 	const singular = resource.replace(/s$/, "");
 	if (

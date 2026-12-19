@@ -493,16 +493,41 @@ async function main() {
 		// of treating its value as the command to describe. Reparse with the
 		// global options so values of global string flags (`--profile demo`)
 		// stay attached to their flag and never become the help topic.
-		const helpParsed = parseFlags({
-			args: stage1.rest,
-			options: {
-				...globalOptions(),
-				output: {
-					type: COMMAND_REGISTRY.help.flags.output.type,
-					multiple: true,
-				},
+		const helpOptions = {
+			...globalOptions(),
+			output: {
+				type: COMMAND_REGISTRY.help.flags.output.type,
+				multiple: true,
 			},
-		});
+		};
+		let helpParsed = parseFlags({ args: stage1.rest, options: helpOptions });
+		// `c8ctl help <extension> …` parses like `c8ctl <extension> … --help`:
+		// with the extension's own options, so `--operator` (and its value
+		// flags) mean the same in both help forms.
+		const helpExtension =
+			helpParsed.positionals[0] !== undefined
+				? findInstalledExtension(helpParsed.positionals[0])
+				: undefined;
+		if (helpExtension) {
+			helpParsed = parseFlags({
+				args: stage1.rest,
+				options: {
+					...analyzePluginFlags(extensionFlags(helpExtension)).options,
+					...helpOptions,
+				},
+			});
+			// Re-apply the post-verb globals from the extension-aware parse:
+			// the generic parse can take an extension switch as a string
+			// global's value (`--fields --operator`).
+			// Restore the pre-verb globals first, so a valid `--fields` given
+			// before `help` survives a valueless post-verb `--fields`, as in
+			// `<extension> --help`.
+			c8ctl.fields = undefined;
+			applyGlobalFlags(Object.assign(Object.create(null), stage1.globals));
+			applyGlobalFlags(
+				Object.assign(Object.create(null), stage1.globals, helpParsed.values),
+			);
+		}
 		const rawOutput = helpParsed.values.output;
 		const outputs = Array.isArray(rawOutput) ? rawOutput : [];
 		if (outputs.length > 1) {
@@ -523,7 +548,11 @@ async function main() {
 		// Check if user wants help for a specific command (and resource:
 		// `c8ctl help search pi`, or `c8ctl help pi search`)
 		if (helpResource) {
-			await showCommandHelp(helpResource, helpWords, { topic: true });
+			await showCommandHelp(helpResource, helpWords, {
+				topic: true,
+				...(helpExtension &&
+					helpParsed.values.operator === true && { operator: true }),
+			});
 		} else {
 			showHelp();
 		}
@@ -906,7 +935,10 @@ async function main() {
 
 	// Unknown command (plugin check was already done above)
 	logger.error(`Unknown command: ${verb}${resource ? ` ${resource}` : ""}`);
-	logger.info('Run "c8 help" for usage information', { essential: true });
+	logger.info('Run "c8 help" for usage information', {
+		essential: true,
+		stream: "stderr",
+	});
 	process.exit(1);
 }
 

@@ -24,10 +24,15 @@ import {
 	type InferFlags,
 	type InferPositionals,
 	invalidPositionalMessage,
+	operationInputOf,
 	type ResolvedFlags,
 	type ResolvedPositionals,
 } from "../../src/framework/command-framework.ts";
-import type { FlagDef } from "../../src/framework/command-registry.ts";
+import type {
+	FlagDef,
+	OperationCommandDef,
+} from "../../src/framework/command-registry.ts";
+import { callOperationRequest } from "../../src/services/operations.ts";
 import { makeMockClient, makeMockLogger } from "../utils/mocks.ts";
 
 // ─── Test flag schemas ───────────────────────────────────────────────────────
@@ -516,5 +521,50 @@ describe("invalidPositionalMessage", () => {
 			),
 			"Invalid process instance key 'x': bad value",
 		);
+	});
+});
+
+describe("operationInputOf (registry operation commands)", () => {
+	const def = {
+		operation: "resolveIncident",
+		positionals: { key: "incidentKey" },
+		flags: { operationReference: "operationReference" },
+	} satisfies OperationCommandDef;
+
+	test("maps a given flag to its operation input field", () => {
+		assert.deepStrictEqual(
+			operationInputOf(def, { operationReference: 7 }, {}),
+			{ operationReference: 7 },
+		);
+	});
+
+	test("omits flags and positionals that were not given", () => {
+		assert.deepStrictEqual(
+			operationInputOf(def, { operationReference: undefined }, {}),
+			{},
+		);
+	});
+
+	test("combines positionals and flags; preview carries both", () => {
+		const input = operationInputOf(
+			def,
+			{ operationReference: 7, unrelated: "x" },
+			{ key: "2251799813685001" },
+		);
+		assert.deepStrictEqual(input, {
+			incidentKey: "2251799813685001",
+			operationReference: 7,
+		});
+		const preview = callOperationRequest(
+			{ operation: def.operation, input },
+			undefined,
+			{ restAddress: "http://localhost:8080/v2" },
+		);
+		assert.strictEqual(preview.method, "POST");
+		assert.strictEqual(
+			preview.url,
+			"http://localhost:8080/v2/incidents/2251799813685001/resolution",
+		);
+		assert.deepStrictEqual(preview.body, { operationReference: 7 });
 	});
 });

@@ -24,7 +24,9 @@ export const commands = {
   // The runtime's argument-less resolveTenantId()/createClient()
   // must follow the invocation's --profile, like ctx.profile does.
   'echo-tenant': {
-    flags: {},
+    flags: {
+      label: { type: 'string', short: 'l', description: 'A string flag with a short alias' },
+    },
     handler: async (_args, _flags, ctx) => {
       const rt = globalThis.c8ctl;
       const client = rt.createClient();

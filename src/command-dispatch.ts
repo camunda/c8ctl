@@ -72,11 +72,7 @@ import {
 	unassignRoleCommand,
 	unassignUserCommand,
 } from "./commands/identity.ts";
-import {
-	getIncidentCommand,
-	listIncidentsCommand,
-	resolveIncidentCommand,
-} from "./commands/incidents.ts";
+import { listIncidentsCommand } from "./commands/incidents.ts";
 import {
 	activateJobsCommand,
 	completeJobCommand,
@@ -149,7 +145,10 @@ import {
 } from "./commands/user-tasks.ts";
 import { setVariableCommand } from "./commands/variables.ts";
 import { watchCommand } from "./commands/watch.ts";
-import type { AnyCommandHandler } from "./framework/index.ts";
+import {
+	type AnyCommandHandler,
+	operationCommandEntries,
+} from "./framework/index.ts";
 
 /**
  * Dispatch map keyed by "verb:resource".
@@ -209,8 +208,8 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 
 	// ── Incidents ──────────────────────────────────────────────────────
 	["list:incident", listIncidentsCommand],
-	["get:incident", getIncidentCommand],
-	["resolve:incident", resolveIncidentCommand],
+	// get / resolve incident: generated operations declared in the
+	// registry (`resourceOperations`), added by operationCommandEntries().
 
 	// ── Jobs ────────────────────────────────────────────────────────────
 	["list:jobs", listJobsCommand],
@@ -331,4 +330,7 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	["extension:remove", extensionRemoveCommand],
 	["extension:set-endpoint", extensionSetEndpointCommand],
 	["extension:unset-endpoint", extensionUnsetEndpointCommand],
+
+	// ── Generated operations declared in the registry ──────────────────
+	...operationCommandEntries(),
 ]);

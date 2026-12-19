@@ -1386,6 +1386,69 @@ describe("extension lifecycle through the CLI", () => {
 			assert.match(text, /ops run cancel.*\[operator\]/);
 		});
 
+		test("'help <extension>' honours --operator like '<extension> --help'", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			for (const words of [[], ["run"], ["run", "cancel"]]) {
+				const viaFlag = (await ok("ops", ...words, "--help", "--operator"))
+					.stdout;
+				const viaHelp = (await ok("help", "ops", ...words, "--operator"))
+					.stdout;
+				assert.strictEqual(viaHelp, viaFlag, words.join(" "));
+				assert.match(viaHelp, /run cancel/);
+				const viaFlagJson = (
+					await ok("ops", ...words, "--help", "--json", "--operator")
+				).stdout;
+				const viaHelpJson = (
+					await ok("help", "ops", ...words, "--json", "--operator")
+				).stdout;
+				assert.strictEqual(viaHelpJson, viaFlagJson, words.join(" "));
+			}
+			// Without --operator both forms hide the operator commands.
+			const plainFlag = (await ok("ops", "--help")).stdout;
+			const plainHelp = (await ok("help", "ops")).stdout;
+			assert.strictEqual(plainHelp, plainFlag);
+			assert.doesNotMatch(plainHelp, /run cancel|run purge/);
+		});
+
+		test("'help <extension> --json --fields --operator' matches '<extension> --help'", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const viaFlag = (
+				await ok("ops", "--help", "--json", "--fields", "--operator")
+			).stdout;
+			const viaHelp = (
+				await ok("help", "ops", "--json", "--fields", "--operator")
+			).stdout;
+			assert.strictEqual(viaHelp, viaFlag);
+		});
+
+		test("'help <extension>' keeps a --fields filter given before the verb", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const viaFlag = (
+				await ok(
+					"--json",
+					"--fields",
+					"next",
+					"ops",
+					"--help",
+					"--fields",
+					"--operator",
+				)
+			).stdout;
+			const viaHelp = (
+				await ok(
+					"--json",
+					"--fields",
+					"next",
+					"help",
+					"ops",
+					"--fields",
+					"--operator",
+				)
+			).stdout;
+			assert.strictEqual(viaHelp, viaFlag);
+			assert.deepStrictEqual(Object.keys(JSON.parse(viaHelp)), ["next"]);
+		});
+
 		test("--operator JSON help links keep --operator", async () => {
 			await ok("extension", "add", "ops", "--spec", AUDIENCE);
 			const root: { next: string[] } = JSON.parse(

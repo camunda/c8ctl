@@ -257,6 +257,52 @@ describe("CLI behavioural: search incidents", () => {
 	});
 });
 
+describe("CLI behavioural: incident --dateField validation", () => {
+	for (const verb of ["list", "search"]) {
+		for (const dateField of ["noSuchField", "resolutionTime"]) {
+			test(`${verb} inc rejects unsupported --dateField ${dateField} without --between`, async () => {
+				const result = await c8(
+					verb,
+					"inc",
+					"--dry-run",
+					"--dateField",
+					dateField,
+				);
+				assert.strictEqual(result.status, 1, `stdout: ${result.stdout}`);
+				assert.match(
+					result.stderr,
+					/Invalid --dateField value .* the only supported date field is creationTime/,
+				);
+			});
+		}
+		for (const dateField of ["", " "]) {
+			test(`${verb} inc rejects blank --dateField ${JSON.stringify(dateField)}`, async () => {
+				const result = await c8(
+					verb,
+					"inc",
+					"--dry-run",
+					"--dateField",
+					dateField,
+				);
+				assert.strictEqual(result.status, 1, `stdout: ${result.stdout}`);
+				assert.match(result.stderr, /Invalid --dateField value/);
+			});
+		}
+		test(`${verb} inc accepts --dateField creationTime`, async () => {
+			const result = await c8(
+				verb,
+				"inc",
+				"--dry-run",
+				"--dateField",
+				"creationTime",
+				"--between",
+				"2026-12-16..",
+			);
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		});
+	}
+});
+
 describe("CLI behavioural: get incident", () => {
 	test("--dry-run emits GET to /incidents/:key", async () => {
 		const result = await c8("get", "inc", "--dry-run", "77777");

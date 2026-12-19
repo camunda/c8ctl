@@ -1,0 +1,40 @@
+{
+  "areas": {
+    "commands/plugins": [
+      "src/commands/plugins/**",
+      "src/commands/helpers/plugin-helpers.ts",
+      "src/framework/plugins/**"
+    ],
+    "commands/deploy": [
+      "src/commands/deploy.ts",
+      "src/commands/helpers/deploy-helpers.ts",
+      "src/services/deploy*.ts",
+      "src/utils/shared/deploy-resolution.ts"
+    ],
+    "commands/identity": ["src/commands/identity*.ts", "src/services/identity*.ts"],
+    "commands/api": [
+      "src/commands/cluster-api.ts",
+      "src/commands/hub.ts",
+      "src/commands/helpers/api-command.ts",
+      "src/services/operations.ts",
+      "src/services/hub-operations.ts"
+    ],
+    "framework/registry": [
+      "src/framework/command-registry.ts",
+      "src/framework/command-framework.ts",
+      "src/framework/command-validation.ts",
+      "src/framework/argv-parser.ts",
+      "src/command-dispatch.ts"
+    ],
+    "framework/ui": ["src/framework/ui/**"],
+    "ci": [".github/workflows/**", "scripts/**"]
+  },
+  "editAnywhere": [
+    "tests/scenarios/**/*.md",
+    "tests/scenarios/coverage-allowlist/*.json",
+    "tests/scenarios/scenario-durations.json",
+    "docs/command-reference.md",
+    "src/internal/index.ts",
+    "CHANGELOG.md"
+  ]
+}

@@ -1,16 +1,12 @@
 /**
  * Incident commands — CLI bindings of the incident services.
+ *
+ * `get incident` and `resolve incident` are generated operations declared
+ * in the registry (`resourceOperations`), with no handler here.
  */
 
 import { defineServiceCommand } from "../framework/index.ts";
-import {
-	getIncident,
-	getIncidentRequest,
-	listIncidents,
-	listIncidentsRequest,
-	resolveIncident,
-	resolveIncidentRequest,
-} from "../services/index.ts";
+import { listIncidents, listIncidentsRequest } from "../services/index.ts";
 
 /**
  * List incidents
@@ -27,6 +23,7 @@ export const listIncidentsCommand = defineServiceCommand("list", "incident", {
 		ierrorMessage: flags.ierrorMessage,
 		iid: flags.iid,
 		between: scope.between,
+		dateField: scope.dateField,
 		limit: scope.limit,
 	}),
 	dryRun: { command: "list incidents", request: listIncidentsRequest },
@@ -45,30 +42,3 @@ export const listIncidentsCommand = defineServiceCommand("list", "incident", {
 		emptyMessage: "No incidents found",
 	}),
 });
-
-/**
- * Get incident by key
- */
-export const getIncidentCommand = defineServiceCommand("get", "incident", {
-	toInput: (_flags, args) => ({ incidentKey: args.key }),
-	dryRun: { command: "get incident", request: getIncidentRequest },
-	service: getIncident,
-	render: (incident) => ({ kind: "get", data: incident }),
-});
-
-/**
- * Resolve incident
- */
-export const resolveIncidentCommand = defineServiceCommand(
-	"resolve",
-	"incident",
-	{
-		toInput: (_flags, args) => ({ incidentKey: args.key }),
-		dryRun: { command: "resolve incident", request: resolveIncidentRequest },
-		service: resolveIncident,
-		render: ({ incidentKey }) => ({
-			kind: "success",
-			message: `Incident ${incidentKey} resolved`,
-		}),
-	},
-);

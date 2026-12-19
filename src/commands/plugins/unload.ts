@@ -63,6 +63,7 @@ export const unloadPluginCommand = defineCommand(
 		if (!isRegistered && !isPresent) {
 			logger.info('Run "c8ctl list plugins" to see installed plugins', {
 				essential: true,
+				stream: "stderr",
 			});
 			throw new Error(
 				`Plugin "${packageName}" is neither registered nor installed in the global plugins directory.`,
