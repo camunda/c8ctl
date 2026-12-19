@@ -10,6 +10,8 @@ import {
 	readFileSync,
 	realpathSync,
 	rmSync,
+	statSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -1237,9 +1239,16 @@ export function npmPlannedRemovals(
 	// so a plan leaves the store byte-for-byte as it was.
 	const hiddenLock = join(pluginsDir, "node_modules", ".package-lock.json");
 	let hiddenLockBefore: Buffer | undefined;
+	let hiddenLockTimes: { atime: Date; mtime: Date } | undefined;
 	try {
 		hiddenLockBefore = readFileSync(hiddenLock);
-	} catch {
+		const st = statSync(hiddenLock);
+		hiddenLockTimes = { atime: st.atime, mtime: st.mtime };
+	} catch (error) {
+		// Only a missing file is absence. Any other read error (an unreadable
+		// lockfile) would make the restore below delete an existing file, so
+		// fail closed without running npm.
+		if (!isRecord(error) || error.code !== "ENOENT") return "unknown";
 		hiddenLockBefore = undefined;
 	}
 	try {
@@ -1269,6 +1278,11 @@ export function npmPlannedRemovals(
 				!readFileSync(hiddenLock).equals(hiddenLockBefore)
 			)
 				writeFileSync(hiddenLock, hiddenLockBefore);
+			// Restore the timestamps even when the bytes match: npm trusts the
+			// hidden lockfile only while it is newer than the package folders,
+			// so a fresh mtime would make an already-stale lockfile look fresh.
+			if (hiddenLockTimes !== undefined)
+				utimesSync(hiddenLock, hiddenLockTimes.atime, hiddenLockTimes.mtime);
 		} catch {
 			// Best effort: npm rebuilds a stale hidden lockfile from disk.
 		}

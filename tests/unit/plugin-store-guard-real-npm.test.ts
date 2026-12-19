@@ -12,6 +12,7 @@
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
 import {
+	chmodSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -21,6 +22,8 @@ import {
 	readlinkSync,
 	realpathSync,
 	rmSync,
+	statSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -302,6 +305,59 @@ describe("plugin store guard with a real npm", {
 			assert.strictEqual(forced.status, 0, forced.output);
 			assertConflictInstalled(dataDir, forced.output);
 		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	test("load: a rejected plan keeps an already-stale hidden lockfile's timestamps, so npm still sees it stale", async () => {
+		const dataDir = await ownerStore();
+		try {
+			const hiddenLock = join(
+				dataDir,
+				"plugins",
+				"node_modules",
+				".package-lock.json",
+			);
+			const stale = new Date("2001-01-01T00:00:00Z");
+			utimesSync(hiddenLock, stale, stale);
+			const r = await c8(
+				dataDir,
+				"load",
+				"plugin",
+				"--from",
+				pathToFileURL(tgz.conflict).href,
+			);
+			assert.strictEqual(r.status, 1, r.output);
+			assert.match(r.output, blocked);
+			assert.strictEqual(statSync(hiddenLock).mtimeMs, stale.getTime());
+		} finally {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	test("load: an unreadable hidden lockfile is kept and the operation is rejected", {
+		skip: process.platform === "win32" || process.getuid?.() === 0,
+	}, async () => {
+		const dataDir = await ownerStore();
+		const hiddenLock = join(
+			dataDir,
+			"plugins",
+			"node_modules",
+			".package-lock.json",
+		);
+		try {
+			chmodSync(hiddenLock, 0o000);
+			const r = await c8(
+				dataDir,
+				"load",
+				"plugin",
+				"--from",
+				pathToFileURL(tgz.conflict).href,
+			);
+			assert.strictEqual(r.status, 1, r.output);
+			assert.ok(existsSync(hiddenLock), "hidden lockfile kept");
+		} finally {
+			chmodSync(hiddenLock, 0o644);
 			rmSync(dataDir, { recursive: true, force: true });
 		}
 	});
