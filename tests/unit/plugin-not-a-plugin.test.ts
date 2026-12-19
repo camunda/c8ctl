@@ -107,7 +107,7 @@ describe("packages that are not c8ctl plugins", () => {
 		assert.doesNotMatch(list.output, /c8ctl-plugin-qa-nokw/);
 	});
 
-	/** A plugin whose only manifest is `c8ctl-plugin.ts` (#1455). */
+	/** A plugin whose only manifest is `c8ctl-plugin.ts`. */
 	function makeTsOnlyPackage(): string {
 		const dir = join(root, "tsonly");
 		mkdirSync(dir, { recursive: true });
@@ -127,7 +127,7 @@ describe("packages that are not c8ctl plugins", () => {
 		return dir;
 	}
 
-	test("load --from refuses a tarball with only c8ctl-plugin.ts (#1455)", () => {
+	test("load --from refuses a tarball with only c8ctl-plugin.ts", () => {
 		const tgz = pack(makeTsOnlyPackage());
 		const res = run(
 			dataDir,
@@ -144,7 +144,7 @@ describe("packages that are not c8ctl plugins", () => {
 		assert.doesNotMatch(list.output, /c8ctl-plugin-qa-tsonly/);
 	});
 
-	test("a directory plugin with only c8ctl-plugin.ts loads and runs (#1455)", () => {
+	test("a directory plugin with only c8ctl-plugin.ts loads and runs", () => {
 		const dir = makeTsOnlyPackage();
 		const res = run(
 			dataDir,

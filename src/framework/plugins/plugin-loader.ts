@@ -37,7 +37,7 @@ import { analyzePluginFlags } from "./plugin-flags.ts";
  * (`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`). A plugin loaded from a
  * directory is a symlink into the store, so its real path is the directory
  * itself; a plugin installed from a tarball or the registry is copied into
- * `node_modules` and needs a `c8ctl-plugin.js` (#1455).
+ * `node_modules` and needs a `c8ctl-plugin.js`.
  */
 export function isLoadableTsManifest(manifestPath: string): boolean {
 	if (!existsSync(manifestPath)) return false;
