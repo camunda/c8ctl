@@ -125,18 +125,111 @@ export function matchesParsedPattern(
 	path: string,
 	{ globs }: ParsedPattern,
 ): boolean {
-	return globs.some((g) => matchesGlob(path, unescapePatternClasses(g)));
+	// Brace groups are expanded before classes are rewritten: a rewritten
+	// class can hold a `,` (`[:punct:]`), which the matcher would otherwise
+	// read as a brace separator.
+	return globs.some((g) =>
+		expandBraces(g).some((alt) => matchesUnescaped(path, alt)),
+	);
+}
+
+/**
+ * `matchesGlob` on a glob whose classes are rewritten for the matcher (see
+ * `unescapePatternClasses`). A glob git never matches (an unknown
+ * `[:name:]` class) matches nothing, whatever the path.
+ */
+export function matchesUnescaped(path: string, glob: string): boolean {
+	const rewritten = unescapePatternClasses(glob);
+	return rewritten !== null && matchesGlob(path, rewritten);
+}
+
+/**
+ * Expand comma brace groups (`{a,b}`, nesting allowed) into alternative
+ * globs. Braces without a top-level comma (`{1..3}`, a literal `{x}`) and braces
+ * inside a bracket class (`[{a,b}]`) are left to the matcher.
+ */
+export function expandBraces(glob: string): string[] {
+	let depth = 0;
+	let start = -1;
+	for (let i = 0; i < glob.length; i++) {
+		const ch = glob[i];
+		if (ch === "\\") {
+			i++;
+		} else if (ch === "[") {
+			// A bracket class is one character to the matcher: braces inside
+			// it (`[{a,b}]`) are members, not alternatives. Classes never span
+			// a `/`, so look for the end within this segment only.
+			const segEnd = glob.indexOf("/", i);
+			const segment = glob.slice(i, segEnd === -1 ? glob.length : segEnd);
+			const close = classEnd(segment, 0);
+			if (close !== -1) i += close;
+		} else if (ch === "{") {
+			if (depth === 0) start = i;
+			depth++;
+		} else if (ch === "}" && depth > 0) {
+			depth--;
+			if (depth === 0) {
+				const options = splitTopLevel(glob.slice(start + 1, i));
+				if (options.length > 1) {
+					const prefix = glob.slice(0, start);
+					const suffix = glob.slice(i + 1);
+					return options.flatMap((option) =>
+						expandBraces(`${prefix}${option}${suffix}`),
+					);
+				}
+			}
+		}
+	}
+	return [glob];
+}
+
+/** Split a brace body on its top-level commas. */
+function splitTopLevel(body: string): string[] {
+	const parts: string[] = [];
+	let depth = 0;
+	let current = "";
+	for (let i = 0; i < body.length; i++) {
+		const ch = body[i];
+		if (ch === "\\") {
+			current += ch + (body[i + 1] ?? "");
+			i++;
+			continue;
+		}
+		if (ch === "[") {
+			// A class is one character: a `,` in it (`[a,b]`) is a member.
+			const segEnd = body.indexOf("/", i);
+			const segment = body.slice(i, segEnd === -1 ? body.length : segEnd);
+			const close = classEnd(segment, 0);
+			if (close !== -1) {
+				current += segment.slice(0, close + 1);
+				i += close;
+				continue;
+			}
+		}
+		if (ch === "{" || ch === "(") depth++;
+		if ((ch === "}" || ch === ")") && depth > 0) depth--;
+		if (ch === "," && depth === 0) {
+			parts.push(current);
+			current = "";
+		} else {
+			current += ch;
+		}
+	}
+	parts.push(current);
+	return parts;
 }
 
 /**
  * Rewrites every bracket class with escaped members (`[a\\-z]`) in a glob
  * into the form `matchesGlob` reads as intended (see `unescapeClass`), so
  * `deployResources` reads classes as `.c8ignore` and git do. Escapes outside
- * a class are kept as written.
+ * a class are kept as written. Returns null for a glob git never matches:
+ * one naming an unknown `[:name:]` class.
  */
-export function unescapePatternClasses(pattern: string): string {
+export function unescapePatternClasses(pattern: string): string | null {
 	if (!pattern.includes("\\") && !pattern.includes("[")) return pattern;
-	return pattern
+	let never = false;
+	const out = pattern
 		.split("/")
 		.map((segment) => {
 			let out = "";
@@ -152,7 +245,10 @@ export function unescapePatternClasses(pattern: string): string {
 					}
 					const cls = segment.slice(i, close + 1);
 					// git never matches a pattern naming an unknown class.
-					if (hasUnknownPosixClass(cls)) return NEVER;
+					if (hasUnknownPosixClass(cls)) {
+						never = true;
+						return segment;
+					}
 					out += unescapeClass(cls);
 					i = close;
 				} else {
@@ -162,6 +258,7 @@ export function unescapePatternClasses(pattern: string): string {
 			return out;
 		})
 		.join("/");
+	return never ? null : out;
 }
 
 function matchesPatternEntry(
@@ -289,15 +386,34 @@ const SPECIAL_CODES = ["!", "-", "/", "\\", "]", "^"]
 
 /** Whether a bracket class names a `[:name:]` class git does not know. */
 function hasUnknownPosixClass(cls: string): boolean {
-	for (let k = 1; k < cls.length - 1; k++) {
+	let k = cls[1] === "!" || cls[1] === "^" ? 2 : 1;
+	// As in `classEnd`: a `-` after a single member makes a range whose end
+	// (even a `[`) is never read as a `[:name:]` class.
+	let member = false;
+	if (cls[k] === "]") {
+		k++;
+		member = true;
+	}
+	for (; k < cls.length - 1; k++) {
 		if (cls[k] === "\\") {
 			k++;
+			member = true;
+			continue;
+		}
+		if (cls[k] === "-" && member && k + 1 < cls.length - 1) {
+			k++;
+			if (cls[k] === "\\") k++;
+			member = false;
 			continue;
 		}
 		const posix = posixClassAt(cls, k);
-		if (posix === null) continue;
+		if (posix === null) {
+			member = true;
+			continue;
+		}
 		if (!isKnownPosixClass(posix.name)) return true;
 		k = posix.end;
+		member = false;
 	}
 	return false;
 }
@@ -457,16 +573,40 @@ const BACKSLASH_ONLY = build(
 export function classEnd(segment: string, start: number): number {
 	let j = start + 1;
 	if (segment[j] === "!" || segment[j] === "^") j++;
-	if (segment[j] === "]") j++;
+	// Whether the previous term was a single member, which a `-` turns
+	// into a range start; git then reads the next character (even a `[`)
+	// as the range end, never as the start of a `[:name:]` class.
+	let member = false;
+	if (segment[j] === "]") {
+		j++;
+		member = true;
+	}
 	for (; j < segment.length; j++) {
 		const c = segment[j];
 		if (c === "\\") {
 			j++;
+			member = true;
+		} else if (
+			c === "-" &&
+			member &&
+			j + 1 < segment.length &&
+			segment[j + 1] !== "]"
+		) {
+			j++;
+			if (segment[j] === "\\") j++;
+			member = false;
 		} else if (c === "[") {
 			const named = posixClassAt(segment, j);
-			if (named !== null) j = named.end;
+			if (named !== null) {
+				j = named.end;
+				member = false;
+			} else {
+				member = true;
+			}
 		} else if (c === "]") {
 			return j;
+		} else {
+			member = true;
 		}
 	}
 	return -1;

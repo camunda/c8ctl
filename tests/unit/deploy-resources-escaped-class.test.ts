@@ -132,10 +132,13 @@ describe("deployResources: escaped classes in directory segments", () => {
 		];
 		const selector = compileDeployResources([pattern]);
 		const expected = files.filter((f) => selector.selects(f)).sort();
-		assert.ok(
-			expected.includes("-/main.bpmn"),
-			`expected ${expected.join(" ")}`,
-		);
+		// The class is one alternative, read as git reads it: `,` and `a`
+		// are members, `-` is not (it is outside the range `}-~`).
+		assert.deepStrictEqual(expected, [
+			",/main.bpmn",
+			"a/main.bpmn",
+			"other/main.bpmn",
+		]);
 		for (const f of expected) {
 			assert.ok(selector.couldSelectUnder(dirname(f)), `prunes ${f}`);
 		}

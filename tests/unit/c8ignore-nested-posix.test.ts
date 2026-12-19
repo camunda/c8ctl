@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { resolveDeployResources } from "../../src/utils/index.ts";
+import { DeployResourcesError } from "../../src/utils/shared/camunda-json.ts";
 import { loadIgnoreRules } from "../../src/utils/shared/ignore.ts";
 
 let workDir: string;
@@ -89,11 +90,16 @@ const PATTERNS = [
 	"[[.]a.]a.bpmn",
 	"[a[.b.]]a.bpmn",
 	"[[.a.][:alpha:]]a.bpmn",
+	// A `[` ending a range is a member, never the start of a class.
+	"[A-[:bogus:]]a.bpmn",
+	"[A-[:alpha:]]a.bpmn",
+	"[!A-[:bogus:]]a.bpmn",
 ];
 
 function project(pattern: string): string {
 	const root = join(workDir, `p${n++}`);
-	execFileSync("git", ["init", "-q", root]);
+	// No templates: a template's info/exclude would add rules of its own.
+	execFileSync("git", ["init", "-q", "--template=", root]);
 	writeFileSync(join(root, ".gitignore"), `${pattern}\n`);
 	writeFileSync(join(root, ".c8ignore"), `${pattern}\n`);
 	mkdirSync(join(root, "d"));
@@ -103,12 +109,25 @@ function project(pattern: string): string {
 
 /** Which FILES `git check-ignore` matches with `pattern` as the only rule. */
 function gitMatches(root: string): string[] {
-	const out = spawnSync(
+	// The developer's global excludes must not change the expected result.
+	const result = spawnSync(
 		"git",
-		["check-ignore", "-z", "--no-index", "--stdin"],
+		[
+			"-c",
+			`core.excludesFile=${join(root, "no-excludes")}`,
+			"check-ignore",
+			"-z",
+			"--no-index",
+			"--stdin",
+		],
 		{ cwd: root, encoding: "utf8", input: FILES.join("\0") },
-	).stdout;
-	return out.split("\0").filter(Boolean).sort();
+	);
+	// 0: some paths match, 1: none does; anything else is a git failure.
+	assert.ok(
+		result.status === 0 || result.status === 1,
+		`git check-ignore failed (${result.status}): ${result.stderr}`,
+	);
+	return result.stdout.split("\0").filter(Boolean).sort();
 }
 
 const isDotName = (f: string): boolean =>
@@ -136,11 +155,61 @@ describe("deployResources: nested brackets and POSIX classes select like git", (
 			try {
 				got = (await resolveDeployResources(root, [`**/${pattern}`])).sort();
 			} catch (error) {
-				// Selecting nothing is an error; git matching nothing agrees.
-				assert.deepStrictEqual(expected, [], String(error));
+				// Selecting nothing is an `empty-selection` error; git matching
+				// nothing agrees. Any other failure fails the test.
+				if (!(error instanceof DeployResourcesError)) throw error;
+				if (error.code !== "empty-selection") throw error;
+				assert.deepStrictEqual(expected, []);
 				return;
 			}
 			assert.deepStrictEqual(got, expected);
 		});
 	}
+});
+
+describe("deployResources: POSIX classes inside brace groups and unknown classes", () => {
+	async function select(files: string[], pattern: string): Promise<string[]> {
+		const root = join(workDir, `p${n++}`);
+		for (const f of files) {
+			mkdirSync(join(root, f, ".."), { recursive: true });
+			writeFileSync(join(root, f), "<definitions/>");
+		}
+		try {
+			return (await resolveDeployResources(root, [pattern])).sort();
+		} catch (error) {
+			if (error instanceof DeployResourcesError) {
+				if (error.code === "empty-selection") return [];
+			}
+			throw error;
+		}
+	}
+
+	// `[:graph:]` and `[:punct:]` hold a `,`, which must not split the group.
+	for (const cls of ["[[:graph:]]", "[[:punct:]]", "[![:alpha:]]"]) {
+		test(`{models,${cls}}/main.bpmn`, async () => {
+			const got = await select(
+				["x/main.bpmn", "=/main.bpmn", "models/main.bpmn", "zz/main.bpmn"],
+				`{models,${cls}}/main.bpmn`,
+			);
+			const one =
+				cls === "[[:graph:]]"
+					? ["=/main.bpmn", "x/main.bpmn"]
+					: ["=/main.bpmn"];
+			assert.deepStrictEqual(got, [...one, "models/main.bpmn"].sort());
+		});
+	}
+
+	test("an unknown class selects nothing, whatever the folder name", async () => {
+		const files = win ? ["a/x.bpmn"] : ["\uFFFF/x.bpmn", "a/x.bpmn"];
+		for (const pattern of [
+			"[[:bogus:]]/x.bpmn",
+			"**/[[:bogus:]]/x.bpmn",
+			"[[:bogus:]]/**",
+			"{a,[[:bogus:]]}/x.bpmn",
+		]) {
+			const got = await select(files, pattern);
+			const expected = pattern.startsWith("{") ? ["a/x.bpmn"] : [];
+			assert.deepStrictEqual(got, expected, pattern);
+		}
+	});
 });
