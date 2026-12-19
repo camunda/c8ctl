@@ -442,32 +442,51 @@ function splitTopLevel(body: string): string[] {
 	return parts;
 }
 
+/**
+ * Index of the `]` closing the class opened at `open`, or -1 when the `[`
+ * is a literal. A `]` right after `[`, `[!` or `[^` is a class member.
+ */
+function classEnd(glob: string, open: number): number {
+	let j = open + 1;
+	if (glob[j] === "!" || glob[j] === "^") j++;
+	if (glob[j] === "]") j++;
+	for (; j < glob.length; j++) {
+		if (glob[j] === "\\") j++;
+		else if (glob[j] === "]") return j;
+	}
+	return -1;
+}
+
 /** Whether some `/`-separated segment has an unbalanced group. */
 function hasSplitGroup(glob: string): boolean {
-	// Only a real group can span a `/`: an extglob `@(`/`!(`/`?(`/`*(`/`+(`
-	// or a `{` brace, outside a `[...]` class and not escaped, that has a
-	// matching closer. A lone or literal `(` is an ordinary character.
-	const stack: { close: string; spansSlash: boolean }[] = [];
-	let inClass = false;
+	// Only a real group can span a `/`: an extglob `@(`/`!(`/`?(`/`*(`/`+(`,
+	// or a brace that still expands (a comma list or a `..` range), outside
+	// a `[...]` class and not escaped, that has a matching closer. A lone or
+	// literal `(` or `{x}` is an ordinary character.
+	const stack: { close: string; start: number; spansSlash: boolean }[] = [];
 	for (let i = 0; i < glob.length; i++) {
 		const ch = glob[i];
 		if (ch === "\\") {
 			i++;
 			continue;
 		}
-		if (inClass) {
-			if (ch === "]") inClass = false;
-			continue;
-		}
 		if (ch === "[") {
-			inClass = glob.indexOf("]", i + 2) !== -1;
+			const end = classEnd(glob, i);
+			if (end !== -1) i = end;
 			continue;
 		}
 		if (ch === "{" || (ch === "(" && i > 0 && "@!?*+".includes(glob[i - 1]))) {
-			stack.push({ close: ch === "{" ? "}" : ")", spansSlash: false });
+			stack.push({
+				close: ch === "{" ? "}" : ")",
+				start: i,
+				spansSlash: false,
+			});
 		} else if (stack.length > 0 && ch === stack[stack.length - 1].close) {
 			const group = stack.pop();
-			if (group?.spansSlash) return true;
+			if (!group?.spansSlash) continue;
+			if (ch === ")") return true;
+			const body = glob.slice(group.start + 1, i);
+			if (body.includes("..") || splitTopLevel(body).length > 1) return true;
 		} else if (ch === "/") {
 			for (const group of stack) group.spansSlash = true;
 		}
