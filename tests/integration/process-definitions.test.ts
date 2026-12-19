@@ -27,13 +27,16 @@ const pdSuspendResumeSkip =
 		? `Process definition suspend/resume requires Camunda 8.11+ (CAMUNDA_VERSION=${camundaVersion})`
 		: false;
 
-// Known failing on Camunda 8.11 alpha: the server returns a null
-// batchOperationKey for suspend/resume with includeProcessInstances.
-// Upstream: https://github.com/camunda/camunda/issues/74148 (c8ctl #1417).
+// Known failing on the Camunda 8.11 alpha target (CAMUNDA_VERSION=alpha):
+// the server returns a null batchOperationKey for suspend/resume with
+// includeProcessInstances.
+// Upstream: https://github.com/camunda/camunda/issues/74148
 // Re-enable once the server is fixed; do not loosen the assertion.
 const pdBatchOperationKeySkip =
 	pdSuspendResumeSkip ||
-	"Known failing on Camunda 8.11 alpha: null batchOperationKey (camunda/camunda#74148)";
+	(camundaVersion === "alpha"
+		? "Known failing on the Camunda 8.11 alpha target: the server returns a null batchOperationKey"
+		: false);
 
 let dataDir = "";
 
