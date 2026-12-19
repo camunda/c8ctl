@@ -110,6 +110,11 @@ describe("deployResources: unreadable folders", { skip }, () => {
 		["{locked", "{locked/@(a/b)}/x.bpmn"],
 		["locked{", "locked{/@(a/b)/x.bpmn"],
 		["locked/@(a", "locked/@(a/b)/x.bpmn"],
+		// Wildcards and classes before or inside the split group.
+		["locked/@(a", "l*/@(a/b)/x.bpmn"],
+		["locked/@(a", "[l]ocked/@(a/b)/x.bpmn"],
+		["locked/@(ax", "locked/@(a*/b)/x.bpmn"],
+		["locked/@(a", "**/@(a/b)/x.bpmn"],
 	]) {
 		test(`a folder the pattern spells literally still fails: ${dir} for ${pattern}`, async () => {
 			const target = join(root, dir);

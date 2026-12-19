@@ -288,6 +288,7 @@ export interface ResourceSelector {
 function globCouldMatchBelow(
 	dirSegments: readonly string[],
 	globSegments: readonly string[],
+	matchSegment: (name: string, seg: string) => boolean = matchesGlob,
 ): boolean {
 	const step = (d: number, g: number): boolean => {
 		if (d === dirSegments.length) return g < globSegments.length;
@@ -298,7 +299,7 @@ function globCouldMatchBelow(
 				step(d, g + 1) || (!dirSegments[d].startsWith(".") && step(d + 1, g))
 			);
 		}
-		return matchesGlob(dirSegments[d], seg) && step(d + 1, g + 1);
+		return matchSegment(dirSegments[d], seg) && step(d + 1, g + 1);
 	};
 	return step(0, 0);
 }
@@ -483,21 +484,21 @@ function provablyReachesBelow(
 }
 
 /**
- * Whether `dirSegments` spell, name for name, the leading `/`-separated
- * segments of `glob` read as literal text (escapes removed), with at
- * least one glob segment left below them.
+ * Whether `dirSegments` reach below the leading `/`-separated segments of
+ * `glob` taken one by one, as the matcher reads a group it splits: each
+ * segment matches a name it spells literally (escapes removed) or matches
+ * as a glob (`l*`, `@(a*`), and `**` spans folders.
  */
 function literallyReachesBelow(
 	dirSegments: readonly string[],
 	glob: string,
 ): boolean {
-	const segments = glob
-		.split("/")
-		.filter((seg) => seg !== "" && seg !== ".")
-		.map((seg) => seg.replace(/\\(.)/g, "$1"));
-	return (
-		dirSegments.length < segments.length &&
-		dirSegments.every((name, i) => name === segments[i])
+	const segments = glob.split("/").filter((seg) => seg !== "" && seg !== ".");
+	return globCouldMatchBelow(
+		dirSegments,
+		segments,
+		(name, seg) =>
+			name === seg.replace(/\\(.)/g, "$1") || matchesGlob(name, seg),
 	);
 }
 
