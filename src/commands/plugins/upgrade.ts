@@ -62,10 +62,13 @@ export const upgradePluginCommand = defineCommand(
 		// Versioned upgrade needs to respect source type
 		// File-based plugins do not have a version selector in npm install syntax
 		if (version && /^file:/i.test(source)) {
-			logger.info(`Plugin source is: ${source}`, { essential: true });
+			logger.info(`Plugin source is: ${source}`, {
+				essential: true,
+				stream: "stderr",
+			});
 			logger.info(
 				'Use "c8ctl load plugin --from <file-url>" after checking out the desired plugin version in your local source directory',
-				{ essential: true },
+				{ essential: true, stream: "stderr" },
 			);
 			throw new Error(
 				`Cannot upgrade file-based plugin "${packageName}" to a specific version.`,

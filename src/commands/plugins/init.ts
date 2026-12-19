@@ -25,7 +25,10 @@ export const initPluginCommand = defineCommand(
 			: rawName;
 
 		if (!pluginName) {
-			logger.info("Example: c8ctl init plugin myplugin", { essential: true });
+			logger.info("Example: c8ctl init plugin myplugin", {
+				essential: true,
+				stream: "stderr",
+			});
 			throw new Error(
 				'Plugin name cannot be empty. Provide a name suffix after "c8ctl-plugin-".',
 			);
@@ -44,7 +47,10 @@ export const initPluginCommand = defineCommand(
 			reservedNames.has(pluginName) ||
 			builtinModules.includes(pluginName);
 		if (invalidPackageName) {
-			logger.info("Example: c8ctl init plugin my-plugin", { essential: true });
+			logger.info("Example: c8ctl init plugin my-plugin", {
+				essential: true,
+				stream: "stderr",
+			});
 			throw new Error(
 				`Invalid plugin name "${rawName}": "${pluginName}" is not a valid npm package name. Use only lowercase letters, digits, "-", "." and "_", start with a letter or digit, and avoid reserved names such as "node_modules" or Node.js built-in module names.`,
 			);
