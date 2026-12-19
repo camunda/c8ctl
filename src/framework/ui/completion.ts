@@ -269,12 +269,41 @@ function globalValueOptions(): string[] {
  * string flags (`help --output text` names no help topic).
  */
 function positionalValueOptions(): string[] {
-	const helpFlags = Object.entries(COMMAND_REGISTRY.help?.flags ?? {})
-		.filter(([, f]) => f.type === "string")
-		.map(([name]) => `--${name}`);
 	// After the verb `--version` / `-v` takes a value (the definition-version
 	// filter), unlike before it; the bash/zsh scans start after the verb.
-	return unique([...globalValueOptions(), "--version", "-v", ...helpFlags]);
+	return unique([...globalValueOptions(), "--version", "-v"]);
+}
+
+/**
+ * Each verb's own string flags (e.g. `cluster-api --body`, `help --output`),
+ * whose value is not a positional word either. Keyed by verb and alias, for
+ * the verbs whose positional words the scripts complete.
+ */
+function verbValueOptions(
+	verbInfos: VerbInfo[],
+): { verbs: string[]; options: string[] }[] {
+	const scanned = new Set(
+		resourceWordEntries(verbInfos).flatMap((e) => e.verbs),
+	);
+	return verbInfos
+		.filter((v) => scanned.has(v.verb))
+		.map((v) => {
+			const def = registryEntries().find(([verb]) => verb === v.verb)?.[1];
+			const flagSets = [
+				def?.flags ?? {},
+				...Object.values(def?.resourceFlags ?? {}),
+			];
+			const options = flagSets.flatMap((flags) =>
+				flagEntries(flags)
+					.filter(([, f]) => f.type === "string")
+					.flatMap(([name, f]) => [
+						`--${name}`,
+						...(f.short ? [`-${f.short}`] : []),
+					]),
+			);
+			return { verbs: [v.verb, ...v.aliases], options: unique(options) };
+		})
+		.filter((e) => e.options.length > 0);
 }
 
 /** Words that end a value-taking global without a value: `--` and global flags. */
@@ -499,6 +528,23 @@ _c8ctl_completions() {
   words=("\${COMP_WORDS[@]}")
   cword=\${COMP_CWORD}
 
+  # Bash splits words at COMP_WORDBREAKS, so \`--profile=modeler:demo\`
+  # arrives as \`--profile\`, \`=\`, \`modeler\`, \`:\`, \`demo\`. Rejoin
+  # the pieces so each option and its value are one word, as in zsh.
+  local -a joined=()
+  local j glue=0 jcword=0
+  for (( j = 0; j < \${#COMP_WORDS[@]}; j++ )); do
+    if (( j > 0 )) && { (( glue )) || [[ \${COMP_WORDS[j]} == [=:]* ]]; }; then
+      joined[\${#joined[@]}-1]+="\${COMP_WORDS[j]}"
+    else
+      joined+=("\${COMP_WORDS[j]}")
+    fi
+    [[ \${COMP_WORDS[j]} == *[=:] ]] && glue=1 || glue=0
+    (( j == COMP_CWORD )) && jcword=$(( \${#joined[@]} - 1 ))
+  done
+  words=("\${joined[@]}")
+  cword=\${jcword}
+
   # Commands (verbs)
   local verbs="${verbsStr}"
   
@@ -521,11 +567,6 @@ ${resourceVars.join("\n")}
   while (( verb_index < cword )); do
     case "\${words[verb_index]}" in
       ${globalValueOptions().join("|")})
-        if [[ "\${words[verb_index+1]}" == "=" ]]; then
-          # Bash splits \`--profile=demo\` into \`--profile\`, \`=\`, \`demo\`.
-          (( verb_index += 3 ))
-          continue
-        fi
         case "\${words[verb_index+1]%%=*}" in
           ${globalFlagTokens().join("|")}) (( verb_index += 1 )) ;;
           *) (( verb_index += 2 )) ;;
@@ -566,23 +607,35 @@ ${caseBranches.join("\n")}
       # find the resource as the completion query does.
       local -a positionals=()
       local in_value=0
+      # The verb's own value-taking options (e.g. \`cluster-api --body\`).
+      local verb_value_opts=""
+      case "\${words[verb_index]}" in
+${verbValueOptions(verbInfos)
+	.map(
+		({ verbs, options }) =>
+			`        ${casePattern(verbs)}) verb_value_opts="${options.join(" ")}" ;;`,
+	)
+	.join("\n")}
+      esac
+      # \`--output=te<TAB>\`: the current word is an option's value.
+      [[ \${words[cword]} == -*=* ]] && in_value=1
       local i=$(( verb_index + 1 ))
       while (( i < cword )); do
+        local takes_value=0
         case "\${words[i]}" in
-          ${positionalValueOptions().join("|")})
-            if [[ "\${words[i+1]}" == "=" ]]; then
-              # Bash splits \`--output=text\` into \`--output\`, \`=\`, \`text\`.
-              (( i + 1 == cword || i + 2 == cword )) && in_value=1
-              (( i += 3 ))
-              continue
-            fi
-            case "\${words[i+1]%%=*}" in
-              ${globalFlagTokens().join("|")}) (( i += 1 )) ;;
-              *) (( i + 1 == cword )) && in_value=1; (( i += 2 )) ;;
-            esac ;;
-          -*) (( i += 1 )) ;;
-          *) positionals+=("\${words[i]}"); (( i += 1 )) ;;
+          ${positionalValueOptions().join("|")}) takes_value=1 ;;
         esac
+        [[ " \${verb_value_opts} " == *" \${words[i]} "* ]] && takes_value=1
+        if (( takes_value )); then
+          case "\${words[i+1]%%=*}" in
+            ${globalFlagTokens().join("|")}) (( i += 1 )) ;;
+            *) (( i + 1 == cword )) && in_value=1; (( i += 2 )) ;;
+          esac
+        elif [[ \${words[i]} == -* ]]; then
+          (( i += 1 ))
+        else
+          positionals+=("\${words[i]}"); (( i += 1 ))
+        fi
       done
       # The current word is an unfinished option value: offer no
       # topics or resources, as the completion query does.
@@ -774,17 +827,34 @@ ${resourceCases.join("\n")}
       local -a positionals
       positionals=()
       local in_value=0
+      # The verb's own value-taking options (e.g. \`cluster-api --body\`).
+      local verb_value_opts=""
+      case "\${words[verb_index]}" in
+${verbValueOptions(verbInfos)
+	.map(
+		({ verbs, options }) =>
+			`        ${casePattern(verbs)}) verb_value_opts="${options.join(" ")}" ;;`,
+	)
+	.join("\n")}
+      esac
+      [[ \${words[CURRENT]} == -*=* ]] && in_value=1
       local i=$(( verb_index + 1 ))
       while (( i < CURRENT )); do
+        local takes_value=0
         case "\${words[i]}" in
-          ${positionalValueOptions().join("|")})
-            case "\${words[i+1]%%=*}" in
-              ${globalFlagTokens().join("|")}) (( i += 1 )) ;;
-              *) (( i + 1 == CURRENT )) && in_value=1; (( i += 2 )) ;;
-            esac ;;
-          -*) (( i += 1 )) ;;
-          *) positionals+=("\${words[i]}"); (( i += 1 )) ;;
+          ${positionalValueOptions().join("|")}) takes_value=1 ;;
         esac
+        [[ " \${verb_value_opts} " == *" \${words[i]} "* ]] && takes_value=1
+        if (( takes_value )); then
+          case "\${words[i+1]%%=*}" in
+            ${globalFlagTokens().join("|")}) (( i += 1 )) ;;
+            *) (( i + 1 == CURRENT )) && in_value=1; (( i += 2 )) ;;
+          esac
+        elif [[ \${words[i]} == -* ]]; then
+          (( i += 1 ))
+        else
+          positionals+=("\${words[i]}"); (( i += 1 ))
+        fi
       done
       # The current word is an unfinished option value: offer no
       # topics or resources, as the completion query does.
@@ -1025,6 +1095,8 @@ function generateFishCompletion(): string {
 			"  set -e toks[1]",
 			"  set -l skip 0",
 			"  set -l seen 0",
+			// The verb's own value-taking options (e.g. `cluster-api --body`).
+			"  set -l verb_opts",
 			"  for t in $toks",
 			"    if test $skip -eq 1",
 			"      set skip 0",
@@ -1032,6 +1104,10 @@ function generateFishCompletion(): string {
 			"      else",
 			"        continue",
 			"      end",
+			"    end",
+			"    if test $seen -eq 1; and contains -- $t $verb_opts",
+			"      set skip 1",
+			"      continue",
 			"    end",
 			"    switch $t",
 			// Before the verb `--version` / `-v` is boolean.
@@ -1045,6 +1121,14 @@ function generateFishCompletion(): string {
 			"        set skip 1",
 			"      case '-*'",
 			"      case '*'",
+			"        if test $seen -eq 0",
+			"          switch $t",
+			...verbValueOptions(verbInfos).flatMap(({ verbs, options }) => [
+				`            case ${verbs.join(" ")}`,
+				`              set verb_opts ${options.join(" ")}`,
+			]),
+			"          end",
+			"        end",
 			"        set seen 1",
 			"        echo $t",
 			"    end",

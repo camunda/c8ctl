@@ -341,6 +341,10 @@ describe("Zsh completion: help context", () => {
 			// An unfinished option value: no topic or resource.
 			["help", "--output"],
 			["help", "list", "--profile"],
+			// A verb's own value-taking option: no operation name.
+			["cluster-api", "process-instance", "--body"],
+			["--profile=modeler:demo", "help", "list"],
+			["help", "list", "--profile=modeler:demo"],
 		]) {
 			const query = await asyncSpawn(
 				"node",

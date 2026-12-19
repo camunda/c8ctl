@@ -411,6 +411,44 @@ printf '%s\\n' "\${COMPREPLY[@]}"`,
 		);
 	});
 
+	// Bash's default COMP_WORDBREAKS split at both `=` and `:`.
+	for (const [line, words] of [
+		[
+			"c8ctl --profile=modeler:demo help list ",
+			["--profile", "=", "modeler", ":", "demo", "help", "list"],
+		],
+		[
+			"c8ctl help list --profile=modeler:demo ",
+			["help", "list", "--profile", "=", "modeler", ":", "demo"],
+		],
+		[
+			"c8ctl help --profile=modeler:demo list ",
+			["help", "--profile", "=", "modeler", ":", "demo", "list"],
+		],
+	] as const) {
+		test(`${line}<TAB> rejoins a Modeler profile split at = and :`, async () => {
+			const expected = await queryComplete(line);
+			assert.ok(expected.length > 0, "the query offers candidates");
+			assert.deepStrictEqual(await bashComplete([...words]), expected);
+		});
+	}
+
+	test("c8ctl cluster-api process-instance --body <TAB> offers no operation name", async () => {
+		const operations = await bashComplete(["cluster-api", "process-instance"]);
+		assert.ok(operations.length > 0, "operations are offered without --body");
+		assert.deepStrictEqual(
+			await queryComplete("c8ctl cluster-api process-instance --body "),
+			[],
+		);
+		const offered = await bashComplete([
+			"cluster-api",
+			"process-instance",
+			"--body",
+		]);
+		for (const op of operations)
+			assert.ok(!offered.includes(op), `offers ${op}`);
+	});
+
 	test("c8ctl help list --profile=<TAB> offers no resource for the unfinished value", async () => {
 		const offered = await bashComplete(["help", "list", "--profile", "="]);
 		for (const word of ["process-instance", "pi"])
