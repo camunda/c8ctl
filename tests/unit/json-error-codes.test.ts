@@ -53,7 +53,7 @@ describe("JSON errors carry a stable code", () => {
 	});
 });
 
-describe("JSON mode: a verb without its resource (#1548)", () => {
+describe("JSON mode: a verb without its resource", () => {
 	for (const verb of ["list", "open", "rm"]) {
 		test(`c8 ${verb} --json writes a JSON error to stderr and nothing to stdout`, async () => {
 			const result = await c8(verb, "--json");

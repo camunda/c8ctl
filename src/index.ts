@@ -872,7 +872,7 @@ async function main() {
 			showVerbResources(verb);
 			return;
 		}
-		// JSON mode (#1548): stdout carries only JSON, so the failure is a
+		// JSON mode: stdout carries only JSON, so the failure is a
 		// `{"status":"error",…}` line on stderr instead of the text usage.
 		if (logger.mode === "json") {
 			const def =
