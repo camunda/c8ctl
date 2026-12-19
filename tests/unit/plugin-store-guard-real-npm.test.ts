@@ -36,8 +36,16 @@ const CONFLICT = "c8ctl-plugin-guard-conflict";
 const LINKER = "c8ctl-plugin-guard-linker";
 const BYSTANDER = "c8ctl-plugin-guard-bystander";
 
-/** npm settings that keep every run offline and quiet. */
+/**
+ * npm settings that keep every run offline and quiet, and pin the layout
+ * the fixtures rely on (hoisted dependencies, `file:` directories as links)
+ * so a developer's npm configuration cannot change the scenarios.
+ */
 const NPM_ENV: Record<string, string> = {
+	npm_config_install_strategy: "hoisted",
+	npm_config_install_links: "false",
+	npm_config_global_style: "false",
+	npm_config_legacy_bundling: "false",
 	npm_config_registry: "http://127.0.0.1:9/",
 	npm_config_fetch_retries: "0",
 	npm_config_offline: "true",
