@@ -184,7 +184,7 @@ describe("normalizePluginSourceSpec", () => {
 		}
 	});
 
-	test("compares HTTP(S) hostnames case-insensitively (#1509)", () => {
+	test("compares HTTP(S) hostnames case-insensitively", () => {
 		for (const url of [
 			"https://GitHub.com/o/repo",
 			"HTTPS://GITHUB.COM/o/repo.git",
@@ -203,7 +203,7 @@ describe("normalizePluginSourceSpec", () => {
 		);
 	});
 
-	test("keeps SSH usernames significant (#1509)", () => {
+	test("keeps SSH usernames significant", () => {
 		for (const url of [
 			"alice@github.com:o/repo.git",
 			"ssh://alice@github.com/o/repo.git",
@@ -238,7 +238,40 @@ describe("normalizePluginSourceSpec", () => {
 		);
 	});
 
-	test("keeps an empty query on Git URLs distinct (#1509)", () => {
+	test("normalizes equivalent spellings of the same credentialed repo", () => {
+		const key = normalizePluginSourceSpec("git+ssh://alice@github.com/o/repo");
+		for (const url of [
+			"git+ssh://alice@github.com/o/repo.git",
+			"ssh://alice@GitHub.com/o/repo/",
+			"alice@github.com:o/repo.git",
+			"alice@GitHub.com:o/repo",
+		]) {
+			assert.strictEqual(normalizePluginSourceSpec(url), key, url);
+		}
+		assert.notStrictEqual(
+			normalizePluginSourceSpec("alice@github.com:o/repo.git"),
+			normalizePluginSourceSpec("bob@github.com:o/repo.git"),
+		);
+	});
+
+	test("keeps URL passwords significant", () => {
+		const secret = normalizePluginSourceSpec(
+			"git+ssh://git:secret@github.com/o/repo.git",
+		);
+		for (const other of [
+			"git+ssh://git@github.com/o/repo.git",
+			"github:o/repo",
+			"git+ssh://git:other@github.com/o/repo.git",
+		]) {
+			assert.notStrictEqual(secret, normalizePluginSourceSpec(other), other);
+		}
+		assert.strictEqual(
+			secret,
+			normalizePluginSourceSpec("ssh://git:secret@GitHub.com/o/repo"),
+		);
+	});
+
+	test("keeps an empty query on Git URLs distinct", () => {
 		for (const url of [
 			"git+https://github.com/o/repo.git?",
 			"git+ssh://git@github.com/o/repo.git?",

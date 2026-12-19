@@ -30,6 +30,15 @@ function canonical(
 }
 
 /**
+ * Credentials that make a hosted repo source differ from the plain repo:
+ * empty for no user or the hosts' own `git` user without a password.
+ */
+function credentialPrefix(user: string, password: string): string {
+	if (password) return `${user}:${password}@`;
+	return user === "" || user === "git" ? "" : `${user}@`;
+}
+
+/**
  * Normalize a non-file plugin source spec for comparison. Hosted git sources
  * (URL, scp-like or shortcut form; with or without `git+`, `.git` and a
  * trailing `/`) become `<host>:<owner>/<repo>[#ref]`. Other specs only lose
@@ -60,11 +69,12 @@ export function normalizePluginSourceSpec(spec: string): string {
 			s,
 		);
 	// The SSH user is significant: only the hosts' own `git` user (or none)
-	// is the plain repo npm records as `<host>:<owner>/<repo>`.
-	if (scp && (scp[1] === undefined || scp[1] === "git")) {
+	// is the plain repo npm records as `<host>:<owner>/<repo>`. Another user
+	// keeps its name in the key, ahead of the still-normalized repo.
+	if (scp) {
 		const host = HOSTS.get(scp[2].toLowerCase());
 		const hosted = host && canonical(host, scp[3], scp[4], ref);
-		if (hosted) return hosted;
+		if (hosted) return credentialPrefix(scp[1] ?? "", "") + hosted;
 	}
 
 	try {
@@ -73,19 +83,12 @@ export function normalizePluginSourceSpec(spec: string): string {
 		// A query string selects content (e.g. `?job=` on GitLab artifact
 		// downloads), so such a URL is never a plain repo reference. Check the
 		// raw text: `URL` reports an empty or `?/` query as no query.
-		// Credentials are significant too: a URL with a user other than the
-		// hosts' `git` user, or with a password, is not the plain repo.
-		const plainUser =
-			u.password === "" && (u.username === "" || u.username === "git");
-		if (
-			host &&
-			plainUser &&
-			!raw.includes("?") &&
-			/^(https?|git|ssh):$/i.test(u.protocol)
-		) {
+		// Credentials are significant too: a user other than the hosts' `git`
+		// user, or a password, stays in the key ahead of the normalized repo.
+		if (host && !raw.includes("?") && /^(https?|git|ssh):$/i.test(u.protocol)) {
 			const m = /^\/((?:[^/]+\/)+)([^/]+?)(?:\.git)?$/.exec(u.pathname);
 			const hosted = m && canonical(host, m[1], m[2], ref);
-			if (hosted) return hosted;
+			if (hosted) return credentialPrefix(u.username, u.password) + hosted;
 		}
 		const parts = /^([a-z][a-z0-9+.-]*:\/\/)([^/?\\]*)(.*)$/i.exec(raw);
 		if (parts) {
