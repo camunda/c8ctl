@@ -354,6 +354,7 @@ describe("API catalog refresh", () => {
 	test("an inline request body gets body field flags and field versions", async () => {
 		const inlineSpec = join(dir, "rest-api-inline.yaml");
 		const spec = readFileSync(FIXTURE, "utf8")
+			.replace(/\r\n/g, "\n")
 			.replace(
 				'              $ref: "#/components/schemas/WidgetSearchQuery"\n',
 				[
