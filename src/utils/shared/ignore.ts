@@ -423,7 +423,7 @@ function markDotPatternSegment(segment: string): string {
 			out +=
 				next === "."
 					? `[.${DOT_MARK}]`
-					: /[A-Za-z0-9]/.test(next)
+					: /[A-Za-z0-9$]/.test(next)
 						? next
 						: next === "{" || next === "}"
 							? literalGlob(next)
@@ -758,7 +758,10 @@ function otherCaseRanges(
  * escape outside a class), for `matchesGlob`, which has no escapes.
  */
 function literalGlob(ch: string): string {
-	if (/[A-Za-z0-9]/.test(ch)) return ch;
+	// `$` stays itself: written as a class it would no longer mark a
+	// following `{...}` as the literal `${...}` group, so brace expansion
+	// would split it.
+	if (/[A-Za-z0-9$]/.test(ch)) return ch;
 	if (ch === "\\") return BACKSLASH_ONLY;
 	const code = ch.codePointAt(0) ?? 0;
 	// `matchesGlob` expands braces before it reads classes, so a `{` or `}`

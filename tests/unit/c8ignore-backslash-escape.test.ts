@@ -55,6 +55,9 @@ const FILES = [
 	".foo.bpmn",
 	"{a.bpmn",
 	"}a.bpmn",
+	"x$" + "{a,b}.bpmn",
+	"x$a.bpmn",
+	"$x.bpmn",
 	// Not valid file names on Windows.
 	...(win
 		? []
@@ -90,6 +93,9 @@ const PATTERNS = [
 	// Escaped braces must not match a leading dot.
 	"\\{*",
 	"\\}*",
+	// An escaped `$` keeps a following brace group literal.
+	"x\\$" + "{a,b}.bpmn",
+	"\\$x.bpmn",
 	// Escapes inside a class.
 	"[\\]]x.bpmn",
 	"[\\-]y/",
