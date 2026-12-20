@@ -4,6 +4,9 @@
  */
 
 import assert from "node:assert";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, test } from "node:test";
 import { asyncSpawn } from "../utils/spawn.ts";
 
@@ -312,6 +315,7 @@ echo "\${COMPREPLY[@]}"
 // ─── help-context completion in the generated script ─────────────────
 
 describe("Bash completion: help context", () => {
+	let scriptPromise: ReturnType<typeof asyncSpawn> | undefined;
 	/** What the sourced script offers for `c8ctl <words> <TAB>`. */
 	async function bashComplete(
 		words: string[],
@@ -319,22 +323,34 @@ describe("Bash completion: help context", () => {
 		line?: string,
 		point?: number,
 	): Promise<string[]> {
-		const script = await asyncSpawn(
+		// Generate the script once: its generation is not what is under test,
+		// and a timed test must measure only the completion itself.
+		scriptPromise ??= asyncSpawn(
 			"node",
 			["--experimental-strip-types", "src/index.ts", "completion", "bash"],
 			{ cwd: process.cwd() },
 		);
+		const script = await scriptPromise;
 		const quoted = words.map((w) => `'${w}'`).join(" ");
-		const result = await asyncSpawn("bash", [
-			"--norc",
-			"--noprofile",
-			"-c",
+		// The script goes through a file, not `bash -c`: a large word (e.g. a
+		// 20 KB --body) pushes one argv string past Linux's per-argument limit
+		// (MAX_ARG_STRLEN, 128 KB) and spawn fails with E2BIG.
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-bash-complete-"));
+		const file = join(dir, "complete.sh");
+		writeFileSync(
+			file,
 			`${script.stdout}
 ${line === undefined ? "" : `COMP_LINE='${line}'\n`}${point === undefined ? "" : `COMP_POINT=${point}\n`}COMP_WORDS=(c8ctl ${quoted} '${current}')
 COMP_CWORD=${words.length + 1}
 _c8ctl_completions
 printf '%s\\n' "\${COMPREPLY[@]}"`,
-		]);
+		);
+		let result: Awaited<ReturnType<typeof asyncSpawn>>;
+		try {
+			result = await asyncSpawn("bash", ["--norc", "--noprofile", file]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 		assert.strictEqual(result.status, 0, result.stderr);
 		return result.stdout.split("\n").filter(Boolean).sort();
 	}
