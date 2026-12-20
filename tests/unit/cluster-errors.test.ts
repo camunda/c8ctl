@@ -918,3 +918,54 @@ describe("credential redaction in nested causes and quoted values", () => {
 		assert.ok(kept.cause instanceof AggregateError);
 	});
 });
+
+describe("a stack frame under node_modules/@scope is not a credential (#1512)", () => {
+	const SDK_FRAME =
+		"    at async request (file:///home/u/node_modules/@camunda8/orchestration-cluster-api/dist/chunk.js:798:20)";
+
+	function sdkFetchError(): TypeError {
+		const inner = Object.assign(
+			new Error("connect ECONNREFUSED 127.0.0.1:18081"),
+			{ code: "ECONNREFUSED" },
+		);
+		inner.stack = `Error: connect ECONNREFUSED 127.0.0.1:18081\n    at file:///x/node_modules/@scope/y/z.js:1:1`;
+		const outer = new TypeError("fetch failed", { cause: inner });
+		outer.stack = `TypeError: fetch failed\n    at node:internal/deps/undici:1:1\n${SDK_FRAME}`;
+		return outer;
+	}
+
+	test("redactText leaves a file: URL with a scoped package intact", () => {
+		assert.equal(redactText(SDK_FRAME), SDK_FRAME);
+	});
+
+	test("a credential URL next to a file: URL is still masked", () => {
+		const out = redactText(
+			`${SDK_FRAME} https://alice:${SECRET}@example.com/x`,
+		);
+		assert.ok(!out.includes(SECRET), out);
+		assert.ok(out.includes("node_modules/@camunda8/"), out);
+	});
+
+	test("classifyClusterError keeps the clean cause chain and its stack", () => {
+		const err = classifyClusterError(sdkFetchError());
+		assert.equal(err.code, "connection-failed");
+		assert.ok(err.cause instanceof Error);
+		assert.equal(err.cause.message, "fetch failed");
+		assert.ok(String(err.cause.stack).includes(SDK_FRAME.trim()));
+		assert.ok(err.cause.cause instanceof Error);
+		assert.equal(
+			err.cause.cause.message,
+			"connect ECONNREFUSED 127.0.0.1:18081",
+		);
+		assertSafeCause(err.cause);
+		const shown = inspect(err, { depth: null });
+		assert.match(shown, /\[cause\]: Error: connect ECONNREFUSED/);
+	});
+
+	test("redactError keeps the cause of a deploy-style error", () => {
+		const kept = redactError(sdkFetchError());
+		assert.ok(kept instanceof Error);
+		assert.ok(kept.cause instanceof Error);
+		assert.ok(String(kept.stack).includes("node_modules/@camunda8/"));
+	});
+});

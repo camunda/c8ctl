@@ -431,6 +431,10 @@ function authorityAfterColon(
 		schemeStart = urlSchemeStart(text, colon, brk, false, true);
 	}
 	if (schemeStart < 0) return undefined;
+	// A `file:` URL has no userinfo (the WHATWG parser rejects one), so its
+	// `@` is part of a path: a stack frame under `node_modules/@scope/` is
+	// not a credential (#1512).
+	if (/^file$/i.test(text.slice(schemeStart, colon))) return undefined;
 	if (text.startsWith("//", colon + 1)) {
 		let start = colon + 3;
 		if (SPECIAL_SCHEME.test(text.slice(schemeStart, colon))) {
