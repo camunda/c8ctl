@@ -728,3 +728,30 @@ describe("review round 24: scheme boundaries, string causes", () => {
 		assert.ok(!redactText(text, { query: "all" }).includes("CANARY"));
 	});
 });
+
+describe("review round 25: spaced query candidates, dotted-host password tails", () => {
+	for (const text of [
+		"HTTP:/ host.example/x?tok=CANARY",
+		"https: host.example/x?tok=CANARY",
+		"failed // host.example/x?tok=CANARY",
+		"failed: https:\thost.example/x#tok=CANARY",
+	]) {
+		test(`query: all masks ${JSON.stringify(text)}`, () => {
+			const out = redactText(text, { query: "all" });
+			assert.ok(!out.includes("CANARY"), out);
+			const err = redactError(new Error(text), { query: "all" });
+			assert.ok(err instanceof Error && !err.message.includes("CANARY"));
+		});
+	}
+	for (const text of [
+		"https://u:pre@fix.example CANARY http://suffix@host/x",
+		"https://u:pre@fix.example/CANARY http://suffix@host/x",
+	]) {
+		test(`a dotted host after an @ keeps ${JSON.stringify(text)} masked`, () => {
+			const out = redactText(text);
+			assert.ok(!out.includes("CANARY"), out);
+			const err = redactError(new Error(text));
+			assert.ok(err instanceof Error && !err.message.includes("CANARY"));
+		});
+	}
+});

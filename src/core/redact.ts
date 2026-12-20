@@ -453,14 +453,30 @@ function authorityAfterColon(
 		// Leading whitespace before the authority (`http: u:pw@host`): a
 		// WHATWG parser still reads userinfo there (fail closed). Classify
 		// from the whitespace so a spaced username-only shape counts.
-		if (userinfoShape(text, start) !== "userinfo") return undefined;
+		const shape = userinfoShape(text, start);
 		while (start < text.length && isSpace(text.charCodeAt(start))) start++;
 		if (start >= text.length) return undefined;
+		// A spaced authority with a query or fragment (`http: host/x?tok=…`)
+		// is read as a URL too: its query may carry secrets (fail closed).
+		if (shape !== "userinfo" && !wordHasQuery(text, start)) return undefined;
 		return { start, bare: true };
 	}
 	// `http:host` without slashes reads as prose as often as a URL: it is a
 	// URL token only up to the next whitespace.
 	return { start, bare: slashes === 0 };
+}
+
+/**
+ * Whether the word (up to the next whitespace) at `start` contains a `?` or
+ * `#`: a query or fragment that may carry secrets.
+ */
+function wordHasQuery(text: string, start: number): boolean {
+	for (let i = start; i < text.length; i++) {
+		const c = text.charCodeAt(i);
+		if (isSpace(c)) return false;
+		if (c === 63 || c === 35) return true;
+	}
+	return false;
 }
 
 /** How far after the authority start an `@` may follow whitespace. */
@@ -608,13 +624,11 @@ function scanUrl(
 				// Userinfo resolved by an `@` and continued through whitespace
 				// (`u:pre@fix CANARY http://suffix@host`): the text before the
 				// scheme may still be part of a password ending at a later `@`.
-				// Mask it up to the last whitespace (fail closed). An `@`
-				// followed by a dotted host (`u:p@a.example.com and ftp://…`)
-				// ended the userinfo: that URL stays as it is.
+				// Mask it up to the last whitespace (fail closed): a dotted host
+				// after an earlier `@` does not prove the password ended.
 				if (
 					maybe &&
 					at >= start &&
-					!/^[^\s.]*\.[^\s]/.test(text.slice(at + 1, lastSpace)) &&
 					lastSpace > at &&
 					nextAt[i] >= 0 &&
 					nextAt[i] - i <= MAX_SPACED_USERINFO &&
@@ -965,7 +979,10 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 				while (w < text.length && isSpace(text.charCodeAt(w))) w++;
 				// Classify from `s` so the whitespace marks a spaced shape and
 				// username-only userinfo (`// CANARY@host`) counts.
-				if (w < text.length && userinfoShape(text, s) === "userinfo") {
+				if (
+					w < text.length &&
+					(userinfoShape(text, s) === "userinfo" || wordHasQuery(text, w))
+				) {
 					found = { start: w, bare: true };
 				}
 			}
