@@ -228,6 +228,22 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	let resolvedPatterns: string[] = [];
 	// `commit: false` is detection only (the nameless-event check): it
 	// must not replace the patterns a queued or running deploy uses.
+	// Unreadable folders skipped during selection. Selection is
+	// re-run on every change, discovery poll and deploy, so each warning is
+	// printed once per watch session, in the same form `deploy` prints it.
+	const shownSelectionWarnings = new Set<string>();
+	const firstShowing = (notice: string): boolean => {
+		if (shownSelectionWarnings.has(notice)) return false;
+		shownSelectionWarnings.add(notice);
+		return true;
+	};
+	/** Drops repeats of a skipped-folder warning from deploy notices. */
+	const filterDeployNotice = (notice: string): boolean =>
+		!notice.startsWith("⚠️  Skipping ") || firstShowing(notice);
+	const onSelectionWarning = (message: string): void => {
+		const notice = `⚠️  ${message}`;
+		if (firstShowing(notice)) logMessage(notice);
+	};
 	const resolveSelection = async (
 		root: string,
 		commit = true,
@@ -240,7 +256,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					"Restart `c8 watch --project` to watch the default resource scan.",
 			);
 		}
-		const files = await resolveDeployResources(root, state.patterns);
+		const files = await resolveDeployResources(root, state.patterns, {
+			onWarning: onSelectionWarning,
+		});
 		if (commit) resolvedPatterns = state.patterns;
 		return files;
 	};
@@ -271,7 +289,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				// Keep the patterns even if they select nothing yet (--force),
 				// so startup discovery can still find the first matching file.
 				resolvedPatterns = state.patterns;
-				selected = await resolveDeployResources(projectRoot, state.patterns);
+				selected = await resolveDeployResources(projectRoot, state.patterns, {
+					onWarning: onSelectionWarning,
+				});
 			}
 			const root = projectRoot;
 			selectedIdentities = new Set(
@@ -510,6 +530,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				continueOnUserError: true,
 				signal: ac.signal,
 				verbose: ctx.verbose,
+				filterNotice: filterDeployNotice,
 				plan: [{ kind: "descriptor", path: root, patterns: resolvedPatterns }],
 				onSubmitted: (hashes) => {
 					deployedFingerprints.clear();
@@ -821,6 +842,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				verbose: ctx.verbose,
 				loadDeployAlways: serverSupportsExtensions,
 				extensionList: effectiveExtensions,
+				filterNotice: filterDeployNotice,
 				...extra,
 				onSubmitted: (submitted) => {
 					lastSubmitted = submitted;
@@ -1651,6 +1673,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 						verbose: ctx.verbose,
 						loadDeployAlways: serverSupportsExtensions,
 						extensionList: effectiveExtensions,
+						filterNotice: filterDeployNotice,
 						onSubmitted: (submitted) => {
 							lastSubmitted = submitted;
 							drifted = submittedDiffers(
@@ -1797,6 +1820,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		discoveryAbort = discoveryAc;
 		resolveDeployResources(root, resolvedPatterns, {
 			signal: discoveryAc.signal,
+			onWarning: onSelectionWarning,
 		})
 			.then((files) => {
 				discoveredSelection = files;
