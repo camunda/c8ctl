@@ -515,6 +515,9 @@ jobs:
           exit 1
 
       # Each shard has its own Camunda; NODE_OPTIONS as in the unit tests.
+      - name: Build dist (plugin fixture loads run dist/index.js)
+        run: npm run build:dist
+
       - name: Run integration tests (shard ${{ matrix.shard }})
         # Limit the step, not only the job, so the Camunda logs step below
         # still runs after a hang.
