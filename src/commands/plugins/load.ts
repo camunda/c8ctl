@@ -1,6 +1,3 @@
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import {
 	ensurePluginsDir,
 	handleCommandError,
@@ -16,6 +13,7 @@ import {
 	getInstalledPluginNames,
 	getPackageNameFromSourceUrl,
 	isAcceptedUrl,
+	localSourceUrlOfSpec,
 	packageNameOfSpec,
 	STORE_NPM_FLAGS,
 	toNpmInstallSpec,
@@ -175,9 +173,9 @@ export const loadPluginCommand = defineCommand(
 					// the form --from takes: npm's lockfile records it as `file:`,
 					// a Windows path like C:\\x would otherwise read as a URL scheme,
 					// and sync then works from any directory.
-					const source = isLocalSourcePath(packageName)
-						? pathToFileURL(resolve(packageName)).href
-						: packageName;
+					// Classified as npm does, so Git shorthand like `org/repo` stays
+					// Git even when a directory of that name exists.
+					const source = localSourceUrlOfSpec(packageName) ?? packageName;
 					pluginName = extractPackageNameFromUrl(
 						source,
 						pluginsDir,
@@ -233,8 +231,3 @@ export const loadPluginCommand = defineCommand(
 		}
 	},
 );
-
-/** A positional value that names a file or directory on disk. */
-function isLocalSourcePath(spec: string): boolean {
-	return existsSync(resolve(spec));
-}

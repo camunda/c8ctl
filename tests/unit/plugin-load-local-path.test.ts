@@ -19,6 +19,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
+import {
+	getPackageNameFromSourceUrl,
+	localSourceUrlOfSpec,
+} from "../../src/commands/helpers/plugin-helpers.ts";
 import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 
 function run(dataDir: string, cwd: string, ...args: string[]) {
@@ -128,5 +132,53 @@ describe("load plugin <local path>", () => {
 			readFileSync(join(pluginsDir, "package.json"), "utf-8"),
 		);
 		assert.ok(!pkg.dependencies?.["c8ctl-plugin-qa-nokw"]);
+	});
+
+	test("a file: spec is recorded as an absolute file URL", () => {
+		const dir = makePackage(root, "fspec", ["c8ctl-plugin"]);
+		const res = run(dataDir, root, "load", "plugin", "file:./fspec");
+		assert.strictEqual(res.status, 0, res.output);
+		const reg = JSON.parse(
+			readFileSync(join(dataDir, "plugins.json"), "utf-8"),
+		);
+		assert.strictEqual(reg.plugins[0].name, "c8ctl-plugin-qa-fspec");
+		assert.strictEqual(reg.plugins[0].source, pathToFileURL(dir).href);
+	});
+});
+
+describe("localSourceUrlOfSpec", () => {
+	test("classifies paths and file: specs as local, Git shorthand as not", () => {
+		const root = realpathSync.native(
+			mkdtempSync(join(tmpdir(), "c8ctl-lspec-")),
+		);
+		const prev = process.cwd();
+		try {
+			mkdirSync(join(root, "org", "repo"), { recursive: true });
+			process.chdir(root);
+			const local = pathToFileURL(join(root, "org", "repo")).href;
+			assert.strictEqual(localSourceUrlOfSpec("./org/repo"), local);
+			assert.strictEqual(localSourceUrlOfSpec("file:./org/repo"), local);
+			assert.strictEqual(
+				localSourceUrlOfSpec(join(root, "org", "repo")),
+				local,
+			);
+			// npm reads `org/repo` as GitHub shorthand even when the directory exists.
+			assert.strictEqual(localSourceUrlOfSpec("org/repo"), null);
+			assert.strictEqual(localSourceUrlOfSpec("github:org/repo"), null);
+			assert.strictEqual(localSourceUrlOfSpec("some-package"), null);
+			// Nor is a same-named directory's manifest read for Git shorthand.
+			writeFileSync(
+				join(root, "org", "repo", "package.json"),
+				JSON.stringify({ name: "wrong-plugin" }),
+			);
+			assert.strictEqual(getPackageNameFromSourceUrl("org/repo"), null);
+			assert.strictEqual(
+				getPackageNameFromSourceUrl("./org/repo"),
+				"wrong-plugin",
+			);
+		} finally {
+			process.chdir(prev);
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 });

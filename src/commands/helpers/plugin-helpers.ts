@@ -15,7 +15,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import npa from "npm-package-arg";
 import semver from "semver";
 import {
@@ -213,7 +213,10 @@ export function getPackageNameFromSourceUrl(url: string): string | null {
 		if (/^file:/i.test(url)) {
 			sourcePath = fileURLToPath(url);
 		} else if (!URL_SCHEME_PATTERN.test(url)) {
-			sourcePath = url;
+			// Only a spec npm reads as a file or directory: Git shorthand like
+			// `org/repo` must not be read from a same-named local directory.
+			const local = localSourceUrlOfSpec(url);
+			sourcePath = local ? fileURLToPath(local) : null;
 		}
 	} catch {
 		sourcePath = null;
@@ -591,6 +594,29 @@ export function packageNameOfSpec(spec: string): string | null {
 			parsed.type === "tag")
 	) {
 		return parsed.name;
+	}
+	return null;
+}
+
+/**
+ * The absolute `file:` URL of a positional `load plugin` value npm reads as a
+ * local file or directory (`./dir`, `file:./dir`, `pkg-1.0.0.tgz`, `C:\\x`),
+ * or null for any other source. Classified by npm-package-arg, as npm does,
+ * so Git shorthand (`org/repo`) stays a Git source even when a directory of
+ * that name exists.
+ */
+export function localSourceUrlOfSpec(spec: string): string | null {
+	let parsed: npa.Result;
+	try {
+		parsed = npa(spec);
+	} catch {
+		return null;
+	}
+	if (
+		(parsed.type === "file" || parsed.type === "directory") &&
+		parsed.fetchSpec
+	) {
+		return pathToFileURL(resolve(parsed.fetchSpec)).href;
 	}
 	return null;
 }
