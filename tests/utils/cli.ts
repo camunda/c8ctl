@@ -184,16 +184,50 @@ export async function c8WithOptions(
 		...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
 	};
 	const { stdin } = opts;
-	return stdin === undefined
-		? asyncSpawn(process.execPath, argv, options)
-		: asyncSpawnWithStdin(
-				process.execPath,
-				argv,
-				(stream) => {
-					stream.write(stdin);
-				},
-				options,
-			);
+	const run = () =>
+		stdin === undefined
+			? asyncSpawn(process.execPath, argv, options)
+			: asyncSpawnWithStdin(
+					process.execPath,
+					argv,
+					(stream) => {
+						stream.write(stdin);
+					},
+					options,
+				);
+	let result = await run();
+	for (let retry = 0; retry < STRIPPER_CRASH_RETRIES; retry++) {
+		if (!isTypeStripperCrash(result)) break;
+		result = await run();
+	}
+	return result;
+}
+
+/** How often a run that hit {@link isTypeStripperCrash} is started again. */
+const STRIPPER_CRASH_RETRIES = 2;
+
+/**
+ * Whether the child died inside Node's own TypeScript stripper, before any
+ * CLI code ran.
+ *
+ * On Node 22, the WebAssembly type stripper (amaro) occasionally traps with
+ * `memory access out of bounds`, which Node reports as an
+ * `ERR_INTERNAL_ASSERTION` thrown from `parseTypeScript` while it loads a
+ * module (#1604, seen on the Windows runners). It is a Node bug, not a CLI
+ * one: the same source strips cleanly on the next start. ESM modules are all
+ * loaded and translated before any of them is evaluated, so a crash at that
+ * stage means the CLI did nothing and starting it again is safe. Every other
+ * failure, including a genuine `ERR_INVALID_TYPESCRIPT_SYNTAX`, is returned
+ * as is.
+ */
+export function isTypeStripperCrash(result: SpawnResult): boolean {
+	return (
+		result.status !== 0 &&
+		result.stderr.includes("ERR_INTERNAL_ASSERTION") &&
+		/at parseTypeScript \(node:internal\/modules\/typescript/.test(
+			result.stderr,
+		)
+	);
 }
 
 /**
