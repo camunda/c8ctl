@@ -174,17 +174,22 @@ const fakeCrashRunner = () => {
 	return { dir, start };
 };
 
-describe("c8WithOptions restarts a crashed child", {
-	skip: restarts
-		? false
-		: "C8CTL_TEST_CLI=dist: crashes of the compiled entry are not restarted",
-}, () => {
+// Branch on the entry inside each test rather than skipping, so both entries
+// run an assertion (the skip-site ratchet counts every skip option).
+describe("c8WithOptions and a crashed child", () => {
 	const { start } = fakeCrashRunner();
 
-	test("replays stdin on the restarted child", async () => {
-		const out = await start(2);
-		assert.strictEqual(out.status, 0, out.stderr);
-		assert.strictEqual(out.stdout, "attempt 3: payload");
+	test("replays stdin on the restarted child (source entry only)", async () => {
+		const out = await start(restarts ? 2 : 1);
+		if (restarts) {
+			assert.strictEqual(out.status, 0, out.stderr);
+			assert.strictEqual(out.stdout, "attempt 3: payload");
+		} else {
+			// The compiled entry returns a single crash unrestarted.
+			assert.strictEqual(out.status, 1);
+			assert.ok(isTypeStripperCrash(out), out.stderr);
+			assert.strictEqual(out.stdout, "");
+		}
 	});
 
 	test("returns the crash after the retry limit", async () => {
@@ -196,19 +201,6 @@ describe("c8WithOptions restarts a crashed child", {
 	test("does not restart a crash after the CLI started", async () => {
 		const out = await start(1, { C8CTL_TEST_FAKE_CRASH_MARKER: "0" });
 		assert.strictEqual(out.status, 1);
-		assert.strictEqual(out.stdout, "");
-	});
-});
-
-describe("c8WithOptions does not restart a crashed compiled child", {
-	skip: restarts ? "the source entry restarts crashes" : false,
-}, () => {
-	const { start } = fakeCrashRunner();
-
-	test("returns a single crash unrestarted", async () => {
-		const out = await start(1);
-		assert.strictEqual(out.status, 1);
-		assert.ok(isTypeStripperCrash(out), out.stderr);
 		assert.strictEqual(out.stdout, "");
 	});
 });
