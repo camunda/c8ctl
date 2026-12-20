@@ -18,6 +18,7 @@ import { resolveEnvBaseUrl } from "./env-address.ts";
 import { normalizeToError } from "./errors.ts";
 import { restBase, trimTrailingSlashes } from "./gateway-base.ts";
 import { getLogger, isRecord } from "./logger.ts";
+import { redactText } from "./redact.ts";
 import { c8ctl } from "./runtime.ts";
 
 type SdkLogTransport = NonNullable<
@@ -29,15 +30,53 @@ type SdkLogTransport = NonNullable<
  * `console.log` for info/debug/trace, which writes to stdout and corrupts
  * machine-readable output (e.g. `--json`). stdout is reserved for command
  * results; diagnostics always go to stderr.
+ *
+ * Every line goes through the core redactor first (#1514): with `--verbose`
+ * the SDK dumps its hydrated config and traces every request URL, which can
+ * carry a query token or the password of a scheme-less address. Terminal
+ * control sequences are stripped before redaction (`redactText` does both),
+ * every URL query is masked, and `knownUrls` (the configured addresses,
+ * including scheme-less ones free text cannot recognise) are replaced by
+ * their redacted form.
  */
-export const sdkStderrLogTransport: SdkLogTransport = (evt) => {
-	const tag = `[camunda-sdk][${evt.level}]${evt.scope ? `[${evt.scope}]` : ""}`;
-	const parts =
-		evt.code === undefined
-			? evt.args
-			: [`${evt.code}:`, ...evt.args, evt.data ?? ""];
-	process.stderr.write(`${format(tag, ...parts)}\n`);
-};
+export function createSdkStderrLogTransport(
+	knownUrls: readonly (string | undefined)[] = [],
+): SdkLogTransport {
+	const known = knownUrls.filter(
+		(u): u is string => typeof u === "string" && u.trim() !== "",
+	);
+	const spellings = [
+		...new Set(
+			known.flatMap((u) => [u, u.trim(), trimTrailingSlashes(u.trim())]),
+		),
+	];
+	return (evt) => {
+		const tag = `[camunda-sdk][${evt.level}]${evt.scope ? `[${evt.scope}]` : ""}`;
+		const parts =
+			evt.code === undefined
+				? evt.args
+				: [`${evt.code}:`, ...evt.args, evt.data ?? ""];
+		const line = redactText(format(tag, ...parts), {
+			knownUrls: spellings,
+			query: "all",
+		});
+		process.stderr.write(`${line}\n`);
+	};
+}
+
+function sdkEnvAddresses(
+	env: Record<string, string | undefined>,
+): (string | undefined)[] {
+	return [
+		env.CAMUNDA_REST_ADDRESS,
+		env.CAMUNDA_BASE_URL,
+		env.CAMUNDA_OAUTH_URL,
+	];
+}
+
+/** The SDK log transport without configured addresses (see above). */
+export const sdkStderrLogTransport: SdkLogTransport =
+	createSdkStderrLogTransport();
 
 /** The fetch-compatible function type the SDK accepts via `CamundaOptions.fetch`. */
 type FetchFn = NonNullable<CamundaOptions["fetch"]>;
@@ -368,7 +407,15 @@ export function createClientFromConfig(
 		...(env === undefined ? {} : { env }),
 		...(hostFetch === undefined ? {} : { fetch: hostFetch }),
 		...additionalSdkConfig,
-		log: { transport: sdkStderrLogTransport, ...additionalSdkConfig.log },
+		log: {
+			transport: createSdkStderrLogTransport([
+				config.baseUrl,
+				config.oAuthUrl,
+				// The SDK reads these from its env (process.env by default).
+				...sdkEnvAddresses(env ?? process.env),
+			]),
+			...additionalSdkConfig.log,
+		},
 	};
 
 	// Only wrap fetch when the profile actually needs it — profiles that
