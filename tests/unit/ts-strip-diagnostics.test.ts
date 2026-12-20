@@ -1,9 +1,9 @@
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 
@@ -16,6 +16,7 @@ const run = (files: Record<string, string>) => {
 	const dir = mkdtempSync(join(tmpdir(), "c8-ts-strip-diag-"));
 	try {
 		for (const [name, content] of Object.entries(files)) {
+			mkdirSync(dirname(join(dir, name)), { recursive: true });
 			writeFileSync(join(dir, name), content);
 		}
 		return spawnSync(
@@ -28,7 +29,42 @@ const run = (files: Record<string, string>) => {
 	}
 };
 
+// Raises the error Node 22's type stripper throws when it crashes.
+const STRIPPER_CRASH = `const error = Object.assign(new Error("memory access out of bounds"), { code: "ERR_INTERNAL_ASSERTION" });
+error.stack = "Error: memory access out of bounds\\n    at parseTypeScript (node:internal/modules/typescript:74:16)";
+throw error;
+`;
+const BEFORE_CLI_MARKER =
+	"[ts-strip-diagnostics] type stripper crashed before the CLI started";
+
 describe("type-stripping diagnostics preload", () => {
+	test("marks a stripper crash raised before the CLI module evaluated", () => {
+		const result = run({
+			"main.ts": `${STRIPPER_CRASH}await import("./src/cli.ts");\n`,
+			"src/cli.ts": "export const loaded: boolean = true;\n",
+		});
+		assert.notStrictEqual(result.status, 0);
+		assert.ok(result.stderr.includes(BEFORE_CLI_MARKER), result.stderr);
+	});
+
+	test("does not mark a stripper crash raised after the CLI module evaluated", () => {
+		const result = run({
+			"main.ts": `await import("./src/cli.ts");\n${STRIPPER_CRASH}`,
+			"src/cli.ts": "export const loaded: boolean = true;\n",
+		});
+		assert.notStrictEqual(result.status, 0);
+		assert.match(result.stderr, /memory access out of bounds/);
+		assert.ok(!result.stderr.includes(BEFORE_CLI_MARKER), result.stderr);
+	});
+
+	test("does not mark other internal assertions", () => {
+		const result = run({
+			"main.ts": STRIPPER_CRASH.replace("parseTypeScript", "somethingElse"),
+		});
+		assert.notStrictEqual(result.status, 0);
+		assert.ok(!result.stderr.includes(BEFORE_CLI_MARKER), result.stderr);
+	});
+
 	test("prints nothing when every module strips cleanly", () => {
 		const result = run({
 			"main.ts": 'import { n } from "./dep.ts";\nconsole.log(n);\n',
