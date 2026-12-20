@@ -496,13 +496,14 @@ describe("Test workflow immutable automation path", () => {
 			"npm run build:dist",
 			"node --experimental-strip-types scripts/run-unit-tests.ts",
 			"npm run test:integration",
+			"npm run bench:startup -- --suite --check",
 			"docker compose up -d",
 			"docker compose logs",
 			"docker compose down -v",
 		]) {
 			assert.ok(workflow().includes(`run: ${command}`));
 		}
-		assert.equal((workflow().match(/run: npm ci/g) ?? []).length, 6);
+		assert.equal((workflow().match(/run: npm ci/g) ?? []).length, 7);
 	});
 
 	it("runs ordinary CI despite a skipped revision job and validates all automated checkouts", () => {

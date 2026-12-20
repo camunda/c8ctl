@@ -8,131 +8,18 @@
  * lived in index.ts.
  */
 
-import { catalogCommand } from "./commands/catalog.ts";
-import { clusterApiCommand } from "./commands/cluster-api.ts";
-import {
-	createClusterVariableCommand,
-	deleteClusterVariableCommand,
-	getClusterVariableCommand,
-	listClusterVariablesCommand,
-	searchClusterVariablesCommand,
-	updateClusterVariableCommand,
-} from "./commands/cluster-variables.ts";
-import { completionCommand } from "./commands/completion.ts";
-import { deployCommand } from "./commands/deploy.ts";
-import {
-	extensionAddCommand,
-	extensionListCommand,
-	extensionRemoveCommand,
-	extensionSetEndpointCommand,
-	extensionUnsetEndpointCommand,
-	extensionUpdateCommand,
-} from "./commands/extension.ts";
-import { getFormCommand } from "./commands/forms.ts";
-import { hubCommand } from "./commands/hub.ts";
-import {
-	assignFallbackCommand,
-	assignGroupCommand,
-	assignMappingRuleCommand,
-	assignRoleCommand,
-	assignUserCommand,
-	createIdentityAuthorizationCommand,
-	createIdentityGroupCommand,
-	createIdentityMappingRuleCommand,
-	createIdentityRoleCommand,
-	createIdentityTenantCommand,
-	createIdentityUserCommand,
-	listAuthorizationsCommand,
-	listGroupsCommand,
-	listMappingRulesCommand,
-	listRolesCommand,
-	listTenantsCommand,
-	listUsersCommand,
-	searchIdentityAuthorizationsCommand,
-	searchIdentityGroupsCommand,
-	searchIdentityMappingRulesCommand,
-	searchIdentityRolesCommand,
-	searchIdentityTenantsCommand,
-	searchIdentityUsersCommand,
-	unassignFallbackCommand,
-	unassignGroupCommand,
-	unassignMappingRuleCommand,
-	unassignRoleCommand,
-	unassignUserCommand,
-} from "./commands/identity.ts";
-import { listIncidentsCommand } from "./commands/incidents.ts";
-import {
-	activateJobsCommand,
-	listJobsCommand,
-	updateJobCommand,
-} from "./commands/jobs.ts";
-import { mcpProxyCommand } from "./commands/mcp-proxy.ts";
-import {
-	correlateMessageCommand,
-	publishMessageCommand,
-} from "./commands/messages.ts";
-import { feedbackCommand, openAppCommand } from "./commands/open.ts";
-import { doctorPluginCommand } from "./commands/plugins/doctor.ts";
-import { downgradePluginCommand } from "./commands/plugins/downgrade.ts";
-import { initPluginCommand } from "./commands/plugins/init.ts";
-import { listPluginsCommand } from "./commands/plugins/list.ts";
-import { loadPluginCommand } from "./commands/plugins/load.ts";
-import { syncPluginsCommand } from "./commands/plugins/sync.ts";
-import { unloadPluginCommand } from "./commands/plugins/unload.ts";
-import { upgradePluginCommand } from "./commands/plugins/upgrade.ts";
-import {
-	deleteProcessDefinitionCommand,
-	deleteResourceCommand,
-	getProcessDefinitionCommand,
-	listProcessDefinitionsCommand,
-	resumeProcessDefinitionCommand,
-	suspendProcessDefinitionCommand,
-} from "./commands/process-definitions.ts";
-import {
-	awaitProcessInstanceCommand,
-	createProcessInstanceCommand,
-	getProcessInstanceCommand,
-	listProcessInstancesCommand,
-	migrateProcessInstanceCommand,
-	modifyProcessInstanceCommand,
-} from "./commands/process-instances.ts";
-import {
-	addProfileCommand,
-	listProfileCommand,
-	removeProfileCommand,
-	whichProfileCommand,
-} from "./commands/profiles.ts";
-import { runCommand } from "./commands/run.ts";
-import {
-	searchElementInstancesCommand,
-	searchIncidentsCommand,
-	searchJobsCommand,
-	searchMessageSubscriptionsCommand,
-	searchProcessDefinitionsCommand,
-	searchProcessInstancesCommand,
-	searchUserTasksCommand,
-	searchVariablesCommand,
-	searchWaitStatesCommand,
-} from "./commands/search.ts";
-import { listSecretsCommand } from "./commands/secrets.ts";
-import {
-	outputCommand,
-	useProfileCommand,
-	useTenantCommand,
-	whichOutputCommand,
-} from "./commands/session.ts";
-import { listUserTasksCommand } from "./commands/user-tasks.ts";
-import { setVariableCommand } from "./commands/variables.ts";
-import { watchCommand } from "./commands/watch.ts";
 import {
 	type AnyCommandHandler,
 	operationCommandEntries,
 } from "./framework/index.ts";
 
 /**
- * Dispatch map keyed by "verb:resource".
- * For resourceless verbs the key is "verb:" (empty resource).
+ * Loads a command handler on demand. Handlers are imported only when their
+ * command runs (#1494), so a run evaluates only the command it executes
+ * instead of every command module.
  */
+export type CommandLoader = () => Promise<AnyCommandHandler>;
+
 /**
  * `c8ctl complete --line|--tokens` with no resource (#1194). Not in
  * COMMAND_DISPATCH: `complete:` would also catch `complete <unknown resource>`
@@ -140,157 +27,580 @@ import {
  */
 export { completeQueryCommand } from "./commands/complete-query.ts";
 
-export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
+/**
+ * Dispatch map keyed by "verb:resource".
+ * For resourceless verbs the key is "verb:" (empty resource).
+ * Each value is a loader: the command module is imported on first use.
+ */
+export const COMMAND_DISPATCH: ReadonlyMap<string, CommandLoader> = new Map<
 	string,
-	AnyCommandHandler
+	CommandLoader
 >([
 	// ── Session / profile ──────────────────────────────────────────────
-	["use:profile", useProfileCommand],
-	["use:tenant", useTenantCommand],
-	["output:", outputCommand],
-	["list:profile", listProfileCommand],
-	["add:profile", addProfileCommand],
-	["remove:profile", removeProfileCommand],
-	["which:profile", whichProfileCommand],
-	["which:output", whichOutputCommand],
+	[
+		"use:profile",
+		() => import("./commands/session.ts").then((m) => m.useProfileCommand),
+	],
+	[
+		"use:tenant",
+		() => import("./commands/session.ts").then((m) => m.useTenantCommand),
+	],
+	[
+		"output:",
+		() => import("./commands/session.ts").then((m) => m.outputCommand),
+	],
+	[
+		"list:profile",
+		() => import("./commands/profiles.ts").then((m) => m.listProfileCommand),
+	],
+	[
+		"add:profile",
+		() => import("./commands/profiles.ts").then((m) => m.addProfileCommand),
+	],
+	[
+		"remove:profile",
+		() => import("./commands/profiles.ts").then((m) => m.removeProfileCommand),
+	],
+	[
+		"which:profile",
+		() => import("./commands/profiles.ts").then((m) => m.whichProfileCommand),
+	],
+	[
+		"which:output",
+		() => import("./commands/session.ts").then((m) => m.whichOutputCommand),
+	],
 
 	// ── Plugins ────────────────────────────────────────────────────────
-	["list:plugin", listPluginsCommand],
-	["load:plugin", loadPluginCommand],
-	["unload:plugin", unloadPluginCommand],
-	["sync:plugin", syncPluginsCommand],
-	["upgrade:plugin", upgradePluginCommand],
-	["downgrade:plugin", downgradePluginCommand],
-	["doctor:plugin", doctorPluginCommand],
-	["init:plugin", initPluginCommand],
+	[
+		"list:plugin",
+		() =>
+			import("./commands/plugins/list.ts").then((m) => m.listPluginsCommand),
+	],
+	[
+		"load:plugin",
+		() => import("./commands/plugins/load.ts").then((m) => m.loadPluginCommand),
+	],
+	[
+		"unload:plugin",
+		() =>
+			import("./commands/plugins/unload.ts").then((m) => m.unloadPluginCommand),
+	],
+	[
+		"sync:plugin",
+		() =>
+			import("./commands/plugins/sync.ts").then((m) => m.syncPluginsCommand),
+	],
+	[
+		"upgrade:plugin",
+		() =>
+			import("./commands/plugins/upgrade.ts").then(
+				(m) => m.upgradePluginCommand,
+			),
+	],
+	[
+		"downgrade:plugin",
+		() =>
+			import("./commands/plugins/downgrade.ts").then(
+				(m) => m.downgradePluginCommand,
+			),
+	],
+	[
+		"doctor:plugin",
+		() =>
+			import("./commands/plugins/doctor.ts").then((m) => m.doctorPluginCommand),
+	],
+	[
+		"init:plugin",
+		() => import("./commands/plugins/init.ts").then((m) => m.initPluginCommand),
+	],
 
 	// ── Process instances ──────────────────────────────────────────────
-	["list:process-instance", listProcessInstancesCommand],
-	["get:process-instance", getProcessInstanceCommand],
-	["create:process-instance", createProcessInstanceCommand],
-	["suspend:process-definition", suspendProcessDefinitionCommand],
-	["resume:process-definition", resumeProcessDefinitionCommand],
-	["migrate:process-instance", migrateProcessInstanceCommand],
-	["modify:process-instance", modifyProcessInstanceCommand],
-	["await:process-instance", awaitProcessInstanceCommand],
+	[
+		"list:process-instance",
+		() =>
+			import("./commands/process-instances.ts").then(
+				(m) => m.listProcessInstancesCommand,
+			),
+	],
+	[
+		"get:process-instance",
+		() =>
+			import("./commands/process-instances.ts").then(
+				(m) => m.getProcessInstanceCommand,
+			),
+	],
+	[
+		"create:process-instance",
+		() =>
+			import("./commands/process-instances.ts").then(
+				(m) => m.createProcessInstanceCommand,
+			),
+	],
+	[
+		"suspend:process-definition",
+		() =>
+			import("./commands/process-definitions.ts").then(
+				(m) => m.suspendProcessDefinitionCommand,
+			),
+	],
+	[
+		"resume:process-definition",
+		() =>
+			import("./commands/process-definitions.ts").then(
+				(m) => m.resumeProcessDefinitionCommand,
+			),
+	],
+	[
+		"migrate:process-instance",
+		() =>
+			import("./commands/process-instances.ts").then(
+				(m) => m.migrateProcessInstanceCommand,
+			),
+	],
+	[
+		"modify:process-instance",
+		() =>
+			import("./commands/process-instances.ts").then(
+				(m) => m.modifyProcessInstanceCommand,
+			),
+	],
+	[
+		"await:process-instance",
+		() =>
+			import("./commands/process-instances.ts").then(
+				(m) => m.awaitProcessInstanceCommand,
+			),
+	],
 
 	// ── Process definitions ────────────────────────────────────────────
-	["list:process-definition", listProcessDefinitionsCommand],
-	["get:process-definition", getProcessDefinitionCommand],
+	[
+		"list:process-definition",
+		() =>
+			import("./commands/process-definitions.ts").then(
+				(m) => m.listProcessDefinitionsCommand,
+			),
+	],
+	[
+		"get:process-definition",
+		() =>
+			import("./commands/process-definitions.ts").then(
+				(m) => m.getProcessDefinitionCommand,
+			),
+	],
 
 	// ── User tasks ─────────────────────────────────────────────────────
-	["list:user-task", listUserTasksCommand],
+	[
+		"list:user-task",
+		() =>
+			import("./commands/user-tasks.ts").then((m) => m.listUserTasksCommand),
+	],
 
 	// ── Incidents ──────────────────────────────────────────────────────
-	["list:incident", listIncidentsCommand],
+	[
+		"list:incident",
+		() => import("./commands/incidents.ts").then((m) => m.listIncidentsCommand),
+	],
 	// get / resolve incident: generated operations declared in the
 	// registry (`resourceOperations`), added by operationCommandEntries().
 
 	// ── Jobs ────────────────────────────────────────────────────────────
-	["list:jobs", listJobsCommand],
-	["activate:jobs", activateJobsCommand],
-	["update:job", updateJobCommand],
+	[
+		"list:jobs",
+		() => import("./commands/jobs.ts").then((m) => m.listJobsCommand),
+	],
+	[
+		"activate:jobs",
+		() => import("./commands/jobs.ts").then((m) => m.activateJobsCommand),
+	],
+	[
+		"update:job",
+		() => import("./commands/jobs.ts").then((m) => m.updateJobCommand),
+	],
 
 	// ── Cluster variables ──────────────────────────────────────────────
-	["list:cluster-variable", listClusterVariablesCommand],
-	["search:cluster-variable", searchClusterVariablesCommand],
-	["get:cluster-variable", getClusterVariableCommand],
-	["create:cluster-variable", createClusterVariableCommand],
-	["update:cluster-variable", updateClusterVariableCommand],
-	["delete:cluster-variable", deleteClusterVariableCommand],
-	["delete:process-definition", deleteProcessDefinitionCommand],
-	["delete:resource", deleteResourceCommand],
+	[
+		"list:cluster-variable",
+		() =>
+			import("./commands/cluster-variables.ts").then(
+				(m) => m.listClusterVariablesCommand,
+			),
+	],
+	[
+		"search:cluster-variable",
+		() =>
+			import("./commands/cluster-variables.ts").then(
+				(m) => m.searchClusterVariablesCommand,
+			),
+	],
+	[
+		"get:cluster-variable",
+		() =>
+			import("./commands/cluster-variables.ts").then(
+				(m) => m.getClusterVariableCommand,
+			),
+	],
+	[
+		"create:cluster-variable",
+		() =>
+			import("./commands/cluster-variables.ts").then(
+				(m) => m.createClusterVariableCommand,
+			),
+	],
+	[
+		"update:cluster-variable",
+		() =>
+			import("./commands/cluster-variables.ts").then(
+				(m) => m.updateClusterVariableCommand,
+			),
+	],
+	[
+		"delete:cluster-variable",
+		() =>
+			import("./commands/cluster-variables.ts").then(
+				(m) => m.deleteClusterVariableCommand,
+			),
+	],
+	[
+		"delete:process-definition",
+		() =>
+			import("./commands/process-definitions.ts").then(
+				(m) => m.deleteProcessDefinitionCommand,
+			),
+	],
+	[
+		"delete:resource",
+		() =>
+			import("./commands/process-definitions.ts").then(
+				(m) => m.deleteResourceCommand,
+			),
+	],
 
 	// ── Messages ───────────────────────────────────────────────────────
-	["publish:message", publishMessageCommand],
-	["correlate:message", correlateMessageCommand],
+	[
+		"publish:message",
+		() => import("./commands/messages.ts").then((m) => m.publishMessageCommand),
+	],
+	[
+		"correlate:message",
+		() =>
+			import("./commands/messages.ts").then((m) => m.correlateMessageCommand),
+	],
 
 	// ── Secrets ────────────────────────────────────────────────────────
-	["list:secret", listSecretsCommand],
+	[
+		"list:secret",
+		() => import("./commands/secrets.ts").then((m) => m.listSecretsCommand),
+	],
 
 	// ── Topology / forms ───────────────────────────────────────────────
-	["get:form", getFormCommand],
+	[
+		"get:form",
+		() => import("./commands/forms.ts").then((m) => m.getFormCommand),
+	],
 
 	// ── Search ─────────────────────────────────────────────────────────
-	["search:process-definition", searchProcessDefinitionsCommand],
-	["search:process-instance", searchProcessInstancesCommand],
-	["search:user-task", searchUserTasksCommand],
-	["search:incident", searchIncidentsCommand],
-	["search:jobs", searchJobsCommand],
-	["search:variable", searchVariablesCommand],
-	["search:user", searchIdentityUsersCommand],
-	["search:role", searchIdentityRolesCommand],
-	["search:group", searchIdentityGroupsCommand],
-	["search:tenant", searchIdentityTenantsCommand],
-	["search:authorization", searchIdentityAuthorizationsCommand],
-	["search:mapping-rule", searchIdentityMappingRulesCommand],
-	["search:wait-state", searchWaitStatesCommand],
-	["search:element-instance", searchElementInstancesCommand],
-	["search:message-subscription", searchMessageSubscriptionsCommand],
+	[
+		"search:process-definition",
+		() =>
+			import("./commands/search.ts").then(
+				(m) => m.searchProcessDefinitionsCommand,
+			),
+	],
+	[
+		"search:process-instance",
+		() =>
+			import("./commands/search.ts").then(
+				(m) => m.searchProcessInstancesCommand,
+			),
+	],
+	[
+		"search:user-task",
+		() => import("./commands/search.ts").then((m) => m.searchUserTasksCommand),
+	],
+	[
+		"search:incident",
+		() => import("./commands/search.ts").then((m) => m.searchIncidentsCommand),
+	],
+	[
+		"search:jobs",
+		() => import("./commands/search.ts").then((m) => m.searchJobsCommand),
+	],
+	[
+		"search:variable",
+		() => import("./commands/search.ts").then((m) => m.searchVariablesCommand),
+	],
+	[
+		"search:user",
+		() =>
+			import("./commands/identity.ts").then(
+				(m) => m.searchIdentityUsersCommand,
+			),
+	],
+	[
+		"search:role",
+		() =>
+			import("./commands/identity.ts").then(
+				(m) => m.searchIdentityRolesCommand,
+			),
+	],
+	[
+		"search:group",
+		() =>
+			import("./commands/identity.ts").then(
+				(m) => m.searchIdentityGroupsCommand,
+			),
+	],
+	[
+		"search:tenant",
+		() =>
+			import("./commands/identity.ts").then(
+				(m) => m.searchIdentityTenantsCommand,
+			),
+	],
+	[
+		"search:authorization",
+		() =>
+			import("./commands/identity.ts").then(
+				(m) => m.searchIdentityAuthorizationsCommand,
+			),
+	],
+	[
+		"search:mapping-rule",
+		() =>
+			import("./commands/identity.ts").then(
+				(m) => m.searchIdentityMappingRulesCommand,
+			),
+	],
+	[
+		"search:wait-state",
+		() => import("./commands/search.ts").then((m) => m.searchWaitStatesCommand),
+	],
+	[
+		"search:element-instance",
+		() =>
+			import("./commands/search.ts").then(
+				(m) => m.searchElementInstancesCommand,
+			),
+	],
+	[
+		"search:message-subscription",
+		() =>
+			import("./commands/search.ts").then(
+				(m) => m.searchMessageSubscriptionsCommand,
+			),
+	],
 
 	// ── Identity: list ─────────────────────────────────────────────────
-	["list:user", listUsersCommand],
-	["list:role", listRolesCommand],
-	["list:group", listGroupsCommand],
-	["list:tenant", listTenantsCommand],
-	["list:authorization", listAuthorizationsCommand],
-	["list:mapping-rule", listMappingRulesCommand],
+	[
+		"list:user",
+		() => import("./commands/identity.ts").then((m) => m.listUsersCommand),
+	],
+	[
+		"list:role",
+		() => import("./commands/identity.ts").then((m) => m.listRolesCommand),
+	],
+	[
+		"list:group",
+		() => import("./commands/identity.ts").then((m) => m.listGroupsCommand),
+	],
+	[
+		"list:tenant",
+		() => import("./commands/identity.ts").then((m) => m.listTenantsCommand),
+	],
+	[
+		"list:authorization",
+		() =>
+			import("./commands/identity.ts").then((m) => m.listAuthorizationsCommand),
+	],
+	[
+		"list:mapping-rule",
+		() =>
+			import("./commands/identity.ts").then((m) => m.listMappingRulesCommand),
+	],
 
 	// ── Identity: get ──────────────────────────────────────────────────
 
 	// ── Identity: create ───────────────────────────────────────────────
-	["create:user", createIdentityUserCommand],
-	["create:role", createIdentityRoleCommand],
-	["create:group", createIdentityGroupCommand],
-	["create:tenant", createIdentityTenantCommand],
-	["create:authorization", createIdentityAuthorizationCommand],
-	["create:mapping-rule", createIdentityMappingRuleCommand],
+	[
+		"create:user",
+		() =>
+			import("./commands/identity.ts").then((m) => m.createIdentityUserCommand),
+	],
+	[
+		"create:role",
+		() =>
+			import("./commands/identity.ts").then((m) => m.createIdentityRoleCommand),
+	],
+	[
+		"create:group",
+		() =>
+			import("./commands/identity.ts").then(
+				(m) => m.createIdentityGroupCommand,
+			),
+	],
+	[
+		"create:tenant",
+		() =>
+			import("./commands/identity.ts").then(
+				(m) => m.createIdentityTenantCommand,
+			),
+	],
+	[
+		"create:authorization",
+		() =>
+			import("./commands/identity.ts").then(
+				(m) => m.createIdentityAuthorizationCommand,
+			),
+	],
+	[
+		"create:mapping-rule",
+		() =>
+			import("./commands/identity.ts").then(
+				(m) => m.createIdentityMappingRuleCommand,
+			),
+	],
 
 	// ── Identity: delete ───────────────────────────────────────────────
 
 	// ── Identity: assign / unassign ────────────────────────────────────
-	["assign:role", assignRoleCommand],
-	["assign:user", assignUserCommand],
-	["assign:group", assignGroupCommand],
-	["assign:mapping-rule", assignMappingRuleCommand],
-	["unassign:role", unassignRoleCommand],
-	["unassign:user", unassignUserCommand],
-	["unassign:group", unassignGroupCommand],
-	["unassign:mapping-rule", unassignMappingRuleCommand],
+	[
+		"assign:role",
+		() => import("./commands/identity.ts").then((m) => m.assignRoleCommand),
+	],
+	[
+		"assign:user",
+		() => import("./commands/identity.ts").then((m) => m.assignUserCommand),
+	],
+	[
+		"assign:group",
+		() => import("./commands/identity.ts").then((m) => m.assignGroupCommand),
+	],
+	[
+		"assign:mapping-rule",
+		() =>
+			import("./commands/identity.ts").then((m) => m.assignMappingRuleCommand),
+	],
+	[
+		"unassign:role",
+		() => import("./commands/identity.ts").then((m) => m.unassignRoleCommand),
+	],
+	[
+		"unassign:user",
+		() => import("./commands/identity.ts").then((m) => m.unassignUserCommand),
+	],
+	[
+		"unassign:group",
+		() => import("./commands/identity.ts").then((m) => m.unassignGroupCommand),
+	],
+	[
+		"unassign:mapping-rule",
+		() =>
+			import("./commands/identity.ts").then(
+				(m) => m.unassignMappingRuleCommand,
+			),
+	],
 	// Fallbacks for unknown resource names — preserve the canonical
 	// "Cannot (un)assign resource type: <name>" error from handleAssign.
-	["assign:", assignFallbackCommand],
-	["unassign:", unassignFallbackCommand],
+	[
+		"assign:",
+		() => import("./commands/identity.ts").then((m) => m.assignFallbackCommand),
+	],
+	[
+		"unassign:",
+		() =>
+			import("./commands/identity.ts").then((m) => m.unassignFallbackCommand),
+	],
 
 	// ── Completion ─────────────────────────────────────────────────────
 	// `completion` is resourceless in the registry; the handler branches
 	// on ctx.resource (bash / zsh / fish / install).
-	["completion:", completionCommand],
+	[
+		"completion:",
+		() => import("./commands/completion.ts").then((m) => m.completionCommand),
+	],
 
 	// ── Variables ───────────────────────────────────────────────────────
-	["set:variable", setVariableCommand],
+	[
+		"set:variable",
+		() => import("./commands/variables.ts").then((m) => m.setVariableCommand),
+	],
 
 	// ── Resourceless verbs ─────────────────────────────────────────────
-	["deploy:", deployCommand],
-	["run:", runCommand],
-	["watch:", watchCommand],
-	["open:", openAppCommand],
-	["open:operate", openAppCommand],
-	["open:tasklist", openAppCommand],
-	["open:modeler", openAppCommand],
-	["open:optimize", openAppCommand],
-	["feedback:", feedbackCommand],
-	["catalog:", catalogCommand],
-	["mcp-proxy:", mcpProxyCommand],
-	["cluster-api:", clusterApiCommand],
-	["hub:", hubCommand],
-	["extension:add", extensionAddCommand],
-	["extension:list", extensionListCommand],
-	["extension:update", extensionUpdateCommand],
-	["extension:remove", extensionRemoveCommand],
-	["extension:set-endpoint", extensionSetEndpointCommand],
-	["extension:unset-endpoint", extensionUnsetEndpointCommand],
+	[
+		"deploy:",
+		() => import("./commands/deploy.ts").then((m) => m.deployCommand),
+	],
+	["run:", () => import("./commands/run.ts").then((m) => m.runCommand)],
+	["watch:", () => import("./commands/watch.ts").then((m) => m.watchCommand)],
+	["open:", () => import("./commands/open.ts").then((m) => m.openAppCommand)],
+	[
+		"open:operate",
+		() => import("./commands/open.ts").then((m) => m.openAppCommand),
+	],
+	[
+		"open:tasklist",
+		() => import("./commands/open.ts").then((m) => m.openAppCommand),
+	],
+	[
+		"open:modeler",
+		() => import("./commands/open.ts").then((m) => m.openAppCommand),
+	],
+	[
+		"open:optimize",
+		() => import("./commands/open.ts").then((m) => m.openAppCommand),
+	],
+	[
+		"feedback:",
+		() => import("./commands/open.ts").then((m) => m.feedbackCommand),
+	],
+	[
+		"catalog:",
+		() => import("./commands/catalog.ts").then((m) => m.catalogCommand),
+	],
+	[
+		"mcp-proxy:",
+		() => import("./commands/mcp-proxy.ts").then((m) => m.mcpProxyCommand),
+	],
+	[
+		"cluster-api:",
+		() => import("./commands/cluster-api.ts").then((m) => m.clusterApiCommand),
+	],
+	["hub:", () => import("./commands/hub.ts").then((m) => m.hubCommand)],
+	[
+		"extension:add",
+		() => import("./commands/extension.ts").then((m) => m.extensionAddCommand),
+	],
+	[
+		"extension:list",
+		() => import("./commands/extension.ts").then((m) => m.extensionListCommand),
+	],
+	[
+		"extension:update",
+		() =>
+			import("./commands/extension.ts").then((m) => m.extensionUpdateCommand),
+	],
+	[
+		"extension:remove",
+		() =>
+			import("./commands/extension.ts").then((m) => m.extensionRemoveCommand),
+	],
+	[
+		"extension:set-endpoint",
+		() =>
+			import("./commands/extension.ts").then(
+				(m) => m.extensionSetEndpointCommand,
+			),
+	],
+	[
+		"extension:unset-endpoint",
+		() =>
+			import("./commands/extension.ts").then(
+				(m) => m.extensionUnsetEndpointCommand,
+			),
+	],
 
 	// ── Generated operations declared in the registry ──────────────────
-	...operationCommandEntries(),
+	...operationCommandEntries().map(
+		([key, handler]): [string, CommandLoader] => [key, async () => handler],
+	),
 ]);

@@ -24,12 +24,12 @@
  *                                          entry for hosts; nothing in
  *                                          src/ imports it)
  *   - commands/  → core, utils, services, framework, commands
- *   - src/*.ts   → anything               (composition root: index.ts,
+ *   - src/*.ts   → anything               (composition root: index.ts, cli.ts,
  *                                          command-dispatch.ts — an explicit
  *                                          allow-list, never a subdirectory)
  *
  * The unconstrained composition root is an explicit allow-list of top-level
- * `src/*.ts` files (ROOT_FILES) — currently `index.ts` and
+ * `src/*.ts` files (ROOT_FILES) — currently `index.ts`, `cli.ts` and
  * `command-dispatch.ts`. Any *other* top-level file, and any file in an
  * unrecognised *subdirectory*, fails the guard rather than silently
  * inheriting the root's "anything goes" rule. Adding a new unconstrained
@@ -87,6 +87,7 @@ const SKIP_DIRS: ReadonlySet<string> = new Set([resolve(SRC_DIR, "templates")]);
 // adding a new unconstrained root must be a deliberate edit here.
 const ROOT_FILES: ReadonlySet<string> = new Set([
 	"index.ts",
+	"cli.ts",
 	"command-dispatch.ts",
 ]);
 
