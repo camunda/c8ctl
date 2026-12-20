@@ -152,6 +152,7 @@ describe("linear scanners redact at least what the regexes did (#1513)", () => {
 		// ended: the text up to the later scheme is masked (fail closed).
 		"see http://u:p@a.example.com and ftp://x:y@b.example.com/z done":
 			"see http://***@b.example.com/z done",
+		"http://u:p@host\nhttp://v:q@host2": "http://***@host2",
 	};
 
 	for (const sample of samples) {

@@ -1158,14 +1158,12 @@ function failClosedUserinfo(
 	const shape = userinfoShape(text, token.start);
 	let last = -1;
 	if (token.at >= token.start || shape === "userinfo") {
-		// Through the last `@` before the next well-known URL that starts
-		// after a boundary: that `@` belongs to it. Any other `scheme://`
-		// (`CANARY://`) may be part of the password (fail closed).
-		const from = Math.max(token.at, token.start) + 1;
-		while (index.p < index.urls.length && index.urls[index.p] < from) index.p++;
-		const stop =
-			index.p < index.urls.length ? index.urls[index.p] : text.length;
-		last = stop > 0 ? index.prevAt[stop - 1] : -1;
+		// Through the last `@` in the text, as main's redactSecretText did.
+		// Stopping at the next well-known URL is not safe: a password may
+		// contain whitespace and `scheme://`, so a later `http://suffix@host`
+		// can be the rest of this password (`https://u:pre@fix CANARY
+		// http://suffix@host`). Masking a following URL too is the cost.
+		last = index.prevAt[text.length - 1] ?? -1;
 	}
 	if (last > token.at && last >= token.start) {
 		token.at = last;
@@ -1186,16 +1184,8 @@ function failClosedUserinfo(
 	}
 }
 
-/** Schemes that start a new URL rather than continue a password. */
-const KNOWN_URL =
-	/(?:^|[\s;,("'])(?:https?|wss?|ftps?|sftp|ssh|git|file|mailto|grpcs?|zeebe):\/\//gim;
-
 /** Precomputed lookups that keep `failClosedUserinfo` linear. */
 interface FailClosedIndex {
-	/** Starts of well-known URLs after a boundary, ascending. */
-	urls: number[];
-	/** Cursor into `urls` (tokens arrive in order). */
-	p: number;
 	/** The last `@` at or before each index, or -1. */
 	prevAt: Int32Array;
 	/** The first whitespace at or after each index, or -1. */
@@ -1217,9 +1207,7 @@ function failClosedIndex(text: string): FailClosedIndex {
 		nextSpace[k] = isSpace(c) ? k : nextSpace[k + 1];
 		nextQuery[k] = c === 63 || c === 35 ? k : nextQuery[k + 1];
 	}
-	const urls: number[] = [];
-	for (const m of text.matchAll(KNOWN_URL)) urls.push(m.index ?? 0);
-	return { urls, p: 0, prevAt, nextSpace, nextQuery };
+	return { prevAt, nextSpace, nextQuery };
 }
 
 /**

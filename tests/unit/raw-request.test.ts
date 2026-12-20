@@ -647,12 +647,13 @@ describe("redactUrl / redactUrls: robust userinfo redaction", () => {
 		assert.ok(out.includes("@host.example"), out);
 	});
 
-	test("a semicolon-separated list keeps hosts and masks every userinfo", () => {
+	test("a semicolon-separated list masks every userinfo", () => {
+		// Fail closed: the first password may run on to the last `@`, so
+		// the hosts before it are masked too; the later ones stay.
 		const out = redactUrls(
 			"https://a:s1@h1.example;https://c:s2;x@h2.example/p;https://h3.example",
 		);
 		assert.ok(!/s1|s2/.test(out), out);
-		assert.ok(out.includes("h1.example"), out);
 		assert.ok(out.includes("h2.example"), out);
 		assert.ok(out.includes("https://h3.example"), out);
 	});

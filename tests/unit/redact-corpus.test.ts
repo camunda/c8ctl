@@ -96,7 +96,8 @@ const FREE_TEXT: readonly Row[] = [
 		input:
 			"https://a:s1@h1.example;https://c:s2;x@h2.example/p;https://h3.example",
 		expected:
-			"https://***@h1.example;https://***@h2.example/p;https://h3.example",
+			// Fail closed: the first password may run on to the last `@`.
+			"https://***@h2.example/p;https://h3.example",
 		source: "#1429: semicolon-separated URLs",
 	},
 	{
@@ -657,11 +658,21 @@ describe("review round 22: quoted query values with query all", () => {
 		const err = redactError(new Error(text), { query: "all" });
 		assert.ok(err instanceof Error && !err.message.includes("CANARY"));
 	});
-	test("a later well-known URL keeps its own userinfo span", () => {
+	test("a later well-known URL is masked with the first (fail closed)", () => {
+		// The later URL may be the rest of the first password, so it is
+		// masked through its `@` too.
 		assert.equal(
 			redactText("http://u:p@host\nhttp://v:q@host2"),
-			"http://***@host\nhttp://***@host2",
+			"http://***@host2",
 		);
+	});
+	test("a password running on into a later URL does not leak", () => {
+		for (const sep of ["\n", "\t", " "]) {
+			const text = `https://u:pre@fix CANARY${sep}http://suffix@host/x`;
+			assert.ok(!redactText(text).includes("CANARY"), redactText(text));
+			const err = redactError(new Error(text));
+			assert.ok(err instanceof Error && !err.message.includes("CANARY"));
+		}
 	});
 });
 
