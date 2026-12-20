@@ -503,7 +503,10 @@ describe("Test workflow immutable automation path", () => {
 		]) {
 			assert.ok(workflow().includes(`run: ${command}`));
 		}
-		assert.equal((workflow().match(/run: npm ci/g) ?? []).length, 7);
+		// lint, typecheck, architecture, build, unit-test, coverage,
+		// integration-test and startup-bench each install dependencies.
+		assert.equal((workflow().match(/run: npm ci/g) ?? []).length, 8);
+		assert.match(job("coverage"), /name: Coverage ratchet/);
 	});
 
 	it("runs ordinary CI despite a skipped revision job and validates all automated checkouts", () => {

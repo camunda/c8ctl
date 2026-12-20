@@ -918,3 +918,181 @@ describe("credential redaction in nested causes and quoted values", () => {
 		assert.ok(kept.cause instanceof AggregateError);
 	});
 });
+
+describe("a stack frame under node_modules/@scope is not a credential", () => {
+	const SDK_FRAME =
+		"    at async request (file:///home/u/node_modules/@camunda8/orchestration-cluster-api/dist/chunk.js:798:20)";
+
+	function sdkFetchError(): TypeError {
+		const inner = Object.assign(
+			new Error("connect ECONNREFUSED 127.0.0.1:18081"),
+			{ code: "ECONNREFUSED" },
+		);
+		inner.stack = `Error: connect ECONNREFUSED 127.0.0.1:18081\n    at file:///x/node_modules/@scope/y/z.js:1:1`;
+		const outer = new TypeError("fetch failed", { cause: inner });
+		outer.stack = `TypeError: fetch failed\n    at node:internal/deps/undici:1:1\n${SDK_FRAME}`;
+		return outer;
+	}
+
+	test("redactText leaves a file: URL with a scoped package intact", () => {
+		assert.equal(redactText(SDK_FRAME), SDK_FRAME);
+	});
+
+	test("a credential URL glued to a file: URL by punctuation is masked", () => {
+		for (const sep of [";", ",", "|", ")("]) {
+			const input = `file:///tmp/node_modules/@scope/x.js${sep}https://alice:${SECRET}@host/x`;
+			const out = redactText(input);
+			assert.ok(!out.includes(SECRET), out);
+		}
+	});
+
+	test("any URL spelling glued to a file: URL is masked", () => {
+		for (const url of [
+			`https:/alice:${SECRET}@host/x`,
+			`https:alice:${SECRET}@host/x`,
+			`//alice:${SECRET}@host/x`,
+		]) {
+			const input = `file:///tmp/node_modules/@scope/x.js;${url}`;
+			assert.ok(!redactText(input).includes(SECRET), redactText(input));
+			const err = redactError(new Error(input));
+			assert.ok(err instanceof Error);
+			assert.ok(!String(err.message).includes(SECRET), err.message);
+		}
+	});
+
+	test("username-only userinfo in a file: URL authority is masked", () => {
+		for (const input of [
+			"file://CANARY@host/node_modules/@scope/x.js",
+			`file://alice:${SECRET}@host/node_modules/@scope/x.js`,
+		]) {
+			const out = redactText(input);
+			assert.ok(!out.includes("CANARY"), out);
+			assert.ok(!out.includes(SECRET), out);
+		}
+	});
+
+	test("a credential URL next to a file: URL is still masked", () => {
+		const out = redactText(
+			`${SDK_FRAME} https://alice:${SECRET}@example.com/x`,
+		);
+		assert.ok(!out.includes(SECRET), out);
+		assert.ok(out.includes("node_modules/@camunda8/"), out);
+	});
+
+	test("a file: URL query and fragment are still masked", () => {
+		const out = redactText("file:///tmp/x?q=CANARYQ#CANARYF", { query: "all" });
+		assert.ok(!out.includes("CANARYQ"), out);
+		assert.ok(!out.includes("CANARYF"), out);
+	});
+
+	test("a file: URL query stays masked when a later @ extends the token", () => {
+		for (const tail of [`${"a".repeat(300)}@host`, "x@host", " b@c"]) {
+			for (const q of ["?q=CANARY", "#CANARY"]) {
+				const input = `file:///tmp/node_modules/@scope/x.js${q}${tail.startsWith(" ") ? "" : " "}${tail}`;
+				const out = redactText(input, { query: "all" });
+				assert.ok(!out.includes("CANARY"), out);
+			}
+		}
+	});
+
+	test("an ambiguous file: authority keeps its path @ as userinfo (fail closed)", () => {
+		for (const sep of ["/", "\\"]) {
+			const input = `file://alice:123${sep}CANARY@host/x`;
+			assert.ok(!redactText(input).includes("CANARY"), input);
+			const err = new Error(`boom ${input}`);
+			const red = redactError(err);
+			assert.ok(red instanceof Error);
+			assert.ok(!red.message.includes("CANARY"), red.message);
+			assert.ok(!String(red.stack).includes("CANARY"), String(red.stack));
+		}
+	});
+
+	test("a one-letter user with a numeric password is not a drive letter", () => {
+		for (const sep of ["/", "\\"]) {
+			const input = `file://u:123${sep}CANARY@host/x`;
+			assert.ok(!redactText(input).includes("CANARY"), input);
+			const red = redactError(new Error(`boom ${input}`));
+			assert.ok(red instanceof Error);
+			assert.ok(!red.message.includes("CANARY"), red.message);
+			assert.ok(!String(red.stack).includes("CANARY"), String(red.stack));
+		}
+	});
+
+	test("a Windows drive-letter file: URL path @ is not a credential", () => {
+		const out = redactText("file://C:/x/node_modules/@scope/x.js");
+		assert.ok(out.includes("@scope/x.js"), out);
+	});
+
+	test("a drive-letter file: URL keeps its whole path with query: all", () => {
+		for (const opts of [{}, { query: "all" as const }]) {
+			const out = redactText("file://C:/x/node_modules/@scope/x.js", opts);
+			assert.strictEqual(out, "file://C:/x/node_modules/@scope/x.js");
+		}
+	});
+
+	test("a file: URL query @ does not unmask its suffix with query: all", () => {
+		for (const input of [
+			"file://u@host/x?q=prefix@CANARYQ",
+			"file:///x?q=prefix@CANARYQ",
+		]) {
+			const out = redactText(input, { query: "all" });
+			assert.ok(!out.includes("CANARYQ"), out);
+			assert.ok(!out.includes("prefix"), out);
+		}
+	});
+
+	test("an ambiguous file: authority is not cut at a nested URL", () => {
+		for (const input of [
+			"file://u:123/CANARYN://suffix@host/x",
+			"file://u:123/CANARYN//suffix@host/x",
+		]) {
+			assert.ok(!redactText(input).includes("CANARYN"), input);
+			const err = redactError(new Error(input));
+			assert.ok(err instanceof Error);
+			assert.ok(!String(err.message).includes("CANARYN"), err.message);
+			assert.ok(!String(err.stack).includes("CANARYN"), err.stack);
+		}
+	});
+
+	test("userinfo in a file: URL authority is still masked", () => {
+		const out = redactText(`file://alice:${SECRET}@host/node_modules/@s/x.js`);
+		assert.ok(!out.includes(SECRET), out);
+	});
+
+	test("redactError masks userinfo of a rejected file: URL", () => {
+		let thrown: unknown;
+		try {
+			new Request(`file://alice:${SECRET}@host/x`);
+		} catch (e) {
+			thrown = e;
+		}
+		const kept = redactError(thrown);
+		assert.ok(
+			!String(kept instanceof Error ? kept.message : kept).includes(SECRET),
+		);
+		assert.ok(!inspect(kept, { depth: null }).includes(SECRET));
+	});
+
+	test("classifyClusterError keeps the clean cause chain and its stack", () => {
+		const err = classifyClusterError(sdkFetchError());
+		assert.equal(err.code, "connection-failed");
+		assert.ok(err.cause instanceof Error);
+		assert.equal(err.cause.message, "fetch failed");
+		assert.ok(String(err.cause.stack).includes(SDK_FRAME.trim()));
+		assert.ok(err.cause.cause instanceof Error);
+		assert.equal(
+			err.cause.cause.message,
+			"connect ECONNREFUSED 127.0.0.1:18081",
+		);
+		assertSafeCause(err.cause);
+		const shown = inspect(err, { depth: null });
+		assert.match(shown, /\[cause\]: Error: connect ECONNREFUSED/);
+	});
+
+	test("redactError keeps the cause of a deploy-style error", () => {
+		const kept = redactError(sdkFetchError());
+		assert.ok(kept instanceof Error);
+		assert.ok(kept.cause instanceof Error);
+		assert.ok(String(kept.stack).includes("node_modules/@camunda8/"));
+	});
+});

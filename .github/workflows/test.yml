@@ -338,6 +338,63 @@ jobs:
         env:
           C8CTL_TEST_SHARD: ${{ matrix.shard }}
 
+  # Coverage ratchet: one full, unsharded unit run with Node's
+  # coverage; fails if a file's line coverage drops below
+  # tests/unit/coverage-baseline.json. The lcov report is uploaded so the
+  # baseline can be refreshed from it (`scripts/coverage-ratchet.ts --from`).
+  coverage:
+    name: Coverage ratchet
+    needs: [agentic-revision, lint, typecheck, build]
+    if: ${{ !cancelled() && needs.lint.result == 'success' && needs.typecheck.result == 'success' && needs.build.result == 'success' && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
+          persist-credentials: false
+
+      # The ratchet runs every unit test, including the scenario coverage
+      # guard, which compares with the base branch (as in unit-test).
+      - name: Fetch base branch
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref || 'main' }}
+        run: |
+          base="${BASE_REF#refs/heads/}"
+          git fetch --no-tags --depth=1 origin "+refs/heads/${base}:refs/remotes/origin/${base}"
+          echo "C8CTL_COVERAGE_BASE=${base}" >> "$GITHUB_ENV"
+
+      - name: Setup Node.js (from .nvmrc)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
+      - name: Check coverage against the baseline
+        run: node --experimental-strip-types scripts/coverage-ratchet.ts --lcov-out "${{ runner.temp }}/lcov.info"
+
+      - name: Upload lcov report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-lcov
+          path: ${{ runner.temp }}/lcov.info
+          if-no-files-found: ignore
+          retention-days: 7
+
   integration-test:
     name: Integration Test (Node ${{ matrix.node }} / Camunda ${{ matrix.camunda }} / ${{ matrix.os }} / shard ${{ matrix.shard }})
     needs: [agentic-revision, build]
@@ -577,7 +634,7 @@ jobs:
   test-gate:
     name: Tests passed
     if: always()
-    needs: [lint, typecheck, architecture, build, unit-oses, unit-test, integration-test, startup-bench]
+    needs: [lint, typecheck, architecture, build, unit-oses, unit-test, coverage, integration-test, startup-bench]
     runs-on: ubuntu-latest
     permissions: {}
     steps:
