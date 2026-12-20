@@ -195,22 +195,35 @@ export async function c8WithOptions(
 					},
 					options,
 				);
-	return retryOnStripperCrash(run);
+	return retryOnStripperCrash(run, stripperCrashRetries(CLI));
 }
 
 /** How often a run that hit {@link isTypeStripperCrash} is started again. */
 export const STRIPPER_CRASH_RETRIES = 2;
 
 /**
- * Run `run`, and start it again (at most {@link STRIPPER_CRASH_RETRIES}
- * times) while it ends in {@link isTypeStripperCrash}. A success or any other
- * failure is returned as is.
+ * How often a child started from `entry` may be restarted after a stripper
+ * crash. Only the TypeScript sources: the diagnostics preload marks the end
+ * of `src/cli.ts` evaluation, and nothing marks it for the compiled
+ * `dist/cli.js`, so a crash in a later TypeScript import (e.g. a plugin) of
+ * a compiled run could be mistaken for one before the CLI started and replay
+ * an invocation that already had side effects.
+ */
+export function stripperCrashRetries(entry: string): number {
+	return entry === SRC_CLI ? STRIPPER_CRASH_RETRIES : 0;
+}
+
+/**
+ * Run `run`, and start it again (at most `retries` times) while it ends in
+ * {@link isTypeStripperCrash}. A success or any other failure is returned as
+ * is.
  */
 export async function retryOnStripperCrash(
 	run: () => Promise<SpawnResult>,
+	retries: number = STRIPPER_CRASH_RETRIES,
 ): Promise<SpawnResult> {
 	let result = await run();
-	for (let retry = 0; retry < STRIPPER_CRASH_RETRIES; retry++) {
+	for (let retry = 0; retry < retries; retry++) {
 		if (!isTypeStripperCrash(result)) break;
 		result = await run();
 	}

@@ -13,10 +13,12 @@ import { after, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import {
 	c8WithOptions,
+	cliEntry,
 	isTypeStripperCrash,
 	retryOnStripperCrash,
 	STRIPPER_CRASH_BEFORE_CLI,
 	STRIPPER_CRASH_RETRIES,
+	stripperCrashRetries,
 } from "../utils/cli.ts";
 import type { SpawnResult } from "../utils/spawn.ts";
 
@@ -120,6 +122,24 @@ describe("retryOnStripperCrash", () => {
 		const { run, calls } = sequence(result(crashStderr), ok, ok);
 		assert.strictEqual(await retryOnStripperCrash(run), ok);
 		assert.strictEqual(calls(), 2);
+	});
+
+	test("does not restart when retries are off", async () => {
+		const { run, calls } = sequence(result(crashStderr), result("", 0));
+		assert.strictEqual(
+			(await retryOnStripperCrash(run, 0)).stderr,
+			crashStderr,
+		);
+		assert.strictEqual(calls(), 1);
+	});
+
+	test("restarts only runs of the TypeScript sources", () => {
+		const src = cliEntry({ C8CTL_TEST_CLI: "src" });
+		const dist = cliEntry({ C8CTL_TEST_CLI: "dist" });
+		assert.strictEqual(stripperCrashRetries(src), STRIPPER_CRASH_RETRIES);
+		// Nothing marks the end of dist/cli.js, so a crash cannot be placed
+		// before the CLI started: never replay a compiled run.
+		assert.strictEqual(stripperCrashRetries(dist), 0);
 	});
 
 	test("stops at a failure that is not the crash", async () => {
