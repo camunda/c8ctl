@@ -58,6 +58,28 @@ export function createSdkStderrLogTransport(
 			}),
 		),
 	];
+	// A telemetry formatter may cut an address at a `?`, `#`, `=` or `&`
+	// that sits inside its password (`user:pw?part=v@host` prints as
+	// `user:pw?part`). Such a cut carries no `@`, so the shared redactor
+	// skips it: map every cut of a credential address (one with `@`) that
+	// falls before its last `@` to the address's redacted form.
+	const derived = [
+		...new Set(
+			known.flatMap((u) => {
+				const t = u.trim();
+				const at = t.lastIndexOf("@");
+				if (at < 0) return [];
+				const cuts: string[] = [];
+				for (let i = 0; i < at; i++) {
+					if ("?#=&".includes(t[i]) && i > 0) cuts.push(t.slice(0, i));
+				}
+				cuts.push(t.slice(0, at));
+				return cuts.filter((c) => c.includes(":"));
+			}),
+		),
+	].sort((a, b) => b.length - a.length);
+	const maskDerived = (text: string): string =>
+		derived.reduce((acc, cut) => acc.split(cut).join("***"), text);
 	return (evt) => {
 		const tag = `[camunda-sdk][${evt.level}]${evt.scope ? `[${evt.scope}]` : ""}`;
 		const options = { knownUrls: spellings, query: "all" } as const;
@@ -66,9 +88,13 @@ export function createSdkStderrLogTransport(
 				? evt.args
 				: [`${evt.code}:`, ...evt.args, evt.data ?? ""];
 		const parts = raw.map((p) =>
-			p !== null && typeof p === "object" ? redactJson(p, options) : p,
+			p !== null && typeof p === "object"
+				? redactJson(p, options)
+				: typeof p === "string"
+					? maskDerived(p)
+					: p,
 		);
-		const line = redactText(format(tag, ...parts), options);
+		const line = redactText(maskDerived(format(tag, ...parts)), options);
 		process.stderr.write(`${line}\n`);
 	};
 }
