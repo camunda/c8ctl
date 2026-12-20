@@ -1,7 +1,7 @@
 /**
  * `pathEntryExists` decides whether a missing profiles.json is really absent
  * (seed it) or present but unreadable (refuse to seed). A transient `lstat`
- * failure must not turn an absent file into "exists" (camunda/c8ctl#1588).
+ * failure must not turn an absent file into "exists".
  */
 
 import assert from "node:assert";
@@ -43,13 +43,23 @@ describe("pathEntryExists", () => {
 
 	test("a transient EPERM before ENOENT is retried and reports absence", () => {
 		const { lstat, calls } = lstatThrowing(["EPERM", "EBUSY"], false);
-		assert.strictEqual(pathEntryExists("p", lstat, noPause), false);
+		const pauses: number[] = [];
+		const recordPause = (ms: number) => {
+			pauses.push(ms);
+		};
+		assert.strictEqual(pathEntryExists("p", lstat, recordPause), false);
 		assert.strictEqual(calls(), 3);
+		assert.deepStrictEqual(pauses, [20, 20]);
 	});
 
 	test("a persistent failure counts as present", () => {
 		const { lstat, calls } = lstatThrowing(Array(10).fill("EACCES"), false);
-		assert.strictEqual(pathEntryExists("p", lstat, noPause), true);
+		const pauses: number[] = [];
+		const recordPause = (ms: number) => {
+			pauses.push(ms);
+		};
+		assert.strictEqual(pathEntryExists("p", lstat, recordPause), true);
 		assert.strictEqual(calls(), 5);
+		assert.deepStrictEqual(pauses, [20, 20, 20, 20]);
 	});
 });

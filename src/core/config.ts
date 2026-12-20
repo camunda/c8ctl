@@ -872,7 +872,7 @@ const LSTAT_RETRY_MS = 20;
  * (an antivirus scanning a freshly created data directory) briefly makes
  * `lstat` of an absent file fail with EPERM or EBUSY. Taken at face value,
  * that reported a never-created profiles.json as "exists but unreadable" and
- * skipped seeding with a warning (camunda/c8ctl#1588). So re-stat a few
+ * skipped seeding with a warning. So re-stat a few
  * times before concluding; a persistent failure still counts as present.
  */
 export function pathEntryExists(
