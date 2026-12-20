@@ -110,10 +110,10 @@ describe("invalid-spec errors are sanitized", () => {
 			assert.ok(error instanceof C8ctlError);
 			assert.doesNotMatch(error.message, CTRL);
 			// --verbose prints the cause too: it is sanitized as well.
-			assert.doesNotMatch(
-				JSON.stringify(error.cause ?? null),
-				/\\u001b|\\u0007/,
-			);
+			const cause = error.cause;
+			assert.ok(cause instanceof Error, "expected the parser error as cause");
+			assert.doesNotMatch(cause.message, CTRL);
+			assert.doesNotMatch(cause.stack ?? "", CTRL);
 			return;
 		}
 		assert.fail("expected an invalid-spec error");
