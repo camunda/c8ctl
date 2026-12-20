@@ -5,7 +5,10 @@
 
 import assert from "node:assert";
 import { describe, test } from "node:test";
-import { inlineRequestBodySchemas } from "../../src/utils/command-local/spec-metadata-docs.ts";
+import {
+	inlineRequestBodySchemas,
+	withSpecMetadataDocs,
+} from "../../src/utils/command-local/spec-metadata-docs.ts";
 
 function specWith(content: Record<string, unknown>): unknown {
 	return {
@@ -102,5 +105,56 @@ describe("inlineRequestBodySchemas", () => {
 		});
 		assert.strictEqual(bodies.get("put_/y/{id}"), json);
 		assert.strictEqual(bodies.size, 1);
+	});
+});
+
+describe("withSpecMetadataDocs", () => {
+	test("uses the inline application/json body over a referenced vendor body", () => {
+		const spec = {
+			paths: {
+				"/x": {
+					post: {
+						operationId: "op",
+						requestBody: {
+							content: {
+								"application/json": {
+									schema: {
+										type: "object",
+										properties: { real: { type: "string" } },
+									},
+								},
+								"application/vnd.widgets+json": {
+									schema: { $ref: "#/components/schemas/Vendor" },
+								},
+							},
+						},
+					},
+				},
+			},
+			components: {
+				schemas: {
+					Vendor: { type: "object", properties: { other: { type: "string" } } },
+				},
+			},
+		};
+		const [op] = withSpecMetadataDocs(
+			[
+				{
+					operationId: "op",
+					path: "/x",
+					method: "POST",
+					eventuallyConsistent: false,
+					hasRequestBody: true,
+					queryParams: [],
+					optionalTenantIdInBody: false,
+					optionalTenantIdsInBody: false,
+					requestBodySchemaRef: "Vendor",
+				},
+			],
+			spec.components.schemas,
+			spec,
+		);
+		const names = (op.requestBodyFields ?? []).map((f) => f.name);
+		assert.deepStrictEqual(names, ["real"]);
 	});
 });

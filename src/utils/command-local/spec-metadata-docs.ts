@@ -122,13 +122,16 @@ function operationDocs(
 		: unionRefs.length > 0
 			? { oneOf: unionRefs.map(schemaRef) }
 			: undefined;
-	const inlineBody =
-		bodySchema === undefined ? inline?.bodies.get(op.operationId) : undefined;
-	const requestBodyFields = bodySchema
-		? schemaFields(doc, bodySchema, [], 0)
-		: inline && inlineBody
+	// The bundler picks the first media type with a component `$ref`, even
+	// when `application/json` (what requests send) is inline. The raw spec's
+	// JSON schema wins whenever it is available.
+	const inlineBody = inline?.bodies.get(op.operationId);
+	const requestBodyFields =
+		inline && inlineBody
 			? schemaFields(inline.spec, inlineBody, [], 0)
-			: undefined;
+			: bodySchema
+				? schemaFields(doc, bodySchema, [], 0)
+				: undefined;
 	let response: ApiResponseShape | undefined;
 	if (op.successResponseSchemaRef) {
 		const ref = schemaRef(op.successResponseSchemaRef);
