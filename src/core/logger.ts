@@ -5,7 +5,7 @@
 
 import { isC8ctlError } from "./c8ctl-error.ts";
 import { resolveEnvBaseUrl } from "./env-address.ts";
-import { redactUrl } from "./redact.ts";
+import { redactUrl, sanitizeTerminalText } from "./redact.ts";
 import { c8ctl } from "./runtime.ts";
 
 export type OutputMode = "text" | "json";
@@ -382,13 +382,15 @@ export class Logger {
 
 	error(message: string, error?: Error, options: { code?: string } = {}): void {
 		if (this.mode === "text") {
-			this._writeError(`✗ ${message}`);
+			// Error text can carry server or spec text: never print control
+			// sequences to the terminal.
+			this._writeError(`✗ ${sanitizeTerminalText(message)}`);
 			if (error) {
 				const urlInfo =
 					isNetworkError(error) && c8ctl.resolvedBaseUrl
 						? ` (${redactUrl(c8ctl.resolvedBaseUrl)})`
 						: "";
-				this._writeError(`  ${error.message}${urlInfo}`);
+				this._writeError(`  ${sanitizeTerminalText(error.message)}${urlInfo}`);
 			}
 			const hint = getLocalClusterHint(error);
 			if (hint) {

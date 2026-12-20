@@ -379,6 +379,21 @@ spec, `c8 extension add <name> --spec /<path> --profile <profile>` adds a
 profile-relative extension whose requests go to that profile's host with its
 credentials.
 
+### manual: control sequences in server and spec errors are stripped
+
+```sh
+c8 extension add evil --spec ./evil.yaml
+```
+
+Serve the extension's API from a local server whose error responses (reason
+phrase, `application/problem+json` detail, or plain body) contain terminal
+control sequences such as OSC 52 (`ESC ]52;c;...BEL`) or OSC 0 (a window
+title), and call one of its commands. The error printed to stderr shows the
+readable text with the control sequences removed: the terminal title and
+clipboard do not change. A spec file whose YAML quotes such a sequence on a
+bad line fails `extension add` with a readable `invalid-spec` error, also with
+`--verbose`.
+
 ## Phase 4: remove
 
 ### remove without a name fails
