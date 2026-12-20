@@ -59,6 +59,7 @@
 	"tests/unit/tree-watch.test.ts": 2,
 	"tests/unit/unwritable-data-dir.test.ts": 14,
 	"tests/unit/update-check-cli.test.ts": 1,
+	"tests/unit/watch-control-chars.test.ts": 2,
 	"tests/unit/watch-deploy-resources.test.ts": 16,
 	"tests/unit/watch-nameless-events.test.ts": 4,
 	"tests/unit/watch-replace-save.test.ts": 1,
