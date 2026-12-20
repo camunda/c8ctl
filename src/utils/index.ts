@@ -30,6 +30,7 @@ export * from "./shared/deploy-resolution.ts";
 export * from "./shared/deploy-resource-selection.ts";
 export * from "./shared/ignore.ts";
 export * from "./shared/media-type.ts";
+export * from "./shared/native-brace-expansion.ts";
 export * from "./shared/npm-exec.ts";
 export * from "./shared/openapi-schema.ts";
 export * from "./shared/resource-extensions.ts";
