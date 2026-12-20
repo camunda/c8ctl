@@ -418,6 +418,14 @@ describe("redaction corpus: errors and causes (rule 3)", () => {
 
 describe("redaction corpus: review findings on https://github.com/camunda/c8ctl/pull/1543", () => {
 	const leaks = [
+		// Review round 22: user:password at EOF, across a removed line break
+		// past the lookahead, and through scheme-like password segments.
+		"failed: https://u:CANARY",
+		"failed: https://u:CANARY/path",
+		`https://u:pre@fix CANARY${"x".repeat(300)} \nsuffix@host.example/x`,
+		"https://u:pre@fix CANARY://suffix@host.example/x",
+		"https://u:pre@fix;CANARY://suffix@host.example/x",
+		"https://u:pre@fix,CANARY://suffix@host.example/x",
 		// Review round 21: every later `@` on the line may end the userinfo.
 		"https://pre@part/with one@mid CANARY@host/x",
 		`https://u:pre@fix CANARY ${"a ".repeat(140)}suffix@host/x`,
@@ -639,4 +647,19 @@ describe("review round 20 fail-open variants", () => {
 			assert.ok(!out.includes("CANARY"), out);
 		});
 	}
+});
+
+describe("review round 22: quoted query values with query all", () => {
+	test("a quoted query value is masked through its closing quote", () => {
+		const text = 'failed: https://host/x?q="prefix CANARY"';
+		assert.ok(!redactText(text, { query: "all" }).includes("CANARY"));
+		const err = redactError(new Error(text), { query: "all" });
+		assert.ok(err instanceof Error && !err.message.includes("CANARY"));
+	});
+	test("a later well-known URL keeps its own userinfo span", () => {
+		assert.equal(
+			redactText("http://u:p@host\nhttp://v:q@host2"),
+			"http://***@host\nhttp://***@host2",
+		);
+	});
 });

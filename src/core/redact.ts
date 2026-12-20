@@ -1081,6 +1081,121 @@ function replaceKnownUrls(text: string, knownUrls: readonly string[]): string {
 }
 
 /**
+ * The last fail-closed net over a URL token, independent of the tokenizer's
+ * heuristic boundaries (whitespace budgets, removed line breaks,
+ * scheme-like password segments). A password may contain `@`, `:`, `/`,
+ * whitespace, line breaks and `scheme://`, so once the authority is a
+ * credential candidate no boundary is trusted:
+ * - userinfo (an `@` in the token, or a `user:password` shape) is masked
+ *   through the last `@` in the text;
+ * - a `user:password` shape with no `@` after it is masked as a whole,
+ *   also at the end of the text.
+ * At worst some prose after a credential URL is masked too.
+ */
+function failClosedUserinfo(
+	text: string,
+	token: UrlToken,
+	index: FailClosedIndex,
+): void {
+	// A token cut at a nested `scheme://` (`a://b://u:p@host`) leaves the
+	// userinfo to the URL that follows.
+	if (token.at < token.start && text.startsWith("://", token.end)) return;
+	const shape = userinfoShape(text, token.start);
+	let last = -1;
+	if (token.at >= token.start || shape === "userinfo") {
+		// Through the last `@` before the next well-known URL that starts
+		// after a boundary: that `@` belongs to it. Any other `scheme://`
+		// (`CANARY://`) may be part of the password (fail closed).
+		const from = Math.max(token.at, token.start) + 1;
+		while (index.p < index.urls.length && index.urls[index.p] < from) index.p++;
+		const stop =
+			index.p < index.urls.length ? index.urls[index.p] : text.length;
+		last = stop > 0 ? index.prevAt[stop - 1] : -1;
+	}
+	if (last > token.at && last >= token.start) {
+		token.at = last;
+		const ws = index.nextSpace[last + 1];
+		const end = ws < 0 ? text.length : ws;
+		if (end > token.end) token.end = end;
+		const q = index.nextQuery[last + 1];
+		token.query = q >= 0 && q < token.end ? q : -1;
+		return;
+	}
+	if (token.at < token.start && shape === "userinfo") {
+		// No `@` follows: the whole authority may be `user:password`.
+		let end = token.start;
+		while (
+			end < token.end &&
+			!"/\\?#".includes(text[end]) &&
+			!isSpace(text.charCodeAt(end))
+		)
+			end++;
+		if (end > token.start) token.at = end;
+	}
+}
+
+/** Schemes that start a new URL rather than continue a password. */
+const KNOWN_URL =
+	/(?:^|[\s;,("'])(?:https?|wss?|ftps?|sftp|ssh|git|file|mailto|grpcs?|zeebe):\/\//gim;
+
+/** Precomputed lookups that keep `failClosedUserinfo` linear. */
+interface FailClosedIndex {
+	/** Starts of well-known URLs after a boundary, ascending. */
+	urls: number[];
+	/** Cursor into `urls` (tokens arrive in order). */
+	p: number;
+	/** The last `@` at or before each index, or -1. */
+	prevAt: Int32Array;
+	/** The first whitespace at or after each index, or -1. */
+	nextSpace: Int32Array;
+	/** The first `?` or `#` at or after each index, or -1. */
+	nextQuery: Int32Array;
+}
+
+function failClosedIndex(text: string): FailClosedIndex {
+	const n = text.length;
+	const prevAt = new Int32Array(n + 1).fill(-1);
+	for (let k = 0; k < n; k++) {
+		prevAt[k] = text.charCodeAt(k) === 64 ? k : k > 0 ? prevAt[k - 1] : -1;
+	}
+	const nextSpace = new Int32Array(n + 1).fill(-1);
+	const nextQuery = new Int32Array(n + 1).fill(-1);
+	for (let k = n - 1; k >= 0; k--) {
+		const c = text.charCodeAt(k);
+		nextSpace[k] = isSpace(c) ? k : nextSpace[k + 1];
+		nextQuery[k] = c === 63 || c === 35 ? k : nextQuery[k + 1];
+	}
+	const urls: number[] = [];
+	for (const m of text.matchAll(KNOWN_URL)) urls.push(m.index ?? 0);
+	return { urls, p: 0, prevAt, nextSpace, nextQuery };
+}
+
+/**
+ * With `query: "all"`, a query value that opens a quote (`?q="a b"`) runs to
+ * its closing quote (or the end of the line), so no part of the quoted
+ * value stays visible past whitespace.
+ */
+function extendQuotedQuery(text: string, token: UrlToken): void {
+	if (token.query < 0) return;
+	let open = -1;
+	for (let j = token.query + 1; j < token.end; j++) {
+		const c = text.charCodeAt(j);
+		if (open < 0 && (c === 34 || c === 39)) open = c;
+		else if (open >= 0 && c === open) open = -1;
+	}
+	if (open < 0) return;
+	let end = token.end;
+	while (
+		end < text.length &&
+		text.charCodeAt(end) !== open &&
+		text.charCodeAt(end) !== 10 &&
+		text.charCodeAt(end) !== 13
+	)
+		end++;
+	token.end = end;
+}
+
+/**
  * Free text with every credential it may carry redacted (rule 2): terminal
  * control sequences stripped first, then known URLs, the userinfo of every
  * URL (`scheme://***@host`), credential-like assignments
@@ -1097,7 +1212,10 @@ export function redactText(
 	);
 	const spans: RedactionSpan[] = [];
 	const queries: Array<{ start: number; end: number }> = [];
+	const index = failClosedIndex(clean);
 	for (const token of urlTokens(clean)) {
+		failClosedUserinfo(clean, token, index);
+		if (options.query === "all") extendQuotedQuery(clean, token);
 		if (token.query >= 0) queries.push({ start: token.query, end: token.end });
 		if (token.at >= token.start) {
 			spans.push({ start: token.start, end: token.at, replacement: "***" });
