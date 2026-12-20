@@ -221,6 +221,25 @@ describe("deployResources: brace groups with ambiguous classes prune precisely",
 		}
 	});
 
+	test("a range group never prunes a folder selection uses", () => {
+		for (const [pattern, file] of [
+			["resources/{Z..a}/[{}]/main.bpmn", "resources/{/main.bpmn"],
+			["resources/[{}]/{1..3}/main.bpmn", "resources/{/{1..3}/main.bpmn"],
+		]) {
+			const selector = compileDeployResources([pattern]);
+			if (!selector.selects(file)) continue;
+			const parts = file.split("/").slice(0, -1);
+			for (let i = 1; i <= parts.length; i++) {
+				const folder = parts.slice(0, i).join("/");
+				assert.ok(selector.couldSelectUnder(folder), `${pattern}: ${folder}`);
+				assert.ok(
+					selector.provablySelectsUnder(folder),
+					`${pattern}: ${folder}`,
+				);
+			}
+		}
+	});
+
 	test("braces across two classes split as the matcher splits them", () => {
 		// The matcher reads `[{]a,b[}]` as the group `{]a,b[}`: the classes
 		// `[]a]` and `[b[]`.

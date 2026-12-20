@@ -576,6 +576,14 @@ function splitGroupStart(glob: string): number {
 	return -1;
 }
 
+const RANGE_GROUP =
+	/\{(?:-?\d+\.\.-?\d+(?:\.\.-?\d+)?|[^{}]\.\.[^{}](?:\.\.-?\d+)?)\}/;
+
+/** Whether a glob still holds a numeric or alphabetic range group. */
+function hasRangeGroup(glob: string): boolean {
+	return RANGE_GROUP.test(glob);
+}
+
 /**
  * Whether a brace-expanded glob could match a path strictly below the
  * folder `dirSegments`.
@@ -588,6 +596,12 @@ function globReachesBelow(
 		// A group that still spans a `/` (an extglob such as `@(a/b|c)`)
 		// can't be checked segment by segment: assume it can reach.
 		hasSplitGroup(glob) ||
+		// A native alternative keeps range groups (`{1..3}`) as written;
+		// the matcher expands them over the whole pattern, where a range
+		// can yield an empty or separator alternative and a literal range
+		// text can select a folder. Segment checks can't follow that, so
+		// assume it can reach (fail open toward traversal, never prune).
+		(native && hasRangeGroup(glob)) ||
 		// Empty (`a//b`) and `.` (`a/./b`) segments are dropped, as the
 		// native matcher collapses them. Dropping more than the matcher
 		// does only makes the answer more conservative.
