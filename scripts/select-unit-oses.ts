@@ -100,7 +100,7 @@ export const PLATFORM_SENSITIVE_TEST_STEMS: readonly string[] = [
 	"open.test",
 	"open-",
 	"c8ignore",
-	// deployResources glob selection and its brace-expansion bound (#1582)
+	// deployResources glob selection and its brace-expansion bound
 	"deploy-resources",
 ];
 

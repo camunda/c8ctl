@@ -4,7 +4,7 @@
  * the integration tests. These unit tests run it, and the brace-expansion
  * bound end to end, on every unit-test OS (Linux, macOS and Windows), so a
  * platform difference in how the CLI walks a project and matches its
- * `deployResources` globs is found before a change reaches `main` (#1582).
+ * `deployResources` globs is found before a change reaches `main`.
  *
  * `c8ignore-nested-posix.test.ts` (selection against `git check-ignore`) and
  * `deploy-resources-brace-bound.test.ts` (the bound on `expandBraces`) run on
