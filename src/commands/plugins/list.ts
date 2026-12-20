@@ -7,6 +7,7 @@ import { join } from "node:path";
 import {
 	ensurePluginsDir,
 	handleCommandError,
+	redactText,
 	sortTableData,
 } from "../../core/index.ts";
 import {
@@ -19,7 +20,7 @@ import {
 import { parseBetween } from "../../utils/index.ts";
 import {
 	notAPluginMessage,
-	redactPluginSource,
+	pluginSourceUrlSpellings,
 	scanInstalledPlugins,
 	stripVersionSuffix,
 } from "../helpers/plugin-helpers.ts";
@@ -105,7 +106,9 @@ export const listPluginsCommand = defineCommand(
 					Name: plugin.name,
 					Version: installedVersion ?? sourceVersion ?? "Unknown",
 					Status: installStatus,
-					Source: redactPluginSource(plugin.source, plugin.source),
+					Source: redactText(plugin.source, {
+						knownUrls: pluginSourceUrlSpellings(plugin.source),
+					}),
 					"Installed At": new Date(plugin.installedAt).toLocaleString(),
 				});
 

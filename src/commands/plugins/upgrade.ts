@@ -1,4 +1,8 @@
-import { ensurePluginsDir, handleCommandError } from "../../core/index.ts";
+import {
+	ensurePluginsDir,
+	handleCommandError,
+	redactText,
+} from "../../core/index.ts";
 import {
 	addPluginToRegistry,
 	clearLoadedPlugins,
@@ -12,7 +16,7 @@ import {
 	assertHostCompatible,
 	assertNoUnknownSourcePlugins,
 	isFileSource,
-	redactPluginSource,
+	pluginSourceUrlSpellings,
 	resolveInstallTarget,
 	STORE_NPM_FLAGS,
 	stripVersionSuffix,
@@ -58,10 +62,13 @@ export const upgradePluginCommand = defineCommand(
 		// Versioned upgrade needs to respect source type
 		// File-based plugins do not have a version selector in npm install syntax
 		if (version && isFileSource(source)) {
-			logger.info(`Plugin source is: ${redactPluginSource(source, source)}`, {
-				essential: true,
-				stream: "stderr",
-			});
+			logger.info(
+				`Plugin source is: ${redactText(source, { knownUrls: pluginSourceUrlSpellings(source) })}`,
+				{
+					essential: true,
+					stream: "stderr",
+				},
+			);
 			logger.info(
 				'Use "c8ctl load plugin --from <file-url>" after checking out the desired plugin version in your local source directory',
 				{ essential: true, stream: "stderr" },
@@ -107,9 +114,9 @@ export const upgradePluginCommand = defineCommand(
 				// npm's `Command failed: npm install <source>` quotes the raw
 				// registered source, which may carry credentials (#1438).
 				throw new Error(
-					redactPluginSource(
+					redactText(
 						npmError instanceof Error ? npmError.message : String(npmError),
-						installTarget,
+						{ knownUrls: pluginSourceUrlSpellings(installTarget) },
 					),
 				);
 			}

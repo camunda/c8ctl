@@ -23,7 +23,6 @@ import {
 	getLogger,
 	isRecord,
 	type Logger,
-	redactText,
 	SilentError,
 } from "../../core/index.ts";
 import {
@@ -1997,17 +1996,14 @@ export function assertNoUnknownSourcePlugins(
 }
 
 /**
- * Redact `text` that may quote a registered plugin `source`. A URL source is
- * matched as a known URL (verbatim, npm-install-spec and JSON-escaped
- * spellings), so a query value with spaces (`?auth=Bearer x`) is masked as a
- * whole; the free-text tokenizer then covers everything else (#1438).
+ * The spellings under which a registered plugin `source` URL can appear in
+ * output (verbatim, npm-install-spec and JSON-escaped), passed to core
+ * `redactText` as `knownUrls` so a query value with spaces (`?auth=Bearer x`)
+ * is masked as a whole; the free-text tokenizer covers everything else
+ * (#1438). A non-URL source has no known spellings.
  */
-export function redactPluginSource(text: string, source: string): string {
-	if (!isAcceptedUrl(source)) return redactText(text);
+export function pluginSourceUrlSpellings(source: string): string[] {
+	if (!isAcceptedUrl(source)) return [];
 	const known = [source, toNpmInstallSpec(source)];
-	const spellings = [
-		...known,
-		...known.map((u) => JSON.stringify(u).slice(1, -1)),
-	];
-	return redactText(text, { knownUrls: spellings });
+	return [...known, ...known.map((u) => JSON.stringify(u).slice(1, -1))];
 }

@@ -4,7 +4,11 @@
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { ensurePluginsDir, handleCommandError } from "../../core/index.ts";
+import {
+	ensurePluginsDir,
+	handleCommandError,
+	redactText,
+} from "../../core/index.ts";
 import {
 	defineCommand,
 	getRegisteredPlugins,
@@ -15,7 +19,7 @@ import {
 	adoptLimboPlugin,
 	assertNoUnknownSourcePlugins,
 	NotAPluginError,
-	redactPluginSource,
+	pluginSourceUrlSpellings,
 	STORE_NPM_FLAGS,
 	scanInstalledPlugins,
 	stripVersionSuffix,
@@ -57,7 +61,7 @@ export const syncPluginsCommand = defineCommand(
 		logger.info(`Found ${registeredPlugins.length} registered plugin(s):`);
 		for (const plugin of registeredPlugins) {
 			logger.info(
-				`  - ${plugin.name} (${redactPluginSource(plugin.source, plugin.source)})`,
+				`  - ${plugin.name} (${redactText(plugin.source, { knownUrls: pluginSourceUrlSpellings(plugin.source) })})`,
 			);
 		}
 		logger.info("");
@@ -140,11 +144,11 @@ export const syncPluginsCommand = defineCommand(
 					failedCount++;
 					failures.push({
 						plugin: plugin.name,
-						error: redactPluginSource(
+						error: redactText(
 							installError instanceof Error
 								? installError.message
 								: String(installError),
-							plugin.source,
+							{ knownUrls: pluginSourceUrlSpellings(plugin.source) },
 						),
 					});
 				}
@@ -153,9 +157,9 @@ export const syncPluginsCommand = defineCommand(
 				failedCount++;
 				failures.push({
 					plugin: plugin.name,
-					error: redactPluginSource(
+					error: redactText(
 						error instanceof Error ? error.message : String(error),
-						plugin.source,
+						{ knownUrls: pluginSourceUrlSpellings(plugin.source) },
 					),
 				});
 			}
