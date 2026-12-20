@@ -70,7 +70,7 @@ describe("file-based plugin version hints go to stderr in text mode", () => {
 		JSON.stringify({
 			plugins: [
 				{ name: "fp", source: "file:///nonexistent/fp" },
-				// Named local specs (`alias@file:…`) are file sources too (#1586)
+				// Named local specs (`alias@file:…`) are file sources too
 				{ name: "np", source: "np@file:///nonexistent/np" },
 				{ name: "@s/sp", source: "@s/sp@file:./nonexistent/sp" },
 			],
