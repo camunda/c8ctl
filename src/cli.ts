@@ -408,6 +408,18 @@ async function main() {
 		stage1.rest,
 	);
 
+	// A global --version before the verb is the CLI version. After the verb
+	// it is command-scoped (definition-version filter on built-ins, plugin
+	// version on plugin verbs) and is parsed by stage 2 below.
+	// Any value counts: lenient parsing yields a string for `--version=3`.
+	// Answered before plugins and extensions load: it needs neither, and
+	// loading them is a large share of start-up (#1606). Misplaced flags
+	// still go through the plugin-aware error below.
+	if (stage1.globals.version !== undefined && stage1.misplaced.length === 0) {
+		showVersion();
+		return;
+	}
+
 	// Load installed plugins, then the runtime extensions (from their cache;
 	// a built-in or plugin command always wins over an extension name).
 	await loadInstalledPlugins();
@@ -437,15 +449,6 @@ async function main() {
 	}
 
 	const rawVerb = stage1.verb;
-
-	// A global --version before the verb is the CLI version. After the verb
-	// it is command-scoped (definition-version filter on built-ins, plugin
-	// version on plugin verbs) and is parsed by stage 2 below.
-	// Any value counts: lenient parsing yields a string for `--version=3`.
-	if (stage1.globals.version !== undefined) {
-		showVersion();
-		return;
-	}
 
 	if (!rawVerb) {
 		showHelp();
