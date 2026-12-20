@@ -768,6 +768,79 @@ c8 extension unset-endpoint billing --profile ext-prod
 Profile 'ext-prod' no longer has its own endpoint for extension 'billing'
 ```
 
+### help and catalog mask credentials in the base URL
+
+An extension's base URL can carry a password or a query token. Text help,
+JSON help and the catalog show the same masked form as `extension list`.
+
+```sh
+c8 extension add vault --spec ./extensions/billing.yaml --base-url "http://qa:pw-scn-dummy@billing.example.com/api?access_token=tok-scn-dummy"
+```
+
+```expect contains
+Extension 'vault' added
+```
+
+### text help shows the masked base URL
+
+```sh
+c8 vault --help
+```
+
+```expect contains
+API: http://***@billing.example.com/api?access_token=***
+```
+
+```expect not-contains
+pw-scn-dummy
+```
+
+```expect not-contains
+tok-scn-dummy
+```
+
+### JSON help shows the masked base URL
+
+```sh
+c8 vault --help --json
+```
+
+```expect contains
+billing.example.com/api?access_token=***
+```
+
+```expect not-contains
+pw-scn-dummy
+```
+
+```expect not-contains
+tok-scn-dummy
+```
+
+### the catalog shows the masked base URL
+
+```sh
+c8 catalog --namespace vault
+```
+
+```expect not-contains
+pw-scn-dummy
+```
+
+```expect not-contains
+tok-scn-dummy
+```
+
+### remove the credential-bearing extension
+
+```sh
+c8 extension remove vault
+```
+
+```expect contains
+Extension 'vault' removed
+```
+
 ### remove the extension
 
 ```sh
