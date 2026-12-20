@@ -40,7 +40,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { isIgnored, loadIgnoreRules } from "../../src/utils/shared/ignore.ts";
+import {
+	isIgnored,
+	loadIgnoreRules,
+	matcherFoldsCase,
+} from "../../src/utils/shared/ignore.ts";
+
+// git folds case where the file system does (macOS, Windows): a letter
+// outside a negated range of capitals is then rejected in either case.
+const FOLDS = matcherFoldsCase();
 
 /**
  * A single parity case: a `.c8ignore` rule set plus the expected
@@ -606,7 +614,7 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		name: "negated range spanning a backslash with a named class ([!A-^\\-[:digit:]]x.bpmn)",
 		patterns: ["[!A-^\\-[:digit:]]x.bpmn"],
 		expect: [
-			["ax.bpmn", true],
+			["ax.bpmn", !FOLDS],
 			["_x.bpmn", true],
 			["[x.bpmn", false],
 			["5x.bpmn", false],
@@ -618,12 +626,12 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		name: "complement range around a slash ([!.A-^\\-]x.bpmn)",
 		patterns: ["[!.A-^\\-]x.bpmn", "[!0-^\\-]y.bpmn"],
 		expect: [
-			["ax.bpmn", true],
+			["ax.bpmn", !FOLDS],
 			["_x.bpmn", true],
 			["0x.bpmn", true],
 			[".x.bpmn", false],
 			["[x.bpmn", false],
-			["ay.bpmn", true],
+			["ay.bpmn", !FOLDS],
 			["_y.bpmn", true],
 			["0y.bpmn", false],
 		],
@@ -647,7 +655,7 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 			["^x.bpmn", false],
 			["-x.bpmn", false],
 			["_x.bpmn", true],
-			["ax.bpmn", true],
+			["ax.bpmn", !FOLDS],
 		],
 	},
 	{
