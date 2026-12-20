@@ -2046,10 +2046,22 @@ function urlSpellings(source: string): string[] {
 	// `npm:` is an npm alias spec (`alias@npm:pkg@1.0.0`), not a URL.
 	const isUrl = (s: string) =>
 		isAcceptedUrl(s) || (/^[a-z][a-z0-9+.-]+:/i.test(s) && !/^npm:/i.test(s));
-	if (isUrl(detect)) return spell([source, trimmed, detect]);
+	// scp-style git sources (`git@host:repo.git`, `git@127.0.0.1:r?auth=…`)
+	// are URLs to npm and git, so they may carry credentials too.
+	// `alias@npm:pkg` and `alias@file:…` are named sources, not scp hosts.
+	const isScp = (s: string) => {
+		const m = /^[^@\s/:]+@([^@\s/:]+:.*)$/s.exec(s);
+		// A dotted host (`example.com:`) is an scp host, not a scheme.
+		return (
+			m !== null &&
+			!/^npm:/i.test(m[1]) &&
+			(!isUrl(m[1]) || /^[^:]*\./.test(m[1]))
+		);
+	};
+	if (isUrl(detect) || isScp(detect)) return spell([source, trimmed, detect]);
 	// Whitespace after the alias separator is trimmed like a URL parser does.
 	const namedUrl = named?.[2]?.trim();
-	if (!(named && namedUrl && isUrl(namedUrl))) return [];
+	if (!(named && namedUrl && (isUrl(namedUrl) || isScp(namedUrl)))) return [];
 	// The alias has no whitespace, so the original URL part follows its `@`.
 	const rawUrl = trimmed.slice(trimmed.indexOf("@", named[1].length) + 1);
 	// Spell only the URL part: the alias is not a credential, and spelling

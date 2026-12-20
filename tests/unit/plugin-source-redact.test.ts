@@ -165,6 +165,24 @@ describe("registered plugin sources are redacted on output (#1438)", () => {
 				}
 			});
 
+	for (const prefix of ["", "alias@", "@scope/alias@"])
+		for (const host of ["127.0.0.1", "example.com"])
+			test(`an scp-style source is redacted (${prefix || "bare"}, ${host})`, () => {
+				const token = "s3cretScpTok3n";
+				register(`${prefix}git@${host}:repo.git?auth=Bearer ${token}`);
+				for (const args of [
+					["list", "plugins"],
+					["list", "plugins", "--json"],
+					["sync", "plugins"],
+				]) {
+					const r = run(dataDir, args);
+					assert.ok(
+						!(r.stdout + ownOutput(r.stderr)).includes(token),
+						`${args.join(" ")}: ${r.stdout}${r.stderr}`,
+					);
+				}
+			});
+
 	for (const trailing of ["", " ", "\t "])
 		test(`a source alias matching the registered name: Version is redacted too (trailing ${JSON.stringify(trailing)})`, () => {
 			const token = "s3cretAliasTok3n";
