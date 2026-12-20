@@ -110,7 +110,6 @@ function dataDir(outputMode: "text" | "json"): string {
 	return dir;
 }
 
-const DIRS = { text: dataDir("text"), json: dataDir("json") };
 
 /** The variants of each case: session mode and extra flags. */
 const VARIANTS: Record<string, ["text" | "json", string[]]> = {
@@ -132,7 +131,9 @@ async function run(mode: "text" | "json", args: string[]): Promise<Run> {
 				env: {
 					CAMUNDA_BASE_URL: baseUrl,
 					CAMUNDA_AUTH_STRATEGY: "NONE",
-					C8CTL_DATA_DIR: DIRS[mode],
+					// Each run gets its own data dir: concurrent runs sharing one would
+					// race on profiles.json (one writes it while another reads it).
+					C8CTL_DATA_DIR: dataDir(mode),
 					C8CTL_OUTPUT_MODE: undefined,
 				},
 			},
