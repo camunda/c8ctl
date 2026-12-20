@@ -26,7 +26,11 @@ import {
 	classifyHubError,
 	createHubApiClient,
 	hubClientFetchOf,
+	hubCredentialSetName,
+	hubTokenProvider,
+	toHubAuthError,
 } from "../../src/core/hub-client.ts";
+import { C8ctlError } from "../../src/core/index.ts";
 import { createHubServiceClient } from "../../src/services/index.ts";
 import {
 	type ApiCatalog,
@@ -900,6 +904,91 @@ describe("hub token request failures", () => {
 			error.message,
 			/Cannot reach the OAuth token endpoint.*CAMUNDA_OAUTH_URL/s,
 		);
+	});
+});
+
+describe("hub request failures", () => {
+	for (const [status, code] of [
+		[401, "unauthorized"],
+		[403, "forbidden"],
+	] as const) {
+		test(`a Hub ${status} is ${code} without response detail`, () => {
+			const error = classifyHubError(
+				Object.assign(new Error("http"), {
+					status,
+					detail: "Bearer secret-token",
+				}),
+			);
+			assert.strictEqual(error.code, code);
+			assert.match(error.message, new RegExp(`HTTP ${status}`));
+			assert.strictEqual(error.cause, undefined);
+			assert.strictEqual(error.problem, undefined);
+		});
+
+		test(`toHubAuthError turns a ${code} C8ctlError into the Hub error`, () => {
+			const error = toHubAuthError(
+				new C8ctlError(code, "echo Bearer secret-token"),
+			);
+			assert.ok(error instanceof C8ctlError);
+			assert.strictEqual(error.code, code);
+			assert.doesNotMatch(error.message, /secret-token/);
+		});
+	}
+
+	test("toHubAuthError keeps other errors", () => {
+		const other = new C8ctlError("not-found", "gone");
+		assert.strictEqual(toHubAuthError(other), other);
+		const plain = new Error("x");
+		assert.strictEqual(toHubAuthError(plain), plain);
+	});
+
+	test("an unreachable Hub is connection-failed and names CAMUNDA_HUB_ADDRESS", () => {
+		const error = classifyHubError(
+			new TypeError("fetch failed", {
+				cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }),
+			}),
+		);
+		assert.strictEqual(error.code, "connection-failed");
+		assert.match(error.message, /Cannot reach Hub: .*CAMUNDA_HUB_ADDRESS/s);
+	});
+
+	test("a C8ctlError is passed through and other failures keep their class", () => {
+		const own = new C8ctlError("cancelled", "stop");
+		assert.strictEqual(classifyHubError(own), own);
+		const error = classifyHubError(
+			Object.assign(new Error("missing"), { status: 404 }),
+		);
+		assert.strictEqual(error.code, "not-found");
+	});
+
+	test("there is no signed-in user token provider yet", () => {
+		assert.strictEqual(hubTokenProvider(), undefined);
+	});
+
+	test("hubCredentialSetName names the set the SDK chose, never a value", () => {
+		const base = {
+			CAMUNDA_HUB_ADDRESS: "https://hub.example.com",
+			CAMUNDA_OAUTH_URL: "https://login.example.com/oauth/token",
+		};
+		const consoleSet = createHubApiClient({
+			env: {
+				...base,
+				CAMUNDA_CONSOLE_CLIENT_ID: "console-id",
+				CAMUNDA_CONSOLE_CLIENT_SECRET: "console-value",
+			},
+		});
+		assert.match(
+			hubCredentialSetName(consoleSet),
+			/^the Console set \(CAMUNDA_CONSOLE_CLIENT_\*\)$/,
+		);
+		const clientSet = createHubApiClient({
+			env: {
+				...base,
+				CAMUNDA_CLIENT_ID: "client-id",
+				CAMUNDA_CLIENT_SECRET: "client-value",
+			},
+		});
+		assert.strictEqual(hubCredentialSetName(clientSet), "CAMUNDA_CLIENT_*");
 	});
 });
 
