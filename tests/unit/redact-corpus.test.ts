@@ -634,7 +634,11 @@ describe("review round 20 fail-open variants", () => {
 		const text = `//${"a".repeat(300)} `.repeat(4000);
 		const start = performance.now();
 		redactText(text);
-		assert.ok(performance.now() - start < 1000);
+		// ~1.2 MB: linear takes ~60 ms, ~450 ms under the coverage run's
+		// V8 instrumentation, and CI runners are slower again. Quadratic
+		// behaviour on this input takes minutes, so 5 s still catches it.
+		const ms = performance.now() - start;
+		assert.ok(ms < 5000, `took ${Math.round(ms)} ms`);
 	});
 
 	for (const [name, sep] of [
