@@ -448,6 +448,7 @@ Load behaviour depends on the Claude Code and harness version (see [the instruct
 - consult [CONTEXT.md](CONTEXT.md) for CLI structure, resource aliases, and agent flags
 - consult the [`docs/`](docs/) pages for command usage patterns — these are the single source of truth for user docs and are synced to camunda-docs
 - consult [PLUGIN-HELP.md](PLUGIN-HELP.md) when working on the plugin system
+- the `@camunda8/orchestration-cluster-api` version is part of the plugin contract: `c8ctl.createClient()` returns that SDK's client and plugins type-check against `@camunda8/cli` (never a separately pinned SDK). Bump it in a `fix(plugin-sdk): …` commit whose body names the new SDK version (Renovate does this), so the release notes tell plugin authors; never mark it breaking. `npm run check:plugin-types` (CI, `build` job) packs c8ctl and checks the published types, both `init plugin` scaffolds and `tests/fixtures/plugin-types/` (see PLUGIN-HELP.md)
 
 ### TypeScript conventions
 

@@ -4,17 +4,18 @@
 
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { handleCommandError } from "../../core/index.ts";
+import { c8ctl, handleCommandError } from "../../core/index.ts";
 import { defineCommand } from "../../framework/index.ts";
+import { scaffoldC8ctlRange } from "../../utils/index.ts";
 import { getTemplate, renderTemplate } from "../helpers/plugin-helpers.ts";
 
 /**
- * Initialize a new plugin project with TypeScript template
+ * Initialize a new plugin project from the TypeScript or JavaScript template
  */
 export const initPluginCommand = defineCommand(
 	"init",
 	"plugin",
-	async (ctx, _flags, args) => {
+	async (ctx, flags, args) => {
 		const { logger } = ctx;
 		const { mkdirSync, writeFileSync } = await import("node:fs");
 
@@ -69,7 +70,15 @@ export const initPluginCommand = defineCommand(
 		try {
 			logger.info(`Creating plugin: ${dirName}...`);
 
-			const templateVars = { PLUGIN_NAME: pluginName, PLUGIN_DIR: dirName };
+			const templateVars = {
+				PLUGIN_NAME: pluginName,
+				PLUGIN_DIR: dirName,
+				// Pin the scaffold to the c8ctl creating it: it type-checks
+				// against this c8ctl's SDK types and declares it runs on it.
+				C8CTL_RANGE: scaffoldC8ctlRange(c8ctl.version),
+			};
+			const js = flags.js === true;
+			const tpl = (name: string) => (js ? `js/${name}` : name);
 
 			// Create plugin directory
 			mkdirSync(pluginDir, { recursive: true });
@@ -77,32 +86,40 @@ export const initPluginCommand = defineCommand(
 			// Create package.json
 			writeFileSync(
 				join(pluginDir, "package.json"),
-				renderTemplate("package.json", templateVars),
+				renderTemplate(tpl("package.json"), templateVars),
 			);
 
 			// Create tsconfig.json
 			writeFileSync(
 				join(pluginDir, "tsconfig.json"),
-				getTemplate("tsconfig.json.template"),
+				getTemplate(tpl("tsconfig.json.template")),
 			);
 
-			// Create src directory
-			mkdirSync(join(pluginDir, "src"), { recursive: true });
+			if (js) {
+				// The JavaScript source is the root entry point itself
+				writeFileSync(
+					join(pluginDir, "c8ctl-plugin.js"),
+					renderTemplate("js/c8ctl-plugin.js", templateVars),
+				);
+			} else {
+				// Create src directory
+				mkdirSync(join(pluginDir, "src"), { recursive: true });
 
-			// Create root c8ctl-plugin.js entry point
-			writeFileSync(
-				join(pluginDir, "c8ctl-plugin.js"),
-				getTemplate("c8ctl-plugin.js"),
-			);
+				// Create root c8ctl-plugin.js entry point
+				writeFileSync(
+					join(pluginDir, "c8ctl-plugin.js"),
+					getTemplate("c8ctl-plugin.js"),
+				);
 
-			// Create c8ctl-plugin.ts
-			writeFileSync(
-				join(pluginDir, "src", "c8ctl-plugin.ts"),
-				renderTemplate("c8ctl-plugin.ts", templateVars),
-			);
+				// Create c8ctl-plugin.ts
+				writeFileSync(
+					join(pluginDir, "src", "c8ctl-plugin.ts"),
+					renderTemplate("c8ctl-plugin.ts", templateVars),
+				);
+			}
 
 			// Create README.md
-			const readme = renderTemplate("README.md", templateVars);
+			const readme = renderTemplate(tpl("README.md"), templateVars);
 
 			writeFileSync(join(pluginDir, "README.md"), readme);
 
@@ -116,7 +133,7 @@ export const initPluginCommand = defineCommand(
 
 			logger.success("Plugin scaffolding created successfully!");
 			const nextSteps = renderTemplate(
-				"init-plugin-next-steps.txt",
+				tpl("init-plugin-next-steps.txt"),
 				templateVars,
 			);
 			for (const line of nextSteps.split("\n")) {

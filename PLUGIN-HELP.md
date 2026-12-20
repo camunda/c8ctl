@@ -306,6 +306,16 @@ Range evaluation delegates to `semver` (npm's own library for `engines` fields),
 
 A range `semver` cannot parse (`"latest"`, `">=four"`) lands on the same fail-open path as c8ctl running as an unpublished development build: the plugin stays fully enabled, because the check never disables a plugin over a question it could not answer. See [docs/plugins.md](docs/plugins.md#the-cli-version-a-plugin-needs) for the user-facing view.
 
+### Type-checking against the c8ctl that runs the plugin
+
+`c8ctl.createClient()` returns the client of the `@camunda8/orchestration-cluster-api` version that the running c8ctl pins, typed in `@camunda8/cli/runtime`. Type-check plugin code against `@camunda8/cli`, never against a separately installed or pinned SDK: a different SDK version has different signatures, and the mismatch only shows at runtime (for example `Missing consistencyManagement parameter` when an operation gained a required consistency argument).
+
+- `c8ctl init plugin <name>` (TypeScript) and `c8ctl init plugin <name> --js` (JavaScript) pin the devDependency `@camunda8/cli` and `engines.c8ctl` to `^<the c8ctl that created it>` (`*` from an unpublished development build), and add an `npm run typecheck` script.
+- A JavaScript plugin starts with `// @ts-check`, types the runtime as `/** @type {import('@camunda8/cli/runtime').C8ctlPluginRuntime} */ (globalThis.c8ctl)`, and type-checks with `checkJs`.
+- When you move a plugin to a newer c8ctl, raise `@camunda8/cli` and `engines.c8ctl` together and run `npm run typecheck`.
+
+**SDK bumps change the plugin contract.** A c8ctl release that changes the `@camunda8/orchestration-cluster-api` version changes the types plugins compile against. Renovate commits such a bump as `fix(plugin-sdk): …` with a body that names the new SDK version, so it appears in the release notes. It is not marked as breaking. CI guards the published surface: `npm run check:plugin-types` packs c8ctl, installs the tarball into a temporary consumer, type-checks both scaffolds, and checks that a correct SDK call compiles and a call missing a required argument fails with TS2554.
+
 ### Running npm from a plugin
 
 Use `c8ctl.npm()` rather than spawning npm yourself. On Windows npm is a `npm.cmd` shim: a bare `npm` spawn fails with `ENOENT`, and `npm.cmd` alone fails with `EINVAL` under the CVE-2024-27980 hardening in Node 18.20.2 / 20.12.2 / 21.7.3+. The runtime helper routes the call through `cmd.exe` with every argument quoted (plugin paths routinely contain spaces) and rejects arguments that cannot be passed safely — an embedded `"`, a line break, or a `%VAR%` reference.
