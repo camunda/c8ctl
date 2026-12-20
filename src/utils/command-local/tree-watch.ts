@@ -545,13 +545,18 @@ export function watchTree(
 			// Checked again by the next event or retry.
 		}
 		clearBad(dir);
+		let isLink = false;
 		try {
-			if (dir !== root && lstatSync(dir).isSymbolicLink()) {
-				remember(dir, true, sigBefore);
-				watchTargetParent(dir, real, watcher);
-			}
+			isLink = dir !== root && lstatSync(dir).isSymbolicLink();
 		} catch {
 			// Checked again by the next event or retry.
+		}
+		if (isLink) {
+			remember(dir, true, sigBefore);
+			// Outside the lstat catch: a system limit must fail startup or
+			// close an active watch (markBad), not be swallowed.
+			watchTargetParent(dir, real, watcher);
+			if (closed) return;
 		}
 		let entries: string[];
 		try {
@@ -591,7 +596,9 @@ export function watchTree(
 				pruneReported(dir);
 				checkHealthy();
 			});
-		} catch {
+		} catch (error) {
+			// A system limit fails the watch; anything else is best effort.
+			if (watchLimitError(error)) markBad(dir, error);
 			return;
 		}
 		pw.on("error", () => pw.close());
