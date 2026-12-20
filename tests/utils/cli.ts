@@ -195,6 +195,20 @@ export async function c8WithOptions(
 					},
 					options,
 				);
+	return retryOnStripperCrash(run);
+}
+
+/** How often a run that hit {@link isTypeStripperCrash} is started again. */
+export const STRIPPER_CRASH_RETRIES = 2;
+
+/**
+ * Run `run`, and start it again (at most {@link STRIPPER_CRASH_RETRIES}
+ * times) while it ends in {@link isTypeStripperCrash}. A success or any other
+ * failure is returned as is.
+ */
+export async function retryOnStripperCrash(
+	run: () => Promise<SpawnResult>,
+): Promise<SpawnResult> {
 	let result = await run();
 	for (let retry = 0; retry < STRIPPER_CRASH_RETRIES; retry++) {
 		if (!isTypeStripperCrash(result)) break;
@@ -203,30 +217,38 @@ export async function c8WithOptions(
 	return result;
 }
 
-/** How often a run that hit {@link isTypeStripperCrash} is started again. */
-const STRIPPER_CRASH_RETRIES = 2;
+/**
+ * The line `ts-strip-diagnostics.ts` prints when the stripper crashed before
+ * the CLI started (kept in step with its `STRIPPER_CRASH_BEFORE_CLI`; the
+ * preload is not imported here, as importing it registers its hooks).
+ */
+export const STRIPPER_CRASH_BEFORE_CLI =
+	"[ts-strip-diagnostics] type stripper crashed before the CLI started";
 
 /**
- * Whether the child died inside Node's own TypeScript stripper, before any
+ * Whether the child died inside Node's own TypeScript stripper before any
  * CLI code ran.
  *
  * On Node 22, the WebAssembly type stripper (amaro) occasionally traps with
  * `memory access out of bounds`, which Node reports as an
  * `ERR_INTERNAL_ASSERTION` thrown from `parseTypeScript` while it loads a
- * module (#1604, seen on the Windows runners). It is a Node bug, not a CLI
- * one: the same source strips cleanly on the next start. ESM modules are all
- * loaded and translated before any of them is evaluated, so a crash at that
- * stage means the CLI did nothing and starting it again is safe. Every other
- * failure, including a genuine `ERR_INVALID_TYPESCRIPT_SYNTAX`, is returned
- * as is.
+ * module (seen on the Windows runners). It is a Node bug, not a CLI one: the
+ * same source strips cleanly on the next start. A restart is only safe when
+ * no CLI code had run, so the diagnostics preload confirms that the crash
+ * came before `src/cli.ts` finished evaluating, i.e. before `runCli()` loaded
+ * plugins or touched any state. A crash in a later dynamic import, any other
+ * internal assertion, and a genuine `ERR_INVALID_TYPESCRIPT_SYNTAX` are all
+ * returned as is.
  */
 export function isTypeStripperCrash(result: SpawnResult): boolean {
 	return (
 		result.status !== 0 &&
 		result.stderr.includes("ERR_INTERNAL_ASSERTION") &&
+		result.stderr.includes("memory access out of bounds") &&
 		/at parseTypeScript \(node:internal\/modules\/typescript/.test(
 			result.stderr,
-		)
+		) &&
+		result.stderr.includes(STRIPPER_CRASH_BEFORE_CLI)
 	);
 }
 
