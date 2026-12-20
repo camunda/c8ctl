@@ -287,7 +287,9 @@ export interface ResourceSelector {
 	 * Whether a positive pattern provably could select a file below the
 	 * folder. Unlike {@link couldSelectUnder}, a pattern whose reach can't
 	 * be checked segment by segment (a group spanning a `/`, such as
-	 * `@(a/b|c)`) does not count: pruning only assumed it could reach.
+	 * `@(a/b|c)`), an ambiguous brace group widened to any folders
+	 * (`{x,[a,b\\-]}`) or the widening for a brace inside a class
+	 * (`[{]x`) does not count: pruning only assumed it could reach.
 	 * Used to skip, with a warning, a folder that can't be read when
 	 * pruning could not rule it out but no pattern provably reaches it.
 	 */
@@ -659,7 +661,22 @@ function provablyReachesBelow(
 	glob: string,
 ): boolean {
 	const start = splitGroupStart(glob);
-	if (start === -1) return globReachesBelow(dirSegments, glob);
+	if (start === -1) {
+		// A glob widened for an ambiguous brace group (ANY_SEGMENTS) is only
+		// assumed to reach past its fixed prefix: only folders within that
+		// prefix count as reached.
+		const segments = glob.split("/").filter((seg) => seg !== "" && seg !== ".");
+		const widened = segments.indexOf(ANY_SEGMENTS);
+		if (widened !== -1) {
+			return globCouldMatchBelow(dirSegments, [
+				...segments.slice(0, widened),
+				"",
+			]);
+		}
+		// A brace inside a class: only the segment-by-segment reading counts,
+		// not the widening past the fixed prefix that pruning adds for it.
+		return globCouldMatchBelow(dirSegments, segments);
+	}
 	// The native matcher also takes a group it can't parse (a literal or
 	// unclosed brace, `@(a` split by a `/`) as literal text, so a folder
 	// whose names spell the glob's segments literally is reached too:
@@ -673,6 +690,9 @@ function provablyReachesBelow(
 		.slice(0, Math.max(0, glob.lastIndexOf("/", start)))
 		.split("/")
 		.filter((seg) => seg !== "" && seg !== ".");
+	// A widened segment in the prefix ends it too: it is only assumed to reach.
+	const widenedAt = prefix.indexOf(ANY_SEGMENTS);
+	if (widenedAt !== -1) prefix.length = widenedAt;
 	// The empty sentinel segment stands for the group: it matches no name,
 	// so only folders within the prefix count as reached.
 	return globCouldMatchBelow(dirSegments, [...prefix, ""]);
@@ -689,6 +709,10 @@ function literallyReachesBelow(
 	glob: string,
 ): boolean {
 	const segments = glob.split("/").filter((seg) => seg !== "" && seg !== ".");
+	// A widened segment is only assumed to reach: it ends the literal
+	// reading, and the empty sentinel after the prefix matches no name.
+	const widenedAt = segments.indexOf(ANY_SEGMENTS);
+	if (widenedAt !== -1) segments.splice(widenedAt, segments.length, "");
 	return globCouldMatchBelow(dirSegments, segments, segmentMatches);
 }
 

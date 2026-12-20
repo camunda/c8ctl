@@ -61,6 +61,29 @@ describe("deployResources: unreadable folders", { skip }, () => {
 		assert.match(warnings[0], /Skipping .*locked.*cannot be read/);
 	});
 
+	// Pruning widens an ambiguous brace group (a class with `,`, `{` or `}`
+	// inside a brace group) and a brace inside a class to any folders, so
+	// it walks into `locked` without any pattern provably reaching it.
+	for (const pattern of [
+		"{x,[a{]}/x.bpmn",
+		"{x,[a}]}/x.bpmn",
+		"[{]x/x.bpmn",
+		"[{a,b}-~]/x.bpmn",
+		"{[a,b]}/@(a/b)/x.bpmn",
+		"{x,[a{]}/@(a/b)/x.bpmn",
+	]) {
+		test(`a folder walked only through widening is skipped: ${pattern}`, async () => {
+			const warnings: string[] = [];
+			const files = await resolveDeployResources(root, ["c/x.bpmn", pattern], {
+				onWarning: (message) => warnings.push(message),
+			});
+			assert.ok(files.includes("c/x.bpmn"));
+			assert.ok(
+				warnings.some((w) => /Skipping .*locked.*cannot be read/.test(w)),
+			);
+		});
+	}
+
 	test("a folder a pattern provably reaches still fails the selection", async () => {
 		await assert.rejects(
 			resolveDeployResources(root, ["**/x.bpmn"], { onWarning: () => {} }),
@@ -91,6 +114,11 @@ describe("deployResources: unreadable folders", { skip }, () => {
 		"?(l)ocked/@(a/b)/x.bpmn",
 		"{locked,other}/@(a/b)/x.bpmn",
 		"[l{]ocked/{a/b,c}/x.bpmn",
+		// The fixed prefix before a widened group or a brace in a class
+		// still provably reaches its folder.
+		"locked/{x,[a{]}/x.bpmn",
+		"locked/[{]x/x.bpmn",
+		"[l{]ocked/x.bpmn",
 	]) {
 		test(`a literal brace or class member is not a group: ${pattern} still fails`, async () => {
 			await assert.rejects(
