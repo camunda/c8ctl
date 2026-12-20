@@ -938,6 +938,25 @@ describe("a stack frame under node_modules/@scope is not a credential", () => {
 		assert.equal(redactText(SDK_FRAME), SDK_FRAME);
 	});
 
+	test("a credential URL glued to a file: URL by punctuation is masked", () => {
+		for (const sep of [";", ",", "|", ")("]) {
+			const input = `file:///tmp/node_modules/@scope/x.js${sep}https://alice:${SECRET}@host/x`;
+			const out = redactText(input);
+			assert.ok(!out.includes(SECRET), out);
+		}
+	});
+
+	test("username-only userinfo in a file: URL authority is masked", () => {
+		for (const input of [
+			"file://CANARY@host/node_modules/@scope/x.js",
+			`file://alice:${SECRET}@host/node_modules/@scope/x.js`,
+		]) {
+			const out = redactText(input);
+			assert.ok(!out.includes("CANARY"), out);
+			assert.ok(!out.includes(SECRET), out);
+		}
+	});
+
 	test("a credential URL next to a file: URL is still masked", () => {
 		const out = redactText(
 			`${SDK_FRAME} https://alice:${SECRET}@example.com/x`,

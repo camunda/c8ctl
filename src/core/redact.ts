@@ -1018,7 +1018,22 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 				!isSpace(text.charCodeAt(authEnd))
 			)
 				authEnd++;
-			if (token.at > authEnd) token.at = -1;
+			if (token.at > authEnd) {
+				// Keep genuine authority userinfo (`file://u@host/…/@scope`):
+				// the last `@` inside the authority, if any.
+				const a = text.lastIndexOf("@", authEnd - 1);
+				token.at = a >= found.start ? a : -1;
+			}
+			// A file token ends where another URL starts
+			// (`file:///…/@scope/x.js;https://u:pw@host`), so that URL is
+			// scanned (and redacted) on its own.
+			const rest = text.slice(authEnd, token.end);
+			const m = /[A-Za-z][A-Za-z0-9+.-]*:[/\\]{2}/.exec(rest);
+			if (m) {
+				token.end = authEnd + m.index;
+				if (token.query >= token.end) token.query = -1;
+				if (token.at >= token.end) token.at = -1;
+			}
 		}
 		tokens.push(token);
 		i = Math.max(token.end, i + 1);
