@@ -4,7 +4,11 @@
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { ensurePluginsDir, handleCommandError } from "../../core/index.ts";
+import {
+	ensurePluginsDir,
+	handleCommandError,
+	redactText,
+} from "../../core/index.ts";
 import {
 	defineCommand,
 	getRegisteredPlugins,
@@ -55,7 +59,7 @@ export const syncPluginsCommand = defineCommand(
 
 		logger.info(`Found ${registeredPlugins.length} registered plugin(s):`);
 		for (const plugin of registeredPlugins) {
-			logger.info(`  - ${plugin.name} (${plugin.source})`);
+			logger.info(`  - ${plugin.name} (${redactText(plugin.source)})`);
 		}
 		logger.info("");
 
@@ -137,10 +141,11 @@ export const syncPluginsCommand = defineCommand(
 					failedCount++;
 					failures.push({
 						plugin: plugin.name,
-						error:
+						error: redactText(
 							installError instanceof Error
 								? installError.message
 								: String(installError),
+						),
 					});
 				}
 			} catch (error) {
@@ -148,7 +153,9 @@ export const syncPluginsCommand = defineCommand(
 				failedCount++;
 				failures.push({
 					plugin: plugin.name,
-					error: error instanceof Error ? error.message : String(error),
+					error: redactText(
+						error instanceof Error ? error.message : String(error),
+					),
 				});
 			}
 

@@ -2,7 +2,11 @@
  * `downgrade plugin` command
  */
 
-import { ensurePluginsDir, handleCommandError } from "../../core/index.ts";
+import {
+	ensurePluginsDir,
+	handleCommandError,
+	redactText,
+} from "../../core/index.ts";
 import {
 	addPluginToRegistry,
 	clearLoadedPlugins,
@@ -60,7 +64,7 @@ export const downgradePluginCommand = defineCommand(
 		// Downgrade needs to respect the plugin source
 		// File-based plugins do not have a version selector in npm install syntax
 		if (isFileSource(source)) {
-			logger.info(`Plugin source is: ${source}`, {
+			logger.info(`Plugin source is: ${redactText(source)}`, {
 				essential: true,
 				stream: "stderr",
 			});
@@ -94,16 +98,26 @@ export const downgradePluginCommand = defineCommand(
 			// a separate uninstall first could prune or re-hoist copies that
 			// plan keeps.
 			// Install specific version while respecting source type
-			npm({
-				args: [
-					"install",
-					toNpmInstallSpec(installTarget),
-					"--prefix",
-					pluginsDir,
-					...STORE_NPM_FLAGS,
-				],
-				stdio: "inherit",
-			});
+			try {
+				npm({
+					args: [
+						"install",
+						toNpmInstallSpec(installTarget),
+						"--prefix",
+						pluginsDir,
+						...STORE_NPM_FLAGS,
+					],
+					stdio: "inherit",
+				});
+			} catch (npmError) {
+				// npm's `Command failed: npm install <source>` quotes the raw
+				// registered source, which may carry credentials (#1438).
+				throw new Error(
+					redactText(
+						npmError instanceof Error ? npmError.message : String(npmError),
+					),
+				);
+			}
 
 			// Update registry with new source
 			addPluginToRegistry(packageName, installTarget);

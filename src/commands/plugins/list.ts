@@ -7,6 +7,7 @@ import { join } from "node:path";
 import {
 	ensurePluginsDir,
 	handleCommandError,
+	redactText,
 	sortTableData,
 } from "../../core/index.ts";
 import {
@@ -104,7 +105,7 @@ export const listPluginsCommand = defineCommand(
 					Name: plugin.name,
 					Version: installedVersion ?? sourceVersion ?? "Unknown",
 					Status: installStatus,
-					Source: plugin.source,
+					Source: redactText(plugin.source),
 					"Installed At": new Date(plugin.installedAt).toLocaleString(),
 				});
 
