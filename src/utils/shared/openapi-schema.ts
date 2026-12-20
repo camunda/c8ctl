@@ -5,7 +5,7 @@
  * response field trees from a document holding `#/components/schemas`.
  */
 
-import { C8ctlError, isRecord } from "../../core/index.ts";
+import { C8ctlError, isRecord, redactText } from "../../core/index.ts";
 import type {
 	ApiParamDoc,
 	ApiSchemaField,
@@ -17,7 +17,9 @@ type Json = SpecJson;
 
 /** The `invalid-spec` error of a spec that cannot be read. */
 export function invalidSpec(message: string, cause?: unknown): C8ctlError {
-	return new C8ctlError("invalid-spec", message, {
+	// The message may quote spec text (a `$ref`, a YAML source line): strip
+	// terminal control sequences, then redact credentials (#1451).
+	return new C8ctlError("invalid-spec", redactText(message), {
 		...(cause !== undefined && { cause }),
 	});
 }

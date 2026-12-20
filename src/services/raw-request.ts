@@ -24,6 +24,7 @@ import {
 	effectiveAuthStrategy,
 	isRecord,
 	redactRequestUrl,
+	redactText,
 	throwIfCancelled,
 } from "../core/index.ts";
 
@@ -128,13 +129,18 @@ class HttpError extends Error {
 		text: string,
 		problem: Record<string, unknown> | undefined,
 	) {
+		// Server text is untrusted: strip terminal control sequences, then
+		// redact credentials, before it reaches a message (#1451).
+		const reason = redactText(statusText);
 		const title =
-			typeof problem?.title === "string" ? problem.title : statusText;
+			typeof problem?.title === "string" ? redactText(problem.title) : reason;
 		const detail =
-			typeof problem?.detail === "string" ? problem.detail : undefined;
-		const shown = detail ?? text.slice(0, 500);
+			typeof problem?.detail === "string"
+				? redactText(problem.detail)
+				: undefined;
+		const shown = detail ?? redactText(text.slice(0, 500));
 		super(
-			`API request failed: ${status} ${statusText}${shown ? ` — ${shown}` : ""}`,
+			`API request failed: ${status} ${reason}${shown ? ` — ${shown}` : ""}`,
 		);
 		this.name = "HttpError";
 		this.status = status;
