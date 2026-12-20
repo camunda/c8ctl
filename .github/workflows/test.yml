@@ -183,7 +183,7 @@ jobs:
 
       # Packs c8ctl, installs the tarball into a temporary consumer and
       # type-checks both `init plugin` scaffolds plus a correct and a wrong SDK
-      # call through `c8ctl.createClient()` (#1587).
+      # call through `c8ctl.createClient()`.
       - name: Check packed plugin type surface
         run: npm run check:plugin-types
 

@@ -1,5 +1,5 @@
 /**
- * Packed-surface fixture (#1587): a correct SDK call through the plugin
+ * Packed-surface fixture: a correct SDK call through the plugin
  * runtime. `scripts/check-plugin-types.ts` type-checks it against the packed
  * `@camunda8/cli`; it must compile.
  */

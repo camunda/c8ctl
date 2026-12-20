@@ -1,6 +1,6 @@
 /**
  * `init plugin` pins the scaffold to the c8ctl that created it, and the
- * JavaScript scaffold is type-checked (#1587).
+ * JavaScript scaffold is type-checked.
  */
 
 import assert from "node:assert/strict";

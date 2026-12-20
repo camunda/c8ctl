@@ -1,5 +1,5 @@
 /**
- * Version pins written by `init plugin` (#1587).
+ * Version pins written by `init plugin`.
  *
  * A scaffold type-checks against the `@camunda8/cli` it installs and declares
  * the c8ctl it runs on (`engines.c8ctl`). Both pin to the c8ctl that created it,

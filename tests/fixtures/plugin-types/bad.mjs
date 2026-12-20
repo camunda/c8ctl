@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * Packed-surface fixture (#1587): the same wrong call from a `// @ts-check`
+ * Packed-surface fixture: the same wrong call from a `// @ts-check`
  * JavaScript plugin. It must FAIL with TS2554.
  */
 

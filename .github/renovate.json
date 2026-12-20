@@ -44,10 +44,11 @@
   ],
   "packageRules": [
     {
-      "description": "The SDK version is part of the plugin contract: c8ctl.createClient() returns this SDK's client, so a bump can change the signatures plugins compile against (#1587). Commit it as a fix so it shows in the release notes, with a body that tells plugin authors to re-run their typecheck. Not a breaking change.",
+      "description": "The SDK version is part of the plugin contract: c8ctl.createClient() returns this SDK's client, so a bump can change the signatures plugins compile against. Commit it as a fix so it shows in the release notes, with a subject suffix (the release notes render only the subject) and a body that tells plugin authors to re-run their typecheck. Not a breaking change.",
       "matchPackageNames": ["@camunda8/orchestration-cluster-api"],
       "semanticCommitType": "fix",
       "semanticCommitScope": "plugin-sdk",
+      "commitMessageSuffix": "(plugin authors: re-run typecheck)",
       "commitBody": "Plugin SDK contract: c8ctl.createClient() now returns the client of @camunda8/orchestration-cluster-api {{{newVersion}}}. Plugin authors: raise @camunda8/cli and engines.c8ctl to this release and run `npm run typecheck`."
     },
     {

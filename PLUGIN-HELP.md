@@ -308,7 +308,7 @@ A range `semver` cannot parse (`"latest"`, `">=four"`) lands on the same fail-op
 
 ### Type-checking against the c8ctl that runs the plugin
 
-`c8ctl.createClient()` returns the client of the `@camunda8/orchestration-cluster-api` version that the running c8ctl pins, typed in `@camunda8/cli/runtime` (#1587). Type-check plugin code against `@camunda8/cli`, never against a separately installed or pinned SDK: a different SDK version has different signatures, and the mismatch only shows at runtime (for example `Missing consistencyManagement parameter` when an operation gained a required consistency argument).
+`c8ctl.createClient()` returns the client of the `@camunda8/orchestration-cluster-api` version that the running c8ctl pins, typed in `@camunda8/cli/runtime`. Type-check plugin code against `@camunda8/cli`, never against a separately installed or pinned SDK: a different SDK version has different signatures, and the mismatch only shows at runtime (for example `Missing consistencyManagement parameter` when an operation gained a required consistency argument).
 
 - `c8ctl init plugin <name>` (TypeScript) and `c8ctl init plugin <name> --js` (JavaScript) pin the devDependency `@camunda8/cli` and `engines.c8ctl` to `^<the c8ctl that created it>` (`*` from an unpublished development build), and add an `npm run typecheck` script.
 - A JavaScript plugin starts with `// @ts-check`, types the runtime as `/** @type {import('@camunda8/cli/runtime').C8ctlPluginRuntime} */ (globalThis.c8ctl)`, and type-checks with `checkJs`.

@@ -1,5 +1,5 @@
 /**
- * Packed-surface check for plugin authors (#1587).
+ * Packed-surface check for plugin authors.
  *
  * Plugins type-check their SDK calls against `@camunda8/cli`: `c8ctl.createClient()`
  * is typed (in `dist/core/runtime.d.ts`) as the `CamundaClient` of the SDK this
@@ -42,17 +42,24 @@ function run(
 	cwd: string,
 	env: NodeJS.ProcessEnv = process.env,
 ) {
-	const result = spawnSync(cmd, args, {
-		cwd,
-		env,
-		encoding: "utf-8",
-		shell: process.platform === "win32" && cmd === npmCmd,
-	});
+	// On Windows the npm.cmd shim needs a shell, and cmd.exe gets one command
+	// line: quote every argument so temp paths with spaces stay whole.
+	const viaShell = process.platform === "win32" && cmd === npmCmd;
+	const result = viaShell
+		? spawnSync([cmd, ...args].map((a) => `"${a}"`).join(" "), {
+				cwd,
+				env,
+				encoding: "utf-8",
+				shell: true,
+			})
+		: spawnSync(cmd, args, { cwd, env, encoding: "utf-8" });
 	return {
 		status: result.status,
 		output: `${result.stdout ?? ""}${result.stderr ?? ""}`,
 	};
 }
+
+class CheckFailed extends Error {}
 
 function must(
 	label: string,
@@ -63,8 +70,7 @@ function must(
 ): string {
 	const { status, output } = run(cmd, args, cwd, env);
 	if (status !== 0) {
-		console.error(`✗ ${label} failed (exit ${status}):\n${output}`);
-		process.exit(1);
+		throw new CheckFailed(`✗ ${label} failed (exit ${status}):\n${output}`);
 	}
 	console.log(`✓ ${label}`);
 	return output;
@@ -89,8 +95,7 @@ try {
 	);
 	const tarball = readdirSync(work).find((f) => f.endsWith(".tgz"));
 	if (!tarball) {
-		console.error("✗ npm pack produced no tarball");
-		process.exit(1);
+		throw new CheckFailed("✗ npm pack produced no tarball");
 	}
 
 	const consumer = join(work, "consumer");
@@ -103,12 +108,11 @@ try {
 			2,
 		),
 	);
+	// Use the compiler range the scaffolds declare, so the check runs the
+	// TypeScript a freshly scaffolded plugin installs.
 	const tsVersion: unknown = JSON.parse(
-		readFileSync(
-			join(ROOT, "node_modules", "typescript", "package.json"),
-			"utf-8",
-		),
-	).version;
+		readFileSync(join(ROOT, "src", "templates", "package.json"), "utf-8"),
+	).devDependencies?.typescript;
 	must(
 		"install packed c8ctl into consumer",
 		npmCmd,
@@ -118,7 +122,7 @@ try {
 			"--no-fund",
 			"--ignore-scripts",
 			join(work, tarball),
-			`typescript@${typeof tsVersion === "string" ? tsVersion : "5"}`,
+			`typescript@${typeof tsVersion === "string" ? tsVersion : "^5.0.0"}`,
 			"@types/node@22",
 		],
 		consumer,
@@ -208,8 +212,12 @@ try {
 			);
 		}
 	}
-	if (failed) process.exit(1);
+	if (failed) throw new CheckFailed("✗ fixture checks failed");
 	console.log("Packed plugin type surface is sound.");
+} catch (error) {
+	if (!(error instanceof CheckFailed)) throw error;
+	console.error(error.message);
+	process.exitCode = 1;
 } finally {
 	if (keep) console.log(`Kept ${work}`);
 	else rmSync(work, { recursive: true, force: true });

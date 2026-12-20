@@ -73,7 +73,7 @@ export const initPluginCommand = defineCommand(
 			const templateVars = {
 				PLUGIN_NAME: pluginName,
 				PLUGIN_DIR: dirName,
-				// Pin the scaffold to the c8ctl creating it (#1587): it type-checks
+				// Pin the scaffold to the c8ctl creating it: it type-checks
 				// against this c8ctl's SDK types and declares it runs on it.
 				C8CTL_RANGE: scaffoldC8ctlRange(c8ctl.version),
 			};

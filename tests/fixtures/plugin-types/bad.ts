@@ -1,5 +1,5 @@
 /**
- * Packed-surface fixture (#1587): an SDK call missing its required consistency
+ * Packed-surface fixture: an SDK call missing its required consistency
  * argument. `scripts/check-plugin-types.ts` type-checks it against the packed
  * `@camunda8/cli`; it must FAIL with TS2554. If it compiles, `createClient()`
  * is no longer typed as the SDK client (e.g. it became `any`).
