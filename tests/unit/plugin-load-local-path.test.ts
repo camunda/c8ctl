@@ -5,7 +5,7 @@
  */
 
 import assert from "node:assert";
-import { spawnSync } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
@@ -22,6 +22,15 @@ import { pathToFileURL } from "node:url";
 import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 
 function run(dataDir: string, cwd: string, ...args: string[]) {
+	return runWithEnv({}, dataDir, cwd, ...args);
+}
+
+function runWithEnv(
+	extraEnv: Record<string, string>,
+	dataDir: string,
+	cwd: string,
+	...args: string[]
+) {
 	const result = spawnSync(
 		"node",
 		[
@@ -40,6 +49,7 @@ function run(dataDir: string, cwd: string, ...args: string[]) {
 				npm_config_registry: "http://127.0.0.1:9/",
 				npm_config_fetch_retries: "0",
 				npm_config_offline: "true",
+				...extraEnv,
 			},
 		},
 	);
@@ -70,6 +80,49 @@ function registeredNames(dataDir: string): string[] {
 	if (!existsSync(file)) return [];
 	const parsed = JSON.parse(readFileSync(file, "utf-8"));
 	return (parsed.plugins ?? []).map((p: { name: string }) => p.name);
+}
+
+function gitInit(dir: string) {
+	for (const args of [
+		["init", "-q"],
+		["add", "."],
+		[
+			"-c",
+			"user.name=t",
+			"-c",
+			"user.email=t@example.com",
+			"commit",
+			"-qm",
+			"init",
+		],
+	]) {
+		const r = spawnSync("git", args, { cwd: dir, encoding: "utf-8" });
+		assert.strictEqual(r.status, 0, r.stderr);
+	}
+}
+
+/** Serve one file from a separate process (the CLI runs synchronously). */
+function serveFile(
+	file: string,
+): Promise<{ server: ChildProcess; url: string }> {
+	const server = spawn(
+		"node",
+		[
+			"-e",
+			`const fs=require("node:fs");const s=require("node:http").createServer((q,r)=>{r.writeHead(200,{"content-type":"application/octet-stream"});r.end(fs.readFileSync(process.argv[1]));});s.listen(0,"127.0.0.1",()=>console.log(s.address().port));`,
+			file,
+		],
+		{ stdio: ["ignore", "pipe", "inherit"] },
+	);
+	return new Promise((resolvePort, reject) => {
+		server.once("error", reject);
+		server.stdout?.once("data", (chunk) => {
+			resolvePort({
+				server,
+				url: `http://127.0.0.1:${String(chunk).trim()}/p.tgz`,
+			});
+		});
+	});
 }
 
 describe("load plugin <local path>", () => {
@@ -173,6 +226,78 @@ describe("load plugin: positional source classification", () => {
 			reg.plugins[0].source,
 			`c8ctl-plugin-qa-alias@${pathToFileURL(dir).href}`,
 		);
+	});
+
+	test("a named Git spec is validated and recorded under its explicit name", () => {
+		const dir = makePackage(root, "gitpkg", ["c8ctl-plugin"]);
+		gitInit(dir);
+		const spec = `c8ctl-plugin-qa-gitalias@git+${pathToFileURL(dir).href}`;
+		const res = runWithEnv(
+			{ npm_config_offline: "false" },
+			dataDir,
+			root,
+			"load",
+			"plugin",
+			spec,
+		);
+		assert.strictEqual(res.status, 0, res.output);
+		assert.deepStrictEqual(registeredNames(dataDir), [
+			"c8ctl-plugin-qa-gitalias",
+		]);
+		assert.ok(
+			existsSync(
+				join(dataDir, "plugins", "node_modules", "c8ctl-plugin-qa-gitalias"),
+			),
+		);
+	});
+
+	test("a named Git spec that is not a plugin is removed under its explicit name", () => {
+		const dir = makePackage(root, "gitnotplugin");
+		gitInit(dir);
+		const spec = `c8ctl-plugin-qa-gitnp@git+${pathToFileURL(dir).href}`;
+		const res = runWithEnv(
+			{ npm_config_offline: "false" },
+			dataDir,
+			root,
+			"load",
+			"plugin",
+			spec,
+		);
+		assert.notStrictEqual(res.status, 0, res.output);
+		assert.deepStrictEqual(registeredNames(dataDir), []);
+		assert.ok(
+			!existsSync(
+				join(dataDir, "plugins", "node_modules", "c8ctl-plugin-qa-gitnp"),
+			),
+			res.output,
+		);
+	});
+
+	test("a named remote spec is recorded under its explicit name", async () => {
+		const dir = makePackage(root, "remotepkg", ["c8ctl-plugin"]);
+		const packed = spawnSync("npm", ["pack", "--pack-destination", root], {
+			cwd: dir,
+			encoding: "utf-8",
+		});
+		assert.strictEqual(packed.status, 0, packed.stderr);
+		const tgz = join(root, packed.stdout.trim().split("\n").pop() ?? "");
+		const { server, url } = await serveFile(tgz);
+		try {
+			const res = runWithEnv(
+				{ npm_config_offline: "false" },
+				dataDir,
+				root,
+				"load",
+				"plugin",
+				`c8ctl-plugin-qa-remotealias@${url}`,
+			);
+			assert.strictEqual(res.status, 0, res.output);
+			assert.deepStrictEqual(registeredNames(dataDir), [
+				"c8ctl-plugin-qa-remotealias",
+			]);
+		} finally {
+			server.kill();
+		}
 	});
 
 	test("Git shorthand is not read as a same-named local directory", () => {

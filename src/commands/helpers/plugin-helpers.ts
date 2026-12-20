@@ -629,9 +629,10 @@ export function localSourceUrlOfSpec(spec: string): string | null {
 }
 
 /**
- * The explicit install name of a named local spec (`alias@file:./dir`,
- * `alias@./pkg.tgz`): npm installs it under that name, not its manifest's.
- * Null for an unnamed or non-local spec.
+ * The explicit install name of a named non-registry spec (`alias@file:./dir`,
+ * `alias@./pkg.tgz`, `alias@github:org/repo`, `alias@https://host/p.tgz`):
+ * npm installs it under that name, not its manifest's. Null for an unnamed
+ * spec or a registry spec.
  */
 export function localInstallNameOfSpec(spec: string): string | null {
 	let parsed: npa.Result;
@@ -640,7 +641,13 @@ export function localInstallNameOfSpec(spec: string): string | null {
 	} catch {
 		return null;
 	}
-	if ((parsed.type === "file" || parsed.type === "directory") && parsed.name) {
+	if (
+		(parsed.type === "file" ||
+			parsed.type === "directory" ||
+			parsed.type === "git" ||
+			parsed.type === "remote") &&
+		parsed.name
+	) {
 		return parsed.name;
 	}
 	return null;
