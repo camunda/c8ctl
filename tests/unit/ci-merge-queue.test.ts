@@ -128,6 +128,9 @@ describe("CI: pull requests on Linux unless platform-sensitive, merge queue on e
 			"tests/unit/open-error-paths.test.ts",
 			"tests/unit/c8ignore-parity.test.ts",
 			"tests/unit/c8ignore.test.ts",
+			"tests/unit/c8ignore-nested-posix.test.ts",
+			"tests/unit/deploy-resources-brace-bound.test.ts",
+			"tests/unit/deploy-resources-cross-os.test.ts",
 		]) {
 			assert.deepStrictEqual(
 				selectUnitOses({
