@@ -196,7 +196,9 @@ export function matchesUnescaped(path: string, glob: string): boolean {
 /**
  * Expand comma brace groups (`{a,b}`, nesting allowed) into alternative
  * globs. Braces without a top-level comma (`{1..3}`, a literal `{x}`) and braces
- * inside a bracket class (`[{a,b}]`) are left to the matcher.
+ * inside a bracket class (`[{a,b}]`) are left to the matcher, so numeric
+ * ranges never count toward MAX_BRACE_ALTERNATIVES. The bound is checked before
+ * every split, a single group with too many options included.
  */
 export const MAX_BRACE_ALTERNATIVES = 1024;
 
