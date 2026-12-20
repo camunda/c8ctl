@@ -24,6 +24,7 @@ import {
 	isRecord,
 	type Logger,
 	SilentError,
+	sanitizeTerminalText,
 } from "../../core/index.ts";
 import {
 	addPluginToRegistry,
@@ -1993,4 +1994,82 @@ export function assertNoUnknownSourcePlugins(
 	throw new Error(
 		`Not modifying the plugin store: it holds unregistered plugin(s) ${list}, which npm could remove or replace.`,
 	);
+}
+
+/**
+ * The spellings under which a registered plugin `source` URL can appear in
+ * output (verbatim, npm-install-spec and JSON-escaped), passed to core
+ * `redactText` as `knownUrls` so a query value with spaces (`?auth=Bearer x`)
+ * is masked as a whole; the free-text tokenizer covers everything else.
+ * A non-URL source has no known spellings.
+ */
+export function pluginSourceUrlSpellings(source: string): string[] {
+	// Output is terminal-sanitized before redaction, so controls inside the
+	// URL (even its scheme) must not hide it from detection: spell both the
+	// raw source (diagnostics) and its sanitized form (rendered output).
+	const clean = sanitizeTerminalText(source);
+	const raw = urlSpellings(source);
+	if (clean === source) return raw;
+	const sanitized = urlSpellings(clean);
+	// A source that is a URL only once sanitized still has raw spellings.
+	const rawFallback =
+		raw.length === 0 && sanitized.length > 0 ? spell([source]) : [];
+	return [...new Set([...raw, ...rawFallback, ...sanitized])];
+}
+
+function spell(bases: string[]): string[] {
+	const known = [
+		...new Set(bases.flatMap((b) => [b, toNpmInstallSpec(b)])),
+	].filter((u) => u.length > 0);
+	return [...known, ...known.map((u) => JSON.stringify(u).slice(1, -1))];
+}
+
+function urlSpellings(source: string): string[] {
+	// Detect on the form a URL parser sees: WHATWG URL parsing strips tabs
+	// and line breaks anywhere and trims surrounding whitespace, so
+	// `ht\tps://…` and ` alias@https://…` must not hide the URL. The
+	// original spellings are kept for replacement.
+	const detect = source.replace(/[\t\n\r]/g, "").trim();
+	const trimmed = source.trim();
+	// A named source (`alias@https://…`) carries its URL after the alias;
+	// spell both the whole spec and its URL part so neither leaks.
+	const namedRe = /^((?:@[^/@\s]+\/)?[^/@\s:]+)@(.+)$/s;
+	const named = namedRe.exec(detect);
+	// Any scheme URL counts here (`ssh://`, `git+http://`, …), not only the
+	// narrower `--from` allowlist: a registered source of any scheme may
+	// carry credentials.
+	// WHATWG parsing accepts any `scheme:` without slashes too
+	// (`https:/host`, `http:host`, `file:./p?auth=…`, `git+ssh:host`), so
+	// every scheme-prefixed source counts. One-letter schemes are excluded:
+	// they are Windows drive letters (`C:\\plugins`), not URLs. The
+	// character after the colon does not matter (`file: ./p?auth=…`).
+	// `npm:` is an npm alias spec (`alias@npm:pkg@1.0.0`), not a URL.
+	const isUrl = (s: string) =>
+		isAcceptedUrl(s) || (/^[a-z][a-z0-9+.-]+:/i.test(s) && !/^npm:/i.test(s));
+	// scp-style git sources (`git@host:repo.git`, `git@127.0.0.1:r?auth=…`)
+	// are URLs to npm and git, so they may carry credentials too.
+	// `alias@npm:pkg` and `alias@file:…` are named sources, not scp hosts.
+	// After an alias is stripped (`alias@git@gitserver:r`), a remaining
+	// `user@host:` is an scp source even with a single-label host: the
+	// alias form (`np@file:…`) was already consumed.
+	const isScp = (s: string, afterAlias = false) => {
+		const m = /^[^@\s/:]+@([^@\s/:]+:.*)$/s.exec(s);
+		// A dotted host (`example.com:`) is an scp host, not a scheme.
+		return (
+			m !== null &&
+			!/^npm:/i.test(m[1]) &&
+			(afterAlias || !isUrl(m[1]) || /^[^:]*\./.test(m[1]))
+		);
+	};
+	if (isUrl(detect) || isScp(detect)) return spell([source, trimmed, detect]);
+	// Whitespace after the alias separator is trimmed like a URL parser does.
+	const namedUrl = named?.[2]?.trim();
+	if (!(named && namedUrl && (isUrl(namedUrl) || isScp(namedUrl, true))))
+		return [];
+	// The alias has no whitespace, so the original URL part follows its `@`.
+	const rawUrl = trimmed.slice(trimmed.indexOf("@", named[1].length) + 1);
+	// Spell only the URL part: the alias is not a credential, and spelling
+	// the whole spec would mask a credential-free `np@file:///p` because
+	// of the alias separator.
+	return spell([rawUrl, rawUrl.trim(), named[2], namedUrl]);
 }

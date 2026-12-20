@@ -1,4 +1,8 @@
-import { ensurePluginsDir, handleCommandError } from "../../core/index.ts";
+import {
+	ensurePluginsDir,
+	handleCommandError,
+	redactText,
+} from "../../core/index.ts";
 import {
 	addPluginToRegistry,
 	clearLoadedPlugins,
@@ -12,6 +16,7 @@ import {
 	assertHostCompatible,
 	assertNoUnknownSourcePlugins,
 	isFileSource,
+	pluginSourceUrlSpellings,
 	resolveInstallTarget,
 	STORE_NPM_FLAGS,
 	stripVersionSuffix,
@@ -57,10 +62,13 @@ export const upgradePluginCommand = defineCommand(
 		// Versioned upgrade needs to respect source type
 		// File-based plugins do not have a version selector in npm install syntax
 		if (version && isFileSource(source)) {
-			logger.info(`Plugin source is: ${source}`, {
-				essential: true,
-				stream: "stderr",
-			});
+			logger.info(
+				`Plugin source is: ${redactText(source, { knownUrls: pluginSourceUrlSpellings(source) })}`,
+				{
+					essential: true,
+					stream: "stderr",
+				},
+			);
 			logger.info(
 				'Use "c8ctl load plugin --from <file-url>" after checking out the desired plugin version in your local source directory',
 				{ essential: true, stream: "stderr" },
@@ -91,16 +99,27 @@ export const upgradePluginCommand = defineCommand(
 			// a separate uninstall first could prune or re-hoist copies that
 			// plan keeps.
 			// Install new version while respecting source type
-			npm({
-				args: [
-					"install",
-					toNpmInstallSpec(installTarget),
-					"--prefix",
-					pluginsDir,
-					...STORE_NPM_FLAGS,
-				],
-				stdio: "inherit",
-			});
+			try {
+				npm({
+					args: [
+						"install",
+						toNpmInstallSpec(installTarget),
+						"--prefix",
+						pluginsDir,
+						...STORE_NPM_FLAGS,
+					],
+					stdio: "inherit",
+				});
+			} catch (npmError) {
+				// npm's `Command failed: npm install <source>` quotes the raw
+				// registered source, which may carry credentials.
+				throw new Error(
+					redactText(
+						npmError instanceof Error ? npmError.message : String(npmError),
+						{ knownUrls: pluginSourceUrlSpellings(installTarget) },
+					),
+				);
+			}
 
 			// Record the source: the pinned target for a versioned upgrade,
 			// the unpinned base otherwise, so an earlier pin is dropped.

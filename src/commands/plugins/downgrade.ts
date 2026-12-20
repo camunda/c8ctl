@@ -2,7 +2,11 @@
  * `downgrade plugin` command
  */
 
-import { ensurePluginsDir, handleCommandError } from "../../core/index.ts";
+import {
+	ensurePluginsDir,
+	handleCommandError,
+	redactText,
+} from "../../core/index.ts";
 import {
 	addPluginToRegistry,
 	clearLoadedPlugins,
@@ -16,6 +20,7 @@ import {
 	assertHostCompatible,
 	assertNoUnknownSourcePlugins,
 	isFileSource,
+	pluginSourceUrlSpellings,
 	resolveInstallTarget,
 	STORE_NPM_FLAGS,
 	stripVersionSuffix,
@@ -60,10 +65,13 @@ export const downgradePluginCommand = defineCommand(
 		// Downgrade needs to respect the plugin source
 		// File-based plugins do not have a version selector in npm install syntax
 		if (isFileSource(source)) {
-			logger.info(`Plugin source is: ${source}`, {
-				essential: true,
-				stream: "stderr",
-			});
+			logger.info(
+				`Plugin source is: ${redactText(source, { knownUrls: pluginSourceUrlSpellings(source) })}`,
+				{
+					essential: true,
+					stream: "stderr",
+				},
+			);
 			logger.info(
 				'Use "c8ctl load plugin --from <file-url>" after checking out the desired plugin version in your local source directory',
 				{ essential: true, stream: "stderr" },
@@ -94,16 +102,27 @@ export const downgradePluginCommand = defineCommand(
 			// a separate uninstall first could prune or re-hoist copies that
 			// plan keeps.
 			// Install specific version while respecting source type
-			npm({
-				args: [
-					"install",
-					toNpmInstallSpec(installTarget),
-					"--prefix",
-					pluginsDir,
-					...STORE_NPM_FLAGS,
-				],
-				stdio: "inherit",
-			});
+			try {
+				npm({
+					args: [
+						"install",
+						toNpmInstallSpec(installTarget),
+						"--prefix",
+						pluginsDir,
+						...STORE_NPM_FLAGS,
+					],
+					stdio: "inherit",
+				});
+			} catch (npmError) {
+				// npm's `Command failed: npm install <source>` quotes the raw
+				// registered source, which may carry credentials.
+				throw new Error(
+					redactText(
+						npmError instanceof Error ? npmError.message : String(npmError),
+						{ knownUrls: pluginSourceUrlSpellings(installTarget) },
+					),
+				);
+			}
 
 			// Update registry with new source
 			addPluginToRegistry(packageName, installTarget);
