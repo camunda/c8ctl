@@ -48,13 +48,14 @@ import {
 import {
 	classEnd,
 	expandBraces,
-	groupEnd,
+	matchesGlob,
 	matchesParsedPattern,
 	matchesUnescaped,
 	type ParsedPattern,
 	parsePattern,
 	unescapePatternClasses,
 } from "./ignore.ts";
+import { nativeBraceExpand } from "./native-brace-expansion.ts";
 
 /** Name of the descriptor field. */
 export const DEPLOY_RESOURCES_FIELD = "deployResources";
@@ -305,15 +306,16 @@ function globCouldMatchBelow(
 	dirSegments: readonly string[],
 	globSegments: readonly string[],
 	matchSegment: (name: string, seg: string) => boolean = globSegmentMatches,
+	dotDescendants = false,
 ): boolean {
 	const step = (d: number, g: number): boolean => {
 		if (d === dirSegments.length) return g < globSegments.length;
-		if (globSegments[g] === ANY_SEGMENTS) return true;
 		if (g === globSegments.length) return false;
 		const seg = globSegments[g];
 		if (seg === "**") {
 			return (
-				step(d, g + 1) || (!dirSegments[d].startsWith(".") && step(d + 1, g))
+				step(d, g + 1) ||
+				((dotDescendants || !dirSegments[d].startsWith(".")) && step(d + 1, g))
 			);
 		}
 		return matchSegment(dirSegments[d], seg) && step(d + 1, g + 1);
@@ -429,86 +431,73 @@ function normalizeSeparators(glob: string): string {
 }
 
 /**
- * Brace-expand a glob for reachability checks. A brace group holding a
- * bracket class with a `,`, `{` or `}` in it is ambiguous: the native matcher
- * splits such a group on commas inside the class (`{x,[a,b\\-]}` selects
- * `b-]`), so pruning can't mirror it. The segments such a group spans are
- * widened to {@link ANY_SEGMENTS} (any folders, hidden ones included) and the
- * rest of the glob still prunes, so `resources/{x,[a,b]}/main.bpmn` reaches
- * any folder under `resources/` but no other. Groups holding plain classes
- * (`{a,[bc]}`) are expanded and pruned precisely.
+ * A brace alternative checked for reachability, and how its segments
+ * match folder names: `native` alternatives come from
+ * {@link nativeBraceExpand} and are matched by the native matcher as is.
  */
-function expandForReach(glob: string): string[] {
-	// The same alternatives selection matches (see `matchesParsedPattern`):
-	// one git never matches (an unknown `[:name:]` class) reaches nothing,
-	// and only a group the native matcher still expands is widened.
-	return expandBraces(glob).flatMap((alt) => {
-		if (unescapePatternClasses(alt) === null) return [];
-		return [widenAmbiguousBraceGroups(alt) ?? alt];
+interface ReachGlob {
+	glob: string;
+	native: boolean;
+}
+
+/**
+ * Brace-expand a glob for reachability checks: the same alternatives
+ * selection matches (see `matchesParsedPattern`). One git never matches
+ * (an unknown `[:name:]` class) reaches nothing.
+ *
+ * Selection hands each alternative, classes rewritten, to the native
+ * matcher, which expands brace groups again without regard to classes: a
+ * class holding a `,`, `{` or `}` splits or closes a group
+ * (`{x,[a,b]}` selects `[a` and `b]`, `[{a,b}-~]` reads as `[a-~]` and
+ * `[b-~]`). Such an alternative is expanded exactly as the matcher does,
+ * so pruning stays precise: `resources/{x,[a,b]}/main.bpmn`
+ * reaches `resources/x`, `resources/[a` and `resources/b]` only. Other
+ * alternatives keep their escapes, so a split group can be read
+ * literally (see {@link provablyReachesBelow}).
+ */
+function expandForReach(glob: string): ReachGlob[] {
+	return expandBraces(glob).flatMap((alt): ReachGlob[] => {
+		const rewritten = unescapePatternClasses(alt);
+		if (rewritten === null) return [];
+		if (!hasBraceSyntaxInClass(rewritten)) {
+			return [{ glob: normalizeSeparators(alt), native: false }];
+		}
+		return nativeBraceExpand(rewritten).map((g) => ({ glob: g, native: true }));
 	});
 }
 
-/** A glob segment standing for any number of folders, hidden ones too. */
-const ANY_SEGMENTS = "\0**";
-
 /**
- * Replace every `/`-separated segment an ambiguous brace group spans (see
- * {@link expandForReach}) with {@link ANY_SEGMENTS}, or `null` when the glob
- * has no ambiguous group. An unclosed ambiguous group widens to the end.
+ * Whether some bracket class in the glob holds a `,`, `{` or `}`, which
+ * the native brace expansion reads as group syntax.
  */
-function widenAmbiguousBraceGroups(original: string): string | null {
-	// Look for ambiguous groups in the glob the matcher actually sees: class
-	// normalization can put a `,` into a class (`[\\+-0]` becomes
-	// `[+-,.0-]`). It never adds or removes a `/`, so segment numbers carry
-	// over to the original glob.
-	const glob = unescapePatternClasses(original);
-	if (glob === null) return null;
-	const segmentOf = (i: number) => glob.slice(0, i).split("/").length - 1;
-	const widen = new Set<number>();
-	let depth = 0;
-	let start = -1;
-	let ambiguous = false;
-	const mark = (from: number, to: number) => {
-		for (let s = segmentOf(from); s <= segmentOf(to); s++) widen.add(s);
-	};
-	for (let i = 0; i < glob.length; i++) {
-		const ch = glob[i];
-		if (ch === "\\") {
-			i++;
-		} else if (ch === "[" && depth > 0) {
-			const segEnd = glob.indexOf("/", i);
-			const segment = glob.slice(i, segEnd === -1 ? glob.length : segEnd);
-			const close = classEnd(segment, 0);
-			if (close !== -1 && /[,{}]/.test(segment.slice(1, close))) {
-				ambiguous = true;
+function hasBraceSyntaxInClass(glob: string): boolean {
+	for (const segment of glob.split("/")) {
+		for (let i = 0; i < segment.length; i++) {
+			if (segment[i] === "\\") {
+				i++;
+			} else if (segment[i] === "[") {
+				const close = classEnd(segment, i);
+				if (close === -1) continue;
+				if (/[,{}]/.test(segment.slice(i + 1, close))) return true;
+				i = close;
 			}
-		} else if (ch === "{") {
-			if (depth === 0) {
-				// A `${...}` group is literal to the native matcher (as in
-				// `expandBraces`): it is never split, so never widen it.
-				if (glob[i - 1] === "$") {
-					const close = groupEnd(glob, i);
-					if (close !== -1) {
-						i = close;
-						continue;
-					}
-				}
-				start = i;
-				ambiguous = false;
-			}
-			depth++;
-		} else if (ch === "}" && depth > 0) {
-			depth--;
-			if (depth === 0 && ambiguous) mark(start, i);
 		}
 	}
-	if (depth > 0 && ambiguous) mark(start, glob.length);
-	if (widen.size === 0) return null;
-	return original
-		.split("/")
-		.map((seg, s) => (widen.has(s) ? ANY_SEGMENTS : seg))
-		.filter((seg, s, all) => seg !== ANY_SEGMENTS || all[s - 1] !== seg)
-		.join("/");
+	return false;
+}
+
+/**
+ * How the native matcher matches one segment of a native alternative.
+ * The matcher expands braces once, but `matchesGlob` on the segment would
+ * expand them again: that is the same only when the segment expands to
+ * itself. A segment that would expand further (`-{}a,b}`, left over from
+ * an unbalanced group) is assumed to match, so pruning never skips a
+ * folder selection could use.
+ */
+function nativeSegmentMatches(name: string, seg: string): boolean {
+	const again = nativeBraceExpand(seg);
+	if (again.length !== 1 || again[0] !== seg) return true;
+	return matchesGlob(name, seg);
 }
 
 /** Split a brace body on its top-level commas. */
@@ -591,63 +580,112 @@ function splitGroupStart(glob: string): number {
 	return -1;
 }
 
-/** Whether some bracket class in the glob contains a `{` or `}`. */
-function hasBraceInClass(glob: string): boolean {
-	for (const segment of glob.split("/")) {
-		for (let i = 0; i < segment.length; i++) {
-			if (segment[i] === "\\") {
-				i++;
-			} else if (segment[i] === "[") {
-				const close = classEnd(segment, i);
-				if (close === -1) continue;
-				if (/[{}]/.test(segment.slice(i, close))) return true;
-				i = close;
-			}
-		}
-	}
-	return false;
+const RANGE_GROUP =
+	/\{(?:-?\d+\.\.-?\d+(?:\.\.-?\d+)?|[^{}]\.\.[^{}](?:\.\.-?\d+)?)\}/;
+
+/** Whether a glob still holds a numeric or alphabetic range group. */
+function hasRangeGroup(glob: string): boolean {
+	return RANGE_GROUP.test(glob);
 }
 
-/** The `/`-separated segments before the first one holding a brace. */
-function fixedPrefixBeforeBrace(glob: string): string[] {
-	const segments = glob.split("/").filter((seg) => seg !== "" && seg !== ".");
-	const first = segments.findIndex((seg) => /[{}]/.test(seg));
-	return first === -1 ? segments : segments.slice(0, first);
+/**
+ * The fixed leading segments of a native alternative holding a range
+ * group, which every path it selects must still start with: the segments
+ * before the one the first range opens in. Null when that can't be
+ * guaranteed: a range that can yield `.`, `/` or `,` (a character range
+ * spanning them), or a `..` anywhere (literal, or spelled by a group),
+ * either of which could climb out of the prefix.
+ */
+function rangeFixedPrefix(glob: string): string[] | null {
+	const ranges = glob.match(new RegExp(RANGE_GROUP.source, "g")) ?? [];
+	for (const range of ranges) {
+		const chars = /^\{([^{}])\.\.([^{}])(?:\.\.-?\d+)?\}$/.exec(range);
+		if (!chars) continue;
+		if (/^-?\d$/.test(chars[1]) && /^-?\d$/.test(chars[2])) continue;
+		const lo = Math.min(chars[1].charCodeAt(0), chars[2].charCodeAt(0));
+		const hi = Math.max(chars[1].charCodeAt(0), chars[2].charCodeAt(0));
+		if (lo <= 47 && hi >= 44) return null;
+	}
+	const stripped = glob.replace(new RegExp(RANGE_GROUP.source, "g"), "0");
+	if (stripped.includes("..")) return null;
+	const first = glob.search(RANGE_GROUP);
+	const prefix = glob.slice(0, Math.max(0, glob.lastIndexOf("/", first)));
+	if (/[{}()]/.test(prefix)) return null;
+	return prefix.split("/").filter((seg) => seg !== "" && seg !== ".");
+}
+
+/**
+ * The segments of a reach glob as the native matcher walks them: empty
+ * (`a//b`) and `.` (`a/./b`) segments are dropped and a `..` segment
+ * removes the one before it, as the matcher collapses them (a brace
+ * alternative can spell `..`: `{.,}.` yields `..`). Returns null when a
+ * `..` can't be collapsed exactly (first, or after `**` or another `..`),
+ * so callers fall back to their conservative answer.
+ */
+function reachSegments(glob: string): string[] | null {
+	const out: string[] = [];
+	for (const seg of glob.split("/")) {
+		if (seg === "" || seg === ".") continue;
+		if (seg === "..") {
+			const prev = out[out.length - 1];
+			if (prev === undefined || prev === "**") return null;
+			out.pop();
+			continue;
+		}
+		out.push(seg);
+	}
+	return out;
+}
+
+/**
+ * How the native matcher matches one segment of a native alternative,
+ * counting only certain matches: a segment that would expand further
+ * matches nothing, so it never proves a folder holds a selected file.
+ */
+function nativeSegmentProvablyMatches(name: string, seg: string): boolean {
+	const again = nativeBraceExpand(seg);
+	if (again.length !== 1 || again[0] !== seg) return false;
+	return matchesGlob(name, seg);
 }
 
 /**
  * Whether a brace-expanded glob could match a path strictly below the
- * folder `dirSegments`.
+ * folder `dirSegments`. With `proof` (for {@link provablyReachesBelow}),
+ * a segment the matcher would expand again proves nothing, and a split
+ * group or an uncollapsible `..` answers false instead of true.
  */
 function globReachesBelow(
 	dirSegments: readonly string[],
-	glob: string,
+	{ glob, native }: ReachGlob,
+	proof = false,
 ): boolean {
-	return (
-		// A group that still spans a `/` (an extglob such as `@(a/b|c)`)
-		// can't be checked segment by segment: assume it can reach.
-		hasSplitGroup(glob) ||
-		// A brace inside a bracket class (`[{a,b}-~]`) left over after
-		// expansion: the native matcher reads such a class differently once
-		// it normalizes the class, so pruning can't mirror it. Assume it can
-		// reach rather than skip a folder holding a selected file.
-		// Only the segments from the first brace on are uncertain: the
-		// fixed prefix before them still prunes (`resources/[{}]/x` never
-		// reaches `vendor/`).
-		(hasBraceInClass(glob)
-			? globCouldMatchBelow(dirSegments, [
-					...fixedPrefixBeforeBrace(glob),
-					ANY_SEGMENTS,
-				])
-			: false) ||
-		// Empty (`a//b`) and `.` (`a/./b`) segments are dropped, as the
-		// native matcher collapses them. Dropping more than the matcher
-		// does only makes the answer more conservative.
-		globCouldMatchBelow(
-			dirSegments,
-			glob.split("/").filter((seg) => seg !== "" && seg !== "."),
-		)
-	);
+	// A group that still spans a `/` (an extglob such as `@(a/b|c)`)
+	// can't be checked segment by segment: assume it can reach.
+	if (hasSplitGroup(glob)) return !proof;
+	// A native alternative keeps range groups (`{1..3}`) as written;
+	// the matcher expands them over the whole pattern, where a range
+	// can yield an empty or separator alternative and a literal range
+	// text can select a folder. Segment checks can't follow that, so
+	// assume it can reach (fail open toward traversal, never prune). A
+	// range may select the folder, so it counts as proof too: an unreadable
+	// folder selection may use fails rather than being skipped.
+	if (native && hasRangeGroup(glob)) {
+		const prefix = rangeFixedPrefix(glob);
+		if (prefix === null) return true;
+		const match = proof ? nativeSegmentProvablyMatches : nativeSegmentMatches;
+		// The trailing `**` stands for whatever the range's segments hold,
+		// which may name a dot-prefixed folder explicitly (`{1..3}/.hidden`),
+		// so it spans hidden folders too.
+		return globCouldMatchBelow(dirSegments, [...prefix, "**"], match, true);
+	}
+	const segments = reachSegments(glob);
+	if (segments === null) return !proof;
+	const match = native
+		? proof
+			? nativeSegmentProvablyMatches
+			: nativeSegmentMatches
+		: globSegmentMatches;
+	return globCouldMatchBelow(dirSegments, segments, match);
 }
 
 /**
@@ -658,25 +696,11 @@ function globReachesBelow(
  */
 function provablyReachesBelow(
 	dirSegments: readonly string[],
-	glob: string,
+	reach: ReachGlob,
 ): boolean {
+	const { glob } = reach;
 	const start = splitGroupStart(glob);
-	if (start === -1) {
-		// A glob widened for an ambiguous brace group (ANY_SEGMENTS) is only
-		// assumed to reach past its fixed prefix: only folders within that
-		// prefix count as reached.
-		const segments = glob.split("/").filter((seg) => seg !== "" && seg !== ".");
-		const widened = segments.indexOf(ANY_SEGMENTS);
-		if (widened !== -1) {
-			return globCouldMatchBelow(dirSegments, [
-				...segments.slice(0, widened),
-				"",
-			]);
-		}
-		// A brace inside a class: only the segment-by-segment reading counts,
-		// not the widening past the fixed prefix that pruning adds for it.
-		return globCouldMatchBelow(dirSegments, segments);
-	}
+	if (start === -1) return globReachesBelow(dirSegments, reach, true);
 	// The native matcher also takes a group it can't parse (a literal or
 	// unclosed brace, `@(a` split by a `/`) as literal text, so a folder
 	// whose names spell the glob's segments literally is reached too:
@@ -690,9 +714,6 @@ function provablyReachesBelow(
 		.slice(0, Math.max(0, glob.lastIndexOf("/", start)))
 		.split("/")
 		.filter((seg) => seg !== "" && seg !== ".");
-	// A widened segment in the prefix ends it too: it is only assumed to reach.
-	const widenedAt = prefix.indexOf(ANY_SEGMENTS);
-	if (widenedAt !== -1) prefix.length = widenedAt;
 	// The empty sentinel segment stands for the group: it matches no name,
 	// so only folders within the prefix count as reached.
 	return globCouldMatchBelow(dirSegments, [...prefix, ""]);
@@ -709,10 +730,6 @@ function literallyReachesBelow(
 	glob: string,
 ): boolean {
 	const segments = glob.split("/").filter((seg) => seg !== "" && seg !== ".");
-	// A widened segment is only assumed to reach: it ends the literal
-	// reading, and the empty sentinel after the prefix matches no name.
-	const widenedAt = segments.indexOf(ANY_SEGMENTS);
-	if (widenedAt !== -1) segments.splice(widenedAt, segments.length, "");
 	return globCouldMatchBelow(dirSegments, segments, segmentMatches);
 }
 
@@ -734,8 +751,7 @@ export function compileDeployResources(
 	const positiveAlternatives = user
 		.filter((p) => !p.negate)
 		.flatMap((p) => p.globs)
-		.flatMap(expandForReach)
-		.map(normalizeSeparators);
+		.flatMap(expandForReach);
 
 	return {
 		patterns: [...patterns],
@@ -752,8 +768,7 @@ export function compileDeployResources(
 					matchesParsedPattern(`${relDir}/`, p) ||
 					p.globs
 						.flatMap(expandForReach)
-						.map(normalizeSeparators)
-						.some((glob) => globReachesBelow(dirSegments, glob));
+						.some((reach) => globReachesBelow(dirSegments, reach));
 				return reaches ? false : excluded;
 			}, false);
 		},
