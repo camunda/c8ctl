@@ -230,6 +230,8 @@ describe("registered plugin sources are redacted on output (#1438)", () => {
 		"alias@file:./plugin?auth=Bearer TOKEN",
 		"@scope/alias@FILE:plugin.tgz?auth=Bearer TOKEN",
 		"git+ssh:host/p.git?auth=Bearer TOKEN",
+		"file: ./plugin?auth=Bearer TOKEN",
+		"alias@file: ./plugin?auth=Bearer TOKEN",
 	])
 		test(`leading whitespace and split schemes do not bypass redaction (${JSON.stringify(source)})`, () => {
 			const token = "s3cretSplitTok3n";
@@ -246,6 +248,19 @@ describe("registered plugin sources are redacted on output (#1438)", () => {
 				);
 			}
 		});
+
+	test("an npm alias source is not treated as a URL", () => {
+		register("alias@npm:real-pkg@0.9.0");
+		for (const args of [
+			["list", "plugins"],
+			["list", "plugins", "--json"],
+		]) {
+			const r = run(dataDir, args);
+			assert.strictEqual(r.status, 0, r.stderr);
+			assert.ok(r.stdout.includes("npm:real-pkg@0.9.0"), r.stdout);
+			assert.ok(!r.stdout.includes("(redacted URL)"), r.stdout);
+		}
+	});
 
 	test("control sequences are stripped before redacting", () => {
 		// An escape sequence inside the userinfo must not split the URL so

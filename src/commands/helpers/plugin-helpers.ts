@@ -2041,22 +2041,19 @@ function urlSpellings(source: string): string[] {
 	// WHATWG parsing accepts any `scheme:` without slashes too
 	// (`https:/host`, `http:host`, `file:./p?auth=…`, `git+ssh:host`), so
 	// every scheme-prefixed source counts. One-letter schemes are excluded:
-	// they are Windows drive letters (`C:\\plugins`), not URLs.
+	// they are Windows drive letters (`C:\\plugins`), not URLs. The
+	// character after the colon does not matter (`file: ./p?auth=…`).
+	// `npm:` is an npm alias spec (`alias@npm:pkg@1.0.0`), not a URL.
 	const isUrl = (s: string) =>
-		isAcceptedUrl(s) || /^[a-z][a-z0-9+.-]+:\S/i.test(s);
+		isAcceptedUrl(s) || (/^[a-z][a-z0-9+.-]+:/i.test(s) && !/^npm:/i.test(s));
 	if (isUrl(detect)) return spell([source, trimmed, detect]);
 	// Whitespace after the alias separator is trimmed like a URL parser does.
 	const namedUrl = named?.[2]?.trim();
 	if (!(named && namedUrl && isUrl(namedUrl))) return [];
 	// The alias has no whitespace, so the original URL part follows its `@`.
 	const rawUrl = trimmed.slice(trimmed.indexOf("@", named[1].length) + 1);
-	return spell([
-		source,
-		trimmed,
-		detect,
-		rawUrl,
-		rawUrl.trim(),
-		named[2],
-		namedUrl,
-	]);
+	// Spell only the URL part: the alias is not a credential, and spelling
+	// the whole spec would mask a credential-free `np@file:///p` because
+	// of the alias separator.
+	return spell([rawUrl, rawUrl.trim(), named[2], namedUrl]);
 }
