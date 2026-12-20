@@ -13,6 +13,7 @@ export * from "./command-local/hub-api-catalog.ts";
 export * from "./command-local/mcp-install-helpers.ts";
 export * from "./command-local/mcp-proxy-helpers.ts";
 export * from "./command-local/open-helpers.ts";
+export * from "./command-local/plugin-scaffold.ts";
 export * from "./command-local/plugin-source-spec.ts";
 export * from "./command-local/process-instance-helpers.ts";
 export * from "./command-local/search-helpers.ts";

@@ -77,9 +77,11 @@ async function bpmnHandler(
 			: "c8ctl bpmn requires a subcommand.";
 		logger.info(`${lead} Available: ${validSubcommands.join(", ")}`, {
 			essential: true,
+			stream: "stderr",
 		});
 		logger.info("Run 'c8ctl bpmn --help' for full usage.", {
 			essential: true,
+			stream: "stderr",
 		});
 		process.exitCode = 1;
 		return;

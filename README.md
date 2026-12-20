@@ -176,7 +176,7 @@ c8ctl <verb> <resource> [arguments] [flags]
 - `upgrade` - Upgrade a plugin
 - `downgrade` - Downgrade a plugin to a specific version
 - `sync` - Synchronize plugins
-- `init` - Create a new plugin from TypeScript template
+- `init` - Create a new plugin from the TypeScript or JavaScript template
 - `doctor` - Diagnose plugin loading state and collisions
 - `use` - Set active profile or tenant
 - `output` - Show or set output format

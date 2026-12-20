@@ -187,3 +187,53 @@ c8 complete --line "c8ctl use profile --n"
 ```expect contains
 --none	Clear active profile/tenant
 ```
+
+### help by verb offers the verb's resources
+
+```sh
+c8 complete --line "c8ctl help list "
+```
+
+```expect contains
+process-instance
+```
+
+### help by resource offers the verbs that take it
+
+```sh
+c8 complete --line "c8ctl help pi "
+```
+
+```expect contains
+cancel	Cancel resource
+```
+
+### help by alias completes like the verb
+
+```sh
+c8 complete --line "c8ctl menu list "
+```
+
+```expect contains
+process-instance
+```
+
+### The shell scripts complete help topics after flags
+
+```sh
+c8 completion bash
+```
+
+```expect contains
+'help:list'|'menu:list')
+```
+
+### The fish script offers help topics only at the topic position
+
+```sh
+c8 completion fish
+```
+
+```expect contains
+__fish_seen_subcommand_from help; and test (count (__c8ctl_positionals)) -eq 1
+```

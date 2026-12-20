@@ -7,10 +7,6 @@ import { defineServiceCommand } from "../framework/index.ts";
 import {
 	createMappingRule,
 	createMappingRuleRequest,
-	deleteMappingRule,
-	deleteMappingRuleRequest,
-	getMappingRule,
-	getMappingRuleRequest,
 	searchMappingRules,
 	searchMappingRulesRequest,
 } from "../services/index.ts";
@@ -85,20 +81,6 @@ export const searchIdentityMappingRulesCommand = defineServiceCommand(
 );
 
 /**
- * Get a single mapping rule by mappingRuleId
- */
-export const getIdentityMappingRuleCommand = defineServiceCommand(
-	"get",
-	"mapping-rule",
-	{
-		toInput: (_flags, args) => ({ mappingRuleId: args.mappingRuleId }),
-		dryRun: { command: "get mapping-rule", request: getMappingRuleRequest },
-		service: getMappingRule,
-		render: (mappingRule) => ({ kind: "get", data: mappingRule }),
-	},
-);
-
-/**
  * Create a new mapping rule
  */
 export const createIdentityMappingRuleCommand = defineServiceCommand(
@@ -119,26 +101,6 @@ export const createIdentityMappingRuleCommand = defineServiceCommand(
 		render: (_result, input) => ({
 			kind: "success",
 			message: `Mapping rule '${input.name}' created`,
-		}),
-	},
-);
-
-/**
- * Delete a mapping rule by mappingRuleId
- */
-export const deleteIdentityMappingRuleCommand = defineServiceCommand(
-	"delete",
-	"mapping-rule",
-	{
-		toInput: (_flags, args) => ({ mappingRuleId: args.mappingRuleId }),
-		dryRun: {
-			command: "delete mapping-rule",
-			request: deleteMappingRuleRequest,
-		},
-		service: deleteMappingRule,
-		render: ({ mappingRuleId }) => ({
-			kind: "success",
-			message: `Mapping rule '${mappingRuleId}' deleted`,
 		}),
 	},
 );

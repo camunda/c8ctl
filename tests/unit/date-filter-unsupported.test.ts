@@ -50,3 +50,36 @@ describe("CLI behavioural: --between/--dateField on resources without dates", ()
 		assert.match(JSON.stringify(parseJson(result)), /startDate/);
 	});
 });
+
+/**
+ * A bare `--between` / `--dateField` (last token, or followed by another
+ * flag) is an invalid-input error, never a silently dropped filter.
+ */
+const BARE: string[][] = [
+	["list", "profiles"],
+	["list", "pd"],
+	["search", "variable", "--dry-run"],
+	["list", "pi", "--dry-run"],
+	["list", "incident", "--dry-run"],
+	["list", "jobs", "--dry-run"],
+	["search", "message-subscription", "--dry-run"],
+	["list", "users", "--dry-run"],
+];
+
+describe("CLI behavioural: bare --between/--dateField", () => {
+	for (const flag of ["between", "dateField"]) {
+		for (const cmd of BARE) {
+			test(`${cmd.join(" ")} --${flag} (last token) is rejected`, async () => {
+				const result = await c8(...cmd, `--${flag}`);
+				assert.strictEqual(result.status, 1, `stdout: ${result.stdout}`);
+				assert.match(result.stderr, new RegExp(`--${flag}: needs a value`));
+			});
+		}
+		test(`list pi --${flag} followed by another flag is rejected`, async () => {
+			const result = await c8("list", "pi", `--${flag}`, "--dry-run");
+			assert.strictEqual(result.status, 1, `stdout: ${result.stdout}`);
+			assert.match(result.stderr, new RegExp(`--${flag}: needs a value`));
+			assert.strictEqual(result.stdout.trim(), "");
+		});
+	}
+});

@@ -4,7 +4,7 @@
 
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
-import { clientCall, connect, sendClientCall } from "../core/index.ts";
+import { callOperation } from "./operations.ts";
 import {
 	type SearchUserTasksInput,
 	searchUserTasks,
@@ -49,19 +49,21 @@ export interface CompleteUserTaskInput {
 	variables?: Record<string, unknown>;
 }
 
-/** The request `completeUserTask` sends. */
-export function completeUserTaskRequest(input: CompleteUserTaskInput) {
-	return clientCall("completeUserTask", {
-		userTaskKey: input.userTaskKey,
-		...(input.variables !== undefined && { variables: input.variables }),
-	});
-}
-
+/** Alias of the generated `completeUserTask` operation (`callOperation`). */
 export async function completeUserTask(
 	input: CompleteUserTaskInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ userTaskKey: string }> {
-	const { client } = connect(input.target, ctx);
-	await sendClientCall(client, completeUserTaskRequest(input), ctx);
+	await callOperation(
+		{
+			...input,
+			operation: "completeUserTask",
+			input: {
+				userTaskKey: input.userTaskKey,
+				...(input.variables !== undefined && { variables: input.variables }),
+			},
+		},
+		ctx,
+	);
 	return { userTaskKey: input.userTaskKey };
 }

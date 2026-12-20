@@ -42,18 +42,6 @@ import {
 	createIdentityRoleCommand,
 	createIdentityTenantCommand,
 	createIdentityUserCommand,
-	deleteIdentityAuthorizationCommand,
-	deleteIdentityGroupCommand,
-	deleteIdentityMappingRuleCommand,
-	deleteIdentityRoleCommand,
-	deleteIdentityTenantCommand,
-	deleteIdentityUserCommand,
-	getIdentityAuthorizationCommand,
-	getIdentityGroupCommand,
-	getIdentityMappingRuleCommand,
-	getIdentityRoleCommand,
-	getIdentityTenantCommand,
-	getIdentityUserCommand,
 	listAuthorizationsCommand,
 	listGroupsCommand,
 	listMappingRulesCommand,
@@ -75,8 +63,6 @@ import {
 import { listIncidentsCommand } from "./commands/incidents.ts";
 import {
 	activateJobsCommand,
-	completeJobCommand,
-	failJobCommand,
 	listJobsCommand,
 	updateJobCommand,
 } from "./commands/jobs.ts";
@@ -104,14 +90,11 @@ import {
 } from "./commands/process-definitions.ts";
 import {
 	awaitProcessInstanceCommand,
-	cancelProcessInstanceCommand,
 	createProcessInstanceCommand,
 	getProcessInstanceCommand,
 	listProcessInstancesCommand,
 	migrateProcessInstanceCommand,
 	modifyProcessInstanceCommand,
-	resumeProcessInstanceCommand,
-	suspendProcessInstanceCommand,
 } from "./commands/process-instances.ts";
 import {
 	addProfileCommand,
@@ -138,11 +121,7 @@ import {
 	useTenantCommand,
 	whichOutputCommand,
 } from "./commands/session.ts";
-import { getTopologyCommand } from "./commands/topology.ts";
-import {
-	completeUserTaskCommand,
-	listUserTasksCommand,
-} from "./commands/user-tasks.ts";
+import { listUserTasksCommand } from "./commands/user-tasks.ts";
 import { setVariableCommand } from "./commands/variables.ts";
 import { watchCommand } from "./commands/watch.ts";
 import {
@@ -189,9 +168,6 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	["list:process-instance", listProcessInstancesCommand],
 	["get:process-instance", getProcessInstanceCommand],
 	["create:process-instance", createProcessInstanceCommand],
-	["cancel:process-instance", cancelProcessInstanceCommand],
-	["suspend:process-instance", suspendProcessInstanceCommand],
-	["resume:process-instance", resumeProcessInstanceCommand],
 	["suspend:process-definition", suspendProcessDefinitionCommand],
 	["resume:process-definition", resumeProcessDefinitionCommand],
 	["migrate:process-instance", migrateProcessInstanceCommand],
@@ -204,7 +180,6 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 
 	// ── User tasks ─────────────────────────────────────────────────────
 	["list:user-task", listUserTasksCommand],
-	["complete:user-task", completeUserTaskCommand],
 
 	// ── Incidents ──────────────────────────────────────────────────────
 	["list:incident", listIncidentsCommand],
@@ -214,8 +189,6 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	// ── Jobs ────────────────────────────────────────────────────────────
 	["list:jobs", listJobsCommand],
 	["activate:jobs", activateJobsCommand],
-	["complete:job", completeJobCommand],
-	["fail:job", failJobCommand],
 	["update:job", updateJobCommand],
 
 	// ── Cluster variables ──────────────────────────────────────────────
@@ -236,7 +209,6 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	["list:secret", listSecretsCommand],
 
 	// ── Topology / forms ───────────────────────────────────────────────
-	["get:topology", getTopologyCommand],
 	["get:form", getFormCommand],
 
 	// ── Search ─────────────────────────────────────────────────────────
@@ -265,12 +237,6 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	["list:mapping-rule", listMappingRulesCommand],
 
 	// ── Identity: get ──────────────────────────────────────────────────
-	["get:user", getIdentityUserCommand],
-	["get:role", getIdentityRoleCommand],
-	["get:group", getIdentityGroupCommand],
-	["get:tenant", getIdentityTenantCommand],
-	["get:authorization", getIdentityAuthorizationCommand],
-	["get:mapping-rule", getIdentityMappingRuleCommand],
 
 	// ── Identity: create ───────────────────────────────────────────────
 	["create:user", createIdentityUserCommand],
@@ -281,12 +247,6 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, AnyCommandHandler> = new Map<
 	["create:mapping-rule", createIdentityMappingRuleCommand],
 
 	// ── Identity: delete ───────────────────────────────────────────────
-	["delete:user", deleteIdentityUserCommand],
-	["delete:role", deleteIdentityRoleCommand],
-	["delete:group", deleteIdentityGroupCommand],
-	["delete:tenant", deleteIdentityTenantCommand],
-	["delete:authorization", deleteIdentityAuthorizationCommand],
-	["delete:mapping-rule", deleteIdentityMappingRuleCommand],
 
 	// ── Identity: assign / unassign ────────────────────────────────────
 	["assign:role", assignRoleCommand],

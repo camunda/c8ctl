@@ -1414,7 +1414,7 @@ c8 sync plugin                                              # Synchronize plugin
 
 ### `init`
 
-Create a new plugin from TypeScript template
+Create a new plugin from the TypeScript or JavaScript template
 
 **Resources:** plugin
 
@@ -1422,10 +1422,17 @@ Create a new plugin from TypeScript template
 
 - **plugin:** `<name>` (optional)
 
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--js` | boolean |  | Scaffold a JavaScript plugin (// @ts-check, no build step) instead of TypeScript |
+
 **Examples:**
 
 ```bash
 c8 init plugin my-plugin                                    # Create new plugin from template (c8ctl-plugin-my-plugin)
+c8 init plugin my-plugin --js                               # Create a JavaScript plugin type-checked with // @ts-check
 ```
 
 ---

@@ -1,5 +1,5 @@
 ---
-fixtures: deploy-scenario, deploy-scenario-classes, deploy-scenario-escaped, simple.bpmn
+fixtures: deploy-scenario, deploy-scenario-classes, deploy-scenario-escaped, deploy-scenario-escaped-literal, deploy-scenario-posix, deploy-scenario-unicode, simple.bpmn
 ---
 
 # c8 deploy: discovery and errors without a cluster
@@ -97,6 +97,25 @@ c8 deploy deploy-scenario-classes --dry-run --json
 kept-out.bpmn
 ```
 
+### deployResources with a POSIX class selects like git
+
+`deploy-scenario-posix/camunda.json` sets `deployResources` to
+`**/[[:punct:]]a.bpmn`. git's `[:punct:]` holds every ASCII punctuation
+character, `=` and `+` included, so `=a.bpmn` and `+a.bpmn` are deployed and
+`xa.bpmn` is not.
+
+```sh
+c8 deploy deploy-scenario-posix --dry-run --json
+```
+
+```expect json
+{"body": {"resources": [{"name": "+a.bpmn"}, {"name": "=a.bpmn"}]}}
+```
+
+```expect not-contains
+xa.bpmn
+```
+
 ### A .c8ignore class with an escaped -
 
 `deploy-scenario-escaped/.c8ignore` holds `[a\-z]x.bpmn`: the escaped `-` is a
@@ -121,6 +140,45 @@ ax.bpmn
 
 ```expect not-contains
 zx.bpmn
+```
+
+### A .c8ignore escape outside a class
+
+`deploy-scenario-escaped-literal/.c8ignore` holds `\!x.bpmn`: the backslash
+escapes the `!`, so the line ignores the file named `!x.bpmn` instead of
+negating `x.bpmn`. `x.bpmn` is deployed.
+
+```sh
+c8 deploy deploy-scenario-escaped-literal --dry-run --json
+```
+
+```expect json
+{"body": {"resources": [{"name": "x.bpmn"}]}}
+```
+
+```expect not-contains
+!x.bpmn
+```
+
+### A .c8ignore negated class with dot and Unicode names
+
+`deploy-scenario-unicode/.c8ignore` holds `[!a-z]x.bpmn`. Like git, the class
+matches a leading `.` and one byte, not one character. So `.x.bpmn` is
+ignored, while `éx.bpmn` (two bytes before the `x`) and `mx.bpmn` are deployed.
+Directory discovery skips dot-prefixed files before it reads `.c8ignore`, so
+the files are named explicitly: explicit files are checked against `.c8ignore`
+without that skip, so this checks the class's dot matching.
+
+```sh
+c8 deploy deploy-scenario-unicode/.x.bpmn deploy-scenario-unicode/mx.bpmn deploy-scenario-unicode/éx.bpmn --dry-run --json
+```
+
+```expect json
+{"body": {"resources": [{"name": "mx.bpmn"}, {"name": "éx.bpmn"}]}}
+```
+
+```expect not-contains
+.x.bpmn"
 ```
 
 ### Several explicit files
@@ -246,6 +304,29 @@ c8 deploy
 Run it in a subdirectory of a project with a `camunda.json` at its root: the
 whole project root is deployed (not only the subdirectory), and the table lists
 every file with its type, ID, version and key.
+
+### manual: An unreadable folder no deployResources pattern provably reaches is skipped
+
+In a project whose `camunda.json` has
+`"deployResources": ["a/**", "@(a/x|b)/**"]`, with `a/x/main.bpmn` and an
+unreadable folder `c/` (`chmod 000 c`, POSIX, not as root):
+
+```sh
+c8 deploy --dry-run
+```
+
+The command succeeds, previews only `a/x/main.bpmn`, and warns
+`Skipping …/c: it cannot be read …`. With `"deployResources": ["**/*.bpmn"]`
+instead, which provably reaches `c/`, the command fails with
+`Cannot read …/c`.
+
+The same holds for brace patterns whose groups are ambiguous or sit inside a
+character class: with `"deployResources": ["a/**", "{x,[a{]}/main.bpmn"]` or
+`["a/**", "[{]x/main.bpmn"]`, the command succeeds and warns
+`Skipping …/c: it cannot be read …`. A pattern with a fixed prefix through the
+unreadable folder, such as `["a/**", "c/{x,[a{]}/main.bpmn"]`, still provably
+reaches `c/`, so the command fails with `Cannot read …/c`. (Not automated: needs POSIX permissions and a non-root user;
+covered by `tests/unit/deploy-resources-unreadable.test.ts`.)
 
 ## Credentials in the cluster URL
 

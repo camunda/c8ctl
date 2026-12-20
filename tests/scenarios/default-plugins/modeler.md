@@ -53,7 +53,7 @@ c8 modeler
 
 exit: 1
 
-```expect contains
+```expect contains stderr
 Usage: c8ctl modeler <install|update|uninstall>
 ```
 

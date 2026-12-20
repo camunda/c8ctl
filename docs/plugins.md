@@ -29,7 +29,13 @@ Generate a new plugin project from a TypeScript template:
 c8 init plugin my-plugin
 ```
 
-This creates a project directory with all necessary files, build configuration, and an `AGENTS.md` guide for autonomous plugin implementation.
+Add `--js` for a JavaScript plugin with no build step (`// @ts-check`):
+
+```bash
+c8 init plugin my-plugin --js
+```
+
+This creates a project directory with all necessary files, build configuration, and an `AGENTS.md` guide for autonomous plugin implementation. The project pins `@camunda8/cli` and `engines.c8ctl` to the c8ctl that created it, and `npm run typecheck` checks your SDK calls against the SDK that c8ctl ships.
 
 ## Install a plugin
 
@@ -47,6 +53,8 @@ c8 load plugin --from file:///path/to/local/plugin
 c8 load plugin --from git://github.com/user/plugin.git
 ```
 
+A local path given in place of a name (`c8 load plugin ./my-plugin`) is loaded like `--from file://…`: the plugin is registered under the name in its `package.json`, with the absolute `file://` URL as its source, and a package that is not a c8ctl plugin is refused and removed from the plugin store.
+
 After loading, plugin commands are immediately available.
 
 ## Manage plugins
@@ -61,7 +69,7 @@ Output shows version and sync status for each plugin:
 
 - `✓ Installed` — plugin is in the registry and installed.
 - `⚠ Not installed` — plugin is in the registry but missing from disk (run `sync`).
-- `⚠ Not a c8ctl plugin` — the registered package is on disk but is not a c8ctl plugin (no `c8ctl-plugin.js`/`.ts`, or no `c8ctl` or `c8ctl-plugin` keyword in its `package.json`). `sync` cannot fix it and reports it as failed; remove it with `c8ctl unload plugin <name>`. `load plugin` refuses such a package and does not register it.
+- `⚠ Not a c8ctl plugin` — the registered package is on disk but is not a c8ctl plugin (no `c8ctl-plugin.js` — a `c8ctl-plugin.ts` counts only for a plugin loaded from a directory — or no `c8ctl` or `c8ctl-plugin` keyword in its `package.json`). `sync` cannot fix it and reports it as failed; remove it with `c8ctl unload plugin <name>`. `load plugin` refuses such a package and does not register it.
 - `⚠ Not in registry (limbo)` — plugin is installed in the plugin store and loads, but is not tracked in the registry. `upgrade`, `downgrade` and `sync` adopt it: they register it with its npm package name as source and print `Adopted unregistered plugin <name> into the registry`. A limbo plugin that the store installed from a file, tarball, URL or git source (its spec in `<dataDir>/plugins/package.json`) is not adopted, so it is never replaced by an npm package of the same name; register it again by running `c8ctl unload plugin <name> --force` first (the store guard blocks `load --from` while the unregistered plugin is in the store), then `c8ctl load plugin --from <source>`.
 
 #### Store guard
@@ -153,6 +161,8 @@ To resolve a genuine incompatibility, either upgrade the CLI (`npm install -g @c
 ## Plugin structure
 
 A plugin is a regular Node.js module with a `c8ctl-plugin.js` (or `c8ctl-plugin.ts`) file in the root directory. The file must export a `commands` object and optionally a `metadata` object.
+
+A `c8ctl-plugin.ts` manifest works only for a plugin loaded from a directory (`c8ctl load plugin --from file:///path/to/dir`), which the plugin store links to rather than copies. A plugin installed from npm, a tarball, a URL or git is copied into the store's `node_modules`, where Node.js does not strip TypeScript types, so it must ship a `c8ctl-plugin.js`: `load plugin` refuses a package that has only a `c8ctl-plugin.ts` there, and `list plugins` shows it as `⚠ Not a c8ctl plugin`.
 
 ### Minimal example
 

@@ -64,3 +64,7 @@ components:
           type: number
         customer:
           type: string
+        reference:
+          oneOf:
+            - type: string
+            - type: object

@@ -211,6 +211,15 @@ export function selectScenarios(
 		const file = raw.trim().replace(/\\/g, "/");
 		if (file === "") continue;
 		if (RUN_ALL_FILES.has(file)) return { all: true };
+		// A change to a git-repo fixture's source selects its scenarios.
+		for (const s of scenarios) {
+			if (
+				s.gitRepos.some(
+					(r) => file === r.source || file.startsWith(`${r.source}/`),
+				)
+			)
+				selected.add(s.file);
+		}
 		if (file.startsWith("tests/scenarios/")) {
 			if (known.has(file)) selected.add(file);
 			continue;

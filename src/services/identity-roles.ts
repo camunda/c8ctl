@@ -16,6 +16,7 @@ import {
 	sendClientCall,
 } from "../core/index.ts";
 import { requireInput, searchBodyOf } from "./identity-common.ts";
+import { callOperation } from "./operations.ts";
 
 type Role = Awaited<ReturnType<CamundaClient["searchRoles"]>>["items"][number];
 
@@ -88,20 +89,21 @@ export interface RoleIdInput {
 	roleId: string;
 }
 
-export function getRoleRequest(input: RoleIdInput) {
-	return clientCall(
-		"getRole",
-		{ roleId: brandInput("roleId", input.roleId, RoleId.assumeExists) },
-		{ waitUpToMs: 0 },
-	);
-}
-
+/** Alias of the generated `getRole` operation (`callOperation`). */
 export async function getRole(
 	input: RoleIdInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ) {
-	const { client } = connect(input.target, ctx);
-	return sendClientCall(client, getRoleRequest(input), ctx);
+	return callOperation(
+		{
+			...input,
+			operation: "getRole",
+			input: {
+				roleId: brandInput("roleId", input.roleId, RoleId.assumeExists),
+			},
+		},
+		ctx,
+	);
 }
 
 export interface CreateRoleInput {
@@ -127,17 +129,20 @@ export async function createRole(
 	return { roleId: input.roleId };
 }
 
-export function deleteRoleRequest(input: RoleIdInput) {
-	return clientCall("deleteRole", {
-		roleId: brandInput("roleId", input.roleId, RoleId.assumeExists),
-	});
-}
-
+/** Alias of the generated `deleteRole` operation (`callOperation`). */
 export async function deleteRole(
 	input: RoleIdInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ roleId: string }> {
-	const { client } = connect(input.target, ctx);
-	await sendClientCall(client, deleteRoleRequest(input), ctx);
+	await callOperation(
+		{
+			...input,
+			operation: "deleteRole",
+			input: {
+				roleId: brandInput("roleId", input.roleId, RoleId.assumeExists),
+			},
+		},
+		ctx,
+	);
 	return { roleId: input.roleId };
 }

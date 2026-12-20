@@ -15,6 +15,7 @@ import {
 	adoptLimboPlugin,
 	assertHostCompatible,
 	assertNoUnknownSourcePlugins,
+	isFileSource,
 	resolveInstallTarget,
 	STORE_NPM_FLAGS,
 	stripVersionSuffix,
@@ -47,15 +48,10 @@ export const downgradePluginCommand = defineCommand(
 		if (!isPluginRegistered(packageName)) {
 			logger.info('Run "c8ctl list plugins" to see installed plugins', {
 				essential: true,
+				stream: "stderr",
 			});
 			throw new Error(`Plugin "${packageName}" is not registered.`);
 		}
-		assertNoUnknownSourcePlugins(
-			logger,
-			pluginsDir,
-			flags.force,
-			stripVersionSuffix(packageName),
-		);
 
 		const pluginEntry = getPluginEntry(packageName);
 
@@ -63,11 +59,14 @@ export const downgradePluginCommand = defineCommand(
 
 		// Downgrade needs to respect the plugin source
 		// File-based plugins do not have a version selector in npm install syntax
-		if (/^file:/i.test(source)) {
-			logger.info(`Plugin source is: ${source}`, { essential: true });
+		if (isFileSource(source)) {
+			logger.info(`Plugin source is: ${source}`, {
+				essential: true,
+				stream: "stderr",
+			});
 			logger.info(
 				'Use "c8ctl load plugin --from <file-url>" after checking out the desired plugin version in your local source directory',
-				{ essential: true },
+				{ essential: true, stream: "stderr" },
 			);
 			throw new Error(
 				`Cannot downgrade file-based plugin "${packageName}" by version.`,
@@ -76,23 +75,24 @@ export const downgradePluginCommand = defineCommand(
 
 		const installTarget = resolveInstallTarget(source, packageName, version);
 
+		// npm's dry run of the install decides which store copies it keeps.
+		assertNoUnknownSourcePlugins(
+			logger,
+			pluginsDir,
+			flags.force,
+			stripVersionSuffix(packageName),
+			undefined,
+			["install", toNpmInstallSpec(installTarget)],
+		);
+
 		try {
 			logger.info(
 				`Downgrading plugin: ${packageName} to version ${version}...`,
 			);
 
-			// Uninstall current version
-			npm({
-				args: [
-					"uninstall",
-					packageName,
-					"--prefix",
-					pluginsDir,
-					...STORE_NPM_FLAGS,
-				],
-				stdio: "pipe",
-			});
-
+			// One in-place install, the operation the guard's dry run planned:
+			// a separate uninstall first could prune or re-hoist copies that
+			// plan keeps.
 			// Install specific version while respecting source type
 			npm({
 				args: [

@@ -63,6 +63,7 @@ export const unloadPluginCommand = defineCommand(
 		if (!isRegistered && !isPresent) {
 			logger.info('Run "c8ctl list plugins" to see installed plugins', {
 				essential: true,
+				stream: "stderr",
 			});
 			throw new Error(
 				`Plugin "${packageName}" is neither registered nor installed in the global plugins directory.`,
@@ -73,7 +74,7 @@ export const unloadPluginCommand = defineCommand(
 		if (!isRegistered && !force) {
 			logger.info(
 				`Use --force to remove it: c8ctl unload plugin ${packageName} --force`,
-				{ essential: true },
+				{ essential: true, stream: "stderr" },
 			);
 			throw new Error(
 				`Plugin "${packageName}" is installed in node_modules but not in the registry (limbo state).`,
@@ -95,7 +96,7 @@ export const unloadPluginCommand = defineCommand(
 			if (keepReason !== undefined) {
 				logger.info(
 					`Unload the plugin that depends on it instead; npm removes ${packageName} when nothing needs it any more.`,
-					{ essential: true },
+					{ essential: true, stream: "stderr" },
 				);
 				throw new Error(
 					`Not removing "${packageName}" from the plugin store: ${keepReason}.`,
@@ -103,7 +104,14 @@ export const unloadPluginCommand = defineCommand(
 			}
 		}
 		if (!directRemoval)
-			assertNoUnknownSourcePlugins(logger, pluginsDir, force, packageName);
+			assertNoUnknownSourcePlugins(
+				logger,
+				pluginsDir,
+				force,
+				packageName,
+				undefined,
+				["uninstall", packageName],
+			);
 		logger.info(`${action} plugin: ${packageName}...`);
 
 		try {
