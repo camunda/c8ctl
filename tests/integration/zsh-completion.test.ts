@@ -173,7 +173,7 @@ echo "SUCCESS"
 		);
 		assert.ok(script.includes("_c8ctl() {"), "Should define _c8ctl function");
 		assert.ok(
-			script.includes("case $CURRENT in"),
+			script.includes("case $slot in"),
 			"Should have case statement for position",
 		);
 		assert.ok(
@@ -220,7 +220,7 @@ echo "SUCCESS"
 		const script = completionResult.stdout;
 
 		// Check that get command resources are in the right context
-		const getSection = script.match(/'get'\)[\s\S]*?;;/);
+		const getSection = script.match(/'get'\)\n\s*resources=[\s\S]*?;;/);
 		assert.ok(getSection, "Should have get command section");
 		assert.ok(
 			getSection[0].includes("process-instance"),
@@ -241,7 +241,9 @@ echo "SUCCESS"
 		const script = completionResult.stdout;
 
 		// Check completion command resources
-		const completionSection = script.match(/'completion'\)[\s\S]*?;;/);
+		const completionSection = script.match(
+			/'completion'\)\n\s*resources=[\s\S]*?;;/,
+		);
 		assert.ok(completionSection, "Should have completion command section");
 		assert.ok(completionSection[0].includes("bash"), "Should include bash");
 		assert.ok(completionSection[0].includes("zsh"), "Should include zsh");
@@ -345,6 +347,20 @@ describe("Zsh completion: help context", () => {
 			["cluster-api", "process-instance", "--body"],
 			["--profile=modeler:demo", "help", "list"],
 			["help", "list", "--profile=modeler:demo"],
+			// After the verb `--version` / `-v` takes a value (#1576).
+			["get", "--version", "3"],
+			["get", "-v", "3"],
+			["search", "--version", "3"],
+			// Every verb's string flags take a value, `search` included.
+			["search", "--state", "ACTIVE"],
+			// `menu` is an alias of `help`.
+			["menu", "--json"],
+			["search", "--state"],
+			["get", "process-definition", "--version", "3"],
+			["get", "--version"],
+			// Before the verb `--version` / `-v` takes no value (#1576).
+			["--version", "get"],
+			["-v", "list"],
 		]) {
 			const query = await asyncSpawn(
 				"node",
@@ -361,7 +377,7 @@ describe("Zsh completion: help context", () => {
 			const parsed: { candidates: { value: string; kind: string }[] } =
 				JSON.parse(query.stdout);
 			const expected = parsed.candidates
-				.filter((c) => c.kind !== "flag")
+				.filter((c) => c.kind !== "flag" && c.kind !== "value")
 				.map((c) => c.value)
 				.sort();
 			// Stub the completion builtins so the function runs outside the
@@ -371,7 +387,7 @@ describe("Zsh completion: help context", () => {
 				"-c",
 				`${script.stdout}
 compadd() { while [[ $1 == -* ]]; do shift; [[ $1 == -- ]] && { shift; break }; done; print -l -- "$@"; }
-_describe() { :; }
+_describe() { local d; for d in "\${(@P)2}"; do print -r -- "\${d%%:*}"; done; }
 _arguments() { :; }
 _files() { :; }
 words=(c8ctl ${words.map((w) => `'${w}'`).join(" ")} '')

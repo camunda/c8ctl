@@ -496,6 +496,7 @@ describe("Test workflow immutable automation path", () => {
 			"npm run build:dist",
 			"node --experimental-strip-types scripts/run-unit-tests.ts",
 			"npm run test:integration",
+			"npm run bench:startup -- --suite --check",
 			"docker compose up -d",
 			"docker compose logs",
 			"docker compose down -v",

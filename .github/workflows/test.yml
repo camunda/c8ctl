@@ -195,6 +195,42 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Start-up regression gate (#1494): times `--version`, `help` and two
+  # `--dry-run` commands against the built dist/ and fails when one is slower,
+  # relative to a bare Node start, than scripts/bench-startup-baseline.json
+  # allows. Refresh the baseline with `npm run bench:startup -- --suite --update`.
+  startup-bench:
+    name: Start-up benchmark
+    needs: [agentic-revision, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js (from .nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      - name: Check start-up time
+        run: npm run bench:startup -- --suite --check
+
   unit-oses:
     name: Select unit-test OSes
     # A pull request runs Linux only unless it changes platform-sensitive
@@ -598,7 +634,7 @@ jobs:
   test-gate:
     name: Tests passed
     if: always()
-    needs: [lint, typecheck, architecture, build, unit-oses, unit-test, coverage, integration-test]
+    needs: [lint, typecheck, architecture, build, unit-oses, unit-test, coverage, integration-test, startup-bench]
     runs-on: ubuntu-latest
     permissions: {}
     steps:

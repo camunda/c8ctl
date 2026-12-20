@@ -1,7 +1,7 @@
 /**
  * Structural invariant tests for the resource validation guard.
  *
- * These tests verify that the VERB_REQUIRES_RESOURCE derivation in index.ts
+ * These tests verify that the VERB_REQUIRES_RESOURCE derivation in cli.ts
  * stays in sync with COMMAND_REGISTRY, and that every dispatched verb in
  * the dispatch chain is either covered by the guard or explicitly exempt.
  */
@@ -17,10 +17,10 @@ import { COMMAND_REGISTRY } from "../../src/framework/command-registry.ts";
 const REGISTRY: Readonly<Record<string, CommandDef>> = COMMAND_REGISTRY;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const indexSrc = readFileSync(join(__dirname, "../../src/index.ts"), "utf-8");
+const indexSrc = readFileSync(join(__dirname, "../../src/cli.ts"), "utf-8");
 
 /**
- * Derive VERB_REQUIRES_RESOURCE from the registry (same logic as index.ts).
+ * Derive VERB_REQUIRES_RESOURCE from the registry (same logic as cli.ts).
  * Includes verb aliases.
  */
 function deriveVerbRequiresResource(): Set<string> {
@@ -77,20 +77,20 @@ describe("VERB_REQUIRES_RESOURCE structural invariants", () => {
 		assert.strictEqual(
 			uncovered.length,
 			0,
-			`Verbs dispatched in index.ts but missing from VERB_REQUIRES_RESOURCE (and not exempt): ${uncovered.join(", ")}. Add them to VERB_REQUIRES_RESOURCE or EXEMPT_VERBS.`,
+			`Verbs dispatched in cli.ts but missing from VERB_REQUIRES_RESOURCE (and not exempt): ${uncovered.join(", ")}. Add them to VERB_REQUIRES_RESOURCE or EXEMPT_VERBS.`,
 		);
 	});
 
 	test("VERB_REQUIRES_RESOURCE matches the registry derivation", () => {
-		// Parse the derivation from index.ts source and verify it uses the
+		// Parse the derivation from cli.ts source and verify it uses the
 		// same pattern: Object.entries(COMMAND_REGISTRY).filter(...requiresResource...)
 		assert.ok(
 			indexSrc.includes("COMMAND_REGISTRY"),
-			"index.ts must import/reference COMMAND_REGISTRY",
+			"cli.ts must import/reference COMMAND_REGISTRY",
 		);
 		assert.ok(
 			indexSrc.includes("VERB_REQUIRES_RESOURCE"),
-			"index.ts must define VERB_REQUIRES_RESOURCE",
+			"cli.ts must define VERB_REQUIRES_RESOURCE",
 		);
 	});
 

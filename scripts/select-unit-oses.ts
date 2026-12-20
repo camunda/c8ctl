@@ -49,8 +49,9 @@ export const PLATFORM_SENSITIVE: readonly string[] = [
 	"package-lock.json",
 	// test harness (subprocess `c8()` helper, temp dirs)
 	"tests/utils/",
-	// entry point: signals, exit codes, stdio
+	// entry point and the CLI it loads: signals, exit codes, stdio
 	"src/index.ts",
+	"src/cli.ts",
 	// config and data directories, environment, install detection
 	"src/core/config.ts",
 	"src/core/environment.ts",

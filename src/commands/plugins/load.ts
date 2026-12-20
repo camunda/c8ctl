@@ -1,7 +1,7 @@
 import {
 	ensurePluginsDir,
 	handleCommandError,
-	redactUrlsInText,
+	redactText,
 } from "../../core/index.ts";
 import { addPluginToRegistry, defineCommand } from "../../framework/index.ts";
 import { npm } from "../../utils/index.ts";
@@ -64,14 +64,14 @@ export const loadPluginCommand = defineCommand(
 		// The source URL may carry credentials (`https://user:pw@host/…`): every
 		// message that can name it goes through this, including errors thrown
 		// after npm succeeded and JSON-escaped spellings (Windows argument checks).
-		const redactSource = (text: string): string => {
+		const safeSource = (text: string): string => {
 			if (!fromUrl) return text;
 			const known = [fromUrl, toNpmInstallSpec(fromUrl)];
 			const spellings = [
 				...known,
 				...known.map((u) => JSON.stringify(u).slice(1, -1)),
 			];
-			return redactUrlsInText(text, spellings);
+			return redactText(text, { knownUrls: spellings });
 		};
 
 		try {
@@ -98,7 +98,7 @@ export const loadPluginCommand = defineCommand(
 
 				// Install from URL (file://, https://, git://, etc.)
 				const installSpec = toNpmInstallSpec(fromUrl);
-				logger.info(`Loading plugin from: ${redactSource(fromUrl)}...`);
+				logger.info(`Loading plugin from: ${safeSource(fromUrl)}...`);
 				try {
 					npm({
 						args: [
@@ -113,7 +113,7 @@ export const loadPluginCommand = defineCommand(
 				} catch (npmError) {
 					const raw =
 						npmError instanceof Error ? npmError.message : String(npmError);
-					throw new Error(redactSource(raw));
+					throw new Error(safeSource(raw));
 				}
 
 				// Extract package name from installed package
@@ -133,7 +133,7 @@ export const loadPluginCommand = defineCommand(
 					throw new Error("Failed to extract plugin name from URL");
 				}
 
-				successDetail = redactSource(fromUrl);
+				successDetail = safeSource(fromUrl);
 			} else {
 				// Install from npm registry by package name
 				if (!packageName)
@@ -229,8 +229,8 @@ export const loadPluginCommand = defineCommand(
 		} catch (error) {
 			// Redact in place so the error keeps its type for handleCommandError.
 			if (fromUrl && error instanceof Error) {
-				error.message = redactSource(error.message);
-				if (error.stack) error.stack = redactSource(error.stack);
+				error.message = safeSource(error.message);
+				if (error.stack) error.stack = safeSource(error.stack);
 			}
 			handleCommandError(logger, "Failed to load plugin", error, [
 				"Check that the plugin name/URL is correct and you have network access if loading from a remote source",

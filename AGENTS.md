@@ -57,7 +57,7 @@ Key components:
 - `src/framework/command-registry.ts` — single source of truth: assembles `COMMAND_REGISTRY` (flags, resources, help text, validation, and shell completions) from the group modules in `src/framework/registry/` and keeps the registry's public exports. **A new command's declaration goes in its group's module** (`read`, `mutating`, `assignment`, `operational`, `profiles-plugins`, `session`, `utility`); shared types, global and search flags live in `registry/common.ts`, reusable per-resource flag sets and positionals in `registry/flags.ts`, and the generated API namespaces' flags in `registry/api-catalog.ts`. Module order in `COMMAND_REGISTRY_MODULES` fixes help, completion and docs order
 - `src/command-dispatch.ts` — maps `"verb:resource"` keys to handler functions (composition root, top-level)
 - `src/framework/command-framework.ts` — provides `defineCommand()`, the `CommandContext` type, and the `createDryRun()` factory behind `ctx.dryRun()`
-- `src/index.ts` — CLI entry point; parses arguments, resolves profiles, routes to handlers (composition root, top-level)
+- `src/index.ts` — CLI entry point; enables the compile cache, then dynamically imports `src/cli.ts`, which parses arguments, resolves profiles and routes to handlers (both composition root, top-level)
 - `src/core/config.ts` — profile and session state: stores credentials, active profile, active tenant, output mode
 - `src/core/logger.ts` — text/JSON output rendering; `isRecord()` type guard lives here
 - `src/core/runtime.ts` — global runtime singleton (`c8ctl`) exposed to plugins; `getUserDataDir()` resolution
@@ -92,7 +92,7 @@ The four barreled layers — `core`, `utils`, `services`, `framework` — each e
 - **Rule A — cross-layer imports go through the barrel.** A file importing *into* a barreled layer must target `../core/index.ts`, never a deep file like `../core/logger.ts`. This holds for `commands/**` and the composition root alike.
 - **Rule B — intra-layer imports stay direct.** A file *within* a barreled layer imports its siblings by direct path (`./logger.ts`), never via its own barrel — this keeps module-eval order obvious and avoids self-referential cycles. (The barrel file re-exporting siblings via `./file.ts` is itself an intra-layer direct import, so it is allowed.)
 
-`commands/` is deliberately **not** barreled: nothing imports it cross-layer except the composition root, which is allowed to reach deep command files (it eager-loads every handler in `command-dispatch.ts`). To widen a barreled layer's public surface, add the symbol's source file to that layer's `index.ts`.
+`commands/` is deliberately **not** barreled: nothing imports it cross-layer except the composition root, which is allowed to reach deep command files (`command-dispatch.ts` maps each key to a loader that imports its handler on first use, so a run evaluates only the command it executes, #1494). To widen a barreled layer's public surface, add the symbol's source file to that layer's `index.ts`.
 
 Two conventions worth internalising:
 

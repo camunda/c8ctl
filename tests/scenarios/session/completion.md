@@ -235,5 +235,5 @@ c8 completion fish
 ```
 
 ```expect contains
-__fish_seen_subcommand_from help; and test (count (__c8ctl_positionals)) -eq 1
+__fish_seen_subcommand_from help menu; and test (count (__c8ctl_positionals)) -eq 1
 ```

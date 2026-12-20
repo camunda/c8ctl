@@ -22,7 +22,7 @@ import { createInterface } from "node:readline";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
-import { redactUrl, redactUrlsInText } from "../../src/core/index.ts";
+import { redactText, redactUrl } from "../../src/core/index.ts";
 import type {} from "../../src/core/runtime.ts";
 import type {
 	PluginCommands,
@@ -246,7 +246,7 @@ async function complete(
 		if (signal?.aborted) throw new Error("Cancelled");
 		const message = error instanceof Error ? error.message : String(error);
 		throw new Error(
-			`Cannot reach the LLM at ${redactUrl(url, "(redacted URL)")}: ${redactUrlsInText(message, [url])}`,
+			`Cannot reach the LLM at ${redactUrl(url, "(redacted URL)")}: ${redactText(message, { knownUrls: [url] })}`,
 		);
 	}
 	const text = await response.text();
@@ -357,7 +357,7 @@ async function connectTools(
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		throw new Error(
-			`Cannot connect to the cluster's MCP gateway at ${redactUrl(url, "(redacted URL)")}: ${redactUrlsInText(message, [url])}. Check the profile and that the MCP gateway is enabled (Camunda 8.9+).`,
+			`Cannot connect to the cluster's MCP gateway at ${redactUrl(url, "(redacted URL)")}: ${redactText(message, { knownUrls: [url] })}. Check the profile and that the MCP gateway is enabled (Camunda 8.9+).`,
 		);
 	}
 
