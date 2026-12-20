@@ -25,6 +25,7 @@
 	"tests/unit/config.test.ts": 2,
 	"tests/unit/data-dir-unavailable-table.test.ts": 1,
 	"tests/unit/deploy-behaviour.test.ts": 1,
+	"tests/unit/deploy-resources-brace-class-pruning.test.ts": 1,
 	"tests/unit/deploy-resources-escaped-class.test.ts": 1,
 	"tests/unit/deploy-resources-unreadable.test.ts": 1,
 	"tests/unit/deploy-resources.test.ts": 14,
@@ -58,7 +59,7 @@
 	"tests/unit/tree-watch.test.ts": 2,
 	"tests/unit/unwritable-data-dir.test.ts": 14,
 	"tests/unit/update-check-cli.test.ts": 1,
-	"tests/unit/watch-deploy-resources.test.ts": 15,
+	"tests/unit/watch-deploy-resources.test.ts": 16,
 	"tests/unit/watch-nameless-events.test.ts": 4,
 	"tests/unit/watch-replace-save.test.ts": 1,
 	"tests/unit/watch-startup-window.test.ts": 4
