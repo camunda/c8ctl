@@ -113,7 +113,7 @@ function zshClusterSubcommands(script: string): string[] {
 function fishClusterSubcommands(script: string): string[] {
 	return [
 		...script.matchAll(
-			/^complete -c c8ctl -n '__fish_seen_subcommand_from cluster' -a '([^']+)'/gm,
+			/^complete -c c8ctl -n '__fish_seen_subcommand_from cluster(?:; and test \(count \(__c8ctl_positionals\)\) -eq 1)?' -a '([^']+)'/gm,
 		),
 	].map((m) => m[1]);
 }
@@ -360,7 +360,7 @@ describe("CLI behavioural: help-context completion in scripts", () => {
 		// Help topics are offered only right after `help`, not after a topic.
 		assert.match(
 			stdout,
-			/__fish_seen_subcommand_from help; and test \(count \(__c8ctl_positionals\)\) -eq 1' -a 'list'/,
+			/__fish_seen_subcommand_from help menu; and test \(count \(__c8ctl_positionals\)\) -eq 1' -a 'list'/,
 		);
 	});
 });

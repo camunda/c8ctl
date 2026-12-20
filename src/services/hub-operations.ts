@@ -25,8 +25,8 @@ import {
 	HUB_CREDENTIALS_HINT,
 	hubClientFetchOf,
 	isRecord,
-	redactHubError,
 	throwIfCancelled,
+	toHubAuthError,
 } from "../core/index.ts";
 import type { ApiSpecOperation } from "../utils/index.ts";
 import {
@@ -255,7 +255,7 @@ export async function callHubOperationByName(
 		} catch (error) {
 			// rawRequest's 401/403 errors keep the response, which can echo
 			// the bearer token: replace them with the Hub errors.
-			throw redactHubError(error);
+			throw toHubAuthError(error);
 		}
 	}
 	assertNoDotSegmentPathParams(specPaths.get(operation), input.input);

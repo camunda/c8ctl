@@ -43,8 +43,8 @@ import {
   formatErrorWithCause,
   isRetryableDownloadError,
   quoteForHint,
+  redactText,
   redactUrl,
-  redactUrlsInText,
   downloadWithRetry as sharedDownloadWithRetry,
 } from '../shared/download.ts';
 import { formatBytes } from '../shared/format.ts';
@@ -5272,7 +5272,7 @@ export async function listRemoteVersions() {
     html = await response.text();
   } catch (error) {
     logger.error(
-      `Failed to query the Camunda Download Center: ${redactUrlsInText(String(error), [DOWNLOAD_BASE_URL])}`,
+      `Failed to query the Camunda Download Center: ${redactText(String(error), { knownUrls: [DOWNLOAD_BASE_URL] })}`,
     );
     logger.info('Check your network connection and try again.', { essential: true });
     process.exit(1);

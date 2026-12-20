@@ -23,153 +23,9 @@ import {
 	callCluster,
 	effectiveAuthStrategy,
 	isRecord,
+	redactRequestUrl,
 	throwIfCancelled,
 } from "../core/index.ts";
-
-/** Query parameter names whose values are treated as secrets in messages. */
-const SECRET_PARAM =
-	/(token|secret|passw(or)?d|pwd|key|auth|sig(nature)?|credential|session|code)/i;
-
-/**
- * `name` with its percent-escapes decoded, as a server sees it (`%74oken`
- * is `token`). Never throws on a malformed escape, and decodes a few times
- * so a double-encoded name does not slip through either.
- */
-function decodeParamName(name: string): string {
-	let decoded = name;
-	for (let pass = 0; pass < 4 && decoded.includes("%"); pass++) {
-		const next = decoded.replace(/%([0-9a-f]{2})/gi, (_, hex: string) =>
-			String.fromCharCode(Number.parseInt(hex, 16)),
-		);
-		if (next === decoded) break;
-		decoded = next;
-	}
-	return decoded;
-}
-
-/**
- * `text` with the value of every secret-looking query parameter masked. In
- * free text a value ends at whitespace (prose follows a URL); in a single URL
- * value (`singleUrl`) whitespace is part of the value, so `auth=Bearer x`
- * masks `Bearer x` whole.
- */
-function redactSecretParams(text: string, singleUrl = false): string {
-	return text.replace(
-		singleUrl
-			? /([?&;]([^=?&;#]*)=)([^&;#]*)/g
-			: /([?&;]([^=?&;#\s]*)=)([^&;#\s]*)/g,
-		(match, prefix: string, name: string) =>
-			SECRET_PARAM.test(decodeParamName(name)) ? `${prefix}***` : match,
-	);
-}
-
-/**
- * `url` with any userinfo (`user:pass@`) and secret-looking query
- * parameters replaced by `***`, safe to show in an error, log or verbose
- * output. A well-formed URL is parsed with the WHATWG URL API and its
- * userinfo stripped before it is formatted. A value that does not parse,
- * or whose `@` sits outside the parsed authority (a password containing
- * `/`, `?` or `#`, which the parser would read as a path), is redacted
- * textually by `redactUrls` instead, so it fails closed.
- */
-export function redactUrl(url: string): string {
-	try {
-		const parsed = new URL(url);
-		const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#\\]*)/i.exec(url);
-		const at = url.lastIndexOf("@");
-		if (
-			authority !== null &&
-			!/\s/.test(url) &&
-			(at === -1 || at < authority[0].length)
-		) {
-			if (parsed.username || parsed.password) {
-				parsed.username = "***";
-				parsed.password = "";
-			}
-			return redactSecretParams(parsed.toString());
-		}
-	} catch {
-		// Not a URL: redact it as text below.
-	}
-	// A single value, not free text: fail closed and mask everything from
-	// the start of the authority to its last `@`, so a password containing
-	// `/`, `?`, `#`, whitespace or quotes cannot survive; the host is kept.
-	// Secret parameters are masked first, on the original value, so an `@`
-	// inside a secret's value cannot hide its `token=` name from detection.
-	const masked = redactSecretParams(url, true);
-	const at = masked.lastIndexOf("@");
-	if (at === -1) return redactUrls(masked);
-	// Only an anchored `scheme://` starts the authority: a `//` inside a
-	// password is not a delimiter, so otherwise mask from the start.
-	const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.exec(masked);
-	const start =
-		scheme !== null && scheme[0].length <= at ? scheme[0].length : 0;
-	return at === start
-		? masked
-		: `${masked.slice(0, start)}***${masked.slice(at)}`;
-}
-
-/** A URL's scheme and `//`, bounded so a long scheme-like run scans in linear time. */
-const URL_START = /[a-z][a-z0-9+.-]{0,31}:\/\//gi;
-
-/**
- * `text` with the userinfo of every URL masked, also when the URL is
- * wrapped in or contains quotes, semicolons or whitespace: everything from
- * the start of each authority to the last `@` before the authority ends (its
- * first `/`, `?`, `#`, line break or next `scheme://`) is masked. The host
- * and the text around the URL are kept. Whitespace ends the authority unless
- * a `:` userinfo separator not followed by a port came before it, so prose
- * after a URL (`https://host:8080 failed; ops@corp.com`) is kept. Text with
- * no `scheme://` is left alone: an email in free text is not a URL. A
- * linear scan, not a backtracking regex.
- */
-function redactUserinfoInText(text: string): string {
-	const starts = [...text.matchAll(URL_START)].map((m) => ({
-		start: m.index + m[0].length,
-		matchAt: m.index,
-	}));
-	let out = "";
-	let from = 0;
-	for (let i = 0; i < starts.length; i++) {
-		const { start } = starts[i];
-		if (start < from) continue;
-		const limit = i + 1 < starts.length ? starts[i + 1].matchAt : text.length;
-		const end = authorityEnd(text, start, limit);
-		const at = text.slice(start, end).lastIndexOf("@");
-		if (at <= 0) continue;
-		out += `${text.slice(from, start)}***`;
-		from = start + at;
-	}
-	return out + text.slice(from);
-}
-
-/** The index where the authority starting at `start` ends, at most `limit`. */
-function authorityEnd(text: string, start: number, limit: number): number {
-	let end = start;
-	let userinfo = false;
-	while (end < limit) {
-		const c = text.charAt(end);
-		if ("/?#\r\n".includes(c)) break;
-		if (/\s/.test(c) && !userinfo) break;
-		if (c === ":") {
-			let j = end + 1;
-			while (j < limit && /[0-9]/.test(text.charAt(j))) j++;
-			const next = text.charAt(j);
-			// `:` then a port and a boundary is a port, not a password.
-			userinfo = !(j > end + 1 && (j >= limit || /[\s/?#;,'")\]]/.test(next)));
-		}
-		end++;
-	}
-	return end;
-}
-
-/**
- * Every URL in `text` (an error message, a list of endpoints, a redirect
- * `Location`) with its userinfo and secret-looking query parameters masked.
- */
-export function redactUrls(text: string): string {
-	return redactSecretParams(redactUserinfoInText(text));
-}
 
 /** A query parameter value; an array repeats the parameter. */
 export type RawQueryValue = string | number | boolean | readonly string[];
@@ -300,10 +156,10 @@ export function rawRequestUrl(
 	try {
 		url = new URL(input.url);
 	} catch {
-		throw invalid(`Not an absolute URL: ${redactUrl(input.url)}`, "url");
+		throw invalid(`Not an absolute URL: ${redactRequestUrl(input.url)}`, "url");
 	}
 	if (url.protocol !== "http:" && url.protocol !== "https:") {
-		throw invalid(`Not an http(s) URL: ${redactUrl(input.url)}`, "url");
+		throw invalid(`Not an http(s) URL: ${redactRequestUrl(input.url)}`, "url");
 	}
 	for (const [name, value] of Object.entries(input.query ?? {})) {
 		if (value === undefined) continue;
@@ -472,7 +328,7 @@ async function sendOnce(
 			if (!location || hops >= MAX_REDIRECTS) {
 				throw new C8ctlError(
 					"request-rejected",
-					`The server redirected the request from ${redactUrl(current)} ${location ? `more than ${MAX_REDIRECTS} times` : "without a Location header"}.`,
+					`The server redirected the request from ${redactRequestUrl(current)} ${location ? `more than ${MAX_REDIRECTS} times` : "without a Location header"}.`,
 					redirectField,
 				);
 			}
@@ -482,7 +338,7 @@ async function sendOnce(
 			} catch {
 				throw new C8ctlError(
 					"request-rejected",
-					`${redactUrl(current)} redirected to an invalid URL (${redactUrl(location)}).`,
+					`${redactRequestUrl(current)} redirected to an invalid URL (${redactRequestUrl(location)}).`,
 					redirectField,
 				);
 			}
@@ -492,7 +348,7 @@ async function sendOnce(
 			if (nextProtocol !== "http:" && nextProtocol !== "https:") {
 				throw new C8ctlError(
 					"request-rejected",
-					`${redactUrl(current)} redirected to ${redactUrl(next)}; c8ctl follows redirects only to http or https URLs.`,
+					`${redactRequestUrl(current)} redirected to ${redactRequestUrl(next)}; c8ctl follows redirects only to http or https URLs.`,
 					redirectField,
 				);
 			}
@@ -502,7 +358,7 @@ async function sendOnce(
 			) {
 				throw new C8ctlError(
 					"request-rejected",
-					`${redactUrl(current)} redirected to ${redactUrl(next)}; c8ctl does not follow a redirect from https to http.`,
+					`${redactRequestUrl(current)} redirected to ${redactRequestUrl(next)}; c8ctl does not follow a redirect from https to http.`,
 					redirectField,
 				);
 			}
@@ -532,7 +388,7 @@ async function sendOnce(
 	) {
 		throw new C8ctlError(
 			"request-rejected",
-			`The server redirected the request (${res.status || "redirect"}${res.headers.get("location") ? ` to ${redactUrl(res.headers.get("location") ?? "")}` : ""}); c8ctl does not follow redirects for requests that carry credentials. Use the final URL instead.`,
+			`The server redirected the request (${res.status || "redirect"}${res.headers.get("location") ? ` to ${redactRequestUrl(res.headers.get("location") ?? "")}` : ""}); c8ctl does not follow redirects for requests that carry credentials. Use the final URL instead.`,
 		);
 	}
 	if (!res.ok && res.status !== 304) {

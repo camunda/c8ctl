@@ -11,7 +11,7 @@ import {
 	getPluginsDir,
 	type Logger,
 	type OutputMode,
-	redactUrlsInText,
+	redactText,
 	SilentError,
 } from "../../core/index.ts";
 import {
@@ -906,7 +906,7 @@ export async function loadInstalledPlugins({
 
 				// Use file:// protocol and add timestamp to bust cache
 				const pluginUrl = `file://${pluginFile}?t=${Date.now()}`;
-				logger.debug(`Loading plugin from: ${redactUrlsInText(pluginUrl)}`);
+				logger.debug(`Loading plugin from: ${redactText(pluginUrl)}`);
 				const plugin = await import(pluginUrl);
 
 				if (plugin.commands && typeof plugin.commands === "object") {

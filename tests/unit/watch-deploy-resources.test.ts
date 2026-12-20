@@ -1295,3 +1295,34 @@ function runWatch(args: string[]) {
 		},
 	);
 }
+
+// chmod does not deny root, and Windows ignores POSIX modes.
+const skipUnreadable =
+	process.platform === "win32" || process.getuid?.() === 0
+		? "needs POSIX permissions as a non-root user"
+		: false;
+
+describe("watch --project: unreadable folders skipped by the selection", {
+	skip: skipUnreadable,
+}, () => {
+	test("prints the skip warning once, and keeps deploying the selection", async () => {
+		const root = createProject(
+			join(tempDir, "project"),
+			{ deployResources: ["c/x.bpmn", "@(a/b|c)/x.bpmn"] },
+			{ "a/b/x.bpmn": BPMN("ab"), "c/x.bpmn": BPMN("c") },
+		);
+		mkdirSync(join(root, "locked"));
+		chmodSync(join(root, "locked"), 0o000);
+		try {
+			const { w, baseline } = await startWatch(root);
+			assert.match(w.getOutput(), /Skipping [^\n]*locked[^\n]*cannot be read/);
+			writeFileSync(join(root, "c", "x.bpmn"), BPMN("c2"));
+			await waitForDeploymentOf(["x.bpmn"], baseline, w);
+			const warnings =
+				w.getOutput().match(/Skipping [^\n]*locked[^\n]*cannot be read/g) ?? [];
+			assert.strictEqual(warnings.length, 1, w.getOutput());
+		} finally {
+			chmodSync(join(root, "locked"), 0o755);
+		}
+	});
+});

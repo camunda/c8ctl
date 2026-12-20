@@ -328,6 +328,24 @@ unreadable folder, such as `["a/**", "c/{x,[a{]}/main.bpmn"]`, still provably
 reaches `c/`, so the command fails with `Cannot read …/c`. (Not automated: needs POSIX permissions and a non-root user;
 covered by `tests/unit/deploy-resources-unreadable.test.ts`.)
 
+### manual: An ambiguous brace group never enters an unreadable folder it cannot reach
+
+In a project whose `camunda.json` has
+`"deployResources": ["resources/{x,[a,b]}/main.bpmn"]`, with
+`resources/x/main.bpmn` and an unreadable folder `resources/other/`
+(`chmod 000 resources/other`, POSIX, not as root):
+
+```sh
+c8 deploy --dry-run
+```
+
+The command succeeds, previews only `resources/x/main.bpmn`, and prints no
+warning for `resources/other`: the group cannot reach it, so it is never
+entered. Make `resources/x/` unreadable instead (`chmod 000 resources/x`):
+the pattern reaches it, so the command fails with `Cannot read …/x`.
+(Not automated: needs POSIX permissions and a non-root user; covered by
+`tests/unit/deploy-resources-brace-class-pruning.test.ts`.)
+
 ## Credentials in the cluster URL
 
 ### A deploy error does not echo base URL credentials
