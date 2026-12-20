@@ -54,19 +54,20 @@ describe("SDK logging is routed to stderr", () => {
 	});
 });
 
-// #1514: --verbose must not print query tokens or scheme-less passwords.
-describe("SDK log lines are redacted (#1514)", () => {
-	const TOKEN_A = "tokAAAA1514secret";
-	const TOKEN_B = "tokBBBB1514secret";
-	const PASSWORD = "pw1514Secret";
+// --verbose must not print query tokens or scheme-less passwords.
+describe("SDK log lines are redacted", () => {
+	const TOKEN_A = "tokAAAAsecret";
+	const TOKEN_B = "tokBBBBsecret";
+	const PASSWORD = "pwSecret";
 
 	test("config dump masks the query of the REST address and OAuth URL", async () => {
 		const result = await c8WithEnv(
 			{
+				CAMUNDA_BASE_URL: "",
 				CAMUNDA_REST_ADDRESS: `http://127.0.0.1:1/core?access_token=${TOKEN_A}`,
 				CAMUNDA_OAUTH_URL: `http://127.0.0.1:1/auth/token?client_assertion=${TOKEN_B}`,
 				CAMUNDA_CLIENT_ID: "client",
-				CAMUNDA_CLIENT_SECRET: "s3cr3t-1514",
+				CAMUNDA_CLIENT_SECRET: "s3cr3t-",
 			},
 			"--verbose",
 			"get",
@@ -96,6 +97,23 @@ describe("SDK log lines are redacted (#1514)", () => {
 			"topology",
 		);
 		assert.match(result.stderr, /\[camunda-sdk\]/);
+		assert.doesNotMatch(result.stderr, new RegExp(PASSWORD));
+	});
+
+	test("scheme-less OAuth address with userinfo and a query is masked", async () => {
+		const result = await c8WithEnv(
+			{
+				CAMUNDA_BASE_URL: "http://127.0.0.1:1/v2",
+				CAMUNDA_OAUTH_URL: `user:${PASSWORD}@127.0.0.1:1/auth?client_assertion=${TOKEN_B}`,
+				CAMUNDA_CLIENT_ID: "client",
+				CAMUNDA_CLIENT_SECRET: "client-credential",
+			},
+			"--verbose",
+			"get",
+			"topology",
+		);
+		assert.match(result.stderr, /\[camunda-sdk\]/);
+		assert.doesNotMatch(result.stderr, new RegExp(TOKEN_B));
 		assert.doesNotMatch(result.stderr, new RegExp(PASSWORD));
 	});
 

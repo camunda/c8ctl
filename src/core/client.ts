@@ -18,7 +18,7 @@ import { resolveEnvBaseUrl } from "./env-address.ts";
 import { normalizeToError } from "./errors.ts";
 import { restBase, trimTrailingSlashes } from "./gateway-base.ts";
 import { getLogger, isRecord } from "./logger.ts";
-import { redactText } from "./redact.ts";
+import { redactJson, redactText } from "./redact.ts";
 import { c8ctl } from "./runtime.ts";
 
 type SdkLogTransport = NonNullable<
@@ -31,13 +31,15 @@ type SdkLogTransport = NonNullable<
  * machine-readable output (e.g. `--json`). stdout is reserved for command
  * results; diagnostics always go to stderr.
  *
- * Every line goes through the core redactor first (#1514): with `--verbose`
+ * Every line goes through the core redactor first: with `--verbose`
  * the SDK dumps its hydrated config and traces every request URL, which can
  * carry a query token or the password of a scheme-less address. Terminal
  * control sequences are stripped before redaction (`redactText` does both),
  * every URL query is masked, and `knownUrls` (the configured addresses,
  * including scheme-less ones free text cannot recognise) are replaced by
- * their redacted form.
+ * their redacted form. Structured arguments (the hydrated config) are
+ * redacted field by field with `redactJson` before formatting, so an
+ * address the SDK already rewrote (`***@host/x?token=…`) is still masked.
  */
 export function createSdkStderrLogTransport(
 	knownUrls: readonly (string | undefined)[] = [],
@@ -47,19 +49,26 @@ export function createSdkStderrLogTransport(
 	);
 	const spellings = [
 		...new Set(
-			known.flatMap((u) => [u, u.trim(), trimTrailingSlashes(u.trim())]),
+			known.flatMap((u) => {
+				const t = u.trim();
+				// Telemetry may print an address without its query value, so
+				// the part before the query is a known spelling too.
+				const base = t.split(/[?#]/)[0];
+				return [u, t, trimTrailingSlashes(t), base, trimTrailingSlashes(base)];
+			}),
 		),
 	];
 	return (evt) => {
 		const tag = `[camunda-sdk][${evt.level}]${evt.scope ? `[${evt.scope}]` : ""}`;
-		const parts =
+		const options = { knownUrls: spellings, query: "all" } as const;
+		const raw =
 			evt.code === undefined
 				? evt.args
 				: [`${evt.code}:`, ...evt.args, evt.data ?? ""];
-		const line = redactText(format(tag, ...parts), {
-			knownUrls: spellings,
-			query: "all",
-		});
+		const parts = raw.map((p) =>
+			p !== null && typeof p === "object" ? redactJson(p, options) : p,
+		);
+		const line = redactText(format(tag, ...parts), options);
 		process.stderr.write(`${line}\n`);
 	};
 }
@@ -402,6 +411,17 @@ export function createClientFromConfig(
 	}
 
 	const delegate = additionalSdkConfig.fetch ?? hostFetch;
+	// Redact the addresses the SDK actually uses: `additionalSdkConfig` may
+	// override both `config` and `env`.
+	const effectiveConfig: Record<string, unknown> = {
+		...sdkConfig,
+		...(additionalSdkConfig.config ?? {}),
+	};
+	const effectiveEnv = additionalSdkConfig.env ?? env ?? process.env;
+	const configAddress = (k: string): string | undefined => {
+		const v = effectiveConfig[k];
+		return typeof v === "string" ? v : undefined;
+	};
 	const options: Partial<CamundaOptions> = {
 		config: sdkConfig,
 		...(env === undefined ? {} : { env }),
@@ -411,8 +431,10 @@ export function createClientFromConfig(
 			transport: createSdkStderrLogTransport([
 				config.baseUrl,
 				config.oAuthUrl,
+				configAddress("CAMUNDA_REST_ADDRESS"),
+				configAddress("CAMUNDA_OAUTH_URL"),
 				// The SDK reads these from its env (process.env by default).
-				...sdkEnvAddresses(env ?? process.env),
+				...sdkEnvAddresses(effectiveEnv),
 			]),
 			...additionalSdkConfig.log,
 		},
