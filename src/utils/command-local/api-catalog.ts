@@ -436,6 +436,19 @@ function startsWith(words: readonly string[], path: readonly string[]) {
 }
 
 /** Build the command catalogue of one API from its spec metadata. */
+/**
+ * The value placeholder of a body flag, shared by the usage line and the
+ * help's body field list so they cannot drift: a union field also takes
+ * plain text (sent as a string), so it shows `json|string`.
+ */
+export function bodyFlagValueHint(f: {
+	readonly type: string;
+	readonly json?: boolean;
+}): string {
+	if (f.type === "union") return "json|string";
+	return f.json ? "json" : f.type;
+}
+
 export function createApiCatalog(source: ApiCatalogSource): ApiCatalog {
 	const commands: ApiCommand[] = [];
 	const excluded: ApiExclusion[] = [];
@@ -548,8 +561,8 @@ export function createApiCatalog(source: ApiCatalogSource): ApiCatalog {
 				),
 				...command.bodyFlags.map((f) =>
 					f.required
-						? `--${f.flag} <${f.json ? "json" : f.type}>`
-						: `[--${f.flag} <${f.json ? "json" : f.type}>]`,
+						? `--${f.flag} <${bodyFlagValueHint(f)}>`
+						: `[--${f.flag} <${bodyFlagValueHint(f)}>]`,
 				),
 				...(command.hasBody ? ["[--body <json|@file>]"] : []),
 			].join(" "),
