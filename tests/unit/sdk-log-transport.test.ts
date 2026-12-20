@@ -87,6 +87,16 @@ describe("SDK stderr log transport: transformed and URL spellings", () => {
 		assert.ok(!out.includes("first"), out);
 	});
 
+	for (const q of ["'", "`"]) {
+		test(`masks a password suffix containing ${q}`, () => {
+			const t = createSdkStderrLogTransport([
+				`user:pw?first=x&pw${q}CANARY=y@127.0.0.1:1`,
+			]);
+			const out = capture(() => t(event([`addr user:pw?first&pw${q}CANARY`])));
+			assert.ok(!out.includes("CANARY"), out);
+		});
+	}
+
 	test("masks the query of a known credential URL in a string argument", () => {
 		const url = "https://u:pw@host.example/x?client_assertion=CANARY";
 		const t = createSdkStderrLogTransport([url]);

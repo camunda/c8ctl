@@ -80,11 +80,12 @@ export function createSdkStderrLogTransport(
 	].sort((a, b) => b.length - a.length);
 	// A cut is followed by the rest of the SDK-transformed password (e.g.
 	// `&pwSecret` once query values were dropped), so mask the cut together
-	// with the token that follows it, up to whitespace or a quote.
+	// with the token that follows it, up to whitespace, a double quote or an angle bracket. Apostrophes
+	// and backticks are valid password characters, so they stay inside.
 	const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 	const derivedRe =
 		derived.length > 0
-			? new RegExp(`(?:${derived.map(escapeRe).join("|")})[^\\s"'\`<>]*`, "g")
+			? new RegExp(`(?:${derived.map(escapeRe).join("|")})[^\\s"<>]*`, "g")
 			: undefined;
 	const maskDerived = (text: string): string =>
 		derivedRe ? text.replace(derivedRe, "***") : text;
