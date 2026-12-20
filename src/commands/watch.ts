@@ -228,7 +228,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	let resolvedPatterns: string[] = [];
 	// `commit: false` is detection only (the nameless-event check): it
 	// must not replace the patterns a queued or running deploy uses.
-	// Unreadable folders skipped during selection (#1580). Selection is
+	// Unreadable folders skipped during selection. Selection is
 	// re-run on every change, discovery poll and deploy, so each warning is
 	// printed once per watch session, in the same form `deploy` prints it.
 	const shownSelectionWarnings = new Set<string>();

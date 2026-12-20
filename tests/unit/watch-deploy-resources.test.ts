@@ -1302,7 +1302,7 @@ const skipUnreadable =
 		? "needs POSIX permissions as a non-root user"
 		: false;
 
-describe("watch --project: unreadable folders skipped by the selection (#1580)", {
+describe("watch --project: unreadable folders skipped by the selection", {
 	skip: skipUnreadable,
 }, () => {
 	test("prints the skip warning once, and keeps deploying the selection", async () => {

@@ -213,3 +213,16 @@ delete a temporary folder (for example
 runs, change a task name in `order.bpmn` and save it. The output shows
 `Change detected` and `Deployment successful` with the saved version; a folder
 that disappears during the scan is skipped, not reported as unreadable.
+
+### manual: --project warns once about an unreadable folder
+
+```sh
+mkdir -p locked && chmod 000 locked
+c8 watch sub-folder --project
+```
+
+On Linux or macOS, as a non-root user, in the same project: at startup the
+output shows `⚠️  Skipping` for `locked/` once and the deployment of the
+project's files succeeds. Change `order.bpmn` and save it: the redeploy shows
+`Deployment successful` without repeating the skip warning. Restore the folder
+afterwards with `chmod 755 locked`.
