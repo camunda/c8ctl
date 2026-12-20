@@ -579,7 +579,7 @@ describe("nullable request-body flags", () => {
 			);
 			const flag = cmd.bodyFlags.find((f) => f.field === "v");
 			assert.ok(flag, "v is a flag");
-			assert.strictEqual(flag.nullable === true, nullable);
+			assert.strictEqual(flag.nullable, nullable);
 		});
 	}
 
@@ -610,7 +610,7 @@ describe("nullable request-body flags", () => {
 			);
 			const flag = cmd.bodyFlags.find((f) => f.field === "v");
 			assert.ok(flag, "v is a flag");
-			assert.strictEqual(flag.nullable === true, nullable);
+			assert.strictEqual(flag.nullable, nullable);
 			assert.ok(Date.now() - started < 5000, "finishes quickly");
 		});
 	}
@@ -653,7 +653,7 @@ describe("nullable request-body flags", () => {
 			);
 			const flag = cmd.bodyFlags.find((f) => f.field === "v");
 			assert.ok(flag, "v is a flag");
-			assert.strictEqual(flag.nullable === true, nullable);
+			assert.strictEqual(flag.nullable, nullable);
 		});
 	}
 	test("a cycle reached first does not hide a later null variant", async () => {
