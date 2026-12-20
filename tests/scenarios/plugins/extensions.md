@@ -817,10 +817,14 @@ pw-scn-dummy
 tok-scn-dummy
 ```
 
-### the catalog shows the masked base URL
+### the extension catalog shows the masked base URL
 
 ```sh
-c8 catalog --namespace vault
+c8 vault catalog
+```
+
+```expect contains
+billing.example.com/api?access_token=***
 ```
 
 ```expect not-contains
