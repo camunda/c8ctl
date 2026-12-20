@@ -110,7 +110,6 @@ function dataDir(outputMode: "text" | "json"): string {
 	return dir;
 }
 
-
 /** The variants of each case: session mode and extra flags. */
 const VARIANTS: Record<string, ["text" | "json", string[]]> = {
 	text: ["text", []],
