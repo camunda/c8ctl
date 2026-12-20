@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { buildNpmInvocation } from "../../src/utils/shared/npm-exec.ts";
 import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 
 function run(dataDir: string, cwd: string, ...args: string[]) {
@@ -275,10 +276,15 @@ describe("load plugin: positional source classification", () => {
 
 	test("a named remote spec is recorded under its explicit name", async () => {
 		const dir = makePackage(root, "remotepkg", ["c8ctl-plugin"]);
-		const packed = spawnSync("npm", ["pack", "--pack-destination", root], {
-			cwd: dir,
-			encoding: "utf-8",
+		const inv = buildNpmInvocation({
+			args: ["pack", "--pack-destination", root],
 		});
+		// On Windows (shell: true) pass one pre-built command line.
+		const packed = spawnSync(
+			inv.shell ? [inv.command, ...inv.args].join(" ") : inv.command,
+			inv.shell ? [] : inv.args,
+			{ cwd: dir, encoding: "utf-8", shell: inv.shell },
+		);
 		assert.strictEqual(packed.status, 0, packed.stderr);
 		const tgz = join(root, packed.stdout.trim().split("\n").pop() ?? "");
 		const { server, url } = await serveFile(tgz);
