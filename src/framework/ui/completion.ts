@@ -539,8 +539,17 @@ _c8ctl_completions() {
   # if they do not line up, glue every piece.
   local j k glue=0 jcword=0 pos=0 start=-1 rest trimmed adjacent track=0 n
   if [[ -n \${COMP_LINE+x} ]]; then
+    # Peel from the cursor's word back, so a following command
+    # (\`c8ctl ... li<TAB>; echo done\`) does not break the alignment.
     rest="\${COMP_LINE}"
-    for (( j = \${#COMP_WORDS[@]} - 1; j >= 0; j-- )); do
+    k=$(( \${#COMP_WORDS[@]} - 1 ))
+    if [[ -n \${COMP_POINT+x} ]] && (( COMP_POINT <= \${#COMP_LINE} )); then
+      trimmed="\${COMP_LINE:COMP_POINT}"
+      trimmed="\${trimmed%%[[:space:];&|<>()]*}"
+      rest="\${COMP_LINE:0:COMP_POINT}\${trimmed}"
+      k=\${COMP_CWORD}
+    fi
+    for (( j = k; j >= 0; j-- )); do
       rest="\${rest%"\${rest##*[![:space:]]}"}"
       n=\${#COMP_WORDS[j]}
       (( n <= \${#rest} )) || break

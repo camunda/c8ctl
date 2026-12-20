@@ -317,6 +317,7 @@ describe("Bash completion: help context", () => {
 		words: string[],
 		current = "",
 		line?: string,
+		point?: number,
 	): Promise<string[]> {
 		const script = await asyncSpawn(
 			"node",
@@ -329,7 +330,7 @@ describe("Bash completion: help context", () => {
 			"--noprofile",
 			"-c",
 			`${script.stdout}
-${line === undefined ? "" : `COMP_LINE='${line}'\n`}COMP_WORDS=(c8ctl ${quoted} '${current}')
+${line === undefined ? "" : `COMP_LINE='${line}'\n`}${point === undefined ? "" : `COMP_POINT=${point}\n`}COMP_WORDS=(c8ctl ${quoted} '${current}')
 COMP_CWORD=${words.length + 1}
 _c8ctl_completions
 printf '%s\\n' "\${COMPREPLY[@]}"`,
@@ -482,6 +483,26 @@ printf '%s\\n' "\${COMPREPLY[@]}"`,
 			const offered = await bashComplete([...words], "", line);
 			assert.ok(offered.includes("list"), "offers list");
 			assert.ok(offered.includes("cluster"), "offers cluster");
+		});
+	}
+
+	// A following command in COMP_LINE (cursor before it) must not make
+	// an empty or trailing-colon assignment swallow the next word.
+	for (const [prefix, words] of [
+		["c8ctl --profile= help li", ["--profile", "=", "help"]],
+		[
+			"c8ctl --profile=modeler: help li",
+			["--profile", "=", "modeler", ":", "help"],
+		],
+	] as const) {
+		test(`${prefix}<TAB>; echo done offers help topics`, async () => {
+			const offered = await bashComplete(
+				[...words],
+				"li",
+				`${prefix}; echo done`,
+				prefix.length,
+			);
+			assert.ok(offered.includes("list"), "offers list");
 		});
 	}
 
