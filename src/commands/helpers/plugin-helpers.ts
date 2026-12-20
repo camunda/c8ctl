@@ -193,6 +193,13 @@ export function getPackageName(pkgPath: string): string | null {
  * (https:, git:, bare package names) are passed through unchanged.
  */
 export function toNpmInstallSpec(fromUrl: string): string {
+	// A named local spec (`alias@file:///…`) keeps its alias; only the URL part
+	// is decoded, since npm re-escapes `%` and would look for a literal `%20`.
+	const named = /^((?:@[^/@\s]+\/)?[^/@\s:]+)@(file:.*)$/i.exec(fromUrl);
+	if (named?.[1] && named[2]) {
+		const decoded = toNpmInstallSpec(named[2]);
+		return decoded === named[2] ? fromUrl : `${named[1]}@${decoded}`;
+	}
 	if (/^file:/i.test(fromUrl)) {
 		try {
 			return fileURLToPath(fromUrl);
