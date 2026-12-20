@@ -994,6 +994,22 @@ describe("a stack frame under node_modules/@scope is not a credential", () => {
 		}
 	});
 
+	test("an ambiguous file: authority keeps its path @ as userinfo (fail closed)", () => {
+		for (const sep of ["/", "\\"]) {
+			const input = `file://alice:123${sep}CANARY@host/x`;
+			assert.ok(!redactText(input).includes("CANARY"), input);
+			const err = new Error(`boom ${input}`);
+			const red = redactError(err);
+			assert.ok(!red.message.includes("CANARY"), red.message);
+			assert.ok(!String(red.stack).includes("CANARY"), String(red.stack));
+		}
+	});
+
+	test("a Windows drive-letter file: URL path @ is not a credential", () => {
+		const out = redactText("file://C:/x/node_modules/@scope/x.js");
+		assert.ok(out.includes("@scope/x.js"), out);
+	});
+
 	test("userinfo in a file: URL authority is still masked", () => {
 		const out = redactText(`file://alice:${SECRET}@host/node_modules/@s/x.js`);
 		assert.ok(!out.includes(SECRET), out);

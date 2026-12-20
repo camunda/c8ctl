@@ -1032,7 +1032,16 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 				!isSpace(text.charCodeAt(authEnd))
 			)
 				authEnd++;
-			if (token.at > authEnd) {
+			// An authority with a `:` past a drive letter (`alice:123`) reads
+			// as `user:password` that a WHATWG parser rejects; the path `@`
+			// may end real userinfo (`file://alice:123/CANARY@host`), so keep
+			// it and mask the whole span (fail closed).
+			const colon = text.indexOf(":", found.start);
+			const ambiguous =
+				colon >= 0 &&
+				colon < authEnd &&
+				!(colon === found.start + 1 && /[A-Za-z]/.test(text[found.start]));
+			if (token.at > authEnd && !ambiguous) {
 				// Keep genuine authority userinfo (`file://u@host/…/@scope`):
 				// the last `@` inside the authority, if any.
 				const a = text.lastIndexOf("@", authEnd - 1);
