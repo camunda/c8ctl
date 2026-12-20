@@ -2228,6 +2228,14 @@ describe("extension lifecycle through the CLI", () => {
 				"allyes",
 			],
 		);
+		// A union flag also takes plain text: the usage line says so, as the
+		// field list does (#1517).
+		assert.match(JSON.parse(help.stdout).usage, /\[--value <json\|string>\]/);
+		const textHelp = (await run("widgets", "labels", "create", "--help"))
+			.stdout;
+		assert.match(textHelp, /\[--value <json\|string>\]/);
+		assert.match(textHelp, /--value <json\|string> {2}union/);
+		assert.match(textHelp, /\[--note <string>\]/);
 	});
 
 	test("body field flags merge into the body; --body wins (#1192)", async () => {
