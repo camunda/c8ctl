@@ -27,13 +27,14 @@ import {
 	readFileSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import {
 	compareCoverage,
 	type LineCoverage,
 	parseLcov,
 } from "../tests/utils/coverage-ratchet.ts";
+import { testConcurrencyArgs } from "../tests/utils/shard-plan.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const BASELINE_FILE = join(ROOT, "tests", "unit", "coverage-baseline.json");
@@ -72,6 +73,9 @@ if (fromIndex >= 0) {
 			"--import",
 			"./tests/utils/file-timeout.ts",
 			"--test",
+			// Like scripts/run-unit-tests.ts: node's default runs one file at
+			// a time on a two-CPU runner.
+			...testConcurrencyArgs([], availableParallelism()),
 			"--experimental-test-coverage",
 			"--test-coverage-include=src/**",
 			"--test-coverage-include=default-plugins/**",
