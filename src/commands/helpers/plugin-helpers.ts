@@ -2003,7 +2003,17 @@ export function assertNoUnknownSourcePlugins(
  * (#1438). A non-URL source has no known spellings.
  */
 export function pluginSourceUrlSpellings(source: string): string[] {
-	if (!isAcceptedUrl(source)) return [];
-	const known = [source, toNpmInstallSpec(source)];
+	// A named source (`alias@https://…`) carries its URL after the alias;
+	// spell both the whole spec and its URL part so neither leaks.
+	const named = /^((?:@[^/@\s]+\/)?[^/@\s:]+)@(.+)$/s.exec(source);
+	const url = isAcceptedUrl(source)
+		? source
+		: named?.[2] && isAcceptedUrl(named[2])
+			? named[2]
+			: undefined;
+	if (url === undefined) return [];
+	const known = [
+		...new Set([source, toNpmInstallSpec(source), url, toNpmInstallSpec(url)]),
+	];
 	return [...known, ...known.map((u) => JSON.stringify(u).slice(1, -1))];
 }
