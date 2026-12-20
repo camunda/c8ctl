@@ -23,6 +23,17 @@ import { getExecErrorOutput, getExecField, isRecord } from "../utils/guards.ts";
 // or exit status. Keep enough headroom for loaded workers.
 const PLUGIN_TEST_TIMEOUT = 30_000;
 
+/**
+ * Whether a CLI subprocess died in Node's own type stripper (a Node bug,
+ * not a c8ctl failure): an internal assertion raised from parseTypeScript.
+ */
+function isTypeStripperCrash(stderr: string): boolean {
+	return (
+		stderr.includes("ERR_INTERNAL_ASSERTION") &&
+		/at parseTypeScript \(node:internal\/modules\/typescript/.test(stderr)
+	);
+}
+
 function loadFixturePlugin({
 	source,
 	dataDir,
@@ -30,8 +41,8 @@ function loadFixturePlugin({
 	source: string;
 	dataDir: string;
 }) {
-	try {
-		return execFileSync(
+	const run = () =>
+		execFileSync(
 			process.execPath,
 			["src/index.ts", "load", "plugin", "--from", source],
 			{
@@ -41,6 +52,18 @@ function loadFixturePlugin({
 				env: { ...process.env, C8CTL_DATA_DIR: dataDir },
 			},
 		);
+	try {
+		try {
+			return run();
+		} catch (error) {
+			// Node 22's WebAssembly type stripper (amaro) sometimes crashes
+			// while compiling the CLI's sources, before any CLI code runs:
+			// `ERR_INTERNAL_ASSERTION: memory access out of bounds` in
+			// parseTypeScript. The CLI did nothing, so one more start is safe;
+			// any other failure is reported as is.
+			if (!isTypeStripperCrash(getExecField(error, "stderr"))) throw error;
+			return run();
+		}
 	} catch (error) {
 		const metadata = isRecord(error) ? error : {};
 		throw new Error(
