@@ -333,7 +333,7 @@ describe("field-level addedInVersion in the catalog", () => {
 			[{ label: `body field '["a.b"]'`, addedInVersion: "8.11" }],
 		);
 		assert.deepStrictEqual(
-			bodyFieldVersionsForDisplay(dotted.bodyFieldVersions),
+			bodyFieldVersionsForDisplay(dotted.bodyFieldVersions ?? {}),
 			{
 				'["a.b"]': "8.11",
 				"a.b": "8.12",
