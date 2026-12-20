@@ -456,6 +456,19 @@ printf '%s\\n' "\${COMPREPLY[@]}"`,
 		});
 	}
 
+	test("echo foo; c8ctl --profile=demo help list <TAB> tolerates a preceding command in COMP_LINE", async () => {
+		const expected = await queryComplete("c8ctl --profile=demo help list ");
+		assert.ok(expected.length > 0, "the query offers candidates");
+		assert.deepStrictEqual(
+			await bashComplete(
+				["--profile", "=", "demo", "help", "list"],
+				"",
+				"echo foo; c8ctl --profile=demo help list ",
+			),
+			expected,
+		);
+	});
+
 	test("c8ctl cluster-api process-instance --body <TAB> offers no operation name", async () => {
 		const operations = await bashComplete(["cluster-api", "process-instance"]);
 		assert.ok(operations.length > 0, "operations are offered without --body");
