@@ -69,3 +69,29 @@ describe("SDK stderr log transport", () => {
 		assert.doesNotMatch(out, /topSecret/);
 	});
 });
+
+describe("SDK stderr log transport: transformed and URL spellings", () => {
+	const event = (args: unknown[]) => ({
+		level: "info" as const,
+		scope: "",
+		ts: 0,
+		args,
+	});
+
+	test("masks a password with several query-like segments", () => {
+		const t = createSdkStderrLogTransport([
+			"user:pw?first=x&pwTail=y@127.0.0.1:1",
+		]);
+		const out = capture(() => t(event(["addr user:pw?first&pwTail"])));
+		assert.ok(!out.includes("pwTail"), out);
+		assert.ok(!out.includes("first"), out);
+	});
+
+	test("masks the query of a known credential URL in a string argument", () => {
+		const url = "https://u:pw@host.example/x?client_assertion=CANARY";
+		const t = createSdkStderrLogTransport([url]);
+		const out = capture(() => t(event([`calling ${url}`])));
+		assert.ok(!out.includes("CANARY"), out);
+		assert.ok(!out.includes(":pw@"), out);
+	});
+});

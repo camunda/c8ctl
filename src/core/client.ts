@@ -78,8 +78,16 @@ export function createSdkStderrLogTransport(
 			}),
 		),
 	].sort((a, b) => b.length - a.length);
+	// A cut is followed by the rest of the SDK-transformed password (e.g.
+	// `&pwSecret` once query values were dropped), so mask the cut together
+	// with the token that follows it, up to whitespace or a quote.
+	const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const derivedRe =
+		derived.length > 0
+			? new RegExp(`(?:${derived.map(escapeRe).join("|")})[^\\s"'\`<>]*`, "g")
+			: undefined;
 	const maskDerived = (text: string): string =>
-		derived.reduce((acc, cut) => acc.split(cut).join("***"), text);
+		derivedRe ? text.replace(derivedRe, "***") : text;
 	return (evt) => {
 		const tag = `[camunda-sdk][${evt.level}]${evt.scope ? `[${evt.scope}]` : ""}`;
 		const options = { knownUrls: spellings, query: "all" } as const;
@@ -91,10 +99,15 @@ export function createSdkStderrLogTransport(
 			p !== null && typeof p === "object"
 				? redactJson(p, options)
 				: typeof p === "string"
-					? maskDerived(p)
+					? maskDerived(redactText(p, options))
 					: p,
 		);
-		const line = redactText(maskDerived(format(tag, ...parts)), options);
+		// Redact complete URLs first (their query needs the URL spelling),
+		// then the cut-prefix fallback, then once more for what remains.
+		const line = redactText(
+			maskDerived(redactText(format(tag, ...parts), options)),
+			options,
+		);
 		process.stderr.write(`${line}\n`);
 	};
 }
