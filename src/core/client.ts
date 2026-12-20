@@ -65,8 +65,7 @@ export function createSdkStderrLogTransport(
 	// falls before its last `@` to the address's redacted form.
 	const derived = [
 		...new Set(
-			known.flatMap((u) => {
-				const t = u.trim();
+			known.flatMap(serializedForms).flatMap((t) => {
 				const at = t.lastIndexOf("@");
 				if (at < 0) return [];
 				const cuts: string[] = [];
@@ -78,6 +77,10 @@ export function createSdkStderrLogTransport(
 			}),
 		),
 	].sort((a, b) => b.length - a.length);
+	// The SDK telemetry serializes an address through the WHATWG URL
+	// parser, which lowercases a scheme-like prefix, strips tabs and
+	// newlines and percent-encodes control characters, so cuts come from
+	// both the raw and the serialized spelling and match case-insensitively.
 	// A cut is followed by the rest of the SDK-transformed password (e.g.
 	// `&pwSecret` once query values were dropped), so mask the cut together
 	// with the token that follows it, up to whitespace, a double quote or an angle bracket. Apostrophes
@@ -85,7 +88,7 @@ export function createSdkStderrLogTransport(
 	const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 	const derivedRe =
 		derived.length > 0
-			? new RegExp(`(?:${derived.map(escapeRe).join("|")})[^\\s"<>]*`, "g")
+			? new RegExp(`(?:${derived.map(escapeRe).join("|")})[^\\s"<>]*`, "gi")
 			: undefined;
 	const maskDerived = (text: string): string =>
 		derivedRe ? text.replace(derivedRe, "***") : text;
@@ -121,6 +124,18 @@ function sdkEnvAddresses(
 		env.CAMUNDA_BASE_URL,
 		env.CAMUNDA_OAUTH_URL,
 	];
+}
+
+/** An address as given (trimmed) and as the WHATWG URL parser serializes it. */
+function serializedForms(address: string): string[] {
+	const t = address.trim();
+	const forms = [t];
+	try {
+		forms.push(new URL(t).href);
+	} catch {
+		// Not parseable: telemetry cannot have serialized it either.
+	}
+	return forms;
 }
 
 /** The SDK log transport without configured addresses (see above). */

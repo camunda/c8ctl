@@ -104,4 +104,16 @@ describe("SDK stderr log transport: transformed and URL spellings", () => {
 		assert.ok(!out.includes("CANARY"), out);
 		assert.ok(!out.includes(":pw@"), out);
 	});
+
+	for (const [address, spelling] of [
+		["USER:CANARY?first=x@127.0.0.1:1", "user:CANARY?first"],
+		["user:CA\tNARY?first=x@127.0.0.1:1", "user:CANARY?first"],
+		["user:CANARY\u0001x?first=y@127.0.0.1:1", "user:CANARY%01x?first"],
+	]) {
+		test(`masks the URL-serialized cut ${JSON.stringify(spelling)}`, () => {
+			const t = createSdkStderrLogTransport([address]);
+			const out = capture(() => t(event([`addr ${spelling}`])));
+			assert.ok(!out.includes("CANARY"), out);
+		});
+	}
 });
