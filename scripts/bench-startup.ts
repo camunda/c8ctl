@@ -147,6 +147,16 @@ function runSuite(): void {
 	}
 	const runs = Number(option("--runs") ?? 9);
 	const margin = Number(option("--margin") ?? 0.3);
+	if (!Number.isInteger(runs) || runs < 1) {
+		console.error(`--runs must be a positive integer, got ${option("--runs")}`);
+		process.exit(1);
+	}
+	if (!Number.isFinite(margin) || margin < 0) {
+		console.error(
+			`--margin must be a non-negative number, got ${option("--margin")}`,
+		);
+		process.exit(1);
+	}
 	const home = mkdtempSync(join(tmpdir(), "c8ctl-bench-home-"));
 	const cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-bench-cache-"));
 	const env = benchEnv(home, cacheDir);

@@ -577,7 +577,7 @@ jobs:
   test-gate:
     name: Tests passed
     if: always()
-    needs: [lint, typecheck, architecture, build, unit-oses, unit-test, integration-test]
+    needs: [lint, typecheck, architecture, build, unit-oses, unit-test, integration-test, startup-bench]
     runs-on: ubuntu-latest
     permissions: {}
     steps:
