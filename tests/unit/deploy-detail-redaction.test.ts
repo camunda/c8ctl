@@ -37,9 +37,10 @@ describe("redactText keeps a rejection detail without credentials", () => {
 			`${DETAIL}\n    - ERROR: connector https://u:${SECRET}@host/x failed`,
 		);
 		assert.ok(!out.includes(SECRET), out);
-		assert.match(out, /Missing job type/);
-		assert.match(out, /ops@example\.com/);
-		assert.match(out, /https:\/\/\*\*\*@host\/x/);
+		assert.equal(
+			out,
+			`${DETAIL}\n    - ERROR: connector https://***@host/x failed`,
+		);
 	});
 
 	test("control sequences are stripped before redacting", () => {
@@ -113,6 +114,11 @@ describe("deploy prints a rejection detail without credentials in full", () => {
 			assert.match(out, /ERROR: Missing job type/);
 			assert.match(out, /invalid recipient ops@example\.com/);
 			assert.match(out, /service-tasks\//);
+			if (mode === "--verbose") {
+				// The verbose path rethrows: full, unformatted detail and a stack.
+				assert.ok(result.stderr.includes(DETAIL), result.stderr);
+				assert.match(result.stderr, /^\s+at /m);
+			}
 		});
 	}
 });
