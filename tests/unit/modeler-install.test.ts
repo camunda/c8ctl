@@ -44,6 +44,30 @@ const isMac = process.platform === "darwin";
 const isWindows = process.platform === "win32";
 const isLinux = process.platform === "linux";
 
+/**
+ * Whether this process may set a setuid bit. The Linux install runs
+ * `chmod 4755` on chrome-sandbox; a macOS sandbox profile (`sandbox-exec`,
+ * as agent and CI sandboxes use) denies that with EPERM even on files the
+ * user owns, so those installs cannot succeed there (#1610).
+ */
+function setuidDenied(): string | false {
+	if (isWindows) return false;
+	const dir = mkdtempSync(join(tmpdir(), "c8ctl-setuid-probe-"));
+	try {
+		const file = join(dir, "probe");
+		writeFileSync(file, "");
+		chmodSync(file, 0o4755);
+		// The sandbox may drop the bit silently instead of failing.
+		if ((statSync(file).mode & 0o4000) !== 0) return false;
+		return "this sandbox denies setting a setuid bit (chmod 4755)";
+	} catch {
+		return "this sandbox denies setting a setuid bit (chmod 4755)";
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+const setuidSkip = setuidDenied();
+
 function setupProgressEvents(stderr: string) {
 	return stderr
 		.split(/\r?\n/)
@@ -2064,7 +2088,7 @@ describe("CLI behavioural: modeler install", () => {
 	});
 
 	test("emits speed and ETA for a quiet Linux Modeler download", {
-		skip: isWindows,
+		skip: isWindows || setuidSkip,
 	}, async () => {
 		const sandbox = createLinuxSandbox();
 		try {
@@ -2232,7 +2256,7 @@ describe("CLI behavioural: modeler install", () => {
 	});
 
 	test("installs on Linux with a relative C8CTL_DATA_DIR", {
-		skip: isWindows,
+		skip: isWindows || setuidSkip,
 	}, async () => {
 		const sandbox = createLinuxSandbox();
 		try {
@@ -2849,7 +2873,7 @@ describe("CLI behavioural: modeler install", () => {
 	});
 
 	test("finds xdg-utils in a sandboxed /bin PATH entry on Linux", {
-		skip: isWindows,
+		skip: isWindows || setuidSkip,
 	}, async () => {
 		const sandbox = createLinuxSandbox();
 		const pathSuffix = basename(sandbox.home);

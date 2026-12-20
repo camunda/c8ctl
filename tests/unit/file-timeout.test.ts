@@ -4,7 +4,7 @@
  */
 
 import assert from "node:assert";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -20,6 +20,22 @@ import {
 const PRELOAD = pathToFileURL(
 	resolve(import.meta.dirname, "..", "utils", "file-timeout.ts"),
 ).href;
+
+/**
+ * The watchdog finds a file's descendants with `ps`. On macOS `ps` is
+ * setuid root, and a sandbox profile (`sandbox-exec`, as agent sandboxes
+ * use) refuses to run setuid programs, so the tree cannot be listed or
+ * stopped there (#1610).
+ */
+function psSkip(): string | false {
+	if (process.platform === "win32") return false;
+	try {
+		execFileSync("ps", ["-A", "-o", "pid=,ppid="], { stdio: "ignore" });
+		return false;
+	} catch {
+		return "`ps` cannot run here (a sandbox denies setuid programs)";
+	}
+}
 
 describe("per-file test timeout", () => {
 	test("C8CTL_TEST_FILE_TIMEOUT_MS is parsed and validated", () => {
@@ -97,7 +113,9 @@ describe("per-file test timeout", () => {
 		);
 	});
 
-	test("a timed-out file's subprocesses are stopped too", () => {
+	test("a timed-out file's subprocesses are stopped too", {
+		skip: psSkip(),
+	}, () => {
 		runStuck(
 			"child.test.mjs",
 			'import { spawn } from "node:child_process";\n' +
