@@ -33,7 +33,7 @@ import {
 const SIZE = 100_000;
 
 /** Inputs that were quadratic before #1513, about 100 KB each. */
-const PATHOLOGICAL: Record<string, string> = {
+const pathological = (SIZE: number): Record<string, string> => ({
 	"a run of '-'": `x ${"-".repeat(SIZE)}`,
 	"a run of '.'": `x ${".".repeat(SIZE)}`,
 	"alternating 'a.'": "a.".repeat(SIZE / 2),
@@ -63,7 +63,9 @@ const PATHOLOGICAL: Record<string, string> = {
 	"many escaped-quote query values": 'https://host/x?q=\\"value '.repeat(
 		SIZE / 24,
 	),
-};
+});
+const PATHOLOGICAL = pathological(SIZE);
+const QUARTER = pathological(SIZE / 4);
 
 /** Quadratic behaviour took seconds on these; linear takes a few ms. */
 const BUDGET_MS = 500;
@@ -92,7 +94,22 @@ describe("redaction runs in linear time (#1513)", () => {
 		for (const [fn, redact] of Object.entries(ENTRY_POINTS)) {
 			test(`${fn}: ${name}`, () => {
 				const ms = timed(() => redact(input));
-				assert.ok(ms < BUDGET_MS, `took ${Math.round(ms)} ms`);
+				if (ms < BUDGET_MS) return;
+				// A slow runner (e.g. coverage instrumentation) can exceed the
+				// budget on linear code: then check the growth instead. A quarter
+				// of the input takes about a quarter of the time when linear and
+				// a sixteenth when quadratic.
+				const small = QUARTER[name] ?? "";
+				const quarterMs = Math.max(
+					timed(() => redact(small)),
+					1,
+				);
+				const again = timed(() => redact(input));
+				const ratio = Math.min(ms, again) / quarterMs;
+				assert.ok(
+					ratio < 8,
+					`took ${Math.round(ms)} ms, ${ratio.toFixed(1)}x a quarter-size input`,
+				);
 			});
 		}
 	}
