@@ -320,6 +320,26 @@ describe("skip-count ratchet", () => {
 		);
 	});
 
+	test("counts skips through aliased runner imports, not in regexes or strings (#1435)", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'import { test as t, describe as d } from "node:test";',
+					'import { it as check } from "node:test";',
+					't.skip("a", fn);',
+					'd.todo("b");',
+					't("c", { skip: true }, fn);',
+					'check["skip"]("d", fn);',
+					"const r = /\\.skip\\(/;",
+					'const s = "t.skip(";',
+					'const re = new RegExp("\\\\.todo");',
+					't("e", () => { assert.match(out, /test\\.skip|\\{ todo: true \\}/); });',
+				].join("\n"),
+			),
+			4,
+		);
+	});
+
 	test("counts named imports and re-exports of skip and todo", () => {
 		assert.strictEqual(
 			countSkipSites(
