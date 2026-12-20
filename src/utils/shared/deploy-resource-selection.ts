@@ -273,6 +273,15 @@ export interface ResourceSelector {
 	 * read only when nothing inside it can be selected.
 	 */
 	excludesFolder(relDir: string): boolean;
+	/**
+	 * Whether a positive pattern provably could select a file below the
+	 * folder. Unlike {@link couldSelectUnder}, a pattern whose reach can't
+	 * be checked segment by segment (a group spanning a `/`, such as
+	 * `@(a/b|c)`) does not count: pruning only assumed it could reach.
+	 * Used to skip, with a warning, a folder that can't be read when
+	 * pruning could not rule it out but no pattern provably reaches it.
+	 */
+	provablySelectsUnder(relDir: string): boolean;
 }
 
 /**
@@ -283,6 +292,7 @@ export interface ResourceSelector {
 function globCouldMatchBelow(
 	dirSegments: readonly string[],
 	globSegments: readonly string[],
+	matchSegment: (name: string, seg: string) => boolean = globSegmentMatches,
 ): boolean {
 	const step = (d: number, g: number): boolean => {
 		if (d === dirSegments.length) return g < globSegments.length;
@@ -294,9 +304,116 @@ function globCouldMatchBelow(
 				step(d, g + 1) || (!dirSegments[d].startsWith(".") && step(d + 1, g))
 			);
 		}
-		return matchesUnescaped(dirSegments[d], seg) && step(d + 1, g + 1);
+		return matchSegment(dirSegments[d], seg) && step(d + 1, g + 1);
 	};
 	return step(0, 0);
+}
+
+/**
+ * Whether a folder name matches one glob segment: as a glob, or literally
+ * once escapes are removed. Split out of its pattern, an escaped segment
+ * (`\@(a` from `\@(a/b)`) no longer matches the name the whole pattern
+ * selects, so the literal reading keeps reachability as wide as the
+ * native matcher.
+ */
+function segmentMatches(name: string, seg: string): boolean {
+	if (globSegmentMatches(name, seg)) return true;
+	// Only a segment cut out of a split group (an escape or an unbalanced
+	// group) is read literally: an intact class (`[a]`) or extglob keeps its
+	// native meaning, so `[a]` never reaches a folder named `[a]`.
+	if (!isPartialSegment(seg)) return false;
+	return matchesUnescaped(name, literalGroupGlob(seg));
+}
+
+/**
+ * Whether a segment has an escape or an unbalanced `(`/`{` group, counted
+ * outside `[...]` classes and escapes (`@(a|b)[(]` is balanced).
+ */
+function isPartialSegment(seg: string): boolean {
+	let parens = 0;
+	let braces = 0;
+	for (let i = 0; i < seg.length; i++) {
+		const ch = seg[i];
+		if (ch === "\\") return true;
+		if (ch === "[") {
+			const end = classEnd(seg, i);
+			if (end !== -1) i = end;
+			continue;
+		}
+		if (ch === "(") parens++;
+		else if (ch === ")") parens--;
+		else if (ch === "{") braces++;
+		else if (ch === "}") braces--;
+	}
+	return parens !== 0 || braces !== 0;
+}
+
+/**
+ * Whether a folder name matches one glob segment as the native matcher
+ * reads it within its pattern. A segment with an escape or an unbalanced
+ * group (`\@(a*`, cut from a group that spans a `/`) is also read with its group
+ * characters literal, since the whole pattern matches them literally.
+ */
+function globSegmentMatches(name: string, seg: string): boolean {
+	if (matchesUnescaped(name, seg)) return true;
+	return isPartialSegment(seg) && matchesUnescaped(name, literalGroupGlob(seg));
+}
+
+/**
+ * Rewrite a segment cut out of a split group so its escaped characters and
+ * group delimiters are literal while its wildcards and classes stay glob
+ * syntax: `\@(a*` becomes `[@][(]a*`, which matches `@(ax`. A character
+ * that can't sit alone in a class (`]`, `!`, `^`, `\`) is left escaped.
+ */
+function literalGroupGlob(seg: string): string {
+	const single = (ch: string) => (/[\]\\!^]/.test(ch) ? `\\${ch}` : `[${ch}]`);
+	// Pair the group delimiters outside escapes and classes: a balanced
+	// group (`@(a|b)`) keeps its glob meaning, only unmatched delimiters
+	// and the `|` outside any balanced group become literal.
+	const keep = new Set<number>();
+	const stack: { ch: string; i: number }[] = [];
+	for (let i = 0; i < seg.length; i++) {
+		const ch = seg[i];
+		if (ch === "\\") i++;
+		else if (ch === "[") {
+			const end = classEnd(seg, i);
+			if (end !== -1) i = end;
+		} else if (ch === "(" || ch === "{") stack.push({ ch, i });
+		else if (ch === ")" || ch === "}") {
+			const open = ch === ")" ? "(" : "{";
+			const at = stack.findLastIndex((o) => o.ch === open);
+			if (at !== -1) {
+				const start = stack[at].i;
+				stack.length = at;
+				for (let k = start; k <= i; k++) keep.add(k);
+			}
+		}
+	}
+	let out = "";
+	for (let i = 0; i < seg.length; i++) {
+		const ch = seg[i];
+		if (ch === "\\" && i + 1 < seg.length) out += single(seg[++i]);
+		else if ("(){}|".includes(ch) && !keep.has(i)) out += single(ch);
+		else if (ch === "[") {
+			const end = classEnd(seg, i);
+			if (end === -1) out += "[[]";
+			else {
+				out += seg.slice(i, end + 1);
+				i = end;
+			}
+		} else out += ch;
+	}
+	return out;
+}
+
+/**
+ * Rewrite a glob as the native matcher reads its separators: an escaped
+ * `/` (`a\/b`) is a separator, so reachability splits there too.
+ */
+function normalizeSeparators(glob: string): string {
+	return glob.replace(/\\(.)/gs, (escaped, ch: string) =>
+		ch === "/" ? "/" : escaped,
+	);
 }
 
 /**
@@ -382,16 +499,84 @@ function widenAmbiguousBraceGroups(original: string): string | null {
 		.join("/");
 }
 
+/** Split a brace body on its top-level commas. */
+function splitTopLevel(body: string): string[] {
+	const parts: string[] = [];
+	let depth = 0;
+	let current = "";
+	for (let i = 0; i < body.length; i++) {
+		const ch = body[i];
+		if (ch === "\\") {
+			current += ch + (body[i + 1] ?? "");
+			i++;
+			continue;
+		}
+		if (ch === "{") depth++;
+		if (ch === "}" && depth > 0) depth--;
+		if (ch === "," && depth === 0) {
+			parts.push(current);
+			current = "";
+		} else {
+			current += ch;
+		}
+	}
+	parts.push(current);
+	return parts;
+}
+
 /** Whether some `/`-separated segment has an unbalanced group. */
 function hasSplitGroup(glob: string): boolean {
-	return glob.split("/").some((segment) => {
-		let depth = 0;
-		for (const ch of segment) {
-			if (ch === "(" || ch === "{") depth++;
-			else if (ch === ")" || ch === "}") depth--;
+	return splitGroupStart(glob) !== -1;
+}
+
+/**
+ * Index where the first group spanning a `/` opens (its outermost
+ * enclosing group, which spans that `/` too), or -1 when there is none.
+ */
+function splitGroupStart(glob: string): number {
+	// Only a real group can span a `/`: an extglob `@(`/`!(`/`?(`/`*(`/`+(`,
+	// or a brace that still expands (a comma list or a `..` range), outside
+	// a `[...]` class and not escaped, that has a matching closer. A lone or
+	// literal `(` or `{x}` is an ordinary character. An escaped extglob
+	// operator (`\\@(`) is literal too. A brace range (`{1..3}`) can't
+	// contain `/`, so only a comma list can span one.
+	const stack: { close: string; start: number; spansSlash: boolean }[] = [];
+	// Index of the last unescaped character, so `\\@(` isn't an extglob.
+	let lastOperator = -1;
+	for (let i = 0; i < glob.length; i++) {
+		const ch = glob[i];
+		if (ch === "\\") {
+			i++;
+			continue;
 		}
-		return depth !== 0;
-	});
+		const operatorBefore = lastOperator === i - 1;
+		lastOperator = i;
+		if (ch === "[") {
+			const end = classEnd(glob, i);
+			if (end !== -1) i = end;
+			continue;
+		}
+		if (
+			ch === "{" ||
+			(ch === "(" && i > 0 && operatorBefore && "@!?*+".includes(glob[i - 1]))
+		) {
+			stack.push({
+				close: ch === "{" ? "}" : ")",
+				start: i,
+				spansSlash: false,
+			});
+		} else if (stack.length > 0 && ch === stack[stack.length - 1].close) {
+			const group = stack.pop();
+			if (!group?.spansSlash) continue;
+			const start = stack.length > 0 ? stack[0].start : group.start;
+			if (ch === ")") return start;
+			const body = glob.slice(group.start + 1, i);
+			if (splitTopLevel(body).length > 1) return start;
+		} else if (ch === "/") {
+			for (const group of stack) group.spansSlash = true;
+		}
+	}
+	return -1;
 }
 
 /** Whether some bracket class in the glob contains a `{` or `}`. */
@@ -454,6 +639,50 @@ function globReachesBelow(
 }
 
 /**
+ * Like {@link globReachesBelow}, but a glob with a group spanning a `/`
+ * counts only for folders its segments before that group reach: for
+ * `locked/@(a/b)/x.bpmn`, `locked` is reached (the group may be a literal
+ * path), while `locked/other` is only possibly reached.
+ */
+function provablyReachesBelow(
+	dirSegments: readonly string[],
+	glob: string,
+): boolean {
+	const start = splitGroupStart(glob);
+	if (start === -1) return globReachesBelow(dirSegments, glob);
+	// The native matcher also takes a group it can't parse (a literal or
+	// unclosed brace, `@(a` split by a `/`) as literal text, so a folder
+	// whose names spell the glob's segments literally is reached too:
+	// `{locked/@(a/b)}/x.bpmn` reaches `{locked`, `locked/@(a/b)/x.bpmn`
+	// reaches `locked/@(a`.
+	if (literallyReachesBelow(dirSegments, glob)) return true;
+	// The segments before the one the group opens in, found by the same
+	// escape- and class-aware scan, so a `(` or `{` in a class (`[l(]`) or
+	// a literal one (`?(l)` without a `/`) doesn't end the prefix early.
+	const prefix = glob
+		.slice(0, Math.max(0, glob.lastIndexOf("/", start)))
+		.split("/")
+		.filter((seg) => seg !== "" && seg !== ".");
+	// The empty sentinel segment stands for the group: it matches no name,
+	// so only folders within the prefix count as reached.
+	return globCouldMatchBelow(dirSegments, [...prefix, ""]);
+}
+
+/**
+ * Whether `dirSegments` reach below the leading `/`-separated segments of
+ * `glob` taken one by one, as the matcher reads a group it splits: each
+ * segment matches a name it spells literally (escapes removed) or matches
+ * as a glob (`l*`, `@(a*`), and `**` spans folders.
+ */
+function literallyReachesBelow(
+	dirSegments: readonly string[],
+	glob: string,
+): boolean {
+	const segments = glob.split("/").filter((seg) => seg !== "" && seg !== ".");
+	return globCouldMatchBelow(dirSegments, segments, segmentMatches);
+}
+
+/**
  * Compile validated `deployResources` patterns into a selector.
  * Call {@link parseDeployResources} first to validate raw input.
  */
@@ -471,7 +700,8 @@ export function compileDeployResources(
 	const positiveAlternatives = user
 		.filter((p) => !p.negate)
 		.flatMap((p) => p.globs)
-		.flatMap(expandForReach);
+		.flatMap(expandForReach)
+		.map(normalizeSeparators);
 
 	return {
 		patterns: [...patterns],
@@ -488,6 +718,7 @@ export function compileDeployResources(
 					matchesParsedPattern(`${relDir}/`, p) ||
 					p.globs
 						.flatMap(expandForReach)
+						.map(normalizeSeparators)
 						.some((glob) => globReachesBelow(dirSegments, glob));
 				return reaches ? false : excluded;
 			}, false);
@@ -498,6 +729,12 @@ export function compileDeployResources(
 					matchesParsedPattern(relPath, p) ? !p.negate : selected,
 				false,
 			),
+		provablySelectsUnder: (relDir) => {
+			const dirSegments = relDir.split("/").filter(Boolean);
+			return positiveAlternatives.some((glob) =>
+				provablyReachesBelow(dirSegments, glob),
+			);
+		},
 		couldSelectUnder: (relDir) => {
 			const dirSegments = relDir.split("/").filter(Boolean);
 			return positiveAlternatives.some((glob) =>
@@ -524,7 +761,10 @@ export function compileDeployResources(
 export async function selectProjectFiles(
 	projectRoot: string,
 	selector: ResourceSelector,
-	{ signal }: { signal?: AbortSignal } = {},
+	{
+		signal,
+		onWarning,
+	}: { signal?: AbortSignal; onWarning?: (message: string) => void } = {},
 ): Promise<string[]> {
 	const selected: string[] = [];
 
@@ -537,6 +777,16 @@ export async function selectProjectFiles(
 			// A folder the user excluded explicitly (`!folder/`) is skipped
 			// even if a broad pattern could reach into it.
 			if (relDir !== "" && selector.excludesFolder(relDir)) return;
+			// Pruning walked in only because a pattern's reach couldn't be
+			// checked precisely; no pattern provably selects anything here,
+			// so skip the folder rather than fail the whole selection.
+			if (relDir !== "" && !selector.provablySelectsUnder(relDir)) {
+				onWarning?.(
+					`Skipping ${dirAbs}: it cannot be read (${normalizeToError(error).message}), ` +
+						`and no "${DEPLOY_RESOURCES_FIELD}" pattern is known to select a file inside it.`,
+				);
+				return;
+			}
 			throw unreadablePath(dirAbs, error, relDir);
 		}
 
@@ -602,7 +852,11 @@ export function unreadablePath(
 export async function resolveDeployResources(
 	projectRoot: string,
 	patterns: readonly string[],
-	options: { signal?: AbortSignal } = {},
+	options: {
+		signal?: AbortSignal;
+		/** Told about unreadable folders skipped during the walk. */
+		onWarning?: (message: string) => void;
+	} = {},
 ): Promise<string[]> {
 	const files = await selectProjectFiles(
 		projectRoot,
