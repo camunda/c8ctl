@@ -101,6 +101,15 @@ describe("deploy prints a rejection detail without credentials in full", () => {
 						C8CTL_OUTPUT_MODE: "text",
 						CAMUNDA_BASE_URL: `http://127.0.0.1:${port}/v2`,
 						CAMUNDA_AUTH_STRATEGY: "NONE",
+						// Reach the local mock server directly, never via a proxy.
+						HTTP_PROXY: undefined,
+						HTTPS_PROXY: undefined,
+						ALL_PROXY: undefined,
+						http_proxy: undefined,
+						https_proxy: undefined,
+						all_proxy: undefined,
+						NO_PROXY: "127.0.0.1,localhost",
+						no_proxy: "127.0.0.1,localhost",
 					},
 				},
 				"deploy",
@@ -109,7 +118,13 @@ describe("deploy prints a rejection detail without credentials in full", () => {
 				...(mode === "text" ? [] : [mode]),
 			);
 			const out = result.stdout + result.stderr;
+			// The child must exit on its own with a failure, not be killed.
+			assert.equal(result.timedOut, false, out);
+			assert.equal(result.signal, null, out);
+			assert.equal(typeof result.status, "number", out);
 			assert.notEqual(result.status, 0, out);
+			// The rejection detail must be present before redaction is judged.
+			assert.match(out, /Missing job type/);
 			assert.ok(!out.includes("(redacted URL)"), out);
 			assert.match(out, /ERROR: Missing job type/);
 			assert.match(out, /invalid recipient ops@example\.com/);
