@@ -675,13 +675,14 @@ async function bundleOperations(
 	fromCluster: boolean,
 ): Promise<{ specHash: string; operations: ApiSpecOperation[] }> {
 	const { bundle } = await bundler();
+	let spec: unknown;
 	let metadata: {
 		specHash: string;
 		operations: readonly unknown[];
 		schemas?: Readonly<Record<string, unknown>>;
 	};
 	try {
-		({ metadata } = await withConsoleCaptured(
+		({ metadata, spec } = await withConsoleCaptured(
 			(message) => emit(ctx, { type: "notice", message }),
 			// A cluster's spec is springdoc's rendering, whose inline schemas
 			// can match several components. The catalogue uses operation
@@ -719,7 +720,13 @@ async function bundleOperations(
 	// cached with the operations.
 	return {
 		specHash: metadata.specHash,
-		operations: withSpecMetadataDocs(operations, metadata.schemas),
+		operations: withSpecMetadataDocs(
+			operations,
+			metadata.schemas,
+			// The bundled spec, not the entry file: a split spec's path items
+			// are `$ref`s into other files, which only the bundle resolves.
+			spec,
+		),
 	};
 }
 

@@ -206,6 +206,66 @@ c8 list plugin
 No c8ctl plugins installed
 ```
 
+### load a non-plugin by a relative path fails and cleans up
+
+A positional path is installed under the name in its package.json, so c8ctl
+refuses and removes that package, as for `--from`.
+
+```sh
+c8 load plugin ./plugins/not-a-plugin
+```
+
+exit: 1
+
+```expect contains stderr
+c8ctl-test-not-a-plugin is not a c8ctl plugin
+```
+
+```expect contains stderr
+It was not registered
+```
+
+### load a plugin by a relative path registers its package name
+
+```sh
+c8 load plugin ./plugins/plugin-depending-on-not-a-plugin
+```
+
+```expect contains
+Plugin loaded successfully
+```
+
+### The plugin is listed under its package name with an absolute file URL
+
+```sh
+c8 list plugin --json
+```
+
+```expect contains
+"Name": "c8ctl-plugin-test-depends-on-not-a-plugin"
+```
+
+```expect contains
+"Source": "file://{{*}}/plugins/plugin-depending-on-not-a-plugin"
+```
+
+### Unloading the plugin loaded by path
+
+```sh
+c8 unload plugin c8ctl-plugin-test-depends-on-not-a-plugin
+```
+
+```expect contains
+Plugin unloaded successfully [Key: c8ctl-plugin-test-depends-on-not-a-plugin]
+```
+
+### manual: load by an absolute path and sync from another directory
+
+Run `c8 load plugin "$PWD/plugins/js-plugin"` (on Windows, an absolute path
+such as `C:\fixtures\js-plugin`), then `cd` to another directory and run
+`c8 sync plugin`. The plugin is listed as `@c8ctl/sample-js-plugin` with a
+`file://` source, and sync reinstalls it without errors. Unload it afterwards.
+
 ### load --from a local directory
 
 ```sh

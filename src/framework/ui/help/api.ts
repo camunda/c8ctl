@@ -5,6 +5,7 @@ import {
 	type ApiCommand,
 	type ApiParamDoc,
 	type ApiSchemaField,
+	bodyFlagValueHint,
 	type CatalogOrigin,
 	clusterApiCatalog,
 	describeCatalogOrigin,
@@ -311,7 +312,7 @@ function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
 		);
 		for (const f of c.bodyFlags) {
 			lines.push(
-				`    --${f.flag} <${f.type === "union" ? "json|string" : f.json ? "json" : f.type}>${f.required ? " (required)" : ""}  ${f.type}${sinceText(catalog, f.addedInVersion)}${f.description ? `  ${firstLine(f.description)}` : ""}`,
+				`    --${f.flag} <${bodyFlagValueHint(f)}>${f.required ? " (required)" : ""}  ${f.type}${sinceText(catalog, f.addedInVersion)}${f.description ? `  ${firstLine(f.description)}` : ""}`,
 			);
 			for (const [path, version] of nestedVersionsOf(c, f.field)) {
 				lines.push(`        ${path}${sinceText(catalog, version)}`);

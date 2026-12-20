@@ -288,7 +288,9 @@ export interface ResourceSelector {
 	 * Whether a positive pattern provably could select a file below the
 	 * folder. Unlike {@link couldSelectUnder}, a pattern whose reach can't
 	 * be checked segment by segment (a group spanning a `/`, such as
-	 * `@(a/b|c)`) does not count: pruning only assumed it could reach.
+	 * `@(a/b|c)`), an ambiguous brace group widened to any folders
+	 * (`{x,[a,b\\-]}`) or the widening for a brace inside a class
+	 * (`[{]x`) does not count: pruning only assumed it could reach.
 	 * Used to skip, with a warning, a folder that can't be read when
 	 * pruning could not rule it out but no pattern provably reaches it.
 	 */
