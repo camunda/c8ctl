@@ -220,6 +220,12 @@ describe("registered plugin sources are redacted on output (#1438)", () => {
 		"ht\ntps://127.0.0.1:9/p.tgz?auth=Bearer TOKEN",
 		"alias@ht\r\ntps://127.0.0.1:9/p.tgz?auth=Bearer TOKEN",
 		" @scope/alias@ht\ttps://127.0.0.1:9/p.tgz?auth=Bearer TOKEN",
+		"https:/127.0.0.1:9/p.tgz?auth=Bearer TOKEN",
+		"alias@https:/127.0.0.1:9/p.tgz?auth=Bearer TOKEN",
+		"HTTP:127.0.0.1:9/p.tgz?auth=Bearer TOKEN",
+		"https:\\\\127.0.0.1:9/p.tgz?auth=Bearer TOKEN",
+		"alias@ https://127.0.0.1:9/p.tgz?auth=Bearer TOKEN",
+		"alias@\thttps:/127.0.0.1:9/p.tgz?auth=Bearer TOKEN",
 	])
 		test(`leading whitespace and split schemes do not bypass redaction (${JSON.stringify(source)})`, () => {
 			const token = "s3cretSplitTok3n";

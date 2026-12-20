@@ -2038,11 +2038,25 @@ function urlSpellings(source: string): string[] {
 	// Any scheme URL counts here (`ssh://`, `git+http://`, …), not only the
 	// narrower `--from` allowlist: a registered source of any scheme may
 	// carry credentials.
+	// WHATWG parsing also accepts noncanonical HTTP(S) spellings
+	// (`https:/host`, `http:host`, `https:\\host`), so they count too.
 	const isUrl = (s: string) =>
-		isAcceptedUrl(s) || /^[a-z][a-z0-9+.-]*:\/\//i.test(s);
+		isAcceptedUrl(s) ||
+		/^[a-z][a-z0-9+.-]*:\/\//i.test(s) ||
+		/^https?:[/\\]*[^/\\\s]/i.test(s);
 	if (isUrl(detect)) return spell([source, trimmed, detect]);
-	if (!(named?.[2] && isUrl(named[2]))) return [];
+	// Whitespace after the alias separator is trimmed like a URL parser does.
+	const namedUrl = named?.[2]?.trim();
+	if (!(named && namedUrl && isUrl(namedUrl))) return [];
 	// The alias has no whitespace, so the original URL part follows its `@`.
 	const rawUrl = trimmed.slice(trimmed.indexOf("@", named[1].length) + 1);
-	return spell([source, trimmed, detect, rawUrl, rawUrl.trim(), named[2]]);
+	return spell([
+		source,
+		trimmed,
+		detect,
+		rawUrl,
+		rawUrl.trim(),
+		named[2],
+		namedUrl,
+	]);
 }
