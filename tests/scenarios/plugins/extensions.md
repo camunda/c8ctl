@@ -195,6 +195,30 @@ c8 billing invoice create --amount 9007199254740991 --dry-run
 9007199254740991
 ```
 
+### A union body field takes JSON or text, in usage and field list
+
+```sh
+c8 billing invoice create --help
+```
+
+```expect contains
+[--reference <json|string>]
+```
+
+```expect contains
+--reference <json|string>
+```
+
+### The JSON help shows the same union usage
+
+```sh
+c8 billing invoice create --help --json
+```
+
+```expect contains
+[--reference <json|string>]
+```
+
 ### The operator command is hidden without --operator
 
 ```sh

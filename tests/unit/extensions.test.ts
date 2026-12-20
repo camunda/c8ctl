@@ -2229,7 +2229,7 @@ describe("extension lifecycle through the CLI", () => {
 			],
 		);
 		// A union flag also takes plain text: the usage line says so, as the
-		// field list does (#1517).
+		// field list does.
 		assert.match(JSON.parse(help.stdout).usage, /\[--value <json\|string>\]/);
 		const textHelp = (await run("widgets", "labels", "create", "--help"))
 			.stdout;
