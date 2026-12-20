@@ -1,5 +1,5 @@
 /**
- * A deployment rejection detail without credentials prints in full (#1447).
+ * A deployment rejection detail without credentials prints in full.
  * The redactor once matched from the first URL to the last `@` anywhere in
  * the text, so a docs URL on one line and an e-mail address on a later line
  * cut every `ERROR:` line after the URL, in text, `--json` and `--verbose`.
@@ -27,7 +27,7 @@ const DETAIL = [
 	"    - ERROR: FEEL expression failed: invalid recipient ops@example.com",
 ].join("\n");
 
-describe("redactText keeps a rejection detail without credentials (#1447)", () => {
+describe("redactText keeps a rejection detail without credentials", () => {
 	test("URL on one line, `@` on a later line: unchanged", () => {
 		assert.equal(redactText(DETAIL), DETAIL);
 	});
@@ -48,19 +48,28 @@ describe("redactText keeps a rejection detail without credentials (#1447)", () =
 		);
 		assert.ok(!out.includes("\x1b"), JSON.stringify(out));
 		assert.ok(!out.includes("\x07"), JSON.stringify(out));
-		assert.match(out, /ERROR: mail ops@example\.com/);
+		assert.equal(
+			out,
+			"see https://docs.example.com/x\n - ERROR: mail ops@example.com",
+		);
+		// An `@` inside a discarded terminal title must not make the
+		// credential-free URL before it look like `user@host`.
+		const titled = redactText(
+			"see https://docs.example.com/x\x1b]0;me@evil\x07 for details",
+		);
+		assert.equal(titled, "see https://docs.example.com/x for details");
 		// A control sequence cannot hide a credential from the redactor.
 		const hidden = redactText(`https://u:${SECRET}\x1b[0m@host/x`);
 		assert.ok(!hidden.includes(SECRET), JSON.stringify(hidden));
 	});
 });
 
-describe("deploy prints a rejection detail without credentials in full (#1447)", () => {
+describe("deploy prints a rejection detail without credentials in full", () => {
 	let server: Server;
 	let port = 0;
 	let dir = "";
 	before(async () => {
-		dir = mkdtempSync(join(tmpdir(), "c8ctl-1447-"));
+		dir = mkdtempSync(join(tmpdir(), "c8ctl-deploy-detail-redaction-"));
 		server = createServer((_req, res) => {
 			res.writeHead(400, { "content-type": "application/problem+json" });
 			res.end(
@@ -88,6 +97,7 @@ describe("deploy prints a rejection detail without credentials in full (#1447)",
 				{
 					env: {
 						C8CTL_DATA_DIR: dir,
+						C8CTL_OUTPUT_MODE: "text",
 						CAMUNDA_BASE_URL: `http://127.0.0.1:${port}/v2`,
 						CAMUNDA_AUTH_STRATEGY: "NONE",
 					},
