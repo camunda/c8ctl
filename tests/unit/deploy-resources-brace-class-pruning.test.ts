@@ -256,6 +256,23 @@ describe("deployResources: brace groups with ambiguous classes prune precisely",
 		}
 	});
 
+	test("a range group reaches hidden folders the pattern names", () => {
+		const selector = compileDeployResources([
+			"resources/{1..3}/[{}]/.hidden/main.bpmn",
+		]);
+		const file = "resources/1/{/.hidden/main.bpmn";
+		assert.ok(selector.selects(file));
+		for (const folder of [
+			"resources/1",
+			"resources/1/{",
+			"resources/1/{/.hidden",
+		]) {
+			assert.ok(selector.couldSelectUnder(folder), folder);
+			assert.ok(selector.provablySelectsUnder(folder), folder);
+		}
+		assert.ok(!selector.couldSelectUnder(".git"));
+	});
+
 	test("braces across two classes split as the matcher splits them", () => {
 		// The matcher reads `[{]a,b[}]` as the group `{]a,b[}`: the classes
 		// `[]a]` and `[b[]`.

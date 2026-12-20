@@ -306,6 +306,7 @@ function globCouldMatchBelow(
 	dirSegments: readonly string[],
 	globSegments: readonly string[],
 	matchSegment: (name: string, seg: string) => boolean = globSegmentMatches,
+	dotDescendants = false,
 ): boolean {
 	const step = (d: number, g: number): boolean => {
 		if (d === dirSegments.length) return g < globSegments.length;
@@ -313,7 +314,8 @@ function globCouldMatchBelow(
 		const seg = globSegments[g];
 		if (seg === "**") {
 			return (
-				step(d, g + 1) || (!dirSegments[d].startsWith(".") && step(d + 1, g))
+				step(d, g + 1) ||
+				((dotDescendants || !dirSegments[d].startsWith(".")) && step(d + 1, g))
 			);
 		}
 		return matchSegment(dirSegments[d], seg) && step(d + 1, g + 1);
@@ -671,7 +673,10 @@ function globReachesBelow(
 		const prefix = rangeFixedPrefix(glob);
 		if (prefix === null) return true;
 		const match = proof ? nativeSegmentProvablyMatches : nativeSegmentMatches;
-		return globCouldMatchBelow(dirSegments, [...prefix, "**"], match);
+		// The trailing `**` stands for whatever the range's segments hold,
+		// which may name a dot-prefixed folder explicitly (`{1..3}/.hidden`),
+		// so it spans hidden folders too.
+		return globCouldMatchBelow(dirSegments, [...prefix, "**"], match, true);
 	}
 	const segments = reachSegments(glob);
 	if (segments === null) return !proof;
