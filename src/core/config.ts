@@ -852,22 +852,50 @@ function removeQuietly(path: string): void {
  * "exists" — distinguishing a broken/unreadable profiles path from a genuinely
  * absent one when a `readFileSync` returns ENOENT.
  */
-function pathEntryExists(path: string): boolean {
-	try {
-		lstatSync(path);
-		return true;
-	} catch (err) {
-		// Only ENOENT, or ENOTDIR (a parent is a regular file, so nothing can be
-		// stored there), from `lstatSync` PROVES the entry is absent. Any OTHER
-		// failure (EACCES, EIO…) means the path may be present but unstattable:
-		// treat it as "exists/unreadable" so `loadProfiles` routes it to the
-		// protected throw path instead of seeding over an unreadable store.
-		// ENOTDIR from `lstatSync` means a PARENT is a regular file, so the
-		// entry itself cannot exist either.
-		if (isRecord(err) && (err.code === "ENOENT" || err.code === "ENOTDIR"))
-			return false;
-		return true;
+/** Error codes from `lstatSync` that prove the entry is absent. */
+const ABSENT_ENTRY_CODES = new Set(["ENOENT", "ENOTDIR"]);
+
+/** How often `pathEntryExists` re-stats after an inconclusive failure. */
+const LSTAT_ATTEMPTS = 5;
+const LSTAT_RETRY_MS = 20;
+
+/**
+ * Whether a path entry is present (not following symlinks).
+ *
+ * Only ENOENT, or ENOTDIR (a parent is a regular file, so nothing can be
+ * stored there), from `lstat` PROVES the entry is absent. Any OTHER failure
+ * (EACCES, EPERM, EBUSY, EIO…) means the path may be present but
+ * unstattable: treat it as "exists/unreadable" so `loadProfiles` routes it
+ * to the protected throw path instead of seeding over an unreadable store.
+ *
+ * Such a failure can also be transient: on Windows, a file system filter
+ * (an antivirus scanning a freshly created data directory) briefly makes
+ * `lstat` of an absent file fail with EPERM or EBUSY. Taken at face value,
+ * that reported a never-created profiles.json as "exists but unreadable" and
+ * skipped seeding with a warning (camunda/c8ctl#1588). So re-stat a few
+ * times before concluding; a persistent failure still counts as present.
+ */
+export function pathEntryExists(
+	path: string,
+	lstat: (path: string) => unknown = lstatSync,
+	pause: (ms: number) => void = sleepSync,
+): boolean {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			lstat(path);
+			return true;
+		} catch (err) {
+			if (isRecord(err) && ABSENT_ENTRY_CODES.has(String(err.code)))
+				return false;
+			if (attempt >= LSTAT_ATTEMPTS) return true;
+			pause(LSTAT_RETRY_MS);
+		}
 	}
+}
+
+/** Block the thread for `ms` milliseconds (startup code is synchronous). */
+function sleepSync(ms: number): void {
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 /**
