@@ -61,13 +61,16 @@ export interface ParsedPattern {
  * - Otherwise the pattern matches at any depth.
  */
 export function parsePattern(raw: string): ParsedPattern | null {
-	// Trim trailing whitespace. A backslash escapes the next character as in
-	// gitignore (`\*.bpmn` is a file named `*.bpmn`); escapes are rewritten
-	// for the matcher in `unescapePatternClasses` / `markDotPatternSegment`.
-	let trimmed = raw.trimEnd();
+	// As git does, trim only trailing spaces: tabs and other whitespace stay
+	// part of the pattern. A CRLF line ending's `\r` is dropped first. A
+	// backslash escapes the next character as in gitignore (`\*.bpmn` is a
+	// file named `*.bpmn`); escapes are rewritten for the matcher in
+	// `unescapePatternClasses` / `markDotPatternSegment`.
+	const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+	let trimmed = line.replace(/ +$/, "");
 	// As in git, a backslash keeps the space after it (`a\ `): the escaped
 	// space stays part of the pattern.
-	if (raw[trimmed.length] === " " && /(?:^|[^\\])(?:\\\\)*\\$/.test(trimmed)) {
+	if (line[trimmed.length] === " " && /(?:^|[^\\])(?:\\\\)*\\$/.test(trimmed)) {
 		trimmed += " ";
 	}
 	if (!trimmed || trimmed.startsWith("#")) return null;

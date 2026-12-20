@@ -61,7 +61,17 @@ const FILES = [
 	// Not valid file names on Windows.
 	...(win
 		? []
-		: ["*.bpmn", "sub/*.bpmn", "?.bpmn", "\\x.bpmn", "x]?.bpmn", "d/*"]),
+		: [
+				"tab.bpmn\t",
+				"a \t.bpmn",
+				"a \t",
+				"*.bpmn",
+				"sub/*.bpmn",
+				"?.bpmn",
+				"\\x.bpmn",
+				"x]?.bpmn",
+				"d/*",
+			]),
 ];
 
 const PATTERNS = [
@@ -90,6 +100,9 @@ const PATTERNS = [
 	// An escaped trailing space is kept; a trailing backslash matches nothing.
 	"trail.bpmn\\ ",
 	"a.bpmn\\",
+	// Only spaces are trimmed: a trailing tab stays part of the pattern.
+	"tab.bpmn\t",
+	"a\\ \t",
 	// Escaped braces must not match a leading dot.
 	"\\{*",
 	"\\}*",
