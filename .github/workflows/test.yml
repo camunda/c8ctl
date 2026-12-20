@@ -515,8 +515,13 @@ jobs:
           exit 1
 
       # Each shard has its own Camunda; NODE_OPTIONS as in the unit tests.
-      - name: Build dist (plugin fixture loads run dist/index.js)
-        run: npm run build:dist
+      # Plugin fixture loads and the scenarios run dist/index.js, from the
+      # build job like the unit shards.
+      - name: Download dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
 
       - name: Run integration tests (shard ${{ matrix.shard }})
         # Limit the step, not only the job, so the Camunda logs step below
@@ -557,15 +562,6 @@ jobs:
           fi
           echo "Selected scenarios:"; cat "$RUNNER_TEMP/scenarios.txt"
           if [ -s "$RUNNER_TEMP/scenarios.txt" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; fi
-
-      # The scenarios run against dist/ (C8CTL_TEST_CLI below), from
-      # the build job like the unit shards.
-      - name: Download dist
-        if: ${{ steps.scenarios.outputs.run == 'true' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: dist
-          path: dist
 
       - name: Run acceptance scenarios (shard ${{ matrix.shard }})
         if: ${{ steps.scenarios.outputs.run == 'true' }}
