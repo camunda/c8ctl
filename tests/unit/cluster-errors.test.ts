@@ -919,7 +919,7 @@ describe("credential redaction in nested causes and quoted values", () => {
 	});
 });
 
-describe("a stack frame under node_modules/@scope is not a credential (#1512)", () => {
+describe("a stack frame under node_modules/@scope is not a credential", () => {
 	const SDK_FRAME =
 		"    at async request (file:///home/u/node_modules/@camunda8/orchestration-cluster-api/dist/chunk.js:798:20)";
 
@@ -944,6 +944,31 @@ describe("a stack frame under node_modules/@scope is not a credential (#1512)", 
 		);
 		assert.ok(!out.includes(SECRET), out);
 		assert.ok(out.includes("node_modules/@camunda8/"), out);
+	});
+
+	test("a file: URL query and fragment are still masked", () => {
+		const out = redactText("file:///tmp/x?q=CANARYQ#CANARYF", { query: "all" });
+		assert.ok(!out.includes("CANARYQ"), out);
+		assert.ok(!out.includes("CANARYF"), out);
+	});
+
+	test("userinfo in a file: URL authority is still masked", () => {
+		const out = redactText(`file://alice:${SECRET}@host/node_modules/@s/x.js`);
+		assert.ok(!out.includes(SECRET), out);
+	});
+
+	test("redactError masks userinfo of a rejected file: URL", () => {
+		let thrown: unknown;
+		try {
+			new Request(`file://alice:${SECRET}@host/x`);
+		} catch (e) {
+			thrown = e;
+		}
+		const kept = redactError(thrown);
+		assert.ok(
+			!String(kept instanceof Error ? kept.message : kept).includes(SECRET),
+		);
+		assert.ok(!inspect(kept, { depth: null }).includes(SECRET));
 	});
 
 	test("classifyClusterError keeps the clean cause chain and its stack", () => {

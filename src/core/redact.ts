@@ -388,6 +388,12 @@ function urlSchemeStart(
 	return -1;
 }
 
+/** Whether the scheme ending at the `:` at `colon` is `file`. */
+function isFileScheme(text: string, colon: number, brk?: Uint8Array): boolean {
+	const s = urlSchemeStart(text, colon, brk);
+	return s >= 0 && /^file$/i.test(text.slice(s, colon));
+}
+
 /** Schemes the WHATWG parser reads with any number of `/` or `\`. */
 const SPECIAL_SCHEME = /^(?:https?|wss?|ftp)$/i;
 
@@ -431,10 +437,6 @@ function authorityAfterColon(
 		schemeStart = urlSchemeStart(text, colon, brk, false, true);
 	}
 	if (schemeStart < 0) return undefined;
-	// A `file:` URL has no userinfo (the WHATWG parser rejects one), so its
-	// `@` is part of a path: a stack frame under `node_modules/@scope/` is
-	// not a credential (#1512).
-	if (/^file$/i.test(text.slice(schemeStart, colon))) return undefined;
 	if (text.startsWith("//", colon + 1)) {
 		let start = colon + 3;
 		if (SPECIAL_SCHEME.test(text.slice(schemeStart, colon))) {
@@ -1005,6 +1007,19 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 			nextSpace,
 		);
 		extendUserinfo(text, token, nextAt, nextSpace, nextBrk);
+		// In a `file:` URL only an `@` in the authority can end userinfo; an
+		// `@` in its path (a stack frame under `node_modules/@scope/`) is
+		// not a credential. The query and fragment stay masked.
+		if (c === 58 && isFileScheme(text, i, brk) && token.at >= 0) {
+			let authEnd = found.start;
+			while (
+				authEnd < text.length &&
+				!"/\\?#".includes(text[authEnd]) &&
+				!isSpace(text.charCodeAt(authEnd))
+			)
+				authEnd++;
+			if (token.at > authEnd) token.at = -1;
+		}
 		tokens.push(token);
 		i = Math.max(token.end, i + 1);
 	}
