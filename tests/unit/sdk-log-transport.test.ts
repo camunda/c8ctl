@@ -192,4 +192,19 @@ describe("SDK stderr log transport: transformed and URL spellings", () => {
 		const out = capture(() => t(event([err, agg])));
 		assert.ok(!out.includes("CANARY"), out);
 	});
+
+	test("masks a password-colon cut in objects and Errors before field redaction", () => {
+		const t = createSdkStderrLogTransport([
+			"user:CANARYpassword:suffix?first=x@127.0.0.1:1",
+		]);
+		const leak = "addr user:CANARYpassword:suffix?first";
+		const err = new Error(leak, { cause: new Error(leak) });
+		const obj = { message: leak };
+		const evtArgs = [obj, err];
+		const out = capture(() => t(event(evtArgs)));
+		assert.ok(!out.includes("CANARY"), out);
+		// The SDK event itself is not mutated.
+		assert.equal(err.message, leak);
+		assert.equal(obj.message, leak);
+	});
 });

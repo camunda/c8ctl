@@ -141,7 +141,13 @@ export function createSdkStderrLogTransport(
 				: [`${evt.code}:`, ...evt.args, evt.data ?? ""];
 		const parts = raw.map((p) =>
 			p !== null && typeof p === "object"
-				? maskStrings(redactJson(p, options), maskDerived)
+				? // Mask derived cuts on a copy of the original strings first:
+					// field redaction would otherwise destroy the prefix a cut
+					// needs. The copy leaves the SDK event untouched.
+					maskStrings(
+						redactJson(maskedCopy(p, maskTerminal), options),
+						maskDerived,
+					)
 				: typeof p === "string"
 					? maskDerived(redactText(maskTerminal(p), options))
 					: p,
@@ -197,6 +203,51 @@ function maskStrings(
 				maskStrings(v, mask, seen),
 			]),
 		);
+	return value;
+}
+
+/**
+ * A deep copy of `value` with `mask` applied to every string (keys
+ * included); Errors are copied with their own properties, enumerable or
+ * not, so the original object is never mutated.
+ */
+function maskedCopy(
+	value: unknown,
+	mask: (s: string) => string,
+	seen: WeakMap<object, unknown> = new WeakMap(),
+): unknown {
+	if (typeof value === "string") return mask(value);
+	if (value === null || typeof value !== "object") return value;
+	const prior = seen.get(value);
+	if (prior !== undefined) return prior;
+	if (Array.isArray(value)) {
+		const out: unknown[] = [];
+		seen.set(value, out);
+		for (const v of value) out.push(maskedCopy(v, mask, seen));
+		return out;
+	}
+	if (value instanceof Error) {
+		const copy: Error = Object.create(Object.getPrototypeOf(value));
+		seen.set(value, copy);
+		for (const key of Object.getOwnPropertyNames(value)) {
+			const desc = Object.getOwnPropertyDescriptor(value, key);
+			if (!desc) continue;
+			if ("value" in desc) desc.value = maskedCopy(desc.value, mask, seen);
+			try {
+				Object.defineProperty(copy, key, desc);
+			} catch {
+				// An exotic property is left out of the copy.
+			}
+		}
+		return copy;
+	}
+	if (isRecord(value)) {
+		const out: Record<string, unknown> = {};
+		seen.set(value, out);
+		for (const [k, v] of Object.entries(value))
+			out[mask(k)] = maskedCopy(v, mask, seen);
+		return out;
+	}
 	return value;
 }
 
