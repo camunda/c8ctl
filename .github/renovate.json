@@ -22,7 +22,7 @@
     "automerge": true,
     "platformAutomerge": true
   },
-  "platformAutomerge": false,
+  "platformAutomerge": true,
   "customManagers": [
     {
       "customType": "regex",
@@ -43,6 +43,11 @@
     }
   ],
   "packageRules": [
+    {
+      "description": "Auto-merge minor, patch, digest and pin updates once CI is green, as orchestration-cluster-api-js does. platformAutomerge hands the PR to GitHub auto-merge, which enters the merge queue, so it merges only after the queue's full run passes. Majors still need a human. Listed first so a later rule can turn it off (gh-aw does).",
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "automerge": true
+    },
     {
       "description": "The SDK version is part of the plugin contract: c8ctl.createClient() returns this SDK's client, so a bump can change the signatures plugins compile against. Commit it as a fix so it shows in the release notes, with a subject suffix (the release notes render only the subject) and a body that tells plugin authors to re-run their typecheck. Not a breaking change.",
       "matchPackageNames": ["@camunda8/orchestration-cluster-api"],
