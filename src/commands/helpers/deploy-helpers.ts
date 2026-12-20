@@ -234,6 +234,9 @@ export async function deployResources(
 		 *  line, the success confirmation and the deployed-resources table).
 		 *  Failures still render in full. */
 		quiet?: boolean;
+		/** Return false to drop a notice the caller already showed (watch
+		 *  shows each skipped-folder warning once per session). */
+		filterNotice?: (message: string) => boolean;
 		/** Logger override — defaults to the shared singleton. */
 		logger?: ReturnType<typeof getLogger>;
 		/** Called with path → SHA-256 of the exact contents submitted,
@@ -250,6 +253,7 @@ export async function deployResources(
 
 	const onProgress = (event: C8ctlEvent): void => {
 		if (event.type === "notice") {
+			if (options.filterNotice?.(event.message) === false) return;
 			logMessage(event.message);
 		} else if (event.type === "warning") {
 			logger.warn(event.message);
