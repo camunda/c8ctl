@@ -678,3 +678,24 @@ describe("review round 22 fail-open variants", () => {
 		assert.equal(redactText(text), text);
 	});
 });
+
+describe("review round 23: unresolved userinfo and quoted query tails", () => {
+	for (const d of ["/", "?", "#", "\\"]) {
+		test(`user:password with ${JSON.stringify(d)} and no @ is masked whole`, () => {
+			const text = `failed: https://u:prefix${d}CANARY`;
+			assert.ok(!redactText(text).includes("CANARY"), redactText(text));
+			const err = redactError(new Error(text));
+			assert.ok(err instanceof Error && !err.message.includes("CANARY"));
+		});
+	}
+	test("query all masks parameters after a closing quote", () => {
+		const text = 'failed: https://host/x?q="prefix space"&next=CANARY';
+		assert.ok(!redactText(text, { query: "all" }).includes("CANARY"));
+		const err = redactError(new Error(text), { query: "all" });
+		assert.ok(err instanceof Error && !err.message.includes("CANARY"));
+	});
+	test("query all masks past an escaped quote", () => {
+		const text = 'failed: https://host/x?q="a \\" b CANARY"';
+		assert.ok(!redactText(text, { query: "all" }).includes("CANARY"));
+	});
+});

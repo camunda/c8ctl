@@ -1142,15 +1142,12 @@ function failClosedUserinfo(
 		return;
 	}
 	if (token.at < token.start && shape === "userinfo") {
-		// No `@` follows: the whole authority may be `user:password`.
-		let end = token.start;
-		while (
-			end < token.end &&
-			!"/\\?#".includes(text[end]) &&
-			!isSpace(text.charCodeAt(end))
-		)
-			end++;
-		if (end > token.start) token.at = end;
+		// No `@` follows: the whole authority may be `user:password`, and a
+		// password may contain `/`, `?`, `#` or `\\`: mask the whole token.
+		if (token.end > token.start) {
+			token.at = token.end;
+			token.query = -1;
+		}
 	}
 }
 
@@ -1197,22 +1194,26 @@ function failClosedIndex(text: string): FailClosedIndex {
  */
 function extendQuotedQuery(text: string, token: UrlToken): void {
 	if (token.query < 0) return;
+	// Escape-aware: a quoted value runs to its unescaped closing quote (or the
+	// end of the line); after it the query goes on to the next whitespace, so
+	// later parameters (`"a b"&next=…`) stay masked too.
 	let open = -1;
-	for (let j = token.query + 1; j < token.end; j++) {
+	let j = token.query + 1;
+	while (j < text.length) {
 		const c = text.charCodeAt(j);
-		if (open < 0 && (c === 34 || c === 39)) open = c;
-		else if (open >= 0 && c === open) open = -1;
+		if (open >= 0) {
+			if (c === 10 || c === 13) break;
+			if (c === 92) j++;
+			else if (c === open) open = -1;
+		} else if (j >= token.end && isSpace(c)) {
+			break;
+		} else if (c === 34 || c === 39) {
+			open = c;
+		}
+		j++;
 	}
-	if (open < 0) return;
-	let end = token.end;
-	while (
-		end < text.length &&
-		text.charCodeAt(end) !== open &&
-		text.charCodeAt(end) !== 10 &&
-		text.charCodeAt(end) !== 13
-	)
-		end++;
-	token.end = end;
+	const end = Math.min(j, text.length);
+	if (end > token.end) token.end = end;
 }
 
 /**
