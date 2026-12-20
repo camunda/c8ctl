@@ -147,6 +147,10 @@ describe("deployResources: unreadable folders", { skip }, () => {
 		["[a]", "[a]/x.bpmn"],
 		["[a]", "[a]/@(x/y)/x.bpmn"],
 		["@(a|b)(", "@(a|b)[(]/x.bpmn"],
+		// A balanced extglob next to an escape or an unmatched delimiter
+		// keeps its glob meaning.
+		["@(a|b)(", "@(a|b)\\(/x.bpmn"],
+		["@(a|b)(", "@(a|b)(/x.bpmn"],
 	]) {
 		test(`a folder spelling valid glob syntax literally is not reached: ${dir} for ${pattern}`, async () => {
 			const target = join(root, dir);

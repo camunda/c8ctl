@@ -520,6 +520,12 @@ describe("Spec: Resource selection and matching", () => {
 		assert.deepStrictEqual(result.names, ["main.bpmn", "x.bpmn"]);
 	});
 
+	test("an escaped class member in a split group reaches the folder it selects", () => {
+		const s = compileDeployResources(["locked/\\@(a[\\-x]*/b)/x.bpmn"]);
+		assert.ok(s.selects("locked/@(a-x/b)/x.bpmn"));
+		assert.ok(s.couldSelectUnder("locked/@(a-x"));
+	});
+
 	test('"same pattern engine" — an escaped separator splits like a separator when checking reach', () => {
 		const pattern = "locked\\/@(a/b)/x.bpmn";
 		const s = compileDeployResources([pattern]);

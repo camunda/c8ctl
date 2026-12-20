@@ -320,10 +320,7 @@ function segmentMatches(name: string, seg: string): boolean {
 	// group) is read literally: an intact class (`[a]`) or extglob keeps its
 	// native meaning, so `[a]` never reaches a folder named `[a]`.
 	if (!isPartialSegment(seg)) return false;
-	return (
-		name === seg.replace(/\\(.)/gs, "$1") ||
-		matchesGlob(name, literalGroupGlob(seg))
-	);
+	return matchesGlob(name, literalGroupGlob(seg));
 }
 
 /**
@@ -368,11 +365,33 @@ function globSegmentMatches(name: string, seg: string): boolean {
  */
 function literalGroupGlob(seg: string): string {
 	const single = (ch: string) => (/[\]\\!^]/.test(ch) ? `\\${ch}` : `[${ch}]`);
+	// Pair the group delimiters outside escapes and classes: a balanced
+	// group (`@(a|b)`) keeps its glob meaning, only unmatched delimiters
+	// and the `|` outside any balanced group become literal.
+	const keep = new Set<number>();
+	const stack: { ch: string; i: number }[] = [];
+	for (let i = 0; i < seg.length; i++) {
+		const ch = seg[i];
+		if (ch === "\\") i++;
+		else if (ch === "[") {
+			const end = classEnd(seg, i);
+			if (end !== -1) i = end;
+		} else if (ch === "(" || ch === "{") stack.push({ ch, i });
+		else if (ch === ")" || ch === "}") {
+			const open = ch === ")" ? "(" : "{";
+			const at = stack.findLastIndex((o) => o.ch === open);
+			if (at !== -1) {
+				const start = stack[at].i;
+				stack.length = at;
+				for (let k = start; k <= i; k++) keep.add(k);
+			}
+		}
+	}
 	let out = "";
 	for (let i = 0; i < seg.length; i++) {
 		const ch = seg[i];
 		if (ch === "\\" && i + 1 < seg.length) out += single(seg[++i]);
-		else if ("(){}|".includes(ch)) out += single(ch);
+		else if ("(){}|".includes(ch) && !keep.has(i)) out += single(ch);
 		else if (ch === "[") {
 			const end = classEnd(seg, i);
 			if (end === -1) out += "[[]";
@@ -382,7 +401,7 @@ function literalGroupGlob(seg: string): string {
 			}
 		} else out += ch;
 	}
-	return out;
+	return unescapePatternClasses(out);
 }
 
 /**
