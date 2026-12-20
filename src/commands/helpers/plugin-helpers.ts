@@ -2000,8 +2000,8 @@ export function assertNoUnknownSourcePlugins(
  * The spellings under which a registered plugin `source` URL can appear in
  * output (verbatim, npm-install-spec and JSON-escaped), passed to core
  * `redactText` as `knownUrls` so a query value with spaces (`?auth=Bearer x`)
- * is masked as a whole; the free-text tokenizer covers everything else
- * (#1438). A non-URL source has no known spellings.
+ * is masked as a whole; the free-text tokenizer covers everything else.
+ * A non-URL source has no known spellings.
  */
 export function pluginSourceUrlSpellings(source: string): string[] {
 	// Output is terminal-sanitized before redaction, so controls inside the

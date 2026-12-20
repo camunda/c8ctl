@@ -3,7 +3,7 @@
  * registry, for npm. Every command that later renders that source — `list
  * plugins` (text and --json), `sync plugins`, and the npm failures of
  * `upgrade plugin`, `downgrade plugin` and `sync plugins` — prints it
- * redacted, with terminal control sequences stripped first (#1438).
+ * redacted, with terminal control sequences stripped first.
  */
 
 import assert from "node:assert";
@@ -63,7 +63,7 @@ function assertClean(result: { stdout: string; stderr: string }): void {
 	}
 }
 
-describe("registered plugin sources are redacted on output (#1438)", () => {
+describe("registered plugin sources are redacted on output", () => {
 	let dataDir: string;
 	const register = (source: string) =>
 		writeFileSync(

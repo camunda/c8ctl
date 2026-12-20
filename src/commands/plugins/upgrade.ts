@@ -112,7 +112,7 @@ export const upgradePluginCommand = defineCommand(
 				});
 			} catch (npmError) {
 				// npm's `Command failed: npm install <source>` quotes the raw
-				// registered source, which may carry credentials (#1438).
+				// registered source, which may carry credentials.
 				throw new Error(
 					redactText(
 						npmError instanceof Error ? npmError.message : String(npmError),
