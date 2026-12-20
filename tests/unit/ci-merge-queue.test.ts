@@ -114,6 +114,8 @@ describe("CI: pull requests on Linux unless platform-sensitive, merge queue on e
 	test("a pull request that changes platform-sensitive code runs every OS", () => {
 		for (const file of [
 			"default-plugins/cluster/c8ctl-plugin.js",
+			"src/index.ts",
+			"src/cli.ts",
 			"src/utils/shared/npm-exec.ts",
 			"src/framework/plugins/plugin-loader.ts",
 			"scripts/run-unit-tests.ts",
