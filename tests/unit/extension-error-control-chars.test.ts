@@ -22,12 +22,18 @@ async function failure(
 	body: string,
 	init: { statusText?: string; contentType?: string } = {},
 ): Promise<C8ctlError> {
-	const fetch = async () =>
-		new Response(body, {
+	const fetch = async () => {
+		const res = new Response(body, {
 			status,
-			...(init.statusText && { statusText: init.statusText }),
 			headers: { "content-type": init.contentType ?? "text/plain" },
 		});
+		// `new Response` rejects a control character in `statusText`, but a raw
+		// socket can still deliver one, so override the getter to reach the sanitizer.
+		if (init.statusText !== undefined) {
+			Object.defineProperty(res, "statusText", { value: init.statusText });
+		}
+		return res;
+	};
 	try {
 		await rawRequest({ method: "POST", url: "http://api.test/x" }, { fetch });
 	} catch (error) {
@@ -61,6 +67,8 @@ describe("HTTP error text is sanitized", () => {
 		const error = await failure(500, "", {
 			statusText: "Bad \u001b]0;REASON\u0007",
 		});
+		assert.notStrictEqual(error.code, "connection-failed", error.message);
+		assert.match(error.message, /Bad/);
 		assert.doesNotMatch(error.message, CTRL);
 		assert.doesNotMatch(error.message, /REASON/);
 	});
