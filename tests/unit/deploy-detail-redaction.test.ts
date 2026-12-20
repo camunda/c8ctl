@@ -1,0 +1,108 @@
+/**
+ * A deployment rejection detail without credentials prints in full (#1447).
+ * The redactor once matched from the first URL to the last `@` anywhere in
+ * the text, so a docs URL on one line and an e-mail address on a later line
+ * cut every `ERROR:` line after the URL, in text, `--json` and `--verbose`.
+ * Only a credential-bearing URL is masked, and terminal control sequences
+ * are stripped before redaction.
+ */
+
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { redactText } from "../../src/core/index.ts";
+import { c8WithOptions } from "../utils/cli.ts";
+
+const BPMN = join(import.meta.dirname, "..", "fixtures", "simple.bpmn");
+const SECRET = "CANARYpw42";
+
+const DETAIL = [
+	"Command 'CREATE' rejected with code 'INVALID_ARGUMENT': Expected to deploy new resources, but encountered the following errors:",
+	"'order.bpmn': - Element: Task_Call (see https://docs.camunda.io/docs/components/modeler/bpmn/service-tasks/)",
+	"    - ERROR: Missing job type",
+	"'order.bpmn': - Element: Task_Mail",
+	"    - ERROR: FEEL expression failed: invalid recipient ops@example.com",
+].join("\n");
+
+describe("redactText keeps a rejection detail without credentials (#1447)", () => {
+	test("URL on one line, `@` on a later line: unchanged", () => {
+		assert.equal(redactText(DETAIL), DETAIL);
+	});
+
+	test("a credential URL in the same detail is still masked", () => {
+		const out = redactText(
+			`${DETAIL}\n    - ERROR: connector https://u:${SECRET}@host/x failed`,
+		);
+		assert.ok(!out.includes(SECRET), out);
+		assert.match(out, /Missing job type/);
+		assert.match(out, /ops@example\.com/);
+		assert.match(out, /https:\/\/\*\*\*@host\/x/);
+	});
+
+	test("control sequences are stripped before redacting", () => {
+		const out = redactText(
+			`see https://docs.example.com/x\x1b[2K\n - ERROR: mail ops@example.com\x1b]0;t\x07`,
+		);
+		assert.ok(!out.includes("\x1b"), JSON.stringify(out));
+		assert.ok(!out.includes("\x07"), JSON.stringify(out));
+		assert.match(out, /ERROR: mail ops@example\.com/);
+		// A control sequence cannot hide a credential from the redactor.
+		const hidden = redactText(`https://u:${SECRET}\x1b[0m@host/x`);
+		assert.ok(!hidden.includes(SECRET), JSON.stringify(hidden));
+	});
+});
+
+describe("deploy prints a rejection detail without credentials in full (#1447)", () => {
+	let server: Server;
+	let port = 0;
+	let dir = "";
+	before(async () => {
+		dir = mkdtempSync(join(tmpdir(), "c8ctl-1447-"));
+		server = createServer((_req, res) => {
+			res.writeHead(400, { "content-type": "application/problem+json" });
+			res.end(
+				JSON.stringify({
+					type: "about:blank",
+					title: "INVALID_ARGUMENT",
+					status: 400,
+					detail: DETAIL,
+				}),
+			);
+		});
+		await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+		const address = server.address();
+		assert.ok(address && typeof address === "object");
+		port = address.port;
+	});
+	after(async () => {
+		await new Promise<void>((r) => server.close(() => r()));
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	for (const mode of ["text", "--json", "--verbose"]) {
+		test(mode, async () => {
+			const result = await c8WithOptions(
+				{
+					env: {
+						C8CTL_DATA_DIR: dir,
+						CAMUNDA_BASE_URL: `http://127.0.0.1:${port}/v2`,
+						CAMUNDA_AUTH_STRATEGY: "NONE",
+					},
+				},
+				"deploy",
+				BPMN,
+				"--force",
+				...(mode === "text" ? [] : [mode]),
+			);
+			const out = result.stdout + result.stderr;
+			assert.notEqual(result.status, 0, out);
+			assert.ok(!out.includes("(redacted URL)"), out);
+			assert.match(out, /ERROR: Missing job type/);
+			assert.match(out, /invalid recipient ops@example\.com/);
+			assert.match(out, /service-tasks\//);
+		});
+	}
+});
