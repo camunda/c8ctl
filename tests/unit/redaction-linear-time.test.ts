@@ -148,6 +148,10 @@ describe("linear scanners redact at least what the regexes did (#1513)", () => {
 		"ab_c://u:p@host": "ab_c://***@host",
 		"_x://u:p@host": "_x://***@host",
 		"1http://u:p@host": "1http://***@host",
+		// A dotted host after an earlier `@` does not prove the password
+		// ended: the text up to the later scheme is masked (fail closed).
+		"see http://u:p@a.example.com and ftp://x:y@b.example.com/z done":
+			"see http://***@b.example.com/z done",
 	};
 
 	for (const sample of samples) {
