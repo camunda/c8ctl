@@ -9,6 +9,9 @@ import {
 	readdirSync,
 	readFileSync,
 	realpathSync,
+	rmSync,
+	statSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -335,7 +338,7 @@ export function specMatchesSource(
  * predicate.
  */
 export function notAPluginMessage(name: string): string {
-	return `${name} is not a c8ctl plugin: it needs a c8ctl-plugin.js (or .ts) and a "c8ctl" or "c8ctl-plugin" keyword in its package.json`;
+	return `${name} is not a c8ctl plugin: it needs a c8ctl-plugin.js and a "c8ctl" or "c8ctl-plugin" keyword in its package.json (a c8ctl-plugin.ts only loads from a plugin directory: Node.js does not strip types in node_modules)`;
 }
 
 /** Sync: a registered package that is on disk but is not a c8ctl plugin. */
@@ -835,18 +838,35 @@ export function installedSatisfies(
 	if (range === undefined) return true;
 	// An npm alias (`npm:real@^2`) names the package and the range it must
 	// satisfy: npm replaces a copy of another package or version.
-	if (range.startsWith("npm:")) {
-		const spec = range.slice(4);
-		const at = spec.indexOf("@", 1);
-		const realName = at === -1 ? spec : spec.slice(0, at);
-		const realRange = at === -1 ? "*" : spec.slice(at + 1) || "*";
-		if (manifest?.name !== realName) return false;
-		if (semver.validRange(realRange) === null) return false;
-		range = realRange;
+	if (/^npm:/i.test(range.trim())) {
+		// Parsed with npm's own spec parser: `npm:real@next` is an alias to a
+		// dist-tag, which npm matches like any tag (on the copy it locked),
+		// not as a semver range.
+		const sub = aliasTarget(range);
+		if (!sub?.name || manifest?.name !== sub.name) return false;
+		if (sub.type === "tag") return true;
+		if (sub.type !== "range" && sub.type !== "version") return false;
+		range = sub.fetchSpec ?? "*";
+		if (semver.validRange(range) === null) return false;
 	} else if (semver.validRange(range) === null) return true;
 	const version: unknown = manifest?.version;
 	if (typeof version !== "string" || !semver.valid(version)) return false;
 	return semver.satisfies(version, range);
+}
+
+/**
+ * What an `npm:` alias spec (`npm:real@next`) points at, parsed with npm's
+ * own spec parser; undefined when it is not a valid alias.
+ */
+function aliasTarget(spec: string): npa.Result | undefined {
+	const s = spec.trim();
+	if (!/^npm:/i.test(s)) return undefined;
+	try {
+		const target = npa(s.slice(4));
+		return target.registry === true ? target : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /**
@@ -902,6 +922,11 @@ export function storeDirsNeededByRegisteredPlugins(
 ): Set<string> {
 	const nodeModulesPath = join(pluginsDir, "node_modules");
 	const needed = new Set<string>();
+	// Copies some dependent declares with a spec npm may not keep them for
+	// (a directory, Git, a dist-tag it re-fetches, an unfitting optional).
+	// Each spec is classified on its own and the strictest wins: one such
+	// edge keeps the copy blocking, whatever other dependents declare.
+	const vetoed = new Set<string>();
 	let packages: StorePackage[];
 	try {
 		packages = walkStorePackages(nodeModulesPath);
@@ -912,6 +937,24 @@ export function storeDirsNeededByRegisteredPlugins(
 	// model: follow nothing, so the guard stays closed.
 	if (storeManifestHasOverrides(pluginsDir)) return needed;
 	const byDir = new Map(packages.map((p) => [p.dir, p]));
+	const lockPackages = readStoreLockPackages(pluginsDir);
+	// npm re-fetches a copy that a dist-tag request finds locked from another
+	// source (Git, a local archive): what that copy depends on may go.
+	const keptForRequest = (dir: string, range: string | undefined): boolean => {
+		if (range === undefined || lockPackages === undefined) return true;
+		const r = range.trim();
+		if (/^npm:/i.test(r)) {
+			const sub = aliasTarget(r);
+			if (sub === undefined) return false;
+			if (sub.type !== "tag") return true;
+		} else {
+			if (!isRegistrySpec(r) || semver.validRange(r) !== null) return true;
+		}
+		// A dist-tag request, plain or behind an alias: only a copy locked
+		// from a registry tarball answers it.
+		const locked = lockPackages[relative(pluginsDir, dir).split(sep).join("/")];
+		return isRecord(locked) && lockedFromRegistryTarball(locked);
+	};
 	const queue: string[] = [];
 	const targetDir =
 		target === undefined
@@ -931,11 +974,10 @@ export function storeDirsNeededByRegisteredPlugins(
 		const dir = join(nodeModulesPath, ...name.split("/"));
 		// npm replaces a plugin whose installed version the store manifest no
 		// longer accepts; its current dependencies may then go.
+		const rootRange = storeManifestRange(pluginsDir, name);
 		if (
-			!installedSatisfies(
-				byDir.get(dir)?.manifest,
-				storeManifestRange(pluginsDir, name),
-			)
+			!installedSatisfies(byDir.get(dir)?.manifest, rootRange) ||
+			!keptForRequest(dir, rootRange)
 		)
 			continue;
 		queue.push(dir);
@@ -960,7 +1002,26 @@ export function storeDirsNeededByRegisteredPlugins(
 			// A dependency whose source cannot be positively classified as
 			// registry or archive is not known to be kept: it stays blocking.
 			const range = declaredRange(manifest, dep);
-			if (range !== undefined && !installsDependencies(range)) continue;
+			if (range !== undefined && !installsDependencies(range)) {
+				vetoed.add(resolved);
+				continue;
+			}
+			// npm prunes an optional dependency that does not fit this
+			// platform (a store moved from another OS or CPU): nothing keeps it.
+			if (
+				isOptionalDependency(manifest, dep) &&
+				!fitsPlatform(byDir.get(resolved)?.manifest)
+			) {
+				vetoed.add(resolved);
+				continue;
+			}
+			// A dist-tag request finding a copy locked from Git or a local
+			// archive makes npm fetch the registry copy in its place: the
+			// installed copy is replaced, so nothing keeps it.
+			if (!keptForRequest(resolved, range)) {
+				vetoed.add(resolved);
+				continue;
+			}
 			needed.add(resolved);
 			// npm replaces a copy the dependent's range rejects: the package
 			// stays, but what the current copy depends on may go.
@@ -976,6 +1037,7 @@ export function storeDirsNeededByRegisteredPlugins(
 			}
 		}
 	}
+	for (const dir of vetoed) needed.delete(dir);
 	return needed;
 }
 
@@ -1084,6 +1146,180 @@ function registeredDotScopedRoots(
 	return roots;
 }
 
+/** The `packages` map of the store lockfile, or undefined without one. */
+function readStoreLockPackages(
+	pluginsDir: string,
+): Record<string, unknown> | undefined {
+	if (existsSync(join(pluginsDir, "npm-shrinkwrap.json"))) return undefined;
+	try {
+		const lock: unknown = JSON.parse(
+			readFileSync(join(pluginsDir, "package-lock.json"), "utf-8").replace(
+				/^\uFEFF/,
+				"",
+			),
+		);
+		return isRecord(lock) && isRecord(lock.packages)
+			? lock.packages
+			: undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function readManifest(dir: string): Record<string, unknown> | undefined {
+	try {
+		const pkg: unknown = JSON.parse(
+			readFileSync(join(dir, "package.json"), "utf-8").replace(/^\uFEFF/, ""),
+		);
+		return isRecord(pkg) ? pkg : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** A path with symlinks resolved where it exists (npm reports real paths). */
+function canonicalPath(path: string): string {
+	try {
+		return realpathSync(resolve(path));
+	} catch {
+		return resolve(path);
+	}
+}
+
+/** Whether `manifest` lists `dep` in its `optionalDependencies`. */
+function isOptionalDependency(
+	manifest: Record<string, unknown>,
+	dep: string,
+): boolean {
+	const opt = manifest.optionalDependencies;
+	return isRecord(opt) && Object.hasOwn(opt, dep);
+}
+
+/**
+ * Whether npm installs a package with this manifest on the current platform:
+ * its `os` and `cpu` lists (with `!` exclusions, as npm reads them) accept
+ * `process.platform` and `process.arch`. An unreadable manifest fits (the
+ * caller then treats the copy as kept, as before).
+ */
+export function fitsPlatform(
+	manifest: Record<string, unknown> | undefined,
+	platform: string = process.platform,
+	arch: string = process.arch,
+): boolean {
+	if (manifest === undefined) return true;
+	const accepts = (list: unknown, value: string): boolean => {
+		if (typeof list === "string") list = [list];
+		if (!Array.isArray(list) || list.length === 0) return true;
+		const entries = list.filter((e): e is string => typeof e === "string");
+		if (entries.includes(`!${value}`)) return false;
+		const positives = entries.filter((e) => !e.startsWith("!"));
+		if (positives.length === 0) return true;
+		return positives.includes(value) || positives.includes("any");
+	};
+	return accepts(manifest.os, platform) && accepts(manifest.cpu, arch);
+}
+
+/**
+ * The store directories npm itself would remove or replace when it runs
+ * `planned` (e.g. `["install", "foo@2"]`) on the store: its `--dry-run`,
+ * which resolves the tree (hoisting included) without touching the disk.
+ * `"unknown"` when npm cannot plan the operation (offline, an unreachable
+ * source, a transient network error that may clear before the real
+ * operation runs), when the report cannot be captured or read, or when npm
+ * plans removals or replacements without saying which (npm 10's count-only
+ * report): the caller must assume any copy may go.
+ */
+export function npmPlannedRemovals(
+	pluginsDir: string,
+	planned: readonly string[],
+): Set<string> | "unknown" {
+	let stdout: string;
+	// npm 10's `--dry-run` still rewrites the hidden lockfile
+	// (`node_modules/.package-lock.json`) with the planned tree. Restore it
+	// so a plan leaves the store byte-for-byte as it was.
+	const hiddenLock = join(pluginsDir, "node_modules", ".package-lock.json");
+	let hiddenLockBefore: Buffer | undefined;
+	let hiddenLockTimes: { atime: Date; mtime: Date } | undefined;
+	try {
+		hiddenLockBefore = readFileSync(hiddenLock);
+		const st = statSync(hiddenLock);
+		hiddenLockTimes = { atime: st.atime, mtime: st.mtime };
+	} catch (error) {
+		// Only a missing file is absence. Any other read error (an unreadable
+		// lockfile) would make the restore below delete an existing file, so
+		// fail closed without running npm.
+		if (!isRecord(error) || error.code !== "ENOENT") return "unknown";
+		hiddenLockBefore = undefined;
+	}
+	try {
+		stdout = npm({
+			args: [
+				...planned,
+				"--prefix",
+				pluginsDir,
+				...STORE_NPM_FLAGS,
+				"--dry-run",
+				"--json",
+				"--ignore-scripts",
+			],
+			stdout: true,
+		}).stdout;
+	} catch {
+		// A failed plan says nothing reliable about the real operation: a
+		// transient error (ECONNRESET) can clear before it runs, and a capture
+		// failure (the report outgrew the buffer) does not affect inherited
+		// stdio. Fail closed.
+		return "unknown";
+	} finally {
+		try {
+			if (hiddenLockBefore === undefined) rmSync(hiddenLock, { force: true });
+			else if (
+				!existsSync(hiddenLock) ||
+				!readFileSync(hiddenLock).equals(hiddenLockBefore)
+			)
+				writeFileSync(hiddenLock, hiddenLockBefore);
+			// Restore the timestamps even when the bytes match: npm trusts the
+			// hidden lockfile only while it is newer than the package folders,
+			// so a fresh mtime would make an already-stale lockfile look fresh.
+			if (hiddenLockTimes !== undefined)
+				utimesSync(hiddenLock, hiddenLockTimes.atime, hiddenLockTimes.mtime);
+		} catch {
+			// Best effort: npm rebuilds a stale hidden lockfile from disk.
+		}
+	}
+	// npm succeeded, so the real operation can too: a report that is missing
+	// (`loglevel=silent` suppresses it) or unreadable cannot confirm any copy
+	// survives.
+	let report: unknown;
+	try {
+		const start = stdout.indexOf("{");
+		report = JSON.parse(start < 0 ? stdout : stdout.slice(start));
+	} catch {
+		return "unknown";
+	}
+	if (!isRecord(report)) return "unknown";
+	// npm 10 reports only counts (`removed: 1`, `changed: 1`), not which
+	// packages: a count with no path list cannot confirm any copy survives.
+	for (const [list, count] of [
+		["remove", "removed"],
+		["change", "changed"],
+	] as const) {
+		if (Array.isArray(report[list])) continue;
+		const n = report[count];
+		if (n === undefined || n === 0) continue;
+		return "unknown";
+	}
+	const removed = new Set<string>();
+	const addPath = (entry: unknown): void => {
+		if (isRecord(entry) && typeof entry.path === "string")
+			removed.add(canonicalPath(entry.path));
+	};
+	if (Array.isArray(report.remove)) for (const e of report.remove) addPath(e);
+	if (Array.isArray(report.change))
+		for (const e of report.change) if (isRecord(e)) addPath(e.from);
+	return removed;
+}
+
 /**
  * Whether npm, rebuilding the tree from its lockfile, keeps every package the
  * disk walk follows from `rootDir`: at each hop, every dependency the
@@ -1155,6 +1391,12 @@ function lockMatchesDisk(
 					continue;
 				return false;
 			}
+			if (
+				isOptionalDependency(item.manifest, dep) &&
+				!fitsPlatform(readManifest(onDisk))
+			)
+				// npm prunes it on this platform: nothing to keep on that branch.
+				continue;
 			if (key === undefined || key !== lockKey(onDisk)) return false;
 			const locked = lockPackages[key];
 			if (!isRecord(locked) || locked.link === true) return false;
@@ -1177,7 +1419,10 @@ function lockMatchesDisk(
 				// records, and may prune what that copy depended on.
 				(typeof request === "string" &&
 					(!installedSatisfies(manifest, request) ||
-						!tagLockedRemotely(request, locked)))
+						// Only a registry request is answered by a registry
+						// tarball; a literal remote request is checked against
+						// its exact source below.
+						(isRegistrySpec(request) && !tagLockedRemotely(request, locked))))
 			)
 				return false;
 			// npm also checks an archive, URL, Git or path request against the
@@ -1467,11 +1712,28 @@ function tagLockedRemotely(
 	const s = spec.trim();
 	if (/^npm:/i.test(s) || s === "" || semver.validRange(s) !== null)
 		return true;
-	return (
-		typeof locked.resolved === "string" &&
-		/^[a-z][a-z0-9+.-]*:\/\//i.test(locked.resolved) &&
-		!/^file:/i.test(locked.resolved)
-	);
+	// Only a registry tarball answers a tag: a copy locked from Git (any
+	// `git+…://` URL, which a scheme regex would take for remote) or a local
+	// archive is re-fetched from the registry.
+	return lockedFromRegistryTarball(locked);
+}
+
+/**
+ * Whether a lock entry was resolved from a remote (http/https) archive, as
+ * npm records a registry copy. Classified by npm-package-arg, so a Git URL
+ * (`git+https://…`, `git+ssh://…`) or a local file is not.
+ */
+function lockedFromRegistryTarball(locked: Record<string, unknown>): boolean {
+	const resolved = locked.resolved;
+	if (typeof resolved !== "string" || resolved.trim() === "") return false;
+	try {
+		const parsed = npa(resolved.trim());
+		return (
+			parsed.type === "remote" && /^https?:\/\//i.test(parsed.fetchSpec ?? "")
+		);
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -1600,6 +1862,7 @@ export function assertNoUnknownSourcePlugins(
 	force: boolean | undefined,
 	target?: string,
 	replaces: string | null | undefined = target,
+	planned?: readonly string[],
 ): void {
 	const nodeModulesPath = join(pluginsDir, "node_modules");
 	const installed = scanInstalledPlugins(nodeModulesPath);
@@ -1612,9 +1875,26 @@ export function assertNoUnknownSourcePlugins(
 			replaces === null
 				? new Set<string>()
 				: storeDirsNeededByRegisteredPlugins(pluginsDir, replaces);
-		blocking = blocking.filter(
-			(name) => !needed.has(join(nodeModulesPath, ...name.split("/"))),
+		const exempt = blocking.filter((name) =>
+			needed.has(join(nodeModulesPath, ...name.split("/"))),
 		);
+		blocking = blocking.filter((name) => !exempt.includes(name));
+		// The model above predicts which copies npm keeps; npm's own
+		// resolution (a dry run of the operation) has the last word, so a
+		// hoisting conflict that makes npm replace or prune an exempt plugin
+		// still blocks.
+		if (exempt.length > 0 && planned !== undefined) {
+			const removed = npmPlannedRemovals(pluginsDir, planned);
+			if (removed === "unknown") blocking.push(...exempt);
+			else
+				blocking.push(
+					...exempt.filter((name) =>
+						removed.has(
+							canonicalPath(join(nodeModulesPath, ...name.split("/"))),
+						),
+					),
+				);
+		}
 	}
 	if (blocking.length === 0) return;
 	const list = blocking.join(", ");

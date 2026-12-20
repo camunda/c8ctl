@@ -1,5 +1,5 @@
 ---
-fixtures: deploy-scenario, deploy-scenario-classes, deploy-scenario-escaped, simple.bpmn
+fixtures: deploy-scenario, deploy-scenario-classes, deploy-scenario-escaped, deploy-scenario-unicode, simple.bpmn
 ---
 
 # c8 deploy: discovery and errors without a cluster
@@ -121,6 +121,27 @@ ax.bpmn
 
 ```expect not-contains
 zx.bpmn
+```
+
+### A .c8ignore negated class with dot and Unicode names
+
+`deploy-scenario-unicode/.c8ignore` holds `[!a-z]x.bpmn`. Like git, the class
+matches a leading `.` and one byte, not one character. So `.x.bpmn` is
+ignored, while `éx.bpmn` (two bytes before the `x`) and `mx.bpmn` are deployed.
+Directory discovery skips dot-prefixed files before it reads `.c8ignore`, so
+the files are named explicitly: explicit files are checked against `.c8ignore`
+without that skip, so this checks the class's dot matching.
+
+```sh
+c8 deploy deploy-scenario-unicode/.x.bpmn deploy-scenario-unicode/mx.bpmn deploy-scenario-unicode/éx.bpmn --dry-run --json
+```
+
+```expect json
+{"body": {"resources": [{"name": "mx.bpmn"}, {"name": "éx.bpmn"}]}}
+```
+
+```expect not-contains
+.x.bpmn"
 ```
 
 ### Several explicit files

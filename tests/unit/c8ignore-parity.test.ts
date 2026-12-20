@@ -663,8 +663,10 @@ const MATCHER_CASES: readonly MatcherCase[] = [
 		name: "wide Unicode range with an escaped - ([一-龥\\-]x.bpmn)",
 		patterns: ["[一-龥\\-]x.bpmn"],
 		expect: [
-			["一x.bpmn", true],
-			["龥x.bpmn", true],
+			// git matches classes byte by byte: a class stands for one byte of
+			// the UTF-8 name, so `一` (three bytes) never matches it.
+			["一x.bpmn", false],
+			["龥x.bpmn", false],
 			["-x.bpmn", true],
 			["ax.bpmn", false],
 		],

@@ -11,7 +11,15 @@ import {
 	ProcessDefinitionKey,
 	UserTaskKey,
 } from "@camunda8/orchestration-cluster-api";
-import type { CommandDef, PositionalDef } from "./common.ts";
+import { C8ctlError } from "../../core/index.ts";
+import type { ClusterOperation } from "../../services/index.ts";
+import { parseVariablesFlag } from "../../utils/index.ts";
+import type {
+	CommandDef,
+	OperationCommandDef,
+	OperationFlagDef,
+	PositionalDef,
+} from "./common.ts";
 import {
 	CLUSTER_VARIABLE_POSITIONALS,
 	CLUSTER_VARIABLE_TENANT_FLAG,
@@ -38,6 +46,60 @@ import {
 	SUSPEND_RESUME_PD_FLAGS,
 	SUSPEND_RESUME_PD_POSITIONALS,
 } from "./flags.ts";
+
+// ─── Operation command helpers ───────────────────────────────────────────────
+
+/** `--variables` (JSON, `@file.json` or `@-`) as the operation's `variables`. */
+const VARIABLES_INPUT: OperationFlagDef = {
+	field: "variables",
+	parse: (value) =>
+		value ? parseVariablesFlag({ raw: String(value) }) : undefined,
+};
+
+/** `fail job --retries`: a non-negative integer; empty is the default. */
+function parseRetries(value: unknown): number | undefined {
+	if (!value) return undefined;
+	const retries = parseInt(String(value), 10);
+	if (Number.isNaN(retries) || retries < 0) {
+		throw new C8ctlError(
+			"invalid-input",
+			"--retries must be a non-negative integer",
+			{ field: "retries" },
+		);
+	}
+	return retries;
+}
+
+/** `cancel`/`suspend`/`resume process-instance <key>`. */
+function processInstanceOperation(
+	operation: ClusterOperation,
+	done: string,
+): OperationCommandDef {
+	return {
+		operation,
+		positionals: { key: "processInstanceKey" },
+		render: (_result, input) => ({
+			kind: "success",
+			message: `Process instance ${String(input.processInstanceKey)} ${done}`,
+		}),
+	};
+}
+
+/** `delete <identity resource> <id>`: `<Label> '<id>' deleted`. */
+function deleteOperation(
+	operation: ClusterOperation,
+	positional: string,
+	label: string,
+): OperationCommandDef {
+	return {
+		operation,
+		positionals: { [positional]: positional },
+		render: (_result, input) => ({
+			kind: "success",
+			message: `${label} '${String(input[positional])}' deleted`,
+		}),
+	};
+}
 
 export const MUTATING_COMMANDS = {
 	create: {
@@ -180,6 +242,22 @@ export const MUTATING_COMMANDS = {
 			"mapping-rule": GET_MAPPING_RULE_POSITIONALS,
 			"cluster-variable": CLUSTER_VARIABLE_POSITIONALS,
 		},
+		resourceOperations: {
+			user: deleteOperation("deleteUser", "username", "User"),
+			role: deleteOperation("deleteRole", "roleId", "Role"),
+			group: deleteOperation("deleteGroup", "groupId", "Group"),
+			tenant: deleteOperation("deleteTenant", "tenantId", "Tenant"),
+			authorization: deleteOperation(
+				"deleteAuthorization",
+				"authorizationKey",
+				"Authorization",
+			),
+			"mapping-rule": deleteOperation(
+				"deleteMappingRule",
+				"mappingRuleId",
+				"Mapping rule",
+			),
+		},
 	},
 
 	cancel: {
@@ -194,6 +272,12 @@ export const MUTATING_COMMANDS = {
 		flags: {},
 		resourcePositionals: {
 			"process-instance": GET_PI_POSITIONALS,
+		},
+		resourceOperations: {
+			"process-instance": processInstanceOperation(
+				"cancelProcessInstance",
+				"cancelled",
+			),
 		},
 	},
 
@@ -214,6 +298,12 @@ export const MUTATING_COMMANDS = {
 		resourcePositionals: {
 			"process-instance": GET_PI_POSITIONALS,
 			"process-definition": SUSPEND_RESUME_PD_POSITIONALS,
+		},
+		resourceOperations: {
+			"process-instance": processInstanceOperation(
+				"suspendProcessInstance",
+				"suspended",
+			),
 		},
 		helpExamples: [
 			{
@@ -246,6 +336,12 @@ export const MUTATING_COMMANDS = {
 		resourcePositionals: {
 			"process-instance": GET_PI_POSITIONALS,
 			"process-definition": SUSPEND_RESUME_PD_POSITIONALS,
+		},
+		resourceOperations: {
+			"process-instance": processInstanceOperation(
+				"resumeProcessInstance",
+				"resumed",
+			),
 		},
 		helpExamples: [
 			{
@@ -467,6 +563,26 @@ export const MUTATING_COMMANDS = {
 				},
 			] as const satisfies readonly PositionalDef[],
 		},
+		resourceOperations: {
+			"user-task": {
+				operation: "completeUserTask",
+				positionals: { key: "userTaskKey" },
+				flags: { variables: VARIABLES_INPUT },
+				render: (_result, input) => ({
+					kind: "success",
+					message: `User task ${String(input.userTaskKey)} completed`,
+				}),
+			},
+			job: {
+				operation: "completeJob",
+				positionals: { key: "jobKey" },
+				flags: { variables: VARIABLES_INPUT },
+				render: (_result, input) => ({
+					kind: "success",
+					message: `Job ${String(input.jobKey)} completed`,
+				}),
+			},
+		},
 	},
 
 	fail: {
@@ -496,6 +612,25 @@ export const MUTATING_COMMANDS = {
 					validate: JobKey.assumeExists,
 				},
 			] as const satisfies readonly PositionalDef[],
+		},
+		resourceOperations: {
+			job: {
+				operation: "failJob",
+				positionals: { key: "jobKey" },
+				flags: {
+					retries: { field: "retries", parse: parseRetries },
+					// An empty message falls back to the default, too.
+					errorMessage: {
+						field: "errorMessage",
+						parse: (value) => (value ? value : undefined),
+					},
+				},
+				defaults: { retries: 0, errorMessage: "Job failed via c8ctl" },
+				render: (_result, input) => ({
+					kind: "success",
+					message: `Job ${String(input.jobKey)} failed`,
+				}),
+			},
 		},
 	},
 

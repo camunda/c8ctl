@@ -8,15 +8,17 @@
  * the checklist generator can use it without a cluster.
  */
 
+import { execFileSync } from "node:child_process";
 import {
 	cpSync,
+	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { envVarsToProfile, type Profile } from "../../src/core/index.ts";
 import { c8WithOptions, DEFAULT_CLI_TIMEOUT } from "./cli.ts";
@@ -76,12 +78,30 @@ export interface Scenario {
 	output: "text" | "json";
 	env: Record<string, string>;
 	fixtures: string[];
+	/**
+	 * Local git repositories built in the working directory before the
+	 * first step (`git-repo:` lines), so a step can fetch from one with
+	 * `{{cwdUrl}}/<name>` instead of the network.
+	 */
+	gitRepos: GitRepoFixture[];
 	profiles: { name: string; baseUrl?: string }[];
 	useProfile?: string;
 	tenant?: string;
 	/** Oldest Camunda minor version (e.g. `8.9`) the scenario runs on. */
 	camunda?: string;
 	steps: Step[];
+}
+
+/**
+ * `git-repo: <name> <branch> <source>:<path>`: a repository `<name>` in the
+ * working directory with one commit on `<branch>` that holds the directory
+ * `<source>` (relative to the c8ctl repository root) at `<path>`.
+ */
+export interface GitRepoFixture {
+	name: string;
+	branch: string;
+	source: string;
+	path: string;
 }
 
 export class ScenarioSyntaxError extends Error {
@@ -148,6 +168,7 @@ const KNOWN_SETUP = new Set([
 	"output",
 	"env",
 	"fixtures",
+	"git-repo",
 	"profile",
 	"use-profile",
 	"tenant",
@@ -155,6 +176,18 @@ const KNOWN_SETUP = new Set([
 ]);
 
 /** Parse one scenario file's text. `file` is used in messages only. */
+/**
+ * A git-repo path as a repository-relative, `/`-separated path without `.`
+ * segments or a trailing separator, or `undefined` when it is absolute or
+ * leaves its root (a `..` segment with either separator, a drive letter).
+ */
+export function normalizeRepoPath(path: string): string | undefined {
+	if (/^[a-zA-Z]:/.test(path) || /^[/\\]/.test(path)) return undefined;
+	const parts = path.split(/[/\\]+/).filter((p) => p !== "" && p !== ".");
+	if (parts.length === 0 || parts.includes("..")) return undefined;
+	return parts.join("/");
+}
+
 export function parseScenario(file: string, source: string): Scenario {
 	const lines = source.replace(/\r\n/g, "\n").split("\n");
 	const { meta, end } = parseFrontMatter(file, lines);
@@ -201,6 +234,29 @@ export function parseScenario(file: string, source: string): Scenario {
 		);
 	}
 
+	const gitRepos: GitRepoFixture[] = [];
+	const gitRepo = meta.get("git-repo");
+	for (const entry of (gitRepo?.value ?? "").split("\n")) {
+		if (entry.trim() === "") continue;
+		const m = /^(\S+)\s+(\S+)\s+([^\s:]+):(\S+)$/.exec(entry.trim());
+		const source = m ? normalizeRepoPath(m[3]) : undefined;
+		const dest = m ? normalizeRepoPath(m[4]) : undefined;
+		if (
+			!m ||
+			/[/\\]/.test(m[1]) ||
+			m[1].startsWith(".") ||
+			source === undefined ||
+			dest === undefined
+		) {
+			throw new ScenarioSyntaxError(
+				file,
+				gitRepo?.line ?? 1,
+				`git-repo entry must be <name> <branch> <source>:<path>: ${entry}`,
+			);
+		}
+		gitRepos.push({ name: m[1], branch: m[2], source, path: dest });
+	}
+
 	const scenario: Scenario = {
 		file,
 		title: file,
@@ -211,6 +267,7 @@ export function parseScenario(file: string, source: string): Scenario {
 		fixtures: (meta.get("fixtures")?.value ?? "")
 			.split(/[\s,]+/)
 			.filter((f) => f !== ""),
+		gitRepos,
 		profiles,
 		useProfile: meta.get("use-profile")?.value,
 		tenant: meta.get("tenant")?.value,
@@ -747,6 +804,35 @@ export interface ClusterSettings {
 }
 
 /**
+ * Build a `git-repo:` fixture: one commit on `repo.branch`, made with a
+ * fixed identity and no user or system git config, so it does not depend
+ * on the developer's or the runner's settings.
+ */
+function buildGitRepo(cwd: string, repo: GitRepoFixture): void {
+	const dir = join(cwd, repo.name);
+	const target = join(dir, ...repo.path.split("/"));
+	mkdirSync(dirname(target), { recursive: true });
+	cpSync(join(ROOT, ...repo.source.split("/")), target, { recursive: true });
+	const env = {
+		PATH: process.env.PATH ?? "",
+		...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }),
+		HOME: cwd,
+		GIT_CONFIG_NOSYSTEM: "1",
+		GIT_CONFIG_GLOBAL: join(cwd, ".no-gitconfig"),
+		GIT_AUTHOR_NAME: "c8ctl scenario",
+		GIT_AUTHOR_EMAIL: "scenario@example.com",
+		GIT_COMMITTER_NAME: "c8ctl scenario",
+		GIT_COMMITTER_EMAIL: "scenario@example.com",
+	};
+	const git = (...args: string[]) =>
+		execFileSync("git", args, { cwd: dir, env, stdio: "pipe" });
+	git("init", "-q");
+	git("checkout", "-q", "-b", repo.branch);
+	git("add", "-A");
+	git("commit", "-q", "--no-gpg-sign", "-m", "scenario fixture");
+}
+
+/**
  * Prepare a scenario's isolated environment: a fresh data dir (session,
  * profiles), a working directory with its fixtures, and the env.
  */
@@ -762,6 +848,7 @@ export function prepareScenario(
 			recursive: true,
 		});
 	}
+	for (const repo of scenario.gitRepos) buildGitRepo(cwd, repo);
 	const useCluster = cluster !== undefined && scenario.cluster;
 	// Credentials reach only the gated, disposable test cluster, and only
 	// when the scenario does not bring its own.
@@ -1042,6 +1129,9 @@ export function renderChecklist(scenarios: readonly Scenario[]): string {
 		if (s.cluster) setup.push("needs a cluster");
 		if (s.camunda) setup.push(`Camunda ${s.camunda}+`);
 		if (s.fixtures.length > 0) setup.push(`fixtures: ${s.fixtures.join(", ")}`);
+		for (const r of s.gitRepos) {
+			setup.push(`git repo: ${r.name} (${r.branch}, ${r.source})`);
+		}
 		if (s.profiles.length > 0) {
 			setup.push(`profiles: ${s.profiles.map((p) => p.name).join(", ")}`);
 		}

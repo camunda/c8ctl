@@ -125,7 +125,40 @@ export function matchesParsedPattern(
 	path: string,
 	{ globs }: ParsedPattern,
 ): boolean {
-	return globs.some((g) => matchesGlob(path, g));
+	return globs.some((g) => matchesGlob(path, unescapePatternClasses(g)));
+}
+
+/**
+ * Rewrites every bracket class with escaped members (`[a\\-z]`) in a glob
+ * into the form `matchesGlob` reads as intended (see `unescapeClass`), so
+ * `deployResources` reads classes as `.c8ignore` and git do. Escapes outside
+ * a class are kept as written.
+ */
+export function unescapePatternClasses(pattern: string): string {
+	if (!pattern.includes("\\")) return pattern;
+	return pattern
+		.split("/")
+		.map((segment) => {
+			let out = "";
+			for (let i = 0; i < segment.length; i++) {
+				const c = segment[i];
+				if (c === "\\" && i + 1 < segment.length) {
+					out += c + segment[++i];
+				} else if (c === "[") {
+					const close = classEnd(segment, i);
+					if (close === -1) {
+						out += c;
+						continue;
+					}
+					out += unescapeClass(segment.slice(i, close + 1));
+					i = close;
+				} else {
+					out += c;
+				}
+			}
+			return out;
+		})
+		.join("/");
 }
 
 function matchesPatternEntry(
@@ -166,39 +199,25 @@ function markDotPatternSegment(segment: string): string {
 		const c = segment[i];
 		if (c === "\\" && i + 1 < segment.length) {
 			const next = segment[++i];
-			out += next === "." ? `[.${DOT_MARK}]` : `\\${next}`;
+			out += next === "." ? `[.${DOT_MARK}]` : `\\${caseNeutral(next)}`;
 		} else if (c === ".") {
 			out += `[.${DOT_MARK}]`;
 		} else if (c === "[") {
-			const close = classEnd(segment, i);
-			if (close === -1) {
-				out += c;
-				continue;
-			}
-			const cls = unescapeClass(segment.slice(i, close + 1));
-			// Ask the matcher itself whether the class accepts a dot (ranges
-			// such as `[+-0]`, negations, POSIX classes), then let the class
-			// or the marker match, without editing the class.
-			// A negated class that rejects the dot must reject the marker too.
-			if (matchesGlob("x.", `x${cls}`)) {
-				out += `@(${cls}|${DOT_MARK})`;
-			} else if (cls[1] === "!" || cls[1] === "^") {
-				// Add the marker last, so a leading `-` or `]` stays literal:
-				// `matchesGlob` reads a backslash as a separator, not an escape.
-				// A trailing `-` stays last to remain literal too.
-				// A trailing `-` that closes a range (`+--`) is an endpoint, not a
-				// literal, so it must keep its place.
-				const content = cls.slice(2, -1);
-				const marked = endsWithLiteralHyphen(content)
-					? `${content.slice(0, -1)}${DOT_MARK}-`
-					: `${content}${DOT_MARK}`;
-				out += `[${cls[1]}${marked}]`;
+			// git reads the class itself (see `scanGitClass`); it is rebuilt as
+			// the positive set of bytes it accepts, so the dot marker matches
+			// only where the class accepts a dot.
+			const scan = scanGitClass(segment, i);
+			if (scan === "abort") return NEVER;
+			const negatedCls = scan.negated ? negatedByteSetClass(scan.set) : null;
+			if (negatedCls !== null) {
+				out += negatedCls;
 			} else {
-				out += cls;
+				const cls = byteSetClass(scan.set);
+				out += scan.set.has(0x2e) ? `@(${cls}|${DOT_MARK})` : cls;
 			}
-			i = close;
+			i = scan.end;
 		} else {
-			out += c;
+			out += caseNeutral(c);
 		}
 	}
 	return out;
@@ -235,8 +254,10 @@ const POSIX_RANGES: Record<string, Array<[number, number]>> = {
 		[0x41, 0x46],
 		[0x61, 0x66],
 	],
+	// git's `isspace`: tab, newline, carriage return and space only.
 	"[:space:]": [
-		[0x09, 0x0d],
+		[0x09, 0x0a],
+		[0x0d, 0x0d],
 		[0x20, 0x20],
 	],
 	"[:blank:]": [
@@ -396,50 +417,21 @@ const BACKSLASH_ONLY = build(
 	"!",
 	[
 		[1, 0x5b],
-		[0x5d, 0x10ffff],
+		// Capped at U+FFFF: `matchesGlob` reads a class by UTF-16 code unit,
+		// so a range up to U+10FFFF would end at a surrogate and leave the
+		// rest of the BMP (the dot marker included) matching.
+		[0x5d, 0xffff],
 	],
 	new Set(),
 	[],
 );
 
 /**
- * Whether a bracket class body (without `[`, `[!` and `]`) ends in a `-` that
- * is a literal rather than the end of a range such as `+--`. Walks the body
- * as terms: `[:name:]`-style classes, escaped characters, ranges `a-b` and
- * single characters; a first `]` or `-` is literal, and a `[:name:]` class
- * cannot start a range.
- */
-function endsWithLiteralHyphen(content: string): boolean {
-	if (content.length < 2 || !content.endsWith("-")) return false;
-	const term = (k: number): number => {
-		if (content[k] === "\\") return k + 2;
-		if (content[k] === "[" && /[:.=]/.test(content[k + 1] ?? "")) {
-			const end = content.indexOf(`${content[k + 1]}]`, k + 2);
-			if (end !== -1) return end + 2;
-		}
-		return k + 1;
-	};
-	let k = 0;
-	while (k < content.length) {
-		if (k === content.length - 1) return true;
-		const next = term(k);
-		// A `[:name:]` class cannot start a range, so a `-` after it is literal.
-		const isNamedClass = content[k] === "[" && content[k + 1] === ":";
-		if (!isNamedClass && content[next] === "-" && next + 1 < content.length) {
-			k = term(next + 1);
-		} else {
-			k = next;
-		}
-	}
-	return false;
-}
-
-/**
  * Index of the `]` closing the bracket expression that opens at `start`, or -1.
  * A `]` right after `[`, `[!` or `[^` is literal, a backslash escapes the next
  * character, and `[:name:]` (also `[.x.]`, `[=x=]`) is skipped as a whole.
  */
-function classEnd(segment: string, start: number): number {
+export function classEnd(segment: string, start: number): number {
 	let j = start + 1;
 	if (segment[j] === "!" || segment[j] === "^") j++;
 	if (segment[j] === "]") j++;
@@ -458,8 +450,174 @@ function classEnd(segment: string, start: number): number {
 }
 
 function markDotPatternSegments(pattern: string): string {
-	return pattern.split("/").map(markDotPatternSegment).join("/");
+	return splitSegments(pattern).map(markDotPatternSegment).join("/");
 }
+
+/** A class no path can match: git never matches a pattern it cannot read. */
+const NEVER = "[\uFFFF]";
+
+/**
+ * Reads the bracket class opening at `start` of a byte string (see
+ * `toBytes`) the way git's `wildmatch` does, and returns the bytes it
+ * accepts and the index of its closing `]`. Like git:
+ * - `!` or `^` right after `[` negates the class; a `]` right after that is
+ *   a member.
+ * - A backslash escapes the next byte, which can also be a range endpoint.
+ * - `a-b` is a range; the low end is a member even when the range is
+ *   reversed. A `-` first, last, or right after a range or a `[:name:]`
+ *   class is a member.
+ * - `[:name:]` is one of git's ASCII classes; an unknown name, or a class
+ *   without its closing `]`, makes the whole pattern match nothing.
+ * - A class never matches `/`.
+ */
+function scanGitClass(
+	p: string,
+	start: number,
+): { end: number; set: Set<number>; negated: boolean } | "abort" {
+	let i = start + 1;
+	const negated = p[i] === "!" || p[i] === "^";
+	if (negated) i++;
+	const set = new Set<number>();
+	const addRange = (from: number, to: number): void => {
+		for (let x = from; x <= to; x++) set.add(x);
+	};
+	let prev = 0;
+	for (let first = true; ; first = false, i++) {
+		if (i >= p.length) return "abort";
+		let c = p.charCodeAt(i);
+		if (c === 0x5d && !first) break;
+		if (c === 0x5c) {
+			if (++i >= p.length) return "abort";
+			c = p.charCodeAt(i);
+			set.add(c);
+		} else if (
+			c === 0x2d &&
+			prev !== 0 &&
+			i + 1 < p.length &&
+			p[i + 1] !== "]"
+		) {
+			let hi = p.charCodeAt(++i);
+			if (hi === 0x5c) {
+				if (++i >= p.length) return "abort";
+				hi = p.charCodeAt(i);
+			}
+			addRange(prev, hi);
+			c = 0;
+		} else if (c === 0x5b && p[i + 1] === ":") {
+			const close = p.indexOf("]", i + 2);
+			if (close === -1) return "abort";
+			if (close - (i + 2) >= 1 && p[close - 1] === ":") {
+				const ranges = POSIX_RANGES[`[:${p.slice(i + 2, close - 1)}:]`];
+				if (ranges === undefined) return "abort";
+				for (const [from, to] of ranges) addRange(from, to);
+				i = close;
+				c = 0;
+			} else {
+				set.add(c);
+			}
+		} else {
+			set.add(c);
+		}
+		prev = c;
+	}
+	const accepted = new Set<number>();
+	for (let x = 1; x <= 0xff; x++) {
+		if (x !== 0x2f && set.has(x) !== negated) accepted.add(x);
+	}
+	return { end: i, set: accepted, negated };
+}
+
+/**
+ * A negated glob class for a negated git class: `[!` + the bytes `set`
+ * rejects + `]`. Rebuilding a negated class as its positive complement
+ * would list letters the pattern never named (`[!a-z]` would hold `A-Z`),
+ * and `matchesGlob` folds case on Windows and macOS, so `[A-Z]` would
+ * then match `a` too. Kept negated, the class excludes exactly what was
+ * written, under folding as well. The dot marker is rejected with the dot.
+ * Returns null when the class rejects a backslash, which a glob class
+ * cannot list; the caller then uses the positive set.
+ */
+function negatedByteSetClass(set: Set<number>): string | null {
+	if (!set.has(0x5c)) return null;
+	const ranges: Array<[number, number]> = [];
+	for (let x = 1; x <= 0xff; x++) {
+		if (x === 0x2f || set.has(x)) continue;
+		const code = byteCode(x);
+		const last = ranges.at(-1);
+		if (last && last[1] === code - 1) last[1] = code;
+		else ranges.push([code, code]);
+	}
+	if (!set.has(0x2e)) ranges.push([0xe000, 0xe000]);
+	if (ranges.length === 0) return null;
+	return build("!", ranges, new Set(), []);
+}
+
+/** A glob matching one byte (see `toBytes`) of `set`. */
+function byteSetClass(set: Set<number>): string {
+	const ranges: Array<[number, number]> = [];
+	for (let x = 1; x <= 0xff; x++) {
+		if (x === 0x5c || !set.has(x)) continue;
+		const code = byteCode(x);
+		const last = ranges.at(-1);
+		if (last && last[1] === code - 1) last[1] = code;
+		else ranges.push([code, code]);
+	}
+	const rest = ranges.length > 0 ? build("", ranges, new Set(), []) : null;
+	if (!set.has(0x5c)) return rest ?? NEVER;
+	return rest === null ? BACKSLASH_ONLY : `@(${rest}|${BACKSLASH_ONLY})`;
+}
+
+/**
+ * Splits a pattern at each `/` outside a bracket class. git reads a class
+ * that holds a `/` (`[*-/]`) as one class, which never matches the `/`
+ * itself.
+ */
+function splitSegments(pattern: string): string[] {
+	const segments: string[] = [];
+	let start = 0;
+	for (let i = 0; i < pattern.length; i++) {
+		const c = pattern[i];
+		if (c === "\\") {
+			i++;
+		} else if (c === "[") {
+			const scan = scanGitClass(pattern, i);
+			if (scan === "abort") return [NEVER];
+			i = scan.end;
+		} else if (c === "/") {
+			segments.push(pattern.slice(start, i));
+			start = i + 1;
+		}
+	}
+	segments.push(pattern.slice(start));
+	return segments;
+}
+
+/**
+ * The UTF-8 bytes of `s`, one character (U+0000–U+00FF) per byte. git
+ * matches patterns byte by byte: `?` and a class stand for one byte, so
+ * `?x` does not match `éx` and `[é]` is a class of the two bytes of `é`.
+ */
+function toBytes(s: string): string {
+	return Buffer.from(s, "utf8").toString("latin1");
+}
+
+/**
+ * The character `matchesGlob` sees for byte `x`. Bytes from 0x80 are moved
+ * to U+E080–U+E0FF (private use, which has no case): as Latin-1 letters,
+ * case folding on Windows and macOS would turn the lead byte of `é` (0xC3)
+ * into that of `あ` (0xE3), so `[é]??x` would match `あx`.
+ */
+function byteCode(x: number): number {
+	return x >= 0x80 ? 0xe000 + x : x;
+}
+
+function caseNeutral(s: string): string {
+	let out = "";
+	for (const ch of s) out += String.fromCharCode(byteCode(ch.charCodeAt(0)));
+	return out;
+}
+
+const dotPatternCache = new Map<string, string>();
 
 /**
  * `matchesGlob` with gitignore's dot rule: wildcards also match names that
@@ -467,7 +625,12 @@ function markDotPatternSegments(pattern: string): string {
  * documented rule that wildcards skip dot names.
  */
 export function matchesGlobDot(path: string, pattern: string): boolean {
-	return matchesGlob(markDotSegments(path), markDotPatternSegments(pattern));
+	let glob = dotPatternCache.get(pattern);
+	if (glob === undefined) {
+		glob = markDotPatternSegments(toBytes(pattern));
+		dotPatternCache.set(pattern, glob);
+	}
+	return matchesGlob(markDotSegments(caseNeutral(toBytes(path))), glob);
 }
 
 /**
