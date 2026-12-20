@@ -1037,6 +1037,17 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 				// the last `@` inside the authority, if any.
 				const a = text.lastIndexOf("@", authEnd - 1);
 				token.at = a >= found.start ? a : -1;
+				// `extendUserinfo` may have dropped a query that sat before
+				// the path `@` it extended to: recompute it from the kept
+				// userinfo (or the authority end) so the query stays masked.
+				token.query = -1;
+				for (let q = Math.max(authEnd, token.at + 1); q < token.end; q++) {
+					const qc = text.charCodeAt(q);
+					if (qc === 63 || qc === 35) {
+						token.query = q;
+						break;
+					}
+				}
 			}
 			// A file token ends where another URL starts
 			// (`file:///…/@scope/x.js;https://u:pw@host`), so that URL is

@@ -984,6 +984,16 @@ describe("a stack frame under node_modules/@scope is not a credential", () => {
 		assert.ok(!out.includes("CANARYF"), out);
 	});
 
+	test("a file: URL query stays masked when a later @ extends the token", () => {
+		for (const tail of [`${"a".repeat(300)}@host`, "x@host", " b@c"]) {
+			for (const q of ["?q=CANARY", "#CANARY"]) {
+				const input = `file:///tmp/node_modules/@scope/x.js${q}${tail.startsWith(" ") ? "" : " "}${tail}`;
+				const out = redactText(input, { query: "all" });
+				assert.ok(!out.includes("CANARY"), out);
+			}
+		}
+	});
+
 	test("userinfo in a file: URL authority is still masked", () => {
 		const out = redactText(`file://alice:${SECRET}@host/node_modules/@s/x.js`);
 		assert.ok(!out.includes(SECRET), out);
