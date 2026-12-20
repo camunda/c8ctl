@@ -48,6 +48,7 @@
       "matchPackageNames": ["@camunda8/orchestration-cluster-api"],
       "semanticCommitType": "fix",
       "semanticCommitScope": "plugin-sdk",
+      "commitMessageTopic": "plugin SDK",
       "commitMessageSuffix": "(plugin authors: re-run typecheck)",
       "commitBody": "Plugin SDK contract: c8ctl.createClient() now returns the client of @camunda8/orchestration-cluster-api {{{newVersion}}}. Plugin authors: raise @camunda8/cli and engines.c8ctl to this release and run `npm run typecheck`."
     },
