@@ -100,6 +100,8 @@ export const PLATFORM_SENSITIVE_TEST_STEMS: readonly string[] = [
 	"open.test",
 	"open-",
 	"c8ignore",
+	// deployResources glob selection and its brace-expansion bound (#1582)
+	"deploy-resources",
 ];
 
 /** Tests that share a sensitive stem but cover core features, not the plugins. */
