@@ -1069,6 +1069,7 @@ describe('"no surprise": a path that a deployResources pattern can select but th
 			try {
 				const result = await deployDryRun([root]);
 				assert.doesNotMatch(result.stderr, /Cannot read/);
+				assertFailsWith(result, CLI_ERROR_SIGNATURE["empty-selection"]);
 			} finally {
 				chmodSync(join(root, "vendor"), 0o755);
 			}
