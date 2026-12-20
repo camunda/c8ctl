@@ -579,7 +579,7 @@ describe("nullable request-body flags", () => {
 			);
 			const flag = cmd.bodyFlags.find((f) => f.field === "v");
 			assert.ok(flag, "v is a flag");
-			assert.strictEqual(flag.nullable === true, nullable);
+			assert.strictEqual(flag.nullable, nullable);
 		});
 	}
 
@@ -610,8 +610,50 @@ describe("nullable request-body flags", () => {
 			);
 			const flag = cmd.bodyFlags.find((f) => f.field === "v");
 			assert.ok(flag, "v is a flag");
-			assert.strictEqual(flag.nullable === true, nullable);
+			assert.strictEqual(flag.nullable, nullable);
 			assert.ok(Date.now() - started < 5000, "finishes quickly");
+		});
+	}
+	for (const [name, schemas, nullable] of [
+		[
+			"a $ref to a nullable schema",
+			{ N: { type: "integer", nullable: true } },
+			true,
+		],
+		["a $ref to a 3.1 null type", { N: { type: ["integer", "null"] } }, true],
+		[
+			"a self-referencing schema with a null variant",
+			{ N: { anyOf: [{ $ref: "#/components/schemas/N" }, { type: "null" }] } },
+			true,
+		],
+		[
+			"a self-referencing schema without null",
+			{
+				N: {
+					oneOf: [{ $ref: "#/components/schemas/N" }, { type: "integer" }],
+				},
+			},
+			false,
+		],
+		[
+			"a schema that only references itself",
+			{ N: { allOf: [{ $ref: "#/components/schemas/N" }] } },
+			false,
+		],
+	] as const) {
+		test(name, async () => {
+			const cmd = await bodyFlagsOf(
+				bodySpec(
+					{
+						type: "object",
+						properties: { v: { $ref: "#/components/schemas/N" } },
+					},
+					{ schemas },
+				),
+			);
+			const flag = cmd.bodyFlags.find((f) => f.field === "v");
+			assert.ok(flag, "v is a flag");
+			assert.strictEqual(flag.nullable, nullable);
 		});
 	}
 	test("a cycle reached first does not hide a later null variant", async () => {

@@ -2218,6 +2218,36 @@ describe("extension lifecycle through the CLI", () => {
 			assert.match(valueless.stderr, /needs a value/, flag);
 			assert.strictEqual(requests.length, before, `${flag}: nothing is sent`);
 		}
+		// A cache written before nullability was recorded (no `nullable` on
+		// its fields) keeps accepting JSON null, as before.
+		const extDir = join(dataDir, "extensions", "widgets");
+		const gen = join(
+			extDir,
+			readFileSync(join(extDir, "current"), "utf8").trim(),
+		);
+		const opsPath = join(gen, "operations.json");
+		const stripNullable = (v: unknown): unknown =>
+			Array.isArray(v)
+				? v.map(stripNullable)
+				: v !== null && typeof v === "object"
+					? Object.fromEntries(
+							Object.entries(v)
+								.filter(([k]) => k !== "nullable")
+								.map(([k, x]) => [k, stripNullable(x)]),
+						)
+					: v;
+		const ops = JSON.parse(readFileSync(opsPath, "utf8")).map(
+			(op: { requestBodyFields?: unknown }) =>
+				op.requestBodyFields === undefined
+					? op
+					: { ...op, requestBodyFields: stripNullable(op.requestBodyFields) },
+		);
+		writeFileSync(opsPath, JSON.stringify(ops));
+		await ok("widgets", "labels", "create", "red", "--opts", "null");
+		assert.deepStrictEqual(JSON.parse(requests.at(-1)?.body ?? ""), {
+			name: "red",
+			opts: null,
+		});
 		// The positional's field is not offered as a flag too.
 		const help = await json("widgets", "labels", "create", "--help");
 		const [entry] = JSON.parse(help.stdout).commands;
