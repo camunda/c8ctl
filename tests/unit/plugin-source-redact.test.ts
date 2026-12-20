@@ -166,7 +166,7 @@ describe("registered plugin sources are redacted on output (#1438)", () => {
 			});
 
 	for (const prefix of ["", "alias@", "@scope/alias@"])
-		for (const host of ["127.0.0.1", "example.com"])
+		for (const host of ["127.0.0.1", "example.com", "gitserver"])
 			test(`an scp-style source is redacted (${prefix || "bare"}, ${host})`, () => {
 				const token = "s3cretScpTok3n";
 				register(`${prefix}git@${host}:repo.git?auth=Bearer ${token}`);
