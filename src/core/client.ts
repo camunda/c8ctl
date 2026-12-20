@@ -18,7 +18,12 @@ import { resolveEnvBaseUrl } from "./env-address.ts";
 import { normalizeToError } from "./errors.ts";
 import { restBase, trimTrailingSlashes } from "./gateway-base.ts";
 import { getLogger, isRecord } from "./logger.ts";
-import { redactJson, redactText, sanitizeTerminalText } from "./redact.ts";
+import {
+	redactJson,
+	redactText,
+	redactUrl,
+	sanitizeTerminalText,
+} from "./redact.ts";
 import { c8ctl } from "./runtime.ts";
 
 type SdkLogTransport = NonNullable<
@@ -127,11 +132,28 @@ export function createSdkStderrLogTransport(
 			: undefined;
 	const maskDerived = (text: string): string =>
 		derivedRe ? text.replace(derivedRe, "***") : text;
+	// A complete known address is replaced by its redacted form before any
+	// cut-only fallback runs: its query value may hold quotes or whitespace
+	// the fallback cannot see the end of. Longest spelling first.
+	const fullSpellings = [
+		...new Set(
+			known
+				.flatMap((u) => [u, sanitizeTerminalText(u)])
+				.flatMap(serializedForms)
+				.filter((t) => t !== ""),
+		),
+	].sort((a, b) => b.length - a.length);
+	const maskKnown = (text: string): string => {
+		let out = text;
+		for (const t of fullSpellings)
+			if (out.includes(t)) out = out.split(t).join(redactUrl(t, "***"));
+		return out;
+	};
 	// Mask derived cuts before query masking can alter them (`?first`
 	// becoming `?***` would stop the cut from matching), on both the raw
 	// and the terminal-sanitized text.
 	const maskTerminal = (text: string): string =>
-		maskDerived(sanitizeTerminalText(maskDerived(text)));
+		maskDerived(maskKnown(sanitizeTerminalText(maskDerived(maskKnown(text)))));
 	return (evt) => {
 		const tag = `[camunda-sdk][${evt.level}]${evt.scope ? `[${evt.scope}]` : ""}`;
 		const options = { knownUrls: spellings, query: "all" } as const;
@@ -206,49 +228,91 @@ function maskStrings(
 	return value;
 }
 
+/** Error fields the shared serializer keeps; others are never traversed. */
+const COPIED_ERROR_FIELDS = [
+	"name",
+	"message",
+	"stack",
+	"code",
+	"status",
+	"type",
+	"title",
+	"detail",
+	"instance",
+	"cause",
+	"errors",
+];
+const COPY_MAX_DEPTH = 8;
+const COPY_MAX_NODES = 256;
+
+function readSafely(value: object, key: string): unknown {
+	try {
+		return Reflect.get(value, key);
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * A deep copy of `value` with `mask` applied to every string (keys
- * included); Errors are copied with their own properties, enumerable or
- * not, so the original object is never mutated.
+ * included), bounded like the shared serializer (depth and node caps).
+ * Errors keep only the fields the serializer keeps, read without
+ * invoking a throwing getter, so the original object is never mutated and
+ * the copy never throws.
  */
-function maskedCopy(
-	value: unknown,
-	mask: (s: string) => string,
-	seen: WeakMap<object, unknown> = new WeakMap(),
-): unknown {
-	if (typeof value === "string") return mask(value);
-	if (value === null || typeof value !== "object") return value;
-	const prior = seen.get(value);
-	if (prior !== undefined) return prior;
-	if (Array.isArray(value)) {
-		const out: unknown[] = [];
-		seen.set(value, out);
-		for (const v of value) out.push(maskedCopy(v, mask, seen));
-		return out;
-	}
-	if (value instanceof Error) {
-		const copy: Error = Object.create(Object.getPrototypeOf(value));
-		seen.set(value, copy);
-		for (const key of Object.getOwnPropertyNames(value)) {
-			const desc = Object.getOwnPropertyDescriptor(value, key);
-			if (!desc) continue;
-			if ("value" in desc) desc.value = maskedCopy(desc.value, mask, seen);
-			try {
-				Object.defineProperty(copy, key, desc);
-			} catch {
-				// An exotic property is left out of the copy.
-			}
+function maskedCopy(value: unknown, mask: (s: string) => string): unknown {
+	let nodes = 0;
+	const seen = new WeakMap<object, unknown>();
+	const walk = (v: unknown, depth: number): unknown => {
+		if (typeof v === "string") return mask(v);
+		if (v === null || typeof v !== "object") return v;
+		const prior = seen.get(v);
+		if (prior !== undefined) return prior;
+		if (depth >= COPY_MAX_DEPTH || ++nodes > COPY_MAX_NODES)
+			return "[truncated]";
+		if (Array.isArray(v)) {
+			const out: unknown[] = [];
+			seen.set(v, out);
+			const len = readSafely(v, "length");
+			const n = typeof len === "number" ? len : 0;
+			for (let i = 0; i < n && nodes <= COPY_MAX_NODES; i++)
+				out.push(walk(readSafely(v, String(i)), depth + 1));
+			return out;
 		}
-		return copy;
-	}
-	if (isRecord(value)) {
-		const out: Record<string, unknown> = {};
-		seen.set(value, out);
-		for (const [k, v] of Object.entries(value))
-			out[mask(k)] = maskedCopy(v, mask, seen);
-		return out;
-	}
-	return value;
+		if (v instanceof Error) {
+			const copy: Error = Object.create(Object.getPrototypeOf(v));
+			seen.set(v, copy);
+			for (const key of COPIED_ERROR_FIELDS) {
+				if (!Object.hasOwn(v, key) && !(key in v)) continue;
+				const item = walk(readSafely(v, key), depth + 1);
+				if (item === undefined) continue;
+				Object.defineProperty(copy, key, {
+					value: item,
+					writable: true,
+					configurable: true,
+					enumerable: Object.prototype.propertyIsEnumerable.call(v, key),
+				});
+			}
+			return copy;
+		}
+		if (isRecord(v)) {
+			const out: Record<string, unknown> = {};
+			seen.set(v, out);
+			let keys: string[] = [];
+			try {
+				keys = Object.keys(v);
+			} catch {
+				// An exotic object without readable keys copies as empty.
+			}
+			for (const k of keys) {
+				if (nodes > COPY_MAX_NODES) break;
+				out[mask(k)] = walk(readSafely(v, k), depth + 1);
+			}
+			return out;
+		}
+		return v;
+	};
+	return walk(value, 0);
 }
 
 function sdkEnvAddresses(

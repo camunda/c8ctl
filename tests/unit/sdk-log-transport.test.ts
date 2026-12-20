@@ -207,4 +207,47 @@ describe("SDK stderr log transport: transformed and URL spellings", () => {
 		assert.equal(err.message, leak);
 		assert.equal(obj.message, leak);
 	});
+
+	for (const value of ['"prefix CANARY"', "prefix CANARY", "'pre CANARY'"]) {
+		test(`masks a complete known URL whose query holds ${JSON.stringify(value)}`, () => {
+			const url = `https://u:pw@host.example/x?client_assertion=${value}`;
+			const t = createSdkStderrLogTransport([url]);
+			const out = capture(() => t(event([`GET ${url}`, { url }, [url]])));
+			assert.ok(!out.includes("CANARY"), out);
+		});
+	}
+
+	test("a deeply nested discarded Error property does not throw", () => {
+		const t = createSdkStderrLogTransport(["user:pw@host.example"]);
+		let deep: Record<string, unknown> = {};
+		const root = deep;
+		for (let i = 0; i < 100000; i++) {
+			const next: Record<string, unknown> = {};
+			deep.n = next;
+			deep = next;
+		}
+		const err = Object.assign(new Error("boom"), { payload: root });
+		const out = capture(() => t(event([err])));
+		assert.ok(out.includes("boom"), out);
+	});
+
+	test("a throwing enumerable getter on an Error or object does not throw", () => {
+		const t = createSdkStderrLogTransport(["user:pw@host.example"]);
+		const err = new Error("boom");
+		Object.defineProperty(err, "payload", {
+			enumerable: true,
+			get() {
+				throw new Error("getter");
+			},
+		});
+		const obj = {};
+		Object.defineProperty(obj, "x", {
+			enumerable: true,
+			get() {
+				throw new Error("getter");
+			},
+		});
+		const out = capture(() => t(event([err, obj])));
+		assert.ok(out.includes("boom"), out);
+	});
 });
