@@ -229,3 +229,19 @@ output shows `⚠️  Skipping` for `locked/` once; watch deploys nothing yet.
 Change `c/x.bpmn` and save it: the output shows `Deployment successful` and
 does not repeat the skip warning. Restore the folder
 afterwards with `chmod 755 locked`.
+
+### manual: names with terminal control sequences
+
+On Linux or macOS, create a process file whose name carries an escape
+sequence, for example
+`touch "$(printf 'a\033]0;pwned\007b.bpmn')"` (with valid BPMN content), then:
+
+```sh
+c8 watch .
+```
+
+Change and save the file. The terminal title does not change and the output
+shows `Change detected: ab.bpmn` and the deployed-resources table with
+`ab.bpmn`. Run `c8 deploy .` in the same folder: its table shows `ab.bpmn` too.
+With `--json`, the messages keep the real name, with the control characters
+JSON-escaped (`\u001b`, `\u0007`).
