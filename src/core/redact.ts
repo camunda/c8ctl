@@ -619,7 +619,12 @@ function scanUrl(
 		// No `@` followed the whitespace: the token ends at the whitespace.
 		// Userinfo without an `@` is masked up to it as a whole (fail
 		// closed: it may be a password); a `host:port` stays readable.
-		if (at < start) at = cred ? space : -1;
+		// A `port` candidate whose line goes on to an authority-shaped `@`
+		// (`suffix@host/…`, beyond the lookahead) may be a numeric-prefix
+		// password: mask it (fail closed). An e-mail address in prose
+		// (`bob@example.com`) leaves a `host:port` readable.
+		if (at < start)
+			at = cred || authorityAtFollows(text, nextAt, space) ? space : -1;
 		return {
 			start,
 			at,
@@ -639,6 +644,21 @@ function scanUrl(
 	}
 	if (!path && at < 0 && space >= 0) i = space;
 	return { start, at, query, end: i };
+}
+
+/**
+ * Whether the first `@` after `i` is followed by a host and a `/`, `\\`,
+ * `?` or `#` (the end of a URL's userinfo rather than an e-mail address).
+ */
+function authorityAtFollows(
+	text: string,
+	nextAt: Int32Array,
+	i: number,
+): boolean {
+	const a = nextAt[i];
+	if (a < 0) return false;
+	const m = /^[^\s@/\\?#]{1,253}[/\\?#]/.exec(text.slice(a + 1, a + 256));
+	return m !== null;
 }
 
 /**

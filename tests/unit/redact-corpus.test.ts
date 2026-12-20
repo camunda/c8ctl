@@ -663,3 +663,18 @@ describe("review round 22: quoted query values with query all", () => {
 		);
 	});
 });
+
+describe("review round 22 fail-open variants", () => {
+	test("numeric-prefix password with its @ beyond the lookahead is masked", () => {
+		const url = `see https://u:123/CANARY ${"a ".repeat(140)}suffix@host.example/x`;
+		assert.ok(!redactText(url).includes("CANARY"), redactText(url));
+		const out = redactError(new Error(url));
+		assert.ok(out instanceof Error);
+		assert.ok(!out.message.includes("CANARY"), out.message);
+	});
+
+	test("host:port path with no @ on the line stays readable", () => {
+		const text = `see https://host:8080/path ${"a ".repeat(140)}end`;
+		assert.equal(redactText(text), text);
+	});
+});
