@@ -116,4 +116,26 @@ describe("SDK stderr log transport: transformed and URL spellings", () => {
 			assert.ok(!out.includes("CANARY"), out);
 		});
 	}
+
+	test("masks a derived spelling in a nested object string", () => {
+		const t = createSdkStderrLogTransport([
+			"user:pw\\CANARY?first=x@127.0.0.1:1",
+		]);
+		const out = capture(() =>
+			t(event([{ url: "user:pw\\CANARY?first" }, ["user:pw\\CANARY"]])),
+		);
+		assert.ok(!out.includes("CANARY"), out);
+	});
+
+	test("a delimiter-rich address keeps the mask pattern small", () => {
+		const address = `user:pw${"?".repeat(20000)}CANARY=x@127.0.0.1:1`;
+		// A quadratic pattern would be ~400 MB here; a linear one is tiny.
+		const started = Date.now();
+		const t = createSdkStderrLogTransport([address]);
+		assert.ok(Date.now() - started < 2000);
+		const out = capture(() =>
+			t(event([`addr user:pw${"?".repeat(10)}CANARY`])),
+		);
+		assert.ok(!out.includes("CANARY"), out);
+	});
 });

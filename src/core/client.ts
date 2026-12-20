@@ -61,19 +61,25 @@ export function createSdkStderrLogTransport(
 	// A telemetry formatter may cut an address at a `?`, `#`, `=` or `&`
 	// that sits inside its password (`user:pw?part=v@host` prints as
 	// `user:pw?part`). Such a cut carries no `@`, so the shared redactor
-	// skips it: map every cut of a credential address (one with `@`) that
-	// falls before its last `@` to the address's redacted form.
+	// skips it. Every longer cut starts with the shortest one that still
+	// holds the `:`, and the match below swallows the token that follows
+	// it, so that shortest cut (plus the full userinfo, for a password with
+	// whitespace) covers them all: at most two patterns per spelling, so
+	// the pattern grows linearly with the address, never quadratically.
 	const derived = [
 		...new Set(
 			known.flatMap(serializedForms).flatMap((t) => {
 				const at = t.lastIndexOf("@");
-				if (at < 0) return [];
-				const cuts: string[] = [];
-				for (let i = 0; i < at; i++) {
-					if ("?#=&".includes(t[i]) && i > 0) cuts.push(t.slice(0, i));
+				const colon = t.indexOf(":");
+				if (at < 0 || colon < 0 || colon > at) return [];
+				let first = at;
+				for (let i = colon + 1; i < at; i++) {
+					if ("?#=&".includes(t[i])) {
+						first = i;
+						break;
+					}
 				}
-				cuts.push(t.slice(0, at));
-				return cuts.filter((c) => c.includes(":"));
+				return [t.slice(0, first), t.slice(0, at)];
 			}),
 		),
 	].sort((a, b) => b.length - a.length);
@@ -101,7 +107,7 @@ export function createSdkStderrLogTransport(
 				: [`${evt.code}:`, ...evt.args, evt.data ?? ""];
 		const parts = raw.map((p) =>
 			p !== null && typeof p === "object"
-				? redactJson(p, options)
+				? maskStrings(redactJson(p, options), maskDerived)
 				: typeof p === "string"
 					? maskDerived(redactText(p, options))
 					: p,
@@ -114,6 +120,28 @@ export function createSdkStderrLogTransport(
 		);
 		process.stderr.write(`${line}\n`);
 	};
+}
+
+/**
+ * Apply `mask` to every string in a redacted JSON copy, so a nested
+ * string gets the derived-spelling mask before `format` escapes it
+ * (doubled backslashes would no longer match the derived prefix).
+ */
+function maskStrings(value: unknown, mask: (s: string) => string): unknown {
+	if (typeof value === "string") return mask(value);
+	if (Array.isArray(value)) return value.map((v) => maskStrings(v, mask));
+	// `redactJson` returns fresh Error copies: mask their text in place so
+	// their non-enumerable message and stack stay visible.
+	if (value instanceof Error) {
+		value.message = mask(value.message);
+		if (value.stack !== undefined) value.stack = mask(value.stack);
+		return value;
+	}
+	if (isRecord(value))
+		return Object.fromEntries(
+			Object.entries(value).map(([k, v]) => [mask(k), maskStrings(v, mask)]),
+		);
+	return value;
 }
 
 function sdkEnvAddresses(
