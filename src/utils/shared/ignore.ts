@@ -67,11 +67,17 @@ export function parsePattern(raw: string): ParsedPattern | null {
 	// file named `*.bpmn`); escapes are rewritten for the matcher in
 	// `unescapePatternClasses` / `markDotPatternSegment`.
 	const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-	let trimmed = line.replace(/ +$/, "");
+	// Linear scans, not regexes: `/ +$/` backtracks quadratically on long
+	// runs of spaces.
+	let end = line.length;
+	while (end > 0 && line[end - 1] === " ") end--;
+	let trimmed = line.slice(0, end);
 	// As in git, a backslash keeps the space after it (`a\ `): the escaped
 	// space stays part of the pattern.
-	if (line[trimmed.length] === " " && /(?:^|[^\\])(?:\\\\)*\\$/.test(trimmed)) {
-		trimmed += " ";
+	if (end < line.length) {
+		let slashes = 0;
+		while (slashes < end && line[end - 1 - slashes] === "\\") slashes++;
+		if (slashes % 2 === 1) trimmed += " ";
 	}
 	if (!trimmed || trimmed.startsWith("#")) return null;
 
