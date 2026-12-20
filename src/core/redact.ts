@@ -1110,14 +1110,18 @@ export function redactSecretAssignments(text: string): string {
 
 /** Replace every spelling of each known URL with its redacted form. */
 function replaceKnownUrls(text: string, knownUrls: readonly string[]): string {
-	let result = text;
+	// Collect every spelling of every known URL first and replace them all
+	// longest first: a shorter known URL replaced before a longer one that
+	// starts with it would strip the longer one's prefix and leave its
+	// query (a credential) unmatched.
+	const pairs = new Map<string, string>();
 	for (const raw of knownUrls) {
 		const known = sanitizeTerminalText(raw);
 		if (!known || (!/[@?#]/.test(known) && !/[@?#]/.test(raw))) continue;
 		const replacement = redactUrl(known, "(redacted URL)");
 		// undici quotes the WHATWG-serialized href (lower-case scheme and host,
 		// default port and dot segments removed, characters percent-encoded),
-		// so replace that spelling too, longest first.
+		// so replace that spelling too.
 		const spellings = new Set([known]);
 		// A diagnostic may serialize the raw URL before sanitization, so
 		// match the href of both the raw and the sanitized spelling.
@@ -1128,9 +1132,15 @@ function replaceKnownUrls(text: string, knownUrls: readonly string[]): string {
 				// Not parseable: only the verbatim spelling can be matched.
 			}
 		}
-		for (const spelling of [...spellings].sort((a, b) => b.length - a.length)) {
-			result = result.split(spelling).join(replacement);
+		for (const spelling of spellings) {
+			if (!pairs.has(spelling)) pairs.set(spelling, replacement);
 		}
+	}
+	let result = text;
+	for (const [spelling, replacement] of [...pairs].sort(
+		(a, b) => b[0].length - a[0].length,
+	)) {
+		result = result.split(spelling).join(replacement);
 	}
 	return result;
 }

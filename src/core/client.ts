@@ -18,7 +18,7 @@ import { resolveEnvBaseUrl } from "./env-address.ts";
 import { normalizeToError } from "./errors.ts";
 import { restBase, trimTrailingSlashes } from "./gateway-base.ts";
 import { getLogger, isRecord } from "./logger.ts";
-import { redactJson, redactText } from "./redact.ts";
+import { redactJson, redactText, sanitizeTerminalText } from "./redact.ts";
 import { c8ctl } from "./runtime.ts";
 
 type SdkLogTransport = NonNullable<
@@ -69,6 +69,9 @@ export function createSdkStderrLogTransport(
 	const derived = [
 		...new Set(
 			known
+				// Arguments are terminal-sanitized before the mask runs, so
+				// derive cuts from the sanitized spelling too.
+				.flatMap((u) => [u, sanitizeTerminalText(u)])
 				.flatMap(serializedForms)
 				.flatMap((t): (readonly [string, string])[] => {
 					const at = t.lastIndexOf("@");
@@ -124,6 +127,11 @@ export function createSdkStderrLogTransport(
 			: undefined;
 	const maskDerived = (text: string): string =>
 		derivedRe ? text.replace(derivedRe, "***") : text;
+	// Mask derived cuts before query masking can alter them (`?first`
+	// becoming `?***` would stop the cut from matching), on both the raw
+	// and the terminal-sanitized text.
+	const maskTerminal = (text: string): string =>
+		maskDerived(sanitizeTerminalText(maskDerived(text)));
 	return (evt) => {
 		const tag = `[camunda-sdk][${evt.level}]${evt.scope ? `[${evt.scope}]` : ""}`;
 		const options = { knownUrls: spellings, query: "all" } as const;
@@ -135,13 +143,13 @@ export function createSdkStderrLogTransport(
 			p !== null && typeof p === "object"
 				? maskStrings(redactJson(p, options), maskDerived)
 				: typeof p === "string"
-					? maskDerived(redactText(p, options))
+					? maskDerived(redactText(maskTerminal(p), options))
 					: p,
 		);
 		// Redact complete URLs first (their query needs the URL spelling),
 		// then the cut-prefix fallback, then once more for what remains.
 		const line = redactText(
-			maskDerived(redactText(format(tag, ...parts), options)),
+			maskDerived(redactText(maskTerminal(format(tag, ...parts)), options)),
 			options,
 		);
 		process.stderr.write(`${line}\n`);

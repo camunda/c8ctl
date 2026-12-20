@@ -117,6 +117,36 @@ describe("SDK stderr log transport: transformed and URL spellings", () => {
 		});
 	}
 
+	test("redacts overlapping known addresses longest first", () => {
+		const t = createSdkStderrLogTransport([
+			"user:pw@host.example",
+			"user:pw@host.example/auth?client_assertion=CANARY",
+		]);
+		const out = capture(() =>
+			t(event(["addr user:pw@host.example/auth?client_assertion=CANARY"])),
+		);
+		assert.ok(!out.includes("CANARY"), out);
+	});
+
+	test("masks a cut whose password holds a further query-like segment", () => {
+		const t = createSdkStderrLogTransport([
+			"user:CANARYpassword:suffix?first=x@127.0.0.1:1",
+		]);
+		const out = capture(() =>
+			t(event(["addr user:CANARYpassword:suffix?first"])),
+		);
+		assert.ok(!out.includes("CANARY"), out);
+		assert.ok(!out.includes("suffix"), out);
+	});
+
+	test("masks a cut address whose password holds terminal controls", () => {
+		const t = createSdkStderrLogTransport([
+			"user:pw\u001b[31mCANARY?first=x@host.example",
+		]);
+		const out = capture(() => t(event(["addr user:pw\u001b[31mCANARY?first"])));
+		assert.ok(!out.includes("CANARY"), out);
+	});
+
 	test("masks a derived spelling in a nested object string", () => {
 		const t = createSdkStderrLogTransport([
 			"user:pw\\CANARY?first=x@127.0.0.1:1",
