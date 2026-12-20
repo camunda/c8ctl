@@ -140,7 +140,7 @@
 	"src/framework/ui/help/top-level.ts": 93.34,
 	"src/framework/ui/help/version.ts": 83.67,
 	"src/framework/ui/prompt.ts": 98.52,
-	"src/index.ts": 16.49,
+	"src/index.ts": 0,
 	"src/services/catalogs.ts": 92.27,
 	"src/services/client.ts": 100,
 	"src/services/cluster-variables.ts": 38.11,

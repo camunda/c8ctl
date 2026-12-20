@@ -32,6 +32,28 @@ describe("coverage ratchet helpers", () => {
 		});
 	});
 
+	test("parseLcov merges several records of one file line by line", () => {
+		const lcov = [
+			"SF:/repo/src/a.ts",
+			"DA:1,1",
+			"DA:2,0",
+			"DA:3,0",
+			"DA:4,0",
+			"LF:4",
+			"LH:1",
+			"end_of_record",
+			"SF:/repo/src/a.ts",
+			"DA:1,0",
+			"DA:2,0",
+			"DA:3,2",
+			"DA:4,0",
+			"LF:4",
+			"LH:1",
+			"end_of_record",
+		].join("\n");
+		assert.deepStrictEqual(parseLcov(lcov, "/repo"), { "src/a.ts": 50 });
+	});
+
 	test("compareCoverage fails drops beyond the tolerance only", () => {
 		const result = compareCoverage(
 			{ "src/a.ts": 80, "src/b.ts": 50, "src/gone.ts": 10, "src/up.ts": 10 },

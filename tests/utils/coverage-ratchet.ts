@@ -7,12 +7,19 @@ import { isAbsolute, relative } from "node:path";
 /** Line coverage in percent per repo-relative, `/`-separated file path. */
 export type LineCoverage = Record<string, number>;
 
-/** Reads per-file line coverage (`LF`/`LH`) from an lcov report. */
+/**
+ * Reads per-file line coverage from an lcov report. Node's test runner can
+ * emit several records for one file (one per test process that loaded it), so
+ * records of the same file are merged: a line counts as covered when any
+ * record hit it. A record without `DA:` lines falls back to its `LF`/`LH`.
+ */
 export function parseLcov(lcov: string, root: string): LineCoverage {
-	const coverage: LineCoverage = {};
+	const lines = new Map<string, Map<number, boolean>>();
+	const totals = new Map<string, { found: number; hit: number }>();
 	let file: string | undefined;
 	let found = 0;
 	let hit = 0;
+	let sawDa = false;
 	for (const raw of lcov.split(/\r?\n/)) {
 		const line = raw.trim();
 		if (line.startsWith("SF:")) {
@@ -22,15 +29,39 @@ export function parseLcov(lcov: string, root: string): LineCoverage {
 				.join("/");
 			found = 0;
 			hit = 0;
+			sawDa = false;
+		} else if (line.startsWith("DA:") && file !== undefined) {
+			const [lineNo, count] = line.slice(3).split(",");
+			const perLine = lines.get(file) ?? new Map<number, boolean>();
+			lines.set(file, perLine);
+			const covered = Number(count) > 0;
+			perLine.set(
+				Number(lineNo),
+				(perLine.get(Number(lineNo)) ?? false) || covered,
+			);
+			sawDa = true;
 		} else if (line.startsWith("LF:")) {
 			found = Number(line.slice(3));
 		} else if (line.startsWith("LH:")) {
 			hit = Number(line.slice(3));
 		} else if (line === "end_of_record" && file !== undefined) {
-			coverage[file] =
-				found === 0 ? 100 : Math.floor((hit / found) * 10000) / 100;
+			if (!sawDa) {
+				const prev = totals.get(file);
+				if (!prev || hit / (found || 1) > prev.hit / (prev.found || 1))
+					totals.set(file, { found, hit });
+			}
 			file = undefined;
 		}
+	}
+	const coverage: LineCoverage = {};
+	const pct = (h: number, f: number) =>
+		f === 0 ? 100 : Math.floor((h / f) * 10000) / 100;
+	for (const [name, total] of totals)
+		coverage[name] = pct(total.hit, total.found);
+	for (const [name, perLine] of lines) {
+		let covered = 0;
+		for (const isHit of perLine.values()) if (isHit) covered++;
+		coverage[name] = pct(covered, perLine.size);
 	}
 	return coverage;
 }

@@ -136,6 +136,18 @@ describe("checkCommandVersion", () => {
 			run: () => result,
 		});
 
+	test("runs the real command by default", () => {
+		const result = checkCommandVersion({
+			id: "node",
+			title: "Node.js",
+			command: process.execPath,
+			minimumVersion: "1.0.0",
+			fix: "Install Node.js.",
+		});
+		assert.strictEqual(result.status, "pass", result.detail);
+		assert.ok(result.detail.includes(process.versions.node), result.detail);
+	});
+
 	test("passes for a new enough version", () => {
 		const result = check({ status: 0, stdout: "gh version 2.95.1 (x)\n" });
 		assert.strictEqual(result.status, "pass");
