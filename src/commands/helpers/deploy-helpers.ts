@@ -58,7 +58,7 @@ export function logMessage(message: string): void {
 		console.error(JSON.stringify({ type: "message", message }));
 	} else {
 		// Messages name project files and folders: never print their control
-		// sequences to the terminal (#1553).
+		// sequences to the terminal
 		console.error(sanitizeTerminalText(message));
 	}
 }
@@ -276,7 +276,11 @@ export async function deployResources(
 			if (options.filterNotice?.(event.message) === false) return;
 			logMessage(event.message);
 		} else if (event.type === "warning") {
-			logger.warn(sanitizeTerminalText(event.message));
+			logger.warn(
+				logger.mode === "text"
+					? sanitizeTerminalText(event.message)
+					: event.message,
+			);
 		} else if (event.phase === "resolved") {
 			const skipped = event.data?.skipped;
 			if (!options.suppressSkippedLog && isSkipped(skipped)) {
@@ -362,7 +366,7 @@ export async function deployResources(
 	});
 
 	// File names come from the project and IDs from its resources: strip
-	// their control sequences on the terminal (#1553); JSON escapes them.
+	// their control sequences on the terminal; JSON escapes them.
 	const show = (value: string) =>
 		logger.mode === "text" ? sanitizeTerminalText(value) : value;
 	const displayData = rows.map(({ File, Type, ID, Version, Key }) => ({

@@ -1,7 +1,7 @@
 /**
  * `c8 watch` and `c8 deploy` print project file and folder names. A name
  * from a cloned project may carry terminal escape sequences; they must be
- * stripped before the name reaches the terminal (#1553), as for extension
+ * stripped before the name reaches the terminal, as for extension
  * specs and plugin help (sanitizeTerminalText in src/core/redact.ts).
  */
 
@@ -100,7 +100,7 @@ async function watchAndEdit(
 	return w;
 }
 
-describe("watch and deploy strip control sequences from file names (#1553)", {
+describe("watch and deploy strip control sequences from file names", {
 	skip: skipWindows,
 }, () => {
 	test("watch: 'Change detected' and the deployed-resources table", async () => {
@@ -112,6 +112,34 @@ describe("watch and deploy strip control sequences from file names (#1553)", {
 		const out = w.getOutput();
 		assert.ok(out.includes(`Change detected: ${CLEAN}.bpmn`), out);
 		assertNoControl(out);
+	});
+
+	test("watch --json: messages keep the real file name", async () => {
+		mock = await startMockCluster();
+		const file = join(tempDir, `${HOSTILE}.bpmn`);
+		writeFileSync(file, BPMN("p"));
+		const w = await watchAndEdit(tempDir, file, ["--json"]);
+		await waitForOutput(/Change detected/, w);
+		const messages = w
+			.getOutput()
+			.split("\n")
+			.flatMap((line) => {
+				try {
+					const parsed: unknown = JSON.parse(line);
+					return parsed !== null &&
+						typeof parsed === "object" &&
+						"message" in parsed &&
+						typeof parsed.message === "string"
+						? [parsed.message]
+						: [];
+				} catch {
+					return [];
+				}
+			});
+		assert.ok(
+			messages.some((m) => m.includes(`Change detected: ${HOSTILE}.bpmn`)),
+			JSON.stringify(w.getOutput()),
+		);
 	});
 
 	test("watch: 'Failed to deploy' and the 'Resources attempted' list", async () => {

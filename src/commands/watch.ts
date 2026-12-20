@@ -91,6 +91,10 @@ const DEBOUNCE_DELAY = 200; // ms to wait after last fs event before deploying
  */
 export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	const { logger } = ctx;
+	// File and folder names reach the terminal: strip their control sequences
+	// in text mode. JSON output escapes them, so it keeps the real names.
+	const forText = (value: string) =>
+		logger.mode === "text" ? sanitizeTerminalText(value) : value;
 
 	// Parse --extensions / --all-extensions flags into an array of extensions.
 	// --extensions merges with the defaults (same semantics as deploy).
@@ -509,7 +513,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			]),
 		);
 		logger.info(
-			`\n🔄 Change detected: ${sanitizeTerminalText(reported.join(", "))} — deploying ${next.length} selected resource(s)`,
+			`\n🔄 Change detected: ${forText(reported.join(", "))} — deploying ${next.length} selected resource(s)`,
 		);
 		recentlyDeployed.set(root, Date.now());
 		// Record what this deploy reads, so a later startup-poll report of
@@ -641,14 +645,14 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				{
 					onBadEntry: (failedPath, error) => {
 						logger.warn(
-							sanitizeTerminalText(
+							forText(
 								`⚠️  Cannot watch ${failedPath}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
 							),
 						);
 					},
 					onHealthy: () => {
 						if (shuttingDown) return;
-						logger.info(`👁️  Watching ${sanitizeTerminalText(path)} again`);
+						logger.info(`👁️  Watching ${forText(path)} again`);
 						// Changes inside the bad entries produced no events:
 						// reconcile so they are deployed now.
 						onRecovered();
@@ -696,7 +700,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				});
 				if (rearmWarned) {
 					rearmWarned = false;
-					logger.info(`👁️  Watching ${sanitizeTerminalText(path)} again`);
+					logger.info(`👁️  Watching ${forText(path)} again`);
 				}
 			} catch (error) {
 				// A system limit is not a missing file: retrying hides it.
@@ -715,7 +719,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				if (!missing && !rearmWarned) {
 					rearmWarned = true;
 					logger.warn(
-						sanitizeTerminalText(
+						forText(
 							`⚠️  Cannot watch ${path}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
 						),
 					);
@@ -741,7 +745,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					logger.error("Watcher error", error);
 				});
 				if (warned) {
-					logger.info(`👁️  Watching ${sanitizeTerminalText(path)} again`);
+					logger.info(`👁️  Watching ${forText(path)} again`);
 					warned = false;
 					// Changes made while the watch was down produced no events:
 					// reconcile so they are deployed now.
@@ -760,7 +764,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				if (!options.recursive || resolve(failedPath) === path) throw error;
 				if (!warned) {
 					logger.warn(
-						sanitizeTerminalText(
+						forText(
 							`⚠️  Cannot watch ${failedPath}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
 						),
 					);
@@ -910,7 +914,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		const root = watchedRoot ?? target;
 		if (root !== target && hasSymlinkBelow(root, target)) return;
 		logger.info(
-			`\n🔄 Redeploying ${sanitizeTerminalText(target)} to catch changes missed while not watching`,
+			`\n🔄 Redeploying ${forText(target)} to catch changes missed while not watching`,
 		);
 		// Listing files can fail (e.g. .c8ignore became unreadable or a
 		// directory): report it like a failed deploy instead of letting the
@@ -1015,7 +1019,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				if (!missingTargets.has(target)) {
 					missingTargets.add(target);
 					logger.info(
-						`⚠️  ${sanitizeTerminalText(basename(target))} no longer exists; waiting for it to reappear`,
+						`⚠️  ${forText(basename(target))} no longer exists; waiting for it to reappear`,
 					);
 				}
 				return [];
@@ -1592,7 +1596,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					if (!missingTargets.has(fullPath)) {
 						missingTargets.add(fullPath);
 						logger.info(
-							`⚠️  File deleted, skipping: ${sanitizeTerminalText(basename(file))}`,
+							`⚠️  File deleted, skipping: ${forText(basename(file))}`,
 						);
 					}
 					return;
@@ -1662,9 +1666,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					return;
 				}
 
-				logger.info(
-					`\n🔄 Change detected: ${sanitizeTerminalText(basename(file))}`,
-				);
+				logger.info(`\n🔄 Change detected: ${forText(basename(file))}`);
 				recentlyDeployed.set(debounceKey, Date.now());
 
 				// In project mode, deploy the entire project root instead
@@ -1964,7 +1966,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		// FSEvents on macOS, ReadDirectoryChangesW on Windows) and the
 		// file event is silently lost.
 		logger.info(
-			`👁️  Watching for changes in: ${sanitizeTerminalText(resolvedPaths.join(", "))}`,
+			`👁️  Watching for changes in: ${forText(resolvedPaths.join(", "))}`,
 		);
 		if (descriptorMode) {
 			logger.info(
@@ -1977,7 +1979,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		}
 		if (projectMode && projectRoot) {
 			logger.info(
-				`📦 Project mode: deploying all resources from ${sanitizeTerminalText(projectRoot)}`,
+				`📦 Project mode: deploying all resources from ${forText(projectRoot)}`,
 			);
 		}
 		if (flags.force) {
