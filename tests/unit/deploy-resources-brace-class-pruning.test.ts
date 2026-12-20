@@ -371,6 +371,54 @@ describe("deployResources: unreadable folders outside an ambiguous group", {
 			assert.deepStrictEqual(warnings, []);
 		});
 	}
+
+	describe("deployResources: unreadable folder reached only via an unbalanced brace segment", () => {
+		let root: string;
+		const pattern = "resources/[-{{},a,b}]a,b}/main.bpmn";
+
+		beforeEach(() => {
+			root = mkdtempSync(join(tmpdir(), "c8ctl-brace-unbalanced-"));
+			mkdirSync(join(root, "resources/locked"), { recursive: true });
+			writeFileSync(join(root, "resources/locked/main.bpmn"), "<x/>");
+			mkdirSync(join(root, "resources/ok"), { recursive: true });
+			writeFileSync(join(root, "resources/ok/main.bpmn"), "<x/>");
+			chmodSync(join(root, "resources/locked"), 0o000);
+		});
+
+		afterEach(() => {
+			chmodSync(join(root, "resources/locked"), 0o755);
+			rmSync(root, { recursive: true, force: true });
+		});
+
+		test("skips the unreadable sibling with a warning instead of failing", async () => {
+			const selector = compileDeployResources([pattern]);
+			// The uncertain segment keeps traversal, but proves nothing.
+			assert.ok(selector.couldSelectUnder("resources/locked"));
+			assert.ok(!selector.provablySelectsUnder("resources/locked"));
+			const warnings: string[] = [];
+			// A second pattern selects a file, so the selection isn't empty.
+			const files = await resolveDeployResources(
+				root,
+				[pattern, "resources/ok/main.bpmn"],
+				{
+					onWarning: (message) => warnings.push(message),
+				},
+			);
+			assert.deepStrictEqual(
+				files
+					.map((f) => f.replace(/\\/g, "/"))
+					.filter((f) => f.includes("locked")),
+				[],
+			);
+			assert.ok(
+				files.some((f) =>
+					f.replace(/\\/g, "/").endsWith("resources/ok/main.bpmn"),
+				),
+			);
+			assert.strictEqual(warnings.length, 1);
+			assert.match(warnings[0], /Skipping .*locked: it cannot be read/);
+		});
+	});
 });
 
 describe("deployResources: brace alternatives the matcher collapses or can't prove", () => {
@@ -388,56 +436,5 @@ describe("deployResources: brace alternatives the matcher collapses or can't pro
 		assert.ok(!selector.selects("resources/locked/main.bpmn"));
 		assert.ok(selector.couldSelectUnder("resources/locked"));
 		assert.ok(!selector.provablySelectsUnder("resources/locked"));
-	});
-});
-
-describe("deployResources: unreadable folder reached only via an unbalanced brace segment", () => {
-	let root: string;
-	const pattern = "resources/[-{{},a,b}]a,b}/main.bpmn";
-	const isRoot = process.getuid?.() === 0;
-
-	beforeEach(() => {
-		root = mkdtempSync(join(tmpdir(), "c8ctl-brace-unbalanced-"));
-		mkdirSync(join(root, "resources/locked"), { recursive: true });
-		writeFileSync(join(root, "resources/locked/main.bpmn"), "<x/>");
-		mkdirSync(join(root, "resources/ok"), { recursive: true });
-		writeFileSync(join(root, "resources/ok/main.bpmn"), "<x/>");
-		chmodSync(join(root, "resources/locked"), 0o000);
-	});
-
-	afterEach(() => {
-		chmodSync(join(root, "resources/locked"), 0o755);
-		rmSync(root, { recursive: true, force: true });
-	});
-
-	test("skips the unreadable sibling with a warning instead of failing", {
-		skip: process.platform === "win32" || isRoot,
-	}, async () => {
-		const selector = compileDeployResources([pattern]);
-		// The uncertain segment keeps traversal, but proves nothing.
-		assert.ok(selector.couldSelectUnder("resources/locked"));
-		assert.ok(!selector.provablySelectsUnder("resources/locked"));
-		const warnings: string[] = [];
-		// A second pattern selects a file, so the selection isn't empty.
-		const files = await resolveDeployResources(
-			root,
-			[pattern, "resources/ok/main.bpmn"],
-			{
-				onWarning: (message) => warnings.push(message),
-			},
-		);
-		assert.deepStrictEqual(
-			files
-				.map((f) => f.replace(/\\/g, "/"))
-				.filter((f) => f.includes("locked")),
-			[],
-		);
-		assert.ok(
-			files.some((f) =>
-				f.replace(/\\/g, "/").endsWith("resources/ok/main.bpmn"),
-			),
-		);
-		assert.strictEqual(warnings.length, 1);
-		assert.match(warnings[0], /Skipping .*locked: it cannot be read/);
 	});
 });
