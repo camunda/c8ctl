@@ -13,6 +13,7 @@ import {
 	getInstalledPluginNames,
 	getPackageNameFromSourceUrl,
 	isAcceptedUrl,
+	localInstallNameOfSpec,
 	localSourceUrlOfSpec,
 	packageNameOfSpec,
 	STORE_NPM_FLAGS,
@@ -175,12 +176,18 @@ export const loadPluginCommand = defineCommand(
 					// and sync then works from any directory.
 					// Classified as npm does, so Git shorthand like `org/repo` stays
 					// Git even when a directory of that name exists.
-					const source = localSourceUrlOfSpec(packageName) ?? packageName;
-					pluginName = extractPackageNameFromUrl(
-						source,
-						pluginsDir,
-						existingPluginNames,
-					);
+					const localUrl = localSourceUrlOfSpec(packageName);
+					// A named local spec (`alias@file:./dir`) is installed under
+					// its explicit name, whatever its manifest says; keep the name
+					// in the recorded source so sync installs it the same way.
+					const explicitName = localInstallNameOfSpec(packageName);
+					const source =
+						explicitName && localUrl
+							? `${explicitName}@${localUrl}`
+							: (localUrl ?? packageName);
+					pluginName =
+						explicitName ??
+						extractPackageNameFromUrl(source, pluginsDir, existingPluginNames);
 					if (!pluginName || pluginName.trim() === "") {
 						throw new Error(
 							`Could not determine which package npm installed for ${packageName}. Use "c8 load plugin --from <url>"`,

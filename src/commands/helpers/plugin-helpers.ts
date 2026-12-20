@@ -621,6 +621,24 @@ export function localSourceUrlOfSpec(spec: string): string | null {
 	return null;
 }
 
+/**
+ * The explicit install name of a named local spec (`alias@file:./dir`,
+ * `alias@./pkg.tgz`): npm installs it under that name, not its manifest's.
+ * Null for an unnamed or non-local spec.
+ */
+export function localInstallNameOfSpec(spec: string): string | null {
+	let parsed: npa.Result;
+	try {
+		parsed = npa(spec);
+	} catch {
+		return null;
+	}
+	if ((parsed.type === "file" || parsed.type === "directory") && parsed.name) {
+		return parsed.name;
+	}
+	return null;
+}
+
 /** A package found in the plugin store, at any depth. */
 export interface StorePackage {
 	/** Its directory name (`foo` or `@scope/foo`). */
