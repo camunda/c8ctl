@@ -1040,7 +1040,13 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 			const ambiguous =
 				colon >= 0 &&
 				colon < authEnd &&
-				!(colon === found.start + 1 && /[A-Za-z]/.test(text[found.start]));
+				// Only an actual drive designator (`C:`, its colon ending the
+				// authority) is exempt; `u:123` stays ambiguous.
+				!(
+					colon === found.start + 1 &&
+					authEnd === colon + 1 &&
+					/[A-Za-z]/.test(text[found.start])
+				);
 			if (token.at > authEnd && !ambiguous) {
 				// Keep genuine authority userinfo (`file://u@host/…/@scope`):
 				// the last `@` inside the authority, if any.

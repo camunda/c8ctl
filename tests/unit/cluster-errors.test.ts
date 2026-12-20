@@ -1005,6 +1005,16 @@ describe("a stack frame under node_modules/@scope is not a credential", () => {
 		}
 	});
 
+	test("a one-letter user with a numeric password is not a drive letter", () => {
+		for (const sep of ["/", "\\"]) {
+			const input = `file://u:123${sep}CANARY@host/x`;
+			assert.ok(!redactText(input).includes("CANARY"), input);
+			const red = redactError(new Error(`boom ${input}`));
+			assert.ok(!red.message.includes("CANARY"), red.message);
+			assert.ok(!String(red.stack).includes("CANARY"), String(red.stack));
+		}
+	});
+
 	test("a Windows drive-letter file: URL path @ is not a credential", () => {
 		const out = redactText("file://C:/x/node_modules/@scope/x.js");
 		assert.ok(out.includes("@scope/x.js"), out);
