@@ -469,6 +469,22 @@ printf '%s\\n' "\${COMPREPLY[@]}"`,
 		);
 	});
 
+	// A preceding command in COMP_LINE must not make an empty or
+	// trailing-colon assignment swallow the next word.
+	for (const [line, words] of [
+		["echo foo; c8ctl --profile= help ", ["--profile", "=", "help"]],
+		[
+			"echo foo; c8ctl --profile=modeler: help ",
+			["--profile", "=", "modeler", ":", "help"],
+		],
+	] as const) {
+		test(`${line}<TAB> offers help topics`, async () => {
+			const offered = await bashComplete([...words], "", line);
+			assert.ok(offered.includes("list"), "offers list");
+			assert.ok(offered.includes("cluster"), "offers cluster");
+		});
+	}
+
 	test("c8ctl cluster-api process-instance --body <TAB> offers no operation name", async () => {
 		const operations = await bashComplete(["cluster-api", "process-instance"]);
 		assert.ok(operations.length > 0, "operations are offered without --body");

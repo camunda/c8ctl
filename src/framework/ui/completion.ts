@@ -533,22 +533,31 @@ _c8ctl_completions() {
   # the pieces so each option and its value are one word, as in zsh.
   local -a joined=()
   # Glue only words that touch in COMP_LINE: \`--profile= help\` keeps
-  # \`help\` a word of its own. If COMP_LINE does not line up with
-  # COMP_WORDS (e.g. it holds a preceding command), stop using it and
-  # glue every word-break piece.
-  local j glue=0 jcword=0 pos=0 rest trimmed adjacent track=0
-  [[ -n \${COMP_LINE+x} ]] && track=1
+  # \`help\` a word of its own. COMP_LINE may hold a preceding command
+  # (\`echo foo; c8ctl ...\`), so first find the last offset from which
+  # every COMP_WORDS entry lines up; without one, glue every piece.
+  local j k glue=0 jcword=0 pos=0 start=-1 rest trimmed adjacent track=0
+  if [[ -n \${COMP_LINE+x} ]]; then
+    for (( k = 0; k <= \${#COMP_LINE}; k++ )); do
+      [[ \${COMP_LINE:k:\${#COMP_WORDS[0]}} == "\${COMP_WORDS[0]}" ]] || continue
+      pos=$k
+      for (( j = 0; j < \${#COMP_WORDS[@]}; j++ )); do
+        rest="\${COMP_LINE:pos}"
+        trimmed="\${rest#"\${rest%%[![:space:]]*}"}"
+        [[ \${trimmed:0:\${#COMP_WORDS[j]}} == "\${COMP_WORDS[j]}" ]] || break
+        pos=$(( pos + \${#rest} - \${#trimmed} + \${#COMP_WORDS[j]} ))
+      done
+      (( j == \${#COMP_WORDS[@]} )) && start=$k
+    done
+  fi
+  (( start >= 0 )) && track=1 && pos=$start
   for (( j = 0; j < \${#COMP_WORDS[@]}; j++ )); do
     adjacent=1
     if (( track )); then
       rest="\${COMP_LINE:pos}"
       trimmed="\${rest#"\${rest%%[![:space:]]*}"}"
-      if [[ \${trimmed:0:\${#COMP_WORDS[j]}} != "\${COMP_WORDS[j]}" ]]; then
-        track=0
-      else
-        (( \${#trimmed} != \${#rest} )) && adjacent=0
-        pos=$(( pos + \${#rest} - \${#trimmed} + \${#COMP_WORDS[j]} ))
-      fi
+      (( j > 0 && \${#trimmed} != \${#rest} )) && adjacent=0
+      pos=$(( pos + \${#rest} - \${#trimmed} + \${#COMP_WORDS[j]} ))
     fi
     if (( j > 0 && adjacent )) && { (( glue )) || [[ \${COMP_WORDS[j]} == [=:]* ]]; }; then
       joined[\${#joined[@]}-1]+="\${COMP_WORDS[j]}"
