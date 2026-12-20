@@ -23,6 +23,7 @@ import {
 	resolveClusterConfig,
 	resolveTenantId,
 	SilentError,
+	sanitizeTerminalText,
 } from "../../core/index.ts";
 import {
 	type DeployFile,
@@ -56,7 +57,9 @@ export function logMessage(message: string): void {
 	if (getLogger().mode === "json") {
 		console.error(JSON.stringify({ type: "message", message }));
 	} else {
-		console.error(message);
+		// Messages name project files and folders: never print their control
+		// sequences to the terminal (#1553).
+		console.error(sanitizeTerminalText(message));
 	}
 }
 
@@ -273,7 +276,7 @@ export async function deployResources(
 			if (options.filterNotice?.(event.message) === false) return;
 			logMessage(event.message);
 		} else if (event.type === "warning") {
-			logger.warn(event.message);
+			logger.warn(sanitizeTerminalText(event.message));
 		} else if (event.phase === "resolved") {
 			const skipped = event.data?.skipped;
 			if (!options.suppressSkippedLog && isSkipped(skipped)) {
@@ -358,10 +361,14 @@ export async function deployResources(
 		return a.File.localeCompare(b.File);
 	});
 
+	// File names come from the project and IDs from its resources: strip
+	// their control sequences on the terminal (#1553); JSON escapes them.
+	const show = (value: string) =>
+		logger.mode === "text" ? sanitizeTerminalText(value) : value;
 	const displayData = rows.map(({ File, Type, ID, Version, Key }) => ({
-		File,
+		File: show(File),
 		Type,
-		ID,
+		ID: typeof ID === "string" ? show(ID) : ID,
 		Version,
 		Key,
 	}));

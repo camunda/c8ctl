@@ -23,7 +23,11 @@ import {
 	resolve,
 	sep,
 } from "node:path";
-import { normalizeToError, SilentError } from "../core/index.ts";
+import {
+	normalizeToError,
+	SilentError,
+	sanitizeTerminalText,
+} from "../core/index.ts";
 import { defineCommand } from "../framework/index.ts";
 import {
 	ALL_DEPLOYABLE_EXTENSIONS,
@@ -505,7 +509,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			]),
 		);
 		logger.info(
-			`\n🔄 Change detected: ${reported.join(", ")} — deploying ${next.length} selected resource(s)`,
+			`\n🔄 Change detected: ${sanitizeTerminalText(reported.join(", "))} — deploying ${next.length} selected resource(s)`,
 		);
 		recentlyDeployed.set(root, Date.now());
 		// Record what this deploy reads, so a later startup-poll report of
@@ -637,12 +641,14 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				{
 					onBadEntry: (failedPath, error) => {
 						logger.warn(
-							`⚠️  Cannot watch ${failedPath}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
+							sanitizeTerminalText(
+								`⚠️  Cannot watch ${failedPath}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
+							),
 						);
 					},
 					onHealthy: () => {
 						if (shuttingDown) return;
-						logger.info(`👁️  Watching ${path} again`);
+						logger.info(`👁️  Watching ${sanitizeTerminalText(path)} again`);
 						// Changes inside the bad entries produced no events:
 						// reconcile so they are deployed now.
 						onRecovered();
@@ -690,7 +696,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				});
 				if (rearmWarned) {
 					rearmWarned = false;
-					logger.info(`👁️  Watching ${path} again`);
+					logger.info(`👁️  Watching ${sanitizeTerminalText(path)} again`);
 				}
 			} catch (error) {
 				// A system limit is not a missing file: retrying hides it.
@@ -709,7 +715,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				if (!missing && !rearmWarned) {
 					rearmWarned = true;
 					logger.warn(
-						`⚠️  Cannot watch ${path}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
+						sanitizeTerminalText(
+							`⚠️  Cannot watch ${path}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
+						),
 					);
 				}
 				const timer = setTimeout(() => {
@@ -733,7 +741,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					logger.error("Watcher error", error);
 				});
 				if (warned) {
-					logger.info(`👁️  Watching ${path} again`);
+					logger.info(`👁️  Watching ${sanitizeTerminalText(path)} again`);
 					warned = false;
 					// Changes made while the watch was down produced no events:
 					// reconcile so they are deployed now.
@@ -752,7 +760,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				if (!options.recursive || resolve(failedPath) === path) throw error;
 				if (!warned) {
 					logger.warn(
-						`⚠️  Cannot watch ${failedPath}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
+						sanitizeTerminalText(
+							`⚠️  Cannot watch ${failedPath}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
+						),
 					);
 					warned = true;
 				}
@@ -900,7 +910,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		const root = watchedRoot ?? target;
 		if (root !== target && hasSymlinkBelow(root, target)) return;
 		logger.info(
-			`\n🔄 Redeploying ${target} to catch changes missed while not watching`,
+			`\n🔄 Redeploying ${sanitizeTerminalText(target)} to catch changes missed while not watching`,
 		);
 		// Listing files can fail (e.g. .c8ignore became unreadable or a
 		// directory): report it like a failed deploy instead of letting the
@@ -1005,7 +1015,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				if (!missingTargets.has(target)) {
 					missingTargets.add(target);
 					logger.info(
-						`⚠️  ${basename(target)} no longer exists; waiting for it to reappear`,
+						`⚠️  ${sanitizeTerminalText(basename(target))} no longer exists; waiting for it to reappear`,
 					);
 				}
 				return [];
@@ -1581,7 +1591,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				if (!projectMode && !existsSync(fullPath)) {
 					if (!missingTargets.has(fullPath)) {
 						missingTargets.add(fullPath);
-						logger.info(`⚠️  File deleted, skipping: ${basename(file)}`);
+						logger.info(
+							`⚠️  File deleted, skipping: ${sanitizeTerminalText(basename(file))}`,
+						);
 					}
 					return;
 				}
@@ -1650,7 +1662,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					return;
 				}
 
-				logger.info(`\n🔄 Change detected: ${basename(file)}`);
+				logger.info(
+					`\n🔄 Change detected: ${sanitizeTerminalText(basename(file))}`,
+				);
 				recentlyDeployed.set(debounceKey, Date.now());
 
 				// In project mode, deploy the entire project root instead
@@ -1949,7 +1963,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		// (fs.watch backends differ per platform — inotify on Linux,
 		// FSEvents on macOS, ReadDirectoryChangesW on Windows) and the
 		// file event is silently lost.
-		logger.info(`👁️  Watching for changes in: ${resolvedPaths.join(", ")}`);
+		logger.info(
+			`👁️  Watching for changes in: ${sanitizeTerminalText(resolvedPaths.join(", "))}`,
+		);
 		if (descriptorMode) {
 			logger.info(
 				`📋 Monitoring ${selected.length} resource(s) selected by "deployResources" in camunda.json`,
@@ -1961,7 +1977,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		}
 		if (projectMode && projectRoot) {
 			logger.info(
-				`📦 Project mode: deploying all resources from ${projectRoot}`,
+				`📦 Project mode: deploying all resources from ${sanitizeTerminalText(projectRoot)}`,
 			);
 		}
 		if (flags.force) {
