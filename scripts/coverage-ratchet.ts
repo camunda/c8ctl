@@ -1,5 +1,5 @@
 /**
- * Coverage ratchet (#668): runs the unit tests with Node's built-in coverage
+ * Coverage ratchet: runs the unit tests with Node's built-in coverage
  * and fails if any source file's line coverage drops below the committed
  * baseline in `tests/unit/coverage-baseline.json`.
  *

@@ -17,7 +17,7 @@
  * `C8CTL_TEST_FILE_TIMEOUT_MS` (default 20 min, `0` = off) with its name
  * (`tests/utils/file-timeout.ts`).
  * In GitHub Actions (`GITHUB_STEP_SUMMARY` set) it also writes the run's
- * test, skipped and todo totals to the job summary (#668).
+ * test, skipped and todo totals to the job summary.
  *
  * `--update-durations` rewrites that file from a JUnit report of a full run:
  *   node --experimental-strip-types --import ./tests/utils/isolate-user-data-dir.ts \

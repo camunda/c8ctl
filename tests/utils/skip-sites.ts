@@ -1,5 +1,5 @@
 /**
- * Counts skip sites in test files for the skip-count ratchet (#668):
+ * Counts skip sites in test files for the skip-count ratchet:
  * `{ skip: … }` / `{ todo: … }` options (shorthand and quoted names included)
  * and `.skip` / `.todo` member reads (`test.skip(…)`, `t["skip"](…)`,
  * `(describe.todo)(…)`, `test.skip.call(…)`, `const s = test.skip`,
@@ -136,7 +136,16 @@ function isShadowed(node: ts.Node, name: string): boolean {
 	};
 	for (let scope = node.parent; scope; scope = scope.parent) {
 		if (ts.isSourceFile(scope)) break;
-		if (ts.isFunctionLike(scope) || ts.isBlock(scope)) visitScope(scope);
+		if (
+			ts.isFunctionLike(scope) ||
+			ts.isBlock(scope) ||
+			ts.isForStatement(scope) ||
+			ts.isForOfStatement(scope) ||
+			ts.isForInStatement(scope) ||
+			ts.isCatchClause(scope)
+		) {
+			visitScope(scope);
+		}
 		if (found) return true;
 	}
 	return false;
@@ -286,10 +295,44 @@ function optionPropertyName(name: ts.PropertyName): string | undefined {
 	return undefined;
 }
 
-/** The text of a string literal, ignoring parentheses and type wrappers. */
+/**
+ * The text of a string literal, ignoring parentheses and type wrappers. An
+ * identifier resolves to `skip`/`todo` when any `const` of that name in the
+ * file holds that string (fail closed: scope is not checked, so a same-named
+ * constant elsewhere still counts).
+ */
 function literalText(expression: ts.Expression): string | undefined {
 	const inner = unwrappedExpression(expression);
-	return ts.isStringLiteralLike(inner) ? inner.text : undefined;
+	if (ts.isStringLiteralLike(inner)) return inner.text;
+	if (ts.isIdentifier(inner)) return constantText(inner);
+	return undefined;
+}
+
+function constantText(identifier: ts.Identifier): string | undefined {
+	let result: string | undefined;
+	const visit = (node: ts.Node): void => {
+		if (result) return;
+		if (
+			ts.isVariableDeclaration(node) &&
+			ts.isIdentifier(node.name) &&
+			node.name.text === identifier.text &&
+			node.initializer &&
+			ts.isVariableDeclarationList(node.parent) &&
+			(node.parent.flags & ts.NodeFlags.Const) !== 0
+		) {
+			const value = unwrappedExpression(node.initializer);
+			if (
+				ts.isStringLiteralLike(value) &&
+				(value.text === "skip" || value.text === "todo")
+			) {
+				result = value.text;
+				return;
+			}
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(identifier.getSourceFile());
+	return result;
 }
 
 /**

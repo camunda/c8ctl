@@ -1,6 +1,12 @@
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
@@ -107,5 +113,38 @@ describe("coverage ratchet against the committed baseline", () => {
 		assert.strictEqual(result.status, 1, result.stdout + result.stderr);
 		assert.match(result.stdout, /dropped below the baseline/);
 		assert.ok(result.stdout.includes(file), result.stdout);
+	});
+});
+
+describe("in-process coverage preload", () => {
+	test("keeps the test process's coverage and drops its children's", () => {
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-cov-preload-"));
+		try {
+			const coverage = join(dir, "coverage");
+			const script = join(dir, "spawns.mjs");
+			writeFileSync(
+				script,
+				[
+					'import { spawnSync } from "node:child_process";',
+					"const child = spawnSync(process.execPath, [",
+					'\t"-e",',
+					'\t"process.stdout.write(String(process.env.NODE_V8_COVERAGE))",',
+					"]);",
+					"process.stdout.write(child.stdout.toString());",
+				].join("\n"),
+			);
+			const preload = resolve("tests/utils/in-process-coverage.ts");
+			const result = spawnSync(
+				process.execPath,
+				["--experimental-strip-types", "--import", preload, script],
+				{ env: { ...process.env, NODE_V8_COVERAGE: coverage } },
+			);
+			assert.strictEqual(result.status, 0, result.stderr.toString());
+			assert.strictEqual(result.stdout.toString(), "undefined");
+			const dumps = readdirSync(coverage).filter((f) => f.endsWith(".json"));
+			assert.strictEqual(dumps.length, 1, dumps.join(", "));
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

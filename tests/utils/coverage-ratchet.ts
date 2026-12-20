@@ -1,5 +1,5 @@
 /**
- * Pure helpers of the coverage ratchet (`scripts/coverage-ratchet.ts`, #668).
+ * Pure helpers of the coverage ratchet (`scripts/coverage-ratchet.ts`).
  */
 
 import { isAbsolute, relative } from "node:path";

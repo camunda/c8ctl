@@ -338,7 +338,7 @@ jobs:
         env:
           C8CTL_TEST_SHARD: ${{ matrix.shard }}
 
-  # Coverage ratchet (#668): one full, unsharded unit run with Node's
+  # Coverage ratchet: one full, unsharded unit run with Node's
   # coverage; fails if a file's line coverage drops below
   # tests/unit/coverage-baseline.json. The lcov report is uploaded so the
   # baseline can be refreshed from it (`scripts/coverage-ratchet.ts --from`).

@@ -1,5 +1,5 @@
 /**
- * Skip-count ratchet (#668): every `{ skip }` / `{ todo }` option and
+ * Skip-count ratchet: every `{ skip }` / `{ todo }` option and
  * `.skip(` / `.todo(` call in a test file must be on the committed allow-list
  * `tests/unit/skip-sites.json`, which can only shrink.
  *
@@ -238,6 +238,38 @@ describe("skip-count ratchet", () => {
 				].join("\n"),
 			),
 			4,
+		);
+	});
+
+	test("does not trust a helper name shadowed by a loop or catch binding", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'import { createLineForwarder as forward } from "../../default-plugins/setup/helpers.ts";',
+					'for (const forward of [test]) { forward("x", { skip: true }, fn); }',
+					'for (let forward = test; ; ) { forward("y", { todo: true }, fn); }',
+					'for (const forward in runners) { forward("z", { skip: true }, fn); }',
+					'try {} catch (forward) { forward("w", { skip: true }, fn); }',
+				].join("\n"),
+			),
+			4,
+		);
+	});
+
+	test("counts computed keys and members named by string constants", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'const option = "skip";',
+					"const mode = `todo`;",
+					'const other = "timeout";',
+					'test("a", { [option]: true }, fn);',
+					'test("b", { [mode]: true }, fn);',
+					'test[option]("c", fn);',
+					'test("d", { [other]: 5 }, fn);',
+				].join("\n"),
+			),
+			3,
 		);
 	});
 
