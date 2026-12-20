@@ -23,7 +23,7 @@ describe(".c8ignore trailing-space trimming", () => {
 			const parsed = parsePattern(line);
 			assert.ok(performance.now() - start < 1000);
 			if (expected === null) assert.strictEqual(parsed, null);
-			else assert.ok(parsed);
+			else assert.strictEqual(parsed?.globs[0], expected);
 		});
 	}
 });
