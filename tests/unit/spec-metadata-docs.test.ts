@@ -148,6 +148,10 @@ describe("withSpecMetadataDocs", () => {
 					queryParams: [],
 					optionalTenantIdInBody: false,
 					optionalTenantIdsInBody: false,
+					requestBodyContentTypes: [
+						"application/json",
+						"application/vnd.widgets+json",
+					],
 					requestBodySchemaRef: "Vendor",
 				},
 			],
