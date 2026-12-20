@@ -377,7 +377,7 @@ describe("Zsh completion: help context", () => {
 			const parsed: { candidates: { value: string; kind: string }[] } =
 				JSON.parse(query.stdout);
 			const expected = parsed.candidates
-				.filter((c) => c.kind !== "flag")
+				.filter((c) => c.kind !== "flag" && c.kind !== "value")
 				.map((c) => c.value)
 				.sort();
 			// Stub the completion builtins so the function runs outside the

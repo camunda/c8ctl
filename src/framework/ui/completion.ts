@@ -275,7 +275,8 @@ function positionalValueOptions(): string[] {
 }
 
 /**
- * Each verb's own string flags (e.g. `cluster-api --body`, `help --output`),
+ * Each verb's own string flags (e.g. `cluster-api --body`, `help --output`,
+ * a flag-aware plugin's `feel --engine`),
  * whose value is not a positional word either. Keyed by verb and alias, for
  * every verb: an unfinished value is never a positional word.
  */
@@ -285,9 +286,17 @@ function verbValueOptions(
 	return verbInfos
 		.map((v) => {
 			const def = registryEntries().find(([verb]) => verb === v.verb)?.[1];
+			// A flag-aware plugin verb (e.g. `feel --engine`) declares its flags
+			// on the plugin, not in the registry; a built-in shadows it.
+			const plugin = def
+				? undefined
+				: getPluginCommandsInfo().find(
+						(p) => p.commandName === v.verb && !p.passthrough,
+					);
 			const flagSets = [
 				def?.flags ?? {},
 				...Object.values(def?.resourceFlags ?? {}),
+				plugin?.flags ?? {},
 			];
 			const options = flagSets.flatMap((flags) =>
 				flagEntries(flags)
@@ -1084,13 +1093,14 @@ function generateFishCompletion(): string {
 	for (const v of verbInfos) {
 		if (v.verb === "help") {
 			lines.push(`# Resources for 'help' command`);
+			const helpSeen = [v.verb, ...v.aliases].join(" ");
 			for (const r of helpResources) {
 				const desc = escFish(r.description);
 				lines.push(
-					`complete -c c8ctl -n '__fish_seen_subcommand_from help; and test (count (__c8ctl_positionals)) -eq 1' -a '${r.name}' -d '${desc}'`,
+					`complete -c c8ctl -n '__fish_seen_subcommand_from ${helpSeen}; and test (count (__c8ctl_positionals)) -eq 1' -a '${r.name}' -d '${desc}'`,
 				);
 				lines.push(
-					`complete -c c8 -n '__fish_seen_subcommand_from help; and test (count (__c8ctl_positionals)) -eq 1' -a '${r.name}' -d '${desc}'`,
+					`complete -c c8 -n '__fish_seen_subcommand_from ${helpSeen}; and test (count (__c8ctl_positionals)) -eq 1' -a '${r.name}' -d '${desc}'`,
 				);
 			}
 			lines.push("");

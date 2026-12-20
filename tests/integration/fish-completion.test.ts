@@ -427,6 +427,8 @@ describe("Fish completion: help context", () => {
 				["search", "--state", "ACTIVE"],
 				// `menu` is an alias of `help`.
 				["menu", "--json"],
+				// A flag-aware plugin's string flag takes a value too.
+				["feel", "--engine", "local"],
 				["get", "process-definition", "--version", "3"],
 				["get", "--version"],
 				// Before the verb `--version` / `-v` takes no value (#1576).
