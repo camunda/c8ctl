@@ -47,6 +47,8 @@ c8 load plugin --from file:///path/to/local/plugin
 c8 load plugin --from git://github.com/user/plugin.git
 ```
 
+A local path given in place of a name (`c8 load plugin ./my-plugin`) is loaded like `--from file://…`: the plugin is registered under the name in its `package.json`, with the absolute `file://` URL as its source, and a package that is not a c8ctl plugin is refused and removed from the plugin store.
+
 After loading, plugin commands are immediately available.
 
 ## Manage plugins

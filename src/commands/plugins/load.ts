@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
 	ensurePluginsDir,
 	handleCommandError,
@@ -151,6 +154,10 @@ export const loadPluginCommand = defineCommand(
 					named,
 					["install", packageName],
 				);
+				// npm installs an unnamed source under the name in its package.json,
+				// so find that package afterwards, as for --from (#1454).
+				const existingPluginNames =
+					named === null ? getInstalledPluginNames(pluginsDir) : undefined;
 				logger.info(`Loading plugin: ${packageName}...`);
 				npm({
 					args: [
@@ -163,8 +170,26 @@ export const loadPluginCommand = defineCommand(
 					stdio: "inherit",
 				});
 
-				pluginName = packageName;
-				pluginSource = packageName;
+				if (named === null && existingPluginNames) {
+					pluginName = extractPackageNameFromUrl(
+						packageName,
+						pluginsDir,
+						existingPluginNames,
+					);
+					if (!pluginName || pluginName.trim() === "") {
+						throw new Error(
+							`Could not determine which package npm installed for ${packageName}. Use "c8 load plugin --from <url>"`,
+						);
+					}
+					// A local path is recorded as an absolute file URL, the form
+					// --from takes, so sync works from any directory.
+					pluginSource = isLocalSourcePath(packageName)
+						? pathToFileURL(resolve(packageName)).href
+						: packageName;
+				} else {
+					pluginName = packageName;
+					pluginSource = packageName;
+				}
 
 				successDetail = packageName;
 			}
@@ -205,3 +230,8 @@ export const loadPluginCommand = defineCommand(
 		}
 	},
 );
+
+/** A positional value that names a file or directory on disk. */
+function isLocalSourcePath(spec: string): boolean {
+	return existsSync(resolve(spec));
+}
