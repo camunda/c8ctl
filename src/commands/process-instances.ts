@@ -42,6 +42,10 @@ import {
 	toBatchMoveInstruction,
 	validateVersionFlag,
 } from "../utils/index.ts";
+import {
+	CREATE_INSTANCE_OUTCOME_CHECK,
+	outcomeUnknownHints,
+} from "./helpers/outcome-unknown.ts";
 
 /**
  * List process instances
@@ -211,6 +215,7 @@ export const createProcessInstanceCommand = defineCommand(
 			logger.success("Process instance created", result.processInstanceKey);
 		}
 	},
+	{ errorHints: outcomeUnknownHints(CREATE_INSTANCE_OUTCOME_CHECK) },
 );
 
 /**
@@ -245,6 +250,7 @@ export const awaitProcessInstanceCommand = defineCommand(
 		logger.success("Process instance completed", result.processInstanceKey);
 		logger.json(result);
 	},
+	{ errorHints: outcomeUnknownHints(CREATE_INSTANCE_OUTCOME_CHECK) },
 );
 
 /** Run a flag-value parser, prefixing its error with the flag name. */

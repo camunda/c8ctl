@@ -338,3 +338,20 @@ Invalid job key 'abc': it must be a number
 ```expect not-contains stderr
 Unexpected error
 ```
+
+## Unknown outcomes
+
+### manual: a create whose answer is lost reports outcome-unknown
+
+Put a proxy in front of the cluster that forwards `POST /v2/deployments` but
+closes the connection before the response reaches c8ctl, then deploy through it:
+
+```sh
+c8 deploy simple.bpmn
+```
+
+Run it again with `--json`. Both exit with code 1. The text output says the request may have been applied
+and to check the deployed definitions (`c8ctl search pd …`) before deploying
+again; the JSON error has `"code": "outcome-unknown"`. Repeat with `c8 run`,
+`c8 create pi` and `c8 publish msg`: each names its own check, and `publish msg`
+warns that publishing again may deliver the message twice.
