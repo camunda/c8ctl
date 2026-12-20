@@ -933,6 +933,53 @@ function startsAfterBoundary(text: string, colon: number): boolean {
 	return isSpace(c) || c === 59 || c === 44 || c === 40 || c === 34 || c === 39;
 }
 
+/**
+ * The URL authority the tokenizer finds at index `i` (a scheme's `:`, or a
+ * scheme-relative `//`), or undefined.
+ */
+function urlStartAt(
+	text: string,
+	i: number,
+	brk?: Uint8Array,
+): { start: number; bare: boolean } | undefined {
+	const c = text.charCodeAt(i);
+	let found: { start: number; bare: boolean } | undefined;
+	if (c === 58 /* : */) {
+		found = authorityAfterColon(text, i, brk);
+	} else if (
+		(c === 47 || c === 92) &&
+		(text.charCodeAt(i + 1) === 47 || text.charCodeAt(i + 1) === 92) &&
+		(i === 0 ||
+			brk?.[i] === 1 ||
+			isSpace(text.charCodeAt(i - 1)) ||
+			RELATIVE_BOUNDARY.has(text[i - 1]) ||
+			(!":/\\".includes(text[i - 1]) && gluedAuthority(text, i + 2))) &&
+		i + 2 < text.length
+	) {
+		// A scheme-relative `//userinfo@host` (any run of slashes, as in
+		// `///u:pw@host`): a token up to whitespace.
+		let s = i + 2;
+		while (s < text.length && "/\\".includes(text[s])) s++;
+		if (s < text.length && !isSpace(text.charCodeAt(s))) {
+			found = { start: s, bare: true };
+		} else {
+			// Leading whitespace before the authority (`// u:pw@host`):
+			// a WHATWG parser still reads userinfo there (fail closed).
+			let w = s;
+			while (w < text.length && isSpace(text.charCodeAt(w))) w++;
+			// Classify from `s` so the whitespace marks a spaced shape and
+			// username-only userinfo (`// CANARY@host`) counts.
+			if (
+				w < text.length &&
+				(userinfoShape(text, s) === "userinfo" || wordHasQuery(text, w))
+			) {
+				found = { start: w, bare: true };
+			}
+		}
+	}
+	return found;
+}
+
 /** Every URL token in a text without tabs or line breaks. */
 function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 	const tokens: UrlToken[] = [];
@@ -959,40 +1006,7 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 	let i = 0;
 	while (i < text.length) {
 		const c = text.charCodeAt(i);
-		let found: { start: number; bare: boolean } | undefined;
-		if (c === 58 /* : */) {
-			found = authorityAfterColon(text, i, brk);
-		} else if (
-			(c === 47 || c === 92) &&
-			(text.charCodeAt(i + 1) === 47 || text.charCodeAt(i + 1) === 92) &&
-			(i === 0 ||
-				brk?.[i] === 1 ||
-				isSpace(text.charCodeAt(i - 1)) ||
-				RELATIVE_BOUNDARY.has(text[i - 1]) ||
-				(!":/\\".includes(text[i - 1]) && gluedAuthority(text, i + 2))) &&
-			i + 2 < text.length
-		) {
-			// A scheme-relative `//userinfo@host` (any run of slashes, as in
-			// `///u:pw@host`): a token up to whitespace.
-			let s = i + 2;
-			while (s < text.length && "/\\".includes(text[s])) s++;
-			if (s < text.length && !isSpace(text.charCodeAt(s))) {
-				found = { start: s, bare: true };
-			} else {
-				// Leading whitespace before the authority (`// u:pw@host`):
-				// a WHATWG parser still reads userinfo there (fail closed).
-				let w = s;
-				while (w < text.length && isSpace(text.charCodeAt(w))) w++;
-				// Classify from `s` so the whitespace marks a spaced shape and
-				// username-only userinfo (`// CANARY@host`) counts.
-				if (
-					w < text.length &&
-					(userinfoShape(text, s) === "userinfo" || wordHasQuery(text, w))
-				) {
-					found = { start: w, bare: true };
-				}
-			}
-		}
+		const found = urlStartAt(text, i, brk);
 		if (!found) {
 			i++;
 			continue;
@@ -1027,12 +1041,19 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 			// A file token ends where another URL starts
 			// (`file:///…/@scope/x.js;https://u:pw@host`), so that URL is
 			// scanned (and redacted) on its own.
-			const rest = text.slice(authEnd, token.end);
-			const m = /[A-Za-z][A-Za-z0-9+.-]*:[/\\]{2}/.exec(rest);
-			if (m) {
-				token.end = authEnd + m.index;
+			// Forward-only scan (linear): the first index where the tokenizer
+			// itself would start a URL, in any spelling it accepts
+			// (`https://`, `https:/`, `https:`, `//`).
+			for (let p = authEnd; p < token.end; p++) {
+				if (urlStartAt(text, p, brk) === undefined) continue;
+				let end = p;
+				if (text.charCodeAt(p) === 58) {
+					while (end > authEnd && isSchemeChar(text.charCodeAt(end - 1))) end--;
+				}
+				token.end = end;
 				if (token.query >= token.end) token.query = -1;
 				if (token.at >= token.end) token.at = -1;
+				break;
 			}
 		}
 		tokens.push(token);

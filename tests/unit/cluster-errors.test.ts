@@ -946,6 +946,19 @@ describe("a stack frame under node_modules/@scope is not a credential", () => {
 		}
 	});
 
+	test("any URL spelling glued to a file: URL is masked", () => {
+		for (const url of [
+			`https:/alice:${SECRET}@host/x`,
+			`https:alice:${SECRET}@host/x`,
+			`//alice:${SECRET}@host/x`,
+		]) {
+			const input = `file:///tmp/node_modules/@scope/x.js;${url}`;
+			assert.ok(!redactText(input).includes(SECRET), redactText(input));
+			const err = redactError(new Error(input));
+			assert.ok(!String(err.message).includes(SECRET), err.message);
+		}
+	});
+
 	test("username-only userinfo in a file: URL authority is masked", () => {
 		for (const input of [
 			"file://CANARY@host/node_modules/@scope/x.js",
