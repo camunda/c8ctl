@@ -220,7 +220,7 @@ echo "SUCCESS"
 		const script = completionResult.stdout;
 
 		// Check that get command resources are in the right context
-		const getSection = script.match(/'get'\)[\s\S]*?;;/);
+		const getSection = script.match(/'get'\)\n\s*resources=[\s\S]*?;;/);
 		assert.ok(getSection, "Should have get command section");
 		assert.ok(
 			getSection[0].includes("process-instance"),
@@ -241,7 +241,9 @@ echo "SUCCESS"
 		const script = completionResult.stdout;
 
 		// Check completion command resources
-		const completionSection = script.match(/'completion'\)[\s\S]*?;;/);
+		const completionSection = script.match(
+			/'completion'\)\n\s*resources=[\s\S]*?;;/,
+		);
 		assert.ok(completionSection, "Should have completion command section");
 		assert.ok(completionSection[0].includes("bash"), "Should include bash");
 		assert.ok(completionSection[0].includes("zsh"), "Should include zsh");
@@ -349,6 +351,11 @@ describe("Zsh completion: help context", () => {
 			["get", "--version", "3"],
 			["get", "-v", "3"],
 			["search", "--version", "3"],
+			// Every verb's string flags take a value, `search` included.
+			["search", "--state", "ACTIVE"],
+			// `menu` is an alias of `help`.
+			["menu", "--json"],
+			["search", "--state"],
 			["get", "process-definition", "--version", "3"],
 			["get", "--version"],
 			// Before the verb `--version` / `-v` takes no value (#1576).

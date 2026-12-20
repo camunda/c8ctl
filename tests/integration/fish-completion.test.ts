@@ -423,6 +423,10 @@ describe("Fish completion: help context", () => {
 				["get", "--version", "3"],
 				["get", "-v", "3"],
 				["search", "--version", "3"],
+				// Every verb's string flags take a value, `search` included.
+				["search", "--state", "ACTIVE"],
+				// `menu` is an alias of `help`.
+				["menu", "--json"],
 				["get", "process-definition", "--version", "3"],
 				["get", "--version"],
 				// Before the verb `--version` / `-v` takes no value (#1576).

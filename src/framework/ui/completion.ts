@@ -277,16 +277,12 @@ function positionalValueOptions(): string[] {
 /**
  * Each verb's own string flags (e.g. `cluster-api --body`, `help --output`),
  * whose value is not a positional word either. Keyed by verb and alias, for
- * the verbs whose positional words the scripts complete.
+ * every verb: an unfinished value is never a positional word.
  */
 function verbValueOptions(
 	verbInfos: VerbInfo[],
 ): { verbs: string[]; options: string[] }[] {
-	const scanned = new Set(
-		resourceWordEntries(verbInfos).flatMap((e) => e.verbs),
-	);
 	return verbInfos
-		.filter((v) => scanned.has(v.verb))
 		.map((v) => {
 			const def = registryEntries().find(([verb]) => verb === v.verb)?.[1];
 			const flagSets = [
@@ -489,7 +485,7 @@ function generateBashCompletion(): string {
 				`  local help_resources="${helpResources.map((r) => r.name).join(" ")}"`,
 			);
 			caseBranches.push(
-				`        help)\n          COMPREPLY=( $(compgen -W "\${help_resources}" -- "\${cur}") )\n          ;;`,
+				`        ${casePattern([v.verb, ...v.aliases])})\n          COMPREPLY=( $(compgen -W "\${help_resources}" -- "\${cur}") )\n          ;;`,
 			);
 			continue;
 		}
@@ -788,7 +784,7 @@ function generateZshCompletion(): string {
 				(r) => `            '${r.name}:${escZsh(r.description)}'`,
 			);
 			resourceCases.push(
-				`        help)\n          resources=(\n${entries.join("\n")}\n          )\n          _describe 'resource' resources\n          ;;`,
+				`        ${casePattern([v.verb, ...v.aliases])})\n          resources=(\n${entries.join("\n")}\n          )\n          _describe 'resource' resources\n          ;;`,
 			);
 			continue;
 		}
