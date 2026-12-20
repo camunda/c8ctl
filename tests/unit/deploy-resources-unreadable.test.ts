@@ -69,6 +69,8 @@ describe("deployResources: unreadable folders", { skip }, () => {
 		"{x,[a}]}/x.bpmn",
 		"[{]x/x.bpmn",
 		"[{a,b}-~]/x.bpmn",
+		"{[a,b]}/@(a/b)/x.bpmn",
+		"{x,[a{]}/@(a/b)/x.bpmn",
 	]) {
 		test(`a folder walked only through widening is skipped: ${pattern}`, async () => {
 			const warnings: string[] = [];

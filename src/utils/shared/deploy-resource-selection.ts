@@ -699,6 +699,10 @@ function literallyReachesBelow(
 	glob: string,
 ): boolean {
 	const segments = glob.split("/").filter((seg) => seg !== "" && seg !== ".");
+	// A widened segment is only assumed to reach: it ends the literal
+	// reading, and the empty sentinel after the prefix matches no name.
+	const widenedAt = segments.indexOf(ANY_SEGMENTS);
+	if (widenedAt !== -1) segments.splice(widenedAt, segments.length, "");
 	return globCouldMatchBelow(dirSegments, segments, segmentMatches);
 }
 
