@@ -61,10 +61,15 @@ export interface ParsedPattern {
  * - Otherwise the pattern matches at any depth.
  */
 export function parsePattern(raw: string): ParsedPattern | null {
-	// Trim trailing whitespace. The full gitignore spec allows a trailing `\ `
-	// to preserve spaces, but that edge case is not needed here — we
-	// deliberately omit it for simplicity.
-	const trimmed = raw.trimEnd();
+	// Trim trailing whitespace. A backslash escapes the next character as in
+	// gitignore (`\*.bpmn` is a file named `*.bpmn`); escapes are rewritten
+	// for the matcher in `unescapePatternClasses` / `markDotPatternSegment`.
+	let trimmed = raw.trimEnd();
+	// As in git, a backslash keeps the space after it (`a\ `): the escaped
+	// space stays part of the pattern.
+	if (raw[trimmed.length] === " " && /(?:^|[^\\])(?:\\\\)*\\$/.test(trimmed)) {
+		trimmed += " ";
+	}
 	if (!trimmed || trimmed.startsWith("#")) return null;
 
 	const negate = trimmed.startsWith("!");
@@ -75,7 +80,8 @@ export function parsePattern(raw: string): ParsedPattern | null {
 	const withoutTrailing = withoutNegate.replace(/\/$/, "");
 	// A leading / anchors the pattern to the base directory — the slash is a
 	// positional marker, not part of the glob itself.
-	const pattern = withoutTrailing.replace(/^\//, "");
+	// An escaped slash (`a\/b`) is a plain separator to git.
+	const pattern = unescapeSlashes(withoutTrailing.replace(/^\//, ""));
 	if (!pattern) return null;
 
 	// Anchored: a leading slash, or any embedded slash, pins the pattern to the
@@ -119,6 +125,30 @@ export function parsePattern(raw: string): ParsedPattern | null {
 	}
 
 	return { negate, globs, entryGlobs };
+}
+
+/** Replaces each escaped `/` (outside a bracket class) with a plain `/`. */
+function unescapeSlashes(pattern: string): string {
+	if (!pattern.includes("\\/")) return pattern;
+	let out = "";
+	for (let i = 0; i < pattern.length; i++) {
+		const c = pattern[i];
+		if (c === "\\" && i + 1 < pattern.length) {
+			const next = pattern[++i];
+			out += next === "/" ? "/" : c + next;
+		} else if (c === "[") {
+			const close = classEnd(pattern, i);
+			if (close === -1) {
+				out += c;
+				continue;
+			}
+			out += pattern.slice(i, close + 1);
+			i = close;
+		} else {
+			out += c;
+		}
+	}
+	return out;
 }
 
 /** Whether a project-relative, `/`-separated path matches a parsed pattern. */
@@ -315,8 +345,15 @@ export function unescapePatternClasses(pattern: string): string | null {
 			let out = "";
 			for (let i = 0; i < segment.length; i++) {
 				const c = segment[i];
-				if (c === "\\" && i + 1 < segment.length) {
-					out += c + segment[++i];
+				if (c === "\\") {
+					// `matchesGlob` reads a backslash as a separator, so a
+					// gitignore escape becomes a glob matching that literal
+					// character. A trailing backslash never matches in git.
+					if (i + 1 >= segment.length) {
+						never = true;
+						return segment;
+					}
+					out += literalGlob(segment[++i]);
 				} else if (c === "[") {
 					const close = classEnd(segment, i);
 					if (close === -1) {
@@ -377,9 +414,20 @@ function markDotPatternSegment(segment: string): string {
 	let out = "";
 	for (let i = 0; i < segment.length; i++) {
 		const c = segment[i];
-		if (c === "\\" && i + 1 < segment.length) {
+		if (c === "\\") {
+			// A gitignore escape: the next byte is literal. `matchesGlob`
+			// reads a backslash as a separator, so the byte is written as a
+			// glob matching only itself. A trailing backslash never matches.
+			if (i + 1 >= segment.length) return NEVER;
 			const next = segment[++i];
-			out += next === "." ? `[.${DOT_MARK}]` : `\\${caseNeutral(next)}`;
+			out +=
+				next === "."
+					? `[.${DOT_MARK}]`
+					: /[A-Za-z0-9$]/.test(next)
+						? next
+						: next === "{" || next === "}"
+							? literalGlob(next)
+							: byteSetClass(new Set([next.charCodeAt(0)]));
 		} else if (c === ".") {
 			out += `[.${DOT_MARK}]`;
 		} else if (c === "[") {
@@ -703,6 +751,35 @@ function otherCaseRanges(
 		}
 	}
 	return out;
+}
+
+/**
+ * A glob matching only the literal character `ch` (a gitignore `\\x`
+ * escape outside a class), for `matchesGlob`, which has no escapes.
+ */
+function literalGlob(ch: string): string {
+	// `$` stays itself: written as a class it would no longer mark a
+	// following `{...}` as the literal `${...}` group, so brace expansion
+	// would split it.
+	if (/[A-Za-z0-9$]/.test(ch)) return ch;
+	if (ch === "\\") return BACKSLASH_ONLY;
+	const code = ch.codePointAt(0) ?? 0;
+	// `matchesGlob` expands braces before it reads classes, so a `{` or `}`
+	// written in a class could still pair up as a brace group: list every
+	// other character instead, in a negated class. The dot marker is listed
+	// as well, so the class rejects a leading dot like a literal would.
+	if (ch === "{" || ch === "}") {
+		return build(
+			"!",
+			[
+				[1, code - 1],
+				[code + 1, 0xffff],
+			],
+			new Set(),
+			[],
+		);
+	}
+	return build("", [[code, code]], new Set(), []);
 }
 
 /** A class matching only a backslash: everything else, negated. */
@@ -1144,12 +1221,12 @@ export function loadDeployAlwaysRules(baseDir: string): Ignore | null {
 	const positivePatterns: ParsedPattern[] = [];
 
 	for (const raw of content.split("\n")) {
-		const trimmed = raw.trimEnd();
-		// Parse the full line so `parsePattern` handles comment detection,
+		// Parse the raw line: `parsePattern` trims unescaped trailing
+		// whitespace itself and keeps an escaped trailing space. Parse the full line so `parsePattern` handles comment detection,
 		// negation stripping, and anchoring correctly. A manual `!` strip
 		// before parsing would mis-classify patterns like `!#file` (the `#`
 		// would be treated as a comment after the `!` is removed).
-		const parsed = parsePattern(trimmed);
+		const parsed = parsePattern(raw);
 		if (parsed?.negate) {
 			positivePatterns.push({ ...parsed, negate: false });
 		}
