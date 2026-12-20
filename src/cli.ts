@@ -413,7 +413,7 @@ async function main() {
 	// version on plugin verbs) and is parsed by stage 2 below.
 	// Any value counts: lenient parsing yields a string for `--version=3`.
 	// Answered before plugins and extensions load: it needs neither, and
-	// loading them is a large share of start-up (#1606). Misplaced flags
+	// loading them is a large share of start-up. Misplaced flags
 	// still go through the plugin-aware error below.
 	if (stage1.globals.version !== undefined && stage1.misplaced.length === 0) {
 		showVersion();
