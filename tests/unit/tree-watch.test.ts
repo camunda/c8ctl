@@ -2,7 +2,9 @@
  * Direct tests of watchTree's per-folder watching (#929, review of
  * https://github.com/camunda/c8ctl/pull/1070).
  */
+
 import assert from "node:assert";
+import type { FSWatcher } from "node:fs";
 import {
 	mkdirSync,
 	mkdtempSync,
@@ -205,6 +207,40 @@ describe("watchTree", { skip }, () => {
 			);
 		});
 	}
+
+	test("reports an async limit error on a folder symlink target's parent watcher", async () => {
+		const root = join(dir, "w");
+		mkdirSync(root, { recursive: true });
+		mkdirSync(join(dir, "ext", "target"), { recursive: true });
+		symlinkSync(join(dir, "ext", "target"), join(root, "link"));
+		const parent = realpathSync(join(dir, "ext"));
+		let parentWatcher: FSWatcher | undefined;
+		const limits: Error[] = [];
+		handle = watchTree(
+			root,
+			() => {},
+			{
+				onBadEntry: (p) => warnings.push(p),
+				onHealthy: () => {},
+				onLimit: (error) => limits.push(error),
+			},
+			{
+				retryMs: 20,
+				watchFn: (path, l) => {
+					const w = watch(path, l);
+					if (path === parent) parentWatcher = w;
+					return w;
+				},
+			},
+		);
+		assert.ok(parentWatcher, "the target's parent should be watched");
+		parentWatcher.emit(
+			"error",
+			Object.assign(new Error("EMFILE: limit"), { code: "EMFILE" }),
+		);
+		assert.strictEqual(limits.length, 1);
+		assert.deepStrictEqual(warnings, []);
+	});
 
 	test("watches a folder reached first through a symlink alias under its own path too", async () => {
 		const root = join(dir, "w");

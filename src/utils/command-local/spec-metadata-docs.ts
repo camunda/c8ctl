@@ -61,9 +61,10 @@ export function inlineRequestBodySchemas(spec: unknown): Map<string, SpecJson> {
 		for (const [method, operation] of Object.entries(item)) {
 			if (!HTTP_METHODS.has(method) || !isRecord(operation)) continue;
 			// The bundler names an operation without an `operationId`
-			// `${method}_${path}`; key it the same way.
+			// (or with an empty one) `${method}_${path}`; key it the same way.
 			const operationId =
-				typeof operation.operationId === "string"
+				typeof operation.operationId === "string" &&
+				operation.operationId !== ""
 					? operation.operationId
 					: `${method}_${path}`;
 			try {
