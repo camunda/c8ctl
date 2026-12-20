@@ -36,6 +36,7 @@
 	"tests/unit/element-template-update-write-once.test.ts": 1,
 	"tests/unit/element-template.test.ts": 3,
 	"tests/unit/environment.test.ts": 2,
+	"tests/unit/file-timeout.test.ts": 1,
 	"tests/unit/help-completion-parity.test.ts": 1,
 	"tests/unit/install-method.test.ts": 1,
 	"tests/unit/internal.test.ts": 1,

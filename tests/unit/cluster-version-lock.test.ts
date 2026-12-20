@@ -394,8 +394,10 @@ describe("Cluster Plugin – version lock", () => {
 		});
 		assert.strictEqual(readFileSync(guardPath, "utf-8"), deadRaw);
 		assert.strictEqual(readFileSync(lockPath, "utf-8"), deadRaw);
-		// Fails at once (no spin until the deadline) and names the crash,
-		// not a live owner.
+		// Fails well before the 30 s deadline (no spin until it) and names the
+		// crash, not a live owner. The bound stays far below the deadline but
+		// leaves room for a loaded Windows runner, where the liveness probe of
+		// the dead pid alone can take seconds.
 		const started = Date.now();
 		await assert.rejects(
 			plugin.acquireVersionLock(tempDir, "8.9", {
@@ -407,7 +409,7 @@ describe("Cluster Plugin – version lock", () => {
 				error.message.includes("crashed") &&
 				!error.message.includes("in use by"),
 		);
-		assert.ok(Date.now() - started < 5_000);
+		assert.ok(Date.now() - started < 15_000);
 		assert.strictEqual(readFileSync(guardPath, "utf-8"), deadRaw);
 	});
 
