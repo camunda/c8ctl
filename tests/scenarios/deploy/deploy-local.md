@@ -300,7 +300,14 @@ c8 deploy --dry-run
 The command succeeds, previews only `a/x/main.bpmn`, and warns
 `Skipping …/c: it cannot be read …`. With `"deployResources": ["**/*.bpmn"]`
 instead, which provably reaches `c/`, the command fails with
-`Cannot read …/c`. (Not automated: needs POSIX permissions and a non-root user;
+`Cannot read …/c`.
+
+The same holds for brace patterns whose groups are ambiguous or sit inside a
+character class: with `"deployResources": ["a/**", "{x,[a{]}/main.bpmn"]` or
+`["a/**", "[{]x/main.bpmn"]`, the command succeeds and warns
+`Skipping …/c: it cannot be read …`. A pattern with a fixed prefix through the
+unreadable folder, such as `["a/**", "c/{x,[a{]}/main.bpmn"]`, still provably
+reaches `c/`, so the command fails with `Cannot read …/c`. (Not automated: needs POSIX permissions and a non-root user;
 covered by `tests/unit/deploy-resources-unreadable.test.ts`.)
 
 ## Credentials in the cluster URL
