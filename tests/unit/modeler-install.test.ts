@@ -48,7 +48,7 @@ const isLinux = process.platform === "linux";
  * Whether this process may set a setuid bit. The Linux install runs
  * `chmod 4755` on chrome-sandbox; a macOS sandbox profile (`sandbox-exec`,
  * as agent and CI sandboxes use) denies that with EPERM even on files the
- * user owns, so those installs cannot succeed there (#1610).
+ * user owns, so those installs cannot succeed there.
  */
 function setuidDenied(): string | false {
 	if (isWindows) return false;

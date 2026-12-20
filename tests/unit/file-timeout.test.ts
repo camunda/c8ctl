@@ -25,7 +25,7 @@ const PRELOAD = pathToFileURL(
  * The watchdog finds a file's descendants with `ps`. On macOS `ps` is
  * setuid root, and a sandbox profile (`sandbox-exec`, as agent sandboxes
  * use) refuses to run setuid programs, so the tree cannot be listed or
- * stopped there (#1610).
+ * stopped there.
  */
 function psSkip(): string | false {
 	if (process.platform === "win32") return false;

@@ -1,7 +1,7 @@
 /**
  * A fixed corpus of tricky brace patterns, pinned to the expansion
  * `path.matchesGlob` performs and checked against it on the running Node
- * version (CI runs this file on every supported Node line, #1610).
+ * version (CI runs this file on every supported Node line).
  *
  * The seeded fuzz test in `deploy-resources-brace-class-pruning.test.ts`
  * covers random patterns; this corpus names the cases that matter most:
@@ -132,6 +132,47 @@ describe(`brace expansion parity corpus (Node ${NODE})`, () => {
 			}
 		});
 	}
+});
+
+/**
+ * Ranges expand to themselves, so the parity check above compares the
+ * matcher with itself. Pin what each range must and must not match.
+ */
+const RANGE_MATCHES: ReadonlyArray<
+	readonly [string, readonly string[], readonly string[]]
+> = [
+	["{1..3}", ["1", "2", "3"], ["0", "4", "10"]],
+	["a/{1..3}/b", ["a/1/b", "a/3/b"], ["a/4/b", "a/0/b"]],
+	["{a..c}/x", ["a/x", "b/x", "c/x"], ["d/x", "z/x"]],
+	["{01..10..3}", ["01", "04", "07", "10"], ["02", "1", "4", "13"]],
+	["{-2..2}", ["-2", "-1", "0", "1", "2"], ["-3", "3"]],
+];
+
+describe(`ranges match what they name (Node ${NODE})`, () => {
+	for (const [pattern, hits, misses] of RANGE_MATCHES) {
+		test(`${pattern} matches its range only`, () => {
+			for (const name of hits) {
+				assert.ok(matchesGlob(name, pattern), `${pattern} on ${name}`);
+			}
+			for (const name of misses) {
+				assert.ok(!matchesGlob(name, pattern), `${pattern} on ${name}`);
+			}
+		});
+	}
+
+	test("a selector selects range members and rejects the rest", () => {
+		const selector = compileDeployResources([
+			"{a..c}/main.bpmn",
+			"n/{01..10..3}/main.bpmn",
+		]);
+		for (const f of ["a", "b", "c", "n/01", "n/04", "n/07", "n/10"]) {
+			assert.ok(selector.selects(`${f}/main.bpmn`), f);
+			assert.ok(selector.couldSelectUnder(f), f);
+		}
+		for (const f of ["d", "z", "n/02", "n/13"]) {
+			assert.strictEqual(selector.selects(`${f}/main.bpmn`), false, f);
+		}
+	});
 });
 
 describe(`range and parent-segment pruning is sound (Node ${NODE})`, () => {
