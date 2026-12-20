@@ -138,4 +138,28 @@ describe("SDK stderr log transport: transformed and URL spellings", () => {
 		);
 		assert.ok(!out.includes("CANARY"), out);
 	});
+
+	for (const sep of [" ", '"', "<", ">"]) {
+		test(`masks a cut password containing ${JSON.stringify(sep)}`, () => {
+			const t = createSdkStderrLogTransport([
+				`user:pw=prefix${sep}CANARY?first=x@127.0.0.1:1`,
+			]);
+			const out = capture(() =>
+				t(event([`addr user:pw=prefix${sep}CANARY?first`])),
+			);
+			assert.ok(!out.includes("CANARY"), out);
+		});
+	}
+
+	test("masks derived spellings in Error cause, errors and detail", () => {
+		const t = createSdkStderrLogTransport([
+			"user:pw\\CANARY?first=x@host.example",
+		]);
+		const leak = "addr user:pw\\CANARY?first";
+		const err = new Error("boom", { cause: leak });
+		Object.defineProperty(err, "detail", { value: leak, enumerable: false });
+		const agg = new AggregateError([new Error(leak), leak], "many");
+		const out = capture(() => t(event([err, agg])));
+		assert.ok(!out.includes("CANARY"), out);
+	});
 });

@@ -68,33 +68,59 @@ export function createSdkStderrLogTransport(
 	// the pattern grows linearly with the address, never quadratically.
 	const derived = [
 		...new Set(
-			known.flatMap(serializedForms).flatMap((t) => {
-				const at = t.lastIndexOf("@");
-				const colon = t.indexOf(":");
-				if (at < 0 || colon < 0 || colon > at) return [];
-				let first = at;
-				for (let i = colon + 1; i < at; i++) {
-					if ("?#=&".includes(t[i])) {
-						first = i;
-						break;
+			known
+				.flatMap(serializedForms)
+				.flatMap((t): (readonly [string, string])[] => {
+					const at = t.lastIndexOf("@");
+					const colon = t.indexOf(":");
+					if (at < 0 || colon < 0 || colon > at) return [];
+					let first = at;
+					for (let i = colon + 1; i < at; i++) {
+						if ("?#=&".includes(t[i])) {
+							first = i;
+							break;
+						}
 					}
-				}
-				return [t.slice(0, first), t.slice(0, at)];
-			}),
+					// Each cut carries the rest of the userinfo: the SDK only drops
+					// characters from it (query values), so what follows the cut
+					// uses only these characters, spaces and quotes included.
+					return [
+						[t.slice(0, first), t.slice(first, at)],
+						[t.slice(0, at), ""],
+					] as const;
+				}),
 		),
-	].sort((a, b) => b.length - a.length);
+	];
 	// The SDK telemetry serializes an address through the WHATWG URL
 	// parser, which lowercases a scheme-like prefix, strips tabs and
 	// newlines and percent-encodes control characters, so cuts come from
 	// both the raw and the serialized spelling and match case-insensitively.
 	// A cut is followed by the rest of the SDK-transformed password (e.g.
 	// `&pwSecret` once query values were dropped), so mask the cut together
-	// with the token that follows it, up to whitespace, a double quote or an angle bracket. Apostrophes
-	// and backticks are valid password characters, so they stay inside.
+	// with what follows it: any non-delimiter character, and any character
+	// of the rest of that password (so a space, quote or angle bracket
+	// inside the password does not end the mask).
 	const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const escapeClass = (s: string) => s.replace(/[\\\]^-]/g, "\\$&");
+	const alternatives = [
+		...new Set(
+			derived.map(([cut, rest]) => {
+				const chars = [...new Set(rest)].join("");
+				const tail =
+					chars === ""
+						? `[^\\s"<>]*`
+						: `(?:[^\\s"<>]|[${escapeClass(chars)}])*`;
+				return `${escapeRe(cut)}${tail}`;
+			}),
+		),
+	];
+	// Longest cut first, so a longer known spelling wins the alternation.
 	const derivedRe =
-		derived.length > 0
-			? new RegExp(`(?:${derived.map(escapeRe).join("|")})[^\\s"<>]*`, "gi")
+		alternatives.length > 0
+			? new RegExp(
+					`(?:${alternatives.sort((a, b) => b.length - a.length).join("|")})`,
+					"gi",
+				)
 			: undefined;
 	const maskDerived = (text: string): string =>
 		derivedRe ? text.replace(derivedRe, "***") : text;
@@ -127,19 +153,41 @@ export function createSdkStderrLogTransport(
  * string gets the derived-spelling mask before `format` escapes it
  * (doubled backslashes would no longer match the derived prefix).
  */
-function maskStrings(value: unknown, mask: (s: string) => string): unknown {
+function maskStrings(
+	value: unknown,
+	mask: (s: string) => string,
+	seen: WeakSet<object> = new WeakSet(),
+): unknown {
 	if (typeof value === "string") return mask(value);
-	if (Array.isArray(value)) return value.map((v) => maskStrings(v, mask));
+	if (Array.isArray(value)) {
+		if (seen.has(value)) return value;
+		seen.add(value);
+		return value.map((v) => maskStrings(v, mask, seen));
+	}
 	// `redactJson` returns fresh Error copies: mask their text in place so
 	// their non-enumerable message and stack stay visible.
+	// Every retained own property (`cause`, aggregate `errors`, `detail`,
+	// enumerable or not) is masked too; `seen` guards cyclic causes.
 	if (value instanceof Error) {
-		value.message = mask(value.message);
-		if (value.stack !== undefined) value.stack = mask(value.stack);
+		if (seen.has(value)) return value;
+		seen.add(value);
+		for (const key of Object.getOwnPropertyNames(value)) {
+			const desc = Object.getOwnPropertyDescriptor(value, key);
+			if (!desc || !("value" in desc) || !desc.writable) continue;
+			try {
+				Reflect.set(value, key, maskStrings(desc.value, mask, seen));
+			} catch {
+				// A frozen or exotic property stays as it is.
+			}
+		}
 		return value;
 	}
 	if (isRecord(value))
 		return Object.fromEntries(
-			Object.entries(value).map(([k, v]) => [mask(k), maskStrings(v, mask)]),
+			Object.entries(value).map(([k, v]) => [
+				mask(k),
+				maskStrings(v, mask, seen),
+			]),
 		);
 	return value;
 }
