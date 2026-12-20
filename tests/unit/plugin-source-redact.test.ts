@@ -193,6 +193,25 @@ describe("registered plugin sources are redacted on output (#1438)", () => {
 			}
 		});
 
+	for (const prefix of ["", "alias@"])
+		test(`control sequences inside the URL scheme do not bypass redaction (${prefix || "bare"} source)`, () => {
+			const token = "s3cretCtrlSchemeTok3n";
+			register(
+				`${prefix}ht\u001b[0mtps://127.0.0.1:9/p.tgz?auth=Bearer ${token}`,
+			);
+			for (const args of [
+				["list", "plugins"],
+				["list", "plugins", "--json"],
+				["sync", "plugins"],
+			]) {
+				const r = run(dataDir, args);
+				assert.ok(
+					!(r.stdout + ownOutput(r.stderr)).includes(token),
+					`${args.join(" ")}: ${r.stdout}${r.stderr}`,
+				);
+			}
+		});
+
 	test("control sequences are stripped before redacting", () => {
 		// An escape sequence inside the userinfo must not split the URL so
 		// that the password survives redaction.

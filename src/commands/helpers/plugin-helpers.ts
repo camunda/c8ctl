@@ -24,6 +24,7 @@ import {
 	isRecord,
 	type Logger,
 	SilentError,
+	sanitizeTerminalText,
 } from "../../core/index.ts";
 import {
 	addPluginToRegistry,
@@ -2003,6 +2004,27 @@ export function assertNoUnknownSourcePlugins(
  * (#1438). A non-URL source has no known spellings.
  */
 export function pluginSourceUrlSpellings(source: string): string[] {
+	// Output is terminal-sanitized before redaction, so controls inside the
+	// URL (even its scheme) must not hide it from detection: spell both the
+	// raw source (diagnostics) and its sanitized form (rendered output).
+	const clean = sanitizeTerminalText(source);
+	const raw = urlSpellings(source);
+	if (clean === source) return raw;
+	const sanitized = urlSpellings(clean);
+	// A source that is a URL only once sanitized still has raw spellings.
+	const rawFallback =
+		raw.length === 0 && sanitized.length > 0 ? spell([source]) : [];
+	return [...new Set([...raw, ...rawFallback, ...sanitized])];
+}
+
+function spell(bases: string[]): string[] {
+	const known = [
+		...new Set(bases.flatMap((b) => [b, toNpmInstallSpec(b)])),
+	].filter((u) => u.length > 0);
+	return [...known, ...known.map((u) => JSON.stringify(u).slice(1, -1))];
+}
+
+function urlSpellings(source: string): string[] {
 	// A named source (`alias@https://…`) carries its URL after the alias;
 	// spell both the whole spec and its URL part so neither leaks.
 	const named = /^((?:@[^/@\s]+\/)?[^/@\s:]+)@(.+)$/s.exec(source);
@@ -2019,9 +2041,5 @@ export function pluginSourceUrlSpellings(source: string): string[] {
 	if (url === undefined) return [];
 	// Parsers may trim the source (e.g. the version parsed from it), so the
 	// trimmed spellings are known too.
-	const bases = [source, url, source.trim(), url.trim()];
-	const known = [
-		...new Set(bases.flatMap((b) => [b, toNpmInstallSpec(b)])),
-	].filter((u) => u.length > 0);
-	return [...known, ...known.map((u) => JSON.stringify(u).slice(1, -1))];
+	return spell([source, url, source.trim(), url.trim()]);
 }
