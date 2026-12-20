@@ -60,6 +60,9 @@ const PATHOLOGICAL: Record<string, string> = {
 	"many '?' in one URL": `https://h/${"?".repeat(SIZE)}`,
 	"many OSC introducers": "\u001b]".repeat(SIZE / 2),
 	"many CSI introducers": "\u001b[".repeat(SIZE / 2),
+	"many escaped-quote query values": 'https://host/x?q=\\"value '.repeat(
+		SIZE / 24,
+	),
 };
 
 /** Quadratic behaviour took seconds on these; linear takes a few ms. */

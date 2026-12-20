@@ -462,6 +462,7 @@ describe("redaction corpus: review findings on https://github.com/camunda/c8ctl/
 		`https://u:prefix/ ${"x".repeat(260)}CANARY@host/x`,
 		`https://u:prefix/CANARY ${"x".repeat(300)}`,
 		"https://u:123/CANARY suffix@host/x",
+		"https://u:pre@fix CANARY http://suffix@host/x",
 		"https://u:123/x CANARY@host/x",
 		"https://u:pw@part CANARY@host/x",
 		'see https://host/x?client%53ecret="prefix CANARY"',
@@ -696,6 +697,34 @@ describe("review round 23: unresolved userinfo and quoted query tails", () => {
 	});
 	test("query all masks past an escaped quote", () => {
 		const text = 'failed: https://host/x?q="a \\" b CANARY"';
+		assert.ok(!redactText(text, { query: "all" }).includes("CANARY"));
+	});
+});
+
+describe("review round 24: scheme boundaries, string causes", () => {
+	test("text before a later scheme stays masked while an @ may follow", () => {
+		const text = "https://u:pre@fix CANARY http://suffix@host/x";
+		assert.ok(!redactText(text).includes("CANARY"), redactText(text));
+		const err = redactError(new Error(text));
+		assert.ok(err instanceof Error && !err.message.includes("CANARY"));
+	});
+
+	test("query: all masks a scheme-less string cause and aggregate member", () => {
+		const leak = "127.0.0.1:59999/x?tok=CANARY";
+		const err = redactError(new Error("boom", { cause: leak }), {
+			query: "all",
+		});
+		assert.ok(err instanceof Error);
+		assert.ok(!String(err.cause).includes("CANARY"), String(err.cause));
+		const agg = redactError(new AggregateError([leak], "agg"), {
+			query: "all",
+		});
+		assert.ok(agg instanceof AggregateError);
+		assert.ok(!String(agg.errors).includes("CANARY"), String(agg.errors));
+	});
+
+	test("repeated escaped-quote query values are masked", () => {
+		const text = 'https://host/x?q=\\"CANARY '.repeat(50);
 		assert.ok(!redactText(text, { query: "all" }).includes("CANARY"));
 	});
 });

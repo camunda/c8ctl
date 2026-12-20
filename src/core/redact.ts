@@ -604,7 +604,25 @@ function scanUrl(
 				!brk?.slice(at + 1, i + 1).includes(1) &&
 				nextAt[i] >= 0 &&
 				nextAt[i] - i <= MAX_SPACED_USERINFO;
-			if (scheme >= 0 && !pending) break;
+			if (scheme >= 0 && !pending) {
+				// Userinfo resolved by an `@` and continued through whitespace
+				// (`u:pre@fix CANARY http://suffix@host`): the text before the
+				// scheme may still be part of a password ending at a later `@`.
+				// Mask it up to the last whitespace (fail closed). An `@`
+				// followed by a dotted host (`u:p@a.example.com and ftp://…`)
+				// ended the userinfo: that URL stays as it is.
+				if (
+					maybe &&
+					at >= start &&
+					!/^[^\s.]*\.[^\s]/.test(text.slice(at + 1, lastSpace)) &&
+					lastSpace > at &&
+					nextAt[i] >= 0 &&
+					nextAt[i] - i <= MAX_SPACED_USERINFO &&
+					!brk?.slice(at + 1, i + 1).includes(1)
+				)
+					at = lastSpace;
+				break;
+			}
 		}
 		if (c === 64 /* @ */) at = i;
 		else if (c === 47 || c === 92) {
@@ -1192,8 +1210,19 @@ function failClosedIndex(text: string): FailClosedIndex {
  * its closing quote (or the end of the line), so no part of the quoted
  * value stays visible past whitespace.
  */
-function extendQuotedQuery(text: string, token: UrlToken): void {
+function extendQuotedQuery(
+	text: string,
+	token: UrlToken,
+	scanned: { end: number },
+): void {
 	if (token.query < 0) return;
+	// A query inside the span an earlier token's scan already covered is
+	// masked by that span: reuse its end instead of rescanning (linear time
+	// on repeated `?q=\"value ` tokens).
+	if (token.query < scanned.end) {
+		if (scanned.end > token.end) token.end = scanned.end;
+		return;
+	}
 	// Escape-aware: a quoted value runs to its unescaped closing quote (or the
 	// end of the line); after it the query goes on to the next whitespace, so
 	// later parameters (`"a b"&next=…`) stay masked too.
@@ -1214,6 +1243,7 @@ function extendQuotedQuery(text: string, token: UrlToken): void {
 	}
 	const end = Math.min(j, text.length);
 	if (end > token.end) token.end = end;
+	scanned.end = token.end;
 }
 
 /**
@@ -1234,9 +1264,10 @@ export function redactText(
 	const spans: RedactionSpan[] = [];
 	const queries: Array<{ start: number; end: number }> = [];
 	const index = failClosedIndex(clean);
+	const quoted = { end: -1 };
 	for (const token of urlTokens(clean)) {
 		failClosedUserinfo(clean, token, index);
-		if (options.query === "all") extendQuotedQuery(clean, token);
+		if (options.query === "all") extendQuotedQuery(clean, token, quoted);
 		if (token.query >= 0) queries.push({ start: token.query, end: token.end });
 		if (token.at >= token.start) {
 			spans.push({ start: token.start, end: token.at, replacement: "***" });
@@ -1395,7 +1426,10 @@ export function redactError(
 		// Every visit counts against the budget, so an aggregate of strings
 		// or a huge sparse `errors` array stays bounded.
 		if (++nodes > MAX_NODES) return undefined;
-		if (typeof value === "string") return redactText(value, options);
+		// A string cause or aggregate member is a value, not prose: redact it
+		// by shape so a scheme-less address (`host:port/x?tok=…`) is masked.
+		if (typeof value === "string")
+			return redactField(value, undefined, options);
 		if (typeof value === "number" || typeof value === "boolean") return value;
 		if (value === null || typeof value !== "object") return undefined;
 		if (Array.isArray(value)) return undefined;
