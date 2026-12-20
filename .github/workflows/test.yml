@@ -337,6 +337,10 @@ jobs:
         run: node --experimental-strip-types scripts/run-unit-tests.ts
         env:
           C8CTL_TEST_SHARD: ${{ matrix.shard }}
+          # CLI subprocesses run the compiled dist/ (downloaded above), not
+          # src/ through Node's type stripper, which can crash on Node 22
+          # before c8ctl starts (#1604).
+          C8CTL_TEST_CLI: dist
 
   # Coverage ratchet: one full, unsharded unit run with Node's
   # coverage; fails if a file's line coverage drops below
