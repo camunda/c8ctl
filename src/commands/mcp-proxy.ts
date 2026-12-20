@@ -27,11 +27,29 @@ import {
 	createCamundaFetch,
 	normalizeRemoteMcpUrl,
 	parsePollInterval,
+	redactSchemelessAddress,
+	redactUrlQueriesInText,
 	toolsSignature,
 } from "../utils/index.ts";
 
 /** Pending paginated listings tracked at once (oldest are dropped). */
 const MAX_PAGED_LISTINGS = 32;
+
+/**
+ * Redacts free text: known URLs in any spelling, userinfo, and the query and
+ * fragment of every `scheme://` URL, including ones not known in advance.
+ */
+function redactText(text: string, knownUrls: readonly string[]): string {
+	return redactUrlQueriesInText(redactUrlsInText(text, knownUrls));
+}
+
+/** The configured URLs whose credentials or query must never be printed. */
+function configuredUrls(camundaClient: CamundaClient): string[] {
+	const config = camundaClient.getConfig();
+	return [config.restAddress, config.oauth?.oauthUrl].filter(
+		(url): url is string => typeof url === "string" && url.length > 0,
+	);
+}
 
 /**
  * Create a clean Error containing only redacted name, message, and stack so
@@ -42,10 +60,10 @@ function createRedactedError(
 	error: Error,
 	knownUrls: readonly string[],
 ): Error {
-	const redacted = new Error(redactUrlsInText(error.message, knownUrls));
+	const redacted = new Error(redactText(error.message, knownUrls));
 	redacted.name = error.name;
 	if (error.stack) {
-		redacted.stack = redactUrlsInText(error.stack, knownUrls);
+		redacted.stack = redactText(error.stack, knownUrls);
 	}
 	return redacted;
 }
@@ -69,23 +87,44 @@ function looksLikeUrl(value: string): boolean {
 	}
 }
 
+/** Whether a log field name denotes an address (`restAddress`, `oauthUrl`, …). */
+function isAddressKey(key: string | undefined): boolean {
+	return key !== undefined && /address|url|uri|endpoint|host/i.test(key);
+}
+
 /**
  * Recursively redact credential- or query-bearing URLs inside SDK transport
  * log events emitted in `--verbose` mode (e.g. `config.hydrated`).
  */
-function redactLogValue(value: unknown, knownUrls: readonly string[]): unknown {
+function redactLogValue(
+	value: unknown,
+	knownUrls: readonly string[],
+	key?: string,
+): unknown {
 	if (typeof value === "string") {
 		if (/[@?#]/.test(value) && looksLikeUrl(value)) {
 			return redactUrl(value.trim(), "(redacted URL)");
 		}
-		return redactUrlsInText(value, knownUrls);
+		// A scheme-less address (`host/x?tok=…`, `//u:pw@host`) the URL parser
+		// rejects: redact it as an address. A value under an address-like key
+		// is an address even when it contains whitespace.
+		if (
+			/[@?#]/.test(value) &&
+			(!/\s/.test(value.trim()) || isAddressKey(key))
+		) {
+			return redactSchemelessAddress(value);
+		}
+		return redactText(value, knownUrls);
 	}
 	if (Array.isArray(value)) {
 		return value.map((item) => redactLogValue(item, knownUrls));
 	}
 	if (value !== null && typeof value === "object") {
 		return Object.fromEntries(
-			Object.entries(value).map(([k, v]) => [k, redactLogValue(v, knownUrls)]),
+			Object.entries(value).map(([k, v]) => [
+				k,
+				redactLogValue(v, knownUrls, k),
+			]),
 		);
 	}
 	return value;
@@ -186,12 +225,11 @@ class McpProxy {
 	}
 
 	private knownUrls(): string[] {
-		const restAddress = this.camundaClient.getConfig().restAddress;
-		return restAddress ? [this.mcpRemoteUrl, restAddress] : [this.mcpRemoteUrl];
+		return [this.mcpRemoteUrl, ...configuredUrls(this.camundaClient)];
 	}
 
 	private redactText(text: string): string {
-		return redactUrlsInText(text, this.knownUrls());
+		return redactText(text, this.knownUrls());
 	}
 
 	private redactError(error: unknown): Error | undefined {
@@ -474,12 +512,10 @@ export const mcpProxyCommand = defineCommand(
 					},
 				},
 			});
+			knownUrls.push(...configuredUrls(camundaClient));
 			const restAddress = camundaClient.getConfig().restAddress;
 			if (restAddress) {
-				knownUrls.push(
-					restAddress,
-					normalizeRemoteMcpUrl(restAddress, mcpServerPath),
-				);
+				knownUrls.push(normalizeRemoteMcpUrl(restAddress, mcpServerPath));
 			}
 			const pollIntervalMs = parsePollInterval(flags["poll-interval"]);
 			proxy = new McpProxy(

@@ -186,6 +186,26 @@ describe("watchTree", { skip }, () => {
 		await until(() => events.includes("alias.bpmn"));
 	});
 
+	for (const code of ["ENOSPC", "EMFILE", "ENFILE"]) {
+		test(`fails startup when watching a folder symlink target's parent hits ${code}`, () => {
+			const root = join(dir, "w");
+			mkdirSync(root, { recursive: true });
+			mkdirSync(join(dir, "ext", "target"), { recursive: true });
+			symlinkSync(join(dir, "ext", "target"), join(root, "link"));
+			const parent = realpathSync(join(dir, "ext"));
+			assert.throws(
+				() =>
+					start(root, (path, l) => {
+						if (path === parent)
+							throw Object.assign(new Error(`${code}: limit`), { code });
+						return watch(path, l);
+					}),
+				(error: unknown) =>
+					error instanceof Error && error.message.startsWith(code),
+			);
+		});
+	}
+
 	test("watches a folder reached first through a symlink alias under its own path too", async () => {
 		const root = join(dir, "w");
 		mkdirSync(join(root, "resources"), { recursive: true });

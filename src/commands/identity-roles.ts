@@ -6,10 +6,6 @@ import { defineServiceCommand } from "../framework/index.ts";
 import {
 	createRole,
 	createRoleRequest,
-	deleteRole,
-	deleteRoleRequest,
-	getRole,
-	getRoleRequest,
 	searchRoles,
 	searchRolesRequest,
 } from "../services/index.ts";
@@ -68,16 +64,6 @@ export const searchIdentityRolesCommand = defineServiceCommand(
 );
 
 /**
- * Get a single role by roleId
- */
-export const getIdentityRoleCommand = defineServiceCommand("get", "role", {
-	toInput: (_flags, args) => ({ roleId: args.roleId }),
-	dryRun: { command: "get role", request: getRoleRequest },
-	service: getRole,
-	render: (role) => ({ kind: "get", data: role }),
-});
-
-/**
  * Create a new role
  */
 export const createIdentityRoleCommand = defineServiceCommand(
@@ -93,23 +79,6 @@ export const createIdentityRoleCommand = defineServiceCommand(
 		render: (_result, input) => ({
 			kind: "success",
 			message: `Role '${input.name}' created`,
-		}),
-	},
-);
-
-/**
- * Delete a role by roleId
- */
-export const deleteIdentityRoleCommand = defineServiceCommand(
-	"delete",
-	"role",
-	{
-		toInput: (_flags, args) => ({ roleId: args.roleId }),
-		dryRun: { command: "delete role", request: deleteRoleRequest },
-		service: deleteRole,
-		render: (_result, input) => ({
-			kind: "success",
-			message: `Role '${input.roleId}' deleted`,
 		}),
 	},
 );

@@ -546,18 +546,31 @@ export function sortTableData<T extends Record<string, unknown>>(
 
 	const direction = sortOrder === "desc" ? -1 : 1;
 
+	// Total order: null/undefined always last; otherwise numeric
+	// values (finite, non-blank) before non-numeric ones, numbers by value,
+	// text by code unit. Ties keep input order (Array.prototype.sort is stable).
+	const rank = (v: unknown): { n: number } | { s: string } => {
+		const s = String(v);
+		const n = s.trim() === "" ? Number.NaN : Number(s);
+		return Number.isFinite(n) ? { n } : { s };
+	};
 	return [...data].sort((a, b) => {
 		const va = a[matchedKey];
 		const vb = b[matchedKey];
-		if (va === undefined || va === null) return 1;
-		if (vb === undefined || vb === null) return -1;
-		const sa = String(va);
-		const sb = String(vb);
-		// Use numeric comparison when both values are numeric strings
-		const na = Number(sa);
-		const nb = Number(sb);
-		if (!Number.isNaN(na) && !Number.isNaN(nb)) return (na - nb) * direction;
-		return (sa < sb ? -1 : sa > sb ? 1 : 0) * direction;
+		const aMissing = va === undefined || va === null;
+		const bMissing = vb === undefined || vb === null;
+		if (aMissing || bMissing)
+			return aMissing === bMissing ? 0 : aMissing ? 1 : -1;
+		const ra = rank(va);
+		const rb = rank(vb);
+		let cmp: number;
+		if ("n" in ra && "n" in rb) cmp = ra.n - rb.n;
+		else if ("n" in ra) cmp = -1;
+		else if ("n" in rb) cmp = 1;
+		else if ("s" in ra && "s" in rb)
+			cmp = ra.s < rb.s ? -1 : ra.s > rb.s ? 1 : 0;
+		else cmp = 0;
+		return cmp * direction;
 	});
 }
 

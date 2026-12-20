@@ -1386,6 +1386,69 @@ describe("extension lifecycle through the CLI", () => {
 			assert.match(text, /ops run cancel.*\[operator\]/);
 		});
 
+		test("'help <extension>' honours --operator like '<extension> --help'", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			for (const words of [[], ["run"], ["run", "cancel"]]) {
+				const viaFlag = (await ok("ops", ...words, "--help", "--operator"))
+					.stdout;
+				const viaHelp = (await ok("help", "ops", ...words, "--operator"))
+					.stdout;
+				assert.strictEqual(viaHelp, viaFlag, words.join(" "));
+				assert.match(viaHelp, /run cancel/);
+				const viaFlagJson = (
+					await ok("ops", ...words, "--help", "--json", "--operator")
+				).stdout;
+				const viaHelpJson = (
+					await ok("help", "ops", ...words, "--json", "--operator")
+				).stdout;
+				assert.strictEqual(viaHelpJson, viaFlagJson, words.join(" "));
+			}
+			// Without --operator both forms hide the operator commands.
+			const plainFlag = (await ok("ops", "--help")).stdout;
+			const plainHelp = (await ok("help", "ops")).stdout;
+			assert.strictEqual(plainHelp, plainFlag);
+			assert.doesNotMatch(plainHelp, /run cancel|run purge/);
+		});
+
+		test("'help <extension> --json --fields --operator' matches '<extension> --help'", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const viaFlag = (
+				await ok("ops", "--help", "--json", "--fields", "--operator")
+			).stdout;
+			const viaHelp = (
+				await ok("help", "ops", "--json", "--fields", "--operator")
+			).stdout;
+			assert.strictEqual(viaHelp, viaFlag);
+		});
+
+		test("'help <extension>' keeps a --fields filter given before the verb", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const viaFlag = (
+				await ok(
+					"--json",
+					"--fields",
+					"next",
+					"ops",
+					"--help",
+					"--fields",
+					"--operator",
+				)
+			).stdout;
+			const viaHelp = (
+				await ok(
+					"--json",
+					"--fields",
+					"next",
+					"help",
+					"ops",
+					"--fields",
+					"--operator",
+				)
+			).stdout;
+			assert.strictEqual(viaHelp, viaFlag);
+			assert.deepStrictEqual(Object.keys(JSON.parse(viaHelp)), ["next"]);
+		});
+
 		test("--operator JSON help links keep --operator", async () => {
 			await ok("extension", "add", "ops", "--spec", AUDIENCE);
 			const root: { next: string[] } = JSON.parse(
@@ -2165,6 +2228,14 @@ describe("extension lifecycle through the CLI", () => {
 				"allyes",
 			],
 		);
+		// A union flag also takes plain text: the usage line says so, as the
+		// field list does.
+		assert.match(JSON.parse(help.stdout).usage, /\[--value <json\|string>\]/);
+		const textHelp = (await run("widgets", "labels", "create", "--help"))
+			.stdout;
+		assert.match(textHelp, /\[--value <json\|string>\]/);
+		assert.match(textHelp, /--value <json\|string> {2}union/);
+		assert.match(textHelp, /\[--note <string>\]/);
 	});
 
 	test("body field flags merge into the body; --body wins (#1192)", async () => {
@@ -2866,6 +2937,44 @@ describe("extension lifecycle through the CLI", () => {
 		await ok("billing", "invoices", "search");
 		assert.strictEqual(
 			requests[0]?.auth,
+			`Basic ${Buffer.from("u:p").toString("base64")}`,
+		);
+	});
+
+	test("a flag-shaped --profile value is a missing value, as at import time", async () => {
+		await ok(
+			"add",
+			"profile",
+			"dev",
+			"--baseUrl",
+			`http://127.0.0.1:${port}/v2`,
+		);
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			"/v2/openapi.json",
+			"--profile",
+			"dev",
+		);
+		const file = join(dataDir, "profiles.json");
+		const stored = JSON.parse(readFileSync(file, "utf8"));
+		stored.profiles.push({
+			name: "-x",
+			baseUrl: `http://127.0.0.1:${port}/v2`,
+			username: "u",
+			password: "p",
+		});
+		writeFileSync(file, JSON.stringify(stored));
+		await ok("use", "profile", "dev");
+		// `--profile -x`: -x is flag-shaped, so the active profile is used.
+		await ok("billing", "invoices", "search", "--profile", "-x");
+		assert.strictEqual(requests[0]?.auth, undefined);
+		// `--profile=-x` still selects the profile named -x.
+		await ok("billing", "invoices", "search", "--profile=-x");
+		assert.strictEqual(
+			requests[1]?.auth,
 			`Basic ${Buffer.from("u:p").toString("base64")}`,
 		);
 	});

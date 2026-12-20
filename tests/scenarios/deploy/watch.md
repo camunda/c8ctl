@@ -188,3 +188,28 @@ c8 watch sub-folder --project
 
 Run it in a project with a `camunda.json` at its root: a change anywhere in the
 project deploys the whole project root, not only `sub-folder`.
+
+### manual: --project ignores churn in ignored folders
+
+```sh
+c8 watch sub-folder --project
+```
+
+In the same project, with `drafts/` ignored by `.c8ignore`, repeatedly create
+and delete a folder under `drafts/` (for example
+`mkdir -p drafts/tmp/x && rm -rf drafts/tmp`, several times in quick
+succession). The output shows no warning about entries that cannot be watched,
+no recovery message and no `Change detected` or deployment.
+
+### manual: --project deploys a save during folder churn
+
+```sh
+c8 watch sub-folder --project
+```
+
+In the same project, in a folder that is not ignored, repeatedly create and
+delete a temporary folder (for example
+`for i in $(seq 50); do mkdir -p tmp/x && rm -rf tmp; done`) and, while that
+runs, change a task name in `order.bpmn` and save it. The output shows
+`Change detected` and `Deployment successful` with the saved version; a folder
+that disappears during the scan is skipped, not reported as unreadable.

@@ -173,6 +173,7 @@
 	"plugin-host-context-contract.test.ts": 50.4,
 	"plugin-limbo-adopt.test.ts": 291.9,
 	"plugin-list-collisions.test.ts": 7.4,
+	"plugin-load-local-path.test.ts": 25,
 	"plugin-passthrough.test.ts": 60.4,
 	"plugin-registry.test.ts": 0.1,
 	"plugin-runtime-npm.test.ts": 16,

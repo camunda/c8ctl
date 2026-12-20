@@ -441,6 +441,7 @@ export const searchIncidentsCommand = defineCommand(
 			ierrorMessage: flags.ierrorMessage,
 			iid: flags.iid,
 			between: ctx.between,
+			dateField: ctx.dateField,
 			limit: ctx.limit,
 		};
 

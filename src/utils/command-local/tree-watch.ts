@@ -204,6 +204,24 @@ export function watchTree(
 	const realDirs = new Map<string, string>();
 	/** Inode of each watched folder, to notice a folder replaced under the same name. */
 	const dirInodes = new Map<string, number>();
+	/**
+	 * Folder symlinks → a watcher on the parent of their target, filtered to
+	 * the target's name. A target folder removed and recreated within one
+	 * timestamp tick can get its inode and birth time back, and a child named
+	 * like the alias hides the self-event, so neither the folder's own
+	 * watcher nor the timer can see the replacement; the parent always
+	 * reports the folder's own removal or rename.
+	 */
+	const targetParentWatchers = new Map<string, FSWatcher>();
+	/** Stop watching the folder `dir` (and the parent of its target). */
+	const forgetDir = (dir: string): void => {
+		watchers.get(dir)?.close();
+		watchers.delete(dir);
+		realDirs.delete(dir);
+		dirInodes.delete(dir);
+		targetParentWatchers.get(dir)?.close();
+		targetParentWatchers.delete(dir);
+	};
 	/** File symlinks → the watchers on their target, which may be outside the tree. */
 	const linkWatchers = new Map<string, { close: () => void }>();
 	/** Bad entries waiting for a retry. */
@@ -354,14 +372,9 @@ export function watchTree(
 	};
 
 	const unwatchBelow = (path: string): void => {
-		for (const [dir, w] of watchers) {
+		for (const dir of [...watchers.keys()]) {
 			if (dir === root) continue;
-			if (dir === path || dir.startsWith(path + sep)) {
-				w.close();
-				watchers.delete(dir);
-				realDirs.delete(dir);
-				dirInodes.delete(dir);
-			}
+			if (dir === path || dir.startsWith(path + sep)) forgetDir(dir);
 		}
 		for (const p of [...linkWatchers.keys()]) {
 			if (p === path || p.startsWith(path + sep)) unwatchLink(p);
@@ -445,6 +458,20 @@ export function watchTree(
 	};
 
 	/**
+	 * A folder or entry that vanished (or is a dangling symlink) is removed,
+	 * not broken: nothing to watch, no warning and no recovery.
+	 * Returns false for any other error.
+	 */
+	const gone = (path: string, error: unknown): boolean => {
+		const code = errorCode(error);
+		if (code !== "ENOENT" && code !== "ENOTDIR") return false;
+		clearBad(path);
+		unwatchLink(path);
+		watchDanglingLink(path);
+		return true;
+	};
+
+	/**
 	 * Inspect one entry: watch it if it is a folder (also through a symlink),
 	 * and report it if it cannot be resolved or watched. `announce` emits an
 	 * event for every file found, for folders that appeared while watching.
@@ -455,14 +482,7 @@ export function watchTree(
 		try {
 			isDir = statSync(path).isDirectory();
 		} catch (error) {
-			const code = errorCode(error);
-			// Gone, or a dangling symlink: nothing to watch.
-			if (code === "ENOENT" || code === "ENOTDIR") {
-				clearBad(path);
-				unwatchLink(path);
-				watchDanglingLink(path);
-				return;
-			}
+			if (gone(path, error)) return;
 			markBad(path, error);
 			return;
 		}
@@ -483,7 +503,7 @@ export function watchTree(
 			real = realpathSync(dir);
 		} catch (error) {
 			if (dir === root) throw error;
-			markBad(dir, error);
+			if (!gone(dir, error)) markBad(dir, error);
 			return;
 		}
 		// A symlink to one of its own ancestors is a cycle: do not follow it.
@@ -502,16 +522,12 @@ export function watchTree(
 			);
 		} catch (error) {
 			if (dir === root) throw error;
-			markBad(dir, error);
+			if (!gone(dir, error)) markBad(dir, error);
 			return;
 		}
 		watcher.on("error", (error) => {
 			watcher.close();
-			if (watchers.get(dir) === watcher) {
-				watchers.delete(dir);
-				realDirs.delete(dir);
-				dirInodes.delete(dir);
-			}
+			if (watchers.get(dir) === watcher) forgetDir(dir);
 			if (dir === root) {
 				hooks.onWatcherError?.(dir, error);
 				return;
@@ -529,25 +545,64 @@ export function watchTree(
 			// Checked again by the next event or retry.
 		}
 		clearBad(dir);
+		let isLink = false;
 		try {
-			if (dir !== root && lstatSync(dir).isSymbolicLink())
-				remember(dir, true, sigBefore);
+			isLink = dir !== root && lstatSync(dir).isSymbolicLink();
 		} catch {
 			// Checked again by the next event or retry.
+		}
+		if (isLink) {
+			remember(dir, true, sigBefore);
+			// Outside the lstat catch: a system limit must fail startup or
+			// close an active watch (markBad), not be swallowed.
+			watchTargetParent(dir, real, watcher);
+			if (closed) return;
 		}
 		let entries: string[];
 		try {
 			entries = readdirSync(dir);
 		} catch (error) {
 			if (dir === root) throw error;
-			watcher.close();
-			watchers.delete(dir);
-			realDirs.delete(dir);
-			dirInodes.delete(dir);
-			markBad(dir, error);
+			forgetDir(dir);
+			if (!gone(dir, error)) markBad(dir, error);
 			return;
 		}
 		for (const name of entries) addEntry(join(dir, name), announce);
+	};
+
+	/**
+	 * Watch the parent of a folder symlink's target, filtered to the
+	 * target's name, and re-arm `dir` when the target is removed or renamed
+	 * (see targetParentWatchers). Best effort: the folder's own watcher and
+	 * the timer still apply when it cannot be watched.
+	 */
+	const watchTargetParent = (
+		dir: string,
+		real: string,
+		watcher: FSWatcher,
+	): void => {
+		const parent = dirname(real);
+		if (parent === real) return;
+		const name = basename(real);
+		let pw: FSWatcher;
+		try {
+			pw = watchFn(parent, (eventType, filename) => {
+				if (filename !== null && filename.toString() !== name) return;
+				if (eventType !== "rename" || closed) return;
+				if (watchers.get(dir) !== watcher) return;
+				emit(eventType, dir);
+				unwatchBelow(dir);
+				addEntry(dir, true);
+				pruneReported(dir);
+				checkHealthy();
+			});
+		} catch (error) {
+			// A system limit fails the watch; anything else is best effort.
+			if (watchLimitError(error)) markBad(dir, error);
+			return;
+		}
+		pw.on("error", () => pw.close());
+		targetParentWatchers.set(dir, pw);
 	};
 
 	const onEvent = (
@@ -680,6 +735,8 @@ export function watchTree(
 		if (retryTimer) clearTimeout(retryTimer);
 		for (const w of watchers.values()) w.close();
 		watchers.clear();
+		for (const w of targetParentWatchers.values()) w.close();
+		targetParentWatchers.clear();
 		for (const w of linkWatchers.values()) w.close();
 		linkWatchers.clear();
 	}

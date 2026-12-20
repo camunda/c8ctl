@@ -42,6 +42,7 @@ import {
 	getPluginCommands,
 	getPluginVersionForCommand,
 	globalOptions,
+	isFlagShapedProfileValue,
 	isHostIncompatiblePluginCommand,
 	isPassthroughPluginCommand,
 	loadInstalledExtensions,
@@ -271,17 +272,65 @@ function commandContext({
 }
 
 /**
+ * For a plugin verb, a `--profile` whose value is the next token and has a
+ * flag's shape (`--x`, or a lone short `-x`) counts as given without a
+ * value, whether or not the plugin declares that flag. Any long-option
+ * name counts (`--_label`, `--1x`), as does a lone non-digit short (`-_`);
+ * only `-<digit>` stays a value. Both the import-time
+ * pass (which cannot know the plugin's flags) and the final parse apply this
+ * one rule, so they always select the same profile. A profile with such a
+ * name is still selectable as `--profile=<name>`.
+ */
+function withFlagShapedProfileAsMissing(
+	parsed: ReturnType<typeof parseFlags>,
+	rest: readonly string[],
+): ParsedValues {
+	const last = parsed.tokens.findLast(
+		(t) => t.kind === "option" && t.name === "profile",
+	);
+	if (
+		last?.kind === "option" &&
+		!last.inlineValue &&
+		typeof last.value === "string" &&
+		last.value === rest[last.index + 1] &&
+		isFlagShapedProfileValue(last.value)
+	) {
+		return { ...parsed.values, profile: true };
+	}
+	return parsed.values;
+}
+
+/**
  * The `--profile` value the final parser will select, read before any
- * command's flag table is known. Uses the same parser and merge as stage 2
- * (pre-verb globals, overridden by post-verb values), so edge inputs agree
- * with the final parse: `--profile -5` selects the profile `-5`, and a
- * trailing valueless `--profile` leaves the profile unset.
+ * plugin is loaded. Uses the same parser and merge as stage 2 (pre-verb
+ * globals, overridden by post-verb values), so edge inputs agree with the
+ * final parse: `--profile -5` selects the profile `-5`, and a valueless
+ * `--profile` (trailing, or followed by a flag) leaves the profile unset.
+ *
+ * A built-in verb's flag table is known here, so its tail is parsed exactly
+ * as stage 2 parses it. A plugin verb's flags are not known until the plugin
+ * is loaded, and the final parse gives `--profile --label p1` the value
+ * `true` once it knows the plugin's `--label`. So for a verb that is not
+ * built in, a `--profile` whose value is the next token and has the shape the
+ * final parse treats as a flag (`--label`, or a lone short `-l`) counts as
+ * given without a value, declared or not; the final parse applies the same
+ * rule (`withFlagShapedProfileAsMissing`). Other dash-prefixed values (`-5`,
+ * `-dev`) stay values in both passes.
  */
 function earlyProfileFlag(
 	globals: Record<string, unknown>,
+	verb: string | undefined,
 	rest: readonly string[],
 ): string | undefined {
-	const postVerb = parseFlags({ args: rest, options: globalOptions() }).values;
+	let postVerb: ParsedValues;
+	if (verb !== undefined && getCommandDef(verb)) {
+		postVerb = parseVerbArgs({ rawVerb: verb, rest }).values;
+	} else {
+		postVerb = withFlagShapedProfileAsMissing(
+			parseFlags({ args: rest, options: globalOptions() }),
+			rest,
+		);
+	}
 	const profile = Object.hasOwn(postVerb, "profile")
 		? postVerb.profile
 		: globals.profile;
@@ -355,7 +404,11 @@ async function main() {
 	// Bind this invocation's --profile before plugin modules are evaluated,
 	// so runtime createClient()/resolveTenantId() calls made at import time
 	// already follow it. Re-bound below from the command's parsed flags.
-	c8ctl.invocationProfile = earlyProfileFlag(stage1.globals, stage1.rest);
+	c8ctl.invocationProfile = earlyProfileFlag(
+		stage1.globals,
+		stage1.verb,
+		stage1.rest,
+	);
 
 	// Load installed plugins, then the runtime extensions (from their cache;
 	// a built-in or plugin command always wins over an extension name).
@@ -405,10 +458,14 @@ async function main() {
 	// Its flags are `--body` and its query parameters, beside the globals.
 	const extension = findInstalledExtension(rawVerb);
 	if (extension) {
-		const { values: extValues, positionals } = parseFlags({
+		// Same flag-shaped --profile rule as the import-time pass, so both
+		// select the same profile.
+		const extParsed = parseFlags({
 			args: stage1.rest,
 			options: analyzePluginFlags(extensionFlags(extension)).options,
 		});
+		const { positionals } = extParsed;
+		const extValues = withFlagShapedProfileAsMissing(extParsed, stage1.rest);
 		// Null-prototype, so a flag named like an inherited property
 		// (`toString`, `constructor`) is read only when given.
 		const values: ParsedValues = Object.assign(
@@ -460,10 +517,18 @@ async function main() {
 		typeof declaringPlugin !== "function" &&
 		!isPassthroughPluginCommand(parsed.verb)
 	) {
-		postVerbValues = parseFlags({
-			args: stage1.rest,
-			options: analyzePluginFlags(declaringPlugin.flags).options,
-		}).values;
+		postVerbValues = withFlagShapedProfileAsMissing(
+			parseFlags({
+				args: stage1.rest,
+				options: analyzePluginFlags(declaringPlugin.flags).options,
+			}),
+			stage1.rest,
+		);
+	} else if (!getCommandDef(parsed.verb)) {
+		postVerbValues = withFlagShapedProfileAsMissing(
+			parseFlags({ args: stage1.rest, options: globalOptions() }),
+			stage1.rest,
+		);
 	}
 	const values: ParsedValues = Object.assign(
 		Object.create(null),
@@ -493,16 +558,41 @@ async function main() {
 		// of treating its value as the command to describe. Reparse with the
 		// global options so values of global string flags (`--profile demo`)
 		// stay attached to their flag and never become the help topic.
-		const helpParsed = parseFlags({
-			args: stage1.rest,
-			options: {
-				...globalOptions(),
-				output: {
-					type: COMMAND_REGISTRY.help.flags.output.type,
-					multiple: true,
-				},
+		const helpOptions = {
+			...globalOptions(),
+			output: {
+				type: COMMAND_REGISTRY.help.flags.output.type,
+				multiple: true,
 			},
-		});
+		};
+		let helpParsed = parseFlags({ args: stage1.rest, options: helpOptions });
+		// `c8ctl help <extension> …` parses like `c8ctl <extension> … --help`:
+		// with the extension's own options, so `--operator` (and its value
+		// flags) mean the same in both help forms.
+		const helpExtension =
+			helpParsed.positionals[0] !== undefined
+				? findInstalledExtension(helpParsed.positionals[0])
+				: undefined;
+		if (helpExtension) {
+			helpParsed = parseFlags({
+				args: stage1.rest,
+				options: {
+					...analyzePluginFlags(extensionFlags(helpExtension)).options,
+					...helpOptions,
+				},
+			});
+			// Re-apply the post-verb globals from the extension-aware parse:
+			// the generic parse can take an extension switch as a string
+			// global's value (`--fields --operator`).
+			// Restore the pre-verb globals first, so a valid `--fields` given
+			// before `help` survives a valueless post-verb `--fields`, as in
+			// `<extension> --help`.
+			c8ctl.fields = undefined;
+			applyGlobalFlags(Object.assign(Object.create(null), stage1.globals));
+			applyGlobalFlags(
+				Object.assign(Object.create(null), stage1.globals, helpParsed.values),
+			);
+		}
 		const rawOutput = helpParsed.values.output;
 		const outputs = Array.isArray(rawOutput) ? rawOutput : [];
 		if (outputs.length > 1) {
@@ -523,7 +613,11 @@ async function main() {
 		// Check if user wants help for a specific command (and resource:
 		// `c8ctl help search pi`, or `c8ctl help pi search`)
 		if (helpResource) {
-			await showCommandHelp(helpResource, helpWords, { topic: true });
+			await showCommandHelp(helpResource, helpWords, {
+				topic: true,
+				...(helpExtension &&
+					helpParsed.values.operator === true && { operator: true }),
+			});
 		} else {
 			showHelp();
 		}
@@ -843,6 +937,24 @@ async function main() {
 			showVerbResources(verb);
 			return;
 		}
+		// JSON mode: stdout carries only JSON, so the failure is a
+		// `{"status":"error",…}` line on stderr instead of the text usage.
+		if (logger.mode === "json") {
+			const def =
+				getCommandDef(verb) ??
+				commandRegistryEntries().find(([, d]) =>
+					d.aliases?.includes(verb),
+				)?.[1];
+			const available = (def?.resources ?? []).join(", ");
+			logger.error(
+				available
+					? `Missing resource for '${verb}'. Available resources: ${available}`
+					: `Missing argument for '${verb}'. Run 'c8ctl help ${verb}' for usage.`,
+				undefined,
+				{ code: "invalid-input" },
+			);
+			process.exit(1);
+		}
 		showVerbResources(verb);
 		process.exit(1);
 	}
@@ -906,7 +1018,10 @@ async function main() {
 
 	// Unknown command (plugin check was already done above)
 	logger.error(`Unknown command: ${verb}${resource ? ` ${resource}` : ""}`);
-	logger.info('Run "c8 help" for usage information', { essential: true });
+	logger.info('Run "c8 help" for usage information', {
+		essential: true,
+		stream: "stderr",
+	});
 	process.exit(1);
 }
 

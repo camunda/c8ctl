@@ -4686,17 +4686,21 @@ function throwIfStopIncomplete({
   // while an orphan lingers (#560).
   // Every other group that survived, so the unverified-identity error below
   // does not hide them or their own recovery step.
+  // Pidfile-only survivors (no start record proves ownership) are never
+  // signalled by a retry, so every incomplete-stop message names their PIDs
+  // and the manual recovery step.
+  const pidfileOnlySurvivors = (exclude) => {
+    const pidfileOnly = unverifiedPidfilePids.filter((pid) => !exclude.includes(pid));
+    if (pidfileOnly.length === 0) return '';
+    return ` Also still running: ${pidfileProcesses(pidfileOnly)} with no c8ctl start record proving ownership (${pidList(pidfileOnly)}); verify and stop them manually: ${manualKillCommand(pidfileOnly)}.${stalePidfileHint(cacheDir, pidfileOnly)}`;
+  };
   const otherSurvivors = (unverified) => {
     const verified = remainingPids.filter((pid) => !unverified.includes(pid));
-    const pidfileOnly = unverifiedPidfilePids.filter((pid) => !unverified.includes(pid));
     let text = '';
     if (verified.length > 0) {
       text += ` Also still running: ${verified.length} recorded cluster ${plural(verified.length, 'process', 'processes')} (${pidList(verified)}); ${retryStop}.`;
     }
-    if (pidfileOnly.length > 0) {
-      text += ` Also still running: ${pidfileProcesses(pidfileOnly)} with no c8ctl start record proving ownership (${pidList(pidfileOnly)}); verify and stop them manually: ${manualKillCommand(pidfileOnly)}.${stalePidfileHint(cacheDir, pidfileOnly)}`;
-    }
-    return text;
+    return text + pidfileOnlySurvivors(unverified);
   };
   if (remainingPids.length > 0) {
     const unverified = unverifiedMarkerPids(cacheDir, remainingPids, { includeUnsigned: psUnavailable });
@@ -4726,14 +4730,14 @@ function throwIfStopIncomplete({
     if (remainingPidfilePids.length === remainingPids.length) {
       throw new Error(
         `Stop incomplete: ${pidfileProcesses(remainingPidfilePids)} still running (${pidList(remainingPidfilePids)}). ` +
-          `The durable PID record was kept — ${retryStop}.${lastErrorMessage}${purgeHint()}`,
+          `The durable PID record was kept — ${retryStop}.${pidfileOnlySurvivors(remainingPids)}${lastErrorMessage}${purgeHint()}`,
       );
     }
     throw new Error(
       `Stop incomplete: ${remainingPids.length} recorded cluster process${
         remainingPids.length === 1 ? '' : 'es'
       } could not be confirmed stopped (PID${remainingPids.length === 1 ? '' : 's'}: ${remainingPids.join(', ')}). ` +
-        `The durable PID record was kept — ${retryStop}.`,
+        `The durable PID record was kept — ${retryStop}.${pidfileOnlySurvivors(remainingPids)}`,
     );
   }
   if (unverifiedPidfilePids.length > 0) {
@@ -5992,6 +5996,10 @@ export const commands = {
       let parsedLocal;
       try {
         parsedLocal = parseSecretsArgs(withForwardedYes(args.slice(1), ctx, command), command);
+        // Reject an invalid --c8-version up front, so the real run and the
+        // dry run fail alike with a clean error instead of a stack trace or
+        // a successful preview.
+        if (parsedLocal.version) validateVersionSpec(parsedLocal.version);
       } catch (error) {
         logger.error(errorMessage(error));
         process.exit(1);

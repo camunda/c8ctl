@@ -152,3 +152,39 @@ describe("an explicitly empty --dateField= is rejected", () => {
 		});
 	});
 });
+
+describe("incident request builders validate dateField", () => {
+	const builders = { listIncidentsRequest, searchIncidentsRequest } as const;
+	for (const [name, build] of Object.entries(builders)) {
+		for (const dateField of ["", " "]) {
+			test(`${name} rejects dateField=${JSON.stringify(dateField)}`, () => {
+				assert.throws(
+					() => build({ between: "2026-12-16..", dateField }, "t"),
+					(err: { code?: string; field?: string }) =>
+						err.code === "invalid-input" && err.field === "dateField",
+				);
+			});
+		}
+		for (const dateField of ["resolutionTime", "noSuchField"]) {
+			test(`${name} rejects unsupported dateField=${dateField}`, () => {
+				assert.throws(
+					() => build({ between: "2026-12-16..", dateField }, "t"),
+					(err: { code?: string; field?: string; message?: string }) =>
+						err.code === "invalid-input" &&
+						err.field === "dateField" &&
+						/creationTime/.test(err.message ?? ""),
+				);
+			});
+		}
+		test(`${name} accepts dateField=creationTime`, () => {
+			const { body } = build(
+				{ between: "2026-12-16..", dateField: "creationTime" },
+				"t",
+			);
+			assert.deepStrictEqual(Object.keys(body.filter ?? {}).sort(), [
+				"creationTime",
+				"tenantId",
+			]);
+		});
+	}
+});

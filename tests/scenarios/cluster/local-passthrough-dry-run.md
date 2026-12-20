@@ -29,6 +29,86 @@ c8 cluster physical-tenants --c8-version stable list --dry-run
 {"dryRun": true, "command": "cluster physical-tenants", "args": ["list"]}
 ```
 
+### secrets dry-run rejects an invalid --c8-version
+
+```sh
+c8 cluster secrets --c8-version '../x' list --dry-run
+```
+
+exit: 1
+
+```expect contains stderr
+Invalid version string: "../x"
+```
+
+```expect not-contains stderr
+    at 
+```
+
+```expect not-contains
+dryRun
+```
+
+### secrets rejects an invalid --c8-version
+
+```sh
+c8 cluster secrets --c8-version '../x' list
+```
+
+exit: 1
+
+```expect contains stderr
+Invalid version string: "../x"
+```
+
+```expect not-contains stderr
+    at 
+```
+
+```expect not-contains
+dryRun
+```
+
+### physical-tenants dry-run rejects an invalid --c8-version
+
+```sh
+c8 cluster physical-tenants --c8-version '../x' list --dry-run
+```
+
+exit: 1
+
+```expect contains stderr
+Invalid version string: "../x"
+```
+
+```expect not-contains stderr
+    at 
+```
+
+```expect not-contains
+dryRun
+```
+
+### physical-tenants rejects an invalid --c8-version
+
+```sh
+c8 cluster physical-tenants --c8-version '../x' list
+```
+
+exit: 1
+
+```expect contains stderr
+Invalid version string: "../x"
+```
+
+```expect not-contains stderr
+    at 
+```
+
+```expect not-contains
+dryRun
+```
+
 ### manual: a dry-run does not store the alias mapping
 
 ```sh

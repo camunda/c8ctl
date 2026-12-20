@@ -8,7 +8,7 @@
 
 import assert from "node:assert";
 import { describe, test } from "node:test";
-import { c8, parseJson } from "../utils/cli.ts";
+import { c8, c8WithOptions, parseJson } from "../utils/cli.ts";
 import { asRecord, getUrl } from "../utils/guards.ts";
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
@@ -169,7 +169,10 @@ describe("CLI behavioural: run", () => {
 	});
 
 	test("shows usage when path is missing", async () => {
-		const result = await c8("run");
+		const result = await c8WithOptions(
+			{ env: { C8CTL_OUTPUT_MODE: "text" } },
+			"run",
+		);
 		assert.strictEqual(result.status, 1);
 		assert.ok(result.stdout.includes("Usage: c8ctl run"));
 	});

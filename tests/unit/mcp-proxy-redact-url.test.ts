@@ -121,8 +121,19 @@ describe("mcp-proxy redacts cluster URL credentials and query tokens", () => {
 		"http:127.0.0.1:59999/custom?tok=SECRET",
 		"http:/bad host:59999/custom?tok=SECRET",
 		"HTTPS:bad host:59999/custom?tok=SECRET",
+		// Scheme-less addresses
+		"127.0.0.1:59999/x?tok=SECRET",
+		"host.example.com/x?tok=SECRET",
+		"[::1]:59999/x?tok=SECRET",
+		"127.0.0.1:59999/x#tok=SECRET",
+		"//u:SECRETPW@127.0.0.1:59999/x?tok=SECRET",
+		"127.0.0.1:59999/x?tok=@SECRET",
+		"127.0.0.1:59999/x#tok=@SECRET",
+		"//u:pw SECRETPW@127.0.0.1:59999/x?tok=SECRET",
+		"//u:SECRETPW?suffix@127.0.0.1:59999/x",
+		"//u:SECRETPW#suffix@127.0.0.1:59999/x",
 	]) {
-		test(`redacts query token in constructor-time config.hydrated (${address.slice(0, 14)})`, () => {
+		test(`redacts query token in constructor-time config.hydrated (${address.slice(0, 22)})`, () => {
 			dataDir = makeDataDir("text");
 			const secretTok = "hydratedTok5150";
 			const result = spawnSync(
@@ -137,18 +148,64 @@ describe("mcp-proxy redacts cluster URL credentials and query tokens", () => {
 						HOME: "/tmp/c8ctl-test-nonexistent-home",
 						C8CTL_DATA_DIR: dataDir,
 						CAMUNDA_BASE_URL: undefined,
-						CAMUNDA_REST_ADDRESS: address.replace("SECRET", secretTok),
+						CAMUNDA_REST_ADDRESS: address
+							.replace("SECRETPW", "hydratedPw4242")
+							.replace("SECRET", secretTok),
 						CAMUNDA_AUTH_STRATEGY: "NONE",
 					},
 				},
 			);
 			assert.strictEqual(result.error, undefined, String(result.error));
 			assert.match(result.stderr, /config\.hydrated/);
-			// Unparseable addresses are replaced whole by the fallback.
-			assert.match(result.stderr, /\?<redacted>|\(redacted URL\)/);
+			// Unparseable or ambiguous addresses are replaced whole.
+			assert.match(result.stderr, /\?<redacted>|\(redacted URL\)|"<redacted>"/);
 			assert.ok(!result.stdout.includes(secretTok), result.stdout);
 			assert.ok(!result.stderr.includes(secretTok), result.stderr);
+			assert.ok(!result.stderr.includes("hydratedPw4242"), result.stderr);
 		});
+	}
+
+	for (const outputMode of ["text", "json"] as const) {
+		for (const verbose of [false, true]) {
+			test(`redacts OAuth URL password and query token (${outputMode}${verbose ? ", --verbose" : ""})`, () => {
+				dataDir = makeDataDir(outputMode);
+				const secretPw = "oauthPw31337";
+				const secretTok = "oauthTok8086";
+				const result = spawnSync(
+					process.execPath,
+					[
+						"--experimental-strip-types",
+						CLI,
+						"mcp-proxy",
+						...(outputMode === "json" ? ["--json"] : []),
+						...(verbose ? ["--verbose"] : []),
+					],
+					{
+						encoding: "utf-8",
+						stdio: "pipe",
+						input: "",
+						timeout: DEFAULT_CLI_TIMEOUT,
+						env: {
+							...process.env,
+							HOME: "/tmp/c8ctl-test-nonexistent-home",
+							C8CTL_DATA_DIR: dataDir,
+							CAMUNDA_BASE_URL: undefined,
+							CAMUNDA_AUTH_STRATEGY: "OAUTH",
+							CAMUNDA_CLIENT_ID: "cid",
+							CAMUNDA_CLIENT_SECRET: "csecret",
+							CAMUNDA_OAUTH_URL: `http://u:${secretPw}@127.0.0.1:59997/token?k=${secretTok}`,
+							CAMUNDA_REST_ADDRESS: "http://127.0.0.1:59998",
+						},
+					},
+				);
+				assert.strictEqual(result.error, undefined, String(result.error));
+				assert.notStrictEqual(result.status, 0);
+				for (const secret of [secretPw, secretTok]) {
+					assert.ok(!result.stdout.includes(secret), result.stdout);
+					assert.ok(!result.stderr.includes(secret), result.stderr);
+				}
+			});
+		}
 	}
 
 	test("redacts query token in startup info line when proxy connects successfully", async () => {

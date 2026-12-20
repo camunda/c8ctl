@@ -39,9 +39,15 @@ import {
 	sortTableData,
 } from "../core/index.ts";
 import {
+	callOperationByName,
+	callOperationRequest,
+} from "../services/index.ts";
+import {
 	COMMAND_REGISTRY,
 	type CommandDef,
+	commandRegistryEntries,
 	type FlagDef,
+	type OperationCommandDef,
 	type PositionalDef,
 } from "./command-registry.ts";
 
@@ -927,4 +933,102 @@ export function defineServiceCommand<
 		},
 		binding.errorHints ? { errorHints: binding.errorHints } : {},
 	);
+}
+
+// ─── Operation commands (registry-declared) ────────────────────────────────
+
+/**
+ * The input of an operation command: its defaults, then each declared
+ * positional and flag that was given, under its operation input field
+ * (a flag with a parser gives the parsed value).
+ */
+export function operationInputOf(
+	def: OperationCommandDef,
+	flags: Readonly<Record<string, unknown>>,
+	args: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+	const input: Record<string, unknown> = { ...def.defaults };
+	for (const [name, field] of Object.entries(def.positionals ?? {})) {
+		if (args[name] !== undefined) input[field] = args[name];
+	}
+	for (const [name, mapping] of Object.entries(def.flags ?? {})) {
+		if (flags[name] === undefined) continue;
+		if (typeof mapping === "string") {
+			input[mapping] = flags[name];
+			continue;
+		}
+		const value = mapping.parse(flags[name]);
+		if (value !== undefined) input[mapping.field] = value;
+	}
+	return input;
+}
+
+/**
+ * The handler of a command declared with `resourceOperations` in the
+ * registry: builds the operation input from positionals and flags,
+ * previews it with `callOperationRequest` on `--dry-run`, else sends it
+ * with the generated service and renders the result.
+ */
+export function defineOperationCommand(
+	verb: keyof Registry,
+	resource: string,
+): AnyCommandHandler {
+	const entry: CommandDef = COMMAND_REGISTRY[verb];
+	const def = entry.resourceOperations?.[resource];
+	if (!def) {
+		throw new Error(
+			`${verb} ${resource} declares no operation in the registry`,
+		);
+	}
+	return defineCommand(verb, resource, async (ctx, flags, args) => {
+		const input = operationInputOf(def, { ...flags }, { ...args });
+		if (ctx.isDryRun) {
+			const { method, url, body } = callOperationRequest(
+				{ operation: def.operation, input },
+				ctx.tenantId,
+				{
+					restAddress: restBaseUrlForProfile(ctx.profile),
+					restAddressExact: restAddressExactForProfile(ctx.profile),
+				},
+			);
+			return {
+				kind: "dryRun",
+				info: {
+					dryRun: true,
+					command: def.dryRunCommand ?? `${verb} ${resource}`,
+					method,
+					url,
+					...(body !== undefined && { body }),
+				},
+			};
+		}
+		const result = await callOperationByName(
+			{ ...clusterInputOf(ctx), operation: def.operation, input },
+			{},
+		);
+		return def.render
+			? def.render(result, input)
+			: { kind: "get", data: result };
+	});
+}
+
+/**
+ * Dispatch entries (`verb:resource` → handler) for every command the
+ * registry backs with a generated operation.
+ */
+export function operationCommandEntries(): [string, AnyCommandHandler][] {
+	return commandRegistryEntries().flatMap(([verb, entry]) =>
+		isRegistryVerb(verb)
+			? Object.keys(entry.resourceOperations ?? {}).map(
+					(resource): [string, AnyCommandHandler] => [
+						`${verb}:${resource}`,
+						defineOperationCommand(verb, resource),
+					],
+				)
+			: [],
+	);
+}
+
+function isRegistryVerb(verb: string): verb is keyof Registry {
+	return Object.hasOwn(COMMAND_REGISTRY, verb);
 }

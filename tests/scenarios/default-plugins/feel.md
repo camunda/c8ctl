@@ -155,6 +155,9 @@ c8 feel bogus
 
 exit: 1
 
-```expect contains
+```expect contains stderr
 Unknown subcommand 'bogus'. Available: evaluate
+```
+
+```expect exact
 ```

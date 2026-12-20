@@ -332,6 +332,12 @@ export function buildNpmInvocation({
 }
 
 /**
+ * Captured npm output (e.g. a `--dry-run --json` report of a large tree)
+ * can exceed Node's 1 MiB default; past this, capture fails with ENOBUFS.
+ */
+const NPM_CAPTURE_MAX_BUFFER = 64 * 1024 * 1024;
+
+/**
  * Run npm through the platform-aware wrapper.
  */
 export function npm(options: NpmArgsWithOutput): { stdout: string };
@@ -357,6 +363,7 @@ export function npm({
 			return {
 				stdout: execSync(cmdLine, {
 					stdio: ["ignore", "pipe", "pipe"],
+					maxBuffer: NPM_CAPTURE_MAX_BUFFER,
 					encoding: "utf-8",
 					cwd,
 				}),
@@ -369,6 +376,7 @@ export function npm({
 		return {
 			stdout: execFileSync(command, resolvedArgs, {
 				stdio: ["ignore", "pipe", "pipe"],
+				maxBuffer: NPM_CAPTURE_MAX_BUFFER,
 				encoding: "utf-8",
 				shell: false,
 				cwd,

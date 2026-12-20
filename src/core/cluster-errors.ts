@@ -13,6 +13,7 @@ import { invalidConnection, withAbort } from "./client.ts";
 import { type C8ctlContext, cancelledError } from "./context.ts";
 import {
 	applyRedactionSpans,
+	credentialUrlSpan,
 	isSecretKeyName,
 	type RedactionSpan,
 	redactUrlsInText,
@@ -49,15 +50,16 @@ const CREDENTIALS_IN_URL = /URL that includes credentials/i;
 /** fetch's message for a request URL it cannot parse; it quotes the URL. */
 const UNPARSABLE_URL = /Failed to parse URL from|Invalid URL/i;
 
-const CREDENTIAL_URL = /\b[a-z][a-z0-9+.-]*:\/\/[\s\S]*@\S*/gi;
-
 /**
  * Redact every URL in free text that may carry userinfo. Fails closed: from
  * a scheme to the last `@` after it (and the rest of that token) is replaced,
  * so a raw `@` or space in a password cannot leave part of it visible.
  */
 export function redactCredentialUrls(text: string): string {
-	return text.replace(CREDENTIAL_URL, "(redacted URL)");
+	const span = credentialUrlSpan(text);
+	return span
+		? `${text.slice(0, span.start)}(redacted URL)${text.slice(span.end)}`
+		: text;
 }
 
 /**
@@ -70,14 +72,8 @@ export function redactSecretText(text: string): string {
 	// text and merged before any URL normalization, so rewriting a URL can
 	// never erase an assignment key (or vice versa) before its span is found.
 	const spans: RedactionSpan[] = [];
-	for (const m of text.matchAll(CREDENTIAL_URL)) {
-		const start = m.index ?? 0;
-		spans.push({
-			start,
-			end: start + m[0].length,
-			replacement: "(redacted URL)",
-		});
-	}
+	const url = credentialUrlSpan(text);
+	if (url) spans.push({ ...url, replacement: "(redacted URL)" });
 	spans.push(...secretAssignmentSpans(text));
 	return redactUrlsInText(applyRedactionSpans(text, spans));
 }

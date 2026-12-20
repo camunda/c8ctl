@@ -12,8 +12,6 @@ import {
 import {
 	awaitProcessInstance,
 	awaitProcessInstanceRequest,
-	cancelProcessInstance,
-	cancelProcessInstanceRequest,
 	createProcessInstance,
 	createProcessInstanceRequest,
 	getProcessInstance,
@@ -30,10 +28,6 @@ import {
 	modifyProcessInstancesRequest,
 	ProcessDefinitionKey,
 	type ProcessInstanceModificationInstruction,
-	resumeProcessInstance,
-	resumeProcessInstanceRequest,
-	suspendProcessInstance,
-	suspendProcessInstanceRequest,
 } from "../services/index.ts";
 import {
 	parseActivateFlag,
@@ -257,66 +251,6 @@ export const awaitProcessInstanceCommand = defineCommand(
 		logger.json(result);
 	},
 	{ errorHints: outcomeUnknownHints(CREATE_INSTANCE_OUTCOME_CHECK) },
-);
-
-/**
- * Cancel process instance
- */
-export const cancelProcessInstanceCommand = defineServiceCommand(
-	"cancel",
-	"process-instance",
-	{
-		toInput: (_flags, args) => ({ processInstanceKey: args.key }),
-		dryRun: {
-			command: "cancel process-instance",
-			request: cancelProcessInstanceRequest,
-		},
-		service: cancelProcessInstance,
-		render: ({ processInstanceKey }) => ({
-			kind: "success",
-			message: `Process instance ${processInstanceKey} cancelled`,
-		}),
-	},
-);
-
-/**
- * Suspend process instance
- */
-export const suspendProcessInstanceCommand = defineServiceCommand(
-	"suspend",
-	"process-instance",
-	{
-		toInput: (_flags, args) => ({ processInstanceKey: args.key }),
-		dryRun: {
-			command: "suspend process-instance",
-			request: suspendProcessInstanceRequest,
-		},
-		service: suspendProcessInstance,
-		render: ({ processInstanceKey }) => ({
-			kind: "success",
-			message: `Process instance ${processInstanceKey} suspended`,
-		}),
-	},
-);
-
-/**
- * Resume process instance
- */
-export const resumeProcessInstanceCommand = defineServiceCommand(
-	"resume",
-	"process-instance",
-	{
-		toInput: (_flags, args) => ({ processInstanceKey: args.key }),
-		dryRun: {
-			command: "resume process-instance",
-			request: resumeProcessInstanceRequest,
-		},
-		service: resumeProcessInstance,
-		render: ({ processInstanceKey }) => ({
-			kind: "success",
-			message: `Process instance ${processInstanceKey} resumed`,
-		}),
-	},
 );
 
 /** Run a flag-value parser, prefixing its error with the flag name. */

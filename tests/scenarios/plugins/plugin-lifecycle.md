@@ -206,6 +206,66 @@ c8 list plugin
 No c8ctl plugins installed
 ```
 
+### load a non-plugin by a relative path fails and cleans up
+
+A positional path is installed under the name in its package.json, so c8ctl
+refuses and removes that package, as for `--from`.
+
+```sh
+c8 load plugin ./plugins/not-a-plugin
+```
+
+exit: 1
+
+```expect contains stderr
+c8ctl-test-not-a-plugin is not a c8ctl plugin
+```
+
+```expect contains stderr
+It was not registered
+```
+
+### load a plugin by a relative path registers its package name
+
+```sh
+c8 load plugin ./plugins/plugin-depending-on-not-a-plugin
+```
+
+```expect contains
+Plugin loaded successfully
+```
+
+### The plugin is listed under its package name with an absolute file URL
+
+```sh
+c8 list plugin --json
+```
+
+```expect contains
+"Name": "c8ctl-plugin-test-depends-on-not-a-plugin"
+```
+
+```expect contains
+"Source": "file://{{*}}/plugins/plugin-depending-on-not-a-plugin"
+```
+
+### Unloading the plugin loaded by path
+
+```sh
+c8 unload plugin c8ctl-plugin-test-depends-on-not-a-plugin
+```
+
+```expect contains
+Plugin unloaded successfully [Key: c8ctl-plugin-test-depends-on-not-a-plugin]
+```
+
+### manual: load by an absolute path and sync from another directory
+
+Run `c8 load plugin "$PWD/plugins/js-plugin"` (on Windows, an absolute path
+such as `C:\fixtures\js-plugin`), then `cd` to another directory and run
+`c8 sync plugin`. The plugin is listed as `@c8ctl/sample-js-plugin` with a
+`file://` source, and sync reinstalls it without errors. Unload it afterwards.
+
 ### load --from a local directory
 
 ```sh
@@ -653,6 +713,21 @@ Check that:
   node_modules but not in the registry (limbo state)"; with `--force` it
   removes the plugin's directory and nothing else.
 
+### manual: a conflicting dependency spec keeps an unregistered plugin blocking
+
+Prepare an unregistered plugin B in `<dataDir>/plugins/node_modules/B` and two
+registered plugins that both depend on it: A1 with a tarball spec
+(`"B": "file:./B.tgz"`, which npm keeps B for) and A2 with a directory spec
+(`"B": "file:../B"`, which npm does not). Repeat with the two specs swapped
+between A1 and A2, so the store walk meets them in the other order.
+
+Check that, in both orders:
+
+- `c8 load plugin --from file://<other plugin>` fails with exit code 1 and
+  "Not modifying the plugin store: it holds unregistered plugin(s) B", and
+  `<dataDir>/plugins/node_modules` is unchanged (B, A1 and A2 still there).
+- Only then, with `--force`, it warns and loads.
+
 ### manual: forced removal keeps what other store packages need
 
 Prepare a registered plugin A whose `package.json` lists an unregistered plugin
@@ -669,3 +744,42 @@ Check that:
   plugin>` succeeds without `--force`, because npm keeps B for A.
 - With a source that does not name its package (an `https://…/x.tgz` tarball),
   B blocks again: the replaced plugin is unknown, so no dependency is exempt.
+
+### manual: npm's own plan overrides the dependency exemption
+
+Prepare the store from the previous scenario: a registered plugin A whose
+`package.json` lists the unregistered plugin B in `dependencies`, with B
+hoisted at `<dataDir>/plugins/node_modules/B`. The guard asks npm for a dry run
+of the operation; npm's plan, not the dependency model, decides whether B is
+safe.
+
+Check that:
+
+- A plan that keeps the hoisted B does not block: loading a plugin C whose
+  dependencies do not touch B (`c8 load plugin --from file://<C>`) succeeds
+  without `--force`, and B stays in `node_modules/B`.
+- A plan that removes or replaces the hoisted B blocks: load a plugin D that
+  depends on a different version of B than A's range allows, or on a
+  different package named B, so npm moves or replaces the hoisted copy.
+  `c8 load plugin --from file://<D>` fails with exit code 1 and
+  "Not modifying the plugin store: it holds unregistered plugin(s) B", and B
+  is unchanged. The same holds for `c8 upgrade plugin D` and
+  `c8 downgrade plugin D <version>` when the new version brings the conflict.
+- `--force` overrides it: `c8 load plugin --from file://<D> --force` warns
+  "Modifying the plugin store although it holds unregistered plugin(s) B
+  (--force)" and loads D.
+
+### manual: a TypeScript-only plugin loads from a directory but not from a tarball
+
+Prepare a plugin whose only manifest is `c8ctl-plugin.ts` (no
+`c8ctl-plugin.js`), with a command `hello`. Node.js cannot strip types from a
+file inside `node_modules`, so only a directory plugin may ship TypeScript.
+
+Check that:
+
+- `npm pack` the plugin and run `c8 load plugin --from file://<tarball>`: it
+  fails with exit code 1 and "<name> is not a c8ctl plugin: it needs a
+  c8ctl-plugin.js …" (a c8ctl-plugin.ts only loads from a plugin directory), and
+  `c8 list plugins` does not show it as installed.
+- `c8 load plugin --from file://<plugin directory>` succeeds, `c8 list plugins`
+  shows it, and `c8 hello` runs the plugin's command.

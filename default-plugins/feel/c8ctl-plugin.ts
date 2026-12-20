@@ -725,9 +725,11 @@ async function feelHandler(
 			: "c8ctl feel requires a subcommand.";
 		logger.info(`${lead} Available: ${validSubcommands.join(", ")}`, {
 			essential: true,
+			stream: "stderr",
 		});
 		logger.info("Run 'c8ctl feel --help' for full usage.", {
 			essential: true,
+			stream: "stderr",
 		});
 		process.exitCode = 1;
 		return;

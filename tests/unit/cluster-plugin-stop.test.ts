@@ -859,8 +859,14 @@ describe("Cluster Plugin – stopC8Run", () => {
 				);
 
 				assert.strictEqual(existsSync(stopStarted), true);
+				// The test spawned these processes, so after c8run's stop signals them
+				// they stay zombies until this process reaps them, and a zombie still
+				// answers `kill(pid, 0)`. Wait for the reap instead of asserting at once.
 				for (const pid of pids) {
-					assert.strictEqual(plugin.isPidAlive(pid), false);
+					assert.ok(
+						await pollUntil(async () => !plugin.isPidAlive(pid), 5000, 25),
+						`process ${pid} must be stopped`,
+					);
 				}
 				assert.strictEqual(plugin.readRunningClusterRecord(tempDir), null);
 			} finally {
@@ -2870,6 +2876,63 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 		} finally {
 			process.kill = originalKill;
 			for (const child of [unverifiedChild, verifiedChild, pidfileChild]) {
+				if (child.pid && plugin.isPidAlive(child.pid))
+					process.kill(child.pid, "SIGKILL");
+			}
+		}
+	});
+
+	test("stopC8Run retry message keeps manual recovery for a pidfile-only survivor", async () => {
+		const verifiedChild = spawn(process.execPath, ["-e", READY_THEN_IDLE], {
+			stdio: STARTED_STDIO,
+		});
+		// Tracked only by a c8run .process pidfile, with no start record.
+		const pidfileChild = spawn(process.execPath, ["-e", READY_THEN_IDLE], {
+			stdio: STARTED_STDIO,
+		});
+		const originalKill = process.kill;
+		try {
+			await Promise.all([
+				waitForChildStart(verifiedChild),
+				waitForChildStart(pidfileChild),
+			]);
+			assert.ok(verifiedChild.pid && pidfileChild.pid);
+			const pidfilePid = pidfileChild.pid;
+			const verifiedPid = verifiedChild.pid;
+			const versionDir = join(tempDir, "c8run-8.9", "c8run-8.9.5");
+			mkdirSync(versionDir, { recursive: true });
+			writeFileSync(join(versionDir, "camunda.process"), String(pidfilePid));
+			const verified = await liveSelfRecord({
+				pid: verifiedPid,
+				unverified: false,
+			});
+			plugin.writeRunningClusterRecord(tempDir, {
+				version: "8.9",
+				pids: [verifiedPid],
+				signatures: verified.signatures,
+			});
+			// The recorded PID refuses to die, so stop ends on a retry message.
+			process.kill = (pid: number, signal?: string | number) => {
+				if (Math.abs(pid) === verifiedPid && signal !== 0) return true;
+				return originalKill(pid, signal);
+			};
+			await assert.rejects(
+				plugin.stopC8Run({ cacheDir: tempDir, version: "8.9" }),
+				(error: Error) => {
+					assert.match(error.message, /Stop incomplete/);
+					assert.match(error.message, /c8ctl cluster stop/);
+					assert.match(
+						error.message,
+						new RegExp(
+							`Also still running: 1 c8run pidfile process with no c8ctl start record proving ownership \\(PID: ${pidfilePid}\\); verify and stop them manually: [^.]*\\b${pidfilePid}\\b`,
+						),
+					);
+					return true;
+				},
+			);
+		} finally {
+			process.kill = originalKill;
+			for (const child of [verifiedChild, pidfileChild]) {
 				if (child.pid && plugin.isPidAlive(child.pid))
 					process.kill(child.pid, "SIGKILL");
 			}
