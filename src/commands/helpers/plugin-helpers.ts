@@ -1532,21 +1532,19 @@ export function isUrlSource(source: string): boolean {
 		// parseNpmAliasSource first.
 		/^[^@/:\s]+@[^:/@\s]+:/.test(source) ||
 		source.startsWith("github:") ||
-		isNamedGitOrRemoteSpec(source)
+		isGitOrRemoteSpec(source)
 	);
 }
 
 /**
- * A named Git or remote spec (`foo@bar/foo`, `@s/alias@github:org/repo`,
- * `alias@https://host/p.tgz`), classified as npm does.
+ * A Git or remote spec, named or not (`user/foo-js`, `foo@bar/foo`,
+ * `@s/alias@github:org/repo`, `alias@https://host/p.tgz`), classified as
+ * npm does.
  */
-function isNamedGitOrRemoteSpec(source: string): boolean {
+function isGitOrRemoteSpec(source: string): boolean {
 	try {
 		const parsed = npa(source);
-		return (
-			Boolean(parsed.name) &&
-			(parsed.type === "git" || parsed.type === "remote")
-		);
+		return parsed.type === "git" || parsed.type === "remote";
 	} catch {
 		return false;
 	}

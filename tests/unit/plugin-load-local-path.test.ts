@@ -7,6 +7,7 @@
 import assert from "node:assert";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -319,5 +320,43 @@ describe("load plugin: positional source classification", () => {
 		assert.notStrictEqual(res.status, 0, res.output);
 		assert.doesNotMatch(res.output, /wrong-plugin/);
 		assert.deepStrictEqual(registeredNames(dataDir), []);
+	});
+});
+
+describe("downgrade plugin: unnamed Git shorthand source", () => {
+	test("pins the Git ref instead of installing <name>@<version> from the registry", {
+		skip: process.platform === "win32",
+	}, () => {
+		const root = mkdtempSync(join(tmpdir(), "c8ctl-git-shorthand-"));
+		try {
+			const dataDir = join(root, "data");
+			const bin = join(root, "bin");
+			mkdirSync(dataDir, { recursive: true });
+			mkdirSync(bin, { recursive: true });
+			writeFileSync(
+				join(dataDir, "plugins.json"),
+				JSON.stringify({
+					plugins: [{ name: "foo-js", source: "user/foo-js" }],
+				}),
+			);
+			const log = join(root, "npm-args.log");
+			const fakeNpm = join(bin, "npm");
+			writeFileSync(fakeNpm, `#!/bin/sh\necho "$@" >> "${log}"\nexit 1\n`);
+			chmodSync(fakeNpm, 0o755);
+			runWithEnv(
+				{ PATH: `${bin}:${process.env.PATH ?? ""}` },
+				dataDir,
+				root,
+				"downgrade",
+				"plugin",
+				"foo-js",
+				"1.0.0",
+			);
+			const calls = existsSync(log) ? readFileSync(log, "utf-8") : "";
+			assert.match(calls, /user\/foo-js#1\.0\.0/);
+			assert.doesNotMatch(calls, /(^|\s)foo-js@1\.0\.0/);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 });
