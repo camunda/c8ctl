@@ -955,6 +955,7 @@ describe("a stack frame under node_modules/@scope is not a credential", () => {
 			const input = `file:///tmp/node_modules/@scope/x.js;${url}`;
 			assert.ok(!redactText(input).includes(SECRET), redactText(input));
 			const err = redactError(new Error(input));
+			assert.ok(err instanceof Error);
 			assert.ok(!String(err.message).includes(SECRET), err.message);
 		}
 	});
@@ -1000,6 +1001,7 @@ describe("a stack frame under node_modules/@scope is not a credential", () => {
 			assert.ok(!redactText(input).includes("CANARY"), input);
 			const err = new Error(`boom ${input}`);
 			const red = redactError(err);
+			assert.ok(red instanceof Error);
 			assert.ok(!red.message.includes("CANARY"), red.message);
 			assert.ok(!String(red.stack).includes("CANARY"), String(red.stack));
 		}
@@ -1010,6 +1012,7 @@ describe("a stack frame under node_modules/@scope is not a credential", () => {
 			const input = `file://u:123${sep}CANARY@host/x`;
 			assert.ok(!redactText(input).includes("CANARY"), input);
 			const red = redactError(new Error(`boom ${input}`));
+			assert.ok(red instanceof Error);
 			assert.ok(!red.message.includes("CANARY"), red.message);
 			assert.ok(!String(red.stack).includes("CANARY"), String(red.stack));
 		}
@@ -1045,6 +1048,7 @@ describe("a stack frame under node_modules/@scope is not a credential", () => {
 		]) {
 			assert.ok(!redactText(input).includes("CANARYN"), input);
 			const err = redactError(new Error(input));
+			assert.ok(err instanceof Error);
 			assert.ok(!String(err.message).includes("CANARYN"), err.message);
 			assert.ok(!String(err.stack).includes("CANARYN"), err.stack);
 		}
