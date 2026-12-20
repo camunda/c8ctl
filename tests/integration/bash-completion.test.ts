@@ -485,6 +485,18 @@ printf '%s\\n' "\${COMPREPLY[@]}"`,
 		});
 	}
 
+	test("a 20 KB inline --body value does not stall completion", async () => {
+		const body = `{"a":"${"x".repeat(20000)}"}`;
+		const started = Date.now();
+		const offered = await bashComplete(
+			["--profile=demo", "help", "--body", body],
+			"",
+			`c8ctl --profile=demo help --body ${body} `,
+		);
+		assert.ok(Date.now() - started < 3000, "completes quickly");
+		assert.ok(Array.isArray(offered));
+	});
+
 	test("c8ctl cluster-api process-instance --body <TAB> offers no operation name", async () => {
 		const operations = await bashComplete(["cluster-api", "process-instance"]);
 		assert.ok(operations.length > 0, "operations are offered without --body");

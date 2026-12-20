@@ -534,21 +534,20 @@ _c8ctl_completions() {
   local -a joined=()
   # Glue only words that touch in COMP_LINE: \`--profile= help\` keeps
   # \`help\` a word of its own. COMP_LINE may hold a preceding command
-  # (\`echo foo; c8ctl ...\`), so first find the last offset from which
-  # every COMP_WORDS entry lines up; without one, glue every piece.
-  local j k glue=0 jcword=0 pos=0 start=-1 rest trimmed adjacent track=0
+  # (\`echo foo; c8ctl ...\`), so find where COMP_WORDS starts by peeling
+  # the words off the end of COMP_LINE (one pass, no per-character scan);
+  # if they do not line up, glue every piece.
+  local j k glue=0 jcword=0 pos=0 start=-1 rest trimmed adjacent track=0 n
   if [[ -n \${COMP_LINE+x} ]]; then
-    for (( k = 0; k <= \${#COMP_LINE}; k++ )); do
-      [[ \${COMP_LINE:k:\${#COMP_WORDS[0]}} == "\${COMP_WORDS[0]}" ]] || continue
-      pos=$k
-      for (( j = 0; j < \${#COMP_WORDS[@]}; j++ )); do
-        rest="\${COMP_LINE:pos}"
-        trimmed="\${rest#"\${rest%%[![:space:]]*}"}"
-        [[ \${trimmed:0:\${#COMP_WORDS[j]}} == "\${COMP_WORDS[j]}" ]] || break
-        pos=$(( pos + \${#rest} - \${#trimmed} + \${#COMP_WORDS[j]} ))
-      done
-      (( j == \${#COMP_WORDS[@]} )) && start=$k
+    rest="\${COMP_LINE}"
+    for (( j = \${#COMP_WORDS[@]} - 1; j >= 0; j-- )); do
+      rest="\${rest%"\${rest##*[![:space:]]}"}"
+      n=\${#COMP_WORDS[j]}
+      (( n <= \${#rest} )) || break
+      [[ "\${rest:\${#rest}-n}" == "\${COMP_WORDS[j]}" ]] || break
+      rest="\${rest:0:\${#rest}-n}"
     done
+    (( j < 0 )) && start=\${#rest}
   fi
   (( start >= 0 )) && track=1 && pos=$start
   for (( j = 0; j < \${#COMP_WORDS[@]}; j++ )); do
