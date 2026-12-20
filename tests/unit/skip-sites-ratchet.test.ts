@@ -320,7 +320,7 @@ describe("skip-count ratchet", () => {
 		);
 	});
 
-	test("counts skips through aliased runner imports, not in regexes or strings (#1435)", () => {
+	test("counts skips through aliased runner imports, not in regexes or strings", () => {
 		assert.strictEqual(
 			countSkipSites(
 				[
