@@ -339,6 +339,20 @@ describe("skip-count ratchet", () => {
 		);
 	});
 
+	test("counts parenthesized computed skip/todo keys and member access", () => {
+		assert.strictEqual(
+			countSkipSites(
+				[
+					'test("a", { [("skip")]: true }, fn);',
+					'test("b", { [(("todo"))]: true }, fn);',
+					'test[("skip")]("c", fn);',
+					'it[(("todo") as string)]("d", fn);',
+				].join("\n"),
+			),
+			4,
+		);
+	});
+
 	test("no skip sites outside the allow-list", () => {
 		const offenders = Object.keys(counts)
 			.filter((file) => !(file in ALLOWED))

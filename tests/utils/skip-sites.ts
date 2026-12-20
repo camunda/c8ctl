@@ -282,13 +282,14 @@ function callResultFlowsToCall(call: ts.CallExpression): boolean {
 
 function optionPropertyName(name: ts.PropertyName): string | undefined {
 	if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) return name.text;
-	if (
-		ts.isComputedPropertyName(name) &&
-		ts.isStringLiteralLike(name.expression)
-	) {
-		return name.expression.text;
-	}
+	if (ts.isComputedPropertyName(name)) return literalText(name.expression);
 	return undefined;
+}
+
+/** The text of a string literal, ignoring parentheses and type wrappers. */
+function literalText(expression: ts.Expression): string | undefined {
+	const inner = unwrappedExpression(expression);
+	return ts.isStringLiteralLike(inner) ? inner.text : undefined;
 }
 
 /**
@@ -375,9 +376,7 @@ export function countSkipSites(
 		) {
 			const name = ts.isPropertyAccessExpression(node)
 				? node.name.text
-				: ts.isStringLiteralLike(node.argumentExpression)
-					? node.argumentExpression.text
-					: undefined;
+				: literalText(node.argumentExpression);
 			if ((name === "skip" || name === "todo") && !isOptionValue(node, trusted))
 				n++;
 		} else if (

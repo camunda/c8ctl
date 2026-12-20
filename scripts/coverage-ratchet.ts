@@ -69,6 +69,8 @@ if (fromIndex >= 0) {
 			"./tests/utils/isolate-user-data-dir.ts",
 			"--import",
 			"./tests/utils/in-process-coverage.ts",
+			"--import",
+			"./tests/utils/file-timeout.ts",
 			"--test",
 			"--experimental-test-coverage",
 			"--test-coverage-include=src/**",
