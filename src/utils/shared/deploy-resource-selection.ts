@@ -585,32 +585,69 @@ function hasRangeGroup(glob: string): boolean {
 }
 
 /**
+ * The segments of a reach glob as the native matcher walks them: empty
+ * (`a//b`) and `.` (`a/./b`) segments are dropped and a `..` segment
+ * removes the one before it, as the matcher collapses them (a brace
+ * alternative can spell `..`: `{.,}.` yields `..`). Returns null when a
+ * `..` can't be collapsed exactly (first, or after `**` or another `..`),
+ * so callers fall back to their conservative answer.
+ */
+function reachSegments(glob: string): string[] | null {
+	const out: string[] = [];
+	for (const seg of glob.split("/")) {
+		if (seg === "" || seg === ".") continue;
+		if (seg === "..") {
+			const prev = out[out.length - 1];
+			if (prev === undefined || prev === "**") return null;
+			out.pop();
+			continue;
+		}
+		out.push(seg);
+	}
+	return out;
+}
+
+/**
+ * How the native matcher matches one segment of a native alternative,
+ * counting only certain matches: a segment that would expand further
+ * matches nothing, so it never proves a folder holds a selected file.
+ */
+function nativeSegmentProvablyMatches(name: string, seg: string): boolean {
+	const again = nativeBraceExpand(seg);
+	if (again.length !== 1 || again[0] !== seg) return false;
+	return matchesGlob(name, seg);
+}
+
+/**
  * Whether a brace-expanded glob could match a path strictly below the
- * folder `dirSegments`.
+ * folder `dirSegments`. With `proof` (for {@link provablyReachesBelow}),
+ * a segment the matcher would expand again proves nothing, and a split
+ * group or an uncollapsible `..` answers false instead of true.
  */
 function globReachesBelow(
 	dirSegments: readonly string[],
 	{ glob, native }: ReachGlob,
+	proof = false,
 ): boolean {
-	return (
-		// A group that still spans a `/` (an extglob such as `@(a/b|c)`)
-		// can't be checked segment by segment: assume it can reach.
-		hasSplitGroup(glob) ||
-		// A native alternative keeps range groups (`{1..3}`) as written;
-		// the matcher expands them over the whole pattern, where a range
-		// can yield an empty or separator alternative and a literal range
-		// text can select a folder. Segment checks can't follow that, so
-		// assume it can reach (fail open toward traversal, never prune).
-		(native && hasRangeGroup(glob)) ||
-		// Empty (`a//b`) and `.` (`a/./b`) segments are dropped, as the
-		// native matcher collapses them. Dropping more than the matcher
-		// does only makes the answer more conservative.
-		globCouldMatchBelow(
-			dirSegments,
-			glob.split("/").filter((seg) => seg !== "" && seg !== "."),
-			native ? nativeSegmentMatches : globSegmentMatches,
-		)
-	);
+	// A group that still spans a `/` (an extglob such as `@(a/b|c)`)
+	// can't be checked segment by segment: assume it can reach.
+	if (hasSplitGroup(glob)) return !proof;
+	// A native alternative keeps range groups (`{1..3}`) as written;
+	// the matcher expands them over the whole pattern, where a range
+	// can yield an empty or separator alternative and a literal range
+	// text can select a folder. Segment checks can't follow that, so
+	// assume it can reach (fail open toward traversal, never prune). A
+	// range may select the folder, so it counts as proof too: an unreadable
+	// folder selection may use fails rather than being skipped.
+	if (native && hasRangeGroup(glob)) return true;
+	const segments = reachSegments(glob);
+	if (segments === null) return !proof;
+	const match = native
+		? proof
+			? nativeSegmentProvablyMatches
+			: nativeSegmentMatches
+		: globSegmentMatches;
+	return globCouldMatchBelow(dirSegments, segments, match);
 }
 
 /**
@@ -625,7 +662,7 @@ function provablyReachesBelow(
 ): boolean {
 	const { glob } = reach;
 	const start = splitGroupStart(glob);
-	if (start === -1) return globReachesBelow(dirSegments, reach);
+	if (start === -1) return globReachesBelow(dirSegments, reach, true);
 	// The native matcher also takes a group it can't parse (a literal or
 	// unclosed brace, `@(a` split by a `/`) as literal text, so a folder
 	// whose names spell the glob's segments literally is reached too:

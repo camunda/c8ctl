@@ -339,3 +339,21 @@ describe("deployResources: unreadable folders outside an ambiguous group", {
 		});
 	}
 });
+
+describe("deployResources: brace alternatives the matcher collapses or can't prove", () => {
+	test("a `..` spelled by a brace alternative is collapsed, not pruned", () => {
+		const pattern = "[{}]/resources/{.,}./inner/main.bpmn";
+		const selector = compileDeployResources([pattern]);
+		assert.ok(selector.selects("{/inner/main.bpmn"));
+		assert.ok(selector.couldSelectUnder("{"));
+		assert.ok(selector.couldSelectUnder("{/inner"));
+	});
+
+	test("an assumed segment match keeps traversal but proves nothing", () => {
+		const pattern = "resources/[-{{},a,b}]a,b}/main.bpmn";
+		const selector = compileDeployResources([pattern]);
+		assert.ok(!selector.selects("resources/locked/main.bpmn"));
+		assert.ok(selector.couldSelectUnder("resources/locked"));
+		assert.ok(!selector.provablySelectsUnder("resources/locked"));
+	});
+});
