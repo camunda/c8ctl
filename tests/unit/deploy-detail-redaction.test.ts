@@ -114,6 +114,16 @@ describe("deploy prints a rejection detail without credentials in full", () => {
 			assert.match(out, /ERROR: Missing job type/);
 			assert.match(out, /invalid recipient ops@example\.com/);
 			assert.match(out, /service-tasks\//);
+			if (mode === "--json") {
+				// The structured error record carries the full, unformatted detail.
+				const records = result.stderr
+					.split("\n")
+					.filter((line) => line.trim().startsWith("{"))
+					.map((line) => JSON.parse(line));
+				const error = records.find((r) => r.status === "error");
+				assert.ok(error, result.stderr);
+				assert.equal(error.problem?.detail, DETAIL);
+			}
 			if (mode === "--verbose") {
 				// The verbose path rethrows: full, unformatted detail and a stack.
 				assert.ok(result.stderr.includes(DETAIL), result.stderr);
