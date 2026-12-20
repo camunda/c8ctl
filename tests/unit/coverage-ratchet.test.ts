@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { compareCoverage, parseLcov } from "../utils/coverage-ratchet.ts";
 
 describe("coverage ratchet helpers", () => {
@@ -133,7 +134,9 @@ describe("in-process coverage preload", () => {
 					"process.stdout.write(child.stdout.toString());",
 				].join("\n"),
 			);
-			const preload = resolve("tests/utils/in-process-coverage.ts");
+			const preload = pathToFileURL(
+				resolve("tests/utils/in-process-coverage.ts"),
+			).href;
 			const result = spawnSync(
 				process.execPath,
 				["--experimental-strip-types", "--import", preload, script],
