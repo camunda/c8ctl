@@ -545,6 +545,13 @@ _c8ctl_completions() {
   words=("\${joined[@]}")
   cword=\${jcword}
 
+  # The current word is an option's value (\`--output=te<TAB>\`): offer
+  # files for it, never verbs, topics or resources.
+  if [[ \${words[cword]} == -*=* ]]; then
+    COMPREPLY=( $(compgen -f -- "\${cur}") )
+    return
+  fi
+
   # Commands (verbs)
   local verbs="${verbsStr}"
   

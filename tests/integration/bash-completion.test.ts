@@ -313,7 +313,10 @@ echo "\${COMPREPLY[@]}"
 
 describe("Bash completion: help context", () => {
 	/** What the sourced script offers for `c8ctl <words> <TAB>`. */
-	async function bashComplete(words: string[]): Promise<string[]> {
+	async function bashComplete(
+		words: string[],
+		current = "",
+	): Promise<string[]> {
 		const script = await asyncSpawn(
 			"node",
 			["--experimental-strip-types", "src/index.ts", "completion", "bash"],
@@ -325,7 +328,7 @@ describe("Bash completion: help context", () => {
 			"--noprofile",
 			"-c",
 			`${script.stdout}
-COMP_WORDS=(c8ctl ${quoted} '')
+COMP_WORDS=(c8ctl ${quoted} '${current}')
 COMP_CWORD=${words.length + 1}
 _c8ctl_completions
 printf '%s\\n' "\${COMPREPLY[@]}"`,
@@ -454,6 +457,15 @@ printf '%s\\n' "\${COMPREPLY[@]}"`,
 		for (const word of ["process-instance", "pi"])
 			assert.ok(!offered.includes(word), `offers ${word}`);
 	});
+
+	for (const option of ["--profile", "--output"]) {
+		for (const current of ["", "li"]) {
+			test(`c8ctl help ${option}=${current}<TAB> offers no topic for the option value`, async () => {
+				const offered = await bashComplete(["help", option, "="], current);
+				assert.ok(!offered.includes("list"), "offers list");
+			});
+		}
+	}
 
 	test("c8ctl help list <TAB> offers list's resources", async () => {
 		const offered = await bashComplete(["help", "list"]);
