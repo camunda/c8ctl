@@ -316,6 +316,7 @@ describe("Bash completion: help context", () => {
 	async function bashComplete(
 		words: string[],
 		current = "",
+		line?: string,
 	): Promise<string[]> {
 		const script = await asyncSpawn(
 			"node",
@@ -328,7 +329,7 @@ describe("Bash completion: help context", () => {
 			"--noprofile",
 			"-c",
 			`${script.stdout}
-COMP_WORDS=(c8ctl ${quoted} '${current}')
+${line === undefined ? "" : `COMP_LINE='${line}'\n`}COMP_WORDS=(c8ctl ${quoted} '${current}')
 COMP_CWORD=${words.length + 1}
 _c8ctl_completions
 printf '%s\\n' "\${COMPREPLY[@]}"`,
@@ -432,7 +433,26 @@ printf '%s\\n' "\${COMPREPLY[@]}"`,
 		test(`${line}<TAB> rejoins a Modeler profile split at = and :`, async () => {
 			const expected = await queryComplete(line);
 			assert.ok(expected.length > 0, "the query offers candidates");
-			assert.deepStrictEqual(await bashComplete([...words]), expected);
+			assert.deepStrictEqual(
+				await bashComplete([...words], "", line),
+				expected,
+			);
+		});
+	}
+
+	// An assignment value ending in `=` or `:` followed by a space must
+	// not swallow the next word.
+	for (const [line, words] of [
+		["c8ctl --profile= help ", ["--profile", "=", "help"]],
+		[
+			"c8ctl --profile=modeler: help ",
+			["--profile", "=", "modeler", ":", "help"],
+		],
+	] as const) {
+		test(`${line}<TAB> offers help topics`, async () => {
+			const offered = await bashComplete([...words], "", line);
+			assert.ok(offered.includes("list"), "offers list");
+			assert.ok(offered.includes("cluster"), "offers cluster");
 		});
 	}
 

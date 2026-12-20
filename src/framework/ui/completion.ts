@@ -532,9 +532,18 @@ _c8ctl_completions() {
   # arrives as \`--profile\`, \`=\`, \`modeler\`, \`:\`, \`demo\`. Rejoin
   # the pieces so each option and its value are one word, as in zsh.
   local -a joined=()
-  local j glue=0 jcword=0
+  # Glue only words that touch in COMP_LINE: \`--profile= help\` keeps
+  # \`help\` a word of its own.
+  local j glue=0 jcword=0 pos=0 rest trimmed adjacent
   for (( j = 0; j < \${#COMP_WORDS[@]}; j++ )); do
-    if (( j > 0 )) && { (( glue )) || [[ \${COMP_WORDS[j]} == [=:]* ]]; }; then
+    adjacent=1
+    if [[ -n \${COMP_LINE+x} ]]; then
+      rest="\${COMP_LINE:pos}"
+      trimmed="\${rest#"\${rest%%[![:space:]]*}"}"
+      (( \${#trimmed} != \${#rest} )) && adjacent=0
+      pos=$(( pos + \${#rest} - \${#trimmed} + \${#COMP_WORDS[j]} ))
+    fi
+    if (( j > 0 && adjacent )) && { (( glue )) || [[ \${COMP_WORDS[j]} == [=:]* ]]; }; then
       joined[\${#joined[@]}-1]+="\${COMP_WORDS[j]}"
     else
       joined+=("\${COMP_WORDS[j]}")
