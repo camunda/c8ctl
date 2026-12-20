@@ -1,5 +1,5 @@
 /**
- * `load plugin <local path>` (#1454): npm installs the package under the
+ * `load plugin <local path>`: npm installs the package under the
  * name in its package.json, so c8ctl checks and registers that package,
  * and cleans a refused one out of the plugin store.
  */
@@ -72,7 +72,7 @@ function registeredNames(dataDir: string): string[] {
 	return (parsed.plugins ?? []).map((p: { name: string }) => p.name);
 }
 
-describe("load plugin <local path> (#1454)", () => {
+describe("load plugin <local path>", () => {
 	let root: string;
 	let dataDir: string;
 

@@ -155,7 +155,7 @@ export const loadPluginCommand = defineCommand(
 					["install", packageName],
 				);
 				// npm installs an unnamed source under the name in its package.json,
-				// so find that package afterwards, as for --from (#1454).
+				// so find that package afterwards, as for --from.
 				const existingPluginNames =
 					named === null ? getInstalledPluginNames(pluginsDir) : undefined;
 				logger.info(`Loading plugin: ${packageName}...`);
@@ -171,8 +171,15 @@ export const loadPluginCommand = defineCommand(
 				});
 
 				if (named === null && existingPluginNames) {
+					// A local path is matched and recorded as an absolute file URL,
+					// the form --from takes: npm's lockfile records it as `file:`,
+					// a Windows path like C:\\x would otherwise read as a URL scheme,
+					// and sync then works from any directory.
+					const source = isLocalSourcePath(packageName)
+						? pathToFileURL(resolve(packageName)).href
+						: packageName;
 					pluginName = extractPackageNameFromUrl(
-						packageName,
+						source,
 						pluginsDir,
 						existingPluginNames,
 					);
@@ -181,11 +188,7 @@ export const loadPluginCommand = defineCommand(
 							`Could not determine which package npm installed for ${packageName}. Use "c8 load plugin --from <url>"`,
 						);
 					}
-					// A local path is recorded as an absolute file URL, the form
-					// --from takes, so sync works from any directory.
-					pluginSource = isLocalSourcePath(packageName)
-						? pathToFileURL(resolve(packageName)).href
-						: packageName;
+					pluginSource = source;
 				} else {
 					pluginName = packageName;
 					pluginSource = packageName;
