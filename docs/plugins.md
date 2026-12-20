@@ -29,7 +29,13 @@ Generate a new plugin project from a TypeScript template:
 c8 init plugin my-plugin
 ```
 
-This creates a project directory with all necessary files, build configuration, and an `AGENTS.md` guide for autonomous plugin implementation.
+Add `--js` for a JavaScript plugin with no build step (`// @ts-check`):
+
+```bash
+c8 init plugin my-plugin --js
+```
+
+This creates a project directory with all necessary files, build configuration, and an `AGENTS.md` guide for autonomous plugin implementation. The project pins `@camunda8/cli` and `engines.c8ctl` to the c8ctl that created it, and `npm run typecheck` checks your SDK calls against the SDK that c8ctl ships.
 
 ## Install a plugin
 

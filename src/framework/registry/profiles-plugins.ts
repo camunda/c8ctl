@@ -170,7 +170,8 @@ export const PROFILE_PLUGIN_COMMANDS = {
 	},
 
 	init: {
-		description: "Create a new plugin from TypeScript template",
+		description:
+			"Create a new plugin from the TypeScript or JavaScript template",
 		mutating: false,
 		requiresResource: true,
 		helpExamples: [
@@ -178,9 +179,20 @@ export const PROFILE_PLUGIN_COMMANDS = {
 				command: "c8ctl init plugin my-plugin",
 				description: "Create new plugin from template (c8ctl-plugin-my-plugin)",
 			},
+			{
+				command: "c8ctl init plugin my-plugin --js",
+				description:
+					"Create a JavaScript plugin type-checked with // @ts-check",
+			},
 		],
 		resources: ["plugin"],
-		flags: {},
+		flags: {
+			js: {
+				type: "boolean",
+				description:
+					"Scaffold a JavaScript plugin (// @ts-check, no build step) instead of TypeScript",
+			},
+		},
 		resourcePositionals: {
 			plugin: [
 				{ name: "name", required: false },

@@ -181,6 +181,12 @@ jobs:
       - name: Build dist
         run: npm run build:dist
 
+      # Packs c8ctl, installs the tarball into a temporary consumer and
+      # type-checks both `init plugin` scaffolds plus a correct and a wrong SDK
+      # call through `c8ctl.createClient()` (#1587).
+      - name: Check packed plugin type surface
+        run: npm run check:plugin-types
+
       - name: Upload dist
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
