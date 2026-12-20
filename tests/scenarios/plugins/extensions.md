@@ -570,14 +570,21 @@ http://127.0.0.1:47123/api
 HIJACKED
 ```
 
-### list --json keeps the stored value
+### list --json shows the URL without the escape sequence
+
+A dropped terminal sequence may itself carry a credential (an OSC 8
+hyperlink target), so `--json` shows the sanitized value, not the stored one.
 
 ```sh
 c8 extension list --json
 ```
 
 ```expect contains
-]0;HIJACKED
+http://127.0.0.1:47123/api
+```
+
+```expect not-contains
+HIJACKED
 ```
 
 ### remove the esc extension

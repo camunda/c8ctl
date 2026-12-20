@@ -27,7 +27,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { C8ctlError } from "../../src/core/index.ts";
+import {
+	C8ctlError,
+	redactRequestUrl as redactUrl,
+	redactText as redactUrls,
+} from "../../src/core/index.ts";
 import {
 	specOperations,
 	specServerUrl,
@@ -42,7 +46,6 @@ import {
 	resolveExtensionCall,
 	setExtensionEndpoint,
 } from "../../src/services/extensions.ts";
-import { redactUrl, redactUrls } from "../../src/services/raw-request.ts";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
 
@@ -1908,6 +1911,22 @@ describe("extension lifecycle through the CLI", () => {
 		);
 		await ok("billing", "invoices", "search");
 		assert.strictEqual(requests[0]?.url, "/api/invoices");
+	});
+
+	test("list --json never restores a credential in a dropped terminal sequence", async () => {
+		const link = `\u001b]8;;https://u:CANARY@other.example/\u0007x\u001b]8;;\u0007`;
+		const added = await run(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			FIXTURE,
+			"--base-url",
+			`http://127.0.0.1:${port}/api${link}`,
+		);
+		if (added.status !== 0) return; // rejected at add time: nothing stored
+		const listed = await ok("extension", "list", "--json");
+		assert.ok(!listed.stdout.includes("CANARY"), listed.stdout);
 	});
 
 	test("remove deletes the cache and the commands", async () => {

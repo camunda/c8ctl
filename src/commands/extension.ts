@@ -16,8 +16,11 @@ import {
 	c8ctl,
 	getLogger,
 	handleCommandError,
+	isRecord,
 	type Logger,
 	parseHeaderFlags,
+	redactRequestUrl,
+	redactText,
 } from "../core/index.ts";
 import {
 	type CommandContext,
@@ -38,8 +41,6 @@ import {
 	type ExtensionSummary,
 	type InstalledExtension,
 	listExtensions,
-	redactUrl,
-	redactUrls,
 	removeExtension,
 	resolveExtensionCall,
 	setExtensionEndpoint,
@@ -73,7 +74,7 @@ export function specSourceOf(spec: string, cwd: string): ExtensionSpecSource {
 	}
 	throw new C8ctlError(
 		"invalid-input",
-		`--spec ${redactUrl(sanitizeTerminalText(spec))} is neither an http(s) URL, an existing file, nor a root-relative path (/…) on the profile's host.`,
+		`--spec ${redactRequestUrl(spec)} is neither an http(s) URL, an existing file, nor a root-relative path (/…) on the profile's host.`,
 		{ field: "spec" },
 	);
 }
@@ -101,8 +102,11 @@ export const extensionAddCommand = defineCommand(
 					dryRun: true,
 					command: "extension add",
 					name: args.name,
-					spec: "url" in source ? { url: redactUrl(source.url) } : source,
-					...(flags["base-url"] && { baseUrl: redactUrl(flags["base-url"]) }),
+					spec:
+						"url" in source ? { url: redactRequestUrl(source.url) } : source,
+					...(flags["base-url"] && {
+						baseUrl: redactRequestUrl(flags["base-url"]),
+					}),
 					...(profile && { profile }),
 				},
 			};
@@ -134,18 +138,54 @@ const URL_FIELDS = new Set(["spec", "baseUrl", "endpoint"]);
 
 /**
  * `summary` with every credential masked: a URL field as a single value
- * (`redactUrl`, which fails closed on whitespace in the userinfo), every
- * other string as free text (`redactUrls`).
+ * (`redactRequestUrl`, which fails closed on whitespace in the userinfo), every
+ * other string as free text (`redactText`).
  */
-function redactSummary(summary: ExtensionSummary): ExtensionSummary {
+function safeSummary(summary: ExtensionSummary): ExtensionSummary {
 	return JSON.parse(
 		JSON.stringify(summary, (k, v: unknown) =>
 			typeof v !== "string"
 				? v
 				: URL_FIELDS.has(k) && /^[a-z][a-z0-9+.-]*:\/\//i.test(v)
-					? redactUrl(v)
-					: redactUrls(v),
+					? redactRequestUrl(v)
+					: redactText(v),
 		),
+	);
+}
+
+/**
+ * `summary` for `--json`: a string that is unchanged by sanitizing and
+ * redaction keeps its stored value; any other string is shown sanitized and
+ * redacted, never restored, since a terminal sequence the sanitizer dropped
+ * may itself carry a credential (an OSC 8 hyperlink target).
+ */
+function jsonSummary(summary: ExtensionSummary): ExtensionSummary {
+	const keep = (
+		raw: unknown,
+		redacted: unknown,
+		stripped: unknown,
+	): unknown => {
+		if (typeof raw === "string")
+			return redacted === stripped && stripped === raw ? raw : redacted;
+		if (
+			Array.isArray(raw) &&
+			Array.isArray(redacted) &&
+			Array.isArray(stripped)
+		)
+			return raw.map((v, i) => keep(v, redacted[i], stripped[i]));
+		if (isRecord(raw) && isRecord(redacted) && isRecord(stripped))
+			return Object.fromEntries(
+				Object.keys(redacted).map((k) => [
+					k,
+					keep(raw[k], redacted[k], stripped[k]),
+				]),
+			);
+		return redacted;
+	};
+	const raw: unknown = JSON.parse(JSON.stringify(summary));
+	// JSON.parse keeps the summary's type, as in `safeSummary`.
+	return JSON.parse(
+		JSON.stringify(keep(raw, safeSummary(summary), sanitizeSummary(summary))),
 	);
 }
 
@@ -155,9 +195,8 @@ function row(summary: ExtensionSummary): Record<string, unknown> {
 	// with the WHATWG parser, which percent-encodes ESC (`%1B`), so a sequence
 	// that survives into it can no longer be recognised and its payload would
 	// reach the table.
-	const s = redactSummary(sanitizeSummary(summary));
-	const clean = (v: unknown) =>
-		typeof v === "string" ? redactUrls(sanitizeTerminalText(v)) : v;
+	const s = safeSummary(sanitizeSummary(summary));
+	const clean = (v: unknown) => (typeof v === "string" ? redactText(v) : v);
 	return Object.fromEntries(
 		Object.entries(rawRow(s)).map(([k, v]) => [k, clean(v)]),
 	);
@@ -233,7 +272,7 @@ export const extensionListCommand = defineCommand(
 			// Every string goes through the same redaction as the table.
 			return {
 				kind: "get",
-				data: summaries.map(redactSummary),
+				data: summaries.map(jsonSummary),
 			};
 		}
 		return {
@@ -377,7 +416,7 @@ export const extensionSetEndpointCommand = defineCommand(
 					name: args.name,
 					profile,
 					...(flags["base-url"] !== undefined && {
-						baseUrl: redactUrl(flags["base-url"]),
+						baseUrl: redactRequestUrl(flags["base-url"]),
 					}),
 					ownAuth: hasAuth,
 				},
@@ -397,7 +436,7 @@ export const extensionSetEndpointCommand = defineCommand(
 		const shownBaseUrl =
 			flags["base-url"] === undefined
 				? "its default endpoint"
-				: redactUrl(sanitizeTerminalText(flags["base-url"]));
+				: redactRequestUrl(sanitizeTerminalText(flags["base-url"]));
 		return {
 			kind: "success",
 			message: `Profile '${profile}' now reaches extension '${args.name}' at ${shownBaseUrl}${hasAuth ? " with its own credentials" : ""}`,
@@ -512,7 +551,7 @@ export async function runExtensionCommand(
 				// The preview is shown, not sent: mask secrets in its URL.
 				preview: (_ctx, command, _input, parts) => {
 					const req = callExtensionOperationRequest(call(command, parts), svc);
-					return { ...req, url: redactUrl(req.url) };
+					return { ...req, url: redactRequestUrl(req.url) };
 				},
 				send: (_ctx, command, _input, parts) =>
 					callExtensionOperation(call(command, parts), svc),
