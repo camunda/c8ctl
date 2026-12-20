@@ -2380,6 +2380,62 @@ describe("limbo plugins are adopted (#1049)", {
 		return { pluginsDir, aTgz, srcL, resolvesDependency };
 	}
 
+	/**
+	 * A stub `npm` whose dry run reports removing `depPath` and whose every
+	 * other call fails, so a store-guard refusal does not depend on the
+	 * platform's real npm resolution.
+	 */
+	function removingDryRunNpmEnv(depPath: string) {
+		const binDir = join(dataDir(), "removing-npm-bin");
+		mkdirSync(binDir, { recursive: true });
+		const reportFile = join(binDir, "dry-run.json");
+		writeFileSync(
+			reportFile,
+			JSON.stringify({
+				add: [],
+				remove: [{ name: "qa-b", version: "1.0.0", path: depPath }],
+				change: [],
+			}),
+		);
+		const log = join(binDir, "calls.log");
+		if (process.platform === "win32") {
+			writeFileSync(
+				join(binDir, "npm.cmd"),
+				[
+					"@echo off",
+					'echo %*>>"%~dp0calls.log"',
+					'echo %* | findstr /c:"--dry-run" >nul && (',
+					'  type "%~dp0dry-run.json"',
+					"  exit /b 0",
+					")",
+					"echo npm error code ENOTCACHED: npm %* 1>&2",
+					"exit /b 1",
+					"",
+				].join("\r\n"),
+			);
+		} else {
+			const stub = join(binDir, "npm");
+			writeFileSync(
+				stub,
+				[
+					"#!/bin/sh",
+					`printf '%s\\n' "$*" >> '${log}'`,
+					'case " $* " in',
+					`  *" --dry-run "*) cat '${reportFile}'; exit 0 ;;`,
+					"esac",
+					'echo "npm error code ENOTCACHED: npm $*" >&2',
+					"exit 1",
+					"",
+				].join("\n"),
+			);
+			chmodSync(stub, 0o755);
+		}
+		return {
+			env: { PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}` },
+			log,
+		};
+	}
+
 	ltest(
 		"store guard: a directory-loaded plugin's dependency on a limbo plugin does not exempt it",
 		async () => {
@@ -2396,8 +2452,42 @@ describe("limbo plugins are adopted (#1049)", {
 			assert.strictEqual(load.status, 0, load.output);
 			assert.ok(await resolvesDependency(), "qa-a must resolve qa-b");
 			// qa-b is now limbo and only qa-a needs it. Whether a no-force load of
-			// qa-l is refused depends on npm's dry run, so only the forced load is
-			// asserted here; refusal is covered by the conflicting-specs tests.
+			// qa-l is refused depends on npm's dry run, so the no-force load runs
+			// against a stub npm whose dry run deterministically removes qa-b.
+			const { env: stubEnv, log } = removingDryRunNpmEnv(
+				join(pluginsDir, "node_modules", "qa-b"),
+			);
+			const refused = await runWithEnv(
+				dataDir(),
+				stubEnv,
+				"load",
+				"plugin",
+				"--from",
+				pathToFileURL(srcL).href,
+			);
+			assert.notStrictEqual(refused.status, 0, refused.output);
+			assert.match(refused.output, /Not modifying the plugin store/);
+			assert.match(refused.output, /qa-b/);
+			assert.ok(!existsSync(join(pluginsDir, "node_modules", "qa-l")));
+			assert.ok(existsSync(join(pluginsDir, "node_modules", "qa-b")));
+			// A refused plan runs no real install or uninstall after the dry run
+			// (read-only calls such as `npm list` may still happen).
+			// The stub must have been asked for the removal plan, else the refusal
+			// could come from an unknown plan rather than the stubbed removal.
+			assert.ok(existsSync(log), "the stub npm was never invoked");
+			const calls = readFileSync(log, "utf-8")
+				.split(/\r?\n/)
+				.filter((l) => l.trim() !== "")
+				// On Windows the npm invocation quotes every argument.
+				.map((l) => l.replace(/"/g, "").trim());
+			assert.ok(
+				calls.some((c) => /^(install|i)\b/.test(c) && /--dry-run/.test(c)),
+				`no install --dry-run call: ${calls.join(" | ")}`,
+			);
+			for (const call of calls)
+				if (/^(install|uninstall|i|rm|link)\b/.test(call))
+					assert.match(call, /--dry-run/, call);
+			assert.ok(await resolvesDependency(), "qa-a must still resolve qa-b");
 			const linked = await runWithEnv(
 				dataDir(),
 				{},

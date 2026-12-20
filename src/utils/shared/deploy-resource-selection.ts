@@ -47,8 +47,10 @@ import {
 } from "./camunda-json.ts";
 import {
 	classEnd,
-	matchesGlob,
+	expandBraces,
+	groupEnd,
 	matchesParsedPattern,
+	matchesUnescaped,
 	type ParsedPattern,
 	parsePattern,
 	unescapePatternClasses,
@@ -320,7 +322,7 @@ function segmentMatches(name: string, seg: string): boolean {
 	// group) is read literally: an intact class (`[a]`) or extglob keeps its
 	// native meaning, so `[a]` never reaches a folder named `[a]`.
 	if (!isPartialSegment(seg)) return false;
-	return matchesGlob(name, literalGroupGlob(seg));
+	return matchesUnescaped(name, literalGroupGlob(seg));
 }
 
 /**
@@ -353,8 +355,8 @@ function isPartialSegment(seg: string): boolean {
  * characters literal, since the whole pattern matches them literally.
  */
 function globSegmentMatches(name: string, seg: string): boolean {
-	if (matchesGlob(name, unescapePatternClasses(seg))) return true;
-	return isPartialSegment(seg) && matchesGlob(name, literalGroupGlob(seg));
+	if (matchesUnescaped(name, seg)) return true;
+	return isPartialSegment(seg) && matchesUnescaped(name, literalGroupGlob(seg));
 }
 
 /**
@@ -401,7 +403,7 @@ function literalGroupGlob(seg: string): string {
 			}
 		} else out += ch;
 	}
-	return unescapePatternClasses(out);
+	return out;
 }
 
 /**
@@ -415,46 +417,6 @@ function normalizeSeparators(glob: string): string {
 }
 
 /**
- * Expand comma brace groups (`{a,b}`, nesting allowed) into alternative
- * globs. Braces without a top-level comma (`{1..3}`, a literal `{x}`) and braces
- * inside a bracket class (`[{a,b}]`) are left to the matcher.
- */
-function expandBraces(glob: string): string[] {
-	let depth = 0;
-	let start = -1;
-	for (let i = 0; i < glob.length; i++) {
-		const ch = glob[i];
-		if (ch === "\\") {
-			i++;
-		} else if (ch === "[") {
-			// A bracket class is one character to the matcher: braces inside
-			// it (`[{a,b}]`) are members, not alternatives. Classes never span
-			// a `/`, so look for the end within this segment only.
-			const segEnd = glob.indexOf("/", i);
-			const segment = glob.slice(i, segEnd === -1 ? glob.length : segEnd);
-			const close = classEnd(segment, 0);
-			if (close !== -1) i += close;
-		} else if (ch === "{") {
-			if (depth === 0) start = i;
-			depth++;
-		} else if (ch === "}" && depth > 0) {
-			depth--;
-			if (depth === 0) {
-				const options = splitTopLevel(glob.slice(start + 1, i));
-				if (options.length > 1) {
-					const prefix = glob.slice(0, start);
-					const suffix = glob.slice(i + 1);
-					return options.flatMap((option) =>
-						expandBraces(`${prefix}${option}${suffix}`),
-					);
-				}
-			}
-		}
-	}
-	return [glob];
-}
-
-/**
  * Brace-expand a glob for reachability checks. A brace group holding a
  * bracket class with a `,`, `{` or `}` in it is ambiguous: the native matcher
  * splits such a group on commas inside the class (`{x,[a,b\\-]}` selects
@@ -465,8 +427,13 @@ function expandBraces(glob: string): string[] {
  * (`{a,[bc]}`) are expanded and pruned precisely.
  */
 function expandForReach(glob: string): string[] {
-	const widened = widenAmbiguousBraceGroups(glob);
-	return widened === null ? expandBraces(glob) : [widened];
+	// The same alternatives selection matches (see `matchesParsedPattern`):
+	// one git never matches (an unknown `[:name:]` class) reaches nothing,
+	// and only a group the native matcher still expands is widened.
+	return expandBraces(glob).flatMap((alt) => {
+		if (unescapePatternClasses(alt) === null) return [];
+		return [widenAmbiguousBraceGroups(alt) ?? alt];
+	});
 }
 
 /** A glob segment standing for any number of folders, hidden ones too. */
@@ -483,6 +450,7 @@ function widenAmbiguousBraceGroups(original: string): string | null {
 	// `[+-,.0-]`). It never adds or removes a `/`, so segment numbers carry
 	// over to the original glob.
 	const glob = unescapePatternClasses(original);
+	if (glob === null) return null;
 	const segmentOf = (i: number) => glob.slice(0, i).split("/").length - 1;
 	const widen = new Set<number>();
 	let depth = 0;
@@ -504,6 +472,15 @@ function widenAmbiguousBraceGroups(original: string): string | null {
 			}
 		} else if (ch === "{") {
 			if (depth === 0) {
+				// A `${...}` group is literal to the native matcher (as in
+				// `expandBraces`): it is never split, so never widen it.
+				if (glob[i - 1] === "$") {
+					const close = groupEnd(glob, i);
+					if (close !== -1) {
+						i = close;
+						continue;
+					}
+				}
 				start = i;
 				ambiguous = false;
 			}
