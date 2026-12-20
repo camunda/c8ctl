@@ -99,16 +99,24 @@ export const listPluginsCommand = defineCommand(
 				const installedVersion = isInstalled
 					? getInstalledPluginVersion(nodeModulesPath, storeName)
 					: null;
-				const sourceVersion = getVersionFromSource(plugin.source, plugin.name);
+				const knownUrls = pluginSourceUrlSpellings(plugin.source);
+				// The version parsed from a source can be the whole source URL
+				// (`alias@https://…?auth=…`), so it is redacted like Source.
+				const rawSourceVersion = getVersionFromSource(
+					plugin.source,
+					plugin.name,
+				);
+				const sourceVersion =
+					rawSourceVersion === null || rawSourceVersion === undefined
+						? rawSourceVersion
+						: redactText(rawSourceVersion, { knownUrls });
 				installedAtMs.set(plugin.name, new Date(plugin.installedAt).getTime());
 
 				plugins.push({
 					Name: plugin.name,
 					Version: installedVersion ?? sourceVersion ?? "Unknown",
 					Status: installStatus,
-					Source: redactText(plugin.source, {
-						knownUrls: pluginSourceUrlSpellings(plugin.source),
-					}),
+					Source: redactText(plugin.source, { knownUrls }),
 					"Installed At": new Date(plugin.installedAt).toLocaleString(),
 				});
 
