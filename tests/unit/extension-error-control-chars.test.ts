@@ -1,5 +1,5 @@
 /**
- * #1451: text from an extension's spec or API server never reaches the
+ * Text from an extension's spec or API server never reaches the
  * terminal with control sequences — HTTP error text (reason phrase,
  * problem+json detail, raw body) and invalid-spec errors (cyclic `$ref`,
  * YAML parser messages) — and the logger strips them as a last line.
@@ -37,7 +37,7 @@ async function failure(
 	assert.fail("expected a failure");
 }
 
-describe("HTTP error text is sanitized (#1451)", () => {
+describe("HTTP error text is sanitized", () => {
 	test("a 500 body with OSC 52 / OSC 0", async () => {
 		const error = await failure(
 			500,
@@ -71,7 +71,7 @@ describe("HTTP error text is sanitized (#1451)", () => {
 	});
 });
 
-describe("invalid-spec errors are sanitized (#1451)", () => {
+describe("invalid-spec errors are sanitized", () => {
 	test("a cyclic $ref with OSC 0", async () => {
 		const ref = "#/a\u001b]0;PWN\u0007";
 		const doc = {
@@ -109,13 +109,18 @@ describe("invalid-spec errors are sanitized (#1451)", () => {
 		} catch (error) {
 			assert.ok(error instanceof C8ctlError);
 			assert.doesNotMatch(error.message, CTRL);
+			// --verbose prints the cause too: it is sanitized as well.
+			assert.doesNotMatch(
+				JSON.stringify(error.cause ?? null),
+				/\\u001b|\\u0007/,
+			);
 			return;
 		}
 		assert.fail("expected an invalid-spec error");
 	});
 });
 
-describe("Logger.error strips control sequences in text mode (#1451)", () => {
+describe("Logger.error strips control sequences in text mode", () => {
 	test("message and error message", () => {
 		const out: string[] = [];
 		const logger = new Logger({

@@ -130,7 +130,7 @@ class HttpError extends Error {
 		problem: Record<string, unknown> | undefined,
 	) {
 		// Server text is untrusted: strip terminal control sequences, then
-		// redact credentials, before it reaches a message (#1451).
+		// redact credentials, before it reaches a message.
 		const reason = redactText(statusText);
 		const title =
 			typeof problem?.title === "string" ? redactText(problem.title) : reason;

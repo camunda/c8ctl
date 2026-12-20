@@ -383,7 +383,7 @@ export class Logger {
 	error(message: string, error?: Error, options: { code?: string } = {}): void {
 		if (this.mode === "text") {
 			// Error text can carry server or spec text: never print control
-			// sequences to the terminal (#1451).
+			// sequences to the terminal.
 			this._writeError(`✗ ${sanitizeTerminalText(message)}`);
 			if (error) {
 				const urlInfo =
