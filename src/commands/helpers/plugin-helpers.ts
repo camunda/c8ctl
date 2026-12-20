@@ -2025,21 +2025,24 @@ function spell(bases: string[]): string[] {
 }
 
 function urlSpellings(source: string): string[] {
+	// Detect on the form a URL parser sees: WHATWG URL parsing strips tabs
+	// and line breaks anywhere and trims surrounding whitespace, so
+	// `ht\tps://…` and ` alias@https://…` must not hide the URL. The
+	// original spellings are kept for replacement.
+	const detect = source.replace(/[\t\n\r]/g, "").trim();
+	const trimmed = source.trim();
 	// A named source (`alias@https://…`) carries its URL after the alias;
 	// spell both the whole spec and its URL part so neither leaks.
-	const named = /^((?:@[^/@\s]+\/)?[^/@\s:]+)@(.+)$/s.exec(source);
+	const namedRe = /^((?:@[^/@\s]+\/)?[^/@\s:]+)@(.+)$/s;
+	const named = namedRe.exec(detect);
 	// Any scheme URL counts here (`ssh://`, `git+http://`, …), not only the
 	// narrower `--from` allowlist: a registered source of any scheme may
 	// carry credentials.
 	const isUrl = (s: string) =>
-		isAcceptedUrl(s) || /^[a-z][a-z0-9+.-]*:\/\//i.test(s.trim());
-	const url = isUrl(source)
-		? source
-		: named?.[2] && isUrl(named[2])
-			? named[2]
-			: undefined;
-	if (url === undefined) return [];
-	// Parsers may trim the source (e.g. the version parsed from it), so the
-	// trimmed spellings are known too.
-	return spell([source, url, source.trim(), url.trim()]);
+		isAcceptedUrl(s) || /^[a-z][a-z0-9+.-]*:\/\//i.test(s);
+	if (isUrl(detect)) return spell([source, trimmed, detect]);
+	if (!(named?.[2] && isUrl(named[2]))) return [];
+	// The alias has no whitespace, so the original URL part follows its `@`.
+	const rawUrl = trimmed.slice(trimmed.indexOf("@", named[1].length) + 1);
+	return spell([source, trimmed, detect, rawUrl, rawUrl.trim(), named[2]]);
 }

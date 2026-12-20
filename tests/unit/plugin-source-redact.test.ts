@@ -212,6 +212,31 @@ describe("registered plugin sources are redacted on output (#1438)", () => {
 			}
 		});
 
+	for (const source of [
+		" alias@https://127.0.0.1:9/p.tgz?auth=Bearer TOKEN",
+		"\talias@https://127.0.0.1:9/p.tgz?auth=Bearer TOKEN",
+		" @scope/alias@https://127.0.0.1:9/p.tgz?auth=Bearer TOKEN",
+		"ht\ttps://127.0.0.1:9/p.tgz?auth=Bearer TOKEN",
+		"ht\ntps://127.0.0.1:9/p.tgz?auth=Bearer TOKEN",
+		"alias@ht\r\ntps://127.0.0.1:9/p.tgz?auth=Bearer TOKEN",
+		" @scope/alias@ht\ttps://127.0.0.1:9/p.tgz?auth=Bearer TOKEN",
+	])
+		test(`leading whitespace and split schemes do not bypass redaction (${JSON.stringify(source)})`, () => {
+			const token = "s3cretSplitTok3n";
+			register(source.replace("TOKEN", token));
+			for (const args of [
+				["list", "plugins"],
+				["list", "plugins", "--json"],
+				["sync", "plugins"],
+			]) {
+				const r = run(dataDir, args);
+				assert.ok(
+					!(r.stdout + ownOutput(r.stderr)).includes(token),
+					`${args.join(" ")}: ${r.stdout}${r.stderr}`,
+				);
+			}
+		});
+
 	test("control sequences are stripped before redacting", () => {
 		// An escape sequence inside the userinfo must not split the URL so
 		// that the password survives redaction.
