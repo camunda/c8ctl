@@ -224,10 +224,12 @@ describe("deployResources: brace groups with classes still prune", () => {
 		);
 	});
 
-	test("a brace inside a class keeps the fixed prefix", () => {
+	test("a brace inside a class prunes like selection", () => {
 		const selector = compileDeployResources(["resources/[{}]/main.bpmn"]);
 		assert.ok(selector.couldSelectUnder("resources/{"));
-		assert.ok(selector.couldSelectUnder("resources/x"));
+		assert.ok(selector.couldSelectUnder("resources/}"));
+		assert.ok(!selector.selects("resources/x/main.bpmn"));
+		assert.ok(!selector.couldSelectUnder("resources/x"));
 		assert.ok(!selector.couldSelectUnder("vendor"));
 		assert.ok(!selector.couldSelectUnder(".git"));
 		assert.ok(

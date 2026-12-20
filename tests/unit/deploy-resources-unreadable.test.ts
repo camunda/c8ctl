@@ -61,9 +61,10 @@ describe("deployResources: unreadable folders", { skip }, () => {
 		assert.match(warnings[0], /Skipping .*locked.*cannot be read/);
 	});
 
-	// Pruning widens an ambiguous brace group (a class with `,`, `{` or `}`
-	// inside a brace group) and a brace inside a class to any folders, so
-	// it walks into `locked` without any pattern provably reaching it.
+	// An ambiguous brace group (a class with `,`, `{` or `}` inside a brace
+	// group) or a brace inside a class never selects `locked`: pruning now
+	// skips it precisely, or (behind a split group) walks into it and skips
+	// it with a warning. Either way the deploy must not fail.
 	for (const pattern of [
 		"{x,[a{]}/x.bpmn",
 		"{x,[a}]}/x.bpmn",
@@ -72,14 +73,14 @@ describe("deployResources: unreadable folders", { skip }, () => {
 		"{[a,b]}/@(a/b)/x.bpmn",
 		"{x,[a{]}/@(a/b)/x.bpmn",
 	]) {
-		test(`a folder walked only through widening is skipped: ${pattern}`, async () => {
+		test(`an unreadable folder an ambiguous group can't select is not fatal: ${pattern}`, async () => {
 			const warnings: string[] = [];
 			const files = await resolveDeployResources(root, ["c/x.bpmn", pattern], {
 				onWarning: (message) => warnings.push(message),
 			});
 			assert.ok(files.includes("c/x.bpmn"));
 			assert.ok(
-				warnings.some((w) => /Skipping .*locked.*cannot be read/.test(w)),
+				warnings.every((w) => /Skipping .*locked.*cannot be read/.test(w)),
 			);
 		});
 	}
