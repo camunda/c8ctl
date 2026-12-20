@@ -614,7 +614,8 @@ describe("agentic dependency ownership", () => {
 		// Green minor, patch, digest and pin updates may auto-merge through
 		// the merge queue; majors and the gh-aw compiler stay human-merge.
 		const NON_MAJOR = new Set(["minor", "patch", "digest", "pin", "pinDigest"]);
-		for (const rule of config.packageRules as Record<string, unknown>[]) {
+		const rules: Record<string, unknown>[] = config.packageRules;
+		for (const rule of rules) {
 			if (rule.automerge !== true) continue;
 			assert.ok(
 				Array.isArray(rule.matchUpdateTypes) &&
