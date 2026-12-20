@@ -1,5 +1,5 @@
 ---
-fixtures: deploy-scenario, deploy-scenario-classes, deploy-scenario-escaped, deploy-scenario-posix, deploy-scenario-unicode, simple.bpmn
+fixtures: deploy-scenario, deploy-scenario-classes, deploy-scenario-escaped, deploy-scenario-escaped-literal, deploy-scenario-posix, deploy-scenario-unicode, simple.bpmn
 ---
 
 # c8 deploy: discovery and errors without a cluster
@@ -140,6 +140,24 @@ ax.bpmn
 
 ```expect not-contains
 zx.bpmn
+```
+
+### A .c8ignore escape outside a class
+
+`deploy-scenario-escaped-literal/.c8ignore` holds `\!x.bpmn`: the backslash
+escapes the `!`, so the line ignores the file named `!x.bpmn` instead of
+negating `x.bpmn`. `x.bpmn` is deployed.
+
+```sh
+c8 deploy deploy-scenario-escaped-literal --dry-run --json
+```
+
+```expect json
+{"body": {"resources": [{"name": "x.bpmn"}]}}
+```
+
+```expect not-contains
+!x.bpmn
 ```
 
 ### A .c8ignore negated class with dot and Unicode names

@@ -71,6 +71,16 @@ export const DEPLOY_RESOURCES_DEFAULT_EXCLUSIONS: readonly string[] = [
 	"/camunda.json",
 ];
 
+/**
+ * Whether a leading backslash is a gitignore escape of a glob or
+ * pattern-syntax character (`\*.bpmn`, `\!x`, `\[a]`, `\#x`, `\ x`)
+ * rather than a backslash-rooted path. `\\` (UNC) and `\name` stay
+ * rejected.
+ */
+function isLeadingEscape(body: string): boolean {
+	return /^\\[*?[\]!#{} ]/.test(body);
+}
+
 /** Describe why a single pattern is invalid, or `null` when it is valid. */
 function patternProblem(pattern: string): string | null {
 	// Validate what the matcher sees: `parsePattern` trims trailing
@@ -90,7 +100,7 @@ function patternProblem(pattern: string): string | null {
 	if (
 		/^[A-Za-z]:/.test(body) ||
 		body.startsWith("//") ||
-		body.startsWith("\\")
+		(body.startsWith("\\") && !isLeadingEscape(body))
 	) {
 		return "patterns are relative to the project root; drive-letter, UNC and backslash-rooted paths are not allowed (a leading / anchors the pattern to the project root)";
 	}

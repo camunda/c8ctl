@@ -395,7 +395,6 @@ function matchesPatternEntry(
  * requires a dot in the path.
  */
 const DOT_MARK = "\uE000";
-const DOT_MARK_CODE = 0xe000;
 
 function markDotSegments(path: string): string {
 	return path
@@ -764,14 +763,14 @@ function literalGlob(ch: string): string {
 	const code = ch.codePointAt(0) ?? 0;
 	// `matchesGlob` expands braces before it reads classes, so a `{` or `}`
 	// written in a class could still pair up as a brace group: list every
-	// other character instead, in a negated class (the dot marker too).
+	// other character instead, in a negated class. The dot marker is listed
+	// as well, so the class rejects a leading dot like a literal would.
 	if (ch === "{" || ch === "}") {
 		return build(
 			"!",
 			[
 				[1, code - 1],
-				[code + 1, DOT_MARK_CODE - 1],
-				[DOT_MARK_CODE + 1, 0xffff],
+				[code + 1, 0xffff],
 			],
 			new Set(),
 			[],
@@ -1219,12 +1218,12 @@ export function loadDeployAlwaysRules(baseDir: string): Ignore | null {
 	const positivePatterns: ParsedPattern[] = [];
 
 	for (const raw of content.split("\n")) {
-		const trimmed = raw.trimEnd();
-		// Parse the full line so `parsePattern` handles comment detection,
+		// Parse the raw line: `parsePattern` trims unescaped trailing
+		// whitespace itself and keeps an escaped trailing space. Parse the full line so `parsePattern` handles comment detection,
 		// negation stripping, and anchoring correctly. A manual `!` strip
 		// before parsing would mis-classify patterns like `!#file` (the `#`
 		// would be treated as a comment after the `!` is removed).
-		const parsed = parsePattern(trimmed);
+		const parsed = parsePattern(raw);
 		if (parsed?.negate) {
 			positivePatterns.push({ ...parsed, negate: false });
 		}

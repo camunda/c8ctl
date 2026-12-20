@@ -1,6 +1,6 @@
 /**
  * A backslash in a `.c8ignore` or `deployResources` pattern escapes the next
- * character, as in `.gitignore` (#1333): `\*.bpmn` matches only a file named
+ * character, as in `.gitignore`: `\*.bpmn` matches only a file named
  * `*.bpmn`, and `[!.\-]*` / `[\-.]*` read `\-` as a literal `-`. The glob
  * matcher reads a backslash as a path separator, so escapes are rewritten
  * before matching. Every verdict is checked against `git check-ignore`.
@@ -14,7 +14,11 @@ import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { resolveDeployResources } from "../../src/utils/index.ts";
 import { DeployResourcesError } from "../../src/utils/shared/camunda-json.ts";
-import { loadIgnoreRules } from "../../src/utils/shared/ignore.ts";
+import { parseDeployResources } from "../../src/utils/shared/deploy-resource-selection.ts";
+import {
+	loadDeployAlwaysRules,
+	loadIgnoreRules,
+} from "../../src/utils/shared/ignore.ts";
 
 let workDir: string;
 let n = 0;
@@ -48,6 +52,9 @@ const FILES = [
 	"d.bpmn",
 	"trail.bpmn ",
 	"trail.bpmn",
+	".foo.bpmn",
+	"{a.bpmn",
+	"}a.bpmn",
 	// Not valid file names on Windows.
 	...(win
 		? []
@@ -80,6 +87,9 @@ const PATTERNS = [
 	// An escaped trailing space is kept; a trailing backslash matches nothing.
 	"trail.bpmn\\ ",
 	"a.bpmn\\",
+	// Escaped braces must not match a leading dot.
+	"\\{*",
+	"\\}*",
 	// Escapes inside a class.
 	"[\\]]x.bpmn",
 	"[\\-]y/",
@@ -168,6 +178,35 @@ describe("deployResources: backslash escapes select like git", () => {
 				return;
 			}
 			assert.deepStrictEqual(got, expected);
+		});
+	}
+});
+
+describe("deploy-always negations keep escaped trailing spaces", () => {
+	test("!trail.bpmn\\  selects only the name with a trailing space", () => {
+		const root = join(workDir, `p${n++}`);
+		mkdirSync(root, { recursive: true });
+		writeFileSync(join(root, ".c8ignore"), "!trail.bpmn\\ \n");
+		const rules = loadDeployAlwaysRules(root);
+		assert.ok(rules);
+		assert.strictEqual(rules.ignores("trail.bpmn "), true);
+		assert.strictEqual(rules.ignores("trail.bpmn"), false);
+	});
+});
+
+describe("camunda.json deployResources: leading escapes are valid", () => {
+	for (const pattern of ["\\*.bpmn", "\\!x.bpmn", "\\[a].bpmn", "\\#x.bpmn"]) {
+		test(JSON.stringify(pattern), () => {
+			assert.deepStrictEqual(parseDeployResources([pattern]), [pattern]);
+		});
+	}
+	for (const pattern of ["\\server\\share", "\\abs.bpmn", "\\\\x.bpmn"]) {
+		test(`${JSON.stringify(pattern)} stays rejected`, () => {
+			assert.throws(
+				() => parseDeployResources([pattern]),
+				(e: unknown) =>
+					e instanceof DeployResourcesError && e.code === "invalid-config",
+			);
 		});
 	}
 });
