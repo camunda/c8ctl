@@ -388,6 +388,12 @@ function urlSchemeStart(
 	return -1;
 }
 
+/** Whether the scheme ending at the `:` at `colon` is `file`. */
+function isFileScheme(text: string, colon: number, brk?: Uint8Array): boolean {
+	const s = urlSchemeStart(text, colon, brk);
+	return s >= 0 && /^file$/i.test(text.slice(s, colon));
+}
+
 /** Schemes the WHATWG parser reads with any number of `/` or `\`. */
 const SPECIAL_SCHEME = /^(?:https?|wss?|ftp)$/i;
 
@@ -403,6 +409,11 @@ interface UrlToken {
 	query: number;
 	/** Where the URL token ends. */
 	end: number;
+	/**
+	 * A `file:` URL whose userinfo was settled from its authority alone:
+	 * the fail-closed pass must not extend it into the path or query.
+	 */
+	settled?: boolean;
 }
 
 /**
@@ -497,6 +508,7 @@ function scanUrl(
 	brk?: Uint8Array,
 	nextColon?: Int32Array,
 	nextSpace?: Int32Array,
+	limit = text.length,
 ): UrlToken {
 	// A first segment shaped like `user:password` (a `:` not followed by a
 	// port) is userinfo: its password may contain `/`, `?`, `#`, `"`,
@@ -544,7 +556,7 @@ function scanUrl(
 		return next >= 0 && (next - k <= MAX_SPACED_USERINFO || wordAt(k + 1));
 	};
 	let i = start;
-	for (; i < text.length; i++) {
+	for (; i < limit; i++) {
 		const c = text.charCodeAt(i);
 		if (isSpace(c)) {
 			lastSpace = i;
@@ -824,6 +836,7 @@ function urlTokens(text: string): UrlToken[] {
 		at: t.at < 0 ? -1 : t.at < t.start ? -1 : startOf(t.at),
 		query: t.query < 0 ? -1 : startOf(t.query),
 		end: Math.max(endOf(t.end), startOf(t.start)),
+		settled: t.settled,
 	}));
 }
 
@@ -866,6 +879,7 @@ function extendUserinfo(
 	nextAt: Int32Array,
 	nextSpace: Int32Array,
 	nextBrk: Int32Array,
+	bound = text.length,
 ): void {
 	const shape = userinfoShape(text, token.start);
 	// Without an `@` yet, only a `user:password` shape is extended: a
@@ -880,7 +894,7 @@ function extendUserinfo(
 		return;
 	// The line ends at the next removed line break (or tab), if any.
 	const lineEnd = nextBrk[Math.max(token.at, token.start) + 1] ?? -1;
-	const limit = lineEnd < 0 ? text.length : lineEnd;
+	const limit = Math.min(lineEnd < 0 ? text.length : lineEnd, bound);
 	let last = token.at;
 	let next = nextAt[Math.max(token.at, token.start) + 1] ?? -1;
 	// A new URL that starts after a boundary (`… and ftp://…`, `…;https://…`)
@@ -927,6 +941,53 @@ function startsAfterBoundary(text: string, colon: number): boolean {
 	return isSpace(c) || c === 59 || c === 44 || c === 40 || c === 34 || c === 39;
 }
 
+/**
+ * The URL authority the tokenizer finds at index `i` (a scheme's `:`, or a
+ * scheme-relative `//`), or undefined.
+ */
+function urlStartAt(
+	text: string,
+	i: number,
+	brk?: Uint8Array,
+): { start: number; bare: boolean } | undefined {
+	const c = text.charCodeAt(i);
+	let found: { start: number; bare: boolean } | undefined;
+	if (c === 58 /* : */) {
+		found = authorityAfterColon(text, i, brk);
+	} else if (
+		(c === 47 || c === 92) &&
+		(text.charCodeAt(i + 1) === 47 || text.charCodeAt(i + 1) === 92) &&
+		(i === 0 ||
+			brk?.[i] === 1 ||
+			isSpace(text.charCodeAt(i - 1)) ||
+			RELATIVE_BOUNDARY.has(text[i - 1]) ||
+			(!":/\\".includes(text[i - 1]) && gluedAuthority(text, i + 2))) &&
+		i + 2 < text.length
+	) {
+		// A scheme-relative `//userinfo@host` (any run of slashes, as in
+		// `///u:pw@host`): a token up to whitespace.
+		let s = i + 2;
+		while (s < text.length && "/\\".includes(text[s])) s++;
+		if (s < text.length && !isSpace(text.charCodeAt(s))) {
+			found = { start: s, bare: true };
+		} else {
+			// Leading whitespace before the authority (`// u:pw@host`):
+			// a WHATWG parser still reads userinfo there (fail closed).
+			let w = s;
+			while (w < text.length && isSpace(text.charCodeAt(w))) w++;
+			// Classify from `s` so the whitespace marks a spaced shape and
+			// username-only userinfo (`// CANARY@host`) counts.
+			if (
+				w < text.length &&
+				(userinfoShape(text, s) === "userinfo" || wordHasQuery(text, w))
+			) {
+				found = { start: w, bare: true };
+			}
+		}
+	}
+	return found;
+}
+
 /** Every URL token in a text without tabs or line breaks. */
 function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 	const tokens: UrlToken[] = [];
@@ -953,43 +1014,57 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 	let i = 0;
 	while (i < text.length) {
 		const c = text.charCodeAt(i);
-		let found: { start: number; bare: boolean } | undefined;
-		if (c === 58 /* : */) {
-			found = authorityAfterColon(text, i, brk);
-		} else if (
-			(c === 47 || c === 92) &&
-			(text.charCodeAt(i + 1) === 47 || text.charCodeAt(i + 1) === 92) &&
-			(i === 0 ||
-				brk?.[i] === 1 ||
-				isSpace(text.charCodeAt(i - 1)) ||
-				RELATIVE_BOUNDARY.has(text[i - 1]) ||
-				(!":/\\".includes(text[i - 1]) && gluedAuthority(text, i + 2))) &&
-			i + 2 < text.length
-		) {
-			// A scheme-relative `//userinfo@host` (any run of slashes, as in
-			// `///u:pw@host`): a token up to whitespace.
-			let s = i + 2;
-			while (s < text.length && "/\\".includes(text[s])) s++;
-			if (s < text.length && !isSpace(text.charCodeAt(s))) {
-				found = { start: s, bare: true };
-			} else {
-				// Leading whitespace before the authority (`// u:pw@host`):
-				// a WHATWG parser still reads userinfo there (fail closed).
-				let w = s;
-				while (w < text.length && isSpace(text.charCodeAt(w))) w++;
-				// Classify from `s` so the whitespace marks a spaced shape and
-				// username-only userinfo (`// CANARY@host`) counts.
-				if (
-					w < text.length &&
-					(userinfoShape(text, s) === "userinfo" || wordHasQuery(text, w))
-				) {
-					found = { start: w, bare: true };
-				}
-			}
-		}
+		const found = urlStartAt(text, i, brk);
 		if (!found) {
 			i++;
 			continue;
+		}
+		// In a `file:` URL only an `@` in the authority can end userinfo; an
+		// `@` in its path (a stack frame under `node_modules/@scope/`) is
+		// not a credential. The query and fragment stay masked.
+		const file = c === 58 && isFileScheme(text, i, brk);
+		let authEnd = found.start;
+		let ambiguous = false;
+		let cut = text.length;
+		if (file) {
+			while (
+				authEnd < text.length &&
+				!"/\\?#".includes(text[authEnd]) &&
+				!isSpace(text.charCodeAt(authEnd))
+			)
+				authEnd++;
+			// An authority with a `:` past a drive letter (`alice:123`) reads
+			// as `user:password` that a WHATWG parser rejects; the path `@`
+			// may end real userinfo (`file://alice:123/CANARY@host`), so keep
+			// it, mask the whole span and cut nothing (fail closed).
+			const colon = text.indexOf(":", found.start);
+			ambiguous =
+				colon >= 0 &&
+				colon < authEnd &&
+				// Only an actual drive designator (`C:`, its colon ending the
+				// authority) is exempt; `u:123` stays ambiguous.
+				!(
+					colon === found.start + 1 &&
+					authEnd === colon + 1 &&
+					/[A-Za-z]/.test(text[found.start])
+				);
+			if (!ambiguous) {
+				// A settled file token ends where another URL starts
+				// (`file:///…/@scope/x.js;https://u:pw@host`), so that URL is
+				// scanned (and redacted) on its own. Found before scanning, so
+				// the scan stops there too: the next token starts at `cut`, so
+				// the spans searched never overlap (linear time).
+				for (let p = authEnd; p < text.length; p++) {
+					if (urlStartAt(text, p, brk) === undefined) continue;
+					let end = p;
+					if (text.charCodeAt(p) === 58) {
+						while (end > authEnd && isSchemeChar(text.charCodeAt(end - 1)))
+							end--;
+					}
+					cut = end;
+					break;
+				}
+			}
 		}
 		const token = scanUrl(
 			text,
@@ -999,8 +1074,30 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 			brk,
 			nextColon,
 			nextSpace,
+			cut,
 		);
-		extendUserinfo(text, token, nextAt, nextSpace, nextBrk);
+		extendUserinfo(text, token, nextAt, nextSpace, nextBrk, cut);
+		if (file && !ambiguous) {
+			if (token.end > cut) token.end = cut;
+			if (token.at > authEnd) {
+				// Keep genuine authority userinfo (`file://u@host/…/@scope`):
+				// the last `@` inside the authority, if any.
+				const a = text.lastIndexOf("@", authEnd - 1);
+				token.at = a >= found.start ? a : -1;
+			}
+			if (token.at >= token.end) token.at = -1;
+			// Recompute the query from the kept userinfo (or the authority
+			// end): an extension past a path `@` may have dropped it.
+			token.query = -1;
+			for (let q = Math.max(authEnd, token.at + 1); q < token.end; q++) {
+				const qc = text.charCodeAt(q);
+				if (qc === 63 || qc === 35) {
+					token.query = q;
+					break;
+				}
+			}
+			token.settled = true;
+		}
 		tokens.push(token);
 		i = Math.max(token.end, i + 1);
 	}
@@ -1155,6 +1252,9 @@ function failClosedUserinfo(
 	// A token cut at a nested `scheme://` (`a://b://u:p@host`) leaves the
 	// userinfo to the URL that follows.
 	if (token.at < token.start && text.startsWith("://", token.end)) return;
+	// A non-ambiguous `file:` token's userinfo is its authority's: a path or
+	// query `@` (`?q=x@y`, `node_modules/@scope`) does not extend it.
+	if (token.settled) return;
 	const shape = userinfoShape(text, token.start);
 	let last = -1;
 	if (token.at >= token.start || shape === "userinfo") {
