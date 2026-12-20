@@ -28,6 +28,22 @@ describe("inlineRequestBodySchemas", () => {
 		assert.strictEqual(bodies.get("op"), json);
 	});
 
+	test("keys an operation with an empty operationId as method_path", () => {
+		const json = { type: "object" };
+		const bodies = inlineRequestBodySchemas({
+			paths: {
+				"/x": {
+					post: {
+						operationId: "",
+						requestBody: { content: { "application/json": { schema: json } } },
+					},
+				},
+			},
+		});
+		assert.strictEqual(bodies.get("post_/x"), json);
+		assert.strictEqual(bodies.has(""), false);
+	});
+
 	test("matches application/json with parameters", () => {
 		const json = { type: "object" };
 		const bodies = inlineRequestBodySchemas(

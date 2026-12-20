@@ -601,7 +601,13 @@ export function watchTree(
 			if (watchLimitError(error)) markBad(dir, error);
 			return;
 		}
-		pw.on("error", () => pw.close());
+		pw.on("error", (error) => {
+			pw.close();
+			if (targetParentWatchers.get(dir) === pw)
+				targetParentWatchers.delete(dir);
+			// A system limit is reported like the synchronous path does.
+			if (!closed && watchLimitError(error)) markBad(dir, error);
+		});
 		targetParentWatchers.set(dir, pw);
 	};
 
