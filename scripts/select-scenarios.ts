@@ -22,7 +22,7 @@
  *
  * - A changed scenario file runs itself.
  * - A file under `src/commands/` maps to commands through the dispatch map
- *   (`src/command-dispatch.ts` imports each handler from its file) and the
+ *   (`src/command-dispatch.ts` loads each handler from its file) and the
  *   registry; every scenario that exercises one of those commands runs.
  * - A file under `default-plugins/<plugin>/` runs the scenarios whose commands
  *   start with `c8 <plugin>`.
@@ -73,26 +73,19 @@ const RUN_ALL_FILES = new Set([
 	"src/commands/helpers/api-command.ts",
 ]);
 
-/** `verb:resource` dispatch keys per command file, from src/command-dispatch.ts. */
+/**
+ * `verb:resource` dispatch keys per command file, from src/command-dispatch.ts.
+ * Each entry loads its handler lazily:
+ * `["verb:resource", () => import("./commands/x.ts").then((m) => m.handler)]`.
+ */
 export function dispatchKeysByFile(
 	dispatchSource: string,
 ): Map<string, string[]> {
-	const handlerFile = new Map<string, string>();
-	const importRe = /import\s*\{([^}]*)\}\s*from\s*"\.\/(commands\/[^"]+)"/g;
-	for (const m of dispatchSource.matchAll(importRe)) {
-		for (const name of m[1]
-			.split(",")
-			.map((n) => n.trim())
-			.filter((n) => n !== "")) {
-			handlerFile.set(name, `src/${m[2]}`);
-		}
-	}
 	const byFile = new Map<string, string[]>();
 	for (const m of dispatchSource.matchAll(
-		/\["([a-z-]+:[a-z-]*)",\s*(\w+)\]/g,
+		/\[\s*"([a-z-]+:[a-z-]*)",\s*\(\)\s*=>\s*import\(\s*"\.\/(commands\/[^"]+)"\s*\)/g,
 	)) {
-		const file = handlerFile.get(m[2]);
-		if (!file) continue;
+		const file = `src/${m[2]}`;
 		byFile.set(file, [...(byFile.get(file) ?? []), m[1]]);
 	}
 	return byFile;
