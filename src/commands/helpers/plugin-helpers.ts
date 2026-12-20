@@ -2006,14 +2006,22 @@ export function pluginSourceUrlSpellings(source: string): string[] {
 	// A named source (`alias@https://…`) carries its URL after the alias;
 	// spell both the whole spec and its URL part so neither leaks.
 	const named = /^((?:@[^/@\s]+\/)?[^/@\s:]+)@(.+)$/s.exec(source);
-	const url = isAcceptedUrl(source)
+	// Any scheme URL counts here (`ssh://`, `git+http://`, …), not only the
+	// narrower `--from` allowlist: a registered source of any scheme may
+	// carry credentials.
+	const isUrl = (s: string) =>
+		isAcceptedUrl(s) || /^[a-z][a-z0-9+.-]*:\/\//i.test(s.trim());
+	const url = isUrl(source)
 		? source
-		: named?.[2] && isAcceptedUrl(named[2])
+		: named?.[2] && isUrl(named[2])
 			? named[2]
 			: undefined;
 	if (url === undefined) return [];
+	// Parsers may trim the source (e.g. the version parsed from it), so the
+	// trimmed spellings are known too.
+	const bases = [source, url, source.trim(), url.trim()];
 	const known = [
-		...new Set([source, toNpmInstallSpec(source), url, toNpmInstallSpec(url)]),
-	];
+		...new Set(bases.flatMap((b) => [b, toNpmInstallSpec(b)])),
+	].filter((u) => u.length > 0);
 	return [...known, ...known.map((u) => JSON.stringify(u).slice(1, -1))];
 }

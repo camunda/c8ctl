@@ -145,32 +145,53 @@ describe("registered plugin sources are redacted on output (#1438)", () => {
 			}
 		});
 
-	test("a source alias matching the registered name: Version is redacted too", () => {
-		const token = "s3cretAliasTok3n";
-		writeFileSync(
-			join(dataDir, "plugins.json"),
-			JSON.stringify({
-				plugins: [
-					{
-						name: "alias",
-						source: `alias@https://127.0.0.1:9/p.tgz?auth=Bearer ${token}`,
-						installedAt: "2001-06-01T00:00:00.000Z",
-					},
-				],
-			}),
-		);
-		for (const args of [
-			["list", "plugins"],
-			["list", "plugins", "--json"],
-		]) {
-			const r = run(dataDir, args);
-			assert.strictEqual(r.status, 0, r.stderr);
-			assert.ok(
-				!(r.stdout + r.stderr).includes(token),
-				`${args.join(" ")}: ${r.stdout}${r.stderr}`,
+	for (const scheme of ["ssh", "git+http"])
+		for (const prefix of ["", "alias@"])
+			test(`a ${scheme}:// source is redacted (${prefix || "bare"} source)`, () => {
+				const token = "s3cretSchemeTok3n";
+				register(
+					`${prefix}${scheme}://127.0.0.1:9/repo.git?auth=Bearer ${token}`,
+				);
+				for (const args of [
+					["list", "plugins"],
+					["list", "plugins", "--json"],
+					["sync", "plugins"],
+				]) {
+					const r = run(dataDir, args);
+					assert.ok(
+						!(r.stdout + ownOutput(r.stderr)).includes(token),
+						`${args.join(" ")}: ${r.stdout}${r.stderr}`,
+					);
+				}
+			});
+
+	for (const trailing of ["", " ", "\t "])
+		test(`a source alias matching the registered name: Version is redacted too (trailing ${JSON.stringify(trailing)})`, () => {
+			const token = "s3cretAliasTok3n";
+			writeFileSync(
+				join(dataDir, "plugins.json"),
+				JSON.stringify({
+					plugins: [
+						{
+							name: "alias",
+							source: `alias@https://127.0.0.1:9/p.tgz?auth=Bearer ${token}${trailing}`,
+							installedAt: "2001-06-01T00:00:00.000Z",
+						},
+					],
+				}),
 			);
-		}
-	});
+			for (const args of [
+				["list", "plugins"],
+				["list", "plugins", "--json"],
+			]) {
+				const r = run(dataDir, args);
+				assert.strictEqual(r.status, 0, r.stderr);
+				assert.ok(
+					!(r.stdout + r.stderr).includes(token),
+					`${args.join(" ")}: ${r.stdout}${r.stderr}`,
+				);
+			}
+		});
 
 	test("control sequences are stripped before redacting", () => {
 		// An escape sequence inside the userinfo must not split the URL so

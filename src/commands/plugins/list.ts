@@ -109,7 +109,12 @@ export const listPluginsCommand = defineCommand(
 				const sourceVersion =
 					rawSourceVersion === null || rawSourceVersion === undefined
 						? rawSourceVersion
-						: redactText(rawSourceVersion, { knownUrls });
+						: redactText(rawSourceVersion, {
+								knownUrls: [
+									...knownUrls,
+									...pluginSourceUrlSpellings(rawSourceVersion),
+								],
+							});
 				installedAtMs.set(plugin.name, new Date(plugin.installedAt).getTime());
 
 				plugins.push({
