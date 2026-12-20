@@ -8,7 +8,7 @@
  * `[...]` splits or closes a group (`{x,[a,b]}` yields `x`, `[a` and
  * `b]`). `expandBraces` in `ignore.ts` treats a class as one character,
  * as git does; this module mirrors the native matcher instead, so folder
- * pruning can follow what selection matches (#1566).
+ * pruning can follow what selection matches.
  *
  * Numeric and alphabetic ranges (`{1..3}`) and `${...}` groups are kept
  * as written: they never contain a `/`, and the native matcher expands

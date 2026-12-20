@@ -447,8 +447,8 @@ interface ReachGlob {
  * matcher, which expands brace groups again without regard to classes: a
  * class holding a `,`, `{` or `}` splits or closes a group
  * (`{x,[a,b]}` selects `[a` and `b]`, `[{a,b}-~]` reads as `[a-~]` and
- * `[b-~]`). Such an alternative is expanded exactly as the matcher does
- * (#1566), so pruning stays precise: `resources/{x,[a,b]}/main.bpmn`
+ * `[b-~]`). Such an alternative is expanded exactly as the matcher does,
+ * so pruning stays precise: `resources/{x,[a,b]}/main.bpmn`
  * reaches `resources/x`, `resources/[a` and `resources/b]` only. Other
  * alternatives keep their escapes, so a split group can be read
  * literally (see {@link provablyReachesBelow}).

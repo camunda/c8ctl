@@ -1,6 +1,6 @@
 /**
  * Folder pruning for brace groups holding a bracket class with a `,`,
- * `{` or `}` (#1566).
+ * `{` or `}`.
  *
  * The native matcher expands brace groups without regard to classes, so
  * `{x,[a,b]}` selects `x`, `[a` and `b]`. Pruning mirrors that expansion
