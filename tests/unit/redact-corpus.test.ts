@@ -631,19 +631,14 @@ describe("review round 20 fail-open variants", () => {
 	});
 
 	test("repeated long colon-free words stay linear", () => {
-		// Compare growth, not wall time: coverage instrumentation and slow
-		// runners inflate absolute timings, while a quadratic scan still
-		// grows ~16x when the input grows 4x.
-		const time = (words: number) => {
-			const text = `//${"a".repeat(300)} `.repeat(words);
-			const start = performance.now();
-			redactText(text);
-			return performance.now() - start;
-		};
-		time(1000);
-		const small = Math.max(time(1000), 1);
-		const large = time(4000);
-		assert.ok(large / small < 10, `${small}ms -> ${large}ms`);
+		const text = `//${"a".repeat(300)} `.repeat(4000);
+		const start = performance.now();
+		redactText(text);
+		// ~1.2 MB: linear takes ~60 ms, ~450 ms under the coverage run's
+		// V8 instrumentation, and CI runners are slower again. Quadratic
+		// behaviour on this input takes minutes, so 5 s still catches it.
+		const ms = performance.now() - start;
+		assert.ok(ms < 5000, `took ${Math.round(ms)} ms`);
 	});
 
 	for (const [name, sep] of [

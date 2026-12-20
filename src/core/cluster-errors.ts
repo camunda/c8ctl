@@ -192,6 +192,27 @@ export function isClusterUnreachable(error: unknown): boolean {
 	return causeChain(error).some((link) => link.name === "NetworkSdkError");
 }
 
+/**
+ * The SDK's `OutcomeUnknownSdkError`: a non-idempotent create
+ * (`createDeployment`, `createProcessInstance`, `publishMessage`,
+ * `broadcastSignal`) was sent, but its answer was lost (HTTP 502/504 or a
+ * transport error after sending), so it may have been applied. Matched on
+ * `name`, like the other SDK errors. Returns its `operationId` and
+ * `attempts` (when present) for `details`.
+ */
+export function outcomeUnknownOf(
+	error: unknown,
+): { operationId?: string; attempts?: number } | undefined {
+	if (!isRecord(error) || error.name !== "OutcomeUnknownSdkError")
+		return undefined;
+	return {
+		...(typeof error.operationId === "string"
+			? { operationId: error.operationId }
+			: {}),
+		...(typeof error.attempts === "number" ? { attempts: error.attempts } : {}),
+	};
+}
+
 /** The RFC 9457 problem detail of a failed request, if it has one. */
 export function problemOf(error: unknown): ProblemDetail | undefined {
 	if (!isRecord(error)) return undefined;
@@ -216,6 +237,9 @@ export function clusterErrorCode(
 	error: unknown,
 	rejected: C8ctlErrorCode = "request-rejected",
 ): C8ctlErrorCode {
+	// First: a create whose outcome is unknown may carry a 502/504 status
+	// or a network code, but the request may have been applied.
+	if (outcomeUnknownOf(error)) return "outcome-unknown";
 	// Before the network check: an unreachable token endpoint carries a
 	// network code too, but the cluster itself was never contacted.
 	const token = tokenFetchFailureOf(error);
@@ -246,7 +270,11 @@ export function classifyClusterError(error: unknown): C8ctlError {
 	if (isC8ctlError(error)) return error;
 	const configError = invalidConnection(error);
 	if (isC8ctlError(configError)) return configError;
-	const token = tokenFetchFailureOf(error);
+	// A create whose answer was lost stays outcome-unknown even when a later
+	// retry failed to get a token: the first attempt may have been applied.
+	const token = outcomeUnknownOf(error)
+		? undefined
+		: tokenFetchFailureOf(error);
 	if (token) return tokenError(token.status);
 	const message = normalizeToError(
 		error,
@@ -277,11 +305,13 @@ export function classifyClusterError(error: unknown): C8ctlError {
 		);
 	}
 	const problem = rawProblem ? redactProblem(rawProblem) : undefined;
+	const outcome = outcomeUnknownOf(error);
 	// The cause is an allow-listed, redacted copy of the original error:
 	// hosts and `--verbose` output serialize it.
 	return new C8ctlError(clusterErrorCode(error), redactText(message), {
 		cause: redactError(error),
 		...(problem ? { problem } : {}),
+		...(outcome && Object.keys(outcome).length > 0 ? { details: outcome } : {}),
 	});
 }
 

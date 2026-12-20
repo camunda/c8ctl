@@ -1,4 +1,4 @@
-import type { Logger } from "../../../core/index.ts";
+import { type Logger, redactRequestUrl } from "../../../core/index.ts";
 import type { InstalledExtension } from "../../../services/index.ts";
 import {
 	type ApiCatalog,
@@ -573,8 +573,8 @@ export function showExtensionHelp(
 			generatedFrom: "the extension's OpenAPI spec",
 			notes: [
 				m.source === "relative"
-					? `API: ${m.baseUrl || "/"} on the selected profile's host.`
-					: `API: ${m.baseUrl}`,
+					? `API: ${redactRequestUrl(m.baseUrl || "/")} on the selected profile's host.`
+					: `API: ${redactRequestUrl(m.baseUrl)}`,
 				m.profile
 					? `Auth: profile '${m.profile}' (override with --profile).`
 					: "Auth: none (pass --profile <name> to use a profile's credentials).",

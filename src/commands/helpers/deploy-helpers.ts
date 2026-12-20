@@ -38,6 +38,10 @@ import {
 	type ProjectMarkerCache,
 	planDeployPaths as planDeployPathsOp,
 } from "../../utils/index.ts";
+import {
+	DEPLOY_OUTCOME_CHECK,
+	outcomeUnknownHints,
+} from "./outcome-unknown.ts";
 
 export {
 	type DeployPathPlan,
@@ -166,8 +170,21 @@ const REQUEST_ERROR_CODES: ReadonlySet<C8ctlErrorCode> = new Set([
 	"payload-too-large",
 	"not-found",
 	"deployment-rejected",
+	"outcome-unknown",
 	"unknown",
 ]);
+
+/** The `operationId` and `attempts` of an `outcome-unknown` error. */
+function outcomeDetailsOf(
+	details: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+	return {
+		...(details?.operationId !== undefined
+			? { operationId: details.operationId }
+			: {}),
+		...(details?.attempts !== undefined ? { attempts: details.attempts } : {}),
+	};
+}
 
 /** What the error hints need to know about a file that was sent. */
 interface AttemptedResource {
@@ -617,6 +634,9 @@ function handleDeploymentError(
 			? new C8ctlError(classified.code, effectiveTitle, {
 					field: classified.field,
 					problem: classified.problem,
+					...(classified.code === "outcome-unknown"
+						? { details: outcomeDetailsOf(classified.details) }
+						: {}),
 				})
 			: new Error(effectiveTitle),
 	);
@@ -628,7 +648,13 @@ function handleDeploymentError(
 
 	// Provide actionable hints based on error type
 	logMessage("");
-	printDeploymentHints(title, detail, status, resources);
+	const outcomeHints = outcomeUnknownHints(DEPLOY_OUTCOME_CHECK)(classified);
+	if (outcomeHints) {
+		for (const hint of outcomeHints) logMessage(`💡 ${hint}`);
+		logMessage("");
+	} else {
+		printDeploymentHints(title, detail, status, resources);
+	}
 	logMessage("For more details on the error, run with the --verbose flag");
 
 	if (shouldContinue) {

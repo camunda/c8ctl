@@ -405,6 +405,16 @@ export class Logger {
 					output.code = error.code;
 					if (error.field !== undefined) output.field = error.field;
 					if (error.problem !== undefined) output.problem = error.problem;
+					// An unknown outcome names the operation and its attempts, so a
+					// script can check whether it was applied before retrying.
+					if (error.code === "outcome-unknown" && error.details) {
+						const { operationId, attempts } = error.details;
+						const details = {
+							...(operationId !== undefined ? { operationId } : {}),
+							...(attempts !== undefined ? { attempts } : {}),
+						};
+						if (Object.keys(details).length > 0) output.details = details;
+					}
 				}
 				if (isNetworkError(error) && c8ctl.resolvedBaseUrl) {
 					output.url = redactUrl(c8ctl.resolvedBaseUrl);
