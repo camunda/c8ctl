@@ -225,7 +225,7 @@ On Linux or macOS, as a non-root user, in a project whose `camunda.json` holds
 `a/b/x.bpmn` and `c/x.bpmn` (the split extglob pattern makes the selection
 walk the whole project), first create an unreadable folder with
 `mkdir -p locked && chmod 000 locked`. Then start the watch: at startup the
-output shows `⚠️  Skipping` for `locked/` once and the deployment of the
-selected files succeeds. Change `c/x.bpmn` and save it: the redeploy shows
-`Deployment successful` without repeating the skip warning. Restore the folder
+output shows `⚠️  Skipping` for `locked/` once; watch deploys nothing yet.
+Change `c/x.bpmn` and save it: the output shows `Deployment successful` and
+does not repeat the skip warning. Restore the folder
 afterwards with `chmod 755 locked`.
