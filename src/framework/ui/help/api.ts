@@ -5,10 +5,13 @@ import {
 	type ApiCommand,
 	type ApiParamDoc,
 	type ApiSchemaField,
+	bodyFieldDisplay,
+	bodyFieldVersionsForDisplay,
 	bodyFlagValueHint,
 	type CatalogOrigin,
 	clusterApiCatalog,
 	describeCatalogOrigin,
+	escapePointer,
 	hubApiCatalog,
 	isRefreshableApiCatalog,
 	isVersionNewer,
@@ -125,7 +128,9 @@ export function apiEntryJson(
 		...(c.addedInVersion && { addedInVersion: c.addedInVersion }),
 		...(fieldVersions &&
 			c.bodyFieldVersions && {
-				bodyFieldsAddedInVersion: c.bodyFieldVersions,
+				bodyFieldsAddedInVersion: bodyFieldVersionsForDisplay(
+					c.bodyFieldVersions,
+				),
 			}),
 	};
 }
@@ -135,18 +140,20 @@ export function apiEntryJson(
  * top-level field without a flag), as `nestedBodyFieldsAddedInVersion`.
  * A field no newer than its parent (or its operation) is left out.
  */
-function nestedFieldVersions(c: ApiCommand) {
+function nestedFieldPointers(c: ApiCommand): [string, string][] {
 	const versions = c.bodyFieldVersions ?? {};
 	const shown = new Set(
-		c.bodyFlags.filter((f) => f.addedInVersion).map((f) => f.field),
+		c.bodyFlags
+			.filter((f) => f.addedInVersion)
+			.map((f) => `/${escapePointer(f.field)}`),
 	);
 	// The version a field inherits: its nearest versioned parent's, else the
 	// operation's. A field no newer than that says nothing new.
 	const inherited = (path: string): string | undefined => {
 		for (
-			let i = path.lastIndexOf(".");
+			let i = path.lastIndexOf("/");
 			i > 0;
-			i = path.lastIndexOf(".", i - 1)
+			i = path.lastIndexOf("/", i - 1)
 		) {
 			const v = versions[path.slice(0, i)];
 			if (v) return v;
@@ -158,8 +165,18 @@ function nestedFieldVersions(c: ApiCommand) {
 		const floor = inherited(path);
 		return !floor || isVersionNewer(v, floor) !== false;
 	});
+	return rest;
+}
+
+/** `nestedFieldPointers` for JSON help, keyed by the displayed path. */
+function nestedFieldVersions(c: ApiCommand) {
+	const rest = nestedFieldPointers(c);
 	return rest.length > 0
-		? { nestedBodyFieldsAddedInVersion: Object.fromEntries(rest) }
+		? {
+				nestedBodyFieldsAddedInVersion: bodyFieldVersionsForDisplay(
+					Object.fromEntries(rest),
+				),
+			}
 		: {};
 }
 
@@ -251,9 +268,10 @@ function fieldTreeLines(
 
 /** The versions `--help` lists under body field `field`, by dotted path. */
 function nestedVersionsOf(c: ApiCommand, field: string): [string, string][] {
-	return Object.entries(
-		nestedFieldVersions(c).nestedBodyFieldsAddedInVersion ?? {},
-	).filter(([path]) => path.startsWith(`${field}.`));
+	const prefix = `/${escapePointer(field)}/`;
+	return nestedFieldPointers(c)
+		.filter(([path]) => path.startsWith(prefix))
+		.map(([path, v]) => [bodyFieldDisplay(path), v]);
 }
 
 function firstLine(text: string): string {
