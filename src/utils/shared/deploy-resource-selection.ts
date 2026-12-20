@@ -587,6 +587,32 @@ function hasRangeGroup(glob: string): boolean {
 }
 
 /**
+ * The fixed leading segments of a native alternative holding a range
+ * group, which every path it selects must still start with: the segments
+ * before the one the first range opens in. Null when that can't be
+ * guaranteed: a range that can yield `.`, `/` or `,` (a character range
+ * spanning them), or a `..` anywhere (literal, or spelled by a group),
+ * either of which could climb out of the prefix.
+ */
+function rangeFixedPrefix(glob: string): string[] | null {
+	const ranges = glob.match(new RegExp(RANGE_GROUP.source, "g")) ?? [];
+	for (const range of ranges) {
+		const chars = /^\{([^{}])\.\.([^{}])(?:\.\.-?\d+)?\}$/.exec(range);
+		if (!chars) continue;
+		if (/^-?\d$/.test(chars[1]) && /^-?\d$/.test(chars[2])) continue;
+		const lo = Math.min(chars[1].charCodeAt(0), chars[2].charCodeAt(0));
+		const hi = Math.max(chars[1].charCodeAt(0), chars[2].charCodeAt(0));
+		if (lo <= 47 && hi >= 44) return null;
+	}
+	const stripped = glob.replace(new RegExp(RANGE_GROUP.source, "g"), "0");
+	if (stripped.includes("..")) return null;
+	const first = glob.search(RANGE_GROUP);
+	const prefix = glob.slice(0, Math.max(0, glob.lastIndexOf("/", first)));
+	if (/[{}()]/.test(prefix)) return null;
+	return prefix.split("/").filter((seg) => seg !== "" && seg !== ".");
+}
+
+/**
  * The segments of a reach glob as the native matcher walks them: empty
  * (`a//b`) and `.` (`a/./b`) segments are dropped and a `..` segment
  * removes the one before it, as the matcher collapses them (a brace
@@ -641,7 +667,12 @@ function globReachesBelow(
 	// assume it can reach (fail open toward traversal, never prune). A
 	// range may select the folder, so it counts as proof too: an unreadable
 	// folder selection may use fails rather than being skipped.
-	if (native && hasRangeGroup(glob)) return true;
+	if (native && hasRangeGroup(glob)) {
+		const prefix = rangeFixedPrefix(glob);
+		if (prefix === null) return true;
+		const match = proof ? nativeSegmentProvablyMatches : nativeSegmentMatches;
+		return globCouldMatchBelow(dirSegments, [...prefix, "**"], match);
+	}
 	const segments = reachSegments(glob);
 	if (segments === null) return !proof;
 	const match = native

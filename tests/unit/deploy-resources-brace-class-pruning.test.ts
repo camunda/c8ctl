@@ -240,6 +240,22 @@ describe("deployResources: brace groups with ambiguous classes prune precisely",
 		}
 	});
 
+	test("a range group keeps the fixed prefix before it", () => {
+		const selector = compileDeployResources([
+			"**/*.bpmn",
+			"!vendor/",
+			"resources/{1..3}/[{}]/main.bpmn",
+		]);
+		assert.ok(selector.couldSelectUnder("resources/2"));
+		assert.ok(selector.provablySelectsUnder("resources"));
+		assert.ok(selector.excludesFolder("vendor"));
+		const alone = compileDeployResources(["resources/{1..3}/[{}]/main.bpmn"]);
+		for (const folder of ["vendor", ".git", "other"]) {
+			assert.ok(!alone.couldSelectUnder(folder), folder);
+			assert.ok(!alone.provablySelectsUnder(folder), folder);
+		}
+	});
+
 	test("braces across two classes split as the matcher splits them", () => {
 		// The matcher reads `[{]a,b[}]` as the group `{]a,b[}`: the classes
 		// `[]a]` and `[b[]`.
