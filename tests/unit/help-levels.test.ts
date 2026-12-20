@@ -232,6 +232,25 @@ describe("help levels (#1194)", () => {
 		assert.ok(resources.candidates.some((c) => c.value === "pi"));
 	});
 
+	test("completion query: --version / -v take a value only after the verb (#1576)", () => {
+		for (const option of ["--version", "-v"]) {
+			// Before the verb: boolean, so the next word is the verb.
+			const verb = completeLine(`c8ctl ${option} `);
+			assert.strictEqual(verb.position, "verb");
+			const resource = completeLine(`c8ctl ${option} get `);
+			assert.strictEqual(resource.position, "resource");
+			assert.ok(resource.candidates.some((c) => c.value === "pi"));
+			// After the verb: the definition version, then the resource slot.
+			assert.strictEqual(
+				completeLine(`c8ctl get ${option} `).position,
+				"value",
+			);
+			const after = completeLine(`c8ctl get ${option} 3 `);
+			assert.strictEqual(after.position, "resource");
+			assert.ok(after.candidates.some((c) => c.value === "pi"));
+		}
+	});
+
 	test("empty cursor offers flags alongside positionals", () => {
 		for (const r of [
 			completeLine("c8ctl search pi "),
