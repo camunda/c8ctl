@@ -399,7 +399,41 @@ printf '%s\\n' "\${COMPREPLY[@]}"`,
 		});
 	}
 
+	// `--version` / `-v` takes a value after the verb (a definition
+	// version) but none before it (#1576).
 	for (const words of [
+		// After the verb `--version` / `-v` takes a value (#1576).
+		["get", "--version", "3"],
+		["get", "-v", "3"],
+		["search", "--version", "3"],
+		// Before the verb `--version` / `-v` takes no value (#1576).
+		["--version", "get"],
+		["-v", "list"],
+	]) {
+		test(`c8ctl ${words.join(" ")} <TAB> matches the completion query (--version / -v)`, async () => {
+			const expected = await queryComplete(`c8ctl ${words.join(" ")} `);
+			assert.deepStrictEqual(await bashComplete(words), expected);
+		});
+	}
+
+	// The verb slot offers verb aliases (`rm`, `w`) the query leaves out,
+	// so compare it with the plain `c8ctl <TAB>` instead.
+	for (const option of ["--version", "-v"]) {
+		test(`c8ctl ${option} <TAB> offers the verbs, like c8ctl <TAB>`, async () => {
+			assert.deepStrictEqual(
+				await queryComplete(`c8ctl ${option} `),
+				await queryComplete("c8ctl "),
+			);
+			assert.deepStrictEqual(
+				await bashComplete([option]),
+				await bashComplete([]),
+			);
+		});
+	}
+
+	for (const words of [
+		["get", "--version"],
+		["get", "-v"],
 		["help", "--output"],
 		["help", "list", "--profile"],
 	]) {

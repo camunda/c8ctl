@@ -173,7 +173,7 @@ echo "SUCCESS"
 		);
 		assert.ok(script.includes("_c8ctl() {"), "Should define _c8ctl function");
 		assert.ok(
-			script.includes("case $CURRENT in"),
+			script.includes("case $slot in"),
 			"Should have case statement for position",
 		);
 		assert.ok(
@@ -345,6 +345,15 @@ describe("Zsh completion: help context", () => {
 			["cluster-api", "process-instance", "--body"],
 			["--profile=modeler:demo", "help", "list"],
 			["help", "list", "--profile=modeler:demo"],
+			// After the verb `--version` / `-v` takes a value (#1576).
+			["get", "--version", "3"],
+			["get", "-v", "3"],
+			["search", "--version", "3"],
+			["get", "process-definition", "--version", "3"],
+			["get", "--version"],
+			// Before the verb `--version` / `-v` takes no value (#1576).
+			["--version", "get"],
+			["-v", "list"],
 		]) {
 			const query = await asyncSpawn(
 				"node",
@@ -371,7 +380,7 @@ describe("Zsh completion: help context", () => {
 				"-c",
 				`${script.stdout}
 compadd() { while [[ $1 == -* ]]; do shift; [[ $1 == -- ]] && { shift; break }; done; print -l -- "$@"; }
-_describe() { :; }
+_describe() { local d; for d in "\${(@P)2}"; do print -r -- "\${d%%:*}"; done; }
 _arguments() { :; }
 _files() { :; }
 words=(c8ctl ${words.map((w) => `'${w}'`).join(" ")} '')
