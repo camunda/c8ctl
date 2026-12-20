@@ -1529,6 +1529,15 @@ export function isUrlSource(source: string): boolean {
 }
 
 /**
+ * Whether a plugin source is a local file source: a `file:` URL or a named
+ * local spec (`alias@file:…`, `@scope/alias@file:…`). Such sources have no
+ * version selector, so versioned upgrades and downgrades must reject them.
+ */
+export function isFileSource(source: string): boolean {
+	return /^(?:(?:@[^/@\s]+\/)?[^/@\s]+@)?file:/i.test(source);
+}
+
+/**
  * Resolve npm install target based on source type and version
  */
 export function resolveInstallTarget(

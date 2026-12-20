@@ -68,28 +68,39 @@ describe("file-based plugin version hints go to stderr in text mode", () => {
 	writeFileSync(
 		join(dataDir, "plugins.json"),
 		JSON.stringify({
-			plugins: [{ name: "fp", source: "file:///nonexistent/fp" }],
+			plugins: [
+				{ name: "fp", source: "file:///nonexistent/fp" },
+				// Named local specs (`alias@file:…`) are file sources too (#1586)
+				{ name: "np", source: "np@file:///nonexistent/np" },
+				{ name: "@s/sp", source: "@s/sp@file:./nonexistent/sp" },
+			],
 		}),
 	);
-	for (const verb of ["upgrade", "downgrade"]) {
-		test(`c8 ${verb} plugin fp 2.0.0: stdout is empty`, async () => {
-			const result = await c8WithOptions(
-				{ env: { C8CTL_OUTPUT_MODE: "text", C8CTL_DATA_DIR: dataDir } },
-				verb,
-				"plugin",
-				"fp",
-				"2.0.0",
-			);
-			assert.strictEqual(result.status, 1, result.stderr);
-			assert.strictEqual(result.stdout, "");
-			assert.ok(
-				result.stderr.includes("Plugin source is: file:///nonexistent/fp"),
-				result.stderr,
-			);
-			assert.ok(
-				result.stderr.includes("c8ctl load plugin --from <file-url>"),
-				result.stderr,
-			);
-		});
-	}
+	const sources: Record<string, string> = {
+		fp: "file:///nonexistent/fp",
+		np: "np@file:///nonexistent/np",
+		"@s/sp": "@s/sp@file:./nonexistent/sp",
+	};
+	for (const verb of ["upgrade", "downgrade"])
+		for (const [name, source] of Object.entries(sources)) {
+			test(`c8 ${verb} plugin ${name} 2.0.0: stdout is empty`, async () => {
+				const result = await c8WithOptions(
+					{ env: { C8CTL_OUTPUT_MODE: "text", C8CTL_DATA_DIR: dataDir } },
+					verb,
+					"plugin",
+					name,
+					"2.0.0",
+				);
+				assert.strictEqual(result.status, 1, result.stderr);
+				assert.strictEqual(result.stdout, "");
+				assert.ok(
+					result.stderr.includes(`Plugin source is: ${source}`),
+					result.stderr,
+				);
+				assert.ok(
+					result.stderr.includes("c8ctl load plugin --from <file-url>"),
+					result.stderr,
+				);
+			});
+		}
 });
