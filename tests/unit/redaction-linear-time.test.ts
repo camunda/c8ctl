@@ -48,6 +48,9 @@ const PATHOLOGICAL: Record<string, string> = {
 	// Shapes of the #1493 tokenizer: noncanonical schemes, scheme-relative
 	// URLs, spaced userinfo and unterminated terminal strings.
 	"long scoped file: path then a colon-free run": `file:///x/node_modules/@scope/${"a".repeat(SIZE)}`,
+	"repeated scoped file: URLs": "file:///x/node_modules/@scope/x.js;".repeat(
+		SIZE / 36,
+	),
 	"many 'http:' without slashes": "http:".repeat(SIZE / 5),
 	"many 'http:/' with one slash": "http:/".repeat(SIZE / 6),
 	"many '//'": "//".repeat(SIZE / 2),

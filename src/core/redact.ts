@@ -409,6 +409,11 @@ interface UrlToken {
 	query: number;
 	/** Where the URL token ends. */
 	end: number;
+	/**
+	 * A `file:` URL whose userinfo was settled from its authority alone:
+	 * the fail-closed pass must not extend it into the path or query.
+	 */
+	settled?: boolean;
 }
 
 /**
@@ -503,6 +508,7 @@ function scanUrl(
 	brk?: Uint8Array,
 	nextColon?: Int32Array,
 	nextSpace?: Int32Array,
+	limit = text.length,
 ): UrlToken {
 	// A first segment shaped like `user:password` (a `:` not followed by a
 	// port) is userinfo: its password may contain `/`, `?`, `#`, `"`,
@@ -550,7 +556,7 @@ function scanUrl(
 		return next >= 0 && (next - k <= MAX_SPACED_USERINFO || wordAt(k + 1));
 	};
 	let i = start;
-	for (; i < text.length; i++) {
+	for (; i < limit; i++) {
 		const c = text.charCodeAt(i);
 		if (isSpace(c)) {
 			lastSpace = i;
@@ -830,6 +836,7 @@ function urlTokens(text: string): UrlToken[] {
 		at: t.at < 0 ? -1 : t.at < t.start ? -1 : startOf(t.at),
 		query: t.query < 0 ? -1 : startOf(t.query),
 		end: Math.max(endOf(t.end), startOf(t.start)),
+		settled: t.settled,
 	}));
 }
 
@@ -872,6 +879,7 @@ function extendUserinfo(
 	nextAt: Int32Array,
 	nextSpace: Int32Array,
 	nextBrk: Int32Array,
+	bound = text.length,
 ): void {
 	const shape = userinfoShape(text, token.start);
 	// Without an `@` yet, only a `user:password` shape is extended: a
@@ -886,7 +894,7 @@ function extendUserinfo(
 		return;
 	// The line ends at the next removed line break (or tab), if any.
 	const lineEnd = nextBrk[Math.max(token.at, token.start) + 1] ?? -1;
-	const limit = lineEnd < 0 ? text.length : lineEnd;
+	const limit = Math.min(lineEnd < 0 ? text.length : lineEnd, bound);
 	let last = token.at;
 	let next = nextAt[Math.max(token.at, token.start) + 1] ?? -1;
 	// A new URL that starts after a boundary (`… and ftp://…`, `…;https://…`)
@@ -1011,21 +1019,14 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 			i++;
 			continue;
 		}
-		const token = scanUrl(
-			text,
-			found.start,
-			found.bare,
-			nextAt,
-			brk,
-			nextColon,
-			nextSpace,
-		);
-		extendUserinfo(text, token, nextAt, nextSpace, nextBrk);
 		// In a `file:` URL only an `@` in the authority can end userinfo; an
 		// `@` in its path (a stack frame under `node_modules/@scope/`) is
 		// not a credential. The query and fragment stay masked.
-		if (c === 58 && isFileScheme(text, i, brk) && token.at >= 0) {
-			let authEnd = found.start;
+		const file = c === 58 && isFileScheme(text, i, brk);
+		let authEnd = found.start;
+		let ambiguous = false;
+		let cut = text.length;
+		if (file) {
 			while (
 				authEnd < text.length &&
 				!"/\\?#".includes(text[authEnd]) &&
@@ -1035,9 +1036,9 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 			// An authority with a `:` past a drive letter (`alice:123`) reads
 			// as `user:password` that a WHATWG parser rejects; the path `@`
 			// may end real userinfo (`file://alice:123/CANARY@host`), so keep
-			// it and mask the whole span (fail closed).
+			// it, mask the whole span and cut nothing (fail closed).
 			const colon = text.indexOf(":", found.start);
-			const ambiguous =
+			ambiguous =
 				colon >= 0 &&
 				colon < authEnd &&
 				// Only an actual drive designator (`C:`, its colon ending the
@@ -1047,40 +1048,55 @@ function viewUrlTokens(text: string, brk?: Uint8Array): UrlToken[] {
 					authEnd === colon + 1 &&
 					/[A-Za-z]/.test(text[found.start])
 				);
-			if (token.at > authEnd && !ambiguous) {
+			if (!ambiguous) {
+				// A settled file token ends where another URL starts
+				// (`file:///…/@scope/x.js;https://u:pw@host`), so that URL is
+				// scanned (and redacted) on its own. Found before scanning, so
+				// the scan stops there too: the next token starts at `cut`, so
+				// the spans searched never overlap (linear time).
+				for (let p = authEnd; p < text.length; p++) {
+					if (urlStartAt(text, p, brk) === undefined) continue;
+					let end = p;
+					if (text.charCodeAt(p) === 58) {
+						while (end > authEnd && isSchemeChar(text.charCodeAt(end - 1)))
+							end--;
+					}
+					cut = end;
+					break;
+				}
+			}
+		}
+		const token = scanUrl(
+			text,
+			found.start,
+			found.bare,
+			nextAt,
+			brk,
+			nextColon,
+			nextSpace,
+			cut,
+		);
+		extendUserinfo(text, token, nextAt, nextSpace, nextBrk, cut);
+		if (file && !ambiguous) {
+			if (token.end > cut) token.end = cut;
+			if (token.at > authEnd) {
 				// Keep genuine authority userinfo (`file://u@host/…/@scope`):
 				// the last `@` inside the authority, if any.
 				const a = text.lastIndexOf("@", authEnd - 1);
 				token.at = a >= found.start ? a : -1;
-				// `extendUserinfo` may have dropped a query that sat before
-				// the path `@` it extended to: recompute it from the kept
-				// userinfo (or the authority end) so the query stays masked.
-				token.query = -1;
-				for (let q = Math.max(authEnd, token.at + 1); q < token.end; q++) {
-					const qc = text.charCodeAt(q);
-					if (qc === 63 || qc === 35) {
-						token.query = q;
-						break;
-					}
+			}
+			if (token.at >= token.end) token.at = -1;
+			// Recompute the query from the kept userinfo (or the authority
+			// end): an extension past a path `@` may have dropped it.
+			token.query = -1;
+			for (let q = Math.max(authEnd, token.at + 1); q < token.end; q++) {
+				const qc = text.charCodeAt(q);
+				if (qc === 63 || qc === 35) {
+					token.query = q;
+					break;
 				}
 			}
-			// A file token ends where another URL starts
-			// (`file:///…/@scope/x.js;https://u:pw@host`), so that URL is
-			// scanned (and redacted) on its own.
-			// Forward-only scan (linear): the first index where the tokenizer
-			// itself would start a URL, in any spelling it accepts
-			// (`https://`, `https:/`, `https:`, `//`).
-			for (let p = authEnd; p < token.end; p++) {
-				if (urlStartAt(text, p, brk) === undefined) continue;
-				let end = p;
-				if (text.charCodeAt(p) === 58) {
-					while (end > authEnd && isSchemeChar(text.charCodeAt(end - 1))) end--;
-				}
-				token.end = end;
-				if (token.query >= token.end) token.query = -1;
-				if (token.at >= token.end) token.at = -1;
-				break;
-			}
+			token.settled = true;
 		}
 		tokens.push(token);
 		i = Math.max(token.end, i + 1);
@@ -1236,6 +1252,9 @@ function failClosedUserinfo(
 	// A token cut at a nested `scheme://` (`a://b://u:p@host`) leaves the
 	// userinfo to the URL that follows.
 	if (token.at < token.start && text.startsWith("://", token.end)) return;
+	// A non-ambiguous `file:` token's userinfo is its authority's: a path or
+	// query `@` (`?q=x@y`, `node_modules/@scope`) does not extend it.
+	if (token.settled) return;
 	const shape = userinfoShape(text, token.start);
 	let last = -1;
 	if (token.at >= token.start || shape === "userinfo") {

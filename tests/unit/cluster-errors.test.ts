@@ -1020,6 +1020,36 @@ describe("a stack frame under node_modules/@scope is not a credential", () => {
 		assert.ok(out.includes("@scope/x.js"), out);
 	});
 
+	test("a drive-letter file: URL keeps its whole path with query: all", () => {
+		for (const opts of [{}, { query: "all" as const }]) {
+			const out = redactText("file://C:/x/node_modules/@scope/x.js", opts);
+			assert.strictEqual(out, "file://C:/x/node_modules/@scope/x.js");
+		}
+	});
+
+	test("a file: URL query @ does not unmask its suffix with query: all", () => {
+		for (const input of [
+			"file://u@host/x?q=prefix@CANARYQ",
+			"file:///x?q=prefix@CANARYQ",
+		]) {
+			const out = redactText(input, { query: "all" });
+			assert.ok(!out.includes("CANARYQ"), out);
+			assert.ok(!out.includes("prefix"), out);
+		}
+	});
+
+	test("an ambiguous file: authority is not cut at a nested URL", () => {
+		for (const input of [
+			"file://u:123/CANARYN://suffix@host/x",
+			"file://u:123/CANARYN//suffix@host/x",
+		]) {
+			assert.ok(!redactText(input).includes("CANARYN"), input);
+			const err = redactError(new Error(input));
+			assert.ok(!String(err.message).includes("CANARYN"), err.message);
+			assert.ok(!String(err.stack).includes("CANARYN"), err.stack);
+		}
+	});
+
 	test("userinfo in a file: URL authority is still masked", () => {
 		const out = redactText(`file://alice:${SECRET}@host/node_modules/@s/x.js`);
 		assert.ok(!out.includes(SECRET), out);
