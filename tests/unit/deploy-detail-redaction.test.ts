@@ -126,7 +126,9 @@ describe("deploy prints a rejection detail without credentials in full", () => {
 			}
 			if (mode === "--verbose") {
 				// The verbose path rethrows: full, unformatted detail and a stack.
-				assert.ok(result.stderr.includes(DETAIL), result.stderr);
+				// Windows writes the uncaught error with CRLF line endings.
+				const stderr = result.stderr.replace(/\r\n/g, "\n");
+				assert.ok(stderr.includes(DETAIL), result.stderr);
 				assert.match(result.stderr, /^\s+at /m);
 			}
 		});
