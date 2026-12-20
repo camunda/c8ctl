@@ -150,7 +150,11 @@ describe("retryOnStripperCrash", () => {
 	});
 });
 
-describe("c8WithOptions restarts a crashed child", () => {
+// A compiled (dist) entry never replays a crash, so the restart tests only
+// apply to the TypeScript source entry.
+const restarts = stripperCrashRetries(cliEntry()) > 0;
+
+const fakeCrashRunner = () => {
 	const dir = mkdtempSync(join(tmpdir(), "c8ctl-stripper-crash-"));
 	after(() => rmSync(dir, { recursive: true, force: true }));
 	const preload = pathToFileURL(
@@ -167,6 +171,15 @@ describe("c8WithOptions restarts a crashed child", () => {
 				...extraEnv,
 			},
 		});
+	return { dir, start };
+};
+
+describe("c8WithOptions restarts a crashed child", {
+	skip: restarts
+		? false
+		: "C8CTL_TEST_CLI=dist: crashes of the compiled entry are not restarted",
+}, () => {
+	const { start } = fakeCrashRunner();
 
 	test("replays stdin on the restarted child", async () => {
 		const out = await start(2);
@@ -183,6 +196,19 @@ describe("c8WithOptions restarts a crashed child", () => {
 	test("does not restart a crash after the CLI started", async () => {
 		const out = await start(1, { C8CTL_TEST_FAKE_CRASH_MARKER: "0" });
 		assert.strictEqual(out.status, 1);
+		assert.strictEqual(out.stdout, "");
+	});
+});
+
+describe("c8WithOptions does not restart a crashed compiled child", {
+	skip: restarts ? "the source entry restarts crashes" : false,
+}, () => {
+	const { start } = fakeCrashRunner();
+
+	test("returns a single crash unrestarted", async () => {
+		const out = await start(1);
+		assert.strictEqual(out.status, 1);
+		assert.ok(isTypeStripperCrash(out), out.stderr);
 		assert.strictEqual(out.stdout, "");
 	});
 });
