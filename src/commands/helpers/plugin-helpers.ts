@@ -23,6 +23,7 @@ import {
 	getLogger,
 	isRecord,
 	type Logger,
+	redactText,
 	SilentError,
 } from "../../core/index.ts";
 import {
@@ -1993,4 +1994,20 @@ export function assertNoUnknownSourcePlugins(
 	throw new Error(
 		`Not modifying the plugin store: it holds unregistered plugin(s) ${list}, which npm could remove or replace.`,
 	);
+}
+
+/**
+ * Redact `text` that may quote a registered plugin `source`. A URL source is
+ * matched as a known URL (verbatim, npm-install-spec and JSON-escaped
+ * spellings), so a query value with spaces (`?auth=Bearer x`) is masked as a
+ * whole; the free-text tokenizer then covers everything else (#1438).
+ */
+export function redactPluginSource(text: string, source: string): string {
+	if (!isAcceptedUrl(source)) return redactText(text);
+	const known = [source, toNpmInstallSpec(source)];
+	const spellings = [
+		...known,
+		...known.map((u) => JSON.stringify(u).slice(1, -1)),
+	];
+	return redactText(text, { knownUrls: spellings });
 }

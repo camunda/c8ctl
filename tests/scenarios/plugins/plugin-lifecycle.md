@@ -550,6 +550,22 @@ Run `c8 load plugin --from "http://localhost:$PORT/a"`, then
 commands once more. Check that every load succeeds and `c8 list plugin --json`
 shows each plugin with its own source: one with `/a` and one with `/a/`.
 
+### manual: a registered source with credentials is redacted everywhere
+
+Needs a plugin registry that holds a source with credentials; `load plugin
+--from` would fail to fetch it. In a fresh data directory
+(`export C8CTL_DATA_DIR="$(mktemp -d)"`), write `"$C8CTL_DATA_DIR/plugins.json"`
+with one plugin, `@c8ctl/sample-js-plugin`, whose `source` is
+`http://user:pw-SECRET@127.0.0.1:9/p.tgz`. Run `c8 list plugin`,
+`c8 list plugin --json`, `c8 sync plugin`,
+`c8 upgrade plugin @c8ctl/sample-js-plugin` (also with `--json`) and
+`c8 downgrade plugin @c8ctl/sample-js-plugin 0.9.0` (also with `--json`).
+Check that no c8ctl output line (npm's own `npm error` lines aside) contains
+`pw-SECRET`, and that `list` and `sync` show the source as
+`http://***@127.0.0.1:9/p.tgz`. Repeat with the source
+`https://127.0.0.1:9/p.tgz?auth=Bearer tok-SECRET` and check that `tok-SECRET`
+appears nowhere either.
+
 ## Phase 5: sync
 
 ### sync rebuilds the registered plugins
