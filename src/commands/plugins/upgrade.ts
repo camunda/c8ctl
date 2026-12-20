@@ -11,6 +11,7 @@ import {
 	adoptLimboPlugin,
 	assertHostCompatible,
 	assertNoUnknownSourcePlugins,
+	isFileSource,
 	resolveInstallTarget,
 	STORE_NPM_FLAGS,
 	stripVersionSuffix,
@@ -55,7 +56,7 @@ export const upgradePluginCommand = defineCommand(
 
 		// Versioned upgrade needs to respect source type
 		// File-based plugins do not have a version selector in npm install syntax
-		if (version && /^file:/i.test(source)) {
+		if (version && isFileSource(source)) {
 			logger.info(`Plugin source is: ${source}`, {
 				essential: true,
 				stream: "stderr",

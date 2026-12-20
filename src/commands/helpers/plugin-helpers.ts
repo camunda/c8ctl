@@ -15,7 +15,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import npa from "npm-package-arg";
 import semver from "semver";
 import {
@@ -193,6 +193,13 @@ export function getPackageName(pkgPath: string): string | null {
  * (https:, git:, bare package names) are passed through unchanged.
  */
 export function toNpmInstallSpec(fromUrl: string): string {
+	// A named local spec (`alias@file:///…`) keeps its alias; only the URL part
+	// is decoded, since npm re-escapes `%` and would look for a literal `%20`.
+	const named = /^((?:@[^/@\s]+\/)?[^/@\s:]+)@(file:.*)$/i.exec(fromUrl);
+	if (named?.[1] && named[2]) {
+		const decoded = toNpmInstallSpec(named[2]);
+		return decoded === named[2] ? fromUrl : `${named[1]}@${decoded}`;
+	}
 	if (/^file:/i.test(fromUrl)) {
 		try {
 			return fileURLToPath(fromUrl);
@@ -213,7 +220,10 @@ export function getPackageNameFromSourceUrl(url: string): string | null {
 		if (/^file:/i.test(url)) {
 			sourcePath = fileURLToPath(url);
 		} else if (!URL_SCHEME_PATTERN.test(url)) {
-			sourcePath = url;
+			// Only a spec npm reads as a file or directory: Git shorthand like
+			// `org/repo` must not be read from a same-named local directory.
+			const local = localSourceUrlOfSpec(url);
+			sourcePath = local ? fileURLToPath(local) : null;
 		}
 	} catch {
 		sourcePath = null;
@@ -589,6 +599,54 @@ export function packageNameOfSpec(spec: string): string | null {
 			parsed.type === "range" ||
 			parsed.type === "version" ||
 			parsed.type === "tag")
+	) {
+		return parsed.name;
+	}
+	return null;
+}
+
+/**
+ * The absolute `file:` URL of a positional `load plugin` value npm reads as a
+ * local file or directory (`./dir`, `file:./dir`, `pkg-1.0.0.tgz`, `C:\\x`),
+ * or null for any other source. Classified by npm-package-arg, as npm does,
+ * so Git shorthand (`org/repo`) stays a Git source even when a directory of
+ * that name exists.
+ */
+export function localSourceUrlOfSpec(spec: string): string | null {
+	let parsed: npa.Result;
+	try {
+		parsed = npa(spec);
+	} catch {
+		return null;
+	}
+	if (
+		(parsed.type === "file" || parsed.type === "directory") &&
+		parsed.fetchSpec
+	) {
+		return pathToFileURL(resolve(parsed.fetchSpec)).href;
+	}
+	return null;
+}
+
+/**
+ * The explicit install name of a named non-registry spec (`alias@file:./dir`,
+ * `alias@./pkg.tgz`, `alias@github:org/repo`, `alias@https://host/p.tgz`):
+ * npm installs it under that name, not its manifest's. Null for an unnamed
+ * spec or a registry spec.
+ */
+export function localInstallNameOfSpec(spec: string): string | null {
+	let parsed: npa.Result;
+	try {
+		parsed = npa(spec);
+	} catch {
+		return null;
+	}
+	if (
+		(parsed.type === "file" ||
+			parsed.type === "directory" ||
+			parsed.type === "git" ||
+			parsed.type === "remote") &&
+		parsed.name
 	) {
 		return parsed.name;
 	}
@@ -1473,8 +1531,32 @@ export function isUrlSource(source: string): boolean {
 		// npm alias specs (`name@npm:real`) also match, so callers check
 		// parseNpmAliasSource first.
 		/^[^@/:\s]+@[^:/@\s]+:/.test(source) ||
-		source.startsWith("github:")
+		source.startsWith("github:") ||
+		isGitOrRemoteSpec(source)
 	);
+}
+
+/**
+ * A Git or remote spec, named or not (`user/foo-js`, `foo@bar/foo`,
+ * `@s/alias@github:org/repo`, `alias@https://host/p.tgz`), classified as
+ * npm does.
+ */
+function isGitOrRemoteSpec(source: string): boolean {
+	try {
+		const parsed = npa(source);
+		return parsed.type === "git" || parsed.type === "remote";
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Whether a plugin source is a local file source: a `file:` URL or a named
+ * local spec (`alias@file:…`, `@scope/alias@file:…`). Such sources have no
+ * version selector, so versioned upgrades and downgrades must reject them.
+ */
+export function isFileSource(source: string): boolean {
+	return /^(?:(?:@[^/@\s]+\/)?[^/@\s]+@)?file:/i.test(source);
 }
 
 /**

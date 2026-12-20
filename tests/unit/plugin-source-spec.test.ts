@@ -17,6 +17,7 @@ describe("normalizePluginSourceSpec", () => {
 		"git://github.com/o/repo.git",
 		"git@github.com:o/repo.git",
 		"github:o/repo",
+		"o/repo",
 	]) {
 		test(`${url} matches npm's github:o/repo`, () => {
 			assert.strictEqual(
@@ -291,6 +292,21 @@ describe("normalizePluginSourceSpec", () => {
 		assert.strictEqual(
 			normalizePluginSourceSpec("git+https://GitHub.com/o/repo.git?"),
 			"https://github.com/o/repo.git?",
+		);
+	});
+});
+
+describe("normalizePluginSourceSpec bare GitHub shorthand", () => {
+	test("owner/repo keys like npm's saved github:owner/repo", () => {
+		assert.strictEqual(
+			normalizePluginSourceSpec("user/foo-js#v1"),
+			normalizePluginSourceSpec("github:user/foo-js#v1"),
+		);
+	});
+	test("relative paths are not read as shorthand", () => {
+		assert.notStrictEqual(
+			normalizePluginSourceSpec("./user/foo-js"),
+			normalizePluginSourceSpec("github:user/foo-js"),
 		);
 	});
 });

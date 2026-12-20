@@ -15,6 +15,7 @@ import {
 	adoptLimboPlugin,
 	assertHostCompatible,
 	assertNoUnknownSourcePlugins,
+	isFileSource,
 	resolveInstallTarget,
 	STORE_NPM_FLAGS,
 	stripVersionSuffix,
@@ -58,7 +59,7 @@ export const downgradePluginCommand = defineCommand(
 
 		// Downgrade needs to respect the plugin source
 		// File-based plugins do not have a version selector in npm install syntax
-		if (/^file:/i.test(source)) {
+		if (isFileSource(source)) {
 			logger.info(`Plugin source is: ${source}`, {
 				essential: true,
 				stream: "stderr",

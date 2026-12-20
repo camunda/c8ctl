@@ -13,6 +13,8 @@ import {
 	getInstalledPluginNames,
 	getPackageNameFromSourceUrl,
 	isAcceptedUrl,
+	localInstallNameOfSpec,
+	localSourceUrlOfSpec,
 	packageNameOfSpec,
 	STORE_NPM_FLAGS,
 	toNpmInstallSpec,
@@ -151,6 +153,10 @@ export const loadPluginCommand = defineCommand(
 					named,
 					["install", packageName],
 				);
+				// npm installs an unnamed source under the name in its package.json,
+				// so find that package afterwards, as for --from.
+				const existingPluginNames =
+					named === null ? getInstalledPluginNames(pluginsDir) : undefined;
 				logger.info(`Loading plugin: ${packageName}...`);
 				npm({
 					args: [
@@ -163,8 +169,35 @@ export const loadPluginCommand = defineCommand(
 					stdio: "inherit",
 				});
 
-				pluginName = packageName;
-				pluginSource = packageName;
+				if (named === null && existingPluginNames) {
+					// A local path is matched and recorded as an absolute file URL,
+					// the form --from takes: npm's lockfile records it as `file:`,
+					// a Windows path like C:\\x would otherwise read as a URL scheme,
+					// and sync then works from any directory.
+					// Classified as npm does, so Git shorthand like `org/repo` stays
+					// Git even when a directory of that name exists.
+					const localUrl = localSourceUrlOfSpec(packageName);
+					// A named local spec (`alias@file:./dir`) is installed under
+					// its explicit name, whatever its manifest says; keep the name
+					// in the recorded source so sync installs it the same way.
+					const explicitName = localInstallNameOfSpec(packageName);
+					const source =
+						explicitName && localUrl
+							? `${explicitName}@${localUrl}`
+							: (localUrl ?? packageName);
+					pluginName =
+						explicitName ??
+						extractPackageNameFromUrl(source, pluginsDir, existingPluginNames);
+					if (!pluginName || pluginName.trim() === "") {
+						throw new Error(
+							`Could not determine which package npm installed for ${packageName}. Use "c8 load plugin --from <url>"`,
+						);
+					}
+					pluginSource = source;
+				} else {
+					pluginName = packageName;
+					pluginSource = packageName;
+				}
 
 				successDetail = packageName;
 			}

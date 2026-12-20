@@ -55,6 +55,9 @@ export function normalizePluginSourceSpec(spec: string): string {
 	}
 	const raw = s.replace(/^git\+/i, "");
 	s = raw.replace(/\/+$/, "");
+	// npm reads bare `owner/repo` as GitHub shorthand and saves it as
+	// `github:owner/repo`: key both forms alike.
+	if (/^[A-Za-z0-9_][^:/\s@]*\/[^/\s]+$/.test(s)) s = `github:${s}`;
 
 	const shortcut =
 		/^(github|gitlab|bitbucket):((?:[^/]+\/)+)([^/]+?)(?:\.git)?$/i.exec(s);
