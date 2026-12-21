@@ -495,3 +495,65 @@ describe("npm filterOutput output", () => {
 		assert.ok(r.stderr.endsWith("END-MARKER"), r.stderr.slice(-500));
 	});
 });
+
+/**
+ * npm masks `user:password@` itself, so these cases feed it URLs it echoes
+ * verbatim — token-only userinfo and query-string tokens — and check that
+ * the core `redactText` filter (as the plugin commands use it) removes them
+ * from everything npm and the thrown error expose.
+ */
+describe("npm filterOutput with core redactText: leaks npm does not mask", () => {
+	const npmUrl = new URL("../../src/utils/shared/npm-exec.ts", import.meta.url)
+		.href;
+	const redactUrl = new URL("../../src/core/redact.ts", import.meta.url).href;
+	const cases = [
+		[
+			"token-only userinfo",
+			"https://TOKSECRET1@127.0.0.1:1/p.tgz",
+			"TOKSECRET1",
+		],
+		["?token= query", "https://127.0.0.1:1/p.tgz?token=QSECRET2", "QSECRET2"],
+		[
+			"?access_token= query",
+			"https://127.0.0.1:1/p.tgz?access_token=QSECRET3",
+			"QSECRET3",
+		],
+	] as const;
+	const install = (url: string, filter: string) => {
+		const prefix = mkdtempSync(join(tmpdir(), "c8ctl-npm-redact-"));
+		try {
+			return spawnSync(
+				process.execPath,
+				[
+					"--experimental-strip-types",
+					"--input-type=module",
+					"-e",
+					[
+						`const { npm } = await import(${JSON.stringify(npmUrl)});`,
+						`const { redactText } = await import(${JSON.stringify(redactUrl)});`,
+						`const url = ${JSON.stringify(url)};`,
+						`try { npm({ args: ["install", url, "--prefix", ${JSON.stringify(prefix)}, "--fetch-retries=0", "--no-save"], filterOutput: ${filter} }); }`,
+						`catch (e) { const { inspect } = await import("node:util"); process.stdout.write("ERR:" + inspect(e, { showHidden: true, depth: 5 })); }`,
+					].join("\n"),
+				],
+				{ encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 },
+			);
+		} finally {
+			rmSync(prefix, { recursive: true, force: true });
+		}
+	};
+
+	for (const [name, url, secret] of cases) {
+		test(`npm itself echoes the ${name} secret (control)`, () => {
+			const r = install(url, "(s) => s");
+			assert.ok((r.stdout + r.stderr).includes(secret), r.stdout + r.stderr);
+		});
+
+		test(`redacts the ${name} secret from npm output and the error`, () => {
+			const r = install(url, "(s) => redactText(s, { knownUrls: [url] })");
+			const all = r.stdout + r.stderr;
+			assert.ok(all.includes("ERR:"), all);
+			assert.ok(!all.includes(secret), all);
+		});
+	}
+});
