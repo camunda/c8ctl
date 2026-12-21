@@ -390,8 +390,9 @@ describe("Passthrough plugin contract (#366)", () => {
 		});
 
 		test("cluster-api refresh loads plugins, as it regenerates completions (#1627)", async () => {
-			// The refresh may fail without a cluster; plugins load before it runs.
-			const result = await c8("--json", "cluster-api", "refresh");
+			// `--reset` drops the fetched catalog without fetching a spec; plugins
+			// still load before it runs.
+			const result = await c8("--json", "cluster-api", "refresh", "--reset");
 			assert.ok(
 				result.stderr.includes('"status":"warning"'),
 				`expected plugin load diagnostics for cluster-api refresh. stderr: ${result.stderr}`,
