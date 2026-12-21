@@ -66,6 +66,10 @@ describe("npm output redaction for plugin installs", () => {
 			"pinned git+https spaced query token",
 			`git+https://127.0.0.1:9/repo.git?auth=Bearer ${TOKEN}#v1`,
 		],
+		[
+			"multi-fragment git+https spaced query token",
+			`git+https://127.0.0.1:9/repo.git?auth=Bearer ${TOKEN}#feature#part`,
+		],
 	];
 
 	for (const [name, source] of cases) {

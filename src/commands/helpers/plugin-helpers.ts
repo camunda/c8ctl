@@ -2053,8 +2053,9 @@ function spell(bases: string[]): string[] {
 				.flatMap((b) => [b, stripGitPrefix(b)])
 				// npm's `git ls-remote` diagnostic also drops a `#<committish>`
 				// fragment (pinned sources, versioned upgrades), so spell the
-				// fragment-free remote too.
-				.flatMap((b) => [b, b.replace(/#[^#]*$/, "")]),
+				// fragment-free remote too. Strip from the first `#`: a committish
+				// may itself contain `#`, and npm drops the whole fragment.
+				.flatMap((b) => [b, b.replace(/#.*$/s, "")]),
 		),
 	].filter((u) => u.length > 0);
 	return [...known, ...known.map((u) => JSON.stringify(u).slice(1, -1))];
