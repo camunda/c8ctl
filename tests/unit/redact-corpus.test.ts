@@ -277,8 +277,8 @@ const URL_VALUES: readonly (Row & { fn: (url: string) => string })[] = [
 	{
 		fn: redactRequestUrl,
 		input: "https://host.example/a;token=sec@canarytail/",
-		expected: "(invalid URL)",
-		source: "#1644: ';' before an outside '@' is an ambiguous boundary",
+		expected: "https://host.example/a;token=***",
+		source: "#1644: ';' before an outside '@' masks the secret to the end",
 	},
 	{
 		fn: redactRequestUrl,
@@ -327,6 +327,54 @@ const URL_VALUES: readonly (Row & { fn: (url: string) => string })[] = [
 		input: "//u:pw@127.0.0.1:59999/x?tok=s",
 		expected: "//***@127.0.0.1:59999/x?<redacted>",
 		source: "#1516: scheme-less address",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "/https://user:PWX@host.example/v2",
+		expected: "***@host.example/v2",
+		source: "#1644: relative path with embedded userinfo",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "/user:PWX#frag@host.example/v2",
+		expected: "<redacted>",
+		source: "#1644: relative path with ambiguous userinfo",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "https://host.example/api&token=CAN@canarytail/",
+		expected: "https://host.example/api&token=***",
+		source: "#1644: secret value with '@' masked to the end",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "/v2/password=CAN@tail",
+		expected: "/v2/password=***",
+		source: "#1644: relative secret value with '@'",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "https://host.example;token=CAN@tail/x",
+		expected: "https://host.example;token=***/",
+		source: "#1644: authority secret value with '@'",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "https://host.example/a=b/password=CANARY",
+		expected: "https://host.example/a=b/password=***",
+		source: "#1644: secret nested after a non-secret assignment",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "https://host.example;token!=canarysecret/v2",
+		expected: "https://host.example;token!=***/",
+		source: "#1644: punctuation-bearing secret name in authority",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "https://host.example/a;token[]=first/CANARYtail",
+		expected: "https://host.example/a;token[]=***",
+		source: "#1644: punctuation-bearing secret name in path",
 	},
 ];
 
@@ -935,9 +983,6 @@ describe("redactRequestUrl: structural redaction", () => {
 	});
 	test("a root-relative path keeps its path and masks its query", () => {
 		assert.equal(redactRequestUrl("/v2"), "/v2");
-		assert.equal(
-			redactRequestUrl("/api;token=a b?x=1"),
-			"/api;token=***?x=***",
-		);
+		assert.equal(redactRequestUrl("/api;token=a b?x=1"), "/api;token=***");
 	});
 });

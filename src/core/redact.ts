@@ -301,6 +301,9 @@ export function redactRequestUrl(url: string): string {
 		);
 	}
 	if (clean.startsWith("/") && !clean.startsWith("//")) {
+		// An `@` in a relative path may follow userinfo (`/https://u:pw@h`):
+		// mask everything before it, or all of it when ambiguous.
+		if (clean.includes("@")) return redactSchemelessAddress(clean);
 		try {
 			const parsed = new URL(clean, "http://relative.invalid");
 			return `${maskPathParams(parsed.pathname)}${maskQueryStructurally(parsed.search)}`;
@@ -312,17 +315,30 @@ export function redactRequestUrl(url: string): string {
 }
 
 /**
- * `text` with the value of every secret-named `name=value` masked, whatever
- * precedes the name (`?`, `&`, `;`, `/`, `,`, `:` or the start). A value runs
- * to the next `&`, `;`, `#`, `?` or `@` (left to the structural checks): a `/`
- * inside it (`;token=a/b`) does not end it.
+ * `text` with secret-named `name=value` assignments masked, failing closed:
+ * a name counts as secret when it does, or when it does once punctuation is
+ * removed (`token!`, `token[]`), and everything from a secret value to the
+ * end of `text` is masked, so a value holding `/`, `@` or `?` cannot leak a
+ * suffix. A non-secret value ends at the next `/`, `&`, `;`, `#`, `?` or
+ * `@`, so a secret assignment nested after it (`a=b/password=x`) is still
+ * found.
  */
 function maskSecretAssignments(text: string): string {
-	return text.replace(
-		/(^|[^A-Za-z0-9_.%~+-])([A-Za-z0-9_.%~+-]+)=([^&;#@?]*)/g,
-		(match, lead: string, name: string) =>
-			isSecretParamName(name) ? `${lead}${name}=***` : match,
-	);
+	// One linear pass over the segments between delimiters.
+	const segment = /[^&;#?/@\s]+/g;
+	for (let m = segment.exec(text); m; m = segment.exec(text)) {
+		const eq = m[0].indexOf("=");
+		if (eq <= 0) continue;
+		const name = m[0].slice(0, eq);
+		const bare = name.replace(/^.*[^A-Za-z0-9_.%~+\-![\]]/, "");
+		if (
+			isSecretParamName(bare) ||
+			isSecretParamName(bare.replace(/[^A-Za-z0-9_.%~+-]/g, ""))
+		) {
+			return `${text.slice(0, m.index + eq + 1)}***`;
+		}
+	}
+	return text;
 }
 
 /** A parsed URL with userinfo, query values and fragment redacted. */
