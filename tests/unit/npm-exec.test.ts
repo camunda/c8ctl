@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import {
 	buildNpmInvocation,
 	hardenInstallArgs,
+	npm,
 } from "../../src/utils/shared/npm-exec.ts";
 
 const SRC_DIR = fileURLToPath(new URL("../../src", import.meta.url));
@@ -556,4 +557,52 @@ describe("npm filterOutput with core redactText: leaks npm does not mask", () =>
 			assert.ok(!all.includes(secret), all);
 		});
 	}
+});
+
+/**
+ * The same filterOutput paths, run in-process so the coverage ratchet sees
+ * them (subprocess runs are not instrumented).
+ */
+describe("npm filterOutput in-process", () => {
+	test("returns after a successful run", () => {
+		assert.equal(
+			npm({ args: ["--version"], filterOutput: (s) => s.replace(/\S/g, "") }),
+			undefined,
+		);
+	});
+
+	test("throws a filtered single-line error with the exit status on failure", () => {
+		assert.throws(
+			() =>
+				npm({
+					args: ["no-such-command-SECRET", "--loglevel=silent"],
+					filterOutput: (s) => s.replaceAll("SECRET", "***"),
+				}),
+			(e: Error) =>
+				!e.message.includes("SECRET") &&
+				e.message.includes("no-such-command-***") &&
+				!e.message.includes("\n") &&
+				typeof Reflect.get(e, "status") === "number",
+		);
+	});
+
+	test("throws a fresh error carrying only the code on a spawn failure", () => {
+		const path = process.env.PATH;
+		process.env.PATH = "";
+		try {
+			assert.throws(
+				() =>
+					npm({
+						args: ["install", "SECRET"],
+						filterOutput: (s) => s.replaceAll("SECRET", "***"),
+					}),
+				(e: Error) =>
+					Reflect.get(e, "code") === "ENOENT" &&
+					Reflect.get(e, "spawnargs") === undefined &&
+					!e.message.includes("SECRET"),
+			);
+		} finally {
+			process.env.PATH = path;
+		}
+	});
 });
