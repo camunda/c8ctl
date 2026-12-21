@@ -386,3 +386,31 @@ test("redactArgv redacts values of credential flags with leading underscores, do
 		assert.deepStrictEqual(redactArgv([`--${name}=CANARY`]), [`--${name}=***`]);
 	}
 });
+
+test("a separate address-flag value keeps its address key", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	const red = redactArgv([
+		"--baseUrl",
+		`user_name:CANARY ${PW}@127.0.0.1:9`,
+		"--from",
+		`u:CANARY ${PW}@h.example/p.tgz`,
+	]).join(" ");
+	assert.ok(!red.includes(PW), red);
+	assert.ok(!red.includes("CANARY"), red);
+});
+
+for (const json of [false, true]) {
+	test(`a spaced scheme-less --baseUrl value is redacted (${json ? "JSON" : "text"})`, async () => {
+		const out = await hint(
+			...(json ? ["--json"] : []),
+			"--baseUrl",
+			`user_name:CANARY ${PW}@127.0.0.1:9`,
+			"add",
+			"profile",
+			"x",
+		);
+		assert.match(out, /Did you mean/);
+		assert.ok(!out.includes(PW), out);
+		assert.ok(!out.includes("CANARY"), out);
+	});
+}

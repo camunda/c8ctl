@@ -1545,6 +1545,10 @@ export function redactArgv(
 	shorts.add("H");
 	const out: string[] = [];
 	let secretNext = false;
+	// The name of a valueless long flag (`--baseUrl`): its value may be the
+	// next token, which is then redacted under that key (an address flag's
+	// whitespace-containing value is still an address).
+	let pendingKey: string | undefined;
 	// Whether `token` is a credential flag still waiting for its value: a
 	// valueless sensitive flag (`--clientSecret`, `-s`) or a short cluster
 	// ending in a sensitive alias (`-qs`, `-rus`).
@@ -1561,6 +1565,8 @@ export function redactArgv(
 	};
 	for (const raw of tokens) {
 		const token = sanitizeTerminalText(raw);
+		const prevKey = pendingKey;
+		pendingKey = undefined;
 		if (secretNext) {
 			// Fail closed: the token after a valueless credential flag is
 			// masked even when it looks like a flag (a password may start with
@@ -1639,7 +1645,12 @@ export function redactArgv(
 			out.push(head + redactField(token.slice(head.length), flag[1]));
 			continue;
 		}
-		out.push(redactField(token));
+		if (flag !== null && token.startsWith("--")) {
+			out.push(token);
+			pendingKey = flag[1];
+			continue;
+		}
+		out.push(redactField(token, prevKey));
 	}
 	return out;
 }
