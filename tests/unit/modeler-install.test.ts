@@ -822,7 +822,7 @@ function addLinuxInstall(
  * Wait for a running CLI to reach a handshake point (a file it writes). How
  * long the CLI takes to get there is not bounded: under full-suite load a cold
  * start with type stripping can take tens of seconds, so a short fixed
- * deadline fails a healthy run (https://github.com/camunda/c8ctl/issues/1575).
+ * deadline fails a healthy run.
  * The deadline is the CLI's own safety-net timeout, and the wait ends early,
  * with the CLI's output, when the CLI exits without reaching the handshake.
  */
