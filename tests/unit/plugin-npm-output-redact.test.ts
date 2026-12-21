@@ -61,6 +61,11 @@ describe("npm output redaction for plugin installs", () => {
 			"git+https spaced query token",
 			`git+https://127.0.0.1:9/repo.git?auth=Bearer ${TOKEN}`,
 		],
+		// npm's `git ls-remote` diagnostic drops the `#<committish>` too.
+		[
+			"pinned git+https spaced query token",
+			`git+https://127.0.0.1:9/repo.git?auth=Bearer ${TOKEN}#v1`,
+		],
 	];
 
 	for (const [name, source] of cases) {

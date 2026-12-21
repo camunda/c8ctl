@@ -2050,7 +2050,11 @@ function spell(bases: string[]): string[] {
 		...new Set(
 			bases
 				.flatMap((b) => [b, toNpmInstallSpec(b)])
-				.flatMap((b) => [b, stripGitPrefix(b)]),
+				.flatMap((b) => [b, stripGitPrefix(b)])
+				// npm's `git ls-remote` diagnostic also drops a `#<committish>`
+				// fragment (pinned sources, versioned upgrades), so spell the
+				// fragment-free remote too.
+				.flatMap((b) => [b, b.replace(/#[^#]*$/, "")]),
 		),
 	].filter((u) => u.length > 0);
 	return [...known, ...known.map((u) => JSON.stringify(u).slice(1, -1))];
