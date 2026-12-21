@@ -2008,6 +2008,10 @@ export function pluginSourceUrlSpellings(source: string): string[] {
 	// URL (even its scheme) must not hide it from detection: spell both the
 	// raw source (diagnostics) and its sanitized form (rendered output).
 	const clean = sanitizeTerminalText(source);
+	// A `file:` URL with no userinfo, query or fragment carries nothing to
+	// redact; its path (which may legitimately contain `#` or `%`, encoded
+	// in the URL) must stay visible in npm's diagnostics.
+	if (isPlainFileUrl(clean)) return [];
 	const raw = urlSpellings(source);
 	if (clean === source) return raw;
 	const sanitized = urlSpellings(clean);
@@ -2015,6 +2019,23 @@ export function pluginSourceUrlSpellings(source: string): string[] {
 	const rawFallback =
 		raw.length === 0 && sanitized.length > 0 ? spell([source]) : [];
 	return [...new Set([...raw, ...rawFallback, ...sanitized])];
+}
+
+function isPlainFileUrl(source: string): boolean {
+	if (source !== source.trim() || !/^file:/i.test(source)) return false;
+	try {
+		const url = new URL(source);
+		return (
+			url.protocol === "file:" &&
+			!url.username &&
+			!url.password &&
+			!url.search &&
+			!url.hash &&
+			!/[?#@]/.test(source)
+		);
+	} catch {
+		return false;
+	}
 }
 
 function spell(bases: string[]): string[] {
