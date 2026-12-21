@@ -350,9 +350,10 @@ describe("Passthrough plugin contract (#366)", () => {
 		test("diagnostics render in JSON when --json follows the verb, same as when it precedes it", async () => {
 			// The data dir persists text mode; --json is per-invocation. The
 			// plugin validation warning is emitted while plugins load, so the
-			// post-verb --json must already be in effect by then.
-			const before = await c8("--json", "--dry-run", "list", "pi");
-			const after = await c8("list", "pi", "--json", "--dry-run");
+			// post-verb --json must already be in effect by then. `help` loads
+			// plugins; a plugin-free built-in such as `list pi` skips them (#1627).
+			const before = await c8("--json", "help", "list");
+			const after = await c8("help", "list", "--json");
 			for (const r of [before, after]) {
 				assert.strictEqual(r.status, 0, r.stderr);
 				assert.ok(
@@ -361,6 +362,23 @@ describe("Passthrough plugin contract (#366)", () => {
 				);
 			}
 			assert.strictEqual(after.stderr, before.stderr);
+		});
+
+		test("a plugin-free built-in command does not load plugins (#1627)", async () => {
+			// Loading plugins is a large share of start-up; `list pi` never
+			// consults them, so their load-time diagnostics do not appear.
+			const result = await c8("list", "pi", "--json", "--dry-run");
+			assert.strictEqual(result.status, 0, result.stderr);
+			assert.ok(
+				!result.stderr.includes('"status":"warning"'),
+				`expected no plugin load diagnostics. stderr: ${result.stderr}`,
+			);
+			// Asking for the command's help still loads them.
+			const help = await c8("list", "pi", "--help", "--json");
+			assert.ok(
+				help.stderr.includes('"status":"warning"'),
+				`expected plugin load diagnostics with --help. stderr: ${help.stderr}`,
+			);
 		});
 
 		test("a command declaring both passthrough:true AND flags is rejected and unreachable", async () => {

@@ -60,6 +60,7 @@ import {
 	showVerbResources,
 	showVersion,
 	splitGlobals,
+	staleCompletionShells,
 	stripBlockedFlagTokens,
 	stripGlobalFlags,
 	swallowedOptionLikeValues,
@@ -336,6 +337,66 @@ function earlyProfileFlag(
 }
 
 /**
+ * Built-in verbs whose commands never consult plugins: a plugin cannot
+ * claim a built-in verb, and these commands neither list nor manage
+ * plugins. `list` is here for its cluster resources; `list plugin` is
+ * caught by the resource check in `needsPlugins`. Everything else (help,
+ * completion, the plugin and extension verbs, `catalog`, `which`, …) loads
+ * plugins as before.
+ */
+const PLUGIN_FREE_VERBS = new Set([
+	"list",
+	"search",
+	"get",
+	"create",
+	"delete",
+	"cancel",
+	"suspend",
+	"resume",
+	"migrate",
+	"modify",
+	"await",
+	"fail",
+	"update",
+	"activate",
+	"resolve",
+	"publish",
+	"correlate",
+	"set",
+	"deploy",
+	"run",
+	"assign",
+	"unassign",
+	"watch",
+	"w",
+	"open",
+	"use",
+	"output",
+	"cluster-api",
+	"hub",
+]);
+
+/**
+ * Whether this invocation needs the installed plugins loaded (#1627).
+ * Plugins are skipped only for a plugin-free built-in verb that is not asked
+ * for help, does not name the plugin resource, and when no installed
+ * completion script is about to be regenerated (it lists plugin commands).
+ */
+function needsPlugins(
+	verb: string | undefined,
+	rest: string[],
+	isDryRun: boolean,
+): boolean {
+	if (verb === undefined || !PLUGIN_FREE_VERBS.has(verb)) return true;
+	for (const token of rest) {
+		if (token === "--") break;
+		if (token === "--help" || token === "-h") return true;
+		if (token === "plugin" || token === "plugins") return true;
+	}
+	return !isDryRun && staleCompletionShells().length > 0;
+}
+
+/**
  * Main CLI handler
  */
 async function main() {
@@ -422,7 +483,11 @@ async function main() {
 
 	// Load installed plugins, then the runtime extensions (from their cache;
 	// a built-in or plugin command always wins over an extension name).
-	await loadInstalledPlugins();
+	// Plugins are loaded on demand: a built-in command that never consults
+	// them skips loading them, a large share of start-up (#1627).
+	if (needsPlugins(stage1.verb, stage1.rest, c8ctl.dryRun ?? false)) {
+		await loadInstalledPlugins();
+	}
 	loadInstalledExtensions({
 		onProgress: (event) => {
 			if (event.type === "warning")
