@@ -34,7 +34,9 @@ import {
 } from "../../default-plugins/modeler/helpers.ts";
 import { parseSetupProgressLine } from "../../default-plugins/shared/setup-progress.ts";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
+import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 import { pollUntilValue } from "../utils/polling.ts";
+import type { SpawnResult } from "../utils/spawn.ts";
 
 const MODELER_BUNDLE = "Camunda Modeler.app";
 const MODELER_EXECUTABLE = "Camunda Modeler.exe";
@@ -814,6 +816,41 @@ function addLinuxInstall(
 	}
 	symlinkSync(join(releaseName, "camunda-modeler"), launcher);
 	return { installDir, launcher };
+}
+
+/**
+ * Wait for a running CLI to reach a handshake point (a file it writes). How
+ * long the CLI takes to get there is not bounded: under full-suite load a cold
+ * start with type stripping can take tens of seconds, so a short fixed
+ * deadline fails a healthy run (https://github.com/camunda/c8ctl/issues/1575).
+ * The deadline is the CLI's own safety-net timeout, and the wait ends early,
+ * with the CLI's output, when the CLI exits without reaching the handshake.
+ */
+async function waitForCliHandshake<T>(
+	run: Promise<SpawnResult>,
+	fetchValue: () => T | undefined,
+	label: string,
+): Promise<T> {
+	let exited: SpawnResult | undefined;
+	void run.then((result) => {
+		exited = result;
+	});
+	const outcome = await pollUntilValue<{ found: T } | { exited: SpawnResult }>(
+		async () => {
+			const found = fetchValue();
+			if (found !== undefined) return { found };
+			if (exited !== undefined) return { exited };
+			return undefined;
+		},
+		DEFAULT_CLI_TIMEOUT,
+		25,
+		label,
+	);
+	if ("found" in outcome) return outcome.found;
+	const result = outcome.exited;
+	throw new Error(
+		`the CLI exited (status ${result.status}, signal ${result.signal}) before ${label}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+	);
 }
 
 describe("Modeler installer path validation", () => {
@@ -3228,10 +3265,9 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 			try {
 				try {
 					// The deadline is only a deadlock safety net; the release handshake controls signal timing.
-					await pollUntilValue(
-						async () => (existsSync(pidFile) ? pidFile : undefined),
-						15_000,
-						25,
+					await waitForCliHandshake(
+						resultPromise,
+						() => (existsSync(pidFile) ? pidFile : undefined),
 						"the synchronous Linux unregistration step",
 					);
 					const pid = Number(readFileSync(pidFile, "utf8"));
@@ -3483,10 +3519,9 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 		});
 
 		try {
-			await pollUntilValue(
-				async () => (existsSync(pidFile) ? pidFile : undefined),
-				15_000,
-				25,
+			await waitForCliHandshake(
+				stalled,
+				() => (existsSync(pidFile) ? pidFile : undefined),
 				"a stalled Modeler release-index request",
 			);
 			// The stalled run holds the reclaimed lock, so a concurrent update
@@ -3499,11 +3534,9 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 			);
 
 			process.kill(Number(readFileSync(pidFile, "utf8")), "SIGTERM");
-			await pollUntilValue(
-				async () =>
-					existsSync(signalPauseReady) ? signalPauseReady : undefined,
-				15_000,
-				25,
+			await waitForCliHandshake(
+				stalled,
+				() => (existsSync(signalPauseReady) ? signalPauseReady : undefined),
 				"the interrupted Modeler run's cleanup pause",
 			);
 			const concurrentDuringCleanup = await sandbox.update({
@@ -3562,10 +3595,9 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 			// The paused run has staged its owner record but not published it,
 			// so the lock path is absent — never an empty file a concurrent
 			// run could misread as stale.
-			await pollUntilValue(
-				async () => (existsSync(join(pauseDir, "ready")) ? true : undefined),
-				15_000,
-				25,
+			await waitForCliHandshake(
+				paused,
+				() => (existsSync(join(pauseDir, "ready")) ? true : undefined),
 				"the paused lock acquisition",
 			);
 			const concurrent = await sandbox.update({ FAKE_UID: "0" });
@@ -3637,10 +3669,9 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 					INDEX_ABORT_FILE: abortFile,
 				});
 				try {
-					await pollUntilValue(
-						async () => (existsSync(pidFile) ? pidFile : undefined),
-						15_000,
-						25,
+					await waitForCliHandshake(
+						resultPromise,
+						() => (existsSync(pidFile) ? pidFile : undefined),
 						"a stalled Modeler release-index request",
 					);
 					const pid = Number(readFileSync(pidFile, "utf8"));
@@ -3683,13 +3714,12 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 				DOWNLOAD_PID_FILE: pidFile,
 			});
 			try {
-				await pollUntilValue(
-					async () =>
+				await waitForCliHandshake(
+					resultPromise,
+					() =>
 						existsSync(archivePath) && statSync(archivePath).size > 0
 							? archivePath
 							: undefined,
-					15_000,
-					25,
 					"a partially written Modeler archive",
 				);
 				const pid = Number(readFileSync(pidFile, "utf8"));
