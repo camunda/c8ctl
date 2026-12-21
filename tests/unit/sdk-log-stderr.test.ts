@@ -53,3 +53,80 @@ describe("SDK logging is routed to stderr", () => {
 		assert.match(result.stderr, /\[camunda-sdk\]\[debug\]/);
 	});
 });
+
+// --verbose must not print query tokens or scheme-less passwords.
+describe("SDK log lines are redacted", () => {
+	const TOKEN_A = "tokAAAAsecret";
+	const TOKEN_B = "tokBBBBsecret";
+	const PASSWORD = "pwSecret";
+
+	test("config dump masks the query of the REST address and OAuth URL", async () => {
+		const result = await c8WithEnv(
+			{
+				CAMUNDA_BASE_URL: "",
+				CAMUNDA_REST_ADDRESS: `http://127.0.0.1:1/core?access_token=${TOKEN_A}`,
+				CAMUNDA_OAUTH_URL: `http://127.0.0.1:1/auth/token?client_assertion=${TOKEN_B}`,
+				CAMUNDA_CLIENT_ID: "client",
+				CAMUNDA_CLIENT_SECRET: "s3cr3t-",
+			},
+			"--verbose",
+			"get",
+			"topology",
+		);
+		assert.match(result.stderr, /config\.hydrated/);
+		assert.doesNotMatch(result.stderr, new RegExp(TOKEN_A));
+		assert.doesNotMatch(result.stderr, new RegExp(TOKEN_B));
+	});
+
+	test("CAMUNDA_BASE_URL with a query token is masked", async () => {
+		const result = await c8WithEnv(
+			{ CAMUNDA_BASE_URL: `http://127.0.0.1:1/core?access_token=${TOKEN_A}` },
+			"--verbose",
+			"get",
+			"topology",
+		);
+		assert.match(result.stderr, /\[camunda-sdk\]/);
+		assert.doesNotMatch(result.stderr, new RegExp(TOKEN_A));
+	});
+
+	test("telemetry lines mask the password of a scheme-less address", async () => {
+		const result = await c8WithEnv(
+			{ CAMUNDA_BASE_URL: `user:${PASSWORD}@127.0.0.1:1` },
+			"--verbose",
+			"get",
+			"topology",
+		);
+		assert.match(result.stderr, /\[camunda-sdk\]/);
+		assert.doesNotMatch(result.stderr, new RegExp(PASSWORD));
+	});
+
+	test("scheme-less OAuth address with userinfo and a query is masked", async () => {
+		const result = await c8WithEnv(
+			{
+				CAMUNDA_BASE_URL: "http://127.0.0.1:1/v2",
+				CAMUNDA_OAUTH_URL: `user:${PASSWORD}@127.0.0.1:1/auth?client_assertion=${TOKEN_B}`,
+				CAMUNDA_CLIENT_ID: "client",
+				CAMUNDA_CLIENT_SECRET: "client-credential",
+			},
+			"--verbose",
+			"get",
+			"topology",
+		);
+		assert.match(result.stderr, /\[camunda-sdk\]/);
+		assert.doesNotMatch(result.stderr, new RegExp(TOKEN_B));
+		assert.doesNotMatch(result.stderr, new RegExp(PASSWORD));
+	});
+
+	test("terminal control sequences are stripped before redaction", async () => {
+		const result = await c8WithEnv(
+			{
+				CAMUNDA_BASE_URL: `http://127.0.0.1:1/core?access_\u001b[31mtoken=${TOKEN_A}`,
+			},
+			"--verbose",
+			"get",
+			"topology",
+		);
+		assert.doesNotMatch(result.stderr, new RegExp(TOKEN_A));
+		assert.ok(!result.stderr.includes("\u001b[31m"));
+	});
+});

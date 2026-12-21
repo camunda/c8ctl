@@ -44,30 +44,6 @@ const isMac = process.platform === "darwin";
 const isWindows = process.platform === "win32";
 const isLinux = process.platform === "linux";
 
-/**
- * Whether this process may set a setuid bit. The Linux install runs
- * `chmod 4755` on chrome-sandbox; a macOS sandbox profile (`sandbox-exec`,
- * as agent and CI sandboxes use) denies that with EPERM even on files the
- * user owns, so those installs cannot succeed there.
- */
-function setuidDenied(): string | false {
-	if (isWindows) return false;
-	const dir = mkdtempSync(join(tmpdir(), "c8ctl-setuid-probe-"));
-	try {
-		const file = join(dir, "probe");
-		writeFileSync(file, "");
-		chmodSync(file, 0o4755);
-		// The sandbox may drop the bit silently instead of failing.
-		if ((statSync(file).mode & 0o4000) !== 0) return false;
-		return "this sandbox denies setting a setuid bit (chmod 4755)";
-	} catch {
-		return "this sandbox denies setting a setuid bit (chmod 4755)";
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
-}
-const setuidSkip = setuidDenied();
-
 function setupProgressEvents(stderr: string) {
 	return stderr
 		.split(/\r?\n/)
@@ -489,7 +465,14 @@ childProcess.spawnSync = (command, args, options) => {
 	if (process.env.TOOL_CHATTER === "1" && !desktopRegistration && options.stdio[1] !== "pipe") {
 		process.stderr.write("root tool chatter\\n");
 	}
-	return real === process.env.FAIL_AT ? { status: 1 } : spawnSync(real, rest, options);
+	if (real === process.env.FAIL_AT) return { status: 1 };
+	// A sandboxed host (e.g. macOS sandbox-exec) may refuse to set a setuid
+	// bit, so the stub never asks for one: TOOL_LOG keeps the requested
+	// \`chmod -- 4755 …/chrome-sandbox\` for the tests to assert, and the file
+	// gets the same mode without the setuid bit.
+	const stubbed =
+		real === "chmod" ? rest.map((arg) => (arg === "4755" ? "0755" : arg)) : rest;
+	return spawnSync(real, stubbed, options);
 };
 syncBuiltinESMExports();
 
@@ -2088,7 +2071,7 @@ describe("CLI behavioural: modeler install", () => {
 	});
 
 	test("emits speed and ETA for a quiet Linux Modeler download", {
-		skip: isWindows || setuidSkip,
+		skip: isWindows,
 	}, async () => {
 		const sandbox = createLinuxSandbox();
 		try {
@@ -2256,7 +2239,7 @@ describe("CLI behavioural: modeler install", () => {
 	});
 
 	test("installs on Linux with a relative C8CTL_DATA_DIR", {
-		skip: isWindows || setuidSkip,
+		skip: isWindows,
 	}, async () => {
 		const sandbox = createLinuxSandbox();
 		try {
@@ -2873,7 +2856,7 @@ describe("CLI behavioural: modeler install", () => {
 	});
 
 	test("finds xdg-utils in a sandboxed /bin PATH entry on Linux", {
-		skip: isWindows || setuidSkip,
+		skip: isWindows,
 	}, async () => {
 		const sandbox = createLinuxSandbox();
 		const pathSuffix = basename(sandbox.home);
@@ -2940,8 +2923,10 @@ describe("CLI behavioural: modeler install", () => {
 			]);
 			const installed = join(sandbox.usrBin, basename(releaseDir));
 			assert.strictEqual(
+				// The stubbed chmod drops the setuid bit (see LINUX_PRELOAD); the
+				// requested 4755 is asserted in the tool calls above.
 				statSync(join(installed, "chrome-sandbox")).mode & 0o7777,
-				0o4755,
+				0o755,
 			);
 			assert.strictEqual(
 				readlinkSync(join(sandbox.usrBin, "camunda-modeler")),

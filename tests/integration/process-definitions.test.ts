@@ -27,17 +27,6 @@ const pdSuspendResumeSkip =
 		? `Process definition suspend/resume requires Camunda 8.11+ (CAMUNDA_VERSION=${camundaVersion})`
 		: false;
 
-// Known failing on the Camunda 8.11 alpha target (CAMUNDA_VERSION=alpha):
-// the server returns a null batchOperationKey for suspend/resume with
-// includeProcessInstances.
-// Upstream: https://github.com/camunda/camunda/issues/74148
-// Re-enable once the server is fixed; do not loosen the assertion.
-const pdBatchOperationKeySkip =
-	pdSuspendResumeSkip ||
-	(camundaVersion === "alpha"
-		? "Known failing on the Camunda 8.11 alpha target: the server returns a null batchOperationKey"
-		: false);
-
 let dataDir = "";
 
 type ProcessDefinition = {
@@ -347,7 +336,7 @@ describe("suspend/resume process-definition", () => {
 	});
 
 	test("suspend with includeProcessInstances returns a batch operation key", {
-		skip: pdBatchOperationKeySkip,
+		skip: pdSuspendResumeSkip,
 	}, async () => {
 		const processId = `pd-suspend-batch-${Date.now()}`;
 		await deployVersion({ processId, revision: 1 });
@@ -386,7 +375,7 @@ describe("suspend/resume process-definition", () => {
 	});
 
 	test("suspend and resume by ID plus version with includeProcessInstances return a batch operation key", {
-		skip: pdBatchOperationKeySkip,
+		skip: pdSuspendResumeSkip,
 	}, async () => {
 		const processId = `pd-batch-id-${Date.now()}`;
 		await deployVersion({ processId, revision: 1 });

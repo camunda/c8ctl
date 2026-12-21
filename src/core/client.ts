@@ -18,6 +18,12 @@ import { resolveEnvBaseUrl } from "./env-address.ts";
 import { normalizeToError } from "./errors.ts";
 import { restBase, trimTrailingSlashes } from "./gateway-base.ts";
 import { getLogger, isRecord } from "./logger.ts";
+import {
+	redactJson,
+	redactText,
+	redactUrl,
+	sanitizeTerminalText,
+} from "./redact.ts";
 import { c8ctl } from "./runtime.ts";
 
 type SdkLogTransport = NonNullable<
@@ -29,15 +35,311 @@ type SdkLogTransport = NonNullable<
  * `console.log` for info/debug/trace, which writes to stdout and corrupts
  * machine-readable output (e.g. `--json`). stdout is reserved for command
  * results; diagnostics always go to stderr.
+ *
+ * Every line goes through the core redactor first: with `--verbose`
+ * the SDK dumps its hydrated config and traces every request URL, which can
+ * carry a query token or the password of a scheme-less address. Terminal
+ * control sequences are stripped before redaction (`redactText` does both),
+ * every URL query is masked, and `knownUrls` (the configured addresses,
+ * including scheme-less ones free text cannot recognise) are replaced by
+ * their redacted form. Structured arguments (the hydrated config) are
+ * redacted field by field with `redactJson` before formatting, so an
+ * address the SDK already rewrote (`***@host/x?token=…`) is still masked.
  */
-export const sdkStderrLogTransport: SdkLogTransport = (evt) => {
-	const tag = `[camunda-sdk][${evt.level}]${evt.scope ? `[${evt.scope}]` : ""}`;
-	const parts =
-		evt.code === undefined
-			? evt.args
-			: [`${evt.code}:`, ...evt.args, evt.data ?? ""];
-	process.stderr.write(`${format(tag, ...parts)}\n`);
-};
+export function createSdkStderrLogTransport(
+	knownUrls: readonly (string | undefined)[] = [],
+): SdkLogTransport {
+	const known = knownUrls.filter(
+		(u): u is string => typeof u === "string" && u.trim() !== "",
+	);
+	const spellings = [
+		...new Set(
+			known.flatMap((u) => {
+				const t = u.trim();
+				// Telemetry may print an address without its query value, so
+				// the part before the query is a known spelling too.
+				const base = t.split(/[?#]/)[0];
+				return [u, t, trimTrailingSlashes(t), base, trimTrailingSlashes(base)];
+			}),
+		),
+	];
+	// A telemetry formatter may cut an address at a `?`, `#`, `=` or `&`
+	// that sits inside its password (`user:pw?part=v@host` prints as
+	// `user:pw?part`). Such a cut carries no `@`, so the shared redactor
+	// skips it. Every longer cut starts with the shortest one that still
+	// holds the `:`, and the match below swallows the token that follows
+	// it, so that shortest cut (plus the full userinfo, for a password with
+	// whitespace) covers them all: at most two patterns per spelling, so
+	// the pattern grows linearly with the address, never quadratically.
+	const derived = [
+		...new Set(
+			known
+				// Arguments are terminal-sanitized before the mask runs, so
+				// derive cuts from the sanitized spelling too.
+				.flatMap((u) => [u, sanitizeTerminalText(u)])
+				.flatMap(serializedForms)
+				.flatMap((t): (readonly [string, string])[] => {
+					const at = t.lastIndexOf("@");
+					const colon = t.indexOf(":");
+					if (at < 0 || colon < 0 || colon > at) return [];
+					let first = at;
+					for (let i = colon + 1; i < at; i++) {
+						if ("?#=&".includes(t[i])) {
+							first = i;
+							break;
+						}
+					}
+					// Each cut carries the rest of the userinfo: the SDK only drops
+					// characters from it (query values), so what follows the cut
+					// uses only these characters, spaces and quotes included.
+					return [
+						[t.slice(0, first), t.slice(first, at)],
+						[t.slice(0, at), ""],
+					] as const;
+				}),
+		),
+	];
+	// The SDK telemetry serializes an address through the WHATWG URL
+	// parser, which lowercases a scheme-like prefix, strips tabs and
+	// newlines and percent-encodes control characters, so cuts come from
+	// both the raw and the serialized spelling and match case-insensitively.
+	// A cut is followed by the rest of the SDK-transformed password (e.g.
+	// `&pwSecret` once query values were dropped), so mask the cut together
+	// with what follows it: any non-delimiter character, and any character
+	// of the rest of that password (so a space, quote or angle bracket
+	// inside the password does not end the mask).
+	const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const escapeClass = (s: string) => s.replace(/[\\\]^-]/g, "\\$&");
+	const alternatives = [
+		...new Set(
+			derived.map(([cut, rest]) => {
+				const chars = [...new Set(rest)].join("");
+				const tail =
+					chars === ""
+						? `[^\\s"<>]*`
+						: `(?:[^\\s"<>]|[${escapeClass(chars)}])*`;
+				return `${escapeRe(cut)}${tail}`;
+			}),
+		),
+	];
+	// Longest cut first, so a longer known spelling wins the alternation.
+	const derivedRe =
+		alternatives.length > 0
+			? new RegExp(
+					`(?:${alternatives.sort((a, b) => b.length - a.length).join("|")})`,
+					"gi",
+				)
+			: undefined;
+	const maskDerived = (text: string): string =>
+		derivedRe ? text.replace(derivedRe, "***") : text;
+	// A complete known address is replaced by its redacted form before any
+	// cut-only fallback runs: its query value may hold quotes or whitespace
+	// the fallback cannot see the end of. Longest spelling first.
+	const fullSpellings = [
+		...new Set(
+			known
+				.flatMap((u) => [u, sanitizeTerminalText(u)])
+				.flatMap(serializedForms)
+				.filter((t) => t !== ""),
+		),
+	].sort((a, b) => b.length - a.length);
+	const maskKnown = (text: string): string => {
+		let out = text;
+		for (const t of fullSpellings)
+			if (out.includes(t)) out = out.split(t).join(redactUrl(t, "***"));
+		return out;
+	};
+	// Mask derived cuts before query masking can alter them (`?first`
+	// becoming `?***` would stop the cut from matching), on both the raw
+	// and the terminal-sanitized text.
+	const maskTerminal = (text: string): string =>
+		maskDerived(maskKnown(sanitizeTerminalText(maskDerived(maskKnown(text)))));
+	return (evt) => {
+		const tag = `[camunda-sdk][${evt.level}]${evt.scope ? `[${evt.scope}]` : ""}`;
+		const options = { knownUrls: spellings, query: "all" } as const;
+		const raw =
+			evt.code === undefined
+				? evt.args
+				: [`${evt.code}:`, ...evt.args, evt.data ?? ""];
+		const parts = raw.map((p) =>
+			p !== null && typeof p === "object"
+				? // Mask derived cuts on a copy of the original strings first:
+					// field redaction would otherwise destroy the prefix a cut
+					// needs. The copy leaves the SDK event untouched.
+					maskStrings(
+						redactJson(maskedCopy(p, maskTerminal), options),
+						maskDerived,
+					)
+				: typeof p === "string"
+					? maskDerived(redactText(maskTerminal(p), options))
+					: p,
+		);
+		// Redact complete URLs first (their query needs the URL spelling),
+		// then the cut-prefix fallback, then once more for what remains.
+		const line = redactText(
+			maskDerived(redactText(maskTerminal(format(tag, ...parts)), options)),
+			options,
+		);
+		process.stderr.write(`${line}\n`);
+	};
+}
+
+/**
+ * Apply `mask` to every string in a redacted JSON copy, so a nested
+ * string gets the derived-spelling mask before `format` escapes it
+ * (doubled backslashes would no longer match the derived prefix).
+ */
+function maskStrings(
+	value: unknown,
+	mask: (s: string) => string,
+	seen: WeakSet<object> = new WeakSet(),
+): unknown {
+	if (typeof value === "string") return mask(value);
+	if (Array.isArray(value)) {
+		if (seen.has(value)) return value;
+		seen.add(value);
+		return value.map((v) => maskStrings(v, mask, seen));
+	}
+	// `redactJson` returns fresh Error copies: mask their text in place so
+	// their non-enumerable message and stack stay visible.
+	// Every retained own property (`cause`, aggregate `errors`, `detail`,
+	// enumerable or not) is masked too; `seen` guards cyclic causes.
+	if (value instanceof Error) {
+		if (seen.has(value)) return value;
+		seen.add(value);
+		for (const key of Object.getOwnPropertyNames(value)) {
+			const desc = Object.getOwnPropertyDescriptor(value, key);
+			if (!desc || !("value" in desc) || !desc.writable) continue;
+			try {
+				Reflect.set(value, key, maskStrings(desc.value, mask, seen));
+			} catch {
+				// A frozen or exotic property stays as it is.
+			}
+		}
+		return value;
+	}
+	if (isRecord(value))
+		return Object.fromEntries(
+			Object.entries(value).map(([k, v]) => [
+				mask(k),
+				maskStrings(v, mask, seen),
+			]),
+		);
+	return value;
+}
+
+/** Error fields the shared serializer keeps; others are never traversed. */
+const COPIED_ERROR_FIELDS = [
+	"name",
+	"message",
+	"stack",
+	"code",
+	"status",
+	"type",
+	"title",
+	"detail",
+	"instance",
+	"cause",
+	"errors",
+];
+const COPY_MAX_DEPTH = 8;
+const COPY_MAX_NODES = 256;
+
+function readSafely(value: object, key: string): unknown {
+	try {
+		return Reflect.get(value, key);
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * A deep copy of `value` with `mask` applied to every string (keys
+ * included), bounded like the shared serializer (depth and node caps).
+ * Errors keep only the fields the serializer keeps, read without
+ * invoking a throwing getter, so the original object is never mutated and
+ * the copy never throws.
+ */
+function maskedCopy(value: unknown, mask: (s: string) => string): unknown {
+	let nodes = 0;
+	const seen = new WeakMap<object, unknown>();
+	const walk = (v: unknown, depth: number): unknown => {
+		if (typeof v === "string") return mask(v);
+		if (v === null || typeof v !== "object") return v;
+		const prior = seen.get(v);
+		if (prior !== undefined) return prior;
+		if (depth >= COPY_MAX_DEPTH || ++nodes > COPY_MAX_NODES)
+			return "[truncated]";
+		if (Array.isArray(v)) {
+			const out: unknown[] = [];
+			seen.set(v, out);
+			const len = readSafely(v, "length");
+			const n = typeof len === "number" ? len : 0;
+			for (let i = 0; i < n && nodes <= COPY_MAX_NODES; i++)
+				out.push(walk(readSafely(v, String(i)), depth + 1));
+			return out;
+		}
+		if (v instanceof Error) {
+			const copy: Error = Object.create(Object.getPrototypeOf(v));
+			seen.set(v, copy);
+			for (const key of COPIED_ERROR_FIELDS) {
+				if (!Object.hasOwn(v, key) && !(key in v)) continue;
+				const item = walk(readSafely(v, key), depth + 1);
+				if (item === undefined) continue;
+				Object.defineProperty(copy, key, {
+					value: item,
+					writable: true,
+					configurable: true,
+					enumerable: Object.prototype.propertyIsEnumerable.call(v, key),
+				});
+			}
+			return copy;
+		}
+		if (isRecord(v)) {
+			const out: Record<string, unknown> = {};
+			seen.set(v, out);
+			let keys: string[] = [];
+			try {
+				keys = Object.keys(v);
+			} catch {
+				// An exotic object without readable keys copies as empty.
+			}
+			for (const k of keys) {
+				if (nodes > COPY_MAX_NODES) break;
+				out[mask(k)] = walk(readSafely(v, k), depth + 1);
+			}
+			return out;
+		}
+		return v;
+	};
+	return walk(value, 0);
+}
+
+function sdkEnvAddresses(
+	env: Record<string, string | undefined>,
+): (string | undefined)[] {
+	return [
+		env.CAMUNDA_REST_ADDRESS,
+		env.CAMUNDA_BASE_URL,
+		env.CAMUNDA_OAUTH_URL,
+	];
+}
+
+/** An address as given (trimmed) and as the WHATWG URL parser serializes it. */
+function serializedForms(address: string): string[] {
+	const t = address.trim();
+	const forms = [t];
+	try {
+		forms.push(new URL(t).href);
+	} catch {
+		// Not parseable: telemetry cannot have serialized it either.
+	}
+	return forms;
+}
+
+/** The SDK log transport without configured addresses (see above). */
+export const sdkStderrLogTransport: SdkLogTransport =
+	createSdkStderrLogTransport();
 
 /** The fetch-compatible function type the SDK accepts via `CamundaOptions.fetch`. */
 type FetchFn = NonNullable<CamundaOptions["fetch"]>;
@@ -363,12 +665,33 @@ export function createClientFromConfig(
 	}
 
 	const delegate = additionalSdkConfig.fetch ?? hostFetch;
+	// Redact the addresses the SDK actually uses: `additionalSdkConfig` may
+	// override both `config` and `env`.
+	const effectiveConfig: Record<string, unknown> = {
+		...sdkConfig,
+		...(additionalSdkConfig.config ?? {}),
+	};
+	const effectiveEnv = additionalSdkConfig.env ?? env ?? process.env;
+	const configAddress = (k: string): string | undefined => {
+		const v = effectiveConfig[k];
+		return typeof v === "string" ? v : undefined;
+	};
 	const options: Partial<CamundaOptions> = {
 		config: sdkConfig,
 		...(env === undefined ? {} : { env }),
 		...(hostFetch === undefined ? {} : { fetch: hostFetch }),
 		...additionalSdkConfig,
-		log: { transport: sdkStderrLogTransport, ...additionalSdkConfig.log },
+		log: {
+			transport: createSdkStderrLogTransport([
+				config.baseUrl,
+				config.oAuthUrl,
+				configAddress("CAMUNDA_REST_ADDRESS"),
+				configAddress("CAMUNDA_OAUTH_URL"),
+				// The SDK reads these from its env (process.env by default).
+				...sdkEnvAddresses(effectiveEnv),
+			]),
+			...additionalSdkConfig.log,
+		},
 	};
 
 	// Only wrap fetch when the profile actually needs it — profiles that

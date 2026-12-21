@@ -770,6 +770,34 @@ describe("hub Console credential set", () => {
 		});
 	}
 
+	for (const [set, extra] of [
+		["Console", () => ({ ...consoleBlock(), ...clusterClient() })],
+		["CAMUNDA_CLIENT_*", () => clusterClient()],
+		["no", () => ({})],
+	] as const) {
+		test(`--verbose with CAMUNDA_AUTH_STRATEGY=NONE and the ${set} set says no authentication is used`, async () => {
+			const result = await hubInfo(
+				{
+					...extra(),
+					CAMUNDA_OAUTH_URL: `${origin}/oauth/token`,
+					CAMUNDA_AUTH_STRATEGY: "NONE",
+				},
+				"--verbose",
+			);
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			const output = result.stdout + result.stderr;
+			assert.match(
+				result.stderr,
+				/Hub credentials: none \(CAMUNDA_AUTH_STRATEGY=NONE: no authentication is used\)/,
+			);
+			assert.doesNotMatch(output, /Hub credentials: the Console set/);
+			assert.doesNotMatch(output, /Hub credentials: CAMUNDA_CLIENT_\*/);
+			assert.ok(!output.includes(CONSOLE_SECRET), output);
+			assert.ok(!output.includes(CLUSTER_SECRET), output);
+			assert.strictEqual(tokenRequests.length, 0);
+		});
+	}
+
 	for (const json of [false, true]) {
 		test(`half a Console pair is a configuration error with the hint, and no secret${json ? " (--json)" : ""}`, async () => {
 			const { CAMUNDA_CONSOLE_CLIENT_ID: _, ...half } = consoleBlock();
@@ -989,6 +1017,20 @@ describe("hub request failures", () => {
 			},
 		});
 		assert.strictEqual(hubCredentialSetName(clientSet), "CAMUNDA_CLIENT_*");
+		for (const strategy of ["NONE", "none"]) {
+			const none = createHubApiClient({
+				env: {
+					...base,
+					CAMUNDA_AUTH_STRATEGY: strategy,
+					CAMUNDA_CONSOLE_CLIENT_ID: "console-id",
+					CAMUNDA_CONSOLE_CLIENT_SECRET: "console-value",
+				},
+			});
+			assert.strictEqual(
+				hubCredentialSetName(none),
+				"none (CAMUNDA_AUTH_STRATEGY=NONE: no authentication is used)",
+			);
+		}
 	});
 });
 
