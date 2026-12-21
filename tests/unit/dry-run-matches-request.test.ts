@@ -16,6 +16,7 @@
 import assert from "node:assert";
 import { createServer, type Server } from "node:http";
 import { after, before, describe, test } from "node:test";
+import { redactRequestUrl } from "../../src/core/index.ts";
 import { c8WithEnv, parseJson } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
 
@@ -182,7 +183,11 @@ async function assertPreviewMatchesRequest(
 	const [sent] = requests;
 	assert.deepStrictEqual(
 		{ method: preview.method, url: preview.url },
-		{ method: sent.method, url: `${new URL(baseUrl).origin}${sent.url}` },
+		{
+			method: sent.method,
+			// The preview masks every query value (redactRequestUrl).
+			url: redactRequestUrl(`${new URL(baseUrl).origin}${sent.url}`),
+		},
 	);
 }
 

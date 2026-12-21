@@ -259,7 +259,7 @@ c8 search variable --name orderId --value '"A-1"' --processInstanceKey 225179981
 ```
 
 ```expect json
-{"command": "search variables", "url": "http://test-cluster/v2/variables/search?truncateValues=false", "body": {"filter": {"tenantId": "<default>", "name": "orderId", "value": "\"A-1\"", "processInstanceKey": "2251799813685250", "scopeKey": "2251799813685251"}}}
+{"command": "search variables", "url": "http://test-cluster/v2/variables/search?truncateValues=***", "body": {"filter": {"tenantId": "<default>", "name": "orderId", "value": "\"A-1\"", "processInstanceKey": "2251799813685250", "scopeKey": "2251799813685251"}}}
 ```
 
 ### search variable with case-insensitive filters

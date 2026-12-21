@@ -1504,7 +1504,7 @@ describe("extension lifecycle through the CLI", () => {
 				"--operator",
 				"--dry-run",
 			);
-			assert.match(result.stdout, /operator=alice/);
+			assert.match(result.stdout, /operator=\*\*\*/);
 		});
 
 		test("update rebuilds a legacy cache without operator commands from the cached spec", async () => {
@@ -4109,7 +4109,7 @@ describe("URLs in messages never carry credentials", () => {
 		assert.strictEqual(redactUrls(text), text);
 		assert.strictEqual(
 			redactUrl(`x ${";?".repeat(100_000)}`),
-			`x ${";?".repeat(100_000)}`,
+			"x ;?<redacted>",
 		);
 		// A safety net, not a benchmark: a quadratic scan takes minutes here.
 		assert.ok(performance.now() - started < 2_000);
@@ -4136,15 +4136,15 @@ describe("URLs in messages never carry credentials", () => {
 		test(`redacts ${label}`, () => {
 			const shown = redactUrl(url);
 			assert.ok(!shown.includes(secret), shown);
-			assert.ok(shown.includes("***"), shown);
+			assert.ok(/\*\*\*|<redacted>/.test(shown), shown);
 			assert.ok(!redactUrls(`failed: ${url} (x)`).includes(secret));
 		});
 	}
 
-	test("keeps harmless query parameters", () => {
+	test("keeps query keys and masks every query value", () => {
 		assert.strictEqual(
 			redactUrl("https://example.com/a?page=2"),
-			"https://example.com/a?page=2",
+			"https://example.com/a?page=***",
 		);
 	});
 

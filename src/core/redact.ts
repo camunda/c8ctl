@@ -215,111 +215,119 @@ function secretParamSpansWithView(text: string): RedactionSpan[] {
 }
 
 /**
- * Removes control sequences a URL serializer has already percent-encoded
- * (`%1B[31m`, `%1B]0;x%07`, `%1BM`, `%C2%9B…`, lone `%00`–`%1F`/`%7F`), so
- * an escape inside a parameter name cannot hide `token=` from the
- * secret-parameter mask. Every encoded control (and, in a value that has
- * one, the encoded `[`, `]` and `\\` that delimit sequences) is decoded and
- * the result goes through `sanitizeTerminalText`, so every sequence form it
- * removes raw is removed encoded too.
+ * A query string (`?a=1&b=2`, as the WHATWG serializer wrote it) with every
+ * value masked. Keys stay readable only when every one decodes to plain
+ * printable ASCII; otherwise (an encoded control or escape sequence, a
+ * malformed escape, a bare value without `=`) the whole query is masked.
  */
-function stripEncodedControls(url: string): string {
-	if (!/%(?:[01][0-9A-F]|7F|C2%[89][0-9A-F])/i.test(url)) return url;
-	// A complete escape sequence whose parameter or intermediate bytes are
-	// themselves encoded (`%1B%20F`, `%1B[%3C1m`) is removed whole first, so
-	// its encoded bytes cannot be left behind inside a parameter name. String
-	// introducers (`]`, `P`, `X`, `^`, `_`) and ST (`\`) are left to the decode below.
-	const withoutSequences = url
-		// CSI: parameter bytes, intermediate bytes, then one final byte (`^` and `_` included).
-		.replace(
-			/(?:%1[Bb](?:\[|%5[Bb])|%[Cc]2%9[Bb])(?:%3[0-9A-Fa-f]|[\x30-\x3F])*(?:%2[0-9A-Fa-f]|[\x20-\x24\x26-\x2F])*(?:%[4-7][0-9A-Fa-f](?<!%7[Ff])|[\x40-\x7E])/g,
-			"",
-		)
-		// Other ESC sequences: intermediate bytes then one final byte, so `ESC 7`
-		// ends at the `7` and the parameter name after it is kept.
-		.replace(
-			/%1[Bb](?:%2[0-9A-Fa-f]|[\x20-\x24\x26-\x2F])*(?:%[3-7][0-9A-Fa-f](?<!%(?:5[BbCcDd0]|58|5[EeFf]|7[Ff]))|[\x30-\x4F\x51-\x57\x59-\x5A\x60-\x7E])/g,
-			"",
-		);
-	// Raw finals are matched case-sensitively above: a lowercase `p`/`x` is
-	// an ordinary ESC final, an uppercase one a string introducer.
-	const decoded = withoutSequences
-		// An encoded string introducer (`P`, `X`, `^`, `_`) after ESC is decoded
-		// so the string sequence is removed whole below.
-		.replace(
-			/%1B%(50|58|5E|5F)/gi,
-			(_m, b: string) => `%1B${String.fromCharCode(Number.parseInt(b, 16))}`,
-		)
-		.replace(
-			/%C2%([89][0-9A-F])|%([01][0-9A-F]|7F|5B|5D|5C)/gi,
-			(_m, c1: string | undefined, b: string | undefined) =>
-				String.fromCharCode(Number.parseInt(c1 ?? b ?? "", 16)),
-		);
-	return sanitizeTerminalText(decoded).replace(/[\t\n\r]/g, "");
+function maskQueryStructurally(search: string): string {
+	if (search === "" || search === "?") return "";
+	const parts = search.slice(1).split("&");
+	const out: string[] = [];
+	for (const part of parts) {
+		if (part === "") continue;
+		const eq = part.indexOf("=");
+		if (eq === -1) return "?<redacted>";
+		const key = part.slice(0, eq);
+		let decoded: string;
+		try {
+			decoded = decodeURIComponent(key.replace(/\+/g, " "));
+		} catch {
+			return "?<redacted>";
+		}
+		if (!/^[\x20-\x7e]*$/.test(decoded)) return "?<redacted>";
+		out.push(`${key}=***`);
+	}
+	return out.length > 0 ? `?${out.join("&")}` : "";
+}
+
+/** A serialized path with the value of every `;name=value` parameter masked. */
+function maskPathParams(path: string): string {
+	return path.replace(/;([^;=/]*)=[^;/]*/g, ";$1=***");
 }
 
 /**
- * A request URL safe to print, keeping what helps to debug it: the userinfo
- * becomes `***` and only secret-looking query parameters are masked (a
- * paging parameter stays readable). A well-formed URL is parsed with the
- * WHATWG URL API. A value that does not parse, or whose `@` sits outside the
- * parsed authority (a password containing `/`, `?`, `#` or whitespace, which
- * the parser would read as a path), is masked textually from the start of
- * its authority to its last `@`, so it fails closed; the host is kept.
+ * A request URL safe to print, redacted structurally: it is parsed with the
+ * WHATWG URL API, its userinfo replaced by `***`, every query value (and
+ * every `;name=value` path parameter value) masked whatever the key is, and
+ * its fragment dropped. Query keys stay readable only when all of them
+ * decode to plain printable ASCII; otherwise the whole query is masked.
+ * Control characters are stripped before parsing, and the serializer
+ * percent-encodes anything left, so nothing that reaches the terminal can
+ * carry an escape sequence.
+ *
+ * A value whose `@` sits outside the parsed authority (a password with `/`,
+ * `\` or whitespace) keeps only what follows its last `@`; when a `?` or `#`
+ * precedes that `@`, the boundary is ambiguous and the value becomes
+ * `(invalid URL)`. A URL the parser rejects keeps its scheme and is masked by
+ * `redactSchemelessAddress` (userinfo and whole query). A root-relative path
+ * is redacted the same way as a URL; any other
+ * value that is not a URL goes through `redactSchemelessAddress`.
  */
 export function redactRequestUrl(url: string): string {
-	// The WHATWG parser removes tabs and line breaks anywhere in a URL
-	// (`?to\nken=…` is `token`): remove them from this single value first.
-	// A fragment is never sent but may hold a secret: drop it.
-	// Raw escape introducers are encoded first, so a sequence mixing raw and
-	// encoded bytes (`\x1b[%3C1m`) is recognised whole by one pass.
-	const clean = sanitizeTerminalText(
-		stripEncodedControls(
-			url.replace(/\u001b/g, "%1B").replace(/\u009b/g, "%C2%9B"),
-		),
-	).replace(/[\t\n\r]/g, "");
-	try {
-		const parsed = new URL(clean);
-		const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#\\]*)/i.exec(clean);
+	// The WHATWG parser removes tabs and line breaks anywhere in a URL.
+	const clean = sanitizeTerminalText(url)
+		.replace(/[\t\n\r]/g, "")
+		.trim();
+	const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(clean);
+	const isUrl =
+		scheme !== null &&
+		(clean.startsWith("//", scheme[0].length) ||
+			/^(?:https?|wss?|ftp|file)$/i.test(scheme[1]));
+	if (isUrl) {
+		const authority = /^[a-z][a-z0-9+.-]*:[/\\]*[^/\\?#]*/i.exec(clean);
+		const end = authority ? authority[0].length : 0;
 		const at = clean.lastIndexOf("@");
-		if (
-			authority !== null &&
-			!/\s/.test(clean) &&
-			(at === -1 || at < authority[0].length)
-		) {
-			if (parsed.username || parsed.password) {
-				parsed.username = "***";
-				parsed.password = "";
-			}
-			parsed.hash = "";
-			return maskSecretParams(parsed.toString(), false);
+		if (at >= end) {
+			// The parser would read part of the userinfo as a path, query or
+			// fragment: keep only what follows the last `@`.
+			if (/[?#]/.test(clean.slice(0, at))) return "(invalid URL)";
+			const host = clean.slice(at + 1);
+			const rest = redactParsed(`${scheme[1]}://${host}`);
+			return rest === undefined
+				? `${scheme[1]}://***@${redactSchemelessAddress(host)}`
+				: rest.replace(/^([a-z][a-z0-9+.-]*:\/\/)/i, "$1***@");
 		}
-	} catch {
-		// Not a URL: redact it textually below.
+		// A value the parser rejects (`https://exa mple.com/?x=1`) is redacted
+		// textually with the same structure: userinfo and query masked.
+		return (
+			redactParsed(clean) ??
+			`${scheme[1]}://${redactSchemelessAddress(clean.slice(scheme[0].length).replace(/^[/\\]*/, ""))}`
+		);
 	}
-	// Secret parameters are masked first, on the original value, so an `@`
-	// inside a secret's value cannot hide its `token=` name from detection.
-	// The userinfo is found on the whole value, fragment included (a `#` may
-	// sit inside a password); the fragment is dropped after the mask.
-	// The boundary is checked on `clean` too: masking may remove the `@`.
-	const rawAt = clean.lastIndexOf("@");
-	if (rawAt !== -1 && clean.lastIndexOf("#", rawAt) !== -1)
-		return "(invalid URL)";
-	const masked = maskSecretParams(clean, true);
-	const at = masked.lastIndexOf("@");
-	// A `#` before that `@` makes the boundary ambiguous: the `@` may sit in
-	// a fragment (`/v2#x@SECRET`) or in a password (`u:p#w@host`). Fail closed.
-	if (at !== -1 && masked.lastIndexOf("#", at) !== -1) return "(invalid URL)";
-	if (at === -1) return redactText(masked.replace(/#.*$/s, ""));
-	// Only an anchored `scheme://` starts the authority: a `//` inside a
-	// password is not a delimiter, so otherwise mask from the start.
-	const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.exec(masked);
-	const start =
-		scheme !== null && scheme[0].length <= at ? scheme[0].length : 0;
-	const tail = masked.slice(at).replace(/#.*$/s, "");
-	return at === start
-		? `${masked.slice(0, start)}${tail}`
-		: `${masked.slice(0, start)}***${tail}`;
+	if (clean.startsWith("/") && !clean.startsWith("//")) {
+		try {
+			const parsed = new URL(clean, "http://relative.invalid");
+			return `${maskPathParams(parsed.pathname)}${maskQueryStructurally(parsed.search)}`;
+		} catch {
+			return redactSchemelessAddress(clean);
+		}
+	}
+	return redactSchemelessAddress(clean);
+}
+
+/** A parsed URL with userinfo, query values and fragment redacted. */
+function redactParsed(value: string): string | undefined {
+	let parsed: URL;
+	try {
+		parsed = new URL(value);
+	} catch {
+		return undefined;
+	}
+	const query = maskQueryStructurally(parsed.search);
+	if (parsed.username || parsed.password) {
+		parsed.username = "***";
+		parsed.password = "";
+	}
+	parsed.search = "";
+	parsed.hash = "";
+	const base = parsed.toString();
+	const path = parsed.pathname;
+	// Only the path's matrix parameters are rewritten: the origin is kept as is.
+	const prefix = base.slice(0, base.length - path.length);
+	return base.endsWith(path)
+		? `${prefix}${maskPathParams(path)}${query}`
+		: `${base}${query}`;
 }
 
 /**

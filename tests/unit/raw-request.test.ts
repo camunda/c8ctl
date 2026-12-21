@@ -637,7 +637,7 @@ describe("redactUrl / redactUrls: robust userinfo redaction", () => {
 	test("a parseable URL has its userinfo stripped via the URL API", () => {
 		assert.strictEqual(
 			redactUrl("https://user:pass@host.example/a?b=1"),
-			"https://***@host.example/a?b=1",
+			"https://***@host.example/a?b=***",
 		);
 	});
 

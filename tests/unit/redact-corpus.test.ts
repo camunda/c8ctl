@@ -247,7 +247,7 @@ const URL_VALUES: readonly (Row & { fn: (url: string) => string })[] = [
 	{
 		fn: redactRequestUrl,
 		input: "https://user:pass@host.example/a?b=1&token=x",
-		expected: "https://***@host.example/a?b=1&token=***",
+		expected: "https://***@host.example/a?b=***&token=***",
 		source: "rule 1: userinfo and secret parameters",
 	},
 	{
@@ -823,4 +823,61 @@ describe("redactRequestUrl: fragment '@' and encoded escape bytes", () => {
 			assert.ok(!out.includes("CANARY"), out);
 		});
 	}
+});
+
+describe("redactRequestUrl: structural redaction", () => {
+	test("userinfo replaced, every query value masked, fragment dropped", () => {
+		assert.equal(
+			redactRequestUrl("https://u:pw@host.example/a?page=2&q=x#frag"),
+			"https://***@host.example/a?page=***&q=***",
+		);
+	});
+	test("a fragment never survives, with or without a query", () => {
+		for (const input of [
+			"https://host.example/x#CANARY",
+			"https://host.example/x?a=1#CANARY",
+			"https://host.example/x#a@CANARY",
+			"https://host.example/x#%1B[31mCANARY",
+			"/v2/x#CANARY",
+		]) {
+			const out = redactRequestUrl(input);
+			assert.ok(!out.includes("CANARY") && !out.includes("#"), out);
+		}
+	});
+	test("a key that does not decode to printable ASCII masks the whole query", () => {
+		for (const input of [
+			"https://host.example/x?to%1B%20Fken=CANARY",
+			"https://host.example/x?to%C2%9Bken=CANARY",
+			"https://host.example/x?to%E2%80%AEken=CANARY",
+			"https://host.example/x?bad%ZZ=CANARY",
+			"https://host.example/x?CANARY",
+		]) {
+			assert.equal(
+				redactRequestUrl(input),
+				"https://host.example/x?<redacted>",
+				input,
+			);
+		}
+	});
+	test("raw control characters are stripped and never printed", () => {
+		const out = redactRequestUrl(
+			"https://host.example/\u001b]0;title\u0007x?a\u0007=CANARY",
+		);
+		assert.ok(
+			![...out].some(
+				(ch) =>
+					ch.charCodeAt(0) < 0x20 ||
+					(ch.charCodeAt(0) >= 0x7f && ch.charCodeAt(0) <= 0x9f),
+			),
+			out,
+		);
+		assert.ok(!out.includes("CANARY"), out);
+	});
+	test("a root-relative path keeps its path and masks its query", () => {
+		assert.equal(redactRequestUrl("/v2"), "/v2");
+		assert.equal(
+			redactRequestUrl("/api;token=a b?x=1"),
+			"/api;token=***?x=***",
+		);
+	});
 });

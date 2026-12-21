@@ -783,7 +783,7 @@ describe("API catalog refresh", () => {
 		);
 		assert.strictEqual(
 			preview.url,
-			`http://127.0.0.1:${port}/api/v2/widgets/5?reset=true`,
+			`http://127.0.0.1:${port}/api/v2/widgets/5?reset=***`,
 		);
 	});
 

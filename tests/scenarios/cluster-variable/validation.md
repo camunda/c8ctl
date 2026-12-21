@@ -153,7 +153,7 @@ c8 search cluster-variables --name="C8*" --value="*eu*" --scope=TENANT --tenantI
 ```
 
 ```expect json
-{"dryRun": true, "url": "http://test-cluster/v2/cluster-variables/search?truncateValues=false", "body": {"filter": {"name": {"$like": "C8*"}, "value": {"$like": "*eu*"}, "scope": "TENANT", "tenantId": "t1", "kind": "JSON"}}}
+{"dryRun": true, "url": "http://test-cluster/v2/cluster-variables/search?truncateValues=***", "body": {"filter": {"name": {"$like": "C8*"}, "value": {"$like": "*eu*"}, "scope": "TENANT", "tenantId": "t1", "kind": "JSON"}}}
 ```
 
 ## Date filters
