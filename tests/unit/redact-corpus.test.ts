@@ -526,6 +526,29 @@ describe("redaction corpus: review findings on https://github.com/camunda/c8ctl/
 			assert.ok(!redactRequestUrl(input).includes("CANARY"), input);
 		}
 	});
+	test("a request URL with an encoded non-CSI escape in a query name is masked", () => {
+		for (const input of [
+			"https://host/x?to%1BMken=CANARY",
+			"https://host/x?to%1B]0;t%07ken=CANARY",
+			"https://host/x?to%1B%5D0;t%1B%5Cken=CANARY",
+			"https://host/x?to%1B(Bken=CANARY",
+			"https://host/x?to%C2%9D0;t%C2%9Cken=CANARY",
+		]) {
+			const out = redactRequestUrl(input);
+			assert.ok(!out.includes("CANARY"), `${input} -> ${out}`);
+		}
+	});
+	test("a request URL keeps userinfo masked when its password holds a #", () => {
+		for (const input of [
+			"http://user:12345#CANARY@host.example/v2",
+			"http://user:CANARY#x@host.example/v2#frag",
+		]) {
+			const out = redactRequestUrl(input);
+			assert.ok(!out.includes("12345"), `${input} -> ${out}`);
+			assert.ok(!out.includes("CANARY"), `${input} -> ${out}`);
+			assert.ok(!out.includes("user"), `${input} -> ${out}`);
+		}
+	});
 	test("query: all masks a query behind a tab or line break in the scheme", () => {
 		for (const input of [
 			"see htt\nps:host.example/x?tok=CANARY",

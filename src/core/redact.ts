@@ -216,14 +216,21 @@ function secretParamSpansWithView(text: string): RedactionSpan[] {
 
 /**
  * Removes control sequences a URL serializer has already percent-encoded
- * (`%1B[31m`, `%9B…`, other `%00`–`%1F`/`%7F`), so an escape inside a
- * parameter name cannot hide `token=` from the secret-parameter mask.
+ * (`%1B[31m`, `%1B]0;x%07`, `%1BM`, `%C2%9B…`, lone `%00`–`%1F`/`%7F`), so
+ * an escape inside a parameter name cannot hide `token=` from the
+ * secret-parameter mask. Every encoded control (and, in a value that has
+ * one, the encoded `[`, `]` and `\\` that delimit sequences) is decoded and
+ * the result goes through `sanitizeTerminalText`, so every sequence form it
+ * removes raw is removed encoded too.
  */
 function stripEncodedControls(url: string): string {
-	return url
-		.replace(/%1B(?:\[|%5B)[0-?]*[ -/]*[@-~]/gi, "")
-		.replace(/%C2%9B[0-?]*[ -/]*[@-~]/gi, "")
-		.replace(/%(?:[01][0-9A-F]|7F)/gi, "");
+	if (!/%(?:[01][0-9A-F]|7F|C2%[89][0-9A-F])/i.test(url)) return url;
+	const decoded = url.replace(
+		/%C2%([89][0-9A-F])|%([01][0-9A-F]|7F|5B|5D|5C)/gi,
+		(_m, c1: string | undefined, b: string | undefined) =>
+			String.fromCharCode(Number.parseInt(c1 ?? b ?? "", 16)),
+	);
+	return sanitizeTerminalText(decoded).replace(/[\t\n\r]/g, "");
 }
 
 /**
@@ -241,7 +248,7 @@ export function redactRequestUrl(url: string): string {
 	// A fragment is never sent but may hold a secret: drop it.
 	const clean = stripEncodedControls(
 		sanitizeTerminalText(url).replace(/[\t\n\r]/g, ""),
-	).replace(/#.*$/s, "");
+	);
 	try {
 		const parsed = new URL(clean);
 		const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#\\]*)/i.exec(clean);
@@ -255,6 +262,7 @@ export function redactRequestUrl(url: string): string {
 				parsed.username = "***";
 				parsed.password = "";
 			}
+			parsed.hash = "";
 			return maskSecretParams(parsed.toString(), false);
 		}
 	} catch {
@@ -262,17 +270,20 @@ export function redactRequestUrl(url: string): string {
 	}
 	// Secret parameters are masked first, on the original value, so an `@`
 	// inside a secret's value cannot hide its `token=` name from detection.
+	// The userinfo is found on the whole value, fragment included (a `#` may
+	// sit inside a password); the fragment is dropped after the mask.
 	const masked = maskSecretParams(clean, true);
 	const at = masked.lastIndexOf("@");
-	if (at === -1) return redactText(masked);
+	if (at === -1) return redactText(masked.replace(/#.*$/s, ""));
 	// Only an anchored `scheme://` starts the authority: a `//` inside a
 	// password is not a delimiter, so otherwise mask from the start.
 	const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.exec(masked);
 	const start =
 		scheme !== null && scheme[0].length <= at ? scheme[0].length : 0;
+	const tail = masked.slice(at).replace(/#.*$/s, "");
 	return at === start
-		? masked
-		: `${masked.slice(0, start)}***${masked.slice(at)}`;
+		? `${masked.slice(0, start)}${tail}`
+		: `${masked.slice(0, start)}***${tail}`;
 }
 
 /**
