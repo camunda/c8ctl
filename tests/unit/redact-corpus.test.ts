@@ -300,6 +300,30 @@ const URL_VALUES: readonly (Row & { fn: (url: string) => string })[] = [
 	},
 	{
 		fn: redactRequestUrl,
+		input: "https://host.example/api;to%1B[31mken=prefix/CANARYtail/v2",
+		expected: "https://host.example/api;to%1B[31mken=***",
+		source: "#1644: an encoded control in a matrix name does not hide it",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "https://host.example/a?to%1Bken=prefix/CANARYtail",
+		expected: "https://host.example/a?<redacted>",
+		source: "#1644: an encoded control in a query name does not hide it",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "http://keycloak.example:8080/v2/process-instances",
+		expected: "http://keycloak.example:8080/v2/process-instances",
+		source: "#1644: a secret-like hostname keeps its port and path",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "http://u@authhost.example:8443/v2",
+		expected: "http://***@authhost.example:8443/v2",
+		source: "#1644: host:port after userinfo is not an assignment",
+	},
+	{
+		fn: redactRequestUrl,
 		input: "https://u:p/w@host.example/x",
 		expected: "https://***@host.example/x",
 		source: "#1429: '/' in the password of a request URL",

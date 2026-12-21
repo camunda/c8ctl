@@ -100,7 +100,13 @@ function decodeParamName(name: string): string {
 
 /** Whether a query parameter name (possibly percent-encoded) is a secret. */
 export function isSecretParamName(name: string): boolean {
-	return SECRET_PARAM.test(decodeParamName(name));
+	const decoded = decodeParamName(name);
+	// An encoded control sequence (`to%1B[31mken`) is stripped on screen, so
+	// judge the name as it would display too.
+	return (
+		SECRET_PARAM.test(decoded) ||
+		SECRET_PARAM.test(sanitizeTerminalText(decoded).replace(/[\t\n\r]/g, ""))
+	);
 }
 
 /** Credential-like key names in configuration assignments. */
@@ -337,6 +343,16 @@ function maskSecretAssignments(text: string): string {
 		let next = m.index + m[0].length;
 		while (/\s/.test(text.charAt(next))) next++;
 		if (text[next] !== "=" && text[next] !== ":") continue;
+		// `host:port` in an authority (`//keycloak.example:8080/x`) is not an
+		// assignment; a port followed by `@` would be a password, so it is.
+		if (
+			text[next] === ":" &&
+			next === m.index + m[0].length &&
+			(text.charAt(m.index - 1) === "@" ||
+				text.startsWith("//", m.index - 2)) &&
+			/^:\d{0,5}(?:[/?#\\]|$)/.test(text.slice(next, next + 7))
+		)
+			continue;
 		const name = m[0];
 		const bare = name.replace(/^.*[^A-Za-z0-9_.%~+\-![\]]/, "");
 		const candidates = [
