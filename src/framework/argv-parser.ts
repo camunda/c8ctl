@@ -810,9 +810,12 @@ export function describeMisplacedFlags({
 	const seen = new Set<number>();
 	const names: string[] = [];
 	for (const m of misplaced) {
-		const raw = sanitizeTerminalText(argv[m.index] ?? "");
+		// Compare with the original token: sanitizing can itself hide a value
+		// (an OSC 8 hyperlink's URL), and then the sanitized, redacted token is
+		// the only safe label.
+		const original = argv[m.index] ?? "";
 		const shown = redacted[m.index];
-		if (shown !== undefined && shown !== raw) {
+		if (shown !== undefined && shown !== original) {
 			if (seen.has(m.index)) continue;
 			seen.add(m.index);
 			names.push(shown);

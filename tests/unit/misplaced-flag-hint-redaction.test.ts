@@ -289,6 +289,23 @@ test("an attached short credential value is not listed", async () => {
 	assert.ok(text.includes("-s***"), text);
 });
 
+test("an OSC 8 hyperlink flag does not leak its URL credentials", async () => {
+	const { describeMisplacedFlags, splitGlobals } = await import(
+		"../../src/framework/argv-parser.ts"
+	);
+	const argv = [
+		"--\x1b]8;;https://alice:CANARYPW@example.com/x?token=CANARYTOK\x07from\x1b]8;;\x07",
+		"list",
+		"process-instances",
+	];
+	const { misplaced } = splitGlobals(argv);
+	assert.ok(misplaced.length > 0);
+	const text = describeMisplacedFlags({ argv, misplaced, pluginFlags: {} });
+	for (const leak of ["alice", "CANARYPW", "CANARYTOK", "example.com"]) {
+		assert.ok(!text.includes(leak), `leaked ${leak}: ${text}`);
+	}
+});
+
 test("redactArgv keeps URL credentials out when the query contains `=`", async () => {
 	const { redactArgv } = await import("../../src/core/index.ts");
 	const url = "https://alice:hunter2@example.com/x?token=s3cr3t&a=b";
