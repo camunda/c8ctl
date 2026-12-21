@@ -1581,13 +1581,15 @@ export function installCompletion(
  * or if the embedded version matches the running CLI version.
  * Synchronous write (~1ms for a few KB).
  */
-export function refreshCompletionsIfStale(isDryRun = false): void {
-	// Skip in dry-run mode — refresh is a side effect
-	if (isDryRun) return;
-
+/**
+ * The shells whose installed completion script is out of date (written by
+ * another version, or without a version header). Empty when none is
+ * installed or all are current.
+ */
+export function staleCompletionShells(): string[] {
 	// Use the same source of truth as generateForShell() for version headers
 	const currentVersion = completionStamp();
-
+	const stale: string[] = [];
 	// Check each shell — user may have installed for multiple shells
 	for (const shell of ["bash", "zsh", "fish"]) {
 		const filePath = getCompletionFilePath(shell);
@@ -1598,7 +1600,17 @@ export function refreshCompletionsIfStale(isDryRun = false): void {
 		} else if (installed === currentVersion) {
 			continue; // up to date
 		}
+		stale.push(shell);
+	}
+	return stale;
+}
 
+export function refreshCompletionsIfStale(isDryRun = false): void {
+	// Skip in dry-run mode — refresh is a side effect
+	if (isDryRun) return;
+
+	for (const shell of staleCompletionShells()) {
+		const filePath = getCompletionFilePath(shell);
 		// Stale — regenerate
 		try {
 			const script = generateForShell(shell);
