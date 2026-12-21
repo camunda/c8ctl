@@ -298,6 +298,19 @@ describe("redaction corpus: free text (rule 2)", () => {
 		});
 	}
 
+	test("overlapping known URLs: the longest spelling wins in either order", () => {
+		const short = "https://h.example/r.git?auth=Bearer";
+		const long = "https://h.example/r.git?auth=Bearer CANARY";
+		for (const knownUrls of [
+			[short, long],
+			[long, short],
+			[`git+${short}`, long],
+		]) {
+			const out = redactText(`npm error ${long} failed`, { knownUrls });
+			assert.ok(!out.includes("CANARY"), out);
+		}
+	});
+
 	test("#1543: a known URL is replaced in its raw serialized spelling", () => {
 		const raw = "https://host.example/x\u001b[31m?tok=CANARY";
 		const out = redactText(`failed ${new URL(raw).href} end`, {

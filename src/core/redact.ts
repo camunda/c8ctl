@@ -1205,16 +1205,22 @@ export function redactSecretAssignments(text: string): string {
 	return applyRedactionSpans(text, secretAssignmentSpans(text));
 }
 
-/** Replace every spelling of each known URL with its redacted form. */
+/**
+ * Replace every spelling of each known URL with its redacted form. All
+ * spellings of all known URLs are matched against the original text in one
+ * left-to-right pass, taking the longest spelling at each position, so a
+ * shorter known URL that is a prefix of a longer one (`?auth=Bearer` vs
+ * `?auth=Bearer TOKEN`) cannot cut the longer match and expose its tail.
+ */
 function replaceKnownUrls(text: string, knownUrls: readonly string[]): string {
-	let result = text;
+	const replacements = new Map<string, string>();
 	for (const raw of knownUrls) {
 		const known = sanitizeTerminalText(raw);
 		if (!known || (!/[@?#]/.test(known) && !/[@?#]/.test(raw))) continue;
 		const replacement = redactUrl(known, "(redacted URL)");
 		// undici quotes the WHATWG-serialized href (lower-case scheme and host,
 		// default port and dot segments removed, characters percent-encoded),
-		// so replace that spelling too, longest first.
+		// so replace that spelling too.
 		const spellings = new Set([known]);
 		// A diagnostic may serialize the raw URL before sanitization, so
 		// match the href of both the raw and the sanitized spelling.
@@ -1225,8 +1231,29 @@ function replaceKnownUrls(text: string, knownUrls: readonly string[]): string {
 				// Not parseable: only the verbatim spelling can be matched.
 			}
 		}
-		for (const spelling of [...spellings].sort((a, b) => b.length - a.length)) {
-			result = result.split(spelling).join(replacement);
+		for (const spelling of spellings) {
+			const current = replacements.get(spelling);
+			// Two known URLs with the same spelling: keep the shorter
+			// (more fully redacted) replacement.
+			if (
+				spelling &&
+				(current === undefined || replacement.length < current.length)
+			)
+				replacements.set(spelling, replacement);
+		}
+	}
+	if (replacements.size === 0) return text;
+	const ordered = [...replacements.keys()].sort((a, b) => b.length - a.length);
+	let result = "";
+	let i = 0;
+	while (i < text.length) {
+		const match = ordered.find((s) => text.startsWith(s, i));
+		if (match === undefined) {
+			result += text[i];
+			i += 1;
+		} else {
+			result += replacements.get(match);
+			i += match.length;
 		}
 	}
 	return result;
