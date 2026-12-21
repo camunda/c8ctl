@@ -70,6 +70,11 @@ describe("npm output redaction for plugin installs", () => {
 			"multi-fragment git+https spaced query token",
 			`git+https://127.0.0.1:9/repo.git?auth=Bearer ${TOKEN}#feature#part`,
 		],
+		// npm masks the password (`alice:***@`) but keeps the spaced query.
+		[
+			"git+https password userinfo with spaced query token",
+			`git+https://alice:pw@127.0.0.1:9/repo.git?auth=Bearer ${TOKEN}`,
+		],
 	];
 
 	for (const [name, source] of cases) {
@@ -119,6 +124,32 @@ describe("npm output redaction for plugin installs", () => {
 			assert.ok(!result.stderr.includes(TOKEN), result.stderr);
 		});
 	}
+
+	test("load plugin --from: another registered source npm reconciles is redacted", () => {
+		const other = `git+https://127.0.0.1:9/other.git?auth=Bearer ${TOKEN}`;
+		const pluginsDir = join(dataDir, "plugins");
+		mkdirSync(pluginsDir, { recursive: true });
+		writeFileSync(
+			join(pluginsDir, "package.json"),
+			JSON.stringify({ dependencies: { other: other } }),
+		);
+		writeFileSync(
+			join(dataDir, "plugins.json"),
+			JSON.stringify({
+				plugins: [
+					{
+						name: "other",
+						source: other,
+						installedAt: new Date().toISOString(),
+					},
+				],
+			}),
+		);
+		const result = c8("load", "plugin", "--from", "https://127.0.0.1:9/p.tgz");
+		assert.notStrictEqual(result.status, 0);
+		assert.ok(!result.stdout.includes(TOKEN), result.stdout);
+		assert.ok(!result.stderr.includes(TOKEN), result.stderr);
+	});
 
 	test("sync plugins: a fresh install from a stored token source is redacted in npm output", () => {
 		writeFileSync(

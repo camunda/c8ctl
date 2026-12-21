@@ -19,6 +19,7 @@ import {
 	pluginSourceUrlSpellings,
 	resolveInstallTarget,
 	STORE_NPM_FLAGS,
+	storeSourceUrlSpellings,
 	stripVersionSuffix,
 	toNpmInstallSpec,
 	unpinnedSource,
@@ -110,7 +111,7 @@ export const upgradePluginCommand = defineCommand(
 					],
 					filterOutput: (text) =>
 						redactText(text, {
-							knownUrls: pluginSourceUrlSpellings(installTarget),
+							knownUrls: storeSourceUrlSpellings(installTarget),
 						}),
 				});
 			} catch (npmError) {
@@ -119,7 +120,7 @@ export const upgradePluginCommand = defineCommand(
 				throw new Error(
 					redactText(
 						npmError instanceof Error ? npmError.message : String(npmError),
-						{ knownUrls: pluginSourceUrlSpellings(installTarget) },
+						{ knownUrls: storeSourceUrlSpellings(installTarget) },
 					),
 				);
 			}

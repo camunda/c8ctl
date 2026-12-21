@@ -2021,6 +2021,19 @@ export function pluginSourceUrlSpellings(source: string): string[] {
 	return [...new Set([...raw, ...rawFallback, ...sanitized])];
 }
 
+/**
+ * The known URL spellings for an npm run against the shared plugin store:
+ * the given install sources plus every registered plugin's source, since
+ * npm reconciles the whole store and may report any of them.
+ */
+export function storeSourceUrlSpellings(...sources: string[]): string[] {
+	const all = [
+		...sources,
+		...getRegisteredPlugins().map((p) => p.source),
+	].filter((s): s is string => typeof s === "string" && s.length > 0);
+	return [...new Set(all.flatMap((s) => pluginSourceUrlSpellings(s)))];
+}
+
 function isPlainFileUrl(source: string): boolean {
 	if (source !== source.trim() || !/^file:/i.test(source)) return false;
 	try {
@@ -2055,7 +2068,14 @@ function spell(bases: string[]): string[] {
 				// fragment (pinned sources, versioned upgrades), so spell the
 				// fragment-free remote too. Strip from the first `#`: a committish
 				// may itself contain `#`, and npm drops the whole fragment.
-				.flatMap((b) => [b, b.replace(/#.*$/s, "")]),
+				.flatMap((b) => [b, b.replace(/#.*$/s, "")])
+				// npm masks a userinfo password as `***` in its diagnostics
+				// (`https://alice:***@host/…`), so spell the masked form too, or
+				// a query credential after it survives redaction.
+				.flatMap((b) => [
+					b,
+					b.replace(/^([^/?#]*\/\/[^/?#@:]*):[^/?#@]*@/s, "$1:***@"),
+				]),
 		),
 	].filter((u) => u.length > 0);
 	return [...known, ...known.map((u) => JSON.stringify(u).slice(1, -1))];

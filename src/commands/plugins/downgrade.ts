@@ -23,6 +23,7 @@ import {
 	pluginSourceUrlSpellings,
 	resolveInstallTarget,
 	STORE_NPM_FLAGS,
+	storeSourceUrlSpellings,
 	stripVersionSuffix,
 	toNpmInstallSpec,
 } from "../helpers/plugin-helpers.ts";
@@ -113,7 +114,7 @@ export const downgradePluginCommand = defineCommand(
 					],
 					filterOutput: (text) =>
 						redactText(text, {
-							knownUrls: pluginSourceUrlSpellings(installTarget),
+							knownUrls: storeSourceUrlSpellings(installTarget),
 						}),
 				});
 			} catch (npmError) {
@@ -122,7 +123,7 @@ export const downgradePluginCommand = defineCommand(
 				throw new Error(
 					redactText(
 						npmError instanceof Error ? npmError.message : String(npmError),
-						{ knownUrls: pluginSourceUrlSpellings(installTarget) },
+						{ knownUrls: storeSourceUrlSpellings(installTarget) },
 					),
 				);
 			}
