@@ -49,8 +49,37 @@ const WATCHDOG = `
 const { workerData } = require("node:worker_threads");
 const { writeSync } = require("node:fs");
 const { execFileSync } = require("node:child_process");
+// macOS ps is setuid root, and a sandbox profile (sandbox-exec, as agent
+// sandboxes use) refuses to run setuid programs. pgrep is not setuid, so
+// the tree is walked with pgrep -P when ps cannot run.
+function descendantsViaPgrep(root) {
+	const found = [];
+	const queue = [root];
+	while (queue.length > 0) {
+		const parent = queue.shift();
+		let out = "";
+		try {
+			out = execFileSync("pgrep", ["-P", String(parent)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+		} catch (error) {
+			// pgrep exits 1 when nothing matches; anything else is a failure.
+			if (error && error.status === 1) continue;
+			throw error;
+		}
+		for (const pid of out.split(/\\s+/).filter(Boolean).map(Number)) {
+			if (pid === root || found.includes(pid)) continue;
+			found.push(pid);
+			queue.push(pid);
+		}
+	}
+	return found;
+}
 function descendants(root) {
-	const out = execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
+	let out;
+	try {
+		out = execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+	} catch {
+		return descendantsViaPgrep(root);
+	}
 	const children = new Map();
 	for (const line of out.split("\\n")) {
 		const [pid, ppid] = line.trim().split(/\\s+/).map(Number);
