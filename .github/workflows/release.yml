@@ -32,13 +32,27 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          count=$(gh api "repos/$REPO/actions/workflows/test.yml/runs?head_sha=$SHA&event=merge_group&status=success&per_page=1" --jq '.total_count')
-          if [ "$count" -gt 0 ]; then
+          # Guard: the fast path holds only while the merge-group
+          # commit is the commit that lands on main. Take the run's own
+          # head_sha and branch rather than trusting the query filter, and
+          # fall back to the full suite unless the run tested exactly this
+          # SHA on a merge-queue branch. Verified on a real release:
+          # https://github.com/camunda/c8ctl/actions/runs/50704918468 published
+          # v4.8.0-alpha.146 with Test skipped, after merge-queue run
+          # https://github.com/camunda/c8ctl/actions/runs/50701043840 on the same SHA.
+          run=$(gh api "repos/$REPO/actions/workflows/test.yml/runs?head_sha=$SHA&event=merge_group&status=success&per_page=1" \
+            --jq '.workflow_runs[0] // {} | [.head_sha // "", .head_branch // "", .html_url // ""] | @tsv')
+          IFS=$'\t' read -r run_sha run_branch run_url <<< "$run"
+          if [ -n "$run_sha" ] && [ "$run_sha" = "$SHA" ] && [[ "$run_branch" == gh-readonly-queue/* ]]; then
             echo "tested=true" >> "$GITHUB_OUTPUT"
-            echo "$SHA passed the Test workflow in the merge queue; not re-running it."
+            echo "$SHA passed the Test workflow in the merge queue ($run_url); not re-running it."
           else
             echo "tested=false" >> "$GITHUB_OUTPUT"
-            echo "No successful merge-queue Test run for $SHA; running the suite."
+            if [ -n "$run_sha" ]; then
+              echo "::warning::Merge-queue run $run_url tested '$run_sha' on '$run_branch', not $SHA; running the full suite."
+            else
+              echo "No successful merge-queue Test run for $SHA; running the suite."
+            fi
           fi
 
   test:
