@@ -611,4 +611,41 @@ describe("npm filterOutput in-process", () => {
 			else process.env.ComSpec = comSpec;
 		}
 	});
+
+	for (const [name, expected, fake] of [
+		[
+			"killed by a signal",
+			"ERR:Command failed",
+			'{ pid: 1, output: [], stdout: "x?auth=Bearer CANARY", stderr: "e CANARY", status: null, signal: "SIGTERM" }',
+		],
+		[
+			"a capture error",
+			"ERR:spawnSync",
+			'{ pid: 1, output: [], stdout: "x?auth=Bearer CANARY", stderr: "e CANARY", status: null, signal: null, error: Object.assign(new Error("spawnSync npm ENOBUFS"), { code: "ENOBUFS" }) }',
+		],
+	] as const) {
+		test(`withholds possibly truncated output from a child ${name}`, () => {
+			const npmUrl = new URL(
+				"../../src/utils/shared/npm-exec.ts",
+				import.meta.url,
+			).href;
+			const r = spawnSync(
+				process.execPath,
+				[
+					"--experimental-strip-types",
+					"--input-type=module",
+					"-e",
+					[
+						`const { runFiltered } = await import(${JSON.stringify(npmUrl)});`,
+						`try { runFiltered("npm install", () => (${fake}), (s) => s.replace("Bearer CANARY&ref=main", "***")); }`,
+						`catch (e) { process.stdout.write("ERR:" + e.message); }`,
+					].join("\n"),
+				],
+				{ encoding: "utf-8" },
+			);
+			const all = r.stdout + r.stderr;
+			assert.ok(all.includes(expected), all);
+			assert.ok(!all.includes("CANARY"), all);
+		});
+	}
 });

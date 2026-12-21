@@ -426,7 +426,7 @@ export function npm({
  * (`Command failed: <npm command line>`, filtered) and carries no raw output: the unfiltered
  * stderr must not reach the user, nor reach them twice.
  */
-function runFiltered(
+export function runFiltered(
 	commandLine: string,
 	run: () => SpawnSyncReturns<string>,
 	filter: (text: string) => string,
@@ -434,8 +434,10 @@ function runFiltered(
 	const result = run();
 	// A spawn error (ENOBUFS past the capture limit, ENOENT, ...) means the
 	// captured streams may be truncated mid-URL, where known-URL redaction no
-	// longer matches: never print them, report only the sanitized error.
-	if (!result.error) {
+	// longer matches: never print them, report only the sanitized error. A
+	// child killed by a signal may likewise stop mid-URL, so its output is
+	// withheld too.
+	if (!result.error && !result.signal) {
 		if (result.stdout) writeAllSync(1, filter(result.stdout));
 		if (result.stderr) writeAllSync(2, filter(result.stderr));
 	}
