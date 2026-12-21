@@ -1613,7 +1613,7 @@ export function redactArgv(
 		// is not a flag name, so splitting at `=` would print the URL's
 		// credentials as the name. Redact everything after the dashes as one
 		// value.
-		if (flag !== null && !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(flag[1])) {
+		if (flag !== null && !/^[A-Za-z0-9_.-]+$/.test(flag[1])) {
 			const dashes = token.startsWith("--") ? 2 : 1;
 			const rest = token.slice(dashes);
 			const red = redactField(rest);

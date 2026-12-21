@@ -375,3 +375,14 @@ test("a malformed long-option URL is redacted in the text and JSON hint", async 
 		assert.ok(!out.includes("CANARY") && !out.includes("alice"), out);
 	}
 });
+
+test("redactArgv redacts values of credential flags with leading underscores, dots or dashes", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	for (const name of ["_password", "__client_secret", ".apiKey", "-password"]) {
+		assert.deepStrictEqual(redactArgv([`--${name}`, "CANARY"]), [
+			`--${name}`,
+			"***",
+		]);
+		assert.deepStrictEqual(redactArgv([`--${name}=CANARY`]), [`--${name}=***`]);
+	}
+});
