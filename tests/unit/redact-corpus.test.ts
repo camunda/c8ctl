@@ -306,6 +306,20 @@ const URL_VALUES: readonly (Row & { fn: (url: string) => string })[] = [
 	},
 	{
 		fn: redactRequestUrl,
+		input: "https://host.example/api;to%C2%9B31mken=prefix/CANARYtail/v2",
+		expected: "https://host.example/api;to%C2%9B31mken=***",
+		source:
+			"#1644: a UTF-8-encoded C1 escape in a matrix name does not hide it",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "https://host.example/api;to%1B]0;t%07ken=prefix/CANARYtail/v2",
+		expected: "https://host.example/api;to%1B]0;t%07ken=***",
+		source:
+			"#1644: an encoded OSC split at its ';' does not hide a matrix name",
+	},
+	{
+		fn: redactRequestUrl,
 		input: "https://host.example/a?to%1Bken=prefix/CANARYtail",
 		expected: "https://host.example/a?<redacted>",
 		source: "#1644: an encoded control in a query name does not hide it",

@@ -101,8 +101,10 @@ function decodeParamName(name: string): string {
 /** Whether a query parameter name (possibly percent-encoded) is a secret. */
 export function isSecretParamName(name: string): boolean {
 	const decoded = decodeParamName(name);
-	// An encoded control sequence (`to%1B[31mken`) is stripped on screen, so
-	// judge the name as it would display too.
+	// A name that decodes to anything but printable ASCII (an encoded control
+	// or escape sequence, UTF-8 bytes such as `%C2%9B`, possibly split by a
+	// `;` inside an OSC string) cannot be judged reliably: fail closed.
+	if (/[^\x20-\x7e]/.test(decoded)) return true;
 	return (
 		SECRET_PARAM.test(decoded) ||
 		SECRET_PARAM.test(sanitizeTerminalText(decoded).replace(/[\t\n\r]/g, ""))
