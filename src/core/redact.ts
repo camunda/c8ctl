@@ -230,7 +230,7 @@ function stripEncodedControls(url: string): string {
 	// its encoded bytes cannot be left behind inside a parameter name. String
 	// introducers (`]`, `P`, `X`, `^`, `_`) and ST (`\`) are left to the decode below.
 	const withoutSequences = url.replace(
-		/(?:%1B(?:\[|%5B)?|%C2%9B)(?:%[23][0-9A-F]|[ -$&-?])*(?:%[4-7][0-9A-F](?<!%(?:5C|5D|50|58|5E|5F|7F))|[@-OQ-WYZ[`-~])/gi,
+		/(?:%1B(?:\[|%5B)?|%C2%9B)(?:%[23][0-9A-F]|[\x20-\x24\x26-\x3F])*(?:%[4-7][0-9A-F](?<!%(?:5C|5D|50|58|5E|5F|7F))|[\x40-\x4F\x51-\x57\x59-\x5B\x60-\x7E])/gi,
 		"",
 	);
 	const decoded = withoutSequences.replace(
