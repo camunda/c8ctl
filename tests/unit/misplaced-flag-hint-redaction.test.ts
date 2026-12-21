@@ -228,12 +228,36 @@ test("credential short aliases inside option clusters are redacted", async () =>
 	const opts = { sensitiveShorts: ["s"] };
 	assert.deepStrictEqual(redactArgv(["secure", "-qs", PW], opts), [
 		"secure",
-		"-qs",
+		"-q***",
 		"***",
 	]);
 	assert.deepStrictEqual(redactArgv(["secure", `-qs${PW}`], opts), [
 		"secure",
-		"-qs***",
+		"-q***",
+	]);
+});
+
+test("an alias letter inside another option's attached value fails closed", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	const opts = { sensitiveShorts: ["s"] };
+	// `s` ends the attached `-b` URL value: the whole value is masked.
+	for (const host of ["hos", "dns"]) {
+		const out = redactArgv([`-bhttp://u:${PW}@${host}`], opts);
+		assert.deepStrictEqual(out, ["-b***"]);
+	}
+});
+
+test("pending redaction survives a clustered credential alias", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	const opts = { sensitiveShorts: ["s"] };
+	assert.deepStrictEqual(
+		redactArgv(["--force", "secure", "-rus", "-qs", PW], opts),
+		["--force", "secure", "-r***", "***", "***"],
+	);
+	assert.deepStrictEqual(redactArgv(["-s", "--password", PW], opts), [
+		"-s",
+		"***",
+		"***",
 	]);
 });
 

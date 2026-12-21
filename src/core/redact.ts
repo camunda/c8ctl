@@ -1542,13 +1542,35 @@ export function redactArgv(
 	const shorts = new Set(options.sensitiveShorts ?? []);
 	const out: string[] = [];
 	let secretNext = false;
+	// Whether `token` is a credential flag still waiting for its value: a
+	// valueless sensitive flag (`--clientSecret`, `-s`) or a short cluster
+	// ending in a sensitive alias (`-qs`, `-rus`).
+	const leavesValuePending = (token: string): boolean => {
+		const flag = /^--?([^=]+)(=?)/.exec(token);
+		if (flag === null || flag[2]) return false;
+		if (isSecretKeyName(flag[1]) || SENSITIVE_ARGV_FLAGS.has(flag[1])) {
+			return true;
+		}
+		return !token.startsWith("--") && shorts.has(token[token.length - 1]);
+	};
 	for (const raw of tokens) {
 		const token = sanitizeTerminalText(raw);
-		// A short-option cluster (`-s`, `-sVALUE`, `-qs`, `-qsVALUE`): fail
-		// closed on the first sensitive alias anywhere in the cluster, since
-		// the options before it cannot be typed here; everything after it is
-		// its value, or the next token is.
-		if (/^-[^-]/.test(token) && !secretNext) {
+		if (secretNext) {
+			// Fail closed: the token after a valueless credential flag is
+			// masked even when it looks like a flag (a password may start with
+			// `-`). If it is itself a credential flag waiting for a value
+			// (`-qs`, `--password`), keep redaction pending for the next token.
+			out.push("***");
+			secretNext = leavesValuePending(token);
+			continue;
+		}
+		// A short-option cluster (`-s`, `-sVALUE`, `-qs`, `-bVALUE`): option
+		// types are unknown here, so a sensitive alias letter anywhere in it
+		// may be a credential flag or just a character of another option's
+		// attached value (`-bhttp://u:p@hos`). Fail closed: keep only the
+		// first option letter and mask the rest; if the cluster ends in a
+		// sensitive alias, its value may be the next token, so mask that too.
+		if (/^-[^-]/.test(token)) {
 			const end = token.includes("=") ? token.indexOf("=") : token.length;
 			let at = -1;
 			for (let i = 1; i < end; i++) {
@@ -1558,14 +1580,14 @@ export function redactArgv(
 				}
 			}
 			if (at !== -1) {
-				if (at + 1 < token.length) {
-					out.push(
-						`${token.slice(0, token[at + 1] === "=" ? at + 2 : at + 1)}***`,
-					);
-				} else {
+				if (token.length === 2) {
 					out.push(token);
-					secretNext = true;
+				} else if (at === 1 && token[2] === "=") {
+					out.push(`${token.slice(0, 3)}***`);
+				} else {
+					out.push(`${token.slice(0, 2)}***`);
 				}
+				secretNext = leavesValuePending(token);
 				continue;
 			}
 		}
@@ -1575,15 +1597,6 @@ export function redactArgv(
 			(isSecretKeyName(flag[1]) ||
 				SENSITIVE_ARGV_FLAGS.has(flag[1]) ||
 				(!token.startsWith("--") && shorts.has(flag[1])));
-		if (secretNext) {
-			// Fail closed: the token after a valueless credential flag is
-			// masked even when it looks like a flag (a password may start with
-			// `-`). If it looks like another valueless credential flag, keep
-			// redaction pending for the token after it too.
-			out.push("***");
-			secretNext = Boolean(flag && sensitive && !flag[2]);
-			continue;
-		}
 		if (flag && sensitive) {
 			if (flag[2]) {
 				out.push(`${token.slice(0, flag[0].length)}***`);
