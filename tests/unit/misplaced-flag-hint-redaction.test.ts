@@ -288,3 +288,28 @@ test("an attached short credential value is not listed", async () => {
 	assert.ok(!text.includes(PW.slice(1)), text);
 	assert.ok(text.includes("-s***"), text);
 });
+
+test("redactArgv keeps URL credentials out when the query contains `=`", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	const url = "https://alice:hunter2@example.com/x?token=s3cr3t&a=b";
+	const forms = [
+		[`-u${url}`],
+		[`-u=${url}`],
+		["-u", url],
+		[`--url=${url}`],
+		["--url", url],
+	];
+	for (const argv of forms) {
+		const out = redactArgv(argv).join(" ");
+		for (const leak of ["alice", "hunter2", "s3cr3t", "a=b"]) {
+			assert.ok(
+				!out.includes(leak),
+				`${argv.join(" ")} leaked ${leak}: ${out}`,
+			);
+		}
+		assert.ok(out.includes("example.com"), out);
+	}
+	assert.deepStrictEqual(redactArgv([`-u${url}`]), [
+		"-uhttps://***@example.com/x?<redacted>",
+	]);
+});

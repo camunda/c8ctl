@@ -1590,6 +1590,15 @@ export function redactArgv(
 				secretNext = leavesValuePending(token);
 				continue;
 			}
+			// No credential alias: everything after the first option letter
+			// (past one optional `=`) is a single value. Splitting at a later
+			// `=` (a query string's `?a=b`) would print the URL's userinfo
+			// as part of the "flag name".
+			if (token.length > 2) {
+				const sep = token[2] === "=" ? 3 : 2;
+				out.push(token.slice(0, sep) + redactField(token.slice(sep)));
+				continue;
+			}
 		}
 		const flag = /^--?([^=]+)(=?)/.exec(token);
 		const sensitive =
